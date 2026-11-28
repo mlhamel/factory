@@ -6,6 +6,13 @@ use today's date and the hash of the change once committed.
 
 ## 2026-11-28
 
+- `(hash)` — Run Canvas as the host UID/GID via a thin derived image,
+  preserving its named account/home and non-root entrypoint. Remove
+  recursive workspace ACL grants and retire the legacy key-read ACL.
+  Add explicit backed-up state migration and dry-run-capable repair
+  of selected workspaces' UID/GID 10001 entries; leave unrelated owners
+  and checkouts alone. Add shell regressions and opt-in disposable
+  Docker tests for bidirectional Git writes and state migration.
 - `(hash)` — Document the end-to-end setup commands in
   `openhands/README.md`: place the key and App ID, run `up`/`status`,
   apply branch protection with a disposable PAT (one approval, dismiss
