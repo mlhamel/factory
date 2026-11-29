@@ -16,7 +16,7 @@ use today's date and the hash of the change once committed.
   skip-if-exists semantics stranded existing installs on a stale config, the
   exact condition that left deployed Canvas without these keys.
 
-- `a250ded` — The canvas "compact context" button works for ACP agents: the
+- `c941380` — The canvas "compact context" button works for ACP agents: the
   new `openhands/acp_compact.py` (stdlib-only) patches
   `EventService.condense` so ACP agents delegate manual condensation to
   opencode's embedded HTTP API (`POST /api/session/{id}/compact`) instead of
