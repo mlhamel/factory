@@ -1,28 +1,28 @@
 #!/usr/bin/env bash
-# oh-fix — Reprend la propriété des fichiers touchés par l'agent OpenHands.
+# oh-fix — Takes back ownership of the files touched by the OpenHands agent.
 #
-# L'agent Canvas tourne en conteneur sous l'uid 10001 : chaque fichier qu'il
-# crée ou réécrit dans les workspaces montés appartient à 10001:10001, ce qui
-# casse ensuite les hooks pre-commit (Permission denied) et le commit.
-# Ce script remet ces fichiers à ton utilisateur et corrige les bits
-# exécutables parasites (un fichier texte sans shebang ne doit pas être +x,
-# un script avec shebang doit l'être — c'est la règle du hook
-# check-executables-have-shebangs).
+# The Canvas agent runs in a container under uid 10001: every file it
+# creates or rewrites in the mounted workspaces is owned by 10001:10001,
+# which later breaks the pre-commit hooks (Permission denied) and the
+# commit. This script gives those files back to your user and fixes the
+# stray executable bits (a text file without a shebang must not be +x,
+# a script with a shebang must be — that is the rule of the
+# check-executables-have-shebangs hook).
 #
-# Usage :
-#   oh-fix               # le repo git courant (ou le répertoire courant)
-#   oh-fix <chemin>...   # un ou plusieurs repos / dossiers
-#   oh-fix --all         # tout ~/src/github.com/mlhamel
-#   oh-fix -n ...        # dry-run : montre ce qui serait fait, sans rien faire
+# Usage:
+#   oh-fix               # the current git repo (or the current directory)
+#   oh-fix <path>...     # one or more repos / directories
+#   oh-fix --all         # everything under ~/src/github.com/mlhamel
+#   oh-fix -n ...        # dry-run: show what would be done, do nothing
 #
-# Sécurité : refuse toute cible hors de OH_FIX_ROOT (défaut :
-# $HOME/src/github.com/mlhamel), ne suit pas les liens symboliques (chown -h).
-# Le chown passe par sudo (mot de passe demandé une fois) ; les chmod se font
-# après, en tant que toi, puisque tu es redevenu propriétaire.
+# Safety: refuses any target outside OH_FIX_ROOT (default:
+# $HOME/src/github.com/mlhamel), does not follow symbolic links (chown -h).
+# The chown goes through sudo (password asked once); the chmods happen
+# afterwards, as you, since you own the files again.
 #
-# Variables :
-#   OH_CANVAS_UID  uid de l'agent dans le conteneur (défaut : 10001)
-#   OH_FIX_ROOT    racine autorisée (défaut : $HOME/src/github.com/mlhamel)
+# Variables:
+#   OH_CANVAS_UID  uid of the agent in the container (default: 10001)
+#   OH_FIX_ROOT    allowed root (default: $HOME/src/github.com/mlhamel)
 
 set -euo pipefail
 
@@ -32,7 +32,7 @@ ALLOWED_ROOT="${OH_FIX_ROOT:-$HOME/src/github.com/mlhamel}"
 DRY_RUN=0
 TMP=""
 
-die() { printf 'oh-fix: erreur : %s\n' "$*" >&2; exit 1; }
+die() { printf 'oh-fix: error: %s\n' "$*" >&2; exit 1; }
 
 run_priv() {
   if [[ "$(id -u)" -eq 0 ]]; then "$@"; else sudo "$@"; fi
@@ -40,21 +40,21 @@ run_priv() {
 
 usage() {
   cat <<'EOF'
-Usage : oh-fix [options] [chemin...] | oh-fix --all
-  sans argument : le repo git courant (ou le répertoire courant)
-  --all         : tout ~/src/github.com/mlhamel
-  -n, --dry-run : montre ce qui serait fait, sans rien modifier
-  -h, --help    : cette aide
+Usage: oh-fix [options] [path...] | oh-fix --all
+  no argument  : the current git repo (or the current directory)
+  --all        : everything under ~/src/github.com/mlhamel
+  -n, --dry-run: show what would be done, change nothing
+  -h, --help   : this help
 EOF
 }
 
 resolve_target() {
   local target="$1" real
-  [[ -e "$target" ]] || die "cible introuvable : $target"
+  [[ -e "$target" ]] || die "target not found: $target"
   real="$(realpath -e "$target")"
   case "$real" in
     "$ALLOWED_ROOT"|"$ALLOWED_ROOT"/*) printf '%s' "$real" ;;
-    *) die "refusé : $real est hors de $ALLOWED_ROOT" ;;
+    *) die "refused: $real is outside $ALLOWED_ROOT" ;;
   esac
 }
 
@@ -62,26 +62,26 @@ fix_one() {
   local root="$1"
   local count=0 mode_fixes=0
   : > "$TMP"
-  # Découverte sous sudo : root descend partout, même dans les dossiers
-  # à 700 créés par l'agent.
+  # Discovery under sudo: root descends everywhere, even into the 700
+  # directories created by the agent.
   run_priv find "$root" -xdev -user "$CANVAS_UID" -print0 > "$TMP" 2>/dev/null || true
   count="$(tr -cd '\0' < "$TMP" | wc -c)"
   count="${count//[[:space:]]/}"
   if [[ "$count" -eq 0 ]]; then
-    printf '%s : rien à faire\n' "$root"
+    printf '%s: nothing to do\n' "$root"
     return 0
   fi
-  printf '%s : %s entrée(s) appartenant à uid %s\n' "$root" "$count" "$CANVAS_UID"
+  printf '%s: %s entry(ies) owned by uid %s\n' "$root" "$count" "$CANVAS_UID"
   if [[ "$DRY_RUN" -eq 1 ]]; then
-    while IFS= read -r -d '' f; do printf '  serait repris : %s\n' "$f"; done < "$TMP"
+    while IFS= read -r -d '' f; do printf '  would retake: %s\n' "$f"; done < "$TMP"
   else
     run_priv xargs -0 -r -a "$TMP" chown -h "$ME:$ME"
   fi
-  # Bits exécutables : uniquement les fichiers texte (via `file`).
-  # `a+x` / `a-x` explicites : contrairement à `+x` seul, ils ne sont pas
-  # rognés par l'umask (un `chmod +x` sous umask 027 donne 754, pas 755).
+  # Executable bits: text files only (via `file`).
+  # Explicit `a+x` / `a-x`: unlike a bare `+x`, they are not trimmed by
+  # the umask (a `chmod +x` under umask 027 yields 754, not 755).
   if ! command -v file >/dev/null 2>&1; then
-    printf '  (commande file absente : correction des modes ignorée)\n'
+    printf '  (file(1) not installed: skipping the mode fixes)\n'
   else
     while IFS= read -r -d '' f; do
       [[ -f "$f" && ! -L "$f" ]] || continue
@@ -91,13 +91,13 @@ fix_one() {
       mode="$(stat -c %a -- "$f" 2>/dev/null || echo 0)"
       if [[ "$(head -c 2 -- "$f" 2>/dev/null)" == '#!' ]]; then
         if (( (8#$mode & 0100) == 0 )); then
-          if [[ "$DRY_RUN" -eq 1 ]]; then printf '  serait +x %s\n' "$f";
+          if [[ "$DRY_RUN" -eq 1 ]]; then printf '  would +x %s\n' "$f";
           else chmod a+x -- "$f"; printf '  +x %s\n' "$f"; fi
           mode_fixes=$((mode_fixes + 1))
         fi
       else
         if (( (8#$mode & 0111) != 0 )); then
-          if [[ "$DRY_RUN" -eq 1 ]]; then printf '  serait -x %s\n' "$f";
+          if [[ "$DRY_RUN" -eq 1 ]]; then printf '  would -x %s\n' "$f";
           else chmod a-x -- "$f"; printf '  -x %s\n' "$f"; fi
           mode_fixes=$((mode_fixes + 1))
         fi
@@ -105,9 +105,9 @@ fix_one() {
     done < "$TMP"
   fi
   if [[ "$DRY_RUN" -eq 1 ]]; then
-    printf '%s : %s entrée(s) à reprendre, %s mode(s) à corriger (dry-run)\n' "$root" "$count" "$mode_fixes"
+    printf '%s: %s entry(ies) to retake, %s mode(s) to fix (dry-run)\n' "$root" "$count" "$mode_fixes"
   else
-    printf '%s : %s entrée(s) rendue(s) à %s, %s mode(s) corrigé(s)\n' "$root" "$count" "$ME" "$mode_fixes"
+    printf '%s: %s entry(ies) returned to %s, %s mode(s) fixed\n' "$root" "$count" "$ME" "$mode_fixes"
   fi
 }
 
@@ -130,15 +130,15 @@ main() {
       esac
     done
   fi
-  [[ -d "$ALLOWED_ROOT" ]] || die "racine autorisée introuvable : $ALLOWED_ROOT (voir OH_FIX_ROOT)"
-  [[ "${#targets[@]}" -gt 0 ]] || die "aucune cible"
+  [[ -d "$ALLOWED_ROOT" ]] || die "allowed root not found: $ALLOWED_ROOT (see OH_FIX_ROOT)"
+  [[ "${#targets[@]}" -gt 0 ]] || die "no targets"
   TMP="$(mktemp)"
   trap 'rm -f "$TMP"' EXIT
   for t in "${targets[@]}"; do
     real="$(resolve_target "$t")"
     fix_one "$real"
   done
-  printf 'Vérifie avec git status / git diff avant de committer.\n'
+  printf 'Check git status / git diff before committing.\n'
 }
 
 main "$@"

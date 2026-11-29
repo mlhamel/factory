@@ -45,8 +45,76 @@
 
 set -euo pipefail
 
+if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
+  C_RESET=$'\033[0m'
+  C_OK=$'\033[38;5;46m'
+  C_WARN=$'\033[38;5;208m'
+  C_ERR=$'\033[38;5;196m'
+  C_STEP=$'\033[38;5;51m'
+else
+  C_RESET="" C_OK="" C_WARN="" C_ERR="" C_STEP=""
+fi
+
 log() { printf '%s\n' "openhands: $*"; }
-die() { printf '%s\n' "openhands: ERREUR: $*" >&2; exit 1; }
+ok() { printf '%s\n' "openhands: ${C_OK}$*${C_RESET}"; }
+step() { printf '%s\n' "openhands: ${C_STEP}$*${C_RESET}"; }
+warn() { printf '%s\n' "openhands: ${C_WARN}$*${C_RESET}"; }
+die() { printf '%s\n' "openhands: ${C_ERR}ERROR: $*${C_RESET}" >&2; exit 1; }
+
+# Startup banner: a multicolor, lit "factory" sign shown before every
+# command of the script (`up`, `down`, `status`, ...), not only the
+# container startup. The lights effect lights the letters up one by one,
+# then the sign settles at full color. Purely
+# cosmetic and guarded: it renders only on an interactive TTY (never in
+# pipes or tests) and is skipped entirely under NO_COLOR, so captured
+# output stays plain.
+_banner_frame() {
+  # $@: one 256-color code per letter (7). Prints the sign's 6 rows with
+  # each letter tinted by its code.
+  local row letter index color line=""
+  for ((row = 0; row < 6; row++)); do
+    for ((letter = 0; letter < 7; letter++)); do
+      index=$((letter + 1))
+      color="${!index}"
+      line+="\033[38;5;${color}m${FACTORY_GLYPHS[$((letter * 6 + row))]}\033[0m"
+    done
+    printf '%b\n' "$line"
+    line=""
+  done
+}
+
+FACTORY_GLYPHS=(
+  ' ███████╗' ' ██╔════╝' ' █████╗  ' ' ██╔══╝  ' ' ██║     ' ' ╚═╝     '
+  ' █████╗ ' '██╔══██╗' '███████║' '██╔══██║' '██║  ██║' '╚═╝  ╚═╝'
+  ' ██████╗ ' '██╔════╝ ' '██║      ' '██║      ' '╚██████╗ ' ' ╚═════╝ '
+  '████████╗ ' '╚══██╔══╝ ' '   ██║    ' '   ██║    ' '   ██║    ' '   ╚═╝    '
+  ' ██████╗ ' '██╔═══██╗' '██║   ██║' '██║   ██║' '╚██████╔╝' ' ╚═════╝ '
+  '██████╗ ' '██╔══██╗' '██████╔╝' '██╔══██╗' '██║  ██║' '╚═╝  ╚═╝'
+  '██╗   ██╗' '╚██╗ ██╔╝' ' ╚████╔╝ ' '  ╚██╔╝  ' '   ██║   ' '   ╚═╝   '
+)
+
+show_banner() {
+  if [[ ! -t 1 ]] || [[ -n "${NO_COLOR:-}" ]]; then
+    return 0
+  fi
+  local -a lit=(196 208 220 190 46 51 201) frame
+  local i turn
+  for ((turn = 0; turn < 7; turn++)); do
+    frame=()
+    for ((i = 0; i < 7; i++)); do
+      if ((i < turn)); then
+        frame+=("${lit[$i]}")
+      else
+        frame+=(238)
+      fi
+    done
+    _banner_frame "${frame[@]}"
+    printf '\033[6A'
+    sleep 0.07 2>/dev/null || true
+  done
+  _banner_frame "${lit[@]}"
+  printf '\033[90m· agent canvas ·\033[0m\n\n'
+}
 
 CONTAINER_NAME="openhands-canvas"
 PORT="8000"
@@ -93,9 +161,9 @@ require_versions() {
     . "$VERSIONS_FILE"
   fi
   [ -n "${OPENCODE_VERSION:-}" ] \
-    || die "pins introuvables: versions.env absent (${SCRIPT_DIR} et ${REPO_ROOT}) et OPENCODE_VERSION non exportée — colle versions.env à côté de openhands.sh ou exporte OPENCODE_VERSION/AGENT_CANVAS_VERSION"
+    || die "pins not found: versions.env absent (${SCRIPT_DIR} and ${REPO_ROOT}) and OPENCODE_VERSION not exported — put versions.env next to openhands.sh or export OPENCODE_VERSION/AGENT_CANVAS_VERSION"
   [ -n "${AGENT_CANVAS_VERSION:-}" ] \
-    || die "pin AGENT_CANVAS_VERSION manquant — fournis versions.env à côté du script (ou à la racine du dépôt) ou exporte la variable"
+    || die "missing AGENT_CANVAS_VERSION pin — provide versions.env next to the script (or at the repo root) or export the variable"
   IMAGE="ghcr.io/openhands/agent-canvas:${AGENT_CANVAS_VERSION}"
   _OPENHANDS_PINS_LOADED=1
 }
@@ -119,29 +187,29 @@ GH_APP_ENABLED=0
 GH_APP_ID=""
 
 need_cmd() {
-  command -v "$1" >/dev/null 2>&1 || die "commande introuvable: $1"
+  command -v "$1" >/dev/null 2>&1 || die "command not found: $1"
 }
 
 docker_ok() {
-  docker info >/dev/null 2>&1 || die "le daemon Docker ne répond pas (docker info a échoué). Démarre Docker puis relance."
+  docker info >/dev/null 2>&1 || die "the Docker daemon is not responding (docker info failed). Start Docker and try again."
 }
 
 require_host_identity() {
   [[ "$CANVAS_USER" =~ ^[1-9][0-9]*$ && "$CANVAS_GROUP" =~ ^[1-9][0-9]*$ ]] \
-    || die "lance ce script avec l'utilisateur hôte non-root, sans sudo"
+    || die "run this script as the non-root host user, without sudo"
 }
 
 ensure_host_image() {
   require_versions
   require_host_identity
   [ -f "$SCRIPT_DIR/Dockerfile" ] && [ -f "$SCRIPT_DIR/migrate-ownership.sh" ] \
-    || die "Dockerfile et migrate-ownership.sh requis à côté du script"
+    || die "Dockerfile and migrate-ownership.sh required next to the script"
   local base_image="ghcr.io/openhands/agent-canvas:${AGENT_CANVAS_VERSION}"
   IMAGE="factory/agent-canvas:${AGENT_CANVAS_VERSION}-uid${CANVAS_USER}-gid${CANVAS_GROUP}"
   docker build --build-arg "BASE_IMAGE=$base_image" \
     --build-arg "HOST_UID=$CANVAS_USER" --build-arg "HOST_GID=$CANVAS_GROUP" \
     -t "$IMAGE" -f "$SCRIPT_DIR/Dockerfile" "$SCRIPT_DIR"
-  log "Identité hôte: ${CANVAS_USER}:${CANVAS_GROUP} ($IMAGE)"
+  ok "Host identity: ${CANVAS_USER}:${CANVAS_GROUP} ($IMAGE)"
 }
 
 storage_args() {
@@ -161,16 +229,16 @@ ensure_storage() {
         fi
         legacy="$(find "$dir" -xdev \( -uid 10001 ! -uid "$1" -o -gid 10001 ! -gid "$2" \) -print -quit)"
         if [ -n "$legacy" ]; then
-          printf "Migration requise: %s\n" "$dir" >&2
+          printf "Migration required: %s\n" "$dir" >&2
           exit 1
         fi
       done
     ' _ "$CANVAS_USER" "$CANVAS_GROUP" \
-    || die "ancien état détecté: lance $0 migrate-state (sauvegarde avant migration)"
+    || die "stale state detected: run $0 migrate-state (back up before migrating)"
   docker run --rm --network none --user "${CANVAS_USER}:${CANVAS_GROUP}" \
     --entrypoint sh "${STORAGE_ARGS[@]}" "$IMAGE" -c \
     'test -w /state && test -w /opencode' \
-    || die "état persistant non inscriptible: lance $0 migrate-state (sauvegarde avant migration)"
+    || die "persistent state not writable: run $0 migrate-state (back up before migrating)"
 }
 
 cmd_migrate_state() {
@@ -182,7 +250,7 @@ cmd_migrate_state() {
   if container_exists; then docker stop "$CONTAINER_NAME" >/dev/null; fi
   local backup
   backup="$(umask 077; mkdir -p "$OPENHANDS_DATA/backups"; mktemp -d "$OPENHANDS_DATA/backups/identity-XXXXXXXX")"
-  log "Sauvegarde privée: $backup"
+  step "Private backup: $backup"
   (
     umask 077
     docker run --rm --network none --user root --entrypoint tar \
@@ -195,7 +263,7 @@ cmd_migrate_state() {
     --mount "type=bind,src=$SCRIPT_DIR/migrate-ownership.sh,dst=/migrate-ownership.sh,readonly" \
     "$IMAGE" /migrate-ownership.sh "$CANVAS_USER" "$CANVAS_GROUP" /state /opencode
   ensure_storage
-  log "Migration terminée; sauvegarde conservée dans $backup. Relance: $0 restart"
+  ok "Migration done; backup kept in $backup. Re-run: $0 restart"
 }
 
 cmd_migrate_workspace() {
@@ -207,8 +275,8 @@ cmd_migrate_workspace() {
   allowed="$(realpath -e "$PROJECTS_PATH")"
   for target in "$@"; do
     real="$(realpath -e "$target")"
-    case "$real" in "$allowed"/*) ;; *) die "cible refusée: $real";; esac
-    [ -e "$real/.git" ] || die "dépôt Git requis: $real"
+    case "$real" in "$allowed"/*) ;; *) die "target rejected: $real";; esac
+    [ -e "$real/.git" ] || die "Git repository required: $real"
     targets+=("$real")
   done
   sudo bash "$SCRIPT_DIR/migrate-ownership.sh" "${dry_run[@]}" \
@@ -260,11 +328,11 @@ ensure_config() {
   write_config > "$tmp"
   if [ -f "$CONFIG_FILE" ] && cmp -s "$CONFIG_FILE" "$tmp"; then
     rm -f "$tmp"
-    log "Config à jour: $CONFIG_FILE"
+    ok "Config up to date: $CONFIG_FILE"
     return 0
   fi
   mv "$tmp" "$CONFIG_FILE"
-  log "Config: régénérée $CONFIG_FILE (contenu embarqué modifié)"
+  ok "Config: regenerated $CONFIG_FILE (embedded content changed)"
 }
 
 # Optional GitHub App wiring, skipped with a notice when the key is
@@ -278,7 +346,7 @@ validate_github_app_key() {
   local mode
   mode="$(stat -c '%a' "$GH_APP_KEY_FILE")"
   if [ "$(stat -c '%u' "$GH_APP_KEY_FILE")" != "$(id -u)" ]; then
-    die "GitHub App: la clé $GH_APP_KEY_FILE doit appartenir à l'utilisateur courant"
+    die "GitHub App: key $GH_APP_KEY_FILE must be owned by the current user"
   fi
   if [[ "$mode" != "600" && "$mode" != "640" ]] \
     || ! getfacl -cpn "$GH_APP_KEY_FILE" | awk -F: '
@@ -291,26 +359,26 @@ validate_github_app_key() {
       { bad = 1 }
       END { exit (bad || owner != 1 || group != 1 || other != 1) }
     '; then
-    die "GitHub App: la clé $GH_APP_KEY_FILE doit être privée (mode 600; actuellement ${mode}). Corrige avec: setfacl -b $GH_APP_KEY_FILE && chmod 600 $GH_APP_KEY_FILE"
+    die "GitHub App: key $GH_APP_KEY_FILE must be private (mode 600; currently ${mode}). Fix with: setfacl -b $GH_APP_KEY_FILE && chmod 600 $GH_APP_KEY_FILE"
   fi
 }
 
 ensure_github_app() {
   if [ ! -f "$GH_APP_KEY_FILE" ]; then
-    log "GitHub App: clé absente ($GH_APP_KEY_FILE) — non branchée (optionnel, voir openhands/README.md)"
+    warn "GitHub App: key missing ($GH_APP_KEY_FILE) — not wired (optional, see openhands/README.md)"
     return 0
   fi
   if [ ! -f "$GH_APP_HELPER_HOST" ]; then
-    log "Attention: helper GitHub App introuvable ($GH_APP_HELPER_HOST) — non branché (non bloquant)"
+    warn "Warning: GitHub App helper not found ($GH_APP_HELPER_HOST) — not wired (non-blocking)"
     return 0
   fi
   validate_github_app_key
   if [ ! -f "$GH_APP_CONF_FILE" ]; then
-    die "GitHub App: clé présente mais $GH_APP_CONF_FILE introuvable. Écris-y GITHUB_APP_ID=<entier> (voir openhands/README.md)"
+    die "GitHub App: key present but $GH_APP_CONF_FILE missing. Write GITHUB_APP_ID=<integer> into it (see openhands/README.md)"
   fi
   GH_APP_ID="$(sed -n 's/^GITHUB_APP_ID=//p' "$GH_APP_CONF_FILE" | head -n1 | tr -d "\"'[:space:]}")"
   if [[ ! "$GH_APP_ID" =~ ^[0-9]+$ ]]; then
-    die "GitHub App: GITHUB_APP_ID entier introuvable dans $GH_APP_CONF_FILE"
+    die "GitHub App: integer GITHUB_APP_ID not found in $GH_APP_CONF_FILE"
   fi
   if getfacl -cpn "$GH_APP_KEY_FILE" | grep -q '^user:10001:'; then
     setfacl -x u:10001 "$GH_APP_KEY_FILE"
@@ -319,7 +387,7 @@ ensure_github_app() {
   cp "$GH_APP_HELPER_HOST" "$OPENCODE_DIR/bin/gh-app-token"
   chmod 755 "$OPENCODE_DIR/bin/gh-app-token"
   GH_APP_ENABLED=1
-  log "GitHub App: branchée (App ID ${GH_APP_ID}, clé montée en lecture seule, helper gh-app-token installé)"
+  ok "GitHub App: wired (App ID ${GH_APP_ID}, key mounted read-only, gh-app-token helper installed)"
 }
 
 container_exists() { docker ps -a --format '{{.Names}}' | grep -qx "$CONTAINER_NAME"; }
@@ -330,24 +398,24 @@ start_container() {
     local existing
     existing="$(docker inspect -f '{{.Config.Image}} {{.Config.User}}' "$CONTAINER_NAME")"
     [ "$existing" = "$IMAGE ${CANVAS_USER}:${CANVAS_GROUP}" ] \
-      || die "identité/image du conteneur incompatible: lance $0 migrate-state puis $0 restart"
+      || die "incompatible container identity/image: run $0 migrate-state then $0 restart"
   fi
   if container_exists && [ "${GH_APP_ENABLED}" = 1 ]; then
     local key_source
     key_source="$(docker inspect -f "{{range .Mounts}}{{if eq .Destination \"$GH_APP_KEY_MOUNT\"}}{{if not .RW}}{{.Source}}{{end}}{{end}}{{end}}" "$CONTAINER_NAME")"
     [ "$key_source" = "$GH_APP_KEY_FILE" ] \
-      || die "GitHub App: montage de clé incompatible dans le conteneur existant. Relance: $0 restart (état persistant conservé)"
+      || die "GitHub App: incompatible key mount in the existing container. Re-run: $0 restart (persistent state kept)"
   fi
   if container_running; then
-    log "Conteneur déjà en cours: $CONTAINER_NAME"
+    ok "Container already running: $CONTAINER_NAME"
     return 0
   fi
   if container_exists; then
-    log "Redémarre le conteneur arrêté: $CONTAINER_NAME"
+    step "Restarting the stopped container: $CONTAINER_NAME"
     docker start "$CONTAINER_NAME"
     return 0
   fi
-  log "Démarre le conteneur: $CONTAINER_NAME ($IMAGE)"
+  step "Starting the container: $CONTAINER_NAME ($IMAGE)"
   local -a gh_args=()
   if [ "${GH_APP_ENABLED}" = 1 ]; then
     gh_args=(-e "GITHUB_APP_ID=${GH_APP_ID}" -e "GITHUB_APP_KEY_FILE=${GH_APP_KEY_MOUNT}" -v "${GH_APP_KEY_FILE}:${GH_APP_KEY_MOUNT}:ro")
@@ -384,12 +452,12 @@ start_container() {
 # merge). A standalone copy of this script (~/bin) has no repo to read
 # from: both are skipped with a warning instead of failing.
 install_config() {
-  log "Config: copie dans le conteneur…"
+  step "Config: copying into the container…"
   docker exec "$CONTAINER_NAME" mkdir -p /home/openhands/.config/opencode
   docker cp "${CONFIG_FILE}" "${CONTAINER_NAME}:/home/openhands/.config/opencode/opencode.jsonc"
   docker exec --user root "${CONTAINER_NAME}" chown "${CANVAS_USER}:${CANVAS_GROUP}" /home/openhands/.config/opencode/opencode.jsonc
   if [ -f "$HOST_AGENTS" ] && [ -d "$HOST_SKILLS" ]; then
-    log "Config: copie des règles globales (AGENTS.md), des skills et des agents de mode…"
+    step "Config: copying global rules (AGENTS.md), skills and mode agents…"
     docker cp "${HOST_AGENTS}" "${CONTAINER_NAME}:/home/openhands/.config/opencode/AGENTS.md"
     docker exec --user root "${CONTAINER_NAME}" chown "${CANVAS_USER}:${CANVAS_GROUP}" /home/openhands/.config/opencode/AGENTS.md
     docker exec --user root "$CONTAINER_NAME" rm -rf /home/openhands/.config/opencode/skills
@@ -401,9 +469,9 @@ install_config() {
       docker exec --user root "$CONTAINER_NAME" chown -R "${CANVAS_USER}:${CANVAS_GROUP}" /home/openhands/.config/opencode/agents
     fi
   else
-    log "Config: AGENTS.md/skills introuvables à côté du script — non copiés (copie standalone du script)."
+    warn "Config: AGENTS.md/skills not found next to the script — not copied (standalone copy of the script)."
   fi
-  log "Config installée dans le conteneur."
+  ok "Config installed in the container."
 }
 
 # Pin the gh-app-token helper as the container's git credential helper
@@ -414,7 +482,7 @@ wire_gh_app_container() {
   [ "${GH_APP_ENABLED}" = 1 ] || return 0
   docker exec --user "${CANVAS_USER}:${CANVAS_GROUP}" "$CONTAINER_NAME" \
     git config --global credential.helper "${GH_APP_HELPER_TARGET} credential"
-  log "GitHub App: credential helper git configuré (${GH_APP_HELPER_TARGET})"
+  ok "GitHub App: git credential helper configured (${GH_APP_HELPER_TARGET})"
 }
 
 # Seed the four per-mode opencode agent profiles into the container.
@@ -437,7 +505,7 @@ acp_profile_id() {
     ask) echo "7d94e2b1-3a68-4c15-9f8b-0e57a6d2c481" ;;
     plan) echo "2c8f6a94-71d3-4b2e-8d50-93b4e1f7a2c0" ;;
     review) echo "4e7a2b8f-0d51-49c3-a6b9-1f28c4d5e736" ;;
-    *) die "mode ACP inconnu: $1" ;;
+    *) die "unknown ACP mode: $1" ;;
   esac
 }
 
@@ -474,39 +542,39 @@ seed_profiles() {
   docker exec "$CONTAINER_NAME" mkdir -p "$ACP_PROFILE_DIR"
   for mode in $ACP_MODES; do
     if docker exec "$CONTAINER_NAME" test -f "$ACP_PROFILE_DIR/opencode-${mode}.json" 2>/dev/null; then
-      log "Profil: opencode-${mode} déjà présent — conservé (modifiable dans l'UI)"
+      ok "Profile: opencode-${mode} already present — kept (editable in the UI)"
       continue
     fi
     file="$staging/opencode-${mode}.json"
     write_acp_profile "$mode" "$file"
     docker cp "$file" "$CONTAINER_NAME:$ACP_PROFILE_DIR/opencode-${mode}.json"
     docker exec --user root "$CONTAINER_NAME" chown "${CANVAS_USER}:${CANVAS_GROUP}" "$ACP_PROFILE_DIR/opencode-${mode}.json"
-    log "Profil: opencode-${mode} écrit dans le conteneur (mode ACP: ${mode})"
+    ok "Profile: opencode-${mode} written into the container (ACP mode: ${mode})"
   done
   docker exec --user root "$CONTAINER_NAME" rm -f "$ACP_PROFILE_DIR/$ACP_LEGACY_PROFILE" 2>/dev/null \
-    || log "Attention: retrait du preset ${ACP_LEGACY_PROFILE%.json} impossible (non bloquant)"
+    || warn "Warning: could not remove the ${ACP_LEGACY_PROFILE%.json} preset (non-blocking)"
 }
 
 wait_ui() {
-  log "Attente de l'interface (${CANVAS_URL})…"
+  step "Waiting for the UI (${CANVAS_URL})…"
   local deadline=$((SECONDS + 90))
   while ((SECONDS < deadline)); do
     if [ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER_NAME")" != "true" ]; then
-      container_failure "le conteneur s'est arrêté pendant le démarrage"
+      container_failure "the container stopped during startup"
     fi
     if curl -fsS --max-time 2 -o /dev/null "$CANVAS_URL" 2>/dev/null; then
-      log "Interface joignable."
+      ok "UI reachable."
       return 0
     fi
     sleep 2
   done
-  container_failure "l'interface ne répond pas après environ 90 s"
+  container_failure "the UI is not responding after about 90 s"
 }
 
 container_failure() {
-  docker inspect -f 'openhands: état={{.State.Status}} exit={{.State.ExitCode}} OOM={{.State.OOMKilled}}' "$CONTAINER_NAME" >&2 || true
+  docker inspect -f 'openhands: state={{.State.Status}} exit={{.State.ExitCode}} OOM={{.State.OOMKilled}}' "$CONTAINER_NAME" >&2 || true
   docker logs --tail 30 "$CONTAINER_NAME" >&2 || true
-  die "$1. Voir: docker logs $CONTAINER_NAME"
+  die "$1. See: docker logs $CONTAINER_NAME"
 }
 
 opencode_semver() {
@@ -526,48 +594,48 @@ ensure_opencode() {
     v="$(docker exec "$CONTAINER_NAME" "$oc_bin" --version 2>/dev/null || true)"
   fi
   if [ "$(opencode_semver "$v")" = "$OPENCODE_VERSION" ]; then
-    log "opencode ${OPENCODE_VERSION} déjà installé dans le conteneur — conservé"
+    ok "opencode ${OPENCODE_VERSION} already installed in the container — keeping it"
     return 0
   fi
   if [ -n "$v" ]; then
-    log "opencode ${v} != version épinglée ${OPENCODE_VERSION} — réinstallation (remplace tout binaire 1.x restant)…"
+    step "opencode ${v} != pinned version ${OPENCODE_VERSION} — reinstalling (replaces any leftover 1.x binary)…"
   else
-    log "opencode absent — installation de ${OPENCODE_VERSION} dans le conteneur (persistée dans $OPENCODE_DIR)…"
+    step "opencode missing — installing ${OPENCODE_VERSION} in the container (persisted in $OPENCODE_DIR)…"
   fi
   docker exec "$CONTAINER_NAME" sh -c "curl -fsSL https://opencode.ai/v2/install | bash -s -- --version '${OPENCODE_VERSION}'"
   local got
   got="$(opencode_semver "$(docker exec "$CONTAINER_NAME" "$oc_bin" --version 2>/dev/null || true)")"
   if [ -z "$got" ]; then
-    die "opencode ${OPENCODE_VERSION} attendu, 'opencode --version' ne répond pas dans le conteneur"
+    die "expected opencode ${OPENCODE_VERSION}, 'opencode --version' does not respond in the container"
   fi
   case "$got" in
-    1.*) die "opencode ${got} (1.x) encore présent après l'installation de ${OPENCODE_VERSION} — supprime $OPENCODE_DIR puis relance: $0 up" ;;
+    1.*) die "opencode ${got} (1.x) still present after installing ${OPENCODE_VERSION} — remove $OPENCODE_DIR then re-run: $0 up" ;;
   esac
   if [ "$got" != "$OPENCODE_VERSION" ]; then
-    die "opencode ${OPENCODE_VERSION} attendu, le conteneur rapporte ${got}"
+    die "expected opencode ${OPENCODE_VERSION}, the container reports ${got}"
   fi
-  log "opencode installé: ${got}"
+  ok "opencode installed: ${got}"
 }
 
 show_summary() {
   echo
   log "Canvas: $CANVAS_URL"
-  log "Conteneur: $CONTAINER_NAME ($(docker inspect -f '{{.State.Status}}' "$CONTAINER_NAME" 2>/dev/null || echo '?'))"
+  log "Container: $CONTAINER_NAME ($(docker inspect -f '{{.State.Status}}' "$CONTAINER_NAME" 2>/dev/null || echo '?'))"
   if docker exec "$CONTAINER_NAME" test -x /home/openhands/.opencode/bin/opencode 2>/dev/null; then
     log "opencode: $(docker exec "$CONTAINER_NAME" /home/openhands/.opencode/bin/opencode --version 2>/dev/null)"
   fi
-  log "Config: $CONFIG_FILE -> /home/openhands/.config/opencode/opencode.jsonc (copiée à chaque up, Ollama -> host.docker.internal:11434, GLM épinglés)"
+  log "Config: $CONFIG_FILE -> /home/openhands/.config/opencode/opencode.jsonc (copied on every up, Ollama -> host.docker.internal:11434, GLM pinned)"
   if [ -f "$HOST_AGENTS" ] && [ -d "$HOST_SKILLS" ] && [ -d "$HOST_AGENTS_DIR" ]; then
-    log "Règles: $HOST_AGENTS + $HOST_SKILLS + $HOST_AGENTS_DIR -> /home/openhands/.config/opencode/ (recopiées à chaque up — l'agent ACP suit les règles globales, les skills et les 4 modes)"
+    log "Rules: $HOST_AGENTS + $HOST_SKILLS + $HOST_AGENTS_DIR -> /home/openhands/.config/opencode/ (recopied on every up — the ACP agent follows the global rules, the skills and the 4 modes)"
   else
-    log "Règles: AGENTS.md/skills introuvables à côté du script — non copiés (copie standalone du script)"
+    warn "Rules: AGENTS.md/skills not found next to the script — not copied (standalone copy of the script)"
   fi
   echo
-  log "Profils: opencode-build/ask/plan/review épinglés par mode ACP -> $ACP_PROFILE_DIR (écrits s'ils manquent, conservés sinon; le preset générique opencode-acp est retiré)"
+  log "Profiles: opencode-build/ask/plan/review pinned per ACP mode -> $ACP_PROFILE_DIR (written when missing, kept otherwise; the generic opencode-acp preset is removed)"
   if [ "${GH_APP_ENABLED}" = 1 ]; then
-    log "GitHub App: branchée (App ID ${GH_APP_ID}) — clé en lecture seule -> $GH_APP_KEY_MOUNT, helper gh-app-token à $GH_APP_HELPER_TARGET, credential helper git configuré"
+    ok "GitHub App: wired (App ID ${GH_APP_ID}) — key read-only -> $GH_APP_KEY_MOUNT, gh-app-token helper at $GH_APP_HELPER_TARGET, git credential helper configured"
   else
-    log "GitHub App: non branchée (optionnel) — pose la clé + l'App ID (voir openhands/README.md) puis relance down && up"
+    warn "GitHub App: not wired (optional) — place the key + the App ID (see openhands/README.md) then re-run down && up"
   fi
 }
 
@@ -579,7 +647,7 @@ cmd_up() {
   need_cmd setfacl
   need_cmd getfacl
   docker_ok
-  [ -d "$PROJECTS_PATH" ] || die "dossier projets introuvable: $PROJECTS_PATH"
+  [ -d "$PROJECTS_PATH" ] || die "projects directory not found: $PROJECTS_PATH"
   ensure_host_image
   ensure_storage
   ensure_config
@@ -595,74 +663,74 @@ cmd_up() {
 
 cmd_down() {
   if container_exists; then
-    log "Arrêt + suppression du conteneur $CONTAINER_NAME (le volume d'état et les fichiers persistants sont conservés)…"
+    step "Stopping and removing the container $CONTAINER_NAME (the state volume and persistent files are kept)…"
     docker stop "$CONTAINER_NAME" >/dev/null 2>&1 || true
     docker rm "$CONTAINER_NAME" >/dev/null 2>&1 || true
-    log "Conteneur supprimé. Relance avec: $0 up"
+    ok "Container removed. Start it again with: $0 up"
   else
-    log "Aucun conteneur $CONTAINER_NAME."
+    warn "No container $CONTAINER_NAME."
   fi
 }
 
 cmd_status() {
   if [ -f "$GH_APP_KEY_FILE" ]; then
-    log "GitHub App: clé présente ($GH_APP_KEY_FILE)"
+    ok "GitHub App: key present ($GH_APP_KEY_FILE)"
   else
-    log "GitHub App: clé absente ($GH_APP_KEY_FILE) — non branchée (optionnel)"
+    warn "GitHub App: key missing ($GH_APP_KEY_FILE) — not wired (optional)"
   fi
   if container_running; then
-    log "Conteneur: $CONTAINER_NAME en cours"
+    ok "Container: $CONTAINER_NAME running"
   elif container_exists; then
-    log "Conteneur: $CONTAINER_NAME arrêté"
-    log "Vérifications internes indisponibles tant que le conteneur est arrêté (pas nécessairement absentes)."
-    docker inspect -f 'openhands: état={{.State.Status}} exit={{.State.ExitCode}} OOM={{.State.OOMKilled}}' "$CONTAINER_NAME"
-    log "Diagnostic: docker logs $CONTAINER_NAME"
+    warn "Container: $CONTAINER_NAME stopped"
+    warn "Internal checks unavailable while the container is stopped (not necessarily absent)."
+    docker inspect -f 'openhands: state={{.State.Status}} exit={{.State.ExitCode}} OOM={{.State.OOMKilled}}' "$CONTAINER_NAME"
+    warn "Diagnostic: docker logs $CONTAINER_NAME"
     return 0
   else
-    log "Conteneur: $CONTAINER_NAME absent"
+    warn "Container: $CONTAINER_NAME absent"
     return 0
   fi
   if curl -fsS -o /dev/null "$CANVAS_URL" 2>/dev/null; then
-    log "Interface: joignable ($CANVAS_URL)"
+    ok "UI: reachable ($CANVAS_URL)"
   else
-    log "Interface: ne répond pas ($CANVAS_URL)"
+    warn "UI: not responding ($CANVAS_URL)"
   fi
   if docker exec "$CONTAINER_NAME" test -x /home/openhands/.opencode/bin/opencode 2>/dev/null; then
     log "opencode: $(docker exec "$CONTAINER_NAME" /home/openhands/.opencode/bin/opencode --version 2>/dev/null)"
   else
-    log "opencode: absent dans le conteneur"
+    warn "opencode: missing in the container"
   fi
   if docker exec "$CONTAINER_NAME" test -f /home/openhands/.config/opencode/opencode.jsonc 2>/dev/null; then
-    log "Config: présente dans le conteneur"
+    ok "Config: present in the container"
   else
-    log "Config: absente dans le conteneur"
+    warn "Config: absent in the container"
   fi
   if docker exec "$CONTAINER_NAME" test -f /home/openhands/.config/opencode/AGENTS.md 2>/dev/null; then
-    log "Règles globales: AGENTS.md présent dans le conteneur"
+    ok "Global rules: AGENTS.md present in the container"
   else
-    log "Règles globales: AGENTS.md absent dans le conteneur"
+    warn "Global rules: AGENTS.md absent in the container"
   fi
   if docker exec "$CONTAINER_NAME" test -d /home/openhands/.config/opencode/skills 2>/dev/null; then
-    log "Règles globales: skills présentes dans le conteneur"
+    ok "Global rules: skills present in the container"
   else
-    log "Règles globales: skills absentes dans le conteneur"
+    warn "Global rules: skills absent in the container"
   fi
   if [ -d "$HOST_AGENTS_DIR" ]; then
     if docker exec "$CONTAINER_NAME" test -d /home/openhands/.config/opencode/agents 2>/dev/null; then
-      log "Règles globales: agents de mode présents dans le conteneur"
+      ok "Global rules: mode agents present in the container"
     else
-      log "Règles globales: agents de mode absents dans le conteneur"
+      warn "Global rules: mode agents absent in the container"
     fi
   fi
   if docker exec "$CONTAINER_NAME" test -f "$ACP_PROFILE_DIR/opencode-build.json" 2>/dev/null; then
-    log "Profils agents: opencode (4 modes) présents dans le conteneur"
+    ok "Agent profiles: opencode (4 modes) present in the container"
   else
-    log "Profils agents: opencode absents dans le conteneur (relance: $0 up)"
+    warn "Agent profiles: opencode absent in the container (re-run: $0 up)"
   fi
   if docker exec "$CONTAINER_NAME" test -x /home/openhands/.opencode/bin/gh-app-token 2>/dev/null; then
-    log "GitHub App: helper gh-app-token présent dans le conteneur"
+    ok "GitHub App: gh-app-token helper present in the container"
   else
-    log "GitHub App: helper gh-app-token absent dans le conteneur (relance: $0 up)"
+    warn "GitHub App: gh-app-token helper absent in the container (re-run: $0 up)"
   fi
 }
 
@@ -672,6 +740,7 @@ usage() {
 
 main() {
   local cmd="${1:-up}"
+  show_banner
   case "$cmd" in
     up) cmd_up ;;
     down) cmd_down ;;
@@ -680,7 +749,7 @@ main() {
     migrate-state) cmd_migrate_state ;;
     migrate-workspace) shift; cmd_migrate_workspace "$@" ;;
     help|--help|-h) usage ;;
-    *) die "commande inconnue: $cmd (up|down|status|restart|migrate-state|migrate-workspace|help)" ;;
+    *) die "unknown command: $cmd (up|down|status|restart|migrate-state|migrate-workspace|help)" ;;
   esac
 }
 
