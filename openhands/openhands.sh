@@ -222,9 +222,14 @@ cmd_migrate_workspace() {
 # model relying on provider defaults gets a truncated session, so both
 # floors stay at 64k for the Canvas profiles.
 write_config() {
-  cat > "$CONFIG_FILE" <<'EOF'
+  cat <<'EOF'
 {
   "$schema": "https://opencode.ai/config.json",
+  "compaction": {
+    "auto": true,
+    "keep": { "tokens": 16384 },
+    "buffer": "25%"
+  },
   "providers": {
     "ollama": {
       "package": "@ai-sdk/openai-compatible",
@@ -251,12 +256,15 @@ EOF
 
 ensure_config() {
   mkdir -p "$OPENHANDS_DATA"
-  if [ -f "$CONFIG_FILE" ]; then
-    log "Config déjà présente: $CONFIG_FILE"
+  local tmp="$OPENHANDS_DATA/opencode-container.jsonc.tmp"
+  write_config > "$tmp"
+  if [ -f "$CONFIG_FILE" ] && cmp -s "$CONFIG_FILE" "$tmp"; then
+    rm -f "$tmp"
+    log "Config à jour: $CONFIG_FILE"
     return 0
   fi
-  log "Config: écrit $CONFIG_FILE"
-  write_config
+  mv "$tmp" "$CONFIG_FILE"
+  log "Config: régénérée $CONFIG_FILE (contenu embarqué modifié)"
 }
 
 # Optional GitHub App wiring, skipped with a notice when the key is

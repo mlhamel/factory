@@ -434,7 +434,9 @@ Langfuse (self-hosted observability) and Spec Kit (spec → plan → tasks)
       49152 trigger live, run `opencode/bin/oc-tokens` after a few days of
       real use: confirm auto-compaction actually fires (~49k; none did under
       the old posture) without thrashing on the wider window, and feed the
-      numbers into the cadence loop above.
+      numbers into the cadence loop above. Canvas conversations joined the
+      population on 2026-11-29: the deployed Canvas config now carries the
+      same `compaction` keys, so observations should cover ACP sessions too.
 
 ## Housekeeping
 
