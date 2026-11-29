@@ -1,10 +1,22 @@
 # Changelog
 
 All notable changes to this repo. Dates are YYYY-MM-DD (local commit date);
-entries reference the committing hash. Newest first. When adding an entry,
-use today's date and the hash of the change once committed.
+entries reference the committing hash. Newest first. When adding an entry, use
+today's date and the hash of the change once committed.
 
 ## 2026-11-29
+
+- `(hash)` — GitHub auth is now shared across every project session and
+  headless pushes self-heal. `credential_get()` (`openhands/bin/gh-app-token`)
+  accepts both credential-protocol dialects — the legacy `url=` line and the
+  parsed fields (`protocol=`/`host=`/`path=`/`wwwauth[]`) that git 2.46+
+  sends headless — and mints an installation-wide token when no repo is
+  derivable instead of dying, so plain `git push` works again for sessions
+  that never had the inline-URL workaround. The global rules
+  (`opencode/AGENTS.md`) gain a `## GitHub auth` section documenting the
+  helper, token hygiene and the always-stale `/tmp/opencode/gh_token`;
+  `specs/openhands-github-app.md` §4 records the observed wire format; and
+  the shell suite exercises both dialects plus foreign-host rejection.
 
 - `(hash)` — Canvas conversations get a condenser: the embedded opencode
   config written by `write_config()` (`openhands/openhands.sh`) now carries
@@ -16,608 +28,810 @@ use today's date and the hash of the change once committed.
   skip-if-exists semantics stranded existing installs on a stale config, the
   exact condition that left deployed Canvas without these keys.
 
+- `(hash)` — Configure ShellCheck to follow `versions.env` in
+  `.pre-commit-config.yaml` by setting `--source-path` to `SCRIPTDIR` and `.`,
+  resolving SC1091 failures on the migration branch.
+
 ## 2026-11-28
 
-- `(hash)` — Run Canvas as the host UID/GID via a thin derived image,
-  preserving its named account/home and non-root entrypoint. Remove
-  recursive workspace ACL grants and retire the legacy key-read ACL.
-  Add explicit backed-up state migration and dry-run-capable repair
-  of selected workspaces' UID/GID 10001 entries; leave unrelated owners
-  and checkouts alone. Add shell regressions and opt-in disposable
-  Docker tests for bidirectional Git writes and state migration.
-- `(hash)` — Renamed the repo `dotfiles` → `factory` — README (title,
-  scope line, `mlhamel/factory.git` clone URL, `~` paths), `package.json`
-  name, `setup.sh` banner and sysctl conf `99-factory-inotify.conf`, the
-  maintenance skill dir (`opencode/skills/dotfiles` → `factory` plus
-  frontmatter), opencode AGENTS.md + README, lint.yml comment,
-  homebrew/openhands READMEs, threat-model scope, TODOs title with the
-  P3 "Repo scope / name" item checked off, and test tempdir prefixes
-  (`factory-*`). Deployed `~/.config/opencode` copy aligned. Historical
-  records (specs, earlier CHANGELOG entries, eval fixtures, `.director/`
-  runtime state) stay untouched; the git remote already points at
+- `a6eae02` — Run Canvas as the host UID/GID via a thin derived image,
+  preserving its named account/home and non-root entrypoint. Remove recursive
+  workspace ACL grants and retire the legacy key-read ACL. Add explicit
+  backed-up state migration and dry-run-capable repair of selected workspaces'
+  UID/GID 10001 entries; leave unrelated owners and checkouts alone. Add shell
+  regressions and opt-in disposable Docker tests for bidirectional Git writes
+  and state migration.
+
+- `653715d` — Renamed the repo `dotfiles` → `factory` — README (title, scope
+  line, `mlhamel/factory.git` clone URL, `~` paths), `package.json` name,
+  `setup.sh` banner and sysctl conf `99-factory-inotify.conf`, the maintenance
+  skill dir (`opencode/skills/dotfiles` → `factory` plus frontmatter), opencode
+  AGENTS.md + README, lint.yml comment, homebrew/openhands READMEs, threat-model
+  scope, TODOs title with the P3 "Repo scope / name" item checked off, and test
+  tempdir prefixes (`factory-*`). Deployed `~/.config/opencode` copy aligned.
+  Historical records (specs, earlier CHANGELOG entries, eval fixtures,
+  `.director/` runtime state) stay untouched; the git remote already points at
   `mlhamel/factory.git`.
 
-- `(hash)` — Document the end-to-end setup commands in
-  `openhands/README.md`: place the key and App ID, run `up`/`status`,
-  apply branch protection with a disposable PAT (one approval, dismiss
-  stale, code owners, `prek`/`test` checks, linear history, enforce
-  admins) and add CODEOWNERS to a repo newly opened to the app.
+- `a009b4f` — Document the end-to-end setup commands in `openhands/README.md`:
+  place the key and App ID, run `up`/`status`, apply branch protection with a
+  disposable PAT (one approval, dismiss stale, code owners, `prek`/`test`
+  checks, linear history, enforce admins) and add CODEOWNERS to a repo newly
+  opened to the app.
 
-- `(hash)` — Require owner review on every change: `.github/CODEOWNERS`
-  (`* @mlhamel`) plus branch protection on `master` — one approval,
-  dismiss stale approvals, up-to-date branches with the `prek`/`test`
-  checks, linear history, no force pushes, enforced for admins. Agent
-  pushes and human pushes both land through a reviewed PR.
+- `4d3c93f` — Require owner review on every change: `.github/CODEOWNERS`
+  (`* @mlhamel`) plus branch protection on `master` — one approval, dismiss
+  stale approvals, up-to-date branches with the `prek`/`test` checks, linear
+  history, no force pushes, enforced for admins. Agent pushes and human pushes
+  both land through a reviewed PR.
 
-- `(hash)` — Repair OpenHands startup with the optional GitHub App:
-  mount the key at `/run/openhands-github-app.pem`, outside Canvas's
-  writable `.config`; validate owner and ACL permissions without
-  rejecting the launcher's own read-only UID 10001 grant on the next
-  start. Reject incompatible existing mounts with a restart hint,
-  wait for the UI before configuration installation, surface startup
-  logs, and avoid false missing-file reports for stopped containers.
-  Shell regressions include real ACL repeatability and unsafe-ACL
+- `651bcff` — Repair OpenHands startup with the optional GitHub App: mount the
+  key at `/run/openhands-github-app.pem`, outside Canvas's writable `.config`;
+  validate owner and ACL permissions without rejecting the launcher's own
+  read-only UID 10001 grant on the next start. Reject incompatible existing
+  mounts with a restart hint, wait for the UI before configuration installation,
+  surface startup logs, and avoid false missing-file reports for stopped
+  containers. Shell regressions include real ACL repeatability and unsafe-ACL
   rejection on disposable fixtures.
-- `(hash)` — GitHub App push + PR for the Canvas agent (PR
+
+- `0c81f0b` — GitHub App push + PR for the Canvas agent (PR
   `feat/openhands-github-app-2026-11-28`): new `openhands/bin/gh-app-token`
-  helper — minted on demand, used as the container's git credential
-  helper (`gh-app-token gh <args>` for `gh pr create`); key absent →
-  `up` warns and continues, mode != 600 or missing App ID → `up` fails
-  with the fix in the message. README with the human steps.
-- `(hash)` — Migrate the OpenHands container to opencode 2.x and
-  centralize the pins (PR `feat/opencode-2x-migration-2026-11-28`):
-  `OPENCODE_VERSION=2.4.2`, `DIRECTOR_VERSION=v1.23.0`,
-  `AGENT_CANVAS_VERSION=1.46.0` live only in root `versions.env`,
-  sourced by `setup.sh`, `opencode/setup-director.sh` and
+  helper — minted on demand, used as the container's git credential helper
+  (`gh-app-token gh <args>` for `gh pr create`); key absent → `up` warns and
+  continues, mode != 600 or missing App ID → `up` fails with the fix in the
+  message. README with the human steps.
+
+- `03eea65` — Migrate the OpenHands container to opencode 2.x and centralize the
+  pins (PR `feat/opencode-2x-migration-2026-11-28`): `OPENCODE_VERSION=2.4.2`,
+  `DIRECTOR_VERSION=v1.23.0`, `AGENT_CANVAS_VERSION=1.46.0` live only in root
+  `versions.env`, sourced by `setup.sh`, `opencode/setup-director.sh` and
   `openhands/openhands.sh` (env overrides win; `measure.yml` greps
-  `OPENCODE_VERSION`). The container config becomes the v2 schema
-  (`providers` / `package` / `settings`) written for the pinned
-  binary, installed via the V2 installer (`opencode.ai/v2/install`) —
-  a leftover 1.x in the container is replaced on `up`, one that
-  survives is a hard fail, and the image tag follows
+  `OPENCODE_VERSION`). The container config becomes the v2 schema (`providers` /
+  `package` / `settings`) written for the pinned binary, installed via the V2
+  installer (`opencode.ai/v2/install`) — a leftover 1.x in the container is
+  replaced on `up`, one that survives is a hard fail, and the image tag follows
   `AGENT_CANVAS_VERSION`. `.github/dependabot.yml` now scopes to the
-  `github-actions` ecosystem: Dependabot cannot edit version strings
-  inside shell pins, and docker does not apply (no Dockerfile). The
-  pins themselves get the new weekly drift check
-  `.github/workflows/versions.yml` (npm latest for `@opencode/cli` and
-  `@openhands/agent-canvas`, newest release tag for Director; a behind
-  pin writes a summary and fails the job). Renovate with
-  `regexManagers` is the noted alternative for updating `versions.env`
-  directly, not built. Director verified against the pinned opencode:
-  `director install --opencode`, `director doctor`, and a boot-level
-  config + plugin load all exit 0. Live `openhands.sh down && up` on
-  the Framework remains the human end-to-end check.
+  `github-actions` ecosystem: Dependabot cannot edit version strings inside
+  shell pins, and docker does not apply (no Dockerfile). The pins themselves get
+  the new weekly drift check `.github/workflows/versions.yml` (npm latest for
+  `@opencode/cli` and `@openhands/agent-canvas`, newest release tag for
+  Director; a behind pin writes a summary and fails the job). Renovate with
+  `regexManagers` is the noted alternative for updating `versions.env` directly,
+  not built. Director verified against the pinned opencode:
+  `director install --opencode`, `director doctor`, and a boot-level config +
+  plugin load all exit 0. Live `openhands.sh down && up` on the Framework
+  remains the human end-to-end check.
 
 ## 2026-11-26
 
-- `(hash)` — Record stderr on failed eval runs (PR
-  `fix/measure-record-stderr-2026-11-26`): the cloud runs kept failing
-  0/5 with tokens 0 and no message — `runAgent` captured opencode's
-  stderr but `runTask` dropped it from the results. Each task's `run`
-  entry now carries `errorEvents` and, when non-empty, `stderr` (last
-  2000 chars), so the next failure shows the actual API error instead of
-  just exit 1. The key never appears there (the config carries only the
-  `{env:...}` reference). Unit tests 29 → 30 cases in
+- `60fc295` — Record stderr on failed eval runs (PR
+  `fix/measure-record-stderr-2026-11-26`): the cloud runs kept failing 0/5 with
+  tokens 0 and no message — `runAgent` captured opencode's stderr but `runTask`
+  dropped it from the results. Each task's `run` entry now carries `errorEvents`
+  and, when non-empty, `stderr` (last 2000 chars), so the next failure shows the
+  actual API error instead of just exit 1. The key never appears there (the
+  config carries only the `{env:...}` reference). Unit tests 29 → 30 cases in
   `test/eval/run.test.js`.
-- `(hash)` — First successful cloud measurement (2026-11-27 15:40
-  UTC): after the PR #38 fix, the scheduled run passed 5/5 tasks, all
-  scores 1.00, tokens 108,228 total (96,630 in / 11,598 out), cost 0,
-  ~133 s agent time (bot commit `a79debc`). The measurement loop is
-  now proven end-to-end.
 
-- `(hash)` — Provider package and settings for the cloud run (PR
+- `a79debc` — First successful cloud measurement (2026-11-27 15:40 UTC): after
+  the PR #38 fix, the scheduled run passed 5/5 tasks, all scores 1.00, tokens
+  108,228 total (96,630 in / 11,598 out), cost 0, ~133 s agent time (bot commit
+  `a79debc`). The measurement loop is now proven end-to-end.
+
+- `48dd4fe` — Provider package and settings for the cloud run (PR
   `fix/measure-provider-package-2026-11-27`): the 2026-11-27 run finally
-  surfaced the real error — `Unsupported package for
-ollama/glm-5.3-flash:` (empty package — the message ends with a bare
-  colon). `evalConfig` set the
-  endpoint under the v1 `options` key, which opencode v2 silently
-  ignores, and set no `package` at all. It now writes the v2 shape
-  from the repo's own `opencode/opencode.json`: `package:
-"aisdk:@ai-sdk/openai-compatible"` plus `settings` — cloud mode
-  `settings: { baseURL: "https://ollama.com/v1", apiKey:
-"{env:OLLAMA_API_KEY}" }`, local mode `settings: { baseURL:
-"http://localhost:11434/v1" }`. The next run will show whether the
-  key reaches the provider (a 401 would mean it doesn't) or the model
-  finally answers. Unit tests updated in place (`run.test.js` stays at
-  31 cases).
+  surfaced the real error — `Unsupported package for ollama/glm-5.3-flash:`
+  (empty package — the message ends with a bare colon). `evalConfig` set the
+  endpoint under the v1 `options` key, which opencode v2 silently ignores, and
+  set no `package` at all. It now writes the v2 shape from the repo's own
+  `opencode/opencode.json`: `package: "aisdk:@ai-sdk/openai-compatible"` plus
+  `settings` — cloud mode
+  `settings: { baseURL: "https://ollama.com/v1", apiKey: "{env:OLLAMA_API_KEY}" }`,
+  local mode `settings: { baseURL: "http://localhost:11434/v1" }`. The next run
+  will show whether the key reaches the provider (a 401 would mean it doesn't)
+  or the model finally answers. Unit tests updated in place (`run.test.js` stays
+  at 31 cases).
 
-- `(hash)` — Record the error message from the JSONL stream (PR
-  `fix/measure-record-error-2026-11-27`): the 2026-11-27 cloud run
-  still failed 0/5 with `errorEvents: 1` and no `stderr` — opencode
-  writes nothing to stderr, the API failure lives in the JSONL `error`
-  event (`error.data.message`), and the harness only counted those
-  events without reading the message. `summarizeEvents` now captures
-  the first error message (real shape `error.data.message`, with
-  `error.name` / string fallbacks, truncated to 500 chars) and each
-  task's `run` entry records it as `error`. The stub's `fail` mode now
-  emits the real opencode error shape. Unit tests 30 → 31 cases in
+- `66775cd` — Record the error message from the JSONL stream (PR
+  `fix/measure-record-error-2026-11-27`): the 2026-11-27 cloud run still failed
+  0/5 with `errorEvents: 1` and no `stderr` — opencode writes nothing to stderr,
+  the API failure lives in the JSONL `error` event (`error.data.message`), and
+  the harness only counted those events without reading the message.
+  `summarizeEvents` now captures the first error message (real shape
+  `error.data.message`, with `error.name` / string fallbacks, truncated to 500
+  chars) and each task's `run` entry records it as `error`. The stub's `fail`
+  mode now emits the real opencode error shape. Unit tests 30 → 31 cases in
   `test/eval/run.test.js`.
 
-- `(hash)` — Trailing newline on eval results JSON (PR
-  `fix/measure-results-newline-2026-11-26`): the harness wrote the
-  results file with `JSON.stringify` and no trailing newline, so every
-  bot commit re-broke prettier (Mathieu hand-fixed two files in
-  `39b4df4`, the next run broke it again on the new file). `runAll` now
-  writes the JSON with a trailing newline, the committed
-  `2026-11-26-ollama-glm-5-3-flash.json` is fixed the same way, and a
-  test asserts the results file ends with `\n` (assertion added to the
+- `26cab86` — Trailing newline on eval results JSON (PR
+  `fix/measure-results-newline-2026-11-26`): the harness wrote the results file
+  with `JSON.stringify` and no trailing newline, so every bot commit re-broke
+  prettier (Mathieu hand-fixed two files in `39b4df4`, the next run broke it
+  again on the new file). `runAll` now writes the JSON with a trailing newline,
+  the committed `2026-11-26-ollama-glm-5-3-flash.json` is fixed the same way,
+  and a test asserts the results file ends with `\n` (assertion added to the
   existing results-file test; `run.test.js` stays at 29 cases).
-- `(hash)` — Cloud model names for the scheduled measurement (PR
-  `fix/measure-cloud-model-names-2026-11-26`): the first dispatched cloud
-  runs failed 0/5 (tokens 0, ~2 s) because the harness sent the local
-  `:cloud` model names to the direct API, which only knows names without
-  `:cloud` (verified against the live `https://ollama.com/v1/models`
-  list — 25 models, zero `:cloud` ids). `resolveModel`
-  (`eval/run.mjs`) now translates the id to its cloud name whenever
-  `OLLAMA_API_KEY` is set (`glm-5.3-flash:cloud` → `glm-5.3-flash`,
-  `gemma4:cloud` → `gemma4:31b`) and the harness uses the resolved name
-  for the config, the `-m` flag, the results file and the history, pinning
-  only the cloud models in cloud mode; without the key everything is
-  unchanged. A bare `glm-5.3-flash` (no `ollama/` prefix) also fails — it
-  never creates a session — so the id keeps its provider prefix. Also
-  fixed the two `history.test.js` assertions that pinned the committed
-  log to exactly the two seed entries: the bot legitimately appends real
-  runs, so they now assert the log starts with the seeds (append-only)
-  and the SUMMARY is reproducible from the current log. Unit tests
-  26 → 29 cases in `test/eval/run.test.js`.
 
-- `(hash)` — Measure ollama cloud models with a secret (PR
+- `679685e` — Cloud model names for the scheduled measurement (PR
+  `fix/measure-cloud-model-names-2026-11-26`): the first dispatched cloud runs
+  failed 0/5 (tokens 0, ~2 s) because the harness sent the local `:cloud` model
+  names to the direct API, which only knows names without `:cloud` (verified
+  against the live `https://ollama.com/v1/models` list — 25 models, zero
+  `:cloud` ids). `resolveModel` (`eval/run.mjs`) now translates the id to its
+  cloud name whenever `OLLAMA_API_KEY` is set (`glm-5.3-flash:cloud` →
+  `glm-5.3-flash`, `gemma4:cloud` → `gemma4:31b`) and the harness uses the
+  resolved name for the config, the `-m` flag, the results file and the history,
+  pinning only the cloud models in cloud mode; without the key everything is
+  unchanged. A bare `glm-5.3-flash` (no `ollama/` prefix) also fails — it never
+  creates a session — so the id keeps its provider prefix. Also fixed the two
+  `history.test.js` assertions that pinned the committed log to exactly the two
+  seed entries: the bot legitimately appends real runs, so they now assert the
+  log starts with the seeds (append-only) and the SUMMARY is reproducible from
+  the current log. Unit tests 26 → 29 cases in `test/eval/run.test.js`.
+
+- `6a22310` — Measure ollama cloud models with a secret (PR
   `feat/measure-ollama-cloud-key-2026-11-26`, implements
-  `specs/measure-ollama-cloud.md`): the `measure.yml` Measure step forwards
-  the `OLLAMA_API_KEY` repository secret into the job environment and
-  `evalConfig` (eval/run.mjs) points the pinned ollama provider at
-  `https://ollama.com/v1` with an `apiKey: "{env:OLLAMA_API_KEY}"`
-  reference whenever that env var is set — without it the written config
-  stays byte-identical and keeps pointing at the local gateway, and the
-  literal key never lands on disk. `{env:…}` expansion was verified against
-  the pinned 2.3.0 binary with a local capture server; two unit tests cover
-  the with-key and without-key config shapes (eval cases 24 → 26).
-  README and TODOs note the pending real-token end-to-end run.
+  `specs/measure-ollama-cloud.md`): the `measure.yml` Measure step forwards the
+  `OLLAMA_API_KEY` repository secret into the job environment and `evalConfig`
+  (eval/run.mjs) points the pinned ollama provider at `https://ollama.com/v1`
+  with an `apiKey: "{env:OLLAMA_API_KEY}"` reference whenever that env var is
+  set — without it the written config stays byte-identical and keeps pointing at
+  the local gateway, and the literal key never lands on disk. `{env:…}`
+  expansion was verified against the pinned 2.3.0 binary with a local capture
+  server; two unit tests cover the with-key and without-key config shapes (eval
+  cases 24 → 26). README and TODOs note the pending real-token end-to-end run.
 
-- `(hash)` — Scheduled CI measurement (PR
-  `feat/measure-gh-actions-2026-11-26`, implements
-  `specs/measure-github-actions.md`): `.github/workflows/measure.yml` runs
-  `eval/measure.mjs` on the full suite every Monday 06:00 UTC (cron
-  `0 6 * * 1`) and on `workflow_dispatch`, then commits `eval/results/`
-  back from a `measure` concurrency group (`contents: write` only). The
-  model follows a fixed precedence — dispatch input > repo **variable**
-  `EVAL_MODEL` > the default `opencode/big-pickle` (free, no gateway, no
-  key; dry-run proof: `docs-tree-sync` pass 1.00, 18157 tokens, cost 0,
-  41 s, scratch `HOME`/results, with the always-on `providers.ollama`
-  block in `eval/run.mjs` evalConfig untouched — the spec's §2
-  conditional fix was not needed). The commit-back step runs
-  `if: always()` (a failed run is still recorded), skips when nothing
-  changed, commits as `github-actions[bot]` with
+- `6d453d6` — Scheduled CI measurement (PR `feat/measure-gh-actions-2026-11-26`,
+  implements `specs/measure-github-actions.md`): `.github/workflows/measure.yml`
+  runs `eval/measure.mjs` on the full suite every Monday 06:00 UTC (cron
+  `0 6 * * 1`) and on `workflow_dispatch`, then commits `eval/results/` back
+  from a `measure` concurrency group (`contents: write` only). The model follows
+  a fixed precedence — dispatch input > repo **variable** `EVAL_MODEL` > the
+  default `opencode/big-pickle` (free, no gateway, no key; dry-run proof:
+  `docs-tree-sync` pass 1.00, 18157 tokens, cost 0, 41 s, scratch
+  `HOME`/results, with the always-on `providers.ollama` block in `eval/run.mjs`
+  evalConfig untouched — the spec's §2 conditional fix was not needed). The
+  commit-back step runs `if: always()` (a failed run is still recorded), skips
+  when nothing changed, commits as `github-actions[bot]` with
   `chore(eval): record scheduled measurement $(date +%F)` and pushes
-  `HEAD:refs/heads/<ref>`, working from schedule and dispatch alike.
-  The workflow installs opencode 2.3.0 via the **V2** installer
-  (`curl -fsSL https://opencode.ai/v2/install | bash -s -- --version 2.3.0`,
-  the same pin as `setup.sh`) — the plain `opencode.ai/install` URL is
-  V1-only, rejects v2.x, and V1 lacks the harness's
-  `--standalone/--auto/--archived` flags (verified 2026-11-26: 1.19.6
-  exits 1 in ~0.3 s with an empty transcript). `eval/README.md` gains a
-  "Scheduled measurement" section, a no-gateway note for
-  opencode-provider models in the prerequisites, and two known-limit
-  updates (`opencode run` flags now verified against the pinned 2.3.0
-  binary; real evals are manual or scheduled — CI runs the mocked
-  mechanics only and the weekly job spends only the free big-pickle
-  quota unless dispatched with a paid model). `TODOs.md`'s P1 Evals
-  entry records the outcome; `specs/README.md` already indexes the spec
-  and the spec itself stays `status: draft`.
+  `HEAD:refs/heads/<ref>`, working from schedule and dispatch alike. The
+  workflow installs opencode 2.3.0 via the **V2** installer
+  (`curl -fsSL https://opencode.ai/v2/install | bash -s -- --version 2.3.0`, the
+  same pin as `setup.sh`) — the plain `opencode.ai/install` URL is V1-only,
+  rejects v2.x, and V1 lacks the harness's `--standalone/--auto/--archived`
+  flags (verified 2026-11-26: 1.19.6 exits 1 in ~0.3 s with an empty
+  transcript). `eval/README.md` gains a "Scheduled measurement" section, a
+  no-gateway note for opencode-provider models in the prerequisites, and two
+  known-limit updates (`opencode run` flags now verified against the pinned
+  2.3.0 binary; real evals are manual or scheduled — CI runs the mocked
+  mechanics only and the weekly job spends only the free big-pickle quota unless
+  dispatched with a paid model). `TODOs.md`'s P1 Evals entry records the
+  outcome; `specs/README.md` already indexes the spec and the spec itself stays
+  `status: draft`.
 
-- `(hash)` — Measurement v1: eval history + trend summary (PR
-  `feat/measure-eval-2026-11-26`, implements
-  `specs/measure-eval-v1.md`): `eval/history.mjs` defines the run entry
-  schema (ts, agent, model, task, score, per-check pass map, tokens,
-  duration, source, note) and owns two artifacts — the append-only log
-  `eval/results/history.jsonl` (one JSON object per line, never
-  rewritten or deduped) and `eval/results/SUMMARY.md`, a pure
-  re-render of the log (per-run table plus mean score per agent ×
-  model × task, nulls as `—`); anything that wants to chart the
-  history consumes the log, not the summary.
-  `eval/measure.mjs` wraps the runner with the same flags/env to run
-  the tasks, then assert the score, append one entry per task, and
-  regenerate the summary — a failed run is still recorded, exit 1
-  either way. `eval/record.mjs` records runs done by hand outside the
-  harness (OpenHands) with the same schema. New test suite
-  `test/eval/history.test.js` covers the schema, the append-only log,
-  summary/trend rendering and both CLIs against a stub opencode.
-  The log is seeded with the two same-day `docs-tree-sync` baselines:
-  opencode 3/3, 18372 in / 3886 out, 18.8s; openhands 3/3, tokens
-  unknown (164128 total, mostly cached). `eval/README.md` gains the
-  new files under Layout and a "Measuring over time" section.
+- `7717904` — Measurement v1: eval history + trend summary (PR
+  `feat/measure-eval-2026-11-26`, implements `specs/measure-eval-v1.md`):
+  `eval/history.mjs` defines the run entry schema (ts, agent, model, task,
+  score, per-check pass map, tokens, duration, source, note) and owns two
+  artifacts — the append-only log `eval/results/history.jsonl` (one JSON object
+  per line, never rewritten or deduped) and `eval/results/SUMMARY.md`, a pure
+  re-render of the log (per-run table plus mean score per agent × model × task,
+  nulls as `—`); anything that wants to chart the history consumes the log, not
+  the summary. `eval/measure.mjs` wraps the runner with the same flags/env to
+  run the tasks, then assert the score, append one entry per task, and
+  regenerate the summary — a failed run is still recorded, exit 1 either way.
+  `eval/record.mjs` records runs done by hand outside the harness (OpenHands)
+  with the same schema. New test suite `test/eval/history.test.js` covers the
+  schema, the append-only log, summary/trend rendering and both CLIs against a
+  stub opencode. The log is seeded with the two same-day `docs-tree-sync`
+  baselines: opencode 3/3, 18372 in / 3886 out, 18.8s; openhands 3/3, tokens
+  unknown (164128 total, mostly cached). `eval/README.md` gains the new files
+  under Layout and a "Measuring over time" section.
 
-- `(hash)` — Specs docs: OKF frontmatter + index (PR
+- `51e8d12` — Specs docs: OKF frontmatter + index (PR
   `feat/measure-spec-2026-11-26`, follows up the same-day spec move/create
   commits): `specs/measure-eval-v1.md` gets OKF v0.3 frontmatter
-  (type/title/description/tags/timestamps, `status: draft`, `generated.by`
-  set to `human:mlhamel`, three `sources` with `../` relative paths into
-  `eval/`)
+  (type/title/description/tags/timestamps, `status: draft`, `generated.by` set
+  to `human:mlhamel`, three `sources` with `../` relative paths into `eval/`)
   and a `## Citations` section — H2 is a deliberate deviation from OKF's
-  `# Citations` because MD025 requires a single H1 and the doc already
-  leads with its title; the shared `.markdownlint-cli2.jsonc` sets
-  `MD025.front_matter_title: ""` so frontmatter titles don't collide
-  with the doc H1; token figures are flagged as reported-by-session with
-  no committed artifact backing them. New
-  `specs/README.md` indexes the spec and the root README links it.
+  `# Citations` because MD025 requires a single H1 and the doc already leads
+  with its title; the shared `.markdownlint-cli2.jsonc` sets
+  `MD025.front_matter_title: ""` so frontmatter titles don't collide with the
+  doc H1; token figures are flagged as reported-by-session with no committed
+  artifact backing them. New `specs/README.md` indexes the spec and the root
+  README links it.
 
-- `(hash)` — Agent file-ownership rule (PR
-  `feat/measure-spec-2026-11-26`): `opencode/AGENTS.md` gains a "File
-  ownership" section — when an agent runs as a different uid than the
-  workspace owner (Canvas agents, uid 10001), anything it creates inherits
-  its uid and later breaks host-side pre-commit hooks and git writes (this
-  session's `specs/README.md` + `.git/config` drifted that way and needed
-  a manual chown). The rule mandates handing ownership back at creation
-  time, not commit time: capture the workspace owner once (`stat`), then
-  `sudo chown -hR <u>:<g> <new path>` right after each creation, including
-  paths git writes under `.git/`; sudo is passwordless in the canvas and
-  a no-op on the host. `bin/oh-fix` stays the manual repair for leaked
-  sessions (its `--all` sweep must stay scoped away from
-  `.opencode/node_modules`, which stays agent-owned by design).
+- `51e8d12` — Agent file-ownership rule (PR `feat/measure-spec-2026-11-26`):
+  `opencode/AGENTS.md` gains a "File ownership" section — when an agent runs as
+  a different uid than the workspace owner (Canvas agents, uid 10001), anything
+  it creates inherits its uid and later breaks host-side pre-commit hooks and
+  git writes (this session's `specs/README.md` + `.git/config` drifted that way
+  and needed a manual chown). The rule mandates handing ownership back at
+  creation time, not commit time: capture the workspace owner once (`stat`),
+  then `sudo chown -hR <u>:<g> <new path>` right after each creation, including
+  paths git writes under `.git/`; sudo is passwordless in the canvas and a no-op
+  on the host. `bin/oh-fix` stays the manual repair for leaked sessions (its
+  `--all` sweep must stay scoped away from `.opencode/node_modules`, which stays
+  agent-owned by design).
 
-- `(hash)` — OpenHands setup: config dir + output limit (PR
-  `fix/openhands-config-output-2026-11-26`, follow-up to PR #21, which
-  merged before these two fixes landed on its branch): `install_config`
-  now creates the destination directory (`mkdir -p`) before `docker cp`
-  — a fresh container has no `.config/opencode/` yet (opencode creates
-  it on first run) and the copy fails without it — and the embedded
-  config pins `limit.output` (65536) on every model. Opencode 1.19.6
-  rejects a config with only `limit.context` ("Configuration is
-  invalid … Missing key …limit.output") and exits before the ACP
-  handshake, which surfaced as "Failed to start ACP server: Connection
+- `8d22ab8` — OpenHands setup: config dir + output limit (PR
+  `fix/openhands-config-output-2026-11-26`, follow-up to PR #21, which merged
+  before these two fixes landed on its branch): `install_config` now creates the
+  destination directory (`mkdir -p`) before `docker cp` — a fresh container has
+  no `.config/opencode/` yet (opencode creates it on first run) and the copy
+  fails without it — and the embedded config pins `limit.output` (65536) on
+  every model. Opencode 1.19.6 rejects a config with only `limit.context`
+  ("Configuration is invalid … Missing key …limit.output") and exits before the
+  ACP handshake, which surfaced as "Failed to start ACP server: Connection
   closed". The `openhands-up` shell case now asserts the `mkdir -p` +
   `docker cp` + `chown` and the `output` limit.
 
-- `(hash)` — OpenHands setup: config copied, not mounted (PR
-  `fix/openhands-config-copy-2026-11-26`): the first live run of
-  `openhands.sh` failed — agent-canvas refused to start, "Browser config
-  directory is not writable: /home/openhands/.config". The bind-mount of
-  the config file into `.config` made that directory non-writable for
-  uid 10001. The config is now copied into the container (`docker cp` +
-  `chown 10001:10001`) on every `up` instead of mounted, so a recreated
-  container always gets the current config and the image's
-  `.config/opencode/` (node_modules and friends) stays intact. The
-  `openhands-up` shell case now asserts the `docker cp` + `chown`
-  instead of the read-only mount.
+- `7373c8e` — OpenHands setup: config copied, not mounted (PR
+  `fix/openhands-config-copy-2026-11-26`): the first live run of `openhands.sh`
+  failed — agent-canvas refused to start, "Browser config directory is not
+  writable: /home/openhands/.config". The bind-mount of the config file into
+  `.config` made that directory non-writable for uid 10001. The config is now
+  copied into the container (`docker cp` + `chown 10001:10001`) on every `up`
+  instead of mounted, so a recreated container always gets the current config
+  and the image's `.config/opencode/` (node_modules and friends) stays intact.
+  The `openhands-up` shell case now asserts the `docker cp` + `chown` instead of
+  the read-only mount.
 
-- `(hash)` — OpenHands one-command setup (PR
-  `feat/openhands-setup-2026-11-26`): `openhands/openhands.sh` brings up
-  Agent Canvas fully configured — ACL for the container user (uid 10001,
-  recursive + default) on the projects dir and the persistent opencode
-  dir, a container opencode config (Ollama provider →
-  `host.docker.internal:11434`, the 9 gateway models pinned, GLM-5.3-Flash
-  first) mounted read-only, the container started detached
-  (`openhands-canvas`, image 1.43.0, state volume + projects + persistent
-  `~/.local/share/openhands/opencode` + config), opencode installed inside
-  when missing (the install lands in the persistent dir, so it is a
-  one-time cost), and a health check on the UI. The embedded config uses
-  the opencode v1 schema (`provider` / `npm` / `options`) because the
-  install script provides 1.19.6; a 2.x container binary would need the
-  v2 schema (`providers` / `package` / `settings`). The ACP preset
-  (Custom, `opencode acp`, `ollama/glm-5.3-flash:cloud`) stays a one-time
-  UI setting — there is no stable API to pre-seed it — but it persists in
-  the state volume. `up` is idempotent; `down` / `status` / `restart` /
-  `help` included. Tests: 3 new `openhands-*` shell cases (help, stubbed
-  `up`, stubbed `status`); shell harness 40 → 43. The Docker steps are
-  not covered by the harness (stub `docker`) — the first live run on the
-  Framework is the real test.
+- `b7d31fa` — OpenHands one-command setup (PR
+  `feat/openhands-setup-2026-11-26`): `openhands/openhands.sh` brings up Agent
+  Canvas fully configured — ACL for the container user (uid 10001, recursive +
+  default) on the projects dir and the persistent opencode dir, a container
+  opencode config (Ollama provider → `host.docker.internal:11434`, the 9 gateway
+  models pinned, GLM-5.3-Flash first) mounted read-only, the container started
+  detached (`openhands-canvas`, image 1.43.0, state volume + projects +
+  persistent `~/.local/share/openhands/opencode` + config), opencode installed
+  inside when missing (the install lands in the persistent dir, so it is a
+  one-time cost), and a health check on the UI. The embedded config uses the
+  opencode v1 schema (`provider` / `npm` / `options`) because the install script
+  provides 1.19.6; a 2.x container binary would need the v2 schema (`providers`
+  / `package` / `settings`). The ACP preset (Custom, `opencode acp`,
+  `ollama/glm-5.3-flash:cloud`) stays a one-time UI setting — there is no stable
+  API to pre-seed it — but it persists in the state volume. `up` is idempotent;
+  `down` / `status` / `restart` / `help` included. Tests: 3 new `openhands-*`
+  shell cases (help, stubbed `up`, stubbed `status`); shell harness 40 → 43. The
+  Docker steps are not covered by the harness (stub `docker`) — the first live
+  run on the Framework is the real test.
 
-- `(hash)` — eval harness fixes (PR `feat/eval-harness-fix-2026-11-26`):
-  the four bugs the November eval comparison exposed — tokens and cost
-  are now read from `event.part` on `step_finish` (opencode 2.4.1 nests
-  usage there; the top-level fields stay as a fallback, never summed),
-  the generated `opencode.json` pins the gateway model list
-  (`providers.ollama`, 9 models, `limit.context` 65536 each) so `:cloud`
-  models resolve under a scratch HOME, the agent spawn drops `OLDPWD`
-  and sets `PWD` to the scratch workdir, and a live-repo guard snapshots
-  the repo (HEAD + `git status --untracked-files=all`) around each task
-  and fails the task when the live repo moved — the harness's own
-  transcript writes are excluded, and the guard skips instead of
-  failing when the repo state cannot be read. Tests: 15 → 24 eval cases
-  (pinned config, `event.part` tokens, agent env, guard pass/trip/
-  transcripts).
+- `e8d0e5d` — eval harness fixes (PR `feat/eval-harness-fix-2026-11-26`): the
+  four bugs the November eval comparison exposed — tokens and cost are now read
+  from `event.part` on `step_finish` (opencode 2.4.1 nests usage there; the
+  top-level fields stay as a fallback, never summed), the generated
+  `opencode.json` pins the gateway model list (`providers.ollama`, 9 models,
+  `limit.context` 65536 each) so `:cloud` models resolve under a scratch HOME,
+  the agent spawn drops `OLDPWD` and sets `PWD` to the scratch workdir, and a
+  live-repo guard snapshots the repo (HEAD + `git status --untracked-files=all`)
+  around each task and fails the task when the live repo moved — the harness's
+  own transcript writes are excluded, and the guard skips instead of failing
+  when the repo state cannot be read. Tests: 15 → 24 eval cases (pinned config,
+  `event.part` tokens, agent env, guard pass/trip/ transcripts).
 
 ## 2026-11-25
 
-- `(hash)` — `bin/oh-fix` (PR `feat/oh-fix-2026-11-25`): the OpenHands
+- `3772605` — `bin/oh-fix` (PR `feat/oh-fix-2026-11-25`): the OpenHands
   post-task ownership fix, versioned and installed by the bootstrap —
-  `opencode/bin/oh-fix` retakes files the Canvas agent (uid 10001) left
-  behind in a mounted workspace (`OH_FIX_ROOT`, default
-  `~/src/github.com/mlhamel`) and repairs executable bits the way the
-  `check-executables-have-shebangs` hook expects (text without a shebang
-  loses `+x`, a script with one gains it); `opencode/install.sh` symlinks
-  it into `~/.local/bin` (with a `chmod +x` that repairs the mode when the
-  file landed 644 from an API push, and a guard so a missing tool never
-  fails the bootstrap) and `opencode/README.md` lists it in the `bin/`
-  tree. Tests: 4 new `oh-fix-*` shell cases (happy path, dry-run, refusal
-  outside the root, no-args repo detection) plus a symlink assertion in
+  `opencode/bin/oh-fix` retakes files the Canvas agent (uid 10001) left behind
+  in a mounted workspace (`OH_FIX_ROOT`, default `~/src/github.com/mlhamel`) and
+  repairs executable bits the way the `check-executables-have-shebangs` hook
+  expects (text without a shebang loses `+x`, a script with one gains it);
+  `opencode/install.sh` symlinks it into `~/.local/bin` (with a `chmod +x` that
+  repairs the mode when the file landed 644 from an API push, and a guard so a
+  missing tool never fails the bootstrap) and `opencode/README.md` lists it in
+  the `bin/` tree. Tests: 4 new `oh-fix-*` shell cases (happy path, dry-run,
+  refusal outside the root, no-args repo detection) plus a symlink assertion in
   the `setup-*` cases; shell harness 36 → 40.
 
 ## 2026-11-24
 
-- `(hash)` — TODOs: new "Agent cloud/async — OpenHands" section (PR
+- `9e28099` — TODOs: new "Agent cloud/async — OpenHands" section (PR
   `fix/openhands-todo-section-2026-11-25`): from the AI software factory
-  landscape tour (2026-11-25), the trial plan for OpenHands Agent Canvas
-  as the factory's async agent — local Docker trial, eval comparison
-  against opencode, the ACP option, a dedicated always-on PC, and the
-  adopt-or-drop decision.
+  landscape tour (2026-11-25), the trial plan for OpenHands Agent Canvas as the
+  factory's async agent — local Docker trial, eval comparison against opencode,
+  the ACP option, a dedicated always-on PC, and the adopt-or-drop decision.
 
-- `(hash)` — Pre-commit: exclude `.opencode/` from the markdownlint hook
-  (PR `fix/precommit-exclude-opencode-2026-11-24`): the `markdownlint-cli2`
-  hook had no `exclude`, so its `**/*.md` glob swept the untracked scratch
-  file `.opencode/STATE.md` and blocked a commit on opencode's own state,
-  not on the changes. The hook now excludes `^\.opencode/` in
-  `.pre-commit-config.yaml` and the glob list in `.markdownlint-cli2.jsonc`
-  gains `!.opencode/**`. Verified: a dirty `STATE.md` is ignored while a
-  real violation in another `.md` is still caught (50 files, 0 issues on a
-  clean tree).
+- `71eff84` — Pre-commit: exclude `.opencode/` from the markdownlint hook (PR
+  `fix/precommit-exclude-opencode-2026-11-24`): the `markdownlint-cli2` hook had
+  no `exclude`, so its `**/*.md` glob swept the untracked scratch file
+  `.opencode/STATE.md` and blocked a commit on opencode's own state, not on the
+  changes. The hook now excludes `^\.opencode/` in `.pre-commit-config.yaml` and
+  the glob list in `.markdownlint-cli2.jsonc` gains `!.opencode/**`. Verified: a
+  dirty `STATE.md` is ignored while a real violation in another `.md` is still
+  caught (50 files, 0 issues on a clean tree).
 
-- `(hash)` — Shared classify() helper (PR
+- `12060e4` — Shared classify() helper (PR
   `fix/shared-classify-helper-2026-11-24`): `opencode/lib/session-classify.js`
   is the one shared helper for `director.js`, `review-enforcer.js` and
-  `session-nudger.js` — session classification (child/top/foreign/unknown)
-  plus the server-wide event subscription, which the three plugins each
-  reimplemented and had already diverged on. Converged: a turn ends on
-  succeeded, interrupted OR failed (director's Stop now fires and the
-  nudger now counts on failed turns), and the event loop is guarded twice
-  everywhere (per-event catch plus an outer catch around the stream). The
-  helper lives in `opencode/lib/`, not `plugins/` — opencode loads every
-  file under `plugins/` as a plugin. Tests: new
-  `test/plugins/session-classify.test.js` (15 cases); plugin suites grow
-  63 → 83, eval 15/15, profiles 12/12, shell harness 24/24.
-  `session-logger.js` keeps its own narrower `isChild` (follow-up
-  candidate).
+  `session-nudger.js` — session classification (child/top/foreign/unknown) plus
+  the server-wide event subscription, which the three plugins each reimplemented
+  and had already diverged on. Converged: a turn ends on succeeded, interrupted
+  OR failed (director's Stop now fires and the nudger now counts on failed
+  turns), and the event loop is guarded twice everywhere (per-event catch plus
+  an outer catch around the stream). The helper lives in `opencode/lib/`, not
+  `plugins/` — opencode loads every file under `plugins/` as a plugin. Tests:
+  new `test/plugins/session-classify.test.js` (15 cases); plugin suites grow 63
+  → 83, eval 15/15, profiles 12/12, shell harness 24/24. `session-logger.js`
+  keeps its own narrower `isChild` (follow-up candidate).
 
-- `(hash)` — Git push rules fix (PR
-  `fix/git-push-rules-2026-11-24`): the blanket `git push *` deny from
-  the threat-model v1 broke the factory flow (agents must push branches
-  and open PRs). `policies` and the `feature` / `infra` profiles now
-  deny only the dangerous shapes — force-push, delete, push to
-  `master` / `main`, bulk push — while branch pushes stay allowed (on
-  `ask` in the profiles); `explore` and the eval runner keep the
-  blanket deny. Threat model updated: push patterns are best-effort
-  (abbreviated long options, `git -c ... push`, bare `git push` on
-  `master` all evade them) — GitHub branch protection on `master` is
-  the control that actually guarantees nothing lands there, and the PR
-  could not verify its status from the VM (check the repo settings).
-  Profile tests grow 10 → 12 cases.
+- `88264ba` — Git push rules fix (PR `fix/git-push-rules-2026-11-24`): the
+  blanket `git push *` deny from the threat-model v1 broke the factory flow
+  (agents must push branches and open PRs). `policies` and the `feature` /
+  `infra` profiles now deny only the dangerous shapes — force-push, delete, push
+  to `master` / `main`, bulk push — while branch pushes stay allowed (on `ask`
+  in the profiles); `explore` and the eval runner keep the blanket deny. Threat
+  model updated: push patterns are best-effort (abbreviated long options,
+  `git -c ... push`, bare `git push` on `master` all evade them) — GitHub branch
+  protection on `master` is the control that actually guarantees nothing lands
+  there, and the PR could not verify its status from the VM (check the repo
+  settings). Profile tests grow 10 → 12 cases.
 
-- `(hash)` — Sandbox / threat model (PR
-  `fix/sandbox-threat-model-2026-11-24`): `docs/threat-model.md`
-  (assets, adversaries, the seven-rule never-list, enforcement layers,
-  known holes, v2 OS sandbox) and three per-project profiles in
-  `opencode/profiles/` (`explore` read-only, `feature` default, `infra`
-  with a narrow sudo allowlist), all carrying the never-list and guarded
-  by `test/profiles/profiles.test.js` (10 cases). The global
-  `opencode.json` gains the secret `read` / `external_directory`
-  denies, the `git push *` deny, and a `policies` hard-deny for the
-  shell half of the never-list (documented in the official V2
-  permissions doc and valid against the live config schema; verify with
-  `opencode debug config` on 2.3.0 before relying on it). The eval
-  runner's generated config carries the never-list too. Verified
-  against the current official docs: a shell pattern ending in a space
-  plus `*` also matches the bare command (the PR #2 note that said
-  otherwise was wrong), and the default `external_directory` policy is
-  allow, not ask. opencode 2.3.0 core has no native OS sandbox — that
-  is v2 (`opencode-sandbox` / `universal-opencode-sandbox` plugins,
-  bubblewrap / sandbox-exec). CI needs one line from a real clone
-  (`node --test test/profiles/*.test.js` in the `test` job): the API
-  refuses workflow files (403).
+- `990addc` — Sandbox / threat model (PR `fix/sandbox-threat-model-2026-11-24`):
+  `docs/threat-model.md` (assets, adversaries, the seven-rule never-list,
+  enforcement layers, known holes, v2 OS sandbox) and three per-project profiles
+  in `opencode/profiles/` (`explore` read-only, `feature` default, `infra` with
+  a narrow sudo allowlist), all carrying the never-list and guarded by
+  `test/profiles/profiles.test.js` (10 cases). The global `opencode.json` gains
+  the secret `read` / `external_directory` denies, the `git push *` deny, and a
+  `policies` hard-deny for the shell half of the never-list (documented in the
+  official V2 permissions doc and valid against the live config schema; verify
+  with `opencode debug config` on 2.3.0 before relying on it). The eval runner's
+  generated config carries the never-list too. Verified against the current
+  official docs: a shell pattern ending in a space plus `*` also matches the
+  bare command (the PR #2 note that said otherwise was wrong), and the default
+  `external_directory` policy is allow, not ask. opencode 2.3.0 core has no
+  native OS sandbox — that is v2 (`opencode-sandbox` /
+  `universal-opencode-sandbox` plugins, bubblewrap / sandbox-exec). CI needs one
+  line from a real clone (`node --test test/profiles/*.test.js` in the `test`
+  job): the API refuses workflow files (403).
 
-- `(hash)` — Evals v1 — reference tasks harness (PR `fix/evals-v1-2026-11-24`):
-  `eval/run.mjs` (node ESM, no deps) runs each reference task in a scratch
-  copy through
-  `opencode run --standalone --auto --archived --format json -m <model>`,
-  scores with deterministic checks only (no LLM-as-judge), and writes
-  `eval/results/<date>-<model-slug>.json`. 5 reference tasks (planted
-  one-line bugs, missing test cases, docs tree sync, Darwin services
-  fail case); discrimination validated without a model (checks fail on
-  the fixture as-shipped, pass on a manually-fixed copy). Self-tests
-  `test/eval/run.test.js` (15 cases, stub opencode); CI runs the mocked
-  mechanics only, real evals are
-  manual. `modelDigest` is null in v1 (no reliable digest for ollama
-  `:cloud` models — see Run reproducibility). Known limit: the
-  `opencode run` flags were verified against current docs, not the
-  pinned 2.3.0 binary — re-check with `opencode run --help` before a
-  real eval. Note: the API push of the first commit reset all eight
-  `.sh` files to mode 644 (same blobs, mode only) — the mode-only
-  commit `7273c95` on this branch restores `+x`, and CI went green
+- `b355acd` — Evals v1 — reference tasks harness (PR `fix/evals-v1-2026-11-24`):
+  `eval/run.mjs` (node ESM, no deps) runs each reference task in a scratch copy
+  through
+  `opencode run --standalone --auto --archived --format json -m <model>`, scores
+  with deterministic checks only (no LLM-as-judge), and writes
+  `eval/results/<date>-<model-slug>.json`. 5 reference tasks (planted one-line
+  bugs, missing test cases, docs tree sync, Darwin services fail case);
+  discrimination validated without a model (checks fail on the fixture
+  as-shipped, pass on a manually-fixed copy). Self-tests `test/eval/run.test.js`
+  (15 cases, stub opencode); CI runs the mocked mechanics only, real evals are
+  manual. `modelDigest` is null in v1 (no reliable digest for ollama `:cloud`
+  models — see Run reproducibility). Known limit: the `opencode run` flags were
+  verified against current docs, not the pinned 2.3.0 binary — re-check with
+  `opencode run --help` before a real eval. Note: the API push of the first
+  commit reset all eight `.sh` files to mode 644 (same blobs, mode only) — the
+  mode-only commit `7273c95` on this branch restores `+x`, and CI went green
   after it.
 
-- `(hash)` — macOS bootstrap parity (PR `fix/macos-bootstrap-2026-11-24`):
-  `setup.sh` now runs `brew bundle` on Darwin instead of printing a
-  manual hint (WARN + continue when Homebrew is missing or the bundle
-  fails, so a packages failure never aborts the bootstrap);
-  `setup-ollama.sh` installs ollama via Homebrew and starts the gateway
-  with `brew services start ollama`, keeping the manual hint + exit 0
-  only when Homebrew is absent. The Brewfile gains the bootstrap
-  dependencies (`python`, `jq`, `ollama`) and the `docker` cask is
-  renamed `docker-desktop` (the bare `docker` token is a deprecated
-  alias); the 2022 `Brewfile.lock.json` (Monterey, Homebrew 3.6.7) is
-  deleted — `brew bundle` regenerates it on first run. Director needs no
-  change: the fork installer maps `darwin/arm64`/`darwin/amd64` and
-  upstream v1.23.0 ships both tarballs. Shell harness 17 → 24 cases
-  (Darwin simulated with a stub `uname`; `node --test` unchanged at 63).
-  Known limit: no run on a real Mac yet — the first macOS bootstrap is
-  still to be validated by hand.
+- `1eecb80` — macOS bootstrap parity (PR `fix/macos-bootstrap-2026-11-24`):
+  `setup.sh` now runs `brew bundle` on Darwin instead of printing a manual hint
+  (WARN + continue when Homebrew is missing or the bundle fails, so a packages
+  failure never aborts the bootstrap); `setup-ollama.sh` installs ollama via
+  Homebrew and starts the gateway with `brew services start ollama`, keeping the
+  manual hint + exit 0 only when Homebrew is absent. The Brewfile gains the
+  bootstrap dependencies (`python`, `jq`, `ollama`) and the `docker` cask is
+  renamed `docker-desktop` (the bare `docker` token is a deprecated alias); the
+  2022 `Brewfile.lock.json` (Monterey, Homebrew 3.6.7) is deleted —
+  `brew bundle` regenerates it on first run. Director needs no change: the fork
+  installer maps `darwin/arm64`/`darwin/amd64` and upstream v1.23.0 ships both
+  tarballs. Shell harness 17 → 24 cases (Darwin simulated with a stub `uname`;
+  `node --test` unchanged at 63). Known limit: no run on a real Mac yet — the
+  first macOS bootstrap is still to be validated by hand.
 
-- `(hash)` — Automatic cloud fallback (PR `fix/cloud-fallback-2026-11-24`):
-  opencode 2.3.0 has no native fallback chain — only a catalog default
-  ("falls back to the newest available supported model",
-  opencode.ai/docs/models) — so the fallback is a new plugin
-  `opencode/plugins/cloud-fallback.js` built on the V2 `retry` hook +
-  `switchModel` (opencode.ai/docs/build/plugins/server; same pattern as
-  the community failover plugins, implemented locally with zero
-  dependencies). A failed call on an ollama `:cloud` model whose error
-  reads as cloud-unavailable (gateway down, model not registered / not
-  signed in; 401/402/403/404/502/503/504 or network/not-found/auth
-  text) switches the session to local `ollama/qwen3:4b` and retries the
-  same step, with a one-shot notice prompt; 429 and other errors are
-  left to OpenCode's built-in retry. On the next user message the plugin
-  probes `GET /api/tags` (2s timeout) and switches back to the primary
-  cloud model when it is listed again; a manual model change while
-  fallen back clears the state, and `session.deleted` drops it. Opt out
-  with `CLOUD_FALLBACK=0`; tune with `CLOUD_FALLBACK_MODEL`,
+- `ce25e09` — Automatic cloud fallback (PR `fix/cloud-fallback-2026-11-24`):
+  opencode 2.3.0 has no native fallback chain — only a catalog default ("falls
+  back to the newest available supported model", opencode.ai/docs/models) — so
+  the fallback is a new plugin `opencode/plugins/cloud-fallback.js` built on the
+  V2 `retry` hook + `switchModel` (opencode.ai/docs/build/plugins/server; same
+  pattern as the community failover plugins, implemented locally with zero
+  dependencies). A failed call on an ollama `:cloud` model whose error reads as
+  cloud-unavailable (gateway down, model not registered / not signed in;
+  401/402/403/404/502/503/504 or network/not-found/auth text) switches the
+  session to local `ollama/qwen3:4b` and retries the same step, with a one-shot
+  notice prompt; 429 and other errors are left to OpenCode's built-in retry. On
+  the next user message the plugin probes `GET /api/tags` (2s timeout) and
+  switches back to the primary cloud model when it is listed again; a manual
+  model change while fallen back clears the state, and `session.deleted` drops
+  it. Opt out with `CLOUD_FALLBACK=0`; tune with `CLOUD_FALLBACK_MODEL`,
   `CLOUD_FALLBACK_GATEWAY`, `CLOUD_FALLBACK_TIMEOUT_MS`.
-  `cloud-fallback.test.js` adds 19 cases (44 → 63 plugin cases) and the
-  mock gains a `switchModel` recorder; the shell harness is unchanged
-  (17/17, no shell files touched). Known limits: a slow-but-alive cloud
-  is not detected (only failures trigger the hook); a failed title /
-  compaction call can trigger a session-level switch; the switch-back
-  assumes registered cloud models show up in `/api/tags` (the inventory
-  behind `ollama list`) — a wrong "yes" self-corrects on the next failed
-  call. The "second provider (Z.ai direct)" half of the TODO item is
-  not done.
+  `cloud-fallback.test.js` adds 19 cases (44 → 63 plugin cases) and the mock
+  gains a `switchModel` recorder; the shell harness is unchanged (17/17, no
+  shell files touched). Known limits: a slow-but-alive cloud is not detected
+  (only failures trigger the hook); a failed title / compaction call can trigger
+  a session-level switch; the switch-back assumes registered cloud models show
+  up in `/api/tags` (the inventory behind `ollama list`) — a wrong "yes"
+  self-corrects on the next failed call. The "second provider (Z.ai direct)"
+  half of the TODO item is not done.
 
-- `(hash)` — director.js portability + overwrite detection (PR
-  `fix/director-portability-2026-11-24`): the fallback binary tier no
-  longer hardcodes a personal home path — it resolves from `DIRECTOR_BIN`
-  / PATH / `~/.local/bin` / `~/.claude/director/bin`, all derived from
-  `$HOME` (`process.env.HOME` with an `os.homedir()` fallback), with a
+- `df2c139` — director.js portability + overwrite detection (PR
+  `fix/director-portability-2026-11-24`): the fallback binary tier no longer
+  hardcodes a personal home path — it resolves from `DIRECTOR_BIN` / PATH /
+  `~/.local/bin` / `~/.claude/director/bin`, all derived from `$HOME`
+  (`process.env.HOME` with an `os.homedir()` fallback), with a
   `DIRECTOR_FALLBACK_BIN` override for the fallback tier; the stale comment
-  about an installer placeholder substitution (which the committed code
-  never used) is replaced by the real resolution. Overwrite detection is a
-  CI tripwire: a test asserts the plugin source still carries its `V2
-STOPGAP PORT` marker and no hardcoded home path, so a silent replacement
-  of the managed file by `director install --opencode` fails CI (the plugin
-  itself writes no files, so there is nothing to guard at runtime).
-  `director.test.js` grows 9 → 15 cases (HOME tiers, override precedence,
-  no-binary degrade, marker); the 10s hook timeout is untouched.
+  about an installer placeholder substitution (which the committed code never
+  used) is replaced by the real resolution. Overwrite detection is a CI
+  tripwire: a test asserts the plugin source still carries its `V2 STOPGAP PORT`
+  marker and no hardcoded home path, so a silent replacement of the managed file
+  by `director install --opencode` fails CI (the plugin itself writes no files,
+  so there is nothing to guard at runtime). `director.test.js` grows 9 → 15
+  cases (HOME tiers, override precedence, no-binary degrade, marker); the 10s
+  hook timeout is untouched.
 
-- `(hash)` — Honor `SKIP_DIRECTOR`/`SKIP_OLLAMA` in setup.sh itself (PR
-  `fix/setup-skip-2026-11-24`): `setup.sh` documented both skips in its
-  header but never tested them — it invoked `setup-director.sh` and
-  `setup-ollama.sh` directly and unconditionally, so the skips only
-  worked if the sub-scripts ran. Both steps now guard on their `SKIP_*`
-  with the same skip messages as the sub-scripts. `test/shell/run.sh`
-  grows 14 → 17 cases (both-SKIP, no-SKIP control, `SKIP_DIRECTOR`
-  only) using marker sub-scripts that fail if invoked; the guard cases
-  fail on the old `setup.sh`. Note: the API push of this commit reset
-  `setup.sh` to mode 644 again — the mode-only commit `6111e80` on
-  this branch restores `+x`.
+- `6d4955f` — Honor `SKIP_DIRECTOR`/`SKIP_OLLAMA` in setup.sh itself (PR
+  `fix/setup-skip-2026-11-24`): `setup.sh` documented both skips in its header
+  but never tested them — it invoked `setup-director.sh` and `setup-ollama.sh`
+  directly and unconditionally, so the skips only worked if the sub-scripts ran.
+  Both steps now guard on their `SKIP_*` with the same skip messages as the
+  sub-scripts. `test/shell/run.sh` grows 14 → 17 cases (both-SKIP, no-SKIP
+  control, `SKIP_DIRECTOR` only) using marker sub-scripts that fail if invoked;
+  the guard cases fail on the old `setup.sh`. Note: the API push of this commit
+  reset `setup.sh` to mode 644 again — the mode-only commit `6111e80` on this
+  branch restores `+x`.
 
-- `(hash)` — Committed tests for plugins + shell scripts (PR `fix/plugin-tests-2026-11-24`):
-  `test/plugins/` adds 38 node:test cases on a mock opencode ctx
-  (review-enforcer classification/dirty-tracking/review gate/read-only
-  deferral, session-nudger bands, session-logger vault fixture,
-  director.js against a stub binary) and `test/shell/run.sh` adds 14
-  bash cases with stub binaries + scratch HOME (ollama local/cloud split,
-  setup.sh pin/skip/drift/force, setup-director.sh pin/skip/drift); both
-  wired into CI as a `test` job in `.github/workflows/lint.yml`
-  (setup-node v7.1.0, node 24). A root `package.json` (`type: module`,
-  zero dependencies) lets node:test import the ESM plugins. The harness
-  surfaced a real bug: `setup.sh`, `opencode/setup-ollama.sh` and
-  `opencode/setup-director.sh` were mode 644 in git, so direct execution
-  failed 126 on a fresh clone — scripts are invoked via `bash` in the
-  harness; the mode-only commit `4a1eec9d` on this branch restores `+x`.
+- `dca753c` — Committed tests for plugins + shell scripts (PR
+  `fix/plugin-tests-2026-11-24`): `test/plugins/` adds 38 node:test cases on a
+  mock opencode ctx (review-enforcer classification/dirty-tracking/review
+  gate/read-only deferral, session-nudger bands, session-logger vault fixture,
+  director.js against a stub binary) and `test/shell/run.sh` adds 14 bash cases
+  with stub binaries + scratch HOME (ollama local/cloud split, setup.sh
+  pin/skip/drift/force, setup-director.sh pin/skip/drift); both wired into CI as
+  a `test` job in `.github/workflows/lint.yml` (setup-node v7.1.0, node 24). A
+  root `package.json` (`type: module`, zero dependencies) lets node:test import
+  the ESM plugins. The harness surfaced a real bug: `setup.sh`,
+  `opencode/setup-ollama.sh` and `opencode/setup-director.sh` were mode 644 in
+  git, so direct execution failed 126 on a fresh clone — scripts are invoked via
+  `bash` in the harness; the mode-only commit `4a1eec9d` on this branch restores
+  `+x`.
 
-- `(hash)` — Software-factory review fixes (PR `fix/software-factory-review-2026-11-24`):
-  `setup-ollama.sh` splits the routing table — local models are pulled
-  (hard error on failure), `:cloud` models only register their manifest
-  (warning + `ollama signin` hint on failure, since a cloud pull downloads
-  no weights); `skills/workflow/SKILL.md` `/bless` template moves to the
-  native V2 `permissions` array (`edit`/`shell`, last-match-wins); `setup.sh`
-  pins `OPENCODE_VERSION=2.3.0` (latest 2026-11-24, `--version` flag) and
-  `opencode/setup-director.sh` pins `DIRECTOR_VERSION=v1.23.0` (latest
-  upstream 2026-10-27), with drift-from-pin notes in both skip branches;
-  `TODOs.md` gains the full review backlog. Two first impressions were
-  corrected during verification: a `:cloud` pull is manifest-only and does
-  not fail as such, and the V1 `/bless` template is still normalized by
-  opencode V2 — both are alignment work, not broken-config fixes.
+- `5e9e137` — Software-factory review fixes (PR
+  `fix/software-factory-review-2026-11-24`): `setup-ollama.sh` splits the
+  routing table — local models are pulled (hard error on failure), `:cloud`
+  models only register their manifest (warning + `ollama signin` hint on
+  failure, since a cloud pull downloads no weights); `skills/workflow/SKILL.md`
+  `/bless` template moves to the native V2 `permissions` array (`edit`/`shell`,
+  last-match-wins); `setup.sh` pins `OPENCODE_VERSION=2.3.0` (latest 2026-11-24,
+  `--version` flag) and `opencode/setup-director.sh` pins
+  `DIRECTOR_VERSION=v1.23.0` (latest upstream 2026-10-27), with drift-from-pin
+  notes in both skip branches; `TODOs.md` gains the full review backlog. Two
+  first impressions were corrected during verification: a `:cloud` pull is
+  manifest-only and does not fail as such, and the V1 `/bless` template is still
+  normalized by opencode V2 — both are alignment work, not broken-config fixes.
 
 ## 2026-11-17
 
-- `d15677e` — setup.sh step 2 stops re-downloading opencode on every bootstrap: script-managed installs now print `SKIP … already installed` and leave the binary alone unless `FORCE_OPENCODE=1` (which reinstalls the latest release), winding down the always-curl self-heal from 0bbbcd4 that the V1→V2 migration made unnecessary — setup.sh was re-fetching opencode on every run, which the owner flagged as noise (`SKIP_OPENCODE=1` full-step skip and the dpkg/brew/npm hard-fail hints unchanged); verified by a 5-case PATH-sandboxed shadow harness (fresh installs once, idempotent skip zero curl calls, FORCE curls once, deb-owned exits 1 with removal hints, SKIP_OPENCODE skips) + `prek` (shellcheck/prettier), `@review` APPROVE
+- `d15677e` — setup.sh step 2 stops re-downloading opencode on every bootstrap:
+  script-managed installs now print `SKIP … already installed` and leave the
+  binary alone unless `FORCE_OPENCODE=1` (which reinstalls the latest release),
+  winding down the always-curl self-heal from 0bbbcd4 that the V1→V2 migration
+  made unnecessary — setup.sh was re-fetching opencode on every run, which the
+  owner flagged as noise (`SKIP_OPENCODE=1` full-step skip and the dpkg/brew/npm
+  hard-fail hints unchanged); verified by a 5-case PATH-sandboxed shadow harness
+  (fresh installs once, idempotent skip zero curl calls, FORCE curls once,
+  deb-owned exits 1 with removal hints, SKIP_OPENCODE skips) + `prek`
+  (shellcheck/prettier), `@review` APPROVE
 
-- `ce14c1a` — opencode.json: drop the `git push *` shell deny so agent-shell push falls under the existing `shell * → allow` base rule (owner hit `Permission denied: shell` on `git push -u origin feat/00-pr-workflow`; V2 rules are last-match-wins with configured denies absolute, so no saved approval could have overridden the deny; `rm`/`sudo`/`curl | bash`/`wget | bash` denies untouched); verified live — `opencode debug config` serves permissions without the push deny and `git push --dry-run` executes, picked up by the running service's config watcher (no reload/restart needed)
+- `ce14c1a` — opencode.json: drop the `git push *` shell deny so agent-shell
+  push falls under the existing `shell * → allow` base rule (owner hit
+  `Permission denied: shell` on `git push -u origin feat/00-pr-workflow`; V2
+  rules are last-match-wins with configured denies absolute, so no saved
+  approval could have overridden the deny;
+  `rm`/`sudo`/`curl | bash`/`wget | bash` denies untouched); verified live —
+  `opencode debug config` serves permissions without the push deny and
+  `git push --dry-run` executes, picked up by the running service's config
+  watcher (no reload/restart needed)
 
-- `035cf79` — setup.sh hardens opencode config staleness end-to-end: new step 1 raises `fs.inotify.max_user_watches` to `1048576` via an idempotent sysctl guard (SKIP when runtime ≥ target AND `/etc/sysctl.d/99-dotfiles-inotify.conf` already matches; Linux-only; WARN-not-fail with rc 0 on sudo failure; mktemp → `sudo install -m 0644` → `sudo sysctl -p`, deliberately no pipe into sudo), and the config-deploy step (now 3/6) ends with `command -v opencode && opencode reload` so the running service re-parses after every deploy instead of silently serving a stale watch — the durable fix for the 2026-11-16 ENOSPC root cause (358 `failed to subscribe` watcher failures left `~/.config/opencode` unwatched and the service serving a pre-rebalance parse); steps renumbered 1–6, `OS` hoisted; verified by a 6-case sudo-shadow harness (Darwin SKIP, persisted SKIP, raise→done, warn→rc 0, idem SKIP, live reload) + `prek` (shellcheck/prettier), `@review` APPROVE with 2 accepted minors (mktemp abort edge, /proc TOCTOU)
+- `035cf79` — setup.sh hardens opencode config staleness end-to-end: new step 1
+  raises `fs.inotify.max_user_watches` to `1048576` via an idempotent sysctl
+  guard (SKIP when runtime ≥ target AND `/etc/sysctl.d/99-dotfiles-inotify.conf`
+  already matches; Linux-only; WARN-not-fail with rc 0 on sudo failure; mktemp →
+  `sudo install -m 0644` → `sudo sysctl -p`, deliberately no pipe into sudo),
+  and the config-deploy step (now 3/6) ends with
+  `command -v opencode && opencode reload` so the running service re-parses
+  after every deploy instead of silently serving a stale watch — the durable fix
+  for the 2026-11-16 ENOSPC root cause (358 `failed to subscribe` watcher
+  failures left `~/.config/opencode` unwatched and the service serving a
+  pre-rebalance parse); steps renumbered 1–6, `OS` hoisted; verified by a 6-case
+  sudo-shadow harness (Darwin SKIP, persisted SKIP, raise→done, warn→rc 0, idem
+  SKIP, live reload) + `prek` (shellcheck/prettier), `@review` APPROVE with 2
+  accepted minors (mktemp abort edge, /proc TOCTOU)
 
 ## 2026-11-16
 
-- `(hash)` — Agent roster rebalance: the default Build agent drops to the fast/cheap tier — top-level `model` in `opencode.json` switches to `ollama/glm-5.3-flash:cloud` and `agents.plan` pins Plan to it too (Plan rode the default and had been burning the heavy `glm-5.3:cloud` on planning turns); the heavy tier becomes a named opt-in — `agents/build-flash.md` renamed to `agents/build-no-flash.md` re-pinned to `glm-5.3:cloud`, README tree/build/review sections and the token-optimization §5 routing table synced (whose titles row was stale on `glm-5.2:cloud` since 5221be2)
+- `b11be0c` — Agent roster rebalance: the default Build agent drops to the
+  fast/cheap tier — top-level `model` in `opencode.json` switches to
+  `ollama/glm-5.3-flash:cloud` and `agents.plan` pins Plan to it too (Plan rode
+  the default and had been burning the heavy `glm-5.3:cloud` on planning turns);
+  the heavy tier becomes a named opt-in — `agents/build-flash.md` renamed to
+  `agents/build-no-flash.md` re-pinned to `glm-5.3:cloud`, README
+  tree/build/review sections and the token-optimization §5 routing table synced
+  (whose titles row was stale on `glm-5.2:cloud` since 5221be2)
 
-- `0fc6b67` — /progress command ships live progress reporting server-wide: thin `commands/progress.md` trigger + `skills/progress/SKILL.md` procedure — inventory via `opencode api get /api/experimental/job` (background shells/subagents/images) and `/api/session/active` (executing sessions anywhere on the machine), self-exclusion via `$OPENCODE_SESSION_ID`, running-subagent child-session dedup, one S4-quantified line per item (kind · cmd · status · elapsed, log path / counts only when a countable marker exists), deep-dives via the shell-output window with a `/tmp/opencode` log fallback for buffered pipelines and a newest-messages probe (title, agent, `.tokens`, last activity) for subagents/sessions; `$ARGUMENTS` filters and deep-dives only the matches, zero matches fall back to what-is-running (the jobs endpoint carries in-flight jobs only, so finished items are never reconstructed); indexed in AGENTS.md toolkit + README dependency table
+- `0fc6b67` — /progress command ships live progress reporting server-wide: thin
+  `commands/progress.md` trigger + `skills/progress/SKILL.md` procedure —
+  inventory via `opencode api get /api/experimental/job` (background
+  shells/subagents/images) and `/api/session/active` (executing sessions
+  anywhere on the machine), self-exclusion via `$OPENCODE_SESSION_ID`,
+  running-subagent child-session dedup, one S4-quantified line per item (kind ·
+  cmd · status · elapsed, log path / counts only when a countable marker
+  exists), deep-dives via the shell-output window with a `/tmp/opencode` log
+  fallback for buffered pipelines and a newest-messages probe (title, agent,
+  `.tokens`, last activity) for subagents/sessions; `$ARGUMENTS` filters and
+  deep-dives only the matches, zero matches fall back to what-is-running (the
+  jobs endpoint carries in-flight jobs only, so finished items are never
+  reconstructed); indexed in AGENTS.md toolkit + README dependency table
 
-- `0118940` — apt/Aptfile: `jq` enters the regen now that it is marked manual (`/progress` dependency — `opencode api` output trimming); the regen also captured 4 machine-drift packages (libasound2-dev libudev-dev openssh-server pwgen) — regen output, machine truth
+- `0118940` — apt/Aptfile: `jq` enters the regen now that it is marked manual
+  (`/progress` dependency — `opencode api` output trimming); the regen also
+  captured 4 machine-drift packages (libasound2-dev libudev-dev openssh-server
+  pwgen) — regen output, machine truth
 
-- `5221be2` — agents: add explicit `model: ollama/glm-5.3-flash:cloud` to the `ask` agent and bump the `title` agent from glm-5.2 → glm-5.3-flash:cloud
+- `5221be2` — agents: add explicit `model: ollama/glm-5.3-flash:cloud` to the
+  `ask` agent and bump the `title` agent from glm-5.2 → glm-5.3-flash:cloud
 
 ## 2026-11-15
 
-- `0bbbcd4` — setup.sh installs OpenCode **V2**: step 1 always runs the official V2 curl installer (`https://opencode.ai/v2/install` — per docs/migrate-v1 it replaces a curl-installed V1 binary and installs the latest release; the old `opencode.ai/install` URL is V1-only and rejects v2.x, and the old skip-if-installed guard kept a V1 binary forever, surfacing as "V2 permissions are not supported by OpenCode V1"), aborts step 1 with removal hints when opencode is dpkg/brew/npm-managed (the installer replaces only curl-installed binaries), and no longer skips on re-runs so every bootstrap self-heals a stale install; `@review` REQUEST CHANGES ([major] managed-install regression, [minor] failure-tolerant version probe) → fixed → APPROVE
+- `0bbbcd4` — setup.sh installs OpenCode **V2**: step 1 always runs the official
+  V2 curl installer (`https://opencode.ai/v2/install` — per docs/migrate-v1 it
+  replaces a curl-installed V1 binary and installs the latest release; the old
+  `opencode.ai/install` URL is V1-only and rejects v2.x, and the old
+  skip-if-installed guard kept a V1 binary forever, surfacing as "V2 permissions
+  are not supported by OpenCode V1"), aborts step 1 with removal hints when
+  opencode is dpkg/brew/npm-managed (the installer replaces only curl-installed
+  binaries), and no longer skips on re-runs so every bootstrap self-heals a
+  stale install; `@review` REQUEST CHANGES ([major] managed-install regression,
+  [minor] failure-tolerant version probe) → fixed → APPROVE
 
 ## 2026-11-13
 
-- `ff4e32a` — SSSM §4 progress-discipline rewrite: live-run status must be one quantified line (`<cmd> · <log> · <done>/<total> · elapsed`, counts from a fresh grep of the log in the same turn — "on the final suites" is not a count) with the log path always named so the human can `tail -f` it, uncountable runner output made countable first (verbose/list option or stage markers), notification-turn replies poll ALL live background jobs before writing, `/dev/null` redirects replaced by `/tmp/opencode/` logs, and polling instead of waiting blind on the completion notification — after an opaque "still running — on the final suites" reply on a cargo workspace re-test buried 216-passed/0-failed progress three greps away in the live log; passed `@review` (APPROVE)
+- `ff4e32a` — SSSM §4 progress-discipline rewrite: live-run status must be one
+  quantified line (`<cmd> · <log> · <done>/<total> · elapsed`, counts from a
+  fresh grep of the log in the same turn — "on the final suites" is not a count)
+  with the log path always named so the human can `tail -f` it, uncountable
+  runner output made countable first (verbose/list option or stage markers),
+  notification-turn replies poll ALL live background jobs before writing,
+  `/dev/null` redirects replaced by `/tmp/opencode/` logs, and polling instead
+  of waiting blind on the completion notification — after an opaque "still
+  running — on the final suites" reply on a cargo workspace re-test buried
+  216-passed/0-failed progress three greps away in the live log; passed
+  `@review` (APPROVE)
 
 ## 2026-11-11
 
-- `6ab705a` — SSSM cap raised in two steps (2026-11-10: double to 32768, 2026-11-11: again to 65536): `limit.context: 65536` on every model under `providers.ollama.models` (uniform, incl. local `qwen3:4b` by owner call despite its ≈32k native window, since `ask-local` rarely runs), `compaction` fires at 49152 (buffer 25% of the capped window, recent tail `keep.tokens: 16384`); narrative numbers synced in `agent_sssm_instructions.md`, the README posture note, and TODOs P3
+- `6ab705a` — SSSM cap raised in two steps (2026-11-10: double to 32768,
+  2026-11-11: again to 65536): `limit.context: 65536` on every model under
+  `providers.ollama.models` (uniform, incl. local `qwen3:4b` by owner call
+  despite its ≈32k native window, since `ask-local` rarely runs), `compaction`
+  fires at 49152 (buffer 25% of the capped window, recent tail
+  `keep.tokens: 16384`); narrative numbers synced in
+  `agent_sssm_instructions.md`, the README posture note, and TODOs P3
 
 ## 2026-11-10
 
-- `06139a0` — New `ask-local` agent: read-only Q&A run entirely on-box through `ollama/qwen3:4b`; `edit` and `bash` denied so it cannot modify anything, and change requests are redirected to the Build agent.
+- `06139a0` — New `ask-local` agent: read-only Q&A run entirely on-box through
+  `ollama/qwen3:4b`; `edit` and `bash` denied so it cannot modify anything, and
+  change requests are redirected to the Build agent.
 
 ## 2026-11-09
 
-- `414ed82` — SSSM short-context posture: `limit.context: 16384` on every model under `providers.ollama.models`; `compaction` retuned to fire at 12288 (buffer 25% of the capped window, recent tail `keep.tokens: 4096` — the old keep-15k tail exceeded the entire new threshold); a forward-looking state-brief prompt pinned onto the hidden `compaction` agent; new `agent_sssm_instructions.md` (persistent `.opencode/STATE.md` logbook, single-file reads capped at 80 lines via ripgrep plus targeted slices, verbose terminal output to `/tmp/opencode/` inspected by `grep`/`head`/`tail`, action-observation-state loops) loaded every session via `instructions[]` — after NVIDIA's "You don't need long context" (arXiv:2611.05306: later tokens up to 7× costlier to generate, frequent compaction around a carried state holds accuracy), deliberately inverting the "pinned, not tuned" stance under which auto-compaction never fired on the 1M-window default models
-- `84194bf` — Restore the agent todo checklist after the V2 upgrade: `"experimental": { "todo": true }` in `opencode.json` re-adds the `todowrite` tool and renders task steps in the session, the active-todo pill, and the TUI right sidebar — default-on in V1 but experimental/opt-in in V2 (changelog v2.1.0, 2026-10-20), so the steps panel silently vanished on the v2.2.x upgrade; no permission rule needed (base policy allows all actions, shell deny list untouched); desktop Todo view is behind the same flag
+- `414ed82` — SSSM short-context posture: `limit.context: 16384` on every model
+  under `providers.ollama.models`; `compaction` retuned to fire at 12288 (buffer
+  25% of the capped window, recent tail `keep.tokens: 4096` — the old keep-15k
+  tail exceeded the entire new threshold); a forward-looking state-brief prompt
+  pinned onto the hidden `compaction` agent; new `agent_sssm_instructions.md`
+  (persistent `.opencode/STATE.md` logbook, single-file reads capped at 80 lines
+  via ripgrep plus targeted slices, verbose terminal output to `/tmp/opencode/`
+  inspected by `grep`/`head`/`tail`, action-observation-state loops) loaded
+  every session via `instructions[]` — after NVIDIA's "You don't need long
+  context" (arXiv:2611.05306: later tokens up to 7× costlier to generate,
+  frequent compaction around a carried state holds accuracy), deliberately
+  inverting the "pinned, not tuned" stance under which auto-compaction never
+  fired on the 1M-window default models
+
+- `84194bf` — Restore the agent todo checklist after the V2 upgrade:
+  `"experimental": { "todo": true }` in `opencode.json` re-adds the `todowrite`
+  tool and renders task steps in the session, the active-todo pill, and the TUI
+  right sidebar — default-on in V1 but experimental/opt-in in V2 (changelog
+  v2.1.0, 2026-10-20), so the steps panel silently vanished on the v2.2.x
+  upgrade; no permission rule needed (base policy allows all actions, shell deny
+  list untouched); desktop Todo view is behind the same flag
 
 ## 2026-11-03
 
-- `1a5745c` — Add `build-flash` agent (`agents/build-flash.md`, primary, `ollama/glm-5.3-flash:cloud`): a fast/cheap build tier alongside the heavy default — glm-5.3-flash is Z.ai's 18B-active flash model (~10× cheaper than glm-5.3, 1M context, multimodal, only ships as `:cloud`); model registered under `providers.ollama.models` so `setup-ollama.sh` pulls it on fresh machines and the routing table stays the single source of truth, routing-table row added to token-optimization SKILL.md §5, README tree now lists the build agents (`build-local.md` was missing from it) plus a budget-build section; pulled on this machine already, end-to-end smoke test passed (`build-flash · glm-5.3-flash:cloud`)
+- `1a5745c` — Add `build-flash` agent (`agents/build-flash.md`, primary,
+  `ollama/glm-5.3-flash:cloud`): a fast/cheap build tier alongside the heavy
+  default — glm-5.3-flash is Z.ai's 18B-active flash model (~10× cheaper than
+  glm-5.3, 1M context, multimodal, only ships as `:cloud`); model registered
+  under `providers.ollama.models` so `setup-ollama.sh` pulls it on fresh
+  machines and the routing table stays the single source of truth, routing-table
+  row added to token-optimization SKILL.md §5, README tree now lists the build
+  agents (`build-local.md` was missing from it) plus a budget-build section;
+  pulled on this machine already, end-to-end smoke test passed
+  (`build-flash · glm-5.3-flash:cloud`)
 
 ## 2026-11-02
 
-- `e895663` — Pin `compaction` block in `opencode.json` to upstream defaults (auto, `keep.tokens` 15000, `buffer` "15%"), measured before tuning per the token-optimization loop: model windows are 1M (glm-5.3/5.2) and 256k (kimi-k2.7-code/qwen3:4b) so the default 15% buffer triggers at ~890k/~218k, oc-tokens shows top sessions peak a few hundred k of live context, and the DB holds exactly one compaction part ever (manual, `auto:false`) — any buffer value is inert for this model set, so the block documents posture and buys immunity to upstream default drift (the 16k floor is drift-prone); declined `agents.compaction.model`→glm-5.2 (a compaction summary is session memory, load-bearing for Director sessions) and `experimental.background_compaction` (experimental, held summaries lost on restart)
+- `e895663` — Pin `compaction` block in `opencode.json` to upstream defaults
+  (auto, `keep.tokens` 15000, `buffer` "15%"), measured before tuning per the
+  token-optimization loop: model windows are 1M (glm-5.3/5.2) and 256k
+  (kimi-k2.7-code/qwen3:4b) so the default 15% buffer triggers at ~890k/~218k,
+  oc-tokens shows top sessions peak a few hundred k of live context, and the DB
+  holds exactly one compaction part ever (manual, `auto:false`) — any buffer
+  value is inert for this model set, so the block documents posture and buys
+  immunity to upstream default drift (the 16k floor is drift-prone); declined
+  `agents.compaction.model`→glm-5.2 (a compaction summary is session memory,
+  load-bearing for Director sessions) and `experimental.background_compaction`
+  (experimental, held summaries lost on restart)
 
 ## 2026-10-28
 
-- `e7ace1f` — Rename `opencode/plugin/` → `opencode/plugins/` (the v2 plugin dir), pure rename; prek/prettier excludes and README/TODOs path references updated to match
-- `86bb8e7` — Migrate `opencode.json` to the v2 config schema: `small_model` → `agents.title.model`, `provider` → `providers` (`package`/`settings` instead of `npm`/`options`), `permission.bash` map → flat `permissions` array; drop `@warp-dot-dev/opencode-warp` (V1 plugin API only — v2 refuses to load it, every startup logged a warning); `setup-ollama.sh` reads `providers` (with `provider` fallback); gitignore machine-local v2 artifacts `cli.json`/`service.json` (the latter holds the opencode service password); token-optimization SKILL.md routing row updated
-- `e15bc33` — Port the four plugins to the opencode v2 plugin API: `ctx.event.subscribe` (server-wide stream — every per-location instance verifies the session's location to avoid double-firing), prompt-hook text prepends replace V1 `chat.message` part injection, `session.execution.*` events replace the removed `session.idle`; `session-nudger` counts turns in-memory (bar 25 turns ≈ the old 50-message spiral bar); `review-enforcer` exempts `~/.opencode/plan` writes and read-only agents, clears dirty on failed executions; `director.js` is a stopgap port (upstream ≤ v1.16.0 embeds the V1 API — the next `director install --opencode` overwrites it once upstream ships V2); README migrated to the v2 reality (Warp notifications → removal note, plugin sections document turn counting)
-- `9132e32` — Port `bin/oc-tokens` to the v2 DB schema: the v1 `session`/`message` tables froze at the 10-27 v2 switch and `immutable=1` skipped the WAL, so the weekly audit had been reading a museum — blind to every v2 session; now reads `session_v2`/`session_message` (msg counts filter to user+assistant; v2 also stores idle/synthetic/system/compaction marker rows), opens `mode=ro` WAL-aware with a pre-checkpoint immutable fallback, and reconciles the frozen v1 tables via a per-session max view — a stale v2 row from the 10-24 trial run had silently erased 3.22M input / 439 msgs ("Committing changes to repos" dropped out of the all-time top-10) and five never-migrated v1-only @review sessions would have vanished; footer caveat: v2's openai-compatible provider path records cacheRead/cost as 0 even when prefix caching works; verified live (146 sessions / 174.5M input restored, `--days` windows include current sessions); @review verdict APPROVE
+- `e7ace1f` — Rename `opencode/plugin/` → `opencode/plugins/` (the v2 plugin
+  dir), pure rename; prek/prettier excludes and README/TODOs path references
+  updated to match
+
+- `86bb8e7` — Migrate `opencode.json` to the v2 config schema: `small_model` →
+  `agents.title.model`, `provider` → `providers` (`package`/`settings` instead
+  of `npm`/`options`), `permission.bash` map → flat `permissions` array; drop
+  `@warp-dot-dev/opencode-warp` (V1 plugin API only — v2 refuses to load it,
+  every startup logged a warning); `setup-ollama.sh` reads `providers` (with
+  `provider` fallback); gitignore machine-local v2 artifacts
+  `cli.json`/`service.json` (the latter holds the opencode service password);
+  token-optimization SKILL.md routing row updated
+
+- `e15bc33` — Port the four plugins to the opencode v2 plugin API:
+  `ctx.event.subscribe` (server-wide stream — every per-location instance
+  verifies the session's location to avoid double-firing), prompt-hook text
+  prepends replace V1 `chat.message` part injection, `session.execution.*`
+  events replace the removed `session.idle`; `session-nudger` counts turns
+  in-memory (bar 25 turns ≈ the old 50-message spiral bar); `review-enforcer`
+  exempts `~/.opencode/plan` writes and read-only agents, clears dirty on failed
+  executions; `director.js` is a stopgap port (upstream ≤ v1.16.0 embeds the V1
+  API — the next `director install --opencode` overwrites it once upstream ships
+  V2); README migrated to the v2 reality (Warp notifications → removal note,
+  plugin sections document turn counting)
+
+- `9132e32` — Port `bin/oc-tokens` to the v2 DB schema: the v1
+  `session`/`message` tables froze at the 10-27 v2 switch and `immutable=1`
+  skipped the WAL, so the weekly audit had been reading a museum — blind to
+  every v2 session; now reads `session_v2`/`session_message` (msg counts filter
+  to user+assistant; v2 also stores idle/synthetic/system/compaction marker
+  rows), opens `mode=ro` WAL-aware with a pre-checkpoint immutable fallback, and
+  reconciles the frozen v1 tables via a per-session max view — a stale v2 row
+  from the 10-24 trial run had silently erased 3.22M input / 439 msgs
+  ("Committing changes to repos" dropped out of the all-time top-10) and five
+  never-migrated v1-only @review sessions would have vanished; footer caveat:
+  v2's openai-compatible provider path records cacheRead/cost as 0 even when
+  prefix caching works; verified live (146 sessions / 174.5M input restored,
+  `--days` windows include current sessions); @review verdict APPROVE
 
 ## 2026-10-19
 
-- `TBD` — Fix broken end-of-turn injections in `review-enforcer.js`: `client.prompt.add` no longer exists on the opencode SDK client (it is `session.prompt` now) — every verdict-gate call silently threw into the plugin's error swallow, so the @review gate had degraded to a silent no-op after some past opencode upgrade. Caught by the session-nudger smoke test (A/B against a live `opencode serve`: baseline showed no injection; after the call fix the gate path works)
-- `TBD` — Add `plugin/session-nudger.js`: end-of-turn one-shot nudge (via `client.session.prompt`) each time a top-level session crosses a new multiple of the 50-msg spiral bar — recommends `/session-handoff` + fresh session, reply capped at two sentences; subagents excluded, band state in-memory, `SESSION_NUDGER_THRESHOLD` tunes the bar, `SESSION_NUDGER=0` opt-out; enforces token-optimization skill §3 (top 4 sessions = ~89% of input burn at 200–1000+ msgs); verified live against `opencode serve` (silent below band, fires once per band, re-fires at next band); README section + SKILL.md §3 note, TODOs checked off
-- `TBD` — Make the token-optimization environment reproducible on a fresh machine: `opencode/setup-ollama.sh` installs the ollama gateway (official script) and pulls every model from `provider.ollama.models` in opencode.json (single source of truth with the routing table), chained into `setup.sh` step 5 (after packages) with `SKIP_OLLAMA=1`; track `opencode/.gitignore` (drop self-ignore line) so the fresh clone keeps the ingestion boundary instead of surfacing node_modules/package junk; README gateway section + fresh-machine prereq row
-- `cde66b6` — Integrate `token-optimization` skill from the Rust game-engine session findings: renamed + frontmatter so the loader surfaces it, corrected ingestion to ripgrep `.gitignore`/`.ignore` semantics (opencode has no `.opencodeignore`), generalized game-specific data paths, tied to the oc-tokens loop; apply routing via `small_model: glm-5.2:cloud` + `tool_output` caps (400 lines / 20480 bytes) in opencode.json; wired into AGENTS.md/README/TODOs
+- `2c6df45` — Fix broken end-of-turn injections in `review-enforcer.js`:
+  `client.prompt.add` no longer exists on the opencode SDK client (it is
+  `session.prompt` now) — every verdict-gate call silently threw into the
+  plugin's error swallow, so the @review gate had degraded to a silent no-op
+  after some past opencode upgrade. Caught by the session-nudger smoke test (A/B
+  against a live `opencode serve`: baseline showed no injection; after the call
+  fix the gate path works)
+
+- `2c6df45` — Add `plugin/session-nudger.js`: end-of-turn one-shot nudge (via
+  `client.session.prompt`) each time a top-level session crosses a new multiple
+  of the 50-msg spiral bar — recommends `/session-handoff` + fresh session,
+  reply capped at two sentences; subagents excluded, band state in-memory,
+  `SESSION_NUDGER_THRESHOLD` tunes the bar, `SESSION_NUDGER=0` opt-out; enforces
+  token-optimization skill §3 (top 4 sessions = ~89% of input burn at 200–1000+
+  msgs); verified live against `opencode serve` (silent below band, fires once
+  per band, re-fires at next band); README section + SKILL.md §3 note, TODOs
+  checked off
+
+- `2c6df45` — Make the token-optimization environment reproducible on a fresh
+  machine: `opencode/setup-ollama.sh` installs the ollama gateway (official
+  script) and pulls every model from `provider.ollama.models` in opencode.json
+  (single source of truth with the routing table), chained into `setup.sh` step
+  5 (after packages) with `SKIP_OLLAMA=1`; track `opencode/.gitignore` (drop
+  self-ignore line) so the fresh clone keeps the ingestion boundary instead of
+  surfacing node_modules/package junk; README gateway section + fresh-machine
+  prereq row
+
+- `cde66b6` — Integrate `token-optimization` skill from the Rust game-engine
+  session findings: renamed + frontmatter so the loader surfaces it, corrected
+  ingestion to ripgrep `.gitignore`/`.ignore` semantics (opencode has no
+  `.opencodeignore`), generalized game-specific data paths, tied to the
+  oc-tokens loop; apply routing via `small_model: glm-5.2:cloud` + `tool_output`
+  caps (400 lines / 20480 bytes) in opencode.json; wired into
+  AGENTS.md/README/TODOs
 
 ## 2026-10-04
 
-- `298771c` — Fix diagrams agent review findings: render output to pre-existing `/tmp/opencode/` (no mkdir), basename `<name>` mapping, skip render check when `mmdc` missing, `audit` as exact sole argument, report permission failure on `docs/diagrams/` creation
-- `7d71d16` — Add diagrams agent + `/diagrams` command (Mermaid maintainer: minimal-diff updates to `docs/diagrams/*.mmd`, canonical node IDs, mandatory render check, `kimi-k2.7-code:cloud`, `steps: 15`); document in README/AGENTS.md; gitignore local `.director/` state
-- `d1640e5` — Switch review agent to Kimi (`ollama/kimi-k2.7-code:cloud`, registered in opencode.json) and add tool-call budget: single `git diff` up front, max 5 tool calls, `steps: 10` backstop; README updated
-- `48aa04f` — Add `opencode/bin/oc-tokens`: token-efficiency report from the opencode SQLite DB — top sessions by input tokens, spiral detection (message-count threshold), per-agent/model efficiency, health baselines; read-only, `--days`/`--spiral`/`--db` flags; born from the gemma4 review-loop investigation (877/839-msg spirals vs ~8 healthy)
+- `298771c` — Fix diagrams agent review findings: render output to pre-existing
+  `/tmp/opencode/` (no mkdir), basename `<name>` mapping, skip render check when
+  `mmdc` missing, `audit` as exact sole argument, report permission failure on
+  `docs/diagrams/` creation
+
+- `7d71d16` — Add diagrams agent + `/diagrams` command (Mermaid maintainer:
+  minimal-diff updates to `docs/diagrams/*.mmd`, canonical node IDs, mandatory
+  render check, `kimi-k2.7-code:cloud`, `steps: 15`); document in
+  README/AGENTS.md; gitignore local `.director/` state
+
+- `d1640e5` — Switch review agent to Kimi (`ollama/kimi-k2.7-code:cloud`,
+  registered in opencode.json) and add tool-call budget: single `git diff` up
+  front, max 5 tool calls, `steps: 10` backstop; README updated
+
+- `48aa04f` — Add `opencode/bin/oc-tokens`: token-efficiency report from the
+  opencode SQLite DB — top sessions by input tokens, spiral detection
+  (message-count threshold), per-agent/model efficiency, health baselines;
+  read-only, `--days`/`--spiral`/`--db` flags; born from the gemma4 review-loop
+  investigation (877/839-msg spirals vs ~8 healthy)
 
 ## 2026-10-02
 
-- `35e73e3` — Add @warp-dot-dev/opencode-warp npm plugin to global opencode.json: native Warp notifications (task complete, permission requests, tool status) via OSC 777; no-op outside Warp
-- `d79a54a` — Add review enforcement (P3): plugin/review-enforcer.js tracks sessions with substantive edits, nudges on the next user message, and gates end-of-turn on a @review verdict or explicit waiver; injection-based, REVIEW_ENFORCER=0 opt-out; AGENTS.md working-style rule added
+- `35e73e3` — Add @warp-dot-dev/opencode-warp npm plugin to global
+  opencode.json: native Warp notifications (task complete, permission requests,
+  tool status) via OSC 777; no-op outside Warp
+
+- `d79a54a` — Add review enforcement (P3): plugin/review-enforcer.js tracks
+  sessions with substantive edits, nudges on the next user message, and gates
+  end-of-turn on a @review verdict or explicit waiver; injection-based,
+  REVIEW_ENFORCER=0 opt-out; AGENTS.md working-style rule added
+
 - `d2e3114` — Fix CI: pin actions/checkout to real v7.0.1 commit SHA
-- `1b07651` — Complete all six P2 TODOs: CI lint workflow (j178/prek-action); apt/sources.sh vendor repo bootstrap (7 repos, deb822, idempotent, --dry-run); Aptfile curation 242→114 (dpkg-essential + runtime-lib\* filters, curated exclude.txt); OBSIDIAN_VAULT parameterization for /session-handoff + session-logger plugin; skills/dotfiles maintenance playbook; "install opencode" verified covered by setup.sh
+
+- `1b07651` — Complete all six P2 TODOs: CI lint workflow (j178/prek-action);
+  apt/sources.sh vendor repo bootstrap (7 repos, deb822, idempotent, --dry-run);
+  Aptfile curation 242→114 (dpkg-essential + runtime-lib\* filters, curated
+  exclude.txt); OBSIDIAN_VAULT parameterization for /session-handoff +
+  session-logger plugin; skills/dotfiles maintenance playbook; "install
+  opencode" verified covered by setup.sh
+
 - `e0329a7` — Pin changelog hash for ollama provider entry
-- `59949b5` — Define the ollama provider in global opencode.json (baseURL + curated cloud models); plain `opencode` now starts on glm-5.3:cloud without `ollama launch`
+
+- `59949b5` — Define the ollama provider in global opencode.json (baseURL +
+  curated cloud models); plain `opencode` now starts on glm-5.3:cloud without
+  `ollama launch`
 
 ## 2026-10-01
 
-- `4bff9a7` — Add `setup.sh` unified bootstrap (opencode binary → config symlink → Director → apt packages, per-step SKIP\_\* overrides); complete full-history secrets audit (clean); check off both P1 TODOs
-- `f889e09` — Add `CHANGELOG.md`: dated log of notable changes, backfilled from git history
-- `f8fe827` — Add `TODOs.md`: deferred setup, apt, toolkit, and housekeeping work
-- `3021d36` — Add `apt/` section: Aptfile (242 pkgs) + `generate.sh`/`install.sh` for Debian/Ubuntu
-- `6f249d8` — Add prek/pre-commit linting: markdownlint, shellcheck, prettier, hygiene hooks
-- `54368b7` — Add `opencode/setup-director.sh`: idempotent Director install + opencode wiring
-- `32b7a48` — Add `homebrew/README.md`: macOS-only scope, fresh-Mac setup instructions
+- `4bff9a7` — Add `setup.sh` unified bootstrap (opencode binary → config symlink
+  → Director → apt packages, per-step SKIP\_\* overrides); complete full-history
+  secrets audit (clean); check off both P1 TODOs
+
+- `f889e09` — Add `CHANGELOG.md`: dated log of notable changes, backfilled from
+  git history
+
+- `f8fe827` — Add `TODOs.md`: deferred setup, apt, toolkit, and housekeeping
+  work
+
+- `3021d36` — Add `apt/` section: Aptfile (242 pkgs) +
+  `generate.sh`/`install.sh` for Debian/Ubuntu
+
+- `6f249d8` — Add prek/pre-commit linting: markdownlint, shellcheck, prettier,
+  hygiene hooks
+
+- `54368b7` — Add `opencode/setup-director.sh`: idempotent Director install +
+  opencode wiring
+
+- `32b7a48` — Add `homebrew/README.md`: macOS-only scope, fresh-Mac setup
+  instructions
+
 - `142b0f5` — Remove obsolete Ruby 2.3.3 pin from Gemfile
-- `efed976` — Address documentation review: fix rake instructions, document prerequisites, unify deploy paths
+
+- `efed976` — Address documentation review: fix rake instructions, document
+  prerequisites, unify deploy paths
+
 - `feb661a` — Document custom agents (`ask`, cross-model `review`) in READMEs
-- `10bad28` — Add cross-model review agent (Gemma via ollama); rename `agent/` → `agents/`
+
+- `10bad28` — Add cross-model review agent (Gemma via ollama); rename `agent/` →
+  `agents/`
+
 - `def1fff` — Document repo layout and deploy instructions in README
+
 - `cdf69d7` — Add `Ask` agent (read-only Q&A primary agent)
-- `0244f37` — Merge Homebrew dotfiles with opencode toolkit (unrelated histories)
+
+- `0244f37` — Merge Homebrew dotfiles with opencode toolkit (unrelated
+  histories)
+
 - `9e1f962` — Add portable opencode toolkit: rules, commands, skills, plugins
 
 ## 2022-10-28
@@ -627,11 +841,13 @@ STOPGAP PORT` marker and no hardcoded home path, so a silent replacement
 ## 2017-07-16
 
 - `b7da91e` — Adds ways of updating dependencies
+
 - `7ee7acf` — Adds basic Rakefile for restoring installed package
 
 ## 2017-07-14
 
 - `8039580` — Removes sub git
+
 - `cac0ad1` — Adds more stuff and organize things by applications
 
 ## 2017-07-13

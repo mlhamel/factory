@@ -33,6 +33,24 @@ These rules apply to every session, on every project. Keep this file lean.
 
 - If the project has its own AGENTS.md, its rules take precedence over these.
 
+## GitHub auth
+
+HTTPS pushes and PRs authenticate via the GitHub App (`GITHUB_APP_ID` +
+`GITHUB_APP_KEY_FILE` are pre-set; the key is mounted read-only). The private
+key is the only long-lived credential; tokens are 1-hour, installation-scoped.
+
+- The helper is `/home/openhands/.opencode/bin/gh-app-token` (not on PATH).
+  `gh-app-token gh pr create …` runs `gh` with a fresh token; drop the `gh`
+  to print one (`token --repo OWNER/NAME`).
+- `git push` works out of the box: the helper is wired as the global git
+  credential helper. If it prompts for a username, the helper is missing —
+  mint a token and push inline as user `x-access-token`
+  (`git -c credential.helper= push https://x-access-token:"$TOKEN"@github.com/…`),
+  then restore the remote URL.
+- Mint fresh per session; never echo, log, or persist the token (guard
+  against `set -x`). Treat `/tmp/opencode/gh_token` as always stale —
+  never use it, always mint again.
+
 ## Toolkit index
 
 Global commands available anywhere:
