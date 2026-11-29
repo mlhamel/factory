@@ -5,13 +5,8 @@ set -euo pipefail
 #
 # Chains, in order:
 #   1. kernel inotify limit    (fs.inotify.max_user_watches via sysctl, persisted
-<<<<<<< HEAD
-#                              to /etc/sysctl.d/99-dotfiles-inotify.conf)
-#   2. opencode binary         (pinned V2, see versions.env, via
-=======
 #                              to /etc/sysctl.d/99-factory-inotify.conf)
 #   2. opencode binary         (pinned V2, see OPENCODE_VERSION below, via
->>>>>>> master
 #                              official curl script, replaces V1;
 #                              OPENCODE_VERSION=x.y.z overrides the pin;
 #                              SKIP_OPENCODE=1; FORCE_OPENCODE=1 reinstalls)
