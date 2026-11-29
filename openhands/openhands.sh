@@ -2,12 +2,11 @@
 # openhands.sh -- One-command, fully automatic OpenHands Agent Canvas setup.
 #
 # Usage:
-#   ./openhands.sh [up|down|status|restart|help]
+#   ./openhands.sh [up|down|status|restart|migrate-state|migrate-workspace|help]
 #
 # `up` (the default) brings up a fully configured Canvas:
-#   1. ACL: grants the container user (uid 10001) read/write/execute on the
-#      projects directory (recursively, plus a default ACL so new entries
-#      inherit it) and on the persistent opencode directory.
+#   1. Identity: builds a thin image whose openhands account matches the
+#      invoking non-root host user's UID/GID. No recursive project ACLs.
 #   2. Config: writes the container opencode config (Ollama provider ->
 #      host.docker.internal:11434, GLM cloud models pinned) if missing.
 #   3. Container: starts the pinned agent-canvas image (versions.env)
@@ -57,7 +56,8 @@ OPENCODE_DIR="$OPENHANDS_DATA/opencode"
 CONFIG_FILE="$OPENHANDS_DATA/opencode-container.jsonc"
 STATE_VOLUME="openhands-state"
 CANVAS_URL="http://localhost:${PORT}/canvas"
-CANVAS_USER="10001"
+CANVAS_USER="$(id -u)"
+CANVAS_GROUP="$(id -g)"
 
 # Agent profiles live in the openhands-state volume. Canvas has no ACP
 # session-mode picker in the UI, so each opencode profile pins its mode
@@ -126,30 +126,93 @@ docker_ok() {
   docker info >/dev/null 2>&1 || die "le daemon Docker ne répond pas (docker info a échoué). Démarre Docker puis relance."
 }
 
-# Grant uid 10001 rwx on a directory (+ default ACL so new entries inherit).
-acl_dir() {
-  local dir="$1"
-  setfacl -m "u:${CANVAS_USER}:rwx" "$dir" \
-    || sudo setfacl -m "u:${CANVAS_USER}:rwx" "$dir"
-  setfacl -d -m "u:${CANVAS_USER}:rwx" "$dir" \
-    || sudo setfacl -d -m "u:${CANVAS_USER}:rwx" "$dir"
+require_host_identity() {
+  [[ "$CANVAS_USER" =~ ^[1-9][0-9]*$ && "$CANVAS_GROUP" =~ ^[1-9][0-9]*$ ]] \
+    || die "lance ce script avec l'utilisateur hôte non-root, sans sudo"
 }
 
-ensure_acl() {
-  if getfacl -p "$PROJECTS_PATH" 2>/dev/null | grep -q "user:${CANVAS_USER}:rwx"; then
-    log "ACL déjà en place sur $PROJECTS_PATH"
-  else
-    log "ACL: donne rwx à l'utilisateur ${CANVAS_USER} sur $PROJECTS_PATH (récursif + défaut)…"
-    acl_dir "$PROJECTS_PATH"
-    setfacl -R -m "u:${CANVAS_USER}:rwx" "$PROJECTS_PATH" \
-      || sudo setfacl -R -m "u:${CANVAS_USER}:rwx" "$PROJECTS_PATH"
-    setfacl -R -d -m "u:${CANVAS_USER}:rwx" "$PROJECTS_PATH" \
-      || sudo setfacl -R -d -m "u:${CANVAS_USER}:rwx" "$PROJECTS_PATH"
-    log "ACL en place sur $PROJECTS_PATH"
-  fi
+ensure_host_image() {
+  require_versions
+  require_host_identity
+  [ -f "$SCRIPT_DIR/Dockerfile" ] && [ -f "$SCRIPT_DIR/migrate-ownership.sh" ] \
+    || die "Dockerfile et migrate-ownership.sh requis à côté du script"
+  local base_image="ghcr.io/openhands/agent-canvas:${AGENT_CANVAS_VERSION}"
+  IMAGE="factory/agent-canvas:${AGENT_CANVAS_VERSION}-uid${CANVAS_USER}-gid${CANVAS_GROUP}"
+  docker build --build-arg "BASE_IMAGE=$base_image" \
+    --build-arg "HOST_UID=$CANVAS_USER" --build-arg "HOST_GID=$CANVAS_GROUP" \
+    -t "$IMAGE" -f "$SCRIPT_DIR/Dockerfile" "$SCRIPT_DIR"
+  log "Identité hôte: ${CANVAS_USER}:${CANVAS_GROUP} ($IMAGE)"
+}
+
+storage_args() {
+  STORAGE_ARGS=(--mount "type=volume,src=$STATE_VOLUME,dst=/state"
+    --mount "type=bind,src=$OPENCODE_DIR,dst=/opencode")
+}
+
+ensure_storage() {
   mkdir -p "$OPENCODE_DIR"
-  acl_dir "$OPENCODE_DIR"
-  log "ACL en place sur $OPENCODE_DIR"
+  storage_args
+  docker run --rm --network none --user root --entrypoint bash \
+    "${STORAGE_ARGS[@]}" "$IMAGE" -euc '
+      for dir in /state /opencode; do
+        contents="$(find "$dir" -mindepth 1 -maxdepth 1 -print -quit)"
+        if [ -z "$contents" ]; then
+          chown "$1:$2" "$dir"
+        fi
+        legacy="$(find "$dir" -xdev \( -uid 10001 ! -uid "$1" -o -gid 10001 ! -gid "$2" \) -print -quit)"
+        if [ -n "$legacy" ]; then
+          printf "Migration requise: %s\n" "$dir" >&2
+          exit 1
+        fi
+      done
+    ' _ "$CANVAS_USER" "$CANVAS_GROUP" \
+    || die "ancien état détecté: lance $0 migrate-state (sauvegarde avant migration)"
+  docker run --rm --network none --user "${CANVAS_USER}:${CANVAS_GROUP}" \
+    --entrypoint sh "${STORAGE_ARGS[@]}" "$IMAGE" -c \
+    'test -w /state && test -w /opencode' \
+    || die "état persistant non inscriptible: lance $0 migrate-state (sauvegarde avant migration)"
+}
+
+cmd_migrate_state() {
+  require_host_identity
+  docker_ok
+  ensure_host_image
+  mkdir -p "$OPENCODE_DIR"
+  storage_args
+  if container_exists; then docker stop "$CONTAINER_NAME" >/dev/null; fi
+  local backup
+  backup="$(umask 077; mkdir -p "$OPENHANDS_DATA/backups"; mktemp -d "$OPENHANDS_DATA/backups/identity-XXXXXXXX")"
+  log "Sauvegarde privée: $backup"
+  (
+    umask 077
+    docker run --rm --network none --user root --entrypoint tar \
+      "${STORAGE_ARGS[@]}" "$IMAGE" --acls --xattrs -C /state -cpf - . > "$backup/state.tar"
+    docker run --rm --network none --user root --entrypoint tar \
+      "${STORAGE_ARGS[@]}" "$IMAGE" --acls --xattrs -C /opencode -cpf - . > "$backup/opencode.tar"
+  )
+  docker run --rm --network none --user root --entrypoint bash \
+    "${STORAGE_ARGS[@]}" \
+    --mount "type=bind,src=$SCRIPT_DIR/migrate-ownership.sh,dst=/migrate-ownership.sh,readonly" \
+    "$IMAGE" /migrate-ownership.sh "$CANVAS_USER" "$CANVAS_GROUP" /state /opencode
+  ensure_storage
+  log "Migration terminée; sauvegarde conservée dans $backup. Relance: $0 restart"
+}
+
+cmd_migrate_workspace() {
+  require_host_identity
+  local dry_run=() target real
+  if [ "${1:-}" = "--dry-run" ]; then dry_run=(--dry-run); shift; fi
+  [ "$#" -gt 0 ] || die "usage: $0 migrate-workspace [--dry-run] <repo>..."
+  local targets=() allowed
+  allowed="$(realpath -e "$PROJECTS_PATH")"
+  for target in "$@"; do
+    real="$(realpath -e "$target")"
+    case "$real" in "$allowed"/*) ;; *) die "cible refusée: $real";; esac
+    [ -e "$real/.git" ] || die "dépôt Git requis: $real"
+    targets+=("$real")
+  done
+  sudo bash "$SCRIPT_DIR/migrate-ownership.sh" "${dry_run[@]}" \
+    "$CANVAS_USER" "$CANVAS_GROUP" "${targets[@]}"
 }
 
 # The embedded config uses the opencode v2 schema (`providers` / `package`
@@ -210,17 +273,17 @@ validate_github_app_key() {
     die "GitHub App: la clé $GH_APP_KEY_FILE doit appartenir à l'utilisateur courant"
   fi
   if [[ "$mode" != "600" && "$mode" != "640" ]] \
-    || ! getfacl -cpn "$GH_APP_KEY_FILE" | awk -F: -v uid="$CANVAS_USER" '
+    || ! getfacl -cpn "$GH_APP_KEY_FILE" | awk -F: '
       /^$/ { next }
       $1 == "user" && $2 == "" && $3 == "rw-" { owner++; next }
-      $1 == "user" && $2 == uid && $3 ~ /^r--([[:space:]]|$)/ { next }
+      $1 == "user" && $2 == "10001" && $3 ~ /^r--([[:space:]]|$)/ { next }
       $0 == "group::---" { group++; next }
       $0 == "other::---" { other++; next }
       $0 == "mask::r--" || $0 == "mask::---" { next }
       { bad = 1 }
       END { exit (bad || owner != 1 || group != 1 || other != 1) }
     '; then
-    die "GitHub App: la clé $GH_APP_KEY_FILE doit être privée (mode 600, seule ACL de lecture uid ${CANVAS_USER} autorisée; actuellement ${mode}). Corrige avec: setfacl -b $GH_APP_KEY_FILE && chmod 600 $GH_APP_KEY_FILE"
+    die "GitHub App: la clé $GH_APP_KEY_FILE doit être privée (mode 600; actuellement ${mode}). Corrige avec: setfacl -b $GH_APP_KEY_FILE && chmod 600 $GH_APP_KEY_FILE"
   fi
 }
 
@@ -241,8 +304,9 @@ ensure_github_app() {
   if [[ ! "$GH_APP_ID" =~ ^[0-9]+$ ]]; then
     die "GitHub App: GITHUB_APP_ID entier introuvable dans $GH_APP_CONF_FILE"
   fi
-  setfacl -m "u:${CANVAS_USER}:r--" "$GH_APP_KEY_FILE" \
-    || sudo setfacl -m "u:${CANVAS_USER}:r--" "$GH_APP_KEY_FILE"
+  if getfacl -cpn "$GH_APP_KEY_FILE" | grep -q '^user:10001:'; then
+    setfacl -x u:10001 "$GH_APP_KEY_FILE"
+  fi
   mkdir -p "$OPENCODE_DIR/bin"
   cp "$GH_APP_HELPER_HOST" "$OPENCODE_DIR/bin/gh-app-token"
   chmod 755 "$OPENCODE_DIR/bin/gh-app-token"
@@ -254,6 +318,12 @@ container_exists() { docker ps -a --format '{{.Names}}' | grep -qx "$CONTAINER_N
 container_running() { docker ps --format '{{.Names}}' | grep -qx "$CONTAINER_NAME"; }
 
 start_container() {
+  if container_exists; then
+    local existing
+    existing="$(docker inspect -f '{{.Config.Image}} {{.Config.User}}' "$CONTAINER_NAME")"
+    [ "$existing" = "$IMAGE ${CANVAS_USER}:${CANVAS_GROUP}" ] \
+      || die "identité/image du conteneur incompatible: lance $0 migrate-state puis $0 restart"
+  fi
   if container_exists && [ "${GH_APP_ENABLED}" = 1 ]; then
     local key_source
     key_source="$(docker inspect -f "{{range .Mounts}}{{if eq .Destination \"$GH_APP_KEY_MOUNT\"}}{{if not .RW}}{{.Source}}{{end}}{{end}}{{end}}" "$CONTAINER_NAME")"
@@ -275,6 +345,7 @@ start_container() {
     gh_args=(-e "GITHUB_APP_ID=${GH_APP_ID}" -e "GITHUB_APP_KEY_FILE=${GH_APP_KEY_MOUNT}" -v "${GH_APP_KEY_FILE}:${GH_APP_KEY_MOUNT}:ro")
   fi
   docker run -d --name "$CONTAINER_NAME" \
+    --user "${CANVAS_USER}:${CANVAS_GROUP}" \
     -p "127.0.0.1:${PORT}:8000" \
     -e AGENT_CANVAS_ALLOW_LAN_SESSION_KEY=true \
     --add-host host.docker.internal:host-gateway \
@@ -308,18 +379,18 @@ install_config() {
   log "Config: copie dans le conteneur…"
   docker exec "$CONTAINER_NAME" mkdir -p /home/openhands/.config/opencode
   docker cp "${CONFIG_FILE}" "${CONTAINER_NAME}:/home/openhands/.config/opencode/opencode.jsonc"
-  docker exec --user root "${CONTAINER_NAME}" chown "${CANVAS_USER}:${CANVAS_USER}" /home/openhands/.config/opencode/opencode.jsonc
+  docker exec --user root "${CONTAINER_NAME}" chown "${CANVAS_USER}:${CANVAS_GROUP}" /home/openhands/.config/opencode/opencode.jsonc
   if [ -f "$HOST_AGENTS" ] && [ -d "$HOST_SKILLS" ]; then
     log "Config: copie des règles globales (AGENTS.md), des skills et des agents de mode…"
     docker cp "${HOST_AGENTS}" "${CONTAINER_NAME}:/home/openhands/.config/opencode/AGENTS.md"
-    docker exec --user root "${CONTAINER_NAME}" chown "${CANVAS_USER}:${CANVAS_USER}" /home/openhands/.config/opencode/AGENTS.md
+    docker exec --user root "${CONTAINER_NAME}" chown "${CANVAS_USER}:${CANVAS_GROUP}" /home/openhands/.config/opencode/AGENTS.md
     docker exec --user root "$CONTAINER_NAME" rm -rf /home/openhands/.config/opencode/skills
     docker cp "${HOST_SKILLS}" "${CONTAINER_NAME}:/home/openhands/.config/opencode/skills"
-    docker exec --user root "$CONTAINER_NAME" chown -R "${CANVAS_USER}:${CANVAS_USER}" /home/openhands/.config/opencode/skills
+    docker exec --user root "$CONTAINER_NAME" chown -R "${CANVAS_USER}:${CANVAS_GROUP}" /home/openhands/.config/opencode/skills
     if [ -d "$HOST_AGENTS_DIR" ]; then
       docker exec --user root "$CONTAINER_NAME" rm -rf /home/openhands/.config/opencode/agents
       docker cp "${HOST_AGENTS_DIR}" "${CONTAINER_NAME}:/home/openhands/.config/opencode/agents"
-      docker exec --user root "$CONTAINER_NAME" chown -R "${CANVAS_USER}:${CANVAS_USER}" /home/openhands/.config/opencode/agents
+      docker exec --user root "$CONTAINER_NAME" chown -R "${CANVAS_USER}:${CANVAS_GROUP}" /home/openhands/.config/opencode/agents
     fi
   else
     log "Config: AGENTS.md/skills introuvables à côté du script — non copiés (copie standalone du script)."
@@ -333,7 +404,7 @@ install_config() {
 # container is re-wired automatically.
 wire_gh_app_container() {
   [ "${GH_APP_ENABLED}" = 1 ] || return 0
-  docker exec --user "${CANVAS_USER}" "$CONTAINER_NAME" \
+  docker exec --user "${CANVAS_USER}:${CANVAS_GROUP}" "$CONTAINER_NAME" \
     git config --global credential.helper "${GH_APP_HELPER_TARGET} credential"
   log "GitHub App: credential helper git configuré (${GH_APP_HELPER_TARGET})"
 }
@@ -401,7 +472,7 @@ seed_profiles() {
     file="$staging/opencode-${mode}.json"
     write_acp_profile "$mode" "$file"
     docker cp "$file" "$CONTAINER_NAME:$ACP_PROFILE_DIR/opencode-${mode}.json"
-    docker exec --user root "$CONTAINER_NAME" chown "${CANVAS_USER}:${CANVAS_USER}" "$ACP_PROFILE_DIR/opencode-${mode}.json"
+    docker exec --user root "$CONTAINER_NAME" chown "${CANVAS_USER}:${CANVAS_GROUP}" "$ACP_PROFILE_DIR/opencode-${mode}.json"
     log "Profil: opencode-${mode} écrit dans le conteneur (mode ACP: ${mode})"
   done
   docker exec --user root "$CONTAINER_NAME" rm -f "$ACP_PROFILE_DIR/$ACP_LEGACY_PROFILE" 2>/dev/null \
@@ -494,13 +565,15 @@ show_summary() {
 
 cmd_up() {
   require_versions
+  require_host_identity
   need_cmd docker
   need_cmd curl
   need_cmd setfacl
   need_cmd getfacl
   docker_ok
   [ -d "$PROJECTS_PATH" ] || die "dossier projets introuvable: $PROJECTS_PATH"
-  ensure_acl
+  ensure_host_image
+  ensure_storage
   ensure_config
   ensure_github_app
   start_container
@@ -596,8 +669,10 @@ main() {
     down) cmd_down ;;
     status) cmd_status ;;
     restart) cmd_down; cmd_up ;;
+    migrate-state) cmd_migrate_state ;;
+    migrate-workspace) shift; cmd_migrate_workspace "$@" ;;
     help|--help|-h) usage ;;
-    *) die "commande inconnue: $cmd (up|down|status|restart|help)" ;;
+    *) die "commande inconnue: $cmd (up|down|status|restart|migrate-state|migrate-workspace|help)" ;;
   esac
 }
 

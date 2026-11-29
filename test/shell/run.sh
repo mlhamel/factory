@@ -31,6 +31,7 @@ FILTER="${1:-}"
 OPENCODE_PIN="$(. "${ROOT}/versions.env" >/dev/null 2>&1; printf '%s' "${OPENCODE_VERSION:-unknown}")"
 DIRECTOR_PIN="$(. "${ROOT}/versions.env" >/dev/null 2>&1; printf '%s' "${DIRECTOR_VERSION:-unknown}")"
 CANVAS_PIN="$(. "${ROOT}/versions.env" >/dev/null 2>&1; printf '%s' "${AGENT_CANVAS_VERSION:-unknown}")"
+export STUB_CANVAS_PIN="$CANVAS_PIN"
 export STUB_OPENCODE_VERSION="${STUB_OPENCODE_VERSION:-${OPENCODE_PIN}}"
 export STUB_DOCKER_VERSION="${STUB_DOCKER_VERSION:-${OPENCODE_PIN}}"
 export STUB_DIRECTOR_VERSION_OUTPUT="${STUB_DIRECTOR_VERSION_OUTPUT:-director version ${DIRECTOR_PIN}}"
@@ -367,6 +368,10 @@ case "$*" in
     echo "${STUB_DOCKER_RUNNING:-true}"
     exit 0
     ;;
+  "inspect -f {{.Config.Image}} {{.Config.User}} openhands-canvas")
+    printf '%s\n' "${STUB_DOCKER_IDENTITY:-factory/agent-canvas:${STUB_CANVAS_PIN}-uid$(id -u)-gid$(id -g) $(id -u):$(id -g)}"
+    exit 0
+    ;;
   *inspect*".Source"*)
     printf '%s\n' "${STUB_DOCKER_KEY_SOURCE:-}"
     exit 0
@@ -374,6 +379,15 @@ case "$*" in
   "logs --tail 30 openhands-canvas")
     echo "Browser config directory is not writable"
     exit 0
+    ;;
+  "stop openhands-canvas")
+    exit "${STUB_DOCKER_STOP_RC:-0}"
+    ;;
+  *"--entrypoint tar"*)
+    exit "${STUB_DOCKER_TAR_RC:-0}"
+    ;;
+  *"/migrate-ownership.sh"*)
+    exit "${STUB_DOCKER_MIGRATE_RC:-0}"
     ;;
   *inspect*)
     echo "running"
@@ -431,6 +445,24 @@ case_ollama_happy() {
   check_contains "${STUB_LOG}" "ollama pull qwen3:4b" "ollama pull called for local"
   check_contains "${STUB_LOG}" "ollama pull glm-5.3-flash:cloud" "ollama pull called for cloud"
   check_contains "${CASE_HOME}/out.log" "Ollama gateway ready" "ready message"
+  finish_case
+}
+
+case_openhands_state_failures() {
+  new_case
+  stub_docker
+  STUB_DOCKER_PS_A=openhands-canvas STUB_DOCKER_STOP_RC=1 \
+    bash "${ROOT}/openhands/openhands.sh" migrate-state > "${CASE_HOME}/stop.log" 2>&1
+  check_rc_nonzero "$?" "failed stop aborts state migration"
+  check_not_contains "$STUB_LOG" "--entrypoint tar" "backup does not race a failed stop"
+  : > "$STUB_LOG"
+  STUB_DOCKER_TAR_RC=1 bash "${ROOT}/openhands/openhands.sh" migrate-state > "${CASE_HOME}/tar.log" 2>&1
+  check_rc_nonzero "$?" "failed backup aborts state migration"
+  check_not_contains "$STUB_LOG" "dst=/migrate-ownership.sh" "failed backup never changes ownership"
+  : > "$STUB_LOG"
+  STUB_DOCKER_MIGRATE_RC=1 bash "${ROOT}/openhands/openhands.sh" migrate-state > "${CASE_HOME}/migrate.log" 2>&1
+  check_rc_nonzero "$?" "failed ownership migration stays failed"
+  check_not_contains "${CASE_HOME}/migrate.log" "Migration terminée" "no false success after migration error"
   finish_case
 }
 case_ollama_local_fail() {
@@ -1225,7 +1257,9 @@ case_openhands_up() {
   check_contains "${STUB_LOG}" "ghcr.io/openhands/agent-canvas:${CANVAS_PIN}" "docker run uses the pinned image"
   check_contains "${STUB_LOG}" "mkdir -p /home/openhands/.config/opencode" "config dir is created in the container"
   check_contains "${STUB_LOG}" "/home/openhands/.config/opencode/opencode.jsonc" "config is copied to the container path"
-  check_contains "${STUB_LOG}" "chown 10001:10001" "config is chowned to the container user"
+  check_contains "${STUB_LOG}" "chown $(id -u):$(id -g)" "config is chowned to the host identity"
+  check_contains "${STUB_LOG}" "--user $(id -u):$(id -g)" "container uses the host identity"
+  check_not_contains "${STUB_LOG}" "setfacl -R" "no recursive workspace ACL grants"
   check_contains "${STUB_LOG}" "/home/openhands/.config/opencode/AGENTS.md" "global rules are copied to the container"
   check_contains "${STUB_LOG}" "/home/openhands/.config/opencode/skills" "skills are copied to the container"
   check_not_contains "${STUB_LOG}" "opencode.jsonc:ro" "no read-only file mount for the config"
@@ -1283,6 +1317,7 @@ case_openhands_up_standalone() {
   mkdir -p "${CASE_HOME}/src/github.com/mlhamel"
   cp "${ROOT}/openhands/openhands.sh" "${solo}"
   cp "${ROOT}/versions.env" "$(dirname "${solo}")/versions.env"
+  cp "${ROOT}/openhands/Dockerfile" "${ROOT}/openhands/migrate-ownership.sh" "$(dirname "${solo}")/"
   bash "${solo}" up > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "standalone copy exits 0 without the repo tree"
@@ -1357,7 +1392,7 @@ case_openhands_gh_app_up() {
   check_contains "${STUB_LOG}" "gh-app-token credential" "credential helper targets the gh-app-token helper"
   check_contains "${CASE_HOME}/out.log" "GitHub App: branchée" "up reports the GitHub App wired"
   check_mode 755 "${CASE_HOME}/.local/share/openhands/opencode/bin/gh-app-token" "the helper is staged executable"
-  check_contains "${STUB_LOG}" "u:10001:r-- ${CASE_HOME}/.config/openhands/github-app.pem" "the key gets a read-only ACL for the canvas user"
+  check_not_contains "${STUB_LOG}" "setfacl -m" "host identity needs no additional key read ACL"
   finish_case
 }
 
@@ -1422,14 +1457,16 @@ case_openhands_gh_app_real_acl() {
   mkdir -p "$(dirname "$key")"
   printf 'FAKE-PEM-KEY-NOT-REAL\n' > "$key"
   chmod 600 "$key"
+  setfacl -m u:10001:r-- "$key"
   printf 'GITHUB_APP_ID=123456\n' > "${key%.pem}.conf"
   bash -c 'source "$1"; ensure_github_app; ensure_github_app' _ \
     "${ROOT}/openhands/openhands.sh" > "${CASE_HOME}/out.log" 2>&1
   check_rc 0 "$?" "GitHub App setup succeeds twice with real ACL changes"
-  check_mode 640 "$key" "read ACL produces mode 640 without group access"
+  check_mode 600 "$key" "legacy read ACL is removed and the key is private"
   getfacl -cpn "$key" > "${CASE_HOME}/acl"
   check_contains "${CASE_HOME}/acl" "group::---" "owning group has no key access"
-  check_contains "${CASE_HOME}/acl" "user:10001:r--" "only the container user receives read access"
+  check_not_contains "${CASE_HOME}/acl" "user:10001:" "legacy container user no longer has key access"
+  setfacl -m u:10001:r-- "$key"
   chmod 600 "$key"
   bash -c 'source "$1"; ensure_github_app' _ \
     "${ROOT}/openhands/openhands.sh" > "${CASE_HOME}/masked.log" 2>&1
@@ -1508,6 +1545,76 @@ case_openhands_gh_app_existing_mount() {
     STUB_DOCKER_KEY_SOURCE="$key" bash "${ROOT}/openhands/openhands.sh" up > "${CASE_HOME}/again.log" 2>&1
   check_rc 0 "$?" "existing container with compatible read-only mount is reused"
   check_contains "${CASE_HOME}/again.log" "Conteneur déjà en cours" "compatible running container is kept"
+  finish_case
+}
+
+case_openhands_host_identity() {
+  new_case
+  stub_docker
+  bash -c 'source "$1"; CANVAS_USER=23456; CANVAS_GROUP=23457; ensure_host_image' _ \
+    "${ROOT}/openhands/openhands.sh" > "${CASE_HOME}/out.log" 2>&1
+  check_rc 0 "$?" "custom host UID/GID are accepted"
+  check_contains "$STUB_LOG" "HOST_UID=23456" "image build receives host UID"
+  check_contains "$STUB_LOG" "HOST_GID=23457" "image build receives distinct host GID"
+  check_contains "$STUB_LOG" "uid23456-gid23457" "local tag includes both IDs"
+  local pair test_uid test_gid
+  for pair in '0 1000' '1000 0' 'oops 1000'; do
+    read -r test_uid test_gid <<< "$pair"
+    bash -c 'source "$1"; CANVAS_USER="$2"; CANVAS_GROUP="$3"; require_host_identity' _ \
+      "${ROOT}/openhands/openhands.sh" "$test_uid" "$test_gid" > "${CASE_HOME}/bad.log" 2>&1
+    check_rc_nonzero "$?" "invalid or root identity $pair is rejected"
+  done
+  finish_case
+}
+
+case_openhands_legacy_identity() {
+  new_case
+  stub_curl
+  stub_docker
+  mkdir -p "${CASE_HOME}/src/github.com/mlhamel"
+  STUB_DOCKER_PS_A=openhands-canvas STUB_DOCKER_IDENTITY="old-image openhands" \
+    bash "${ROOT}/openhands/openhands.sh" up > "${CASE_HOME}/out.log" 2>&1
+  check_rc_nonzero "$?" "legacy container cannot be reused"
+  check_contains "${CASE_HOME}/out.log" "migrate-state" "legacy identity needs explicit backed-up migration"
+  check_not_contains "$STUB_LOG" "docker start" "legacy container is not started"
+  finish_case
+}
+
+case_openhands_workspace_migration() {
+  new_case
+  stub_sudo
+  local repo="${CASE_HOME}/src/github.com/mlhamel/example"
+  mkdir -p "$repo/.git" "${CASE_HOME}/outside/.git"
+  bash "${ROOT}/openhands/openhands.sh" migrate-workspace --dry-run "$repo" > "${CASE_HOME}/out.log" 2>&1
+  check_rc_nonzero "$?" "stub sudo deliberately blocks execution"
+  check_contains "$STUB_LOG" "--dry-run $(id -u) $(id -g) $repo" "explicit selected repo is passed with dry-run and host identity"
+  : > "$STUB_LOG"
+  bash "${ROOT}/openhands/openhands.sh" migrate-workspace "${CASE_HOME}/outside" > "${CASE_HOME}/out.log" 2>&1
+  check_rc_nonzero "$?" "outside repo is refused"
+  check_not_contains "$STUB_LOG" "sudo" "outside refusal precedes privilege escalation"
+  bash "${ROOT}/openhands/openhands.sh" migrate-workspace "${CASE_HOME}/src/github.com/mlhamel" > "${CASE_HOME}/out.log" 2>&1
+  check_rc_nonzero "$?" "whole projects tree is refused"
+  ln -s "${CASE_HOME}/outside" "${repo}/escape"
+  bash "${ROOT}/openhands/openhands.sh" migrate-workspace "${repo}/escape" > "${CASE_HOME}/out.log" 2>&1
+  check_rc_nonzero "$?" "symlink escaping projects root is refused"
+  finish_case
+}
+
+case_openhands_state_backup() {
+  new_case
+  stub_docker
+  STUB_DOCKER_PS_A=openhands-canvas bash "${ROOT}/openhands/openhands.sh" migrate-state > "${CASE_HOME}/out.log" 2>&1
+  check_rc 0 "$?" "state migration succeeds with stub Docker"
+  check_line_order "$STUB_LOG" "docker stop" "--entrypoint tar" "container stops before consistent backup"
+  check_line_order "$STUB_LOG" "--entrypoint tar" "/migrate-ownership.sh" "backup precedes ownership migration"
+  check_not_contains "$STUB_LOG" ":/projects" "privileged state migration never mounts projects"
+  check_not_contains "$STUB_LOG" "github-app.pem" "private key is never mounted into migration helpers"
+  local backup
+  for backup in "${CASE_HOME}"/.local/share/openhands/backups/identity-*; do
+    check_mode 700 "$backup" "backup directory is private"
+    check_mode 600 "$backup/state.tar" "state backup is private"
+    check_mode 600 "$backup/opencode.tar" "OpenCode backup is private"
+  done
   finish_case
 }
 
@@ -1593,6 +1700,11 @@ run_case "openhands-gh-app-reject-acl" case_openhands_gh_app_reject_acl
 run_case "openhands-early-crash" case_openhands_early_crash
 run_case "openhands-status-stopped" case_openhands_status_stopped
 run_case "openhands-gh-app-existing-mount" case_openhands_gh_app_existing_mount
+run_case "openhands-host-identity" case_openhands_host_identity
+run_case "openhands-legacy-identity" case_openhands_legacy_identity
+run_case "openhands-workspace-migration" case_openhands_workspace_migration
+run_case "openhands-state-backup" case_openhands_state_backup
+run_case "openhands-state-failures" case_openhands_state_failures
 
 echo "shell tests: ${PASS_COUNT} passed, ${FAIL_COUNT} failed, ${SKIP_COUNT} skipped"
 if [ "${FAIL_COUNT}" -gt 0 ]; then

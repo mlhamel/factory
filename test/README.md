@@ -15,6 +15,7 @@ bash test/shell/run.sh ollama        # only cases matching "ollama"
 bash test/shell/run.sh oc-tokens     # only oc-tokens cases (real SQLite fixture)
 bash test/shell/run.sh oh-fix        # only oh-fix cases (ownership fixtures)
 bash test/shell/run.sh openhands     # only openhands cases (stub docker)
+bash test/shell/openhands-docker.sh  # opt-in: real Docker, disposable Git/state fixtures
 ```
 
 Use the explicit `test/plugins/*.test.js` glob: `node --test test/plugins`
@@ -95,6 +96,14 @@ without updating the test fails the suite. The workflow skill must
 reference the profiles (checked too).
 
 ## Shell tests (`test/shell/run.sh`, plain bash)
+
+The OpenHands host-identity cases cover distinct UID/GID values, root
+refusal, legacy-container rejection, key ACL retirement, selected-repo
+migration boundaries, and private backup ordering. The separate opt-in
+`test/shell/openhands-docker.sh` builds the pinned derived image and
+exercises actual Git writes from both host and container plus legacy
+ownership/state migration in temporary directories. It needs Docker,
+does not mount real projects/state/keys, and is not part of `make test`.
 
 Each case runs the real script with a scratch HOME and stub binaries on
 PATH: no sudo, no apt, no network, no model downloads. Stubs log every

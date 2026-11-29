@@ -5,9 +5,11 @@ sans intervention manuelle à chaque démarrage.
 
 ## Ce que `up` fait
 
-1. **ACL** — donne rwx à l'utilisateur du conteneur (uid 10001) sur
-   `~/src/github.com/mlhamel` (récursif + ACL par défaut, pour que les
-   nouveaux fichiers héritent) et sur le dossier opencode persistant.
+1. **Identité hôte** — construit une image locale dérivée du Canvas
+   épinglé, où le compte `openhands` utilise les UID/GID de l'utilisateur
+   qui lance le script. Le conteneur reste non-root ; les fichiers créés
+   dans les projets, y compris `.git/config` et les index, appartiennent
+   directement à l'utilisateur hôte. Aucun ACL récursif sur les projets.
 2. **Config** — écrit `~/.local/share/openhands/opencode-container.jsonc`
    si absent : provider Ollama → `http://host.docker.internal:11434/v1`,
    en schéma opencode **v2** (`providers` / `package` / `settings`), les
@@ -61,7 +63,8 @@ sans intervention manuelle à chaque démarrage.
 ## Usage
 
 Depuis ce dépôt (ou après l'avoir copié dans `~/bin`, qui doit être dans
-le PATH) :
+le PATH, avec `Dockerfile`, `migrate-ownership.sh` et `versions.env`
+à côté) :
 
 ```sh
 openhands/openhands.sh            # up (défaut)
@@ -73,6 +76,65 @@ openhands/openhands.sh help
 ```
 
 Puis ouvre <http://localhost:8000/canvas>.
+
+## Identité hôte et migration depuis uid 10001
+
+Lance le script avec ton utilisateur normal, **pas avec sudo**. Les
+UID/GID viennent de `id -u` / `id -g` ; les identités root et les
+collisions avec un autre compte de l'image sont refusées.
+L'image locale s'appelle
+`factory/agent-canvas:<version>-uid<uid>-gid<gid>` ; le cache Docker
+évite de reconstruire les couches inchangées. Le compte nommé
+`openhands`, son home et l'entrypoint amont restent disponibles.
+`up` refuse de réutiliser un ancien conteneur avec une autre identité.
+
+Pour migrer l'état existant une fois :
+
+```sh
+bash openhands/openhands.sh migrate-state
+bash openhands/openhands.sh restart
+bash openhands/openhands.sh status
+```
+
+`migrate-state` construit d'abord l'image, arrête Canvas, puis archive
+le volume `openhands-state` et le dossier OpenCode persistant dans
+`~/.local/share/openhands/backups/identity-*/` (dossier 700, archives
+600, ACL et attributs étendus inclus). Les archives peuvent contenir
+des données sensibles : ne les commite pas. Une sauvegarde échouée
+interrompt la migration avant tout changement de propriétaire.
+La commande peut interrompre une conversation active ; attends sa fin
+avant de la lancer. Les sauvegardes ne sont pas supprimées automatiquement.
+
+Un conteneur d'initialisation sans réseau, avec seulement les deux
+emplacements persistants et le helper de migration montés, remplace
+les propriétaires/groupes 10001 par tes UID/GID. Aucun projet ni clé
+GitHub n'est monté dans ce helper. Les autres propriétaires sont
+signalés et conservés. Le volume et les profils ne sont pas supprimés.
+`up` demande cette migration s'il détecte encore des entrées uid/gid
+10001 ; il ne les corrige pas silencieusement.
+
+Les anciens fichiers des projets sont une opération **séparée** :
+
+```sh
+bash openhands/openhands.sh migrate-workspace --dry-run "$PWD"
+bash openhands/openhands.sh migrate-workspace "$PWD"
+```
+
+Seuls les dépôts explicitement nommés sous
+`~/src/github.com/mlhamel/` sont acceptés, jamais la racine entière.
+La commande demande sudo, ne suit pas les liens symboliques ni ne
+descend dans les autres systèmes de fichiers. Elle change uniquement
+les UID/GID 10001, sans modifier le contenu ni les bits exécutables.
+Un worktree lié ne migre pas les métadonnées Git situées hors de son
+dossier : sélectionne aussi son checkout principal si nécessaire.
+`opencode/bin/oh-fix` reste un outil de dépannage de l'ancien modèle,
+pas un prérequis normal après migration.
+
+En cas de retour arrière, garde Canvas arrêté, restaure les deux
+archives avec leurs propriétaires numériques/ACL depuis un conteneur
+d'initialisation root limité aux mêmes emplacements, puis recrée le
+conteneur avec l'ancienne image et son identité. Ne supprime pas les
+sauvegardes avant d'avoir vérifié les conversations et profils.
 
 ## GitHub App (optionnel) — push et PR
 
@@ -123,13 +185,14 @@ helper git du conteneur ; permissions trop larges ou App ID manquant → `up` é
 avec le correctif dans le message. Le résumé de `up` et `status`
 affichent l'état (branchée, App ID affiché / non branchée).
 
-La clé doit appartenir à l'utilisateur hôte. `up` accepte le mode 600
-initial et le mode 640 produit par sa propre ACL `user:10001:r--` :
-le groupe propriétaire reste sans accès (`group::---`), les bits de
-groupe affichés représentent le masque ACL. Toute autre ACL nommée,
-tout accès au groupe propriétaire ou aux autres, ou tout droit
-d'écriture/exécution pour uid 10001 est refusé. Il n'est pas nécessaire
-de refaire `chmod 600` à chaque lancement.
+La clé doit appartenir à l'utilisateur hôte et rester privée (600).
+Le conteneur utilise maintenant le même UID : aucune ACL de lecture
+supplémentaire n'est nécessaire. `up` accepte puis retire uniquement
+l'ancienne ACL `user:10001:r--`, y compris lorsqu'elle est masquée par
+un ancien `chmod 600`. Toute autre ACL nommée, tout accès au groupe
+propriétaire ou aux autres, ou un ancien droit d'écriture/exécution
+pour uid 10001 est refusé. Le montage reste read-only même si le
+propriétaire hôte peut écrire le fichier.
 
 Après une mise à jour depuis l'ancien montage dans `.config`, lance
 `openhands/openhands.sh restart` une fois. Le conteneur est recréé,
