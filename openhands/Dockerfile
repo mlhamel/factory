@@ -23,3 +23,9 @@ RUN test "$HOST_UID" -gt 0 && test "$HOST_GID" -gt 0 \
 
 USER ${HOST_UID}:${HOST_GID}
 ENV HOME=/home/openhands
+
+USER root
+COPY acp_compact.py /opt/agent-canvas/tools/acp_compact.py
+RUN grep -qxF 'import acp_compact' /opt/agent-canvas/tools/canvas_ui_tool.py \
+  || printf '\nimport acp_compact\n' >> /opt/agent-canvas/tools/canvas_ui_tool.py
+USER ${HOST_UID}:${HOST_GID}

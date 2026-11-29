@@ -16,6 +16,21 @@ use today's date and the hash of the change once committed.
   skip-if-exists semantics stranded existing installs on a stale config, the
   exact condition that left deployed Canvas without these keys.
 
+- `a250ded` — The canvas "compact context" button works for ACP agents: the
+  new `openhands/acp_compact.py` (stdlib-only) patches
+  `EventService.condense` so ACP agents delegate manual condensation to
+  opencode's embedded HTTP API (`POST /api/session/{id}/compact`) instead of
+  raising 409 "No condenser configured". It discovers the opencode serve
+  process and its dynamic port/password through `/proc` (cmdline, environ,
+  socket-inode matching), then polls the session's message list for the
+  compaction message until it completes, fails, or outlives the wait window —
+  every outcome except completion surfaces through the existing 409 path with
+  opencode's error. The delegation runs off the agent server's event loop
+  (asyncio.to_thread). Shipped via `openhands/Dockerfile`: the module is
+  copied to `/opt/agent-canvas/tools/` (already on `OH_EXTRA_PYTHON_PATH`) and
+  `canvas_ui_tool.py` gains an `import acp_compact` trigger line, covering
+  both the agent-server and automation startup imports.
+
 ## 2026-11-28
 
 - `(hash)` — Run Canvas as the host UID/GID via a thin derived image,
