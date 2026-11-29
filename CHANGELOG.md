@@ -6,6 +6,23 @@ today's date and the hash of the change once committed.
 
 ## 2026-11-29
 
+- `2d1bde4` — The openhands setup guide is English now. `openhands/README.md`
+  was entirely in French; it reads in English from top to bottom (what `up`
+  does, usage, host-identity migration, GitHub App wiring, ACP agent profiles,
+  persistence and known limits), keeping every code block, table and file path
+  as-is. This closes the gap between the codebase — whose script output, make
+  targets and test harness are already all-English — and its user-facing docs.
+
+- `46c3750` — The root README catches up with the recent toolchain: `openhands/`
+  joins the list of configurations (it was missing although it is a whole
+  directory) and gains a matching `### openhands` usage section; the Quick start
+  now points at the root `versions.env` version pins shared by `setup.sh`, the
+  openhands launcher and `opencode/setup-director.sh` (checked weekly by
+  `.github/workflows/versions.yml`); and the Development section shows
+  `make test` / `make help` alongside the individual suites, documents the
+  TTY-only `banner.sh` sign and links to this CHANGELOG as the record of notable
+  changes.
+
 - `284b6df` — `banner.sh` now exports its `C_*` color palette in both the TTY
   and non-TTY branches, resolving the shellcheck SC2034 failure that broke CI
   `prek`. Exporting counts as a use for shellcheck, so the `disable` directive

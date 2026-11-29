@@ -8,6 +8,8 @@ Machine setup and AI agent toolkit of Mathieu Leduc-Hamel.
 - [docs](docs/) — threat model + security docs for the factory
 - [homebrew](homebrew/) — Brewfile + lockfile (macOS-only; see [homebrew/README.md](homebrew/README.md))
 - [apt](apt/) — Aptfile + generate/install scripts (Debian/Ubuntu; see [apt/README.md](apt/README.md))
+- [openhands](openhands/) — Agent Canvas (Docker) launcher: one-command `up`
+  with pinned versions, a host-UID image and optional GitHub App auth
 - [specs](specs/) — OKF-format spec documents (see [specs/README.md](specs/README.md))
 
 ## Quick start
@@ -26,6 +28,11 @@ Or step by step:
 ```bash
 cd ~/factory   # all paths below assume the clone lives here
 ```
+
+Version pins for opencode, Director and the Agent Canvas image live in
+the root `versions.env` — one file shared by `setup.sh`, the openhands
+launcher and `opencode/setup-director.sh`, compared weekly against
+upstream by CI (`.github/workflows/versions.yml`).
 
 ### opencode
 
@@ -93,6 +100,21 @@ sudo ~/factory/apt/sources.sh   # third-party vendor repos (idempotent)
 
 See [apt/README.md](apt/README.md) for the filters, sources.sh, and caveats.
 
+### openhands (Agent Canvas)
+
+Bring up a fully configured Agent Canvas (Docker) — host-UID image,
+pinned versions, persistent state, optional GitHub App auth:
+
+```bash
+openhands/openhands.sh up       # or: status / restart / down / help
+make openhands-up               # the same, via make (all subcommands in `make help`)
+```
+
+Then open <http://localhost:8000/canvas>. Conversations, agent profiles,
+the opencode binary and its config persist across restarts. See
+[openhands/README.md](openhands/README.md) for the host-identity model,
+the GitHub App wiring and the migration helpers.
+
 ## Development
 
 Linting runs locally via [prek](https://github.com/j178/prek) and in CI on
@@ -108,13 +130,23 @@ shellcheck on the setup scripts, prettier on markdown/JSON. Lockfiles
 (`package-lock.json`, `Brewfile.lock.json`), `node_modules/`, and the
 Director-managed `opencode/plugins/` are excluded.
 
+`make` targets give local parity with the CI jobs — `make test` runs the
+full suite (node tests + shell suite), `make help` lists every target
+(opencode/openhands lifecycle, machine bootstrap, maintenance). User-facing
+targets print the repo's ASCII "factory" sign (`banner.sh`): interactive
+TTY only, silent when piped or under `NO_COLOR`.
+
 Tests run in CI too (same workflow, `test` job) — see
 [test/README.md](test/README.md):
 
 ```bash
-node --test test/plugins/*.test.js   # plugin suites
-bash test/shell/run.sh               # bootstrap scripts
+make test                            # full suite: node tests + shell suite
+node --test test/plugins/*.test.js   # one node suite
+bash test/shell/run.sh               # shell suite, alone
 ```
+
+Notable changes are recorded in [CHANGELOG.md](CHANGELOG.md), newest
+first, keyed to the committing hash.
 
 ## History note
 
