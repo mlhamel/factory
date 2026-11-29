@@ -26,6 +26,12 @@
 
 set -euo pipefail
 
+# The "factory" sign: shared cosmetic header (banner.sh two levels up in
+# the repo). Silent in pipes and under NO_COLOR; skipped when the script
+# runs from a standalone bin dir (~/.local/bin) with no repo tree around.
+_factory_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+if [ -f "${_factory_root}/banner.sh" ]; then . "${_factory_root}/banner.sh"; show_banner; fi
+
 CANVAS_UID="${OH_CANVAS_UID:-10001}"
 ME="$(id -un)"
 ALLOWED_ROOT="${OH_FIX_ROOT:-$HOME/src/github.com/mlhamel}"

@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# The "factory" sign: shared cosmetic header (banner.sh at the repo root).
+_factory_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [ -f "${_factory_root}/banner.sh" ]; then . "${_factory_root}/banner.sh"; show_banner; fi
+
 # install.sh — install the packages listed in the Aptfile.
 #
 #   ./install.sh            # sudo as needed

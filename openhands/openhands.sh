@@ -45,76 +45,11 @@
 
 set -euo pipefail
 
-if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
-  C_RESET=$'\033[0m'
-  C_OK=$'\033[38;5;46m'
-  C_WARN=$'\033[38;5;208m'
-  C_ERR=$'\033[38;5;196m'
-  C_STEP=$'\033[38;5;51m'
-else
-  C_RESET="" C_OK="" C_WARN="" C_ERR="" C_STEP=""
-fi
-
 log() { printf '%s\n' "openhands: $*"; }
 ok() { printf '%s\n' "openhands: ${C_OK}$*${C_RESET}"; }
 step() { printf '%s\n' "openhands: ${C_STEP}$*${C_RESET}"; }
 warn() { printf '%s\n' "openhands: ${C_WARN}$*${C_RESET}"; }
 die() { printf '%s\n' "openhands: ${C_ERR}ERROR: $*${C_RESET}" >&2; exit 1; }
-
-# Startup banner: a multicolor, lit "factory" sign shown before every
-# command of the script (`up`, `down`, `status`, ...), not only the
-# container startup. The lights effect lights the letters up one by one,
-# then the sign settles at full color. Purely
-# cosmetic and guarded: it renders only on an interactive TTY (never in
-# pipes or tests) and is skipped entirely under NO_COLOR, so captured
-# output stays plain.
-_banner_frame() {
-  # $@: one 256-color code per letter (7). Prints the sign's 6 rows with
-  # each letter tinted by its code.
-  local row letter index color line=""
-  for ((row = 0; row < 6; row++)); do
-    for ((letter = 0; letter < 7; letter++)); do
-      index=$((letter + 1))
-      color="${!index}"
-      line+="\033[38;5;${color}m${FACTORY_GLYPHS[$((letter * 6 + row))]}\033[0m"
-    done
-    printf '%b\n' "$line"
-    line=""
-  done
-}
-
-FACTORY_GLYPHS=(
-  ' ███████╗' ' ██╔════╝' ' █████╗  ' ' ██╔══╝  ' ' ██║     ' ' ╚═╝     '
-  ' █████╗ ' '██╔══██╗' '███████║' '██╔══██║' '██║  ██║' '╚═╝  ╚═╝'
-  ' ██████╗ ' '██╔════╝ ' '██║      ' '██║      ' '╚██████╗ ' ' ╚═════╝ '
-  '████████╗ ' '╚══██╔══╝ ' '   ██║    ' '   ██║    ' '   ██║    ' '   ╚═╝    '
-  ' ██████╗ ' '██╔═══██╗' '██║   ██║' '██║   ██║' '╚██████╔╝' ' ╚═════╝ '
-  '██████╗ ' '██╔══██╗' '██████╔╝' '██╔══██╗' '██║  ██║' '╚═╝  ╚═╝'
-  '██╗   ██╗' '╚██╗ ██╔╝' ' ╚████╔╝ ' '  ╚██╔╝  ' '   ██║   ' '   ╚═╝   '
-)
-
-show_banner() {
-  if [[ ! -t 1 ]] || [[ -n "${NO_COLOR:-}" ]]; then
-    return 0
-  fi
-  local -a lit=(196 208 220 190 46 51 201) frame
-  local i turn
-  for ((turn = 0; turn < 7; turn++)); do
-    frame=()
-    for ((i = 0; i < 7; i++)); do
-      if ((i < turn)); then
-        frame+=("${lit[$i]}")
-      else
-        frame+=(238)
-      fi
-    done
-    _banner_frame "${frame[@]}"
-    printf '\033[6A'
-    sleep 0.07 2>/dev/null || true
-  done
-  _banner_frame "${lit[@]}"
-  printf '\033[90m· agent canvas ·\033[0m\n\n'
-}
 
 CONTAINER_NAME="openhands-canvas"
 PORT="8000"
@@ -141,6 +76,18 @@ ACP_MODES="build ask plan review"
 # (~/bin): the sync is then skipped with a warning.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(dirname "$SCRIPT_DIR")"
+
+# Shared palette + the "factory" sign from the repo's banner.sh (single
+# source for every user-facing command). A standalone copy of this script
+# (~/bin) has no repo tree: the palette then stays empty and the sign is
+# skipped — both cosmetic, the text output is unaffected.
+if [ -f "$REPO_ROOT/banner.sh" ]; then
+  # shellcheck source=../banner.sh
+  . "$REPO_ROOT/banner.sh"
+else
+  C_RESET="" C_OK="" C_WARN="" C_ERR="" C_STEP=""
+  show_banner() { :; }
+fi
 
 # Version pins (opencode 2.x, agent-canvas, Director) come from the central
 # versions.env at the repo root. A standalone copy of this script (~/bin)

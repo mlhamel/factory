@@ -3,12 +3,22 @@
 
 .DEFAULT_GOAL := help
 
-.PHONY: help test openhands openhands-up openhands-down openhands-status \
+.PHONY: banner help test openhands openhands-up openhands-down openhands-status \
         openhands-restart openhands-migrate-state openhands-migrate-workspace \
         openhands-help setup opencode-install ollama director oh-fix oc-tokens \
         apt-sources apt-install apt-generate
 
-help:
+# The "factory" sign: cosmetic header shown before every user-facing
+# command (banner.sh at the repo root). It renders only on an interactive
+# TTY and never under NO_COLOR, so pipes, CI and the test suite stay
+# plain. Targets backed by a script that shows the sign itself (openhands.sh,
+# setup.sh, the opencode setup and apt scripts, bin/oh-fix, bin/oc-tokens)
+# do not take it as a prerequisite: the script prints it exactly once per
+# invocation, directly or through make.
+banner:
+	@./banner.sh
+
+help: banner
 	@echo 'Targets:'
 	@echo '  make test          run the full suite: node tests (plugins, eval, profiles) + shell suite'
 	@echo 'Agent Canvas (openhands/openhands.sh):'
@@ -27,7 +37,7 @@ help:
 	@echo '  make apt-install   install the packages listed in apt/Aptfile (sudo)'
 	@echo '  make apt-generate  regenerate apt/Aptfile from the installed packages'
 
-test:
+test: banner
 	node --test test/plugins/*.test.js
 	node --test test/eval/*.test.js
 	node --test test/profiles/*.test.js

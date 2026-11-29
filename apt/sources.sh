@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# The "factory" sign: shared cosmetic header (banner.sh at the repo root).
+_factory_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [ -f "${_factory_root}/banner.sh" ]; then . "${_factory_root}/banner.sh"; show_banner; fi
+
 # sources.sh — configure the third-party apt repos used by packages in the
 # Aptfile (docker, chrome, brave, code, spotify, ...). Idempotent: skips any
 # source that already exists, so it's safe to re-run.

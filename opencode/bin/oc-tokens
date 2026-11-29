@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# The "factory" sign: shared cosmetic header (banner.sh two levels up in
+# the repo). Silent in pipes and under NO_COLOR; skipped when the script
+# runs from a standalone bin dir (~/.local/bin) with no repo tree around.
+_factory_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+if [ -f "${_factory_root}/banner.sh" ]; then . "${_factory_root}/banner.sh"; show_banner; fi
+
 # oc-tokens — token-efficiency report from the opencode SQLite DB.
 #
 # Answers: where are we burning tokens, and which sessions are spiraling?
