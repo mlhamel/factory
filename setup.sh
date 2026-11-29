@@ -5,8 +5,8 @@ set -euo pipefail
 #
 # Chains, in order:
 #   1. kernel inotify limit    (fs.inotify.max_user_watches via sysctl, persisted
-#                              to /etc/sysctl.d/99-dotfiles-inotify.conf)
-#   2. opencode binary         (pinned V2, see versions.env, via
+#                              to /etc/sysctl.d/99-factory-inotify.conf)
+#   2. opencode binary         (pinned V2, see OPENCODE_VERSION below, via
 #                              official curl script, replaces V1;
 #                              OPENCODE_VERSION=x.y.z overrides the pin;
 #                              SKIP_OPENCODE=1; FORCE_OPENCODE=1 reinstalls)
@@ -29,13 +29,13 @@ OS="$(uname -s)"
 . "${DIR}/versions.env"
 OPENCODE_VERSION="${OPENCODE_VERSION:?versions.env did not set OPENCODE_VERSION}"
 
-echo "=== dotfiles bootstrap: ${DIR} ==="
+echo "=== factory bootstrap: ${DIR} ==="
 
 # 1. kernel inotify limit ---------------------------------------------------
 echo "[inotify] checking fs.inotify.max_user_watches for opencode config watching..."
 INOTIFY_TARGET=1048576
 INOTIFY_FILE="/proc/sys/fs/inotify/max_user_watches"
-SYSCTL_CONF="/etc/sysctl.d/99-dotfiles-inotify.conf"
+SYSCTL_CONF="/etc/sysctl.d/99-factory-inotify.conf"
 if [ "${OS}" != "Linux" ]; then
   echo "[inotify] SKIP ${OS} — Linux-only"
 elif [ ! -r "${INOTIFY_FILE}" ]; then
