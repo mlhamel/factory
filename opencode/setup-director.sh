@@ -18,6 +18,11 @@ DIRECTOR_REPO="mlhamel/director"
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/versions.env"
 DIRECTOR_VERSION="${DIRECTOR_VERSION:?versions.env did not set DIRECTOR_VERSION}"
 
+# The "factory" sign: shared cosmetic header (banner.sh at the repo root).
+if [ -f "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/banner.sh" ]; then
+  . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/banner.sh"; show_banner
+fi
+
 if [ "${SKIP_DIRECTOR:-0}" = "1" ]; then
   echo "SKIP_DIRECTOR=1 — skipping Director setup"
   exit 0

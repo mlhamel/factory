@@ -2,6 +2,9 @@
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# The "factory" sign: shared cosmetic header (banner.sh at the repo root).
+if [ -f "${REPO_DIR}/../banner.sh" ]; then . "${REPO_DIR}/../banner.sh"; show_banner; fi
 TARGET="${HOME}/.config/opencode"
 
 mkdir -p "${HOME}/.config"

@@ -31,7 +31,7 @@ jobs:
         run: |
           version="$(sed -n 's/^export OPENCODE_VERSION="\${OPENCODE_VERSION:-\([^}]*\)}"$/\1/p' versions.env)"
           [ -n "$version" ] || {
-            echo "OPENCODE_VERSION introuvable dans versions.env" >&2
+            echo "OPENCODE_VERSION not found in versions.env" >&2
             exit 1
           }
           curl -fsSL https://opencode.ai/v2/install | bash -s -- --version "$version"

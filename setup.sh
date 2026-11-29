@@ -22,6 +22,11 @@ set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OS="$(uname -s)"
 
+# The "factory" sign: shared cosmetic header (banner.sh at the repo root).
+# Renders on a TTY only, skipped under NO_COLOR so captured output stays
+# plain; exported FACTORY_SIGN_SHOWN keeps the chained steps signless.
+if [ -f "${DIR}/banner.sh" ]; then . "${DIR}/banner.sh"; show_banner; fi
+
 # Pinned opencode version — centrally pinned in versions.env at the repo
 # root (see header there). Bump deliberately after checking the release
 # notes; an explicit OPENCODE_VERSION=x.y.z env override still wins.

@@ -23,6 +23,9 @@ set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+# The "factory" sign: shared cosmetic header (banner.sh at the repo root).
+if [ -f "${DIR}/../banner.sh" ]; then . "${DIR}/../banner.sh"; show_banner; fi
+
 if [ "${SKIP_OLLAMA:-0}" = "1" ]; then
   echo "SKIP_OLLAMA=1 — skipping ollama gateway setup"
   exit 0

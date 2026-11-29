@@ -59,6 +59,15 @@ check_rc_nonzero() {
   fi
 }
 
+check_empty() {
+  local file="$1" desc="$2"
+  if [ ! -s "${file}" ]; then
+    return 0
+  fi
+  echo "  FAIL: ${desc} (expected empty, got $(wc -c < "${file}") bytes)" >&2
+  CASE_FAILED=1
+}
+
 check_contains() {
   local file="$1" needle="$2" desc="$3"
   if grep -qF -- "${needle}" "${file}"; then
@@ -462,7 +471,7 @@ case_openhands_state_failures() {
   : > "$STUB_LOG"
   STUB_DOCKER_MIGRATE_RC=1 bash "${ROOT}/openhands/openhands.sh" migrate-state > "${CASE_HOME}/migrate.log" 2>&1
   check_rc_nonzero "$?" "failed ownership migration stays failed"
-  check_not_contains "${CASE_HOME}/migrate.log" "Migration terminée" "no false success after migration error"
+  check_not_contains "${CASE_HOME}/migrate.log" "Migration done" "no false success after migration error"
   finish_case
 }
 case_ollama_local_fail() {
@@ -1168,7 +1177,7 @@ case_oh_fix_happy() {
   check_mode 644 "${root}/.gitignore" "group-only +x removed"
   check_mode 755 "${root}/data.bin" "binary keeps its mode"
   check_mode 644 "${root}/sub/inner.md" "file inside a 700 dir is fixed"
-  check_contains "${CASE_HOME}/out.log" "rendue(s)" "summary reports the retaken entries"
+  check_contains "${CASE_HOME}/out.log" "returned to" "summary reports the retaken entries"
   finish_case
 }
 
@@ -1185,7 +1194,7 @@ case_oh_fix_dry_run() {
   check_mode 644 "${root}/run.sh" "dry-run leaves the script without +x"
   check_mode 654 "${root}/.gitignore" "dry-run leaves the group-only +x alone"
   check_contains "${CASE_HOME}/out.log" "dry-run" "dry-run says so"
-  check_contains "${CASE_HOME}/out.log" "serait +x" "dry-run previews the mode fixes"
+  check_contains "${CASE_HOME}/out.log" "would +x" "dry-run previews the mode fixes"
   finish_case
 }
 
@@ -1196,7 +1205,7 @@ case_oh_fix_refuse() {
   OH_FIX_ROOT="${CASE_HOME}/org" OH_CANVAS_UID="$(id -u)" bash "${ROOT}/opencode/bin/oh-fix" "${CASE_HOME}/outside" > "${CASE_HOME}/out.log" 2> "${CASE_HOME}/err.log"
   local rc=$?
   check_rc_nonzero "${rc}" "target outside the allowed root fails"
-  check_contains "${CASE_HOME}/err.log" "hors de" "refusal names the allowed root"
+  check_contains "${CASE_HOME}/err.log" "outside" "refusal names the allowed root"
   finish_case
 }
 
@@ -1293,11 +1302,11 @@ case_openhands_up_stale_opencode() {
   STUB_DOCKER_STALE=1 STUB_DOCKER_PRE_VERSION="1.99.9" bash "${ROOT}/openhands/openhands.sh" up > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "up with a stale 1.x binary reinstalls and passes"
-  check_contains "${CASE_HOME}/out.log" "!= version épinglée ${OPENCODE_PIN}" "stale version triggers a reinstall"
+  check_contains "${CASE_HOME}/out.log" "!= pinned version ${OPENCODE_PIN}" "stale version triggers a reinstall"
   check_contains "${STUB_LOG}" "https://opencode.ai/v2/install" "reinstall uses the official v2 installer"
   check_contains "${STUB_LOG}" "--version '${OPENCODE_PIN}'" "installer receives the pinned version"
-  check_contains "${CASE_HOME}/out.log" "opencode installé" "post-install summary reports the fresh binary"
-  check_not_contains "${CASE_HOME}/out.log" "encore présent" "leftover 1.x after install would be fatal"
+  check_contains "${CASE_HOME}/out.log" "opencode installed" "post-install summary reports the fresh binary"
+  check_not_contains "${CASE_HOME}/out.log" "still present" "leftover 1.x after install would be fatal"
   finish_case
 }
 
@@ -1321,14 +1330,14 @@ case_openhands_up_standalone() {
   bash "${solo}" up > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "standalone copy exits 0 without the repo tree"
-  check_contains "${CASE_HOME}/out.log" "copie standalone du script" "standalone copy warns that rules are skipped"
+  check_contains "${CASE_HOME}/out.log" "standalone copy of the script" "standalone copy warns that rules are skipped"
   check_not_contains "${STUB_LOG}" "/home/openhands/.config/opencode/AGENTS.md" "standalone copy does not sync AGENTS.md"
   check_not_contains "${STUB_LOG}" "/home/openhands/.config/opencode/skills" "standalone copy does not sync skills"
   finish_case
 }
 
 # Second `up`: when all four profiles are already in the container volume
-# (STUB_DOCKER_PROFILES_RC=0), nothing is rewritten — the "conservé" branch
+# (STUB_DOCKER_PROFILES_RC=0), nothing is rewritten — the "kept" branch
 # runs, no profile is staged or copied, so UI edits survive. The legacy
 # opencode-acp preset removal still runs unconditionally.
 case_openhands_up_profiles_keep() {
@@ -1343,9 +1352,9 @@ case_openhands_up_profiles_keep() {
   local mode
   check_rc 0 "${rc}" "up with profiles present exits 0"
   for mode in build ask plan review; do
-    check_contains "${CASE_HOME}/out.log" "opencode-${mode} déjà présent — conservé" "${mode} profile is kept, not rewritten"
+    check_contains "${CASE_HOME}/out.log" "opencode-${mode} already present — kept" "${mode} profile is kept, not rewritten"
   done
-  check_not_contains "${CASE_HOME}/out.log" "écrit dans le conteneur" "no profile was rewritten"
+  check_not_contains "${CASE_HOME}/out.log" "written into the container" "no profile was rewritten"
   check_not_contains "${STUB_LOG}" ".local/share/openhands/agent-profiles/opencode-build.json" "no profile was staged for docker cp"
   check_not_contains "${STUB_LOG}" ".local/share/openhands/agent-profiles/opencode-plan.json" "no plan profile was staged"
   check_contains "${STUB_LOG}" "rm -f /home/openhands/.openhands/agent-profiles/opencode-acp.json" "legacy opencode-acp preset is still removed"
@@ -1361,14 +1370,15 @@ case_openhands_status() {
   STUB_DOCKER_PS="openhands-canvas" STUB_DOCKER_PS_A="openhands-canvas" bash "${ROOT}/openhands/openhands.sh" status > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "status exits 0"
-  check_contains "${CASE_HOME}/out.log" "en cours" "status reports the container running"
-  check_contains "${CASE_HOME}/out.log" "joignable" "status reports the UI reachable"
+  check_contains "${CASE_HOME}/out.log" "Container: " "status reports the container state"
+  check_contains "${CASE_HOME}/out.log" "running" "status reports the container running"
+  check_contains "${CASE_HOME}/out.log" "reachable" "status reports the UI reachable"
   check_contains "${CASE_HOME}/out.log" "${OPENCODE_PIN}" "status reports the opencode version"
-  check_contains "${CASE_HOME}/out.log" "Profils agents: opencode absents" "status reports the profiles missing"
+  check_contains "${CASE_HOME}/out.log" "Agent profiles: opencode absent" "status reports the profiles missing"
   STUB_DOCKER_PROFILES_RC=0 STUB_DOCKER_PS="openhands-canvas" STUB_DOCKER_PS_A="openhands-canvas" bash "${ROOT}/openhands/openhands.sh" status > "${CASE_HOME}/out2.log" 2>&1
   local rc2=$?
   check_rc 0 "${rc2}" "status with profiles exits 0"
-  check_contains "${CASE_HOME}/out2.log" "Profils agents: opencode (4 modes) présents" "status reports the profiles present"
+  check_contains "${CASE_HOME}/out2.log" "Agent profiles: opencode (4 modes) present" "status reports the profiles present"
   finish_case
 }
 
@@ -1390,7 +1400,7 @@ case_openhands_gh_app_up() {
   check_not_contains "${STUB_LOG}" ":/home/openhands/.config/github-app.pem" "the key does not create a root-owned .config directory"
   check_contains "${STUB_LOG}" "credential.helper" "git credential helper is configured in the container"
   check_contains "${STUB_LOG}" "gh-app-token credential" "credential helper targets the gh-app-token helper"
-  check_contains "${CASE_HOME}/out.log" "GitHub App: branchée" "up reports the GitHub App wired"
+  check_contains "${CASE_HOME}/out.log" "GitHub App: wired" "up reports the GitHub App wired"
   check_mode 755 "${CASE_HOME}/.local/share/openhands/opencode/bin/gh-app-token" "the helper is staged executable"
   check_not_contains "${STUB_LOG}" "setfacl -m" "host identity needs no additional key read ACL"
   finish_case
@@ -1406,8 +1416,8 @@ case_openhands_gh_app_no_key() {
   bash "${ROOT}/openhands/openhands.sh" up > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "up without a GitHub App key exits 0"
-  check_contains "${CASE_HOME}/out.log" "GitHub App: non branchée" "up reports the GitHub App skipped"
-  check_contains "${CASE_HOME}/out.log" "clé absente" "the notice names the missing key"
+  check_contains "${CASE_HOME}/out.log" "GitHub App: not wired" "up reports the GitHub App skipped"
+  check_contains "${CASE_HOME}/out.log" "key missing" "the notice names the missing key"
   check_not_contains "${STUB_LOG}" "GITHUB_APP_ID=" "no App ID is exported"
   check_not_contains "${STUB_LOG}" "credential.helper" "no credential helper is configured"
   check_not_contains "${STUB_LOG}" "github-app.pem:ro" "no key is bind-mounted"
@@ -1487,7 +1497,7 @@ case_openhands_gh_app_reject_acl() {
     bash -c 'source "$1"; validate_github_app_key' _ \
       "${ROOT}/openhands/openhands.sh" > "${CASE_HOME}/out.log" 2>&1
     check_rc_nonzero "$?" "unsafe ACL $acl is rejected"
-    check_contains "${CASE_HOME}/out.log" "doit être privée" "unsafe ACL has actionable diagnostics"
+    check_contains "${CASE_HOME}/out.log" "must be private" "unsafe ACL has actionable diagnostics"
   done
   setfacl -b "$key"
   chmod 600 "$key"
@@ -1580,9 +1590,9 @@ case_openhands_status_stopped() {
   stub_docker
   STUB_DOCKER_PS_A=openhands-canvas bash "${ROOT}/openhands/openhands.sh" status > "${CASE_HOME}/out.log" 2>&1
   check_rc 0 "$?" "status of stopped container succeeds"
-  check_contains "${CASE_HOME}/out.log" "Vérifications internes indisponibles" "stopped checks are reported as unavailable"
+  check_contains "${CASE_HOME}/out.log" "Internal checks unavailable" "stopped checks are reported as unavailable"
   check_not_contains "${STUB_LOG}" "docker exec" "stopped status never executes internal checks"
-  check_not_contains "${CASE_HOME}/out.log" "absent dans le conteneur" "stopped status does not falsely report missing files"
+  check_not_contains "${CASE_HOME}/out.log" "missing in the container" "stopped status does not falsely report missing files"
   finish_case
 }
 
@@ -1604,7 +1614,7 @@ case_openhands_gh_app_existing_mount() {
   STUB_DOCKER_PS=openhands-canvas STUB_DOCKER_PS_A=openhands-canvas \
     STUB_DOCKER_KEY_SOURCE="$key" bash "${ROOT}/openhands/openhands.sh" up > "${CASE_HOME}/again.log" 2>&1
   check_rc 0 "$?" "existing container with compatible read-only mount is reused"
-  check_contains "${CASE_HOME}/again.log" "Conteneur déjà en cours" "compatible running container is kept"
+  check_contains "${CASE_HOME}/again.log" "Container already running" "compatible running container is kept"
   finish_case
 }
 
@@ -1631,6 +1641,8 @@ case_openhands_legacy_identity() {
   new_case
   stub_curl
   stub_docker
+  stub_setfacl
+  stub_getfacl
   mkdir -p "${CASE_HOME}/src/github.com/mlhamel"
   STUB_DOCKER_PS_A=openhands-canvas STUB_DOCKER_IDENTITY="old-image openhands" \
     bash "${ROOT}/openhands/openhands.sh" up > "${CASE_HOME}/out.log" 2>&1
@@ -1675,6 +1687,89 @@ case_openhands_state_backup() {
     check_mode 600 "$backup/state.tar" "state backup is private"
     check_mode 600 "$backup/opencode.tar" "OpenCode backup is private"
   done
+  finish_case
+}
+
+# --- banner.sh --------------------------------------------------------------
+
+# require_ptty — the sign's animation and once-per-run guard only run on an
+# interactive TTY; hosts without script(1) (used to fake one) skip instead
+# of failing spuriously (rc 125, caught by run_case).
+require_ptty() {
+  if command -v script >/dev/null 2>&1; then
+    return 0
+  fi
+  echo "SKIP: script(1) not installed; banner TTY cases require it"
+  return 125
+}
+
+case_banner_nontty_silent() {
+  new_case
+  # Direct execution in a pipe: captured output must stay plain, exit 0.
+  ./banner.sh > "${CASE_HOME}/out.log" 2>&1
+  check_rc 0 "$?" "banner.sh exits 0 in a pipe"
+  check_empty "${CASE_HOME}/out.log" "banner.sh prints nothing when stdout is not a TTY"
+  # Sourcing must be safe under the suite's strict options and expose the
+  # palette + hook even when the sign is off (standalone-copy fallback
+  # depends on both).
+  bash -c 'set -euo pipefail; . ./banner.sh; printf "%s" "${C_OK}"' \
+    > "${CASE_HOME}/sourced.log" 2>&1
+  check_rc 0 "$?" "sourcing banner.sh is safe under set -euo pipefail"
+  bash -c '. ./banner.sh; type show_banner >/dev/null 2>&1 && printf ok' \
+    > "${CASE_HOME}/hook.log" 2>&1
+  check_rc 0 "$?" "sourcing banner.sh defines show_banner"
+  check_contains "${CASE_HOME}/hook.log" "ok" "show_banner is callable after sourcing"
+  finish_case
+}
+
+case_banner_tty_renders() {
+  new_case
+  require_ptty
+  # On a fake TTY the animated sign renders, then settles (the tail of the
+  # animation keeps the last frame rows, so the tagline proves we got past
+  # the early frames rather than a half-drawn one).
+  script -qec './banner.sh' /dev/null > "${CASE_HOME}/out.log" 2>&1
+  check_rc 0 "$?" "banner.sh exits 0 on a TTY"
+  check_contains "${CASE_HOME}/out.log" "agent canvas" "the sign renders on a TTY"
+  # NO_COLOR kills it entirely, even on a TTY. Banner's own exit status is
+  # captured before the pipe's tr rewrites (or hides) it.
+  script -qec 'NO_COLOR=1 ./banner.sh' /dev/null > "${CASE_HOME}/nocolor.raw.log"
+  check_rc 0 "$?" "NO_COLOR run exits 0"
+  tr -d '\r' < "${CASE_HOME}/nocolor.raw.log" > "${CASE_HOME}/nocolor.log"
+  check_empty "${CASE_HOME}/nocolor.log" "NO_COLOR suppresses the sign on a TTY"
+  finish_case
+}
+
+case_banner_guard_shows_once() {
+  new_case
+  require_ptty
+  # Chained scripts share the exported FACTORY_SIGN_SHOWN flag: a child
+  # that banners after its parent stays silent, so a full bootstrap shows
+  # the sign exactly once per invocation tree.
+  script -qec "bash -c '. ./banner.sh; show_banner; bash -c \". ./banner.sh; show_banner; echo child-done\"; echo parent-done'" /dev/null \
+    > "${CASE_HOME}/chain.log" 2>&1
+  check_rc 0 "$?" "chained banners exit 0"
+  local count
+  count="$(grep -cF 'agent canvas' "${CASE_HOME}/chain.log")"
+  if [ "${count}" -ne 1 ]; then
+    echo "  FAIL: chained scripts print the sign exactly once (got ${count})" >&2
+    CASE_FAILED=1
+  fi
+  finish_case
+}
+
+case_banner_make_help() {
+  new_case
+  require_ptty
+  # `make help` is not script-backed: the Makefile prints the sign itself.
+  script -qec 'make help' /dev/null > "${CASE_HOME}/out.log" 2>&1
+  check_rc 0 "$?" "make help exits 0 on a TTY"
+  local count
+  count="$(grep -cF 'agent canvas' "${CASE_HOME}/out.log")"
+  if [ "${count}" -ne 1 ]; then
+    echo "  FAIL: make help prints the sign exactly once (got ${count})" >&2
+    CASE_FAILED=1
+  fi
   finish_case
 }
 
@@ -1766,6 +1861,11 @@ run_case "openhands-legacy-identity" case_openhands_legacy_identity
 run_case "openhands-workspace-migration" case_openhands_workspace_migration
 run_case "openhands-state-backup" case_openhands_state_backup
 run_case "openhands-state-failures" case_openhands_state_failures
+
+run_case "banner-nontty-silent" case_banner_nontty_silent
+run_case "banner-tty-renders" case_banner_tty_renders
+run_case "banner-guard-shows-once" case_banner_guard_shows_once
+run_case "banner-make-help" case_banner_make_help
 
 echo "shell tests: ${PASS_COUNT} passed, ${FAIL_COUNT} failed, ${SKIP_COUNT} skipped"
 if [ "${FAIL_COUNT}" -gt 0 ]; then

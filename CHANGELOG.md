@@ -6,42 +6,50 @@ today's date and the hash of the change once committed.
 
 ## 2026-11-29
 
-- `(hash)` — GitHub auth is now shared across every project session and
-  headless pushes self-heal. `credential_get()` (`openhands/bin/gh-app-token`)
-  accepts both credential-protocol dialects — the legacy `url=` line and the
-  parsed fields (`protocol=`/`host=`/`path=`/`wwwauth[]`) that git 2.46+
-  sends headless — and mints an installation-wide token when no repo is
-  derivable instead of dying, so plain `git push` works again for sessions
-  that never had the inline-URL workaround. The global rules
-  (`opencode/AGENTS.md`) gain a `## GitHub auth` section documenting the
-  helper, token hygiene and the always-stale `/tmp/opencode/gh_token`;
-  `specs/openhands-github-app.md` §4 records the observed wire format; and
-  the shell suite exercises both dialects plus foreign-host rejection.
+- `284b6df` — `banner.sh` now exports its `C_*` color palette in both the TTY
+  and non-TTY branches, resolving the shellcheck SC2034 failure that broke CI
+  `prek`. Exporting counts as a use for shellcheck, so the `disable` directive
+  wasn't needed, and subshells inherit the palette as a side benefit. The other
+  half of the CI failure is cleaned up alongside: CHANGELOG.md is rewrapped at
+  prettier's 80 columns (`3e06236`) to satisfy the new `.prettierrc` override
+  that landed on this branch.
 
-- `(hash)` — Canvas conversations get a condenser: the embedded opencode
-  config written by `write_config()` (`openhands/openhands.sh`) now carries
-  the top-level `compaction` keys (`auto`, `keep.tokens` 16384,
-  `buffer` 25%), so ACP agents — which have no condenser of their own — stop
-  failing the canvas condense action with 409 "No condenser configured".
-  `ensure_config()` also regenerates the staged `opencode-container.jsonc`
-  whenever its content drifts from the embedded heredoc: the old
-  skip-if-exists semantics stranded existing installs on a stale config, the
-  exact condition that left deployed Canvas without these keys.
+- `(hash)` — GitHub auth is now shared across every project session and headless
+  pushes self-heal. `credential_get()` (`openhands/bin/gh-app-token`) accepts
+  both credential-protocol dialects — the legacy `url=` line and the parsed
+  fields (`protocol=`/`host=`/`path=`/`wwwauth[]`) that git 2.46+ sends headless
+  — and mints an installation-wide token when no repo is derivable instead of
+  dying, so plain `git push` works again for sessions that never had the
+  inline-URL workaround. The global rules (`opencode/AGENTS.md`) gain a
+  `## GitHub auth` section documenting the helper, token hygiene and the
+  always-stale `/tmp/opencode/gh_token`; `specs/openhands-github-app.md` §4
+  records the observed wire format; and the shell suite exercises both dialects
+  plus foreign-host rejection.
 
-- `c941380` — The canvas "compact context" button works for ACP agents: the
-  new `openhands/acp_compact.py` (stdlib-only) patches
-  `EventService.condense` so ACP agents delegate manual condensation to
-  opencode's embedded HTTP API (`POST /api/session/{id}/compact`) instead of
-  raising 409 "No condenser configured". It discovers the opencode serve
-  process and its dynamic port/password through `/proc` (cmdline, environ,
-  socket-inode matching), then polls the session's message list for the
-  compaction message until it completes, fails, or outlives the wait window —
-  every outcome except completion surfaces through the existing 409 path with
-  opencode's error. The delegation runs off the agent server's event loop
-  (asyncio.to_thread). Shipped via `openhands/Dockerfile`: the module is
-  copied to `/opt/agent-canvas/tools/` (already on `OH_EXTRA_PYTHON_PATH`) and
-  `canvas_ui_tool.py` gains an `import acp_compact` trigger line, covering
-  both the agent-server and automation startup imports.
+- `(hash)` — Canvas conversations get a condenser: the embedded opencode config
+  written by `write_config()` (`openhands/openhands.sh`) now carries the
+  top-level `compaction` keys (`auto`, `keep.tokens` 16384, `buffer` 25%), so
+  ACP agents — which have no condenser of their own — stop failing the canvas
+  condense action with 409 "No condenser configured". `ensure_config()` also
+  regenerates the staged `opencode-container.jsonc` whenever its content drifts
+  from the embedded heredoc: the old skip-if-exists semantics stranded existing
+  installs on a stale config, the exact condition that left deployed Canvas
+  without these keys.
+
+- `c941380` — The canvas "compact context" button works for ACP agents: the new
+  `openhands/acp_compact.py` (stdlib-only) patches `EventService.condense` so
+  ACP agents delegate manual condensation to opencode's embedded HTTP API
+  (`POST /api/session/{id}/compact`) instead of raising 409 "No condenser
+  configured". It discovers the opencode serve process and its dynamic
+  port/password through `/proc` (cmdline, environ, socket-inode matching), then
+  polls the session's message list for the compaction message until it
+  completes, fails, or outlives the wait window — every outcome except
+  completion surfaces through the existing 409 path with opencode's error. The
+  delegation runs off the agent server's event loop (asyncio.to_thread). Shipped
+  via `openhands/Dockerfile`: the module is copied to `/opt/agent-canvas/tools/`
+  (already on `OH_EXTRA_PYTHON_PATH`) and `canvas_ui_tool.py` gains an
+  `import acp_compact` trigger line, covering both the agent-server and
+  automation startup imports.
 
 - `(hash)` — Configure ShellCheck to follow `versions.env` in
   `.pre-commit-config.yaml` by setting `--source-path` to `SCRIPTDIR` and `.`,
