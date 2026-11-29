@@ -6,6 +6,14 @@ today's date and the hash of the change once committed.
 
 ## 2026-11-29
 
+- `284b6df` — `banner.sh` now exports its `C_*` color palette in both the TTY
+  and non-TTY branches, resolving the shellcheck SC2034 failure that broke CI
+  `prek`. Exporting counts as a use for shellcheck, so the `disable` directive
+  wasn't needed, and subshells inherit the palette as a side benefit. The other
+  half of the CI failure is cleaned up alongside: CHANGELOG.md is rewrapped at
+  prettier's 80 columns (`3e06236`) to satisfy the new `.prettierrc` override
+  that landed on this branch.
+
 - `(hash)` — GitHub auth is now shared across every project session and headless
   pushes self-heal. `credential_get()` (`openhands/bin/gh-app-token`) accepts
   both credential-protocol dialects — the legacy `url=` line and the parsed
