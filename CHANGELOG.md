@@ -4,6 +4,18 @@ All notable changes to this repo. Dates are YYYY-MM-DD (local commit date);
 entries reference the committing hash. Newest first. When adding an entry,
 use today's date and the hash of the change once committed.
 
+## 2026-11-29
+
+- `(hash)` — Canvas conversations get a condenser: the embedded opencode
+  config written by `write_config()` (`openhands/openhands.sh`) now carries
+  the top-level `compaction` keys (`auto`, `keep.tokens` 16384,
+  `buffer` 25%), so ACP agents — which have no condenser of their own — stop
+  failing the canvas condense action with 409 "No condenser configured".
+  `ensure_config()` also regenerates the staged `opencode-container.jsonc`
+  whenever its content drifts from the embedded heredoc: the old
+  skip-if-exists semantics stranded existing installs on a stale config, the
+  exact condition that left deployed Canvas without these keys.
+
 ## 2026-11-28
 
 - `(hash)` — Run Canvas as the host UID/GID via a thin derived image,
