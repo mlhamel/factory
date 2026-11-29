@@ -157,6 +157,16 @@ mints a fresh installation token and returns it as the password. This
 makes `git push` work transparently for the agent with no token
 persisted anywhere.
 
+Observed on the wire (git 2.47, headless canvas): the credential `get`
+request carries the parsed fields `protocol=https`, `host=github.com`,
+`wwwauth[]=Basic realm="GitHub"` and `capability[]=authtype/state` — not
+an `url=` line, and the initial query carries no `path=` either. The
+helper therefore accepts both dialects (parsed fields and legacy
+`url=`), scopes the token when a repo is derivable from `path=`, and
+falls back to an installation-wide token otherwise (the App is installed
+for a single owner, so the fallback stays narrowly scoped). Sessions
+then run plain `git push` with no per-project setup.
+
 ### 5. `gh` CLI in the container
 
 Verify whether `gh` is present in the container image. If it is, the

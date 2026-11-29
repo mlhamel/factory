@@ -7,8 +7,11 @@
 #              --repo OWNER/NAME, --installation-id ID, --app-id ID
 #              (a single installation is picked automatically when the App
 #              is installed for exactly one owner).
-#   credential Git credential helper for github.com: `get` mints a token for
-#              the repo parsed from the `url=` line read on stdin;
+#   credential Git credential helper for github.com: `get` mints a token
+#              for the repo parsed from the credential protocol on stdin —
+#              either the parsed fields (`protocol=`/`host=`/`path=`) that
+#              git 2.46+ sends headless, or the legacy `url=` line; when no
+#              repo is derivable it mints an installation-wide token.
 #              `store`/`erase` are no-ops.
 #   gh [args]  Run `gh` with a freshly minted token exported as GH_TOKEN.
 #
@@ -156,19 +159,30 @@ mint_token() {
   printf '%s\n' "$token"
 }
 
-# Git credential helper protocol on stdin; keep the `url=` line for github.com.
+# Git credential helper protocol on stdin. Accept both dialects: the
+# parsed field form (`protocol=`, `host=`, `path=` — what git >= 2.46
+# sends, whose initial 401 query carries no url= and often no path=, as
+# captured from real pushes) and the legacy single `url=` line. Mint a
+# repo-scoped token when a repo is derivable, else an installation-wide
+# one.
 credential_get() {
-  local line url rest host path token
-  url=""
+  local line rest host path token
+  host="" path="" rest=""
   while IFS= read -r line; do
     case "$line" in
-      url=*) url="${line#url=}" ;;
+      url=*) rest="${line#url=}" ;;
+      host=*) host="${line#host=}" ;;
+      path=*) path="${line#path=}" ;;
     esac
   done
-  [ -n "$url" ] || die "credential get: no url= on stdin"
-  rest="${url#*://}"
-  host="${rest%%/*}"
-  path="${rest#*/}"
+  if [ -n "$rest" ] && [ -z "$host" ]; then
+    rest="${rest#*://}"
+    host="${rest%%/*}"
+    case "$rest" in
+      */*) [ -n "$path" ] || path="${rest#*/}" ;;
+    esac
+  fi
+  [ -n "$host" ] || die "credential get: no host= or url= on stdin"
   case "$host" in
     github.com) ;;
     *) die "credential get: unsupported host '$host' (only github.com)" ;;
@@ -177,7 +191,7 @@ credential_get() {
   path="${path%%#*}"
   path="${path%.git}"
   REPO="$(printf '%s' "$path" | cut -d/ -f1-2)"
-  printf '%s' "$REPO" | grep -q '/' || die "could not resolve repository from url: $url"
+  printf '%s' "$REPO" | grep -q '/' || REPO=""
   token="$(mint_token)"
   printf 'username=x-access-token\npassword=%s\n' "$token"
 }
