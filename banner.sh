@@ -12,16 +12,17 @@
 # NO_COLOR. Once rendered it exports FACTORY_SIGN_SHOWN, so a chained
 # bootstrap (setup.sh -> install.sh -> ...) shows the sign exactly once.
 # Sourcing is safe under `set -euo pipefail`: no shell options are changed,
-# and the C_* palette is always defined so callers expand it unconditionally.
+# and the C_* palette is always defined (and exported) so callers expand it
+# unconditionally and subshells inherit it.
 
 if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
-  C_RESET=$'\033[0m'
-  C_OK=$'\033[38;5;46m'
-  C_WARN=$'\033[38;5;208m'
-  C_ERR=$'\033[38;5;196m'
-  C_STEP=$'\033[38;5;51m'
+  export C_RESET=$'\033[0m'
+  export C_OK=$'\033[38;5;46m'
+  export C_WARN=$'\033[38;5;208m'
+  export C_ERR=$'\033[38;5;196m'
+  export C_STEP=$'\033[38;5;51m'
 else
-  C_RESET="" C_OK="" C_WARN="" C_ERR="" C_STEP=""
+  export C_RESET="" C_OK="" C_WARN="" C_ERR="" C_STEP=""
 fi
 
 _banner_frame() {
