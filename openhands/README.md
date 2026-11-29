@@ -1,94 +1,90 @@
-# OpenHands — setup automatique
+# OpenHands — automated setup
 
-`openhands.sh` met en place Agent Canvas (Docker) **entièrement configuré**,
-sans intervention manuelle à chaque démarrage.
+`openhands.sh` brings up Agent Canvas (Docker) **fully configured**, with no
+manual intervention on every start.
 
-## Ce que `up` fait
+## What `up` does
 
-1. **Identité hôte** — construit une image locale dérivée du Canvas
-   épinglé, où le compte `openhands` utilise les UID/GID de l'utilisateur
-   qui lance le script. Le conteneur reste non-root ; les fichiers créés
-   dans les projets, y compris `.git/config` et les index, appartiennent
-   directement à l'utilisateur hôte. Aucun ACL récursif sur les projets.
-2. **Config** — écrit `~/.local/share/openhands/opencode-container.jsonc`
-   si absent : provider Ollama → `http://host.docker.internal:11434/v1`,
-   en schéma opencode **v2** (`providers` / `package` / `settings`), les
-   9 modèles de la passerelle épinglés (dont `glm-5.3-flash:cloud`,
-   contexte et sortie limités à 65536 tokens — chaque modèle porte les
-   deux clés `limit.context` et `limit.output`).
-3. **GitHub App** (optionnel) — si `~/.config/openhands/github-app.pem`
-   et l'App ID (`~/.config/openhands/github-app.conf`, pas un secret)
-   sont présents : la clé (mode 600 initial, read-only pour l'utilisateur
-   du conteneur) est montée read-only, le helper `gh-app-token` est posé
-   dans le dossier opencode persistant et branché comme credential
-   helper git du conteneur — push et PR passent par des tokens courts,
-   mintés à la demande, rien n'est persisté. Clé absente : `up` prévient
-   et continue. Permissions trop larges ou App ID manquant : `up` échoue avec le
-   correctif dans le message.
-4. **Conteneur** — démarre `ghcr.io/openhands/agent-canvas` au tag
-   `AGENT_CANVAS_VERSION` épinglé dans `versions.env` à la racine du
-   dépôt (détaché, nommé `openhands-canvas`), avec : projets montés,
-   volume d'état
-   `openhands-state` et dossier opencode persistant
-   (`~/.local/share/openhands/opencode` → `/home/openhands/.opencode`, le
-   binaire survit aux redémarrages). L'interface doit répondre avant
-   l'installation de la config ; un arrêt prématuré affiche l'état,
-   le code de sortie et les 30 dernières lignes des logs.
-5. **Config install** — copie la config dans le conteneur (`mkdir -p` +
-   `docker cp` + `chown`). Ce n'est volontairement pas un montage :
-   monter le fichier dans `.config` rend ce dossier non inscriptible
-   pour uid 10001 et agent-canvas refuse de démarrer (« Browser config
-   directory is not writable »). La copie est refaite à chaque `up`,
-   donc un conteneur recréé reçoit toujours la config courante. Le
-   `mkdir -p` est nécessaire : un conteneur frais n'a pas encore de
-   `.config/opencode/` (opencode le crée au premier lancement). Si le
-   dépôt est adjacent au script (checkout normal), les règles globales
-   (`AGENTS.md`, dont « plan d'abord ») et les skills sont copiées dans
-   le même dossier : l'agent ACP les lit comme un agent hôte. L'arbre
-   des skills est effacé puis recopié, pour que les suppressions de
-   skills côté dépôt se propagent.
-6. **Profils** — sème quatre profils d'agent opencode dans le conteneur
+1. **Host identity** — builds a local image derived from the pinned Canvas,
+   where the `openhands` account uses the UID/GID of the user running the
+   script. The container stays non-root; files created in the projects,
+   including `.git/config` and the indexes, are owned directly by the host
+   user. No recursive ACL over the projects.
+2. **Config** — writes `~/.local/share/openhands/opencode-container.jsonc`
+   if absent: Ollama provider → `http://host.docker.internal:11434/v1`, in
+   the opencode **v2** schema (`providers` / `package` / `settings`), the
+   9 gateway models pinned (including `glm-5.3-flash:cloud`, context and
+   output capped at 65536 tokens — every model carries both `limit.context`
+   and `limit.output`).
+3. **GitHub App** (optional) — when `~/.config/openhands/github-app.pem`
+   and the App ID (`~/.config/openhands/github-app.conf`, not a secret)
+   are present: the key (initially mode 600, read-only for the container
+   user) is mounted read-only, the `gh-app-token` helper is dropped into
+   the persistent opencode folder and wired as the container's git
+   credential helper — push and PR go through short-lived tokens, minted
+   on demand, nothing is persisted. Key absent: `up` warns and continues.
+   Too-broad permissions or a missing App ID: `up` fails with the fix in
+   the message.
+4. **Container** — starts `ghcr.io/openhands/agent-canvas` at the
+   `AGENT_CANVAS_VERSION` pinned in the root `versions.env` (detached,
+   named `openhands-canvas`), with: projects mounted, the
+   `openhands-state` state volume and the persistent opencode folder
+   (`~/.local/share/openhands/opencode` → `/home/openhands/.opencode`, the
+   binary survives restarts). The UI must be answering before the config
+   is installed; an early stop prints the state, the exit code and the
+   last 30 lines of logs.
+5. **Config install** — copies the config into the container (`mkdir -p` +
+   `docker cp` + `chown`). Deliberately not a mount: mounting the file
+   under `.config` makes that directory unwritable for uid 10001 and
+   agent-canvas refuses to start ("Browser config directory is not
+   writable"). The copy is redone on every `up`, so a recreated container
+   always receives the current config. The `mkdir -p` is needed: a fresh
+   container has no `.config/opencode/` yet (opencode creates it on first
+   launch). If the repo is adjacent to the script (normal checkout), the
+   global rules (`AGENTS.md`, including "plan first") and skills are
+   copied into the same folder: the ACP agent reads them like a host
+   agent. The skills tree is cleared then re-copied, so skill deletions
+   on the repo side propagate.
+6. **Profiles** — seeds four opencode agent profiles into the container
    (`opencode-build`, `opencode-ask`, `opencode-plan`, `opencode-review`),
-   chacun épinglant son mode de session ACP : présents, ils sont
-   conservés (les modifications faites dans l'UI survivent) ; absents,
-   ils sont écrits depuis les définitions canoniques ; le preset
-   générique `opencode-acp` est retiré.
-7. **Binaire** — installe l'opencode épinglé dans `versions.env`
-   (`OPENCODE_VERSION`) via l'installateur V2 (`opencode.ai/v2/install`)
-   si absent ou si la version diffère — un binaire 1.x restant est
-   remplacé, et la version rapportée doit être celle du pin (l'install
-   atterrit dans le dossier persistant : coût unique).
-8. **Santé** — attend que l'interface réponde, puis affiche un résumé.
+   each pinning its ACP session mode: present ones are kept (changes made
+   in the UI survive); absent ones are written from canonical
+   definitions; the generic `opencode-acp` preset is removed.
+7. **Binary** — installs the opencode pinned in `versions.env`
+   (`OPENCODE_VERSION`) via the V2 installer (`opencode.ai/v2/install`)
+   if absent or if the version differs — a leftover 1.x binary is
+   replaced, and the reported version must be the pinned one (the install
+   lands in the persistent folder: one-time cost).
+8. **Health** — waits for the UI to answer, then prints a summary.
 
 ## Usage
 
-Depuis ce dépôt (ou après l'avoir copié dans `~/bin`, qui doit être dans
-le PATH, avec `Dockerfile`, `migrate-ownership.sh` et `versions.env`
-à côté) :
+From this repo (or after copying it into `~/bin`, which must be on the
+PATH, with `Dockerfile`, `migrate-ownership.sh` and `versions.env` beside
+it):
 
 ```sh
-openhands/openhands.sh            # up (défaut)
-openhands/openhands.sh up         # idem — sûr à relancer, ne refait que ce qui manque
-openhands/openhands.sh status     # conteneur + interface + binaire + config + règles + GitHub App
-openhands/openhands.sh down       # stoppe + supprime le conteneur (état et fichiers conservés)
+openhands/openhands.sh            # up (default)
+openhands/openhands.sh up         # same — safe to re-run, redoes only what is missing
+openhands/openhands.sh status     # container + UI + binary + config + rules + GitHub App
+openhands/openhands.sh down       # stops + removes the container (state and files kept)
 openhands/openhands.sh restart    # down + up
 openhands/openhands.sh help
 ```
 
-Puis ouvre <http://localhost:8000/canvas>.
+Then open <http://localhost:8000/canvas>.
 
-## Identité hôte et migration depuis uid 10001
+## Host identity and migrating from uid 10001
 
-Lance le script avec ton utilisateur normal, **pas avec sudo**. Les
-UID/GID viennent de `id -u` / `id -g` ; les identités root et les
-collisions avec un autre compte de l'image sont refusées.
-L'image locale s'appelle
-`factory/agent-canvas:<version>-uid<uid>-gid<gid>` ; le cache Docker
-évite de reconstruire les couches inchangées. Le compte nommé
-`openhands`, son home et l'entrypoint amont restent disponibles.
-`up` refuse de réutiliser un ancien conteneur avec une autre identité.
+Run the script with your normal user, **not with sudo**. The UID/GID come
+from `id -u` / `id -g`; root identities and collisions with another
+account of the image are refused. The local image is named
+`factory/agent-canvas:<version>-uid<uid>-gid<gid>`; the Docker cache
+avoids rebuilding unchanged layers. The account named `openhands`, its
+home and the upstream entrypoint remain available. `up` refuses to reuse
+an old container with a different identity.
 
-Pour migrer l'état existant une fois :
+To migrate the existing state once:
 
 ```sh
 bash openhands/openhands.sh migrate-state
@@ -96,233 +92,223 @@ bash openhands/openhands.sh restart
 bash openhands/openhands.sh status
 ```
 
-`migrate-state` construit d'abord l'image, arrête Canvas, puis archive
-le volume `openhands-state` et le dossier OpenCode persistant dans
-`~/.local/share/openhands/backups/identity-*/` (dossier 700, archives
-600, ACL et attributs étendus inclus). Les archives peuvent contenir
-des données sensibles : ne les commite pas. Une sauvegarde échouée
-interrompt la migration avant tout changement de propriétaire.
-La commande peut interrompre une conversation active ; attends sa fin
-avant de la lancer. Les sauvegardes ne sont pas supprimées automatiquement.
+`migrate-state` builds the image first, stops Canvas, then archives the
+`openhands-state` volume and the persistent OpenCode folder into
+`~/.local/share/openhands/backups/identity-*/` (700 folder, 600 archives,
+ACLs and extended attributes included). The archives may contain
+sensitive data: do not commit them. A failed backup aborts the migration
+before any ownership change. The command can interrupt an active
+conversation; wait for it to finish before launching it. Backups are not
+removed automatically.
 
-Un conteneur d'initialisation sans réseau, avec seulement les deux
-emplacements persistants et le helper de migration montés, remplace
-les propriétaires/groupes 10001 par tes UID/GID. Aucun projet ni clé
-GitHub n'est monté dans ce helper. Les autres propriétaires sont
-signalés et conservés. Le volume et les profils ne sont pas supprimés.
-`up` demande cette migration s'il détecte encore des entrées uid/gid
-10001 ; il ne les corrige pas silencieusement.
+A network-less init container, with only the two persistent locations and
+the migration helper mounted, replaces the 10001 owners/groups with your
+UID/GID. No project or GitHub key is mounted into that helper. Other
+owners are reported and kept. The volume and profiles are not removed.
+`up` asks for this migration when it still detects uid/gid 10001 entries;
+it never fixes them silently.
 
-Les anciens fichiers des projets sont une opération **séparée** :
+Migrating the old files of the projects is a **separate** operation:
 
 ```sh
 bash openhands/openhands.sh migrate-workspace --dry-run "$PWD"
 bash openhands/openhands.sh migrate-workspace "$PWD"
 ```
 
-Seuls les dépôts explicitement nommés sous
-`~/src/github.com/mlhamel/` sont acceptés, jamais la racine entière.
-La commande demande sudo, ne suit pas les liens symboliques ni ne
-descend dans les autres systèmes de fichiers. Elle change uniquement
-les UID/GID 10001, sans modifier le contenu ni les bits exécutables.
-Un worktree lié ne migre pas les métadonnées Git situées hors de son
-dossier : sélectionne aussi son checkout principal si nécessaire.
-`opencode/bin/oh-fix` reste un outil de dépannage de l'ancien modèle,
-pas un prérequis normal après migration.
+Only repos explicitly named under `~/src/github.com/mlhamel/` are
+accepted, never the whole root. The command asks for sudo, does not
+follow symbolic links and does not descend into other filesystems. It
+changes only the 10001 UID/GID pairs, without touching content or
+executable bits. A linked worktree does not migrate the Git metadata
+living outside its folder: select its main checkout too if needed.
+`opencode/bin/oh-fix` remains a troubleshooting tool for the old model,
+not a normal prerequisite after the migration.
 
-En cas de retour arrière, garde Canvas arrêté, restaure les deux
-archives avec leurs propriétaires numériques/ACL depuis un conteneur
-d'initialisation root limité aux mêmes emplacements, puis recrée le
-conteneur avec l'ancienne image et son identité. Ne supprime pas les
-sauvegardes avant d'avoir vérifié les conversations et profils.
+When rolling back, keep Canvas stopped, restore both archives with their
+numeric owners/ACLs from a root init container limited to the same
+locations, then recreate the container with the old image and its
+identity. Do not delete the backups before you have verified the
+conversations and profiles.
 
-## GitHub App (optionnel) — push et PR
+## GitHub App (optional) — push and PR
 
-Sans branchement, l'agent Canvas commite en local mais ne peut ni
-pousser ni ouvrir de PR. Brancher une GitHub App lui donne les deux,
-multi-dépôt, avec un secret minimal : la clé privée reste un fichier
-hôte (mode 600) monté read-only, et le conteneur n'obtient que des
-tokens d'installation courts (1 h), mintés à la demande et jamais
-persistés (ni logs, ni dotfiles, ni git).
+Without wiring, the Canvas agent commits locally but can neither push nor
+open PRs. Wiring a GitHub App gives it both, multi-repo, with a minimal
+secret: the private key stays a host file (mode 600) mounted read-only,
+and the container only ever gets short-lived installation tokens (1 h),
+minted on demand and never persisted (no logs, no dotfiles, no git).
 
-### Décision `gh`
+### The `gh` decision
 
-`openhands.sh` n'installe pas `gh`. Le helper sert de credential helper
-git (push/pull transparents) et, pour le reste, l'agent l'appelle en
-mode `gh` : `gh-app-token gh pr create …` mint un token à chaque appel
-et l'exporte comme `GH_TOKEN`. Si `gh` manque dans l'image, l'agent
-l'installe dans le dossier persistant (comme opencode) ou retombe sur
-l'API GitHub avec `curl` + `gh-app-token token`.
+`openhands.sh` does not install `gh`. The helper serves as the git
+credential helper (transparent push/pull) and, for the rest, the agent
+calls it in `gh` mode: `gh-app-token gh pr create …` mints a token on
+each call and exports it as `GH_TOKEN`. If `gh` is missing from the
+image, the agent installs it into the persistent folder (like opencode)
+or falls back to the GitHub API with `curl` + `gh-app-token token`.
 
-### Étapes humaines (une fois, dans l'interface GitHub)
+### Human steps (once, in the GitHub UI)
 
-1. **Créer l'app** — GitHub → Settings → Developer settings → GitHub
-   Apps → New GitHub App ; nom libre (`openhands-agent`), webhook
-   inactif (aucun événement utile).
-2. **Permissions** — repository only, le minimum : `contents: write`
-   (pousser des branches) et `pull_requests: write` (ouvrir des PR) ;
-   `metadata: read` est implicite. Aucune autre permission de dépôt, ni
-   permission organisation/utilisateur.
-3. **Clé privée** — « Generate a private key » (PEM), à télécharger une
-   seule fois.
-4. **Installer l'app** — sur _selected repositories_ (jamais « all
-   repositories ») : factory d'abord, puis les dépôts à ouvrir.
+1. **Create the app** — GitHub → Settings → Developer settings → GitHub
+   Apps → New GitHub App; free-form name (`openhands-agent`), webhook
+   inactive (no useful events).
+2. **Permissions** — repository only, the minimum: `contents: write` (push
+   branches) and `pull_requests: write` (open PRs); `metadata: read` is
+   implicit. No other repository permission, no organization/user
+   permission.
+3. **Private key** — "Generate a private key" (PEM), to download once.
+4. **Install the app** — on _selected repositories_ (never "all
+   repositories"): factory first, then the repos to open.
 
-### Layout hôte et branchement
+### Host layout and wiring
 
-- `~/.config/openhands/github-app.pem` — la clé, **mode 600**. Seul
-  secret : jamais dans le dépôt ou l'image, jamais copiée hors du
-  montage read-only (`/run/openhands-github-app.pem`). Ce chemin reste
-  hors de `.config` pour ne pas créer ce dossier avec un propriétaire
-  root et empêcher Canvas d'y écrire.
-- `~/.config/openhands/github-app.conf` — pas une donnée sensible :
-  `GITHUB_APP_ID=123456` (identifiant public de l'app).
+- `~/.config/openhands/github-app.pem` — the key, **mode 600**. The only
+  secret: never in the repo or the image, never copied outside the
+  read-only mount (`/run/openhands-github-app.pem`). This path stays out
+  of `.config` so as not to create that folder root-owned and stop Canvas
+  from writing into it.
+- `~/.config/openhands/github-app.conf` — not sensitive data:
+  `GITHUB_APP_ID=123456` (public id of the app).
 
-Au prochain `up` : clé absente → `up` prévient et continue sans
-brancher ; clé présente → montage read-only, helper `gh-app-token` posé
-(755) dans le dossier opencode persistant et configuré comme credential
-helper git du conteneur ; permissions trop larges ou App ID manquant → `up` échoue
-avec le correctif dans le message. Le résumé de `up` et `status`
-affichent l'état (branchée, App ID affiché / non branchée).
+On the next `up`: key absent → `up` warns and continues without wiring;
+key present → read-only mount, `gh-app-token` helper dropped (755) into
+the persistent opencode folder and configured as the container's git
+credential helper; too-broad permissions or missing App ID → `up` fails
+with the fix in the message. The `up` and `status` summaries show the
+state (wired, App ID shown / not wired).
 
-La clé doit appartenir à l'utilisateur hôte et rester privée (600).
-Le conteneur utilise maintenant le même UID : aucune ACL de lecture
-supplémentaire n'est nécessaire. `up` accepte puis retire uniquement
-l'ancienne ACL `user:10001:r--`, y compris lorsqu'elle est masquée par
-un ancien `chmod 600`. Toute autre ACL nommée, tout accès au groupe
-propriétaire ou aux autres, ou un ancien droit d'écriture/exécution
-pour uid 10001 est refusé. Le montage reste read-only même si le
-propriétaire hôte peut écrire le fichier.
+The key must belong to the host user and stay private (600). The
+container uses the same UID now: no extra read ACL is needed. `up`
+accepts then removes only the legacy `user:10001:r--` ACL, including
+when it is masked by a legacy `chmod 600`. Any other named ACL, any
+access for the owning group or others, or a legacy write/execute right
+for uid 10001 is refused. The mount stays read-only even if the host
+owner can write the file.
 
-Après une mise à jour depuis l'ancien montage dans `.config`, lance
-`openhands/openhands.sh restart` une fois. Le conteneur est recréé,
-mais le volume `openhands-state`, les profils et le binaire persistant
-sont conservés. `up` refuse un conteneur dont le montage de clé est
-incompatible plutôt que de continuer avec un mauvais branchement.
-Si le conteneur est arrêté, `status` indique que les vérifications
-internes sont indisponibles, sans déclarer les fichiers absents.
+After upgrading from the old mount inside `.config`, run
+`openhands/openhands.sh restart` once. The container is recreated, but
+the `openhands-state` volume, the profiles and the persistent binary are
+kept. `up` refuses a container whose key mount is incompatible rather
+than continuing with a wrong wiring. If the container is stopped,
+`status` says the in-container checks are unavailable, without claiming
+the files are missing.
 
-### Prérequis et garde-fous
+### Prerequisites and guardrails
 
-- **Protection de branche** — règle sur `master` de chaque dépôt ouvert
-  à l'app : PR obligatoire (une approbation, dismiss stale, revue du
-  code owner via `.github/CODEOWNERS`), checks `prek`/`test` exigés et
-  branche à jour, linear history, ni force push ni suppression,
-  enforced for admins. Le script ne le vérifie pas : c'est ce qui borne
-  l'agent à pousser des branches et ouvrir des PR relus par un humain.
-  Commandes : « Mise en place complète » ci-dessous.
-- **Rotation** — régénère la clé dans les réglages de l'app (l'ancienne
-  meurt immédiatement), remplace le fichier hôte (mode 600), relance
+- **Branch protection** — rule on `master` of every repo opened to the
+  app: mandatory PR (one approval, dismiss stale, code-owner review via
+  `.github/CODEOWNERS`), required `prek`/`test` checks and up-to-date
+  branch, linear history, no force push and no deletion, enforced for
+  admins. The script does not verify it: this is what bounds the agent
+  to pushing branches and opening humanly-reviewed PRs. Commands: "Full
+  setup" below.
+- **Rotation** — regenerate the key in the app settings (the old one dies
+  immediately), replace the host file (mode 600), run
   `openhands.sh restart`.
-- **Révocation** — désinstalle l'app d'un dépôt pour le couper
-  (immédiat) ; suspendre ou supprimer l'app coupe tout.
-- **Risque résiduel (v1, assumé)** — un agent prompt-injecté peut lire
-  la clé montée. Ce qui borne le dommage : permissions minimales,
-  dépôts choisis un par un, tokens courts, clé régénérable en une
-  minute.
+- **Revocation** — uninstall the app from a repo to cut it off
+  (immediate); suspending or deleting the app cuts everything.
+- **Residual risk (v1, accepted)** — a prompt-injected agent can read the
+  mounted key. What bounds the damage: least-privilege permissions, repos
+  picked one by one, short-lived tokens, a key regenerable in one minute.
 
-### Mise en place complète (commandes)
+### Full setup (commands)
 
-Une fois les étapes humaines ci-dessus faites (app créée, clé
-téléchargée) :
+Once the human steps above are done (app created, key downloaded):
 
 ```bash
 mkdir -p ~/.config/openhands
 install -m 600 ~/Downloads/mlhamel-openhands-agent.<date>.private-key.pem \
   ~/.config/openhands/github-app.pem
-echo 'GITHUB_APP_ID=<id-de-l-app>' > ~/.config/openhands/github-app.conf
-openhands/openhands.sh up      # monte la clé read-only, pose le helper
-openhands/openhands.sh status  # attendu : GitHub App branchée, App ID affiché
+echo 'GITHUB_APP_ID=<id-of-your-app>' > ~/.config/openhands/github-app.conf
+openhands/openhands.sh up      # mounts the key read-only, drops the helper
+openhands/openhands.sh status  # expected: GitHub App wired, App ID shown
 ```
 
-La protection de branche se pose avec un PAT personnel éphémère — pas
-le token de l'app : l'app garde son minimum (contents + pull
-requests), Administration est au-dessus de son périmètre.
+Branch protection is applied with a personal ephemeral PAT — not the app
+token: the app keeps its minimum (contents + pull requests),
+Administration is above its scope.
 
 ```bash
 read -rs GH_PAT && export GH_PAT
-REPO=factory                  # répéter pour chaque dépôt ouvert à l'app
+REPO=factory                  # repeat for every repo opened to the app
 curl -s -X PUT -H "Authorization: Bearer $GH_PAT" \
   "https://api.github.com/repos/mlhamel/$REPO/branches/master/protection" \
   -d '{"required_status_checks":{"strict":true,"contexts":["prek","test"]},"enforce_admins":true,"required_pull_request_reviews":{"required_approving_review_count":1,"require_code_owner_reviews":true,"dismiss_stale_reviews":true,"require_last_push_approval":false},"restrictions":null,"required_linear_history":true,"allow_force_pushes":false,"allow_deletions":false,"lock_branch":false}'
 unset GH_PAT REPO
 ```
 
-Les `contexts` sont les jobs CI du dépôt (`prek`, `test` pour
-factory ; `[]` pour un dépôt sans CI). Le CODEOWNERS
-(`.github/CODEOWNERS`, une ligne : `* @mlhamel`) est versionné avec le
-dépôt ; pour un nouveau dépôt ouvert à l'app, l'ajouter via une PR —
-c'est lui qui fait remonter la revue du code owner dans la règle
-ci-dessus.
+The `contexts` are the repo's CI jobs (`prek`, `test` for factory; `[]`
+for a repo without CI). The CODEOWNERS (`.github/CODEOWNERS`, one line:
+`* @mlhamel`) is versioned with the repo; for a new repo opened to the
+app, add it via a PR — it is what surfaces the code-owner review in the
+rule above.
 
-## Le réglage ACP automatiquement épinglé (persistant)
+## The ACP setting automatically pinned (persistent)
 
-Canvas n'expose pas de sélecteur de mode ACP ; le mode de session dérive
-du profil d'agent sélectionné (`acp_session_mode`). `up` sème donc un
-profil opencode par mode, directement dans le volume `openhands-state`
-(`/home/openhands/.openhands/agent-profiles/`) :
+Canvas exposes no ACP mode selector; the session mode derives from the
+selected agent profile (`acp_session_mode`). So `up` seeds one opencode
+profile per mode, directly into the `openhands-state` volume
+(`/home/openhands/.openhands/agent-profiles/`):
 
-- `opencode-build` — l'agent intégré, seul profil qui peut éditer
-- `opencode-ask` — lecture seule, réponses simples
-- `opencode-plan` — prépare un plan sans rien modifier
-- `opencode-review` — revue de code par Kimi (aussi sous-agent via `@review`)
+- `opencode-build` — the built-in agent, the only profile that can edit
+- `opencode-ask` — read-only, straightforward answers
+- `opencode-plan` — prepares a plan without changing anything
+- `opencode-review` — code review by Kimi (also a subagent via `@review`)
 
-Tous pointent sur Command : `/home/openhands/.opencode/bin/opencode acp`
-et Model : `ollama/glm-5.3-flash:cloud` — plus aucun réglage manuel.
-Ensuite, nouvelle conversation : l'agent opencode tourne sur GLM-5.3-Flash
-via la passerelle Ollama, avec le mode de session du profil choisi.
-Vérifie avec le probe habituel (`which opencode; opencode --version; …;
-what model are you running on…`).
+All point to Command: `/home/openhands/.opencode/bin/opencode acp` and
+Model: `ollama/glm-5.3-flash:cloud` — no manual setting anymore. Then, a
+new conversation: the opencode agent runs on GLM-5.3-Flash through the
+Ollama gateway, with the session mode of the chosen profile. Verify with
+the usual probe (`which opencode; opencode --version; …; what model are
+you running on…`).
 
-Les agents de mode recopiés dans le conteneur (`opencode/agents/` à
-chaque `up`) portent les mêmes noms : **Ask**, **Plan**, **Build** et
-**Review** — choisir le profil choisit le mode de session ACP et les
-instructions qui vont avec.
+The mode agents copied into the container (`opencode/agents/` on every
+`up`) carry the same names: **Ask**, **Plan**, **Build** and **Review** —
+choosing the profile chooses the ACP session mode and its matching
+instructions.
 
-## Ce qui persiste où
+## What persists where
 
-| Élément                           | Emplacement                                                                                                    | Survit à un redémarrage ?    |
-| --------------------------------- | -------------------------------------------------------------------------------------------------------------- | ---------------------------- |
-| État Canvas (dont profils agents) | volume Docker `openhands-state`                                                                                | oui                          |
-| Profils agents opencode           | `/home/openhands/.openhands/agent-profiles/` (vol.) + `~/.local/share/openhands/agent-profiles/` (hôte, copie) | oui                          |
-| Binaire opencode                  | `~/.local/share/openhands/opencode/bin/`                                                                       | oui (monté)                  |
-| Config opencode conteneur         | `~/.local/share/openhands/opencode-container.jsonc`                                                            | oui (recopiée à chaque `up`) |
-| Règles globales + skills + agents | `opencode/` du dépôt (`AGENTS.md`, `skills/`, `agents/`)                                                       | oui (recopiés à chaque `up`) |
-| Projets                           | `~/src/github.com/mlhamel`                                                                                     | oui (monté, ACL)             |
+| Item                                | Location                                                                                                      | Survives a restart?          |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------- | ---------------------------- |
+| Canvas state (incl. agent profiles) | Docker volume `openhands-state`                                                                               | yes                          |
+| opencode agent profiles             | `/home/openhands/.openhands/agent-profiles/` (vol.) + `~/.local/share/openhands/agent-profiles/` (host, copy) | yes                          |
+| opencode binary                     | `~/.local/share/openhands/opencode/bin/`                                                                      | yes (mounted)                |
+| Container opencode config           | `~/.local/share/openhands/opencode-container.jsonc`                                                           | yes (recopied on every `up`) |
+| Global rules + skills + agents      | repo `opencode/` (`AGENTS.md`, `skills/`, `agents/`)                                                          | yes (recopied on every `up`) |
+| Projects                            | `~/src/github.com/mlhamel`                                                                                    | yes (mounted, ACL)           |
 
-Pour forcer une réinstallation d'opencode : supprime
-`~/.local/share/openhands/opencode` puis relance `openhands.sh up`.
+To force an opencode reinstall: delete `~/.local/share/openhands/opencode`
+then run `openhands.sh up` again.
 
-## Limites connues
+## Known limits
 
-- Canvas n'a pas de sélecteur de mode ACP : les quatre profils opencode
-  épinglent les modes. `up` sème chaque profil manquant et retire le
-  preset générique `opencode-acp` ; un profil déjà présent n'est jamais
-  écrasé (les réglages du volume gagnent, y compris ceux faits dans
-  l'UI). Plus aucun réglage manuel dans l'interface.
-- L'agent ACP n'a pas accès aux mécaniques hôte (plugins, Director,
-  permissions) — seulement au provider Ollama + GLM. Les instructions,
-  elles, sont recopiées dans le conteneur à chaque `up` (`AGENTS.md` +
-  skills, dont `planning`, + `agents/`) : le comportement « plan
-  d'abord » s'applique aussi côté canvas. C'est volontaire : les plugins
-  ne sont pas installés dans le conteneur.
-- La config embarquée utilise le schéma opencode **v2** (`providers` /
-  `package` / `settings`), assorti au binaire 2.x épinglé dans
-  `versions.env` — le script n'installe plus de binaire 1.x, et refuse
-  d'achever `up` s'il en reste un.
-- L'opencode et l'image sont épinglés dans `versions.env` à la racine
-  du dépôt (`OPENCODE_VERSION`, `DIRECTOR_VERSION`,
-  `AGENT_CANVAS_VERSION`) — le même fichier que lisent `setup.sh` et
-  `opencode/setup-director.sh`, comparé chaque semaine à l'amont par
-  `.github/workflows/versions.yml`. Pour monter de version : édite
-  `versions.env` et relance `up` (le conteneur sera recréé ; le
-  binaire et la config persistent).
-- Le script ne démarre pas Ollama : la passerelle systemd
-  (`ollama.service`, `OLLAMA_HOST=0.0.0.0:11434`) doit déjà tourner.
-- Le branchement GitHub App est optionnel et la protection de branche
-  de `master` n'est pas vérifiée par le script (GitHub Settings →
-  Branches, PR obligatoire) ; en v1 la clé privée reste lisible dans le
-  conteneur (montée read-only) — voir « GitHub App (optionnel) ».
-- Premier lancement sur une machine : c'est le vrai test (les parties
-  Docker ne sont pas couvertes par le harnais shell, qui tourne avec un
-  `docker` factice).
+- Canvas has no ACP mode selector: the four opencode profiles pin the
+  modes. `up` seeds each missing profile and removes the generic
+  `opencode-acp` preset; a profile already present is never overwritten
+  (the volume settings win, including those made in the UI). No manual
+  setting in the UI anymore.
+- The ACP agent has no access to the host mechanics (plugins, Director,
+  permissions) — only to the Ollama + GLM provider. The instructions, on
+  the other hand, are copied into the container on every `up`
+  (`AGENTS.md` + skills, including `planning`, + `agents/`): the
+  "plan first" behavior applies on the canvas side too. That is
+  intentional: the plugins are not installed into the container.
+- The embedded config uses the opencode **v2** schema (`providers` /
+  `package` / `settings`), matching the 2.x binary pinned in
+  `versions.env` — the script no longer installs a 1.x binary, and
+  refuses to finish `up` when one is left.
+- opencode and the image are pinned in the root `versions.env`
+  (`OPENCODE_VERSION`, `DIRECTOR_VERSION`, `AGENT_CANVAS_VERSION`) — the
+  same file read by `setup.sh` and `opencode/setup-director.sh`, compared
+  weekly against upstream by `.github/workflows/versions.yml`. To upgrade:
+  edit `versions.env` and run `up` again (the container will be recreated;
+  the binary and config persist).
+- The script does not start Ollama: the systemd gateway
+  (`ollama.service`, `OLLAMA_HOST=0.0.0.0:11434`) must already be running.
+- The GitHub App wiring is optional and `master` branch protection is not
+  verified by the script (GitHub Settings → Branches, mandatory PR); in
+  v1 the private key stays readable in the container (mounted read-only)
+  — see "GitHub App (optional)".
+- First launch on a machine: that is the real test (the Docker parts are
+  not covered by the shell harness, which runs with a stubbed `docker`).
