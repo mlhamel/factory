@@ -6,6 +6,16 @@ today's date and the hash of the change once committed.
 
 ## 2026-11-30
 
+- `d341371` — The queue's labels are code now: `.github/labels.yml` declares
+  `agent-ready` / `agent-working` / `needs-human` (name, color, description) and
+  `.github/workflows/labels.yml` syncs them with
+  crazy-max/ghaction-github-labeler v6 on every push to master that touches the
+  file (dry-run on pull requests, `skip-delete: true` so GitHub's default labels
+  are never removed). The sync runs with the repo's `GITHUB_TOKEN`
+  (`issues: write`) — no PAT, no App involvement. `docs/agent-queue.md` points
+  at the YAML as the single source of truth. Note: the workflow file itself
+  could not be pushed through the Muse GitHub App (no `workflows` permission) —
+  it rides in a follow-up commit from a real clone.
 - `bbc9aa9` — The factory gains a task queue: one GitHub issue = one task.
   `.github/ISSUE_TEMPLATE/agent-task.md` is the template (context, task,
   acceptance criteria, constraints, out of scope), `docs/agent-queue.md` is the

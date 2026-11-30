@@ -381,6 +381,12 @@ token --repo <owner>/<repo>` mints a token, then let an agent session
 
 ## Agent task queue
 
+- [x] **P1 · Labels as code** — done 2026-11-30 (PR
+      `feat/labels-as-code-2026-11-30`): the queue's three labels live
+      in `.github/labels.yml`, synced by `.github/workflows/labels.yml`
+      (crazy-max/ghaction-github-labeler v6, `skip-delete: true`,
+      dry-run on pull requests). The workflow applies the sync when
+      the PR merges.
 - [ ] **P1 · Run the first queue task end-to-end** — stage 1 landed
       (PR `feat/agent-queue-2026-11-30`): the issue template
       `.github/ISSUE_TEMPLATE/agent-task.md`, the protocol

@@ -1,0 +1,13 @@
+# Queue labels for the agent task queue (docs/agent-queue.md).
+# Synced by .github/workflows/labels.yml — edit here, never by hand
+# in the GitHub UI. `skip-delete: true` in the workflow leaves every
+# other label (including GitHub's defaults) alone.
+- name: "agent-ready"
+  color: "#0e8a16"
+  description: "Triaged, in the queue — ready for an agent session to pick up"
+- name: "agent-working"
+  color: "#fbca04"
+  description: "Claimed by an agent session — work in progress"
+- name: "needs-human"
+  color: "#d93f0b"
+  description: "Agent blocked — needs a human decision or input"
