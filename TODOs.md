@@ -376,7 +376,7 @@ the harness from the laptop over Tailscale.
       row in `make status`, and `docs/github-app-opencode.md`. Machine side
       still to do: run `make gh-app-install` on the PC (after creating the
       App in the GitHub UI if that is not done yet), verify `gh-app-token
-    token --repo <owner>/<repo>` mints a token, then let an agent session
+token --repo <owner>/<repo>` mints a token, then let an agent session
       push a branch and open a PR itself.
 
 ## Setup / portability
