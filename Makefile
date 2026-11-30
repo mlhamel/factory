@@ -3,7 +3,7 @@
 
 .DEFAULT_GOAL := help
 
-.PHONY: banner help test sync openhands openhands-up openhands-down openhands-status \
+.PHONY: banner help test sync status openhands openhands-up openhands-down openhands-status \
         openhands-restart openhands-migrate-state openhands-migrate-workspace \
         openhands-help setup opencode-install ollama director oh-fix oc-tokens \
         apt-sources apt-install apt-generate
@@ -28,6 +28,7 @@ help: banner
 	@echo 'Machine bootstrap:'
 	@echo '  make setup         full machine bootstrap (./setup.sh)'
 	@echo '  make sync          converge opencode, Director, Canvas to the versions.env pins (./sync.sh --check = report-only)'
+	@echo '  make status        status board: running + pinned version of opencode, Director, Canvas, ollama (./status.sh, report-only)'
 	@echo '  make opencode-install   install + symlink the opencode config (opencode/install.sh)'
 	@echo '  make ollama        set up the Ollama gateway and models (opencode/setup-ollama.sh)'
 	@echo '  make director      set up Director + wiring (opencode/setup-director.sh)'
@@ -83,6 +84,9 @@ director:
 
 sync:
 	./sync.sh
+
+status:
+	./status.sh
 
 # --- Maintenance ---
 

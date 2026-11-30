@@ -1,0 +1,189 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# @help-begin
+# status.sh — read-only status board for this machine: are the components
+# running and at the versions.env pins? Covers host opencode, Director,
+# the Agent Canvas container and the ollama gateway. One line per
+# component with a ✅ / ⚠️ / ❌ marker; color rides the banner.sh ANSI
+# palette, which is active only on an interactive TTY and not under
+# NO_COLOR, so pipes, CI and the test suite capture plain text with the
+# markers intact.
+#
+#   ./status.sh           the board
+#   ./status.sh --help    this help
+#
+# It never mutates anything and always exits 0: `make status` is a report,
+# not a gate — drift gating is `./sync.sh --check` (exit 1 on drift).
+# SKIP_OPENCODE=1 / SKIP_DIRECTOR=1 / SKIP_CANVAS=1 mark a row as skipped,
+# mirroring sync.sh.
+# @help-end
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=versions.env
+. "${ROOT}/versions.env"
+OPENCODE_VERSION="${OPENCODE_VERSION:?versions.env did not set OPENCODE_VERSION}"
+DIRECTOR_VERSION="${DIRECTOR_VERSION:?versions.env did not set DIRECTOR_VERSION}"
+AGENT_CANVAS_VERSION="${AGENT_CANVAS_VERSION:?versions.env did not set AGENT_CANVAS_VERSION}"
+
+# The "factory" sign: shared cosmetic header (banner.sh at the repo root).
+# show_banner renders only on an interactive TTY (never under NO_COLOR);
+# on a TTY it also exports the C_OK / C_WARN / C_ERR palette this script
+# paints its markers with, leaving captured output plain.
+if [ -f "${ROOT}/banner.sh" ]; then
+  . "${ROOT}/banner.sh"; show_banner
+fi
+
+case "${1:-}" in
+  ""|-h|--help)
+    if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+      awk '/^# @help-begin/{on=1;next} /^# @help-end/{on=0} on' "${BASH_SOURCE[0]}"
+      exit 0
+    fi
+    ;;
+  *) echo "usage: $0 [--help]" >&2; exit 2 ;;
+esac
+
+CANVAS_USER="$(id -u)"
+CANVAS_GROUP="$(id -g)"
+CANVAS_IMAGE="factory/agent-canvas:${AGENT_CANVAS_VERSION}-uid${CANVAS_USER}-gid${CANVAS_GROUP}"
+
+OK_COUNT=0
+WARN_COUNT=0
+ERR_COUNT=0
+
+# row prints one board line as "<padded name> <marker> <detail>" and
+# tallies it. The marker keeps its own color; the name and detail stay
+# plain so copy-pasted output survives everywhere.
+row() {
+  local kind="$1" name="$2" detail="$3" color="" marker=""
+  case "${kind}" in
+    ok)   color="${C_OK:-}";   marker="✅" ;;
+    warn) color="${C_WARN:-}"; marker="⚠️" ;;
+    err)  color="${C_ERR:-}";  marker="❌" ;;
+    *) echo "status.sh: internal: bad row kind ${kind}" >&2; exit 2 ;;
+  esac
+  printf '%-14s %b%s%b %s\n' "${name}" "${color}" "${marker}" "${C_RESET:-}" "${detail}"
+  case "${kind}" in
+    ok) OK_COUNT=$((OK_COUNT + 1)) ;;
+    warn)
+      WARN_COUNT=$((WARN_COUNT + 1))
+      ;;
+    err)
+      ERR_COUNT=$((ERR_COUNT + 1))
+      ;;
+  esac
+}
+
+check_opencode() {
+  if [ "${SKIP_OPENCODE:-0}" = "1" ]; then
+    row warn "opencode" "skipped (SKIP_OPENCODE=1)"
+    return 0
+  fi
+  if ! command -v opencode >/dev/null 2>&1; then
+    row err "opencode" "not installed (pinned ${OPENCODE_VERSION}) — re-run: make opencode-install"
+    return 0
+  fi
+  # Same extraction as sync.sh: tolerate multi-line or extra output.
+  oc_ver="$(opencode --version 2>/dev/null | head -1 || true)"
+  oc_installed="$(printf '%s' "${oc_ver:-}" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)"
+  if [ "${oc_installed}" = "${OPENCODE_VERSION}" ]; then
+    row ok "opencode" "${oc_installed} (pinned ${OPENCODE_VERSION})"
+  else
+    row err "opencode" "${oc_installed:-unknown} differs from pinned ${OPENCODE_VERSION} — re-run: make sync"
+  fi
+}
+
+check_director() {
+  if [ "${SKIP_DIRECTOR:-0}" = "1" ]; then
+    row warn "director" "skipped (SKIP_DIRECTOR=1)"
+    return 0
+  fi
+  if ! command -v director >/dev/null 2>&1; then
+    row err "director" "not installed (pinned ${DIRECTOR_VERSION}) — re-run: make director"
+    return 0
+  fi
+  # Same health gate sync.sh checks against: a broken install is not
+  # healthy even when the version string matches. The installed version
+  # string is read before doctor, so the messages quote what is on disk,
+  # never the pin.
+  installed_ver="$(director version 2>/dev/null | head -1 || true)"
+  installed_ver="${installed_ver:-unknown}"
+  if ! director doctor >/dev/null 2>&1; then
+    row warn "director" "${installed_ver}, doctor failed — re-run: make director"
+    return 0
+  fi
+  if printf '%s' "${installed_ver}" | grep -q "${DIRECTOR_VERSION}"; then
+    row ok "director" "${installed_ver} (pinned ${DIRECTOR_VERSION}), doctor ok"
+  else
+    row err "director" "${installed_ver} differs from pinned ${DIRECTOR_VERSION} — re-run: make sync"
+  fi
+}
+
+check_canvas() {
+  if [ "${SKIP_CANVAS:-0}" = "1" ]; then
+    row warn "agent canvas" "skipped (SKIP_CANVAS=1)"
+    return 0
+  fi
+  if ! command -v docker >/dev/null 2>&1; then
+    row warn "agent canvas" "docker unavailable — skipped (a broken status never breaks a session)"
+    return 0
+  fi
+  # Same probes as openhands.sh: ps = running, ps -a = exists at all.
+  if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "openhands-canvas"; then
+    canvas_state="running"
+    canvas_hint="re-run: make openhands"
+  elif docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "openhands-canvas"; then
+    canvas_state="stopped"
+    canvas_hint="re-run: make openhands"
+  else
+    row err "agent canvas" "absent (pinned ${AGENT_CANVAS_VERSION}) — re-run: make openhands"
+    return 0
+  fi
+  # Same identity sync.sh compares: image tag + user, or it is stale even
+  # when a container exists. Show the tag actually deployed, not a guess.
+  identity="$(docker inspect -f '{{.Config.Image}} {{.Config.User}}' "openhands-canvas" 2>/dev/null || true)"
+  if [ "${identity}" = "${CANVAS_IMAGE} ${CANVAS_USER}:${CANVAS_GROUP}" ]; then
+    pin_note="image matches pin ${AGENT_CANVAS_VERSION}"
+    pin_state="ok"
+  else
+    pin_note="image '${identity:-unknown}' differs from pinned ${AGENT_CANVAS_VERSION} — re-run: make sync"
+    pin_state="stale"
+  fi
+  case "${canvas_state}/${pin_state}" in
+    running/ok)       row ok "agent canvas" "running · ${pin_note}" ;;
+    running/stale)    row warn "agent canvas" "running · ${pin_note}" ;;
+    stopped/ok)       row warn "agent canvas" "stopped · ${pin_note} — ${canvas_hint}" ;;
+    stopped/stale)    row warn "agent canvas" "stopped · ${pin_note} — ${canvas_hint}, then make sync" ;;
+    *)                row warn "agent canvas" "${canvas_state} · ${pin_note}" ;;
+  esac
+}
+
+check_ollama() {
+  # Optional gateway: degrades silently per the house rule — a missing or
+  # stopped gateway is a warn, never an error or a nonzero exit.
+  if ! command -v curl >/dev/null 2>&1; then
+    row warn "ollama gateway" "curl unavailable — cannot probe localhost:11434"
+    return 0
+  fi
+  if curl -fsS -m 3 -o /dev/null "localhost:11434" 2>/dev/null; then
+    row ok "ollama gateway" "answering (localhost:11434)"
+  elif ! command -v ollama >/dev/null 2>&1; then
+    row warn "ollama gateway" "not installed (optional) — re-run: make ollama"
+  else
+    row warn "ollama gateway" "not answering (localhost:11434) — re-run: make ollama, or: ollama serve"
+  fi
+}
+
+check_opencode
+check_director
+check_canvas
+check_ollama
+
+summary="status: ${OK_COUNT} ok, ${WARN_COUNT} degraded, ${ERR_COUNT} down"
+if [ "${WARN_COUNT}" = "0" ] && [ "${ERR_COUNT}" = "0" ]; then
+  summary+=" — everything running and at the pins"
+else
+  summary+=" — details above (make sync aligns drift, make openhands runs the canvas)"
+fi
+printf '%s\n' "${summary}"
