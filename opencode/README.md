@@ -51,6 +51,7 @@ opencode/
 ├── setup-director.sh          # Optional: install Director binary + wire opencode
 ├── setup-ollama.sh            # Optional: install ollama gateway + pull pinned models
 ├── web.sh                     # Web UI: run / install / status / uninstall (see docs/web-ui.md)
+├── gh-app.sh                  # GitHub App (host): install / status / uninstall (see docs/github-app-opencode.md)
 └── opencode-web.service       # systemd user unit template for the web UI
 ```
 

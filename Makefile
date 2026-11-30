@@ -6,7 +6,8 @@
 .PHONY: banner help test sync status openhands openhands-up openhands-down openhands-status \
         openhands-restart openhands-migrate-state openhands-migrate-workspace \
         openhands-help setup opencode-install ollama director oh-fix oc-tokens \
-        apt-sources apt-install apt-generate web web-install web-status web-uninstall
+        apt-sources apt-install apt-generate web web-install web-status web-uninstall \
+        gh-app-install gh-app-status gh-app-uninstall
 
 # The "factory" sign: cosmetic header shown before every user-facing
 # command (banner.sh at the repo root). It renders only on an interactive
@@ -28,6 +29,8 @@ help: banner
 	@echo 'Web UI (opencode/web.sh):'
 	@echo '  make web          run the opencode web UI in the foreground (Tailscale IP, port 4096)'
 	@echo '  make web-install / web-status / web-uninstall'
+	@echo 'GitHub App (opencode/gh-app.sh):'
+	@echo '  make gh-app-install / gh-app-status / gh-app-uninstall'
 	@echo 'Machine bootstrap:'
 	@echo '  make setup         full machine bootstrap (./setup.sh)'
 	@echo '  make sync          converge opencode, Director, Canvas + web UI to the versions.env pins (./sync.sh --check = report-only)'
@@ -104,6 +107,17 @@ web-status:
 
 web-uninstall:
 	opencode/web.sh uninstall
+
+# --- GitHub App for opencode (direct) ---
+
+gh-app-install:
+	opencode/gh-app.sh install
+
+gh-app-status:
+	opencode/gh-app.sh status
+
+gh-app-uninstall:
+	opencode/gh-app.sh uninstall
 
 # --- Maintenance ---
 

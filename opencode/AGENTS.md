@@ -8,7 +8,9 @@ These rules apply to every session, on every project. Keep this file lean.
 - Show me diffs before committing. Never commit unless I explicitly ask.
 - Ship via PRs: put work on a dated topic branch (`<type>/<slug>-<YYYY-MM-DD>`); pushing
   the branch and opening the PR (`gh pr create`) is part of shipping when I ask to ship —
-  load the `packaging` skill for the exact end-of-task command block. Pushing or merging
+  load the `packaging` skill for the exact end-of-task command block. When a task's work
+  is done and the diff is shown, suggest shipping it yourself — offer to commit, push
+  the branch and open the PR — don't wait to be asked. Pushing or merging
   `master` directly is always the human's action.
 - Always run the project's tests and linter after changes. Never claim done without verifying.
 - Prefer the ecosystem's official tooling over hand-rolled equivalents.
@@ -35,13 +37,18 @@ These rules apply to every session, on every project. Keep this file lean.
 
 ## GitHub auth
 
-HTTPS pushes and PRs authenticate via the GitHub App (`GITHUB_APP_ID` +
-`GITHUB_APP_KEY_FILE` are pre-set; the key is mounted read-only). The private
-key is the only long-lived credential; tokens are 1-hour, installation-scoped.
+HTTPS pushes and PRs authenticate via the GitHub App — the same App serves
+OpenHands (in the Canvas container) and opencode directly on the host.
+`GITHUB_APP_ID` + `GITHUB_APP_KEY_FILE` are pre-set in the container (the
+key is mounted read-only); on the host the helper reads them from
+`~/.config/openhands/github-app.conf` / `github-app.pem` when the env vars
+are unset. The private key is the only long-lived credential; tokens are
+1-hour, installation-scoped.
 
-- The helper is `/home/openhands/.opencode/bin/gh-app-token` (not on PATH).
-  `gh-app-token gh pr create …` runs `gh` with a fresh token; drop the `gh`
-  to print one (`token --repo OWNER/NAME`).
+- The helper is `~/.local/bin/gh-app-token` on the host and
+  `/home/openhands/.opencode/bin/gh-app-token` in the container (same
+  script). `gh-app-token gh pr create …` runs `gh` with a fresh token;
+  drop the `gh` to print one (`token --repo OWNER/NAME`).
 - `git push` works out of the box: the helper is wired as the global git
   credential helper. If it prompts for a username, the helper is missing —
   mint a token and push inline as user `x-access-token`
@@ -50,6 +57,9 @@ key is the only long-lived credential; tokens are 1-hour, installation-scoped.
 - Mint fresh per session; never echo, log, or persist the token (guard
   against `set -x`). Treat `/tmp/opencode/gh_token` as always stale —
   never use it, always mint again.
+- If App auth fails, say so plainly and hand over the packaging block
+  unchanged — never fall back to plain `gh` on this machine, it would use
+  my personal token.
 
 ## Toolkit index
 

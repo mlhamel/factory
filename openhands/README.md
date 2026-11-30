@@ -243,6 +243,14 @@ for a repo without CI). The CODEOWNERS (`.github/CODEOWNERS`, one line:
 app, add it via a PR — it is what surfaces the code-owner review in the
 rule above.
 
+### Same App for opencode (direct)
+
+The same App, key and conf serve opencode running directly on the host
+(TUI or web UI) — no second App, no second key. `make gh-app-install`
+wires it (`opencode/gh-app.sh`): the helper lands in `~/.local/bin` and
+is pinned as the global git credential helper, so the agent pushes and
+opens PRs itself. See `docs/github-app-opencode.md`.
+
 ## The ACP setting automatically pinned (persistent)
 
 Canvas exposes no ACP mode selector; the session mode derives from the
