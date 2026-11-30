@@ -16,6 +16,7 @@ itself.
 - `test/` — node:test suites for the plugins + bash harness for the bootstrap scripts (see `test/README.md`)
 - `setup.sh` — fresh-machine bootstrap; `opencode/setup-director.sh` — Director install
 - `TODOs.md` — prioritized backlog (P1/P2/P3). `CHANGELOG.md` — dated change log.
+- `docs/agent-queue.md` — the agent task queue protocol (one GitHub issue = one task).
 - `.pre-commit-config.yaml` — hooks (markdownlint, shellcheck, prettier, hygiene)
 
 ## Every change: the flow
@@ -29,6 +30,16 @@ itself.
 5. Check off / update the relevant `TODOs.md` item if one existed.
 6. PR flow: push the dated topic branch and open the PR with `gh pr create` when the
    human asks to ship; pushing/merging `master` directly is always the user's action.
+
+## Agent task queue
+
+Work enters through GitHub issues, not through TODOs.md: one issue =
+one task, template `.github/ISSUE_TEMPLATE/agent-task.md`, lifecycle
+labels `agent-ready` → `agent-working` → PR (`Closes #N`) →
+`needs-human` when blocked. The protocol lives in
+`docs/agent-queue.md` — read it before taking a queue task. Stage 1 is
+manual pickup: the human moves the labels and pastes the issue body
+into the session (the App cannot read issues yet).
 
 ## Tests
 
