@@ -1,0 +1,109 @@
+# GitHub App for opencode (direct, on the host)
+
+The same GitHub App that lets the OpenHands agent push branches and open
+PRs now serves opencode running directly on the host (TUI or web UI). One
+App, one key, one install — the agent pushes and opens PRs itself, and
+suggests shipping at the end of a task instead of waiting to be asked.
+Merging stays the human's action, always.
+
+## Prerequisite: the App (human step, once)
+
+Create the App in the GitHub UI and install it on selected repos — the
+exact steps are in `openhands/README.md`, section "GitHub App
+(optional)". If OpenHands is already wired on this machine, the App, the
+key (`~/.config/openhands/github-app.pem`, mode 600) and the App ID
+(`~/.config/openhands/github-app.conf`) already exist: skip straight to
+the install below.
+
+## Install (on the PC)
+
+```bash
+make gh-app-install
+```
+
+That validates the key (mode 600, no extra ACL entries) and the App ID,
+checks `gh` is installed, links the `gh-app-token` helper into
+`~/.local/bin`, and pins it as the global git credential helper for
+github.com. A previous credential helper, if any, is recorded in
+`~/.config/factory/gh-app.prev-helper` so uninstall can restore it.
+
+`gh` is required (for `gh pr create`). If it is missing, install it
+first — Debian: `sudo apt install gh` — then re-run the install.
+
+## Use
+
+`git push` works transparently: git asks the helper, the helper mints a
+fresh 1-hour installation token. PRs go through the helper too, so `gh`
+uses the App token and never the human's stored auth:
+
+```bash
+gh-app-token gh pr create --base master --head feat/<slug>-<DATE> \
+  --title '<title>' --body-file - <<'EOF'
+...
+EOF
+```
+
+At the end of a task, the agent suggests shipping itself (see
+`opencode/AGENTS.md`, "Working style"): it shows the diff, offers to
+commit, push the branch and open the PR, and runs the packaging block
+when the human says yes. Check the wiring any time with
+`make gh-app-status`, or `make status` for the whole board (the
+`github app` row).
+
+## Verify
+
+```bash
+~/.local/bin/gh-app-token token --repo <owner>/<repo>
+```
+
+That prints a fresh 1-hour token — proof the key, the App ID and the
+installation all line up. Do not share the token, do not paste it
+anywhere; mint again next time.
+
+## Security
+
+The private key is the only long-lived credential. It lives only in
+`~/.config/openhands/github-app.pem` (mode 600), never in the repo, never
+in a log, and tokens are minted on demand and never persisted. The App
+has the minimum permissions — repository `contents: write` and
+`pull_requests: write` only — and is installed on selected repos, never
+"all repositories".
+
+- **Branch protection** is the guardrail that bounds the agent to
+  pushing branches and opening human-reviewed PRs: a rule on `master` of
+  every repo opened to the App (mandatory PR, required checks, no force
+  push, no deletion). The scripts do not verify it — enable it in GitHub
+  Settings → Branches before relying on the App.
+- **Rotation** — regenerate the key in the App's GitHub settings (the old
+  one dies immediately), replace the host file (mode 600), re-run
+  `make gh-app-install`.
+- **Revocation** — uninstall the App from a repo to cut it off
+  immediately; suspending or deleting the App cuts everything.
+- **Residual risk (v1, accepted)** — on the host the agent runs as the
+  user, so it can read the key file, exactly as it can in the Canvas
+  container. What bounds the damage: least-privilege permissions, repos
+  picked one by one, short-lived tokens, a key regenerable in a minute.
+
+## Troubleshooting
+
+- `key missing` — the App is not set up yet; do the human steps in
+  `openhands/README.md` first.
+- `key … must be private (mode 600)` — run the `chmod 600` line the error
+  prints; extra ACL entries: `setfacl -b <key> && chmod 600 <key>`.
+- `integer GITHUB_APP_ID not found` — the conf file is missing or malformed;
+  write `GITHUB_APP_ID=<integer>` into `~/.config/openhands/github-app.conf`.
+- `gh is not installed` — install it, then re-run `make gh-app-install`.
+- `token cannot reach <owner>/<repo>` — the App is not installed on that
+  repo; install it on selected repos in the App's GitHub settings.
+- `git push` prompts for a username — the credential helper is not wired;
+  re-run `make gh-app-install` (or check `make status`, `github app` row).
+
+## Uninstall
+
+```bash
+make gh-app-uninstall
+```
+
+Removes the helper link and restores the previous git credential helper
+when one was recorded (or removes it when none was). The key and the conf
+are kept — re-run install to re-wire.

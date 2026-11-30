@@ -367,6 +367,18 @@ the harness from the laptop over Tailscale.
       does); then move the eval harness + its cron onto the PC, and stop
       Canvas if the todos check passes.
 
+## opencode GitHub App (direct)
+
+- [ ] **P1 · GitHub App for opencode, direct** — repo side landed (PR
+      `feat/opencode-gh-app-2026-11-30`): `opencode/gh-app.sh` (`install` /
+      `status` / `uninstall`), host fallbacks in `openhands/bin/gh-app-token`,
+      the proactive PR suggestion in `opencode/AGENTS.md`, the `github app`
+      row in `make status`, and `docs/github-app-opencode.md`. Machine side
+      still to do: run `make gh-app-install` on the PC (after creating the
+      App in the GitHub UI if that is not done yet), verify `gh-app-token
+token --repo <owner>/<repo>` mints a token, then let an agent session
+      push a branch and open a PR itself.
+
 ## Setup / portability
 
 - [x] **P1 · Unified bootstrap script** — `setup.sh` at the repo root chains

@@ -11,12 +11,15 @@
 # directly. The harness previously surfaced a missing +x on these three
 # scripts (they were mode 644 in git, so direct execution failed 126 on a
 # fresh clone); that was fixed on this branch by commit 4a1eec9d ("fix:
-# restore executable bit on bootstrap scripts"). See test/README.md.
+# restore executable bit on bootstrap scripts"). See test/README.md. The
+# exec-bits case keeps every tracked script guarded now: the GitHub API
+# commits behind the web UI's PRs cannot record mode changes, so +x is
+# lost again whenever a PR flow rewrites a file.
 #
 # The bin/oc-tokens cases are a variant on the recipe: instead of stub
 # binaries they build a real SQLite database with python3 so the script's
-# SQL reporting runs end to end. bin/oc-tokens is also mode 644 in git,
-# hence the same `bash` invocation.
+# SQL reporting runs end to end. bin/oc-tokens is invoked via `bash` so the
+# suite never depends on its file mode; the exec-bits case guards the mode.
 #
 #   bash test/shell/run.sh           # run everything
 #   bash test/shell/run.sh ollama    # only cases matching "ollama"
@@ -521,6 +524,15 @@ case "$*" in
 esac
 SYSTEMCTL_EOF
   chmod +x "${CASE_BIN}/systemctl"
+}
+
+stub_gh() {
+  cat > "${CASE_BIN}/gh" <<'GH_EOF'
+#!/bin/sh
+echo "gh $*" >> "$STUB_LOG"
+exit 0
+GH_EOF
+  chmod +x "${CASE_BIN}/gh"
 }
 
 stub_getfacl() {
@@ -2091,17 +2103,21 @@ case_sync_invalid_args() {
 
 case_status_all_aligned() {
   new_case
+  export GIT_CONFIG_GLOBAL="${CASE_HOME}/.gitconfig"
   stub_opencode
   stub_director
   stub_docker
   stub_curl
   stub_tailscale
   stub_systemctl
+  stub_gh
+  install_host_app_files
+  bash "${ROOT}/opencode/gh-app.sh" install > /dev/null 2>&1
   export STUB_DOCKER_PS="openhands-canvas"
   bash "${ROOT}/status.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "status exits 0 (it is a report, not a gate)"
-  check_contains "${CASE_HOME}/out.log" "status: 5 ok, 0 degraded, 0 down" "summary tallies a fully aligned machine"
+  check_contains "${CASE_HOME}/out.log" "status: 6 ok, 0 degraded, 0 down" "summary tallies a fully aligned machine"
   check_contains "${CASE_HOME}/out.log" "answering (localhost:11434)" "ollama row probes the gateway"
   check_not_contains "${CASE_HOME}/out.log" "⚠️" "aligned machine has no degraded rows"
   check_not_contains "${CASE_HOME}/out.log" "❌" "aligned machine has no down rows"
@@ -2130,7 +2146,7 @@ case_status_opencode_drift() {
   check_contains "${CASE_HOME}/out.log" "❌" "opencode drift is a down row"
   check_contains "${CASE_HOME}/out.log" "differs from pinned" "drift row names the pin"
   check_contains "${CASE_HOME}/out.log" "re-run: make sync" "drift row points at make sync"
-  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 0 degraded, 1 down" "summary counts the drift"
+  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 1 degraded, 1 down" "summary counts the drift"
   finish_case
 }
 
@@ -2149,7 +2165,7 @@ case_status_director_drift() {
   check_rc 0 "${rc}" "status exits 0 on director drift"
   check_contains "${CASE_HOME}/out.log" "❌" "director drift is a down row"
   check_contains "${CASE_HOME}/out.log" "differs from pinned" "drift row names the pin"
-  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 0 degraded, 1 down" "summary counts the drift"
+  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 1 degraded, 1 down" "summary counts the drift"
   finish_case
 }
 
@@ -2168,7 +2184,7 @@ case_status_director_doctor() {
   check_rc 0 "${rc}" "status exits 0 when doctor fails"
   check_contains "${CASE_HOME}/out.log" "⚠️" "a broken director is degraded, not down"
   check_contains "${CASE_HOME}/out.log" "doctor failed" "row names the failed health gate"
-  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 1 degraded, 0 down" "summary counts the degraded row"
+  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 2 degraded, 0 down" "summary counts the degraded row"
   finish_case
 }
 
@@ -2187,7 +2203,7 @@ case_status_canvas_stopped() {
   check_contains "${CASE_HOME}/out.log" "⚠️" "a stopped canvas is degraded"
   check_contains "${CASE_HOME}/out.log" "stopped · image matches pin" "row separates running state from pin state"
   check_contains "${CASE_HOME}/out.log" "make openhands" "row points at make openhands"
-  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 1 degraded, 0 down" "summary counts the degraded row"
+  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 2 degraded, 0 down" "summary counts the degraded row"
   finish_case
 }
 
@@ -2207,7 +2223,7 @@ case_status_canvas_stale() {
   check_contains "${CASE_HOME}/out.log" "⚠️" "a running but stale canvas is degraded"
   check_contains "${CASE_HOME}/out.log" "agent-canvas:0.0.1" "row names the deployed image tag"
   check_contains "${CASE_HOME}/out.log" "differs from pinned" "row names the pin"
-  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 1 degraded, 0 down" "summary counts the degraded row"
+  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 2 degraded, 0 down" "summary counts the degraded row"
   finish_case
 }
 
@@ -2224,7 +2240,7 @@ case_status_canvas_absent() {
   check_rc 0 "${rc}" "status exits 0 with no canvas container"
   check_contains "${CASE_HOME}/out.log" "❌" "an absent canvas is down"
   check_contains "${CASE_HOME}/out.log" "absent (pinned" "row names the absent component"
-  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 0 degraded, 1 down" "summary counts the down row"
+  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 1 degraded, 1 down" "summary counts the down row"
   finish_case
 }
 
@@ -2245,7 +2261,7 @@ case_status_ollama_down() {
   check_contains "${CASE_HOME}/out.log" "⚠️" "a dead gateway is degraded, never down"
   check_contains "${CASE_HOME}/out.log" "not answering (localhost:11434)" "row names the probe"
   check_contains "${CASE_HOME}/out.log" "ollama serve" "row names the restart command"
-  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 1 degraded, 0 down" "summary counts the degraded row"
+  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 2 degraded, 0 down" "summary counts the degraded row"
   finish_case
 }
 
@@ -2267,7 +2283,7 @@ case_status_ollama_missing() {
   check_contains "${CASE_HOME}/out.log" "⚠️" "a missing gateway is degraded, never down"
   check_contains "${CASE_HOME}/out.log" "not installed (optional)" "row says the gateway is optional"
   check_contains "${CASE_HOME}/out.log" "make ollama" "row points at make ollama"
-  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 1 degraded, 0 down" "summary counts the degraded row"
+  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 2 degraded, 0 down" "summary counts the degraded row"
   finish_case
 }
 
@@ -2288,7 +2304,7 @@ case_status_skips() {
   check_contains "${CASE_HOME}/out.log" "skipped (SKIP_CANVAS=1)" "canvas row honors SKIP_CANVAS"
   check_contains "${CASE_HOME}/out.log" "skipped (SKIP_WEB=1)" "web row honors SKIP_WEB"
   check_not_contains "${CASE_HOME}/out.log" "❌" "skipped rows are never down rows"
-  check_contains "${CASE_HOME}/out.log" "status: 1 ok, 4 degraded, 0 down" "summary counts only the still-probed component"
+  check_contains "${CASE_HOME}/out.log" "status: 1 ok, 5 degraded, 0 down" "summary counts only the still-probed component"
   finish_case
 }
 
@@ -2517,7 +2533,7 @@ case_status_web_down() {
   check_rc 0 "${rc}" "status exits 0 with a dead web UI"
   check_contains "${CASE_HOME}/out.log" "❌" "an active unit that does not answer is down"
   check_contains "${CASE_HOME}/out.log" "does not answer" "the row names the failed probe"
-  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 0 degraded, 1 down" "summary counts the down row"
+  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 1 degraded, 1 down" "summary counts the down row"
   finish_case
 }
 
@@ -2537,7 +2553,7 @@ case_status_web_absent() {
   check_contains "${CASE_HOME}/out.log" "⚠️" "an uninstalled web UI is degraded, never down"
   check_contains "${CASE_HOME}/out.log" "not running (unit inactive)" "the row names the unit state"
   check_contains "${CASE_HOME}/out.log" "make web-install" "the row points at the install"
-  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 1 degraded, 0 down" "summary counts the degraded row"
+  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 2 degraded, 0 down" "summary counts the degraded row"
   finish_case
 }
 
@@ -2556,7 +2572,7 @@ case_status_web_manual() {
   check_rc 0 "${rc}" "status exits 0 with a web UI running outside systemd"
   check_contains "${CASE_HOME}/out.log" "⚠️" "a manual server is degraded, never down"
   check_contains "${CASE_HOME}/out.log" "answering http://100.64.0.1:4096 but the unit is inactive" "the row separates the probe from the unit"
-  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 1 degraded, 0 down" "summary counts the degraded row"
+  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 2 degraded, 0 down" "summary counts the degraded row"
   finish_case
 }
 
@@ -2685,6 +2701,310 @@ case_sync_web_skips() {
   finish_case
 }
 
+# --- opencode/gh-app.sh + host helper fallback -------------------------------
+
+# Fake GitHub App API on PATH: installations (one owner), access_tokens,
+# repo verification — the minted "token" is a stub value, no network.
+stub_github_api() {
+  cat > "${CASE_BIN}/curl" <<'CURL_EOF'
+#!/bin/sh
+echo "curl $*" >> "$STUB_LOG"
+case "$*" in
+  *access_tokens*)
+    printf '%s\n' '{"token":"ghs_stubtoken","expires_at":"2026-11-29T23:59:59Z"}'
+    ;;
+  *installations?per_page*)
+    printf '%s\n' '[{"account":{"login":"mlhamel"},"id":186818739}]'
+    ;;
+  *repos/*)
+    printf '%s\n' '{"full_name":"mlhamel/factory"}'
+    ;;
+esac
+CURL_EOF
+  chmod +x "${CASE_BIN}/curl"
+}
+
+# Host App files the way the human sets them up: a throwaway RSA key at
+# mode 600 + a conf with a numeric App ID. No env vars are set — the
+# helper must resolve both from these files.
+install_host_app_files() {
+  mkdir -p "${CASE_HOME}/.config/openhands"
+  openssl genrsa -out "${CASE_HOME}/.config/openhands/github-app.pem" 2048 2>/dev/null
+  chmod 600 "${CASE_HOME}/.config/openhands/github-app.pem"
+  printf 'GITHUB_APP_ID=123456\n' > "${CASE_HOME}/.config/openhands/github-app.conf"
+}
+
+case_gh_app_install() {
+  new_case
+  export GIT_CONFIG_GLOBAL="${CASE_HOME}/.gitconfig"
+  stub_gh
+  install_host_app_files
+  bash "${ROOT}/opencode/gh-app.sh" install > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "gh-app install exits 0 with a key + conf + gh"
+  check_contains "${CASE_HOME}/out.log" "GitHub App: wired (App ID 123456)" "install reports the App ID"
+  check_contains "${CASE_HOME}/out.log" "helper: ${CASE_HOME}/.local/bin/gh-app-token" "install reports the helper link"
+  if [ "$(readlink "${CASE_HOME}/.local/bin/gh-app-token")" != "${ROOT}/openhands/bin/gh-app-token" ]; then
+    echo "  FAIL: helper link points elsewhere" >&2; CASE_FAILED=1
+  fi
+  check_contains "${CASE_HOME}/.gitconfig" "${CASE_HOME}/.local/bin/gh-app-token credential" "the helper is the git credential helper"
+  check_not_contains "${CASE_HOME}/out.log" "FAKE-PEM" "no key material in the output"
+  finish_case
+}
+
+case_gh_app_install_keeps_prev_helper() {
+  new_case
+  export GIT_CONFIG_GLOBAL="${CASE_HOME}/.gitconfig"
+  stub_gh
+  install_host_app_files
+  git config --global credential.helper "!gh auth git-credential"
+  bash "${ROOT}/opencode/gh-app.sh" install > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "install exits 0 with a previous helper configured"
+  check_contains "${CASE_HOME}/.config/factory/gh-app.prev-helper" "!gh auth git-credential" "the previous helper is recorded"
+  check_contains "${CASE_HOME}/.gitconfig" "${CASE_HOME}/.local/bin/gh-app-token credential" "the helper takes over"
+  finish_case
+}
+
+case_gh_app_install_no_key() {
+  new_case
+  stub_gh
+  bash "${ROOT}/opencode/gh-app.sh" install > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc_nonzero "${rc}" "install without a key exits non-zero"
+  check_contains "${CASE_HOME}/out.log" "key missing" "the error names the missing key"
+  if [ -e "${CASE_HOME}/.local/bin/gh-app-token" ]; then
+    echo "  FAIL: helper link created without a key" >&2; CASE_FAILED=1
+  fi
+  if [ -f "${CASE_HOME}/.gitconfig" ]; then
+    check_not_contains "${CASE_HOME}/.gitconfig" "gh-app-token" "git is untouched"
+  fi
+  finish_case
+}
+
+case_gh_app_install_bad_mode() {
+  new_case
+  stub_gh
+  mkdir -p "${CASE_HOME}/.config/openhands"
+  printf 'FAKE-PEM-KEY-NOT-REAL\n' > "${CASE_HOME}/.config/openhands/github-app.pem"
+  chmod 644 "${CASE_HOME}/.config/openhands/github-app.pem"
+  printf 'GITHUB_APP_ID=123456\n' > "${CASE_HOME}/.config/openhands/github-app.conf"
+  bash "${ROOT}/opencode/gh-app.sh" install > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc_nonzero "${rc}" "install with a key wider than 600 exits non-zero"
+  check_contains "${CASE_HOME}/out.log" "chmod 600" "the error names the chmod fix"
+  finish_case
+}
+
+case_gh_app_install_missing_id() {
+  new_case
+  stub_gh
+  mkdir -p "${CASE_HOME}/.config/openhands"
+  printf 'FAKE-PEM-KEY-NOT-REAL\n' > "${CASE_HOME}/.config/openhands/github-app.pem"
+  chmod 600 "${CASE_HOME}/.config/openhands/github-app.pem"
+  bash "${ROOT}/opencode/gh-app.sh" install > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc_nonzero "${rc}" "install with a key but no conf exits non-zero"
+  check_contains "${CASE_HOME}/out.log" "github-app.conf missing" "the error names the missing conf"
+  finish_case
+}
+
+case_gh_app_install_no_gh() {
+  new_case
+  install_host_app_files
+  # gh must be genuinely unresolvable: mirror /usr/bin (minus gh) into an
+  # overlay dir ahead of the pruned search path (same pattern as the
+  # docker-missing sync case).
+  local no_gh_bin="${CASE_HOME}/bin-no-gh"
+  mkdir -p "${no_gh_bin}"
+  for entry in /usr/bin/*; do
+    case "${entry##*/}" in gh) continue ;; esac
+    ln -s "${entry}" "${no_gh_bin}/"
+  done
+  PATH="${no_gh_bin}:$(path_without gh)" bash "${ROOT}/opencode/gh-app.sh" install > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc_nonzero "${rc}" "install without gh exits non-zero"
+  check_contains "${CASE_HOME}/out.log" "gh is not installed" "the error names gh"
+  check_contains "${CASE_HOME}/out.log" "sudo apt install gh" "the error gives the install command"
+  finish_case
+}
+
+case_gh_app_status_wired() {
+  new_case
+  export GIT_CONFIG_GLOBAL="${CASE_HOME}/.gitconfig"
+  stub_gh
+  install_host_app_files
+  bash "${ROOT}/opencode/gh-app.sh" install > /dev/null 2>&1
+  bash "${ROOT}/opencode/gh-app.sh" status > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "status exits 0 when wired"
+  check_contains "${CASE_HOME}/out.log" "GitHub App: wired (App ID 123456, helper ${CASE_HOME}/.local/bin/gh-app-token, git credential helper configured)" "status reports the wiring"
+  finish_case
+}
+
+case_gh_app_status_not_wired() {
+  new_case
+  stub_gh
+  bash "${ROOT}/opencode/gh-app.sh" status > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "status exits 0 when not wired"
+  check_contains "${CASE_HOME}/out.log" "GitHub App: not wired (key missing" "status reports the missing key"
+  finish_case
+}
+
+case_gh_app_uninstall() {
+  new_case
+  export GIT_CONFIG_GLOBAL="${CASE_HOME}/.gitconfig"
+  stub_gh
+  install_host_app_files
+  git config --global credential.helper "!gh auth git-credential"
+  bash "${ROOT}/opencode/gh-app.sh" install > /dev/null 2>&1
+  bash "${ROOT}/opencode/gh-app.sh" uninstall > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "uninstall exits 0"
+  check_contains "${CASE_HOME}/out.log" "helper link removed" "uninstall removes the link"
+  check_contains "${CASE_HOME}/out.log" "previous git credential helper restored" "uninstall restores the previous helper"
+  if [ -e "${CASE_HOME}/.local/bin/gh-app-token" ]; then
+    echo "  FAIL: helper link still present after uninstall" >&2; CASE_FAILED=1
+  fi
+  check_contains "${CASE_HOME}/.gitconfig" "!gh auth git-credential" "the previous helper is back in git config"
+  check_not_contains "${CASE_HOME}/.gitconfig" "gh-app-token credential" "our helper is gone from git config"
+  check_contains "${CASE_HOME}/out.log" "key and conf kept" "uninstall keeps the key and the conf"
+  finish_case
+}
+
+case_gh_app_help() {
+  new_case
+  bash "${ROOT}/opencode/gh-app.sh" --help > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "--help exits 0"
+  check_contains "${CASE_HOME}/out.log" "opencode/gh-app.sh install" "help lists install"
+  bash "${ROOT}/opencode/gh-app.sh" bogus > "${CASE_HOME}/out2.log" 2>&1
+  check_rc_nonzero "$?" "an unknown subcommand exits non-zero"
+  finish_case
+}
+
+case_gh_app_token_host_fallback() {
+  new_case
+  stub_github_api
+  install_host_app_files
+  # No GITHUB_APP_ID / GITHUB_APP_KEY_FILE in the environment: the helper
+  # must resolve both from the host files.
+  unset GITHUB_APP_ID GITHUB_APP_KEY_FILE
+  bash "${ROOT}/openhands/bin/gh-app-token" token --repo mlhamel/factory > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "token mints from the host files with no env vars"
+  check_contains "${CASE_HOME}/out.log" "ghs_stubtoken" "the stub token is printed"
+  check_contains "${STUB_LOG}" "repos/mlhamel/factory" "repo access is verified"
+  finish_case
+}
+
+case_gh_app_token_host_fallback_no_files() {
+  new_case
+  stub_github_api
+  unset GITHUB_APP_ID GITHUB_APP_KEY_FILE
+  bash "${ROOT}/openhands/bin/gh-app-token" token --repo mlhamel/factory > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc_nonzero "${rc}" "token without env vars or host files exits non-zero"
+  check_contains "${CASE_HOME}/out.log" "GITHUB_APP_ID is not set" "the error names the missing App ID"
+  finish_case
+}
+
+case_gh_app_token_gh_mode_host() {
+  new_case
+  stub_github_api
+  stub_gh
+  install_host_app_files
+  unset GITHUB_APP_ID GITHUB_APP_KEY_FILE
+  bash "${ROOT}/openhands/bin/gh-app-token" gh pr create --base master --head feat/x-2026-11-30 --title 'test' > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "gh mode works from the host files with no env vars"
+  check_contains "${STUB_LOG}" "gh pr create" "gh runs with the minted token"
+  check_contains "${STUB_LOG}" "access_tokens" "a token is minted for the gh call"
+  finish_case
+}
+
+case_status_gh_app_wired() {
+  new_case
+  export GIT_CONFIG_GLOBAL="${CASE_HOME}/.gitconfig"
+  stub_opencode
+  stub_director
+  stub_docker
+  stub_curl
+  stub_tailscale
+  stub_systemctl
+  stub_gh
+  install_host_app_files
+  bash "${ROOT}/opencode/gh-app.sh" install > /dev/null 2>&1
+  export STUB_DOCKER_PS="openhands-canvas"
+  bash "${ROOT}/status.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "status exits 0 with the GitHub App wired"
+  check_contains "${CASE_HOME}/out.log" "github app" "the wired row is present"
+  check_contains "${CASE_HOME}/out.log" "wired (App ID 123456)" "the row shows the App ID"
+  check_contains "${CASE_HOME}/out.log" "status: 6 ok, 0 degraded, 0 down" "summary counts all six rows ok"
+  finish_case
+}
+
+case_status_gh_app_absent() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  stub_curl
+  stub_tailscale
+  stub_systemctl
+  export STUB_DOCKER_PS="openhands-canvas"
+  bash "${ROOT}/status.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "status exits 0 with no GitHub App key"
+  check_contains "${CASE_HOME}/out.log" "github app" "the unwired row is present"
+  check_contains "${CASE_HOME}/out.log" "not wired (no key)" "the row names the missing key"
+  check_contains "${CASE_HOME}/out.log" "status: 5 ok, 1 degraded, 0 down" "summary counts the degraded row"
+  finish_case
+}
+
+case_status_gh_app_bad_mode() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  stub_curl
+  stub_tailscale
+  stub_systemctl
+  mkdir -p "${CASE_HOME}/.config/openhands"
+  printf 'FAKE-PEM-KEY-NOT-REAL\n' > "${CASE_HOME}/.config/openhands/github-app.pem"
+  chmod 644 "${CASE_HOME}/.config/openhands/github-app.pem"
+  printf 'GITHUB_APP_ID=123456\n' > "${CASE_HOME}/.config/openhands/github-app.conf"
+  export STUB_DOCKER_PS="openhands-canvas"
+  bash "${ROOT}/status.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "status exits 0 with a loose GitHub App key"
+  check_contains "${CASE_HOME}/out.log" "github app" "the loose key row is present"
+  check_contains "${CASE_HOME}/out.log" "key mode 644 (must be 600)" "the row names the mode fix"
+  check_contains "${CASE_HOME}/out.log" "status: 5 ok, 0 degraded, 1 down" "summary counts the down row"
+  finish_case
+}
+
+case_status_gh_app_skips() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  stub_curl
+  stub_tailscale
+  stub_systemctl
+  export STUB_DOCKER_PS="openhands-canvas"
+  export SKIP_GH_APP=1
+  bash "${ROOT}/status.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "SKIP_GH_APP=1 skips the GitHub App row"
+  check_contains "${CASE_HOME}/out.log" "github app" "the skipped row is present"
+  check_contains "${CASE_HOME}/out.log" "skipped (SKIP_GH_APP=1)" "the skip is reported"
+  check_contains "${CASE_HOME}/out.log" "status: 5 ok, 1 degraded, 0 down" "summary counts the skipped row"
+  finish_case
+}
+
 # --- runner -----------------------------------------------------------------
 
 run_case() {
@@ -2707,6 +3027,58 @@ run_case() {
     FAILED+=("${name}")
     echo "FAIL: ${name}" >&2
   fi
+}
+
+# --- repo hygiene: tracked scripts keep their executable bit ----------------
+
+case_exec_bits() {
+  new_case
+  # The web UI merges PRs through GitHub API commits, which cannot record
+  # file modes: status.sh, opencode/gh-app.sh and openhands/bin/gh-app-token
+  # were all committed at 100644 and broke their make rules on fresh clones.
+  # Rules: every tracked script (first line is a shebang) must agree with
+  # the worktree — executable in git iff executable on disk; scripts
+  # outside test/ and eval/ may be invoked directly (make rules and
+  # setup.sh run scripts straight from the repo) and must be tracked
+  # 100755. 24 tracked scripts today; the floor catches
+  # a silently broken discovery rather than passing vacuously.
+  local f first mode ux gx found=0
+  while IFS= read -r f; do
+    [ -n "${f}" ] || continue
+    IFS= read -r first < "${ROOT}/${f}" || true
+    case "${first}" in '#!'*) ;; *) continue ;; esac
+    found=$((found + 1))
+    mode="$(git -C "${ROOT}" ls-files -s -- "${f}" | awk '{print $1}')"
+    if [ -z "${mode}" ]; then
+      echo "  FAIL: ${f}: shebang script is not tracked by git" >&2
+      CASE_FAILED=1
+      continue
+    fi
+    ux=0; [ -x "${ROOT}/${f}" ] && ux=1
+    gx=0; [ "${mode}" = "100755" ] && gx=1
+    if [ "${ux}" -ne "${gx}" ]; then
+      if [ "${ux}" -eq 1 ]; then
+        echo "  FAIL: ${f}: +x on disk but git tracks ${mode} — the next PR strips it again (git add the file)" >&2
+      else
+        echo "  FAIL: ${f}: git tracks ${mode} but the file lost +x on disk — chmod +x" >&2
+      fi
+      CASE_FAILED=1
+    fi
+    case "${f}" in
+      test/*|eval/*) ;;
+      *)
+        if [ "${gx}" -eq 0 ]; then
+          echo "  FAIL: ${f}: tracked ${mode} — scripts outside test/ and eval/ are invoked directly and must be 100755" >&2
+          CASE_FAILED=1
+        fi
+        ;;
+    esac
+  done < <(git -C "${ROOT}" grep -I -l -- '^#!')
+  if [ "${found}" -lt 20 ]; then
+    echo "  FAIL: exec-bit scan found only ${found} tracked scripts — discovery looks broken" >&2
+    CASE_FAILED=1
+  fi
+  finish_case
 }
 
 run_case "ollama-happy" case_ollama_happy
@@ -2796,6 +3168,23 @@ run_case "sync-web-down" case_sync_web_down
 run_case "sync-web-absent" case_sync_web_absent
 run_case "sync-web-check-drift" case_sync_web_check_drift
 run_case "sync-web-skips" case_sync_web_skips
+run_case "gh-app-install" case_gh_app_install
+run_case "gh-app-install-keeps-prev-helper" case_gh_app_install_keeps_prev_helper
+run_case "gh-app-install-no-key" case_gh_app_install_no_key
+run_case "gh-app-install-bad-mode" case_gh_app_install_bad_mode
+run_case "gh-app-install-missing-id" case_gh_app_install_missing_id
+run_case "gh-app-install-no-gh" case_gh_app_install_no_gh
+run_case "gh-app-status-wired" case_gh_app_status_wired
+run_case "gh-app-status-not-wired" case_gh_app_status_not_wired
+run_case "gh-app-uninstall" case_gh_app_uninstall
+run_case "gh-app-help" case_gh_app_help
+run_case "gh-app-token-host-fallback" case_gh_app_token_host_fallback
+run_case "gh-app-token-host-fallback-no-files" case_gh_app_token_host_fallback_no_files
+run_case "gh-app-token-gh-mode-host" case_gh_app_token_gh_mode_host
+run_case "status-gh-app-wired" case_status_gh_app_wired
+run_case "status-gh-app-absent" case_status_gh_app_absent
+run_case "status-gh-app-bad-mode" case_status_gh_app_bad_mode
+run_case "status-gh-app-skips" case_status_gh_app_skips
 run_case "status-all-aligned" case_status_all_aligned
 run_case "status-opencode-drift" case_status_opencode_drift
 run_case "status-director-drift" case_status_director_drift
@@ -2823,6 +3212,7 @@ run_case "web-status-down" case_web_status_down
 run_case "web-uninstall" case_web_uninstall
 run_case "web-help" case_web_help
 run_case "web-invalid-args" case_web_invalid_args
+run_case "exec-bits" case_exec_bits
 
 echo "shell tests: ${PASS_COUNT} passed, ${FAIL_COUNT} failed, ${SKIP_COUNT} skipped"
 if [ "${FAIL_COUNT}" -gt 0 ]; then

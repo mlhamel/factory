@@ -45,6 +45,17 @@ stays paste-safe anywhere):
 - Nothing else rides in the block: no `cd`, no commentary lines, no
   follow-up commands. The user runs it verbatim.
 
+## On a machine wired with the GitHub App
+
+On a machine wired with the GitHub App (opencode on the host, or the
+Canvas container), the agent runs the block itself — and `gh` needs the
+App token, not the human's stored auth: prefix the PR command with the
+helper, `gh-app-token gh pr create …` (it mints a fresh token per call).
+`git push` needs no prefix — the helper is the git credential helper.
+The block handed to the human for his own machine keeps plain
+`gh pr create`. If App auth fails, say so and hand the block over
+unchanged; never fall back to plain `gh` on the agent machine.
+
 ## The description — written against the diff
 
 Read the real changes first (`git diff <base>...<branch> --stat` plus the

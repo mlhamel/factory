@@ -4,7 +4,8 @@ set -euo pipefail
 # @help-begin
 # status.sh — read-only status board for this machine: are the components
 # running and at the versions.env pins? Covers host opencode, Director,
-# the Agent Canvas container, the ollama gateway and the opencode web UI.
+# the Agent Canvas container, the ollama gateway, the opencode web UI and
+# the GitHub App wiring for opencode (direct).
 # One line per component with a ✅ / ⚠️ / ❌ marker; color rides the
 # banner.sh ANSI palette, which is active only on an interactive TTY and
 # not under NO_COLOR, so pipes, CI and the test suite capture plain text
@@ -16,7 +17,8 @@ set -euo pipefail
 # It never mutates anything and always exits 0: `make status` is a report,
 # not a gate — drift gating is `./sync.sh --check` (exit 1 on drift).
 # SKIP_OPENCODE=1 / SKIP_DIRECTOR=1 / SKIP_CANVAS=1 mark a row as skipped,
-# mirroring sync.sh; SKIP_WEB=1 marks the web row as skipped.
+# mirroring sync.sh; SKIP_WEB=1 marks the web row as skipped, SKIP_GH_APP=1
+# the GitHub App row.
 # @help-end
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -226,11 +228,56 @@ check_web() {
   fi
 }
 
+check_github_app() {
+  if [ "${SKIP_GH_APP:-0}" = "1" ]; then
+    row warn "github app" "skipped (SKIP_GH_APP=1)"
+    return 0
+  fi
+  # Same layout the OpenHands wiring uses (openhands/README.md): the key
+  # and the App ID live under ~/.config/openhands/, the helper is linked
+  # into ~/.local/bin by opencode/gh-app.sh install.
+  local key_file="${HOME}/.config/openhands/github-app.pem"
+  local conf_file="${HOME}/.config/openhands/github-app.conf"
+  local helper="${HOME}/.local/bin/gh-app-token"
+  if [ ! -f "${key_file}" ]; then
+    row warn "github app" "not wired (no key) — re-run: make gh-app-install"
+    return 0
+  fi
+  local mode=""
+  mode="$(stat -c '%a' "${key_file}" 2>/dev/null || true)"
+  if [ "${mode}" != "600" ]; then
+    row err "github app" "key mode ${mode:-?} (must be 600) — fix with: chmod 600 ${key_file}"
+    return 0
+  fi
+  local app_id=""
+  app_id="$(sed -n 's/^GITHUB_APP_ID=//p' "${conf_file}" 2>/dev/null | head -n1 | tr -d "\"'[:space:]")"
+  case "${app_id}" in
+    ''|*[!0-9]*)
+      row err "github app" "integer GITHUB_APP_ID not found in ${conf_file} — re-run: make gh-app-install"
+      return 0
+      ;;
+  esac
+  if [ ! -x "${helper}" ]; then
+    row err "github app" "helper not installed (${helper}) — re-run: make gh-app-install"
+    return 0
+  fi
+  if ! git config --global --get-all credential.helper 2>/dev/null | grep -qxF "${helper} credential"; then
+    row err "github app" "git credential helper not configured — re-run: make gh-app-install"
+    return 0
+  fi
+  if ! command -v gh >/dev/null 2>&1; then
+    row err "github app" "gh not installed — install it, then re-run: make gh-app-install"
+    return 0
+  fi
+  row ok "github app" "wired (App ID ${app_id})"
+}
+
 check_opencode
 check_director
 check_canvas
 check_ollama
 check_web
+check_github_app
 
 summary="status: ${OK_COUNT} ok, ${WARN_COUNT} degraded, ${ERR_COUNT} down"
 if [ "${WARN_COUNT}" = "0" ] && [ "${ERR_COUNT}" = "0" ]; then

@@ -22,6 +22,13 @@
 #                        bind-mount inside the Canvas container).
 #   GITHUB_API           API base, default https://api.github.com.
 #
+# Host fallback: when the env vars are unset — opencode running directly
+# on the host, not in the Canvas container — they resolve from the shared
+# host files under ~/.config/openhands/, the same App, key and conf the
+# OpenHands wiring uses (see docs/github-app-opencode.md). The conf is
+# parsed, never sourced. In the container the env vars are always set by
+# the docker run flags, so this fallback never triggers there.
+#
 # The JWT carries iat = now-60 and exp = now+600 (clock-skew tolerance).
 # The private key is read where it lies and never copied or written.
 
@@ -60,12 +67,18 @@ case "$MODE" in
 esac
 
 if [ "$MODE" != "help" ] && [ "$MODE" != "-h" ] && [ "$MODE" != "--help" ] && [ "$MODE" != "usage" ]; then
-  [ -n "$APP_ID" ] || die "GITHUB_APP_ID is not set (and no --app-id given)"
+  if [ -z "$APP_ID" ] && [ -f "${HOME}/.config/openhands/github-app.conf" ]; then
+    APP_ID="$(sed -n 's/^GITHUB_APP_ID=//p' "${HOME}/.config/openhands/github-app.conf" | head -n1 | tr -d "\"'[:space:]")"
+  fi
+  if [ ! -r "$KEY_FILE" ] && [ -r "${HOME}/.config/openhands/github-app.pem" ]; then
+    KEY_FILE="${HOME}/.config/openhands/github-app.pem"
+  fi
+  [ -n "$APP_ID" ] || die "GITHUB_APP_ID is not set (and no --app-id given, and no ~/.config/openhands/github-app.conf to read it from)"
   case "$APP_ID" in
     *[!0-9]*) die "GITHUB_APP_ID must be numeric" ;;
   esac
   [ -n "$KEY_FILE" ] || die "GITHUB_APP_KEY_FILE is empty"
-  [ -r "$KEY_FILE" ] || die "private key not readable: $KEY_FILE (is it mounted read-only into the container?)"
+  [ -r "$KEY_FILE" ] || die "private key not readable: $KEY_FILE (container: is it mounted read-only? host: is ~/.config/openhands/github-app.pem present with mode 600? see docs/github-app-opencode.md)"
 fi
 
 # Base64url of stdin: openssl pads and may wrap; normalize like RFC 7515.
