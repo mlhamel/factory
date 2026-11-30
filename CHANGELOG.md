@@ -6,6 +6,17 @@ today's date and the hash of the change once committed.
 
 ## 2026-11-30
 
+- `bbc9aa9` — The factory gains a task queue: one GitHub issue = one task.
+  `.github/ISSUE_TEMPLATE/agent-task.md` is the template (context, task,
+  acceptance criteria, constraints, out of scope), `docs/agent-queue.md` is the
+  protocol (labels `agent-ready` → `agent-working` → PR with `Closes #N` →
+  `needs-human` when blocked, triage rules, manual pickup, the open permissions
+  decision), and the `factory` skill points at it. Stage 1 is manual: the human
+  moves the labels and pastes the issue body into the session — the App has
+  `contents` + `pull_requests` only, so reading issues needs `issues: read` and
+  claiming them needs `issues: write` (human step, App settings). The drainer
+  cron is stage 2, not built yet. `TODOs.md` gains the P1 first-run item and the
+  P2 drainer item.
 - `a6a9e7c` — The GitHub App now serves opencode directly on the host, not only
   the Canvas container: `opencode/gh-app.sh` (`install` / `status` /
   `uninstall`) validates the shared key (mode 600) and App ID, links the
