@@ -115,6 +115,22 @@ the opencode binary and its config persist across restarts. See
 [openhands/README.md](openhands/README.md) for the host-identity model,
 the GitHub App wiring and the migration helpers.
 
+### Web UI (Tailscale)
+
+Drive opencode from the laptop over Tailscale — the web UI opencode
+ships itself, run on the always-on PC as a systemd user unit:
+
+```bash
+make web-install   # install the unit, generate the password, start it
+make web-status    # unit state + HTTP probe
+make web           # same server in the foreground instead
+```
+
+Then open the printed `http://<tailscale-ip>:4096` URL and sign in with
+the server password. See [docs/web-ui.md](docs/web-ui.md) for the
+password file, the security notes (Tailscale-only, plain HTTP) and
+troubleshooting.
+
 ## Development
 
 Linting runs locally via [prek](https://github.com/j178/prek) and in CI on
@@ -134,9 +150,9 @@ Director-managed `opencode/plugins/` are excluded.
 full suite (node tests + shell suite), `make help` lists every target
 (opencode/openhands lifecycle, machine bootstrap, maintenance). `make
 status` is the daily report — one line per component (opencode, Director,
-Agent Canvas, ollama gateway) with running state and version-pin state
-against `versions.env`; it mutates nothing and always exits 0, while
-`./sync.sh --check` is the drift gate. User-facing
+Agent Canvas, ollama gateway, opencode web UI) with running state and
+version-pin state against `versions.env`; it mutates nothing and always
+exits 0, while `./sync.sh --check` is the drift gate. User-facing
 targets print the repo's ASCII "factory" sign (`banner.sh`): interactive
 TTY only, silent when piped or under `NO_COLOR`.
 

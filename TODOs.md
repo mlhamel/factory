@@ -349,6 +349,24 @@ Langfuse (self-hosted observability) and Spec Kit (spec → plan → tasks)
 - [ ] **Décision** — adopt OpenHands as the factory's async agent, or
       drop it, with the reason noted here.
 
+## Opencode web UI (Tailscale)
+
+From the control-plane comparison (2026-11-30,
+`factory-control-plane/COMPARISON.md` — kept outside the repo): the
+factory's control plane is the web UI opencode ships itself, not Canvas.
+Canvas stays parked for sandboxes / PR automations; the web UI drives
+the harness from the laptop over Tailscale.
+
+- [ ] **P1 · Web UI on the dedicated PC** — repo side landed (PR
+      `feat/web-ui-2026-11-30`): `opencode/web.sh` (`run` / `install` /
+      `status` / `uninstall`), the `opencode-web.service` user unit,
+      `make web*` targets, the `opencode web` row in `make status`, and
+      `docs/web-ui.md`. Machine side still to do: run `make web-install`
+      on the PC, open the UI from the laptop and confirm a session with a
+      `todowrite` shows its todos (unconfirmed in the web UI — the TUI
+      does); then move the eval harness + its cron onto the PC, and stop
+      Canvas if the todos check passes.
+
 ## Setup / portability
 
 - [x] **P1 · Unified bootstrap script** — `setup.sh` at the repo root chains

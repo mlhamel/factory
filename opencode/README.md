@@ -49,7 +49,9 @@ opencode/
 │   └── cloud-fallback.js
 ├── install.sh                 # Deploy: symlink into ~/.config/opencode
 ├── setup-director.sh          # Optional: install Director binary + wire opencode
-└── setup-ollama.sh            # Optional: install ollama gateway + pull pinned models
+├── setup-ollama.sh            # Optional: install ollama gateway + pull pinned models
+├── web.sh                     # Web UI: run / install / status / uninstall (see docs/web-ui.md)
+└── opencode-web.service       # systemd user unit template for the web UI
 ```
 
 ## The layering principle

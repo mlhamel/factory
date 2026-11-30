@@ -4,11 +4,11 @@ set -euo pipefail
 # @help-begin
 # status.sh — read-only status board for this machine: are the components
 # running and at the versions.env pins? Covers host opencode, Director,
-# the Agent Canvas container and the ollama gateway. One line per
-# component with a ✅ / ⚠️ / ❌ marker; color rides the banner.sh ANSI
-# palette, which is active only on an interactive TTY and not under
-# NO_COLOR, so pipes, CI and the test suite capture plain text with the
-# markers intact.
+# the Agent Canvas container, the ollama gateway and the opencode web UI.
+# One line per component with a ✅ / ⚠️ / ❌ marker; color rides the
+# banner.sh ANSI palette, which is active only on an interactive TTY and
+# not under NO_COLOR, so pipes, CI and the test suite capture plain text
+# with the markers intact.
 #
 #   ./status.sh           the board
 #   ./status.sh --help    this help
@@ -16,7 +16,7 @@ set -euo pipefail
 # It never mutates anything and always exits 0: `make status` is a report,
 # not a gate — drift gating is `./sync.sh --check` (exit 1 on drift).
 # SKIP_OPENCODE=1 / SKIP_DIRECTOR=1 / SKIP_CANVAS=1 mark a row as skipped,
-# mirroring sync.sh.
+# mirroring sync.sh; SKIP_WEB=1 marks the web row as skipped.
 # @help-end
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -175,10 +175,62 @@ check_ollama() {
   fi
 }
 
+check_web() {
+  if [ "${SKIP_WEB:-0}" = "1" ]; then
+    row warn "opencode web" "skipped (SKIP_WEB=1)"
+    return 0
+  fi
+  # Same host resolution as opencode/web.sh, one shot, no wait: the
+  # OPENCODE_WEB_HOST override, else the Tailscale IPv4, else nothing.
+  local host=""
+  if [ -n "${OPENCODE_WEB_HOST:-}" ]; then
+    host="${OPENCODE_WEB_HOST}"
+  elif command -v tailscale >/dev/null 2>&1; then
+    host="$(tailscale ip -4 2>/dev/null | head -1 || true)"
+  fi
+  if [ -z "${host}" ]; then
+    row warn "opencode web" "cannot resolve a Tailscale IP — is tailscaled up?"
+    return 0
+  fi
+  local port="${OPENCODE_WEB_PORT:-4096}"
+  local url="http://${host}:${port}"
+  if ! command -v curl >/dev/null 2>&1; then
+    row warn "opencode web" "curl unavailable — cannot probe ${url}"
+    return 0
+  fi
+  # Any HTTP status means the server is up: a healthy password-protected
+  # server answers 401 without credentials, so -f would misread it.
+  # curl's -w prints 000 itself when there is no response, so the
+  # fallback only swallows the exit code.
+  local code=""
+  code="$(curl -s -m 3 -o /dev/null -w '%{http_code}' "${url}/api/info" 2>/dev/null || true)"
+  local up=0
+  # 000 is curl's "no response", not a status: it must not count as up.
+  case "${code}" in
+    000) ;;
+    [0-9][0-9][0-9]) up=1 ;;
+  esac
+  local unit_state="unknown"
+  if command -v systemctl >/dev/null 2>&1; then
+    unit_state="$(systemctl --user is-active opencode-web.service 2>/dev/null || true)"
+    unit_state="${unit_state:-unknown}"
+  fi
+  if [ "${unit_state}" = "active" ] && [ "${up}" = "1" ]; then
+    row ok "opencode web" "running · ${url}"
+  elif [ "${up}" = "1" ]; then
+    row warn "opencode web" "answering ${url} but the unit is ${unit_state} — re-run: make web-install"
+  elif [ "${unit_state}" = "active" ]; then
+    row err "opencode web" "unit active but ${url} does not answer — re-run: make web-install"
+  else
+    row warn "opencode web" "not running (unit ${unit_state}) — re-run: make web-install"
+  fi
+}
+
 check_opencode
 check_director
 check_canvas
 check_ollama
+check_web
 
 summary="status: ${OK_COUNT} ok, ${WARN_COUNT} degraded, ${ERR_COUNT} down"
 if [ "${WARN_COUNT}" = "0" ] && [ "${ERR_COUNT}" = "0" ]; then
