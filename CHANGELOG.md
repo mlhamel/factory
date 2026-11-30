@@ -6,6 +6,11 @@ today's date and the hash of the change once committed.
 
 ## 2026-11-30
 
+- `7f8bff2` — The labels sync gains its weekly run: the workflow now also
+  triggers on a schedule (Mondays 07:00 UTC, after the measure and versions
+  crons) so labels edited by hand in the UI get reverted to
+  `.github/labels.yml`. Push, dry-run on pull requests and manual dispatch are
+  unchanged.
 - `d341371` — The queue's labels are code now: `.github/labels.yml` declares
   `agent-ready` / `agent-working` / `needs-human` (name, color, description) and
   `.github/workflows/labels.yml` syncs them with

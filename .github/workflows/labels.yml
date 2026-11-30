@@ -3,8 +3,10 @@ name: labels
 # Labels as code: .github/labels.yml is the single source of truth,
 # synced by crazy-max/ghaction-github-labeler. Pushes to master apply
 # the sync; pull requests run it in dry-run so the diff is visible
-# before merging. `skip-delete: true` never removes a label that is
-# not in the YAML — GitHub's defaults stay untouched.
+# before merging. The weekly run (Mondays 07:00 UTC, after the measure
+# and versions crons) corrects drift — labels edited by hand in the
+# UI get reverted to the YAML. `skip-delete: true` never removes a
+# label that is not in the YAML — GitHub's defaults stay untouched.
 
 on:
   push:
@@ -16,6 +18,8 @@ on:
     paths:
       - ".github/labels.yml"
       - ".github/workflows/labels.yml"
+  schedule:
+    - cron: "0 7 * * 1"
   workflow_dispatch:
 
 jobs:
