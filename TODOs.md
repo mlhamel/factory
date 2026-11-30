@@ -394,11 +394,13 @@ token --repo <owner>/<repo>` mints a token, then let an agent session
       Next: triage one real task to `agent-ready`, take it in a
       session, ship the PR, merge. That run validates the template and
       the protocol — until then they are unproven.
-- [ ] **P2 · Stage 2: the drainer** — a cron on the PC that lists
-      `agent-ready` issues and runs one headless `opencode run` session
-      per task, one at a time behind a lock, with a timeout. Needs
-      `issues: read` + `issues: write` on the GitHub App first (see
-      `docs/agent-queue.md`, "Permissions"), and stage 1 proven.
+- [x] **P2 · Stage 2: the drainer** — done 2026-11-30 (PR
+      `feat/queue-drainer-2026-11-30`): `opencode/queue-drain.sh` +
+      systemd service + timer (a pass every 15 min on the PC), the
+      `make queue-drain*` targets, `make sync` + `make status`
+      coverage, 24 shell cases. Machine side still to do: run
+      `make queue-drain-install` on the PC (after `make gh-app-install`),
+      then watch the first automatic pass drain a real `agent-ready` issue.
 
 ## Setup / portability
 

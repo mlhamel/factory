@@ -325,6 +325,10 @@ echo "opencode $*" >> "$STUB_LOG"
 case "${1:-}" in
   --version) echo "${STUB_OPENCODE_VERSION-}" ;;
   reload) exit 0 ;;
+  run)
+    if [ -n "${STUB_OPENCODE_RUN_SLEEP:-}" ]; then sleep "${STUB_OPENCODE_RUN_SLEEP}"; fi
+    exit "${STUB_OPENCODE_RUN_RC:-0}"
+    ;;
   *) exit 0 ;;
 esac
 OPENCODE_EOF
@@ -518,6 +522,33 @@ case "$*" in
     if [ -n "${STUB_SYSTEMCTL_STATE_FILE:-}" ]; then rm -f "${STUB_SYSTEMCTL_STATE_FILE}"; fi
     exit 0
     ;;
+  "--user is-active opencode-queue-drain.timer")
+    # STUB_SYSTEMCTL_DRAIN_STATE_FILE (when set) makes the timer
+    # stateful: restart/enable creates the mark, disable removes it —
+    # the same land-mark pattern as the web service above.
+    if [ -n "${STUB_SYSTEMCTL_DRAIN_STATE_FILE:-}" ] && [ -f "${STUB_SYSTEMCTL_DRAIN_STATE_FILE}" ]; then
+      printf 'active\n'
+      exit 0
+    fi
+    printf '%s\n' "${STUB_SYSTEMCTL_DRAIN_TIMER:-active}"
+    if [ "${STUB_SYSTEMCTL_DRAIN_TIMER:-active}" = "active" ]; then exit 0; else exit 3; fi
+    ;;
+  "--user is-active opencode-queue-drain.service")
+    printf '%s\n' "${STUB_SYSTEMCTL_DRAIN_SERVICE:-inactive}"
+    if [ "${STUB_SYSTEMCTL_DRAIN_SERVICE:-inactive}" = "active" ]; then exit 0; else exit 3; fi
+    ;;
+  "--user show opencode-queue-drain.service -p Result --value")
+    printf '%s\n' "${STUB_SYSTEMCTL_DRAIN_RESULT:-success}"
+    exit 0
+    ;;
+  "--user enable --now opencode-queue-drain.timer"|"--user restart opencode-queue-drain.timer")
+    if [ -n "${STUB_SYSTEMCTL_DRAIN_STATE_FILE:-}" ]; then : > "${STUB_SYSTEMCTL_DRAIN_STATE_FILE}"; fi
+    exit 0
+    ;;
+  "--user disable --now opencode-queue-drain.timer")
+    if [ -n "${STUB_SYSTEMCTL_DRAIN_STATE_FILE:-}" ]; then rm -f "${STUB_SYSTEMCTL_DRAIN_STATE_FILE}"; fi
+    exit 0
+    ;;
   *)
     exit 0
     ;;
@@ -533,6 +564,86 @@ echo "gh $*" >> "$STUB_LOG"
 exit 0
 GH_EOF
   chmod +x "${CASE_BIN}/gh"
+}
+
+# --- queue-drain.sh ---------------------------------------------------------
+# The drainer runs one headless opencode session per agent-ready issue.
+# Cases stub gh-app-token (the App helper), opencode, gh and systemctl;
+# the checkout is a scratch repo with a bare origin (drain_repo), so no
+# case touches the real checkout or the network.
+
+stub_gh_app_token() {
+  mkdir -p "${CASE_HOME}/.local/bin"
+  cat > "${CASE_HOME}/.local/bin/gh-app-token" <<'GHAPP_EOF'
+#!/bin/sh
+echo "gh-app-token $*" >> "$STUB_LOG"
+# The drainer asks gh --jq for derived values, so the stub answers with
+# the final outputs: STUB_GH_OLDEST (bare number or empty),
+# STUB_GH_BODY, STUB_GH_PR_URL, STUB_GH_COUNT_* (bare numbers for
+# --jq length). STUB_GH_BODY uses '-' (not ':-') so an explicitly empty
+# body stays empty.
+case "$*" in
+  *issue\ list*agent-ready*)
+    case "$*" in
+      *sort_by*) printf '%s\n' "${STUB_GH_OLDEST:-}" ;;
+      *) printf '%s\n' "${STUB_GH_COUNT_READY:-0}" ;;
+    esac
+    exit 0
+    ;;
+  *issue\ list*agent-working*)
+    printf '%s\n' "${STUB_GH_COUNT_WORKING:-0}"
+    exit 0
+    ;;
+  *issue\ list*needs-human*)
+    printf '%s\n' "${STUB_GH_COUNT_BLOCKED:-0}"
+    exit 0
+    ;;
+  *issue\ view*)
+    printf '%s' "${STUB_GH_BODY-Do the thing.}"
+    exit 0
+    ;;
+  *pr\ list*)
+    printf '%s\n' "${STUB_GH_PR_URL:-}"
+    exit 0
+    ;;
+  *)
+    exit "${STUB_GH_RC:-0}"
+    ;;
+esac
+GHAPP_EOF
+  chmod +x "${CASE_HOME}/.local/bin/gh-app-token"
+}
+
+# drain_repo prints the path of a scratch git repo with a bare origin:
+# clean, on master, up to date — the checkout a drain pass expects.
+drain_repo() {
+  local origin="${CASE_HOME}/origin.git" clone="${CASE_HOME}/repo"
+  git init --bare -q "${origin}" 2>/dev/null
+  git clone -q "${origin}" "${clone}" 2>/dev/null
+  git -C "${clone}" config user.name "Test"
+  git -C "${clone}" config user.email "test@example.com"
+  printf 'x\n' > "${clone}/file.txt"
+  git -C "${clone}" add file.txt
+  git -C "${clone}" commit -qm "init"
+  git -C "${clone}" push -q -u origin HEAD:master
+  printf '%s' "${clone}"
+}
+
+# drain_env points the drainer at the scratch repo (never the real
+# checkout) and keeps its logs and lock inside the case HOME.
+drain_env() {
+  local repo=""
+  repo="$(drain_repo)"
+  export QUEUE_DRAIN_REPO_DIR="${repo}"
+  export QUEUE_DRAIN_REPO="mlhamel/factory"
+  export QUEUE_DRAIN_LOG_DIR="${CASE_HOME}/logs"
+  export QUEUE_DRAIN_LOCK_FILE="${CASE_HOME}/drain.lock"
+}
+
+install_queue_drain_units() {
+  mkdir -p "${CASE_HOME}/.config/systemd/user"
+  sed "s|@FACTORY_ROOT@|${ROOT//&/\\&}|g" "${ROOT}/opencode/opencode-queue-drain.service" > "${CASE_HOME}/.config/systemd/user/opencode-queue-drain.service"
+  sed "s|@FACTORY_ROOT@|${ROOT//&/\\&}|g" "${ROOT}/opencode/opencode-queue-drain.timer" > "${CASE_HOME}/.config/systemd/user/opencode-queue-drain.timer"
 }
 
 stub_getfacl() {
@@ -2113,11 +2224,12 @@ case_status_all_aligned() {
   stub_gh
   install_host_app_files
   bash "${ROOT}/opencode/gh-app.sh" install > /dev/null 2>&1
+  install_queue_drain_units
   export STUB_DOCKER_PS="openhands-canvas"
   bash "${ROOT}/status.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "status exits 0 (it is a report, not a gate)"
-  check_contains "${CASE_HOME}/out.log" "status: 6 ok, 0 degraded, 0 down" "summary tallies a fully aligned machine"
+  check_contains "${CASE_HOME}/out.log" "status: 7 ok, 0 degraded, 0 down" "summary tallies a fully aligned machine"
   check_contains "${CASE_HOME}/out.log" "answering (localhost:11434)" "ollama row probes the gateway"
   check_not_contains "${CASE_HOME}/out.log" "⚠️" "aligned machine has no degraded rows"
   check_not_contains "${CASE_HOME}/out.log" "❌" "aligned machine has no down rows"
@@ -2146,7 +2258,7 @@ case_status_opencode_drift() {
   check_contains "${CASE_HOME}/out.log" "❌" "opencode drift is a down row"
   check_contains "${CASE_HOME}/out.log" "differs from pinned" "drift row names the pin"
   check_contains "${CASE_HOME}/out.log" "re-run: make sync" "drift row points at make sync"
-  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 1 degraded, 1 down" "summary counts the drift"
+  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 2 degraded, 1 down" "summary counts the drift"
   finish_case
 }
 
@@ -2165,7 +2277,7 @@ case_status_director_drift() {
   check_rc 0 "${rc}" "status exits 0 on director drift"
   check_contains "${CASE_HOME}/out.log" "❌" "director drift is a down row"
   check_contains "${CASE_HOME}/out.log" "differs from pinned" "drift row names the pin"
-  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 1 degraded, 1 down" "summary counts the drift"
+  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 2 degraded, 1 down" "summary counts the drift"
   finish_case
 }
 
@@ -2184,7 +2296,7 @@ case_status_director_doctor() {
   check_rc 0 "${rc}" "status exits 0 when doctor fails"
   check_contains "${CASE_HOME}/out.log" "⚠️" "a broken director is degraded, not down"
   check_contains "${CASE_HOME}/out.log" "doctor failed" "row names the failed health gate"
-  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 2 degraded, 0 down" "summary counts the degraded row"
+  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 3 degraded, 0 down" "summary counts the degraded row"
   finish_case
 }
 
@@ -2203,7 +2315,7 @@ case_status_canvas_stopped() {
   check_contains "${CASE_HOME}/out.log" "⚠️" "a stopped canvas is degraded"
   check_contains "${CASE_HOME}/out.log" "stopped · image matches pin" "row separates running state from pin state"
   check_contains "${CASE_HOME}/out.log" "make openhands" "row points at make openhands"
-  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 2 degraded, 0 down" "summary counts the degraded row"
+  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 3 degraded, 0 down" "summary counts the degraded row"
   finish_case
 }
 
@@ -2223,7 +2335,7 @@ case_status_canvas_stale() {
   check_contains "${CASE_HOME}/out.log" "⚠️" "a running but stale canvas is degraded"
   check_contains "${CASE_HOME}/out.log" "agent-canvas:0.0.1" "row names the deployed image tag"
   check_contains "${CASE_HOME}/out.log" "differs from pinned" "row names the pin"
-  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 2 degraded, 0 down" "summary counts the degraded row"
+  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 3 degraded, 0 down" "summary counts the degraded row"
   finish_case
 }
 
@@ -2240,7 +2352,7 @@ case_status_canvas_absent() {
   check_rc 0 "${rc}" "status exits 0 with no canvas container"
   check_contains "${CASE_HOME}/out.log" "❌" "an absent canvas is down"
   check_contains "${CASE_HOME}/out.log" "absent (pinned" "row names the absent component"
-  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 1 degraded, 1 down" "summary counts the down row"
+  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 2 degraded, 1 down" "summary counts the down row"
   finish_case
 }
 
@@ -2261,7 +2373,7 @@ case_status_ollama_down() {
   check_contains "${CASE_HOME}/out.log" "⚠️" "a dead gateway is degraded, never down"
   check_contains "${CASE_HOME}/out.log" "not answering (localhost:11434)" "row names the probe"
   check_contains "${CASE_HOME}/out.log" "ollama serve" "row names the restart command"
-  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 2 degraded, 0 down" "summary counts the degraded row"
+  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 3 degraded, 0 down" "summary counts the degraded row"
   finish_case
 }
 
@@ -2283,7 +2395,7 @@ case_status_ollama_missing() {
   check_contains "${CASE_HOME}/out.log" "⚠️" "a missing gateway is degraded, never down"
   check_contains "${CASE_HOME}/out.log" "not installed (optional)" "row says the gateway is optional"
   check_contains "${CASE_HOME}/out.log" "make ollama" "row points at make ollama"
-  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 2 degraded, 0 down" "summary counts the degraded row"
+  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 3 degraded, 0 down" "summary counts the degraded row"
   finish_case
 }
 
@@ -2304,7 +2416,7 @@ case_status_skips() {
   check_contains "${CASE_HOME}/out.log" "skipped (SKIP_CANVAS=1)" "canvas row honors SKIP_CANVAS"
   check_contains "${CASE_HOME}/out.log" "skipped (SKIP_WEB=1)" "web row honors SKIP_WEB"
   check_not_contains "${CASE_HOME}/out.log" "❌" "skipped rows are never down rows"
-  check_contains "${CASE_HOME}/out.log" "status: 1 ok, 5 degraded, 0 down" "summary counts only the still-probed component"
+  check_contains "${CASE_HOME}/out.log" "status: 1 ok, 6 degraded, 0 down" "summary counts only the still-probed component"
   finish_case
 }
 
@@ -2533,7 +2645,7 @@ case_status_web_down() {
   check_rc 0 "${rc}" "status exits 0 with a dead web UI"
   check_contains "${CASE_HOME}/out.log" "❌" "an active unit that does not answer is down"
   check_contains "${CASE_HOME}/out.log" "does not answer" "the row names the failed probe"
-  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 1 degraded, 1 down" "summary counts the down row"
+  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 2 degraded, 1 down" "summary counts the down row"
   finish_case
 }
 
@@ -2553,7 +2665,7 @@ case_status_web_absent() {
   check_contains "${CASE_HOME}/out.log" "⚠️" "an uninstalled web UI is degraded, never down"
   check_contains "${CASE_HOME}/out.log" "not running (unit inactive)" "the row names the unit state"
   check_contains "${CASE_HOME}/out.log" "make web-install" "the row points at the install"
-  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 2 degraded, 0 down" "summary counts the degraded row"
+  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 3 degraded, 0 down" "summary counts the degraded row"
   finish_case
 }
 
@@ -2572,7 +2684,7 @@ case_status_web_manual() {
   check_rc 0 "${rc}" "status exits 0 with a web UI running outside systemd"
   check_contains "${CASE_HOME}/out.log" "⚠️" "a manual server is degraded, never down"
   check_contains "${CASE_HOME}/out.log" "answering http://100.64.0.1:4096 but the unit is inactive" "the row separates the probe from the unit"
-  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 2 degraded, 0 down" "summary counts the degraded row"
+  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 3 degraded, 0 down" "summary counts the degraded row"
   finish_case
 }
 
@@ -2942,7 +3054,7 @@ case_status_gh_app_wired() {
   check_rc 0 "${rc}" "status exits 0 with the GitHub App wired"
   check_contains "${CASE_HOME}/out.log" "github app" "the wired row is present"
   check_contains "${CASE_HOME}/out.log" "wired (App ID 123456)" "the row shows the App ID"
-  check_contains "${CASE_HOME}/out.log" "status: 6 ok, 0 degraded, 0 down" "summary counts all six rows ok"
+  check_contains "${CASE_HOME}/out.log" "status: 6 ok, 1 degraded, 0 down" "summary counts six rows ok and the drainer row not installed"
   finish_case
 }
 
@@ -2960,7 +3072,7 @@ case_status_gh_app_absent() {
   check_rc 0 "${rc}" "status exits 0 with no GitHub App key"
   check_contains "${CASE_HOME}/out.log" "github app" "the unwired row is present"
   check_contains "${CASE_HOME}/out.log" "not wired (no key)" "the row names the missing key"
-  check_contains "${CASE_HOME}/out.log" "status: 5 ok, 1 degraded, 0 down" "summary counts the degraded row"
+  check_contains "${CASE_HOME}/out.log" "status: 5 ok, 2 degraded, 0 down" "summary counts the degraded row"
   finish_case
 }
 
@@ -2982,7 +3094,7 @@ case_status_gh_app_bad_mode() {
   check_rc 0 "${rc}" "status exits 0 with a loose GitHub App key"
   check_contains "${CASE_HOME}/out.log" "github app" "the loose key row is present"
   check_contains "${CASE_HOME}/out.log" "key mode 644 (must be 600)" "the row names the mode fix"
-  check_contains "${CASE_HOME}/out.log" "status: 5 ok, 0 degraded, 1 down" "summary counts the down row"
+  check_contains "${CASE_HOME}/out.log" "status: 5 ok, 1 degraded, 1 down" "summary counts the down row"
   finish_case
 }
 
@@ -3001,7 +3113,7 @@ case_status_gh_app_skips() {
   check_rc 0 "${rc}" "SKIP_GH_APP=1 skips the GitHub App row"
   check_contains "${CASE_HOME}/out.log" "github app" "the skipped row is present"
   check_contains "${CASE_HOME}/out.log" "skipped (SKIP_GH_APP=1)" "the skip is reported"
-  check_contains "${CASE_HOME}/out.log" "status: 5 ok, 1 degraded, 0 down" "summary counts the skipped row"
+  check_contains "${CASE_HOME}/out.log" "status: 5 ok, 2 degraded, 0 down" "summary counts the skipped row"
   finish_case
 }
 
@@ -3040,7 +3152,7 @@ case_exec_bits() {
   # the worktree — executable in git iff executable on disk; scripts
   # outside test/ and eval/ may be invoked directly (make rules and
   # setup.sh run scripts straight from the repo) and must be tracked
-  # 100755. 24 tracked scripts today; the floor catches
+  # 100755. 25 tracked scripts today; the floor catches
   # a silently broken discovery rather than passing vacuously.
   local f first mode ux gx found=0
   while IFS= read -r f; do
@@ -3078,6 +3190,400 @@ case_exec_bits() {
     echo "  FAIL: exec-bit scan found only ${found} tracked scripts — discovery looks broken" >&2
     CASE_FAILED=1
   fi
+  finish_case
+}
+
+# --- queue-drain.sh cases -------------------------------------------------
+
+case_queue_drain_empty() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "empty queue exits 0"
+  check_contains "${CASE_HOME}/out.log" "queue empty" "reports the empty queue"
+  check_not_contains "${STUB_LOG}" "opencode run" "no agent session on an empty queue"
+  check_not_contains "${STUB_LOG}" "issue edit" "no claim on an empty queue"
+  finish_case
+}
+
+case_queue_drain_happy() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  STUB_GH_OLDEST=42 STUB_GH_BODY="Fix the flaky test." STUB_GH_PR_URL="https://github.com/mlhamel/factory/pull/99" \
+    bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "happy path exits 0"
+  check_contains "${STUB_LOG}" "issue edit 42 --repo mlhamel/factory --remove-label agent-ready --add-label agent-working" "claims the issue as agent-working"
+  check_contains "${STUB_LOG}" "issue comment 42" "comments the pickup on the issue"
+  check_contains "${STUB_LOG}" "opencode run" "launches the agent session"
+  check_contains "${STUB_LOG}" "issue #42" "the prompt names the issue"
+  check_contains "${STUB_LOG}" "Fix the flaky test." "the prompt carries the issue body"
+  check_contains "${STUB_LOG}" "pr list" "verifies a closing PR was opened"
+  check_contains "${CASE_HOME}/out.log" "issue #42 done: https://github.com/mlhamel/factory/pull/99" "reports the PR"
+  check_not_contains "${STUB_LOG}" "remove-label agent-working --add-label needs-human" "no block on the happy path"
+  ls "${CASE_HOME}/logs" > "${CASE_HOME}/ls.log" 2>/dev/null
+  check_contains "${CASE_HOME}/ls.log" "issue-42-" "one log file per drained issue"
+  finish_case
+}
+
+case_queue_drain_oldest_first() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  STUB_GH_OLDEST=3 STUB_GH_PR_URL="https://github.com/mlhamel/factory/pull/100" \
+    bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "oldest-first run exits 0"
+  check_contains "${STUB_LOG}" "sort_by(.createdAt)" "asks gh for the oldest issue first"
+  check_contains "${STUB_LOG}" "issue #3" "drains the oldest issue"
+  finish_case
+}
+
+case_queue_drain_agent_fails() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  STUB_GH_OLDEST=7 STUB_OPENCODE_RUN_RC=1 \
+    bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "a failed session still exits 0 (the issue carries the failure)"
+  check_contains "${STUB_LOG}" "issue edit 7 --repo mlhamel/factory --remove-label agent-working --add-label needs-human" "blocks the issue"
+  check_contains "${STUB_LOG}" "exited 1" "the block comment names the exit code"
+  check_not_contains "${CASE_HOME}/out.log" "done:" "no done on failure"
+  finish_case
+}
+
+case_queue_drain_timeout() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  QUEUE_DRAIN_TIMEOUT_SECONDS=1 STUB_GH_OLDEST=9 STUB_OPENCODE_RUN_SLEEP=5 \
+    bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "a timed-out session still exits 0 (the issue carries the failure)"
+  check_contains "${STUB_LOG}" "timed out after 1s" "the block comment names the timeout"
+  check_contains "${STUB_LOG}" "issue edit 9 --repo mlhamel/factory --remove-label agent-working --add-label needs-human" "blocks the issue on timeout"
+  finish_case
+}
+
+case_queue_drain_no_pr() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  STUB_GH_OLDEST=11 \
+    bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "a session without a PR still exits 0 (the issue carries the failure)"
+  check_contains "${STUB_LOG}" "issue edit 11 --repo mlhamel/factory --remove-label agent-working --add-label needs-human" "blocks the issue when no PR was opened"
+  check_contains "${STUB_LOG}" "no open PR with Closes #11" "the block comment names the missing PR"
+  check_not_contains "${CASE_HOME}/out.log" "done:" "no done without a PR"
+  finish_case
+}
+
+case_queue_drain_empty_body() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  STUB_GH_OLDEST=5 STUB_GH_BODY="" \
+    bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "an empty body exits 0 (the issue carries the failure)"
+  check_contains "${STUB_LOG}" "issue edit 5 --repo mlhamel/factory --remove-label agent-working --add-label needs-human" "blocks the issue with an empty body"
+  check_not_contains "${STUB_LOG}" "opencode run" "no session for an empty body"
+  finish_case
+}
+
+case_queue_drain_lock() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  exec 9>"${CASE_HOME}/drain.lock"
+  flock -n 9
+  STUB_GH_OLDEST=42 bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  exec 9>&-
+  check_rc 0 "${rc}" "a held lock exits 0 (skip, not failure)"
+  check_contains "${CASE_HOME}/out.log" "another drain is running" "reports the lock"
+  check_not_contains "${STUB_LOG}" "gh-app-token" "no gh calls under a held lock"
+  finish_case
+}
+
+case_queue_drain_dirty_tree() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  printf 'dirty\n' >> "${QUEUE_DRAIN_REPO_DIR}/file.txt"
+  STUB_GH_OLDEST=42 bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "a dirty tree exits 0 (skip, not failure)"
+  check_contains "${CASE_HOME}/out.log" "working tree is dirty" "reports the dirty tree"
+  check_not_contains "${STUB_LOG}" "gh-app-token" "no gh calls on a dirty tree"
+  finish_case
+}
+
+case_queue_drain_install() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  stub_systemctl
+  bash "${ROOT}/opencode/queue-drain.sh" install > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "install exits 0"
+  check_contains "${CASE_HOME}/.config/systemd/user/opencode-queue-drain.service" "${ROOT}/opencode/queue-drain.sh run" "service unit points at the repo script"
+  check_contains "${CASE_HOME}/.config/systemd/user/opencode-queue-drain.timer" "OnCalendar=*:0/15" "timer ticks every 15 minutes"
+  check_not_contains "${CASE_HOME}/.config/systemd/user/opencode-queue-drain.service" "@FACTORY_ROOT@" "no unexpanded template marker in the service"
+  check_not_contains "${CASE_HOME}/.config/systemd/user/opencode-queue-drain.timer" "@FACTORY_ROOT@" "no unexpanded template marker in the timer"
+  check_contains "${STUB_LOG}" "systemctl --user daemon-reload" "reloads systemd"
+  check_contains "${STUB_LOG}" "systemctl --user enable --now opencode-queue-drain.timer" "enables the timer"
+  finish_case
+}
+
+case_queue_drain_install_no_helper() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_systemctl
+  bash "${ROOT}/opencode/queue-drain.sh" install > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc_nonzero "${rc}" "install without the App helper fails"
+  check_contains "${CASE_HOME}/out.log" "make gh-app-install" "points at gh-app-install"
+  finish_case
+}
+
+case_queue_drain_status() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  stub_systemctl
+  bash "${ROOT}/opencode/queue-drain.sh" install > /dev/null 2>&1
+  STUB_GH_COUNT_READY=2 STUB_GH_COUNT_WORKING=1 STUB_GH_COUNT_BLOCKED=0 \
+    bash "${ROOT}/opencode/queue-drain.sh" status > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "status exits 0 (it is a report, not a gate)"
+  check_contains "${CASE_HOME}/out.log" "timer active" "reports the timer"
+  check_contains "${CASE_HOME}/out.log" "2 ready, 1 working, 0 blocked" "reports the queue counts"
+  check_contains "${CASE_HOME}/out.log" "running (a pass every 15 minutes)" "an active timer is running"
+  finish_case
+}
+
+case_queue_drain_status_not_installed() {
+  new_case
+  stub_systemctl
+  bash "${ROOT}/opencode/queue-drain.sh" status > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "status exits 0 when not installed"
+  check_contains "${CASE_HOME}/out.log" "not installed" "reports the missing install"
+  finish_case
+}
+
+case_queue_drain_uninstall() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  stub_systemctl
+  bash "${ROOT}/opencode/queue-drain.sh" install > /dev/null 2>&1
+  bash "${ROOT}/opencode/queue-drain.sh" uninstall > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "uninstall exits 0"
+  check_contains "${STUB_LOG}" "systemctl --user disable --now opencode-queue-drain.timer" "disables the timer"
+  if [ -e "${CASE_HOME}/.config/systemd/user/opencode-queue-drain.service" ] || [ -e "${CASE_HOME}/.config/systemd/user/opencode-queue-drain.timer" ]; then
+    echo "  FAIL: uninstall leaves a unit file behind" >&2
+    CASE_FAILED=1
+  fi
+  finish_case
+}
+
+case_queue_drain_help() {
+  new_case
+  bash "${ROOT}/opencode/queue-drain.sh" --help > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "--help exits 0"
+  check_contains "${CASE_HOME}/out.log" "queue-drain.sh" "help names the script"
+  check_contains "${CASE_HOME}/out.log" "install" "help lists install"
+  finish_case
+}
+
+case_queue_drain_invalid_args() {
+  new_case
+  bash "${ROOT}/opencode/queue-drain.sh" bogus > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc_nonzero "${rc}" "unknown command exits non-zero"
+  check_contains "${CASE_HOME}/out.log" "usage:" "unknown command prints usage"
+  finish_case
+}
+
+case_sync_queue_drain_absent() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  stub_systemctl
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "sync succeeds when the drainer is not installed"
+  check_contains "${CASE_HOME}/out.log" "[queue-drain] SKIP not installed — skipping (run: make queue-drain-install)" "an uninstalled drainer is skipped, not drift"
+  check_not_contains "${STUB_LOG}" "restart opencode-queue-drain" "no timer is touched"
+  finish_case
+}
+
+case_sync_queue_drain_unit_outdated() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  stub_systemctl
+  install_queue_drain_units
+  printf '# hand-edited\n' >> "${CASE_HOME}/.config/systemd/user/opencode-queue-drain.timer"
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  export STUB_SYSTEMCTL_DRAIN_STATE_FILE="${CASE_HOME}/drain-active"
+  bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "sync refreshes an outdated drainer unit"
+  check_contains "${CASE_HOME}/out.log" "[queue-drain] drift: timer unit differs from the repo template" "the outdated timer is reported"
+  check_contains "${STUB_LOG}" "systemctl --user daemon-reload" "systemd is reloaded"
+  check_contains "${STUB_LOG}" "systemctl --user restart opencode-queue-drain.timer" "the timer is restarted"
+  check_contains "${CASE_HOME}/out.log" "sync: all components at the pinned versions" "re-check confirms the alignment"
+  finish_case
+}
+
+case_sync_queue_drain_down() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  stub_systemctl
+  install_queue_drain_units
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  export STUB_SYSTEMCTL_DRAIN_TIMER=inactive
+  export STUB_SYSTEMCTL_DRAIN_STATE_FILE="${CASE_HOME}/drain-active"
+  bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "sync restarts a drainer timer that is down"
+  check_contains "${CASE_HOME}/out.log" "[queue-drain] drift: timer not running" "the down timer is reported"
+  check_contains "${STUB_LOG}" "systemctl --user restart opencode-queue-drain.timer" "the timer is restarted"
+  check_contains "${CASE_HOME}/out.log" "sync: all components at the pinned versions" "re-check confirms the alignment"
+  finish_case
+}
+
+case_sync_queue_drain_check_drift() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  stub_systemctl
+  install_queue_drain_units
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  export STUB_SYSTEMCTL_DRAIN_TIMER=inactive
+  bash "${ROOT}/sync.sh" --check > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc_nonzero "${rc}" "--check exits non-zero on drainer drift"
+  check_contains "${CASE_HOME}/out.log" "[queue-drain] drift: timer not running" "the drift is reported"
+  check_not_contains "${STUB_LOG}" "restart opencode-queue-drain" "a --check run fixes nothing"
+  finish_case
+}
+
+case_sync_queue_drain_skips() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  stub_systemctl
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  SKIP_QUEUE_DRAIN=1 bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "SKIP_QUEUE_DRAIN=1 exits 0"
+  check_contains "${CASE_HOME}/out.log" "[queue-drain] SKIP_QUEUE_DRAIN=1" "skip message"
+  finish_case
+}
+
+case_status_queue_drain_active() {
+  new_case
+  export GIT_CONFIG_GLOBAL="${CASE_HOME}/.gitconfig"
+  stub_opencode
+  stub_director
+  stub_docker
+  stub_curl
+  stub_tailscale
+  stub_systemctl
+  stub_gh
+  install_host_app_files
+  bash "${ROOT}/opencode/gh-app.sh" install > /dev/null 2>&1
+  install_queue_drain_units
+  export STUB_DOCKER_PS="openhands-canvas"
+  bash "${ROOT}/status.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "status exits 0 with an active drainer timer"
+  check_contains "${CASE_HOME}/out.log" "queue drain" "the board has a drainer row"
+  check_contains "${CASE_HOME}/out.log" "timer active" "an active timer is ok"
+  check_contains "${CASE_HOME}/out.log" "status: 7 ok, 0 degraded, 0 down" "summary counts all seven rows ok"
+  finish_case
+}
+
+case_status_queue_drain_absent() {
+  new_case
+  export GIT_CONFIG_GLOBAL="${CASE_HOME}/.gitconfig"
+  stub_opencode
+  stub_director
+  stub_docker
+  stub_curl
+  stub_tailscale
+  stub_systemctl
+  stub_gh
+  install_host_app_files
+  bash "${ROOT}/opencode/gh-app.sh" install > /dev/null 2>&1
+  export STUB_DOCKER_PS="openhands-canvas"
+  bash "${ROOT}/status.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "status exits 0 with the drainer not installed"
+  check_contains "${CASE_HOME}/out.log" "queue drain" "the board has a drainer row"
+  check_contains "${CASE_HOME}/out.log" "not installed" "the missing install is a warning, not an error"
+  check_contains "${CASE_HOME}/out.log" "status: 6 ok, 1 degraded, 0 down" "summary counts the degraded drainer row"
+  finish_case
+}
+
+case_status_queue_drain_skips() {
+  new_case
+  export GIT_CONFIG_GLOBAL="${CASE_HOME}/.gitconfig"
+  stub_opencode
+  stub_director
+  stub_docker
+  stub_curl
+  stub_tailscale
+  stub_systemctl
+  stub_gh
+  install_host_app_files
+  bash "${ROOT}/opencode/gh-app.sh" install > /dev/null 2>&1
+  export STUB_DOCKER_PS="openhands-canvas"
+  SKIP_QUEUE_DRAIN=1 bash "${ROOT}/status.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "status exits 0 with the drainer skipped"
+  check_contains "${CASE_HOME}/out.log" "skipped (SKIP_QUEUE_DRAIN=1)" "the skipped row says so"
+  check_contains "${CASE_HOME}/out.log" "status: 6 ok, 1 degraded, 0 down" "summary counts the skipped row"
   finish_case
 }
 
@@ -3212,6 +3718,30 @@ run_case "web-status-down" case_web_status_down
 run_case "web-uninstall" case_web_uninstall
 run_case "web-help" case_web_help
 run_case "web-invalid-args" case_web_invalid_args
+run_case "queue-drain-empty" case_queue_drain_empty
+run_case "queue-drain-happy" case_queue_drain_happy
+run_case "queue-drain-oldest-first" case_queue_drain_oldest_first
+run_case "queue-drain-agent-fails" case_queue_drain_agent_fails
+run_case "queue-drain-timeout" case_queue_drain_timeout
+run_case "queue-drain-no-pr" case_queue_drain_no_pr
+run_case "queue-drain-empty-body" case_queue_drain_empty_body
+run_case "queue-drain-lock" case_queue_drain_lock
+run_case "queue-drain-dirty-tree" case_queue_drain_dirty_tree
+run_case "queue-drain-install" case_queue_drain_install
+run_case "queue-drain-install-no-helper" case_queue_drain_install_no_helper
+run_case "queue-drain-status" case_queue_drain_status
+run_case "queue-drain-status-not-installed" case_queue_drain_status_not_installed
+run_case "queue-drain-uninstall" case_queue_drain_uninstall
+run_case "queue-drain-help" case_queue_drain_help
+run_case "queue-drain-invalid-args" case_queue_drain_invalid_args
+run_case "sync-queue-drain-absent" case_sync_queue_drain_absent
+run_case "sync-queue-drain-unit-outdated" case_sync_queue_drain_unit_outdated
+run_case "sync-queue-drain-down" case_sync_queue_drain_down
+run_case "sync-queue-drain-check-drift" case_sync_queue_drain_check_drift
+run_case "sync-queue-drain-skips" case_sync_queue_drain_skips
+run_case "status-queue-drain-active" case_status_queue_drain_active
+run_case "status-queue-drain-absent" case_status_queue_drain_absent
+run_case "status-queue-drain-skips" case_status_queue_drain_skips
 run_case "exec-bits" case_exec_bits
 
 echo "shell tests: ${PASS_COUNT} passed, ${FAIL_COUNT} failed, ${SKIP_COUNT} skipped"

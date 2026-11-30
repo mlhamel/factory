@@ -7,7 +7,8 @@
         openhands-restart openhands-migrate-state openhands-migrate-workspace \
         openhands-help setup opencode-install ollama director oh-fix oc-tokens \
         apt-sources apt-install apt-generate web web-install web-status web-uninstall \
-        gh-app-install gh-app-status gh-app-uninstall
+        gh-app-install gh-app-status gh-app-uninstall \
+        queue-drain queue-drain-install queue-drain-status queue-drain-uninstall
 
 # The "factory" sign: cosmetic header shown before every user-facing
 # command (banner.sh at the repo root). It renders only on an interactive
@@ -31,6 +32,9 @@ help: banner
 	@echo '  make web-install / web-status / web-uninstall'
 	@echo 'GitHub App (opencode/gh-app.sh):'
 	@echo '  make gh-app-install / gh-app-status / gh-app-uninstall'
+	@echo 'Agent task queue drainer (opencode/queue-drain.sh):'
+	@echo '  make queue-drain            run one drain pass in the foreground (oldest agent-ready issue)'
+	@echo '  make queue-drain-install / queue-drain-status / queue-drain-uninstall'
 	@echo 'Machine bootstrap:'
 	@echo '  make setup         full machine bootstrap (./setup.sh)'
 	@echo '  make sync          converge opencode, Director, Canvas + web UI to the versions.env pins (./sync.sh --check = report-only)'
@@ -118,6 +122,20 @@ gh-app-status:
 
 gh-app-uninstall:
 	opencode/gh-app.sh uninstall
+
+# --- Agent task queue drainer (stage 2) ---
+
+queue-drain:
+	opencode/queue-drain.sh run
+
+queue-drain-install:
+	opencode/queue-drain.sh install
+
+queue-drain-status:
+	opencode/queue-drain.sh status
+
+queue-drain-uninstall:
+	opencode/queue-drain.sh uninstall
 
 # --- Maintenance ---
 
