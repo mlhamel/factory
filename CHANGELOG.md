@@ -6,6 +6,15 @@ today's date and the hash of the change once committed.
 
 ## 2026-11-30
 
+- `335d040` — Secrets-management spec answering issue #70: adopt sops with the
+  age backend for repo-borne secrets (encrypted in-tree with `.sops.yaml` rules,
+  decrypted on use, ~$0, agent-friendly — each canvas holds a short-lived age
+  identity, no bearer token on every host); 1Password documented as the upgrade
+  path (about `$110/yr` Business, about `$299/yr` Team Starter Pack) once
+  headless scale justifies it; bare age rejected as standalone. Extras: GitHub
+  push protection + secret scanning are free on this public repo, and the
+  pre-commit scanner lineage is gitleaks → Betterleaks (v1.10.1). Spec only —
+  implementation tracked as a separate TODO.
 - `104d518` — Stage 2 of the task queue is built: the drainer
   (`opencode/queue-drain.sh` + systemd service + timer, a pass every 15 min on
   the PC) picks up the oldest `agent-ready` issue, claims it (`agent-working`),
