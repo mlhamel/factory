@@ -6,18 +6,18 @@ today's date and the hash of the change once committed.
 
 ## 2026-11-30
 
-- `a6a9e7c` — The GitHub App now serves opencode directly on the host, not
-  only the Canvas container: `opencode/gh-app.sh` (`install` / `status` /
+- `a6a9e7c` — The GitHub App now serves opencode directly on the host, not only
+  the Canvas container: `opencode/gh-app.sh` (`install` / `status` /
   `uninstall`) validates the shared key (mode 600) and App ID, links the
   `gh-app-token` helper into `~/.local/bin` and pins it as the global git
-  credential helper, so `git push` works transparently and `gh-app-token
-  gh pr create …` opens PRs with a fresh token. The helper resolves the
-  App ID and the key from the host files when the env vars are unset, and
-  `opencode/AGENTS.md` now tells the agent to suggest shipping itself at
-  the end of a task (offer to commit, push and open the PR) instead of
+  credential helper, so `git push` works transparently and
+  `gh-app-token gh pr create …` opens PRs with a fresh token. The helper
+  resolves the App ID and the key from the host files when the env vars are
+  unset, and `opencode/AGENTS.md` now tells the agent to suggest shipping itself
+  at the end of a task (offer to commit, push and open the PR) instead of
   waiting to be asked. `make status` gains the `github app` row and
-  `docs/github-app-opencode.md` documents the wiring. Machine side still
-  to do: run `make gh-app-install` on the PC and verify a token mints.
+  `docs/github-app-opencode.md` documents the wiring. Machine side still to do:
+  run `make gh-app-install` on the PC and verify a token mints.
 - `fab4a7f` — The factory gains its own control plane: the opencode web UI over
   Tailscale. `opencode/web.sh` runs it (`run` / `install` / `status` /
   `uninstall`), `opencode-web.service` is the systemd user unit that binds the
