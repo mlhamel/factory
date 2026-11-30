@@ -2028,6 +2028,215 @@ case_sync_invalid_args() {
   finish_case
 }
 
+# --- status.sh ----------------------------------------------------------------
+# `make status` is a report: exit 0 always, mutates nothing. Captured output
+# is plain (the banner palette is TTY-only) with the ✅/⚠️/❌ markers intact.
+# Host ollama is real, so every case stubs curl; faked ollama presence comes
+# from stub_ollama, absence from path_without.
+
+case_status_all_aligned() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  stub_curl
+  export STUB_DOCKER_PS="openhands-canvas"
+  bash "${ROOT}/status.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "status exits 0 (it is a report, not a gate)"
+  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 0 degraded, 0 down" "summary tallies a fully aligned machine"
+  check_contains "${CASE_HOME}/out.log" "answering (localhost:11434)" "ollama row probes the gateway"
+  check_not_contains "${CASE_HOME}/out.log" "⚠️" "aligned machine has no degraded rows"
+  check_not_contains "${CASE_HOME}/out.log" "❌" "aligned machine has no down rows"
+  if grep -q "$(printf '\033')" "${CASE_HOME}/out.log"; then
+    echo "  FAIL: captured status output is plain (palette must stay TTY-only)" >&2
+    CASE_FAILED=1
+  fi
+  check_not_contains "${STUB_LOG}" "fake-opencode-installer" "status runs no installers"
+  check_not_contains "${STUB_LOG}" "fake-director-installer" "status runs no installers"
+  finish_case
+}
+
+case_status_opencode_drift() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  stub_curl
+  export STUB_OPENCODE_VERSION="1.2.3"
+  export STUB_DOCKER_PS="openhands-canvas"
+  bash "${ROOT}/status.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "status exits 0 on drift (make sync --check is the gate)"
+  check_contains "${CASE_HOME}/out.log" "❌" "opencode drift is a down row"
+  check_contains "${CASE_HOME}/out.log" "differs from pinned" "drift row names the pin"
+  check_contains "${CASE_HOME}/out.log" "re-run: make sync" "drift row points at make sync"
+  check_contains "${CASE_HOME}/out.log" "status: 3 ok, 0 degraded, 1 down" "summary counts the drift"
+  finish_case
+}
+
+case_status_director_drift() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  stub_curl
+  export STUB_DIRECTOR_VERSION_OUTPUT="director version v1.0.0"
+  export STUB_DOCKER_PS="openhands-canvas"
+  bash "${ROOT}/status.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "status exits 0 on director drift"
+  check_contains "${CASE_HOME}/out.log" "❌" "director drift is a down row"
+  check_contains "${CASE_HOME}/out.log" "differs from pinned" "drift row names the pin"
+  check_contains "${CASE_HOME}/out.log" "status: 3 ok, 0 degraded, 1 down" "summary counts the drift"
+  finish_case
+}
+
+case_status_director_doctor() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  stub_curl
+  export STUB_DIRECTOR_DOCTOR_RC=1
+  export STUB_DOCKER_PS="openhands-canvas"
+  bash "${ROOT}/status.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "status exits 0 when doctor fails"
+  check_contains "${CASE_HOME}/out.log" "⚠️" "a broken director is degraded, not down"
+  check_contains "${CASE_HOME}/out.log" "doctor failed" "row names the failed health gate"
+  check_contains "${CASE_HOME}/out.log" "status: 3 ok, 1 degraded, 0 down" "summary counts the degraded row"
+  finish_case
+}
+
+case_status_canvas_stopped() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  stub_curl
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  bash "${ROOT}/status.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "status exits 0 with a stopped canvas"
+  check_contains "${CASE_HOME}/out.log" "⚠️" "a stopped canvas is degraded"
+  check_contains "${CASE_HOME}/out.log" "stopped · image matches pin" "row separates running state from pin state"
+  check_contains "${CASE_HOME}/out.log" "make openhands" "row points at make openhands"
+  check_contains "${CASE_HOME}/out.log" "status: 3 ok, 1 degraded, 0 down" "summary counts the degraded row"
+  finish_case
+}
+
+case_status_canvas_stale() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  stub_curl
+  export STUB_DOCKER_PS="openhands-canvas"
+  export STUB_DOCKER_IDENTITY="factory/agent-canvas:0.0.1-uid1234-gid1234 1234:1234"
+  bash "${ROOT}/status.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "status exits 0 with a stale canvas image"
+  check_contains "${CASE_HOME}/out.log" "⚠️" "a running but stale canvas is degraded"
+  check_contains "${CASE_HOME}/out.log" "agent-canvas:0.0.1" "row names the deployed image tag"
+  check_contains "${CASE_HOME}/out.log" "differs from pinned" "row names the pin"
+  check_contains "${CASE_HOME}/out.log" "status: 3 ok, 1 degraded, 0 down" "summary counts the degraded row"
+  finish_case
+}
+
+case_status_canvas_absent() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  stub_curl
+  bash "${ROOT}/status.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "status exits 0 with no canvas container"
+  check_contains "${CASE_HOME}/out.log" "❌" "an absent canvas is down"
+  check_contains "${CASE_HOME}/out.log" "absent (pinned" "row names the absent component"
+  check_contains "${CASE_HOME}/out.log" "status: 3 ok, 0 degraded, 1 down" "summary counts the down row"
+  finish_case
+}
+
+case_status_ollama_down() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  stub_curl
+  stub_ollama
+  export STUB_DOCKER_PS="openhands-canvas"
+  export STUB_GATEWAY_RC=7
+  bash "${ROOT}/status.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "status exits 0 with a dead gateway (optional component)"
+  check_contains "${CASE_HOME}/out.log" "⚠️" "a dead gateway is degraded, never down"
+  check_contains "${CASE_HOME}/out.log" "not answering (localhost:11434)" "row names the probe"
+  check_contains "${CASE_HOME}/out.log" "ollama serve" "row names the restart command"
+  check_contains "${CASE_HOME}/out.log" "status: 3 ok, 1 degraded, 0 down" "summary counts the degraded row"
+  finish_case
+}
+
+case_status_ollama_missing() {
+  new_case
+  PATH="$(path_without ollama)"
+  export PATH
+  stub_opencode
+  stub_director
+  stub_docker
+  stub_curl
+  export STUB_DOCKER_PS="openhands-canvas"
+  export STUB_GATEWAY_RC=7
+  bash "${ROOT}/status.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "status exits 0 without ollama installed"
+  check_contains "${CASE_HOME}/out.log" "⚠️" "a missing gateway is degraded, never down"
+  check_contains "${CASE_HOME}/out.log" "not installed (optional)" "row says the gateway is optional"
+  check_contains "${CASE_HOME}/out.log" "make ollama" "row points at make ollama"
+  check_contains "${CASE_HOME}/out.log" "status: 3 ok, 1 degraded, 0 down" "summary counts the degraded row"
+  finish_case
+}
+
+case_status_skips() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  stub_curl
+  export SKIP_OPENCODE=1 SKIP_DIRECTOR=1 SKIP_CANVAS=1
+  bash "${ROOT}/status.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "status exits 0 with all SKIP_* set"
+  check_contains "${CASE_HOME}/out.log" "skipped (SKIP_OPENCODE=1)" "opencode row honors SKIP_OPENCODE"
+  check_contains "${CASE_HOME}/out.log" "skipped (SKIP_DIRECTOR=1)" "director row honors SKIP_DIRECTOR"
+  check_contains "${CASE_HOME}/out.log" "skipped (SKIP_CANVAS=1)" "canvas row honors SKIP_CANVAS"
+  check_not_contains "${CASE_HOME}/out.log" "❌" "skipped rows are never down rows"
+  check_contains "${CASE_HOME}/out.log" "status: 1 ok, 3 degraded, 0 down" "summary counts only the still-probed component"
+  finish_case
+}
+
+case_status_help() {
+  new_case
+  bash "${ROOT}/status.sh" --help > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "--help exits 0"
+  check_contains "${CASE_HOME}/out.log" "read-only status board" "help describes the board"
+  check_contains "${CASE_HOME}/out.log" "never mutates" "help states the report-only contract"
+  check_not_contains "${CASE_HOME}/out.log" "set -euo pipefail" "help prints only the comment header, no code"
+  check_not_contains "${CASE_HOME}/out.log" "@help-" "help extraction markers never leak into the output"
+  finish_case
+}
+
+case_status_invalid_args() {
+  new_case
+  bash "${ROOT}/status.sh" --oops > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 2 "${rc}" "an unknown flag is rejected with exit 2"
+  check_contains "${CASE_HOME}/out.log" "usage:" "usage line is printed"
+  finish_case
+}
+
 # --- runner -----------------------------------------------------------------
 
 run_case() {
@@ -2133,6 +2342,18 @@ run_case "sync-check-drift" case_sync_check_drift
 run_case "sync-docker-missing" case_sync_docker_missing
 run_case "sync-still-drifting" case_sync_still_drifting
 run_case "sync-invalid-args" case_sync_invalid_args
+run_case "status-all-aligned" case_status_all_aligned
+run_case "status-opencode-drift" case_status_opencode_drift
+run_case "status-director-drift" case_status_director_drift
+run_case "status-director-doctor" case_status_director_doctor
+run_case "status-canvas-stopped" case_status_canvas_stopped
+run_case "status-canvas-stale" case_status_canvas_stale
+run_case "status-canvas-absent" case_status_canvas_absent
+run_case "status-ollama-down" case_status_ollama_down
+run_case "status-ollama-missing" case_status_ollama_missing
+run_case "status-skips" case_status_skips
+run_case "status-help" case_status_help
+run_case "status-invalid-args" case_status_invalid_args
 
 echo "shell tests: ${PASS_COUNT} passed, ${FAIL_COUNT} failed, ${SKIP_COUNT} skipped"
 if [ "${FAIL_COUNT}" -gt 0 ]; then

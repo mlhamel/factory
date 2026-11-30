@@ -132,7 +132,11 @@ Director-managed `opencode/plugins/` are excluded.
 
 `make` targets give local parity with the CI jobs — `make test` runs the
 full suite (node tests + shell suite), `make help` lists every target
-(opencode/openhands lifecycle, machine bootstrap, maintenance). User-facing
+(opencode/openhands lifecycle, machine bootstrap, maintenance). `make
+status` is the daily report — one line per component (opencode, Director,
+Agent Canvas, ollama gateway) with running state and version-pin state
+against `versions.env`; it mutates nothing and always exits 0, while
+`./sync.sh --check` is the drift gate. User-facing
 targets print the repo's ASCII "factory" sign (`banner.sh`): interactive
 TTY only, silent when piped or under `NO_COLOR`.
 
