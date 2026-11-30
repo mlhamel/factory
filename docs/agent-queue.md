@@ -19,7 +19,10 @@ up on its own — is sketched at the bottom and not built yet.
 
 Labels are the queue's state. No other tracker: no TODOs.md entry per
 task, no side list. The PR body says `Closes #N`, so the issue closes
-at merge.
+at merge. The three labels live in `.github/labels.yml` and are synced
+by `.github/workflows/labels.yml` (crazy-max/ghaction-github-labeler,
+`skip-delete: true`) — edit the YAML, never the labels by hand in the
+GitHub UI.
 
 ## Triage — what makes a good agent task
 
