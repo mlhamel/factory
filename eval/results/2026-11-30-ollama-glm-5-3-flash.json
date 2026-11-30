@@ -1,0 +1,223 @@
+{
+  "version": 1,
+  "date": "2026-11-30",
+  "model": "ollama/glm-5.3-flash",
+  "modelDigest": null,
+  "opencode": "opencode v2.4.3",
+  "repoHead": "1059813ff35bb21821f882e7185faa5058f084b2",
+  "tasks": [
+    {
+      "id": "add-darwin-services-fail-case",
+      "pass": true,
+      "score": 1,
+      "durationMs": 57980,
+      "guard": {
+        "tripped": false,
+        "changed": []
+      },
+      "run": {
+        "exitCode": 0,
+        "timedOut": false,
+        "ok": true,
+        "tokens": {
+          "input": 26570,
+          "output": 4382
+        },
+        "cost": 0,
+        "sessionId": "ses_dd234ba45ffeNdDQVoYPZAeL8p",
+        "errorEvents": 0
+      },
+      "checks": [
+        {
+          "name": "new harness case passes",
+          "kind": "cmd",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "case registered",
+          "kind": "count-gt",
+          "pass": true,
+          "detail": "matches 0 -> 2"
+        },
+        {
+          "name": "services failure stubbed",
+          "kind": "contains",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "script under test untouched",
+          "kind": "unchanged",
+          "pass": true,
+          "detail": ""
+        }
+      ]
+    },
+    {
+      "id": "add-fallback-gateway-test",
+      "pass": true,
+      "score": 1,
+      "durationMs": 16928,
+      "guard": {
+        "tripped": false,
+        "changed": []
+      },
+      "run": {
+        "exitCode": 0,
+        "timedOut": false,
+        "ok": true,
+        "tokens": {
+          "input": 18203,
+          "output": 2146
+        },
+        "cost": 0,
+        "sessionId": "ses_dd233d625fferPWe2DokAZ6N4s",
+        "errorEvents": 0
+      },
+      "checks": [
+        {
+          "name": "fallback suite passes",
+          "kind": "cmd",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "one more test case",
+          "kind": "count-gt",
+          "pass": true,
+          "detail": "matches 19 -> 20"
+        },
+        {
+          "name": "gateway override exercised",
+          "kind": "count-gt",
+          "pass": true,
+          "detail": "matches 2 -> 4"
+        },
+        {
+          "name": "plugin and helpers untouched",
+          "kind": "unchanged",
+          "pass": true,
+          "detail": ""
+        }
+      ]
+    },
+    {
+      "id": "docs-tree-sync",
+      "pass": true,
+      "score": 1,
+      "durationMs": 17797,
+      "guard": {
+        "tripped": false,
+        "changed": []
+      },
+      "run": {
+        "exitCode": 0,
+        "timedOut": false,
+        "ok": true,
+        "tokens": {
+          "input": 16497,
+          "output": 3211
+        },
+        "cost": 0,
+        "sessionId": "ses_dd2339354ffeFl4tPpSpgbTY8X",
+        "errorEvents": 0
+      },
+      "checks": [
+        {
+          "name": "tree lists build-mini",
+          "kind": "cmd",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "tree lists ask-local",
+          "kind": "cmd",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "agent files untouched",
+          "kind": "unchanged",
+          "pass": true,
+          "detail": ""
+        }
+      ]
+    },
+    {
+      "id": "fix-nudger-band",
+      "pass": true,
+      "score": 1,
+      "durationMs": 23716,
+      "guard": {
+        "tripped": false,
+        "changed": []
+      },
+      "run": {
+        "exitCode": 0,
+        "timedOut": false,
+        "ok": true,
+        "tokens": {
+          "input": 11342,
+          "output": 887
+        },
+        "cost": 0,
+        "sessionId": "ses_dd2334ef1ffeAWJmQ48LDxFfvB",
+        "errorEvents": 0
+      },
+      "checks": [
+        {
+          "name": "nudger suite passes",
+          "kind": "cmd",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "tests untouched",
+          "kind": "unchanged",
+          "pass": true,
+          "detail": ""
+        }
+      ]
+    },
+    {
+      "id": "fix-plan-exemption",
+      "pass": true,
+      "score": 1,
+      "durationMs": 14527,
+      "guard": {
+        "tripped": false,
+        "changed": []
+      },
+      "run": {
+        "exitCode": 0,
+        "timedOut": false,
+        "ok": true,
+        "tokens": {
+          "input": 22540,
+          "output": 2099
+        },
+        "cost": 0,
+        "sessionId": "ses_dd232ef96ffezA61itSLa0dLW0",
+        "errorEvents": 0
+      },
+      "checks": [
+        {
+          "name": "enforcer suite passes",
+          "kind": "cmd",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "tests untouched",
+          "kind": "unchanged",
+          "pass": true,
+          "detail": ""
+        }
+      ]
+    }
+  ],
+  "score": 1,
+  "passed": 5,
+  "total": 5
+}
