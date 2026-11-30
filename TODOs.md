@@ -379,6 +379,21 @@ the harness from the laptop over Tailscale.
 token --repo <owner>/<repo>` mints a token, then let an agent session
       push a branch and open a PR itself.
 
+## Agent task queue
+
+- [ ] **P1 · Run the first queue task end-to-end** — stage 1 landed
+      (PR `feat/agent-queue-2026-11-30`): the issue template
+      `.github/ISSUE_TEMPLATE/agent-task.md`, the protocol
+      `docs/agent-queue.md`, and the pointer in the `factory` skill.
+      Next: triage one real task to `agent-ready`, take it in a
+      session, ship the PR, merge. That run validates the template and
+      the protocol — until then they are unproven.
+- [ ] **P2 · Stage 2: the drainer** — a cron on the PC that lists
+      `agent-ready` issues and runs one headless `opencode run` session
+      per task, one at a time behind a lock, with a timeout. Needs
+      `issues: read` + `issues: write` on the GitHub App first (see
+      `docs/agent-queue.md`, "Permissions"), and stage 1 proven.
+
 ## Setup / portability
 
 - [x] **P1 · Unified bootstrap script** — `setup.sh` at the repo root chains
