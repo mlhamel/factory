@@ -6,17 +6,16 @@ today's date and the hash of the change once committed.
 
 ## 2026-11-30
 
-- `fab4a7f` — The factory gains its own control plane: the opencode web UI
-  over Tailscale. `opencode/web.sh` runs it (`run` / `install` / `status` /
-  `uninstall`), `opencode-web.service` is the systemd user unit that binds
-  the PC's Tailscale IPv4 on port 4096 with a password file at
+- `fab4a7f` — The factory gains its own control plane: the opencode web UI over
+  Tailscale. `opencode/web.sh` runs it (`run` / `install` / `status` /
+  `uninstall`), `opencode-web.service` is the systemd user unit that binds the
+  PC's Tailscale IPv4 on port 4096 with a password file at
   `~/.config/factory/opencode-web.env`, `make web*` targets wrap it,
-  `make status` gains the `opencode web` row, and `make sync` keeps it
-  aligned (restart after an opencode upgrade, unit refresh, start when
-  down). `docs/web-ui.md` documents
-  install, laptop access, password rotation and the tailnet-only security
-  notes. Machine side still to do: deploy on the PC and confirm a session
-  with a `todowrite` shows its todos in the web UI.
+  `make status` gains the `opencode web` row, and `make sync` keeps it aligned
+  (restart after an opencode upgrade, unit refresh, start when down).
+  `docs/web-ui.md` documents install, laptop access, password rotation and the
+  tailnet-only security notes. Machine side still to do: deploy on the PC and
+  confirm a session with a `todowrite` shows its todos in the web UI.
 
 ## 2026-11-29
 
