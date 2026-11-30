@@ -2375,6 +2375,27 @@ case_web_run_no_ip() {
   finish_case
 }
 
+case_web_run_systemd_path() {
+  new_case
+  mkdir -p "${CASE_HOME}/.opencode/bin"
+  cat > "${CASE_HOME}/.opencode/bin/opencode" <<'OPENCODE_EOF'
+#!/bin/sh
+echo "opencode $*" >> "$STUB_LOG"
+exit 0
+OPENCODE_EOF
+  chmod +x "${CASE_HOME}/.opencode/bin/opencode"
+  stub_tailscale
+  PATH="$(path_without opencode)"
+  export OPENCODE_WEB_WAIT_SECONDS=0
+  bash "${ROOT}/opencode/web.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "run finds opencode in ~/.opencode/bin without it on PATH"
+  check_contains "${CASE_HOME}/out.log" "serving the web UI on http://100.64.0.1:4096" "systemd-like PATH still announces the URL"
+  check_contains "${STUB_LOG}" "opencode serve --hostname 100.64.0.1 --port 4096" "systemd-like PATH still reaches the server"
+  check_not_contains "${CASE_HOME}/out.log" "opencode not installed" "the unit failure signature never reappears"
+  finish_case
+}
+
 case_web_install() {
   new_case
   stub_opencode
@@ -2794,6 +2815,7 @@ run_case "web-run-tailscale" case_web_run_tailscale
 run_case "web-run-host-override" case_web_run_host_override
 run_case "web-run-no-password" case_web_run_no_password
 run_case "web-run-no-ip" case_web_run_no_ip
+run_case "web-run-systemd-path" case_web_run_systemd_path
 run_case "web-install" case_web_install
 run_case "web-install-keeps-password" case_web_install_keeps_password
 run_case "web-status-running" case_web_status_running

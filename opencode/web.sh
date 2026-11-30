@@ -35,6 +35,15 @@ ENV_FILE="${OPENCODE_WEB_ENV_FILE:-${HOME}/.config/factory/opencode-web.env}"
 WEB_PORT="${OPENCODE_WEB_PORT:-4096}"
 WEB_WAIT_SECONDS="${OPENCODE_WEB_WAIT_SECONDS:-30}"
 
+# The systemd user unit runs this script with the manager's PATH, which
+# lacks ~/.opencode/bin — the default location of `make opencode-install`.
+# Prepend it when present so run/install work under systemd, not only in
+# the interactive shell.
+if [ -d "${HOME}/.opencode/bin" ]; then
+  PATH="${HOME}/.opencode/bin${PATH:+:${PATH}}"
+  export PATH
+fi
+
 # The "factory" sign: shared cosmetic header (banner.sh at the repo root).
 # show_banner renders only on an interactive TTY (never under NO_COLOR).
 if [ -f "${ROOT}/banner.sh" ]; then
