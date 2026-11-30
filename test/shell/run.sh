@@ -180,6 +180,10 @@ case "$*" in
   *localhost:11434*)
     exit "${STUB_GATEWAY_RC:-0}"
     ;;
+  *api/info*)
+    printf '%s' "${STUB_WEB_CODE:-200}"
+    exit 0
+    ;;
   *opencode.ai/v2/install*)
     cat <<'INSTALLER_EOF'
 #!/bin/sh
@@ -466,6 +470,57 @@ echo "setfacl $*" >> "$STUB_LOG"
 exit 0
 SETFACL_EOF
   chmod +x "${CASE_BIN}/setfacl"
+}
+
+stub_tailscale() {
+  cat > "${CASE_BIN}/tailscale" <<'TAILSCALE_EOF'
+#!/bin/sh
+echo "tailscale $*" >> "$STUB_LOG"
+case "$*" in
+  "ip -4")
+    if [ -n "${STUB_TAILSCALE_IP-100.64.0.1}" ]; then
+      printf '%s\n' "${STUB_TAILSCALE_IP-100.64.0.1}"
+    fi
+    exit "${STUB_TAILSCALE_RC:-0}"
+    ;;
+  *)
+    exit 0
+    ;;
+esac
+TAILSCALE_EOF
+  chmod +x "${CASE_BIN}/tailscale"
+}
+
+stub_systemctl() {
+  cat > "${CASE_BIN}/systemctl" <<'SYSTEMCTL_EOF'
+#!/bin/sh
+echo "systemctl $*" >> "$STUB_LOG"
+case "$*" in
+  "--user is-active opencode-web.service")
+    # STUB_SYSTEMCTL_STATE_FILE (when set) makes the service stateful:
+    # restart/start creates the mark, stop removes it — like the docker
+    # stub's land-mark, so a fix can flip is-active from inactive to active.
+    if [ -n "${STUB_SYSTEMCTL_STATE_FILE:-}" ] && [ -f "${STUB_SYSTEMCTL_STATE_FILE}" ]; then
+      printf 'active\n'
+      exit 0
+    fi
+    printf '%s\n' "${STUB_SYSTEMCTL_ACTIVE:-active}"
+    if [ "${STUB_SYSTEMCTL_ACTIVE:-active}" = "active" ]; then exit 0; else exit 3; fi
+    ;;
+  "--user restart opencode-web.service"|"--user start opencode-web.service")
+    if [ -n "${STUB_SYSTEMCTL_STATE_FILE:-}" ]; then : > "${STUB_SYSTEMCTL_STATE_FILE}"; fi
+    exit 0
+    ;;
+  "--user stop opencode-web.service")
+    if [ -n "${STUB_SYSTEMCTL_STATE_FILE:-}" ]; then rm -f "${STUB_SYSTEMCTL_STATE_FILE}"; fi
+    exit 0
+    ;;
+  *)
+    exit 0
+    ;;
+esac
+SYSTEMCTL_EOF
+  chmod +x "${CASE_BIN}/systemctl"
 }
 
 stub_getfacl() {
@@ -2040,11 +2095,13 @@ case_status_all_aligned() {
   stub_director
   stub_docker
   stub_curl
+  stub_tailscale
+  stub_systemctl
   export STUB_DOCKER_PS="openhands-canvas"
   bash "${ROOT}/status.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "status exits 0 (it is a report, not a gate)"
-  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 0 degraded, 0 down" "summary tallies a fully aligned machine"
+  check_contains "${CASE_HOME}/out.log" "status: 5 ok, 0 degraded, 0 down" "summary tallies a fully aligned machine"
   check_contains "${CASE_HOME}/out.log" "answering (localhost:11434)" "ollama row probes the gateway"
   check_not_contains "${CASE_HOME}/out.log" "⚠️" "aligned machine has no degraded rows"
   check_not_contains "${CASE_HOME}/out.log" "❌" "aligned machine has no down rows"
@@ -2063,6 +2120,8 @@ case_status_opencode_drift() {
   stub_director
   stub_docker
   stub_curl
+  stub_tailscale
+  stub_systemctl
   export STUB_OPENCODE_VERSION="1.2.3"
   export STUB_DOCKER_PS="openhands-canvas"
   bash "${ROOT}/status.sh" > "${CASE_HOME}/out.log" 2>&1
@@ -2071,7 +2130,7 @@ case_status_opencode_drift() {
   check_contains "${CASE_HOME}/out.log" "❌" "opencode drift is a down row"
   check_contains "${CASE_HOME}/out.log" "differs from pinned" "drift row names the pin"
   check_contains "${CASE_HOME}/out.log" "re-run: make sync" "drift row points at make sync"
-  check_contains "${CASE_HOME}/out.log" "status: 3 ok, 0 degraded, 1 down" "summary counts the drift"
+  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 0 degraded, 1 down" "summary counts the drift"
   finish_case
 }
 
@@ -2081,6 +2140,8 @@ case_status_director_drift() {
   stub_director
   stub_docker
   stub_curl
+  stub_tailscale
+  stub_systemctl
   export STUB_DIRECTOR_VERSION_OUTPUT="director version v1.0.0"
   export STUB_DOCKER_PS="openhands-canvas"
   bash "${ROOT}/status.sh" > "${CASE_HOME}/out.log" 2>&1
@@ -2088,7 +2149,7 @@ case_status_director_drift() {
   check_rc 0 "${rc}" "status exits 0 on director drift"
   check_contains "${CASE_HOME}/out.log" "❌" "director drift is a down row"
   check_contains "${CASE_HOME}/out.log" "differs from pinned" "drift row names the pin"
-  check_contains "${CASE_HOME}/out.log" "status: 3 ok, 0 degraded, 1 down" "summary counts the drift"
+  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 0 degraded, 1 down" "summary counts the drift"
   finish_case
 }
 
@@ -2098,6 +2159,8 @@ case_status_director_doctor() {
   stub_director
   stub_docker
   stub_curl
+  stub_tailscale
+  stub_systemctl
   export STUB_DIRECTOR_DOCTOR_RC=1
   export STUB_DOCKER_PS="openhands-canvas"
   bash "${ROOT}/status.sh" > "${CASE_HOME}/out.log" 2>&1
@@ -2105,7 +2168,7 @@ case_status_director_doctor() {
   check_rc 0 "${rc}" "status exits 0 when doctor fails"
   check_contains "${CASE_HOME}/out.log" "⚠️" "a broken director is degraded, not down"
   check_contains "${CASE_HOME}/out.log" "doctor failed" "row names the failed health gate"
-  check_contains "${CASE_HOME}/out.log" "status: 3 ok, 1 degraded, 0 down" "summary counts the degraded row"
+  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 1 degraded, 0 down" "summary counts the degraded row"
   finish_case
 }
 
@@ -2115,6 +2178,8 @@ case_status_canvas_stopped() {
   stub_director
   stub_docker
   stub_curl
+  stub_tailscale
+  stub_systemctl
   export STUB_DOCKER_PS_A="openhands-canvas"
   bash "${ROOT}/status.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
@@ -2122,7 +2187,7 @@ case_status_canvas_stopped() {
   check_contains "${CASE_HOME}/out.log" "⚠️" "a stopped canvas is degraded"
   check_contains "${CASE_HOME}/out.log" "stopped · image matches pin" "row separates running state from pin state"
   check_contains "${CASE_HOME}/out.log" "make openhands" "row points at make openhands"
-  check_contains "${CASE_HOME}/out.log" "status: 3 ok, 1 degraded, 0 down" "summary counts the degraded row"
+  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 1 degraded, 0 down" "summary counts the degraded row"
   finish_case
 }
 
@@ -2132,6 +2197,8 @@ case_status_canvas_stale() {
   stub_director
   stub_docker
   stub_curl
+  stub_tailscale
+  stub_systemctl
   export STUB_DOCKER_PS="openhands-canvas"
   export STUB_DOCKER_IDENTITY="factory/agent-canvas:0.0.1-uid1234-gid1234 1234:1234"
   bash "${ROOT}/status.sh" > "${CASE_HOME}/out.log" 2>&1
@@ -2140,7 +2207,7 @@ case_status_canvas_stale() {
   check_contains "${CASE_HOME}/out.log" "⚠️" "a running but stale canvas is degraded"
   check_contains "${CASE_HOME}/out.log" "agent-canvas:0.0.1" "row names the deployed image tag"
   check_contains "${CASE_HOME}/out.log" "differs from pinned" "row names the pin"
-  check_contains "${CASE_HOME}/out.log" "status: 3 ok, 1 degraded, 0 down" "summary counts the degraded row"
+  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 1 degraded, 0 down" "summary counts the degraded row"
   finish_case
 }
 
@@ -2150,12 +2217,14 @@ case_status_canvas_absent() {
   stub_director
   stub_docker
   stub_curl
+  stub_tailscale
+  stub_systemctl
   bash "${ROOT}/status.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "status exits 0 with no canvas container"
   check_contains "${CASE_HOME}/out.log" "❌" "an absent canvas is down"
   check_contains "${CASE_HOME}/out.log" "absent (pinned" "row names the absent component"
-  check_contains "${CASE_HOME}/out.log" "status: 3 ok, 0 degraded, 1 down" "summary counts the down row"
+  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 0 degraded, 1 down" "summary counts the down row"
   finish_case
 }
 
@@ -2165,6 +2234,8 @@ case_status_ollama_down() {
   stub_director
   stub_docker
   stub_curl
+  stub_tailscale
+  stub_systemctl
   stub_ollama
   export STUB_DOCKER_PS="openhands-canvas"
   export STUB_GATEWAY_RC=7
@@ -2174,7 +2245,7 @@ case_status_ollama_down() {
   check_contains "${CASE_HOME}/out.log" "⚠️" "a dead gateway is degraded, never down"
   check_contains "${CASE_HOME}/out.log" "not answering (localhost:11434)" "row names the probe"
   check_contains "${CASE_HOME}/out.log" "ollama serve" "row names the restart command"
-  check_contains "${CASE_HOME}/out.log" "status: 3 ok, 1 degraded, 0 down" "summary counts the degraded row"
+  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 1 degraded, 0 down" "summary counts the degraded row"
   finish_case
 }
 
@@ -2186,6 +2257,8 @@ case_status_ollama_missing() {
   stub_director
   stub_docker
   stub_curl
+  stub_tailscale
+  stub_systemctl
   export STUB_DOCKER_PS="openhands-canvas"
   export STUB_GATEWAY_RC=7
   bash "${ROOT}/status.sh" > "${CASE_HOME}/out.log" 2>&1
@@ -2194,7 +2267,7 @@ case_status_ollama_missing() {
   check_contains "${CASE_HOME}/out.log" "⚠️" "a missing gateway is degraded, never down"
   check_contains "${CASE_HOME}/out.log" "not installed (optional)" "row says the gateway is optional"
   check_contains "${CASE_HOME}/out.log" "make ollama" "row points at make ollama"
-  check_contains "${CASE_HOME}/out.log" "status: 3 ok, 1 degraded, 0 down" "summary counts the degraded row"
+  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 1 degraded, 0 down" "summary counts the degraded row"
   finish_case
 }
 
@@ -2204,15 +2277,18 @@ case_status_skips() {
   stub_director
   stub_docker
   stub_curl
-  export SKIP_OPENCODE=1 SKIP_DIRECTOR=1 SKIP_CANVAS=1
+  stub_tailscale
+  stub_systemctl
+  export SKIP_OPENCODE=1 SKIP_DIRECTOR=1 SKIP_CANVAS=1 SKIP_WEB=1
   bash "${ROOT}/status.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "status exits 0 with all SKIP_* set"
   check_contains "${CASE_HOME}/out.log" "skipped (SKIP_OPENCODE=1)" "opencode row honors SKIP_OPENCODE"
   check_contains "${CASE_HOME}/out.log" "skipped (SKIP_DIRECTOR=1)" "director row honors SKIP_DIRECTOR"
   check_contains "${CASE_HOME}/out.log" "skipped (SKIP_CANVAS=1)" "canvas row honors SKIP_CANVAS"
+  check_contains "${CASE_HOME}/out.log" "skipped (SKIP_WEB=1)" "web row honors SKIP_WEB"
   check_not_contains "${CASE_HOME}/out.log" "❌" "skipped rows are never down rows"
-  check_contains "${CASE_HOME}/out.log" "status: 1 ok, 3 degraded, 0 down" "summary counts only the still-probed component"
+  check_contains "${CASE_HOME}/out.log" "status: 1 ok, 4 degraded, 0 down" "summary counts only the still-probed component"
   finish_case
 }
 
@@ -2234,6 +2310,378 @@ case_status_invalid_args() {
   local rc=$?
   check_rc 2 "${rc}" "an unknown flag is rejected with exit 2"
   check_contains "${CASE_HOME}/out.log" "usage:" "usage line is printed"
+  finish_case
+}
+
+# --- opencode/web.sh ----------------------------------------------------------
+# The web UI server: `run` execs `opencode serve` bound to the Tailscale
+# IPv4; `install` writes the systemd user unit + password file; `status`
+# probes the unit and the HTTP endpoint; `uninstall` removes the unit.
+# The harness never touches the real HOME or systemd: new_case gives a
+# scratch HOME and the systemctl/tailscale stubs answer for the machine.
+
+case_web_run_tailscale() {
+  new_case
+  stub_opencode
+  stub_tailscale
+  mkdir -p "${CASE_HOME}/.config/factory"
+  printf 'OPENCODE_PASSWORD=test-password\n' > "${CASE_HOME}/.config/factory/opencode-web.env"
+  export OPENCODE_WEB_WAIT_SECONDS=0
+  bash "${ROOT}/opencode/web.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "run exits 0 when the stub server starts"
+  check_contains "${CASE_HOME}/out.log" "serving the web UI on http://100.64.0.1:4096" "run announces the Tailscale URL"
+  check_contains "${STUB_LOG}" "opencode serve --hostname 100.64.0.1 --port 4096" "run serves on the Tailscale IP"
+  check_not_contains "${CASE_HOME}/out.log" "no password configured" "a password file silences the warning"
+  finish_case
+}
+
+case_web_run_host_override() {
+  new_case
+  stub_opencode
+  stub_tailscale
+  export OPENCODE_WEB_HOST=10.0.0.5 OPENCODE_WEB_WAIT_SECONDS=0
+  bash "${ROOT}/opencode/web.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "run exits 0 with a host override"
+  check_contains "${STUB_LOG}" "opencode serve --hostname 10.0.0.5 --port 4096" "the override wins over tailscale"
+  check_not_contains "${STUB_LOG}" "tailscale ip -4" "the override skips the tailscale lookup"
+  finish_case
+}
+
+case_web_run_no_password() {
+  new_case
+  stub_opencode
+  stub_tailscale
+  export OPENCODE_WEB_WAIT_SECONDS=0
+  bash "${ROOT}/opencode/web.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "run still starts without a password (generated per start)"
+  check_contains "${CASE_HOME}/out.log" "no password configured" "the missing password is warned about"
+  check_contains "${CASE_HOME}/out.log" "make web-install" "the warning points at the install"
+  finish_case
+}
+
+case_web_run_no_ip() {
+  new_case
+  stub_opencode
+  stub_tailscale
+  export STUB_TAILSCALE_RC=1 STUB_TAILSCALE_IP="" OPENCODE_WEB_WAIT_SECONDS=0
+  bash "${ROOT}/opencode/web.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc_nonzero "${rc}" "run fails when tailscale never yields an IP"
+  check_contains "${CASE_HOME}/out.log" "no Tailscale IPv4" "the failure names the missing IP"
+  check_not_contains "${STUB_LOG}" "opencode serve" "the server never starts without an address"
+  finish_case
+}
+
+case_web_run_systemd_path() {
+  new_case
+  mkdir -p "${CASE_HOME}/.opencode/bin"
+  cat > "${CASE_HOME}/.opencode/bin/opencode" <<'OPENCODE_EOF'
+#!/bin/sh
+echo "opencode $*" >> "$STUB_LOG"
+exit 0
+OPENCODE_EOF
+  chmod +x "${CASE_HOME}/.opencode/bin/opencode"
+  stub_tailscale
+  PATH="$(path_without opencode)"
+  export OPENCODE_WEB_WAIT_SECONDS=0
+  bash "${ROOT}/opencode/web.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "run finds opencode in ~/.opencode/bin without it on PATH"
+  check_contains "${CASE_HOME}/out.log" "serving the web UI on http://100.64.0.1:4096" "systemd-like PATH still announces the URL"
+  check_contains "${STUB_LOG}" "opencode serve --hostname 100.64.0.1 --port 4096" "systemd-like PATH still reaches the server"
+  check_not_contains "${CASE_HOME}/out.log" "opencode not installed" "the unit failure signature never reappears"
+  finish_case
+}
+
+case_web_install() {
+  new_case
+  stub_opencode
+  stub_tailscale
+  stub_systemctl
+  bash "${ROOT}/opencode/web.sh" install > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "install exits 0"
+  check_contains "${CASE_HOME}/.config/systemd/user/opencode-web.service" "${ROOT}/opencode/web.sh run" "the unit execs web.sh from the repo root"
+  check_contains "${CASE_HOME}/.config/systemd/user/opencode-web.service" "Restart=on-failure" "the unit restarts on failure"
+  check_contains "${STUB_LOG}" "systemctl --user daemon-reload" "install reloads systemd"
+  check_contains "${STUB_LOG}" "systemctl --user enable --now opencode-web.service" "install enables and starts the unit"
+  check_contains "${CASE_HOME}/out.log" "open http://100.64.0.1:4096" "install prints the laptop URL"
+  check_contains "${CASE_HOME}/out.log" "password (generated" "install prints the generated password once"
+  local mode=""
+  mode="$(stat -c '%a' "${CASE_HOME}/.config/factory/opencode-web.env")"
+  if [ "${mode}" != "600" ]; then
+    echo "  FAIL: password file mode is ${mode}, want 600" >&2
+    CASE_FAILED=1
+  fi
+  check_contains "${CASE_HOME}/.config/factory/opencode-web.env" "OPENCODE_PASSWORD=" "the password file holds the variable"
+  finish_case
+}
+
+case_web_install_keeps_password() {
+  new_case
+  stub_opencode
+  stub_tailscale
+  stub_systemctl
+  mkdir -p "${CASE_HOME}/.config/factory"
+  printf 'OPENCODE_PASSWORD=keep-me\n' > "${CASE_HOME}/.config/factory/opencode-web.env"
+  bash "${ROOT}/opencode/web.sh" install > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "install exits 0 with an existing password"
+  check_contains "${CASE_HOME}/out.log" "keeping the existing password" "install does not rotate an existing password"
+  check_not_contains "${CASE_HOME}/out.log" "password (generated" "no new password is printed"
+  check_contains "${CASE_HOME}/.config/factory/opencode-web.env" "OPENCODE_PASSWORD=keep-me" "the existing password is untouched"
+  finish_case
+}
+
+case_web_status_running() {
+  new_case
+  stub_tailscale
+  stub_systemctl
+  stub_curl
+  bash "${ROOT}/opencode/web.sh" status > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "status exits 0 (it is a report, not a gate)"
+  check_contains "${CASE_HOME}/out.log" "unit active, HTTP 200" "status reports the unit and the probe"
+  check_contains "${CASE_HOME}/out.log" "web UI: running" "a live unit + HTTP is running"
+  finish_case
+}
+
+case_web_status_down() {
+  new_case
+  stub_tailscale
+  stub_systemctl
+  stub_curl
+  export STUB_SYSTEMCTL_ACTIVE=inactive STUB_WEB_CODE=000
+  bash "${ROOT}/opencode/web.sh" status > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "status exits 0 when the server is down"
+  check_contains "${CASE_HOME}/out.log" "web UI: not answering" "a dead server is reported, not hidden"
+  finish_case
+}
+
+case_web_uninstall() {
+  new_case
+  stub_systemctl
+  mkdir -p "${CASE_HOME}/.config/systemd/user" "${CASE_HOME}/.config/factory"
+  printf '[Unit]\n' > "${CASE_HOME}/.config/systemd/user/opencode-web.service"
+  printf 'OPENCODE_PASSWORD=keep-me\n' > "${CASE_HOME}/.config/factory/opencode-web.env"
+  bash "${ROOT}/opencode/web.sh" uninstall > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "uninstall exits 0"
+  check_contains "${STUB_LOG}" "systemctl --user disable --now opencode-web.service" "uninstall disables the unit"
+  if [ -f "${CASE_HOME}/.config/systemd/user/opencode-web.service" ]; then
+    echo "  FAIL: unit file still present after uninstall" >&2
+    CASE_FAILED=1
+  fi
+  check_contains "${CASE_HOME}/.config/factory/opencode-web.env" "OPENCODE_PASSWORD=keep-me" "uninstall keeps the password file"
+  check_contains "${CASE_HOME}/out.log" "password file kept" "uninstall says the password file is kept"
+  finish_case
+}
+
+case_web_help() {
+  new_case
+  bash "${ROOT}/opencode/web.sh" --help > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "--help exits 0"
+  check_contains "${CASE_HOME}/out.log" "run the opencode web UI" "help describes the command"
+  check_contains "${CASE_HOME}/out.log" "never" "help states the tailnet-only rule"
+  check_not_contains "${CASE_HOME}/out.log" "set -euo pipefail" "help prints only the comment header, no code"
+  check_not_contains "${CASE_HOME}/out.log" "@help-" "help extraction markers never leak into the output"
+  finish_case
+}
+
+case_web_invalid_args() {
+  new_case
+  bash "${ROOT}/opencode/web.sh" --oops > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 2 "${rc}" "an unknown subcommand is rejected with exit 2"
+  check_contains "${CASE_HOME}/out.log" "usage:" "usage line is printed"
+  finish_case
+}
+
+case_status_web_down() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  stub_curl
+  stub_tailscale
+  stub_systemctl
+  export STUB_DOCKER_PS="openhands-canvas"
+  export STUB_SYSTEMCTL_ACTIVE=active STUB_WEB_CODE=000
+  bash "${ROOT}/status.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "status exits 0 with a dead web UI"
+  check_contains "${CASE_HOME}/out.log" "❌" "an active unit that does not answer is down"
+  check_contains "${CASE_HOME}/out.log" "does not answer" "the row names the failed probe"
+  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 0 degraded, 1 down" "summary counts the down row"
+  finish_case
+}
+
+case_status_web_absent() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  stub_curl
+  stub_tailscale
+  stub_systemctl
+  export STUB_DOCKER_PS="openhands-canvas"
+  export STUB_SYSTEMCTL_ACTIVE=inactive STUB_WEB_CODE=000
+  bash "${ROOT}/status.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "status exits 0 with no web UI installed"
+  check_contains "${CASE_HOME}/out.log" "⚠️" "an uninstalled web UI is degraded, never down"
+  check_contains "${CASE_HOME}/out.log" "not running (unit inactive)" "the row names the unit state"
+  check_contains "${CASE_HOME}/out.log" "make web-install" "the row points at the install"
+  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 1 degraded, 0 down" "summary counts the degraded row"
+  finish_case
+}
+
+case_status_web_manual() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  stub_curl
+  stub_tailscale
+  stub_systemctl
+  export STUB_DOCKER_PS="openhands-canvas"
+  export STUB_SYSTEMCTL_ACTIVE=inactive STUB_WEB_CODE=401
+  bash "${ROOT}/status.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "status exits 0 with a web UI running outside systemd"
+  check_contains "${CASE_HOME}/out.log" "⚠️" "a manual server is degraded, never down"
+  check_contains "${CASE_HOME}/out.log" "answering http://100.64.0.1:4096 but the unit is inactive" "the row separates the probe from the unit"
+  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 1 degraded, 0 down" "summary counts the degraded row"
+  finish_case
+}
+
+# --- sync.sh web UI ---------------------------------------------------------
+
+# Install the web unit the way web.sh install does (template with
+# @FACTORY_ROOT@ replaced by this repo), so sync sees an aligned unit.
+install_web_unit() {
+  mkdir -p "${CASE_HOME}/.config/systemd/user"
+  sed "s|@FACTORY_ROOT@|${ROOT//&/\\&}|g" "${ROOT}/opencode/opencode-web.service" > "${CASE_HOME}/.config/systemd/user/opencode-web.service"
+}
+
+case_sync_web_restart_after_opencode() {
+  new_case
+  stub_curl
+  stub_dpkg
+  stub_sudo
+  stub_opencode
+  stub_director
+  stub_docker
+  stub_systemctl
+  install_web_unit
+  export STUB_OPENCODE_VERSION="1.2.3"
+  export STUB_LAND_OPENCODE=1
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "sync restarts the web UI after realigning opencode"
+  check_contains "${CASE_HOME}/out.log" "[web] drift: opencode drifted — the service runs the old binary until restarted" "the stale binary is reported as web drift"
+  check_contains "${CASE_HOME}/out.log" "[web] aligning: restarting the service..." "the web fix route is used"
+  check_contains "${STUB_LOG}" "systemctl --user restart opencode-web.service" "the service is restarted after the new binary lands"
+  check_contains "${CASE_HOME}/out.log" "sync: all components at the pinned versions" "re-check confirms the alignment"
+  finish_case
+}
+
+case_sync_web_unit_outdated() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  stub_systemctl
+  mkdir -p "${CASE_HOME}/.config/systemd/user"
+  printf '[Unit]\nDescription=stale unit\n' > "${CASE_HOME}/.config/systemd/user/opencode-web.service"
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "sync refreshes an outdated web unit"
+  check_contains "${CASE_HOME}/out.log" "[web] drift: unit differs from the repo template" "the stale unit is reported"
+  check_contains "${CASE_HOME}/out.log" "[web] aligning: refreshing the unit from the repo template..." "the unit refresh route is used"
+  check_contains "${STUB_LOG}" "systemctl --user daemon-reload" "systemd is reloaded after the refresh"
+  check_contains "${STUB_LOG}" "systemctl --user restart opencode-web.service" "the service is restarted"
+  check_contains "${CASE_HOME}/.config/systemd/user/opencode-web.service" "Restart=on-failure" "the unit now matches the template"
+  check_contains "${CASE_HOME}/out.log" "sync: all components at the pinned versions" "re-check confirms the alignment"
+  finish_case
+}
+
+case_sync_web_down() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  stub_systemctl
+  install_web_unit
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  export STUB_SYSTEMCTL_ACTIVE=inactive
+  export STUB_SYSTEMCTL_STATE_FILE="${CASE_HOME}/web-active"
+  bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "sync starts a web service that is down"
+  check_contains "${CASE_HOME}/out.log" "[web] drift: service not running" "the down service is reported"
+  check_contains "${STUB_LOG}" "systemctl --user restart opencode-web.service" "the service is restarted"
+  check_contains "${CASE_HOME}/out.log" "sync: all components at the pinned versions" "re-check confirms the alignment"
+  finish_case
+}
+
+case_sync_web_absent() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  stub_systemctl
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "sync succeeds when the web UI is not installed"
+  check_contains "${CASE_HOME}/out.log" "[web] SKIP not installed — skipping (run: make web-install)" "an uninstalled web UI is skipped, not drift"
+  check_not_contains "${STUB_LOG}" "restart opencode-web" "no service is touched"
+  check_contains "${CASE_HOME}/out.log" "sync: all components at the pinned versions" "the final line still reports the pins"
+  finish_case
+}
+
+case_sync_web_check_drift() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  stub_systemctl
+  mkdir -p "${CASE_HOME}/.config/systemd/user"
+  printf '[Unit]\nDescription=stale unit\n' > "${CASE_HOME}/.config/systemd/user/opencode-web.service"
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  bash "${ROOT}/sync.sh" --check > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 1 "${rc}" "sync --check exits 1 on web drift"
+  check_contains "${CASE_HOME}/out.log" "[web] drift: unit differs from the repo template" "the drift is reported"
+  check_contains "${CASE_HOME}/out.log" "sync --check: drift detected (no fixes applied; re-run make sync to align)" "check mode reports the drift"
+  check_not_contains "${STUB_LOG}" "restart opencode-web" "check mode applies no fix"
+  finish_case
+}
+
+case_sync_web_skips() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  stub_systemctl
+  mkdir -p "${CASE_HOME}/.config/systemd/user"
+  printf '[Unit]\nDescription=stale unit\n' > "${CASE_HOME}/.config/systemd/user/opencode-web.service"
+  export SKIP_WEB=1
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "SKIP_WEB=1 skips the web UI"
+  check_contains "${CASE_HOME}/out.log" "[web] SKIP_WEB=1 — skipping" "the skip is reported"
+  check_not_contains "${STUB_LOG}" "restart opencode-web" "no service is touched"
+  check_contains "${CASE_HOME}/out.log" "sync: all components at the pinned versions" "the final line still reports the pins"
   finish_case
 }
 
@@ -2342,6 +2790,12 @@ run_case "sync-check-drift" case_sync_check_drift
 run_case "sync-docker-missing" case_sync_docker_missing
 run_case "sync-still-drifting" case_sync_still_drifting
 run_case "sync-invalid-args" case_sync_invalid_args
+run_case "sync-web-restart-after-opencode" case_sync_web_restart_after_opencode
+run_case "sync-web-unit-outdated" case_sync_web_unit_outdated
+run_case "sync-web-down" case_sync_web_down
+run_case "sync-web-absent" case_sync_web_absent
+run_case "sync-web-check-drift" case_sync_web_check_drift
+run_case "sync-web-skips" case_sync_web_skips
 run_case "status-all-aligned" case_status_all_aligned
 run_case "status-opencode-drift" case_status_opencode_drift
 run_case "status-director-drift" case_status_director_drift
@@ -2354,6 +2808,21 @@ run_case "status-ollama-missing" case_status_ollama_missing
 run_case "status-skips" case_status_skips
 run_case "status-help" case_status_help
 run_case "status-invalid-args" case_status_invalid_args
+run_case "status-web-down" case_status_web_down
+run_case "status-web-absent" case_status_web_absent
+run_case "status-web-manual" case_status_web_manual
+run_case "web-run-tailscale" case_web_run_tailscale
+run_case "web-run-host-override" case_web_run_host_override
+run_case "web-run-no-password" case_web_run_no_password
+run_case "web-run-no-ip" case_web_run_no_ip
+run_case "web-run-systemd-path" case_web_run_systemd_path
+run_case "web-install" case_web_install
+run_case "web-install-keeps-password" case_web_install_keeps_password
+run_case "web-status-running" case_web_status_running
+run_case "web-status-down" case_web_status_down
+run_case "web-uninstall" case_web_uninstall
+run_case "web-help" case_web_help
+run_case "web-invalid-args" case_web_invalid_args
 
 echo "shell tests: ${PASS_COUNT} passed, ${FAIL_COUNT} failed, ${SKIP_COUNT} skipped"
 if [ "${FAIL_COUNT}" -gt 0 ]; then

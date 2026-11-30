@@ -6,7 +6,7 @@
 .PHONY: banner help test sync status openhands openhands-up openhands-down openhands-status \
         openhands-restart openhands-migrate-state openhands-migrate-workspace \
         openhands-help setup opencode-install ollama director oh-fix oc-tokens \
-        apt-sources apt-install apt-generate
+        apt-sources apt-install apt-generate web web-install web-status web-uninstall
 
 # The "factory" sign: cosmetic header shown before every user-facing
 # command (banner.sh at the repo root). It renders only on an interactive
@@ -25,9 +25,12 @@ help: banner
 	@echo '  make openhands     bring the Canvas up (same as openhands-up)'
 	@echo '  make openhands-up / openhands-down / openhands-status / openhands-restart'
 	@echo '  make openhands-migrate-state / openhands-migrate-workspace / openhands-help'
+	@echo 'Web UI (opencode/web.sh):'
+	@echo '  make web          run the opencode web UI in the foreground (Tailscale IP, port 4096)'
+	@echo '  make web-install / web-status / web-uninstall'
 	@echo 'Machine bootstrap:'
 	@echo '  make setup         full machine bootstrap (./setup.sh)'
-	@echo '  make sync          converge opencode, Director, Canvas to the versions.env pins (./sync.sh --check = report-only)'
+	@echo '  make sync          converge opencode, Director, Canvas + web UI to the versions.env pins (./sync.sh --check = report-only)'
 	@echo '  make status        status board: running + pinned version of opencode, Director, Canvas, ollama (./status.sh, report-only)'
 	@echo '  make opencode-install   install + symlink the opencode config (opencode/install.sh)'
 	@echo '  make ollama        set up the Ollama gateway and models (opencode/setup-ollama.sh)'
@@ -87,6 +90,20 @@ sync:
 
 status:
 	./status.sh
+
+# --- opencode web UI (Tailscale) ---
+
+web:
+	opencode/web.sh run
+
+web-install:
+	opencode/web.sh install
+
+web-status:
+	opencode/web.sh status
+
+web-uninstall:
+	opencode/web.sh uninstall
 
 # --- Maintenance ---
 

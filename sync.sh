@@ -2,10 +2,11 @@
 set -euo pipefail
 
 # sync.sh — bring the machine to the pins in versions.env, one command:
-# host opencode, Director, and the Agent Canvas. Reports each component,
-# then fixes only what drifts (safe to re-run; skip any component with
-# SKIP_OPENCODE=1 / SKIP_DIRECTOR=1 / SKIP_CANVAS=1). --check is
-# report-only: exit 1 on any drift, nothing is installed.
+# host opencode, Director, the Agent Canvas, and the opencode web UI when
+# it is installed. Reports each component, then fixes only what drifts
+# (safe to re-run; skip any component with SKIP_OPENCODE=1 /
+# SKIP_DIRECTOR=1 / SKIP_CANVAS=1 / SKIP_WEB=1). --check is report-only:
+# exit 1 on any drift, nothing is installed.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=versions.env
@@ -27,6 +28,9 @@ esac
 CANVAS_USER="$(id -u)"
 CANVAS_GROUP="$(id -g)"
 CANVAS_IMAGE="factory/agent-canvas:${AGENT_CANVAS_VERSION}-uid${CANVAS_USER}-gid${CANVAS_GROUP}"
+
+WEB_UNIT_FILE="${HOME}/.config/systemd/user/opencode-web.service"
+WEB_TEMPLATE="${ROOT}/opencode/opencode-web.service"
 
 check_opencode() {
   DRIFT_OC=0
@@ -118,11 +122,60 @@ fix_canvas() {
   fi
 }
 
+check_web() {
+  DRIFT_WEB=0
+  if [ "${SKIP_WEB:-0}" = "1" ]; then
+    echo "[web] SKIP_WEB=1 — skipping"
+    return 0
+  fi
+  if ! command -v systemctl >/dev/null 2>&1; then
+    echo "[web] SKIP systemctl not available — skipping (a broken sync never breaks a session)"
+    return 0
+  fi
+  if [ ! -f "${WEB_UNIT_FILE}" ]; then
+    echo "[web] SKIP not installed — skipping (run: make web-install)"
+    return 0
+  fi
+  # Same substitution web.sh install applies: the installed unit must
+  # match the repo template with @FACTORY_ROOT@ replaced by this repo.
+  if ! diff -q <(sed "s|@FACTORY_ROOT@|${ROOT//&/\\&}|g" "${WEB_TEMPLATE}") "${WEB_UNIT_FILE}" >/dev/null 2>&1; then
+    echo "[web] drift: unit differs from the repo template"
+    DRIFT_WEB=1
+    return 0
+  fi
+  if [ "$(systemctl --user is-active opencode-web.service 2>/dev/null || true)" != "active" ]; then
+    echo "[web] drift: service not running"
+    DRIFT_WEB=1
+    return 0
+  fi
+  # The service runs the binary it started with: an opencode realignment
+  # leaves it on the old binary until it is restarted.
+  if [ "${DRIFT_OC:-0}" = "1" ]; then
+    echo "[web] drift: opencode drifted — the service runs the old binary until restarted"
+    DRIFT_WEB=1
+    return 0
+  fi
+  echo "[web] aligned: service active"
+}
+
+fix_web() {
+  # A hand-edited unit is overwritten — the template is the source of
+  # truth, same substitution as web.sh install.
+  if ! diff -q <(sed "s|@FACTORY_ROOT@|${ROOT//&/\\&}|g" "${WEB_TEMPLATE}") "${WEB_UNIT_FILE}" >/dev/null 2>&1; then
+    echo "[web] aligning: refreshing the unit from the repo template..."
+    sed "s|@FACTORY_ROOT@|${ROOT//&/\\&}|g" "${WEB_TEMPLATE}" > "${WEB_UNIT_FILE}"
+    systemctl --user daemon-reload
+  fi
+  echo "[web] aligning: restarting the service..."
+  systemctl --user restart opencode-web.service
+}
+
 check_all() {
   check_opencode
   check_director
   check_canvas
-  if [ "${DRIFT_OC}" = "1" ] || [ "${DRIFT_DIRECTOR}" = "1" ] || [ "${DRIFT_CANVAS}" = "1" ]; then
+  check_web
+  if [ "${DRIFT_OC}" = "1" ] || [ "${DRIFT_DIRECTOR}" = "1" ] || [ "${DRIFT_CANVAS}" = "1" ] || [ "${DRIFT_WEB}" = "1" ]; then
     return 1
   fi
   return 0
@@ -136,6 +189,7 @@ if ! check_all; then
   if [ "${DRIFT_OC}" = "1" ]; then fix_opencode; fi
   if [ "${DRIFT_DIRECTOR}" = "1" ]; then fix_director; fi
   if [ "${DRIFT_CANVAS}" = "1" ]; then fix_canvas; fi
+  if [ "${DRIFT_WEB}" = "1" ]; then fix_web; fi
   echo "re-checking after the fixes..."
   if ! check_all; then
     echo "sync: components are still drifting after the fixes" >&2

@@ -1,0 +1,22 @@
+# opencode-web.service — systemd user unit template for the opencode web UI.
+# Installed by `make web-install` (opencode/web.sh install), which replaces
+# @FACTORY_ROOT@ with the repo root and copies this file to
+# ~/.config/systemd/user/opencode-web.service. Do not edit the installed
+# copy by hand — re-run install after changing this template.
+# The server binds the machine's Tailscale IPv4 on port 4096 (resolved at
+# start by web.sh) and reads its password from
+# ~/.config/factory/opencode-web.env. Plain HTTP: Tailscale-only, never
+# expose it beyond the tailnet.
+[Unit]
+Description=opencode web UI (factory)
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/bin/bash @FACTORY_ROOT@/opencode/web.sh run
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
