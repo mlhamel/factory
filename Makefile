@@ -30,7 +30,7 @@ help: banner
 	@echo '  make web-install / web-status / web-uninstall'
 	@echo 'Machine bootstrap:'
 	@echo '  make setup         full machine bootstrap (./setup.sh)'
-	@echo '  make sync          converge opencode, Director, Canvas to the versions.env pins (./sync.sh --check = report-only)'
+	@echo '  make sync          converge opencode, Director, Canvas + web UI to the versions.env pins (./sync.sh --check = report-only)'
 	@echo '  make status        status board: running + pinned version of opencode, Director, Canvas, ollama (./status.sh, report-only)'
 	@echo '  make opencode-install   install + symlink the opencode config (opencode/install.sh)'
 	@echo '  make ollama        set up the Ollama gateway and models (opencode/setup-ollama.sh)'

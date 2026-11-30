@@ -19,6 +19,12 @@ and starts the service. The server binds the PC's Tailscale IPv4 on port 4096.
 If the PC's user services do not survive logout, the installer says so:
 run the `sudo loginctl enable-linger` line it prints.
 
+`make sync` keeps the service aligned with the rest of the factory: it
+restarts the web UI after an opencode upgrade (the running server keeps
+the binary it started with), refreshes the unit from the repo template
+when it drifts, and starts the service when it is down. If the unit is
+not installed, sync skips it — it never installs the service on its own.
+
 ## Use (from the laptop)
 
 Open the URL the installer prints — `http://<tailscale-ip>:4096` — and
