@@ -4,6 +4,8 @@ set -euo pipefail
 # setup-director.sh — install the Director binary and wire it into opencode.
 # Idempotent: safe to re-run; an existing healthy install is left alone.
 # Skip with: SKIP_DIRECTOR=1 (e.g. non-macOS CI boxes, minimal setups).
+# Align a drifted install with: FORCE_DIRECTOR=1 (reinstalls the pinned
+# version, same as FORCE_OPENCODE in setup.sh).
 #
 # Version pin: DIRECTOR_VERSION comes from versions.env at the repo root
 # (see header there). Note the installer script is fetched from the
@@ -31,12 +33,16 @@ fi
 if command -v director >/dev/null 2>&1 && director doctor >/dev/null 2>&1; then
   installed_ver="$(director version 2>/dev/null || echo unknown)"
   echo "Director already installed and healthy: $(command -v director) (${installed_ver})"
-  case "${installed_ver}" in
-    *"${DIRECTOR_VERSION}"*) ;;
-    *) echo "NOTE installed version differs from pinned ${DIRECTOR_VERSION} — remove $(command -v director) and re-run to align" >&2 ;;
-  esac
-  echo "To re-wire opencode after a fresh deploy, run: director install --opencode"
-  exit 0
+  if [ "${FORCE_DIRECTOR:-0}" = "1" ]; then
+    echo "FORCE_DIRECTOR=1 — reinstalling pinned ${DIRECTOR_VERSION}..."
+  else
+    case "${installed_ver}" in
+      *"${DIRECTOR_VERSION}"*) ;;
+      *) echo "NOTE installed version differs from pinned ${DIRECTOR_VERSION} — FORCE_DIRECTOR=1 to align, or remove $(command -v director) and re-run" >&2 ;;
+    esac
+    echo "To re-wire opencode after a fresh deploy, run: director install --opencode"
+    exit 0
+  fi
 fi
 
 echo "Installing Director ${DIRECTOR_VERSION} from github.com/${DIRECTOR_REPO}..."
