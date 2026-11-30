@@ -6,16 +6,17 @@ up, works it on a dated topic branch, and ships it as a PR that closes
 the issue. The human triages, reviews, and merges — the agent never
 merges.
 
-This is stage 1 (manual pickup). Stage 2 — a drainer that picks tasks
-up on its own — is sketched at the bottom and not built yet.
+This is stage 1 (manual pickup). Stage 2 — the drainer, which picks
+tasks up on its own — is built (`opencode/queue-drain.sh`, see
+`docs/queue-drainer.md`).
 
 ## Labels
 
-| Label           | Meaning                                           | Moved by        |
-| --------------- | ------------------------------------------------- | --------------- |
-| `agent-ready`   | Triaged, in the queue, ready to be picked up      | human           |
-| `agent-working` | A session has claimed it (prevents double pickup) | human (stage 1) |
-| `needs-human`   | The agent is blocked — see its report             | human (stage 1) |
+| Label           | Meaning                                           | Moved by                 |
+| --------------- | ------------------------------------------------- | ------------------------ |
+| `agent-ready`   | Triaged, in the queue, ready to be picked up      | human (triage)           |
+| `agent-working` | A session has claimed it (prevents double pickup) | drainer or human         |
+| `needs-human`   | The agent is blocked — see its report             | drainer, agent, or human |
 
 Labels are the queue's state. No other tracker: no TODOs.md entry per
 task, no side list. The PR body says `Closes #N`, so the issue closes
@@ -43,8 +44,9 @@ template is filled in and the task fits the shape above.
 1. List the queue: `gh issue list --label agent-ready` (or the
    GitHub UI), pick one, label it `agent-working`.
 2. Start an opencode session in the repo and tell it to take the
-   issue — paste the issue body into the session (the agent cannot
-   read issues yet; see Permissions below).
+   issue — paste the issue body into the session, or let the agent
+   read it itself (`gh-app-token gh issue view <n>`; the App has
+   `issues: read`).
 3. The agent works the task: for anything non-trivial it loads the
    `planning` skill, plans in the task tracker, and waits for approval
    before building (see `opencode/AGENTS.md`). Then it implements,
@@ -61,23 +63,19 @@ When the agent cannot finish — missing information, a failing test it
 cannot fix within the task's scope, a decision only the human can
 make — it stops and reports in the session exactly what it tried and
 what is missing. It does not loop, does not force-push, does not
-merge, and does not re-label anything. The human moves the issue to
-`needs-human` (or back to `agent-ready` once the missing piece is
-supplied).
+merge. It labels the issue `needs-human` itself (or the drainer does
+it when the session fails outright); the human moves it back to
+`agent-ready` once the missing piece is supplied.
 
-## Permissions — the one open decision
+## Permissions
 
-The GitHub App today has repository `contents: write` and
-`pull_requests: write` only. That covers pushing branches and opening
-PRs, but not issues: reading an issue needs `issues: read`, and
-claiming it, commenting on it, or moving its labels needs
-`issues: write`.
-
-Until that is granted (a human step, in the App's GitHub settings),
-stage 1 runs with the human as the label mover and the issue body
-pasted into the session — the agent never touches issue state. The
-trade-off is deliberate: keep the App's permissions minimal until the
-queue proves itself, then expand them for stage 2.
+The GitHub App has repository `contents: write`, `pull_requests:
+write`, and `issues: read` + `issues: write` (granted 2026-11-30).
+That covers pushing branches, opening PRs, reading issues, and
+claiming, commenting on, and labeling them — everything the drainer
+and the agent sessions need. The App's permissions are the queue's
+only credential surface: no personal token is involved anywhere in
+the flow.
 
 ## Visibility
 
@@ -88,15 +86,17 @@ queue proves itself, then expand them for stage 2.
 A `make queue` command across repos is a later step, once the queue
 runs on more than this repo.
 
-## Stage 2 (later): the drainer
+## Stage 2: the drainer
 
-A cron on the PC lists `agent-ready` issues, takes the oldest, marks
-it `agent-working`, and launches one headless `opencode run` session in
-the repo — one task at a time, behind a lock, with a timeout. On
-failure the session reports and the issue goes to `needs-human`. Needs
-`issues: read` + `issues: write` on the App, and a runner that starts
-sessions on the PC. Not built yet; stage 1 has to prove the shape
-first.
+Built (PR `feat/queue-drainer-2026-11-30`): a systemd timer on the PC
+runs `opencode/queue-drain.sh run` every 15 minutes. Each pass takes
+the oldest `agent-ready` issue, claims it (`agent-working` +
+comment), and launches one headless `opencode run` session in the
+repo — one task at a time, behind a lock, with a 1-hour timeout. The
+session pushes its branch and opens the PR with `Closes #N`; the
+drainer then checks that an open PR closing the issue exists, and
+labels `needs-human` when the session fails, times out, or finishes
+without a PR. Install and operate: `docs/queue-drainer.md`.
 
 ## Other repos
 

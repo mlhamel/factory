@@ -6,6 +6,18 @@ today's date and the hash of the change once committed.
 
 ## 2026-11-30
 
+- `104d518` — Stage 2 of the task queue is built: the drainer
+  (`opencode/queue-drain.sh` + systemd service + timer, a pass every 15 min on
+  the PC) picks up the oldest `agent-ready` issue, claims it (`agent-working`),
+  runs it headless with `opencode run --standalone --auto --archived` behind a
+  lock and a 1 h timeout, then verifies an open PR with `Closes #N` exists —
+  anything else (empty body, timeout, no PR) is labelled `needs-human` with a
+  comment. `make queue-drain*` targets, `make sync` + `make status` coverage,
+  `docs/queue-drainer.md`, 24 shell cases. Machine side still to do:
+  `make gh-app-install`, then `make queue-drain-install` on the PC. Note: the
+  connector push stripped the executable bit from `opencode/queue-drain.sh`,
+  `sync.sh` and `status.sh` — restored in a follow-up commit from a real clone
+  (`ca3e1b1`).
 - `7f8bff2` — The labels sync gains its weekly run: the workflow now also
   triggers on a schedule (Mondays 07:00 UTC, after the measure and versions
   crons) so labels edited by hand in the UI get reverted to

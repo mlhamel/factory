@@ -37,9 +37,14 @@ Work enters through GitHub issues, not through TODOs.md: one issue =
 one task, template `.github/ISSUE_TEMPLATE/agent-task.md`, lifecycle
 labels `agent-ready` → `agent-working` → PR (`Closes #N`) →
 `needs-human` when blocked. The protocol lives in
-`docs/agent-queue.md` — read it before taking a queue task. Stage 1 is
-manual pickup: the human moves the labels and pastes the issue body
-into the session (the App cannot read issues yet).
+`docs/agent-queue.md` — read it before taking a queue task. Stage 2 is
+live: the drainer (`opencode/queue-drain.sh`, a systemd timer every 15
+min on the PC) picks the oldest `agent-ready` issue and runs one
+headless `opencode run` session per task; operate it with `make
+queue-drain-install / queue-drain-status / queue-drain` (see
+`docs/queue-drainer.md`). The App has `issues: read` + `issues:
+write`, so an agent session can read, claim, and label issues itself
+(`gh-app-token gh issue ...`).
 
 ## Tests
 

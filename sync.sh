@@ -2,10 +2,11 @@
 set -euo pipefail
 
 # sync.sh — bring the machine to the pins in versions.env, one command:
-# host opencode, Director, the Agent Canvas, and the opencode web UI when
-# it is installed. Reports each component, then fixes only what drifts
-# (safe to re-run; skip any component with SKIP_OPENCODE=1 /
-# SKIP_DIRECTOR=1 / SKIP_CANVAS=1 / SKIP_WEB=1). --check is report-only:
+# host opencode, Director, the Agent Canvas, the opencode web UI when
+# it is installed, and the queue drainer when it is installed. Reports
+# each component, then fixes only what drifts (safe to re-run; skip any
+# component with SKIP_OPENCODE=1 / SKIP_DIRECTOR=1 / SKIP_CANVAS=1 /
+# SKIP_WEB=1 / SKIP_QUEUE_DRAIN=1). --check is report-only:
 # exit 1 on any drift, nothing is installed.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -31,6 +32,11 @@ CANVAS_IMAGE="factory/agent-canvas:${AGENT_CANVAS_VERSION}-uid${CANVAS_USER}-gid
 
 WEB_UNIT_FILE="${HOME}/.config/systemd/user/opencode-web.service"
 WEB_TEMPLATE="${ROOT}/opencode/opencode-web.service"
+
+QUEUE_DRAIN_SERVICE_FILE="${HOME}/.config/systemd/user/opencode-queue-drain.service"
+QUEUE_DRAIN_TIMER_FILE="${HOME}/.config/systemd/user/opencode-queue-drain.timer"
+QUEUE_DRAIN_SERVICE_TEMPLATE="${ROOT}/opencode/opencode-queue-drain.service"
+QUEUE_DRAIN_TIMER_TEMPLATE="${ROOT}/opencode/opencode-queue-drain.timer"
 
 check_opencode() {
   DRIFT_OC=0
@@ -170,12 +176,84 @@ fix_web() {
   systemctl --user restart opencode-web.service
 }
 
+# refresh_drain_unit overwrites one installed queue-drainer unit file
+# from its repo template when it differs (same substitution as
+# queue-drain.sh install). Prints 1 when it changed the file, 0 when
+# the file already matched.
+refresh_drain_unit() {
+  local template="$1" installed="$2"
+  if diff -q <(sed "s|@FACTORY_ROOT@|${ROOT//&/\\&}|g" "${template}") "${installed}" >/dev/null 2>&1; then
+    printf '0\n'
+    return 0
+  fi
+  sed "s|@FACTORY_ROOT@|${ROOT//&/\\&}|g" "${template}" > "${installed}"
+  printf '1\n'
+}
+
+check_queue_drain() {
+  DRIFT_QUEUE_DRAIN=0
+  if [ "${SKIP_QUEUE_DRAIN:-0}" = "1" ]; then
+    echo "[queue-drain] SKIP_QUEUE_DRAIN=1 — skipping"
+    return 0
+  fi
+  if ! command -v systemctl >/dev/null 2>&1; then
+    echo "[queue-drain] SKIP systemctl not available — skipping (a broken sync never breaks a session)"
+    return 0
+  fi
+  if [ ! -f "${QUEUE_DRAIN_SERVICE_FILE}" ] && [ ! -f "${QUEUE_DRAIN_TIMER_FILE}" ]; then
+    echo "[queue-drain] SKIP not installed — skipping (run: make queue-drain-install)"
+    return 0
+  fi
+  # Same substitution queue-drain.sh install applies: an installed unit
+  # must match the repo template with @FACTORY_ROOT@ replaced by this repo.
+  if ! diff -q <(sed "s|@FACTORY_ROOT@|${ROOT//&/\\&}|g" "${QUEUE_DRAIN_SERVICE_TEMPLATE}") "${QUEUE_DRAIN_SERVICE_FILE}" >/dev/null 2>&1; then
+    echo "[queue-drain] drift: service unit differs from the repo template"
+    DRIFT_QUEUE_DRAIN=1
+    return 0
+  fi
+  if ! diff -q <(sed "s|@FACTORY_ROOT@|${ROOT//&/\\&}|g" "${QUEUE_DRAIN_TIMER_TEMPLATE}") "${QUEUE_DRAIN_TIMER_FILE}" >/dev/null 2>&1; then
+    echo "[queue-drain] drift: timer unit differs from the repo template"
+    DRIFT_QUEUE_DRAIN=1
+    return 0
+  fi
+  if [ "$(systemctl --user is-active opencode-queue-drain.timer 2>/dev/null || true)" != "active" ]; then
+    echo "[queue-drain] drift: timer not running"
+    DRIFT_QUEUE_DRAIN=1
+    return 0
+  fi
+  # The agent session runs the binary it started with: an opencode
+  # realignment leaves the drainer on the old binary until the timer
+  # fires again — same reasoning as the web UI, only the next pass
+  # picks the new binary up.
+  if [ "${DRIFT_OC:-0}" = "1" ]; then
+    echo "[queue-drain] drift: opencode drifted — the next pass runs the old binary until realigned"
+    DRIFT_QUEUE_DRAIN=1
+    return 0
+  fi
+  echo "[queue-drain] aligned: timer active"
+}
+
+fix_queue_drain() {
+  # Hand-edited units are overwritten — the templates are the source of
+  # truth, same substitution as queue-drain.sh install.
+  local changed_service="" changed_timer=""
+  changed_service="$(refresh_drain_unit "${QUEUE_DRAIN_SERVICE_TEMPLATE}" "${QUEUE_DRAIN_SERVICE_FILE}")"
+  changed_timer="$(refresh_drain_unit "${QUEUE_DRAIN_TIMER_TEMPLATE}" "${QUEUE_DRAIN_TIMER_FILE}")"
+  if [ "${changed_service}" = "1" ] || [ "${changed_timer}" = "1" ]; then
+    echo "[queue-drain] aligning: refreshing the units from the repo templates..."
+    systemctl --user daemon-reload
+  fi
+  echo "[queue-drain] aligning: restarting the timer..."
+  systemctl --user restart opencode-queue-drain.timer
+}
+
 check_all() {
   check_opencode
   check_director
   check_canvas
   check_web
-  if [ "${DRIFT_OC}" = "1" ] || [ "${DRIFT_DIRECTOR}" = "1" ] || [ "${DRIFT_CANVAS}" = "1" ] || [ "${DRIFT_WEB}" = "1" ]; then
+  check_queue_drain
+  if [ "${DRIFT_OC}" = "1" ] || [ "${DRIFT_DIRECTOR}" = "1" ] || [ "${DRIFT_CANVAS}" = "1" ] || [ "${DRIFT_WEB}" = "1" ] || [ "${DRIFT_QUEUE_DRAIN}" = "1" ]; then
     return 1
   fi
   return 0
@@ -190,6 +268,7 @@ if ! check_all; then
   if [ "${DRIFT_DIRECTOR}" = "1" ]; then fix_director; fi
   if [ "${DRIFT_CANVAS}" = "1" ]; then fix_canvas; fi
   if [ "${DRIFT_WEB}" = "1" ]; then fix_web; fi
+  if [ "${DRIFT_QUEUE_DRAIN}" = "1" ]; then fix_queue_drain; fi
   echo "re-checking after the fixes..."
   if ! check_all; then
     echo "sync: components are still drifting after the fixes" >&2

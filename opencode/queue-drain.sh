@@ -1,0 +1,365 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# @help-begin
+# queue-drain.sh — the agent task queue drainer (stage 2). A systemd timer
+# runs `queue-drain.sh run` every 15 minutes on the PC: it takes the
+# oldest issue labeled `agent-ready`, claims it (`agent-working`), and
+# launches one headless `opencode run` session for it — one task at a
+# time, behind a lock, with a timeout. The agent session pushes its
+# branch and opens the PR with `Closes #N`; the issue closes at merge.
+# The drainer never merges, never force-pushes, and never re-labels
+# anything except to `needs-human` when the session fails or finishes
+# without opening a PR.
+#
+#   opencode/queue-drain.sh run        one drain pass (what the timer runs)
+#   opencode/queue-drain.sh install    install the systemd service + timer
+#   opencode/queue-drain.sh status     timer state + queue counts (report, always exits 0)
+#   opencode/queue-drain.sh uninstall  disable + remove the units (keeps the logs)
+#   opencode/queue-drain.sh --help     this help
+#
+# Knobs (env): QUEUE_DRAIN_REPO overrides the repo (default: parsed from
+# the checkout's origin remote); QUEUE_DRAIN_REPO_DIR overrides the
+# checkout the agent works in (default: this repo); QUEUE_DRAIN_TIMEOUT_SECONDS
+# caps the agent session (default 3600); QUEUE_DRAIN_MODEL passes -m to
+# opencode run (default: opencode's configured model);
+# QUEUE_DRAIN_LOCK_FILE (default ~/.local/share/factory/queue-drain.lock);
+# QUEUE_DRAIN_LOG_DIR (default ~/.local/share/factory/queue-drain);
+# QUEUE_DRAIN_GH_APP_TOKEN (default ~/.local/bin/gh-app-token).
+# All `gh` calls go through the GitHub App helper — never plain `gh` on
+# this machine (see opencode/AGENTS.md). The agent's own output goes to
+# one log file per issue under QUEUE_DRAIN_LOG_DIR; the drainer's own
+# lines go to stdout (the journal, under the timer).
+# @help-end
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SERVICE_TEMPLATE="${ROOT}/opencode/opencode-queue-drain.service"
+TIMER_TEMPLATE="${ROOT}/opencode/opencode-queue-drain.timer"
+SERVICE_NAME="opencode-queue-drain.service"
+TIMER_NAME="opencode-queue-drain.timer"
+UNIT_DIR="${HOME}/.config/systemd/user"
+
+REPO="${QUEUE_DRAIN_REPO:-}"
+REPO_DIR="${QUEUE_DRAIN_REPO_DIR:-${ROOT}}"
+TIMEOUT_SECONDS="${QUEUE_DRAIN_TIMEOUT_SECONDS:-3600}"
+LOCK_FILE="${QUEUE_DRAIN_LOCK_FILE:-${HOME}/.local/share/factory/queue-drain.lock}"
+LOG_DIR="${QUEUE_DRAIN_LOG_DIR:-${HOME}/.local/share/factory/queue-drain}"
+GH_APP_TOKEN_BIN="${QUEUE_DRAIN_GH_APP_TOKEN:-${HOME}/.local/bin/gh-app-token}"
+MODEL="${QUEUE_DRAIN_MODEL:-}"
+
+# The systemd user unit runs this script with the manager's PATH, which
+# lacks ~/.local/bin (the gh-app-token helper) and ~/.opencode/bin (the
+# default location of `make opencode-install`). Prepend both when
+# present so run/install work under systemd, not only in the shell.
+if [ -d "${HOME}/.local/bin" ]; then
+  PATH="${HOME}/.local/bin${PATH:+:${PATH}}"
+  export PATH
+fi
+if [ -d "${HOME}/.opencode/bin" ]; then
+  PATH="${HOME}/.opencode/bin${PATH:+:${PATH}}"
+  export PATH
+fi
+
+# The "factory" sign: shared cosmetic header (banner.sh at the repo root).
+# show_banner renders only on an interactive TTY (never under NO_COLOR).
+if [ -f "${ROOT}/banner.sh" ]; then
+  . "${ROOT}/banner.sh"; show_banner
+fi
+
+usage() {
+  awk '/^# @help-begin/{on=1;next} /^# @help-end/{on=0} on' "${BASH_SOURCE[0]}"
+}
+
+log() {
+  printf 'queue-drain: %s\n' "$*"
+}
+
+die() {
+  printf 'queue-drain: %s\n' "$*" >&2
+  exit 1
+}
+
+# check_prereqs fails fast when a tool the drainer needs is missing: the
+# timer must report the misconfiguration instead of failing silently on
+# the first gh call.
+check_prereqs() {
+  if ! command -v opencode >/dev/null 2>&1; then
+    die "opencode not installed — re-run: make opencode-install"
+  fi
+  if ! command -v gh >/dev/null 2>&1; then
+    die "gh not installed — install it, then re-run: make gh-app-install"
+  fi
+  if [ ! -x "${GH_APP_TOKEN_BIN}" ]; then
+    die "GitHub App helper not found (${GH_APP_TOKEN_BIN}) — re-run: make gh-app-install"
+  fi
+}
+
+# gh_app runs gh with a freshly minted App installation token. Every
+# call mints its own token (1-hour, installation-scoped, never logged).
+gh_app() {
+  "${GH_APP_TOKEN_BIN}" gh "$@"
+}
+
+# repo_slug prints owner/repo: the QUEUE_DRAIN_REPO override, else the
+# checkout's origin remote (https or ssh form). Exits 1 when neither
+# yields a slug — the caller treats that as a configuration error.
+repo_slug() {
+  if [ -n "${REPO}" ]; then
+    printf '%s\n' "${REPO}"
+    return 0
+  fi
+  local url=""
+  url="$(git -C "${REPO_DIR}" remote get-url origin 2>/dev/null || true)"
+  case "${url}" in
+    https://github.com/*) url="${url#https://github.com/}" ;;
+    git@github.com:*) url="${url#git@github.com:}" ;;
+    *) return 1 ;;
+  esac
+  url="${url%.git}"
+  case "${url}" in
+    */*) printf '%s\n' "${url}"; return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# sync_checkout brings the checkout to a known state for the agent
+# session: on master, up to date with origin, clean tree. Returns 1
+# when the pass must be skipped (the timer retries on the next tick);
+# the checkout is the agent's workspace, so a stale or dirty tree never
+# starts a session.
+sync_checkout() {
+  local branch="" head="" upstream=""
+  if ! git -C "${REPO_DIR}" remote get-url origin >/dev/null 2>&1; then
+    log "no origin remote in ${REPO_DIR} — skipping this pass"
+    return 1
+  fi
+  branch="$(git -C "${REPO_DIR}" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+  if [ "${branch}" != "master" ]; then
+    log "checkout is on ${branch:-unknown}, not master — skipping this pass"
+    return 1
+  fi
+  if ! git -C "${REPO_DIR}" fetch origin 2>/dev/null; then
+    log "git fetch origin failed — skipping this pass"
+    return 1
+  fi
+  if [ -n "$(git -C "${REPO_DIR}" status --porcelain 2>/dev/null)" ]; then
+    log "working tree is dirty — skipping this pass"
+    return 1
+  fi
+  head="$(git -C "${REPO_DIR}" rev-parse HEAD)"
+  upstream="$(git -C "${REPO_DIR}" rev-parse origin/master 2>/dev/null || true)"
+  if [ -n "${upstream}" ] && [ "${head}" != "${upstream}" ]; then
+    if ! git -C "${REPO_DIR}" pull --ff-only origin master 2>/dev/null; then
+      log "fast-forward pull failed — skipping this pass"
+      return 1
+    fi
+  fi
+  return 0
+}
+
+# oldest_ready_issue prints the number of the oldest agent-ready issue,
+# or nothing when the queue is empty. The list is capped at 100: a
+# longer queue is a triage problem, not a drainer problem.
+oldest_ready_issue() {
+  gh_app issue list --repo "${REPO}" --label agent-ready --limit 100 \
+    --json number,createdAt \
+    --jq 'sort_by(.createdAt) | first | .number // empty'
+}
+
+issue_body() {
+  gh_app issue view "$1" --repo "${REPO}" --json body --jq .body
+}
+
+claim_issue() {
+  gh_app issue edit "$1" --repo "${REPO}" --remove-label agent-ready --add-label agent-working
+  gh_app issue comment "$1" --repo "${REPO}" --body "Queue drainer picked this up — an agent session is working it now."
+}
+
+block_issue() {
+  gh_app issue edit "$1" --repo "${REPO}" --remove-label agent-working --add-label needs-human
+  gh_app issue comment "$1" --repo "${REPO}" --body "Queue drainer: blocked — $2"
+}
+
+# find_closing_pr prints the URL of the open PR whose body says
+# Closes #N, or nothing. The packaging skill requires that line, so a
+# session that finished without one has not shipped the task.
+find_closing_pr() {
+  gh_app pr list --repo "${REPO}" --state open --limit 20 --json body,url \
+    --jq ".[] | select((.body // \"\") | contains(\"Closes #${1}\")) | .url" | head -n 1
+}
+
+# build_prompt assembles the session prompt: the issue body plus the
+# drainer's contract. The heredoc is unquoted so $n, $REPO and $body
+# expand; the static text carries no backticks or $(...) so nothing in
+# it is re-evaluated, and the body is data, never code.
+build_prompt() {
+  local n="$1" body="$2"
+  cat <<PROMPT_EOF
+You are working GitHub issue #${n} in ${REPO} as the factory's agent task queue drainer. The issue body follows.
+
+---
+${body}
+---
+
+Rules for this session:
+- Work in this repo checkout, on a dated topic branch (see opencode/AGENTS.md and the packaging skill).
+- Load the planning skill for anything non-trivial: plan first, then build.
+- Run the project's tests and linter before finishing; never claim done without verifying.
+- When the work is done, push the branch and open a pull request with Closes #${n} in the body, then comment the PR URL on issue #${n}.
+- If you cannot finish — missing information, a decision only the human can make — comment on issue #${n} exactly what you tried and what is missing, label the issue needs-human, and stop. Do not loop, do not force-push, do not merge, do not re-label anything else.
+- Never merge. Merging is the human's action.
+PROMPT_EOF
+}
+
+cmd_run() {
+  check_prereqs
+  REPO="$(repo_slug)" || die "cannot determine the repo — set QUEUE_DRAIN_REPO=owner/repo"
+  mkdir -p "$(dirname "${LOCK_FILE}")"
+  exec 9>"${LOCK_FILE}"
+  if ! flock -n 9; then
+    log "another drain is running — skipping this pass"
+    return 0
+  fi
+  if ! sync_checkout; then
+    log "checkout not ready — skipping this pass"
+    return 0
+  fi
+  local n="" body="" prompt="" log_file="" rc=0 pr_url="" reason=""
+  n="$(oldest_ready_issue)"
+  if [ -z "${n}" ]; then
+    log "queue empty — nothing to drain"
+    return 0
+  fi
+  log "draining issue #${n}"
+  body="$(issue_body "${n}")"
+  if [ -z "${body}" ]; then
+    block_issue "${n}" "the issue body is empty — fill in the template, then label it agent-ready again."
+    return 0
+  fi
+  claim_issue "${n}"
+  mkdir -p "${LOG_DIR}"
+  log_file="${LOG_DIR}/issue-${n}-$(date +%Y%m%d-%H%M%S).log"
+  prompt="$(build_prompt "${n}" "${body}")"
+  log "agent session for #${n} — log: ${log_file}"
+  local model_args=()
+  if [ -n "${MODEL}" ]; then
+    model_args=(-m "${MODEL}")
+  fi
+  # Same argv shape as the eval harness (verified against opencode
+  # 2.3.0): --standalone --auto --archived, prompt after --. No
+  # --format json: the plain transcript is more readable in the log
+  # file, and the exit code is the signal. Re-check with
+  # `opencode run --help` on a new opencode version.
+  rc=0
+  timeout "${TIMEOUT_SECONDS}" opencode run --standalone --auto --archived "${model_args[@]}" -- "${prompt}" >"${log_file}" 2>&1 || rc=$?
+  # Back to master so the next pass starts from a known branch; a dirty
+  # tree keeps the checkout where it is and the next pass skips.
+  git -C "${REPO_DIR}" checkout master 2>/dev/null || log "could not return to master — the next pass will skip until the tree is clean"
+  if [ "${rc}" -ne 0 ]; then
+    if [ "${rc}" -eq 124 ]; then
+      reason="the agent session timed out after ${TIMEOUT_SECONDS}s — see ${log_file}"
+    else
+      reason="the agent session exited ${rc} — see ${log_file}"
+    fi
+    log "issue #${n} failed: ${reason}"
+    tail -n 20 "${log_file}" 2>/dev/null || true
+    block_issue "${n}" "${reason}"
+    return 0
+  fi
+  pr_url="$(find_closing_pr "${n}")"
+  if [ -z "${pr_url}" ]; then
+    reason="the agent session finished but no open PR with Closes #${n} was found — see ${log_file}"
+    log "issue #${n}: ${reason}"
+    block_issue "${n}" "${reason}"
+    return 0
+  fi
+  log "issue #${n} done: ${pr_url}"
+  return 0
+}
+
+cmd_install() {
+  check_prereqs
+  if ! command -v systemctl >/dev/null 2>&1; then
+    printf 'queue-drain: systemctl not found — copy %s and %s to ~/.config/systemd/user/ by hand\n' "${SERVICE_TEMPLATE}" "${TIMER_TEMPLATE}" >&2
+    return 1
+  fi
+  REPO="$(repo_slug)" || die "cannot determine the repo — set QUEUE_DRAIN_REPO=owner/repo"
+  mkdir -p "${UNIT_DIR}" "${LOG_DIR}" "$(dirname "${LOCK_FILE}")"
+  local root_escaped="${ROOT//&/\\&}"
+  sed "s|@FACTORY_ROOT@|${root_escaped}|g" "${SERVICE_TEMPLATE}" > "${UNIT_DIR}/${SERVICE_NAME}"
+  sed "s|@FACTORY_ROOT@|${root_escaped}|g" "${TIMER_TEMPLATE}" > "${UNIT_DIR}/${TIMER_NAME}"
+  systemctl --user daemon-reload
+  systemctl --user enable --now "${TIMER_NAME}"
+  printf 'queue-drain: installed — the timer runs a pass every 15 minutes\n'
+  printf 'queue-drain: repo %s, checkout %s\n' "${REPO}" "${REPO_DIR}"
+  printf 'queue-drain: watch it: journalctl --user -u %s -f\n' "${SERVICE_NAME}"
+  printf 'queue-drain: run one pass now: make queue-drain\n'
+  local linger=""
+  linger="$(loginctl show-user "${USER:-$(id -un)}" -p Linger 2>/dev/null || true)"
+  if [ "${linger}" != "Linger=yes" ]; then
+    printf 'queue-drain: note — enable linger so the timer survives logout on this always-on PC:\n' >&2
+    printf 'queue-drain:   sudo loginctl enable-linger "%s"\n' "${USER:-$(id -un)}" >&2
+  fi
+}
+
+cmd_status() {
+  if [ ! -f "${UNIT_DIR}/${TIMER_NAME}" ]; then
+    printf 'queue drainer: not installed — re-run: make queue-drain-install\n'
+    return 0
+  fi
+  local timer_state="unknown" result="unknown"
+  if command -v systemctl >/dev/null 2>&1; then
+    timer_state="$(systemctl --user is-active "${TIMER_NAME}" 2>/dev/null || true)"
+    timer_state="${timer_state:-unknown}"
+    # A oneshot service is inactive between runs; its Result says
+    # whether the last pass succeeded.
+    result="$(systemctl --user show "${SERVICE_NAME}" -p Result --value 2>/dev/null || true)"
+    result="${result:-never ran}"
+  fi
+  printf 'queue drainer: timer %s, last run %s\n' "${timer_state}" "${result}"
+  if [ -x "${GH_APP_TOKEN_BIN}" ] && command -v gh >/dev/null 2>&1; then
+    local repo="" ready="" working="" blocked=""
+    repo="$(repo_slug 2>/dev/null || true)"
+    if [ -n "${repo}" ]; then
+      ready="$(gh_app issue list --repo "${repo}" --label agent-ready --limit 100 --json number --jq 'length' 2>/dev/null || true)"
+      working="$(gh_app issue list --repo "${repo}" --label agent-working --limit 100 --json number --jq 'length' 2>/dev/null || true)"
+      blocked="$(gh_app issue list --repo "${repo}" --label needs-human --limit 100 --json number --jq 'length' 2>/dev/null || true)"
+      printf 'queue drainer: %s ready, %s working, %s blocked\n' "${ready:-?}" "${working:-?}" "${blocked:-?}"
+    fi
+  fi
+  if [ "${timer_state}" = "active" ]; then
+    printf 'queue drainer: running (a pass every 15 minutes)\n'
+  else
+    printf 'queue drainer: not running — re-run: make queue-drain-install\n'
+  fi
+  return 0
+}
+
+cmd_uninstall() {
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl --user disable --now "${TIMER_NAME}" 2>/dev/null || true
+    rm -f "${UNIT_DIR}/${SERVICE_NAME}" "${UNIT_DIR}/${TIMER_NAME}"
+    systemctl --user daemon-reload 2>/dev/null || true
+  else
+    rm -f "${UNIT_DIR}/${SERVICE_NAME}" "${UNIT_DIR}/${TIMER_NAME}"
+  fi
+  printf 'queue-drain: removed (logs kept: %s)\n' "${LOG_DIR}"
+}
+
+case "${1:-}" in
+  run) cmd_run ;;
+  install) cmd_install ;;
+  status) cmd_status ;;
+  uninstall) cmd_uninstall ;;
+  -h|--help|"")
+    usage
+    if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+      exit 0
+    fi
+    exit 2
+    ;;
+  *)
+    printf 'usage: %s {run|install|status|uninstall} [--help]\n' "$0" >&2
+    exit 2
+    ;;
+esac

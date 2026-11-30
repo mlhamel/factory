@@ -1,0 +1,18 @@
+# opencode-queue-drain.timer — systemd user timer template for the
+# agent task queue drainer. Installed by `make queue-drain-install`
+# (opencode/queue-drain.sh install), which copies this file to
+# ~/.config/systemd/user/opencode-queue-drain.timer. Do not edit the
+# installed copy by hand — re-run install after changing this template.
+# A pass every 15 minutes; Persistent=true runs one catch-up pass when
+# the timer is enabled after a missed tick (e.g. right after install).
+[Unit]
+Description=Agent task queue drainer timer (factory)
+
+[Timer]
+OnBootSec=5min
+OnCalendar=*:0/15
+Persistent=true
+Unit=opencode-queue-drain.service
+
+[Install]
+WantedBy=timers.target
