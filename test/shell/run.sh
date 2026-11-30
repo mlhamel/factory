@@ -184,6 +184,19 @@ case "$*" in
     cat <<'INSTALLER_EOF'
 #!/bin/sh
 echo "fake-opencode-installer args: $*" >> "$STUB_LOG"
+# STUB_LAND_OPENCODE=1 lands a binary echoing the requested --version pin
+# where the current (drifted or absent) opencode lives on PATH, so a later
+# re-check in the sync cases sees the fix.
+if [ "${STUB_LAND_OPENCODE:-0}" = "1" ]; then
+  VER="$(printf '%s\n' "$*" | sed -n 's/.*--version \([^ ]*\).*/\1/p')"
+  OC_PATH="$(command -v opencode 2>/dev/null || printf '%s/opencode' "${PATH%%:*}")"
+  { printf '#!/bin/sh\n'
+    printf 'echo "opencode %s" >> "%s"\n' "${VER}" "${STUB_LOG}"
+    printf 'echo "opencode %s"\n' "${VER}"
+  } > "${OC_PATH}"
+  chmod +x "${OC_PATH}"
+  echo "fake-opencode-installer landed ${OC_PATH} at ${VER}" >> "$STUB_LOG"
+fi
 INSTALLER_EOF
     exit 0
     ;;
@@ -204,6 +217,23 @@ case "$1" in
 esac
 DIRECTOR_EOF
 chmod +x "$HOME/.local/bin/director"
+# STUB_LAND_DIRECTOR=1 additionally overwrites the drifted director stub on
+# PATH (the sync cases re-check through it after the fix).
+if [ "${STUB_LAND_DIRECTOR:-0}" = "1" ]; then
+  VER="$(printf '%s\n' "$*" | sed -n 's/.*--version \([^ ]*\).*/\1/p')"
+  D_PATH="$(command -v director 2>/dev/null || printf '%s/director' "${PATH%%:*}")"
+  { printf '#!/bin/sh\n'
+    printf 'echo "director $*" >> "$STUB_LOG"\n'
+    printf 'case "$1" in\n'
+    printf '  doctor) exit 0 ;;\n'
+    printf '  version) echo "director version %s" ;;\n' "${VER}"
+    printf '  install) exit 0 ;;\n'
+    printf '  *) exit 0 ;;\n'
+    printf 'esac\n'
+  } > "${D_PATH}"
+  chmod +x "${D_PATH}"
+  echo "fake-director-installer landed ${D_PATH} at ${VER}" >> "$STUB_LOG"
+fi
 INSTALLER_EOF
     exit 0
     ;;
@@ -354,7 +384,11 @@ case "$*" in
     exit 0
     ;;
   "ps -a --format {{.Names}}")
-    if [ -n "${STUB_DOCKER_PS_A:-}" ]; then printf '%s\n' "${STUB_DOCKER_PS_A}"; fi
+    if [ -n "${STUB_DOCKER_PS_A:-}" ]; then
+      printf '%s\n' "${STUB_DOCKER_PS_A}"
+    elif [ -n "${STUB_DOCKER_LAND_MARK:-}" ] && [ -f "${STUB_DOCKER_LAND_MARK}" ]; then
+      printf '%s\n' "openhands-canvas"
+    fi
     exit 0
     ;;
   *test\ -x\ /home/openhands/.opencode/bin/opencode*)
@@ -378,7 +412,11 @@ case "$*" in
     exit 0
     ;;
   "inspect -f {{.Config.Image}} {{.Config.User}} openhands-canvas")
-    printf '%s\n' "${STUB_DOCKER_IDENTITY:-factory/agent-canvas:${STUB_CANVAS_PIN}-uid$(id -u)-gid$(id -g) $(id -u):$(id -g)}"
+    if [ -n "${STUB_DOCKER_LAND_MARK:-}" ] && [ -f "${STUB_DOCKER_LAND_MARK}" ]; then
+      printf '%s\n' "factory/agent-canvas:${STUB_CANVAS_PIN}-uid$(id -u)-gid$(id -g) $(id -u):$(id -g)"
+    else
+      printf '%s\n' "${STUB_DOCKER_IDENTITY:-factory/agent-canvas:${STUB_CANVAS_PIN}-uid$(id -u)-gid$(id -g) $(id -u):$(id -g)}"
+    fi
     exit 0
     ;;
   *inspect*".Source"*)
@@ -400,6 +438,17 @@ case "$*" in
     ;;
   *inspect*)
     echo "running"
+    exit 0
+    ;;
+  *factory/agent-canvas:*)
+    # STUB_DOCKER_LAND_MARK=path: a build/run touching the local pinned
+    # canvas image writes the mark; the sync cases consult it via the
+    # identity and ps -a probes above before re-checking the drift.
+    # Kept last: the tar and migrate-ownership docker runs carry "$IMAGE"
+    # in their args too, so this branch must never shadow theirs.
+    if [ -n "${STUB_DOCKER_LAND_MARK:-}" ]; then
+      : > "${STUB_DOCKER_LAND_MARK}"
+    fi
     exit 0
     ;;
   *)
@@ -819,6 +868,21 @@ case_director_drift() {
   local rc=$?
   check_rc 0 "${rc}" "drift path exits 0"
   check_contains "${CASE_HOME}/out.log" "NOTE installed version differs from pinned ${DIRECTOR_PIN}" "drift note names the pin"
+  check_not_contains "${STUB_LOG}" "raw.githubusercontent.com" "no installer download without FORCE_DIRECTOR"
+  finish_case
+}
+
+case_director_force_reinstall() {
+  new_case
+  stub_curl
+  stub_director
+  STUB_DIRECTOR_VERSION_OUTPUT="director version v1.20.0" FORCE_DIRECTOR=1 bash "${ROOT}/opencode/setup-director.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "FORCE_DIRECTOR reinstall exits 0"
+  check_contains "${CASE_HOME}/out.log" "FORCE_DIRECTOR=1" "force message"
+  check_contains "${STUB_LOG}" "fake-director-installer args: --version ${DIRECTOR_PIN}" "installer receives the pinned version"
+  check_contains "${STUB_LOG}" "director install --opencode" "wires opencode after reinstall"
+  check_contains "${CASE_HOME}/out.log" "Director is set up" "setup completes"
   finish_case
 }
 
@@ -1773,6 +1837,197 @@ case_banner_make_help() {
   finish_case
 }
 
+# --- sync cases (sync.sh / make sync) ---------------------------------------
+
+case_sync_all_aligned() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "sync exits 0 when every component matches the pins"
+  check_contains "${CASE_HOME}/out.log" "sync: all components at the pinned versions (open ${OPENCODE_PIN} / director ${DIRECTOR_PIN} / canvas ${CANVAS_PIN})" "final line names all three pins"
+  check_not_contains "${CASE_HOME}/out.log" "aligning" "no fix routes run when already aligned"
+  finish_case
+}
+
+case_sync_opencode_drift() {
+  new_case
+  stub_curl
+  stub_dpkg
+  stub_sudo
+  stub_opencode
+  stub_director
+  stub_docker
+  export STUB_OPENCODE_VERSION="1.2.3"
+  export STUB_LAND_OPENCODE=1
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "sync aligns a drifted opencode"
+  check_contains "${CASE_HOME}/out.log" "[opencode] drift: 1.2.3 differs from pinned ${OPENCODE_PIN}" "opencode drift is reported"
+  check_contains "${CASE_HOME}/out.log" "[opencode] aligning to ${OPENCODE_PIN} (FORCE_OPENCODE=1; isolated from the other components)..." "opencode fix route is used"
+  check_not_contains "${CASE_HOME}/out.log" "aligning to ${DIRECTOR_PIN}" "director is not reinstalled"
+  check_contains "${STUB_LOG}" "fake-opencode-installer landed" "fake installer lands the pinned binary"
+  check_contains "${CASE_HOME}/out.log" "sync: all components at the pinned versions" "re-check confirms the alignment"
+  finish_case
+}
+
+case_sync_director_drift() {
+  new_case
+  stub_curl
+  stub_dpkg
+  stub_sudo
+  stub_opencode
+  stub_director
+  stub_docker
+  export STUB_DIRECTOR_VERSION_OUTPUT="director version v1.20.0"
+  export STUB_LAND_DIRECTOR=1
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "sync aligns a drifted director"
+  check_contains "${CASE_HOME}/out.log" "[director] drift: director version v1.20.0 differs from pinned ${DIRECTOR_PIN}" "director drift is reported"
+  check_contains "${CASE_HOME}/out.log" "[director] aligning to ${DIRECTOR_PIN} (FORCE_DIRECTOR=1)..." "director fix route is used"
+  check_not_contains "${CASE_HOME}/out.log" "aligning to ${OPENCODE_PIN}" "opencode is not reinstalled"
+  check_contains "${STUB_LOG}" "fake-director-installer landed" "fake installer lands the pinned director"
+  check_contains "${CASE_HOME}/out.log" "sync: all components at the pinned versions" "re-check confirms the alignment"
+  finish_case
+}
+
+case_sync_canvas_up() {
+  new_case
+  stub_curl
+  stub_docker
+  stub_setfacl
+  stub_getfacl
+  stub_opencode
+  stub_director
+  mkdir -p "${CASE_HOME}/src/github.com/mlhamel"
+  export STUB_DOCKER_LAND_MARK="${CASE_HOME}/canvas-land-mark"
+  bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "sync brings the Canvas up when no container exists"
+  check_contains "${CASE_HOME}/out.log" "[canvas] drift: no openhands-canvas container" "canvas absence is reported"
+  check_contains "${CASE_HOME}/out.log" "[canvas] aligning: no container, bringing the Canvas up..." "canvas up route is used"
+  check_contains "${STUB_LOG}" "docker build" "pinned canvas image is built"
+  check_contains "${STUB_LOG}" "docker start openhands-canvas" "the landed container is started"
+  check_contains "${CASE_HOME}/out.log" "sync: all components at the pinned versions" "re-check confirms the alignment"
+  finish_case
+}
+
+case_sync_canvas_restart() {
+  new_case
+  stub_curl
+  stub_docker
+  stub_setfacl
+  stub_getfacl
+  stub_opencode
+  stub_director
+  mkdir -p "${CASE_HOME}/src/github.com/mlhamel"
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  export STUB_DOCKER_IDENTITY="old-image openhands"
+  export STUB_DOCKER_LAND_MARK="${CASE_HOME}/canvas-land-mark"
+  bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "sync recreates a drifted canvas container"
+  check_contains "${CASE_HOME}/out.log" "[canvas] drift: container is 'old-image openhands'" "identity drift is reported"
+  check_contains "${CASE_HOME}/out.log" "[canvas] aligning: recreating the container from the pinned image (restart)..." "restart route is used"
+  check_contains "${STUB_LOG}" "docker stop openhands-canvas" "old container is stopped"
+  check_contains "${STUB_LOG}" "docker rm openhands-canvas" "old container is removed"
+  check_contains "${STUB_LOG}" "docker build" "pinned image is rebuilt"
+  check_contains "${STUB_LOG}" "docker start openhands-canvas" "the container comes back on the pinned image"
+  check_contains "${CASE_HOME}/out.log" "sync: all components at the pinned versions" "re-check confirms the alignment"
+  finish_case
+}
+
+case_sync_check_aligned() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  bash "${ROOT}/sync.sh" --check > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "--check exits 0 when aligned"
+  check_contains "${CASE_HOME}/out.log" "sync: all components at the pinned versions" "final line still summarizes the pins"
+  check_not_contains "${CASE_HOME}/out.log" "aligning" "--check applies no fixes"
+  check_not_contains "${STUB_LOG}" "fake-director-installer" "--check runs no installers"
+  finish_case
+}
+
+case_sync_check_drift() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  export STUB_OPENCODE_VERSION="1.2.3"
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  bash "${ROOT}/sync.sh" --check > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 1 "${rc}" "--check exits 1 on drift"
+  check_contains "${CASE_HOME}/out.log" "sync --check: drift detected (no fixes applied; re-run make sync to align)" "report-only verdict names the no-fixes behavior"
+  check_contains "${CASE_HOME}/out.log" "[opencode] drift: 1.2.3 differs from pinned ${OPENCODE_PIN}" "the drift itself is named"
+  check_not_contains "${CASE_HOME}/out.log" "aligning" "--check applies no fixes"
+  check_not_contains "${STUB_LOG}" "fake-opencode-installer" "--check runs no installers"
+  finish_case
+}
+
+case_sync_docker_missing() {
+  new_case
+  stub_opencode
+  stub_director
+  # docker must be genuinely unresolvable for sync.sh's `command -v docker`
+  # gate, but path_without docker drops /usr/bin wholesale — including the
+  # id/grep/head sync.sh itself needs. Mirror /usr/bin (minus docker) into an
+  # overlay dir and keep it ahead of the pruned search path.
+  local no_docker_bin="${CASE_HOME}/bin-no-docker"
+  mkdir -p "${no_docker_bin}"
+  for entry in /usr/bin/*; do
+    case "${entry##*/}" in docker) continue ;; esac
+    ln -s "${entry}" "${no_docker_bin}/"
+  done
+  PATH="${no_docker_bin}:$(path_without docker)" bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "a missing docker never fails a sync"
+  check_contains "${CASE_HOME}/out.log" "[canvas] SKIP docker not available — skipping (a broken sync never breaks a session)" "canvas skip is announced"
+  check_not_contains "${CASE_HOME}/out.log" "aligning" "nothing is fixed for a missing docker"
+  check_contains "${CASE_HOME}/out.log" "sync: all components at the pinned versions" "sync still succeeds"
+  finish_case
+}
+
+case_sync_still_drifting() {
+  new_case
+  stub_curl
+  stub_dpkg
+  stub_sudo
+  stub_opencode
+  stub_director
+  stub_docker
+  export STUB_OPENCODE_VERSION="1.2.3"
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 1 "${rc}" "a fix that does not land is a failure"
+  check_contains "${STUB_LOG}" "fake-opencode-installer args" "the fix attempted a reinstall"
+  check_not_contains "${STUB_LOG}" "fake-opencode-installer landed" "the installer did not land a binary"
+  check_contains "${CASE_HOME}/out.log" "sync: components are still drifting after the fixes" "the honest verdict is reported"
+  check_not_contains "${CASE_HOME}/out.log" "sync: all components at the pinned versions" "no success line on failure"
+  finish_case
+}
+
+case_sync_invalid_args() {
+  new_case
+  bash "${ROOT}/sync.sh" --oops > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 2 "${rc}" "an unknown flag is rejected with exit 2"
+  check_contains "${CASE_HOME}/out.log" "usage:" "usage line is printed"
+  check_contains "${CASE_HOME}/out.log" "[--check]" "usage documents --check"
+  finish_case
+}
+
 # --- runner -----------------------------------------------------------------
 
 run_case() {
@@ -1818,6 +2073,7 @@ run_case "setup-packages-darwin-bundle-fail" case_setup_packages_darwin_bundle_f
 run_case "setup-packages-darwin-skip" case_setup_packages_darwin_skip
 run_case "director-skip-pinned" case_director_skip_pinned
 run_case "director-drift" case_director_drift
+run_case "director-force-reinstall" case_director_force_reinstall
 run_case "director-fresh" case_director_fresh
 run_case "director-skip" case_director_skip
 run_case "director-darwin" case_director_darwin
@@ -1866,6 +2122,17 @@ run_case "banner-nontty-silent" case_banner_nontty_silent
 run_case "banner-tty-renders" case_banner_tty_renders
 run_case "banner-guard-shows-once" case_banner_guard_shows_once
 run_case "banner-make-help" case_banner_make_help
+
+run_case "sync-all-aligned" case_sync_all_aligned
+run_case "sync-opencode-drift" case_sync_opencode_drift
+run_case "sync-director-drift" case_sync_director_drift
+run_case "sync-canvas-up" case_sync_canvas_up
+run_case "sync-canvas-restart" case_sync_canvas_restart
+run_case "sync-check-aligned" case_sync_check_aligned
+run_case "sync-check-drift" case_sync_check_drift
+run_case "sync-docker-missing" case_sync_docker_missing
+run_case "sync-still-drifting" case_sync_still_drifting
+run_case "sync-invalid-args" case_sync_invalid_args
 
 echo "shell tests: ${PASS_COUNT} passed, ${FAIL_COUNT} failed, ${SKIP_COUNT} skipped"
 if [ "${FAIL_COUNT}" -gt 0 ]; then
