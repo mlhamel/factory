@@ -11,12 +11,15 @@
 # directly. The harness previously surfaced a missing +x on these three
 # scripts (they were mode 644 in git, so direct execution failed 126 on a
 # fresh clone); that was fixed on this branch by commit 4a1eec9d ("fix:
-# restore executable bit on bootstrap scripts"). See test/README.md.
+# restore executable bit on bootstrap scripts"). See test/README.md. The
+# exec-bits case keeps every tracked script guarded now: the GitHub API
+# commits behind the web UI's PRs cannot record mode changes, so +x is
+# lost again whenever a PR flow rewrites a file.
 #
 # The bin/oc-tokens cases are a variant on the recipe: instead of stub
 # binaries they build a real SQLite database with python3 so the script's
-# SQL reporting runs end to end. bin/oc-tokens is also mode 644 in git,
-# hence the same `bash` invocation.
+# SQL reporting runs end to end. bin/oc-tokens is invoked via `bash` so the
+# suite never depends on its file mode; the exec-bits case guards the mode.
 #
 #   bash test/shell/run.sh           # run everything
 #   bash test/shell/run.sh ollama    # only cases matching "ollama"
@@ -3026,6 +3029,58 @@ run_case() {
   fi
 }
 
+# --- repo hygiene: tracked scripts keep their executable bit ----------------
+
+case_exec_bits() {
+  new_case
+  # The web UI merges PRs through GitHub API commits, which cannot record
+  # file modes: status.sh, opencode/gh-app.sh and openhands/bin/gh-app-token
+  # were all committed at 100644 and broke their make rules on fresh clones.
+  # Rules: every tracked script (first line is a shebang) must agree with
+  # the worktree — executable in git iff executable on disk; scripts
+  # outside test/ and eval/ may be invoked directly (make rules and
+  # setup.sh run scripts straight from the repo) and must be tracked
+  # 100755. 24 tracked scripts today; the floor catches
+  # a silently broken discovery rather than passing vacuously.
+  local f first mode ux gx found=0
+  while IFS= read -r f; do
+    [ -n "${f}" ] || continue
+    IFS= read -r first < "${ROOT}/${f}" || true
+    case "${first}" in '#!'*) ;; *) continue ;; esac
+    found=$((found + 1))
+    mode="$(git -C "${ROOT}" ls-files -s -- "${f}" | awk '{print $1}')"
+    if [ -z "${mode}" ]; then
+      echo "  FAIL: ${f}: shebang script is not tracked by git" >&2
+      CASE_FAILED=1
+      continue
+    fi
+    ux=0; [ -x "${ROOT}/${f}" ] && ux=1
+    gx=0; [ "${mode}" = "100755" ] && gx=1
+    if [ "${ux}" -ne "${gx}" ]; then
+      if [ "${ux}" -eq 1 ]; then
+        echo "  FAIL: ${f}: +x on disk but git tracks ${mode} — the next PR strips it again (git add the file)" >&2
+      else
+        echo "  FAIL: ${f}: git tracks ${mode} but the file lost +x on disk — chmod +x" >&2
+      fi
+      CASE_FAILED=1
+    fi
+    case "${f}" in
+      test/*|eval/*) ;;
+      *)
+        if [ "${gx}" -eq 0 ]; then
+          echo "  FAIL: ${f}: tracked ${mode} — scripts outside test/ and eval/ are invoked directly and must be 100755" >&2
+          CASE_FAILED=1
+        fi
+        ;;
+    esac
+  done < <(git -C "${ROOT}" grep -I -l -- '^#!')
+  if [ "${found}" -lt 20 ]; then
+    echo "  FAIL: exec-bit scan found only ${found} tracked scripts — discovery looks broken" >&2
+    CASE_FAILED=1
+  fi
+  finish_case
+}
+
 run_case "ollama-happy" case_ollama_happy
 run_case "ollama-local-fail" case_ollama_local_fail
 run_case "ollama-cloud-fail" case_ollama_cloud_fail
@@ -3157,6 +3212,7 @@ run_case "web-status-down" case_web_status_down
 run_case "web-uninstall" case_web_uninstall
 run_case "web-help" case_web_help
 run_case "web-invalid-args" case_web_invalid_args
+run_case "exec-bits" case_exec_bits
 
 echo "shell tests: ${PASS_COUNT} passed, ${FAIL_COUNT} failed, ${SKIP_COUNT} skipped"
 if [ "${FAIL_COUNT}" -gt 0 ]; then

@@ -15,6 +15,7 @@ bash test/shell/run.sh ollama        # only cases matching "ollama"
 bash test/shell/run.sh oc-tokens     # only oc-tokens cases (real SQLite fixture)
 bash test/shell/run.sh oh-fix        # only oh-fix cases (ownership fixtures)
 bash test/shell/run.sh openhands     # only openhands cases (stub docker)
+bash test/shell/run.sh exec-bits     # only the exec-bit guard on tracked scripts
 bash test/shell/openhands-docker.sh  # opt-in: real Docker, disposable Git/state fixtures
 ```
 
@@ -107,7 +108,7 @@ does not mount real projects/state/keys, and is not part of `make test`.
 
 Each case runs the real script with a scratch HOME and stub binaries on
 PATH: no sudo, no apt, no network, no model downloads. Stubs log every
-invocation to `$STUB_LOG`. Cases (55):
+invocation to `$STUB_LOG`. Cases (127):
 
 - `setup-ollama.sh`: happy path (local pull + cloud manifest), local
   pull failure aborts, cloud failure is a warning with the `ollama signin`
@@ -178,6 +179,15 @@ invocation to `$STUB_LOG`. Cases (55):
   unavailable). The Docker steps themselves
   are not covered here — the first live run on the Framework is the real
   test.
+- `exec-bits`: every tracked script (file whose first line is a shebang)
+  keeps its executable bit — the git-tracked mode and the worktree bit
+  must agree, and scripts outside `test/` and `eval/` must be tracked
+  100755 (make rules and `setup.sh` may run any of them directly, so they
+  are all held to that bar; test/ and eval/ fixtures are invoked via
+  `bash`/`node`, needing only the agreement check). Guards against
+  GitHub API commits, which cannot record file modes: `status.sh`,
+  `opencode/gh-app.sh` and `openhands/bin/gh-app-token` were all merged
+  at 644 and broke their make targets on a fresh clone.
 
 Scripts are invoked via `bash` on purpose: it keeps the harness working
 regardless of file modes, and `setup.sh` itself invokes the other two
@@ -186,5 +196,4 @@ directly. The harness surfaced a missing `+x` on these three scripts (mode
 was fixed on this branch by the mode-only commit `4a1eec9d` — a kind of
 commit the GitHub API used for this PR cannot produce, which is also the
 probable cause of the original loss (PR #2 was pushed through the API).
-`opencode/bin/oc-tokens` and `opencode/bin/oh-fix` are still mode 644 in git, so their cases invoke them
-the same way.
+The `exec-bits` case keeps the whole repo guarded now.
