@@ -1,0 +1,32 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "customManagers": [
+    {
+      "customType": "regex",
+      "datasourceTemplate": "npm",
+      "depNameTemplate": "@opencode/cli",
+      "managerFilePatterns": ["/^versions\\.env$/"],
+      "matchStrings": [
+        "export OPENCODE_VERSION=\"[^\"]*?(?<currentValue>\\d+\\.\\d+\\.\\d+)[^\"]*\""
+      ]
+    },
+    {
+      "customType": "regex",
+      "datasourceTemplate": "github-releases",
+      "depNameTemplate": "colinsurprenant/director",
+      "managerFilePatterns": ["/^versions\\.env$/"],
+      "matchStrings": [
+        "export DIRECTOR_VERSION=\"[^\"]*?(?<currentValue>v\\d+\\.\\d+\\.\\d+)[^\"]*\""
+      ]
+    },
+    {
+      "customType": "regex",
+      "datasourceTemplate": "docker",
+      "depNameTemplate": "ghcr.io/openhands/agent-canvas",
+      "managerFilePatterns": ["/^versions\\.env$/"],
+      "matchStrings": [
+        "export AGENT_CANVAS_VERSION=\"[^\"]*?(?<currentValue>\\d+\\.\\d+\\.\\d+)[^\"]*\""
+      ]
+    }
+  ]
+}
