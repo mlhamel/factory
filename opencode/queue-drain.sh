@@ -7,10 +7,11 @@ set -euo pipefail
 # oldest issue labeled `agent-ready`, claims it (`agent-working`), and
 # launches one headless `opencode run` session for it — one task at a
 # time, behind a lock, with a timeout. The agent session pushes its
-# branch and opens the PR with `Closes #N`; the issue closes at merge.
-# The drainer never merges, never force-pushes, and never re-labels
-# anything except to `needs-human` when the session fails or finishes
-# without opening a PR.
+# branch and opens the PR with `Closes #N`, swapping `agent-working`
+# for `agent-done` the moment the PR is open — the issue still closes
+# at merge. The drainer never merges, never force-pushes, and never
+# re-labels anything except to `needs-human` when the session fails
+# or finishes without opening a PR.
 #
 #   opencode/queue-drain.sh run        one drain pass (what the timer runs)
 #   opencode/queue-drain.sh install    install the systemd service + timer
@@ -257,6 +258,7 @@ Rules for this session:
 - The issue body carries acceptance-criteria checkboxes. As each criterion is implemented AND verified, check its box: fetch the current body with gh-app-token gh issue view ${n} --json body, flip only each done criterion's - [ ] to - [x], and write the body back with gh-app-token gh issue edit ${n} --body ..., preserving everything else byte-for-byte. Do this as each criterion lands, or at the latest before opening the pull request.
 - Never check a box speculatively or for work that was only attempted: leave unchecked everything that is not implemented and verified. If the body edit fails, say so in your final comment instead of silently skipping it.
 - When the work is done, push the branch and open a pull request with Closes #${n} in the body, then comment the PR URL on issue #${n}.
+- The moment that pull request is open, swap the label to hand the review over to the human: gh-app-token gh issue edit ${n} --remove-label agent-working --add-label agent-done. Apply agent-done only once the PR exists — if you never get to open one, the issue keeps agent-working or the drainer moves it to needs-human, never agent-done.
 - If you cannot finish — missing information, a decision only the human can make — comment on issue #${n} exactly what you tried and what is missing, label the issue needs-human, and stop. Do not loop, do not force-push, do not merge, do not re-label anything else.
 - Never merge. Merging is the human's action.
 PROMPT_EOF
