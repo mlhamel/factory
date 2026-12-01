@@ -4338,6 +4338,50 @@ case_queue_drain_review_not_queue_pr() {
   finish_case
 }
 
+case_queue_drain_review_advance_fails() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  printf 'x' > "${CASE_HOME}/state-dir-blocked"
+  QUEUE_DRAIN_REVIEW_STATE_FILE="${CASE_HOME}/state-dir-blocked/state.json" \
+    STUB_GH_PR_NUMBERS=99 STUB_GH_REVIEW_COMMENTS="${review_human_comment}" \
+    bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "a pass whose review watermark write fails exits 0"
+  check_contains "${CASE_HOME}/out.log" "could not write the watermark for PR #99" "the failed watermark write is reported"
+  check_not_contains "${STUB_LOG}" "opencode run" "no session runs when the watermark write fails"
+  check_empty "${CASE_HOME}/state-dir-blocked/state.json" "the state file stays untouched when the write fails"
+  finish_case
+}
+
+# The pre-existing state file must survive a failed watermark write that
+# happens AFTER mkdir succeeds: a read-only state directory makes mktemp
+# fail, and the previously written watermark must still be there.
+case_queue_drain_review_advance_state_preserved() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  mkdir "${CASE_HOME}/state-ro"
+  printf '{\n  "99": "2026-11-01T10:00:00Z",\n  "__sentinel__": null\n}\n' \
+    > "${CASE_HOME}/state-ro/state.json"
+  chmod 555 "${CASE_HOME}/state-ro"
+  QUEUE_DRAIN_REVIEW_STATE_FILE="${CASE_HOME}/state-ro/state.json" \
+    STUB_GH_PR_NUMBERS=99 STUB_GH_REVIEW_COMMENTS="${review_human_comment}" \
+    bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  chmod u+w "${CASE_HOME}/state-ro"
+  check_rc 0 "${rc}" "a pass whose watermark write fails on a read-only dir exits 0"
+  check_contains "${CASE_HOME}/out.log" "could not write the watermark for PR #99" "the failed watermark write is reported"
+  check_not_contains "${STUB_LOG}" "opencode run" "no session runs when the watermark write fails"
+  check_contains "${CASE_HOME}/state-ro/state.json" '"99": "2026-11-01T10:00:00Z"' "the pre-existing watermark survives the failed write"
+  check_not_contains "${CASE_HOME}/state-ro/state.json" "2026-12-01T10:00:00Z" "the new timestamp is not written over the old one"
+  finish_case
+}
+
 case_sync_queue_drain_absent() {
   new_case
   stub_opencode
@@ -4675,6 +4719,8 @@ run_case "queue-drain-review-needs-human" case_queue_drain_review_needs_human
 run_case "queue-drain-review-manual" case_queue_drain_review_manual
 run_case "queue-drain-review-unstartable" case_queue_drain_review_unstartable
 run_case "queue-drain-review-not-queue-pr" case_queue_drain_review_not_queue_pr
+run_case "queue-drain-review-advance-fails" case_queue_drain_review_advance_fails
+run_case "queue-drain-review-advance-state-preserved" case_queue_drain_review_advance_state_preserved
 run_case "sync-queue-drain-absent" case_sync_queue_drain_absent
 run_case "sync-queue-drain-unit-outdated" case_sync_queue_drain_unit_outdated
 run_case "sync-queue-drain-down" case_sync_queue_drain_down

@@ -466,18 +466,31 @@ review_watermark() {
 # is consumed the moment a session is launched over it, so a crashed
 # review session never replays its comments. The file keeps one
 # "PR": "timestamp" line per PR plus a __sentinel__ pair, which keeps
-# the comma bookkeeping static; a corrupt file is rewritten fresh.
+# the comma bookkeeping static; a corrupt file is rewritten fresh. The
+# rewrite is atomic: the content lands in a scratch file created with
+# mktemp in the same directory and is moved into place only when the
+# whole rewrite succeeded — any failure leaves the previous state file
+# untouched, removes the scratch file, and returns nonzero.
 review_advance() {
-  local tmp="${REVIEW_STATE_FILE}.tmp"
-  mkdir -p "$(dirname "${REVIEW_STATE_FILE}")"
-  if [ ! -f "${REVIEW_STATE_FILE}" ] || ! grep -q '"__sentinel__"' "${REVIEW_STATE_FILE}"; then
-    printf '{\n  "%s": "%s",\n  "__sentinel__": null\n}\n' "$1" "$2" > "${tmp}"
-  elif grep -q "^  \"${1}\": " "${REVIEW_STATE_FILE}"; then
-    sed "s|\"${1}\": \"[^\"]*\"|\"${1}\": \"${2}\"|" "${REVIEW_STATE_FILE}" > "${tmp}"
-  else
-    sed "s|\"__sentinel__\": null|\"${1}\": \"${2}\",\\n  \"__sentinel__\": null|" "${REVIEW_STATE_FILE}" > "${tmp}"
+  local tmp=""
+  mkdir -p "$(dirname "${REVIEW_STATE_FILE}")" || return 1
+  tmp="$(mktemp "${REVIEW_STATE_FILE}.tmp.XXXXXX")" || return 1
+  if ! {
+    if [ ! -f "${REVIEW_STATE_FILE}" ] || ! grep -q '"__sentinel__"' "${REVIEW_STATE_FILE}"; then
+      printf '{\n  "%s": "%s",\n  "__sentinel__": null\n}\n' "$1" "$2"
+    elif grep -q "^  \"${1}\": " "${REVIEW_STATE_FILE}"; then
+      sed "s|\"${1}\": \"[^\"]*\"|\"${1}\": \"${2}\"|" "${REVIEW_STATE_FILE}"
+    else
+      sed "s|\"__sentinel__\": null|\"${1}\": \"${2}\",\\n  \"__sentinel__\": null|" "${REVIEW_STATE_FILE}"
+    fi
+  } > "${tmp}"; then
+    rm -f -- "${tmp}"
+    return 1
   fi
-  mv -f "${tmp}" "${REVIEW_STATE_FILE}"
+  if ! mv -f -- "${tmp}" "${REVIEW_STATE_FILE}"; then
+    rm -f -- "${tmp}"
+    return 1
+  fi
 }
 
 # review_filter_human prints the PR's review input records authored by
