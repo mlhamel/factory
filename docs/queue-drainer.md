@@ -125,6 +125,28 @@ when it drifted, and skips the whole section when the drainer is not
 installed (`SKIP_QUEUE_DRAIN=1`). `make status` has a `queue drain`
 row.
 
+## Observing the drainer
+
+The report commands read the labels and the session-log directory, so
+you can see where every issue stands without leaving the terminal:
+
+```bash
+make queue-drain-list            # one row per issue: working, done, broken
+make queue-drain-logs            # tail -f the newest session log
+make queue-drain-logs ISSUE=12   # tail -f the newest log of one issue
+make queue-drain-show ISSUE=12   # one issue: labels, PR, log tail, timestamps
+```
+
+`list` groups the issue board into the three drainer states —
+`agent-working` (🔄, running since the newest session log was started),
+`agent-done` (✅, done since the PR that links the issue was created)
+and `needs-human` (❌, broken since the label was applied, falling back
+to the newest log's mtime). `show <N>` prints what the drainer knows
+about one issue: the current labels, the linked PR with its state, the
+newest log with its last 15 lines, and those same timestamps.
+Timestamps render as UTC `YYYY-MM-DD HH:MM`; anything the drainer
+cannot determine prints `unknown`.
+
 ## When something is stuck
 
 - **Issue sits in `agent-working` with no PR.** Read the drainer's

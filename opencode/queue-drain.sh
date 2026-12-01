@@ -20,6 +20,9 @@ set -euo pipefail
 #   opencode/queue-drain.sh run        one drain pass (what the timer runs)
 #   opencode/queue-drain.sh install    install the systemd service + timer
 #   opencode/queue-drain.sh status     timer state + queue counts (report, always exits 0)
+#   opencode/queue-drain.sh list       one row per working/done/broken issue (report)
+#   opencode/queue-drain.sh logs [N]   tail -f the newest (or per-issue) session log
+#   opencode/queue-drain.sh show N     what the drainer knows about issue N (report)
 #   opencode/queue-drain.sh uninstall  disable + remove the units (keeps the logs)
 #   opencode/queue-drain.sh clean      list stuck claims (reap only with --apply)
 #   opencode/queue-drain.sh --help     this help
@@ -221,8 +224,8 @@ issue_body() {
 }
 
 claim_issue() {
-  gh_app issue edit "$1" --repo "${REPO}" --remove-label agent-ready --add-label agent-working
   gh_app issue comment "$1" --repo "${REPO}" --body "Queue drainer picked this up — an agent session is working it now."
+  gh_app issue edit "$1" --repo "${REPO}" --remove-label agent-ready --add-label agent-working
 }
 
 block_issue() {
@@ -234,9 +237,9 @@ block_issue() {
 # comments the evidence. The comment tells the human how to retry —
 # relabeling to agent-ready is a human action, never the drainer's.
 reap_issue() {
-  local n="$1" since="$2"
+  local n="$1" since="$2" evidence="$3"
   gh_app issue edit "${n}" --repo "${REPO}" --remove-label agent-working --add-label needs-human || return 1
-  gh_app issue comment "${n}" --repo "${REPO}" --body "Queue drainer reap: session gone, log quiet since ${since} — relabel \`agent-ready\` to retry"
+  gh_app issue comment "${n}" --repo "${REPO}" --body "Queue drainer reap: session gone, ${evidence} — relabel \`agent-ready\` to retry"
 }
 
 # working_issues prints the open agent-working issue numbers, or
@@ -270,10 +273,22 @@ claim_age() {
     2>/dev/null || printf '%s\n' -1
 }
 
+# working_label_age prints the epoch second issue N was most recently
+# labeled agent-working (each --paginate page's matches emit their
+# epochs, the global max is taken outside so a fully-matched page
+# cannot mask or shadow another) — the evidence of last resort for a
+# claim with neither a session log nor a claim comment.
+working_label_age() {
+  gh_app api "repos/${REPO}/issues/$1/events" --paginate \
+    --jq '.[] | select(.event == "labeled" and .label.name == "agent-working") | (.created_at | fromdateiso8601)' \
+    2>/dev/null | sort -n | tail -n 1 || true
+}
+
 # reap_stale_issues MODE finds agent-working issues whose claim is
 # stale — no live session process references the issue (the prompt's
 # "working GitHub issue #N") and its newest session log (or claim
-# comment, with no log) has been quiet longer than REAP_STALE_MINUTES
+# comment, with no log, or the agent-working label event, with
+# neither) has been quiet longer than REAP_STALE_MINUTES
 # (default 120) — and, in apply mode, relabels them needs-human with a
 # comment; list mode only reports what apply would do. It reaps never
 # blindly and never fatally: a missing pgrep, a bad threshold, an
@@ -281,7 +296,7 @@ claim_age() {
 # line, and apply mode runs under the caller's pass lock so it cannot
 # race a drain.
 reap_stale_issues() {
-  local mode="${1:-apply}" n="" mt="" age="" since=""
+  local mode="${1:-apply}" n="" mt="" age="" since="" lt="" evidence=""
   if ! command -v "${REAP_PGREP}" >/dev/null 2>&1; then
     log "reap: pgrep not found — skipping the stuck-claim check"
     return 0
@@ -310,19 +325,31 @@ reap_stale_issues() {
     if [ -n "${mt}" ]; then
       age=$(( $(date +%s) - mt ))
       since="$(date -u -d "@${mt}" '+%Y-%m-%d %H:%M UTC')"
+      evidence="log quiet since ${since}"
     else
       age="$(claim_age "${n}")"
       case "${age}" in
         -1)
-          log "reap: issue #${n} has no session log and no claim comment — leaving it alone"
-          continue
+          lt="$(working_label_age "${n}")"
+          case "${lt}" in
+            ''|*[!0-9]*)
+              log "reap: issue #${n} has no session log, no claim comment and no agent-working label event — leaving it alone"
+              continue
+              ;;
+          esac
+          age=$(( $(date +%s) - lt ))
+          since="$(date -u -d "@${lt}" '+%Y-%m-%d %H:%M UTC')"
+          evidence="claim labeled since ${since}"
           ;;
         ''|*[!0-9]*)
           log "reap: issue #${n}'s claim age is unresolvable — leaving it alone"
           continue
           ;;
+        *)
+          since="$(date -u -d "@$(( $(date +%s) - age ))" '+%Y-%m-%d %H:%M UTC')"
+          evidence="claim comment since ${since}"
+          ;;
       esac
-      since="$(date -u -d "@$(( $(date +%s) - age ))" '+%Y-%m-%d %H:%M UTC')"
     fi
     if [ "${age}" -lt $(( REAP_STALE_MINUTES * 60 )) ]; then
       log "reap: issue #${n} quiet ${age}s (under the stale threshold) — leaving it alone"
@@ -332,7 +359,7 @@ reap_stale_issues() {
       log "reap: issue #${n} is stuck (quiet since ${since}) — --apply would relabel it needs-human and comment the reap"
       continue
     fi
-    if reap_issue "${n}" "${since}"; then
+    if reap_issue "${n}" "${since}" "${evidence}"; then
       log "reap: issue #${n} relabeled needs-human (quiet since ${since}) — relabel it agent-ready to retry"
     else
       log "reap: WARNING could not relabel issue #${n} — leaving it alone; the drain continues"
@@ -389,6 +416,10 @@ Rules for this session:
 - The summary is a summary, not a dump: never paste the session log into the comment — the full log lives in the Issue Artifact (see #72).
 - The moment that pull request is open, swap the label to hand the review over to the human: gh-app-token gh issue edit ${n} --remove-label agent-working --add-label agent-done. Apply agent-done only once the PR exists — if you never get to open one, the issue keeps agent-working or the drainer moves it to needs-human, never agent-done.
 - If you cannot finish — missing information, a decision only the human can make — comment on issue #${n} exactly what you tried and what is missing, label the issue needs-human, and stop. Do not loop, do not force-push, do not merge, do not re-label anything else.
+- If during the task you discover something out of scope that genuinely deserves attention, you MUST file it as a new GitHub issue in the same repo with gh-app-token gh issue create --repo ${REPO}, instead of ignoring it or folding it into the current task.
+- The bar for a discovery issue: real bugs (wrong behavior, crashes, data-loss risk), security issues, broken invariants, things that will bite later. NOT worth an issue: style nits, minor refactor ideas, vague "could be improved" thoughts, anything an existing open issue already covers.
+- Anti-spam: search the open issues first (gh-app-token gh issue list --repo ${REPO} and gh-app-token gh search issues --repo ${REPO}) and, if one already covers it, link the existing issue from the summary comment instead of creating a duplicate. If in doubt whether it meets the bar, mention it in the summary comment on issue #${n} (see #77) instead of creating an issue. Note discoveries as they come up, but file them at wrap-up together with the PR and the summary, so the main task keeps the focus.
+- A discovery issue follows the agent-task template (Context, Task, Acceptance criteria, Constraints, Out of scope), with at minimum a clear title, the context (what was found, where, how to reproduce), the impact, and a concrete suggestion. Create it WITHOUT labels — triage owns labels.
 - Never merge. Merging is the human's action.
 PROMPT_EOF
 }
@@ -561,10 +592,288 @@ cmd_uninstall() {
   printf 'queue-drain: removed (logs kept: %s)\n' "${LOG_DIR}"
 }
 
+# log_stamp pulls the timestamp out of a session log filename
+# (issue-12-20261130-091500.log -> 20261130-091500).
+log_stamp() {
+  local tail=""
+  tail="${1##*/}"
+  tail="${tail#issue-}"
+  tail="${tail#*-}"
+  printf '%s\n' "${tail%%.log}"
+}
+
+# stamp_to_display renders a filename stamp as UTC YYYY-MM-DD HH:MM, or
+# unknown when the arg is not a stamp.
+stamp_to_display() {
+  case "$1" in
+    [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9])
+      printf '%s-%s-%s %s:%s\n' "${1:0:4}" "${1:4:2}" "${1:6:2}" "${1:9:2}" "${1:11:2}"
+      ;;
+    *) printf 'unknown\n' ;;
+  esac
+}
+
+# iso_to_display renders a GitHub ISO timestamp as UTC YYYY-MM-DD HH:MM.
+iso_to_display() {
+  local out=""
+  out="$(date -u -d "$1" '+%Y-%m-%d %H:%M' 2>/dev/null || true)"
+  if [ -n "${out}" ]; then
+    printf '%s\n' "${out}"
+    return 0
+  fi
+  case "$1" in
+    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*)
+      if [ "${#1}" -ge 16 ]; then
+        printf '%s\n' "${1:0:10} ${1:11:5}"
+        return 0
+      fi
+      ;;
+  esac
+  printf 'unknown\n'
+}
+
+# newest_log_in_dir prints the newest session log for one issue in DIR.
+# Retries name their files with a later stamp, so the lexically last
+# match wins (zero-padded stamps sort chronologically).
+newest_log_in_dir() {
+  local dir="$1" n="$2" f="" best=""
+  for f in "${dir}"/issue-"${n}"-*.log; do
+    [ -f "${f}" ] || continue
+    best="${f}"
+  done
+  if [ -n "${best}" ]; then
+    printf '%s\n' "${best}"
+  fi
+}
+
+# newest_log_any prints the newest session log across all issues.
+newest_log_any() {
+  local dir="$1" f="" best="" stamp="" best_stamp=""
+  for f in "${dir}"/issue-*.log; do
+    [ -f "${f}" ] || continue
+    stamp="$(log_stamp "${f}")"
+    if [ -z "${best}" ] || [ "${stamp}" \> "${best_stamp}" ]; then
+      best="${f}"
+      best_stamp="${stamp}"
+    fi
+  done
+  if [ -n "${best}" ]; then
+    printf '%s\n' "${best}"
+  fi
+}
+
+# issues_with_label prints "#<number> <title>" per issue carrying LABEL.
+issues_with_label() {
+  gh_app issue list --repo "${REPO}" --label "$1" --limit 100 \
+    --json number,title \
+    --jq '.[] | "#\(.number) \(.title)"' 2>/dev/null || true
+}
+
+# linked_pr prints the PR whose body closes issue N as newline-separated
+# url/state/createdAt/mergedAt (empty when no PR mentions it). Newlines
+# never appear in the four fields; tabs may, so field positions do not
+# depend on them.
+linked_pr() {
+  # single-quoted jq program: the shell must not eat $pr
+  # shellcheck disable=SC2016
+  gh_app pr list --repo "${REPO}" --search "Closes #${1}" --state all --limit 10 \
+    --json url,state,createdAt,mergedAt \
+    --jq '.[0] as $pr | if $pr == null then empty else [($pr.url // ""), ($pr.state // ""), ($pr.createdAt // ""), ($pr.mergedAt // "")] | .[] end' \
+    2>/dev/null || true
+}
+
+# working_since renders the start of issue N's newest session (the stamp
+# in the newest log filename), unknown without a log.
+working_since() {
+  local log_file=""
+  log_file="$(newest_log_in_dir "${LOG_DIR}" "$1")"
+  if [ -n "${log_file}" ]; then
+    stamp_to_display "$(log_stamp "${log_file}")"
+  else
+    printf 'unknown\n'
+  fi
+}
+
+# done_since renders when issue N moved to agent-done: the linked PR's
+# created time, unknown without a PR.
+done_since() {
+  local pr="" created=""
+  pr="$(linked_pr "$1")"
+  if [ -z "${pr}" ]; then
+    printf 'unknown\n'
+    return 0
+  fi
+  created="$(printf '%s\n' "${pr}" | sed -n 3p)"
+  if [ -n "${created}" ]; then
+    iso_to_display "${created}"
+  else
+    printf 'unknown\n'
+  fi
+}
+
+# broken_since renders when issue N was labeled needs-human: the label
+# event on the issue timeline, else the newest log's mtime, else
+# unknown.
+broken_since() {
+  local out="" log_file="" mtime=""
+  out="$(gh_app api "repos/${REPO}/issues/$1/timeline" --paginate \
+    --jq '[.[] | select(.event == "labeled" and .label.name == "needs-human") | .created_at] | last // empty' \
+    2>/dev/null | sort | tail -n 1 || true)"
+  if [ -n "${out}" ]; then
+    iso_to_display "${out}"
+    return 0
+  fi
+  log_file="$(newest_log_in_dir "${LOG_DIR}" "$1")"
+  if [ -n "${log_file}" ]; then
+    mtime="$(stat -c %Y -- "${log_file}" 2>/dev/null || true)"
+    if [ -n "${mtime}" ]; then
+      date -u -d "@${mtime}" '+%Y-%m-%d %H:%M' 2>/dev/null || printf 'unknown\n'
+      return 0
+    fi
+  fi
+  printf 'unknown\n'
+}
+
+# list_section prints one label's rows: a count header, then per issue
+# a number/title line and the emoji/timestamp/log line.
+list_section() {
+  local label="$1" emoji="$2" rows="" line="" n="" title="" count=0
+  rows="$(issues_with_label "${label}")"
+  if [ -z "${rows}" ]; then
+    printf '%s (0)\n  none\n' "${label}"
+    return 0
+  fi
+  count="$(printf '%s\n' "${rows}" | wc -l)"
+  printf '%s (%s)\n' "${label}" "${count}"
+  while read -r line; do
+    n="${line%% *}"
+    n="${n#\#}"
+    title="${line#* }"
+    list_row "${label}" "${emoji}" "${n}" "${title}"
+  done <<< "${rows}"
+}
+
+# list_row prints the two-line entry for one issue.
+list_row() {
+  local label="$1" emoji="$2" n="$3" title="$4" log_file="" since="" then_ts=""
+  log_file="$(newest_log_in_dir "${LOG_DIR}" "${n}")"
+  since="$(working_since "${n}")"
+  printf '  #%s %s\n' "${n}" "${title}"
+  case "${label}" in
+    agent-working)
+      printf '    %s since %s · log %s\n' "${emoji}" "${since}" "${log_file:--}"
+      ;;
+    agent-done)
+      then_ts="$(done_since "${n}")"
+      printf '    %s since %s · done %s · log %s\n' "${emoji}" "${since}" "${then_ts}" "${log_file:--}"
+      ;;
+    needs-human)
+      then_ts="$(broken_since "${n}")"
+      printf '    %s since %s · broken %s · log %s\n' "${emoji}" "${since}" "${then_ts}" "${log_file:--}"
+      ;;
+  esac
+}
+
+cmd_list() {
+  check_prereqs
+  if [ -z "${REPO}" ]; then
+    REPO="$(repo_slug)" || die "cannot resolve the repo — set QUEUE_DRAIN_REPO or add an origin remote"
+  fi
+  printf 'queue-drain list (%s)\n' "${REPO}"
+  list_section agent-working 🔄
+  list_section agent-done ✅
+  list_section needs-human ❌
+}
+
+cmd_logs() {
+  local n="${1:-}" log_file=""
+  case "${n}" in
+    ''|*[!0-9]*)
+      if [ -n "${n}" ]; then
+        die "issue number must be numeric (got ${n})"
+      fi
+      log_file="$(newest_log_any "${LOG_DIR}")"
+      ;;
+    *)
+      log_file="$(newest_log_in_dir "${LOG_DIR}" "${n}")"
+      ;;
+  esac
+  if [ -z "${log_file}" ]; then
+    if [ -n "${n}" ]; then
+      die "no log file for issue #${n}"
+    fi
+    die "no session logs yet in ${LOG_DIR}"
+  fi
+  log "tailing ${log_file} (Ctrl-C to stop)"
+  tail -f "${log_file}"
+}
+
+cmd_show() {
+  local n="${1:-}"
+  case "${n}" in
+    ''|*[!0-9]*) die "usage: queue-drain.sh show <issue-number>" ;;
+  esac
+  check_prereqs
+  if [ -z "${REPO}" ]; then
+    REPO="$(repo_slug)" || die "cannot resolve the repo — set QUEUE_DRAIN_REPO or add an origin remote"
+  fi
+  if ! gh_app issue view "${n}" --repo "${REPO}" --json number,title,state >/dev/null 2>&1; then
+    die "issue #${n} not found in ${REPO}"
+  fi
+  local row="" title="" state="" labels="" pr=""
+  row="$(gh_app issue view "${n}" --repo "${REPO}" --json title,state,labels \
+    --jq '.title, .state, ([.labels[].name] | join(", "))' 2>/dev/null || true)"
+  title="$(printf '%s\n' "${row}" | sed -n 1p)"
+  state="$(printf '%s\n' "${row}" | sed -n 2p)"
+  labels="$(printf '%s\n' "${row}" | sed -n 3p)"
+  printf 'queue-drain show #%s (%s)\n\n' "${n}" "${REPO}"
+  printf '#%s %s (%s)\n' "${n}" "${title}" "${state}"
+  printf 'labels: %s\n' "${labels}"
+  pr="$(linked_pr "${n}")"
+  if [ -n "${pr}" ]; then
+    local pr_url="" pr_state="" pr_created="" pr_merged=""
+    pr_url="$(printf '%s\n' "${pr}" | sed -n 1p)"
+    pr_state="$(printf '%s\n' "${pr}" | sed -n 2p)"
+    pr_created="$(printf '%s\n' "${pr}" | sed -n 3p)"
+    pr_merged="$(printf '%s\n' "${pr}" | sed -n 4p)"
+    printf 'pr: %s (%s, created %s' "${pr_url}" "${pr_state}" "$(iso_to_display "${pr_created}")"
+    if [ -n "${pr_merged}" ]; then
+      printf ', merged %s' "$(iso_to_display "${pr_merged}")"
+    fi
+    printf ')\n'
+  fi
+  printf 'working since: %s\n' "$(working_since "${n}")"
+  case "${labels}" in
+    *agent-done*) printf 'done since: %s\n' "$(done_since "${n}")" ;;
+  esac
+  case "${labels}" in
+    *needs-human*) printf 'broken since: %s\n' "$(broken_since "${n}")" ;;
+  esac
+  local log_file="" lines="" tail_out=""
+  log_file="$(newest_log_in_dir "${LOG_DIR}" "${n}")"
+  if [ -z "${log_file}" ]; then
+    printf 'log: none yet\n'
+    return 0
+  fi
+  lines="$(wc -l < "${log_file}")"
+  lines="${lines// }"
+  printf 'log: %s (%s lines)\n' "${log_file}" "${lines}"
+  tail_out="$(tail -n 15 -- "${log_file}" 2>/dev/null || true)"
+  if [ -n "${tail_out}" ]; then
+    printf 'last 15 lines:\n'
+    printf '%s\n' "${tail_out}" | while read -r line; do
+      printf '  %s\n' "${line}"
+    done
+  fi
+}
+
 case "${1:-}" in
   run) cmd_run ;;
   install) cmd_install ;;
   status) cmd_status ;;
+  list) cmd_list ;;
+  logs) cmd_logs "${2:-}" ;;
+  show) cmd_show "${2:-}" ;;
   uninstall) cmd_uninstall ;;
   clean) shift; cmd_clean "$@" ;;
   -h|--help|"")
@@ -575,7 +884,7 @@ case "${1:-}" in
     exit 2
     ;;
   *)
-    printf 'usage: %s {run|install|status|uninstall|clean} [--help]\n' "${self}" >&2
+    printf 'usage: %s {run|install|status|list|logs|show|uninstall|clean} [--help]\n' "${self}" >&2
     exit 2
     ;;
 esac

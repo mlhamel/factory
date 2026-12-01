@@ -610,11 +610,46 @@ echo "gh-app-token $*" >> "$STUB_LOG"
 # STUB_GH_BODY, STUB_GH_PR_URL, STUB_GH_COUNT_* (bare numbers for
 # --jq length). STUB_GH_BODY uses '-' (not ':-') so an explicitly empty
 # body stays empty. STUB_GH_ARTIFACT_RC fails `issue artifact create`,
-# so cases can exercise a failed upload, STUB_GH_CLAIM_AGE answers the
-# claim-comment age probe (default -1, none found), STUB_GH_REAP_EDIT_RC
-# fails the reap relabel (default 0), and STUB_PGREP_RC fakes the
-# live-session probe's verdict (default 1, none).
+# so cases can exercise a failed upload. The list/show reports also need
+# row data: STUB_GH_ROW_* (issue list rows), STUB_GH_VIEW_ROW (issue
+# view --json title,state,labels fields one per line), STUB_GH_PR_ALL
+# (searched PR as newline-separated url/state/createdAt/mergedAt),
+# STUB_GH_API_TIME (needs-human timeline event) and STUB_GH_VIEW_RC
+# (issue view exit). STUB_GH_CLAIM_AGE answers the claim-comment age
+# probe (default -1, none found), STUB_GH_WORKING_LABEL_AGE the
+# agent-working label-event probe (default unset, none found),
+# STUB_GH_REAP_EDIT_RC fails the reap
+# relabel (default 0), and STUB_PGREP_RC fakes the live-session probe's
+# verdict (default 1, none).
 case "$*" in
+  *issue\ list*agent-working*number,title*)
+    printf '%s\n' "${STUB_GH_ROW_WORKING-}"
+    exit 0
+    ;;
+  *issue\ list*agent-done*number,title*)
+    printf '%s\n' "${STUB_GH_ROW_DONE-}"
+    exit 0
+    ;;
+  *issue\ list*needs-human*number,title*)
+    printf '%s\n' "${STUB_GH_ROW_BROKEN-}"
+    exit 0
+    ;;
+  *issue\ view*title,state,labels*)
+    printf '%s\n' "${STUB_GH_VIEW_ROW-}"
+    exit 0
+    ;;
+  *pr\ list*--search*)
+    printf '%s\n' "${STUB_GH_PR_ALL-}"
+    exit 0
+    ;;
+  *api*timeline*)
+    printf '%s\n' "${STUB_GH_API_TIME-}"
+    exit 0
+    ;;
+  *issues*events*)
+    printf '%s\n' "${STUB_GH_WORKING_LABEL_AGE-}"
+    exit 0
+    ;;
   *issue\ list*agent-ready*)
     case "$*" in
       *sort_by*) printf '%s\n' "${STUB_GH_OLDEST:-}" ;;
@@ -642,7 +677,7 @@ case "$*" in
     ;;
   *issue\ view*)
     printf '%s' "${STUB_GH_BODY-Do the thing.}"
-    exit 0
+    exit "${STUB_GH_VIEW_RC:-0}"
     ;;
   *pr\ list*)
     printf '%s\n' "${STUB_GH_PR_URL:-}"
@@ -2035,6 +2070,38 @@ case_banner_tty_renders() {
   finish_case
 }
 
+case_banner_steampunk_palette() {
+  new_case
+  require_ptty
+  # Palette audit of the animated render: the lit letters use only warm
+  # steampunk metal codes (gold..iron grey) and the old rainbow trio —
+  # green 46, cyan 51, magenta 201 — is gone.
+  script -qec './banner.sh' /dev/null > "${CASE_HOME}/out.log" 2>&1
+  check_rc 0 "$?" "banner.sh exits 0 on a TTY"
+  local codes c
+  codes="$(grep -oE '38;5;[0-9]+' "${CASE_HOME}/out.log" | cut -d ';' -f3 | sort -u | tr '\n' ' ')"
+  for c in 46 51 201; do
+    case " ${codes} " in
+      *" ${c} "*)
+        echo "  FAIL: sign still uses banned rainbow code ${c}" >&2
+        CASE_FAILED=1
+        ;;
+    esac
+  done
+  # Every letter still lights up — all seven steampunk codes plus the unlit
+  # grey 238 must appear across the animation.
+  for c in 220 214 178 173 137 124 240 238; do
+    case " ${codes} " in
+      *" ${c} "*) ;;
+      *)
+        echo "  FAIL: sign never lights steampunk code ${c}" >&2
+        CASE_FAILED=1
+        ;;
+    esac
+  done
+  finish_case
+}
+
 case_banner_guard_shows_once() {
   new_case
   require_ptty
@@ -3415,6 +3482,30 @@ case_queue_drain_prompt_agent_done() {
   finish_case
 }
 
+case_queue_drain_prompt_discovery() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  STUB_GH_OLDEST=42 STUB_GH_BODY="Fix the stuck sessions." STUB_GH_PR_URL="https://github.com/mlhamel/factory/pull/104" \
+    bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "discovery-prompt run exits 0"
+  check_contains "${STUB_LOG}" "you discover something out of scope that genuinely deserves attention, you MUST file it as a new GitHub issue" "the prompt mandates filing out-of-scope discoveries as issues"
+  check_contains "${STUB_LOG}" "in the same repo with gh-app-token gh issue create --repo mlhamel/factory" "the prompt names the App-helper command and enforces the session's own repo"
+  check_contains "${STUB_LOG}" "real bugs (wrong behavior, crashes, data-loss risk), security issues, broken invariants, things that will bite later" "the prompt defines the bar a discovery must meet"
+  check_contains "${STUB_LOG}" "style nits, minor refactor ideas, vague \"could be improved\" thoughts" "the prompt excludes style nits and vague improvement thoughts"
+  check_contains "${STUB_LOG}" "search the open issues first (gh-app-token gh issue list --repo mlhamel/factory" "the prompt requires searching the open issues before filing"
+  check_contains "${STUB_LOG}" "link the existing issue from the summary comment instead of creating a duplicate" "existing coverage is linked, not duplicated"
+  check_contains "${STUB_LOG}" "If in doubt whether it meets the bar, mention it in the summary comment on issue #42 (see #77) instead of creating an issue" "in-doubt findings go to the summary comment, not an issue"
+  check_contains "${STUB_LOG}" "file them at wrap-up together with the PR and the summary, so the main task keeps the focus" "discoveries are filed at wrap-up, keeping the main task in focus"
+  check_contains "${STUB_LOG}" "agent-task template (Context, Task, Acceptance criteria, Constraints, Out of scope)" "the discovery issue follows the agent-task template"
+  check_contains "${STUB_LOG}" "the context (what was found, where, how to reproduce), the impact, and a concrete suggestion" "the discovery issue carries repro context, impact, and a suggestion"
+  check_contains "${STUB_LOG}" "Create it WITHOUT labels — triage owns labels" "discovery issues are created unlabeled for triage"
+  finish_case
+}
+
 case_queue_drain_oldest_first() {
   new_case
   stub_opencode
@@ -3691,6 +3782,152 @@ case_queue_drain_invalid_args() {
   finish_case
 }
 
+case_queue_drain_list() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  export STUB_GH_ROW_WORKING="#12 Fix the banner"
+  export STUB_GH_ROW_DONE="#7 Ship the docs"
+  export STUB_GH_ROW_BROKEN="#5 Stuck on flaky tests"
+  export STUB_GH_PR_ALL=$'https://github.com/mlhamel/factory/pull/99\nMERGED\n2026-11-29T10:00:00Z\n2026-11-30T08:00:00Z'
+  export STUB_GH_API_TIME="2026-11-29T12:30:00Z"
+  mkdir -p "${QUEUE_DRAIN_LOG_DIR}"
+  printf 'log 12 earlier\n' > "${QUEUE_DRAIN_LOG_DIR}/issue-12-20261130-091500.log"
+  printf 'log 12 latest\n' > "${QUEUE_DRAIN_LOG_DIR}/issue-12-20261130-110000.log"
+  printf 'log 7\n' > "${QUEUE_DRAIN_LOG_DIR}/issue-7-20261129-080000.log"
+  bash "${ROOT}/opencode/queue-drain.sh" list > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "list exits 0"
+  check_contains "${CASE_HOME}/out.log" "queue-drain list (mlhamel/factory)" "list names the repo"
+  check_contains "${CASE_HOME}/out.log" "agent-working (1)" "working section header"
+  check_contains "${CASE_HOME}/out.log" "  #12 Fix the banner" "working issue row"
+  check_contains "${CASE_HOME}/out.log" "🔄 since 2026-11-30 11:00 · log ${QUEUE_DRAIN_LOG_DIR}/issue-12-20261130-110000.log" "working row uses the newest log"
+  check_contains "${CASE_HOME}/out.log" "agent-done (1)" "done section header"
+  check_contains "${CASE_HOME}/out.log" "  #7 Ship the docs" "done issue row"
+  check_contains "${CASE_HOME}/out.log" "✅ since 2026-11-29 08:00 · done 2026-11-29 10:00 · log ${QUEUE_DRAIN_LOG_DIR}/issue-7-20261129-080000.log" "done row uses the PR time"
+  check_contains "${CASE_HOME}/out.log" "needs-human (1)" "broken section header"
+  check_contains "${CASE_HOME}/out.log" "  #5 Stuck on flaky tests" "broken issue row"
+  check_contains "${CASE_HOME}/out.log" "❌ since unknown · broken 2026-11-29 12:30 · log -" "broken row falls back to the timeline"
+  finish_case
+}
+
+case_queue_drain_list_empty() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  bash "${ROOT}/opencode/queue-drain.sh" list > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "list exits 0 on an empty board"
+  check_contains "${CASE_HOME}/out.log" "agent-working (0)" "working header shows the count"
+  check_contains "${CASE_HOME}/out.log" "agent-done (0)" "done header shows the count"
+  check_contains "${CASE_HOME}/out.log" "needs-human (0)" "broken header shows the count"
+  check_contains "${CASE_HOME}/out.log" "  none" "empty sections say none"
+  finish_case
+}
+
+case_queue_drain_logs_latest() {
+  new_case
+  drain_env
+  mkdir -p "${QUEUE_DRAIN_LOG_DIR}"
+  printf 'log 12\n' > "${QUEUE_DRAIN_LOG_DIR}/issue-12-20261130-091500.log"
+  printf 'log 13\n' > "${QUEUE_DRAIN_LOG_DIR}/issue-13-20261130-120000.log"
+  timeout 2 bash "${ROOT}/opencode/queue-drain.sh" logs > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 124 "${rc}" "logs tails until the timeout"
+  check_contains "${CASE_HOME}/out.log" "queue-drain: tailing ${QUEUE_DRAIN_LOG_DIR}/issue-13-20261130-120000.log (Ctrl-C to stop)" "logs picks the newest stamp across issues"
+  check_contains "${CASE_HOME}/out.log" "log 13" "the newest log is tailed"
+  check_not_contains "${CASE_HOME}/out.log" "log 12" "the older log is not tailed"
+  finish_case
+}
+
+case_queue_drain_logs_issue() {
+  new_case
+  drain_env
+  mkdir -p "${QUEUE_DRAIN_LOG_DIR}"
+  printf 'log 12 later\n' > "${QUEUE_DRAIN_LOG_DIR}/issue-12-20261130-110000.log"
+  printf 'log 13\n' > "${QUEUE_DRAIN_LOG_DIR}/issue-13-20261130-120000.log"
+  printf 'log 12 earlier\n' > "${QUEUE_DRAIN_LOG_DIR}/issue-12-20261130-091500.log"
+  timeout 2 bash "${ROOT}/opencode/queue-drain.sh" logs 12 > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 124 "${rc}" "logs N tails until the timeout"
+  check_contains "${CASE_HOME}/out.log" "tailing ${QUEUE_DRAIN_LOG_DIR}/issue-12-20261130-110000.log" "logs N picks the newest log of that issue"
+  check_contains "${CASE_HOME}/out.log" "log 12 later" "the per-issue log is tailed"
+  check_not_contains "${CASE_HOME}/out.log" "log 13" "other issues are ignored"
+  finish_case
+}
+
+case_queue_drain_logs_missing() {
+  new_case
+  drain_env
+  bash "${ROOT}/opencode/queue-drain.sh" logs 42 > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc_nonzero "${rc}" "logs N exits non-zero without a log"
+  check_contains "${CASE_HOME}/out.log" "queue-drain: no log file for issue #42" "the no-log message is exact"
+  bash "${ROOT}/opencode/queue-drain.sh" logs abc > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc_nonzero "${rc}" "logs N rejects non-numeric N"
+  check_contains "${CASE_HOME}/out.log" "must be numeric" "non-numeric N is named"
+  finish_case
+}
+
+case_queue_drain_show() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  export STUB_GH_VIEW_ROW=$'Fix the banner\nOPEN\nagent-working, needs-human'
+  export STUB_GH_API_TIME="2026-11-30T09:15:00Z"
+  mkdir -p "${QUEUE_DRAIN_LOG_DIR}"
+  printf 'line-%s\n' $(seq 1 20) > "${QUEUE_DRAIN_LOG_DIR}/issue-12-20261130-091500.log"
+  bash "${ROOT}/opencode/queue-drain.sh" show 12 > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "show exits 0"
+  check_contains "${CASE_HOME}/out.log" "queue-drain show #12 (mlhamel/factory)" "show names the repo"
+  check_contains "${CASE_HOME}/out.log" "#12 Fix the banner (OPEN)" "show prints the title and state"
+  check_contains "${CASE_HOME}/out.log" "labels: agent-working, needs-human" "show prints the labels"
+  check_not_contains "${CASE_HOME}/out.log" "pr:" "no line for a missing PR"
+  check_contains "${CASE_HOME}/out.log" "working since: 2026-11-30 09:15" "show prints the working time"
+  check_contains "${CASE_HOME}/out.log" "broken since: 2026-11-30 09:15" "show prints the broken time"
+  check_contains "${CASE_HOME}/out.log" "log: ${QUEUE_DRAIN_LOG_DIR}/issue-12-20261130-091500.log (20 lines)" "show prints the log line count"
+  check_contains "${CASE_HOME}/out.log" "  line-6" "the tail starts 15 lines back"
+  check_not_contains "${CASE_HOME}/out.log" "line-5" "older lines are omitted"
+  finish_case
+}
+
+case_queue_drain_show_missing() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  export STUB_GH_VIEW_RC=1
+  bash "${ROOT}/opencode/queue-drain.sh" show 42 > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc_nonzero "${rc}" "show exits non-zero on a missing issue"
+  check_contains "${CASE_HOME}/out.log" "queue-drain: issue #42 not found in mlhamel/factory" "the not-found message is exact"
+  finish_case
+}
+
+case_queue_drain_show_no_log() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  export STUB_GH_VIEW_ROW=$'Fix the banner\nOPEN\nagent-working'
+  bash "${ROOT}/opencode/queue-drain.sh" show 12 > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "show exits 0 without a log"
+  check_contains "${CASE_HOME}/out.log" "log: none yet" "the no-log line is printed"
+  check_not_contains "${CASE_HOME}/out.log" "broken since" "no broken time for a working issue"
+  finish_case
+}
+
 case_queue_drain_clean_dry_run() {
   new_case
   stub_gh
@@ -3846,8 +4083,48 @@ case_queue_drain_reap_no_evidence() {
   local rc=$?
   check_rc 0 "${rc}" "a pass with no evidence still exits 0"
   check_contains "${STUB_LOG}" "gh-app-token gh issue view 7 --repo mlhamel/factory --json comments" "the claim-comment fallback is consulted without a log"
-  check_contains "${CASE_HOME}/out.log" "reap: issue #7 has no session log and no claim comment — leaving it alone" "no log plus no claim comment never reaps"
+  check_contains "${STUB_LOG}" "api repos/mlhamel/factory/issues/7/events" "the label-event last resort is consulted without a log or comment"
+  check_contains "${CASE_HOME}/out.log" "reap: issue #7 has no session log, no claim comment and no agent-working label event — leaving it alone" "no evidence at all never reaps"
   check_not_contains "${STUB_LOG}" "issue edit 7" "no evidence reaps nothing"
+  finish_case
+}
+
+case_queue_drain_reap_label_event() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  stub_pgrep
+  drain_env
+  STUB_GH_COUNT_WORKING=7 \
+    STUB_GH_WORKING_LABEL_AGE="$(( $(date +%s) - 10800 ))" \
+    bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "a pass reaping on the label event still exits 0"
+  check_line_order "${STUB_LOG}" "issue edit 7" "issue comment 7" "the reap comment follows the relabel"
+  check_contains "${STUB_LOG}" "Queue drainer reap: session gone, claim labeled since" "the reap comment names the label event as evidence"
+  check_contains "${CASE_HOME}/out.log" "reap: issue #7 relabeled needs-human" "a three-hour-old label event reaps without log or comment"
+  check_not_contains "${CASE_HOME}/out.log" "leaving it alone" "the fallback never leaves a stale claim hanging"
+  finish_case
+}
+
+case_queue_drain_reap_label_event_pages() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  stub_pgrep
+  drain_env
+  STUB_GH_COUNT_WORKING=7 \
+    STUB_GH_WORKING_LABEL_AGE="$(( $(date +%s) - 10000 ))
+$(( $(date +%s) - 10 ))
+$(( $(date +%s) - 9800 ))" \
+    bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "a pass with a fresh label event on a middle page still exits 0"
+  check_contains "${CASE_HOME}/out.log" "reap: issue #7 quiet " "the label-event path is the one consulted"
+  check_contains "${CASE_HOME}/out.log" "under the stale threshold" "the label-event max is global, not the last page's max"
+  check_not_contains "${STUB_LOG}" "issue edit 7" "a fresh label event on a middle page reaps nothing"
   finish_case
 }
 
@@ -4122,6 +4399,7 @@ run_case "openhands-state-failures" case_openhands_state_failures
 
 run_case "banner-nontty-silent" case_banner_nontty_silent
 run_case "banner-tty-renders" case_banner_tty_renders
+run_case "banner-steampunk-palette" case_banner_steampunk_palette
 run_case "banner-guard-shows-once" case_banner_guard_shows_once
 run_case "banner-make-help" case_banner_make_help
 
@@ -4192,6 +4470,7 @@ run_case "queue-drain-happy" case_queue_drain_happy
 run_case "queue-drain-prompt-checkboxes" case_queue_drain_prompt_checkboxes
 run_case "queue-drain-prompt-summary" case_queue_drain_prompt_summary
 run_case "queue-drain-prompt-agent-done" case_queue_drain_prompt_agent_done
+run_case "queue-drain-prompt-discovery" case_queue_drain_prompt_discovery
 run_case "queue-drain-oldest-first" case_queue_drain_oldest_first
 run_case "queue-drain-agent-fails" case_queue_drain_agent_fails
 run_case "queue-drain-artifact-happy" case_queue_drain_artifact_happy
@@ -4210,6 +4489,14 @@ run_case "queue-drain-status-not-installed" case_queue_drain_status_not_installe
 run_case "queue-drain-uninstall" case_queue_drain_uninstall
 run_case "queue-drain-help" case_queue_drain_help
 run_case "queue-drain-invalid-args" case_queue_drain_invalid_args
+run_case "queue-drain-list" case_queue_drain_list
+run_case "queue-drain-list-empty" case_queue_drain_list_empty
+run_case "queue-drain-logs-latest" case_queue_drain_logs_latest
+run_case "queue-drain-logs-issue" case_queue_drain_logs_issue
+run_case "queue-drain-logs-missing" case_queue_drain_logs_missing
+run_case "queue-drain-show" case_queue_drain_show
+run_case "queue-drain-show-missing" case_queue_drain_show_missing
+run_case "queue-drain-show-no-log" case_queue_drain_show_no_log
 run_case "queue-drain-clean-dry-run" case_queue_drain_clean_dry_run
 run_case "queue-drain-clean-apply" case_queue_drain_clean_apply
 run_case "queue-drain-reap-auto" case_queue_drain_reap_auto
@@ -4219,6 +4506,8 @@ run_case "queue-drain-reap-threshold-env" case_queue_drain_reap_threshold_env
 run_case "queue-drain-reap-pgrep-missing" case_queue_drain_reap_pgrep_missing
 run_case "queue-drain-reap-bad-threshold" case_queue_drain_reap_bad_threshold
 run_case "queue-drain-reap-no-evidence" case_queue_drain_reap_no_evidence
+run_case "queue-drain-reap-label-event" case_queue_drain_reap_label_event
+run_case "queue-drain-reap-label-event-pages" case_queue_drain_reap_label_event_pages
 run_case "queue-drain-reap-unresolvable-claim" case_queue_drain_reap_unresolvable_claim
 run_case "queue-drain-reap-edit-fails" case_queue_drain_reap_edit_fails
 run_case "queue-drain-reap-nonnumeric" case_queue_drain_reap_nonnumeric

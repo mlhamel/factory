@@ -59,7 +59,7 @@ show_banner() {
     || [[ ! -t 1 ]] || [[ -n "${NO_COLOR:-}" ]]; then
     return 0
   fi
-  local -a lit=(196 208 220 190 46 51 201) frame
+  local -a lit=(220 214 178 173 137 124 240) frame
   local i turn
   for ((turn = 0; turn < 7; turn++)); do
     frame=()

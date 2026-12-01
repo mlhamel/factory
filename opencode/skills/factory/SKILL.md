@@ -36,16 +36,21 @@ itself.
 Work enters through GitHub issues, not through TODOs.md: one issue =
 one task, template `.github/ISSUE_TEMPLATE/agent-task.md`, lifecycle
 labels `agent-ready` → `agent-working` → `agent-done` → PR (`Closes #N`) plus ONE
-short summary comment on the issue → `needs-human` when blocked. The
-protocol lives in
+short summary comment on the issue → `needs-human` when blocked.
+Out-of-scope discoveries that meet the bar (real bugs, security
+issues, broken invariants, things that will bite later) become new
+GitHub issues in the same repo — search the open issues first, file
+unlabeled at wrap-up, and when in doubt mention it in the summary
+comment instead (`docs/agent-queue.md`, see #77). The protocol lives in
 `docs/agent-queue.md` — read it before taking a queue task. Stage 2 is
 live: the drainer (`opencode/queue-drain.sh`, a systemd timer every 15
 min on the PC) picks the oldest `agent-ready` issue and runs one
 headless `opencode run` session per task, then attaches the session
 log to the issue as an artifact (`Agent session log <stamp>`; needs
 gh >= 2.103.0); operate it with `make
-queue-drain-install / queue-drain-status / queue-drain` (see
-`docs/queue-drainer.md`). The App has `issues: read` + `issues:
+queue-drain-install / queue-drain-status / queue-drain` and observe it
+with `make queue-drain-list / queue-drain-logs / queue-drain-show`
+(see `docs/queue-drainer.md`). The App has `issues: read` + `issues:
 write`, so an agent session can read, claim, and label issues itself
 (`gh-app-token gh issue ...`).
 
