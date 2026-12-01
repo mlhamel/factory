@@ -37,18 +37,18 @@ immediately. Native JSON parsing is a later cleanup (see cutover).
 `opencode/queue-drain.sh` (1,322 lines) dispatches nine commands over
 these entry points:
 
-| command   | entry        | ported | notes |
-|-----------|--------------|--------|-------|
-| run       | `cmd_run`    | no     | one drain pass: lock, reap stale claims (`reap_stale_issues`, `reap_issue`), claim oldest `agent-ready`, launch headless `opencode run`, swap to `agent-done` when the PR is open |
-| review    | `cmd_review` | no     | relaunch a review session on an open queue PR (PR=#); watermark via `review-state.json` (`review_watermark`, `review_advance`, #91) |
-| install   | `cmd_install`| no     | render systemd user unit + timer from templates |
-| status    | `cmd_status` | yes    | timer state + queue counts |
-| uninstall | `cmd_uninstall` | no  | remove the unit and timer |
-| list      | `cmd_list`   | yes    | one row per working/done/broken issue |
-| logs      | `cmd_logs`   | no     | `tail -f` the newest or per-issue log |
-| show      | `cmd_show`   | no     | everything the drainer knows about one issue |
-| clean     | `cmd_clean`  | no     | prune stale artifacts (`--apply` gates writes) |
-| (none/help)| `usage`     | yes    | help = embedded text, byte-identical |
+| command     | entry           | ported | notes                                                                                                                                                                             |
+| ----------- | --------------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| run         | `cmd_run`       | no     | one drain pass: lock, reap stale claims (`reap_stale_issues`, `reap_issue`), claim oldest `agent-ready`, launch headless `opencode run`, swap to `agent-done` when the PR is open |
+| review      | `cmd_review`    | no     | relaunch a review session on an open queue PR (PR=#); watermark via `review-state.json` (`review_watermark`, `review_advance`, #91)                                               |
+| install     | `cmd_install`   | no     | render systemd user unit + timer from templates                                                                                                                                   |
+| status      | `cmd_status`    | yes    | timer state + queue counts                                                                                                                                                        |
+| uninstall   | `cmd_uninstall` | no     | remove the unit and timer                                                                                                                                                         |
+| list        | `cmd_list`      | yes    | one row per working/done/broken issue                                                                                                                                             |
+| logs        | `cmd_logs`      | no     | `tail -f` the newest or per-issue log                                                                                                                                             |
+| show        | `cmd_show`      | no     | everything the drainer knows about one issue                                                                                                                                      |
+| clean       | `cmd_clean`     | no     | prune stale artifacts (`--apply` gates writes)                                                                                                                                    |
+| (none/help) | `usage`         | yes    | help = embedded text, byte-identical                                                                                                                                              |
 
 `check_prereqs` (opencode → gh → gh ≥ 2.103.0 → token helper) is
 ported. Pending work touching the inventory: the `resume` command
@@ -146,13 +146,13 @@ a `prek` Go hook would be redundant with the job and is not planned.
 Grounded by the spike (one working day delivered the read-only slice
 including its test model):
 
-| phase | work | estimate |
-|-------|------|----------|
-| 2 | `show`, `logs`, `clean --dry` + tests | 1.0 d |
-| 3 | `clean --apply`, `install`, `uninstall` + template diffs | 1.0 d |
-| 4a | `run` + `reap` port + tests | 2.5 d |
-| 4b | `review` (watermark, #91 interactions) + tests | 1.0 d |
-| 5 | run.sh golden-diff stage, soak, timer flip, retirement | 1.0 d |
+| phase | work                                                     | estimate |
+| ----- | -------------------------------------------------------- | -------- |
+| 2     | `show`, `logs`, `clean --dry` + tests                    | 1.0 d    |
+| 3     | `clean --apply`, `install`, `uninstall` + template diffs | 1.0 d    |
+| 4a    | `run` + `reap` port + tests                              | 2.5 d    |
+| 4b    | `review` (watermark, #91 interactions) + tests           | 1.0 d    |
+| 5     | run.sh golden-diff stage, soak, timer flip, retirement   | 1.0 d    |
 
 Total ≈ 6.5 d equivalent for the full migration, on top of the done
 slice, with the shell drainer never at risk (each phase ships shell
