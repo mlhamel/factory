@@ -10,9 +10,13 @@ only moves work from the queue into a session and ships the PR.
 
 Prerequisites, in order: the PC checkout is the repo
 (`~/src/github.com/mlhamel/factory`), opencode is installed (`make
-opencode-install`), and the GitHub App is wired (`make
+opencode-install`), the GitHub App is wired (`make
 gh-app-install` — the drainer calls `gh` only through
-`gh-app-token`, never with a personal token).
+`gh-app-token`, never with a personal token), and `gh` is 2.103.0 or
+newer — the version that introduced `gh issue artifact` (issue
+artifacts, Nov 2026). The drainer refuses to start on an older `gh`
+with an upgrade hint; the check lives in `check_prereqs` in
+`opencode/queue-drain.sh`.
 
 ```bash
 make queue-drain-install   # installs the service + timer, enables the timer
@@ -31,28 +35,73 @@ loginctl enable-linger <user>` — the install prints the reminder).
 2. Checkout check: the repo must be on `master`, up to date with
    `origin`, with a clean tree. Anything else skips the pass (a dirty
    tree or a checkout left on a topic branch never starts a session).
-3. Oldest `agent-ready` issue (by `createdAt`, capped at the 100 most
+3. Reap sweep: every `agent-working` issue is checked for signs of
+   life — a session process running for it, or a session log touched
+   inside the stale threshold. A claim with neither is relabeled
+   `needs-human` with a comment naming the evidence (see below). The
+   sweep only warns and never fails the pass.
+4. Oldest `agent-ready` issue (by `createdAt`, capped at the 100 most
    recent — a longer queue is a triage problem). Empty queue: the pass
    ends.
-4. Claim: remove `agent-ready`, add `agent-working`, comment that the
+5. Claim: remove `agent-ready`, add `agent-working`, comment that the
    drainer picked it up.
-5. The agent session: `opencode run --standalone --auto --archived`
+6. The agent session: `opencode run --standalone --auto --archived`
    with the issue body plus the drainer's contract (dated topic
-   branch, plan first, tests + linter, PR with `Closes #N`, comment
-   the PR URL on the issue; if blocked, comment what is missing,
+   branch, plan first, tests + linter, check off each acceptance
+   criterion in the issue as it is implemented and verified, PR with
+   `Closes #N`, then ONE comment on the issue carrying the PR URL and
+   a short summary of the work — per-criterion changes, main files,
+   decisions, verification, follow-ups, never the session log; if
+   blocked, comment what is missing, swap
+   `agent-working` for `agent-done` at PR open — never before;
    label `needs-human`, stop). Timeout: 1 hour
    (`QUEUE_DRAIN_TIMEOUT_SECONDS`). Output goes to one log file per
-   issue under `~/.local/share/factory/queue-drain/`.
-6. Back to `master`, so the next pass starts from a known branch.
-7. Verify: an open PR whose body says `Closes #N` must exist. If the
+   issue under `~/.local/share/factory/queue-drain/`, and right after
+   the session ends the log is attached to the issue as an artifact
+   named `Agent session log <timestamp>` — the same timestamp as the
+   log file's name (see below).
+7. Back to `master`, so the next pass starts from a known branch.
+8. Verify: an open PR whose body says `Closes #N` must exist. If the
    session failed, timed out, or finished without one, the issue goes
    to `needs-human` with a comment naming the reason and the log
-   file. Otherwise the issue stays `agent-working` and closes at
-   merge.
+   file. Otherwise the issue carries `agent-done` (the session
+   swapped it in when the PR opened) and closes at merge. Either way
+   the session's log was already attached as an artifact (step 6); a
+   failed artifact upload only warns on the journal and never changes
+   the outcome.
 
 `make queue-drain` runs one pass in the foreground — the way to test
 a change to the script, or to drain one task right now without
 waiting for the timer.
+
+`queue-drain.sh` execs a temporary snapshot of itself before every
+run: the agent session it spawns edits the working tree, and bash
+parsing a script that changes underneath it is what crashed the
+drainer on 2026-11-30. The snapshot is byte-identical, removes itself
+on exit, and the original path travels in `QUEUE_DRAIN_SCRIPT` so unit
+templates and the banner keep resolving inside the real checkout.
+
+## Session log artifacts
+
+Every session that ran — success or failure — gets its log attached
+to the issue as a GitHub **issue artifact** (`gh issue artifact`,
+public preview): name `Agent session log <YYYYMMDD-HHMMSS>`, the same
+stamp as the log file `issue-<N>-<stamp>.log` under
+`~/.local/share/factory/queue-drain/`, which stays in place. The
+upload happens in `upload_session_log` right after the session, uses
+`gh-app-token` like every other API call, and is best-effort: if it
+fails, the drainer logs a `WARNING` to stdout (the journal) and
+continues — the drain's outcome is already decided and a missing
+artifact must not flip it.
+
+Verified 2026-11-30: the GitHub App installation token (as minted by
+`gh-app-token`) can create and list issue artifacts — a probe
+artifact (`Artifact endpoint verification 20261130`, artifact 1) was
+created and listed on mlhamel/factory#72. No PAT workaround is
+needed.
+
+`list`/`view` on the issue work the same way:
+`gh-app-token gh issue artifact list <N> --repo mlhamel/factory`.
 
 ## Operate
 
@@ -62,6 +111,7 @@ journalctl --user -u opencode-queue-drain.service -f   # the drainer's own lines
 journalctl --user -u opencode-queue-drain.service -n 50 --no-pager
 ls ~/.local/share/factory/queue-drain/   # one log file per drained issue
 gh issue list --label agent-working     # in progress
+gh issue list --label agent-done        # PR open — awaiting review/merge
 gh issue list --label needs-human       # blocked — see the issue comments
 ```
 
@@ -78,6 +128,13 @@ row.
   PR is blocked by the drainer itself (see step 7). If the log shows
   the session died another way, the issue carries the reason in its
   comments.
+- **Issue seems done but still says `agent-working` for hours.** The
+  session left no live process and the log went quiet — a stuck
+  claim. The next healthy pass reaps it automatically; to act on your
+  own schedule, run `clean` (see "Recovering stuck claims").
+- **Issue sits in `agent-done` with no open PR.** Its PR was closed
+  without merging — review it and move the issue back to
+  `agent-ready` if rework is needed (see `docs/agent-queue.md`).
 - **Passes keep skipping.** `journalctl` says why: dirty tree, checkout
   not on `master`, or `git fetch` failing. Fix the checkout (commit
   or stash the stray change, `git checkout master`), and the next tick
@@ -89,17 +146,47 @@ row.
   oldest `agent-ready` issue. Triage is the control: an issue that is
   not ready must not carry the label.
 
+## Recovering stuck claims
+
+An `agent-working` issue is stuck when nothing shows its session is
+alive: no process on the PC matches `working GitHub issue #N`, and
+the newest `issue-<N>-*.log` under `QUEUE_DRAIN_LOG_DIR` is older
+than `QUEUE_DRAIN_REAP_STALE_MINUTES` (default 120). With no log at
+all, the fallback evidence is the age of the "Queue drainer picked
+this up" claim comment. Anything ambiguous — no evidence, no
+resolvable claim age, `pgrep` missing — is left alone with a warning:
+the drainer never reaps blind and never signals a process.
+
+Every pass sweeps before claiming (step 3 above): a stuck claim is
+relabeled `needs-human` and comments what was observed — "Queue
+drainer reap: session gone, log quiet since <timestamp> — relabel
+`agent-ready` to retry". Requeueing is intentionally left to a human:
+adding `agent-ready` puts the issue back in the queue for the next
+pass. A failed reap only warns; the pass continues.
+
+To look without changing anything:
+
+```bash
+bash opencode/queue-drain.sh clean          # dry-run: lists stuck issues + the action --apply would take
+bash opencode/queue-drain.sh clean --apply   # relabel + comment for real
+```
+
+`--apply` takes the same one-at-a-time lock as a pass
+(`QUEUE_DRAIN_LOCK_FILE`), so a `clean --apply` while a pass is
+running skips with a note instead of racing it.
+
 ## Knobs
 
-| Variable                      | Default                                   | Meaning                         |
-| ----------------------------- | ----------------------------------------- | ------------------------------- |
-| `QUEUE_DRAIN_REPO`            | origin remote                             | `owner/repo` the queue lives in |
-| `QUEUE_DRAIN_REPO_DIR`        | this repo                                 | checkout the agent works in     |
-| `QUEUE_DRAIN_TIMEOUT_SECONDS` | `3600`                                    | cap on the agent session        |
-| `QUEUE_DRAIN_MODEL`           | (opencode default)                        | `-m` passed to `opencode run`   |
-| `QUEUE_DRAIN_LOCK_FILE`       | `~/.local/share/factory/queue-drain.lock` | the one-at-a-time lock          |
-| `QUEUE_DRAIN_LOG_DIR`         | `~/.local/share/factory/queue-drain`      | per-issue session logs          |
-| `QUEUE_DRAIN_GH_APP_TOKEN`    | `~/.local/bin/gh-app-token`               | the App helper                  |
+| Variable                         | Default                                   | Meaning                                                                              |
+| -------------------------------- | ----------------------------------------- | ------------------------------------------------------------------------------------ |
+| `QUEUE_DRAIN_REPO`               | origin remote                             | `owner/repo` the queue lives in                                                      |
+| `QUEUE_DRAIN_REPO_DIR`           | this repo                                 | checkout the agent works in                                                          |
+| `QUEUE_DRAIN_TIMEOUT_SECONDS`    | `3600`                                    | cap on the agent session                                                             |
+| `QUEUE_DRAIN_MODEL`              | (opencode default)                        | `-m` passed to `opencode run`                                                        |
+| `QUEUE_DRAIN_LOCK_FILE`          | `~/.local/share/factory/queue-drain.lock` | the one-at-a-time lock                                                               |
+| `QUEUE_DRAIN_LOG_DIR`            | `~/.local/share/factory/queue-drain`      | per-issue session logs                                                               |
+| `QUEUE_DRAIN_GH_APP_TOKEN`       | `~/.local/bin/gh-app-token`               | the App helper                                                                       |
+| `QUEUE_DRAIN_REAP_STALE_MINUTES` | `120`                                     | minutes of session-log silence (or claim-comment age) before a claim counts as stuck |
 
 ## Known limits
 
