@@ -121,6 +121,13 @@ check_mode() {
 # --- per-case sandbox -------------------------------------------------------
 
 new_case() {
+  # A drain-pass agent session exporting the live drainer's env would make
+  # the script treat the real file as a snapshot (and rm it on exit);
+  # every case starts from a clean drainer environment.
+  unset BASH_ENV QUEUE_DRAIN_GH_APP_TOKEN QUEUE_DRAIN_LOCK_FILE \
+    QUEUE_DRAIN_LOG_DIR QUEUE_DRAIN_MODEL QUEUE_DRAIN_REPO \
+    QUEUE_DRAIN_REPO_DIR QUEUE_DRAIN_SCRIPT QUEUE_DRAIN_SNAPSHOT \
+    QUEUE_DRAIN_TIMEOUT_SECONDS
   CASE_HOME="$(mktemp -d "${TMPDIR:-/tmp}/factory-test-home.XXXXXX")"
   CASE_BIN="$(mktemp -d "${TMPDIR:-/tmp}/factory-test-bin.XXXXXX")"
   STUB_LOG="${CASE_HOME}/stub.log"
@@ -3283,6 +3290,23 @@ case_queue_drain_prompt_checkboxes() {
   finish_case
 }
 
+case_queue_drain_prompt_agent_done() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  STUB_GH_OLDEST=42 STUB_GH_BODY="Ship the thing." STUB_GH_PR_URL="https://github.com/mlhamel/factory/pull/103" \
+    bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "agent-done prompt run exits 0"
+  check_contains "${STUB_LOG}" "gh-app-token gh issue edit 42 --remove-label agent-working --add-label agent-done" "the prompt names the agent-working -> agent-done swap via the App helper"
+  check_contains "${STUB_LOG}" "comment the PR URL on issue #42" "the prompt keeps the PR-URL comment requirement"
+  check_contains "${STUB_LOG}" "Apply agent-done only once the PR exists" "the prompt forbids agent-done before the PR exists"
+  check_line_order "${STUB_LOG}" "push the branch and open a pull request with Closes #42" "gh-app-token gh issue edit 42 --remove-label agent-working --add-label agent-done" "the swap instruction comes after the PR-open instruction"
+  finish_case
+}
+
 case_queue_drain_oldest_first() {
   new_case
   stub_opencode
@@ -3772,6 +3796,7 @@ run_case "queue-drain-empty" case_queue_drain_empty
 run_case "queue-drain-snapshot" case_queue_drain_snapshot
 run_case "queue-drain-happy" case_queue_drain_happy
 run_case "queue-drain-prompt-checkboxes" case_queue_drain_prompt_checkboxes
+run_case "queue-drain-prompt-agent-done" case_queue_drain_prompt_agent_done
 run_case "queue-drain-oldest-first" case_queue_drain_oldest_first
 run_case "queue-drain-agent-fails" case_queue_drain_agent_fails
 run_case "queue-drain-timeout" case_queue_drain_timeout
