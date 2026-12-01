@@ -218,8 +218,8 @@ issue_body() {
 }
 
 claim_issue() {
-  gh_app issue edit "$1" --repo "${REPO}" --remove-label agent-ready --add-label agent-working
   gh_app issue comment "$1" --repo "${REPO}" --body "Queue drainer picked this up — an agent session is working it now."
+  gh_app issue edit "$1" --repo "${REPO}" --remove-label agent-ready --add-label agent-working
 }
 
 block_issue() {
@@ -231,9 +231,9 @@ block_issue() {
 # comments the evidence. The comment tells the human how to retry —
 # relabeling to agent-ready is a human action, never the drainer's.
 reap_issue() {
-  local n="$1" since="$2"
+  local n="$1" since="$2" evidence="$3"
   gh_app issue edit "${n}" --repo "${REPO}" --remove-label agent-working --add-label needs-human || return 1
-  gh_app issue comment "${n}" --repo "${REPO}" --body "Queue drainer reap: session gone, log quiet since ${since} — relabel \`agent-ready\` to retry"
+  gh_app issue comment "${n}" --repo "${REPO}" --body "Queue drainer reap: session gone, ${evidence} — relabel \`agent-ready\` to retry"
 }
 
 # working_issues prints the open agent-working issue numbers, or
@@ -267,10 +267,22 @@ claim_age() {
     2>/dev/null || printf '%s\n' -1
 }
 
+# working_label_age prints the epoch second issue N was most recently
+# labeled agent-working (each --paginate page's matches emit their
+# epochs, the global max is taken outside so a fully-matched page
+# cannot mask or shadow another) — the evidence of last resort for a
+# claim with neither a session log nor a claim comment.
+working_label_age() {
+  gh_app api "repos/${REPO}/issues/$1/events" --paginate \
+    --jq '.[] | select(.event == "labeled" and .label.name == "agent-working") | (.created_at | fromdateiso8601)' \
+    2>/dev/null | sort -n | tail -n 1 || true
+}
+
 # reap_stale_issues MODE finds agent-working issues whose claim is
 # stale — no live session process references the issue (the prompt's
 # "working GitHub issue #N") and its newest session log (or claim
-# comment, with no log) has been quiet longer than REAP_STALE_MINUTES
+# comment, with no log, or the agent-working label event, with
+# neither) has been quiet longer than REAP_STALE_MINUTES
 # (default 120) — and, in apply mode, relabels them needs-human with a
 # comment; list mode only reports what apply would do. It reaps never
 # blindly and never fatally: a missing pgrep, a bad threshold, an
@@ -278,7 +290,7 @@ claim_age() {
 # line, and apply mode runs under the caller's pass lock so it cannot
 # race a drain.
 reap_stale_issues() {
-  local mode="${1:-apply}" n="" mt="" age="" since=""
+  local mode="${1:-apply}" n="" mt="" age="" since="" lt="" evidence=""
   if ! command -v "${REAP_PGREP}" >/dev/null 2>&1; then
     log "reap: pgrep not found — skipping the stuck-claim check"
     return 0
@@ -307,19 +319,31 @@ reap_stale_issues() {
     if [ -n "${mt}" ]; then
       age=$(( $(date +%s) - mt ))
       since="$(date -u -d "@${mt}" '+%Y-%m-%d %H:%M UTC')"
+      evidence="log quiet since ${since}"
     else
       age="$(claim_age "${n}")"
       case "${age}" in
         -1)
-          log "reap: issue #${n} has no session log and no claim comment — leaving it alone"
-          continue
+          lt="$(working_label_age "${n}")"
+          case "${lt}" in
+            ''|*[!0-9]*)
+              log "reap: issue #${n} has no session log, no claim comment and no agent-working label event — leaving it alone"
+              continue
+              ;;
+          esac
+          age=$(( $(date +%s) - lt ))
+          since="$(date -u -d "@${lt}" '+%Y-%m-%d %H:%M UTC')"
+          evidence="claim labeled since ${since}"
           ;;
         ''|*[!0-9]*)
           log "reap: issue #${n}'s claim age is unresolvable — leaving it alone"
           continue
           ;;
+        *)
+          since="$(date -u -d "@$(( $(date +%s) - age ))" '+%Y-%m-%d %H:%M UTC')"
+          evidence="claim comment since ${since}"
+          ;;
       esac
-      since="$(date -u -d "@$(( $(date +%s) - age ))" '+%Y-%m-%d %H:%M UTC')"
     fi
     if [ "${age}" -lt $(( REAP_STALE_MINUTES * 60 )) ]; then
       log "reap: issue #${n} quiet ${age}s (under the stale threshold) — leaving it alone"
@@ -329,7 +353,7 @@ reap_stale_issues() {
       log "reap: issue #${n} is stuck (quiet since ${since}) — --apply would relabel it needs-human and comment the reap"
       continue
     fi
-    if reap_issue "${n}" "${since}"; then
+    if reap_issue "${n}" "${since}" "${evidence}"; then
       log "reap: issue #${n} relabeled needs-human (quiet since ${since}) — relabel it agent-ready to retry"
     else
       log "reap: WARNING could not relabel issue #${n} — leaving it alone; the drain continues"
