@@ -4,6 +4,23 @@ All notable changes to this repo. Dates are YYYY-MM-DD (local commit date);
 entries reference the committing hash. Newest first. When adding an entry, use
 today's date and the hash of the change once committed.
 
+## 2026-12-01
+
+- `8e9d44f` — Queue PRs stop dirtying each other. Each pass now rebases every
+  open queue PR whose linked issue is `agent-done` onto the latest `master` —
+  oldest first, in a detached temporary worktree, pushed back with
+  `--force-with-lease` pinned to the SHA seen at fetch time, so a branch that
+  moved underneath fails the push instead of being clobbered. PRs without a
+  `Closes #N` body and PRs whose issue is still `agent-working` are never
+  touched. A conflicting rebase aborts, hands the issue to `needs-human`, and
+  comments the conflicting files on the issue and the PR without failing the
+  pass. The session prompt gains the matching contract: fetch, rebase onto the
+  latest `master`, re-run the tests, and only then open the PR —
+  `--force-with-lease` after that rebase is the only sanctioned force push,
+  never a plain `--force`. Docs updated in `docs/queue-drainer.md` and
+  `docs/agent-queue.md`; four new shell cases pin the clean rebase, the conflict
+  path, the gate, and the prompt wording. (#89)
+
 ## 2026-11-30
 
 - `6f450ae` — Finding a bug is now part of the job, not an accident: the
