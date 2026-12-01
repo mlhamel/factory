@@ -6,12 +6,32 @@ today's date and the hash of the change once committed.
 
 ## 2026-11-30
 
+- `ef4fdbf` — The drainer reaps stuck `agent-working` claims: a claim is stale
+  when no live session process references the issue and its newest log (or, with
+  no log, the "Queue drainer picked" claim comment) has been quiet longer than
+  `QUEUE_DRAIN_REAP_STALE_MINUTES` (default 120). Each pass self-heals after
+  sync_checkout — stale claims are relabeled `needs-human` with the explanatory
+  comment (requeue stays on the human via `agent-ready`), a failed reap only
+  warns and the pass continues, and a new `clean` subcommand runs the same
+  sweep: dry-run by default, explicit `--apply` under a non-blocking lock. 12
+  new shell cases + stub knobs; `docs/queue-drainer.md` updated.
+
 - `2b6e4f2` — The drainer attaches each agent session's log to the issue as a
   GitHub Issue Artifact (`gh issue artifact create`), for successful and failed
   sessions alike; the artifact name `Agent session log <stamp>` correlates with
   the log file's timestamp, a failed upload only warns on the journal (the pass
   never flips because of it), and `gh < 2.103.0` fails fast in `check_prereqs`.
   Four new shell cases; `docs/queue-drainer.md` updated.
+
+- `335d040` — Secrets-management spec answering issue #70: adopt sops with the
+  age backend for repo-borne secrets (encrypted in-tree with `.sops.yaml` rules,
+  decrypted on use, ~$0, agent-friendly — each canvas holds a short-lived age
+  identity, no bearer token on every host); 1Password documented as the upgrade
+  path (about `$110/yr` Business, about `$299/yr` Team Starter Pack) once
+  headless scale justifies it; bare age rejected as standalone. Extras: GitHub
+  push protection + secret scanning are free on this public repo, and the
+  pre-commit scanner lineage is gitleaks → Betterleaks (v1.10.1). Spec only —
+  implementation tracked as a separate TODO.
 
 - `104d518` — Stage 2 of the task queue is built: the drainer
   (`opencode/queue-drain.sh` + systemd service + timer, a pass every 15 min on

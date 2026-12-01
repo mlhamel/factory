@@ -229,7 +229,10 @@ not a fix for a broken config.
 - [ ] **P2 · Secrets management** — the 2026-10-01 audit was clean, but
       nothing prevents the next secret from landing. Add a pre-commit
       secret scan and a documented place for credentials (1Password /
-      sops / age), instead of relying on the audit.
+      sops / age), instead of relying on the audit. Evaluated in
+      `specs/secrets-management.md` (issue #70): sops with an age
+      backend is the adopted design; push protection + scanner choice
+      is the implementation item.
 - [ ] **P2 · Docs drift** — `opencode/README.md` omits `build-mini.md` and
       `ask-local.md` from its tree, and the `token-optimization` routing
       table does not mention Inkling. Fix, and add a CI check or a
