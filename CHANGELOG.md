@@ -4,6 +4,23 @@ All notable changes to this repo. Dates are YYYY-MM-DD (local commit date);
 entries reference the committing hash. Newest first. When adding an entry, use
 today's date and the hash of the change once committed.
 
+## 2026-12-01
+
+- `8e9d44f` — Queue PRs stop dirtying each other. Each pass now rebases every
+  open queue PR whose linked issue is `agent-done` onto the latest `master` —
+  oldest first, in a detached temporary worktree, pushed back with
+  `--force-with-lease` pinned to the SHA seen at fetch time, so a branch that
+  moved underneath fails the push instead of being clobbered. PRs without a
+  `Closes #N` body and PRs whose issue is still `agent-working` are never
+  touched. A conflicting rebase aborts, hands the issue to `needs-human`, and
+  comments the conflicting files on the issue and the PR without failing the
+  pass. The session prompt gains the matching contract: fetch, rebase onto the
+  latest `master`, re-run the tests, and only then open the PR —
+  `--force-with-lease` after that rebase is the only sanctioned force push,
+  never a plain `--force`. Docs updated in `docs/queue-drainer.md` and
+  `docs/agent-queue.md`; four new shell cases pin the clean rebase, the conflict
+  path, the gate, and the prompt wording. (#89)
+
 ## 2026-11-30
 
 - `6f450ae` — Finding a bug is now part of the job, not an accident: the
@@ -25,6 +42,19 @@ today's date and the hash of the change once committed.
   gates (TTY-only, NO_COLOR, show-once) are untouched. New
   `banner-steampunk-palette` shell case audits the animated render: the banned
   rainbow codes 46/51/201 are absent and all seven lit codes appear. (#86)
+
+- `7929712` — The queue-drain snapshot self-delete now applies only to the
+  genuine snapshot child. A run that inherited `QUEUE_DRAIN_SNAPSHOT=1` (any
+  drainer-child command) armed the `rm -f -- "$0"` EXIT trap with `$0` set to
+  the real script and deleted it on exit. The parent exports the mktemp snapshot
+  path as `QUEUE_DRAIN_SNAPSHOT_PATH`, and a run self-deletes only when
+  `QUEUE_DRAIN_SNAPSHOT` is set, `QUEUE_DRAIN_SNAPSHOT_PATH` is set and `$0`
+  equals it byte-for-byte; every other combination fails closed to
+  snapshot-then-exec. New shell case `queue-drain-snapshot-env-inherited`
+  (inherited env on the real script, the bare issue repro on a copy, a
+  genuine-child positive control); snapshot cases scope `TMPDIR` to a
+  case-private dir so a suite run can never remove a live drainer's snapshot.
+  `docs/queue-drainer.md` documents the gate. (#79)
 
 - `ef4fdbf` — The drainer reaps stuck `agent-working` claims: a claim is stale
   when no live session process references the issue and its newest log (or, with

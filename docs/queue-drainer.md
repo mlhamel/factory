@@ -35,12 +35,22 @@ loginctl enable-linger <user>` — the install prints the reminder).
 2. Checkout check: the repo must be on `master`, up to date with
    `origin`, with a clean tree. Anything else skips the pass (a dirty
    tree or a checkout left on a topic branch never starts a session).
-3. Reap sweep: every `agent-working` issue is checked for signs of
+3. Rebase sweep: every open PR whose body links an issue with
+   `Closes #N` and whose issue carries `agent-done` is rebased onto
+   the latest `origin/master` in a detached temporary worktree (never
+   the checkout) and pushed back with `--force-with-lease` pinned to
+   the SHA seen at fetch time — a branch that moved underneath fails
+   the push instead of being clobbered. Branches of issues still
+   `agent-working` are left alone and PRs that link no issue are
+   skipped. A rebase that hits conflicts aborts, relabels the issue
+   `needs-human`, and comments the conflicting files on the issue and
+   the PR. The sweep only warns and never fails the pass.
+4. Reap sweep: every `agent-working` issue is checked for signs of
    life — a session process running for it, or a session log touched
    inside the stale threshold. A claim with neither is relabeled
    `needs-human` with a comment naming the evidence (see below). The
    sweep only warns and never fails the pass.
-4. Review loop: every open queue PR (a PR authored by the bot that
+5. Review loop: every open queue PR (a PR authored by the bot that
    closes an issue) is checked for **new human review input** — review
    bodies, review thread comments, and PR conversation comments;
    anything not authored by the bot counts. Comments past the per-PR
@@ -48,14 +58,14 @@ loginctl enable-linger <user>` — the install prints the reminder).
    launch a review session; the watermark advances the moment the
    session starts, so a started session is consumed even if it fails
    and a launch that fails before that retries next pass.
-   Already-seen comments never re-run. Empty: continue to step 5.
-5. Oldest `agent-ready` issue (by `createdAt`, capped at the 100 most
+   Already-seen comments never re-run. Empty: continue to step 6.
+6. Oldest `agent-ready` issue (by `createdAt`, capped at the 100 most
    recent — a longer queue is a triage problem). Empty queue: the pass
    ends. A pass that launched a review session skips this step —
    one task at a time, the next tick picks the queue back up.
-6. Claim: remove `agent-ready`, add `agent-working`, comment that the
+7. Claim: remove `agent-ready`, add `agent-working`, comment that the
    drainer picked it up.
-7. The agent session: `opencode run --standalone --auto --archived`
+8. The agent session: `opencode run --standalone --auto --archived`
    with the issue body plus the drainer's contract (dated topic
    branch, plan first, tests + linter, check off each acceptance
    criterion in the issue as it is implemented and verified, PR with
@@ -70,13 +80,13 @@ loginctl enable-linger <user>` — the install prints the reminder).
    the session ends the log is attached to the issue as an artifact
    named `Agent session log <timestamp>` — the same timestamp as the
    log file's name (see below).
-8. Back to `master`, so the next pass starts from a known branch.
-9. Verify: an open PR whose body says `Closes #N` must exist. If the
+9. Back to `master`, so the next pass starts from a known branch.
+10. Verify: an open PR whose body says `Closes #N` must exist. If the
    session failed, timed out, or finished without one, the issue goes
    to `needs-human` with a comment naming the reason and the log
    file. Otherwise the issue carries `agent-done` (the session
    swapped it in when the PR opened) and closes at merge. Either way
-   the session's log was already attached as an artifact (step 7); a
+   the session's log was already attached as an artifact (step 8); a
    failed artifact upload only warns on the journal and never changes
    the outcome.
 
@@ -87,9 +97,13 @@ waiting for the timer.
 `queue-drain.sh` execs a temporary snapshot of itself before every
 run: the agent session it spawns edits the working tree, and bash
 parsing a script that changes underneath it is what crashed the
-drainer on 2026-11-30. The snapshot is byte-identical, removes itself
-on exit, and the original path travels in `QUEUE_DRAIN_SCRIPT` so unit
-templates and the banner keep resolving inside the real checkout.
+drainer on 2026-11-30. The snapshot is byte-identical and the original
+path travels in `QUEUE_DRAIN_SCRIPT` so unit templates and the banner
+keep resolving inside the real checkout. Only a run that is the
+parent's own exec-ed snapshot self-deletes on exit: the parent exports
+the snapshot path as `QUEUE_DRAIN_SNAPSHOT_PATH` and the run must
+match it byte-for-byte — an inherited `QUEUE_DRAIN_SNAPSHOT=1`
+re-snapshots instead of deleting the script (issue #79).
 
 ## Session log artifacts
 
@@ -207,7 +221,7 @@ cannot determine prints `unknown`.
 
 - **Issue sits in `agent-working` with no PR.** Read the drainer's
   log file for that issue: a session that exited 0 without opening a
-  PR is blocked by the drainer itself (see step 9). If the log shows
+  PR is blocked by the drainer itself (see step 10). If the log shows
   the session died another way, the issue carries the reason in its
   comments.
 - **Issue seems done but still says `agent-working` for hours.** The
@@ -239,7 +253,7 @@ this up" claim comment. Anything ambiguous — no evidence, no
 resolvable claim age, `pgrep` missing — is left alone with a warning:
 the drainer never reaps blind and never signals a process.
 
-Every pass sweeps before claiming (step 3 above): a stuck claim is
+Every pass sweeps before claiming (step 4 above): a stuck claim is
 relabeled `needs-human` and comments what was observed — "Queue
 drainer reap: session gone, log quiet since <timestamp> — relabel
 `agent-ready` to retry". Requeueing is intentionally left to a human:

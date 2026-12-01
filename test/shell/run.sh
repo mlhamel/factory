@@ -33,7 +33,7 @@ set -u
 # direct `bash opencode/queue-drain.sh` invocation delete that script on exit
 # (the snapshot-exec self-cleanup trap treats $0 as the snapshot copy). Unset
 # the drainer's own snapshot plumbing so suite runs behave like a normal shell.
-unset QUEUE_DRAIN_SNAPSHOT QUEUE_DRAIN_SCRIPT
+unset QUEUE_DRAIN_SNAPSHOT QUEUE_DRAIN_SCRIPT QUEUE_DRAIN_SNAPSHOT_PATH
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 FILTER="${1:-}"
@@ -133,7 +133,7 @@ new_case() {
   unset BASH_ENV QUEUE_DRAIN_GH_APP_TOKEN QUEUE_DRAIN_LOCK_FILE \
     QUEUE_DRAIN_LOG_DIR QUEUE_DRAIN_MODEL QUEUE_DRAIN_REPO \
     QUEUE_DRAIN_REPO_DIR QUEUE_DRAIN_SCRIPT QUEUE_DRAIN_SNAPSHOT \
-    QUEUE_DRAIN_TIMEOUT_SECONDS
+    QUEUE_DRAIN_SNAPSHOT_PATH QUEUE_DRAIN_TIMEOUT_SECONDS
   CASE_HOME="$(mktemp -d "${TMPDIR:-/tmp}/factory-test-home.XXXXXX")"
   CASE_BIN="$(mktemp -d "${TMPDIR:-/tmp}/factory-test-bin.XXXXXX")"
   STUB_LOG="${CASE_HOME}/stub.log"
@@ -629,6 +629,9 @@ echo "gh-app-token $*" >> "$STUB_LOG"
 # STUB_GH_REVIEWS / STUB_GH_REVIEW_COMMENTS / STUB_GH_ISSUE_COMMENTS
 # answer the three api reviews|comments REST calls (columns:
 # timestamp, kind, id, author, path, line, body).
+# The rebase sweep reads STUB_GH_QUEUE_PRS (num,branch,body @tsv rows of
+# the open PRs) and gates on STUB_GH_DONE_ISSUES (agent-done issue
+# numbers).
 case "$*" in
   *issue\ list*agent-working*number,title*)
     printf '%s\n' "${STUB_GH_ROW_WORKING-}"
@@ -636,6 +639,10 @@ case "$*" in
     ;;
   *issue\ list*agent-done*number,title*)
     printf '%s\n' "${STUB_GH_ROW_DONE-}"
+    exit 0
+    ;;
+  *issue\ list*agent-done*)
+    printf '%s\n' "${STUB_GH_DONE_ISSUES-}"
     exit 0
     ;;
   *issue\ list*needs-human*number,title*)
@@ -648,6 +655,10 @@ case "$*" in
     ;;
   *pr\ list*--search*)
     printf '%s\n' "${STUB_GH_PR_ALL-}"
+    exit 0
+    ;;
+  *pr\ list*number,headRefName*)
+    printf '%s\n' "${STUB_GH_QUEUE_PRS-}"
     exit 0
     ;;
   *pr\ list*--json\ number*)
@@ -3371,16 +3382,15 @@ case_queue_drain_snapshot() {
   stub_gh
   stub_gh_app_token
   drain_env
-  local snapdir="${TMPDIR:-/tmp}/opencode/queue-drain"
+  local snapdir="${CASE_HOME}/tmpdir/opencode/queue-drain"
   mkdir -p "${snapdir}"
-  rm -f "${snapdir}"/queue-drain.*
   # BASH_ENV is sourced at startup by the parent run and again by the
   # exec-ed snapshot child; the child sees QUEUE_DRAIN_SNAPSHOT=1, the
   # parent sees it unset — so the log line proves the exec happened.
   cat > "${CASE_HOME}/bashenv" <<BE_EOF
 printf 'snap=%s\n' "\${QUEUE_DRAIN_SNAPSHOT-unset}" >> "${CASE_HOME}/snap.log"
 BE_EOF
-  BASH_ENV="${CASE_HOME}/bashenv" \
+  TMPDIR="${CASE_HOME}/tmpdir" BASH_ENV="${CASE_HOME}/bashenv" \
     bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "snapshotted run exits 0"
@@ -3389,11 +3399,54 @@ BE_EOF
   check_contains "${CASE_HOME}/snap.log" "snap=1" "the drainer exec-ed a snapshot copy"
   ls "${snapdir}" > "${CASE_HOME}/ls.log" 2>/dev/null
   check_not_contains "${CASE_HOME}/ls.log" "queue-drain." "snapshot removed on exit"
-  BASH_ENV="${CASE_HOME}/bashenv" \
+  TMPDIR="${CASE_HOME}/tmpdir" BASH_ENV="${CASE_HOME}/bashenv" \
     bash "${ROOT}/opencode/queue-drain.sh" bogus > "${CASE_HOME}/bogus.log" 2>&1
   local bogus_rc=$?
   check_rc 2 "${bogus_rc}" "unknown subcommand exits 2 in a snapshotted run"
   check_contains "${CASE_HOME}/bogus.log" "usage: ${ROOT}/opencode/queue-drain.sh" "usage names the real script, not the snapshot"
+  finish_case
+}
+
+case_queue_drain_snapshot_env_inherited() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  local snapdir="${CASE_HOME}/tmpdir/opencode/queue-drain"
+  mkdir -p "${snapdir}"
+  local script="${ROOT}/opencode/queue-drain.sh"
+  # Issue #79: a drainer-child session inherits QUEUE_DRAIN_SNAPSHOT=1;
+  # the drainer must not treat the real file as the exec-ed snapshot and
+  # rm it on exit — inherited env without the parent's snapshot path
+  # re-snapshots instead, and only a byte-exact QUEUE_DRAIN_SNAPSHOT_PATH
+  # match counts as the snapshot child.
+  TMPDIR="${CASE_HOME}/tmpdir" QUEUE_DRAIN_SNAPSHOT=1 QUEUE_DRAIN_SCRIPT="${script}" \
+    bash "${script}" --help > "${CASE_HOME}/inherited.log" 2>&1
+  local inherited_rc=$?
+  check_rc 0 "${inherited_rc}" "inherited snapshot env exits 0"
+  test -f "${script}"
+  check_rc 0 "$?" "the original script survives the inherited run"
+  cp "${script}" "${CASE_HOME}/repro-copy.sh"
+  TMPDIR="${CASE_HOME}/tmpdir" QUEUE_DRAIN_SNAPSHOT=1 \
+    bash "${CASE_HOME}/repro-copy.sh" --help \
+    > "${CASE_HOME}/repro.log" 2>&1
+  local repro_rc=$?
+  check_rc 0 "${repro_rc}" "the bare issue #79 repro exits 0"
+  test -f "${CASE_HOME}/repro-copy.sh"
+  check_rc 0 "$?" "the copy survives the bare repro"
+  cp "${script}" "${CASE_HOME}/genuine-snap.sh"
+  TMPDIR="${CASE_HOME}/tmpdir" QUEUE_DRAIN_SNAPSHOT=1 \
+    QUEUE_DRAIN_SCRIPT="${script}" \
+    QUEUE_DRAIN_SNAPSHOT_PATH="${CASE_HOME}/genuine-snap.sh" \
+    bash "${CASE_HOME}/genuine-snap.sh" --help \
+    > "${CASE_HOME}/genuine.log" 2>&1
+  local genuine_rc=$?
+  check_rc 0 "${genuine_rc}" "a genuine snapshot-child run exits 0"
+  test ! -e "${CASE_HOME}/genuine-snap.sh"
+  check_rc 0 "$?" "a genuine snapshot still removes itself on exit"
+  ls "${snapdir}" > "${CASE_HOME}/ls.log" 2>/dev/null
+  check_not_contains "${CASE_HOME}/ls.log" "queue-drain." "no snapshot leaked from any run"
   finish_case
 }
 
@@ -3511,6 +3564,130 @@ case_queue_drain_oldest_first() {
   check_rc 0 "${rc}" "oldest-first run exits 0"
   check_contains "${STUB_LOG}" "sort_by(.createdAt)" "asks gh for the oldest issue first"
   check_contains "${STUB_LOG}" "issue #3" "drains the oldest issue"
+  finish_case
+}
+
+case_queue_drain_rebase_clean() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  local repo="${QUEUE_DRAIN_REPO_DIR}" tip=""
+  # the agent cut a branch off an older master; its PR waits for review
+  git -C "${repo}" checkout -qb agent/issue-7
+  printf 'agent\n' > "${repo}/work.txt"
+  git -C "${repo}" add work.txt
+  git -C "${repo}" commit -qm "agent work"
+  tip="$(git -C "${repo}" rev-parse HEAD)"
+  git -C "${repo}" push -q origin HEAD:refs/heads/agent/issue-7
+  git -C "${repo}" checkout -q master
+  # master moves on while the PR waits
+  printf 'master\n' > "${repo}/file.txt"
+  git -C "${repo}" commit -qam "master moves"
+  git -C "${repo}" push -q origin master
+  STUB_GH_QUEUE_PRS=$'7\tagent/issue-7\tShip the thing. Closes #7' STUB_GH_DONE_ISSUES='7' \
+    bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "clean rebase run exits 0"
+  git --git-dir="${CASE_HOME}/origin.git" merge-base --is-ancestor refs/heads/master refs/heads/agent/issue-7
+  check_rc 0 $? "the open PR branch contains the latest master"
+  [ "$(git --git-dir="${CASE_HOME}/origin.git" rev-parse refs/heads/agent/issue-7)" != "${tip}" ]
+  check_rc 0 $? "the branch was rewritten, not left stale"
+  [ "$(git --git-dir="${CASE_HOME}/origin.git" show refs/heads/agent/issue-7:work.txt)" = "agent" ]
+  check_rc 0 $? "the agent's own work survives the rebase"
+  check_contains "${CASE_HOME}/out.log" "PR #7 rebased onto the latest master and pushed with --force-with-lease" "the pass reports the clean rebase"
+  finish_case
+}
+
+case_queue_drain_rebase_conflict() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  local repo="${QUEUE_DRAIN_REPO_DIR}" tip=""
+  # the agent edited the same line master edits: the rebase conflicts
+  git -C "${repo}" checkout -qb agent/issue-4
+  printf 'agent\n' > "${repo}/file.txt"
+  git -C "${repo}" commit -qam "agent edits the line"
+  git -C "${repo}" push -q origin HEAD:refs/heads/agent/issue-4
+  tip="$(git --git-dir="${CASE_HOME}/origin.git" rev-parse refs/heads/agent/issue-4)"
+  git -C "${repo}" checkout -q master
+  printf 'master\n' > "${repo}/file.txt"
+  git -C "${repo}" commit -qam "master edits the same line"
+  git -C "${repo}" push -q origin master
+  STUB_GH_QUEUE_PRS=$'11\tagent/issue-4\tShip the thing. Closes #4' STUB_GH_DONE_ISSUES='4' \
+    bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "a conflicting rebase never fails the pass"
+  [ "$(git --git-dir="${CASE_HOME}/origin.git" rev-parse refs/heads/agent/issue-4)" = "${tip}" ]
+  check_rc 0 $? "the conflicted branch is left untouched"
+  check_contains "${CASE_HOME}/out.log" "conflicts rebasing PR #11 (agent/issue-4) — handing issue #4 to needs-human: file.txt" "the conflict log names the PR, the issue and the file"
+  check_contains "${STUB_LOG}" "gh-app-token gh issue comment 4" "the issue comment reports the conflict"
+  check_contains "${STUB_LOG}" "hit conflicts in: file.txt" "the comments name the conflicting files"
+  check_contains "${STUB_LOG}" "gh-app-token gh pr comment 11" "the PR comment reports the conflict"
+  check_contains "${STUB_LOG}" "gh-app-token gh issue edit 4 --repo mlhamel/factory --remove-label agent-done --add-label needs-human" "the issue is relabeled agent-done -> needs-human"
+  finish_case
+}
+
+case_queue_drain_rebase_skip() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  local repo="${QUEUE_DRAIN_REPO_DIR}" rogue="" linked=""
+  # two PRs wait: one linked to an issue still agent-working, one that
+  # links no issue at all
+  git -C "${repo}" checkout -qb agent/rogue
+  printf 'rogue\n' > "${repo}/rogue.txt"
+  git -C "${repo}" add rogue.txt
+  git -C "${repo}" commit -qm "rogue work"
+  rogue="$(git -C "${repo}" rev-parse HEAD)"
+  git -C "${repo}" push -q origin HEAD:refs/heads/agent/rogue
+  git -C "${repo}" checkout -q master
+  git -C "${repo}" checkout -qb agent/issue-8
+  printf 'eight\n' > "${repo}/eight.txt"
+  git -C "${repo}" add eight.txt
+  git -C "${repo}" commit -qm "eight work"
+  linked="$(git -C "${repo}" rev-parse HEAD)"
+  git -C "${repo}" push -q origin HEAD:refs/heads/agent/issue-8
+  git -C "${repo}" checkout -q master
+  printf 'master\n' > "${repo}/file.txt"
+  git -C "${repo}" commit -qam "master moves"
+  git -C "${repo}" push -q origin master
+  STUB_GH_QUEUE_PRS=$'12\tagent/rogue\tNo link here\n13\tagent/issue-8\tShip it. Closes #8' STUB_GH_DONE_ISSUES='' \
+    bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "skip run exits 0"
+  check_contains "${CASE_HOME}/out.log" "PR #12 does not close an issue with Closes #N — skipping" "a PR with no Closes #N link is skipped"
+  check_contains "${CASE_HOME}/out.log" "PR #13 issue #8 is not agent-done — skipping" "a PR whose issue is not agent-done is skipped"
+  [ "$(git --git-dir="${CASE_HOME}/origin.git" rev-parse refs/heads/agent/rogue)" = "${rogue}" ]
+  check_rc 0 $? "the unlinked branch is untouched"
+  [ "$(git --git-dir="${CASE_HOME}/origin.git" rev-parse refs/heads/agent/issue-8)" = "${linked}" ]
+  check_rc 0 $? "the agent-working branch is untouched"
+  check_not_contains "${CASE_HOME}/out.log" "rebased onto the latest master" "nothing was rebased"
+  finish_case
+}
+
+case_queue_drain_prompt_rebase() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  STUB_GH_OLDEST=42 STUB_GH_BODY="Ship the thing." STUB_GH_PR_URL="https://github.com/mlhamel/factory/pull/105" \
+    bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "rebase-prompt run exits 0"
+  check_contains "${STUB_LOG}" "fetch origin and rebase your dated topic branch onto the latest master" "the prompt tells the agent to rebase before opening the PR"
+  check_contains "${STUB_LOG}" "re-run the tests on the rebased branch" "the prompt re-runs the tests after the rebase"
+  check_contains "${STUB_LOG}" "Resolve trivial conflicts yourself" "the prompt lets the agent keep trivial conflicts"
+  check_contains "${STUB_LOG}" "label the issue needs-human, report what conflicts, and stop" "non-trivial conflicts go needs-human"
+  check_contains "${STUB_LOG}" "The only sanctioned force push is --force-with-lease" "the prompt names the sanctioned force push"
+  check_contains "${STUB_LOG}" "never a plain --force" "the prompt still bans plain --force"
+  check_line_order "${STUB_LOG}" "rebase your dated topic branch onto the latest master" "push the branch and open a pull request with Closes #42" "the rebase rule comes before the PR-open rule"
   finish_case
 }
 
@@ -4667,12 +4844,17 @@ run_case "web-help" case_web_help
 run_case "web-invalid-args" case_web_invalid_args
 run_case "queue-drain-empty" case_queue_drain_empty
 run_case "queue-drain-snapshot" case_queue_drain_snapshot
+run_case "queue-drain-snapshot-env-inherited" case_queue_drain_snapshot_env_inherited
 run_case "queue-drain-happy" case_queue_drain_happy
 run_case "queue-drain-prompt-checkboxes" case_queue_drain_prompt_checkboxes
 run_case "queue-drain-prompt-summary" case_queue_drain_prompt_summary
 run_case "queue-drain-prompt-agent-done" case_queue_drain_prompt_agent_done
 run_case "queue-drain-prompt-discovery" case_queue_drain_prompt_discovery
 run_case "queue-drain-oldest-first" case_queue_drain_oldest_first
+run_case "queue-drain-rebase-clean" case_queue_drain_rebase_clean
+run_case "queue-drain-rebase-conflict" case_queue_drain_rebase_conflict
+run_case "queue-drain-rebase-skip" case_queue_drain_rebase_skip
+run_case "queue-drain-prompt-rebase" case_queue_drain_prompt_rebase
 run_case "queue-drain-agent-fails" case_queue_drain_agent_fails
 run_case "queue-drain-artifact-happy" case_queue_drain_artifact_happy
 run_case "queue-drain-artifact-failed-session" case_queue_drain_artifact_failed_session

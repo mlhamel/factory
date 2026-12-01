@@ -62,8 +62,12 @@ template is filled in and the task fits the shape above.
    body edit — never speculatively, and everything not verified stays
    unchecked.
 4. The agent suggests shipping (see `opencode/AGENTS.md`) and, when
-   the human says yes, commits on a dated topic branch, pushes, and
-   opens the PR with `Closes #N` in the body (see
+   the human says yes, commits on a dated topic branch, rebases it
+   onto the latest `master` — fetch origin, rebase, re-run the tests;
+   resolve trivial conflicts yourself, hand non-trivial ones to
+   `needs-human` — and pushes with `--force-with-lease` (the only
+   sanctioned force push, and only after that rebase; never a plain
+   `--force`). It then opens the PR with `Closes #N` in the body (see
    `opencode/skills/packaging/SKILL.md`). When the implementation is
    finished, it posts ONE comment on the issue carrying the PR URL
    and a short summary of the work: what changed per acceptance
@@ -100,8 +104,10 @@ review pass on one PR by hand. Details: `docs/queue-drainer.md`
 When the agent cannot finish — missing information, a failing test it
 cannot fix within the task's scope, a decision only the human can
 make — it stops and reports in the session exactly what it tried and
-what is missing. It does not loop, does not force-push, does not
-merge. It labels the issue `needs-human` itself (or the drainer does
+what is missing. It does not loop, does not merge, and its only
+sanctioned force push is the `--force-with-lease` rebase push before
+a PR opens — never a plain `--force`. It labels the issue
+`needs-human` itself (or the drainer does
 it when the session fails outright); the human moves it back to
 `agent-ready` once the missing piece is supplied.
 
