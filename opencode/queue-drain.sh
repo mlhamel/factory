@@ -442,7 +442,8 @@ pr_review_inputs() {
 # review_unescape turns the @tsv escapes (\", \\, \n, \t, \r) back into
 # real characters. The escaped backslash pair becomes a placeholder
 # first, so a literal backslash-n in the text can never be mistaken for
-# the newline escape; order matters.
+# the newline escape; order matters. The \x01 placeholder byte needs
+# GNU sed — the Linux box this drainer runs on ships it.
 review_unescape() {
   sed -e 's/\\\\/\x01/g' \
       -e 's/\\n/\n/g' \
@@ -467,18 +468,16 @@ review_watermark() {
 # "PR": "timestamp" line per PR plus a __sentinel__ pair, which keeps
 # the comma bookkeeping static; a corrupt file is rewritten fresh.
 review_advance() {
+  local tmp="${REVIEW_STATE_FILE}.tmp"
   mkdir -p "$(dirname "${REVIEW_STATE_FILE}")"
   if [ ! -f "${REVIEW_STATE_FILE}" ] || ! grep -q '"__sentinel__"' "${REVIEW_STATE_FILE}"; then
-    printf '{\n  "%s": "%s",\n  "__sentinel__": null\n}\n' "$1" "$2" \
-      > "${REVIEW_STATE_FILE}.tmp"
-    mv -f "${REVIEW_STATE_FILE}.tmp" "${REVIEW_STATE_FILE}"
-    return 0
-  fi
-  if grep -q "^  \"${1}\": " "${REVIEW_STATE_FILE}"; then
-    sed -i "s|\"${1}\": \"[^\"]*\"|\"${1}\": \"${2}\"|" "${REVIEW_STATE_FILE}"
+    printf '{\n  "%s": "%s",\n  "__sentinel__": null\n}\n' "$1" "$2" > "${tmp}"
+  elif grep -q "^  \"${1}\": " "${REVIEW_STATE_FILE}"; then
+    sed "s|\"${1}\": \"[^\"]*\"|\"${1}\": \"${2}\"|" "${REVIEW_STATE_FILE}" > "${tmp}"
   else
-    sed -i "s|\"__sentinel__\": null|\"${1}\": \"${2}\",\\n  \"__sentinel__\": null|" "${REVIEW_STATE_FILE}"
+    sed "s|\"__sentinel__\": null|\"${1}\": \"${2}\",\\n  \"__sentinel__\": null|" "${REVIEW_STATE_FILE}" > "${tmp}"
   fi
+  mv -f "${tmp}" "${REVIEW_STATE_FILE}"
 }
 
 # review_filter_human prints the PR's review input records authored by
@@ -597,10 +596,15 @@ review_blocked() {
 }
 
 # review_launch runs the agent review session for one PR over the raw
-# TSV input records on stdin: checks out the PR head branch, launches
-# the session, attaches the log to the PR's closing issue, and returns
-# the checkout to master. A failed session is handed to the human via
-# review_blocked when a closing issue exists.
+# TSV input records on stdin: checks out the PR head branch, advances
+# the PR's watermark to the newest record on stdin, launches the
+# session, attaches the log to the PR's closing issue, and returns the
+# checkout to master. The watermark moves exactly once, when the
+# session starts: a started session is consumed even if it fails
+# (review_blocked hands it to the human when a closing issue exists),
+# while a launch that fails before the session starts leaves the
+# watermark alone so the records retry on the next pass. Returns 1 only
+# for that pre-session failure.
 review_launch() {
   local n="$1" entries="" head="" closing="" stamp="" log_file="" prompt="" reason="" rc=0
   entries="$(cat)"
@@ -616,6 +620,11 @@ review_launch() {
   stamp="$(date +%Y%m%d-%H%M%S)"
   log_file="${LOG_DIR}/issue-${closing:-${n}}-${stamp}-review.log"
   prompt="$(build_review_prompt "${n}" "${head}" "${closing}" <<<"${entries}")"
+  if ! review_advance "${n}" "$(printf '%s' "${entries}" | max_ts_field)"; then
+    log "review: could not write the watermark for PR #${n} — skipping (the records retry next pass)"
+    git -C "${REPO_DIR}" checkout master 2>/dev/null || log "review: could not return to master — the next pass will skip until the tree is clean"
+    return 1
+  fi
   log "review session for PR #${n} — log: ${log_file}"
   session_run "${log_file}" "${prompt}" || rc=$?
   git -C "${REPO_DIR}" checkout master 2>/dev/null || log "review: could not return to master — the next pass will skip until the tree is clean"
@@ -633,17 +642,17 @@ review_launch() {
     if [ -n "${closing}" ]; then
       review_blocked "${closing}" "${reason}"
     fi
-    return 1
   fi
   return 0
 }
 
 # review_pass_once runs the review phase of a drain pass: the first
 # open queue PR whose human review input is newer than its watermark
-# gets exactly one review session, with the watermark advanced at
-# trigger time so a crashed session never replays its comments. One
+# gets exactly one review session, with the watermark advanced when the
+# session starts so a crashed session never replays its comments. One
 # session per pass; the caller then skips picking new issues. Returns
-# 0 when a session was launched, 1 when nothing was pending.
+# 0 when a session was consumed and 1 when nothing was pending or the
+# session could not start — the caller then picks up new issues.
 review_pass_once() {
   local prs="" n="" entries=""
   prs="$(open_queue_prs)" || {
@@ -656,9 +665,10 @@ review_pass_once() {
       continue
     fi
     log "review pass: new human review input on PR #${n} — launching a review session"
-    review_advance "${n}" "$(printf '%s' "${entries}" | max_ts_field)"
-    review_launch "${n}" <<<"${entries}"
-    return 0
+    if review_launch "${n}" <<<"${entries}"; then
+      return 0
+    fi
+    return 1
   done
   return 1
 }
@@ -770,7 +780,7 @@ cmd_run() {
 # as the retry handle), and the watermark advances only after the
 # launch. "Nothing to do" exits 0.
 cmd_review() {
-  local n="${1:-}" entries="" wm=""
+  local n="${1:-}" entries="" prs=""
   case "${n}" in
     ''|*[!0-9]*) die "review: expected a PR number (usage: opencode/queue-drain.sh review <PR-number>)" ;;
   esac
@@ -786,16 +796,17 @@ cmd_review() {
     log "checkout not ready — skipping this review"
     return 0
   fi
+  prs="$(open_queue_prs)" || prs=""
+  if [ -n "${prs}" ] && ! printf '%s\n' "${prs}" | grep -qx -- "${n}"; then
+    log "warning: PR #${n} is not an open queue PR right now — processing anyway"
+  fi
   entries="$(review_filter_human "${n}")"
   if [ -z "${entries}" ]; then
     log "no human review input on PR #${n} — nothing to do"
     return 0
   fi
   log "manual review of PR #${n} — reprocessing every human input"
-  if review_launch "${n}" <<<"${entries}"; then
-    wm="$(printf '%s' "${entries}" | max_ts_field)"
-    review_advance "${n}" "${wm}"
-  fi
+  review_launch "${n}" <<<"${entries}"
 }
 
 # cmd_clean reports stuck agent-working claims (the default) and reaps

@@ -4304,6 +4304,40 @@ case_queue_drain_review_manual() {
   finish_case
 }
 
+case_queue_drain_review_unstartable() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  STUB_GH_PR_NUMBERS=99 STUB_GH_PR_HEAD=missing-branch \
+    STUB_GH_REVIEW_COMMENTS="${review_human_comment}" \
+    bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "a pass whose review launch fails before the session starts exits 0"
+  check_contains "${CASE_HOME}/out.log" "checkout of missing-branch failed — skipping PR #99" "the failed checkout is reported"
+  check_not_contains "${STUB_LOG}" "opencode run" "no session for a launch that never started"
+  check_not_contains "${CASE_HOME}/out.log" "review pass launched a session" "the pass does not claim a session was launched"
+  check_empty "${CASE_HOME}/logs/review-state.json" "a launch that fails before the session starts does not advance the watermark"
+  finish_case
+}
+
+case_queue_drain_review_not_queue_pr() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  STUB_GH_PR_NUMBERS=42 STUB_GH_REVIEW_COMMENTS="${review_human_comment}" \
+    bash "${ROOT}/opencode/queue-drain.sh" review 99 > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "a manual review of a PR outside the queue exits 0"
+  check_contains "${CASE_HOME}/out.log" "warning: PR #99 is not an open queue PR right now" "the manual review warns about a non-queue PR"
+  check_contains "${STUB_LOG}" "opencode run" "the manual review still runs"
+  check_contains "${CASE_HOME}/logs/review-state.json" '"99": "2026-12-01T10:00:00Z"' "the watermark advances"
+  finish_case
+}
+
 case_sync_queue_drain_absent() {
   new_case
   stub_opencode
@@ -4639,6 +4673,8 @@ run_case "queue-drain-review-seen-comment" case_queue_drain_review_seen_comment
 run_case "queue-drain-review-bot-comment" case_queue_drain_review_bot_comment
 run_case "queue-drain-review-needs-human" case_queue_drain_review_needs_human
 run_case "queue-drain-review-manual" case_queue_drain_review_manual
+run_case "queue-drain-review-unstartable" case_queue_drain_review_unstartable
+run_case "queue-drain-review-not-queue-pr" case_queue_drain_review_not_queue_pr
 run_case "sync-queue-drain-absent" case_sync_queue_drain_absent
 run_case "sync-queue-drain-unit-outdated" case_sync_queue_drain_unit_outdated
 run_case "sync-queue-drain-down" case_sync_queue_drain_down

@@ -45,8 +45,10 @@ loginctl enable-linger <user>` — the install prints the reminder).
    bodies, review thread comments, and PR conversation comments;
    anything not authored by the bot counts. Comments past the per-PR
    watermark (`~/.local/share/factory/queue-drain/review-state.json`)
-   launch a review session and advance the watermark at trigger time;
-   already-seen comments never re-run. Empty: continue to step 5.
+   launch a review session; the watermark advances the moment the
+   session starts, so a started session is consumed even if it fails
+   and a launch that fails before that retries next pass.
+   Already-seen comments never re-run. Empty: continue to step 5.
 5. Oldest `agent-ready` issue (by `createdAt`, capped at the 100 most
    recent — a longer queue is a triage problem). Empty queue: the pass
    ends. A pass that launched a review session skips this step —
@@ -129,11 +131,13 @@ never triggers a run. A per-PR watermark — the timestamp of the newest
 processed comment, stored in
 `~/.local/share/factory/queue-drain/review-state.json`
 (`QUEUE_DRAIN_REVIEW_STATE_FILE`) — makes each comment a session
-exactly once: the watermark advances at trigger time in the automatic
-pass, so an input is processed even if the session later crashes, and
-never processed twice. A manual run (`review <PR>`) ignores the
-watermark, reprocesses every human input, and advances it only after
-the launch.
+exactly once: the watermark advances the moment the session starts, so
+an input is processed even if the session later crashes (its failure
+goes to the closing issue) and never processed twice, while a launch
+that fails before the session starts — unreadable head branch, failed
+checkout — leaves the watermark alone and retries on the next pass. A
+manual run (`review <PR>`) ignores the watermark, reprocesses every
+human input, and advances it when the session starts too.
 
 The session is an `opencode run` like any other, with the checkout on
 the PR head branch (never `master`). Its prompt quotes every new
