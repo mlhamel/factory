@@ -26,8 +26,51 @@ if [ "$1" = "pr" ]; then
   exit 0
 fi
 if [ "$1" = "api" ]; then
+  case "$2" in
+    */events)
+      n="$(printf '%s\n' "$2" | sed -E 's/.*issues\/([0-9]+)\/events/\1/')"
+      prog=""
+      prev=""
+      for a in "$@"; do
+        case "$prev" in
+          --jq) prog="$a" ;;
+        esac
+        prev="$a"
+      done
+      jq "${prog}" "${GH_STUB_DATA:?}/events-$n" 2>/dev/null || true
+      exit 0
+      ;;
+  esac
   n="$(printf '%s\n' "$2" | sed -E 's/.*issues\/([0-9]+)\/timeline.*/\1/')"
   cat "${GH_STUB_DATA:?}/timeline-$n" 2>/dev/null
+  exit 0
+fi
+if [ "$1" = "issue" ] && [ "${2:-}" = "view" ]; then
+  n="$3"
+  fields=""
+  prog=""
+  prev=""
+  for a in "$@"; do
+    case "$prev" in
+      --json) fields="$a" ;;
+      --jq) prog="$a" ;;
+    esac
+    prev="$a"
+  done
+  if [ "${fields:-}" = "comments" ] && [ "$n" = "777" ]; then
+    printf 'not-a-number\n'
+    exit 0
+  fi
+  if [ -n "$prog" ]; then
+    if [ "$fields" = "comments" ]; then
+      jq "$prog" "${GH_STUB_DATA:?}/comments-$n" 2>/dev/null || printf '%s\n' -1
+    else
+      jq "$prog" "${GH_STUB_DATA:?}/${fields%%,*}-$n" 2>/dev/null || true
+    fi
+    exit 0
+  fi
+  [ -f "${GH_STUB_DATA:?}/view-$n" ] || exit 1
+  cat "${GH_STUB_DATA:?}/view-$n"
   exit 0
 fi
 label=""; jq=""
@@ -40,6 +83,10 @@ while [ $# -gt 0 ]; do
 done
 if [ "$jq" = "length" ]; then
   cat "${GH_STUB_DATA:?}/count-$label" 2>/dev/null
+  exit 0
+fi
+if [ "$jq" = ".[].number" ]; then
+  cat "${GH_STUB_DATA:?}/numbers-$label" 2>/dev/null
   exit 0
 fi
 if [ -n "$label" ] && [ -n "$jq" ]; then
@@ -71,7 +118,7 @@ fi`
 func stubPath(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	for _, name := range []string{"sed", "cat"} {
+	for _, name := range []string{"sed", "cat", "jq", "sleep"} {
 		src, err := filepath.EvalSymlinks("/usr/bin/" + name)
 		if err != nil {
 			t.Fatal(err)
@@ -96,6 +143,31 @@ func stubGh(t *testing.T, dir string) {
 	t.Helper()
 	stubBin(t, dir, "opencode", "exit 0")
 	stubBin(t, dir, "gh", ghStubBody)
+}
+
+func stubTail(t *testing.T, dir string) {
+	t.Helper()
+	stubBin(t, dir, "tail", "if [ \"$1\" = \"-f\" ]; then shift; fi\ncat \"$@\"")
+}
+
+func stubTailExit(t *testing.T, dir string, code string) {
+	t.Helper()
+	stubBin(t, dir, "tail", "exit "+code)
+}
+
+func stubTailSignal(t *testing.T, dir string) {
+	t.Helper()
+	stubBin(t, dir, "tail", "kill -TERM $$")
+}
+
+func stubTailSleep(t *testing.T, dir string, flag string) {
+	t.Helper()
+	stubBin(t, dir, "tail", "if [ \"$1\" = \"-f\" ]; then shift; fi\ncat \"$@\"\necho ready > \""+flag+"\"\nsleep 1")
+}
+
+func stubPgrep(t *testing.T, dir string) {
+	t.Helper()
+	stubBin(t, dir, "pgrep", "if [ -n \"$PGREP_STUB_LOG\" ]; then echo \"pgrep $*\" >> \"$PGREP_STUB_LOG\"; fi\nn=\"$(printf '%s\\n' \"$2\" | sed -E 's/.*issue #([0-9]+).*/\\1/')\"\n[ -f \"${GH_STUB_DATA:?}/live-$n\" ] || exit 1")
 }
 
 func stubToken(t *testing.T, dir string) string {
