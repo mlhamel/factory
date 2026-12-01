@@ -37,6 +37,12 @@ Work enters through GitHub issues, not through TODOs.md: one issue =
 one task, template `.github/ISSUE_TEMPLATE/agent-task.md`, lifecycle
 labels `agent-ready` → `agent-working` → `agent-done` → PR (`Closes #N`) plus ONE
 short summary comment on the issue → `needs-human` when blocked.
+Questions block differently: sessions are headless, so the interactive
+question tool never runs — at the bar (the answer materially changes
+the work and cannot be assumed), ONE `**Question for the human:**`
+comment + WIP branch push + `needs-human` + stop; the human answers in
+the thread and a resume session continues on the same branch
+(`docs/agent-queue.md`, "Questions").
 Out-of-scope discoveries that meet the bar (real bugs, security
 issues, broken invariants, things that will bite later) become new
 GitHub issues in the same repo — search the open issues first, file
