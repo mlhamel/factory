@@ -575,6 +575,18 @@ GH_EOF
   chmod +x "${CASE_BIN}/gh"
 }
 
+# stub_pgrep answers reap's live-session probe; rc 1 (the default)
+# means no matching session, rc 0 fakes a live one. It is logged so
+# cases can show the probe ran.
+stub_pgrep() {
+  cat > "${CASE_BIN}/pgrep" <<'PGREP_EOF'
+#!/bin/sh
+echo "pgrep $*" >> "$STUB_LOG"
+exit "${STUB_PGREP_RC:-1}"
+PGREP_EOF
+  chmod +x "${CASE_BIN}/pgrep"
+}
+
 # --- queue-drain.sh ---------------------------------------------------------
 # The drainer runs one headless opencode session per agent-ready issue.
 # Cases stub gh-app-token (the App helper), opencode, gh and systemctl;
@@ -591,7 +603,10 @@ echo "gh-app-token $*" >> "$STUB_LOG"
 # STUB_GH_BODY, STUB_GH_PR_URL, STUB_GH_COUNT_* (bare numbers for
 # --jq length). STUB_GH_BODY uses '-' (not ':-') so an explicitly empty
 # body stays empty. STUB_GH_ARTIFACT_RC fails `issue artifact create`,
-# so cases can exercise a failed upload.
+# so cases can exercise a failed upload, STUB_GH_CLAIM_AGE answers the
+# claim-comment age probe (default -1, none found), STUB_GH_REAP_EDIT_RC
+# fails the reap relabel (default 0), and STUB_PGREP_RC fakes the
+# live-session probe's verdict (default 1, none).
 case "$*" in
   *issue\ list*agent-ready*)
     case "$*" in
@@ -610,6 +625,13 @@ case "$*" in
     ;;
   *issue\ artifact\ create*)
     exit "${STUB_GH_ARTIFACT_RC:-0}"
+    ;;
+  *issue\ view*--json\ comments*)
+    printf '%s\n' "${STUB_GH_CLAIM_AGE--1}"
+    exit 0
+    ;;
+  *--remove-label\ agent-working\ --add-label\ needs-human*)
+    exit "${STUB_GH_REAP_EDIT_RC:-0}"
     ;;
   *issue\ view*)
     printf '%s' "${STUB_GH_BODY-Do the thing.}"
@@ -651,6 +673,17 @@ drain_env() {
   export QUEUE_DRAIN_REPO="mlhamel/factory"
   export QUEUE_DRAIN_LOG_DIR="${CASE_HOME}/logs"
   export QUEUE_DRAIN_LOCK_FILE="${CASE_HOME}/drain.lock"
+}
+
+# reap_log stages the staleness evidence the reap phase looks at: a
+# session log for issue N in the drain LOG_DIR, dated `date` (an empty
+# date stages no log, so the claim comment becomes the fallback
+# evidence).
+reap_log() {
+  if [ -n "${2:-}" ]; then
+    mkdir -p "${QUEUE_DRAIN_LOG_DIR}"
+    touch -d "$2" "${QUEUE_DRAIN_LOG_DIR}/issue-${1}-20261130T010101.log"
+  fi
 }
 
 install_queue_drain_units() {
@@ -3572,6 +3605,218 @@ case_queue_drain_invalid_args() {
   finish_case
 }
 
+case_queue_drain_clean_dry_run() {
+  new_case
+  stub_gh
+  stub_gh_app_token
+  stub_pgrep
+  drain_env
+  reap_log 7 '3 hours ago'
+  STUB_GH_COUNT_WORKING=7 \
+    bash "${ROOT}/opencode/queue-drain.sh" clean > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "a clean dry-run exits 0"
+  check_contains "${CASE_HOME}/out.log" "reap: issue #7 is stuck (quiet since" "the dry-run lists the stuck claim"
+  check_contains "${CASE_HOME}/out.log" "--apply would relabel it needs-human and comment the reap" "the dry-run names the --apply action"
+  check_not_contains "${STUB_LOG}" "issue edit 7" "a dry run never relabels"
+  check_not_contains "${STUB_LOG}" "issue comment 7" "a dry run never comments"
+  finish_case
+}
+
+case_queue_drain_clean_apply() {
+  new_case
+  stub_gh
+  stub_gh_app_token
+  stub_pgrep
+  drain_env
+  reap_log 7 '3 hours ago'
+  STUB_GH_COUNT_WORKING=7 \
+    bash "${ROOT}/opencode/queue-drain.sh" clean --apply > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "clean --apply exits 0"
+  check_contains "${STUB_LOG}" "issue edit 7 --repo mlhamel/factory --remove-label agent-working --add-label needs-human" "apply relabels the stuck claim needs-human"
+  check_contains "${STUB_LOG}" "issue comment 7 --repo mlhamel/factory --body Queue drainer reap: session gone" "apply comments the reap evidence"
+  check_line_order "${STUB_LOG}" "issue edit 7" "issue comment 7" "the reap comment follows the relabel"
+  check_contains "${CASE_HOME}/out.log" "reap: issue #7 relabeled needs-human" "apply reports the reap"
+  finish_case
+}
+
+case_queue_drain_reap_auto() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  stub_pgrep
+  drain_env
+  reap_log 7 '3 hours ago'
+  STUB_GH_COUNT_WORKING=7 \
+    bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "a pass that reaps a stuck claim exits 0"
+  check_contains "${STUB_LOG}" "issue edit 7 --repo mlhamel/factory --remove-label agent-working --add-label needs-human" "the pass reaps the stuck claim"
+  check_contains "${STUB_LOG}" "issue comment 7 --repo mlhamel/factory --body Queue drainer reap: session gone" "the pass comments the reap"
+  check_contains "${CASE_HOME}/out.log" "reap: issue #7 relabeled needs-human" "the pass reports the reap"
+  check_contains "${CASE_HOME}/out.log" "queue empty" "the pass still drains after reaping"
+  finish_case
+}
+
+case_queue_drain_reap_live_session() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  stub_pgrep
+  drain_env
+  reap_log 7 '3 hours ago'
+  STUB_GH_COUNT_WORKING=7 STUB_PGREP_RC=0 \
+    bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "a pass with a live session exits 0"
+  check_contains "${STUB_LOG}" "issue #7([^0-9]|\$)" "the probe bounds the issue number to digit boundaries"
+  check_contains "${CASE_HOME}/out.log" "reap: issue #7 has a live session — leaving it alone" "a live claim is left alone"
+  check_not_contains "${STUB_LOG}" "issue edit 7" "a live claim is never relabeled"
+  check_not_contains "${STUB_LOG}" "issue comment 7" "a live claim is never commented"
+  finish_case
+}
+
+case_queue_drain_reap_fresh_log() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  stub_pgrep
+  drain_env
+  reap_log 7 '1 minute ago'
+  STUB_GH_COUNT_WORKING=7 \
+    bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "a pass with a fresh log exits 0"
+  check_contains "${CASE_HOME}/out.log" "reap: issue #7 quiet " "the fresh log is reported as quiet"
+  check_contains "${CASE_HOME}/out.log" "under the stale threshold) — leaving it alone" "a fresh log stays under the threshold"
+  check_not_contains "${STUB_LOG}" "issue edit 7" "a fresh claim is never relabeled"
+  finish_case
+}
+
+case_queue_drain_reap_threshold_env() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  stub_pgrep
+  drain_env
+  reap_log 7 '1 hour ago'
+  STUB_GH_COUNT_WORKING=7 QUEUE_DRAIN_REAP_STALE_MINUTES=30 \
+    bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "an hour-old claim under a 30-minute threshold exits 0"
+  check_contains "${STUB_LOG}" "issue edit 7 --repo mlhamel/factory --remove-label agent-working --add-label needs-human" "the env threshold triggers the relabel"
+  check_contains "${CASE_HOME}/out.log" "reap: issue #7 relabeled needs-human" "QUEUE_DRAIN_REAP_STALE_MINUTES is honored (the default 120 would leave this claim alone)"
+  finish_case
+}
+
+case_queue_drain_reap_pgrep_missing() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  reap_log 7 '3 hours ago'
+  STUB_GH_COUNT_WORKING=7 QUEUE_DRAIN_PGREP=queue-drain-missing-pgrep \
+    bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "a pass with pgrep missing still exits 0"
+  check_contains "${CASE_HOME}/out.log" "reap: pgrep not found — skipping the stuck-claim check" "a missing pgrep warns"
+  check_not_contains "${STUB_LOG}" "issue edit" "a missing pgrep reaps nothing"
+  check_contains "${CASE_HOME}/out.log" "queue empty" "the pass continues past the missing pgrep"
+  finish_case
+}
+
+case_queue_drain_reap_bad_threshold() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  reap_log 7 '3 hours ago'
+  STUB_GH_COUNT_WORKING=7 QUEUE_DRAIN_REAP_STALE_MINUTES=soon \
+    bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "a non-numeric threshold still exits 0"
+  check_contains "${CASE_HOME}/out.log" "reap: QUEUE_DRAIN_REAP_STALE_MINUTES is 'soon' — skipping the stuck-claim check" "a bad threshold warns"
+  check_not_contains "${STUB_LOG}" "issue edit" "a bad threshold reaps nothing"
+  check_contains "${CASE_HOME}/out.log" "queue empty" "the pass continues past the bad threshold"
+  finish_case
+}
+
+case_queue_drain_reap_no_evidence() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  stub_pgrep
+  drain_env
+  STUB_GH_COUNT_WORKING=7 \
+    bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "a pass with no evidence still exits 0"
+  check_contains "${STUB_LOG}" "gh-app-token gh issue view 7 --repo mlhamel/factory --json comments" "the claim-comment fallback is consulted without a log"
+  check_contains "${CASE_HOME}/out.log" "reap: issue #7 has no session log and no claim comment — leaving it alone" "no log plus no claim comment never reaps"
+  check_not_contains "${STUB_LOG}" "issue edit 7" "no evidence reaps nothing"
+  finish_case
+}
+
+case_queue_drain_reap_unresolvable_claim() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  stub_pgrep
+  drain_env
+  STUB_GH_COUNT_WORKING=7 STUB_GH_CLAIM_AGE=banana \
+    bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "an unresolvable claim age still exits 0"
+  check_contains "${CASE_HOME}/out.log" "reap: issue #7's claim age is unresolvable — leaving it alone" "an unresolvable claim age never reaps"
+  check_not_contains "${STUB_LOG}" "issue edit 7" "an unresolvable claim age reaps nothing"
+  finish_case
+}
+
+case_queue_drain_reap_edit_fails() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  stub_pgrep
+  drain_env
+  reap_log 7 '3 hours ago'
+  STUB_GH_COUNT_WORKING=7 STUB_GH_REAP_EDIT_RC=1 \
+    bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "a failed reap relabel still exits 0"
+  check_contains "${STUB_LOG}" "issue edit 7 --repo mlhamel/factory --remove-label agent-working --add-label needs-human" "the failed relabel is attempted"
+  check_not_contains "${STUB_LOG}" "issue comment 7" "a failed relabel never comments"
+  check_contains "${CASE_HOME}/out.log" "reap: WARNING could not relabel issue #7" "a failed reap warns"
+  check_contains "${CASE_HOME}/out.log" "queue empty" "the pass continues past the failed reap"
+  finish_case
+}
+
+case_queue_drain_reap_nonnumeric() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  stub_pgrep
+  drain_env
+  reap_log 7 '3 hours ago'
+  STUB_GH_COUNT_WORKING="7 banana" \
+    bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "a pass with a non-numeric reference still exits 0"
+  check_contains "${CASE_HOME}/out.log" "reap: skipping non-numeric issue reference 'banana' — never reaping blindly" "a non-numeric reference is skipped"
+  check_contains "${STUB_LOG}" "issue edit 7 --repo mlhamel/factory --remove-label agent-working --add-label needs-human" "the numeric issue is still reaped"
+  finish_case
+}
+
 case_sync_queue_drain_absent() {
   new_case
   stub_opencode
@@ -3876,6 +4121,18 @@ run_case "queue-drain-status-not-installed" case_queue_drain_status_not_installe
 run_case "queue-drain-uninstall" case_queue_drain_uninstall
 run_case "queue-drain-help" case_queue_drain_help
 run_case "queue-drain-invalid-args" case_queue_drain_invalid_args
+run_case "queue-drain-clean-dry-run" case_queue_drain_clean_dry_run
+run_case "queue-drain-clean-apply" case_queue_drain_clean_apply
+run_case "queue-drain-reap-auto" case_queue_drain_reap_auto
+run_case "queue-drain-reap-live-session" case_queue_drain_reap_live_session
+run_case "queue-drain-reap-fresh-log" case_queue_drain_reap_fresh_log
+run_case "queue-drain-reap-threshold-env" case_queue_drain_reap_threshold_env
+run_case "queue-drain-reap-pgrep-missing" case_queue_drain_reap_pgrep_missing
+run_case "queue-drain-reap-bad-threshold" case_queue_drain_reap_bad_threshold
+run_case "queue-drain-reap-no-evidence" case_queue_drain_reap_no_evidence
+run_case "queue-drain-reap-unresolvable-claim" case_queue_drain_reap_unresolvable_claim
+run_case "queue-drain-reap-edit-fails" case_queue_drain_reap_edit_fails
+run_case "queue-drain-reap-nonnumeric" case_queue_drain_reap_nonnumeric
 run_case "sync-queue-drain-absent" case_sync_queue_drain_absent
 run_case "sync-queue-drain-unit-outdated" case_sync_queue_drain_unit_outdated
 run_case "sync-queue-drain-down" case_sync_queue_drain_down

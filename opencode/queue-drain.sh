@@ -9,13 +9,17 @@ set -euo pipefail
 # time, behind a lock, with a timeout. The agent session pushes its
 # branch and opens the PR with `Closes #N`; the issue closes at merge.
 # The drainer never merges, never force-pushes, and never re-labels
-# anything except to `needs-human` when the session fails or finishes
-# without opening a PR.
+# anything except to `needs-human` — when a session fails or finishes
+# without opening a PR, and when it reaps a stuck claim: an
+# agent-working issue with no live session whose newest log (or, with
+# no log, its claim comment) has been quiet longer than
+# QUEUE_DRAIN_REAP_STALE_MINUTES, default 120 minutes.
 #
 #   opencode/queue-drain.sh run        one drain pass (what the timer runs)
 #   opencode/queue-drain.sh install    install the systemd service + timer
 #   opencode/queue-drain.sh status     timer state + queue counts (report, always exits 0)
 #   opencode/queue-drain.sh uninstall  disable + remove the units (keeps the logs)
+#   opencode/queue-drain.sh clean      list stuck claims (reap only with --apply)
 #   opencode/queue-drain.sh --help     this help
 #
 # Knobs (env): QUEUE_DRAIN_REPO overrides the repo (default: parsed from
@@ -25,7 +29,10 @@ set -euo pipefail
 # opencode run (default: opencode's configured model);
 # QUEUE_DRAIN_LOCK_FILE (default ~/.local/share/factory/queue-drain.lock);
 # QUEUE_DRAIN_LOG_DIR (default ~/.local/share/factory/queue-drain);
-# QUEUE_DRAIN_GH_APP_TOKEN (default ~/.local/bin/gh-app-token).
+# QUEUE_DRAIN_GH_APP_TOKEN (default ~/.local/bin/gh-app-token);
+# QUEUE_DRAIN_REAP_STALE_MINUTES (default 120) is how many minutes a
+# claimed issue's newest log — or claim comment, with no log — may sit
+# quiet before the claim counts as stuck.
 # All `gh` API calls go through the GitHub App helper — never plain
 # `gh` on this machine (see opencode/AGENTS.md); gh --version, the one
 # local probe in check_prereqs, is the only direct call and needs no
@@ -65,6 +72,8 @@ UNIT_DIR="${HOME}/.config/systemd/user"
 REPO="${QUEUE_DRAIN_REPO:-}"
 REPO_DIR="${QUEUE_DRAIN_REPO_DIR:-${ROOT}}"
 TIMEOUT_SECONDS="${QUEUE_DRAIN_TIMEOUT_SECONDS:-3600}"
+REAP_STALE_MINUTES="${QUEUE_DRAIN_REAP_STALE_MINUTES:-120}"
+REAP_PGREP="${QUEUE_DRAIN_PGREP:-pgrep}"
 LOCK_FILE="${QUEUE_DRAIN_LOCK_FILE:-${HOME}/.local/share/factory/queue-drain.lock}"
 LOG_DIR="${QUEUE_DRAIN_LOG_DIR:-${HOME}/.local/share/factory/queue-drain}"
 GH_APP_TOKEN_BIN="${QUEUE_DRAIN_GH_APP_TOKEN:-${HOME}/.local/bin/gh-app-token}"
@@ -213,6 +222,117 @@ block_issue() {
   gh_app issue comment "$1" --repo "${REPO}" --body "Queue drainer: blocked — $2"
 }
 
+# reap_issue relabels a stuck claim the same way block_issue does and
+# comments the evidence. The comment tells the human how to retry —
+# relabeling to agent-ready is a human action, never the drainer's.
+reap_issue() {
+  local n="$1" since="$2"
+  gh_app issue edit "${n}" --repo "${REPO}" --remove-label agent-working --add-label needs-human || return 1
+  gh_app issue comment "${n}" --repo "${REPO}" --body "Queue drainer reap: session gone, log quiet since ${since} — relabel \`agent-ready\` to retry"
+}
+
+# working_issues prints the open agent-working issue numbers, or
+# nothing when gh fails — an empty list reaps nothing, never blindly.
+working_issues() {
+  gh_app issue list --repo "${REPO}" --label agent-working --limit 100 \
+    --json number --jq '.[].number' 2>/dev/null || true
+}
+
+# newest_log_mtime prints the mtime (epoch seconds) of the newest
+# issue-N-*.log under LOG_DIR, or nothing when the claim has no logs —
+# the claim comment is the fallback evidence then.
+newest_log_mtime() {
+  local newest="" f
+  for f in "${LOG_DIR}/issue-$1-"*.log; do
+    [ -f "${f}" ] || continue
+    if [ -z "${newest}" ] || [ "${f}" -nt "${newest}" ]; then
+      newest="${f}"
+    fi
+  done
+  [ -n "${newest}" ] || return 0
+  stat -c %Y -- "${newest}" 2>/dev/null || true
+}
+
+# claim_age prints seconds since the newest "Queue drainer picked"
+# claim comment, -1 when there is none; the age is computed in jq
+# (now/fromdateiso8601) so the shell parses no dates.
+claim_age() {
+  gh_app issue view "$1" --repo "${REPO}" --json comments --jq \
+    '[.comments[] | select(.body | contains("Queue drainer picked")) | .createdAt] | if length == 0 then -1 else (now - (.[length - 1] | fromdateiso8601)) | floor end' \
+    2>/dev/null || printf '%s\n' -1
+}
+
+# reap_stale_issues MODE finds agent-working issues whose claim is
+# stale — no live session process references the issue (the prompt's
+# "working GitHub issue #N") and its newest session log (or claim
+# comment, with no log) has been quiet longer than REAP_STALE_MINUTES
+# (default 120) — and, in apply mode, relabels them needs-human with a
+# comment; list mode only reports what apply would do. It reaps never
+# blindly and never fatally: a missing pgrep, a bad threshold, an
+# unresolvable claim age, or a failing gh call all skip with a log
+# line, and apply mode runs under the caller's pass lock so it cannot
+# race a drain.
+reap_stale_issues() {
+  local mode="${1:-apply}" n="" mt="" age="" since=""
+  if ! command -v "${REAP_PGREP}" >/dev/null 2>&1; then
+    log "reap: pgrep not found — skipping the stuck-claim check"
+    return 0
+  fi
+  case "${REAP_STALE_MINUTES}" in
+    ''|*[!0-9]*)
+      log "reap: QUEUE_DRAIN_REAP_STALE_MINUTES is '${REAP_STALE_MINUTES}' — skipping the stuck-claim check"
+      return 0
+      ;;
+  esac
+  local issues=""
+  issues="$(working_issues)"
+  [ -n "${issues}" ] || return 0
+  for n in ${issues:-}; do
+    case "${n}" in
+      ''|*[!0-9]*)
+        log "reap: skipping non-numeric issue reference '${n}' — never reaping blindly"
+        continue
+        ;;
+    esac
+    if "${REAP_PGREP}" -f "working GitHub issue #${n}([^0-9]|\$)" >/dev/null 2>&1; then
+      log "reap: issue #${n} has a live session — leaving it alone"
+      continue
+    fi
+    mt="$(newest_log_mtime "${n}")"
+    if [ -n "${mt}" ]; then
+      age=$(( $(date +%s) - mt ))
+      since="$(date -u -d "@${mt}" '+%Y-%m-%d %H:%M UTC')"
+    else
+      age="$(claim_age "${n}")"
+      case "${age}" in
+        -1)
+          log "reap: issue #${n} has no session log and no claim comment — leaving it alone"
+          continue
+          ;;
+        ''|*[!0-9]*)
+          log "reap: issue #${n}'s claim age is unresolvable — leaving it alone"
+          continue
+          ;;
+      esac
+      since="$(date -u -d "@$(( $(date +%s) - age ))" '+%Y-%m-%d %H:%M UTC')"
+    fi
+    if [ "${age}" -lt $(( REAP_STALE_MINUTES * 60 )) ]; then
+      log "reap: issue #${n} quiet ${age}s (under the stale threshold) — leaving it alone"
+      continue
+    fi
+    if [ "${mode}" = "list" ]; then
+      log "reap: issue #${n} is stuck (quiet since ${since}) — --apply would relabel it needs-human and comment the reap"
+      continue
+    fi
+    if reap_issue "${n}" "${since}"; then
+      log "reap: issue #${n} relabeled needs-human (quiet since ${since}) — relabel it agent-ready to retry"
+    else
+      log "reap: WARNING could not relabel issue #${n} — leaving it alone; the drain continues"
+    fi
+  done
+  return 0
+}
+
 # upload_session_log attaches the agent session log to the issue as an
 # artifact, named after the log file's timestamp so the two always
 # correlate. Success and failure sessions both get one; a failed
@@ -275,6 +395,9 @@ cmd_run() {
     log "checkout not ready — skipping this pass"
     return 0
   fi
+  # Self-heal before claiming: reap stuck agent-working claims. The
+  # phase only warns — it never fails the pass or blocks new work.
+  reap_stale_issues apply || log "reap: WARNING the stuck-claim sweep failed unexpectedly — the pass continues"
   local n="" body="" prompt="" log_file="" stamp="" rc=0 pr_url="" reason=""
   n="$(oldest_ready_issue)"
   if [ -z "${n}" ]; then
@@ -330,6 +453,32 @@ cmd_run() {
   fi
   log "issue #${n} done: ${pr_url}"
   return 0
+}
+
+# cmd_clean reports stuck agent-working claims (the default) and reaps
+# them with --apply. The apply path takes the run pass's non-blocking
+# lock so a clean can never race a drain; the live-session probe is
+# what covers a session that outlived a dead pass.
+cmd_clean() {
+  local arg mode="list"
+  for arg in "$@"; do
+    case "${arg}" in
+      --apply) mode="apply" ;;
+      *) die "clean: unknown argument '${arg}' (usage: opencode/queue-drain.sh clean [--apply])" ;;
+    esac
+  done
+  command -v gh >/dev/null 2>&1 || die "gh not installed — install it, then re-run: make gh-app-install"
+  [ -x "${GH_APP_TOKEN_BIN}" ] || die "GitHub App helper not found (${GH_APP_TOKEN_BIN}) — re-run: make gh-app-install"
+  REPO="$(repo_slug)" || die "cannot determine the repo — set QUEUE_DRAIN_REPO=owner/repo"
+  if [ "${mode}" = "apply" ]; then
+    mkdir -p "$(dirname "${LOCK_FILE}")"
+    exec 9>"${LOCK_FILE}"
+    if ! flock -n 9; then
+      log "another drain is running — skipping this reap"
+      return 0
+    fi
+  fi
+  reap_stale_issues "${mode}" || log "reap: WARNING the stuck-claim sweep failed unexpectedly"
 }
 
 cmd_install() {
@@ -406,6 +555,7 @@ case "${1:-}" in
   install) cmd_install ;;
   status) cmd_status ;;
   uninstall) cmd_uninstall ;;
+  clean) shift; cmd_clean "$@" ;;
   -h|--help|"")
     usage
     if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
@@ -414,7 +564,7 @@ case "${1:-}" in
     exit 2
     ;;
   *)
-    printf 'usage: %s {run|install|status|uninstall} [--help]\n' "${self}" >&2
+    printf 'usage: %s {run|install|status|uninstall|clean} [--help]\n' "${self}" >&2
     exit 2
     ;;
 esac
