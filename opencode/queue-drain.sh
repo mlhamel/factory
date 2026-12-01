@@ -26,10 +26,15 @@ set -euo pipefail
 # QUEUE_DRAIN_LOCK_FILE (default ~/.local/share/factory/queue-drain.lock);
 # QUEUE_DRAIN_LOG_DIR (default ~/.local/share/factory/queue-drain);
 # QUEUE_DRAIN_GH_APP_TOKEN (default ~/.local/bin/gh-app-token).
-# All `gh` calls go through the GitHub App helper — never plain `gh` on
-# this machine (see opencode/AGENTS.md). The agent's own output goes to
-# one log file per issue under QUEUE_DRAIN_LOG_DIR; the drainer's own
-# lines go to stdout (the journal, under the timer).
+# All `gh` API calls go through the GitHub App helper — never plain
+# `gh` on this machine (see opencode/AGENTS.md); gh --version, the one
+# local probe in check_prereqs, is the only direct call and needs no
+# auth. The agent's own output goes to one log file per issue under
+# QUEUE_DRAIN_LOG_DIR, and after the session — success or failure — the
+# log is attached to the issue as an artifact ("Agent session log",
+# same timestamp as the log file); an upload failure only logs a
+# warning and never blocks the issue. The drainer's own lines go to
+# stdout (the journal, under the timer).
 # @help-end
 
 # The drainer's own agent session edits this file mid-run; on every
@@ -64,6 +69,9 @@ LOCK_FILE="${QUEUE_DRAIN_LOCK_FILE:-${HOME}/.local/share/factory/queue-drain.loc
 LOG_DIR="${QUEUE_DRAIN_LOG_DIR:-${HOME}/.local/share/factory/queue-drain}"
 GH_APP_TOKEN_BIN="${QUEUE_DRAIN_GH_APP_TOKEN:-${HOME}/.local/bin/gh-app-token}"
 MODEL="${QUEUE_DRAIN_MODEL:-}"
+# gh >= 2.103.0 introduced `gh issue artifact` (public preview, Nov
+# 2026); the drainer refuses to run on anything older.
+GH_ARTIFACT_MIN="2.103.0"
 
 # The systemd user unit runs this script with the manager's PATH, which
 # lacks ~/.local/bin (the gh-app-token helper) and ~/.opencode/bin (the
@@ -106,6 +114,13 @@ check_prereqs() {
   fi
   if ! command -v gh >/dev/null 2>&1; then
     die "gh not installed — install it, then re-run: make gh-app-install"
+  fi
+  # gh issue artifact landed in 2.103.0 (Nov 2026); an older gh would
+  # drain sessions it cannot attach logs to, so it refuses to run.
+  local gh_ver=""
+  gh_ver="$(gh --version 2>/dev/null | head -n 1 | awk '{print $3}')" || true
+  if [ "$(printf '%s\n' "${GH_ARTIFACT_MIN}" "${gh_ver:-}" | sort -V | head -n 1)" != "${GH_ARTIFACT_MIN}" ]; then
+    die "gh ${gh_ver:-unknown} is too old — issue artifacts need gh >= ${GH_ARTIFACT_MIN}; upgrade gh, then re-run: make gh-app-install"
   fi
   if [ ! -x "${GH_APP_TOKEN_BIN}" ]; then
     die "GitHub App helper not found (${GH_APP_TOKEN_BIN}) — re-run: make gh-app-install"
@@ -198,6 +213,22 @@ block_issue() {
   gh_app issue comment "$1" --repo "${REPO}" --body "Queue drainer: blocked — $2"
 }
 
+# upload_session_log attaches the agent session log to the issue as an
+# artifact, named after the log file's timestamp so the two always
+# correlate. Success and failure sessions both get one; a failed
+# upload only warns on stdout (the journal) — the drain's outcome is
+# already decided and must not flip because of it.
+upload_session_log() {
+  local n="$1" log_file="$2" stamp="$3" out=""
+  [ -f "${log_file}" ] || return 0
+  if out="$(gh_app issue artifact create "${n}" --repo "${REPO}" \
+      --body-file "${log_file}" --name "Agent session log ${stamp}" 2>&1)"; then
+    log "issue #${n}: session log attached as artifact 'Agent session log ${stamp}'"
+  else
+    log "issue #${n}: WARNING could not attach the session log as an issue artifact (${out}) — the drain continues"
+  fi
+}
+
 # find_closing_pr prints the URL of the open PR whose body says
 # Closes #N, or nothing. The packaging skill requires that line, so a
 # session that finished without one has not shipped the task.
@@ -244,7 +275,7 @@ cmd_run() {
     log "checkout not ready — skipping this pass"
     return 0
   fi
-  local n="" body="" prompt="" log_file="" rc=0 pr_url="" reason=""
+  local n="" body="" prompt="" log_file="" stamp="" rc=0 pr_url="" reason=""
   n="$(oldest_ready_issue)"
   if [ -z "${n}" ]; then
     log "queue empty — nothing to drain"
@@ -258,7 +289,8 @@ cmd_run() {
   fi
   claim_issue "${n}"
   mkdir -p "${LOG_DIR}"
-  log_file="${LOG_DIR}/issue-${n}-$(date +%Y%m%d-%H%M%S).log"
+  stamp="$(date +%Y%m%d-%H%M%S)"
+  log_file="${LOG_DIR}/issue-${n}-${stamp}.log"
   prompt="$(build_prompt "${n}" "${body}")"
   log "agent session for #${n} — log: ${log_file}"
   local model_args=()
@@ -272,6 +304,9 @@ cmd_run() {
   # `opencode run --help` on a new opencode version.
   rc=0
   timeout "${TIMEOUT_SECONDS}" opencode run --standalone --auto --archived "${model_args[@]}" -- "${prompt}" >"${log_file}" 2>&1 || rc=$?
+  # The session produced a log — attach it to the issue whatever the
+  # exit code was, so failures are as inspectable as successes.
+  upload_session_log "${n}" "${log_file}" "${stamp}"
   # Back to master so the next pass starts from a known branch; a dirty
   # tree keeps the checkout where it is and the next pass skips.
   git -C "${REPO_DIR}" checkout master 2>/dev/null || log "could not return to master — the next pass will skip until the tree is clean"
