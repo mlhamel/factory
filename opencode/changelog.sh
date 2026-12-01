@@ -22,8 +22,9 @@ export LC_ALL=C
 # whose hash does not resolve fold last, ordered by filename. Every line
 # already in CHANGELOG.md stays byte-for-byte where it was — nothing
 # outside the insertions is rewritten or re-sorted. With no fragments
-# the command is a no-op (exit 0); a fragment with a malformed filename
-# aborts the fold with a non-zero exit.
+# the command is a no-op (exit 0); a fragment with a malformed filename,
+# or a body that does not start with ``- `<hash>` — `` for the filename's
+# own hash, aborts the fold with a non-zero exit.
 
 die() {
   echo "changelog.sh: $*" >&2
@@ -122,7 +123,10 @@ emit_entries() { # $@: fragment paths for one date, already ordered
     while [ "${#fl[@]}" -gt 0 ] && [ -z "${fl[0]}" ]; do fl=("${fl[@]:1}"); done
     while [ "${#fl[@]}" -gt 0 ] && [ -z "${fl[${#fl[@]}-1]}" ]; do fl=("${fl[@]:0:${#fl[@]}-1}"); done
     [ "${#fl[@]}" -gt 0 ] || die "empty fragment: ${base}"
-    [[ "${fl[0]}" == "- "* ]] || die "fragment ${base} must start with '- <hash> — '"
+    local hash="${base:11}"
+    hash="${hash%.md}"
+    [[ "${fl[0]}" == "- \`${hash}\` — "* ]] \
+      || die "fragment ${base} must start with '- \`${hash}\` — '"
     out+=("${fl[@]}" "")
   done
 }
