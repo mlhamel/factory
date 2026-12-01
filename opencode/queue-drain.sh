@@ -32,7 +32,25 @@ set -euo pipefail
 # lines go to stdout (the journal, under the timer).
 # @help-end
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# The drainer's own agent session edits this file mid-run; on every
+# start, exec a byte-identical mktemp snapshot first so bash never
+# parses shifting bytes. QUEUE_DRAIN_SCRIPT keeps the original path for
+# ROOT, the unit templates and the banner; the snapshot removes itself
+# on exit.
+if [ -n "${QUEUE_DRAIN_SNAPSHOT:-}" ]; then
+  trap 'rm -f -- "$0"' EXIT
+else
+  queue_drain_self="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/$(basename -- "${BASH_SOURCE[0]}")"
+  queue_drain_snapdir="${TMPDIR:-/tmp}/opencode/queue-drain"
+  mkdir -p "${queue_drain_snapdir}"
+  queue_drain_snapshot="$(mktemp "${queue_drain_snapdir}/queue-drain.XXXXXX")"
+  cp -- "${queue_drain_self}" "${queue_drain_snapshot}"
+  export QUEUE_DRAIN_SNAPSHOT=1 QUEUE_DRAIN_SCRIPT="${queue_drain_self}"
+  exec bash "${queue_drain_snapshot}" "$@"
+fi
+
+self="${QUEUE_DRAIN_SCRIPT:-${BASH_SOURCE[0]}}"
+ROOT="$(cd "$(dirname "${self}")/.." && pwd)"
 SERVICE_TEMPLATE="${ROOT}/opencode/opencode-queue-drain.service"
 TIMER_TEMPLATE="${ROOT}/opencode/opencode-queue-drain.timer"
 SERVICE_NAME="opencode-queue-drain.service"
@@ -361,7 +379,7 @@ case "${1:-}" in
     exit 2
     ;;
   *)
-    printf 'usage: %s {run|install|status|uninstall} [--help]\n' "$0" >&2
+    printf 'usage: %s {run|install|status|uninstall} [--help]\n' "${self}" >&2
     exit 2
     ;;
 esac
