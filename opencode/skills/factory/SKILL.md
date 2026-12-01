@@ -44,8 +44,9 @@ min on the PC) picks the oldest `agent-ready` issue and runs one
 headless `opencode run` session per task, then attaches the session
 log to the issue as an artifact (`Agent session log <stamp>`; needs
 gh >= 2.103.0); operate it with `make
-queue-drain-install / queue-drain-status / queue-drain` (see
-`docs/queue-drainer.md`). The App has `issues: read` + `issues:
+queue-drain-install / queue-drain-status / queue-drain` and observe it
+with `make queue-drain-list / queue-drain-logs / queue-drain-show`
+(see `docs/queue-drainer.md`). The App has `issues: read` + `issues:
 write`, so an agent session can read, claim, and label issues itself
 (`gh-app-token gh issue ...`).
 

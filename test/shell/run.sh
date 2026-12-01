@@ -598,8 +598,37 @@ echo "gh-app-token $*" >> "$STUB_LOG"
 # STUB_GH_BODY, STUB_GH_PR_URL, STUB_GH_COUNT_* (bare numbers for
 # --jq length). STUB_GH_BODY uses '-' (not ':-') so an explicitly empty
 # body stays empty. STUB_GH_ARTIFACT_RC fails `issue artifact create`,
-# so cases can exercise a failed upload.
+# so cases can exercise a failed upload. The list/show reports also need
+# row data: STUB_GH_ROW_* (issue list rows), STUB_GH_VIEW_ROW (issue
+# view --json title,state,labels fields one per line), STUB_GH_PR_ALL
+# (searched PR as newline-separated
+# url/state/createdAt/mergedAt), STUB_GH_API_TIME (needs-human timeline
+# event) and STUB_GH_VIEW_RC (issue view exit).
 case "$*" in
+  *issue\ list*agent-working*number,title*)
+    printf '%s\n' "${STUB_GH_ROW_WORKING-}"
+    exit 0
+    ;;
+  *issue\ list*agent-done*number,title*)
+    printf '%s\n' "${STUB_GH_ROW_DONE-}"
+    exit 0
+    ;;
+  *issue\ list*needs-human*number,title*)
+    printf '%s\n' "${STUB_GH_ROW_BROKEN-}"
+    exit 0
+    ;;
+  *issue\ view*title,state,labels*)
+    printf '%s\n' "${STUB_GH_VIEW_ROW-}"
+    exit 0
+    ;;
+  *pr\ list*--search*)
+    printf '%s\n' "${STUB_GH_PR_ALL-}"
+    exit 0
+    ;;
+  *api*timeline*)
+    printf '%s\n' "${STUB_GH_API_TIME-}"
+    exit 0
+    ;;
   *issue\ list*agent-ready*)
     case "$*" in
       *sort_by*) printf '%s\n' "${STUB_GH_OLDEST:-}" ;;
@@ -620,7 +649,7 @@ case "$*" in
     ;;
   *issue\ view*)
     printf '%s' "${STUB_GH_BODY-Do the thing.}"
-    exit 0
+    exit "${STUB_GH_VIEW_RC:-0}"
     ;;
   *pr\ list*)
     printf '%s\n' "${STUB_GH_PR_URL:-}"
@@ -3616,6 +3645,152 @@ case_queue_drain_invalid_args() {
   finish_case
 }
 
+case_queue_drain_list() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  export STUB_GH_ROW_WORKING="#12 Fix the banner"
+  export STUB_GH_ROW_DONE="#7 Ship the docs"
+  export STUB_GH_ROW_BROKEN="#5 Stuck on flaky tests"
+  export STUB_GH_PR_ALL=$'https://github.com/mlhamel/factory/pull/99\nMERGED\n2026-11-29T10:00:00Z\n2026-11-30T08:00:00Z'
+  export STUB_GH_API_TIME="2026-11-29T12:30:00Z"
+  mkdir -p "${QUEUE_DRAIN_LOG_DIR}"
+  printf 'log 12 earlier\n' > "${QUEUE_DRAIN_LOG_DIR}/issue-12-20261130-091500.log"
+  printf 'log 12 latest\n' > "${QUEUE_DRAIN_LOG_DIR}/issue-12-20261130-110000.log"
+  printf 'log 7\n' > "${QUEUE_DRAIN_LOG_DIR}/issue-7-20261129-080000.log"
+  bash "${ROOT}/opencode/queue-drain.sh" list > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "list exits 0"
+  check_contains "${CASE_HOME}/out.log" "queue-drain list (mlhamel/factory)" "list names the repo"
+  check_contains "${CASE_HOME}/out.log" "agent-working (1)" "working section header"
+  check_contains "${CASE_HOME}/out.log" "  #12 Fix the banner" "working issue row"
+  check_contains "${CASE_HOME}/out.log" "🔄 since 2026-11-30 11:00 · log ${QUEUE_DRAIN_LOG_DIR}/issue-12-20261130-110000.log" "working row uses the newest log"
+  check_contains "${CASE_HOME}/out.log" "agent-done (1)" "done section header"
+  check_contains "${CASE_HOME}/out.log" "  #7 Ship the docs" "done issue row"
+  check_contains "${CASE_HOME}/out.log" "✅ since 2026-11-29 08:00 · done 2026-11-29 10:00 · log ${QUEUE_DRAIN_LOG_DIR}/issue-7-20261129-080000.log" "done row uses the PR time"
+  check_contains "${CASE_HOME}/out.log" "needs-human (1)" "broken section header"
+  check_contains "${CASE_HOME}/out.log" "  #5 Stuck on flaky tests" "broken issue row"
+  check_contains "${CASE_HOME}/out.log" "❌ since unknown · broken 2026-11-29 12:30 · log -" "broken row falls back to the timeline"
+  finish_case
+}
+
+case_queue_drain_list_empty() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  bash "${ROOT}/opencode/queue-drain.sh" list > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "list exits 0 on an empty board"
+  check_contains "${CASE_HOME}/out.log" "agent-working (0)" "working header shows the count"
+  check_contains "${CASE_HOME}/out.log" "agent-done (0)" "done header shows the count"
+  check_contains "${CASE_HOME}/out.log" "needs-human (0)" "broken header shows the count"
+  check_contains "${CASE_HOME}/out.log" "  none" "empty sections say none"
+  finish_case
+}
+
+case_queue_drain_logs_latest() {
+  new_case
+  drain_env
+  mkdir -p "${QUEUE_DRAIN_LOG_DIR}"
+  printf 'log 12\n' > "${QUEUE_DRAIN_LOG_DIR}/issue-12-20261130-091500.log"
+  printf 'log 13\n' > "${QUEUE_DRAIN_LOG_DIR}/issue-13-20261130-120000.log"
+  timeout 2 bash "${ROOT}/opencode/queue-drain.sh" logs > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 124 "${rc}" "logs tails until the timeout"
+  check_contains "${CASE_HOME}/out.log" "queue-drain: tailing ${QUEUE_DRAIN_LOG_DIR}/issue-13-20261130-120000.log (Ctrl-C to stop)" "logs picks the newest stamp across issues"
+  check_contains "${CASE_HOME}/out.log" "log 13" "the newest log is tailed"
+  check_not_contains "${CASE_HOME}/out.log" "log 12" "the older log is not tailed"
+  finish_case
+}
+
+case_queue_drain_logs_issue() {
+  new_case
+  drain_env
+  mkdir -p "${QUEUE_DRAIN_LOG_DIR}"
+  printf 'log 12 later\n' > "${QUEUE_DRAIN_LOG_DIR}/issue-12-20261130-110000.log"
+  printf 'log 13\n' > "${QUEUE_DRAIN_LOG_DIR}/issue-13-20261130-120000.log"
+  printf 'log 12 earlier\n' > "${QUEUE_DRAIN_LOG_DIR}/issue-12-20261130-091500.log"
+  timeout 2 bash "${ROOT}/opencode/queue-drain.sh" logs 12 > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 124 "${rc}" "logs N tails until the timeout"
+  check_contains "${CASE_HOME}/out.log" "tailing ${QUEUE_DRAIN_LOG_DIR}/issue-12-20261130-110000.log" "logs N picks the newest log of that issue"
+  check_contains "${CASE_HOME}/out.log" "log 12 later" "the per-issue log is tailed"
+  check_not_contains "${CASE_HOME}/out.log" "log 13" "other issues are ignored"
+  finish_case
+}
+
+case_queue_drain_logs_missing() {
+  new_case
+  drain_env
+  bash "${ROOT}/opencode/queue-drain.sh" logs 42 > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc_nonzero "${rc}" "logs N exits non-zero without a log"
+  check_contains "${CASE_HOME}/out.log" "queue-drain: no log file for issue #42" "the no-log message is exact"
+  bash "${ROOT}/opencode/queue-drain.sh" logs abc > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc_nonzero "${rc}" "logs N rejects non-numeric N"
+  check_contains "${CASE_HOME}/out.log" "must be numeric" "non-numeric N is named"
+  finish_case
+}
+
+case_queue_drain_show() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  export STUB_GH_VIEW_ROW=$'Fix the banner\nOPEN\nagent-working, needs-human'
+  export STUB_GH_API_TIME="2026-11-30T09:15:00Z"
+  mkdir -p "${QUEUE_DRAIN_LOG_DIR}"
+  printf 'line-%s\n' $(seq 1 20) > "${QUEUE_DRAIN_LOG_DIR}/issue-12-20261130-091500.log"
+  bash "${ROOT}/opencode/queue-drain.sh" show 12 > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "show exits 0"
+  check_contains "${CASE_HOME}/out.log" "queue-drain show #12 (mlhamel/factory)" "show names the repo"
+  check_contains "${CASE_HOME}/out.log" "#12 Fix the banner (OPEN)" "show prints the title and state"
+  check_contains "${CASE_HOME}/out.log" "labels: agent-working, needs-human" "show prints the labels"
+  check_not_contains "${CASE_HOME}/out.log" "pr:" "no line for a missing PR"
+  check_contains "${CASE_HOME}/out.log" "working since: 2026-11-30 09:15" "show prints the working time"
+  check_contains "${CASE_HOME}/out.log" "broken since: 2026-11-30 09:15" "show prints the broken time"
+  check_contains "${CASE_HOME}/out.log" "log: ${QUEUE_DRAIN_LOG_DIR}/issue-12-20261130-091500.log (20 lines)" "show prints the log line count"
+  check_contains "${CASE_HOME}/out.log" "  line-6" "the tail starts 15 lines back"
+  check_not_contains "${CASE_HOME}/out.log" "line-5" "older lines are omitted"
+  finish_case
+}
+
+case_queue_drain_show_missing() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  export STUB_GH_VIEW_RC=1
+  bash "${ROOT}/opencode/queue-drain.sh" show 42 > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc_nonzero "${rc}" "show exits non-zero on a missing issue"
+  check_contains "${CASE_HOME}/out.log" "queue-drain: issue #42 not found in mlhamel/factory" "the not-found message is exact"
+  finish_case
+}
+
+case_queue_drain_show_no_log() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  export STUB_GH_VIEW_ROW=$'Fix the banner\nOPEN\nagent-working'
+  bash "${ROOT}/opencode/queue-drain.sh" show 12 > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "show exits 0 without a log"
+  check_contains "${CASE_HOME}/out.log" "log: none yet" "the no-log line is printed"
+  check_not_contains "${CASE_HOME}/out.log" "broken since" "no broken time for a working issue"
+  finish_case
+}
+
 case_sync_queue_drain_absent() {
   new_case
   stub_opencode
@@ -3922,6 +4097,14 @@ run_case "queue-drain-status-not-installed" case_queue_drain_status_not_installe
 run_case "queue-drain-uninstall" case_queue_drain_uninstall
 run_case "queue-drain-help" case_queue_drain_help
 run_case "queue-drain-invalid-args" case_queue_drain_invalid_args
+run_case "queue-drain-list" case_queue_drain_list
+run_case "queue-drain-list-empty" case_queue_drain_list_empty
+run_case "queue-drain-logs-latest" case_queue_drain_logs_latest
+run_case "queue-drain-logs-issue" case_queue_drain_logs_issue
+run_case "queue-drain-logs-missing" case_queue_drain_logs_missing
+run_case "queue-drain-show" case_queue_drain_show
+run_case "queue-drain-show-missing" case_queue_drain_show_missing
+run_case "queue-drain-show-no-log" case_queue_drain_show_no_log
 run_case "sync-queue-drain-absent" case_sync_queue_drain_absent
 run_case "sync-queue-drain-unit-outdated" case_sync_queue_drain_unit_outdated
 run_case "sync-queue-drain-down" case_sync_queue_drain_down
