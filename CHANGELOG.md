@@ -6,6 +6,16 @@ today's date and the hash of the change once committed.
 
 ## 2026-11-30
 
+- `ef4fdbf` — The drainer reaps stuck `agent-working` claims: a claim is stale
+  when no live session process references the issue and its newest log (or, with
+  no log, the "Queue drainer picked" claim comment) has been quiet longer than
+  `QUEUE_DRAIN_REAP_STALE_MINUTES` (default 120). Each pass self-heals after
+  sync_checkout — stale claims are relabeled `needs-human` with the explanatory
+  comment (requeue stays on the human via `agent-ready`), a failed reap only
+  warns and the pass continues, and a new `clean` subcommand runs the same
+  sweep: dry-run by default, explicit `--apply` under a non-blocking lock. 12
+  new shell cases + stub knobs; `docs/queue-drainer.md` updated.
+
 - `2b6e4f2` — The drainer attaches each agent session's log to the issue as a
   GitHub Issue Artifact (`gh issue artifact create`), for successful and failed
   sessions alike; the artifact name `Agent session log <stamp>` correlates with
