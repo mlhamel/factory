@@ -44,9 +44,11 @@ loginctl enable-linger <user>` — the install prints the reminder).
    with the issue body plus the drainer's contract (dated topic
    branch, plan first, tests + linter, check off each acceptance
    criterion in the issue as it is implemented and verified, PR with
-   `Closes #N`, comment the PR URL on the issue, swap
+   `Closes #N`, then ONE comment on the issue carrying the PR URL and
+   a short summary of the work — per-criterion changes, main files,
+   decisions, verification, follow-ups, never the session log; if
+   blocked, comment what is missing, swap
    `agent-working` for `agent-done` at PR open — never before;
-   if blocked, comment what is missing,
    label `needs-human`, stop). Timeout: 1 hour
    (`QUEUE_DRAIN_TIMEOUT_SECONDS`). Output goes to one log file per
    issue under `~/.local/share/factory/queue-drain/`, and right after

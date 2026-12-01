@@ -64,10 +64,18 @@ template is filled in and the task fits the shape above.
 4. The agent suggests shipping (see `opencode/AGENTS.md`) and, when
    the human says yes, commits on a dated topic branch, pushes, and
    opens the PR with `Closes #N` in the body (see
-   `opencode/skills/packaging/SKILL.md`), then swaps
-   `agent-working` for `agent-done` — only once the PR exists.
-5. The human reviews and merges. The issue closes at merge; the label
-   names the agent's state, not the task's final state.
+   `opencode/skills/packaging/SKILL.md`). When the implementation is
+   finished, it posts ONE comment on the issue carrying the PR URL
+   and a short summary of the work: what changed per acceptance
+   criterion (the checkboxes it checked), the main files touched, the
+   key decisions and trade-offs, how it was verified (tests run and
+   their results), and any known limitations and follow-ups. The
+   summary is a summary, not a dump — the session log never goes
+   into the comment; the issue holds the story, the PR holds the
+   diff, then swaps `agent-working` for `agent-done` — only once
+   the PR exists.
+5. The human reviews and merges. The issue closes at merge. The
+   review starts from the summary comment, not from a bare diff.
 
 ## Blocked
 
@@ -108,7 +116,10 @@ comment), and launches one headless `opencode run` session in the
 repo — one task at a time, behind a lock, with a 1-hour timeout. The
 session pushes its branch, checks off each acceptance criterion in
 the issue body as it implements and verifies it (see "Pickup" above),
-and opens the PR with `Closes #N`, then swaps the label to
+opens the PR with `Closes #N`, and comments the PR URL plus a short
+summary of the work on the issue (what changed per criterion, files
+touched, key decisions, verification, known follow-ups — a summary,
+not a dump), then swaps the label to
 `agent-done`; the drainer then checks that an
 open PR closing the issue exists, and labels `needs-human` when the
 session fails, times out, or finishes without a PR. Install and
