@@ -9,7 +9,8 @@
         apt-sources apt-install apt-generate web web-install web-status web-uninstall \
         gh-app-install gh-app-status gh-app-uninstall \
         queue-drain queue-drain-review queue-drain-install queue-drain-status \
-        queue-drain-list queue-drain-logs queue-drain-show queue-drain-uninstall
+        queue-drain-list queue-drain-logs queue-drain-show queue-drain-uninstall \
+        changelog
 
 # The "factory" sign: cosmetic header shown before every user-facing
 # command (banner.sh at the repo root). It renders only on an interactive
@@ -40,6 +41,8 @@ help: banner
 	@echo '  make queue-drain-logs / make queue-drain-logs ISSUE=N  tail -f the newest (or per-issue) log'
 	@echo '  make queue-drain-show ISSUE=N   what the drainer knows about issue N'
 	@echo '  make queue-drain-review PR=N    relaunch a review session on an open queue PR (ignores the watermark)'
+	@echo 'Changelog fragments (opencode/changelog.sh):'
+	@echo '  make changelog     fold changelog.d/ fragments into CHANGELOG.md and delete them'
 	@echo 'Machine bootstrap:'
 	@echo '  make setup         full machine bootstrap (./setup.sh)'
 	@echo '  make sync          converge opencode, Director, Canvas + web UI to the versions.env pins (./sync.sh --check = report-only)'
@@ -154,6 +157,11 @@ queue-drain-review:
 
 queue-drain-uninstall:
 	opencode/queue-drain.sh uninstall
+
+# --- Changelog (towncrier-style fragments in changelog.d/) ---
+
+changelog: banner
+	opencode/changelog.sh aggregate
 
 # --- Maintenance ---
 
