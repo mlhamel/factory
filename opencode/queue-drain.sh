@@ -10,9 +10,11 @@ set -euo pipefail
 # branch, opens the PR with `Closes #N`, swapping `agent-working`
 # for `agent-done` the moment the PR is open and comments the PR URL plus
 # a short summary of the work on the issue; the issue closes at merge.
-# The drainer never merges, never force-pushes, and never re-labels
-# anything except to `needs-human` — when a session fails or finishes
-# without opening a PR, and when it reaps a stuck claim: an
+# The drainer never merges, force-pushes only with --force-with-lease
+# when it rebases an open agent-done queue PR onto the latest master,
+# and never re-labels anything except to `needs-human` — when a
+# session fails or finishes without opening a PR, when rebasing an
+# open PR hits conflicts, and when it reaps a stuck claim: an
 # agent-working issue with no live session whose newest log (or, with
 # no log, its claim comment) has been quiet longer than
 # QUEUE_DRAIN_REAP_STALE_MINUTES, default 120 minutes.
@@ -381,17 +383,106 @@ Rules for this session:
 - Run the project's tests and linter before finishing; never claim done without verifying.
 - The issue body carries acceptance-criteria checkboxes. As each criterion is implemented AND verified, check its box: fetch the current body with gh-app-token gh issue view ${n} --json body, flip only each done criterion's - [ ] to - [x], and write the body back with gh-app-token gh issue edit ${n} --body ..., preserving everything else byte-for-byte. Do this as each criterion lands, or at the latest before opening the pull request.
 - Never check a box speculatively or for work that was only attempted: leave unchecked everything that is not implemented and verified. If the body edit fails, say so in your final comment instead of silently skipping it.
+- Before opening the pull request, fetch origin and rebase your dated topic branch onto the latest master, then re-run the tests on the rebased branch. Resolve trivial conflicts yourself; when a conflict is non-trivial, label the issue needs-human, report what conflicts, and stop. The only sanctioned force push is --force-with-lease on your own branch after that rebase — never a plain --force.
 - When the work is done, push the branch and open a pull request with Closes #${n} in the body, then comment the PR URL on issue #${n} — post ONE comment on issue #${n} with the PR URL and a short summary of what you did.
 - The summary is short and scannable, one section each: what changed per acceptance criterion (name the checkboxes you checked), the main files touched, the key decisions and trade-offs made along the way, how the work was verified (tests run and their results), and known limitations and follow-ups if any.
 - The summary is a summary, not a dump: never paste the session log into the comment — the full log lives in the Issue Artifact (see #72).
 - The moment that pull request is open, swap the label to hand the review over to the human: gh-app-token gh issue edit ${n} --remove-label agent-working --add-label agent-done. Apply agent-done only once the PR exists — if you never get to open one, the issue keeps agent-working or the drainer moves it to needs-human, never agent-done.
-- If you cannot finish — missing information, a decision only the human can make — comment on issue #${n} exactly what you tried and what is missing, label the issue needs-human, and stop. Do not loop, do not force-push, do not merge, do not re-label anything else.
+- If you cannot finish — missing information, a decision only the human can make — comment on issue #${n} exactly what you tried and what is missing, label the issue needs-human, and stop. Do not loop, do not merge, do not re-label anything else.
 - If during the task you discover something out of scope that genuinely deserves attention, you MUST file it as a new GitHub issue in the same repo with gh-app-token gh issue create --repo ${REPO}, instead of ignoring it or folding it into the current task.
 - The bar for a discovery issue: real bugs (wrong behavior, crashes, data-loss risk), security issues, broken invariants, things that will bite later. NOT worth an issue: style nits, minor refactor ideas, vague "could be improved" thoughts, anything an existing open issue already covers.
 - Anti-spam: search the open issues first (gh-app-token gh issue list --repo ${REPO} and gh-app-token gh search issues --repo ${REPO}) and, if one already covers it, link the existing issue from the summary comment instead of creating a duplicate. If in doubt whether it meets the bar, mention it in the summary comment on issue #${n} (see #77) instead of creating an issue. Note discoveries as they come up, but file them at wrap-up together with the PR and the summary, so the main task keeps the focus.
 - A discovery issue follows the agent-task template (Context, Task, Acceptance criteria, Constraints, Out of scope), with at minimum a clear title, the context (what was found, where, how to reproduce), the impact, and a concrete suggestion. Create it WITHOUT labels — triage owns labels.
 - Never merge. Merging is the human's action.
 PROMPT_EOF
+}
+
+# rebase_open_prs keeps open queue PRs reviewable across passes:
+# every open PR whose linked issue is labeled agent-done is rebased
+# onto the latest master and pushed with --force-with-lease pinned to
+# the SHA seen at fetch time, so a branch moved underneath by its
+# agent fails the push instead of being clobbered. PRs whose issue is
+# still agent-working are left alone, PRs that do not link an issue
+# with Closes #N are skipped, and a conflicting rebase aborts,
+# relabels the issue needs-human and comments the conflicting files
+# on the issue and the PR. The rebase runs in a detached temporary
+# worktree — never the checkout — and everything here only warns: the
+# pass itself cannot fail because of it.
+rebase_open_prs() {
+  local prs="" done_issues=""
+  if ! prs="$(gh_app pr list --repo "${REPO}" --state open --limit 50 \
+      --json number,headRefName,createdAt,body \
+      --jq 'sort_by(.createdAt)[] | [.number, .headRefName, (.body // "")] | @tsv')"; then
+    log "pr rebase: WARNING could not list open pull requests — the pass continues"
+    return 0
+  fi
+  [ -n "${prs}" ] || return 0
+  if ! git -C "${REPO_DIR}" fetch origin 2>/dev/null; then
+    log "pr rebase: WARNING git fetch origin failed — the pass continues"
+    return 0
+  fi
+  if ! done_issues="$(gh_app issue list --repo "${REPO}" --label agent-done --state open \
+      --limit 100 --json number --jq '.[].number')"; then
+    log "pr rebase: WARNING could not list agent-done issues — the pass continues"
+    return 0
+  fi
+  mkdir -p "${TMPDIR:-/tmp}/opencode"
+  local num="" branch="" body="" issue="" rest="" re='Closes #([0-9]+)' wt="" expected="" push_out=""
+  local conflicts=""
+  while IFS=$'\t' read -r num branch body rest; do
+    [ -n "${num}" ] || continue
+    issue=""
+    if [[ "${body}" =~ ${re} ]]; then
+      issue="${BASH_REMATCH[1]}"
+    fi
+    if [ -z "${issue}" ]; then
+      log "pr rebase: PR #${num} does not close an issue with Closes #N — skipping"
+      continue
+    fi
+    if ! printf '%s\n' "${done_issues}" | grep -qx "${issue}"; then
+      log "pr rebase: PR #${num} issue #${issue} is not agent-done — skipping"
+      continue
+    fi
+    expected="$(git -C "${REPO_DIR}" rev-parse "refs/remotes/origin/${branch}" 2>/dev/null || true)"
+    if [ -z "${expected}" ]; then
+      log "pr rebase: WARNING PR #${num} head branch ${branch} is not on origin — skipping"
+      continue
+    fi
+    if ! wt="$(mktemp -d "${TMPDIR:-/tmp}/opencode/queue-rebase.XXXXXX" 2>/dev/null)"; then
+      log "pr rebase: WARNING could not create a worktree dir for PR #${num} — skipping"
+      continue
+    fi
+    if ! git -C "${REPO_DIR}" worktree add --detach "${wt}" "refs/remotes/origin/${branch}" >/dev/null 2>&1; then
+      log "pr rebase: WARNING could not open a worktree for PR #${num} — skipping"
+      rm -rf "${wt}"
+      continue
+    fi
+    if ! git -C "${wt}" rebase origin/master >/dev/null 2>&1; then
+      conflicts="$(git -C "${wt}" diff --name-only --diff-filter=U 2>/dev/null | tr '\n' ',' | sed 's/,$//' || true)"
+      git -C "${wt}" rebase --abort >/dev/null 2>&1 || true
+      git -C "${REPO_DIR}" worktree remove --force "${wt}" >/dev/null 2>&1 || true
+      rm -rf "${wt}"
+      git -C "${REPO_DIR}" worktree prune >/dev/null 2>&1 || true
+      log "pr rebase: conflicts rebasing PR #${num} (${branch}) — handing issue #${issue} to needs-human: ${conflicts:-none reported}"
+      gh_app issue comment "${issue}" --repo "${REPO}" \
+        --body "The queue drainer tried to rebase ${branch} onto the latest master and hit conflicts in: ${conflicts:-none reported}. The issue is now labeled needs-human — rebase the branch by hand, resolve the conflicts, and re-run the tests before reopening the review." >/dev/null 2>&1 || true
+      gh_app pr comment "${num}" --repo "${REPO}" \
+        --body "The drainer's rebase onto the latest master hit conflicts in: ${conflicts:-none reported}. The linked issue was relabeled needs-human." >/dev/null 2>&1 || true
+      if ! gh_app issue edit "${issue}" --repo "${REPO}" --remove-label agent-done --add-label needs-human >/dev/null 2>&1; then
+        log "pr rebase: WARNING could not relabel issue #${issue} to needs-human — the pass continues"
+      fi
+    elif ! push_out="$(git -C "${wt}" push --force-with-lease="refs/heads/${branch}:${expected}" origin "HEAD:refs/heads/${branch}" 2>&1)"; then
+      git -C "${REPO_DIR}" worktree remove --force "${wt}" >/dev/null 2>&1 || true
+      rm -rf "${wt}"
+      git -C "${REPO_DIR}" worktree prune >/dev/null 2>&1 || true
+      log "pr rebase: WARNING --force-with-lease push failed for PR #${num} — the branch moved since the fetch (${push_out}) — skipping"
+    else
+      git -C "${REPO_DIR}" worktree remove --force "${wt}" >/dev/null 2>&1 || true
+      rm -rf "${wt}"
+      git -C "${REPO_DIR}" worktree prune >/dev/null 2>&1 || true
+      log "pr rebase: PR #${num} rebased onto the latest master and pushed with --force-with-lease"
+    fi
+  done <<< "${prs}"
 }
 
 cmd_run() {
@@ -407,6 +498,10 @@ cmd_run() {
     log "checkout not ready — skipping this pass"
     return 0
   fi
+  # Between-session housekeeping: rebase every open queue PR the agent
+  # already finished (agent-done) onto the latest master, so a PR that
+  # waits for review never drifts. Warn-only — never fails the pass.
+  rebase_open_prs || log "pr rebase: WARNING the rebase sweep failed unexpectedly — the pass continues"
   # Self-heal before claiming: reap stuck agent-working claims. The
   # phase only warns — it never fails the pass or blocks new work.
   reap_stale_issues apply || log "reap: WARNING the stuck-claim sweep failed unexpectedly — the pass continues"
