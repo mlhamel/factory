@@ -38,8 +38,10 @@ loginctl enable-linger <user>` — the install prints the reminder).
    drainer picked it up.
 5. The agent session: `opencode run --standalone --auto --archived`
    with the issue body plus the drainer's contract (dated topic
-   branch, plan first, tests + linter, PR with `Closes #N`, comment
-   the PR URL on the issue; if blocked, comment what is missing,
+   branch, plan first, tests + linter, check off each acceptance
+   criterion in the issue as it is implemented and verified, PR with
+   `Closes #N`, comment the PR URL on the issue; if blocked, comment
+   what is missing,
    label `needs-human`, stop). Timeout: 1 hour
    (`QUEUE_DRAIN_TIMEOUT_SECONDS`). Output goes to one log file per
    issue under `~/.local/share/factory/queue-drain/`.

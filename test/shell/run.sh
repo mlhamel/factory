@@ -3233,6 +3233,24 @@ case_queue_drain_happy() {
   finish_case
 }
 
+case_queue_drain_prompt_checkboxes() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  STUB_GH_OLDEST=42 STUB_GH_BODY="Acceptance criteria: - [ ] works" STUB_GH_PR_URL="https://github.com/mlhamel/factory/pull/102" \
+    bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "checkbox-prompt run exits 0"
+  check_contains "${STUB_LOG}" "gh-app-token gh issue view 42 --json body" "the prompt names how to fetch the issue body via the App helper"
+  check_contains "${STUB_LOG}" "gh-app-token gh issue edit 42 --body" "the prompt names how to write the body back via the App helper"
+  check_contains "${STUB_LOG}" "implemented AND verified, check its box" "the prompt tells the agent to check boxes as it verifies each criterion"
+  check_contains "${STUB_LOG}" "Never check a box speculatively" "the prompt guards against speculative or unverified checks"
+  check_contains "${STUB_LOG}" "preserving everything else byte-for-byte" "the prompt requires byte-preserving body edits"
+  finish_case
+}
+
 case_queue_drain_oldest_first() {
   new_case
   stub_opencode
@@ -3720,6 +3738,7 @@ run_case "web-help" case_web_help
 run_case "web-invalid-args" case_web_invalid_args
 run_case "queue-drain-empty" case_queue_drain_empty
 run_case "queue-drain-happy" case_queue_drain_happy
+run_case "queue-drain-prompt-checkboxes" case_queue_drain_prompt_checkboxes
 run_case "queue-drain-oldest-first" case_queue_drain_oldest_first
 run_case "queue-drain-agent-fails" case_queue_drain_agent_fails
 run_case "queue-drain-timeout" case_queue_drain_timeout
