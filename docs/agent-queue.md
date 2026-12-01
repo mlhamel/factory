@@ -72,7 +72,7 @@ template is filled in and the task fits the shape above.
    their results), and any known limitations and follow-ups. The
    summary is a summary, not a dump — the session log never goes
    into the comment; the issue holds the story, the PR holds the
-   diff, then swaps `agent-working` for `agent-done` — only once 
+   diff, then swaps `agent-working` for `agent-done` — only once
    the PR exists.
 5. The human reviews and merges. The issue closes at merge. The
    review starts from the summary comment, not from a bare diff.
