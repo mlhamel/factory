@@ -3210,6 +3210,38 @@ case_queue_drain_empty() {
   finish_case
 }
 
+case_queue_drain_snapshot() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  local snapdir="${TMPDIR:-/tmp}/opencode/queue-drain"
+  mkdir -p "${snapdir}"
+  rm -f "${snapdir}"/queue-drain.*
+  # BASH_ENV is sourced at startup by the parent run and again by the
+  # exec-ed snapshot child; the child sees QUEUE_DRAIN_SNAPSHOT=1, the
+  # parent sees it unset — so the log line proves the exec happened.
+  cat > "${CASE_HOME}/bashenv" <<BE_EOF
+printf 'snap=%s\n' "\${QUEUE_DRAIN_SNAPSHOT-unset}" >> "${CASE_HOME}/snap.log"
+BE_EOF
+  BASH_ENV="${CASE_HOME}/bashenv" \
+    bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "snapshotted run exits 0"
+  check_contains "${CASE_HOME}/out.log" "queue empty" "snapshotted run reports the empty queue"
+  check_contains "${CASE_HOME}/snap.log" "snap=unset" "BASH_ENV probe fired in the pre-exec parent"
+  check_contains "${CASE_HOME}/snap.log" "snap=1" "the drainer exec-ed a snapshot copy"
+  ls "${snapdir}" > "${CASE_HOME}/ls.log" 2>/dev/null
+  check_not_contains "${CASE_HOME}/ls.log" "queue-drain." "snapshot removed on exit"
+  BASH_ENV="${CASE_HOME}/bashenv" \
+    bash "${ROOT}/opencode/queue-drain.sh" bogus > "${CASE_HOME}/bogus.log" 2>&1
+  local bogus_rc=$?
+  check_rc 2 "${bogus_rc}" "unknown subcommand exits 2 in a snapshotted run"
+  check_contains "${CASE_HOME}/bogus.log" "usage: ${ROOT}/opencode/queue-drain.sh" "usage names the real script, not the snapshot"
+  finish_case
+}
+
 case_queue_drain_happy() {
   new_case
   stub_opencode
@@ -3737,6 +3769,7 @@ run_case "web-uninstall" case_web_uninstall
 run_case "web-help" case_web_help
 run_case "web-invalid-args" case_web_invalid_args
 run_case "queue-drain-empty" case_queue_drain_empty
+run_case "queue-drain-snapshot" case_queue_drain_snapshot
 run_case "queue-drain-happy" case_queue_drain_happy
 run_case "queue-drain-prompt-checkboxes" case_queue_drain_prompt_checkboxes
 run_case "queue-drain-oldest-first" case_queue_drain_oldest_first

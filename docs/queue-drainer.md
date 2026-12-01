@@ -56,6 +56,13 @@ loginctl enable-linger <user>` — the install prints the reminder).
 a change to the script, or to drain one task right now without
 waiting for the timer.
 
+`queue-drain.sh` execs a temporary snapshot of itself before every
+run: the agent session it spawns edits the working tree, and bash
+parsing a script that changes underneath it is what crashed the
+drainer on 2026-11-30. The snapshot is byte-identical, removes itself
+on exit, and the original path travels in `QUEUE_DRAIN_SCRIPT` so unit
+templates and the banner keep resolving inside the real checkout.
+
 ## Operate
 
 ```bash
