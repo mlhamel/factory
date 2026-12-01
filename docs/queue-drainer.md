@@ -10,9 +10,13 @@ only moves work from the queue into a session and ships the PR.
 
 Prerequisites, in order: the PC checkout is the repo
 (`~/src/github.com/mlhamel/factory`), opencode is installed (`make
-opencode-install`), and the GitHub App is wired (`make
+opencode-install`), the GitHub App is wired (`make
 gh-app-install` — the drainer calls `gh` only through
-`gh-app-token`, never with a personal token).
+`gh-app-token`, never with a personal token), and `gh` is 2.103.0 or
+newer — the version that introduced `gh issue artifact` (issue
+artifacts, Nov 2026). The drainer refuses to start on an older `gh`
+with an upgrade hint; the check lives in `check_prereqs` in
+`opencode/queue-drain.sh`.
 
 ```bash
 make queue-drain-install   # installs the service + timer, enables the timer
@@ -44,13 +48,18 @@ loginctl enable-linger <user>` — the install prints the reminder).
    what is missing,
    label `needs-human`, stop). Timeout: 1 hour
    (`QUEUE_DRAIN_TIMEOUT_SECONDS`). Output goes to one log file per
-   issue under `~/.local/share/factory/queue-drain/`.
+   issue under `~/.local/share/factory/queue-drain/`, and right after
+   the session ends the log is attached to the issue as an artifact
+   named `Agent session log <timestamp>` — the same timestamp as the
+   log file's name (see below).
 6. Back to `master`, so the next pass starts from a known branch.
 7. Verify: an open PR whose body says `Closes #N` must exist. If the
    session failed, timed out, or finished without one, the issue goes
    to `needs-human` with a comment naming the reason and the log
    file. Otherwise the issue stays `agent-working` and closes at
-   merge.
+   merge. Either way the session's log was already attached as an
+   artifact (step 5); a failed artifact upload only warns on the
+   journal and never changes the outcome.
 
 `make queue-drain` runs one pass in the foreground — the way to test
 a change to the script, or to drain one task right now without
@@ -62,6 +71,28 @@ parsing a script that changes underneath it is what crashed the
 drainer on 2026-11-30. The snapshot is byte-identical, removes itself
 on exit, and the original path travels in `QUEUE_DRAIN_SCRIPT` so unit
 templates and the banner keep resolving inside the real checkout.
+
+## Session log artifacts
+
+Every session that ran — success or failure — gets its log attached
+to the issue as a GitHub **issue artifact** (`gh issue artifact`,
+public preview): name `Agent session log <YYYYMMDD-HHMMSS>`, the same
+stamp as the log file `issue-<N>-<stamp>.log` under
+`~/.local/share/factory/queue-drain/`, which stays in place. The
+upload happens in `upload_session_log` right after the session, uses
+`gh-app-token` like every other API call, and is best-effort: if it
+fails, the drainer logs a `WARNING` to stdout (the journal) and
+continues — the drain's outcome is already decided and a missing
+artifact must not flip it.
+
+Verified 2026-11-30: the GitHub App installation token (as minted by
+`gh-app-token`) can create and list issue artifacts — a probe
+artifact (`Artifact endpoint verification 20261130`, artifact 1) was
+created and listed on mlhamel/factory#72. No PAT workaround is
+needed.
+
+`list`/`view` on the issue work the same way:
+`gh-app-token gh issue artifact list <N> --repo mlhamel/factory`.
 
 ## Operate
 
