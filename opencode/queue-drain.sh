@@ -7,7 +7,8 @@ set -euo pipefail
 # oldest issue labeled `agent-ready`, claims it (`agent-working`), and
 # launches one headless `opencode run` session for it — one task at a
 # time, behind a lock, with a timeout. The agent session pushes its
-# branch and opens the PR with `Closes #N`; the issue closes at merge.
+# branch, opens the PR with `Closes #N`, and comments the PR URL plus
+# a short summary of the work on the issue; the issue closes at merge.
 # The drainer never merges, never force-pushes, and never re-labels
 # anything except to `needs-human` when the session fails or finishes
 # without opening a PR.
@@ -225,7 +226,9 @@ Rules for this session:
 - Run the project's tests and linter before finishing; never claim done without verifying.
 - The issue body carries acceptance-criteria checkboxes. As each criterion is implemented AND verified, check its box: fetch the current body with gh-app-token gh issue view ${n} --json body, flip only each done criterion's - [ ] to - [x], and write the body back with gh-app-token gh issue edit ${n} --body ..., preserving everything else byte-for-byte. Do this as each criterion lands, or at the latest before opening the pull request.
 - Never check a box speculatively or for work that was only attempted: leave unchecked everything that is not implemented and verified. If the body edit fails, say so in your final comment instead of silently skipping it.
-- When the work is done, push the branch and open a pull request with Closes #${n} in the body, then comment the PR URL on issue #${n}.
+- When the work is done, push the branch and open a pull request with Closes #${n} in the body, then post ONE comment on issue #${n} with the PR URL and a short summary of what you did.
+- The summary is short and scannable, one section each: what changed per acceptance criterion (name the checkboxes you checked), the main files touched, the key decisions and trade-offs made along the way, how the work was verified (tests run and their results), and known limitations and follow-ups if any.
+- The summary is a summary, not a dump: never paste the session log into the comment — the full log lives in the Issue Artifact (see #72).
 - If you cannot finish — missing information, a decision only the human can make — comment on issue #${n} exactly what you tried and what is missing, label the issue needs-human, and stop. Do not loop, do not force-push, do not merge, do not re-label anything else.
 - Never merge. Merging is the human's action.
 PROMPT_EOF

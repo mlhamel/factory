@@ -3283,6 +3283,26 @@ case_queue_drain_prompt_checkboxes() {
   finish_case
 }
 
+case_queue_drain_prompt_summary() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  STUB_GH_OLDEST=42 STUB_GH_BODY="Acceptance criteria: - [ ] works" STUB_GH_PR_URL="https://github.com/mlhamel/factory/pull/103" \
+    bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "summary-prompt run exits 0"
+  check_contains "${STUB_LOG}" "post ONE comment on issue #42 with the PR URL and a short summary of what you did" "the prompt tells the agent to post one summary comment with the PR URL"
+  check_contains "${STUB_LOG}" "what changed per acceptance criterion (name the checkboxes you checked)" "the summary covers what changed per criterion, tied to the checkboxes"
+  check_contains "${STUB_LOG}" "the main files touched, the key decisions and trade-offs made along the way" "the summary covers files touched and key decisions"
+  check_contains "${STUB_LOG}" "how the work was verified (tests run and their results)" "the summary covers verification"
+  check_contains "${STUB_LOG}" "known limitations and follow-ups if any" "the summary covers limitations and follow-ups"
+  check_contains "${STUB_LOG}" "The summary is a summary, not a dump" "the prompt states the brevity rule"
+  check_contains "${STUB_LOG}" "never paste the session log into the comment" "the prompt forbids pasting the session log into the comment"
+  finish_case
+}
+
 case_queue_drain_oldest_first() {
   new_case
   stub_opencode
@@ -3772,6 +3792,7 @@ run_case "queue-drain-empty" case_queue_drain_empty
 run_case "queue-drain-snapshot" case_queue_drain_snapshot
 run_case "queue-drain-happy" case_queue_drain_happy
 run_case "queue-drain-prompt-checkboxes" case_queue_drain_prompt_checkboxes
+run_case "queue-drain-prompt-summary" case_queue_drain_prompt_summary
 run_case "queue-drain-oldest-first" case_queue_drain_oldest_first
 run_case "queue-drain-agent-fails" case_queue_drain_agent_fails
 run_case "queue-drain-timeout" case_queue_drain_timeout
