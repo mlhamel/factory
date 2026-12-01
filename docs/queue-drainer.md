@@ -49,8 +49,11 @@ loginctl enable-linger <user>` — the install prints the reminder).
    with the issue body plus the drainer's contract (dated topic
    branch, plan first, tests + linter, check off each acceptance
    criterion in the issue as it is implemented and verified, PR with
-   `Closes #N`, comment the PR URL on the issue; if blocked, comment
-   what is missing,
+   `Closes #N`, then ONE comment on the issue carrying the PR URL and
+   a short summary of the work — per-criterion changes, main files,
+   decisions, verification, follow-ups, never the session log; if
+   blocked, comment what is missing, swap
+   `agent-working` for `agent-done` at PR open — never before;
    label `needs-human`, stop). Timeout: 1 hour
    (`QUEUE_DRAIN_TIMEOUT_SECONDS`). Output goes to one log file per
    issue under `~/.local/share/factory/queue-drain/`, and right after
@@ -61,10 +64,11 @@ loginctl enable-linger <user>` — the install prints the reminder).
 8. Verify: an open PR whose body says `Closes #N` must exist. If the
    session failed, timed out, or finished without one, the issue goes
    to `needs-human` with a comment naming the reason and the log
-   file. Otherwise the issue stays `agent-working` and closes at
-   merge. Either way the session's log was already attached as an
-   artifact (step 6); a failed artifact upload only warns on the
-   journal and never changes the outcome.
+   file. Otherwise the issue carries `agent-done` (the session
+   swapped it in when the PR opened) and closes at merge. Either way
+   the session's log was already attached as an artifact (step 6); a
+   failed artifact upload only warns on the journal and never changes
+   the outcome.
 
 `make queue-drain` runs one pass in the foreground — the way to test
 a change to the script, or to drain one task right now without
@@ -107,6 +111,7 @@ journalctl --user -u opencode-queue-drain.service -f   # the drainer's own lines
 journalctl --user -u opencode-queue-drain.service -n 50 --no-pager
 ls ~/.local/share/factory/queue-drain/   # one log file per drained issue
 gh issue list --label agent-working     # in progress
+gh issue list --label agent-done        # PR open — awaiting review/merge
 gh issue list --label needs-human       # blocked — see the issue comments
 ```
 
@@ -127,6 +132,9 @@ row.
   session left no live process and the log went quiet — a stuck
   claim. The next healthy pass reaps it automatically; to act on your
   own schedule, run `clean` (see "Recovering stuck claims").
+- **Issue sits in `agent-done` with no open PR.** Its PR was closed
+  without merging — review it and move the issue back to
+  `agent-ready` if rework is needed (see `docs/agent-queue.md`).
 - **Passes keep skipping.** `journalctl` says why: dirty tree, checkout
   not on `master`, or `git fetch` failing. Fix the checkout (commit
   or stash the stray change, `git checkout master`), and the next tick
