@@ -47,12 +47,17 @@ live: the drainer (`opencode/queue-drain.sh`, a systemd timer every 15
 min on the PC) picks the oldest `agent-ready` issue and runs one
 headless `opencode run` session per task, then attaches the session
 log to the issue as an artifact (`Agent session log <stamp>`; needs
-gh >= 2.103.0); operate it with `make
-queue-drain-install / queue-drain-status / queue-drain` and observe it
-with `make queue-drain-list / queue-drain-logs / queue-drain-show`
-(see `docs/queue-drainer.md`). The App has `issues: read` + `issues:
-write`, so an agent session can read, claim, and label issues itself
-(`gh-app-token gh issue ...`).
+gh >= 2.103.0); before claiming, each pass also watches the open queue
+PRs for new human review input and launches a review session on the
+PR head branch (address, push to the same branch, reply to every
+thread, never merge — one comment processed exactly once via a
+watermark), or re-runs it by hand with `make queue-drain-review PR=N`
+(see `docs/queue-drainer.md`, "Review loop"); operate the drainer with
+`make queue-drain-install / queue-drain-status / queue-drain` and
+observe it with `make queue-drain-list / queue-drain-logs /
+queue-drain-show` (see `docs/queue-drainer.md`). The App has `issues:
+read` + `issues: write`, so an agent session can read, claim, and
+label issues itself (`gh-app-token gh issue ...`).
 
 ## Tests
 

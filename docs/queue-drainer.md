@@ -50,12 +50,22 @@ loginctl enable-linger <user>` — the install prints the reminder).
    inside the stale threshold. A claim with neither is relabeled
    `needs-human` with a comment naming the evidence (see below). The
    sweep only warns and never fails the pass.
-5. Oldest `agent-ready` issue (by `createdAt`, capped at the 100 most
+5. Review loop: every open queue PR (a PR authored by the bot that
+   closes an issue) is checked for **new human review input** — review
+   bodies, review thread comments, and PR conversation comments;
+   anything not authored by the bot counts. Comments past the per-PR
+   watermark (`~/.local/share/factory/queue-drain/review-state.json`)
+   launch a review session; the watermark advances the moment the
+   session starts, so a started session is consumed even if it fails
+   and a launch that fails before that retries next pass.
+   Already-seen comments never re-run. Empty: continue to step 6.
+6. Oldest `agent-ready` issue (by `createdAt`, capped at the 100 most
    recent — a longer queue is a triage problem). Empty queue: the pass
-   ends.
-6. Claim: remove `agent-ready`, add `agent-working`, comment that the
+   ends. A pass that launched a review session skips this step —
+   one task at a time, the next tick picks the queue back up.
+7. Claim: remove `agent-ready`, add `agent-working`, comment that the
    drainer picked it up.
-7. The agent session: `opencode run --standalone --auto --archived`
+8. The agent session: `opencode run --standalone --auto --archived`
    with the issue body plus the drainer's contract (dated topic
    branch, plan first, tests + linter, check off each acceptance
    criterion in the issue as it is implemented and verified, PR with
@@ -70,15 +80,15 @@ loginctl enable-linger <user>` — the install prints the reminder).
    the session ends the log is attached to the issue as an artifact
    named `Agent session log <timestamp>` — the same timestamp as the
    log file's name (see below).
-8. Back to `master`, so the next pass starts from a known branch.
-9. Verify: an open PR whose body says `Closes #N` must exist. If the
-   session failed, timed out, or finished without one, the issue goes
-   to `needs-human` with a comment naming the reason and the log
-   file. Otherwise the issue carries `agent-done` (the session
-   swapped it in when the PR opened) and closes at merge. Either way
-   the session's log was already attached as an artifact (step 7); a
-   failed artifact upload only warns on the journal and never changes
-   the outcome.
+9. Back to `master`, so the next pass starts from a known branch.
+10. Verify: an open PR whose body says `Closes #N` must exist. If the
+    session failed, timed out, or finished without one, the issue goes
+    to `needs-human` with a comment naming the reason and the log
+    file. Otherwise the issue carries `agent-done` (the session
+    swapped it in when the PR opened) and closes at merge. Either way
+    the session's log was already attached as an artifact (step 8); a
+    failed artifact upload only warns on the journal and never changes
+    the outcome.
 
 `make queue-drain` runs one pass in the foreground — the way to test
 a change to the script, or to drain one task right now without
@@ -116,6 +126,56 @@ needed.
 
 `list`/`view` on the issue work the same way:
 `gh-app-token gh issue artifact list <N> --repo mlhamel/factory`.
+
+## Review loop
+
+Draining stops at "PR open, awaiting review" — the review loop is how
+the queue picks the review back up. Before claiming a new issue, every
+pass looks at the open queue PRs (open PRs authored by the bot) for
+**new human review input**:
+
+- review bodies and individual review thread comments
+  (`gh api repos/…/pulls/<N>/reviews` and `/pulls/<N>/comments`),
+- conversation comments on the PR
+  (`gh api repos/…/issues/<N>/comments`, paginated).
+
+Anything authored by the bot itself (`mlhamel-openhands-agent[bot]`,
+override with `QUEUE_DRAIN_BOT_USER`) is the agent's own chatter and
+never triggers a run. A per-PR watermark — the timestamp of the newest
+processed comment, stored in
+`~/.local/share/factory/queue-drain/review-state.json`
+(`QUEUE_DRAIN_REVIEW_STATE_FILE`) — makes each comment a session
+exactly once: the watermark advances the moment the session starts, so
+an input is processed even if the session later crashes (its failure
+goes to the closing issue) and never processed twice, while a launch
+that fails before the session starts — unreadable head branch, failed
+checkout — leaves the watermark alone and retries on the next pass. A
+manual run (`review <PR>`) ignores the watermark, reprocesses every
+human input, and advances it when the session starts too.
+
+The session is an `opencode run` like any other, with the checkout on
+the PR head branch (never `master`). Its prompt quotes every new
+comment with its id, author, file and line, and carries the contract:
+address the request, push to the same branch, reply to every review
+thread (`gh api repos/…/pulls/<N>/comments/<id>/replies`), post ONE
+summary comment on the PR, and never merge. Resolving threads is left
+to the human — the session replies inside each thread and lists the
+still-open ones in its summary instead of resolving them. A request
+that is unclear or out of scope gets a reply asking for clarification
+plus a `needs-human` relabel of the closing issue — never a guess,
+never silent scope creep. The session's log lands next to the drain
+logs as `issue-<N>-<stamp>-review.log` and is attached to the PR's
+closing issue as `Agent session log <stamp>`.
+
+To run the review pass by hand:
+
+```bash
+make queue-drain-review PR=99          # or: bash opencode/queue-drain.sh review 99
+```
+
+A manual run with no pending human input is a clean "nothing to do".
+The drainer itself never replies to comments and never merges —
+replying is the review session's job.
 
 ## Operate
 
@@ -161,7 +221,7 @@ cannot determine prints `unknown`.
 
 - **Issue sits in `agent-working` with no PR.** Read the drainer's
   log file for that issue: a session that exited 0 without opening a
-  PR is blocked by the drainer itself (see step 9). If the log shows
+  PR is blocked by the drainer itself (see step 10). If the log shows
   the session died another way, the issue carries the reason in its
   comments.
 - **Issue seems done but still says `agent-working` for hours.** The
@@ -221,6 +281,8 @@ running skips with a note instead of racing it.
 | `QUEUE_DRAIN_MODEL`              | (opencode default)                        | `-m` passed to `opencode run`                                                        |
 | `QUEUE_DRAIN_LOCK_FILE`          | `~/.local/share/factory/queue-drain.lock` | the one-at-a-time lock                                                               |
 | `QUEUE_DRAIN_LOG_DIR`            | `~/.local/share/factory/queue-drain`      | per-issue session logs                                                               |
+| `QUEUE_DRAIN_REVIEW_STATE_FILE`  | `<QUEUE_DRAIN_LOG_DIR>/review-state.json` | per-PR watermark of the newest processed review comment                              |
+| `QUEUE_DRAIN_BOT_USER`           | `mlhamel-openhands-agent[bot]`            | the login whose comments are never review input                                      |
 | `QUEUE_DRAIN_GH_APP_TOKEN`       | `~/.local/bin/gh-app-token`               | the App helper                                                                       |
 | `QUEUE_DRAIN_REAP_STALE_MINUTES` | `120`                                     | minutes of session-log silence (or claim-comment age) before a claim counts as stuck |
 

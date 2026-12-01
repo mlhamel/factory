@@ -81,6 +81,24 @@ template is filled in and the task fits the shape above.
 5. The human reviews and merges. The issue closes at merge. The
    review starts from the summary comment, not from a bare diff.
 
+## Review (stage 2)
+
+In stage 1 the human's review drives everything: what goes in a
+review comment becomes rework, and rework moves the issue back to
+`agent-ready`. In stage 2 the drainer closes that loop on its own
+open PRs: before claiming a new issue, every drain pass looks for
+new human input on them — review bodies, review thread comments,
+PR conversation comments (anything not from the bot). The first PR
+with fresh input launches one review session on the PR head branch,
+with a contract: address the request, push to the same branch,
+reply to every review thread, post ONE summary comment on the PR,
+never merge. An unclear or out-of-scope request gets a
+clarification reply and a `needs-human` relabel of the closing
+issue — never a guess. Each comment is processed exactly once
+(a per-PR watermark); `make queue-drain-review PR=N` re-runs the
+review pass on one PR by hand. Details: `docs/queue-drainer.md`
+("Review loop").
+
 ## Blocked
 
 When the agent cannot finish — missing information, a failing test it
