@@ -26,6 +26,19 @@ today's date and the hash of the change once committed.
   `banner-steampunk-palette` shell case audits the animated render: the banned
   rainbow codes 46/51/201 are absent and all seven lit codes appear. (#86)
 
+- `7929712` — The queue-drain snapshot self-delete now applies only to the
+  genuine snapshot child. A run that inherited `QUEUE_DRAIN_SNAPSHOT=1` (any
+  drainer-child command) armed the `rm -f -- "$0"` EXIT trap with `$0` set to
+  the real script and deleted it on exit. The parent exports the mktemp snapshot
+  path as `QUEUE_DRAIN_SNAPSHOT_PATH`, and a run self-deletes only when
+  `QUEUE_DRAIN_SNAPSHOT` is set, `QUEUE_DRAIN_SNAPSHOT_PATH` is set and `$0`
+  equals it byte-for-byte; every other combination fails closed to
+  snapshot-then-exec. New shell case `queue-drain-snapshot-env-inherited`
+  (inherited env on the real script, the bare issue repro on a copy, a
+  genuine-child positive control); snapshot cases scope `TMPDIR` to a
+  case-private dir so a suite run can never remove a live drainer's snapshot.
+  `docs/queue-drainer.md` documents the gate. (#79)
+
 - `ef4fdbf` — The drainer reaps stuck `agent-working` claims: a claim is stale
   when no live session process references the issue and its newest log (or, with
   no log, the "Queue drainer picked" claim comment) has been quiet longer than
