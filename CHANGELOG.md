@@ -6,6 +6,13 @@ today's date and the hash of the change once committed.
 
 ## 2026-11-30
 
+- `f6a9199` — The factory sign drops its rainbow for steampunk metals: the
+  letter-by-letter lighting walks gold → amber → brass → copper → bronze → rust
+  → iron grey (`220 214 178 173 137 124 240`); animation, unlit grey and the
+  gates (TTY-only, NO_COLOR, show-once) are untouched. New
+  `banner-steampunk-palette` shell case audits the animated render: the banned
+  rainbow codes 46/51/201 are absent and all seven lit codes appear. (#86)
+
 - `ef4fdbf` — The drainer reaps stuck `agent-working` claims: a claim is stale
   when no live session process references the issue and its newest log (or, with
   no log, the "Queue drainer picked" claim comment) has been quiet longer than
