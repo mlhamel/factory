@@ -8,8 +8,8 @@
         openhands-help setup opencode-install ollama director oh-fix oc-tokens \
         apt-sources apt-install apt-generate web web-install web-status web-uninstall \
         gh-app-install gh-app-status gh-app-uninstall \
-        queue-drain queue-drain-install queue-drain-status queue-drain-list \
-        queue-drain-logs queue-drain-show queue-drain-uninstall
+        queue-drain queue-drain-review queue-drain-install queue-drain-status \
+        queue-drain-list queue-drain-logs queue-drain-show queue-drain-uninstall
 
 # The "factory" sign: cosmetic header shown before every user-facing
 # command (banner.sh at the repo root). It renders only on an interactive
@@ -39,6 +39,7 @@ help: banner
 	@echo '  make queue-drain-list       one row per issue: working, done, broken'
 	@echo '  make queue-drain-logs / make queue-drain-logs ISSUE=N  tail -f the newest (or per-issue) log'
 	@echo '  make queue-drain-show ISSUE=N   what the drainer knows about issue N'
+	@echo '  make queue-drain-review PR=N    relaunch a review session on an open queue PR (ignores the watermark)'
 	@echo 'Machine bootstrap:'
 	@echo '  make setup         full machine bootstrap (./setup.sh)'
 	@echo '  make sync          converge opencode, Director, Canvas + web UI to the versions.env pins (./sync.sh --check = report-only)'
@@ -146,6 +147,10 @@ queue-drain-logs:
 
 queue-drain-show:
 	opencode/queue-drain.sh show $(ISSUE)
+
+queue-drain-review:
+	@test -n "$(PR)" || { printf 'usage: make queue-drain-review PR=<PR-number>\n' >&2; exit 2; }
+	opencode/queue-drain.sh review "$(PR)"
 
 queue-drain-uninstall:
 	opencode/queue-drain.sh uninstall

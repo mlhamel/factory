@@ -621,6 +621,14 @@ echo "gh-app-token $*" >> "$STUB_LOG"
 # STUB_GH_REAP_EDIT_RC fails the reap
 # relabel (default 0), and STUB_PGREP_RC fakes the live-session probe's
 # verdict (default 1, none).
+#
+# The review loop adds PR and review-input fixtures: STUB_GH_PR_NUMBERS
+# (open queue PR numbers, the pr list --json number call),
+# STUB_GH_PR_HEAD (pr view --json headRefName) and STUB_GH_PR_BODY (pr
+# view --json body) feed review_launch, and the @tsv rows
+# STUB_GH_REVIEWS / STUB_GH_REVIEW_COMMENTS / STUB_GH_ISSUE_COMMENTS
+# answer the three api reviews|comments REST calls (columns:
+# timestamp, kind, id, author, path, line, body).
 case "$*" in
   *issue\ list*agent-working*number,title*)
     printf '%s\n' "${STUB_GH_ROW_WORKING-}"
@@ -642,8 +650,32 @@ case "$*" in
     printf '%s\n' "${STUB_GH_PR_ALL-}"
     exit 0
     ;;
+  *pr\ list*--json\ number*)
+    printf '%s\n' "${STUB_GH_PR_NUMBERS-}"
+    exit 0
+    ;;
+  *pr\ view*--json\ headRefName*)
+    printf '%s\n' "${STUB_GH_PR_HEAD-agent-42}"
+    exit 0
+    ;;
+  *pr\ view*--json\ body*)
+    printf '%s' "${STUB_GH_PR_BODY-Closes #42.}"
+    exit 0
+    ;;
   *api*timeline*)
     printf '%s\n' "${STUB_GH_API_TIME-}"
+    exit 0
+    ;;
+  *api*pulls*reviews*)
+    printf '%s\n' "${STUB_GH_REVIEWS-}"
+    exit 0
+    ;;
+  *api*pulls*comments*)
+    printf '%s\n' "${STUB_GH_REVIEW_COMMENTS-}"
+    exit 0
+    ;;
+  *api*issues*comments*)
+    printf '%s\n' "${STUB_GH_ISSUE_COMMENTS-}"
     exit 0
     ;;
   *issues*events*)
@@ -692,7 +724,8 @@ GHAPP_EOF
 }
 
 # drain_repo prints the path of a scratch git repo with a bare origin:
-# clean, on master, up to date — the checkout a drain pass expects.
+# clean, on master, up to date — the checkout a drain pass expects. The
+# agent-42 branch mirrors the PR head the review sessions check out.
 drain_repo() {
   local origin="${CASE_HOME}/origin.git" clone="${CASE_HOME}/repo"
   git init --bare -q "${origin}" 2>/dev/null
@@ -703,6 +736,8 @@ drain_repo() {
   git -C "${clone}" add file.txt
   git -C "${clone}" commit -qm "init"
   git -C "${clone}" push -q -u origin HEAD:master
+  git -C "${clone}" branch agent-42
+  git -C "${clone}" push -q origin agent-42
   printf '%s' "${clone}"
 }
 
@@ -4138,6 +4173,137 @@ case_queue_drain_reap_nonnumeric() {
   finish_case
 }
 
+# Review-loop fixtures use the stub's 7-column @tsv rows: timestamp,
+# kind, id, author, path, line, body.
+review_human_comment=$'2026-12-01T10:00:00Z\treview-comment\t111\talice\tsrc/a.sh\t12\tRename the variable'
+review_unclear_comment=$'2026-12-01T11:00:00Z\treview-comment\t333\talice\tsrc/a.sh\t12\tAdd more stuff??'
+review_bot_conversation=$'2026-12-01T10:05:00Z\tconversation\t222\tmlhamel-openhands-agent[bot]\t\t0\tThanks for the review!'
+review_bot_review=$'2026-12-01T10:06:00Z\treview\t555\tmlhamel-openhands-agent[bot]\t\t0\tChanges look good to me.'
+review_escaped_comment=$'2026-12-01T12:00:00Z\treview-comment\t444\tbob\tsrc/b.sh\t5\tFirst line\\nSecond "quoted"'
+review_carol_body=$'2026-12-01T12:30:00Z\treview\t445\tcarol\t\t0\tPlease also update the docs.'
+
+case_queue_drain_review_new_comment() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  STUB_GH_PR_NUMBERS=99 STUB_GH_REVIEW_COMMENTS="${review_human_comment}" \
+    STUB_GH_ISSUE_COMMENTS="${review_bot_conversation}" \
+    bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "a pass with new review input exits 0"
+  check_contains "${CASE_HOME}/out.log" "review pass launched a session — skipping new issue pickup until the next pass" "the pass reports the review launch"
+  check_contains "${STUB_LOG}" "pulls/99/reviews" "collects review bodies"
+  check_contains "${STUB_LOG}" "pulls/99/comments" "collects review thread comments"
+  check_contains "${STUB_LOG}" "issues/99/comments" "collects PR conversation comments"
+  check_contains "${STUB_LOG}" "opencode run" "launches a review session"
+  check_contains "${STUB_LOG}" "review session for pull request #99 in mlhamel/factory" "the prompt names the PR"
+  check_contains "${STUB_LOG}" "The checkout is on the PR head branch (agent-42)" "the prompt names the head branch"
+  check_contains "${STUB_LOG}" "[2026-12-01T10:00:00Z] review thread comment id=111 by alice (file src/a.sh:12)" "the entry header carries id, author and location"
+  check_contains "${STUB_LOG}" "Rename the variable" "the human comment is quoted in the prompt"
+  check_not_contains "${STUB_LOG}" "Thanks for the review!" "the bot's own comment is not quoted"
+  check_contains "${STUB_LOG}" "pulls/99/comments/<id>/replies" "the prompt carries the reply recipe"
+  check_contains "${STUB_LOG}" "Never merge the pull request" "the prompt forbids merging"
+  check_contains "${STUB_LOG}" "post ONE summary comment on the PR" "the prompt requires the PR summary"
+  check_not_contains "${STUB_LOG}" "remove-label agent-ready" "no new issue is picked in the same pass"
+  check_contains "${STUB_LOG}" "issue artifact create 42" "the review log is attached to the closing issue"
+  check_contains "${CASE_HOME}/logs/review-state.json" '"99": "2026-12-01T10:00:00Z"' "the watermark advanced at trigger time"
+  ls "${CASE_HOME}/logs" > "${CASE_HOME}/ls.log" 2>/dev/null
+  check_contains "${CASE_HOME}/ls.log" "issue-42-" "one review log file exists"
+  check_contains "${CASE_HOME}/ls.log" "-review.log" "the review log carries the review suffix"
+  finish_case
+}
+
+case_queue_drain_review_seen_comment() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  mkdir -p "${CASE_HOME}/logs"
+  printf '{\n  "99": "2026-12-01T10:00:00Z",\n  "__sentinel__": null\n}\n' \
+    > "${CASE_HOME}/logs/review-state.json"
+  STUB_GH_PR_NUMBERS=99 STUB_GH_REVIEW_COMMENTS="${review_human_comment}" \
+    STUB_GH_ISSUE_COMMENTS="${review_bot_conversation}" \
+    bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "a pass whose review input is already seen exits 0"
+  check_not_contains "${STUB_LOG}" "opencode run" "no session for an already-seen comment"
+  check_not_contains "${CASE_HOME}/out.log" "new human review input" "the pass sees nothing pending"
+  check_contains "${CASE_HOME}/logs/review-state.json" '"99": "2026-12-01T10:00:00Z"' "the watermark is unchanged"
+  finish_case
+}
+
+case_queue_drain_review_bot_comment() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  STUB_GH_PR_NUMBERS=99 STUB_GH_REVIEWS="${review_bot_review}" \
+    STUB_GH_ISSUE_COMMENTS="${review_bot_conversation}" \
+    bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "a pass with bot-only review input exits 0"
+  check_not_contains "${STUB_LOG}" "opencode run" "no session for bot-authored input"
+  check_not_contains "${CASE_HOME}/out.log" "new human review input" "bot input is never human input"
+  finish_case
+}
+
+case_queue_drain_review_needs_human() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  STUB_GH_PR_NUMBERS=99 STUB_GH_REVIEW_COMMENTS="${review_unclear_comment}" \
+    bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "a pass with an unclear comment exits 0"
+  check_contains "${STUB_LOG}" "reply in its thread asking for clarification" "the prompt tells the agent to ask for clarification"
+  check_contains "${STUB_LOG}" "gh issue edit 42 --repo mlhamel/factory --remove-label agent-done --add-label needs-human" "the prompt carries the needs-human relabel recipe"
+  check_contains "${STUB_LOG}" "Do not implement a guess, do not silently scope-creep." "the prompt forbids guessing"
+  check_contains "${STUB_LOG}" "Add more stuff??" "the unclear comment is quoted so the agent sees it"
+  check_contains "${CASE_HOME}/logs/review-state.json" '"99": "2026-12-01T11:00:00Z"' "the unclear comment still consumes its watermark"
+  finish_case
+}
+
+case_queue_drain_review_manual() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  STUB_GH_PR_NUMBERS=99 STUB_GH_REVIEW_COMMENTS="${review_escaped_comment}" \
+    STUB_GH_REVIEWS="${review_carol_body}" \
+    bash "${ROOT}/opencode/queue-drain.sh" review 99 > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "a manual review with human input exits 0"
+  check_contains "${CASE_HOME}/out.log" "manual review of PR #99" "the manual review announces itself"
+  check_contains "${STUB_LOG}" "opencode run" "the manual review launches a session"
+  check_contains "${STUB_LOG}" "[2026-12-01T12:00:00Z] review thread comment id=444 by bob (file src/b.sh:5)" "the escaped entry renders"
+  check_contains "${STUB_LOG}" 'First line' "the escaped newline unescapes in the prompt"
+  check_contains "${STUB_LOG}" 'Second "quoted"' "the escaped quotes unescape in the prompt"
+  check_contains "${STUB_LOG}" "[2026-12-01T12:30:00Z] review body id=445 by carol" "a review body entry renders as its own kind"
+  check_contains "${CASE_HOME}/logs/review-state.json" '"99": "2026-12-01T12:30:00Z"' "the watermark advances to the newest entry after the launch"
+  ls "${CASE_HOME}/logs" > "${CASE_HOME}/ls.log" 2>/dev/null
+  check_contains "${CASE_HOME}/ls.log" "issue-42-" "the review log is named after the closing issue"
+  bash "${ROOT}/opencode/queue-drain.sh" review 99 > "${CASE_HOME}/out2.log" 2>&1
+  local rc2=$?
+  check_rc 0 "${rc2}" "a manual review with nothing to do exits 0"
+  check_contains "${CASE_HOME}/out2.log" "no human review input on PR #99 — nothing to do" "empty input is a clean nothing-to-do"
+  bash "${ROOT}/opencode/queue-drain.sh" review 9x > "${CASE_HOME}/out3.log" 2>&1
+  local rc3=$?
+  check_rc_nonzero "${rc3}" "a non-numeric review target fails"
+  check_contains "${CASE_HOME}/out3.log" "expected a PR number" "the failure explains itself"
+  bash "${ROOT}/opencode/queue-drain.sh" show 42 > "${CASE_HOME}/show.log" 2>&1
+  local rc4=$?
+  check_rc 0 "${rc4}" "show for the closing issue exits 0"
+  check_contains "${CASE_HOME}/show.log" "-review.log" "show discovers the review log"
+  finish_case
+}
+
 case_sync_queue_drain_absent() {
   new_case
   stub_opencode
@@ -4468,6 +4634,11 @@ run_case "queue-drain-reap-label-event-pages" case_queue_drain_reap_label_event_
 run_case "queue-drain-reap-unresolvable-claim" case_queue_drain_reap_unresolvable_claim
 run_case "queue-drain-reap-edit-fails" case_queue_drain_reap_edit_fails
 run_case "queue-drain-reap-nonnumeric" case_queue_drain_reap_nonnumeric
+run_case "queue-drain-review-new-comment" case_queue_drain_review_new_comment
+run_case "queue-drain-review-seen-comment" case_queue_drain_review_seen_comment
+run_case "queue-drain-review-bot-comment" case_queue_drain_review_bot_comment
+run_case "queue-drain-review-needs-human" case_queue_drain_review_needs_human
+run_case "queue-drain-review-manual" case_queue_drain_review_manual
 run_case "sync-queue-drain-absent" case_sync_queue_drain_absent
 run_case "sync-queue-drain-unit-outdated" case_sync_queue_drain_unit_outdated
 run_case "sync-queue-drain-down" case_sync_queue_drain_down

@@ -10,6 +10,15 @@ set -euo pipefail
 # branch, opens the PR with `Closes #N`, swapping `agent-working`
 # for `agent-done` the moment the PR is open and comments the PR URL plus
 # a short summary of the work on the issue; the issue closes at merge.
+# The drainer listens back: each pass checks the open queue PRs for NEW
+# human review input — review threads, review bodies, PR conversation
+# comments, anything not from the drainer's bot user — and, when there
+# is new input, runs one review session that checks out the PR head
+# branch, fixes the code, pushes to the same branch, and replies to
+# every review thread. The newest input seen per PR is remembered in
+# review-state.json, so a comment is addressed exactly once; a manual
+# `review N` reprocesses every human input on that PR and doubles as
+# the retry handle.
 # The drainer never merges, never force-pushes, and never re-labels
 # anything except to `needs-human` — when a session fails or finishes
 # without opening a PR, and when it reaps a stuck claim: an
@@ -23,6 +32,7 @@ set -euo pipefail
 #   opencode/queue-drain.sh list       one row per working/done/broken issue (report)
 #   opencode/queue-drain.sh logs [N]   tail -f the newest (or per-issue) session log
 #   opencode/queue-drain.sh show N     what the drainer knows about issue N (report)
+#   opencode/queue-drain.sh review N   re-run every human review input on open PR N (manual)
 #   opencode/queue-drain.sh uninstall  disable + remove the units (keeps the logs)
 #   opencode/queue-drain.sh clean      list stuck claims (reap only with --apply)
 #   opencode/queue-drain.sh --help     this help
@@ -37,7 +47,12 @@ set -euo pipefail
 # QUEUE_DRAIN_GH_APP_TOKEN (default ~/.local/bin/gh-app-token);
 # QUEUE_DRAIN_REAP_STALE_MINUTES (default 120) is how many minutes a
 # claimed issue's newest log — or claim comment, with no log — may sit
-# quiet before the claim counts as stuck.
+# quiet before the claim counts as stuck;
+# QUEUE_DRAIN_REVIEW_STATE_FILE (default <LOG_DIR>/review-state.json)
+# remembers the newest review input already processed per PR. Review
+# sessions write their log into the same LOG_DIR as
+# issue-N-<stamp>-review.log and attach it to the PR's closing issue as
+# an artifact, like task sessions do.
 # All `gh` API calls go through the GitHub App helper — never plain
 # `gh` on this machine (see opencode/AGENTS.md); gh --version, the one
 # local probe in check_prereqs, is the only direct call and needs no
@@ -81,6 +96,8 @@ REAP_STALE_MINUTES="${QUEUE_DRAIN_REAP_STALE_MINUTES:-120}"
 REAP_PGREP="${QUEUE_DRAIN_PGREP:-pgrep}"
 LOCK_FILE="${QUEUE_DRAIN_LOCK_FILE:-${HOME}/.local/share/factory/queue-drain.lock}"
 LOG_DIR="${QUEUE_DRAIN_LOG_DIR:-${HOME}/.local/share/factory/queue-drain}"
+BOT_USER="${QUEUE_DRAIN_BOT_USER:-mlhamel-openhands-agent[bot]}"
+REVIEW_STATE_FILE="${QUEUE_DRAIN_REVIEW_STATE_FILE:-${LOG_DIR}/review-state.json}"
 GH_APP_TOKEN_BIN="${QUEUE_DRAIN_GH_APP_TOKEN:-${HOME}/.local/bin/gh-app-token}"
 MODEL="${QUEUE_DRAIN_MODEL:-}"
 # gh >= 2.103.0 introduced `gh issue artifact` (public preview, Nov
@@ -386,6 +403,266 @@ find_closing_pr() {
     --jq ".[] | select((.body // \"\") | contains(\"Closes #${1}\")) | .url" | head -n 1
 }
 
+# pr_head_branch prints the head branch of PR N.
+pr_head_branch() {
+  gh_app pr view "$1" --repo "${REPO}" --json headRefName --jq .headRefName
+}
+
+# pr_closing_issue prints the number in the PR body's Closes #N line,
+# or nothing when the PR carries none.
+pr_closing_issue() {
+  gh_app pr view "$1" --repo "${REPO}" --json body --jq .body \
+    | sed -n 's/^.*Closes #\([0-9][0-9]*\).*$/\1/p' | head -n 1
+}
+
+# open_queue_prs prints the numbers of the repo's open PRs authored by
+# the bot user — the pull requests the queue drainer's own sessions
+# opened. A human PR is out of scope for the review pass.
+open_queue_prs() {
+  gh_app pr list --repo "${REPO}" --state open --author "${BOT_USER}" --limit 100 \
+    --json number --jq '.[].number'
+}
+
+# pr_review_inputs prints every review input on PR N as raw TSV:
+# timestamp, kind (review | review-comment | conversation), comment id,
+# author, path, line, body — with the body still escaped, because @tsv
+# keeps a quoted record to one line. Three REST calls cover the three
+# places a human can leave input on a PR: reviews (approve /
+# request-changes / comment bodies), review thread comments (line
+# comments), and PR conversation comments.
+pr_review_inputs() {
+  gh_app api "repos/${REPO}/pulls/$1/reviews" --paginate \
+    --jq '.[] | [(.submitted_at // ""), "review", (.id|tostring), (.user.login // ""), "", "", (.body // "")] | @tsv'
+  gh_app api "repos/${REPO}/pulls/$1/comments" --paginate \
+    --jq '.[] | [(.created_at // ""), "review-comment", (.id|tostring), (.user.login // ""), (.path // ""), ((.line // .original_line // 0)|tostring), (.body // "")] | @tsv'
+  gh_app api "repos/${REPO}/issues/$1/comments" --paginate \
+    --jq '.[] | [(.created_at // ""), "conversation", (.id|tostring), (.user.login // ""), "", "", (.body // "")] | @tsv'
+}
+
+# review_unescape turns the @tsv escapes (\", \\, \n, \t, \r) back into
+# real characters. The escaped backslash pair becomes a placeholder
+# first, so a literal backslash-n in the text can never be mistaken for
+# the newline escape; order matters.
+review_unescape() {
+  sed -e 's/\\\\/\x01/g' \
+      -e 's/\\n/\n/g' \
+      -e 's/\\t/\t/g' \
+      -e 's/\\r/\r/g' \
+      -e 's/\\"/"/g' \
+      -e 's/\x01/\\/g'
+}
+
+# review_watermark prints the PR's newest-seen review timestamp from
+# REVIEW_STATE_FILE, or nothing when there is none. A missing or
+# corrupt file reads as no watermark: input can re-trigger once, then
+# the next review_advance heals the file.
+review_watermark() {
+  [ -f "${REVIEW_STATE_FILE}" ] || return 0
+  sed -n "s/^  \"${1}\": \"\\([^\"]*\\)\",\$/\\1/p" "${REVIEW_STATE_FILE}" | head -n 1
+}
+
+# review_advance writes the PR's watermark: every entry, bot or human,
+# is consumed the moment a session is launched over it, so a crashed
+# review session never replays its comments. The file keeps one
+# "PR": "timestamp" line per PR plus a __sentinel__ pair, which keeps
+# the comma bookkeeping static; a corrupt file is rewritten fresh.
+review_advance() {
+  mkdir -p "$(dirname "${REVIEW_STATE_FILE}")"
+  if [ ! -f "${REVIEW_STATE_FILE}" ] || ! grep -q '"__sentinel__"' "${REVIEW_STATE_FILE}"; then
+    printf '{\n  "%s": "%s",\n  "__sentinel__": null\n}\n' "$1" "$2" \
+      > "${REVIEW_STATE_FILE}.tmp"
+    mv -f "${REVIEW_STATE_FILE}.tmp" "${REVIEW_STATE_FILE}"
+    return 0
+  fi
+  if grep -q "^  \"${1}\": " "${REVIEW_STATE_FILE}"; then
+    sed -i "s|\"${1}\": \"[^\"]*\"|\"${1}\": \"${2}\"|" "${REVIEW_STATE_FILE}"
+  else
+    sed -i "s|\"__sentinel__\": null|\"${1}\": \"${2}\",\\n  \"__sentinel__\": null|" "${REVIEW_STATE_FILE}"
+  fi
+}
+
+# review_filter_human prints the PR's review input records authored by
+# anyone but the bot user: raw TSV, one record per line. Records the
+# bot wrote are dropped; a timestamp-less record (a pending review) is
+# dropped with them.
+review_filter_human() {
+  local ts="" kind="" id="" author="" path="" line_no="" body=""
+  while IFS="$(printf '\t')" read -r ts kind id author path line_no body; do
+    if [ -z "${ts}" ]; then continue; fi
+    case "${author}" in
+      "${BOT_USER}") continue ;;
+    esac
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "${ts}" "${kind}" "${id}" "${author}" "${path}" "${line_no}" "${body}"
+  done < <(pr_review_inputs "$1")
+}
+
+# review_pending prints the human review input the watermark has not
+# consumed yet: only human records strictly newer than the PR's
+# watermark.
+review_pending() {
+  local wm=""
+  wm="$(review_watermark "$1")"
+  review_filter_human "$1" | awk -F'\t' -v wm="${wm}" 'wm == "" || $1 > wm'
+}
+
+# max_ts_field prints the newest timestamp (field 1) over the raw TSV
+# records on stdin, or nothing when there are none. Zulu timestamps
+# order lexically the way they order chronologically.
+max_ts_field() {
+  awk -F'\t' 'NF && $1 != "" && $1 > m { m = $1 } END { if (m != "") print m }'
+}
+
+# review_entries_text renders raw TSV records as the quoted block for
+# the review prompt: one header line per entry carrying the ids the
+# agent needs for its replies, then the unescaped body, blank line
+# between entries.
+review_entries_text() {
+  local ts="" kind="" id="" author="" path="" line_no="" body="" label="" loc=""
+  while IFS="$(printf '\t')" read -r ts kind id author path line_no body; do
+    if [ -z "${ts}" ]; then continue; fi
+    case "${kind}" in
+      review) label="review body" ;;
+      review-comment) label="review thread comment" ;;
+      conversation) label="PR conversation comment" ;;
+      *) label="${kind}" ;;
+    esac
+    loc=""
+    if [ -n "${path}" ]; then
+      loc=" (file ${path})"
+      if [ -n "${line_no}" ] && [ "${line_no}" != "0" ]; then
+        loc=" (file ${path}:${line_no})"
+      fi
+    fi
+    body="$(printf '%s' "${body}" | review_unescape)"
+    printf '[%s] %s id=%s by %s%s\n%s\n\n' "${ts}" "${label}" "${id}" "${author}" "${loc}" "${body}"
+  done
+}
+
+# build_review_prompt assembles the review session prompt: the quoted
+# review input plus the drainer's contract — fix the code, push to the
+# head branch, reply to every input entry, and hand unclear comments
+# back to the human instead of guessing. Never merge.
+build_review_prompt() {
+  local n="$1" head="$2" closing="$3" needs_human_rule="" quoted=""
+  if [ -n "${closing}" ]; then
+    needs_human_rule="relabel the PR's closing issue: gh-app-token gh issue edit ${closing} --repo ${REPO} --remove-label agent-done --add-label needs-human, and comment there what is missing"
+  else
+    needs_human_rule="say so in each reply and in the summary (no Closes #N line was found in the PR body, so there is no closing issue)"
+  fi
+  quoted="$(review_entries_text)"
+  cat <<REVIEW_EOF
+You are the factory's agent running a review session for pull request #${n} in ${REPO}. A human left new review input on the pull request the queue drainer's agent opened; address it, push the fixes, and answer.
+
+The checkout is on the PR head branch (${head}). Bring it up to date first: git fetch origin && git pull --ff-only origin ${head}. If that fails because the branch carries local commits, work with the branch as it is.
+
+Human review input:
+
+---
+${quoted}
+---
+
+Rules for this session:
+- Address every comment in the input: fix the code it asks for, commit with normal commit messages, and keep pushing to ${head}. Never merge the pull request (merging is the human's action) and never force-push.
+- Reply to every input entry: for a review thread comment, reply inside its thread with gh-app-token gh api repos/${REPO}/pulls/${n}/comments/<id>/replies -f body="your reply" (the id is in the entry header); for a review body or a PR conversation comment, reply with gh-app-token gh pr comment ${n} --body "...". No comment goes unanswered. Do not try to resolve review threads — resolving is the human's action; note in the PR summary which threads are still open.
+- Work only with the input quoted above — it is everything the human added since the last review session; do not go hunting for more.
+- A comment that is unclear or out of scope is the human's call, not yours: reply in its thread asking for clarification, then ${needs_human_rule}. Do not implement a guess, do not silently scope-creep.
+- When the addressing is done, post ONE summary comment on the PR (gh-app-token gh pr comment ${n} --body "..."): what you changed for each comment, what you left alone and why, anything you found on the way. It is a summary, not a dump — never paste the session log.
+- Load the planning skill if the fixes are non-trivial; run the project's tests and linter before pushing; never claim done without verifying.
+- If you cannot do the work at all (auth failure, missing branch, broken checkout), still reply once to each thread with what failed, then ${needs_human_rule}, and stop. Do not loop, do not force-push, do not merge.
+REVIEW_EOF
+}
+
+# session_run runs one agent session into LOG_FILE with PROMPT and
+# returns the session's exit code. Same argv shape as the eval harness
+# (verified against opencode 2.3.0): --standalone --auto --archived,
+# prompt after --. No --format json: the plain transcript is more
+# readable in the log file, and the exit code is the signal. Re-check
+# with `opencode run --help` on a new opencode version.
+session_run() {
+  local log_file="$1" prompt="$2" model_args=()
+  if [ -n "${MODEL}" ]; then
+    model_args=(-m "${MODEL}")
+  fi
+  timeout "${TIMEOUT_SECONDS}" opencode run --standalone --auto --archived "${model_args[@]}" -- "${prompt}" >"${log_file}" 2>&1
+}
+
+# review_blocked hands a failed review session back to the human: the
+# PR's closing issue goes needs-human with the evidence. The retries
+# are manual — queue-drain.sh review <PR> — never automatic.
+review_blocked() {
+  if ! gh_app issue edit "$1" --repo "${REPO}" --remove-label agent-done --add-label needs-human; then
+    log "review: WARNING could not relabel issue #${1} needs-human — the drain continues"
+  fi
+  gh_app issue comment "$1" --repo "${REPO}" --body "Queue drainer: review session failed — $2"
+}
+
+# review_launch runs the agent review session for one PR over the raw
+# TSV input records on stdin: checks out the PR head branch, launches
+# the session, attaches the log to the PR's closing issue, and returns
+# the checkout to master. A failed session is handed to the human via
+# review_blocked when a closing issue exists.
+review_launch() {
+  local n="$1" entries="" head="" closing="" stamp="" log_file="" prompt="" reason="" rc=0
+  entries="$(cat)"
+  if ! head="$(pr_head_branch "${n}")" || [ -z "${head}" ]; then
+    log "review: cannot read the head branch of PR #${n} — skipping"
+    return 1
+  fi
+  closing="$(pr_closing_issue "${n}")" || closing=""
+  if ! git -C "${REPO_DIR}" checkout "${head}" 2>/dev/null; then
+    log "review: checkout of ${head} failed — skipping PR #${n}"
+    return 1
+  fi
+  stamp="$(date +%Y%m%d-%H%M%S)"
+  log_file="${LOG_DIR}/issue-${closing:-${n}}-${stamp}-review.log"
+  prompt="$(build_review_prompt "${n}" "${head}" "${closing}" <<<"${entries}")"
+  log "review session for PR #${n} — log: ${log_file}"
+  session_run "${log_file}" "${prompt}" || rc=$?
+  git -C "${REPO_DIR}" checkout master 2>/dev/null || log "review: could not return to master — the next pass will skip until the tree is clean"
+  if [ -n "${closing}" ]; then
+    upload_session_log "${closing}" "${log_file}" "${stamp}"
+  fi
+  if [ "${rc}" -ne 0 ]; then
+    if [ "${rc}" -eq 124 ]; then
+      reason="the review session timed out after ${TIMEOUT_SECONDS}s — see ${log_file}"
+    else
+      reason="the review session exited ${rc} — see ${log_file}"
+    fi
+    log "PR #${n} review failed: ${reason}"
+    tail -n 20 "${log_file}" 2>/dev/null || true
+    if [ -n "${closing}" ]; then
+      review_blocked "${closing}" "${reason}"
+    fi
+    return 1
+  fi
+  return 0
+}
+
+# review_pass_once runs the review phase of a drain pass: the first
+# open queue PR whose human review input is newer than its watermark
+# gets exactly one review session, with the watermark advanced at
+# trigger time so a crashed session never replays its comments. One
+# session per pass; the caller then skips picking new issues. Returns
+# 0 when a session was launched, 1 when nothing was pending.
+review_pass_once() {
+  local prs="" n="" entries=""
+  prs="$(open_queue_prs)" || {
+    log "review pass: could not list open queue PRs — skipping the review phase"
+    return 1
+  }
+  for n in ${prs}; do
+    entries="$(review_pending "${n}")"
+    if [ -z "${entries}" ]; then
+      continue
+    fi
+    log "review pass: new human review input on PR #${n} — launching a review session"
+    review_advance "${n}" "$(printf '%s' "${entries}" | max_ts_field)"
+    review_launch "${n}" <<<"${entries}"
+    return 0
+  done
+  return 1
+}
+
 # build_prompt assembles the session prompt: the issue body plus the
 # drainer's contract. The heredoc is unquoted so $n, $REPO and $body
 # expand; the static text carries no backticks or $(...) so nothing in
@@ -434,6 +711,13 @@ cmd_run() {
   # Self-heal before claiming: reap stuck agent-working claims. The
   # phase only warns — it never fails the pass or blocks new work.
   reap_stale_issues apply || log "reap: WARNING the stuck-claim sweep failed unexpectedly — the pass continues"
+  # Review phase first: fresh human review input on the bot's open
+  # queue PRs beats new work. One review session per pass; when one
+  # launches, no new issue is picked until the next pass.
+  if review_pass_once; then
+    log "review pass launched a session — skipping new issue pickup until the next pass"
+    return 0
+  fi
   local n="" body="" prompt="" log_file="" stamp="" rc=0 pr_url="" reason=""
   n="$(oldest_ready_issue)"
   if [ -z "${n}" ]; then
@@ -452,17 +736,7 @@ cmd_run() {
   log_file="${LOG_DIR}/issue-${n}-${stamp}.log"
   prompt="$(build_prompt "${n}" "${body}")"
   log "agent session for #${n} — log: ${log_file}"
-  local model_args=()
-  if [ -n "${MODEL}" ]; then
-    model_args=(-m "${MODEL}")
-  fi
-  # Same argv shape as the eval harness (verified against opencode
-  # 2.3.0): --standalone --auto --archived, prompt after --. No
-  # --format json: the plain transcript is more readable in the log
-  # file, and the exit code is the signal. Re-check with
-  # `opencode run --help` on a new opencode version.
-  rc=0
-  timeout "${TIMEOUT_SECONDS}" opencode run --standalone --auto --archived "${model_args[@]}" -- "${prompt}" >"${log_file}" 2>&1 || rc=$?
+  session_run "${log_file}" "${prompt}" || rc=$?
   # The session produced a log — attach it to the issue whatever the
   # exit code was, so failures are as inspectable as successes.
   upload_session_log "${n}" "${log_file}" "${stamp}"
@@ -489,6 +763,39 @@ cmd_run() {
   fi
   log "issue #${n} done: ${pr_url}"
   return 0
+}
+
+# cmd_review runs the review pass on one PR by hand: every human input
+# on that PR is reprocessed (the watermark is ignored — this doubles
+# as the retry handle), and the watermark advances only after the
+# launch. "Nothing to do" exits 0.
+cmd_review() {
+  local n="${1:-}" entries="" wm=""
+  case "${n}" in
+    ''|*[!0-9]*) die "review: expected a PR number (usage: opencode/queue-drain.sh review <PR-number>)" ;;
+  esac
+  check_prereqs
+  REPO="$(repo_slug)" || die "cannot determine the repo — set QUEUE_DRAIN_REPO=owner/repo"
+  mkdir -p "$(dirname "${LOCK_FILE}")" "${LOG_DIR}"
+  exec 9>"${LOCK_FILE}"
+  if ! flock -n 9; then
+    log "another drain is running — skipping this review"
+    return 0
+  fi
+  if ! sync_checkout; then
+    log "checkout not ready — skipping this review"
+    return 0
+  fi
+  entries="$(review_filter_human "${n}")"
+  if [ -z "${entries}" ]; then
+    log "no human review input on PR #${n} — nothing to do"
+    return 0
+  fi
+  log "manual review of PR #${n} — reprocessing every human input"
+  if review_launch "${n}" <<<"${entries}"; then
+    wm="$(printf '%s' "${entries}" | max_ts_field)"
+    review_advance "${n}" "${wm}"
+  fi
 }
 
 # cmd_clean reports stuck agent-working claims (the default) and reaps
@@ -587,13 +894,16 @@ cmd_uninstall() {
 }
 
 # log_stamp pulls the timestamp out of a session log filename
-# (issue-12-20261130-091500.log -> 20261130-091500).
+# (issue-12-20261130-091500.log -> 20261130-091500), including the
+# review-suffixed form (issue-12-20261130-091500-review.log).
 log_stamp() {
   local tail=""
   tail="${1##*/}"
   tail="${tail#issue-}"
   tail="${tail#*-}"
-  printf '%s\n' "${tail%%.log}"
+  tail="${tail%%.log}"
+  tail="${tail%-review}"
+  printf '%s\n' "${tail}"
 }
 
 # stamp_to_display renders a filename stamp as UTC YYYY-MM-DD HH:MM, or
@@ -863,6 +1173,7 @@ cmd_show() {
 
 case "${1:-}" in
   run) cmd_run ;;
+  review) cmd_review "${2:-}" ;;
   install) cmd_install ;;
   status) cmd_status ;;
   list) cmd_list ;;
@@ -878,7 +1189,7 @@ case "${1:-}" in
     exit 2
     ;;
   *)
-    printf 'usage: %s {run|install|status|list|logs|show|uninstall|clean} [--help]\n' "${self}" >&2
+    printf 'usage: %s {run|review|install|status|list|logs|show|uninstall|clean} [--help]\n' "${self}" >&2
     exit 2
     ;;
 esac
