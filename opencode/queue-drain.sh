@@ -20,6 +20,9 @@ set -euo pipefail
 #   opencode/queue-drain.sh run        one drain pass (what the timer runs)
 #   opencode/queue-drain.sh install    install the systemd service + timer
 #   opencode/queue-drain.sh status     timer state + queue counts (report, always exits 0)
+#   opencode/queue-drain.sh list       one row per working/done/broken issue (report)
+#   opencode/queue-drain.sh logs [N]   tail -f the newest (or per-issue) session log
+#   opencode/queue-drain.sh show N     what the drainer knows about issue N (report)
 #   opencode/queue-drain.sh uninstall  disable + remove the units (keeps the logs)
 #   opencode/queue-drain.sh clean      list stuck claims (reap only with --apply)
 #   opencode/queue-drain.sh --help     this help
@@ -555,10 +558,288 @@ cmd_uninstall() {
   printf 'queue-drain: removed (logs kept: %s)\n' "${LOG_DIR}"
 }
 
+# log_stamp pulls the timestamp out of a session log filename
+# (issue-12-20261130-091500.log -> 20261130-091500).
+log_stamp() {
+  local tail=""
+  tail="${1##*/}"
+  tail="${tail#issue-}"
+  tail="${tail#*-}"
+  printf '%s\n' "${tail%%.log}"
+}
+
+# stamp_to_display renders a filename stamp as UTC YYYY-MM-DD HH:MM, or
+# unknown when the arg is not a stamp.
+stamp_to_display() {
+  case "$1" in
+    [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9])
+      printf '%s-%s-%s %s:%s\n' "${1:0:4}" "${1:4:2}" "${1:6:2}" "${1:9:2}" "${1:11:2}"
+      ;;
+    *) printf 'unknown\n' ;;
+  esac
+}
+
+# iso_to_display renders a GitHub ISO timestamp as UTC YYYY-MM-DD HH:MM.
+iso_to_display() {
+  local out=""
+  out="$(date -u -d "$1" '+%Y-%m-%d %H:%M' 2>/dev/null || true)"
+  if [ -n "${out}" ]; then
+    printf '%s\n' "${out}"
+    return 0
+  fi
+  case "$1" in
+    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*)
+      if [ "${#1}" -ge 16 ]; then
+        printf '%s\n' "${1:0:10} ${1:11:5}"
+        return 0
+      fi
+      ;;
+  esac
+  printf 'unknown\n'
+}
+
+# newest_log_in_dir prints the newest session log for one issue in DIR.
+# Retries name their files with a later stamp, so the lexically last
+# match wins (zero-padded stamps sort chronologically).
+newest_log_in_dir() {
+  local dir="$1" n="$2" f="" best=""
+  for f in "${dir}"/issue-"${n}"-*.log; do
+    [ -f "${f}" ] || continue
+    best="${f}"
+  done
+  if [ -n "${best}" ]; then
+    printf '%s\n' "${best}"
+  fi
+}
+
+# newest_log_any prints the newest session log across all issues.
+newest_log_any() {
+  local dir="$1" f="" best="" stamp="" best_stamp=""
+  for f in "${dir}"/issue-*.log; do
+    [ -f "${f}" ] || continue
+    stamp="$(log_stamp "${f}")"
+    if [ -z "${best}" ] || [ "${stamp}" \> "${best_stamp}" ]; then
+      best="${f}"
+      best_stamp="${stamp}"
+    fi
+  done
+  if [ -n "${best}" ]; then
+    printf '%s\n' "${best}"
+  fi
+}
+
+# issues_with_label prints "#<number> <title>" per issue carrying LABEL.
+issues_with_label() {
+  gh_app issue list --repo "${REPO}" --label "$1" --limit 100 \
+    --json number,title \
+    --jq '.[] | "#\(.number) \(.title)"' 2>/dev/null || true
+}
+
+# linked_pr prints the PR whose body closes issue N as newline-separated
+# url/state/createdAt/mergedAt (empty when no PR mentions it). Newlines
+# never appear in the four fields; tabs may, so field positions do not
+# depend on them.
+linked_pr() {
+  # single-quoted jq program: the shell must not eat $pr
+  # shellcheck disable=SC2016
+  gh_app pr list --repo "${REPO}" --search "Closes #${1}" --state all --limit 10 \
+    --json url,state,createdAt,mergedAt \
+    --jq '.[0] as $pr | if $pr == null then empty else [($pr.url // ""), ($pr.state // ""), ($pr.createdAt // ""), ($pr.mergedAt // "")] | .[] end' \
+    2>/dev/null || true
+}
+
+# working_since renders the start of issue N's newest session (the stamp
+# in the newest log filename), unknown without a log.
+working_since() {
+  local log_file=""
+  log_file="$(newest_log_in_dir "${LOG_DIR}" "$1")"
+  if [ -n "${log_file}" ]; then
+    stamp_to_display "$(log_stamp "${log_file}")"
+  else
+    printf 'unknown\n'
+  fi
+}
+
+# done_since renders when issue N moved to agent-done: the linked PR's
+# created time, unknown without a PR.
+done_since() {
+  local pr="" created=""
+  pr="$(linked_pr "$1")"
+  if [ -z "${pr}" ]; then
+    printf 'unknown\n'
+    return 0
+  fi
+  created="$(printf '%s\n' "${pr}" | sed -n 3p)"
+  if [ -n "${created}" ]; then
+    iso_to_display "${created}"
+  else
+    printf 'unknown\n'
+  fi
+}
+
+# broken_since renders when issue N was labeled needs-human: the label
+# event on the issue timeline, else the newest log's mtime, else
+# unknown.
+broken_since() {
+  local out="" log_file="" mtime=""
+  out="$(gh_app api "repos/${REPO}/issues/$1/timeline" --paginate \
+    --jq '[.[] | select(.event == "labeled" and .label.name == "needs-human") | .created_at] | last // empty' \
+    2>/dev/null | sort | tail -n 1 || true)"
+  if [ -n "${out}" ]; then
+    iso_to_display "${out}"
+    return 0
+  fi
+  log_file="$(newest_log_in_dir "${LOG_DIR}" "$1")"
+  if [ -n "${log_file}" ]; then
+    mtime="$(stat -c %Y -- "${log_file}" 2>/dev/null || true)"
+    if [ -n "${mtime}" ]; then
+      date -u -d "@${mtime}" '+%Y-%m-%d %H:%M' 2>/dev/null || printf 'unknown\n'
+      return 0
+    fi
+  fi
+  printf 'unknown\n'
+}
+
+# list_section prints one label's rows: a count header, then per issue
+# a number/title line and the emoji/timestamp/log line.
+list_section() {
+  local label="$1" emoji="$2" rows="" line="" n="" title="" count=0
+  rows="$(issues_with_label "${label}")"
+  if [ -z "${rows}" ]; then
+    printf '%s (0)\n  none\n' "${label}"
+    return 0
+  fi
+  count="$(printf '%s\n' "${rows}" | wc -l)"
+  printf '%s (%s)\n' "${label}" "${count}"
+  while read -r line; do
+    n="${line%% *}"
+    n="${n#\#}"
+    title="${line#* }"
+    list_row "${label}" "${emoji}" "${n}" "${title}"
+  done <<< "${rows}"
+}
+
+# list_row prints the two-line entry for one issue.
+list_row() {
+  local label="$1" emoji="$2" n="$3" title="$4" log_file="" since="" then_ts=""
+  log_file="$(newest_log_in_dir "${LOG_DIR}" "${n}")"
+  since="$(working_since "${n}")"
+  printf '  #%s %s\n' "${n}" "${title}"
+  case "${label}" in
+    agent-working)
+      printf '    %s since %s · log %s\n' "${emoji}" "${since}" "${log_file:--}"
+      ;;
+    agent-done)
+      then_ts="$(done_since "${n}")"
+      printf '    %s since %s · done %s · log %s\n' "${emoji}" "${since}" "${then_ts}" "${log_file:--}"
+      ;;
+    needs-human)
+      then_ts="$(broken_since "${n}")"
+      printf '    %s since %s · broken %s · log %s\n' "${emoji}" "${since}" "${then_ts}" "${log_file:--}"
+      ;;
+  esac
+}
+
+cmd_list() {
+  check_prereqs
+  if [ -z "${REPO}" ]; then
+    REPO="$(repo_slug)" || die "cannot resolve the repo — set QUEUE_DRAIN_REPO or add an origin remote"
+  fi
+  printf 'queue-drain list (%s)\n' "${REPO}"
+  list_section agent-working 🔄
+  list_section agent-done ✅
+  list_section needs-human ❌
+}
+
+cmd_logs() {
+  local n="${1:-}" log_file=""
+  case "${n}" in
+    ''|*[!0-9]*)
+      if [ -n "${n}" ]; then
+        die "issue number must be numeric (got ${n})"
+      fi
+      log_file="$(newest_log_any "${LOG_DIR}")"
+      ;;
+    *)
+      log_file="$(newest_log_in_dir "${LOG_DIR}" "${n}")"
+      ;;
+  esac
+  if [ -z "${log_file}" ]; then
+    if [ -n "${n}" ]; then
+      die "no log file for issue #${n}"
+    fi
+    die "no session logs yet in ${LOG_DIR}"
+  fi
+  log "tailing ${log_file} (Ctrl-C to stop)"
+  tail -f "${log_file}"
+}
+
+cmd_show() {
+  local n="${1:-}"
+  case "${n}" in
+    ''|*[!0-9]*) die "usage: queue-drain.sh show <issue-number>" ;;
+  esac
+  check_prereqs
+  if [ -z "${REPO}" ]; then
+    REPO="$(repo_slug)" || die "cannot resolve the repo — set QUEUE_DRAIN_REPO or add an origin remote"
+  fi
+  if ! gh_app issue view "${n}" --repo "${REPO}" --json number,title,state >/dev/null 2>&1; then
+    die "issue #${n} not found in ${REPO}"
+  fi
+  local row="" title="" state="" labels="" pr=""
+  row="$(gh_app issue view "${n}" --repo "${REPO}" --json title,state,labels \
+    --jq '.title, .state, ([.labels[].name] | join(", "))' 2>/dev/null || true)"
+  title="$(printf '%s\n' "${row}" | sed -n 1p)"
+  state="$(printf '%s\n' "${row}" | sed -n 2p)"
+  labels="$(printf '%s\n' "${row}" | sed -n 3p)"
+  printf 'queue-drain show #%s (%s)\n\n' "${n}" "${REPO}"
+  printf '#%s %s (%s)\n' "${n}" "${title}" "${state}"
+  printf 'labels: %s\n' "${labels}"
+  pr="$(linked_pr "${n}")"
+  if [ -n "${pr}" ]; then
+    local pr_url="" pr_state="" pr_created="" pr_merged=""
+    pr_url="$(printf '%s\n' "${pr}" | sed -n 1p)"
+    pr_state="$(printf '%s\n' "${pr}" | sed -n 2p)"
+    pr_created="$(printf '%s\n' "${pr}" | sed -n 3p)"
+    pr_merged="$(printf '%s\n' "${pr}" | sed -n 4p)"
+    printf 'pr: %s (%s, created %s' "${pr_url}" "${pr_state}" "$(iso_to_display "${pr_created}")"
+    if [ -n "${pr_merged}" ]; then
+      printf ', merged %s' "$(iso_to_display "${pr_merged}")"
+    fi
+    printf ')\n'
+  fi
+  printf 'working since: %s\n' "$(working_since "${n}")"
+  case "${labels}" in
+    *agent-done*) printf 'done since: %s\n' "$(done_since "${n}")" ;;
+  esac
+  case "${labels}" in
+    *needs-human*) printf 'broken since: %s\n' "$(broken_since "${n}")" ;;
+  esac
+  local log_file="" lines="" tail_out=""
+  log_file="$(newest_log_in_dir "${LOG_DIR}" "${n}")"
+  if [ -z "${log_file}" ]; then
+    printf 'log: none yet\n'
+    return 0
+  fi
+  lines="$(wc -l < "${log_file}")"
+  lines="${lines// }"
+  printf 'log: %s (%s lines)\n' "${log_file}" "${lines}"
+  tail_out="$(tail -n 15 -- "${log_file}" 2>/dev/null || true)"
+  if [ -n "${tail_out}" ]; then
+    printf 'last 15 lines:\n'
+    printf '%s\n' "${tail_out}" | while read -r line; do
+      printf '  %s\n' "${line}"
+    done
+  fi
+}
+
 case "${1:-}" in
   run) cmd_run ;;
   install) cmd_install ;;
   status) cmd_status ;;
+  list) cmd_list ;;
+  logs) cmd_logs "${2:-}" ;;
+  show) cmd_show "${2:-}" ;;
   uninstall) cmd_uninstall ;;
   clean) shift; cmd_clean "$@" ;;
   -h|--help|"")
@@ -569,7 +850,7 @@ case "${1:-}" in
     exit 2
     ;;
   *)
-    printf 'usage: %s {run|install|status|uninstall|clean} [--help]\n' "${self}" >&2
+    printf 'usage: %s {run|install|status|list|logs|show|uninstall|clean} [--help]\n' "${self}" >&2
     exit 2
     ;;
 esac
