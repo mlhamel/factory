@@ -50,7 +50,11 @@ template is filled in and the task fits the shape above.
 3. The agent works the task: for anything non-trivial it loads the
    `planning` skill, plans in the task tracker, and waits for approval
    before building (see `opencode/AGENTS.md`). Then it implements,
-   runs the tests and the linter, and shows the diff.
+   runs the tests and the linter, and shows the diff. As each
+   acceptance criterion in the issue body is implemented AND verified,
+   the agent checks its box (`- [ ]` to `- [x]`) through an issue
+   body edit — never speculatively, and everything not verified stays
+   unchecked.
 4. The agent suggests shipping (see `opencode/AGENTS.md`) and, when
    the human says yes, commits on a dated topic branch, pushes, and
    opens the PR with `Closes #N` in the body (see
@@ -93,10 +97,12 @@ runs `opencode/queue-drain.sh run` every 15 minutes. Each pass takes
 the oldest `agent-ready` issue, claims it (`agent-working` +
 comment), and launches one headless `opencode run` session in the
 repo — one task at a time, behind a lock, with a 1-hour timeout. The
-session pushes its branch and opens the PR with `Closes #N`; the
-drainer then checks that an open PR closing the issue exists, and
-labels `needs-human` when the session fails, times out, or finishes
-without a PR. Install and operate: `docs/queue-drainer.md`.
+session pushes its branch, checks off each acceptance criterion in
+the issue body as it implements and verifies it (see "Pickup" above),
+and opens the PR with `Closes #N`; the drainer then checks that an
+open PR closing the issue exists, and labels `needs-human` when the
+session fails, times out, or finishes without a PR. Install and
+operate: `docs/queue-drainer.md`.
 
 ## Other repos
 

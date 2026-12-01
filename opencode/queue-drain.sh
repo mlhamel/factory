@@ -205,6 +205,8 @@ Rules for this session:
 - Work in this repo checkout, on a dated topic branch (see opencode/AGENTS.md and the packaging skill).
 - Load the planning skill for anything non-trivial: plan first, then build.
 - Run the project's tests and linter before finishing; never claim done without verifying.
+- The issue body carries acceptance-criteria checkboxes. As each criterion is implemented AND verified, check its box: fetch the current body with gh-app-token gh issue view ${n} --json body, flip only each done criterion's - [ ] to - [x], and write the body back with gh-app-token gh issue edit ${n} --body ..., preserving everything else byte-for-byte. Do this as each criterion lands, or at the latest before opening the pull request.
+- Never check a box speculatively or for work that was only attempted: leave unchecked everything that is not implemented and verified. If the body edit fails, say so in your final comment instead of silently skipping it.
 - When the work is done, push the branch and open a pull request with Closes #${n} in the body, then comment the PR URL on issue #${n}.
 - If you cannot finish — missing information, a decision only the human can make — comment on issue #${n} exactly what you tried and what is missing, label the issue needs-human, and stop. Do not loop, do not force-push, do not merge, do not re-label anything else.
 - Never merge. Merging is the human's action.
