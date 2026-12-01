@@ -4710,6 +4710,340 @@ case_status_queue_drain_skips() {
   finish_case
 }
 
+# --- changelog fragments (opencode/changelog.sh aggregate) -------------------
+
+# cl_repo prints the path of a scratch git repo for the changelog fold.
+# changelog.sh resolves the root from the cwd, so the real checkout is never
+# touched.
+cl_repo() {
+  local repo="${CASE_HOME}/clrepo"
+  git init -q "${repo}" 2>/dev/null
+  git -C "${repo}" config user.name "Test"
+  git -C "${repo}" config user.email "test@example.com"
+  printf '%s' "${repo}"
+}
+
+# cl_commit — add everything and commit with a fixed local timestamp: entries
+# order by commit time (git show -s --format=%ct), not the fold's wall clock.
+# Echoes the short hash of the commit just made.
+cl_commit() {
+  local repo="$1" ts="$2"
+  git -C "${repo}" add -A
+  GIT_AUTHOR_DATE="@${ts} +0000" GIT_COMMITTER_DATE="@${ts} +0000" \
+    git -C "${repo}" commit -qm "clentry" --allow-empty
+  git -C "${repo}" rev-parse --short=7 HEAD
+}
+
+# cl_aggregate — run the fold inside the scratch repo; stdout+stderr land in
+# CASE_HOME/cl.log so check_contains can assert on the fold's own messages.
+cl_aggregate() {
+  local repo="$1"
+  ( cd "${repo}" && bash "${ROOT}/opencode/changelog.sh" aggregate ) \
+    > "${CASE_HOME}/cl.log" 2>&1
+}
+
+case_changelog_fold_and_remove() {
+  new_case
+  local repo h1 h2 rc
+  repo="$(cl_repo)"
+  cat > "${repo}/CHANGELOG.md" <<'EOF'
+# Changelog
+
+All notable changes to this repo.
+
+## 2026-02-01
+
+- `1111111` — old feb entry body.
+
+## 2026-01-01
+
+- `2222222` — old jan entry body.
+EOF
+  h1="$(cl_commit "${repo}" 1767200000)"
+  mkdir -p "${repo}/changelog.d"
+  printf '%s\n' "- \`${h1}\` — feb entry, merge lands atop the feb section." \
+    > "${repo}/changelog.d/2026-02-01-${h1}.md"
+  h2="$(cl_commit "${repo}" 1767300000)"
+  printf '%s\n' "- \`${h2}\` — march entry, new newest section." \
+    > "${repo}/changelog.d/2026-03-01-${h2}.md"
+  cl_aggregate "${repo}"; rc=$?
+  check_rc 0 "${rc}" "aggregate exits 0"
+  check_contains "${CASE_HOME}/cl.log" "folded 2 fragment(s)" \
+    "fold reports the fragment count"
+  {
+    cat <<'EOF'
+# Changelog
+
+All notable changes to this repo.
+
+EOF
+    printf '%s\n' \
+      "## 2026-03-01" \
+      "" \
+      "- \`${h2}\` — march entry, new newest section." \
+      "" \
+      "## 2026-02-01" \
+      "" \
+      "- \`${h1}\` — feb entry, merge lands atop the feb section." \
+      "" \
+      "- \`1111111\` — old feb entry body." \
+      "" \
+      "## 2026-01-01" \
+      "" \
+      "- \`2222222\` — old jan entry body."
+  } > "${CASE_HOME}/want.md"
+  cmp -s "${repo}/CHANGELOG.md" "${CASE_HOME}/want.md" || {
+    echo "  FAIL: folded CHANGELOG.md must match the expected bytes exactly \
+(newest section on top, merge atop the feb section, old lines untouched)" >&2
+    CASE_FAILED=1
+  }
+  ls "${repo}/changelog.d" > "${CASE_HOME}/fraglist.log" 2>/dev/null
+  check_empty "${CASE_HOME}/fraglist.log" "folded fragments are removed"
+  cp "${repo}/CHANGELOG.md" "${CASE_HOME}/folded.md"
+  cl_aggregate "${repo}"; rc=$?
+  check_rc 0 "${rc}" "second run with no fragments left exits 0"
+  check_contains "${CASE_HOME}/cl.log" "nothing to fold" \
+    "second run reports nothing to fold"
+  cmp -s "${repo}/CHANGELOG.md" "${CASE_HOME}/folded.md" || {
+    echo "  FAIL: second run must leave CHANGELOG.md byte-identical" >&2
+    CASE_FAILED=1
+  }
+  finish_case
+}
+
+case_changelog_date_order() {
+  new_case
+  local repo hN hM hO rc
+  repo="$(cl_repo)"
+  cat > "${repo}/CHANGELOG.md" <<'EOF'
+# Changelog
+
+All notable changes to this repo.
+
+## 2026-01-01
+
+- `1111111` — jan entry.
+
+## 2025-06-01
+
+- `3333333` — jun entry.
+EOF
+  hN="$(cl_commit "${repo}" 1767300000)"
+  hM="$(cl_commit "${repo}" 1767200000)"
+  hO="$(cl_commit "${repo}" 1767100000)"
+  mkdir -p "${repo}/changelog.d"
+  printf '%s\n' "- \`${hN}\` — march entry, newest section." \
+    > "${repo}/changelog.d/2026-03-01-${hN}.md"
+  printf '%s\n' "- \`${hM}\` — feb entry, new section above jan." \
+    > "${repo}/changelog.d/2026-02-01-${hM}.md"
+  printf '%s\n' "- \`${hO}\` — dec entry, appended oldest section." \
+    > "${repo}/changelog.d/2024-12-31-${hO}.md"
+  cl_aggregate "${repo}"; rc=$?
+  check_rc 0 "${rc}" "aggregate exits 0"
+  check_contains "${CASE_HOME}/cl.log" "folded 3 fragment(s)" \
+    "fold reports the fragment count"
+  # newest section above the first older heading; sections older than every
+  # existing one append at the end; existing sections never reorder
+  {
+    cat <<'EOF'
+# Changelog
+
+All notable changes to this repo.
+
+EOF
+    printf '%s\n' \
+      "## 2026-03-01" \
+      "" \
+      "- \`${hN}\` — march entry, newest section." \
+      "" \
+      "## 2026-02-01" \
+      "" \
+      "- \`${hM}\` — feb entry, new section above jan." \
+      "" \
+      "## 2026-01-01" \
+      "" \
+      "- \`1111111\` — jan entry." \
+      "" \
+      "## 2025-06-01" \
+      "" \
+      "- \`3333333\` — jun entry." \
+      "" \
+      "## 2024-12-31" \
+      "" \
+      "- \`${hO}\` — dec entry, appended oldest section." \
+      ""
+  } > "${CASE_HOME}/want.md"
+  cmp -s "${repo}/CHANGELOG.md" "${CASE_HOME}/want.md" || {
+    echo "  FAIL: dated sections must place newest on top, merge atop jan, and append the oldest section at the end" >&2
+    CASE_FAILED=1
+  }
+  finish_case
+}
+
+case_changelog_entry_order() {
+  new_case
+  local repo repo2 hA hB hC rc
+  repo="$(cl_repo)"
+  cat > "${repo}/CHANGELOG.md" <<'EOF'
+# Changelog
+
+All notable changes to this repo.
+EOF
+  hA="$(cl_commit "${repo}" 1767400000)"
+  hB="$(cl_commit "${repo}" 1767300000)"
+  hC="$(cl_commit "${repo}" 1767200000)"
+  repo2="${CASE_HOME}/second"
+  git clone -q "${repo}" "${repo2}"
+  for r in "${repo}" "${repo2}"; do
+    mkdir -p "${r}/changelog.d"
+    printf '%s\n' "- \`${hA}\` — alpha entry, newest ts." \
+      > "${r}/changelog.d/2026-02-01-${hA}.md"
+    printf '%s\n' "- \`${hB}\` — beta entry, middle ts." \
+      > "${r}/changelog.d/2026-02-01-${hB}.md"
+    printf '%s\n' "- \`${hC}\` — gamma entry, oldest ts." \
+      > "${r}/changelog.d/2026-02-01-${hC}.md"
+    printf '%s\n' "- \`cafeb00\` — unknown hash, kept after known entries." \
+      > "${r}/changelog.d/2026-02-01-cafeb00.md"
+    printf '%s\n' "- \`deadbee\` — another unknown hash." \
+      > "${r}/changelog.d/2026-02-01-deadbee.md"
+  done
+  cl_aggregate "${repo}"; rc=$?
+  check_rc 0 "${rc}" "aggregate exits 0"
+  check_contains "${CASE_HOME}/cl.log" "folded 5 fragment(s)" \
+    "fold reports the fragment count"
+  {
+    cat <<'EOF'
+# Changelog
+
+All notable changes to this repo.
+
+EOF
+    printf '%s\n' \
+      "## 2026-02-01" \
+      "" \
+      "- \`${hA}\` — alpha entry, newest ts." \
+      "" \
+      "- \`${hB}\` — beta entry, middle ts." \
+      "" \
+      "- \`${hC}\` — gamma entry, oldest ts." \
+      "" \
+      "- \`cafeb00\` — unknown hash, kept after known entries." \
+      "" \
+      "- \`deadbee\` — another unknown hash." \
+      ""
+  } > "${CASE_HOME}/want.md"
+  cmp -s "${repo}/CHANGELOG.md" "${CASE_HOME}/want.md" || {
+    echo "  FAIL: entries must order by commit ts (newest first) with unresolved-hash fragments after, filename-ascending" >&2
+    CASE_FAILED=1
+  }
+  cl_aggregate "${repo2}"; rc=$?
+  check_rc 0 "${rc}" "aggregate exits 0 in the duplicated repo"
+  cmp -s "${repo}/CHANGELOG.md" "${repo2}/CHANGELOG.md" || {
+    echo "  FAIL: two repos with identical fragments and commit times must fold byte-identically" >&2
+    CASE_FAILED=1
+  }
+  finish_case
+}
+
+case_changelog_noop() {
+  new_case
+  local repo rc
+  repo="$(cl_repo)"
+  cat > "${repo}/CHANGELOG.md" <<'EOF'
+# Changelog
+
+All notable changes to this repo.
+
+## 2026-01-01
+
+- `1111111` — jan entry.
+EOF
+  mkdir -p "${repo}/changelog.d"
+  cp "${repo}/CHANGELOG.md" "${CASE_HOME}/before.md"
+  cl_aggregate "${repo}"; rc=$?
+  check_rc 0 "${rc}" "empty changelog.d: aggregate exits 0"
+  check_contains "${CASE_HOME}/cl.log" "nothing to fold" \
+    "empty changelog.d reports nothing to fold"
+  cmp -s "${repo}/CHANGELOG.md" "${CASE_HOME}/before.md" || {
+    echo "  FAIL: empty changelog.d must leave CHANGELOG.md byte-identical" >&2
+    CASE_FAILED=1
+  }
+  rm -rf "${repo}/changelog.d"
+  cp "${repo}/CHANGELOG.md" "${CASE_HOME}/before2.md"
+  cl_aggregate "${repo}"; rc=$?
+  check_rc 0 "${rc}" "missing changelog.d: aggregate exits 0"
+  check_contains "${CASE_HOME}/cl.log" "nothing to fold" \
+    "missing changelog.d reports nothing to fold"
+  cmp -s "${repo}/CHANGELOG.md" "${CASE_HOME}/before2.md" || {
+    echo "  FAIL: missing changelog.d must leave CHANGELOG.md byte-identical" >&2
+    CASE_FAILED=1
+  }
+  finish_case
+}
+
+case_changelog_bad_name() {
+  new_case
+  local repo rc
+  repo="$(cl_repo)"
+  cat > "${repo}/CHANGELOG.md" <<'EOF'
+# Changelog
+
+All notable changes to this repo.
+EOF
+  mkdir -p "${repo}/changelog.d"
+  printf '%s\n' "- notahash — body does not matter, the name is bad." \
+    > "${repo}/changelog.d/2026-02-01-notahash.md"
+  cp "${repo}/CHANGELOG.md" "${CASE_HOME}/before.md"
+  cl_aggregate "${repo}"; rc=$?
+  check_rc_nonzero "${rc}" "malformed fragment name must abort"
+  check_contains "${CASE_HOME}/cl.log" "malformed fragment name: 2026-02-01-notahash.md" \
+    "abort names the offending fragment"
+  cmp -s "${repo}/CHANGELOG.md" "${CASE_HOME}/before.md" || {
+    echo "  FAIL: aborted fold must leave CHANGELOG.md byte-identical" >&2
+    CASE_FAILED=1
+  }
+  finish_case
+}
+
+case_changelog_bad_body() {
+  new_case
+  local repo h rc
+  repo="$(cl_repo)"
+  cat > "${repo}/CHANGELOG.md" <<'EOF'
+# Changelog
+
+All notable changes to this repo.
+EOF
+  h="$(cl_commit "${repo}" 1767300000)"
+  mkdir -p "${repo}/changelog.d"
+  printf '%s\n' "body without the dash-hash-dash prefix" \
+    > "${repo}/changelog.d/2026-02-01-${h}.md"
+  cp "${repo}/CHANGELOG.md" "${CASE_HOME}/before.md"
+  cl_aggregate "${repo}"; rc=$?
+  check_rc_nonzero "${rc}" "fragment body without the entry prefix must abort"
+  check_contains "${CASE_HOME}/cl.log" \
+    "fragment 2026-02-01-${h}.md must start with" \
+    "abort names the fragment and the required prefix"
+  cmp -s "${repo}/CHANGELOG.md" "${CASE_HOME}/before.md" || {
+    echo "  FAIL: aborted fold must leave CHANGELOG.md byte-identical" >&2
+    CASE_FAILED=1
+  }
+  # the body's hash must be the filename's hash
+  printf '%s\n' "- \`deadbee\` — body hash differs from the filename." \
+    > "${repo}/changelog.d/2026-02-01-${h}.md"
+  cl_aggregate "${repo}"; rc=$?
+  check_rc_nonzero "${rc}" "body hash differing from the filename must abort"
+  check_contains "${CASE_HOME}/cl.log" \
+    "fragment 2026-02-01-${h}.md must start with '- \`${h}\` — '" \
+    "abort names the filename's own hash as the required prefix"
+  cmp -s "${repo}/CHANGELOG.md" "${CASE_HOME}/before.md" || {
+    echo "  FAIL: aborted fold must leave CHANGELOG.md byte-identical" >&2
+    CASE_FAILED=1
+  }
+  finish_case
+}
+
+
 run_case "ollama-happy" case_ollama_happy
 run_case "ollama-local-fail" case_ollama_local_fail
 run_case "ollama-cloud-fail" case_ollama_cloud_fail
@@ -4911,6 +5245,12 @@ run_case "sync-queue-drain-skips" case_sync_queue_drain_skips
 run_case "status-queue-drain-active" case_status_queue_drain_active
 run_case "status-queue-drain-absent" case_status_queue_drain_absent
 run_case "status-queue-drain-skips" case_status_queue_drain_skips
+run_case "changelog-fold-and-remove" case_changelog_fold_and_remove
+run_case "changelog-date-order" case_changelog_date_order
+run_case "changelog-entry-order" case_changelog_entry_order
+run_case "changelog-noop" case_changelog_noop
+run_case "changelog-bad-name" case_changelog_bad_name
+run_case "changelog-bad-body" case_changelog_bad_body
 run_case "exec-bits" case_exec_bits
 
 echo "shell tests: ${PASS_COUNT} passed, ${FAIL_COUNT} failed, ${SKIP_COUNT} skipped"

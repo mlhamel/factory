@@ -61,6 +61,22 @@ are unset. The private key is the only long-lived credential; tokens are
   unchanged — never fall back to plain `gh` on this machine, it would use
   my personal token.
 
+## Changelog fragments
+
+Every change to this repo adds one changelog fragment; CHANGELOG.md itself
+is never edited by hand — `make changelog` (opencode/changelog.sh aggregate)
+folds the fragments in and deletes them, so parallel PRs cannot conflict on
+the changelog.
+
+- The fragment is `changelog.d/YYYY-MM-DD-<short-hash>.md`: the local commit
+  date and the short hash of the change it describes. Its content is the
+  entry block exactly as it should appear in CHANGELOG.md — a leading dash,
+  the short hash in backticks, an em dash — wrapped at 80 columns. It carries
+  no `##` heading; the fold derives the date section from the filename.
+- Commit the change, then add its fragment in a second commit in the same
+  branch referencing the change's short hash. The next
+  `make changelog` (same PR or a follow-up) folds it into CHANGELOG.md.
+
 ## Toolkit index
 
 Global commands available anywhere:

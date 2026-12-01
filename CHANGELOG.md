@@ -1,8 +1,11 @@
 # Changelog
 
-All notable changes to this repo. Dates are YYYY-MM-DD (local commit date);
-entries reference the committing hash. Newest first. When adding an entry, use
-today's date and the hash of the change once committed.
+All notable changes to this repo. Entries are folded in from fragments, not
+edited by hand: each change adds `changelog.d/YYYY-MM-DD-<hash>.md` holding the
+entry block exactly as it appears below, and `make changelog`
+(opencode/changelog.sh aggregate) folds those fragments in and deletes them.
+Sections are `## YYYY-MM-DD` (local commit date), newest first; entries
+reference the committing hash, newest commit first within a section.
 
 ## 2026-12-01
 
