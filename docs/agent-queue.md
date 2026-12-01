@@ -87,6 +87,34 @@ merge. It labels the issue `needs-human` itself (or the drainer does
 it when the session fails outright); the human moves it back to
 `agent-ready` once the missing piece is supplied.
 
+## Discoveries
+
+Working a task puts the agent closer to the code than triage ever gets,
+and sometimes it finds something the task did not ask about. Issues #78
+and #79 were both found this way during drainer sessions. The rule: when an
+out-of-scope finding meets the bar, the agent files it as a new GitHub
+issue in the same repo it works in (`gh-app-token gh issue create`),
+instead of silently ignoring it or folding it into the current task.
+
+Worth an issue: real bugs (wrong behavior, crashes, data-loss risk),
+security issues, broken invariants, things that will bite later. Not
+worth an issue: style nits, minor refactor ideas, vague "could be
+improved" thoughts, anything an existing open issue already covers.
+
+Anti-spam is part of the contract: search the open issues first — an
+existing issue gets a link from the summary comment (see #77), not a
+duplicate; when in doubt whether a finding meets the bar, mention it in
+the summary comment instead of filing an issue; note discoveries as
+they come up, but file them at wrap-up, together with the PR and the
+summary, so the main task keeps the focus.
+
+The agent-task template (Context, Task, Acceptance criteria,
+Constraints, Out of scope) shapes the discovery issue: a clear title,
+the context of what was found, where, and how to reproduce, the
+impact, and a concrete suggestion. Discovery issues are created
+without labels — triage owns labels, and triage alone promotes one to
+`agent-ready`.
+
 ## Permissions
 
 The GitHub App has repository `contents: write`, `pull_requests:
