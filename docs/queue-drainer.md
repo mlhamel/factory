@@ -58,9 +58,9 @@ loginctl enable-linger <user>` — the install prints the reminder).
    session failed, timed out, or finished without one, the issue goes
    to `needs-human` with a comment naming the reason and the log
    file. Otherwise the issue carries `agent-done` (the session
-   swapped it in when the PR opened) and closes at merge. Either way 
-   the session's log was already attached as an artifact (step 5); 
-   a failed artifact upload only warns on the journal and never 
+   swapped it in when the PR opened) and closes at merge. Either way
+   the session's log was already attached as an artifact (step 5);
+   a failed artifact upload only warns on the journal and never
    changes the outcome.
 
 `make queue-drain` runs one pass in the foreground — the way to test
