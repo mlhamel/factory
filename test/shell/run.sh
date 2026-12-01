@@ -2064,6 +2064,38 @@ case_banner_tty_renders() {
   finish_case
 }
 
+case_banner_steampunk_palette() {
+  new_case
+  require_ptty
+  # Palette audit of the animated render: the lit letters use only warm
+  # steampunk metal codes (gold..iron grey) and the old rainbow trio —
+  # green 46, cyan 51, magenta 201 — is gone.
+  script -qec './banner.sh' /dev/null > "${CASE_HOME}/out.log" 2>&1
+  check_rc 0 "$?" "banner.sh exits 0 on a TTY"
+  local codes c
+  codes="$(grep -oE '38;5;[0-9]+' "${CASE_HOME}/out.log" | cut -d ';' -f3 | sort -u | tr '\n' ' ')"
+  for c in 46 51 201; do
+    case " ${codes} " in
+      *" ${c} "*)
+        echo "  FAIL: sign still uses banned rainbow code ${c}" >&2
+        CASE_FAILED=1
+        ;;
+    esac
+  done
+  # Every letter still lights up — all seven steampunk codes plus the unlit
+  # grey 238 must appear across the animation.
+  for c in 220 214 178 173 137 124 240 238; do
+    case " ${codes} " in
+      *" ${c} "*) ;;
+      *)
+        echo "  FAIL: sign never lights steampunk code ${c}" >&2
+        CASE_FAILED=1
+        ;;
+    esac
+  done
+  finish_case
+}
+
 case_banner_guard_shows_once() {
   new_case
   require_ptty
@@ -4255,6 +4287,7 @@ run_case "openhands-state-failures" case_openhands_state_failures
 
 run_case "banner-nontty-silent" case_banner_nontty_silent
 run_case "banner-tty-renders" case_banner_tty_renders
+run_case "banner-steampunk-palette" case_banner_steampunk_palette
 run_case "banner-guard-shows-once" case_banner_guard_shows_once
 run_case "banner-make-help" case_banner_make_help
 
