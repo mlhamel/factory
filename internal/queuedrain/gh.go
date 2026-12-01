@@ -1,0 +1,121 @@
+package queuedrain
+
+import (
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+)
+
+const ghArtifactMin = "2.103.0"
+
+const (
+	jqIssueRows = `.[] | "#\(.number) \(.title)"`
+	jqLinkedPr  = `.[0] as $pr | if $pr == null then empty else [($pr.url // ""), ($pr.state // ""), ($pr.createdAt // ""), ($pr.mergedAt // "")] | .[] end`
+	jqBrokenAt  = `[.[] | select(.event == "labeled" and .label.name == "needs-human") | .created_at] | last // empty`
+)
+
+func ghApp(e *Env, args ...string) (string, error) {
+	return runOut(e.TokenBin, append([]string{"gh"}, args...)...)
+}
+
+func ghQuery(e *Env, args ...string) string {
+	out, _ := ghApp(e, args...)
+	return out
+}
+
+func checkPrereqs(e *Env) error {
+	if !lookPath("opencode") {
+		return errors.New("opencode not installed — re-run: make opencode-install")
+	}
+	if !lookPath("gh") {
+		return errors.New("gh not installed — install it, then re-run: make gh-app-install")
+	}
+	ghVer := ghVersion()
+	if versionBefore(ghVer, ghArtifactMin) {
+		shown := ghVer
+		if shown == "" {
+			shown = "unknown"
+		}
+		return fmt.Errorf("gh %s is too old — issue artifacts need gh >= %s; upgrade gh, then re-run: make gh-app-install", shown, ghArtifactMin)
+	}
+	if !executable(e.TokenBin) {
+		return fmt.Errorf("GitHub App helper not found (%s) — re-run: make gh-app-install", e.TokenBin)
+	}
+	return nil
+}
+
+func ghVersion() string {
+	firstLine, _, _ := strings.Cut(query("gh", "--version"), "\n")
+	fields := strings.Fields(firstLine)
+	if len(fields) >= 3 {
+		return fields[2]
+	}
+	return ""
+}
+
+func versionBefore(a, b string) bool {
+	return compareVersion(a, b) < 0
+}
+
+func compareVersion(a, b string) int {
+	as := strings.Split(a, ".")
+	bs := strings.Split(b, ".")
+	n := len(as)
+	if len(bs) > n {
+		n = len(bs)
+	}
+	for i := 0; i < n; i++ {
+		av, bv := "", ""
+		if i < len(as) {
+			av = as[i]
+		}
+		if i < len(bs) {
+			bv = bs[i]
+		}
+		if av == bv {
+			continue
+		}
+		ai, aOK := strconv.Atoi(av)
+		bi, bOK := strconv.Atoi(bv)
+		if aOK == nil && bOK == nil {
+			if ai != bi {
+				return int(sign(ai - bi))
+			}
+			continue
+		}
+		return strings.Compare(av, bv)
+	}
+	return 0
+}
+
+func sign(v int) int {
+	if v < 0 {
+		return -1
+	}
+	if v > 0 {
+		return 1
+	}
+	return 0
+}
+
+func repoSlug(e *Env) (string, bool) {
+	if e.Repo != "" {
+		return e.Repo, true
+	}
+	url := query("git", "-C", e.RepoDir, "remote", "get-url", "origin")
+	rest := ""
+	switch {
+	case strings.HasPrefix(url, "https://github.com/"):
+		rest = url[len("https://github.com/"):]
+	case strings.HasPrefix(url, "git@github.com:"):
+		rest = url[len("git@github.com:"):]
+	default:
+		return "", false
+	}
+	rest = strings.TrimSuffix(rest, ".git")
+	if !strings.Contains(rest, "/") {
+		return "", false
+	}
+	return rest, true
+}

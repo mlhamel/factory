@@ -10,6 +10,7 @@
         gh-app-install gh-app-status gh-app-uninstall \
         queue-drain queue-drain-review queue-drain-install queue-drain-status \
         queue-drain-list queue-drain-logs queue-drain-show queue-drain-uninstall \
+        queue-drain-spike \
         changelog
 
 # The "factory" sign: cosmetic header shown before every user-facing
@@ -41,6 +42,7 @@ help: banner
 	@echo '  make queue-drain-logs / make queue-drain-logs ISSUE=N  tail -f the newest (or per-issue) log'
 	@echo '  make queue-drain-show ISSUE=N   what the drainer knows about issue N'
 	@echo '  make queue-drain-review PR=N    relaunch a review session on an open queue PR (ignores the watermark)'
+	@echo '  make queue-drain-spike      build the experimental Go drainer into build/queue-drain (status/list only; the shell drainer stays the real one)'
 	@echo 'Changelog fragments (opencode/changelog.sh):'
 	@echo '  make changelog     fold changelog.d/ fragments into CHANGELOG.md and delete them'
 	@echo 'Machine bootstrap:'
@@ -132,6 +134,13 @@ gh-app-uninstall:
 	opencode/gh-app.sh uninstall
 
 # --- Agent task queue drainer (stage 2) ---
+
+# The Go spike (issue #98): builds a static binary proving the drainer
+# could move from bash to Go. The systemd timer keeps running the shell
+# script; this binary is built, tested and compared side by side, never
+# wired into the queue.
+queue-drain-spike:
+	CGO_ENABLED=0 go build -trimpath -o build/queue-drain ./cmd/queue-drain
 
 queue-drain:
 	opencode/queue-drain.sh run
