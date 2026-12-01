@@ -33,7 +33,7 @@ set -u
 # direct `bash opencode/queue-drain.sh` invocation delete that script on exit
 # (the snapshot-exec self-cleanup trap treats $0 as the snapshot copy). Unset
 # the drainer's own snapshot plumbing so suite runs behave like a normal shell.
-unset QUEUE_DRAIN_SNAPSHOT QUEUE_DRAIN_SCRIPT
+unset QUEUE_DRAIN_SNAPSHOT QUEUE_DRAIN_SCRIPT QUEUE_DRAIN_SNAPSHOT_PATH
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 FILTER="${1:-}"
@@ -133,7 +133,7 @@ new_case() {
   unset BASH_ENV QUEUE_DRAIN_GH_APP_TOKEN QUEUE_DRAIN_LOCK_FILE \
     QUEUE_DRAIN_LOG_DIR QUEUE_DRAIN_MODEL QUEUE_DRAIN_REPO \
     QUEUE_DRAIN_REPO_DIR QUEUE_DRAIN_SCRIPT QUEUE_DRAIN_SNAPSHOT \
-    QUEUE_DRAIN_TIMEOUT_SECONDS
+    QUEUE_DRAIN_SNAPSHOT_PATH QUEUE_DRAIN_TIMEOUT_SECONDS
   CASE_HOME="$(mktemp -d "${TMPDIR:-/tmp}/factory-test-home.XXXXXX")"
   CASE_BIN="$(mktemp -d "${TMPDIR:-/tmp}/factory-test-bin.XXXXXX")"
   STUB_LOG="${CASE_HOME}/stub.log"
@@ -3269,16 +3269,15 @@ case_queue_drain_snapshot() {
   stub_gh
   stub_gh_app_token
   drain_env
-  local snapdir="${TMPDIR:-/tmp}/opencode/queue-drain"
+  local snapdir="${CASE_HOME}/tmpdir/opencode/queue-drain"
   mkdir -p "${snapdir}"
-  rm -f "${snapdir}"/queue-drain.*
   # BASH_ENV is sourced at startup by the parent run and again by the
   # exec-ed snapshot child; the child sees QUEUE_DRAIN_SNAPSHOT=1, the
   # parent sees it unset — so the log line proves the exec happened.
   cat > "${CASE_HOME}/bashenv" <<BE_EOF
 printf 'snap=%s\n' "\${QUEUE_DRAIN_SNAPSHOT-unset}" >> "${CASE_HOME}/snap.log"
 BE_EOF
-  BASH_ENV="${CASE_HOME}/bashenv" \
+  TMPDIR="${CASE_HOME}/tmpdir" BASH_ENV="${CASE_HOME}/bashenv" \
     bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "snapshotted run exits 0"
@@ -3287,11 +3286,54 @@ BE_EOF
   check_contains "${CASE_HOME}/snap.log" "snap=1" "the drainer exec-ed a snapshot copy"
   ls "${snapdir}" > "${CASE_HOME}/ls.log" 2>/dev/null
   check_not_contains "${CASE_HOME}/ls.log" "queue-drain." "snapshot removed on exit"
-  BASH_ENV="${CASE_HOME}/bashenv" \
+  TMPDIR="${CASE_HOME}/tmpdir" BASH_ENV="${CASE_HOME}/bashenv" \
     bash "${ROOT}/opencode/queue-drain.sh" bogus > "${CASE_HOME}/bogus.log" 2>&1
   local bogus_rc=$?
   check_rc 2 "${bogus_rc}" "unknown subcommand exits 2 in a snapshotted run"
   check_contains "${CASE_HOME}/bogus.log" "usage: ${ROOT}/opencode/queue-drain.sh" "usage names the real script, not the snapshot"
+  finish_case
+}
+
+case_queue_drain_snapshot_env_inherited() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  local snapdir="${CASE_HOME}/tmpdir/opencode/queue-drain"
+  mkdir -p "${snapdir}"
+  local script="${ROOT}/opencode/queue-drain.sh"
+  # Issue #79: a drainer-child session inherits QUEUE_DRAIN_SNAPSHOT=1;
+  # the drainer must not treat the real file as the exec-ed snapshot and
+  # rm it on exit — inherited env without the parent's snapshot path
+  # re-snapshots instead, and only a byte-exact QUEUE_DRAIN_SNAPSHOT_PATH
+  # match counts as the snapshot child.
+  TMPDIR="${CASE_HOME}/tmpdir" QUEUE_DRAIN_SNAPSHOT=1 QUEUE_DRAIN_SCRIPT="${script}" \
+    bash "${script}" --help > "${CASE_HOME}/inherited.log" 2>&1
+  local inherited_rc=$?
+  check_rc 0 "${inherited_rc}" "inherited snapshot env exits 0"
+  test -f "${script}"
+  check_rc 0 "$?" "the original script survives the inherited run"
+  cp "${script}" "${CASE_HOME}/repro-copy.sh"
+  TMPDIR="${CASE_HOME}/tmpdir" QUEUE_DRAIN_SNAPSHOT=1 \
+    bash "${CASE_HOME}/repro-copy.sh" --help \
+    > "${CASE_HOME}/repro.log" 2>&1
+  local repro_rc=$?
+  check_rc 0 "${repro_rc}" "the bare issue #79 repro exits 0"
+  test -f "${CASE_HOME}/repro-copy.sh"
+  check_rc 0 "$?" "the copy survives the bare repro"
+  cp "${script}" "${CASE_HOME}/genuine-snap.sh"
+  TMPDIR="${CASE_HOME}/tmpdir" QUEUE_DRAIN_SNAPSHOT=1 \
+    QUEUE_DRAIN_SCRIPT="${script}" \
+    QUEUE_DRAIN_SNAPSHOT_PATH="${CASE_HOME}/genuine-snap.sh" \
+    bash "${CASE_HOME}/genuine-snap.sh" --help \
+    > "${CASE_HOME}/genuine.log" 2>&1
+  local genuine_rc=$?
+  check_rc 0 "${genuine_rc}" "a genuine snapshot-child run exits 0"
+  test ! -e "${CASE_HOME}/genuine-snap.sh"
+  check_rc 0 "$?" "a genuine snapshot still removes itself on exit"
+  ls "${snapdir}" > "${CASE_HOME}/ls.log" 2>/dev/null
+  check_not_contains "${CASE_HOME}/ls.log" "queue-drain." "no snapshot leaked from any run"
   finish_case
 }
 
@@ -4145,6 +4187,7 @@ run_case "web-help" case_web_help
 run_case "web-invalid-args" case_web_invalid_args
 run_case "queue-drain-empty" case_queue_drain_empty
 run_case "queue-drain-snapshot" case_queue_drain_snapshot
+run_case "queue-drain-snapshot-env-inherited" case_queue_drain_snapshot_env_inherited
 run_case "queue-drain-happy" case_queue_drain_happy
 run_case "queue-drain-prompt-checkboxes" case_queue_drain_prompt_checkboxes
 run_case "queue-drain-prompt-summary" case_queue_drain_prompt_summary

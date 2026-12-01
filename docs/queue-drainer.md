@@ -77,9 +77,13 @@ waiting for the timer.
 `queue-drain.sh` execs a temporary snapshot of itself before every
 run: the agent session it spawns edits the working tree, and bash
 parsing a script that changes underneath it is what crashed the
-drainer on 2026-11-30. The snapshot is byte-identical, removes itself
-on exit, and the original path travels in `QUEUE_DRAIN_SCRIPT` so unit
-templates and the banner keep resolving inside the real checkout.
+drainer on 2026-11-30. The snapshot is byte-identical and the original
+path travels in `QUEUE_DRAIN_SCRIPT` so unit templates and the banner
+keep resolving inside the real checkout. Only a run that is the
+parent's own exec-ed snapshot self-deletes on exit: the parent exports
+the snapshot path as `QUEUE_DRAIN_SNAPSHOT_PATH` and the run must
+match it byte-for-byte — an inherited `QUEUE_DRAIN_SNAPSHOT=1`
+re-snapshots instead of deleting the script (issue #79).
 
 ## Session log artifacts
 

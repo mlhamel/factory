@@ -49,9 +49,14 @@ set -euo pipefail
 # The drainer's own agent session edits this file mid-run; on every
 # start, exec a byte-identical mktemp snapshot first so bash never
 # parses shifting bytes. QUEUE_DRAIN_SCRIPT keeps the original path for
-# ROOT, the unit templates and the banner; the snapshot removes itself
-# on exit.
-if [ -n "${QUEUE_DRAIN_SNAPSHOT:-}" ]; then
+# ROOT, the unit templates and the banner. Only the exec-ed snapshot
+# removes itself on exit: the parent exports its path as
+# QUEUE_DRAIN_SNAPSHOT_PATH and $0 must match it byte-for-byte — any
+# inherited QUEUE_DRAIN_SNAPSHOT=1 without that match re-snapshots
+# instead (issue #79: the trap deleted the real script).
+if [ -n "${QUEUE_DRAIN_SNAPSHOT:-}" ] &&
+   [ -n "${QUEUE_DRAIN_SNAPSHOT_PATH:-}" ] &&
+   [ "$0" = "${QUEUE_DRAIN_SNAPSHOT_PATH}" ]; then
   trap 'rm -f -- "$0"' EXIT
 else
   queue_drain_self="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/$(basename -- "${BASH_SOURCE[0]}")"
@@ -59,7 +64,8 @@ else
   mkdir -p "${queue_drain_snapdir}"
   queue_drain_snapshot="$(mktemp "${queue_drain_snapdir}/queue-drain.XXXXXX")"
   cp -- "${queue_drain_self}" "${queue_drain_snapshot}"
-  export QUEUE_DRAIN_SNAPSHOT=1 QUEUE_DRAIN_SCRIPT="${queue_drain_self}"
+  export QUEUE_DRAIN_SNAPSHOT=1 QUEUE_DRAIN_SCRIPT="${queue_drain_self}" \
+    QUEUE_DRAIN_SNAPSHOT_PATH="${queue_drain_snapshot}"
   exec bash "${queue_drain_snapshot}" "$@"
 fi
 
