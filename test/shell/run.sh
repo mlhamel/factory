@@ -3434,6 +3434,30 @@ case_queue_drain_prompt_agent_done() {
   finish_case
 }
 
+case_queue_drain_prompt_discovery() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  STUB_GH_OLDEST=42 STUB_GH_BODY="Fix the stuck sessions." STUB_GH_PR_URL="https://github.com/mlhamel/factory/pull/104" \
+    bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "discovery-prompt run exits 0"
+  check_contains "${STUB_LOG}" "you discover something out of scope that genuinely deserves attention, you MUST file it as a new GitHub issue" "the prompt mandates filing out-of-scope discoveries as issues"
+  check_contains "${STUB_LOG}" "in the same repo with gh-app-token gh issue create --repo mlhamel/factory" "the prompt names the App-helper command and enforces the session's own repo"
+  check_contains "${STUB_LOG}" "real bugs (wrong behavior, crashes, data-loss risk), security issues, broken invariants, things that will bite later" "the prompt defines the bar a discovery must meet"
+  check_contains "${STUB_LOG}" "style nits, minor refactor ideas, vague \"could be improved\" thoughts" "the prompt excludes style nits and vague improvement thoughts"
+  check_contains "${STUB_LOG}" "search the open issues first (gh-app-token gh issue list --repo mlhamel/factory" "the prompt requires searching the open issues before filing"
+  check_contains "${STUB_LOG}" "link the existing issue from the summary comment instead of creating a duplicate" "existing coverage is linked, not duplicated"
+  check_contains "${STUB_LOG}" "If in doubt whether it meets the bar, mention it in the summary comment on issue #42 (see #77) instead of creating an issue" "in-doubt findings go to the summary comment, not an issue"
+  check_contains "${STUB_LOG}" "file them at wrap-up together with the PR and the summary, so the main task keeps the focus" "discoveries are filed at wrap-up, keeping the main task in focus"
+  check_contains "${STUB_LOG}" "agent-task template (Context, Task, Acceptance criteria, Constraints, Out of scope)" "the discovery issue follows the agent-task template"
+  check_contains "${STUB_LOG}" "the context (what was found, where, how to reproduce), the impact, and a concrete suggestion" "the discovery issue carries repro context, impact, and a suggestion"
+  check_contains "${STUB_LOG}" "Create it WITHOUT labels — triage owns labels" "discovery issues are created unlabeled for triage"
+  finish_case
+}
+
 case_queue_drain_oldest_first() {
   new_case
   stub_opencode
@@ -4357,6 +4381,7 @@ run_case "queue-drain-happy" case_queue_drain_happy
 run_case "queue-drain-prompt-checkboxes" case_queue_drain_prompt_checkboxes
 run_case "queue-drain-prompt-summary" case_queue_drain_prompt_summary
 run_case "queue-drain-prompt-agent-done" case_queue_drain_prompt_agent_done
+run_case "queue-drain-prompt-discovery" case_queue_drain_prompt_discovery
 run_case "queue-drain-oldest-first" case_queue_drain_oldest_first
 run_case "queue-drain-agent-fails" case_queue_drain_agent_fails
 run_case "queue-drain-artifact-happy" case_queue_drain_artifact_happy

@@ -6,6 +6,19 @@ today's date and the hash of the change once committed.
 
 ## 2026-11-30
 
+- `6f450ae` — Finding a bug is now part of the job, not an accident: the
+  drainer's session prompt gains the discovery contract. When a session meets
+  something that meets the bar — real bugs, security issues, broken invariants,
+  things that will bite later — outside its task's scope, it MUST file it as a
+  new issue in the same repo via `gh-app-token gh issue create --repo`, not
+  ignore it or scope-creep the task. Anti-spam: search the open issues first,
+  link an existing issue instead of duplicating, mention in-doubt findings in
+  the summary comment (see #77), and file at wrap-up with the PR and summary.
+  Discovery issues follow the agent-task template and carry no labels (triage
+  owns labels). Docs and the factory skill describe the rule; a new
+  `queue-drain-prompt-discovery` shell case pins the instruction, the bar, and
+  the anti-spam lines. (#85)
+
 - `f6a9199` — The factory sign drops its rainbow for steampunk metals: the
   letter-by-letter lighting walks gold → amber → brass → copper → bronze → rust
   → iron grey (`220 214 178 173 137 124 240`); animation, unlit grey and the
