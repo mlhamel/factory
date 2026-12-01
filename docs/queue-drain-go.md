@@ -2,9 +2,11 @@
 
 The spike for issue #98 put a working read-only slice of the drainer
 (`status` + `list`) in Go next to `opencode/queue-drain.sh`, verified
-byte for byte against the shell on the real repo. This document is the
-answer to the rest of #98: the command inventory, the cutover path,
-the test strategy, the effort estimate and the go/no-go call.
+byte for byte against the shell on the real repo. Phase 2 (#108)
+landed the next slice — `show`, `logs` and `clean --dry` — under the
+same model. This document is the answer to the rest of #98: the
+command inventory, the cutover path, the test strategy, the effort
+estimate and the go/no-go call.
 
 ## What the spike delivered
 
@@ -32,6 +34,35 @@ The spike shells out to the same `gh` invocations as the shell and
 consumes their text, which is what made byte parity reachable
 immediately. Native JSON parsing is a later cleanup (see cutover).
 
+## What phase 2 delivered
+
+- `show` (125 lines), `logs` (76), `clean --dry` (174) ported with
+  their dispatcher wiring and hermetic tests; the drainer package
+  grew by ~1,300 Go lines including tests, still zero external
+  dependencies (no `go.sum`).
+- Byte parity re-verified side by side on live state: `show 108`
+  (stdout byte-identical, 1.4 KB), `logs` (the tail's first window
+  and the die paths identical; the only diff ever seen was bash's
+  own `Terminated` job message when the harness kills the streaming
+  test), `clean` (identical `reap:` lines — the live check caught
+  the drainer session working on #108, proving the pgrep path with
+  real processes).
+- `logs` execs the real `tail -f` and mirrors its exit surface:
+  SIGINT/SIGTERM are caught and forwarded to `tail`, so an
+  interactive Ctrl-C cannot kill the Go parent mid-wait and the
+  reported exit is tail's `128+sig`; `tail` missing → 127
+  (exit-code parity plus a parent-survival regression test). Output
+  before the signal (resolution line plus tail's streamed window)
+  is identical byte for byte.
+- `clean --apply` refuses with exit 2 (`NotImplementedError`) but
+  only after prereqs, the repo and the argument loop resolve — so
+  unknown arguments still die exit 1 first, matching the shell's
+  parse order.
+- The `--jq` programs are pinned Go constants (`jqIssueRow`,
+  `jqClaimAge`, `jqWorkingLabel`, …); tests run the real `jq` against
+  fixture payloads and assert the exact `gh` command lines, so the
+  API layer stays pinned rather than mocked.
+
 ## Command inventory as of master
 
 `opencode/queue-drain.sh` (1,322 lines) dispatches nine commands over
@@ -45,9 +76,9 @@ these entry points:
 | status      | `cmd_status`    | yes    | timer state + queue counts                                                                                                                                                        |
 | uninstall   | `cmd_uninstall` | no     | remove the unit and timer                                                                                                                                                         |
 | list        | `cmd_list`      | yes    | one row per working/done/broken issue                                                                                                                                             |
-| logs        | `cmd_logs`      | no     | `tail -f` the newest or per-issue log                                                                                                                                             |
-| show        | `cmd_show`      | no     | everything the drainer knows about one issue                                                                                                                                      |
-| clean       | `cmd_clean`     | no     | prune stale artifacts (`--apply` gates writes)                                                                                                                                    |
+| logs        | `cmd_logs`      | yes    | `tail -f` the newest or per-issue log (exec'd tail; SIGINT/SIGTERM forwarded to tail → 128+sig, no tail → 127)                                                                    |
+| show        | `cmd_show`      | yes    | everything the drainer knows about one issue (jq row + pr + labels + log tail)                                                                                                    |
+| clean       | `cmd_clean`     | dry    | prune stale artifacts (`--apply` gates writes); dry run ported, `--apply` exits 2 not-implemented after prereqs                                                                   |
 | (none/help) | `usage`         | yes    | help = embedded text, byte-identical                                                                                                                                              |
 
 `check_prereqs` (opencode → gh → gh ≥ 2.103.0 → token helper) is
@@ -63,8 +94,9 @@ shell drainer stays the production one until the last phase.
 
 1. Read-only slice (done): `status`, `list`, help, prereq checks.
    Never wired into the timer.
-2. Read-only remainder: `show`, `logs`, `clean --dry`. Each lands
-   with its byte-parity cases and Go tests.
+2. Read-only remainder (done, #108): `show`, `logs`, `clean --dry`.
+   Each landed with its byte-parity cases and Go tests; `clean --apply`
+   already refuses with exit 2 until phase 3 ports it.
 3. Side-effect commands: `clean --apply`, `install`, `uninstall` —
    the systemd templates must be rendered byte-faithfully; verify by
    diffing the rendered files against the shell's, not by running the
@@ -148,7 +180,7 @@ including its test model):
 
 | phase | work                                                     | estimate |
 | ----- | -------------------------------------------------------- | -------- |
-| 2     | `show`, `logs`, `clean --dry` + tests                    | 1.0 d    |
+| 2     | `show`, `logs`, `clean --dry` + tests (done)             | 1.0 d    |
 | 3     | `clean --apply`, `install`, `uninstall` + template diffs | 1.0 d    |
 | 4a    | `run` + `reap` port + tests                              | 2.5 d    |
 | 4b    | `review` (watermark, #91 interactions) + tests           | 1.0 d    |
