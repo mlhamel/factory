@@ -1,0 +1,153 @@
+package queuedrain
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+const ghStubBody = `if [ "$1" = "--version" ]; then
+  echo "gh version ${GH_STUB_VERSION:-2.104.0} (2026-02-14)"
+  exit 0
+fi
+if [ -n "$GH_STUB_LOG" ]; then echo "gh $*" >> "$GH_STUB_LOG"; fi
+if [ "$1" = "pr" ]; then
+  search=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --search) search="$2"; break ;;
+      *) shift ;;
+    esac
+  done
+  n="$(printf '%s\n' "$search" | sed -E 's/.*#([0-9]+).*/\1/')"
+  cat "${GH_STUB_DATA:?}/pr-$n" 2>/dev/null
+  exit 0
+fi
+if [ "$1" = "api" ]; then
+  n="$(printf '%s\n' "$2" | sed -E 's/.*issues\/([0-9]+)\/timeline.*/\1/')"
+  cat "${GH_STUB_DATA:?}/timeline-$n" 2>/dev/null
+  exit 0
+fi
+label=""; jq=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --label) label="$2"; shift 2 ;;
+    --jq) jq="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+if [ "$jq" = "length" ]; then
+  cat "${GH_STUB_DATA:?}/count-$label" 2>/dev/null
+  exit 0
+fi
+if [ -n "$label" ] && [ -n "$jq" ]; then
+  cat "${GH_STUB_DATA:?}/rows-$label" 2>/dev/null
+  exit 0
+fi
+exit 0`
+
+const tokenStubBody = `if [ "$1" != "gh" ]; then
+  echo "stub: expected first arg gh, got: $*" >&2
+  exit 9
+fi
+shift
+exec gh "$@"`
+
+const systemctlStubBody = `if [ "$1 $2" = "--user is-active" ]; then
+  echo "$SYSTEMCTL_ACTIVE"
+  exit 0
+fi
+if [ "$1 $2" = "--user show" ]; then
+  echo "$SYSTEMCTL_RESULT"
+  exit 0
+fi`
+
+const gitStubBody = `if [ "$4" = "get-url" ]; then
+  echo "$GIT_STUB_URL"
+fi`
+
+func stubPath(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, name := range []string{"sed", "cat"} {
+		src, err := filepath.EvalSymlinks("/usr/bin/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(src, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", dir)
+	return dir
+}
+
+func stubBin(t *testing.T, dir, name, body string) {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func stubGh(t *testing.T, dir string) {
+	t.Helper()
+	stubBin(t, dir, "opencode", "exit 0")
+	stubBin(t, dir, "gh", ghStubBody)
+}
+
+func stubToken(t *testing.T, dir string) string {
+	t.Helper()
+	tokenPath := filepath.Join(dir, "gh-app-token")
+	stubBin(t, dir, "gh-app-token", tokenStubBody)
+	return tokenPath
+}
+
+func stubGhData(t *testing.T) string {
+	t.Helper()
+	data := t.TempDir()
+	t.Setenv("GH_STUB_DATA", data)
+	return data
+}
+
+func writeStubData(t *testing.T, dir, name, content string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeLogFile(t *testing.T, dir, name string, mtime time.Time) string {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte("log\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !mtime.IsZero() {
+		if err := os.Chtimes(path, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return path
+}
+
+func touchTimerFile(t *testing.T, unitDir string) {
+	t.Helper()
+	if err := os.MkdirAll(unitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(unitDir, timerName), []byte("unit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func containsLine(text, want string) bool {
+	for _, line := range strings.Split(text, "\n") {
+		if line == want {
+			return true
+		}
+	}
+	return false
+}

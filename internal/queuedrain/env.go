@@ -1,0 +1,57 @@
+package queuedrain
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+const (
+	serviceName = "opencode-queue-drain.service"
+	timerName   = "opencode-queue-drain.timer"
+)
+
+const (
+	notInstalledLine = "queue drainer: not installed — re-run: make queue-drain-install"
+	notRunningLine   = "queue drainer: not running — re-run: make queue-drain-install"
+	runningLine      = "queue drainer: running (a pass every 15 minutes)"
+)
+
+type Env struct {
+	Repo     string
+	RepoDir  string
+	LogDir   string
+	TokenBin string
+	UnitDir  string
+}
+
+func Home() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return home
+}
+
+func FromEnv() *Env {
+	home := Home()
+	return &Env{
+		Repo:     os.Getenv("QUEUE_DRAIN_REPO"),
+		RepoDir:  pathMaybeHome(os.Getenv("QUEUE_DRAIN_REPO_DIR"), "."),
+		LogDir:   pathMaybeHome(os.Getenv("QUEUE_DRAIN_LOG_DIR"), filepath.Join(home, ".local", "share", "factory", "queue-drain")),
+		TokenBin: pathMaybeHome(os.Getenv("QUEUE_DRAIN_GH_APP_TOKEN"), filepath.Join(home, ".local", "bin", "gh-app-token")),
+		UnitDir:  filepath.Join(home, ".config", "systemd", "user"),
+	}
+}
+
+func pathMaybeHome(value, fallback string) string {
+	if value == "" {
+		return fallback
+	}
+	if value == "~" || strings.HasPrefix(value, "~/") {
+		if home := Home(); home != "" {
+			return filepath.Join(home, strings.TrimPrefix(strings.TrimPrefix(value, "~"), "/"))
+		}
+	}
+	return value
+}

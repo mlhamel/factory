@@ -1,0 +1,62 @@
+# queue-drain.sh — the agent task queue drainer (stage 2). A systemd timer
+# runs `queue-drain.sh run` every 15 minutes on the PC: it takes the
+# oldest issue labeled `agent-ready`, claims it (`agent-working`), and
+# launches one headless `opencode run` session for it — one task at a
+# time, behind a lock, with a timeout. The agent session pushes its
+# branch, opens the PR with `Closes #N`, swapping `agent-working`
+# for `agent-done` the moment the PR is open and comments the PR URL plus
+# a short summary of the work on the issue; the issue closes at merge.
+# The drainer listens back: each pass checks the open queue PRs for NEW
+# human review input — review threads, review bodies, PR conversation
+# comments, anything not from the drainer's bot user — and, when there
+# is new input, runs one review session that checks out the PR head
+# branch, fixes the code, pushes to the same branch, and replies to
+# every review thread. The newest input seen per PR is remembered in
+# review-state.json, so a comment is addressed exactly once; a manual
+# `review N` reprocesses every human input on that PR and doubles as
+# the retry handle.
+# The drainer never merges, force-pushes only with --force-with-lease
+# when it rebases an open agent-done queue PR onto the latest master,
+# and never re-labels anything except to `needs-human` — when a
+# session fails or finishes without opening a PR, when rebasing an
+# open PR hits conflicts, and when it reaps a stuck claim: an
+# agent-working issue with no live session whose newest log (or, with
+# no log, its claim comment) has been quiet longer than
+# QUEUE_DRAIN_REAP_STALE_MINUTES, default 120 minutes.
+#
+#   opencode/queue-drain.sh run        one drain pass (what the timer runs)
+#   opencode/queue-drain.sh install    install the systemd service + timer
+#   opencode/queue-drain.sh status     timer state + queue counts (report, always exits 0)
+#   opencode/queue-drain.sh list       one row per working/done/broken issue (report)
+#   opencode/queue-drain.sh logs [N]   tail -f the newest (or per-issue) session log
+#   opencode/queue-drain.sh show N     what the drainer knows about issue N (report)
+#   opencode/queue-drain.sh review N   re-run every human review input on open PR N (manual)
+#   opencode/queue-drain.sh uninstall  disable + remove the units (keeps the logs)
+#   opencode/queue-drain.sh clean      list stuck claims (reap only with --apply)
+#   opencode/queue-drain.sh --help     this help
+#
+# Knobs (env): QUEUE_DRAIN_REPO overrides the repo (default: parsed from
+# the checkout's origin remote); QUEUE_DRAIN_REPO_DIR overrides the
+# checkout the agent works in (default: this repo); QUEUE_DRAIN_TIMEOUT_SECONDS
+# caps the agent session (default 3600); QUEUE_DRAIN_MODEL passes -m to
+# opencode run (default: opencode's configured model);
+# QUEUE_DRAIN_LOCK_FILE (default ~/.local/share/factory/queue-drain.lock);
+# QUEUE_DRAIN_LOG_DIR (default ~/.local/share/factory/queue-drain);
+# QUEUE_DRAIN_GH_APP_TOKEN (default ~/.local/bin/gh-app-token);
+# QUEUE_DRAIN_REAP_STALE_MINUTES (default 120) is how many minutes a
+# claimed issue's newest log — or claim comment, with no log — may sit
+# quiet before the claim counts as stuck;
+# QUEUE_DRAIN_REVIEW_STATE_FILE (default <LOG_DIR>/review-state.json)
+# remembers the newest review input already processed per PR. Review
+# sessions write their log into the same LOG_DIR as
+# issue-N-<stamp>-review.log and attach it to the PR's closing issue as
+# an artifact, like task sessions do.
+# All `gh` API calls go through the GitHub App helper — never plain
+# `gh` on this machine (see opencode/AGENTS.md); gh --version, the one
+# local probe in check_prereqs, is the only direct call and needs no
+# auth. The agent's own output goes to one log file per issue under
+# QUEUE_DRAIN_LOG_DIR, and after the session — success or failure — the
+# log is attached to the issue as an artifact ("Agent session log",
+# same timestamp as the log file); an upload failure only logs a
+# warning and never blocks the issue. The drainer's own lines go to
+# stdout (the journal, under the timer).
