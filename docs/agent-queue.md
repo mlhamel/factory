@@ -16,14 +16,20 @@ tasks up on its own — is built (`opencode/queue-drain.sh`, see
 | --------------- | ------------------------------------------------- | ------------------------ |
 | `agent-ready`   | Triaged, in the queue, ready to be picked up      | human (triage)           |
 | `agent-working` | A session has claimed it (prevents double pickup) | drainer or human         |
+| `agent-done`    | Agent finished — PR open, awaiting review/merge   | agent (at PR open)       |
 | `needs-human`   | The agent is blocked — see its report             | drainer, agent, or human |
 
 Labels are the queue's state. No other tracker: no TODOs.md entry per
 task, no side list. The PR body says `Closes #N`, so the issue closes
-at merge. The three labels live in `.github/labels.yml` and are synced
-by `.github/workflows/labels.yml` (crazy-max/ghaction-github-labeler,
-`skip-delete: true`) — edit the YAML, never the labels by hand in the
-GitHub UI.
+at merge. The lifecycle is `agent-ready` → `agent-working` →
+`agent-done` → merge closes the issue. When the agent opens the PR it
+swaps `agent-working` for `agent-done` (never before the PR exists);
+a PR that is closed without merging leaves the issue open labeled
+`agent-done`, and human triage moves it back to `agent-ready` if
+rework is needed. The four labels live in `.github/labels.yml` and
+are synced by `.github/workflows/labels.yml`
+(crazy-max/ghaction-github-labeler, `skip-delete: true`) — edit the
+YAML, never the labels by hand in the GitHub UI.
 
 ## Triage — what makes a good agent task
 
@@ -66,7 +72,8 @@ template is filled in and the task fits the shape above.
    their results), and any known limitations and follow-ups. The
    summary is a summary, not a dump — the session log never goes
    into the comment; the issue holds the story, the PR holds the
-   diff.
+   diff, then swaps `agent-working` for `agent-done` — only once 
+   the PR exists.
 5. The human reviews and merges. The issue closes at merge. The
    review starts from the summary comment, not from a bare diff.
 
@@ -94,6 +101,7 @@ the flow.
 
 - `gh issue list --label agent-ready` — the queue
 - `gh issue list --label agent-working` — in progress
+- `gh issue list --label agent-done` — PR open, awaiting review/merge
 - `gh issue list --label needs-human` — blocked
 
 A `make queue` command across repos is a later step, once the queue
@@ -111,7 +119,8 @@ the issue body as it implements and verifies it (see "Pickup" above),
 opens the PR with `Closes #N`, and comments the PR URL plus a short
 summary of the work on the issue (what changed per criterion, files
 touched, key decisions, verification, known follow-ups — a summary,
-not a dump); the drainer then checks that an
+not a dump), then swaps the label to
+`agent-done`; the drainer then checks that an
 open PR closing the issue exists, and labels `needs-human` when the
 session fails, times out, or finishes without a PR. Install and
 operate: `docs/queue-drainer.md`.
@@ -119,6 +128,6 @@ operate: `docs/queue-drainer.md`.
 ## Other repos
 
 The template and the labels copy over as-is: add
-`.github/ISSUE_TEMPLATE/agent-task.md` and the three labels to any
-repo the App is installed on. The queue is per repo — the work stays
-where the code lives.
+`.github/ISSUE_TEMPLATE/agent-task.md` and the four queue labels to
+any repo the App is installed on. The queue is per repo — the work
+stays where the code lives.

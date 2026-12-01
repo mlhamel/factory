@@ -29,6 +29,12 @@
 
 set -u
 
+# A drainer-child shell inherits QUEUE_DRAIN_SNAPSHOT=1, which makes every
+# direct `bash opencode/queue-drain.sh` invocation delete that script on exit
+# (the snapshot-exec self-cleanup trap treats $0 as the snapshot copy). Unset
+# the drainer's own snapshot plumbing so suite runs behave like a normal shell.
+unset QUEUE_DRAIN_SNAPSHOT QUEUE_DRAIN_SCRIPT
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 FILTER="${1:-}"
 OPENCODE_PIN="$(. "${ROOT}/versions.env" >/dev/null 2>&1; printf '%s' "${OPENCODE_VERSION:-unknown}")"
@@ -121,6 +127,13 @@ check_mode() {
 # --- per-case sandbox -------------------------------------------------------
 
 new_case() {
+  # A drain-pass agent session exporting the live drainer's env would make
+  # the script treat the real file as a snapshot (and rm it on exit);
+  # every case starts from a clean drainer environment.
+  unset BASH_ENV QUEUE_DRAIN_GH_APP_TOKEN QUEUE_DRAIN_LOCK_FILE \
+    QUEUE_DRAIN_LOG_DIR QUEUE_DRAIN_MODEL QUEUE_DRAIN_REPO \
+    QUEUE_DRAIN_REPO_DIR QUEUE_DRAIN_SCRIPT QUEUE_DRAIN_SNAPSHOT \
+    QUEUE_DRAIN_TIMEOUT_SECONDS
   CASE_HOME="$(mktemp -d "${TMPDIR:-/tmp}/factory-test-home.XXXXXX")"
   CASE_BIN="$(mktemp -d "${TMPDIR:-/tmp}/factory-test-bin.XXXXXX")"
   STUB_LOG="${CASE_HOME}/stub.log"
@@ -561,6 +574,9 @@ stub_gh() {
   cat > "${CASE_BIN}/gh" <<'GH_EOF'
 #!/bin/sh
 echo "gh $*" >> "$STUB_LOG"
+case "${1:-}" in
+  --version) echo "gh version ${STUB_GH_VERSION:-2.106.0}" ;;
+esac
 exit 0
 GH_EOF
   chmod +x "${CASE_BIN}/gh"
@@ -581,7 +597,8 @@ echo "gh-app-token $*" >> "$STUB_LOG"
 # the final outputs: STUB_GH_OLDEST (bare number or empty),
 # STUB_GH_BODY, STUB_GH_PR_URL, STUB_GH_COUNT_* (bare numbers for
 # --jq length). STUB_GH_BODY uses '-' (not ':-') so an explicitly empty
-# body stays empty.
+# body stays empty. STUB_GH_ARTIFACT_RC fails `issue artifact create`,
+# so cases can exercise a failed upload.
 case "$*" in
   *issue\ list*agent-ready*)
     case "$*" in
@@ -597,6 +614,9 @@ case "$*" in
   *issue\ list*needs-human*)
     printf '%s\n' "${STUB_GH_COUNT_BLOCKED:-0}"
     exit 0
+    ;;
+  *issue\ artifact\ create*)
+    exit "${STUB_GH_ARTIFACT_RC:-0}"
     ;;
   *issue\ view*)
     printf '%s' "${STUB_GH_BODY-Do the thing.}"
@@ -3303,6 +3323,23 @@ case_queue_drain_prompt_summary() {
   finish_case
 }
 
+case_queue_drain_prompt_agent_done() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  STUB_GH_OLDEST=42 STUB_GH_BODY="Ship the thing." STUB_GH_PR_URL="https://github.com/mlhamel/factory/pull/103" \
+    bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "agent-done prompt run exits 0"
+  check_contains "${STUB_LOG}" "gh-app-token gh issue edit 42 --remove-label agent-working --add-label agent-done" "the prompt names the agent-working -> agent-done swap via the App helper"
+  check_contains "${STUB_LOG}" "comment the PR URL on issue #42" "the prompt keeps the PR-URL comment requirement"
+  check_contains "${STUB_LOG}" "Apply agent-done only once the PR exists" "the prompt forbids agent-done before the PR exists"
+  check_line_order "${STUB_LOG}" "push the branch and open a pull request with Closes #42" "gh-app-token gh issue edit 42 --remove-label agent-working --add-label agent-done" "the swap instruction comes after the PR-open instruction"
+  finish_case
+}
+
 case_queue_drain_oldest_first() {
   new_case
   stub_opencode
@@ -3331,6 +3368,79 @@ case_queue_drain_agent_fails() {
   check_contains "${STUB_LOG}" "issue edit 7 --repo mlhamel/factory --remove-label agent-working --add-label needs-human" "blocks the issue"
   check_contains "${STUB_LOG}" "exited 1" "the block comment names the exit code"
   check_not_contains "${CASE_HOME}/out.log" "done:" "no done on failure"
+  finish_case
+}
+
+case_queue_drain_artifact_happy() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  STUB_GH_OLDEST=5 STUB_GH_PR_URL=https://github.com/mlhamel/factory/pull/505 \
+    bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$? stamp=""
+  check_rc 0 "${rc}" "a successful session exits 0"
+  check_contains "${STUB_LOG}" "issue artifact create 5 --repo mlhamel/factory --body-file" "attaches the session log as an issue artifact"
+  stamp="$(grep -o 'issue-5-[0-9]\{8\}-[0-9]\{6\}\.log' "${CASE_HOME}/out.log" | head -n 1)"
+  stamp="${stamp#issue-5-}"
+  stamp="${stamp%.log}"
+  if [ -z "${stamp}" ]; then
+    echo "  FAIL: the session log filename was not reported by the drain" >&2
+    CASE_FAILED=1
+  fi
+  check_contains "${STUB_LOG}" "--name Agent session log ${stamp}" "the artifact name carries the log file's stamp"
+  check_contains "${STUB_LOG}" "--body-file ${CASE_HOME}/logs/issue-5-${stamp}.log" "the uploaded artifact is the session log file"
+  check_contains "${CASE_HOME}/out.log" "session log attached as artifact" "reports the upload on success"
+  check_contains "${CASE_HOME}/out.log" "done:" "the pass still reports done"
+  finish_case
+}
+
+case_queue_drain_artifact_failed_session() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  STUB_GH_OLDEST=7 STUB_OPENCODE_RUN_RC=1 \
+    bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "a failed session still exits 0"
+  check_contains "${STUB_LOG}" "issue artifact create 7 --repo mlhamel/factory" "a failed session still gets its log attached"
+  check_contains "${STUB_LOG}" "issue edit 7 --repo mlhamel/factory --remove-label agent-working --add-label needs-human" "the failed session still blocks the issue"
+  check_not_contains "${CASE_HOME}/out.log" "WARNING" "no upload warning on a successful upload"
+  finish_case
+}
+
+case_queue_drain_artifact_upload_fails() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  STUB_GH_OLDEST=7 STUB_GH_PR_URL=https://github.com/mlhamel/factory/pull/707 STUB_GH_ARTIFACT_RC=1 \
+    bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "an artifact upload failure never fails the pass"
+  check_contains "${CASE_HOME}/out.log" "WARNING could not attach the session log" "the failed upload only warns on the journal"
+  check_contains "${CASE_HOME}/out.log" "done:" "the pass still reports done after a failed upload"
+  check_not_contains "${STUB_LOG}" "--add-label needs-human" "the issue is not blocked over a failed upload"
+  finish_case
+}
+
+case_queue_drain_gh_too_old() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  STUB_GH_VERSION=2.85.0 \
+    bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc_nonzero "${rc}" "an old gh refuses to run"
+  check_contains "${CASE_HOME}/out.log" "gh >= 2.103.0" "the refusal names the minimum gh version"
+  check_not_contains "${STUB_LOG}" "opencode run" "no session starts on an old gh"
+  check_not_contains "${STUB_LOG}" "issue edit" "no issue is touched on an old gh"
   finish_case
 }
 
@@ -3793,8 +3903,13 @@ run_case "queue-drain-snapshot" case_queue_drain_snapshot
 run_case "queue-drain-happy" case_queue_drain_happy
 run_case "queue-drain-prompt-checkboxes" case_queue_drain_prompt_checkboxes
 run_case "queue-drain-prompt-summary" case_queue_drain_prompt_summary
+run_case "queue-drain-prompt-agent-done" case_queue_drain_prompt_agent_done
 run_case "queue-drain-oldest-first" case_queue_drain_oldest_first
 run_case "queue-drain-agent-fails" case_queue_drain_agent_fails
+run_case "queue-drain-artifact-happy" case_queue_drain_artifact_happy
+run_case "queue-drain-artifact-failed-session" case_queue_drain_artifact_failed_session
+run_case "queue-drain-artifact-upload-fails" case_queue_drain_artifact_upload_fails
+run_case "queue-drain-gh-too-old" case_queue_drain_gh_too_old
 run_case "queue-drain-timeout" case_queue_drain_timeout
 run_case "queue-drain-no-pr" case_queue_drain_no_pr
 run_case "queue-drain-empty-body" case_queue_drain_empty_body

@@ -6,6 +6,13 @@ today's date and the hash of the change once committed.
 
 ## 2026-11-30
 
+- `2b6e4f2` — The drainer attaches each agent session's log to the issue as a
+  GitHub Issue Artifact (`gh issue artifact create`), for successful and failed
+  sessions alike; the artifact name `Agent session log <stamp>` correlates with
+  the log file's timestamp, a failed upload only warns on the journal (the pass
+  never flips because of it), and `gh < 2.103.0` fails fast in `check_prereqs`.
+  Four new shell cases; `docs/queue-drainer.md` updated.
+
 - `104d518` — Stage 2 of the task queue is built: the drainer
   (`opencode/queue-drain.sh` + systemd service + timer, a pass every 15 min on
   the PC) picks up the oldest `agent-ready` issue, claims it (`agent-working`),
@@ -66,6 +73,20 @@ today's date and the hash of the change once committed.
   `docs/web-ui.md` documents install, laptop access, password rotation and the
   tailnet-only security notes. Machine side still to do: deploy on the PC and
   confirm a session with a `todowrite` shows its todos in the web UI.
+- `adfbe65` — The task queue gets its fourth label: `agent-done` (#1d76db),
+  applied by the agent itself the moment its PR is open
+  (`gh-app-token gh issue edit N --remove-label agent-working --add-label agent-done`).
+  The label names the agent's state — "finished, awaiting review/merge" — not
+  the task's final state: the issue still closes at merge, the drainer never
+  merges, and `agent-done` is never applied before a PR exists (an agent that
+  never opens one keeps `agent-working`, or the drainer moves it to
+  `needs-human`). `build_prompt` commands the swap; `docs/agent-queue.md`,
+  `docs/queue-drainer.md` and the SKILL describe the four-label lifecycle; the
+  labels workflow creates the label automatically after merge. The shell suite
+  grows to 154 cases, and its cases now unset `BASH_ENV` + the `QUEUE_DRAIN_*`
+  vars at start — sessions spawned by the live drainer inherit
+  `QUEUE_DRAIN_SNAPSHOT=1`, so the snapshot trap deleted the script under test
+  mid-suite (18 cascading 127-failures, root-caused via xtrace).
 
 ## 2026-11-29
 
