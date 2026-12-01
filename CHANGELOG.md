@@ -6,6 +6,13 @@ today's date and the hash of the change once committed.
 
 ## 2026-11-30
 
+- `2b6e4f2` — The drainer attaches each agent session's log to the issue as a
+  GitHub Issue Artifact (`gh issue artifact create`), for successful and failed
+  sessions alike; the artifact name `Agent session log <stamp>` correlates with
+  the log file's timestamp, a failed upload only warns on the journal (the pass
+  never flips because of it), and `gh < 2.103.0` fails fast in `check_prereqs`.
+  Four new shell cases; `docs/queue-drainer.md` updated.
+
 - `104d518` — Stage 2 of the task queue is built: the drainer
   (`opencode/queue-drain.sh` + systemd service + timer, a pass every 15 min on
   the PC) picks up the oldest `agent-ready` issue, claims it (`agent-working`),
