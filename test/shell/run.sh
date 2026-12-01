@@ -616,7 +616,9 @@ echo "gh-app-token $*" >> "$STUB_LOG"
 # (searched PR as newline-separated url/state/createdAt/mergedAt),
 # STUB_GH_API_TIME (needs-human timeline event) and STUB_GH_VIEW_RC
 # (issue view exit). STUB_GH_CLAIM_AGE answers the claim-comment age
-# probe (default -1, none found), STUB_GH_REAP_EDIT_RC fails the reap
+# probe (default -1, none found), STUB_GH_WORKING_LABEL_AGE the
+# agent-working label-event probe (default unset, none found),
+# STUB_GH_REAP_EDIT_RC fails the reap
 # relabel (default 0), and STUB_PGREP_RC fakes the live-session probe's
 # verdict (default 1, none).
 case "$*" in
@@ -642,6 +644,10 @@ case "$*" in
     ;;
   *api*timeline*)
     printf '%s\n' "${STUB_GH_API_TIME-}"
+    exit 0
+    ;;
+  *issues*events*)
+    printf '%s\n' "${STUB_GH_WORKING_LABEL_AGE-}"
     exit 0
     ;;
   *issue\ list*agent-ready*)
@@ -4035,8 +4041,48 @@ case_queue_drain_reap_no_evidence() {
   local rc=$?
   check_rc 0 "${rc}" "a pass with no evidence still exits 0"
   check_contains "${STUB_LOG}" "gh-app-token gh issue view 7 --repo mlhamel/factory --json comments" "the claim-comment fallback is consulted without a log"
-  check_contains "${CASE_HOME}/out.log" "reap: issue #7 has no session log and no claim comment — leaving it alone" "no log plus no claim comment never reaps"
+  check_contains "${STUB_LOG}" "api repos/mlhamel/factory/issues/7/events" "the label-event last resort is consulted without a log or comment"
+  check_contains "${CASE_HOME}/out.log" "reap: issue #7 has no session log, no claim comment and no agent-working label event — leaving it alone" "no evidence at all never reaps"
   check_not_contains "${STUB_LOG}" "issue edit 7" "no evidence reaps nothing"
+  finish_case
+}
+
+case_queue_drain_reap_label_event() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  stub_pgrep
+  drain_env
+  STUB_GH_COUNT_WORKING=7 \
+    STUB_GH_WORKING_LABEL_AGE="$(( $(date +%s) - 10800 ))" \
+    bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "a pass reaping on the label event still exits 0"
+  check_line_order "${STUB_LOG}" "issue edit 7" "issue comment 7" "the reap comment follows the relabel"
+  check_contains "${STUB_LOG}" "Queue drainer reap: session gone, claim labeled since" "the reap comment names the label event as evidence"
+  check_contains "${CASE_HOME}/out.log" "reap: issue #7 relabeled needs-human" "a three-hour-old label event reaps without log or comment"
+  check_not_contains "${CASE_HOME}/out.log" "leaving it alone" "the fallback never leaves a stale claim hanging"
+  finish_case
+}
+
+case_queue_drain_reap_label_event_pages() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  stub_pgrep
+  drain_env
+  STUB_GH_COUNT_WORKING=7 \
+    STUB_GH_WORKING_LABEL_AGE="$(( $(date +%s) - 10000 ))
+$(( $(date +%s) - 10 ))
+$(( $(date +%s) - 9800 ))" \
+    bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "a pass with a fresh label event on a middle page still exits 0"
+  check_contains "${CASE_HOME}/out.log" "reap: issue #7 quiet " "the label-event path is the one consulted"
+  check_contains "${CASE_HOME}/out.log" "under the stale threshold" "the label-event max is global, not the last page's max"
+  check_not_contains "${STUB_LOG}" "issue edit 7" "a fresh label event on a middle page reaps nothing"
   finish_case
 }
 
@@ -4417,6 +4463,8 @@ run_case "queue-drain-reap-threshold-env" case_queue_drain_reap_threshold_env
 run_case "queue-drain-reap-pgrep-missing" case_queue_drain_reap_pgrep_missing
 run_case "queue-drain-reap-bad-threshold" case_queue_drain_reap_bad_threshold
 run_case "queue-drain-reap-no-evidence" case_queue_drain_reap_no_evidence
+run_case "queue-drain-reap-label-event" case_queue_drain_reap_label_event
+run_case "queue-drain-reap-label-event-pages" case_queue_drain_reap_label_event_pages
 run_case "queue-drain-reap-unresolvable-claim" case_queue_drain_reap_unresolvable_claim
 run_case "queue-drain-reap-edit-fails" case_queue_drain_reap_edit_fails
 run_case "queue-drain-reap-nonnumeric" case_queue_drain_reap_nonnumeric
