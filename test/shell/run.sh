@@ -3467,7 +3467,7 @@ case_queue_drain_happy() {
   check_contains "${STUB_LOG}" "Fix the flaky test." "the prompt carries the issue body"
   check_contains "${STUB_LOG}" "pr list" "verifies a closing PR was opened"
   check_contains "${CASE_HOME}/out.log" "issue #42 done: https://github.com/mlhamel/factory/pull/99" "reports the PR"
-  check_not_contains "${STUB_LOG}" "remove-label agent-working --add-label needs-human" "no block on the happy path"
+  check_not_contains "${STUB_LOG}" "--repo mlhamel/factory --remove-label agent-working --add-label needs-human" "no block on the happy path"
   ls "${CASE_HOME}/logs" > "${CASE_HOME}/ls.log" 2>/dev/null
   check_contains "${CASE_HOME}/ls.log" "issue-42-" "one log file per drained issue"
   finish_case
@@ -3549,6 +3549,31 @@ case_queue_drain_prompt_discovery() {
   check_contains "${STUB_LOG}" "agent-task template (Context, Task, Acceptance criteria, Constraints, Out of scope)" "the discovery issue follows the agent-task template"
   check_contains "${STUB_LOG}" "the context (what was found, where, how to reproduce), the impact, and a concrete suggestion" "the discovery issue carries repro context, impact, and a suggestion"
   check_contains "${STUB_LOG}" "Create it WITHOUT labels — triage owns labels" "discovery issues are created unlabeled for triage"
+  finish_case
+}
+
+case_queue_drain_prompt_question() {
+  new_case
+  stub_opencode
+  stub_gh
+  stub_gh_app_token
+  drain_env
+  STUB_GH_OLDEST=42 STUB_GH_BODY="Ship the thing." \
+    bash "${ROOT}/opencode/queue-drain.sh" run > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "question-prompt run exits 0"
+  check_contains "${STUB_LOG}" "Never use the interactive question tool in a session" "the prompt forbids the interactive question tool outright"
+  check_contains "${STUB_LOG}" "the run is headless and the attempt is always cancelled" "the prompt explains why the tool cannot work"
+  check_contains "${STUB_LOG}" "Ask a question only when the answer materially changes the implementation and cannot be reasonably assumed" "the prompt defines the bar for asking"
+  check_contains "${STUB_LOG}" "assume the reasonable default, state the assumption in the summary, and let the review loop (see #91) correct it" "the assume-and-state fallback stays for everything else"
+  check_contains "${STUB_LOG}" "post ONE question comment on issue #42 — never one comment per question" "all open questions are batched into one comment"
+  check_contains "${STUB_LOG}" "starts with **Question for the human:**" "the question comment carries the marker"
+  check_contains "${STUB_LOG}" "numbers the open questions" "the question comment numbers its questions"
+  check_contains "${STUB_LOG}" "options (A/B, with what each implies) when there are any" "the question comment carries the options"
+  check_contains "${STUB_LOG}" "states what you will do once answered" "the question comment carries the next step"
+  check_contains "${STUB_LOG}" "push your dated topic branch first (the WIP is not lost), then post ONE question comment on issue #42" "the WIP branch is pushed before the question goes out"
+  check_contains "${STUB_LOG}" "references the pushed branch. Then relabel: gh-app-token gh issue edit 42 --remove-label agent-working --add-label needs-human" "the comment references the branch, then the needs-human relabel follows"
+  check_contains "${STUB_LOG}" "Do not loop on the answer, do not merge, do not open a pull request for unfinished work" "the prompt stops the agent after asking"
   finish_case
 }
 
@@ -3760,7 +3785,7 @@ case_queue_drain_artifact_upload_fails() {
   check_rc 0 "${rc}" "an artifact upload failure never fails the pass"
   check_contains "${CASE_HOME}/out.log" "WARNING could not attach the session log" "the failed upload only warns on the journal"
   check_contains "${CASE_HOME}/out.log" "done:" "the pass still reports done after a failed upload"
-  check_not_contains "${STUB_LOG}" "--add-label needs-human" "the issue is not blocked over a failed upload"
+  check_not_contains "${STUB_LOG}" "--repo mlhamel/factory --remove-label agent-working --add-label needs-human" "the issue is not blocked over a failed upload"
   finish_case
 }
 
@@ -5184,6 +5209,7 @@ run_case "queue-drain-prompt-checkboxes" case_queue_drain_prompt_checkboxes
 run_case "queue-drain-prompt-summary" case_queue_drain_prompt_summary
 run_case "queue-drain-prompt-agent-done" case_queue_drain_prompt_agent_done
 run_case "queue-drain-prompt-discovery" case_queue_drain_prompt_discovery
+run_case "queue-drain-prompt-question" case_queue_drain_prompt_question
 run_case "queue-drain-oldest-first" case_queue_drain_oldest_first
 run_case "queue-drain-rebase-clean" case_queue_drain_rebase_clean
 run_case "queue-drain-rebase-conflict" case_queue_drain_rebase_conflict

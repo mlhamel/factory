@@ -111,6 +111,30 @@ a PR opens — never a plain `--force`. It labels the issue
 it when the session fails outright); the human moves it back to
 `agent-ready` once the missing piece is supplied.
 
+## Questions
+
+Sessions run headless, so the interactive question tool cannot work —
+the attempt is always cancelled. When a question blocks the work
+anyway, the bar decides: ask only when the answer materially changes
+the implementation and cannot be reasonably assumed. Everything else
+keeps the fallback — assume the reasonable default, state the
+assumption in the summary comment, and let the review loop correct the
+wrong guess.
+
+A question that meets the bar goes out as ONE comment on the issue: it
+starts with `**Question for the human:**`, numbers the open questions
+(a batch — never one comment per question), gives each the options
+(A/B, with what each implies) when there are any, and states what the
+agent will do once answered. Before commenting, the agent pushes its
+WIP branch (the work is not lost) and references it in the comment,
+then labels the issue `needs-human` and stops — no looping on the
+answer, no PR for unfinished work.
+
+The resume side composes with the drainer's `resume` subcommand: the
+human answers in the question thread on the issue, and a resume
+session carries the question and the answer thread in its prompt — the
+agent reads the issue comments — and continues on the same WIP branch.
+
 ## Discoveries
 
 Working a task puts the agent closer to the code than triage ever gets,
