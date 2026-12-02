@@ -295,7 +295,7 @@ check_queue_drain() {
   result="$(systemctl --user show opencode-queue-drain.service -p Result --value 2>/dev/null || true)"
   result="${result:-never ran}"
   if [ "${timer_state}" = "active" ]; then
-    row ok "queue drain" "timer active (a pass every 15 min) · last run ${result}"
+    row ok "queue drain" "timer active (a pass every 5 min) · last run ${result}"
   else
     row warn "queue drain" "timer ${timer_state} · last run ${result} — re-run: make queue-drain-install"
   fi

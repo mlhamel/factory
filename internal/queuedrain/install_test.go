@@ -116,7 +116,7 @@ func TestInstallRendersUnitsGoldenVsSed(t *testing.T) {
 		t.Fatalf("hint: want empty, got %q", hint)
 	}
 	want := fmt.Sprintf(
-		"queue-drain: installed — the timer runs a pass every 15 minutes\n"+
+		"queue-drain: installed — the timer runs a pass every 5 minutes\n"+
 			"queue-drain: repo mlhamel/factory, checkout %s\n"+
 			"queue-drain: watch it: journalctl --user -u opencode-queue-drain.service -f\n"+
 			"queue-drain: run one pass now: make queue-drain\n", e.RepoDir)

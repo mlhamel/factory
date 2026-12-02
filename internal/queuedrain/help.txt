@@ -1,5 +1,5 @@
 # factory queue-drain — the agent task queue drainer. A systemd timer
-# runs `factory queue-drain run` every 15 minutes on the PC: it takes the
+# runs `factory queue-drain run` every 5 minutes on the PC: it takes the
 # oldest issue labeled `agent-ready`, claims it (`agent-working`), and
 # launches one headless `opencode run` session for it — one task at a
 # time, behind a lock, with a timeout. The agent session pushes its

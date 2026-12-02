@@ -69,7 +69,7 @@ func Install(e *Env) (string, string, error) {
 		return "", "", err
 	}
 	out := fmt.Sprintf(
-		"queue-drain: installed — the timer runs a pass every 15 minutes\n"+
+		"queue-drain: installed — the timer runs a pass every 5 minutes\n"+
 			"queue-drain: repo %s, checkout %s\n"+
 			"queue-drain: watch it: journalctl --user -u %s -f\n"+
 			"queue-drain: run one pass now: make queue-drain\n", repo, e.RepoDir, serviceName)

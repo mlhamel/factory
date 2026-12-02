@@ -186,7 +186,7 @@ runs on more than this repo.
 ## Stage 2: the drainer
 
 Built (PR `feat/queue-drainer-2026-11-30`): a systemd timer on the PC
-runs `opencode/queue-drain.sh run` every 15 minutes. Each pass takes
+runs `opencode/queue-drain.sh run` every 5 minutes. Each pass takes
 the oldest `agent-ready` issue, claims it (`agent-working` +
 comment), and launches one headless `opencode run` session in the
 repo — one task at a time, behind a lock, with a 1-hour timeout. The
