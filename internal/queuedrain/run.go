@@ -134,6 +134,7 @@ func claimDrainTasks(e *Env, repo string, say func(string)) ([]*drainTask, error
 				slot.Close()
 				return tasks, err
 			}
+			slot.Close()
 			continue
 		}
 		if err := claimIssue(e, repo, n); err != nil {
@@ -185,10 +186,10 @@ func runDrainTasks(e *Env, repo string, tasks []*drainTask, secs int, say func(s
 	var wg sync.WaitGroup
 	for i, t := range tasks {
 		wg.Add(1)
-		go func() {
+		go func(i int, t *drainTask) {
 			defer wg.Done()
 			errs[i] = runDrainTask(e, repo, t, secs, say)
-		}()
+		}(i, t)
 	}
 	wg.Wait()
 	for _, err := range errs {
