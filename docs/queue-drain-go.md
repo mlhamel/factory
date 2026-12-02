@@ -4,9 +4,10 @@ The spike for issue #98 put a working read-only slice of the drainer
 (`status` + `list`) in Go next to `opencode/queue-drain.sh`, verified
 byte for byte against the shell on the real repo. Phase 2 (#108)
 landed the next slice — `show`, `logs` and `clean --dry` — under the
-same model. This document is the answer to the rest of #98: the
-command inventory, the cutover path, the test strategy, the effort
-estimate and the go/no-go call.
+same model, then phase 3 (#108) landed the side-effect commands
+`clean --apply`, `install` and `uninstall`. This document is the
+answer to the rest of #98: the command inventory, the cutover path,
+the test strategy, the effort estimate and the go/no-go call.
 
 ## What the spike delivered
 
@@ -54,7 +55,7 @@ immediately. Native JSON parsing is a later cleanup (see cutover).
   (exit-code parity plus a parent-survival regression test). Output
   before the signal (resolution line plus tail's streamed window)
   is identical byte for byte.
-- `clean --apply` refuses with exit 2 (`NotImplementedError`) but
+- `clean --apply` refused with exit 2 (`NotImplementedError`) but
   only after prereqs, the repo and the argument loop resolve — so
   unknown arguments still die exit 1 first, matching the shell's
   parse order.
@@ -62,6 +63,26 @@ immediately. Native JSON parsing is a later cleanup (see cutover).
   `jqClaimAge`, `jqWorkingLabel`, …); tests run the real `jq` against
   fixture payloads and assert the exact `gh` command lines, so the
   API layer stays pinned rather than mocked.
+
+## What phase 3 delivers
+
+- `clean --apply`, `install` and `uninstall` ported with their
+  dispatcher wiring and hermetic tests; the not-implemented stubs are
+  gone (only `run`/`review` remain), still zero external dependencies
+  (no `go.sum`).
+- `clean --apply` takes the same flock as the shell before sweeping,
+  then reaps mutatively: label flip `agent-working` → `needs-human`
+  plus the warning comment, with the failure contract that a
+  relabel that fails reaps as a WARNING line and never comments.
+- `install`/`uninstall` keep the shell's surface: full
+  `check_prereqs`, the systemctl-missing hand-copy message, the
+  `repo_slug` fallback message, mkdir of the unit/log/lock dirs,
+  propagated systemd failures, the four stdout lines, the linger
+  stderr hint with the `USER` → `id -un` fallback, and uninstall's
+  swallowed errors. The unit + timer rendering is byte-verified by a
+  golden-diff test against the real `sed` (same replacement the
+  shell does, including literal `&` roots), not against a copy of
+  the expectations.
 
 ## Command inventory as of master
 
@@ -72,13 +93,13 @@ these entry points:
 | ----------- | --------------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | run         | `cmd_run`       | no     | one drain pass: lock, reap stale claims (`reap_stale_issues`, `reap_issue`), claim oldest `agent-ready`, launch headless `opencode run`, swap to `agent-done` when the PR is open |
 | review      | `cmd_review`    | no     | relaunch a review session on an open queue PR (PR=#); watermark via `review-state.json` (`review_watermark`, `review_advance`, #91)                                               |
-| install     | `cmd_install`   | no     | render systemd user unit + timer from templates                                                                                                                                   |
+| install     | `cmd_install`   | yes    | render systemd user unit + timer from templates (prereqs, repo slug, linger hint; golden-diff vs sed)                                                                             |
 | status      | `cmd_status`    | yes    | timer state + queue counts                                                                                                                                                        |
-| uninstall   | `cmd_uninstall` | no     | remove the unit and timer                                                                                                                                                         |
+| uninstall   | `cmd_uninstall` | yes    | remove the unit and timer (disable + daemon-reload, errors swallowed like the shell)                                                                                              |
 | list        | `cmd_list`      | yes    | one row per working/done/broken issue                                                                                                                                             |
 | logs        | `cmd_logs`      | yes    | `tail -f` the newest or per-issue log (exec'd tail; SIGINT/SIGTERM forwarded to tail → 128+sig, no tail → 127)                                                                    |
 | show        | `cmd_show`      | yes    | everything the drainer knows about one issue (jq row + pr + labels + log tail)                                                                                                    |
-| clean       | `cmd_clean`     | dry    | prune stale artifacts (`--apply` gates writes); dry run ported, `--apply` exits 2 not-implemented after prereqs                                                                   |
+| clean       | `cmd_clean`     | yes    | prune stale artifacts (`--apply` gates writes); dry + apply ported (same flock, mutative reap, WARNING on relabel failure)                                                        |
 | (none/help) | `usage`         | yes    | help = embedded text, byte-identical                                                                                                                                              |
 
 `check_prereqs` (opencode → gh → gh ≥ 2.103.0 → token helper) is
@@ -95,12 +116,12 @@ shell drainer stays the production one until the last phase.
 1. Read-only slice (done): `status`, `list`, help, prereq checks.
    Never wired into the timer.
 2. Read-only remainder (done, #108): `show`, `logs`, `clean --dry`.
-   Each landed with its byte-parity cases and Go tests; `clean --apply`
-   already refuses with exit 2 until phase 3 ports it.
-3. Side-effect commands: `clean --apply`, `install`, `uninstall` —
-   the systemd templates must be rendered byte-faithfully; verify by
-   diffing the rendered files against the shell's, not by running the
-   units.
+   Each landed with its byte-parity cases and Go tests.
+3. Side-effect commands (done, #108): `clean --apply`, `install`,
+   `uninstall` — the systemd templates are rendered byte-faithfully,
+   verified by diffing the rendered files against the shell's sed
+   output (golden test, including `&` in the root path), not by
+   running the units.
 4. The state machine: `run`, `reap`, `review`. Port reap first
    (pure state over log files and labels), then the claim/launch
    loop, then the review watermark. During this phase CI runs both

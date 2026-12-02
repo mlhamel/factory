@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"os"
 
@@ -32,16 +31,24 @@ func Run(argv []string, self string, e *queuedrain.Env) (string, string, int) {
 	case "clean":
 		out, err := queuedrain.Clean(e, argv[1:])
 		if err != nil {
-			var refuse queuedrain.NotImplementedError
-			if errors.As(err, &refuse) {
-				return "", dieStderr(err), 2
-			}
 			return "", dieStderr(err), 1
 		}
 		return out, "", 0
 	case "logs":
 		return runLogs(e, argv[1:])
-	case "run", "review", "install", "uninstall":
+	case "install":
+		out, hint, err := queuedrain.Install(e)
+		if err != nil {
+			return "", dieStderr(err), 1
+		}
+		return out, hint, 0
+	case "uninstall":
+		out, err := queuedrain.Uninstall(e)
+		if err != nil {
+			return "", dieStderr(err), 1
+		}
+		return out, "", 0
+	case "run", "review":
 		return "", fmt.Sprintf("queue-drain: %s is not implemented in the Go spike — use opencode/queue-drain.sh\n", cmd), 2
 	case "-h", "--help":
 		return queuedrain.Help(), "", 0
