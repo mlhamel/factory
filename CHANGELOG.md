@@ -9,6 +9,16 @@ reference the committing hash, newest commit first within a section.
 
 ## 2026-12-01
 
+- `f30aa1d` — Queue-drainer Go port, phase 4b: the review pass moves to Go
+  with byte parity against the shell — the manual `queue-drain review <PR>`
+  command (prereqs, repo, not-open warning, drain lock, checkout sync),
+  human-input collection over the review TSV (bash `IFS=$'\t' read -r`
+  tab-collapse emulated exactly), the entries text and the review prompt
+  (locked goldens generated from the real shell), review_launch and
+  review_pass_once wired into the run pass (after reap, before pickup).
+  New env: `QUEUE_DRAIN_BOT_USER` and `QUEUE_DRAIN_REVIEW_STATE_FILE`. The
+  shell drainer stays the production binary until the step-5 cutover. (#108)
+
 - `57acf09` — Makefile: `make lint` (gofmt check + go vet, local parity with the
   go job in .github/workflows/lint.yml, since prek has no Go hooks) and
   `go test ./...` inside `make test`, so the full Go suite no longer runs
