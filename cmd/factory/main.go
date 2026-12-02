@@ -75,9 +75,16 @@ func runQueueDrain(e *queuedrain.Env, args []string, self string) (string, strin
 		}
 		return out, "", 0
 	case "run":
+		live := e.Progress == nil
+		if live {
+			e.Progress = os.Stdout
+		}
 		out, err := queuedrain.Run(e)
 		if err != nil {
 			return "", dieStderr(err), 1
+		}
+		if live {
+			return "", "", 0
 		}
 		return out, "", 0
 	case "review":

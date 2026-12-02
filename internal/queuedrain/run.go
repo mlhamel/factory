@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,32 +23,41 @@ func Run(e *Env) (string, error) {
 	if !ok {
 		return "", dieError{msg: "cannot determine the repo — set QUEUE_DRAIN_REPO=owner/repo"}
 	}
+
+	var b strings.Builder
+	say := func(s string) {
+		b.WriteString(s)
+		if e.Progress != nil {
+			_, _ = io.WriteString(e.Progress, s)
+		}
+	}
+
 	lock, err := acquireDrainLock(e)
 	if err != nil {
 		return "", err
 	}
 	if lock == nil {
-		return "queue-drain: another drain is running — skipping this pass\n", nil
+		say("queue-drain: another drain is running — skipping this pass\n")
+		return b.String(), nil
 	}
 	defer lock.Close()
 
-	var b strings.Builder
 	out, synced := syncCheckout(e)
-	b.WriteString(out)
+	say(out)
 	if !synced {
-		b.WriteString("queue-drain: checkout not ready — skipping this pass\n")
+		say("queue-drain: checkout not ready — skipping this pass\n")
 		return b.String(), nil
 	}
-	b.WriteString(rebaseOpenPrs(e, repo))
-	b.WriteString(reapStaleIssues(e, repo, "apply"))
+	say(rebaseOpenPrs(e, repo))
+	say(reapStaleIssues(e, repo, "apply"))
 
 	reviewOut, launched, err := reviewPassOnce(e, repo, effectiveTimeout(e))
-	b.WriteString(reviewOut)
+	say(reviewOut)
 	if err != nil {
 		return b.String(), err
 	}
 	if launched {
-		b.WriteString("queue-drain: review pass launched a session — skipping new issue pickup until the next pass\n")
+		say("queue-drain: review pass launched a session — skipping new issue pickup until the next pass\n")
 		return b.String(), nil
 	}
 
@@ -58,10 +68,10 @@ func Run(e *Env) (string, error) {
 		return b.String(), err
 	}
 	if n == "" {
-		b.WriteString("queue-drain: queue empty — nothing to drain\n")
+		say("queue-drain: queue empty — nothing to drain\n")
 		return b.String(), nil
 	}
-	b.WriteString(fmt.Sprintf("queue-drain: draining issue #%s\n", n))
+	say(fmt.Sprintf("queue-drain: draining issue #%s\n", n))
 
 	body, err := ghFatal(e, "issue", "view", n, "--repo", repo, "--json", "body", "--jq", ".body")
 	if err != nil {
@@ -82,25 +92,25 @@ func Run(e *Env) (string, error) {
 	stamp := time.Now().Format("20060102-150405")
 	logFile := filepath.Join(e.LogDir, fmt.Sprintf("issue-%s-%s.log", n, stamp))
 	prompt := buildPrompt(repo, n, body)
-	b.WriteString(fmt.Sprintf("queue-drain: agent session for #%s — log: %s\n", n, logFile))
+	say(fmt.Sprintf("queue-drain: agent session for #%s — log: %s\n", n, logFile))
 
 	secs := effectiveTimeout(e)
 	rc, err := sessionRun(e, logFile, prompt, secs)
 	if err != nil {
 		return b.String(), err
 	}
-	b.WriteString(uploadSessionLog(e, repo, n, logFile, stamp))
+	say(uploadSessionLog(e, repo, n, logFile, stamp))
 	if _, err := runOut("git", "-C", e.RepoDir, "checkout", "master"); err != nil {
-		b.WriteString("queue-drain: could not return to master — the next pass will skip until the tree is clean\n")
+		say("queue-drain: could not return to master — the next pass will skip until the tree is clean\n")
 	}
 	if rc != 0 {
 		reason := fmt.Sprintf("the agent session exited %d — see %s", rc, logFile)
 		if rc == 124 {
 			reason = fmt.Sprintf("the agent session timed out after %ds — see %s", secs, logFile)
 		}
-		b.WriteString(fmt.Sprintf("queue-drain: issue #%s failed: %s\n", n, reason))
+		say(fmt.Sprintf("queue-drain: issue #%s failed: %s\n", n, reason))
 		if tail := query("tail", "-n", "20", logFile); tail != "" {
-			b.WriteString(tail + "\n")
+			say(tail + "\n")
 		}
 		if err := blockIssue(e, repo, n, reason); err != nil {
 			return b.String(), err
@@ -117,13 +127,13 @@ func Run(e *Env) (string, error) {
 	first, _, _ := strings.Cut(prURL, "\n")
 	if first == "" {
 		reason := fmt.Sprintf("the agent session finished but no open PR with Closes #%s was found — see %s", n, logFile)
-		b.WriteString(fmt.Sprintf("queue-drain: issue #%s: %s\n", n, reason))
+		say(fmt.Sprintf("queue-drain: issue #%s: %s\n", n, reason))
 		if err := blockIssue(e, repo, n, reason); err != nil {
 			return b.String(), err
 		}
 		return b.String(), nil
 	}
-	b.WriteString(fmt.Sprintf("queue-drain: issue #%s done: %s\n", n, first))
+	say(fmt.Sprintf("queue-drain: issue #%s done: %s\n", n, first))
 	return b.String(), nil
 }
 

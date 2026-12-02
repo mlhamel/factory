@@ -1,6 +1,7 @@
 package queuedrain
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -30,6 +31,7 @@ type Env struct {
 	Model           string
 	BotUser         string
 	ReviewStateFile string
+	Progress        io.Writer
 }
 
 func (e *Env) timeoutSeconds() string {

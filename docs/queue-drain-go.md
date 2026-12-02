@@ -159,6 +159,14 @@ these entry points:
 ported. Pending work touching the inventory: the `resume` command
 proposed in #95 would slot into run's claim path as its input.
 
+`run` streams its report lines to stdout as they happen, restoring the
+live behavior the shell drainer had: every phase line is written to
+`Env.Progress` the moment it is produced and still lands in the
+returned report. The `run` CLI entry wires `os.Stdout` into
+`Env.Progress` and then returns an empty result to avoid printing the
+blob twice; library callers (nil `Progress`) keep returning the full
+report unchanged.
+
 ## Cutover strategy
 
 Same CLI contract throughout: same flags, same exit codes
