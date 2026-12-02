@@ -24,6 +24,10 @@ func ghQuery(e *Env, args ...string) string {
 	return out
 }
 
+func ghAppCombined(e *Env, args ...string) (string, error) {
+	return runCombined(e.TokenBin, append([]string{"gh"}, args...)...)
+}
+
 func checkPrereqs(e *Env) error {
 	if !lookPath("opencode") {
 		return errors.New("opencode not installed — re-run: make opencode-install")

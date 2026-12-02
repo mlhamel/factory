@@ -11,6 +11,11 @@ func runOut(name string, args ...string) (string, error) {
 	return strings.TrimRight(string(out), "\n"), err
 }
 
+func runCombined(name string, args ...string) (string, error) {
+	out, err := exec.Command(name, args...).CombinedOutput()
+	return strings.TrimRight(string(out), "\n"), err
+}
+
 func query(name string, args ...string) string {
 	out, _ := runOut(name, args...)
 	return out

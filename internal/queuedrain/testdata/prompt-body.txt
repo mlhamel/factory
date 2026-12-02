@@ -1,0 +1,7 @@
+## Goal
+
+- implement the thing
+
+## Acceptance criteria
+- [x] done part
+- [ ] todo part with `backtick` and $(touch /tmp/opencode/pwned-check)

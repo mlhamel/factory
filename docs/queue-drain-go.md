@@ -84,6 +84,25 @@ immediately. Native JSON parsing is a later cleanup (see cutover).
   shell does, including literal `&` roots), not against a copy of
   the expectations.
 
+## What phase 4a delivers
+
+- `run` ported with its full drain pass, byte-parity against the
+  shell: config die (`QUEUE_DRAIN_REPO` unset and no remote), the
+  flock (busy → skip line), the checkout sync over the real git
+  surface (remote, branch, fetch, dirty tree, HEAD vs origin/master,
+  fast-forward pull — each failure prints the shell's reason line,
+  then `Run` adds its own `checkout not ready` line), the phase-3
+  mutative reap inside the lock, the empty-body block, the headless
+  `opencode run` launch, the session-log upload before the rc check
+  (a failed upload is a WARNING line, never blocks the pass), the
+  return to master, the timed-out 124 path, and the PR-open →
+  `agent-done` swap.
+- `QUEUE_DRAIN_TIMEOUT_SECONDS` is honored per pass; an invalid or
+  non-positive value falls back to 3600 (`effectiveTimeout`,
+  run.go), matching the shell's one-hour default.
+- `review` stays a stub in this phase: the not-implemented notice
+  and exit 2 until phase 4b ports the watermark.
+
 ## Command inventory as of master
 
 `opencode/queue-drain.sh` (1,322 lines) dispatches nine commands over
@@ -91,8 +110,8 @@ these entry points:
 
 | command     | entry           | ported | notes                                                                                                                                                                             |
 | ----------- | --------------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| run         | `cmd_run`       | no     | one drain pass: lock, reap stale claims (`reap_stale_issues`, `reap_issue`), claim oldest `agent-ready`, launch headless `opencode run`, swap to `agent-done` when the PR is open |
-| review      | `cmd_review`    | no     | relaunch a review session on an open queue PR (PR=#); watermark via `review-state.json` (`review_watermark`, `review_advance`, #91)                                               |
+| run         | `cmd_run`       | yes    | one drain pass: flock, checkout sync (`syncCheckout`), phase-3 reap inside the lock, empty-body block, headless `opencode run`, upload log before the rc check, return to master, PR-open → `agent-done`; timeout invalid/≤0 → 3600 |
+| review      | `cmd_review`    | no     | relaunch a review session on an open queue PR (PR=#); watermark via `review-state.json` (`review_watermark`, `review_advance`, #91); Go side is a stub (notice + exit 2) until 4b  |
 | install     | `cmd_install`   | yes    | render systemd user unit + timer from templates (prereqs, repo slug, linger hint; golden-diff vs sed)                                                                             |
 | status      | `cmd_status`    | yes    | timer state + queue counts                                                                                                                                                        |
 | uninstall   | `cmd_uninstall` | yes    | remove the unit and timer (disable + daemon-reload, errors swallowed like the shell)                                                                                              |

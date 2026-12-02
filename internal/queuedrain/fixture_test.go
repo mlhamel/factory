@@ -13,7 +13,28 @@ const ghStubBody = `if [ "$1" = "--version" ]; then
   exit 0
 fi
 if [ -n "$GH_STUB_LOG" ]; then echo "gh $*" >> "$GH_STUB_LOG"; fi
+if [ "$1" = "issue" ] && [ "$2" = "artifact" ]; then
+  exit ${GH_STUB_ARTIFACT_RC:-0}
+fi
 if [ "$1" = "pr" ]; then
+  fields=""
+  prev=""
+  for a in "$@"; do
+    case "$prev" in
+      --json) fields="$a" ;;
+    esac
+    prev="$a"
+  done
+  case "${fields:-}" in
+    body,url)
+      printf '%s\n' "${GH_STUB_PR_URL:-}"
+      exit 0
+      ;;
+    number,headRefName*)
+      printf '%s\n' "${GH_STUB_QUEUE_PRS:-}"
+      exit 0
+      ;;
+  esac
   search=""
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -111,9 +132,46 @@ if [ "$1 $2" = "--user show" ]; then
   exit 0
 fi`
 
-const gitStubBody = `if [ "$4" = "get-url" ]; then
-  echo "$GIT_STUB_URL"
-fi`
+const gitStubBody = `if [ -n "$GIT_STUB_LOG" ]; then echo "git $*" >> "$GIT_STUB_LOG"; fi
+case "${3:-}" in
+  remote)
+    if [ -n "$GIT_STUB_URL" ]; then
+      echo "$GIT_STUB_URL"
+      exit 0
+    fi
+    exit 1
+    ;;
+  rev-parse)
+    case "${4:-}" in
+      --abbrev-ref)
+        echo "${GIT_STUB_BRANCH:-master}"
+        ;;
+      HEAD)
+        if [ -n "$GIT_STUB_HEAD_RC" ]; then
+          exit "$GIT_STUB_HEAD_RC"
+        fi
+        echo "${GIT_STUB_HEAD:-}"
+        ;;
+      origin/master)
+        echo "${GIT_STUB_UPSTREAM:-}"
+        ;;
+    esac
+    ;;
+  fetch)
+    exit "${GIT_STUB_FETCH_RC:-0}"
+    ;;
+  pull)
+    exit "${GIT_STUB_PULL_RC:-0}"
+    ;;
+  status)
+    echo "$GIT_STUB_STATUS"
+    exit 0
+    ;;
+  checkout)
+    exit "${GIT_STUB_CHECKOUT_RC:-0}"
+    ;;
+esac
+exit 0`
 
 func stubPath(t *testing.T) string {
 	t.Helper()
@@ -143,6 +201,15 @@ func stubGh(t *testing.T, dir string) {
 	t.Helper()
 	stubBin(t, dir, "opencode", "exit 0")
 	stubBin(t, dir, "gh", ghStubBody)
+}
+
+func stubOpencode(t *testing.T, dir string) {
+	t.Helper()
+	stubBin(t, dir, "opencode",
+		`if [ -n "$STUB_OPENCODE_LOG" ]; then echo "opencode $*" >> "$STUB_OPENCODE_LOG"; fi
+if [ -n "$STUB_OPENCODE_ECHO" ]; then echo "$STUB_OPENCODE_ECHO"; fi
+if [ -n "$STUB_OPENCODE_SLEEP" ]; then sleep "$STUB_OPENCODE_SLEEP" >/dev/null 2>&1; fi
+exit ${STUB_OPENCODE_RC:-0}`)
 }
 
 func stubTail(t *testing.T, dir string) {

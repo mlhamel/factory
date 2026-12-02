@@ -1,0 +1,499 @@
+package queuedrain
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+)
+
+func drainEnv(t *testing.T, dir string) *Env {
+	t.Helper()
+	return &Env{
+		Repo:     "mlhamel/factory",
+		RepoDir:  dir,
+		LogDir:   dir,
+		TokenBin: stubToken(t, dir),
+		LockFile: filepath.Join(dir, "drain.lock"),
+		Pgrep:    "pgrep",
+	}
+}
+
+func drainSetup(t *testing.T) (string, string) {
+	t.Helper()
+	pathDir := stubPath(t)
+	stubGh(t, pathDir)
+	stubOpencode(t, pathDir)
+	stubPgrep(t, pathDir)
+	stubBin(t, pathDir, "git", gitStubBody)
+	data := stubGhData(t)
+	t.Setenv("GH_STUB_LOG", filepath.Join(pathDir, "gh.log"))
+	t.Setenv("GIT_STUB_LOG", filepath.Join(pathDir, "git.log"))
+	t.Setenv("GIT_STUB_URL", "https://github.com/mlhamel/factory.git")
+	return pathDir, data
+}
+
+func drainQueue(t *testing.T, data, prURL string) {
+	t.Helper()
+	writeStubData(t, data, "rows-agent-ready", "42\n")
+	writeStubData(t, data, "body-42", `{"body":"Do the thing."}`)
+	if prURL != "" {
+		t.Setenv("GH_STUB_PR_URL", prURL)
+	}
+}
+
+const drainPRURL = "https://github.com/mlhamel/factory/pull/7"
+
+func TestRunQueueEmpty(t *testing.T) {
+	pathDir, _ := drainSetup(t)
+	e := drainEnv(t, pathDir)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !containsLine(out, "queue-drain: queue empty — nothing to drain") {
+		t.Fatalf("want the empty-queue line, got:\n%s", out)
+	}
+	if strings.Contains(out, "queue-drain: draining") {
+		t.Fatalf("did not want a drain attempt, got:\n%s", out)
+	}
+}
+
+func TestRunBodyEmpty(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	writeStubData(t, data, "rows-agent-ready", "42\n")
+	writeStubData(t, data, "body-42", "")
+	e := drainEnv(t, pathDir)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !containsLine(out, "queue-drain: draining issue #42") {
+		t.Fatalf("want the drain line, got:\n%s", out)
+	}
+	if strings.Contains(out, "queue-drain: agent session for #42") {
+		t.Fatalf("did not want a session to run, got:\n%s", out)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ghLog, "issue edit 42") {
+		t.Fatalf("want issue #42 blocked, gh log:\n%s", ghLog)
+	}
+}
+
+func TestRunHappy(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	e := drainEnv(t, pathDir)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !containsLine(out, "queue-drain: draining issue #42") {
+		t.Fatalf("want the drain line, got:\n%s", out)
+	}
+	if !strings.Contains(out, "queue-drain: agent session for #42 — log: ") {
+		t.Fatalf("want the session line, got:\n%s", out)
+	}
+	if !strings.Contains(out, "session log attached as artifact 'Agent session log ") {
+		t.Fatalf("want the artifact line, got:\n%s", out)
+	}
+	if !containsLine(out, "queue-drain: issue #42 done: "+drainPRURL) {
+		t.Fatalf("want the done line, got:\n%s", out)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ghLog, "issue comment 42") || !strings.Contains(ghLog, "issue edit 42") {
+		t.Fatalf("want issue #42 claimed, gh log:\n%s", ghLog)
+	}
+	if !strings.Contains(ghLog, "issue artifact") {
+		t.Fatalf("want the session log uploaded, gh log:\n%s", ghLog)
+	}
+	gitLog, err := envLog(t, "GIT_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(gitLog, "checkout master") {
+		t.Fatalf("want the checkout back to master, git log:\n%s", gitLog)
+	}
+}
+
+func TestRunAgentFails(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	stubTail(t, pathDir)
+	drainQueue(t, data, drainPRURL)
+	t.Setenv("STUB_OPENCODE_ECHO", "boom")
+	t.Setenv("STUB_OPENCODE_RC", "1")
+	e := drainEnv(t, pathDir)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "queue-drain: issue #42 failed: the agent session exited 1") {
+		t.Fatalf("want the failure line, got:\n%s", out)
+	}
+	if !strings.Contains(out, "boom") {
+		t.Fatalf("want the log tail echoed, got:\n%s", out)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ghLog, "issue edit 42") {
+		t.Fatalf("want issue #42 blocked, gh log:\n%s", ghLog)
+	}
+}
+
+func TestRunTimeout(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	t.Setenv("STUB_OPENCODE_SLEEP", "2")
+	e := drainEnv(t, pathDir)
+	e.TimeoutSeconds = "1"
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "queue-drain: issue #42 failed: the agent session timed out after 1s") {
+		t.Fatalf("want the timeout line, got:\n%s", out)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ghLog, "issue edit 42") {
+		t.Fatalf("want issue #42 blocked, gh log:\n%s", ghLog)
+	}
+}
+
+func TestRunSessionStartFail(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	if err := os.WriteFile(filepath.Join(pathDir, "opencode"), []byte("#!/nonexistent\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	e := drainEnv(t, pathDir)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "queue-drain: issue #42 failed: the agent session exited 127") {
+		t.Fatalf("want the exit-127 line, got:\n%s", out)
+	}
+	logs, err := filepath.Glob(filepath.Join(pathDir, "issue-42-*.log"))
+	if err != nil || len(logs) != 1 {
+		t.Fatalf("want one session log, glob: %v %v", logs, err)
+	}
+	sessionLog, err := os.ReadFile(logs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(sessionLog), `timeout: failed to run command "opencode"`) {
+		t.Fatalf("want the exec failure in the session log:\n%s", sessionLog)
+	}
+}
+
+func TestRunArtifactFails(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	t.Setenv("GH_STUB_ARTIFACT_RC", "1")
+	e := drainEnv(t, pathDir)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "could not attach the session log as an issue artifact") {
+		t.Fatalf("want the artifact warning, got:\n%s", out)
+	}
+	if !strings.Contains(out, "the drain continues") {
+		t.Fatalf("want the drain to continue, got:\n%s", out)
+	}
+	if !containsLine(out, "queue-drain: issue #42 done: "+drainPRURL) {
+		t.Fatalf("want the done line, got:\n%s", out)
+	}
+}
+
+func TestRunNoPR(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, "")
+	e := drainEnv(t, pathDir)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "queue-drain: issue #42: the agent session finished but no open PR with Closes #42 was found") {
+		t.Fatalf("want the no-PR line, got:\n%s", out)
+	}
+	if strings.Contains(out, "queue-drain: issue #42 done") {
+		t.Fatalf("did not want a done line, got:\n%s", out)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ghLog, "issue edit 42") {
+		t.Fatalf("want issue #42 blocked, gh log:\n%s", ghLog)
+	}
+}
+
+func TestRunPrereqsTooOld(t *testing.T) {
+	pathDir, _ := drainSetup(t)
+	t.Setenv("GH_STUB_VERSION", "2.85.0")
+	e := drainEnv(t, pathDir)
+	out, err := Run(e)
+	if err == nil {
+		t.Fatalf("want an error, got:\n%s", out)
+	}
+	want := "gh 2.85.0 is too old — issue artifacts need gh >= 2.103.0; upgrade gh, then re-run: make gh-app-install"
+	if err.Error() != want {
+		t.Fatalf("want %q, got: %q", want, err.Error())
+	}
+}
+
+func TestRunRepoUnset(t *testing.T) {
+	pathDir, _ := drainSetup(t)
+	t.Setenv("GIT_STUB_URL", "")
+	e := drainEnv(t, pathDir)
+	e.Repo = ""
+	_, err := Run(e)
+	if err == nil {
+		t.Fatal("want a dieError")
+	}
+	var de dieError
+	if !errors.As(err, &de) {
+		t.Fatalf("want a dieError, got: %v", err)
+	}
+	if !strings.Contains(err.Error(), "cannot determine the repo — set QUEUE_DRAIN_REPO=owner/repo") {
+		t.Fatalf("want the repo hint, got: %q", err.Error())
+	}
+}
+
+func TestRunLockHeld(t *testing.T) {
+	pathDir, _ := drainSetup(t)
+	e := drainEnv(t, pathDir)
+	lock, err := os.OpenFile(e.LockFile, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !containsLine(out, "queue-drain: another drain is running — skipping this pass") {
+		t.Fatalf("want the lock line, got:\n%s", out)
+	}
+}
+
+func TestRunSyncSkip(t *testing.T) {
+	cases := []struct {
+		name   string
+		setenv []string
+		reason string
+	}{
+		{
+			name:   "no remote",
+			setenv: []string{"GIT_STUB_URL="},
+			reason: "queue-drain: no origin remote in %s — skipping this pass",
+		},
+		{
+			name:   "wrong branch",
+			setenv: []string{"GIT_STUB_BRANCH=feature"},
+			reason: "queue-drain: checkout is on feature, not master — skipping this pass",
+		},
+		{
+			name:   "fetch fails",
+			setenv: []string{"GIT_STUB_FETCH_RC=1"},
+			reason: "queue-drain: git fetch origin failed — skipping this pass",
+		},
+		{
+			name:   "dirty tree",
+			setenv: []string{"GIT_STUB_STATUS= M file.txt"},
+			reason: "queue-drain: working tree is dirty — skipping this pass",
+		},
+		{
+			name:   "pull fails",
+			setenv: []string{"GIT_STUB_HEAD=aaa", "GIT_STUB_UPSTREAM=bbb", "GIT_STUB_PULL_RC=1"},
+			reason: "queue-drain: fast-forward pull failed — skipping this pass",
+		},
+		{
+			name:   "head unknown",
+			setenv: []string{"GIT_STUB_HEAD_RC=128"},
+			reason: "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pathDir, _ := drainSetup(t)
+			for _, kv := range tc.setenv {
+				parts := strings.SplitN(kv, "=", 2)
+				t.Setenv(parts[0], parts[1])
+			}
+			e := drainEnv(t, pathDir)
+			out, err := Run(e)
+			if err != nil {
+				t.Fatalf("Run: %v\n%s", err, out)
+			}
+			if tc.reason != "" {
+				want := tc.reason
+			if strings.Contains(tc.reason, "%s") {
+				want = fmt.Sprintf(tc.reason, pathDir)
+			}
+				if !containsLine(out, want) {
+					t.Fatalf("want the reason line %q, got:\n%s", want, out)
+				}
+			}
+			if !containsLine(out, "queue-drain: checkout not ready — skipping this pass") {
+				t.Fatalf("want the skip line, got:\n%s", out)
+			}
+		})
+	}
+}
+
+func TestEffectiveTimeout(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want int
+	}{
+		{"unset", "", 3600},
+		{"zero", "0", 3600},
+		{"negative", "-5", 3600},
+		{"garbage", "garbage", 3600},
+		{"set", "45", 45},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := effectiveTimeout(&Env{TimeoutSeconds: tc.in})
+			if got != tc.want {
+				t.Fatalf("want %d, got %d", tc.want, got)
+			}
+		})
+	}
+}
+
+func runGit(t *testing.T, args ...string) {
+	t.Helper()
+	out, err := exec.Command("git", args...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+func e2eSetup(t *testing.T) (clone, pathDir, data string) {
+	t.Helper()
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(realGit); err != nil {
+		t.Fatal(err)
+	}
+	pathDir = stubPath(t)
+	stubGh(t, pathDir)
+	stubPgrep(t, pathDir)
+	stubTail(t, pathDir)
+	data = stubGhData(t)
+	t.Setenv("GH_STUB_LOG", filepath.Join(pathDir, "gh.log"))
+	if err := os.Symlink(realGit, filepath.Join(pathDir, "git")); err != nil {
+		t.Fatal(err)
+	}
+	bare := filepath.Join(tmp, "origin.git")
+	clone = filepath.Join(tmp, "clone")
+	runGit(t, "init", "--bare", "--initial-branch=master", bare)
+	runGit(t, "clone", bare, clone)
+	runGit(t, "-C", clone, "symbolic-ref", "HEAD", "refs/heads/master")
+	runGit(t, "-C", clone, "config", "user.email", "agent@example.com")
+	runGit(t, "-C", clone, "config", "user.name", "Test Agent")
+	runGit(t, "-C", clone, "config", "commit.gpgsign", "false")
+	file := filepath.Join(clone, "file.txt")
+	if err := os.WriteFile(file, []byte("base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, "-C", clone, "add", "file.txt")
+	runGit(t, "-C", clone, "commit", "-m", "base")
+	runGit(t, "-C", clone, "push", "-u", "origin", "master")
+	return clone, pathDir, data
+}
+
+func e2eBranchAgent(t *testing.T, clone string, dirty bool) {
+	t.Helper()
+	runGit(t, "-C", clone, "checkout", "-b", "agent-42")
+	content := "agent\n"
+	if dirty {
+		content = "dirty\n"
+	}
+	if err := os.WriteFile(filepath.Join(clone, "file.txt"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, "-C", clone, "add", "file.txt")
+	runGit(t, "-C", clone, "commit", "-m", "agent work")
+	runGit(t, "-C", clone, "push", "origin", "agent-42")
+	runGit(t, "-C", clone, "checkout", "master")
+	runGit(t, "-C", clone, "fetch", "origin")
+}
+
+func e2ePass(t *testing.T, clone, pathDir string) string {
+	t.Helper()
+	e := drainEnv(t, pathDir)
+	e.RepoDir = clone
+	e.LogDir = filepath.Dir(clone)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	return out
+}
+
+func TestRebaseE2EHappy(t *testing.T) {
+	clone, pathDir, data := e2eSetup(t)
+	e2eBranchAgent(t, clone, false)
+	t.Setenv("GH_STUB_QUEUE_PRS", "7\tagent-42\tCloses #42")
+	writeStubData(t, data, "numbers-agent-done", "42\n")
+	out := e2ePass(t, clone, pathDir)
+	if !strings.Contains(out, "PR #7 rebased onto the latest master and pushed with --force-with-lease") {
+		t.Fatalf("want the rebase line, got:\n%s", out)
+	}
+}
+
+func TestRebaseE2ESkip(t *testing.T) {
+	clone, pathDir, _ := e2eSetup(t)
+	e2eBranchAgent(t, clone, false)
+	t.Setenv("GH_STUB_QUEUE_PRS", "7\tagent-42\tCloses #42")
+	out := e2ePass(t, clone, pathDir)
+	if !strings.Contains(out, "PR #7 issue #42 is not agent-done — skipping") {
+		t.Fatalf("want the skip line, got:\n%s", out)
+	}
+}
+
+func TestRebaseE2EConflict(t *testing.T) {
+	clone, pathDir, data := e2eSetup(t)
+	e2eBranchAgent(t, clone, true)
+	file := filepath.Join(clone, "file.txt")
+	if err := os.WriteFile(file, []byte("master\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, "-C", clone, "add", "file.txt")
+	runGit(t, "-C", clone, "commit", "-m", "master advances")
+	runGit(t, "-C", clone, "push", "origin", "master")
+	runGit(t, "-C", clone, "fetch", "origin")
+	t.Setenv("GH_STUB_QUEUE_PRS", "7\tagent-42\tCloses #42")
+	writeStubData(t, data, "numbers-agent-done", "42\n")
+	out := e2ePass(t, clone, pathDir)
+	if !strings.Contains(out, "conflicts rebasing PR #7 (agent-42) — handing issue #42 to needs-human") {
+		t.Fatalf("want the conflict line, got:\n%s", out)
+	}
+}
