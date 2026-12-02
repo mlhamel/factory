@@ -9,6 +9,20 @@ reference the committing hash, newest commit first within a section.
 
 ## 2026-12-01
 
+- `57acf09` — Makefile: `make lint` (gofmt check + go vet, local parity with the
+  go job in .github/workflows/lint.yml, since prek has no Go hooks) and
+  `go test ./...` inside `make test`, so the full Go suite no longer runs
+  package-by-package only. (#108)
+
+- `afb56d8` — Queue-drainer Go port, phase 4a: the drain pass (`run`) moves to
+  Go with byte parity against the shell — lock, checkout sync, the phase-3
+  mutative reap, the empty-body block, the headless `opencode run` launch with
+  the timed-out 124 path, the session-log upload before the rc check, the return
+  to master and the PR-open → `agent-done` swap. `QUEUE_DRAIN_TIMEOUT_SECONDS`
+  invalid or non-positive falls back to 3600; `review` stays a stub (exit 2)
+  until phase 4b. The shell drainer stays the production binary until the step-5
+  cutover. (#108)
+
 - `afd1f37` — Queue-drainer Go port, phase 3: `clean --apply`, `install` and
   `uninstall` move to Go with byte parity against the shell. The reap keeps the
   shell's edit-then-comment contract (a good relabel followed by a failed
