@@ -60,6 +60,30 @@ if [ "$1" = "pr" ]; then
 fi
 if [ "$1" = "api" ]; then
   case "$2" in
+    graphql)
+      src="${GH_STUB_DATA:?}/rows-agent-ready"
+      if [ -n "${GH_STUB_CLAIMED:-}" ] && [ -f "$GH_STUB_CLAIMED" ]; then
+        grep -Fxv -f "$GH_STUB_CLAIMED" "$src" > "$src.gql" 2>/dev/null || true
+        src="$src.gql"
+      fi
+      nodes=""
+      sep=""
+      while IFS= read -r num; do
+        [ -n "$num" ] || continue
+        nodes="$nodes$sep{\"number\":$num}"
+        sep=","
+      done < "$src"
+      prog=""
+      prev=""
+      for a in "$@"; do
+        case "$prev" in
+          --jq) prog="$a" ;;
+        esac
+        prev="$a"
+      done
+      printf '{"data":{"repository":{"issues":{"nodes":[%s]}}}}' "$nodes" | jq "${prog:-.}" 2>/dev/null || true
+      exit 0
+      ;;
     */events)
       n="$(printf '%s\n' "$2" | sed -E 's/.*issues\/([0-9]+)\/events/\1/')"
       prog=""
