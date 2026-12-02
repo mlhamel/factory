@@ -3,6 +3,7 @@ package queuedrain
 import (
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/signal"
 	"strconv"
@@ -32,6 +33,9 @@ func WatchInterval(s string) (time.Duration, error) {
 	}
 	n, err := strconv.Atoi(s)
 	if err != nil {
+		return 0, dieError{msg: fmt.Sprintf("invalid --watch-interval %q (seconds)", s)}
+	}
+	if int64(n) > math.MaxInt64/int64(time.Second) {
 		return 0, dieError{msg: fmt.Sprintf("invalid --watch-interval %q (seconds)", s)}
 	}
 	if n < MinWatchIntervalSeconds {
@@ -109,16 +113,4 @@ func Watch(spec WatchSpec) (int, error) {
 		}
 		fmt.Fprint(out, watchClear)
 	}
-}
-
-func isTerminal(w io.Writer) bool {
-	f, ok := w.(*os.File)
-	if !ok {
-		return false
-	}
-	info, err := f.Stat()
-	if err != nil {
-		return false
-	}
-	return info.Mode()&os.ModeCharDevice != 0
 }

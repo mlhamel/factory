@@ -26,6 +26,7 @@ func TestWatchIntervalDefaultsFloorAndErrors(t *testing.T) {
 		{raw: "-7", want: 2 * time.Second},
 		{raw: "abc", bad: true},
 		{raw: "2.5", bad: true},
+		{raw: "9999999999", bad: true},
 	}
 	for _, c := range cases {
 		got, err := WatchInterval(c.raw)
@@ -239,6 +240,16 @@ func TestIsTerminal(t *testing.T) {
 	defer w.Close()
 	if isTerminal(w) {
 		t.Fatalf("pipe must not count as a terminal")
+	}
+	if runtime.GOOS == "linux" {
+		devnull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer devnull.Close()
+		if isTerminal(devnull) {
+			t.Fatalf("/dev/null must not count as a terminal")
+		}
 	}
 }
 
