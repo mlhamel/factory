@@ -2,6 +2,7 @@ package queuedrain
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"strings"
 )
@@ -69,7 +70,30 @@ func Review(e *Env, args []string) (string, error) {
 		return b.String(), nil
 	}
 	b.WriteString(fmt.Sprintf("queue-drain: manual review of PR #%s — reprocessing every human input\n", n))
-	out, _, err = reviewLaunch(e, repo, n, entries, effectiveTimeout(e))
+	slot, idx, err := takeAnySlot(e)
+	if err != nil {
+		return b.String(), err
+	}
+	if slot == nil {
+		b.WriteString("queue-drain: review: no free slot — skipping this review\n")
+		return b.String(), nil
+	}
+	dir := e.slotWorktreePath(idx)
+	task, out, err := prepareReviewLaunch(e, repo, n, entries, true, dir)
 	b.WriteString(out)
+	if err != nil || task == nil {
+		slot.Close()
+		return b.String(), err
+	}
+	task.slot = slot
+	say := func(s string) {
+		b.WriteString(s)
+		if e.Progress != nil {
+			_, _ = io.WriteString(e.Progress, s)
+		}
+	}
+
+	lock.Close()
+	err = runReviewTask(e, repo, task, effectiveTimeout(e), say)
 	return b.String(), err
 }

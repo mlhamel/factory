@@ -186,20 +186,22 @@ runs on more than this repo.
 ## Stage 2: the drainer
 
 Built (PR `feat/queue-drainer-2026-11-30`): a systemd timer on the PC
-runs `opencode/queue-drain.sh run` every 5 minutes. Each pass takes
-the oldest `agent-ready` issue, claims it (`agent-working` +
-comment), and launches one headless `opencode run` session in the
-repo — one task at a time, behind a lock, with a 1-hour timeout. The
-session pushes its branch, checks off each acceptance criterion in
-the issue body as it implements and verifies it (see "Pickup" above),
-opens the PR with `Closes #N`, and comments the PR URL plus a short
-summary of the work on the issue (what changed per criterion, files
-touched, key decisions, verification, known follow-ups — a summary,
-not a dump), then swaps the label to
-`agent-done`; the drainer then checks that an
-open PR closing the issue exists, and labels `needs-human` when the
-session fails, times out, or finishes without a PR. Install and
-operate: `docs/queue-drainer.md`.
+runs `factory queue-drain run` every 5 minutes. Each pass claims the
+oldest `agent-ready` issues into free slots (up to
+`QUEUE_DRAIN_MAX_PARALLEL`, default 2 — one task per slot, and `1`
+gives the old serial behavior), labels each `agent-working` with the
+pickup comment, and launches one headless `opencode run` session per
+slot in its own detached git worktree — the main checkout never
+leaves `master` — with a 1-hour timeout per session. The session
+pushes its branch, checks off each acceptance criterion in the issue
+body as it implements and verifies it (see "Pickup" above), opens the
+PR with `Closes #N`, and comments the PR URL plus a short summary of
+the work on the issue (what changed per criterion, files touched,
+key decisions, verification, known follow-ups — a summary, not a
+dump), then swaps the label to `agent-done`; the drainer then checks
+that an open PR closing the issue exists, and labels `needs-human`
+when the session fails, times out, or finishes without a PR. Install
+and operate: `docs/queue-drainer.md`.
 
 ## Other repos
 

@@ -470,3 +470,43 @@ func TestCleanGhListFailureMeansEmptyList(t *testing.T) {
 		t.Fatalf("stdout: want empty, got %q", out)
 	}
 }
+
+func TestCleanOrphanWorktrees(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	writeStubData(t, data, "numbers-agent-working", "")
+	e := drainEnv(t, pathDir)
+	if err := os.MkdirAll(e.slotWorktreePath(1), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(e.slotWorktreePath(1)); err != nil {
+		t.Fatalf("pre-clean: the orphaned slot-1 worktree does not exist: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(pathDir, "extra"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	dry, err := Clean(e, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsLine(dry, "orphaned worktree "+e.slotWorktreePath(1)+" would be removed (run: factory queue-drain clean --apply)") {
+		t.Fatalf("want the dry-run orphan line in clean, got:\n%s", dry)
+	}
+	if !slotDirExists(t, e, 1) {
+		t.Fatal("clean list mode removed the orphaned worktree")
+	}
+
+	apply, err := Clean(e, []string{"--apply"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsLine(apply, "queue-drain: worktrees: removed the orphaned worktree "+e.slotWorktreePath(1)) {
+		t.Fatalf("want the removed-orphan line in clean --apply, got:\n%s", apply)
+	}
+	if slotDirExists(t, e, 1) {
+		t.Fatal("clean --apply left the orphaned worktree")
+	}
+	if _, err := os.Stat(filepath.Join(pathDir, "extra")); err != nil {
+		t.Fatal("clean --apply removed a non-slot directory")
+	}
+}

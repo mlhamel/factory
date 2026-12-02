@@ -430,9 +430,9 @@ func TestReviewPassOnceLaunchesSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	from, to := strings.Index(gitLog, "checkout agent-42"), strings.Index(gitLog, "checkout master")
-	if from < 0 || to < 0 || to < from {
-		t.Fatalf("want git to check out the head branch then return to master, got:\n%s", gitLog)
+	add, remove := strings.Index(gitLog, "worktree add"), strings.Index(gitLog, "worktree remove")
+	if add < 0 || remove < 0 || remove < add {
+		t.Fatalf("want git to add the head worktree then remove it after the session, got:\n%s", gitLog)
 	}
 }
 
@@ -458,7 +458,7 @@ func TestReviewPassOnceSeenCommentSkipsSession(t *testing.T) {
 	if got := reviewStateOf(t, e.ReviewStateFile); got != seed {
 		t.Fatalf("the watermark moved on a seen input:\n got %q\nwant %q", got, seed)
 	}
-	if gitLog, err := envLog(t, "GIT_STUB_LOG"); err == nil && strings.Contains(gitLog, "checkout") {
+	if gitLog, err := envLog(t, "GIT_STUB_LOG"); err == nil && strings.Contains(gitLog, "worktree") {
 		t.Fatalf("no input means no git touch, got:\n%s", gitLog)
 	}
 }
@@ -526,7 +526,8 @@ func TestReviewPassOnceUnstartableCheckout(t *testing.T) {
 	e, data := reviewRunSetup(t)
 	t.Setenv("GH_STUB_PR_NUMBERS", "99")
 	t.Setenv("GH_STUB_PR_HEAD", "missing-branch")
-	t.Setenv("GIT_STUB_CHECKOUT_RC", "1")
+	t.Setenv("GIT_STUB_WORKTREE_BRANCH_RC", "1")
+	t.Setenv("GIT_STUB_WORKTREE_DETACH_RC", "1")
 	writeStubData(t, data, "prcomments-99", reviewHumanPRComment99)
 	out, launched, err := reviewPassOnce(e, e.Repo, 3600)
 	if err != nil {
@@ -544,8 +545,8 @@ func TestReviewPassOnceUnstartableCheckout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(gitLog, "checkout missing-branch") || strings.Contains(gitLog, "checkout master") {
-		t.Fatalf("the launch aborts on the failed checkout, git log:\n%s", gitLog)
+	if !strings.Contains(gitLog, "missing-branch") || strings.Contains(gitLog, "worktree remove") {
+		t.Fatalf("the launch aborts on the failed worktree add, git log:\n%s", gitLog)
 	}
 }
 
@@ -577,9 +578,9 @@ func TestReviewLaunchAdvanceFailureSkipsSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	from, to := strings.Index(gitLog, "checkout agent-42"), strings.Index(gitLog, "checkout master")
+	from, to := strings.Index(gitLog, "worktree add"), strings.Index(gitLog, "worktree remove")
 	if from < 0 || to < 0 || to < from {
-		t.Fatalf("the head checkout is undone by a master checkout, git log:\n%s", gitLog)
+		t.Fatalf("the head worktree is unwound after the failed advance, git log:\n%s", gitLog)
 	}
 }
 

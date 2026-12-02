@@ -2,9 +2,10 @@
 
 The drainer is stage 2 of the agent task queue
 (`docs/agent-queue.md`): it picks `agent-ready` issues up on its own
-and runs one headless `opencode run` session per task, on the PC, on
-a timer. The human still triages, reviews, and merges — the drainer
-only moves work from the queue into a session and ships the PR.
+and runs headless `opencode run` sessions for them — in parallel,
+each in its own git worktree — on the PC, on a timer. The human still
+triages, reviews, and merges — the drainer only moves work from the
+queue into sessions and ships the PRs.
 
 Since the Go migration completed (#108) the production drainer is
 the `factory` binary: the timer unit runs `build/factory
@@ -41,8 +42,11 @@ loginctl enable-linger <user>` — the install prints the reminder).
 
 ## One pass, step by step
 
-1. Lock (`flock`, `~/.local/share/factory/queue-drain.lock`). A pass
-   that finds the lock held exits quietly — the next tick retries.
+1. Pass lock (`flock`, `~/.local/share/factory/queue-drain.lock`),
+   held for the housekeeping and claim phase and released before the
+   sessions start (step 8) — session parallelism is governed by the
+   slot locks (step 6), not by this lock. A pass that finds the lock
+   held exits quietly — the next tick retries.
 2. Checkout check: the repo must be on `master`, up to date with
    `origin`, with a clean tree. Anything else skips the pass (a dirty
    tree or a checkout left on a topic branch never starts a session).
@@ -70,39 +74,54 @@ loginctl enable-linger <user>` — the install prints the reminder).
    session starts, so a started session is consumed even if it fails
    and a launch that fails before that retries next pass.
    Already-seen comments never re-run. Empty: continue to step 6.
-6. Oldest `agent-ready` issue (by `createdAt`, capped at the 100 most
-   recent — a longer queue is a triage problem). Empty queue: the pass
-   ends. A pass that launched a review session skips this step —
-   one task at a time, the next tick picks the queue back up.
-7. Claim: remove `agent-ready`, add `agent-working`, comment that the
-   drainer picked it up.
-8. The agent session: `opencode run --standalone --auto --archived`
-   with the issue body plus the drainer's contract (dated topic
-   branch, plan first, tests + linter, check off each acceptance
-   criterion in the issue as it is implemented and verified, PR with
-   `Closes #N`, then ONE comment on the issue carrying the PR URL and
-   a short summary of the work — per-criterion changes, main files,
-   decisions, verification, follow-ups, never the session log; if
-   blocked, comment what is missing, swap
-   `agent-working` for `agent-done` at PR open — never before;
-   label `needs-human`, stop). Timeout: 1 hour
+6. Slots: a pass runs up to `QUEUE_DRAIN_MAX_PARALLEL` sessions at
+   once — default 2, `1` being the old serial behavior. Each slot is
+   a flock file (`queue-drain-slot-<n>.lock`, next to the pass lock)
+   plus the dedicated worktree its session runs in; a slot is held
+   from the claim until the session's verify is done. A pass that
+   launched a review session skips the pickup — one session launch
+   per pass, the next tick picks the queue back up.
+7. Pickup + claim per slot: the oldest `agent-ready` issue (by
+   `createdAt`, capped at the 100 most recent — a longer queue is a
+   triage problem) is claimed for each free slot, oldest first:
+   remove `agent-ready`, add `agent-working`, comment that the
+   drainer picked it up, then create the worktree. Empty queue: the
+   pass ends. Issues left but no free slot: the pass says so and the
+   next tick reclaims. A worktree that fails to set up blocks the
+   issue for a human instead of losing the claim.
+8. The agent sessions: one `opencode run --standalone --auto --archived`
+   per claimed issue, run concurrently, each with its own
+   detached worktree of `master` as the working directory
+   (`QUEUE_DRAIN_WORKTREE_DIR`, default
+   `~/.local/share/factory/queue-drain/worktrees/`) — the main
+   checkout never leaves `master`. The session gets the issue body
+   plus the drainer's contract (dated topic branch, plan first,
+   tests + linter, check off each acceptance criterion in the issue as
+   it is implemented and verified, PR with `Closes #N`, then ONE comment on
+   the issue carrying the PR URL and a short summary of the work —
+   per-criterion changes, main files, decisions, verification,
+   follow-ups, never the session log; if blocked, comment what is
+   missing, swap `agent-working` for `agent-done` at PR open — never
+   before; label `needs-human`, stop). Timeout: 1 hour
    (`QUEUE_DRAIN_TIMEOUT_SECONDS`). Output goes to one log file per
    issue under `~/.local/share/factory/queue-drain/`, and right after
    the session ends the log is attached to the issue as an artifact
    named `Agent session log <timestamp>` — the same timestamp as the
    log file's name (see below).
-9. Back to `master`, so the next pass starts from a known branch.
-10. Verify: an open PR whose body says `Closes #N` must exist. If the
-    session failed, timed out, or finished without one, the issue goes
-    to `needs-human` with a comment naming the reason and the log
-    file. Otherwise the issue carries `agent-done` (the session
-    swapped it in when the PR opened) and closes at merge. Either way
-    the session's log was already attached as an artifact (step 8); a
-    failed artifact upload only warns on the journal and never changes
-    the outcome.
+9. Teardown + verify, per task while its slot lock is still held: the
+   worktree is removed (`--force`, then pruned) as soon as the session
+   ends, success or failure — anything the removal leaves behind is
+   pruned by the next pass. Then an open PR whose body says
+   `Closes #N` must exist. If the session failed, timed out, or
+   finished without one, the issue goes to `needs-human` with a
+   comment naming the reason and the log file. Otherwise the issue
+   carries `agent-done` (the session swapped it in when the PR opened)
+   and closes at merge. Either way the session's log was already
+   attached as an artifact (step 8); a failed artifact upload only
+   warns on the journal and never changes the outcome.
 
 `make queue-drain` runs one pass in the foreground — the way to test
-a change to the script, or to drain one task right now without
+a change to the drainer, or to drain one task right now without
 waiting for the timer.
 
 `queue-drain.sh` execs a temporary snapshot of itself before every
@@ -115,6 +134,40 @@ parent's own exec-ed snapshot self-deletes on exit: the parent exports
 the snapshot path as `QUEUE_DRAIN_SNAPSHOT_PATH` and the run must
 match it byte-for-byte — an inherited `QUEUE_DRAIN_SNAPSHOT=1`
 re-snapshots instead of deleting the script (issue #79).
+
+## Parallel sessions and worktrees
+
+Sessions never run in the main checkout. Every claimed issue gets a
+**slot**: a flock file (`queue-drain-slot-<n>.lock`, created next to
+the pass lock) and its own `git worktree add --detach` of `master`
+under `QUEUE_DRAIN_WORKTREE_DIR` (default
+`~/.local/share/factory/queue-drain/worktrees/`, directory
+`slot-<n>/`). The session runs with that worktree as its working
+directory, so `master` and the checkout stay pristine while several
+sessions are live. The worktree is removed (`--force`, then pruned)
+the moment the session ends — success or failure — and every pass
+prunes any orphaned worktree before claiming: a crashed session
+cannot wedge a slot.
+
+- Two lock levels, by design. The pass lock
+  (`QUEUE_DRAIN_LOCK_FILE`) serializes the housekeeping + claim phase
+  across passes and is released before the sessions start; the slot
+  locks let one session per slot run concurrently. A manual `run`
+  therefore drains alongside the timer's pass as long as a slot is
+  free instead of skipping with "another drain is running".
+- `QUEUE_DRAIN_MAX_PARALLEL` caps the slots: default 2, `1` restores
+  the old one-at-a-time behavior, and anything invalid falls back to 2.
+  Issues are claimed oldest-first up to the cap, all under the
+  pass lock, before any session starts.
+- Review sessions and resume sessions go through the same slots: a
+  review pass takes one slot, runs its session in a worktree of the
+  PR head branch (falling back to a detached checkout of
+  `origin/<head>`), and skips new issue pickup for that pass.
+- Orphaned worktrees are visible from `clean`: a dry run lists them
+  (`orphaned worktree <path> would be removed`), `clean --apply`
+  prunes them as part of its sweep. Only directories named
+  `slot-<n>` whose slot lock is free ever get pruned — anything else
+  in the worktree directory is left alone.
 
 ## Session log artifacts
 
@@ -232,7 +285,7 @@ cannot determine prints `unknown`.
 
 - **Issue sits in `agent-working` with no PR.** Read the drainer's
   log file for that issue: a session that exited 0 without opening a
-  PR is blocked by the drainer itself (see step 10). If the log shows
+  PR is blocked by the drainer itself (see step 9). If the log shows
   the session died another way, the issue carries the reason in its
   comments.
 - **Issue seems done but still says `agent-working` for hours.** The
@@ -290,7 +343,9 @@ running skips with a note instead of racing it.
 | `QUEUE_DRAIN_REPO_DIR`           | this repo                                 | checkout the agent works in                                                          |
 | `QUEUE_DRAIN_TIMEOUT_SECONDS`    | `3600`                                    | cap on the agent session                                                             |
 | `QUEUE_DRAIN_MODEL`              | (opencode default)                        | `-m` passed to `opencode run`                                                        |
-| `QUEUE_DRAIN_LOCK_FILE`          | `~/.local/share/factory/queue-drain.lock` | the one-at-a-time lock                                                               |
+| `QUEUE_DRAIN_LOCK_FILE`          | `~/.local/share/factory/queue-drain.lock` | the one-at-a-time pass lock                                                          |
+| `QUEUE_DRAIN_MAX_PARALLEL`       | `2`                                       | max sessions per pass (`1` = the old serial behavior; invalid values fall back to 2) |
+| `QUEUE_DRAIN_WORKTREE_DIR`       | `<QUEUE_DRAIN_LOG_DIR>/worktrees`         | detached per-slot worktrees the sessions run in (`slot-<n>/`)                        |
 | `QUEUE_DRAIN_LOG_DIR`            | `~/.local/share/factory/queue-drain`      | per-issue session logs                                                               |
 | `QUEUE_DRAIN_REVIEW_STATE_FILE`  | `<QUEUE_DRAIN_LOG_DIR>/review-state.json` | per-PR watermark of the newest processed review comment                              |
 | `QUEUE_DRAIN_BOT_USER`           | `mlhamel-openhands-agent[bot]`            | the login whose comments are never review input                                      |
@@ -308,5 +363,9 @@ running skips with a note instead of racing it.
 - A session that exits 0 is not proof the task is done — that is why
   the drainer verifies the closing PR instead of trusting the exit
   code (same caveat as the eval harness).
+- Slots cap the sessions, not their cost: `QUEUE_DRAIN_MAX_PARALLEL`
+  concurrent `opencode` sessions share one machine's CPU, memory and
+  network, and each holds a git worktree until its task ends. Keep
+  the cap modest on a PC that is also used for work.
 - Log files accumulate under `QUEUE_DRAIN_LOG_DIR`; prune them by
   hand when they get old.
