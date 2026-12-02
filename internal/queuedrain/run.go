@@ -41,6 +41,16 @@ func Run(e *Env) (string, error) {
 	b.WriteString(rebaseOpenPrs(e, repo))
 	b.WriteString(reapStaleIssues(e, repo, "apply"))
 
+	reviewOut, launched, err := reviewPassOnce(e, repo, effectiveTimeout(e))
+	b.WriteString(reviewOut)
+	if err != nil {
+		return b.String(), err
+	}
+	if launched {
+		b.WriteString("queue-drain: review pass launched a session — skipping new issue pickup until the next pass\n")
+		return b.String(), nil
+	}
+
 	n, err := ghFatal(e, "issue", "list", "--repo", repo, "--label", "agent-ready",
 		"--limit", "100", "--json", "number,createdAt",
 		"--jq", "sort_by(.createdAt) | first | .number // empty")

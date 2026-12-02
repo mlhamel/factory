@@ -1,0 +1,75 @@
+package queuedrain
+
+import (
+	"fmt"
+	"os"
+	"strings"
+)
+
+func isPRNumber(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return len(s) > 0
+}
+
+func Review(e *Env, args []string) (string, error) {
+	n := ""
+	if len(args) > 0 {
+		n = args[0]
+	}
+	if !isPRNumber(n) {
+		return "", dieError{msg: "review: expected a PR number (usage: queue-drain review <PR-number>)"}
+	}
+	if err := checkPrereqs(e); err != nil {
+		return "", err
+	}
+	repo, ok := repoSlug(e)
+	if !ok {
+		return "", dieError{msg: "cannot determine the repo — set QUEUE_DRAIN_REPO=owner/repo"}
+	}
+	if err := os.MkdirAll(e.LogDir, 0o755); err != nil {
+		return "", dieError{msg: err.Error()}
+	}
+	lock, err := acquireDrainLock(e)
+	if err != nil {
+		return "", err
+	}
+	if lock == nil {
+		return "queue-drain: another drain is running — skipping this review\n", nil
+	}
+	defer lock.Close()
+
+	var b strings.Builder
+	out, synced := syncCheckout(e)
+	b.WriteString(out)
+	if !synced {
+		b.WriteString("queue-drain: checkout not ready — skipping this review\n")
+		return b.String(), nil
+	}
+	prs, err := openQueuePrs(e, repo)
+	if err != nil {
+		prs = ""
+	}
+	queued := false
+	for _, p := range strings.Fields(prs) {
+		if p == n {
+			queued = true
+			break
+		}
+	}
+	if prs != "" && !queued {
+		b.WriteString(fmt.Sprintf("queue-drain: warning: PR #%s is not an open queue PR right now — processing anyway\n", n))
+	}
+	entries := reviewFilterHuman(prReviewInputs(e, repo, n), e.BotUser)
+	if entries == "" {
+		b.WriteString(fmt.Sprintf("queue-drain: no human review input on PR #%s — nothing to do\n", n))
+		return b.String(), nil
+	}
+	b.WriteString(fmt.Sprintf("queue-drain: manual review of PR #%s — reprocessing every human input\n", n))
+	out, _, err = reviewLaunch(e, repo, n, entries, effectiveTimeout(e))
+	b.WriteString(out)
+	return b.String(), err
+}

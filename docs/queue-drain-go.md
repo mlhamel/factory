@@ -103,6 +103,34 @@ immediately. Native JSON parsing is a later cleanup (see cutover).
 - `review` stays a stub in this phase: the not-implemented notice
   and exit 2 until phase 4b ports the watermark.
 
+## What phase 4b delivers
+
+- `review` ported with byte-parity against the shell, both paths: the
+  in-pass sweep (`reviewPassOnce` — after the mutative reap, before the
+  new-issue pickup; a launched review session skips that pass's pickup,
+  a failed launch lets the pass continue) and the manual
+  `queue-drain review <PR>` relaunch (prereqs → repo → lock → checkout
+  sync → not-an-open-queue-PR warning — warn, then proceed anyway →
+  every human input reprocessed; a manual run never moves the
+  watermark).
+- The watermark is the shell's file, byte-parity: `review-state.json`
+  under the log dir (`QUEUE_DRAIN_REVIEW_STATE_FILE` overrides), same
+  sentinel layout. It advances only after the PR head branch checks out
+  and before the review session launches; any failure before the
+  session returns without advancing it, writes are temp file + rename,
+  and a corrupted file heals to fresh.
+- `QUEUE_DRAIN_BOT_USER` (default `mlhamel-openhands-agent[bot]`) keeps
+  the drainer's own comments out of the human input; entries need a
+  non-empty timestamp, like the shell, and raw TSV outputs that come
+  back empty are skipped.
+- The review prompt is byte-identical to shell `build_review_prompt`,
+  golden-locked against the shell with and without a closing issue. The
+  entries layer reproduces the shell's tab-collapse reading of the TSV
+  (consecutive tabs are one separator), so the shell's mangled
+  rendering of an escaped review body is locked in by the goldens.
+- A PR whose head branch cannot take a session and has a closing issue
+  is relabeled `needs-human` at once (review blocked), like the shell.
+
 ## Command inventory as of master
 
 `opencode/queue-drain.sh` (1,322 lines) dispatches nine commands over
@@ -111,7 +139,7 @@ these entry points:
 | command     | entry           | ported | notes                                                                                                                                                                                                                               |
 | ----------- | --------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | run         | `cmd_run`       | yes    | one drain pass: flock, checkout sync (`syncCheckout`), phase-3 reap inside the lock, empty-body block, headless `opencode run`, upload log before the rc check, return to master, PR-open → `agent-done`; timeout invalid/≤0 → 3600 |
-| review      | `cmd_review`    | no     | relaunch a review session on an open queue PR (PR=#); watermark via `review-state.json` (`review_watermark`, `review_advance`, #91); Go side is a stub (notice + exit 2) until 4b                                                   |
+| review      | `cmd_review`    | yes    | relaunch a review session on an open queue PR (PR=#); watermark via `review-state.json` (`review_watermark`, `review_advance`, #91); pass wiring after the reap, before the pickup; manual runs never move the watermark                |
 | install     | `cmd_install`   | yes    | render systemd user unit + timer from templates (prereqs, repo slug, linger hint; golden-diff vs sed)                                                                                                                               |
 | status      | `cmd_status`    | yes    | timer state + queue counts                                                                                                                                                                                                          |
 | uninstall   | `cmd_uninstall` | yes    | remove the unit and timer (disable + daemon-reload, errors swallowed like the shell)                                                                                                                                                |
