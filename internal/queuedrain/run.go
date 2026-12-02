@@ -171,9 +171,12 @@ func claimDrainTasks(e *Env, repo string, say func(string)) ([]*drainTask, error
 }
 
 func firstReadyIssue(e *Env, repo string) (string, error) {
-	n, err := ghFatal(e, "issue", "list", "--repo", repo, "--label", "agent-ready",
-		"--limit", "100", "--json", "number,createdAt",
-		"--jq", "sort_by(.createdAt) | first | .number // empty")
+	owner, name, _ := strings.Cut(repo, "/")
+	query := fmt.Sprintf(
+		`{ repository(owner: %s, name: %s) { issues(labels: ["agent-ready"], states: [OPEN], first: 100, orderBy: { field: CREATED_AT, direction: ASC }) { nodes { number } } } }`,
+		strconv.Quote(owner), strconv.Quote(name))
+	n, err := ghFatal(e, "api", "graphql", "-f", "query="+query,
+		"--jq", ".data.repository.issues.nodes[0].number // empty")
 	if err != nil {
 		return "", err
 	}
