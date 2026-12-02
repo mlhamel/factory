@@ -3,7 +3,7 @@
 
 .DEFAULT_GOAL := help
 
-.PHONY: banner help test sync status openhands openhands-up openhands-down openhands-status \
+.PHONY: banner help test lint sync status openhands openhands-up openhands-down openhands-status \
         openhands-restart openhands-migrate-state openhands-migrate-workspace \
         openhands-help setup opencode-install ollama director oh-fix oc-tokens \
         apt-sources apt-install apt-generate web web-install web-status web-uninstall \
@@ -25,7 +25,8 @@ banner:
 
 help: banner
 	@echo 'Targets:'
-	@echo '  make test          run the full suite: node tests (plugins, eval, profiles) + shell suite'
+	@echo '  make test          run the full suite: node tests (plugins, eval, profiles) + shell suite + go tests'
+	@echo '  make lint          gofmt check + go vet (parity with the CI go job)'
 	@echo 'Agent Canvas (openhands/openhands.sh):'
 	@echo '  make openhands     bring the Canvas up (same as openhands-up)'
 	@echo '  make openhands-up / openhands-down / openhands-status / openhands-restart'
@@ -64,6 +65,13 @@ test: banner
 	node --test test/eval/*.test.js
 	node --test test/profiles/*.test.js
 	bash test/shell/run.sh
+	go test ./...
+
+# Local parity with the go job in .github/workflows/lint.yml: prek has no
+# Go hooks, so gofmt and go vet are the CI checks — no extra lint tools.
+lint: banner
+	@unformatted="$$(gofmt -l .)"; [ -z "$$unformatted" ] || { echo "unformatted: $$unformatted"; exit 1; }
+	go vet ./...
 
 # --- Agent Canvas (openhands.sh resolves its own directory, so these work from here) ---
 
