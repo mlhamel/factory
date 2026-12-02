@@ -322,6 +322,16 @@ newest log with its last 15 lines, and those same timestamps.
 Timestamps render as UTC `YYYY-MM-DD HH:MM`; anything the drainer
 cannot determine prints `unknown`.
 
+Both `make` helpers and the underlying `factory queue-drain …`
+commands are one-shot; to keep a report on screen, `status`, `list`
+and `show` take `--watch`: after the first render the screen clears
+and the report redraws on an interval until Ctrl-C, which exits 0
+quietly. `--watch-interval SECONDS` sets the period (default 10,
+floored at 2 to stay gentle on the GitHub API). The
+clear-between-renders only happens when stdout is a terminal; piped,
+`--watch` prints the report once, byte-identical to the plain
+command's output.
+
 ## When something is stuck
 
 - **Issue sits in `agent-working` with no PR.** Read the drainer's
