@@ -85,15 +85,15 @@ loginctl enable-linger <user>` — the install prints the reminder).
    pass ends. Issues left but no free slot: the pass says so and the
    next tick reclaims. A worktree that fails to set up blocks the
    issue for a human instead of losing the claim.
-8. The agent sessions: one `opencode run --standalone --auto
-   --archived` per claimed issue, run concurrently, each with its own
+8. The agent sessions: one `opencode run --standalone --auto --archived`
+   per claimed issue, run concurrently, each with its own
    detached worktree of `master` as the working directory
    (`QUEUE_DRAIN_WORKTREE_DIR`, default
    `~/.local/share/factory/queue-drain/worktrees/`) — the main
    checkout never leaves `master`. The session gets the issue body
-   plus the drainer's contract (dated topic branch, plan first, tests
-   + linter, check off each acceptance criterion in the issue as it is
-   implemented and verified, PR with `Closes #N`, then ONE comment on
+   plus the drainer's contract (dated topic branch, plan first,
+   tests + linter, check off each acceptance criterion in the issue as
+   it is implemented and verified, PR with `Closes #N`, then ONE comment on
    the issue carrying the PR URL and a short summary of the work —
    per-criterion changes, main files, decisions, verification,
    follow-ups, never the session log; if blocked, comment what is
@@ -152,8 +152,8 @@ cannot wedge a slot.
   therefore drains alongside the timer's pass as long as a slot is
   free instead of skipping with "another drain is running".
 - `QUEUE_DRAIN_MAX_PARALLEL` caps the slots: default 2, `1` restores
-  the old one-at-a-time behavior, and anything invalid falls back to
-  2. Issues are claimed oldest-first up to the cap, all under the
+  the old one-at-a-time behavior, and anything invalid falls back to 2.
+  Issues are claimed oldest-first up to the cap, all under the
   pass lock, before any session starts.
 - Review sessions and resume sessions go through the same slots: a
   review pass takes one slot, runs its session in a worktree of the
@@ -340,8 +340,8 @@ running skips with a note instead of racing it.
 | `QUEUE_DRAIN_TIMEOUT_SECONDS`    | `3600`                                    | cap on the agent session                                                             |
 | `QUEUE_DRAIN_MODEL`              | (opencode default)                        | `-m` passed to `opencode run`                                                        |
 | `QUEUE_DRAIN_LOCK_FILE`          | `~/.local/share/factory/queue-drain.lock` | the one-at-a-time pass lock                                                          |
-| `QUEUE_DRAIN_MAX_PARALLEL`       | `2`                                       | max sessions per pass (`1` = the old serial behavior; invalid values fall back to 2)  |
-| `QUEUE_DRAIN_WORKTREE_DIR`       | `<QUEUE_DRAIN_LOG_DIR>/worktrees`         | detached per-slot worktrees the sessions run in (`slot-<n>/`)                         |
+| `QUEUE_DRAIN_MAX_PARALLEL`       | `2`                                       | max sessions per pass (`1` = the old serial behavior; invalid values fall back to 2) |
+| `QUEUE_DRAIN_WORKTREE_DIR`       | `<QUEUE_DRAIN_LOG_DIR>/worktrees`         | detached per-slot worktrees the sessions run in (`slot-<n>/`)                        |
 | `QUEUE_DRAIN_LOG_DIR`            | `~/.local/share/factory/queue-drain`      | per-issue session logs                                                               |
 | `QUEUE_DRAIN_REVIEW_STATE_FILE`  | `<QUEUE_DRAIN_LOG_DIR>/review-state.json` | per-PR watermark of the newest processed review comment                              |
 | `QUEUE_DRAIN_BOT_USER`           | `mlhamel-openhands-agent[bot]`            | the login whose comments are never review input                                      |
