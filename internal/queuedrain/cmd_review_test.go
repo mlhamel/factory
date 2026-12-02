@@ -25,8 +25,11 @@ func TestReviewManualLaunchesSession(t *testing.T) {
 		t.Fatalf("the manual review does not start a session, got:\n%s", out)
 	}
 	sessionLog := reviewSessionRan(t, e)
-	if !strings.Contains(sessionLog, "2026-12-01T10:00:00Z\treview-comment\t111\talice\tsrc/a.sh\t12\tRename the variable") {
-		t.Fatalf("the prompt misses the raw TSV entry:\n%s", sessionLog)
+	if !strings.Contains(sessionLog, "[2026-12-01T10:00:00Z] review thread comment id=111 by alice (file src/a.sh:12)") {
+		t.Fatalf("the prompt misses the rendered entry header:\n%s", sessionLog)
+	}
+	if !strings.Contains(sessionLog, "Rename the variable") {
+		t.Fatalf("the prompt misses the unescaped entry body:\n%s", sessionLog)
 	}
 	if got := reviewStateOf(t, e.ReviewStateFile); !strings.Contains(got, `"99": "2026-12-01T10:00:00Z"`) {
 		t.Fatalf("the watermark did not advance:\n%s", got)
@@ -53,8 +56,11 @@ func TestReviewWarnsAboutNonQueuePR(t *testing.T) {
 		t.Fatalf("the manual review does not warn about a non-queue PR:\n%s", out)
 	}
 	sessionLog := reviewSessionRan(t, e)
-	if !strings.Contains(sessionLog, "2026-12-01T10:00:00Z\treview-comment\t111\talice\tsrc/a.sh\t12\tRename the variable") {
+	if !strings.Contains(sessionLog, "[2026-12-01T10:00:00Z] review thread comment id=111 by alice (file src/a.sh:12)") {
 		t.Fatalf("the manual review still runs on a non-queue PR, prompt:\n%s", sessionLog)
+	}
+	if !strings.Contains(sessionLog, "Rename the variable") {
+		t.Fatalf("the non-queue review prompt misses the entry body:\n%s", sessionLog)
 	}
 	if got := reviewStateOf(t, e.ReviewStateFile); !strings.Contains(got, `"99": "2026-12-01T10:00:00Z"`) {
 		t.Fatalf("the watermark did not advance:\n%s", got)
