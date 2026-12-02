@@ -34,6 +34,18 @@ if [ "$1" = "pr" ]; then
       printf '%s\n' "${GH_STUB_QUEUE_PRS:-}"
       exit 0
       ;;
+    number)
+      printf '%s\n' "${GH_STUB_PR_NUMBERS:-}"
+      exit 0
+      ;;
+    headRefName*)
+      printf '%s\n' "${GH_STUB_PR_HEAD-agent-42}"
+      exit 0
+      ;;
+    body*)
+      printf '%s' "${GH_STUB_PR_BODY-Closes #42.}"
+      exit 0
+      ;;
   esac
   search=""
   while [ $# -gt 0 ]; do
@@ -59,6 +71,19 @@ if [ "$1" = "api" ]; then
         prev="$a"
       done
       jq "${prog}" "${GH_STUB_DATA:?}/events-$n" 2>/dev/null || true
+      exit 0
+      ;;
+    */pulls/*/reviews | */pulls/*/comments | */issues/*/comments)
+      n="$(printf '%s\n' "$2" | sed -E 's#.*/pulls/([0-9]+)/reviews#reviews-\1#; s#.*/pulls/([0-9]+)/comments#prcomments-\1#; s#.*/issues/([0-9]+)/comments#issuecomments-\1#')"
+      prog=""
+      prev=""
+      for a in "$@"; do
+        case "$prev" in
+          --jq) prog="$a" ;;
+        esac
+        prev="$a"
+      done
+      jq -r "${prog}" "${GH_STUB_DATA:?}/${n}" 2>/dev/null || true
       exit 0
       ;;
   esac

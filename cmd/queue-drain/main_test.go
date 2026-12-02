@@ -55,22 +55,6 @@ func TestRunUnknownCommand(t *testing.T) {
 	}
 }
 
-func TestRunNotImplementedCommands(t *testing.T) {
-	for _, cmd := range []string{"review"} {
-		out, errMsg, code := Run([]string{cmd}, "queue-drain.sh", &queuedrain.Env{})
-		if code != 2 {
-			t.Fatalf("%s: exit code: want 2, got %d", cmd, code)
-		}
-		if out != "" {
-			t.Fatalf("%s: stdout: want empty, got %q", cmd, out)
-		}
-		want := "queue-drain: " + cmd + " is not implemented in the Go spike — use opencode/queue-drain.sh\n"
-		if errMsg != want {
-			t.Fatalf("%s: stderr:\nwant: %q\ngot:  %q", cmd, want, errMsg)
-		}
-	}
-}
-
 func TestRunCleanUnknownArgDies(t *testing.T) {
 	out, errMsg, code := Run([]string{"clean", "--force"}, "queue-drain.sh", &queuedrain.Env{})
 	if code != 1 {

@@ -55,7 +55,11 @@ func Run(argv []string, self string, e *queuedrain.Env) (string, string, int) {
 		}
 		return out, "", 0
 	case "review":
-		return "", fmt.Sprintf("queue-drain: review is not implemented in the Go spike — use opencode/queue-drain.sh\n"), 2
+		out, err := queuedrain.Review(e, argv[1:])
+		if err != nil {
+			return "", dieStderr(err), 1
+		}
+		return out, "", 0
 	case "-h", "--help":
 		return queuedrain.Help(), "", 0
 	case "":

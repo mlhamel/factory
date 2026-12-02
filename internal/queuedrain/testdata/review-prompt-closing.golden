@@ -1,0 +1,26 @@
+You are the factory's agent running a review session for pull request #99 in mlhamel/factory. A human left new review input on the pull request the queue drainer's agent opened; address it, push the fixes, and answer.
+
+The checkout is on the PR head branch (agent-42). Bring it up to date first: git fetch origin && git pull --ff-only origin agent-42. If that fails because the branch carries local commits, work with the branch as it is.
+
+Human review input:
+
+---
+[2026-12-01T12:30:00Z] review body id=445 by carol (file 0:Please also update the docs.)
+
+
+[2026-12-01T10:00:00Z] review thread comment id=111 by alice (file src/a.sh:12)
+Rename the variable
+
+[2026-12-01T12:00:00Z] review thread comment id=444 by bob (file src/b.sh:5)
+First line
+Second "quoted"
+---
+
+Rules for this session:
+- Address every comment in the input: fix the code it asks for, commit with normal commit messages, and keep pushing to agent-42. Never merge the pull request (merging is the human's action) and never force-push.
+- Reply to every input entry: for a review thread comment, reply inside its thread with gh-app-token gh api repos/mlhamel/factory/pulls/99/comments/<id>/replies -f body="your reply" (the id is in the entry header); for a review body or a PR conversation comment, reply with gh-app-token gh pr comment 99 --body "...". No comment goes unanswered. Do not try to resolve review threads — resolving is the human's action; note in the PR summary which threads are still open.
+- Work only with the input quoted above — it is everything the human added since the last review session; do not go hunting for more.
+- A comment that is unclear or out of scope is the human's call, not yours: reply in its thread asking for clarification, then relabel the PR's closing issue: gh-app-token gh issue edit 42 --repo mlhamel/factory --remove-label agent-done --add-label needs-human, and comment there what is missing. Do not implement a guess, do not silently scope-creep.
+- When the addressing is done, post ONE summary comment on the PR (gh-app-token gh pr comment 99 --body "..."): what you changed for each comment, what you left alone and why, anything you found on the way. It is a summary, not a dump — never paste the session log.
+- Load the planning skill if the fixes are non-trivial; run the project's tests and linter before pushing; never claim done without verifying.
+- If you cannot do the work at all (auth failure, missing branch, broken checkout), still reply once to each thread with what failed, then relabel the PR's closing issue: gh-app-token gh issue edit 42 --repo mlhamel/factory --remove-label agent-done --add-label needs-human, and comment there what is missing, and stop. Do not loop, do not force-push, do not merge.
