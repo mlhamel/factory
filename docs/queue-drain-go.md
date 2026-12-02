@@ -19,10 +19,11 @@ estimate and the go/no-go call.
   into it) and `internal/queuedrain/` (env,
   exec, gh, timefmt, status, list, embedded help). 504 lines of Go,
   564 lines of Go tests, zero external dependencies (no `go.sum`).
-- `make factory` builds a static binary to `build/factory` (the
-  target and path were `make queue-drain-spike` →
-  `build/queue-drain` until phase 5): 3.4 MB (3,403,078 B), 2.8 s
-  cold build with an empty build cache, 0.07 s incremental. The binary runs on the same
+- `make build` compiles a static binary to `build/factory` (the target
+  path was `make queue-drain-spike` → `build/queue-drain` until phase 5,
+  then `make factory` until this cleanup renamed it to `make build`):
+  3.8 MB (3,788,018 B), 4.4 s cold build with an empty build cache,
+  0.13 s incremental. The binary runs on the same
   PC the drainer runs on — verified by running it side by side with
   the shell script on live repo state.
 - Byte-exact verification against the shell, same machine, same
