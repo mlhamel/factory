@@ -1,17 +1,23 @@
 # Local parity with the test job in .github/workflows/lint.yml.
 # Run `make` to list targets (default), `make test` to run the full suite.
 
+# Recipes run under bash: the help target sources banner.sh, so the help
+# colors are the banner.sh palette (real escapes on an interactive TTY,
+# empty strings on a pipe, in CI, or under NO_COLOR).
+SHELL := /bin/bash
+
 .DEFAULT_GOAL := help
 
-.PHONY: banner help test lint sync status openhands openhands-up openhands-down openhands-status \
-        openhands-restart openhands-migrate-state openhands-migrate-workspace \
-        openhands-help setup opencode-install ollama director oh-fix oc-tokens \
-        apt-sources apt-install apt-generate web web-install web-status web-uninstall \
+.PHONY: banner help test lint build clean \
+        queue-drain queue-drain-install queue-drain-status queue-drain-list \
+        queue-drain-logs queue-drain-show queue-drain-review queue-drain-uninstall \
+        openhands openhands-up openhands-down openhands-status openhands-restart \
+        openhands-migrate-state openhands-migrate-workspace openhands-help \
+        web web-install web-status web-uninstall \
         gh-app-install gh-app-status gh-app-uninstall \
-        factory \
-        queue-drain queue-drain-review queue-drain-install queue-drain-status \
-        queue-drain-list queue-drain-logs queue-drain-show queue-drain-uninstall \
-        changelog
+        setup sync status opencode-install ollama director \
+        changelog \
+        oh-fix oc-tokens apt-sources apt-install apt-generate
 
 # The "factory" sign: cosmetic header shown before every user-facing
 # command (banner.sh at the repo root). It renders only on an interactive
@@ -23,44 +29,13 @@
 banner:
 	@./banner.sh
 
-help: banner
-	@echo 'Targets:'
-	@echo '  make test          run the full suite: node tests (plugins, eval, profiles) + shell suite + go tests'
-	@echo '  make lint          gofmt check + go vet (parity with the CI go job)'
-	@echo 'Agent Canvas (openhands/openhands.sh):'
-	@echo '  make openhands     bring the Canvas up (same as openhands-up)'
-	@echo '  make openhands-up / openhands-down / openhands-status / openhands-restart'
-	@echo '  make openhands-migrate-state / openhands-migrate-workspace / openhands-help'
-	@echo 'Web UI (opencode/web.sh):'
-	@echo '  make web          run the opencode web UI in the foreground (Tailscale IP, port 4096)'
-	@echo '  make web-install / web-status / web-uninstall'
-	@echo 'GitHub App (opencode/gh-app.sh):'
-	@echo '  make gh-app-install / gh-app-status / gh-app-uninstall'
-	@echo 'Agent task queue drainer (factory queue-drain):'
-	@echo '  make queue-drain            run one drain pass in the foreground (oldest agent-ready issue)'
-	@echo '  make queue-drain-install / queue-drain-status / queue-drain-uninstall'
-	@echo '  make queue-drain-list       one row per issue: working, done, broken'
-	@echo '  make queue-drain-logs / make queue-drain-logs ISSUE=N  tail -f the newest (or per-issue) log'
-	@echo '  make queue-drain-show ISSUE=N   what the drainer knows about issue N'
-	@echo '  make queue-drain-review PR=N    relaunch a review session on an open queue PR (ignores the watermark)'
-	@echo '  make factory                build the drainer binary (build/factory; factory queue-drain <cmd>)'
-	@echo 'Changelog fragments (opencode/changelog.sh):'
-	@echo '  make changelog     fold changelog.d/ fragments into CHANGELOG.md and delete them'
-	@echo 'Machine bootstrap:'
-	@echo '  make setup         full machine bootstrap (./setup.sh)'
-	@echo '  make sync          converge opencode, Director, Canvas + web UI to the versions.env pins (./sync.sh --check = report-only)'
-	@echo '  make status        status board: running + pinned version of opencode, Director, Canvas, ollama (./status.sh, report-only)'
-	@echo '  make opencode-install   install + symlink the opencode config (opencode/install.sh)'
-	@echo '  make ollama        set up the Ollama gateway and models (opencode/setup-ollama.sh)'
-	@echo '  make director      set up Director + wiring (opencode/setup-director.sh)'
-	@echo 'Maintenance:'
-	@echo '  make oh-fix        retake ownership of agent-created files in this repo (opencode/bin/oh-fix)'
-	@echo '  make oc-tokens     opencode token usage report (opencode/bin/oc-tokens)'
-	@echo '  make apt-sources   configure the third-party apt sources (sudo; apt/sources.sh)'
-	@echo '  make apt-install   install the packages listed in apt/Aptfile (sudo)'
-	@echo '  make apt-generate  regenerate apt/Aptfile from the installed packages'
+##@ Workflow
 
-test: banner
+help: banner ## show this help
+	@. ./banner.sh; \
+	awk 'BEGIN { FS = ":.*##"; sec = ENVIRON["C_OK"]; cmd = ENVIRON["C_STEP"]; rst = ENVIRON["C_RESET"]; printf "\nUsage:\n  make %s<target>%s [ISSUE=N] [PR=N]\n\n", cmd, rst } /^##@/ { printf "%s%s%s\n", sec, substr($$0, 5), rst } /^[a-zA-Z0-9_%\/][^=]*:.*##/ { d = $$2; sub(/^[ \t]+/, "", d); printf "  %s%-32s%s %s\n", cmd, $$1, rst, d }' $(MAKEFILE_LIST)
+
+test: banner ## full suite: node tests (plugins, eval, profiles) + shell suite + go tests
 	node --test test/plugins/*.test.js
 	node --test test/eval/*.test.js
 	node --test test/profiles/*.test.js
@@ -69,129 +44,134 @@ test: banner
 
 # Local parity with the go job in .github/workflows/lint.yml: prek has no
 # Go hooks, so gofmt and go vet are the CI checks — no extra lint tools.
-lint: banner
+lint: banner ## gofmt check + go vet (parity with the CI go job)
 	@unformatted="$$(gofmt -l .)"; [ -z "$$unformatted" ] || { echo "unformatted: $$unformatted"; exit 1; }
 	go vet ./...
 
-# --- Agent Canvas (openhands.sh resolves its own directory, so these work from here) ---
+##@ Build
 
-openhands openhands-up:
-	openhands/openhands.sh up
-
-openhands-down:
-	openhands/openhands.sh down
-
-openhands-status:
-	openhands/openhands.sh status
-
-openhands-restart:
-	openhands/openhands.sh restart
-
-openhands-migrate-state:
-	openhands/openhands.sh migrate-state
-
-openhands-migrate-workspace:
-	openhands/openhands.sh migrate-workspace
-
-openhands-help:
-	openhands/openhands.sh help
-
-# --- Machine bootstrap ---
-
-setup:
-	./setup.sh
-
-opencode-install:
-	opencode/install.sh
-
-ollama:
-	opencode/setup-ollama.sh
-
-director:
-	opencode/setup-director.sh
-
-sync:
-	./sync.sh
-
-status:
-	./status.sh
-
-# --- opencode web UI (Tailscale) ---
-
-web:
-	opencode/web.sh run
-
-web-install:
-	opencode/web.sh install
-
-web-status:
-	opencode/web.sh status
-
-web-uninstall:
-	opencode/web.sh uninstall
-
-# --- GitHub App for opencode (direct) ---
-
-gh-app-install:
-	opencode/gh-app.sh install
-
-gh-app-status:
-	opencode/gh-app.sh status
-
-gh-app-uninstall:
-	opencode/gh-app.sh uninstall
-
-# --- Agent task queue drainer (factory queue-drain) ---
-
-# The drainer binary (issues #98, #108): the Go drainer is the real
-# one now — the systemd unit runs build/factory; queue-drain.sh stays
-# as a manual fallback during the phase-5 flip.
-factory:
+# The single factory binary (PR #115): the systemd unit runs
+# build/factory; queue-drain.sh stays as a manual fallback.
+build: ## compile the factory binary to build/factory (CGO_ENABLED=0)
 	CGO_ENABLED=0 go build -trimpath -o build/factory ./cmd/factory
 
-queue-drain: factory
+clean: ## remove the build/ artifacts
+	rm -rf build
+
+##@ Queue drain (factory queue-drain)
+
+queue-drain: build ## run one drain pass in the foreground (oldest agent-ready issue)
 	build/factory queue-drain run
 
-queue-drain-install: factory
+queue-drain-install: build ## install + enable the systemd timer and service
 	build/factory queue-drain install
 
-queue-drain-status: factory
+queue-drain-status: build ## report the timer and service state
 	build/factory queue-drain status
 
-queue-drain-list: factory
+queue-drain-list: build ## one row per issue: working, done, broken
 	build/factory queue-drain list
 
-queue-drain-logs: factory
+queue-drain-logs: build ## tail -f the newest (or ISSUE=N) drain log
 	build/factory queue-drain logs $(ISSUE)
 
-queue-drain-show: factory
+queue-drain-show: build ## what the drainer knows about ISSUE=N
 	build/factory queue-drain show $(ISSUE)
 
-queue-drain-review: factory
+queue-drain-review: build ## relaunch a review session on an open queue PR=N (ignores the watermark)
 	@test -n "$(PR)" || { printf 'usage: make queue-drain-review PR=<PR-number>\n' >&2; exit 2; }
 	build/factory queue-drain review "$(PR)"
 
-queue-drain-uninstall: factory
+queue-drain-uninstall: build ## remove the systemd timer and service
 	build/factory queue-drain uninstall
 
-# --- Changelog (towncrier-style fragments in changelog.d/) ---
+##@ Agent Canvas (openhands/openhands.sh)
 
-changelog: banner
+# openhands.sh resolves its own directory, so these work from here.
+openhands openhands-up: ## bring the Canvas up
+	openhands/openhands.sh up
+
+openhands-down: ## bring the Canvas down
+	openhands/openhands.sh down
+
+openhands-status: ## report the Canvas state
+	openhands/openhands.sh status
+
+openhands-restart: ## restart the Canvas
+	openhands/openhands.sh restart
+
+openhands-migrate-state: ## migrate the Canvas state to the current layout
+	openhands/openhands.sh migrate-state
+
+openhands-migrate-workspace: ## migrate the Canvas workspace to the current layout
+	openhands/openhands.sh migrate-workspace
+
+openhands-help: ## Canvas help
+	openhands/openhands.sh help
+
+##@ Web UI (opencode/web.sh, Tailscale)
+
+web: ## run the opencode web UI in the foreground (Tailscale IP, port 4096)
+	opencode/web.sh run
+
+web-install: ## install + enable the web UI service
+	opencode/web.sh install
+
+web-status: ## report the web UI service state
+	opencode/web.sh status
+
+web-uninstall: ## remove the web UI service
+	opencode/web.sh uninstall
+
+##@ GitHub App (opencode/gh-app.sh, direct)
+
+gh-app-install: ## install the GitHub App credential helper
+	opencode/gh-app.sh install
+
+gh-app-status: ## report the GitHub App setup
+	opencode/gh-app.sh status
+
+gh-app-uninstall: ## remove the GitHub App setup
+	opencode/gh-app.sh uninstall
+
+##@ Machine bootstrap
+
+setup: ## full machine bootstrap (./setup.sh)
+	./setup.sh
+
+sync: ## converge opencode, Director, Canvas + web UI to the versions.env pins (./sync.sh --check = report-only)
+	./sync.sh
+
+status: ## status board: running + pinned versions, report-only (./status.sh)
+	./status.sh
+
+opencode-install: ## install + symlink the opencode config (opencode/install.sh)
+	opencode/install.sh
+
+ollama: ## set up the Ollama gateway and models (opencode/setup-ollama.sh)
+	opencode/setup-ollama.sh
+
+director: ## set up Director + wiring (opencode/setup-director.sh)
+	opencode/setup-director.sh
+
+##@ Changelog (opencode/changelog.sh)
+
+changelog: banner ## fold changelog.d/ fragments into CHANGELOG.md and delete them
 	opencode/changelog.sh aggregate
 
-# --- Maintenance ---
+##@ Maintenance
 
-oh-fix:
+oh-fix: ## retake ownership of agent-created files in this repo (opencode/bin/oh-fix)
 	opencode/bin/oh-fix
 
-oc-tokens:
+oc-tokens: ## opencode token usage report (opencode/bin/oc-tokens)
 	opencode/bin/oc-tokens
 
-apt-sources:
+apt-sources: ## configure the third-party apt sources (sudo; apt/sources.sh)
 	sudo apt/sources.sh
 
-apt-install:
+apt-install: ## install the packages listed in apt/Aptfile (sudo)
 	sudo apt/install.sh
 
-apt-generate:
+apt-generate: ## regenerate apt/Aptfile from the installed packages
 	apt/generate.sh
