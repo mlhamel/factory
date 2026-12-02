@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/mlhamel/factory/internal/queuedrain"
 )
@@ -19,6 +20,14 @@ func dieStderr(err error) string {
 var follow = func(line, file string) int {
 	os.Stdout.WriteString(line)
 	return queuedrain.FollowOut(os.Stdout, os.Stderr, file)
+}
+
+var watchRun = func(spec queuedrain.WatchSpec) (string, string, int) {
+	code, err := queuedrain.Watch(spec)
+	if err != nil {
+		return "", dieStderr(err), 1
+	}
+	return "", "", code
 }
 
 func runLogs(e *queuedrain.Env, args []string) (string, string, int) {
@@ -40,20 +49,11 @@ func runQueueDrain(e *queuedrain.Env, args []string, self string) (string, strin
 	}
 	switch cmd {
 	case "status":
-		out, code := queuedrain.Status(e)
-		return out, "", code
+		return runReport(e, cmd, args[1:])
 	case "list":
-		out, err := queuedrain.List(e)
-		if err != nil {
-			return "", dieStderr(err), 1
-		}
-		return out, "", 0
+		return runReport(e, cmd, args[1:])
 	case "show":
-		out, err := queuedrain.Show(e, args[1:])
-		if err != nil {
-			return "", dieStderr(err), 1
-		}
-		return out, "", 0
+		return runReport(e, cmd, args[1:])
 	case "clean":
 		out, err := queuedrain.Clean(e, args[1:])
 		if err != nil {
@@ -100,6 +100,103 @@ func runQueueDrain(e *queuedrain.Env, args []string, self string) (string, strin
 	default:
 		return "", fmt.Sprintf("usage: %s {run|review|install|status|list|logs|show|uninstall|clean} [--help]\n", label), 2
 	}
+}
+
+func runReport(e *queuedrain.Env, cmd string, args []string) (string, string, int) {
+	flags, rest, err := parseWatchArgs(args)
+	if err != nil {
+		return "", dieStderr(err), 1
+	}
+	if !flags.watch {
+		return runReportOnce(e, cmd, rest)
+	}
+	interval, err := queuedrain.WatchInterval(flags.interval)
+	if err != nil {
+		return "", dieStderr(err), 1
+	}
+	spec := queuedrain.WatchSpec{
+		Interval: interval,
+		Stdout:   os.Stdout,
+		Render:   reportRender(e, cmd, rest),
+	}
+	return watchRun(spec)
+}
+
+func runReportOnce(e *queuedrain.Env, cmd string, rest []string) (string, string, int) {
+	switch cmd {
+	case "status":
+		out, code := queuedrain.Status(e)
+		return out, "", code
+	case "list":
+		out, err := queuedrain.List(e)
+		if err != nil {
+			return "", dieStderr(err), 1
+		}
+		return out, "", 0
+	default:
+		out, err := queuedrain.Show(e, rest)
+		if err != nil {
+			return "", dieStderr(err), 1
+		}
+		return out, "", 0
+	}
+}
+
+func reportRender(e *queuedrain.Env, cmd string, rest []string) func() (string, int, error) {
+	switch cmd {
+	case "status":
+		return func() (string, int, error) {
+			out, code := queuedrain.Status(e)
+			return out, code, nil
+		}
+	case "list":
+		return func() (string, int, error) {
+			out, err := queuedrain.List(e)
+			if err != nil {
+				return "", 0, err
+			}
+			return out, 0, nil
+		}
+	default:
+		return func() (string, int, error) {
+			out, err := queuedrain.Show(e, rest)
+			if err != nil {
+				return "", 0, err
+			}
+			return out, 0, nil
+		}
+	}
+}
+
+type watchFlags struct {
+	watch    bool
+	interval string
+}
+
+func parseWatchArgs(args []string) (watchFlags, []string, error) {
+	var f watchFlags
+	rest := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--watch" {
+			f.watch = true
+			continue
+		}
+		if a == "--watch-interval" {
+			if i+1 >= len(args) {
+				return f, nil, fmt.Errorf("flag --watch-interval requires a value (seconds)")
+			}
+			f.interval = args[i+1]
+			i++
+			continue
+		}
+		if v, ok := strings.CutPrefix(a, "--watch-interval="); ok {
+			f.interval = v
+			continue
+		}
+		rest = append(rest, a)
+	}
+	return f, rest, nil
 }
 
 func Run(argv []string, self string, e *queuedrain.Env) (string, string, int) {

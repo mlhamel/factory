@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mlhamel/factory/internal/queuedrain"
 )
@@ -232,5 +233,136 @@ func TestRunListDieError(t *testing.T) {
 	}
 	if !strings.HasPrefix(errMsg, "queue-drain: ") {
 		t.Fatalf("stderr must die-prefix, got %q", errMsg)
+	}
+}
+
+func TestRunQueueDrainWatchStatusWiring(t *testing.T) {
+	orig := watchRun
+	defer func() { watchRun = orig }()
+	calls := 0
+	var got queuedrain.WatchSpec
+	watchRun = func(spec queuedrain.WatchSpec) (string, string, int) {
+		calls++
+		got = spec
+		return "", "", 9
+	}
+	env := &queuedrain.Env{UnitDir: t.TempDir()}
+	_, errMsg, code := Run([]string{"queue-drain", "status", "--watch"}, "factory", env)
+	if calls != 1 {
+		t.Fatalf("watchRun calls: want 1, got %d", calls)
+	}
+	if code != 9 {
+		t.Fatalf("exit code: want 9 from the overridden watchRun, got %d", code)
+	}
+	if errMsg != "" {
+		t.Fatalf("stderr: want empty, got %q", errMsg)
+	}
+	if got.Interval != 10*time.Second {
+		t.Fatalf("interval: want the 10s default, got %v", got.Interval)
+	}
+	if got.Render == nil {
+		t.Fatal("Render must be set")
+	}
+	if got.Stdout != os.Stdout {
+		t.Fatal("watch mode must stream to os.Stdout")
+	}
+	frame, rc, err := got.Render()
+	if err != nil || rc != 0 {
+		t.Fatalf("render: code %d err %v", rc, err)
+	}
+	want, _, wantCode := runReportOnce(env, "status", nil)
+	if frame != want {
+		t.Fatalf("watched output must match the non-watch output:\nwant: %q\ngot:  %q", want, frame)
+	}
+	if wantCode != 0 {
+		t.Fatalf("non-watch code: want 0, got %d", wantCode)
+	}
+}
+
+func TestRunQueueDrainWatchIntervalFlag(t *testing.T) {
+	orig := watchRun
+	defer func() { watchRun = orig }()
+	var got queuedrain.WatchSpec
+	calls := 0
+	watchRun = func(spec queuedrain.WatchSpec) (string, string, int) {
+		calls++
+		got = spec
+		return "", "", 0
+	}
+	cases := []struct {
+		argv  []string
+		want  time.Duration
+		calls int
+		die   string
+	}{
+		{argv: []string{"list", "--watch", "--watch-interval", "3"}, want: 3 * time.Second, calls: 1},
+		{argv: []string{"show", "7", "--watch", "--watch-interval=2"}, want: 2 * time.Second, calls: 1},
+		{argv: []string{"list", "--watch", "--watch-interval", "1"}, want: 2 * time.Second, calls: 1},
+		{argv: []string{"status", "--watch", "--watch-interval"},
+			die: "queue-drain: flag --watch-interval requires a value (seconds)\n"},
+		{argv: []string{"status", "--watch", "--watch-interval", "x"},
+			die: "queue-drain: invalid --watch-interval \"x\" (seconds)\n"},
+	}
+	for _, c := range cases {
+		calls = 0
+		out, errMsg, code := Run(append([]string{"queue-drain"}, c.argv...), "factory", &queuedrain.Env{UnitDir: t.TempDir()})
+		if c.die != "" {
+			if code != 1 || errMsg != c.die || out != "" {
+				t.Fatalf("%v: want exit 1 stderr %q, got code %d stderr %q stdout %q",
+					c.argv, c.die, code, errMsg, out)
+			}
+			if calls != 0 {
+				t.Fatalf("%v: watchRun must not run when the flags fail to parse", c.argv)
+			}
+			continue
+		}
+		if code != 0 || errMsg != "" {
+			t.Fatalf("%v: code %d stderr %q", c.argv, code, errMsg)
+		}
+		if calls != c.calls || got.Interval != c.want {
+			t.Fatalf("%v: calls %d interval %v, want %d/%v", c.argv, calls, got.Interval, c.calls, c.want)
+		}
+	}
+}
+
+func TestRunQueueDrainNoWatchLeavesWatchRunAlone(t *testing.T) {
+	orig := watchRun
+	defer func() { watchRun = orig }()
+	calls := 0
+	watchRun = func(spec queuedrain.WatchSpec) (string, string, int) {
+		calls++
+		return "", "", 0
+	}
+	env := &queuedrain.Env{UnitDir: t.TempDir()}
+	out, errMsg, code := Run([]string{"queue-drain", "status", "--watch-interval", "9"}, "factory", env)
+	if calls != 0 {
+		t.Fatalf("watchRun calls without --watch: want 0, got %d", calls)
+	}
+	if code != 0 || errMsg != "" || out == "" {
+		t.Fatalf("non-watch output: code %d stderr %q stdout %q", code, errMsg, out)
+	}
+}
+
+func TestRunQueueDrainWatchShowRenderMatchesDiePath(t *testing.T) {
+	orig := watchRun
+	defer func() { watchRun = orig }()
+	var got queuedrain.WatchSpec
+	watchRun = func(spec queuedrain.WatchSpec) (string, string, int) {
+		got = spec
+		return "", "", 0
+	}
+	t.Setenv("PATH", t.TempDir())
+	env := &queuedrain.Env{UnitDir: t.TempDir()}
+	_, errMsg, code := Run([]string{"queue-drain", "show", "7", "--watch"}, "factory", env)
+	if code != 0 || errMsg != "" {
+		t.Fatalf("code %d stderr %q", code, errMsg)
+	}
+	_, rcode, rerr := got.Render()
+	if rerr == nil || rcode != 0 {
+		t.Fatalf("render with no gh: want an error, got %v (code %d)", rerr, rcode)
+	}
+	_, werr := queuedrain.Show(env, []string{"7"})
+	if rerr.Error() != werr.Error() {
+		t.Fatalf("watched die output differs:\nwant: %q\ngot:  %q", werr.Error(), rerr.Error())
 	}
 }
