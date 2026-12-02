@@ -30,6 +30,10 @@ make queue-drain-install   # installs the service + timer, enables the timer
 make queue-drain-status    # timer state + queue counts
 ```
 
+The installed unit pins `WorkingDirectory=` to this repo root, so
+every pass runs from the checkout the install rendered — that is how
+the drainer resolves the repo it manages.
+
 The timer runs a pass every 5 minutes (`OnCalendar=*:0/5`), plus
 one catch-up pass when it is enabled (`Persistent=true`). Enable
 linger so the timer survives logout on this always-on PC (`sudo

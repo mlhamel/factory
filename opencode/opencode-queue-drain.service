@@ -15,6 +15,7 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
+WorkingDirectory=@FACTORY_ROOT@
 ExecStart=@FACTORY_ROOT@/build/factory queue-drain run
 
 [Install]

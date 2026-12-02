@@ -167,6 +167,32 @@ func TestInstallRendersUnitsAmpersandRoot(t *testing.T) {
 	}
 }
 
+func TestInstallRendersServiceWorkingDirectory(t *testing.T) {
+	bin := stubPath(t)
+	stubGh(t, bin)
+	tokenPath := stubToken(t, bin)
+	stubSystemctl(t, bin)
+	stubBin(t, bin, "loginctl", "echo Linger=yes")
+	root := t.TempDir()
+	fixtureRepoTemplates(t, root)
+	e, units, _ := systemdUnitEnv(t, root, tokenPath)
+
+	if _, _, err := Install(e); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(units, "opencode-queue-drain.service"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "WorkingDirectory=" + root
+	for _, line := range strings.Split(string(data), "\n") {
+		if line == want {
+			return
+		}
+	}
+	t.Fatalf("rendered service unit has no %q line:\n%s", want, data)
+}
+
 func TestInstallLingerHint(t *testing.T) {
 	bin := stubPath(t)
 	stubGh(t, bin)
