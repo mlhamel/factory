@@ -56,7 +56,7 @@ func TestRunUnknownCommand(t *testing.T) {
 }
 
 func TestRunNotImplementedCommands(t *testing.T) {
-	for _, cmd := range []string{"run", "review"} {
+	for _, cmd := range []string{"review"} {
 		out, errMsg, code := Run([]string{cmd}, "queue-drain.sh", &queuedrain.Env{})
 		if code != 2 {
 			t.Fatalf("%s: exit code: want 2, got %d", cmd, code)
