@@ -2,6 +2,7 @@ package queuedrain
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -305,36 +306,35 @@ func prepareReviewLaunch(e *Env, repo, n, entries string, advanceWM bool, dir st
 	}, b.String(), nil
 }
 
-func runReviewTask(e *Env, repo string, t *reviewTask, secs int) (string, error) {
-	var b strings.Builder
+func runReviewTask(e *Env, repo string, t *reviewTask, secs int, say func(string)) error {
 	if t.slot != nil {
 		defer t.slot.Close()
 	}
-	b.WriteString(fmt.Sprintf("queue-drain: review session for PR #%s — log: %s\n", t.n, t.logFile))
+	say(fmt.Sprintf("queue-drain: review session for PR #%s — log: %s\n", t.n, t.logFile))
 	rc, err := sessionRun(e, t.dir, t.logFile, t.prompt, secs)
 	if err != nil {
-		return b.String(), err
+		return err
 	}
 	if t.closing != "" {
-		b.WriteString(uploadSessionLog(e, repo, t.closing, t.logFile, t.stamp))
+		say(uploadSessionLog(e, repo, t.closing, t.logFile, t.stamp))
 	}
 	if err := removeWorktreeForTask(e, t.dir); err != nil {
-		b.WriteString(fmt.Sprintf("queue-drain: worktrees: WARNING could not remove %s (%s) — the next pass will prune it\n", t.dir, err))
+		say(fmt.Sprintf("queue-drain: worktrees: WARNING could not remove %s (%s) — the next pass will prune it\n", t.dir, err))
 	}
 	if rc != 0 {
 		reason := fmt.Sprintf("the review session exited %d — see %s", rc, t.logFile)
 		if rc == 124 {
 			reason = fmt.Sprintf("the review session timed out after %ds — see %s", secs, t.logFile)
 		}
-		b.WriteString(fmt.Sprintf("queue-drain: PR #%s review failed: %s\n", t.n, reason))
+		say(fmt.Sprintf("queue-drain: PR #%s review failed: %s\n", t.n, reason))
 		if tail := query("tail", "-n", "20", t.logFile); tail != "" {
-			b.WriteString(tail + "\n")
+			say(tail + "\n")
 		}
 		if t.closing != "" {
-			b.WriteString(reviewBlocked(e, repo, t.closing, reason))
+			say(reviewBlocked(e, repo, t.closing, reason))
 		}
 	}
-	return b.String(), nil
+	return nil
 }
 
 func reviewPrepare(e *Env, repo string) (*reviewTask, string, error) {
@@ -372,10 +372,18 @@ func reviewPrepare(e *Env, repo string) (*reviewTask, string, error) {
 }
 
 func reviewPassOnce(e *Env, repo string, secs int) (string, bool, error) {
-	t, out, err := reviewPrepare(e, repo)
-	if err != nil || t == nil {
-		return out, false, err
+	var b strings.Builder
+	say := func(s string) {
+		b.WriteString(s)
+		if e.Progress != nil {
+			_, _ = io.WriteString(e.Progress, s)
+		}
 	}
-	out2, err := runReviewTask(e, repo, t, secs)
-	return out + out2, err == nil, err
+	t, out, err := reviewPrepare(e, repo)
+	say(out)
+	if err != nil || t == nil {
+		return b.String(), false, err
+	}
+	err = runReviewTask(e, repo, t, secs, say)
+	return b.String(), err == nil, err
 }

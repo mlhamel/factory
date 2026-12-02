@@ -2,6 +2,7 @@ package queuedrain
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"strings"
 )
@@ -85,9 +86,14 @@ func Review(e *Env, args []string) (string, error) {
 		return b.String(), err
 	}
 	task.slot = slot
+	say := func(s string) {
+		b.WriteString(s)
+		if e.Progress != nil {
+			_, _ = io.WriteString(e.Progress, s)
+		}
+	}
 
 	lock.Close()
-	out, err = runReviewTask(e, repo, task, effectiveTimeout(e))
-	b.WriteString(out)
+	err = runReviewTask(e, repo, task, effectiveTimeout(e), say)
 	return b.String(), err
 }

@@ -1,6 +1,7 @@
 package queuedrain
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -128,6 +129,24 @@ func TestRunHappy(t *testing.T) {
 	add, remove := strings.Index(gitLog, "worktree add"), strings.Index(gitLog, "worktree remove")
 	if add < 0 || remove < 0 || remove < add {
 		t.Fatalf("want git to add the session worktree then remove it, git log:\n%s", gitLog)
+	}
+}
+
+func TestRunStreamsProgress(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	e := drainEnv(t, pathDir)
+	var live bytes.Buffer
+	e.Progress = &live
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if live.String() != out {
+		t.Fatalf("live progress must equal the returned report\nlive:\n%s\nreturned:\n%s", live.String(), out)
+	}
+	if !containsLine(live.String(), "queue-drain: draining issue #42") {
+		t.Fatalf("want the live stream to carry the drain line, got:\n%s", live.String())
 	}
 }
 
@@ -292,12 +311,17 @@ func TestRunLockHeld(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer lock.Close()
+	var live bytes.Buffer
+	e.Progress = &live
 	out, err := Run(e)
 	if err != nil {
 		t.Fatalf("Run: %v\n%s", err, out)
 	}
 	if !containsLine(out, "queue-drain: another drain is running — skipping this pass") {
 		t.Fatalf("want the lock line, got:\n%s", out)
+	}
+	if live.String() != out {
+		t.Fatalf("live progress must equal the report under lock\nlive:\n%s\nout:\n%s", live.String(), out)
 	}
 }
 
