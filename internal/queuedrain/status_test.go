@@ -80,7 +80,7 @@ func TestStatusFull(t *testing.T) {
 	out, code := Status(e)
 	want := "queue drainer: timer active, last run success\n" +
 		"queue drainer: 3 ready, 1 working, 2 blocked\n" +
-		"queue drainer: running (a pass every 15 minutes)\n"
+		"queue drainer: running (a pass every 5 minutes)\n"
 	if out != want {
 		t.Fatalf("output mismatch:\nwant: %q\ngot:  %q", want, out)
 	}

@@ -14,7 +14,7 @@ const (
 const (
 	notInstalledLine = "queue drainer: not installed — re-run: make queue-drain-install"
 	notRunningLine   = "queue drainer: not running — re-run: make queue-drain-install"
-	runningLine      = "queue drainer: running (a pass every 15 minutes)"
+	runningLine      = "queue drainer: running (a pass every 5 minutes)"
 )
 
 type Env struct {

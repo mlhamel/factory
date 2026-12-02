@@ -3,7 +3,7 @@ set -euo pipefail
 
 # @help-begin
 # queue-drain.sh — the agent task queue drainer (stage 2). A systemd timer
-# runs `queue-drain.sh run` every 15 minutes on the PC: it takes the
+# runs `queue-drain.sh run` every 5 minutes on the PC: it takes the
 # oldest issue labeled `agent-ready`, claims it (`agent-working`), and
 # launches one headless `opencode run` session for it — one task at a
 # time, behind a lock, with a timeout. The agent session pushes its
@@ -964,7 +964,7 @@ cmd_install() {
   sed "s|@FACTORY_ROOT@|${root_escaped}|g" "${TIMER_TEMPLATE}" > "${UNIT_DIR}/${TIMER_NAME}"
   systemctl --user daemon-reload
   systemctl --user enable --now "${TIMER_NAME}"
-  printf 'queue-drain: installed — the timer runs a pass every 15 minutes\n'
+  printf 'queue-drain: installed — the timer runs a pass every 5 minutes\n'
   printf 'queue-drain: repo %s, checkout %s\n' "${REPO}" "${REPO_DIR}"
   printf 'queue-drain: watch it: journalctl --user -u %s -f\n' "${SERVICE_NAME}"
   printf 'queue-drain: run one pass now: make queue-drain\n'
@@ -1002,7 +1002,7 @@ cmd_status() {
     fi
   fi
   if [ "${timer_state}" = "active" ]; then
-    printf 'queue drainer: running (a pass every 15 minutes)\n'
+    printf 'queue drainer: running (a pass every 5 minutes)\n'
   else
     printf 'queue drainer: not running — re-run: make queue-drain-install\n'
   fi

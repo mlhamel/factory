@@ -30,7 +30,7 @@ make queue-drain-install   # installs the service + timer, enables the timer
 make queue-drain-status    # timer state + queue counts
 ```
 
-The timer runs a pass every 15 minutes (`OnCalendar=*:0/15`), plus
+The timer runs a pass every 5 minutes (`OnCalendar=*:0/5`), plus
 one catch-up pass when it is enabled (`Persistent=true`). Enable
 linger so the timer survives logout on this always-on PC (`sudo
 loginctl enable-linger <user>` — the install prints the reminder).
