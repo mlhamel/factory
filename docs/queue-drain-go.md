@@ -5,19 +5,24 @@ The spike for issue #98 put a working read-only slice of the drainer
 byte for byte against the shell on the real repo. Phase 2 (#108)
 landed the next slice — `show`, `logs` and `clean --dry` — under the
 same model, then phase 3 (#108) landed the side-effect commands
-`clean --apply`, `install` and `uninstall`. This document is the
-answer to the rest of #98: the command inventory, the cutover path,
-the test strategy, the effort estimate and the go/no-go call.
+`clean --apply`, `install` and `uninstall`, and phase 5 (#108)
+completed the migration: one `factory` binary with the timer flipped
+and the shell drainer cases retired. This document records the
+command inventory, the cutover path, the test strategy, the effort
+estimate and the go/no-go call.
 
 ## What the spike delivered
 
 - Go module `github.com/mlhamel/factory` at the repo root, code in
-  `cmd/queue-drain/` (dispatcher) and `internal/queuedrain/` (env,
+  `cmd/factory/` (one binary exposing `factory queue-drain …` — the
+  phase-5 flip folded the original dispatcher `cmd/queue-drain/`
+  into it) and `internal/queuedrain/` (env,
   exec, gh, timefmt, status, list, embedded help). 504 lines of Go,
   564 lines of Go tests, zero external dependencies (no `go.sum`).
-- `make queue-drain-spike` builds a static binary to
-  `build/queue-drain`: 3.4 MB (3,403,078 B), 2.8 s cold build with an
-  empty build cache, 0.07 s incremental. The binary runs on the same
+- `make factory` builds a static binary to `build/factory` (the
+  target and path were `make queue-drain-spike` →
+  `build/queue-drain` until phase 5): 3.4 MB (3,403,078 B), 2.8 s
+  cold build with an empty build cache, 0.07 s incremental. The binary runs on the same
   PC the drainer runs on — verified by running it side by side with
   the shell script on live repo state.
 - Byte-exact verification against the shell, same machine, same
@@ -174,9 +179,13 @@ shell drainer stays the production one until the last phase.
    loop, then the review watermark. During this phase CI runs both
    implementations against the same fixtures and diffs their
    decisions and outputs; the timer still runs the shell.
-5. After a soak period where CI parity is green: the timer flips to
-   the Go binary, and `opencode/queue-drain.sh` is kept (retired
-   later, not deleted) as the manual fallback.
+5. Done, phase 5 (#108): the timer unit now runs
+   `build/factory queue-drain run`, the dispatcher is folded into
+   the single `factory` binary, and the 62 drainer cases were
+   retired from `test/shell/run.sh` (the sync/status drift cases
+   against sync.sh/status.sh remain). `opencode/queue-drain.sh` is
+   kept — not deleted — as the manual fallback, and the
+   `make queue-drain-*` commands now wrap the Go binary.
 
 Native JSON parsing of the `gh` payloads (dropping the `--jq`
 shellouts) is a cleanup that can happen in any phase after step 2 —
@@ -252,7 +261,7 @@ including its test model):
 | 3     | `clean --apply`, `install`, `uninstall` + template diffs | 1.0 d    |
 | 4a    | `run` + `reap` port + tests                              | 2.5 d    |
 | 4b    | `review` (watermark, #91 interactions) + tests           | 1.0 d    |
-| 5     | run.sh golden-diff stage, soak, timer flip, retirement   | 1.0 d    |
+| 5     | timer flip, dispatcher fold, case retirement (done)      | 1.0 d    |
 
 Total ≈ 6.5 d equivalent for the full migration, on top of the done
 slice, with the shell drainer never at risk (each phase ships shell
@@ -274,4 +283,10 @@ review loop), which is exactly where the cutover plan's parallel-run
 gate and the retained shell fallback apply; nothing in the spike
 suggests those will need contract changes. The migration should
 proceed through the phases above, ordering read-only first and
-treating `test/shell/run.sh` as the spec until the Go suite covers it.
+treating `test/shell/run.sh` as the spec until the Go suite covers
+it.
+
+The migration completed on that path (#108): the `factory` binary is
+the production drainer, the timer unit runs it, and the shell suite
+keeps the sync/status drift cases that check the drainer's
+integration surface.

@@ -24,7 +24,7 @@ func Clean(e *Env, args []string) (string, error) {
 			mode = "apply"
 			continue
 		}
-		return "", dieError{msg: fmt.Sprintf("clean: unknown argument '%s' (usage: opencode/queue-drain.sh clean [--apply])", arg)}
+		return "", dieError{msg: fmt.Sprintf("clean: unknown argument '%s' (usage: factory queue-drain clean [--apply])", arg)}
 	}
 	if !lookPath("gh") {
 		return "", dieError{msg: "gh not installed — install it, then re-run: make gh-app-install"}

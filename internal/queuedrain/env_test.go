@@ -71,3 +71,39 @@ func TestFromEnvReviewStateFileNoHome(t *testing.T) {
 		t.Errorf("ReviewStateFile = %q, want %q", e.ReviewStateFile, want)
 	}
 }
+
+func TestFromEnvPathPrefixMirrorsShell(t *testing.T) {
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".local", "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".opencode", "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", "usr/bin")
+	t.Setenv("QUEUE_DRAIN_LOG_DIR", "")
+	t.Setenv("QUEUE_DRAIN_BOT_USER", "")
+	t.Setenv("QUEUE_DRAIN_REVIEW_STATE_FILE", "")
+
+	FromEnv()
+	localBin := filepath.Join(home, ".local", "bin")
+	opencodeBin := filepath.Join(home, ".opencode", "bin")
+	want := opencodeBin + ":" + localBin + ":usr/bin"
+	if os.Getenv("PATH") != want {
+		t.Errorf("PATH = %q, want %q (mirrors queue-drain.sh: .local/bin then .opencode/bin prepended)", os.Getenv("PATH"), want)
+	}
+}
+
+func TestFromEnvPathAbsentDirsLeavePath(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PATH", "usr/bin")
+	t.Setenv("QUEUE_DRAIN_LOG_DIR", "")
+	t.Setenv("QUEUE_DRAIN_BOT_USER", "")
+	t.Setenv("QUEUE_DRAIN_REVIEW_STATE_FILE", "")
+
+	FromEnv()
+	if os.Getenv("PATH") != "usr/bin" {
+		t.Errorf("PATH = %q, want untouched usr/bin when the bin dirs are absent", os.Getenv("PATH"))
+	}
+}

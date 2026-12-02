@@ -21,7 +21,7 @@ func Review(e *Env, args []string) (string, error) {
 		n = args[0]
 	}
 	if !isPRNumber(n) {
-		return "", dieError{msg: "review: expected a PR number (usage: queue-drain review <PR-number>)"}
+		return "", dieError{msg: "review: expected a PR number (usage: factory queue-drain review <PR-number>)"}
 	}
 	if err := checkPrereqs(e); err != nil {
 		return "", err

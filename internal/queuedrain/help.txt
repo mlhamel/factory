@@ -1,5 +1,5 @@
-# queue-drain.sh — the agent task queue drainer (stage 2). A systemd timer
-# runs `queue-drain.sh run` every 15 minutes on the PC: it takes the
+# factory queue-drain — the agent task queue drainer. A systemd timer
+# runs `factory queue-drain run` every 15 minutes on the PC: it takes the
 # oldest issue labeled `agent-ready`, claims it (`agent-working`), and
 # launches one headless `opencode run` session for it — one task at a
 # time, behind a lock, with a timeout. The agent session pushes its
@@ -24,16 +24,16 @@
 # no log, its claim comment) has been quiet longer than
 # QUEUE_DRAIN_REAP_STALE_MINUTES, default 120 minutes.
 #
-#   opencode/queue-drain.sh run        one drain pass (what the timer runs)
-#   opencode/queue-drain.sh install    install the systemd service + timer
-#   opencode/queue-drain.sh status     timer state + queue counts (report, always exits 0)
-#   opencode/queue-drain.sh list       one row per working/done/broken issue (report)
-#   opencode/queue-drain.sh logs [N]   tail -f the newest (or per-issue) session log
-#   opencode/queue-drain.sh show N     what the drainer knows about issue N (report)
-#   opencode/queue-drain.sh review N   re-run every human review input on open PR N (manual)
-#   opencode/queue-drain.sh uninstall  disable + remove the units (keeps the logs)
-#   opencode/queue-drain.sh clean      list stuck claims (reap only with --apply)
-#   opencode/queue-drain.sh --help     this help
+#   factory queue-drain run        one drain pass (what the timer runs)
+#   factory queue-drain install    install the systemd service + timer
+#   factory queue-drain status     timer state + queue counts (report, always exits 0)
+#   factory queue-drain list       one row per working/done/broken issue (report)
+#   factory queue-drain logs [N]   tail -f the newest (or per-issue) session log
+#   factory queue-drain show N     what the drainer knows about issue N (report)
+#   factory queue-drain review N   re-run every human review input on open PR N (manual)
+#   factory queue-drain uninstall  disable + remove the units (keeps the logs)
+#   factory queue-drain clean      list stuck claims (reap only with --apply)
+#   factory queue-drain --help     this help
 #
 # Knobs (env): QUEUE_DRAIN_REPO overrides the repo (default: parsed from
 # the checkout's origin remote); QUEUE_DRAIN_REPO_DIR overrides the

@@ -9,12 +9,50 @@ import (
 	"github.com/mlhamel/factory/internal/queuedrain"
 )
 
-func helpUsageLine(self string) string {
-	return "usage: " + self + " {run|review|install|status|list|logs|show|uninstall|clean} [--help]"
+func drainUsageLine(label string) string {
+	return "usage: " + label + " {run|review|install|status|list|logs|show|uninstall|clean} [--help]"
 }
 
-func TestRunNoArgsShowsHelpExit2(t *testing.T) {
-	out, errMsg, code := Run(nil, "queue-drain.sh", &queuedrain.Env{})
+func TestRunNoArgsShowsTopUsageExit2(t *testing.T) {
+	out, errMsg, code := Run(nil, "factory", &queuedrain.Env{})
+	if code != 2 {
+		t.Fatalf("exit code: want 2, got %d", code)
+	}
+	if errMsg != "" {
+		t.Fatalf("stderr: want empty, got %q", errMsg)
+	}
+	if out != topUsage {
+		t.Fatalf("stdout must be the top-level usage:\nwant: %q\ngot:  %q", topUsage, out)
+	}
+}
+
+func TestRunHelpFlagsShowTopUsageExit0(t *testing.T) {
+	for _, argv := range [][]string{{"-h"}, {"--help"}} {
+		out, errMsg, code := Run(argv, "factory", &queuedrain.Env{})
+		if code != 0 {
+			t.Fatalf("%v: exit code: want 0, got %d", argv, code)
+		}
+		if errMsg != "" || out != topUsage {
+			t.Fatalf("%v: mismatched output", argv)
+		}
+	}
+}
+
+func TestRunUnknownTopCommand(t *testing.T) {
+	out, errMsg, code := Run([]string{"bogus"}, "factory", &queuedrain.Env{})
+	if code != 2 {
+		t.Fatalf("exit code: want 2, got %d", code)
+	}
+	if out != "" {
+		t.Fatalf("stdout: want empty, got %q", out)
+	}
+	if errMsg != topUsage {
+		t.Fatalf("stderr:\nwant: %q\ngot:  %q", topUsage, errMsg)
+	}
+}
+
+func TestRunQueueDrainNoArgsShowsFullHelpExit2(t *testing.T) {
+	out, errMsg, code := Run([]string{"queue-drain"}, "factory", &queuedrain.Env{})
 	if code != 2 {
 		t.Fatalf("exit code: want 2, got %d", code)
 	}
@@ -24,14 +62,14 @@ func TestRunNoArgsShowsHelpExit2(t *testing.T) {
 	if out != queuedrain.Help() {
 		t.Fatal("stdout must be the embedded help text")
 	}
-	if !strings.Contains(out, "queue-drain.sh — the agent task queue drainer") {
+	if !strings.Contains(out, "factory queue-drain — the agent task queue drainer") {
 		t.Fatal("help body must begin with the queue-drain prose block")
 	}
 }
 
-func TestRunHelpFlagsExit0(t *testing.T) {
+func TestRunQueueDrainHelpFlagsExit0(t *testing.T) {
 	for _, argv := range [][]string{{"-h"}, {"--help"}} {
-		out, errMsg, code := Run(argv, "queue-drain.sh", &queuedrain.Env{})
+		out, errMsg, code := Run([]string{"queue-drain", string(argv[0])}, "factory", &queuedrain.Env{})
 		if code != 0 {
 			t.Fatalf("%v: exit code: want 0, got %d", argv, code)
 		}
@@ -41,29 +79,30 @@ func TestRunHelpFlagsExit0(t *testing.T) {
 	}
 }
 
-func TestRunUnknownCommand(t *testing.T) {
-	out, errMsg, code := Run([]string{"bogus"}, "q.sh", &queuedrain.Env{})
+func TestRunDrainUnknownCommand(t *testing.T) {
+	label := "factory queue-drain"
+	out, errMsg, code := Run([]string{"queue-drain", "bogus"}, "factory", &queuedrain.Env{})
 	if code != 2 {
 		t.Fatalf("exit code: want 2, got %d", code)
 	}
 	if out != "" {
 		t.Fatalf("stdout: want empty, got %q", out)
 	}
-	want := helpUsageLine("q.sh") + "\n"
+	want := drainUsageLine(label) + "\n"
 	if errMsg != want {
 		t.Fatalf("stderr:\nwant: %q\ngot:  %q", want, errMsg)
 	}
 }
 
 func TestRunCleanUnknownArgDies(t *testing.T) {
-	out, errMsg, code := Run([]string{"clean", "--force"}, "queue-drain.sh", &queuedrain.Env{})
+	out, errMsg, code := Run([]string{"queue-drain", "clean", "--force"}, "factory", &queuedrain.Env{})
 	if code != 1 {
 		t.Fatalf("exit code: want 1, got %d", code)
 	}
 	if out != "" {
 		t.Fatalf("stdout: want empty, got %q", out)
 	}
-	want := "queue-drain: clean: unknown argument '--force' (usage: opencode/queue-drain.sh clean [--apply])\n"
+	want := "queue-drain: clean: unknown argument '--force' (usage: factory queue-drain clean [--apply])\n"
 	if errMsg != want {
 		t.Fatalf("stderr:\nwant: %q\ngot:  %q", want, errMsg)
 	}
@@ -83,7 +122,7 @@ func TestRunCleanApplyRunsExit0(t *testing.T) {
 		t.Fatal(err)
 	}
 	e := &queuedrain.Env{Repo: "x/y", TokenBin: tokenPath, LockFile: filepath.Join(t.TempDir(), "queue-drain.lock")}
-	out, errMsg, code := Run([]string{"clean", "--apply"}, "queue-drain.sh", e)
+	out, errMsg, code := Run([]string{"queue-drain", "clean", "--apply"}, "factory", e)
 	if code != 0 {
 		t.Fatalf("exit code: want 0, got %d", code)
 	}
@@ -97,14 +136,14 @@ func TestRunCleanApplyRunsExit0(t *testing.T) {
 
 func TestRunShowDiesExit1(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
-	out, errMsg, code := Run([]string{"show", "abc"}, "queue-drain.sh", &queuedrain.Env{})
+	out, errMsg, code := Run([]string{"queue-drain", "show", "abc"}, "factory", &queuedrain.Env{})
 	if code != 1 {
 		t.Fatalf("exit code: want 1, got %d", code)
 	}
 	if out != "" {
 		t.Fatalf("stdout: want empty, got %q", out)
 	}
-	want := "queue-drain: usage: queue-drain.sh show <issue-number>\n"
+	want := "queue-drain: usage: factory queue-drain show <issue-number>\n"
 	if errMsg != want {
 		t.Fatalf("stderr:\nwant: %q\ngot:  %q", want, errMsg)
 	}
@@ -112,7 +151,7 @@ func TestRunShowDiesExit1(t *testing.T) {
 
 func TestRunLogsDiesExit1(t *testing.T) {
 	logDir := t.TempDir()
-	out, errMsg, code := Run([]string{"logs", "7"}, "queue-drain.sh", &queuedrain.Env{LogDir: logDir})
+	out, errMsg, code := Run([]string{"queue-drain", "logs", "7"}, "factory", &queuedrain.Env{LogDir: logDir})
 	if code != 1 {
 		t.Fatalf("exit code: want 1, got %d", code)
 	}
@@ -137,7 +176,7 @@ func TestRunLogsFollowOverrideGetsLine(t *testing.T) {
 		}
 	}
 	writeLog("7")
-	out, errMsg, code := Run([]string{"logs", "7"}, "queue-drain.sh", &queuedrain.Env{LogDir: logDir})
+	out, errMsg, code := Run([]string{"queue-drain", "logs", "7"}, "factory", &queuedrain.Env{LogDir: logDir})
 	if code != 0 || errMsg != "" {
 		t.Fatalf("code %d stderr %q", code, errMsg)
 	}
@@ -162,7 +201,7 @@ func TestRunLogsFollowOverrideStreams(t *testing.T) {
 		}
 		return 9
 	}
-	_, errMsg, code := Run([]string{"logs", "7"}, "queue-drain.sh", &queuedrain.Env{LogDir: logDir})
+	_, errMsg, code := Run([]string{"queue-drain", "logs", "7"}, "factory", &queuedrain.Env{LogDir: logDir})
 	if code != 9 {
 		t.Fatalf("exit code: want 9 from the overridden follow, got %d", code)
 	}
@@ -173,7 +212,7 @@ func TestRunLogsFollowOverrideStreams(t *testing.T) {
 
 func TestRunStatusDelegates(t *testing.T) {
 	e := &queuedrain.Env{UnitDir: t.TempDir()}
-	out, errMsg, code := Run([]string{"status"}, "queue-drain.sh", e)
+	out, errMsg, code := Run([]string{"queue-drain", "status"}, "factory", e)
 	if errMsg != "" || code != 0 {
 		t.Fatalf("stderr %q, code %d", errMsg, code)
 	}
@@ -184,7 +223,7 @@ func TestRunStatusDelegates(t *testing.T) {
 }
 
 func TestRunListDieError(t *testing.T) {
-	out, errMsg, code := Run([]string{"list"}, "queue-drain.sh", &queuedrain.Env{Repo: "x/y"})
+	out, errMsg, code := Run([]string{"queue-drain", "list"}, "factory", &queuedrain.Env{Repo: "x/y"})
 	if code != 1 {
 		t.Fatalf("exit code: want 1, got %d", code)
 	}

@@ -6,6 +6,13 @@ and runs one headless `opencode run` session per task, on the PC, on
 a timer. The human still triages, reviews, and merges — the drainer
 only moves work from the queue into a session and ships the PR.
 
+Since the Go migration completed (#108) the production drainer is
+the `factory` binary: the timer unit runs `build/factory
+queue-drain run`, and the `make queue-drain-*` commands wrap the Go
+command. `opencode/queue-drain.sh` stays as the manual fallback and
+behavioral reference; the migration record lives in
+`docs/queue-drain-go.md`.
+
 ## Install (on the PC)
 
 Prerequisites, in order: the PC checkout is the repo
