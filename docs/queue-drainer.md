@@ -378,22 +378,22 @@ running skips with a note instead of racing it.
 
 ## Knobs
 
-| Variable                         | Default                                   | Meaning                                                                              |
-| -------------------------------- | ----------------------------------------- | ------------------------------------------------------------------------------------ |
-| `QUEUE_DRAIN_REPO`               | origin remote                             | `owner/repo` the queue lives in — its slug also names the per-repo state root and the systemd instance |
-| `QUEUE_DRAIN_REPO_DIR`           | this repo                                 | checkout the agent works in                                                          |
-| `QUEUE_DRAIN_DEFAULT_BRANCH`     | `master` (then `main`)                    | base branch for the checkout check, the worktrees and the rebase sweep               |
-| `QUEUE_DRAIN_TIMEOUT_SECONDS`    | `3600`                                    | cap on the agent session                                                             |
-| `QUEUE_DRAIN_MODEL`              | (opencode default)                        | `-m` passed to `opencode run`                                                        |
-| `QUEUE_DRAIN_LABEL_READY/WORKING/DONE/NEEDS_HUMAN` | `agent-ready`/`agent-working`/`agent-done`/`needs-human` | queue labels; set all four or none (a partial set falls back to the defaults) |
-| `QUEUE_DRAIN_LOCK_FILE`          | `<state root>/queue-drain.lock`           | the one-at-a-time pass lock                                                          |
-| `QUEUE_DRAIN_MAX_PARALLEL`       | `2`                                       | max sessions per pass (`1` = the old serial behavior; invalid values fall back to 2) |
-| `QUEUE_DRAIN_WORKTREE_DIR`       | `<state root>/worktrees`                  | detached per-slot worktrees the sessions run in (`slot-<n>/`)                        |
-| `QUEUE_DRAIN_LOG_DIR`            | `<state root>/logs`                       | per-issue session logs                                                               |
-| `QUEUE_DRAIN_REVIEW_STATE_FILE`  | `<state root>/review-state.json`          | per-PR watermark of the newest processed review comment                              |
-| `QUEUE_DRAIN_BOT_USER`           | `mlhamel-openhands-agent[bot]`            | the login whose comments are never review input (shared default, not per-repo)       |
-| `QUEUE_DRAIN_GH_APP_TOKEN`       | `~/.local/bin/gh-app-token`               | the App helper                                                                       |
-| `QUEUE_DRAIN_REAP_STALE_MINUTES` | `120`                                     | minutes of session-log silence (or claim-comment age) before a claim counts as stuck |
+| Variable                                           | Default                                                  | Meaning                                                                                                |
+| -------------------------------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `QUEUE_DRAIN_REPO`                                 | origin remote                                            | `owner/repo` the queue lives in — its slug also names the per-repo state root and the systemd instance |
+| `QUEUE_DRAIN_REPO_DIR`                             | this repo                                                | checkout the agent works in                                                                            |
+| `QUEUE_DRAIN_DEFAULT_BRANCH`                       | `master` (then `main`)                                   | base branch for the checkout check, the worktrees and the rebase sweep                                 |
+| `QUEUE_DRAIN_TIMEOUT_SECONDS`                      | `3600`                                                   | cap on the agent session                                                                               |
+| `QUEUE_DRAIN_MODEL`                                | (opencode default)                                       | `-m` passed to `opencode run`                                                                          |
+| `QUEUE_DRAIN_LABEL_READY/WORKING/DONE/NEEDS_HUMAN` | `agent-ready`/`agent-working`/`agent-done`/`needs-human` | queue labels; set all four or none (a partial set falls back to the defaults)                          |
+| `QUEUE_DRAIN_LOCK_FILE`                            | `<state root>/queue-drain.lock`                          | the one-at-a-time pass lock                                                                            |
+| `QUEUE_DRAIN_MAX_PARALLEL`                         | `2`                                                      | max sessions per pass (`1` = the old serial behavior; invalid values fall back to 2)                   |
+| `QUEUE_DRAIN_WORKTREE_DIR`                         | `<state root>/worktrees`                                 | detached per-slot worktrees the sessions run in (`slot-<n>/`)                                          |
+| `QUEUE_DRAIN_LOG_DIR`                              | `<state root>/logs`                                      | per-issue session logs                                                                                 |
+| `QUEUE_DRAIN_REVIEW_STATE_FILE`                    | `<state root>/review-state.json`                         | per-PR watermark of the newest processed review comment                                                |
+| `QUEUE_DRAIN_BOT_USER`                             | `mlhamel-openhands-agent[bot]`                           | the login whose comments are never review input (shared default, not per-repo)                         |
+| `QUEUE_DRAIN_GH_APP_TOKEN`                         | `~/.local/bin/gh-app-token`                              | the App helper                                                                                         |
+| `QUEUE_DRAIN_REAP_STALE_MINUTES`                   | `120`                                                    | minutes of session-log silence (or claim-comment age) before a claim counts as stuck                   |
 
 `<state root>` means `~/.local/share/factory/queue-drain/<owner--repo>`,
 e.g. `~/.local/share/factory/queue-drain/mlhamel--factory`.
