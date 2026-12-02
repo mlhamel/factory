@@ -8,9 +8,9 @@
         openhands-help setup opencode-install ollama director oh-fix oc-tokens \
         apt-sources apt-install apt-generate web web-install web-status web-uninstall \
         gh-app-install gh-app-status gh-app-uninstall \
+        factory \
         queue-drain queue-drain-review queue-drain-install queue-drain-status \
         queue-drain-list queue-drain-logs queue-drain-show queue-drain-uninstall \
-        queue-drain-spike \
         changelog
 
 # The "factory" sign: cosmetic header shown before every user-facing
@@ -36,14 +36,14 @@ help: banner
 	@echo '  make web-install / web-status / web-uninstall'
 	@echo 'GitHub App (opencode/gh-app.sh):'
 	@echo '  make gh-app-install / gh-app-status / gh-app-uninstall'
-	@echo 'Agent task queue drainer (opencode/queue-drain.sh):'
+	@echo 'Agent task queue drainer (factory queue-drain):'
 	@echo '  make queue-drain            run one drain pass in the foreground (oldest agent-ready issue)'
 	@echo '  make queue-drain-install / queue-drain-status / queue-drain-uninstall'
 	@echo '  make queue-drain-list       one row per issue: working, done, broken'
 	@echo '  make queue-drain-logs / make queue-drain-logs ISSUE=N  tail -f the newest (or per-issue) log'
 	@echo '  make queue-drain-show ISSUE=N   what the drainer knows about issue N'
 	@echo '  make queue-drain-review PR=N    relaunch a review session on an open queue PR (ignores the watermark)'
-	@echo '  make queue-drain-spike      build the experimental Go drainer into build/queue-drain (status/list only; the shell drainer stays the real one)'
+	@echo '  make factory                build the drainer binary (build/factory; factory queue-drain <cmd>)'
 	@echo 'Changelog fragments (opencode/changelog.sh):'
 	@echo '  make changelog     fold changelog.d/ fragments into CHANGELOG.md and delete them'
 	@echo 'Machine bootstrap:'
@@ -141,39 +141,38 @@ gh-app-status:
 gh-app-uninstall:
 	opencode/gh-app.sh uninstall
 
-# --- Agent task queue drainer (stage 2) ---
+# --- Agent task queue drainer (factory queue-drain) ---
 
-# The Go spike (issue #98): builds a static binary proving the drainer
-# could move from bash to Go. The systemd timer keeps running the shell
-# script; this binary is built, tested and compared side by side, never
-# wired into the queue.
-queue-drain-spike:
-	CGO_ENABLED=0 go build -trimpath -o build/queue-drain ./cmd/queue-drain
+# The drainer binary (issues #98, #108): the Go drainer is the real
+# one now — the systemd unit runs build/factory; queue-drain.sh stays
+# as a manual fallback during the phase-5 flip.
+factory:
+	CGO_ENABLED=0 go build -trimpath -o build/factory ./cmd/factory
 
-queue-drain:
-	opencode/queue-drain.sh run
+queue-drain: factory
+	build/factory queue-drain run
 
-queue-drain-install:
-	opencode/queue-drain.sh install
+queue-drain-install: factory
+	build/factory queue-drain install
 
-queue-drain-status:
-	opencode/queue-drain.sh status
+queue-drain-status: factory
+	build/factory queue-drain status
 
-queue-drain-list:
-	opencode/queue-drain.sh list
+queue-drain-list: factory
+	build/factory queue-drain list
 
-queue-drain-logs:
-	opencode/queue-drain.sh logs $(ISSUE)
+queue-drain-logs: factory
+	build/factory queue-drain logs $(ISSUE)
 
-queue-drain-show:
-	opencode/queue-drain.sh show $(ISSUE)
+queue-drain-show: factory
+	build/factory queue-drain show $(ISSUE)
 
-queue-drain-review:
+queue-drain-review: factory
 	@test -n "$(PR)" || { printf 'usage: make queue-drain-review PR=<PR-number>\n' >&2; exit 2; }
-	opencode/queue-drain.sh review "$(PR)"
+	build/factory queue-drain review "$(PR)"
 
-queue-drain-uninstall:
-	opencode/queue-drain.sh uninstall
+queue-drain-uninstall: factory
+	build/factory queue-drain uninstall
 
 # --- Changelog (towncrier-style fragments in changelog.d/) ---
 

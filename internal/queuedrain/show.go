@@ -16,7 +16,7 @@ func Show(e *Env, args []string) (string, error) {
 		n = args[0]
 	}
 	if !isAllDigits(n) {
-		return "", dieError{msg: "usage: queue-drain.sh show <issue-number>"}
+		return "", dieError{msg: "usage: factory queue-drain show <issue-number>"}
 	}
 	if err := checkPrereqs(e); err != nil {
 		return "", err
@@ -43,7 +43,7 @@ func Show(e *Env, args []string) (string, error) {
 	title, state, labels := field(0), field(1), field(2)
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "queue-drain show #%s (%s)\n\n", n, repo)
+	fmt.Fprintf(&b, "factory queue-drain show #%s (%s)\n\n", n, repo)
 	fmt.Fprintf(&b, "#%s %s (%s)\n", n, title, state)
 	fmt.Fprintf(&b, "labels: %s\n", labels)
 

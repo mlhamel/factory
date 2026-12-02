@@ -36,7 +36,7 @@ func TestShowFull(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "queue-drain show #108 (mlhamel/factory)\n" +
+	want := "factory queue-drain show #108 (mlhamel/factory)\n" +
 		"\n" +
 		"#108 \"Port the drainer to Go\" (\"OPEN\")\n" +
 		"labels: \"agent-working, agent-done\"\n" +
@@ -86,7 +86,7 @@ func TestShowMergedWithNoLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "queue-drain show #42 (mlhamel/factory)\n" +
+	want := "factory queue-drain show #42 (mlhamel/factory)\n" +
 		"\n" +
 		"#42 \"Landed the thing\" (\"MERGED\")\n" +
 		"labels: \"agent-done\"\n" +
@@ -115,7 +115,7 @@ func TestShowNeedsHumanBrokenSince(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "queue-drain show #45 (mlhamel/factory)\n" +
+	want := "factory queue-drain show #45 (mlhamel/factory)\n" +
 		"\n" +
 		"#45 \"Broken thing\" (\"OPEN\")\n" +
 		"labels: \"needs-human\"\n" +
@@ -180,7 +180,7 @@ func TestShowUsageBeforePrereqs(t *testing.T) {
 		if out != "" || err == nil {
 			t.Fatalf("%v: want die, got out %q err %v", args, out, err)
 		}
-		want := "usage: queue-drain.sh show <issue-number>"
+		want := "usage: factory queue-drain show <issue-number>"
 		if err.Error() != want {
 			t.Fatalf("%v: error:\nwant: %q\ngot:  %q", args, want, err.Error())
 		}

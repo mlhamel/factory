@@ -49,6 +49,7 @@ func Home() string {
 
 func FromEnv() *Env {
 	home := Home()
+	pathPrefix(home)
 	logDir := pathMaybeHome(os.Getenv("QUEUE_DRAIN_LOG_DIR"), filepath.Join(home, ".local", "share", "factory", "queue-drain"))
 	botUser := os.Getenv("QUEUE_DRAIN_BOT_USER")
 	if botUser == "" {
@@ -67,6 +68,25 @@ func FromEnv() *Env {
 		Model:           os.Getenv("QUEUE_DRAIN_MODEL"),
 		BotUser:         botUser,
 		ReviewStateFile: pathMaybeHome(os.Getenv("QUEUE_DRAIN_REVIEW_STATE_FILE"), filepath.Join(logDir, "review-state.json")),
+	}
+}
+
+func pathPrefix(home string) {
+	if home == "" {
+		return
+	}
+	for _, dir := range []string{
+		filepath.Join(home, ".local", "bin"),
+		filepath.Join(home, ".opencode", "bin"),
+	} {
+		if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+			continue
+		}
+		if path := os.Getenv("PATH"); path != "" {
+			os.Setenv("PATH", dir+":"+path)
+		} else {
+			os.Setenv("PATH", dir)
+		}
 	}
 }
 

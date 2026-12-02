@@ -1,11 +1,13 @@
 # opencode-queue-drain.service — systemd user unit template for one
 # drain pass of the agent task queue. Installed by
-# `make queue-drain-install` (opencode/queue-drain.sh install), which
+# `make queue-drain-install` (build/factory queue-drain install), which
 # replaces @FACTORY_ROOT@ with the repo root and copies this file to
 # ~/.config/systemd/user/opencode-queue-drain.service. Do not edit the
 # installed copy by hand — re-run install after changing this template.
-# Type=oneshot: the timer starts one pass per tick, and the script's
-# lock makes overlapping passes a no-op.
+# Type=oneshot: the timer starts one pass per tick, and the drainer's
+# lock makes overlapping passes a no-op. The drainer binary prepends
+# ~/.local/bin and ~/.opencode/bin to PATH itself, so the unit stays
+# minimal (the shell used to do this at startup).
 [Unit]
 Description=Agent task queue drainer — one pass (factory)
 After=network-online.target
@@ -13,7 +15,7 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/bin/bash @FACTORY_ROOT@/opencode/queue-drain.sh run
+ExecStart=@FACTORY_ROOT@/build/factory queue-drain run
 
 [Install]
 WantedBy=default.target
