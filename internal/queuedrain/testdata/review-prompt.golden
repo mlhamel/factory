@@ -5,8 +5,8 @@ The checkout is on the PR head branch (agent-42). Bring it up to date first: git
 Human review input:
 
 ---
-[2026-12-01T12:30:00Z] review body id=445 by carol (file 0:Please also update the docs.)
-
+[2026-12-01T12:30:00Z] review body id=445 by carol
+Please also update the docs.
 
 [2026-12-01T10:00:00Z] review thread comment id=111 by alice (file src/a.sh:12)
 Rename the variable

@@ -258,7 +258,7 @@ func TestReviewEntriesText(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "[2026-12-01T12:30:00Z] review body id=445 by carol (file 0:Please also update the docs.)\n\n\n" +
+	want := "[2026-12-01T12:30:00Z] review body id=445 by carol\nPlease also update the docs.\n\n" +
 		"[2026-12-01T10:00:00Z] review thread comment id=111 by alice (file src/a.sh:12)\nRename the variable\n\n" +
 		"[2026-12-01T12:00:00Z] review thread comment id=444 by bob (file src/b.sh:5)\nFirst line\nSecond \"quoted\"\n\n"
 	if got := reviewEntriesText(string(in)); got != want {
@@ -403,7 +403,8 @@ func TestReviewPassOnceLaunchesSession(t *testing.T) {
 	for _, want := range []string{
 		"review session for pull request #99 in mlhamel/factory",
 		"The checkout is on the PR head branch (agent-42)",
-		"2026-12-01T10:00:00Z\treview-comment\t111\talice\tsrc/a.sh\t12\tRename the variable",
+		"[2026-12-01T10:00:00Z] review thread comment id=111 by alice (file src/a.sh:12)",
+		"Rename the variable",
 		"pulls/99/comments/<id>/replies",
 		"Never merge the pull request",
 		"post ONE summary comment on the PR",

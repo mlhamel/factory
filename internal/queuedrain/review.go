@@ -160,7 +160,7 @@ func tsvUnescape(s string) string {
 }
 
 func reviewReadFields(row string) []string {
-	f := strings.FieldsFunc(row, func(r rune) bool { return r == '\t' })
+	f := strings.SplitN(row, "\t", 7)
 	for len(f) < 7 {
 		f = append(f, "")
 	}
@@ -269,7 +269,7 @@ func reviewLaunch(e *Env, repo, n, entries string, secs int) (string, int, error
 		logIssue = closing
 	}
 	logFile := filepath.Join(e.LogDir, fmt.Sprintf("issue-%s-%s-review.log", logIssue, stamp))
-	prompt := buildReviewPrompt(repo, n, head, closing, entries)
+	prompt := buildReviewPrompt(repo, n, head, closing, reviewEntriesText(entries))
 	if err := reviewAdvance(e.ReviewStateFile, n, maxTsField(entries)); err != nil {
 		b.WriteString(fmt.Sprintf("queue-drain: review: could not write the watermark for PR #%s — skipping (the records retry next pass)\n", n))
 		if _, err := runOut("git", "-C", e.RepoDir, "checkout", "master"); err != nil {
