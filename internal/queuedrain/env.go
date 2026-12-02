@@ -23,6 +23,7 @@ type Env struct {
 	LogDir       string
 	TokenBin     string
 	UnitDir      string
+	LockFile     string
 	Pgrep        string
 	StaleMinutes string
 }
@@ -43,6 +44,7 @@ func FromEnv() *Env {
 		LogDir:       pathMaybeHome(os.Getenv("QUEUE_DRAIN_LOG_DIR"), filepath.Join(home, ".local", "share", "factory", "queue-drain")),
 		TokenBin:     pathMaybeHome(os.Getenv("QUEUE_DRAIN_GH_APP_TOKEN"), filepath.Join(home, ".local", "bin", "gh-app-token")),
 		UnitDir:      filepath.Join(home, ".config", "systemd", "user"),
+		LockFile:     pathMaybeHome(os.Getenv("QUEUE_DRAIN_LOCK_FILE"), filepath.Join(home, ".local", "share", "factory", "queue-drain.lock")),
 		Pgrep:        os.Getenv("QUEUE_DRAIN_PGREP"),
 		StaleMinutes: os.Getenv("QUEUE_DRAIN_REAP_STALE_MINUTES"),
 	}

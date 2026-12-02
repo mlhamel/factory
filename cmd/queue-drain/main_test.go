@@ -56,7 +56,7 @@ func TestRunUnknownCommand(t *testing.T) {
 }
 
 func TestRunNotImplementedCommands(t *testing.T) {
-	for _, cmd := range []string{"run", "review", "install", "uninstall"} {
+	for _, cmd := range []string{"run", "review"} {
 		out, errMsg, code := Run([]string{cmd}, "queue-drain.sh", &queuedrain.Env{})
 		if code != 2 {
 			t.Fatalf("%s: exit code: want 2, got %d", cmd, code)
@@ -85,27 +85,29 @@ func TestRunCleanUnknownArgDies(t *testing.T) {
 	}
 }
 
-func TestRunApplyRefusesExit2(t *testing.T) {
+func TestRunCleanApplyRunsExit0(t *testing.T) {
 	bin := t.TempDir()
 	t.Setenv("PATH", bin)
 	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "pgrep"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	tokenPath := filepath.Join(t.TempDir(), "gh-app-token")
 	if err := os.WriteFile(tokenPath, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	e := &queuedrain.Env{Repo: "x/y", TokenBin: tokenPath}
+	e := &queuedrain.Env{Repo: "x/y", TokenBin: tokenPath, LockFile: filepath.Join(t.TempDir(), "queue-drain.lock")}
 	out, errMsg, code := Run([]string{"clean", "--apply"}, "queue-drain.sh", e)
-	if code != 2 {
-		t.Fatalf("exit code: want 2 (clean --apply refusal), got %d", code)
+	if code != 0 {
+		t.Fatalf("exit code: want 0, got %d", code)
 	}
 	if out != "" {
 		t.Fatalf("stdout: want empty, got %q", out)
 	}
-	want := "queue-drain: clean --apply is not implemented in the Go spike — use opencode/queue-drain.sh\n"
-	if errMsg != want {
-		t.Fatalf("stderr:\nwant: %q\ngot:  %q", want, errMsg)
+	if errMsg != "" {
+		t.Fatalf("stderr: want empty, got %q", errMsg)
 	}
 }
 

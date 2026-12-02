@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -15,12 +16,6 @@ const (
 	jqClaimAge       = `[.comments[] | select(.body | contains("Queue drainer picked")) | .createdAt] | if length == 0 then -1 else (now - (.[length - 1] | fromdateiso8601)) | floor end`
 	jqWorkingLabel   = `.[] | select(.event == "labeled" and .label.name == "agent-working") | (.created_at | fromdateiso8601)`
 )
-
-type NotImplementedError struct{ What string }
-
-func (e NotImplementedError) Error() string {
-	return fmt.Sprintf("%s is not implemented in the Go spike — use opencode/queue-drain.sh", e.What)
-}
 
 func Clean(e *Env, args []string) (string, error) {
 	mode := "list"
@@ -42,12 +37,19 @@ func Clean(e *Env, args []string) (string, error) {
 		return "", dieError{msg: "cannot determine the repo — set QUEUE_DRAIN_REPO=owner/repo"}
 	}
 	if mode == "apply" {
-		return "", NotImplementedError{What: "clean --apply"}
+		lock, err := acquireDrainLock(e)
+		if err != nil {
+			return "", err
+		}
+		if lock == nil {
+			return "queue-drain: another drain is running — skipping this reap\n", nil
+		}
+		defer lock.Close()
 	}
-	return reapStaleIssues(e, repo), nil
+	return reapStaleIssues(e, repo, mode), nil
 }
 
-func reapStaleIssues(e *Env, repo string) string {
+func reapStaleIssues(e *Env, repo, mode string) string {
 	var b strings.Builder
 	pgrep := e.Pgrep
 	if pgrep == "" {
@@ -84,10 +86,12 @@ func reapStaleIssues(e *Env, repo string) string {
 		}
 		var age int64
 		var since string
+		var evidence string
 		if mt := newestLogMtime(e, n); mt != "" {
 			mtime, _ := strconv.ParseInt(mt, 10, 64)
 			age = now - mtime
 			since = utcMinute(mtime)
+			evidence = "log quiet since " + since
 		} else {
 			raw := claimAge(e, repo, n)
 			switch {
@@ -100,6 +104,7 @@ func reapStaleIssues(e *Env, repo string) string {
 				labeled, _ := strconv.ParseInt(lt, 10, 64)
 				age = now - labeled
 				since = utcMinute(labeled)
+				evidence = "claim labeled since " + since
 			case !isAllDigits(raw):
 				fmt.Fprintf(&b, "queue-drain: reap: issue #%s's claim age is unresolvable — leaving it alone\n", n)
 				continue
@@ -107,15 +112,47 @@ func reapStaleIssues(e *Env, repo string) string {
 				v, _ := strconv.ParseInt(raw, 10, 64)
 				age = v
 				since = utcMinute(now - v)
+				evidence = "claim comment since " + since
 			}
 		}
 		if age < threshold {
 			fmt.Fprintf(&b, "queue-drain: reap: issue #%s quiet %ds (under the stale threshold) — leaving it alone\n", n, age)
 			continue
 		}
-		fmt.Fprintf(&b, "queue-drain: reap: issue #%s is stuck (quiet since %s) — --apply would relabel it needs-human and comment the reap\n", n, since)
+		if mode == "list" {
+			fmt.Fprintf(&b, "queue-drain: reap: issue #%s is stuck (quiet since %s) — --apply would relabel it needs-human and comment the reap\n", n, since)
+			continue
+		}
+		if !reapIssue(e, repo, n, evidence) {
+			fmt.Fprintf(&b, "queue-drain: reap: WARNING could not relabel issue #%s — leaving it alone; the drain continues\n", n)
+			continue
+		}
+		fmt.Fprintf(&b, "queue-drain: reap: issue #%s relabeled needs-human (quiet since %s) — relabel it agent-ready to retry\n", n, since)
 	}
 	return b.String()
+}
+
+func reapIssue(e *Env, repo, n, evidence string) bool {
+	if _, err := ghApp(e, "issue", "edit", n, "--repo", repo, "--remove-label", "agent-working", "--add-label", "needs-human"); err != nil {
+		return false
+	}
+	_, err := ghApp(e, "issue", "comment", n, "--repo", repo, "--body", fmt.Sprintf("Queue drainer reap: session gone, %s — relabel `agent-ready` to retry", evidence))
+	return err == nil
+}
+
+func acquireDrainLock(e *Env) (*os.File, error) {
+	if err := os.MkdirAll(filepath.Dir(e.LockFile), 0o755); err != nil {
+		return nil, dieError{msg: err.Error()}
+	}
+	lock, err := os.OpenFile(e.LockFile, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o666)
+	if err != nil {
+		return nil, dieError{msg: err.Error()}
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		lock.Close()
+		return nil, nil
+	}
+	return lock, nil
 }
 
 func newestLogMtime(e *Env, n string) string {

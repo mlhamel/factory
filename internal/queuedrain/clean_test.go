@@ -1,10 +1,11 @@
 package queuedrain
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -29,24 +30,236 @@ func TestCleanUnknownArgBeforePrereqs(t *testing.T) {
 	}
 }
 
-func TestCleanApplyRefuses(t *testing.T) {
+func TestCleanApplyRelabelsNeedsHuman(t *testing.T) {
 	bin := stubPath(t)
 	stubGh(t, bin)
 	tokenPath := stubToken(t, bin)
-	out, err := Clean(&Env{Repo: "mlhamel/factory", TokenBin: tokenPath}, []string{"--apply"})
-	if out != "" {
-		t.Fatalf("stdout: want empty, got %q", out)
+	data := stubGhData(t)
+	stubPgrep(t, bin)
+	logDir := t.TempDir()
+	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
+
+	now := time.Now().Unix()
+	claim := now - 100000
+	tm := time.Unix(claim, 0).UTC()
+	claim += int64(30 - tm.Second())
+	comments := fmt.Sprintf(`{"comments":[{"body":"Queue drainer picked #51 up","createdAt":%q}]}`,
+		time.Unix(claim, 0).UTC().Format(time.RFC3339))
+	writeStubData(t, data, "numbers-agent-working", "51\n")
+	writeStubData(t, data, "comments-51", comments)
+
+	lockPath := filepath.Join(t.TempDir(), "locks", "queue-drain.lock")
+	out, err := Clean(&Env{Repo: "mlhamel/factory", LogDir: logDir, TokenBin: tokenPath, LockFile: lockPath}, []string{"--apply"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	var refuse NotImplementedError
-	if !errors.As(err, &refuse) {
-		t.Fatalf("want NotImplementedError, got %v", err)
+	want := fmt.Sprintf("queue-drain: reap: issue #51 relabeled needs-human (quiet since %s) — relabel it agent-ready to retry\n", utcMinute(claim))
+	if out != want {
+		t.Fatalf("output:\nwant: %q\ngot:  %q", want, out)
 	}
-	if refuse.What != "clean --apply" {
-		t.Fatalf("refusal subject: want \"clean --apply\", got %q", refuse.What)
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
 	}
-	want := "clean --apply is not implemented in the Go spike — use opencode/queue-drain.sh"
-	if err.Error() != want {
-		t.Fatalf("error:\nwant: %q\ngot:  %q", want, err.Error())
+	for _, wantLine := range []string{
+		"gh issue edit 51 --repo mlhamel/factory --remove-label agent-working --add-label needs-human",
+		fmt.Sprintf("gh issue comment 51 --repo mlhamel/factory --body Queue drainer reap: session gone, claim comment since %s — relabel `agent-ready` to retry", utcMinute(claim)),
+	} {
+		if !containsLine(ghLog, wantLine) {
+			t.Fatalf("gh invocation log missing %q; log:\n%s", wantLine, ghLog)
+		}
+	}
+	if _, err := os.Stat(lockPath); err != nil {
+		t.Fatalf("lock file should exist after a successful clean --apply: %v", err)
+	}
+}
+
+func TestCleanApplyLogEvidence(t *testing.T) {
+	bin := stubPath(t)
+	stubGh(t, bin)
+	tokenPath := stubToken(t, bin)
+	stubPgrep(t, bin)
+	logDir := t.TempDir()
+	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
+
+	stale := time.Now().Unix() - 600
+	writeLogFile(t, logDir, "issue-41-20261130-101500.log", time.Unix(stale, 0))
+	data := stubGhData(t)
+	writeStubData(t, data, "numbers-agent-working", "41\n")
+
+	lockPath := filepath.Join(t.TempDir(), "queue-drain.lock")
+	out, err := Clean(&Env{Repo: "mlhamel/factory", LogDir: logDir, TokenBin: tokenPath, StaleMinutes: "1", LockFile: lockPath}, []string{"--apply"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("queue-drain: reap: issue #41 relabeled needs-human (quiet since %s) — relabel it agent-ready to retry\n", utcMinute(stale))
+	if out != want {
+		t.Fatalf("output:\nwant: %q\ngot:  %q", want, out)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, wantLine := range []string{
+		"gh issue edit 41 --repo mlhamel/factory --remove-label agent-working --add-label needs-human",
+		fmt.Sprintf("gh issue comment 41 --repo mlhamel/factory --body Queue drainer reap: session gone, log quiet since %s — relabel `agent-ready` to retry", utcMinute(stale)),
+	} {
+		if !containsLine(ghLog, wantLine) {
+			t.Fatalf("gh invocation log missing %q; log:\n%s", wantLine, ghLog)
+		}
+	}
+}
+
+func TestCleanApplyRelabelFailureWarns(t *testing.T) {
+	bin := stubPath(t)
+	tokenPath := stubToken(t, bin)
+	data := stubGhData(t)
+	stubPgrep(t, bin)
+	writeStubData(t, data, "numbers-agent-working", "41\n")
+	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
+	now := time.Now().Unix()
+	claim := now - 100000
+	tm := time.Unix(claim, 0).UTC()
+	claim += int64(30 - tm.Second())
+	comments := fmt.Sprintf(`{"comments":[{"body":"Queue drainer picked #41 up","createdAt":%q}]}`,
+		time.Unix(claim, 0).UTC().Format(time.RFC3339))
+	writeStubData(t, data, "comments-41", comments)
+	stubBin(t, bin, "gh", `if [ "$1" = "--version" ]; then
+  echo "gh version 2.104.0 (2026-02-14)"
+  exit 0
+fi
+if [ "$1 $2" = "issue list" ]; then
+  cat "${GH_STUB_DATA:?}/numbers-agent-working"
+  exit 0
+fi
+if [ "$1 $2" = "issue view" ]; then
+  fields=""
+  prog=""
+  prev=""
+  for a in "$@"; do
+    case "$prev" in
+      --json) fields="$a" ;;
+      --jq) prog="$a" ;;
+    esac
+    prev="$a"
+  done
+  jq "$prog" "${GH_STUB_DATA:?}/${fields%%,*}-$3"
+  exit 0
+fi
+if [ -n "$GH_STUB_LOG" ]; then echo "gh $*" >> "$GH_STUB_LOG"; fi
+if [ "$1 $2" = "issue edit" ]; then
+  exit 1
+fi
+exit 0`)
+
+	out, err := Clean(&Env{Repo: "mlhamel/factory", TokenBin: tokenPath, StaleMinutes: "1", LockFile: filepath.Join(t.TempDir(), "queue-drain.lock")}, []string{"--apply"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "queue-drain: reap: WARNING could not relabel issue #41 — leaving it alone; the drain continues\n"
+	if out != want {
+		t.Fatalf("output:\nwant: %q\ngot:  %q", want, out)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if containsLine(ghLog, "gh issue comment 41") {
+		t.Fatalf("the reap comment must not run when the relabel fails; log:\n%s", ghLog)
+	}
+}
+
+func TestCleanApplyCommentFailureStillWarns(t *testing.T) {
+	bin := stubPath(t)
+	tokenPath := stubToken(t, bin)
+	data := stubGhData(t)
+	stubPgrep(t, bin)
+	writeStubData(t, data, "numbers-agent-working", "41\n")
+	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
+	now := time.Now().Unix()
+	claim := now - 100000
+	tm := time.Unix(claim, 0).UTC()
+	claim += int64(30 - tm.Second())
+	comments := fmt.Sprintf(`{"comments":[{"body":"Queue drainer picked #41 up","createdAt":%q}]}`,
+		time.Unix(claim, 0).UTC().Format(time.RFC3339))
+	writeStubData(t, data, "comments-41", comments)
+	stubBin(t, bin, "gh", `if [ "$1" = "--version" ]; then
+  echo "gh version 2.104.0 (2026-02-14)"
+  exit 0
+fi
+if [ "$1 $2" = "issue list" ]; then
+  cat "${GH_STUB_DATA:?}/numbers-agent-working"
+  exit 0
+fi
+if [ "$1 $2" = "issue view" ]; then
+  fields=""
+  prog=""
+  prev=""
+  for a in "$@"; do
+    case "$prev" in
+      --json) fields="$a" ;;
+      --jq) prog="$a" ;;
+    esac
+    prev="$a"
+  done
+  jq "$prog" "${GH_STUB_DATA:?}/${fields%%,*}-$3"
+  exit 0
+fi
+if [ -n "$GH_STUB_LOG" ]; then echo "gh $*" >> "$GH_STUB_LOG"; fi
+if [ "$1 $2" = "issue comment" ]; then
+  exit 1
+fi
+exit 0`)
+
+	out, err := Clean(&Env{Repo: "mlhamel/factory", TokenBin: tokenPath, StaleMinutes: "1", LockFile: filepath.Join(t.TempDir(), "queue-drain.lock")}, []string{"--apply"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "queue-drain: reap: WARNING could not relabel issue #41 — leaving it alone; the drain continues\n"
+	if out != want {
+		t.Fatalf("output:\nwant: %q\ngot:  %q", want, out)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	editIdx := strings.Index(ghLog, "gh issue edit 41 --repo mlhamel/factory --remove-label agent-working --add-label needs-human")
+	commentIdx := strings.Index(ghLog, "gh issue comment 41 --repo mlhamel/factory --body")
+	if editIdx < 0 || commentIdx <= editIdx {
+		t.Fatalf("the shell reaps by the comment's exit status: the relabel must run first, then the failing comment; log:\n%s", ghLog)
+	}
+}
+
+func TestCleanApplyLockContention(t *testing.T) {
+	bin := stubPath(t)
+	stubGh(t, bin)
+	tokenPath := stubToken(t, bin)
+	stubPgrep(t, bin)
+	data := stubGhData(t)
+	writeStubData(t, data, "numbers-agent-working", "41\n")
+	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
+	lockPath := filepath.Join(t.TempDir(), "lock", "queue-drain.lock")
+	if err := os.MkdirAll(filepath.Dir(lockPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := os.OpenFile(lockPath, os.O_WRONLY|os.O_CREATE, 0o666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { lock.Close() })
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := Clean(&Env{Repo: "mlhamel/factory", TokenBin: tokenPath, LockFile: lockPath}, []string{"--apply"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != "queue-drain: another drain is running — skipping this reap\n" {
+		t.Fatalf("output:\nwant: contention skip line\ngot:  %q", out)
+	}
+	if ghLog, readErr := envLog(t, "GH_STUB_LOG"); readErr == nil && strings.Contains(ghLog, "issue edit") {
+		t.Fatalf("the sweep must not run while another drain holds the lock; log:\n%s", ghLog)
 	}
 }
 
