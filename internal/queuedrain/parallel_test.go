@@ -1,0 +1,375 @@
+package queuedrain
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+)
+
+func drainQueue2(t *testing.T, data, prURL string) {
+	t.Helper()
+	drainQueue(t, data, prURL)
+	writeStubData(t, data, "rows-agent-ready", "42\n43\n")
+	writeStubData(t, data, "body-43", `{"body":"Do the other thing."}`)
+}
+
+func holdSlotLock(t *testing.T, e *Env, i int) {
+	t.Helper()
+	lock, err := os.OpenFile(e.slotLockPath(i), os.O_RDWR|os.O_CREATE, 0o666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { lock.Close() })
+}
+
+func stubOpencodeMarkers(t *testing.T, dir, markers string) {
+	t.Helper()
+	t.Setenv("STUB_MARKERS", markers)
+	stubBin(t, dir, "opencode", `for last in "$@"; do :; done
+n="$(printf '%s\n' "$last" | sed -En '/issue #[0-9]+/{s/.*issue #([0-9]+).*/\1/p;q;}')"
+echo "start $n $(pwd)" >> "$STUB_MARKERS"
+if [ -n "$STUB_OPENCODE_SLEEP" ]; then sleep "$STUB_OPENCODE_SLEEP" >/dev/null 2>&1; fi
+echo "end $n" >> "$STUB_MARKERS"
+exit ${STUB_OPENCODE_RC:-0}`)
+}
+
+func markerLines(t *testing.T, path, want string) []string {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for _, l := range strings.Split(string(raw), "\n") {
+		if l == want || strings.HasPrefix(l, want+" ") {
+			lines = append(lines, l)
+		}
+	}
+	return lines
+}
+
+func slotDirExists(t *testing.T, e *Env, i int) bool {
+	t.Helper()
+	_, err := os.Stat(e.slotWorktreePath(i))
+	return err == nil
+}
+
+func TestRunParallelSessionsOverlap(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue2(t, data, drainPRURL)
+	markers := filepath.Join(pathDir, "markers")
+	stubOpencodeMarkers(t, pathDir, markers)
+	t.Setenv("STUB_OPENCODE_SLEEP", "1")
+	t.Setenv("QUEUE_DRAIN_MAX_PARALLEL", "2")
+	e := drainEnv(t, pathDir)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !containsLine(out, "queue-drain: draining issue #42") || !containsLine(out, "queue-drain: draining issue #43") {
+		t.Fatalf("want both drain lines, got:\n%s", out)
+	}
+	if containsLine(out, "queue-drain: no free slot") {
+		t.Fatalf("both issues fit in parallel slots, got:\n%s", out)
+	}
+	if !containsLine(out, "queue-drain: issue #42 done: "+drainPRURL) ||
+		!containsLine(out, "queue-drain: issue #43 done: "+drainPRURL) {
+		t.Fatalf("want both done lines, got:\n%s", out)
+	}
+	raw, err := os.ReadFile(markers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []string{"start 42", "start 43", "end 42", "end 43"} {
+		if n := len(markerLines(t, markers, m)); n != 1 {
+			t.Fatalf("want exactly one %q marker, got %d\n%s", m, n, raw)
+		}
+	}
+	firstEnd := strings.Index(string(raw), "end ")
+	lastStart := strings.LastIndex(string(raw), "start ")
+	if firstEnd < 0 || lastStart < 0 || lastStart > firstEnd {
+		t.Fatalf("want the sessions to overlap (both starts before any end), markers:\n%s", raw)
+	}
+	start42 := strings.Fields(markerLines(t, markers, "start 42")[0])
+	start43 := strings.Fields(markerLines(t, markers, "start 43")[0])
+	if want := e.slotWorktreePath(0); start42[2] != want {
+		t.Fatalf("issue #42 ran in %q, want %q", start42[2], want)
+	}
+	if want := e.slotWorktreePath(1); start43[2] != want {
+		t.Fatalf("issue #43 ran in %q, want %q", start43[2], want)
+	}
+	for _, i := range []int{0, 1} {
+		if slotDirExists(t, e, i) {
+			t.Fatalf("slot-%d worktree was not removed after the pass", i)
+		}
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"42", "43"} {
+		if !strings.Contains(ghLog, "issue comment "+n) || !strings.Contains(ghLog, "issue edit "+n) {
+			t.Fatalf("want issue #%s claimed, gh log:\n%s", n, ghLog)
+		}
+	}
+	gitLog, err := envLog(t, "GIT_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if adds := strings.Count(gitLog, "worktree add"); adds != 2 {
+		t.Fatalf("want 2 worktree adds, git log:\n%s", gitLog)
+	}
+	firstRemove := strings.Index(gitLog, "worktree remove")
+	if lastAdd := strings.LastIndex(gitLog, "worktree add"); lastAdd > firstRemove {
+		t.Fatalf("want every session worktree created before any removal, git log:\n%s", gitLog)
+	}
+	if strings.Index(gitLog[firstRemove+1:], "worktree prune") < 0 {
+		t.Fatalf("want worktree prune after the first removal, git log:\n%s", gitLog)
+	}
+}
+
+func TestRunMaxParallelOneIsSerial(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue2(t, data, drainPRURL)
+	markers := filepath.Join(pathDir, "markers")
+	stubOpencodeMarkers(t, pathDir, markers)
+	t.Setenv("QUEUE_DRAIN_MAX_PARALLEL", "1")
+	e := drainEnv(t, pathDir)
+	out1, err := Run(e)
+	if err != nil {
+		t.Fatalf("first Run: %v\n%s", err, out1)
+	}
+	if !containsLine(out1, "queue-drain: draining issue #42") {
+		t.Fatalf("want issue #42 in the first pass, got:\n%s", out1)
+	}
+	if strings.Contains(out1, "queue-drain: draining issue #43") {
+		t.Fatalf("issue #43 must wait for the next pass with one slot, got:\n%s", out1)
+	}
+	if !containsLine(out1, "queue-drain: no free slot — skipping new issue pickup until the next pass") {
+		t.Fatalf("the first pass should note the waiting issue, got:\n%s", out1)
+	}
+	out2, err := Run(e)
+	if err != nil {
+		t.Fatalf("second Run: %v\n%s", err, out2)
+	}
+	if !containsLine(out2, "queue-drain: draining issue #43") {
+		t.Fatalf("want issue #43 in the second pass, got:\n%s", out2)
+	}
+	if containsLine(out2, "queue-drain: no free slot") {
+		t.Fatalf("the queue is empty after the second pass, got:\n%s", out2)
+	}
+	raw, err := os.ReadFile(markers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstEnd := strings.Index(string(raw), "end ")
+	lastStart := strings.LastIndex(string(raw), "start ")
+	if lastStart < 0 || firstEnd < 0 || lastStart < firstEnd {
+		t.Fatalf("the sessions must run one after the other, markers:\n%s", raw)
+	}
+	gitLog, err := envLog(t, "GIT_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if adds := strings.Count(gitLog, "worktree add"); adds != 2 {
+		t.Fatalf("want one worktree add per pass, git log:\n%s", gitLog)
+	}
+	if dir := e.slotWorktreePath(0); slotDirExistsAt(t, dir) {
+		t.Fatalf("%s was not removed after the passes", dir)
+	}
+	claimed, err := envLog(t, "GH_STUB_CLAIMED")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claimed != "42\n43\n" {
+		t.Fatalf("want issues 42 then 43 claimed, got %q", claimed)
+	}
+}
+
+func slotDirExistsAt(t *testing.T, dir string) bool {
+	t.Helper()
+	_, err := os.Stat(dir)
+	return err == nil
+}
+
+func TestRunSlotExhaustionExternalHolder(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue2(t, data, drainPRURL)
+	e := drainEnv(t, pathDir)
+	holdSlotLock(t, e, 0)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !containsLine(out, "queue-drain: draining issue #42") {
+		t.Fatalf("want issue #42 on the free slot, got:\n%s", out)
+	}
+	if strings.Contains(out, "queue-drain: draining issue #43") {
+		t.Fatalf("issue #43 must wait, got:\n%s", out)
+	}
+	if !containsLine(out, "queue-drain: no free slot — skipping new issue pickup until the next pass") {
+		t.Fatalf("want the slot-exhaustion line, got:\n%s", out)
+	}
+	if slotDirExists(t, e, 0) {
+		t.Fatal("the held slot-0 must not get a session worktree")
+	}
+	if slotDirExists(t, e, 1) {
+		t.Fatal("slot-1 worktree was not removed after the pass")
+	}
+	if !containsLine(out, "queue-drain: issue #42 done: "+drainPRURL) {
+		t.Fatalf("want the done line, got:\n%s", out)
+	}
+	gitLog, err := envLog(t, "GIT_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(gitLog, "worktree add") != 1 {
+		t.Fatalf("want exactly one worktree add, git log:\n%s", gitLog)
+	}
+	if !strings.Contains(gitLog, "slot-1") || strings.Contains(gitLog, "slot-0") {
+		t.Fatalf("the session must run on slot-1, git log:\n%s", gitLog)
+	}
+	claimed, err := envLog(t, "GH_STUB_CLAIMED")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claimed != "42\n" {
+		t.Fatalf("want only issue #42 claimed, got %q", claimed)
+	}
+}
+
+func TestRunAllSlotsHeldExternally(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue2(t, data, drainPRURL)
+	e := drainEnv(t, pathDir)
+	holdSlotLock(t, e, 0)
+	holdSlotLock(t, e, 1)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if strings.Contains(out, "queue-drain: draining") {
+		t.Fatalf("no session may start when all slots are held, got:\n%s", out)
+	}
+	if !containsLine(out, "queue-drain: no free slot — skipping new issue pickup until the next pass") {
+		t.Fatalf("want the slot-exhaustion line, got:\n%s", out)
+	}
+	if !containsLine(out, "queue-drain: queue empty — nothing to drain") {
+		t.Fatalf("want the empty line, got:\n%s", out)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(ghLog, "issue comment 42") {
+		t.Fatalf("issue #42 must stay unclaimed, gh log:\n%s", ghLog)
+	}
+	gitLog, err := envLog(t, "GIT_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(gitLog, "worktree add") {
+		t.Fatalf("no worktree may be added, git log:\n%s", gitLog)
+	}
+}
+
+func TestRunPrunesOrphanWorktrees(t *testing.T) {
+	pathDir, _ := drainSetup(t)
+	e := drainEnv(t, pathDir)
+	for _, i := range []int{0, 2} {
+		if err := os.MkdirAll(e.slotWorktreePath(i), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	extra := filepath.Join(e.WorktreeDir, "extra")
+	if err := os.MkdirAll(extra, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	for _, i := range []int{0, 2} {
+		if !containsLine(out, "queue-drain: worktrees: removed the orphaned worktree "+e.slotWorktreePath(i)) {
+			t.Fatalf("want the orphan line for slot-%d, got:\n%s", i, out)
+		}
+		if slotDirExists(t, e, i) {
+			t.Fatalf("orphaned slot-%d worktree survived the pass", i)
+		}
+	}
+	if _, err := os.Stat(extra); err != nil {
+		t.Fatalf("the non-slot directory must be untouched: %v", err)
+	}
+}
+
+func TestRunConcurrentPassesClaimOnce(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	t.Setenv("STUB_OPENCODE_SLEEP", "1")
+	e := drainEnv(t, pathDir)
+	outs := make([]string, 2)
+	errs := make([]error, 2)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	for i := range outs {
+		go func(i int) {
+			defer wg.Done()
+			outs[i], errs[i] = Run(e)
+		}(i)
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("Run %d: %v\n%s", i, err, outs[i])
+		}
+	}
+	combined := outs[0] + outs[1]
+	if n := strings.Count(combined, "queue-drain: draining issue #42"); n != 1 {
+		t.Fatalf("want exactly one draining line across the two passes, got %d:\n%s", n, combined)
+	}
+	if !strings.Contains(combined, "queue-drain: another drain is running — skipping this pass") {
+		t.Fatalf("want the loser to skip the pass:\n%s", combined)
+	}
+	claimed, err := envLog(t, "GH_STUB_CLAIMED")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(claimed, "42") != 1 {
+		t.Fatalf("want issue #42 claimed exactly once, got %q", claimed)
+	}
+}
+
+func TestRunFailedSessionWorktreeRemoved(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	stubTail(t, pathDir)
+	drainQueue(t, data, drainPRURL)
+	t.Setenv("STUB_OPENCODE_RC", "1")
+	e := drainEnv(t, pathDir)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "queue-drain: issue #42 failed: the agent session exited 1 — see ") {
+		t.Fatalf("want the failure line, got:\n%s", out)
+	}
+	if containsLine(out, "queue-drain: worktrees: WARNING could not remove") {
+		t.Fatalf("the failed session's worktree must still be removed, got:\n%s", out)
+	}
+	if slotDirExists(t, e, 0) {
+		t.Fatal("slot-0 worktree survived a failing session")
+	}
+	gitLog, err := envLog(t, "GIT_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	add, remove := strings.Index(gitLog, "worktree add"), strings.Index(gitLog, "worktree remove")
+	if add < 0 || remove < 0 || remove < add {
+		t.Fatalf("want the worktree added then removed, git log:\n%s", gitLog)
+	}
+}

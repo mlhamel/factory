@@ -42,6 +42,13 @@
 # opencode run (default: opencode's configured model);
 # QUEUE_DRAIN_LOCK_FILE (default ~/.local/share/factory/queue-drain.lock);
 # QUEUE_DRAIN_LOG_DIR (default ~/.local/share/factory/queue-drain);
+# QUEUE_DRAIN_WORKTREE_DIR (default
+# ~/.local/share/factory/queue-drain/worktrees) holds the per-slot
+# git worktrees the drainer creates under `QUEUE_DRAIN_REPO_DIR`; each is
+# removed after its session, success or failure;
+# QUEUE_DRAIN_MAX_PARALLEL (default 2) is how many agent sessions the
+# drainer runs concurrently, each in its own worktree and slot lock
+# (`1` restores the serial one-session-per-pass behavior);
 # QUEUE_DRAIN_GH_APP_TOKEN (default ~/.local/bin/gh-app-token);
 # QUEUE_DRAIN_REAP_STALE_MINUTES (default 120) is how many minutes a
 # claimed issue's newest log — or claim comment, with no log — may sit

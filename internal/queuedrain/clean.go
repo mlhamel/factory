@@ -46,7 +46,13 @@ func Clean(e *Env, args []string) (string, error) {
 		}
 		defer lock.Close()
 	}
-	return reapStaleIssues(e, repo, mode), nil
+	out := reapStaleIssues(e, repo, mode)
+	if mode == "apply" {
+		out += pruneOrphanWorktrees(e)
+	} else {
+		out += listOrphanWorktrees(e)
+	}
+	return out, nil
 }
 
 func reapStaleIssues(e *Env, repo, mode string) string {

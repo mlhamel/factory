@@ -119,6 +119,18 @@ if [ "$1" = "issue" ] && [ "${2:-}" = "view" ]; then
   cat "${GH_STUB_DATA:?}/view-$n"
   exit 0
 fi
+if [ "$1" = "issue" ] && [ "${2:-}" = "edit" ]; then
+  if [ -n "${GH_STUB_CLAIMED:-}" ]; then
+    prev=""
+    for a in "$@"; do
+      if [ "$prev" = "--add-label" ] && [ "$a" = "agent-working" ]; then
+        printf '%s\n' "$3" >> "$GH_STUB_CLAIMED"
+      fi
+      prev="$a"
+    done
+  fi
+  exit 0
+fi
 label=""; jq=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -136,6 +148,10 @@ if [ "$jq" = ".[].number" ]; then
   exit 0
 fi
 if [ -n "$label" ] && [ -n "$jq" ]; then
+  if [ -n "${GH_STUB_CLAIMED:-}" ] && [ -f "$GH_STUB_CLAIMED" ]; then
+    grep -Fxv -f "$GH_STUB_CLAIMED" "${GH_STUB_DATA:?}/rows-$label" 2>/dev/null || true
+    exit 0
+  fi
   cat "${GH_STUB_DATA:?}/rows-$label" 2>/dev/null
   exit 0
 fi
@@ -195,13 +211,29 @@ case "${3:-}" in
   checkout)
     exit "${GIT_STUB_CHECKOUT_RC:-0}"
     ;;
+  worktree)
+    case "${4:-}" in
+      add)
+        if [ "${5:-}" = "--detach" ]; then
+          [ -n "${6:-}" ] && mkdir -p "$6"
+          exit "${GIT_STUB_WORKTREE_DETACH_RC:-0}"
+        fi
+        [ -n "${5:-}" ] && mkdir -p "$5"
+        exit "${GIT_STUB_WORKTREE_BRANCH_RC:-0}"
+        ;;
+      remove)
+        exit "${GIT_STUB_WORKTREE_REMOVE_RC:-0}"
+        ;;
+    esac
+    exit 0
+    ;;
 esac
 exit 0`
 
 func stubPath(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	for _, name := range []string{"sed", "cat", "jq", "sleep"} {
+	for _, name := range []string{"sed", "cat", "jq", "sleep", "mkdir", "grep"} {
 		src, err := filepath.EvalSymlinks("/usr/bin/" + name)
 		if err != nil {
 			t.Fatal(err)

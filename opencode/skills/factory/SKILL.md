@@ -49,9 +49,11 @@ GitHub issues in the same repo — search the open issues first, file
 unlabeled at wrap-up, and when in doubt mention it in the summary
 comment instead (`docs/agent-queue.md`, see #77). The protocol lives in
 `docs/agent-queue.md` — read it before taking a queue task. Stage 2 is
-live: the drainer (`opencode/queue-drain.sh`, a systemd timer every 5
-min on the PC) picks the oldest `agent-ready` issue and runs one
-headless `opencode run` session per task, then attaches the session
+live: the drainer (`factory queue-drain run`, a systemd timer every 5
+min on the PC) claims the oldest `agent-ready` issues into free slots
+(up to `QUEUE_DRAIN_MAX_PARALLEL`, default 2) and runs one headless
+`opencode run` session per slot in its own detached git worktree —
+the main checkout never leaves `master` — then attaches the session
 log to the issue as an artifact (`Agent session log <stamp>`; needs
 gh >= 2.103.0); before claiming, each pass also watches the open queue
 PRs for new human review input and launches a review session on the

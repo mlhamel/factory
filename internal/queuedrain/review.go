@@ -251,65 +251,98 @@ func reviewBlocked(e *Env, repo, n, reason string) string {
 	return b.String()
 }
 
-func reviewLaunch(e *Env, repo, n, entries string, secs int) (string, int, error) {
+type reviewTask struct {
+	slot    *os.File
+	dir     string
+	n       string
+	closing string
+	prompt  string
+	stamp   string
+	logFile string
+}
+
+func takeAnySlot(e *Env) (*os.File, int, error) {
+	taker := &slotTaker{e: e, max: e.effectiveMaxParallel(), busy: map[int]bool{}}
+	return taker.take()
+}
+
+func prepareReviewLaunch(e *Env, repo, n, entries string, advanceWM bool, dir string) (*reviewTask, string, error) {
 	var b strings.Builder
 	head, err := prHeadBranch(e, repo, n)
 	if err != nil || head == "" {
 		b.WriteString(fmt.Sprintf("queue-drain: review: cannot read the head branch of PR #%s — skipping\n", n))
-		return b.String(), 1, nil
+		return nil, b.String(), nil
 	}
 	closing := prClosingIssue(e, repo, n)
-	if _, err := runOut("git", "-C", e.RepoDir, "checkout", head); err != nil {
-		b.WriteString(fmt.Sprintf("queue-drain: review: checkout of %s failed — skipping PR #%s\n", head, n))
-		return b.String(), 1, nil
-	}
-	stamp := time.Now().Format("20060102-150405")
 	logIssue := n
 	if closing != "" {
 		logIssue = closing
 	}
+	stamp := time.Now().Format("20060102-150405")
 	logFile := filepath.Join(e.LogDir, fmt.Sprintf("issue-%s-%s-review.log", logIssue, stamp))
 	prompt := buildReviewPrompt(repo, n, head, closing, reviewEntriesText(entries))
-	if err := reviewAdvance(e.ReviewStateFile, n, maxTsField(entries)); err != nil {
-		b.WriteString(fmt.Sprintf("queue-drain: review: could not write the watermark for PR #%s — skipping (the records retry next pass)\n", n))
-		if _, err := runOut("git", "-C", e.RepoDir, "checkout", "master"); err != nil {
-			b.WriteString("queue-drain: review: could not return to master — the next pass will skip until the tree is clean\n")
-		}
-		return b.String(), 1, nil
+	if err := reviewWorktreeAdd(e, dir, head); err != nil {
+		b.WriteString(fmt.Sprintf("queue-drain: review: checkout of %s failed — skipping PR #%s\n", head, n))
+		return nil, b.String(), nil
 	}
-	b.WriteString(fmt.Sprintf("queue-drain: review session for PR #%s — log: %s\n", n, logFile))
-	rc, err := sessionRun(e, logFile, prompt, secs)
-	if err != nil {
-		return b.String(), 0, err
-	}
-	if _, err := runOut("git", "-C", e.RepoDir, "checkout", "master"); err != nil {
-		b.WriteString("queue-drain: review: could not return to master — the next pass will skip until the tree is clean\n")
-	}
-	if closing != "" {
-		b.WriteString(uploadSessionLog(e, repo, closing, logFile, stamp))
-	}
-	if rc != 0 {
-		reason := fmt.Sprintf("the review session exited %d — see %s", rc, logFile)
-		if rc == 124 {
-			reason = fmt.Sprintf("the review session timed out after %ds — see %s", secs, logFile)
-		}
-		b.WriteString(fmt.Sprintf("queue-drain: PR #%s review failed: %s\n", n, reason))
-		if tail := query("tail", "-n", "20", logFile); tail != "" {
-			b.WriteString(tail + "\n")
-		}
-		if closing != "" {
-			b.WriteString(reviewBlocked(e, repo, closing, reason))
+	if advanceWM {
+		if err := reviewAdvance(e.ReviewStateFile, n, maxTsField(entries)); err != nil {
+			if err := removeSessionWorktree(e, dir); err != nil {
+				b.WriteString(fmt.Sprintf("queue-drain: worktrees: WARNING could not remove %s (%s) — the next pass will prune it\n", dir, err))
+			}
+			b.WriteString(fmt.Sprintf("queue-drain: review: could not write the watermark for PR #%s — skipping (the records retry next pass)\n", n))
+			return nil, b.String(), nil
 		}
 	}
-	return b.String(), 0, nil
+	return &reviewTask{
+		slot:    nil,
+		dir:     dir,
+		n:       n,
+		closing: closing,
+		prompt:  prompt,
+		stamp:   stamp,
+		logFile: logFile,
+	}, b.String(), nil
 }
 
-func reviewPassOnce(e *Env, repo string, secs int) (string, bool, error) {
+func runReviewTask(e *Env, repo string, t *reviewTask, secs int) (string, error) {
+	var b strings.Builder
+	if t.slot != nil {
+		defer t.slot.Close()
+	}
+	b.WriteString(fmt.Sprintf("queue-drain: review session for PR #%s — log: %s\n", t.n, t.logFile))
+	rc, err := sessionRun(e, t.dir, t.logFile, t.prompt, secs)
+	if err != nil {
+		return b.String(), err
+	}
+	if t.closing != "" {
+		b.WriteString(uploadSessionLog(e, repo, t.closing, t.logFile, t.stamp))
+	}
+	if err := removeWorktreeForTask(e, t.dir); err != nil {
+		b.WriteString(fmt.Sprintf("queue-drain: worktrees: WARNING could not remove %s (%s) — the next pass will prune it\n", t.dir, err))
+	}
+	if rc != 0 {
+		reason := fmt.Sprintf("the review session exited %d — see %s", rc, t.logFile)
+		if rc == 124 {
+			reason = fmt.Sprintf("the review session timed out after %ds — see %s", secs, t.logFile)
+		}
+		b.WriteString(fmt.Sprintf("queue-drain: PR #%s review failed: %s\n", t.n, reason))
+		if tail := query("tail", "-n", "20", t.logFile); tail != "" {
+			b.WriteString(tail + "\n")
+		}
+		if t.closing != "" {
+			b.WriteString(reviewBlocked(e, repo, t.closing, reason))
+		}
+	}
+	return b.String(), nil
+}
+
+func reviewPrepare(e *Env, repo string) (*reviewTask, string, error) {
 	var b strings.Builder
 	prs, err := openQueuePrs(e, repo)
 	if err != nil {
 		b.WriteString("queue-drain: review pass: could not list open queue PRs — skipping the review phase\n")
-		return b.String(), false, nil
+		return nil, b.String(), nil
 	}
 	for _, n := range strings.Fields(prs) {
 		entries := reviewPending(e, repo, n)
@@ -317,12 +350,32 @@ func reviewPassOnce(e *Env, repo string, secs int) (string, bool, error) {
 			continue
 		}
 		b.WriteString(fmt.Sprintf("queue-drain: review pass: new human review input on PR #%s — launching a review session\n", n))
-		out, rc, err := reviewLaunch(e, repo, n, entries, secs)
-		b.WriteString(out)
+		slot, idx, err := takeAnySlot(e)
 		if err != nil {
-			return b.String(), false, err
+			return nil, b.String(), err
 		}
-		return b.String(), rc == 0, nil
+		if slot == nil {
+			b.WriteString(fmt.Sprintf("queue-drain: review: no free slot for PR #%s — the next pass retries\n", n))
+			return nil, b.String(), nil
+		}
+		dir := e.slotWorktreePath(idx)
+		t, out, err := prepareReviewLaunch(e, repo, n, entries, true, dir)
+		b.WriteString(out)
+		if err != nil || t == nil {
+			slot.Close()
+			return nil, b.String(), err
+		}
+		t.slot = slot
+		return t, b.String(), nil
 	}
-	return b.String(), false, nil
+	return nil, b.String(), nil
+}
+
+func reviewPassOnce(e *Env, repo string, secs int) (string, bool, error) {
+	t, out, err := reviewPrepare(e, repo)
+	if err != nil || t == nil {
+		return out, false, err
+	}
+	out2, err := runReviewTask(e, repo, t, secs)
+	return out + out2, err == nil, err
 }

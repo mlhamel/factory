@@ -14,12 +14,14 @@ import (
 func drainEnv(t *testing.T, dir string) *Env {
 	t.Helper()
 	return &Env{
-		Repo:     "mlhamel/factory",
-		RepoDir:  dir,
-		LogDir:   dir,
-		TokenBin: stubToken(t, dir),
-		LockFile: filepath.Join(dir, "drain.lock"),
-		Pgrep:    "pgrep",
+		Repo:        "mlhamel/factory",
+		RepoDir:     dir,
+		LogDir:      dir,
+		WorktreeDir: filepath.Join(dir, "worktrees"),
+		TokenBin:    stubToken(t, dir),
+		LockFile:    filepath.Join(dir, "drain.lock"),
+		Pgrep:       "pgrep",
+		MaxParallel: os.Getenv("QUEUE_DRAIN_MAX_PARALLEL"),
 	}
 }
 
@@ -39,6 +41,7 @@ func drainSetup(t *testing.T) (string, string) {
 
 func drainQueue(t *testing.T, data, prURL string) {
 	t.Helper()
+	t.Setenv("GH_STUB_CLAIMED", filepath.Join(data, "claimed"))
 	writeStubData(t, data, "rows-agent-ready", "42\n")
 	writeStubData(t, data, "body-42", `{"body":"Do the thing."}`)
 	if prURL != "" {
@@ -95,6 +98,7 @@ func TestRunHappy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v\n%s", err, out)
 	}
+
 	if !containsLine(out, "queue-drain: draining issue #42") {
 		t.Fatalf("want the drain line, got:\n%s", out)
 	}
@@ -121,8 +125,9 @@ func TestRunHappy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(gitLog, "checkout master") {
-		t.Fatalf("want the checkout back to master, git log:\n%s", gitLog)
+	add, remove := strings.Index(gitLog, "worktree add"), strings.Index(gitLog, "worktree remove")
+	if add < 0 || remove < 0 || remove < add {
+		t.Fatalf("want git to add the session worktree then remove it, git log:\n%s", gitLog)
 	}
 }
 

@@ -1,8 +1,10 @@
 package queuedrain
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -24,6 +26,8 @@ type Env struct {
 	TokenBin        string
 	UnitDir         string
 	LockFile        string
+	WorktreeDir     string
+	MaxParallel     string
 	Pgrep           string
 	StaleMinutes    string
 	TimeoutSeconds  string
@@ -37,6 +41,18 @@ func (e *Env) timeoutSeconds() string {
 		return "3600"
 	}
 	return e.TimeoutSeconds
+}
+
+func (e *Env) effectiveMaxParallel() int {
+	n, err := strconv.Atoi(strings.TrimSpace(e.MaxParallel))
+	if err != nil || n <= 0 {
+		return 2
+	}
+	return n
+}
+
+func (e *Env) slotLockPath(i int) string {
+	return filepath.Join(filepath.Dir(e.LockFile), fmt.Sprintf("queue-drain-slot-%d.lock", i))
 }
 
 func Home() string {
@@ -62,6 +78,8 @@ func FromEnv() *Env {
 		TokenBin:        pathMaybeHome(os.Getenv("QUEUE_DRAIN_GH_APP_TOKEN"), filepath.Join(home, ".local", "bin", "gh-app-token")),
 		UnitDir:         filepath.Join(home, ".config", "systemd", "user"),
 		LockFile:        pathMaybeHome(os.Getenv("QUEUE_DRAIN_LOCK_FILE"), filepath.Join(home, ".local", "share", "factory", "queue-drain.lock")),
+		WorktreeDir:     pathMaybeHome(os.Getenv("QUEUE_DRAIN_WORKTREE_DIR"), filepath.Join(home, ".local", "share", "factory", "queue-drain", "worktrees")),
+		MaxParallel:     os.Getenv("QUEUE_DRAIN_MAX_PARALLEL"),
 		Pgrep:           os.Getenv("QUEUE_DRAIN_PGREP"),
 		StaleMinutes:    os.Getenv("QUEUE_DRAIN_REAP_STALE_MINUTES"),
 		TimeoutSeconds:  os.Getenv("QUEUE_DRAIN_TIMEOUT_SECONDS"),
