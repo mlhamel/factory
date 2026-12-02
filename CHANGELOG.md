@@ -9,6 +9,60 @@ reference the committing hash, newest commit first within a section.
 
 ## 2026-12-01
 
+- `afd1f37` — Queue-drainer Go port, phase 3: `clean --apply`, `install` and
+  `uninstall` move to Go with byte parity against the shell. The reap keeps the
+  shell's edit-then-comment contract (a good relabel followed by a failed
+  comment still warns and leaves the issue alone) pinned by a stub-log parity
+  test; unit rendering is diff-verified against the real `sed`, including a root
+  containing `&`; install/uninstall drive systemctl directly and keep the linger
+  hint. The shell drainer stays the production binary until the step-5 cutover.
+  (#108)
+
+- `125d260` — Queue-drainer Go port, phase 2: `show`, `logs` and `clean --dry`
+  move to Go with byte parity against the shell re-verified on live state,
+  hermetic tests for each new file, and `logs` exec'ing the real `tail -f` with
+  SIGINT/SIGTERM forwarded. The shell drainer stays the production binary —
+  `clean --apply` exits 2 (not implemented).
+
+- `8da4cc1` — Go spike for the drainer: `cmd/queue-drain` +
+  `internal/queuedrain` re-implement `status` and `list` against the shell
+  contract, `make queue-drain-spike` builds the static binary, and
+  `docs/queue-drain-go.md` carries the migration plan and go/no-go call.
+  Read-only on purpose — the shell drainer stays in production.
+
+- `09868f0` — Headless sessions can finally ask. The drainer's prompt contract
+  now says the interactive question tool never runs (headless, always
+  cancelled); a question that meets the bar — the answer materially changes the
+  implementation and cannot be assumed — goes out as ONE batched
+  `**Question for the human:**` comment after pushing the WIP branch, then the
+  issue flips to `needs-human` and the agent stops. The resume side (answer in
+  the thread, same WIP branch) is stated for #95 to implement. Two over-broad
+  negative assertions scoped to the executed relabel command shape. (#104)
+
+- `e9b2904` — Review round on the fragment protocol: the fold-and-remove test
+  now actually exercises `merge_into_section` (a pre-existing 2026-02-01 section
+  receives the new entry at its top), and the fold validates the fragment body
+  against the filename's own hash — a mismatched entry no longer folds, it
+  aborts instead (#99).
+
+- `2b9edc3` — Changelog fragments end the CHANGELOG.md collisions. Each change
+  adds `changelog.d/YYYY-MM-DD-<hash>.md` holding its entry block instead of
+  editing the shared file; `make changelog` (opencode/changelog.sh aggregate)
+  folds fragments in — sections newest-first, entries by commit timestamp,
+  unresolved hashes last — and deletes them, so parallel PRs never touch the
+  same bytes again (#99).
+
+- `39c4961` — Issue claims stop going zombie. Layer 1: claiming an issue
+  comments the claim first, then flips `agent-ready` to `agent-working`, so a
+  pass dying mid-claim leaves the issue cleanly agent-ready for a retry instead
+  of an agent-working zombie with no log and no comment (seen on #89). Layer 2:
+  a stuck `agent-working` claim with neither a session log nor a claim comment
+  gets its age from the newest "labeled agent-working" event — epochs maxed
+  globally across paginated `gh --jq` output — and is reaped after the stale
+  threshold; with no resolvable evidence the claim stays untouched. Reap
+  comments name their evidence source, and `reap_label_event` +
+  `reap_label_event_pages` pin the fallback. (#93)
+
 - `8e9d44f` — Queue PRs stop dirtying each other. Each pass now rebases every
   open queue PR whose linked issue is `agent-done` onto the latest `master` —
   oldest first, in a detached temporary worktree, pushed back with
