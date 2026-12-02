@@ -347,9 +347,9 @@ func TestRunSyncSkip(t *testing.T) {
 			}
 			if tc.reason != "" {
 				want := tc.reason
-			if strings.Contains(tc.reason, "%s") {
-				want = fmt.Sprintf(tc.reason, pathDir)
-			}
+				if strings.Contains(tc.reason, "%s") {
+					want = fmt.Sprintf(tc.reason, pathDir)
+				}
 				if !containsLine(out, want) {
 					t.Fatalf("want the reason line %q, got:\n%s", want, out)
 				}
