@@ -261,7 +261,7 @@ including its test model):
 | 3     | `clean --apply`, `install`, `uninstall` + template diffs | 1.0 d    |
 | 4a    | `run` + `reap` port + tests                              | 2.5 d    |
 | 4b    | `review` (watermark, #91 interactions) + tests           | 1.0 d    |
-| 5     | timer flip, dispatcher fold, case retirement (done)   | 1.0 d    |
+| 5     | timer flip, dispatcher fold, case retirement (done)      | 1.0 d    |
 
 Total ≈ 6.5 d equivalent for the full migration, on top of the done
 slice, with the shell drainer never at risk (each phase ships shell
