@@ -144,10 +144,10 @@ these entry points:
 
 | command     | entry           | ported | notes                                                                                                                                                                                                                               |
 | ----------- | --------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| run         | `cmd_run`       | yes    | one drain pass: flock, checkout sync (`syncCheckout`), phase-3 reap inside the lock, empty-body block, headless `opencode run`, upload log before the rc check, return to master, PR-open → `agent-done`; timeout invalid/≤0 → 3600 |
+| run         | `cmd_run`       | yes    | one drain pass: flock, checkout sync (`syncCheckout`), phase-3 reap inside the lock, empty-body block, headless `opencode run`, upload log before the rc check, return to the base branch, PR-open → `agent-done`; timeout invalid/≤0 → 3600 |
 | review      | `cmd_review`    | yes    | relaunch a review session on an open queue PR (PR=#); watermark via `review-state.json` (`review_watermark`, `review_advance`, #91); pass wiring after the reap, before the pickup; manual runs never move the watermark            |
-| install     | `cmd_install`   | yes    | render systemd user unit + timer from templates (prereqs, repo slug, linger hint; golden-diff vs sed)                                                                                                                               |
-| status      | `cmd_status`    | yes    | timer state + queue counts                                                                                                                                                                                                          |
+| install     | `cmd_install`   | yes    | render per-instance systemd units + env file from the embedded templates (prereqs, repo slug, linger hint; golden-diff vs sed)                                                                                                       |
+| status      | `cmd_status`    | yes    | timer state + queue counts per drainer instance                                                                                                                                                                                     |
 | uninstall   | `cmd_uninstall` | yes    | remove the unit and timer (disable + daemon-reload, errors swallowed like the shell)                                                                                                                                                |
 | list        | `cmd_list`      | yes    | one row per working/done/broken issue                                                                                                                                                                                               |
 | logs        | `cmd_logs`      | yes    | `tail -f` the newest or per-issue log (exec'd tail; SIGINT/SIGTERM forwarded to tail → 128+sig, no tail → 127)                                                                                                                      |
@@ -195,6 +195,16 @@ shell drainer stays the production one until the last phase.
    against sync.sh/status.sh remain). `opencode/queue-drain.sh` is
    kept — not deleted — as the manual fallback, and the
    `make queue-drain-*` commands now wrap the Go binary.
+6. Repo-scoped drain (#120): state (locks, worktrees, logs,
+   review-state.json) moved under a per-repo root,
+   `~/.local/share/factory/queue-drain/<owner--repo>/`, with a
+   migration for legacy single-repo state (locks and worktrees are
+   never moved); `install` renders the template units embedded in the
+   Go binary into per-instance `opencode-queue-drain@<repo>.{service,timer}`
+   units plus one EnvironmentFile per repo; per-repo knobs
+   (`QUEUE_DRAIN_DEFAULT_BRANCH`, the `QUEUE_DRAIN_LABEL_*` quartet)
+   landed; the sh `install`/`uninstall` now die with a pointer to the
+   Go installer and the legacy repo-root template units are gone.
 
 Native JSON parsing of the `gh` payloads (dropping the `--jq`
 shellouts) is a cleanup that can happen in any phase after step 2 —

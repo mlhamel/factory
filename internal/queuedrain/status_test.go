@@ -37,14 +37,15 @@ func TestStatusCountsUnknown(t *testing.T) {
 	t.Setenv("SYSTEMCTL_RESULT", "")
 	stubGhData(t)
 
-	touchTimerFile(t, t.TempDir())
 	e := &Env{
 		Repo:     "mlhamel/factory",
+		Slug:     "mlhamel--factory",
 		LogDir:   t.TempDir(),
 		TokenBin: filepath.Join(bin, "gh-app-token"),
 		UnitDir:  filepath.Join(t.TempDir(), "units"),
+		Labels:   defaultLabels,
 	}
-	touchTimerFile(t, e.UnitDir)
+	touchTimerFile(t, e.UnitDir, instanceTimerName(e))
 	out, code := Status(e)
 	want := "queue drainer: timer unknown, last run never ran\n" +
 		"queue drainer: ? ready, ? working, ? blocked\n" +
@@ -72,11 +73,13 @@ func TestStatusFull(t *testing.T) {
 	t.Setenv("GH_STUB_LOG", t.TempDir()+"/invocations.log")
 	e := &Env{
 		Repo:     "mlhamel/factory",
+		Slug:     "mlhamel--factory",
 		LogDir:   t.TempDir(),
 		TokenBin: tokenPath,
 		UnitDir:  filepath.Join(t.TempDir(), "units"),
+		Labels:   defaultLabels,
 	}
-	touchTimerFile(t, e.UnitDir)
+	touchTimerFile(t, e.UnitDir, instanceTimerName(e))
 	out, code := Status(e)
 	want := "queue drainer: timer active, last run success\n" +
 		"queue drainer: 3 ready, 1 working, 2 blocked\n" +
@@ -93,6 +96,51 @@ func TestStatusFull(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, label := range []string{"agent-ready", "agent-working", "needs-human"} {
+		wantLine := fmt.Sprintf("gh issue list --repo mlhamel/factory --label %s --limit 100 --json number --jq length", label)
+		if !containsLine(string(log), wantLine) {
+			t.Fatalf("gh invocation log missing %q; log:\n%s", wantLine, log)
+		}
+	}
+}
+
+func TestStatusCustomLabels(t *testing.T) {
+	bin := stubPath(t)
+	stubGh(t, bin)
+	tokenPath := stubToken(t, bin)
+	stubBin(t, bin, "systemctl", systemctlStubBody)
+	t.Setenv("GH_STUB_LOG", t.TempDir()+"/invocations.log")
+	t.Setenv("SYSTEMCTL_ACTIVE", "active")
+	t.Setenv("SYSTEMCTL_RESULT", "success")
+	data := stubGhData(t)
+	writeStubData(t, data, "count-rdy", "5\n")
+	writeStubData(t, data, "count-wrk", "2\n")
+	writeStubData(t, data, "count-blk", "1\n")
+
+	e := &Env{
+		Repo:     "mlhamel/factory",
+		Slug:     "mlhamel--factory",
+		LogDir:   t.TempDir(),
+		TokenBin: tokenPath,
+		UnitDir:  filepath.Join(t.TempDir(), "units"),
+		Labels:   Labels{Ready: "rdy", Working: "wrk", Done: "dun", NeedsHuman: "blk"},
+	}
+	touchTimerFile(t, e.UnitDir, instanceTimerName(e))
+	out, code := Status(e)
+	want := "queue drainer: timer active, last run success\n" +
+		"queue drainer: 5 ready, 2 working, 1 blocked\n" +
+		"queue drainer: running (a pass every 5 minutes)\n"
+	if out != want {
+		t.Fatalf("output mismatch:\nwant: %q\ngot:  %q", want, out)
+	}
+	if code != 0 {
+		t.Fatalf("exit code: want 0, got %d", code)
+	}
+
+	log, err := os.ReadFile(os.Getenv("GH_STUB_LOG"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, label := range []string{"rdy", "wrk", "blk"} {
 		wantLine := fmt.Sprintf("gh issue list --repo mlhamel/factory --label %s --limit 100 --json number --jq length", label)
 		if !containsLine(string(log), wantLine) {
 			t.Fatalf("gh invocation log missing %q; log:\n%s", wantLine, log)

@@ -302,7 +302,7 @@ func TestBuildReviewPromptGolden(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := buildReviewPrompt("mlhamel/factory", "99", "agent-42", "", reviewEntriesText(string(in)))
+	got := buildReviewPrompt(&Env{Labels: defaultLabels}, "mlhamel/factory", "99", "agent-42", "", reviewEntriesText(string(in)))
 	checkGolden(t, got, "testdata/review-prompt.golden")
 }
 
@@ -311,7 +311,7 @@ func TestBuildReviewPromptClosingGolden(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := buildReviewPrompt("mlhamel/factory", "99", "agent-42", "42", reviewEntriesText(string(in)))
+	got := buildReviewPrompt(&Env{Labels: defaultLabels}, "mlhamel/factory", "99", "agent-42", "42", reviewEntriesText(string(in)))
 	checkGolden(t, got, "testdata/review-prompt-closing.golden")
 }
 

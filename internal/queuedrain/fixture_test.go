@@ -353,12 +353,12 @@ func writeLogFile(t *testing.T, dir, name string, mtime time.Time) string {
 	return path
 }
 
-func touchTimerFile(t *testing.T, unitDir string) {
+func touchTimerFile(t *testing.T, unitDir, timer string) {
 	t.Helper()
 	if err := os.MkdirAll(unitDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(unitDir, timerName), []byte("unit\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(unitDir, timer), []byte("unit\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 }

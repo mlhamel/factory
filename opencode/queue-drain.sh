@@ -29,15 +29,16 @@ set -euo pipefail
 # QUEUE_DRAIN_REAP_STALE_MINUTES, default 120 minutes.
 #
 #   opencode/queue-drain.sh run        one drain pass (what the timer runs)
-#   opencode/queue-drain.sh install    install the systemd service + timer
 #   opencode/queue-drain.sh status     timer state + queue counts (report, always exits 0)
 #   opencode/queue-drain.sh list       one row per working/done/broken issue (report)
 #   opencode/queue-drain.sh logs [N]   tail -f the newest (or per-issue) session log
 #   opencode/queue-drain.sh show N     what the drainer knows about issue N (report)
 #   opencode/queue-drain.sh review N   re-run every human review input on open PR N (manual)
-#   opencode/queue-drain.sh uninstall  disable + remove the units (keeps the logs)
 #   opencode/queue-drain.sh clean      list stuck claims (reap only with --apply)
 #   opencode/queue-drain.sh --help     this help
+ #
+#   install/uninstall live in the Go drainer now: make queue-drain-install
+#   (per-repo units opencode-queue-drain@<repo>, run without a build).
 #
 # Knobs (env): QUEUE_DRAIN_REPO overrides the repo (default: parsed from
 # the checkout's origin remote); QUEUE_DRAIN_REPO_DIR overrides the
@@ -91,8 +92,6 @@ fi
 
 self="${QUEUE_DRAIN_SCRIPT:-${BASH_SOURCE[0]}}"
 ROOT="$(cd "$(dirname "${self}")/.." && pwd)"
-SERVICE_TEMPLATE="${ROOT}/opencode/opencode-queue-drain.service"
-TIMER_TEMPLATE="${ROOT}/opencode/opencode-queue-drain.timer"
 SERVICE_NAME="opencode-queue-drain.service"
 TIMER_NAME="opencode-queue-drain.timer"
 UNIT_DIR="${HOME}/.config/systemd/user"
@@ -952,28 +951,7 @@ cmd_clean() {
 }
 
 cmd_install() {
-  check_prereqs
-  if ! command -v systemctl >/dev/null 2>&1; then
-    printf 'queue-drain: systemctl not found — copy %s and %s to ~/.config/systemd/user/ by hand\n' "${SERVICE_TEMPLATE}" "${TIMER_TEMPLATE}" >&2
-    return 1
-  fi
-  REPO="$(repo_slug)" || die "cannot determine the repo — set QUEUE_DRAIN_REPO=owner/repo"
-  mkdir -p "${UNIT_DIR}" "${LOG_DIR}" "$(dirname "${LOCK_FILE}")"
-  local root_escaped="${ROOT//&/\\&}"
-  sed "s|@FACTORY_ROOT@|${root_escaped}|g" "${SERVICE_TEMPLATE}" > "${UNIT_DIR}/${SERVICE_NAME}"
-  sed "s|@FACTORY_ROOT@|${root_escaped}|g" "${TIMER_TEMPLATE}" > "${UNIT_DIR}/${TIMER_NAME}"
-  systemctl --user daemon-reload
-  systemctl --user enable --now "${TIMER_NAME}"
-  printf 'queue-drain: installed — the timer runs a pass every 5 minutes\n'
-  printf 'queue-drain: repo %s, checkout %s\n' "${REPO}" "${REPO_DIR}"
-  printf 'queue-drain: watch it: journalctl --user -u %s -f\n' "${SERVICE_NAME}"
-  printf 'queue-drain: run one pass now: make queue-drain\n'
-  local linger=""
-  linger="$(loginctl show-user "${USER:-$(id -un)}" -p Linger 2>/dev/null || true)"
-  if [ "${linger}" != "Linger=yes" ]; then
-    printf 'queue-drain: note — enable linger so the timer survives logout on this always-on PC:\n' >&2
-    printf 'queue-drain:   sudo loginctl enable-linger "%s"\n' "${USER:-$(id -un)}" >&2
-  fi
+  die "install moved: make queue-drain-install (the Go drainer ships per-repo units: opencode-queue-drain@<repo>)"
 }
 
 cmd_status() {
@@ -1010,14 +988,7 @@ cmd_status() {
 }
 
 cmd_uninstall() {
-  if command -v systemctl >/dev/null 2>&1; then
-    systemctl --user disable --now "${TIMER_NAME}" 2>/dev/null || true
-    rm -f "${UNIT_DIR}/${SERVICE_NAME}" "${UNIT_DIR}/${TIMER_NAME}"
-    systemctl --user daemon-reload 2>/dev/null || true
-  else
-    rm -f "${UNIT_DIR}/${SERVICE_NAME}" "${UNIT_DIR}/${TIMER_NAME}"
-  fi
-  printf 'queue-drain: removed (logs kept: %s)\n' "${LOG_DIR}"
+  die "uninstall moved: make queue-drain-uninstall (removes opencode-queue-drain@<repo> units)"
 }
 
 # log_stamp pulls the timestamp out of a session log filename
@@ -1316,7 +1287,7 @@ case "${1:-}" in
     exit 2
     ;;
   *)
-    printf 'usage: %s {run|review|install|status|list|logs|show|uninstall|clean} [--help]\n' "${self}" >&2
+    printf 'usage: %s {run|review|status|list|logs|show|clean} [--help]\n' "${self}" >&2
     exit 2
     ;;
 esac

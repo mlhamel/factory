@@ -196,10 +196,10 @@ func reviewEntriesText(tsv string) string {
 	return b.String()
 }
 
-func buildReviewPrompt(repo, n, head, closing, entries string) string {
+func buildReviewPrompt(e *Env, repo, n, head, closing, entries string) string {
 	needsHumanRule := "say so in each reply and in the summary (no Closes #N line was found in the PR body, so there is no closing issue)"
 	if closing != "" {
-		needsHumanRule = fmt.Sprintf("relabel the PR's closing issue: gh-app-token gh issue edit %s --repo %s --remove-label agent-done --add-label needs-human, and comment there what is missing", closing, repo)
+		needsHumanRule = fmt.Sprintf("relabel the PR's closing issue: gh-app-token gh issue edit %s --repo %s --remove-label %s --add-label %s, and comment there what is missing", closing, repo, e.Labels.Done, e.Labels.NeedsHuman)
 	}
 	entries = strings.TrimRight(entries, "\n")
 	return fmt.Sprintf(`You are the factory's agent running a review session for pull request #%s in %s. A human left new review input on the pull request the queue drainer's agent opened; address it, push the fixes, and answer.
@@ -245,8 +245,8 @@ func prClosingIssue(e *Env, repo, n string) string {
 
 func reviewBlocked(e *Env, repo, n, reason string) string {
 	var b strings.Builder
-	if _, err := ghApp(e, "issue", "edit", n, "--repo", repo, "--remove-label", "agent-done", "--add-label", "needs-human"); err != nil {
-		b.WriteString(fmt.Sprintf("queue-drain: review: WARNING could not relabel issue #%s needs-human — the drain continues\n", n))
+	if _, err := ghApp(e, "issue", "edit", n, "--repo", repo, "--remove-label", e.Labels.Done, "--add-label", e.Labels.NeedsHuman); err != nil {
+		b.WriteString(fmt.Sprintf("queue-drain: review: WARNING could not relabel issue #%s %s — the drain continues\n", n, e.Labels.NeedsHuman))
 	}
 	ghApp(e, "issue", "comment", n, "--repo", repo, "--body", "Queue drainer: review session failed — "+reason)
 	return b.String()
@@ -257,6 +257,7 @@ type reviewTask struct {
 	dir     string
 	n       string
 	closing string
+	title   string
 	prompt  string
 	stamp   string
 	logFile string
@@ -281,7 +282,7 @@ func prepareReviewLaunch(e *Env, repo, n, entries string, advanceWM bool, dir st
 	}
 	stamp := time.Now().Format("20060102-150405")
 	logFile := filepath.Join(e.LogDir, fmt.Sprintf("issue-%s-%s-review.log", logIssue, stamp))
-	prompt := buildReviewPrompt(repo, n, head, closing, reviewEntriesText(entries))
+	prompt := buildReviewPrompt(e, repo, n, head, closing, reviewEntriesText(entries))
 	if err := reviewWorktreeAdd(e, dir, head); err != nil {
 		b.WriteString(fmt.Sprintf("queue-drain: review: checkout of %s failed — skipping PR #%s\n", head, n))
 		return nil, b.String(), nil
@@ -300,6 +301,7 @@ func prepareReviewLaunch(e *Env, repo, n, entries string, advanceWM bool, dir st
 		dir:     dir,
 		n:       n,
 		closing: closing,
+		title:   sessionTitle(e, n, "review"),
 		prompt:  prompt,
 		stamp:   stamp,
 		logFile: logFile,
@@ -311,7 +313,7 @@ func runReviewTask(e *Env, repo string, t *reviewTask, secs int, say func(string
 		defer t.slot.Close()
 	}
 	say(fmt.Sprintf("queue-drain: review session for PR #%s — log: %s\n", t.n, t.logFile))
-	rc, err := sessionRun(e, t.dir, t.logFile, t.prompt, secs)
+	rc, err := sessionRun(e, t.dir, t.logFile, t.title, t.prompt, secs)
 	if err != nil {
 		return err
 	}

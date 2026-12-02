@@ -5,13 +5,15 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 const (
-	serviceName = "opencode-queue-drain.service"
-	timerName   = "opencode-queue-drain.timer"
+	serviceTemplateName = "opencode-queue-drain@.service"
+	timerTemplateName   = "opencode-queue-drain@.timer"
 )
 
 const (
@@ -20,9 +22,22 @@ const (
 	runningLine      = "queue drainer: running (a pass every 5 minutes)"
 )
 
+type Labels struct {
+	Ready      string
+	Working    string
+	Done       string
+	NeedsHuman string
+}
+
+func (l Labels) ok() bool {
+	return l.Ready != "" && l.Working != "" && l.Done != "" && l.NeedsHuman != ""
+}
+
 type Env struct {
 	Repo            string
 	RepoDir         string
+	Slug            string
+	Root            string
 	LogDir          string
 	TokenBin        string
 	UnitDir         string
@@ -35,7 +50,12 @@ type Env struct {
 	Model           string
 	BotUser         string
 	ReviewStateFile string
+	DefaultBranch   string
+	Labels          Labels
 	Progress        io.Writer
+
+	branchOnce  sync.Once
+	branchValue string
 }
 
 func (e *Env) timeoutSeconds() string {
@@ -57,38 +77,185 @@ func (e *Env) slotLockPath(i int) string {
 	return filepath.Join(filepath.Dir(e.LockFile), fmt.Sprintf("queue-drain-slot-%d.lock", i))
 }
 
-func Home() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
+// EffectiveDefaultBranch resolves the branch that per-repo maintenance
+// work branches from: the QUEUE_DRAIN_DEFAULT_BRANCH override, then a
+// probe of the origin heads (master, then main). Resolved once per pass.
+func (e *Env) EffectiveDefaultBranch() string {
+	if e.DefaultBranch != "" {
+		return e.DefaultBranch
 	}
-	return home
+	e.branchOnce.Do(func() {
+		if e.RepoDir == "" {
+			e.branchValue = "master"
+			return
+		}
+		for _, branch := range []string{"master", "main"} {
+			if out := query("git", "-C", e.RepoDir, "ls-remote", "--heads", "origin", branch); strings.TrimSpace(out) != "" {
+				e.branchValue = branch
+				break
+			}
+		}
+		if e.branchValue == "" {
+			e.branchValue = "master"
+		}
+	})
+	return e.branchValue
+}
+
+var defaultLabels = Labels{
+	Ready:      "agent-ready",
+	Working:    "agent-working",
+	Done:       "agent-done",
+	NeedsHuman: "needs-human",
+}
+
+func labelsFromEnv() Labels {
+	labels := Labels{
+		Ready:      os.Getenv("QUEUE_DRAIN_LABEL_READY"),
+		Working:    os.Getenv("QUEUE_DRAIN_LABEL_WORKING"),
+		Done:       os.Getenv("QUEUE_DRAIN_LABEL_DONE"),
+		NeedsHuman: os.Getenv("QUEUE_DRAIN_LABEL_NEEDS_HUMAN"),
+	}
+	if !labels.ok() {
+		return defaultLabels
+	}
+	return labels
+}
+
+var slugSanitize = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
+
+// StateSlug maps a GitHub repo (owner/repo) to the per-repo state
+// directory suffix: owner/repo becomes owner--repo.
+func StateSlug(repo string) string {
+	slug := strings.ReplaceAll(repo, "/", "--")
+	slug = slugSanitize.ReplaceAllString(slug, "-")
+	if strings.Trim(slug, "-.") == "" {
+		return "default"
+	}
+	return slug
+}
+
+func newStateRoot(repo, repoDir string) (string, string) {
+	slug := StateSlug(repo)
+	if repo == "" {
+		if resolved, ok := repoSlug(&Env{RepoDir: repoDir}); ok {
+			slug = StateSlug(resolved)
+		}
+	}
+	home := Home()
+	base := filepath.Join(home, ".local", "share", "factory", "queue-drain")
+	return filepath.Join(base, slug), slug
 }
 
 func FromEnv() *Env {
 	home := Home()
 	pathPrefix(home)
-	logDir := pathMaybeHome(os.Getenv("QUEUE_DRAIN_LOG_DIR"), filepath.Join(home, ".local", "share", "factory", "queue-drain"))
+	repo := os.Getenv("QUEUE_DRAIN_REPO")
+	repoDir := pathMaybeHome(os.Getenv("QUEUE_DRAIN_REPO_DIR"), ".")
+	root, slug := newStateRoot(repo, repoDir)
+	logDir := pathMaybeHome(os.Getenv("QUEUE_DRAIN_LOG_DIR"), filepath.Join(root, "logs"))
 	botUser := os.Getenv("QUEUE_DRAIN_BOT_USER")
 	if botUser == "" {
 		botUser = "mlhamel-openhands-agent[bot]"
 	}
 	return &Env{
-		Repo:            os.Getenv("QUEUE_DRAIN_REPO"),
-		RepoDir:         pathMaybeHome(os.Getenv("QUEUE_DRAIN_REPO_DIR"), "."),
+		Repo:            repo,
+		RepoDir:         repoDir,
+		Slug:            slug,
+		Root:            root,
 		LogDir:          logDir,
 		TokenBin:        pathMaybeHome(os.Getenv("QUEUE_DRAIN_GH_APP_TOKEN"), filepath.Join(home, ".local", "bin", "gh-app-token")),
 		UnitDir:         filepath.Join(home, ".config", "systemd", "user"),
-		LockFile:        pathMaybeHome(os.Getenv("QUEUE_DRAIN_LOCK_FILE"), filepath.Join(home, ".local", "share", "factory", "queue-drain.lock")),
-		WorktreeDir:     pathMaybeHome(os.Getenv("QUEUE_DRAIN_WORKTREE_DIR"), filepath.Join(home, ".local", "share", "factory", "queue-drain", "worktrees")),
+		LockFile:        pathMaybeHome(os.Getenv("QUEUE_DRAIN_LOCK_FILE"), filepath.Join(root, "queue-drain.lock")),
+		WorktreeDir:     pathMaybeHome(os.Getenv("QUEUE_DRAIN_WORKTREE_DIR"), filepath.Join(root, "worktrees")),
 		MaxParallel:     os.Getenv("QUEUE_DRAIN_MAX_PARALLEL"),
 		Pgrep:           os.Getenv("QUEUE_DRAIN_PGREP"),
 		StaleMinutes:    os.Getenv("QUEUE_DRAIN_REAP_STALE_MINUTES"),
 		TimeoutSeconds:  os.Getenv("QUEUE_DRAIN_TIMEOUT_SECONDS"),
 		Model:           os.Getenv("QUEUE_DRAIN_MODEL"),
 		BotUser:         botUser,
-		ReviewStateFile: pathMaybeHome(os.Getenv("QUEUE_DRAIN_REVIEW_STATE_FILE"), filepath.Join(logDir, "review-state.json")),
+		ReviewStateFile: pathMaybeHome(os.Getenv("QUEUE_DRAIN_REVIEW_STATE_FILE"), filepath.Join(root, "review-state.json")),
+		DefaultBranch:   strings.TrimSpace(os.Getenv("QUEUE_DRAIN_DEFAULT_BRANCH")),
+		Labels:          labelsFromEnv(),
 	}
+}
+
+func legacyStateRoot() string {
+	home := Home()
+	if home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".local", "share", "factory", "queue-drain")
+}
+
+var legacyStateEnvOverrides = []string{
+	"QUEUE_DRAIN_LOCK_FILE",
+	"QUEUE_DRAIN_LOG_DIR",
+	"QUEUE_DRAIN_WORKTREE_DIR",
+	"QUEUE_DRAIN_REVIEW_STATE_FILE",
+}
+
+// MigrateLegacy folds the single-repo state (review-state.json plus
+// issue-*.log files at the old queue-drain root) into the per-repo
+// root on first use. Locks are never migrated (their value is tied to
+// a machine and they re-derive on next pass) and worktrees are
+// deliberately left at the legacy location — live sessions run there.
+func MigrateLegacy(e *Env) {
+	for _, key := range legacyStateEnvOverrides {
+		if os.Getenv(key) != "" {
+			return
+		}
+	}
+	legacy := legacyStateRoot()
+	if legacy == "" || e.Root == "" || e.Root == legacy {
+		return
+	}
+	for _, dir := range []string{e.LogDir, filepath.Dir(e.ReviewStateFile)} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return
+		}
+	}
+	move := func(src, dst string) {
+		if src == dst {
+			return
+		}
+		if _, err := os.Lstat(src); err != nil {
+			return
+		}
+		if _, err := os.Lstat(dst); err == nil {
+			return
+		}
+		if err := os.Rename(src, dst); err != nil {
+			migrateLog(e, "could not move %s into %s: %v", filepath.Base(src), e.Root, err)
+		}
+	}
+	move(filepath.Join(legacy, "review-state.json"), e.ReviewStateFile)
+	entries, err := os.ReadDir(legacy)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasPrefix(name, "issue-") || !strings.HasSuffix(name, ".log") {
+			continue
+		}
+		move(filepath.Join(legacy, name), filepath.Join(e.LogDir, name))
+	}
+}
+
+func migrateLog(e *Env, format string, args ...any) {
+	if e.Progress == nil {
+		return
+	}
+	fmt.Fprintf(e.Progress, "queue-drain: legacy migration: "+format+"\n", args...)
+}
+
+func Home() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return home
 }
 
 func pathPrefix(home string) {

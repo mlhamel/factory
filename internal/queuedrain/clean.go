@@ -5,16 +5,20 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 )
 
+func jqWorkingAt(label string) string {
+	return `.[] | select(.event == "labeled" and .label.name == ` + strconv.Quote(label) + `) | (.created_at | fromdateiso8601)`
+}
+
 const (
 	jqWorkingNumbers = ".[].number"
 	jqClaimAge       = `[.comments[] | select(.body | contains("Queue drainer picked")) | .createdAt] | if length == 0 then -1 else (now - (.[length - 1] | fromdateiso8601)) | floor end`
-	jqWorkingLabel   = `.[] | select(.event == "labeled" and .label.name == "agent-working") | (.created_at | fromdateiso8601)`
 )
 
 func Clean(e *Env, args []string) (string, error) {
@@ -26,6 +30,7 @@ func Clean(e *Env, args []string) (string, error) {
 		}
 		return "", dieError{msg: fmt.Sprintf("clean: unknown argument '%s' (usage: factory queue-drain clean [--apply])", arg)}
 	}
+	MigrateLegacy(e)
 	if !lookPath("gh") {
 		return "", dieError{msg: "gh not installed — install it, then re-run: make gh-app-install"}
 	}
@@ -55,6 +60,14 @@ func Clean(e *Env, args []string) (string, error) {
 	return out, nil
 }
 
+func reapPgrepPattern(repo, slug, n string) string {
+	pattern := fmt.Sprintf("working GitHub issue #%s([^0-9]|$) in %s", n, regexp.QuoteMeta(repo))
+	if slug != "" && slug != "default" {
+		pattern += "|" + regexp.QuoteMeta(slug) + " #" + n + "([^0-9]|$)"
+	}
+	return pattern
+}
+
 func reapStaleIssues(e *Env, repo, mode string) string {
 	var b strings.Builder
 	pgrep := e.Pgrep
@@ -79,14 +92,14 @@ func reapStaleIssues(e *Env, repo, mode string) string {
 	} else {
 		threshold = v * 60
 	}
-	issues := ghQuery(e, "issue", "list", "--repo", repo, "--label", "agent-working", "--limit", "100", "--json", "number", "--jq", jqWorkingNumbers)
+	issues := ghQuery(e, "issue", "list", "--repo", repo, "--label", e.Labels.Working, "--limit", "100", "--json", "number", "--jq", jqWorkingNumbers)
 	now := time.Now().Unix()
 	for _, n := range strings.Fields(issues) {
 		if !isAllDigits(n) {
 			fmt.Fprintf(&b, "queue-drain: reap: skipping non-numeric issue reference '%s' — never reaping blindly\n", n)
 			continue
 		}
-		if _, err := runOut(pgrep, "-f", fmt.Sprintf("working GitHub issue #%s([^0-9]|$)", n)); err == nil {
+		if _, err := runOut(pgrep, "-f", reapPgrepPattern(repo, e.Slug, n)); err == nil {
 			fmt.Fprintf(&b, "queue-drain: reap: issue #%s has a live session — leaving it alone\n", n)
 			continue
 		}
@@ -104,7 +117,7 @@ func reapStaleIssues(e *Env, repo, mode string) string {
 			case raw == "-1":
 				lt := workingLabelAge(e, repo, n)
 				if !isAllDigits(lt) {
-					fmt.Fprintf(&b, "queue-drain: reap: issue #%s has no session log, no claim comment and no agent-working label event — leaving it alone\n", n)
+					fmt.Fprintf(&b, "queue-drain: reap: issue #%s has no session log, no claim comment and no %s label event — leaving it alone\n", n, e.Labels.Working)
 					continue
 				}
 				labeled, _ := strconv.ParseInt(lt, 10, 64)
@@ -126,23 +139,23 @@ func reapStaleIssues(e *Env, repo, mode string) string {
 			continue
 		}
 		if mode == "list" {
-			fmt.Fprintf(&b, "queue-drain: reap: issue #%s is stuck (quiet since %s) — --apply would relabel it needs-human and comment the reap\n", n, since)
+			fmt.Fprintf(&b, "queue-drain: reap: issue #%s is stuck (quiet since %s) — --apply would relabel it %s and comment the reap\n", n, since, e.Labels.NeedsHuman)
 			continue
 		}
 		if !reapIssue(e, repo, n, evidence) {
 			fmt.Fprintf(&b, "queue-drain: reap: WARNING could not relabel issue #%s — leaving it alone; the drain continues\n", n)
 			continue
 		}
-		fmt.Fprintf(&b, "queue-drain: reap: issue #%s relabeled needs-human (quiet since %s) — relabel it agent-ready to retry\n", n, since)
+		fmt.Fprintf(&b, "queue-drain: reap: issue #%s relabeled %s (quiet since %s) — relabel it %s to retry\n", n, e.Labels.NeedsHuman, since, e.Labels.Ready)
 	}
 	return b.String()
 }
 
 func reapIssue(e *Env, repo, n, evidence string) bool {
-	if _, err := ghApp(e, "issue", "edit", n, "--repo", repo, "--remove-label", "agent-working", "--add-label", "needs-human"); err != nil {
+	if _, err := ghApp(e, "issue", "edit", n, "--repo", repo, "--remove-label", e.Labels.Working, "--add-label", e.Labels.NeedsHuman); err != nil {
 		return false
 	}
-	_, err := ghApp(e, "issue", "comment", n, "--repo", repo, "--body", fmt.Sprintf("Queue drainer reap: session gone, %s — relabel `agent-ready` to retry", evidence))
+	_, err := ghApp(e, "issue", "comment", n, "--repo", repo, "--body", fmt.Sprintf("Queue drainer reap: session gone, %s — relabel `%s` to retry", evidence, e.Labels.Ready))
 	return err == nil
 }
 
@@ -191,7 +204,7 @@ func claimAge(e *Env, repo, n string) string {
 }
 
 func workingLabelAge(e *Env, repo, n string) string {
-	out, _ := ghApp(e, "api", fmt.Sprintf("repos/%s/issues/%s/events", repo, n), "--paginate", "--jq", jqWorkingLabel)
+	out, _ := ghApp(e, "api", fmt.Sprintf("repos/%s/issues/%s/events", repo, n), "--paginate", "--jq", jqWorkingAt(e.Labels.Working))
 	best := ""
 	var bestV int64
 	for _, line := range strings.Split(out, "\n") {

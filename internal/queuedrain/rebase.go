@@ -26,10 +26,10 @@ func rebaseOpenPrs(e *Env, repo string) string {
 		b.WriteString("queue-drain: pr rebase: WARNING git fetch origin failed — the pass continues\n")
 		return b.String()
 	}
-	doneIssues, err := ghApp(e, "issue", "list", "--repo", repo, "--label", "agent-done",
+	doneIssues, err := ghApp(e, "issue", "list", "--repo", repo, "--label", e.Labels.Done,
 		"--state", "open", "--limit", "100", "--json", "number", "--jq", jqWorkingNumbers)
 	if err != nil {
-		b.WriteString("queue-drain: pr rebase: WARNING could not list agent-done issues — the pass continues\n")
+		b.WriteString(fmt.Sprintf("queue-drain: pr rebase: WARNING could not list %s issues — the pass continues\n", e.Labels.Done))
 		return b.String()
 	}
 	tmpOpencode := filepath.Join(os.TempDir(), "opencode")
@@ -71,7 +71,7 @@ func rebaseOpenPrs(e *Env, repo string) string {
 			os.RemoveAll(wt)
 			continue
 		}
-		if _, err := runOut("git", "-C", wt, "rebase", "origin/master"); err != nil {
+		if _, err := runOut("git", "-C", wt, "rebase", "origin/"+e.EffectiveDefaultBranch()); err != nil {
 			conflicts := query("git", "-C", wt, "diff", "--name-only", "--diff-filter=U")
 			conflicts = strings.TrimSuffix(strings.TrimSuffix(strings.ReplaceAll(conflicts, "\n", ","), "\n"), ",")
 			if conflicts == "" {
@@ -79,13 +79,13 @@ func rebaseOpenPrs(e *Env, repo string) string {
 			}
 			runOut("git", "-C", wt, "rebase", "--abort")
 			cleanupRebaseWorktree(e, wt)
-			b.WriteString(fmt.Sprintf("queue-drain: pr rebase: conflicts rebasing PR #%s (%s) — handing issue #%s to needs-human: %s\n", num, branch, issue, conflicts))
+			b.WriteString(fmt.Sprintf("queue-drain: pr rebase: conflicts rebasing PR #%s (%s) — handing issue #%s to %s: %s\n", num, branch, issue, e.Labels.NeedsHuman, conflicts))
 			ghApp(e, "issue", "comment", issue, "--repo", repo,
-				"--body", fmt.Sprintf("The queue drainer tried to rebase %s onto the latest master and hit conflicts in: %s. The issue is now labeled needs-human — rebase the branch by hand, resolve the conflicts, and re-run the tests before reopening the review.", branch, conflicts))
+				"--body", fmt.Sprintf("The queue drainer tried to rebase %s onto the latest %s and hit conflicts in: %s. The issue is now labeled %s — rebase the branch by hand, resolve the conflicts, and re-run the tests before reopening the review.", branch, e.EffectiveDefaultBranch(), conflicts, e.Labels.NeedsHuman))
 			ghApp(e, "pr", "comment", num, "--repo", repo,
-				"--body", fmt.Sprintf("The drainer's rebase onto the latest master hit conflicts in: %s. The linked issue was relabeled needs-human.", conflicts))
-			if _, err := ghApp(e, "issue", "edit", issue, "--repo", repo, "--remove-label", "agent-done", "--add-label", "needs-human"); err != nil {
-				b.WriteString(fmt.Sprintf("queue-drain: pr rebase: WARNING could not relabel issue #%s to needs-human — the pass continues\n", issue))
+				"--body", fmt.Sprintf("The drainer's rebase onto the latest %s hit conflicts in: %s. The linked issue was relabeled %s.", e.EffectiveDefaultBranch(), conflicts, e.Labels.NeedsHuman))
+			if _, err := ghApp(e, "issue", "edit", issue, "--repo", repo, "--remove-label", e.Labels.Done, "--add-label", e.Labels.NeedsHuman); err != nil {
+				b.WriteString(fmt.Sprintf("queue-drain: pr rebase: WARNING could not relabel issue #%s to %s — the pass continues\n", issue, e.Labels.NeedsHuman))
 			}
 			continue
 		}
@@ -96,7 +96,7 @@ func rebaseOpenPrs(e *Env, repo string) string {
 			b.WriteString(fmt.Sprintf("queue-drain: pr rebase: WARNING --force-with-lease push failed for PR #%s — the branch moved since the fetch (%s) — skipping\n", num, pushOut))
 			continue
 		}
-		b.WriteString(fmt.Sprintf("queue-drain: pr rebase: PR #%s rebased onto the latest master and pushed with --force-with-lease\n", num))
+		b.WriteString(fmt.Sprintf("queue-drain: pr rebase: PR #%s rebased onto the latest %s and pushed with --force-with-lease\n", num, e.EffectiveDefaultBranch()))
 	}
 	return b.String()
 }

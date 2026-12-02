@@ -28,13 +28,20 @@ func List(e *Env) (string, error) {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "queue-drain list (%s)\n", repo)
-	b.WriteString(listSection(e, repo, "agent-working", "🔄"))
-	b.WriteString(listSection(e, repo, "agent-done", "✅"))
-	b.WriteString(listSection(e, repo, "needs-human", "❌"))
+	sections := []struct {
+		label, role, emoji string
+	}{
+		{e.Labels.Working, "working", "🔄"},
+		{e.Labels.Done, "done", "✅"},
+		{e.Labels.NeedsHuman, "human", "❌"},
+	}
+	for _, section := range sections {
+		b.WriteString(listSection(e, repo, section.label, section.role, section.emoji))
+	}
 	return b.String(), nil
 }
 
-func listSection(e *Env, repo, label, emoji string) string {
+func listSection(e *Env, repo, label, role, emoji string) string {
 	rows := issuesWithLabel(e, repo, label)
 	if rows == "" {
 		return fmt.Sprintf("%s (0)\n  none\n", label)
@@ -43,7 +50,7 @@ func listSection(e *Env, repo, label, emoji string) string {
 	fmt.Fprintf(&b, "%s (%d)\n", label, strings.Count(rows, "\n")+1)
 	for _, line := range strings.Split(rows, "\n") {
 		n, title := splitRow(line)
-		b.WriteString(listRow(e, repo, label, emoji, n, title))
+		b.WriteString(listRow(e, repo, label, role, emoji, n, title))
 	}
 	return b.String()
 }
@@ -55,17 +62,17 @@ func splitRow(line string) (string, string) {
 	return strings.TrimPrefix(line, "#"), line
 }
 
-func listRow(e *Env, repo, label, emoji, n, title string) string {
+func listRow(e *Env, repo, label, role, emoji, n, title string) string {
 	logFile := newestLogInDir(e, n)
 	since := workingSince(e, n)
 	var b strings.Builder
 	fmt.Fprintf(&b, "  #%s %s\n", n, title)
-	switch label {
-	case "agent-working":
+	switch role {
+	case "working":
 		fmt.Fprintf(&b, "    %s since %s · log %s\n", emoji, since, orEmpty(logFile, "-"))
-	case "agent-done":
+	case "done":
 		fmt.Fprintf(&b, "    %s since %s · done %s · log %s\n", emoji, since, doneSince(e, repo, n), orEmpty(logFile, "-"))
-	case "needs-human":
+	case "human":
 		fmt.Fprintf(&b, "    %s since %s · broken %s · log %s\n", emoji, since, brokenSince(e, repo, n), orEmpty(logFile, "-"))
 	}
 	return b.String()
@@ -113,7 +120,7 @@ func doneSince(e *Env, repo, n string) string {
 
 func brokenSince(e *Env, repo, n string) string {
 	events := ghQuery(e, "api", "repos/"+repo+"/issues/"+n+"/timeline", "--paginate",
-		"--jq", jqBrokenAt)
+		"--jq", jqBrokenAt(e.Labels.NeedsHuman))
 	lines := sortLines(events)
 	if len(lines) > 0 && lines[len(lines)-1] != "" {
 		return isoToDisplay(lines[len(lines)-1])

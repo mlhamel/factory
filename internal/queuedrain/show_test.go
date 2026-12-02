@@ -31,7 +31,7 @@ func TestShowFull(t *testing.T) {
 	}
 
 	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
-	e := &Env{Repo: "mlhamel/factory", LogDir: logDir, TokenBin: tokenPath}
+	e := &Env{Repo: "mlhamel/factory", Slug: "mlhamel--factory", LogDir: logDir, TokenBin: tokenPath, Labels: defaultLabels}
 	out, err := Show(e, []string{"108"})
 	if err != nil {
 		t.Fatal(err)
@@ -81,7 +81,7 @@ func TestShowMergedWithNoLog(t *testing.T) {
 	writeStubData(t, data, "title-42", `{"number":42,"title":"Landed the thing","state":"MERGED","labels":[{"name":"agent-done"}]}`)
 	writeStubData(t, data, "pr-42", "https://github.com/mlhamel/factory/pull/99\nmerged\n2026-11-30T14:30:00Z\n2026-12-01T09:00:01Z\n")
 
-	e := &Env{Repo: "mlhamel/factory", LogDir: t.TempDir(), TokenBin: tokenPath}
+	e := &Env{Repo: "mlhamel/factory", Slug: "mlhamel--factory", LogDir: t.TempDir(), TokenBin: tokenPath, Labels: defaultLabels}
 	out, err := Show(e, []string{"42"})
 	if err != nil {
 		t.Fatal(err)
@@ -110,7 +110,7 @@ func TestShowNeedsHumanBrokenSince(t *testing.T) {
 	writeStubData(t, data, "timeline-45", "2026-11-28T18:00:00Z\n2026-11-29T23:05:00Z\n")
 
 	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
-	e := &Env{Repo: "mlhamel/factory", LogDir: t.TempDir(), TokenBin: tokenPath}
+	e := &Env{Repo: "mlhamel/factory", Slug: "mlhamel--factory", LogDir: t.TempDir(), TokenBin: tokenPath, Labels: defaultLabels}
 	out, err := Show(e, []string{"45"})
 	if err != nil {
 		t.Fatal(err)
@@ -131,7 +131,7 @@ func TestShowNeedsHumanBrokenSince(t *testing.T) {
 		t.Fatal(err)
 	}
 	invocations := string(log)
-	wantLine := "gh api repos/mlhamel/factory/issues/45/timeline --paginate --jq " + jqBrokenAt
+	wantLine := "gh api repos/mlhamel/factory/issues/45/timeline --paginate --jq " + jqBrokenAt(e.Labels.NeedsHuman)
 	if !containsLine(invocations, wantLine) {
 		t.Fatalf("gh invocation log missing %q; log:\n%s", wantLine, invocations)
 	}
@@ -144,7 +144,7 @@ func TestShowNotFoundProbe(t *testing.T) {
 	stubGhData(t)
 
 	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
-	e := &Env{Repo: "mlhamel/factory", LogDir: t.TempDir(), TokenBin: tokenPath}
+	e := &Env{Repo: "mlhamel/factory", Slug: "mlhamel--factory", LogDir: t.TempDir(), TokenBin: tokenPath, Labels: defaultLabels}
 	out, err := Show(e, []string{"108"})
 	if out != "" {
 		t.Fatalf("stdout: want empty, got %q", out)

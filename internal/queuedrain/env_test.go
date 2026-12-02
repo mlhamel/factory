@@ -3,12 +3,15 @@ package queuedrain
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
 func TestFromEnvReviewDefaults(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("QUEUE_DRAIN_REPO", "mlhamel/factory")
+	t.Setenv("QUEUE_DRAIN_REPO_DIR", "")
 	t.Setenv("QUEUE_DRAIN_LOG_DIR", "")
 	t.Setenv("QUEUE_DRAIN_BOT_USER", "")
 	t.Setenv("QUEUE_DRAIN_REVIEW_STATE_FILE", "")
@@ -17,12 +20,27 @@ func TestFromEnvReviewDefaults(t *testing.T) {
 	if e.BotUser != "mlhamel-openhands-agent[bot]" {
 		t.Errorf("BotUser = %q, want default mlhamel-openhands-agent[bot]", e.BotUser)
 	}
-	wantLog := filepath.Join(home, ".local", "share", "factory", "queue-drain")
-	if e.LogDir != wantLog {
-		t.Errorf("LogDir = %q, want %q", e.LogDir, wantLog)
+	wantRoot := filepath.Join(home, ".local", "share", "factory", "queue-drain", "mlhamel--factory")
+	if e.Root != wantRoot {
+		t.Errorf("Root = %q, want %q", e.Root, wantRoot)
 	}
-	if e.ReviewStateFile != filepath.Join(wantLog, "review-state.json") {
-		t.Errorf("ReviewStateFile = %q, want <LogDir>/review-state.json", e.ReviewStateFile)
+	if e.Slug != "mlhamel--factory" {
+		t.Errorf("Slug = %q, want mlhamel--factory", e.Slug)
+	}
+	if e.LogDir != filepath.Join(wantRoot, "logs") {
+		t.Errorf("LogDir = %q, want <root>/logs", e.LogDir)
+	}
+	if e.ReviewStateFile != filepath.Join(wantRoot, "review-state.json") {
+		t.Errorf("ReviewStateFile = %q, want <root>/review-state.json", e.ReviewStateFile)
+	}
+	if e.WorktreeDir != filepath.Join(wantRoot, "worktrees") {
+		t.Errorf("WorktreeDir = %q, want <root>/worktrees", e.WorktreeDir)
+	}
+	if e.LockFile != filepath.Join(wantRoot, "queue-drain.lock") {
+		t.Errorf("LockFile = %q, want <root>/queue-drain.lock", e.LockFile)
+	}
+	if e.Labels != defaultLabels {
+		t.Errorf("Labels = %+v, want %+v", e.Labels, defaultLabels)
 	}
 }
 
@@ -30,6 +48,8 @@ func TestFromEnvReviewOverrides(t *testing.T) {
 	home := t.TempDir()
 	logDir := filepath.Join(home, "logs")
 	t.Setenv("HOME", home)
+	t.Setenv("QUEUE_DRAIN_REPO", "mlhamel/factory")
+	t.Setenv("QUEUE_DRAIN_REPO_DIR", "")
 	t.Setenv("QUEUE_DRAIN_LOG_DIR", logDir)
 	t.Setenv("QUEUE_DRAIN_BOT_USER", "other-agent[bot]")
 	t.Setenv("QUEUE_DRAIN_REVIEW_STATE_FILE", "")
@@ -38,8 +58,12 @@ func TestFromEnvReviewOverrides(t *testing.T) {
 	if e.BotUser != "other-agent[bot]" {
 		t.Errorf("BotUser = %q, want other-agent[bot]", e.BotUser)
 	}
-	if e.ReviewStateFile != filepath.Join(logDir, "review-state.json") {
-		t.Errorf("ReviewStateFile = %q, want <QUEUE_DRAIN_LOG_DIR>/review-state.json", e.ReviewStateFile)
+	wantRoot := filepath.Join(home, ".local", "share", "factory", "queue-drain", "mlhamel--factory")
+	if e.LogDir != logDir {
+		t.Errorf("LogDir = %q, want explicit override %q", e.LogDir, logDir)
+	}
+	if e.ReviewStateFile != filepath.Join(wantRoot, "review-state.json") {
+		t.Errorf("ReviewStateFile = %q, want <root>/review-state.json (the explicit override keeps that name in TestFromEnvReviewStateFileExplicit)", e.ReviewStateFile)
 	}
 }
 
@@ -58,6 +82,8 @@ func TestFromEnvReviewStateFileExplicit(t *testing.T) {
 
 func TestFromEnvReviewStateFileNoHome(t *testing.T) {
 	home, had := os.LookupEnv("HOME")
+	t.Setenv("QUEUE_DRAIN_REPO", "mlhamel/factory")
+	t.Setenv("QUEUE_DRAIN_REPO_DIR", "")
 	t.Setenv("QUEUE_DRAIN_LOG_DIR", "")
 	t.Setenv("QUEUE_DRAIN_BOT_USER", "")
 	t.Setenv("QUEUE_DRAIN_REVIEW_STATE_FILE", "")
@@ -66,7 +92,7 @@ func TestFromEnvReviewStateFileNoHome(t *testing.T) {
 		defer t.Setenv("HOME", home)
 	}
 	e := FromEnv()
-	want := filepath.Join(".local", "share", "factory", "queue-drain", "review-state.json")
+	want := filepath.Join(".local", "share", "factory", "queue-drain", "mlhamel--factory", "review-state.json")
 	if e.ReviewStateFile != want {
 		t.Errorf("ReviewStateFile = %q, want %q", e.ReviewStateFile, want)
 	}
@@ -105,5 +131,162 @@ func TestFromEnvPathAbsentDirsLeavePath(t *testing.T) {
 	FromEnv()
 	if os.Getenv("PATH") != "usr/bin" {
 		t.Errorf("PATH = %q, want untouched usr/bin when the bin dirs are absent", os.Getenv("PATH"))
+	}
+}
+
+func TestFromEnvLabelsAllOrNothing(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("QUEUE_DRAIN_REPO", "mlhamel/factory")
+	t.Setenv("QUEUE_DRAIN_REPO_DIR", "")
+	t.Setenv("QUEUE_DRAIN_LOG_DIR", "")
+	t.Setenv("QUEUE_DRAIN_REVIEW_STATE_FILE", "")
+
+	for _, k := range []string{
+		"QUEUE_DRAIN_LABEL_READY",
+		"QUEUE_DRAIN_LABEL_WORKING",
+		"QUEUE_DRAIN_LABEL_DONE",
+		"QUEUE_DRAIN_LABEL_NEEDS_HUMAN",
+	} {
+		t.Setenv(k, "")
+	}
+
+	e := FromEnv()
+	if e.Labels != defaultLabels {
+		t.Errorf("Labels = %+v, want %+v with no label env set", e.Labels, defaultLabels)
+	}
+
+	custom := Labels{Ready: "r", Working: "w", Done: "d", NeedsHuman: "h"}
+	for name, want := range map[string]string{
+		"QUEUE_DRAIN_LABEL_READY":       custom.Ready,
+		"QUEUE_DRAIN_LABEL_WORKING":     custom.Working,
+		"QUEUE_DRAIN_LABEL_DONE":        custom.Done,
+		"QUEUE_DRAIN_LABEL_NEEDS_HUMAN": custom.NeedsHuman,
+	} {
+		t.Setenv(name, want)
+	}
+	e = FromEnv()
+	if e.Labels != custom {
+		t.Errorf("Labels = %+v, want %+v with the full quartet set", e.Labels, custom)
+	}
+
+	for _, k := range []string{"QUEUE_DRAIN_LABEL_WORKING", "QUEUE_DRAIN_LABEL_DONE", "QUEUE_DRAIN_LABEL_NEEDS_HUMAN"} {
+		os.Unsetenv(k)
+	}
+	e = FromEnv()
+	if e.Labels != defaultLabels {
+		t.Errorf("Labels = %+v, want %+v: a partial quartet must fall back to the defaults wholesale", e.Labels, defaultLabels)
+	}
+}
+
+func TestStateSlug(t *testing.T) {
+	for repo, want := range map[string]string{
+		"mlhamel/factory": "mlhamel--factory",
+		"a/b c/d":         "a--b-c--d",
+		"":                "default",
+	} {
+		if got := StateSlug(repo); got != want {
+			t.Errorf("StateSlug(%q) = %q, want %q", repo, got, want)
+		}
+	}
+}
+
+func TestMigrateLegacyMovesLogsAndState(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	legacy := filepath.Join(home, ".local", "share", "factory", "queue-drain")
+	state := filepath.Join(legacy, "mlhamel--factory")
+	logDir := filepath.Join(state, "logs")
+	for _, dir := range []string{legacy, logDir, filepath.Join(legacy, "worktrees")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writef := func(path string) {
+		if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writef(filepath.Join(legacy, "review-state.json"))
+	writef(filepath.Join(legacy, "issue-41-20261201-101500.log"))
+	writef(filepath.Join(legacy, "issue-42-20261202-093000.log"))
+	writef(filepath.Join(legacy, "issue-42-20261202-093000-reviewed-review.log"))
+	writef(filepath.Join(legacy, "unrelated.txt"))
+	writef(filepath.Join(legacy, "queue-drain.lock"))
+	writef(filepath.Join(legacy, "worktrees", "issue-43-20261201-154400.log"))
+
+	e := &Env{
+		Root:            state,
+		LogDir:          logDir,
+		ReviewStateFile: filepath.Join(state, "review-state.json"),
+		Progress:        &strings.Builder{},
+	}
+	MigrateLegacy(e)
+
+	for _, want := range []string{
+		filepath.Join(state, "review-state.json"),
+		filepath.Join(logDir, "issue-41-20261201-101500.log"),
+		filepath.Join(logDir, "issue-42-20261202-093000.log"),
+		filepath.Join(logDir, "issue-42-20261202-093000-reviewed-review.log"),
+	} {
+		if _, err := os.Stat(want); err != nil {
+			t.Errorf("migration did not produce %s: %v", want, err)
+		}
+	}
+	for _, keep := range []string{
+		filepath.Join(legacy, "unrelated.txt"),
+		filepath.Join(legacy, "queue-drain.lock"),
+		filepath.Join(legacy, "worktrees", "issue-43-20261201-154400.log"),
+	} {
+		if _, err := os.Stat(keep); err != nil {
+			t.Errorf("migration moved or removed %s, must not: %v", keep, err)
+		}
+	}
+}
+
+func TestMigrateLegacySkipsOnOverrideAndSameRoot(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	legacy := filepath.Join(home, ".local", "share", "factory", "queue-drain")
+	if err := os.MkdirAll(legacy, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stateFile := filepath.Join(legacy, "review-state.json")
+	if err := os.WriteFile(stateFile, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	other := filepath.Join(home, "other-state")
+	t.Setenv("QUEUE_DRAIN_LOG_DIR", filepath.Join(other, "logs"))
+	defer os.Unsetenv("QUEUE_DRAIN_LOG_DIR")
+	e := &Env{
+		Root:            filepath.Join(legacy, "mlhamel--factory"),
+		LogDir:          filepath.Join(other, "logs"),
+		ReviewStateFile: filepath.Join(other, "review-state.json"),
+		Progress:        &strings.Builder{},
+	}
+	MigrateLegacy(e)
+	if _, err := os.Stat(stateFile); err != nil {
+		t.Errorf("an explicit state override must skip migration entirely: %v", err)
+	}
+
+	os.Unsetenv("QUEUE_DRAIN_LOG_DIR")
+	MigrateLegacy(&Env{
+		Root:            legacy,
+		LogDir:          legacy,
+		ReviewStateFile: stateFile,
+		Progress:        &strings.Builder{},
+	})
+	if _, err := os.Stat(stateFile); err != nil {
+		t.Errorf("migrating into itself must not remove %s: %v", stateFile, err)
+	}
+
+	MigrateLegacy(&Env{
+		LogDir:          legacy,
+		ReviewStateFile: stateFile,
+		Progress:        &strings.Builder{},
+	})
+	if _, err := os.Stat(stateFile); err != nil {
+		t.Errorf("an empty root must be a no-op: %v", err)
 	}
 }
