@@ -63,10 +63,10 @@ func Show(e *Env, args []string) (string, error) {
 	}
 
 	fmt.Fprintf(&b, "working since: %s\n", workingSince(e, n))
-	if strings.Contains(labels, "agent-done") {
+	if strings.Contains(labels, e.Labels.Done) {
 		fmt.Fprintf(&b, "done since: %s\n", doneSince(e, repo, n))
 	}
-	if strings.Contains(labels, "needs-human") {
+	if strings.Contains(labels, e.Labels.NeedsHuman) {
 		fmt.Fprintf(&b, "broken since: %s\n", brokenSince(e, repo, n))
 	}
 

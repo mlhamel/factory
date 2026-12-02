@@ -35,15 +35,24 @@
 #   factory queue-drain clean      list stuck claims (reap only with --apply)
 #   factory queue-drain --help     this help
 #
-# Knobs (env): QUEUE_DRAIN_REPO overrides the repo (default: parsed from
-# the checkout's origin remote); QUEUE_DRAIN_REPO_DIR overrides the
-# checkout the agent works in (default: this repo); QUEUE_DRAIN_TIMEOUT_SECONDS
-# caps the agent session (default 3600); QUEUE_DRAIN_MODEL passes -m to
-# opencode run (default: opencode's configured model);
-# QUEUE_DRAIN_LOCK_FILE (default ~/.local/share/factory/queue-drain.lock);
-# QUEUE_DRAIN_LOG_DIR (default ~/.local/share/factory/queue-drain);
-# QUEUE_DRAIN_WORKTREE_DIR (default
-# ~/.local/share/factory/queue-drain/worktrees) holds the per-slot
+# Knobs (env): the state root is per repo —
+# ~/.local/share/factory/queue-drain/<owner--repo>/ (e.g.
+# mlhamel--factory) holds the pass lock, the slot locks, worktrees/,
+# the logs and review-state.json, so repositories drain side by side
+# with no shared state. QUEUE_DRAIN_REPO overrides the repo (default:
+# parsed from the checkout's origin remote; its slug also picks the
+# state root); QUEUE_DRAIN_REPO_DIR overrides the checkout the agent
+# works in (default: this repo); QUEUE_DRAIN_DEFAULT_BRANCH overrides
+# the base branch (default `master`, falling back to `main`);
+# QUEUE_DRAIN_LABEL_READY/WORKING/DONE/NEEDS_HUMAN replace the queue
+# labels wholesale (defaults agent-ready/agent-working/agent-done/
+# needs-human — set all four or none, a partial set is ignored);
+# QUEUE_DRAIN_TIMEOUT_SECONDS caps the agent session (default 3600);
+# QUEUE_DRAIN_MODEL passes -m to opencode run (default: opencode's
+# configured model); QUEUE_DRAIN_LOCK_FILE (default
+# <state root>/queue-drain.lock); QUEUE_DRAIN_LOG_DIR
+# (default <state root>/logs); QUEUE_DRAIN_WORKTREE_DIR (default
+# <state root>/worktrees) holds the per-slot
 # git worktrees the drainer creates under `QUEUE_DRAIN_REPO_DIR`; each is
 # removed after its session, success or failure;
 # QUEUE_DRAIN_MAX_PARALLEL (default 2) is how many agent sessions the
@@ -53,11 +62,14 @@
 # QUEUE_DRAIN_REAP_STALE_MINUTES (default 120) is how many minutes a
 # claimed issue's newest log — or claim comment, with no log — may sit
 # quiet before the claim counts as stuck;
-# QUEUE_DRAIN_REVIEW_STATE_FILE (default <LOG_DIR>/review-state.json)
-# remembers the newest review input already processed per PR. Review
-# sessions write their log into the same LOG_DIR as
-# issue-N-<stamp>-review.log and attach it to the PR's closing issue as
-# an artifact, like task sessions do.
+# QUEUE_DRAIN_REVIEW_STATE_FILE (default
+# <state root>/review-state.json) remembers the newest review input
+# already processed per PR. Review sessions write their log into the
+# same LOG_DIR as issue-N-<stamp>-review.log and attach it to the PR's
+# closing issue as an artifact, like task sessions do.
+# Legacy single-repo state at ~/.local/share/factory/queue-drain
+# (review-state.json plus issue-*.log files) migrates into the
+# per-repo root on the next pass; locks and worktrees are never moved.
 # All `gh` API calls go through the GitHub App helper — never plain
 # `gh` on this machine (see opencode/AGENTS.md); gh --version, the one
 # local probe in check_prereqs, is the only direct call and needs no

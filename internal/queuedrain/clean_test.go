@@ -49,7 +49,7 @@ func TestCleanApplyRelabelsNeedsHuman(t *testing.T) {
 	writeStubData(t, data, "comments-51", comments)
 
 	lockPath := filepath.Join(t.TempDir(), "locks", "queue-drain.lock")
-	out, err := Clean(&Env{Repo: "mlhamel/factory", LogDir: logDir, TokenBin: tokenPath, LockFile: lockPath}, []string{"--apply"})
+	out, err := Clean(&Env{Repo: "mlhamel/factory", LogDir: logDir, TokenBin: tokenPath, Labels: defaultLabels, LockFile: lockPath}, []string{"--apply"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +88,7 @@ func TestCleanApplyLogEvidence(t *testing.T) {
 	writeStubData(t, data, "numbers-agent-working", "41\n")
 
 	lockPath := filepath.Join(t.TempDir(), "queue-drain.lock")
-	out, err := Clean(&Env{Repo: "mlhamel/factory", LogDir: logDir, TokenBin: tokenPath, StaleMinutes: "1", LockFile: lockPath}, []string{"--apply"})
+	out, err := Clean(&Env{Repo: "mlhamel/factory", LogDir: logDir, TokenBin: tokenPath, Labels: defaultLabels, StaleMinutes: "1", LockFile: lockPath}, []string{"--apply"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +152,7 @@ if [ "$1 $2" = "issue edit" ]; then
 fi
 exit 0`)
 
-	out, err := Clean(&Env{Repo: "mlhamel/factory", TokenBin: tokenPath, StaleMinutes: "1", LockFile: filepath.Join(t.TempDir(), "queue-drain.lock")}, []string{"--apply"})
+	out, err := Clean(&Env{Repo: "mlhamel/factory", TokenBin: tokenPath, Labels: defaultLabels, StaleMinutes: "1", LockFile: filepath.Join(t.TempDir(), "queue-drain.lock")}, []string{"--apply"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +211,7 @@ if [ "$1 $2" = "issue comment" ]; then
 fi
 exit 0`)
 
-	out, err := Clean(&Env{Repo: "mlhamel/factory", TokenBin: tokenPath, StaleMinutes: "1", LockFile: filepath.Join(t.TempDir(), "queue-drain.lock")}, []string{"--apply"})
+	out, err := Clean(&Env{Repo: "mlhamel/factory", TokenBin: tokenPath, Labels: defaultLabels, StaleMinutes: "1", LockFile: filepath.Join(t.TempDir(), "queue-drain.lock")}, []string{"--apply"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,7 +251,7 @@ func TestCleanApplyLockContention(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	out, err := Clean(&Env{Repo: "mlhamel/factory", TokenBin: tokenPath, LockFile: lockPath}, []string{"--apply"})
+	out, err := Clean(&Env{Repo: "mlhamel/factory", TokenBin: tokenPath, Labels: defaultLabels, LockFile: lockPath}, []string{"--apply"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -275,7 +275,7 @@ func TestCleanPrereqDies(t *testing.T) {
 		t.Fatalf("token: want die, got err %v", err)
 	}
 	tokenPath := stubToken(t, bin)
-	_, err = Clean(&Env{TokenBin: tokenPath}, nil)
+	_, err = Clean(&Env{TokenBin: tokenPath, Labels: defaultLabels}, nil)
 	if err == nil || err.Error() != "cannot determine the repo — set QUEUE_DRAIN_REPO=owner/repo" {
 		t.Fatalf("repo: want die, got err %v", err)
 	}
@@ -285,7 +285,7 @@ func TestCleanPgrepMissingSkips(t *testing.T) {
 	bin := stubPath(t)
 	stubGh(t, bin)
 	tokenPath := stubToken(t, bin)
-	out, err := Clean(&Env{Repo: "mlhamel/factory", TokenBin: tokenPath}, nil)
+	out, err := Clean(&Env{Repo: "mlhamel/factory", TokenBin: tokenPath, Labels: defaultLabels}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -300,7 +300,7 @@ func TestCleanStaleMinutesGarbageSkips(t *testing.T) {
 	stubGh(t, bin)
 	stubPgrep(t, bin)
 	tokenPath := stubToken(t, bin)
-	out, err := Clean(&Env{Repo: "mlhamel/factory", TokenBin: tokenPath, StaleMinutes: "abc"}, nil)
+	out, err := Clean(&Env{Repo: "mlhamel/factory", TokenBin: tokenPath, Labels: defaultLabels, StaleMinutes: "abc"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,7 +318,7 @@ func TestCleanPgrepOverride(t *testing.T) {
 	writeStubData(t, data, "numbers-agent-working", "41\n")
 	extra := t.TempDir()
 	stubBin(t, extra, "pgrep", "exit 0")
-	e := &Env{Repo: "mlhamel/factory", LogDir: t.TempDir(), TokenBin: tokenPath, Pgrep: filepath.Join(extra, "pgrep")}
+	e := &Env{Repo: "mlhamel/factory", LogDir: t.TempDir(), TokenBin: tokenPath, Labels: defaultLabels, Pgrep: filepath.Join(extra, "pgrep")}
 	out, err := Clean(e, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -358,7 +358,7 @@ func TestCleanDryReap(t *testing.T) {
 		time.Unix(claim, 0).UTC().Format(time.RFC3339))
 	writeStubData(t, data, "comments-51", comments)
 
-	out, err := Clean(&Env{Repo: "mlhamel/factory", LogDir: logDir, TokenBin: tokenPath}, nil)
+	out, err := Clean(&Env{Repo: "mlhamel/factory", LogDir: logDir, TokenBin: tokenPath, Labels: defaultLabels}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -390,7 +390,7 @@ func TestCleanDryReap(t *testing.T) {
 	}
 	for _, wantLine := range []string{
 		"gh issue list --repo mlhamel/factory --label agent-working --limit 100 --json number --jq " + jqWorkingNumbers,
-		"gh api repos/mlhamel/factory/issues/50/events --paginate --jq " + jqWorkingLabel,
+		"gh api repos/mlhamel/factory/issues/50/events --paginate --jq " + jqWorkingAt("agent-working"),
 		"gh issue view 51 --repo mlhamel/factory --json comments --jq " + jqClaimAge,
 		"gh issue view 777 --repo mlhamel/factory --json comments --jq " + jqClaimAge,
 	} {
@@ -403,13 +403,41 @@ func TestCleanDryReap(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, wantLine := range []string{
-		"pgrep -f working GitHub issue #41([^0-9]|$)",
-		"pgrep -f working GitHub issue #42([^0-9]|$)",
-		"pgrep -f working GitHub issue #777([^0-9]|$)",
+		"pgrep -f working GitHub issue #41([^0-9]|$) in mlhamel/factory",
+		"pgrep -f working GitHub issue #42([^0-9]|$) in mlhamel/factory",
+		"pgrep -f working GitHub issue #777([^0-9]|$) in mlhamel/factory",
 	} {
 		if !containsLine(pgrepLog, wantLine) {
 			t.Fatalf("pgrep invocation log missing %q; log:\n%s", wantLine, pgrepLog)
 		}
+	}
+}
+
+func TestCleanReapPgrepScopesPromptAndTitle(t *testing.T) {
+	bin := stubPath(t)
+	stubGh(t, bin)
+	tokenPath := stubToken(t, bin)
+	data := stubGhData(t)
+	stubPgrep(t, bin)
+	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
+	t.Setenv("PGREP_STUB_LOG", filepath.Join(t.TempDir(), "pgrep.log"))
+
+	writeStubData(t, data, "numbers-agent-working", "41\n")
+	writeStubData(t, data, "live-41", "")
+
+	out, err := Clean(&Env{Repo: "ex.ample/re.po", Slug: "ex-ample--re.po", TokenBin: tokenPath, Labels: defaultLabels}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != "queue-drain: reap: issue #41 has a live session — leaving it alone\n" {
+		t.Fatalf("unexpected reap output:\n%s", out)
+	}
+	pgrepLog, err := envLog(t, "PGREP_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsLine(pgrepLog, `pgrep -f working GitHub issue #41([^0-9]|$) in ex\.ample/re\.po|ex-ample--re\.po #41([^0-9]|$)`) {
+		t.Fatalf("the pgrep match must escape the repo regex metacharacters and match the slug-prefixed title; log:\n%s", pgrepLog)
 	}
 }
 
@@ -428,7 +456,7 @@ func TestCleanHugeStaleMinutesStaysQuiet(t *testing.T) {
 			writeStubData(t, data, "numbers-agent-working", "41\n")
 			writeLogFile(t, logDir, "issue-41-20261130-101500.log", time.Unix(time.Now().Unix()-600, 0))
 
-			out, err := Clean(&Env{Repo: "mlhamel/factory", LogDir: logDir, TokenBin: tokenPath, StaleMinutes: stale}, nil)
+			out, err := Clean(&Env{Repo: "mlhamel/factory", LogDir: logDir, TokenBin: tokenPath, Labels: defaultLabels, StaleMinutes: stale}, nil)
 			if err != nil {
 				t.Fatalf("stale %s: unexpected error: %v", stale, err)
 			}
@@ -449,7 +477,7 @@ func TestCleanHugeStaleMinutesStaysQuiet(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !containsLine(pgrepLog, "pgrep -f working GitHub issue #41([^0-9]|$)") {
+			if !containsLine(pgrepLog, "pgrep -f working GitHub issue #41([^0-9]|$) in mlhamel/factory") {
 				t.Fatalf("sweep never checked issue 41; pgrep log:\n%s", pgrepLog)
 			}
 		})
@@ -462,7 +490,7 @@ func TestCleanGhListFailureMeansEmptyList(t *testing.T) {
 	stubBin(t, bin, "gh", "if [ \"$1\" = \"issue\" ] && [ \"$2\" = \"list\" ]; then\necho 'gh: the list request failed' >&2\nexit 1\nfi\n"+ghStubBody)
 	stubPgrep(t, bin)
 	tokenPath := stubToken(t, bin)
-	out, err := Clean(&Env{Repo: "mlhamel/factory", TokenBin: tokenPath}, nil)
+	out, err := Clean(&Env{Repo: "mlhamel/factory", TokenBin: tokenPath, Labels: defaultLabels}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

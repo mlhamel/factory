@@ -12,7 +12,13 @@ the `factory` binary: the timer unit runs `build/factory
 queue-drain run`, and the `make queue-drain-*` commands wrap the Go
 command. `opencode/queue-drain.sh` stays as the manual fallback and
 behavioral reference; the migration record lives in
-`docs/queue-drain-go.md`.
+`docs/queue-drain-go.md`. Its manual commands still default to the
+legacy single-repo state root (they predate the per-repo layout) —
+to operate on a repo's per-repo state by hand, export the same
+knobs the instance env file carries (`QUEUE_DRAIN_REPO`,
+`QUEUE_DRAIN_REPO_DIR`, `QUEUE_DRAIN_LOG_DIR`,
+`QUEUE_DRAIN_REVIEW_STATE_FILE`, `QUEUE_DRAIN_LOCK_FILE`); the timer
+itself always runs the Go binary.
 
 ## Install (on the PC)
 
@@ -23,17 +29,46 @@ gh-app-install` — the drainer calls `gh` only through
 `gh-app-token`, never with a personal token), and `gh` is 2.103.0 or
 newer — the version that introduced `gh issue artifact` (issue
 artifacts, Nov 2026). The drainer refuses to start on an older `gh`
-with an upgrade hint; the check lives in `check_prereqs` in
-`opencode/queue-drain.sh`.
+with an upgrade hint; the check lives in `check_prereqs` in the Go
+drainer (`internal/queuedrain/gh.go`).
 
 ```bash
 make queue-drain-install   # installs the service + timer, enables the timer
 make queue-drain-status    # timer state + queue counts
 ```
 
-The installed unit pins `WorkingDirectory=` to this repo root, so
-every pass runs from the checkout the install rendered — that is how
-the drainer resolves the repo it manages.
+`make queue-drain-install` runs `factory queue-drain install`: it
+renders the template units embedded in the Go binary
+(`internal/queuedrain/templates/`) into `~/.config/systemd/user/` as
+one instance per repo — `opencode-queue-drain@<owner--repo>.{service,timer}`
+by the resolved repo slug (e.g. `opencode-queue-drain@mlhamel--factory`)
+— plus a matching `opencode-queue-drain@<owner--repo>.env`
+EnvironmentFile. It always pins `QUEUE_DRAIN_REPO` (same resolution as
+`run`: `QUEUE_DRAIN_REPO` or the invoking checkout's origin remote) and
+`QUEUE_DRAIN_REPO_DIR` (absolute), and carries every knob that is set
+in the install's environment: `QUEUE_DRAIN_DEFAULT_BRANCH` and the
+`QUEUE_DRAIN_LABEL_*` quartet. `WorkingDirectory=` stays the factory
+checkout the install ran from; the env file points the pass at the
+repo it manages, and `status`/`uninstall` operate on that same
+instance. The shell script's `install`/`uninstall` print a pointer to
+the Go installer instead.
+
+## Per-repo state
+
+Drain state is scoped to the repo — everything lives under
+`~/.local/share/factory/queue-drain/<owner--repo>/` (e.g.
+`mlhamel--factory`): `queue-drain.lock`, the `queue-drain-slot-<n>.lock`
+slot locks, `worktrees/`, `logs/` and `review-state.json`. Repositories
+drain side by side with no shared locks, worktrees or logs, and the
+reap sweep only sees its own repo's sessions (the pgrep match includes
+the repo slug, which is also the session title's prefix). Legacy
+single-repo state at the old root — `review-state.json` plus
+`issue-*.log` files — migrates into the per-repo root on the next pass
+(if several repos are installed at once, the first repo's pass to run
+absorbs the legacy files into its root — a one-time event; the drainer
+never re-migrates between repos);
+locks and worktrees are never moved (a live session may still be
+running in a legacy worktree).
 
 The timer runs a pass every 5 minutes (`OnCalendar=*:0/5`), plus
 one catch-up pass when it is enabled (`Persistent=true`). Enable
@@ -42,17 +77,21 @@ loginctl enable-linger <user>` — the install prints the reminder).
 
 ## One pass, step by step
 
-1. Pass lock (`flock`, `~/.local/share/factory/queue-drain.lock`),
+1. Pass lock (`flock`,
+   `~/.local/share/factory/queue-drain/<owner--repo>/queue-drain.lock`),
    held for the housekeeping and claim phase and released before the
    sessions start (step 8) — session parallelism is governed by the
    slot locks (step 6), not by this lock. A pass that finds the lock
    held exits quietly — the next tick retries.
-2. Checkout check: the repo must be on `master`, up to date with
-   `origin`, with a clean tree. Anything else skips the pass (a dirty
+2. Checkout check: the repo must be on its base branch
+   (`QUEUE_DRAIN_DEFAULT_BRANCH`, default `master` with a `main`
+   fallback), up to date with `origin`, with a clean tree. Anything
+   else skips the pass (a dirty
    tree or a checkout left on a topic branch never starts a session).
 3. Rebase sweep: every open PR whose body links an issue with
    `Closes #N` and whose issue carries `agent-done` is rebased onto
-   the latest `origin/master` in a detached temporary worktree (never
+   the latest base branch (`origin/master` by default) in a detached
+   temporary worktree (never
    the checkout) and pushed back with `--force-with-lease` pinned to
    the SHA seen at fetch time — a branch that moved underneath fails
    the push instead of being clobbered. Branches of issues still
@@ -69,7 +108,8 @@ loginctl enable-linger <user>` — the install prints the reminder).
    closes an issue) is checked for **new human review input** — review
    bodies, review thread comments, and PR conversation comments;
    anything not authored by the bot counts. Comments past the per-PR
-   watermark (`~/.local/share/factory/queue-drain/review-state.json`)
+   watermark
+   (`~/.local/share/factory/queue-drain/<owner--repo>/review-state.json`)
    launch a review session; the watermark advances the moment the
    session starts, so a started session is consumed even if it fails
    and a launch that fails before that retries next pass.
@@ -91,10 +131,10 @@ loginctl enable-linger <user>` — the install prints the reminder).
    issue for a human instead of losing the claim.
 8. The agent sessions: one `opencode run --standalone --auto --archived`
    per claimed issue, run concurrently, each with its own
-   detached worktree of `master` as the working directory
+   detached worktree of the base branch as the working directory
    (`QUEUE_DRAIN_WORKTREE_DIR`, default
-   `~/.local/share/factory/queue-drain/worktrees/`) — the main
-   checkout never leaves `master`. The session gets the issue body
+   `~/.local/share/factory/queue-drain/<owner--repo>/worktrees/`) —
+   the main checkout never leaves the base branch. The session gets the issue body
    plus the drainer's contract (dated topic branch, plan first,
    tests + linter, check off each acceptance criterion in the issue as
    it is implemented and verified, PR with `Closes #N`, then ONE comment on
@@ -104,7 +144,8 @@ loginctl enable-linger <user>` — the install prints the reminder).
    missing, swap `agent-working` for `agent-done` at PR open — never
    before; label `needs-human`, stop). Timeout: 1 hour
    (`QUEUE_DRAIN_TIMEOUT_SECONDS`). Output goes to one log file per
-   issue under `~/.local/share/factory/queue-drain/`, and right after
+   issue under
+   `~/.local/share/factory/queue-drain/<owner--repo>/`, and right after
    the session ends the log is attached to the issue as an artifact
    named `Agent session log <timestamp>` — the same timestamp as the
    log file's name (see below).
@@ -139,11 +180,11 @@ re-snapshots instead of deleting the script (issue #79).
 
 Sessions never run in the main checkout. Every claimed issue gets a
 **slot**: a flock file (`queue-drain-slot-<n>.lock`, created next to
-the pass lock) and its own `git worktree add --detach` of `master`
-under `QUEUE_DRAIN_WORKTREE_DIR` (default
-`~/.local/share/factory/queue-drain/worktrees/`, directory
-`slot-<n>/`). The session runs with that worktree as its working
-directory, so `master` and the checkout stay pristine while several
+the pass lock) and its own `git worktree add --detach` of the base
+branch under `QUEUE_DRAIN_WORKTREE_DIR` (default
+`~/.local/share/factory/queue-drain/<owner--repo>/worktrees/`,
+directory `slot-<n>/`). The session runs with that worktree as its working
+directory, so the base branch and the checkout stay pristine while several
 sessions are live. The worktree is removed (`--force`, then pruned)
 the moment the session ends — success or failure — and every pass
 prunes any orphaned worktree before claiming: a crashed session
@@ -175,7 +216,7 @@ Every session that ran — success or failure — gets its log attached
 to the issue as a GitHub **issue artifact** (`gh issue artifact`,
 public preview): name `Agent session log <YYYYMMDD-HHMMSS>`, the same
 stamp as the log file `issue-<N>-<stamp>.log` under
-`~/.local/share/factory/queue-drain/`, which stays in place. The
+`LOG_DIR` (the per-repo `logs/` directory), which stays in place. The
 upload happens in `upload_session_log` right after the session, uses
 `gh-app-token` like every other API call, and is best-effort: if it
 fails, the drainer logs a `WARNING` to stdout (the journal) and
@@ -207,7 +248,7 @@ Anything authored by the bot itself (`mlhamel-openhands-agent[bot]`,
 override with `QUEUE_DRAIN_BOT_USER`) is the agent's own chatter and
 never triggers a run. A per-PR watermark — the timestamp of the newest
 processed comment, stored in
-`~/.local/share/factory/queue-drain/review-state.json`
+`~/.local/share/factory/queue-drain/<owner--repo>/review-state.json`
 (`QUEUE_DRAIN_REVIEW_STATE_FILE`) — makes each comment a session
 exactly once: the watermark advances the moment the session starts, so
 an input is processed even if the session later crashes (its failure
@@ -218,7 +259,7 @@ manual run (`review <PR>`) ignores the watermark, reprocesses every
 human input, and advances it when the session starts too.
 
 The session is an `opencode run` like any other, with the checkout on
-the PR head branch (never `master`). Its prompt quotes every new
+the PR head branch (never the base branch). Its prompt quotes every new
 comment with its id, author, file and line, and carries the contract:
 address the request, push to the same branch, reply to every review
 thread (`gh api repos/…/pulls/<N>/comments/<id>/replies`), post ONE
@@ -245,9 +286,9 @@ replying is the review session's job.
 
 ```bash
 make queue-drain-status    # timer state, last run result, queue counts
-journalctl --user -u opencode-queue-drain.service -f   # the drainer's own lines
-journalctl --user -u opencode-queue-drain.service -n 50 --no-pager
-ls ~/.local/share/factory/queue-drain/   # one log file per drained issue
+journalctl --user -u 'opencode-queue-drain@*.service' -f   # the drainer's own lines
+journalctl --user -u 'opencode-queue-drain@*.service' -n 50 --no-pager
+ls ~/.local/share/factory/queue-drain/mlhamel--factory/logs/   # one log file per drained issue
 gh issue list --label agent-working     # in progress
 gh issue list --label agent-done        # PR open — awaiting review/merge
 gh issue list --label needs-human       # blocked — see the issue comments
@@ -296,8 +337,8 @@ cannot determine prints `unknown`.
   without merging — review it and move the issue back to
   `agent-ready` if rework is needed (see `docs/agent-queue.md`).
 - **Passes keep skipping.** `journalctl` says why: dirty tree, checkout
-  not on `master`, or `git fetch` failing. Fix the checkout (commit
-  or stash the stray change, `git checkout master`), and the next tick
+  not on the base branch, or `git fetch` failing. Fix the checkout (commit
+  or stash the stray change, check out the base branch), and the next tick
   picks the queue up again.
 - **Timer down.** `make queue-drain-status`, then `make sync` (or
   `make queue-drain-install` again) — the timer restarts from the
@@ -337,26 +378,32 @@ running skips with a note instead of racing it.
 
 ## Knobs
 
-| Variable                         | Default                                   | Meaning                                                                              |
-| -------------------------------- | ----------------------------------------- | ------------------------------------------------------------------------------------ |
-| `QUEUE_DRAIN_REPO`               | origin remote                             | `owner/repo` the queue lives in                                                      |
-| `QUEUE_DRAIN_REPO_DIR`           | this repo                                 | checkout the agent works in                                                          |
-| `QUEUE_DRAIN_TIMEOUT_SECONDS`    | `3600`                                    | cap on the agent session                                                             |
-| `QUEUE_DRAIN_MODEL`              | (opencode default)                        | `-m` passed to `opencode run`                                                        |
-| `QUEUE_DRAIN_LOCK_FILE`          | `~/.local/share/factory/queue-drain.lock` | the one-at-a-time pass lock                                                          |
-| `QUEUE_DRAIN_MAX_PARALLEL`       | `2`                                       | max sessions per pass (`1` = the old serial behavior; invalid values fall back to 2) |
-| `QUEUE_DRAIN_WORKTREE_DIR`       | `<QUEUE_DRAIN_LOG_DIR>/worktrees`         | detached per-slot worktrees the sessions run in (`slot-<n>/`)                        |
-| `QUEUE_DRAIN_LOG_DIR`            | `~/.local/share/factory/queue-drain`      | per-issue session logs                                                               |
-| `QUEUE_DRAIN_REVIEW_STATE_FILE`  | `<QUEUE_DRAIN_LOG_DIR>/review-state.json` | per-PR watermark of the newest processed review comment                              |
-| `QUEUE_DRAIN_BOT_USER`           | `mlhamel-openhands-agent[bot]`            | the login whose comments are never review input                                      |
-| `QUEUE_DRAIN_GH_APP_TOKEN`       | `~/.local/bin/gh-app-token`               | the App helper                                                                       |
-| `QUEUE_DRAIN_REAP_STALE_MINUTES` | `120`                                     | minutes of session-log silence (or claim-comment age) before a claim counts as stuck |
+| Variable                                           | Default                                                  | Meaning                                                                                                |
+| -------------------------------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `QUEUE_DRAIN_REPO`                                 | origin remote                                            | `owner/repo` the queue lives in — its slug also names the per-repo state root and the systemd instance |
+| `QUEUE_DRAIN_REPO_DIR`                             | this repo                                                | checkout the agent works in                                                                            |
+| `QUEUE_DRAIN_DEFAULT_BRANCH`                       | `master` (then `main`)                                   | base branch for the checkout check, the worktrees and the rebase sweep                                 |
+| `QUEUE_DRAIN_TIMEOUT_SECONDS`                      | `3600`                                                   | cap on the agent session                                                                               |
+| `QUEUE_DRAIN_MODEL`                                | (opencode default)                                       | `-m` passed to `opencode run`                                                                          |
+| `QUEUE_DRAIN_LABEL_READY/WORKING/DONE/NEEDS_HUMAN` | `agent-ready`/`agent-working`/`agent-done`/`needs-human` | queue labels; set all four or none (a partial set falls back to the defaults)                          |
+| `QUEUE_DRAIN_LOCK_FILE`                            | `<state root>/queue-drain.lock`                          | the one-at-a-time pass lock                                                                            |
+| `QUEUE_DRAIN_MAX_PARALLEL`                         | `2`                                                      | max sessions per pass (`1` = the old serial behavior; invalid values fall back to 2)                   |
+| `QUEUE_DRAIN_WORKTREE_DIR`                         | `<state root>/worktrees`                                 | detached per-slot worktrees the sessions run in (`slot-<n>/`)                                          |
+| `QUEUE_DRAIN_LOG_DIR`                              | `<state root>/logs`                                      | per-issue session logs                                                                                 |
+| `QUEUE_DRAIN_REVIEW_STATE_FILE`                    | `<state root>/review-state.json`                         | per-PR watermark of the newest processed review comment                                                |
+| `QUEUE_DRAIN_BOT_USER`                             | `mlhamel-openhands-agent[bot]`                           | the login whose comments are never review input (shared default, not per-repo)                         |
+| `QUEUE_DRAIN_GH_APP_TOKEN`                         | `~/.local/bin/gh-app-token`                              | the App helper                                                                                         |
+| `QUEUE_DRAIN_REAP_STALE_MINUTES`                   | `120`                                                    | minutes of session-log silence (or claim-comment age) before a claim counts as stuck                   |
+
+`<state root>` means `~/.local/share/factory/queue-drain/<owner--repo>`,
+e.g. `~/.local/share/factory/queue-drain/mlhamel--factory`.
 
 ## Known limits
 
-- One repo per drainer: the timer drains the repo it is installed
-  from. A second repo gets its own install (same script, different
-  checkout — set `QUEUE_DRAIN_REPO_DIR` and `QUEUE_DRAIN_REPO`).
+- Many repos, many drainers: each repo gets its own systemd instance
+  plus env file (one `make queue-drain-install` per repo) and a
+  disjoint state root — no repo reaps or reworks another's worktrees.
+  Passes of the same repo stay serialized by the per-repo lock.
 - The `opencode run` flags (`--standalone --auto --archived`) are the
   eval harness's verified set (opencode 2.3.0); re-check with
   `opencode run --help` on a new opencode version.

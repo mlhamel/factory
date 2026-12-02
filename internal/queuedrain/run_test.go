@@ -16,6 +16,7 @@ func drainEnv(t *testing.T, dir string) *Env {
 	t.Helper()
 	return &Env{
 		Repo:        "mlhamel/factory",
+		Slug:        "mlhamel--factory",
 		RepoDir:     dir,
 		LogDir:      dir,
 		WorktreeDir: filepath.Join(dir, "worktrees"),
@@ -23,6 +24,7 @@ func drainEnv(t *testing.T, dir string) *Env {
 		LockFile:    filepath.Join(dir, "drain.lock"),
 		Pgrep:       "pgrep",
 		MaxParallel: os.Getenv("QUEUE_DRAIN_MAX_PARALLEL"),
+		Labels:      defaultLabels,
 	}
 }
 

@@ -29,8 +29,10 @@ func TestListFull(t *testing.T) {
 	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
 	e := &Env{
 		Repo:     "mlhamel/factory",
+		Slug:     "mlhamel--factory",
 		LogDir:   logDir,
 		TokenBin: tokenPath,
+		Labels:   defaultLabels,
 	}
 	out, err := List(e)
 	if err != nil {
@@ -60,7 +62,7 @@ func TestListFull(t *testing.T) {
 	for _, wantLine := range []string{
 		"gh issue list --repo mlhamel/factory --label agent-working --limit 100 --json number,title --jq " + jqIssueRows,
 		"gh pr list --repo mlhamel/factory --search Closes #42 --state all --limit 10 --json url,state,createdAt,mergedAt --jq " + jqLinkedPr,
-		"gh api repos/mlhamel/factory/issues/44/timeline --paginate --jq " + jqBrokenAt,
+		"gh api repos/mlhamel/factory/issues/44/timeline --paginate --jq " + jqBrokenAt(e.Labels.NeedsHuman),
 	} {
 		if !containsLine(invocations, wantLine) {
 			t.Fatalf("gh invocation log missing %q; log:\n%s", wantLine, invocations)
@@ -76,8 +78,10 @@ func TestListEmpty(t *testing.T) {
 
 	e := &Env{
 		Repo:     "mlhamel/factory",
+		Slug:     "mlhamel--factory",
 		LogDir:   t.TempDir(),
 		TokenBin: tokenPath,
+		Labels:   defaultLabels,
 	}
 	out, err := List(e)
 	if err != nil {

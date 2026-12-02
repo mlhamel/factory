@@ -12,8 +12,11 @@ const ghArtifactMin = "2.103.0"
 const (
 	jqIssueRows = `.[] | "#\(.number) \(.title)"`
 	jqLinkedPr  = `.[0] as $pr | if $pr == null then empty else [($pr.url // ""), ($pr.state // ""), ($pr.createdAt // ""), ($pr.mergedAt // "")] | .[] end`
-	jqBrokenAt  = `[.[] | select(.event == "labeled" and .label.name == "needs-human") | .created_at] | last // empty`
 )
+
+func jqBrokenAt(label string) string {
+	return `[.[] | select(.event == "labeled" and .label.name == ` + strconv.Quote(label) + `) | .created_at] | last // empty`
+}
 
 func ghApp(e *Env, args ...string) (string, error) {
 	return runOut(e.TokenBin, append([]string{"gh"}, args...)...)

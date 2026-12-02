@@ -16,7 +16,7 @@ func TestBuildPromptGolden(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := strings.TrimRight(string(bodyRaw), "\n")
-	got := buildPrompt("github.com/mlhamel/factory", "42", body)
+	got := buildPrompt(&Env{Labels: defaultLabels}, "github.com/mlhamel/factory", "42", body)
 	if got != string(golden) {
 		i := 0
 		for i < len(got) && i < len(golden) && got[i] == golden[i] {
