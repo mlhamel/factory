@@ -22,6 +22,9 @@ const (
 	notRunningLine   = "queue drainer: not running — re-run: make queue-drain-install"
 	runningLine      = "queue drainer: running (a pass every 5 minutes)"
 
+	legacyRunningLine    = "queue drainer: running (legacy single-repo layout) — re-run: make queue-drain-install to migrate to per-repo units"
+	legacyNotRunningLine = "queue drainer: not running (legacy single-repo layout) — re-run: make queue-drain-install to migrate to per-repo units"
+
 	respondNotInstalledLine = "queue-drain respond: not installed — re-run: make queue-drain-respond-install"
 	respondNotRunningLine   = "queue-drain respond: not running — re-run: make queue-drain-respond-install"
 	respondRunningLine      = "queue-drain respond: running (a listen pass ~every 60 seconds)"
