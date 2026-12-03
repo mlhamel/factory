@@ -9,6 +9,12 @@ reference the committing hash, newest commit first within a section.
 
 ## 2026-12-03
 
+- `65729f1` — Align agent guidance with sandbox reality for headless sessions:
+  document that `/tmp/opencode/` reads and writes are allowed, that one
+  `rm`-shaped deny in a compound shell command denies the whole line, and the
+  sanctioned `rm`-free cleanup paths (`mv` to a trash dir, `git rm`,
+  `factory queue-drain clean`) (`#157`, `#159`)
+
 - `2e18927` — make the queue drainer checkout sync origin-based and emit
   warnings instead of skipping: the pass stops only for a missing origin remote
   or a failed fetch; wrong branch, dirty tree, unreadable HEAD and failed
