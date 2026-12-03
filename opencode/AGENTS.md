@@ -66,9 +66,12 @@ are unset. The private key is the only long-lived credential; tokens are
 Every change to this repo adds one changelog fragment; CHANGELOG.md itself
 is never edited by hand — the changelog GitHub Action folds the fragments
 in and deletes them on every push to `master` and on manual dispatch
-(`.github/workflows/changelog.yml` runs `opencode/changelog.sh aggregate`
-and commits the fold as github-actions[bot]), so parallel PRs cannot
-conflict on the changelog. `make changelog` does the same fold locally.
+(`.github/workflows/changelog.yml` runs `opencode/changelog.sh aggregate`,
+reflows the result with `npx -y prettier@3.1.0 --write`, and commits the
+fold as github-actions[bot]), so parallel PRs cannot conflict on the
+changelog. Hand-wrapped fragments are normalized by that reflow; the fold
+also completes, with a warning, when prettier is not on PATH locally.
+`make changelog` does the same fold and reflow locally.
 
 - The fragment is `changelog.d/YYYY-MM-DD-<short-hash>.md`: the local commit
   date and the short hash of the change it describes. Its content is the
