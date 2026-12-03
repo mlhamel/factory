@@ -35,7 +35,33 @@ set -u
 # the drainer's own snapshot plumbing so suite runs behave like a normal shell.
 unset QUEUE_DRAIN_SNAPSHOT QUEUE_DRAIN_SCRIPT QUEUE_DRAIN_SNAPSHOT_PATH
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# The suite runs for minutes while the repo keeps changing; on every start,
+# exec a byte-identical mktemp snapshot first so bash never parses shifting
+# bytes (issue #175: a mid-run edit of run.sh used to truncate the run to
+# exit 0 with no aggregate line). RUN_SH_SCRIPT carries the original path
+# for ROOT below. Only the exec-ed snapshot removes itself on exit: the
+# parent exports its path as RUN_SH_SNAPSHOT_PATH and $0 must match it
+# byte-for-byte — any inherited RUN_SH_SNAPSHOT=1 without that match
+# re-snapshots instead (issue #79 lesson, ported from opencode/queue-drain.sh).
+# Case subshells replace the EXIT trap in new_case, and stray fires elsewhere
+# only unlink the copy bash is already reading through an open fd.
+if [ -n "${RUN_SH_SNAPSHOT:-}" ] &&
+   [ -n "${RUN_SH_SNAPSHOT_PATH:-}" ] &&
+   [ "$0" = "${RUN_SH_SNAPSHOT_PATH}" ]; then
+  trap 'rm -f -- "$0"' EXIT
+else
+  run_sh_self="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/$(basename -- "${BASH_SOURCE[0]}")"
+  run_sh_snapdir="${TMPDIR:-/tmp}/opencode/run-sh"
+  mkdir -p "${run_sh_snapdir}"
+  run_sh_snapshot="$(mktemp "${run_sh_snapdir}/run-sh.XXXXXX")"
+  cp -- "${run_sh_self}" "${run_sh_snapshot}"
+  export RUN_SH_SNAPSHOT=1 RUN_SH_SCRIPT="${run_sh_self}" \
+    RUN_SH_SNAPSHOT_PATH="${run_sh_snapshot}"
+  exec bash "${run_sh_snapshot}" "$@"
+fi
+
+run_sh_script="${RUN_SH_SCRIPT:-${BASH_SOURCE[0]}}"
+ROOT="$(cd "$(dirname "${run_sh_script}")/../.." && pwd)"
 FILTER="${1:-}"
 OPENCODE_PIN="$(. "${ROOT}/versions.env" >/dev/null 2>&1; printf '%s' "${OPENCODE_VERSION:-unknown}")"
 GO_PIN="$(. "${ROOT}/versions.env" >/dev/null 2>&1; printf '%s' "${GO_VERSION:-unknown}")"
@@ -3410,6 +3436,91 @@ case_exec_bits() {
   finish_case
 }
 
+# --- suite header: self-snapshot exec (issue #175) ----------------------------
+
+# Runs whenever the suite filters for it, including inside the child suites of
+# case_suite_self_snapshot: every assert must read like the shell parsing the
+# exec-ed snapshot clone, not a live-editable path.
+case_self_snapshot_guard_asserts() {
+  new_case
+  local snapshot="${RUN_SH_SNAPSHOT_PATH:-}" original="${RUN_SH_SCRIPT:-}"
+  if [ -z "${snapshot}" ]; then
+    echo "  FAIL: RUN_SH_SNAPSHOT_PATH is exported by the guard" >&2
+    CASE_FAILED=1
+  fi
+  if [ -z "${original}" ]; then
+    echo "  FAIL: RUN_SH_SCRIPT carries the original script path" >&2
+    CASE_FAILED=1
+  fi
+  if [ "$0" != "${snapshot}" ]; then
+    echo "  FAIL: \$0 is the exec-ed snapshot copy (got ${0})" >&2
+    CASE_FAILED=1
+  fi
+  if [ ! -f "${snapshot}" ]; then
+    echo "  FAIL: the snapshot copy exists while the run is live" >&2
+    CASE_FAILED=1
+  fi
+  if [ ! -f "${original}" ]; then
+    echo "  FAIL: the original script path still exists" >&2
+    CASE_FAILED=1
+  fi
+  if ! cmp -s "${snapshot}" "${original}"; then
+    echo "  FAIL: the snapshot copy is byte-identical to the original" >&2
+    CASE_FAILED=1
+  fi
+  if [[ "${snapshot}" != *"/opencode/run-sh/"* ]]; then
+    echo "  FAIL: the snapshot lives in opencode/run-sh under TMPDIR" >&2
+    CASE_FAILED=1
+  fi
+  finish_case
+}
+
+# The guard's contract, end to end: a copy of the suite reaches its aggregate
+# line through the snapshot exec, an inherited snapshot marker whose path
+# cannot match $0 makes the child re-snapshot instead of arming the cleanup
+# trap against a foreign file (issue #79), and snapshots take themselves away.
+case_suite_self_snapshot() {
+  new_case
+  local child_run child_log rc
+  child_run="${CASE_HOME}/run.sh"
+  cp -- "${ROOT}/test/shell/run.sh" "${child_run}"
+  # Scope the children's snapshots into this case's home: no cross-talk
+  # with any other suite running concurrently.
+  export TMPDIR="${CASE_HOME}/tmp"
+  mkdir -p "${TMPDIR}"
+  child_log="${CASE_HOME}/child.log"
+  bash "${child_run}" suite-self-snapshot-guard > "${child_log}" 2>&1
+  rc=$?
+  check_rc 0 "${rc}" "a copy of the suite runs to its aggregate line"
+  check_contains "${child_log}" "shell tests: 1 passed, 0 failed, 0 skipped" \
+    "the child prints the full aggregate line"
+  check_not_contains "${child_log}" "FAIL:" "the child reports no failed case"
+  if ! cmp -s "${child_run}" "${ROOT}/test/shell/run.sh"; then
+    echo "  FAIL: the suite copy is left untouched after the run" >&2
+    CASE_FAILED=1
+  fi
+  # An inherited marker naming a foreign path must not arm the cleanup trap
+  # against it: the child re-snapshots (its $0 is the copy, not the marker's
+  # path) and the foreign file survives.
+  cp -- "${ROOT}/test/shell/run.sh" "${CASE_HOME}/precious.sh"
+  child_log="${CASE_HOME}/inherited.log"
+  RUN_SH_SNAPSHOT=1 RUN_SH_SNAPSHOT_PATH="${CASE_HOME}/precious.sh" \
+    bash "${child_run}" suite-self-snapshot-guard > "${child_log}" 2>&1
+  rc=$?
+  check_rc 0 "${rc}" "an inherited marker with a mismatched \$0 re-snapshots (issue #79)"
+  check_contains "${child_log}" "PASS: suite-self-snapshot-guard" \
+    "the re-snapshot child runs its filtered case"
+  if ! cmp -s "${CASE_HOME}/precious.sh" "${ROOT}/test/shell/run.sh"; then
+    echo "  FAIL: the file the stale marker named is never deleted" >&2
+    CASE_FAILED=1
+  fi
+  # Snapshot copies clean up after themselves: the children are gone,
+  # they took their mktemp copies with them.
+  find "${TMPDIR}/opencode/run-sh" -name 'run-sh.*' > "${CASE_HOME}/leftover.log"
+  check_empty "${CASE_HOME}/leftover.log" "no snapshot copies remain after the children exit"
+  finish_case
+}
+
 # --- queue-drain drift as seen by sync.sh and status.sh ---------------------
 
 case_sync_queue_drain_absent() {
@@ -4684,6 +4795,8 @@ run_case "changelog-prettier-reflow" case_changelog_prettier_reflow
 run_case "changelog-prettier-missing" case_changelog_prettier_missing
 run_case "changelog-prettier-fails" case_changelog_prettier_fails
 run_case "exec-bits" case_exec_bits
+run_case "suite-self-snapshot" case_suite_self_snapshot
+run_case "suite-self-snapshot-guard" case_self_snapshot_guard_asserts
 
 echo "shell tests: ${PASS_COUNT} passed, ${FAIL_COUNT} failed, ${SKIP_COUNT} skipped"
 if [ "${FAIL_COUNT}" -gt 0 ]; then
