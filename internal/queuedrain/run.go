@@ -148,7 +148,7 @@ func claimDrainTasks(e *Env, repo string, say func(string)) ([]*drainTask, error
 			return tasks, err
 		}
 		dir := e.slotWorktreePath(idx)
-		if err := worktreeAdd(e, dir, e.EffectiveDefaultBranch()); err != nil {
+		if err := worktreeAdd(e, dir, "refs/remotes/origin/"+e.EffectiveDefaultBranch()); err != nil {
 			slot.Close()
 			reason := fmt.Sprintf("queue-drainer could not set up the worktree %s — %v", dir, stderrOf(err))
 			if err := blockIssue(e, repo, n, reason, ""); err != nil {
@@ -267,34 +267,34 @@ func syncCheckout(e *Env) (string, bool) {
 		return b.String(), false
 	}
 	branch := e.EffectiveDefaultBranch()
+	if _, err := runOut("git", "-C", e.RepoDir, "fetch", "origin"); err != nil {
+		b.WriteString("queue-drain: git fetch origin failed — skipping this pass\n")
+		return b.String(), false
+	}
 	current, _ := runOut("git", "-C", e.RepoDir, "rev-parse", "--abbrev-ref", "HEAD")
 	if current != branch {
 		shown := current
 		if shown == "" {
 			shown = "unknown"
 		}
-		b.WriteString(fmt.Sprintf("queue-drain: checkout is on %s, not %s — skipping this pass\n", shown, branch))
-		return b.String(), false
-	}
-	if _, err := runOut("git", "-C", e.RepoDir, "fetch", "origin"); err != nil {
-		b.WriteString("queue-drain: git fetch origin failed — skipping this pass\n")
-		return b.String(), false
+		b.WriteString(fmt.Sprintf("queue-drain: WARNING the checkout is on %s, not %s — proceeding from origin/%s\n", shown, branch, branch))
+		return b.String(), true
 	}
 	status, _ := runOut("git", "-C", e.RepoDir, "status", "--porcelain")
 	if trimmed := strings.TrimSpace(status); trimmed != "" {
-		b.WriteString("queue-drain: working tree is dirty — skipping this pass\n")
+		b.WriteString("queue-drain: WARNING the checkout tree is dirty — skipping the fast-forward pull\n")
 		b.WriteString(dirtyWorkingTreeHint(e.RepoDir, status))
-		return b.String(), false
+		return b.String(), true
 	}
 	head, ferr := runFatal("git", "-C", e.RepoDir, "rev-parse", "HEAD")
 	if ferr != nil {
-		return b.String(), false
+		b.WriteString(fmt.Sprintf("queue-drain: WARNING could not read the local HEAD — proceeding from origin/%s\n", branch))
+		return b.String(), true
 	}
 	upstream, _ := runOut("git", "-C", e.RepoDir, "rev-parse", "origin/"+branch)
-	if head != upstream {
+	if upstream != "" && head != upstream {
 		if _, err := runOut("git", "-C", e.RepoDir, "pull", "--ff-only", "origin", branch); err != nil {
-			b.WriteString("queue-drain: fast-forward pull failed — skipping this pass\n")
-			return b.String(), false
+			b.WriteString(fmt.Sprintf("queue-drain: WARNING fast-forward pull failed — proceeding from origin/%s\n", branch))
 		}
 	}
 	return b.String(), true

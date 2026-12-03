@@ -20,7 +20,7 @@ set -euo pipefail
 # `review N` reprocesses every human input on that PR and doubles as
 # the retry handle.
 # The drainer never merges, force-pushes only with --force-with-lease
-# when it rebases an open agent-done queue PR onto the latest master,
+# when it rebases an open agent-done queue PR onto the latest default
 # and never re-labels anything except to `needs-human` — when a
 # session fails or finishes without opening a PR, when rebasing an
 # open PR hits conflicts, and when it reaps a stuck claim: an
@@ -94,7 +94,7 @@ set -euo pipefail
 # (`agent-working`), and launches one headless `opencode run` session
 # for it — one task at a time, behind the drain lock, capped by
 # QUEUE_DRAIN_TIMEOUT_SECONDS. A pass also rebases open agent-done
-# queue PRs onto master and reaps stuck claims. This is what the
+# queue PRs onto the default branch and reaps stuck claims. This is what the
 # systemd timer runs.
 # arguments: none — any argument is rejected
 # env: QUEUE_DRAIN_REPO, QUEUE_DRAIN_REPO_DIR, QUEUE_DRAIN_TIMEOUT_SECONDS,
@@ -279,6 +279,7 @@ REAP_STALE_MINUTES="${QUEUE_DRAIN_REAP_STALE_MINUTES:-120}"
 REAP_PGREP="${QUEUE_DRAIN_PGREP:-pgrep}"
 LOCK_FILE="${QUEUE_DRAIN_LOCK_FILE:-${HOME}/.local/share/factory/queue-drain.lock}"
 LOG_DIR="${QUEUE_DRAIN_LOG_DIR:-${HOME}/.local/share/factory/queue-drain}"
+WORKTREE_DIR="${QUEUE_DRAIN_WORKTREE_DIR:-${HOME}/.local/share/factory/worktrees}"
 BOT_USER="${QUEUE_DRAIN_BOT_USER:-mlhamel-openhands-agent[bot]}"
 REVIEW_STATE_FILE="${QUEUE_DRAIN_REVIEW_STATE_FILE:-${LOG_DIR}/review-state.json}"
 GH_APP_TOKEN_BIN="${QUEUE_DRAIN_GH_APP_TOKEN:-${HOME}/.local/bin/gh-app-token}"
@@ -438,36 +439,67 @@ repo_slug() {
   esac
 }
 
-# sync_checkout brings the checkout to a known state for the agent
-# session: on master, up to date with origin, clean tree. Returns 1
-# when the pass must be skipped (the timer retries on the next tick);
-# the checkout is the agent's workspace, so a stale or dirty tree never
-# starts a session.
+# default_branch mirrors Go's EffectiveDefaultBranch: the
+# QUEUE_DRAIN_DEFAULT_BRANCH override, then a probe of the origin
+# heads (master, then main), else master. Resolved once per pass.
+default_branch() {
+  if [ -n "${DEFAULT_BRANCH:-}" ]; then
+    printf '%s\n' "${DEFAULT_BRANCH}"
+    return 0
+  fi
+  local override="${QUEUE_DRAIN_DEFAULT_BRANCH:-}"
+  override="${override#"${override%%[![:space:]]*}"}"
+  override="${override%"${override##*[![:space:]]}"}"
+  local b="" resolved=""
+  if [ -z "${override}" ]; then
+    for b in master main; do
+      if [ -n "$(git -C "${REPO_DIR}" ls-remote --heads origin "${b}" 2>/dev/null)" ]; then
+        resolved="${b}"
+        break
+      fi
+    done
+    [ -n "${resolved}" ] || resolved="master"
+    override="${resolved}"
+  fi
+  DEFAULT_BRANCH="${override}"
+  printf '%s\n' "${override}"
+}
+
+# sync_checkout fetches origin and fast-forwards the checkout only
+# when it sits on a clean default branch. Only a missing origin remote
+# or a failed fetch skips the pass — a parked checkout (off the
+# branch, dirty, behind) is a warning: the queue must never freeze
+# over it. Sessions run in slot worktrees, so the checkout's branch
+# never moves on its own.
 sync_checkout() {
-  local branch="" head="" upstream=""
+  local branch="" head="" upstream="" base=""
+  base="$(default_branch)"
   if ! git -C "${REPO_DIR}" remote get-url origin >/dev/null 2>&1; then
     log "no origin remote in ${REPO_DIR} — skipping this pass"
-    return 1
-  fi
-  branch="$(git -C "${REPO_DIR}" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
-  if [ "${branch}" != "master" ]; then
-    log "checkout is on ${branch:-unknown}, not master — skipping this pass"
     return 1
   fi
   if ! git -C "${REPO_DIR}" fetch origin 2>/dev/null; then
     log "git fetch origin failed — skipping this pass"
     return 1
   fi
-  if [ -n "$(git -C "${REPO_DIR}" status --porcelain 2>/dev/null)" ]; then
-    log "working tree is dirty — skipping this pass"
-    return 1
+  branch="$(git -C "${REPO_DIR}" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+  if [ "${branch}" != "${base}" ]; then
+    log "WARNING the checkout is on ${branch:-unknown}, not ${base} — proceeding from origin/${base}"
+    return 0
   fi
-  head="$(git -C "${REPO_DIR}" rev-parse HEAD)"
-  upstream="$(git -C "${REPO_DIR}" rev-parse origin/master 2>/dev/null || true)"
+  if [ -n "$(git -C "${REPO_DIR}" status --porcelain 2>/dev/null)" ]; then
+    log "WARNING the checkout tree is dirty — skipping the fast-forward pull"
+    return 0
+  fi
+  head="$(git -C "${REPO_DIR}" rev-parse HEAD 2>/dev/null || true)"
+  if [ -z "${head}" ]; then
+    log "WARNING could not read the local HEAD — proceeding from origin/${base}"
+    return 0
+  fi
+  upstream="$(git -C "${REPO_DIR}" rev-parse "origin/${base}" 2>/dev/null || true)"
   if [ -n "${upstream}" ] && [ "${head}" != "${upstream}" ]; then
-    if ! git -C "${REPO_DIR}" pull --ff-only origin master 2>/dev/null; then
-      log "fast-forward pull failed — skipping this pass"
-      return 1
+    if ! git -C "${REPO_DIR}" pull --ff-only origin "${base}" 2>/dev/null; then
+      log "WARNING fast-forward pull failed — proceeding from origin/${base}"
     fi
   fi
   return 0
@@ -836,18 +868,67 @@ Rules for this session:
 REVIEW_EOF
 }
 
-# session_run runs one agent session into LOG_FILE with PROMPT and
-# returns the session's exit code. Same argv shape as the eval harness
-# (verified against opencode 2.3.0): --standalone --auto --archived,
-# prompt after --. No --format json: the plain transcript is more
-# readable in the log file, and the exit code is the signal. Re-check
-# with `opencode run --help` on a new opencode version.
+# worktree_add opens DIR as a detached worktree on REF, replacing any
+# stale directory first — the mirror of Go's worktreeAdd. On failure
+# it prints the git error for the caller to relay.
+worktree_add() {
+  local dir="$1" ref="$2" err=""
+  mkdir -p "${WORKTREE_DIR}" 2>/dev/null || { echo "cannot create ${WORKTREE_DIR}"; return 1; }
+  if [ -d "${dir}" ]; then
+    git -C "${REPO_DIR}" worktree remove --force "${dir}" >/dev/null 2>&1 || true
+    rm -rf "${dir}"
+  fi
+  if err="$(git -C "${REPO_DIR}" worktree add --detach "${dir}" "${ref}" 2>&1 >/dev/null)"; then
+    return 0
+  fi
+  printf '%s\n' "${err}"
+  return 1
+}
+
+# review_worktree_add opens DIR on the PR head branch, falling back to
+# a detached worktree on origin/HEAD-BRANCH when the local branch is
+# gone — the mirror of Go's reviewWorktreeAdd.
+review_worktree_add() {
+  local dir="$1" head="$2" err=""
+  if git -C "${REPO_DIR}" worktree add "${dir}" "${head}" >/dev/null 2>&1; then
+    return 0
+  fi
+  rm -rf "${dir}"
+  if err="$(git -C "${REPO_DIR}" worktree add --detach "${dir}" "origin/${head}" 2>&1 >/dev/null)"; then
+    return 0
+  fi
+  printf '%s\n' "${err}"
+  return 1
+}
+
+# session_worktree_remove tears the session's worktree down (the
+# mirror of Go's removeSessionWorktree): force-removal, prune, and a
+# warning when the directory survives.
+session_worktree_remove() {
+  local dir="$1"
+  git -C "${REPO_DIR}" worktree remove --force "${dir}" >/dev/null 2>&1 || true
+  rm -rf "${dir}"
+  git -C "${REPO_DIR}" worktree prune >/dev/null 2>&1 || true
+  [ ! -d "${dir}" ] || log "worktrees: WARNING could not remove ${dir} — the next pass will prune it"
+}
+
+# session_run runs one agent session with PROMPT from DIR (the slot
+# worktree) into the caller's stdout/stderr and returns the session's
+# exit code; the log redirect stays in the caller. Same argv shape as
+# the eval harness (verified against opencode 2.3.0):
+# --standalone --auto --archived, prompt after --. No --format json:
+# the plain transcript is more readable in the log file, and the exit
+# code is the signal. Re-check with `opencode run --help` on a new
+# opencode version.
 session_run() {
-  local log_file="$1" prompt="$2" model_args=()
+  local dir="$1" prompt="$2" model_args=()
   if [ -n "${MODEL}" ]; then
     model_args=(-m "${MODEL}")
   fi
-  timeout "${TIMEOUT_SECONDS}" opencode run --standalone --auto --archived "${model_args[@]}" -- "${prompt}" >"${log_file}" 2>&1
+  (
+    cd "${dir}" || exit 125
+    timeout "${TIMEOUT_SECONDS}" opencode run --standalone --auto --archived "${model_args[@]}" -- "${prompt}"
+  )
 }
 
 # review_blocked hands a failed review session back to the human: the
@@ -861,24 +942,26 @@ review_blocked() {
 }
 
 # review_launch runs the agent review session for one PR over the raw
-# TSV input records on stdin: checks out the PR head branch, advances
-# the PR's watermark to the newest record on stdin, launches the
-# session, attaches the log to the PR's closing issue, and returns the
-# checkout to master. The watermark moves exactly once, when the
+# TSV input records on stdin: opens the session worktree on the PR
+# head branch, advances the PR's watermark to the newest record on
+# stdin, launches the session from that worktree, attaches the log to
+# the PR's closing issue, and tears the worktree down. The main
+# checkout is never touched. The watermark moves exactly once, when the
 # session starts: a started session is consumed even if it fails
 # (review_blocked hands it to the human when a closing issue exists),
 # while a launch that fails before the session starts leaves the
 # watermark alone so the records retry on the next pass. Returns 1 only
 # for that pre-session failure.
 review_launch() {
-  local n="$1" entries="" head="" closing="" stamp="" log_file="" prompt="" reason="" rc=0
+  local n="$1" entries="" head="" closing="" stamp="" log_file="" prompt="" reason="" rc=0 dir=""
   entries="$(cat)"
   if ! head="$(pr_head_branch "${n}")" || [ -z "${head}" ]; then
     log "review: cannot read the head branch of PR #${n} — skipping"
     return 1
   fi
   closing="$(pr_closing_issue "${n}")" || closing=""
-  if ! git -C "${REPO_DIR}" checkout "${head}" 2>/dev/null; then
+  dir="${WORKTREE_DIR}/slot-0"
+  if ! review_worktree_add "${dir}" "${head}"; then
     log "review: checkout of ${head} failed — skipping PR #${n}"
     return 1
   fi
@@ -887,12 +970,12 @@ review_launch() {
   prompt="$(build_review_prompt "${n}" "${head}" "${closing}" <<<"${entries}")"
   if ! review_advance "${n}" "$(printf '%s' "${entries}" | max_ts_field)"; then
     log "review: could not write the watermark for PR #${n} — skipping (the records retry next pass)"
-    git -C "${REPO_DIR}" checkout master 2>/dev/null || log "review: could not return to master — the next pass will skip until the tree is clean"
+    session_worktree_remove "${dir}"
     return 1
   fi
   log "review session for PR #${n} — log: ${log_file}"
-  session_run "${log_file}" "${prompt}" || rc=$?
-  git -C "${REPO_DIR}" checkout master 2>/dev/null || log "review: could not return to master — the next pass will skip until the tree is clean"
+  session_run "${dir}" "${prompt}" >"${log_file}" 2>&1 || rc=$?
+  session_worktree_remove "${dir}"
   if [ -n "${closing}" ]; then
     upload_session_log "${closing}" "${log_file}" "${stamp}"
   fi
@@ -1083,7 +1166,7 @@ PROMPT_EOF
 
 # rebase_open_prs keeps open queue PRs reviewable across passes:
 # every open PR whose linked issue is labeled agent-done is rebased
-# onto the latest master and pushed with --force-with-lease pinned to
+# onto the latest default branch and pushed with --force-with-lease pinned to
 # the SHA seen at fetch time, so a branch moved underneath by its
 # agent fails the push instead of being clobbered. PRs whose issue is
 # still agent-working are left alone, PRs that do not link an issue
@@ -1093,7 +1176,8 @@ PROMPT_EOF
 # worktree — never the checkout — and everything here only warns: the
 # pass itself cannot fail because of it.
 rebase_open_prs() {
-  local prs="" done_issues=""
+  local prs="" done_issues="" base=""
+  base="$(default_branch)"
   if ! prs="$(gh_app pr list --repo "${REPO}" --state open --limit 50 \
       --json number,headRefName,createdAt,body \
       --jq 'sort_by(.createdAt)[] | [.number, .headRefName, (.body // "")] | @tsv')"; then
@@ -1141,7 +1225,7 @@ rebase_open_prs() {
       rm -rf "${wt}"
       continue
     fi
-    if ! git -C "${wt}" rebase origin/master >/dev/null 2>&1; then
+    if ! git -C "${wt}" rebase "origin/${base}" >/dev/null 2>&1; then
       conflicts="$(git -C "${wt}" diff --name-only --diff-filter=U 2>/dev/null | tr '\n' ',' | sed 's/,$//' || true)"
       git -C "${wt}" rebase --abort >/dev/null 2>&1 || true
       git -C "${REPO_DIR}" worktree remove --force "${wt}" >/dev/null 2>&1 || true
@@ -1149,9 +1233,9 @@ rebase_open_prs() {
       git -C "${REPO_DIR}" worktree prune >/dev/null 2>&1 || true
       log "pr rebase: conflicts rebasing PR #${num} (${branch}) — handing issue #${issue} to needs-human: ${conflicts:-none reported}"
       gh_app issue comment "${issue}" --repo "${REPO}" \
-        --body "The queue drainer tried to rebase ${branch} onto the latest master and hit conflicts in: ${conflicts:-none reported}. The issue is now labeled needs-human — rebase the branch by hand, resolve the conflicts, and re-run the tests before reopening the review." >/dev/null 2>&1 || true
+        --body "The queue drainer tried to rebase ${branch} onto the latest ${base} and hit conflicts in: ${conflicts:-none reported}. The issue is now labeled needs-human — rebase the branch by hand, resolve the conflicts, and re-run the tests before reopening the review." >/dev/null 2>&1 || true
       gh_app pr comment "${num}" --repo "${REPO}" \
-        --body "The drainer's rebase onto the latest master hit conflicts in: ${conflicts:-none reported}. The linked issue was relabeled needs-human." >/dev/null 2>&1 || true
+        --body "The drainer's rebase onto the latest ${base} hit conflicts in: ${conflicts:-none reported}. The linked issue was relabeled needs-human." >/dev/null 2>&1 || true
       if ! gh_app issue edit "${issue}" --repo "${REPO}" --remove-label agent-done --add-label needs-human >/dev/null 2>&1; then
         log "pr rebase: WARNING could not relabel issue #${issue} to needs-human — the pass continues"
       fi
@@ -1164,7 +1248,7 @@ rebase_open_prs() {
       git -C "${REPO_DIR}" worktree remove --force "${wt}" >/dev/null 2>&1 || true
       rm -rf "${wt}"
       git -C "${REPO_DIR}" worktree prune >/dev/null 2>&1 || true
-      log "pr rebase: PR #${num} rebased onto the latest master and pushed with --force-with-lease"
+      log "pr rebase: PR #${num} rebased onto the latest ${base} and pushed with --force-with-lease"
     fi
   done <<< "${prs}"
 }
@@ -1200,8 +1284,9 @@ cmd_run() {
     return 0
   fi
   # Between-session housekeeping: rebase every open queue PR the agent
-  # already finished (agent-done) onto the latest master, so a PR that
-  # waits for review never drifts. Warn-only — never fails the pass.
+  # already finished (agent-done) onto the latest default branch, so a
+  # PR that waits for review never drifts. Warn-only — never fails the
+  # pass.
   rebase_open_prs || log "pr rebase: WARNING the rebase sweep failed unexpectedly — the pass continues"
   # Discovery issues are filed with the triage label (see
   # build_prompt, QUEUE_DRAIN_LABEL_TRIAGE) — make sure the label
@@ -1217,7 +1302,7 @@ cmd_run() {
     log "review pass launched a session — skipping new issue pickup until the next pass"
     return 0
   fi
-  local n="" body="" prompt="" log_file="" stamp="" rc=0 pr_url="" reason=""
+  local n="" body="" prompt="" log_file="" stamp="" rc=0 pr_url="" reason="" dir="" err=""
   n="$(oldest_ready_issue)"
   if [ -z "${n}" ]; then
     log "queue empty — nothing to drain"
@@ -1234,14 +1319,17 @@ cmd_run() {
   stamp="$(date +%Y%m%d-%H%M%S)"
   log_file="${LOG_DIR}/issue-${n}-${stamp}.log"
   prompt="$(build_prompt "${n}" "${body}")"
+  dir="${WORKTREE_DIR}/slot-0"
+  if ! err="$(worktree_add "${dir}" "refs/remotes/origin/$(default_branch)")"; then
+    block_issue "${n}" "queue-drainer could not set up the worktree ${dir} — ${err}"
+    return 0
+  fi
   log "agent session for #${n} — log: ${log_file}"
-  session_run "${log_file}" "${prompt}" || rc=$?
+  session_run "${dir}" "${prompt}" >"${log_file}" 2>&1 || rc=$?
+  session_worktree_remove "${dir}"
   # The session produced a log — attach it to the issue whatever the
   # exit code was, so failures are as inspectable as successes.
   upload_session_log "${n}" "${log_file}" "${stamp}"
-  # Back to master so the next pass starts from a known branch; a dirty
-  # tree keeps the checkout where it is and the next pass skips.
-  git -C "${REPO_DIR}" checkout master 2>/dev/null || log "could not return to master — the next pass will skip until the tree is clean"
   if [ "${rc}" -ne 0 ]; then
     if [ "${rc}" -eq 124 ]; then
       reason="the agent session timed out after ${TIMEOUT_SECONDS}s — see ${log_file}"

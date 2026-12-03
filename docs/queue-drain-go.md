@@ -95,9 +95,11 @@ immediately. Native JSON parsing is a later cleanup (see cutover).
 - `run` ported with its full drain pass, byte-parity against the
   shell: config die (`QUEUE_DRAIN_REPO` unset and no remote), the
   flock (busy → skip line), the checkout sync over the real git
-  surface (remote, branch, fetch, dirty tree, HEAD vs origin/master,
-  fast-forward pull — each failure prints the shell's reason line,
-  then `Run` adds its own `checkout not ready` line), the phase-3
+  surface (remote, fetch, branch, dirty tree, HEAD vs origin/master,
+  fast-forward pull — since the origin-based rework only a missing
+  remote or a failed fetch skips the pass: a parked checkout, an
+  unreadable HEAD or a failed pull only warn, and the pass proceeds
+  from the fresh `origin` tip), the phase-3
   mutative reap inside the lock, the empty-body block, the headless
   `opencode run` launch, the session-log upload before the rc check
   (a failed upload is a WARNING line, never blocks the pass), the

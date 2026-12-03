@@ -132,6 +132,10 @@ func TestRunHappy(t *testing.T) {
 	if add < 0 || remove < 0 || remove < add {
 		t.Fatalf("want git to add the session worktree then remove it, git log:\n%s", gitLog)
 	}
+	want := "worktree add --detach " + e.slotWorktreePath(0) + " refs/remotes/origin/master"
+	if !strings.Contains(gitLog, want) {
+		t.Fatalf("want the session worktree cut from origin/master, git log:\n%s", gitLog)
+	}
 }
 
 func TestRunPromptCarriesReflection(t *testing.T) {
@@ -540,29 +544,9 @@ func TestRunSyncSkip(t *testing.T) {
 			reason: "queue-drain: no origin remote in %s — skipping this pass",
 		},
 		{
-			name:   "wrong branch",
-			setenv: []string{"GIT_STUB_BRANCH=feature"},
-			reason: "queue-drain: checkout is on feature, not master — skipping this pass",
-		},
-		{
 			name:   "fetch fails",
 			setenv: []string{"GIT_STUB_FETCH_RC=1"},
 			reason: "queue-drain: git fetch origin failed — skipping this pass",
-		},
-		{
-			name:   "dirty tree",
-			setenv: []string{"GIT_STUB_STATUS= M file.txt"},
-			reason: "queue-drain: working tree is dirty — skipping this pass",
-		},
-		{
-			name:   "pull fails",
-			setenv: []string{"GIT_STUB_HEAD=aaa", "GIT_STUB_UPSTREAM=bbb", "GIT_STUB_PULL_RC=1"},
-			reason: "queue-drain: fast-forward pull failed — skipping this pass",
-		},
-		{
-			name:   "head unknown",
-			setenv: []string{"GIT_STUB_HEAD_RC=128"},
-			reason: "",
 		},
 	}
 	for _, tc := range cases {
@@ -593,6 +577,58 @@ func TestRunSyncSkip(t *testing.T) {
 	}
 }
 
+func TestRunSyncWarnings(t *testing.T) {
+	cases := []struct {
+		name    string
+		setenv  []string
+		warning string
+	}{
+		{
+			name:    "wrong branch",
+			setenv:  []string{"GIT_STUB_BRANCH=feature"},
+			warning: "queue-drain: WARNING the checkout is on feature, not master — proceeding from origin/master",
+		},
+		{
+			name:    "dirty tree",
+			setenv:  []string{"GIT_STUB_STATUS= M file.txt"},
+			warning: "queue-drain: WARNING the checkout tree is dirty — skipping the fast-forward pull",
+		},
+		{
+			name:    "pull fails",
+			setenv:  []string{"GIT_STUB_HEAD=aaa", "GIT_STUB_UPSTREAM=bbb", "GIT_STUB_PULL_RC=1"},
+			warning: "queue-drain: WARNING fast-forward pull failed — proceeding from origin/master",
+		},
+		{
+			name:    "head unknown",
+			setenv:  []string{"GIT_STUB_HEAD_RC=128"},
+			warning: "queue-drain: WARNING could not read the local HEAD — proceeding from origin/master",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pathDir, _ := drainSetup(t)
+			for _, kv := range tc.setenv {
+				parts := strings.SplitN(kv, "=", 2)
+				t.Setenv(parts[0], parts[1])
+			}
+			e := drainEnv(t, pathDir)
+			out, err := Run(e)
+			if err != nil {
+				t.Fatalf("Run: %v\n%s", err, out)
+			}
+			if !containsLine(out, tc.warning) {
+				t.Fatalf("want the warning line %q, got:\n%s", tc.warning, out)
+			}
+			if containsLine(out, "queue-drain: checkout not ready — skipping this pass") {
+				t.Fatalf("a parked checkout must not skip the pass, got:\n%s", out)
+			}
+			if !containsLine(out, "queue-drain: queue empty — nothing to drain") {
+				t.Fatalf("the pass must proceed past the parked checkout, got:\n%s", out)
+			}
+		})
+	}
+}
+
 func TestRunSyncDirtyHint(t *testing.T) {
 	pathDir, _ := drainSetup(t)
 	t.Setenv("GIT_STUB_STATUS", " M file.txt\n M other.txt\nR  stale.txt -> new.txt\n M a.txt\n M b.txt\n M c.txt\n M d.txt\n M e.txt\n")
@@ -609,6 +645,9 @@ func TestRunSyncDirtyHint(t *testing.T) {
 	}
 	if !containsLine(out, "queue-drain: repair with: git -C "+pathDir+" stash push --include-untracked") {
 		t.Fatalf("want the repair hint, got:\n%s", out)
+	}
+	if containsLine(out, "queue-drain: checkout not ready — skipping this pass") {
+		t.Fatalf("a dirty tree must only skip the pull, not the pass, got:\n%s", out)
 	}
 }
 
