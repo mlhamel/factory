@@ -453,6 +453,13 @@ clear-between-renders only happens when stdout is a terminal; piped,
 `--watch` prints the report once, byte-identical to the plain
 command's output.
 
+Every dispatched command documents itself: `<cmd> --help` (or `-h`)
+shows the synopsis, arguments, env knobs and one example, exit 0 — in
+the Go drainer as `factory queue-drain logs --help`, in the shell
+script as `opencode/queue-drain.sh logs --help`, whose sections are
+word-for-word the same. Invalid arguments get the uniform two-line
+error instead: the message, then the command's usage line, exit 1.
+
 ## When something is stuck
 
 - **Issue sits in `agent-working` with no PR.** Read the drainer's

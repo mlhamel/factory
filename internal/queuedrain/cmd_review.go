@@ -18,11 +18,11 @@ func isPRNumber(s string) bool {
 
 func Review(e *Env, args []string) (string, error) {
 	n := ""
-	if len(args) > 0 {
+	if len(args) == 1 {
 		n = args[0]
 	}
-	if !isPRNumber(n) {
-		return "", dieError{msg: "review: expected a PR number (usage: factory queue-drain review <PR-number>)"}
+	if len(args) != 1 || !isPRNumber(n) {
+		return "", ArgError("review", "review: expected a PR number")
 	}
 	if err := checkPrereqs(e); err != nil {
 		return "", err

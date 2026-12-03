@@ -12,11 +12,11 @@ const jqIssueRow = `.title, .state, ([.labels[].name] | join(", "))`
 
 func Show(e *Env, args []string) (string, error) {
 	n := ""
-	if len(args) > 0 {
+	if len(args) == 1 {
 		n = args[0]
 	}
-	if !isAllDigits(n) {
-		return "", dieError{msg: "usage: factory queue-drain show <issue-number>"}
+	if len(args) != 1 || !isAllDigits(n) {
+		return "", ArgError("show", "show: expected an issue number")
 	}
 	if err := checkPrereqs(e); err != nil {
 		return "", err

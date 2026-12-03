@@ -48,6 +48,11 @@ func runQueueDrain(e *queuedrain.Env, args []string, self string) (string, strin
 	if len(args) > 0 {
 		cmd = args[0]
 	}
+	if len(args) > 1 {
+		if help, ok := queuedrain.HelpRequested(cmd, args[1:]); ok {
+			return help, "", 0
+		}
+	}
 	switch cmd {
 	case "status":
 		return runReport(e, cmd, args[1:])
@@ -76,6 +81,9 @@ func runQueueDrain(e *queuedrain.Env, args []string, self string) (string, strin
 		}
 		return out, "", 0
 	case "run":
+		if len(args) > 1 {
+			return "", dieStderr(queuedrain.ArgError("run", "run takes no arguments")), 1
+		}
 		live := e.Progress == nil
 		if live {
 			e.Progress = os.Stdout
@@ -114,6 +122,9 @@ func runQueueDrain(e *queuedrain.Env, args []string, self string) (string, strin
 		}
 		return out, hint, 0
 	case "respond-status":
+		if len(args) > 1 {
+			return "", dieStderr(queuedrain.ArgError("respond-status", "respond-status takes no arguments")), 1
+		}
 		out, code := queuedrain.RespondStatus(e)
 		return out, "", code
 	case "respond-uninstall":
@@ -134,14 +145,19 @@ func runQueueDrain(e *queuedrain.Env, args []string, self string) (string, strin
 func runReport(e *queuedrain.Env, cmd string, args []string) (string, string, int) {
 	flags, rest, err := parseWatchArgs(args)
 	if err != nil {
-		return "", dieStderr(err), 1
+		return "", dieStderr(queuedrain.ArgError(cmd, err.Error())), 1
+	}
+	if cmd == "status" || cmd == "list" {
+		if len(rest) > 0 {
+			return "", dieStderr(queuedrain.ArgError(cmd, cmd+" takes no arguments")), 1
+		}
 	}
 	if !flags.watch {
 		return runReportOnce(e, cmd, rest)
 	}
 	interval, err := queuedrain.WatchInterval(flags.interval)
 	if err != nil {
-		return "", dieStderr(err), 1
+		return "", dieStderr(queuedrain.ArgError(cmd, err.Error())), 1
 	}
 	spec := queuedrain.WatchSpec{
 		Interval: interval,

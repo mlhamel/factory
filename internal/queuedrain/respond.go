@@ -28,7 +28,7 @@ func Respond(e *Env, args []string) (string, error) {
 		case "--watch":
 			watch = true
 		default:
-			return "", dieError{msg: fmt.Sprintf("unknown flag %q — respond takes only --once and --watch", arg)}
+			return "", ArgError("respond", fmt.Sprintf("unknown flag %q — respond takes only --once and --watch", arg))
 		}
 	}
 	signals, err := e.signals()

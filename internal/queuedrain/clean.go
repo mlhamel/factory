@@ -28,7 +28,7 @@ func Clean(e *Env, args []string) (string, error) {
 			mode = "apply"
 			continue
 		}
-		return "", dieError{msg: fmt.Sprintf("clean: unknown argument '%s' (usage: factory queue-drain clean [--apply])", arg)}
+		return "", ArgError("clean", fmt.Sprintf("clean: unknown argument '%s'", arg))
 	}
 	MigrateLegacy(e)
 	if !lookPath("gh") {
