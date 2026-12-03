@@ -29,7 +29,8 @@
 # parsed, never sourced. In the container the env vars are always set by
 # the docker run flags, so this fallback never triggers there.
 #
-# The JWT carries iat = now-60 and exp = now+600 (clock-skew tolerance).
+# The JWT carries iat = now-60 and exp = now+540 (60s under GitHub's
+# 10-minute exp ceiling, for clock-skew tolerance).
 # The private key is read where it lies and never copied or written.
 
 set -euo pipefail
@@ -88,7 +89,9 @@ app_jwt() {
   local now iat exp header payload signing_input sig
   now="$(date +%s)"
   iat=$((now - 60))
-  exp=$((now + 600))
+  # 60s under GitHub's 10-minute exp ceiling: a local clock even a few
+  # seconds ahead (NTP re-sync after suspend) pushes exp=+600 past it.
+  exp=$((now + 540))
   header='{"alg":"RS256","typ":"JWT"}'
   payload="$(printf '{"iss":"%s","iat":%s,"exp":%s}' "$APP_ID" "$iat" "$exp")"
   signing_input="$(printf '%s' "$header" | b64url).$(printf '%s' "$payload" | b64url)"

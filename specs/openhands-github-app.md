@@ -137,8 +137,10 @@ mints an installation token on demand:
   installation ID for a repo: list installations (`GET
 /app/installations` with the JWT) and match by repository full name,
   or accept an installation ID directly.
-- Steps: build a JWT (RS256, `iss` = App ID, `iat` = now, `exp` = now +
-  10 minutes), exchange it for an installation token (`POST
+- Steps: build a JWT (RS256, `iss` = App ID, `iat` = now − 60,
+  `exp` = now + 9 minutes — 60 s under GitHub's 10-minute ceiling, so a
+  local clock a few seconds ahead cannot be rejected as "exp too far in
+  the future"), exchange it for an installation token (`POST
 /app/installations/{installation_id}/access_tokens`), print the token
   to stdout only.
 - The token is never written to a file, never logged. On failure it
