@@ -3656,7 +3656,100 @@ EOF
 }
 
 
+# --- colorize_log (queue-drain.sh) ------------------------------------------
+
+# extract_colorize_log — copy the drainer's awk colorizer out of the real
+# file. The colorize_log block is a pure stdin→stdout function (no case
+# dispatch, no traps), so sourcing the slice is safe. banner.sh decides the
+# palette contract: it exports C_* only on an interactive TTY without
+# NO_COLOR, and empties them otherwise — so coloring on/off is exercised
+# here solely through the C_* values the function reads.
+extract_colorize_log() {
+  sed -n '/^colorize_log() {$/,/^}/p' "${ROOT}/opencode/queue-drain.sh"
+}
+
+case_queue_drain_colorize_log() {
+  new_case
+  extract_colorize_log > "${CASE_HOME}/colorize_fn.sh"
+  # shellcheck source=/dev/null
+  . "${CASE_HOME}/colorize_fn.sh"
+
+  local esc dim rc
+  esc=$'\033'
+  dim="${esc}[90m"
+  C_RESET="${esc}[0m" C_OK="${esc}[38;5;46m" C_WARN="${esc}[38;5;208m" \
+    C_ERR="${esc}[38;5;196m"
+
+  printf '%s\n' \
+    'PASS shell suite: 130 passed, 0 failed' \
+    'suite: 10 failed' \
+    'ERROR: uppercase gate died' \
+    'make: *** [t] Error 1' \
+    'warning: stale worktree' \
+    'ok: all gates green' \
+    'revoke token now' \
+    '2026-12-03T07:31:02 ok' \
+    '07:31:02 passed' \
+    '+added line' \
+    '-removed line' \
+    '@@ -12,3 +12,4 @@' \
+    '✓ done' \
+    '✗ gate' \
+    '⚠ drift' \
+    'plain log line' \
+    > "${CASE_HOME}/plain.txt"
+  colorize_log < "${CASE_HOME}/plain.txt" > "${CASE_HOME}/colored.txt"
+  rc=$?
+  check_rc 0 "${rc}" "colorize_log exits 0"
+  [ "$(wc -l < "${CASE_HOME}/colored.txt")" -eq 16 ] || {
+    echo "  FAIL: colorize_log must keep every line" >&2
+    CASE_FAILED=1
+  }
+  check_contains "${CASE_HOME}/colored.txt" "${C_OK}PASS shell suite" \
+    "pass line green"
+  check_contains "${CASE_HOME}/colored.txt" "0 failed${C_RESET}" \
+    "0 failed summary stays green"
+  check_contains "${CASE_HOME}/colored.txt" "${C_ERR}suite: 10 failed" \
+    "10 failed stays red"
+  check_contains "${CASE_HOME}/colored.txt" "${C_ERR}ERROR: uppercase" \
+    "uppercase ERROR red like awk"
+  check_contains "${CASE_HOME}/colored.txt" "${C_ERR}make: ***" "error red"
+  check_contains "${CASE_HOME}/colored.txt" "${C_WARN}warning: stale worktree" \
+    "warn amber"
+  check_contains "${CASE_HOME}/colored.txt" "${C_OK}ok: all gates" \
+    "word-boundary ok green"
+  check_not_contains "${CASE_HOME}/colored.txt" "${C_OK}revoke" \
+    "'ok' inside a word never goes green"
+  check_contains "${CASE_HOME}/colored.txt" \
+    "${dim}2026-12-03T07:31:02${C_RESET}${C_OK} ok" \
+    "timestamp dim, body still colored"
+  check_contains "${CASE_HOME}/colored.txt" \
+    "${dim}07:31:02${C_RESET}${C_OK} passed" \
+    "bare clock dim, body still colored"
+  check_contains "${CASE_HOME}/colored.txt" "${C_OK}+added line" "diff add green"
+  check_contains "${CASE_HOME}/colored.txt" "${C_ERR}-removed line" "diff del red"
+  check_contains "${CASE_HOME}/colored.txt" "${dim}@@ -12,3 +12,4 @@${C_RESET}" \
+    "diff hunk dim"
+  check_contains "${CASE_HOME}/colored.txt" "${C_OK}✓ done" "check glyph green"
+  check_contains "${CASE_HOME}/colored.txt" "${C_ERR}✗ gate" "cross glyph red"
+  check_contains "${CASE_HOME}/colored.txt" "${C_WARN}⚠ drift" "warn glyph amber"
+  check_not_contains "${CASE_HOME}/colored.txt" "${C_ERR}plain log" \
+    "plain line untouched"
+
+  # The banner.sh contract under NO_COLOR or a pipe is an empty palette:
+  # colorize_log must pass the bytes through untouched, byte for byte.
+  unset C_RESET C_OK C_WARN C_ERR
+  colorize_log < "${CASE_HOME}/plain.txt" > "${CASE_HOME}/passthrough.txt"
+  cmp -s "${CASE_HOME}/plain.txt" "${CASE_HOME}/passthrough.txt" || {
+    echo "  FAIL: empty palette must be byte-identical passthrough" >&2
+    CASE_FAILED=1
+  }
+  finish_case
+}
+
+
 run_case "ollama-happy" case_ollama_happy
+run_case "queue-drain-colorize-log" case_queue_drain_colorize_log
 run_case "ollama-local-fail" case_ollama_local_fail
 run_case "ollama-cloud-fail" case_ollama_cloud_fail
 run_case "ollama-skip" case_ollama_skip

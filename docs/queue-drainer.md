@@ -356,6 +356,18 @@ newest log with its last 15 lines, and those same timestamps.
 Timestamps render as UTC `YYYY-MM-DD HH:MM`; anything the drainer
 cannot determine prints `unknown`.
 
+The log display paths share one colorizer. `logs` streams and `show`
+reprints its last 15 lines through the same rules: pass lines (`PASS`,
+`passed`, `✓`, a word-boundary `ok`) go green, warnings amber, errors
+(`error`, `FAIL`, `failed`, `✗`) red, diff lines tinted (`+` green,
+`-` red, `@@` dim), and a leading timestamp dims while the rest of its
+line keeps its own color — so a `130 passed, 0 failed` summary stays
+green while `10 failed` goes red. Coloring happens only at display
+time: the log file on disk and the Issue Artifact upload stay plain.
+It switches off with the rest of the color output — a pipe, a
+non-terminal, or `NO_COLOR` set — and `logs` keeps flushing per line,
+so the stream stays live while you follow it.
+
 Both `make` helpers and the underlying `factory queue-drain …`
 commands are one-shot; to keep a report on screen, `status`, `list`
 and `show` take `--watch`: after the first render the screen clears

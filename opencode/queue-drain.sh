@@ -143,6 +143,47 @@ die() {
   exit 1
 }
 
+# colorize_log is the one shared colorizer for every log display path —
+# cmd_logs (tail -f), cmd_show (last 15) and the failure-path tails. It
+# reads log lines on stdin and flushes after every line so `tail -f` stays
+# live. Colors reuse the banner.sh palette (C_ERR/C_WARN/C_OK), so the
+# output is plain exactly when that palette is empty — piped, NO_COLOR or
+# no banner.sh — and only at display time: the log file on disk and the
+# Issue Artifact upload are never touched. The pattern list is explicit:
+# a leading timestamp dims, diff lines get +/−/@@ colors, and whole-line
+# colors win in the order error → warn → pass, so a "failed" beats an
+# "ok" on the same line ("0 failed" with no bigger zero digit stays a
+# pass). Empty palette → passthrough, byte for byte.
+colorize_log() {
+  awk -v err="${C_ERR:-}" -v ok="${C_OK:-}" -v warn="${C_WARN:-}" -v reset="${C_RESET:-}" '
+  BEGIN {
+    dim = (reset == "") ? "" : "\033[90m"
+  }
+  {
+    line = $0
+    out = ""
+    if (match(line, /^([0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]([ T][0-9][0-9]:[0-9][0-9](:[0-9][0-9])?)?|[0-9][0-9]:[0-9][0-9]:[0-9][0-9])/)) {
+      out = dim substr(line, 1, RLENGTH) reset
+      line = substr(line, RLENGTH + 1)
+    }
+    if (line ~ /^@@/) {
+      line = dim line reset
+    } else if (line ~ /^\+/) {
+      line = ok line reset
+    } else if (line ~ /^-/) {
+      line = err line reset
+    } else if (line ~ /[Ee][Rr][Rr][Oo][Rr]|FAIL|✗/ || (line ~ /failed/ && line !~ /(^|[^1-9])0 failed/)) {
+      line = err line reset
+    } else if (line ~ /[Ww]arn|⚠/) {
+      line = warn line reset
+    } else if (line ~ /PASS|passed|(^|[^[:alnum:]_])ok([^[:alnum:]_]|$)|✓/) {
+      line = ok line reset
+    }
+    print out line
+    fflush()
+  }'
+}
+
 # check_prereqs fails fast when a tool the drainer needs is missing: the
 # timer must report the misconfiguration instead of failing silently on
 # the first gh call.
@@ -658,7 +699,7 @@ review_launch() {
       reason="the review session exited ${rc} — see ${log_file}"
     fi
     log "PR #${n} review failed: ${reason}"
-    tail -n 20 "${log_file}" 2>/dev/null || true
+    tail -n 20 "${log_file}" 2>/dev/null | colorize_log || true
     if [ -n "${closing}" ]; then
       review_blocked "${closing}" "${reason}"
     fi
@@ -895,7 +936,7 @@ cmd_run() {
       reason="the agent session exited ${rc} — see ${log_file}"
     fi
     log "issue #${n} failed: ${reason}"
-    tail -n 20 "${log_file}" 2>/dev/null || true
+    tail -n 20 "${log_file}" 2>/dev/null | colorize_log || true
     block_issue "${n}" "${reason}"
     return 0
   fi
@@ -1227,7 +1268,7 @@ cmd_logs() {
     die "no session logs yet in ${LOG_DIR}"
   fi
   log "tailing ${log_file} (Ctrl-C to stop)"
-  tail -f "${log_file}"
+  tail -f "${log_file}" | colorize_log
 }
 
 cmd_show() {
@@ -1283,7 +1324,7 @@ cmd_show() {
   tail_out="$(tail -n 15 -- "${log_file}" 2>/dev/null || true)"
   if [ -n "${tail_out}" ]; then
     printf 'last 15 lines:\n'
-    printf '%s\n' "${tail_out}" | while read -r line; do
+    printf '%s\n' "${tail_out}" | colorize_log | while read -r line; do
       printf '  %s\n' "${line}"
     done
   fi
