@@ -241,7 +241,7 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string))
 		}
 		say(fmt.Sprintf("queue-drain: issue #%s failed: %s\n", t.n, reason))
 		if tail := query("tail", "-n", "20", t.logFile); tail != "" {
-			say(tail + "\n")
+			say(colorizeLogText(tail, logColorsFor(e.Progress)) + "\n")
 		}
 		if err := blockIssue(e, repo, t.n, reason, note); err != nil {
 			return err
