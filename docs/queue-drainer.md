@@ -34,7 +34,7 @@ drainer (`internal/queuedrain/gh.go`).
 
 ```bash
 make queue-drain-install   # installs the service + timer, enables the timer
-make queue-drain-status    # timer state + queue counts
+make queue-drain-status    # timer state, next pass, queue counts
 ```
 
 `make queue-drain-install` runs `factory queue-drain install`: it
@@ -405,7 +405,7 @@ duplicating it.
 ## Operate
 
 ```bash
-make queue-drain-status    # timer state, last run result, queue counts
+make queue-drain-status    # timer state, next pass, queue counts + per-PR review lines
 journalctl --user -u 'opencode-queue-drain@*.service' -f   # the drainer's own lines
 journalctl --user -u 'opencode-queue-drain@*.service' -n 50 --no-pager
 ls ~/.local/share/factory/queue-drain/mlhamel--factory/logs/   # one log file per drained issue
@@ -420,6 +420,38 @@ when it drifted, and skips the whole section when the drainer is not
 installed (`SKIP_QUEUE_DRAIN=1`) — it also refreshes the signal
 responder's installed units the same way, never installing them (the
 responder is opt-in). `make status` has a `queue drain` row.
+
+The `queue drainer:` lines of `status` (timer + last run result, the
+label counts, installed/running) are unchanged. Everything the
+enrichment adds is read-only — it never advances the review watermark,
+never creates, writes or holds any lock (each slot lock is opened
+read-only and only given a brief non-blocking `flock` probe that is
+released immediately), and always exits 0 — and each piece degrades
+quietly when its input is missing. One `queue:` line joins what the
+timer and the review state reveal:
+
+```text
+queue: next pass at 10:25 (in 2 min); a pass is running now (3 sessions, started 10:31)
+```
+
+- Next pass parses `OnCalendar` from the installed
+  `opencode-queue-drain@<owner--repo>.timer` and counts down to the
+  next elapse. An inactive timer prints `no next pass (timer
+inactive)`; a missing timer or an unparseable calendar prints
+  nothing for this line.
+- Pass activity comes from the `queue-drain-slot-<n>.lock` files
+  (non-blocking `flock` probes) and the newest session log: a live
+  pass shows its session count and oldest start time, an idle drainer
+  with a log shows `last pass started HH:MM` (clocks are host-local,
+  `YYYY-MM-DD HH:MM` once a pass crosses midnight).
+- One line per open queue PR, sorted by number: `N new human
+comment(s), handled at the next pass` when comments arrived since
+  `review-state.json`'s watermark, `caught up (last review session
+HH:MM)` when the newest review session already covered them, plain
+  `caught up`, or `review in progress` when a review session is
+  alive right now. If `gh` fails for one PR (no token, no
+  credential), its line is `queue: PR #7 — ?` and the report still
+  exits 0.
 
 ## Observing the drainer
 

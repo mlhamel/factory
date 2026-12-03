@@ -53,6 +53,16 @@ func newestLogInDir(e *Env, n string) string {
 	return best
 }
 
+var sessionStampRe = regexp.MustCompile(`^issue-[0-9]+-([0-9]{8}-[0-9]{6})`)
+
+func sessionClock(path string) string {
+	m := sessionStampRe.FindStringSubmatch(filepath.Base(path))
+	if m == nil {
+		return ""
+	}
+	return m[1][9:11] + ":" + m[1][11:13]
+}
+
 func orEmpty(value, fallback string) string {
 	if value == "" {
 		return fallback

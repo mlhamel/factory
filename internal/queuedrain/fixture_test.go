@@ -338,7 +338,7 @@ func stubTailSleep(t *testing.T, dir string, flag string) {
 
 func stubPgrep(t *testing.T, dir string) {
 	t.Helper()
-	stubBin(t, dir, "pgrep", "if [ -n \"$PGREP_STUB_LOG\" ]; then echo \"pgrep $*\" >> \"$PGREP_STUB_LOG\"; fi\nn=\"$(printf '%s\\n' \"$2\" | sed -E 's/.*issue #([0-9]+).*/\\1/')\"\n[ -f \"${GH_STUB_DATA:?}/live-$n\" ] || exit 1")
+	stubBin(t, dir, "pgrep", "if [ -n \"$PGREP_STUB_LOG\" ]; then echo \"pgrep $*\" >> \"$PGREP_STUB_LOG\"; fi\nn=\"$(printf '%s\\n' \"$2\" | sed -E 's/.*issue #([0-9]+).*/\\1/')\"\n[ -f \"${GH_STUB_DATA:?}/live-$n\" ] && exit 0\nn2=\"$(printf '%s\\n' \"$2\" | sed -nE 's/.*pull request #([0-9]+) in .*/\\1/p')\"\n[ -n \"$n2\" ] && [ -f \"${GH_STUB_DATA:?}/live-$n2\" ] && exit 0\nexit 1")
 }
 
 func stubToken(t *testing.T, dir string) string {
