@@ -14,9 +14,11 @@ set -euo pipefail
 #   4. Director + wiring        (opencode/setup-director.sh; SKIP_DIRECTOR=1)
 #   5. packages                (apt/ on Debian/Ubuntu, homebrew/ via
 #                              `brew bundle` on macOS; SKIP_PACKAGES=1)
-#   6. ollama gateway + models (opencode/setup-ollama.sh; needs the packages
+#   6. pinned Go toolchain     (go/install.sh — needs the packages step's
+#                              curl; SKIP_GO=1)
+#   7. ollama gateway + models (opencode/setup-ollama.sh; needs the packages
 #                              step's python3; SKIP_OLLAMA=1)
-#   7. git hooks               (prek hook install using
+#   8. git hooks               (prek hook install using
 #                              .pre-commit-config.yaml — the CI prek checks
 #                              run locally at commit time; SKIP_HOOKS=1)
 #
@@ -36,6 +38,7 @@ if [ -f "${DIR}/banner.sh" ]; then . "${DIR}/banner.sh"; show_banner; fi
 # shellcheck source=versions.env
 . "${DIR}/versions.env"
 OPENCODE_VERSION="${OPENCODE_VERSION:?versions.env did not set OPENCODE_VERSION}"
+GO_VERSION="${GO_VERSION:?versions.env did not set GO_VERSION}"
 
 echo "=== factory bootstrap: ${DIR} ==="
 
@@ -142,7 +145,18 @@ else
   echo "[packages] no supported package manager (apt/homebrew) — skipping"
 fi
 
-# 6. ollama gateway ---------------------------------------------------------
+# 6. pinned Go toolchain -----------------------------------------------------
+# go.mod needs >= 1.26.0 and a host GOENV with GOSUMDB=off blocks Go's own
+# toolchain auto-download (issue #152): bootstrap the official tarball so
+# plain `go` works everywhere, not only inside make targets.
+if [ "${SKIP_GO:-0}" = "1" ]; then
+  echo "[go] SKIP_GO=1 — skipping Go toolchain install"
+else
+  echo "[go] installing pinned toolchain go${GO_VERSION} (GO_PREFIX/GO_BIN_DIR overrides supported)..."
+  "${DIR}/go/install.sh"
+fi
+
+# 7. ollama gateway ---------------------------------------------------------
 if [ "${SKIP_OLLAMA:-0}" = "1" ]; then
   echo "[ollama] SKIP_OLLAMA=1 — skipping ollama gateway setup"
 else
@@ -150,7 +164,7 @@ else
   "${DIR}/opencode/setup-ollama.sh"
 fi
 
-# 7. git hooks ---------------------------------------------------------------
+# 8. git hooks ---------------------------------------------------------------
 # Every local commit in this clone runs the same non-Go gates CI's prek job
 # enforces (markdown, shell, whitespace...); Go formatting stays the CI go
 # job's. Optional by design: prek may be absent, and a failed install only

@@ -5,15 +5,22 @@ rules live in `opencode/AGENTS.md`; these take precedence here.
 
 ## Go toolchain
 
-`go.mod` requires go 1.26.0. The system `go` (`/usr/bin/go`, 1.24.x) fails
-with an opaque toolchain-download error (`GOSUMDB=off` blocks the download)
-when sandboxed; the working 1.26.0 toolchain lives at `/usr/local/go/bin`.
+`go.mod` requires go 1.26.0. The distro `go` (`/usr/bin/go`, 1.24.x)
+cannot auto-download a newer toolchain when a host GOENV sets
+`GOSUMDB=off` + `GOPROXY=direct`, so the repo provisions its own pinned
+toolchain: `go/install.sh` installs the `versions.env` `GO_VERSION`
+(`setup.sh` runs it during bootstrap; `GO_PREFIX`/`GO_BIN_DIR` override
+the `/usr/local` defaults for sudo-less installs).
 
 - Run Go work through make: `make test`, `make lint` and `make build`
   prepend `/usr/local/go/bin` to PATH automatically when the resolved `go`
   is older than, broken against, or missing under the go.mod requirement.
 - Running `go` outside a make target: use
-  `PATH=/usr/local/go/bin:$PATH go test ./...`.
+  `PATH=/usr/local/go/bin:$PATH go test ./...`; with a custom `GO_PREFIX`
+  point PATH at `${GO_PREFIX}/bin` instead — the make shim only knows the
+  `/usr/local` default.
+- Bump the pin via `GO_VERSION` in `versions.env`; `FORCE_GO=1`
+  `go/install.sh` replaces an install already sitting at the old pin.
 
 ## Tests and lint
 

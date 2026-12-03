@@ -38,6 +38,7 @@ unset QUEUE_DRAIN_SNAPSHOT QUEUE_DRAIN_SCRIPT QUEUE_DRAIN_SNAPSHOT_PATH
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 FILTER="${1:-}"
 OPENCODE_PIN="$(. "${ROOT}/versions.env" >/dev/null 2>&1; printf '%s' "${OPENCODE_VERSION:-unknown}")"
+GO_PIN="$(. "${ROOT}/versions.env" >/dev/null 2>&1; printf '%s' "${GO_VERSION:-unknown}")"
 DIRECTOR_PIN="$(. "${ROOT}/versions.env" >/dev/null 2>&1; printf '%s' "${DIRECTOR_VERSION:-unknown}")"
 CANVAS_PIN="$(. "${ROOT}/versions.env" >/dev/null 2>&1; printf '%s' "${AGENT_CANVAS_VERSION:-unknown}")"
 export STUB_CANVAS_PIN="$CANVAS_PIN"
@@ -255,6 +256,27 @@ if [ "${STUB_LAND_DIRECTOR:-0}" = "1" ]; then
   echo "fake-director-installer landed ${D_PATH} at ${VER}" >> "$STUB_LOG"
 fi
 INSTALLER_EOF
+    exit 0
+    ;;
+  *"go.dev/dl/?mode=json"*)
+    # go/install.sh replay: the release manifest and the toolchain tarball
+    # both come from fixtures built by go_fixture; a missing -o dest or
+    # fixture fails the download the same way a network error would.
+    for arg in "$@"; do
+      if [ "${prev_arg:-}" = "-o" ]; then
+        cat "${STUB_GO_JSON:?STUB_GO_JSON fixture missing (go_fixture)}" > "${arg}"
+      fi
+      prev_arg="${arg}"
+    done
+    exit 0
+    ;;
+  *"go.dev/dl/"*)
+    for arg in "$@"; do
+      if [ "${prev_arg:-}" = "-o" ]; then
+        cat "${STUB_GO_TARBALL:?STUB_GO_TARBALL fixture missing (go_fixture)}" > "${arg}"
+      fi
+      prev_arg="${arg}"
+    done
     exit 0
     ;;
   *)
@@ -742,7 +764,7 @@ case_ollama_darwin_no_brew() {
 # --- setup.sh ---------------------------------------------------------------
 
 setup_env() {
-  SKIP_DIRECTOR=1 SKIP_PACKAGES=1 SKIP_OLLAMA=1 bash "${ROOT}/setup.sh" > "${CASE_HOME}/out.log" 2>&1
+  SKIP_GO=1 SKIP_DIRECTOR=1 SKIP_PACKAGES=1 SKIP_OLLAMA=1 bash "${ROOT}/setup.sh" > "${CASE_HOME}/out.log" 2>&1
 }
 
 case_setup_skip_pinned() {
@@ -783,7 +805,7 @@ case_setup_force() {
   stub_dpkg
   stub_sudo
   stub_opencode
-  FORCE_OPENCODE=1 SKIP_DIRECTOR=1 SKIP_PACKAGES=1 SKIP_OLLAMA=1 bash "${ROOT}/setup.sh" > "${CASE_HOME}/out.log" 2>&1
+  FORCE_OPENCODE=1 SKIP_GO=1 SKIP_DIRECTOR=1 SKIP_PACKAGES=1 SKIP_OLLAMA=1 bash "${ROOT}/setup.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "force path exits 0"
   check_contains "${STUB_LOG}" "fake-opencode-installer args: --version ${OPENCODE_PIN}" "installer receives the pinned version"
@@ -815,7 +837,7 @@ case_setup_skip_opencode() {
   stub_dpkg
   stub_sudo
   stub_opencode
-  SKIP_OPENCODE=1 SKIP_DIRECTOR=1 SKIP_PACKAGES=1 SKIP_OLLAMA=1 bash "${ROOT}/setup.sh" > "${CASE_HOME}/out.log" 2>&1
+  SKIP_GO=1 SKIP_OPENCODE=1 SKIP_DIRECTOR=1 SKIP_PACKAGES=1 SKIP_OLLAMA=1 bash "${ROOT}/setup.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "SKIP_OPENCODE=1 exits 0"
   check_contains "${CASE_HOME}/out.log" "SKIP_OPENCODE=1" "skip message"
@@ -824,19 +846,24 @@ case_setup_skip_opencode() {
 }
 
 # --- setup.sh SKIP_* guards -------------------------------------------------
-# setup.sh must honor SKIP_DIRECTOR/SKIP_OLLAMA itself instead of relying
-# on the sub-scripts: it invokes them directly, so a guard that only lives
-# in the sub-script never runs when setup.sh skips the call. These cases
-# run setup.sh from a scratch repo tree whose sub-scripts are markers that
-# log their invocation and fail — proving setup.sh never calls them.
+# setup.sh must honor SKIP_GO/SKIP_DIRECTOR/SKIP_OLLAMA itself instead of
+# relying on the sub-scripts: it invokes them directly, so a guard that only
+# lives in the sub-script never runs when setup.sh skips the call. These
+# cases run setup.sh from a scratch repo tree whose sub-scripts are markers
+# that log their invocation and fail — proving setup.sh never calls them.
 
 setup_skip_repo() {
   local repo="${CASE_HOME}/repo"
-  mkdir -p "${repo}/opencode"
+  mkdir -p "${repo}/opencode" "${repo}/go"
   cp "${ROOT}/versions.env" "${repo}/versions.env"
   cp "${ROOT}/setup.sh" "${repo}/setup.sh"
   cp "${ROOT}/opencode/install.sh" "${repo}/opencode/install.sh"
   cp "${ROOT}/opencode/opencode.json" "${repo}/opencode/opencode.json"
+  cat > "${repo}/go/install.sh" <<'MARKER_EOF'
+#!/bin/sh
+echo "marker-go invoked" >> "$STUB_LOG"
+exit 1
+MARKER_EOF
   cat > "${repo}/opencode/setup-director.sh" <<'MARKER_EOF'
 #!/bin/sh
 echo "marker-director invoked" >> "$STUB_LOG"
@@ -847,7 +874,7 @@ MARKER_EOF
 echo "marker-ollama invoked" >> "$STUB_LOG"
 exit 1
 MARKER_EOF
-  chmod +x "${repo}/opencode/setup-director.sh" "${repo}/opencode/setup-ollama.sh"
+  chmod +x "${repo}/go/install.sh" "${repo}/opencode/setup-director.sh" "${repo}/opencode/setup-ollama.sh"
 }
 
 case_setup_skip_both() {
@@ -857,12 +884,14 @@ case_setup_skip_both() {
   stub_sudo
   stub_opencode
   setup_skip_repo
-  SKIP_DIRECTOR=1 SKIP_PACKAGES=1 SKIP_OLLAMA=1 bash "${CASE_HOME}/repo/setup.sh" > "${CASE_HOME}/out.log" 2>&1
+  SKIP_GO=1 SKIP_DIRECTOR=1 SKIP_PACKAGES=1 SKIP_OLLAMA=1 bash "${CASE_HOME}/repo/setup.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "both SKIP exit 0"
+  check_contains "${CASE_HOME}/out.log" "[go] SKIP_GO=1" "go skip message from setup.sh itself"
   check_contains "${CASE_HOME}/out.log" "[director] SKIP_DIRECTOR=1" "director skip message from setup.sh itself"
   check_contains "${CASE_HOME}/out.log" "[ollama] SKIP_OLLAMA=1" "ollama skip message from setup.sh itself"
   check_contains "${CASE_HOME}/out.log" "bootstrap complete" "bootstrap completes"
+  check_not_contains "${STUB_LOG}" "marker-go invoked" "go sub-script not invoked"
   check_not_contains "${STUB_LOG}" "marker-director invoked" "director sub-script not invoked"
   check_not_contains "${STUB_LOG}" "marker-ollama invoked" "ollama sub-script not invoked"
   finish_case
@@ -890,13 +919,33 @@ case_setup_skip_director_only() {
   stub_sudo
   stub_opencode
   setup_skip_repo
-  SKIP_DIRECTOR=1 SKIP_PACKAGES=1 bash "${CASE_HOME}/repo/setup.sh" > "${CASE_HOME}/out.log" 2>&1
+  SKIP_GO=1 SKIP_DIRECTOR=1 SKIP_PACKAGES=1 bash "${CASE_HOME}/repo/setup.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc_nonzero "${rc}" "ollama marker failure aborts setup.sh"
+  check_contains "${CASE_HOME}/out.log" "[go] SKIP_GO=1" "go skip message"
   check_contains "${CASE_HOME}/out.log" "[director] SKIP_DIRECTOR=1" "director skip message"
   check_not_contains "${CASE_HOME}/out.log" "bootstrap complete" "bootstrap does not complete"
+  check_not_contains "${STUB_LOG}" "marker-go invoked" "go sub-script not invoked"
   check_not_contains "${STUB_LOG}" "marker-director invoked" "director sub-script not invoked"
   check_contains "${STUB_LOG}" "marker-ollama invoked" "ollama sub-script invoked without SKIP_OLLAMA"
+  finish_case
+}
+
+case_setup_no_skip_calls_go() {
+  new_case
+  stub_curl
+  stub_dpkg
+  stub_sudo
+  stub_opencode
+  setup_skip_repo
+  # SKIP_GO is the only missing guard in this invocation: after the skipped
+  # Director and packages steps, setup.sh must reach the go step itself.
+  SKIP_DIRECTOR=1 SKIP_PACKAGES=1 bash "${CASE_HOME}/repo/setup.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc_nonzero "${rc}" "go marker failure aborts setup.sh"
+  check_contains "${STUB_LOG}" "marker-go invoked" "go sub-script invoked without SKIP_GO"
+  check_not_contains "${STUB_LOG}" "marker-ollama invoked" "ollama sub-script not reached after go failure"
+  check_not_contains "${CASE_HOME}/out.log" "bootstrap complete" "bootstrap does not complete"
   finish_case
 }
 
@@ -911,7 +960,7 @@ case_setup_packages_darwin() {
   stub_opencode
   stub_uname
   stub_brew
-  STUB_UNAME_S=Darwin SKIP_DIRECTOR=1 SKIP_OLLAMA=1 bash "${ROOT}/setup.sh" > "${CASE_HOME}/out.log" 2>&1
+  STUB_UNAME_S=Darwin SKIP_GO=1 SKIP_DIRECTOR=1 SKIP_OLLAMA=1 bash "${ROOT}/setup.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "darwin packages path exits 0"
   check_contains "${STUB_LOG}" "brew bundle --file=${ROOT}/homebrew/Brewfile" "brew bundle called with the repo Brewfile"
@@ -929,7 +978,7 @@ case_setup_packages_darwin_no_brew() {
   stub_sudo
   stub_opencode
   stub_uname
-  STUB_UNAME_S=Darwin SKIP_DIRECTOR=1 SKIP_OLLAMA=1 bash "${ROOT}/setup.sh" > "${CASE_HOME}/out.log" 2>&1
+  STUB_UNAME_S=Darwin SKIP_GO=1 SKIP_DIRECTOR=1 SKIP_OLLAMA=1 bash "${ROOT}/setup.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "darwin without brew exits 0"
   check_contains "${CASE_HOME}/out.log" "WARN Homebrew not found" "warns Homebrew is missing"
@@ -946,7 +995,7 @@ case_setup_packages_darwin_bundle_fail() {
   stub_opencode
   stub_uname
   stub_brew
-  STUB_UNAME_S=Darwin STUB_BREW_BUNDLE_RC=1 SKIP_DIRECTOR=1 SKIP_OLLAMA=1 bash "${ROOT}/setup.sh" > "${CASE_HOME}/out.log" 2>&1
+  STUB_UNAME_S=Darwin STUB_BREW_BUNDLE_RC=1 SKIP_GO=1 SKIP_DIRECTOR=1 SKIP_OLLAMA=1 bash "${ROOT}/setup.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "failed bundle does not abort the bootstrap"
   check_contains "${CASE_HOME}/out.log" "WARN brew bundle failed" "warns the bundle failed"
@@ -962,11 +1011,203 @@ case_setup_packages_darwin_skip() {
   stub_opencode
   stub_uname
   stub_brew
-  STUB_UNAME_S=Darwin SKIP_PACKAGES=1 SKIP_DIRECTOR=1 SKIP_OLLAMA=1 bash "${ROOT}/setup.sh" > "${CASE_HOME}/out.log" 2>&1
+  STUB_UNAME_S=Darwin SKIP_PACKAGES=1 SKIP_GO=1 SKIP_DIRECTOR=1 SKIP_OLLAMA=1 bash "${ROOT}/setup.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "SKIP_PACKAGES=1 exits 0 on Darwin"
   check_contains "${CASE_HOME}/out.log" "SKIP_PACKAGES=1" "skip message"
   check_not_contains "${STUB_LOG}" "brew bundle" "no bundle attempted when skipped"
+  finish_case
+}
+
+# --- go/install.sh + setup.sh go step ---------------------------------------
+
+# Fixture for the go.dev downloads: a fake Go distribution (VERSION file +
+# stub tools) and the release-manifest slice pinning its sha256. The digest
+# is computed from the real tarball bytes, so go/install.sh's checksum step
+# sees a genuine match — and a genuine mismatch when a case doctors the
+# JSON. STUB_GO_PLATFORM (default linux-amd64) retargets the filename for
+# the Darwin simulation.
+go_fixture() {
+  STUB_GO_PLATFORM="${STUB_GO_PLATFORM:-linux-amd64}"
+  local root="${CASE_HOME}/go-fixture" sha
+  mkdir -p "${root}/go/bin"
+  printf 'go%s\n' "${GO_PIN}" > "${root}/go/VERSION"
+  for tool in go gofmt; do
+    printf '#!/bin/sh\necho "fixture-%s $*"\n' "${tool}" > "${root}/go/bin/${tool}"
+    chmod +x "${root}/go/bin/${tool}"
+  done
+  STUB_GO_TARBALL="${CASE_HOME}/go${GO_PIN}.tar.gz"
+  tar -C "${root}" -czf "${STUB_GO_TARBALL}" go
+  sha="$(sha256sum "${STUB_GO_TARBALL}" | awk '{print $1}')"
+  STUB_GO_JSON="${CASE_HOME}/dl.json"
+  printf '[{"files":[{"filename":"go%s.%s.tar.gz","sha256":"%s"}]}]\n' \
+    "${GO_PIN}" "${STUB_GO_PLATFORM}" "${sha}" > "${STUB_GO_JSON}"
+  export STUB_GO_TARBALL STUB_GO_JSON
+}
+
+case_go_install_happy() {
+  new_case
+  stub_curl
+  stub_sudo
+  go_fixture
+  GO_VERSION="${GO_PIN}" GO_PREFIX="${CASE_HOME}/go" GO_BIN_DIR="${CASE_HOME}/bin" \
+    bash "${ROOT}/go/install.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "fresh install exits 0"
+  check_contains "${CASE_HOME}/out.log" "installed ${GO_PIN} at ${CASE_HOME}/go" "install reports the prefix"
+  check_contains "${CASE_HOME}/out.log" "done: go${GO_PIN} at ${CASE_HOME}/go" "post-install version reads the new tree"
+  check_contains "${STUB_LOG}" "go.dev/dl/?mode=json" "release manifest fetched"
+  check_contains "${STUB_LOG}" "dl/go${GO_PIN}.linux-amd64.tar.gz" "pinned tarball downloaded"
+  check_contains "${CASE_HOME}/go/VERSION" "go${GO_PIN}" "VERSION file carries the pin"
+  if [ ! -L "${CASE_HOME}/bin/go" ] || [ ! -L "${CASE_HOME}/bin/gofmt" ]; then
+    echo "  FAIL: PATH symlinks created" >&2
+    CASE_FAILED=1
+  fi
+  "${CASE_HOME}/bin/go" version > "${CASE_HOME}/go-version.txt" 2>&1
+  check_contains "${CASE_HOME}/go-version.txt" "fixture-go version" "symlink runs the installed go"
+  finish_case
+}
+
+case_go_install_idempotent_force() {
+  new_case
+  stub_curl
+  stub_sudo
+  go_fixture
+  GO_VERSION="${GO_PIN}" GO_PREFIX="${CASE_HOME}/go" GO_BIN_DIR="${CASE_HOME}/bin" \
+    bash "${ROOT}/go/install.sh" > "${CASE_HOME}/out1.log" 2>&1
+  check_rc 0 "$?" "first install exits 0"
+  GO_VERSION="${GO_PIN}" GO_PREFIX="${CASE_HOME}/go" GO_BIN_DIR="${CASE_HOME}/bin" \
+    bash "${ROOT}/go/install.sh" > "${CASE_HOME}/out2.log" 2>&1
+  check_rc 0 "$?" "reinstall at the pin exits 0"
+  check_contains "${CASE_HOME}/out2.log" "already at go${GO_PIN} — skipping install" "pin version short-circuits"
+  check_not_contains "${CASE_HOME}/out2.log" "installed ${GO_PIN} at" "no reinstall at the pin"
+  GO_VERSION="${GO_PIN}" FORCE_GO=1 GO_PREFIX="${CASE_HOME}/go" GO_BIN_DIR="${CASE_HOME}/bin" \
+    bash "${ROOT}/go/install.sh" > "${CASE_HOME}/out3.log" 2>&1
+  check_rc 0 "$?" "FORCE_GO reinstall exits 0"
+  check_contains "${CASE_HOME}/out3.log" "replacing go${GO_PIN} with go${GO_PIN}" "FORCE_GO notes the replacement"
+  check_contains "${CASE_HOME}/out3.log" "installed ${GO_PIN} at" "FORCE_GO installs again"
+  finish_case
+}
+
+case_go_install_sha_mismatch() {
+  new_case
+  stub_curl
+  stub_sudo
+  go_fixture
+  printf '[{"files":[{"filename":"go%s.linux-amd64.tar.gz","sha256":"%064d"}]}]\n' "${GO_PIN}" 0 \
+    > "${STUB_GO_JSON}"
+  GO_VERSION="${GO_PIN}" GO_PREFIX="${CASE_HOME}/go" GO_BIN_DIR="${CASE_HOME}/bin" \
+    bash "${ROOT}/go/install.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc_nonzero "${rc}" "checksum mismatch aborts"
+  check_contains "${CASE_HOME}/out.log" "checksum mismatch" "mismatch is reported"
+  check_not_contains "${CASE_HOME}/out.log" "installed ${GO_PIN} at" "nothing installed"
+  if [ -e "${CASE_HOME}/go" ]; then
+    echo "  FAIL: no go prefix directory after a failed checksum" >&2
+    CASE_FAILED=1
+  fi
+  finish_case
+}
+
+case_go_install_dry_run() {
+  new_case
+  stub_curl
+  stub_sudo
+  go_fixture
+  GO_VERSION="${GO_PIN}" GO_PREFIX="${CASE_HOME}/go" GO_BIN_DIR="${CASE_HOME}/bin" \
+    bash "${ROOT}/go/install.sh" --dry-run > "${CASE_HOME}/out1.log" 2>&1
+  check_rc 0 "$?" "dry-run exits 0"
+  check_contains "${CASE_HOME}/out1.log" "curl -fsSL --retry 3 -o <tmp>/go${GO_PIN}.linux-amd64.tar.gz" "plan shows the tarball URL"
+  check_contains "${CASE_HOME}/out1.log" "sha256 check of <tmp>/go${GO_PIN}.linux-amd64.tar.gz" "plan shows the checksum step"
+  check_contains "${CASE_HOME}/out1.log" "ln -sfn ${CASE_HOME}/go/bin/go ${CASE_HOME}/bin/go" "plan shows the PATH symlink"
+  check_not_contains "${STUB_LOG}" "go.dev" "dry-run fetches nothing"
+  if [ -e "${CASE_HOME}/go" ]; then
+    echo "  FAIL: dry-run installed nothing" >&2
+    CASE_FAILED=1
+  fi
+  GO_VERSION="${GO_PIN}" GO_PREFIX="${CASE_HOME}/go" GO_BIN_DIR="${CASE_HOME}/bin" \
+    bash "${ROOT}/go/install.sh" > "${CASE_HOME}/out2.log" 2>&1
+  check_rc 0 "$?" "real install after the dry run exits 0"
+  GO_VERSION="${GO_PIN}" GO_PREFIX="${CASE_HOME}/go" GO_BIN_DIR="${CASE_HOME}/bin" \
+    bash "${ROOT}/go/install.sh" --dry-run > "${CASE_HOME}/out3.log" 2>&1
+  check_rc 0 "$?" "dry-run at the pin exits 0"
+  check_contains "${CASE_HOME}/out3.log" "# ${CASE_HOME}/go is go${GO_PIN} — download/install would be skipped" "dry-run reports the skip"
+  finish_case
+}
+
+case_go_install_darwin() {
+  new_case
+  stub_curl
+  stub_sudo
+  stub_uname
+  STUB_GO_PLATFORM=darwin-arm64 go_fixture
+  GO_VERSION="${GO_PIN}" STUB_UNAME_S=Darwin STUB_UNAME_M=arm64 \
+    GO_PREFIX="${CASE_HOME}/go" GO_BIN_DIR="${CASE_HOME}/bin" \
+    bash "${ROOT}/go/install.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "darwin install exits 0"
+  check_contains "${STUB_LOG}" "dl/go${GO_PIN}.darwin-arm64.tar.gz" "darwin tarball name from uname"
+  check_contains "${CASE_HOME}/out.log" "installed ${GO_PIN} at ${CASE_HOME}/go" "darwin install lands the toolchain"
+  finish_case
+}
+
+case_go_skip_install_symlinks() {
+  new_case
+  stub_curl
+  stub_sudo
+  GO_VERSION="${GO_PIN}" GO_SKIP_INSTALL=1 GO_PREFIX="${CASE_HOME}/go" GO_BIN_DIR="${CASE_HOME}/bin" \
+    bash "${ROOT}/go/install.sh" > "${CASE_HOME}/out1.log" 2>&1
+  check_rc 0 "$?" "GO_SKIP_INSTALL with nothing installed exits 0"
+  check_contains "${CASE_HOME}/out1.log" "symlinks only" "missing prefix warns about symlinks only"
+  check_not_contains "${STUB_LOG}" "go.dev" "GO_SKIP_INSTALL downloads nothing"
+  if [ ! -L "${CASE_HOME}/bin/go" ]; then
+    echo "  FAIL: PATH symlink still written with GO_SKIP_INSTALL" >&2
+    CASE_FAILED=1
+  fi
+  mkdir -p "${CASE_HOME}/go"
+  printf 'go%s\n' "${GO_PIN}" > "${CASE_HOME}/go/VERSION"
+  GO_VERSION="${GO_PIN}" GO_SKIP_INSTALL=1 GO_PREFIX="${CASE_HOME}/go" GO_BIN_DIR="${CASE_HOME}/bin" \
+    bash "${ROOT}/go/install.sh" > "${CASE_HOME}/out2.log" 2>&1
+  check_rc 0 "$?" "GO_SKIP_INSTALL at the pin exits 0"
+  check_not_contains "${CASE_HOME}/out2.log" "WARN" "no warning when the prefix already matches"
+  finish_case
+}
+
+case_go_bin_dir_none() {
+  new_case
+  stub_curl
+  stub_sudo
+  go_fixture
+  GO_VERSION="${GO_PIN}" GO_BIN_DIR=none GO_PREFIX="${CASE_HOME}/go" \
+    bash "${ROOT}/go/install.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "GO_BIN_DIR=none install exits 0"
+  check_contains "${CASE_HOME}/out.log" "GO_BIN_DIR=none — skipping PATH symlinks" "none reports the skip"
+  check_contains "${CASE_HOME}/out.log" "installed ${GO_PIN} at" "toolchain still installs"
+  if [ -e "${CASE_HOME}/bin" ]; then
+    echo "  FAIL: no bin directory with GO_BIN_DIR=none" >&2
+    CASE_FAILED=1
+  fi
+  finish_case
+}
+
+case_setup_go_toolchain() {
+  new_case
+  PATH="$(path_without opencode)"
+  export PATH
+  stub_curl
+  stub_dpkg
+  stub_sudo
+  go_fixture
+  GO_VERSION="${GO_PIN}" GO_PREFIX="${CASE_HOME}/go" GO_BIN_DIR="${CASE_HOME}/bin" \
+    SKIP_DIRECTOR=1 SKIP_PACKAGES=1 SKIP_OLLAMA=1 \
+    bash "${ROOT}/setup.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "bootstrap with the go step exits 0"
+  check_contains "${CASE_HOME}/out.log" "installing pinned toolchain go${GO_PIN}" "setup runs the go step"
+  check_contains "${CASE_HOME}/out.log" "installed ${GO_PIN} at ${CASE_HOME}/go" "toolchain lands under GO_PREFIX"
+  check_contains "${CASE_HOME}/go/VERSION" "go${GO_PIN}" "pinned VERSION installed"
+  check_contains "${CASE_HOME}/out.log" "bootstrap complete" "bootstrap completes"
   finish_case
 }
 
@@ -3128,7 +3369,7 @@ case_exec_bits() {
   # the worktree — executable in git iff executable on disk; scripts
   # outside test/ and eval/ may be invoked directly (make rules and
   # setup.sh run scripts straight from the repo) and must be tracked
-  # 100755. 25 tracked scripts today; the floor catches
+  # 100755. 26 tracked scripts today; the floor catches
   # a silently broken discovery rather than passing vacuously.
   local f first mode ux gx found=0
   while IFS= read -r f; do
@@ -4287,11 +4528,20 @@ run_case "setup-fresh" case_setup_fresh
 run_case "setup-skip-opencode" case_setup_skip_opencode
 run_case "setup-skip-both" case_setup_skip_both
 run_case "setup-no-skip-calls-director" case_setup_no_skip_calls_director
+run_case "setup-no-skip-calls-go" case_setup_no_skip_calls_go
 run_case "setup-skip-director-only" case_setup_skip_director_only
 run_case "setup-packages-darwin" case_setup_packages_darwin
 run_case "setup-packages-darwin-no-brew" case_setup_packages_darwin_no_brew
 run_case "setup-packages-darwin-bundle-fail" case_setup_packages_darwin_bundle_fail
 run_case "setup-packages-darwin-skip" case_setup_packages_darwin_skip
+run_case "go-install-happy" case_go_install_happy
+run_case "go-install-idempotent-force" case_go_install_idempotent_force
+run_case "go-install-sha-mismatch" case_go_install_sha_mismatch
+run_case "go-install-dry-run" case_go_install_dry_run
+run_case "go-install-darwin" case_go_install_darwin
+run_case "go-skip-install-symlinks" case_go_skip_install_symlinks
+run_case "go-bin-dir-none" case_go_bin_dir_none
+run_case "setup-go-toolchain" case_setup_go_toolchain
 run_case "director-skip-pinned" case_director_skip_pinned
 run_case "director-drift" case_director_drift
 run_case "director-force-reinstall" case_director_force_reinstall

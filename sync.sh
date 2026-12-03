@@ -114,12 +114,12 @@ check_canvas() {
 
 fix_opencode() {
   echo "[opencode] aligning to ${OPENCODE_VERSION} (FORCE_OPENCODE=1; isolated from the other components)..."
-  SKIP_DIRECTOR=1 SKIP_PACKAGES=1 SKIP_OLLAMA=1 FORCE_OPENCODE=1 bash "${ROOT}/setup.sh"
+  SKIP_DIRECTOR=1 SKIP_PACKAGES=1 SKIP_OLLAMA=1 SKIP_GO=1 FORCE_OPENCODE=1 bash "${ROOT}/setup.sh"
 }
 
 fix_director() {
   echo "[director] aligning to ${DIRECTOR_VERSION} (FORCE_DIRECTOR=1)..."
-  SKIP_OPENCODE=1 SKIP_PACKAGES=1 SKIP_OLLAMA=1 FORCE_DIRECTOR=1 bash "${ROOT}/setup.sh"
+  SKIP_OPENCODE=1 SKIP_PACKAGES=1 SKIP_OLLAMA=1 SKIP_GO=1 FORCE_DIRECTOR=1 bash "${ROOT}/setup.sh"
 }
 
 fix_canvas() {
