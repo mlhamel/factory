@@ -514,6 +514,34 @@ bash opencode/queue-drain.sh clean --apply   # relabel + comment for real
 (`QUEUE_DRAIN_LOCK_FILE`), so a `clean --apply` while a pass is
 running skips with a note instead of racing it.
 
+## Resume a blocked issue
+
+Requeueing a `needs-human` issue after answering its report used to be
+a bare label swap by hand. The drainer has a verb for it:
+
+```bash
+factory queue-drain resume <issue-number> [MESSAGE…]
+# make queue-drain-resume N=95 MESSAGE="the e2e fix landed, rerun them"
+```
+
+It refuses anything that is not an open `needs-human` issue, each with
+its reason: closed, already `agent-ready`, still claimed by a live
+session (`agent-working`), finished (`agent-done`), or blocked on
+something else entirely (label missing). With a message it relabels
+`needs-human` → `agent-ready` and appends a
+`## Note for the retry (<UTC stamp>, operator)` section carrying the
+message to the END of the issue body — the body, not a comment: the
+retry session's prompt is built from the body, so a comment would go
+unseen. Without a message it only relabels and says so. Like every
+drainer verb the command is pure GitHub-side work: no drain lock, no
+worktree, no checkout — the flip takes effect when the next pass's
+claim sweep reads the label. Either way it leaves ONE audit comment on the
+issue ("relabeled `needs-human` → `agent-ready`; retry note appended
+to the body" / "no retry note (no message given)") and one
+`issue-<N>-<stamp>-resume.log` next to the session logs.
+`--dry-run` prints the plan — what would be relabeled, what note
+would be appended — and writes nothing, not even a log file.
+
 ## Knobs
 
 | Variable                                                  | Default                                                                 | Meaning                                                                                                                   |

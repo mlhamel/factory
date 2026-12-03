@@ -72,9 +72,13 @@ on the open queue PRs the same way (see `docs/queue-drainer.md`,
 operate the drainer with
 `make queue-drain-install / queue-drain-status / queue-drain` and
 observe it with `make queue-drain-list / queue-drain-logs /
-queue-drain-show` (see `docs/queue-drainer.md`). The App has `issues:
-read` + `issues: write`, so an agent session can read, claim, and
-label issues itself (`gh-app-token gh issue ...`).
+queue-drain-show` (see `docs/queue-drainer.md`); hand a human-blocked
+issue back to the queue with `make queue-drain-resume N=<n>
+[MESSAGE="…"]` — relabels `needs-human` → `agent-ready`, and with a
+message appends it as a retry note to the end of the issue body
+(`docs/queue-drainer.md`, "Resume a blocked issue"). The App has
+`issues: read` + `issues: write`, so an agent session can read, claim,
+and label issues itself (`gh-app-token gh issue ...`).
 
 ## Tests
 

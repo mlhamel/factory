@@ -53,7 +53,7 @@ func TestCleanApplyRelabelsNeedsHuman(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := fmt.Sprintf("queue-drain: reap: issue #51 relabeled needs-human (quiet since %s) — relabel it agent-ready to retry\n", utcMinute(claim))
+	want := fmt.Sprintf("queue-drain: reap: issue #51 relabeled needs-human (quiet since %s) — retry with: factory queue-drain resume 51 (or relabel it agent-ready)\n", utcMinute(claim))
 	if out != want {
 		t.Fatalf("output:\nwant: %q\ngot:  %q", want, out)
 	}
@@ -63,7 +63,7 @@ func TestCleanApplyRelabelsNeedsHuman(t *testing.T) {
 	}
 	for _, wantLine := range []string{
 		"gh issue edit 51 --repo mlhamel/factory --remove-label agent-working --add-label needs-human",
-		fmt.Sprintf("gh issue comment 51 --repo mlhamel/factory --body Queue drainer reap: session gone, claim comment since %s — relabel `agent-ready` to retry", utcMinute(claim)),
+		fmt.Sprintf("gh issue comment 51 --repo mlhamel/factory --body Queue drainer reap: session gone, claim comment since %s — retry with factory queue-drain resume 51 (or relabel `agent-ready`)", utcMinute(claim)),
 	} {
 		if !containsLine(ghLog, wantLine) {
 			t.Fatalf("gh invocation log missing %q; log:\n%s", wantLine, ghLog)
@@ -92,7 +92,7 @@ func TestCleanApplyLogEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := fmt.Sprintf("queue-drain: reap: issue #41 relabeled needs-human (quiet since %s) — relabel it agent-ready to retry\n", utcMinute(stale))
+	want := fmt.Sprintf("queue-drain: reap: issue #41 relabeled needs-human (quiet since %s) — retry with: factory queue-drain resume 41 (or relabel it agent-ready)\n", utcMinute(stale))
 	if out != want {
 		t.Fatalf("output:\nwant: %q\ngot:  %q", want, out)
 	}
@@ -102,7 +102,7 @@ func TestCleanApplyLogEvidence(t *testing.T) {
 	}
 	for _, wantLine := range []string{
 		"gh issue edit 41 --repo mlhamel/factory --remove-label agent-working --add-label needs-human",
-		fmt.Sprintf("gh issue comment 41 --repo mlhamel/factory --body Queue drainer reap: session gone, log quiet since %s — relabel `agent-ready` to retry", utcMinute(stale)),
+		fmt.Sprintf("gh issue comment 41 --repo mlhamel/factory --body Queue drainer reap: session gone, log quiet since %s — retry with factory queue-drain resume 41 (or relabel `agent-ready`)", utcMinute(stale)),
 	} {
 		if !containsLine(ghLog, wantLine) {
 			t.Fatalf("gh invocation log missing %q; log:\n%s", wantLine, ghLog)

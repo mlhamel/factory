@@ -34,6 +34,24 @@
 # example: factory queue-drain review 42
 # @cmd:review-end
 
+# @cmd:resume-begin
+# usage: factory queue-drain resume <issue-number> [MESSAGE…]
+#
+# The retry handle for a blocked task (manual): relabels the open
+# issue's `needs-human` back to `agent-ready` so the next pass picks it
+# up, and — with a message — appends a timestamped `## Note for the
+# retry (<UTC stamp>, operator)` section to the END of the issue body.
+# The note goes in the body because a drain session is fed the body,
+# not the comments. Append-only: existing body text and checkboxes are
+# kept byte-for-byte. Pure GitHub-side: no working tree needed.
+# arguments: <issue-number> — required; MESSAGE… — optional, becomes the note
+# options: --dry-run — print the planned label flip and the body edit
+#   (diff-style) and do nothing
+# env: QUEUE_DRAIN_REPO, QUEUE_DRAIN_LOG_DIR, QUEUE_DRAIN_GH_APP_TOKEN
+# example: factory queue-drain resume 95 "rerun after the flaky e2e"
+# example: make queue-drain-resume N=95 MESSAGE="rerun after the flaky e2e"
+# @cmd:resume-end
+
 # @cmd:install-begin
 # usage: factory queue-drain install
 #
