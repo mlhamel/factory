@@ -3671,7 +3671,7 @@ extract_colorize_log() {
 case_queue_drain_colorize_log() {
   new_case
   extract_colorize_log > "${CASE_HOME}/colorize_fn.sh"
-  # shellcheck disable=SC1090
+  # shellcheck source=/dev/null
   . "${CASE_HOME}/colorize_fn.sh"
 
   local esc dim rc
