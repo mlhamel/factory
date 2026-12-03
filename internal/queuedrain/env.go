@@ -12,9 +12,9 @@ import (
 )
 
 const (
-	serviceTemplateName     = "opencode-queue-drain@.service"
-	timerTemplateName       = "opencode-queue-drain@.timer"
-	reviewWatchServiceTempl = "opencode-queue-drain-review-watch@.service"
+	serviceTemplateName = "opencode-queue-drain@.service"
+	timerTemplateName   = "opencode-queue-drain@.timer"
+	respondServiceTempl = "opencode-queue-drain-respond@.service"
 )
 
 const (
@@ -22,9 +22,9 @@ const (
 	notRunningLine   = "queue drainer: not running — re-run: make queue-drain-install"
 	runningLine      = "queue drainer: running (a pass every 5 minutes)"
 
-	watchNotInstalledLine = "review watcher: not installed — re-run: make queue-drain-watch-install"
-	watchNotRunningLine   = "review watcher: not running — re-run: make queue-drain-watch-install"
-	watchRunningLine      = "review watcher: running (a check ~every 60 seconds)"
+	respondNotInstalledLine = "queue-drain respond: not installed — re-run: make queue-drain-respond-install"
+	respondNotRunningLine   = "queue-drain respond: not running — re-run: make queue-drain-respond-install"
+	respondRunningLine      = "queue-drain respond: running (a listen pass ~every 60 seconds)"
 )
 
 type Labels struct {
@@ -53,10 +53,13 @@ type Env struct {
 	Pgrep              string
 	StaleMinutes       string
 	TimeoutSeconds     string
-	ReviewWatchSeconds string
+	WatchSeconds       string
+	Signals            string
 	Model              string
 	BotUser            string
 	ReviewStateFile    string
+	CIStateFile        string
+	ConflictsStateFile string
 	DefaultBranch      string
 	Labels             Labels
 	Progress           io.Writer
@@ -72,15 +75,46 @@ func (e *Env) timeoutSeconds() string {
 	return e.TimeoutSeconds
 }
 
-// watchSeconds is the sleep between watcher ticks (seconds): the
-// QUEUE_DRAIN_REVIEW_WATCH_SECONDS override, else 60. Kept at 10 or
-// more so a hot loop can never hammer GitHub.
+// watchSeconds is the sleep between respond ticks (seconds): the
+// QUEUE_DRAIN_WATCH_SECONDS override (the legacy REVIEW_WATCH_SECONDS
+// name still works), else 60. Kept at 10 or more so a hot loop can
+// never hammer GitHub.
 func (e *Env) watchSeconds() int {
-	n, err := strconv.Atoi(strings.TrimSpace(e.ReviewWatchSeconds))
+	n, err := strconv.Atoi(strings.TrimSpace(e.WatchSeconds))
 	if err != nil || n < 10 {
 		return 60
 	}
 	return n
+}
+
+// signals parses the QUEUE_DRAIN_SIGNALS csv into the order respond
+// asks them in one tick (the tick order: conflicts, then ci, then
+// reviews). Unset or empty is all three in tick order; an unknown
+// token is a hard error so a typo never silently disables a signal.
+func (e *Env) signals() ([]string, error) {
+	raw := strings.TrimSpace(e.Signals)
+	if raw == "" {
+		return []string{"conflicts", "ci", "reviews"}, nil
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, tok := range strings.Split(raw, ",") {
+		tok = strings.TrimSpace(strings.ToLower(tok))
+		if tok == "" || seen[tok] {
+			continue
+		}
+		switch tok {
+		case "conflicts", "ci", "reviews":
+			seen[tok] = true
+			out = append(out, tok)
+		default:
+			return nil, dieError{msg: fmt.Sprintf("unknown signal %q — QUEUE_DRAIN_SIGNALS takes a csv of conflicts, ci, reviews", tok)}
+		}
+	}
+	if len(out) == 0 {
+		return []string{"conflicts", "ci", "reviews"}, nil
+	}
+	return out, nil
 }
 
 func (e *Env) effectiveMaxParallel() int {
@@ -195,13 +229,26 @@ func FromEnv() *Env {
 		Pgrep:              os.Getenv("QUEUE_DRAIN_PGREP"),
 		StaleMinutes:       os.Getenv("QUEUE_DRAIN_REAP_STALE_MINUTES"),
 		TimeoutSeconds:     os.Getenv("QUEUE_DRAIN_TIMEOUT_SECONDS"),
-		ReviewWatchSeconds: os.Getenv("QUEUE_DRAIN_REVIEW_WATCH_SECONDS"),
+		WatchSeconds:       watchSecondsFromEnv(),
+		Signals:            os.Getenv("QUEUE_DRAIN_SIGNALS"),
 		Model:              os.Getenv("QUEUE_DRAIN_MODEL"),
 		BotUser:            botUser,
 		ReviewStateFile:    pathMaybeHome(os.Getenv("QUEUE_DRAIN_REVIEW_STATE_FILE"), filepath.Join(root, "review-state.json")),
+		CIStateFile:        pathMaybeHome(os.Getenv("QUEUE_DRAIN_CI_STATE_FILE"), filepath.Join(root, "ci-state.json")),
+		ConflictsStateFile: pathMaybeHome(os.Getenv("QUEUE_DRAIN_CONFLICTS_STATE_FILE"), filepath.Join(root, "conflicts-state.json")),
 		DefaultBranch:      strings.TrimSpace(os.Getenv("QUEUE_DRAIN_DEFAULT_BRANCH")),
 		Labels:             labelsFromEnv(),
 	}
+}
+
+// watchSecondsFromEnv reads the respond-tick cadence: the
+// QUEUE_DRAIN_WATCH_SECONDS override, else the legacy
+// REVIEW_WATCH_SECONDS name, else "" (watchSeconds defaults to 60).
+func watchSecondsFromEnv() string {
+	if v := os.Getenv("QUEUE_DRAIN_WATCH_SECONDS"); strings.TrimSpace(v) != "" {
+		return v
+	}
+	return os.Getenv("QUEUE_DRAIN_REVIEW_WATCH_SECONDS")
 }
 
 func legacyStateRoot() string {

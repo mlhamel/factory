@@ -316,60 +316,79 @@ A manual run with no pending human input is a clean "nothing to do".
 The drainer itself never replies to comments and never merges —
 replying is the review session's job.
 
-## Review watcher
+## Signal responder
 
 The drain timer fires every five minutes, so a fresh review comment
-can sit unanswered for up to five minutes. The review watcher is an
-opt-in systemd service that shortens the wait to roughly a minute: a
-`queue-drain watch-reviews` loop that checks the open queue PRs for
-**new human review input** and launches a review session the moment
-something lands.
+can sit unanswered for up to five minutes. The signal responder is an
+opt-in systemd service that reacts in roughly a minute: a
+`queue-drain respond` loop that checks the open queue PRs for three
+signals and launches the matching session the moment one lands:
 
-The watcher is not a second review loop — a tick and a drain pass are
-two triggers of the exact same check, reusing the review machinery
+- **reviews** — new human review input; the same review session the
+  five-minute pass launches (watermark, human filter, prompt);
+- **conflicts** — the PR's merge state reads DIRTY/BEHIND: merge
+  master into the PR head, resolve, push, one PR comment
+  (`queue-drain: conflict: …`);
+- **ci** — failing check runs on the head SHA: read the failed checks,
+  launch a fix session, comment (`queue-drain: CI-fix: …`).
+
+The responder is not a second review loop — a tick and a drain pass
+are two triggers of the exact same check, reusing the review machinery
 above: same watermark, same human filter, same prompt and session
 launch. Whoever sees the input first claims it (the watermark
 advance); the other finds nothing to do. Concretely:
 
 - a tick holds the per-repo drain lock only long enough to claim the
-  input (sync and watermark advance included), then releases it and
-  runs the session lock-free — a review in flight never blocks the
-  five-minute passes;
-- while a drain pass or a review session holds the lock, the tick is
-  a no-op and the inputs it saw are picked up on the next tick or the
-  next pass — there are never two concurrent review sessions;
+  signal (sync and watermark/state-file advance included), then
+  releases it and runs the session lock-free — a session in flight
+  never blocks the five-minute passes;
+- while a drain pass or a session holds the lock, the tick is a no-op
+  and the signals it saw are picked up on the next tick or the next
+  pass — there are never two concurrent sessions for one signal;
 - the same checkout rules apply: no origin remote, a non-master
-  branch, a dirty tree or a failed fetch makes the tick a quiet no-op.
+  branch, a dirty tree or a failed fetch makes the tick a quiet no-op;
+- `QUEUE_DRAIN_SIGNALS` (csv) selects the signals each instance
+  reacts to in tick order (unset/empty: `conflicts,ci,reviews`); an
+  unknown token is a hard error at startup.
 
-The watcher runs on the PC, like the drainer. Install it where the
+Review and signal launches dedupe through state files under
+`~/.local/share/factory/queue-drain/<repo>/`: `review-state.json`
+(keyed by PR number) for review input, `conflicts-state.json` and
+`ci-state.json` (keyed `<pr>#:<headSha>`) so one head SHA gets at most
+one conflict or CI-fix launch.
+
+The responder runs on the PC, like the drainer. Install it where the
 drainer is installed:
 
 ```bash
-make queue-drain-watch-install    # build/factory queue-drain watch-reviews-install
-make queue-drain-watch-status     # exits 0 always: not-installed / running / not running
-make queue-drain-watch-uninstall  # removes the watcher service only — the drainer stays
+make queue-drain-respond-install    # build/factory queue-drain respond-install
+make queue-drain-respond-status     # exits 0 always: not-installed / running / not running
+make queue-drain-respond-uninstall  # removes the responder service only — the drainer stays
 ```
 
-The unit is `opencode-queue-drain-review-watch@<repo>.service`
+The unit is `opencode-queue-drain-respond@<repo>.service`
 (`Type=simple`, `Restart=always`, `RestartSec=30`), sharing the
 drainer's EnvironmentFile. It is deliberately not installed or enabled
 by `queue-drain install`, and `make sync` only refreshes the units of
-instances that are already installed — the watcher stays opt-in. The
-watcher logs to the journal like the drainer, and its review sessions
-log exactly as from a drain pass (`issue-<N>-<stamp>-review.log`,
+instances that are already installed — the responder stays opt-in. The
+responder logs to the journal like the drainer, and its sessions log
+exactly as from a drain pass (`issue-<N>-<stamp>-review.log`,
 attached to the closing issue):
 
 ```bash
-journalctl --user -u 'opencode-queue-drain-review-watch@*.service' -f
+journalctl --user -u 'opencode-queue-drain-respond@*.service' -f
 ```
 
-Two manual controls: `watch-reviews --once` runs one check cycle and
-exits (a quiet cycle is a clean exit — handy in tests and by hand),
-and the check cadence is `QUEUE_DRAIN_REVIEW_WATCH_SECONDS` (default
-60; values under 10 fall back to 60). The bash fallback runs the same
-loop (`bash opencode/queue-drain.sh watch-reviews [--once]`) — its
-`install`/`uninstall` subcommands point at the Makefile's Go
-installer instead of duplicating it.
+Two manual controls: `respond` (or `respond --once`) runs one listen
+pass and exits (a quiet pass is a clean exit — handy in tests and by
+hand), `--watch` runs the loop, and the pass cadence is
+`QUEUE_DRAIN_WATCH_SECONDS` (default 60; values under 10 fall back to
+60; the retired `QUEUE_DRAIN_REVIEW_WATCH_SECONDS` name still reads).
+The bash fallback runs the review signal only
+(`bash opencode/queue-drain.sh respond [--once]`) — conflicts and CI
+stay in the Go drainer, and the bash `respond-install`/`-uninstall`
+subcommands point at the Makefile's Go installer instead of
+duplicating it.
 
 ## Operate
 
@@ -386,9 +405,9 @@ gh issue list --label needs-human       # blocked — see the issue comments
 `make sync` covers the drainer like the web UI: it refreshes the
 service + timer units from the repo templates, restarts the timer
 when it drifted, and skips the whole section when the drainer is not
-installed (`SKIP_QUEUE_DRAIN=1`) — it also refreshes the review
-watcher's installed units the same way, never installing them (the
-watcher is opt-in). `make status` has a `queue drain` row.
+installed (`SKIP_QUEUE_DRAIN=1`) — it also refreshes the signal
+responder's installed units the same way, never installing them (the
+responder is opt-in). `make status` has a `queue drain` row.
 
 ## Observing the drainer
 
@@ -490,23 +509,26 @@ running skips with a note instead of racing it.
 
 ## Knobs
 
-| Variable                                                  | Default                                                                 | Meaning                                                                                                                 |
-| --------------------------------------------------------- | ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `QUEUE_DRAIN_REPO`                                        | origin remote                                                           | `owner/repo` the queue lives in — its slug also names the per-repo state root and the systemd instance                  |
-| `QUEUE_DRAIN_REPO_DIR`                                    | this repo                                                               | checkout the agent works in                                                                                             |
-| `QUEUE_DRAIN_DEFAULT_BRANCH`                              | `master` (then `main`)                                                  | base branch for the checkout check, the worktrees and the rebase sweep                                                  |
-| `QUEUE_DRAIN_TIMEOUT_SECONDS`                             | `3600`                                                                  | cap on the agent session                                                                                                |
-| `QUEUE_DRAIN_MODEL`                                       | (opencode default)                                                      | `-m` passed to `opencode run`                                                                                           |
-| `QUEUE_DRAIN_LABEL_READY/WORKING/DONE/NEEDS_HUMAN/TRIAGE` | `agent-ready`/`agent-working`/`agent-done`/`needs-human`/`needs-triage` | queue labels; the first four all-or-nothing (a partial set falls back to the defaults), TRIAGE optional and independent |
-| `QUEUE_DRAIN_LOCK_FILE`                                   | `<state root>/queue-drain.lock`                                         | the one-at-a-time pass lock                                                                                             |
-| `QUEUE_DRAIN_MAX_PARALLEL`                                | `2`                                                                     | max sessions per pass (`1` = the old serial behavior; invalid values fall back to 2)                                    |
-| `QUEUE_DRAIN_WORKTREE_DIR`                                | `<state root>/worktrees`                                                | detached per-slot worktrees the sessions run in (`slot-<n>/`)                                                           |
-| `QUEUE_DRAIN_LOG_DIR`                                     | `<state root>/logs`                                                     | per-issue session logs                                                                                                  |
-| `QUEUE_DRAIN_REVIEW_STATE_FILE`                           | `<state root>/review-state.json`                                        | per-PR watermark of the newest processed review comment                                                                 |
-| `QUEUE_DRAIN_REVIEW_WATCH_SECONDS`                        | `60`                                                                    | review-watcher check cadence in seconds; values under 10 fall back to 60                                                |
-| `QUEUE_DRAIN_BOT_USER`                                    | `mlhamel-openhands-agent[bot]`                                          | the login whose comments are never review input (shared default, not per-repo)                                          |
-| `QUEUE_DRAIN_GH_APP_TOKEN`                                | `~/.local/bin/gh-app-token`                                             | the App helper                                                                                                          |
-| `QUEUE_DRAIN_REAP_STALE_MINUTES`                          | `120`                                                                   | minutes of session-log silence (or claim-comment age) before a claim counts as stuck                                    |
+| Variable                                                  | Default                                                                 | Meaning                                                                                                                   |
+| --------------------------------------------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `QUEUE_DRAIN_REPO`                                        | origin remote                                                           | `owner/repo` the queue lives in — its slug also names the per-repo state root and the systemd instance                    |
+| `QUEUE_DRAIN_REPO_DIR`                                    | this repo                                                               | checkout the agent works in                                                                                               |
+| `QUEUE_DRAIN_DEFAULT_BRANCH`                              | `master` (then `main`)                                                  | base branch for the checkout check, the worktrees and the rebase sweep                                                    |
+| `QUEUE_DRAIN_TIMEOUT_SECONDS`                             | `3600`                                                                  | cap on the agent session                                                                                                  |
+| `QUEUE_DRAIN_MODEL`                                       | (opencode default)                                                      | `-m` passed to `opencode run`                                                                                             |
+| `QUEUE_DRAIN_LABEL_READY/WORKING/DONE/NEEDS_HUMAN/TRIAGE` | `agent-ready`/`agent-working`/`agent-done`/`needs-human`/`needs-triage` | queue labels; the first four all-or-nothing (a partial set falls back to the defaults), TRIAGE optional and independent   |
+| `QUEUE_DRAIN_LOCK_FILE`                                   | `<state root>/queue-drain.lock`                                         | the one-at-a-time pass lock                                                                                               |
+| `QUEUE_DRAIN_MAX_PARALLEL`                                | `2`                                                                     | max sessions per pass (`1` = the old serial behavior; invalid values fall back to 2)                                      |
+| `QUEUE_DRAIN_WORKTREE_DIR`                                | `<state root>/worktrees`                                                | detached per-slot worktrees the sessions run in (`slot-<n>/`)                                                             |
+| `QUEUE_DRAIN_LOG_DIR`                                     | `<state root>/logs`                                                     | per-issue session logs                                                                                                    |
+| `QUEUE_DRAIN_REVIEW_STATE_FILE`                           | `<state root>/review-state.json`                                        | per-PR watermark of the newest processed review comment                                                                   |
+| `QUEUE_DRAIN_CONFLICTS_STATE_FILE`                        | `<state root>/conflicts-state.json`                                     | per-PR+head-SHA watermark so one head gets one conflict-fix launch                                                        |
+| `QUEUE_DRAIN_CI_STATE_FILE`                               | `<state root>/ci-state.json`                                            | per-PR+head-SHA watermark so one head gets one CI-fix launch                                                              |
+| `QUEUE_DRAIN_SIGNALS`                                     | `conflicts,ci,reviews`                                                  | csv of signals `respond` reacts to, in tick order (unset/empty = all; an unknown token dies at startup)                   |
+| `QUEUE_DRAIN_WATCH_SECONDS`                               | `60`                                                                    | responder pass cadence in seconds; values under 10 fall back to 60 (the retired `QUEUE_DRAIN_REVIEW_WATCH_SECONDS` reads) |
+| `QUEUE_DRAIN_BOT_USER`                                    | `mlhamel-openhands-agent[bot]`                                          | the login whose comments are never review input (shared default, not per-repo)                                            |
+| `QUEUE_DRAIN_GH_APP_TOKEN`                                | `~/.local/bin/gh-app-token`                                             | the App helper                                                                                                            |
+| `QUEUE_DRAIN_REAP_STALE_MINUTES`                          | `120`                                                                   | minutes of session-log silence (or claim-comment age) before a claim counts as stuck                                      |
 
 `<state root>` means `~/.local/share/factory/queue-drain/<owner--repo>`,
 e.g. `~/.local/share/factory/queue-drain/mlhamel--factory`.

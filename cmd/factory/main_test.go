@@ -11,7 +11,7 @@ import (
 )
 
 func drainUsageLine(label string) string {
-	return "usage: " + label + " {run|review|install|status|list|logs|show|uninstall|clean|watch-reviews|watch-reviews-install|watch-reviews-status|watch-reviews-uninstall} [--help]"
+	return "usage: " + label + " {run|review|install|status|list|logs|show|uninstall|clean|respond|respond-install|respond-status|respond-uninstall} [--help]"
 }
 
 func TestRunNoArgsShowsTopUsageExit2(t *testing.T) {

@@ -50,25 +50,25 @@ func ghCount(e *Env, repo, label string) string {
 		"--json", "number", "--jq", "length")
 }
 
-// WatchStatus reports the review watcher service state: the unit file
+// RespondStatus reports the respond service state: the unit file
 // presence, then systemd's is-active. Always exits 0, like Status.
-func WatchStatus(e *Env) (string, int) {
-	watch := instanceWatchServiceName(e)
-	if _, err := os.Stat(filepath.Join(e.UnitDir, watch)); err != nil {
-		return watchNotInstalledLine + "\n", 0
+func RespondStatus(e *Env) (string, int) {
+	respond := instanceRespondServiceName(e)
+	if _, err := os.Stat(filepath.Join(e.UnitDir, respond)); err != nil {
+		return respondNotInstalledLine + "\n", 0
 	}
 	state := "unknown"
 	if lookPath("systemctl") {
-		if s := query("systemctl", "--user", "is-active", watch); s != "" {
+		if s := query("systemctl", "--user", "is-active", respond); s != "" {
 			state = s
 		}
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "review watcher: service %s\n", state)
+	fmt.Fprintf(&b, "queue-drain respond: service %s\n", state)
 	if state == "active" {
-		b.WriteString(watchRunningLine + "\n")
+		b.WriteString(respondRunningLine + "\n")
 	} else {
-		b.WriteString(watchNotRunningLine + "\n")
+		b.WriteString(respondNotRunningLine + "\n")
 	}
 	return b.String(), 0
 }

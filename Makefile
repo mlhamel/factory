@@ -11,7 +11,7 @@ SHELL := /bin/bash
 .PHONY: banner help test lint build clean \
         queue-drain queue-drain-install queue-drain-status queue-drain-list \
         queue-drain-logs queue-drain-show queue-drain-review queue-drain-uninstall \
-        queue-drain-watch-install queue-drain-watch-status queue-drain-watch-uninstall \
+        queue-drain-respond-install queue-drain-respond-status queue-drain-respond-uninstall \
         openhands openhands-up openhands-down openhands-status openhands-restart \
         openhands-migrate-state openhands-migrate-workspace openhands-help \
         web web-install web-status web-uninstall \
@@ -86,14 +86,14 @@ queue-drain-review: build ## relaunch a review session on an open queue PR=N (ig
 queue-drain-uninstall: build ## remove the systemd timer and service
 	build/factory queue-drain uninstall
 
-queue-drain-watch-install: build ## install + enable the review watcher service (opt-in)
-	build/factory queue-drain watch-reviews-install
+queue-drain-respond-install: build ## install + enable the signal responder service (listens for conflicts, CI, reviews)
+	build/factory queue-drain respond-install
 
-queue-drain-watch-status: build ## report the review watcher service state (exits 0 when absent)
-	build/factory queue-drain watch-reviews-status
+queue-drain-respond-status: build ## report the signal responder service state (exits 0 when absent)
+	build/factory queue-drain respond-status
 
-queue-drain-watch-uninstall: build ## remove the review watcher service
-	build/factory queue-drain watch-reviews-uninstall
+queue-drain-respond-uninstall: build ## remove the signal responder service
+	build/factory queue-drain respond-uninstall
 
 ##@ Agent Canvas (openhands/openhands.sh)
 

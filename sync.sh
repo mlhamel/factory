@@ -37,10 +37,10 @@ QUEUE_DRAIN_SERVICE_FILE="${HOME}/.config/systemd/user/opencode-queue-drain.serv
 QUEUE_DRAIN_TIMER_FILE="${HOME}/.config/systemd/user/opencode-queue-drain.timer"
 QUEUE_DRAIN_SERVICE_TEMPLATE="${ROOT}/opencode/opencode-queue-drain.service"
 QUEUE_DRAIN_TIMER_TEMPLATE="${ROOT}/opencode/opencode-queue-drain.timer"
-# The review watcher's unit template is embedded in the factory binary;
-# the repo file under internal/queuedrain/templates is the source of
-# truth for make sync too (same @FACTORY_ROOT@ substitution).
-QUEUE_DRAIN_WATCH_TEMPLATE="${ROOT}/internal/queuedrain/templates/opencode-queue-drain-review-watch@.service"
+# The signal responder's unit template is embedded in the factory
+# binary; the repo file under internal/queuedrain/templates is the
+# source of truth for make sync too (same @FACTORY_ROOT@ substitution).
+QUEUE_DRAIN_RESPOND_TEMPLATE="${ROOT}/internal/queuedrain/templates/opencode-queue-drain-respond@.service"
 
 check_opencode() {
   DRIFT_OC=0
@@ -237,37 +237,37 @@ check_queue_drain() {
   echo "[queue-drain] aligned: timer active"
 }
 
-# check_queue_drain_watch reports drift for the review watcher, which
+# check_queue_drain_respond reports drift for the signal responder, which
 # is opt-in (never installed by sync): when nothing is installed there
 # is nothing to align, so that is not drift. An instance's slug lives
 # in its unit name, so the installed instances are discovered by glob
 # and each is compared against the embedded template the same way the
 # installer renders it.
-check_queue_drain_watch() {
-  DRIFT_QUEUE_DRAIN_WATCH=0
+check_queue_drain_respond() {
+  DRIFT_QUEUE_DRAIN_RESPOND=0
   if [ "${SKIP_QUEUE_DRAIN:-0}" = "1" ]; then
-    echo "[queue-drain-watch] SKIP_QUEUE_DRAIN=1 — skipping"
+    echo "[queue-drain-respond] SKIP_QUEUE_DRAIN=1 — skipping"
     return 0
   fi
   if ! command -v systemctl >/dev/null 2>&1; then
-    echo "[queue-drain-watch] SKIP systemctl not available — skipping (a broken sync never breaks a session)"
+    echo "[queue-drain-respond] SKIP systemctl not available — skipping (a broken sync never breaks a session)"
     return 0
   fi
   local unit="" found=0
-  for unit in "${HOME}"/.config/systemd/user/opencode-queue-drain-review-watch@*.service; do
+  for unit in "${HOME}"/.config/systemd/user/opencode-queue-drain-respond@*.service; do
     [ -f "${unit}" ] || continue
     found=1
-    if ! diff -q <(sed "s|@FACTORY_ROOT@|${ROOT//&/\\&}|g" "${QUEUE_DRAIN_WATCH_TEMPLATE}") "${unit}" >/dev/null 2>&1; then
-      echo "[queue-drain-watch] drift: $(basename "${unit}") differs from the repo template"
-      DRIFT_QUEUE_DRAIN_WATCH=1
+    if ! diff -q <(sed "s|@FACTORY_ROOT@|${ROOT//&/\\&}|g" "${QUEUE_DRAIN_RESPOND_TEMPLATE}") "${unit}" >/dev/null 2>&1; then
+      echo "[queue-drain-respond] drift: $(basename "${unit}") differs from the repo template"
+      DRIFT_QUEUE_DRAIN_RESPOND=1
     fi
   done
   if [ "${found}" = "0" ]; then
-    echo "[queue-drain-watch] not installed (opt-in — nothing to align; opt in with: make queue-drain-watch-install)"
+    echo "[queue-drain-respond] not installed (opt-in — nothing to align; opt in with: make queue-drain-respond-install)"
     return 0
   fi
-  if [ "${DRIFT_QUEUE_DRAIN_WATCH}" = "0" ]; then
-    echo "[queue-drain-watch] aligned"
+  if [ "${DRIFT_QUEUE_DRAIN_RESPOND}" = "0" ]; then
+    echo "[queue-drain-respond] aligned"
   fi
 }
 
@@ -285,29 +285,29 @@ fix_queue_drain() {
   systemctl --user restart opencode-queue-drain.timer
 }
 
-# fix_queue_drain_watch refreshes the INSTALLED review watcher
+# fix_queue_drain_respond refreshes the INSTALLED signal responder
 # instances from the embedded template — hand-edited units are
 # overwritten, the template is the source of truth. It never installs:
-# syncing the watcher stays refresh-only, same opt-in rule as the
-# check. A running watcher keeps the old unit until it restarts, so
+# syncing the responder stays refresh-only, same opt-in rule as the
+# check. A running responder keeps the old unit until it restarts, so
 # after a refresh the restart touches only instances systemd actively
 # runs (a stopped one picks the new unit up on its next start).
-fix_queue_drain_watch() {
+fix_queue_drain_respond() {
   local unit="" changed=0
-  for unit in "${HOME}"/.config/systemd/user/opencode-queue-drain-review-watch@*.service; do
+  for unit in "${HOME}"/.config/systemd/user/opencode-queue-drain-respond@*.service; do
     [ -f "${unit}" ] || continue
-    if [ "$(refresh_drain_unit "${QUEUE_DRAIN_WATCH_TEMPLATE}" "${unit}")" = "1" ]; then
-      echo "[queue-drain-watch] aligning: refreshing $(basename "${unit}") from the repo template..."
+    if [ "$(refresh_drain_unit "${QUEUE_DRAIN_RESPOND_TEMPLATE}" "${unit}")" = "1" ]; then
+      echo "[queue-drain-respond] aligning: refreshing $(basename "${unit}") from the repo template..."
       changed=1
     fi
   done
   if [ "${changed}" = "1" ]; then
     systemctl --user daemon-reload
-    for unit in "${HOME}"/.config/systemd/user/opencode-queue-drain-review-watch@*.service; do
+    for unit in "${HOME}"/.config/systemd/user/opencode-queue-drain-respond@*.service; do
       [ -f "${unit}" ] || continue
       if [ "$(systemctl --user is-active "$(basename "${unit}")" 2>/dev/null || true)" = "active" ]; then
-        echo "[queue-drain-watch] aligning: restarting $(basename "${unit}")..."
-        systemctl --user restart "$(basename "${unit}")" || echo "[queue-drain-watch] warn: could not restart $(basename "${unit}") — it stays on the old unit until it next starts"
+        echo "[queue-drain-respond] aligning: restarting $(basename "${unit}")..."
+        systemctl --user restart "$(basename "${unit}")" || echo "[queue-drain-respond] warn: could not restart $(basename "${unit}") — it stays on the old unit until it next starts"
       fi
     done
   fi
@@ -319,8 +319,8 @@ check_all() {
   check_canvas
   check_web
   check_queue_drain
-  check_queue_drain_watch
-  if [ "${DRIFT_OC}" = "1" ] || [ "${DRIFT_DIRECTOR}" = "1" ] || [ "${DRIFT_CANVAS}" = "1" ] || [ "${DRIFT_WEB}" = "1" ] || [ "${DRIFT_QUEUE_DRAIN}" = "1" ] || [ "${DRIFT_QUEUE_DRAIN_WATCH}" = "1" ]; then
+  check_queue_drain_respond
+  if [ "${DRIFT_OC}" = "1" ] || [ "${DRIFT_DIRECTOR}" = "1" ] || [ "${DRIFT_CANVAS}" = "1" ] || [ "${DRIFT_WEB}" = "1" ] || [ "${DRIFT_QUEUE_DRAIN}" = "1" ] || [ "${DRIFT_QUEUE_DRAIN_RESPOND}" = "1" ]; then
     return 1
   fi
   return 0
@@ -336,7 +336,7 @@ if ! check_all; then
   if [ "${DRIFT_CANVAS}" = "1" ]; then fix_canvas; fi
   if [ "${DRIFT_WEB}" = "1" ]; then fix_web; fi
   if [ "${DRIFT_QUEUE_DRAIN}" = "1" ]; then fix_queue_drain; fi
-  if [ "${DRIFT_QUEUE_DRAIN_WATCH}" = "1" ]; then fix_queue_drain_watch; fi
+  if [ "${DRIFT_QUEUE_DRAIN_RESPOND}" = "1" ]; then fix_queue_drain_respond; fi
   echo "re-checking after the fixes..."
   if ! check_all; then
     echo "sync: components are still drifting after the fixes" >&2

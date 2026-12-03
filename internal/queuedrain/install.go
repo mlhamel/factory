@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-//go:embed templates/opencode-queue-drain@.service templates/opencode-queue-drain@.timer templates/opencode-queue-drain-review-watch@.service
+//go:embed templates/opencode-queue-drain@.service templates/opencode-queue-drain@.timer templates/opencode-queue-drain-respond@.service
 var unitTemplates embed.FS
 
 const (
@@ -30,8 +30,8 @@ func instanceTimerName(e *Env) string {
 	return fmt.Sprintf("opencode-queue-drain@%s.timer", e.Slug)
 }
 
-func instanceWatchServiceName(e *Env) string {
-	return fmt.Sprintf("opencode-queue-drain-review-watch@%s.service", e.Slug)
+func instanceRespondServiceName(e *Env) string {
+	return fmt.Sprintf("opencode-queue-drain-respond@%s.service", e.Slug)
 }
 
 func instanceEnvName(e *Env) string {
@@ -44,7 +44,8 @@ var envFileKnobs = []string{
 	"QUEUE_DRAIN_LABEL_WORKING",
 	"QUEUE_DRAIN_LABEL_DONE",
 	"QUEUE_DRAIN_LABEL_NEEDS_HUMAN",
-	"QUEUE_DRAIN_REVIEW_WATCH_SECONDS",
+	"QUEUE_DRAIN_WATCH_SECONDS",
+	"QUEUE_DRAIN_SIGNALS",
 	"QUEUE_DRAIN_LABEL_TRIAGE",
 }
 
@@ -168,16 +169,16 @@ func Uninstall(e *Env) (string, error) {
 	return fmt.Sprintf("queue-drain: removed (logs kept: %s)\n", e.LogDir), nil
 }
 
-// WatchInstall installs the review watcher service: a Type=simple
-// watch-reviews loop for this repo, sharing the drainer's env file and
-// lock, logs and review-state.json. Opt-in on top of `queue-drain
-// install` — installing it never touches the timer.
-func WatchInstall(e *Env) (string, string, error) {
+// RespondInstall installs the respond service: a Type=simple
+// queue-drain respond --watch loop for this repo, sharing the
+// drainer's env file and lock, logs and state files. Opt-in on top of
+// `queue-drain install` — installing it never touches the timer.
+func RespondInstall(e *Env) (string, string, error) {
 	if err := checkPrereqs(e); err != nil {
 		return "", "", err
 	}
 	if !lookPath("systemctl") {
-		return "", "", fmt.Errorf("systemctl not found — the review watcher unit cannot be installed; the unit templates ship in the factory checkout (internal/queuedrain/templates)")
+		return "", "", fmt.Errorf("systemctl not found — the respond unit cannot be installed; the unit templates ship in the factory checkout (internal/queuedrain/templates)")
 	}
 	repo, ok := repoSlug(e)
 	if !ok {
@@ -192,11 +193,11 @@ func WatchInstall(e *Env) (string, string, error) {
 			return "", "", err
 		}
 	}
-	data, err := templateBytes(reviewWatchServiceTempl)
+	data, err := templateBytes(respondServiceTempl)
 	if err != nil {
 		return "", "", err
 	}
-	if err := renderUnit(data, root, filepath.Join(e.UnitDir, instanceWatchServiceName(e))); err != nil {
+	if err := renderUnit(data, root, filepath.Join(e.UnitDir, instanceRespondServiceName(e))); err != nil {
 		return "", "", err
 	}
 	if err := writeEnvFile(e, filepath.Join(e.UnitDir, instanceEnvName(e)), repo, root); err != nil {
@@ -205,32 +206,32 @@ func WatchInstall(e *Env) (string, string, error) {
 	if err := exec.Command("systemctl", "--user", "daemon-reload").Run(); err != nil {
 		return "", "", err
 	}
-	watch := instanceWatchServiceName(e)
-	if err := exec.Command("systemctl", "--user", "enable", "--now", watch).Run(); err != nil {
+	respond := instanceRespondServiceName(e)
+	if err := exec.Command("systemctl", "--user", "enable", "--now", respond).Run(); err != nil {
 		return "", "", err
 	}
 	out := fmt.Sprintf(
-		"review watcher: installed — one review check every %d seconds\n"+
-			"review watcher: repo %s, checkout %s, instance %s\n"+
-			"review watcher: watch it: journalctl --user -u %s -f\n", e.watchSeconds(), repo, e.RepoDir, e.Slug, watch)
+		"queue-drain respond: installed — one listen pass every %d seconds\n"+
+			"queue-drain respond: repo %s, checkout %s, instance %s\n"+
+			"queue-drain respond: watch it: journalctl --user -u %s -f\n", e.watchSeconds(), repo, e.RepoDir, e.Slug, respond)
 	if query("loginctl", "show-user", currentUser(), "-p", "Linger") != "Linger=yes" {
-		hint := fmt.Sprintf("review watcher: note — enable linger so the service survives logout on this always-on PC:\n"+
-			"review watcher:   sudo loginctl enable-linger \"%s\"\n", currentUser())
+		hint := fmt.Sprintf("queue-drain respond: note — enable linger so the service survives logout on this always-on PC:\n"+
+			"queue-drain respond:   sudo loginctl enable-linger \"%s\"\n", currentUser())
 		return out, hint, nil
 	}
 	return out, "", nil
 }
 
-// WatchUninstall removes the review watcher service only — the
-// drainer's units and env file stay as they are.
-func WatchUninstall(e *Env) (string, error) {
-	watch := instanceWatchServiceName(e)
+// RespondUninstall removes the respond service only — the drainer's
+// units and env file stay as they are.
+func RespondUninstall(e *Env) (string, error) {
+	respond := instanceRespondServiceName(e)
 	if lookPath("systemctl") {
-		_ = exec.Command("systemctl", "--user", "disable", "--now", watch).Run()
-		_ = os.Remove(filepath.Join(e.UnitDir, watch))
+		_ = exec.Command("systemctl", "--user", "disable", "--now", respond).Run()
+		_ = os.Remove(filepath.Join(e.UnitDir, respond))
 		_ = exec.Command("systemctl", "--user", "daemon-reload").Run()
 	} else {
-		_ = os.Remove(filepath.Join(e.UnitDir, watch))
+		_ = os.Remove(filepath.Join(e.UnitDir, respond))
 	}
-	return "review watcher: removed (the drainer's units and env file are kept)\n", nil
+	return "queue-drain respond: removed (the drainer's units and env file are kept)\n", nil
 }

@@ -243,12 +243,12 @@ func prClosingIssue(e *Env, repo, n string) string {
 	return ""
 }
 
-func reviewBlocked(e *Env, repo, n, reason string) string {
+func reviewBlocked(e *Env, repo, n, label, reason string) string {
 	var b strings.Builder
 	if _, err := ghApp(e, "issue", "edit", n, "--repo", repo, "--remove-label", e.Labels.Done, "--add-label", e.Labels.NeedsHuman); err != nil {
 		b.WriteString(fmt.Sprintf("queue-drain: review: WARNING could not relabel issue #%s %s — the drain continues\n", n, e.Labels.NeedsHuman))
 	}
-	ghApp(e, "issue", "comment", n, "--repo", repo, "--body", "Queue drainer: review session failed — "+reason)
+	ghApp(e, "issue", "comment", n, "--repo", repo, "--body", "Queue drainer: "+label+" session failed — "+reason)
 	return b.String()
 }
 
@@ -257,6 +257,7 @@ type reviewTask struct {
 	dir     string
 	n       string
 	closing string
+	kind    string
 	title   string
 	prompt  string
 	stamp   string
@@ -268,11 +269,53 @@ func takeAnySlot(e *Env) (*os.File, int, error) {
 	return taker.take()
 }
 
+// launchWatermark names the watermark a successful launch claims: the
+// state file, the key inside it and the value to record. The review
+// signal keys the PR number with the latest review timestamp; the
+// conflicts and CI signals key "<pr>#:<head sha>".
+type launchWatermark struct {
+	file string
+	key  string
+	val  string
+}
+
+// signalPrefix renders the per-kind say-line prefix of the launch
+// messages.
+func signalPrefix(kind string) string {
+	switch kind {
+	case "conflicts":
+		return "queue-drain: conflict:"
+	case "ci":
+		return "queue-drain: CI-fix:"
+	default:
+		return "queue-drain: review:"
+	}
+}
+
+// prepareReviewLaunch prepares one review session: it renders the
+// review prompt from the queued entries and claims the review
+// watermark once the checkout succeeded.
 func prepareReviewLaunch(e *Env, repo, n, entries string, advanceWM bool, dir string) (*reviewTask, string, error) {
+	prompt := func(head, closing string) string {
+		return buildReviewPrompt(e, repo, n, head, closing, reviewEntriesText(entries))
+	}
+	var wm *launchWatermark
+	if advanceWM {
+		wm = &launchWatermark{file: e.ReviewStateFile, key: n, val: maxTsField(entries)}
+	}
+	return prepareLaunch(e, repo, n, "review", prompt, wm, dir)
+}
+
+// prepareLaunch prepares one signal session — review, conflicts or
+// ci: it resolves the PR head branch and closing issue first because
+// both feeds the prompt, adds the worktree and, only once the checkout
+// succeeded, claims the signal's watermark so a failed checkout never
+// silently swallows the signal (it retries next pass).
+func prepareLaunch(e *Env, repo, n, kind string, prompt func(head, closing string) string, wm *launchWatermark, dir string) (*reviewTask, string, error) {
 	var b strings.Builder
 	head, err := prHeadBranch(e, repo, n)
 	if err != nil || head == "" {
-		b.WriteString(fmt.Sprintf("queue-drain: review: cannot read the head branch of PR #%s — skipping\n", n))
+		b.WriteString(fmt.Sprintf("%s cannot read the head branch of PR #%s — skipping\n", signalPrefix(kind), n))
 		return nil, b.String(), nil
 	}
 	closing := prClosingIssue(e, repo, n)
@@ -281,18 +324,21 @@ func prepareReviewLaunch(e *Env, repo, n, entries string, advanceWM bool, dir st
 		logIssue = closing
 	}
 	stamp := time.Now().Format("20060102-150405")
-	logFile := filepath.Join(e.LogDir, fmt.Sprintf("issue-%s-%s-review.log", logIssue, stamp))
-	prompt := buildReviewPrompt(e, repo, n, head, closing, reviewEntriesText(entries))
+	logFile := filepath.Join(e.LogDir, fmt.Sprintf("issue-%s-%s-%s.log", logIssue, stamp, kind))
 	if err := reviewWorktreeAdd(e, dir, head); err != nil {
-		b.WriteString(fmt.Sprintf("queue-drain: review: checkout of %s failed — skipping PR #%s\n", head, n))
+		b.WriteString(fmt.Sprintf("%s checkout of %s failed — skipping PR #%s\n", signalPrefix(kind), head, n))
 		return nil, b.String(), nil
 	}
-	if advanceWM {
-		if err := reviewAdvance(e.ReviewStateFile, n, maxTsField(entries)); err != nil {
+	if wm != nil {
+		if err := reviewAdvance(wm.file, wm.key, wm.val); err != nil {
 			if err := removeSessionWorktree(e, dir); err != nil {
 				b.WriteString(fmt.Sprintf("queue-drain: worktrees: WARNING could not remove %s (%s) — the next pass will prune it\n", dir, err))
 			}
-			b.WriteString(fmt.Sprintf("queue-drain: review: could not write the watermark for PR #%s — skipping (the records retry next pass)\n", n))
+			if kind == "review" {
+				b.WriteString(fmt.Sprintf("queue-drain: review: could not write the watermark for PR #%s — skipping (the records retry next pass)\n", n))
+			} else {
+				b.WriteString(fmt.Sprintf("%s could not write the watermark for PR #%s — skipping (the signal retries next pass)\n", signalPrefix(kind), n))
+			}
 			return nil, b.String(), nil
 		}
 	}
@@ -301,8 +347,9 @@ func prepareReviewLaunch(e *Env, repo, n, entries string, advanceWM bool, dir st
 		dir:     dir,
 		n:       n,
 		closing: closing,
-		title:   sessionTitle(e, n, "review"),
-		prompt:  prompt,
+		kind:    kind,
+		title:   sessionTitle(e, n, kind),
+		prompt:  prompt(head, closing),
 		stamp:   stamp,
 		logFile: logFile,
 	}, b.String(), nil
@@ -312,7 +359,14 @@ func runReviewTask(e *Env, repo string, t *reviewTask, secs int, say func(string
 	if t.slot != nil {
 		defer t.slot.Close()
 	}
-	say(fmt.Sprintf("queue-drain: review session for PR #%s — log: %s\n", t.n, t.logFile))
+	label := "review"
+	switch t.kind {
+	case "conflicts":
+		label = "conflict"
+	case "ci":
+		label = "CI-fix"
+	}
+	say(fmt.Sprintf("queue-drain: %s session for PR #%s — log: %s\n", label, t.n, t.logFile))
 	rc, err := sessionRun(e, t.dir, t.logFile, t.title, t.prompt, secs)
 	if err != nil {
 		return err
@@ -324,16 +378,16 @@ func runReviewTask(e *Env, repo string, t *reviewTask, secs int, say func(string
 		say(fmt.Sprintf("queue-drain: worktrees: WARNING could not remove %s (%s) — the next pass will prune it\n", t.dir, err))
 	}
 	if rc != 0 {
-		reason := fmt.Sprintf("the review session exited %d — see %s", rc, t.logFile)
+		reason := fmt.Sprintf("the %s session exited %d — see %s", label, rc, t.logFile)
 		if rc == 124 {
-			reason = fmt.Sprintf("the review session timed out after %ds — see %s", secs, t.logFile)
+			reason = fmt.Sprintf("the %s session timed out after %ds — see %s", label, secs, t.logFile)
 		}
-		say(fmt.Sprintf("queue-drain: PR #%s review failed: %s\n", t.n, reason))
+		say(fmt.Sprintf("queue-drain: PR #%s %s failed: %s\n", t.n, label, reason))
 		if tail := query("tail", "-n", "20", t.logFile); tail != "" {
 			say(tail + "\n")
 		}
 		if t.closing != "" {
-			say(reviewBlocked(e, repo, t.closing, reason))
+			say(reviewBlocked(e, repo, t.closing, label, reason))
 		}
 	}
 	return nil

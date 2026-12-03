@@ -1,0 +1,318 @@
+package queuedrain
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"time"
+)
+
+// Respond is the queue drainer's PR-signal responder: one pass (or a
+// --watch loop) that listens back on the open queue PRs it opened and
+// launches one session per tick for the first actionable signal in
+// tick order — merge conflicts with master (conflicts), failed CI
+// checks (ci) or NEW human review input (reviews). The enabled signals
+// come from QUEUE_DRAIN_SIGNALS (csv, default all three). The tick
+// holds the drain lock only long enough to claim the signal (watermark
+// advance included) and runs the session lock-free, mirroring Run — so
+// the 5-minute drain passes are never blocked by a session in flight,
+// and a drain in flight makes the tick a no-op (the signals retry next
+// tick).
+func Respond(e *Env, args []string) (string, error) {
+	watch := false
+	for _, arg := range args {
+		switch arg {
+		case "--once":
+			// one pass is the default; --once names it explicitly
+		case "--watch":
+			watch = true
+		default:
+			return "", dieError{msg: fmt.Sprintf("unknown flag %q — respond takes only --once and --watch", arg)}
+		}
+	}
+	signals, err := e.signals()
+	if err != nil {
+		return "", err
+	}
+	if err := checkPrereqs(e); err != nil {
+		return "", err
+	}
+	MigrateLegacy(e)
+	repo, ok := repoSlug(e)
+	if !ok {
+		return "", dieError{msg: "cannot determine the repo — set QUEUE_DRAIN_REPO=owner/repo"}
+	}
+	if err := os.MkdirAll(e.LogDir, 0o755); err != nil {
+		return "", err
+	}
+	if !watch {
+		return respondTick(e, repo, signals, effectiveTimeout(e))
+	}
+	respondSay(e, fmt.Sprintf("queue-drain: respond started — checking every %d seconds (signals: %s)\n", e.watchSeconds(), strings.Join(signals, ", ")))
+	for {
+		if _, err := respondTick(e, repo, signals, effectiveTimeout(e)); err != nil {
+			respondSay(e, fmt.Sprintf("queue-drain: respond: tick failed (%v) — retrying in %d seconds\n", err, e.watchSeconds()))
+		}
+		time.Sleep(time.Duration(e.watchSeconds()) * time.Second)
+	}
+}
+
+// respondTick runs one respond cycle: under the drain lock it syncs
+// the checkout and claims the first actionable signal in tick order —
+// conflicts, ci, reviews — advancing its watermark, then releases the
+// lock and runs the session, exactly how Run composes its review pass,
+// so a session in flight never blocks the 5-minute drain passes.
+func respondTick(e *Env, repo string, signals []string, secs int) (string, error) {
+	var b strings.Builder
+	say := func(s string) {
+		b.WriteString(s)
+		if e.Progress != nil {
+			_, _ = io.WriteString(e.Progress, s)
+		}
+	}
+	lock, err := acquireDrainLock(e)
+	if err != nil {
+		return b.String(), err
+	}
+	if lock == nil {
+		say("queue-drain: another drain is running — skipping this respond pass\n")
+		return b.String(), nil
+	}
+	out, synced := syncCheckout(e)
+	say(out)
+	if !synced {
+		say("queue-drain: checkout not ready — skipping this respond pass\n")
+		lock.Close()
+		return b.String(), nil
+	}
+	t, claimOut, err := respondClaim(e, repo, signals)
+	say(claimOut)
+	if err != nil {
+		lock.Close()
+		return b.String(), err
+	}
+	lock.Close()
+	if t == nil {
+		return b.String(), nil
+	}
+	if err := runReviewTask(e, repo, t, secs, say); err != nil {
+		return b.String(), err
+	}
+	return b.String(), nil
+}
+
+// respondClaim asks each enabled signal in tick order for an actionable
+// queue PR and returns the first claim: the task of the signal that
+// won (nil when nothing is actionable) plus the lines to say. Every
+// claim is made under the drain lock the caller holds.
+func respondClaim(e *Env, repo string, signals []string) (*reviewTask, string, error) {
+	for _, signal := range signals {
+		switch signal {
+		case "conflicts":
+			t, out, err := respondConflicts(e, repo)
+			if err != nil || t != nil {
+				return t, out, err
+			}
+		case "ci":
+			t, out, err := respondCI(e, repo)
+			if err != nil || t != nil {
+				return t, out, err
+			}
+		case "reviews":
+			t, out, err := reviewPrepare(e, repo)
+			if err != nil || t != nil {
+				return t, out, err
+			}
+		}
+	}
+	return nil, "", nil
+}
+
+// respondConflicts claims the first queue PR whose merge state says it
+// needs a master merge (mergeStateStatus DIRTY or BEHIND): pairs
+// already handled for that exact head sha (conflicts-state.json,
+// keyed "<pr>#:<sha>") are skipped, so a pushed fix re-arms the signal
+// on the new head.
+func respondConflicts(e *Env, repo string) (*reviewTask, string, error) {
+	var b strings.Builder
+	prs, err := openQueuePrs(e, repo)
+	if err != nil {
+		b.WriteString("queue-drain: respond: could not list open queue PRs — skipping the conflicts phase\n")
+		return nil, b.String(), nil
+	}
+	for _, n := range strings.Fields(prs) {
+		state, sha := prMergeState(e, repo, n)
+		if (state != "DIRTY" && state != "BEHIND") || sha == "" {
+			continue
+		}
+		if reviewWatermark(e.ConflictsStateFile, n+"#:"+sha) != "" {
+			continue
+		}
+		if state == "BEHIND" {
+			b.WriteString(fmt.Sprintf("queue-drain: respond: PR #%s is behind master — launching a conflict session\n", n))
+		} else {
+			b.WriteString(fmt.Sprintf("queue-drain: respond: PR #%s conflicts with master — launching a conflict session\n", n))
+		}
+		t, out, err := signalLaunch(e, repo, n, "conflicts",
+			func(head, closing string) string {
+				return buildConflictsPrompt(e, repo, n, head, closing, sha)
+			},
+			&launchWatermark{file: e.ConflictsStateFile, key: n + "#:" + sha, val: sha})
+		if err != nil {
+			return nil, b.String(), err
+		}
+		if t == nil {
+			b.WriteString(out)
+			return nil, b.String(), nil
+		}
+		return t, b.String() + out, nil
+	}
+	return nil, b.String(), nil
+}
+
+// respondCI claims the first queue PR whose head commit has failed
+// check runs (conclusion failure, timed_out or startup_failure),
+// skipping the pairs already handled for that head sha (ci-state.json,
+// keyed "<pr>#:<sha>").
+func respondCI(e *Env, repo string) (*reviewTask, string, error) {
+	var b strings.Builder
+	prs, err := openQueuePrs(e, repo)
+	if err != nil {
+		b.WriteString("queue-drain: respond: could not list open queue PRs — skipping the CI phase\n")
+		return nil, b.String(), nil
+	}
+	for _, n := range strings.Fields(prs) {
+		_, sha := prMergeState(e, repo, n)
+		if sha == "" {
+			continue
+		}
+		checks := failingChecks(e, repo, sha)
+		if checks == "" {
+			continue
+		}
+		if reviewWatermark(e.CIStateFile, n+"#:"+sha) != "" {
+			continue
+		}
+		b.WriteString(fmt.Sprintf("queue-drain: respond: PR #%s has failing CI checks — launching a CI-fix session\n", n))
+		t, out, err := signalLaunch(e, repo, n, "ci",
+			func(head, closing string) string {
+				return buildCIPrompt(e, repo, n, head, closing, sha, checks)
+			},
+			&launchWatermark{file: e.CIStateFile, key: n + "#:" + sha, val: sha})
+		if err != nil {
+			return nil, b.String(), err
+		}
+		if t == nil {
+			b.WriteString(out)
+			return nil, b.String(), nil
+		}
+		return t, b.String() + out, nil
+	}
+	return nil, b.String(), nil
+}
+
+// signalLaunch claims a free slot and prepares the session task for
+// one actionable signal on PR n. On a failed prepare the slot is
+// released again; with no slot free it returns a line and no task —
+// the signal retries next pass, like the review pass does.
+func signalLaunch(e *Env, repo, n, kind string, prompt func(head, closing string) string, wm *launchWatermark) (*reviewTask, string, error) {
+	slot, idx, err := takeAnySlot(e)
+	if err != nil {
+		return nil, "", err
+	}
+	if slot == nil {
+		return nil, fmt.Sprintf("queue-drain: respond: no free slot for PR #%s — the next pass retries\n", n), nil
+	}
+	dir := e.slotWorktreePath(idx)
+	t, out, err := prepareLaunch(e, repo, n, kind, prompt, wm, dir)
+	if err != nil || t == nil {
+		slot.Close()
+		return nil, out, err
+	}
+	t.slot = slot
+	return t, out, nil
+}
+
+// prMergeState reads one queue PR's merge-state status and head sha in
+// a single gh call. Both values are "" when the call fails — the
+// respond pass tolerates one bad PR and retries it on the next tick.
+func prMergeState(e *Env, repo, n string) (string, string) {
+	out := strings.TrimSpace(ghQuery(e, "pr", "view", n, "--repo", repo, "--json", "mergeStateStatus,headRefOid", "--jq", "[.mergeStateStatus, .headRefOid] | @tsv"))
+	fields := strings.SplitN(out, "\t", 2)
+	if len(fields) != 2 {
+		return "", ""
+	}
+	return fields[0], fields[1]
+}
+
+const jqFailingChecks = `.check_runs[] | select(.conclusion=="failure" or .conclusion=="timed_out" or .conclusion=="startup_failure") | [(.name // "?"), (.conclusion // "?")] | @tsv`
+
+// failingChecks lists the failed check runs of one head commit — name
+// and conclusion, one TSV row per check, "" when none failed or the
+// listing failed.
+func failingChecks(e *Env, repo, sha string) string {
+	return strings.TrimSpace(ghQuery(e, "api", "repos/"+repo+"/commits/"+sha+"/check-runs", "--jq", jqFailingChecks))
+}
+
+func respondSay(e *Env, s string) {
+	if e.Progress != nil {
+		_, _ = io.WriteString(e.Progress, s)
+	}
+}
+
+// signalNeedsHumanRule renders the failure path shared by the
+// conflicts and CI prompts: with a closing issue the session relabels
+// it NeedsHuman, without one the PR comment has to carry the news.
+func signalNeedsHumanRule(e *Env, repo, closing string) string {
+	if closing == "" {
+		return "say so in the PR comment (no Closes #N line is found in the PR body, so there is no closing issue)"
+	}
+	return fmt.Sprintf("relabel the PR's closing issue: gh-app-token gh issue edit %s --repo %s --remove-label %s --add-label %s, and comment there what is blocked", closing, repo, e.Labels.Done, e.Labels.NeedsHuman)
+}
+
+// buildConflictsPrompt renders the prompt of one conflict-resolution
+// session: merge master into the PR head branch, resolve every
+// conflict, push, and report back with ONE PR comment.
+func buildConflictsPrompt(e *Env, repo, n, head, closing, sha string) string {
+	needsHumanRule := signalNeedsHumanRule(e, repo, closing)
+	return fmt.Sprintf(`You are the factory's agent running a conflict-resolution session for pull request #%s in %s. The pull request the queue drainer's agent opened now conflicts with master or sits behind it; merge master in, resolve the conflicts, and push.
+
+The checkout in this session is on the PR head branch (%s, commit %s). Bring it up to date first: git fetch origin && git pull --ff-only origin %s. Then merge master in: git fetch origin master && git merge origin/master, and resolve every conflict it reports.
+
+Rules for this session:
+- Resolve each conflict file by file, preserving the intent of both sides — the changes the PR carries and the changes master carries are both real work. Never resolve by deleting one side wholesale.
+- Never push to master, never merge the pull request (merging is the human's action), never rebase and never force-push.
+- Commit the merge with a normal merge message, run the project's tests and linter, then push to %s. Never claim done without verifying.
+- Load the planning skill if the resolution is non-trivial.
+- When the merge is resolved and pushed, post ONE summary comment on the pull request (gh-app-token gh pr comment %s --body "...") that starts with the exact prefix "queue-drain: conflict: ": which files conflicted, how you resolved each one, what to double-check. It is a summary, not a dump — never paste the session log.
+- A conflict that needs a real design decision (features that truly collide, or files deleted or moved on both sides) is the human's call, not yours: run git merge --abort, post ONE comment on the pull request naming the exact files and the decision needed, then %s. Do not implement a guess, do not silently scope-creep.
+- If you cannot do the work at all (auth failure, missing branch, broken checkout), still post the one comment with what failed, then %s, and stop. Do not loop, do not force-push, do not merge.
+`, n, repo, head, sha, head, head, n, needsHumanRule, needsHumanRule)
+}
+
+// buildCIPrompt renders the prompt of one CI-fix session: reproduce
+// the failing checks, fix the code minimally, push, and report back
+// with ONE PR comment.
+func buildCIPrompt(e *Env, repo, n, head, closing, sha, checks string) string {
+	needsHumanRule := signalNeedsHumanRule(e, repo, closing)
+	checks = strings.TrimRight(checks, "\n")
+	return fmt.Sprintf(`You are the factory's agent running a CI-fix session for pull request #%s in %s. CI is red on the pull request the queue drainer's agent opened; diagnose the failing checks, fix them, and push.
+
+The checkout in this session is on the PR head branch (%s, commit %s). Bring it up to date first: git fetch origin && git pull --ff-only origin %s; if the remote rejects the pull, work with the branch as it is.
+
+Failing checks (name and conclusion, one per line):
+
+---
+%s
+---
+
+Rules for this session:
+- Diagnose before editing: gh-app-token gh pr checks %s lists the per-check state and gh-app-token gh run view <run-id> --log-failed shows the actual failures. Reproduce the failures locally in the checkout before changing code.
+- Fix minimally: change only what the failing checks need. Do not refactor opportunistically, never rebase and never force-push, never merge the pull request (merging is the human's action).
+- A failure that is not your code — a flaky external service, a missing secret, permissions, an upstream outage — is not yours to fix: post ONE comment on the pull request (gh-app-token gh pr comment %s --body "...") naming the checks and why they are infrastructure-bound, then %s. Do not retry-loop a failing external service.
+- Load the planning skill if the fixes are non-trivial; run the project's tests and linter before pushing; push to %s; never claim done without verifying.
+- When the fix is pushed, post ONE summary comment on the pull request (gh-app-token gh pr comment %s --body "...") that starts with the exact prefix "queue-drain: CI-fix: ": which checks failed, what you changed, what re-ran green. It is a summary, not a dump — never paste the session log.
+- If you cannot do the work at all (auth failure, missing branch, broken checkout), still post the one comment with what failed, then %s, and stop. Do not retry-loop.
+`, n, repo, head, sha, head, checks, n, n, needsHumanRule, head, n, needsHumanRule)
+}
