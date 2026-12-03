@@ -202,7 +202,7 @@ shell drainer stays the production one until the last phase.
    never moved); `install` renders the template units embedded in the
    Go binary into per-instance `opencode-queue-drain@<repo>.{service,timer}`
    units plus one EnvironmentFile per repo; per-repo knobs
-   (`QUEUE_DRAIN_DEFAULT_BRANCH`, the `QUEUE_DRAIN_LABEL_*` quartet)
+   (`QUEUE_DRAIN_DEFAULT_BRANCH`, the `QUEUE_DRAIN_LABEL_*` set)
    landed; the sh `install`/`uninstall` now die with a pointer to the
    Go installer and the legacy repo-root template units are gone.
 
