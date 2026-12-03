@@ -1,0 +1,250 @@
+package queue
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+var statusNow = time.Now
+
+func Status(e *Env) (string, int) {
+	timer := instanceTimerName(e)
+	service := instanceServiceName(e)
+	legacy := false
+	if _, err := os.Stat(filepath.Join(e.UnitDir, timer)); err != nil {
+		if _, lerr := os.Stat(filepath.Join(e.UnitDir, legacyTimerName)); lerr != nil {
+			return notInstalledLine + "\n", 0
+		}
+		legacy = true
+		timer = legacyTimerName
+		service = legacyServiceName
+	}
+	timerState := "unknown"
+	result := "unknown"
+	if lookPath("systemctl") {
+		if s := query("systemctl", "--user", "is-active", timer); s != "" {
+			timerState = s
+		}
+		if r := query("systemctl", "--user", "show", service, "-p", "Result", "--value"); r != "" {
+			result = r
+		} else {
+			result = "never ran"
+		}
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "queue: timer %s, last run %s\n", timerState, result)
+	if line := passProgressLine(e, timerState); line != "" {
+		b.WriteString(line + "\n")
+	}
+	running, notRunning := runningLine, notRunningLine
+	if legacy {
+		running, notRunning = legacyRunningLine, legacyNotRunningLine
+	}
+	countsLine(&b, e)
+	writePrLines(&b, e)
+	if timerState == "active" {
+		b.WriteString(running + "\n")
+	} else {
+		b.WriteString(notRunning + "\n")
+	}
+	return b.String(), 0
+}
+
+func countsLine(b *strings.Builder, e *Env) {
+	if !executable(e.TokenBin) || !lookPath("gh") {
+		return
+	}
+	repo, _ := repoSlug(e)
+	if repo == "" {
+		return
+	}
+	ready := ghCount(e, repo, e.Labels.Ready)
+	working := ghCount(e, repo, e.Labels.Working)
+	blocked := ghCount(e, repo, e.Labels.NeedsHuman)
+	fmt.Fprintf(b, "queue: %s ready, %s working, %s blocked\n",
+		orEmpty(ready, "?"), orEmpty(working, "?"), orEmpty(blocked, "?"))
+}
+
+func passProgressLine(e *Env, timerState string) string {
+	now := statusNow()
+	var segs []string
+	switch {
+	case timerState == "active":
+		if t, ok := nextPassAt(e, now); ok {
+			segs = append(segs, fmt.Sprintf("next pass at %s (%s)", passClock(now, t), durationText(now, t)))
+		}
+	case timerState != "unknown":
+		segs = append(segs, "no next pass (timer inactive)")
+	}
+	if seg := passStateSeg(e); seg != "" {
+		segs = append(segs, seg)
+	}
+	if len(segs) == 0 {
+		return ""
+	}
+	return "queue: " + strings.Join(segs, "; ")
+}
+
+func passStateSeg(e *Env) string {
+	busy := busySlots(e)
+	newest := ""
+	if f := newestSessionLog(e); f != "" {
+		newest = sessionClock(f)
+	}
+	switch {
+	case busy > 0:
+		unit := "sessions"
+		if busy == 1 {
+			unit = "session"
+		}
+		seg := fmt.Sprintf("a pass is running now (%d %s", busy, unit)
+		if newest != "" {
+			seg += ", started " + newest
+		}
+		return seg + ")"
+	case newest != "":
+		return "last pass started " + newest
+	}
+	return ""
+}
+
+func busySlots(e *Env) int {
+	busy := 0
+	for i := 0; i < e.effectiveMaxParallel(); i++ {
+		f, err := os.OpenFile(e.slotLockPath(i), os.O_RDONLY, 0)
+		if err != nil {
+			continue
+		}
+		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			busy++
+		}
+		f.Close()
+	}
+	return busy
+}
+
+func nextPassAt(e *Env, now time.Time) (time.Time, bool) {
+	value := onCalendarIn(filepath.Join(e.UnitDir, instanceTimerName(e)))
+	if value == "" {
+		return time.Time{}, false
+	}
+	cal, err := parseCalendar(value)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return nextFiring(cal, now)
+}
+
+func passClock(now, t time.Time) string {
+	if now.Format("2006-01-02") == t.Format("2006-01-02") {
+		return t.Format("15:04")
+	}
+	return t.Format("2006-01-02 15:04")
+}
+
+func writePrLines(b *strings.Builder, e *Env) {
+	if !executable(e.TokenBin) || !lookPath("gh") || e.BotUser == "" {
+		return
+	}
+	repo, _ := repoSlug(e)
+	if repo == "" {
+		return
+	}
+	out, err := openQueuePrs(e, repo)
+	if err != nil {
+		return
+	}
+	var nums []int
+	for _, line := range strings.Split(out, "\n") {
+		if n, err := strconv.Atoi(strings.TrimSpace(line)); err == nil && n > 0 {
+			nums = append(nums, n)
+		}
+	}
+	sort.Ints(nums)
+	for _, n := range nums {
+		b.WriteString(prStatusLine(e, repo, n) + "\n")
+	}
+}
+
+func prStatusLine(e *Env, repo string, n int) string {
+	prefix := fmt.Sprintf("queue: PR #%d — ", n)
+	if reviewRunning(e, repo, n) {
+		return prefix + "review in progress"
+	}
+	input, err := prReviewInputsErr(e, repo, strconv.Itoa(n))
+	if err != nil {
+		return prefix + "?"
+	}
+	wm := reviewWatermark(e.ReviewStateFile, strconv.Itoa(n))
+	if pending := reviewPendingRows(reviewFilterHuman(input, e.BotUser), wm); pending != "" {
+		k := strings.Count(strings.TrimRight(pending, "\n"), "\n") + 1
+		if k == 1 {
+			return prefix + "1 new human comment, handled at the next pass"
+		}
+		return prefix + fmt.Sprintf("%d new human comments, handled at the next pass", k)
+	}
+	if clock := lastReviewClock(e, strconv.Itoa(n)); clock != "" {
+		return prefix + "caught up (last review session " + clock + ")"
+	}
+	return prefix + "caught up"
+}
+
+func reviewRunning(e *Env, repo string, n int) bool {
+	pgrep := e.Pgrep
+	if pgrep == "" {
+		pgrep = "pgrep"
+	}
+	if !lookPath(pgrep) {
+		return false
+	}
+	pattern := fmt.Sprintf(`running a review session for pull request #%d in %s`, n, regexp.QuoteMeta(repo))
+	_, err := runOut(pgrep, "-f", pattern)
+	return err == nil
+}
+
+func lastReviewClock(e *Env, n string) string {
+	matches, _ := filepath.Glob(filepath.Join(e.LogDir, "issue-"+n+"-*-review.log"))
+	sort.Strings(matches)
+	for i := len(matches) - 1; i >= 0; i-- {
+		if info, err := os.Stat(matches[i]); err == nil && info.Mode().IsRegular() {
+			return sessionClock(matches[i])
+		}
+	}
+	return ""
+}
+
+func ghCount(e *Env, repo, label string) string {
+	return ghQuery(e, "issue", "list",
+		"--repo", repo, "--label", label, "--limit", "100",
+		"--json", "number", "--jq", "length")
+}
+
+// RespondStatus reports the respond service state: the unit file
+// presence, then systemd's is-active. Always exits 0, like Status.
+func RespondStatus(e *Env) (string, int) {
+	respond := instanceRespondServiceName(e)
+	if _, err := os.Stat(filepath.Join(e.UnitDir, respond)); err != nil {
+		return respondNotInstalledLine + "\n", 0
+	}
+	state := "unknown"
+	if lookPath("systemctl") {
+		if s := query("systemctl", "--user", "is-active", respond); s != "" {
+			state = s
+		}
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "queue respond: service %s\n", state)
+	if state == "active" {
+		b.WriteString(respondRunningLine + "\n")
+	} else {
+		b.WriteString(respondNotRunningLine + "\n")
+	}
+	return b.String(), 0
+}

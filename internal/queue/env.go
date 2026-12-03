@@ -1,0 +1,386 @@
+package queue
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+)
+
+const (
+	serviceTemplateName = "opencode-queue@.service"
+	timerTemplateName   = "opencode-queue@.timer"
+	respondServiceTempl = "opencode-queue-respond@.service"
+)
+
+const (
+	notInstalledLine = "queue: not installed — re-run: factory queue install"
+	notRunningLine   = "queue: not running — re-run: factory queue install"
+	runningLine      = "queue: running (a pass every 5 minutes)"
+
+	legacyRunningLine    = "queue: running (legacy single-repo layout) — re-run: factory queue install to migrate to per-repo units"
+	legacyNotRunningLine = "queue: not running (legacy single-repo layout) — re-run: factory queue install to migrate to per-repo units"
+
+	respondNotInstalledLine = "queue respond: not installed — re-run: factory queue respond-install"
+	respondNotRunningLine   = "queue respond: not running — re-run: factory queue respond-install"
+	respondRunningLine      = "queue respond: running (a listen pass ~every 60 seconds)"
+)
+
+type Labels struct {
+	Ready      string
+	Working    string
+	Done       string
+	NeedsHuman string
+	Triage     string
+}
+
+func (l Labels) ok() bool {
+	return l.Ready != "" && l.Working != "" && l.Done != "" && l.NeedsHuman != ""
+}
+
+type Env struct {
+	Repo               string
+	RepoDir            string
+	Slug               string
+	Root               string
+	LogDir             string
+	TokenBin           string
+	UnitDir            string
+	LockFile           string
+	WorktreeDir        string
+	MaxParallel        string
+	Pgrep              string
+	StaleMinutes       string
+	TimeoutSeconds     string
+	WatchSeconds       string
+	Signals            string
+	Model              string
+	BotUser            string
+	ReviewStateFile    string
+	CIStateFile        string
+	ConflictsStateFile string
+	DefaultBranch      string
+	Labels             Labels
+	Progress           io.Writer
+
+	branchOnce  sync.Once
+	branchValue string
+}
+
+func (e *Env) timeoutSeconds() string {
+	if e.TimeoutSeconds == "" {
+		return "3600"
+	}
+	return e.TimeoutSeconds
+}
+
+// watchSeconds is the sleep between respond ticks (seconds): the
+// QUEUE_WATCH_SECONDS override (the legacy REVIEW_WATCH_SECONDS
+// name still works), else 60. Kept at 10 or more so a hot loop can
+// never hammer GitHub.
+func (e *Env) watchSeconds() int {
+	n, err := strconv.Atoi(strings.TrimSpace(e.WatchSeconds))
+	if err != nil || n < 10 {
+		return 60
+	}
+	return n
+}
+
+// signals parses the QUEUE_SIGNALS csv into the order respond
+// asks them in one tick (the tick order: conflicts, then ci, then
+// reviews). Unset or empty is all three in tick order; an unknown
+// token is a hard error so a typo never silently disables a signal.
+func (e *Env) signals() ([]string, error) {
+	raw := strings.TrimSpace(e.Signals)
+	if raw == "" {
+		return []string{"conflicts", "ci", "reviews"}, nil
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, tok := range strings.Split(raw, ",") {
+		tok = strings.TrimSpace(strings.ToLower(tok))
+		if tok == "" || seen[tok] {
+			continue
+		}
+		switch tok {
+		case "conflicts", "ci", "reviews":
+			seen[tok] = true
+			out = append(out, tok)
+		default:
+			return nil, dieError{msg: fmt.Sprintf("unknown signal %q — QUEUE_SIGNALS takes a csv of conflicts, ci, reviews", tok)}
+		}
+	}
+	if len(out) == 0 {
+		return []string{"conflicts", "ci", "reviews"}, nil
+	}
+	return out, nil
+}
+
+func (e *Env) effectiveMaxParallel() int {
+	n, err := strconv.Atoi(strings.TrimSpace(e.MaxParallel))
+	if err != nil || n <= 0 {
+		return 2
+	}
+	return n
+}
+
+func (e *Env) slotLockPath(i int) string {
+	return filepath.Join(filepath.Dir(e.LockFile), fmt.Sprintf("queue-slot-%d.lock", i))
+}
+
+// EffectiveDefaultBranch resolves the branch that per-repo maintenance
+// work branches from: the QUEUE_DEFAULT_BRANCH override, then a
+// probe of the origin heads (master, then main). Resolved once per pass.
+func (e *Env) EffectiveDefaultBranch() string {
+	if e.DefaultBranch != "" {
+		return e.DefaultBranch
+	}
+	e.branchOnce.Do(func() {
+		if e.RepoDir == "" {
+			e.branchValue = "master"
+			return
+		}
+		for _, branch := range []string{"master", "main"} {
+			if out := query("git", "-C", e.RepoDir, "ls-remote", "--heads", "origin", branch); strings.TrimSpace(out) != "" {
+				e.branchValue = branch
+				break
+			}
+		}
+		if e.branchValue == "" {
+			e.branchValue = "master"
+		}
+	})
+	return e.branchValue
+}
+
+var defaultLabels = Labels{
+	Ready:      "agent-ready",
+	Working:    "agent-working",
+	Done:       "agent-done",
+	NeedsHuman: "needs-human",
+	Triage:     "needs-triage",
+}
+
+func labelsFromEnv() Labels {
+	labels := Labels{
+		Ready:      os.Getenv("QUEUE_LABEL_READY"),
+		Working:    os.Getenv("QUEUE_LABEL_WORKING"),
+		Done:       os.Getenv("QUEUE_LABEL_DONE"),
+		NeedsHuman: os.Getenv("QUEUE_LABEL_NEEDS_HUMAN"),
+		Triage:     os.Getenv("QUEUE_LABEL_TRIAGE"),
+	}
+	if !labels.ok() {
+		return defaultLabels
+	}
+	if labels.Triage == "" {
+		labels.Triage = defaultLabels.Triage
+	}
+	return labels
+}
+
+var slugSanitize = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
+
+// StateSlug maps a GitHub repo (owner/repo) to the per-repo state
+// directory suffix: owner/repo becomes owner--repo.
+func StateSlug(repo string) string {
+	slug := strings.ReplaceAll(repo, "/", "--")
+	slug = slugSanitize.ReplaceAllString(slug, "-")
+	if strings.Trim(slug, "-.") == "" {
+		return "default"
+	}
+	return slug
+}
+
+func newStateRoot(repo, repoDir string) (string, string) {
+	slug := StateSlug(repo)
+	if repo == "" {
+		if resolved, ok := repoSlug(&Env{RepoDir: repoDir}); ok {
+			slug = StateSlug(resolved)
+		}
+	}
+	home := Home()
+	base := filepath.Join(home, ".local", "share", "factory", "queue")
+	return filepath.Join(base, slug), slug
+}
+
+func FromEnv() *Env {
+	home := Home()
+	pathPrefix(home)
+	repo := os.Getenv("QUEUE_REPO")
+	repoDir := pathMaybeHome(os.Getenv("QUEUE_REPO_DIR"), ".")
+	root, slug := newStateRoot(repo, repoDir)
+	logDir := pathMaybeHome(os.Getenv("QUEUE_LOG_DIR"), filepath.Join(root, "logs"))
+	botUser := os.Getenv("QUEUE_BOT_USER")
+	if botUser == "" {
+		botUser = "mlhamel-openhands-agent[bot]"
+	}
+	return &Env{
+		Repo:               repo,
+		RepoDir:            repoDir,
+		Slug:               slug,
+		Root:               root,
+		LogDir:             logDir,
+		TokenBin:           pathMaybeHome(os.Getenv("QUEUE_GH_APP_TOKEN"), filepath.Join(home, ".local", "bin", "gh-app-token")),
+		UnitDir:            filepath.Join(home, ".config", "systemd", "user"),
+		LockFile:           pathMaybeHome(os.Getenv("QUEUE_LOCK_FILE"), filepath.Join(root, "queue.lock")),
+		WorktreeDir:        pathMaybeHome(os.Getenv("QUEUE_WORKTREE_DIR"), filepath.Join(root, "worktrees")),
+		MaxParallel:        os.Getenv("QUEUE_MAX_PARALLEL"),
+		Pgrep:              os.Getenv("QUEUE_PGREP"),
+		StaleMinutes:       os.Getenv("QUEUE_REAP_STALE_MINUTES"),
+		TimeoutSeconds:     os.Getenv("QUEUE_TIMEOUT_SECONDS"),
+		WatchSeconds:       watchSecondsFromEnv(),
+		Signals:            os.Getenv("QUEUE_SIGNALS"),
+		Model:              os.Getenv("QUEUE_MODEL"),
+		BotUser:            botUser,
+		ReviewStateFile:    pathMaybeHome(os.Getenv("QUEUE_REVIEW_STATE_FILE"), filepath.Join(root, "review-state.json")),
+		CIStateFile:        pathMaybeHome(os.Getenv("QUEUE_CI_STATE_FILE"), filepath.Join(root, "ci-state.json")),
+		ConflictsStateFile: pathMaybeHome(os.Getenv("QUEUE_CONFLICTS_STATE_FILE"), filepath.Join(root, "conflicts-state.json")),
+		DefaultBranch:      strings.TrimSpace(os.Getenv("QUEUE_DEFAULT_BRANCH")),
+		Labels:             labelsFromEnv(),
+	}
+}
+
+// watchSecondsFromEnv reads the respond-tick cadence: the
+// QUEUE_WATCH_SECONDS override, else the legacy
+// REVIEW_WATCH_SECONDS name, else "" (watchSeconds defaults to 60).
+func watchSecondsFromEnv() string {
+	if v := os.Getenv("QUEUE_WATCH_SECONDS"); strings.TrimSpace(v) != "" {
+		return v
+	}
+	return os.Getenv("QUEUE_REVIEW_WATCH_SECONDS")
+}
+
+func legacyStateRoot() string {
+	home := Home()
+	if home == "" {
+		return ""
+	}
+	// The pre-rename state base (issue #135): live state moved from
+	// ~/.local/share/factory/queue-drain to ~/.local/share/factory/queue,
+	// so only migration helpers here may name the old location.
+	return filepath.Join(home, ".local", "share", "factory", "queue-drain")
+}
+
+var legacyStateEnvOverrides = []string{
+	"QUEUE_LOCK_FILE",
+	"QUEUE_LOG_DIR",
+	"QUEUE_WORKTREE_DIR",
+	"QUEUE_REVIEW_STATE_FILE",
+}
+
+// MigrateLegacy folds the pre-rename state into the per-repo new
+// root on first use. Both old layouts converge here (issue #135):
+// the single-repo era kept review-state.json plus issue-*.log files
+// flat at the old state base, and the template era kept them — plus
+// conflicts-state.json, which the respond pass keys already-handled
+// conflicts on — in a per-repo directory under that base. Locks are
+// never migrated (their value is tied to a machine and they re-derive
+// on next pass) and worktrees, patches and preserved are deliberately
+// left at the legacy location — live sessions run there.
+func MigrateLegacy(e *Env) {
+	for _, key := range legacyStateEnvOverrides {
+		if os.Getenv(key) != "" {
+			return
+		}
+	}
+	legacy := legacyStateRoot()
+	if legacy == "" || e.Root == "" || e.Root == legacy {
+		return
+	}
+	for _, dir := range []string{e.LogDir, filepath.Dir(e.ReviewStateFile)} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return
+		}
+	}
+	move := func(src, dst string) {
+		if src == dst || dst == "" {
+			return
+		}
+		if _, err := os.Lstat(src); err != nil {
+			return
+		}
+		if _, err := os.Lstat(dst); err == nil {
+			return
+		}
+		if err := os.Rename(src, dst); err != nil {
+			migrateLog(e, "could not move %s into %s: %v", filepath.Base(src), e.Root, err)
+		}
+	}
+	moveLogs := func(dir, dst string) {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			if entry.IsDir() || !strings.HasPrefix(name, "issue-") || !strings.HasSuffix(name, ".log") {
+				continue
+			}
+			move(filepath.Join(dir, name), filepath.Join(dst, name))
+		}
+	}
+	// Single-repo era: review-state.json and issue-*.log sit flat at
+	// the old state base.
+	move(filepath.Join(legacy, "review-state.json"), e.ReviewStateFile)
+	moveLogs(legacy, e.LogDir)
+	// Template era: the same files under the per-repo directory of the
+	// old base, plus the respond pass's conflicts-state.json.
+	oldRepo := filepath.Join(legacy, e.Slug)
+	if oldRepo == e.Root {
+		return
+	}
+	move(filepath.Join(oldRepo, "review-state.json"), e.ReviewStateFile)
+	move(filepath.Join(oldRepo, "conflicts-state.json"), e.ConflictsStateFile)
+	move(filepath.Join(oldRepo, "ci-state.json"), e.CIStateFile)
+	moveLogs(filepath.Join(oldRepo, "logs"), e.LogDir)
+}
+
+func migrateLog(e *Env, format string, args ...any) {
+	if e.Progress == nil {
+		return
+	}
+	fmt.Fprintf(e.Progress, "queue: legacy migration: "+format+"\n", args...)
+}
+
+func Home() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return home
+}
+
+func pathPrefix(home string) {
+	if home == "" {
+		return
+	}
+	for _, dir := range []string{
+		filepath.Join(home, ".local", "bin"),
+		filepath.Join(home, ".opencode", "bin"),
+	} {
+		if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+			continue
+		}
+		if path := os.Getenv("PATH"); path != "" {
+			os.Setenv("PATH", dir+":"+path)
+		} else {
+			os.Setenv("PATH", dir)
+		}
+	}
+}
+
+func pathMaybeHome(value, fallback string) string {
+	if value == "" {
+		return fallback
+	}
+	if value == "~" || strings.HasPrefix(value, "~/") {
+		if home := Home(); home != "" {
+			return filepath.Join(home, strings.TrimPrefix(strings.TrimPrefix(value, "~"), "/"))
+		}
+	}
+	return value
+}
