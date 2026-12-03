@@ -7,13 +7,16 @@ on:
 
 permissions:
   contents: write
+  pull-requests: write
 
 concurrency:
   group: changelog
 
-# Pushes made with GITHUB_TOKEN do not trigger new workflow runs, and a
-# completed fold leaves changelog.d/ empty (later pushes are no-ops), so
-# this job cannot loop on its own commits.
+# The fold lands on master through a pull request: the master ruleset
+# requires every actor to go through a PR, and GITHUB_TOKEN cannot be a
+# ruleset bypasser. The owner merges the fold PR; that merge re-triggers
+# this workflow, but a completed fold leaves changelog.d/ empty, so the
+# re-run is a no-op (FRAGMENTS=0).
 jobs:
   fold:
     runs-on: ubuntu-latest
@@ -43,8 +46,10 @@ jobs:
         uses: j178/prek-action@7b101f8338a08d2bd6fdb3625e4e7692428763a3 # v3.1.1
         with:
           extra-args: --files CHANGELOG.md
-      - name: commit the fold
+      - name: commit the fold and open its PR
         if: env.FRAGMENTS != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           if git diff --quiet -- CHANGELOG.md && [ -z "$(git status --porcelain -- changelog.d)" ]; then
             printf 'fold produced no diff\n' >> "$GITHUB_STEP_SUMMARY"
@@ -56,4 +61,10 @@ jobs:
           printf 'folded %s changelog %s into CHANGELOG.md\n' "$FRAGMENTS" "$noun" >> "$GITHUB_STEP_SUMMARY"
           git add -A -- CHANGELOG.md changelog.d
           git commit -m "docs: fold $FRAGMENTS changelog $noun into CHANGELOG.md"
-          git push origin HEAD:master
+          branch="chore/changelog-fold-$(date -u +%Y-%m-%d)-$GITHUB_RUN_ID"
+          git push --force origin "HEAD:refs/heads/$branch"
+          body='Automated changelog fold: aggregate opencode/changelog.sh, reflow with prettier@3.1.0, prek-clean. Merging this PR lands the fold commit on master and empties changelog.d/; the merge-triggered run is a no-op.'
+          gh pr view "$branch" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
+            gh pr create --base master --head "$branch" \
+              --title "$(git log -1 --format=%s)" \
+              --body "$body"
