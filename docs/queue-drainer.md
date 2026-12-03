@@ -84,11 +84,14 @@ loginctl enable-linger <user>` — the install prints the reminder).
    sessions start (step 8) — session parallelism is governed by the
    slot locks (step 6), not by this lock. A pass that finds the lock
    held exits quietly — the next tick retries.
-2. Checkout check: the repo must be on its base branch
-   (`QUEUE_DRAIN_DEFAULT_BRANCH`, default `master` with a `main`
-   fallback), up to date with `origin`, with a clean tree. Anything
-   else skips the pass (a dirty
-   tree or a checkout left on a topic branch never starts a session).
+2. Fetch: `git fetch origin` runs unconditionally; a missing origin
+   remote or a failed fetch is the only checkout-driven skip (the next
+   tick retries). How the checkout itself is parked — off the base
+   branch (`QUEUE_DRAIN_DEFAULT_BRANCH`, default `master` with a `main`
+   fallback), dirty, or behind `origin` — is a WARNING: the pass goes
+   on and the sessions start from the fresh `origin` tip (the
+   fast-forward pull still runs, but only when the checkout is already
+   on the base branch with a clean tree).
 3. Rebase sweep: every open PR whose body links an issue with
    `Closes #N` and whose issue carries `agent-done` is rebased onto
    the latest base branch (`origin/master` by default) in a detached
@@ -196,7 +199,7 @@ a change to the drainer, or to drain one task right now without
 waiting for the timer.
 
 `queue-drain.sh` execs a temporary snapshot of itself before every
-run: the agent session it spawns edits the working tree, and bash
+run: the pass fast-forwards the checkout it runs from, and bash
 parsing a script that changes underneath it is what crashed the
 drainer on 2026-11-30. The snapshot is byte-identical and the original
 path travels in `QUEUE_DRAIN_SCRIPT` so unit templates and the banner
@@ -220,6 +223,13 @@ the moment the session ends — success or failure, after any WIP
 salvage the teardown decides on (step 9) — and every pass
 prunes any orphaned worktree before claiming: a crashed session
 cannot wedge a slot.
+
+The bash fallback (`opencode/queue-drain.sh`) mirrors the same model:
+its claimed-issue sessions and review launches run in `slot-0`
+worktrees under `QUEUE_DRAIN_WORKTREE_DIR` (default
+`~/.local/share/factory/worktrees/`) and the main checkout is never
+touched. The fallback holds the pass lock for the whole pass, so its
+sessions are serial — one slot is enough.
 
 - Two lock levels, by design. The pass lock
   (`QUEUE_DRAIN_LOCK_FILE`) serializes the housekeeping + claim phase
@@ -357,8 +367,9 @@ advance); the other finds nothing to do. Concretely:
 - while a drain pass or a session holds the lock, the tick is a no-op
   and the signals it saw are picked up on the next tick or the next
   pass — there are never two concurrent sessions for one signal;
-- the same checkout rules apply: no origin remote, a non-master
-  branch, a dirty tree or a failed fetch makes the tick a quiet no-op;
+- the same checkout rules apply: no origin remote or a failed fetch
+  makes the tick a quiet no-op; a checkout parked off the base branch
+  or a dirty tree only warns and the tick proceeds;
 - `QUEUE_DRAIN_SIGNALS` (csv) selects the signals each instance
   reacts to in tick order (unset/empty: `conflicts,ci,reviews`); an
   unknown token is a hard error at startup.
@@ -518,10 +529,13 @@ error instead: the message, then the command's usage line, exit 1.
 - **Issue sits in `agent-done` with no open PR.** Its PR was closed
   without merging — review it and move the issue back to
   `agent-ready` if rework is needed (see `docs/agent-queue.md`).
-- **Passes keep skipping.** `journalctl` says why: dirty tree, checkout
-  not on the base branch, or `git fetch` failing. Fix the checkout (commit
-  or stash the stray change, check out the base branch), and the next tick
-  picks the queue up again.
+- **Passes keep skipping.** `journalctl` says why. Only a missing
+  origin remote or `git fetch` failing skips a pass; a checkout parked
+  off the base branch, dirty or behind only logs a WARNING and the
+  sessions still run from the fresh `origin` tip. Tidy the checkout
+  anyway (commit or stash the stray change, check out the base branch)
+  so the interactive work stays sane, and fix the network for the real
+  skips.
 - **Timer down.** `make queue-drain-status`, then `make sync` (or
   `make queue-drain-install` again) — the timer restarts from the
   repo templates.
