@@ -30,10 +30,10 @@ Or step by step:
 cd ~/factory   # all paths below assume the clone lives here
 ```
 
-Version pins for opencode, Director and the Agent Canvas image live in
-the root `versions.env` — one file shared by `setup.sh`, the openhands
-launcher and `opencode/setup-director.sh`, compared weekly against
-upstream by CI (`.github/workflows/versions.yml`).
+Version pins for opencode, Director, the Agent Canvas image and the Go
+toolchain live in the root `versions.env` — one file shared by `setup.sh`,
+the openhands launcher, `go/install.sh` and `opencode/setup-director.sh`,
+compared weekly against upstream by CI (`.github/workflows/versions.yml`).
 
 ### opencode
 
@@ -100,6 +100,22 @@ sudo ~/factory/apt/sources.sh   # third-party vendor repos (idempotent)
 ```
 
 See [apt/README.md](apt/README.md) for the filters, sources.sh, and caveats.
+
+### go
+
+`go.mod` claims go 1.26.0 while the distro go is older, and Go's own
+toolchain auto-download fails when a host GOENV sets `GOSUMDB=off` +
+`GOPROXY=direct`. `setup.sh` therefore provisions the pinned toolchain
+from `versions.env`:
+
+```bash
+~/factory/go/install.sh         # sudo → /usr/local/go + /usr/local/bin on PATH
+make go-install                 # the same, via make
+GO_PREFIX="$HOME/.local/go" GO_BIN_DIR="$HOME/.local/bin" ~/factory/go/install.sh
+```
+
+The tarball is checksummed against the official go.dev release manifest
+before it lands; `./go/install.sh --dry-run` prints the plan first.
 
 ### openhands (Agent Canvas)
 

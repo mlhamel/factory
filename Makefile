@@ -30,6 +30,7 @@ endif
         web web-install web-status web-uninstall \
         gh-app-install gh-app-status gh-app-uninstall \
         setup sync status opencode-install ollama director \
+        go-install \
         changelog \
         oh-fix oc-tokens apt-sources apt-install apt-generate
 
@@ -180,6 +181,9 @@ ollama: ## set up the Ollama gateway and models (opencode/setup-ollama.sh)
 
 director: ## set up Director + wiring (opencode/setup-director.sh)
 	opencode/setup-director.sh
+
+go-install: ## install the pinned Go toolchain (go/install.sh; sudo)
+	go/install.sh
 
 ##@ Changelog (opencode/changelog.sh)
 
