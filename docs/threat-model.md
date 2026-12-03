@@ -110,6 +110,19 @@ characters including `/`, `?` matches one character. A shell pattern
 ending in a space followed by `*` also matches the bare command (`git status *` matches
 both `git status` and `git status --short`).
 
+A shell command line is checked as a whole compound: one deny anywhere
+in the line (`cmd1 && cmd2`, `cmd1; cmd2`, each segment of a multi-line
+block) denies the entire command, even when the other segments are
+harmless. The misread this produced more than once: a scratch workflow
+`cd /tmp/opencode && rm -rf work && mkdir work` is denied — on the
+`rm -rf work` segment under the `rm *` rule, **not** because writes to
+`/tmp/opencode` are restricted (they are not; reads and writes there are
+allowed). Sessions have "learned" from that error that the sanctioned
+scratch location is write-protected and moved scratch into the repo —
+see issue #157. When a compound is denied, isolate the offending segment
+(fail the shape in `opencode debug`, or run the segments one at a time)
+before concluding anything about a path.
+
 Rule of construction: broad `ask` first, specific `allow` next, the
 never-list `deny` rules last — so a deny always wins over an allow
 that could match the same command. Saved `always` approvals never

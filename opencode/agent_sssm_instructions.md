@@ -76,3 +76,25 @@ never shows in `git status` and never enters a commit.
   `pytest: 214 passed, 3 failed, exit 1, 96s (fails in /tmp/opencode/test.log)`.
   A run is not "verified" because the shell returned — the log must show the
   summary line. Short commands stay unchanged.
+
+## 5. Scratch space and cleanup
+
+- `/tmp/opencode/` is pre-created and approved for external access —
+  reads **and writes**, headless sessions included. Use it first; it is
+  the sanctioned scratch home. Fall back to the git-ignored
+  `.opencode/tmp/` only for scratch that must sit beside the repo (e.g.
+  a path a test resolves relative to the worktree).
+- `rm` is denied outright (`rm *`), and one denied segment denies the
+  whole compound command line: `cd /tmp/opencode && rm -rf work && …`
+  dies on the `rm` segment, not on the path. This has been misread as
+  "/tmp/opencode writes are denied" — that is wrong; do not relocate
+  scratch or stop using the sanctioned location over a permission error.
+  When a compound is denied, isolate the offending segment (run the
+  pieces separately) before blaming a path, and never bury `rm` inside a
+  larger command.
+- Sanctioned cleanup without `rm`: keep each task's scratch in one
+  disposable directory and move it into a trash dir with
+  `mkdir -p /tmp/opencode/trash && mv DIR /tmp/opencode/trash/`; remove
+  tracked in-repo files with `git rm` (allowed — `rm *` does not match
+  it); stale drainer worktrees and session logs are reaped with
+  `factory queue-drain clean` (list; add `--apply`).
