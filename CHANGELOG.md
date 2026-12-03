@@ -9,6 +9,12 @@ reference the committing hash, newest commit first within a section.
 
 ## 2026-12-03
 
+- `ab2f583` — provision the pinned Go toolchain in bootstrap: new
+  `go/install.sh` (manifest-verified go.dev tarball, GO_PREFIX/GO_BIN_DIR,
+  --dry-run/GO_SKIP_INSTALL/FORCE_GO), wired into `setup.sh` step 6
+  (`SKIP_GO=1`) and the Makefile; `sync.sh` skips it on isolated realignments; 8
+  new shell cases.
+
 - `6e4b5b2` — fix changelog fold: reflow the folded CHANGELOG.md with prettier
   after folding, in the workflow and in `make changelog` locally, so
   hand-wrapped fragments finally stick past the post-fold lint.
