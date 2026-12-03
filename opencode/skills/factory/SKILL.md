@@ -30,6 +30,9 @@ itself.
 5. Check off / update the relevant `TODOs.md` item if one existed.
 6. PR flow: push the dated topic branch and open the PR with `gh pr create` when the
    human asks to ship; pushing/merging `master` directly is always the user's action.
+   When later editing an existing PR body, preserve the issue-closing keywords
+   from the current body (`Closes #N` / `Fixes #N`) — GitHub evaluates them only
+   at merge time, so dropping them leaves the issue open after the merge.
 
 ## Agent task queue
 

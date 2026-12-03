@@ -21,7 +21,12 @@ tasks up on its own — is built (`opencode/queue-drain.sh`, see
 
 Labels are the queue's state. No other tracker: no TODOs.md entry per
 task, no side list. The PR body says `Closes #N`, so the issue closes
-at merge. The lifecycle is `agent-ready` → `agent-working` →
+at merge. GitHub evaluates closing references only at merge time, so
+any later PR body edit must read the current body first and re-inject
+the closing line verbatim. Rewriting the body without it (for
+instance to refresh a summary) leaves the issue open after the merge
+and needs a manual close (seen with #137/#101). The lifecycle is
+`agent-ready` → `agent-working` →
 `agent-done` → merge closes the issue. When the agent opens the PR it
 swaps `agent-working` for `agent-done` (never before the PR exists);
 a PR that is closed without merging leaves the issue open labeled
