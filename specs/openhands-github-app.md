@@ -221,7 +221,8 @@ record the decision in the README.
   starts without the mount; key present with mode `644` → `up` fails;
   key present with mode `600` → the `docker run` line carries the
   read-only mount and the helper is copied into the container.
-- Prettier 3.1.0 `--check` and markdownlint-cli2 0.23.3 clean on
+- Prettier 3.1.0 `--check` and markdownlint-cli2 0.22.1 (latest
+  release whose dependency graph is node-20 compatible) clean on
   changed files; `git diff --check` clean; node suites and shell
   harness green.
 
