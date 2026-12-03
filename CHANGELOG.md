@@ -7,6 +7,256 @@ entry block exactly as it appears below, and `make changelog`
 Sections are `## YYYY-MM-DD` (local commit date), newest first; entries
 reference the committing hash, newest commit first within a section.
 
+## 2026-12-03
+
+- `6e4b5b2` — fix changelog fold: reflow the folded CHANGELOG.md with prettier
+  after folding, in the workflow and in `make changelog` locally, so
+  hand-wrapped fragments finally stick past the post-fold lint.
+
+- `ae4a1f4` — Adds the common goldenfile `-update` flag to
+  `TestBuildPromptGolden`:
+  `go test ./internal/queuedrain -run TestBuildPromptGolden -update` rewrites
+  `testdata/prompt.golden` from the current `buildPrompt` output, turning every
+  prompt-template edit into a one-step fixture regeneration instead of manual
+  byte-syncing against the raw "prompt mismatch at byte N" failure. The compare
+  path and its byte-offset diagnostic are unchanged; mechanism stays local to
+  the test (the flag is registered in the queuedrain test binary only); the
+  shell-heredoc mirror remains intentionally hand-synced.
+
+- `aeb5927` — queue-drain `status` reports the legacy single-repo units
+  truthfully (with a migration hint) instead of `not installed` when the
+  instanced unit file is absent but the legacy timer exists; respond is
+  unchanged (it was born instanced). Closes the false report on pre-migration
+  machines (#145).
+
+- `3630fd7` — docs: playbooks now mandate re-injecting the `Closes #N` line when
+  rewriting a PR body — GitHub evaluates closing keywords only at merge time, so
+  a dropped line leaves the linked issue open after the merge (#137/#101
+  lesson).
+
+- `8feda90` — feat queue-drain: per-command help and uniform arg errors — every
+  dispatched verb of `opencode/queue-drain.sh` and `factory queue-drain` answers
+  `--help`/`-h` with its own section (usage, arguments, options, env knobs, one
+  example; exit 0) from `@cmd:` markers kept word-for-word in sync across the
+  two implementations, and invalid arguments fail everywhere with the same
+  two-line `queue-drain: <message>` + usage-line error, exit 1.
+
+- `32ff4af` — the queue-drain review watcher is now the signal responder:
+  `queue-drain respond` reacts to review input, failing check runs (CI-fix
+  session) and a DIRTY/BEHIND merge state against master (conflict session) on
+  the drainer's open queue PRs, one session per head SHA via
+  `conflicts-state.json`/`ci-state.json` keyed `<pr>#:<headSha>`, one prefixed
+  comment per action, merging stays the human's. Adds `queue-drain respond`,
+  `respond-install`, `respond-status`, `respond-uninstall`, the
+  `QUEUE_DRAIN_SIGNALS` csv and `QUEUE_DRAIN_WATCH_SECONDS` (retired
+  review-watch knob still reads); the bash mirror keeps the review signal only.
+
+- `fc07f73` — Lints the shell test's sourcing of the runtime-generated
+  `colorize_fn.sh`: `# shellcheck disable=SC1090` becomes `source=/dev/null`,
+  telling shellcheck the source is an empty static file instead of following
+  `./colorize_fn.sh`, which exists only after `extract_colorize_log` runs and
+  made the prek shellcheck hook fail on PR #136 with SC1091.
+
+- `95e468e` — discovery issues are now filed WITH the `needs-triage` label so
+  triage sees the queue instead of a bare unlabelled issue; every other label
+  stays triage's. Adds `Labels.Triage` (the four-label all-or-nothing fallback
+  is untouched), the optional `QUEUE_DRAIN_LABEL_TRIAGE` knob (defaults to
+  `needs-triage`, honored by both the Go drainer and the shell drainer), the
+  `{{LABEL_TRIAGE}}` prompt substitution, and an idempotent warn-only
+  `ensure_triage_label` guard in the shell drainer.
+
+- `af668a1` — pin the markdownlint-cli2 pre-commit hook to v0.22.1, the last
+  release whose dependency graph (markdownlint 0.40.0, engines `>=20`) installs
+  cleanly on the machine's node 20 under the hook repo's `engine-strict=true`
+  `.npmrc` — the same fresh install that failed with EBADENGINE on every agent
+  session since the v0.23.3 bump.
+
+- `6c0bd8b` — the review loop gains a quasi-real-time watcher: every
+  `QUEUE_DRAIN_REVIEW_WATCH_SECONDS` (default 60; values under 10 fall back
+  to 60) it re-checks the open queue PRs for new human review input and launches
+  the review session the moment input lands, instead of waiting up to 15 minutes
+  for the next drain pass. One check, two triggers: the tick and the pass reuse
+  the #91 machinery exactly and share the review watermark and the drain lock,
+  so no input is processed twice and no two sessions race over one input. Opt-in
+  — install it with `make queue-drain-watch-install` on the PC;
+  `watch-reviews --once` runs a single check cycle; `make sync` aligns installed
+  watch units with the repo template without installing anything.
+
+- `c7bae48` — Adds a display-time log colorizer to the queue-drainer: the shell
+  drainer pipes its failure tails, the `queue-drain logs` follow and the `show`
+  report through a shared `colorize_log` (errors red, passes green, warnings
+  amber, `+`/`-`/`@@` diff prefixes, dim leading timestamps), the Go binary
+  gains a matching `internal/queuedrain/colorize.go` palette, and `NO_COLOR`,
+  pipes and non-TTYs keep plain byte-identical output with per-line flushes so
+  `tail -f` stays live.
+
+- `d8a658e` — gh-app-token: mint App JWTs with exp = now+540, 60s under GitHub's
+  10-minute ceiling, so a local clock a few seconds ahead (NTP re-slew after
+  suspend) is no longer rejected as "exp too far in the future" — the
+  intermittent 401s that wedged the queue drainer between 07:10 and 07:20 EST.
+
+- `ffedbb3` — setup.sh gains step 7, `prek install`: the same non-Go gates CI's
+  prek job enforces (markdown, shell, whitespace) run at commit time in every
+  clone, `SKIP_HOOKS=1` opts out, and the step degrades silently when prek is
+  absent, the directory is not a clone, or the install fails, leaving
+  enforcement to CI.
+
+- `b585a3c` — the queue drainer salvages uncommitted work from a failed or
+  PR-less slot before the worktree is removed: `git add -A` plus
+  `git diff --cached --binary --full-index` uploads a `WIP snapshot <stamp>`
+  issue artifact, keeps an on-disk `issue-<N>-<stamp>.log.wip.md` beside the
+  session log, and the blocked-issue comment carries the exact restore command;
+  snapshots over 4 MiB drop with a loud warning, and a dirty main checkout now
+  lists the dirty files with a stash repair hint.
+
+- `0312e03` — queue-drain: new `resume` verb relabels an open `needs-human`
+  issue to `agent-ready` and, with a message, appends a
+  `## Note for the retry (<UTC stamp>, operator)` section to the END of the
+  issue body (the retry session's prompt is built from the body); refusal cases
+  print their reason, `--dry-run` plans without writing, each run leaves one
+  audit comment and one `issue-<n>-<stamp>-resume.log`;
+  `make queue-drain-resume N=<n> [MESSAGE="…"]` wraps it.
+
+- `19590e9` — feat queue-drain: richer status with next pass, pass activity and
+  per-PR review lines — the `queue-drain status` enqueue line now joins what the
+  timer and the review state reveal: the next pass parsed from the installed
+  timer's `OnCalendar` (or `no next pass (timer inactive)`), live pass activity
+  from brief non-blocking slot locks probes plus the newest session log
+  (`a pass is running now (N sessions, started HH:MM)` /
+  `last pass started HH:MM`), and one `queue: PR #N` line per open queue PR
+  (pending human comment count, caught up with the last review session, or
+  review in progress); everything is read-only — no lock, watermark or file is
+  written — and every missing input degrades quietly while the command keeps
+  exiting 0.
+
+- `7d63129` — Makefile: `make test`, `make lint` and `make build` default to the
+  working go toolchain — a small guard parses the required version from go.mod,
+  resolves `go env GOVERSION`, and prepends `/usr/local/go/bin` to PATH when the
+  resolved `go` is older than, broken against, or missing under the requirement
+  (the system 1.24.x go failed with an opaque GOSUMDB toolchain-download error
+  in sandboxed sessions), so fresh sessions run the Go work without re-deriving
+  the PATH workaround; a root `AGENTS.md` documents the invocation where
+  sessions read it. (#148)
+
+- `b4e305c` — changelog fragments now fold themselves: a new `changelog` GitHub
+  Action runs `opencode/changelog.sh aggregate` on every push to `master` (and
+  on manual dispatch), lints the folded CHANGELOG.md with prek, and commits the
+  fold as `github-actions[bot]`; empty-backlog pushes are no-ops, the workflow
+  is serialized by a `concurrency` group, and `make changelog` remains the local
+  fallback
+
+- `f7ad322` — queue sessions now end with a self-reflection pass: after the PR
+  is open and before the ONE summary comment, the session lists what went well
+  (≤3 bullets) and the friction (≤3 bullets, each a concrete place + concrete
+  cost; nothing to report = one line). Each actionable friction item becomes a
+  `needs-triage` issue on the agent-task template (max 3 per PR,
+  search-open-issues-first, discovery beats reflection — never double-filed),
+  and the summary comment gains a reflection section with links to the filed
+  issues; the reflection never delays the `agent-working` → `agent-done` swap.
+  Mirrored in the shell fallback (`opencode/queue-drain.sh`), covered by
+  `TestBuildPromptReflection`, `TestRunPromptCarriesReflection`, and a shell
+  prompt test.
+
+## 2026-12-02
+
+- `ea1e75f` — `factory queue-drain status|list|show` gain `--watch`: after the
+  first render the screen clears and the report redraws on an interval until
+  Ctrl-C, which exits 0 quietly; `--watch-interval SECONDS` sets the period
+  (default 10, floored at 2 to stay gentle on the GitHub API), and piped output
+  stays a single render, byte-identical to the non-watch one.
+
+- `2376b96` — Re-aligns the queue-drain doc tables that kept the CI `prek` job
+  red: the repo-scoped drain edits (`8a41025`) grew cell text in the
+  `docs/queue-drainer.md` knobs table and the `docs/queue-drain-go.md` command
+  inventory without re-padding the pipes, tripping markdownlint MD060 (aligned
+  style) and leaving prettier wanting the same reflow; re-padded with the
+  hook-pinned prettier 3.1.0, wording unchanged.
+
+- `8a41025` — Scope the queue drain per repo: state (locks, worktrees, logs,
+  review-state.json) now lives under
+  `~/.local/share/factory/queue-drain/<owner--repo>/` and the legacy single-repo
+  logs plus review state migrate in on the next pass (locks and worktrees never
+  move); `queue-drain install` ships embedded template units and renders
+  `opencode-queue-drain@<slug>.service`/`.timer` plus a per-repo env file,
+  `uninstall`/`status` operate per instance, the reap `pgrep` match only sees
+  its own repo's sessions, session titles are slug-prefixed, and new knobs pick
+  the default branch (master → main fallback) and override the four agent
+  labels; the superseded repo-root unit files are removed and
+  `opencode/queue-drain.sh` stays as the manual fallback.
+
+- `56a3340` — Claims the drain queue's oldest `agent-ready` issue via a GraphQL
+  `repository.issues` query (labels, OPEN, first 100, `CREATED_AT` ASC) instead
+  of REST `gh issue list` label filtering, which stopped seeing fresh labels
+  while GitHub's REST/search index lags mid-incident; oldest-first semantics and
+  the cap are unchanged, REST label reads stay for the status count and the
+  `agent-working` lists, and the `gh` test stub gains a `graphql` branch serving
+  the same claim-filter semantics.
+
+- `241dcb0` — Unbreaks the queue-drainer doc's prose wraps that kept the CI
+  `prek` job red: a stray `+` from a split "tests + linter" wrap parsed as a
+  list marker and forced MD004 "plus" on every dash list, an inline code span
+  split across lines, a "2." line start parsed as a nested ordered item, and a
+  misaligned env-var table; rewrapped lint-clean, wording unchanged.
+
+- `a018ad2` — Restores `WorkingDirectory=@FACTORY_ROOT@` in the queue-drain unit
+  template: the Go migration dropped it, so every pass ran from `$HOME` and died
+  with "cannot determine the repo" until a machine drop-in; the template pins it
+  again, covered by an install-render test asserting the exact rendered line,
+  plus a docs line on repo resolution.
+
+- `2c98341` — review fixes from the merge session: a claim whose issue body is
+  empty now closes its slot lock after blocking the issue, so the freed slot
+  stays usable within the same pass; the drain goroutines receive their task
+  index and task pointer as explicit parameters instead of relying on Go 1.22+
+  per-iteration loop variables.
+
+- `8a71fe1` — the merge with master reconciles the parallel drainer (PR #121)
+  with the live progress stream (PR #119): `Run` now owns one mutex-guarded
+  `say` sink that writes every line to the returned report and to `Env.Progress`
+  the moment it is produced, shared by claim, review and parallel session paths,
+  so the live stream and the returned report always match.
+
+- `38bf890` — the drainer runs sessions in parallel: each claimed issue takes a
+  slot lock (`queue-drain-slot-<n>.lock`) plus a detached git worktree under
+  `QUEUE_DRAIN_WORKTREE_DIR` (default
+  `~/.local/share/factory/queue-drain/worktrees/`), capped by
+  `QUEUE_DRAIN_MAX_PARALLEL` (default 2, `1` = serial). The pass lock now covers
+  only housekeeping and claims and is released before sessions start; worktrees
+  are removed after every session and orphaned ones are pruned at pass start
+  (and by `factory queue-drain clean --apply`).
+
+- `70d05a1` — `factory queue-drain run` streams its report lines to stdout as
+  they happen again (like the shell drainer did) instead of dumping one blob
+  when the pass ends: every phase line — lock, checkout sync, rebase, reap,
+  review, draining, session, done/failed — now goes through a `say()` helper
+  that mirror-writes to the new `Env.Progress` field (an `io.Writer`); library
+  callers (nil `Progress`) keep receiving the exact same returned report.
+
+- `8d6e604` — the queue drainer's systemd timer now ticks every 5 minutes
+  (`OnCalendar=*:0/5`, was `*:0/15`): a newly labeled `agent-ready` issue waits
+  at most 5 minutes instead of 15 for the next pass. The live references to the
+  interval were updated in step — the timer header, `queue-drain.sh` (header +
+  install/status lines), `status.sh`, the Go mirror (`internal/queuedrain`: env,
+  install, help, and its two string-asserting tests), the docs (queue-drainer,
+  agent-queue), and the factory skill; the PC side needs a
+  `make queue-drain-install` re-install after merge.
+
+- `2b10563` — `make build` replaces `make factory` (same CGO_ENABLED=0 go build
+  recipe to build/factory) and `make clean` removes build/. `make help` is now
+  generated from the Makefile itself (`##@` sections, `target: ## doc` lines)
+  tinted with the banner.sh palette; docs/queue-drain-go.md rides along (renamed
+  commands, fresh build figures: 3.8 MB, 4.4 s cold, 0.13 s incr).
+
+- `d2a8ba2` — review sessions get a readable prompt: pending entries render via
+  `reviewEntriesText` (id headers, unescaped bodies) instead of raw TSV lines,
+  and `reviewReadFields` keeps empty fields (`strings.SplitN`), so a review body
+  without a path shows its body text rather than a bogus `(file 0:…)` header.
+
+- `ed39b2b` — queue-drain Go phase 5: the drainer folds into a single `factory`
+  binary (`factory queue-drain <cmd>`); the systemd timer runs
+  `build/factory queue-drain run`; `make queue-drain-*` wraps the binary; 62
+  shell test cases retire from the suite.
+
 ## 2026-12-01
 
 - `f30aa1d` — Queue-drainer Go port, phase 4b: the review pass moves to Go with
