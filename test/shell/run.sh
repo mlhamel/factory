@@ -4086,9 +4086,74 @@ case_queue_drain_colorize_log() {
   finish_case
 }
 
+# build_prompt — copy the drainer's prompt assembler out of the real
+# file. The build_prompt block is a pure function (one unquoted heredoc,
+# no case dispatch, no traps), so sourcing the slice is safe. The
+# reflection contract (#142) is asserted on the emitted prompt: ordering,
+# triage-label substitution, cap, search-first, discovery-over-reflection,
+# and the gated summary comment.
+extract_build_prompt() {
+  sed -n '/^build_prompt() {$/,/^}/p' "${ROOT}/opencode/queue-drain.sh"
+}
+
+case_queue_drain_reflection_prompt() {
+  new_case
+  extract_build_prompt > "${CASE_HOME}/build_prompt_fn.sh"
+  # shellcheck source=/dev/null
+  . "${CASE_HOME}/build_prompt_fn.sh"
+
+  REPO="acme/widgets" QUEUE_DRAIN_LABEL_TRIAGE="zz-triage" \
+    build_prompt 7 "the issue body" > "${CASE_HOME}/custom.log"
+  check_contains "${CASE_HOME}/custom.log" \
+    "GitHub issue #7 in acme/widgets" "work number and repo expand"
+  check_contains "${CASE_HOME}/custom.log" \
+    "gh-app-token gh issue create --repo acme/widgets --label zz-triage" \
+    "reflection issues carry the custom triage label"
+  check_not_contains "${CASE_HOME}/custom.log" "needs-triage" \
+    "a custom triage label leaves no default label behind"
+  check_contains "${CASE_HOME}/custom.log" \
+    "at most 3 reflection issues per pull request" "reflection cap"
+  check_contains "${CASE_HOME}/custom.log" \
+    "Search the open issues first" "reflection searches before filing"
+  check_contains "${CASE_HOME}/custom.log" \
+    "a session with nothing to report writes one line saying so" \
+    "no forced invention: a quiet session says so"
+  check_contains "${CASE_HOME}/custom.log" \
+    "file it once — as a discovery issue" \
+    "discovery-or-reflection items are never double-filed"
+  check_contains "${CASE_HOME}/custom.log" \
+    "never delays removing agent-working and adding agent-done" \
+    "reflection never blocks the label swap"
+  check_contains "${CASE_HOME}/custom.log" \
+    "Post the ONE summary comment only after the reflection issues exist" \
+    "summary comment waits for the reflection issues to exist"
+  check_not_contains "${CASE_HOME}/custom.log" "{{" \
+    "no unresolved placeholder reaches the session prompt"
+
+  REPO="acme/widgets" build_prompt 9 "b" > "${CASE_HOME}/default.log"
+  check_contains "${CASE_HOME}/default.log" "--label needs-triage" \
+    "the triage label defaults to needs-triage"
+  check_not_contains "${CASE_HOME}/default.log" "zz-triage" \
+    "the custom label does not leak into a default run"
+
+  # Ordering: the reflection rules sit after the discovery rules and
+  # before the never-merge rule.
+  local discovery reflection never_merge
+  discovery=$(grep -n "A discovery issue follows" "${CASE_HOME}/custom.log" | cut -d: -f1)
+  reflection=$(grep -n "run a short self-reflection pass" "${CASE_HOME}/custom.log" | cut -d: -f1)
+  never_merge=$(grep -n "Never merge" "${CASE_HOME}/custom.log" | cut -d: -f1)
+  if [ -n "${discovery}" ] && [ -n "${reflection}" ] && [ -n "${never_merge}" ] &&
+    [ "${discovery}" -lt "${reflection}" ] && [ "${reflection}" -lt "${never_merge}" ]; then :; else
+    echo "  FAIL: reflection must sit between the discovery rules and never merge (${discovery:-?} < ${reflection:-?} < ${never_merge:-?})" >&2
+    CASE_FAILED=1
+  fi
+  finish_case
+}
+
 
 run_case "ollama-happy" case_ollama_happy
 run_case "queue-drain-colorize-log" case_queue_drain_colorize_log
+run_case "queue-drain-reflection-prompt" case_queue_drain_reflection_prompt
 run_case "ollama-local-fail" case_ollama_local_fail
 run_case "ollama-cloud-fail" case_ollama_cloud_fail
 run_case "ollama-skip" case_ollama_skip

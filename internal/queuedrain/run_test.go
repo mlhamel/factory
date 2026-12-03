@@ -134,6 +134,43 @@ func TestRunHappy(t *testing.T) {
 	}
 }
 
+func TestRunPromptCarriesReflection(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	t.Setenv("STUB_OPENCODE_LOG", filepath.Join(pathDir, "opencode.log"))
+	e := drainEnv(t, pathDir)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	ocLog, err := envLog(t, "STUB_OPENCODE_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ocLog, "opencode run") {
+		t.Fatalf("want the agent session invocation, opencode log:\n%s", ocLog)
+	}
+	want := []string{
+		// The session prompt carries the whole reflection contract.
+		"self-reflection pass",
+		"gh-app-token gh issue create --repo mlhamel/factory --label needs-triage",
+		"at most 3 reflection issues per pull request",
+		"Search the open issues first",
+		"a session with nothing to report writes one line saying so",
+		"a reflection section — the went-well and friction lists",
+		"never delays removing agent-working and adding agent-done",
+	}
+	for _, w := range want {
+		if !strings.Contains(ocLog, w) {
+			t.Errorf("session prompt missing %q — opencode log:\n%s", w, ocLog)
+		}
+	}
+	// Data stays data: no unexpanded placeholder leaks into the session.
+	if strings.Contains(ocLog, "{{LABEL") {
+		t.Errorf("session prompt leaks an unexpanded label placeholder — opencode log:\n%s", ocLog)
+	}
+}
+
 func TestRunStreamsProgress(t *testing.T) {
 	pathDir, data := drainSetup(t)
 	drainQueue(t, data, drainPRURL)
