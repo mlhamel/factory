@@ -1,0 +1,117 @@
+# factory queue — the agent task queue drainer. A systemd timer
+# runs `factory queue run` every 5 minutes on the PC: it takes the
+# oldest issue labeled `agent-ready`, claims it (`agent-working`), and
+# launches one headless `opencode run` session for it — one task at a
+# time, behind a lock, with a timeout. The agent session pushes its
+# branch, opens the PR with `Closes #N`, swapping `agent-working`
+# for `agent-done` the moment the PR is open and comments the PR URL plus
+# a short summary of the work on the issue; the issue closes at merge.
+# The drainer listens back: each pass checks the open queue PRs for NEW
+# human review input — review threads, review bodies, PR conversation
+# comments, anything not from the drainer's bot user — and, when there
+# is new input, runs one review session that checks out the PR head
+# branch, fixes the code, pushes to the same branch, and replies to
+# every review thread. The newest input seen per PR is remembered in
+# review-state.json, so a comment is addressed exactly once; a manual
+# `review N` reprocesses every human input on that PR and doubles as
+# the retry handle.
+# The responder is the same signals, sooner: an optional
+# `respond` service (opt-in via respond-install; off by
+# default — the 5-minute pass runs with or without it) that listens
+# back on the open queue PRs it opened every QUEUE_WATCH_SECONDS
+# (default 60) and starts one response session per pass, in tick order
+# — a merge conflict with master, then failing CI checks, then new
+# human review input — the moment one lands. Watermarks (review-state
+# per PR, ci-state/conflicts-state per PR + head sha) make the
+# responder and the pass idempotent — whatever sees a signal first
+# runs the session — and a tick landing while a drain holds the lock
+# is a no-op retried next tick.
+# The drainer never merges, force-pushes only with --force-with-lease
+# when it rebases an open agent-done queue PR onto the latest master,
+# and never re-labels anything except to `needs-human` — when a
+# session fails or finishes without opening a PR, when rebasing an
+# open PR hits conflicts, and when it reaps a stuck claim: an
+# agent-working issue with no live session whose newest log (or, with
+# no log, its claim comment) has been quiet longer than
+# QUEUE_REAP_STALE_MINUTES, default 120 minutes. The manual
+# `resume` is the one relabel out of `needs-human` (back to
+# `agent-ready`); the automated passes never un-block anything.
+#
+#   factory queue run        one drain pass (what the timer runs)
+#   factory queue install    install the systemd service + timer
+#   factory queue status     timer state + queue counts (report, always exits 0)
+#   factory queue list       one row per working/done/broken issue (report)
+#   factory queue logs [N]   tail -f the newest (or per-issue) session log
+#   factory queue show N     what the drainer knows about issue N (report)
+#   factory queue review N   re-run every human review input on open PR N (manual)
+#   factory queue resume N [MESSAGE…]  relabel needs-human → agent-ready (+ body note) (manual)
+#   factory queue respond        the PR-signal responder, one pass (--watch runs the loop)
+#   factory queue respond-install    install the respond service (systemd)
+#   factory queue respond-status     respond service state (report, always exits 0)
+#   factory queue respond-uninstall  disable + remove the respond service (drainer stays)
+#   factory queue uninstall  disable + remove the units (keeps the logs)
+#   factory queue clean      list stuck claims (reap only with --apply)
+#   factory queue --help     this help
+#
+# status, list and show also take --watch: after the first render the
+# screen clears and the report redraws on an interval until Ctrl-C,
+# which exits 0 quietly. --watch-interval SECONDS sets the period
+# (default 10, floored at 2 to stay gentle on the GitHub API). When
+# stdout is not a terminal, --watch degrades to the single render —
+# piped output stays byte-identical to the non-watch output.
+#
+# Knobs (env): the state root is per repo —
+# ~/.local/share/factory/queue/<owner--repo>/ (e.g.
+# mlhamel--factory) holds the pass lock, the slot locks, worktrees/,
+# the logs and review-state.json, so repositories drain side by side
+# with no shared state. QUEUE_REPO overrides the repo (default:
+# parsed from the checkout's origin remote; its slug also picks the
+# state root); QUEUE_REPO_DIR overrides the checkout the agent
+# works in (default: this repo); QUEUE_DEFAULT_BRANCH overrides
+# the base branch (default `master`, falling back to `main`);
+# QUEUE_LABEL_READY/WORKING/DONE/NEEDS_HUMAN/TRIAGE replace the
+# queue labels (defaults agent-ready/agent-working/agent-done/
+# needs-human/needs-triage — the first four: set all or none, a
+# partial set is ignored; TRIAGE alone is optional);
+# QUEUE_TIMEOUT_SECONDS caps the agent session (default 3600);
+# QUEUE_MODEL passes -m to opencode run (default: opencode's
+# configured model); QUEUE_LOCK_FILE (default
+# <state root>/queue.lock); QUEUE_LOG_DIR
+# (default <state root>/logs); QUEUE_WORKTREE_DIR (default
+# <state root>/worktrees) holds the per-slot
+# git worktrees the drainer creates under `QUEUE_REPO_DIR`; each is
+# removed after its session, success or failure;
+# QUEUE_MAX_PARALLEL (default 2) is how many agent sessions the
+# drainer runs concurrently, each in its own worktree and slot lock
+# (`1` restores the serial one-session-per-pass behavior);
+# QUEUE_GH_APP_TOKEN (default ~/.local/bin/gh-app-token);
+# QUEUE_REAP_STALE_MINUTES (default 120) is how many minutes a
+# claimed issue's newest log — or claim comment, with no log — may sit
+# quiet before the claim counts as stuck;
+# QUEUE_REVIEW_STATE_FILE (default
+# <state root>/review-state.json) remembers the newest review input
+# already processed per PR; QUEUE_CI_STATE_FILE and
+# QUEUE_CONFLICTS_STATE_FILE (defaults <state root>/ci-state.json
+# and conflicts-state.json) remember each PR+head-sha pair the
+# responder already handled; QUEUE_WATCH_SECONDS (default 60;
+# values under 10 fall back to 60; the legacy REVIEW_WATCH_SECONDS
+# name still works) is how often the responder loop re-checks the
+# queue PRs when it runs as a service; QUEUE_SIGNALS
+# (default conflicts,ci,reviews) is the csv of signals it acts on,
+# in tick order.
+#
+# Review sessions write their log into the same LOG_DIR as
+# issue-N-<stamp>-review.log and attach it to the PR's closing issue
+# as an artifact, like task sessions do.
+# Legacy single-repo state at ~/.local/share/factory/queue
+# (review-state.json plus issue-*.log files) migrates into the
+# per-repo root on the next pass; locks and worktrees are never moved.
+# All `gh` API calls go through the GitHub App helper — never plain
+# `gh` on this machine (see opencode/AGENTS.md); gh --version, the one
+# local probe in check_prereqs, is the only direct call and needs no
+# auth. The agent's own output goes to one log file per issue under
+# QUEUE_LOG_DIR, and after the session — success or failure — the
+# log is attached to the issue as an artifact ("Agent session log",
+# same timestamp as the log file); an upload failure only logs a
+# warning and never blocks the issue. The drainer's own lines go to
+# stdout (the journal, under the timer).

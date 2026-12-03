@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mlhamel/factory/internal/queuedrain"
+	"github.com/mlhamel/factory/internal/queue"
 )
 
 func drainUsageLine(label string) string {
@@ -15,7 +15,7 @@ func drainUsageLine(label string) string {
 }
 
 func TestRunNoArgsShowsTopUsageExit2(t *testing.T) {
-	out, errMsg, code := Run(nil, "factory", &queuedrain.Env{})
+	out, errMsg, code := Run(nil, "factory", &queue.Env{})
 	if code != 2 {
 		t.Fatalf("exit code: want 2, got %d", code)
 	}
@@ -29,7 +29,7 @@ func TestRunNoArgsShowsTopUsageExit2(t *testing.T) {
 
 func TestRunHelpFlagsShowTopUsageExit0(t *testing.T) {
 	for _, argv := range [][]string{{"-h"}, {"--help"}} {
-		out, errMsg, code := Run(argv, "factory", &queuedrain.Env{})
+		out, errMsg, code := Run(argv, "factory", &queue.Env{})
 		if code != 0 {
 			t.Fatalf("%v: exit code: want 0, got %d", argv, code)
 		}
@@ -40,7 +40,7 @@ func TestRunHelpFlagsShowTopUsageExit0(t *testing.T) {
 }
 
 func TestRunUnknownTopCommand(t *testing.T) {
-	out, errMsg, code := Run([]string{"bogus"}, "factory", &queuedrain.Env{})
+	out, errMsg, code := Run([]string{"bogus"}, "factory", &queue.Env{})
 	if code != 2 {
 		t.Fatalf("exit code: want 2, got %d", code)
 	}
@@ -52,37 +52,55 @@ func TestRunUnknownTopCommand(t *testing.T) {
 	}
 }
 
-func TestRunQueueDrainNoArgsShowsFullHelpExit2(t *testing.T) {
-	out, errMsg, code := Run([]string{"queue-drain"}, "factory", &queuedrain.Env{})
-	if code != 2 {
-		t.Fatalf("exit code: want 2, got %d", code)
+func TestRunQueueNoArgsShowsStatusAndListExit0(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	for _, tool := range []string{"gh", "opencode"} {
+		body := "#!/bin/sh\nexit 0\n"
+		if tool == "gh" {
+			body = "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'gh version 2.103.1'; fi\nexit 0\n"
+		}
+		if err := os.WriteFile(filepath.Join(bin, tool), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tokenPath := filepath.Join(t.TempDir(), "gh-app-token")
+	if err := os.WriteFile(tokenPath, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	e := &queue.Env{Repo: "x/y", TokenBin: tokenPath, UnitDir: t.TempDir()}
+	out, errMsg, code := Run([]string{"queue"}, "factory", e)
+	if code != 0 {
+		t.Fatalf("exit code: want 0, got %d", code)
 	}
 	if errMsg != "" {
 		t.Fatalf("stderr: want empty, got %q", errMsg)
 	}
-	if out != queuedrain.Help() {
-		t.Fatal("stdout must be the embedded help text")
+	statusAt := strings.Index(out, "queue: not installed")
+	listAt := strings.Index(out, "queue list (x/y)")
+	if statusAt < 0 || listAt < 0 {
+		t.Fatalf("stdout must hold the status report and the list:\n%s", out)
 	}
-	if !strings.Contains(out, "factory queue-drain — the agent task queue drainer") {
-		t.Fatal("help body must begin with the queue-drain prose block")
+	if statusAt > listAt {
+		t.Fatal("the status report must come before the list")
 	}
 }
 
-func TestRunQueueDrainHelpFlagsExit0(t *testing.T) {
+func TestRunQueueHelpFlagsExit0(t *testing.T) {
 	for _, argv := range [][]string{{"-h"}, {"--help"}} {
-		out, errMsg, code := Run([]string{"queue-drain", string(argv[0])}, "factory", &queuedrain.Env{})
+		out, errMsg, code := Run([]string{"queue", string(argv[0])}, "factory", &queue.Env{})
 		if code != 0 {
 			t.Fatalf("%v: exit code: want 0, got %d", argv, code)
 		}
-		if errMsg != "" || out != queuedrain.Help() {
+		if errMsg != "" || out != queue.Help() {
 			t.Fatalf("%v: mismatched output", argv)
 		}
 	}
 }
 
 func TestRunDrainUnknownCommand(t *testing.T) {
-	label := "factory queue-drain"
-	out, errMsg, code := Run([]string{"queue-drain", "bogus"}, "factory", &queuedrain.Env{})
+	label := "factory queue"
+	out, errMsg, code := Run([]string{"queue", "bogus"}, "factory", &queue.Env{})
 	if code != 2 {
 		t.Fatalf("exit code: want 2, got %d", code)
 	}
@@ -96,14 +114,14 @@ func TestRunDrainUnknownCommand(t *testing.T) {
 }
 
 func TestRunCleanUnknownArgDies(t *testing.T) {
-	out, errMsg, code := Run([]string{"queue-drain", "clean", "--force"}, "factory", &queuedrain.Env{})
+	out, errMsg, code := Run([]string{"queue", "clean", "--force"}, "factory", &queue.Env{})
 	if code != 1 {
 		t.Fatalf("exit code: want 1, got %d", code)
 	}
 	if out != "" {
 		t.Fatalf("stdout: want empty, got %q", out)
 	}
-	want := "queue-drain: clean: unknown argument '--force'\nusage: factory queue-drain clean [--apply]\n"
+	want := "queue: clean: unknown argument '--force'\nusage: factory queue clean [--apply]\n"
 	if errMsg != want {
 		t.Fatalf("stderr:\nwant: %q\ngot:  %q", want, errMsg)
 	}
@@ -122,8 +140,8 @@ func TestRunCleanApplyRunsExit0(t *testing.T) {
 	if err := os.WriteFile(tokenPath, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	e := &queuedrain.Env{Repo: "x/y", TokenBin: tokenPath, LockFile: filepath.Join(t.TempDir(), "queue-drain.lock")}
-	out, errMsg, code := Run([]string{"queue-drain", "clean", "--apply"}, "factory", e)
+	e := &queue.Env{Repo: "x/y", TokenBin: tokenPath, LockFile: filepath.Join(t.TempDir(), "queue.lock")}
+	out, errMsg, code := Run([]string{"queue", "clean", "--apply"}, "factory", e)
 	if code != 0 {
 		t.Fatalf("exit code: want 0, got %d", code)
 	}
@@ -137,14 +155,14 @@ func TestRunCleanApplyRunsExit0(t *testing.T) {
 
 func TestRunShowDiesExit1(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
-	out, errMsg, code := Run([]string{"queue-drain", "show", "abc"}, "factory", &queuedrain.Env{})
+	out, errMsg, code := Run([]string{"queue", "show", "abc"}, "factory", &queue.Env{})
 	if code != 1 {
 		t.Fatalf("exit code: want 1, got %d", code)
 	}
 	if out != "" {
 		t.Fatalf("stdout: want empty, got %q", out)
 	}
-	want := "queue-drain: show: expected an issue number\nusage: factory queue-drain show <issue-number>\n"
+	want := "queue: show: expected an issue number\nusage: factory queue show <issue-number>\n"
 	if errMsg != want {
 		t.Fatalf("stderr:\nwant: %q\ngot:  %q", want, errMsg)
 	}
@@ -152,14 +170,14 @@ func TestRunShowDiesExit1(t *testing.T) {
 
 func TestRunLogsDiesExit1(t *testing.T) {
 	logDir := t.TempDir()
-	out, errMsg, code := Run([]string{"queue-drain", "logs", "7"}, "factory", &queuedrain.Env{LogDir: logDir})
+	out, errMsg, code := Run([]string{"queue", "logs", "7"}, "factory", &queue.Env{LogDir: logDir})
 	if code != 1 {
 		t.Fatalf("exit code: want 1, got %d", code)
 	}
 	if out != "" {
 		t.Fatalf("stdout: want empty, got %q", out)
 	}
-	want := "queue-drain: no log file for issue #7\n"
+	want := "queue: no log file for issue #7\n"
 	if errMsg != want {
 		t.Fatalf("stderr:\nwant: %q\ngot:  %q", want, errMsg)
 	}
@@ -177,11 +195,11 @@ func TestRunLogsFollowOverrideGetsLine(t *testing.T) {
 		}
 	}
 	writeLog("7")
-	out, errMsg, code := Run([]string{"queue-drain", "logs", "7"}, "factory", &queuedrain.Env{LogDir: logDir})
+	out, errMsg, code := Run([]string{"queue", "logs", "7"}, "factory", &queue.Env{LogDir: logDir})
 	if code != 0 || errMsg != "" {
 		t.Fatalf("code %d stderr %q", code, errMsg)
 	}
-	want := "queue-drain: tailing " + filepath.Join(logDir, "issue-7-20261130-101500.log") + " (Ctrl-C to stop)\n"
+	want := "queue: tailing " + filepath.Join(logDir, "issue-7-20261130-101500.log") + " (Ctrl-C to stop)\n"
 	if out != want {
 		t.Fatalf("stdout:\nwant: %q\ngot:  %q", want, out)
 	}
@@ -195,14 +213,14 @@ func TestRunLogsFollowOverrideStreams(t *testing.T) {
 	if err := os.WriteFile(path, []byte("log\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	tailLine := "queue-drain: tailing " + path + " (Ctrl-C to stop)\n"
+	tailLine := "queue: tailing " + path + " (Ctrl-C to stop)\n"
 	follow = func(line, file string) int {
 		if line != tailLine || file != path {
 			t.Errorf("follow got line %q file %q", line, file)
 		}
 		return 9
 	}
-	_, errMsg, code := Run([]string{"queue-drain", "logs", "7"}, "factory", &queuedrain.Env{LogDir: logDir})
+	_, errMsg, code := Run([]string{"queue", "logs", "7"}, "factory", &queue.Env{LogDir: logDir})
 	if code != 9 {
 		t.Fatalf("exit code: want 9 from the overridden follow, got %d", code)
 	}
@@ -212,42 +230,42 @@ func TestRunLogsFollowOverrideStreams(t *testing.T) {
 }
 
 func TestRunStatusDelegates(t *testing.T) {
-	e := &queuedrain.Env{UnitDir: t.TempDir()}
-	out, errMsg, code := Run([]string{"queue-drain", "status"}, "factory", e)
+	e := &queue.Env{UnitDir: t.TempDir()}
+	out, errMsg, code := Run([]string{"queue", "status"}, "factory", e)
 	if errMsg != "" || code != 0 {
 		t.Fatalf("stderr %q, code %d", errMsg, code)
 	}
-	want := "queue drainer: not installed — re-run: make queue-drain-install\n"
+	want := "queue: not installed — re-run: factory queue install\n"
 	if out != want {
 		t.Fatalf("output:\nwant: %q\ngot:  %q", want, out)
 	}
 }
 
 func TestRunListDieError(t *testing.T) {
-	out, errMsg, code := Run([]string{"queue-drain", "list"}, "factory", &queuedrain.Env{Repo: "x/y"})
+	out, errMsg, code := Run([]string{"queue", "list"}, "factory", &queue.Env{Repo: "x/y"})
 	if code != 1 {
 		t.Fatalf("exit code: want 1, got %d", code)
 	}
 	if out != "" {
 		t.Fatalf("stdout: want empty, got %q", out)
 	}
-	if !strings.HasPrefix(errMsg, "queue-drain: ") {
+	if !strings.HasPrefix(errMsg, "queue: ") {
 		t.Fatalf("stderr must die-prefix, got %q", errMsg)
 	}
 }
 
-func TestRunQueueDrainWatchStatusWiring(t *testing.T) {
+func TestRunQueueWatchStatusWiring(t *testing.T) {
 	orig := watchRun
 	defer func() { watchRun = orig }()
 	calls := 0
-	var got queuedrain.WatchSpec
-	watchRun = func(spec queuedrain.WatchSpec) (string, string, int) {
+	var got queue.WatchSpec
+	watchRun = func(spec queue.WatchSpec) (string, string, int) {
 		calls++
 		got = spec
 		return "", "", 9
 	}
-	env := &queuedrain.Env{UnitDir: t.TempDir()}
-	_, errMsg, code := Run([]string{"queue-drain", "status", "--watch"}, "factory", env)
+	env := &queue.Env{UnitDir: t.TempDir()}
+	_, errMsg, code := Run([]string{"queue", "status", "--watch"}, "factory", env)
 	if calls != 1 {
 		t.Fatalf("watchRun calls: want 1, got %d", calls)
 	}
@@ -279,12 +297,12 @@ func TestRunQueueDrainWatchStatusWiring(t *testing.T) {
 	}
 }
 
-func TestRunQueueDrainWatchIntervalFlag(t *testing.T) {
+func TestRunQueueWatchIntervalFlag(t *testing.T) {
 	orig := watchRun
 	defer func() { watchRun = orig }()
-	var got queuedrain.WatchSpec
+	var got queue.WatchSpec
 	calls := 0
-	watchRun = func(spec queuedrain.WatchSpec) (string, string, int) {
+	watchRun = func(spec queue.WatchSpec) (string, string, int) {
 		calls++
 		got = spec
 		return "", "", 0
@@ -299,13 +317,13 @@ func TestRunQueueDrainWatchIntervalFlag(t *testing.T) {
 		{argv: []string{"show", "7", "--watch", "--watch-interval=2"}, want: 2 * time.Second, calls: 1},
 		{argv: []string{"list", "--watch", "--watch-interval", "1"}, want: 2 * time.Second, calls: 1},
 		{argv: []string{"status", "--watch", "--watch-interval"},
-			die: "queue-drain: flag --watch-interval requires a value (seconds)\nusage: factory queue-drain status\n"},
+			die: "queue: flag --watch-interval requires a value (seconds)\nusage: factory queue status\n"},
 		{argv: []string{"status", "--watch", "--watch-interval", "x"},
-			die: "queue-drain: invalid --watch-interval \"x\" (seconds)\nusage: factory queue-drain status\n"},
+			die: "queue: invalid --watch-interval \"x\" (seconds)\nusage: factory queue status\n"},
 	}
 	for _, c := range cases {
 		calls = 0
-		out, errMsg, code := Run(append([]string{"queue-drain"}, c.argv...), "factory", &queuedrain.Env{UnitDir: t.TempDir()})
+		out, errMsg, code := Run(append([]string{"queue"}, c.argv...), "factory", &queue.Env{UnitDir: t.TempDir()})
 		if c.die != "" {
 			if code != 1 || errMsg != c.die || out != "" {
 				t.Fatalf("%v: want exit 1 stderr %q, got code %d stderr %q stdout %q",
@@ -325,16 +343,16 @@ func TestRunQueueDrainWatchIntervalFlag(t *testing.T) {
 	}
 }
 
-func TestRunQueueDrainNoWatchLeavesWatchRunAlone(t *testing.T) {
+func TestRunQueueNoWatchLeavesWatchRunAlone(t *testing.T) {
 	orig := watchRun
 	defer func() { watchRun = orig }()
 	calls := 0
-	watchRun = func(spec queuedrain.WatchSpec) (string, string, int) {
+	watchRun = func(spec queue.WatchSpec) (string, string, int) {
 		calls++
 		return "", "", 0
 	}
-	env := &queuedrain.Env{UnitDir: t.TempDir()}
-	out, errMsg, code := Run([]string{"queue-drain", "status", "--watch-interval", "9"}, "factory", env)
+	env := &queue.Env{UnitDir: t.TempDir()}
+	out, errMsg, code := Run([]string{"queue", "status", "--watch-interval", "9"}, "factory", env)
 	if calls != 0 {
 		t.Fatalf("watchRun calls without --watch: want 0, got %d", calls)
 	}
@@ -343,17 +361,17 @@ func TestRunQueueDrainNoWatchLeavesWatchRunAlone(t *testing.T) {
 	}
 }
 
-func TestRunQueueDrainWatchShowRenderMatchesDiePath(t *testing.T) {
+func TestRunQueueWatchShowRenderMatchesDiePath(t *testing.T) {
 	orig := watchRun
 	defer func() { watchRun = orig }()
-	var got queuedrain.WatchSpec
-	watchRun = func(spec queuedrain.WatchSpec) (string, string, int) {
+	var got queue.WatchSpec
+	watchRun = func(spec queue.WatchSpec) (string, string, int) {
 		got = spec
 		return "", "", 0
 	}
 	t.Setenv("PATH", t.TempDir())
-	env := &queuedrain.Env{UnitDir: t.TempDir()}
-	_, errMsg, code := Run([]string{"queue-drain", "show", "7", "--watch"}, "factory", env)
+	env := &queue.Env{UnitDir: t.TempDir()}
+	_, errMsg, code := Run([]string{"queue", "show", "7", "--watch"}, "factory", env)
 	if code != 0 || errMsg != "" {
 		t.Fatalf("code %d stderr %q", code, errMsg)
 	}
@@ -361,7 +379,7 @@ func TestRunQueueDrainWatchShowRenderMatchesDiePath(t *testing.T) {
 	if rerr == nil || rcode != 0 {
 		t.Fatalf("render with no gh: want an error, got %v (code %d)", rerr, rcode)
 	}
-	_, werr := queuedrain.Show(env, []string{"7"})
+	_, werr := queue.Show(env, []string{"7"})
 	if rerr.Error() != werr.Error() {
 		t.Fatalf("watched die output differs:\nwant: %q\ngot:  %q", werr.Error(), rerr.Error())
 	}

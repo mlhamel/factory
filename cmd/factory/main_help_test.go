@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mlhamel/factory/internal/queuedrain"
+	"github.com/mlhamel/factory/internal/queue"
 )
 
 var drainedVerbs = []string{
@@ -13,29 +13,29 @@ var drainedVerbs = []string{
 	"respond-uninstall",
 }
 
-func TestRunQueueDrainCommandHelp(t *testing.T) {
+func TestRunQueueCommandHelp(t *testing.T) {
 	for _, cmd := range drainedVerbs {
 		for _, flag := range []string{"--help", "-h"} {
-			out, errMsg, code := Run([]string{"queue-drain", cmd, flag}, "factory", &queuedrain.Env{})
+			out, errMsg, code := Run([]string{"queue", cmd, flag}, "factory", &queue.Env{})
 			if code != 0 || errMsg != "" || out == "" {
 				t.Fatalf("%s %s: want exit 0 stdout, got exit %d stderr %q stdout %q",
 					cmd, flag, code, errMsg, out)
 			}
-			if usage := queuedrain.CommandUsage(cmd); !strings.Contains(out, usage) {
+			if usage := queue.CommandUsage(cmd); !strings.Contains(out, usage) {
 				t.Fatalf("%s %s: stdout missing usage %q:\n%s", cmd, flag, usage, out)
 			}
 		}
 	}
 }
 
-func TestRunQueueDrainUnknownVerbHelpIsTopUsage(t *testing.T) {
-	_, errMsg, code := Run([]string{"queue-drain", "bogus", "--help"}, "factory", &queuedrain.Env{})
-	if code != 2 || errMsg != drainUsageLine("factory queue-drain")+"\n" {
+func TestRunQueueUnknownVerbHelpIsTopUsage(t *testing.T) {
+	_, errMsg, code := Run([]string{"queue", "bogus", "--help"}, "factory", &queue.Env{})
+	if code != 2 || errMsg != drainUsageLine("factory queue")+"\n" {
 		t.Fatalf("want one-liner exit 2, got code %d stderr %q", code, errMsg)
 	}
 }
 
-func TestRunQueueDrainZeroArgVerbsRejectExtras(t *testing.T) {
+func TestRunQueueZeroArgVerbsRejectExtras(t *testing.T) {
 	cases := []struct {
 		cmd  string
 		argv string
@@ -44,9 +44,9 @@ func TestRunQueueDrainZeroArgVerbsRejectExtras(t *testing.T) {
 		{"respond-status", "respond-status extras"},
 	}
 	for _, c := range cases {
-		argv := append([]string{"queue-drain"}, strings.Fields(c.argv)...)
-		out, errMsg, code := Run(argv, "factory", &queuedrain.Env{})
-		want := "queue-drain: " + c.cmd + " takes no arguments\n" + queuedrain.CommandUsage(c.cmd) + "\n"
+		argv := append([]string{"queue"}, strings.Fields(c.argv)...)
+		out, errMsg, code := Run(argv, "factory", &queue.Env{})
+		want := "queue: " + c.cmd + " takes no arguments\n" + queue.CommandUsage(c.cmd) + "\n"
 		if code != 1 || out != "" || errMsg != want {
 			t.Fatalf("%s: want exit 1 stderr %q, got code %d stderr %q stdout %q",
 				c.argv, want, code, errMsg, out)
@@ -54,19 +54,19 @@ func TestRunQueueDrainZeroArgVerbsRejectExtras(t *testing.T) {
 	}
 }
 
-func TestRunQueueDrainLogsRejectsSecondIssueNumber(t *testing.T) {
-	_, errMsg, code := Run([]string{"queue-drain", "logs", "1", "2"}, "factory", &queuedrain.Env{})
-	want := "queue-drain: logs takes a single issue number\n" +
-		queuedrain.CommandUsage("logs") + "\n"
+func TestRunQueueLogsRejectsSecondIssueNumber(t *testing.T) {
+	_, errMsg, code := Run([]string{"queue", "logs", "1", "2"}, "factory", &queue.Env{})
+	want := "queue: logs takes a single issue number\n" +
+		queue.CommandUsage("logs") + "\n"
 	if code != 1 || errMsg != want {
 		t.Fatalf("want exit 1 stderr %q, got code %d stderr %q", want, code, errMsg)
 	}
 }
 
-func TestRunQueueDrainReportVerbsRejectExtras(t *testing.T) {
+func TestRunQueueReportVerbsRejectExtras(t *testing.T) {
 	for _, cmd := range []string{"status", "list"} {
-		out, errMsg, code := Run([]string{"queue-drain", cmd, "extra"}, "factory", &queuedrain.Env{UnitDir: t.TempDir()})
-		want := "queue-drain: " + cmd + " takes no arguments\n" + queuedrain.CommandUsage(cmd) + "\n"
+		out, errMsg, code := Run([]string{"queue", cmd, "extra"}, "factory", &queue.Env{UnitDir: t.TempDir()})
+		want := "queue: " + cmd + " takes no arguments\n" + queue.CommandUsage(cmd) + "\n"
 		if code != 1 || out != "" || errMsg != want {
 			t.Fatalf("%s extra: want exit 1 stderr %q, got code %d stderr %q stdout %q",
 				cmd, want, code, errMsg, out)

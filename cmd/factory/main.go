@@ -6,33 +6,33 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/mlhamel/factory/internal/queuedrain"
+	"github.com/mlhamel/factory/internal/queue"
 )
 
-const topUsage = "usage: factory {queue-drain} [-h|--help]\n" +
-	"       factory queue-drain {run|review|resume|install|status|list|logs|show|uninstall|clean} [--help]\n" +
-	"       factory queue-drain {respond|respond-install|respond-status|respond-uninstall} [--help]\n" +
-	"try 'factory queue-drain --help' for the agent task queue drainer\n"
+const topUsage = "usage: factory {queue} [-h|--help]\n" +
+	"       factory queue {run|review|resume|install|status|list|logs|show|uninstall|clean} [--help]\n" +
+	"       factory queue {respond|respond-install|respond-status|respond-uninstall} [--help]\n" +
+	"try 'factory queue --help' for the agent task queue drainer\n"
 
 func dieStderr(err error) string {
-	return fmt.Sprintf("queue-drain: %s\n", err.Error())
+	return fmt.Sprintf("queue: %s\n", err.Error())
 }
 
 var follow = func(line, file string) int {
 	os.Stdout.WriteString(line)
-	return queuedrain.FollowOut(os.Stdout, os.Stderr, file)
+	return queue.FollowOut(os.Stdout, os.Stderr, file)
 }
 
-var watchRun = func(spec queuedrain.WatchSpec) (string, string, int) {
-	code, err := queuedrain.Watch(spec)
+var watchRun = func(spec queue.WatchSpec) (string, string, int) {
+	code, err := queue.Watch(spec)
 	if err != nil {
 		return "", dieStderr(err), 1
 	}
 	return "", "", code
 }
 
-func runLogs(e *queuedrain.Env, args []string) (string, string, int) {
-	line, file, err := queuedrain.Logs(e, args)
+func runLogs(e *queue.Env, args []string) (string, string, int) {
+	line, file, err := queue.Logs(e, args)
 	if err != nil {
 		return "", dieStderr(err), 1
 	}
@@ -42,14 +42,14 @@ func runLogs(e *queuedrain.Env, args []string) (string, string, int) {
 	return "", "", follow(line, file)
 }
 
-func runQueueDrain(e *queuedrain.Env, args []string, self string) (string, string, int) {
-	label := self + " queue-drain"
+func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
+	label := self + " queue"
 	cmd := ""
 	if len(args) > 0 {
 		cmd = args[0]
 	}
 	if len(args) > 1 {
-		if help, ok := queuedrain.HelpRequested(cmd, args[1:]); ok {
+		if help, ok := queue.HelpRequested(cmd, args[1:]); ok {
 			return help, "", 0
 		}
 	}
@@ -61,7 +61,7 @@ func runQueueDrain(e *queuedrain.Env, args []string, self string) (string, strin
 	case "show":
 		return runReport(e, cmd, args[1:])
 	case "clean":
-		out, err := queuedrain.Clean(e, args[1:])
+		out, err := queue.Clean(e, args[1:])
 		if err != nil {
 			return "", dieStderr(err), 1
 		}
@@ -69,26 +69,26 @@ func runQueueDrain(e *queuedrain.Env, args []string, self string) (string, strin
 	case "logs":
 		return runLogs(e, args[1:])
 	case "install":
-		out, hint, err := queuedrain.Install(e)
+		out, hint, err := queue.Install(e)
 		if err != nil {
 			return "", dieStderr(err), 1
 		}
 		return out, hint, 0
 	case "uninstall":
-		out, err := queuedrain.Uninstall(e)
+		out, err := queue.Uninstall(e)
 		if err != nil {
 			return "", dieStderr(err), 1
 		}
 		return out, "", 0
 	case "run":
 		if len(args) > 1 {
-			return "", dieStderr(queuedrain.ArgError("run", "run takes no arguments")), 1
+			return "", dieStderr(queue.ArgError("run", "run takes no arguments")), 1
 		}
 		live := e.Progress == nil
 		if live {
 			e.Progress = os.Stdout
 		}
-		out, err := queuedrain.Run(e)
+		out, err := queue.Run(e)
 		if err != nil {
 			return "", dieStderr(err), 1
 		}
@@ -97,13 +97,13 @@ func runQueueDrain(e *queuedrain.Env, args []string, self string) (string, strin
 		}
 		return out, "", 0
 	case "review":
-		out, err := queuedrain.Review(e, args[1:])
+		out, err := queue.Review(e, args[1:])
 		if err != nil {
 			return "", dieStderr(err), 1
 		}
 		return out, "", 0
 	case "resume":
-		out, err := queuedrain.Resume(e, args[1:])
+		out, err := queue.Resume(e, args[1:])
 		if err != nil {
 			return "", dieStderr(err), 1
 		}
@@ -113,7 +113,7 @@ func runQueueDrain(e *queuedrain.Env, args []string, self string) (string, strin
 		if live {
 			e.Progress = os.Stdout
 		}
-		out, err := queuedrain.Respond(e, args[1:])
+		out, err := queue.Respond(e, args[1:])
 		if err != nil {
 			return "", dieStderr(err), 1
 		}
@@ -122,50 +122,55 @@ func runQueueDrain(e *queuedrain.Env, args []string, self string) (string, strin
 		}
 		return out, "", 0
 	case "respond-install":
-		out, hint, err := queuedrain.RespondInstall(e)
+		out, hint, err := queue.RespondInstall(e)
 		if err != nil {
 			return "", dieStderr(err), 1
 		}
 		return out, hint, 0
 	case "respond-status":
 		if len(args) > 1 {
-			return "", dieStderr(queuedrain.ArgError("respond-status", "respond-status takes no arguments")), 1
+			return "", dieStderr(queue.ArgError("respond-status", "respond-status takes no arguments")), 1
 		}
-		out, code := queuedrain.RespondStatus(e)
+		out, code := queue.RespondStatus(e)
 		return out, "", code
 	case "respond-uninstall":
-		out, err := queuedrain.RespondUninstall(e)
+		out, err := queue.RespondUninstall(e)
 		if err != nil {
 			return "", dieStderr(err), 1
 		}
 		return out, "", 0
 	case "-h", "--help":
-		return queuedrain.Help(), "", 0
+		return queue.Help(), "", 0
 	case "":
-		return queuedrain.Help(), "", 2
+		status, _ := queue.Status(e)
+		listing, err := queue.List(e)
+		if err != nil {
+			return "", dieStderr(err), 1
+		}
+		return status + listing, "", 0
 	default:
 		return "", fmt.Sprintf("usage: %s {run|review|resume|install|status|list|logs|show|uninstall|clean|respond|respond-install|respond-status|respond-uninstall} [--help]\n", label), 2
 	}
 }
 
-func runReport(e *queuedrain.Env, cmd string, args []string) (string, string, int) {
+func runReport(e *queue.Env, cmd string, args []string) (string, string, int) {
 	flags, rest, err := parseWatchArgs(args)
 	if err != nil {
-		return "", dieStderr(queuedrain.ArgError(cmd, err.Error())), 1
+		return "", dieStderr(queue.ArgError(cmd, err.Error())), 1
 	}
 	if cmd == "status" || cmd == "list" {
 		if len(rest) > 0 {
-			return "", dieStderr(queuedrain.ArgError(cmd, cmd+" takes no arguments")), 1
+			return "", dieStderr(queue.ArgError(cmd, cmd+" takes no arguments")), 1
 		}
 	}
 	if !flags.watch {
 		return runReportOnce(e, cmd, rest)
 	}
-	interval, err := queuedrain.WatchInterval(flags.interval)
+	interval, err := queue.WatchInterval(flags.interval)
 	if err != nil {
-		return "", dieStderr(queuedrain.ArgError(cmd, err.Error())), 1
+		return "", dieStderr(queue.ArgError(cmd, err.Error())), 1
 	}
-	spec := queuedrain.WatchSpec{
+	spec := queue.WatchSpec{
 		Interval: interval,
 		Stdout:   os.Stdout,
 		Render:   reportRender(e, cmd, rest),
@@ -173,19 +178,19 @@ func runReport(e *queuedrain.Env, cmd string, args []string) (string, string, in
 	return watchRun(spec)
 }
 
-func runReportOnce(e *queuedrain.Env, cmd string, rest []string) (string, string, int) {
+func runReportOnce(e *queue.Env, cmd string, rest []string) (string, string, int) {
 	switch cmd {
 	case "status":
-		out, code := queuedrain.Status(e)
+		out, code := queue.Status(e)
 		return out, "", code
 	case "list":
-		out, err := queuedrain.List(e)
+		out, err := queue.List(e)
 		if err != nil {
 			return "", dieStderr(err), 1
 		}
 		return out, "", 0
 	default:
-		out, err := queuedrain.Show(e, rest)
+		out, err := queue.Show(e, rest)
 		if err != nil {
 			return "", dieStderr(err), 1
 		}
@@ -193,16 +198,16 @@ func runReportOnce(e *queuedrain.Env, cmd string, rest []string) (string, string
 	}
 }
 
-func reportRender(e *queuedrain.Env, cmd string, rest []string) func() (string, int, error) {
+func reportRender(e *queue.Env, cmd string, rest []string) func() (string, int, error) {
 	switch cmd {
 	case "status":
 		return func() (string, int, error) {
-			out, code := queuedrain.Status(e)
+			out, code := queue.Status(e)
 			return out, code, nil
 		}
 	case "list":
 		return func() (string, int, error) {
-			out, err := queuedrain.List(e)
+			out, err := queue.List(e)
 			if err != nil {
 				return "", 0, err
 			}
@@ -210,7 +215,7 @@ func reportRender(e *queuedrain.Env, cmd string, rest []string) func() (string, 
 		}
 	default:
 		return func() (string, int, error) {
-			out, err := queuedrain.Show(e, rest)
+			out, err := queue.Show(e, rest)
 			if err != nil {
 				return "", 0, err
 			}
@@ -250,14 +255,14 @@ func parseWatchArgs(args []string) (watchFlags, []string, error) {
 	return f, rest, nil
 }
 
-func Run(argv []string, self string, e *queuedrain.Env) (string, string, int) {
+func Run(argv []string, self string, e *queue.Env) (string, string, int) {
 	cmd := ""
 	if len(argv) > 0 {
 		cmd = argv[0]
 	}
 	switch cmd {
-	case "queue-drain":
-		return runQueueDrain(e, argv[1:], self)
+	case "queue":
+		return runQueue(e, argv[1:], self)
 	case "-h", "--help":
 		return topUsage, "", 0
 	case "":
@@ -268,7 +273,7 @@ func Run(argv []string, self string, e *queuedrain.Env) (string, string, int) {
 }
 
 func main() {
-	out, errMsg, code := Run(os.Args[1:], filepath.Base(os.Args[0]), queuedrain.FromEnv())
+	out, errMsg, code := Run(os.Args[1:], filepath.Base(os.Args[0]), queue.FromEnv())
 	os.Stdout.WriteString(out)
 	os.Stderr.WriteString(errMsg)
 	os.Exit(code)

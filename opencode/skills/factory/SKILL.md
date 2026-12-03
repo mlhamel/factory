@@ -63,9 +63,9 @@ links to the filed issues and is posted only after they exist;
 the reflection never delays the `agent-working` → `agent-done` swap.
 The protocol lives in
 `docs/agent-queue.md` — read it before taking a queue task. Stage 2 is
-live: the drainer (`factory queue-drain run`, a systemd timer every 5
+live: the drainer (`factory queue run`, a systemd timer every 5
 min on the PC) claims the oldest `agent-ready` issues into free slots
-(up to `QUEUE_DRAIN_MAX_PARALLEL`, default 2) and runs one headless
+(up to `QUEUE_MAX_PARALLEL`, default 2) and runs one headless
 `opencode run` session per slot in its own detached git worktree —
 the main checkout never leaves `master` — then attaches the session
 log to the issue as an artifact (`Agent session log <stamp>`; needs
@@ -73,19 +73,19 @@ gh >= 2.103.0); before claiming, each pass also watches the open queue
 PRs for new human review input and launches a review session on the
 PR head branch (address, push to the same branch, reply to every
 thread, never merge — one comment processed exactly once via a
-watermark), or re-runs it by hand with `make queue-drain-review PR=N`
-(see `docs/queue-drainer.md`, "Review loop"); an opt-in signal responder
-(`make queue-drain-respond-install`, ~60s loop on the PC) reuses the
+watermark); re-run every human review input on an open PR by hand
+with `factory queue review N` (see `docs/queue-drainer.md`,
+"Review loop"); an opt-in signal responder
+(`factory queue respond-install`, ~60s loop on the PC) reuses the
 same check and watermarks to pick review input up in about a minute
 instead of five, and reacts to merge conflicts and failing CI checks
 on the open queue PRs the same way (see `docs/queue-drainer.md`,
 "Signal responder");
-operate the drainer with
-`make queue-drain-install / queue-drain-status / queue-drain` and
-observe it with `make queue-drain-list / queue-drain-logs /
-queue-drain-show` (see `docs/queue-drainer.md`); hand a human-blocked
-issue back to the queue with `make queue-drain-resume N=<n>
-[MESSAGE="…"]` — relabels `needs-human` → `agent-ready`, and with a
+install it with `factory queue install`, observe it with
+`factory queue status / list / logs / show` (see
+`docs/queue-drainer.md`); hand a human-blocked
+issue back to the queue with `factory queue resume N [MESSAGE…]` —
+relabels `needs-human` → `agent-ready`, and with a
 message appends it as a retry note to the end of the issue body
 (`docs/queue-drainer.md`, "Resume a blocked issue"). The App has
 `issues: read` + `issues: write`, so an agent session can read, claim,

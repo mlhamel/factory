@@ -1,0 +1,24 @@
+# opencode-queue@.service — systemd template unit for one drain
+# pass of one repo's agent task queue. Installed by
+# `factory queue install` (build/factory queue install), which
+# replaces @FACTORY_ROOT@ with the repo root and writes instances
+# opencode-queue@<instance>.service next to a
+# opencode-queue@<instance>.env EnvironmentFile. Do not edit the
+# installed copy by hand — re-run install after changing this template.
+# Type=oneshot: the timer starts one pass per tick, and the drainer's
+# per-repo lock makes overlapping passes of the same repo a no-op. The
+# drainer binary prepends ~/.local/bin and ~/.opencode/bin to PATH
+# itself, so the unit stays minimal.
+[Unit]
+Description=Agent task queue drainer — one pass for %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=-%h/.config/systemd/user/opencode-queue@%i.env
+WorkingDirectory=@FACTORY_ROOT@
+ExecStart=@FACTORY_ROOT@/build/factory queue run
+
+[Install]
+WantedBy=default.target

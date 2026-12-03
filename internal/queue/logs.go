@@ -1,0 +1,129 @@
+package queue
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"regexp"
+	"syscall"
+)
+
+const tailingLineFormat = "queue: tailing %s (Ctrl-C to stop)\n"
+
+func Logs(e *Env, args []string) (string, string, error) {
+	n := ""
+	if len(args) > 1 {
+		return "", "", ArgError("logs", "logs takes a single issue number")
+	}
+	if len(args) == 1 {
+		n = args[0]
+	}
+	switch {
+	case n == "":
+	case isAllDigits(n):
+	default:
+		return "", "", ArgError("logs", fmt.Sprintf("issue number must be numeric (got %s)", n))
+	}
+	file := newestLogAny(e)
+	if n != "" {
+		file = newestLogInDir(e, n)
+	}
+	if file == "" {
+		if n != "" {
+			return "", "", dieError{msg: fmt.Sprintf("no log file for issue #%s", n)}
+		}
+		return "", "", dieError{msg: fmt.Sprintf("no session logs yet in %s", e.LogDir)}
+	}
+	return fmt.Sprintf(tailingLineFormat, file), file, nil
+}
+
+func newestLogAny(e *Env) string {
+	matches, _ := filepath.Glob(filepath.Join(e.LogDir, "issue-*.log"))
+	best := ""
+	bestStamp := ""
+	for _, f := range matches {
+		info, err := os.Stat(f)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		stamp := logStamp(f)
+		if best == "" || stamp > bestStamp {
+			best = f
+			bestStamp = stamp
+		}
+	}
+	return best
+}
+
+var passLogName = regexp.MustCompile(`^issue-[0-9]+-[0-9]{8}-[0-9]{6}\.log$`)
+
+func newestSessionLog(e *Env) string {
+	matches, _ := filepath.Glob(filepath.Join(e.LogDir, "issue-*.log"))
+	best := ""
+	bestStamp := ""
+	for _, f := range matches {
+		if !passLogName.MatchString(filepath.Base(f)) {
+			continue
+		}
+		info, err := os.Stat(f)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		stamp := logStamp(f)
+		if best == "" || stamp > bestStamp {
+			best = f
+			bestStamp = stamp
+		}
+	}
+	return best
+}
+
+func FollowOut(stdout, stderr io.Writer, file string) int {
+	bin, err := exec.LookPath("tail")
+	if err != nil {
+		return 127
+	}
+	cmd := exec.Command(bin, "-f", file)
+	sink := colorizedLogSink(stdout)
+	cmd.Stdout = sink
+	cmd.Stderr = stderr
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sigs)
+	if err := cmd.Start(); err != nil {
+		return 1
+	}
+	done := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case s := <-sigs:
+				if cmd.Process != nil {
+					_ = cmd.Process.Signal(s)
+				}
+			case <-done:
+				return
+			}
+		}
+	}()
+	err = cmd.Wait()
+	close(done)
+	if fw, ok := sink.(*logColorWriter); ok {
+		fw.Flush()
+	}
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			if ws, ok := exitErr.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+				return 128 + int(ws.Signal())
+			}
+			return exitErr.ExitCode()
+		}
+		return 1
+	}
+	return 0
+}
