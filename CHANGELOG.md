@@ -9,6 +9,22 @@ reference the committing hash, newest commit first within a section.
 
 ## 2026-12-03
 
+- `2e18927` — make the queue drainer checkout sync origin-based and emit
+  warnings instead of skipping: the pass stops only for a missing origin remote
+  or a failed fetch; wrong branch, dirty tree, unreadable HEAD and failed
+  fast-forward pulls become warnings and the pass still proceeds against
+  `origin/<default>`, so a parked checkout no longer freezes the queue. Slots
+  build from `refs/remotes/origin/<default>` and the shell mirror derives the
+  default branch once per pass (`QUEUE_DRAIN_DEFAULT_BRANCH`, then a master/main
+  probe of the origin heads, else `master`), removing the last hardcoded
+  `master` sites in sync, rebase and run. Docs and tests updated.
+
+- `65729f1` — Align agent guidance with sandbox reality for headless sessions:
+  document that `/tmp/opencode/` reads and writes are allowed, that one
+  `rm`-shaped deny in a compound shell command denies the whole line, and the
+  sanctioned `rm`-free cleanup paths (`mv` to a trash dir, `git rm`,
+  `factory queue-drain clean`) (`#157`, `#159`)
+
 - `ab2f583` — provision the pinned Go toolchain in bootstrap: new
   `go/install.sh` (manifest-verified go.dev tarball, GO_PREFIX/GO_BIN_DIR,
   --dry-run/GO_SKIP_INSTALL/FORCE_GO), wired into `setup.sh` step 6
