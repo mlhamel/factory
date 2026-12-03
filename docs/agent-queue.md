@@ -114,7 +114,10 @@ sanctioned force push is the `--force-with-lease` rebase push before
 a PR opens — never a plain `--force`. It labels the issue
 `needs-human` itself (or the drainer does
 it when the session fails outright); the human moves it back to
-`agent-ready` once the missing piece is supplied.
+`agent-ready` once the missing piece is supplied — with
+`factory queue-drain resume <N> [MESSAGE…]`, which also appends the
+answer as a retry note to the end of the issue body
+(`docs/queue-drainer.md`, "Resume a blocked issue").
 
 ## Questions
 
