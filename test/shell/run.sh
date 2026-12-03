@@ -26,6 +26,12 @@
 #
 # Exit code is non-zero when any case fails. The gateway-down case takes
 # ~30s: setup-ollama.sh retries the gateway for 30 x 1s by design.
+#
+# A failing case's scratch sandbox (the case home and its stub bin) is kept
+# (git-ignored test/shell/.last-failures/, or
+# ${TMPDIR:-/tmp}/factory-last-failures/ on a read-only checkout) with its
+# path printed next to the FAIL output, so a full run's failures can be
+# diagnosed without a rerun. Safe to clear.
 
 set -u
 
@@ -146,11 +152,46 @@ new_case() {
   PATH="${CASE_BIN}:${PATH}"
   export PATH
   touch "${STUB_LOG}"
-  trap 'rm -rf "${CASE_HOME}" "${CASE_BIN}"' EXIT
+  trap 'case_sandbox_cleanup "$?"' EXIT
 }
 
 finish_case() {
   exit "${CASE_FAILED}"
+}
+
+# case_sandbox_cleanup RC — EXIT trap body for every case. On pass and skip
+# (rc 0 / 125) the scratch home is discarded exactly as before. On any other
+# non-zero rc — assertion failure, a set -u crash, a signal — the case's
+# CASE_HOME and CASE_BIN are kept so a full run's failures stay diagnosable
+# without a rerun: the kept path is printed next to the FAIL output. First
+# choice is a git-ignored directory inside the repo (what a developer looks
+# at); a read-only checkout falls back to TMPDIR; if neither is writable the
+# home is left in place rather than destroying the only copy of the output.
+# A keep root holding same-named leftovers is skipped for the next root, so
+# artifacts can never be nested into or split across stale directories.
+# Everything here returns 0: an EXIT trap's status must not override the
+# case's own exit status.
+case_sandbox_cleanup() {
+  local rc="$1" keep home_base bin_base
+  if [ "${rc}" -eq 0 ] || [ "${rc}" -eq 125 ]; then
+    rm -rf "${CASE_HOME}" "${CASE_BIN}"
+    return 0
+  fi
+  home_base="$(basename "${CASE_HOME}")"
+  bin_base="$(basename "${CASE_BIN}")"
+  for keep in "${ROOT}/test/shell/.last-failures" "${TMPDIR:-/tmp}/factory-last-failures"; do
+    if [ -e "${keep}/${home_base}" ] || [ -e "${keep}/${bin_base}" ]; then
+      continue
+    fi
+    if mkdir -p "${keep}" 2>/dev/null \
+      && mv "${CASE_HOME}" "${keep}/${home_base}" 2>/dev/null \
+      && mv "${CASE_BIN}" "${keep}/${bin_base}" 2>/dev/null; then
+      echo "  case sandbox kept for diagnosis: ${keep}/${home_base}" >&2
+      return 0
+    fi
+  done
+  echo "  case sandbox left in place, could not keep it: ${CASE_HOME}" >&2
+  return 0
 }
 
 # --- PATH surgery ------------------------------------------------------------

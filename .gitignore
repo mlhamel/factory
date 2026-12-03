@@ -1,3 +1,4 @@
 .director/
 .opencode/
 build/
+test/shell/.last-failures/

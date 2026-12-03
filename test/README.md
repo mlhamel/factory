@@ -108,7 +108,14 @@ does not mount real projects/state/keys, and is not part of `make test`.
 
 Each case runs the real script with a scratch HOME and stub binaries on
 PATH: no sudo, no apt, no network, no model downloads. Stubs log every
-invocation to `$STUB_LOG`. Cases (127):
+invocation to `$STUB_LOG`. When a case fails, its scratch sandbox (the
+home and the stub bin) is not discarded: both are moved to git-ignored
+`test/shell/.last-failures/` (or `${TMPDIR:-/tmp}/factory-last-failures/`
+when the checkout is read-only) and the kept path is printed next to the
+FAIL output, so a full run's failures can be diagnosed — the script's
+stdout/stderr capture and the stub log are all in the kept home — without
+rerunning. Passing and skipped cases are still cleaned up immediately;
+the failure directories are safe to clear by hand. Cases (127):
 
 - `setup-ollama.sh`: happy path (local pull + cloud manifest), local
   pull failure aborts, cloud failure is a warning with the `ollama signin`
