@@ -79,6 +79,11 @@ const (
 )
 
 func prReviewInputs(e *Env, repo, pr string) string {
+	out, _ := prReviewInputsErr(e, repo, pr)
+	return out
+}
+
+func prReviewInputsErr(e *Env, repo, pr string) (string, error) {
 	var b strings.Builder
 	calls := []struct{ path, jq string }{
 		{"pulls/" + pr + "/reviews", jqReviewRows},
@@ -86,11 +91,15 @@ func prReviewInputs(e *Env, repo, pr string) string {
 		{"issues/" + pr + "/comments", jqConversationRows},
 	}
 	for _, call := range calls {
-		if out := ghQuery(e, "api", "repos/"+repo+"/"+call.path, "--paginate", "--jq", call.jq); out != "" {
+		out, err := ghApp(e, "api", "repos/"+repo+"/"+call.path, "--paginate", "--jq", call.jq)
+		if err != nil {
+			return "", err
+		}
+		if out != "" {
 			b.WriteString(out + "\n")
 		}
 	}
-	return b.String()
+	return b.String(), nil
 }
 
 func tsvRow(line string) []string {

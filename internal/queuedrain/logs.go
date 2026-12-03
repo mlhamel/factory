@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"syscall"
 )
 
@@ -45,6 +46,29 @@ func newestLogAny(e *Env) string {
 	best := ""
 	bestStamp := ""
 	for _, f := range matches {
+		info, err := os.Stat(f)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		stamp := logStamp(f)
+		if best == "" || stamp > bestStamp {
+			best = f
+			bestStamp = stamp
+		}
+	}
+	return best
+}
+
+var passLogName = regexp.MustCompile(`^issue-[0-9]+-[0-9]{8}-[0-9]{6}\.log$`)
+
+func newestSessionLog(e *Env) string {
+	matches, _ := filepath.Glob(filepath.Join(e.LogDir, "issue-*.log"))
+	best := ""
+	bestStamp := ""
+	for _, f := range matches {
+		if !passLogName.MatchString(filepath.Base(f)) {
+			continue
+		}
 		info, err := os.Stat(f)
 		if err != nil || !info.Mode().IsRegular() {
 			continue
