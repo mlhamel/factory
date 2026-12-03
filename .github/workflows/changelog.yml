@@ -1,0 +1,53 @@
+name: changelog
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: changelog
+
+# Pushes made with GITHUB_TOKEN do not trigger new workflow runs, and a
+# completed fold leaves changelog.d/ empty (later pushes are no-ops), so
+# this job cannot loop on its own commits.
+jobs:
+  fold:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: count the fragments
+        run: |
+          shopt -s nullglob
+          fragments=(changelog.d/*.md)
+          printf 'FRAGMENTS=%s\n' "${#fragments[@]}" >> "$GITHUB_ENV"
+      - name: fold fragments into CHANGELOG.md
+        if: env.FRAGMENTS != '0'
+        run: bash opencode/changelog.sh aggregate
+      - name: lint the folded changelog
+        if: env.FRAGMENTS != '0'
+        uses: j178/prek-action@7b101f8338a08d2bd6fdb3625e4e7692428763a3 # v3.1.1
+        with:
+          extra-args: --files CHANGELOG.md
+      - name: commit the fold
+        if: env.FRAGMENTS != '0'
+        run: |
+          if git diff --quiet -- CHANGELOG.md && [ -z "$(git status --porcelain -- changelog.d)" ]; then
+            printf 'fold produced no diff\n' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          (( FRAGMENTS == 1 )) && noun=fragment || noun=fragments
+          printf 'folded %s changelog %s into CHANGELOG.md\n' "$FRAGMENTS" "$noun" >> "$GITHUB_STEP_SUMMARY"
+          git add -A -- CHANGELOG.md changelog.d
+          git commit -m "docs: fold $FRAGMENTS changelog $noun into CHANGELOG.md"
+          git push origin HEAD:master

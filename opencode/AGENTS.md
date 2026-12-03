@@ -64,9 +64,11 @@ are unset. The private key is the only long-lived credential; tokens are
 ## Changelog fragments
 
 Every change to this repo adds one changelog fragment; CHANGELOG.md itself
-is never edited by hand — `make changelog` (opencode/changelog.sh aggregate)
-folds the fragments in and deletes them, so parallel PRs cannot conflict on
-the changelog.
+is never edited by hand — the changelog GitHub Action folds the fragments
+in and deletes them on every push to `master` and on manual dispatch
+(`.github/workflows/changelog.yml` runs `opencode/changelog.sh aggregate`
+and commits the fold as github-actions[bot]), so parallel PRs cannot
+conflict on the changelog. `make changelog` does the same fold locally.
 
 - The fragment is `changelog.d/YYYY-MM-DD-<short-hash>.md`: the local commit
   date and the short hash of the change it describes. Its content is the
@@ -74,8 +76,9 @@ the changelog.
   the short hash in backticks, an em dash — wrapped at 80 columns. It carries
   no `##` heading; the fold derives the date section from the filename.
 - Commit the change, then add its fragment in a second commit in the same
-  branch referencing the change's short hash. The next
-  `make changelog` (same PR or a follow-up) folds it into CHANGELOG.md.
+  branch referencing the change's short hash. The fold runs on master
+  after the merge, done by the changelog GHA — no hand-run needed; use
+  `make changelog` locally only as a fallback.
 
 ## Toolkit index
 
