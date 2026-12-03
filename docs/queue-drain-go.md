@@ -1,7 +1,7 @@
-# queue-drain → Go migration plan
+# queue → Go migration plan
 
 The spike for issue #98 put a working read-only slice of the drainer
-(`status` + `list`) in Go next to `opencode/queue-drain.sh`, verified
+(`status` + `list`) in Go next to `opencode/queue.sh`, verified
 byte for byte against the shell on the real repo. Phase 2 (#108)
 landed the next slice — `show`, `logs` and `clean --dry` — under the
 same model, then phase 3 (#108) landed the side-effect commands
@@ -14,13 +14,13 @@ estimate and the go/no-go call.
 ## What the spike delivered
 
 - Go module `github.com/mlhamel/factory` at the repo root, code in
-  `cmd/factory/` (one binary exposing `factory queue-drain …` — the
-  phase-5 flip folded the original dispatcher `cmd/queue-drain/`
-  into it) and `internal/queuedrain/` (env,
+  `cmd/factory/` (one binary exposing `factory queue …` — the
+  phase-5 flip folded the original dispatcher `cmd/queue/`
+  into it) and `internal/queue/` (env,
   exec, gh, timefmt, status, list, embedded help). 504 lines of Go,
   564 lines of Go tests, zero external dependencies (no `go.sum`).
 - `make build` compiles a static binary to `build/factory` (the target
-  path was `make queue-drain-spike` → `build/queue-drain` until phase 5,
+  path was `make queue-spike` → `build/queue` until phase 5,
   then `make factory` until this cleanup renamed it to `make build`):
   3.8 MB (3,788,018 B), 4.4 s cold build with an empty build cache,
   0.13 s incremental. The binary runs on the same
@@ -93,7 +93,7 @@ immediately. Native JSON parsing is a later cleanup (see cutover).
 ## What phase 4a delivers
 
 - `run` ported with its full drain pass, byte-parity against the
-  shell: config die (`QUEUE_DRAIN_REPO` unset and no remote), the
+  shell: config die (`QUEUE_REPO` unset and no remote), the
   flock (busy → skip line), the checkout sync over the real git
   surface (remote, fetch, branch, dirty tree, HEAD vs origin/master,
   fast-forward pull — since the origin-based rework only a missing
@@ -105,7 +105,7 @@ immediately. Native JSON parsing is a later cleanup (see cutover).
   (a failed upload is a WARNING line, never blocks the pass), the
   return to master, the timed-out 124 path, and the PR-open →
   `agent-done` swap.
-- `QUEUE_DRAIN_TIMEOUT_SECONDS` is honored per pass; an invalid or
+- `QUEUE_TIMEOUT_SECONDS` is honored per pass; an invalid or
   non-positive value falls back to 3600 (`effectiveTimeout`,
   run.go), matching the shell's one-hour default.
 - `review` stays a stub in this phase: the not-implemented notice
@@ -117,17 +117,17 @@ immediately. Native JSON parsing is a later cleanup (see cutover).
   in-pass sweep (`reviewPassOnce` — after the mutative reap, before the
   new-issue pickup; a launched review session skips that pass's pickup,
   a failed launch lets the pass continue) and the manual
-  `queue-drain review <PR>` relaunch (prereqs → repo → lock → checkout
+  `queue review <PR>` relaunch (prereqs → repo → lock → checkout
   sync → not-an-open-queue-PR warning — warn, then proceed anyway →
   every human input reprocessed; a manual run never moves the
   watermark).
 - The watermark is the shell's file, byte-parity: `review-state.json`
-  under the log dir (`QUEUE_DRAIN_REVIEW_STATE_FILE` overrides), same
+  under the log dir (`QUEUE_REVIEW_STATE_FILE` overrides), same
   sentinel layout. It advances only after the PR head branch checks out
   and before the review session launches; any failure before the
   session returns without advancing it, writes are temp file + rename,
   and a corrupted file heals to fresh.
-- `QUEUE_DRAIN_BOT_USER` (default `mlhamel-openhands-agent[bot]`) keeps
+- `QUEUE_BOT_USER` (default `mlhamel-openhands-agent[bot]`) keeps
   the drainer's own comments out of the human input; entries need a
   non-empty timestamp, like the shell, and raw TSV outputs that come
   back empty are skipped.
@@ -141,7 +141,7 @@ immediately. Native JSON parsing is a later cleanup (see cutover).
 
 ## Command inventory as of master
 
-`opencode/queue-drain.sh` (1,322 lines) dispatches nine commands over
+`opencode/queue.sh` (1,322 lines) dispatches nine commands over
 these entry points:
 
 | command     | entry           | ported | notes                                                                                                                                                                                                                                        |
@@ -172,7 +172,7 @@ report unchanged.
 ## Cutover strategy
 
 Same CLI contract throughout: same flags, same exit codes
-(die → 1 with `queue-drain: <msg>`; unknown command → 2 with the
+(die → 1 with `queue: <msg>`; unknown command → 2 with the
 usage line; help → 0), same output bytes for read-only paths. The
 shell drainer stays the production one until the last phase.
 
@@ -191,20 +191,20 @@ shell drainer stays the production one until the last phase.
    implementations against the same fixtures and diffs their
    decisions and outputs; the timer still runs the shell.
 5. Done, phase 5 (#108): the timer unit now runs
-   `build/factory queue-drain run`, the dispatcher is folded into
+   `build/factory queue run`, the dispatcher is folded into
    the single `factory` binary, and the 62 drainer cases were
    retired from `test/shell/run.sh` (the sync/status drift cases
-   against sync.sh/status.sh remain). `opencode/queue-drain.sh` is
+   against sync.sh/status.sh remain). `opencode/queue.sh` is
    kept — not deleted — as the manual fallback, and the
-   `make queue-drain-*` commands now wrap the Go binary.
+   `make queue-*` commands now wrap the Go binary.
 6. Repo-scoped drain (#120): state (locks, worktrees, logs,
    review-state.json) moved under a per-repo root,
-   `~/.local/share/factory/queue-drain/<owner--repo>/`, with a
+   `~/.local/share/factory/queue/<owner--repo>/`, with a
    migration for legacy single-repo state (locks and worktrees are
    never moved); `install` renders the template units embedded in the
-   Go binary into per-instance `opencode-queue-drain@<repo>.{service,timer}`
+   Go binary into per-instance `opencode-queue@<repo>.{service,timer}`
    units plus one EnvironmentFile per repo; per-repo knobs
-   (`QUEUE_DRAIN_DEFAULT_BRANCH`, the `QUEUE_DRAIN_LABEL_*` set)
+   (`QUEUE_DEFAULT_BRANCH`, the `QUEUE_LABEL_*` set)
    landed; the sh `install`/`uninstall` now die with a pointer to the
    Go installer and the legacy repo-root template units are gone.
 
@@ -235,7 +235,7 @@ They do not get ported wholesale; they migrate per command:
 `go.mod`'s `go 1.26.0` directive is the pin, and it is the only place
 the version lives. It is consumed directly by CI (`setup-go` with
 `go-version-file`) and locally by the `go` tool's own
-GOTOOLCHAIN resolution, so `make queue-drain-spike`, `go vet` and CI
+GOTOOLCHAIN resolution, so `make queue-spike`, `go vet` and CI
 all derive the version from the module itself. A `GO_VERSION` entry
 in `versions.env` was deliberately not added: versions.env exists to
 give non-toolaware consumers a single source of truth, whereas go.mod
@@ -254,10 +254,10 @@ a `prek` Go hook would be redundant with the job and is not planned.
 
 - self name: the shell always canonicalizes to the absolute script
   path (its snapshot-and-re-exec bootstrap at the top of the file
-  exports an internal `QUEUE_DRAIN_SCRIPT` the caller cannot
+  exports an internal `QUEUE_SCRIPT` the caller cannot
   influence) and prints that in the unknown-command usage line. The
   Go binary prints `argv[0]` verbatim and drops the
-  `QUEUE_DRAIN_SCRIPT` override entirely. Identical behavior modulo
+  `QUEUE_SCRIPT` override entirely. Identical behavior modulo
   the invocation path.
 - `REPO_DIR` default: shell resolves it from the script location
   (`ROOT`), Go defaults to the current working directory. Equal in

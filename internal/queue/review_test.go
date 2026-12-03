@@ -1,0 +1,623 @@
+package queue
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const ts42 = "2026-12-01T10:00:00Z"
+const ts43 = "2026-12-01T11:30:00Z"
+
+func TestReviewWatermarkMissing(t *testing.T) {
+	if got := reviewWatermark(filepath.Join(t.TempDir(), "review-state.json"), "42"); got != "" {
+		t.Errorf("reviewWatermark(missing) = %q, want empty", got)
+	}
+}
+
+func TestReviewWatermarkFound(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "review-state.json")
+	body := "{\n  \"41\": \"" + ts43 + "\",\n  \"42\": \"" + ts42 + "\",\n  \"__sentinel__\": null\n}\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := reviewWatermark(path, "42"); got != ts42 {
+		t.Errorf("reviewWatermark(42) = %q, want %q", got, ts42)
+	}
+}
+
+func TestReviewWatermarkCorruptOrUntouched(t *testing.T) {
+	dir := t.TempDir()
+	corrupt := filepath.Join(dir, "corrupt.json")
+	if err := os.WriteFile(corrupt, []byte("not json at all"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := reviewWatermark(corrupt, "42"); got != "" {
+		t.Errorf("reviewWatermark(corrupt) = %q, want empty", got)
+	}
+}
+
+func TestReviewAdvanceFresh(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "review-state.json")
+	if err := reviewAdvance(path, "42", ts42); err != nil {
+		t.Fatalf("reviewAdvance: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "{\n  \"42\": \"" + ts42 + "\",\n  \"__sentinel__\": null\n}\n"
+	if string(data) != want {
+		t.Errorf("state = %q, want %q", string(data), want)
+	}
+}
+
+func TestReviewAdvanceInsertsBeforeSentinel(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "review-state.json")
+	start := "{\n  \"42\": \"" + ts42 + "\",\n  \"__sentinel__\": null\n}\n"
+	if err := os.WriteFile(path, []byte(start), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := reviewAdvance(path, "43", ts43); err != nil {
+		t.Fatalf("reviewAdvance: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "{\n  \"42\": \"" + ts42 + "\",\n  \"43\": \"" + ts43 + "\",\n  \"__sentinel__\": null\n}\n"
+	if string(data) != want {
+		t.Errorf("state = %q, want %q", string(data), want)
+	}
+}
+
+func TestReviewAdvanceReplacesExisting(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "review-state.json")
+	start := "{\n  \"42\": \"" + ts42 + "\",\n  \"43\": \"" + ts43 + "\",\n  \"__sentinel__\": null\n}\n"
+	if err := os.WriteFile(path, []byte(start), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	newer := "2026-12-01T12:45:00Z"
+	if err := reviewAdvance(path, "42", newer); err != nil {
+		t.Fatalf("reviewAdvance: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "{\n  \"42\": \"" + newer + "\",\n  \"43\": \"" + ts43 + "\",\n  \"__sentinel__\": null\n}\n"
+	if string(data) != want {
+		t.Errorf("state = %q, want %q", string(data), want)
+	}
+}
+
+func TestReviewAdvanceCorruptHealsFresh(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "review-state.json")
+	if err := os.WriteFile(path, []byte("garbage content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := reviewAdvance(path, "42", ts42); err != nil {
+		t.Fatalf("reviewAdvance: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "{\n  \"42\": \"" + ts42 + "\",\n  \"__sentinel__\": null\n}\n"
+	if string(data) != want {
+		t.Errorf("state = %q, want healed %q", string(data), want)
+	}
+}
+
+func TestReviewAdvanceNoScratchLeftBehind(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "review-state.json")
+	if err := reviewAdvance(path, "42", ts42); err != nil {
+		t.Fatalf("reviewAdvance: %v", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".tmp.") || strings.Contains(e.Name(), ".tmp.") {
+			t.Errorf("scratch file left behind: %s", e.Name())
+		}
+	}
+}
+
+func TestReviewAdvanceCreateError(t *testing.T) {
+	dir := t.TempDir()
+	blocker := filepath.Join(dir, "blocker")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(blocker, "review-state.json")
+	if err := reviewAdvance(path, "42", ts42); err == nil {
+		t.Errorf("reviewAdvance under a file path = nil error, want error")
+	}
+}
+
+func reviewQueryEnv(t *testing.T) (*Env, string) {
+	t.Helper()
+	pathDir := stubPath(t)
+	stubGh(t, pathDir)
+	data := stubGhData(t)
+	e := drainEnv(t, pathDir)
+	e.BotUser = "mlhamel-openhands-agent[bot]"
+	e.ReviewStateFile = filepath.Join(pathDir, "review-state.json")
+	return e, data
+}
+
+func TestPRReviewInputsMergesThreeSources(t *testing.T) {
+	e, data := reviewQueryEnv(t)
+	writeStubData(t, data, "reviews-99",
+		`[{"submitted_at":"2026-12-01T12:30:00Z","id":445,"user":{"login":"carol"},"body":"Please also update the docs."}]`)
+	writeStubData(t, data, "prcomments-99",
+		`[{"created_at":"2026-12-01T10:00:00Z","id":111,"user":{"login":"alice"},"path":"src/a.sh","line":12,"body":"Rename the variable"},{"created_at":"2026-12-01T12:00:00Z","id":444,"user":{"login":"bob"},"path":"src/b.sh","line":5,"body":"First line\nSecond \"quoted\""}]`)
+	writeStubData(t, data, "issuecomments-99",
+		`[{"created_at":"2026-12-01T10:05:00Z","id":222,"user":{"login":"mlhamel-openhands-agent[bot]"},"body":"Thanks for the review!"}]`)
+	got := prReviewInputs(e, "mlhamel/factory", "99")
+	want := "2026-12-01T12:30:00Z\treview\t445\tcarol\t\t\tPlease also update the docs.\n" +
+		"2026-12-01T10:00:00Z\treview-comment\t111\talice\tsrc/a.sh\t12\tRename the variable\n" +
+		"2026-12-01T12:00:00Z\treview-comment\t444\tbob\tsrc/b.sh\t5\tFirst line\\nSecond \"quoted\"\n" +
+		"2026-12-01T10:05:00Z\tconversation\t222\tmlhamel-openhands-agent[bot]\t\t\tThanks for the review!\n"
+	if got != want {
+		t.Errorf("prReviewInputs(99):\n got %q\nwant %q", got, want)
+	}
+}
+
+func TestPRReviewInputsEmpty(t *testing.T) {
+	e, data := reviewQueryEnv(t)
+	writeStubData(t, data, "reviews-42", "")
+	writeStubData(t, data, "prcomments-42", "")
+	writeStubData(t, data, "issuecomments-42", "")
+	if got := prReviewInputs(e, "mlhamel/factory", "42"); got != "" {
+		t.Errorf("prReviewInputs(empty) = %q, want empty", got)
+	}
+}
+
+func TestReviewFilterHuman(t *testing.T) {
+	in := "2026-12-01T10:00:00Z\treview-comment\t111\talice\tsrc/a.sh\t12\tRename the variable\n" +
+		"2026-12-01T10:05:00Z\tconversation\t222\tmlhamel-openhands-agent[bot]\t\t0\tThanks for the review!\n" +
+		"\treview\t555\tsomeone\t\t0\tUntimestamped\n" +
+		"2026-12-01T10:06:00Z\treview\t555\tmlhamel-openhands-agent[bot]\t\t0\tChanges look good to me.\n"
+	want := "2026-12-01T10:00:00Z\treview-comment\t111\talice\tsrc/a.sh\t12\tRename the variable\n"
+	if got := reviewFilterHuman(in, "mlhamel-openhands-agent[bot]"); got != want {
+		t.Errorf("reviewFilterHuman:\n got %q\nwant %q", got, want)
+	}
+}
+
+func TestReviewFilterHumanNoFields(t *testing.T) {
+	in := "2026-12-01T10:00:00Z\treview-comment\t111\talice\tsrc/a.sh\t12\tOnly four… no wait, seven"
+	if got := reviewFilterHuman(in, "bot"); !strings.Contains(got, "\t12\tOnly four") {
+		t.Errorf("reviewFilterHuman(6 fields) = %q, want the row padded through field 7", got)
+	}
+}
+
+func TestReviewPendingRows(t *testing.T) {
+	in := ts42 + "\treview-comment\t111\talice\t\t12\tA\n" +
+		ts43 + "\treview\t445\tcarol\t\t0\tB\n"
+	if got := reviewPendingRows(in, ""); got != in {
+		t.Errorf("reviewPendingRows(empty wm) = %q, want all rows", got)
+	}
+	want := ts43 + "\treview\t445\tcarol\t\t0\tB\n"
+	if got := reviewPendingRows(in, ts42); got != want {
+		t.Errorf("reviewPendingRows(%s) = %q, want %q", ts42, got, want)
+	}
+	if got := reviewPendingRows(in, ts43); got != "" {
+		t.Errorf("reviewPendingRows(%s) = %q, want empty", ts43, got)
+	}
+}
+
+func TestReviewPending(t *testing.T) {
+	e, data := reviewQueryEnv(t)
+	writeStubData(t, data, "prcomments-42",
+		`[{"created_at":"2026-12-01T10:00:00Z","id":111,"user":{"login":"alice"},"path":"src/a.sh","line":12,"body":"Old"},{"created_at":"2026-12-01T11:00:00Z","id":333,"user":{"login":"alice"},"path":"src/a.sh","line":12,"body":"Add more stuff??"}]`)
+	if err := reviewAdvance(e.ReviewStateFile, "42", ts42); err != nil {
+		t.Fatal(err)
+	}
+	want := "2026-12-01T11:00:00Z\treview-comment\t333\talice\tsrc/a.sh\t12\tAdd more stuff??\n"
+	if got := reviewPending(e, "mlhamel/factory", "42"); got != want {
+		t.Errorf("reviewPending(42):\n got %q\nwant %q", got, want)
+	}
+}
+
+func TestMaxTSField(t *testing.T) {
+	in := ts42 + "\treview\t445\tcarol\n" +
+		"\tconversation\t222\tbot\n" +
+		"2026-12-01T12:30:00Z\treview-comment\t444\tbob\n" +
+		"\n"
+	want := "2026-12-01T12:30:00Z"
+	if got := maxTsField(in); got != want {
+		t.Errorf("maxTsField = %q, want %q", got, want)
+	}
+	if got := maxTsField(""); got != "" {
+		t.Errorf("maxTsField(empty) = %q, want empty", got)
+	}
+}
+
+func TestTsvUnescape(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{`First line\nSecond \"quoted\"`, "First line\nSecond \"quoted\""},
+		{`a\\nb`, `a\nb`},
+		{`col\tsep`, "col\tsep"},
+		{`cr\rhere`, "cr\rhere"},
+		{`plain`, "plain"},
+	}
+	for _, c := range cases {
+		if got := tsvUnescape(c.in); got != c.want {
+			t.Errorf("tsvUnescape(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+func TestReviewEntriesText(t *testing.T) {
+	in, err := os.ReadFile("testdata/review-inputs.tsv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "[2026-12-01T12:30:00Z] review body id=445 by carol\nPlease also update the docs.\n\n" +
+		"[2026-12-01T10:00:00Z] review thread comment id=111 by alice (file src/a.sh:12)\nRename the variable\n\n" +
+		"[2026-12-01T12:00:00Z] review thread comment id=444 by bob (file src/b.sh:5)\nFirst line\nSecond \"quoted\"\n\n"
+	if got := reviewEntriesText(string(in)); got != want {
+		t.Errorf("reviewEntriesText()\n got %q\nwant %q", got, want)
+	}
+	if got := reviewEntriesText(""); got != "" {
+		t.Errorf("reviewEntriesText(empty) = %q, want empty", got)
+	}
+}
+
+func checkGolden(t *testing.T, got, goldenFile string) {
+	t.Helper()
+	want, err := os.ReadFile(goldenFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	golden := string(want)
+	if got != golden {
+		i := 0
+		for i < len(got) && i < len(golden) && got[i] == golden[i] {
+			i++
+		}
+		start := i - 40
+		if start < 0 {
+			start = 0
+		}
+		endGot := i + 40
+		if endGot > len(got) {
+			endGot = len(got)
+		}
+		endGolden := i + 40
+		if endGolden > len(golden) {
+			endGolden = len(golden)
+		}
+		t.Fatalf("%s mismatch at byte %d (%d vs %d bytes total)\nGOT:    %q\nGOLDEN: %q", goldenFile, i, len(got), len(golden), got[start:endGot], golden[start:endGolden])
+	}
+}
+
+func TestBuildReviewPromptGolden(t *testing.T) {
+	in, err := os.ReadFile("testdata/review-inputs.tsv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := buildReviewPrompt(&Env{Labels: defaultLabels}, "mlhamel/factory", "99", "agent-42", "", reviewEntriesText(string(in)))
+	checkGolden(t, got, "testdata/review-prompt.golden")
+}
+
+func TestBuildReviewPromptClosingGolden(t *testing.T) {
+	in, err := os.ReadFile("testdata/review-inputs.tsv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := buildReviewPrompt(&Env{Labels: defaultLabels}, "mlhamel/factory", "99", "agent-42", "42", reviewEntriesText(string(in)))
+	checkGolden(t, got, "testdata/review-prompt-closing.golden")
+}
+
+const reviewHumanPRComment99 = `[{"created_at":"2026-12-01T10:00:00Z","id":111,"user":{"login":"alice"},"path":"src/a.sh","line":12,"body":"Rename the variable"}]`
+
+func reviewRunSetup(t *testing.T) (*Env, string) {
+	t.Helper()
+	pathDir := stubPath(t)
+	stubGh(t, pathDir)
+	stubOpencode(t, pathDir)
+	stubBin(t, pathDir, "git", gitStubBody)
+	data := stubGhData(t)
+	t.Setenv("GH_STUB_LOG", filepath.Join(pathDir, "gh.log"))
+	t.Setenv("GIT_STUB_LOG", filepath.Join(pathDir, "git.log"))
+	t.Setenv("STUB_OPENCODE_LOG", filepath.Join(pathDir, "opencode.log"))
+	e := drainEnv(t, pathDir)
+	e.BotUser = "mlhamel-openhands-agent[bot]"
+	e.ReviewStateFile = filepath.Join(pathDir, "review-state.json")
+	return e, data
+}
+
+func reviewSessionRan(t *testing.T, e *Env) string {
+	t.Helper()
+	sessionLog, err := envLog(t, "STUB_OPENCODE_LOG")
+	if err != nil {
+		t.Fatalf("the review session did not run (no opencode log): %v", err)
+	}
+	if !strings.Contains(sessionLog, "opencode run") {
+		t.Fatalf("the review session did not run, opencode log:\n%s", sessionLog)
+	}
+	return sessionLog
+}
+
+func reviewNoSession(t *testing.T, e *Env) {
+	t.Helper()
+	if data, err := os.ReadFile(filepath.Join(e.LogDir, "opencode.log")); err == nil && strings.Contains(string(data), "opencode run") {
+		t.Fatalf("a pass without launchable input must not start a session:\n%s", data)
+	}
+}
+
+func reviewStateOf(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading the review watermark %s: %v", path, err)
+	}
+	return string(data)
+}
+
+func reviewStateAbsent(t *testing.T, path string) {
+	t.Helper()
+	if data, err := os.ReadFile(path); err == nil {
+		t.Fatalf("the review watermark was written: %q", data)
+	}
+}
+
+func TestReviewPassOnceLaunchesSession(t *testing.T) {
+	e, data := reviewRunSetup(t)
+	t.Setenv("GH_STUB_PR_NUMBERS", "99")
+	writeStubData(t, data, "prcomments-99", reviewHumanPRComment99)
+	writeStubData(t, data, "issuecomments-99",
+		`[{"created_at":"2026-12-01T10:05:00Z","id":222,"user":{"login":"mlhamel-openhands-agent[bot]"},"body":"Thanks for the review!"}]`)
+	out, launched, err := reviewPassOnce(e, e.Repo, 3600)
+	if err != nil {
+		t.Fatalf("reviewPassOnce: %v\n%s", err, out)
+	}
+	if !launched {
+		t.Fatalf("reviewPassOnce: launched = false, want true\n%s", out)
+	}
+	if !containsLine(out, "queue: review pass: new human review input on PR #99 — launching a review session") {
+		t.Fatalf("the pass does not announce the session, got:\n%s", out)
+	}
+	if !strings.Contains(out, "queue: review session for PR #99 — log: ") {
+		t.Fatalf("the pass does not name the session log, got:\n%s", out)
+	}
+	if !strings.Contains(out, "session log attached as artifact") {
+		t.Fatalf("with a closing issue the session log is uploaded, got:\n%s", out)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"pulls/99/reviews", "pulls/99/comments", "issues/99/comments", "issue artifact create 42"} {
+		if !strings.Contains(ghLog, want) {
+			t.Errorf("gh log misses %q:\n%s", want, ghLog)
+		}
+	}
+	sessionLog := reviewSessionRan(t, e)
+	for _, want := range []string{
+		"review session for pull request #99 in mlhamel/factory",
+		"The checkout is on the PR head branch (agent-42)",
+		"[2026-12-01T10:00:00Z] review thread comment id=111 by alice (file src/a.sh:12)",
+		"Rename the variable",
+		"pulls/99/comments/<id>/replies",
+		"Never merge the pull request",
+		"post ONE summary comment on the PR",
+	} {
+		if !strings.Contains(sessionLog, want) {
+			t.Errorf("the prompt misses %q:\n%s", want, sessionLog)
+		}
+	}
+	if strings.Contains(sessionLog, "Thanks for the review!") {
+		t.Errorf("the bot's own conversation comment leaked into the prompt:\n%s", sessionLog)
+	}
+	if got := reviewStateOf(t, e.ReviewStateFile); !strings.Contains(got, `"99": "2026-12-01T10:00:00Z"`) {
+		t.Errorf("the watermark did not advance to ts42:\n%s", got)
+	}
+	logs, err := filepath.Glob(filepath.Join(e.LogDir, "issue-42-*-review.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(logs) != 1 {
+		t.Fatalf("want exactly one review session log for the closing issue, got %v", logs)
+	}
+	gitLog, err := envLog(t, "GIT_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	add, remove := strings.Index(gitLog, "worktree add"), strings.Index(gitLog, "worktree remove")
+	if add < 0 || remove < 0 || remove < add {
+		t.Fatalf("want git to add the head worktree then remove it after the session, got:\n%s", gitLog)
+	}
+}
+
+func TestReviewPassOnceSeenCommentSkipsSession(t *testing.T) {
+	e, data := reviewRunSetup(t)
+	t.Setenv("GH_STUB_PR_NUMBERS", "99")
+	writeStubData(t, data, "prcomments-99", reviewHumanPRComment99)
+	seed := "{\n  \"99\": \"" + ts42 + "\",\n  \"__sentinel__\": null\n}\n"
+	if err := os.WriteFile(e.ReviewStateFile, []byte(seed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, launched, err := reviewPassOnce(e, e.Repo, 3600)
+	if err != nil {
+		t.Fatalf("reviewPassOnce: %v\n%s", err, out)
+	}
+	if launched {
+		t.Fatalf("seen input must not launch a session, got out:\n%s", out)
+	}
+	if out != "" {
+		t.Fatalf("a pass over already-seen input is silent, got:\n%s", out)
+	}
+	reviewNoSession(t, e)
+	if got := reviewStateOf(t, e.ReviewStateFile); got != seed {
+		t.Fatalf("the watermark moved on a seen input:\n got %q\nwant %q", got, seed)
+	}
+	if gitLog, err := envLog(t, "GIT_STUB_LOG"); err == nil && strings.Contains(gitLog, "worktree") {
+		t.Fatalf("no input means no git touch, got:\n%s", gitLog)
+	}
+}
+
+func TestReviewPassOnceBotInputIgnored(t *testing.T) {
+	e, data := reviewRunSetup(t)
+	t.Setenv("GH_STUB_PR_NUMBERS", "99")
+	writeStubData(t, data, "reviews-99",
+		`[{"submitted_at":"2026-12-01T10:06:00Z","id":555,"user":{"login":"mlhamel-openhands-agent[bot]"},"body":"Changes look good to me."}]`)
+	writeStubData(t, data, "issuecomments-99",
+		`[{"created_at":"2026-12-01T10:05:00Z","id":222,"user":{"login":"mlhamel-openhands-agent[bot]"},"body":"Thanks for the review!"}]`)
+	out, launched, err := reviewPassOnce(e, e.Repo, 3600)
+	if err != nil {
+		t.Fatalf("reviewPassOnce: %v\n%s", err, out)
+	}
+	if launched {
+		t.Fatalf("bot-only input must not launch a session, got out:\n%s", out)
+	}
+	if out != "" {
+		t.Fatalf("a pass with no human input leaves no trace, got:\n%s", out)
+	}
+	reviewNoSession(t, e)
+	reviewStateAbsent(t, e.ReviewStateFile)
+}
+
+func TestReviewPassOnceNeedsHumanPrompt(t *testing.T) {
+	e, data := reviewRunSetup(t)
+	t.Setenv("GH_STUB_PR_NUMBERS", "99")
+	writeStubData(t, data, "prcomments-99",
+		`[{"created_at":"2026-12-01T11:00:00Z","id":333,"user":{"login":"alice"},"body":"Add more stuff??"}]`)
+	out, launched, err := reviewPassOnce(e, e.Repo, 3600)
+	if err != nil {
+		t.Fatalf("reviewPassOnce: %v\n%s", err, out)
+	}
+	if !launched {
+		t.Fatalf("new human input must launch a session, got out:\n%s", out)
+	}
+	if !containsLine(out, "queue: review pass: new human review input on PR #99 — launching a review session") {
+		t.Fatalf("the pass does not announce the session, got:\n%s", out)
+	}
+	sessionLog := reviewSessionRan(t, e)
+	for _, want := range []string{
+		"Add more stuff??",
+		"reply in its thread asking for clarification",
+		"gh issue edit 42 --repo mlhamel/factory --remove-label agent-done --add-label needs-human",
+		"Do not implement a guess, do not silently scope-creep.",
+	} {
+		if !strings.Contains(sessionLog, want) {
+			t.Errorf("the prompt misses %q:\n%s", want, sessionLog)
+		}
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(ghLog, "issue edit") {
+		t.Fatalf("the drainer itself must not relabel — relabeling is the session's job, gh log:\n%s", ghLog)
+	}
+	if got := reviewStateOf(t, e.ReviewStateFile); !strings.Contains(got, `"99": "2026-12-01T11:00:00Z"`) {
+		t.Errorf("the watermark did not advance to the unclear comment:\n%s", got)
+	}
+}
+
+func TestReviewPassOnceUnstartableCheckout(t *testing.T) {
+	e, data := reviewRunSetup(t)
+	t.Setenv("GH_STUB_PR_NUMBERS", "99")
+	t.Setenv("GH_STUB_PR_HEAD", "missing-branch")
+	t.Setenv("GIT_STUB_WORKTREE_BRANCH_RC", "1")
+	t.Setenv("GIT_STUB_WORKTREE_DETACH_RC", "1")
+	writeStubData(t, data, "prcomments-99", reviewHumanPRComment99)
+	out, launched, err := reviewPassOnce(e, e.Repo, 3600)
+	if err != nil {
+		t.Fatalf("reviewPassOnce: %v\n%s", err, out)
+	}
+	if launched {
+		t.Fatalf("a launch that fails before the session starts is not consumed, got out:\n%s", out)
+	}
+	if !containsLine(out, "queue: review: checkout of missing-branch failed — skipping PR #99") {
+		t.Fatalf("the failed checkout is not reported, got:\n%s", out)
+	}
+	reviewNoSession(t, e)
+	reviewStateAbsent(t, e.ReviewStateFile)
+	gitLog, err := envLog(t, "GIT_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(gitLog, "missing-branch") || strings.Contains(gitLog, "worktree remove") {
+		t.Fatalf("the launch aborts on the failed worktree add, git log:\n%s", gitLog)
+	}
+}
+
+func TestReviewLaunchAdvanceFailureSkipsSession(t *testing.T) {
+	e, data := reviewRunSetup(t)
+	t.Setenv("GH_STUB_PR_NUMBERS", "99")
+	blocker := filepath.Join(e.LogDir, "state-dir-blocked")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.ReviewStateFile = filepath.Join(blocker, "state.json")
+	writeStubData(t, data, "prcomments-99", reviewHumanPRComment99)
+	out, launched, err := reviewPassOnce(e, e.Repo, 3600)
+	if err != nil {
+		t.Fatalf("reviewPassOnce: %v\n%s", err, out)
+	}
+	if launched {
+		t.Fatalf("a launch whose watermark write fails must not run the session, got out:\n%s", out)
+	}
+	if !containsLine(out, "queue: review: could not write the watermark for PR #99 — skipping (the records retry next pass)") {
+		t.Fatalf("the failed watermark write is not reported, got:\n%s", out)
+	}
+	if strings.Contains(out, "could not return to master") || strings.Contains(out, "review session for PR #99") {
+		t.Fatalf("the checkout still unwinds to master and no session starts, got:\n%s", out)
+	}
+	reviewNoSession(t, e)
+	reviewStateAbsent(t, e.ReviewStateFile)
+	gitLog, err := envLog(t, "GIT_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	from, to := strings.Index(gitLog, "worktree add"), strings.Index(gitLog, "worktree remove")
+	if from < 0 || to < 0 || to < from {
+		t.Fatalf("the head worktree is unwound after the failed advance, git log:\n%s", gitLog)
+	}
+}
+
+func TestReviewLaunchAdvanceFailurePreservesState(t *testing.T) {
+	e, data := reviewRunSetup(t)
+	t.Setenv("GH_STUB_PR_NUMBERS", "99")
+	stateDir := filepath.Join(e.LogDir, "state-ro")
+	if err := os.Mkdir(stateDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	seed := "{\n  \"99\": \"2026-11-01T10:00:00Z\",\n  \"__sentinel__\": null\n}\n"
+	path := filepath.Join(stateDir, "state.json")
+	if err := os.WriteFile(path, []byte(seed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(stateDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(stateDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	})
+	e.ReviewStateFile = path
+	writeStubData(t, data, "prcomments-99", reviewHumanPRComment99)
+	out, launched, err := reviewPassOnce(e, e.Repo, 3600)
+	if err != nil {
+		t.Fatalf("reviewPassOnce: %v\n%s", err, out)
+	}
+	if launched {
+		t.Fatalf("a launch whose watermark write fails must not run the session, got out:\n%s", out)
+	}
+	if !containsLine(out, "queue: review: could not write the watermark for PR #99 — skipping (the records retry next pass)") {
+		t.Fatalf("the failed watermark write is not reported, got:\n%s", out)
+	}
+	reviewNoSession(t, e)
+	if got := reviewStateOf(t, path); got != seed {
+		t.Fatalf("the failed advance must not touch the pre-existing watermark:\n got %q\nwant %q", got, seed)
+	}
+}

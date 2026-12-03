@@ -21,10 +21,7 @@ endif
 
 .DEFAULT_GOAL := help
 
-.PHONY: banner help unit test lint build clean \
-        queue-drain queue-drain-install queue-drain-status queue-drain-list \
-        queue-drain-logs queue-drain-show queue-drain-review queue-drain-uninstall \
-        queue-drain-respond-install queue-drain-respond-status queue-drain-respond-uninstall \
+.PHONY: banner help unit test lint build clean install \
         openhands openhands-up openhands-down openhands-status openhands-restart \
         openhands-migrate-state openhands-migrate-workspace openhands-help \
         web web-install web-status web-uninstall \
@@ -70,52 +67,16 @@ lint: banner ## gofmt check + go vet (parity with the CI go job)
 ##@ Build
 
 # The single factory binary (PR #115): the systemd unit runs
-# build/factory; queue-drain.sh stays as a manual fallback.
+# build/factory; queue.sh stays as a manual fallback.
 build: ## compile the factory binary to build/factory (CGO_ENABLED=0)
 	CGO_ENABLED=0 go build -trimpath -o build/factory ./cmd/factory
 
+install: build ## install the factory binary to ~/.local/bin/factory (then `factory queue install` ships the timer)
+	@mkdir -p "$(HOME)/.local/bin"
+	install -m 0755 build/factory "$(HOME)/.local/bin/factory"
+
 clean: ## remove the build/ artifacts
 	rm -rf build
-
-##@ Queue drain (factory queue-drain)
-
-queue-drain: build ## run one drain pass in the foreground (oldest agent-ready issue)
-	build/factory queue-drain run
-
-queue-drain-install: build ## install + enable the systemd timer and service
-	build/factory queue-drain install
-
-queue-drain-status: build ## report the timer and service state
-	build/factory queue-drain status
-
-queue-drain-list: build ## one row per issue: working, done, broken
-	build/factory queue-drain list
-
-queue-drain-logs: build ## tail -f the newest (or ISSUE=N) drain log
-	build/factory queue-drain logs $(ISSUE)
-
-queue-drain-show: build ## what the drainer knows about ISSUE=N
-	build/factory queue-drain show $(ISSUE)
-
-queue-drain-review: build ## relaunch a review session on an open queue PR=N (ignores the watermark)
-	@test -n "$(PR)" || { printf 'usage: make queue-drain-review PR=<PR-number>\n' >&2; exit 2; }
-	build/factory queue-drain review "$(PR)"
-
-queue-drain-resume: build ## relabel a needs-human issue N back to agent-ready (+ append MESSAGE as a body note)
-	@test -n "$(N)" || { printf 'usage: make queue-drain-resume N=<issue-number> [MESSAGE="…"]\n' >&2; exit 2; }
-	build/factory queue-drain resume "$(N)" "$(MESSAGE)"
-
-queue-drain-uninstall: build ## remove the systemd timer and service
-	build/factory queue-drain uninstall
-
-queue-drain-respond-install: build ## install + enable the signal responder service (listens for conflicts, CI, reviews)
-	build/factory queue-drain respond-install
-
-queue-drain-respond-status: build ## report the signal responder service state (exits 0 when absent)
-	build/factory queue-drain respond-status
-
-queue-drain-respond-uninstall: build ## remove the signal responder service
-	build/factory queue-drain respond-uninstall
 
 ##@ Agent Canvas (openhands/openhands.sh)
 
