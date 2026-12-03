@@ -103,7 +103,7 @@ func TestRunCleanUnknownArgDies(t *testing.T) {
 	if out != "" {
 		t.Fatalf("stdout: want empty, got %q", out)
 	}
-	want := "queue-drain: clean: unknown argument '--force' (usage: factory queue-drain clean [--apply])\n"
+	want := "queue-drain: clean: unknown argument '--force'\nusage: factory queue-drain clean [--apply]\n"
 	if errMsg != want {
 		t.Fatalf("stderr:\nwant: %q\ngot:  %q", want, errMsg)
 	}
@@ -144,7 +144,7 @@ func TestRunShowDiesExit1(t *testing.T) {
 	if out != "" {
 		t.Fatalf("stdout: want empty, got %q", out)
 	}
-	want := "queue-drain: usage: factory queue-drain show <issue-number>\n"
+	want := "queue-drain: show: expected an issue number\nusage: factory queue-drain show <issue-number>\n"
 	if errMsg != want {
 		t.Fatalf("stderr:\nwant: %q\ngot:  %q", want, errMsg)
 	}
@@ -299,9 +299,9 @@ func TestRunQueueDrainWatchIntervalFlag(t *testing.T) {
 		{argv: []string{"show", "7", "--watch", "--watch-interval=2"}, want: 2 * time.Second, calls: 1},
 		{argv: []string{"list", "--watch", "--watch-interval", "1"}, want: 2 * time.Second, calls: 1},
 		{argv: []string{"status", "--watch", "--watch-interval"},
-			die: "queue-drain: flag --watch-interval requires a value (seconds)\n"},
+			die: "queue-drain: flag --watch-interval requires a value (seconds)\nusage: factory queue-drain status\n"},
 		{argv: []string{"status", "--watch", "--watch-interval", "x"},
-			die: "queue-drain: invalid --watch-interval \"x\" (seconds)\n"},
+			die: "queue-drain: invalid --watch-interval \"x\" (seconds)\nusage: factory queue-drain status\n"},
 	}
 	for _, c := range cases {
 		calls = 0

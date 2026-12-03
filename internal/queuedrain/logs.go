@@ -15,14 +15,17 @@ const tailingLineFormat = "queue-drain: tailing %s (Ctrl-C to stop)\n"
 
 func Logs(e *Env, args []string) (string, string, error) {
 	n := ""
-	if len(args) > 0 {
+	if len(args) > 1 {
+		return "", "", ArgError("logs", "logs takes a single issue number")
+	}
+	if len(args) == 1 {
 		n = args[0]
 	}
 	switch {
 	case n == "":
 	case isAllDigits(n):
 	default:
-		return "", "", dieError{msg: fmt.Sprintf("issue number must be numeric (got %s)", n)}
+		return "", "", ArgError("logs", fmt.Sprintf("issue number must be numeric (got %s)", n))
 	}
 	file := newestLogAny(e)
 	if n != "" {

@@ -3544,10 +3544,98 @@ case_respond_unknown_flag() {
   local rc=$?
   check_rc 1 "${rc}" "an unknown respond flag dies"
   check_contains "${CASE_HOME}/out.log" "unknown flag --bogus — respond takes only --once and --watch" "the flag error names the offender"
-  bash "${ROOT}/opencode/queue-drain.sh" respond --help > "${CASE_HOME}/out.log" 2>&1
+  finish_case
+}
+
+# Per-command help: every dispatched verb answers --help and -h with its
+# own section (exit 0), printed before any argument parsing.
+case_queue_drain_command_help() {
+  new_case
+  local verbs="run review install status list logs show uninstall clean respond respond-install respond-status respond-uninstall"
+  local verb flag rc
+  for verb in ${verbs}; do
+    for flag in --help -h; do
+      bash "${ROOT}/opencode/queue-drain.sh" "${verb}" "${flag}" > "${CASE_HOME}/out.log" 2>&1
+      rc=$?
+      check_rc 0 "${rc}" "${verb} ${flag} exits 0"
+      check_contains "${CASE_HOME}/out.log" "usage: opencode/queue-drain.sh ${verb}" "${verb} ${flag} shows its own usage"
+      check_contains "${CASE_HOME}/out.log" "arguments: " "${verb} ${flag} lists its arguments"
+      check_contains "${CASE_HOME}/out.log" "example: " "${verb} ${flag} shows an example"
+    done
+  done
+  finish_case
+}
+
+case_queue_drain_unknown_verb_help() {
+  new_case
+  bash "${ROOT}/opencode/queue-drain.sh" bogus --help > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 2 "${rc}" "bogus --help falls through to top-level usage"
+  check_contains "${CASE_HOME}/out.log" "usage: " "the one-liner names usage"
+  check_not_contains "${CASE_HOME}/out.log" "arguments: " "no per-command section leaks"
+  check_contains "${CASE_HOME}/out.log" \
+    "{run|review|install|status|list|logs|show|uninstall|clean|respond|respond-install|respond-status|respond-uninstall}" \
+    "the one-liner lists every dispatched verb"
+  finish_case
+}
+
+# Top-level help stays whole: --help/-h exit 0 with the full block, no
+# args exit 2 with it; the per-verb list covers respond-install and
+# respond-uninstall through their own --help (the block only points at
+# their make targets in prose).
+case_queue_drain_top_help() {
+  new_case
+  local verbs="run review install status list logs show uninstall clean respond respond-status"
+  local verb rc out="${CASE_HOME}/out.log"
+  bash "${ROOT}/opencode/queue-drain.sh" --help > "${out}" 2>&1
   rc=$?
-  check_rc 1 "${rc}" "--help is not a respond flag"
-  check_contains "${CASE_HOME}/out.log" "unknown flag --help — respond takes only --once and --watch" "the help flag error matches the Go responder"
+  check_rc 0 "${rc}" "--help exits 0"
+  for verb in ${verbs}; do
+    check_contains "${out}" "opencode/queue-drain.sh ${verb}" "help lists ${verb}"
+  done
+  bash "${ROOT}/opencode/queue-drain.sh" -h > "${out}" 2>&1
+  rc=$?
+  check_rc 0 "${rc}" "-h exits 0 too"
+  bash "${ROOT}/opencode/queue-drain.sh" > "${out}" 2>&1
+  rc=$?
+  check_rc 2 "${rc}" "no args exits 2 with usage"
+  check_contains "${out}" "Knobs (env)" "no args prints the full usage block"
+  finish_case
+}
+
+# Uniform invalid-argument errors: one two-line shape everywhere —
+# "queue-drain: <message>" then the command's usage line — exit 1.
+case_queue_drain_invalid_args() {
+  new_case
+  local specs=(
+    "run extra|run takes no arguments|usage: opencode/queue-drain.sh run"
+    "status extra|status takes no arguments|usage: opencode/queue-drain.sh status"
+    "list extra|list takes no arguments|usage: opencode/queue-drain.sh list"
+    "respond-status extra|respond-status takes no arguments|usage: opencode/queue-drain.sh respond-status"
+    "review|review: expected a PR number|usage: opencode/queue-drain.sh review <PR-number>"
+    "show|show: expected an issue number|usage: opencode/queue-drain.sh show <issue-number>"
+    "show abc|show: expected an issue number|usage: opencode/queue-drain.sh show <issue-number>"
+    "logs abc|issue number must be numeric (got abc)|usage: opencode/queue-drain.sh logs [issue-number]"
+    "logs 1 2|logs takes a single issue number|usage: opencode/queue-drain.sh logs [issue-number]"
+    "clean --oops|clean: unknown argument '--oops'|usage: opencode/queue-drain.sh clean [--apply]"
+    "respond --oops|unknown flag --oops — respond takes only --once and --watch|usage: opencode/queue-drain.sh respond [--once|--watch]"
+  )
+  local spec rc argv msg usage out="${CASE_HOME}/out.log"
+  local -a words=()
+  for spec in "${specs[@]}"; do
+    IFS='|' read -r argv msg usage <<< "${spec}"
+    read -r -a words <<< "${argv}"
+    bash "${ROOT}/opencode/queue-drain.sh" "${words[@]}" > "${out}" 2>&1
+    rc=$?
+    check_rc 1 "${rc}" "${argv} exits 1"
+    check_contains "${out}" "queue-drain: ${msg}" "${argv} names the queue-drain error"
+    check_contains "${out}" "${usage}" "${argv} carries the ${words[0]} usage line"
+    check_line_order "${out}" "queue-drain: ${msg}" "${usage}" "${argv} message precedes usage"
+    if [ "$(wc -l < "${out}")" -ne 2 ]; then
+      echo "  FAIL: ${argv} error is exactly two lines (got $(wc -l < "${out}"))" >&2
+      CASE_FAILED=1
+    fi
+  done
   finish_case
 }
 
@@ -4146,6 +4234,10 @@ run_case "respond-lock-busy" case_respond_lock_busy
 run_case "respond-once" case_respond_once
 run_case "respond-status" case_respond_status
 run_case "respond-unknown-flag" case_respond_unknown_flag
+run_case "queue-drain-command-help" case_queue_drain_command_help
+run_case "queue-drain-unknown-verb-help" case_queue_drain_unknown_verb_help
+run_case "queue-drain-top-help" case_queue_drain_top_help
+run_case "queue-drain-invalid-args" case_queue_drain_invalid_args
 run_case "respond-seconds-knob" case_respond_seconds_knob
 run_case "changelog-fold-and-remove" case_changelog_fold_and_remove
 run_case "changelog-date-order" case_changelog_date_order

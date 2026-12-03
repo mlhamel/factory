@@ -41,6 +41,10 @@ set -euo pipefail
 #                                      signal only — conflicts and CI run
 #                                      in the Go drainer; --watch loops
 #   opencode/queue-drain.sh clean      list stuck claims (reap only with --apply)
+#   opencode/queue-drain.sh install    moved: make queue-drain-install
+#   opencode/queue-drain.sh uninstall  moved: make queue-drain-uninstall
+#   opencode/queue-drain.sh respond-status
+#                                      the responder service state (report)
 #   opencode/queue-drain.sh --help     this help
 #
 #   install/uninstall live in the Go drainer now: make queue-drain-install
@@ -82,6 +86,162 @@ set -euo pipefail
 # warning and never blocks the issue. The drainer's own lines go to
 # stdout (the journal, under the timer).
 # @help-end
+
+# @cmd:run-begin
+# usage: opencode/queue-drain.sh run
+#
+# One drain pass: takes the oldest `agent-ready` issue, claims it
+# (`agent-working`), and launches one headless `opencode run` session
+# for it — one task at a time, behind the drain lock, capped by
+# QUEUE_DRAIN_TIMEOUT_SECONDS. A pass also rebases open agent-done
+# queue PRs onto master and reaps stuck claims. This is what the
+# systemd timer runs.
+# arguments: none — any argument is rejected
+# env: QUEUE_DRAIN_REPO, QUEUE_DRAIN_REPO_DIR, QUEUE_DRAIN_TIMEOUT_SECONDS,
+#   QUEUE_DRAIN_MODEL, QUEUE_DRAIN_LOCK_FILE, QUEUE_DRAIN_LOG_DIR,
+#   QUEUE_DRAIN_GH_APP_TOKEN
+# example: opencode/queue-drain.sh run
+# @cmd:run-end
+
+# @cmd:review-begin
+# usage: opencode/queue-drain.sh review <PR-number>
+#
+# Re-runs every human review input on open PR N (manual): checks out
+# the PR head branch, fixes the code, pushes to the same branch, and
+# replies to each review thread. Doubles as the retry handle — unlike
+# the listen pass, a manual review reprocesses every human input on
+# the PR, not just the newest.
+# arguments: <PR-number> — required
+# env: QUEUE_DRAIN_MODEL, QUEUE_DRAIN_TIMEOUT_SECONDS, QUEUE_DRAIN_LOG_DIR,
+#   QUEUE_DRAIN_LOCK_FILE, QUEUE_DRAIN_GH_APP_TOKEN
+# example: opencode/queue-drain.sh review 42
+# @cmd:review-end
+
+# @cmd:install-begin
+# usage: opencode/queue-drain.sh install
+#
+# Moved: the units live in the Go drainer now. Running this prints the
+# make target and exits 1.
+# arguments: none — any argument is rejected
+# make target: make queue-drain-install (ships per-repo units
+#   opencode-queue-drain@<repo>, run without a build)
+# example: make queue-drain-install
+# @cmd:install-end
+
+# @cmd:status-begin
+# usage: opencode/queue-drain.sh status
+#
+# Report of the drainer's state, always exit 0: whether the
+# opencode-queue-drain timer is installed and active, the last pass
+# result, and the agent-ready/working/needs-human issue counts.
+# arguments: none — any argument is rejected
+# env: QUEUE_DRAIN_REPO, QUEUE_DRAIN_GH_APP_TOKEN
+# example: opencode/queue-drain.sh status
+# @cmd:status-end
+
+# @cmd:list-begin
+# usage: opencode/queue-drain.sh list
+#
+# One row per working/done/blocked issue — agent-working, agent-done,
+# needs-human — straight from the repo's issue labels.
+# arguments: none — any argument is rejected
+# env: QUEUE_DRAIN_REPO, QUEUE_DRAIN_GH_APP_TOKEN
+# example: opencode/queue-drain.sh list
+# @cmd:list-end
+
+# @cmd:logs-begin
+# usage: opencode/queue-drain.sh logs [issue-number]
+#
+# tail -f the newest agent session log, or the newest log for one
+# issue, piped through the shared colorizer; Ctrl-C to stop.
+# arguments: [issue-number] — optional; without it the newest log
+# env: QUEUE_DRAIN_LOG_DIR
+# example: opencode/queue-drain.sh logs 42
+# @cmd:logs-end
+
+# @cmd:show-begin
+# usage: opencode/queue-drain.sh show <issue-number>
+#
+# What the drainer knows about issue N (report): title, state and
+# labels, the newest session log, and its last 15 lines.
+# arguments: <issue-number> — required
+# env: QUEUE_DRAIN_REPO, QUEUE_DRAIN_LOG_DIR, QUEUE_DRAIN_GH_APP_TOKEN
+# example: opencode/queue-drain.sh show 130
+# @cmd:show-end
+
+# @cmd:uninstall-begin
+# usage: opencode/queue-drain.sh uninstall
+#
+# Moved: the units live in the Go drainer now. Running this prints the
+# make target and exits 1.
+# arguments: none — any argument is rejected
+# make target: make queue-drain-uninstall (removes
+#   opencode-queue-drain@<repo> units)
+# example: make queue-drain-uninstall
+# @cmd:uninstall-end
+
+# @cmd:clean-begin
+# usage: opencode/queue-drain.sh clean [--apply]
+#
+# Lists stuck claims: agent-working issues with no live session whose
+# newest log — or claim comment, with no log — has been quiet longer
+# than QUEUE_DRAIN_REAP_STALE_MINUTES (default 120). With --apply it
+# reaps them to needs-human under the run pass's lock.
+# arguments: none — any argument is rejected
+# options: --apply — reap the stuck claims; the default only lists them
+# env: QUEUE_DRAIN_REAP_STALE_MINUTES, QUEUE_DRAIN_LOCK_FILE,
+#   QUEUE_DRAIN_GH_APP_TOKEN
+# example: opencode/queue-drain.sh clean --apply
+# @cmd:clean-end
+
+# @cmd:respond-begin
+# usage: opencode/queue-drain.sh respond [--once|--watch]
+#
+# The signal responder, the bash mirror of the Go verb: one listen
+# pass over the open queue PRs — review signal only, conflicts and CI
+# run in the Go drainer — launching one session for the first
+# actionable signal. One pass and exit by default (the test aid and
+# manual form); --watch loops forever.
+# arguments: none — unknown flags are rejected
+# options: --once — one pass (also the default); --watch — loop forever,
+#   sleeping QUEUE_DRAIN_WATCH_SECONDS (default 60, minimum 10) between
+#   passes
+# env: QUEUE_DRAIN_WATCH_SECONDS, QUEUE_DRAIN_REPO, QUEUE_DRAIN_LOG_DIR,
+#   QUEUE_DRAIN_GH_APP_TOKEN
+# example: opencode/queue-drain.sh respond --watch
+# @cmd:respond-end
+
+# @cmd:respond-install-begin
+# usage: opencode/queue-drain.sh respond-install
+#
+# Moved: the responder unit lives in the Go drainer now. Running this
+# prints the make target and exits 1.
+# arguments: none — any argument is rejected
+# make target: make queue-drain-respond-install (ships
+#   opencode-queue-drain-respond@<repo>, opt-in, off by default)
+# example: make queue-drain-respond-install
+# @cmd:respond-install-end
+
+# @cmd:respond-status-begin
+# usage: opencode/queue-drain.sh respond-status
+#
+# The responder service state (report, always exit 0): whether the
+# opencode-queue-drain-respond@<repo> unit is installed and active.
+# arguments: none — any argument is rejected
+# env: QUEUE_DRAIN_REPO
+# example: opencode/queue-drain.sh respond-status
+# @cmd:respond-status-end
+
+# @cmd:respond-uninstall-begin
+# usage: opencode/queue-drain.sh respond-uninstall
+#
+# Moved: the responder unit lives in the Go drainer now. Running this
+# prints the make target and exits 1.
+# arguments: none — any argument is rejected
+# make target: make queue-drain-respond-uninstall (removes
+#   opencode-queue-drain-respond@<repo>)
+# example: make queue-drain-respond-uninstall
+# @cmd:respond-uninstall-end
 
 # The drainer's own agent session edits this file mid-run; on every
 # start, exec a byte-identical mktemp snapshot first so bash never
@@ -157,6 +317,33 @@ log() {
 
 die() {
   printf 'queue-drain: %s\n' "$*" >&2
+  exit 1
+}
+
+# Per-command help lives in the header comment as @cmd:<name> marker
+# sections (one per dispatched verb). command_help prints one section
+# verbatim minus the comment mark, command_usage its `usage:` line, and
+# die_usage the uniform invalid-argument error: a message line plus the
+# usage line on stderr, exit 1.
+command_help() {
+  awk -v cmd="$1" '
+    index($0, "# @cmd:" cmd "-begin") { want = 1; next }
+    index($0, "# @cmd:" cmd "-end") { want = 0; next }
+    want { print substr($0, 3) }
+  ' "${BASH_SOURCE[0]}"
+}
+
+command_usage() {
+  awk -v cmd="$1" '
+    index($0, "# @cmd:" cmd "-begin") { want = 1; next }
+    index($0, "# @cmd:" cmd "-end") { want = 0; next }
+    want && index($0, "# usage: ") == 1 { print substr($0, 3); exit }
+  ' "${BASH_SOURCE[0]}"
+}
+
+die_usage() {
+  printf 'queue-drain: %s\n' "$2" >&2
+  command_usage "$1" >&2
   exit 1
 }
 
@@ -798,13 +985,14 @@ respond_tick() {
 # the Go drainer (make queue-drain-respond-install) — only status is
 # mirrored here.
 cmd_respond() {
-  local once=0
-  case "${1:-}" in
-    "") once=1 ;;
-    --once) once=1 ;;
-    --watch) once=0 ;;
-    *) die "unknown flag ${1} — respond takes only --once and --watch" ;;
-  esac
+  local once=1 arg
+  for arg in "$@"; do
+    case "${arg}" in
+      --once) once=1 ;;
+      --watch) once=0 ;;
+      *) die_usage respond "unknown flag ${arg} — respond takes only --once and --watch" ;;
+    esac
+  done
   check_prereqs
   REPO="$(repo_slug)" || die "cannot determine the repo — set QUEUE_DRAIN_REPO=owner/repo"
   case "${WATCH_SECONDS}" in
@@ -828,6 +1016,7 @@ cmd_respond() {
 # cmd_respond_status reports the responder service state (report,
 # always exits 0), mirroring the Go RespondStatus lines.
 cmd_respond_status() {
+  [ $# -eq 0 ] || die_usage respond-status "respond-status takes no arguments"
   local repo="" respond="" state="unknown"
   repo="${REPO}"
   [ -n "${repo}" ] || repo="$(repo_slug 2>/dev/null || true)"
@@ -991,6 +1180,7 @@ ensure_triage_label() {
 }
 
 cmd_run() {
+  [ $# -eq 0 ] || die_usage run "run takes no arguments"
   check_prereqs
   REPO="$(repo_slug)" || die "cannot determine the repo — set QUEUE_DRAIN_REPO=owner/repo"
   mkdir -p "$(dirname "${LOCK_FILE}")"
@@ -1074,8 +1264,9 @@ cmd_run() {
 # launch. "Nothing to do" exits 0.
 cmd_review() {
   local n="${1:-}" entries="" prs=""
+  [ $# -eq 1 ] || die_usage review "review: expected a PR number"
   case "${n}" in
-    ''|*[!0-9]*) die "review: expected a PR number (usage: opencode/queue-drain.sh review <PR-number>)" ;;
+    ''|*[!0-9]*) die_usage review "review: expected a PR number" ;;
   esac
   check_prereqs
   REPO="$(repo_slug)" || die "cannot determine the repo — set QUEUE_DRAIN_REPO=owner/repo"
@@ -1111,7 +1302,7 @@ cmd_clean() {
   for arg in "$@"; do
     case "${arg}" in
       --apply) mode="apply" ;;
-      *) die "clean: unknown argument '${arg}' (usage: opencode/queue-drain.sh clean [--apply])" ;;
+      *) die_usage clean "clean: unknown argument '${arg}'" ;;
     esac
   done
   command -v gh >/dev/null 2>&1 || die "gh not installed — install it, then re-run: make gh-app-install"
@@ -1133,6 +1324,7 @@ cmd_install() {
 }
 
 cmd_status() {
+  [ $# -eq 0 ] || die_usage status "status takes no arguments"
   if [ ! -f "${UNIT_DIR}/${TIMER_NAME}" ]; then
     printf 'queue drainer: not installed — re-run: make queue-drain-install\n'
     return 0
@@ -1355,6 +1547,7 @@ list_row() {
 }
 
 cmd_list() {
+  [ $# -eq 0 ] || die_usage list "list takes no arguments"
   check_prereqs
   if [ -z "${REPO}" ]; then
     REPO="$(repo_slug)" || die "cannot resolve the repo — set QUEUE_DRAIN_REPO or add an origin remote"
@@ -1367,10 +1560,11 @@ cmd_list() {
 
 cmd_logs() {
   local n="${1:-}" log_file=""
+  [ $# -le 1 ] || die_usage logs "logs takes a single issue number"
   case "${n}" in
     ''|*[!0-9]*)
       if [ -n "${n}" ]; then
-        die "issue number must be numeric (got ${n})"
+        die_usage logs "issue number must be numeric (got ${n})"
       fi
       log_file="$(newest_log_any "${LOG_DIR}")"
       ;;
@@ -1390,8 +1584,9 @@ cmd_logs() {
 
 cmd_show() {
   local n="${1:-}"
+  [ $# -eq 1 ] || die_usage show "show: expected an issue number"
   case "${n}" in
-    ''|*[!0-9]*) die "usage: queue-drain.sh show <issue-number>" ;;
+    ''|*[!0-9]*) die_usage show "show: expected an issue number" ;;
   esac
   check_prereqs
   if [ -z "${REPO}" ]; then
@@ -1447,21 +1642,36 @@ cmd_show() {
   fi
 }
 
+# Per-command help: `<cmd> --help`/`-h` prints that command's help
+# section and exits 0, before any argument parsing — for every
+# dispatched verb, moved verbs included.
 case "${1:-}" in
-  run) cmd_run ;;
-  review) cmd_review "${2:-}" ;;
+  run|review|install|status|list|logs|show|uninstall|clean|respond|respond-install|respond-status|respond-uninstall)
+    if [ $# -ge 2 ]; then
+      for _arg in "${@:2}"; do
+        case "${_arg}" in
+          -h|--help) command_help "${1}"; exit 0 ;;
+        esac
+      done
+    fi
+    ;;
+esac
+
+case "${1:-}" in
+  run) shift; cmd_run "$@" ;;
+  review) shift; cmd_review "$@" ;;
   install) cmd_install ;;
-  status) cmd_status ;;
-  list) cmd_list ;;
-  logs) cmd_logs "${2:-}" ;;
-  show) cmd_show "${2:-}" ;;
+  status) shift; cmd_status "$@" ;;
+  list) shift; cmd_list "$@" ;;
+  logs) shift; cmd_logs "$@" ;;
+  show) shift; cmd_show "$@" ;;
   uninstall) cmd_uninstall ;;
   clean) shift; cmd_clean "$@" ;;
-  respond) cmd_respond "${2:-}" ;;
+  respond) shift; cmd_respond "$@" ;;
   respond-install)
     die "install moved: make queue-drain-respond-install (the Go drainer ships opencode-queue-drain-respond@<repo>)"
     ;;
-  respond-status) cmd_respond_status ;;
+  respond-status) shift; cmd_respond_status "$@" ;;
   respond-uninstall)
     die "uninstall moved: make queue-drain-respond-uninstall (removes opencode-queue-drain-respond@<repo>)"
     ;;
