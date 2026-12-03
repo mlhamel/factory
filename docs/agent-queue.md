@@ -159,8 +159,9 @@ summary, so the main task keeps the focus.
 The agent-task template (Context, Task, Acceptance criteria,
 Constraints, Out of scope) shapes the discovery issue: a clear title,
 the context of what was found, where, and how to reproduce, the
-impact, and a concrete suggestion. Discovery issues are created
-without labels — triage owns labels, and triage alone promotes one to
+impact, and a concrete suggestion. Discovery issues are created with
+the `needs-triage` label — every other label stays triage's, and
+triage alone promotes one to
 `agent-ready`.
 
 ## Permissions

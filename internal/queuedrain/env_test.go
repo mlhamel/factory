@@ -147,6 +147,7 @@ func TestFromEnvLabelsAllOrNothing(t *testing.T) {
 		"QUEUE_DRAIN_LABEL_WORKING",
 		"QUEUE_DRAIN_LABEL_DONE",
 		"QUEUE_DRAIN_LABEL_NEEDS_HUMAN",
+		"QUEUE_DRAIN_LABEL_TRIAGE",
 	} {
 		t.Setenv(k, "")
 	}
@@ -156,22 +157,31 @@ func TestFromEnvLabelsAllOrNothing(t *testing.T) {
 		t.Errorf("Labels = %+v, want %+v with no label env set", e.Labels, defaultLabels)
 	}
 
-	custom := Labels{Ready: "r", Working: "w", Done: "d", NeedsHuman: "h"}
+	custom := Labels{Ready: "r", Working: "w", Done: "d", NeedsHuman: "h", Triage: "t"}
 	for name, want := range map[string]string{
 		"QUEUE_DRAIN_LABEL_READY":       custom.Ready,
 		"QUEUE_DRAIN_LABEL_WORKING":     custom.Working,
 		"QUEUE_DRAIN_LABEL_DONE":        custom.Done,
 		"QUEUE_DRAIN_LABEL_NEEDS_HUMAN": custom.NeedsHuman,
+		"QUEUE_DRAIN_LABEL_TRIAGE":      custom.Triage,
 	} {
 		t.Setenv(name, want)
 	}
 	e = FromEnv()
 	if e.Labels != custom {
-		t.Errorf("Labels = %+v, want %+v with the full quartet set", e.Labels, custom)
+		t.Errorf("Labels = %+v, want %+v with the full label set", e.Labels, custom)
+	}
+
+	t.Setenv("QUEUE_DRAIN_LABEL_TRIAGE", "")
+	e = FromEnv()
+	wantNoTriage := custom
+	wantNoTriage.Triage = "needs-triage"
+	if e.Labels != wantNoTriage {
+		t.Errorf("Labels = %+v, want %+v: an empty QUEUE_DRAIN_LABEL_TRIAGE must default to needs-triage", e.Labels, wantNoTriage)
 	}
 
 	for _, k := range []string{"QUEUE_DRAIN_LABEL_WORKING", "QUEUE_DRAIN_LABEL_DONE", "QUEUE_DRAIN_LABEL_NEEDS_HUMAN"} {
-		os.Unsetenv(k)
+		t.Setenv(k, "")
 	}
 	e = FromEnv()
 	if e.Labels != defaultLabels {

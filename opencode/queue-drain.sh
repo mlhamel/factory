@@ -723,7 +723,7 @@ Rules for this session:
 - If during the task you discover something out of scope that genuinely deserves attention, you MUST file it as a new GitHub issue in the same repo with gh-app-token gh issue create --repo ${REPO}, instead of ignoring it or folding it into the current task.
 - The bar for a discovery issue: real bugs (wrong behavior, crashes, data-loss risk), security issues, broken invariants, things that will bite later. NOT worth an issue: style nits, minor refactor ideas, vague "could be improved" thoughts, anything an existing open issue already covers.
 - Anti-spam: search the open issues first (gh-app-token gh issue list --repo ${REPO} and gh-app-token gh search issues --repo ${REPO}) and, if one already covers it, link the existing issue from the summary comment instead of creating a duplicate. If in doubt whether it meets the bar, mention it in the summary comment on issue #${n} (see #77) instead of creating an issue. Note discoveries as they come up, but file them at wrap-up together with the PR and the summary, so the main task keeps the focus.
-- A discovery issue follows the agent-task template (Context, Task, Acceptance criteria, Constraints, Out of scope), with at minimum a clear title, the context (what was found, where, how to reproduce), the impact, and a concrete suggestion. Create it WITHOUT labels — triage owns labels.
+- A discovery issue follows the agent-task template (Context, Task, Acceptance criteria, Constraints, Out of scope), with at minimum a clear title, the context (what was found, where, how to reproduce), the impact, and a concrete suggestion. Create it WITH the ${QUEUE_DRAIN_LABEL_TRIAGE:-needs-triage} label so triage sees it — every other label stays triage's.
 - Never merge. Merging is the human's action.
 PROMPT_EOF
 }
@@ -816,6 +816,22 @@ rebase_open_prs() {
   done <<< "${prs}"
 }
 
+# ensure_triage_label keeps the triage label resident (the
+# QUEUE_DRAIN_LABEL_TRIAGE knob, default needs-triage): every
+# discovery issue lands with it, so triage sees the queue (idempotent,
+# warn-only — a missing label never fails the pass).
+ensure_triage_label() {
+  local name="${QUEUE_DRAIN_LABEL_TRIAGE:-needs-triage}"
+  if gh_app label list --repo "${REPO}" --search "${name}" --limit 100 --json name --jq '.[].name' | grep -qx "${name}"; then
+    return 0
+  fi
+  if gh_app label create "${name}" --repo "${REPO}" --color E99695 --description "Created by agents — needs human triage"; then
+    log "triage: created label ${name}"
+  else
+    log "triage: WARNING could not ensure the ${name} label exists — discovery issues may land unlabeled"
+  fi
+}
+
 cmd_run() {
   check_prereqs
   REPO="$(repo_slug)" || die "cannot determine the repo — set QUEUE_DRAIN_REPO=owner/repo"
@@ -833,6 +849,10 @@ cmd_run() {
   # already finished (agent-done) onto the latest master, so a PR that
   # waits for review never drifts. Warn-only — never fails the pass.
   rebase_open_prs || log "pr rebase: WARNING the rebase sweep failed unexpectedly — the pass continues"
+  # Discovery issues are filed with the triage label (see
+  # build_prompt, QUEUE_DRAIN_LABEL_TRIAGE) — make sure the label
+  # exists before any session can create one.
+  ensure_triage_label
   # Self-heal before claiming: reap stuck agent-working claims. The
   # phase only warns — it never fails the pass or blocks new work.
   reap_stale_issues apply || log "reap: WARNING the stuck-claim sweep failed unexpectedly — the pass continues"
