@@ -171,7 +171,7 @@ loginctl enable-linger <user>` — the install prints the reminder).
    `needs-human` with a comment naming the reason and the log file —
    and, when WIP was salvaged, the artifact name plus the exact restore
    command (`gh issue artifact download <N> <artifact> -O wip.patch &&
-   git apply --binary wip.patch`). Otherwise the issue carries
+git apply --binary wip.patch`). Otherwise the issue carries
    `agent-done` (the session swapped it in when the PR opened) and
    closes at merge. Either way the session's log was already attached
    as an artifact (step 8); a failed artifact upload only warns on the
