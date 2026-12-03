@@ -19,7 +19,7 @@ repos:
         exclude: ^opencode/node_modules/
 
   - repo: https://github.com/DavidAnson/markdownlint-cli2
-    rev: v0.23.3
+    rev: v0.22.1
     hooks:
       - id: markdownlint-cli2
         exclude: ^\.opencode/
