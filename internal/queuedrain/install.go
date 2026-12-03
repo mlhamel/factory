@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-//go:embed templates/opencode-queue-drain@.service templates/opencode-queue-drain@.timer
+//go:embed templates/opencode-queue-drain@.service templates/opencode-queue-drain@.timer templates/opencode-queue-drain-review-watch@.service
 var unitTemplates embed.FS
 
 const (
@@ -30,6 +30,10 @@ func instanceTimerName(e *Env) string {
 	return fmt.Sprintf("opencode-queue-drain@%s.timer", e.Slug)
 }
 
+func instanceWatchServiceName(e *Env) string {
+	return fmt.Sprintf("opencode-queue-drain-review-watch@%s.service", e.Slug)
+}
+
 func instanceEnvName(e *Env) string {
 	return fmt.Sprintf("opencode-queue-drain@%s.env", e.Slug)
 }
@@ -40,6 +44,7 @@ var envFileKnobs = []string{
 	"QUEUE_DRAIN_LABEL_WORKING",
 	"QUEUE_DRAIN_LABEL_DONE",
 	"QUEUE_DRAIN_LABEL_NEEDS_HUMAN",
+	"QUEUE_DRAIN_REVIEW_WATCH_SECONDS",
 }
 
 func writeEnvFile(e *Env, path, repo, repoDir string) error {
@@ -69,6 +74,16 @@ func currentUser() string {
 	return query("id", "-un")
 }
 
+func absRepoRoot(e *Env) string {
+	root := e.RepoDir
+	if !filepath.IsAbs(root) {
+		if abs, err := filepath.Abs(root); err == nil {
+			root = abs
+		}
+	}
+	return root
+}
+
 func Install(e *Env) (string, string, error) {
 	if err := checkPrereqs(e); err != nil {
 		return "", "", err
@@ -83,12 +98,7 @@ func Install(e *Env) (string, string, error) {
 	if e.Slug == "" {
 		e.Slug = StateSlug(repo)
 	}
-	root := e.RepoDir
-	if !filepath.IsAbs(root) {
-		if abs, err := filepath.Abs(root); err == nil {
-			root = abs
-		}
-	}
+	root := absRepoRoot(e)
 	for _, dir := range []string{e.UnitDir, e.LogDir, filepath.Dir(e.LockFile)} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return "", "", err
@@ -155,4 +165,71 @@ func Uninstall(e *Env) (string, error) {
 	}
 	_ = os.Remove(filepath.Join(e.UnitDir, instanceEnvName(e)))
 	return fmt.Sprintf("queue-drain: removed (logs kept: %s)\n", e.LogDir), nil
+}
+
+// WatchInstall installs the review watcher service: a Type=simple
+// watch-reviews loop for this repo, sharing the drainer's env file and
+// lock, logs and review-state.json. Opt-in on top of `queue-drain
+// install` — installing it never touches the timer.
+func WatchInstall(e *Env) (string, string, error) {
+	if err := checkPrereqs(e); err != nil {
+		return "", "", err
+	}
+	if !lookPath("systemctl") {
+		return "", "", fmt.Errorf("systemctl not found — the review watcher unit cannot be installed; the unit templates ship in the factory checkout (internal/queuedrain/templates)")
+	}
+	repo, ok := repoSlug(e)
+	if !ok {
+		return "", "", fmt.Errorf("cannot determine the repo — set QUEUE_DRAIN_REPO=owner/repo")
+	}
+	if e.Slug == "" {
+		e.Slug = StateSlug(repo)
+	}
+	root := absRepoRoot(e)
+	for _, dir := range []string{e.UnitDir, e.LogDir, filepath.Dir(e.LockFile)} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return "", "", err
+		}
+	}
+	data, err := templateBytes(reviewWatchServiceTempl)
+	if err != nil {
+		return "", "", err
+	}
+	if err := renderUnit(data, root, filepath.Join(e.UnitDir, instanceWatchServiceName(e))); err != nil {
+		return "", "", err
+	}
+	if err := writeEnvFile(e, filepath.Join(e.UnitDir, instanceEnvName(e)), repo, root); err != nil {
+		return "", "", err
+	}
+	if err := exec.Command("systemctl", "--user", "daemon-reload").Run(); err != nil {
+		return "", "", err
+	}
+	watch := instanceWatchServiceName(e)
+	if err := exec.Command("systemctl", "--user", "enable", "--now", watch).Run(); err != nil {
+		return "", "", err
+	}
+	out := fmt.Sprintf(
+		"review watcher: installed — one review check every %d seconds\n"+
+			"review watcher: repo %s, checkout %s, instance %s\n"+
+			"review watcher: watch it: journalctl --user -u %s -f\n", e.watchSeconds(), repo, e.RepoDir, e.Slug, watch)
+	if query("loginctl", "show-user", currentUser(), "-p", "Linger") != "Linger=yes" {
+		hint := fmt.Sprintf("review watcher: note — enable linger so the service survives logout on this always-on PC:\n"+
+			"review watcher:   sudo loginctl enable-linger \"%s\"\n", currentUser())
+		return out, hint, nil
+	}
+	return out, "", nil
+}
+
+// WatchUninstall removes the review watcher service only — the
+// drainer's units and env file stay as they are.
+func WatchUninstall(e *Env) (string, error) {
+	watch := instanceWatchServiceName(e)
+	if lookPath("systemctl") {
+		_ = exec.Command("systemctl", "--user", "disable", "--now", watch).Run()
+		_ = os.Remove(filepath.Join(e.UnitDir, watch))
+		_ = exec.Command("systemctl", "--user", "daemon-reload").Run()
+	} else {
+		_ = os.Remove(filepath.Join(e.UnitDir, watch))
+	}
+	return "review watcher: removed (the drainer's units and env file are kept)\n", nil
 }

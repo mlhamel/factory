@@ -1,0 +1,30 @@
+# opencode-queue-drain-review-watch@.service — systemd template unit
+# running the review watcher for one repo: a `queue-drain
+# watch-reviews` loop that checks the open queue PRs for NEW human
+# review input every QUEUE_DRAIN_REVIEW_WATCH_SECONDS (default 60) and
+# launches one review session the moment something lands, instead of
+# waiting up to five minutes for the next drain pass. Installed by
+# `make queue-drain-watch-install` (build/factory queue-drain
+# watch-reviews-install), which replaces @FACTORY_ROOT@ with the repo
+# root and writes instances
+# opencode-queue-drain-review-watch@<instance>.service sharing the
+# drainer's EnvironmentFile. Do not edit the installed copy by hand —
+# re-run install after changing this template. Type=simple: the loop
+# runs forever; Restart=always brings it back after a crash, and the
+# drainer's per-repo lock makes a tick a no-op while a drain or a
+# review session holds it.
+[Unit]
+Description=Agent task queue drainer review watcher for %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=-%h/.config/systemd/user/opencode-queue-drain@%i.env
+WorkingDirectory=@FACTORY_ROOT@
+ExecStart=@FACTORY_ROOT@/build/factory queue-drain watch-reviews
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=default.target

@@ -315,6 +315,61 @@ A manual run with no pending human input is a clean "nothing to do".
 The drainer itself never replies to comments and never merges —
 replying is the review session's job.
 
+## Review watcher
+
+The drain timer fires every five minutes, so a fresh review comment
+can sit unanswered for up to five minutes. The review watcher is an
+opt-in systemd service that shortens the wait to roughly a minute: a
+`queue-drain watch-reviews` loop that checks the open queue PRs for
+**new human review input** and launches a review session the moment
+something lands.
+
+The watcher is not a second review loop — a tick and a drain pass are
+two triggers of the exact same check, reusing the review machinery
+above: same watermark, same human filter, same prompt and session
+launch. Whoever sees the input first claims it (the watermark
+advance); the other finds nothing to do. Concretely:
+
+- a tick holds the per-repo drain lock only long enough to claim the
+  input (sync and watermark advance included), then releases it and
+  runs the session lock-free — a review in flight never blocks the
+  five-minute passes;
+- while a drain pass or a review session holds the lock, the tick is
+  a no-op and the inputs it saw are picked up on the next tick or the
+  next pass — there are never two concurrent review sessions;
+- the same checkout rules apply: no origin remote, a non-master
+  branch, a dirty tree or a failed fetch makes the tick a quiet no-op.
+
+The watcher runs on the PC, like the drainer. Install it where the
+drainer is installed:
+
+```bash
+make queue-drain-watch-install    # build/factory queue-drain watch-reviews-install
+make queue-drain-watch-status     # exits 0 always: not-installed / running / not running
+make queue-drain-watch-uninstall  # removes the watcher service only — the drainer stays
+```
+
+The unit is `opencode-queue-drain-review-watch@<repo>.service`
+(`Type=simple`, `Restart=always`, `RestartSec=30`), sharing the
+drainer's EnvironmentFile. It is deliberately not installed or enabled
+by `queue-drain install`, and `make sync` only refreshes the units of
+instances that are already installed — the watcher stays opt-in. The
+watcher logs to the journal like the drainer, and its review sessions
+log exactly as from a drain pass (`issue-<N>-<stamp>-review.log`,
+attached to the closing issue):
+
+```bash
+journalctl --user -u 'opencode-queue-drain-review-watch@*.service' -f
+```
+
+Two manual controls: `watch-reviews --once` runs one check cycle and
+exits (a quiet cycle is a clean exit — handy in tests and by hand),
+and the check cadence is `QUEUE_DRAIN_REVIEW_WATCH_SECONDS` (default
+60; values under 10 fall back to 60). The bash fallback runs the same
+loop (`bash opencode/queue-drain.sh watch-reviews [--once]`) — its
+`install`/`uninstall` subcommands point at the Makefile's Go
+installer instead of duplicating it.
+
 ## Operate
 
 ```bash
@@ -330,8 +385,9 @@ gh issue list --label needs-human       # blocked — see the issue comments
 `make sync` covers the drainer like the web UI: it refreshes the
 service + timer units from the repo templates, restarts the timer
 when it drifted, and skips the whole section when the drainer is not
-installed (`SKIP_QUEUE_DRAIN=1`). `make status` has a `queue drain`
-row.
+installed (`SKIP_QUEUE_DRAIN=1`) — it also refreshes the review
+watcher's installed units the same way, never installing them (the
+watcher is opt-in). `make status` has a `queue drain` row.
 
 ## Observing the drainer
 
@@ -434,6 +490,7 @@ running skips with a note instead of racing it.
 | `QUEUE_DRAIN_WORKTREE_DIR`                         | `<state root>/worktrees`                                 | detached per-slot worktrees the sessions run in (`slot-<n>/`)                                          |
 | `QUEUE_DRAIN_LOG_DIR`                              | `<state root>/logs`                                      | per-issue session logs                                                                                 |
 | `QUEUE_DRAIN_REVIEW_STATE_FILE`                    | `<state root>/review-state.json`                         | per-PR watermark of the newest processed review comment                                                |
+| `QUEUE_DRAIN_REVIEW_WATCH_SECONDS`                 | `60`                                                     | review-watcher check cadence in seconds; values under 10 fall back to 60                               |
 | `QUEUE_DRAIN_BOT_USER`                             | `mlhamel-openhands-agent[bot]`                           | the login whose comments are never review input (shared default, not per-repo)                         |
 | `QUEUE_DRAIN_GH_APP_TOKEN`                         | `~/.local/bin/gh-app-token`                              | the App helper                                                                                         |
 | `QUEUE_DRAIN_REAP_STALE_MINUTES`                   | `120`                                                    | minutes of session-log silence (or claim-comment age) before a claim counts as stuck                   |

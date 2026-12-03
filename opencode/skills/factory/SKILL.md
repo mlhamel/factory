@@ -60,7 +60,11 @@ PRs for new human review input and launches a review session on the
 PR head branch (address, push to the same branch, reply to every
 thread, never merge — one comment processed exactly once via a
 watermark), or re-runs it by hand with `make queue-drain-review PR=N`
-(see `docs/queue-drainer.md`, "Review loop"); operate the drainer with
+(see `docs/queue-drainer.md`, "Review loop"); an opt-in review watcher
+(`make queue-drain-watch-install`, ~60s loop on the PC) reuses the
+same check and watermark to pick review input up in about a minute
+instead of five (see `docs/queue-drainer.md`, "Review watcher");
+operate the drainer with
 `make queue-drain-install / queue-drain-status / queue-drain` and
 observe it with `make queue-drain-list / queue-drain-logs /
 queue-drain-show` (see `docs/queue-drainer.md`). The App has `issues:

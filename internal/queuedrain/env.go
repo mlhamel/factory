@@ -12,14 +12,19 @@ import (
 )
 
 const (
-	serviceTemplateName = "opencode-queue-drain@.service"
-	timerTemplateName   = "opencode-queue-drain@.timer"
+	serviceTemplateName     = "opencode-queue-drain@.service"
+	timerTemplateName       = "opencode-queue-drain@.timer"
+	reviewWatchServiceTempl = "opencode-queue-drain-review-watch@.service"
 )
 
 const (
 	notInstalledLine = "queue drainer: not installed — re-run: make queue-drain-install"
 	notRunningLine   = "queue drainer: not running — re-run: make queue-drain-install"
 	runningLine      = "queue drainer: running (a pass every 5 minutes)"
+
+	watchNotInstalledLine = "review watcher: not installed — re-run: make queue-drain-watch-install"
+	watchNotRunningLine   = "review watcher: not running — re-run: make queue-drain-watch-install"
+	watchRunningLine      = "review watcher: running (a check ~every 60 seconds)"
 )
 
 type Labels struct {
@@ -34,25 +39,26 @@ func (l Labels) ok() bool {
 }
 
 type Env struct {
-	Repo            string
-	RepoDir         string
-	Slug            string
-	Root            string
-	LogDir          string
-	TokenBin        string
-	UnitDir         string
-	LockFile        string
-	WorktreeDir     string
-	MaxParallel     string
-	Pgrep           string
-	StaleMinutes    string
-	TimeoutSeconds  string
-	Model           string
-	BotUser         string
-	ReviewStateFile string
-	DefaultBranch   string
-	Labels          Labels
-	Progress        io.Writer
+	Repo               string
+	RepoDir            string
+	Slug               string
+	Root               string
+	LogDir             string
+	TokenBin           string
+	UnitDir            string
+	LockFile           string
+	WorktreeDir        string
+	MaxParallel        string
+	Pgrep              string
+	StaleMinutes       string
+	TimeoutSeconds     string
+	ReviewWatchSeconds string
+	Model              string
+	BotUser            string
+	ReviewStateFile    string
+	DefaultBranch      string
+	Labels             Labels
+	Progress           io.Writer
 
 	branchOnce  sync.Once
 	branchValue string
@@ -63,6 +69,17 @@ func (e *Env) timeoutSeconds() string {
 		return "3600"
 	}
 	return e.TimeoutSeconds
+}
+
+// watchSeconds is the sleep between watcher ticks (seconds): the
+// QUEUE_DRAIN_REVIEW_WATCH_SECONDS override, else 60. Kept at 10 or
+// more so a hot loop can never hammer GitHub.
+func (e *Env) watchSeconds() int {
+	n, err := strconv.Atoi(strings.TrimSpace(e.ReviewWatchSeconds))
+	if err != nil || n < 10 {
+		return 60
+	}
+	return n
 }
 
 func (e *Env) effectiveMaxParallel() int {
@@ -159,24 +176,25 @@ func FromEnv() *Env {
 		botUser = "mlhamel-openhands-agent[bot]"
 	}
 	return &Env{
-		Repo:            repo,
-		RepoDir:         repoDir,
-		Slug:            slug,
-		Root:            root,
-		LogDir:          logDir,
-		TokenBin:        pathMaybeHome(os.Getenv("QUEUE_DRAIN_GH_APP_TOKEN"), filepath.Join(home, ".local", "bin", "gh-app-token")),
-		UnitDir:         filepath.Join(home, ".config", "systemd", "user"),
-		LockFile:        pathMaybeHome(os.Getenv("QUEUE_DRAIN_LOCK_FILE"), filepath.Join(root, "queue-drain.lock")),
-		WorktreeDir:     pathMaybeHome(os.Getenv("QUEUE_DRAIN_WORKTREE_DIR"), filepath.Join(root, "worktrees")),
-		MaxParallel:     os.Getenv("QUEUE_DRAIN_MAX_PARALLEL"),
-		Pgrep:           os.Getenv("QUEUE_DRAIN_PGREP"),
-		StaleMinutes:    os.Getenv("QUEUE_DRAIN_REAP_STALE_MINUTES"),
-		TimeoutSeconds:  os.Getenv("QUEUE_DRAIN_TIMEOUT_SECONDS"),
-		Model:           os.Getenv("QUEUE_DRAIN_MODEL"),
-		BotUser:         botUser,
-		ReviewStateFile: pathMaybeHome(os.Getenv("QUEUE_DRAIN_REVIEW_STATE_FILE"), filepath.Join(root, "review-state.json")),
-		DefaultBranch:   strings.TrimSpace(os.Getenv("QUEUE_DRAIN_DEFAULT_BRANCH")),
-		Labels:          labelsFromEnv(),
+		Repo:               repo,
+		RepoDir:            repoDir,
+		Slug:               slug,
+		Root:               root,
+		LogDir:             logDir,
+		TokenBin:           pathMaybeHome(os.Getenv("QUEUE_DRAIN_GH_APP_TOKEN"), filepath.Join(home, ".local", "bin", "gh-app-token")),
+		UnitDir:            filepath.Join(home, ".config", "systemd", "user"),
+		LockFile:           pathMaybeHome(os.Getenv("QUEUE_DRAIN_LOCK_FILE"), filepath.Join(root, "queue-drain.lock")),
+		WorktreeDir:        pathMaybeHome(os.Getenv("QUEUE_DRAIN_WORKTREE_DIR"), filepath.Join(root, "worktrees")),
+		MaxParallel:        os.Getenv("QUEUE_DRAIN_MAX_PARALLEL"),
+		Pgrep:              os.Getenv("QUEUE_DRAIN_PGREP"),
+		StaleMinutes:       os.Getenv("QUEUE_DRAIN_REAP_STALE_MINUTES"),
+		TimeoutSeconds:     os.Getenv("QUEUE_DRAIN_TIMEOUT_SECONDS"),
+		ReviewWatchSeconds: os.Getenv("QUEUE_DRAIN_REVIEW_WATCH_SECONDS"),
+		Model:              os.Getenv("QUEUE_DRAIN_MODEL"),
+		BotUser:            botUser,
+		ReviewStateFile:    pathMaybeHome(os.Getenv("QUEUE_DRAIN_REVIEW_STATE_FILE"), filepath.Join(root, "review-state.json")),
+		DefaultBranch:      strings.TrimSpace(os.Getenv("QUEUE_DRAIN_DEFAULT_BRANCH")),
+		Labels:             labelsFromEnv(),
 	}
 }
 

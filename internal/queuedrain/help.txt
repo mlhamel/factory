@@ -15,6 +15,14 @@
 # review-state.json, so a comment is addressed exactly once; a manual
 # `review N` reprocesses every human input on that PR and doubles as
 # the retry handle.
+# The review watcher is the same review check, sooner: an optional
+# `watch-reviews` service (opt-in via watch-reviews-install; off by
+# default — the 5-minute pass runs with or without it) that checks the
+# open queue PRs every QUEUE_DRAIN_REVIEW_WATCH_SECONDS (default 60)
+# and starts one review session the moment new human review input
+# lands. The same per-PR watermark makes watcher and pass idempotent
+# — whatever sees the new input first runs the session — and a tick
+# landing while a drain holds the lock is a no-op retried next tick.
 # The drainer never merges, force-pushes only with --force-with-lease
 # when it rebases an open agent-done queue PR onto the latest master,
 # and never re-labels anything except to `needs-human` — when a
@@ -31,6 +39,10 @@
 #   factory queue-drain logs [N]   tail -f the newest (or per-issue) session log
 #   factory queue-drain show N     what the drainer knows about issue N (report)
 #   factory queue-drain review N   re-run every human review input on open PR N (manual)
+#   factory queue-drain watch-reviews   the review watcher loop (systemd service; --once runs one check)
+#   factory queue-drain watch-reviews-install    install the review watcher service
+#   factory queue-drain watch-reviews-status     review watcher service state (report, always exits 0)
+#   factory queue-drain watch-reviews-uninstall  disable + remove the review watcher (drainer stays)
 #   factory queue-drain uninstall  disable + remove the units (keeps the logs)
 #   factory queue-drain clean      list stuck claims (reap only with --apply)
 #   factory queue-drain --help     this help
@@ -71,9 +83,13 @@
 # quiet before the claim counts as stuck;
 # QUEUE_DRAIN_REVIEW_STATE_FILE (default
 # <state root>/review-state.json) remembers the newest review input
-# already processed per PR. Review sessions write their log into the
-# same LOG_DIR as issue-N-<stamp>-review.log and attach it to the PR's
-# closing issue as an artifact, like task sessions do.
+# already processed per PR; QUEUE_DRAIN_REVIEW_WATCH_SECONDS
+# (default 60, floored at 10) is how often the review watcher's loop
+# re-checks for new human review input when it runs as a service.
+#
+# Review sessions write their log into the same LOG_DIR as
+# issue-N-<stamp>-review.log and attach it to the PR's closing issue
+# as an artifact, like task sessions do.
 # Legacy single-repo state at ~/.local/share/factory/queue-drain
 # (review-state.json plus issue-*.log files) migrates into the
 # per-repo root on the next pass; locks and worktrees are never moved.
