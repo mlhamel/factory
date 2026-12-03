@@ -3322,6 +3322,257 @@ case_status_queue_drain_skips() {
   finish_case
 }
 
+# --- signal responder (queue-drain.sh respond) --------------------------------
+
+# These are the only cases that run a queue-drain.sh subcommand directly: the
+# bash responder must behave like the Go one it mirrors (issue #101). Each case
+# runs `respond --once` or the status report against stubs.
+respond_check_file() {
+  local path="$1" desc="$2"
+  if [ ! -f "${path}" ]; then
+    echo "  FAIL: ${desc} (missing '${path:-<no path>}')" >&2
+    CASE_FAILED=1
+  fi
+}
+
+respond_check_absent() {
+  local path="$1" desc="$2"
+  if [ -f "${path}" ]; then
+    echo "  FAIL: ${desc} (unexpected '${path:-<no path>}')" >&2
+    CASE_FAILED=1
+  fi
+}
+
+# respond_setup gives the responder a scratch checkout of master with a local
+# bare origin (so `git fetch origin` succeeds) and the PR head branch present,
+# plus a GitHub App helper that forwards every gh_app call to the gh stub —
+# check_prereqs demands an executable helper at the default path.
+respond_setup() {
+  export GIT_CONFIG_GLOBAL="${CASE_HOME}/.gitconfig"
+  printf '[user]\n  name = Responder Test\n  email = responder@example.test\n' > "${GIT_CONFIG_GLOBAL}"
+  git init -q --bare "${CASE_HOME}/origin.git"
+  git init -q "${CASE_HOME}/repo"
+  git -C "${CASE_HOME}/repo" symbolic-ref HEAD refs/heads/master
+  git -C "${CASE_HOME}/repo" remote add origin "${CASE_HOME}/origin.git"
+  git -C "${CASE_HOME}/repo" commit -q --allow-empty -m init
+  git -C "${CASE_HOME}/repo" branch fix/pr-99-things
+  git -C "${CASE_HOME}/repo" push -q origin master
+  mkdir -p "${CASE_HOME}/.local/bin" "${CASE_HOME}/.config/systemd/user"
+  cat > "${CASE_HOME}/.local/bin/gh-app-token" <<'TOKEN_EOF'
+#!/bin/sh
+[ "${1:-}" = "gh" ] || exit 0
+shift
+exec gh "$@"
+TOKEN_EOF
+  chmod +x "${CASE_HOME}/.local/bin/gh-app-token"
+}
+
+# respond_env pins the knobs the responder reads; ambient
+# QUEUE_DRAIN_BOT_USER / QUEUE_DRAIN_REVIEW_STATE_FILE survive new_case, so
+# every knob is set here.
+respond_env() {
+  export QUEUE_DRAIN_REPO=mlhamel/factory \
+    QUEUE_DRAIN_REPO_DIR="${CASE_HOME}/repo" \
+    QUEUE_DRAIN_BOT_USER='watch-bot[bot]' \
+    QUEUE_DRAIN_REVIEW_STATE_FILE="${CASE_HOME}/review-state.json" \
+    QUEUE_DRAIN_LOG_DIR="${CASE_HOME}/logs"
+}
+
+# stub_gh_respond answers the responder's gh chain: pr list → PR 1 (nothing when
+# STUB_GH_RESPOND_EMPTY=1), pr view headRefName/body, the reviews API with one
+# human review record, and issue mutations no-ops (artifact upload succeeds).
+stub_gh_respond() {
+  cat > "${CASE_BIN}/gh" <<'GH_RESPOND_EOF'
+#!/bin/sh
+echo "gh $*" >> "$STUB_LOG"
+case "${1:-}" in
+  --version) echo "gh version ${STUB_GH_VERSION:-2.106.0}" ;;
+  pr)
+    case "${2:-}" in
+      list)
+        [ -n "${STUB_GH_RESPOND_EMPTY:-}" ] && exit 0
+        printf '1\n'
+        ;;
+      view)
+        case "$*" in
+          *headRefName*) printf 'fix/pr-99-things\n' ;;
+          *) printf '%s\n' "${STUB_GH_RESPOND_BODY:-Closes #99}" ;;
+        esac
+        ;;
+    esac
+    ;;
+  api)
+    case "${2:-}" in
+      */pulls/1/reviews)
+        [ -n "${STUB_GH_RESPOND_EMPTY:-}" ] && exit 0
+        printf '2026-12-03T10:00:00Z\treview\t100\tthe-human\t\t\tPlease fix the flaky test\n'
+        ;;
+    esac
+    ;;
+  issue) exit 0 ;;
+esac
+exit 0
+GH_RESPOND_EOF
+  chmod +x "${CASE_BIN}/gh"
+}
+
+case_respond_launch() {
+  new_case
+  respond_setup
+  stub_opencode
+  stub_gh_respond
+  respond_env
+  bash "${ROOT}/opencode/queue-drain.sh" respond --once > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "respond --once exits 0"
+  check_contains "${CASE_HOME}/out.log" "review pass: new human review input on PR #1 — launching a review session" "the tick launches on fresh human review input"
+  check_contains "${CASE_HOME}/out.log" "review session for PR #1 — log:" "the session is reported with its log path"
+  check_contains "${STUB_LOG}" "gh pr list --repo mlhamel/factory" "pr list goes through the app helper"
+  check_contains "${STUB_LOG}" "gh api repos/mlhamel/factory/pulls/1/reviews" "the reviews API supplies the input"
+  check_contains "${STUB_LOG}" "gh pr view 1 --repo mlhamel/factory --json headRefName" "the head branch is read before checkout"
+  check_contains "${STUB_LOG}" "gh issue artifact create 99" "the session log is attached to the closing issue"
+  check_contains "${STUB_LOG}" "running a review session for pull request #1" "the review prompt reaches the session"
+  check_contains "${CASE_HOME}/review-state.json" "\"1\": \"2026-12-03T10:00:00Z\"" "the watermark advanced at launch"
+  local log_file=""
+  log_file="$(find "${CASE_HOME}/logs" -name 'issue-99-*-review.log' | head -n 1)"
+  respond_check_file "${log_file}" "the review session log exists in LOG_DIR"
+  git -C "${CASE_HOME}/repo" rev-parse --abbrev-ref HEAD > "${CASE_HOME}/branch.txt"
+  check_contains "${CASE_HOME}/branch.txt" "master" "the checkout returns to master"
+  finish_case
+}
+
+case_respond_seen() {
+  new_case
+  respond_setup
+  stub_opencode
+  stub_gh_respond
+  respond_env
+  printf '{\n  "1": "2026-12-03T10:00:00Z",\n  "__sentinel__": null\n}\n' > "${CASE_HOME}/review-state.json"
+  bash "${ROOT}/opencode/queue-drain.sh" respond --once > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "respond --once exits 0 on seen input"
+  check_contains "${CASE_HOME}/review-state.json" "\"1\": \"2026-12-03T10:00:00Z\"" "the watermark is untouched"
+  check_not_contains "${CASE_HOME}/out.log" "new human review input" "no launch on already-seen input"
+  check_not_contains "${STUB_LOG}" "gh pr view 1" "the head branch is never read"
+  check_not_contains "${STUB_LOG}" "opencode run" "no session runs on seen input"
+  respond_check_absent "$(find "${CASE_HOME}/logs" -name 'issue-*-review.log' | head -n 1)" "no review log appears"
+  finish_case
+}
+
+case_respond_lock_busy() {
+  new_case
+  respond_setup
+  stub_opencode
+  stub_gh_respond
+  respond_env
+  mkdir -p "${CASE_HOME}/.local/share/factory"
+  exec 8>"${CASE_HOME}/.local/share/factory/queue-drain.lock"
+  flock -n 8
+  bash "${ROOT}/opencode/queue-drain.sh" respond --once > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  flock -u 8
+  exec 8>&-
+  check_rc 0 "${rc}" "a taken drain lock is a skipped tick, not an error"
+  check_contains "${CASE_HOME}/out.log" "another drain is running — skipping this respond pass" "the busy tick says so"
+  check_not_contains "${CASE_HOME}/out.log" "new human review input" "nothing launches under the foreign lock"
+  check_not_contains "${STUB_LOG}" "gh pr list" "the busy tick never reaches GitHub"
+  check_not_contains "${STUB_LOG}" "opencode run" "no session runs while locked"
+  finish_case
+}
+
+case_respond_once() {
+  new_case
+  respond_setup
+  stub_opencode
+  stub_gh_respond
+  respond_env
+  export STUB_GH_RESPOND_EMPTY=1
+  timeout 120 bash "${ROOT}/opencode/queue-drain.sh" respond --once > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "--once runs one check cycle and exits"
+  check_not_contains "${CASE_HOME}/out.log" "respond started" "the loop banner never appears in --once mode"
+  respond_check_absent "$(find "${CASE_HOME}/logs" -name 'issue-*-review.log' | head -n 1)" "nothing launches"
+  finish_case
+}
+
+case_respond_status() {
+  new_case
+  respond_setup
+  respond_env
+  bash "${ROOT}/opencode/queue-drain.sh" respond-status > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "status exits 0 when not installed"
+  check_contains "${CASE_HOME}/out.log" "respond: not installed — re-run: make queue-drain-respond-install" "the not-installed line matches the Go status"
+  cat > "${CASE_HOME}/.config/systemd/user/opencode-queue-drain-respond@mlhamel--factory.service" <<'EOF'
+[Unit]
+Description=stub
+
+[Service]
+ExecStart=/bin/true
+EOF
+  cat > "${CASE_BIN}/systemctl" <<'SYSCTL_EOF'
+#!/bin/sh
+case "$*" in
+  "--user is-active opencode-queue-drain-respond@mlhamel--factory.service")
+    printf '%s\n' "${STUB_RESPOND_STATE:-active}"
+    case "${STUB_RESPOND_STATE:-active}" in
+      active) exit 0 ;;
+      *) exit 3 ;;
+    esac
+    ;;
+esac
+exit 0
+SYSCTL_EOF
+  chmod +x "${CASE_BIN}/systemctl"
+  bash "${ROOT}/opencode/queue-drain.sh" respond-status > "${CASE_HOME}/out.log" 2>&1
+  rc=$?
+  check_rc 0 "${rc}" "status exits 0 when active"
+  check_contains "${CASE_HOME}/out.log" "respond: service active" "the state is reported"
+  check_contains "${CASE_HOME}/out.log" "respond: running (a listen pass ~every 60 seconds)" "the running line matches the Go status"
+  export STUB_RESPOND_STATE=failed
+  bash "${ROOT}/opencode/queue-drain.sh" respond-status > "${CASE_HOME}/out.log" 2>&1
+  rc=$?
+  check_rc 0 "${rc}" "status exits 0 when failed"
+  check_contains "${CASE_HOME}/out.log" "respond: service failed" "a failed state is reported"
+  check_contains "${CASE_HOME}/out.log" "respond: not running — re-run: make queue-drain-respond-install" "the not-running line matches the Go status"
+  finish_case
+}
+
+case_respond_unknown_flag() {
+  new_case
+  bash "${ROOT}/opencode/queue-drain.sh" respond --bogus > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 1 "${rc}" "an unknown respond flag dies"
+  check_contains "${CASE_HOME}/out.log" "unknown flag --bogus — respond takes only --once and --watch" "the flag error names the offender"
+  bash "${ROOT}/opencode/queue-drain.sh" respond --help > "${CASE_HOME}/out.log" 2>&1
+  rc=$?
+  check_rc 1 "${rc}" "--help is not a respond flag"
+  check_contains "${CASE_HOME}/out.log" "unknown flag --help — respond takes only --once and --watch" "the help flag error matches the Go responder"
+  finish_case
+}
+
+case_respond_seconds_knob() {
+  new_case
+  respond_setup
+  stub_opencode
+  stub_gh_respond
+  respond_env
+  export STUB_GH_RESPOND_EMPTY=1
+  export QUEUE_DRAIN_WATCH_SECONDS=30
+  timeout 3 bash "${ROOT}/opencode/queue-drain.sh" respond --watch > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 124 "${rc}" "the loop keeps running until the timeout kills it"
+  check_contains "${CASE_HOME}/out.log" "respond started — checking every 30 seconds" "a numeric knob drives the interval"
+  export QUEUE_DRAIN_WATCH_SECONDS=banana
+  timeout 3 bash "${ROOT}/opencode/queue-drain.sh" respond --watch > "${CASE_HOME}/out.log" 2>&1
+  check_contains "${CASE_HOME}/out.log" "respond started — checking every 60 seconds" "a non-numeric knob falls back to 60"
+  unset QUEUE_DRAIN_WATCH_SECONDS
+  export QUEUE_DRAIN_REVIEW_WATCH_SECONDS=5
+  timeout 3 bash "${ROOT}/opencode/queue-drain.sh" respond --watch > "${CASE_HOME}/out.log" 2>&1
+  check_contains "${CASE_HOME}/out.log" "respond started — checking every 60 seconds" "the retired knob still reads and falls below the 10s floor back to 60"
+  finish_case
+}
+
 # --- changelog fragments (opencode/changelog.sh aggregate) -------------------
 
 # cl_repo prints the path of a scratch git repo for the changelog fold.
@@ -3889,6 +4140,13 @@ run_case "sync-queue-drain-skips" case_sync_queue_drain_skips
 run_case "status-queue-drain-active" case_status_queue_drain_active
 run_case "status-queue-drain-absent" case_status_queue_drain_absent
 run_case "status-queue-drain-skips" case_status_queue_drain_skips
+run_case "respond-launch" case_respond_launch
+run_case "respond-seen" case_respond_seen
+run_case "respond-lock-busy" case_respond_lock_busy
+run_case "respond-once" case_respond_once
+run_case "respond-status" case_respond_status
+run_case "respond-unknown-flag" case_respond_unknown_flag
+run_case "respond-seconds-knob" case_respond_seconds_knob
 run_case "changelog-fold-and-remove" case_changelog_fold_and_remove
 run_case "changelog-date-order" case_changelog_date_order
 run_case "changelog-entry-order" case_changelog_entry_order

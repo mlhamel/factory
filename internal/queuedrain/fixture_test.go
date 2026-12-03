@@ -35,6 +35,10 @@ if [ "$1" = "pr" ]; then
       printf '%s\n' "${GH_STUB_QUEUE_PRS:-}"
       exit 0
       ;;
+    mergeStateStatus*)
+      printf '%s\t%s\n' "${GH_STUB_MERGE_STATE:-}" "${GH_STUB_PR_SHA:-}"
+      exit 0
+      ;;
     number)
       printf '%s\n' "${GH_STUB_PR_NUMBERS:-}"
       exit 0
@@ -96,6 +100,10 @@ if [ "$1" = "api" ]; then
         prev="$a"
       done
       jq "${prog}" "${GH_STUB_DATA:?}/events-$n" 2>/dev/null || true
+      exit 0
+      ;;
+    *commits/*/check-runs)
+      printf '%s\n' "${GH_STUB_CHECK_RUNS:-}"
       exit 0
       ;;
     */pulls/*/reviews | */pulls/*/comments | */issues/*/comments)

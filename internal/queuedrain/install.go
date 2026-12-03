@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-//go:embed templates/opencode-queue-drain@.service templates/opencode-queue-drain@.timer
+//go:embed templates/opencode-queue-drain@.service templates/opencode-queue-drain@.timer templates/opencode-queue-drain-respond@.service
 var unitTemplates embed.FS
 
 const (
@@ -30,6 +30,10 @@ func instanceTimerName(e *Env) string {
 	return fmt.Sprintf("opencode-queue-drain@%s.timer", e.Slug)
 }
 
+func instanceRespondServiceName(e *Env) string {
+	return fmt.Sprintf("opencode-queue-drain-respond@%s.service", e.Slug)
+}
+
 func instanceEnvName(e *Env) string {
 	return fmt.Sprintf("opencode-queue-drain@%s.env", e.Slug)
 }
@@ -40,6 +44,8 @@ var envFileKnobs = []string{
 	"QUEUE_DRAIN_LABEL_WORKING",
 	"QUEUE_DRAIN_LABEL_DONE",
 	"QUEUE_DRAIN_LABEL_NEEDS_HUMAN",
+	"QUEUE_DRAIN_WATCH_SECONDS",
+	"QUEUE_DRAIN_SIGNALS",
 	"QUEUE_DRAIN_LABEL_TRIAGE",
 }
 
@@ -70,6 +76,16 @@ func currentUser() string {
 	return query("id", "-un")
 }
 
+func absRepoRoot(e *Env) string {
+	root := e.RepoDir
+	if !filepath.IsAbs(root) {
+		if abs, err := filepath.Abs(root); err == nil {
+			root = abs
+		}
+	}
+	return root
+}
+
 func Install(e *Env) (string, string, error) {
 	if err := checkPrereqs(e); err != nil {
 		return "", "", err
@@ -84,12 +100,7 @@ func Install(e *Env) (string, string, error) {
 	if e.Slug == "" {
 		e.Slug = StateSlug(repo)
 	}
-	root := e.RepoDir
-	if !filepath.IsAbs(root) {
-		if abs, err := filepath.Abs(root); err == nil {
-			root = abs
-		}
-	}
+	root := absRepoRoot(e)
 	for _, dir := range []string{e.UnitDir, e.LogDir, filepath.Dir(e.LockFile)} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return "", "", err
@@ -156,4 +167,71 @@ func Uninstall(e *Env) (string, error) {
 	}
 	_ = os.Remove(filepath.Join(e.UnitDir, instanceEnvName(e)))
 	return fmt.Sprintf("queue-drain: removed (logs kept: %s)\n", e.LogDir), nil
+}
+
+// RespondInstall installs the respond service: a Type=simple
+// queue-drain respond --watch loop for this repo, sharing the
+// drainer's env file and lock, logs and state files. Opt-in on top of
+// `queue-drain install` — installing it never touches the timer.
+func RespondInstall(e *Env) (string, string, error) {
+	if err := checkPrereqs(e); err != nil {
+		return "", "", err
+	}
+	if !lookPath("systemctl") {
+		return "", "", fmt.Errorf("systemctl not found — the respond unit cannot be installed; the unit templates ship in the factory checkout (internal/queuedrain/templates)")
+	}
+	repo, ok := repoSlug(e)
+	if !ok {
+		return "", "", fmt.Errorf("cannot determine the repo — set QUEUE_DRAIN_REPO=owner/repo")
+	}
+	if e.Slug == "" {
+		e.Slug = StateSlug(repo)
+	}
+	root := absRepoRoot(e)
+	for _, dir := range []string{e.UnitDir, e.LogDir, filepath.Dir(e.LockFile)} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return "", "", err
+		}
+	}
+	data, err := templateBytes(respondServiceTempl)
+	if err != nil {
+		return "", "", err
+	}
+	if err := renderUnit(data, root, filepath.Join(e.UnitDir, instanceRespondServiceName(e))); err != nil {
+		return "", "", err
+	}
+	if err := writeEnvFile(e, filepath.Join(e.UnitDir, instanceEnvName(e)), repo, root); err != nil {
+		return "", "", err
+	}
+	if err := exec.Command("systemctl", "--user", "daemon-reload").Run(); err != nil {
+		return "", "", err
+	}
+	respond := instanceRespondServiceName(e)
+	if err := exec.Command("systemctl", "--user", "enable", "--now", respond).Run(); err != nil {
+		return "", "", err
+	}
+	out := fmt.Sprintf(
+		"queue-drain respond: installed — one listen pass every %d seconds\n"+
+			"queue-drain respond: repo %s, checkout %s, instance %s\n"+
+			"queue-drain respond: watch it: journalctl --user -u %s -f\n", e.watchSeconds(), repo, e.RepoDir, e.Slug, respond)
+	if query("loginctl", "show-user", currentUser(), "-p", "Linger") != "Linger=yes" {
+		hint := fmt.Sprintf("queue-drain respond: note — enable linger so the service survives logout on this always-on PC:\n"+
+			"queue-drain respond:   sudo loginctl enable-linger \"%s\"\n", currentUser())
+		return out, hint, nil
+	}
+	return out, "", nil
+}
+
+// RespondUninstall removes the respond service only — the drainer's
+// units and env file stay as they are.
+func RespondUninstall(e *Env) (string, error) {
+	respond := instanceRespondServiceName(e)
+	if lookPath("systemctl") {
+		_ = exec.Command("systemctl", "--user", "disable", "--now", respond).Run()
+		_ = os.Remove(filepath.Join(e.UnitDir, respond))
+		_ = exec.Command("systemctl", "--user", "daemon-reload").Run()
+	} else {
+		_ = os.Remove(filepath.Join(e.UnitDir, respond))
+	}
+	return "queue-drain respond: removed (the drainer's units and env file are kept)\n", nil
 }

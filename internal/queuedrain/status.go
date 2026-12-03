@@ -49,3 +49,26 @@ func ghCount(e *Env, repo, label string) string {
 		"--repo", repo, "--label", label, "--limit", "100",
 		"--json", "number", "--jq", "length")
 }
+
+// RespondStatus reports the respond service state: the unit file
+// presence, then systemd's is-active. Always exits 0, like Status.
+func RespondStatus(e *Env) (string, int) {
+	respond := instanceRespondServiceName(e)
+	if _, err := os.Stat(filepath.Join(e.UnitDir, respond)); err != nil {
+		return respondNotInstalledLine + "\n", 0
+	}
+	state := "unknown"
+	if lookPath("systemctl") {
+		if s := query("systemctl", "--user", "is-active", respond); s != "" {
+			state = s
+		}
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "queue-drain respond: service %s\n", state)
+	if state == "active" {
+		b.WriteString(respondRunningLine + "\n")
+	} else {
+		b.WriteString(respondNotRunningLine + "\n")
+	}
+	return b.String(), 0
+}

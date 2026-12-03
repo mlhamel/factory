@@ -11,6 +11,7 @@ import (
 
 const topUsage = "usage: factory {queue-drain} [-h|--help]\n" +
 	"       factory queue-drain {run|review|install|status|list|logs|show|uninstall|clean} [--help]\n" +
+	"       factory queue-drain {respond|respond-install|respond-status|respond-uninstall} [--help]\n" +
 	"try 'factory queue-drain --help' for the agent task queue drainer\n"
 
 func dieStderr(err error) string {
@@ -93,12 +94,40 @@ func runQueueDrain(e *queuedrain.Env, args []string, self string) (string, strin
 			return "", dieStderr(err), 1
 		}
 		return out, "", 0
+	case "respond":
+		live := e.Progress == nil
+		if live {
+			e.Progress = os.Stdout
+		}
+		out, err := queuedrain.Respond(e, args[1:])
+		if err != nil {
+			return "", dieStderr(err), 1
+		}
+		if live {
+			return "", "", 0
+		}
+		return out, "", 0
+	case "respond-install":
+		out, hint, err := queuedrain.RespondInstall(e)
+		if err != nil {
+			return "", dieStderr(err), 1
+		}
+		return out, hint, 0
+	case "respond-status":
+		out, code := queuedrain.RespondStatus(e)
+		return out, "", code
+	case "respond-uninstall":
+		out, err := queuedrain.RespondUninstall(e)
+		if err != nil {
+			return "", dieStderr(err), 1
+		}
+		return out, "", 0
 	case "-h", "--help":
 		return queuedrain.Help(), "", 0
 	case "":
 		return queuedrain.Help(), "", 2
 	default:
-		return "", fmt.Sprintf("usage: %s {run|review|install|status|list|logs|show|uninstall|clean} [--help]\n", label), 2
+		return "", fmt.Sprintf("usage: %s {run|review|install|status|list|logs|show|uninstall|clean|respond|respond-install|respond-status|respond-uninstall} [--help]\n", label), 2
 	}
 }
 

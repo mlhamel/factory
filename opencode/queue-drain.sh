@@ -34,11 +34,22 @@ set -euo pipefail
 #   opencode/queue-drain.sh logs [N]   tail -f the newest (or per-issue) session log
 #   opencode/queue-drain.sh show N     what the drainer knows about issue N (report)
 #   opencode/queue-drain.sh review N   re-run every human review input on open PR N (manual)
+#   opencode/queue-drain.sh respond [--watch]
+#                                      the signal responder (mirror of the
+#                                      Go verb): one listen pass over the
+#                                      open queue PRs, review-comment
+#                                      signal only — conflicts and CI run
+#                                      in the Go drainer; --watch loops
 #   opencode/queue-drain.sh clean      list stuck claims (reap only with --apply)
 #   opencode/queue-drain.sh --help     this help
- #
+#
 #   install/uninstall live in the Go drainer now: make queue-drain-install
-#   (per-repo units opencode-queue-drain@<repo>, run without a build).
+#   (per-repo units opencode-queue-drain@<repo>, run without a build). The
+#   signal responder ships the same way — make queue-drain-respond-install
+#   creates unit opencode-queue-drain-respond@<repo> (opt-in, off by
+#   default) and queue-drain-respond-status/-uninstall round it out;
+#   respond-status is the only responder subcommand this script keeps
+#   alongside respond itself.
 #
 # Knobs (env): QUEUE_DRAIN_REPO overrides the repo (default: parsed from
 # the checkout's origin remote); QUEUE_DRAIN_REPO_DIR overrides the
@@ -56,6 +67,11 @@ set -euo pipefail
 # sessions write their log into the same LOG_DIR as
 # issue-N-<stamp>-review.log and attach it to the PR's closing issue as
 # an artifact, like task sessions do.
+# QUEUE_DRAIN_WATCH_SECONDS (default 60, minimum 10; the retired
+# QUEUE_DRAIN_REVIEW_WATCH_SECONDS name still reads) is how many seconds
+# respond --watch sleeps between passes; the responder's systemd
+# unit reuses the shared environment file, so the knob reaches both the
+# drainer and the responder.
 # All `gh` API calls go through the GitHub App helper — never plain
 # `gh` on this machine (see opencode/AGENTS.md); gh --version, the one
 # local probe in check_prereqs, is the only direct call and needs no
@@ -107,6 +123,7 @@ BOT_USER="${QUEUE_DRAIN_BOT_USER:-mlhamel-openhands-agent[bot]}"
 REVIEW_STATE_FILE="${QUEUE_DRAIN_REVIEW_STATE_FILE:-${LOG_DIR}/review-state.json}"
 GH_APP_TOKEN_BIN="${QUEUE_DRAIN_GH_APP_TOKEN:-${HOME}/.local/bin/gh-app-token}"
 MODEL="${QUEUE_DRAIN_MODEL:-}"
+WATCH_SECONDS="${QUEUE_DRAIN_WATCH_SECONDS:-${QUEUE_DRAIN_REVIEW_WATCH_SECONDS:-60}}"
 # gh >= 2.103.0 introduced `gh issue artifact` (public preview, Nov
 # 2026); the drainer refuses to run on anything older.
 GH_ARTIFACT_MIN="2.103.0"
@@ -734,6 +751,106 @@ review_pass_once() {
   return 1
 }
 
+# respond_tick is one listen cycle of the responder, mirroring the Go
+# respondTick: behind the drain lock, sync the checkout and run one review
+# pass (watermark advance, human filter included) — the same
+# review_pass_once the 5-minute pass composes, so the responder and a
+# drain pass share the watermark and can never launch two sessions for
+# one input. Unlike Go's respondTick, which claims the input under
+# the lock and then releases it to run the session lock-free, this
+# tick keeps the lock while review_pass_once runs the session too:
+# bash's check-and-launch is one indivisible function and splitting it
+# would duplicate the machinery this reuses. The bash mirror's tick
+# covers the review signal only — the conflict and CI signals stay in
+# the Go drainer. A drain pass in flight makes the tick a no-op (the
+# lock-busy input is retried next tick, exactly like Go's respondTick);
+# the lock releases before the tick returns in every path so the
+# inter-pass sleep never holds it.
+respond_tick() {
+  mkdir -p "$(dirname "${LOCK_FILE}")"
+  exec 9>"${LOCK_FILE}"
+  if ! flock -n 9; then
+    log "another drain is running — skipping this respond pass"
+    return 0
+  fi
+  if ! sync_checkout; then
+    log "checkout not ready — skipping this respond pass"
+    flock -u 9
+    return 0
+  fi
+  # review_pass_once returns nonzero for a quiet pass (nothing new)
+  # exactly as it does for a pr-list failure or a failed launch; every
+  # one of those already logs its own line, so the tick stays a normal
+  # cycle — like Go's tick returning nil for busy and empty checks —
+  # and the responder keeps ticking either way.
+  review_pass_once || true
+  flock -u 9
+  return 0
+}
+
+# cmd_respond runs the responder, the bash mirror of the Go verb: one
+# listen pass over the open queue PRs (review signal only) every
+# WATCH_SECONDS (default 60, minimum 10, so a hot loop can never
+# hammer GitHub) with --watch, or a single pass and exit by default
+# (the test aid and manual form; --once names it explicitly).
+# check_prereqs and the repo slug resolve once at startup, like the Go
+# Respond; each pass is respond_tick. install/status/uninstall live in
+# the Go drainer (make queue-drain-respond-install) — only status is
+# mirrored here.
+cmd_respond() {
+  local once=0
+  case "${1:-}" in
+    "") once=1 ;;
+    --once) once=1 ;;
+    --watch) once=0 ;;
+    *) die "unknown flag ${1} — respond takes only --once and --watch" ;;
+  esac
+  check_prereqs
+  REPO="$(repo_slug)" || die "cannot determine the repo — set QUEUE_DRAIN_REPO=owner/repo"
+  case "${WATCH_SECONDS}" in
+    ''|*[!0-9]*) WATCH_SECONDS=60 ;;
+  esac
+  if [ "${WATCH_SECONDS}" -lt 10 ]; then
+    WATCH_SECONDS=60
+  fi
+  mkdir -p "${LOG_DIR}"
+  if [ "${once}" = 1 ]; then
+    respond_tick
+    return 0
+  fi
+  log "respond started — checking every ${WATCH_SECONDS} seconds (signals: reviews; conflicts and CI run in the Go drainer)"
+  while true; do
+    respond_tick || log "respond: tick failed — retrying in ${WATCH_SECONDS} seconds"
+    sleep "${WATCH_SECONDS}"
+  done
+}
+
+# cmd_respond_status reports the responder service state (report,
+# always exits 0), mirroring the Go RespondStatus lines.
+cmd_respond_status() {
+  local repo="" respond="" state="unknown"
+  repo="${REPO}"
+  [ -n "${repo}" ] || repo="$(repo_slug 2>/dev/null || true)"
+  if [ -n "${repo}" ]; then
+    respond="opencode-queue-drain-respond@${repo//\//--}.service"
+  fi
+  if [ -z "${respond}" ] || [ ! -f "${UNIT_DIR}/${respond}" ]; then
+    printf 'respond: not installed — re-run: make queue-drain-respond-install\n'
+    return 0
+  fi
+  if command -v systemctl >/dev/null 2>&1; then
+    state="$(systemctl --user is-active "${respond}" 2>/dev/null || true)"
+    state="${state:-unknown}"
+  fi
+  printf 'respond: service %s\n' "${state}"
+  if [ "${state}" = "active" ]; then
+    printf 'respond: running (a listen pass ~every 60 seconds)\n'
+  else
+    printf 'respond: not running — re-run: make queue-drain-respond-install\n'
+  fi
+  return 0
+}
+
 # build_prompt assembles the session prompt: the issue body plus the
 # drainer's contract. The heredoc is unquoted so $n, $REPO and $body
 # expand; the static text carries no backticks or $(...) so nothing in
@@ -1340,6 +1457,14 @@ case "${1:-}" in
   show) cmd_show "${2:-}" ;;
   uninstall) cmd_uninstall ;;
   clean) shift; cmd_clean "$@" ;;
+  respond) cmd_respond "${2:-}" ;;
+  respond-install)
+    die "install moved: make queue-drain-respond-install (the Go drainer ships opencode-queue-drain-respond@<repo>)"
+    ;;
+  respond-status) cmd_respond_status ;;
+  respond-uninstall)
+    die "uninstall moved: make queue-drain-respond-uninstall (removes opencode-queue-drain-respond@<repo>)"
+    ;;
   -h|--help|"")
     usage
     if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
@@ -1348,7 +1473,7 @@ case "${1:-}" in
     exit 2
     ;;
   *)
-    printf 'usage: %s {run|review|status|list|logs|show|clean} [--help]\n' "${self}" >&2
+    printf 'usage: %s {run|review|install|status|list|logs|show|uninstall|clean|respond|respond-install|respond-status|respond-uninstall} [--help]\n' "${self}" >&2
     exit 2
     ;;
 esac
