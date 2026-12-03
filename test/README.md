@@ -11,6 +11,8 @@ node --test test/plugins/*.test.js   # plugin suites (node 18+)
 node --test test/eval/*.test.js      # eval harness suites (stub opencode)
 node --test test/profiles/*.test.js  # permission profiles + threat-model never-list
 bash test/shell/run.sh               # shell scripts (scratch HOME + stubs)
+bash test/shell/unit.sh              # run.sh helper unit tests (seconds)
+bash test/shell/unit.sh cleanup      # only scenarios matching "cleanup"
 bash test/shell/run.sh ollama        # only cases matching "ollama"
 bash test/shell/run.sh oc-tokens     # only oc-tokens cases (real SQLite fixture)
 bash test/shell/run.sh oh-fix        # only oh-fix cases (ownership fixtures)
@@ -197,3 +199,36 @@ was fixed on this branch by the mode-only commit `4a1eec9d` — a kind of
 commit the GitHub API used for this PR cannot produce, which is also the
 probable cause of the original loss (PR #2 was pushed through the API).
 The `exec-bits` case keeps the whole repo guarded now.
+
+## Shell helper unit tests (`test/shell/unit.sh`, plain bash)
+
+A seconds-fast harness for the helper functions defined inside
+`test/shell/run.sh` itself: `check_rc`, `check_rc_nonzero`, `check_empty`,
+`check_contains`, `check_not_contains`, `check_line_order`,
+`check_symlink_to`, `check_mode`, `path_without`, `require_file`,
+`new_case`, `finish_case` and `run_case`. Before this harness those
+helpers ran only inside `run.sh`'s own ~4-6 minute full-suite pass; now
+helper changes iterate in seconds (`make unit`, or `bash
+test/shell/unit.sh [filter]` where the filter substring-matches scenario
+names) and `make test` runs the unit scenarios before the full suite.
+
+`unit.sh` awk-extracts those top-level functions from `run.sh` (column-0
+`name() {` … `}`, no gawk extensions), sources the extraction and drives
+each helper through table-driven scenarios. Failure contracts are pinned:
+every scenario also exercises the helper's failure branches and asserts
+both the `CASE_FAILED` flip and a fragment of the exact failure message,
+so a mutated helper fails loudly — a lost verdict flip, a reworded
+message, or a deleted helper makes the harness exit 1 (failed scenario)
+or 2 (core helper gone from `run.sh`, i.e. script and harness drifted).
+
+Deliberate failure rows leave a `CASE_FAILED=1` behind that belongs to
+the helper under test, so the harness keeps its own verdict flag
+(`UC_FAILED`): a harness assertion failing is never erased by the next
+row's reset, and only a clean harness verdict reaches `finish_case`.
+
+Scenarios that call `new_case` or `run_case` run in nested subshells so
+the helpers' EXIT traps fire without killing the harness's own cleanup
+trap. `case_sandbox_cleanup` scenarios skip (rc 125) when the helper is
+absent from this checkout's `run.sh` — it ships with the
+self-diagnosing-failures branch (#162/#174) — and activate automatically
+once that lands; all other helpers are core, and their absence is fatal.
