@@ -78,7 +78,21 @@ template is filled in and the task fits the shape above.
    and a short summary of the work: what changed per acceptance
    criterion (the checkboxes it checked), the main files touched, the
    key decisions and trade-offs, how it was verified (tests run and
-   their results), and any known limitations and follow-ups. The
+   their results), and any known limitations and follow-ups. Before
+   posting that summary, the session runs a short self-reflection
+   pass: two lists, at most 3 bullets each — what went well (patterns
+   worth keeping) and what the friction was (each naming a concrete
+   place and a concrete cost); a session with nothing to report says
+   so in one line. Actionable friction becomes a new issue — at most 3
+   per PR, created with `gh-app-token gh issue create --repo
+OWNER/NAME --label needs-triage` on the agent-task template,
+   stating the observed friction, its cost, and the improvement;
+   search the open issues first, and an item that qualifies as both a
+   discovery and reflection counts as a discovery, filed once and
+   never also listed as friction. The summary gains a reflection
+   section with the links to the filed issues and is posted only
+   after those issues exist — the reflection never delays the label
+   swap. The
    summary is a summary, not a dump — the session log never goes
    into the comment; the issue holds the story, the PR holds the
    diff, then swaps `agent-working` for `agent-done` — only once
