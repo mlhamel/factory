@@ -84,8 +84,9 @@
 # QUEUE_DRAIN_REVIEW_STATE_FILE (default
 # <state root>/review-state.json) remembers the newest review input
 # already processed per PR; QUEUE_DRAIN_REVIEW_WATCH_SECONDS
-# (default 60, floored at 10) is how often the review watcher's loop
-# re-checks for new human review input when it runs as a service.
+# (default 60; values under 10 fall back to 60) is how often the
+# review watcher's loop re-checks for new human review input when it
+# runs as a service.
 #
 # Review sessions write their log into the same LOG_DIR as
 # issue-N-<stamp>-review.log and attach it to the PR's closing issue
