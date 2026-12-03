@@ -6,6 +6,19 @@
 # empty strings on a pipe, in CI, or under NO_COLOR).
 SHELL := /bin/bash
 
+# go.mod requires 1.26.0, but the go that resolves from the starting PATH
+# can be older (then any go command fails with an opaque GOSUMDB
+# toolchain-download error while sandboxed) or missing. The working
+# toolchain lives at /usr/local/go/bin: prepend it whenever the resolved
+# go is older than, broken against, or missing under the go.mod
+# requirement (see AGENTS.md, "Go toolchain").
+GO_REQUIRED := $(shell awk '/^go /{print $$2; exit}' go.mod)
+GO_RESOLVED := $(shell go env GOVERSION 2>/dev/null | sed 's/^go//')
+GO_UP_TO_DATE := $(shell [ -n '$(GO_RESOLVED)' ] && printf '%s\n%s\n' '$(GO_REQUIRED)' '$(GO_RESOLVED)' | sort -VC 2>/dev/null && echo yes)
+ifneq ($(GO_UP_TO_DATE),yes)
+export PATH := /usr/local/go/bin:$(PATH)
+endif
+
 .DEFAULT_GOAL := help
 
 .PHONY: banner help test lint build clean \
