@@ -183,7 +183,7 @@ director: ## set up Director + wiring (opencode/setup-director.sh)
 
 ##@ Changelog (opencode/changelog.sh)
 
-changelog: banner ## fold changelog.d/ fragments into CHANGELOG.md and delete them
+changelog: banner ## fold changelog.d/ fragments into CHANGELOG.md (prettier-reflowed) and delete them
 	opencode/changelog.sh aggregate
 
 ##@ Maintenance

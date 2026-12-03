@@ -21,10 +21,14 @@ export LC_ALL=C
 # (`git show -s --format=%ct` of the referenced hash); fragment names
 # whose hash does not resolve fold last, ordered by filename. Every line
 # already in CHANGELOG.md stays byte-for-byte where it was — nothing
-# outside the insertions is rewritten or re-sorted. With no fragments
-# the command is a no-op (exit 0); a fragment with a malformed filename,
-# or a body that does not start with ``- `<hash>` — `` for the filename's
-# own hash, aborts the fold with a non-zero exit.
+# outside the insertions is rewritten or re-sorted. A fold that inserted
+# at least one fragment reflows the result with prettier --write (the
+# .prettierrc style: 80-column proseWrap); when prettier is not on PATH
+# the fold still succeeds but prints a warning, and a failing prettier
+# aborts with a non-zero exit. With no fragments the command is a no-op
+# (exit 0); a fragment with a malformed filename, or a body that does
+# not start with ``- `<hash>` — `` for the filename's own hash, aborts
+# the fold with a non-zero exit.
 
 die() {
   echo "changelog.sh: $*" >&2
@@ -33,7 +37,7 @@ die() {
 
 cmd="${1:-}"
 if [ -z "${cmd}" ] || [ "${cmd}" = "-h" ] || [ "${cmd}" = "--help" ]; then
-  sed -n '7,26p' "$0"
+  sed -n '7,32p' "$0"
   exit 0
 fi
 [ "${cmd}" = "aggregate" ] || die "unknown subcommand: ${cmd} (try changelog.sh aggregate)"
@@ -245,3 +249,15 @@ for f in "${frag_files[@]}"; do
   removed=$((removed + 1))
 done
 echo "changelog: folded ${removed} fragment(s) into CHANGELOG.md"
+
+if [ "${removed}" -gt 0 ]; then
+  if command -v prettier > /dev/null 2>&1; then
+    if ! prettier --write "${changelog}"; then
+      die "prettier --write failed; CHANGELOG.md is folded but not reflowed"
+    fi
+  else
+    echo \
+      "changelog: WARNING: prettier not on PATH; CHANGELOG.md was folded but not reflowed" \
+      >&2
+  fi
+fi

@@ -3693,6 +3693,16 @@ cl_aggregate() {
     > "${CASE_HOME}/cl.log" 2>&1
 }
 
+# cl_aggregate_noprettier — same as cl_aggregate with prettier removed from
+# PATH, so the byte-exact fold cases stay hermetic on hosts that have a real
+# prettier installed. The reflow behavior gets its own stub-prettier cases.
+cl_aggregate_noprettier() {
+  local repo="$1"
+  ( cd "${repo}" && PATH="$(path_without prettier)" \
+    bash "${ROOT}/opencode/changelog.sh" aggregate ) \
+    > "${CASE_HOME}/cl.log" 2>&1
+}
+
 case_changelog_fold_and_remove() {
   new_case
   local repo h1 h2 rc
@@ -3717,7 +3727,7 @@ EOF
   h2="$(cl_commit "${repo}" 1767300000)"
   printf '%s\n' "- \`${h2}\` — march entry, new newest section." \
     > "${repo}/changelog.d/2026-03-01-${h2}.md"
-  cl_aggregate "${repo}"; rc=$?
+  cl_aggregate_noprettier "${repo}"; rc=$?
   check_rc 0 "${rc}" "aggregate exits 0"
   check_contains "${CASE_HOME}/cl.log" "folded 2 fragment(s)" \
     "fold reports the fragment count"
@@ -3751,7 +3761,7 @@ EOF
   ls "${repo}/changelog.d" > "${CASE_HOME}/fraglist.log" 2>/dev/null
   check_empty "${CASE_HOME}/fraglist.log" "folded fragments are removed"
   cp "${repo}/CHANGELOG.md" "${CASE_HOME}/folded.md"
-  cl_aggregate "${repo}"; rc=$?
+  cl_aggregate_noprettier "${repo}"; rc=$?
   check_rc 0 "${rc}" "second run with no fragments left exits 0"
   check_contains "${CASE_HOME}/cl.log" "nothing to fold" \
     "second run reports nothing to fold"
@@ -3789,7 +3799,7 @@ EOF
     > "${repo}/changelog.d/2026-02-01-${hM}.md"
   printf '%s\n' "- \`${hO}\` — dec entry, appended oldest section." \
     > "${repo}/changelog.d/2024-12-31-${hO}.md"
-  cl_aggregate "${repo}"; rc=$?
+  cl_aggregate_noprettier "${repo}"; rc=$?
   check_rc 0 "${rc}" "aggregate exits 0"
   check_contains "${CASE_HOME}/cl.log" "folded 3 fragment(s)" \
     "fold reports the fragment count"
@@ -3858,7 +3868,7 @@ EOF
     printf '%s\n' "- \`deadbee\` — another unknown hash." \
       > "${r}/changelog.d/2026-02-01-deadbee.md"
   done
-  cl_aggregate "${repo}"; rc=$?
+  cl_aggregate_noprettier "${repo}"; rc=$?
   check_rc 0 "${rc}" "aggregate exits 0"
   check_contains "${CASE_HOME}/cl.log" "folded 5 fragment(s)" \
     "fold reports the fragment count"
@@ -3991,6 +4001,116 @@ EOF
     echo "  FAIL: aborted fold must leave CHANGELOG.md byte-identical" >&2
     CASE_FAILED=1
   }
+  finish_case
+}
+
+
+# --- changelog reflow (opencode/changelog.sh aggregate + prettier) -----------
+
+case_changelog_prettier_reflow() {
+  new_case
+  local repo h rc
+  repo="$(cl_repo)"
+  cat > "${repo}/CHANGELOG.md" <<'EOF'
+# Changelog
+
+All notable changes to this repo.
+
+## 2026-01-01
+
+- `2222222` — old jan entry body.
+EOF
+  h="$(cl_commit "${repo}" 1767200000)"
+  mkdir -p "${repo}/changelog.d"
+  printf '%s\n' "- \`${h}\` — jan entry, hand-wrapped on purpose." \
+    > "${repo}/changelog.d/2026-01-01-${h}.md"
+  cat > "${CASE_BIN}/prettier" <<'EOF'
+#!/usr/bin/env bash
+echo "prettier $*" >> "$STUB_LOG"
+for arg in "$@"; do
+  if [ -f "${arg}" ]; then
+    printf '<!-- prettier-wrote -->\n' >> "${arg}"
+  fi
+done
+exit 0
+EOF
+  chmod +x "${CASE_BIN}/prettier"
+  cl_aggregate "${repo}"; rc=$?
+  check_rc 0 "${rc}" "aggregate with a working prettier exits 0"
+  check_contains "${CASE_HOME}/stub.log" "prettier --write" \
+    "fold invokes prettier --write"
+  check_contains "${repo}/CHANGELOG.md" "<!-- prettier-wrote -->" \
+    "prettier wrote the folded changelog"
+  check_not_contains "${CASE_HOME}/cl.log" "WARNING" \
+    "no missing-prettier warning when prettier runs"
+  finish_case
+}
+
+case_changelog_prettier_missing() {
+  new_case
+  local repo h rc
+  repo="$(cl_repo)"
+  cat > "${repo}/CHANGELOG.md" <<'EOF'
+# Changelog
+
+All notable changes to this repo.
+
+## 2026-01-01
+
+- `2222222` — old jan entry body.
+EOF
+  h="$(cl_commit "${repo}" 1767200000)"
+  mkdir -p "${repo}/changelog.d"
+  printf '%s\n' "- \`${h}\` — jan entry, hand-wrapped on purpose." \
+    > "${repo}/changelog.d/2026-01-01-${h}.md"
+  cl_aggregate_noprettier "${repo}"; rc=$?
+  check_rc 0 "${rc}" "aggregate without prettier exits 0"
+  check_contains "${CASE_HOME}/cl.log" "folded 1 fragment(s)" \
+    "fold still folds when prettier is absent"
+  check_contains "${CASE_HOME}/cl.log" "WARNING: prettier not on PATH" \
+    "missing prettier prints a warning"
+  ls "${repo}/changelog.d" > "${CASE_HOME}/fraglist.log" 2>/dev/null
+  check_empty "${CASE_HOME}/fraglist.log" \
+    "fragments removed even without prettier"
+  check_contains "${repo}/CHANGELOG.md" \
+    "- \`${h}\` — jan entry, hand-wrapped on purpose." \
+    "folding without prettier keeps the entry as written"
+  finish_case
+}
+
+case_changelog_prettier_fails() {
+  new_case
+  local repo h rc
+  repo="$(cl_repo)"
+  cat > "${repo}/CHANGELOG.md" <<'EOF'
+# Changelog
+
+All notable changes to this repo.
+
+## 2026-01-01
+
+- `2222222` — old jan entry body.
+EOF
+  h="$(cl_commit "${repo}" 1767200000)"
+  mkdir -p "${repo}/changelog.d"
+  printf '%s\n' "- \`${h}\` — jan entry, hand-wrapped on purpose." \
+    > "${repo}/changelog.d/2026-01-01-${h}.md"
+  cat > "${CASE_BIN}/prettier" <<'EOF'
+#!/usr/bin/env bash
+echo "prettier $*" >> "$STUB_LOG"
+exit 1
+EOF
+  chmod +x "${CASE_BIN}/prettier"
+  cl_aggregate "${repo}"; rc=$?
+  check_rc_nonzero "${rc}" "a failing prettier aborts the fold"
+  check_contains "${CASE_HOME}/cl.log" "prettier --write failed" \
+    "failing prettier is reported loudly"
+  ls "${repo}/changelog.d" > "${CASE_HOME}/fraglist.log" 2>/dev/null
+  check_empty "${CASE_HOME}/fraglist.log" \
+    "fragments were folded before prettier failed"
+  check_contains "${repo}/CHANGELOG.md" \
+    "- \`${h}\` — jan entry, hand-wrapped on purpose." \
+    "folded entry survives the prettier failure"
   finish_case
 }
 
@@ -4310,6 +4430,9 @@ run_case "changelog-entry-order" case_changelog_entry_order
 run_case "changelog-noop" case_changelog_noop
 run_case "changelog-bad-name" case_changelog_bad_name
 run_case "changelog-bad-body" case_changelog_bad_body
+run_case "changelog-prettier-reflow" case_changelog_prettier_reflow
+run_case "changelog-prettier-missing" case_changelog_prettier_missing
+run_case "changelog-prettier-fails" case_changelog_prettier_fails
 run_case "exec-bits" case_exec_bits
 
 echo "shell tests: ${PASS_COUNT} passed, ${FAIL_COUNT} failed, ${SKIP_COUNT} skipped"
