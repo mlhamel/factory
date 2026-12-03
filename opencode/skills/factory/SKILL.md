@@ -50,7 +50,18 @@ Out-of-scope discoveries that meet the bar (real bugs, security
 issues, broken invariants, things that will bite later) become new
 GitHub issues in the same repo — search the open issues first, file
 unlabeled at wrap-up, and when in doubt mention it in the summary
-comment instead (`docs/agent-queue.md`, see #77). The protocol lives in
+comment instead (`docs/agent-queue.md`, see #77). Every queue session
+ends with a short self-reflection pass: once the PR is open, list what
+went well (≤3 bullets) and the friction (≤3 bullets, each naming a
+concrete place and cost; nothing to report → say so in one line).
+Actionable friction becomes at most 3 issues per PR, triage-labeled
+(`--label needs-triage`, agent-task template: friction + cost +
+improvement) — search the open issues first, and an item that
+qualifies as both discovery and reflection counts as a discovery,
+filed once. The ONE summary comment gains a reflection section with
+links to the filed issues and is posted only after they exist;
+the reflection never delays the `agent-working` → `agent-done` swap.
+The protocol lives in
 `docs/agent-queue.md` — read it before taking a queue task. Stage 2 is
 live: the drainer (`factory queue-drain run`, a systemd timer every 5
 min on the PC) claims the oldest `agent-ready` issues into free slots
@@ -72,9 +83,13 @@ on the open queue PRs the same way (see `docs/queue-drainer.md`,
 operate the drainer with
 `make queue-drain-install / queue-drain-status / queue-drain` and
 observe it with `make queue-drain-list / queue-drain-logs /
-queue-drain-show` (see `docs/queue-drainer.md`). The App has `issues:
-read` + `issues: write`, so an agent session can read, claim, and
-label issues itself (`gh-app-token gh issue ...`).
+queue-drain-show` (see `docs/queue-drainer.md`); hand a human-blocked
+issue back to the queue with `make queue-drain-resume N=<n>
+[MESSAGE="…"]` — relabels `needs-human` → `agent-ready`, and with a
+message appends it as a retry note to the end of the issue body
+(`docs/queue-drainer.md`, "Resume a blocked issue"). The App has
+`issues: read` + `issues: write`, so an agent session can read, claim,
+and label issues itself (`gh-app-token gh issue ...`).
 
 ## Tests
 

@@ -35,6 +35,12 @@ func checkPrereqs(e *Env) error {
 	if !lookPath("opencode") {
 		return errors.New("opencode not installed — re-run: make opencode-install")
 	}
+	return checkGhPrereqs(e)
+}
+
+// checkGhPrereqs is the GitHub-side half of checkPrereqs: what the
+// verbs that only talk to GitHub (resume) need, no opencode required.
+func checkGhPrereqs(e *Env) error {
 	if !lookPath("gh") {
 		return errors.New("gh not installed — install it, then re-run: make gh-app-install")
 	}

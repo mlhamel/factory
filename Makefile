@@ -83,6 +83,10 @@ queue-drain-review: build ## relaunch a review session on an open queue PR=N (ig
 	@test -n "$(PR)" || { printf 'usage: make queue-drain-review PR=<PR-number>\n' >&2; exit 2; }
 	build/factory queue-drain review "$(PR)"
 
+queue-drain-resume: build ## relabel a needs-human issue N back to agent-ready (+ append MESSAGE as a body note)
+	@test -n "$(N)" || { printf 'usage: make queue-drain-resume N=<issue-number> [MESSAGE="…"]\n' >&2; exit 2; }
+	build/factory queue-drain resume "$(N)" "$(MESSAGE)"
+
 queue-drain-uninstall: build ## remove the systemd timer and service
 	build/factory queue-drain uninstall
 

@@ -141,9 +141,21 @@ loginctl enable-linger <user>` — the install prints the reminder).
    it is implemented and verified, PR with `Closes #N`, then ONE comment on
    the issue carrying the PR URL and a short summary of the work —
    per-criterion changes, main files, decisions, verification,
-   follow-ups, never the session log; if blocked, comment what is
-   missing, swap `agent-working` for `agent-done` at PR open — never
-   before; label `needs-human`, stop). Timeout: 1 hour
+   follow-ups, never the session log). After the PR is open, the
+   session runs a self-reflection pass: two lists, at most 3 bullets
+   each — what went well and what the friction was (concrete place,
+   concrete cost); a session with nothing to report says so in one
+   line. Each actionable friction item becomes a new issue — at most 3
+   per PR, `gh-app-token gh issue create --repo OWNER/NAME --label
+needs-triage` with the agent-task template, stating the friction,
+   its cost, and the improvement; search the open issues first, and an
+   item that qualifies as both a discovery and reflection counts as a
+   discovery (filed once, never double-filed). The summary comment
+   gains a reflection section with links to the filed issues and is
+   posted only after those issues exist — the reflection never
+   delays swapping `agent-working` for `agent-done`. (If blocked,
+   comment what is missing, swap `agent-working` for `agent-done` at
+   PR open — never before; label `needs-human`, stop). Timeout: 1 hour
    (`QUEUE_DRAIN_TIMEOUT_SECONDS`). Output goes to one log file per
    issue under
    `~/.local/share/factory/queue-drain/<owner--repo>/`, and right after
@@ -545,6 +557,34 @@ bash opencode/queue-drain.sh clean --apply   # relabel + comment for real
 `--apply` takes the same one-at-a-time lock as a pass
 (`QUEUE_DRAIN_LOCK_FILE`), so a `clean --apply` while a pass is
 running skips with a note instead of racing it.
+
+## Resume a blocked issue
+
+Requeueing a `needs-human` issue after answering its report used to be
+a bare label swap by hand. The drainer has a verb for it:
+
+```bash
+factory queue-drain resume <issue-number> [MESSAGE…]
+# make queue-drain-resume N=95 MESSAGE="the e2e fix landed, rerun them"
+```
+
+It refuses anything that is not an open `needs-human` issue, each with
+its reason: closed, already `agent-ready`, still claimed by a live
+session (`agent-working`), finished (`agent-done`), or blocked on
+something else entirely (label missing). With a message it relabels
+`needs-human` → `agent-ready` and appends a
+`## Note for the retry (<UTC stamp>, operator)` section carrying the
+message to the END of the issue body — the body, not a comment: the
+retry session's prompt is built from the body, so a comment would go
+unseen. Without a message it only relabels and says so. Like every
+drainer verb the command is pure GitHub-side work: no drain lock, no
+worktree, no checkout — the flip takes effect when the next pass's
+claim sweep reads the label. Either way it leaves ONE audit comment on the
+issue ("relabeled `needs-human` → `agent-ready`; retry note appended
+to the body" / "no retry note (no message given)") and one
+`issue-<N>-<stamp>-resume.log` next to the session logs.
+`--dry-run` prints the plan — what would be relabeled, what note
+would be appended — and writes nothing, not even a log file.
 
 ## Knobs
 

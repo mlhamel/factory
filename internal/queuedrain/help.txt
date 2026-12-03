@@ -33,7 +33,9 @@
 # open PR hits conflicts, and when it reaps a stuck claim: an
 # agent-working issue with no live session whose newest log (or, with
 # no log, its claim comment) has been quiet longer than
-# QUEUE_DRAIN_REAP_STALE_MINUTES, default 120 minutes.
+# QUEUE_DRAIN_REAP_STALE_MINUTES, default 120 minutes. The manual
+# `resume` is the one relabel out of `needs-human` (back to
+# `agent-ready`); the automated passes never un-block anything.
 #
 #   factory queue-drain run        one drain pass (what the timer runs)
 #   factory queue-drain install    install the systemd service + timer
@@ -42,6 +44,7 @@
 #   factory queue-drain logs [N]   tail -f the newest (or per-issue) session log
 #   factory queue-drain show N     what the drainer knows about issue N (report)
 #   factory queue-drain review N   re-run every human review input on open PR N (manual)
+#   factory queue-drain resume N [MESSAGE…]  relabel needs-human → agent-ready (+ body note) (manual)
 #   factory queue-drain respond        the PR-signal responder, one pass (--watch runs the loop)
 #   factory queue-drain respond-install    install the respond service (systemd)
 #   factory queue-drain respond-status     respond service state (report, always exits 0)

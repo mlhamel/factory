@@ -16,8 +16,15 @@ var statusNow = time.Now
 
 func Status(e *Env) (string, int) {
 	timer := instanceTimerName(e)
+	service := instanceServiceName(e)
+	legacy := false
 	if _, err := os.Stat(filepath.Join(e.UnitDir, timer)); err != nil {
-		return notInstalledLine + "\n", 0
+		if _, lerr := os.Stat(filepath.Join(e.UnitDir, legacyTimerName)); lerr != nil {
+			return notInstalledLine + "\n", 0
+		}
+		legacy = true
+		timer = legacyTimerName
+		service = legacyServiceName
 	}
 	timerState := "unknown"
 	result := "unknown"
@@ -25,7 +32,7 @@ func Status(e *Env) (string, int) {
 		if s := query("systemctl", "--user", "is-active", timer); s != "" {
 			timerState = s
 		}
-		if r := query("systemctl", "--user", "show", instanceServiceName(e), "-p", "Result", "--value"); r != "" {
+		if r := query("systemctl", "--user", "show", service, "-p", "Result", "--value"); r != "" {
 			result = r
 		} else {
 			result = "never ran"
@@ -36,12 +43,16 @@ func Status(e *Env) (string, int) {
 	if line := passProgressLine(e, timerState); line != "" {
 		b.WriteString(line + "\n")
 	}
+	running, notRunning := runningLine, notRunningLine
+	if legacy {
+		running, notRunning = legacyRunningLine, legacyNotRunningLine
+	}
 	countsLine(&b, e)
 	writePrLines(&b, e)
 	if timerState == "active" {
-		b.WriteString(runningLine + "\n")
+		b.WriteString(running + "\n")
 	} else {
-		b.WriteString(notRunningLine + "\n")
+		b.WriteString(notRunning + "\n")
 	}
 	return b.String(), 0
 }
