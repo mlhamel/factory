@@ -19,6 +19,12 @@ reference the committing hash, newest commit first within a section.
   probe of the origin heads, else `master`), removing the last hardcoded
   `master` sites in sync, rebase and run. Docs and tests updated.
 
+- `65729f1` — Align agent guidance with sandbox reality for headless sessions:
+  document that `/tmp/opencode/` reads and writes are allowed, that one
+  `rm`-shaped deny in a compound shell command denies the whole line, and the
+  sanctioned `rm`-free cleanup paths (`mv` to a trash dir, `git rm`,
+  `factory queue-drain clean`) (`#157`, `#159`)
+
 - `ab2f583` — provision the pinned Go toolchain in bootstrap: new
   `go/install.sh` (manifest-verified go.dev tarball, GO_PREFIX/GO_BIN_DIR,
   --dry-run/GO_SKIP_INSTALL/FORCE_GO), wired into `setup.sh` step 6
