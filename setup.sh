@@ -16,6 +16,9 @@ set -euo pipefail
 #                              `brew bundle` on macOS; SKIP_PACKAGES=1)
 #   6. ollama gateway + models (opencode/setup-ollama.sh; needs the packages
 #                              step's python3; SKIP_OLLAMA=1)
+#   7. git hooks               (prek hook install using
+#                              .pre-commit-config.yaml — the CI prek checks
+#                              run locally at commit time; SKIP_HOOKS=1)
 #
 # Idempotent: every step is safe to re-run.
 
@@ -145,6 +148,26 @@ if [ "${SKIP_OLLAMA:-0}" = "1" ]; then
 else
   echo "[ollama] installing gateway + pinned models..."
   "${DIR}/opencode/setup-ollama.sh"
+fi
+
+# 7. git hooks ---------------------------------------------------------------
+# Every local commit in this clone runs the same non-Go gates CI's prek job
+# enforces (markdown, shell, whitespace...); Go formatting stays the CI go
+# job's. Optional by design: prek may be absent, and a failed install only
+# moves the checks back to CI — a broken hook must never break a session.
+if [ "${SKIP_HOOKS:-0}" = "1" ]; then
+  echo "[hooks] SKIP_HOOKS=1 — skipping git hooks install"
+elif ! command -v prek >/dev/null 2>&1; then
+  echo "[hooks] SKIP prek not found on PATH — gates stay CI-only for now (install it first, e.g. 'cargo install prek')" >&2
+elif ! git -C "${DIR}" rev-parse --git-dir >/dev/null 2>&1; then
+  echo "[hooks] SKIP ${DIR} is not a git clone — no hooks to install"
+else
+  echo "[hooks] installing prek git hook over .pre-commit-config.yaml..."
+  if (cd "${DIR}" && prek install); then
+    echo "[hooks] done: commits in ${DIR} run the prek gates"
+  else
+    echo "[hooks] WARN prek install failed — gates stay CI-only; 'prek run' still catches drift before a PR" >&2
+  fi
 fi
 
 echo "=== bootstrap complete ==="

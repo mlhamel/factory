@@ -16,7 +16,8 @@ Machine setup and AI agent toolkit of Mathieu Leduc-Hamel.
 
 One command, fresh machine to working (installs opencode if missing,
 symlinks the config, wires Director, installs apt packages on
-Debian/Ubuntu; per-step SKIP\_\* env vars documented in the script):
+Debian/Ubuntu, wires the prek commit hook; per-step SKIP\_\* env vars
+documented in the script):
 
 ```bash
 git clone https://github.com/mlhamel/factory.git ~/factory
