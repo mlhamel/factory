@@ -138,7 +138,7 @@ func claimDrainTasks(e *Env, repo string, say func(string)) ([]*drainTask, error
 		if body == "" {
 			slot.Close()
 			say(fmt.Sprintf("queue-drain: issue #%s: body is empty — blocking for a human\n", n))
-			if err := blockIssue(e, repo, n, "the issue body is empty — fill in the template, then label it "+e.Labels.Ready+" again."); err != nil {
+			if err := blockIssue(e, repo, n, "the issue body is empty — fill in the template, then label it "+e.Labels.Ready+" again.", ""); err != nil {
 				return tasks, err
 			}
 			continue
@@ -151,7 +151,7 @@ func claimDrainTasks(e *Env, repo string, say func(string)) ([]*drainTask, error
 		if err := worktreeAdd(e, dir, e.EffectiveDefaultBranch()); err != nil {
 			slot.Close()
 			reason := fmt.Sprintf("queue-drainer could not set up the worktree %s — %v", dir, stderrOf(err))
-			if err := blockIssue(e, repo, n, reason); err != nil {
+			if err := blockIssue(e, repo, n, reason, ""); err != nil {
 				return tasks, err
 			}
 			say(fmt.Sprintf("queue-drain: issue #%s blocked: worktree setup failed — %v\n", n, err))
@@ -218,6 +218,19 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string))
 		return err
 	}
 	say(uploadSessionLog(e, repo, t.n, t.logFile, t.stamp))
+
+	prURL, err := ghFatal(e, "pr", "list", "--repo", repo, "--state", "open",
+		"--limit", "20", "--json", "body,url",
+		"--jq", fmt.Sprintf(`.[] | select((.body // "") | contains("Closes #%s")) | .url`, t.n))
+	if err != nil {
+		return err
+	}
+	first, _, _ := strings.Cut(prURL, "\n")
+
+	var note string
+	if rc != 0 || first == "" {
+		note = salvageSlot(e, repo, t.n, t.dir, t.stamp, t.logFile, say)
+	}
 	if err := removeWorktreeForTask(e, t.dir); err != nil {
 		say(fmt.Sprintf("queue-drain: worktrees: WARNING could not remove %s (%s) — the next pass will prune it\n", t.dir, err))
 	}
@@ -230,23 +243,15 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string))
 		if tail := query("tail", "-n", "20", t.logFile); tail != "" {
 			say(tail + "\n")
 		}
-		if err := blockIssue(e, repo, t.n, reason); err != nil {
+		if err := blockIssue(e, repo, t.n, reason, note); err != nil {
 			return err
 		}
 		return nil
 	}
-
-	prURL, err := ghFatal(e, "pr", "list", "--repo", repo, "--state", "open",
-		"--limit", "20", "--json", "body,url",
-		"--jq", fmt.Sprintf(`.[] | select((.body // "") | contains("Closes #%s")) | .url`, t.n))
-	if err != nil {
-		return err
-	}
-	first, _, _ := strings.Cut(prURL, "\n")
 	if first == "" {
 		reason := fmt.Sprintf("the agent session finished but no open PR with Closes #%s was found — see %s", t.n, t.logFile)
 		say(fmt.Sprintf("queue-drain: issue #%s: %s\n", t.n, reason))
-		if err := blockIssue(e, repo, t.n, reason); err != nil {
+		if err := blockIssue(e, repo, t.n, reason, note); err != nil {
 			return err
 		}
 		return nil
@@ -276,8 +281,9 @@ func syncCheckout(e *Env) (string, bool) {
 		return b.String(), false
 	}
 	status, _ := runOut("git", "-C", e.RepoDir, "status", "--porcelain")
-	if strings.TrimSpace(status) != "" {
+	if trimmed := strings.TrimSpace(status); trimmed != "" {
 		b.WriteString("queue-drain: working tree is dirty — skipping this pass\n")
+		b.WriteString(dirtyWorkingTreeHint(e.RepoDir, status))
 		return b.String(), false
 	}
 	head, ferr := runFatal("git", "-C", e.RepoDir, "rev-parse", "HEAD")
@@ -379,6 +385,79 @@ func uploadSessionLog(e *Env, repo, n, logFile, stamp string) string {
 	return fmt.Sprintf("queue-drain: issue #%s: WARNING could not attach the session log as an issue artifact (%s) — the drain continues\n", n, out)
 }
 
+const salvageMaxPatch = 4 << 20
+
+func salvageSlot(e *Env, repo, n, dir, stamp, logFile string, say func(string)) string {
+	status, _ := runOut("git", "-C", dir, "status", "--porcelain")
+	if strings.TrimSpace(status) == "" {
+		return ""
+	}
+	say(fmt.Sprintf("queue-drain: issue #%s: uncommitted work found in %s — salvaging before the worktree is removed\n", n, dir))
+	if _, err := runOut("git", "-C", dir, "add", "-A"); err != nil {
+		say(fmt.Sprintf("queue-drain: issue #%s: WARNING could not salvage uncommitted work — git add failed (%s) — the drain continues\n", n, stderrOf(err)))
+		return ""
+	}
+	patch, err := runOut("git", "-C", dir, "diff", "--cached", "--binary", "--full-index")
+	if err != nil {
+		say(fmt.Sprintf("queue-drain: issue #%s: WARNING could not salvage uncommitted work — git diff failed (%s) — the drain continues\n", n, stderrOf(err)))
+		return ""
+	}
+	body := fmt.Sprintf("WIP snapshot %s — uncommitted work the queue drainer salvaged from the slot for issue #%s before the worktree was removed.\n\nRestore with: gh issue artifact download %s <artifact-number> -O wip.patch && git apply --binary wip.patch\n\n", stamp, n, n)
+	if len(body)+len(patch) > salvageMaxPatch {
+		say(fmt.Sprintf("queue-drain: issue #%s: WARNING could not salvage uncommitted work — the snapshot is %d bytes, over the %d-byte limit — the worktree will be removed as-is\n", n, len(body)+len(patch), salvageMaxPatch))
+		return ""
+	}
+	wipFile := logFile + ".wip.md"
+	if err := os.WriteFile(wipFile, []byte(body+patch), 0o644); err != nil {
+		say(fmt.Sprintf("queue-drain: issue #%s: WARNING could not salvage uncommitted work (%s) — the drain continues\n", n, err))
+		return ""
+	}
+	out, err := ghAppCombined(e, "issue", "artifact", "create", n, "--repo", repo,
+		"--body-file", wipFile, "--name", "WIP snapshot "+stamp)
+	if err != nil {
+		say(fmt.Sprintf("queue-drain: issue #%s: WARNING could not attach the WIP snapshot as an issue artifact (%s) — the drain continues\n", n, out))
+		return ""
+	}
+	say(fmt.Sprintf("queue-drain: issue #%s: WIP snapshot attached as artifact 'WIP snapshot %s'\n", n, stamp))
+	if num := artifactNumber(out); num != "" {
+		return fmt.Sprintf("uncommitted work was salvaged as issue artifact 'WIP snapshot %s' — restore it with: `gh issue artifact download %s %s -O wip.patch && git apply --binary wip.patch`", stamp, n, num)
+	}
+	return fmt.Sprintf("uncommitted work was salvaged as issue artifact 'WIP snapshot %s' — restore it with: `gh issue artifact download %s -O .` then `git apply --binary <wip.patch>`", stamp, n)
+}
+
+func artifactNumber(out string) string {
+	fields := strings.SplitN(strings.TrimSpace(out), "\t", 3)
+	if len(fields) >= 2 && fields[0] == "created" && fields[1] != "" {
+		return fields[1]
+	}
+	return ""
+}
+
+func dirtyWorkingTreeHint(dir, status string) string {
+	entries := strings.Split(status, "\n")
+	files := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if entry == "" {
+			continue
+		}
+		file := entry
+		if len(file) > 3 {
+			file = file[3:]
+		}
+		files = append(files, file)
+	}
+	shown := files
+	if len(shown) > 5 {
+		shown = shown[:5]
+	}
+	hint := fmt.Sprintf("queue-drain: dirty files in %s: %s\n", dir, strings.Join(shown, ", "))
+	if extra := len(files) - len(shown); extra > 0 {
+		hint += fmt.Sprintf("queue-drain: and %d more dirty files\n", extra)
+	}
+	hint += fmt.Sprintf("queue-drain: repair with: git -C %s stash push --include-untracked\n", dir)
+	return hint
+}
+
 func claimIssue(e *Env, repo, n string) error {
 	if _, err := ghFatal(e, "issue", "comment", n, "--repo", repo,
 		"--body", "Queue drainer picked this up — an agent session is working it now."); err != nil {
@@ -389,12 +468,16 @@ func claimIssue(e *Env, repo, n string) error {
 	return err
 }
 
-func blockIssue(e *Env, repo, n, reason string) error {
+func blockIssue(e *Env, repo, n, reason, note string) error {
 	if _, err := ghFatal(e, "issue", "edit", n, "--repo", repo,
 		"--remove-label", e.Labels.Working, "--add-label", e.Labels.NeedsHuman); err != nil {
 		return err
 	}
-	_, err := ghFatal(e, "issue", "comment", n, "--repo", repo, "--body", "Queue drainer: blocked — "+reason)
+	body := "Queue drainer: blocked — " + reason
+	if note != "" {
+		body += "\n\n" + note
+	}
+	_, err := ghFatal(e, "issue", "comment", n, "--repo", repo, "--body", body)
 	return err
 }
 

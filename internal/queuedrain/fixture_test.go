@@ -14,6 +14,7 @@ const ghStubBody = `if [ "$1" = "--version" ]; then
 fi
 if [ -n "$GH_STUB_LOG" ]; then echo "gh $*" >> "$GH_STUB_LOG"; fi
 if [ "$1" = "issue" ] && [ "$2" = "artifact" ]; then
+  if [ -n "$GH_STUB_ARTIFACT_OUT" ]; then echo "$GH_STUB_ARTIFACT_OUT"; fi
   exit ${GH_STUB_ARTIFACT_RC:-0}
 fi
 if [ "$1" = "pr" ]; then
@@ -229,7 +230,21 @@ case "${3:-}" in
     exit "${GIT_STUB_PULL_RC:-0}"
     ;;
   status)
-    echo "$GIT_STUB_STATUS"
+    case "$2" in
+      *slot-*)
+        echo "${GIT_STUB_STATUS_SLOT:-}"
+        ;;
+      *)
+        echo "$GIT_STUB_STATUS"
+        ;;
+    esac
+    exit 0
+    ;;
+  add)
+    exit "${GIT_STUB_ADD_RC:-0}"
+    ;;
+  diff)
+    if [ -n "$GIT_STUB_DIFF_BIG" ]; then printf '%*s' "$GIT_STUB_DIFF_BIG" '' | sed 's/ /x/g'; else echo "$GIT_STUB_DIFF"; fi
     exit 0
     ;;
   checkout)

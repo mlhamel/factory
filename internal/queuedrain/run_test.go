@@ -270,6 +270,170 @@ func TestRunNoPR(t *testing.T) {
 	}
 }
 
+func TestRunSalvageOnFail(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	stubTail(t, pathDir)
+	drainQueue(t, data, drainPRURL)
+	t.Setenv("STUB_OPENCODE_RC", "1")
+	t.Setenv("GIT_STUB_STATUS_SLOT", " M salvaged.txt")
+	t.Setenv("GIT_STUB_DIFF", "wip-patch-body")
+	t.Setenv("GH_STUB_ARTIFACT_OUT", "created\t3\tWIP snapshot 20261203-120000")
+	e := drainEnv(t, pathDir)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "uncommitted work found in") {
+		t.Fatalf("want the salvage start line, got:\n%s", out)
+	}
+	if !strings.Contains(out, "WIP snapshot attached as artifact 'WIP snapshot") {
+		t.Fatalf("want the WIP artifact line, got:\n%s", out)
+	}
+	gitLog, err := envLog(t, "GIT_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(gitLog, "add -A") || !strings.Contains(gitLog, "diff --cached --binary --full-index") {
+		t.Fatalf("want the salvage add+diff in the slot, git log:\n%s", gitLog)
+	}
+	if before, after := strings.Index(gitLog, "add -A"), strings.Index(gitLog, "worktree remove"); before < 0 || after < before {
+		t.Fatalf("want salvage before the worktree removal, git log:\n%s", gitLog)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ghLog, "--name WIP snapshot") {
+		t.Fatalf("want the WIP artifact upload, gh log:\n%s", ghLog)
+	}
+	if !strings.Contains(ghLog, "gh issue artifact download 42 3 -O wip.patch && git apply --binary wip.patch") {
+		t.Fatalf("want the restore command in the failure comment, gh log:\n%s", ghLog)
+	}
+	wip, err := filepath.Glob(filepath.Join(pathDir, "issue-42-*.log.wip.md"))
+	if err != nil || len(wip) != 1 {
+		t.Fatalf("want one WIP snapshot file outside the slot, got %v (%v)", wip, err)
+	}
+	body, err := os.ReadFile(wip[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), "wip-patch-body") || !strings.Contains(string(body), "Restore with:") {
+		t.Fatalf("want the patch and the restore hint in the WIP body:\n%s", body)
+	}
+}
+
+func TestRunNoSalvageWhenClean(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	t.Setenv("STUB_OPENCODE_RC", "1")
+	e := drainEnv(t, pathDir)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "queue-drain: issue #42 failed: the agent session exited 1") {
+		t.Fatalf("want the failure line, got:\n%s", out)
+	}
+	gitLog, err := envLog(t, "GIT_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(gitLog, " add -A") {
+		t.Fatalf("did not want salvage in a clean slot, git log:\n%s", gitLog)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(ghLog, "WIP snapshot") {
+		t.Fatalf("did not want a WIP artifact, gh log:\n%s", ghLog)
+	}
+}
+
+func TestRunSalvageFails(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	t.Setenv("STUB_OPENCODE_RC", "1")
+	t.Setenv("GIT_STUB_STATUS_SLOT", " M salvaged.txt")
+	t.Setenv("GIT_STUB_DIFF", "wip-patch-body")
+	t.Setenv("GH_STUB_ARTIFACT_RC", "1")
+	e := drainEnv(t, pathDir)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "WARNING could not attach the WIP snapshot as an issue artifact") {
+		t.Fatalf("want the salvage warning, got:\n%s", out)
+	}
+	if !strings.Contains(out, "the drain continues") {
+		t.Fatalf("want the drain to continue, got:\n%s", out)
+	}
+	if !strings.Contains(out, "queue-drain: issue #42 failed: the agent session exited 1") {
+		t.Fatalf("want the failure line, got:\n%s", out)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ghLog, "issue edit 42") {
+		t.Fatalf("want issue #42 blocked, gh log:\n%s", ghLog)
+	}
+	if strings.Contains(ghLog, "uncommitted work was salvaged") {
+		t.Fatalf("did not want a salvage note in the comment, gh log:\n%s", ghLog)
+	}
+}
+
+func TestRunSalvageTooLarge(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	t.Setenv("STUB_OPENCODE_RC", "1")
+	t.Setenv("GIT_STUB_STATUS_SLOT", " M salvaged.txt")
+	t.Setenv("GIT_STUB_DIFF_BIG", "4194305")
+	e := drainEnv(t, pathDir)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "the snapshot is 4194") || !strings.Contains(out, "over the 4194304-byte limit") {
+		t.Fatalf("want the size warning, got:\n%s", out)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(ghLog, "--name WIP snapshot") {
+		t.Fatalf("did not want a WIP artifact upload, gh log:\n%s", ghLog)
+	}
+	if !strings.Contains(ghLog, "issue edit 42") {
+		t.Fatalf("want issue #42 blocked, gh log:\n%s", ghLog)
+	}
+}
+
+func TestRunSalvageNoPR(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, "")
+	t.Setenv("GIT_STUB_STATUS_SLOT", " M salvaged.txt")
+	t.Setenv("GIT_STUB_DIFF", "wip-patch-body")
+	e := drainEnv(t, pathDir)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "no open PR with Closes #42 was found") {
+		t.Fatalf("want the no-PR line, got:\n%s", out)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ghLog, "uncommitted work was salvaged as issue artifact 'WIP snapshot") {
+		t.Fatalf("want the salvage note in the comment, gh log:\n%s", ghLog)
+	}
+	if !strings.Contains(ghLog, "gh issue artifact download 42 -O .") {
+		t.Fatalf("want the fallback restore hint in the comment, gh log:\n%s", ghLog)
+	}
+}
+
 func TestRunPrereqsTooOld(t *testing.T) {
 	pathDir, _ := drainSetup(t)
 	t.Setenv("GH_STUB_VERSION", "2.85.0")
@@ -389,6 +553,25 @@ func TestRunSyncSkip(t *testing.T) {
 				t.Fatalf("want the skip line, got:\n%s", out)
 			}
 		})
+	}
+}
+
+func TestRunSyncDirtyHint(t *testing.T) {
+	pathDir, _ := drainSetup(t)
+	t.Setenv("GIT_STUB_STATUS", " M file.txt\n M other.txt\nR  stale.txt -> new.txt\n M a.txt\n M b.txt\n M c.txt\n M d.txt\n M e.txt\n")
+	e := drainEnv(t, pathDir)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !containsLine(out, "queue-drain: dirty files in "+pathDir+": file.txt, other.txt, stale.txt -> new.txt, a.txt, b.txt") {
+		t.Fatalf("want the dirty files line, got:\n%s", out)
+	}
+	if !containsLine(out, "queue-drain: and 3 more dirty files") {
+		t.Fatalf("want the more line, got:\n%s", out)
+	}
+	if !containsLine(out, "queue-drain: repair with: git -C "+pathDir+" stash push --include-untracked") {
+		t.Fatalf("want the repair hint, got:\n%s", out)
 	}
 }
 

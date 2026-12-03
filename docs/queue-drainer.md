@@ -149,17 +149,34 @@ loginctl enable-linger <user>` — the install prints the reminder).
    the session ends the log is attached to the issue as an artifact
    named `Agent session log <timestamp>` — the same timestamp as the
    log file's name (see below).
-9. Teardown + verify, per task while its slot lock is still held: the
-   worktree is removed (`--force`, then pruned) as soon as the session
-   ends, success or failure — anything the removal leaves behind is
-   pruned by the next pass. Then an open PR whose body says
-   `Closes #N` must exist. If the session failed, timed out, or
-   finished without one, the issue goes to `needs-human` with a
-   comment naming the reason and the log file. Otherwise the issue
-   carries `agent-done` (the session swapped it in when the PR opened)
-   and closes at merge. Either way the session's log was already
-   attached as an artifact (step 8); a failed artifact upload only
-   warns on the journal and never changes the outcome.
+9. Teardown + verify, per task while its slot lock is still held. The
+   open-PR check (`gh pr list`) runs first — its verdict decides the
+   task's outcome; if that check itself fails (a GitHub API error), the
+   task aborts for the pass — the worktree stays until the next pass's
+   orphan prune, and nothing is salvaged or relabeled in between. If the
+   session failed, timed out, or finished with
+   no `Closes #N` PR and the slot's worktree is dirty, the uncommitted
+   work is salvaged before anything is removed: the
+   `git add -A` + `git diff --cached --binary --full-index` snapshot
+   (tracked and untracked) is written beside the session log as
+   `issue-<N>-<stamp>.log.wip.md` — outside the worktree, so the removal
+   cannot lose it — and attached as an artifact named
+   `WIP snapshot <stamp>`. Snapshots are capped at 4 MiB; over the cap
+   the snapshot is dropped with a loud warning and the worktree is
+   removed as-is. Salvage is best-effort like every upload: a failure
+   logs a `WARNING` to the journal and the drain continues. Then the
+   worktree is removed (`--force`, then pruned) — anything the removal
+   leaves behind is pruned by the next pass. If the session failed,
+   timed out, or finished without the `Closes #N` PR, the issue goes to
+   `needs-human` with a comment naming the reason and the log file —
+   and, when WIP was salvaged, the artifact name plus the exact restore
+   command (`gh issue artifact download <N> <artifact> -O wip.patch &&
+git apply --binary wip.patch`). Otherwise the issue carries
+   `agent-done` (the session swapped it in when the PR opened) and
+   closes at merge. Either way the session's log was already attached
+   as an artifact (step 8); a failed artifact upload only warns on the
+   journal and never changes the outcome. Success leaves no salvage
+   artifact behind — a clean slot exit is byte-for-byte unchanged.
 
 `make queue-drain` runs one pass in the foreground — the way to test
 a change to the drainer, or to drain one task right now without
@@ -186,7 +203,8 @@ branch under `QUEUE_DRAIN_WORKTREE_DIR` (default
 directory `slot-<n>/`). The session runs with that worktree as its working
 directory, so the base branch and the checkout stay pristine while several
 sessions are live. The worktree is removed (`--force`, then pruned)
-the moment the session ends — success or failure — and every pass
+the moment the session ends — success or failure, after any WIP
+salvage the teardown decides on (step 9) — and every pass
 prunes any orphaned worktree before claiming: a crashed session
 cannot wedge a slot.
 
@@ -231,6 +249,21 @@ needed.
 
 `list`/`view` on the issue work the same way:
 `gh-app-token gh issue artifact list <N> --repo mlhamel/factory`.
+
+A failed or PR-less session that leaves uncommitted work in its slot
+gets a second artifact: name `WIP snapshot <YYYYMMDD-HHMMSS>` (same
+stamp as the log file), body = a two-line header (what was salvaged,
+the stamp, the restore command) followed by the full
+`git diff --cached --binary --full-index` of a `git add -A` over the
+slot — so tracked and untracked changes both survive the worktree
+removal (`git apply --binary` ignores the prepended header text).
+The snapshot also lives on disk as
+`issue-<N>-<stamp>.log.wip.md` beside the session log. The
+blocked-issue comment names the artifact and the exact restore
+command; if the artifact number cannot be parsed from the upload
+output, the comment falls back to
+`gh-app-token gh issue artifact download <N> -O .` which dumps every
+artifact of the issue.
 
 ## Review loop
 
