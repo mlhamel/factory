@@ -1,0 +1,190 @@
+# Per-command help, one @cmd:<name> section per dispatched verb: the
+# first line is the `usage:` synopsis dieError prints under a
+# rejection, the body is what `<cmd> --help`/`-h` shows (exit 0).
+# Byte-identical to the shell drainer's sections (opencode/queue.sh)
+# except for the binary prefix and the Go-only --watch flags.
+
+# @cmd:run-begin
+# usage: factory queue run
+#
+# One drain pass: takes the oldest `agent-ready` issue, claims it
+# (`agent-working`), and launches one headless `opencode run` session
+# for it — one task at a time, behind the drain lock, capped by
+# QUEUE_TIMEOUT_SECONDS. A pass also rebases open agent-done
+# queue PRs onto master and reaps stuck claims. This is what the
+# systemd timer runs.
+# arguments: none — any argument is rejected
+# env: QUEUE_REPO, QUEUE_REPO_DIR, QUEUE_TIMEOUT_SECONDS,
+#   QUEUE_MODEL, QUEUE_LOCK_FILE, QUEUE_LOG_DIR,
+#   QUEUE_GH_APP_TOKEN
+# example: factory queue run
+# @cmd:run-end
+
+# @cmd:review-begin
+# usage: factory queue review <PR-number>
+#
+# Re-runs every human review input on open PR N (manual): checks out
+# the PR head branch, fixes the code, pushes to the same branch, and
+# replies to each review thread. Doubles as the retry handle — unlike
+# the listen pass, a manual review reprocesses every human input on
+# the PR, not just the newest.
+# arguments: <PR-number> — required
+# env: QUEUE_MODEL, QUEUE_TIMEOUT_SECONDS, QUEUE_LOG_DIR,
+#   QUEUE_LOCK_FILE, QUEUE_GH_APP_TOKEN
+# example: factory queue review 42
+# @cmd:review-end
+
+# @cmd:resume-begin
+# usage: factory queue resume <issue-number> [MESSAGE…]
+#
+# The retry handle for a blocked task (manual): relabels the open
+# issue's `needs-human` back to `agent-ready` so the next pass picks it
+# up, and — with a message — appends a timestamped `## Note for the
+# retry (<UTC stamp>, operator)` section to the END of the issue body.
+# The note goes in the body because a drain session is fed the body,
+# not the comments. Append-only: existing body text and checkboxes are
+# kept byte-for-byte. Pure GitHub-side: no working tree needed.
+# arguments: <issue-number> — required; MESSAGE… — optional, becomes the note
+# options: --dry-run — print the planned label flip and the body edit
+#   (diff-style) and do nothing
+# env: QUEUE_REPO, QUEUE_LOG_DIR, QUEUE_GH_APP_TOKEN
+# example: factory queue resume 95 "rerun after the flaky e2e"
+# @cmd:resume-end
+
+# @cmd:install-begin
+# usage: factory queue install
+#
+# Moved: the units live in the Go drainer now. Running this prints the
+# make target and exits 1.
+# arguments: none — any argument is rejected
+# make target: factory queue install (ships per-repo units
+#   opencode-queue@<repo>, run without a build)
+# example: factory queue install
+# @cmd:install-end
+
+# @cmd:status-begin
+# usage: factory queue status
+#
+# Report of the drainer's state, always exit 0: whether the
+# opencode-queue timer is installed and active, the last pass
+# result, and the agent-ready/working/needs-human issue counts.
+# arguments: none — any other argument is rejected
+# options: --watch — after the first render the screen clears and the
+#   report redraws every --watch-interval seconds until Ctrl-C;
+#   --watch-interval SECONDS sets the period (default 10, floored at
+#   2); without a terminal it degrades to one render
+# env: QUEUE_REPO, QUEUE_GH_APP_TOKEN
+# example: factory queue status --watch
+# @cmd:status-end
+
+# @cmd:list-begin
+# usage: factory queue list
+#
+# One row per working/done/blocked issue — agent-working, agent-done,
+# needs-human — straight from the repo's issue labels.
+# arguments: none — any other argument is rejected
+# options: --watch — after the first render the screen clears and the
+#   report redraws every --watch-interval seconds until Ctrl-C;
+#   --watch-interval SECONDS sets the period (default 10, floored at
+#   2); without a terminal it degrades to one render
+# env: QUEUE_REPO, QUEUE_GH_APP_TOKEN
+# example: factory queue list --watch
+# @cmd:list-end
+
+# @cmd:logs-begin
+# usage: factory queue logs [issue-number]
+#
+# tail -f the newest agent session log, or the newest log for one
+# issue, piped through the shared colorizer; Ctrl-C to stop.
+# arguments: [issue-number] — optional; without it the newest log
+# env: QUEUE_LOG_DIR
+# example: factory queue logs 42
+# @cmd:logs-end
+
+# @cmd:show-begin
+# usage: factory queue show <issue-number>
+#
+# What the drainer knows about issue N (report): title, state and
+# labels, the newest session log, and its last 15 lines.
+# arguments: <issue-number> — required
+# options: --watch — after the first render the screen clears and the
+#   report redraws every --watch-interval seconds until Ctrl-C;
+#   --watch-interval SECONDS sets the period (default 10, floored at
+#   2); without a terminal it degrades to one render
+# env: QUEUE_REPO, QUEUE_LOG_DIR, QUEUE_GH_APP_TOKEN
+# example: factory queue show 130
+# @cmd:show-end
+
+# @cmd:uninstall-begin
+# usage: factory queue uninstall
+#
+# Moved: the units live in the Go drainer now. Running this prints the
+# make target and exits 1.
+# arguments: none — any argument is rejected
+# make target: factory queue uninstall (removes
+#   opencode-queue@<repo> units)
+# example: factory queue uninstall
+# @cmd:uninstall-end
+
+# @cmd:clean-begin
+# usage: factory queue clean [--apply]
+#
+# Lists stuck claims: agent-working issues with no live session whose
+# newest log — or claim comment, with no log — has been quiet longer
+# than QUEUE_REAP_STALE_MINUTES (default 120). With --apply it
+# reaps them to needs-human under the run pass's lock.
+# arguments: none — any argument is rejected
+# options: --apply — reap the stuck claims; the default only lists them
+# env: QUEUE_REAP_STALE_MINUTES, QUEUE_LOCK_FILE,
+#   QUEUE_GH_APP_TOKEN
+# example: factory queue clean --apply
+# @cmd:clean-end
+
+# @cmd:respond-begin
+# usage: factory queue respond [--once|--watch]
+#
+# The signal responder (the shell drainer's `respond` mirrors it): one
+# listen pass over the open queue PRs — review signal only, conflicts
+# and CI run in the Go drainer — launching one session for the first
+# actionable signal. One pass and exit by default (the test aid and
+# manual form); --watch loops forever.
+# arguments: none — unknown flags are rejected
+# options: --once — one pass (also the default); --watch — loop forever,
+#   sleeping QUEUE_WATCH_SECONDS (default 60, minimum 10) between
+#   passes
+# env: QUEUE_WATCH_SECONDS, QUEUE_REPO, QUEUE_LOG_DIR,
+#   QUEUE_GH_APP_TOKEN
+# example: factory queue respond --watch
+# @cmd:respond-end
+
+# @cmd:respond-install-begin
+# usage: factory queue respond-install
+#
+# Moved: the responder unit lives in the Go drainer now. Running this
+# prints the make target and exits 1.
+# arguments: none — any argument is rejected
+# make target: factory queue respond-install (ships
+#   opencode-queue-respond@<repo>, opt-in, off by default)
+# example: factory queue respond-install
+# @cmd:respond-install-end
+
+# @cmd:respond-status-begin
+# usage: factory queue respond-status
+#
+# The responder service state (report, always exit 0): whether the
+# opencode-queue-respond@<repo> unit is installed and active.
+# arguments: none — any argument is rejected
+# env: QUEUE_REPO
+# example: factory queue respond-status
+# @cmd:respond-status-end
+
+# @cmd:respond-uninstall-begin
+# usage: factory queue respond-uninstall
+#
+# Moved: the responder unit lives in the Go drainer now. Running this
+# prints the make target and exits 1.
+# arguments: none — any argument is rejected
+# make target: factory queue respond-uninstall (removes
+#   opencode-queue-respond@<repo>)
+# example: factory queue respond-uninstall
+# @cmd:respond-uninstall-end

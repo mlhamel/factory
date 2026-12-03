@@ -97,4 +97,4 @@ never shows in `git status` and never enters a commit.
   `mkdir -p /tmp/opencode/trash && mv DIR /tmp/opencode/trash/`; remove
   tracked in-repo files with `git rm` (allowed — `rm *` does not match
   it); stale drainer worktrees and session logs are reaped with
-  `factory queue-drain clean` (list; add `--apply`).
+  `factory queue clean` (list; add `--apply`).

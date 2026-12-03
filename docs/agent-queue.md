@@ -7,7 +7,7 @@ the issue. The human triages, reviews, and merges — the agent never
 merges.
 
 This is stage 1 (manual pickup). Stage 2 — the drainer, which picks
-tasks up on its own — is built (`opencode/queue-drain.sh`, see
+tasks up on its own — is built (`opencode/queue.sh`, see
 `docs/queue-drainer.md`).
 
 ## Labels
@@ -114,7 +114,7 @@ reply to every review thread, post ONE summary comment on the PR,
 never merge. An unclear or out-of-scope request gets a
 clarification reply and a `needs-human` relabel of the closing
 issue — never a guess. Each comment is processed exactly once
-(a per-PR watermark); `make queue-drain-review PR=N` re-runs the
+(a per-PR watermark); `factory queue review N` re-runs the
 review pass on one PR by hand. Details: `docs/queue-drainer.md`
 ("Review loop").
 
@@ -129,7 +129,7 @@ a PR opens — never a plain `--force`. It labels the issue
 `needs-human` itself (or the drainer does
 it when the session fails outright); the human moves it back to
 `agent-ready` once the missing piece is supplied — with
-`factory queue-drain resume <N> [MESSAGE…]`, which also appends the
+`factory queue resume <N> [MESSAGE…]`, which also appends the
 answer as a retry note to the end of the issue body
 (`docs/queue-drainer.md`, "Resume a blocked issue").
 
@@ -203,15 +203,16 @@ the flow.
 - `gh issue list --label agent-done` — PR open, awaiting review/merge
 - `gh issue list --label needs-human` — blocked
 
-A `make queue` command across repos is a later step, once the queue
+Direct `factory queue status` / `factory queue list`
+across repos is a later step, once the queue
 runs on more than this repo.
 
 ## Stage 2: the drainer
 
-Built (PR `feat/queue-drainer-2026-11-30`): a systemd timer on the PC
-runs `factory queue-drain run` every 5 minutes. Each pass claims the
+Built (PR `feat/queue drainer-2026-11-30`): a systemd timer on the PC
+runs `factory queue run` every 5 minutes. Each pass claims the
 oldest `agent-ready` issues into free slots (up to
-`QUEUE_DRAIN_MAX_PARALLEL`, default 2 — one task per slot, and `1`
+`QUEUE_MAX_PARALLEL`, default 2 — one task per slot, and `1`
 gives the old serial behavior), labels each `agent-working` with the
 pickup comment, and launches one headless `opencode run` session per
 slot in its own detached git worktree — the main checkout never

@@ -19,7 +19,7 @@ set -euo pipefail
 # not a gate — drift gating is `./sync.sh --check` (exit 1 on drift).
 # SKIP_OPENCODE=1 / SKIP_DIRECTOR=1 / SKIP_CANVAS=1 mark a row as skipped,
 # mirroring sync.sh; SKIP_WEB=1 marks the web row as skipped, SKIP_GH_APP=1
-# the GitHub App row, SKIP_QUEUE_DRAIN=1 the queue drainer row.
+# the GitHub App row, SKIP_QUEUE=1 the queue drainer row.
 # @help-end
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -273,31 +273,36 @@ check_github_app() {
   row ok "github app" "wired (App ID ${app_id})"
 }
 
-check_queue_drain() {
-  if [ "${SKIP_QUEUE_DRAIN:-0}" = "1" ]; then
-    row warn "queue drain" "skipped (SKIP_QUEUE_DRAIN=1)"
-    return 0
-  fi
-  if [ ! -f "${HOME}/.config/systemd/user/opencode-queue-drain.timer" ]; then
-    row warn "queue drain" "not installed — re-run: make queue-drain-install"
+check_queue() {
+  if [ "${SKIP_QUEUE:-0}" = "1" ]; then
+    row warn "queue" "skipped (SKIP_QUEUE=1)"
     return 0
   fi
   if ! command -v systemctl >/dev/null 2>&1; then
-    row warn "queue drain" "systemctl unavailable — cannot probe the timer"
+    row warn "queue" "systemctl unavailable — cannot probe the timers"
     return 0
   fi
-  local timer_state=""
-  timer_state="$(systemctl --user is-active opencode-queue-drain.timer 2>/dev/null || true)"
-  timer_state="${timer_state:-unknown}"
-  # A oneshot service is inactive between runs; its Result says whether
-  # the last pass succeeded.
-  local result=""
-  result="$(systemctl --user show opencode-queue-drain.service -p Result --value 2>/dev/null || true)"
-  result="${result:-never ran}"
-  if [ "${timer_state}" = "active" ]; then
-    row ok "queue drain" "timer active (a pass every 5 min) · last run ${result}"
-  else
-    row warn "queue drain" "timer ${timer_state} · last run ${result} — re-run: make queue-drain-install"
+  local unit="" slug="" found=0 timer_state="" result=""
+  for unit in "${HOME}"/.config/systemd/user/opencode-queue@*.timer; do
+    [ -f "${unit}" ] || continue
+    found=1
+    slug="$(basename "${unit}")"
+    slug="${slug#opencode-queue@}"
+    slug="${slug%.timer}"
+    timer_state="$(systemctl --user is-active "opencode-queue@${slug}.timer" 2>/dev/null || true)"
+    timer_state="${timer_state:-unknown}"
+    # A oneshot service is inactive between runs; its Result says whether
+    # the last pass succeeded.
+    result="$(systemctl --user show "opencode-queue@${slug}.service" -p Result --value 2>/dev/null || true)"
+    result="${result:-never ran}"
+    if [ "${timer_state}" = "active" ]; then
+      row ok "queue" "opencode-queue@${slug}.timer active (a pass every 5 min) · last run ${result}"
+    else
+      row warn "queue" "opencode-queue@${slug}.timer ${timer_state} · last run ${result} — re-run: factory queue install"
+    fi
+  done
+  if [ "${found}" = "0" ]; then
+    row warn "queue" "not installed — re-run: factory queue install"
   fi
 }
 
@@ -307,7 +312,7 @@ check_canvas
 check_ollama
 check_web
 check_github_app
-check_queue_drain
+check_queue
 
 summary="status: ${OK_COUNT} ok, ${WARN_COUNT} degraded, ${ERR_COUNT} down"
 if [ "${WARN_COUNT}" = "0" ] && [ "${ERR_COUNT}" = "0" ]; then
