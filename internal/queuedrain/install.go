@@ -45,6 +45,7 @@ var envFileKnobs = []string{
 	"QUEUE_DRAIN_LABEL_DONE",
 	"QUEUE_DRAIN_LABEL_NEEDS_HUMAN",
 	"QUEUE_DRAIN_REVIEW_WATCH_SECONDS",
+	"QUEUE_DRAIN_LABEL_TRIAGE",
 }
 
 func writeEnvFile(e *Env, path, repo, repoDir string) error {

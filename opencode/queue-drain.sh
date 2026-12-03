@@ -156,6 +156,47 @@ die() {
   exit 1
 }
 
+# colorize_log is the one shared colorizer for every log display path —
+# cmd_logs (tail -f), cmd_show (last 15) and the failure-path tails. It
+# reads log lines on stdin and flushes after every line so `tail -f` stays
+# live. Colors reuse the banner.sh palette (C_ERR/C_WARN/C_OK), so the
+# output is plain exactly when that palette is empty — piped, NO_COLOR or
+# no banner.sh — and only at display time: the log file on disk and the
+# Issue Artifact upload are never touched. The pattern list is explicit:
+# a leading timestamp dims, diff lines get +/−/@@ colors, and whole-line
+# colors win in the order error → warn → pass, so a "failed" beats an
+# "ok" on the same line ("0 failed" with no bigger zero digit stays a
+# pass). Empty palette → passthrough, byte for byte.
+colorize_log() {
+  awk -v err="${C_ERR:-}" -v ok="${C_OK:-}" -v warn="${C_WARN:-}" -v reset="${C_RESET:-}" '
+  BEGIN {
+    dim = (reset == "") ? "" : "\033[90m"
+  }
+  {
+    line = $0
+    out = ""
+    if (match(line, /^([0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]([ T][0-9][0-9]:[0-9][0-9](:[0-9][0-9])?)?|[0-9][0-9]:[0-9][0-9]:[0-9][0-9])/)) {
+      out = dim substr(line, 1, RLENGTH) reset
+      line = substr(line, RLENGTH + 1)
+    }
+    if (line ~ /^@@/) {
+      line = dim line reset
+    } else if (line ~ /^\+/) {
+      line = ok line reset
+    } else if (line ~ /^-/) {
+      line = err line reset
+    } else if (line ~ /[Ee][Rr][Rr][Oo][Rr]|FAIL|✗/ || (line ~ /failed/ && line !~ /(^|[^1-9])0 failed/)) {
+      line = err line reset
+    } else if (line ~ /[Ww]arn|⚠/) {
+      line = warn line reset
+    } else if (line ~ /PASS|passed|(^|[^[:alnum:]_])ok([^[:alnum:]_]|$)|✓/) {
+      line = ok line reset
+    }
+    print out line
+    fflush()
+  }'
+}
+
 # check_prereqs fails fast when a tool the drainer needs is missing: the
 # timer must report the misconfiguration instead of failing silently on
 # the first gh call.
@@ -671,7 +712,7 @@ review_launch() {
       reason="the review session exited ${rc} — see ${log_file}"
     fi
     log "PR #${n} review failed: ${reason}"
-    tail -n 20 "${log_file}" 2>/dev/null || true
+    tail -n 20 "${log_file}" 2>/dev/null | colorize_log || true
     if [ -n "${closing}" ]; then
       review_blocked "${closing}" "${reason}"
     fi
@@ -832,7 +873,7 @@ Rules for this session:
 - If during the task you discover something out of scope that genuinely deserves attention, you MUST file it as a new GitHub issue in the same repo with gh-app-token gh issue create --repo ${REPO}, instead of ignoring it or folding it into the current task.
 - The bar for a discovery issue: real bugs (wrong behavior, crashes, data-loss risk), security issues, broken invariants, things that will bite later. NOT worth an issue: style nits, minor refactor ideas, vague "could be improved" thoughts, anything an existing open issue already covers.
 - Anti-spam: search the open issues first (gh-app-token gh issue list --repo ${REPO} and gh-app-token gh search issues --repo ${REPO}) and, if one already covers it, link the existing issue from the summary comment instead of creating a duplicate. If in doubt whether it meets the bar, mention it in the summary comment on issue #${n} (see #77) instead of creating an issue. Note discoveries as they come up, but file them at wrap-up together with the PR and the summary, so the main task keeps the focus.
-- A discovery issue follows the agent-task template (Context, Task, Acceptance criteria, Constraints, Out of scope), with at minimum a clear title, the context (what was found, where, how to reproduce), the impact, and a concrete suggestion. Create it WITHOUT labels — triage owns labels.
+- A discovery issue follows the agent-task template (Context, Task, Acceptance criteria, Constraints, Out of scope), with at minimum a clear title, the context (what was found, where, how to reproduce), the impact, and a concrete suggestion. Create it WITH the ${QUEUE_DRAIN_LABEL_TRIAGE:-needs-triage} label so triage sees it — every other label stays triage's.
 - Never merge. Merging is the human's action.
 PROMPT_EOF
 }
@@ -925,6 +966,22 @@ rebase_open_prs() {
   done <<< "${prs}"
 }
 
+# ensure_triage_label keeps the triage label resident (the
+# QUEUE_DRAIN_LABEL_TRIAGE knob, default needs-triage): every
+# discovery issue lands with it, so triage sees the queue (idempotent,
+# warn-only — a missing label never fails the pass).
+ensure_triage_label() {
+  local name="${QUEUE_DRAIN_LABEL_TRIAGE:-needs-triage}"
+  if gh_app label list --repo "${REPO}" --search "${name}" --limit 100 --json name --jq '.[].name' | grep -qx "${name}"; then
+    return 0
+  fi
+  if gh_app label create "${name}" --repo "${REPO}" --color E99695 --description "Created by agents — needs human triage"; then
+    log "triage: created label ${name}"
+  else
+    log "triage: WARNING could not ensure the ${name} label exists — discovery issues may land unlabeled"
+  fi
+}
+
 cmd_run() {
   check_prereqs
   REPO="$(repo_slug)" || die "cannot determine the repo — set QUEUE_DRAIN_REPO=owner/repo"
@@ -942,6 +999,10 @@ cmd_run() {
   # already finished (agent-done) onto the latest master, so a PR that
   # waits for review never drifts. Warn-only — never fails the pass.
   rebase_open_prs || log "pr rebase: WARNING the rebase sweep failed unexpectedly — the pass continues"
+  # Discovery issues are filed with the triage label (see
+  # build_prompt, QUEUE_DRAIN_LABEL_TRIAGE) — make sure the label
+  # exists before any session can create one.
+  ensure_triage_label
   # Self-heal before claiming: reap stuck agent-working claims. The
   # phase only warns — it never fails the pass or blocks new work.
   reap_stale_issues apply || log "reap: WARNING the stuck-claim sweep failed unexpectedly — the pass continues"
@@ -984,7 +1045,7 @@ cmd_run() {
       reason="the agent session exited ${rc} — see ${log_file}"
     fi
     log "issue #${n} failed: ${reason}"
-    tail -n 20 "${log_file}" 2>/dev/null || true
+    tail -n 20 "${log_file}" 2>/dev/null | colorize_log || true
     block_issue "${n}" "${reason}"
     return 0
   fi
@@ -1316,7 +1377,7 @@ cmd_logs() {
     die "no session logs yet in ${LOG_DIR}"
   fi
   log "tailing ${log_file} (Ctrl-C to stop)"
-  tail -f "${log_file}"
+  tail -f "${log_file}" | colorize_log
 }
 
 cmd_show() {
@@ -1372,7 +1433,7 @@ cmd_show() {
   tail_out="$(tail -n 15 -- "${log_file}" 2>/dev/null || true)"
   if [ -n "${tail_out}" ]; then
     printf 'last 15 lines:\n'
-    printf '%s\n' "${tail_out}" | while read -r line; do
+    printf '%s\n' "${tail_out}" | colorize_log | while read -r line; do
       printf '  %s\n' "${line}"
     done
   fi

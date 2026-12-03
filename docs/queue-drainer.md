@@ -47,7 +47,8 @@ EnvironmentFile. It always pins `QUEUE_DRAIN_REPO` (same resolution as
 `run`: `QUEUE_DRAIN_REPO` or the invoking checkout's origin remote) and
 `QUEUE_DRAIN_REPO_DIR` (absolute), and carries every knob that is set
 in the install's environment: `QUEUE_DRAIN_DEFAULT_BRANCH` and the
-`QUEUE_DRAIN_LABEL_*` quartet. `WorkingDirectory=` stays the factory
+`QUEUE_DRAIN_LABEL_*` set (`TRIAGE` optional, default
+`needs-triage`). `WorkingDirectory=` stays the factory
 checkout the install ran from; the env file points the pass at the
 repo it manages, and `status`/`uninstall` operate on that same
 instance. The shell script's `install`/`uninstall` print a pointer to
@@ -411,6 +412,18 @@ newest log with its last 15 lines, and those same timestamps.
 Timestamps render as UTC `YYYY-MM-DD HH:MM`; anything the drainer
 cannot determine prints `unknown`.
 
+The log display paths share one colorizer. `logs` streams and `show`
+reprints its last 15 lines through the same rules: pass lines (`PASS`,
+`passed`, `✓`, a word-boundary `ok`) go green, warnings amber, errors
+(`error`, `FAIL`, `failed`, `✗`) red, diff lines tinted (`+` green,
+`-` red, `@@` dim), and a leading timestamp dims while the rest of its
+line keeps its own color — so a `130 passed, 0 failed` summary stays
+green while `10 failed` goes red. Coloring happens only at display
+time: the log file on disk and the Issue Artifact upload stay plain.
+It switches off with the rest of the color output — a pipe, a
+non-terminal, or `NO_COLOR` set — and `logs` keeps flushing per line,
+so the stream stays live while you follow it.
+
 Both `make` helpers and the underlying `factory queue-drain …`
 commands are one-shot; to keep a report on screen, `status`, `list`
 and `show` take `--watch`: after the first render the screen clears
@@ -477,23 +490,23 @@ running skips with a note instead of racing it.
 
 ## Knobs
 
-| Variable                                           | Default                                                  | Meaning                                                                                                |
-| -------------------------------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `QUEUE_DRAIN_REPO`                                 | origin remote                                            | `owner/repo` the queue lives in — its slug also names the per-repo state root and the systemd instance |
-| `QUEUE_DRAIN_REPO_DIR`                             | this repo                                                | checkout the agent works in                                                                            |
-| `QUEUE_DRAIN_DEFAULT_BRANCH`                       | `master` (then `main`)                                   | base branch for the checkout check, the worktrees and the rebase sweep                                 |
-| `QUEUE_DRAIN_TIMEOUT_SECONDS`                      | `3600`                                                   | cap on the agent session                                                                               |
-| `QUEUE_DRAIN_MODEL`                                | (opencode default)                                       | `-m` passed to `opencode run`                                                                          |
-| `QUEUE_DRAIN_LABEL_READY/WORKING/DONE/NEEDS_HUMAN` | `agent-ready`/`agent-working`/`agent-done`/`needs-human` | queue labels; set all four or none (a partial set falls back to the defaults)                          |
-| `QUEUE_DRAIN_LOCK_FILE`                            | `<state root>/queue-drain.lock`                          | the one-at-a-time pass lock                                                                            |
-| `QUEUE_DRAIN_MAX_PARALLEL`                         | `2`                                                      | max sessions per pass (`1` = the old serial behavior; invalid values fall back to 2)                   |
-| `QUEUE_DRAIN_WORKTREE_DIR`                         | `<state root>/worktrees`                                 | detached per-slot worktrees the sessions run in (`slot-<n>/`)                                          |
-| `QUEUE_DRAIN_LOG_DIR`                              | `<state root>/logs`                                      | per-issue session logs                                                                                 |
-| `QUEUE_DRAIN_REVIEW_STATE_FILE`                    | `<state root>/review-state.json`                         | per-PR watermark of the newest processed review comment                                                |
-| `QUEUE_DRAIN_REVIEW_WATCH_SECONDS`                 | `60`                                                     | review-watcher check cadence in seconds; values under 10 fall back to 60                               |
-| `QUEUE_DRAIN_BOT_USER`                             | `mlhamel-openhands-agent[bot]`                           | the login whose comments are never review input (shared default, not per-repo)                         |
-| `QUEUE_DRAIN_GH_APP_TOKEN`                         | `~/.local/bin/gh-app-token`                              | the App helper                                                                                         |
-| `QUEUE_DRAIN_REAP_STALE_MINUTES`                   | `120`                                                    | minutes of session-log silence (or claim-comment age) before a claim counts as stuck                   |
+| Variable                                                  | Default                                                                 | Meaning                                                                                                                 |
+| --------------------------------------------------------- | ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `QUEUE_DRAIN_REPO`                                        | origin remote                                                           | `owner/repo` the queue lives in — its slug also names the per-repo state root and the systemd instance                  |
+| `QUEUE_DRAIN_REPO_DIR`                                    | this repo                                                               | checkout the agent works in                                                                                             |
+| `QUEUE_DRAIN_DEFAULT_BRANCH`                              | `master` (then `main`)                                                  | base branch for the checkout check, the worktrees and the rebase sweep                                                  |
+| `QUEUE_DRAIN_TIMEOUT_SECONDS`                             | `3600`                                                                  | cap on the agent session                                                                                                |
+| `QUEUE_DRAIN_MODEL`                                       | (opencode default)                                                      | `-m` passed to `opencode run`                                                                                           |
+| `QUEUE_DRAIN_LABEL_READY/WORKING/DONE/NEEDS_HUMAN/TRIAGE` | `agent-ready`/`agent-working`/`agent-done`/`needs-human`/`needs-triage` | queue labels; the first four all-or-nothing (a partial set falls back to the defaults), TRIAGE optional and independent |
+| `QUEUE_DRAIN_LOCK_FILE`                                   | `<state root>/queue-drain.lock`                                         | the one-at-a-time pass lock                                                                                             |
+| `QUEUE_DRAIN_MAX_PARALLEL`                                | `2`                                                                     | max sessions per pass (`1` = the old serial behavior; invalid values fall back to 2)                                    |
+| `QUEUE_DRAIN_WORKTREE_DIR`                                | `<state root>/worktrees`                                                | detached per-slot worktrees the sessions run in (`slot-<n>/`)                                                           |
+| `QUEUE_DRAIN_LOG_DIR`                                     | `<state root>/logs`                                                     | per-issue session logs                                                                                                  |
+| `QUEUE_DRAIN_REVIEW_STATE_FILE`                           | `<state root>/review-state.json`                                        | per-PR watermark of the newest processed review comment                                                                 |
+| `QUEUE_DRAIN_REVIEW_WATCH_SECONDS`                        | `60`                                                                    | review-watcher check cadence in seconds; values under 10 fall back to 60                                                |
+| `QUEUE_DRAIN_BOT_USER`                                    | `mlhamel-openhands-agent[bot]`                                          | the login whose comments are never review input (shared default, not per-repo)                                          |
+| `QUEUE_DRAIN_GH_APP_TOKEN`                                | `~/.local/bin/gh-app-token`                                             | the App helper                                                                                                          |
+| `QUEUE_DRAIN_REAP_STALE_MINUTES`                          | `120`                                                                   | minutes of session-log silence (or claim-comment age) before a claim counts as stuck                                    |
 
 `<state root>` means `~/.local/share/factory/queue-drain/<owner--repo>`,
 e.g. `~/.local/share/factory/queue-drain/mlhamel--factory`.

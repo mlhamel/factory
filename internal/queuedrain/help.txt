@@ -63,9 +63,10 @@
 # state root); QUEUE_DRAIN_REPO_DIR overrides the checkout the agent
 # works in (default: this repo); QUEUE_DRAIN_DEFAULT_BRANCH overrides
 # the base branch (default `master`, falling back to `main`);
-# QUEUE_DRAIN_LABEL_READY/WORKING/DONE/NEEDS_HUMAN replace the queue
-# labels wholesale (defaults agent-ready/agent-working/agent-done/
-# needs-human — set all four or none, a partial set is ignored);
+# QUEUE_DRAIN_LABEL_READY/WORKING/DONE/NEEDS_HUMAN/TRIAGE replace the
+# queue labels (defaults agent-ready/agent-working/agent-done/
+# needs-human/needs-triage — the first four: set all or none, a
+# partial set is ignored; TRIAGE alone is optional);
 # QUEUE_DRAIN_TIMEOUT_SECONDS caps the agent session (default 3600);
 # QUEUE_DRAIN_MODEL passes -m to opencode run (default: opencode's
 # configured model); QUEUE_DRAIN_LOCK_FILE (default

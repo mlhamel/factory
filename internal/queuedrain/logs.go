@@ -61,7 +61,8 @@ func FollowOut(stdout, stderr io.Writer, file string) int {
 		return 127
 	}
 	cmd := exec.Command(bin, "-f", file)
-	cmd.Stdout = stdout
+	sink := colorizedLogSink(stdout)
+	cmd.Stdout = sink
 	cmd.Stderr = stderr
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
@@ -84,6 +85,9 @@ func FollowOut(stdout, stderr io.Writer, file string) int {
 	}()
 	err = cmd.Wait()
 	close(done)
+	if fw, ok := sink.(*logColorWriter); ok {
+		fw.Flush()
+	}
 	if err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {

@@ -25,7 +25,7 @@ Rules for this session:
 - If during the task you discover something out of scope that genuinely deserves attention, you MUST file it as a new GitHub issue in the same repo with gh-app-token gh issue create --repo {{REPO}}, instead of ignoring it or folding it into the current task.
 - The bar for a discovery issue: real bugs (wrong behavior, crashes, data-loss risk), security issues, broken invariants, things that will bite later. NOT worth an issue: style nits, minor refactor ideas, vague "could be improved" thoughts, anything an existing open issue already covers.
 - Anti-spam: search the open issues first (gh-app-token gh issue list --repo {{REPO}} and gh-app-token gh search issues --repo {{REPO}}) and, if one already covers it, link the existing issue from the summary comment instead of creating a duplicate. If in doubt whether it meets the bar, mention it in the summary comment on issue #{{N}} (see #77) instead of creating an issue. Note discoveries as they come up, but file them at wrap-up together with the PR and the summary, so the main task keeps the focus.
-- A discovery issue follows the agent-task template (Context, Task, Acceptance criteria, Constraints, Out of scope), with at minimum a clear title, the context (what was found, where, how to reproduce), the impact, and a concrete suggestion. Create it WITHOUT labels — triage owns labels.
+- A discovery issue follows the agent-task template (Context, Task, Acceptance criteria, Constraints, Out of scope), with at minimum a clear title, the context (what was found, where, how to reproduce), the impact, and a concrete suggestion. Create it WITH the {{LABEL_TRIAGE}} label so triage sees it — every other label stays triage's.
 - Never merge. Merging is the human's action.
 `
 
@@ -38,5 +38,6 @@ func buildPrompt(e *Env, repo, n, body string) string {
 		"{{LABEL_WORKING}}", e.Labels.Working,
 		"{{LABEL_DONE}}", e.Labels.Done,
 		"{{LABEL_NEEDS_HUMAN}}", e.Labels.NeedsHuman,
+		"{{LABEL_TRIAGE}}", e.Labels.Triage,
 	).Replace(promptTemplate)
 }
