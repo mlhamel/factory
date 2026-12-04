@@ -9,6 +9,11 @@ reference the committing hash, newest commit first within a section.
 
 ## 2026-12-03
 
+- `0a798c0` — drainer prompts and docs document jq's terminator rule for
+  issue-body checkbox flips: strip the one newline jq appends to `-q .body`
+  captures, write with `--body-file`, and verify with a fresh stripped capture
+  (fixes phantom one-byte round-trip drift, #179)
+
 - `cbb74c0` — test/shell/run.sh execs a byte-identical mktemp snapshot of itself
   (under `${TMPDIR:-/tmp}/opencode/run-sh`) before running any case, so a
   mid-run edit of repo files can no longer truncate the shell suite to a silent
