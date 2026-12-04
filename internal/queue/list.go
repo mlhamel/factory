@@ -68,15 +68,16 @@ func splitRow(line string) (string, string) {
 func listRow(e *Env, repo, label, role, emoji, n, title string) string {
 	logFile := newestLogInDir(e, n)
 	since := workingSince(e, n)
+	prog := progressSegment(e, repo, n, role)
 	var b strings.Builder
 	fmt.Fprintf(&b, "  #%s %s\n", n, title)
 	switch role {
 	case "working":
-		fmt.Fprintf(&b, "    %s since %s · log %s\n", emoji, since, orEmpty(logFile, "-"))
+		fmt.Fprintf(&b, "    %s since %s · %s · log %s\n", emoji, since, prog, orEmpty(logFile, "-"))
 	case "done":
-		fmt.Fprintf(&b, "    %s since %s · done %s · log %s\n", emoji, since, doneSince(e, repo, n), orEmpty(logFile, "-"))
+		fmt.Fprintf(&b, "    %s since %s · done %s · %s · log %s\n", emoji, since, doneSince(e, repo, n), prog, orEmpty(logFile, "-"))
 	case "human":
-		fmt.Fprintf(&b, "    %s since %s · broken %s · log %s\n", emoji, since, brokenSince(e, repo, n), orEmpty(logFile, "-"))
+		fmt.Fprintf(&b, "    %s since %s · broken %s · %s · log %s\n", emoji, since, brokenSince(e, repo, n), prog, orEmpty(logFile, "-"))
 	}
 	return b.String()
 }

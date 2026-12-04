@@ -51,6 +51,7 @@ func Status(e *Env) (string, int) {
 		running, notRunning = legacyRunningLine, legacyNotRunningLine
 	}
 	countsLine(&b, e)
+	workingTaskLines(&b, e)
 	writePrLines(&b, e)
 	if timerState == "active" {
 		b.WriteString(running + "\n")
@@ -199,27 +200,63 @@ func writePrLines(b *strings.Builder, e *Env) {
 	}
 }
 
+// workingTaskLines writes one progress line per agent-working issue:
+// "queue: #N — <estimate>" — the completion percentage when the issue
+// body carries acceptance checkboxes, the session runtime when it
+// does not, n/a otherwise. Same gh gating as the counts: no helper or
+// repo, no lines.
+func workingTaskLines(b *strings.Builder, e *Env) {
+	if !executable(e.TokenBin) || !lookPath("gh") {
+		return
+	}
+	repo, _ := repoSlug(e)
+	if repo == "" {
+		return
+	}
+	out := ghQuery(e, "issue", "list", "--repo", repo,
+		"--label", e.Labels.Working, "--limit", "10",
+		"--json", "number", "--jq", ".[].number")
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || !isAllDigits(line) {
+			continue
+		}
+		fmt.Fprintf(b, "queue: #%s — %s\n", line, progressSegment(e, repo, line, "working"))
+	}
+}
+
+// prStatusLine describes PR n's review state, suffixed with its
+// closing issue's completion estimate (" · 80% (4/5 criteria)") when
+// the PR body names one.
 func prStatusLine(e *Env, repo string, n int) string {
 	prefix := fmt.Sprintf("queue: PR #%d — ", n)
+	state := prStatusState(e, repo, n)
+	if seg := linkedIssueProgress(e, repo, n); seg != "" {
+		state += " · " + seg
+	}
+	return prefix + state
+}
+
+func prStatusState(e *Env, repo string, n int) string {
 	if reviewRunning(e, repo, n) {
-		return prefix + "review in progress"
+		return "review in progress"
 	}
 	input, err := prReviewInputsErr(e, repo, strconv.Itoa(n))
 	if err != nil {
-		return prefix + "?"
+		return "?"
 	}
 	wm := reviewWatermark(e.ReviewStateFile, strconv.Itoa(n))
 	if pending := reviewPendingRows(reviewFilterHuman(input, e.BotUser), wm); pending != "" {
 		k := strings.Count(strings.TrimRight(pending, "\n"), "\n") + 1
 		if k == 1 {
-			return prefix + "1 new human comment, handled at the next pass"
+			return "1 new human comment, handled at the next pass"
 		}
-		return prefix + fmt.Sprintf("%d new human comments, handled at the next pass", k)
+		return fmt.Sprintf("%d new human comments, handled at the next pass", k)
 	}
 	if clock := lastReviewClock(e, strconv.Itoa(n)); clock != "" {
-		return prefix + "caught up (last review session " + clock + ")"
+		return "caught up (last review session " + clock + ")"
 	}
-	return prefix + "caught up"
+	return "caught up"
 }
 
 func reviewRunning(e *Env, repo string, n int) bool {
