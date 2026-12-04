@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# oh-patch — emit the human handoff block for workflow-file commits.
+#
+# The GitHub App cannot push commits touching .github/workflows/*
+# (GH006: 403), so agent sessions leave those commits on the feature
+# branch and hand them over. Prints the workflow diff between <base>
+# (default: master) and <branch> as a markdown block ready to paste
+# into a PR body: a heading, the why, a two-item human checklist and
+# the fenced patch. --patch-only prints just the fenced patch block.
+#
+# Exit codes: 0 success, 1 no workflow changes between the refs,
+# 2 usage error.
+
+set -euo pipefail
+
+_factory_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# shellcheck disable=SC1091
+if [ -f "${_factory_root}/banner.sh" ]; then . "${_factory_root}/banner.sh"; show_banner; fi
+
+usage() {
+  cat <<'EOF'
+Usage: oh-patch <branch> [--base <ref>] [--patch-only]
+  <branch>       branch holding the workflow-only commit(s)
+  --base <ref>   diff against this ref (default: master)
+  --patch-only   print only the fenced patch block
+  -h, --help     this help
+
+Exit codes: 0 success, 1 no workflow changes between the refs,
+2 usage error.
+EOF
+}
+
+usage_error() {
+  printf 'oh-patch: error: %s\n' "$1" >&2
+  printf 'usage: oh-patch <branch> [--base <ref>] [--patch-only] (see: oh-patch --help)\n' >&2
+  exit 2
+}
+
+verify_commitish() {
+  git rev-parse --verify --quiet --end-of-options "${1}^{commit}" >/dev/null || usage_error "unknown ref: $1"
+}
+
+main() {
+  local branch="" base="master" patch_only=0 root patch
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -h|--help)
+        usage
+        exit 0
+        ;;
+      --base)
+        [[ $# -ge 2 ]] || usage_error "--base requires a value"
+        base="$2"
+        shift 2
+        ;;
+      --base=*)
+        base="${1#--base=}"
+        shift
+        ;;
+      --patch-only)
+        patch_only=1
+        shift
+        ;;
+      -*)
+        usage_error "unknown option: $1"
+        ;;
+      *)
+        [[ -z "$branch" ]] || usage_error "unexpected argument: $1"
+        branch="$1"
+        shift
+        ;;
+    esac
+  done
+  [[ -n "$branch" ]] || usage_error "missing branch argument"
+  root="$(git rev-parse --show-toplevel 2>/dev/null)" || usage_error "not a git repository"
+  cd "$root"
+  verify_commitish "$branch"
+  verify_commitish "$base"
+  patch="$(git diff "${base}..${branch}" -- .github/workflows/)"
+  [[ -n "$patch" ]] || {
+    printf 'oh-patch: no workflow changes between %s and %s\n' "$base" "$branch" >&2
+    exit 1
+  }
+  if [[ "$patch_only" -eq 1 ]]; then
+    printf "\`\`\`diff\n%s\n\`\`\`\n" "$patch"
+    exit 0
+  fi
+  printf '%s\n' '## ⚠ Workflow-file changes — human handoff required'
+  printf "The GitHub App cannot push commits that touch \`.github/workflows/*\` (GitHub rejects the push with GH006: 403), so the workflow-only commit(s) on %s are handed off here. The push recipe lives in \`opencode/skills/packaging/SKILL.md\` and the background docs at \`docs/github-app-opencode.md\`.\n\n" "$branch"
+  printf '%s\n' "- [ ] Apply the patch below from a real clone (\`git apply <patch>\`)."
+  printf '%s\n' '- [ ] Push and watch CI go green.'
+  printf "\n\`\`\`diff\n%s\n\`\`\`\n" "$patch"
+}
+
+main "$@"
