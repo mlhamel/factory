@@ -9,6 +9,21 @@ reference the committing hash, newest commit first within a section.
 
 ## 2026-12-03
 
+- `cbb74c0` — test/shell/run.sh execs a byte-identical mktemp snapshot of itself
+  (under `${TMPDIR:-/tmp}/opencode/run-sh`) before running any case, so a
+  mid-run edit of repo files can no longer truncate the shell suite to a silent
+  exit 0 with no aggregate line (issue #175). An inherited `RUN_SH_SNAPSHOT=1`
+  whose path does not match `$0` re-snapshots instead of trusting the inherited
+  deletion trap, mirroring the queue drainer's `opencode/queue-drain.sh` guard.
+  Docs and tests updated.
+
+- `b3be6dc` — make the shell suite self-diagnosing: a failing case's sandbox
+  (its case home and stub bin) is kept under `test/shell/.last-failures/` with
+  the kept path printed next to the `FAIL:` output, so a full-run failure is
+  attributable without a rerun. Passing and skipped cases still clean up; a
+  read-only or colliding keep location falls back to `$TMPDIR` or leaves the
+  sandbox in place. Docs updated.
+
 - `b5956e2` — Renamed the queue drainer to `factory queue` everywhere: the
   subcommand, `QUEUE_*` env vars, `opencode-queue@<slug>` systemd units, the
   state root `~/.local/share/factory/queue/<slug>` and the `opencode/queue.sh`
