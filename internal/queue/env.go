@@ -373,6 +373,37 @@ func pathPrefix(home string) {
 	}
 }
 
+// ensureOpenCodeDirs pre-creates the directories opencode makes at
+// startup: it does a plain, non-recursive mkdir there, so two sessions
+// starting together race the same path and one dies with
+// "EEXIST: file already exists, mkdir ~/.config/opencode" (issue #247,
+// opencode v2.4.3). Each base honors the XDG vars with the usual home
+// fallback. The dir set follows what opencode creates at startup as of
+// v2.4.3 — revisit it if a newer opencode mkdirs different paths.
+func ensureOpenCodeDirs() error {
+	home := Home()
+	if home == "" {
+		return nil
+	}
+	xdg := func(envVar string, fallback ...string) string {
+		if dir := os.Getenv(envVar); dir != "" {
+			return dir
+		}
+		return filepath.Join(append([]string{home}, fallback...)...)
+	}
+	for _, dir := range []string{
+		filepath.Join(xdg("XDG_CONFIG_HOME", ".config"), "opencode"),
+		filepath.Join(xdg("XDG_CACHE_HOME", ".cache"), "opencode"),
+		filepath.Join(xdg("XDG_DATA_HOME", ".local", "share"), "opencode"),
+		filepath.Join(xdg("XDG_STATE_HOME", ".local", "state"), "opencode"),
+	} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func pathMaybeHome(value, fallback string) string {
 	if value == "" {
 		return fallback

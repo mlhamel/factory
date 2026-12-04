@@ -323,6 +323,9 @@ func sessionTitle(e *Env, n, title string) string {
 }
 
 func sessionRun(e *Env, dir, logFile, title, prompt string, secs int) (int, error) {
+	if err := ensureOpenCodeDirs(); err != nil {
+		return 0, dieError{msg: err.Error()}
+	}
 	args := []string{"run", "--standalone", "--auto", "--archived"}
 	if title != "" {
 		args = append(args, "--title", title)
