@@ -5,9 +5,10 @@
 # master — and launches one response session per pass, in tick order
 # and at most one per pass, instead of waiting for the human. Checked
 # every QUEUE_WATCH_SECONDS (default 60). Installed by
-# `factory queue respond-install` (build/factory queue
-# respond-install), which replaces @FACTORY_ROOT@ with the repo
-# root and writes instances
+# `factory queue respond-install`, which replaces @FACTORY_ROOT@ with
+# the repo root and @SELF_BIN@ with the path of the factory binary
+# that performed the install (issue #255: the unit runs the
+# installing binary, not a repo-local build) and writes instances
 # opencode-queue-respond@<instance>.service sharing the
 # drainer's EnvironmentFile. Do not edit the installed copy by hand —
 # re-run install after changing this template. Type=simple: the loop
@@ -23,7 +24,7 @@ Wants=network-online.target
 Type=simple
 EnvironmentFile=-%h/.config/systemd/user/opencode-queue@%i.env
 WorkingDirectory=@FACTORY_ROOT@
-ExecStart=@FACTORY_ROOT@/build/factory queue respond --watch
+ExecStart=@SELF_BIN@ queue respond --watch
 Restart=always
 RestartSec=30
 

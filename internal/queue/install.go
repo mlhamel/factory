@@ -68,9 +68,25 @@ func writeEnvFile(e *Env, path, repo, repoDir string) error {
 	return os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
 }
 
-func renderUnit(src []byte, root, dst string) error {
+func renderUnit(src []byte, root, self, dst string) error {
 	rendered := bytes.ReplaceAll(src, []byte("@FACTORY_ROOT@"), []byte(root))
+	rendered = bytes.ReplaceAll(rendered, []byte("@SELF_BIN@"), []byte(self))
 	return os.WriteFile(dst, rendered, 0o644)
+}
+
+// selfBinary resolves the factory binary performing the install — the
+// unit's ExecStart runs it. A symlinked on-PATH install resolves to
+// its real file so systemd never chases a link a later cleanup could
+// leave dangling.
+func selfBinary() (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", fmt.Errorf("cannot resolve the running binary path: %w", err)
+	}
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = resolved
+	}
+	return exe, nil
 }
 
 func currentUser() string {
@@ -101,6 +117,10 @@ func Install(e *Env) (string, string, error) {
 	if !ok {
 		return "", "", fmt.Errorf("cannot determine the repo — set QUEUE_REPO=owner/repo")
 	}
+	self, err := selfBinary()
+	if err != nil {
+		return "", "", err
+	}
 	if e.Slug == "" {
 		e.Slug = StateSlug(repo)
 	}
@@ -126,7 +146,7 @@ func Install(e *Env) (string, string, error) {
 		if err != nil {
 			return "", "", err
 		}
-		if err := renderUnit(data, root, filepath.Join(e.UnitDir, unit.installed)); err != nil {
+		if err := renderUnit(data, root, self, filepath.Join(e.UnitDir, unit.installed)); err != nil {
 			return "", "", err
 		}
 	}
@@ -285,6 +305,10 @@ func RespondInstall(e *Env) (string, string, error) {
 	if !ok {
 		return "", "", fmt.Errorf("cannot determine the repo — set QUEUE_REPO=owner/repo")
 	}
+	self, err := selfBinary()
+	if err != nil {
+		return "", "", err
+	}
 	if e.Slug == "" {
 		e.Slug = StateSlug(repo)
 	}
@@ -303,7 +327,7 @@ func RespondInstall(e *Env) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	if err := renderUnit(data, root, filepath.Join(e.UnitDir, instanceRespondServiceName(e))); err != nil {
+	if err := renderUnit(data, root, self, filepath.Join(e.UnitDir, instanceRespondServiceName(e))); err != nil {
 		return "", "", err
 	}
 	if err := writeEnvFile(e, filepath.Join(e.UnitDir, instanceEnvName(e)), repo, root); err != nil {

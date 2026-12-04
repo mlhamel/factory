@@ -8,8 +8,10 @@ triages, reviews, and merges — the drainer only moves work from the
 queue into sessions and ships the PRs.
 
 Since the Go migration completed (#108) the production drainer is
-the `factory` binary: the timer unit runs `build/factory
-queue run`, and every manual verb in this guide is a
+the `factory` binary: the timer unit runs it — ExecStart = the binary
+that performed `factory queue install` (issue #255: repos that do not
+build Go tooling, like `second-velocity`, install and run the
+machine's `factory`), and every manual verb in this guide is a
 `factory queue …` subcommand; the migration record lives in
 `docs/queue-drain-go.md`. Its manual commands still default to the
 legacy single-repo state root (they predate the per-repo layout) —
@@ -407,7 +409,7 @@ The responder runs on the PC, like the drainer. Install it where the
 drainer is installed:
 
 ```bash
-factory queue respond-install    # build/factory queue respond-install
+factory queue respond-install    # installs the responder unit (runs the installing binary, #255)
 factory queue respond-status     # exits 0 always: not-installed / running / not running
 factory queue respond-uninstall  # removes the responder service only — the drainer stays
 ```
