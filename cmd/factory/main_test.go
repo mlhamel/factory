@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +16,9 @@ func drainUsageLine(label string) string {
 }
 
 func TestRunNoArgsShowsTopUsageExit2(t *testing.T) {
+	orig := showSign
+	defer func() { showSign = orig }()
+	showSign = func(io.Writer) string { return "" }
 	out, errMsg, code := Run(nil, "factory", &queue.Env{})
 	if code != 2 {
 		t.Fatalf("exit code: want 2, got %d", code)
@@ -24,6 +28,23 @@ func TestRunNoArgsShowsTopUsageExit2(t *testing.T) {
 	}
 	if out != topUsage {
 		t.Fatalf("stdout must be the top-level usage:\nwant: %q\ngot:  %q", topUsage, out)
+	}
+}
+
+func TestRunNoArgsPrependsSignAboveUsage(t *testing.T) {
+	orig := showSign
+	defer func() { showSign = orig }()
+	showSign = func(io.Writer) string { return "· sign ·\n\n" }
+	out, errMsg, code := Run(nil, "factory", &queue.Env{})
+	if code != 2 {
+		t.Fatalf("exit code: want 2, got %d", code)
+	}
+	if errMsg != "" {
+		t.Fatalf("stderr: want empty, got %q", errMsg)
+	}
+	want := "· sign ·\n\n" + topUsage
+	if out != want {
+		t.Fatalf("the sign must sit above the usage text:\nwant: %q\ngot:  %q", want, out)
 	}
 }
 
