@@ -9,6 +9,18 @@ reference the committing hash, newest commit first within a section.
 
 ## 2026-12-03
 
+- `a22c4fd` — hoists the TCGETS `isTerminal` probe into a shared `internal/term`
+  package (#216) with the build-tagged linux/other pair kept and `go.mod` still
+  zero-dep; `internal/queue` and `internal/banner` now both call
+  `term.IsTerminal` and their two byte-similar `isatty` file pairs are gone.
+
+- `8ffd6be` — make: renames the `banner` target to `show-banner` so it no longer
+  reads as the `internal/banner` Go package, and drops the prerequisite from
+  `unit`, `test`, `lint` and `changelog` — interactive `make test`/`make lint`
+  start instantly (TTY sign cost was 0.54s, not the ~4s the issue estimated).
+  `help` keeps the sign: its recipe now calls `show_banner` itself, so the TTY
+  `make help` contract stays sign-exactly-once.
+
 - `e212325` — Completes the evergreen fold PR guard: the create path names the
   repository with `--repo` explicitly, symmetric with the edit path, instead of
   relying on gh's remote discovery.
