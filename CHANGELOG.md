@@ -9,6 +9,23 @@ reference the committing hash, newest commit first within a section.
 
 ## 2026-12-03
 
+- `26b5ada` — add a seconds-fast unit harness for run.sh's shell helpers
+  (`test/shell/unit.sh`, `make unit`): the harness awk-extracts the named
+  helpers straight out of run.sh — always testing what is committed — and drives
+  them with table-driven scenarios that pin the verdict flip and the
+  failure-message contracts of every `check_*` assertion plus `path_without`,
+  `require_file`, `new_case`, `finish_case` and `run_case`. A deleted helper
+  fails loudly with exit 2 (harness/script drift); a mutated one fails as a
+  failed scenario. The `case_sandbox_cleanup` scenarios (#162/#174) skip with rc
+  125 until that branch lands and activate automatically on merge. It runs ahead
+  of the full shell suite in `make test`; test/README.md documents invocation,
+  exit codes and filtering.
+
+- `0a798c0` — drainer prompts and docs document jq's terminator rule for
+  issue-body checkbox flips: strip the one newline jq appends to `-q .body`
+  captures, write with `--body-file`, and verify with a fresh stripped capture
+  (fixes phantom one-byte round-trip drift, #179)
+
 - `cbb74c0` — test/shell/run.sh execs a byte-identical mktemp snapshot of itself
   (under `${TMPDIR:-/tmp}/opencode/run-sh`) before running any case, so a
   mid-run edit of repo files can no longer truncate the shell suite to a silent
