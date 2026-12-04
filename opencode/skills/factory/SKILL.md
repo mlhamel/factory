@@ -23,6 +23,7 @@ itself.
 
 1. Edit files.
 2. Run hooks: `prek run --files <changed>` (fast) or `prek run --all-files`.
+   Missing prek? `uv tool install prek` — setup.sh does the same at bootstrap.
 3. Commit — the pre-commit hook runs the same hooks; if a hook auto-fixes a
    file, the commit aborts → `git add` the fixes → commit again.
 4. Add a `CHANGELOG.md` entry under today's date (`## YYYY-MM-DD`), hash

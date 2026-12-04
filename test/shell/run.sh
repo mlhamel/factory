@@ -178,6 +178,12 @@ new_case() {
   PATH="${CASE_BIN}:${PATH}"
   export PATH
   touch "${STUB_LOG}"
+  # prek and uv are stubbed for every case: without a prek stub, setup.sh's
+  # hooks step would run the real prek against the actual repo tree (DIR
+  # points at it), and a host uv would reach the network mid-test. Cases
+  # that need a tool absent hide it with `mv` inside CASE_BIN.
+  stub_prek
+  stub_uv
   trap 'case_sandbox_cleanup "$?"' EXIT
 }
 
@@ -435,6 +441,37 @@ case "${1:-}" in
 esac
 OPENCODE_EOF
   chmod +x "${CASE_BIN}/opencode"
+}
+
+stub_prek() {
+  cat > "${CASE_BIN}/prek" <<'PREK_EOF'
+#!/bin/sh
+echo "prek $*" >> "$STUB_LOG"
+exit 0
+PREK_EOF
+  chmod +x "${CASE_BIN}/prek"
+}
+
+stub_uv() {
+  cat > "${CASE_BIN}/uv" <<'UV_EOF'
+#!/bin/sh
+echo "uv $*" >> "$STUB_LOG"
+if [ -n "${STUB_UV_FAIL:-}" ]; then
+  echo "stub-uv: simulated tool install failure" >&2
+  exit 1
+fi
+if [ "${1:-}" = "tool" ] && [ "${2:-}" = "install" ]; then
+  mkdir -p "${HOME}/.local/bin"
+  cat > "${HOME}/.local/bin/prek" <<'PREK_BIN_EOF'
+#!/bin/sh
+echo "prek $*" >> "$STUB_LOG"
+exit 0
+PREK_BIN_EOF
+  chmod +x "${HOME}/.local/bin/prek"
+fi
+exit 0
+UV_EOF
+  chmod +x "${CASE_BIN}/uv"
 }
 
 stub_director() {
@@ -972,6 +1009,85 @@ case_setup_skip_both() {
   check_not_contains "${STUB_LOG}" "marker-go invoked" "go sub-script not invoked"
   check_not_contains "${STUB_LOG}" "marker-director invoked" "director sub-script not invoked"
   check_not_contains "${STUB_LOG}" "marker-ollama invoked" "ollama sub-script not invoked"
+  finish_case
+}
+
+# --- setup.sh git hooks (prek provisioning + wiring) -------------------------
+# The hooks step must be self-provisioning: a bootstrap on a fresh machine
+# has neither prek nor (necessarily) ~/.local/bin on PATH, so uv installs
+# prek and setup.sh re-exports its bin dir. Everything here is stubbed:
+# real prek would wire hooks into the actual repo tree (DIR points at it)
+# and a real uv would hit the network mid-test.
+
+case_setup_hooks_uv_provisions_and_wires() {
+  new_case
+  stub_curl
+  stub_dpkg
+  stub_sudo
+  stub_opencode
+  mv "${CASE_BIN}/prek" "${CASE_BIN}/prek.hidden"
+  PATH="$(path_without prek)"
+  export PATH
+  setup_env
+  local rc=$?
+  check_rc 0 "${rc}" "uv provisioning path exits 0"
+  check_contains "${CASE_HOME}/out.log" "installing via 'uv tool install prek'" "provisioning announced"
+  check_contains "${CASE_HOME}/out.log" "prek installed via uv" "provisioning success reported"
+  check_contains "${STUB_LOG}" "uv tool install prek" "uv invoked with the prek tool install"
+  check_contains "${STUB_LOG}" "prek install" "git hook wired after provisioning"
+  check_contains "${CASE_HOME}/out.log" "done: commits in" "wiring success reported"
+  finish_case
+}
+
+case_setup_hooks_prek_present_skips_uv() {
+  new_case
+  stub_curl
+  stub_dpkg
+  stub_sudo
+  stub_opencode
+  setup_env
+  local rc=$?
+  check_rc 0 "${rc}" "prek-present path exits 0"
+  check_not_contains "${STUB_LOG}" "uv tool" "uv not touched when prek already on PATH"
+  check_contains "${STUB_LOG}" "prek install" "git hook wired"
+  finish_case
+}
+
+case_setup_hooks_uv_fail_degrades() {
+  new_case
+  stub_curl
+  stub_dpkg
+  stub_sudo
+  stub_opencode
+  mv "${CASE_BIN}/prek" "${CASE_BIN}/prek.hidden"
+  PATH="$(path_without prek)"
+  export PATH
+  STUB_UV_FAIL=1 setup_env
+  local rc=$?
+  check_rc 0 "${rc}" "failed provisioning still exits 0"
+  check_contains "${STUB_LOG}" "uv tool install prek" "uv was attempted"
+  check_contains "${CASE_HOME}/out.log" "WARN 'uv tool install prek' failed" "failure warns instead of aborting"
+  check_contains "${CASE_HOME}/out.log" "SKIP prek not found on PATH" "gates degrade to CI-only"
+  check_not_contains "${STUB_LOG}" "prek install" "no wiring when prek absent"
+  finish_case
+}
+
+case_setup_hooks_no_uv_no_prek() {
+  new_case
+  stub_curl
+  stub_dpkg
+  stub_sudo
+  stub_opencode
+  mv "${CASE_BIN}/prek" "${CASE_BIN}/prek.hidden"
+  mv "${CASE_BIN}/uv" "${CASE_BIN}/uv.hidden"
+  PATH="$(path_without prek uv)"
+  export PATH
+  setup_env
+  local rc=$?
+  check_rc 0 "${rc}" "no prek and no uv exits 0"
+  check_contains "${CASE_HOME}/out.log" "SKIP prek not found on PATH" "CI-only degradation message"
+  check_not_contains "${STUB_LOG}" "uv tool" "no uv attempted when absent"
+  check_not_contains "${STUB_LOG}" "prek install" "no wiring when prek absent"
   finish_case
 }
 
@@ -4828,6 +4944,10 @@ run_case "setup-force" case_setup_force
 run_case "setup-fresh" case_setup_fresh
 run_case "setup-skip-opencode" case_setup_skip_opencode
 run_case "setup-skip-both" case_setup_skip_both
+run_case "setup-hooks-uv-provisions-and-wires" case_setup_hooks_uv_provisions_and_wires
+run_case "setup-hooks-prek-present-skips-uv" case_setup_hooks_prek_present_skips_uv
+run_case "setup-hooks-uv-fail-degrades" case_setup_hooks_uv_fail_degrades
+run_case "setup-hooks-no-uv-no-prek" case_setup_hooks_no_uv_no_prek
 run_case "setup-no-skip-calls-director" case_setup_no_skip_calls_director
 run_case "setup-no-skip-calls-go" case_setup_no_skip_calls_go
 run_case "setup-skip-director-only" case_setup_skip_director_only
