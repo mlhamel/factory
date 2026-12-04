@@ -90,12 +90,26 @@ func TestArgProseMatchesDispatch(t *testing.T) {
 	}
 	prose := map[string]proseAt{}
 	var order []string
+	begin := map[string]int{}
 	cur := ""
 	for i, line := range strings.Split(string(data), "\n") {
 		line = strings.TrimSpace(line)
-		if head, ok := strings.CutPrefix(line, "# @cmd:"); ok && strings.HasSuffix(head, "-begin") {
-			cur = strings.TrimSuffix(head, "-begin")
-			order = append(order, cur)
+		if head, ok := strings.CutPrefix(line, "# @cmd:"); ok {
+			if name, isBegin := strings.CutSuffix(head, "-begin"); isBegin {
+				cur = name
+				order = append(order, cur)
+				begin[cur] = i + 1
+				continue
+			}
+			if name, isEnd := strings.CutSuffix(head, "-end"); isEnd {
+				if name != cur {
+					t.Errorf("%s:%d: section %q ends while %q is open — fix the @cmd begin/end markers",
+						helpFile, i+1, name, cur)
+				}
+				cur = ""
+				continue
+			}
+			t.Errorf("%s:%d: unrecognized @cmd marker %q", helpFile, i+1, head)
 			continue
 		}
 		if text, ok := strings.CutPrefix(line, "# arguments:"); ok && cur != "" {
@@ -117,10 +131,6 @@ func TestArgProseMatchesDispatch(t *testing.T) {
 		}
 	}
 	for _, verb := range order {
-		p, ok := prose[verb]
-		if !ok {
-			continue
-		}
 		pinned := false
 		for _, c := range argPin {
 			if c.verb == verb {
@@ -129,8 +139,8 @@ func TestArgProseMatchesDispatch(t *testing.T) {
 			}
 		}
 		if !pinned {
-			t.Errorf("%s:%d: help section %q documents arguments but argPin pins no behavior for it — add a row or drop the section",
-				helpFile, p.line, verb)
+			t.Errorf("%s:%d: help section %q has no argPin row — pin its extra-argument behavior or drop the section",
+				helpFile, begin[verb], verb)
 		}
 	}
 }
