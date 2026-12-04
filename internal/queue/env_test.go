@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -360,6 +361,106 @@ func TestMigrateLegacyMovesPerRepoOldLayout(t *testing.T) {
 		if _, err := os.Stat(keep); err != nil {
 			t.Errorf("migration moved or removed %s, must not: %v", keep, err)
 		}
+	}
+}
+
+// pinXdgEmpty unsets the XDG vars the CI runner (and any desktop
+// session) exports: the startup-dir pre-create must exercise the home
+// fallbacks, not whatever the ambient environment points at.
+func pinXdgEmpty(t *testing.T) {
+	t.Helper()
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("XDG_CACHE_HOME", "")
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("XDG_STATE_HOME", "")
+}
+
+func TestEnsureOpenCodeDirsCreatesStartupDirs(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	pinXdgEmpty(t)
+
+	if err := ensureOpenCodeDirs(); err != nil {
+		t.Fatalf("ensureOpenCodeDirs: %v", err)
+	}
+	for _, dir := range []string{
+		filepath.Join(home, ".config", "opencode"),
+		filepath.Join(home, ".cache", "opencode"),
+		filepath.Join(home, ".local", "share", "opencode"),
+		filepath.Join(home, ".local", "state", "opencode"),
+	} {
+		st, err := os.Stat(dir)
+		if err != nil || !st.IsDir() {
+			t.Errorf("want dir %s created, stat: %v", dir, err)
+		}
+	}
+}
+
+func TestEnsureOpenCodeDirsHonorsXDG(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "cfg"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+
+	if err := ensureOpenCodeDirs(); err != nil {
+		t.Fatalf("ensureOpenCodeDirs: %v", err)
+	}
+	for _, dir := range []string{
+		filepath.Join(home, "cfg", "opencode"),
+		filepath.Join(home, "cache", "opencode"),
+		filepath.Join(home, "data", "opencode"),
+		filepath.Join(home, "state", "opencode"),
+	} {
+		if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+			t.Errorf("want dir %s created, stat: %v", dir, err)
+		}
+	}
+	for _, dir := range []string{
+		filepath.Join(home, ".config", "opencode"),
+		filepath.Join(home, ".cache", "opencode"),
+	} {
+		if _, err := os.Stat(dir); err == nil {
+			t.Errorf("XDG override set but %s was created", dir)
+		}
+	}
+}
+
+func TestEnsureOpenCodeDirsIdempotentAndConcurrent(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	if err := ensureOpenCodeDirs(); err != nil {
+		t.Fatalf("first ensureOpenCodeDirs: %v", err)
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, 16)
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- ensureOpenCodeDirs()
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent ensureOpenCodeDirs: %v", err)
+		}
+	}
+}
+
+func TestEnsureOpenCodeDirsNoHome(t *testing.T) {
+	home := os.Getenv("HOME")
+	if home != "" {
+		os.Unsetenv("HOME")
+		defer t.Setenv("HOME", home)
+	}
+
+	if err := ensureOpenCodeDirs(); err != nil {
+		t.Fatalf("ensureOpenCodeDirs with no HOME: %v", err)
 	}
 }
 

@@ -8,12 +8,20 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 )
 
 func drainEnv(t *testing.T, dir string) *Env {
 	t.Helper()
+	// Every session-launching path pre-creates the opencode startup
+	// dirs under the process HOME: pin a throwaway home and the XDG
+	// vars here so the tests never touch the dev box's real ~/.config
+	// (a stale file or dangling symlink there is a red suite for the
+	// wrong reason) nor the CI runner's XDG-redirected state.
+	t.Setenv("HOME", t.TempDir())
+	pinXdgEmpty(t)
 	return &Env{
 		Repo:        "mlhamel/factory",
 		Slug:        "mlhamel--factory",
@@ -785,5 +793,79 @@ func TestRebaseE2EConflict(t *testing.T) {
 	out := e2ePass(t, clone, pathDir)
 	if !strings.Contains(out, "conflicts rebasing PR #7 (agent-42) — handing issue #42 to needs-human") {
 		t.Fatalf("want the conflict line, got:\n%s", out)
+	}
+}
+
+const ocStartupDirsAssert = `for d in "$HOME"/.config/opencode "$HOME"/.cache/opencode "$HOME"/.local/share/opencode "$HOME"/.local/state/opencode; do
+[ -d "$d" ] || { echo "missing startup dir $d" >&2; exit 9; }
+done
+exit 0`
+
+func TestSessionRunPreCreatesOpenCodeDirs(t *testing.T) {
+	pathDir := stubPath(t)
+	stubBin(t, pathDir, "opencode", ocStartupDirsAssert)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	pinXdgEmpty(t)
+
+	code, err := sessionRun(&Env{}, home, filepath.Join(home, "session.log"), "", "make it so", 60)
+	if err != nil || code != 0 {
+		t.Fatalf("sessionRun = (%d, %v)", code, err)
+	}
+}
+
+func TestSessionRunConcurrentStartsShareStartupDirs(t *testing.T) {
+	pathDir := stubPath(t)
+	stubBin(t, pathDir, "opencode", ocStartupDirsAssert)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	pinXdgEmpty(t)
+
+	var wg sync.WaitGroup
+	results := make(chan string, 2)
+	for i := 0; i < 2; i++ {
+		logFile := filepath.Join(home, fmt.Sprintf("session-%d.log", i))
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			code, err := sessionRun(&Env{}, home, logFile, "", "make it so", 60)
+			if err != nil || code != 0 {
+				if log, logErr := os.ReadFile(logFile); logErr == nil {
+					results <- fmt.Sprintf("sessionRun = (%d, %v), log:\n%s", code, err, log)
+				} else {
+					results <- fmt.Sprintf("sessionRun = (%d, %v), no log", code, err)
+				}
+				return
+			}
+			results <- ""
+		}()
+	}
+	wg.Wait()
+	close(results)
+	for msg := range results {
+		if msg != "" {
+			t.Fatal(msg)
+		}
+	}
+}
+
+func TestSessionRunPrecreateFailureDies(t *testing.T) {
+	pathDir := stubPath(t)
+	stubBin(t, pathDir, "opencode", "exit 0")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	pinXdgEmpty(t)
+	if err := os.WriteFile(filepath.Join(home, ".config"), []byte("a file, not a dir\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	logFile := filepath.Join(home, "session.log")
+	code, err := sessionRun(&Env{}, home, logFile, "", "make it so", 60)
+	var die dieError
+	if !errors.As(err, &die) {
+		t.Fatalf("want dieError from the pre-create failure, got (%d, %v)", code, err)
+	}
+	if _, statErr := os.Stat(logFile); statErr == nil {
+		t.Error("session log created although the pre-create failed before exec")
 	}
 }
