@@ -72,7 +72,7 @@ lint: ## gofmt check + go vet (parity with the CI go job)
 ##@ Build
 
 # The single factory binary (PR #115): the systemd unit runs
-# build/factory; queue.sh stays as a manual fallback.
+# build/factory.
 build: ## compile the factory binary to build/factory (CGO_ENABLED=0)
 	CGO_ENABLED=0 go build -trimpath -o build/factory ./cmd/factory
 

@@ -3,7 +3,7 @@
 # outside runQueue's verb set): the
 # first line is the `usage:` synopsis dieError prints under a
 # rejection, the body is what `<cmd> --help`/`-h` shows (exit 0).
-# Inherited from the shell drainer's sections (opencode/queue.sh);
+# Ported from the retired shell drainer;
 # differs wherever the Go binary took over — binary prefix, the
 # Go-only --watch flags and the four systemd verbs (install,
 # uninstall, respond-install, respond-uninstall).

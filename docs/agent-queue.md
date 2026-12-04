@@ -7,7 +7,7 @@ the issue. The human triages, reviews, and merges — the agent never
 merges.
 
 This is stage 1 (manual pickup). Stage 2 — the drainer, which picks
-tasks up on its own — is built (`opencode/queue.sh`, see
+tasks up on its own — is built (the `factory` binary, see
 `docs/queue-drainer.md`).
 
 ## Labels

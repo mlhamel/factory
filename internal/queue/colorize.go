@@ -49,7 +49,7 @@ func logColors(enabled bool) logPalette {
 	return fullLogPalette
 }
 
-// colorizeLogLine mirrors colorize_log in opencode/queue.sh: a
+// colorizeLogLine colors a captured log line: a
 // leading timestamp dims, diff lines get @@/+/- colors, and whole-line
 // colors win in the order error → warn → pass so a failure beats an ok on
 // the same line ("0 failed" with no bigger zero digit stays a pass). An
