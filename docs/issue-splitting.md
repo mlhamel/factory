@@ -117,8 +117,66 @@ close; the alternative is noted in the PR for this feature.
 
 ## Trial
 
-_See the measurements recorded in the PR for issue #270; summary TBD
-after the trial._
+Real trial, headless `opencode run` sessions on second-velocity with
+the exact V1 prompt (built by `buildPrompt`, `main` branch, default
+labels), no drainer involved. Artifacts left for triage on
+second-velocity.
+
+**Trial 1 — #56 "More comets per system", base V1 contract.** The
+session did NOT split: it proceeded to implement #56 directly in
+`sv-client` (no sub-issues, no verdict line; the contract then did not
+require one). #56 is one crate with one coherent change; whether
+"several independently verifiable acceptance criteria" / "long
+build/test" should override that was exactly what the trial measures.
+It ran long (killed at my 1500 s shell timeout while still working;
+this issue had previously hit the drainer's full 3600 s session
+timeout in full-session mode — see second-velocity #56 history) and
+left only local edits in a scratch clone. Honest reading: **not every
+large-sounding issue is splittable; the split check can correctly
+decline.** The contract was then strengthened to require a stated
+one-line verdict (SPLIT FIRST vs DO DIRECTLY + deciding criteria)
+before any action, so the judgment is observable.
+
+**Trial 2 — #58 "Protect mission-reserved cargo", strengthened
+contract.** Verdict line: **SPLIT FIRST — multi-part; touches several
+crates/modules; several independently verifiable acceptance criteria;
+verification needs a long full-suite cycle** (workspace
+clippy/test + scenario bench + `cog check`). Wall-clock **409 s** for
+the splitting session itself (vs second-velocity #58's previously
+recorded full-session **3600 s timeout** in full-session mode; see its
+history) and **zero code change**. Produced three sub-issues, filed in
+triage order, blockers first, each `needs-triage`, from the agent-task
+template, linked from the parent checklist + a parent comment, with
+`blocked by #N` edges and no duplicates found:
+
+- second-velocity #63 shared `quest_reserved_cargo`
+  (blocked by: none; blocks #64, #65);
+- second-velocity #64 server `SellCommodity` reservation guard +
+  notice + tests/scenario (blocked by #63);
+- second-velocity #65 Trade UI held-vs-reserved + Sell disabled when
+  nothing sellable (blocked by #63, complements #64).
+
+Parent closed with a comment listing the sub-issues + edges +
+parent-criteria coverage; `agent-working` removed; `agent-done` not
+applied; no PR on the parent; no parent acceptance-criteria box
+checked. (The parent already carried `needs-human` from a previous
+full-session timeout; a split session does not remove unrelated
+pre-existing labels. Under the stage-2 drainer, V1 would additionally
+apply `needs-human` for the no-PR check — see known limitation.)
+
+**Was the split useful?** Yes for #58: it converted one timeout-prone
+monolith into three small, independently testable, ordered queue items
+in ~7 minutes instead of a 60-minute full-session timeout; feedback is
+smaller per PR. The children are the right size (one concern each; own
+AC incl. the subset-test rule; merged-alone-keeps-green; a dependency
+chain #63→#64→#65 that triage ordering satisfies). **Not** useful when
+the issue is genuinely one slice (trial 1, #56): the split check
+correctly says DO DIRECTLY, which is the point of judging first.
+Caveats: only split quality was measured, not the children's later
+execution; trial session model and my own kill timeouts bound
+trial-1's numbers; the V1 drainer no-PR caveat is a known limitation,
+not a measured drainer run. PR #270 records the recommendation and the
+alternative parent end state.
 
 ## V1 limits and V2 sketch (design-only; NOT built here)
 
