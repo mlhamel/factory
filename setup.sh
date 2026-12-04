@@ -169,10 +169,28 @@ fi
 # enforces (markdown, shell, whitespace...); Go formatting stays the CI go
 # job's. Optional by design: prek may be absent, and a failed install only
 # moves the checks back to CI — a broken hook must never break a session.
+# When prek is missing entirely, bootstrap it through uv (pure prebuilt
+# wheels — no rust toolchain, no node) before giving up; uv installs the
+# executable into ~/.local/bin, which the PATH export below covers for
+# fresh machines that do not have it on PATH yet.
+if [ "${SKIP_HOOKS:-0}" != "1" ] && ! command -v prek >/dev/null 2>&1 \
+   && command -v uv >/dev/null 2>&1; then
+  echo "[hooks] prek not found — installing via 'uv tool install prek'..."
+  if uv tool install prek >/dev/null; then
+    case ":${PATH}:" in
+      *:${HOME}/.local/bin:*) ;;
+      *) export PATH="${HOME}/.local/bin:${PATH}" ;;
+    esac
+    echo "[hooks] prek installed via uv"
+  else
+    echo "[hooks] WARN 'uv tool install prek' failed — see the uv error above" >&2
+  fi
+fi
+
 if [ "${SKIP_HOOKS:-0}" = "1" ]; then
   echo "[hooks] SKIP_HOOKS=1 — skipping git hooks install"
 elif ! command -v prek >/dev/null 2>&1; then
-  echo "[hooks] SKIP prek not found on PATH — gates stay CI-only for now (install it first, e.g. 'cargo install prek')" >&2
+  echo "[hooks] SKIP prek not found on PATH — gates stay CI-only for now (install it first, e.g. 'uv tool install prek' or 'cargo install prek')" >&2
 elif ! git -C "${DIR}" rev-parse --git-dir >/dev/null 2>&1; then
   echo "[hooks] SKIP ${DIR} is not a git clone — no hooks to install"
 else

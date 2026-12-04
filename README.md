@@ -31,7 +31,8 @@ review and merge the PRs like any other.
 
 One command, fresh machine to working (installs opencode if missing,
 symlinks the config, wires Director, installs apt packages on
-Debian/Ubuntu, wires the prek commit hook; per-step SKIP\_\* env vars
+Debian/Ubuntu, installs prek via uv when missing and wires the prek
+commit hook; per-step SKIP\_\* env vars
 documented in the script):
 
 ```bash
@@ -236,7 +237,10 @@ helper.
 
 Every piece that leaves the workshop passes the inspection bench.
 Linting runs locally via [prek](https://github.com/j178/prek) and in CI on
-every push/PR (`.github/workflows/lint.yml`):
+every push/PR (`.github/workflows/lint.yml`). setup.sh installs prek with
+`uv tool install prek` during bootstrap (when neither prek nor uv is
+available it degrades gracefully — gates move back to CI), then wires the
+git hooks:
 
 ```bash
 prek install          # wire git hooks (once per clone)
