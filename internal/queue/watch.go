@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"syscall"
 	"time"
+
+	"github.com/mlhamel/factory/internal/term"
 )
 
 const (
@@ -58,7 +60,7 @@ func Watch(spec WatchSpec) (int, error) {
 	}
 	isTTY := spec.IsTTY
 	if isTTY == nil {
-		tty := isTerminal(out)
+		tty := term.IsTerminal(out)
 		isTTY = func() bool { return tty }
 	}
 	interrupted := func() bool { return false }
