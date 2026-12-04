@@ -191,12 +191,33 @@ func TestSetupAppendsToExistingAGENTS(t *testing.T) {
 		t.Fatalf("out: %s", out)
 	}
 	body := readOrEmpty(t, filepath.Join(e.RepoDir, "AGENTS.md"))
-	if !strings.HasPrefix(body, original+"\n") {
-		t.Fatalf("original content lost or spacing wrong:\n%s", body)
+	want := original + "\n" + toolingBoundaryHeading + "\n\n" +
+		fmt.Sprintf(toolingBoundaryBody, "mlhamel/factory")
+	if body != want {
+		t.Fatalf("boundary appended with wrong spacing:\n%s", body)
 	}
-	want := toolingBoundaryHeading + "\n\n" + fmt.Sprintf(toolingBoundaryBody, "mlhamel/factory")
-	if !strings.HasSuffix(body, want) {
-		t.Fatalf("boundary block not at the end:\n%s", body)
+}
+
+func TestSetupAppendsToAGENTSWithoutTrailingNewline(t *testing.T) {
+	e, _, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
+	writeLabelList(t, listFile)
+	original := "# Game repo\n\nRules here."
+	if err := os.WriteFile(filepath.Join(e.RepoDir, "AGENTS.md"), []byte(original), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out, _, err := Setup(e, SetupOptions{NoInstall: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "agents: tooling boundary appended to AGENTS.md") {
+		t.Fatalf("out: %s", out)
+	}
+	body := readOrEmpty(t, filepath.Join(e.RepoDir, "AGENTS.md"))
+	want := original + "\n\n" + toolingBoundaryHeading + "\n\n" +
+		fmt.Sprintf(toolingBoundaryBody, "mlhamel/factory")
+	if body != want {
+		t.Fatalf("boundary not separated by exactly one blank line:\n%s", body)
 	}
 }
 

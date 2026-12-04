@@ -149,7 +149,8 @@ func createMissingLabels(e *Env, repo string) (string, error) {
 
 // seedToolingBoundary appends the `## Tooling boundary` section to
 // AGENTS.md, creating the file when the repo has none. It never
-// modifies an existing section.
+// modifies an existing section, and always separates the appended
+// heading from the previous content with exactly one blank line.
 func seedToolingBoundary(root, tooling string) (string, error) {
 	path := filepath.Join(root, "AGENTS.md")
 	body, err := os.ReadFile(path)
@@ -161,9 +162,15 @@ func seedToolingBoundary(root, tooling string) (string, error) {
 	if boundaryPresent(content) {
 		return "agents: tooling boundary already present", nil
 	}
-	switch {
-	case content == "", strings.HasSuffix(content, "\n\n"):
-	default:
+	// Exactly one blank line separates the existing content from the
+	// appended heading, however AGENTS.md terminates: a file ending
+	// mid-line is completed with its missing terminator, then the
+	// blank line is appended on top — the file's own bytes are never
+	// rewritten.
+	if content != "" && !strings.HasSuffix(content, "\n\n") {
+		if !strings.HasSuffix(content, "\n") {
+			content += "\n"
+		}
 		content += "\n"
 	}
 	content += toolingBoundaryHeading + "\n\n" + fmt.Sprintf(toolingBoundaryBody, tooling)
