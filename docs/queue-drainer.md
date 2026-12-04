@@ -537,6 +537,32 @@ the Go drainer as `factory queue logs --help`. Invalid arguments get
 the uniform two-line error instead: the message, then the command's
 usage line, exit 1.
 
+## Verbose mode
+
+Every `factory queue` subcommand and `factory setup` accept
+`--verbose`. Plain output is byte-identical to what the command
+printed before the flag existed; `--verbose` only adds detail lines:
+
+- `run` traces the pass — housekeeping, the slot, worktree and log
+  claimed for the issue it picks up, the outcome of the open-PR
+  review checks, and the reasons it skips over anything else. When a
+  pass launches exactly one agent session, that session also streams
+  its output live as it runs; the session log still receives the
+  full transcript, and a pass that would launch more than one session
+  (or none) keeps its detail lines only. Exit codes and log artifacts
+  are unchanged.
+- `status` prints the timer and service unit paths, the timer's
+  OnCalendar and next fire, and the session-log count.
+- `clean` prints the scan header (mode, stale threshold, worktree
+  dir); `setup` prints the target paths; `list` and `show` add
+  log-path extras; the manual verbs (`review`, `resume`) and the
+  responder narrate whatever steps and paths they touch.
+
+Streaming belongs to a manually invoked `run --verbose` pass that
+launches a single session. Explicit `review N` or `respond`-launched
+sessions and the timer-driven passes never stream — `factory queue
+logs` is still the way to watch those.
+
 ## When something is stuck
 
 - **Issue sits in `agent-working` with no PR.** Read the drainer's

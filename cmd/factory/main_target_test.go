@@ -114,6 +114,44 @@ func TestQueueShowPositionalSurvivesTargetFlags(t *testing.T) {
 	}
 }
 
+func TestParseTargetArgsStripsVerbose(t *testing.T) {
+	cases := []struct {
+		name    string
+		args    []string
+		verbose bool
+		rest    string
+	}{
+		{"flag first", []string{"--verbose", "run", "build it"}, true, "run build it"},
+		{"flag last", []string{"show", "42", "--verbose"}, true, "show 42"},
+		{"flag mid", []string{"clean", "--apply", "--verbose"}, true, "clean --apply"},
+		{"plain verb", []string{"review", "7"}, false, "review 7"},
+		{"exact match only", []string{"run", "--verbose=1"}, false, "run --verbose=1"},
+	}
+	for _, tc := range cases {
+		flags, rest, err := parseTargetArgs(tc.args)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if flags.verbose != tc.verbose {
+			t.Errorf("%s: verbose = %v, want %v", tc.name, flags.verbose, tc.verbose)
+		}
+		if got := strings.Join(rest, " "); got != tc.rest {
+			t.Errorf("%s: rest = %q, want %q", tc.name, got, tc.rest)
+		}
+	}
+}
+
+func TestQueueListVerbosePlumbsDetailLine(t *testing.T) {
+	stubTools(t)
+	out, errMsg, code := Run([]string{"queue", "list", "--repo", "a/b", "--verbose"}, "factory", &queue.Env{Repo: "x/y"})
+	if code != 0 || errMsg != "" {
+		t.Fatalf("code %d stderr %q", code, errMsg)
+	}
+	if !strings.Contains(out, "list detail: the log path per issue is the newest session log in ") {
+		t.Fatalf("the --verbose flag must reach the queue verb as detail lines:\n%s", out)
+	}
+}
+
 func TestQueueRunStreamsContextLineFirst(t *testing.T) {
 	stubTools(t)
 	dir := t.TempDir()

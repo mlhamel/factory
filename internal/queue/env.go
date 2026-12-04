@@ -67,9 +67,17 @@ type Env struct {
 	DefaultBranch      string
 	Labels             Labels
 	Progress           io.Writer
+	Verbose            bool
 
 	branchOnce  sync.Once
 	branchValue string
+}
+
+// VerboseTargets returns the one-line verbose detail for setup: the
+// resolved paths Setup is about to write to.
+func (e *Env) VerboseTargets() string {
+	return fmt.Sprintf("queue: setup detail: root %s · logs %s · worktrees %s · units %s · token helper %s\n",
+		e.Root, e.LogDir, e.WorktreeDir, e.UnitDir, e.TokenBin)
 }
 
 func (e *Env) timeoutSeconds() string {

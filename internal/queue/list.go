@@ -38,6 +38,9 @@ func List(e *Env) (string, error) {
 	for _, section := range sections {
 		b.WriteString(listSection(e, repo, section.label, section.role, section.emoji))
 	}
+	if e.Verbose {
+		b.WriteString(fmt.Sprintf("list detail: the log path per issue is the newest session log in %s\n", e.LogDir))
+	}
 	return b.String(), nil
 }
 

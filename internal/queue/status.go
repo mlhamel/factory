@@ -40,6 +40,9 @@ func Status(e *Env) (string, int) {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "queue: timer %s, last run %s\n", timerState, result)
+	if e.Verbose {
+		statusVerbose(&b, e, timer, service)
+	}
 	if line := passProgressLine(e, timerState); line != "" {
 		b.WriteString(line + "\n")
 	}
@@ -55,6 +58,29 @@ func Status(e *Env) (string, int) {
 		b.WriteString(notRunning + "\n")
 	}
 	return b.String(), 0
+}
+
+func statusVerbose(b *strings.Builder, e *Env, timer, service string) {
+	unit := filepath.Join(e.UnitDir, timer)
+	if cal := onCalendarIn(unit); cal != "" {
+		fmt.Fprintf(b, "queue: status detail: timer unit %s fires on schedule %s\n", unit, cal)
+	} else {
+		fmt.Fprintf(b, "queue: status detail: timer unit %s (no OnCalendar found)\n", unit)
+	}
+	fmt.Fprintf(b, "queue: status detail: service unit %s\n", filepath.Join(e.UnitDir, service))
+	if matches, err := filepath.Glob(filepath.Join(e.LogDir, "issue-*.log")); err == nil {
+		n := 0
+		for _, f := range matches {
+			if info, err := os.Stat(f); err == nil && info.Mode().IsRegular() {
+				n++
+			}
+		}
+		unit := "session logs"
+		if n == 1 {
+			unit = "session log"
+		}
+		fmt.Fprintf(b, "queue: status detail: %d %s in %s\n", n, unit, e.LogDir)
+	}
 }
 
 func countsLine(b *strings.Builder, e *Env) {
