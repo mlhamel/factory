@@ -47,9 +47,9 @@ func TestRunQueueZeroArgVerbsRejectExtras(t *testing.T) {
 		argv := append([]string{"queue"}, strings.Fields(c.argv)...)
 		out, errMsg, code := Run(argv, "factory", &queue.Env{})
 		want := "queue: " + c.cmd + " takes no arguments\n" + queue.CommandUsage(c.cmd) + "\n"
-		if code != 1 || out != "" || errMsg != want {
-			t.Fatalf("%s: want exit 1 stderr %q, got code %d stderr %q stdout %q",
-				c.argv, want, code, errMsg, out)
+		if code != 1 || out != ctxLine("") || errMsg != want {
+			t.Fatalf("%s: want exit 1 stderr %q stdout %q, got code %d stderr %q stdout %q",
+				c.argv, want, ctxLine(""), code, errMsg, out)
 		}
 	}
 }
@@ -67,9 +67,9 @@ func TestRunQueueReportVerbsRejectExtras(t *testing.T) {
 	for _, cmd := range []string{"status", "list"} {
 		out, errMsg, code := Run([]string{"queue", cmd, "extra"}, "factory", &queue.Env{UnitDir: t.TempDir()})
 		want := "queue: " + cmd + " takes no arguments\n" + queue.CommandUsage(cmd) + "\n"
-		if code != 1 || out != "" || errMsg != want {
-			t.Fatalf("%s extra: want exit 1 stderr %q, got code %d stderr %q stdout %q",
-				cmd, want, code, errMsg, out)
+		if code != 1 || out != ctxLine("") || errMsg != want {
+			t.Fatalf("%s extra: want exit 1 stderr %q stdout %q, got code %d stderr %q stdout %q",
+				cmd, want, ctxLine(""), code, errMsg, out)
 		}
 	}
 }

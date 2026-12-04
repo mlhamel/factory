@@ -182,6 +182,38 @@ func labelsFromEnv() Labels {
 	return labels
 }
 
+// ContextLine names the checkout this Env operates on: "queue: repo
+// <owner/repo> · dir <path>". Every dispatched queue command prints it
+// first so every output says which repo and which directory it is
+// about. The repo comes from QUEUE_REPO, else the checkout's origin
+// remote (probed only when the dir is set — tests and bare Envs stay
+// deterministic); unresolvable prints "(unresolved)". A relative dir
+// prints absolutized.
+func (e *Env) ContextLine() string {
+	repo := e.Repo
+	if repo == "" && e.RepoDir != "" {
+		if r, ok := repoSlug(e); ok {
+			repo = r
+		}
+	}
+	if repo == "" {
+		repo = "(unresolved)"
+	}
+	return fmt.Sprintf("queue: repo %s · dir %s", repo, e.displayDir())
+}
+
+func (e *Env) displayDir() string {
+	if e.RepoDir == "" {
+		return "."
+	}
+	if !filepath.IsAbs(e.RepoDir) {
+		if abs, err := filepath.Abs(e.RepoDir); err == nil {
+			return abs
+		}
+	}
+	return e.RepoDir
+}
+
 var slugSanitize = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
 // StateSlug maps a GitHub repo (owner/repo) to the per-repo state
@@ -207,11 +239,38 @@ func newStateRoot(repo, repoDir string) (string, string) {
 	return filepath.Join(base, slug), slug
 }
 
+// FromEnv builds the Env the callers imply: the repo and the checkout
+// come from QUEUE_REPO/QUEUE_REPO_DIR (the checkout defaults to the
+// current directory and the repo is discovered from its origin
+// remote), everything else hangs off those two or its own QUEUE_*
+// override.
 func FromEnv() *Env {
 	home := Home()
 	pathPrefix(home)
-	repo := os.Getenv("QUEUE_REPO")
-	repoDir := pathMaybeHome(os.Getenv("QUEUE_REPO_DIR"), ".")
+	return newEnv(os.Getenv("QUEUE_REPO"), pathMaybeHome(os.Getenv("QUEUE_REPO_DIR"), "."))
+}
+
+// WithTarget re-derives the Env for the --repo/--dir pointers every
+// dispatched queue command takes: each flag overrides its QUEUE_*
+// variable when set, the other value falls back to the environment
+// (QUEUE_REPO_DIR defaults to the current directory — discovering the
+// repo from the checkout's origin remote stays the default), and
+// every derived path (state root, slug, logs, lock, worktrees, state
+// files) re-hangs off the new pair.
+func WithTarget(repo, dir string) *Env {
+	if repo == "" {
+		repo = os.Getenv("QUEUE_REPO")
+	}
+	if dir == "" {
+		dir = pathMaybeHome(os.Getenv("QUEUE_REPO_DIR"), ".")
+	} else {
+		dir = pathMaybeHome(dir, dir)
+	}
+	return newEnv(repo, dir)
+}
+
+func newEnv(repo, repoDir string) *Env {
+	home := Home()
 	root, slug := newStateRoot(repo, repoDir)
 	logDir := pathMaybeHome(os.Getenv("QUEUE_LOG_DIR"), filepath.Join(root, "logs"))
 	botUser := os.Getenv("QUEUE_BOT_USER")
