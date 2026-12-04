@@ -380,7 +380,7 @@ func TestEnsureOpenCodeDirsCreatesStartupDirs(t *testing.T) {
 	t.Setenv("HOME", home)
 	pinXdgEmpty(t)
 
-	if err := ensureOpenCodeDirs(); err != nil {
+	if err := ensureOpenCodeDirs(""); err != nil {
 		t.Fatalf("ensureOpenCodeDirs: %v", err)
 	}
 	for _, dir := range []string{
@@ -404,7 +404,7 @@ func TestEnsureOpenCodeDirsHonorsXDG(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
 
-	if err := ensureOpenCodeDirs(); err != nil {
+	if err := ensureOpenCodeDirs(""); err != nil {
 		t.Fatalf("ensureOpenCodeDirs: %v", err)
 	}
 	for _, dir := range []string{
@@ -431,7 +431,7 @@ func TestEnsureOpenCodeDirsIdempotentAndConcurrent(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 
-	if err := ensureOpenCodeDirs(); err != nil {
+	if err := ensureOpenCodeDirs(""); err != nil {
 		t.Fatalf("first ensureOpenCodeDirs: %v", err)
 	}
 	var wg sync.WaitGroup
@@ -440,7 +440,7 @@ func TestEnsureOpenCodeDirsIdempotentAndConcurrent(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			errs <- ensureOpenCodeDirs()
+			errs <- ensureOpenCodeDirs("")
 		}()
 	}
 	wg.Wait()
@@ -459,7 +459,7 @@ func TestEnsureOpenCodeDirsNoHome(t *testing.T) {
 		defer t.Setenv("HOME", home)
 	}
 
-	if err := ensureOpenCodeDirs(); err != nil {
+	if err := ensureOpenCodeDirs(""); err != nil {
 		t.Fatalf("ensureOpenCodeDirs with no HOME: %v", err)
 	}
 }
@@ -479,7 +479,7 @@ func TestEnsureOpenCodeDirsRepairsDanglingSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := ensureOpenCodeDirs(); err != nil {
+	if err := ensureOpenCodeDirs(""); err != nil {
 		t.Fatalf("ensureOpenCodeDirs: %v", err)
 	}
 
@@ -514,14 +514,132 @@ func TestEnsureOpenCodeDirsKeepsValidSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := ensureOpenCodeDirs(); err != nil {
+	// A symlink resolving OUTSIDE the per-repo state root — a
+	// deliberately relocated config — stays valid even when the
+	// state root exists (#265).
+	stateRoot := filepath.Join(home, ".local", "share", "factory", "queue", "mlhamel--factory")
+	if err := os.MkdirAll(filepath.Join(stateRoot, "worktrees"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureOpenCodeDirs(stateRoot); err != nil {
 		t.Fatalf("ensureOpenCodeDirs: %v", err)
 	}
 
 	link := filepath.Join(config, "opencode")
 	info, err := os.Lstat(link)
 	if err != nil || info.Mode()&os.ModeSymlink == 0 {
-		t.Fatalf("a symlink to a real directory must not be replaced: lstat %v", err)
+		t.Fatalf("a symlink to a real directory outside the state root must not be replaced: lstat %v", err)
+	}
+}
+
+// TestEnsureOpenCodeDirsRepairsSymlinkWithLiveTargetInStateRoot pins
+// the #265 sibling of the #254 dangling case: a startup-dir symlink
+// whose target is ALIVE but sits inside the drainer's own per-repo
+// state root (~/.local/share/factory/queue/<slug>, the worktrees
+// included — reaped after the session, recreated on the next claim)
+// is garbage by construction. The link is removed and the real dir
+// rebuilt; the target itself is left intact.
+func TestEnsureOpenCodeDirsRepairsSymlinkWithLiveTargetInStateRoot(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	pinXdgEmpty(t)
+	stateRoot := filepath.Join(home, ".local", "share", "factory", "queue", "mlhamel--factory")
+
+	// The observed shape: a re-created slot worktree shipping an
+	// in-tree opencode/ directory (#265).
+	slot := filepath.Join(stateRoot, "worktrees", "slot-0")
+	target := filepath.Join(slot, "opencode")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(target, "marker"), []byte("in-tree\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name   string
+		target string
+	}{
+		{"worktree in-tree opencode", target},
+		{"slot worktree", slot},
+		{"worktrees dir", filepath.Join(stateRoot, "worktrees")},
+		{"state root itself", stateRoot},
+		{"state root subdir", filepath.Join(stateRoot, "logs")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.MkdirAll(tc.target, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			pinXdgEmpty(t)
+			config := filepath.Join(home, ".config")
+			if err := os.MkdirAll(config, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			link := filepath.Join(config, "opencode")
+			if err := os.Symlink(tc.target, link); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := ensureOpenCodeDirs(stateRoot); err != nil {
+				t.Fatalf("ensureOpenCodeDirs: %v", err)
+			}
+
+			info, err := os.Lstat(link)
+			if err != nil {
+				t.Fatalf("lstat %s: %v", link, err)
+			}
+			if info.Mode()&os.ModeSymlink != 0 {
+				t.Fatalf("symlink into the state root must be removed, still a symlink -> %s", tc.target)
+			}
+			if !info.IsDir() {
+				t.Fatalf("%s must be rebuilt as a real directory", link)
+			}
+			// The target itself is drainer-managed; only the link goes.
+			if st, err := os.Stat(tc.target); err != nil || !st.IsDir() {
+				t.Fatalf("target %s must be left intact: %v", tc.target, err)
+			}
+		})
+	}
+
+	// The in-tree marker inside the re-created worktree is untouched.
+	if b, err := os.ReadFile(filepath.Join(target, "marker")); err != nil || string(b) != "in-tree\n" {
+		t.Fatalf("in-tree marker inside the worktree must survive: %q %v", b, err)
+	}
+}
+
+// TestEnsureOpenCodeDirsKeepsSymlinkToSiblingOfStateRoot pins that
+// only targets UNDER the per-repo state root count: a sibling sharing
+// the root's name prefix, or any directory outside it, stays valid.
+func TestEnsureOpenCodeDirsKeepsSymlinkToSiblingOfStateRoot(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	pinXdgEmpty(t)
+	base := filepath.Join(home, ".local", "share", "factory", "queue")
+	stateRoot := filepath.Join(base, "mlhamel--factory")
+	// Shares the string prefix but is NOT under the root.
+	sibling := filepath.Join(base, "mlhamel--factory-evil")
+	if err := os.MkdirAll(filepath.Join(stateRoot, "worktrees"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(sibling, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(home, ".config")
+	if err := os.MkdirAll(config, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(config, "opencode")
+	if err := os.Symlink(sibling, link); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ensureOpenCodeDirs(stateRoot); err != nil {
+		t.Fatalf("ensureOpenCodeDirs: %v", err)
+	}
+	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("symlink to a sibling outside the state root must stay: %v", err)
 	}
 }
 
@@ -538,7 +656,7 @@ func TestEnsureOpenCodeDirsDiesOnNonDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err := ensureOpenCodeDirs()
+	err := ensureOpenCodeDirs("")
 	if err == nil {
 		t.Fatal("a file in the startup-dir slot must die")
 	}
@@ -698,7 +816,7 @@ func TestEnsureOpenCodeDirsReplacesNestedDanglingSymlinks(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := ensureOpenCodeDirs(); err != nil {
+	if err := ensureOpenCodeDirs(""); err != nil {
 		t.Fatalf("ensureOpenCodeDirs: %v", err)
 	}
 	for _, dir := range []string{
@@ -723,7 +841,7 @@ func TestEnsureOpenCodeDirsAncestorFileNamesBase(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err := ensureOpenCodeDirs()
+	err := ensureOpenCodeDirs("")
 	if err == nil {
 		t.Fatal("want an error when an ancestor is a real file")
 	}
