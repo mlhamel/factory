@@ -11,10 +11,15 @@ permissions:
 
 concurrency:
   group: changelog
+  cancel-in-progress: true
 
 # The fold lands on master through a pull request: the master ruleset
 # requires every actor to go through a PR, and GITHUB_TOKEN cannot be a
-# ruleset bypasser. The owner merges the fold PR; that merge re-triggers
+# ruleset bypasser. The fold branch is stable, so every fold force-pushes
+# the same chore/changelog-fold branch and keeps a single evergreen PR up
+# to date instead of stacking one PR per run; cancel-in-progress kills
+# stale queued runs that would otherwise build their PR off an outdated
+# master snapshot. The owner merges the fold PR; that merge re-triggers
 # this workflow, but a completed fold leaves changelog.d/ empty, so the
 # re-run is a no-op (FRAGMENTS=0).
 jobs:
@@ -61,10 +66,16 @@ jobs:
           printf 'folded %s changelog %s into CHANGELOG.md\n' "$FRAGMENTS" "$noun" >> "$GITHUB_STEP_SUMMARY"
           git add -A -- CHANGELOG.md changelog.d
           git commit -m "docs: fold $FRAGMENTS changelog $noun into CHANGELOG.md"
-          branch="chore/changelog-fold-$(date -u +%Y-%m-%d)-$GITHUB_RUN_ID"
+          branch="chore/changelog-fold"
           git push --force origin "HEAD:refs/heads/$branch"
-          body='Automated changelog fold: aggregate opencode/changelog.sh, reflow with prettier@3.1.0, prek-clean. Merging this PR lands the fold commit on master and empties changelog.d/; the merge-triggered run is a no-op.'
-          gh pr view "$branch" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
+          body='Automated changelog fold: aggregate opencode/changelog.sh, reflow with prettier@3.1.0, prek-clean. Merging this PR lands the fold commit on master and empties changelog.d/; the merge-triggered run is a no-op. Evergreen PR: the next fold force-pushes the same branch and updates this PR.'
+          title="$(git log -1 --format=%s)"
+          open_pr="$(gh pr list --head "$branch" --state open --repo "$GITHUB_REPOSITORY" --json number --jq '.[0].number // empty')"
+          if [ -n "$open_pr" ]; then
+            gh pr edit "$open_pr" --repo "$GITHUB_REPOSITORY" \
+              --title "$title" --body "$body"
+          else
             gh pr create --base master --head "$branch" \
-              --title "$(git log -1 --format=%s)" \
+              --title "$title" \
               --body "$body"
+          fi
