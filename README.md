@@ -1,8 +1,20 @@
+![factory banner](assets/banner.svg)
+
 # factory
 
-Machine setup and AI agent toolkit of Mathieu Leduc-Hamel.
+The factory is a small brass-and-copper workshop for one machine. It
+provisions the machine — opencode, Director, Agent Canvas, the web UI
+over Tailscale, Homebrew and apt packages, all pinned in `versions.env`
+— and it runs the agent task queue: the press that turns filed issues
+into reviewed pull requests, one drain pass every five minutes.
 
-## List of configurations
+Half machine setup, half agent toolkit. The `factory` binary seeds any
+repo with the task-queue tooling and drains that repo's queue, driving
+one opencode session per issue in its own worktree. File the work as
+issues, label them `agent-ready`, and the press does the rest — humans
+review and merge the PRs like any other.
+
+## What's in the workshop
 
 - [opencode](opencode/) — AI agent toolkit: rules, commands, skills, plugins
 - [docs](docs/) — threat model + security docs for the factory
@@ -154,9 +166,10 @@ troubleshooting.
 ## The factory binary
 
 Everything above provisions the machine; the `factory` Go binary
-([cmd/factory](cmd/factory/)) runs the agent task queue on it: `setup`
-seeds any repo with the tooling, `queue` drains that repo's issue queue
-by driving opencode sessions. This is the short manual —
+([cmd/factory](cmd/factory/)) is the press itself. It runs the agent
+task queue on that machine: `setup` seeds any repo with the tooling,
+`queue` drains that repo's issue queue by driving opencode sessions.
+This is the short manual —
 [docs/agent-queue.md](docs/agent-queue.md) covers the design and triage
 rules, [docs/queue-drainer.md](docs/queue-drainer.md) the full operation
 manual (per-step behavior, recovery, knobs, known limits).
@@ -221,6 +234,7 @@ helper.
 
 ## Development
 
+Every piece that leaves the workshop passes the inspection bench.
 Linting runs locally via [prek](https://github.com/j178/prek) and in CI on
 every push/PR (`.github/workflows/lint.yml`):
 
