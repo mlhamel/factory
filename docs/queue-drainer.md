@@ -10,8 +10,7 @@ queue into sessions and ships the PRs.
 Since the Go migration completed (#108) the production drainer is
 the `factory` binary: the timer unit runs `build/factory
 queue run`, and every manual verb in this guide is a
-`factory queue …` subcommand. `opencode/queue.sh` stays as the manual fallback and
-behavioral reference; the migration record lives in
+`factory queue …` subcommand; the migration record lives in
 `docs/queue-drain-go.md`. Its manual commands still default to the
 legacy single-repo state root (they predate the per-repo layout) —
 to operate on a repo's per-repo state by hand, export the same
@@ -240,17 +239,6 @@ git apply --binary wip.patch`). Otherwise the issue carries
 a change to the drainer, or to drain one task right now without
 waiting for the timer.
 
-`queue.sh` execs a temporary snapshot of itself before every
-run: the pass fast-forwards the checkout it runs from, and bash
-parsing a script that changes underneath it is what crashed the
-drainer on 2026-11-30. The snapshot is byte-identical and the original
-path travels in `QUEUE_SCRIPT` so unit templates and the banner
-keep resolving inside the real checkout. Only a run that is the
-parent's own exec-ed snapshot self-deletes on exit: the parent exports
-the snapshot path as `QUEUE_SNAPSHOT_PATH` and the run must
-match it byte-for-byte — an inherited `QUEUE_SNAPSHOT=1`
-re-snapshots instead of deleting the script (issue #79).
-
 ## Parallel sessions and worktrees
 
 Sessions never run in the main checkout. Every claimed issue gets a
@@ -265,13 +253,6 @@ the moment the session ends — success or failure, after any WIP
 salvage the teardown decides on (step 9) — and every pass
 prunes any orphaned worktree before claiming: a crashed session
 cannot wedge a slot.
-
-The bash fallback (`opencode/queue.sh`) mirrors the same model:
-its claimed-issue sessions and review launches run in `slot-0`
-worktrees under `QUEUE_WORKTREE_DIR` (default
-`~/.local/share/factory/worktrees/`) and the main checkout is never
-touched. The fallback holds the pass lock for the whole pass, so its
-sessions are serial — one slot is enough.
 
 - Two lock levels, by design. The pass lock
   (`QUEUE_LOCK_FILE`) serializes the housekeeping + claim phase
@@ -373,7 +354,7 @@ closing issue as `Agent session log <stamp>`.
 To run the review pass by hand:
 
 ```bash
-factory queue review 99          # or: bash opencode/queue.sh review 99
+factory queue review 99
 ```
 
 A manual run with no pending human input is a clean "nothing to do".
@@ -449,11 +430,6 @@ pass and exits (a quiet pass is a clean exit — handy in tests and by
 hand), `--watch` runs the loop, and the pass cadence is
 `QUEUE_WATCH_SECONDS` (default 60; values under 10 fall back to
 60; the retired `QUEUE_REVIEW_WATCH_SECONDS` name still reads).
-The bash fallback runs the review signal only
-(`bash opencode/queue.sh respond [--once]`) — conflicts and CI
-stay in the Go drainer, and the bash `respond-install`/`-uninstall`
-subcommands point at the Makefile's Go installer instead of
-duplicating it.
 
 ## Operate
 
@@ -555,10 +531,9 @@ command's output.
 
 Every dispatched command documents itself: `<cmd> --help` (or `-h`)
 shows the synopsis, arguments, env knobs and one example, exit 0 — in
-the Go drainer as `factory queue logs --help`, in the shell
-script as `opencode/queue.sh logs --help`, whose sections are
-word-for-word the same. Invalid arguments get the uniform two-line
-error instead: the message, then the command's usage line, exit 1.
+the Go drainer as `factory queue logs --help`. Invalid arguments get
+the uniform two-line error instead: the message, then the command's
+usage line, exit 1.
 
 ## When something is stuck
 
@@ -609,8 +584,8 @@ pass. A failed reap only warns; the pass continues.
 To look without changing anything:
 
 ```bash
-bash opencode/queue.sh clean          # dry-run: lists stuck issues + the action --apply would take
-bash opencode/queue.sh clean --apply   # relabel + comment for real
+factory queue clean          # dry-run: lists stuck issues + the action --apply would take
+factory queue clean --apply   # relabel + comment for real
 ```
 
 `--apply` takes the same one-at-a-time lock as a pass

@@ -363,14 +363,12 @@ case_new_case_sandbox() {
     export BASH_ENV=/bash-env \
       QUEUE_GH_APP_TOKEN=t QUEUE_LOCK_FILE=t QUEUE_LOG_DIR=t \
       QUEUE_MODEL=t QUEUE_REPO=t QUEUE_REPO_DIR=t \
-      QUEUE_SCRIPT=t QUEUE_SNAPSHOT=t QUEUE_SNAPSHOT_PATH=t \
       QUEUE_TIMEOUT_SECONDS=t
     (
       new_case
       for v in BASH_ENV QUEUE_GH_APP_TOKEN QUEUE_LOCK_FILE \
         QUEUE_LOG_DIR QUEUE_MODEL QUEUE_REPO \
-        QUEUE_REPO_DIR QUEUE_SCRIPT QUEUE_SNAPSHOT \
-        QUEUE_SNAPSHOT_PATH QUEUE_TIMEOUT_SECONDS; do
+        QUEUE_REPO_DIR QUEUE_TIMEOUT_SECONDS; do
         [ -z "${!v+x}" ] || { echo "  unit-FAIL: new_case left ${v} set" >&2; exit 9; }
       done
       [ "${HOME}" = "${CASE_HOME}" ] || exit 10

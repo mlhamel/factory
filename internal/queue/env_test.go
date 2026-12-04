@@ -117,7 +117,7 @@ func TestFromEnvPathPrefixMirrorsShell(t *testing.T) {
 	opencodeBin := filepath.Join(home, ".opencode", "bin")
 	want := opencodeBin + ":" + localBin + ":usr/bin"
 	if os.Getenv("PATH") != want {
-		t.Errorf("PATH = %q, want %q (mirrors queue.sh: .local/bin then .opencode/bin prepended)", os.Getenv("PATH"), want)
+		t.Errorf("PATH = %q, want %q (.local/bin then .opencode/bin prepended)", os.Getenv("PATH"), want)
 	}
 }
 

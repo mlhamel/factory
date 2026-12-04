@@ -174,7 +174,7 @@ report unchanged.
 Same CLI contract throughout: same flags, same exit codes
 (die → 1 with `queue: <msg>`; unknown command → 2 with the
 usage line; help → 0), same output bytes for read-only paths. The
-shell drainer stays the production one until the last phase.
+shell drainer stayed the production one until the last phase.
 
 1. Read-only slice (done): `status`, `list`, help, prereq checks.
    Never wired into the timer.
@@ -194,9 +194,10 @@ shell drainer stays the production one until the last phase.
    `build/factory queue run`, the dispatcher is folded into
    the single `factory` binary, and the 62 drainer cases were
    retired from `test/shell/run.sh` (the sync/status drift cases
-   against sync.sh/status.sh remain). `opencode/queue.sh` is
-   kept — not deleted — as the manual fallback, and the
-   `make queue-*` commands now wrap the Go binary.
+   against sync.sh/status.sh remain). `opencode/queue.sh` was
+   kept as the manual fallback (deleted outright in 2026-12 once
+   the Go verbs had settled), and the `make queue-*` commands
+   wrap the Go binary.
 6. Repo-scoped drain (#120): state (locks, worktrees, logs,
    review-state.json) moved under a per-repo root,
    `~/.local/share/factory/queue/<owner--repo>/`, with a
@@ -252,10 +253,10 @@ a `prek` Go hook would be redundant with the job and is not planned.
 
 ## Known deltas found by the spike
 
-- self name: the shell always canonicalizes to the absolute script
+- self name: the shell always canonicalized to the absolute script
   path (its snapshot-and-re-exec bootstrap at the top of the file
-  exports an internal `QUEUE_SCRIPT` the caller cannot
-  influence) and prints that in the unknown-command usage line. The
+  exported an internal `QUEUE_SCRIPT` the caller could not
+  influence) and printed that in the unknown-command usage line. The
   Go binary prints `argv[0]` verbatim and drops the
   `QUEUE_SCRIPT` override entirely. Identical behavior modulo
   the invocation path.
@@ -285,7 +286,7 @@ including its test model):
 | 5     | timer flip, dispatcher fold, case retirement (done)      | 1.0 d    |
 
 Total ≈ 6.5 d equivalent for the full migration, on top of the done
-slice, with the shell drainer never at risk (each phase ships shell
+slice, with the shell drainer never at risk (each phase shipped shell
 and Go side by side).
 
 ## Recommendation

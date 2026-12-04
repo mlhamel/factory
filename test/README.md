@@ -207,8 +207,7 @@ the failure directories are safe to clear by hand. Cases (169):
   aggregate line. The snapshot deletes itself on exit; the copy that bash
   reads is never the repo file. A child that inherits `RUN_SH_SNAPSHOT=1`
   without `$0` matching `RUN_SH_SNAPSHOT_PATH` re-snapshots instead of
-  trusting the inherited trap (issue #79 lesson, mirrored from
-  `opencode/queue.sh`).
+  trusting the inherited trap (issue #79 lesson).
 - `suite-self-snapshot-guard`: the in-suite assertions for the guard —
   inside a filtered child run, `$0` is the snapshot, the snapshot and the
   original both exist and are byte-identical, and the snapshot lives in
