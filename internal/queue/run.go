@@ -132,7 +132,7 @@ func claimDrainTasks(e *Env, repo string, say func(string)) ([]*drainTask, error
 	// pre-create failure must die here, loudly and without claiming, not
 	// orphan a freshly claimed issue with a session log that will never
 	// exist. sessionRun still ensures right before exec.
-	if err := ensureOpenCodeDirs(); err != nil {
+	if err := ensureOpenCodeDirs(e.Root); err != nil {
 		return nil, dieError{msg: err.Error()}
 	}
 	taker := &slotTaker{e: e, max: e.effectiveMaxParallel(), busy: map[int]bool{}}
@@ -378,7 +378,7 @@ func sessionTitle(e *Env, n, title string) string {
 // always goes to logFile; when stream is non-nil — a --verbose run with
 // exactly one session — the same bytes also stream to the terminal.
 func sessionRun(e *Env, dir, logFile, title, prompt string, secs int, stream io.Writer) (int, error) {
-	if err := ensureOpenCodeDirs(); err != nil {
+	if err := ensureOpenCodeDirs(e.Root); err != nil {
 		return 0, dieError{msg: err.Error()}
 	}
 	args := []string{"run", "--standalone", "--auto", "--archived"}

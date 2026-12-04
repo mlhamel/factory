@@ -449,8 +449,11 @@ func pathPrefix(home string) {
 // os.MkdirAll — idempotent, concurrency-safe — so those mkdirs become
 // no-ops. Each base honors the XDG vars with the usual home fallback.
 // The dir set follows what opencode creates at startup as of v2.4.3 —
-// revisit it if a newer opencode mkdirs different paths.
-func ensureOpenCodeDirs() error {
+// revisit it if a newer opencode mkdirs different paths. stateRoot is
+// the drainer's own per-repo state root; a startup-dir symlink
+// resolving inside it is stripped (see ensureOcDir, #265). An empty
+// stateRoot disables that check.
+func ensureOpenCodeDirs(stateRoot string) error {
 	home := Home()
 	if home == "" {
 		return nil
@@ -467,7 +470,7 @@ func ensureOpenCodeDirs() error {
 		filepath.Join(xdg("XDG_DATA_HOME", ".local", "share"), "opencode"),
 		filepath.Join(xdg("XDG_STATE_HOME", ".local", "state"), "opencode"),
 	} {
-		if err := ensureOcDir(dir); err != nil {
+		if err := ensureOcDir(dir, stateRoot); err != nil {
 			return err
 		}
 	}
@@ -483,8 +486,20 @@ func ensureOpenCodeDirs() error {
 // dying bare) is removed and the real dir rebuilt (the #247
 // guarantee stands: a directory exists before exec). A real file
 // keeps failing, but the message names the shallowest file component
-// and the fix. A valid symlink to any directory is left alone.
-func ensureOcDir(dir string) error {
+// and the fix. A valid symlink to any directory is left alone, except
+// one whose target resolves inside stateRoot — the drainer's own
+// per-repo state tree (~/.local/share/factory/queue/<slug>, the
+// worktrees included), which it reaps after the session: such a link
+// is garbage by construction, live or dead (#265), so it is removed
+// and the real dir rebuilt. A symlink resolving outside stateRoot
+// (a deliberately relocated config) keeps working. An empty stateRoot
+// disables that check.
+func ensureOcDir(dir, stateRoot string) error {
+	if symlinkResolvesUnder(dir, stateRoot) {
+		if rerr := os.Remove(dir); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+			return fmt.Errorf("%s is a symlink into drainer state and could not be removed: %w", dir, rerr)
+		}
+	}
 	if st, err := os.Stat(dir); err == nil {
 		if st.IsDir() {
 			return nil
@@ -503,6 +518,33 @@ func ensureOcDir(dir string) error {
 		return err
 	}
 	return nil
+}
+
+// symlinkResolvesUnder reports whether path itself is a symlink whose
+// resolved target lies at or under root. A target that no longer
+// exists is not reported here — dangling links are danglingLinkIn's
+// job. An empty root, a non-symlink, or an unresolvable path reports
+// false.
+func symlinkResolvesUnder(path, root string) bool {
+	if root == "" {
+		return false
+	}
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		return false
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return false
+	}
+	if canonical, rerr := filepath.EvalSymlinks(root); rerr == nil {
+		root = canonical
+	}
+	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(resolved))
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) && !filepath.IsAbs(rel))
 }
 
 // danglingLinkIn reports the component of path nearest the leaf that
