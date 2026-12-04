@@ -198,6 +198,10 @@ shell drainer stayed the production one until the last phase.
    kept as the manual fallback (deleted outright in 2026-12 once
    the Go verbs had settled), and the `make queue-*` commands
    wrap the Go binary.
+   (2026-12-04 update: the unit's ExecStart now runs the installing
+   binary instead of a repo-local build — third-party repos like
+   second-velocity are Cargo, they cannot carry a binary build —
+   issue #255.)
 6. Repo-scoped drain (#120): state (locks, worktrees, logs,
    review-state.json) moved under a per-repo root,
    `~/.local/share/factory/queue/<owner--repo>/`, with a

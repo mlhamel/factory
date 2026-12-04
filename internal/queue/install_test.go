@@ -36,7 +36,15 @@ func systemdUnitEnv(t *testing.T, root, tokenPath string) (*Env, string, string)
 func goldenUnit(t *testing.T, root, name string) []byte {
 	t.Helper()
 	escaped := strings.ReplaceAll(root, "&", `\&`)
-	out, err := exec.Command("sed", "s|@FACTORY_ROOT@|"+escaped+"|g", filepath.Join("templates", name)).Output()
+	self, err := selfBinary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	escapedSelf := strings.ReplaceAll(self, "&", `\&`)
+	out, err := exec.Command("sed",
+		"-e", "s|@FACTORY_ROOT@|"+escaped+"|g",
+		"-e", "s|@SELF_BIN@|"+escapedSelf+"|g",
+		filepath.Join("templates", name)).Output()
 	if err != nil {
 		t.Fatal(err)
 	}

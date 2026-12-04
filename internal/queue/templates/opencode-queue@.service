@@ -1,8 +1,12 @@
 # opencode-queue@.service — systemd template unit for one drain
 # pass of one repo's agent task queue. Installed by
-# `factory queue install` (build/factory queue install), which
-# replaces @FACTORY_ROOT@ with the repo root and writes instances
-# opencode-queue@<instance>.service next to a
+# `factory queue install`, which replaces @FACTORY_ROOT@ with the
+# repo root and @SELF_BIN@ with the path of the factory binary that
+# performed the install (issue #255: the per-repo binary
+# build/factory can never exist in repos that do not build the Go
+# tooling, e.g. second-velocity — the unit runs the installing binary
+# instead) and writes instances opencode-queue@<instance>.service
+# next to a
 # opencode-queue@<instance>.env EnvironmentFile. Do not edit the
 # installed copy by hand — re-run install after changing this template.
 # Type=oneshot: the timer starts one pass per tick, and the drainer's
@@ -18,7 +22,7 @@ Wants=network-online.target
 Type=oneshot
 EnvironmentFile=-%h/.config/systemd/user/opencode-queue@%i.env
 WorkingDirectory=@FACTORY_ROOT@
-ExecStart=@FACTORY_ROOT@/build/factory queue run
+ExecStart=@SELF_BIN@ queue run
 
 [Install]
 WantedBy=default.target
