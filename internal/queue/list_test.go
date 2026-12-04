@@ -21,6 +21,10 @@ func TestListFull(t *testing.T) {
 	writeStubData(t, data, "pr-42", "https://github.com/mlhamel/factory/pull/99\nmerged\n2026-11-30T14:30:00Z\n2026-12-01T09:00:01Z\n")
 	writeStubData(t, data, "timeline-43", "")
 	writeStubData(t, data, "timeline-44", "2026-11-28T18:00:00Z\n2026-11-29T23:05:00Z\n")
+	writeStubData(t, data, "body-41", "- [x] plan it\n- [ ] ship it\n")
+	writeStubData(t, data, "body-42", "- [x] plan it\n- [x] ship it\n")
+	writeStubData(t, data, "body-43", "- [x] fix it\n- [ ] verify it\n")
+	writeStubData(t, data, "body-44", "plain prose — no acceptance criteria here\n")
 
 	mtime := time.Date(2026, 11, 30, 10, 20, 3, 0, time.UTC)
 	log41 := writeLogFile(t, logDir, "issue-41-20261130-101500.log", mtime)
@@ -41,15 +45,15 @@ func TestListFull(t *testing.T) {
 	want := "queue list (mlhamel/factory)\n" +
 		"agent-working (1)\n" +
 		"  #41 ship the thing\n" +
-		"    🔄 since 2026-11-30 10:15 · log " + log41 + "\n" +
+		"    🔄 since 2026-11-30 10:15 · 50% (1/2 criteria) · log " + log41 + "\n" +
 		"agent-done (1)\n" +
 		"  #42 landed the thing\n" +
-		"    ✅ since unknown · done 2026-11-30 14:30 · log -\n" +
+		"    ✅ since unknown · done 2026-11-30 14:30 · 100% (2/2 criteria) · log -\n" +
 		"needs-human (2)\n" +
 		"  #43 broken thing\n" +
-		"    ❌ since 2026-11-29 09:30 · broken 2026-11-30 10:20 · log " + log43 + "\n" +
+		"    ❌ since 2026-11-29 09:30 · broken 2026-11-30 10:20 · 50% (1/2 criteria) · log " + log43 + "\n" +
 		"  #44 very broken\n" +
-		"    ❌ since unknown · broken 2026-11-29 23:05 · log -\n"
+		"    ❌ since unknown · broken 2026-11-29 23:05 · n/a · log -\n"
 	if out != want {
 		t.Fatalf("output mismatch:\nwant:\n%s\ngot:\n%s", want, out)
 	}

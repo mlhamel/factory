@@ -19,10 +19,12 @@ if [ "$1" = "issue" ] && [ "$2" = "artifact" ]; then
 fi
 if [ "$1" = "pr" ]; then
   fields=""
+  prog=""
   prev=""
   for a in "$@"; do
     case "$prev" in
       --json) fields="$a" ;;
+      --jq) prog="$a" ;;
     esac
     prev="$a"
   done
@@ -48,7 +50,11 @@ if [ "$1" = "pr" ]; then
       exit 0
       ;;
     body*)
-      printf '%s' "${GH_STUB_PR_BODY-Closes #42.}"
+      if [ -n "$prog" ]; then
+        printf '%s' "${GH_STUB_PR_BODY-Closes #42.}" | jq -Rs '{body: .}' | jq "$prog" 2>/dev/null || printf '0\n'
+      else
+        printf '%s' "${GH_STUB_PR_BODY-Closes #42.}"
+      fi
       exit 0
       ;;
   esac
@@ -143,6 +149,8 @@ if [ "$1" = "issue" ] && [ "${2:-}" = "view" ]; then
   if [ -n "$prog" ]; then
     if [ "$fields" = "comments" ]; then
       jq "$prog" "${GH_STUB_DATA:?}/comments-$n" 2>/dev/null || printf '%s\n' -1
+    elif [ "$fields" = "body" ]; then
+      jq -Rs '{body: .}' "${GH_STUB_DATA:?}/${fields%%,*}-$n" 2>/dev/null | jq "$prog" 2>/dev/null || true
     else
       jq "$prog" "${GH_STUB_DATA:?}/${fields%%,*}-$n" 2>/dev/null || true
     fi

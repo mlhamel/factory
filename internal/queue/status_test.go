@@ -161,6 +161,8 @@ func TestStatusFull(t *testing.T) {
 	writeStubData(t, data, "count-agent-ready", "3\n")
 	writeStubData(t, data, "count-agent-working", "1\n")
 	writeStubData(t, data, "count-needs-human", "2\n")
+	writeStubData(t, data, "numbers-agent-working", "77\n")
+	writeStubData(t, data, "body-77", "- [x] one\n- [x] two\n- [x] three\n- [ ] four\n- [ ] five\n")
 
 	t.Setenv("GH_STUB_LOG", t.TempDir()+"/invocations.log")
 	e := &Env{
@@ -175,6 +177,7 @@ func TestStatusFull(t *testing.T) {
 	out, code := Status(e)
 	want := "queue: timer active, last run success\n" +
 		"queue: 3 ready, 1 working, 2 blocked\n" +
+		"queue: #77 — 60% (3/5 criteria)\n" +
 		"queue: running (a pass every 5 minutes)\n"
 	if out != want {
 		t.Fatalf("output mismatch:\nwant: %q\ngot:  %q", want, out)
@@ -539,7 +542,7 @@ func TestPrStatusLine(t *testing.T) {
 		e, data := reviewQueryEnv(t)
 		writeStubData(t, data, "reviews-7", reviewRow("2026-12-02T10:00:00Z", "carol", "please rebase"))
 		got := prStatusLine(e, "mlhamel/factory", 7)
-		want := "queue: PR #7 — 1 new human comment, handled at the next pass"
+		want := "queue: PR #7 — 1 new human comment, handled at the next pass · n/a"
 		if got != want {
 			t.Fatalf("\n got %q\nwant %q", got, want)
 		}
@@ -550,7 +553,16 @@ func TestPrStatusLine(t *testing.T) {
 		rows := "[{\"submitted_at\":\"2026-12-02T10:00:00Z\",\"id\":445,\"user\":{\"login\":\"carol\"},\"body\":\"one\"}," +
 			"{\"submitted_at\":\"2026-12-02T11:00:00Z\",\"id\":446,\"user\":{\"login\":\"alice\"},\"body\":\"two\"}]"
 		writeStubData(t, data, "reviews-7", rows)
-		want := "queue: PR #7 — 2 new human comments, handled at the next pass"
+		want := "queue: PR #7 — 2 new human comments, handled at the next pass · n/a"
+		if got := prStatusLine(e, "mlhamel/factory", 7); got != want {
+			t.Fatalf("\n got %q\nwant %q", got, want)
+		}
+	})
+
+	t.Run("caught up with a closing issue's progress", func(t *testing.T) {
+		e, data := reviewQueryEnv(t)
+		writeStubData(t, data, "body-42", "- [x] a\n- [x] b\n- [x] c\n- [ ] d\n")
+		want := "queue: PR #7 — caught up · 75% (3/4 criteria)"
 		if got := prStatusLine(e, "mlhamel/factory", 7); got != want {
 			t.Fatalf("\n got %q\nwant %q", got, want)
 		}
@@ -560,7 +572,7 @@ func TestPrStatusLine(t *testing.T) {
 		e, data := reviewQueryEnv(t)
 		writeStubData(t, data, "reviews-7", reviewRow("2026-12-02T08:00:00Z", "carol", "older than the watermark"))
 		writeReviewState(t, e.ReviewStateFile, "7", "2026-12-02T09:00:00Z")
-		want := "queue: PR #7 — caught up"
+		want := "queue: PR #7 — caught up · n/a"
 		if got := prStatusLine(e, "mlhamel/factory", 7); got != want {
 			t.Fatalf("\n got %q\nwant %q", got, want)
 		}
@@ -571,7 +583,7 @@ func TestPrStatusLine(t *testing.T) {
 		writeStubData(t, data, "reviews-7", reviewRow("2026-12-02T10:00:00Z", "carol", "fresh"))
 		writeReviewState(t, e.ReviewStateFile, "7", "2026-12-02T10:00:00Z")
 		writeLogFile(t, e.LogDir, "issue-7-20261202-120000-review.log", time.Time{})
-		want := "queue: PR #7 — caught up (last review session 12:00)"
+		want := "queue: PR #7 — caught up (last review session 12:00) · n/a"
 		if got := prStatusLine(e, "mlhamel/factory", 7); got != want {
 			t.Fatalf("\n got %q\nwant %q", got, want)
 		}
@@ -581,7 +593,7 @@ func TestPrStatusLine(t *testing.T) {
 		e, data := reviewQueryEnv(t)
 		writeStubData(t, data, "reviews-7",
 			`[{"submitted_at":"2026-12-02T10:00:00Z","id":445,"user":{"login":"mlhamel-openhands-agent[bot]"},"body":"mine"}]`)
-		want := "queue: PR #7 — caught up"
+		want := "queue: PR #7 — caught up · n/a"
 		if got := prStatusLine(e, "mlhamel/factory", 7); got != want {
 			t.Fatalf("\n got %q\nwant %q", got, want)
 		}
@@ -591,7 +603,7 @@ func TestPrStatusLine(t *testing.T) {
 		e, data := reviewQueryEnv(t)
 		stubPgrep(t, e.RepoDir)
 		writeStubData(t, data, "live-7", "1\n")
-		want := "queue: PR #7 — review in progress"
+		want := "queue: PR #7 — review in progress · n/a"
 		if got := prStatusLine(e, "mlhamel/factory", 7); got != want {
 			t.Fatalf("\n got %q\nwant %q", got, want)
 		}
@@ -639,9 +651,9 @@ func TestStatusWithPrLines(t *testing.T) {
 	want := "queue: timer active, last run success\n" +
 		"queue: next pass at 10:25 (in 2 min)\n" +
 		"queue: 0 ready, 0 working, 0 blocked\n" +
-		"queue: PR #7 — 1 new human comment, handled at the next pass\n" +
-		"queue: PR #8 — caught up\n" +
-		"queue: PR #9 — review in progress\n" +
+		"queue: PR #7 — 1 new human comment, handled at the next pass · n/a\n" +
+		"queue: PR #8 — caught up · n/a\n" +
+		"queue: PR #9 — review in progress · n/a\n" +
 		"queue: running (a pass every 5 minutes)\n"
 	if out != want {
 		t.Fatalf("output mismatch:\nwant:\n%s\ngot:\n%s", want, out)
