@@ -4,7 +4,7 @@ These rules apply to every session, on every project. Keep this file lean.
 
 ## Working style
 
-- Plan first, then build. For anything non-trivial, load the `planning` skill and follow it: plan in the task tracker, then wait for my approval before building.
+- Plan first, then build. For anything non-trivial, load the `planning` skill and follow it: plan in the task tracker, then wait for my approval before building. Attended sessions always wait; sessions driven by the agent task-queue drainer are the exception — see the planning skill's headless-queue clause.
 - Show me diffs before committing. Never commit unless I explicitly ask.
 - Ship via PRs: put work on a dated topic branch (`<type>/<slug>-<YYYY-MM-DD>`); pushing
   the branch and opening the PR (`gh pr create`) is part of shipping when I ask to ship —

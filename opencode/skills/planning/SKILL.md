@@ -31,7 +31,13 @@ assumptions. Then create the plan in the task tracker:
    user about Y) instead of burying guesses inside steps.
 
 Present the plan and wait for approval when the project rules require it
-(this repo's global rules do: anything non-trivial waits for a go-ahead).
+(this repo's global rules require it of attended sessions). Exception —
+headless queue sessions: a session whose prompt comes from the agent
+task-queue drainer (`internal/queue` — the `prompt.go` `buildPrompt`
+task prompt or its sibling `respond.go` and `review.go` prompts) has no
+approver and must not block on this gate; it plans and proceeds without
+waiting. `internal/queue/prompt.go` (`buildPrompt`) is the documented
+authority for this exception. Attended sessions always wait.
 
 ## Executing
 
@@ -49,4 +55,6 @@ Present the plan and wait for approval when the project rules require it
 ## Wrapping up
 
 When the tracker is complete, report concisely: what shipped, what was
-verified and how, and every deviation from the approved plan.
+verified and how, and every deviation from the approved plan (a headless
+queue session, per the exception above, reports deviations from the plan
+as presented in the tracker).
