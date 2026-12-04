@@ -1,8 +1,29 @@
-# Per-command help, one @cmd:<name> section per dispatched verb: the
+# Per-command help, one @cmd:<name> section per dispatched verb (plus
+# the top-level `factory setup`, dispatched in cmd/factory/main.go and
+# outside runQueue's verb set): the
 # first line is the `usage:` synopsis dieError prints under a
 # rejection, the body is what `<cmd> --help`/`-h` shows (exit 0).
 # Byte-identical to the shell drainer's sections (opencode/queue.sh)
 # except for the binary prefix and the Go-only --watch flags.
+
+# @cmd:setup-begin
+# usage: factory setup [--tooling-repo owner/repo] [--no-install]
+#
+# Seed a workspace repo with the full agent task queue tooling, in one
+# idempotent pass — every step reports created / already present /
+# skipped: the five queue labels (agent-ready, agent-working,
+# agent-done, needs-human, needs-triage), the agent-task issue
+# template (.github/ISSUE_TEMPLATE/agent-task.md — an existing one is
+# never overwritten) and the `## Tooling boundary` section in
+# AGENTS.md (project defects go here as agent tasks; factory tooling
+# defects go to the tooling repo). Unless --no-install, it then wires
+# the drainer units exactly like `factory queue install`.
+# arguments: --tooling-repo owner/repo — tooling repo named in the
+#   boundary text (default mlhamel/factory); --no-install — skip the
+#   drainer units, add them later with `factory queue install`
+# env: QUEUE_REPO, QUEUE_REPO_DIR, QUEUE_GH_APP_TOKEN
+# example: factory setup
+# @cmd:setup-end
 
 # @cmd:run-begin
 # usage: factory queue run

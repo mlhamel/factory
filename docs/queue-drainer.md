@@ -61,6 +61,41 @@ repo it manages, and `status`/`uninstall` operate on that same
 instance. The shell script's `install`/`uninstall` print a pointer to
 the Go installer instead.
 
+## Seed a workspace repo (setup)
+
+`factory setup` prepares another repo for the drainer in one
+idempotent run — the first target was the game repo
+(`mlhamel/second-velocity`). It works on the resolved repo
+(`QUEUE_REPO` or the invoking checkout's origin remote) and seeds, in
+order:
+
+1. Prerequisite check — `gh` ≥ 2.103.0 and the `gh-app-token`
+   helper on `PATH`, same as `factory queue install`; then a
+   fail-fast probe that the GitHub App token can actually reach
+   `<owner>/<repo>` (`gh repo view`) before anything is written.
+2. The five queue labels — `agent-ready`, `agent-working`,
+   `agent-done`, `needs-human`, `needs-triage` — created with the
+   colors/descriptions kept in sync with `.github/labels.yml`;
+   labels that already exist are left alone.
+3. A `## Tooling boundary` section in the repo's `AGENTS.md` —
+   appended when the file exists, created otherwise, never
+   rewritten; it tells agents where this factory checkout lives and
+   to route new work through `needs-triage`.
+4. The `agent-task` issue template, copied from the copy embedded
+   in the binary (`internal/queue/templates/agent-task.md`, kept in
+   sync with `.github/ISSUE_TEMPLATE/agent-task.md`); a template
+   that already exists is never clobbered.
+5. The drainer install — the exact same path as
+   `factory queue install`, unless `--no-install`.
+
+Each step reports `created`, `already present` or `skipped`, so a
+second run changes nothing. Flags: `--tooling-repo owner/repo`
+(selects which repo the `AGENTS.md` boundary text names; default
+`mlhamel/factory`) and `--no-install` (seed only — add the drainer
+later with `factory queue install`). The signal responder is
+deliberately out of scope: it stays an opt-in via
+`factory queue respond-install`.
+
 ## Per-repo state
 
 Drain state is scoped to the repo — everything lives under

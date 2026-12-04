@@ -9,9 +9,11 @@ import (
 	"github.com/mlhamel/factory/internal/queue"
 )
 
-const topUsage = "usage: factory {queue} [-h|--help]\n" +
+const topUsage = "usage: factory {setup|queue} [-h|--help]\n" +
+	"       factory setup [--tooling-repo owner/repo] [--no-install]\n" +
 	"       factory queue {run|review|resume|install|status|list|logs|show|uninstall|clean} [--help]\n" +
 	"       factory queue {respond|respond-install|respond-status|respond-uninstall} [--help]\n" +
+	"try 'factory setup --help' to seed a repo with the queue tooling\n" +
 	"try 'factory queue --help' for the agent task queue drainer\n"
 
 func dieStderr(err error) string {
@@ -29,6 +31,38 @@ var watchRun = func(spec queue.WatchSpec) (string, string, int) {
 		return "", dieStderr(err), 1
 	}
 	return "", "", code
+}
+
+func runSetup(e *queue.Env, args []string) (string, string, int) {
+	opts := queue.SetupOptions{}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "-h" || a == "--help" {
+			return queue.CommandHelp("setup"), "", 0
+		}
+		if a == "--no-install" {
+			opts.NoInstall = true
+			continue
+		}
+		if a == "--tooling-repo" {
+			if i+1 >= len(args) {
+				return "", dieStderr(queue.ArgError("setup", "setup: --tooling-repo requires a value")), 1
+			}
+			opts.ToolingRepo = args[i+1]
+			i++
+			continue
+		}
+		if v, ok := strings.CutPrefix(a, "--tooling-repo="); ok {
+			opts.ToolingRepo = v
+			continue
+		}
+		return "", dieStderr(queue.ArgError("setup", fmt.Sprintf("setup: unknown argument %q", a))), 1
+	}
+	out, hint, err := queue.Setup(e, opts)
+	if err != nil {
+		return "", dieStderr(err), 1
+	}
+	return out, hint, 0
 }
 
 func runLogs(e *queue.Env, args []string) (string, string, int) {
@@ -261,6 +295,8 @@ func Run(argv []string, self string, e *queue.Env) (string, string, int) {
 		cmd = argv[0]
 	}
 	switch cmd {
+	case "setup":
+		return runSetup(e, argv[1:])
 	case "queue":
 		return runQueue(e, argv[1:], self)
 	case "-h", "--help":
