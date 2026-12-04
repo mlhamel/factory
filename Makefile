@@ -21,7 +21,7 @@ endif
 
 .DEFAULT_GOAL := help
 
-.PHONY: show-banner help unit test lint build clean install \
+.PHONY: show-banner help unit test ci-go-test lint build clean install \
         openhands openhands-up openhands-down openhands-status openhands-restart \
         openhands-migrate-state openhands-migrate-workspace openhands-help \
         web web-install web-status web-uninstall \
@@ -61,6 +61,25 @@ test: ## full suite: node tests (plugins, eval, profiles) + shell suite + go tes
 	node --test test/profiles/*.test.js
 	bash test/shell/unit.sh
 	bash test/shell/run.sh
+	$(MAKE) --no-print-directory ci-go-test
+
+# The CI runner env differs from a dev box in two ways that have each
+# hidden a red suite behind a green one (#248, #251): the runner
+# exports the XDG_* vars — so code deriving startup dirs from HOME
+# via the XDG fallbacks resolves elsewhere — and its PATH carries no
+# home-local bin dirs (no ~/.local/bin opencode, gh, gh-app-token).
+# This target runs the Go suite in a runner-shaped environment: pass
+# it to any Go change before pushing.
+ci-go-test: ## run go test ./... the way the CI runner env does (XDG_* set, home dirs scrubbed from PATH)
+	@scrub=/usr/local/go/bin:$$(printf '%s\n' "$$PATH" | tr ':' '\n' | grep -v "^$${HOME:-/nonexistent}/" | paste -sd:); \
+	export PATH="$$scrub"; \
+	export XDG_CONFIG_HOME="$${XDG_CONFIG_HOME:-$$HOME/.config}"; \
+	export XDG_CACHE_HOME="$${XDG_CACHE_HOME:-$$HOME/.cache}"; \
+	export XDG_DATA_HOME="$${XDG_DATA_HOME:-$$HOME/.local/share}"; \
+	export XDG_STATE_HOME="$${XDG_STATE_HOME:-$$HOME/.local/state}"; \
+	echo "runner-em env: PATH=$$PATH"; \
+	echo "runner-em env: XDG_CONFIG_HOME=$$XDG_CONFIG_HOME"; \
+	echo "runner-em env: go = $$(command -v go) ($$(go env GOVERSION))"; \
 	go test ./...
 
 # Local parity with the go job in .github/workflows/lint.yml: prek has no

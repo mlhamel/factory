@@ -25,5 +25,9 @@ the `/usr/local` defaults for sudo-less installs).
 ## Tests and lint
 
 - `make test` — full suite: node tests (plugins, eval, profiles), shell
-  suite and Go tests.
+  suite and Go tests. Its Go phase runs under the CI runner env
+  (`ci-go-test`: the `XDG_*` vars set, home-local bins scrubbed from
+  `PATH`) so a suite that only passes on the dev box — a binary leaked
+  from `~/.local/bin`, an XDG-redirected state dir — goes red locally,
+  not in the PR's CI (#248, #251).
 - `make lint` — gofmt check + go vet (parity with the CI go job).
