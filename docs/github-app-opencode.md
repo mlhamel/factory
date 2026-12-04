@@ -10,7 +10,11 @@ Merging stays the human's action, always.
 
 Create the App in the GitHub UI and install it on selected repos — the
 exact steps are in `openhands/README.md`, section "GitHub App
-(optional)". If OpenHands is already wired on this machine, the App, the
+(optional)". Give the App the factory's pixel icon as its logo:
+`assets/github-app-icon.svg` is the source (the console banner's F, gold
+on dark iron with copper rivets). GitHub's logo upload takes a PNG, so
+render one from the SVG at 1024×1024 first and upload that in the App's
+settings. If OpenHands is already wired on this machine, the App, the
 key (`~/.config/openhands/github-app.pem`, mode 600) and the App ID
 (`~/.config/openhands/github-app.conf`) already exist: skip straight to
 the install below.
