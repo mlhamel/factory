@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/mlhamel/factory/internal/banner"
 	"github.com/mlhamel/factory/internal/queue"
 )
 
@@ -32,6 +33,8 @@ var watchRun = func(spec queue.WatchSpec) (string, string, int) {
 	}
 	return "", "", code
 }
+
+var showSign = banner.Sign
 
 func runSetup(e *queue.Env, args []string) (string, string, int) {
 	opts := queue.SetupOptions{}
@@ -302,7 +305,7 @@ func Run(argv []string, self string, e *queue.Env) (string, string, int) {
 	case "-h", "--help":
 		return topUsage, "", 0
 	case "":
-		return topUsage, "", 2
+		return showSign(os.Stdout) + topUsage, "", 2
 	default:
 		return "", topUsage, 2
 	}
