@@ -25,25 +25,13 @@ var knownVerbs = []string{
 	"respond-uninstall",
 }
 
-var movedVerbs = map[string]bool{
-	"install":           true,
-	"uninstall":         true,
-	"respond-install":   true,
-	"respond-uninstall": true,
-}
-
 func wantUsage(cmd string) string {
 	return "usage: factory queue " + cmd
 }
 
 func TestCommandHelpPerVerb(t *testing.T) {
 	for _, cmd := range knownVerbs {
-		env := []string{wantUsage(cmd), "arguments:", "example:"}
-		if !movedVerbs[cmd] {
-			env = append(env, "env:")
-		} else {
-			env = append(env, "make target:")
-		}
+		env := []string{wantUsage(cmd), "arguments:", "env:", "example:"}
 		help := CommandHelp(cmd)
 		if help == "" {
 			t.Fatalf("%s: no help section in help-cmds.txt", cmd)
