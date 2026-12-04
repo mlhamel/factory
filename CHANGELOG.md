@@ -9,6 +9,13 @@ reference the committing hash, newest commit first within a section.
 
 ## 2026-12-03
 
+- `b5956e2` — Renamed the queue drainer to `factory queue` everywhere: the
+  subcommand, `QUEUE_*` env vars, `opencode-queue@<slug>` systemd units, the
+  state root `~/.local/share/factory/queue/<slug>` and the `opencode/queue.sh`
+  shell fallback (was `queue-drain.sh`); deleted the `make queue-*` wrappers and
+  added `make install`; bare `factory queue` now prints status + list; install
+  migrates live state, env files and units in place.
+
 - `65729f1` — Align agent guidance with sandbox reality for headless sessions:
   document that `/tmp/opencode/` reads and writes are allowed, that one
   `rm`-shaped deny in a compound shell command denies the whole line, and the
