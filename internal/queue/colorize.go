@@ -6,6 +6,8 @@ import (
 	"os"
 	"regexp"
 	"strings"
+
+	"github.com/mlhamel/factory/internal/term"
 )
 
 const (
@@ -37,7 +39,7 @@ var (
 // the Issue Artifact upload never pass through here, so they stay plain.
 // Package var so tests can force the palette on a non-TTY writer.
 var logColorsFor = func(w io.Writer) logPalette {
-	return logColors(isTerminal(w))
+	return logColors(term.IsTerminal(w))
 }
 
 func logColors(enabled bool) logPalette {

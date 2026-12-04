@@ -10,6 +10,8 @@ import (
 	"io"
 	"os"
 	"strings"
+
+	"github.com/mlhamel/factory/internal/term"
 )
 
 // The sign glyphs, column-major: glyphs[letter*6+row] holds the row of that
@@ -31,7 +33,7 @@ var glyphs = []string{
 var lit = [...]int{220, 214, 178, 173, 137, 124, 240}
 
 // isTTY is the terminal probe behind the gate, split out so tests pin it.
-var isTTY = func(w io.Writer) bool { return isTerminal(w) }
+var isTTY = func(w io.Writer) bool { return term.IsTerminal(w) }
 
 // Sign renders the factory sign for the sink w: the six glyph rows in the
 // lit palette plus the gray tagline — when w is an interactive TTY and

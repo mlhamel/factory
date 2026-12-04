@@ -227,32 +227,6 @@ func TestWatchExitCodePassthrough(t *testing.T) {
 	}
 }
 
-func TestIsTerminal(t *testing.T) {
-	var buf bytes.Buffer
-	if isTerminal(&buf) {
-		t.Fatalf("buffer must not count as a terminal")
-	}
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer r.Close()
-	defer w.Close()
-	if isTerminal(w) {
-		t.Fatalf("pipe must not count as a terminal")
-	}
-	if runtime.GOOS == "linux" {
-		devnull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer devnull.Close()
-		if isTerminal(devnull) {
-			t.Fatalf("/dev/null must not count as a terminal")
-		}
-	}
-}
-
 func TestWatchSignalDuringRenderQuitsQuietly(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("self-signalling is unix-only")
