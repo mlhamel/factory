@@ -2310,6 +2310,145 @@ case_banner_make_help() {
   finish_case
 }
 
+# --- cmd/factory Go sign e2e --------------------------------------------------
+#
+# The banner * cases drive banner.sh; these drive the Go binary's
+# (internal/banner) sign through the real cmd/factory build so the
+# showSign(os.Stdout) + topUsage wiring in main.go's bare-invocation branch
+# cannot drift silently. The gate's Go unit tests stub isTTY; here the real
+# terminal probe runs under script(1) (see require_ptty) or with stdout
+# piped, so only genuine TTY/NO_COLOR behavior passes. The pty shapes the
+# assertable bytes: script merges stdout+stderr, so a stderr-only claim
+# (unknown verb) redirects stderr into a file inside the pty, and every
+# byte-compare strips the pty's CR line endings first (verified matrix from
+# the #202/#215 sessions: 7 ESC-bearing lines, 18 hits of `38;5;2..`, usage
+# right after the tagline). Embedding CASE_HOME paths inside the `script -c`
+# strings is safe because CASE_HOME is a bare mktemp path: no spaces,
+# metacharacters or quotes. The ESC/palette counts double as a regression
+# lock on the #202 steampunk palette: they break the moment a glyph color
+# code changes.
+
+require_gobuild() {
+  # The cases build ./cmd/factory like the Makefile does. No go toolchain
+  # at all means the cases skip instead of failing spuriously; a present
+  # but broken toolchain still fails the build loudly (a wrong version
+  # against go.mod is a real failure, not a missing prerequisite).
+  if [ -x /usr/local/go/bin/go ] || command -v go >/dev/null 2>&1; then
+    return 0
+  fi
+  echo "SKIP: no go toolchain; factory-sign cases require building cmd/factory"
+  return 125
+}
+
+build_factory() {
+  # Builds ./cmd/factory like the Makefile's build rule; the subshell is
+  # the last command, so the build's exit status is the function's —
+  # callers must check_rc it immediately.
+  local go out="$1"
+  if [ -x /usr/local/go/bin/go ]; then
+    go=/usr/local/go/bin/go
+  else
+    go="$(command -v go)"
+  fi
+  ( cd "${ROOT}" && CGO_ENABLED=0 "${go}" build -trimpath -o "${out}" ./cmd/factory )
+}
+
+check_zero_esc() {
+  local file="$1" desc="$2" count
+  count="$(grep -c "$(printf '\033')" "${file}")"
+  if [ "${count}" -eq 0 ]; then
+    return 0
+  fi
+  echo "  FAIL: ${desc} (want zero ANSI escapes, got ${count} lines)" >&2
+  CASE_FAILED=1
+}
+
+check_count() {
+  local file="$1" re="$2" options="$3" want="$4" desc="$5" got
+  if [ "${options}" = "-o" ]; then
+    got="$(grep -oE -- "${re}" "${file}" | awk '{ n += 1 } END { print n + 0 }')"
+  else
+    got="$(grep -cE -- "${re}" "${file}")"
+  fi
+  if [ "${got}" = "${want}" ]; then
+    return 0
+  fi
+  echo "  FAIL: ${desc} (want ${want}, got ${got})" >&2
+  CASE_FAILED=1
+}
+
+case_factory_sign_plain() {
+  new_case
+  require_gobuild
+  build_factory "${CASE_HOME}/factory"
+  check_rc 0 "$?" "cmd/factory builds"
+  # Bare invocation with stdout captured: the sign is suppressed and stdout
+  # carries exactly the plain topUsage text — byte-identical to `factory -h`.
+  "${CASE_HOME}/factory" > "${CASE_HOME}/bare.out" 2> "${CASE_HOME}/bare.err"
+  check_rc 2 "$?" "bare invocation exits 2 with stdout captured"
+  check_empty "${CASE_HOME}/bare.err" "bare invocation writes nothing to stderr"
+  check_not_contains "${CASE_HOME}/bare.out" "agent canvas" "captured bare invocation renders no sign"
+  "${CASE_HOME}/factory" -h > "${CASE_HOME}/help.out" 2> "${CASE_HOME}/help.err"
+  check_rc 0 "$?" "-h exits 0 with stdout captured"
+  if cmp -s "${CASE_HOME}/bare.out" "${CASE_HOME}/help.out"; then
+    :
+  else
+    echo "  FAIL: captured bare output is not the plain topUsage (-h) text" >&2
+    CASE_FAILED=1
+  fi
+  finish_case
+}
+
+case_factory_sign_pty() {
+  new_case
+  require_ptty
+  require_gobuild
+  build_factory "${CASE_HOME}/factory"
+  check_rc 0 "$?" "cmd/factory builds"
+  # Bare invocation on a real pty: terminal probe runs for true, so the
+  # 6 glyph rows plus the tagline carry escapes, the plain usage follows
+  # the tagline, and the process keeps its routing exit 2.
+  script -qec "\"${CASE_HOME}/factory\"" /dev/null > "${CASE_HOME}/bare.raw"
+  check_rc 2 "$?" "bare invocation exits 2 on a pty"
+  tr -d '\r' < "${CASE_HOME}/bare.raw" > "${CASE_HOME}/bare.log"
+  check_contains "${CASE_HOME}/bare.log" "agent canvas" "the sign renders on a pty"
+  check_line_order "${CASE_HOME}/bare.log" "agent canvas" "usage: factory {setup|queue}" "plain usage follows the tagline"
+  # #202 verification matrix: 7 ESC-bearing lines (6 glyph rows + tagline,
+  # the tagline's 90m carries no 38;5), all 6 glyph rows in the 38;5 palette,
+  # and 18 hits of 38;5;2.. (f/a/y at 220/214/240 match the 2.. prefix, the
+  # other four letters start with 1 — so exactly 3 per row x 6 rows).
+  check_count "${CASE_HOME}/bare.log" "$(printf '\033')" "" 7 "6 glyph rows + tagline carry escapes"
+  check_count "${CASE_HOME}/bare.log" '38;5;' "" 6 "exactly the 6 glyph rows use the 38;5 palette"
+  check_count "${CASE_HOME}/bare.log" '38;5;2..' "-o" 18 "f/a/y warm codes hit 18 times across 6 rows"
+  # `factory -h` is the yardstick for plainness: usage without the sign,
+  # exit 0, zero escapes even when stdout is a pty.
+  script -qec "\"${CASE_HOME}/factory\" -h" /dev/null > "${CASE_HOME}/help.raw"
+  check_rc 0 "$?" "-h exits 0 on a pty"
+  tr -d '\r' < "${CASE_HOME}/help.raw" > "${CASE_HOME}/help.log"
+  check_contains "${CASE_HOME}/help.log" "usage: factory {setup|queue}" "-h prints the usage"
+  check_zero_esc "${CASE_HOME}/help.log" "-h on a pty stays plain"
+  # NO_COLOR=1 on a pty: the gate closes and stdout is the plain topUsage
+  # again — byte-identical to the -h output once the pty CRs are stripped.
+  script -qec "NO_COLOR=1 \"${CASE_HOME}/factory\"" /dev/null > "${CASE_HOME}/nocolor.raw"
+  check_rc 2 "$?" "NO_COLOR=1 bare invocation exits 2 on a pty"
+  tr -d '\r' < "${CASE_HOME}/nocolor.raw" > "${CASE_HOME}/nocolor.log"
+  check_zero_esc "${CASE_HOME}/nocolor.log" "NO_COLOR suppresses the sign on a pty"
+  if cmp -s "${CASE_HOME}/nocolor.log" "${CASE_HOME}/help.log"; then
+    :
+  else
+    echo "  FAIL: NO_COLOR bare output is not the plain topUsage (-h) text" >&2
+    CASE_FAILED=1
+  fi
+  # Unknown verb: usage lands on stderr (redirected out of the pty so it is
+  # assertable); stdout stays empty — a wrongly rendered sign would show.
+  script -qec "\"${CASE_HOME}/factory\" bogus 2>\"${CASE_HOME}/bogus.err\"" /dev/null > "${CASE_HOME}/bogus.raw"
+  check_rc 2 "$?" "unknown verb exits 2 on a pty"
+  check_empty "${CASE_HOME}/bogus.raw" "unknown verb renders nothing on pty stdout"
+  check_contains "${CASE_HOME}/bogus.err" "usage: factory {setup|queue}" "unknown verb prints usage on stderr"
+  check_not_contains "${CASE_HOME}/bogus.err" "agent canvas" "no sign on stderr"
+  finish_case
+}
+
 # --- sync cases (sync.sh / make sync) ---------------------------------------
 
 case_sync_all_aligned() {
@@ -4756,6 +4895,9 @@ run_case "banner-tty-renders" case_banner_tty_renders
 run_case "banner-steampunk-palette" case_banner_steampunk_palette
 run_case "banner-guard-shows-once" case_banner_guard_shows_once
 run_case "banner-make-help" case_banner_make_help
+
+run_case "factory-sign-plain" case_factory_sign_plain
+run_case "factory-sign-pty" case_factory_sign_pty
 
 run_case "sync-all-aligned" case_sync_all_aligned
 run_case "sync-opencode-drift" case_sync_opencode_drift
