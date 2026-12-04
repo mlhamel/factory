@@ -50,6 +50,22 @@ itself. Park those or split them until they fit the shape above.
 The human triages: an issue becomes `agent-ready` only when its
 template is filled in and the task fits the shape above.
 
+**Splitting large issues (V1).** A queue session that claims a
+large issue does not grind through it in one long session: it first
+judges whether the issue is small enough to do directly or should be
+split first — splitting when it is multi-part, touches several
+crates/modules, has several independently verifiable acceptance
+criteria, or needs a long build/test cycle. Splitting files small,
+independently testable sub-issues from the agent-task template (each
+with its own acceptance criteria including the subset-test rule —
+targeted subset green locally, full suite green in CI), links them
+from the parent, records sibling dependencies as `blocked by #N`, and
+files them with `needs-triage` only. The parent is closed with a
+comment listing the sub-issues; triage then orders the sub-issues
+(blockers first) and labels them `agent-ready`. V1 is prompt-level
+(`internal/queue/prompt.go`); no drainer dependency awareness. See
+`docs/issue-splitting.md`.
+
 ## Pickup (stage 1, manual)
 
 1. List the queue: `gh issue list --label agent-ready` (or the
@@ -242,6 +258,13 @@ dump), then swaps the label to `agent-done`; the drainer then checks
 that an open PR closing the issue exists, and labels `needs-human`
 when the session fails, times out, or finishes without a PR. Install
 and operate: `docs/queue-drainer.md`.
+
+A session that **splits** a large issue (see "Splitting large issues"
+above and `docs/issue-splitting.md`) opens no PR on the parent: it
+closes the parent with a comment listing the sub-issues. V1 is
+prompt-level with no drainer change, so the no-PR check above can
+still label a split parent `needs-human`; the closed parent is not
+re-picked and triage can clear the label.
 
 Every queue verdict names its target: each `factory queue <verb>`
 output opens with the resolved repo and checkout —

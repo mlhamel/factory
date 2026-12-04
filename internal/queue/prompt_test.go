@@ -97,3 +97,87 @@ func TestBuildPromptReflection(t *testing.T) {
 		t.Errorf("summary comment rule must be posted after the reflection issues exist")
 	}
 }
+
+func TestBuildPromptSplitFirst(t *testing.T) {
+	env := &Env{Labels: Labels{Ready: "r-ready", Working: "q-working", Done: "q-done", NeedsHuman: "q-human", Triage: "zz-triage"}}
+	got := buildPrompt(env, "acme/widgets", "7", "the issue body")
+
+	splitCheck := strings.Index(got, "Split check first")
+	branch := strings.Index(got, "dated topic branch")
+	planning := strings.Index(got, "Load the planning skill")
+	whenSplitting := strings.Index(got, "When splitting")
+	parentEnd := strings.Index(got, "Parent end state after a split")
+	if splitCheck < 0 || branch < 0 || planning < 0 || whenSplitting < 0 || parentEnd < 0 {
+		t.Fatalf("split rules missing (split check %d, branch %d, planning %d, when splitting %d, parent end %d)", splitCheck, branch, planning, whenSplitting, parentEnd)
+	}
+	// The split check runs first, at pickup, before any branch or planning.
+	if !(splitCheck < branch && splitCheck < planning && splitCheck < whenSplitting && whenSplitting < parentEnd) {
+		t.Fatalf("split check must come first (split check %d, branch %d, planning %d, when splitting %d, parent end %d)", splitCheck, branch, planning, whenSplitting, parentEnd)
+	}
+
+	want := []string{
+		// Judge small-enough-to-do-directly vs split-first; criteria documented.
+		"judge whether this issue is small enough to do directly in this session or should be split first",
+		"not multi-part",
+		"touches one module",
+		"few independently verifiable acceptance criteria",
+		"short build/test",
+		"the issue is multi-part",
+		"it touches several crates/modules",
+		"it has several acceptance criteria that are independently verifiable",
+		"verification needs a long build/test cycle",
+		"When unsure, prefer splitting",
+		// Coordination with #169 and #261; no double-filing.
+		"sequential-queue counterpart of #169's partition-into-independent-chunks thinking",
+		"distinct from #261 PO review",
+		"splitting never double-files with either",
+		// Splitting procedure.
+		"split first and do no other work this session",
+		"no pull request on the parent",
+		// Sub-issues from the agent-task template, in the same repo.
+		"agent-task template",
+		".github/ISSUE_TEMPLATE/agent-task.md",
+		"Context, Task, Acceptance criteria, Constraints, Out of scope",
+		"gh-app-token gh issue create --repo acme/widgets --label zz-triage",
+		// No duplicates.
+		"check existing open issues first",
+		// Small + independently testable + own acceptance criteria + subset-test rule.
+		"Each sub-issue is small and independently testable",
+		"its own acceptance criteria that can be checked on its own",
+		"merged alone it keeps everything green",
+		"include the subset-test rule",
+		"targeted subset green locally; full suite green in CI",
+		// Dependencies: blocked by #N, triage ordering, no drainer awareness in V1.
+		"record them in the sub-issue body as blocked by #N",
+		"create blockers first",
+		"No drainer dependency awareness in V1",
+		"triage orders sub-issues (blockers first)",
+		"Triage can order because sub-issues are filed in dependency order and say blocked by #N",
+		// Triage label only; triage orders and labels agent-ready.
+		"File with the triage label only",
+		"never agent-ready",
+		"triage orders the sub-issues and labels them agent-ready",
+		// Linked from the parent: checklist in body or comment.
+		"Link from the parent",
+		"a checklist in the parent body or a comment listing every sub-issue",
+		// Parent end state after a split.
+		"close the parent with a comment listing the sub-issues",
+		"its purpose is fulfilled by the split; the children are the trackable work",
+		"Remove q-working",
+		"do NOT apply q-done",
+		"no pull request is opened on the parent for a split",
+		// V1 prompt-level, no drainer change; drainer no-PR note honest; V2.
+		"V1 is prompt-level with no drainer change",
+		"q-human applied by the drainer because no open PR with Closes #7 exists",
+		"not re-picked",
+		"drainer awareness of splits is V2",
+	}
+	for _, w := range want {
+		if !strings.Contains(got, w) {
+			t.Errorf("prompt missing %q", w)
+		}
+	}
+	if strings.Contains(got, "{{") {
+		t.Errorf("prompt still carries an unresolved placeholder: %q", got[strings.Index(got, "{{"):strings.Index(got, "{{")+20])
+	}
+}
