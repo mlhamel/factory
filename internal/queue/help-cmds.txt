@@ -37,6 +37,7 @@
 # queue PRs onto master and reaps stuck claims. This is what the
 # systemd timer runs.
 # arguments: none — any argument is rejected
+# flags: --repo owner/repo --dir path — point at another repo or checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR overrides)
 # env: QUEUE_REPO, QUEUE_REPO_DIR, QUEUE_TIMEOUT_SECONDS,
 #   QUEUE_MODEL, QUEUE_LOCK_FILE, QUEUE_LOG_DIR,
 #   QUEUE_GH_APP_TOKEN
@@ -52,6 +53,7 @@
 # the listen pass, a manual review reprocesses every human input on
 # the PR, not just the newest.
 # arguments: <PR-number> — required
+# flags: --repo owner/repo --dir path — point at another repo or checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR overrides)
 # env: QUEUE_MODEL, QUEUE_TIMEOUT_SECONDS, QUEUE_LOG_DIR,
 #   QUEUE_LOCK_FILE, QUEUE_GH_APP_TOKEN
 # example: factory queue review 42
@@ -70,6 +72,7 @@
 # arguments: <issue-number> — required; MESSAGE… — optional, becomes the note
 # options: --dry-run — print the planned label flip and the body edit
 #   (diff-style) and do nothing
+# flags: --repo owner/repo --dir path — point at another repo or checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR overrides)
 # env: QUEUE_REPO, QUEUE_LOG_DIR, QUEUE_GH_APP_TOKEN
 # example: factory queue resume 95 "rerun after the flaky e2e"
 # @cmd:resume-end
@@ -87,6 +90,7 @@
 # every run re-renders the units and regenerates the env file, so
 # edits are picked up by re-running.
 # arguments: none — extra arguments are ignored
+# flags: --repo owner/repo --dir path — point at another repo or checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR overrides)
 # env: QUEUE_REPO, QUEUE_REPO_DIR, QUEUE_GH_APP_TOKEN
 # example: factory queue install
 # @cmd:install-end
@@ -102,6 +106,7 @@
 #   report redraws every --watch-interval seconds until Ctrl-C;
 #   --watch-interval SECONDS sets the period (default 10, floored at
 #   2); without a terminal it degrades to one render
+# flags: --repo owner/repo --dir path — point at another repo or checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR overrides)
 # env: QUEUE_REPO, QUEUE_GH_APP_TOKEN
 # example: factory queue status --watch
 # @cmd:status-end
@@ -116,6 +121,7 @@
 #   report redraws every --watch-interval seconds until Ctrl-C;
 #   --watch-interval SECONDS sets the period (default 10, floored at
 #   2); without a terminal it degrades to one render
+# flags: --repo owner/repo --dir path — point at another repo or checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR overrides)
 # env: QUEUE_REPO, QUEUE_GH_APP_TOKEN
 # example: factory queue list --watch
 # @cmd:list-end
@@ -126,6 +132,7 @@
 # tail -f the newest agent session log, or the newest log for one
 # issue, piped through the shared colorizer; Ctrl-C to stop.
 # arguments: [issue-number] — optional; without it the newest log
+# flags: --repo owner/repo --dir path — point at another repo or checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR overrides)
 # env: QUEUE_LOG_DIR
 # example: factory queue logs 42
 # @cmd:logs-end
@@ -140,6 +147,7 @@
 #   report redraws every --watch-interval seconds until Ctrl-C;
 #   --watch-interval SECONDS sets the period (default 10, floored at
 #   2); without a terminal it degrades to one render
+# flags: --repo owner/repo --dir path — point at another repo or checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR overrides)
 # env: QUEUE_REPO, QUEUE_LOG_DIR, QUEUE_GH_APP_TOKEN
 # example: factory queue show 130
 # @cmd:show-end
@@ -153,6 +161,7 @@
 # daemon-reloads. Logs are kept; re-install with
 # `factory queue install`.
 # arguments: none — extra arguments are ignored
+# flags: --repo owner/repo --dir path — point at another repo or checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR overrides)
 # env: QUEUE_REPO, QUEUE_REPO_DIR, QUEUE_LOG_DIR
 # example: factory queue uninstall
 # @cmd:uninstall-end
@@ -166,6 +175,7 @@
 # reaps them to needs-human under the run pass's lock.
 # arguments: none — any argument is rejected
 # options: --apply — reap the stuck claims; the default only lists them
+# flags: --repo owner/repo --dir path — point at another repo or checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR overrides)
 # env: QUEUE_REAP_STALE_MINUTES, QUEUE_LOCK_FILE,
 #   QUEUE_GH_APP_TOKEN
 # example: factory queue clean --apply
@@ -183,6 +193,7 @@
 # options: --once — one pass (also the default); --watch — loop forever,
 #   sleeping QUEUE_WATCH_SECONDS (default 60, minimum 10) between
 #   passes
+# flags: --repo owner/repo --dir path — point at another repo or checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR overrides)
 # env: QUEUE_WATCH_SECONDS, QUEUE_REPO, QUEUE_LOG_DIR,
 #   QUEUE_GH_APP_TOKEN
 # example: factory queue respond --watch
@@ -201,6 +212,7 @@
 # touched. Idempotent like the install verb, with the same linger
 # hint.
 # arguments: none — extra arguments are ignored
+# flags: --repo owner/repo --dir path — point at another repo or checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR overrides)
 # env: QUEUE_REPO, QUEUE_REPO_DIR, QUEUE_WATCH_SECONDS,
 #   QUEUE_GH_APP_TOKEN
 # example: factory queue respond-install
@@ -212,6 +224,7 @@
 # The responder service state (report, always exit 0): whether the
 # opencode-queue-respond@<repo> unit is installed and active.
 # arguments: none — any argument is rejected
+# flags: --repo owner/repo --dir path — point at another repo or checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR overrides)
 # env: QUEUE_REPO
 # example: factory queue respond-status
 # @cmd:respond-status-end
@@ -225,6 +238,7 @@
 # are kept — re-add the responder with `factory queue
 # respond-install`.
 # arguments: none — extra arguments are ignored
+# flags: --repo owner/repo --dir path — point at another repo or checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR overrides)
 # env: QUEUE_REPO, QUEUE_REPO_DIR
 # example: factory queue respond-uninstall
 # @cmd:respond-uninstall-end

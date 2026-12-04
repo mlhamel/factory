@@ -243,6 +243,15 @@ that an open PR closing the issue exists, and labels `needs-human`
 when the session fails, times out, or finishes without a PR. Install
 and operate: `docs/queue-drainer.md`.
 
+Every queue verdict names its target: each `factory queue <verb>`
+output opens with the resolved repo and checkout —
+`queue: repo <owner/repo> · dir <path/to/repo>` — computed the same
+way the state root is, from the current checkout with the repo
+discovered via its `origin` remote (`QUEUE_REPO` and `QUEUE_REPO_DIR`
+override). Every verb also takes `--repo owner/repo` and `--dir path`
+as one-off flag overrides, so any command can be pointed at another
+repo or checkout without `cd` or env exports.
+
 ## Other repos
 
 The template and the labels copy over as-is: add

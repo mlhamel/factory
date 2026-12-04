@@ -1,0 +1,149 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/mlhamel/factory/internal/queue"
+)
+
+// stubTools wires the tools checkPrereqs probes plus an executable
+// token path: WithTarget rebuilds the Env from the environment, so the
+// target-flag tests pin every knob the rebuild re-derives.
+func stubTools(t *testing.T) {
+	t.Helper()
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	for _, tool := range []struct{ name, body string }{
+		{"gh", "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'gh version 2.103.1'; fi\nexit 0\n"},
+		{"opencode", "#!/bin/sh\nexit 0\n"},
+	} {
+		if err := os.WriteFile(filepath.Join(bin, tool.name), []byte(tool.body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	token := filepath.Join(bin, "gh-app-token")
+	if err := os.WriteFile(token, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("QUEUE_GH_APP_TOKEN", token)
+}
+
+func TestQueueRepoFlagOverridesEnv(t *testing.T) {
+	stubTools(t)
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, errMsg, code := Run([]string{"queue", "list", "--repo", "a/b"}, "factory", &queue.Env{Repo: "x/y"})
+	if code != 0 || errMsg != "" {
+		t.Fatalf("code %d stderr %q", code, errMsg)
+	}
+	want := "queue: repo a/b · dir " + cwd + "\nqueue list (a/b)\n"
+	if !strings.HasPrefix(out, want) {
+		t.Fatalf("stdout must open with the flag ctxLine and the flagged list header:\nwant prefix %q\ngot:  %q", want, out)
+	}
+}
+
+func TestQueueDirFlagTargetsAnotherCheckout(t *testing.T) {
+	stubTools(t)
+	dir := t.TempDir()
+	out, errMsg, code := Run([]string{"queue", "list", "--dir", dir}, "factory", &queue.Env{Repo: "x/y"})
+	if code != 1 {
+		t.Fatalf("exit code: want 1 (the dir has no origin to discover), got %d", code)
+	}
+	want := "queue: repo (unresolved) · dir " + dir + "\n"
+	if out != want {
+		t.Fatalf("stdout:\nwant: %q\ngot:  %q", want, out)
+	}
+	if !strings.Contains(errMsg, "cannot resolve the repo") {
+		t.Fatalf("stderr must name the missed discovery: %q", errMsg)
+	}
+}
+
+func TestQueueTargetFlagEqualsForms(t *testing.T) {
+	stubTools(t)
+	dir := t.TempDir()
+	out, errMsg, code := Run([]string{"queue", "list", "--repo=a/b", "--dir=" + dir}, "factory", &queue.Env{})
+	if code != 0 || errMsg != "" {
+		t.Fatalf("code %d stderr %q", code, errMsg)
+	}
+	want := "queue: repo a/b · dir " + dir + "\n"
+	if !strings.HasPrefix(out, want) {
+		t.Fatalf("stdout must open with the target line:\nwant prefix %q\ngot:  %q", want, out)
+	}
+}
+
+func TestQueueTargetFlagRequiresValue(t *testing.T) {
+	for _, tc := range []struct{ argv, hint string }{
+		{"--repo", "owner/repo"},
+		{"--dir", "path to the repo checkout"},
+	} {
+		out, errMsg, code := Run([]string{"queue", "list", tc.argv}, "factory", &queue.Env{})
+		if code != 1 {
+			t.Fatalf("%s: exit code: want 1, got %d", tc.argv, code)
+		}
+		want := "queue: flag " + tc.argv + " requires a value (" + tc.hint + ")\n" + queue.CommandUsage("list") + "\n"
+		if errMsg != want {
+			t.Fatalf("%s stderr:\nwant: %q\ngot:  %q", tc.argv, want, errMsg)
+		}
+		if out != ctxLine("") {
+			t.Fatalf("%s: stdout: want the context line, got %q", tc.argv, out)
+		}
+	}
+}
+
+func TestQueueShowPositionalSurvivesTargetFlags(t *testing.T) {
+	stubTools(t)
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, errMsg, code := Run([]string{"queue", "show", "--repo", "a/b", "7"}, "factory", &queue.Env{})
+	if code != 0 || errMsg != "" {
+		t.Fatalf("code %d stderr %q", code, errMsg)
+	}
+	if !strings.Contains(out, "queue show #7 (a/b)") {
+		t.Fatalf("stdout must open with the flagged show header:\n%s", out)
+	}
+	if !strings.HasPrefix(out, "queue: repo a/b · dir "+cwd+"\n") {
+		t.Fatalf("stdout must open with the context line:\n%s", out)
+	}
+}
+
+func TestQueueRunStreamsContextLineFirst(t *testing.T) {
+	dir := t.TempDir()
+	token := filepath.Join(dir, "gh-app-token")
+	if err := os.WriteFile(token, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	origFollow := follow
+	follow = nil
+	defer func() { follow = origFollow }()
+	buf := &bytes.Buffer{}
+	e := &queue.Env{
+		Progress: buf,
+		Repo:     "a/b",
+		RepoDir:  dir,
+		LockFile: filepath.Join(dir, "queue.lock"),
+		LogDir:   filepath.Join(dir, "logs"),
+		TokenBin: token,
+	}
+	out, errMsg, code := Run([]string{"queue", "run"}, "factory", e)
+	if code != 0 || errMsg != "" {
+		t.Fatalf("code %d stderr %q", code, errMsg)
+	}
+	skipWant := "queue: no origin remote in " + dir + " — skipping this pass\n" +
+		"queue: checkout not ready — skipping this pass\n"
+	if out != skipWant {
+		t.Fatalf("run output:\nwant: %q\ngot:  %q", skipWant, out)
+	}
+	got := buf.String()
+	want := "queue: repo a/b · dir " + dir + "\n"
+	if !strings.HasPrefix(got, want) {
+		t.Fatalf("the run progress must open with the context line naming the checkout:\nwant prefix %q\ngot:  %q", want, got)
+	}
+}

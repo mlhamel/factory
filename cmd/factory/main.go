@@ -68,15 +68,15 @@ func runSetup(e *queue.Env, args []string) (string, string, int) {
 	return out, hint, 0
 }
 
-func runLogs(e *queue.Env, args []string) (string, string, int) {
+func runLogs(e *queue.Env, args []string, tag string) (string, string, int) {
 	line, file, err := queue.Logs(e, args)
 	if err != nil {
-		return "", dieStderr(err), 1
+		return tag, dieStderr(err), 1
 	}
 	if follow == nil {
-		return line, "", 0
+		return tag + line, "", 0
 	}
-	return "", "", follow(line, file)
+	return "", "", follow(tag+line, file)
 }
 
 func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
@@ -90,41 +90,58 @@ func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
 			return help, "", 0
 		}
 	}
+	rest := []string(nil)
+	if len(args) > 1 {
+		rest = args[1:]
+	}
+	tag := ""
+	if cmd == "" || queue.Dispatched(cmd) {
+		flags, stripped, err := parseTargetArgs(rest)
+		if err != nil {
+			return e.ContextLine() + "\n", dieStderr(queue.ArgError(cmd, err.Error())), 1
+		}
+		if flags.repo != "" || flags.dir != "" {
+			e = queue.WithTarget(flags.repo, flags.dir)
+		}
+		rest = stripped
+		tag = e.ContextLine() + "\n"
+	}
 	switch cmd {
 	case "status":
-		return runReport(e, cmd, args[1:])
+		return runReport(e, cmd, rest, tag)
 	case "list":
-		return runReport(e, cmd, args[1:])
+		return runReport(e, cmd, rest, tag)
 	case "show":
-		return runReport(e, cmd, args[1:])
+		return runReport(e, cmd, rest, tag)
 	case "clean":
-		out, err := queue.Clean(e, args[1:])
+		out, err := queue.Clean(e, rest)
 		if err != nil {
-			return "", dieStderr(err), 1
+			return tag, dieStderr(err), 1
 		}
-		return out, "", 0
+		return tag + out, "", 0
 	case "logs":
-		return runLogs(e, args[1:])
+		return runLogs(e, rest, tag)
 	case "install":
 		out, hint, err := queue.Install(e)
 		if err != nil {
-			return "", dieStderr(err), 1
+			return tag, dieStderr(err), 1
 		}
-		return out, hint, 0
+		return tag + out, hint, 0
 	case "uninstall":
 		out, err := queue.Uninstall(e)
 		if err != nil {
-			return "", dieStderr(err), 1
+			return tag, dieStderr(err), 1
 		}
-		return out, "", 0
+		return tag + out, "", 0
 	case "run":
-		if len(args) > 1 {
-			return "", dieStderr(queue.ArgError("run", "run takes no arguments")), 1
+		if len(rest) > 0 {
+			return tag, dieStderr(queue.ArgError("run", "run takes no arguments")), 1
 		}
 		live := e.Progress == nil
 		if live {
 			e.Progress = os.Stdout
 		}
+		fmt.Fprint(e.Progress, tag)
 		out, err := queue.Run(e)
 		if err != nil {
 			return "", dieStderr(err), 1
@@ -134,23 +151,24 @@ func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
 		}
 		return out, "", 0
 	case "review":
-		out, err := queue.Review(e, args[1:])
+		out, err := queue.Review(e, rest)
 		if err != nil {
-			return "", dieStderr(err), 1
+			return tag, dieStderr(err), 1
 		}
-		return out, "", 0
+		return tag + out, "", 0
 	case "resume":
-		out, err := queue.Resume(e, args[1:])
+		out, err := queue.Resume(e, rest)
 		if err != nil {
-			return "", dieStderr(err), 1
+			return tag, dieStderr(err), 1
 		}
-		return out, "", 0
+		return tag + out, "", 0
 	case "respond":
 		live := e.Progress == nil
 		if live {
 			e.Progress = os.Stdout
 		}
-		out, err := queue.Respond(e, args[1:])
+		fmt.Fprint(e.Progress, tag)
+		out, err := queue.Respond(e, rest)
 		if err != nil {
 			return "", dieStderr(err), 1
 		}
@@ -161,86 +179,131 @@ func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
 	case "respond-install":
 		out, hint, err := queue.RespondInstall(e)
 		if err != nil {
-			return "", dieStderr(err), 1
+			return tag, dieStderr(err), 1
 		}
-		return out, hint, 0
+		return tag + out, hint, 0
 	case "respond-status":
-		if len(args) > 1 {
-			return "", dieStderr(queue.ArgError("respond-status", "respond-status takes no arguments")), 1
+		if len(rest) > 0 {
+			return tag, dieStderr(queue.ArgError("respond-status", "respond-status takes no arguments")), 1
 		}
 		out, code := queue.RespondStatus(e)
-		return out, "", code
+		return tag + out, "", code
 	case "respond-uninstall":
 		out, err := queue.RespondUninstall(e)
 		if err != nil {
-			return "", dieStderr(err), 1
+			return tag, dieStderr(err), 1
 		}
-		return out, "", 0
+		return tag + out, "", 0
 	case "-h", "--help":
 		return queue.Help(), "", 0
 	case "":
 		status, _ := queue.Status(e)
 		listing, err := queue.List(e)
 		if err != nil {
-			return "", dieStderr(err), 1
+			return tag, dieStderr(err), 1
 		}
-		return status + listing, "", 0
+		return tag + status + listing, "", 0
 	default:
 		return "", fmt.Sprintf("usage: %s {run|review|resume|install|status|list|logs|show|uninstall|clean|respond|respond-install|respond-status|respond-uninstall} [--help]\n", label), 2
 	}
 }
 
-func runReport(e *queue.Env, cmd string, args []string) (string, string, int) {
+// targetFlags carries the --repo/--dir pointers: the GitHub slug and
+// the checkout path that override QUEUE_REPO/QUEUE_REPO_DIR for one
+// call.
+type targetFlags struct {
+	repo string
+	dir  string
+}
+
+// parseTargetArgs strips the --repo/--dir pointers from the command
+// line, taking `--flag value` or `--flag=value` forms; a bare flag
+// without a value is an error.
+func parseTargetArgs(args []string) (targetFlags, []string, error) {
+	var f targetFlags
+	rest := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--repo" || a == "--dir" {
+			if i+1 >= len(args) {
+				hint := "owner/repo"
+				if a == "--dir" {
+					hint = "path to the repo checkout"
+				}
+				return f, nil, fmt.Errorf("flag %s requires a value (%s)", a, hint)
+			}
+			if a == "--repo" {
+				f.repo = args[i+1]
+			} else {
+				f.dir = args[i+1]
+			}
+			i++
+			continue
+		}
+		if v, ok := strings.CutPrefix(a, "--repo="); ok {
+			f.repo = v
+			continue
+		}
+		if v, ok := strings.CutPrefix(a, "--dir="); ok {
+			f.dir = v
+			continue
+		}
+		rest = append(rest, a)
+	}
+	return f, rest, nil
+}
+
+func runReport(e *queue.Env, cmd string, args []string, tag string) (string, string, int) {
 	flags, rest, err := parseWatchArgs(args)
 	if err != nil {
-		return "", dieStderr(queue.ArgError(cmd, err.Error())), 1
+		return tag, dieStderr(queue.ArgError(cmd, err.Error())), 1
 	}
 	if cmd == "status" || cmd == "list" {
 		if len(rest) > 0 {
-			return "", dieStderr(queue.ArgError(cmd, cmd+" takes no arguments")), 1
+			return tag, dieStderr(queue.ArgError(cmd, cmd+" takes no arguments")), 1
 		}
 	}
 	if !flags.watch {
-		return runReportOnce(e, cmd, rest)
+		return runReportOnce(e, cmd, rest, tag)
 	}
 	interval, err := queue.WatchInterval(flags.interval)
 	if err != nil {
-		return "", dieStderr(queue.ArgError(cmd, err.Error())), 1
+		return tag, dieStderr(queue.ArgError(cmd, err.Error())), 1
 	}
 	spec := queue.WatchSpec{
 		Interval: interval,
 		Stdout:   os.Stdout,
-		Render:   reportRender(e, cmd, rest),
+		Render:   reportRender(e, cmd, rest, tag),
 	}
 	return watchRun(spec)
 }
 
-func runReportOnce(e *queue.Env, cmd string, rest []string) (string, string, int) {
+func runReportOnce(e *queue.Env, cmd string, rest []string, tag string) (string, string, int) {
 	switch cmd {
 	case "status":
 		out, code := queue.Status(e)
-		return out, "", code
+		return tag + out, "", code
 	case "list":
 		out, err := queue.List(e)
 		if err != nil {
-			return "", dieStderr(err), 1
+			return tag, dieStderr(err), 1
 		}
-		return out, "", 0
+		return tag + out, "", 0
 	default:
 		out, err := queue.Show(e, rest)
 		if err != nil {
-			return "", dieStderr(err), 1
+			return tag, dieStderr(err), 1
 		}
-		return out, "", 0
+		return tag + out, "", 0
 	}
 }
 
-func reportRender(e *queue.Env, cmd string, rest []string) func() (string, int, error) {
+func reportRender(e *queue.Env, cmd string, rest []string, tag string) func() (string, int, error) {
 	switch cmd {
 	case "status":
 		return func() (string, int, error) {
 			out, code := queue.Status(e)
-			return out, code, nil
+			return tag + out, code, nil
 		}
 	case "list":
 		return func() (string, int, error) {
@@ -248,7 +311,7 @@ func reportRender(e *queue.Env, cmd string, rest []string) func() (string, int, 
 			if err != nil {
 				return "", 0, err
 			}
-			return out, 0, nil
+			return tag + out, 0, nil
 		}
 	default:
 		return func() (string, int, error) {
@@ -256,7 +319,7 @@ func reportRender(e *queue.Env, cmd string, rest []string) func() (string, int, 
 			if err != nil {
 				return "", 0, err
 			}
-			return out, 0, nil
+			return tag + out, 0, nil
 		}
 	}
 }

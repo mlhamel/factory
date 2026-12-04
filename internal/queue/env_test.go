@@ -362,3 +362,138 @@ func TestMigrateLegacyMovesPerRepoOldLayout(t *testing.T) {
 		}
 	}
 }
+
+func TestWithTargetRepoFlagOverridesAndDerives(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("QUEUE_LOG_DIR", "")
+	t.Setenv("QUEUE_BOT_USER", "")
+
+	e := WithTarget("a/b", "")
+	wantRoot := filepath.Join(home, ".local", "share", "factory", "queue", "a--b")
+	if e.Repo != "a/b" {
+		t.Errorf("Repo = %q, want a/b", e.Repo)
+	}
+	if e.Slug != "a--b" {
+		t.Errorf("Slug = %q, want a--b", e.Slug)
+	}
+	if e.Root != wantRoot {
+		t.Errorf("Root = %q, want %q", e.Root, wantRoot)
+	}
+	if e.RepoDir != "." {
+		t.Errorf("RepoDir = %q, want the cwd default .", e.RepoDir)
+	}
+	if e.LogDir != filepath.Join(wantRoot, "logs") {
+		t.Errorf("LogDir = %q, want <root>/logs re-derived", e.LogDir)
+	}
+	if e.LockFile != filepath.Join(wantRoot, "queue.lock") {
+		t.Errorf("LockFile = %q, want <root>/queue.lock re-derived", e.LockFile)
+	}
+	if e.WorktreeDir != filepath.Join(wantRoot, "worktrees") {
+		t.Errorf("WorktreeDir = %q, want <root>/worktrees re-derived", e.WorktreeDir)
+	}
+}
+
+func TestWithTargetDirFlagOverridesAndFallsBack(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("QUEUE_REPO_DIR", "")
+	t.Setenv("QUEUE_LOG_DIR", "")
+	t.Setenv("QUEUE_BOT_USER", "")
+
+	dir := t.TempDir()
+	e := WithTarget("", dir)
+	if e.RepoDir != dir {
+		t.Errorf("RepoDir = %q, want the --dir value %q", e.RepoDir, dir)
+	}
+	if e.Slug != "default" {
+		t.Errorf("Slug = %q, want default (a checkout with no origin)", e.Slug)
+	}
+	if e.Root != filepath.Join(home, ".local", "share", "factory", "queue", "default") {
+		t.Errorf("Root = %q, want the per-checkout re-derivation of the default slug", e.Root)
+	}
+
+	t.Setenv("QUEUE_REPO", "a/b")
+	e = WithTarget("", dir)
+	if e.RepoDir != dir || e.Slug != "a--b" {
+		t.Errorf("Env target = (%q, %q), want dir from the flag and the repo from QUEUE_REPO", dir, "a--b")
+	}
+}
+
+func TestWithTargetDirExpandsHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("QUEUE_REPO_DIR", "")
+	t.Setenv("QUEUE_LOG_DIR", "")
+	t.Setenv("QUEUE_BOT_USER", "")
+
+	e := WithTarget("", "~")
+	if e.RepoDir != home {
+		t.Errorf("RepoDir = %q, want ~ expanded to %q", e.RepoDir, home)
+	}
+}
+
+func TestWithTargetKeepsEnvLogOverride(t *testing.T) {
+	home := t.TempDir()
+	logDir := filepath.Join(home, "custom-logs")
+	t.Setenv("HOME", home)
+	t.Setenv("QUEUE_LOG_DIR", logDir)
+	t.Setenv("QUEUE_BOT_USER", "")
+
+	e := WithTarget("a/b", "")
+	if e.LogDir != logDir {
+		t.Errorf("LogDir = %q, want the QUEUE_LOG_DIR override to survive --repo", e.LogDir)
+	}
+}
+
+func TestContextLineNamesRepoAndDir(t *testing.T) {
+	e := &Env{Repo: "a/b", RepoDir: "/tmp/checkout"}
+	want := "queue: repo a/b · dir /tmp/checkout"
+	if got := e.ContextLine(); got != want {
+		t.Errorf("ContextLine = %q, want %q", got, want)
+	}
+}
+
+func TestContextLineUnresolvedEmptyDir(t *testing.T) {
+	want := "queue: repo (unresolved) · dir ."
+	if got := (&Env{}).ContextLine(); got != want {
+		t.Errorf("ContextLine = %q, want %q", got, want)
+	}
+}
+
+func TestContextLineUnresolvedNonRepoDir(t *testing.T) {
+	dir := t.TempDir()
+	want := "queue: repo (unresolved) · dir " + dir
+	if got := (&Env{RepoDir: dir}).ContextLine(); got != want {
+		t.Errorf("ContextLine = %q, want %q", got, want)
+	}
+}
+
+func TestContextLineDiscoversOrigin(t *testing.T) {
+	dir := t.TempDir()
+	for _, args := range [][]string{
+		{"init", dir},
+		{"-C", dir, "remote", "add", "origin", "https://github.com/owner/repo.git"},
+	} {
+		if out, err := runOut("git", args...); err != nil {
+			t.Fatalf("git %v: %v (%s)", args, err, out)
+		}
+	}
+	want := "queue: repo owner/repo · dir " + dir
+	e := &Env{RepoDir: dir}
+	if got := e.ContextLine(); got != want {
+		t.Errorf("ContextLine = %q, want %q", got, want)
+	}
+}
+
+func TestContextLineAbsolutizesRelativeDir(t *testing.T) {
+	e := &Env{RepoDir: "relative-checkout"}
+	wantRel, err := filepath.Abs("relative-checkout")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "queue: repo (unresolved) · dir " + wantRel
+	if got := e.ContextLine(); got != want {
+		t.Errorf("ContextLine = %q, want %q", got, want)
+	}
+}

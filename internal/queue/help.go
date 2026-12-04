@@ -65,6 +65,13 @@ func CommandHelp(cmd string) string {
 	return strings.Join(section, "\n") + "\n"
 }
 
+// Dispatched reports whether verb is one of the dispatched queue
+// commands — the verbs that take the --repo/--dir pointers and print
+// the ContextLine.
+func Dispatched(verb string) bool {
+	return dispatchedVerbs[verb]
+}
+
 // CommandUsage returns the `usage:` synopsis line for cmd.
 func CommandUsage(cmd string) string {
 	section := commandSection(cmd)
