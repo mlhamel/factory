@@ -166,6 +166,7 @@ func TestBuildPromptSplitFirst(t *testing.T) {
 		"Remove q-working",
 		"do NOT apply q-done",
 		"no pull request is opened on the parent for a split",
+		"do not check off parent acceptance-criteria boxes in the splitting session",
 		// V1 prompt-level, no drainer change; drainer no-PR note honest; V2.
 		"V1 is prompt-level with no drainer change",
 		"q-human applied by the drainer because no open PR with Closes #7 exists",

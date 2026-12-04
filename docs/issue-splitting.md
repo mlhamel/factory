@@ -84,7 +84,10 @@ sub-issues** (numbers + titles + dependency edges): the parent's
 purpose is fulfilled by the split; the children are the trackable
 work. It removes `agent-working`, does **not** apply `agent-done`
 (no PR exists for the parent), does **not** re-queue it, and opens
-**no pull request on the parent** (no `Closes #N`).
+**no pull request on the parent** (no `Closes #N`), and **parent
+acceptance-criteria boxes are not checked off** in the splitting
+session — nothing was implemented here; the sub-issues carry the
+verifiable criteria.
 
 **Known V1 limitation (no drainer change).** The stage-2 drainer
 (`internal/queue/run.go`, `runDrainTask`) applies `needs-human` when a
