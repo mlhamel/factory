@@ -96,6 +96,10 @@ func TestArgProseMatchesDispatch(t *testing.T) {
 		line = strings.TrimSpace(line)
 		if head, ok := strings.CutPrefix(line, "# @cmd:"); ok {
 			if name, isBegin := strings.CutSuffix(head, "-begin"); isBegin {
+				if cur != "" {
+					t.Errorf("%s:%d: section %q begins while %q is open — add the @cmd:%s-end marker",
+						helpFile, i+1, name, cur, cur)
+				}
 				cur = name
 				order = append(order, cur)
 				begin[cur] = i + 1
@@ -116,10 +120,20 @@ func TestArgProseMatchesDispatch(t *testing.T) {
 			prose[cur] = proseAt{line: i + 1, text: strings.TrimSpace(text)}
 		}
 	}
+	if cur != "" {
+		t.Errorf("%s:%d: section %q is never closed — add the @cmd:%s-end marker",
+			helpFile, begin[cur], cur, cur)
+	}
 	for _, c := range argPin {
 		p, ok := prose[c.verb]
 		if !ok {
-			t.Errorf("%s: no `# arguments:` prose in %s — add the help section or drop the argPin row", c.verb, helpFile)
+			if b, hasSection := begin[c.verb]; hasSection {
+				t.Errorf("%s:%d: no `# arguments:` prose in %s — add the help section or drop the argPin row",
+					c.verb, b, helpFile)
+			} else {
+				t.Errorf("%s: no `# @cmd:%s-begin` section in %s — add the help section or drop the argPin row",
+					c.verb, c.verb, helpFile)
+			}
 			continue
 		}
 		// Prose promises "extra arguments are ignored" exactly when the
@@ -130,15 +144,12 @@ func TestArgProseMatchesDispatch(t *testing.T) {
 				c.verb, rejectOrIgnore(c.rejected), helpFile, p.line, p.text)
 		}
 	}
+	pinned := map[string]bool{}
+	for _, c := range argPin {
+		pinned[c.verb] = true
+	}
 	for _, verb := range order {
-		pinned := false
-		for _, c := range argPin {
-			if c.verb == verb {
-				pinned = true
-				break
-			}
-		}
-		if !pinned {
+		if !pinned[verb] {
 			t.Errorf("%s:%d: help section %q has no argPin row — pin its extra-argument behavior or drop the section",
 				helpFile, begin[verb], verb)
 		}
