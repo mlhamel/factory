@@ -75,7 +75,8 @@ jobs:
             gh pr edit "$open_pr" --repo "$GITHUB_REPOSITORY" \
               --title "$title" --body "$body"
           else
-            gh pr create --base master --head "$branch" \
+            gh pr create --repo "$GITHUB_REPOSITORY" --base master \
+              --head "$branch" \
               --title "$title" \
               --body "$body"
           fi
