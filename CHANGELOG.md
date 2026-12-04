@@ -7,7 +7,110 @@ entry block exactly as it appears below, and `make changelog`
 Sections are `## YYYY-MM-DD` (local commit date), newest first; entries
 reference the committing hash, newest commit first within a section.
 
+## 2026-12-04
+
+- `fdc15e4` — follow-up to `a490f08` (#254): queue drains no longer claim a task
+  when the opencode startup-dir pre-create fails — the process dies before
+  taking a slot — and a dangling symlink is now stripped at any depth of the
+  path (stacked links from #240 still died bare one level up); a real file
+  ancestor is named for what to move aside instead of a raw syscall error.
+
+- `0fda352` — add `--verbose` to every `factory queue` subcommand and
+  `factory setup`, with per-command detail lines and live streaming of a single
+  agent session on `run --verbose`; the ci-go-test make target now scrubs
+  ambient `QUEUE_*` env vars like its existing PATH/XDG\_\* scrub
+
+- `501e2e4` — the installed queue units run the binary that performed the
+  install (`ExecStart=@SELF_BIN@`) instead of a repo-local `build/factory`:
+  third-party repos (second-velocity is Cargo) can never carry a Go tooling
+  build, and a missing one had installed a silently dead drainer (#255).
+
+- `a490f08` — classify what an opencode startup-dir path holds instead of dying
+  on `mkdir: file exists`: a dangling symlink (the #240 docker-session
+  signature) is removed and the real dir rebuilt; a real file dies with an
+  actionable message; a valid symlink stays (#254).
+
+- `6bd6b96` — `make test` runs its Go phase under the CI runner env
+  (`ci-go-test`: the `XDG_*` vars set, home-local bins scrubbed from `PATH`): a
+  suite that only passes on the dev box goes red locally, not in the PR's CI
+  (#248, #251 both hit this class).
+
+- `067bce7` — stub `opencode` in the run-stream test: `checkPrereqs` requires it
+  on PATH, so the test went green on a dev box with the real binary and red in
+  CI without one.
+
+- `f200ee3` — every `factory queue` verb opens its output with the resolved repo
+  and checkout (`queue: repo <owner/repo> · dir <path>`), and `--repo`/`--dir`
+  flags override `QUEUE_REPO`/`QUEUE_REPO_DIR` for one call — cwd discovery via
+  the `origin` remote stays the default.
+
+- `6a429d8` — pin `HOME`/XDG vars in the session-launching tests: the CI runner
+  exports `XDG_CONFIG_HOME`… and a dev box can carry a stale
+  `~/.config/opencode`, so the startup-dir pre-create exercised the wrong home
+  and went green on a machine, red on another.
+
+- `f4358fe` — keep concurrent drainer sessions from dying at startup: opencode
+  makes `~/.config/opencode` and friends with a plain non-recursive mkdir, so
+  sessions racing the same path get `EEXIST: file already exists, mkdir` (#247).
+  The drainer now pre-creates the set of startup dirs opencode v2.4.3 makes
+  (config/cache/data/state bases, honoring the XDG vars) with a race-safe
+  `os.MkdirAll` at the `sessionRun` chokepoint before every session launch.
+
 ## 2026-12-03
+
+- `7690b64` — bootstrap installs prek itself: `uv tool install prek` runs when
+  the hooks step finds no prek, `~/.local/bin` joins PATH, and `prek install`
+  wires the gates; failures degrade to CI-only. Adds setup-hooks shell cases
+  (provision, short-circuit, failure, absence) and README/factory-skill
+  runner-fallback docs.
+
+- `9609e93` — remove the bash queue drainer fallback: delete
+  `opencode/queue.sh`, its shell-only respond/colorize/help cases and helpers,
+  and the dead `QUEUE_SNAPSHOT`/`QUEUE_SCRIPT` sandbox plumbing; rework the
+  historical drainer docs past tense.
+
+- `02abe6b` — GitHub App pixel icon (`assets/github-app-icon.svg`, console
+  banner F) + logo note in `docs/github-app-opencode.md`.
+
+- `bd677d6` — README steampunk pass: color banner (`assets/banner.svg`) +
+  rewritten introduction in the steampunk voice.
+
+- `7f62d69` — record the per-issue coordinator spike (issue #169) as
+  `docs/queue-coordinator.md`: the V1 trial ran on issue #158 — four partitioned
+  coder chunks written in parallel, zero partition conflicts, the suite green on
+  the first try, coder-role tokens isolated after the fact — and the doc carries
+  the two gate catches (a deterministic lint hook, a smoke contract that refuted
+  a plausible-but-wrong review fix), the known limitations, and a conditional-go
+  recommendation: opt-in for partitionable issues only, queue contract
+  untouched, ~2.5 d V2 deferred until more trials run.
+
+- `d712f2f` — formalize the workflow-file handoff (closes issue #158): the
+  GitHub App cannot push commits touching `.github/workflows/*` (GH006 403), so
+  agent sessions keep those commits local and emit a pasteable PR-body block via
+  the new `opencode/bin/oh-patch` helper — recipe in the packaging skill,
+  constraint documented in the GitHub App docs, and the no-workflow-scope
+  refusal recorded as a security property in the threat model.
+
+- `108a141` — pin per-verb reject-vs-ignore extra-args behavior with a
+  table-driven `cmd/factory` test probed through the real dispatch, and
+  cross-check it against the `arguments:` prose in
+  `internal/queue/help-cmds.txt` so drift fails `make test` with file:line
+  citations.
+
+- `82f29fc` — close the argPin coverage gap the review round found: every
+  `# @cmd:` help section must now have an argPin row (so a dispatched verb can
+  no longer escape the pin by omitting its `# arguments:` prose), and the
+  section parser validates begin/end marker pairing, failing with file:line
+  citations.
+
+- `8624449` — cite the section's `help-cmds.txt` file:line (instead of
+  verb:line) in the no-prose argPin failure, keeping the editor-jump citation
+  convention of the file's other parser errors.
+
+- `ca7f60a` — make the argPin help-section parser fail loudly on malformed
+  markers: a `-begin` arriving while a section is open, a never-closed section
+  at EOF, and unrecognized markers all cite `help-cmds.txt` file:line; no-prose
+  failures now cite the section's begin line.
 
 - `cb4eb7b` — adds shell-suite e2e cases for the Go sign (#215): the suite now
   builds `./cmd/factory` with the Makefile's build rule and drives it through
