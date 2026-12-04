@@ -115,7 +115,7 @@ when the checkout is read-only) and the kept path is printed next to the
 FAIL output, so a full run's failures can be diagnosed — the script's
 stdout/stderr capture and the stub log are all in the kept home — without
 rerunning. Passing and skipped cases are still cleaned up immediately;
-the failure directories are safe to clear by hand. Cases (127):
+the failure directories are safe to clear by hand. Cases (169):
 
 - `setup-ollama.sh`: happy path (local pull + cloud manifest), local
   pull failure aborts, cloud failure is a warning with the `ollama signin`
@@ -195,6 +195,22 @@ the failure directories are safe to clear by hand. Cases (127):
   GitHub API commits, which cannot record file modes: `status.sh`,
   `opencode/gh-app.sh` and `openhands/bin/gh-app-token` were all merged
   at 644 and broke their make targets on a fresh clone.
+
+- `suite-self-snapshot`: the suite header execs a byte-identical mktemp
+  snapshot of `run.sh` itself (under `${TMPDIR:-/tmp}/opencode/run-sh`)
+  before running any case, so bash never parses a file that can change
+  mid-run. Issue #175 was a silent truncation: an agent edited repo files
+  while the suite ran, the byte shifts corrupted incremental parsing of
+  the script's tail, and the run ended 89 cases in with exit 0 and no
+  aggregate line. The snapshot deletes itself on exit; the copy that bash
+  reads is never the repo file. A child that inherits `RUN_SH_SNAPSHOT=1`
+  without `$0` matching `RUN_SH_SNAPSHOT_PATH` re-snapshots instead of
+  trusting the inherited trap (issue #79 lesson, mirrored from
+  `opencode/queue.sh`).
+- `suite-self-snapshot-guard`: the in-suite assertions for the guard —
+  inside a filtered child run, `$0` is the snapshot, the snapshot and the
+  original both exist and are byte-identical, and the snapshot lives in
+  the `opencode/run-sh` directory under TMPDIR.
 
 Scripts are invoked via `bash` on purpose: it keeps the harness working
 regardless of file modes, and `setup.sh` itself invokes the other two
