@@ -3,8 +3,10 @@
 # outside runQueue's verb set): the
 # first line is the `usage:` synopsis dieError prints under a
 # rejection, the body is what `<cmd> --help`/`-h` shows (exit 0).
-# Byte-identical to the shell drainer's sections (opencode/queue.sh)
-# except for the binary prefix and the Go-only --watch flags.
+# Inherited from the shell drainer's sections (opencode/queue.sh);
+# differs wherever the Go binary took over — binary prefix, the
+# Go-only --watch flags and the four systemd verbs (install,
+# uninstall, respond-install, respond-uninstall).
 
 # @cmd:setup-begin
 # usage: factory setup [--tooling-repo owner/repo] [--no-install]
@@ -75,11 +77,17 @@
 # @cmd:install-begin
 # usage: factory queue install
 #
-# Moved: the units live in the Go drainer now. Running this prints the
-# make target and exits 1.
-# arguments: none — any argument is rejected
-# make target: factory queue install (ships per-repo units
-#   opencode-queue@<repo>, run without a build)
+# Install the drainer's systemd units (manual): renders the
+# opencode-queue@<repo> service and timer templates into the user
+# unit dir, writes their EnvironmentFile (QUEUE_REPO, QUEUE_REPO_DIR
+# plus the queue knobs set in the environment), then daemon-reloads
+# and enables the timer — one drain pass every 5 minutes. Leftover
+# pre-rename units are stopped and their state folded in on the way,
+# and a hint is printed when the account's linger is off. Idempotent:
+# every run re-renders the units and regenerates the env file, so
+# edits are picked up by re-running.
+# arguments: none — extra arguments are ignored
+# env: QUEUE_REPO, QUEUE_REPO_DIR, QUEUE_GH_APP_TOKEN
 # example: factory queue install
 # @cmd:install-end
 
@@ -139,11 +147,13 @@
 # @cmd:uninstall-begin
 # usage: factory queue uninstall
 #
-# Moved: the units live in the Go drainer now. Running this prints the
-# make target and exits 1.
-# arguments: none — any argument is rejected
-# make target: factory queue uninstall (removes
-#   opencode-queue@<repo> units)
+# Remove the drainer's systemd units (manual): deletes the
+# opencode-queue@<repo> timer and service, their EnvironmentFile
+# and any leftover pre-rename units from the user unit dir, then
+# daemon-reloads. Logs are kept; re-install with
+# `factory queue install`.
+# arguments: none — extra arguments are ignored
+# env: QUEUE_REPO, QUEUE_REPO_DIR, QUEUE_LOG_DIR
 # example: factory queue uninstall
 # @cmd:uninstall-end
 
@@ -181,11 +191,18 @@
 # @cmd:respond-install-begin
 # usage: factory queue respond-install
 #
-# Moved: the responder unit lives in the Go drainer now. Running this
-# prints the make target and exits 1.
-# arguments: none — any argument is rejected
-# make target: factory queue respond-install (ships
-#   opencode-queue-respond@<repo>, opt-in, off by default)
+# Install the responder's systemd unit (manual, opt-in on top of
+# `factory queue install`): renders the
+# opencode-queue-respond@<repo> service template into the user unit
+# dir, rewrites the drainer's shared EnvironmentFile, then
+# daemon-reloads and enables it — a Type=simple `queue respond
+# --watch` loop listening back on the open queue PRs every
+# QUEUE_WATCH_SECONDS (default 60). The drainer's timer is not
+# touched. Idempotent like the install verb, with the same linger
+# hint.
+# arguments: none — extra arguments are ignored
+# env: QUEUE_REPO, QUEUE_REPO_DIR, QUEUE_WATCH_SECONDS,
+#   QUEUE_GH_APP_TOKEN
 # example: factory queue respond-install
 # @cmd:respond-install-end
 
@@ -202,10 +219,12 @@
 # @cmd:respond-uninstall-begin
 # usage: factory queue respond-uninstall
 #
-# Moved: the responder unit lives in the Go drainer now. Running this
-# prints the make target and exits 1.
-# arguments: none — any argument is rejected
-# make target: factory queue respond-uninstall (removes
-#   opencode-queue-respond@<repo>)
+# Remove the responder's systemd unit (manual): disables and deletes
+# opencode-queue-respond@<repo> from the user unit dir, then
+# daemon-reloads. The drainer's timer, service and EnvironmentFile
+# are kept — re-add the responder with `factory queue
+# respond-install`.
+# arguments: none — extra arguments are ignored
+# env: QUEUE_REPO, QUEUE_REPO_DIR
 # example: factory queue respond-uninstall
 # @cmd:respond-uninstall-end
