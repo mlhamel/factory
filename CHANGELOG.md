@@ -9,6 +9,24 @@ reference the committing hash, newest commit first within a section.
 
 ## 2026-12-03
 
+- `b0e7ab0` — a README manual for the `factory` binary: a "The factory binary"
+  section that covers install (make build/install), `factory setup` seeding any
+  repo in one idempotent pass (the five agent labels, the append-only AGENTS.md
+  tooling boundary, the issue template, the drainer units, with
+  --tooling-repo/--no-install), and the file-and-drain lifecycle with a
+  `factory queue` verb cheat-sheet, linking to docs/agent-queue.md and
+  docs/queue-drainer.md for depth; cmd/factory also joins the configurations
+  index.
+
+- `21cf02a` — new `factory setup` command seeds a target repo with the queue
+  tooling: prereq checks, fail-fast `gh repo view` probe, the five agent labels
+  (missing ones only), the tooling-boundary section appended to AGENTS.md
+  (heading matched line-exact, file never rewritten), the embedded agent-task
+  issue template (tested equal to .github/ISSUE_TEMPLATE) and
+  `factory queue install` unless --no-install. `--tooling-repo` replaces the
+  boundary's tooling repo; a second run is idempotent. Adds the needs-triage
+  label, help and docs sections, and 12 queue + 4 wiring tests.
+
 - `26b5ada` — add a seconds-fast unit harness for run.sh's shell helpers
   (`test/shell/unit.sh`, `make unit`): the harness awk-extracts the named
   helpers straight out of run.sh — always testing what is committed — and drives
