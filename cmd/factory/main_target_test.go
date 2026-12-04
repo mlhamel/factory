@@ -115,8 +115,9 @@ func TestQueueShowPositionalSurvivesTargetFlags(t *testing.T) {
 }
 
 func TestQueueRunStreamsContextLineFirst(t *testing.T) {
+	stubTools(t)
 	dir := t.TempDir()
-	token := filepath.Join(dir, "gh-app-token")
+	token := filepath.Join(t.TempDir(), "gh-app-token")
 	if err := os.WriteFile(token, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
