@@ -47,6 +47,10 @@ func runSetup(e *queue.Env, args []string) (string, string, int) {
 			opts.NoInstall = true
 			continue
 		}
+		if a == "--verbose" {
+			e.Verbose = true
+			continue
+		}
 		if a == "--tooling-repo" {
 			if i+1 >= len(args) {
 				return "", dieStderr(queue.ArgError("setup", "setup: --tooling-repo requires a value")), 1
@@ -102,6 +106,9 @@ func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
 		}
 		if flags.repo != "" || flags.dir != "" {
 			e = queue.WithTarget(flags.repo, flags.dir)
+		}
+		if flags.verbose {
+			e.Verbose = true
 		}
 		rest = stripped
 		tag = e.ContextLine() + "\n"
@@ -208,22 +215,29 @@ func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
 	}
 }
 
-// targetFlags carries the --repo/--dir pointers: the GitHub slug and
-// the checkout path that override QUEUE_REPO/QUEUE_REPO_DIR for one
-// call.
+// targetFlags carries the --repo/--dir pointers and the --verbose
+// switch: the GitHub slug, the checkout path and the verbosity
+// override for QUEUE_REPO/QUEUE_REPO_DIR for one call. --verbose is
+// stripped here (the parse-once point) so every dispatched verb —
+// current and future — accepts it without its own arg loop knowing.
 type targetFlags struct {
-	repo string
-	dir  string
+	repo    string
+	dir     string
+	verbose bool
 }
 
-// parseTargetArgs strips the --repo/--dir pointers from the command
-// line, taking `--flag value` or `--flag=value` forms; a bare flag
-// without a value is an error.
+// parseTargetArgs strips the --repo/--dir pointers and the --verbose
+// switch from the command line, taking `--flag value` or
+// `--flag=value` forms; a bare flag without a value is an error.
 func parseTargetArgs(args []string) (targetFlags, []string, error) {
 	var f targetFlags
 	rest := make([]string, 0, len(args))
 	for i := 0; i < len(args); i++ {
 		a := args[i]
+		if a == "--verbose" {
+			f.verbose = true
+			continue
+		}
 		if a == "--repo" || a == "--dir" {
 			if i+1 >= len(args) {
 				hint := "owner/repo"

@@ -364,7 +364,7 @@ func prepareLaunch(e *Env, repo, n, kind string, prompt func(head, closing strin
 	}, b.String(), nil
 }
 
-func runReviewTask(e *Env, repo string, t *reviewTask, secs int, say func(string)) error {
+func runReviewTask(e *Env, repo string, t *reviewTask, secs int, say func(string), stream io.Writer) error {
 	if t.slot != nil {
 		defer t.slot.Close()
 	}
@@ -376,7 +376,7 @@ func runReviewTask(e *Env, repo string, t *reviewTask, secs int, say func(string
 		label = "CI-fix"
 	}
 	say(fmt.Sprintf("queue: %s session for PR #%s — log: %s\n", label, t.n, t.logFile))
-	rc, err := sessionRun(e, t.dir, t.logFile, t.title, t.prompt, secs)
+	rc, err := sessionRun(e, t.dir, t.logFile, t.title, t.prompt, secs, stream)
 	if err != nil {
 		return err
 	}
@@ -412,6 +412,9 @@ func reviewPrepare(e *Env, repo string) (*reviewTask, string, error) {
 	for _, n := range strings.Fields(prs) {
 		entries := reviewPending(e, repo, n)
 		if entries == "" {
+			if e.Verbose {
+				b.WriteString(fmt.Sprintf("queue: review pass: PR #%s — no new human review input\n", n))
+			}
 			continue
 		}
 		b.WriteString(fmt.Sprintf("queue: review pass: new human review input on PR #%s — launching a review session\n", n))
@@ -430,8 +433,18 @@ func reviewPrepare(e *Env, repo string) (*reviewTask, string, error) {
 			slot.Close()
 			return nil, b.String(), err
 		}
+		if e.Verbose {
+			b.WriteString(fmt.Sprintf("queue: review pass: %s session for PR #%s took slot %d — worktree %s · log %s\n", t.kind, n, idx, dir, t.logFile))
+		}
 		t.slot = slot
 		return t, b.String(), nil
+	}
+	if e.Verbose {
+		if len(strings.Fields(prs)) == 0 {
+			b.WriteString("queue: review pass: no open queue PRs to check\n")
+		} else {
+			b.WriteString("queue: review pass: checked every open queue PR — no new human review input\n")
+		}
 	}
 	return nil, b.String(), nil
 }
@@ -449,6 +462,6 @@ func reviewPassOnce(e *Env, repo string, secs int) (string, bool, error) {
 	if err != nil || t == nil {
 		return b.String(), false, err
 	}
-	err = runReviewTask(e, repo, t, secs, say)
+	err = runReviewTask(e, repo, t, secs, say, nil)
 	return b.String(), err == nil, err
 }

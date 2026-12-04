@@ -122,6 +122,9 @@ func TestRunHappy(t *testing.T) {
 	if !containsLine(out, "queue: issue #42 done: "+drainPRURL) {
 		t.Fatalf("want the done line, got:\n%s", out)
 	}
+	if strings.Contains(out, "queue: run pass:") {
+		t.Fatalf("plain run must stay quiet about pass internals:\n%s", out)
+	}
 	ghLog, err := envLog(t, "GH_STUB_LOG")
 	if err != nil {
 		t.Fatal(err)
@@ -808,7 +811,7 @@ func TestSessionRunPreCreatesOpenCodeDirs(t *testing.T) {
 	t.Setenv("HOME", home)
 	pinXdgEmpty(t)
 
-	code, err := sessionRun(&Env{}, home, filepath.Join(home, "session.log"), "", "make it so", 60)
+	code, err := sessionRun(&Env{}, home, filepath.Join(home, "session.log"), "", "make it so", 60, nil)
 	if err != nil || code != 0 {
 		t.Fatalf("sessionRun = (%d, %v)", code, err)
 	}
@@ -828,7 +831,7 @@ func TestSessionRunConcurrentStartsShareStartupDirs(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			code, err := sessionRun(&Env{}, home, logFile, "", "make it so", 60)
+			code, err := sessionRun(&Env{}, home, logFile, "", "make it so", 60, nil)
 			if err != nil || code != 0 {
 				if log, logErr := os.ReadFile(logFile); logErr == nil {
 					results <- fmt.Sprintf("sessionRun = (%d, %v), log:\n%s", code, err, log)
@@ -860,12 +863,104 @@ func TestSessionRunPrecreateFailureDies(t *testing.T) {
 	}
 
 	logFile := filepath.Join(home, "session.log")
-	code, err := sessionRun(&Env{}, home, logFile, "", "make it so", 60)
+	code, err := sessionRun(&Env{}, home, logFile, "", "make it so", 60, nil)
 	var die dieError
 	if !errors.As(err, &die) {
 		t.Fatalf("want dieError from the pre-create failure, got (%d, %v)", code, err)
 	}
 	if _, statErr := os.Stat(logFile); statErr == nil {
 		t.Error("session log created although the pre-create failed before exec")
+	}
+}
+
+func TestSessionStreamTargets(t *testing.T) {
+	var progress bytes.Buffer
+	if sessionStream(&Env{}, 1) != nil {
+		t.Error("plain run must not stream")
+	}
+	if sessionStream(&Env{Verbose: true}, 2) != nil {
+		t.Error("a pass with more than one session must not stream")
+	}
+	if sessionStream(&Env{Verbose: true, Progress: &progress}, 1) != &progress {
+		t.Error("capture-mode verbose single-session run must stream to the progress writer")
+	}
+	if sessionStream(&Env{Verbose: true}, 1) != os.Stdout {
+		t.Error("live verbose single-session run must stream to stdout")
+	}
+}
+
+func TestRunVerboseTrace(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	e := drainEnv(t, pathDir)
+	e.Verbose = true
+	var progress bytes.Buffer
+	e.Progress = &progress
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	for _, frag := range []string{
+		"queue: run pass: housekeeping — rebase the open queue PRs",
+		"queue: run pass: housekeeping — reap stale claims",
+		"queue: run pass: housekeeping — prune orphan worktrees",
+		"queue: run pass: housekeeping — check the open queue PRs for human review input",
+	} {
+		if !containsLine(out, frag) {
+			t.Fatalf("verbose trace missing %q:\n%s", frag, out)
+		}
+	}
+	if !strings.Contains(out, "queue: run pass: issue #42 claimed — slot 0 · worktree ") {
+		t.Fatalf("verbose trace missing the claim line (worktree path is run-specific):\n%s", out)
+	}
+}
+
+func TestRunVerboseStreamsSingleSession(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	e := drainEnv(t, pathDir)
+	e.Verbose = true
+	var progress bytes.Buffer
+	e.Progress = &progress
+	t.Setenv("STUB_OPENCODE_ECHO", "live: compiling issue 42")
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !strings.Contains(progress.String(), "live: compiling issue 42") {
+		t.Fatalf("the live stream must carry the session echo, progress:\n%s", progress.String())
+	}
+	if strings.Contains(out, "live: compiling issue 42") {
+		t.Fatalf("the streamed echo must not join the pass report:\n%s", out)
+	}
+	logFile := newestLogInDir(e, "42")
+	raw, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "live: compiling issue 42") {
+		t.Errorf("the session log must still keep the full transcript (%s):\n%s", logFile, raw)
+	}
+}
+
+func TestRunVerboseKeepsParallelSessionsUnstreamed(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue2(t, data, drainPRURL)
+	e := drainEnv(t, pathDir)
+	e.Verbose = true
+	var progress bytes.Buffer
+	e.Progress = &progress
+	t.Setenv("STUB_OPENCODE_ECHO", "two sessions, one stream — never")
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if strings.Contains(progress.String(), "two sessions, one stream — never") {
+		t.Fatalf("parallel sessions must not stream:\n%s", progress.String())
+	}
+	for _, n := range []string{"42", "43"} {
+		if !strings.Contains(out, "queue: run pass: issue #"+n+" claimed — slot ") {
+			t.Fatalf("verbose claim lines must stay in a parallel pass, missing #%s:\n%s", n, out)
+		}
 	}
 }

@@ -92,6 +92,9 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 
 	out := &strings.Builder{}
 	fmt.Fprintf(out, "queue: setup for %s\n", repo)
+	if e.Verbose {
+		fmt.Fprint(out, e.VerboseTargets())
+	}
 	fmt.Fprintln(out, labelLine)
 	fmt.Fprintln(out, agentsLine)
 	fmt.Fprintln(out, templateLine)

@@ -682,3 +682,21 @@ func TestContextLineAbsolutizesRelativeDir(t *testing.T) {
 		t.Errorf("ContextLine = %q, want %q", got, want)
 	}
 }
+
+func TestVerboseTargetsLine(t *testing.T) {
+	e := &Env{
+		Root:        "/srv/factory/mlhamel--factory",
+		LogDir:      "/srv/factory/mlhamel--factory/logs",
+		WorktreeDir: "/srv/factory/mlhamel--factory/worktrees",
+		UnitDir:     "/home/u/.config/systemd/user",
+		TokenBin:    "/home/u/.opencode/bin/gh-app-token",
+	}
+	want := "queue: setup detail: root /srv/factory/mlhamel--factory" +
+		" · logs /srv/factory/mlhamel--factory/logs" +
+		" · worktrees /srv/factory/mlhamel--factory/worktrees" +
+		" · units /home/u/.config/systemd/user" +
+		" · token helper /home/u/.opencode/bin/gh-app-token\n"
+	if got := e.VerboseTargets(); got != want {
+		t.Errorf("VerboseTargets = %q, want %q", got, want)
+	}
+}
