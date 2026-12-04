@@ -128,8 +128,8 @@ func TestArgProseMatchesDispatch(t *testing.T) {
 		p, ok := prose[c.verb]
 		if !ok {
 			if b, hasSection := begin[c.verb]; hasSection {
-				t.Errorf("%s:%d: no `# arguments:` prose in %s — add the help section or drop the argPin row",
-					c.verb, b, helpFile)
+				t.Errorf("%s:%d: no `# arguments:` prose for %q — add the help section or drop the argPin row",
+					helpFile, b, c.verb)
 			} else {
 				t.Errorf("%s: no `# @cmd:%s-begin` section in %s — add the help section or drop the argPin row",
 					c.verb, c.verb, helpFile)
