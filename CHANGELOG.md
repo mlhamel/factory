@@ -9,6 +9,14 @@ reference the committing hash, newest commit first within a section.
 
 ## 2026-12-03
 
+- `cb4eb7b` — adds shell-suite e2e cases for the Go sign (#215): the suite now
+  builds `./cmd/factory` with the Makefile's build rule and drives it through
+  `script(1)` ptys — bare invocation renders the sign above the usage (exit 2, 7
+  ESC-bearing lines, 18 warm-palette hits), captured and `NO_COLOR` invocations
+  stay byte-identical to the plain topUsage, `-h` exits 0 with zero escapes, and
+  an unknown verb keeps its usage on stderr with an empty pty stdout; no go
+  toolchain skips the cases, a broken toolchain fails loudly.
+
 - `a22c4fd` — hoists the TCGETS `isTerminal` probe into a shared `internal/term`
   package (#216) with the build-tagged linux/other pair kept and `go.mod` still
   zero-dep; `internal/queue` and `internal/banner` now both call
