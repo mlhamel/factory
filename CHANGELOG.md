@@ -9,6 +9,19 @@ reference the committing hash, newest commit first within a section.
 
 ## 2026-12-04
 
+- `5e1f479` — `status`, `list` and the PR lines of `status` show each task's
+  completion estimate: the fraction of `- [x]` acceptance checkboxes the agent
+  session has flipped in the issue body, a session-runtime fallback ("session
+  for 34 min") for live claims without a checklist, `n/a` when no signal exists.
+
+- `66ecdba` — follow-up to `a490f08` + `fdc15e4` (#254, #256): `ensureOcDir` no
+  longer accepts an opencode startup-dir symlink whose target is ALIVE but
+  resolves inside the drainer's own per-repo state root
+  (`~/.local/share/factory/queue/<slug>`, the worktrees included — reaped after
+  the session and recreated on the next claim); the link is removed and the real
+  dir rebuilt, ending the EEXIST oscillation (#265). A symlink resolving outside
+  the state root (a deliberately relocated config) keeps working.
+
 - `fdc15e4` — follow-up to `a490f08` (#254): queue drains no longer claim a task
   when the opencode startup-dir pre-create fails — the process dies before
   taking a slot — and a dangling symlink is now stripped at any depth of the
@@ -57,6 +70,11 @@ reference the committing hash, newest commit first within a section.
   `os.MkdirAll` at the `sessionRun` chokepoint before every session launch.
 
 ## 2026-12-03
+
+- `9054580` — planning skill + global AGENTS.md document the headless exception:
+  queue-drainer sessions (`prompt.go`, `respond.go`, `review.go`) plan and
+  proceed without the approval gate; the drainer prompt
+  (`internal/queue/prompt.go`) is the documented authority.
 
 - `7690b64` — bootstrap installs prek itself: `uv tool install prek` runs when
   the hooks step finds no prek, `~/.local/bin` joins PATH, and `prek install`
