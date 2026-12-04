@@ -458,11 +458,34 @@ func ensureOpenCodeDirs() error {
 		filepath.Join(xdg("XDG_DATA_HOME", ".local", "share"), "opencode"),
 		filepath.Join(xdg("XDG_STATE_HOME", ".local", "state"), "opencode"),
 	} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
+		if err := ensureOcDir(dir); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// ensureOcDir pre-creates one opencode startup dir, classifying what
+// the path already holds instead of dying on the raw mkdir error
+// (issue #254): a dangling symlink — the signature of the #240 docker
+// sessions linking the host startup dir into a now-reaped slot
+// worktree — is garbage by construction, so it is removed and the
+// real dir rebuilt (the #247 guarantee stands: a directory exists
+// before exec). A real file keeps failing, but the message names the
+// path and the fix. A valid symlink to any directory is left alone.
+func ensureOcDir(dir string) error {
+	if st, err := os.Stat(dir); err == nil {
+		if st.IsDir() {
+			return nil
+		}
+		return fmt.Errorf("%s is a file, not a directory — move it aside and re-run", dir)
+	}
+	if lst, err := os.Lstat(dir); err == nil && lst.Mode()&os.ModeSymlink != 0 {
+		if err := os.Remove(dir); err != nil {
+			return err
+		}
+	}
+	return os.MkdirAll(dir, 0o755)
 }
 
 func pathMaybeHome(value, fallback string) string {
