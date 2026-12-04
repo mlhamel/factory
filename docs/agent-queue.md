@@ -124,7 +124,11 @@ OWNER/NAME --label needs-triage` on the agent-task template,
    never also listed as friction. The summary gains a reflection
    section with the links to the filed issues and is posted only
    after those issues exist — the reflection never delays the label
-   swap. The
+   swap. The same wrap-up then runs the PO review (see "PO review"
+   below): it triages the features the session passed on during the
+   task against the repo's own goal, files at most 3 triage-labeled
+   backlog issues, and the summary's PO section records the dropped
+   ideas plus a short goal-fit note. The
    summary is a summary, not a dump — the session log never goes
    into the comment; the issue holds the story, the PR holds the
    diff, then swaps `agent-working` for `agent-done` — only once
@@ -217,6 +221,38 @@ impact, and a concrete suggestion. Discovery issues are created with
 the `needs-triage` label — every other label stays triage's, and
 triage alone promotes one to
 `agent-ready`.
+
+## PO review
+
+Sessions accumulate features they decided to pass on: the issue's own
+"Out of scope" items, and adjacent ideas noticed while working. The PO
+review is the final wrap-up step, run next to the self-reflection after
+the PR is open and before the ONE summary comment, that triages that
+pile instead of letting it die in the session.
+
+During the task the session keeps a passed-on list, each item with a
+one-line why (out of scope / too big / needs a human decision /
+conflicts with the goal). At wrap-up it judges each item against the
+goal of the repo it is working in, as stated by that repo's README +
+AGENTS.md — factory's goal for factory, the game's goal for
+second-velocity, never a hardcoded factory goal:
+
+- makes sense against the goal → a new agent-task-template issue in the
+  same repo with `needs-triage` only, marked as coming from the PO
+  review of #N, one line on what it is and why it fits the goal;
+  search-first dedup, max 3 per task;
+- doesn't make sense → dropped, with its one-line reason kept in the
+  summary comment's PO section.
+
+The PO section also carries a one- or two-line goal-fit note on the PR:
+does this change serve the project's goal, or did the task drift? It is
+advisory only: the PO review never blocks the PR or the
+`agent-working` → `agent-done` swap. The three wrap-up lenses do not
+double-file: discovery is bugs found _during_ the work, reflection is
+friction _about_ the work, PO review is features passed on during the
+work. V1 is prompt-level (`internal/queue/prompt.go`), no drainer
+change, trialled on real tasks before deciding on V2 (a separate PO
+session chained after the PR) — see `docs/po-review.md`.
 
 ## Permissions
 

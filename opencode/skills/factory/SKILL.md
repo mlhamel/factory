@@ -62,6 +62,15 @@ qualifies as both discovery and reflection counts as a discovery,
 filed once. The ONE summary comment gains a reflection section with
 links to the filed issues and is posted only after they exist;
 the reflection never delays the `agent-working` → `agent-done` swap.
+The same wrap-up runs the PO review: the passed-on list (issue
+out-of-scope items + adjacent ideas, one-line why each) is judged
+against the worked repo's own goal (README + AGENTS.md, never a
+hardcoded factory goal); worthy items become at most 3 `needs-triage`
+backlog issues from the agent-task template, marked as PO-review
+origin with the goal-fit line, deduped search-first, while dropped
+ideas and a short goal-fit note on the PR land in the summary's PO
+section. Advisory only: it never blocks the PR or the label swap, and
+it does not double-file with discovery or reflection.
 The protocol lives in
 `docs/agent-queue.md` — read it before taking a queue task. Stage 2 is
 live: the drainer (`factory queue run`, a systemd timer every 5

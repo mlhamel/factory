@@ -93,8 +93,62 @@ func TestBuildPromptReflection(t *testing.T) {
 	if !strings.Contains(got, "a reflection section — the went-well and friction lists from the self-reflection pass, with links to the friction issues you filed") {
 		t.Errorf("summary comment rule lacks the reflection section")
 	}
-	if !strings.Contains(got, "Post the ONE summary comment only after the reflection issues exist, so the links resolve") {
-		t.Errorf("summary comment rule must be posted after the reflection issues exist")
+	if !strings.Contains(got, "Post the ONE summary comment only after the reflection and PO-review issues exist, so the links resolve") {
+		t.Errorf("summary comment rule must be posted after the reflection and PO-review issues exist")
+	}
+}
+
+func TestBuildPromptPOReview(t *testing.T) {
+	env := &Env{Labels: Labels{Ready: "r-ready", Working: "q-working", Done: "q-done", NeedsHuman: "q-human", Triage: "zz-triage"}}
+	got := buildPrompt(env, "acme/widgets", "7", "the issue body")
+
+	discovery := strings.Index(got, "A discovery issue follows")
+	reflect := strings.Index(got, "run a short self-reflection pass on this session")
+	po := strings.Index(got, "PO review (final wrap-up step, next to the reflection)")
+	neverMerge := strings.Index(got, "Never merge")
+	if discovery < 0 || reflect < 0 || po < 0 || neverMerge < 0 || !(discovery < reflect && reflect < po && po < neverMerge) {
+		t.Fatalf("PO review must sit after discovery and reflection, before never-merge (discovery %d, reflection %d, PO %d, never merge %d)", discovery, reflect, po, neverMerge)
+	}
+
+	want := []string{
+		// The running list: issue out-of-scope items + adjacent ideas, one-line why.
+		"Keep a passed-on list while you work",
+		"Every feature the issue puts out of scope and every adjacent idea you notice but set aside",
+		"out of scope / too big / needs a human decision / conflicts with the goal",
+		// Judged against the repo's own goal, never a hardcoded factory goal.
+		"the goal of the repo you are working in as its README + AGENTS.md state it",
+		"factory's goal for factory, the game's goal for second-velocity",
+		"never a hardcoded factory goal",
+		// Makes sense: triage-labeled agent-task issue, PO-review origin, goal-fit line, dedup, cap.
+		"file a new issue in the same repo from the agent-task template",
+		"WITH zz-triage and no other label",
+		"marked as coming from the PO review of #7",
+		"one line: what it is + why it fits the goal",
+		"Search the open issues first and link an existing issue from the summary comment instead of filing a duplicate",
+		"at most 3 PO-review issues per task",
+		// Doesn't make sense: dropped, reason kept in the summary.
+		"Doesn't make sense",
+		"record its one-line reason in the summary comment's PO section",
+		"so the reasoning is kept, not silently lost",
+		// Goal-fit note on the PR, in the summary comment, advisory only.
+		"one- or two-line goal-fit note about the pull request in the summary comment",
+		"does this change serve the project's goal, or did the task drift",
+		"Advisory only",
+		// Three wrap-up lenses, filed once, never double-filed.
+		"discovery = bugs found *during* the work, reflection = friction *about* the work, PO review = features passed on during the work",
+		"an item is filed once and never double-filed",
+		// Never blocks the PR or the label swap.
+		"never blocks the q-working → q-done swap or the PR",
+		// The summary carries the PO section too.
+		"a PO section — the dropped ideas with their one-line reasons, links to the PO-review issues you filed, and the goal-fit note on the pull request",
+	}
+	for _, w := range want {
+		if !strings.Contains(got, w) {
+			t.Errorf("prompt missing %q", w)
+		}
+	}
+	if strings.Contains(got, "{{") {
+		t.Errorf("prompt still carries an unresolved placeholder: %q", got[strings.Index(got, "{{"):strings.Index(got, "{{")+20])
 	}
 }
 
