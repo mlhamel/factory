@@ -21,7 +21,7 @@ endif
 
 .DEFAULT_GOAL := help
 
-.PHONY: banner help unit test lint build clean install \
+.PHONY: show-banner help unit test lint build clean install \
         openhands openhands-up openhands-down openhands-status openhands-restart \
         openhands-migrate-state openhands-migrate-workspace openhands-help \
         web web-install web-status web-uninstall \
@@ -34,23 +34,28 @@ endif
 # The "factory" sign: cosmetic header shown before every user-facing
 # command (banner.sh at the repo root). It renders only on an interactive
 # TTY and never under NO_COLOR, so pipes, CI and the test suite stay
-# plain. Targets backed by a script that shows the sign itself (openhands.sh,
-# setup.sh, the opencode setup and apt scripts, bin/oh-fix, bin/oc-tokens)
-# do not take it as a prerequisite: the script prints it exactly once per
-# invocation, directly or through make.
-banner:
+# plain. The sign renders exactly once per invocation chain: `make
+# show-banner` runs it on demand and `help` prints it from its own recipe
+# (sourcing banner.sh for the palette), while work targets (unit, test,
+# lint, changelog) never pay the animation. Targets backed by a script
+# that shows the sign itself (openhands.sh, setup.sh, the opencode setup
+# and apt scripts, bin/oh-fix, bin/oc-tokens) likewise do not take it as
+# a prerequisite: the script prints it exactly once per invocation,
+# directly or through make.
+show-banner:
 	@./banner.sh
 
 ##@ Workflow
 
-help: banner ## show this help
+help: ## show this help
 	@. ./banner.sh; \
+	show_banner; \
 	awk 'BEGIN { FS = ":.*##"; sec = ENVIRON["C_OK"]; cmd = ENVIRON["C_STEP"]; rst = ENVIRON["C_RESET"]; printf "\nUsage:\n  make %s<target>%s [ISSUE=N] [PR=N]\n\n", cmd, rst } /^##@/ { printf "%s%s%s\n", sec, substr($$0, 5), rst } /^[a-zA-Z0-9_%\/][^=]*:.*##/ { d = $$2; sub(/^[ \t]+/, "", d); printf "  %s%-32s%s %s\n", cmd, $$1, rst, d }' $(MAKEFILE_LIST)
 
-unit: banner ## fast shell-helper unit tests only (seconds; see test/README.md)
+unit: ## fast shell-helper unit tests only (seconds; see test/README.md)
 	bash test/shell/unit.sh
 
-test: banner ## full suite: node tests (plugins, eval, profiles) + shell suite + go tests
+test: ## full suite: node tests (plugins, eval, profiles) + shell suite + go tests
 	node --test test/plugins/*.test.js
 	node --test test/eval/*.test.js
 	node --test test/profiles/*.test.js
@@ -60,7 +65,7 @@ test: banner ## full suite: node tests (plugins, eval, profiles) + shell suite +
 
 # Local parity with the go job in .github/workflows/lint.yml: prek has no
 # Go hooks, so gofmt and go vet are the CI checks — no extra lint tools.
-lint: banner ## gofmt check + go vet (parity with the CI go job)
+lint: ## gofmt check + go vet (parity with the CI go job)
 	@unformatted="$$(gofmt -l .)"; [ -z "$$unformatted" ] || { echo "unformatted: $$unformatted"; exit 1; }
 	go vet ./...
 
@@ -152,7 +157,7 @@ go-install: ## install the pinned Go toolchain (go/install.sh; sudo)
 
 ##@ Changelog (opencode/changelog.sh)
 
-changelog: banner ## fold changelog.d/ fragments into CHANGELOG.md (prettier-reflowed) and delete them
+changelog: ## fold changelog.d/ fragments into CHANGELOG.md (prettier-reflowed) and delete them
 	opencode/changelog.sh aggregate
 
 ##@ Maintenance
