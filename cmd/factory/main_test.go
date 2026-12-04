@@ -384,3 +384,79 @@ func TestRunQueueWatchShowRenderMatchesDiePath(t *testing.T) {
 		t.Fatalf("watched die output differs:\nwant: %q\ngot:  %q", werr.Error(), rerr.Error())
 	}
 }
+
+func TestRunSetupHelpFlagsExit0(t *testing.T) {
+	for _, flag := range []string{"-h", "--help"} {
+		out, errMsg, code := Run([]string{"setup", flag}, "factory", &queue.Env{})
+		if code != 0 || errMsg != "" {
+			t.Fatalf("%s: want exit 0 stdout, got exit %d stderr %q", flag, code, errMsg)
+		}
+		if out != queue.CommandHelp("setup") {
+			t.Fatalf("%s: stdout is not the setup help:\n%s", flag, out)
+		}
+	}
+}
+
+func TestRunSetupUnknownArgumentDies(t *testing.T) {
+	out, errMsg, code := Run([]string{"setup", "bogus"}, "factory", &queue.Env{})
+	if code != 1 || out != "" {
+		t.Fatalf("want exit 1 without stdout, got exit %d stdout %q", code, out)
+	}
+	want := "queue: setup: unknown argument \"bogus\"\n" + queue.CommandUsage("setup") + "\n"
+	if errMsg != want {
+		t.Fatalf("stderr:\nwant: %q\ngot:  %q", want, errMsg)
+	}
+}
+
+func TestRunSetupToolingRepoRequiresValue(t *testing.T) {
+	_, errMsg, code := Run([]string{"setup", "--tooling-repo"}, "factory", &queue.Env{})
+	want := "queue: setup: --tooling-repo requires a value\n" + queue.CommandUsage("setup") + "\n"
+	if code != 1 || errMsg != want {
+		t.Fatalf("want exit 1 stderr %q, got exit %d stderr %q", want, code, errMsg)
+	}
+}
+
+const runSetupGhStubBody = `if [ "$1" = "--version" ]; then echo "gh version 2.106.0"; exit 0; fi
+if [ "$1 $2" = "repo view" ]; then printf '{"nameWithOwner":"x/y"}\n'; exit 0; fi
+if [ "$1 $2" = "label list" ]; then echo '[]'; exit 0; fi
+if [ "$1 $2" = "label create" ]; then exit 0; fi
+exit 1
+`
+
+func TestRunSetupNoInstallRunsExit0(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	if err := os.WriteFile(filepath.Join(bin, "gh"),
+		[]byte("#!/bin/sh\n"+runSetupGhStubBody), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tokenPath := filepath.Join(t.TempDir(), "gh-app-token")
+	if err := os.WriteFile(tokenPath, []byte("#!/bin/sh\nif [ \"$1\" = gh ]; then shift; exec gh \"$@\"; fi\nexit 9\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	repoDir := t.TempDir()
+	e := &queue.Env{Repo: "x/y", RepoDir: repoDir, TokenBin: tokenPath}
+	out, errMsg, code := Run([]string{"setup", "--no-install"}, "factory", e)
+	if code != 0 {
+		t.Fatalf("exit code: want 0, got %d stderr %q", code, errMsg)
+	}
+	for _, frag := range []string{
+		"queue: setup for x/y",
+		"template: created .github/ISSUE_TEMPLATE/agent-task.md",
+		"units: skipped (--no-install)",
+	} {
+		if !strings.Contains(out, frag) {
+			t.Fatalf("stdout missing %q:\n%s", frag, out)
+		}
+	}
+	if errMsg != "add the drainer later with: factory queue install\n" {
+		t.Fatalf("stderr (hint): %q", errMsg)
+	}
+	body, err := os.ReadFile(filepath.Join(repoDir, "AGENTS.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), "in `mlhamel/factory`, label `needs-triage`") {
+		t.Fatalf("AGENTS.md:\n%s", body)
+	}
+}

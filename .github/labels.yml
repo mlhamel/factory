@@ -14,3 +14,6 @@
 - name: "needs-human"
   color: "#d93f0b"
   description: "Agent blocked — needs a human decision or input"
+- name: "needs-triage"
+  color: "#e99695"
+  description: "Agent-created issue, awaiting human triage before work starts"
