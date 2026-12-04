@@ -9,6 +9,32 @@ reference the committing hash, newest commit first within a section.
 
 ## 2026-12-03
 
+- `e212325` — Completes the evergreen fold PR guard: the create path names the
+  repository with `--repo` explicitly, symmetric with the edit path, instead of
+  relying on gh's remote discovery.
+
+- `31ce57e` — Ends the changelog-fold PR loop: the fold workflow force-pushes
+  one stable `chore/changelog-fold` branch and updates its single evergreen PR
+  instead of opening a new PR per run, and `cancel-in-progress` kills stale
+  queued runs that built their fold from outdated master snapshots.
+
+- `2361797` — hardens the new sign's tests after the PR #218 review: the gate
+  tests restore the prior `NO_COLOR` value instead of unsetting it process-wide,
+  the no-sign stub in `cmd/factory` is an explicit empty render, and two
+  comments now state the deliberate gate deltas (no per-process shown-guard; the
+  one-shot `Fd()` probe trade-off in the TCGETS path).
+
+- `2e919a5` — a bare `factory` (no args) now opens with the same sign as
+  banner.sh's show_banner, above the top-level usage: the lit steampunk glyphs
+  and the `· agent canvas ·` tagline render on an interactive-TTY stdout with
+  NO_COLOR unset, while pipes, redirects and NO_COLOR keep the plain usage. The
+  artwork moved into the new internal/banner package — a glyph table mirrored
+  line-for-line from banner.sh (sync note embedded, golden-parity test pins it)
+  — so the built binary stays self-contained. Exit 2, the usage wording, `-h`
+  and unknown verbs are unchanged, and the shell's opening wave is deliberately
+  replaced by its final lit frame, deterministic and free of cursor-control
+  codes.
+
 - `c90887d` — queue: the built-in help for `install`, `uninstall`,
   `respond-install` and `respond-uninstall` now describes what the Go verbs do —
   rendered `opencode-queue@<repo>` units, the regenerated EnvironmentFile,
