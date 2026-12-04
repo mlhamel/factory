@@ -48,7 +48,7 @@ func TestGateTTYAndNoColor(t *testing.T) {
 }
 
 func TestGateRealWriters(t *testing.T) {
-	os.Unsetenv("NO_COLOR")
+	t.Setenv("NO_COLOR", "")
 	if gate(&bytes.Buffer{}) {
 		t.Fatal("a bytes.Buffer is not a terminal")
 	}
@@ -63,7 +63,6 @@ func TestGateRealWriters(t *testing.T) {
 }
 
 func TestSignSilenced(t *testing.T) {
-	os.Unsetenv("NO_COLOR")
 	orig := isTTY
 	defer func() { isTTY = orig }()
 	isTTY = func(io.Writer) bool { return true }
@@ -143,7 +142,7 @@ func TestRenderShape(t *testing.T) {
 }
 
 func TestSignRendersBehindGate(t *testing.T) {
-	os.Unsetenv("NO_COLOR")
+	t.Setenv("NO_COLOR", "")
 	orig := isTTY
 	defer func() { isTTY = orig }()
 	isTTY = func(io.Writer) bool { return true }

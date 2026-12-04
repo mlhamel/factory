@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mlhamel/factory/internal/banner"
 	"github.com/mlhamel/factory/internal/queue"
 )
 
@@ -19,7 +18,7 @@ func drainUsageLine(label string) string {
 func TestRunNoArgsShowsTopUsageExit2(t *testing.T) {
 	orig := showSign
 	defer func() { showSign = orig }()
-	showSign = func(io.Writer) string { return banner.Sign(io.Discard) }
+	showSign = func(io.Writer) string { return "" }
 	out, errMsg, code := Run(nil, "factory", &queue.Env{})
 	if code != 2 {
 		t.Fatalf("exit code: want 2, got %d", code)

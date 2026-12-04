@@ -45,8 +45,10 @@ func Sign(w io.Writer) string {
 	return render()
 }
 
-// gate reproduces banner.sh:58-61: render only on an interactive TTY, and
-// stay silent under NO_COLOR (empty or unset counts as color allowed).
+// gate reproduces banner.sh:58-61 without its FACTORY_SIGN_SHOWN guard —
+// deliberately omitted: the binary renders at most once per process, so the
+// guard has no state to add. TTY-only, silent under NO_COLOR (empty or unset
+// counts as color allowed).
 func gate(w io.Writer) bool {
 	return isTTY(w) && os.Getenv("NO_COLOR") == ""
 }

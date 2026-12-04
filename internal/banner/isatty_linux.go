@@ -9,6 +9,8 @@ import (
 	"unsafe"
 )
 
+// isTerminal asks the kernel with a raw TCGETS ioctl; f.Fd() briefly takes the
+// descriptor out of the runtime poller — acceptable for a one-shot startup probe.
 func isTerminal(w io.Writer) bool {
 	f, ok := w.(*os.File)
 	if !ok {
