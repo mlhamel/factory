@@ -21,7 +21,7 @@ endif
 
 .DEFAULT_GOAL := help
 
-.PHONY: banner help test lint build clean install \
+.PHONY: banner help unit test lint build clean install \
         openhands openhands-up openhands-down openhands-status openhands-restart \
         openhands-migrate-state openhands-migrate-workspace openhands-help \
         web web-install web-status web-uninstall \
@@ -47,10 +47,14 @@ help: banner ## show this help
 	@. ./banner.sh; \
 	awk 'BEGIN { FS = ":.*##"; sec = ENVIRON["C_OK"]; cmd = ENVIRON["C_STEP"]; rst = ENVIRON["C_RESET"]; printf "\nUsage:\n  make %s<target>%s [ISSUE=N] [PR=N]\n\n", cmd, rst } /^##@/ { printf "%s%s%s\n", sec, substr($$0, 5), rst } /^[a-zA-Z0-9_%\/][^=]*:.*##/ { d = $$2; sub(/^[ \t]+/, "", d); printf "  %s%-32s%s %s\n", cmd, $$1, rst, d }' $(MAKEFILE_LIST)
 
+unit: banner ## fast shell-helper unit tests only (seconds; see test/README.md)
+	bash test/shell/unit.sh
+
 test: banner ## full suite: node tests (plugins, eval, profiles) + shell suite + go tests
 	node --test test/plugins/*.test.js
 	node --test test/eval/*.test.js
 	node --test test/profiles/*.test.js
+	bash test/shell/unit.sh
 	bash test/shell/run.sh
 	go test ./...
 
