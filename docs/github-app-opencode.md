@@ -50,6 +50,35 @@ when the human says yes. Check the wiring any time with
 `make gh-app-status`, or `make status` for the whole board (the
 `github app` row).
 
+## Workflow-file handoff (GH006)
+
+One push path the App cannot serve: commits touching `.github/workflows/*`.
+The Muse GitHub App's installation token deliberately has no `workflow`
+permission, so those pushes die with
+`GH006 403 "refused to allow the App without workflow permission"`.
+Every other path — branches, PRs, issue edits, comments —
+works through the `gh-app-token` helper exactly as above.
+
+The standing decision (2026-12-03, closing issue #158) formalizes the
+patch handoff: the App never pushes workflow changes from agent
+sessions — the agent keeps the workflow-only commit local, emits a
+handoff block, and a human applies it from a real clone. Granting the
+App the `workflow` permission — the alternative — was rejected:
+it would let agent sessions modify CI with no human review, a worse
+threat model.
+
+Why it matters: the silent-failure mode seen in issue #154 / PR #156 —
+the PR merged with CI still broken and nobody noticed until the
+changelog fold refused to run. The handoff makes the manual step loud:
+a ⚠ callout in the PR body plus a human checklist.
+
+The recipe lives in `opencode/skills/packaging/SKILL.md`, section
+"Workflow-file handoff"; the helper `opencode/bin/oh-patch` (usage:
+`opencode/bin/oh-patch <branch> [--base <ref>]
+[--patch-only]`) prints the ready-to-paste PR-body block. Evidence:
+issue #154 / PR #156, session 2026-12-03, branch
+`fix/changelog-fold-prettier-2026-12-03`.
+
 ## Verify
 
 ```bash
