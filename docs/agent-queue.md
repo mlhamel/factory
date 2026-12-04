@@ -66,6 +66,22 @@ template is filled in and the task fits the shape above.
    the agent checks its box (`- [ ]` to `- [x]`) through an issue
    body edit — never speculatively, and everything not verified stays
    unchecked.
+   The body edit round-trips byte-for-byte only when jq's output
+   terminator is handled: a capture (`gh-app-token gh issue view <n>
+--json body -q .body`) always ends with one extra newline that jq
+   appends to its output — it is not body content. Strip exactly that
+   final byte (pipe the capture through `head -c -1`) before staging,
+   flip the boxes, and write the body back with `gh-app-token gh issue
+edit <n> --body-file <file>` — never `--body "$(cat …)"`, which
+   silently drops trailing newlines, while `gh issue edit` stores the
+   submitted bytes verbatim and appends nothing. (`head -c -1` is GNU
+   head syntax — this is fine here, because the drainer and its
+   sessions always run on Linux.) Verify by re-capturing
+   through the same strip and comparing byte-for-byte against the
+   staged file: it passes on the first attempt; the one-byte EOF
+   difference against a raw capture is jq's terminator and not drift;
+   and staging raw captures instead of stripped bodies is what grows
+   issue bodies an extra newline per edit cycle.
 4. The agent suggests shipping (see `opencode/AGENTS.md`) and, when
    the human says yes, commits on a dated topic branch, rebases it
    onto the latest `master` — fetch origin, rebase, re-run the tests;
