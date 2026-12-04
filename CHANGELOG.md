@@ -9,6 +9,21 @@ reference the committing hash, newest commit first within a section.
 
 ## 2026-12-03
 
+- `c90887d` — queue: the built-in help for `install`, `uninstall`,
+  `respond-install` and `respond-uninstall` now describes what the Go verbs do —
+  rendered `opencode-queue@<repo>` units, the regenerated EnvironmentFile,
+  `enable --now`, the 5-minute timer cadence, the `queue respond --watch`
+  responder, and the linger hint — instead of the stale shell-era "Moved: prints
+  the make target" text. The file header drops the byte-identical claim; the
+  help test requires `env:` for every verb.
+
+- `9d9ec8a` — `factory setup` appends the tooling boundary to AGENTS.md with
+  exactly one blank line before the heading no matter how the file terminates
+  (the old join glued the heading onto a file without a trailing newline); the
+  append stays byte-additive, the section keeps its trailing newline and a
+  second run is still idempotent. Adds a no-trailing-newline regression test and
+  tightens the existing append test to exact equality.
+
 - `b0e7ab0` — a README manual for the `factory` binary: a "The factory binary"
   section that covers install (make build/install), `factory setup` seeding any
   repo in one idempotent pass (the five agent labels, the append-only AGENTS.md
