@@ -11,6 +11,9 @@ Machine setup and AI agent toolkit of Mathieu Leduc-Hamel.
 - [openhands](openhands/) — Agent Canvas (Docker) launcher: one-command `up`
   with pinned versions, a host-UID image and optional GitHub App auth
 - [specs](specs/) — OKF-format spec documents (see [specs/README.md](specs/README.md))
+- [cmd/factory](cmd/factory/) — the `factory` binary (Go): seeds any repo with the agent
+  task queue tooling and drains that repo's queue
+  (manual: [The factory binary](#the-factory-binary) below)
 
 ## Quick start
 
@@ -147,6 +150,74 @@ Then open the printed `http://<tailscale-ip>:4096` URL and sign in with
 the server password. See [docs/web-ui.md](docs/web-ui.md) for the
 password file, the security notes (Tailscale-only, plain HTTP) and
 troubleshooting.
+
+## The factory binary
+
+Everything above provisions the machine; the `factory` Go binary
+([cmd/factory](cmd/factory/)) runs the agent task queue on it: `setup`
+seeds any repo with the tooling, `queue` drains that repo's issue queue
+by driving opencode sessions. This is the short manual —
+[docs/agent-queue.md](docs/agent-queue.md) covers the design and triage
+rules, [docs/queue-drainer.md](docs/queue-drainer.md) the full operation
+manual (per-step behavior, recovery, knobs, known limits).
+
+### Install
+
+```bash
+make build    # compiles cmd/factory to build/factory
+make install  # installs it to ~/.local/bin/factory
+```
+
+### Seed any repo: `factory setup`
+
+Run it inside the target repo, with a `gh` authenticated against that
+repo. It writes no per-repo glue; one idempotent pass — every step
+reports `created` / `already present` / `skipped`:
+
+1. creates the five queue labels (`agent-ready`, `agent-working`,
+   `agent-done`, `needs-human`, `needs-triage`)
+2. appends the `## Tooling boundary` section to the repo's `AGENTS.md`.
+   Append-only: the file is never rewritten, and the heading is matched
+   as an exact full line, so a re-run does not append twice
+3. seeds `.github/ISSUE_TEMPLATE/agent-task.md` — the template agent
+   tasks are filed with (an existing template is never overwritten)
+4. wires the drainer systemd user units — a timer runs one drain pass
+   every 5 minutes. Pass `--no-install` to stop after the repo edits
+   and wire the units later with `factory queue install`
+
+Flags: `--tooling-repo owner/repo` replaces `mlhamel/factory` in the
+boundary text (for vendored factory checkouts); `--no-install` as
+above. A failed run recovers by re-running the same command.
+
+### File and drain agent tasks
+
+1. File agent tasks as issues on the Agent task template (context,
+   task, acceptance criteria, constraints, out of scope), label them
+   `agent-ready`. What makes a good agent task lives in
+   [docs/agent-queue.md](docs/agent-queue.md) ("Triage").
+2. The drainer claims `agent-ready` issues (label flips to
+   `agent-working`), runs one opencode session per issue in its own
+   worktree and opens a PR — `agent-done` when the session lands, or
+   `needs-human` when it blocks. Humans review and merge those PRs like
+   any other; `needs-triage` is for issues the drainer filed itself.
+3. Watch and operate from the PC:
+
+```bash
+factory queue status         # timer state, last pass, label counts
+factory queue list           # one row per working/done/blocked issue
+factory queue logs [issue]   # tail -f newest (or one issue's) session log
+factory queue show <issue>   # what the drainer knows about one issue
+factory queue run            # one drain pass right now
+factory queue clean --apply  # reap stuck claims, prune orphan worktrees
+```
+
+The remaining verbs (`review`, `resume`, `uninstall` and the `respond*`
+responders) are documented in `factory queue --help` and
+[docs/queue-drainer.md](docs/queue-drainer.md). Install writes each
+instance a systemd EnvironmentFile pairing the repo with its checkout
+(`QUEUE_REPO`, `QUEUE_REPO_DIR`); the GitHub credential comes from
+`QUEUE_GH_APP_TOKEN` or the default `~/.local/bin/gh-app-token`
+helper.
 
 ## Development
 
