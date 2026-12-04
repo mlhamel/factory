@@ -53,10 +53,22 @@ func Run(e *Env) (string, error) {
 		say("queue: checkout not ready — skipping this pass\n")
 		return b.String(), nil
 	}
+	if e.Verbose {
+		say("queue: run pass: housekeeping — rebase the open queue PRs\n")
+	}
 	say(rebaseOpenPrs(e, repo))
+	if e.Verbose {
+		say("queue: run pass: housekeeping — reap stale claims\n")
+	}
 	say(reapStaleIssues(e, repo, "apply"))
+	if e.Verbose {
+		say("queue: run pass: housekeeping — prune orphan worktrees\n")
+	}
 	say(pruneOrphanWorktrees(e))
 
+	if e.Verbose {
+		say("queue: run pass: housekeeping — check the open queue PRs for human review input\n")
+	}
 	reviewTask, reviewOut, err := reviewPrepare(e, repo)
 	say(reviewOut)
 	if err != nil {
@@ -72,7 +84,7 @@ func Run(e *Env) (string, error) {
 
 	lock.Close()
 	if reviewTask != nil {
-		if err := runReviewTask(e, repo, reviewTask, effectiveTimeout(e), say); err != nil {
+		if err := runReviewTask(e, repo, reviewTask, effectiveTimeout(e), say, sessionStream(e, 1)); err != nil {
 			return b.String(), err
 		}
 		say("queue: review pass launched a session — skipping new issue pickup until the next pass\n")
@@ -82,14 +94,31 @@ func Run(e *Env) (string, error) {
 		say("queue: queue empty — nothing to drain\n")
 		return b.String(), nil
 	}
-	if err := runDrainTasks(e, repo, tasks, effectiveTimeout(e), say); err != nil {
+	if err := runDrainTasks(e, repo, tasks, effectiveTimeout(e), say, sessionStream(e, len(tasks))); err != nil {
 		return b.String(), err
 	}
 	return b.String(), nil
 }
 
+// sessionStream is the terminal sink for a launched session's live
+// stdout/stderr, or nil when the session is log-only: only a --verbose
+// run with exactly one session in the pass streams — parallel sessions
+// would interleave unreadably, timer-driven passes run detached, and
+// every session keeps writing its full transcript to the log either
+// way.
+func sessionStream(e *Env, n int) io.Writer {
+	if !e.Verbose || n != 1 {
+		return nil
+	}
+	if e.Progress == nil {
+		return os.Stdout
+	}
+	return e.Progress
+}
+
 type drainTask struct {
 	slot    *os.File
+	slotIdx int
 	dir     string
 	n       string
 	title   string
@@ -109,6 +138,9 @@ func claimDrainTasks(e *Env, repo string, say func(string)) ([]*drainTask, error
 		if slot == nil {
 			if first, err := firstReadyIssue(e, repo); err == nil && first != "" {
 				say("queue: no free slot — skipping new issue pickup until the next pass\n")
+				if e.Verbose {
+					say(fmt.Sprintf("queue: run pass: issue #%s is ready and waiting — the next pass picks it up\n", first))
+				}
 			}
 			break
 		}
@@ -121,6 +153,9 @@ func claimDrainTasks(e *Env, repo string, say func(string)) ([]*drainTask, error
 		}
 		if n == "" {
 			slot.Close()
+			if e.Verbose {
+				say(fmt.Sprintf("queue: run pass: slot %d — no agent-ready issue left, pickup ends\n", idx))
+			}
 			break
 		}
 		say(fmt.Sprintf("queue: draining issue #%s\n", n))
@@ -164,8 +199,12 @@ func claimDrainTasks(e *Env, repo string, say func(string)) ([]*drainTask, error
 		}
 		stamp := time.Now().Format("20060102-150405")
 		logFile := filepath.Join(e.LogDir, fmt.Sprintf("issue-%s-%s.log", n, stamp))
+		if e.Verbose {
+			say(fmt.Sprintf("queue: run pass: issue #%s claimed — slot %d · worktree %s · log %s\n", n, idx, dir, logFile))
+		}
 		tasks = append(tasks, &drainTask{
 			slot:    slot,
+			slotIdx: idx,
 			dir:     dir,
 			n:       n,
 			title:   sessionTitle(e, n, title),
@@ -191,14 +230,19 @@ func firstReadyIssue(e *Env, repo string) (string, error) {
 	return n, nil
 }
 
-func runDrainTasks(e *Env, repo string, tasks []*drainTask, secs int, say func(string)) error {
+func runDrainTasks(e *Env, repo string, tasks []*drainTask, secs int, say func(string), stream io.Writer) error {
+	// Parallel sessions never stream: their raw transcripts would
+	// interleave into unreadable noise on one terminal.
+	if len(tasks) != 1 {
+		stream = nil
+	}
 	errs := make([]error, len(tasks))
 	var wg sync.WaitGroup
 	for i, t := range tasks {
 		wg.Add(1)
 		go func(i int, t *drainTask) {
 			defer wg.Done()
-			errs[i] = runDrainTask(e, repo, t, secs, say)
+			errs[i] = runDrainTask(e, repo, t, secs, say, stream)
 		}(i, t)
 	}
 	wg.Wait()
@@ -210,10 +254,10 @@ func runDrainTasks(e *Env, repo string, tasks []*drainTask, secs int, say func(s
 	return nil
 }
 
-func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string)) error {
+func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string), stream io.Writer) error {
 	defer t.slot.Close()
 	say(fmt.Sprintf("queue: agent session for #%s — log: %s\n", t.n, t.logFile))
-	rc, err := sessionRun(e, t.dir, t.logFile, t.title, t.prompt, secs)
+	rc, err := sessionRun(e, t.dir, t.logFile, t.title, t.prompt, secs, stream)
 	if err != nil {
 		return err
 	}
@@ -322,7 +366,11 @@ func sessionTitle(e *Env, n, title string) string {
 	return e.Slug + " #" + n + ": " + title
 }
 
-func sessionRun(e *Env, dir, logFile, title, prompt string, secs int) (int, error) {
+// sessionRun launches one agent session with `opencode run` and waits
+// for it under the pass timeout. The session transcript (stdout+stderr)
+// always goes to logFile; when stream is non-nil — a --verbose run with
+// exactly one session — the same bytes also stream to the terminal.
+func sessionRun(e *Env, dir, logFile, title, prompt string, secs int, stream io.Writer) (int, error) {
 	if err := ensureOpenCodeDirs(); err != nil {
 		return 0, dieError{msg: err.Error()}
 	}
@@ -341,10 +389,14 @@ func sessionRun(e *Env, dir, logFile, title, prompt string, secs int) (int, erro
 		return 0, dieError{msg: err.Error()}
 	}
 	defer logf.Close()
+	var transcript io.Writer = logf
+	if stream != nil {
+		transcript = io.MultiWriter(logf, stream)
+	}
 	cmd := exec.CommandContext(ctx, "opencode", args...)
 	cmd.Dir = dir
-	cmd.Stdout = logf
-	cmd.Stderr = logf
+	cmd.Stdout = transcript
+	cmd.Stderr = transcript
 	cmd.Cancel = func() error {
 		return cmd.Process.Signal(syscall.SIGTERM)
 	}

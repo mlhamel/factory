@@ -243,6 +243,27 @@ func TestSetupProseHeadingMentionDoesNotSkip(t *testing.T) {
 	}
 }
 
+func TestSetupVerboseDetail(t *testing.T) {
+	e, _, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
+	writeLabelList(t, listFile)
+	e.Verbose = true
+
+	out, hint, err := Setup(e, SetupOptions{NoInstall: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(hint, "queue: setup detail") {
+		t.Fatalf("the install hint must stay plain:\n%s", hint)
+	}
+	want := e.VerboseTargets()
+	if !strings.Contains(out, want) {
+		t.Fatalf("verbose targets line missing:\nwant: %q\ngot:\n%s", want, out)
+	}
+	if !strings.Contains(out, "queue: setup for mlhamel/second-velocity") {
+		t.Fatalf("the default header must stay, got:\n%s", out)
+	}
+}
+
 func TestSetupNeverClobbersTemplate(t *testing.T) {
 	e, _, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
 	writeLabelList(t, listFile)

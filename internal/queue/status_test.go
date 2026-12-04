@@ -657,3 +657,48 @@ func TestStatusWithPrLines(t *testing.T) {
 		t.Fatalf("watermark must stay untouched, got:\n%s", current)
 	}
 }
+
+func TestStatusVerboseDetail(t *testing.T) {
+	bin := stubPath(t)
+	stubGh(t, bin)
+	tokenPath := stubToken(t, bin)
+	stubBin(t, bin, "systemctl", systemctlStubBody)
+	t.Setenv("SYSTEMCTL_ACTIVE", "active")
+	t.Setenv("SYSTEMCTL_RESULT", "success")
+	data := stubGhData(t)
+	writeStubData(t, data, "count-agent-ready", "3\n")
+	writeStubData(t, data, "count-agent-working", "1\n")
+	writeStubData(t, data, "count-needs-human", "2\n")
+
+	t.Setenv("GH_STUB_LOG", t.TempDir()+"/invocations.log")
+	e := &Env{
+		Repo:     "mlhamel/factory",
+		Slug:     "mlhamel--factory",
+		LogDir:   t.TempDir(),
+		TokenBin: tokenPath,
+		UnitDir:  filepath.Join(t.TempDir(), "units"),
+		Labels:   defaultLabels,
+		Verbose:  true,
+	}
+	writeNextPassTimer(t, e, "*:0/5")
+	if err := os.WriteFile(filepath.Join(e.LogDir, "issue-42-20261204-090000.log"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, code := Status(e)
+	if code != 0 {
+		t.Fatalf("exit code: want 0, got %d", code)
+	}
+	if !containsLine(out, "queue: timer active, last run success") {
+		t.Fatalf("the default report must stay, got:\n%s", out)
+	}
+	timerUnit := filepath.Join(e.UnitDir, instanceTimerName(e))
+	if !containsLine(out, "queue: status detail: timer unit "+timerUnit+" fires on schedule *:0/5") {
+		t.Fatalf("verbose timer detail missing, got:\n%s", out)
+	}
+	if !containsLine(out, "queue: status detail: service unit "+filepath.Join(e.UnitDir, instanceServiceName(e))) {
+		t.Fatalf("verbose service detail missing, got:\n%s", out)
+	}
+	if !containsLine(out, "queue: status detail: 1 session log in "+e.LogDir) {
+		t.Fatalf("verbose log count missing, got:\n%s", out)
+	}
+}

@@ -79,6 +79,9 @@ func respondTick(e *Env, repo string, signals []string, secs int) (string, error
 		say("queue: another drain is running — skipping this respond pass\n")
 		return b.String(), nil
 	}
+	if e.Verbose {
+		say(fmt.Sprintf("queue: respond: tick — checking the signals in order: %s\n", strings.Join(signals, ", ")))
+	}
 	out, synced := syncCheckout(e)
 	say(out)
 	if !synced {
@@ -94,9 +97,12 @@ func respondTick(e *Env, repo string, signals []string, secs int) (string, error
 	}
 	lock.Close()
 	if t == nil {
+		if e.Verbose {
+			say("queue: respond: no actionable signal this tick\n")
+		}
 		return b.String(), nil
 	}
-	if err := runReviewTask(e, repo, t, secs, say); err != nil {
+	if err := runReviewTask(e, repo, t, secs, say, nil); err != nil {
 		return b.String(), err
 	}
 	return b.String(), nil

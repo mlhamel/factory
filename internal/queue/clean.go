@@ -51,7 +51,15 @@ func Clean(e *Env, args []string) (string, error) {
 		}
 		defer lock.Close()
 	}
-	out := reapStaleIssues(e, repo, mode)
+	var b strings.Builder
+	if e.Verbose {
+		stale := e.StaleMinutes
+		if stale == "" {
+			stale = "120"
+		}
+		fmt.Fprintf(&b, "queue: clean: %s mode — stale threshold %s min, worktree dir %s\n", mode, stale, e.WorktreeDir)
+	}
+	out := b.String() + reapStaleIssues(e, repo, mode)
 	if mode == "apply" {
 		out += pruneOrphanWorktrees(e)
 	} else {

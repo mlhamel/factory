@@ -4,11 +4,39 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 )
 
 const jqIssueRow = `.title, .state, ([.labels[].name] | join(", "))`
+
+func showLogList(b *strings.Builder, e *Env, n string) {
+	matches, _ := filepath.Glob(filepath.Join(e.LogDir, "issue-"+n+"-*.log"))
+	var logs []string
+	for _, f := range matches {
+		if info, err := os.Stat(f); err == nil && info.Mode().IsRegular() {
+			logs = append(logs, fmt.Sprintf("%s (%d bytes)", f, info.Size()))
+		}
+	}
+	if len(logs) == 0 {
+		fmt.Fprintf(b, "show detail: no session logs for #%s in %s\n", n, e.LogDir)
+		return
+	}
+	sort.Strings(logs)
+	fmt.Fprintf(b, "show detail: %s session log(s) for #%s:\n", countWord(len(logs), "log"), n)
+	for _, line := range logs {
+		b.WriteString("  " + line + "\n")
+	}
+}
+
+func countWord(n int, word string) string {
+	if n == 1 {
+		return "1 " + word
+	}
+	return strconv.Itoa(n) + " " + word + "s"
+}
 
 func Show(e *Env, args []string) (string, error) {
 	n := ""
@@ -68,6 +96,10 @@ func Show(e *Env, args []string) (string, error) {
 	}
 	if strings.Contains(labels, e.Labels.NeedsHuman) {
 		fmt.Fprintf(&b, "broken since: %s\n", brokenSince(e, repo, n))
+	}
+
+	if e.Verbose {
+		showLogList(&b, e, n)
 	}
 
 	logFile := newestLogInDir(e, n)

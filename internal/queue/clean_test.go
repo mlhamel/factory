@@ -538,3 +538,41 @@ func TestCleanOrphanWorktrees(t *testing.T) {
 		t.Fatal("clean --apply removed a non-slot directory")
 	}
 }
+
+func TestCleanVerboseHeader(t *testing.T) {
+	bin := stubPath(t)
+	stubGh(t, bin)
+	tokenPath := stubToken(t, bin)
+	data := stubGhData(t)
+	stubPgrep(t, bin)
+	logDir := t.TempDir()
+	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
+	t.Setenv("PGREP_STUB_LOG", filepath.Join(t.TempDir(), "pgrep.log"))
+	writeStubData(t, data, "numbers-agent-working", "42\n")
+	now := time.Now().Unix()
+	writeLogFile(t, logDir, "issue-42-20261204-090000.log", time.Unix(now-7200, 0))
+
+	verbose := &Env{
+		Repo: "mlhamel/factory", LogDir: logDir, WorktreeDir: "/wt",
+		TokenBin: tokenPath, Labels: defaultLabels, Verbose: true,
+	}
+	out, err := Clean(verbose, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsLine(out, "queue: clean: list mode — stale threshold 120 min, worktree dir /wt") {
+		t.Fatalf("verbose scan header missing, got:\n%s", out)
+	}
+
+	plain := &Env{
+		Repo: "mlhamel/factory", LogDir: logDir, WorktreeDir: "/wt",
+		TokenBin: tokenPath, Labels: defaultLabels,
+	}
+	out, err = Clean(plain, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "queue: clean:") {
+		t.Fatalf("plain clean must not print the scan header:\n%s", out)
+	}
+}

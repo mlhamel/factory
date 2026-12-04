@@ -70,13 +70,14 @@ test: ## full suite: node tests (plugins, eval, profiles) + shell suite + go tes
 # home-local bin dirs (no ~/.local/bin opencode, gh, gh-app-token).
 # This target runs the Go suite in a runner-shaped environment: pass
 # it to any Go change before pushing.
-ci-go-test: ## run go test ./... the way the CI runner env does (XDG_* set, home dirs scrubbed from PATH)
+ci-go-test: ## run go test ./... the way the CI runner env does (XDG_*/QUEUE_* scrubbed, home dirs scrubbed from PATH)
 	@scrub=/usr/local/go/bin:$$(printf '%s\n' "$$PATH" | tr ':' '\n' | grep -v "^$${HOME:-/nonexistent}/" | paste -sd:); \
 	export PATH="$$scrub"; \
 	export XDG_CONFIG_HOME="$${XDG_CONFIG_HOME:-$$HOME/.config}"; \
 	export XDG_CACHE_HOME="$${XDG_CACHE_HOME:-$$HOME/.cache}"; \
 	export XDG_DATA_HOME="$${XDG_DATA_HOME:-$$HOME/.local/share}"; \
 	export XDG_STATE_HOME="$${XDG_STATE_HOME:-$$HOME/.local/state}"; \
+	for v in $$(printenv | sed -n 's/^\(QUEUE_[A-Za-z0-9_]*\)=.*/\1/p'); do unset $$v; done; \
 	echo "runner-em env: PATH=$$PATH"; \
 	echo "runner-em env: XDG_CONFIG_HOME=$$XDG_CONFIG_HOME"; \
 	echo "runner-em env: go = $$(command -v go) ($$(go env GOVERSION))"; \

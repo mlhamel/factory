@@ -79,6 +79,9 @@ func Review(e *Env, args []string) (string, error) {
 		return b.String(), nil
 	}
 	dir := e.slotWorktreePath(idx)
+	if e.Verbose {
+		b.WriteString(fmt.Sprintf("queue: review: took slot %d — worktree %s\n", idx, dir))
+	}
 	task, out, err := prepareReviewLaunch(e, repo, n, entries, true, dir)
 	b.WriteString(out)
 	if err != nil || task == nil {
@@ -94,6 +97,6 @@ func Review(e *Env, args []string) (string, error) {
 	}
 
 	lock.Close()
-	err = runReviewTask(e, repo, task, effectiveTimeout(e), say)
+	err = runReviewTask(e, repo, task, effectiveTimeout(e), say, nil)
 	return b.String(), err
 }
