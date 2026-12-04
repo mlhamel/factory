@@ -127,6 +127,7 @@ func TestBuildPromptSplitFirst(t *testing.T) {
 		"it has several acceptance criteria that are independently verifiable",
 		"verification needs a long build/test cycle",
 		"When unsure, prefer splitting",
+		"State your verdict first, in one line: SPLIT FIRST or DO DIRECTLY, naming which criteria decided it",
 		// Coordination with #169 and #261; no double-filing.
 		"sequential-queue counterpart of #169's partition-into-independent-chunks thinking",
 		"distinct from #261 PO review",

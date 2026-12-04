@@ -35,7 +35,9 @@ crates/modules; it has several acceptance criteria that are independently
 verifiable; or verification needs a long build/test cycle. When unsure,
 prefer splitting. The check happens once at pickup; a sub-issue is
 judged fresh when picked up, and a sub-issue that still fails the bar
-can be split again.
+can be split again. The session states its verdict first, in one line —
+SPLIT FIRST or DO DIRECTLY, naming which criteria decided it; when
+splitting, that line plus the parent comment record the judgment.
 
 ## What splitting does
 
