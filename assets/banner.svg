@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="615" height="142" viewBox="0 0 615 142" role="img" aria-label="factory">
+<title>factory</title>
+<text x="10" y="26" font-size="16" font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" xml:space="preserve" textLength="595.2" lengthAdjust="spacing">
+<tspan fill="#ffd700"> ███████╗</tspan>
+<tspan fill="#ffaf00"> █████╗ </tspan>
+<tspan fill="#d7af00"> ██████╗ </tspan>
+<tspan fill="#d7875f">████████╗ </tspan>
+<tspan fill="#af875f"> ██████╗ </tspan>
+<tspan fill="#af0000">██████╗ </tspan>
+<tspan fill="#585858">██╗   ██╗</tspan>
+</text>
+<text x="10" y="42" font-size="16" font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" xml:space="preserve" textLength="595.2" lengthAdjust="spacing">
+<tspan fill="#ffd700"> ██╔════╝</tspan>
+<tspan fill="#ffaf00">██╔══██╗</tspan>
+<tspan fill="#d7af00">██╔════╝ </tspan>
+<tspan fill="#d7875f">╚══██╔══╝ </tspan>
+<tspan fill="#af875f">██╔═══██╗</tspan>
+<tspan fill="#af0000">██╔══██╗</tspan>
+<tspan fill="#585858">╚██╗ ██╔╝</tspan>
+</text>
+<text x="10" y="58" font-size="16" font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" xml:space="preserve" textLength="595.2" lengthAdjust="spacing">
+<tspan fill="#ffd700"> █████╗  </tspan>
+<tspan fill="#ffaf00">███████║</tspan>
+<tspan fill="#d7af00">██║      </tspan>
+<tspan fill="#d7875f">   ██║    </tspan>
+<tspan fill="#af875f">██║   ██║</tspan>
+<tspan fill="#af0000">██████╔╝</tspan>
+<tspan fill="#585858"> ╚████╔╝ </tspan>
+</text>
+<text x="10" y="74" font-size="16" font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" xml:space="preserve" textLength="595.2" lengthAdjust="spacing">
+<tspan fill="#ffd700"> ██╔══╝  </tspan>
+<tspan fill="#ffaf00">██╔══██║</tspan>
+<tspan fill="#d7af00">██║      </tspan>
+<tspan fill="#d7875f">   ██║    </tspan>
+<tspan fill="#af875f">██║   ██║</tspan>
+<tspan fill="#af0000">██╔══██╗</tspan>
+<tspan fill="#585858">  ╚██╔╝  </tspan>
+</text>
+<text x="10" y="90" font-size="16" font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" xml:space="preserve" textLength="595.2" lengthAdjust="spacing">
+<tspan fill="#ffd700"> ██║     </tspan>
+<tspan fill="#ffaf00">██║  ██║</tspan>
+<tspan fill="#d7af00">╚██████╗ </tspan>
+<tspan fill="#d7875f">   ██║    </tspan>
+<tspan fill="#af875f">╚██████╔╝</tspan>
+<tspan fill="#af0000">██║  ██║</tspan>
+<tspan fill="#585858">   ██║   </tspan>
+</text>
+<text x="10" y="106" font-size="16" font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" xml:space="preserve" textLength="595.2" lengthAdjust="spacing">
+<tspan fill="#ffd700"> ╚═╝     </tspan>
+<tspan fill="#ffaf00">╚═╝  ╚═╝</tspan>
+<tspan fill="#d7af00"> ╚═════╝ </tspan>
+<tspan fill="#d7875f">   ╚═╝    </tspan>
+<tspan fill="#af875f"> ╚═════╝ </tspan>
+<tspan fill="#af0000">╚═╝  ╚═╝</tspan>
+<tspan fill="#585858">   ╚═╝   </tspan>
+</text>
+<text x="10" y="132" font-size="13" font-family="'DejaVu Sans Mono', Menlo, Consolas, 'Liberation Mono', monospace" fill="#808080" xml:space="preserve">· agent canvas ·</text>
+</svg>
