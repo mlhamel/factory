@@ -74,6 +74,45 @@ body collides with every fenced block the command travels inside — chat
 renderers, agent transcripts — and breaks markdown escaping on the way
 through. Indented code blocks and plain sentences are safe.
 
+## Workflow-file handoff
+
+Trigger: the diff touches `.github/workflows/*` and the branch is ready
+to push. The Muse GitHub App cannot push workflow-file commits (GH006
+403 — see `docs/github-app-opencode.md`, section "Workflow-file handoff
+(GH006)"). The steps:
+
+1. Commit and push the non-workflow files normally — the block above
+   applies unchanged.
+2. Keep the workflow-only commit(s) local on the branch. Do not try to
+   dodge the refusal — no removing files from the commit to sneak the
+   rest through.
+3. Run `opencode/bin/oh-patch <branch> [--base <ref>]
+[--patch-only]` — it prints a ready-to-paste handoff block for the
+   PR body.
+4. Relay that block verbatim into the PR body's opening comment, near
+   the top — from the helper's redirected stdout, not selected off an
+   interactive TTY run (the banner would ride along).
+5. Tell the human in the PR that the workflow change ships only via
+   this handoff — the PR must not be expected to be fully green on CI
+   until they apply the patch.
+
+The helper emits one markdown fragment: a
+`## ⚠ Workflow-file changes — human handoff required` heading, why the
+agent cannot push the commit(s) itself, a human checklist with
+checkboxes — apply the patch from a real clone, push, watch CI go
+green — and the applyable patch in one fenced code block tagged
+`diff`.
+
+Contract: `opencode/bin/oh-patch <branch> [--base <ref>]
+[--patch-only]`, default base `master`, the handoff block on stdout,
+and a non-zero exit with a stderr message when the range has no
+workflow changes.
+
+That fenced block is the single sanctioned exception to the
+no-triple-backticks hard rule above: relay it from the helper's stdout
+— cat it into a `--body-file` or paste it in the GitHub editor — never
+hand-typed into a heredoc.
+
 ## Keeping the block honest
 
 - Ship only after verification passed and the tree is clean.

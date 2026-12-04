@@ -272,6 +272,21 @@ restrictions cost nothing. See `eval/README.md`.
 - **`doom_loop` and `lsp` are not V2 permission actions** (per the
   docs). Do not write rules for them.
 
+## Workflow-scope boundary (GitHub App)
+
+Unlike the best-effort shell patterns above, one CI control is
+enforced server-side: the Muse GitHub App's tokens deliberately lack
+the `workflow` scope, so commits touching `.github/workflows/*` are
+refused by GitHub (GH006 403) — the refusal is a security property,
+not an inconvenience: a compromised or misbehaving agent session on
+this machine cannot modify CI. CI changes from agent work flow through
+the human-only handoff: the agent keeps the commit local and emits a
+patch block (recipe: `opencode/skills/packaging/SKILL.md`, "Workflow-file
+handoff"; rationale and mechanics: `docs/github-app-opencode.md`,
+section "Workflow-file handoff (GH006)"); a human applies it from a
+real clone. Decision closing issue #158, 2026-12-03; evidence
+in issue #154 / PR #156.
+
 ## Corrections to earlier repo beliefs
 
 Two claims recorded during the 2026-11-24 review were wrong against
