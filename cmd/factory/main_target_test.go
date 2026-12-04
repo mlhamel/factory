@@ -147,3 +147,36 @@ func TestQueueRunStreamsContextLineFirst(t *testing.T) {
 		t.Fatalf("the run progress must open with the context line naming the checkout:\nwant prefix %q\ngot:  %q", want, got)
 	}
 }
+
+func TestQueueDirFlagBeatsQueueRepoDir(t *testing.T) {
+	stubTools(t)
+	dir := t.TempDir()
+	t.Setenv("QUEUE_REPO_DIR", filepath.Join(dir, "not-this"))
+	out, errMsg, code := Run([]string{"queue", "list", "--dir", dir}, "factory", &queue.Env{})
+	if code != 1 {
+		t.Fatalf("exit code: want 1 (the flag dir has no origin to discover), got %d", code)
+	}
+	want := "queue: repo (unresolved) · dir " + dir + "\n"
+	if out != want {
+		t.Fatalf("stdout:\nwant: %q\ngot:  %q", want, out)
+	}
+	if !strings.Contains(errMsg, "cannot resolve the repo") {
+		t.Fatalf("stderr must name the missed discovery: %q", errMsg)
+	}
+}
+
+func TestQueueRepeatedTargetFlagsLastWins(t *testing.T) {
+	stubTools(t)
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, errMsg, code := Run([]string{"queue", "list", "--repo", "x/y", "--repo", "a/b"}, "factory", &queue.Env{})
+	if code != 0 || errMsg != "" {
+		t.Fatalf("code %d stderr %q", code, errMsg)
+	}
+	want := "queue: repo a/b · dir " + cwd + "\nqueue list (a/b)\n"
+	if !strings.HasPrefix(out, want) {
+		t.Fatalf("stdout must open with the last --repo's context line and header:\nwant prefix %q\ngot:  %q", want, out)
+	}
+}

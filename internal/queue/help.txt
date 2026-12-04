@@ -59,6 +59,7 @@
 # (default 10, floored at 2 to stay gentle on the GitHub API). When
 # stdout is not a terminal, --watch degrades to the single render —
 # piped output stays byte-identical to the non-watch output.
+#
 # Every verb also takes --repo OWNER/REPO and --dir PATH: the same
 # repo/checkout pairing QUEUE_REPO and QUEUE_REPO_DIR set, as one-off
 # flags — discovering the repo from the checkout's origin remote stays
