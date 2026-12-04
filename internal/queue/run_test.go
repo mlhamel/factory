@@ -15,6 +15,13 @@ import (
 
 func drainEnv(t *testing.T, dir string) *Env {
 	t.Helper()
+	// Every session-launching path pre-creates the opencode startup
+	// dirs under the process HOME: pin a throwaway home and the XDG
+	// vars here so the tests never touch the dev box's real ~/.config
+	// (a stale file or dangling symlink there is a red suite for the
+	// wrong reason) nor the CI runner's XDG-redirected state.
+	t.Setenv("HOME", t.TempDir())
+	pinXdgEmpty(t)
 	return &Env{
 		Repo:        "mlhamel/factory",
 		Slug:        "mlhamel--factory",
@@ -799,6 +806,7 @@ func TestSessionRunPreCreatesOpenCodeDirs(t *testing.T) {
 	stubBin(t, pathDir, "opencode", ocStartupDirsAssert)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	pinXdgEmpty(t)
 
 	code, err := sessionRun(&Env{}, home, filepath.Join(home, "session.log"), "", "make it so", 60)
 	if err != nil || code != 0 {
@@ -811,6 +819,7 @@ func TestSessionRunConcurrentStartsShareStartupDirs(t *testing.T) {
 	stubBin(t, pathDir, "opencode", ocStartupDirsAssert)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	pinXdgEmpty(t)
 
 	var wg sync.WaitGroup
 	results := make(chan string, 2)
@@ -845,6 +854,7 @@ func TestSessionRunPrecreateFailureDies(t *testing.T) {
 	stubBin(t, pathDir, "opencode", "exit 0")
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	pinXdgEmpty(t)
 	if err := os.WriteFile(filepath.Join(home, ".config"), []byte("a file, not a dir\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}

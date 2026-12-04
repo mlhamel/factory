@@ -364,9 +364,21 @@ func TestMigrateLegacyMovesPerRepoOldLayout(t *testing.T) {
 	}
 }
 
+// pinXdgEmpty unsets the XDG vars the CI runner (and any desktop
+// session) exports: the startup-dir pre-create must exercise the home
+// fallbacks, not whatever the ambient environment points at.
+func pinXdgEmpty(t *testing.T) {
+	t.Helper()
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("XDG_CACHE_HOME", "")
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("XDG_STATE_HOME", "")
+}
+
 func TestEnsureOpenCodeDirsCreatesStartupDirs(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	pinXdgEmpty(t)
 
 	if err := ensureOpenCodeDirs(); err != nil {
 		t.Fatalf("ensureOpenCodeDirs: %v", err)
