@@ -374,12 +374,14 @@ func pathPrefix(home string) {
 }
 
 // ensureOpenCodeDirs pre-creates the directories opencode makes at
-// startup: it does a plain, non-recursive mkdir there, so two sessions
-// starting together race the same path and one dies with
-// "EEXIST: file already exists, mkdir ~/.config/opencode" (issue #247,
-// opencode v2.4.3). Each base honors the XDG vars with the usual home
-// fallback. The dir set follows what opencode creates at startup as of
-// v2.4.3 — revisit it if a newer opencode mkdirs different paths.
+// startup. opencode itself makes them with a plain, non-recursive
+// mkdir, so two sessions starting together race the same path and one
+// dies with "EEXIST: file already exists, mkdir ~/.config/opencode"
+// (issue #247, opencode v2.4.3). This helper pre-creates them with
+// os.MkdirAll — idempotent, concurrency-safe — so those mkdirs become
+// no-ops. Each base honors the XDG vars with the usual home fallback.
+// The dir set follows what opencode creates at startup as of v2.4.3 —
+// revisit it if a newer opencode mkdirs different paths.
 func ensureOpenCodeDirs() error {
 	home := Home()
 	if home == "" {
