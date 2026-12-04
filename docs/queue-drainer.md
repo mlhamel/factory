@@ -199,7 +199,14 @@ needs-triage` with the agent-task template, stating the friction,
    discovery (filed once, never double-filed). The summary comment
    gains a reflection section with links to the filed issues and is
    posted only after those issues exist — the reflection never
-   delays swapping `agent-working` for `agent-done`. (If blocked,
+   delays swapping `agent-working` for `agent-done`. The same
+   wrap-up runs the PO review: the session's passed-on list (issue
+   out-of-scope items + adjacent ideas) is triaged against the worked
+   repo's own goal (README + AGENTS.md) into at most 3
+   `needs-triage` backlog issues, with the dropped ideas and a short
+   goal-fit note recorded in the summary's PO section; it never
+   blocks the PR or the label swap (`docs/agent-queue.md`, "PO
+   review"). (If blocked,
    comment what is missing, swap `agent-working` for `agent-done` at
    PR open — never before; label `needs-human`, stop). Timeout: 1 hour
    (`QUEUE_TIMEOUT_SECONDS`). Output goes to one log file per

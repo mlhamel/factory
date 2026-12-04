@@ -206,6 +206,13 @@ func TestRunPromptCarriesReflection(t *testing.T) {
 		"a session with nothing to report writes one line saying so",
 		"a reflection section — the went-well and friction lists",
 		"never delays removing agent-working and adding agent-done",
+		// ...and the PO review that follows it, in the same wrap-up.
+		"Keep a passed-on list while you work",
+		"PO review (final wrap-up step, next to the reflection)",
+		"never a hardcoded factory goal",
+		"at most 3 PO-review issues per task",
+		"never blocks the agent-working → agent-done swap or the PR",
+		"a PO section — the dropped ideas with their one-line reasons",
 	}
 	for _, w := range want {
 		if !strings.Contains(ocLog, w) {
