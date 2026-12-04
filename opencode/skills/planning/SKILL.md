@@ -31,13 +31,13 @@ assumptions. Then create the plan in the task tracker:
    user about Y) instead of burying guesses inside steps.
 
 Present the plan and wait for approval when the project rules require it
-(this repo's global rules do: anything non-trivial waits for a go-ahead).
-Exception — headless queue sessions: a session driven by the agent
-task-queue drainer has no approver and must not block on this gate. When
-the prompt comes from the queue drainer (`internal/queue/prompt.go`,
-`buildPrompt`), plan and proceed without waiting — the drainer prompt is
-the documented authority for this exception. Attended sessions always
-wait.
+(this repo's global rules require it of attended sessions). Exception —
+headless queue sessions: a session whose prompt comes from the agent
+task-queue drainer (`internal/queue` — the `prompt.go` `buildPrompt`
+task prompt or its sibling `respond.go` and `review.go` prompts) has no
+approver and must not block on this gate; it plans and proceeds without
+waiting. `internal/queue/prompt.go` (`buildPrompt`) is the documented
+authority for this exception. Attended sessions always wait.
 
 ## Executing
 
