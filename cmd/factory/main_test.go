@@ -15,6 +15,16 @@ func drainUsageLine(label string) string {
 	return "usage: " + label + " {run|review|resume|install|status|list|logs|show|uninstall|clean|respond|respond-install|respond-status|respond-uninstall} [--help]"
 }
 
+// ctxLine is the command's context line for a test Env with no dir:
+// no git probe runs on an empty RepoDir, so the repo stays
+// "(unresolved)" and the dir shows ".".
+func ctxLine(repo string) string {
+	if repo == "" {
+		repo = "(unresolved)"
+	}
+	return "queue: repo " + repo + " · dir .\n"
+}
+
 func TestRunNoArgsShowsTopUsageExit2(t *testing.T) {
 	orig := showSign
 	defer func() { showSign = orig }()
@@ -139,8 +149,8 @@ func TestRunCleanUnknownArgDies(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("exit code: want 1, got %d", code)
 	}
-	if out != "" {
-		t.Fatalf("stdout: want empty, got %q", out)
+	if out != ctxLine("") {
+		t.Fatalf("stdout: want the context line, got %q", out)
 	}
 	want := "queue: clean: unknown argument '--force'\nusage: factory queue clean [--apply]\n"
 	if errMsg != want {
@@ -166,8 +176,8 @@ func TestRunCleanApplyRunsExit0(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit code: want 0, got %d", code)
 	}
-	if out != "" {
-		t.Fatalf("stdout: want empty, got %q", out)
+	if out != ctxLine("x/y") {
+		t.Fatalf("stdout: want the context line, got %q", out)
 	}
 	if errMsg != "" {
 		t.Fatalf("stderr: want empty, got %q", errMsg)
@@ -180,8 +190,8 @@ func TestRunShowDiesExit1(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("exit code: want 1, got %d", code)
 	}
-	if out != "" {
-		t.Fatalf("stdout: want empty, got %q", out)
+	if out != ctxLine("") {
+		t.Fatalf("stdout: want the context line, got %q", out)
 	}
 	want := "queue: show: expected an issue number\nusage: factory queue show <issue-number>\n"
 	if errMsg != want {
@@ -195,8 +205,8 @@ func TestRunLogsDiesExit1(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("exit code: want 1, got %d", code)
 	}
-	if out != "" {
-		t.Fatalf("stdout: want empty, got %q", out)
+	if out != ctxLine("") {
+		t.Fatalf("stdout: want the context line, got %q", out)
 	}
 	want := "queue: no log file for issue #7\n"
 	if errMsg != want {
@@ -220,7 +230,7 @@ func TestRunLogsFollowOverrideGetsLine(t *testing.T) {
 	if code != 0 || errMsg != "" {
 		t.Fatalf("code %d stderr %q", code, errMsg)
 	}
-	want := "queue: tailing " + filepath.Join(logDir, "issue-7-20261130-101500.log") + " (Ctrl-C to stop)\n"
+	want := ctxLine("") + "queue: tailing " + filepath.Join(logDir, "issue-7-20261130-101500.log") + " (Ctrl-C to stop)\n"
 	if out != want {
 		t.Fatalf("stdout:\nwant: %q\ngot:  %q", want, out)
 	}
@@ -234,7 +244,7 @@ func TestRunLogsFollowOverrideStreams(t *testing.T) {
 	if err := os.WriteFile(path, []byte("log\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	tailLine := "queue: tailing " + path + " (Ctrl-C to stop)\n"
+	tailLine := ctxLine("") + "queue: tailing " + path + " (Ctrl-C to stop)\n"
 	follow = func(line, file string) int {
 		if line != tailLine || file != path {
 			t.Errorf("follow got line %q file %q", line, file)
@@ -256,7 +266,7 @@ func TestRunStatusDelegates(t *testing.T) {
 	if errMsg != "" || code != 0 {
 		t.Fatalf("stderr %q, code %d", errMsg, code)
 	}
-	want := "queue: not installed — re-run: factory queue install\n"
+	want := ctxLine("") + "queue: not installed — re-run: factory queue install\n"
 	if out != want {
 		t.Fatalf("output:\nwant: %q\ngot:  %q", want, out)
 	}
@@ -267,8 +277,8 @@ func TestRunListDieError(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("exit code: want 1, got %d", code)
 	}
-	if out != "" {
-		t.Fatalf("stdout: want empty, got %q", out)
+	if out != ctxLine("x/y") {
+		t.Fatalf("stdout: want the context line, got %q", out)
 	}
 	if !strings.HasPrefix(errMsg, "queue: ") {
 		t.Fatalf("stderr must die-prefix, got %q", errMsg)
@@ -309,7 +319,7 @@ func TestRunQueueWatchStatusWiring(t *testing.T) {
 	if err != nil || rc != 0 {
 		t.Fatalf("render: code %d err %v", rc, err)
 	}
-	want, _, wantCode := runReportOnce(env, "status", nil)
+	want, _, wantCode := runReportOnce(env, "status", nil, ctxLine(""))
 	if frame != want {
 		t.Fatalf("watched output must match the non-watch output:\nwant: %q\ngot:  %q", want, frame)
 	}
@@ -346,7 +356,7 @@ func TestRunQueueWatchIntervalFlag(t *testing.T) {
 		calls = 0
 		out, errMsg, code := Run(append([]string{"queue"}, c.argv...), "factory", &queue.Env{UnitDir: t.TempDir()})
 		if c.die != "" {
-			if code != 1 || errMsg != c.die || out != "" {
+			if code != 1 || errMsg != c.die || out != ctxLine("") {
 				t.Fatalf("%v: want exit 1 stderr %q, got code %d stderr %q stdout %q",
 					c.argv, c.die, code, errMsg, out)
 			}

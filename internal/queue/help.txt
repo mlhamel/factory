@@ -60,6 +60,14 @@
 # stdout is not a terminal, --watch degrades to the single render —
 # piped output stays byte-identical to the non-watch output.
 #
+# Every verb also takes --repo OWNER/REPO and --dir PATH: the same
+# repo/checkout pairing QUEUE_REPO and QUEUE_REPO_DIR set, as one-off
+# flags — discovering the repo from the checkout's origin remote stays
+# the default when neither is given. Every dispatched command opens
+# its output with the resolved pair — "queue: repo <owner/repo> ·
+# dir <path/to/repo>" — so every result says which repo and which
+# directory it is about.
+#
 # Knobs (env): the state root is per repo —
 # ~/.local/share/factory/queue/<owner--repo>/ (e.g.
 # mlhamel--factory) holds the pass lock, the slot locks, worktrees/,
