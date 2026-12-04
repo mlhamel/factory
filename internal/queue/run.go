@@ -128,6 +128,13 @@ type drainTask struct {
 }
 
 func claimDrainTasks(e *Env, repo string, say func(string)) ([]*drainTask, error) {
+	// Pre-create the opencode startup dirs before any claim (#254): a
+	// pre-create failure must die here, loudly and without claiming, not
+	// orphan a freshly claimed issue with a session log that will never
+	// exist. sessionRun still ensures right before exec.
+	if err := ensureOpenCodeDirs(); err != nil {
+		return nil, dieError{msg: err.Error()}
+	}
 	taker := &slotTaker{e: e, max: e.effectiveMaxParallel(), busy: map[int]bool{}}
 	var tasks []*drainTask
 	for {

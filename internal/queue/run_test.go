@@ -101,6 +101,38 @@ func TestRunBodyEmpty(t *testing.T) {
 	}
 }
 
+func TestRunPreCreateFailureDiesBeforeClaim(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	e := drainEnv(t, pathDir)
+
+	// The #254 ordering guarantee: a failing pre-create dies at claim
+	// time, before issue #42 is claimed, so no issue sits blocked in the
+	// queue with a session log that will never exist.
+	blocker := filepath.Join(os.Getenv("HOME"), ".config", "opencode")
+	if err := os.MkdirAll(filepath.Dir(blocker), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(blocker, []byte("a file, not a dir\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := Run(e)
+	if err == nil {
+		t.Fatalf("want a die error, got output:\n%s", out)
+	}
+	if !strings.Contains(err.Error(), blocker+" is a file, not a directory — move it aside and re-run") {
+		t.Errorf("want the error to name the blocking file, got: %v", err)
+	}
+	ghLog, logErr := envLog(t, "GH_STUB_LOG")
+	if logErr != nil {
+		t.Fatal(logErr)
+	}
+	if strings.Contains(ghLog, "issue edit 42") {
+		t.Errorf("want no claim of issue #42, gh log:\n%s", ghLog)
+	}
+}
+
 func TestRunHappy(t *testing.T) {
 	pathDir, data := drainSetup(t)
 	drainQueue(t, data, drainPRURL)

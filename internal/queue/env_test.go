@@ -683,6 +683,55 @@ func TestContextLineAbsolutizesRelativeDir(t *testing.T) {
 	}
 }
 
+func TestEnsureOpenCodeDirsReplacesNestedDanglingSymlinks(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	pinXdgEmpty(t)
+
+	if err := os.MkdirAll(filepath.Join(home, ".cache"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, "gone"), filepath.Join(home, ".cache", "opencode")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, "gone-too"), filepath.Join(home, ".local")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ensureOpenCodeDirs(); err != nil {
+		t.Fatalf("ensureOpenCodeDirs: %v", err)
+	}
+	for _, dir := range []string{
+		filepath.Join(home, ".cache", "opencode"),
+		filepath.Join(home, ".local", "share", "opencode"),
+		filepath.Join(home, ".local", "state", "opencode"),
+	} {
+		st, err := os.Stat(dir)
+		if err != nil || !st.IsDir() {
+			t.Errorf("want real dir %s after clearing nested dangling symlinks, stat: %v", dir, err)
+		}
+	}
+}
+
+func TestEnsureOpenCodeDirsAncestorFileNamesBase(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	pinXdgEmpty(t)
+
+	base := filepath.Join(home, ".config")
+	if err := os.WriteFile(base, []byte("a file, not a dir\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	err := ensureOpenCodeDirs()
+	if err == nil {
+		t.Fatal("want an error when an ancestor is a real file")
+	}
+	if !strings.Contains(err.Error(), base+" is a file, not a directory — move it aside and re-run") {
+		t.Errorf("want the error to name the blocking ancestor %s, not the opencode leaf, got: %v", base, err)
+	}
+}
+
 func TestVerboseTargetsLine(t *testing.T) {
 	e := &Env{
 		Root:        "/srv/factory/mlhamel--factory",

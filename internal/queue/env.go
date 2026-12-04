@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -477,10 +478,12 @@ func ensureOpenCodeDirs() error {
 // the path already holds instead of dying on the raw mkdir error
 // (issue #254): a dangling symlink — the signature of the #240 docker
 // sessions linking the host startup dir into a now-reaped slot
-// worktree — is garbage by construction, so it is removed and the
-// real dir rebuilt (the #247 guarantee stands: a directory exists
-// before exec). A real file keeps failing, but the message names the
-// path and the fix. A valid symlink to any directory is left alone.
+// worktree — is garbage by construction, so any dangling link along
+// the path (the leaf or an ancestor, #256 left the ancestor case
+// dying bare) is removed and the real dir rebuilt (the #247
+// guarantee stands: a directory exists before exec). A real file
+// keeps failing, but the message names the shallowest file component
+// and the fix. A valid symlink to any directory is left alone.
 func ensureOcDir(dir string) error {
 	if st, err := os.Stat(dir); err == nil {
 		if st.IsDir() {
@@ -488,12 +491,49 @@ func ensureOcDir(dir string) error {
 		}
 		return fmt.Errorf("%s is a file, not a directory — move it aside and re-run", dir)
 	}
-	if lst, err := os.Lstat(dir); err == nil && lst.Mode()&os.ModeSymlink != 0 {
-		if err := os.Remove(dir); err != nil {
-			return err
+	for dangle := danglingLinkIn(dir); dangle != ""; dangle = danglingLinkIn(dir) {
+		if rerr := os.Remove(dangle); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+			return fmt.Errorf("%s is a symlink whose target is gone and could not be removed: %w", dangle, rerr)
 		}
 	}
-	return os.MkdirAll(dir, 0o755)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		if blocker := realFileInPath(dir); blocker != "" {
+			return fmt.Errorf("%s is a file, not a directory — move it aside and re-run", blocker)
+		}
+		return err
+	}
+	return nil
+}
+
+// danglingLinkIn reports the component of path nearest the leaf that
+// is a symlink whose target no longer exists, or "" if there is none —
+// the residue a reaped worktree leaves in the startup dirs (#254).
+func danglingLinkIn(path string) string {
+	for p := path; ; p = filepath.Dir(p) {
+		info, lerr := os.Lstat(p)
+		if lerr == nil && info.Mode()&os.ModeSymlink != 0 {
+			if _, serr := os.Stat(p); serr != nil {
+				return p
+			}
+		}
+		if parent := filepath.Dir(p); parent == p {
+			return ""
+		}
+	}
+}
+
+// realFileInPath reports the component of path nearest the leaf that
+// exists as a non-directory, so the error can say which file to move
+// aside instead of a raw mkdir failure (#254).
+func realFileInPath(path string) string {
+	for p := path; ; p = filepath.Dir(p) {
+		if st, serr := os.Stat(p); serr == nil && !st.IsDir() {
+			return p
+		}
+		if parent := filepath.Dir(p); parent == p {
+			return ""
+		}
+	}
 }
 
 func pathMaybeHome(value, fallback string) string {
