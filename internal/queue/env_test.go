@@ -464,6 +464,90 @@ func TestEnsureOpenCodeDirsNoHome(t *testing.T) {
 	}
 }
 
+func TestEnsureOpenCodeDirsRepairsDanglingSymlink(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	pinXdgEmpty(t)
+	config := filepath.Join(home, ".config")
+	if err := os.MkdirAll(config, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The #254 signature: a docker session (issue #240) linked the host
+	// startup dir into a slot worktree, and the reave removed the
+	// target. The dangling link must be replaced by the real dir.
+	if err := os.Symlink(filepath.Join(home, "reaped-worktree", "opencode"), filepath.Join(config, "opencode")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ensureOpenCodeDirs(); err != nil {
+		t.Fatalf("ensureOpenCodeDirs: %v", err)
+	}
+
+	st, err := os.Stat(filepath.Join(config, "opencode"))
+	if err != nil || !st.IsDir() {
+		t.Fatalf("want the dangling symlink replaced by a real dir: stat %v", err)
+	}
+	for _, dir := range []string{
+		filepath.Join(home, ".cache", "opencode"),
+		filepath.Join(home, ".local", "share", "opencode"),
+		filepath.Join(home, ".local", "state", "opencode"),
+	} {
+		if _, err := os.Stat(dir); err != nil {
+			t.Errorf("want dir %s created: %v", dir, err)
+		}
+	}
+}
+
+func TestEnsureOpenCodeDirsKeepsValidSymlink(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	pinXdgEmpty(t)
+	real := filepath.Join(home, "real-opencode-config")
+	if err := os.MkdirAll(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(home, ".config")
+	if err := os.MkdirAll(config, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, filepath.Join(config, "opencode")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ensureOpenCodeDirs(); err != nil {
+		t.Fatalf("ensureOpenCodeDirs: %v", err)
+	}
+
+	link := filepath.Join(config, "opencode")
+	info, err := os.Lstat(link)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("a symlink to a real directory must not be replaced: lstat %v", err)
+	}
+}
+
+func TestEnsureOpenCodeDirsDiesOnNonDirectory(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	pinXdgEmpty(t)
+	config := filepath.Join(home, ".config")
+	if err := os.MkdirAll(config, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	plain := filepath.Join(config, "opencode")
+	if err := os.WriteFile(plain, []byte("not a dir\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	err := ensureOpenCodeDirs()
+	if err == nil {
+		t.Fatal("a file in the startup-dir slot must die")
+	}
+	want := plain + " is a file, not a directory — move it aside and re-run"
+	if err.Error() != want {
+		t.Errorf("error = %q, want the actionable message %q", err, want)
+	}
+}
+
 func TestWithTargetRepoFlagOverridesAndDerives(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
