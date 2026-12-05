@@ -25,7 +25,7 @@ const jqClosesIssue = `[.body | ascii_downcase | scan("(?:closes|fixes|resolves)
 // checked and total acceptance checkboxes; ok is false when the body
 // carries no checklist at all or gh returns nothing usable.
 func issueCompletion(e *Env, repo, n string) (checked, total int, ok bool) {
-	out := strings.TrimSpace(ghQuery(e, "issue", "view", n, "--repo", repo,
+	out := strings.TrimSpace(GhQuery(e, "issue", "view", n, "--repo", repo,
 		"--json", "body", "--jq", jqCheckboxes))
 	if len(out) < 2 || out[0] != '[' || out[len(out)-1] != ']' {
 		return 0, 0, false
@@ -88,7 +88,7 @@ func sessionRuntimeSegment(e *Env, n string, now time.Time) string {
 // #N" in the PR body) and renders that issue's progress segment,
 // empty when the PR carries no closing issue.
 func linkedIssueProgress(e *Env, repo string, pr int) string {
-	out := strings.TrimSpace(ghQuery(e, "pr", "view", strconv.Itoa(pr), "--repo", repo,
+	out := strings.TrimSpace(GhQuery(e, "pr", "view", strconv.Itoa(pr), "--repo", repo,
 		"--json", "body", "--jq", jqClosesIssue))
 	n, err := strconv.Atoi(out)
 	if err != nil || n <= 0 {

@@ -546,11 +546,11 @@ func TestRunRepoUnset(t *testing.T) {
 	e.Repo = ""
 	_, err := Run(e)
 	if err == nil {
-		t.Fatal("want a dieError")
+		t.Fatal("want a DieError")
 	}
-	var de dieError
+	var de DieError
 	if !errors.As(err, &de) {
-		t.Fatalf("want a dieError, got: %v", err)
+		t.Fatalf("want a DieError, got: %v", err)
 	}
 	if !strings.Contains(err.Error(), "cannot determine the repo — set QUEUE_REPO=owner/repo") {
 		t.Fatalf("want the repo hint, got: %q", err.Error())
@@ -715,7 +715,7 @@ func TestEffectiveTimeout(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := effectiveTimeout(&Env{TimeoutSeconds: tc.in})
+			got := EffectiveTimeout(&Env{TimeoutSeconds: tc.in})
 			if got != tc.want {
 				t.Fatalf("want %d, got %d", tc.want, got)
 			}
@@ -850,9 +850,9 @@ func TestSessionRunPreCreatesOpenCodeDirs(t *testing.T) {
 	t.Setenv("HOME", home)
 	pinXdgEmpty(t)
 
-	code, err := sessionRun(&Env{}, home, filepath.Join(home, "session.log"), "", "make it so", 60, nil)
+	code, err := SessionRun(&Env{}, home, filepath.Join(home, "session.log"), "", "make it so", 60, nil)
 	if err != nil || code != 0 {
-		t.Fatalf("sessionRun = (%d, %v)", code, err)
+		t.Fatalf("SessionRun = (%d, %v)", code, err)
 	}
 }
 
@@ -870,12 +870,12 @@ func TestSessionRunConcurrentStartsShareStartupDirs(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			code, err := sessionRun(&Env{}, home, logFile, "", "make it so", 60, nil)
+			code, err := SessionRun(&Env{}, home, logFile, "", "make it so", 60, nil)
 			if err != nil || code != 0 {
 				if log, logErr := os.ReadFile(logFile); logErr == nil {
-					results <- fmt.Sprintf("sessionRun = (%d, %v), log:\n%s", code, err, log)
+					results <- fmt.Sprintf("SessionRun = (%d, %v), log:\n%s", code, err, log)
 				} else {
-					results <- fmt.Sprintf("sessionRun = (%d, %v), no log", code, err)
+					results <- fmt.Sprintf("SessionRun = (%d, %v), no log", code, err)
 				}
 				return
 			}
@@ -902,10 +902,10 @@ func TestSessionRunPrecreateFailureDies(t *testing.T) {
 	}
 
 	logFile := filepath.Join(home, "session.log")
-	code, err := sessionRun(&Env{}, home, logFile, "", "make it so", 60, nil)
-	var die dieError
+	code, err := SessionRun(&Env{}, home, logFile, "", "make it so", 60, nil)
+	var die DieError
 	if !errors.As(err, &die) {
-		t.Fatalf("want dieError from the pre-create failure, got (%d, %v)", code, err)
+		t.Fatalf("want DieError from the pre-create failure, got (%d, %v)", code, err)
 	}
 	if _, statErr := os.Stat(logFile); statErr == nil {
 		t.Error("session log created although the pre-create failed before exec")

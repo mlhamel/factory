@@ -46,11 +46,11 @@ func (c *slotTaker) markUsed(i int) {
 func (e *Env) acquireSlotLock(i int) (*os.File, error) {
 	path := e.slotLockPath(i)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return nil, dieError{msg: err.Error()}
+		return nil, DieError{msg: err.Error()}
 	}
 	lock, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o666)
 	if err != nil {
-		return nil, dieError{msg: err.Error()}
+		return nil, DieError{msg: err.Error()}
 	}
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		lock.Close()

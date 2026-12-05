@@ -113,7 +113,7 @@ func Install(e *Env) (string, string, error) {
 	if !lookPath("systemctl") {
 		return "", "", fmt.Errorf("systemctl not found — the per-repo units cannot be installed; the unit templates ship in the factory checkout (internal/queue/templates)")
 	}
-	repo, ok := repoSlug(e)
+	repo, ok := RepoSlug(e)
 	if !ok {
 		return "", "", fmt.Errorf("cannot determine the repo — set QUEUE_REPO=owner/repo")
 	}
@@ -301,7 +301,7 @@ func RespondInstall(e *Env) (string, string, error) {
 	if !lookPath("systemctl") {
 		return "", "", fmt.Errorf("systemctl not found — the respond unit cannot be installed; the unit templates ship in the factory checkout (internal/queue/templates)")
 	}
-	repo, ok := repoSlug(e)
+	repo, ok := RepoSlug(e)
 	if !ok {
 		return "", "", fmt.Errorf("cannot determine the repo — set QUEUE_REPO=owner/repo")
 	}

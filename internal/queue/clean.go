@@ -32,14 +32,14 @@ func Clean(e *Env, args []string) (string, error) {
 	}
 	MigrateLegacy(e)
 	if !lookPath("gh") {
-		return "", dieError{msg: "gh not installed — install it, then re-run: make gh-app-install"}
+		return "", DieError{msg: "gh not installed — install it, then re-run: make gh-app-install"}
 	}
 	if !executable(e.TokenBin) {
-		return "", dieError{msg: fmt.Sprintf("GitHub App helper not found (%s) — re-run: make gh-app-install", e.TokenBin)}
+		return "", DieError{msg: fmt.Sprintf("GitHub App helper not found (%s) — re-run: make gh-app-install", e.TokenBin)}
 	}
-	repo, ok := repoSlug(e)
+	repo, ok := RepoSlug(e)
 	if !ok {
-		return "", dieError{msg: "cannot determine the repo — set QUEUE_REPO=owner/repo"}
+		return "", DieError{msg: "cannot determine the repo — set QUEUE_REPO=owner/repo"}
 	}
 	if mode == "apply" {
 		lock, err := acquireDrainLock(e)
@@ -100,7 +100,7 @@ func reapStaleIssues(e *Env, repo, mode string) string {
 	} else {
 		threshold = v * 60
 	}
-	issues := ghQuery(e, "issue", "list", "--repo", repo, "--label", e.Labels.Working, "--limit", "100", "--json", "number", "--jq", jqWorkingNumbers)
+	issues := GhQuery(e, "issue", "list", "--repo", repo, "--label", e.Labels.Working, "--limit", "100", "--json", "number", "--jq", jqWorkingNumbers)
 	now := time.Now().Unix()
 	for _, n := range strings.Fields(issues) {
 		if !isAllDigits(n) {
@@ -160,20 +160,20 @@ func reapStaleIssues(e *Env, repo, mode string) string {
 }
 
 func reapIssue(e *Env, repo, n, evidence string) bool {
-	if _, err := ghApp(e, "issue", "edit", n, "--repo", repo, "--remove-label", e.Labels.Working, "--add-label", e.Labels.NeedsHuman); err != nil {
+	if _, err := GhApp(e, "issue", "edit", n, "--repo", repo, "--remove-label", e.Labels.Working, "--add-label", e.Labels.NeedsHuman); err != nil {
 		return false
 	}
-	_, err := ghApp(e, "issue", "comment", n, "--repo", repo, "--body", fmt.Sprintf("Queue drainer reap: session gone, %s — retry with factory queue resume %s (or relabel `%s`)", evidence, n, e.Labels.Ready))
+	_, err := GhApp(e, "issue", "comment", n, "--repo", repo, "--body", fmt.Sprintf("Queue drainer reap: session gone, %s — retry with factory queue resume %s (or relabel `%s`)", evidence, n, e.Labels.Ready))
 	return err == nil
 }
 
 func acquireDrainLock(e *Env) (*os.File, error) {
 	if err := os.MkdirAll(filepath.Dir(e.LockFile), 0o755); err != nil {
-		return nil, dieError{msg: err.Error()}
+		return nil, DieError{msg: err.Error()}
 	}
 	lock, err := os.OpenFile(e.LockFile, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o666)
 	if err != nil {
-		return nil, dieError{msg: err.Error()}
+		return nil, DieError{msg: err.Error()}
 	}
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		lock.Close()
@@ -204,7 +204,7 @@ func newestLogMtime(e *Env, n string) string {
 }
 
 func claimAge(e *Env, repo, n string) string {
-	out, err := ghApp(e, "issue", "view", n, "--repo", repo, "--json", "comments", "--jq", jqClaimAge)
+	out, err := GhApp(e, "issue", "view", n, "--repo", repo, "--json", "comments", "--jq", jqClaimAge)
 	if err != nil {
 		return "-1"
 	}
@@ -212,7 +212,7 @@ func claimAge(e *Env, repo, n string) string {
 }
 
 func workingLabelAge(e *Env, repo, n string) string {
-	out, _ := ghApp(e, "api", fmt.Sprintf("repos/%s/issues/%s/events", repo, n), "--paginate", "--jq", jqWorkingAt(e.Labels.Working))
+	out, _ := GhApp(e, "api", fmt.Sprintf("repos/%s/issues/%s/events", repo, n), "--paginate", "--jq", jqWorkingAt(e.Labels.Working))
 	best := ""
 	var bestV int64
 	for _, line := range strings.Split(out, "\n") {

@@ -1,0 +1,56 @@
+name: triage
+
+on:
+  schedule:
+    - cron: "0 13 * * 1" # Monday 13:00 UTC = 08:00 Montréal
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: triage
+
+jobs:
+  triage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install opencode
+        run: |
+          version="$(sed -n 's/^export OPENCODE_VERSION="\${OPENCODE_VERSION:-\([^}]*\)}"$/\1/p' versions.env)"
+          [ -n "$version" ] || {
+            echo "OPENCODE_VERSION not found in versions.env" >&2
+            exit 1
+          }
+          curl -fsSL https://opencode.ai/v2/install | bash -s -- --version "$version"
+          echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
+      - name: Wire the GitHub App helper
+        env:
+          GITHUB_APP_ID: ${{ secrets.GITHUB_APP_ID }}
+          GITHUB_APP_KEY: ${{ secrets.GITHUB_APP_KEY }}
+        run: |
+          [ -n "$GITHUB_APP_ID" ] || {
+            echo "secret GITHUB_APP_ID is not set" >&2
+            exit 1
+          }
+          [ -n "$GITHUB_APP_KEY" ] || {
+            echo "secret GITHUB_APP_KEY is not set" >&2
+            exit 1
+          }
+          mkdir -p "$HOME/.config/openhands"
+          printf '%s\n' "$GITHUB_APP_KEY" > "$HOME/.config/openhands/github-app.pem"
+          printf 'GITHUB_APP_ID=%s\n' "$GITHUB_APP_ID" > "$HOME/.config/openhands/github-app.conf"
+          chmod 600 "$HOME/.config/openhands/github-app.pem"
+          make gh-app-install
+      - name: Run the weekly triage digest
+        env:
+          OLLAMA_API_KEY: ${{ secrets.OLLAMA_API_KEY }}
+        run: |
+          make build
+          build/factory triage issues

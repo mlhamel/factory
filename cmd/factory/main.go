@@ -8,13 +8,16 @@ import (
 
 	"github.com/mlhamel/factory/internal/banner"
 	"github.com/mlhamel/factory/internal/queue"
+	"github.com/mlhamel/factory/internal/triage"
 )
 
-const topUsage = "usage: factory {setup|queue} [-h|--help]\n" +
+const topUsage = "usage: factory {setup|queue|triage} [-h|--help]\n" +
 	"       factory setup [--tooling-repo owner/repo] [--no-install]\n" +
-	"       factory queue {run|review|resume|triage|install|status|list|logs|show|uninstall|clean} [--help]\n" +
+	"       factory triage issues [--help]\n" +
+	"       factory queue {run|review|resume|install|status|list|logs|show|uninstall|clean} [--help]\n" +
 	"       factory queue {respond|respond-install|respond-status|respond-uninstall} [--help]\n" +
 	"try 'factory setup --help' to seed a repo with the queue tooling\n" +
+	"try 'factory triage issues --help' for the weekly triage digest\n" +
 	"try 'factory queue --help' for the agent task queue drainer\n"
 
 func dieStderr(err error) string {
@@ -70,6 +73,53 @@ func runSetup(e *queue.Env, args []string) (string, string, int) {
 		return "", dieStderr(err), 1
 	}
 	return out, hint, 0
+}
+
+func triageUsage(label string) string {
+	return fmt.Sprintf("usage: %s {issues} [--help]\n", label)
+}
+
+func runTriage(e *queue.Env, args []string, self string) (string, string, int) {
+	label := self + " triage"
+	verb := ""
+	if len(args) > 0 {
+		verb = args[0]
+	}
+	if verb == "-h" || verb == "--help" {
+		return triageUsage(label), "", 0
+	}
+	if verb != "issues" {
+		return "", triageUsage(label), 2
+	}
+	for _, a := range args[1:] {
+		if a == "-h" || a == "--help" {
+			return queue.CommandHelp("triage"), "", 0
+		}
+	}
+	flags, rest, err := parseTargetArgs(args[1:])
+	if err != nil {
+		return e.ContextLine() + "\n", dieStderr(queue.ArgError("triage", err.Error())), 1
+	}
+	if flags.repo != "" || flags.dir != "" {
+		e = queue.WithTarget(flags.repo, flags.dir)
+	}
+	if flags.verbose {
+		e.Verbose = true
+	}
+	tag := e.ContextLine() + "\n"
+	live := e.Progress == nil
+	if live {
+		e.Progress = os.Stdout
+	}
+	fmt.Fprint(e.Progress, tag)
+	out, err := triage.Issues(e, rest)
+	if err != nil {
+		return "", dieStderr(err), 1
+	}
+	if live {
+		return "", "", 0
+	}
+	return tag + out, "", 0
 }
 
 func runLogs(e *queue.Env, args []string, tag string) (string, string, int) {
@@ -159,15 +209,6 @@ func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
 		return out, "", 0
 	case "review":
 		out, err := queue.Review(e, rest)
-		if err != nil {
-			return tag, dieStderr(err), 1
-		}
-		return tag + out, "", 0
-	case "triage":
-		if e.Progress == nil {
-			e.Progress = os.Stdout
-		}
-		out, err := queue.Triage(e, rest)
 		if err != nil {
 			return tag, dieStderr(err), 1
 		}
@@ -386,6 +427,8 @@ func Run(argv []string, self string, e *queue.Env) (string, string, int) {
 	switch cmd {
 	case "setup":
 		return runSetup(e, argv[1:])
+	case "triage":
+		return runTriage(e, argv[1:], self)
 	case "queue":
 		return runQueue(e, argv[1:], self)
 	case "-h", "--help":

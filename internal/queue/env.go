@@ -64,7 +64,6 @@ type Env struct {
 	ReviewStateFile    string
 	CIStateFile        string
 	ConflictsStateFile string
-	TriageStateFile    string
 	DefaultBranch      string
 	Labels             Labels
 	Progress           io.Writer
@@ -121,7 +120,7 @@ func (e *Env) signals() ([]string, error) {
 			seen[tok] = true
 			out = append(out, tok)
 		default:
-			return nil, dieError{msg: fmt.Sprintf("unknown signal %q — QUEUE_SIGNALS takes a csv of conflicts, ci, reviews", tok)}
+			return nil, DieError{msg: fmt.Sprintf("unknown signal %q — QUEUE_SIGNALS takes a csv of conflicts, ci, reviews", tok)}
 		}
 	}
 	if len(out) == 0 {
@@ -202,7 +201,7 @@ func labelsFromEnv() Labels {
 func (e *Env) ContextLine() string {
 	repo := e.Repo
 	if repo == "" && e.RepoDir != "" {
-		if r, ok := repoSlug(e); ok {
+		if r, ok := RepoSlug(e); ok {
 			repo = r
 		}
 	}
@@ -240,7 +239,7 @@ func StateSlug(repo string) string {
 func newStateRoot(repo, repoDir string) (string, string) {
 	slug := StateSlug(repo)
 	if repo == "" {
-		if resolved, ok := repoSlug(&Env{RepoDir: repoDir}); ok {
+		if resolved, ok := RepoSlug(&Env{RepoDir: repoDir}); ok {
 			slug = StateSlug(resolved)
 		}
 	}
@@ -308,7 +307,6 @@ func newEnv(repo, repoDir string) *Env {
 		ReviewStateFile:    pathMaybeHome(os.Getenv("QUEUE_REVIEW_STATE_FILE"), filepath.Join(root, "review-state.json")),
 		CIStateFile:        pathMaybeHome(os.Getenv("QUEUE_CI_STATE_FILE"), filepath.Join(root, "ci-state.json")),
 		ConflictsStateFile: pathMaybeHome(os.Getenv("QUEUE_CONFLICTS_STATE_FILE"), filepath.Join(root, "conflicts-state.json")),
-		TriageStateFile:    triageStateFilePath(root),
 		DefaultBranch:      strings.TrimSpace(os.Getenv("QUEUE_DEFAULT_BRANCH")),
 		Labels:             labelsFromEnv(),
 	}
@@ -322,18 +320,6 @@ func watchSecondsFromEnv() string {
 		return v
 	}
 	return os.Getenv("QUEUE_REVIEW_WATCH_SECONDS")
-}
-
-// triageStateFilePath resolves QUEUE_TRIAGE_STATE_FILE: set to "" marks
-// the weekly pass explicitly off (triagePass checks the empty file and
-// returns); unset falls back to <root>/triage-state.json; any other
-// value is a path, ~ expanded.
-func triageStateFilePath(root string) string {
-	v, ok := os.LookupEnv("QUEUE_TRIAGE_STATE_FILE")
-	if !ok {
-		return filepath.Join(root, "triage-state.json")
-	}
-	return pathMaybeHome(v, "")
 }
 
 func legacyStateRoot() string {

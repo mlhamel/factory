@@ -34,9 +34,9 @@ func Logs(e *Env, args []string) (string, string, error) {
 	}
 	if file == "" {
 		if n != "" {
-			return "", "", dieError{msg: fmt.Sprintf("no log file for issue #%s", n)}
+			return "", "", DieError{msg: fmt.Sprintf("no log file for issue #%s", n)}
 		}
-		return "", "", dieError{msg: fmt.Sprintf("no session logs yet in %s", e.LogDir)}
+		return "", "", DieError{msg: fmt.Sprintf("no session logs yet in %s", e.LogDir)}
 	}
 	return fmt.Sprintf(tailingLineFormat, file), file, nil
 }

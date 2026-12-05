@@ -18,12 +18,12 @@ func jqBrokenAt(label string) string {
 	return `[.[] | select(.event == "labeled" and .label.name == ` + strconv.Quote(label) + `) | .created_at] | last // empty`
 }
 
-func ghApp(e *Env, args ...string) (string, error) {
+func GhApp(e *Env, args ...string) (string, error) {
 	return runOut(e.TokenBin, append([]string{"gh"}, args...)...)
 }
 
-func ghQuery(e *Env, args ...string) string {
-	out, _ := ghApp(e, args...)
+func GhQuery(e *Env, args ...string) string {
+	out, _ := GhApp(e, args...)
 	return out
 }
 
@@ -112,7 +112,7 @@ func sign(v int) int {
 	return 0
 }
 
-func repoSlug(e *Env) (string, bool) {
+func RepoSlug(e *Env) (string, bool) {
 	if e.Repo != "" {
 		return e.Repo, true
 	}

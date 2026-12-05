@@ -137,7 +137,7 @@ func TestRepoSlugFromGitRemote(t *testing.T) {
 		t.Run(tc.url, func(t *testing.T) {
 			t.Setenv("GIT_STUB_URL", tc.url)
 			e := &Env{RepoDir: "/tmp/somewhere"}
-			repo, ok := repoSlug(e)
+			repo, ok := RepoSlug(e)
 			if repo != tc.repo || ok != tc.ok {
 				t.Fatalf("case %d: want (%q, %v), got (%q, %v)", i, tc.repo, tc.ok, repo, ok)
 			}
@@ -150,7 +150,7 @@ func TestRepoSlugOverride(t *testing.T) {
 	bin := stubPath(t)
 	stubBin(t, bin, "git", "echo should-not-be-called >&2; exit 1")
 	t.Setenv("GIT_STUB_URL", "https://gitlab.com/nope.git")
-	repo, ok := repoSlug(e)
+	repo, ok := RepoSlug(e)
 	if !ok || repo != "other/repo" {
 		t.Fatalf("want (other/repo, true), got (%q, %v)", repo, ok)
 	}

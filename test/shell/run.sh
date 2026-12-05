@@ -2521,7 +2521,7 @@ case_factory_sign_pty() {
   check_rc 2 "$?" "bare invocation exits 2 on a pty"
   tr -d '\r' < "${CASE_HOME}/bare.raw" > "${CASE_HOME}/bare.log"
   check_contains "${CASE_HOME}/bare.log" "agent canvas" "the sign renders on a pty"
-  check_line_order "${CASE_HOME}/bare.log" "agent canvas" "usage: factory {setup|queue}" "plain usage follows the tagline"
+  check_line_order "${CASE_HOME}/bare.log" "agent canvas" "usage: factory {setup|queue|triage}" "plain usage follows the tagline"
   # #202 verification matrix: 7 ESC-bearing lines (6 glyph rows + tagline,
   # the tagline's 90m carries no 38;5), all 6 glyph rows in the 38;5 palette,
   # and 18 hits of 38;5;2.. (f/a/y at 220/214/240 match the 2.. prefix, the
@@ -2534,7 +2534,7 @@ case_factory_sign_pty() {
   script -qec "\"${CASE_HOME}/factory\" -h" /dev/null > "${CASE_HOME}/help.raw"
   check_rc 0 "$?" "-h exits 0 on a pty"
   tr -d '\r' < "${CASE_HOME}/help.raw" > "${CASE_HOME}/help.log"
-  check_contains "${CASE_HOME}/help.log" "usage: factory {setup|queue}" "-h prints the usage"
+  check_contains "${CASE_HOME}/help.log" "usage: factory {setup|queue|triage}" "-h prints the usage"
   check_zero_esc "${CASE_HOME}/help.log" "-h on a pty stays plain"
   # NO_COLOR=1 on a pty: the gate closes and stdout is the plain topUsage
   # again — byte-identical to the -h output once the pty CRs are stripped.
@@ -2553,7 +2553,7 @@ case_factory_sign_pty() {
   script -qec "\"${CASE_HOME}/factory\" bogus 2>\"${CASE_HOME}/bogus.err\"" /dev/null > "${CASE_HOME}/bogus.raw"
   check_rc 2 "$?" "unknown verb exits 2 on a pty"
   check_empty "${CASE_HOME}/bogus.raw" "unknown verb renders nothing on pty stdout"
-  check_contains "${CASE_HOME}/bogus.err" "usage: factory {setup|queue}" "unknown verb prints usage on stderr"
+  check_contains "${CASE_HOME}/bogus.err" "usage: factory {setup|queue|triage}" "unknown verb prints usage on stderr"
   check_not_contains "${CASE_HOME}/bogus.err" "agent canvas" "no sign on stderr"
   finish_case
 }

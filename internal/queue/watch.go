@@ -35,10 +35,10 @@ func WatchInterval(s string) (time.Duration, error) {
 	}
 	n, err := strconv.Atoi(s)
 	if err != nil {
-		return 0, dieError{msg: fmt.Sprintf("invalid --watch-interval %q (seconds)", s)}
+		return 0, DieError{msg: fmt.Sprintf("invalid --watch-interval %q (seconds)", s)}
 	}
 	if int64(n) > math.MaxInt64/int64(time.Second) {
-		return 0, dieError{msg: fmt.Sprintf("invalid --watch-interval %q (seconds)", s)}
+		return 0, DieError{msg: fmt.Sprintf("invalid --watch-interval %q (seconds)", s)}
 	}
 	if n < MinWatchIntervalSeconds {
 		n = MinWatchIntervalSeconds
