@@ -12,7 +12,7 @@ These rules apply to every session, on every project. Keep this file lean.
   is done and the diff is shown, suggest shipping it yourself — offer to commit, push
   the branch and open the PR — don't wait to be asked. Pushing or merging
   `master` directly is always the human's action.
-- Always run the project's tests and linter after changes. Never claim done without verifying.
+- Run the repo's documented test subset and linter after changes; the full suite is CI's gate (project AGENTS.md takes precedence). Never claim done without verifying.
 - Prefer the ecosystem's official tooling over hand-rolled equivalents.
 - No comments in code unless I ask.
 - After substantive edits, run `@review` on the changes and report its
