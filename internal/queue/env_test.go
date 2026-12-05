@@ -1027,6 +1027,97 @@ func TestEnsureOpenCodeDirsNilEnvKeepsPlainDirRepair(t *testing.T) {
 	}
 }
 
+// TestClassifyPath pins each class of the one classifier behind all
+// startup-dir symlink decisions (#287): live-internal (EvalSymlinks
+// trace), dangling-internal (raw readlink trace, absolute and
+// relative targets) and dangling-external, plus the plain entries and
+// the empty-stateRoot behavior a nil Env sees.
+func TestClassifyPath(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, "state-root")
+	under := filepath.Join(root, "worktrees", "slot-0", "opencode")
+	if err := os.MkdirAll(under, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(home, "outside")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bare := filepath.Join(home, "bare")
+	if err := os.WriteFile(bare, []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	link := filepath.Join(home, "leaf")
+	deadAbs := filepath.Join(home, "dead-abs")
+	deadRel := filepath.Join(home, "dead-rel")
+
+	tcs := []struct {
+		name   string
+		path   string
+		target string
+		root   string
+		want   pathClass
+	}{
+		{"missing", filepath.Join(home, "absent"), "", root, pathMissing},
+		{"plain dir", outside, "", root, pathPlainDir},
+		{"plain file", bare, "", root, pathFile},
+		{"live link to the state root itself", link, root, root, pathLiveInternal},
+		{"live link under the state root", link, under, root, pathLiveInternal},
+		{"live link outside the state root", link, outside, root, pathExternal},
+		{"live link with an empty root", link, under, "", pathExternal},
+		{"dangling link into the state root (abs target)", deadAbs, filepath.Join(root, "worktrees", "gone", "opencode"), root, pathDanglingInternal},
+		{"dangling link into the state root (rel target)", deadRel, "state-root/worktrees/gone/opencode", root, pathDanglingInternal},
+		{"dangling link outside the state root", deadAbs, filepath.Join(home, "gone-outside"), root, pathDanglingExternal},
+		{"dangling link with an empty root", deadAbs, filepath.Join(root, "gone"), "", pathDanglingExternal},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, p := range []string{link, deadAbs, deadRel} {
+				_ = os.Remove(p)
+			}
+			if tc.target != "" {
+				if err := os.Symlink(tc.target, tc.path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := classifyPath(tc.path, tc.root); got != tc.want {
+				t.Errorf("classifyPath(%q, %q) = %v, want %v", tc.path, tc.root, got, tc.want)
+			}
+		})
+	}
+}
+
+// A dangling leaf whose raw target lies OUTSIDE the state root is
+// garbage to reap but is never restore-eligible: #281 re-points the
+// config only for state-root-owned links. This pins the classifier
+// boundary through the ensureOcDir decision.
+func TestEnsureOpenCodeDirsDanglingExternalTargetGetsNoRestore(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	pinXdgEmpty(t)
+	repoDir := filepath.Join(home, "factory")
+	if err := os.MkdirAll(filepath.Join(repoDir, "opencode"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(home, ".config")
+	stateRoot := filepath.Join(home, ".local", "share", "factory", "queue", "mlhamel--factory")
+	if err := os.MkdirAll(config, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, "gone-elsewhere"), filepath.Join(config, "opencode")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ensureOpenCodeDirs(&Env{RepoDir: repoDir, Root: stateRoot}); err != nil {
+		t.Fatalf("ensureOpenCodeDirs: %v", err)
+	}
+	info, err := os.Lstat(filepath.Join(config, "opencode"))
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		t.Errorf("a dangling external leaf must become a plain real dir, never a restore link: lstat %v (mode %v)", err, info)
+	}
+}
+
 func TestVerboseTargetsLine(t *testing.T) {
 	e := &Env{
 		Root:        "/srv/factory/mlhamel--factory",
