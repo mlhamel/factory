@@ -67,6 +67,23 @@ are unset. The private key is the only long-lived credential; tokens are
   unchanged — never fall back to plain `gh` on this machine, it would use
   my personal token.
 
+## Markdown prose wrapping
+
+Repository markdown is hand-wrapped prose under prettier
+`proseWrap: preserve`, scoped to `**/*.md` in `.prettierrc`: the
+prettier hook in `.pre-commit-config.yaml` (prek/pre-commit, prettier
+3.1.0) does not rewrap prose, so hand-wrapped docs survive it
+deterministically. Wrap prose at 80 columns, keep continuation lines
+aligned with the surrounding list-item indent, and never break an
+inline code span across a line break — prettier re-emits a span split
+across lines with its second line at column 0 and reflows the paragraph.
+Check before committing docs with
+`npx -y prettier@3.1.0 --check <files>` (or
+`prek run prettier --files <files>`). Two deliberate exceptions are
+already codified in `.prettierrc` and reflowed by prettier on purpose:
+`CHANGELOG.md` (`proseWrap: always`, `printWidth: 80`) and the
+changelog-fragment reflow (see "Changelog fragments" below).
+
 ## Changelog fragments
 
 Every change to this repo adds one changelog fragment; CHANGELOG.md itself

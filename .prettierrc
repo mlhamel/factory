@@ -1,6 +1,12 @@
 {
   "overrides": [
     {
+      "files": "**/*.md",
+      "options": {
+        "proseWrap": "preserve"
+      }
+    },
+    {
       "files": "CHANGELOG.md",
       "options": {
         "printWidth": 80,
