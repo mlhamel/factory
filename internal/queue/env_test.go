@@ -380,7 +380,7 @@ func TestEnsureOpenCodeDirsCreatesStartupDirs(t *testing.T) {
 	t.Setenv("HOME", home)
 	pinXdgEmpty(t)
 
-	if err := ensureOpenCodeDirs(""); err != nil {
+	if err := ensureOpenCodeDirs(nil); err != nil {
 		t.Fatalf("ensureOpenCodeDirs: %v", err)
 	}
 	for _, dir := range []string{
@@ -404,7 +404,7 @@ func TestEnsureOpenCodeDirsHonorsXDG(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
 
-	if err := ensureOpenCodeDirs(""); err != nil {
+	if err := ensureOpenCodeDirs(nil); err != nil {
 		t.Fatalf("ensureOpenCodeDirs: %v", err)
 	}
 	for _, dir := range []string{
@@ -431,7 +431,7 @@ func TestEnsureOpenCodeDirsIdempotentAndConcurrent(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 
-	if err := ensureOpenCodeDirs(""); err != nil {
+	if err := ensureOpenCodeDirs(nil); err != nil {
 		t.Fatalf("first ensureOpenCodeDirs: %v", err)
 	}
 	var wg sync.WaitGroup
@@ -440,7 +440,7 @@ func TestEnsureOpenCodeDirsIdempotentAndConcurrent(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			errs <- ensureOpenCodeDirs("")
+			errs <- ensureOpenCodeDirs(nil)
 		}()
 	}
 	wg.Wait()
@@ -459,7 +459,7 @@ func TestEnsureOpenCodeDirsNoHome(t *testing.T) {
 		defer t.Setenv("HOME", home)
 	}
 
-	if err := ensureOpenCodeDirs(""); err != nil {
+	if err := ensureOpenCodeDirs(nil); err != nil {
 		t.Fatalf("ensureOpenCodeDirs with no HOME: %v", err)
 	}
 }
@@ -479,7 +479,7 @@ func TestEnsureOpenCodeDirsRepairsDanglingSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := ensureOpenCodeDirs(""); err != nil {
+	if err := ensureOpenCodeDirs(nil); err != nil {
 		t.Fatalf("ensureOpenCodeDirs: %v", err)
 	}
 
@@ -521,7 +521,7 @@ func TestEnsureOpenCodeDirsKeepsValidSymlink(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(stateRoot, "worktrees"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := ensureOpenCodeDirs(stateRoot); err != nil {
+	if err := ensureOpenCodeDirs(&Env{Root: stateRoot}); err != nil {
 		t.Fatalf("ensureOpenCodeDirs: %v", err)
 	}
 
@@ -582,7 +582,7 @@ func TestEnsureOpenCodeDirsRepairsSymlinkWithLiveTargetInStateRoot(t *testing.T)
 				t.Fatal(err)
 			}
 
-			if err := ensureOpenCodeDirs(stateRoot); err != nil {
+			if err := ensureOpenCodeDirs(&Env{Root: stateRoot}); err != nil {
 				t.Fatalf("ensureOpenCodeDirs: %v", err)
 			}
 
@@ -635,7 +635,7 @@ func TestEnsureOpenCodeDirsKeepsSymlinkToSiblingOfStateRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := ensureOpenCodeDirs(stateRoot); err != nil {
+	if err := ensureOpenCodeDirs(&Env{Root: stateRoot}); err != nil {
 		t.Fatalf("ensureOpenCodeDirs: %v", err)
 	}
 	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
@@ -656,7 +656,7 @@ func TestEnsureOpenCodeDirsDiesOnNonDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err := ensureOpenCodeDirs("")
+	err := ensureOpenCodeDirs(nil)
 	if err == nil {
 		t.Fatal("a file in the startup-dir slot must die")
 	}
@@ -816,7 +816,7 @@ func TestEnsureOpenCodeDirsReplacesNestedDanglingSymlinks(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := ensureOpenCodeDirs(""); err != nil {
+	if err := ensureOpenCodeDirs(nil); err != nil {
 		t.Fatalf("ensureOpenCodeDirs: %v", err)
 	}
 	for _, dir := range []string{
@@ -841,12 +841,189 @@ func TestEnsureOpenCodeDirsAncestorFileNamesBase(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err := ensureOpenCodeDirs("")
+	err := ensureOpenCodeDirs(nil)
 	if err == nil {
 		t.Fatal("want an error when an ancestor is a real file")
 	}
 	if !strings.Contains(err.Error(), base+" is a file, not a directory — move it aside and re-run") {
 		t.Errorf("want the error to name the blocking ancestor %s, not the opencode leaf, got: %v", base, err)
+	}
+}
+
+// #281: a reaped worktree leaves ~/.config/opencode dangling into the
+// drainer state root, and the plain-dir repair the dangle used to get
+// silently dropped the global config. When the checkout ships an
+// opencode/ config of its own, the strip restores the install symlink
+// to that config instead.
+func TestEnsureOpenCodeDirsRestoresConfigSymlinkFromRepo(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	pinXdgEmpty(t)
+	repoDir := filepath.Join(home, "factory")
+	repoConfig := filepath.Join(repoDir, "opencode")
+	if err := os.MkdirAll(repoConfig, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoConfig, "opencode.json"), []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(home, ".config")
+	stateRoot := filepath.Join(home, ".local", "share", "factory", "queue", "mlhamel--factory")
+	if err := os.MkdirAll(config, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The #240 alias after a reap: dangling into the dead slot.
+	if err := os.Symlink(filepath.Join(stateRoot, "worktrees", "slot-0", "opencode"), filepath.Join(config, "opencode")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ensureOpenCodeDirs(&Env{RepoDir: repoDir, Root: stateRoot}); err != nil {
+		t.Fatalf("ensureOpenCodeDirs: %v", err)
+	}
+
+	link := filepath.Join(config, "opencode")
+	info, err := os.Lstat(link)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("want the install symlink re-created, got: lstat %v", err)
+	}
+	if target, rerr := os.Readlink(link); rerr != nil || target != repoConfig {
+		t.Errorf("symlink target = %q (readlink err %v), want %q", target, rerr, repoConfig)
+	}
+	if _, err := os.Stat(filepath.Join(link, "opencode.json")); err != nil {
+		t.Errorf("the checkout's config must be reachable through the restored link: %v", err)
+	}
+	for _, dir := range []string{
+		filepath.Join(home, ".cache", "opencode"),
+		filepath.Join(home, ".local", "share", "opencode"),
+		filepath.Join(home, ".local", "state", "opencode"),
+	} {
+		st, err := os.Stat(dir)
+		if err != nil || !st.IsDir() {
+			t.Errorf("want dir %s created: %v", dir, err)
+		}
+	}
+}
+
+// The raw readlink target of an alias can be relative; classification
+// must resolve it against the link's own directory before the
+// under-test, or the restore misses the state-root match.
+func TestEnsureOpenCodeDirsDanglingRelativeStateRootTargetRestores(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	pinXdgEmpty(t)
+	repoDir := filepath.Join(home, "factory")
+	repoConfig := filepath.Join(repoDir, "opencode")
+	if err := os.MkdirAll(repoConfig, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(home, ".config")
+	stateRoot := filepath.Join(home, ".local", "share", "factory", "queue", "mlhamel--factory")
+	if err := os.MkdirAll(config, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../.local/share/factory/queue/mlhamel--factory/worktrees/slot-0/opencode", filepath.Join(config, "opencode")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ensureOpenCodeDirs(&Env{RepoDir: repoDir, Root: stateRoot}); err != nil {
+		t.Fatalf("ensureOpenCodeDirs: %v", err)
+	}
+
+	link := filepath.Join(config, "opencode")
+	if target, rerr := os.Readlink(link); rerr != nil || target != repoConfig {
+		t.Errorf("symlink target = %q (readlink err %v), want %q", target, rerr, repoConfig)
+	}
+}
+
+// The #281 case with the alias still alive: the worktree target exists
+// now but is reaped after the session, so the live-strip path must
+// also re-point the config at the checkout's own copy.
+func TestEnsureOpenCodeDirsRestoresConfigSymlinkFromLiveStateRootTarget(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	pinXdgEmpty(t)
+	repoDir := filepath.Join(home, "factory")
+	repoConfig := filepath.Join(repoDir, "opencode")
+	if err := os.MkdirAll(repoConfig, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(home, ".config")
+	stateRoot := filepath.Join(home, ".local", "share", "factory", "queue", "mlhamel--factory")
+	slot := filepath.Join(stateRoot, "worktrees", "slot-0", "opencode")
+	if err := os.MkdirAll(slot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(config, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(slot, filepath.Join(config, "opencode")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ensureOpenCodeDirs(&Env{RepoDir: repoDir, Root: stateRoot}); err != nil {
+		t.Fatalf("ensureOpenCodeDirs: %v", err)
+	}
+
+	link := filepath.Join(config, "opencode")
+	if target, rerr := os.Readlink(link); rerr != nil || target != repoConfig {
+		t.Errorf("symlink target = %q (readlink err %v), want %q", target, rerr, repoConfig)
+	}
+	if _, err := os.Stat(slot); err != nil {
+		t.Errorf("the live worktree target must stay intact: %v", err)
+	}
+}
+
+// No checkout config to restore — repo opencode/ absent — so the
+// strip must fall back to the plain-dir repair the dangle always got.
+func TestEnsureOpenCodeDirsConfigStripWithoutRepoConfigFallsBackToPlainDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	pinXdgEmpty(t)
+	repoDir := filepath.Join(home, "factory")
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(home, ".config")
+	stateRoot := filepath.Join(home, ".local", "share", "factory", "queue", "mlhamel--factory")
+	if err := os.MkdirAll(config, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(stateRoot, "worktrees", "slot-0", "opencode"), filepath.Join(config, "opencode")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ensureOpenCodeDirs(&Env{RepoDir: repoDir, Root: stateRoot}); err != nil {
+		t.Fatalf("ensureOpenCodeDirs: %v", err)
+	}
+
+	info, err := os.Lstat(filepath.Join(config, "opencode"))
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		t.Errorf("want a plain real dir after the repair, got: lstat %v (mode %v)", err, info)
+	}
+}
+
+// A nil Env knows no state root and no repo config: the #247 repair
+// stays a plain dir even when the dangle's target names a state root.
+func TestEnsureOpenCodeDirsNilEnvKeepsPlainDirRepair(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	pinXdgEmpty(t)
+	config := filepath.Join(home, ".config")
+	if err := os.MkdirAll(config, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stateRoot := filepath.Join(home, ".local", "share", "factory", "queue", "mlhamel--factory")
+	if err := os.Symlink(filepath.Join(stateRoot, "worktrees", "slot-0", "opencode"), filepath.Join(config, "opencode")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ensureOpenCodeDirs(nil); err != nil {
+		t.Fatalf("ensureOpenCodeDirs: %v", err)
+	}
+
+	info, err := os.Lstat(filepath.Join(config, "opencode"))
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		t.Errorf("want a plain real dir after the repair, got: lstat %v (mode %v)", err, info)
 	}
 }
 
