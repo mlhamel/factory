@@ -98,6 +98,7 @@ func triagePublish(e *queue.Env, repo string, digest int, work string, pile []tr
 		applied, execErr = applyTriageActions(e, repo, actions)
 	}
 	comment := triageDigestComment(string(raw), act, actions, applied, refused, execErr)
+	triageWriteStepSummary(say, triageRunSummary(string(raw), act, actions, applied, refused, execErr))
 	commentFile := filepath.Join(work, "digest-comment.md")
 	if err := os.WriteFile(commentFile, []byte(comment), 0o644); err != nil {
 		return queue.Die(err.Error())
@@ -244,6 +245,7 @@ Build the digest as Markdown with exactly these sections, in this order:
 2. "## By theme" — group EVERY issue in the pile under theme headings (a short theme name plus one line on what ties them together). Under each theme, one entry per issue:
    - "#N <refined title>" — the tightened title first;
    - tier **high** / **medium** / **low** with a one-line justification grounded in impact, effort, and goal-fit (this repo is Mathieu's personal agent factory: goal-fit means less manual triage and review work, better automation quality, no new cost or noise);
+   - priority: **P1** / **P2** / **P3** — P1 = decide this week, P2 = decide soon, P3 = backlog;
    - scope: one sentence on what the issue really asks, plus what is missing or weak about its acceptance criteria — a refinement he can paste when promoting it;
    - recommendation: **promote** / **defer** / **close** / **split**, one line why.
 3. "## Flags" — after the themes: duplicates (name the overlapping issues and which to keep), stale issues (long untouched, likely no longer relevant — propose close with why), oversized issues (multi-part — propose the split).
@@ -253,13 +255,14 @@ Hard rules — the session's only writes are two files:
 - Write the digest Markdown to %s/digest.md. The runner posts that file to #%d with an extra section of its own (Actions applied or Proposed) — do not run any gh issue comment yourself.
 - Write the action list to %s/actions.jsonl as one strict JSON object per line, from this whitelist only:
     {"action":"label","issue":N,"label":"duplicate","body":"why you flagged it"}
+    {"action":"label","issue":N,"label":"P2","body":"P2 — important, but not this week"}
     {"action":"comment","issue":N,"body":"the note or refined acceptance criteria"}
     {"action":"edit","issue":N,"title":"…","body":"…"}
     {"action":"split","issue":N,"children":[{"title":"…","body":"…"}]}
     {"action":"close","issue":N,"label":"duplicate","body":"Duplicate of #N — keeping #N."}
-  (label may also be "invalid"; edit takes a title and/or a body; comment and close need a body; split allows 1 to %d children)
-- The runner validates and executes the actions itself, so targets must come from this pile only, labels must be duplicate or invalid (wontfix and every other label stay human), at most %d actions per run, and close stays reserved for duplicate/invalid issues with the label AND a one-line justification. Violating lines are refused and listed — never executed.
-- label = flag without closing; comment = leave a triage note or a refinement; edit = tighten a title and/or paste a refined body; split = carve an oversized issue into focused sub-issues; close = final only for duplicates and invalid issues.
+  (label may also be "invalid" or a priority P1/P2/P3; edit takes a title and/or a body; comment and close need a body; split allows 1 to %d children)
+- The runner validates and executes the actions itself, so targets must come from this pile only; labels must be duplicate, invalid or a priority P1/P2/P3 (wontfix and every other label stay human), with exactly one priority label per issue and never a P label on a close; at most %d actions per run; close stays reserved for duplicate/invalid issues with the label AND a one-line justification. Violating lines are refused and listed — never executed.
+- label = flag without closing (duplicate/invalid name the problem; P1/P2/P3 is the priority call — label the P1s you ranked first); comment = leave a triage note or a refinement; edit = tighten a title and/or paste a refined body; split = carve an oversized issue into focused sub-issues; close = final only for duplicates and invalid issues.
 - Make every recommendation in the digest match the actions you emit. Leave actions.jsonl empty (write the file anyway) when nothing should happen.
 - No other writes at all: no gh issue comment/edit/close/create, no gh api write, no labels beyond the whitelist. Read-only gh (issue view, gh api repos/...) is fine when context helps.
 - Do not touch the checkout: no code changes, no commits, no branches.
