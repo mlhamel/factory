@@ -59,11 +59,20 @@ func pass(e *queue.Env, repo string, say func(string)) error {
 	if err := os.MkdirAll(e.LogDir, 0o755); err != nil {
 		return queue.Die(err.Error())
 	}
+	work := triageWorkdir(e.RepoDir)
+	for _, name := range []string{"digest.md", "actions.jsonl", "digest-comment.md"} {
+		if err := os.Remove(filepath.Join(work, name)); err != nil && !os.IsNotExist(err) {
+			return queue.Die(err.Error())
+		}
+	}
+	if err := os.MkdirAll(work, 0o755); err != nil {
+		return queue.Die(err.Error())
+	}
 	title := ""
 	if e.Slug != "" {
 		title = e.Slug + " triage digest"
 	}
-	prompt := buildTriagePrompt(e, repo, digest, pile, now)
+	prompt := buildTriagePrompt(e, repo, digest, pile, now, work)
 	say(fmt.Sprintf("triage: digest over %d %s issues — session log: %s\n",
 		len(pile), e.Labels.Triage, logFile))
 	rc, err := queue.SessionRun(e, e.RepoDir, logFile, title, prompt, queue.EffectiveTimeout(e), nil)
@@ -73,8 +82,63 @@ func pass(e *queue.Env, repo string, say func(string)) error {
 	if rc != 0 {
 		return queue.Dief("digest session exited %d — see %s; re-run factory triage issues to retry", rc, logFile)
 	}
-	say(fmt.Sprintf("triage: digest done — posted to #%d; the next one runs next week\n", digest))
+	return triagePublish(e, repo, digest, work, pile, say)
+}
+
+func triagePublish(e *queue.Env, repo string, digest int, work string, pile []triageItem, say func(string)) error {
+	raw, err := os.ReadFile(filepath.Join(work, "digest.md"))
+	if err != nil {
+		return queue.Die("the session wrote no digest.md — see the session log; re-run factory triage issues to retry")
+	}
+	actions, refused := triageReadActions(work, triagePileSet(pile))
+	act := triageActEnabled()
+	var applied []string
+	var execErr error
+	if act {
+		applied, execErr = applyTriageActions(e, repo, actions)
+	}
+	comment := triageDigestComment(string(raw), act, actions, applied, refused, execErr)
+	commentFile := filepath.Join(work, "digest-comment.md")
+	if err := os.WriteFile(commentFile, []byte(comment), 0o644); err != nil {
+		return queue.Die(err.Error())
+	}
+	if _, err := queue.GhApp(e, "issue", "comment", strconv.Itoa(digest),
+		"--repo", repo, "--body-file", commentFile); err != nil {
+		return err
+	}
+	if execErr != nil {
+		say(fmt.Sprintf("triage: %d action(s) applied then stopped — %v (digest still posted to #%d)\n",
+			len(applied), execErr, digest))
+		return execErr
+	}
+	if act {
+		say(fmt.Sprintf("triage: digest done — posted to #%d — %d action(s) applied; the next one runs next week\n",
+			digest, len(applied)))
+	} else {
+		say(fmt.Sprintf("triage: digest done (dry run) — posted to #%d — %d action(s) proposed, nothing applied; set QUEUE_TRIAGE_ACT=1 to act\n",
+			digest, len(actions)))
+	}
 	return nil
+}
+
+func triageActEnabled() bool {
+	return os.Getenv("QUEUE_TRIAGE_ACT") != "0"
+}
+
+func triageReadActions(work string, pile map[int]bool) ([]triageAction, []triageRefusal) {
+	raw, err := os.ReadFile(filepath.Join(work, "actions.jsonl"))
+	if err != nil {
+		return nil, nil
+	}
+	return parseTriageActions(string(raw), pile)
+}
+
+func triagePileSet(pile []triageItem) map[int]bool {
+	set := make(map[int]bool, len(pile))
+	for _, it := range pile {
+		set[it.Number] = true
+	}
+	return set
 }
 
 func quote(s string) string {
@@ -106,9 +170,9 @@ func triageEnsureDigestIssue(e *queue.Env, repo string) (int, error) {
 
 func triageDigestBody(e *queue.Env) string {
 	return fmt.Sprintf("<!-- %s -->\n"+
-		"Standing home for the weekly triage digest: each week GitHub Actions reads every open `%s` issue and posts one comment here — grouped themes, a ranked shortlist to decide now, an importance tier per item, refinements, and duplicate / stale / oversized flags (#289).\n\n"+
-		"This issue is the digest's delivery place, not a work item, and carries no `%s` label. The digest proposes only: decisions, labels, and closes belong to @mlhamel.\n",
-		TriageDigestMarker, e.Labels.Triage, e.Labels.Triage)
+		"Standing home for the weekly triage digest: each week GitHub Actions reads every open `%s` issue, and the session posts one comment here — grouped themes, a ranked shortlist, importance tiers, refinements, and duplicate / stale / oversized flags (#289) — now followed by the actions its JSONL list authorized: labels, comments, edits, splits, and justifying closes.\n\n"+
+		"The runner validates everything before any write: targets stay on the `%s` pile, labels stay `duplicate` / `invalid`, closes are limited to duplicate and invalid issues and always carry a justification. Refused lines are listed, never executed; every other decision belongs to @mlhamel. This issue is the digest's delivery place, not a work item, and carries no `%s` label.\n",
+		TriageDigestMarker, e.Labels.Triage, e.Labels.Triage, e.Labels.Triage)
 }
 
 type triageLabel struct {
@@ -150,10 +214,7 @@ func triagePile(e *queue.Env, repo string) ([]triageItem, error) {
 		for _, l := range r.Labels {
 			labels = append(labels, l.Name)
 		}
-		body := r.Body
-		if len(body) > triageBodyCap {
-			body = body[:triageBodyCap] + " …[truncated]"
-		}
+		body := triageTruncate(r.Body, " …[truncated]")
 		items = append(items, triageItem{Number: r.Number, Title: r.Title,
 			CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, Labels: labels, Body: body})
 	}
@@ -168,7 +229,7 @@ func mustJSON(v any) string {
 	return string(b)
 }
 
-func buildTriagePrompt(e *queue.Env, repo string, digest int, pile []triageItem, now time.Time) string {
+func buildTriagePrompt(e *queue.Env, repo string, digest int, pile []triageItem, now time.Time, work string) string {
 	return fmt.Sprintf(`You are the factory's agent running the weekly triage digest for %s.
 
 The standing digest issue is #%d. Today is %s. Below is the complete open pile of "%s" issues — %d in total, as JSON (number, title, createdAt, updatedAt, labels, body; a body ending in "…[truncated]" was cut for space).
@@ -188,13 +249,23 @@ Build the digest as Markdown with exactly these sections, in this order:
 3. "## Flags" — after the themes: duplicates (name the overlapping issues and which to keep), stale issues (long untouched, likely no longer relevant — propose close with why), oversized issues (multi-part — propose the split).
 4. "## Housekeeping" — pile size, oldest untouched issue, digest date.
 
-Hard rules — the digest proposes only:
-- The ONLY write you may make is the single digest comment: gh-app-token gh issue comment %d --repo %s --body-file <digest file>. Do not edit or delete earlier digest comments; each weekly digest is a fresh comment.
-- Do not label, close, reopen, or edit any issue — in the pile or out of it. Do not comment on any of them. Do not create other issues or PRs. Importance tiers are prose, never labels: Mathieu owns labels.
+Hard rules — the session's only writes are two files:
+- Write the digest Markdown to %s/digest.md. The runner posts that file to #%d with an extra section of its own (Actions applied or Proposed) — do not run any gh issue comment yourself.
+- Write the action list to %s/actions.jsonl as one strict JSON object per line, from this whitelist only:
+    {"action":"label","issue":N,"label":"duplicate","body":"why you flagged it"}
+    {"action":"comment","issue":N,"body":"the note or refined acceptance criteria"}
+    {"action":"edit","issue":N,"title":"…","body":"…"}
+    {"action":"split","issue":N,"children":[{"title":"…","body":"…"}]}
+    {"action":"close","issue":N,"label":"duplicate","body":"Duplicate of #N — keeping #N."}
+  (label may also be "invalid"; edit takes a title and/or a body; comment and close need a body; split allows 1 to %d children)
+- The runner validates and executes the actions itself, so targets must come from this pile only, labels must be duplicate or invalid (wontfix and every other label stay human), at most %d actions per run, and close stays reserved for duplicate/invalid issues with the label AND a one-line justification. Violating lines are refused and listed — never executed.
+- label = flag without closing; comment = leave a triage note or a refinement; edit = tighten a title and/or paste a refined body; split = carve an oversized issue into focused sub-issues; close = final only for duplicates and invalid issues.
+- Make every recommendation in the digest match the actions you emit. Leave actions.jsonl empty (write the file anyway) when nothing should happen.
+- No other writes at all: no gh issue comment/edit/close/create, no gh api write, no labels beyond the whitelist. Read-only gh (issue view, gh api repos/...) is fine when context helps.
 - Do not touch the checkout: no code changes, no commits, no branches.
 - Do not propose changes to the filing rules (#85, #142, #261) — the digest consumes the pile, it never throttles the sources.
 
-Finish with a short reply stating the pile size processed and the digest issue URL.
+Finish with a short reply stating the pile size processed and where the two files were written.
 `, repo, digest, now.Format("2006-01-02"), e.Labels.Triage, len(pile),
-		mustJSON(pile), digest, repo)
+		mustJSON(pile), work, digest, work, triageChildCap, triageActionCap)
 }

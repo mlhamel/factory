@@ -1,6 +1,7 @@
 package triage
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +17,22 @@ const tokenStubBody = `if [ "$1" != "gh" ]; then
 fi
 shift
 exec gh "$@"`
+
+const triageStubOpencode = `echo "session: $*" >> "${STUB_OPENCODE_LOG:?}"
+work="${TRIAGE_STUB_WORK:?}"
+mkdir -p "$work"
+if [ "${TRIAGE_STUB_NO_DIGEST:-0}" = "1" ]; then
+  :
+else
+  printf '%s\n' "${TRIAGE_STUB_DIGEST:-digest placeholder}" > "$work/digest.md"
+fi
+printf '%s' "${TRIAGE_STUB_ACTIONS:-}" > "$work/actions.jsonl"
+exit "${STUB_OPENCODE_RC:-0}"`
+
+const appliedActions = `{"action":"label","issue":12,"label":"duplicate","body":"same root cause as #34"}
+{"action":"comment","issue":34,"body":"refined — warm the opencode cache right after install"}
+{"action":"edit","issue":34,"title":"Warm the opencode cache after install"}
+{"action":"close","issue":12,"label":"duplicate","body":"Duplicate of #34 — keeping #34."}`
 
 const twoIssuePile = `[
   {"number": 12, "title": "Flaky retry hook", "createdAt": "2026-11-01T10:00:00Z", "updatedAt": "2026-11-20T10:00:00Z", "labels": [{"name": "needs-triage"}], "body": "Add a retry hook around the fetch step."},
@@ -61,15 +78,16 @@ func triageEnv(t *testing.T) (*queue.Env, string) {
 	t.Helper()
 	dir := stubPath(t)
 	testgh.StubGh(t, dir)
-	testgh.StubOpencode(t, dir)
 	tokenPath := filepath.Join(dir, "gh-app-token")
 	testgh.StubBin(t, dir, "gh-app-token", tokenStubBody)
+	testgh.StubBin(t, dir, "opencode", triageStubOpencode)
 	logs := t.TempDir()
 	t.Setenv("GH_STUB_LOG", filepath.Join(logs, "gh.log"))
 	t.Setenv("STUB_OPENCODE_LOG", filepath.Join(logs, "opencode.log"))
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	pinXdgEmpty(t)
+	t.Setenv("TRIAGE_STUB_WORK", filepath.Join(home, ".opencode", "tmp", triageWorkName))
 	data := testgh.GhData(t)
 	testgh.WriteStubData(t, data, "triage-pile.json", twoIssuePile)
 	return &queue.Env{
@@ -104,9 +122,16 @@ func TestTriageDigestPostsToStandingIssue(t *testing.T) {
 		"Warm the opencode cache before the pass.",
 		"Ranked shortlist", "#99", "needs-triage",
 		"mlhamel--factory triage digest",
+		"duplicate or invalid", `"action":"split"`,
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("prompt missing %q", want)
+		}
+	}
+	for _, want := range []string{"digest.md", "actions.jsonl"} {
+		p := filepath.Join(triageWorkdir(e.RepoDir), want)
+		if !strings.Contains(prompt, p) {
+			t.Errorf("prompt must hand over the work file %q", p)
 		}
 	}
 
@@ -215,5 +240,245 @@ func TestTriageRejectsUnknownArgs(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), `unknown argument "--force"`) {
 		t.Errorf("err:\n%v", err)
+	}
+}
+
+func readDigestComment(t *testing.T, e *queue.Env) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(triageWorkdir(e.RepoDir), "digest-comment.md"))
+	if err != nil {
+		t.Fatalf("digest-comment.md: %v", err)
+	}
+	return string(raw)
+}
+
+func TestTriageAppliesSessionActions(t *testing.T) {
+	e, _ := triageEnv(t)
+	t.Setenv("GH_STUB_TRIAGE_DIGEST", "99")
+	t.Setenv("TRIAGE_STUB_DIGEST", "## Ranked shortlist (decide now)\n- #12 Flaky retry hook — high — close it.")
+	t.Setenv("TRIAGE_STUB_ACTIONS", appliedActions)
+
+	out, err := Issues(e, nil)
+	if err != nil {
+		t.Fatalf("Issues: %v", err)
+	}
+	if !strings.Contains(out, "digest done — posted to #99 — 4 action(s) applied") {
+		t.Errorf("out:\n%s", out)
+	}
+
+	gh := envLog(t, "GH_STUB_LOG")
+	for _, want := range []string{
+		"issue edit 12 --repo mlhamel/factory --add-label duplicate",
+		"issue comment 34 --repo mlhamel/factory --body-file",
+		"issue edit 34 --repo mlhamel/factory --title Warm the opencode cache after install",
+		"issue close 12 --repo mlhamel/factory --reason not_planned",
+		"issue comment 99 --repo mlhamel/factory --body-file",
+	} {
+		if !strings.Contains(gh, want) {
+			t.Errorf("gh log missing %q:\n%s", want, gh)
+		}
+	}
+	raw, err := os.ReadFile(filepath.Join(triageWorkdir(e.RepoDir), "comment-34.md"))
+	if err != nil {
+		t.Fatalf("comment file: %v", err)
+	}
+	if !strings.Contains(string(raw), "refined") {
+		t.Errorf("comment body = %q", raw)
+	}
+
+	comment := readDigestComment(t, e)
+	for _, want := range []string{
+		"## Ranked shortlist (decide now)",
+		"#12 Flaky retry hook — high — close it.",
+		"## Actions applied",
+		"#12 — labeled `duplicate`",
+		"#34 — commented",
+		"#34 — edited (title)",
+		"#12 — closed as `duplicate` (not planned)",
+	} {
+		if !strings.Contains(comment, want) {
+			t.Errorf("digest comment missing %q:\n%s", want, comment)
+		}
+	}
+}
+
+func TestTriageDryRunProposesWithoutWriting(t *testing.T) {
+	e, _ := triageEnv(t)
+	t.Setenv("GH_STUB_TRIAGE_DIGEST", "99")
+	t.Setenv("TRIAGE_STUB_ACTIONS", appliedActions)
+	t.Setenv("QUEUE_TRIAGE_ACT", "0")
+
+	out, err := Issues(e, nil)
+	if err != nil {
+		t.Fatalf("Issues: %v", err)
+	}
+	if !strings.Contains(out, "digest done (dry run) — posted to #99 — 4 action(s) proposed, nothing applied") {
+		t.Errorf("out:\n%s", out)
+	}
+
+	gh := envLog(t, "GH_STUB_LOG")
+	for _, banned := range []string{
+		"issue edit 12", "issue edit 34", "issue comment 34",
+		"issue close", "--add-label", "--reason not_planned",
+	} {
+		if strings.Contains(gh, banned) {
+			t.Errorf("dry run must not write, found %q:\n%s", banned, gh)
+		}
+	}
+	if !strings.Contains(gh, "issue comment 99 --repo mlhamel/factory --body-file") {
+		t.Errorf("the digest itself must still be posted:\n%s", gh)
+	}
+
+	comment := readDigestComment(t, e)
+	for _, want := range []string{
+		"## Proposed (dry run)",
+		"#12 — add label `duplicate`",
+		"#34 — comment on the issue",
+		"#34 — edit (title)",
+		"#12 — close as `duplicate` (not planned)",
+	} {
+		if !strings.Contains(comment, want) {
+			t.Errorf("digest comment missing %q:\n%s", want, comment)
+		}
+	}
+}
+
+func TestTriageListsRefusedActions(t *testing.T) {
+	e, _ := triageEnv(t)
+	t.Setenv("GH_STUB_TRIAGE_DIGEST", "99")
+	t.Setenv("TRIAGE_STUB_ACTIONS", `{"action":"close","issue":12,"label":"wontfix","body":"cleanup"}
+{"action":"comment","issue":34,"body":"refined — warm the cache"}`)
+
+	out, err := Issues(e, nil)
+	if err != nil {
+		t.Fatalf("Issues: %v", err)
+	}
+	if !strings.Contains(out, "digest done — posted to #99 — 1 action(s) applied") {
+		t.Errorf("out:\n%s", out)
+	}
+
+	gh := envLog(t, "GH_STUB_LOG")
+	if strings.Contains(gh, "wontfix") {
+		t.Errorf("a refused action must never run:\n%s", gh)
+	}
+
+	comment := readDigestComment(t, e)
+	for _, want := range []string{
+		"## Refused (not executed)",
+		"line 1: a close runs as duplicate or invalid only",
+	} {
+		if !strings.Contains(comment, want) {
+			t.Errorf("digest comment missing %q:\n%s", want, comment)
+		}
+	}
+}
+
+func TestTriageEnforcesCapsAndPile(t *testing.T) {
+	e, _ := triageEnv(t)
+	t.Setenv("GH_STUB_TRIAGE_DIGEST", "99")
+	var many strings.Builder
+	for i := 0; i <= triageActionCap; i++ {
+		fmt.Fprintf(&many, `{"action":"comment","issue":34,"body":"note %d"}`+"\n", i)
+	}
+	t.Setenv("TRIAGE_STUB_ACTIONS", strings.TrimSpace(many.String()))
+
+	out, err := Issues(e, nil)
+	if err != nil {
+		t.Fatalf("Issues: %v", err)
+	}
+	if !strings.Contains(out, fmt.Sprintf("digest done — posted to #99 — %d action(s) applied", triageActionCap)) {
+		t.Errorf("out:\n%s", out)
+	}
+	if got := strings.Count(envLog(t, "GH_STUB_LOG"), "issue comment 34 --repo mlhamel/factory --body-file"); got != triageActionCap {
+		t.Errorf("applied %d actions, want exactly %d", got, triageActionCap)
+	}
+	comment := readDigestComment(t, e)
+	if !strings.Contains(comment, fmt.Sprintf("line %d: over the %d-action cap per run", triageActionCap+1, triageActionCap)) {
+		t.Errorf("digest comment missing the cap refusal:\n%s", comment)
+	}
+
+	t.Setenv("TRIAGE_STUB_ACTIONS",
+		`{"action":"split","issue":12,"children":[{"title":"a"},{"title":"b"},{"title":"c"},`+
+			`{"title":"d"},{"title":"e"},{"title":"f"},{"title":"g"}]}`)
+	if _, err := Issues(e, nil); err != nil {
+		t.Fatalf("Issues (oversized split): %v", err)
+	}
+	comment = readDigestComment(t, e)
+	if !strings.Contains(comment, "split needs 1 to 6 children, got 7") {
+		t.Errorf("digest comment missing the child-cap refusal:\n%s", comment)
+	}
+	if strings.Contains(envLog(t, "GH_STUB_LOG"), "issue create") {
+		t.Errorf("an oversized split must not create sub-issues:\n%s", envLog(t, "GH_STUB_LOG"))
+	}
+
+	t.Setenv("TRIAGE_STUB_ACTIONS", `{"action":"comment","issue":999,"body":"spam"}`)
+	if _, err := Issues(e, nil); err != nil {
+		t.Fatalf("Issues (off-pile): %v", err)
+	}
+	comment = readDigestComment(t, e)
+	if !strings.Contains(comment, "#999 is not on the triage pile") {
+		t.Errorf("digest comment missing the pile refusal:\n%s", comment)
+	}
+	if strings.Contains(envLog(t, "GH_STUB_LOG"), "issue comment 999") {
+		t.Errorf("an off-pile target must never be written:\n%s", envLog(t, "GH_STUB_LOG"))
+	}
+}
+
+func TestTriageAppliesSplit(t *testing.T) {
+	e, data := triageEnv(t)
+	t.Setenv("GH_STUB_TRIAGE_DIGEST", "99")
+	t.Setenv("GH_STUB_TRIAGE_CREATE", "https://github.com/mlhamel/factory/issues/55")
+	testgh.WriteStubData(t, data, "id-55", `{"id": 1234567}`)
+	t.Setenv("TRIAGE_STUB_ACTIONS",
+		`{"action":"split","issue":34,"children":[{"title":"Warm cache step","body":"after install"}]}`)
+
+	out, err := Issues(e, nil)
+	if err != nil {
+		t.Fatalf("Issues: %v", err)
+	}
+	if !strings.Contains(out, "digest done — posted to #99 — 1 action(s) applied") {
+		t.Errorf("out:\n%s", out)
+	}
+
+	gh := envLog(t, "GH_STUB_LOG")
+	for _, want := range []string{
+		"issue create --repo mlhamel/factory --title Warm cache step",
+		"api repos/mlhamel/factory/issues/55 --jq .id",
+		"repos/mlhamel/factory/issues/34/sub_issues -F sub_issue_id=1234567",
+		"issue comment 34 --repo mlhamel/factory --body-file",
+	} {
+		if !strings.Contains(gh, want) {
+			t.Errorf("gh log missing %q:\n%s", want, gh)
+		}
+	}
+	raw, err := os.ReadFile(filepath.Join(triageWorkdir(e.RepoDir), "split-34-parent.md"))
+	if err != nil {
+		t.Fatalf("split parent file: %v", err)
+	}
+	if !strings.Contains(string(raw), "Split into #55 as sub-issues") {
+		t.Errorf("parent comment = %q", raw)
+	}
+	if !strings.Contains(readDigestComment(t, e), "#34 — split into #55") {
+		t.Errorf("digest comment missing the split line:\n%s", readDigestComment(t, e))
+	}
+}
+
+func TestTriageDigestFileMissingFails(t *testing.T) {
+	e, _ := triageEnv(t)
+	t.Setenv("GH_STUB_TRIAGE_DIGEST", "99")
+	t.Setenv("TRIAGE_STUB_NO_DIGEST", "1")
+
+	out, err := Issues(e, nil)
+	if err == nil {
+		t.Fatalf("want error, got out:\n%s", out)
+	}
+	if !strings.Contains(err.Error(), "the session wrote no digest.md") {
+		t.Errorf("err:\n%v", err)
+	}
+	if strings.Contains(out, "digest done") {
+		t.Errorf("out must not claim done:\n%s", out)
+	}
+	if strings.Contains(envLog(t, "GH_STUB_LOG"), "issue comment 99") {
+		t.Errorf("nothing must be posted without the digest:\n%s", envLog(t, "GH_STUB_LOG"))
 	}
 }
