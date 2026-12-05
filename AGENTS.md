@@ -31,3 +31,8 @@ the `/usr/local` defaults for sudo-less installs).
   from `~/.local/bin`, an XDG-redirected state dir — goes red locally,
   not in the PR's CI (#248, #251).
 - `make lint` — gofmt check + go vet (parity with the CI go job).
+- `make lint-shell` — shellcheck every tracked `*.sh`, or
+  `make lint-shell FILES="a.sh b.sh"` for an explicit space-separated
+  list (a filename containing whitespace isn't supported); runs
+  `pre-commit run shellcheck --hook-stage manual` (no commit needed,
+  no shellcheck binary on PATH; hook config unchanged).
