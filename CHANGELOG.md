@@ -9,6 +9,10 @@ reference the committing hash, newest commit first within a section.
 
 ## 2026-12-05
 
+- `78d6c1f` — the seven repo/dir targeting tests pin the drainer-exported
+  `QUEUE_REPO`/`QUEUE_REPO_DIR`, so a direct `go test` subset passes inside a
+  slot worktree; AGENTS.md documents the env-leak class (#264).
+
 - `78d041d` — drain contract: the queue-drain prompt and the global AGENTS.md
   rule now say "run the repo's documented test subset and linter before
   finishing; the full suite is CI's gate" instead of "run the project's tests
@@ -64,6 +68,13 @@ reference the committing hash, newest commit first within a section.
   `opencode/skills/<name>/SKILL.md` (#267)
 
 ## 2026-12-04
+
+- `b1824f4` — markdown prose wrapping: `.prettierrc` sets `proseWrap: preserve`
+  for `**/*.md` so hand-wrapped docs survive the prettier hook deterministically
+  (`CHANGELOG.md` `proseWrap: always` + `printWidth: 80` and the
+  changelog-fragment reflow stay intact); repair the checkbox-flip paragraph in
+  `docs/agent-queue.md` (no column-0 continuation lines, inline code spans kept
+  intact, list-item indent); document the policy in `opencode/AGENTS.md`.
 
 - `ed2a1ab` — queue: restore the install symlink for `~/.config/opencode` after
   a drainer state-root strip empties it (issue #281): a reaped slot worktree
