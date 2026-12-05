@@ -514,7 +514,8 @@ func repoConfigCandidate(e *Env) string {
 }
 
 // ensureOcDir pre-creates one opencode startup dir, classifying what
-// the path already holds instead of dying on the raw mkdir error
+// the path already holds through the one classifier, classifyPath
+// (#287), instead of dying on the raw mkdir error
 // (issue #254): a dangling symlink — the signature of the #240 docker
 // sessions linking the host startup dir into a now-reaped slot
 // worktree — is garbage by construction, so any dangling link along
@@ -536,7 +537,8 @@ func repoConfigCandidate(e *Env) string {
 // guarantees a usable dir. An empty stateRoot disables that check.
 func ensureOcDir(dir, stateRoot, restore string) error {
 	replaced := false
-	if symlinkResolvesUnder(dir, stateRoot) || danglingStateRootLink(dir, stateRoot) {
+	switch classifyPath(dir, stateRoot) {
+	case pathLiveInternal, pathDanglingInternal:
 		if rerr := os.Remove(dir); rerr != nil {
 			if !errors.Is(rerr, os.ErrNotExist) {
 				return fmt.Errorf("%s is a symlink into drainer state and could not be removed: %w", dir, rerr)
@@ -551,7 +553,7 @@ func ensureOcDir(dir, stateRoot, restore string) error {
 		}
 		return fmt.Errorf("%s is a file, not a directory — move it aside and re-run", dir)
 	}
-	for dangle := danglingLinkIn(dir); dangle != ""; dangle = danglingLinkIn(dir) {
+	for dangle := danglingLinkIn(dir, stateRoot); dangle != ""; dangle = danglingLinkIn(dir, stateRoot) {
 		if rerr := os.Remove(dangle); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
 			return fmt.Errorf("%s is a symlink whose target is gone and could not be removed: %w", dangle, rerr)
 		}
@@ -570,57 +572,89 @@ func ensureOcDir(dir, stateRoot, restore string) error {
 	return nil
 }
 
-// symlinkResolvesUnder reports whether path itself is a symlink whose
-// resolved target lies at or under root. A target that no longer
-// exists is not reported here — dangling links are danglingLinkIn's
-// job. An empty root, a non-symlink, or an unresolvable path reports
-// false.
-func symlinkResolvesUnder(path, root string) bool {
-	if root == "" {
-		return false
+// pathClass is the complete classification every startup-dir symlink
+// decision consults: one vocabulary so a new branch in ensureOcDir
+// starts from the full picture instead of one half-view of the links
+// (#287 — the split between the EvalSymlinks-only live check and the
+// readlink-only dangling check that #265 and #281 each had to extend).
+type pathClass int
+
+const (
+	pathMissing          pathClass = iota // nothing at path
+	pathPlainDir                          // real directory
+	pathFile                              // real non-directory
+	pathLiveInternal                      // live symlink resolving at/under stateRoot
+	pathDanglingInternal                  // dangling symlink whose raw target points at/under stateRoot
+	pathDanglingExternal                  // dangling symlink whose raw target lies outside stateRoot
+	pathExternal                          // live symlink resolving outside stateRoot
+)
+
+// String names the classes for test and error output.
+func (c pathClass) String() string {
+	switch c {
+	case pathMissing:
+		return "missing"
+	case pathPlainDir:
+		return "plain-dir"
+	case pathFile:
+		return "file"
+	case pathLiveInternal:
+		return "live-internal"
+	case pathDanglingInternal:
+		return "dangling-internal"
+	case pathDanglingExternal:
+		return "dangling-external"
+	case pathExternal:
+		return "external"
+	default:
+		return fmt.Sprintf("pathClass(%d)", int(c))
 	}
-	info, err := os.Lstat(path)
-	if err != nil || info.Mode()&os.ModeSymlink == 0 {
-		return false
-	}
-	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return false
-	}
-	return resolvesUnder(root, resolved)
 }
 
-// danglingStateRootLink reports whether path is itself a symlink
-// whose target is gone and whose raw target points at or under root —
-// a startup-dir link into a reaped worktree (#281): the state root's
-// worktree is gone, so the link dangles and EvalSymlinks cannot
-// resolve it, but the readlink target still names the dead slot.
-// Classifying the raw target is the best a dead link allows; only the
-// leaf is detected here, since a dangling ancestor makes Lstat itself
-// fail and danglingLinkIn reaps those.
-func danglingStateRootLink(path, root string) bool {
-	if root == "" {
-		return false
+// classifyPath reports what path holds right now, the single
+// classification for every startup-dir symlink decision (#287): a
+// live symlink is traced with EvalSymlinks, a dangling one —
+// unresolvable by construction, #254 — through its raw readlink
+// target resolved against the link's dir (#281), the best a dead link
+// allows; a Readlink failure lands in pathDanglingExternal, garbage
+// to reap, never restore-eligible. An empty stateRoot has no
+// internal/external split: live links stay external and dangling ones
+// all fall to pathDanglingExternal, so a nil Env keeps the plain
+// remove-any-dangle repair of #247/#254. Only the leaf of a startup
+// dir shows up here; a dangling ancestor is danglingLinkIn's reap.
+func classifyPath(path, stateRoot string) pathClass {
+	info, lerr := os.Lstat(path)
+	if lerr != nil {
+		return pathMissing
 	}
-	info, err := os.Lstat(path)
-	if err != nil || info.Mode()&os.ModeSymlink == 0 {
-		return false
+	if info.Mode()&os.ModeSymlink == 0 {
+		if info.IsDir() {
+			return pathPlainDir
+		}
+		return pathFile
 	}
 	if _, serr := os.Stat(path); serr == nil {
-		return false
+		if resolved, rerr := filepath.EvalSymlinks(path); rerr == nil &&
+			stateRoot != "" && resolvesUnder(stateRoot, resolved) {
+			return pathLiveInternal
+		}
+		return pathExternal
 	}
-	target, rerr := os.Readlink(path)
-	if rerr != nil {
-		return false
+	target, rlerr := os.Readlink(path)
+	if stateRoot == "" || rlerr != nil {
+		return pathDanglingExternal
 	}
 	if !filepath.IsAbs(target) {
 		target = filepath.Join(filepath.Dir(path), target)
 	}
-	return resolvesUnder(root, target)
+	if resolvesUnder(stateRoot, target) {
+		return pathDanglingInternal
+	}
+	return pathDanglingExternal
 }
 
 // resolvesUnder reports whether target sits at or under root, the
-// shared under-test of symlinkResolvesUnder and danglingStateRootLink.
+// under-test behind classifyPath's internal/external split.
 func resolvesUnder(root, target string) bool {
 	if canonical, rerr := filepath.EvalSymlinks(root); rerr == nil {
 		root = canonical
@@ -633,15 +667,15 @@ func resolvesUnder(root, target string) bool {
 }
 
 // danglingLinkIn reports the component of path nearest the leaf that
-// is a symlink whose target no longer exists, or "" if there is none —
-// the residue a reaped worktree leaves in the startup dirs (#254).
-func danglingLinkIn(path string) string {
+// classifyPath shows dangling — pathDanglingInternal and
+// pathDanglingExternal alike; both are garbage to reap, only the
+// internal leaf is restore-eligible — or "" if there is none: the
+// residue a reaped worktree leaves in the startup dirs (#254).
+func danglingLinkIn(path, stateRoot string) string {
 	for p := path; ; p = filepath.Dir(p) {
-		info, lerr := os.Lstat(p)
-		if lerr == nil && info.Mode()&os.ModeSymlink != 0 {
-			if _, serr := os.Stat(p); serr != nil {
-				return p
-			}
+		switch classifyPath(p, stateRoot) {
+		case pathDanglingInternal, pathDanglingExternal:
+			return p
 		}
 		if parent := filepath.Dir(p); parent == p {
 			return ""
