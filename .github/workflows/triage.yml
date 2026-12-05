@@ -32,15 +32,15 @@ jobs:
           echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
       - name: Wire the GitHub App helper
         env:
-          GITHUB_APP_ID: ${{ secrets.GITHUB_APP_ID }}
-          GITHUB_APP_KEY: ${{ secrets.GITHUB_APP_KEY }}
+          GITHUB_APP_ID: ${{ secrets.FACTORY_GITHUB_APP_ID }}
+          GITHUB_APP_KEY: ${{ secrets.FACTORY_GITHUB_APP_KEY }}
         run: |
           [ -n "$GITHUB_APP_ID" ] || {
-            echo "secret GITHUB_APP_ID is not set" >&2
+            echo "secret FACTORY_GITHUB_APP_ID is not set" >&2
             exit 1
           }
           [ -n "$GITHUB_APP_KEY" ] || {
-            echo "secret GITHUB_APP_KEY is not set" >&2
+            echo "secret FACTORY_GITHUB_APP_KEY is not set" >&2
             exit 1
           }
           mkdir -p "$HOME/.config/openhands"
