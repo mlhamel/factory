@@ -14,11 +14,16 @@ import (
 const triageWorkName = "triage-digest"
 
 const (
-	triageActionCap = 20
-	triageChildCap  = 6
+	triageActionCap  = 20
+	triageChildCap   = 6
+	triageRefusalCap = 10
 )
 
-var triageActLabels = map[string]bool{"duplicate": true, "invalid": true}
+var triageActLabels = map[string]bool{"duplicate": true, "invalid": true, "P1": true, "P2": true, "P3": true}
+
+var triageCloseLabels = map[string]bool{"duplicate": true, "invalid": true}
+
+var triagePriorityLabels = map[string]bool{"P1": true, "P2": true, "P3": true}
 
 type triageChild struct {
 	Title string `json:"title"`
@@ -62,6 +67,7 @@ func triageTruncate(s, suffix string) string {
 func parseTriageActions(s string, pile map[int]bool) ([]triageAction, []triageRefusal) {
 	var ok []triageAction
 	var refused []triageRefusal
+	priority := map[int]string{}
 	for i, line := range strings.Split(s, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
@@ -73,6 +79,11 @@ func parseTriageActions(s string, pile map[int]bool) ([]triageAction, []triageRe
 		if err == nil {
 			err = validateTriageAction(a, pile)
 		}
+		if err == nil && a.Action == "label" && triagePriorityLabels[a.Label] {
+			if p, seen := priority[a.Issue]; seen {
+				err = fmt.Errorf("#%d already has priority %s — one priority label per issue", a.Issue, p)
+			}
+		}
 		if err != nil {
 			refused = append(refused, triageRefusal{Line: at, Detail: err.Error()})
 			continue
@@ -81,6 +92,9 @@ func parseTriageActions(s string, pile map[int]bool) ([]triageAction, []triageRe
 			refused = append(refused, triageRefusal{Line: at,
 				Detail: fmt.Sprintf("over the %d-action cap per run", triageActionCap)})
 			continue
+		}
+		if a.Action == "label" && triagePriorityLabels[a.Label] {
+			priority[a.Issue] = a.Label
 		}
 		ok = append(ok, a)
 	}
@@ -97,7 +111,7 @@ func validateTriageAction(a triageAction, pile map[int]bool) error {
 	switch a.Action {
 	case "label":
 		if !triageActLabels[a.Label] {
-			return fmt.Errorf("label %q is not allowed — only duplicate or invalid", a.Label)
+			return fmt.Errorf("label %q is not allowed — only duplicate, invalid or a priority P1/P2/P3", a.Label)
 		}
 	case "comment":
 		if strings.TrimSpace(a.Body) == "" {
@@ -117,7 +131,7 @@ func validateTriageAction(a triageAction, pile map[int]bool) error {
 			}
 		}
 	case "close":
-		if !triageActLabels[a.Label] {
+		if !triageCloseLabels[a.Label] {
 			return fmt.Errorf("a close runs as duplicate or invalid only, got %q", a.Label)
 		}
 		if strings.TrimSpace(a.Body) == "" {
@@ -277,17 +291,31 @@ func triageNumberFromURL(out string) int {
 func triageDigestComment(digest string, act bool, actions []triageAction, applied []string,
 	refused []triageRefusal, execErr error) string {
 	var b strings.Builder
-	b.WriteString(strings.TrimSpace(digest))
-	if !act {
-		b.WriteString("\n\n---\n\n## Proposed (dry run)\n")
-		if len(actions) == 0 {
-			b.WriteString("No obvious moves proposed — the decisions below stay manual.\n")
-		}
-		for _, a := range actions {
-			fmt.Fprintf(&b, "- %s\n", proposeTriageAction(a))
-		}
+	b.WriteString(triageTruncate(strings.TrimSpace(digest), " …[capped]"))
+	b.WriteString("\n\n---\n\n")
+	b.WriteString(triageActionsSection(act, actions, applied, refused, execErr, triageRefusalCap))
+	return b.String()
+}
+
+func triageRunSummary(digest string, act bool, actions []triageAction, applied []string,
+	refused []triageRefusal, execErr error) string {
+	var b strings.Builder
+	if act {
+		fmt.Fprintf(&b, "## Triage digest — %d action(s) applied\n\n", len(applied))
 	} else {
-		b.WriteString("\n\n---\n\n## Actions applied\n")
+		fmt.Fprintf(&b, "## Triage digest — dry run, %d action(s) proposed\n\n", len(actions))
+	}
+	b.WriteString(triageActionsSection(act, actions, applied, refused, execErr, len(refused)))
+	b.WriteString("\n---\n\n")
+	b.WriteString(strings.TrimSpace(digest))
+	return b.String()
+}
+
+func triageActionsSection(act bool, actions []triageAction, applied []string,
+	refused []triageRefusal, execErr error, refusalCap int) string {
+	var b strings.Builder
+	if act {
+		b.WriteString("## Actions applied\n")
 		if len(applied) == 0 && execErr == nil {
 			b.WriteString("No obvious moves this week — the decisions below stay manual.\n")
 		}
@@ -297,12 +325,43 @@ func triageDigestComment(digest string, act bool, actions []triageAction, applie
 		if execErr != nil {
 			fmt.Fprintf(&b, "- stopped after: %s\n", execErr.Error())
 		}
+	} else {
+		b.WriteString("## Proposed (dry run)\n")
+		if len(actions) == 0 {
+			b.WriteString("No obvious moves proposed — the decisions below stay manual.\n")
+		}
+		for _, a := range actions {
+			fmt.Fprintf(&b, "- %s\n", proposeTriageAction(a))
+		}
 	}
 	if len(refused) > 0 {
 		b.WriteString("\n## Refused (not executed)\n")
-		for _, r := range refused {
+		for i, r := range refused {
+			if i == refusalCap {
+				fmt.Fprintf(&b, "- … and %d more refused line(s) — see the run summary\n", len(refused)-i)
+				break
+			}
 			fmt.Fprintf(&b, "- line %d: %s\n", r.Line, r.Detail)
 		}
 	}
-	return triageTruncate(b.String(), " …[capped]")
+	return b.String()
+}
+
+func triageWriteStepSummary(say func(string), markdown string) {
+	p := os.Getenv("GITHUB_STEP_SUMMARY")
+	if p == "" || markdown == "" {
+		return
+	}
+	if info, err := os.Stat(p); err == nil && info.Size() > 0 {
+		markdown = "\n" + markdown
+	}
+	f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		say(fmt.Sprintf("triage: cannot write GITHUB_STEP_SUMMARY — %v\n", err))
+		return
+	}
+	defer f.Close()
+	if _, err := f.WriteString(markdown); err != nil {
+		say(fmt.Sprintf("triage: cannot write GITHUB_STEP_SUMMARY — %v\n", err))
+	}
 }

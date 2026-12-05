@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/mlhamel/factory/internal/queue"
 	"github.com/mlhamel/factory/internal/testgh"
@@ -122,7 +123,8 @@ func TestTriageDigestPostsToStandingIssue(t *testing.T) {
 		"Warm the opencode cache before the pass.",
 		"Ranked shortlist", "#99", "needs-triage",
 		"mlhamel--factory triage digest",
-		"duplicate or invalid", `"action":"split"`,
+		"duplicate, invalid or a priority", `{"action":"label","issue":N,"label":"P2"`,
+		"exactly one priority label per issue", `"action":"split"`,
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("prompt missing %q", want)
@@ -480,5 +482,110 @@ func TestTriageDigestFileMissingFails(t *testing.T) {
 	}
 	if strings.Contains(envLog(t, "GH_STUB_LOG"), "issue comment 99") {
 		t.Errorf("nothing must be posted without the digest:\n%s", envLog(t, "GH_STUB_LOG"))
+	}
+}
+
+func TestTriagePrioritiesLabelButNeverClose(t *testing.T) {
+	e, _ := triageEnv(t)
+	t.Setenv("GH_STUB_TRIAGE_DIGEST", "99")
+	t.Setenv("TRIAGE_STUB_DIGEST", "## Ranked shortlist (decide now)\n- #12 Flaky retry hook — high — decide now.")
+	t.Setenv("TRIAGE_STUB_ACTIONS", `{"action":"label","issue":12,"label":"P1"}
+{"action":"close","issue":12,"label":"P1","body":"priority is not a close reason"}`)
+
+	out, err := Issues(e, nil)
+	if err != nil {
+		t.Fatalf("Issues: %v", err)
+	}
+	if !strings.Contains(out, "digest done — posted to #99 — 1 action(s) applied") {
+		t.Errorf("out:\n%s", out)
+	}
+
+	gh := envLog(t, "GH_STUB_LOG")
+	if !strings.Contains(gh, "issue edit 12 --repo mlhamel/factory --add-label P1") {
+		t.Errorf("gh log missing the P1 label:\n%s", gh)
+	}
+	if strings.Contains(gh, "issue close 12") {
+		t.Errorf("a priority close must never run:\n%s", gh)
+	}
+
+	comment := readDigestComment(t, e)
+	for _, want := range []string{
+		"#12 — labeled `P1`",
+		"## Refused (not executed)",
+		"line 2: a close runs as duplicate or invalid only",
+	} {
+		if !strings.Contains(comment, want) {
+			t.Errorf("digest comment missing %q:\n%s", want, comment)
+		}
+	}
+}
+
+func TestTriageWritesStepSummary(t *testing.T) {
+	e, _ := triageEnv(t)
+	summary := filepath.Join(t.TempDir(), "summary.md")
+	t.Setenv("GITHUB_STEP_SUMMARY", summary)
+	t.Setenv("GH_STUB_TRIAGE_DIGEST", "99")
+	t.Setenv("TRIAGE_STUB_DIGEST", "## Ranked shortlist (decide now)\n- #12 Flaky retry hook — high — decide now.")
+	t.Setenv("TRIAGE_STUB_ACTIONS", `{"action":"label","issue":12,"label":"P2"}`)
+
+	out, err := Issues(e, nil)
+	if err != nil {
+		t.Fatalf("Issues: %v", err)
+	}
+	if !strings.Contains(out, "1 action(s) applied") {
+		t.Errorf("out:\n%s", out)
+	}
+	raw, err := os.ReadFile(summary)
+	if err != nil {
+		t.Fatalf("step summary: %v", err)
+	}
+	for _, want := range []string{
+		"## Triage digest — 1 action(s) applied",
+		"## Actions applied",
+		"#12 — labeled `P2`",
+		"#12 Flaky retry hook — high — decide now.",
+	} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("step summary missing %q:\n%s", want, raw)
+		}
+	}
+}
+
+func TestTriageDigestCommentKeepsActionsAfterCap(t *testing.T) {
+	digest := "# Weekly triage digest\n\n## By theme\n\n"
+	for utf8.RuneCountInString(digest) <= triageBodyCap {
+		digest += "- #12 a padded line so the digest body pushes past the cap\n"
+	}
+	comment := triageDigestComment(digest, true, nil, []string{"#12 — labeled `P1`"}, nil, nil)
+	if !strings.Contains(comment, "…[capped]") {
+		t.Errorf("expected the capped digest marker:\n%s", comment)
+	}
+	report := strings.Index(comment, "## Actions applied")
+	capped := strings.Index(comment, "…[capped]")
+	if report < 0 || report < capped {
+		t.Errorf("actions section must survive after the cap (report at %d, cap at %d):\n%s", report, capped, comment)
+	}
+	if !strings.Contains(comment, "- #12 — labeled `P1`") {
+		t.Errorf("digest comment missing the applied line:\n%s", comment)
+	}
+}
+
+func TestTriageParseRefusesSecondPriority(t *testing.T) {
+	pile := map[int]bool{12: true}
+	ok, refused := parseTriageActions(
+		`{"action":"label","issue":12,"label":"P1"}`+"\n"+
+			`{"action":"label","issue":12,"label":"P2"}`+"\n"+
+			`{"action":"label","issue":12,"label":"P1"}`, pile)
+	if len(ok) != 1 || len(ok[0].Body) != 0 || ok[0].Label != "P1" {
+		t.Fatalf("expected only the first P1 to survive:\n%+v", ok)
+	}
+	if len(refused) != 2 {
+		t.Fatalf("expected both later priorities refused:\n%+v", refused)
+	}
+	for _, r := range refused {
+		if !strings.Contains(r.Detail, "already has priority P1") ||
+			!strings.Contains(r.Detail, "one priority label per issue") {
+			t.Errorf("refusal detail:\n%s", r.Detail)
+		}
 	}
 }
