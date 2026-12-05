@@ -237,3 +237,63 @@ func TestBuildPromptSplitFirst(t *testing.T) {
 		t.Errorf("prompt still carries an unresolved placeholder: %q", got[strings.Index(got, "{{"):strings.Index(got, "{{")+20])
 	}
 }
+
+func TestBuildPromptClarificationPreflight(t *testing.T) {
+	env := &Env{Labels: Labels{Ready: "r-ready", Working: "q-working", Done: "q-done", NeedsHuman: "q-human", Triage: "zz-triage"}}
+	got := buildPrompt(env, "acme/widgets", "7", "the issue body")
+
+	preflight := strings.Index(got, "Clarification pre-flight")
+	splitCheck := strings.Index(got, "Split check first")
+	branch := strings.Index(got, "dated topic branch")
+	if preflight < 0 || splitCheck < 0 || branch < 0 {
+		t.Fatalf("pre-flight rules missing (pre-flight %d, split check %d, branch %d)", preflight, splitCheck, branch)
+	}
+	// The pre-flight is the first act at pickup: before the split check,
+	// before any branch, before any work.
+	if !(preflight < splitCheck && splitCheck < branch) {
+		t.Fatalf("clarification pre-flight must come before the split check (pre-flight %d, split check %d, branch %d)", preflight, splitCheck, branch)
+	}
+
+	want := []string{
+		// It reads the issue body AND the comment threads at pickup.
+		"Read the issue body and all its comment threads",
+		// Ambiguity criteria are documented, not vibes.
+		"unclear requirements",
+		"missing or vague acceptance criteria",
+		"contradictory requirements",
+		"undefined scope",
+		"missing blocking context",
+		// Only what blocks the work; a cap, and sane defaults over questions.
+		"Ask only what blocks the work",
+		"at most a few questions per issue",
+		"assume it, state it in the summary",
+		// Clear issues pass in silence.
+		"no comment, no noise",
+		// Fold-back: answers live in the body, byte discipline, one note comment.
+		"fold them back into the issue body, the source of truth",
+		"head -c -1",
+		"--body-file",
+		"never --body with command substitution",
+		"## Clarifications",
+		"Post ONE short comment noting the folded resolution",
+		"re-run the ambiguity check on the folded body",
+		// Asking: #104's format, exact markers, needs-human semantics.
+		"ONE comment starting **Question for the human:**",
+		"options (A/B, with what each implies) where possible",
+		"gh-app-token gh issue edit 7 --remove-label q-working --add-label q-human",
+		"link it instead of re-asking",
+		"No branch, no planning, no PR, no split until the answers land",
+		// Answers revealing parts reuse #270's split mechanism.
+		"Answers reveal distinct parts",
+		"agent-task template",
+		"blocked by #N",
+	}
+	for _, w := range want {
+		if !strings.Contains(got, w) {
+			t.Errorf("prompt missing %q", w)
+		}
+	}
+	if strings.Contains(got, "{{") {
+		t.Errorf("prompt still carries an unresolved placeholder: %q", got[strings.Index(got, "{{"):strings.Index(got, "{{")+20])
+	}
+}

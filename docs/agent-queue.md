@@ -50,6 +50,43 @@ itself. Park those or split them until they fit the shape above.
 The human triages: an issue becomes `agent-ready` only when its
 template is filled in and the task fits the shape above.
 
+**Clarification pre-flight (V1).** Before the split check, a queue
+session that claims an issue reads the body and all its comment
+threads and judges whether the work is ambiguous — by documented
+criteria, not vibes: unclear requirements (an A/B fork the agent
+cannot decide), missing or vague acceptance criteria (no verifiable
+"done"), contradictory requirements (body against constraints or
+comments), undefined scope (repo/module/audience undecidable at the
+pick-up moment, or what is in vs out), or missing blocking context (a
+load-bearing reference that does not exist or is invisible to the
+agent: a not-yet-done dependency issue, unreadable data or docs).
+Only what blocks the work is worth a question — at most a few per
+issue, never an interrogation; anything the agent could reasonably
+default it assumes and states in the summary, and the review loop
+corrects the guess. A clear issue passes in silence — no comment, no
+noise. An ambiguous issue asks: ONE comment starting
+`**Question for the human:**`, numbered questions with options (A/B,
+and what each answers implies) where possible — #104's exact format —
+and relabels `agent-working` → `needs-human`; awaiting answers is
+blocked on a human decision, so the session stops there: no branch,
+no planning, no PR, no split until the answers land. When the answers
+come, the human (or `factory queue resume`) relabels `agent-ready`
+and the next pickup resolves before work: the answers are folded back
+into the issue body — the source of truth — as a `## Clarifications`
+section (same byte discipline as the checkbox edits: strip jq's
+terminator with `head -c -1`, write with `--body-file`, never
+`--body "$(cat …)"`), ONE comment notes the folded resolution, and
+the ambiguity check re-runs on the folded body. A previous
+`**Question for the human:**` that the thread has already answered is
+resolved this way instead of re-asked; one that is still open is
+linked, not re-asked. When the answers reveal distinct parts, the
+pre-flight splits — the same sub-issues-from-agent-task-template
+mechanism the split check uses (see below, #270) — and the parent
+keeps whatever single-part remainder is left. V1 is prompt-level
+(`internal/queue/prompt.go`); the drainer itself is unchanged, and
+`factory queue resume` is what returns an answered issue to the
+queue.
+
 **Splitting large issues (V1).** A queue session that claims a
 large issue does not grind through it in one long session: it first
 judges whether the issue is small enough to do directly or should be
