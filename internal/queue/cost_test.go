@@ -1,0 +1,307 @@
+package queue
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestAppendCostAppendsLines(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "costs.jsonl")
+	e := &Env{CostFile: path}
+
+	recs := []costRecord{
+		{Time: "2026-12-05T12:00:00Z", Repo: "o/r", Issue: "42", Kind: "pass",
+			Model: "glm-5.3-flash:cloud", DurationS: 42.5, Outcome: "pr"},
+		{Time: "2026-12-05T12:05:00Z", Repo: "o/r", Issue: "7", Kind: "ci",
+			Model: "", DurationS: 1.234, Outcome: "timeout"},
+	}
+	for _, rec := range recs {
+		if err := appendCost(e, rec); err != nil {
+			t.Fatalf("appendCost: %v", err)
+		}
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("want 2 JSONL lines, got %d:\n%s", len(lines), data)
+	}
+	for i, rec := range recs {
+		var got costRecord
+		if err := json.Unmarshal([]byte(lines[i]), &got); err != nil {
+			t.Fatalf("bad line %q: %v", lines[i], err)
+		}
+		if !reflect.DeepEqual(got, rec) {
+			t.Errorf("line %d = %+v, want %+v", i, got, rec)
+		}
+	}
+}
+
+func TestAppendCostToleratesUnknownTokens(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "costs.jsonl")
+	if err := appendCost(&Env{CostFile: path}, costRecord{Issue: "9", Outcome: "done"}); err != nil {
+		t.Fatalf("appendCost: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := string(data)
+	if !strings.Contains(line, `"tokens_in":null`) || !strings.Contains(line, `"tokens_out":null`) {
+		t.Fatalf("want explicit null token fields, got:\n%s", line)
+	}
+}
+
+func TestAppendCostEmptyTargetIsNoOp(t *testing.T) {
+	if err := appendCost(&Env{}, costRecord{Issue: "9"}); err != nil {
+		t.Fatalf("appendCost with no CostFile: %v", err)
+	}
+}
+
+func TestAppendCostCreatesMissingDir(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "nested", "deeper", "costs.jsonl")
+	if err := appendCost(&Env{CostFile: path}, costRecord{Issue: "9", Outcome: "pr"}); err != nil {
+		t.Fatalf("appendCost: %v", err)
+	}
+	costLines(t, path)
+}
+
+func TestRecordCostWarnsOnFailure(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "costs.jsonl")
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var say bytes.Buffer
+	recordCost(&Env{CostFile: path}, costRecord{Issue: "9"}, sayCapture(&say))
+	if !strings.Contains(say.String(), "queue: WARNING cost log") {
+		t.Fatalf("want a best-effort warning, got:\n%s", say.String())
+	}
+}
+
+func TestCostFileDefaultAndOverride(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("QUEUE_BOT_USER", "")
+
+	e := WithTarget("a/b", "")
+	if want := filepath.Join(e.Root, "costs.jsonl"); e.CostFile != want {
+		t.Errorf("CostFile = %q, want %q (state root, next to the session logs)", e.CostFile, want)
+	}
+
+	custom := filepath.Join(home, "custom-costs.jsonl")
+	t.Setenv("QUEUE_COST_FILE", custom)
+	e = WithTarget("a/b", "")
+	if e.CostFile != custom {
+		t.Errorf("CostFile = %q, want the QUEUE_COST_FILE override to survive --repo", e.CostFile)
+	}
+}
+
+func sayCapture(out *bytes.Buffer) func(string) {
+	return func(s string) {
+		out.WriteString(s)
+	}
+}
+
+func costLines(t *testing.T, path string) []costRecord {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read cost log %s: %v", path, err)
+	}
+	var recs []costRecord
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		if line == "" {
+			continue
+		}
+		var rec costRecord
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("bad cost line %q: %v", line, err)
+		}
+		recs = append(recs, rec)
+	}
+	return recs
+}
+
+func checkCostRecord(t *testing.T, rec costRecord, repo, issue, kind, outcome string) {
+	t.Helper()
+	if rec.Repo != repo {
+		t.Errorf("Repo = %q, want %q", rec.Repo, repo)
+	}
+	if rec.Issue != issue {
+		t.Errorf("Issue = %q, want %q", rec.Issue, issue)
+	}
+	if rec.Kind != kind {
+		t.Errorf("Kind = %q, want %q", rec.Kind, kind)
+	}
+	if rec.Outcome != outcome {
+		t.Errorf("Outcome = %q, want %q", rec.Outcome, outcome)
+	}
+	if rec.TokensIn != nil || rec.TokensOut != nil {
+		t.Errorf("TokensIn/TokensOut = %v/%v, want nil (no token source)", rec.TokensIn, rec.TokensOut)
+	}
+	if rec.DurationS <= 0 {
+		t.Errorf("DurationS = %v, want > 0", rec.DurationS)
+	}
+	if _, err := time.Parse(time.RFC3339, rec.Time); err != nil {
+		t.Errorf("Time = %q, want RFC3339: %v", rec.Time, err)
+	}
+}
+
+func runOneDrainForCost(t *testing.T, prBody string, tweaks func(*Env)) (string, []costRecord) {
+	t.Helper()
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, prBody)
+	e := drainEnv(t, pathDir)
+	e.CostFile = filepath.Join(pathDir, "costs.jsonl")
+	if tweaks != nil {
+		tweaks(e)
+	}
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	return out, costLines(t, e.CostFile)
+}
+
+func TestRunCostRecordPr(t *testing.T) {
+	_, recs := runOneDrainForCost(t, drainPRURL, nil)
+	if len(recs) != 1 {
+		t.Fatalf("want 1 cost line, got %d", len(recs))
+	}
+	checkCostRecord(t, recs[0], "mlhamel/factory", "42", "pass", "pr")
+}
+
+func TestRunCostRecordNeedsHuman(t *testing.T) {
+	_, recs := runOneDrainForCost(t, "", nil)
+	if len(recs) != 1 {
+		t.Fatalf("want 1 cost line, got %d", len(recs))
+	}
+	checkCostRecord(t, recs[0], "mlhamel/factory", "42", "pass", "needs-human")
+}
+
+func TestRunCostRecordError(t *testing.T) {
+	t.Setenv("STUB_OPENCODE_RC", "1")
+	_, recs := runOneDrainForCost(t, drainPRURL, nil)
+	if len(recs) != 1 {
+		t.Fatalf("want 1 cost line, got %d", len(recs))
+	}
+	checkCostRecord(t, recs[0], "mlhamel/factory", "42", "pass", "error")
+}
+
+func TestRunCostRecordTimeout(t *testing.T) {
+	t.Setenv("STUB_OPENCODE_SLEEP", "2")
+	_, recs := runOneDrainForCost(t, drainPRURL, func(e *Env) {
+		e.TimeoutSeconds = "1"
+	})
+	if len(recs) != 1 {
+		t.Fatalf("want 1 cost line, got %d", len(recs))
+	}
+	checkCostRecord(t, recs[0], "mlhamel/factory", "42", "pass", "timeout")
+}
+
+func setupReviewCost(t *testing.T) *Env {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	pinXdgEmpty(t)
+	pathDir := stubPath(t)
+	stubOpencode(t, pathDir)
+	dir := t.TempDir()
+	e := &Env{
+		Repo:        "o/r",
+		RepoDir:     dir,
+		Slug:        "o--r",
+		LogDir:      dir,
+		WorktreeDir: filepath.Join(dir, "worktrees"),
+		LockFile:    filepath.Join(dir, "drain.lock"),
+		CostFile:    filepath.Join(dir, "costs.jsonl"),
+	}
+	if err := os.MkdirAll(e.WorktreeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+func runReviewForCost(t *testing.T, e *Env, secs int) []costRecord {
+	t.Helper()
+	slotDir := filepath.Join(e.WorktreeDir, "slot-review-cost")
+	if err := os.MkdirAll(slotDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tk := &reviewTask{
+		dir:     slotDir,
+		n:       "7",
+		kind:    "ci",
+		title:   "ci-fix",
+		logFile: filepath.Join(e.LogDir, "issue-7-ci.log"),
+	}
+	var say bytes.Buffer
+	if err := runReviewTask(e, e.Repo, tk, secs, sayCapture(&say), &bytes.Buffer{}); err != nil {
+		t.Fatalf("runReviewTask: %v\nsay:\n%s", err, say.String())
+	}
+	return costLines(t, e.CostFile)
+}
+
+func TestReviewTaskCostRecordDone(t *testing.T) {
+	e := setupReviewCost(t)
+	recs := runReviewForCost(t, e, 5)
+	if len(recs) != 1 {
+		t.Fatalf("want 1 cost line, got %d", len(recs))
+	}
+	checkCostRecord(t, recs[0], "o/r", "7", "ci", "done")
+}
+
+func TestReviewTaskCostRecordTimeout(t *testing.T) {
+	t.Setenv("STUB_OPENCODE_SLEEP", "2")
+	e := setupReviewCost(t)
+	recs := runReviewForCost(t, e, 1)
+	if len(recs) != 1 {
+		t.Fatalf("want 1 cost line, got %d", len(recs))
+	}
+	checkCostRecord(t, recs[0], "o/r", "7", "ci", "timeout")
+}
+
+func TestReviewTaskCostRecordError(t *testing.T) {
+	t.Setenv("STUB_OPENCODE_RC", "1")
+	e := setupReviewCost(t)
+	recs := runReviewForCost(t, e, 5)
+	if len(recs) != 1 {
+		t.Fatalf("want 1 cost line, got %d", len(recs))
+	}
+	checkCostRecord(t, recs[0], "o/r", "7", "ci", "error")
+}
+
+func TestReviewTaskCostRecordKindDefault(t *testing.T) {
+	e := setupReviewCost(t)
+	slotDir := filepath.Join(e.WorktreeDir, "slot-review-kind")
+	if err := os.MkdirAll(slotDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tk := &reviewTask{
+		dir:     slotDir,
+		n:       "7",
+		title:   "ci-fix",
+		logFile: filepath.Join(e.LogDir, "issue-7.log"),
+	}
+	var say bytes.Buffer
+	if err := runReviewTask(e, e.Repo, tk, 5, sayCapture(&say), &bytes.Buffer{}); err != nil {
+		t.Fatalf("runReviewTask: %v\nsay:\n%s", err, say.String())
+	}
+	recs := costLines(t, e.CostFile)
+	if len(recs) != 1 {
+		t.Fatalf("want 1 cost line, got %d", len(recs))
+	}
+	checkCostRecord(t, recs[0], "o/r", "7", "review", "done")
+}
