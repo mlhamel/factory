@@ -904,6 +904,37 @@ func TestEnsureOpenCodeDirsRestoresConfigSymlinkFromRepo(t *testing.T) {
 	}
 }
 
+// The raw readlink target of an alias can be relative; classification
+// must resolve it against the link's own directory before the
+// under-test, or the restore misses the state-root match.
+func TestEnsureOpenCodeDirsDanglingRelativeStateRootTargetRestores(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	pinXdgEmpty(t)
+	repoDir := filepath.Join(home, "factory")
+	repoConfig := filepath.Join(repoDir, "opencode")
+	if err := os.MkdirAll(repoConfig, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(home, ".config")
+	stateRoot := filepath.Join(home, ".local", "share", "factory", "queue", "mlhamel--factory")
+	if err := os.MkdirAll(config, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../.local/share/factory/queue/mlhamel--factory/worktrees/slot-0/opencode", filepath.Join(config, "opencode")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ensureOpenCodeDirs(&Env{RepoDir: repoDir, Root: stateRoot}); err != nil {
+		t.Fatalf("ensureOpenCodeDirs: %v", err)
+	}
+
+	link := filepath.Join(config, "opencode")
+	if target, rerr := os.Readlink(link); rerr != nil || target != repoConfig {
+		t.Errorf("symlink target = %q (readlink err %v), want %q", target, rerr, repoConfig)
+	}
+}
+
 // The #281 case with the alias still alive: the worktree target exists
 // now but is reaped after the session, so the live-strip path must
 // also re-point the config at the checkout's own copy.

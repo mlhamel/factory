@@ -500,9 +500,11 @@ func repoConfigCandidate(e *Env) string {
 	}
 	dir := e.RepoDir
 	if !filepath.IsAbs(dir) {
-		if abs, err := filepath.Abs(dir); err == nil {
-			dir = abs
+		abs, err := filepath.Abs(dir)
+		if err != nil {
+			return ""
 		}
+		dir = abs
 	}
 	config := filepath.Join(dir, "opencode")
 	if st, err := os.Stat(config); err == nil && st.IsDir() {
@@ -535,10 +537,13 @@ func repoConfigCandidate(e *Env) string {
 func ensureOcDir(dir, stateRoot, restore string) error {
 	replaced := false
 	if symlinkResolvesUnder(dir, stateRoot) || danglingStateRootLink(dir, stateRoot) {
-		if rerr := os.Remove(dir); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
-			return fmt.Errorf("%s is a symlink into drainer state and could not be removed: %w", dir, rerr)
+		if rerr := os.Remove(dir); rerr != nil {
+			if !errors.Is(rerr, os.ErrNotExist) {
+				return fmt.Errorf("%s is a symlink into drainer state and could not be removed: %w", dir, rerr)
+			}
+		} else {
+			replaced = true
 		}
-		replaced = true
 	}
 	if st, err := os.Stat(dir); err == nil {
 		if st.IsDir() {
