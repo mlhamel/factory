@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -206,5 +207,76 @@ func TestRunPassTriageHookPreemptsDrain(t *testing.T) {
 	sessionLog, err := envLog(t, "STUB_OPENCODE_LOG")
 	if err != nil || !strings.Contains(sessionLog, "Ranked shortlist") {
 		t.Fatalf("the pass must launch the digest session, not a drain:\n%s", sessionLog)
+	}
+}
+
+func TestTriageStateFileFromEnv(t *testing.T) {
+	dir := t.TempDir()
+	e := newEnv("mlhamel/factory", dir)
+	if got, want := e.TriageStateFile, filepath.Join(e.Root, "triage-state.json"); got != want {
+		t.Fatalf("unset env should default next to the state root, got %q want %q", got, want)
+	}
+	t.Setenv("QUEUE_TRIAGE_STATE_FILE", "")
+	if e := newEnv("mlhamel/factory", dir); e.TriageStateFile != "" {
+		t.Fatalf("an explicitly empty QUEUE_TRIAGE_STATE_FILE disables the pass, got %q", e.TriageStateFile)
+	}
+	t.Setenv("QUEUE_TRIAGE_STATE_FILE", filepath.Join(dir, "custom.json"))
+	if e := newEnv("mlhamel/factory", dir); e.TriageStateFile != filepath.Join(dir, "custom.json") {
+		t.Fatalf("a path override must survive, got %q", e.TriageStateFile)
+	}
+}
+
+func TestTriageCachedHintVerified(t *testing.T) {
+	old := triageState{LastRunAt: "2026-11-01T09:00:00Z", DigestIssue: 55, PileSize: 3}
+	t.Run("fresh index lag keeps the verified standing issue", func(t *testing.T) {
+		e, data := triageRunSetup(t)
+		triagePileFixture_(t, data, triagePileFixture)
+		view := fmt.Sprintf(`{"number":55,"title":%q,"state":"OPEN","body":"<!-- %s -->\nstanding home"}`, triageDigestTitle, TriageDigestMarker)
+		writeStubData(t, data, "view-55", view)
+		if err := writeTriageState(e.TriageStateFile, old); err != nil {
+			t.Fatal(err)
+		}
+		out, err := Triage(e, []string{"--force"})
+		if err != nil {
+			t.Fatalf("Triage: %v\n%s", err, out)
+		}
+		ghLog, err := envLog(t, "GH_STUB_LOG")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(ghLog, "issue view 55") || strings.Contains(ghLog, "issue create") {
+			t.Fatalf("the remembered digest issue must be verified directly and kept, gh log:\n%s", ghLog)
+		}
+		if st := triageStateWritten(t, e); st.DigestIssue != 55 {
+			t.Fatalf("want the verified digest #55 kept, got %+v", st)
+		}
+	})
+	t.Run("a closed hint falls through to create", func(t *testing.T) {
+		e, data := triageRunSetup(t)
+		triagePileFixture_(t, data, triagePileFixture)
+		view := fmt.Sprintf(`{"number":55,"title":%q,"state":"CLOSED","body":"<!-- %s -->"}`, triageDigestTitle, TriageDigestMarker)
+		writeStubData(t, data, "view-55", view)
+		t.Setenv("GH_STUB_TRIAGE_CREATE", "https://github.com/mlhamel/factory/issues/77")
+		if err := writeTriageState(e.TriageStateFile, old); err != nil {
+			t.Fatal(err)
+		}
+		out, err := Triage(e, []string{"--force"})
+		if err != nil {
+			t.Fatalf("Triage: %v\n%s", err, out)
+		}
+		if st := triageStateWritten(t, e); st.DigestIssue != 77 {
+			t.Fatalf("want the fallback create claimed as #77, got %+v", st)
+		}
+	})
+}
+
+func TestTriageStateWritesMissingDir(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "not-created", "triage-state.json")
+	if err := writeTriageState(path, triageState{LastRunAt: "2026-11-01T09:00:00Z"}); err != nil {
+		t.Fatalf("writeTriageState must create the parent dir: %v", err)
+	}
+	if st := loadTriageState(path); st.LastRunAt == "" {
+		t.Fatalf("the state file did not land in the fresh dir: %+v", st)
 	}
 }

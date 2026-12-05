@@ -30,9 +30,10 @@ const triageDigestTitle = "Triage digest (weekly)"
 // digest session, so a runaway filing cannot blow up the prompt.
 const triageBodyCap = 4000
 
-// triageState records the pass watermarks: the digest issue number
-// (observability only — the marker search is authoritative) and the
-// last clean run, gating the next one a week later.
+// triageState records the pass watermarks: the digest issue number (a
+// verified hint for when search indexing lags a fresh issue — the
+// marker search stays authoritative) and the last clean run, gating
+// the next one a week later.
 type triageState struct {
 	LastRunAt   string `json:"lastRunAt"`
 	DigestIssue int    `json:"digestIssue"`
@@ -58,6 +59,9 @@ func (s triageState) lastRun() time.Time {
 func writeTriageState(path string, s triageState) error {
 	b, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
 	return os.WriteFile(path, append(b, '\n'), 0o644)
@@ -172,9 +176,15 @@ func quote(s string) string {
 // triageEnsureDigestIssue finds the standing digest issue by exact
 // title (double-checked against the body marker; a plain word search
 // would also hit this task issue itself) and creates the issue when no
-// such home exists yet.
+// such home exists yet. When the search comes up empty it falls back
+// to one direct verification of the remembered number — GitHub search
+// can lag a freshly created issue — and anything unverified falls
+// through to the create.
 func triageEnsureDigestIssue(e *Env, repo string, st triageState, now time.Time) (int, error) {
 	out := strings.TrimSpace(ghQuery(e, "issue", "list", "--repo", repo, "--state", "open",
+		// Quote() renders the title as a GitHub search phrase: the
+		// argument reaches gh via exec, so these quotes are search
+		// syntax, not shell escaping.
 		"--search", strconv.Quote(triageDigestTitle)+" in:title", "--limit", "50",
 		"--json", "number,title,body",
 		"--jq", `[.[] | select(.title==`+quote(triageDigestTitle)+` and (.body|contains(`+quote(TriageDigestMarker)+`)))][0].number // empty`))
@@ -182,7 +192,9 @@ func triageEnsureDigestIssue(e *Env, repo string, st triageState, now time.Time)
 		return n, nil
 	}
 	if st.DigestIssue > 0 {
-		return st.DigestIssue, nil
+		if n, ok := triageVerifyDigestIssue(e, repo, st.DigestIssue); ok {
+			return n, nil
+		}
 	}
 	out, err := ghApp(e, "issue", "create", "--repo", repo, "--title", triageDigestTitle,
 		"--body", triageDigestBody(e))
@@ -196,6 +208,31 @@ func triageEnsureDigestIssue(e *Env, repo string, st triageState, now time.Time)
 		return 0, dieError{msg: fmt.Sprintf("cannot parse the new digest issue from %q", url)}
 	}
 	return n, nil
+}
+
+// triageVerifyDigestIssue checks the remembered digest issue directly:
+// still open, exact title, marker in the body — the same triple the
+// search path guarantees, without depending on search indexing. Any
+// failure (gone, closed, renamed, stripped marker) is a miss.
+func triageVerifyDigestIssue(e *Env, repo string, n int) (int, bool) {
+	out, err := ghApp(e, "issue", "view", fmt.Sprintf("%d", n), "--repo", repo,
+		"--json", "number,title,state,body")
+	if err != nil {
+		return 0, false
+	}
+	var row struct {
+		Number int    `json:"number"`
+		Title  string `json:"title"`
+		State  string `json:"state"`
+		Body   string `json:"body"`
+	}
+	if json.Unmarshal([]byte(strings.TrimSpace(out)), &row) != nil {
+		return 0, false
+	}
+	if row.State != "OPEN" || row.Title != triageDigestTitle || !strings.Contains(row.Body, TriageDigestMarker) {
+		return 0, false
+	}
+	return row.Number, true
 }
 
 func triageDigestBody(e *Env) string {

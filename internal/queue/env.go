@@ -308,7 +308,7 @@ func newEnv(repo, repoDir string) *Env {
 		ReviewStateFile:    pathMaybeHome(os.Getenv("QUEUE_REVIEW_STATE_FILE"), filepath.Join(root, "review-state.json")),
 		CIStateFile:        pathMaybeHome(os.Getenv("QUEUE_CI_STATE_FILE"), filepath.Join(root, "ci-state.json")),
 		ConflictsStateFile: pathMaybeHome(os.Getenv("QUEUE_CONFLICTS_STATE_FILE"), filepath.Join(root, "conflicts-state.json")),
-		TriageStateFile:    pathMaybeHome(os.Getenv("QUEUE_TRIAGE_STATE_FILE"), filepath.Join(root, "triage-state.json")),
+		TriageStateFile:    triageStateFilePath(root),
 		DefaultBranch:      strings.TrimSpace(os.Getenv("QUEUE_DEFAULT_BRANCH")),
 		Labels:             labelsFromEnv(),
 	}
@@ -322,6 +322,18 @@ func watchSecondsFromEnv() string {
 		return v
 	}
 	return os.Getenv("QUEUE_REVIEW_WATCH_SECONDS")
+}
+
+// triageStateFilePath resolves QUEUE_TRIAGE_STATE_FILE: set to "" marks
+// the weekly pass explicitly off (triagePass checks the empty file and
+// returns); unset falls back to <root>/triage-state.json; any other
+// value is a path, ~ expanded.
+func triageStateFilePath(root string) string {
+	v, ok := os.LookupEnv("QUEUE_TRIAGE_STATE_FILE")
+	if !ok {
+		return filepath.Join(root, "triage-state.json")
+	}
+	return pathMaybeHome(v, "")
 }
 
 func legacyStateRoot() string {
