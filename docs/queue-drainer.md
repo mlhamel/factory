@@ -182,7 +182,19 @@ loginctl enable-linger <user>` — the install prints the reminder).
    (`QUEUE_WORKTREE_DIR`, default
    `~/.local/share/factory/queue/<owner--repo>/worktrees/`) —
    the main checkout never leaves the base branch. The session gets the issue body
-   plus the drainer's contract (dated topic branch, plan first,
+   plus the drainer's contract, whose first act is the clarification
+   pre-flight (see `docs/agent-queue.md`, "Clarification pre-flight"):
+   read the body and all comment threads and judge ambiguity by
+   documented criteria — unclear requirements, missing or vague
+   acceptance criteria, contradictory requirements, undefined scope,
+   missing blocking context; ask only what blocks the work, as ONE
+   `**Question for the human:**` comment (#104 format) plus an
+   `agent-working` → `needs-human` relabel and stop; fold answered
+   questions back into the body (source of truth) with ONE resolution
+   comment; clear issues pass in silence; answers revealing distinct
+   parts trigger the split rules. After the pre-flight: the split
+   check (see `docs/agent-queue.md`, "Splitting large issues"), then
+   the dated topic branch, plan first,
    tests + linter, check off each acceptance criterion in the issue as
    it is implemented and verified, PR with `Closes #N`, then ONE comment on
    the issue carrying the PR URL and a short summary of the work —
@@ -654,6 +666,12 @@ to the body" / "no retry note (no message given)") and one
 `issue-<N>-<stamp>-resume.log` next to the session logs.
 `--dry-run` prints the plan — what would be relabeled, what note
 would be appended — and writes nothing, not even a log file.
+
+For an issue parked by a clarification pre-flight question
+(`docs/agent-queue.md`, "Clarification pre-flight"), `factory queue
+resume` is how the answers return it to the queue: the next pickup
+re-runs the pre-flight, which folds the answers into the body — the
+source of truth — with one resolution comment before any work starts.
 
 ## Knobs
 
