@@ -122,6 +122,24 @@ func TestTriageDigestPostsToStandingIssue(t *testing.T) {
 	}
 }
 
+func TestTriageCreatesMissingLogDir(t *testing.T) {
+	e, _ := triageEnv(t)
+	t.Setenv("GH_STUB_TRIAGE_DIGEST", "99")
+	e.LogDir = filepath.Join(e.LogDir, "state", "logs")
+
+	out, err := Issues(e, nil)
+	if err != nil {
+		t.Fatalf("Issues with a missing LogDir: %v\n%s", err, out)
+	}
+	entries, err := filepath.Glob(filepath.Join(e.LogDir, "triage-*.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("want exactly one triage session log under %s, got %v", e.LogDir, entries)
+	}
+}
+
 func TestTriageCreatesStandingDigestIssue(t *testing.T) {
 	e, _ := triageEnv(t)
 	t.Setenv("GH_STUB_TRIAGE_CREATE", "https://github.com/mlhamel/factory/issues/77")
