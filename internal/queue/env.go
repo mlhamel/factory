@@ -449,11 +449,15 @@ func pathPrefix(home string) {
 // os.MkdirAll — idempotent, concurrency-safe — so those mkdirs become
 // no-ops. Each base honors the XDG vars with the usual home fallback.
 // The dir set follows what opencode creates at startup as of v2.4.3 —
-// revisit it if a newer opencode mkdirs different paths. stateRoot is
-// the drainer's own per-repo state root; a startup-dir symlink
-// resolving inside it is stripped (see ensureOcDir, #265). An empty
-// stateRoot disables that check.
-func ensureOpenCodeDirs(stateRoot string) error {
+// revisit it if a newer opencode mkdirs different paths. Root is the
+// drainer's own per-repo state root; a startup-dir symlink resolving
+// inside it is stripped (see ensureOcDir, #265). When the strip hits
+// the config dir and the checkout ships an opencode/ config of its
+// own, the install symlink to it is re-created instead of a fresh
+// empty dir (#281) — the link the worktree aliasing pointed there held
+// real config, and a plain dir silently loses it. A nil e disables
+// both the strip and the restore.
+func ensureOpenCodeDirs(e *Env) error {
 	home := Home()
 	if home == "" {
 		return nil
@@ -464,17 +468,47 @@ func ensureOpenCodeDirs(stateRoot string) error {
 		}
 		return filepath.Join(append([]string{home}, fallback...)...)
 	}
+	stateRoot, restore := "", ""
+	if e != nil {
+		stateRoot = e.Root
+		restore = repoConfigCandidate(e)
+	}
+	if err := ensureOcDir(filepath.Join(xdg("XDG_CONFIG_HOME", ".config"), "opencode"), stateRoot, restore); err != nil {
+		return err
+	}
 	for _, dir := range []string{
-		filepath.Join(xdg("XDG_CONFIG_HOME", ".config"), "opencode"),
 		filepath.Join(xdg("XDG_CACHE_HOME", ".cache"), "opencode"),
 		filepath.Join(xdg("XDG_DATA_HOME", ".local", "share"), "opencode"),
 		filepath.Join(xdg("XDG_STATE_HOME", ".local", "state"), "opencode"),
 	} {
-		if err := ensureOcDir(dir, stateRoot); err != nil {
+		if err := ensureOcDir(dir, stateRoot, ""); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// repoConfigCandidate returns the checkout's own opencode config dir
+// (<repoDir>/opencode) when one exists — the target opencode/install.sh
+// symlinks ~/.config/opencode to — or "" when the checkout ships no
+// config, in which case a stripped startup-dir link can only be
+// rebuilt as a plain dir. A relative repoDir is absolutized against
+// the process cwd, since a symlink target has to be absolute.
+func repoConfigCandidate(e *Env) string {
+	if e.RepoDir == "" {
+		return ""
+	}
+	dir := e.RepoDir
+	if !filepath.IsAbs(dir) {
+		if abs, err := filepath.Abs(dir); err == nil {
+			dir = abs
+		}
+	}
+	config := filepath.Join(dir, "opencode")
+	if st, err := os.Stat(config); err == nil && st.IsDir() {
+		return config
+	}
+	return ""
 }
 
 // ensureOcDir pre-creates one opencode startup dir, classifying what
@@ -492,13 +526,19 @@ func ensureOpenCodeDirs(stateRoot string) error {
 // worktrees included), which it reaps after the session: such a link
 // is garbage by construction, live or dead (#265), so it is removed
 // and the real dir rebuilt. A symlink resolving outside stateRoot
-// (a deliberately relocated config) keeps working. An empty stateRoot
-// disables that check.
-func ensureOcDir(dir, stateRoot string) error {
-	if symlinkResolvesUnder(dir, stateRoot) {
+// (a deliberately relocated config) keeps working. When the removed
+// state-root link is the leaf and restore names a directory, the
+// install symlink to restore is re-created in place of the plain dir
+// (#281): the link held the checkout's own config and a plain dir
+// loses it; a lost race falls to the mkdir path, which still
+// guarantees a usable dir. An empty stateRoot disables that check.
+func ensureOcDir(dir, stateRoot, restore string) error {
+	replaced := false
+	if symlinkResolvesUnder(dir, stateRoot) || danglingStateRootLink(dir, stateRoot) {
 		if rerr := os.Remove(dir); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
 			return fmt.Errorf("%s is a symlink into drainer state and could not be removed: %w", dir, rerr)
 		}
+		replaced = true
 	}
 	if st, err := os.Stat(dir); err == nil {
 		if st.IsDir() {
@@ -509,6 +549,11 @@ func ensureOcDir(dir, stateRoot string) error {
 	for dangle := danglingLinkIn(dir); dangle != ""; dangle = danglingLinkIn(dir) {
 		if rerr := os.Remove(dangle); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
 			return fmt.Errorf("%s is a symlink whose target is gone and could not be removed: %w", dangle, rerr)
+		}
+	}
+	if replaced && restore != "" {
+		if serr := os.Symlink(restore, dir); serr == nil {
+			return nil
 		}
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -537,10 +582,45 @@ func symlinkResolvesUnder(path, root string) bool {
 	if err != nil {
 		return false
 	}
+	return resolvesUnder(root, resolved)
+}
+
+// danglingStateRootLink reports whether path is itself a symlink
+// whose target is gone and whose raw target points at or under root —
+// a startup-dir link into a reaped worktree (#281): the state root's
+// worktree is gone, so the link dangles and EvalSymlinks cannot
+// resolve it, but the readlink target still names the dead slot.
+// Classifying the raw target is the best a dead link allows; only the
+// leaf is detected here, since a dangling ancestor makes Lstat itself
+// fail and danglingLinkIn reaps those.
+func danglingStateRootLink(path, root string) bool {
+	if root == "" {
+		return false
+	}
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		return false
+	}
+	if _, serr := os.Stat(path); serr == nil {
+		return false
+	}
+	target, rerr := os.Readlink(path)
+	if rerr != nil {
+		return false
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(filepath.Dir(path), target)
+	}
+	return resolvesUnder(root, target)
+}
+
+// resolvesUnder reports whether target sits at or under root, the
+// shared under-test of symlinkResolvesUnder and danglingStateRootLink.
+func resolvesUnder(root, target string) bool {
 	if canonical, rerr := filepath.EvalSymlinks(root); rerr == nil {
 		root = canonical
 	}
-	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(resolved))
+	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(target))
 	if err != nil {
 		return false
 	}
