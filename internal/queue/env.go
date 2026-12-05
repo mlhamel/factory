@@ -64,6 +64,7 @@ type Env struct {
 	ReviewStateFile    string
 	CIStateFile        string
 	ConflictsStateFile string
+	TriageStateFile    string
 	DefaultBranch      string
 	Labels             Labels
 	Progress           io.Writer
@@ -307,6 +308,7 @@ func newEnv(repo, repoDir string) *Env {
 		ReviewStateFile:    pathMaybeHome(os.Getenv("QUEUE_REVIEW_STATE_FILE"), filepath.Join(root, "review-state.json")),
 		CIStateFile:        pathMaybeHome(os.Getenv("QUEUE_CI_STATE_FILE"), filepath.Join(root, "ci-state.json")),
 		ConflictsStateFile: pathMaybeHome(os.Getenv("QUEUE_CONFLICTS_STATE_FILE"), filepath.Join(root, "conflicts-state.json")),
+		TriageStateFile:    pathMaybeHome(os.Getenv("QUEUE_TRIAGE_STATE_FILE"), filepath.Join(root, "triage-state.json")),
 		DefaultBranch:      strings.TrimSpace(os.Getenv("QUEUE_DEFAULT_BRANCH")),
 		Labels:             labelsFromEnv(),
 	}

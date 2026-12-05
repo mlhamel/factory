@@ -96,6 +96,33 @@
 # example: factory queue resume 95 "rerun after the flaky e2e"
 # @cmd:resume-end
 
+# @cmd:triage-begin
+# usage: factory queue triage [--force]
+#
+# The weekly triage digest (manual): gathers every open `needs-triage`
+# issue and launches one headless session that posts a single digest
+# comment on the standing digest issue — issues grouped by theme, a
+# ranked top-5 shortlist to decide now, an importance tier per item
+# with a one-line impact/effort/goal-fit justification, refined
+# decision-ready scope, and duplicate/stale/oversized flags. The
+# digest proposes only: it never labels, closes, or edits anything.
+# The same digest runs inside `queue run` passes once a week (gated by
+# triage-state.json); `--force` opens the gate now.
+# arguments: none
+# flags: --force — run the digest even when the weekly gate is shut
+#   --repo owner/repo --dir path — point at another repo or
+#   checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR
+#   overrides)
+# verbose: --verbose — add detail lines (paths, checks, counts)
+#   tracing what this command did; plain output is unchanged without
+#   it
+# env: QUEUE_TRIAGE_STATE_FILE — override the gate file (default
+#   <root>/triage-state.json); plus QUEUE_MODEL,
+#   QUEUE_TIMEOUT_SECONDS, QUEUE_LOG_DIR, QUEUE_LOCK_FILE,
+#   QUEUE_GH_APP_TOKEN
+# example: factory queue triage --force
+# @cmd:triage-end
+
 # @cmd:install-begin
 # usage: factory queue install
 #

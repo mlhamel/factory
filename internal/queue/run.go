@@ -66,6 +66,15 @@ func Run(e *Env) (string, error) {
 	}
 	say(pruneOrphanWorktrees(e))
 
+	triaged, err := triagePass(e, repo, say, false, e.Verbose)
+	if err != nil {
+		return b.String(), err
+	}
+	if triaged {
+		say("queue: triage digest launched a session — skipping new issue pickup until the next pass\n")
+		return b.String(), nil
+	}
+
 	if e.Verbose {
 		say("queue: run pass: housekeeping — check the open queue PRs for human review input\n")
 	}

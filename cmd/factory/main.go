@@ -12,7 +12,7 @@ import (
 
 const topUsage = "usage: factory {setup|queue} [-h|--help]\n" +
 	"       factory setup [--tooling-repo owner/repo] [--no-install]\n" +
-	"       factory queue {run|review|resume|install|status|list|logs|show|uninstall|clean} [--help]\n" +
+	"       factory queue {run|review|resume|triage|install|status|list|logs|show|uninstall|clean} [--help]\n" +
 	"       factory queue {respond|respond-install|respond-status|respond-uninstall} [--help]\n" +
 	"try 'factory setup --help' to seed a repo with the queue tooling\n" +
 	"try 'factory queue --help' for the agent task queue drainer\n"
@@ -159,6 +159,15 @@ func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
 		return out, "", 0
 	case "review":
 		out, err := queue.Review(e, rest)
+		if err != nil {
+			return tag, dieStderr(err), 1
+		}
+		return tag + out, "", 0
+	case "triage":
+		if e.Progress == nil {
+			e.Progress = os.Stdout
+		}
+		out, err := queue.Triage(e, rest)
 		if err != nil {
 			return tag, dieStderr(err), 1
 		}

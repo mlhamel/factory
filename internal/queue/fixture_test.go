@@ -172,6 +172,23 @@ if [ "$1" = "issue" ] && [ "${2:-}" = "edit" ]; then
   fi
   exit 0
 fi
+if [ "$1" = "issue" ] && [ "$2" = "create" ]; then
+  printf '%s\n' "${GH_STUB_TRIAGE_CREATE:-}"
+  exit 0
+fi
+if [ "$1" = "issue" ] && [ "$2" = "list" ]; then
+  case "$*" in
+    *--search*)
+      printf '%s\n' "${GH_STUB_TRIAGE_DIGEST:-}"
+      exit 0
+      ;;
+    *--jq*) ;;
+    *--json*)
+      cat "${GH_STUB_DATA:?}/triage-pile.json" 2>/dev/null
+      exit 0
+      ;;
+  esac
+fi
 label=""; jq=""
 while [ $# -gt 0 ]; do
   case "$1" in

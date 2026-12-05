@@ -23,6 +23,7 @@ var dispatchedVerbs = map[string]bool{
 	"run":               true,
 	"review":            true,
 	"resume":            true,
+	"triage":            true,
 	"install":           true,
 	"status":            true,
 	"list":              true,
