@@ -7,7 +7,102 @@ entry block exactly as it appears below, and `make changelog`
 Sections are `## YYYY-MM-DD` (local commit date), newest first; entries
 reference the committing hash, newest commit first within a section.
 
+## 2026-12-05
+
+- `78d041d` — drain contract: the queue-drain prompt and the global AGENTS.md
+  rule now say "run the repo's documented test subset and linter before
+  finishing; the full suite is CI's gate" instead of "run the project's tests
+  and linter", so agent sessions stop paying the implicit full suite that CI
+  already runs on every PR (#276, tracked in mlhamel/second-velocity#62). "Never
+  claim done without verifying" stays intact; the contract stays free of
+  repo-specific test commands.
+
+- `eb13de9` — triage: the weekly session can now label issues P1 (decide this
+  week), P2 or P3 — exactly one priority label per issue and a priority label
+  never closes an issue; the actions report no longer dies under the 4000-rune
+  digest cap (#300 ate it on Dec 5), refusals are capped in the comment with the
+  full list in the run summary, and every run appends a complete report to the
+  GitHub Actions step summary.
+
+- `8131a52` — triage: the digest session's actions.jsonl now acts — the Go
+  parses, validates (whitelist, 20-action cap, targets on the needs-triage pile)
+  and applies through the GitHub App: label duplicate/invalid, comment, edit,
+  split into sub-issues, close not_planned; untrusted bodies go in via
+  --body-file and QUEUE_TRIAGE_ACT=0 gives workflow_dispatch a dry run.
+
+- `940bb0f` — `factory triage issues` pre-creates its session `logs/` dir before
+  the digest session starts: a cold runner (the first GHA dispatch) died on
+  `os.Create` of a path under the never-created
+  `~/.local/share/factory/queue/<repo>/logs`.
+
+- `0fbb833` — the triage digest leaves the queue run pass: it is now the
+  top-level `factory triage issues`, triggered by a GitHub Action cron (Monday
+  13:00 UTC); the queue gate, `--force`, and `QUEUE_TRIAGE_STATE_FILE` are gone.
+
+- `321e59c` — new `factory triage issues` command gathers every open
+  `needs-triage` issue, launches one headless session, and posts a weekly digest
+  (ranked shortlist, theme grouping, tiers, refine, flags) as a comment on a
+  standing digest issue; a GitHub Action cron (Monday 13:00 UTC) runs it weekly,
+  and the digest proposes only — it never labels, closes, or edits anything.
+
+- `c830ecb` — the queue session contract now starts with a clarification
+  pre-flight: a claiming session reads the body and all comment threads and
+  judges ambiguity by documented criteria (unclear requirements, missing or
+  vague acceptance criteria, contradictory requirements, undefined scope,
+  missing blocking context); ambiguous issues ask in #104 format via ONE
+  `**Question for the human:**` comment plus a `agent-working` → `needs-human`
+  relabel and stop; answers are folded back into the issue body at the next
+  pickup with one resolution comment; clear issues pass in silence; answers
+  revealing distinct parts trigger the existing split rules. Prompt-level, no
+  drainer change (#290).
+
+- `d5d67eb` — document queue-session fallbacks in `opencode/AGENTS.md`: the
+  review-enforcer nudge is advisory, `@review` unavailability falls back to a
+  `general` subagent fed the instructions from `opencode/agents/review.md` over
+  the base diff, Toolkit commands are reproduced by hand when the config dir
+  differs, and missing skills are read straight from
+  `opencode/skills/<name>/SKILL.md` (#267)
+
 ## 2026-12-04
+
+- `ed2a1ab` — queue: restore the install symlink for `~/.config/opencode` after
+  a drainer state-root strip empties it (issue #281): a reaped slot worktree
+  left the config-dir symlink dangling into drainer state (#240 aliasing), and
+  the dangle repair rebuilt it as a bare empty dir, silently dropping the global
+  opencode config. Dangling leaf links whose raw readlink target resolves under
+  the state root are now stripped like live ones, and when the checkout ships an
+  `opencode/` config of its own the strip re-creates the install symlink to that
+  copy — plain-dir repair remains the fallback when there is no repo config.
+  Cache/data/state dirs keep the plain-dir repair, and a deliberately relocated
+  config outside drainer state is still untouched.
+
+- `69e16bc` — queue: PO review at the end of a task (V1, prompt-level, no
+  drainer change, issue #261): the session keeps a passed-on list (issue
+  out-of-scope items + adjacent ideas, one-line why each) and, after the PR is
+  open and next to the self-reflection, triages it against the worked repo's own
+  goal (README + AGENTS.md, never a hardcoded factory goal). Worthy items become
+  at most 3 `needs-triage` agent-task issues marked as PO-review origin with the
+  goal-fit line, deduped search-first; dropped ideas and a short goal-fit note
+  on the PR land in the ONE summary comment's PO section. Advisory only: it
+  never blocks the PR or the `agent-working` → `agent-done` swap, and it does
+  not double-file with discovery or reflection. See `docs/po-review.md`.
+
+- `cfc152c` — queue: V1 split-first contract for large issues (prompt-level, no
+  drainer change, issue #270): a session claiming an issue first judges
+  small-enough-to-do-directly vs split-first (multi-part; several
+  crates/modules; several independently verifiable acceptance criteria; long
+  build/test). Splitting files small independently testable sub-issues from the
+  agent-task template — own acceptance criteria including the subset-test rule
+  (targeted subset green locally; full suite green in CI), sibling dependencies
+  recorded as `blocked by #N` and respected via triage ordering, filed with
+  `needs-triage` only — links them from the parent, and closes the parent with a
+  comment listing the sub-issues (no PR, no `agent-done`; known V1 drainer no-PR
+  caveat). See `docs/issue-splitting.md`.
+
+- `7d9cf7a` — one startup-dir symlink classifier: `classifyPath` replaces the
+  split between the EvalSymlinks-only live check and the readlink-only dangling
+  check in `internal/queue/env.go`, and the drainer's ensure/repair decisions
+  route through its full `pathClass` vocabulary (#287).
 
 - `5e1f479` — `status`, `list` and the PR lines of `status` show each task's
   completion estimate: the fraction of `- [x]` acceptance checkboxes the agent
