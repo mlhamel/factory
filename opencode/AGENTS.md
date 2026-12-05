@@ -17,7 +17,13 @@ These rules apply to every session, on every project. Keep this file lean.
 - No comments in code unless I ask.
 - After substantive edits, run `@review` on the changes and report its
   verdict (APPROVE / REQUEST CHANGES) — or say why review is waived. The
-  review-enforcer plugin will remind you; don't make it.
+  review-enforcer plugin will remind you; don't make it. Its nudge is
+  advisory only — a session that loads no plugins (some queue/container
+  sessions) still owes the review. If the `@review` agent itself is not
+  exposed, fall back: spawn a `general` subagent and pass it the
+  instructions from `opencode/agents/review.md`, pointed at
+  `git diff <base>...HEAD` (or plain `git diff` for uncommitted work),
+  and report the verdict it returns.
 
 ## File ownership
 
@@ -94,6 +100,12 @@ Global commands available anywhere:
 - `/diagrams` — update architecture diagrams in `docs/diagrams/` after structural code changes; `/diagrams audit` for a full consistency check
 - `/session-handoff` — checkpoint the conversation into an Obsidian session note (needs the vault's `log_session.py`; set `OBSIDIAN_VAULT` if the vault isn't at `~/Dropbox/obsidian/general`)
 - `/progress` — live progress of everything running on the opencode server: background jobs (shells, subagents) + active sessions, one S4-quantified line per item; `/progress <filter>` deep-dives the matches (needs `jq`)
+
+Commands, agents and skills resolve from the repo's `opencode/` config
+dir; some queue/container sessions load a different or no config and see
+only a subset. In such a session reproduce the commands' documented steps
+by hand, and load in-repo skills by reading
+`opencode/skills/<name>/SKILL.md` directly instead of the skill tool.
 
 Skills: `planning` (plan-first protocol with the task tracker — load it
 before any non-trivial work), `workflow`, `scaffolding`,
