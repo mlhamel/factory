@@ -149,9 +149,6 @@ func checkCostRecord(t *testing.T, rec costRecord, repo, issue, kind, outcome st
 	if rec.Outcome != outcome {
 		t.Errorf("Outcome = %q, want %q", rec.Outcome, outcome)
 	}
-	if rec.TokensIn != nil || rec.TokensOut != nil {
-		t.Errorf("TokensIn/TokensOut = %v/%v, want nil (no token source)", rec.TokensIn, rec.TokensOut)
-	}
 	if rec.DurationS <= 0 {
 		t.Errorf("DurationS = %v, want > 0", rec.DurationS)
 	}
@@ -281,6 +278,57 @@ func TestReviewTaskCostRecordError(t *testing.T) {
 		t.Fatalf("want 1 cost line, got %d", len(recs))
 	}
 	checkCostRecord(t, recs[0], "o/r", "7", "ci", "error")
+}
+
+const costStubStepFinish = `{"type":"step_finish","part":{"tokens":{"input":120,"output":45}}}`
+
+func TestRunCostRecordTokensCaptured(t *testing.T) {
+	t.Setenv("STUB_OPENCODE_ECHO", costStubStepFinish)
+	_, recs := runOneDrainForCost(t, drainPRURL, nil)
+	if len(recs) != 1 {
+		t.Fatalf("want 1 cost line, got %d", len(recs))
+	}
+	checkCostRecord(t, recs[0], "mlhamel/factory", "42", "pass", "pr")
+	if recs[0].TokensIn == nil || *recs[0].TokensIn != 120 {
+		t.Errorf("tokens_in = %v, want 120", recs[0].TokensIn)
+	}
+	if recs[0].TokensOut == nil || *recs[0].TokensOut != 45 {
+		t.Errorf("tokens_out = %v, want 45", recs[0].TokensOut)
+	}
+}
+
+func TestRunCostRecordTokensStayNullWithoutUsage(t *testing.T) {
+	_, recs := runOneDrainForCost(t, drainPRURL, nil)
+	if len(recs) != 1 {
+		t.Fatalf("want 1 cost line, got %d", len(recs))
+	}
+	if recs[0].TokensIn != nil || recs[0].TokensOut != nil {
+		t.Errorf("tokens must stay null when the runner exposes no usage, got in %v out %v", recs[0].TokensIn, recs[0].TokensOut)
+	}
+	line, err := json.Marshal(recs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(line), `"tokens_in":null`) ||
+		!strings.Contains(string(line), `"tokens_out":null`) {
+		t.Errorf("costs.jsonl shape: nil tokens must still emit null keys — #293/#292 parse them, got:\n%s", line)
+	}
+}
+
+func TestReviewTaskCostRecordTokensCaptured(t *testing.T) {
+	t.Setenv("STUB_OPENCODE_ECHO", `{"type":"step_finish","part":{"tokens":{"input":30,"output":11}}}`)
+	e := setupReviewCost(t)
+	recs := runReviewForCost(t, e, 5)
+	if len(recs) != 1 {
+		t.Fatalf("want 1 cost line, got %d", len(recs))
+	}
+	checkCostRecord(t, recs[0], "o/r", "7", "ci", "done")
+	if recs[0].TokensIn == nil || *recs[0].TokensIn != 30 {
+		t.Errorf("tokens_in = %v, want 30", recs[0].TokensIn)
+	}
+	if recs[0].TokensOut == nil || *recs[0].TokensOut != 11 {
+		t.Errorf("tokens_out = %v, want 11", recs[0].TokensOut)
+	}
 }
 
 func TestReviewTaskCostRecordKindDefault(t *testing.T) {

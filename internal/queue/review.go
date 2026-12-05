@@ -377,7 +377,7 @@ func runReviewTask(e *Env, repo string, t *reviewTask, secs int, say func(string
 	}
 	say(fmt.Sprintf("queue: %s session for PR #%s — log: %s\n", label, t.n, t.logFile))
 	start := time.Now()
-	rc, err := sessionRun(e, t.dir, t.logFile, t.title, t.prompt, secs, stream)
+	rc, usage, err := sessionRun(e, t.dir, t.logFile, t.title, t.prompt, secs, stream)
 	if err != nil {
 		return err
 	}
@@ -398,6 +398,8 @@ func runReviewTask(e *Env, repo string, t *reviewTask, secs int, say func(string
 		Issue:     t.n,
 		Kind:      kind,
 		Model:     e.Model,
+		TokensIn:  usage.tokensIn,
+		TokensOut: usage.tokensOut,
 		DurationS: costSeconds(time.Since(start).Seconds()),
 		Outcome:   outcome,
 	}, say)
