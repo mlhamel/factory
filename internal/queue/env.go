@@ -120,7 +120,7 @@ func (e *Env) signals() ([]string, error) {
 			seen[tok] = true
 			out = append(out, tok)
 		default:
-			return nil, dieError{msg: fmt.Sprintf("unknown signal %q — QUEUE_SIGNALS takes a csv of conflicts, ci, reviews", tok)}
+			return nil, DieError{msg: fmt.Sprintf("unknown signal %q — QUEUE_SIGNALS takes a csv of conflicts, ci, reviews", tok)}
 		}
 	}
 	if len(out) == 0 {
@@ -201,7 +201,7 @@ func labelsFromEnv() Labels {
 func (e *Env) ContextLine() string {
 	repo := e.Repo
 	if repo == "" && e.RepoDir != "" {
-		if r, ok := repoSlug(e); ok {
+		if r, ok := RepoSlug(e); ok {
 			repo = r
 		}
 	}
@@ -239,7 +239,7 @@ func StateSlug(repo string) string {
 func newStateRoot(repo, repoDir string) (string, string) {
 	slug := StateSlug(repo)
 	if repo == "" {
-		if resolved, ok := repoSlug(&Env{RepoDir: repoDir}); ok {
+		if resolved, ok := RepoSlug(&Env{RepoDir: repoDir}); ok {
 			slug = StateSlug(resolved)
 		}
 	}

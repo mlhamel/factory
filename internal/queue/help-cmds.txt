@@ -1,7 +1,7 @@
 # Per-command help, one @cmd:<name> section per dispatched verb (plus
-# the top-level `factory setup`, dispatched in cmd/factory/main.go and
-# outside runQueue's verb set): the
-# first line is the `usage:` synopsis dieError prints under a
+# the top-level `factory setup` and `factory triage`, dispatched in
+# cmd/factory/main.go and outside runQueue's verb set): the
+# first line is the `usage:` synopsis DieError prints under a
 # rejection, the body is what `<cmd> --help`/`-h` shows (exit 0).
 # Ported from the retired shell drainer;
 # differs wherever the Go binary took over — binary prefix, the
@@ -95,6 +95,30 @@
 # env: QUEUE_REPO, QUEUE_LOG_DIR, QUEUE_GH_APP_TOKEN
 # example: factory queue resume 95 "rerun after the flaky e2e"
 # @cmd:resume-end
+
+# @cmd:triage-begin
+# usage: factory triage issues
+#
+# The weekly triage digest (manual run): gathers every open
+# `needs-triage` issue and launches one headless session that posts a
+# single digest comment on the standing digest issue — issues grouped
+# by theme, a ranked top-5 shortlist to decide now, an importance tier
+# per item with a one-line impact/effort/goal-fit justification,
+# refined decision-ready scope, and duplicate/stale/oversized flags.
+# The digest proposes only: it never labels, closes, or edits
+# anything. Scheduled runs are the GitHub Action's job (weekly, Monday
+# 13:00 UTC); running this posts the next digest early.
+# arguments: none
+# flags: --repo owner/repo --dir path — point at another repo or
+#   checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR
+#   overrides)
+# verbose: --verbose — add detail lines (paths, checks, counts)
+#   tracing what this command did; plain output is unchanged without
+#   it
+# env: QUEUE_REPO, QUEUE_REPO_DIR, QUEUE_MODEL, QUEUE_TIMEOUT_SECONDS,
+#   QUEUE_LOG_DIR, QUEUE_GH_APP_TOKEN
+# example: factory triage issues
+# @cmd:triage-end
 
 # @cmd:install-begin
 # usage: factory queue install

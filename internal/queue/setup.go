@@ -61,7 +61,7 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 	if err := checkGhPrereqs(e); err != nil {
 		return "", "", err
 	}
-	repo, ok := repoSlug(e)
+	repo, ok := RepoSlug(e)
 	if !ok {
 		return "", "", fmt.Errorf("cannot determine the repo — set QUEUE_REPO=owner/repo")
 	}
@@ -73,7 +73,7 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 	// Fail fast on the GitHub App token before touching the checkout:
 	// label create is the only other network call and a dead token
 	// would otherwise surface mid-setup.
-	if _, err := ghApp(e, "repo", "view", repo, "--json", "nameWithOwner"); err != nil {
+	if _, err := GhApp(e, "repo", "view", repo, "--json", "nameWithOwner"); err != nil {
 		return "", "", fmt.Errorf("cannot reach %s with the GitHub App token — check the installation for this repo (%v)", repo, err)
 	}
 
@@ -113,7 +113,7 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 // createMissingLabels lists the repo's labels once and creates only
 // the missing queue ones, mirroring .github/labels.yml.
 func createMissingLabels(e *Env, repo string) (string, error) {
-	listed, err := ghApp(e, "label", "list", "--repo", repo, "--json", "name", "--limit", "1000")
+	listed, err := GhApp(e, "label", "list", "--repo", repo, "--json", "name", "--limit", "1000")
 	if err != nil {
 		return "", fmt.Errorf("gh label list failed for %s — %v", repo, err)
 	}

@@ -150,7 +150,7 @@ func TestShowNotFoundProbe(t *testing.T) {
 		t.Fatalf("stdout: want empty, got %q", out)
 	}
 	if err == nil {
-		t.Fatal("want a dieError")
+		t.Fatal("want a DieError")
 	}
 	want := "issue #108 not found in mlhamel/factory"
 	if err.Error() != want {

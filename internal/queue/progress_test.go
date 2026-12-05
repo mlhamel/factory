@@ -50,7 +50,7 @@ func TestLinkedIssueProgressClosesBody(t *testing.T) {
 	writeStubData(t, data, "body-42", "- [x] a\n- [x] b\n- [x] c\n- [ ] d\n")
 	e := &Env{Repo: "mlhamel/factory", TokenBin: tokenPath, Labels: defaultLabels}
 
-	closes := ghQuery(e, "pr", "view", "99", "--repo", e.Repo, "--json", "body", "--jq", jqClosesIssue)
+	closes := GhQuery(e, "pr", "view", "99", "--repo", e.Repo, "--json", "body", "--jq", jqClosesIssue)
 	if closes != "42" {
 		t.Fatalf("jqClosesIssue = %q, want 42 from the default stub body", closes)
 	}

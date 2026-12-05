@@ -12,7 +12,7 @@ var reClosesIssue = regexp.MustCompile(`Closes #([0-9]+)`)
 
 func rebaseOpenPrs(e *Env, repo string) string {
 	var b strings.Builder
-	prs, err := ghApp(e, "pr", "list", "--repo", repo, "--state", "open", "--limit", "50",
+	prs, err := GhApp(e, "pr", "list", "--repo", repo, "--state", "open", "--limit", "50",
 		"--json", "number,headRefName,createdAt,body",
 		"--jq", "sort_by(.createdAt)[] | [.number, .headRefName, (.body // \"\")] | @tsv")
 	if err != nil {
@@ -26,7 +26,7 @@ func rebaseOpenPrs(e *Env, repo string) string {
 		b.WriteString("queue: pr rebase: WARNING git fetch origin failed — the pass continues\n")
 		return b.String()
 	}
-	doneIssues, err := ghApp(e, "issue", "list", "--repo", repo, "--label", e.Labels.Done,
+	doneIssues, err := GhApp(e, "issue", "list", "--repo", repo, "--label", e.Labels.Done,
 		"--state", "open", "--limit", "100", "--json", "number", "--jq", jqWorkingNumbers)
 	if err != nil {
 		b.WriteString(fmt.Sprintf("queue: pr rebase: WARNING could not list %s issues — the pass continues\n", e.Labels.Done))
@@ -80,11 +80,11 @@ func rebaseOpenPrs(e *Env, repo string) string {
 			runOut("git", "-C", wt, "rebase", "--abort")
 			cleanupRebaseWorktree(e, wt)
 			b.WriteString(fmt.Sprintf("queue: pr rebase: conflicts rebasing PR #%s (%s) — handing issue #%s to %s: %s\n", num, branch, issue, e.Labels.NeedsHuman, conflicts))
-			ghApp(e, "issue", "comment", issue, "--repo", repo,
+			GhApp(e, "issue", "comment", issue, "--repo", repo,
 				"--body", fmt.Sprintf("The queue drainer tried to rebase %s onto the latest %s and hit conflicts in: %s. The issue is now labeled %s — rebase the branch by hand, resolve the conflicts, and re-run the tests before reopening the review.", branch, e.EffectiveDefaultBranch(), conflicts, e.Labels.NeedsHuman))
-			ghApp(e, "pr", "comment", num, "--repo", repo,
+			GhApp(e, "pr", "comment", num, "--repo", repo,
 				"--body", fmt.Sprintf("The drainer's rebase onto the latest %s hit conflicts in: %s. The linked issue was relabeled %s.", e.EffectiveDefaultBranch(), conflicts, e.Labels.NeedsHuman))
-			if _, err := ghApp(e, "issue", "edit", issue, "--repo", repo, "--remove-label", e.Labels.Done, "--add-label", e.Labels.NeedsHuman); err != nil {
+			if _, err := GhApp(e, "issue", "edit", issue, "--repo", repo, "--remove-label", e.Labels.Done, "--add-label", e.Labels.NeedsHuman); err != nil {
 				b.WriteString(fmt.Sprintf("queue: pr rebase: WARNING could not relabel issue #%s to %s — the pass continues\n", issue, e.Labels.NeedsHuman))
 			}
 			continue

@@ -15,8 +15,8 @@ const argProbe = "bogus-extra-arg"
 
 // argPin pins, for every dispatched verb, whether extra arguments are
 // refused (rejected) or never reach the verb's handler (ignored),
-// mirroring the dispatch in runQueue/runSetup in main.go. When a verb's
-// argument handling changes, update this table together with
+// mirroring the dispatch in runQueue/runSetup/runTriage in main.go.
+// When a verb's argument handling changes, update this table together with
 // internal/queue/help-cmds.txt — TestArgProseMatchesDispatch fails with
 // the offending help-cmds.txt line when the two drift apart.
 var argPin = []struct {
@@ -27,6 +27,7 @@ var argPin = []struct {
 	{"run", true},
 	{"review", true},
 	{"resume", true},
+	{"triage", true},
 	{"install", false},
 	{"status", true},
 	{"list", true},
@@ -57,6 +58,9 @@ func probeArgDispatch(t *testing.T, verb string) (string, string, int) {
 	}
 	if verb == "setup" {
 		return runSetup(e, []string{argProbe})
+	}
+	if verb == "triage" {
+		return runTriage(e, []string{"issues", argProbe}, "factory")
 	}
 	return runQueue(e, []string{verb, argProbe}, "factory")
 }

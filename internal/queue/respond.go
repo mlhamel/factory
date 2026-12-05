@@ -39,19 +39,19 @@ func Respond(e *Env, args []string) (string, error) {
 		return "", err
 	}
 	MigrateLegacy(e)
-	repo, ok := repoSlug(e)
+	repo, ok := RepoSlug(e)
 	if !ok {
-		return "", dieError{msg: "cannot determine the repo — set QUEUE_REPO=owner/repo"}
+		return "", DieError{msg: "cannot determine the repo — set QUEUE_REPO=owner/repo"}
 	}
 	if err := os.MkdirAll(e.LogDir, 0o755); err != nil {
 		return "", err
 	}
 	if !watch {
-		return respondTick(e, repo, signals, effectiveTimeout(e))
+		return respondTick(e, repo, signals, EffectiveTimeout(e))
 	}
 	respondSay(e, fmt.Sprintf("queue: respond started — checking every %d seconds (signals: %s)\n", e.watchSeconds(), strings.Join(signals, ", ")))
 	for {
-		if _, err := respondTick(e, repo, signals, effectiveTimeout(e)); err != nil {
+		if _, err := respondTick(e, repo, signals, EffectiveTimeout(e)); err != nil {
 			respondSay(e, fmt.Sprintf("queue: respond: tick failed (%v) — retrying in %d seconds\n", err, e.watchSeconds()))
 		}
 		time.Sleep(time.Duration(e.watchSeconds()) * time.Second)
@@ -244,7 +244,7 @@ func signalLaunch(e *Env, repo, n, kind string, prompt func(head, closing string
 // a single gh call. Both values are "" when the call fails — the
 // respond pass tolerates one bad PR and retries it on the next tick.
 func prMergeState(e *Env, repo, n string) (string, string) {
-	out := strings.TrimSpace(ghQuery(e, "pr", "view", n, "--repo", repo, "--json", "mergeStateStatus,headRefOid", "--jq", "[.mergeStateStatus, .headRefOid] | @tsv"))
+	out := strings.TrimSpace(GhQuery(e, "pr", "view", n, "--repo", repo, "--json", "mergeStateStatus,headRefOid", "--jq", "[.mergeStateStatus, .headRefOid] | @tsv"))
 	fields := strings.SplitN(out, "\t", 2)
 	if len(fields) != 2 {
 		return "", ""
@@ -258,7 +258,7 @@ const jqFailingChecks = `.check_runs[] | select(.conclusion=="failure" or .concl
 // and conclusion, one TSV row per check, "" when none failed or the
 // listing failed.
 func failingChecks(e *Env, repo, sha string) string {
-	return strings.TrimSpace(ghQuery(e, "api", "repos/"+repo+"/commits/"+sha+"/check-runs", "--jq", jqFailingChecks))
+	return strings.TrimSpace(GhQuery(e, "api", "repos/"+repo+"/commits/"+sha+"/check-runs", "--jq", jqFailingChecks))
 }
 
 func respondSay(e *Env, s string) {

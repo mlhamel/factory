@@ -91,7 +91,7 @@ func prReviewInputsErr(e *Env, repo, pr string) (string, error) {
 		{"issues/" + pr + "/comments", jqConversationRows},
 	}
 	for _, call := range calls {
-		out, err := ghApp(e, "api", "repos/"+repo+"/"+call.path, "--paginate", "--jq", call.jq)
+		out, err := GhApp(e, "api", "repos/"+repo+"/"+call.path, "--paginate", "--jq", call.jq)
 		if err != nil {
 			return "", err
 		}
@@ -235,15 +235,15 @@ Rules for this session:
 var prClosingLineRe = regexp.MustCompile(`^.*Closes #([0-9][0-9]*).*$`)
 
 func openQueuePrs(e *Env, repo string) (string, error) {
-	return ghApp(e, "pr", "list", "--repo", repo, "--state", "open", "--author", e.BotUser, "--limit", "100", "--json", "number", "--jq", ".[].number")
+	return GhApp(e, "pr", "list", "--repo", repo, "--state", "open", "--author", e.BotUser, "--limit", "100", "--json", "number", "--jq", ".[].number")
 }
 
 func prHeadBranch(e *Env, repo, n string) (string, error) {
-	return ghApp(e, "pr", "view", n, "--repo", repo, "--json", "headRefName", "--jq", ".headRefName")
+	return GhApp(e, "pr", "view", n, "--repo", repo, "--json", "headRefName", "--jq", ".headRefName")
 }
 
 func prClosingIssue(e *Env, repo, n string) string {
-	body := ghQuery(e, "pr", "view", n, "--repo", repo, "--json", "body", "--jq", ".body")
+	body := GhQuery(e, "pr", "view", n, "--repo", repo, "--json", "body", "--jq", ".body")
 	for _, line := range strings.Split(body, "\n") {
 		if m := prClosingLineRe.FindStringSubmatch(line); m != nil {
 			return m[1]
@@ -254,10 +254,10 @@ func prClosingIssue(e *Env, repo, n string) string {
 
 func reviewBlocked(e *Env, repo, n, label, reason string) string {
 	var b strings.Builder
-	if _, err := ghApp(e, "issue", "edit", n, "--repo", repo, "--remove-label", e.Labels.Done, "--add-label", e.Labels.NeedsHuman); err != nil {
+	if _, err := GhApp(e, "issue", "edit", n, "--repo", repo, "--remove-label", e.Labels.Done, "--add-label", e.Labels.NeedsHuman); err != nil {
 		b.WriteString(fmt.Sprintf("queue: review: WARNING could not relabel issue #%s %s — the drain continues\n", n, e.Labels.NeedsHuman))
 	}
-	ghApp(e, "issue", "comment", n, "--repo", repo, "--body", "Queue drainer: "+label+" session failed — "+reason)
+	GhApp(e, "issue", "comment", n, "--repo", repo, "--body", "Queue drainer: "+label+" session failed — "+reason)
 	return b.String()
 }
 
@@ -376,7 +376,7 @@ func runReviewTask(e *Env, repo string, t *reviewTask, secs int, say func(string
 		label = "CI-fix"
 	}
 	say(fmt.Sprintf("queue: %s session for PR #%s — log: %s\n", label, t.n, t.logFile))
-	rc, err := sessionRun(e, t.dir, t.logFile, t.title, t.prompt, secs, stream)
+	rc, err := SessionRun(e, t.dir, t.logFile, t.title, t.prompt, secs, stream)
 	if err != nil {
 		return err
 	}

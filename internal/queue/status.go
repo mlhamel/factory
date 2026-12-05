@@ -88,7 +88,7 @@ func countsLine(b *strings.Builder, e *Env) {
 	if !executable(e.TokenBin) || !lookPath("gh") {
 		return
 	}
-	repo, _ := repoSlug(e)
+	repo, _ := RepoSlug(e)
 	if repo == "" {
 		return
 	}
@@ -180,7 +180,7 @@ func writePrLines(b *strings.Builder, e *Env) {
 	if !executable(e.TokenBin) || !lookPath("gh") || e.BotUser == "" {
 		return
 	}
-	repo, _ := repoSlug(e)
+	repo, _ := RepoSlug(e)
 	if repo == "" {
 		return
 	}
@@ -209,11 +209,11 @@ func workingTaskLines(b *strings.Builder, e *Env) {
 	if !executable(e.TokenBin) || !lookPath("gh") {
 		return
 	}
-	repo, _ := repoSlug(e)
+	repo, _ := RepoSlug(e)
 	if repo == "" {
 		return
 	}
-	out := ghQuery(e, "issue", "list", "--repo", repo,
+	out := GhQuery(e, "issue", "list", "--repo", repo,
 		"--label", e.Labels.Working, "--limit", "10",
 		"--json", "number", "--jq", ".[].number")
 	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
@@ -284,7 +284,7 @@ func lastReviewClock(e *Env, n string) string {
 }
 
 func ghCount(e *Env, repo, label string) string {
-	return ghQuery(e, "issue", "list",
+	return GhQuery(e, "issue", "list",
 		"--repo", repo, "--label", label, "--limit", "100",
 		"--json", "number", "--jq", "length")
 }

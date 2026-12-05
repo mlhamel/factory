@@ -35,13 +35,13 @@ func Resume(e *Env, args []string) (string, error) {
 	if err := checkGhPrereqs(e); err != nil {
 		return "", err
 	}
-	repo, ok := repoSlug(e)
+	repo, ok := RepoSlug(e)
 	if !ok {
-		return "", dieError{msg: "cannot determine the repo — set QUEUE_REPO=owner/repo"}
+		return "", DieError{msg: "cannot determine the repo — set QUEUE_REPO=owner/repo"}
 	}
 	if !dryRun {
 		if err := os.MkdirAll(e.LogDir, 0o755); err != nil {
-			return "", dieError{msg: err.Error()}
+			return "", DieError{msg: err.Error()}
 		}
 	}
 
@@ -58,7 +58,7 @@ func Resume(e *Env, args []string) (string, error) {
 	p := strings.TrimPrefix(strings.TrimRight(payload, "\n"), "\"")
 	fields := strings.SplitN(tsvUnescape(strings.TrimSuffix(p, "\"")), "\t", 4)
 	if len(fields) < 4 {
-		return "", dieError{msg: fmt.Sprintf("resume: issue #%s: gh returned no body", n)}
+		return "", DieError{msg: fmt.Sprintf("resume: issue #%s: gh returned no body", n)}
 	}
 	state := fields[0]
 	labels := tsvUnescape(fields[2])
@@ -73,17 +73,17 @@ func Resume(e *Env, args []string) (string, error) {
 		return false
 	}
 	if state != "open" {
-		return "", dieError{msg: fmt.Sprintf("resume: issue #%s is %s — only an open issue labeled %s can be resumed", n, state, e.Labels.NeedsHuman)}
+		return "", DieError{msg: fmt.Sprintf("resume: issue #%s is %s — only an open issue labeled %s can be resumed", n, state, e.Labels.NeedsHuman)}
 	}
 	switch {
 	case hasLabel(e.Labels.Ready):
-		return "", dieError{msg: fmt.Sprintf("resume: issue #%s is already armed (labeled %s) — nothing to resume", n, e.Labels.Ready)}
+		return "", DieError{msg: fmt.Sprintf("resume: issue #%s is already armed (labeled %s) — nothing to resume", n, e.Labels.Ready)}
 	case hasLabel(e.Labels.Working):
-		return "", dieError{msg: fmt.Sprintf("resume: issue #%s is labeled %s — a live child is working it, do not resume", n, e.Labels.Working)}
+		return "", DieError{msg: fmt.Sprintf("resume: issue #%s is labeled %s — a live child is working it, do not resume", n, e.Labels.Working)}
 	case hasLabel(e.Labels.Done):
-		return "", dieError{msg: fmt.Sprintf("resume: issue #%s is labeled %s — it is done, not blocked", n, e.Labels.Done)}
+		return "", DieError{msg: fmt.Sprintf("resume: issue #%s is labeled %s — it is done, not blocked", n, e.Labels.Done)}
 	case !hasLabel(e.Labels.NeedsHuman):
-		return "", dieError{msg: fmt.Sprintf("resume: issue #%s is not labeled %s — nothing to resume", n, e.Labels.NeedsHuman)}
+		return "", DieError{msg: fmt.Sprintf("resume: issue #%s is not labeled %s — nothing to resume", n, e.Labels.NeedsHuman)}
 	}
 
 	now := time.Now().UTC()
@@ -116,7 +116,7 @@ func Resume(e *Env, args []string) (string, error) {
 	if note != "" {
 		tmp, err := os.CreateTemp("", "factory-resume-*.md")
 		if err != nil {
-			return b.String(), dieError{msg: err.Error()}
+			return b.String(), DieError{msg: err.Error()}
 		}
 		bodyPath := tmp.Name()
 		_, writeErr := tmp.WriteString(appendNoteToBody(body, note))
@@ -125,7 +125,7 @@ func Resume(e *Env, args []string) (string, error) {
 		}
 		if writeErr != nil {
 			os.Remove(bodyPath)
-			return b.String(), dieError{msg: writeErr.Error()}
+			return b.String(), DieError{msg: writeErr.Error()}
 		}
 		if _, err := ghFatal(e, "issue", "edit", n, "--repo", repo, "--body-file", bodyPath); err != nil {
 			os.Remove(bodyPath)

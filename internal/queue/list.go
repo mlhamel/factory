@@ -6,12 +6,20 @@ import (
 	"strings"
 )
 
-type dieError struct {
+type DieError struct {
 	msg string
 }
 
-func (d dieError) Error() string {
+func (d DieError) Error() string {
 	return d.msg
+}
+
+func Die(msg string) error {
+	return DieError{msg: msg}
+}
+
+func Dief(format string, args ...any) error {
+	return DieError{msg: fmt.Sprintf(format, args...)}
 }
 
 func List(e *Env) (string, error) {
@@ -20,9 +28,9 @@ func List(e *Env) (string, error) {
 	}
 	repo := e.Repo
 	if repo == "" {
-		r, ok := repoSlug(e)
+		r, ok := RepoSlug(e)
 		if !ok {
-			return "", dieError{msg: "cannot resolve the repo — set QUEUE_REPO or add an origin remote"}
+			return "", DieError{msg: "cannot resolve the repo — set QUEUE_REPO or add an origin remote"}
 		}
 		repo = r
 	}
@@ -83,14 +91,14 @@ func listRow(e *Env, repo, label, role, emoji, n, title string) string {
 }
 
 func issuesWithLabel(e *Env, repo, label string) string {
-	return ghQuery(e, "issue", "list",
+	return GhQuery(e, "issue", "list",
 		"--repo", repo, "--label", label, "--limit", "100",
 		"--json", "number,title",
 		"--jq", jqIssueRows)
 }
 
 func linkedPr(e *Env, repo, n string) string {
-	return ghQuery(e, "pr", "list",
+	return GhQuery(e, "pr", "list",
 		"--repo", repo,
 		"--search", "Closes #"+n,
 		"--state", "all", "--limit", "10",
@@ -123,7 +131,7 @@ func doneSince(e *Env, repo, n string) string {
 }
 
 func brokenSince(e *Env, repo, n string) string {
-	events := ghQuery(e, "api", "repos/"+repo+"/issues/"+n+"/timeline", "--paginate",
+	events := GhQuery(e, "api", "repos/"+repo+"/issues/"+n+"/timeline", "--paginate",
 		"--jq", jqBrokenAt(e.Labels.NeedsHuman))
 	lines := sortLines(events)
 	if len(lines) > 0 && lines[len(lines)-1] != "" {
