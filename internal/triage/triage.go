@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -55,6 +56,9 @@ func pass(e *queue.Env, repo string, say func(string)) error {
 	}
 
 	logFile := filepath.Join(e.LogDir, "triage-"+now.Format("20060102-150405")+".log")
+	if err := os.MkdirAll(e.LogDir, 0o755); err != nil {
+		return queue.Die(err.Error())
+	}
 	title := ""
 	if e.Slug != "" {
 		title = e.Slug + " triage digest"
