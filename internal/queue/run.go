@@ -264,6 +264,7 @@ func runDrainTasks(e *Env, repo string, tasks []*drainTask, secs int, say func(s
 func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string), stream io.Writer) error {
 	defer t.slot.Close()
 	say(fmt.Sprintf("queue: agent session for #%s — log: %s\n", t.n, t.logFile))
+	start := time.Now()
 	rc, err := sessionRun(e, t.dir, t.logFile, t.title, t.prompt, secs, stream)
 	if err != nil {
 		return err
@@ -277,6 +278,25 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 		return err
 	}
 	first, _, _ := strings.Cut(prURL, "\n")
+
+	outcome := "pr"
+	switch {
+	case rc == 124:
+		outcome = "timeout"
+	case rc != 0:
+		outcome = "error"
+	case first == "":
+		outcome = "needs-human"
+	}
+	recordCost(e, costRecord{
+		Time:      time.Now().UTC().Format(time.RFC3339),
+		Repo:      repo,
+		Issue:     t.n,
+		Kind:      "pass",
+		Model:     e.Model,
+		DurationS: costSeconds(time.Since(start).Seconds()),
+		Outcome:   outcome,
+	}, say)
 
 	var note string
 	if rc != 0 || first == "" {
