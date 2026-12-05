@@ -124,8 +124,24 @@ if [ "$1" = "api" ]; then
       exit 0
       ;;
   esac
-  n="$(printf '%s\n' "$2" | sed -E 's/.*issues\/([0-9]+)\/timeline.*/\1/')"
-  cat "${GH_STUB_DATA:?}/timeline-$n" 2>/dev/null
+  case "$2" in
+    */timeline)
+      n="$(printf '%s\n' "$2" | sed -E 's/.*issues\/([0-9]+)\/timeline.*/\1/')"
+      cat "${GH_STUB_DATA:?}/timeline-$n" 2>/dev/null
+      ;;
+    *)
+      prog=""
+      prev=""
+      for a in "$@"; do
+        case "$prev" in
+          --jq) prog="$a" ;;
+        esac
+        prev="$a"
+      done
+      n="$(printf '%s\n' "$2" | sed -E 's#.*/issues/([0-9]+).*#\1#')"
+      jq -r "${prog}" "${GH_STUB_DATA:?}/id-$n" 2>/dev/null
+      ;;
+  esac
   exit 0
 fi
 if [ "$1" = "issue" ] && [ "${2:-}" = "view" ]; then
