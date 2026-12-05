@@ -34,6 +34,7 @@ func stubTools(t *testing.T) {
 
 func TestQueueRepoFlagOverridesEnv(t *testing.T) {
 	stubTools(t)
+	t.Setenv("QUEUE_REPO_DIR", "")
 	cwd, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
@@ -50,6 +51,7 @@ func TestQueueRepoFlagOverridesEnv(t *testing.T) {
 
 func TestQueueDirFlagTargetsAnotherCheckout(t *testing.T) {
 	stubTools(t)
+	t.Setenv("QUEUE_REPO", "")
 	dir := t.TempDir()
 	out, errMsg, code := Run([]string{"queue", "list", "--dir", dir}, "factory", &queue.Env{Repo: "x/y"})
 	if code != 1 {
@@ -98,6 +100,7 @@ func TestQueueTargetFlagRequiresValue(t *testing.T) {
 
 func TestQueueShowPositionalSurvivesTargetFlags(t *testing.T) {
 	stubTools(t)
+	t.Setenv("QUEUE_REPO_DIR", "")
 	cwd, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
@@ -189,6 +192,7 @@ func TestQueueRunStreamsContextLineFirst(t *testing.T) {
 
 func TestQueueDirFlagBeatsQueueRepoDir(t *testing.T) {
 	stubTools(t)
+	t.Setenv("QUEUE_REPO", "")
 	dir := t.TempDir()
 	t.Setenv("QUEUE_REPO_DIR", filepath.Join(dir, "not-this"))
 	out, errMsg, code := Run([]string{"queue", "list", "--dir", dir}, "factory", &queue.Env{})
@@ -206,6 +210,7 @@ func TestQueueDirFlagBeatsQueueRepoDir(t *testing.T) {
 
 func TestQueueRepeatedTargetFlagsLastWins(t *testing.T) {
 	stubTools(t)
+	t.Setenv("QUEUE_REPO_DIR", "")
 	cwd, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)

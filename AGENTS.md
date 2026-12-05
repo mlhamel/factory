@@ -31,3 +31,7 @@ the `/usr/local` defaults for sudo-less installs).
   from `~/.local/bin`, an XDG-redirected state dir — goes red locally,
   not in the PR's CI (#248, #251).
 - `make lint` — gofmt check + go vet (parity with the CI go job).
+- Direct `go test ./pkg …` subsets skip the make-level scrub: a drainer
+  session's environment exports `QUEUE_REPO` and `QUEUE_REPO_DIR`, so
+  tests that exercise repo/dir targeting must pin those vars first,
+  like they already pin `HOME` and the XDG vars (#264).

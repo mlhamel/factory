@@ -669,6 +669,7 @@ func TestEnsureOpenCodeDirsDiesOnNonDirectory(t *testing.T) {
 func TestWithTargetRepoFlagOverridesAndDerives(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("QUEUE_REPO_DIR", "")
 	t.Setenv("QUEUE_LOG_DIR", "")
 	t.Setenv("QUEUE_BOT_USER", "")
 
@@ -701,6 +702,7 @@ func TestWithTargetDirFlagOverridesAndFallsBack(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("QUEUE_REPO_DIR", "")
+	t.Setenv("QUEUE_REPO", "")
 	t.Setenv("QUEUE_LOG_DIR", "")
 	t.Setenv("QUEUE_BOT_USER", "")
 
