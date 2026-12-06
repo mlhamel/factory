@@ -3,6 +3,7 @@ package triage
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -178,6 +179,9 @@ func applyTriageActions(e *queue.Env, repo string, actions []triageAction) ([]st
 			return applied, err
 		}
 		applied = append(applied, line)
+		if e.Progress != nil {
+			_, _ = io.WriteString(e.Progress, "triage: applied "+line+"\n")
+		}
 	}
 	return applied, nil
 }
