@@ -33,6 +33,7 @@ exit "${STUB_OPENCODE_RC:-0}"`
 const appliedActions = `{"action":"label","issue":12,"label":"duplicate","body":"same root cause as #34"}
 {"action":"comment","issue":34,"body":"refined — warm the opencode cache right after install"}
 {"action":"edit","issue":34,"title":"Warm the opencode cache after install"}
+{"action":"label","issue":34,"label":"wontfix","body":"stale — the premise is gone"}
 {"action":"close","issue":12,"label":"duplicate","body":"Duplicate of #34 — keeping #34."}`
 
 const twoIssuePile = `[
@@ -123,7 +124,7 @@ func TestTriageDigestPostsToStandingIssue(t *testing.T) {
 		"Warm the opencode cache before the pass.",
 		"Ranked shortlist", "#99", "needs-triage",
 		"mlhamel--factory triage digest",
-		"duplicate, invalid or a priority", `{"action":"label","issue":N,"label":"P2"`,
+		"duplicate, invalid, wontfix or a priority", `{"action":"label","issue":N,"label":"P2"`,
 		"exactly one priority label per issue", `"action":"split"`,
 	} {
 		if !strings.Contains(prompt, want) {
@@ -264,7 +265,7 @@ func TestTriageAppliesSessionActions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Issues: %v", err)
 	}
-	if !strings.Contains(out, "digest done — posted to #99 — 4 action(s) applied") {
+	if !strings.Contains(out, "digest done — posted to #99 — 5 action(s) applied") {
 		t.Errorf("out:\n%s", out)
 	}
 
@@ -273,6 +274,7 @@ func TestTriageAppliesSessionActions(t *testing.T) {
 		"issue edit 12 --repo mlhamel/factory --add-label duplicate",
 		"issue comment 34 --repo mlhamel/factory --body-file",
 		"issue edit 34 --repo mlhamel/factory --title Warm the opencode cache after install",
+		"issue edit 34 --repo mlhamel/factory --add-label wontfix",
 		"issue close 12 --repo mlhamel/factory --reason not planned",
 		"issue comment 99 --repo mlhamel/factory --body-file",
 	} {
@@ -296,6 +298,7 @@ func TestTriageAppliesSessionActions(t *testing.T) {
 		"#12 — labeled `duplicate`",
 		"#34 — commented",
 		"#34 — edited (title)",
+		"#34 — labeled `wontfix`",
 		"#12 — closed as `duplicate` (not planned)",
 	} {
 		if !strings.Contains(comment, want) {
@@ -314,7 +317,7 @@ func TestTriageDryRunProposesWithoutWriting(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Issues: %v", err)
 	}
-	if !strings.Contains(out, "digest done (dry run) — posted to #99 — 4 action(s) proposed, nothing applied") {
+	if !strings.Contains(out, "digest done (dry run) — posted to #99 — 5 action(s) proposed, nothing applied") {
 		t.Errorf("out:\n%s", out)
 	}
 
@@ -337,6 +340,7 @@ func TestTriageDryRunProposesWithoutWriting(t *testing.T) {
 		"#12 — add label `duplicate`",
 		"#34 — comment on the issue",
 		"#34 — edit (title)",
+		"#34 — add label `wontfix`",
 		"#12 — close as `duplicate` (not planned)",
 	} {
 		if !strings.Contains(comment, want) {
@@ -348,8 +352,8 @@ func TestTriageDryRunProposesWithoutWriting(t *testing.T) {
 func TestTriageListsRefusedActions(t *testing.T) {
 	e, _ := triageEnv(t)
 	t.Setenv("GH_STUB_TRIAGE_DIGEST", "99")
-	t.Setenv("TRIAGE_STUB_ACTIONS", `{"action":"close","issue":12,"label":"wontfix","body":"cleanup"}
-{"action":"comment","issue":34,"body":"refined — warm the cache"}`)
+	t.Setenv("TRIAGE_STUB_ACTIONS", `{"action":"close","issue":12,"label":"wontfix","body":"superseded by the split children"}
+{"action":"close","issue":34,"label":"spam","body":"not a thing we track"}`)
 
 	out, err := Issues(e, nil)
 	if err != nil {
@@ -360,14 +364,18 @@ func TestTriageListsRefusedActions(t *testing.T) {
 	}
 
 	gh := envLog(t, "GH_STUB_LOG")
-	if strings.Contains(gh, "wontfix") {
-		t.Errorf("a refused action must never run:\n%s", gh)
+	if !strings.Contains(gh, "issue close 12") {
+		t.Errorf("a wontfix close runs, the gh log must show it:\n%s", gh)
+	}
+	if strings.Contains(gh, "issue close 34") {
+		t.Errorf("a refused close must never run:\n%s", gh)
 	}
 
 	comment := readDigestComment(t, e)
 	for _, want := range []string{
+		"#12 — closed as `wontfix` (not planned)",
 		"## Refused (not executed)",
-		"line 1: a close runs as duplicate or invalid only",
+		"line 2: a close runs as duplicate, invalid or wontfix only",
 	} {
 		if !strings.Contains(comment, want) {
 			t.Errorf("digest comment missing %q:\n%s", want, comment)
@@ -512,7 +520,7 @@ func TestTriagePrioritiesLabelButNeverClose(t *testing.T) {
 	for _, want := range []string{
 		"#12 — labeled `P1`",
 		"## Refused (not executed)",
-		"line 2: a close runs as duplicate or invalid only",
+		"line 2: a close runs as duplicate, invalid or wontfix only",
 	} {
 		if !strings.Contains(comment, want) {
 			t.Errorf("digest comment missing %q:\n%s", want, comment)
