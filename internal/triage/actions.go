@@ -19,9 +19,9 @@ const (
 	triageRefusalCap = 10
 )
 
-var triageActLabels = map[string]bool{"duplicate": true, "invalid": true, "P1": true, "P2": true, "P3": true}
+var triageActLabels = map[string]bool{"duplicate": true, "invalid": true, "wontfix": true, "P1": true, "P2": true, "P3": true}
 
-var triageCloseLabels = map[string]bool{"duplicate": true, "invalid": true}
+var triageCloseLabels = map[string]bool{"duplicate": true, "invalid": true, "wontfix": true}
 
 var triagePriorityLabels = map[string]bool{"P1": true, "P2": true, "P3": true}
 
@@ -111,7 +111,7 @@ func validateTriageAction(a triageAction, pile map[int]bool) error {
 	switch a.Action {
 	case "label":
 		if !triageActLabels[a.Label] {
-			return fmt.Errorf("label %q is not allowed — only duplicate, invalid or a priority P1/P2/P3", a.Label)
+			return fmt.Errorf("label %q is not allowed — only duplicate, invalid, wontfix or a priority P1/P2/P3", a.Label)
 		}
 	case "comment":
 		if strings.TrimSpace(a.Body) == "" {
@@ -132,7 +132,7 @@ func validateTriageAction(a triageAction, pile map[int]bool) error {
 		}
 	case "close":
 		if !triageCloseLabels[a.Label] {
-			return fmt.Errorf("a close runs as duplicate or invalid only, got %q", a.Label)
+			return fmt.Errorf("a close runs as duplicate, invalid or wontfix only, got %q", a.Label)
 		}
 		if strings.TrimSpace(a.Body) == "" {
 			return fmt.Errorf("a close needs a one-line explanation")
