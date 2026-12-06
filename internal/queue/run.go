@@ -385,8 +385,19 @@ func SessionRun(e *Env, dir, logFile, title, prompt string, secs int, stream io.
 	if title != "" {
 		args = append(args, "--title", title)
 	}
+	var cmdEnv []string
 	if e.Model != "" {
-		args = append(args, "-m", e.Model)
+		if os.Getenv("OLLAMA_API_KEY") != "" && strings.HasPrefix(e.Model, "ollama/") {
+			model := resolveCloudModel(e.Model)
+			content, err := cloudConfigJSON(model)
+			if err != nil {
+				return 0, DieError{msg: err.Error()}
+			}
+			args = append(args, "-m", model)
+			cmdEnv = cloudSubprocessEnv(string(content))
+		} else {
+			args = append(args, "-m", e.Model)
+		}
 	}
 	args = append(args, "--", prompt)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(secs)*time.Second)
@@ -402,6 +413,9 @@ func SessionRun(e *Env, dir, logFile, title, prompt string, secs int, stream io.
 	}
 	cmd := exec.CommandContext(ctx, "opencode", args...)
 	cmd.Dir = dir
+	if cmdEnv != nil {
+		cmd.Env = cmdEnv
+	}
 	cmd.Stdout = transcript
 	cmd.Stderr = transcript
 	cmd.Cancel = func() error {
