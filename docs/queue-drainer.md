@@ -681,7 +681,7 @@ source of truth — with one resolution comment before any work starts.
 | `QUEUE_REPO_DIR`                                    | this repo                                                               | checkout the agent works in                                                                                             |
 | `QUEUE_DEFAULT_BRANCH`                              | `master` (then `main`)                                                  | base branch for the checkout check, the worktrees and the rebase sweep                                                  |
 | `QUEUE_TIMEOUT_SECONDS`                             | `3600`                                                                  | cap on the agent session                                                                                                |
-| `QUEUE_MODEL`                                       | (opencode default)                                                      | `-m` passed to `opencode run`                                                                                           |
+| `QUEUE_MODEL`                                       | (opencode default)                                                      | `-m` passed to `opencode run`; cloud pinning when `OLLAMA_API_KEY` is set (see below)                                   |
 | `QUEUE_LABEL_READY/WORKING/DONE/NEEDS_HUMAN/TRIAGE` | `agent-ready`/`agent-working`/`agent-done`/`needs-human`/`needs-triage` | queue labels; the first four all-or-nothing (a partial set falls back to the defaults), TRIAGE optional and independent |
 | `QUEUE_LOCK_FILE`                                   | `<state root>/queue.lock`                                               | the one-at-a-time pass lock                                                                                             |
 | `QUEUE_MAX_PARALLEL`                                | `2`                                                                     | max sessions per pass (`1` = the old serial behavior; invalid values fall back to 2)                                    |
@@ -698,6 +698,20 @@ source of truth — with one resolution comment before any work starts.
 
 `<state root>` means `~/.local/share/factory/queue/<owner--repo>`,
 e.g. `~/.local/share/factory/queue/mlhamel--factory`.
+
+`QUEUE_MODEL` can pin the ollama cloud: when `OLLAMA_API_KEY` is set
+and the value is an `ollama/` id whose model name ends in `:cloud`,
+the drainer resolves the suffix off the id (`gemma4:cloud` becomes
+`gemma4:31b` — the same mapping as the eval harness), ships a
+generated config to the session via `OPENCODE_CONFIG_CONTENT`
+(provider `aisdk:@ai-sdk/openai-compatible` on `https://ollama.com/v1`
+with the api key referenced as `{env:OLLAMA_API_KEY}` so it never
+lands in a file, and the eval harness's permission set) and passes
+the resolved id to `-m`. Inherited `OPENCODE_CONFIG` /
+`OPENCODE_CONFIG_CONTENT` values are dropped from the session env so
+the generated doc is the only injected config. Without the key an
+unchanged `:cloud` id reaches `opencode` and fails (no such model) —
+set the key or drop the pin.
 
 ## Known limits
 

@@ -912,6 +912,85 @@ func TestSessionRunPrecreateFailureDies(t *testing.T) {
 	}
 }
 
+const ocCloudCapture = `if [ -n "$OC_RUN_STUB_LOG" ]; then
+printf 'ARGS %s\n' "$*" >> "$OC_RUN_STUB_LOG"
+if [ -n "$OPENCODE_CONFIG_CONTENT" ]; then
+printf 'CONFIG-MODEL %s\n' "$(printf '%s' "$OPENCODE_CONFIG_CONTENT" | jq -r .model)" >> "$OC_RUN_STUB_LOG"
+else
+printf 'NO-CONFIG\n' >> "$OC_RUN_STUB_LOG"
+fi
+fi
+exit 0`
+
+func assertStubLog(t *testing.T, capture, wantHave, wantMiss string) {
+	t.Helper()
+	log, err := os.ReadFile(capture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(log)
+	if !strings.Contains(got, wantHave) {
+		t.Fatalf("stub log missing %q:\n%s", wantHave, got)
+	}
+	if wantMiss != "" && strings.Contains(got, wantMiss) {
+		t.Fatalf("stub log must not contain %q:\n%s", wantMiss, got)
+	}
+}
+
+func TestSessionRunCloudModelCarriesGeneratedConfig(t *testing.T) {
+	pathDir := stubPath(t)
+	stubBin(t, pathDir, "opencode", ocCloudCapture)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	pinXdgEmpty(t)
+	t.Setenv("OLLAMA_API_KEY", "probe")
+	capture := filepath.Join(home, "stub.log")
+	t.Setenv("OC_RUN_STUB_LOG", capture)
+
+	code, err := SessionRun(&Env{Model: "ollama/glm-5.3-flash:cloud"}, home, filepath.Join(home, "session.log"), "", "make it so", 60, nil)
+	if err != nil || code != 0 {
+		t.Fatalf("SessionRun = (%d, %v)", code, err)
+	}
+	assertStubLog(t, capture, "-m ollama/glm-5.3-flash --", ":cloud")
+	assertStubLog(t, capture, "CONFIG-MODEL ollama/glm-5.3-flash", "NO-CONFIG")
+}
+
+func TestSessionRunCloudModelWithoutKeyPassesThrough(t *testing.T) {
+	pathDir := stubPath(t)
+	stubBin(t, pathDir, "opencode", ocCloudCapture)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	pinXdgEmpty(t)
+	t.Setenv("OLLAMA_API_KEY", "")
+	capture := filepath.Join(home, "stub.log")
+	t.Setenv("OC_RUN_STUB_LOG", capture)
+
+	code, err := SessionRun(&Env{Model: "ollama/glm-5.3-flash:cloud"}, home, filepath.Join(home, "session.log"), "", "make it so", 60, nil)
+	if err != nil || code != 0 {
+		t.Fatalf("SessionRun = (%d, %v)", code, err)
+	}
+	assertStubLog(t, capture, "-m ollama/glm-5.3-flash:cloud --", "CONFIG-MODEL")
+	assertStubLog(t, capture, "NO-CONFIG", "")
+}
+
+func TestSessionRunNonOllamaModelIgnoresKey(t *testing.T) {
+	pathDir := stubPath(t)
+	stubBin(t, pathDir, "opencode", ocCloudCapture)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	pinXdgEmpty(t)
+	t.Setenv("OLLAMA_API_KEY", "probe")
+	capture := filepath.Join(home, "stub.log")
+	t.Setenv("OC_RUN_STUB_LOG", capture)
+
+	code, err := SessionRun(&Env{Model: "anthropic/claude-x"}, home, filepath.Join(home, "session.log"), "", "make it so", 60, nil)
+	if err != nil || code != 0 {
+		t.Fatalf("SessionRun = (%d, %v)", code, err)
+	}
+	assertStubLog(t, capture, "-m anthropic/claude-x --", "CONFIG-MODEL")
+	assertStubLog(t, capture, "NO-CONFIG", "")
+}
+
 func TestSessionStreamTargets(t *testing.T) {
 	var progress bytes.Buffer
 	if sessionStream(&Env{}, 1) != nil {
