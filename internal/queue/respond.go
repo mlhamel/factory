@@ -221,7 +221,10 @@ func respondCI(e *Env, repo string) (*reviewTask, string, error) {
 // signalLaunch claims a free slot and prepares the session task for
 // one actionable signal on PR n. On a failed prepare the slot is
 // released again; with no slot free it returns a line and no task —
-// the signal retries next pass, like the review pass does.
+// the signal retries next pass, like the review pass does. The
+// announce (comment + label swap) rides the watermark claim, so a
+// failed launch announces nothing and announces exactly once on
+// success.
 func signalLaunch(e *Env, repo, n, kind string, prompt func(head, closing string) string, wm *launchWatermark) (*reviewTask, string, error) {
 	slot, idx, err := takeAnySlot(e)
 	if err != nil {
@@ -237,6 +240,10 @@ func signalLaunch(e *Env, repo, n, kind string, prompt func(head, closing string
 		return nil, out, err
 	}
 	t.slot = slot
+	if wm != nil && t.kind == "conflicts" {
+		t.sha = wm.val
+	}
+	out += announceLaunch(e, repo, t)
 	return t, out, nil
 }
 

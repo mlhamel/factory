@@ -267,6 +267,7 @@ type reviewTask struct {
 	n       string
 	closing string
 	kind    string
+	sha     string
 	title   string
 	prompt  string
 	stamp   string
@@ -396,10 +397,90 @@ func runReviewTask(e *Env, repo string, t *reviewTask, secs int, say func(string
 			say(tail + "\n")
 		}
 		if t.closing != "" {
+			if t.kind == "conflicts" {
+				say(relabelConflictIssue(e, repo, t.closing, e.Labels.Working, e.Labels.Done))
+			}
 			say(reviewBlocked(e, repo, t.closing, label, reason))
 		}
+	} else if t.kind == "conflicts" && t.closing != "" {
+		say(settleConflictTask(e, repo, t))
 	}
 	return nil
+}
+
+// relabelConflictIssue swaps one direction of the conflict lifecycle
+// on the closing issue — launch: done→working, restore: working→done —
+// and warns on failure: the labels are passed as remove/add so both
+// directions share one implementation.
+func relabelConflictIssue(e *Env, repo, closing, remove, add string) string {
+	if _, err := GhApp(e, "issue", "edit", closing, "--repo", repo,
+		"--remove-label", remove, "--add-label", add); err != nil {
+		return fmt.Sprintf("queue: conflict: WARNING could not relabel issue #%s to %s — the drain continues\n", closing, add)
+	}
+	return ""
+}
+
+// announceLaunch makes a conflict launch visible: a terse comment on
+// the PR itself and — when the PR closes an issue — the closing-issue
+// label swap agent-done → agent-working, so no other pass touches the
+// issue while the session runs (rebaseOpenPrs skips it for the same
+// reason). It runs after the watermark claim inside prepareLaunch, so
+// a failed checkout announces nothing and a success announces exactly
+// once per head sha. Every step is best-effort — the launch never
+// fails on a failed announce.
+func announceLaunch(e *Env, repo string, t *reviewTask) string {
+	if t.kind != "conflicts" {
+		return ""
+	}
+	var b strings.Builder
+	body := fmt.Sprintf("queue: conflict: drainer is on it — resolving with master and force-pushing the branch (session for commit %s).", t.sha)
+	if _, err := GhApp(e, "pr", "comment", t.n, "--repo", repo, "--body", body); err != nil {
+		b.WriteString(fmt.Sprintf("queue: conflict: WARNING could not comment on PR #%s — the drain continues\n", t.n))
+	}
+	if t.closing != "" {
+		b.WriteString(relabelConflictIssue(e, repo, t.closing, e.Labels.Done, e.Labels.Working))
+	}
+	return b.String()
+}
+
+// settleConflictTask closes the loop of a successful conflict session:
+// the fresh tokens/usage report for the session goes on the closing
+// issue as a drainer comment and the launch label swap is restored (the
+// working label back to the done label) so the issue becomes
+// signalable again. Both steps are best-effort — a failed report never
+// blocks the restore.
+func settleConflictTask(e *Env, repo string, t *reviewTask) string {
+	var b strings.Builder
+	report, warn := tokenUsageReport(e, t)
+	if warn != "" {
+		b.WriteString(warn)
+	}
+	if report != "" {
+		body := fmt.Sprintf("Queue drainer: conflict session for commit %s finished clean — usage:\n\n%s", t.sha, report)
+		if _, err := GhApp(e, "issue", "comment", t.closing, "--repo", repo, "--body", body); err != nil {
+			b.WriteString(fmt.Sprintf("queue: conflict: WARNING could not post the usage report on issue #%s — the drain continues\n", t.closing))
+		}
+	}
+	b.WriteString(relabelConflictIssue(e, repo, t.closing, e.Labels.Working, e.Labels.Done))
+	return b.String()
+}
+
+// tokenUsageReport scopes the opencode token/usage report to the
+// session's own title by running opencode/bin/oc-tokens from the
+// drainer's checkout (read-only, WAL-aware) and fences the result. A
+// failed run warns; an empty scoped report (missing DB, no matching
+// rows) yields no comment block.
+func tokenUsageReport(e *Env, t *reviewTask) (string, string) {
+	script := filepath.Join(e.RepoDir, "opencode", "bin", "oc-tokens")
+	out, err := runOut(script, "--title", t.title)
+	if err != nil {
+		return "", fmt.Sprintf("queue: conflict: WARNING the oc-tokens usage report failed (%v) — the drain continues\n", err)
+	}
+	out = strings.TrimSpace(out)
+	if out == "" {
+		return "", ""
+	}
+	return fmt.Sprintf("```\n%s\n```", out), ""
 }
 
 func reviewPrepare(e *Env, repo string) (*reviewTask, string, error) {
