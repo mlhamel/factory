@@ -65,7 +65,7 @@ func triageTruncate(s, suffix string) string {
 	return string(runes[:triageBodyCap-len([]rune(suffix))]) + suffix
 }
 
-func parseTriageActions(s string, pile map[int]bool) ([]triageAction, []triageRefusal) {
+func parseTriageActions(s string, pile map[int][]string) ([]triageAction, []triageRefusal) {
 	var ok []triageAction
 	var refused []triageRefusal
 	priority := map[int]string{}
@@ -102,11 +102,11 @@ func parseTriageActions(s string, pile map[int]bool) ([]triageAction, []triageRe
 	return ok, refused
 }
 
-func validateTriageAction(a triageAction, pile map[int]bool) error {
+func validateTriageAction(a triageAction, pile map[int][]string) error {
 	if a.Issue == 0 {
 		return fmt.Errorf("action needs an issue number")
 	}
-	if !pile[a.Issue] {
+	if _, ok := pile[a.Issue]; !ok {
 		return fmt.Errorf("#%d is not on the triage pile", a.Issue)
 	}
 	switch a.Action {
@@ -171,10 +171,10 @@ func proposeTriageAction(a triageAction) string {
 	return a.Action
 }
 
-func applyTriageActions(e *queue.Env, repo string, actions []triageAction) ([]string, error) {
+func applyTriageActions(e *queue.Env, repo string, actions []triageAction, pile map[int][]string) ([]string, error) {
 	applied := make([]string, 0, len(actions))
 	for _, a := range actions {
-		line, err := applyTriageAction(e, repo, a)
+		line, err := applyTriageAction(e, repo, a, pile)
 		if err != nil {
 			return applied, err
 		}
@@ -186,15 +186,22 @@ func applyTriageActions(e *queue.Env, repo string, actions []triageAction) ([]st
 	return applied, nil
 }
 
-func applyTriageAction(e *queue.Env, repo string, a triageAction) (string, error) {
+func applyTriageAction(e *queue.Env, repo string, a triageAction, pile map[int][]string) (string, error) {
 	n := strconv.Itoa(a.Issue)
 	switch a.Action {
 	case "label":
 		args := []string{"issue", "edit", n, "--repo", repo, "--add-label", a.Label}
 		appliedLine := fmt.Sprintf("#%d — labeled `%s`", a.Issue, a.Label)
 		if triagePriorityLabels[a.Label] {
+			cleared := []string{fmt.Sprintf("`%s` cleared", e.Labels.Triage)}
 			args = append(args, "--remove-label", e.Labels.Triage)
-			appliedLine = fmt.Sprintf("#%d — labeled `%s`, `%s` cleared", a.Issue, a.Label, e.Labels.Triage)
+			for _, l := range pile[a.Issue] {
+				if l != a.Label && triagePriorityLabels[l] {
+					args = append(args, "--remove-label", l)
+					cleared = append(cleared, fmt.Sprintf("`%s` cleared", l))
+				}
+			}
+			appliedLine = fmt.Sprintf("#%d — labeled `%s`, %s", a.Issue, a.Label, strings.Join(cleared, ", "))
 		}
 		if _, err := queue.GhApp(e, args...); err != nil {
 			return "", err

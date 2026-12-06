@@ -90,12 +90,13 @@ func triagePublish(e *queue.Env, repo string, digest int, work string, pile []tr
 	if err != nil {
 		return queue.Die("the session wrote no digest.md — see the session log; re-run factory triage issues to retry")
 	}
-	actions, refused := triageReadActions(work, triagePileSet(pile))
+	labels := triagePileLabels(pile)
+	actions, refused := triageReadActions(work, labels)
 	act := triageActEnabled()
 	var applied []string
 	var execErr error
 	if act {
-		applied, execErr = applyTriageActions(e, repo, actions)
+		applied, execErr = applyTriageActions(e, repo, actions, labels)
 	}
 	comment := triageDigestComment(string(raw), act, actions, applied, refused, execErr)
 	triageWriteStepSummary(say, triageRunSummary(string(raw), act, actions, applied, refused, execErr))
@@ -126,7 +127,7 @@ func triageActEnabled() bool {
 	return os.Getenv("QUEUE_TRIAGE_ACT") != "0"
 }
 
-func triageReadActions(work string, pile map[int]bool) ([]triageAction, []triageRefusal) {
+func triageReadActions(work string, pile map[int][]string) ([]triageAction, []triageRefusal) {
 	raw, err := os.ReadFile(filepath.Join(work, "actions.jsonl"))
 	if err != nil {
 		return nil, nil
@@ -134,12 +135,12 @@ func triageReadActions(work string, pile map[int]bool) ([]triageAction, []triage
 	return parseTriageActions(string(raw), pile)
 }
 
-func triagePileSet(pile []triageItem) map[int]bool {
-	set := make(map[int]bool, len(pile))
+func triagePileLabels(pile []triageItem) map[int][]string {
+	labels := make(map[int][]string, len(pile))
 	for _, it := range pile {
-		set[it.Number] = true
+		labels[it.Number] = append([]string(nil), it.Labels...)
 	}
-	return set
+	return labels
 }
 
 func quote(s string) string {
