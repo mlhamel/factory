@@ -1,6 +1,7 @@
 package triage
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -20,6 +21,9 @@ shift
 exec gh "$@"`
 
 const triageStubOpencode = `echo "session: $*" >> "${STUB_OPENCODE_LOG:?}"
+if [ -n "${TRIAGE_STUB_TRANSCRIPT:-}" ]; then
+  printf '%s\n' "$TRIAGE_STUB_TRANSCRIPT"
+fi
 work="${TRIAGE_STUB_WORK:?}"
 mkdir -p "$work"
 if [ "${TRIAGE_STUB_NO_DIGEST:-0}" = "1" ]; then
@@ -262,6 +266,8 @@ func TestTriageAppliesSessionActions(t *testing.T) {
 	t.Setenv("GH_STUB_TRIAGE_DIGEST", "99")
 	t.Setenv("TRIAGE_STUB_DIGEST", "## Ranked shortlist (decide now)\n- #12 Flaky retry hook — high — close it.")
 	t.Setenv("TRIAGE_STUB_ACTIONS", appliedActions)
+	prog := &bytes.Buffer{}
+	e.Progress = prog
 
 	out, err := Issues(e, nil)
 	if err != nil {
@@ -292,6 +298,18 @@ func TestTriageAppliesSessionActions(t *testing.T) {
 		t.Errorf("comment body = %q", raw)
 	}
 
+	for _, want := range []string{
+		"triage: applied #12 — labeled `duplicate`",
+		"triage: applied #34 — commented",
+		"triage: applied #34 — edited (title)",
+		"triage: applied #34 — labeled `wontfix`",
+		"triage: applied #12 — closed as `duplicate` (not planned)",
+	} {
+		if !strings.Contains(prog.String(), want) {
+			t.Errorf("progress missing %q:\n%s", want, prog.String())
+		}
+	}
+
 	comment := readDigestComment(t, e)
 	for _, want := range []string{
 		"## Ranked shortlist (decide now)",
@@ -306,6 +324,25 @@ func TestTriageAppliesSessionActions(t *testing.T) {
 		if !strings.Contains(comment, want) {
 			t.Errorf("digest comment missing %q:\n%s", want, comment)
 		}
+	}
+}
+
+func TestTriageStreamsSessionTranscript(t *testing.T) {
+	e, _ := triageEnv(t)
+	t.Setenv("GH_STUB_TRIAGE_DIGEST", "99")
+	t.Setenv("TRIAGE_STUB_TRANSCRIPT", "ranking the pile — 44 needs-triage")
+	prog := &bytes.Buffer{}
+	e.Progress = prog
+
+	out, err := Issues(e, nil)
+	if err != nil {
+		t.Fatalf("Issues: %v", err)
+	}
+	if !strings.Contains(prog.String(), "ranking the pile — 44 needs-triage") {
+		t.Errorf("progress missing session transcript:\n%s", prog.String())
+	}
+	if strings.Contains(out, "ranking the pile") {
+		t.Errorf("out should not carry the teed transcript:\n%s", out)
 	}
 }
 

@@ -75,7 +75,7 @@ func pass(e *queue.Env, repo string, say func(string)) error {
 	prompt := buildTriagePrompt(e, repo, digest, pile, now, work)
 	say(fmt.Sprintf("triage: digest over %d %s issues — session log: %s\n",
 		len(pile), e.Labels.Triage, logFile))
-	rc, err := queue.SessionRun(e, e.RepoDir, logFile, title, prompt, queue.EffectiveTimeout(e), nil)
+	rc, err := queue.SessionRun(e, e.RepoDir, logFile, title, prompt, queue.EffectiveTimeout(e), e.Progress)
 	if err != nil {
 		return err
 	}
