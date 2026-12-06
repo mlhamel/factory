@@ -273,7 +273,7 @@ func TestTriageAppliesSessionActions(t *testing.T) {
 		"issue edit 12 --repo mlhamel/factory --add-label duplicate",
 		"issue comment 34 --repo mlhamel/factory --body-file",
 		"issue edit 34 --repo mlhamel/factory --title Warm the opencode cache after install",
-		"issue close 12 --repo mlhamel/factory --reason not_planned",
+		"issue close 12 --repo mlhamel/factory --reason not planned",
 		"issue comment 99 --repo mlhamel/factory --body-file",
 	} {
 		if !strings.Contains(gh, want) {
@@ -321,7 +321,7 @@ func TestTriageDryRunProposesWithoutWriting(t *testing.T) {
 	gh := envLog(t, "GH_STUB_LOG")
 	for _, banned := range []string{
 		"issue edit 12", "issue edit 34", "issue comment 34",
-		"issue close", "--add-label", "--reason not_planned",
+		"issue close", "--add-label", "--reason not planned",
 	} {
 		if strings.Contains(gh, banned) {
 			t.Errorf("dry run must not write, found %q:\n%s", banned, gh)
