@@ -1557,6 +1557,32 @@ SQL_EOF
   finish_case
 }
 
+case_oc_tokens_title_filter() {
+  new_case
+  local db="${CASE_HOME}/title.db"
+  build_db "${db}" <<'SQL_EOF'
+CREATE TABLE session_v2(id TEXT, title TEXT, agent TEXT, model TEXT, tokens_input INT, tokens_output INT, tokens_cache_read INT, time_created INT, time_updated INT);
+CREATE TABLE session_message(session_id TEXT, type TEXT);
+INSERT INTO session_v2 VALUES('s1','mlhamel--factory #99: conflicts','build','claude-x',500,50,50,NOW_MS-3600000,NOW_MS);
+INSERT INTO session_message VALUES('s1','user');
+INSERT INTO session_message VALUES('s1','assistant');
+INSERT INTO session_v2 VALUES('s2','other work','build','claude-x',200,20,20,NOW_MS-7200000,NOW_MS);
+INSERT INTO session_message VALUES('s2','user');
+INSERT INTO session_message VALUES('s2','assistant');
+SQL_EOF
+  bash "${ROOT}/opencode/bin/oc-tokens" --db "${db}" --title "factory #99: conflicts" > "${CASE_HOME}/out.log" 2> "${CASE_HOME}/err.log"
+  local rc=$?
+  check_rc 0 "${rc}" "title-filtered run exits 0"
+  check_contains "${CASE_HOME}/out.log" "Matched: 1 session(s)" "only the matching session is counted"
+  check_contains "${CASE_HOME}/out.log" "factory #99: conflicts" "the matching session is listed"
+  check_not_contains "${CASE_HOME}/out.log" "other work" "the non-matching session is not listed"
+  bash "${ROOT}/opencode/bin/oc-tokens" --db "${db}" --title "nothing matches this" > "${CASE_HOME}/out2.log" 2> "${CASE_HOME}/err2.log"
+  rc=$?
+  check_rc 0 "${rc}" "zero-match run exits 0"
+  check_empty "${CASE_HOME}/out2.log" "zero-match run prints nothing on stdout"
+  finish_case
+}
+
 case_oc_tokens_days() {
   new_case
   local db="${CASE_HOME}/days.db"
@@ -4467,6 +4493,7 @@ run_case "director-darwin" case_director_darwin
 
 run_case "oc-tokens-happy" case_oc_tokens_happy
 run_case "oc-tokens-msg-filter" case_oc_tokens_msg_filter
+run_case "oc-tokens-title-filter" case_oc_tokens_title_filter
 run_case "oc-tokens-days" case_oc_tokens_days
 run_case "oc-tokens-reconcile-max" case_oc_tokens_reconcile_max
 run_case "oc-tokens-v1-only-rows" case_oc_tokens_v1_only_rows

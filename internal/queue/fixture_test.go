@@ -127,6 +127,30 @@ func stubOpencode(t *testing.T, dir string) {
 	testgh.StubOpencode(t, dir)
 }
 
+// stubOcTokens builds a throwaway checkout layout — the product
+// resolves the usage-report script at <RepoDir>/opencode/bin/oc-tokens —
+// and repoints the env at it: the harness PATH dir cannot host the
+// opencode/bin subtree because the opencode stub binary already owns
+// the pathDir/opencode name. It logs its argv and echoes a settable body.
+func stubOcTokens(t *testing.T, e *Env) {
+	t.Helper()
+	repoDir := t.TempDir()
+	dir := filepath.Join(repoDir, "opencode", "bin")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(dir, "oc-tokens")
+	body := "#!/bin/sh\n" +
+		"if [ -n \"$STUB_OC_TOKENS_LOG\" ]; then echo \"oc-tokens $*\" >> \"$STUB_OC_TOKENS_LOG\"; fi\n" +
+		"if [ -n \"$STUB_OC_TOKENS_OUT\" ]; then echo \"$STUB_OC_TOKENS_OUT\"; fi\n" +
+		"exit ${STUB_OC_TOKENS_RC:-0}\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STUB_OC_TOKENS_LOG", filepath.Join(repoDir, "oc-tokens.log"))
+	e.RepoDir = repoDir
+}
+
 func stubTail(t *testing.T, dir string) {
 	t.Helper()
 	stubBin(t, dir, "tail", "if [ \"$1\" = \"-f\" ]; then shift; fi\ncat \"$@\"")
