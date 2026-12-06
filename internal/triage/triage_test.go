@@ -123,6 +123,8 @@ func TestTriageDigestPostsToStandingIssue(t *testing.T) {
 		"Add a retry hook around the fetch step.",
 		"Warm the opencode cache before the pass.",
 		"Ranked shortlist", "#99", "needs-triage",
+		"Oldest-queue audit",
+		"The one-line justification in the close body IS the inventory",
 		"mlhamel--factory triage digest",
 		"duplicate, invalid, wontfix or a priority", `{"action":"label","issue":N,"label":"P2"`,
 		"exactly one priority label per issue", `"action":"split"`,
