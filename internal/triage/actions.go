@@ -228,7 +228,7 @@ func applyTriageAction(e *queue.Env, repo string, a triageAction) (string, error
 		if _, err := queue.GhApp(e, "issue", "comment", n, "--repo", repo, "--body-file", p); err != nil {
 			return "", err
 		}
-		if _, err := queue.GhApp(e, "issue", "close", n, "--repo", repo, "--reason", "not_planned"); err != nil {
+		if _, err := queue.GhApp(e, "issue", "close", n, "--repo", repo, "--reason", "not planned"); err != nil {
 			return "", err
 		}
 		return fmt.Sprintf("#%d — closed as `%s` (not planned)", a.Issue, a.Label), nil

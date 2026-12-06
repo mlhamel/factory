@@ -18,7 +18,7 @@ func TestGhAppSurfacesTheHelperStderrOnFailure(t *testing.T) {
 	dir := t.TempDir()
 	e := &Env{TokenBin: stubTokenBody(t, dir, "printf 'boom: not accessible' >&2\nexit 3")}
 
-	out, err := GhApp(e, "issue", "close", "295", "--reason", "not_planned")
+	out, err := GhApp(e, "issue", "close", "295", "--reason", "not planned")
 	if err == nil {
 		t.Fatal("the stub exits 3 — err must not be nil")
 	}
