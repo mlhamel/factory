@@ -1,0 +1,34 @@
+# syntax=docker/dockerfile:1
+
+# docker/projects/factory.Dockerfile — thin per-project layer on top of the
+# shared queue base image (issue #240 prototype, option B). Builds from the
+# repo root:
+#
+#   docker build -f docker/projects/factory.Dockerfile -t factory-queue-factory:2.4.4 .
+#
+# This layer adds only the toolchain this repo needs — the pinned Go toolchain
+# provisioned by the same go/install.sh + versions.env the host bootstrap uses,
+# so image and host pins never drift. Other projects keep their own thin layer
+# (docker/projects/<name>.Dockerfile) built FROM the same base.
+
+FROM factory-queue-base:2.4.4
+
+USER root
+
+COPY go/install.sh /tmp/go/install.sh
+COPY versions.env /tmp/versions.env
+COPY banner.sh /tmp/banner.sh
+
+# go/install.sh sources versions.env from the parent dir itself; the
+# verification re-sources the same pin, so no version literal lives in
+# this file.
+RUN set -eu \
+    && . /tmp/versions.env \
+    && go_expected="${GO_VERSION}" \
+    && /tmp/go/install.sh \
+    && rm -rf /tmp/go /tmp/versions.env /tmp/banner.sh \
+    && go version | grep -q "go${go_expected}" \
+    && go version
+
+USER agent
+WORKDIR /workspace
