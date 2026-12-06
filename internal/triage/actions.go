@@ -190,10 +190,16 @@ func applyTriageAction(e *queue.Env, repo string, a triageAction) (string, error
 	n := strconv.Itoa(a.Issue)
 	switch a.Action {
 	case "label":
-		if _, err := queue.GhApp(e, "issue", "edit", n, "--repo", repo, "--add-label", a.Label); err != nil {
+		args := []string{"issue", "edit", n, "--repo", repo, "--add-label", a.Label}
+		appliedLine := fmt.Sprintf("#%d — labeled `%s`", a.Issue, a.Label)
+		if triagePriorityLabels[a.Label] {
+			args = append(args, "--remove-label", e.Labels.Triage)
+			appliedLine = fmt.Sprintf("#%d — labeled `%s`, `%s` cleared", a.Issue, a.Label, e.Labels.Triage)
+		}
+		if _, err := queue.GhApp(e, args...); err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("#%d — labeled `%s`", a.Issue, a.Label), nil
+		return appliedLine, nil
 	case "comment":
 		p, err := writeTriageBody(e, fmt.Sprintf("comment-%d.md", a.Issue), a.Body)
 		if err != nil {

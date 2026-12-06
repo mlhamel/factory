@@ -309,6 +309,9 @@ func TestTriageAppliesSessionActions(t *testing.T) {
 			t.Errorf("progress missing %q:\n%s", want, prog.String())
 		}
 	}
+	if strings.Contains(gh, "--remove-label") {
+		t.Errorf("a non-priority label must never clear needs-triage:\n%s", gh)
+	}
 
 	comment := readDigestComment(t, e)
 	for _, want := range []string{
@@ -548,8 +551,8 @@ func TestTriagePrioritiesLabelButNeverClose(t *testing.T) {
 	}
 
 	gh := envLog(t, "GH_STUB_LOG")
-	if !strings.Contains(gh, "issue edit 12 --repo mlhamel/factory --add-label P1") {
-		t.Errorf("gh log missing the P1 label:\n%s", gh)
+	if !strings.Contains(gh, "issue edit 12 --repo mlhamel/factory --add-label P1 --remove-label needs-triage") {
+		t.Errorf("gh log missing the P1 label + needs-triage clear:\n%s", gh)
 	}
 	if strings.Contains(gh, "issue close 12") {
 		t.Errorf("a priority close must never run:\n%s", gh)
@@ -557,7 +560,7 @@ func TestTriagePrioritiesLabelButNeverClose(t *testing.T) {
 
 	comment := readDigestComment(t, e)
 	for _, want := range []string{
-		"#12 — labeled `P1`",
+		"#12 — labeled `P1`, `needs-triage` cleared",
 		"## Refused (not executed)",
 		"line 2: a close runs as duplicate, invalid or wontfix only",
 	} {
@@ -589,12 +592,16 @@ func TestTriageWritesStepSummary(t *testing.T) {
 	for _, want := range []string{
 		"## Triage digest — 1 action(s) applied",
 		"## Actions applied",
-		"#12 — labeled `P2`",
+		"#12 — labeled `P2`, `needs-triage` cleared",
 		"#12 Flaky retry hook — high — decide now.",
 	} {
 		if !strings.Contains(string(raw), want) {
 			t.Errorf("step summary missing %q:\n%s", want, raw)
 		}
+	}
+	gh := envLog(t, "GH_STUB_LOG")
+	if !strings.Contains(gh, "issue edit 12 --repo mlhamel/factory --add-label P2 --remove-label needs-triage") {
+		t.Errorf("gh log missing the P2 label + needs-triage clear:\n%s", gh)
 	}
 }
 
