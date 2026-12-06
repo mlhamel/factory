@@ -554,6 +554,9 @@ func TestTriagePrioritiesLabelButNeverClose(t *testing.T) {
 	if !strings.Contains(gh, "issue edit 12 --repo mlhamel/factory --add-label P1 --remove-label needs-triage") {
 		t.Errorf("gh log missing the P1 label + needs-triage clear:\n%s", gh)
 	}
+	if strings.Contains(gh, "--remove-label P2") || strings.Contains(gh, "--remove-label P3") {
+		t.Errorf("adding P1 must never clear an absent priority:\n%s", gh)
+	}
 	if strings.Contains(gh, "issue close 12") {
 		t.Errorf("a priority close must never run:\n%s", gh)
 	}
@@ -603,6 +606,45 @@ func TestTriageWritesStepSummary(t *testing.T) {
 	if !strings.Contains(gh, "issue edit 12 --repo mlhamel/factory --add-label P2 --remove-label needs-triage") {
 		t.Errorf("gh log missing the P2 label + needs-triage clear:\n%s", gh)
 	}
+	if strings.Contains(gh, "--remove-label P1") || strings.Contains(gh, "--remove-label P3") {
+		t.Errorf("adding P2 must never clear an absent priority:\n%s", gh)
+	}
+}
+
+func TestTriagePrioritySwapClearsOtherPriorities(t *testing.T) {
+	e, data := triageEnv(t)
+	testgh.WriteStubData(t, data, "triage-pile.json", `[
+  {"number": 12, "title": "Flaky retry hook", "createdAt": "2026-11-01T10:00:00Z", "updatedAt": "2026-11-20T10:00:00Z", "labels": [{"name": "needs-triage"}, {"name": "P1"}, {"name": "P3"}], "body": "Add a retry hook around the fetch step."},
+  {"number": 34, "title": "Cache warmup", "createdAt": "2026-11-10T08:00:00Z", "updatedAt": "2026-11-28T08:00:00Z", "labels": [{"name": "needs-triage"}, {"name": "p2"}], "body": "Warm the opencode cache before the pass."}
+]`)
+	t.Setenv("GH_STUB_TRIAGE_DIGEST", "99")
+	t.Setenv("TRIAGE_STUB_DIGEST", "## Ranked shortlist (decide now)\n- #12 Flaky retry hook — high — decide now.")
+	t.Setenv("TRIAGE_STUB_ACTIONS", `{"action":"label","issue":12,"label":"P2"}`)
+
+	out, err := Issues(e, nil)
+	if err != nil {
+		t.Fatalf("Issues: %v", err)
+	}
+	if !strings.Contains(out, "1 action(s) applied") {
+		t.Errorf("out:\n%s", out)
+	}
+
+	gh := envLog(t, "GH_STUB_LOG")
+	want := "issue edit 12 --repo mlhamel/factory --add-label P2 --remove-label needs-triage --remove-label P1 --remove-label P3"
+	if !strings.Contains(gh, want) {
+		t.Errorf("gh log missing the P2 swap clearing P1 and P3:\n%s", gh)
+	}
+	if strings.Contains(gh, "--remove-label P2") {
+		t.Errorf("the added priority must never clear itself:\n%s", gh)
+	}
+	if strings.Contains(gh, "--remove-label p2") {
+		t.Errorf("a lowercase prior label is not a priority — never cleared:\n%s", gh)
+	}
+
+	comment := readDigestComment(t, e)
+	if !strings.Contains(comment, "#12 — labeled `P2`, `needs-triage` cleared, `P1` cleared, `P3` cleared") {
+		t.Errorf("digest comment missing the cleared line:\n%s", comment)
+	}
 }
 
 func TestTriageDigestCommentKeepsActionsAfterCap(t *testing.T) {
@@ -625,7 +667,7 @@ func TestTriageDigestCommentKeepsActionsAfterCap(t *testing.T) {
 }
 
 func TestTriageParseRefusesSecondPriority(t *testing.T) {
-	pile := map[int]bool{12: true}
+	pile := map[int][]string{12: nil}
 	ok, refused := parseTriageActions(
 		`{"action":"label","issue":12,"label":"P1"}`+"\n"+
 			`{"action":"label","issue":12,"label":"P2"}`+"\n"+
