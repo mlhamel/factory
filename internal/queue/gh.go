@@ -19,7 +19,11 @@ func jqBrokenAt(label string) string {
 }
 
 func GhApp(e *Env, args ...string) (string, error) {
-	return runOut(e.TokenBin, append([]string{"gh"}, args...)...)
+	out, err := runOut(e.TokenBin, append([]string{"gh"}, args...)...)
+	if err != nil {
+		return out, withStderr(err)
+	}
+	return out, nil
 }
 
 func GhQuery(e *Env, args ...string) string {
