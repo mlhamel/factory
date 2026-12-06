@@ -7,7 +7,38 @@ entry block exactly as it appears below, and `make changelog`
 Sections are `## YYYY-MM-DD` (local commit date), newest first; entries
 reference the committing hash, newest commit first within a section.
 
+## 2026-12-06
+
+- `40bcc7d` — triage: the weekly digest now audits the oldest queue — the prompt
+  orders a close-or-keep action on each of the 8 oldest untouched needs-triage
+  issues, the close body carries the inventory (sub-issues, merged PR or doc,
+  surviving issue), and a stale premise closes per the audit rule instead of
+  only being proposed in the digest.
+
+- `0772537` — triage: allow the generic `wontfix` label on close actions and
+  codify consolidation in the digest prompt — a split parent, a shipped
+  exploration or an expired premise is closed `wontfix` by the weekly run
+  itself, with the rationale in the close body, and children fold as duplicates
+  of the survivor instead of waiting on a human decision.
+
+- `622b832` — triage: the close action passes `--reason "not planned"` (space)
+  instead of `not_planned`, which `gh issue close` rejects — every triage close
+  had been exiting 1 deterministically, stopping the run right after its first
+  close attempt.
+
+- `07aceab` — queue: GhApp errors now carry the gh helper's stderr (wrapped with
+  %w, so errors.As still reaches the \*exec.ExitError) — the triage digest's
+  "stopped after" line shows the real reason (e.g. an HTTP 403 from the App)
+  instead of the bare "exit status 1", which is how run 47573126521 lost its
+  close failure.
+
 ## 2026-12-05
+
+- `4ee4ce6` — conflict sessions announce themselves on GitHub: the drainer
+  comments on the queue PR at launch, swaps the closing issue from `agent-done`
+  to `agent-working`, posts a scoped `oc-tokens` usage report when the session
+  finishes clean and restores `agent-done`; failures keep the needs-human path,
+  and `oc-tokens --title` scopes a report to one session title
 
 - `78d6c1f` — the seven repo/dir targeting tests pin the drainer-exported
   `QUEUE_REPO`/`QUEUE_REPO_DIR`, so a direct `go test` subset passes inside a
