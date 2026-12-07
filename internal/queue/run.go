@@ -16,6 +16,25 @@ import (
 	"time"
 )
 
+// queueModelWarn is the one say-line emitted when QUEUE_MODEL is
+// unset: sessions run on the default model and costs.jsonl records an
+// empty model field — visible here, the selection itself stays a
+// separate decision.
+const queueModelWarn = "queue: QUEUE_MODEL is unset — sessions run on the default model and are billed as such\n"
+
+// warnModelUnset is best-effort observability for drain/review passes
+// that proceed past checkout sync: it never changes what runs nor what
+// model a session uses.
+func warnModelUnset(e *Env, b *strings.Builder) {
+	if e.Model != "" {
+		return
+	}
+	b.WriteString(queueModelWarn)
+	if e.Progress != nil {
+		_, _ = io.WriteString(e.Progress, queueModelWarn)
+	}
+}
+
 func Run(e *Env) (string, error) {
 	if err := checkPrereqs(e); err != nil {
 		return "", err
@@ -53,6 +72,7 @@ func Run(e *Env) (string, error) {
 		say("queue: checkout not ready — skipping this pass\n")
 		return b.String(), nil
 	}
+	warnModelUnset(e, &b)
 	if e.Verbose {
 		say("queue: run pass: housekeeping — rebase the open queue PRs\n")
 	}
