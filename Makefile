@@ -55,7 +55,8 @@ help: ## show this help
 unit: ## fast shell-helper unit tests only (seconds; see test/README.md)
 	bash test/shell/unit.sh
 
-test: ## full suite: node tests (plugins, eval, profiles) + shell suite + go tests
+test: ## full suite: node tests (agents, plugins, eval, profiles) + shell suite + go tests
+	node --test test/agents/*.test.js
 	node --test test/plugins/*.test.js
 	node --test test/eval/*.test.js
 	node --test test/profiles/*.test.js
