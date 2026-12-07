@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -129,6 +130,9 @@ func TestParseTargetArgsStripsVerbose(t *testing.T) {
 		{"flag mid", []string{"clean", "--apply", "--verbose"}, true, "clean --apply"},
 		{"plain verb", []string{"review", "7"}, false, "review 7"},
 		{"exact match only", []string{"run", "--verbose=1"}, false, "run --verbose=1"},
+		{"v flag last", []string{"show", "42", "-v"}, true, "show 42"},
+		{"v flag mid", []string{"status", "--repo", "a/b", "-v"}, true, "status"},
+		{"v has no value form", []string{"run", "-v=1"}, false, "run -v=1"},
 	}
 	for _, tc := range cases {
 		flags, rest, err := parseTargetArgs(tc.args)
@@ -144,14 +148,64 @@ func TestParseTargetArgsStripsVerbose(t *testing.T) {
 	}
 }
 
+// captureStderr runs f with the process stderr redirected into a
+// pipe and returns everything written; nothing leaks to the harness
+// stderr, and the real stderr is restored even on failure.
+func captureStderr(t *testing.T, f func()) string {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stderr
+	os.Stderr = w
+	defer func() {
+		os.Stderr = old
+		w.Close()
+		r.Close()
+	}()
+	f()
+	w.Close()
+	buf := new(bytes.Buffer)
+	if _, err := io.Copy(buf, r); err != nil {
+		t.Fatal(err)
+	}
+	return buf.String()
+}
+
 func TestQueueListVerbosePlumbsDetailLine(t *testing.T) {
 	stubTools(t)
-	out, errMsg, code := Run([]string{"queue", "list", "--repo", "a/b", "--verbose"}, "factory", &queue.Env{Repo: "x/y"})
+	var out, errMsg string
+	var code int
+	captureStderr(t, func() {
+		out, errMsg, code = Run([]string{"queue", "list", "--repo", "a/b", "--verbose"}, "factory", &queue.Env{Repo: "x/y"})
+	})
 	if code != 0 || errMsg != "" {
 		t.Fatalf("code %d stderr %q", code, errMsg)
 	}
 	if !strings.Contains(out, "list detail: the log path per issue is the newest session log in ") {
 		t.Fatalf("the --verbose flag must reach the queue verb as detail lines:\n%s", out)
+	}
+}
+
+func TestQueueListVFlagTracesToStderr(t *testing.T) {
+	stubTools(t)
+	var out, errMsg string
+	var code int
+	trace := captureStderr(t, func() {
+		out, errMsg, code = Run([]string{"queue", "list", "--repo", "a/b", "-v"}, "factory", &queue.Env{Repo: "x/y"})
+	})
+	if code != 0 || errMsg != "" {
+		t.Fatalf("code %d stderr %q", code, errMsg)
+	}
+	if !strings.Contains(out, "list detail: the log path per issue is the newest session log in ") {
+		t.Fatalf("the -v flag must keep the stdout detail lines:\n%s", out)
+	}
+	if !strings.Contains(trace, "queue: list: verbose") {
+		t.Fatalf("`-v` must trace to stderr:\n%s", trace)
+	}
+	if !strings.Contains(trace, "queue: list: done — ") {
+		t.Fatalf("the trace must end with the summary:\n%s", trace)
 	}
 }
 

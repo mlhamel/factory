@@ -68,6 +68,10 @@ type Env struct {
 	Labels             Labels
 	Progress           io.Writer
 	Verbose            bool
+	// TraceOut receives the live -v trace (steps, gh calls, disk
+	// reads); nil disables it.
+	TraceOut io.Writer
+	trace    *vtrace
 
 	branchOnce  sync.Once
 	branchValue string

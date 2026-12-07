@@ -50,8 +50,9 @@ func runSetup(e *queue.Env, args []string) (string, string, int) {
 			opts.NoInstall = true
 			continue
 		}
-		if a == "--verbose" {
+		if a == "--verbose" || a == "-v" {
 			e.Verbose = true
+			e.TraceOut = os.Stderr
 			continue
 		}
 		if a == "--tooling-repo" {
@@ -105,6 +106,7 @@ func runTriage(e *queue.Env, args []string, self string) (string, string, int) {
 	}
 	if flags.verbose {
 		e.Verbose = true
+		e.TraceOut = os.Stderr
 	}
 	tag := e.ContextLine() + "\n"
 	live := e.Progress == nil
@@ -164,6 +166,7 @@ func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
 		}
 		if flags.verbose {
 			e.Verbose = true
+			e.TraceOut = os.Stderr
 		}
 		rest = stripped
 		tag = e.ContextLine() + "\n"
@@ -282,14 +285,15 @@ type targetFlags struct {
 }
 
 // parseTargetArgs strips the --repo/--dir pointers and the --verbose
-// switch from the command line, taking `--flag value` or
-// `--flag=value` forms; a bare flag without a value is an error.
+// switch (-v or --verbose) from the command line, taking
+// `--flag value` or `--flag=value` forms; a bare flag without a value
+// is an error.
 func parseTargetArgs(args []string) (targetFlags, []string, error) {
 	var f targetFlags
 	rest := make([]string, 0, len(args))
 	for i := 0; i < len(args); i++ {
 		a := args[i]
-		if a == "--verbose" {
+		if a == "--verbose" || a == "-v" {
 			f.verbose = true
 			continue
 		}

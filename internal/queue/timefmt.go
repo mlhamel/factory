@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -43,13 +44,15 @@ func isoToDisplay(iso string) string {
 }
 
 func newestLogInDir(e *Env, n string) string {
-	matches, _ := filepath.Glob(filepath.Join(e.LogDir, "issue-"+n+"-*.log"))
+	pattern := filepath.Join(e.LogDir, "issue-"+n+"-*.log")
+	matches, _ := filepath.Glob(pattern)
 	best := ""
 	for _, f := range matches {
 		if info, err := os.Stat(f); err == nil && info.Mode().IsRegular() {
 			best = f
 		}
 	}
+	e.trace.disk(fmt.Sprintf("%d logs matching %s", len(matches), pattern))
 	return best
 }
 
