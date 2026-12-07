@@ -48,7 +48,7 @@ opencode/
 │   ├── session-nudger.js
 │   └── cloud-fallback.js
 ├── install.sh                 # Deploy: symlink into ~/.config/opencode
-├── setup-director.sh          # Optional: install Director binary + wire opencode
+├── setup-director.sh          # Optional: install Director binary
 ├── setup-ollama.sh            # Optional: install ollama gateway + pull pinned models
 ├── web.sh                     # Web UI: run / install / status / uninstall (see docs/web-ui.md)
 ├── gh-app.sh                  # GitHub App (host): install / status / uninstall (see docs/github-app-opencode.md)
@@ -91,7 +91,7 @@ dependencies are machine-local:
 | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `/bless`, `/new`, `@ask`, `@review`                          | nothing extra                                                                                                                                           | fully portable                                                                                                                                                                            |
 | `/diagrams` + `@diagrams`                                    | `mmdc` (mermaid-cli) for the render check; diagrams degrade to syntax-unchecked edits without it                                                        | edits still apply; render verification skipped                                                                                                                                            |
-| `/director-adopt`, `/director-complete`, `/director-handoff` | the [`director`](https://github.com/mlhamel/director) binary (`plugins/director.js` is its managed shim)                                                | commands fail; plugin no-ops harmlessly                                                                                                                                                   |
+| `/director-adopt`, `/director-complete`, `/director-handoff` | the [`director`](https://github.com/mlhamel/director) binary (`plugins/director.js` is the repo-maintained shim, not the installer's managed artifact)  | commands fail; plugin no-ops harmlessly                                                                                                                                                   |
 | `/session-handoff` + `plugins/session-logger.js`             | an Obsidian vault with `log_session.py` under `.opencode/skills/decision-log/`; set `OBSIDIAN_VAULT` if the vault isn't at `~/Dropbox/obsidian/general` | command fails; plugin silently no-ops outside the vault                                                                                                                                   |
 | `/progress`                                                  | `jq` (shipped via the Aptfile) to trim `opencode api` output                                                                                            | command replies it cannot report progress                                                                                                                                                 |
 | every model call (default, title agent, agents)              | the ollama gateway at `localhost:11434` with the models pinned in `opencode.json`                                                                       | requests fail — run `setup-ollama.sh`; if the cloud tier is unreachable mid-session, `plugins/cloud-fallback.js` switches to local `qwen3:4b` and switches back when the gateway recovers |
@@ -99,9 +99,12 @@ dependencies are machine-local:
 ### Director setup
 
 `setup-director.sh` installs the Director binary from
-[mlhamel/director](https://github.com/mlhamel/director) and wires it
-into opencode (`director install --opencode`). Idempotent — an existing
-healthy install is detected and skipped. Set `SKIP_DIRECTOR=1` to skip.
+[mlhamel/director](https://github.com/mlhamel/director). Idempotent — an
+existing healthy install is detected and skipped. Set `SKIP_DIRECTOR=1`
+to skip. The opencode side — `plugins/director.js` and
+`commands/director-*.md` — ships with this repo; the installer's
+`director install --opencode` is deliberately not run so its managed
+artifacts can never clobber the maintained copies.
 
 ```bash
 ./setup-director.sh

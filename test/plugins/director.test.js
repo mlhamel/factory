@@ -341,7 +341,7 @@ describe("fallback resolution", () => {
   });
 });
 
-describe("managed file", () => {
+describe("repo-owned plugin source", () => {
   test("the plugin source still carries the V2 stopgap marker and no hardcoded home path", () => {
     const src = fs.readFileSync(
       new URL("../../opencode/plugins/director.js", import.meta.url),

@@ -1,9 +1,8 @@
-// Director OpenCode plugin (_managedBy: director — do not edit; managed by `director install --opencode`).
+// Director OpenCode plugin — repo-owned; do NOT run `director install --opencode`, the installer's managed artifact would clobber this file.
 //
 // ⚠ V2 STOPGAP PORT: upstream director (≤ v1.16.0) still embeds the OpenCode
 // V1 plugin API, which OpenCode v2 refuses to load. This file is a local
-// port to the V2 plugin API so the integration keeps working; the next
-// `director install --opencode` will overwrite it once upstream ships V2.
+// port to the V2 plugin API so the integration keeps working.
 //
 // The "V2 STOPGAP PORT" marker above is load-bearing: the test suite asserts
 // it is present, so a silent replacement of this file by `director install

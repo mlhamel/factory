@@ -1431,7 +1431,7 @@ case_director_force_reinstall() {
   check_rc 0 "${rc}" "FORCE_DIRECTOR reinstall exits 0"
   check_contains "${CASE_HOME}/out.log" "FORCE_DIRECTOR=1" "force message"
   check_contains "${STUB_LOG}" "fake-director-installer args: --version ${DIRECTOR_PIN}" "installer receives the pinned version"
-  check_contains "${STUB_LOG}" "director install --opencode" "wires opencode after reinstall"
+  check_not_contains "${STUB_LOG}" "install --opencode" "no installer opencode wiring on reinstall"
   check_contains "${CASE_HOME}/out.log" "Director is set up" "setup completes"
   finish_case
 }
@@ -1445,7 +1445,7 @@ case_director_fresh() {
   local rc=$?
   check_rc 0 "${rc}" "fresh install exits 0"
   check_contains "${STUB_LOG}" "fake-director-installer args: --version ${DIRECTOR_PIN}" "installer receives the pinned version"
-  check_contains "${STUB_LOG}" "director install --opencode" "wires opencode"
+  check_not_contains "${STUB_LOG}" "install --opencode" "leaves the opencode wiring to the repo"
   check_contains "${CASE_HOME}/out.log" "Director is set up" "setup message"
   finish_case
 }
