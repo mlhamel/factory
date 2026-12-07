@@ -9,8 +9,6 @@ import (
 	"time"
 )
 
-// rollupNow anchors every rollup test to a fixed clock so the 7-day
-// windows are stable.
 var rollupNow = time.Date(2026, 12, 7, 6, 0, 0, 0, time.UTC)
 
 func rollupWriteLog(t *testing.T, e *Env, lines ...string) {
@@ -36,7 +34,6 @@ func rollupLine(t time.Time, repo string, issue int, tokIn, tokOut, durS any, ou
 		rollupNum(durS), outcome)
 }
 
-// rollupNum renders a JSON number or the bare null.
 func rollupNum(v any) string {
 	if v == nil {
 		return "null"
@@ -89,29 +86,36 @@ func TestRollupEmptyFileQuiet(t *testing.T) {
 	}
 }
 
-// TestRollupPerRepoTableAndTimeouts is the end-to-end fixture: five
-// repos across the two windows, a mix of known and unknown tokens,
-// timeout outcomes, one malformed and one undated line.
+func TestRollupUndatedOnlyQuiet(t *testing.T) {
+	e := &Env{Root: t.TempDir()}
+	t.Setenv("QUEUE_COST_FILE", "")
+	rollupWriteLog(t, e, `{"repo":"mlhamel/zeta","outcome":"pr"}`)
+	out, err := runRollup(e, rollupNow)
+	if err != nil {
+		t.Fatalf("undated-only log should not die: %v", err)
+	}
+	want := fmt.Sprintf(
+		"no cost entries in the last 14 days in %s (1 line(s) read, 1 undated skipped)",
+		filepath.Join(e.Root, "costs.jsonl"))
+	if !strings.Contains(out, want) {
+		t.Fatalf("undated-only output:\nwant fragment: %q\ngot:\n%s", want, out)
+	}
+}
+
 func TestRollupPerRepoTableAndTimeouts(t *testing.T) {
 	e := &Env{Root: t.TempDir()}
 	t.Setenv("QUEUE_COST_FILE", "")
 	rollupWriteLog(t, e,
-		// last 7 days: two alpha sessions, one with tokens, one without
 		rollupLine(rollupNow.Add(-24*time.Hour), "mlhamel/alpha", 300, 1000, 500, 300, "pr"),
 		rollupLine(rollupNow.Add(-48*time.Hour), "mlhamel/alpha", 299, nil, nil, 600, "timeout"),
-		// gamma: unknown tokens, timeout, count-basis trend
 		rollupLine(rollupNow.Add(-12*time.Hour), "mlhamel/gamma", 260, nil, nil, 300, "timeout"),
-		// beta: timeout (tokens known) plus a plain session
 		rollupLine(rollupNow.Add(-72*time.Hour), "mlhamel/beta", 280, 800, nil, 120, "timeout"),
 		rollupLine(rollupNow.Add(-96*time.Hour), "mlhamel/beta", 279, 1200, 0, 240, "pr"),
-		// epsilon: same token spend on both sides → flat (tok)
 		rollupLine(rollupNow.Add(-18*time.Hour), "mlhamel/epsilon", 250, 100, 0, 60, "pr"),
 		rollupLine(rollupNow.Add(-8*24*time.Hour), "mlhamel/epsilon", 240, 100, 0, 60, "pr"),
-		// prev week: alpha up (tok), beta up (dur), delta prev-only
 		rollupLine(rollupNow.Add(-8*24*time.Hour), "mlhamel/alpha", 290, 1000, 0, 1000, "pr"),
 		rollupLine(rollupNow.Add(-9*24*time.Hour), "mlhamel/beta", 270, nil, nil, 200, "timeout"),
 		rollupLine(rollupNow.Add(-10*24*time.Hour), "mlhamel/delta", 230, 5000, 0, 100, "pr"),
-		// noise: malformed and undated lines, never fatal
 		"not json at all",
 		`{"repo":"mlhamel/zeta","outcome":"pr"}`,
 	)
@@ -121,25 +125,16 @@ func TestRollupPerRepoTableAndTimeouts(t *testing.T) {
 	}
 
 	wants := []string{
-		// header with the fixed clock
 		"rollup of 7-day cost windows ending 2026-12-07 06:00 UTC",
-		// alpha: cur tok 1.5k, dur 15m, 2 sessions, 1 prev, up on tokens
 		"mlhamel/alpha", "1.5k", "15m", "up (tok)",
-		// beta: cur tok 2.0k, dur 6m, up on duration (prev has no tokens)
 		"mlhamel/beta", "2.0k", "6m", "up (dur)",
-		// delta: prev-only → down on bare session counts
 		"mlhamel/delta", "n/a", "down (count)",
-		// epsilon: flat on tokens
 		"mlhamel/epsilon", "flat (tok)",
-		// gamma: unknown tokens → count basis, no prev → up
 		"mlhamel/gamma", "up (count)",
-		// timeout section: counted by outcome, spend only where known,
-		// unknown-token rows degrade
 		"timeout-killed sessions (7d): 3 · spend where tokens known: 800",
 		"mlhamel/beta #280 — 2m, 800",
 		"mlhamel/alpha #299 — 10m, tok unknown",
 		"mlhamel/gamma #260 — 5m, tok unknown",
-		// footer: source and skipped lines stay visible
 		"12 line(s) read · 1 malformed skipped · 1 undated skipped",
 	}
 	for _, frag := range wants {
@@ -148,8 +143,6 @@ func TestRollupPerRepoTableAndTimeouts(t *testing.T) {
 		}
 	}
 
-	// per-row columns check with whitespace normalized: tok, dur,
-	// sessions, prev, trend
 	for _, tc := range []struct{ repo, cols string }{
 		{"mlhamel/alpha", "mlhamel/alpha 1.5k 15m 2 1 up (tok)"},
 		{"mlhamel/beta", "mlhamel/beta 2.0k 6m 2 1 up (dur)"},
@@ -164,7 +157,6 @@ func TestRollupPerRepoTableAndTimeouts(t *testing.T) {
 	}
 }
 
-// rollupRow returns the whitespace-normalized table row for repo.
 func rollupRow(out, repo string) string {
 	for _, line := range strings.Split(out, "\n") {
 		if strings.HasPrefix(strings.TrimSpace(line), repo) {
@@ -194,7 +186,6 @@ func TestRollupCostFileOverride(t *testing.T) {
 	if !strings.Contains(out, "source: "+path) {
 		t.Fatalf("footer must name the override path:\n%s", out)
 	}
-	// nothing in the state root was touched
 	if _, err := os.Stat(filepath.Join(e.Root, "costs.jsonl")); !os.IsNotExist(err) {
 		t.Fatalf("default log should not exist under the state root: %v", err)
 	}
@@ -244,6 +235,23 @@ func TestRollupFormatHelpers(t *testing.T) {
 	}
 }
 
+func TestRollupTokenParsing(t *testing.T) {
+	cases := map[string]int64{
+		"":                 0,
+		"   ":              0,
+		" 833 ":            833,
+		"1000":             1000,
+		"not-a-number":     0,
+		"-5":               0,
+		"9007199254740993": 9007199254740993,
+	}
+	for in, want := range cases {
+		if got := rollupParseInt(in); got != want {
+			t.Fatalf("rollupParseInt(%q) = %d, want %d", in, got, want)
+		}
+	}
+}
+
 func TestRollupTrendBoundsAndBases(t *testing.T) {
 	cases := []struct {
 		name string
@@ -256,9 +264,7 @@ func TestRollupTrendBoundsAndBases(t *testing.T) {
 		{"tok up", rollupStats{curSessions: 1, prevSessions: 1, curTokKnown: 1, prevTokKnown: 1, curTok: 2000, prevTok: 1000}, "up (tok)"},
 		{"tok flat within 10%", rollupStats{curSessions: 1, prevSessions: 1, curTokKnown: 1, prevTokKnown: 1, curTok: 1000, prevTok: 1050}, "flat (tok)"},
 		{"tok down", rollupStats{curSessions: 1, prevSessions: 1, curTokKnown: 1, prevTokKnown: 1, curTok: 500, prevTok: 1000}, "down (tok)"},
-		// tokens unknown on one side fall back to duration
 		{"dur up", rollupStats{curSessions: 1, prevSessions: 1, curDurKnown: 1, prevDurKnown: 1, curTokKnown: 1, curDur: 200, prevDur: 100}, "up (dur)"},
-		// prev window has no known basis at all → count fallback
 		{"count fallback", rollupStats{curSessions: 2, prevSessions: 2, curTokKnown: 1}, "flat (count)"},
 	}
 	for _, tc := range cases {

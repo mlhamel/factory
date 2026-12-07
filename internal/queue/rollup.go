@@ -11,12 +11,6 @@ import (
 	"time"
 )
 
-// rollupEntry is one line of the per-session cost log (#291 format:
-// {"time","repo","issue","kind","model","tokens_in","tokens_out",
-// "duration_s","outcome"} in costs.jsonl at the state root,
-// QUEUE_COST_FILE to override). Every numeric field is optional —
-// V1 records tokens as null — so the parser is tolerant and the
-// rollup degrades where they are missing.
 type rollupEntry struct {
 	Time      string       `json:"time"`
 	Repo      string       `json:"repo"`
@@ -31,18 +25,14 @@ type rollupEntry struct {
 
 const rollupWindow = 7 * 24 * time.Hour
 
-// Rollup renders the weekly cost rollup: per-repo spend for the last
-// 7 days with a trend against the week before, plus the
-// timeout-killed sessions. Read-only over the cost log; it never
-// re-parses session transcripts and changes no drain behavior.
 func Rollup(e *Env, args []string) (string, error) {
 	for _, arg := range args {
 		return "", ArgError("rollup", fmt.Sprintf("rollup: unknown argument '%s'", arg))
 	}
+	MigrateLegacy(e)
 	return runRollup(e, time.Now())
 }
 
-// runRollup is Rollup with the clock injected for tests.
 func runRollup(e *Env, now time.Time) (string, error) {
 	path := rollupCostPath(e)
 	entries, skipped, err := rollupParse(path)
@@ -86,6 +76,9 @@ func runRollup(e *Env, now time.Time) (string, error) {
 		if skipped > 0 {
 			fmt.Fprintf(&b, ", %d malformed skipped", skipped)
 		}
+		if undated > 0 {
+			fmt.Fprintf(&b, ", %d undated skipped", undated)
+		}
 		b.WriteString(")\n")
 		return b.String(), nil
 	}
@@ -96,7 +89,6 @@ func runRollup(e *Env, now time.Time) (string, error) {
 	return b.String(), nil
 }
 
-// rollupStats accumulates one repo's numbers across the two windows.
 type rollupStats struct {
 	curSessions  int
 	curTok       int64
@@ -110,8 +102,6 @@ type rollupStats struct {
 	prevDurKnown int
 }
 
-// rollupWindowStats folds one entry into its repo's accumulator for
-// the chosen window (1 = last 7 days, 2 = the week before).
 func rollupWindowStats(stats map[string]*rollupStats, en rollupEntry, which int) {
 	repo := rollupRepo(en)
 	s, ok := stats[repo]
@@ -144,11 +134,6 @@ func rollupWindowStats(stats map[string]*rollupStats, en rollupEntry, which int)
 	}
 }
 
-// rollupTable renders the per-repo block: 7-day token spend and
-// duration, session counts, and the trend against the week before.
-// The trend rides the best basis both windows share — tokens when
-// known-token sessions exist on both sides, else duration, else bare
-// session counts — so unknown-token and sparse logs still trend.
 func rollupTable(b *strings.Builder, stats map[string]*rollupStats) {
 	repos := make([]string, 0, len(stats))
 	for repo, s := range stats {
@@ -183,9 +168,6 @@ func rollupTable(b *strings.Builder, stats map[string]*rollupStats) {
 	}
 }
 
-// rollupTrend word-compares the windows on the chosen basis: ±10% is
-// flat, everything beyond is up or down. It is directional (trend,
-// not accounting) on purpose.
 func rollupTrend(s *rollupStats) string {
 	basis, cur, prev := "count", float64(s.curSessions), float64(s.prevSessions)
 	if s.curTokKnown > 0 && s.prevTokKnown > 0 {
@@ -205,9 +187,6 @@ func rollupTrend(s *rollupStats) string {
 	}
 }
 
-// rollupTimeouts renders the timeout-killed sessions of the last 7
-// days with their spend where tokens are known; unknown-token rows
-// degrade to a quiet "tok unknown".
 func rollupTimeouts(b *strings.Builder, cur []rollupEntry) {
 	var rows []rollupEntry
 	for _, en := range cur {
@@ -246,9 +225,6 @@ func rollupTimeouts(b *strings.Builder, cur []rollupEntry) {
 	}
 }
 
-// rollupFoot traces what the rollup read: the source log, and the
-// lines it had to skip (malformed JSON or undated entries), so a
-// degraded run stays visible.
 func rollupFoot(b *strings.Builder, path string, read, skipped, undated int) {
 	fmt.Fprintf(b, "\nsource: %s · %d line(s) read", path, read)
 	if skipped > 0 {
@@ -260,9 +236,6 @@ func rollupFoot(b *strings.Builder, path string, read, skipped, undated int) {
 	b.WriteString("\n")
 }
 
-// rollupParse reads the whole cost log tolerantly: malformed JSON
-// lines are counted and skipped, never fatal. A missing file is not
-// an error — the recording half (#291) creates it.
 func rollupParse(path string) ([]rollupEntry, int, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -288,16 +261,11 @@ func rollupParse(path string) ([]rollupEntry, int, error) {
 	return entries, skipped, nil
 }
 
-// rollupCostPath resolves the cost log: QUEUE_COST_FILE overrides,
-// resolved like the other env paths (~ allowed); the default sits in
-// the state root next to the queue data.
 func rollupCostPath(e *Env) string {
 	return pathMaybeHome(os.Getenv("QUEUE_COST_FILE"),
 		filepath.Join(e.Root, "costs.jsonl"))
 }
 
-// rollupTime accepts the RFC3339 stamps the recorder writes and the
-// common fallbacks; anything else is undated.
 func rollupTime(iso string) (time.Time, bool) {
 	for _, layout := range []string{
 		time.RFC3339Nano, time.RFC3339, "2006-01-02T15:04:05", "2006-01-02",
@@ -309,23 +277,20 @@ func rollupTime(iso string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// rollupTokens sums the known token counters; ok is false when the
-// session carries no token data at all (V1 records them as null).
 func rollupTokens(en *rollupEntry) (int64, bool) {
 	if en.TokensIn == nil && en.TokensOut == nil {
 		return 0, false
 	}
 	var sum int64
 	if en.TokensIn != nil {
-		sum += int64(rollupParseNum(string(*en.TokensIn)))
+		sum += rollupParseInt(string(*en.TokensIn))
 	}
 	if en.TokensOut != nil {
-		sum += int64(rollupParseNum(string(*en.TokensOut)))
+		sum += rollupParseInt(string(*en.TokensOut))
 	}
 	return sum, true
 }
 
-// rollupDuration returns duration_s in seconds when known.
 func rollupDuration(en *rollupEntry) (float64, bool) {
 	if en.DurationS == nil {
 		return 0, false
@@ -335,6 +300,14 @@ func rollupDuration(en *rollupEntry) (float64, bool) {
 
 func rollupParseNum(raw string) float64 {
 	n, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}
+
+func rollupParseInt(raw string) int64 {
+	n, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
 	if err != nil || n < 0 {
 		return 0
 	}
@@ -394,8 +367,6 @@ func rollupLess(a, b rollupEntry) bool {
 	return rollupLabel(a) < rollupLabel(b)
 }
 
-// rollupLabel names a session as "repo #issue", dropping the issue
-// when the log does not carry one.
 func rollupLabel(en rollupEntry) string {
 	label := rollupRepo(en)
 	if en.Issue > 0 {
