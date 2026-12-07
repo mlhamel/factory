@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/mlhamel/factory/internal/queue"
@@ -250,6 +252,217 @@ func TestTriageRejectsUnknownArgs(t *testing.T) {
 	if !strings.Contains(err.Error(), `unknown argument "--force"`) {
 		t.Errorf("err:\n%v", err)
 	}
+
+	out, err = Issues(e, []string{"--dry-run", "--force"})
+	if err == nil || !strings.Contains(err.Error(), `unknown argument "--force"`) {
+		t.Errorf("--dry-run must not launder --force: %v %s", err, out)
+	}
+}
+
+func writeCallerWorkflow(t *testing.T, home, cron string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(home, ".github", "workflows"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := "on:\n  workflow_dispatch:\n"
+	if cron != "" {
+		body = "on:\n  schedule:\n    - cron: \"" + cron + "\" # Monday 13:00 UTC = 08:00 Montréal\n"
+	}
+	if err := os.WriteFile(filepath.Join(home, ".github", "workflows", "triage.yml"),
+		[]byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func dryRunZeroWrites(t *testing.T) {
+	t.Helper()
+	if _, serr := os.Stat(os.Getenv("STUB_OPENCODE_LOG")); !os.IsNotExist(serr) {
+		t.Errorf("a dry run must not launch a session: %v", serr)
+	}
+	if _, serr := os.Stat(os.Getenv("TRIAGE_STUB_WORK")); !os.IsNotExist(serr) {
+		t.Errorf("a dry run must not prepare the session work dir: %v", serr)
+	}
+	for _, line := range strings.Split(envLog(t, "GH_STUB_LOG"), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if !strings.HasPrefix(line, "gh issue list ") && !strings.HasPrefix(line, "gh issue view ") {
+			t.Errorf("every dry-run gh call must be a read, got: %s", line)
+		}
+	}
+}
+
+func TestTriageDryRunScheduleDueAndPile(t *testing.T) {
+	e, _ := triageEnv(t)
+	writeCallerWorkflow(t, e.RepoDir, "0 13 * * 1")
+
+	out, err := Issues(e, []string{"--dry-run"})
+	if err != nil {
+		t.Fatalf("Issues: %v", err)
+	}
+	if !strings.Contains(out, `triage-dry: schedule cron "0 13 * * 1" — next Mon `) {
+		t.Errorf("out missing the schedule line:\n%s", out)
+	}
+	m := regexp.MustCompile(`next Mon (\d{4}-\d{2}-\d{2}) (\d{2}):(\d{2}) UTC`).FindStringSubmatch(out)
+	if m == nil {
+		t.Fatalf("out missing the projected date:\n%s", out)
+	}
+	next, perr := time.Parse("2006-01-02 15:04", m[1]+" "+m[2]+":"+m[3])
+	if perr != nil {
+		t.Fatalf("projected date %q %q: %v", m[1], m[2], perr)
+	}
+	now := time.Now().UTC()
+	if next.Weekday() != time.Monday || next.Hour() != 13 || next.Minute() != 0 {
+		t.Errorf("projection is not Monday 13:00 UTC: %s", next)
+	}
+	if !next.After(now) || next.After(now.Add(8*24*time.Hour)) {
+		t.Errorf("projection %s is not strictly after %s within a week", next, now)
+	}
+	if !strings.Contains(out, "triage-dry: due yes — an invocation always runs the pass; the weekly gate is the cron in .github/workflows/triage.yml") {
+		t.Errorf("out missing the due line:\n%s", out)
+	}
+	if !strings.Contains(out, "triage-dry: pile 2 open needs-triage issues") {
+		t.Errorf("out missing the pile line:\n%s", out)
+	}
+	if !strings.Contains(out, "triage-dry: digest none — the standing issue would be created") {
+		t.Errorf("out missing the would-create line:\n%s", out)
+	}
+	if !strings.Contains(out, "triage-dry: ok writes=0 sessions=0") {
+		t.Errorf("out missing the final line:\n%s", out)
+	}
+	dryRunZeroWrites(t)
+}
+
+func TestTriageDryRunScheduleUnknown(t *testing.T) {
+	e, _ := triageEnv(t)
+
+	out, err := Issues(e, []string{"--dry-run"})
+	if err != nil {
+		t.Fatalf("Issues: %v", err)
+	}
+	if !strings.Contains(out, "triage-dry: schedule unknown — .github/workflows/triage.yml is not readable in this checkout") {
+		t.Errorf("out missing the unreadable-workflow line:\n%s", out)
+	}
+
+	writeCallerWorkflow(t, e.RepoDir, "5 4 * * *")
+	out, err = Issues(e, []string{"--dry-run"})
+	if err != nil {
+		t.Fatalf("Issues: %v", err)
+	}
+	if !strings.Contains(out, `triage-dry: schedule unknown — cron "5 4 * * *" is not a single weekly time (m h * * d)`) {
+		t.Errorf("out missing the non-weekly line:\n%s", out)
+	}
+
+	writeCallerWorkflow(t, e.RepoDir, "")
+	out, err = Issues(e, []string{"--dry-run"})
+	if err != nil {
+		t.Fatalf("Issues: %v", err)
+	}
+	if !strings.Contains(out, "triage-dry: schedule unknown — no cron entry in .github/workflows/triage.yml") {
+		t.Errorf("out missing the no-cron line:\n%s", out)
+	}
+
+	writeCallerWorkflow(t, e.RepoDir, "-1 -1 * * -1")
+	out, err = Issues(e, []string{"--dry-run"})
+	if err != nil {
+		t.Fatalf("Issues: %v", err)
+	}
+	if !strings.Contains(out, `triage-dry: schedule unknown — cron "-1 -1 * * -1" is not a single weekly time (m h * * d)`) {
+		t.Errorf("out missing the negative-cron line:\n%s", out)
+	}
+}
+
+func TestTriageDryRunEmptyPile(t *testing.T) {
+	e, data := triageEnv(t)
+	testgh.WriteStubData(t, data, "triage-pile.json", emptyPile)
+
+	out, err := Issues(e, []string{"--dry-run"})
+	if err != nil {
+		t.Fatalf("Issues: %v", err)
+	}
+	if !strings.Contains(out, "triage-dry: no open needs-triage issues — nothing to digest") {
+		t.Errorf("out:\n%s", out)
+	}
+	if strings.Contains(out, "triage-dry: digest") {
+		t.Errorf("an empty pile must skip the digest search:\n%s", out)
+	}
+	if !strings.Contains(out, "triage-dry: ok writes=0 sessions=0") {
+		t.Errorf("out missing the final line:\n%s", out)
+	}
+	if strings.Contains(envLog(t, "GH_STUB_LOG"), "--search") {
+		t.Errorf("the empty pile must not touch the digest issue")
+	}
+	dryRunZeroWrites(t)
+}
+
+func TestTriageDryRunDigestAbsentWritesNothing(t *testing.T) {
+	e, _ := triageEnv(t)
+
+	out, err := Issues(e, []string{"--dry-run"})
+	if err != nil {
+		t.Fatalf("Issues: %v", err)
+	}
+	if !strings.Contains(out, "triage-dry: digest none — the standing issue would be created") {
+		t.Errorf("out:\n%s", out)
+	}
+	gh := envLog(t, "GH_STUB_LOG")
+	if strings.Contains(gh, "issue create") || strings.Contains(gh, "issue comment") {
+		t.Errorf("a dry run must not write to GitHub:\n%s", gh)
+	}
+	dryRunZeroWrites(t)
+}
+
+func TestTriageDryRunDigestStanding(t *testing.T) {
+	e, data := triageEnv(t)
+	t.Setenv("GH_STUB_TRIAGE_DIGEST", "300")
+	testgh.WriteStubData(t, data, "body-300",
+		`{"body": "<!-- factory-triage-digest --> standing home", "updatedAt": "2026-12-06T13:00:00Z"}`)
+
+	out, err := Issues(e, []string{"--dry-run"})
+	if err != nil {
+		t.Fatalf("Issues: %v", err)
+	}
+	if !strings.Contains(out, "triage-dry: digest #300 standing (updated 2026-12-06T13:00:00Z) — the pass comment would be posted there") {
+		t.Errorf("out:\n%s", out)
+	}
+	if strings.Contains(out, "digest-corrupt") || strings.Contains(out, "digest-multiple") {
+		t.Errorf("out over-reports the digest state:\n%s", out)
+	}
+	dryRunZeroWrites(t)
+}
+
+func TestTriageDryRunDigestCorrupt(t *testing.T) {
+	e, data := triageEnv(t)
+	t.Setenv("GH_STUB_TRIAGE_DIGEST", "300")
+	testgh.WriteStubData(t, data, "body-300",
+		`{"body": "the marker is gone", "updatedAt": "2026-12-06T13:00:00Z"}`)
+
+	out, err := Issues(e, []string{"--dry-run"})
+	if err != nil {
+		t.Fatalf("Issues: %v", err)
+	}
+	if !strings.Contains(out, "triage-dry: digest-corrupt #300 — the body lost the factory-triage-digest marker; the next real pass would create a duplicate") {
+		t.Errorf("out:\n%s", out)
+	}
+	dryRunZeroWrites(t)
+}
+
+func TestTriageDryRunDigestMultiple(t *testing.T) {
+	e, _ := triageEnv(t)
+	t.Setenv("GH_STUB_TRIAGE_DIGEST", "301 300")
+
+	out, err := Issues(e, []string{"--dry-run"})
+	if err != nil {
+		t.Fatalf("Issues: %v", err)
+	}
+	if !strings.Contains(out, "triage-dry: digest-multiple #300 #301 — more than one issue matches the standing digest; resolve before the next pass") {
+		t.Errorf("out:\n%s", out)
+	}
+	if strings.Contains(envLog(t, "GH_STUB_LOG"), "issue view") {
+		t.Errorf("a multiple match must be reported without probing each issue")
+	}
+	dryRunZeroWrites(t)
 }
 
 func readDigestComment(t *testing.T, e *queue.Env) string {

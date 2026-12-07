@@ -15,7 +15,15 @@ out on a hard preflight failure (target unreachable with the App
 token) or a bad argument.
 
 `factory triage issues` stays the manual trigger for the digest
-itself; the caller workflow owns the weekly cadence.
+itself; the caller workflow owns the weekly cadence. `factory triage
+issues --dry-run` previews that trigger in place: it prints the
+caller workflow's cron and its next fire date, the size of the open
+`needs-triage` pile and the state of the standing digest issue, then
+ends with `triage-dry: ok writes=0 sessions=0` — no session, no
+GitHub writes, script-stable output. It is a different thing from the
+session's own proposal mode: `act=0` in the reusable workflow still
+launches the session and only holds back its writes, while the
+`--dry-run` flag holds back both the session and every write.
 
 ## Usage
 

@@ -107,7 +107,16 @@
 # refined decision-ready scope, and duplicate/stale/oversized flags.
 # The digest proposes only: it never labels, closes, or edits
 # anything. Scheduled runs are the GitHub Action's job (weekly, Monday
-# 13:00 UTC); running this posts the next digest early.
+# 13:00 UTC); running this posts the next digest early. `--dry-run`
+# previews the pass without launching a session and without writing
+# anything to GitHub: the cron schedule and next date read from the
+# caller workflow, the open `needs-triage` pile size, and the state of
+# the standing digest issue (absent — it would be created; standing —
+# the pass comment would be posted there; a body that lost its
+# `factory-triage-digest` marker — the next real pass would create a
+# duplicate; or several title matches — resolve first). Output is
+# script-stable: every line is prefixed `triage-dry: ` and carries no
+# issue titles, ending with `triage-dry: ok writes=0 sessions=0`.
 # install — wire another repo onto that digest: preflights the GitHub
 # App against the target, writes the caller workflow
 # (.github/workflows/triage.yml invoking the factory reusable), sets
@@ -116,9 +125,10 @@
 # block with the exact steps for anything the App token cannot write
 # (workflow files, secrets). Re-runnable: a current caller is skipped.
 # arguments: none
-# flags: --repo owner/repo --dir path — point at another repo or
-#   checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR
-#   overrides)
+# flags: --dry-run (`issues` only) — preview the pass with no session
+#   and no GitHub writes; --repo owner/repo --dir path — point at
+#   another repo or checkout than the cwd (one-off QUEUE_REPO /
+#   QUEUE_REPO_DIR overrides)
 # verbose: --verbose — add detail lines (paths, checks, counts)
 #   tracing what this command did; plain output is unchanged without
 #   it
