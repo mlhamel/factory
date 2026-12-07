@@ -49,6 +49,7 @@ func List(e *Env) (string, error) {
 		label, role, emoji string
 	}{
 		{e.Labels.Working, "working", "🔄"},
+		{e.Labels.Ready, "ready", "🟢"},
 		{e.Labels.Done, "done", "✅"},
 		{e.Labels.NeedsHuman, "human", "❌"},
 	}
@@ -97,6 +98,8 @@ func listRow(e *Env, repo, label, role, emoji, n, title string) string {
 		fmt.Fprintf(&b, "    %s since %s · done %s · %s · log %s\n", emoji, since, doneSince(e, repo, n), prog, orEmpty(logFile, "-"))
 	case "human":
 		fmt.Fprintf(&b, "    %s since %s · broken %s · %s · log %s\n", emoji, since, brokenSince(e, repo, n), prog, orEmpty(logFile, "-"))
+	case "ready":
+		fmt.Fprintf(&b, "    %s armed %s · %s · log %s\n", emoji, readySince(e, repo, n), prog, orEmpty(logFile, "-"))
 	}
 	return b.String()
 }
@@ -154,6 +157,16 @@ func brokenSince(e *Env, repo, n string) string {
 			e.trace.disk("stat " + logFile)
 			return info.ModTime().UTC().Format("2006-01-02 15:04")
 		}
+	}
+	return "unknown"
+}
+
+func readySince(e *Env, repo, n string) string {
+	events := GhQuery(e, "api", "repos/"+repo+"/issues/"+n+"/timeline", "--paginate",
+		"--jq", jqBrokenAt(e.Labels.Ready))
+	lines := sortLines(events)
+	if len(lines) > 0 && lines[len(lines)-1] != "" {
+		return isoToDisplay(lines[len(lines)-1])
 	}
 	return "unknown"
 }
