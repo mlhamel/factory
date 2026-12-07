@@ -115,10 +115,15 @@ func TestBuildPromptPOReview(t *testing.T) {
 		"Keep a passed-on list while you work",
 		"Every feature the issue puts out of scope and every adjacent idea you notice but set aside",
 		"out of scope / too big / needs a human decision / conflicts with the goal",
-		// Judged against the repo's own goal, never a hardcoded factory goal.
-		"the goal of the repo you are working in as its README + AGENTS.md state it",
+		// Judged against the repo's own goal: explicit goal statement
+		// first, README + AGENTS.md inference as fallback, never hardcoded.
+		"Read the repo's explicit goal statement first",
+		"a ## Goal section (one or two sentences) in its AGENTS.md",
+		"a one-line Goal: near the top of its README.md",
+		"fall back to inferring the goal from that repo's README + AGENTS.md",
 		"factory's goal for factory, the game's goal for second-velocity",
 		"never a hardcoded factory goal",
+		"no central goal list: the goal stays owned by the repo",
 		// Makes sense: triage-labeled agent-task issue, PO-review origin, goal-fit line, dedup, cap.
 		"file a new issue in the same repo from the agent-task template",
 		"WITH zz-triage and no other label",

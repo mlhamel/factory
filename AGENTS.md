@@ -3,6 +3,12 @@
 Rules for agent sessions working in this repo. The global cross-project
 rules live in `opencode/AGENTS.md`; these take precedence here.
 
+## Goal
+
+The factory sets up a machine with the opencode agent toolkit and runs
+the agent task queue — the press that turns filed, `agent-ready` issues
+into reviewed pull requests, one drain pass every five minutes.
+
 ## Go toolchain
 
 `go.mod` requires go 1.26.0. The distro `go` (`/usr/bin/go`, 1.24.x)

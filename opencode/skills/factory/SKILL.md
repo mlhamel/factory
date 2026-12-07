@@ -64,8 +64,9 @@ links to the filed issues and is posted only after they exist;
 the reflection never delays the `agent-working` → `agent-done` swap.
 The same wrap-up runs the PO review: the passed-on list (issue
 out-of-scope items + adjacent ideas, one-line why each) is judged
-against the worked repo's own goal (README + AGENTS.md, never a
-hardcoded factory goal); worthy items become at most 3 `needs-triage`
+against the worked repo's own goal (explicit `## Goal`/`Goal:` statement
+first, else the README + AGENTS.md inference, never a hardcoded factory
+goal); worthy items become at most 3 `needs-triage`
 backlog issues from the agent-task template, marked as PO-review
 origin with the goal-fit line, deduped search-first, while dropped
 ideas and a short goal-fit note on the PR land in the summary's PO
