@@ -7,7 +7,115 @@ entry block exactly as it appears below, and `make changelog`
 Sections are `## YYYY-MM-DD` (local commit date), newest first; entries
 reference the committing hash, newest commit first within a section.
 
+## 2026-12-07
+
+- `ddf2d04` — the PO review reads a queue repo's explicit goal statement before
+  inferring the goal from its README + AGENTS.md: a short `## Goal` section in
+  AGENTS.md or a one-line `Goal:` near the top of the README, owned by the repo,
+  keeps goal-fit verdicts consistent across sessions; the inference stays as the
+  fallback and factory seeds its own `## Goal` in AGENTS.md as the first
+  example.
+
+- `d2f761b` — sync heals borked queue units instead of creating them: the sync
+  compares and rewrites drainer/responder units with the same two substitutions
+  the installer uses (`@FACTORY_ROOT@` and `@SELF_BIN@` → the binary the
+  installed unit itself runs, canonical fallback otherwise), ending the
+  false-positive drift that made every pass rewrite a healthy unit with a raw
+  `@SELF_BIN@` in `ExecStart=` (systemd status=203/EXEC) (#350)
+
+- `29e8b4c` — setup-director.sh installs the Director binary only: it no longer
+  runs `director install --opencode`, whose managed artifacts would clobber the
+  repo-maintained opencode integration (plugins/director.js stopgap port + the
+  director commands). The plugin header now claims repo ownership, and the shell
+  suite asserts the wiring call never happens.
+
+- `03ea679` — `factory queue resume` no longer refuses a healthy OPEN issue: the
+  guard compared the raw `gh --json` state value with lowercase `open`, but gh
+  emits uppercase state values (`"OPEN"`), so every run failed before the
+  needs-human → agent-ready relabel could happen. The compare is now
+  case-insensitive (`strings.EqualFold`), with OPEN/CLOSED regression coverage
+  in resume_test.go.
+
+- `f037190` — the triage setup is now installable: a new
+  `factory triage install --repo owner/name` command preflights the GitHub App
+  and the `gh` version, writes the caller workflow via the contents API
+  (idempotent when already current), seeds the three App secrets and the
+  `QUEUE_MODEL` repo variable, and prints an exact MANUAL block for the gestures
+  the App token cannot make (workflow files, secrets). The `workflow_run` caller
+  now delegates to the new repo-scoped reusable workflow
+  `.github/workflows/triage-reusable.yml`, and the rollout gestures are
+  documented in `docs/triage-rollout.md`.
+
+- `5265e4e` — `factory queue status` and `queue list` accept `-v` as an alias
+  for `--verbose` and, behind it, trace the run live to stderr: each step with
+  its elapsed time, every `gh` invocation with its args, outcome and duration,
+  the disk reads and writes, and an end summary with counts; default output is
+  unchanged (#349)
+
+- `bda3f6c` — `factory queue list` gains an agent-ready section between
+  agent-working and agent-done: the section reuses the shared `gh issue list`
+  query shape and each row reports when the issue was armed into the queue, with
+  its checkbox progress.
+
+## 2026-12-06
+
+- `498d13c` — triage priority labels are now exclusive: when the runner applies
+  a `P1`/`P2`/`P3` label it reads the labels already on the issue and strips
+  every other priority present in the same `gh issue edit` call
+  (`--add-label P2 --remove-label needs-triage --remove-label P1`), never
+  touching a lowercase look-alike or a priority that is not there; the digest
+  line reports the added label and every cleared one, and the per-run refusal of
+  two priorities at once is unchanged.
+
+- `386a945` — triage sessions accept the repo variable `QUEUE_MODEL`: with
+  `OLLAMA_API_KEY` set and an `ollama/…:cloud` pin, the drainer resolves the
+  `:cloud` suffix off the id (same mapping as the eval harness, e.g.
+  `gemma4:cloud` → `gemma4:31b`), ships a generated provider config to the
+  session through `OPENCODE_CONFIG_CONTENT` (the api key referenced as
+  `{env:OLLAMA_API_KEY}`, never written to a file) and passes the resolved id to
+  `-m`; without the key the unpinned id reaches `opencode` unchanged
+
+- `33b5775` — triage: a priority label (P1/P2/P3) now ends the issue's triage —
+  the same `gh issue edit` call also removes `needs-triage`, so an issue the
+  digest ranked stops re-entering next week's pile (the pile is queried on that
+  label). Non-priority labels, comment/edit/split and close are untouched; the
+  applied line reports the clear, ``#N — labeled `P1`, `needs-triage` cleared``.
+
+- `0bf308b` — triage: live feedback during the weekly run — `SessionRun` tees
+  the opencode session transcript to the progress stream (GHA log follows the
+  model step by step), and each applied action prints its `triage: applied` line
+  the moment the `gh` call lands.
+
+- `40bcc7d` — triage: the weekly digest now audits the oldest queue — the prompt
+  orders a close-or-keep action on each of the 8 oldest untouched needs-triage
+  issues, the close body carries the inventory (sub-issues, merged PR or doc,
+  surviving issue), and a stale premise closes per the audit rule instead of
+  only being proposed in the digest.
+
+- `0772537` — triage: allow the generic `wontfix` label on close actions and
+  codify consolidation in the digest prompt — a split parent, a shipped
+  exploration or an expired premise is closed `wontfix` by the weekly run
+  itself, with the rationale in the close body, and children fold as duplicates
+  of the survivor instead of waiting on a human decision.
+
+- `622b832` — triage: the close action passes `--reason "not planned"` (space)
+  instead of `not_planned`, which `gh issue close` rejects — every triage close
+  had been exiting 1 deterministically, stopping the run right after its first
+  close attempt.
+
+- `07aceab` — queue: GhApp errors now carry the gh helper's stderr (wrapped with
+  %w, so errors.As still reaches the \*exec.ExitError) — the triage digest's
+  "stopped after" line shows the real reason (e.g. an HTTP 403 from the App)
+  instead of the bare "exit status 1", which is how run 47573126521 lost its
+  close failure.
+
 ## 2026-12-05
+
+- `4ee4ce6` — conflict sessions announce themselves on GitHub: the drainer
+  comments on the queue PR at launch, swaps the closing issue from `agent-done`
+  to `agent-working`, posts a scoped `oc-tokens` usage report when the session
+  finishes clean and restores `agent-done`; failures keep the needs-human path,
+  and `oc-tokens --title` scopes a report to one session title
 
 - `78d6c1f` — the seven repo/dir targeting tests pin the drainer-exported
   `QUEUE_REPO`/`QUEUE_REPO_DIR`, so a direct `go test` subset passes inside a
