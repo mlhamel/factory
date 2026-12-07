@@ -218,7 +218,12 @@ needs-triage` with the agent-task template, stating the friction,
    `needs-triage` backlog issues, with the dropped ideas and a short
    goal-fit note recorded in the summary's PO section; it never
    blocks the PR or the label swap (`docs/agent-queue.md`, "PO
-   review"). (If blocked,
+   review"). The list itself is persisted in the issue body as it
+   changes — a `## Passed-on features (PO queue)` section at the end
+   of the body, rewritten with the body-editing discipline — so a
+   timed-out or needs-human session leaves it behind and the resumed
+   session loads it and finishes the PO review instead of starting
+   empty (issue #279; `docs/po-review.md`). (If blocked,
    comment what is missing, swap `agent-working` for `agent-done` at
    PR open — never before; label `needs-human`, stop). Timeout: 1 hour
    (`QUEUE_TIMEOUT_SECONDS`). Output goes to one log file per
