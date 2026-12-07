@@ -15,6 +15,28 @@ if [ "$1" = "issue" ] && [ "$2" = "artifact" ]; then
   if [ -n "$GH_STUB_ARTIFACT_OUT" ]; then echo "$GH_STUB_ARTIFACT_OUT"; fi
   exit ${GH_STUB_ARTIFACT_RC:-0}
 fi
+if [ "$1" = "repo" ]; then
+  if [ "${GH_STUB_REPO_RC:-0}" != "0" ]; then
+    printf 'gh: Could not resolve to a Repository with the name\n' >&2
+    exit "$GH_STUB_REPO_RC"
+  fi
+  printf '%s\n' "${GH_STUB_REPO_VIEW-}"
+  exit 0
+fi
+if [ "$1" = "secret" ]; then
+  if [ "${GH_STUB_SECRET_RC:-0}" != "0" ]; then
+    printf 'gh: the server refused the secret set\n' >&2
+    exit "$GH_STUB_SECRET_RC"
+  fi
+  exit 0
+fi
+if [ "$1" = "variable" ]; then
+  if [ "${GH_STUB_VARIABLE_RC:-0}" != "0" ]; then
+    printf 'gh: the server refused the variable set\n' >&2
+    exit "$GH_STUB_VARIABLE_RC"
+  fi
+  exit 0
+fi
 if [ "$1" = "pr" ]; then
   fields=""
   prog=""
@@ -128,6 +150,22 @@ if [ "$1" = "api" ]; then
     */timeline)
       n="$(printf '%s\n' "$2" | sed -E 's/.*issues\/([0-9]+)\/timeline.*/\1/')"
       cat "${GH_STUB_DATA:?}/timeline-$n" 2>/dev/null
+      ;;
+    */contents/.github/workflows/triage.yml)
+      if [ "$3" = "-X" ]; then
+        if [ "${GH_STUB_PUT_RC:-0}" != "0" ]; then
+          printf 'gh api: the server refused the PUT\n' >&2
+          exit "$GH_STUB_PUT_RC"
+        fi
+        printf '%s\n' '{"content":{"sha":"new-sha"}}'
+        exit 0
+      fi
+      if [ -n "${GH_STUB_CONTENT_JSON:-}" ]; then
+        printf '%s\n' "$GH_STUB_CONTENT_JSON"
+        exit 0
+      fi
+      printf 'gh api: GET /contents/.github/workflows/triage.yml: 404 Not Found\n' >&2
+      exit 1
       ;;
     *)
       prog=""

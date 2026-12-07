@@ -58,7 +58,7 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 	if opts.ToolingRepo == "" {
 		opts.ToolingRepo = defaultToolingRepo
 	}
-	if err := checkGhPrereqs(e); err != nil {
+	if err := checkGhPrereqs(e, "issue artifacts need"); err != nil {
 		return "", "", err
 	}
 	repo, ok := RepoSlug(e)

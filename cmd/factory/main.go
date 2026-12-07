@@ -13,11 +13,11 @@ import (
 
 const topUsage = "usage: factory {setup|queue|triage} [-h|--help]\n" +
 	"       factory setup [--tooling-repo owner/repo] [--no-install]\n" +
-	"       factory triage issues [--help]\n" +
+	"       factory triage {issues|install} [--help]\n" +
 	"       factory queue {run|review|resume|install|status|list|logs|show|uninstall|clean} [--help]\n" +
 	"       factory queue {respond|respond-install|respond-status|respond-uninstall} [--help]\n" +
 	"try 'factory setup --help' to seed a repo with the queue tooling\n" +
-	"try 'factory triage issues --help' for the weekly triage digest\n" +
+	"try 'factory triage --help' for the weekly triage digest\n" +
 	"try 'factory queue --help' for the agent task queue drainer\n"
 
 func dieStderr(err error) string {
@@ -76,7 +76,7 @@ func runSetup(e *queue.Env, args []string) (string, string, int) {
 }
 
 func triageUsage(label string) string {
-	return fmt.Sprintf("usage: %s {issues} [--help]\n", label)
+	return fmt.Sprintf("usage: %s {issues|install} [--help]\n", label)
 }
 
 func runTriage(e *queue.Env, args []string, self string) (string, string, int) {
@@ -88,7 +88,7 @@ func runTriage(e *queue.Env, args []string, self string) (string, string, int) {
 	if verb == "-h" || verb == "--help" {
 		return triageUsage(label), "", 0
 	}
-	if verb != "issues" {
+	if verb != "issues" && verb != "install" {
 		return "", triageUsage(label), 2
 	}
 	for _, a := range args[1:] {
@@ -112,7 +112,12 @@ func runTriage(e *queue.Env, args []string, self string) (string, string, int) {
 		e.Progress = os.Stdout
 	}
 	fmt.Fprint(e.Progress, tag)
-	out, err := triage.Issues(e, rest)
+	var out string
+	if verb == "issues" {
+		out, err = triage.Issues(e, rest)
+	} else {
+		out, err = triage.Install(e, rest)
+	}
 	if err != nil {
 		return "", dieStderr(err), 1
 	}

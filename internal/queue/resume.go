@@ -32,7 +32,7 @@ func Resume(e *Env, args []string) (string, error) {
 	n := rest[0]
 	message := strings.TrimSpace(strings.Join(rest[1:], " "))
 
-	if err := checkGhPrereqs(e); err != nil {
+	if err := checkGhPrereqs(e, "issue artifacts need"); err != nil {
 		return "", err
 	}
 	repo, ok := RepoSlug(e)

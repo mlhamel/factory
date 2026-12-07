@@ -1,0 +1,85 @@
+# Triage rollout
+
+`factory triage install` wires any repo onto the standing triage
+digest: it preflights the GitHub App against the target repo, writes
+the caller workflow `.github/workflows/triage.yml` from the embedded
+template, sets the three secrets the reusable workflow consumes
+(`FACTORY_GITHUB_APP_ID`, `FACTORY_GITHUB_APP_KEY`, `OLLAMA_API_KEY`)
+and the `QUEUE_MODEL` repo variable when the host env resolves one,
+and prints a MANUAL block listing the exact commands for anything the
+App token cannot write — workflow files and secrets are privileged
+writes the app does not get (GH006), so whatever it refuses lands in
+the block for the human to paste as-is. Install is a proposal, not a
+gun: it exits 0 even when every step is refused, and it only errors
+out on a hard preflight failure (target unreachable with the App
+token) or a bad argument.
+
+`factory triage issues` stays the manual trigger for the digest
+itself; the caller workflow owns the weekly cadence.
+
+## Usage
+
+Run it from any checkout of this repo — the binary, the embedded
+template and `docs/` travel together:
+
+    factory triage install --repo owner/repo
+
+`--dir` and `--verbose` work as anywhere. It is idempotent: a caller
+already byte-identical to the template is skipped, a drifted one is
+updated (PUT with the file sha), and the secrets are re-set on every
+run.
+
+Prerequisites:
+
+- the GitHub App is installed on the target repo — the preflight
+  `gh repo view owner/name` only succeeds then (the message points
+  at the app installation when it does not);
+- on the box you run from: `gh >= 2.103` and the `gh-app-token`
+  helper (`make gh-app-install` sets both up);
+- to seed `QUEUE_MODEL`: `QUEUE_MODEL` exported on the host, the same
+  value the queue env resolution produces. Without it the install
+  prints a `skipped` line and the reusable falls back to the
+  opencode default model.
+- secrets sources, in order: `GITHUB_APP_ID` /
+  `GITHUB_APP_KEY` env, else the OpenHands files
+  `~/.config/openhands/github-app.conf` (`GITHUB_APP_ID=` line) and
+  `~/.config/openhands/github-app.pem`; `OLLAMA_API_KEY` env.
+
+## What the install writes
+
+- `.github/workflows/triage.yml` — the weekly cron (Monday 13:00 UTC)
+  plus `workflow_dispatch` with the `act` input; it invokes
+  `mlhamel/factory/.github/workflows/triage-reusable.yml@master` and
+  forwards the three secrets.
+- secret `FACTORY_GITHUB_APP_ID` — the app id the session
+  authenticates as.
+- secret `FACTORY_GITHUB_APP_KEY` — the app private key (PEM).
+- secret `OLLAMA_API_KEY` — the opencode/ollama credentials for the
+  digest run.
+- variable `QUEUE_MODEL` — the model the headless session runs with.
+
+Inside a reusable workflow `github.repository` is the caller's repo,
+so the secrets are passed explicitly per job — that is why the
+template names them instead of `secrets: inherit`.
+
+## The MANUAL block
+
+Whatever `gh` refused (or had no source value for) is printed back as
+an indented block under a `manual steps for <repo>` header, one
+command per line, with a `then: gh workflow run …` tail — copy it
+into a shell after re-checking the values, or paste the parts in the
+browser UI (settings → secrets/actions). Re-run the install
+afterwards; it skips what is already current and stops listing the
+fixed steps.
+
+## Rolling out a repo end to end
+
+1. install the GitHub App on the repo (owner action);
+2. `factory triage install --repo owner/repo`;
+3. apply the MANUAL block, if one was printed;
+4. fire the first digest from the Actions tab (or
+   `gh-app-token gh workflow run triage --repo owner/repo`), with
+   `act=0` for the first dry run — the weekly cron leaves `act`
+   unset, which applies the session's proposed actions;
+5. read the digest on the standing digest issue, decide, then let the
+   Monday cadence carry the repo.

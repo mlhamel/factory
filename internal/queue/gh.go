@@ -39,12 +39,12 @@ func checkPrereqs(e *Env) error {
 	if !lookPath("opencode") {
 		return errors.New("opencode not installed — re-run: make opencode-install")
 	}
-	return checkGhPrereqs(e)
+	return checkGhPrereqs(e, "issue artifacts need")
 }
 
 // checkGhPrereqs is the GitHub-side half of checkPrereqs: what the
 // verbs that only talk to GitHub (resume) need, no opencode required.
-func checkGhPrereqs(e *Env) error {
+func checkGhPrereqs(e *Env, what string) error {
 	if !lookPath("gh") {
 		return errors.New("gh not installed — install it, then re-run: make gh-app-install")
 	}
@@ -54,12 +54,19 @@ func checkGhPrereqs(e *Env) error {
 		if shown == "" {
 			shown = "unknown"
 		}
-		return fmt.Errorf("gh %s is too old — issue artifacts need gh >= %s; upgrade gh, then re-run: make gh-app-install", shown, ghArtifactMin)
+		return fmt.Errorf("gh %s is too old — %s gh >= %s; upgrade gh, then re-run: make gh-app-install", shown, what, ghArtifactMin)
 	}
 	if !executable(e.TokenBin) {
 		return fmt.Errorf("GitHub App helper not found (%s) — re-run: make gh-app-install", e.TokenBin)
 	}
 	return nil
+}
+
+// CheckGhPrereqs is the exported checkGhPrereqs for other packages'
+// GitHub-only verbs, like triage install; what fills the error's needs
+// clause, e.g. "triage install needs".
+func CheckGhPrereqs(e *Env, what string) error {
+	return checkGhPrereqs(e, what)
 }
 
 func ghVersion() string {

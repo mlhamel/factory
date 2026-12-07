@@ -97,9 +97,9 @@
 # @cmd:resume-end
 
 # @cmd:triage-begin
-# usage: factory triage issues
+# usage: factory triage {issues|install}
 #
-# The weekly triage digest (manual run): gathers every open
+# issues — the weekly triage digest (manual run): gathers every open
 # `needs-triage` issue and launches one headless session that posts a
 # single digest comment on the standing digest issue — issues grouped
 # by theme, a ranked top-5 shortlist to decide now, an importance tier
@@ -108,6 +108,13 @@
 # The digest proposes only: it never labels, closes, or edits
 # anything. Scheduled runs are the GitHub Action's job (weekly, Monday
 # 13:00 UTC); running this posts the next digest early.
+# install — wire another repo onto that digest: preflights the GitHub
+# App against the target, writes the caller workflow
+# (.github/workflows/triage.yml invoking the factory reusable), sets
+# the FACTORY_GITHUB_APP_ID, FACTORY_GITHUB_APP_KEY and OLLAMA_API_KEY
+# secrets plus the QUEUE_MODEL repo variable, and prints a MANUAL
+# block with the exact steps for anything the App token cannot write
+# (workflow files, secrets). Re-runnable: a current caller is skipped.
 # arguments: none
 # flags: --repo owner/repo --dir path — point at another repo or
 #   checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR
