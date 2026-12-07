@@ -270,9 +270,13 @@ pile instead of letting it die in the session.
 During the task the session keeps a passed-on list, each item with a
 one-line why (out of scope / too big / needs a human decision /
 conflicts with the goal). At wrap-up it judges each item against the
-goal of the repo it is working in, as stated by that repo's README +
-AGENTS.md — factory's goal for factory, the game's goal for
-second-velocity, never a hardcoded factory goal:
+goal of the repo it is working in. The goal is repo-owned, never a
+drainer-side central list: the session reads the worked repo's explicit
+goal statement first — a `## Goal` section (one or two sentences) in its
+AGENTS.md, or a one-line `Goal:` near the top of its README.md — and
+only when neither exists falls back to inferring the goal from that
+repo's README + AGENTS.md (factory's goal for factory, the game's goal
+for second-velocity), never a hardcoded factory goal:
 
 - makes sense against the goal → a new agent-task-template issue in the
   same repo with `needs-triage` only, marked as coming from the PO

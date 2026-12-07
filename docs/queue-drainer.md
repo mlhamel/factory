@@ -214,7 +214,8 @@ needs-triage` with the agent-task template, stating the friction,
    delays swapping `agent-working` for `agent-done`. The same
    wrap-up runs the PO review: the session's passed-on list (issue
    out-of-scope items + adjacent ideas) is triaged against the worked
-   repo's own goal (README + AGENTS.md) into at most 3
+   repo's own goal — its explicit `## Goal`/`Goal:` statement first,
+   else the README + AGENTS.md inference — into at most 3
    `needs-triage` backlog issues, with the dropped ideas and a short
    goal-fit note recorded in the summary's PO section; it never
    blocks the PR or the label swap (`docs/agent-queue.md`, "PO

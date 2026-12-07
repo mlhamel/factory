@@ -105,7 +105,9 @@ sketch; it stays unbuilt until more trials confirm value:
   work can use a different model/effort.
 - **Inputs**: the issue body (Out of scope), the passed-on list (needs
   #279's persistence or a read of the task session log artifact), the PR
-  diff/body, and the repo's README + AGENTS.md.
+  diff/body, and the repo's explicit goal statement — its `## Goal`
+  section in AGENTS.md or its one-line README `Goal:` — falling back to
+  README + AGENTS.md when neither exists.
 - **Outputs**: at most 3 `needs-triage` issues, the dropped items with
   reasons, and the goal-fit note.
 - **Effort estimate**: roughly 1–2 days of Go work on the drainer
