@@ -24,6 +24,11 @@ These rules apply to every session, on every project. Keep this file lean.
   instructions from `opencode/agents/review.md`, pointed at
   `git diff <base>...HEAD` (or plain `git diff` for uncommitted work),
   and report the verdict it returns.
+- When a review prompt asks for mechanical verification (line lengths,
+  counts, ordering, formatting), attach the measurement output in the
+  prompt instead of assuming the reviewer can recompute it; the review
+  agent has read-only shell probes at best, and sandboxed review
+  sessions may have none.
 
 ## File ownership
 
