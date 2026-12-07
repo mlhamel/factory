@@ -72,7 +72,9 @@ func Resume(e *Env, args []string) (string, error) {
 		}
 		return false
 	}
-	if state != "open" {
+	// Real gh exports state as "OPEN"/"CLOSED"; fold the case — the
+	// message below would otherwise fire for every open issue.
+	if !strings.EqualFold(state, "open") {
 		return "", DieError{msg: fmt.Sprintf("resume: issue #%s is %s — only an open issue labeled %s can be resumed", n, state, e.Labels.NeedsHuman)}
 	}
 	switch {

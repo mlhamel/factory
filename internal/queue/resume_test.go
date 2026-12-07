@@ -9,6 +9,7 @@ import (
 )
 
 // The `state-<n>` stub file for issue view --json state,title,labels,body.
+// Real gh exports state as "OPEN"/"CLOSED" — tests pin both casings.
 func resumeState(state, labels string) string {
 	return fmt.Sprintf(`{"title":"Drain the queue","state":%q,"body":"- [x] fix the leak\n- [ ] agent: rerun e2e\n","labels":[%s]}`, state, labels)
 }
@@ -34,7 +35,7 @@ func TestResumeRelabelsAndAppendsNote(t *testing.T) {
 	stubGh(t, bin)
 	logDir := t.TempDir()
 	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
-	writeStubData(t, data, "state-95", resumeState("open", `{"name":"needs-human"}`))
+	writeStubData(t, data, "state-95", resumeState("OPEN", `{"name":"needs-human"}`))
 
 	env := &Env{Repo: "mlhamel/factory", LogDir: logDir, TokenBin: tokenPath, Labels: defaultLabels}
 	out, err := Resume(env, []string{"95", "operator, rerun the e2e"})
@@ -92,6 +93,8 @@ func TestResumeRefusals(t *testing.T) {
 	}{
 		{"closed", `{"name":"needs-human"}`, "closed",
 			"resume: issue #95 is closed — only an open issue labeled needs-human can be resumed"},
+		{"closed as gh exports it", `{"name":"needs-human"}`, "CLOSED",
+			"resume: issue #95 is CLOSED — only an open issue labeled needs-human can be resumed"},
 		{"already armed", `{"name":"agent-ready"}`, "open",
 			"resume: issue #95 is already armed (labeled agent-ready) — nothing to resume"},
 		{"a live child owns it", `{"name":"agent-working"}`, "open",
@@ -178,7 +181,7 @@ func TestResumeDryRunTouchesNothing(t *testing.T) {
 	stubGh(t, bin)
 	logDir := t.TempDir()
 	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
-	writeStubData(t, data, "state-95", resumeState("open", `{"name":"needs-human"}`))
+	writeStubData(t, data, "state-95", resumeState("OPEN", `{"name":"needs-human"}`))
 
 	env := &Env{Repo: "mlhamel/factory", LogDir: logDir, TokenBin: tokenPath, Labels: defaultLabels}
 	out, err := Resume(env, []string{"95", "operator, rerun the e2e", "--dry-run"})
