@@ -15,16 +15,27 @@ import (
 var statusNow = time.Now
 
 func Status(e *Env) (string, int) {
+	t := e.startTrace("status")
+	defer t.summary()
+	step := time.Now()
 	timer := instanceTimerName(e)
 	service := instanceServiceName(e)
 	legacy := false
-	if _, err := os.Stat(filepath.Join(e.UnitDir, timer)); err != nil {
-		if _, lerr := os.Stat(filepath.Join(e.UnitDir, legacyTimerName)); lerr != nil {
+	timerPath := filepath.Join(e.UnitDir, timer)
+	if _, err := os.Stat(timerPath); err != nil {
+		t.disk("stat " + timerPath + " (missing)")
+		legacyPath := filepath.Join(e.UnitDir, legacyTimerName)
+		if _, lerr := os.Stat(legacyPath); lerr != nil {
+			t.disk("stat " + legacyPath + " (missing)")
+			t.done("units", step)
 			return notInstalledLine + "\n", 0
 		}
+		t.disk("stat " + legacyPath)
 		legacy = true
 		timer = legacyTimerName
 		service = legacyServiceName
+	} else {
+		t.disk("stat " + timerPath)
 	}
 	timerState := "unknown"
 	result := "unknown"
@@ -38,10 +49,13 @@ func Status(e *Env) (string, int) {
 			result = "never ran"
 		}
 	}
+	t.done("units", step)
 	var b strings.Builder
 	fmt.Fprintf(&b, "queue: timer %s, last run %s\n", timerState, result)
 	if e.Verbose {
-		statusVerbose(&b, e, timer, service)
+		step = time.Now()
+		statusVerbose(&b, e, timer, service, t)
+		t.done("detail", step)
 	}
 	if line := passProgressLine(e, timerState); line != "" {
 		b.WriteString(line + "\n")
@@ -50,9 +64,15 @@ func Status(e *Env) (string, int) {
 	if legacy {
 		running, notRunning = legacyRunningLine, legacyNotRunningLine
 	}
+	step = time.Now()
 	countsLine(&b, e)
+	t.done("counts", step)
+	step = time.Now()
 	workingTaskLines(&b, e)
+	t.done("tasks", step)
+	step = time.Now()
 	writePrLines(&b, e)
+	t.done("prs", step)
 	if timerState == "active" {
 		b.WriteString(running + "\n")
 	} else {
@@ -61,7 +81,7 @@ func Status(e *Env) (string, int) {
 	return b.String(), 0
 }
 
-func statusVerbose(b *strings.Builder, e *Env, timer, service string) {
+func statusVerbose(b *strings.Builder, e *Env, timer, service string, t *vtrace) {
 	unit := filepath.Join(e.UnitDir, timer)
 	if cal := onCalendarIn(unit); cal != "" {
 		fmt.Fprintf(b, "queue: status detail: timer unit %s fires on schedule %s\n", unit, cal)
@@ -81,6 +101,7 @@ func statusVerbose(b *strings.Builder, e *Env, timer, service string) {
 			unit = "session log"
 		}
 		fmt.Fprintf(b, "queue: status detail: %d %s in %s\n", n, unit, e.LogDir)
+		t.disk(fmt.Sprintf("%d %s in %s", n, unit, e.LogDir))
 	}
 }
 
@@ -154,6 +175,7 @@ func busySlots(e *Env) int {
 		}
 		f.Close()
 	}
+	e.trace.disk(fmt.Sprintf("%d slot locks probed in %s", e.effectiveMaxParallel(), filepath.Dir(e.slotLockPath(0))))
 	return busy
 }
 

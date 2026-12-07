@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const ghArtifactMin = "2.103.0"
@@ -19,10 +20,14 @@ func jqBrokenAt(label string) string {
 }
 
 func GhApp(e *Env, args ...string) (string, error) {
+	started := time.Now()
 	out, err := runOut(e.TokenBin, append([]string{"gh"}, args...)...)
 	if err != nil {
-		return out, withStderr(err)
+		err = withStderr(err)
+		e.trace.ghLog(args, started, err)
+		return out, err
 	}
+	e.trace.ghLog(args, started, nil)
 	return out, nil
 }
 
@@ -32,7 +37,10 @@ func GhQuery(e *Env, args ...string) string {
 }
 
 func ghAppCombined(e *Env, args ...string) (string, error) {
-	return runCombined(e.TokenBin, append([]string{"gh"}, args...)...)
+	started := time.Now()
+	out, err := runCombined(e.TokenBin, append([]string{"gh"}, args...)...)
+	e.trace.ghLog(args, started, err)
+	return out, err
 }
 
 func checkPrereqs(e *Env) error {

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 )
 
 type DieError struct {
@@ -23,17 +24,25 @@ func Dief(format string, args ...any) error {
 }
 
 func List(e *Env) (string, error) {
+	t := e.startTrace("list")
+	defer t.summary()
+	step := time.Now()
 	if err := checkPrereqs(e); err != nil {
+		t.done("prereqs", step)
 		return "", err
 	}
+	t.done("prereqs", step)
+	step = time.Now()
 	repo := e.Repo
 	if repo == "" {
 		r, ok := RepoSlug(e)
 		if !ok {
+			t.done("repo", step)
 			return "", DieError{msg: "cannot resolve the repo — set QUEUE_REPO or add an origin remote"}
 		}
 		repo = r
 	}
+	t.done("repo", step)
 	var b strings.Builder
 	fmt.Fprintf(&b, "queue list (%s)\n", repo)
 	sections := []struct {
@@ -44,7 +53,9 @@ func List(e *Env) (string, error) {
 		{e.Labels.NeedsHuman, "human", "❌"},
 	}
 	for _, section := range sections {
+		sectionStart := time.Now()
 		b.WriteString(listSection(e, repo, section.label, section.role, section.emoji))
+		t.done(section.role, sectionStart)
 	}
 	if e.Verbose {
 		b.WriteString(fmt.Sprintf("list detail: the log path per issue is the newest session log in %s\n", e.LogDir))
@@ -140,6 +151,7 @@ func brokenSince(e *Env, repo, n string) string {
 	logFile := newestLogInDir(e, n)
 	if logFile != "" {
 		if info, err := os.Stat(logFile); err == nil {
+			e.trace.disk("stat " + logFile)
 			return info.ModTime().UTC().Format("2006-01-02 15:04")
 		}
 	}
