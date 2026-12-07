@@ -92,7 +92,8 @@ actions) and the pickup session's clarification pre-flight
 The two passes are complements; they never merge. The digest does NOT
 run the clarification pass on the issues it refines, on purpose: the
 pass is an interactive pickup protocol — one `Question for the human:`
-comment, a `needs-human` relabel, then it stops and waits — while the
+comment plus the `agent-working → needs-human` relabel, then it stops
+and waits — while the
 digest is a weekly non-interactive run whose only writes are
 `digest.md` and `actions.jsonl`. Making it ask would need new digest
 mechanics (a new action type, a wait loop), not a contract line, and
