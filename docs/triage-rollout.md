@@ -83,3 +83,25 @@ fixed steps.
    unset, which applies the session's proposed actions;
 5. read the digest on the standing digest issue, decide, then let the
    Monday cadence carry the repo.
+
+## Refined issues and ambiguity — the deliberate exclusion
+
+The digest refines bodies before work starts (comment/edit/split
+actions) and the pickup session's clarification pre-flight
+(docs/queue-drainer.md, from #290) judges them when a session arrives.
+The two passes are complements; they never merge. The digest does NOT
+run the clarification pass on the issues it refines, on purpose: the
+pass is an interactive pickup protocol — one `Question for the human:`
+comment, a `needs-human` relabel, then it stops and waits — while the
+digest is a weekly non-interactive run whose only writes are
+`digest.md` and `actions.jsonl`. Making it ask would need new digest
+mechanics (a new action type, a wait loop), not a contract line, and
+would duplicate the judge-at-pickup guarantee with worse timing.
+
+The exclusion stays safe through two contract rules, written into the
+digest session prompt (`internal/triage/triage.go`): a refinement
+never silently resolves ambiguity — where a fork remains it says so
+("unresolved: A vs B — pickup must ask") instead of picking a branch —
+and every pickup re-runs the clarification pre-flight on whatever body
+exists at that moment, so refined issues never bypass the ambiguity
+criteria. Codified for #298.
