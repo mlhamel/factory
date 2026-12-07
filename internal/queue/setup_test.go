@@ -364,6 +364,21 @@ func TestSetupEmbeddedTemplateMirrorsIssueTemplate(t *testing.T) {
 	if string(agentTaskTemplate) != want {
 		t.Fatal("internal/queue/templates/agent-task.md drifted from .github/ISSUE_TEMPLATE/agent-task.md")
 	}
+
+	// The Task comment names the timing methodology for measurement tasks
+	// (#282) — a prompt carrying the method, never /usr/bin/time.
+	for _, w := range []string{
+		"measure timings or counts, name the method",
+		"bash `SECONDS` arithmetic around the run",
+		"Finished 'test' profile",
+		"grep -c",
+		"-- --list",
+		"Never assume `/usr/bin/time`",
+	} {
+		if !strings.Contains(want, w) {
+			t.Errorf(".github/ISSUE_TEMPLATE/agent-task.md missing %q", w)
+		}
+	}
 }
 
 func TestSetupHelpSection(t *testing.T) {

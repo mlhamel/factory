@@ -302,3 +302,36 @@ func TestBuildPromptClarificationPreflight(t *testing.T) {
 		t.Errorf("prompt still carries an unresolved placeholder: %q", got[strings.Index(got, "{{"):strings.Index(got, "{{")+20])
 	}
 }
+
+func TestBuildPromptTimingMethodology(t *testing.T) {
+	env := &Env{Labels: Labels{Ready: "r-ready", Working: "q-working", Done: "q-done", NeedsHuman: "q-human", Triage: "zz-triage"}}
+	got := buildPrompt(env, "acme/widgets", "7", "the issue body")
+
+	// The rule sits with the test-subset rule, before the body-checkbox work.
+	subset := strings.Index(got, "documented test subset")
+	timing := strings.Index(got, "measure timings or counts")
+	checkbox := strings.Index(got, "acceptance-criteria checkboxes")
+	if subset < 0 || timing < 0 || checkbox < 0 || !(subset < timing && timing < checkbox) {
+		t.Fatalf("timing-methodology rule must sit between the test-subset rule and the checkbox rule (subset %d, timing %d, checkbox %d)", subset, timing, checkbox)
+	}
+
+	want := []string{
+		// The method is named, not left to the agent.
+		"the method must be named in the prompt or issue, not left to the agent",
+		// Portable techniques, named per the #282 fix.
+		"bash SECONDS arithmetic around the run",
+		"Finished 'test' profile",
+		"suite counts via grep -c",
+		"-- --list",
+		// /usr/bin/time explicitly avoided, with the observed failure mode.
+		"Never rely on /usr/bin/time",
+		"absent on the drainer host (invocation exits 127)",
+		// An unnamed method falls back to the portable ones, surfacing the choice.
+		"fall back to these portable ones",
+	}
+	for _, w := range want {
+		if !strings.Contains(got, w) {
+			t.Errorf("prompt missing %q", w)
+		}
+	}
+}

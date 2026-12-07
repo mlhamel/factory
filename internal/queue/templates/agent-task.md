@@ -10,7 +10,7 @@ title: ""
 
 ## Task
 
-<!-- What the agent should do, concretely. One task per issue. -->
+<!-- What the agent should do, concretely. One task per issue. If the task asks to measure timings or counts, name the method here: bash `SECONDS` arithmetic around the run, the tool's own summary line (e.g. cargo's `Finished 'test' profile ... in Xs`), suite counts via `grep -c`, totals via `cargo test ... -- --list`. Never assume `/usr/bin/time` — it is absent on the drainer host (exits 127). -->
 
 ## Acceptance criteria
 
