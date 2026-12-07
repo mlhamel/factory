@@ -701,16 +701,21 @@ GH_EOF
 
 # install_queue_units stages one drainer instance exactly the way
 # `factory queue install` renders it: both units come from the repo
-# templates with @FACTORY_ROOT@ replaced by the repo root, and the
-# instance env file carries the QUEUE_REPO_DIR knob that value came
-# from. The slug is arbitrary — sync and status derive it from the
-# staged unit's own name.
+# templates with the same two substitutions the installer applies —
+# @FACTORY_ROOT@ replaced by the repo root, @SELF_BIN@ by the binary
+# the unit runs (issue #255: the installing binary; the default here
+# is ~/.local/bin/factory, where make install puts it; the first
+# argument overrides for per-binary installs like build/factory) — and
+# the instance env file carries the QUEUE_REPO_DIR knob that value
+# came from. The slug is arbitrary — sync and status derive it from
+# the staged unit's own name.
 QUEUE_SLUG="mlhamel--factory"
 
 install_queue_units() {
+  local self="${1:-${HOME}/.local/bin/factory}"
   local dir="${CASE_HOME}/.config/systemd/user"
   mkdir -p "${dir}"
-  sed "s|@FACTORY_ROOT@|${ROOT//&/\\&}|g" "${ROOT}/internal/queue/templates/opencode-queue@.service" > "${dir}/opencode-queue@${QUEUE_SLUG}.service"
+  sed -e "s|@FACTORY_ROOT@|${ROOT//&/\\&}|g" -e "s|@SELF_BIN@|${self//&/\\&}|g" "${ROOT}/internal/queue/templates/opencode-queue@.service" > "${dir}/opencode-queue@${QUEUE_SLUG}.service"
   sed "s|@FACTORY_ROOT@|${ROOT//&/\\&}|g" "${ROOT}/internal/queue/templates/opencode-queue@.timer" > "${dir}/opencode-queue@${QUEUE_SLUG}.timer"
   {
     printf '# EnvironmentFile for systemd unit opencode-queue@%s\n' "${QUEUE_SLUG}"
@@ -3934,6 +3939,79 @@ case_sync_queue_skips() {
   finish_case
 }
 
+case_sync_queue_unit_aligned() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  stub_systemctl
+  # A healthy install resolves BOTH placeholders (issue #255: the unit
+  # runs the installing binary) — like a real `factory queue install
+  # build/factory`. The check must stay quiet about it: with only
+  # @FACTORY_ROOT@ substituted it flagged exactly this unit as drift
+  # and fix-mode rewrote it borked (issue #350).
+  install_queue_units "${ROOT}/build/factory"
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  bash "${ROOT}/sync.sh" --check > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "a healthy per-binary install is aligned"
+  check_not_contains "${CASE_HOME}/out.log" "differs from the repo template" "a fully rendered unit is not reported as drift"
+  check_contains "${CASE_HOME}/out.log" "[queue] aligned: timer active" "the drainer reports aligned"
+  finish_case
+}
+
+case_sync_queue_heals_borked() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  stub_systemctl
+  install_queue_units
+  # What fix-mode sync used to write: only @FACTORY_ROOT@ substituted,
+  # ExecStart left raw (issue #350) — systemd rejects the unit with
+  # status=203/EXEC.
+  sed "s|@FACTORY_ROOT@|${ROOT//&/\\&}|g" "${ROOT}/internal/queue/templates/opencode-queue@.service" > "${CASE_HOME}/.config/systemd/user/opencode-queue@${QUEUE_SLUG}.service"
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "sync heals the borked unit"
+  check_contains "${CASE_HOME}/out.log" "[queue] drift: opencode-queue@${QUEUE_SLUG}.service differs from the repo template" "the borked unit is reported in fix mode"
+  local unit="${CASE_HOME}/.config/systemd/user/opencode-queue@${QUEUE_SLUG}.service"
+  check_contains "${unit}" "ExecStart=${HOME}/.local/bin/factory queue run" "the borked ExecStart is healed to the canonical binary"
+  check_not_contains "${unit}" "@SELF_BIN@" "no raw placeholder survives the heal"
+  bash "${ROOT}/sync.sh" --check > "${CASE_HOME}/out2.log" 2>&1
+  local rc2=$?
+  check_rc 0 "${rc2}" "the healed unit reaches a stable fixpoint"
+  check_not_contains "${CASE_HOME}/out2.log" "differs from the repo template" "the next pass does not flag the healed unit again"
+  finish_case
+}
+
+case_sync_queue_heals_borked_respond() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  stub_systemctl
+  install_queue_units
+  # The responder picked up the same partially substituted unit
+  # (issue #350: raw @SELF_BIN@ in ExecStart → status=203/EXEC); this
+  # is its first test coverage.
+  sed "s|@FACTORY_ROOT@|${ROOT//&/\\&}|g" "${ROOT}/internal/queue/templates/opencode-queue-respond@.service" > "${CASE_HOME}/.config/systemd/user/opencode-queue-respond@${QUEUE_SLUG}.service"
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "sync heals the borked responder unit"
+  check_contains "${CASE_HOME}/out.log" "[queue-respond] drift: opencode-queue-respond@${QUEUE_SLUG}.service differs from the repo template" "the borked responder unit is reported"
+  local unit="${CASE_HOME}/.config/systemd/user/opencode-queue-respond@${QUEUE_SLUG}.service"
+  check_contains "${unit}" "ExecStart=${HOME}/.local/bin/factory queue respond --watch" "the borked ExecStart is healed to the canonical binary"
+  check_not_contains "${unit}" "@SELF_BIN@" "no raw placeholder survives the heal"
+  bash "${ROOT}/sync.sh" --check > "${CASE_HOME}/out2.log" 2>&1
+  local rc2=$?
+  check_rc 0 "${rc2}" "the healed responder unit reaches a stable fixpoint"
+  check_not_contains "${CASE_HOME}/out2.log" "differs from the repo template" "the next pass does not flag the healed responder again"
+  finish_case
+}
+
 case_status_queue_active() {
   new_case
   export GIT_CONFIG_GLOBAL="${CASE_HOME}/.gitconfig"
@@ -4606,6 +4684,9 @@ run_case "sync-queue-unit-outdated" case_sync_queue_unit_outdated
 run_case "sync-queue-down" case_sync_queue_down
 run_case "sync-queue-check-drift" case_sync_queue_check_drift
 run_case "sync-queue-skips" case_sync_queue_skips
+run_case "sync-queue-unit-aligned" case_sync_queue_unit_aligned
+run_case "sync-queue-heals-borked" case_sync_queue_heals_borked
+run_case "sync-queue-heals-borked-respond" case_sync_queue_heals_borked_respond
 run_case "status-queue-active" case_status_queue_active
 run_case "status-queue-absent" case_status_queue_absent
 run_case "status-queue-skips" case_status_queue_skips
