@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// The 14 dispatched verbs; every `<cmd> --help`/`-h` must find a section
+// The 15 dispatched verbs; every `<cmd> --help`/`-h` must find a section
 // in help-cmds.txt and every invalid-arg error must carry the matching
 // usage line.
 var knownVerbs = []string{
@@ -19,6 +19,7 @@ var knownVerbs = []string{
 	"show",
 	"uninstall",
 	"clean",
+	"rollup",
 	"respond",
 	"respond-install",
 	"respond-status",

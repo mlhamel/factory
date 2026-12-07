@@ -12,7 +12,7 @@ import (
 )
 
 func drainUsageLine(label string) string {
-	return "usage: " + label + " {run|review|resume|install|status|list|logs|show|uninstall|clean|respond|respond-install|respond-status|respond-uninstall} [--help]"
+	return "usage: " + label + " {run|review|resume|install|status|list|logs|show|uninstall|clean|rollup|respond|respond-install|respond-status|respond-uninstall} [--help]"
 }
 
 // ctxLine is the command's context line for a test Env with no dir:
