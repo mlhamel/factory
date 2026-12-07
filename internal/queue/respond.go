@@ -296,7 +296,7 @@ The checkout in this session is on the PR head branch (%s, commit %s). Bring it 
 Rules for this session:
 - Resolve each conflict file by file, preserving the intent of both sides — the changes the PR carries and the changes master carries are both real work. Never resolve by deleting one side wholesale.
 - Never push to master, never merge the pull request (merging is the human's action), never rebase and never force-push.
-- Commit the merge with a normal merge message, run the project's tests and linter, then push to %s. Never claim done without verifying.
+- Commit the merge with a normal merge message, run the repo's documented test subset and linter (the full suite is CI's gate), then push to %s. Never claim done without verifying.
 - Load the planning skill if the resolution is non-trivial.
 - When the merge is resolved and pushed, post ONE summary comment on the pull request (gh-app-token gh pr comment %s --body "...") that starts with the exact prefix "queue: conflict: ": which files conflicted, how you resolved each one, what to double-check. It is a summary, not a dump — never paste the session log.
 - A conflict that needs a real design decision (features that truly collide, or files deleted or moved on both sides) is the human's call, not yours: run git merge --abort, post ONE comment on the pull request naming the exact files and the decision needed, then %s. Do not implement a guess, do not silently scope-creep.
@@ -324,7 +324,7 @@ Rules for this session:
 - Diagnose before editing: gh-app-token gh pr checks %s lists the per-check state and gh-app-token gh run view <run-id> --log-failed shows the actual failures. Reproduce the failures locally in the checkout before changing code.
 - Fix minimally: change only what the failing checks need. Do not refactor opportunistically, never rebase and never force-push, never merge the pull request (merging is the human's action).
 - A failure that is not your code — a flaky external service, a missing secret, permissions, an upstream outage — is not yours to fix: post ONE comment on the pull request (gh-app-token gh pr comment %s --body "...") naming the checks and why they are infrastructure-bound, then %s. Do not retry-loop a failing external service.
-- Load the planning skill if the fixes are non-trivial; run the project's tests and linter before pushing; push to %s; never claim done without verifying.
+- Load the planning skill if the fixes are non-trivial; run the repo's documented test subset and linter before pushing (the full suite is CI's gate); push to %s; never claim done without verifying.
 - When the fix is pushed, post ONE summary comment on the pull request (gh-app-token gh pr comment %s --body "...") that starts with the exact prefix "queue: CI-fix: ": which checks failed, what you changed, what re-ran green. It is a summary, not a dump — never paste the session log.
 - If you cannot do the work at all (auth failure, missing branch, broken checkout), still post the one comment with what failed, then %s, and stop. Do not retry-loop.
 `, n, repo, head, sha, head, checks, n, n, needsHumanRule, head, n, needsHumanRule)
