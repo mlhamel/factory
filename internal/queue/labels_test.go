@@ -1,0 +1,193 @@
+package queue
+
+import (
+	"fmt"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// relabelEnv wires the gh stub and returns the env plus the stub data
+// dir, for seeding labels-<n> files — the jq-input shape the view stub
+// feeds to `[.labels[].name]`.
+func relabelEnv(t *testing.T) (*Env, string) {
+	t.Helper()
+	bin := stubPath(t)
+	tokenPath := stubToken(t, bin)
+	data := stubGhData(t)
+	stubGh(t, bin)
+	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
+	return &Env{Repo: "mlhamel/factory", LogDir: t.TempDir(), TokenBin: tokenPath, Labels: defaultLabels}, data
+}
+
+func seedLabels(t *testing.T, data, n string, names ...string) {
+	t.Helper()
+	items := make([]string, len(names))
+	for i, name := range names {
+		items[i] = fmt.Sprintf(`{"name":%q}`, name)
+	}
+	writeStubData(t, data, "labels-"+n, `{"labels":[`+strings.Join(items, ",")+`]}`)
+}
+
+// #325: real gh aborts the whole `issue edit` when a --remove-label
+// names a label the issue does not carry, so a blind combined edit
+// loses its --add-label. RelabelIssue reads the labels first and emits
+// removals only for what is present.
+
+func TestRelabelIssueEmitsOnlyPresentRemovals(t *testing.T) {
+	e, data := relabelEnv(t)
+	seedLabels(t, data, "42", "agent-done", "wontfix")
+
+	if err := RelabelIssue(e, "mlhamel/factory", "42", "agent-working", "agent-done", "needs-human"); err != nil {
+		t.Fatal(err)
+	}
+	gh, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "gh issue edit 42 --repo mlhamel/factory --remove-label agent-done --add-label agent-working"
+	if !containsLine(gh, want) {
+		t.Fatalf("gh log missing %q:\n%s", want, gh)
+	}
+	if strings.Contains(gh, "--remove-label needs-human") {
+		t.Fatalf("the absent removal target is still emitted:\n%s", gh)
+	}
+	if !strings.Contains(gh, "gh issue view 42 --repo mlhamel/factory --json labels") {
+		t.Fatalf("gh log missing the labels read:\n%s", gh)
+	}
+}
+
+func TestRelabelIssueSkipsSelfRemovalAndAbsent(t *testing.T) {
+	e, data := relabelEnv(t)
+	seedLabels(t, data, "42", "agent-working")
+
+	if err := RelabelIssue(e, "mlhamel/factory", "42", "agent-working", "agent-working", "agent-done"); err != nil {
+		t.Fatal(err)
+	}
+	gh, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "gh issue edit 42 --repo mlhamel/factory --add-label agent-working"
+	if !containsLine(gh, want) {
+		t.Fatalf("gh log missing %q:\n%s", want, gh)
+	}
+	for _, banned := range []string{"--remove-label agent-working", "--remove-label agent-done"} {
+		if strings.Contains(gh, banned) {
+			t.Fatalf("label self-removal fired: %q:\n%s", banned, gh)
+		}
+	}
+}
+
+func TestRelabelIssueNoOpWhenNothingToEmit(t *testing.T) {
+	e, data := relabelEnv(t)
+	seedLabels(t, data, "42", "agent-ready")
+
+	if err := RelabelIssue(e, "mlhamel/factory", "42", "", "agent-done"); err != nil {
+		t.Fatal(err)
+	}
+	gh, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(gh, "gh issue edit") {
+		t.Fatalf("nothing to emit but the edit ran:\n%s", gh)
+	}
+}
+
+// The labels read failed — the removals are skipped rather than fired
+// blind, and the add still lands.
+func TestRelabelIssueAddsWhenLabelsUnreadable(t *testing.T) {
+	e, _ := relabelEnv(t)
+
+	if err := RelabelIssue(e, "mlhamel/factory", "42", "agent-working", "agent-ready", "agent-done"); err != nil {
+		t.Fatal(err)
+	}
+	gh, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "gh issue edit 42 --repo mlhamel/factory --add-label agent-working"
+	if !containsLine(gh, want) {
+		t.Fatalf("gh log missing %q:\n%s", want, gh)
+	}
+	if strings.Contains(gh, "--remove-label") {
+		t.Fatalf("unreadable labels still produced removals:\n%s", gh)
+	}
+}
+
+// The crux through the prod helpers: the claim's relabel fires even
+// though agent-ready is off the issue — the add is the invariant, the
+// removal was best effort.
+func TestClaimIssueLandsWorkingWithoutReady(t *testing.T) {
+	e, data := relabelEnv(t)
+	seedLabels(t, data, "42")
+	claimed := filepath.Join(t.TempDir(), "claimed")
+	t.Setenv("GH_STUB_CLAIMED", claimed)
+
+	if err := claimIssue(e, "mlhamel/factory", "42"); err != nil {
+		t.Fatal(err)
+	}
+	gh, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "gh issue edit 42 --repo mlhamel/factory --add-label agent-working"
+	if !containsLine(gh, want) {
+		t.Fatalf("gh log missing %q:\n%s", want, gh)
+	}
+	if strings.Contains(gh, "--remove-label") {
+		t.Fatalf("the absent ready removal fired:\n%s", gh)
+	}
+	raw, err := envLog(t, "GH_STUB_CLAIMED")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsLine(raw, "42") {
+		t.Fatalf("the claim was not detected:\n%s", raw)
+	}
+}
+
+// Same crux on the block path: agent-working is gone and needs-human,
+// the lifecycle invariant, still lands — in one emitted edit, with the
+// best-effort removal dropped instead of aborting the whole edit.
+func TestBlockIssueLandsNeedsHumanWithoutWorking(t *testing.T) {
+	e, data := relabelEnv(t)
+	seedLabels(t, data, "42")
+
+	if err := blockIssue(e, "mlhamel/factory", "42", "ci failed", ""); err != nil {
+		t.Fatal(err)
+	}
+	gh, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "gh issue edit 42 --repo mlhamel/factory --add-label needs-human"
+	if !containsLine(gh, want) {
+		t.Fatalf("gh log missing %q:\n%s", want, gh)
+	}
+	if strings.Contains(gh, "--remove-label") {
+		t.Fatalf("the absent working removal fired:\n%s", gh)
+	}
+	if !strings.Contains(gh, "gh issue comment 42") {
+		t.Fatalf("gh log missing the blocker comment:\n%s", gh)
+	}
+}
+
+// The happy path stays a single combined edit, removals before the add.
+func TestBlockIssueKeepsExactCombinedEdit(t *testing.T) {
+	e, data := relabelEnv(t)
+	seedLabels(t, data, "42", "agent-working")
+
+	if err := blockIssue(e, "mlhamel/factory", "42", "ci failed", ""); err != nil {
+		t.Fatal(err)
+	}
+	gh, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "gh issue edit 42 --repo mlhamel/factory --remove-label agent-working --add-label needs-human"
+	if !containsLine(gh, want) {
+		t.Fatalf("gh log missing %q:\n%s", want, gh)
+	}
+}

@@ -190,20 +190,20 @@ func applyTriageAction(e *queue.Env, repo string, a triageAction, pile map[int][
 	n := strconv.Itoa(a.Issue)
 	switch a.Action {
 	case "label":
-		args := []string{"issue", "edit", n, "--repo", repo, "--add-label", a.Label}
 		appliedLine := fmt.Sprintf("#%d — labeled `%s`", a.Issue, a.Label)
+		var removes []string
 		if triagePriorityLabels[a.Label] {
 			cleared := []string{fmt.Sprintf("`%s` cleared", e.Labels.Triage)}
-			args = append(args, "--remove-label", e.Labels.Triage)
+			removes = append(removes, e.Labels.Triage)
 			for _, l := range pile[a.Issue] {
 				if l != a.Label && triagePriorityLabels[l] {
-					args = append(args, "--remove-label", l)
+					removes = append(removes, l)
 					cleared = append(cleared, fmt.Sprintf("`%s` cleared", l))
 				}
 			}
 			appliedLine = fmt.Sprintf("#%d — labeled `%s`, %s", a.Issue, a.Label, strings.Join(cleared, ", "))
 		}
-		if _, err := queue.GhApp(e, args...); err != nil {
+		if err := queue.RelabelIssue(e, repo, n, a.Label, removes...); err != nil {
 			return "", err
 		}
 		return appliedLine, nil

@@ -559,14 +559,11 @@ func claimIssue(e *Env, repo, n string) error {
 		"--body", "Queue drainer picked this up — an agent session is working it now."); err != nil {
 		return err
 	}
-	_, err := ghFatal(e, "issue", "edit", n, "--repo", repo,
-		"--remove-label", e.Labels.Ready, "--add-label", e.Labels.Working)
-	return err
+	return RelabelIssue(e, repo, n, e.Labels.Working, e.Labels.Ready)
 }
 
 func blockIssue(e *Env, repo, n, reason, note string) error {
-	if _, err := ghFatal(e, "issue", "edit", n, "--repo", repo,
-		"--remove-label", e.Labels.Working, "--add-label", e.Labels.NeedsHuman); err != nil {
+	if err := RelabelIssue(e, repo, n, e.Labels.NeedsHuman, e.Labels.Working); err != nil {
 		return err
 	}
 	body := "Queue drainer: blocked — " + reason

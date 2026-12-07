@@ -12,6 +12,7 @@ import (
 func respondRunSetup(t *testing.T) (*Env, string) {
 	t.Helper()
 	e, data := reviewRunSetup(t)
+	writeStubData(t, data, "labels-42", `{"labels":[{"name":"agent-done"}]}`)
 	base := filepath.Dir(e.ReviewStateFile)
 	e.CIStateFile = filepath.Join(base, "ci-state.json")
 	e.ConflictsStateFile = filepath.Join(base, "conflicts-state.json")
