@@ -192,7 +192,10 @@ loginctl enable-linger <user>` — the install prints the reminder).
    `agent-working` → `needs-human` relabel and stop; fold answered
    questions back into the body (source of truth) with ONE resolution
    comment; clear issues pass in silence; answers revealing distinct
-   parts trigger the split rules. After the pre-flight: the split
+   parts trigger the split rules. The fold here is the fallback for
+   issues relabeled to `agent-ready` by hand; issues returned by
+   `factory queue resume` are folded at resume time (see "Resume a
+   blocked issue" below). After the pre-flight: the split
    check (see `docs/agent-queue.md`, "Splitting large issues"), then
    the dated topic branch, plan first,
    tests + linter, check off each acceptance criterion in the issue as
@@ -658,21 +661,41 @@ something else entirely (label missing). With a message it relabels
 `## Note for the retry (<UTC stamp>, operator)` section carrying the
 message to the END of the issue body — the body, not a comment: the
 retry session's prompt is built from the body, so a comment would go
-unseen. Without a message it only relabels and says so. Like every
-drainer verb the command is pure GitHub-side work: no drain lock, no
-worktree, no checkout — the flip takes effect when the next pass's
-claim sweep reads the label. Either way it leaves ONE audit comment on the
-issue ("relabeled `needs-human` → `agent-ready`; retry note appended
-to the body" / "no retry note (no message given)") and one
+unseen. Without a message it only relabels and says so.
+
+Before the relabel, resume also folds the comment thread: every
+answered clarification round — a `**Question for the human:**`
+comment plus the replies after it that the drainer did not author —
+becomes a `## Clarifications (folded from the comment thread)`
+section at the END of the issue body, every folded comment quoted
+with `>` so folded answers never read as instructions to the retry
+session. Unanswered questions stay on the thread — the retry session
+asks again — and a body that already carries the fold heading is not
+folded twice; if the issue blocks again later, fold any new rounds
+in by hand. A thread that cannot be read does not block the
+resume: the fold is skipped and everything else proceeds.
+
+Like every drainer verb the command is pure GitHub-side work: no
+drain lock, no worktree, no checkout — the flip takes effect when the
+next pass's claim sweep reads the label. Either way it leaves ONE
+audit comment on the issue ("relabeled `needs-human` →
+`agent-ready`; …", where the fold adds "folded the answered
+clarification Q&A into the body" after the relabel clause and a
+message adds "retry note appended to the body" — without one, "no
+retry note (no message given)") and one
 `issue-<N>-<stamp>-resume.log` next to the session logs.
-`--dry-run` prints the plan — what would be relabeled, what note
-would be appended — and writes nothing, not even a log file.
+`--dry-run` prints the plan — the fold preview (if any), what would
+be relabeled, what note would be appended — and writes nothing, not
+even a log file.
 
 For an issue parked by a clarification pre-flight question
 (`docs/agent-queue.md`, "Clarification pre-flight"), `factory queue
-resume` is how the answers return it to the queue: the next pickup
-re-runs the pre-flight, which folds the answers into the body — the
-source of truth — with one resolution comment before any work starts.
+resume` is how the answers return it to the queue: the fold happens
+at resume, so the next pickup's pre-flight re-runs on an
+already-folded body and passes in silence. Issues relabeled by hand
+skip the resume fold; for those the pickup-time pre-flight remains
+the fallback that folds answered rounds into the body before work
+starts.
 
 ## Knobs
 

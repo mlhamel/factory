@@ -212,8 +212,10 @@ func TestResumeDryRunTouchesNothing(t *testing.T) {
 			t.Fatalf("dry-run must only read — unexpected gh call: %s", line)
 		}
 	}
-	if lines != 1 {
-		t.Fatalf("dry-run must make exactly one gh read, got %d:\n%s", lines, ghLog)
+	// Two reads: the issue state plus the comment thread (fold preview) —
+	// still a dry-run, still read-only.
+	if lines != 2 {
+		t.Fatalf("dry-run must make exactly two gh reads, got %d:\n%s", lines, ghLog)
 	}
 	if entries, err := os.ReadDir(logDir); err != nil || len(entries) != 0 {
 		t.Fatalf("dry-run must not write the log dir: %v %v", entries, err)
@@ -291,5 +293,308 @@ func TestAppendNoteToBody(t *testing.T) {
 		if got := appendNoteToBody(c.body, c.note); got != c.want {
 			t.Fatalf("appendNoteToBody(%q, %q):\nwant: %q\ngot:  %q", c.body, c.note, c.want, got)
 		}
+	}
+}
+
+const clarQuestion95 = "**Question for the human:**\n\n1. Auth by token or keychain? A: token — simplest; B: keychain — safer.\n\nI will default to A once answered."
+
+func clarCommentsFixture(entries string) string {
+	return fmt.Sprintf(`{"comments":[%s]}`, entries)
+}
+
+func TestResumeFoldsAnsweredQuestionIntoTheBody(t *testing.T) {
+	bin := stubPath(t)
+	tokenPath := stubToken(t, bin)
+	data := stubGhData(t)
+	stubBin(t, bin, "gh",
+		`if [ "$1" = "issue" ] && [ "$2" = "edit" ]; then
+  prev=""
+  for a in "$@"; do
+    if [ "$prev" = "--body-file" ]; then jq -Rs '{body: ., title: "Drain the queue"}' "$a" > "${GH_STUB_DATA:?}/body-95"; fi
+    prev="$a"
+  done
+fi
+`+ghStubBody)
+	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
+	writeStubData(t, data, "state-95", resumeState("open", `{"name":"needs-human"}`))
+	writeStubData(t, data, "comments-95", clarCommentsFixture(fmt.Sprintf(
+		`{"author":{"login":"mlhamel-factory-agent[bot]"},"body":"Queue drainer picked this up — an agent session is working it now.","createdAt":"2026-12-07T22:00:00Z"},
+{"author":{"login":"mlhamel-factory-agent[bot]"},"body":%q,"createdAt":"2026-12-07T22:05:00Z"},
+{"author":{"login":"mlhamel"},"body":"1. A — token.","createdAt":"2026-12-07T23:00:00Z"}`, clarQuestion95)))
+
+	env := &Env{Repo: "mlhamel/factory", LogDir: t.TempDir(), TokenBin: tokenPath, Labels: defaultLabels}
+	out, err := Resume(env, []string{"95", "operator, go with the fold"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsLine(out, "queue: issue #95: appended the folded clarification Q&A to the end of the body") {
+		t.Fatalf("output missing the fold line:\n%s", out)
+	}
+	if !containsLine(out, "queue: issue #95: appended the operator note to the end of the body") {
+		t.Fatalf("output missing the note line:\n%s", out)
+	}
+
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsLine(ghLog, "gh issue comment 95 --repo mlhamel/factory --body Queue drainer: operator resumed this issue — relabeled needs-human → agent-ready; folded the answered clarification Q&A into the body; retry note appended to the body.") {
+		t.Fatalf("gh log missing the fold-aware audit comment:\n%s", ghLog)
+	}
+
+	payload, err := ghFatal(env, "issue", "view", "95", "--repo", "mlhamel/factory", "--json", "body,title",
+		"--jq", "\"\\(.body // \"\")\\n\\(.title // \"\")\"")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"## Clarifications (folded from the comment thread)",
+		"**Asked (round 1):**",
+		"> **Question for the human:**",
+		"> 1. Auth by token or keychain? A: token — simplest; B: keychain — safer.",
+		"**Reply:**",
+		"> 1. A — token.",
+		"## Note for the retry (",
+		"operator, go with the fold",
+	} {
+		if !strings.Contains(payload, want) {
+			t.Fatalf("the retry session would miss %q:\n%s", want, payload)
+		}
+	}
+	if strings.Count(payload, "## Clarifications") != 1 {
+		t.Fatalf("want exactly one fold section:\n%s", payload)
+	}
+	// The fold lands before the operator note; the note ends the body.
+	if i := strings.Index(payload, "## Clarifications"); i < 0 || i > strings.Index(payload, "## Note for the retry") {
+		t.Fatalf("the fold must come before the retry note:\n%s", payload)
+	}
+	if !strings.HasSuffix(payload, `go with the fold\nDrain the queue"`) {
+		t.Fatalf("the retry note must end the body:\n%s", payload)
+	}
+}
+
+func TestResumeFoldsQuestionWithoutNote(t *testing.T) {
+	bin := stubPath(t)
+	tokenPath := stubToken(t, bin)
+	data := stubGhData(t)
+	stubGh(t, bin)
+	logDir := t.TempDir()
+	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
+	writeStubData(t, data, "state-95", resumeState("open", `{"name":"needs-human"}`))
+	writeStubData(t, data, "comments-95", clarCommentsFixture(fmt.Sprintf(
+		`{"author":{"login":"mlhamel-factory-agent[bot]"},"body":%q,"createdAt":"2026-12-07T22:05:00Z"},
+{"author":{"login":"mlhamel"},"body":"1. A — token.","createdAt":"2026-12-07T23:00:00Z"}`, clarQuestion95)))
+
+	env := &Env{Repo: "mlhamel/factory", LogDir: logDir, TokenBin: tokenPath, Labels: defaultLabels}
+	out, err := Resume(env, []string{"95"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsLine(out, "queue: issue #95: appended the folded clarification Q&A to the end of the body") {
+		t.Fatalf("output missing the fold line:\n%s", out)
+	}
+	if strings.Contains(out, "appended the operator note") {
+		t.Fatalf("no message: must not mention a note:\n%s", out)
+	}
+
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsLine(ghLog, "gh issue comment 95 --repo mlhamel/factory --body Queue drainer: operator resumed this issue — relabeled needs-human → agent-ready; folded the answered clarification Q&A into the body.") {
+		t.Fatalf("gh log missing the fold-only audit comment:\n%s", ghLog)
+	}
+	if !strings.Contains(ghLog, "--body-file") {
+		t.Fatalf("fold: the body must be edited:\n%s", ghLog)
+	}
+}
+
+func TestResumeFoldSkipsUnansweredQuestion(t *testing.T) {
+	bin := stubPath(t)
+	tokenPath := stubToken(t, bin)
+	data := stubGhData(t)
+	stubGh(t, bin)
+	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
+	writeStubData(t, data, "state-95", resumeState("open", `{"name":"needs-human"}`))
+	writeStubData(t, data, "comments-95", clarCommentsFixture(fmt.Sprintf(
+		`{"author":{"login":"mlhamel-factory-agent[bot]"},"body":%q,"createdAt":"2026-12-07T22:05:00Z"}`, clarQuestion95)))
+
+	env := &Env{Repo: "mlhamel/factory", LogDir: t.TempDir(), TokenBin: tokenPath, Labels: defaultLabels}
+	out, err := Resume(env, []string{"95"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "Clarifications") {
+		t.Fatalf("unanswered question must not fold:\n%s", out)
+	}
+	if !containsLine(out, "queue: issue #95: no message given — the body stays as is") {
+		t.Fatalf("output missing the relabel-only line:\n%s", out)
+	}
+
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(ghLog, "--body-file") {
+		t.Fatalf("no answers: must not edit the body:\n%s", ghLog)
+	}
+}
+
+func TestResumeFoldIgnoresDrainerAndBotComments(t *testing.T) {
+	bin := stubPath(t)
+	tokenPath := stubToken(t, bin)
+	data := stubGhData(t)
+	stubGh(t, bin)
+	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
+	writeStubData(t, data, "state-95", resumeState("open", `{"name":"needs-human"}`))
+	writeStubData(t, data, "comments-95", clarCommentsFixture(fmt.Sprintf(
+		`{"author":{"login":"mlhamel-factory-agent[bot]"},"body":%q,"createdAt":"2026-12-07T22:05:00Z"},
+{"author":{"login":"mlhamel-factory-agent[bot]"},"body":"Queue drainer reap: session gone — retry with factory queue resume 95.","createdAt":"2026-12-07T22:30:00Z"},
+{"author":{"login":"github-actions[bot]"},"body":"1. A — token.","createdAt":"2026-12-07T23:00:00Z"}`, clarQuestion95)))
+
+	env := &Env{Repo: "mlhamel/factory", LogDir: t.TempDir(), TokenBin: tokenPath, Labels: defaultLabels}
+	out, err := Resume(env, []string{"95"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "Clarifications") {
+		t.Fatalf("drainer and bot comments are not operator answers:\n%s", out)
+	}
+}
+
+func TestResumeFoldsAnswerWithNoAuthorLogin(t *testing.T) {
+	bin := stubPath(t)
+	tokenPath := stubToken(t, bin)
+	data := stubGhData(t)
+	stubGh(t, bin)
+	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
+	writeStubData(t, data, "state-95", resumeState("open", `{"name":"needs-human"}`))
+	writeStubData(t, data, "comments-95", clarCommentsFixture(fmt.Sprintf(
+		`{"author":{"login":"mlhamel-factory-agent[bot]"},"body":%q,"createdAt":"2026-12-07T22:05:00Z"},
+{"body":"1. A — token.","createdAt":"2026-12-07T23:00:00Z"}`, clarQuestion95)))
+
+	env := &Env{Repo: "mlhamel/factory", LogDir: t.TempDir(), TokenBin: tokenPath, Labels: defaultLabels}
+	out, err := Resume(env, []string{"95"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsLine(out, "queue: issue #95: appended the folded clarification Q&A to the end of the body") {
+		t.Fatalf("an authorless answer must still fold:\n%s", out)
+	}
+}
+
+func TestResumeFoldSkipsAnAlreadyFoldedBody(t *testing.T) {
+	bin := stubPath(t)
+	tokenPath := stubToken(t, bin)
+	data := stubGhData(t)
+	stubGh(t, bin)
+	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
+	foldedBody := "- [x] fix the leak\n\n## Clarifications (folded from the comment thread)\n\n> old stuff\n"
+	writeStubData(t, data, "state-95", fmt.Sprintf(
+		`{"title":"Drain the queue","state":"open","body":%q,"labels":[{"name":"needs-human"}]}`, foldedBody))
+	writeStubData(t, data, "comments-95", clarCommentsFixture(fmt.Sprintf(
+		`{"author":{"login":"mlhamel-factory-agent[bot]"},"body":%q,"createdAt":"2026-12-07T22:05:00Z"},
+{"author":{"login":"mlhamel"},"body":"1. A — token.","createdAt":"2026-12-07T23:00:00Z"}`, clarQuestion95)))
+
+	env := &Env{Repo: "mlhamel/factory", LogDir: t.TempDir(), TokenBin: tokenPath, Labels: defaultLabels}
+	out, err := Resume(env, []string{"95"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "Clarifications") {
+		t.Fatalf("an already-folded body must not fold again:\n%s", out)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(ghLog, "--body-file") {
+		t.Fatalf("already folded: must not edit the body:\n%s", ghLog)
+	}
+}
+
+func TestResumeDryRunPreviewsTheFold(t *testing.T) {
+	bin := stubPath(t)
+	tokenPath := stubToken(t, bin)
+	data := stubGhData(t)
+	stubGh(t, bin)
+	logDir := t.TempDir()
+	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
+	writeStubData(t, data, "state-95", resumeState("open", `{"name":"needs-human"}`))
+	writeStubData(t, data, "comments-95", clarCommentsFixture(fmt.Sprintf(
+		`{"author":{"login":"mlhamel-factory-agent[bot]"},"body":%q,"createdAt":"2026-12-07T22:05:00Z"},
+{"author":{"login":"mlhamel"},"body":"1. A — token.","createdAt":"2026-12-07T23:00:00Z"}`, clarQuestion95)))
+
+	env := &Env{Repo: "mlhamel/factory", LogDir: logDir, TokenBin: tokenPath, Labels: defaultLabels}
+	out, err := Resume(env, []string{"95", "--dry-run"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsLine(out, "+## Clarifications (folded from the comment thread)") {
+		t.Fatalf("dry-run missing the fold preview:\n%s", out)
+	}
+	if !containsLine(out, "+> 1. A — token.") {
+		t.Fatalf("dry-run missing the quoted reply:\n%s", out)
+	}
+	if !containsLine(out, "queue: dry-run — nothing done") {
+		t.Fatalf("dry-run missing the nothing-done line:\n%s", out)
+	}
+
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(ghLog, "gh issue edit") || strings.Contains(ghLog, "gh issue comment") {
+		t.Fatalf("dry-run must not write:\n%s", ghLog)
+	}
+}
+
+func TestQuoteForBody(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"line one\nline two", "> line one\n> line two\n"},
+		{"a\n\nb", "> a\n>\n> b\n"},
+		{"trailing\n", "> trailing\n"},
+	}
+	for _, c := range cases {
+		if got := quoteForBody(c.in); got != c.want {
+			t.Fatalf("quoteForBody(%q):\nwant: %q\ngot:  %q", c.in, c.want, got)
+		}
+	}
+}
+
+func TestClarificationSectionRendersQuotedRounds(t *testing.T) {
+	rounds := []clarRound{
+		{question: clarQuestion95, answers: []string{"1. A — token."}},
+		{question: "**Question for the human:**\n\n2. X or Y?", answers: []string{"2. Y", "also, Z stays"}},
+	}
+	want := `## Clarifications (folded from the comment thread)
+
+**Asked (round 1):**
+
+> **Question for the human:**
+>
+> 1. Auth by token or keychain? A: token — simplest; B: keychain — safer.
+>
+> I will default to A once answered.
+
+**Reply:**
+
+> 1. A — token.
+
+**Asked (round 2):**
+
+> **Question for the human:**
+>
+> 2. X or Y?
+
+**Reply:**
+
+> 2. Y
+
+> also, Z stays
+
+_Folded 2026-12-07 23:59 UTC by the queue drainer._`
+	if got := clarificationSection("2026-12-07 23:59 UTC", rounds); got != want {
+		t.Fatalf("clarificationSection:\nwant: %q\ngot:  %q", want, got)
 	}
 }
