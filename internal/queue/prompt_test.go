@@ -353,5 +353,5 @@ func TestPromptTemplateHasNoBacktick(t *testing.T) {
 	if end > len(promptTemplate) {
 		end = len(promptTemplate)
 	}
-	t.Fatalf("promptTemplate contains a backtick at byte %d (line %d, context %q): it is a Go raw string, so one backtick terminates it and leaves prompt.go unparseable — remove the backtick and its surrounding inline-code spans (see internal/queue/promptguard)", idx, line, promptTemplate[start:end])
+	t.Fatalf("promptTemplate contains a backtick at byte %d (template line %d, context %q): it is a Go raw string, so one backtick terminates it and leaves prompt.go unparseable — remove the backtick and its surrounding inline-code spans (see internal/queue/promptguard)", idx, line, promptTemplate[start:end])
 }

@@ -34,9 +34,11 @@ func TestPromptGoParses(t *testing.T) {
 	}
 	hint := "no backtick found, so check the syntax error itself"
 	switch {
+	case len(lines) == 1:
+		hint = "one backtick at " + lines[0] + " — a raw-string delimiter is missing or a stray backtick landed in the file"
 	case len(lines) == 2:
 		hint = "two backticks at " + strings.Join(lines, ", ") + " — confirm they still delimit promptTemplate only; the raw template cannot contain a backtick"
-	case len(lines) == 0, len(lines) > 2:
+	default:
 		n := "none"
 		if len(lines) > 2 {
 			n = fmt.Sprint(len(lines))
