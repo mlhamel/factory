@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -11,11 +12,27 @@ import (
 // Stamp inside the "## Note for the retry" heading: UTC, minute precision.
 const resumeNoteStamp = "2006-01-02 15:04 UTC"
 
+// The marker comment the drain prompt tells a blocked session to post,
+// and the heading the fold produces. The fold is idempotent: a body
+// that already carries the heading is not folded twice.
+const (
+	clarificationMarker = "**Question for the human:**"
+	foldHeading         = "## Clarifications (folded from the comment thread)"
+)
+
+// jqClarComments renders every comment as one TSV row (author, body);
+// @tsv escapes newlines and tabs inside the body so rows stay one line.
+const jqClarifications = `[.comments[] | [(.author.login // ""), (.body // "")] | @tsv] | .[]`
+
 // Resume relabels an open `needs-human` issue back to `agent-ready` and,
 // with a message, appends a dated operator note to the END of the issue
-// body. The note goes in the body because the prompt builder feeds a
-// retry session the body — comments never reach the run. Pure
-// GitHub-side: no lock, no checkout, no git state.
+// body. Before relabeling it also folds the comment thread: every
+// answered clarification round — a `**Question for the human:**`
+// comment followed by replies the drainer did not author — becomes a
+// `## Clarifications` section at the end of the body. The fold and the
+// note go in the body because the prompt builder feeds a retry session
+// the body — comments never reach the run. Pure GitHub-side: no lock,
+// no checkout, no git state.
 func Resume(e *Env, args []string) (string, error) {
 	dryRun := false
 	var rest []string
@@ -89,6 +106,15 @@ func Resume(e *Env, args []string) (string, error) {
 	}
 
 	now := time.Now().UTC()
+	// Fold answered clarification Q&A into the body unless it was
+	// folded already (resume after a second block), and never let a
+	// thread-read failure block the relabel — GhApp traced the call.
+	fold := ""
+	if !strings.Contains(body, foldHeading) {
+		if f, err := foldClarifications(e, repo, n, now.Format(resumeNoteStamp)); err == nil {
+			fold = f
+		}
+	}
 	note := ""
 	if message != "" {
 		note = fmt.Sprintf("## Note for the retry (%s, operator)\n%s", now.Format(resumeNoteStamp), message)
@@ -96,12 +122,18 @@ func Resume(e *Env, args []string) (string, error) {
 
 	if dryRun {
 		b.WriteString(fmt.Sprintf("queue: issue #%s: would relabel %s → %s\n", n, e.Labels.NeedsHuman, e.Labels.Ready))
+		if fold != "" {
+			b.WriteString(fmt.Sprintf("queue: issue #%s: would append the folded clarification Q&A to the end of the body:\n", n))
+			for _, line := range strings.Split(strings.TrimSuffix(fold, "\n"), "\n") {
+				b.WriteString("+" + line + "\n")
+			}
+		}
 		if note != "" {
 			b.WriteString(fmt.Sprintf("queue: issue #%s: would append to the end of the body:\n", n))
 			for _, line := range strings.Split(note, "\n") {
 				b.WriteString("+" + line + "\n")
 			}
-		} else {
+		} else if fold == "" {
 			b.WriteString(fmt.Sprintf("queue: issue #%s: no message given — the body would stay as is\n", n))
 		}
 		b.WriteString("queue: dry-run — nothing done\n")
@@ -114,13 +146,20 @@ func Resume(e *Env, args []string) (string, error) {
 	}
 	b.WriteString(fmt.Sprintf("queue: issue #%s: relabeled %s → %s\n", n, e.Labels.NeedsHuman, e.Labels.Ready))
 
+	newBody := body
+	if fold != "" {
+		newBody = appendNoteToBody(newBody, fold)
+	}
 	if note != "" {
+		newBody = appendNoteToBody(newBody, note)
+	}
+	if newBody != body {
 		tmp, err := os.CreateTemp("", "factory-resume-*.md")
 		if err != nil {
 			return b.String(), DieError{msg: err.Error()}
 		}
 		bodyPath := tmp.Name()
-		_, writeErr := tmp.WriteString(appendNoteToBody(body, note))
+		_, writeErr := tmp.WriteString(newBody)
 		if closeErr := tmp.Close(); closeErr != nil && writeErr == nil {
 			writeErr = closeErr
 		}
@@ -133,15 +172,28 @@ func Resume(e *Env, args []string) (string, error) {
 			return b.String(), err
 		}
 		os.Remove(bodyPath)
-		b.WriteString(fmt.Sprintf("queue: issue #%s: appended the operator note to the end of the body\n", n))
+		if fold != "" {
+			b.WriteString(fmt.Sprintf("queue: issue #%s: appended the folded clarification Q&A to the end of the body\n", n))
+		}
+		if note != "" {
+			b.WriteString(fmt.Sprintf("queue: issue #%s: appended the operator note to the end of the body\n", n))
+		}
 	} else {
 		b.WriteString(fmt.Sprintf("queue: issue #%s: no message given — the body stays as is\n", n))
 	}
 
-	audit := fmt.Sprintf("Queue drainer: operator resumed this issue — relabeled %s → %s; retry note appended to the body.", e.Labels.NeedsHuman, e.Labels.Ready)
-	if note == "" {
-		audit = fmt.Sprintf("Queue drainer: operator resumed this issue — relabeled %s → %s; no retry note (no message given).", e.Labels.NeedsHuman, e.Labels.Ready)
+	details := fmt.Sprintf("relabeled %s → %s", e.Labels.NeedsHuman, e.Labels.Ready)
+	switch {
+	case fold != "" && note != "":
+		details += "; folded the answered clarification Q&A into the body; retry note appended to the body"
+	case fold != "":
+		details += "; folded the answered clarification Q&A into the body"
+	case note != "":
+		details += "; retry note appended to the body"
+	default:
+		details += "; no retry note (no message given)"
 	}
+	audit := "Queue drainer: operator resumed this issue — " + details + "."
 	if _, err := ghFatal(e, "issue", "comment", n, "--repo", repo, "--body", audit); err != nil {
 		return b.String(), err
 	}
@@ -165,4 +217,121 @@ func appendNoteToBody(body, note string) string {
 		sep = "\n\n"
 	}
 	return body + sep + note
+}
+
+// clarRound is one question round: the drainer's marker comment plus
+// every reply after it that the drainer did not author.
+type clarRound struct {
+	question string
+	answers  []string
+}
+
+// foldClarifications reads the comment thread and builds a
+// `## Clarifications` section from every ANSWERED round: a
+// `**Question for the human:**` comment followed by one or more
+// replies that the drainer did not author. Unanswered rounds stay out
+// — the retry session asks again (the prompt pre-flight does the same
+// triage). Returns "" when the thread has nothing to fold.
+func foldClarifications(e *Env, repo, n, stamp string) (string, error) {
+	payload, err := GhApp(e, "issue", "view", n, "--repo", repo,
+		"--json", "comments", "--jq", jqClarifications)
+	if err != nil {
+		return "", err
+	}
+	var rounds []clarRound
+	for _, line := range strings.Split(strings.TrimRight(payload, "\n"), "\n") {
+		// Trim terminators only: a @tsv row may legitimately start
+		// with a tab (empty author login) or answer text, and
+		// TrimSpace would eat into it.
+		line = strings.Trim(line, "\r\n")
+		if line == "" {
+			continue
+		}
+		// Real gh prints the @tsv rows raw; the test stub's plain jq
+		// JSON-encodes each one — strip the quotes, then unescape.
+		author, body, ok := parseCommentRow(line)
+		if !ok {
+			continue
+		}
+		switch {
+		case strings.Contains(body, clarificationMarker):
+			rounds = append(rounds, clarRound{question: body})
+		case len(rounds) > 0 && !isDrainerComment(author, body):
+			rounds[len(rounds)-1].answers = append(rounds[len(rounds)-1].answers, body)
+		}
+	}
+	var answered []clarRound
+	for _, r := range rounds {
+		if len(r.answers) > 0 {
+			answered = append(answered, r)
+		}
+	}
+	if len(answered) == 0 {
+		return "", nil
+	}
+	return clarificationSection(stamp, answered), nil
+}
+
+// parseCommentRow splits one TSV comment row into author and body.
+// Real gh prints the @tsv rows raw; the test stub's plain jq encodes
+// each row as a JSON string — a fully quoted row is decoded first,
+// then tsvUnescape handles the @tsv escapes (newlines, tabs, quotes)
+// either way. GitHub logins never start with a quote, so a leading
+// quote unambiguously marks the stub's JSON form.
+func parseCommentRow(line string) (author, body string, ok bool) {
+	row := line
+	if strings.HasPrefix(line, "\"") {
+		if u, err := strconv.Unquote(line); err == nil {
+			row = u
+		}
+	}
+	f := strings.SplitN(tsvUnescape(row), "\t", 2)
+	if len(f) < 2 {
+		return "", "", false
+	}
+	return f[0], f[1], true
+}
+
+// isDrainerComment reports whether the drainer itself (or any GitHub
+// bot) authored the comment — those are never operator answers.
+func isDrainerComment(author, body string) bool {
+	return strings.HasPrefix(body, "Queue drainer") || strings.HasSuffix(author, "[bot]")
+}
+
+// clarificationSection renders the fold: each answered round as the
+// verbatim question and replies, quoted so they cannot read as
+// instructions to the retry session.
+func clarificationSection(stamp string, rounds []clarRound) string {
+	var b strings.Builder
+	b.WriteString(foldHeading + "\n\n")
+	for i, r := range rounds {
+		if i > 0 {
+			b.WriteString("\n")
+		}
+		b.WriteString(fmt.Sprintf("**Asked (round %d):**\n\n", i+1))
+		b.WriteString(quoteForBody(r.question))
+		b.WriteString("\n**Reply:**\n\n")
+		for j, a := range r.answers {
+			if j > 0 {
+				b.WriteString("\n")
+			}
+			b.WriteString(quoteForBody(a))
+		}
+	}
+	section := strings.TrimRight(b.String(), "\n")
+	return section + "\n\n_Folded " + stamp + " by the queue drainer._"
+}
+
+// quoteForBody prefixes every line with "> ", keeping empty lines as
+// a bare ">" so blank lines inside a quoted comment survive.
+func quoteForBody(body string) string {
+	lines := strings.Split(strings.Trim(body, "\n"), "\n")
+	for i, l := range lines {
+		if l == "" {
+			lines[i] = ">"
+		} else {
+			lines[i] = "> " + l
+		}
+	}
+	return strings.Join(lines, "\n") + "\n"
 }

@@ -80,12 +80,20 @@
 # issue's `needs-human` back to `agent-ready` so the next pass picks it
 # up, and — with a message — appends a timestamped `## Note for the
 # retry (<UTC stamp>, operator)` section to the END of the issue body.
-# The note goes in the body because a drain session is fed the body,
-# not the comments. Append-only: existing body text and checkboxes are
-# kept byte-for-byte. Pure GitHub-side: no working tree needed.
+# Before relabeling it also folds the comment thread: every answered
+# clarification round — a `**Question for the human:**` comment plus
+# replies the drainer did not author — becomes a
+# `## Clarifications (folded from the comment thread)` section at the
+# END of the body, each comment quoted with `>` so folded answers never
+# read as instructions to the retry session. Unanswered questions stay
+# on the thread (the retry session asks again), and a body that already
+# carries the fold heading is not folded twice. The fold and the note
+# go in the body because a drain session is fed the body, not the
+# comments. Append-only: existing body text and checkboxes are kept
+# byte-for-byte. Pure GitHub-side: no working tree needed.
 # arguments: <issue-number> — required; MESSAGE… — optional, becomes the note
-# options: --dry-run — print the planned label flip and the body edit
-#   (diff-style) and do nothing
+# options: --dry-run — print the planned label flip and the planned
+#   body edit (the fold and/or the note, diff-style) and do nothing
 # flags: --repo owner/repo --dir path — point at another repo or
 #   checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR
 #   overrides)

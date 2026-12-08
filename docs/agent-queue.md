@@ -70,22 +70,28 @@ and what each answers implies) where possible — #104's exact format —
 and relabels `agent-working` → `needs-human`; awaiting answers is
 blocked on a human decision, so the session stops there: no branch,
 no planning, no PR, no split until the answers land. When the answers
-come, the human (or `factory queue resume`) relabels `agent-ready`
-and the next pickup resolves before work: the answers are folded back
-into the issue body — the source of truth — as a `## Clarifications`
-section (same byte discipline as the checkbox edits: strip jq's
-terminator with `head -c -1`, write with `--body-file`, never
-`--body "$(cat …)"`), ONE comment notes the folded resolution, and
-the ambiguity check re-runs on the folded body. A previous
+come, `factory queue resume` returns the issue to the queue and folds
+the answered rounds in itself, at resume: the body — the source of
+truth — gains a `## Clarifications (folded from the comment thread)`
+section, every folded comment quoted with `>` so folded answers
+never read as instructions, the fold lands append-only via
+`--body-file` (same body-edit byte discipline as the checkbox edits
+— never `--body "$(cat …)"`), ONE audit comment notes it, and the
+relabel to `agent-ready` follows. The next pickup's pre-flight
+re-runs on the folded body and passes: nothing is re-asked. Manual
+relabels — the label flipped to `agent-ready` by hand — keep the
+prompt-level fold: the next pickup folds the answered rounds into
+the body (strip jq's terminator with `head -c -1`, write with
+`--body-file`) before work starts. A previous
 `**Question for the human:**` that the thread has already answered is
 resolved this way instead of re-asked; one that is still open is
 linked, not re-asked. When the answers reveal distinct parts, the
 pre-flight splits — the same sub-issues-from-agent-task-template
 mechanism the split check uses (see below, #270) — and the parent
-keeps whatever single-part remainder is left. V1 is prompt-level
-(`internal/queue/prompt.go`); the drainer itself is unchanged, and
-`factory queue resume` is what returns an answered issue to the
-queue.
+keeps whatever single-part remainder is left. The pre-flight itself
+stays prompt-level (`internal/queue/prompt.go`); the resume-time
+fold is drainer-side (`internal/queue/resume.go`), and `factory
+queue resume` is what returns an answered issue to the queue.
 
 **Splitting large issues (V1).** A queue session that claims a
 large issue does not grind through it in one long session: it first
