@@ -39,8 +39,9 @@ the `/usr/local` defaults for sudo-less installs).
 - `make test-shell` — shell stage only: unit.sh + run.sh, skipping the
   node and Go stages; shell-suite iterations use it instead of the full
   `make test`. An optional `FILTER=<substring>` filters the run.sh cases;
-  the filter is run.sh's first positional argument — `export FILTER=...`
-  silently runs the full suite (#228).
+  the filter is run.sh's first positional argument — exporting `FILTER`
+  for a direct `run.sh`/`unit.sh` invocation is silently discarded
+  (#228).
 - `make lint` — gofmt check + go vet (parity with the CI go job).
 - Direct `go test ./pkg …` subsets skip the make-level scrub: a drainer
   session's environment exports `QUEUE_REPO` and `QUEUE_REPO_DIR`, so
