@@ -21,7 +21,9 @@ endif
 
 .DEFAULT_GOAL := help
 
-.PHONY: show-banner help unit test test-shell ci-go-test lint build clean install \
+export FILES
+
+.PHONY: show-banner help unit test test-shell ci-go-test lint lint-shell build clean install \
         openhands openhands-up openhands-down openhands-status openhands-restart \
         openhands-migrate-state openhands-migrate-workspace openhands-help \
         web web-install web-status web-uninstall \
@@ -100,6 +102,15 @@ lint: ## gofmt check + go vet + removed-name grep (parity with the CI go job)
 	@unformatted="$$(gofmt -l .)"; [ -z "$$unformatted" ] || { echo "unformatted: $$unformatted"; exit 1; }
 	go vet ./...
 	opencode/bin/lint-renames .
+
+lint-shell: ## shellcheck via pre-commit on FILES="a.sh b.sh" (space-separated) or, unset, every tracked *.sh (no commit needed)
+ifneq ($(strip $(FILES)),)
+	@set -efo pipefail; \
+	printf '%s\0' $$FILES | xargs -0 -r pre-commit run shellcheck --hook-stage manual --files
+else
+	@set -efo pipefail; \
+	git ls-files -z -- '*.sh' | xargs -0 -r pre-commit run shellcheck --hook-stage manual --files
+endif
 
 ##@ Build
 
