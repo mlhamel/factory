@@ -24,6 +24,12 @@
 #   bash test/shell/run.sh           # run everything
 #   bash test/shell/run.sh ollama    # only cases matching "ollama"
 #
+# The case filter is the first positional argument — a substring match on
+# the case name, read from "$1". It is NOT an env var: exporting FILTER=...
+# is silently discarded (the assignment below reloads it from "$1" and
+# finds nothing) and the full suite runs. `make test-shell FILTER=...`
+# passes it through positionally.
+#
 # Exit code is non-zero when any case fails. The gateway-down case takes
 # ~30s: setup-ollama.sh retries the gateway for 30 x 1s by design.
 #

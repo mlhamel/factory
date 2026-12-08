@@ -12,6 +12,7 @@ node --test test/plugins/*.test.js   # plugin suites (node 18+)
 node --test test/eval/*.test.js      # eval harness suites (stub opencode)
 node --test test/profiles/*.test.js  # permission profiles + threat-model never-list
 bash test/shell/run.sh               # shell scripts (scratch HOME + stubs)
+make test-shell                      # unit.sh + run.sh only (shell stage, no node/go)
 bash test/shell/unit.sh              # run.sh helper unit tests (seconds)
 bash test/shell/unit.sh cleanup      # only scenarios matching "cleanup"
 bash test/shell/run.sh ollama        # only cases matching "ollama"
@@ -21,6 +22,13 @@ bash test/shell/run.sh openhands     # only openhands cases (stub docker)
 bash test/shell/run.sh exec-bits     # only the exec-bit guard on tracked scripts
 bash test/shell/openhands-docker.sh  # opt-in: real Docker, disposable Git/state fixtures
 ```
+
+Shell-stage-only changes iterate with `make test-shell` (unit.sh + run.sh,
+skipping the node and go stages). The `run.sh`/`unit.sh` case filters are
+the first _positional_ argument — a substring on the case or scenario name.
+They are not env vars: `export FILTER=...` is silently discarded and the
+full suite runs; `make test-shell FILTER=ollama` forwards the filter to
+`run.sh` positionally.
 
 Use the explicit `test/plugins/*.test.js` glob: `node --test test/plugins`
 fails on Node 24 (the directory is treated as a module to load).
