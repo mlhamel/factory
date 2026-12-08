@@ -107,7 +107,15 @@ also completes, with a warning, when prettier is not on PATH locally.
   the short hash in backticks, an em dash — wrapped at 80 columns. It carries
   no `##` heading; the fold derives the date section from the filename.
 - Commit the change, then add its fragment in a second commit in the same
-  branch referencing the change's short hash. The fold runs on master
+  branch referencing the change's short hash. Mint the hash in the order
+  rebase-then-hash-then-fragment: rebase the branch onto the latest
+  `master` before the change commit is created, then commit the change,
+  then take the hash, then write the fragment — a short hash changes
+  under a rebase, so a fragment minted earlier names a dead commit. If
+  `master` moved after the fragment commit, rebase and re-create the fragment
+  under the new hash (filename and the entry's ``"- `<hash>` — "`` lead),
+  amending the branch-tip fragment commit; the rebase's push is the
+  already-sanctioned `--force-with-lease`. The fold runs on master
   after the merge, done by the changelog GHA — no hand-run needed; use
   `make changelog` locally only as a fallback.
 
