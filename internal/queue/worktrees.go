@@ -3,6 +3,7 @@ package queue
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -108,58 +109,142 @@ func (e *Env) slotWorktreePath(i int) string {
 }
 
 type dirtyWorktreeError struct {
-	dir    string
-	status string
+	dir        string
+	status     string
+	registered bool
+	unreadable bool
+	snapshot   string
 }
 
 func (e *dirtyWorktreeError) Error() string {
 	return fmt.Sprintf("worktree %s holds uncommitted work — refusing to wipe it", e.dir)
 }
 
-func dirtyWorktreeStatus(dir string) (string, bool) {
+func worktreeStatus(dir string) (string, bool, bool) {
 	if _, err := os.Stat(dir); err != nil {
-		return "", false
+		return "", false, false
 	}
 	out, err := runOut("git", "-C", dir, "status", "--porcelain")
 	if err != nil {
-		return "", false
+		return "", false, true
 	}
 	if strings.TrimSpace(out) == "" {
-		return "", false
+		return "", false, false
 	}
-	return strings.TrimRight(out, "\n"), true
+	return strings.TrimRight(out, "\n"), true, false
+}
+
+func worktreeIsRegistered(e *Env, dir string) bool {
+	out, err := runOut("git", "-C", e.RepoDir, "worktree", "list", "--porcelain")
+	if err != nil {
+		return true
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if !strings.HasPrefix(line, "worktree ") {
+			continue
+		}
+		if filepath.Clean(strings.TrimPrefix(line, "worktree ")) == filepath.Clean(dir) {
+			return true
+		}
+	}
+	return false
+}
+
+func removeStaleWorktree(dir string) error {
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			if os.IsNotExist(walkErr) {
+				return nil
+			}
+			return walkErr
+		}
+		if !d.IsDir() {
+			return nil
+		}
+		if err := os.Chmod(path, 0o700); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	})
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if err := os.RemoveAll(dir); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
+func clearStaleWorktree(e *Env, dir string) error {
+	if _, err := os.Stat(dir); err != nil {
+		return nil
+	}
+	registered := worktreeIsRegistered(e, dir)
+	status, dirty, unreadable := worktreeStatus(dir)
+	if dirty {
+		return &dirtyWorktreeError{dir: dir, status: status, registered: registered}
+	}
+	if unreadable && registered {
+		return &dirtyWorktreeError{dir: dir, registered: true, unreadable: true}
+	}
+	if !registered {
+		return removeStaleWorktree(dir)
+	}
+	return removeSessionWorktree(e, dir)
+}
+
+func snapshotDirtyWorktree(e *Env, dir, n string) string {
+	if err := os.MkdirAll(e.LogDir, 0o755); err != nil {
+		return ""
+	}
+	var b strings.Builder
+	if out, err := runOut("git", "-C", dir, "status", "--porcelain"); err == nil && strings.TrimSpace(out) != "" {
+		fmt.Fprintf(&b, "$ git -C %s status --porcelain\n%s\n", dir, strings.TrimRight(out, "\n"))
+	}
+	if out, err := runOut("git", "-C", dir, "diff"); err == nil && strings.TrimSpace(out) != "" {
+		fmt.Fprintf(&b, "\n$ git -C %s diff\n%s\n", dir, strings.TrimRight(out, "\n"))
+	}
+	if out, err := runOut("git", "-C", dir, "diff", "--cached"); err == nil && strings.TrimSpace(out) != "" {
+		fmt.Fprintf(&b, "\n$ git -C %s diff --cached\n%s\n", dir, strings.TrimRight(out, "\n"))
+	}
+	stamp := time.Now().Format("20060102-150405")
+	path := filepath.Join(e.LogDir, fmt.Sprintf("issue-%s-%s-wip.log", n, stamp))
+	if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
+		return ""
+	}
+	return path
 }
 
 func worktreeAdd(e *Env, dir, ref string) error {
 	if err := os.MkdirAll(e.WorktreeDir, 0o755); err != nil {
 		return err
 	}
-	if status, dirty := dirtyWorktreeStatus(dir); dirty {
-		return &dirtyWorktreeError{dir: dir, status: status}
-	}
-	if _, err := os.Stat(dir); err == nil {
-		runOut("git", "-C", e.RepoDir, "worktree", "remove", "--force", dir)
-		os.RemoveAll(dir)
+	if err := clearStaleWorktree(e, dir); err != nil {
+		return err
 	}
 	_, err := runOut("git", "-C", e.RepoDir, "worktree", "add", "--detach", dir, ref)
 	return err
 }
 
 func reviewWorktreeAdd(e *Env, dir, head string) error {
-	if status, dirty := dirtyWorktreeStatus(dir); dirty {
-		return &dirtyWorktreeError{dir: dir, status: status}
+	if err := clearStaleWorktree(e, dir); err != nil {
+		return err
 	}
 	if _, err := runOut("git", "-C", e.RepoDir, "worktree", "add", dir, head); err == nil {
 		return nil
 	}
-	os.RemoveAll(dir)
+	if err := removeStaleWorktree(dir); err != nil {
+		return err
+	}
 	_, err := runOut("git", "-C", e.RepoDir, "worktree", "add", "--detach", dir, "origin/"+head)
 	return err
 }
 
 func removeSessionWorktree(e *Env, dir string) error {
 	runOut("git", "-C", e.RepoDir, "worktree", "remove", "--force", dir)
-	os.RemoveAll(dir)
+	if err := removeStaleWorktree(dir); err != nil {
+		return err
+	}
 	runOut("git", "-C", e.RepoDir, "worktree", "prune")
 	if _, err := os.Stat(dir); err == nil {
 		return fmt.Errorf("worktree dir %s is still present", dir)
@@ -193,7 +278,10 @@ func pruneOrphanWorktrees(e *Env) string {
 		return b.String()
 	}
 	for _, entry := range entries {
-		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), slotDirPrefix) {
+		if !entry.IsDir() {
+			continue
+		}
+		if !strings.HasPrefix(entry.Name(), slotDirPrefix) {
 			continue
 		}
 		slot, err := strconv.Atoi(strings.TrimPrefix(entry.Name(), slotDirPrefix))
@@ -209,8 +297,13 @@ func pruneOrphanWorktrees(e *Env) string {
 		if lock == nil {
 			continue
 		}
-		if err := removeSessionWorktree(e, dir); err != nil {
-			b.WriteString(fmt.Sprintf("queue: worktrees: WARNING could not remove the orphaned worktree %s (%s) — the next pass retries\n", dir, err))
+		if err := clearStaleWorktree(e, dir); err != nil {
+			var dirty *dirtyWorktreeError
+			if errors.As(err, &dirty) {
+				b.WriteString(fmt.Sprintf("queue: worktrees: WARNING %s holds uncommitted work — keeping it, a human must decide\n", dir))
+			} else {
+				b.WriteString(fmt.Sprintf("queue: worktrees: WARNING could not remove the orphaned worktree %s (%s) — the next pass retries\n", dir, err))
+			}
 		} else {
 			b.WriteString(fmt.Sprintf("queue: worktrees: removed the orphaned worktree %s\n", dir))
 		}
@@ -230,7 +323,10 @@ func listOrphanWorktrees(e *Env) string {
 		return b.String()
 	}
 	for _, entry := range entries {
-		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), slotDirPrefix) {
+		if !entry.IsDir() {
+			continue
+		}
+		if !strings.HasPrefix(entry.Name(), slotDirPrefix) {
 			continue
 		}
 		slot, err := strconv.Atoi(strings.TrimPrefix(entry.Name(), slotDirPrefix))
