@@ -9,6 +9,12 @@ reference the committing hash, newest commit first within a section.
 
 ## 2026-12-07
 
+- `b5d88cc` — `queue list` stops spawning gh sequentially: the 4 per-section
+  issue-list queries merge into one fetch with local label bucketing, the
+  per-row body/pr/timeline calls run in a bounded errgroup pool (limit 8)
+  writing index-addressed slots, and LogDir is read once per run — 57 s to 5 s
+  on this repo, render byte-identical (#446)
+
 - `f2f8b08` — session runtimes no longer inflate on non-UTC hosts: the log-name
   stamp is written in local wall-clock time and is now parsed with
   ParseInLocation into `time.Local` instead of `time.Parse`'s implicit UTC, so
