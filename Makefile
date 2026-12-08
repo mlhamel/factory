@@ -199,10 +199,10 @@ director: ## set up Director + wiring (opencode/setup-director.sh)
 go-install: ## install the pinned Go toolchain (go/install.sh; sudo)
 	go/install.sh
 
-##@ Changelog (opencode/changelog.sh)
+##@ Changelog
 
 changelog: ## fold changelog.d/ fragments into CHANGELOG.md (prettier-reflowed) and delete them
-	opencode/changelog.sh aggregate
+	go run ./cmd/factory changelog aggregate
 
 ##@ Maintenance
 
