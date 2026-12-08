@@ -171,9 +171,13 @@ independent perspective catches blind spots the author model shares.
 
 - Pinned to `ollama/kimi-k2.7-code:cloud` (build agent runs
   `glm-5.3-flash:cloud` — different family, so different biases)
-- Budget-constrained: single `git diff` up front, max 5 tool calls, then write
-  the review; `steps: 10` caps the overall turn count as a backstop
-- Read-only: `edit` denied; bash limited to `git diff`, `git log`, `git show`
+- Tool-free: the parent pre-stages the artifacts in the prompt —
+  `git diff <base>...HEAD` (plain `git diff` when uncommitted), the
+  touched tests, and fixtures — and the reviewer verifies against the
+  provided content only
+- `edit` and bash fully denied; findings the pasted artifacts cannot
+  support are `Unverifiable:` notes telling the parent what to run or
+  paste, never blockers by themselves
 - Severity-tagged findings (`[critical] [major] [minor] [nit]`) with a
   final verdict: APPROVE / REQUEST CHANGES / COMMENT
 - Pinned verdict criteria: blocking is bugs, security, broken
@@ -183,7 +187,8 @@ independent perspective catches blind spots the author model shares.
   diff whose findings are all nits gets APPROVE, so verdicts don't
   drift with the reviewer model
 
-Usage — after the build agent writes code:
+Usage — after the build agent writes code, paste the diff, the touched
+tests, and fixtures into the invocation:
 
 ```text
 @review check the changes

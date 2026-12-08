@@ -52,9 +52,16 @@ test("verdict gate: nits alone approve", () => {
   assert.match(flat, /nits alone never block/);
 });
 
-test("review agent stays read-only", () => {
+test("review agent runs without tools", () => {
   assert.match(prompt, /^  edit: deny$/m);
-  assert.match(prompt, /"git diff\*": allow/);
-  assert.ok(!/"git diff\*": deny/.test(prompt));
-  assert.match(prompt, /Read-only\. Never modify files/);
+  assert.match(prompt, /^\s*"\*": deny$/m);
+  assert.ok(!/"[^"]*": allow/.test(prompt));
+  assert.match(prompt, /without shell access/);
+  assert.match(prompt, /## Parent: pre-stage the review artifacts/);
+  assert.match(flat, /verify against the provided content only/);
+  assert.match(
+    flat,
+    /never a blocking finding and never REQUEST CHANGES by itself/,
+  );
+  assert.match(flat, /run them and paste the output/);
 });
