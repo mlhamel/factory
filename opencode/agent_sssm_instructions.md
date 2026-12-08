@@ -6,11 +6,24 @@ window short and carry the state outside the transcript. The context window
 is capped at 65536 tokens and compaction fires around 49152, so context is a
 scarce, deliberately budgeted resource. These rules are always in effect.
 
-## 1. Persistent logbook (`STATE.md`)
+## 1. Persistent logbook (`STATE.md` / `STATE-*.md`)
 
-Maintain `.opencode/STATE.md` in the active workspace across the whole task:
-create it on the first action of a substantive task, update it at every
-milestone. It carries, kept current at all times:
+Two logbook namespaces live in `.opencode/`, one per session kind, so
+concurrent sessions in one workspace never clobber each other:
+
+- **Interactive sessions** own the shared file `.opencode/STATE.md` —
+  maintain it in the active workspace across the whole task.
+- **Queue sessions** (the agent task-queue drainer) must never touch that
+  shared file: their logbook is per-session, `.opencode/STATE-<issue>-<ts>.md`
+  (for example `.opencode/STATE-7-20261207-221412.md`), where `<issue>` is
+  the GitHub issue number and `<ts>` is the same `20060102-150405` stamp the
+  queue mints for the session log (`issue-<issue>-<ts>.log`), so logbook and
+  session log pair up. The drain prompt injects the exact path with the
+  `{{STATE}}` placeholder.
+
+Whatever the namespace, create the logbook on the first action of a
+substantive task and update it at every milestone. It carries, kept current
+at all times:
 
 - **Goal** — the task's main objective and acceptance criteria
 - **Current Progress** — the state of the code and tests
@@ -19,8 +32,9 @@ milestone. It carries, kept current at all times:
 - **Blockers** — open obstacles
 
 Never presume the previous transcript persists: every architectural decision
-and key result must land in `STATE.md` the moment it happens. On creation,
-also add `.opencode/STATE.md` to the project's `.git/info/exclude` so it
+and key result must land in the logbook the moment it happens. On creation,
+also add its path to the project's `.git/info/exclude` — for queue sessions
+the whole family (`.opencode/STATE.md` plus `.opencode/STATE-*.md`) — so it
 never shows in `git status` and never enters a commit.
 
 ## 2. Selective reads — zero context flooding
@@ -37,10 +51,10 @@ never shows in `git status` and never enters a commit.
 
 ## 3. Atomicity of actions
 
-- Keep the loop at one action followed by observation and a `STATE.md`
-  update, instead of stacking dozens of actions in one window without
-  logging state.
-- Write key decisions and outcomes to `STATE.md` as they happen: a fresh
+- Keep the loop at one action followed by observation and a logbook
+  update (rule 1's namespace for your session kind), instead of stacking
+  dozens of actions in one window without logging state.
+- Write key decisions and outcomes to the logbook as they happen: a fresh
   session must be able to resume from the file alone.
 
 ## 4. Always-visible progress

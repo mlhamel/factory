@@ -235,7 +235,7 @@ func claimDrainTasks(e *Env, repo string, say func(string)) ([]*drainTask, error
 			dir:     dir,
 			n:       n,
 			title:   sessionTitle(e, n, title),
-			prompt:  buildPrompt(e, repo, n, body),
+			prompt:  buildPrompt(e, repo, n, body, stamp),
 			stamp:   stamp,
 			logFile: logFile,
 		})

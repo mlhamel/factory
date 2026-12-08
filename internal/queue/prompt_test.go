@@ -15,7 +15,7 @@ func TestBuildPromptGolden(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := strings.TrimRight(string(bodyRaw), "\n")
-	got := buildPrompt(&Env{Labels: defaultLabels}, "github.com/mlhamel/factory", "42", body)
+	got := buildPrompt(&Env{Labels: defaultLabels}, "github.com/mlhamel/factory", "42", body, "20261207-150405")
 	if *updateGolden {
 		if err := os.WriteFile("testdata/prompt.golden", []byte(got), 0o644); err != nil {
 			t.Fatal(err)
@@ -48,9 +48,33 @@ func TestBuildPromptGolden(t *testing.T) {
 	}
 }
 
+// TestBuildPromptSessionLogbook pins the logbook scoping for queue sessions:
+// the prompt points the session at its own .opencode/STATE-<issue>-<stamp>.md
+// logbook — the stamp flowing through from the session log's stamp — and it
+// keeps the shared .opencode/STATE.md of interactive sessions off-limits.
+func TestBuildPromptSessionLogbook(t *testing.T) {
+	env := &Env{Labels: defaultLabels}
+	got := buildPrompt(env, "acme/widgets", "7", "the issue body", "20260102-031204")
+	if !strings.Contains(got, ".opencode/STATE-7-20260102-031204.md") {
+		t.Fatalf("prompt must point the session at its per-session logbook .opencode/STATE-7-20260102-031204.md")
+	}
+	for _, phrase := range []string{
+		"The shared .opencode/STATE.md",
+		"never create, edit, or overwrite it",
+	} {
+		if !strings.Contains(got, phrase) {
+			t.Fatalf("prompt must keep the shared logbook off-limits, missing %q", phrase)
+		}
+	}
+	got = buildPrompt(env, "acme/widgets", "7", "the issue body", "20260102-170001")
+	if !strings.Contains(got, ".opencode/STATE-7-20260102-170001.md") {
+		t.Fatalf("prompt ignores the session stamp: the logbook path is not per-session")
+	}
+}
+
 func TestBuildPromptReflection(t *testing.T) {
 	env := &Env{Labels: Labels{Ready: "r-ready", Working: "q-working", Done: "q-done", NeedsHuman: "q-human", Triage: "zz-triage"}}
-	got := buildPrompt(env, "acme/widgets", "7", "the issue body")
+	got := buildPrompt(env, "acme/widgets", "7", "the issue body", "20260102-150000")
 
 	discovery := strings.Index(got, "A discovery issue follows")
 	reflect := strings.Index(got, "run a short self-reflection pass on this session")
@@ -100,7 +124,7 @@ func TestBuildPromptReflection(t *testing.T) {
 
 func TestBuildPromptPOReview(t *testing.T) {
 	env := &Env{Labels: Labels{Ready: "r-ready", Working: "q-working", Done: "q-done", NeedsHuman: "q-human", Triage: "zz-triage"}}
-	got := buildPrompt(env, "acme/widgets", "7", "the issue body")
+	got := buildPrompt(env, "acme/widgets", "7", "the issue body", "20260102-150000")
 
 	discovery := strings.Index(got, "A discovery issue follows")
 	reflect := strings.Index(got, "run a short self-reflection pass on this session")
@@ -159,7 +183,7 @@ func TestBuildPromptPOReview(t *testing.T) {
 
 func TestBuildPromptSplitFirst(t *testing.T) {
 	env := &Env{Labels: Labels{Ready: "r-ready", Working: "q-working", Done: "q-done", NeedsHuman: "q-human", Triage: "zz-triage"}}
-	got := buildPrompt(env, "acme/widgets", "7", "the issue body")
+	got := buildPrompt(env, "acme/widgets", "7", "the issue body", "20260102-150000")
 
 	splitCheck := strings.Index(got, "Split check first")
 	branch := strings.Index(got, "dated topic branch")
@@ -245,7 +269,7 @@ func TestBuildPromptSplitFirst(t *testing.T) {
 
 func TestBuildPromptClarificationPreflight(t *testing.T) {
 	env := &Env{Labels: Labels{Ready: "r-ready", Working: "q-working", Done: "q-done", NeedsHuman: "q-human", Triage: "zz-triage"}}
-	got := buildPrompt(env, "acme/widgets", "7", "the issue body")
+	got := buildPrompt(env, "acme/widgets", "7", "the issue body", "20260102-150000")
 
 	preflight := strings.Index(got, "Clarification pre-flight")
 	splitCheck := strings.Index(got, "Split check first")
@@ -305,7 +329,7 @@ func TestBuildPromptClarificationPreflight(t *testing.T) {
 
 func TestBuildPromptTimingMethodology(t *testing.T) {
 	env := &Env{Labels: Labels{Ready: "r-ready", Working: "q-working", Done: "q-done", NeedsHuman: "q-human", Triage: "zz-triage"}}
-	got := buildPrompt(env, "acme/widgets", "7", "the issue body")
+	got := buildPrompt(env, "acme/widgets", "7", "the issue body", "20260102-150000")
 
 	// The rule sits with the test-subset rule, before the body-checkbox work.
 	subset := strings.Index(got, "documented test subset")
