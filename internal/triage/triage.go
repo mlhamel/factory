@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -20,7 +21,12 @@ const triageDigestTitle = "Triage digest (weekly)"
 const triageBodyCap = 4000
 
 func Issues(e *queue.Env, rest []string) (string, error) {
+	dry := false
 	for _, a := range rest {
+		if a == "--dry-run" {
+			dry = true
+			continue
+		}
 		return "", queue.ArgError("triage", fmt.Sprintf("triage issues: unknown argument %q", a))
 	}
 	repo, ok := queue.RepoSlug(e)
@@ -33,6 +39,10 @@ func Issues(e *queue.Env, rest []string) (string, error) {
 		if e.Progress != nil {
 			_, _ = io.WriteString(e.Progress, s)
 		}
+	}
+	if dry {
+		derr := dryRun(e, repo, say)
+		return b.String(), derr
 	}
 	err := pass(e, repo, say)
 	return b.String(), err
@@ -83,6 +93,87 @@ func pass(e *queue.Env, repo string, say func(string)) error {
 		return queue.Dief("digest session exited %d — see %s; re-run factory triage issues to retry", rc, logFile)
 	}
 	return triagePublish(e, repo, digest, work, pile, say)
+}
+
+func dryRun(e *queue.Env, repo string, say func(string)) error {
+	say("triage-dry: dry-run — no session, no GitHub writes\n")
+	say(triageScheduleLine(e))
+	say("triage-dry: due yes — an invocation always runs the pass; the weekly gate is the cron in " + callerPath + "\n")
+	pile, err := triagePile(e, repo)
+	if err != nil {
+		return err
+	}
+	if len(pile) == 0 {
+		say("triage-dry: no open " + e.Labels.Triage + " issues — nothing to digest\n")
+		say("triage-dry: ok writes=0 sessions=0\n")
+		return nil
+	}
+	say(fmt.Sprintf("triage-dry: pile %d open %s issues\n", len(pile), e.Labels.Triage))
+	for _, line := range triageDigestState(e, repo) {
+		say(line)
+	}
+	say("triage-dry: ok writes=0 sessions=0\n")
+	return nil
+}
+
+func triageFindAllDigest(e *queue.Env, repo string) []int {
+	out := strings.TrimSpace(queue.GhQuery(e, "issue", "list", "--repo", repo, "--state", "open",
+		"--search", strconv.Quote(triageDigestTitle)+" in:title", "--limit", "50",
+		"--json", "number,title",
+		"--jq", `[.[] | select(.title==`+quote(triageDigestTitle)+`)] | map(.number) | .[]`))
+	var nums []int
+	for _, f := range strings.Fields(out) {
+		if n, perr := strconv.Atoi(f); perr == nil && n > 0 {
+			nums = append(nums, n)
+		}
+	}
+	sort.Ints(nums)
+	return nums
+}
+
+type triageDigestMeta struct {
+	corrupt bool
+	updated string
+}
+
+func triageDigestProbe(e *queue.Env, repo string, n int) triageDigestMeta {
+	type probeRow struct {
+		Corrupt   bool   `json:"corrupt"`
+		UpdatedAt string `json:"updatedAt"`
+	}
+	var row probeRow
+	out := strings.TrimSpace(queue.GhQuery(e, "issue", "view", strconv.Itoa(n), "--repo", repo,
+		"--json", "body,updatedAt",
+		"--jq", `{"corrupt": ((.body|contains(`+quote(TriageDigestMarker)+`)) | not), "updatedAt": .updatedAt}`))
+	if err := json.Unmarshal([]byte(out), &row); err != nil {
+		return triageDigestMeta{}
+	}
+	return triageDigestMeta{corrupt: row.Corrupt, updated: row.UpdatedAt}
+}
+
+func triageDigestState(e *queue.Env, repo string) []string {
+	nums := triageFindAllDigest(e, repo)
+	if len(nums) == 0 {
+		return []string{"triage-dry: digest none — the standing issue would be created\n"}
+	}
+	if len(nums) > 1 {
+		parts := make([]string, len(nums))
+		for i, n := range nums {
+			parts[i] = "#" + strconv.Itoa(n)
+		}
+		return []string{"triage-dry: digest-multiple " + strings.Join(parts, " ") +
+			" — more than one issue matches the standing digest; resolve before the next pass\n"}
+	}
+	n := nums[0]
+	meta := triageDigestProbe(e, repo, n)
+	if meta.corrupt {
+		return []string{fmt.Sprintf("triage-dry: digest-corrupt #%d — the body lost the %s marker; the next real pass would create a duplicate\n",
+			n, TriageDigestMarker)}
+	}
+	if meta.updated == "" {
+		return []string{fmt.Sprintf("triage-dry: digest #%d standing — the pass comment would be posted there\n", n)}
+	}
+	return []string{fmt.Sprintf("triage-dry: digest #%d standing (updated %s) — the pass comment would be posted there\n", n, meta.updated)}
 }
 
 func triagePublish(e *queue.Env, repo string, digest int, work string, pile []triageItem, say func(string)) error {
