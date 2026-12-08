@@ -97,7 +97,7 @@ func respondTick(e *Env, repo string, signals []string, secs int) (string, error
 	}
 	lock.Close()
 	if t == nil {
-		if e.Verbose {
+		if e.Verbose && claimOut == "" {
 			say("queue: respond: no actionable signal this tick\n")
 		}
 		return b.String(), nil
@@ -110,29 +110,31 @@ func respondTick(e *Env, repo string, signals []string, secs int) (string, error
 
 // respondClaim asks each enabled signal in tick order for an actionable
 // queue PR and returns the first claim: the task of the signal that
-// won (nil when nothing is actionable) plus the lines to say. Every
-// claim is made under the drain lock the caller holds.
+// won (nil when nothing is actionable) plus the lines to say — the
+// fall-through signals' output stays in the mix, so a PR the tick could
+// not launch names itself (usually the slot shortage) instead of the
+// tick staying silent (issue #516). Every claim is made under the drain
+// lock the caller holds.
 func respondClaim(e *Env, repo string, signals []string) (*reviewTask, string, error) {
+	var b strings.Builder
 	for _, signal := range signals {
+		var t *reviewTask
+		var out string
+		var err error
 		switch signal {
 		case "conflicts":
-			t, out, err := respondConflicts(e, repo)
-			if err != nil || t != nil {
-				return t, out, err
-			}
+			t, out, err = respondConflicts(e, repo)
 		case "ci":
-			t, out, err := respondCI(e, repo)
-			if err != nil || t != nil {
-				return t, out, err
-			}
+			t, out, err = respondCI(e, repo)
 		case "reviews":
-			t, out, err := reviewPrepare(e, repo)
-			if err != nil || t != nil {
-				return t, out, err
-			}
+			t, out, err = reviewPrepare(e, repo)
 		}
+		if err != nil || t != nil {
+			return t, b.String() + out, err
+		}
+		b.WriteString(out)
 	}
-	return nil, "", nil
+	return nil, b.String(), nil
 }
 
 // respondConflicts claims the first queue PR whose merge state says it

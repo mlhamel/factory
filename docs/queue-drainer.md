@@ -172,7 +172,11 @@ loginctl enable-linger <user>` — the install prints the reminder).
    plus the dedicated worktree its session runs in; a slot is held
    from the claim until the session's verify is done. A pass that
    launched a review session skips the pickup — one session launch
-   per pass, the next tick picks the queue back up.
+   per pass, the next tick picks the queue back up. Drain passes
+   claim only the first `QUEUE_MAX_PARALLEL - 1` slots; the highest
+   slot stays reserved for the respond signals, so a drain pass can
+   never occupy all the slots. At `QUEUE_MAX_PARALLEL=1` nothing is
+   reserved and the pass keeps the whole single slot.
 7. Pickup + claim per slot: the oldest `agent-ready` issue (by
    `createdAt`, capped at the 100 most recent — a longer queue is a
    triage problem) is claimed for each free slot, oldest first:
@@ -314,6 +318,15 @@ cannot wedge a slot.
   the old one-at-a-time behavior, and anything invalid falls back to 2.
   Issues are claimed oldest-first up to the cap, all under the
   pass lock, before any session starts.
+- One slot always stays free for the respond signals (conflicts,
+  CI failures, new human reviews): drain passes claim at most
+  `QUEUE_MAX_PARALLEL - 1` slots and signal sessions take the
+  reserved highest slot first, falling back to a free drain slot.
+  At `QUEUE_MAX_PARALLEL=1` the reservation is off — the single
+  slot is shared, and a signal waits for the next pass. When a
+  signal has no free slot at all, the tick says which PR it held
+  back, so the line names the PR:
+  `queue: respond: no free slot for PR #N — the next pass retries`
 - Review sessions and resume sessions go through the same slots: a
   review pass takes one slot, runs its session in a worktree of the
   PR head branch (falling back to a detached checkout of
