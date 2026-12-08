@@ -290,7 +290,7 @@ func labeledTimelineQuery(repo string, numbers []int) string {
 	issues := make([]string, len(numbers))
 	for i, n := range numbers {
 		issues[i] = fmt.Sprintf(
-			`i%d: issue(number: %d) { labeled: timelineItems(last: %d, itemTypes: [LABELED_EVENT]) { nodes { createdAt label { name } } } }`,
+			`i%d: issue(number: %d) { labeled: timelineItems(last: %d, itemTypes: [LABELED_EVENT]) { nodes { ... on LabeledEvent { createdAt label { name } } } } }`,
 			n, n, labeledTimelineWindow)
 	}
 	return fmt.Sprintf(
@@ -310,6 +310,9 @@ type ghLabeledTimeline struct {
 }
 
 type ghTimelineResp struct {
+	Errors []struct {
+		Message string `json:"message"`
+	} `json:"errors"`
 	Data struct {
 		Repository map[string]ghLabeledTimeline `json:"repository"`
 	} `json:"data"`
@@ -337,9 +340,15 @@ func labeledTimelines(e *Env, repo string, numbers []int) labeledSinceIndex {
 	if len(numbers) == 0 {
 		return nil
 	}
-	raw := GhQuery(e, "api", "graphql", "-f", "query="+labeledTimelineQuery(repo, numbers))
+	raw, err := GhApp(e, "api", "graphql", "-f", "query="+labeledTimelineQuery(repo, numbers))
+	if err != nil {
+		return nil
+	}
 	var resp ghTimelineResp
 	if err := json.Unmarshal([]byte(raw), &resp); err != nil {
+		return nil
+	}
+	if len(resp.Errors) > 0 || resp.Data.Repository == nil {
 		return nil
 	}
 	index := labeledSinceIndex{}

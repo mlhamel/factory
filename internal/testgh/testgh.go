@@ -123,53 +123,67 @@ if [ "$1" = "pr" ]; then
   cat "${GH_STUB_DATA:?}/pr-$n" 2>/dev/null
   exit 0
 fi
-      if [ "$1" = "api" ]; then
-        case "$2" in
-          graphql)
-            # The list path's batched timeline query (#447) and the reap
-            # pass's batched claim lookup (#501) share the same
-            # i<N>: issue(number: N) aliases: per-fixture 'label
-            # timestamp' lines in gqltimeline-<N>, and — when the query
-            # carries comments(last: — one raw comment node from
-            # gqlcomment-<N>.
-            q=""
-            prev=""
-            for a in "$@"; do
-              case "$prev" in
-                -f) q="$a" ;;
-              esac
-              prev="$a"
-            done
-            if printf '%s' "$q" | grep -q 'pullRequests('; then
-              # The status overview query: the whole snapshot is one fixture.
-              cat "${GH_STUB_DATA:?}/status-gql.json" 2>/dev/null
-              exit 0
-            fi
-            if printf '%s' "$q" | grep -q 'issue(number:'; then
-              items=""
-              sep=""
-              want_comments=false
-              if printf '%s' "$q" | grep -q 'comments(last:'; then
-                want_comments=true
-              fi
-              for num in $(printf '%s\n' "$q" | grep -oE 'issue\(number: [0-9]+' | grep -oE '[0-9]+'); do
-                events="${GH_STUB_DATA:?}/gqltimeline-$num"
-                nodes=""
-                nsep=""
-                if [ -f "$events" ]; then
-                  while IFS= read -r ev; do
-                    [ -n "$ev" ] || continue
-                    nodes="$nodes$nsep{\"createdAt\":\"${ev#* }\",\"label\":{\"name\":\"${ev%% *}\"}}"
-                    nsep=","
-                  done < "$events"
-                fi
-                extra=""
-                if [ "$want_comments" = true ] && [ -f "${GH_STUB_DATA:?}/gqlcomment-$num" ]; then
-                  extra=",\"comments\":{\"nodes\":[$(cat "${GH_STUB_DATA:?}/gqlcomment-$num")]}"
-                fi
-                items="$items$sep\"i$num\":{\"labeled\":{\"nodes\":[$nodes]}$extra}"
-                sep=","
-              done
+if [ "$1" = "api" ]; then
+  case "$2" in
+    graphql)
+      # The list path's batched timeline query (#447) and the reap
+      # pass's batched claim lookup (#501) share the same
+      # i<N>: issue(number: N) aliases: per-fixture 'label
+      # timestamp' lines in gqltimeline-<N>, and — when the query
+      # carries comments(last: — one raw comment node from
+      # gqlcomment-<N>.
+      # #499 knobs: GH_STUB_GQL_ERRORS prints an errors[]-only body
+      # (HTTP 200, message JSON-escaped), GH_STUB_GQL_RC≠0 fails the gh
+      # call outright — either way the queue must degrade loudly, not
+      # silently blank.
+      if [ -n "${GH_STUB_GQL_ERRORS:-}" ]; then
+        msg="${GH_STUB_GQL_ERRORS//\\/\\\\}"
+        msg="${msg//\"/\\\"}"
+        printf '{"errors":[{"message":"%s"}]}\n' "$msg"
+        exit 0
+      fi
+      if [ "${GH_STUB_GQL_RC:-0}" != "0" ]; then
+        printf 'gh: the server refused the batched graphql query\n' >&2
+        exit "$GH_STUB_GQL_RC"
+      fi
+      q=""
+      prev=""
+      for a in "$@"; do
+        case "$prev" in
+          -f) q="$a" ;;
+        esac
+        prev="$a"
+      done
+      if printf '%s' "$q" | grep -q 'pullRequests('; then
+        # The status overview query: the whole snapshot is one fixture.
+        cat "${GH_STUB_DATA:?}/status-gql.json" 2>/dev/null
+        exit 0
+      fi
+      if printf '%s' "$q" | grep -q 'issue(number:'; then
+        items=""
+        sep=""
+        want_comments=false
+        if printf '%s' "$q" | grep -q 'comments(last:'; then
+          want_comments=true
+        fi
+        for num in $(printf '%s\n' "$q" | grep -oE 'issue\(number: [0-9]+' | grep -oE '[0-9]+'); do
+          events="${GH_STUB_DATA:?}/gqltimeline-$num"
+          nodes=""
+          nsep=""
+          if [ -f "$events" ]; then
+            while IFS= read -r ev; do
+              [ -n "$ev" ] || continue
+              nodes="$nodes$nsep{\"createdAt\":\"${ev#* }\",\"label\":{\"name\":\"${ev%% *}\"}}"
+              nsep=","
+            done < "$events"
+          fi
+          extra=""
+          if [ "$want_comments" = true ] && [ -f "${GH_STUB_DATA:?}/gqlcomment-$num" ]; then
+            extra=",\"comments\":{\"nodes\":[$(cat "${GH_STUB_DATA:?}/gqlcomment-$num")]}"
+          fi
+          items="$items$sep\"i$num\":{\"labeled\":{\"nodes\":[$nodes]}$extra}"
+          sep=","
+        done
         printf '{"data":{"repository":{%s}}}\n' "$items"
         exit 0
       fi

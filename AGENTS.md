@@ -50,6 +50,11 @@ the `/usr/local` defaults for sudo-less installs).
   (`opencode/bin/lint-renames`: fails with file:line on invocations of
   removed command/make-target names, patterns in `opencode/renames.list`;
   parity with the CI go job).
+- `make lint-shell` — shellcheck every tracked `*.sh`, or
+  `make lint-shell FILES="a.sh b.sh"` for an explicit space-separated
+  list (a filename containing whitespace isn't supported); runs
+  `pre-commit run shellcheck --hook-stage manual` (no commit needed,
+  no shellcheck binary on PATH; hook config unchanged).
 - Direct `go test ./pkg …` subsets skip the make-level scrub: a drainer
   session's environment exports `QUEUE_REPO` and `QUEUE_REPO_DIR`, so
   tests that exercise repo/dir targeting must pin those vars first,

@@ -209,8 +209,11 @@ loginctl enable-linger <user>` — the install prints the reminder).
    the dated topic branch, plan first,
    tests + linter, with the change review launched parallel to it and
    the first commit held for its verdict (the drainer prompt,
-   "Review runs parallel to verification"),
-   check off each acceptance criterion in the issue as
+   "Review runs parallel to verification"), then, once the verdict
+   is green, the WIP is persisted immediately — a commit on the
+   dated branch, pushed — before any long-running background step
+   (the drainer prompt, "Persist WIP the moment the verdict is
+   green"), check off each acceptance criterion in the issue as
    it is implemented and verified, PR with `Closes #N`, then ONE comment on
    the issue carrying the PR URL and a short summary of the work —
    per-criterion changes, main files, decisions, verification,
