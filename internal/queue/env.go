@@ -44,30 +44,31 @@ func (l Labels) ok() bool {
 }
 
 type Env struct {
-	Repo               string
-	RepoDir            string
-	Slug               string
-	Root               string
-	LogDir             string
-	TokenBin           string
-	UnitDir            string
-	LockFile           string
-	WorktreeDir        string
-	MaxParallel        string
-	Pgrep              string
-	StaleMinutes       string
-	TimeoutSeconds     string
-	WatchSeconds       string
-	Signals            string
-	Model              string
-	BotUser            string
-	ReviewStateFile    string
-	CIStateFile        string
-	ConflictsStateFile string
-	DefaultBranch      string
-	Labels             Labels
-	Progress           io.Writer
-	Verbose            bool
+	Repo                string
+	RepoDir             string
+	Slug                string
+	Root                string
+	LogDir              string
+	TokenBin            string
+	UnitDir             string
+	LockFile            string
+	WorktreeDir         string
+	MaxParallel         string
+	Pgrep               string
+	StaleMinutes        string
+	TimeoutSeconds      string
+	WatchSeconds        string
+	ConflictMaxAttempts string
+	Signals             string
+	Model               string
+	BotUser             string
+	ReviewStateFile     string
+	CIStateFile         string
+	ConflictsStateFile  string
+	DefaultBranch       string
+	Labels              Labels
+	Progress            io.Writer
+	Verbose             bool
 	// TraceOut receives the live -v trace (steps, gh calls, disk
 	// reads); nil disables it.
 	TraceOut io.Writer
@@ -99,6 +100,19 @@ func (e *Env) watchSeconds() int {
 	n, err := strconv.Atoi(strings.TrimSpace(e.WatchSeconds))
 	if err != nil || n < 10 {
 		return 60
+	}
+	return n
+}
+
+// conflictMaxAttempts is how many conflict sessions one head sha may
+// get before the signal gives up (the QUEUE_CONFLICT_MAX_ATTEMPTS
+// override, else 3): every attempt that finishes without merging is
+// relaunchable by the next tick until the count reaches this number —
+// then the head is pinned exhausted and flagged needs-human.
+func (e *Env) conflictMaxAttempts() int {
+	n, err := strconv.Atoi(strings.TrimSpace(e.ConflictMaxAttempts))
+	if err != nil || n < 1 {
+		return 3
 	}
 	return n
 }
@@ -291,28 +305,29 @@ func newEnv(repo, repoDir string) *Env {
 		botUser = "mlhamel-openhands-agent[bot]"
 	}
 	return &Env{
-		Repo:               repo,
-		RepoDir:            repoDir,
-		Slug:               slug,
-		Root:               root,
-		LogDir:             logDir,
-		TokenBin:           pathMaybeHome(os.Getenv("QUEUE_GH_APP_TOKEN"), filepath.Join(home, ".local", "bin", "gh-app-token")),
-		UnitDir:            filepath.Join(home, ".config", "systemd", "user"),
-		LockFile:           pathMaybeHome(os.Getenv("QUEUE_LOCK_FILE"), filepath.Join(root, "queue.lock")),
-		WorktreeDir:        pathMaybeHome(os.Getenv("QUEUE_WORKTREE_DIR"), filepath.Join(root, "worktrees")),
-		MaxParallel:        os.Getenv("QUEUE_MAX_PARALLEL"),
-		Pgrep:              os.Getenv("QUEUE_PGREP"),
-		StaleMinutes:       os.Getenv("QUEUE_REAP_STALE_MINUTES"),
-		TimeoutSeconds:     os.Getenv("QUEUE_TIMEOUT_SECONDS"),
-		WatchSeconds:       watchSecondsFromEnv(),
-		Signals:            os.Getenv("QUEUE_SIGNALS"),
-		Model:              os.Getenv("QUEUE_MODEL"),
-		BotUser:            botUser,
-		ReviewStateFile:    pathMaybeHome(os.Getenv("QUEUE_REVIEW_STATE_FILE"), filepath.Join(root, "review-state.json")),
-		CIStateFile:        pathMaybeHome(os.Getenv("QUEUE_CI_STATE_FILE"), filepath.Join(root, "ci-state.json")),
-		ConflictsStateFile: pathMaybeHome(os.Getenv("QUEUE_CONFLICTS_STATE_FILE"), filepath.Join(root, "conflicts-state.json")),
-		DefaultBranch:      strings.TrimSpace(os.Getenv("QUEUE_DEFAULT_BRANCH")),
-		Labels:             labelsFromEnv(),
+		Repo:                repo,
+		RepoDir:             repoDir,
+		Slug:                slug,
+		Root:                root,
+		LogDir:              logDir,
+		TokenBin:            pathMaybeHome(os.Getenv("QUEUE_GH_APP_TOKEN"), filepath.Join(home, ".local", "bin", "gh-app-token")),
+		UnitDir:             filepath.Join(home, ".config", "systemd", "user"),
+		LockFile:            pathMaybeHome(os.Getenv("QUEUE_LOCK_FILE"), filepath.Join(root, "queue.lock")),
+		WorktreeDir:         pathMaybeHome(os.Getenv("QUEUE_WORKTREE_DIR"), filepath.Join(root, "worktrees")),
+		MaxParallel:         os.Getenv("QUEUE_MAX_PARALLEL"),
+		Pgrep:               os.Getenv("QUEUE_PGREP"),
+		StaleMinutes:        os.Getenv("QUEUE_REAP_STALE_MINUTES"),
+		TimeoutSeconds:      os.Getenv("QUEUE_TIMEOUT_SECONDS"),
+		WatchSeconds:        watchSecondsFromEnv(),
+		ConflictMaxAttempts: os.Getenv("QUEUE_CONFLICT_MAX_ATTEMPTS"),
+		Signals:             os.Getenv("QUEUE_SIGNALS"),
+		Model:               os.Getenv("QUEUE_MODEL"),
+		BotUser:             botUser,
+		ReviewStateFile:     pathMaybeHome(os.Getenv("QUEUE_REVIEW_STATE_FILE"), filepath.Join(root, "review-state.json")),
+		CIStateFile:         pathMaybeHome(os.Getenv("QUEUE_CI_STATE_FILE"), filepath.Join(root, "ci-state.json")),
+		ConflictsStateFile:  pathMaybeHome(os.Getenv("QUEUE_CONFLICTS_STATE_FILE"), filepath.Join(root, "conflicts-state.json")),
+		DefaultBranch:       strings.TrimSpace(os.Getenv("QUEUE_DEFAULT_BRANCH")),
+		Labels:              labelsFromEnv(),
 	}
 }
 

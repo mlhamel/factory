@@ -425,8 +425,16 @@ advance); the other finds nothing to do. Concretely:
 Review and signal launches dedupe through state files under
 `~/.local/share/factory/queue/<repo>/`: `review-state.json`
 (keyed by PR number) for review input, `conflicts-state.json` and
-`ci-state.json` (keyed `<pr>#:<headSha>`) so one head SHA gets at most
-one conflict or CI-fix launch.
+`ci-state.json` (keyed `<pr>#:<headSha>`). One head SHA gets one
+CI-fix launch and a bounded number of conflict launches: the
+conflicts watermark counts the attempts the head sha has spent
+(`<sha>@<k>`) — a session that exits clean but leaves the branch
+still conflicted is relaunched on a later pass until
+`QUEUE_CONFLICT_MAX_ATTEMPTS` (default 3) is spent, then the closing
+issue flips to needs-human and the sha never launches again; a new
+head sha re-arms fresh. Residual: a drainer crash between the claim
+and the settle leaves the raw `<sha>` watermark, which never
+relaunches — the next push on the branch re-arms it.
 
 The responder runs on the PC, like the drainer. Install it where the
 drainer is installed:
@@ -712,7 +720,8 @@ starts.
 | `QUEUE_WORKTREE_DIR`                                | `<state root>/worktrees`                                                | detached per-slot worktrees the sessions run in (`slot-<n>/`)                                                           |
 | `QUEUE_LOG_DIR`                                     | `<state root>/logs`                                                     | per-issue session logs                                                                                                  |
 | `QUEUE_REVIEW_STATE_FILE`                           | `<state root>/review-state.json`                                        | per-PR watermark of the newest processed review comment                                                                 |
-| `QUEUE_CONFLICTS_STATE_FILE`                        | `<state root>/conflicts-state.json`                                     | per-PR+head-SHA watermark so one head gets one conflict-fix launch                                                      |
+| `QUEUE_CONFLICTS_STATE_FILE`                        | `<state root>/conflicts-state.json`                                     | per-PR+head-SHA watermark of the settled conflict attempts on each head                                                 |
+| `QUEUE_CONFLICT_MAX_ATTEMPTS`                       | `3`                                                                     | relaunch budget per conflicted head sha (unset, invalid or under 1 = 3); spent heads flip to needs-human                |
 | `QUEUE_CI_STATE_FILE`                               | `<state root>/ci-state.json`                                            | per-PR+head-SHA watermark so one head gets one CI-fix launch                                                            |
 | `QUEUE_SIGNALS`                                     | `conflicts,ci,reviews`                                                  | csv of signals `respond` reacts to, in tick order (unset/empty = all; an unknown token dies at startup)                 |
 | `QUEUE_WATCH_SECONDS`                               | `60`                                                                    | responder pass cadence in seconds; values under 10 fall back to 60 (the retired `QUEUE_REVIEW_WATCH_SECONDS` reads)     |

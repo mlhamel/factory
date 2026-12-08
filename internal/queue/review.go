@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -70,6 +71,45 @@ func reviewAdvance(path, pr, ts string) error {
 func watermarkAssignRe(pr string) *regexp.Regexp {
 	p := regexp.QuoteMeta(pr)
 	return regexp.MustCompile(fmt.Sprintf(`"%s": "[^"]*"`, p))
+}
+
+// The conflicts watermark value dialect (issue #328): the value keyed
+// "<pr>#:<sha>" carries the attempts-finished count next to the head
+// sha. A bare sha is a first attempt in flight (or settled resolved, or
+// one lost after a crash); "<sha>@<k>" says k sessions finished without
+// merging and the next tick relaunches attempt k+1 while that stays
+// below the max; "<sha>@<k>!" is exhausted — pinned, never launched
+// again and flagged needs-human exactly once.
+func parseConflictWatermark(val string) (sha string, done int, exhausted bool) {
+	i := strings.IndexByte(val, '@')
+	if i < 0 {
+		return val, 0, false
+	}
+	sha = val[:i]
+	tag := val[i+1:]
+	if strings.HasSuffix(tag, "!") {
+		exhausted = true
+		tag = tag[:len(tag)-1]
+	}
+	if n, err := strconv.Atoi(tag); err == nil && n > 0 {
+		done = n
+	}
+	return sha, done, exhausted
+}
+
+// bumpConflictWatermark is the value written after one more attempt
+// finished without merging: the count advances to "<sha>@<k+1>", or —
+// once it reaches the max — pins the exhausted "<sha>@<k+1>!".
+func bumpConflictWatermark(val string, max int) string {
+	sha, done, exhausted := parseConflictWatermark(val)
+	if exhausted {
+		return val
+	}
+	done++
+	if done >= max {
+		return fmt.Sprintf("%s@%d!", sha, done)
+	}
+	return fmt.Sprintf("%s@%d", sha, done)
 }
 
 const (
@@ -268,10 +308,14 @@ type reviewTask struct {
 	closing string
 	kind    string
 	sha     string
-	title   string
-	prompt  string
-	stamp   string
-	logFile string
+	// attempts is the conflicts-relaunch count finished before this
+	// launch (0 = first attempt) — it drives the relaunch announce
+	// and the exhausted pin.
+	attempts int
+	title    string
+	prompt   string
+	stamp    string
+	logFile  string
 }
 
 func takeAnySlot(e *Env) (*os.File, int, error) {
@@ -388,6 +432,16 @@ func runReviewTask(e *Env, repo string, t *reviewTask, secs int, say func(string
 		say(fmt.Sprintf("queue: worktrees: WARNING could not remove %s (%s) — the next pass will prune it\n", t.dir, err))
 	}
 	if rc != 0 {
+		if t.kind == "conflicts" && t.closing != "" && t.attempts > 0 {
+			// A relaunched attempt that failed hard pins the head
+			// exhausted — counting this failed attempt — and the
+			// failure path below flags needs-human: no later tick
+			// may relaunch this sha.
+			if err := reviewAdvance(e.ConflictsStateFile, t.n+"#:"+t.sha,
+				fmt.Sprintf("%s@%d!", t.sha, t.attempts+1)); err != nil {
+				say(fmt.Sprintf("queue: conflict: WARNING could not pin the exhausted watermark for PR #%s — the drain continues\n", t.n))
+			}
+		}
 		reason := fmt.Sprintf("the %s session exited %d — see %s", label, rc, t.logFile)
 		if rc == 124 {
 			reason = fmt.Sprintf("the %s session timed out after %ds — see %s", label, secs, t.logFile)
@@ -433,6 +487,10 @@ func announceLaunch(e *Env, repo string, t *reviewTask) string {
 	}
 	var b strings.Builder
 	body := fmt.Sprintf("queue: conflict: drainer is on it — resolving with master and force-pushing the branch (session for commit %s).", t.sha)
+	if t.attempts > 0 {
+		// A relaunched attempt makes its re-run visible on the PR.
+		body = fmt.Sprintf("queue: conflict: drainer is on it — resolving with master and force-pushing the branch (session for commit %s, attempt %d of %d).", t.sha, t.attempts+1, e.conflictMaxAttempts())
+	}
 	if _, err := GhApp(e, "pr", "comment", t.n, "--repo", repo, "--body", body); err != nil {
 		b.WriteString(fmt.Sprintf("queue: conflict: WARNING could not comment on PR #%s — the drain continues\n", t.n))
 	}
@@ -444,10 +502,14 @@ func announceLaunch(e *Env, repo string, t *reviewTask) string {
 
 // settleConflictTask closes the loop of a successful conflict session:
 // the fresh tokens/usage report for the session goes on the closing
-// issue as a drainer comment and the launch label swap is restored (the
-// working label back to the done label) so the issue becomes
-// signalable again. Both steps are best-effort — a failed report never
-// blocks the restore.
+// issue as a drainer comment and the launch watermark is settled. If
+// the session still left the PR conflicted the attempt count advances;
+// once it reaches the max (QUEUE_CONFLICT_MAX_ATTEMPTS) the head is
+// pinned exhausted — one needs-human comment, the working label swaps
+// to needs-human and no later tick launches this sha again. Otherwise
+// the relaunchable count is recorded and the working label is restored
+// to the done label so the issue becomes signalable again. Both steps
+// are best-effort — a failed report never blocks the settle.
 func settleConflictTask(e *Env, repo string, t *reviewTask) string {
 	var b strings.Builder
 	report, warn := tokenUsageReport(e, t)
@@ -460,8 +522,27 @@ func settleConflictTask(e *Env, repo string, t *reviewTask) string {
 			b.WriteString(fmt.Sprintf("queue: conflict: WARNING could not post the usage report on issue #%s — the drain continues\n", t.closing))
 		}
 	}
-	b.WriteString(relabelConflictIssue(e, repo, t.closing, e.Labels.Working, e.Labels.Done))
-	return b.String()
+	if t.closing == "" {
+		return b.String()
+	}
+	done := t.attempts + 1
+	max := e.conflictMaxAttempts()
+	if done >= max {
+		if err := reviewAdvance(e.ConflictsStateFile, t.n+"#:"+t.sha,
+			fmt.Sprintf("%s@%d!", t.sha, done)); err != nil {
+			b.WriteString(fmt.Sprintf("queue: conflict: WARNING could not pin the exhausted watermark for PR #%s — the drain continues\n", t.n))
+		}
+		body := fmt.Sprintf("Queue drainer: conflict session for commit %s finished without resolving the conflict — %d attempts exhausted (QUEUE_CONFLICT_MAX_ATTEMPTS=%d); a human needs to rebase the branch with master.", t.sha, done, max)
+		if _, err := GhApp(e, "issue", "comment", t.closing, "--repo", repo, "--body", body); err != nil {
+			b.WriteString(fmt.Sprintf("queue: conflict: WARNING could not comment on issue #%s — the drain continues\n", t.closing))
+		}
+		return b.String() + relabelConflictIssue(e, repo, t.closing, e.Labels.Working, e.Labels.NeedsHuman)
+	}
+	if err := reviewAdvance(e.ConflictsStateFile, t.n+"#:"+t.sha,
+		fmt.Sprintf("%s@%d", t.sha, done)); err != nil {
+		b.WriteString(fmt.Sprintf("queue: conflict: WARNING could not record the attempt watermark for PR #%s — the drain continues\n", t.n))
+	}
+	return b.String() + relabelConflictIssue(e, repo, t.closing, e.Labels.Working, e.Labels.Done)
 }
 
 // tokenUsageReport scopes the opencode token/usage report to the

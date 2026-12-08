@@ -58,7 +58,20 @@ if [ "$1" = "pr" ]; then
       exit 0
       ;;
     mergeStateStatus*)
-      printf '%s\t%s\n' "${GH_STUB_MERGE_STATE:-}" "${GH_STUB_PR_SHA:-}"
+      head="${GH_STUB_PR_SHA:-}"
+      state="${GH_STUB_MERGE_STATE:-}"
+      if [ -n "${GH_STUB_MERGE_STATE_SEQ:-}" ] && [ -n "$GH_STUB_DATA" ]; then
+        idx="${GH_STUB_DATA}/merge-seq.idx"
+        consumed=0
+        [ -f "$idx" ] && read -r consumed < "$idx"
+        item="$(printf '%s\n' "$GH_STUB_MERGE_STATE_SEQ" | sed -n "$((consumed + 1))p")"
+        if [ -n "$item" ]; then
+          echo $((consumed + 1)) > "$idx"
+          state="${item%%:*}"
+          head="${item#*:}"
+        fi
+      fi
+      printf '%s\t%s\n' "$state" "$head"
       exit 0
       ;;
     number)
