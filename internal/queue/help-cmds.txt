@@ -179,6 +179,12 @@
 #   report redraws every --watch-interval seconds until Ctrl-C;
 #   --watch-interval SECONDS sets the period (default 10, floored at
 #   2); without a terminal it degrades to one render
+#   --json — print the conflict picture as one JSON object (arrays
+#   conflictClaims and conflictSessions, one entry per watermark
+#   claim <pr>#:<sha> with its settle outcome and per live session
+#   title) instead of the human report, with no repo/dir context
+#   line, so it stays machine-parseable; other queue verbs reject
+#   it
 # flags: --repo owner/repo --dir path — point at another repo or
 #   checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR
 #   overrides)
@@ -187,6 +193,7 @@
 #   it
 # env: QUEUE_REPO, QUEUE_GH_APP_TOKEN
 # example: factory queue status --watch
+# example: factory queue status --json | jq '.conflictClaims'
 # @cmd:status-end
 
 # @cmd:list-begin

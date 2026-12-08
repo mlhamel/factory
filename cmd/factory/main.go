@@ -342,8 +342,11 @@ func runReport(e *queue.Env, cmd string, args []string, tag string) (string, str
 			return tag, dieStderr(queue.ArgError(cmd, cmd+" takes no arguments")), 1
 		}
 	}
+	if flags.jsonOut && cmd != "status" {
+		return tag, dieStderr(queue.ArgError(cmd, "--json is only supported by queue status")), 1
+	}
 	if !flags.watch {
-		return runReportOnce(e, cmd, rest, tag)
+		return runReportOnce(e, cmd, rest, tag, flags.jsonOut)
 	}
 	interval, err := queue.WatchInterval(flags.interval)
 	if err != nil {
@@ -352,14 +355,18 @@ func runReport(e *queue.Env, cmd string, args []string, tag string) (string, str
 	spec := queue.WatchSpec{
 		Interval: interval,
 		Stdout:   os.Stdout,
-		Render:   reportRender(e, cmd, rest, tag),
+		Render:   reportRender(e, cmd, rest, tag, flags.jsonOut),
 	}
 	return watchRun(spec)
 }
 
-func runReportOnce(e *queue.Env, cmd string, rest []string, tag string) (string, string, int) {
+func runReportOnce(e *queue.Env, cmd string, rest []string, tag string, jsonOut bool) (string, string, int) {
 	switch cmd {
 	case "status":
+		if jsonOut {
+			out, code := queue.StatusJSON(e)
+			return out, "", code
+		}
 		out, code := queue.Status(e)
 		return tag + out, "", code
 	case "list":
@@ -377,10 +384,14 @@ func runReportOnce(e *queue.Env, cmd string, rest []string, tag string) (string,
 	}
 }
 
-func reportRender(e *queue.Env, cmd string, rest []string, tag string) func() (string, int, error) {
+func reportRender(e *queue.Env, cmd string, rest []string, tag string, jsonOut bool) func() (string, int, error) {
 	switch cmd {
 	case "status":
 		return func() (string, int, error) {
+			if jsonOut {
+				out, code := queue.StatusJSON(e)
+				return out, code, nil
+			}
 			out, code := queue.Status(e)
 			return tag + out, code, nil
 		}
@@ -406,6 +417,7 @@ func reportRender(e *queue.Env, cmd string, rest []string, tag string) func() (s
 type watchFlags struct {
 	watch    bool
 	interval string
+	jsonOut  bool
 }
 
 func parseWatchArgs(args []string) (watchFlags, []string, error) {
@@ -415,6 +427,10 @@ func parseWatchArgs(args []string) (watchFlags, []string, error) {
 		a := args[i]
 		if a == "--watch" {
 			f.watch = true
+			continue
+		}
+		if a == "--json" {
+			f.jsonOut = true
 			continue
 		}
 		if a == "--watch-interval" {
