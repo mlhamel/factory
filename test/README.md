@@ -7,6 +7,7 @@ Both suites run in CI (`.github/workflows/lint.yml`,
 job `test`) and locally with no extra dependencies.
 
 ```bash
+node --test test/agents/*.test.js     # review-agent prompt golden test
 node --test test/plugins/*.test.js   # plugin suites (node 18+)
 node --test test/eval/*.test.js      # eval harness suites (stub opencode)
 node --test test/profiles/*.test.js  # permission profiles + threat-model never-list
@@ -79,6 +80,18 @@ transcripts excluded), end-to-end
 pass and fail runs, results-file shape, and the `main()` exit code.
 Synthetic tasks live in `test/eval/fixtures/tasks/`; they are test-only
 and never run against a real model.
+
+## Agent prompt tests (`test/agents/`, node:test + node:assert)
+
+`review-prompt.test.js` (5) is a golden test over
+`opencode/agents/review.md`: it pins the blocking-vs-nit criteria
+(blocking needs the repo to document or enforce the criterion), the
+undeclared-formatting rule (no repo doc or lint enforcing a criterion —
+e.g. prose line width — means it is at most `[nit]`), the two examples
+(undocumented 80-column prose vs. a failing prettier/pre-commit/gofmt
+gate), the verdict gate (REQUEST CHANGES needs a blocking finding; nits
+alone approve), and the read-only frontmatter. Editing the review
+prompt without carrying the pinned criteria fails the suite.
 
 ## Profile tests (`test/profiles/`, node:test + node:assert)
 

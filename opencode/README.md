@@ -176,6 +176,12 @@ independent perspective catches blind spots the author model shares.
 - Read-only: `edit` denied; bash limited to `git diff`, `git log`, `git show`
 - Severity-tagged findings (`[critical] [major] [minor] [nit]`) with a
   final verdict: APPROVE / REQUEST CHANGES / COMMENT
+- Pinned verdict criteria: blocking is bugs, security, broken
+  invariants, data-loss risk, or a criterion the repo itself documents
+  or enforces (docs, lint, formatter, tests); undeclared formatting
+  such as prose line length is at most `[nit]` and never blocks — a
+  diff whose findings are all nits gets APPROVE, so verdicts don't
+  drift with the reviewer model
 
 Usage — after the build agent writes code:
 
