@@ -335,3 +335,23 @@ func TestBuildPromptTimingMethodology(t *testing.T) {
 		}
 	}
 }
+
+// TestPromptTemplateHasNoBacktick only catches a backtick that still parses;
+// one that breaks the raw string stops this package from compiling, which is
+// why internal/queue/promptguard parses prompt.go from its own package.
+func TestPromptTemplateHasNoBacktick(t *testing.T) {
+	idx := strings.IndexByte(promptTemplate, '`')
+	if idx < 0 {
+		return
+	}
+	line := 1 + strings.Count(promptTemplate[:idx], "\n")
+	start := idx - 40
+	if start < 0 {
+		start = 0
+	}
+	end := idx + 40
+	if end > len(promptTemplate) {
+		end = len(promptTemplate)
+	}
+	t.Fatalf("promptTemplate contains a backtick at byte %d (template line %d, context %q): it is a Go raw string, so one backtick terminates it and leaves prompt.go unparseable — remove the backtick and its surrounding inline-code spans (see internal/queue/promptguard)", idx, line, promptTemplate[start:end])
+}

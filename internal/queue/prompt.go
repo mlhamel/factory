@@ -2,6 +2,8 @@ package queue
 
 import "strings"
 
+// Backticks are illegal in the raw string below: one terminates it and
+// breaks the file (guard: internal/queue/promptguard).
 const promptTemplate = `You are working GitHub issue #{{N}} in {{REPO}} as the factory's agent task queue drainer. The issue body follows.
 
 ---
