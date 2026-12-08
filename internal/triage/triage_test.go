@@ -132,6 +132,7 @@ func TestTriageDigestPostsToStandingIssue(t *testing.T) {
 		"mlhamel--factory triage digest",
 		"duplicate, invalid, wontfix or a priority", `{"action":"label","issue":N,"label":"P2"`,
 		"exactly one priority label per issue", `"action":"split"`,
+		"never runs the clarification pass and never resolves ambiguity",
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("prompt missing %q", want)
