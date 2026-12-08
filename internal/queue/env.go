@@ -281,8 +281,7 @@ func newStateRoot(repo, repoDir string) (string, string) {
 			slug = StateSlug(resolved)
 		}
 	}
-	home := Home()
-	base := filepath.Join(home, ".local", "share", "factory", "queue")
+	base := stateQueueBase()
 	return filepath.Join(base, slug), slug
 }
 

@@ -3,6 +3,7 @@ package queue
 import (
 	"bytes"
 	"embed"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -338,6 +339,7 @@ func RespondInstall(e *Env) (string, string, error) {
 		return "", "", err
 	}
 	respond := instanceRespondServiceName(e)
+	wasActive := systemctlUnitActive(respond)
 	if err := exec.Command("systemctl", "--user", "enable", "--now", respond).Run(); err != nil {
 		return "", "", err
 	}
@@ -345,12 +347,161 @@ func RespondInstall(e *Env) (string, string, error) {
 		"queue respond: installed — one listen pass every %d seconds\n"+
 			"queue respond: repo %s, checkout %s, instance %s\n"+
 			"queue respond: watch it: journalctl --user -u %s -f\n", e.watchSeconds(), repo, root, e.Slug, respond)
+	if wasActive {
+		out += alignRespondUnit(e, respond)
+	}
 	if query("loginctl", "show-user", currentUser(), "-p", "Linger") != "Linger=yes" {
 		hint := fmt.Sprintf("queue respond: note — enable linger so the service survives logout on this always-on PC:\n"+
 			"queue respond:   sudo loginctl enable-linger \"%s\"\n", currentUser())
 		return out, hint, nil
 	}
 	return out, "", nil
+}
+
+var errQueueBusy = errors.New("queue is busy — a response session may be in flight")
+
+// stateQueueBase is the parent of the per-repo state roots — the one
+// dir holding every slug's queue.lock and slot locks. Both the watch
+// loop and the restart guards derive lock paths from it, so a unit
+// name alone identifies a queue's locks.
+func stateQueueBase() string {
+	return filepath.Join(Home(), ".local", "share", "factory", "queue")
+}
+
+// systemctlUnitActive reports whether a user unit is active, false
+// whenever systemd cannot answer — the restart paths below only fire
+// on affirmative "active" answers.
+func systemctlUnitActive(unit string) bool {
+	out, err := exec.Command("systemctl", "--user", "is-active", unit).Output()
+	return err == nil && strings.TrimSpace(string(out)) == "active"
+}
+
+// RespondRestart restarts every running opencode-queue-respond@<slug>
+// service so a freshly installed factory binary takes effect without a
+// manual systemctl restart (issue #511). A unit is restarted only when
+// its queue is provably idle — the drain lock and every slot lock are
+// free — so a response session in flight is never killed; a busy queue
+// is skipped with a note and the watch loop swaps itself to the new
+// binary between ticks. The command never fails: systemd absent or
+// nothing running only prints a note and exits 0, so `make install`
+// can call it unconditionally.
+func RespondRestart(e *Env) (string, string, error) {
+	if !lookPath("systemctl") {
+		return "queue respond: systemctl not found — no systemd, nothing to restart\n", "", nil
+	}
+	units, err := activeRespondUnits()
+	if err != nil {
+		return fmt.Sprintf("queue respond: WARNING — cannot list the respond units (%v), nothing restarted\n", err), "", nil
+	}
+	if len(units) == 0 {
+		return "queue respond: the respond service is not running — nothing to restart\n", "", nil
+	}
+	var b strings.Builder
+	for _, unit := range units {
+		b.WriteString(alignRespondUnit(e, unit))
+	}
+	return b.String(), "", nil
+}
+
+// activeRespondUnits lists the running respond instances via
+// systemctl's glob pattern; every line's first word is a unit name.
+func activeRespondUnits() ([]string, error) {
+	out, err := exec.Command("systemctl", "--user", "list-units", "--type=service", "--no-legend", "--plain", "opencode-queue-respond@*.service").Output()
+	if err != nil {
+		return nil, err
+	}
+	var units []string
+	for _, line := range strings.Split(string(out), "\n") {
+		name := strings.TrimSpace(line)
+		if i := strings.IndexAny(name, " \t"); i >= 0 {
+			name = name[:i]
+		}
+		if name == "" || !strings.HasPrefix(name, "opencode-queue-respond@") || !strings.HasSuffix(name, ".service") {
+			continue
+		}
+		units = append(units, name)
+	}
+	return units, nil
+}
+
+// respondUnitSlug extracts the state slug from an instance unit name:
+// opencode-queue-respond@owner--repo.service becomes owner--repo, the
+// dir under ~/.local/share/factory/queue holding that queue's locks.
+func respondUnitSlug(unit string) string {
+	const prefix = "opencode-queue-respond@"
+	if !strings.HasPrefix(unit, prefix) {
+		return ""
+	}
+	s := strings.TrimSuffix(strings.TrimPrefix(unit, prefix), ".service")
+	if s == "" || strings.ContainsAny(s, "/\\") || strings.Contains(s, "..") {
+		return ""
+	}
+	return s
+}
+
+// guardRespondQueue takes the slug's drain lock and every slot lock
+// without ever blocking. Holding all of them spans the restart: a tick
+// claims only under the drain lock, sessions run one per slot lock, so
+// with the locks held the loop can neither start nor drift into
+// starting a session while the service restarts underneath it.
+func guardRespondQueue(e *Env) ([]*os.File, error) {
+	var held []*os.File
+	closeHeld := func() {
+		for _, lock := range held {
+			lock.Close()
+		}
+	}
+	lock, err := acquireDrainLock(e)
+	if err != nil {
+		return nil, err
+	}
+	if lock == nil {
+		return nil, errQueueBusy
+	}
+	held = append(held, lock)
+	for i := 0; i < e.effectiveMaxParallel(); i++ {
+		lock, err := e.acquireSlotLock(i)
+		if err != nil {
+			closeHeld()
+			return nil, err
+		}
+		if lock == nil {
+			closeHeld()
+			return nil, errQueueBusy
+		}
+		held = append(held, lock)
+	}
+	return held, nil
+}
+
+// alignRespondUnit restarts one respond instance. The locks stay held
+// across the restart; the freshly started loop merely finds them busy
+// for a moment and skips that first tick.
+func alignRespondUnit(e *Env, unit string) string {
+	slug := respondUnitSlug(unit)
+	if slug == "" {
+		return fmt.Sprintf("queue respond: aligning %s skipped — cannot derive the queue state dir from the unit name\n", unit)
+	}
+	lockEnv := &Env{
+		LockFile:    filepath.Join(stateQueueBase(), slug, "queue.lock"),
+		MaxParallel: os.Getenv("QUEUE_MAX_PARALLEL"),
+	}
+	locks, err := guardRespondQueue(lockEnv)
+	if err != nil {
+		if errors.Is(err, errQueueBusy) {
+			return fmt.Sprintf("queue respond: aligning %s skipped — a response session is in flight; the watch loop swaps itself to the new binary between ticks\n", unit)
+		}
+		return fmt.Sprintf("queue respond: WARNING — %s not restarted (%v)\n", unit, err)
+	}
+	defer func() {
+		for _, lock := range locks {
+			lock.Close()
+		}
+	}()
+	if err := exec.Command("systemctl", "--user", "restart", unit).Run(); err != nil {
+		return fmt.Sprintf("queue respond: WARNING — %s did not restart (%v)\n", unit, err)
+	}
+	return fmt.Sprintf("queue respond: aligning %s — the queue is idle, restarting the service on the new binary (issue #511)\n", unit)
 }
 
 // RespondUninstall removes the respond service only — the drainer's

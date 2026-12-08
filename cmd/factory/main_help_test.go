@@ -9,8 +9,8 @@ import (
 
 var drainedVerbs = []string{
 	"run", "review", "install", "status", "list", "logs", "show",
-	"uninstall", "clean", "respond", "respond-install", "respond-status",
-	"respond-uninstall",
+	"uninstall", "clean", "respond", "respond-install", "respond-restart",
+	"respond-status", "respond-uninstall",
 }
 
 func TestRunQueueCommandHelp(t *testing.T) {

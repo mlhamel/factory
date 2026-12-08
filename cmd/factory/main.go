@@ -16,7 +16,7 @@ const topUsage = "usage: factory {setup|queue|triage} [-h|--help]\n" +
 	"       factory setup [--tooling-repo owner/repo] [--no-install]\n" +
 	"       factory triage {issues|install} [--help]\n" +
 	"       factory queue {run|review|resume|install|status|list|logs|show|uninstall|clean|rollup} [--help]\n" +
-	"       factory queue {respond|respond-install|respond-status|respond-uninstall} [--help]\n" +
+	"       factory queue {respond|respond-install|respond-restart|respond-status|respond-uninstall} [--help]\n" +
 	"try 'factory setup --help' to seed a repo with the queue tooling\n" +
 	"try 'factory triage --help' for the weekly triage digest\n" +
 	"try 'factory queue --help' for the agent task queue drainer\n"
@@ -254,6 +254,15 @@ func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
 			return tag, dieStderr(err), 1
 		}
 		return tag + out, hint, 0
+	case "respond-restart":
+		if len(rest) > 0 {
+			return tag, dieStderr(queue.ArgError("respond-restart", "respond-restart takes no arguments")), 1
+		}
+		out, _, err := queue.RespondRestart(e)
+		if err != nil {
+			return tag, dieStderr(err), 1
+		}
+		return tag + out, "", 0
 	case "respond-status":
 		if len(rest) > 0 {
 			return tag, dieStderr(queue.ArgError("respond-status", "respond-status takes no arguments")), 1
@@ -276,7 +285,7 @@ func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
 		}
 		return tag + status + listing, "", 0
 	default:
-		return "", fmt.Sprintf("usage: %s {run|review|resume|install|status|list|logs|show|uninstall|clean|rollup|respond|respond-install|respond-status|respond-uninstall} [--help]\n", label), 2
+		return "", fmt.Sprintf("usage: %s {run|review|resume|install|status|list|logs|show|uninstall|clean|rollup|respond|respond-install|respond-restart|respond-status|respond-uninstall} [--help]\n", label), 2
 	}
 }
 
