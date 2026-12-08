@@ -386,6 +386,19 @@ func runReportOnce(e *queue.Env, cmd string, rest []string, tag string, jsonOut 
 }
 
 func reportRender(e *queue.Env, cmd string, rest []string, tag string, jsonOut bool) func() (string, int, error) {
+	frame := reportFrame(e, cmd, rest, tag, jsonOut)
+	tick := 0
+	return func() (string, int, error) {
+		e.WavePhase = tick
+		tick++
+		return frame()
+	}
+}
+
+// reportFrame renders the one-shot frame for one cmd; reportRender's
+// watch wrapper above advances e.WavePhase around it so the waveRule
+// glides between ticks.
+func reportFrame(e *queue.Env, cmd string, rest []string, tag string, jsonOut bool) func() (string, int, error) {
 	switch cmd {
 	case "status":
 		return func() (string, int, error) {

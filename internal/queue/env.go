@@ -74,8 +74,12 @@ type Env struct {
 	// surface: the zero palette writes plain bytes, so tests, JSON
 	// output and piped runs stay byte-identical. The CLI decides it
 	// once, per process, from theme.For on the final sink.
-	HUD     theme.Palette
-	Verbose bool
+	HUD theme.Palette
+	// WavePhase is the watch tick driving the animated waveRule: each
+	// watch render advances it by one, shifting the wave's colors through
+	// the rule. One-shot runs leave it zero — today's static sweep.
+	WavePhase int
+	Verbose   bool
 	// TraceOut receives the live -v trace (steps, gh calls, disk
 	// reads); nil disables it.
 	TraceOut io.Writer

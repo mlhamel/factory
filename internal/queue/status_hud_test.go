@@ -27,10 +27,10 @@ func fullHUD(t *testing.T) theme.Palette {
 }
 
 // hudWave renders waveRule's expected body for a full palette.
-func hudWave(p theme.Palette) string {
+func hudWave(p theme.Palette, phase int) string {
 	var b strings.Builder
 	for i := 0; i < 21; i++ {
-		b.WriteString(p.Wave[i%len(p.Wave)])
+		b.WriteString(p.Wave[(i+phase)%len(p.Wave)])
 		b.WriteString("─")
 	}
 	b.WriteString(p.Reset)
@@ -38,12 +38,15 @@ func hudWave(p theme.Palette) string {
 }
 
 func TestWaveRule(t *testing.T) {
-	if got := waveRule(theme.Palette{}); got != "" {
+	if got := waveRule(theme.Palette{}, 7); got != "" {
 		t.Fatalf("off palette: want nothing, got %q", got)
 	}
 	p := fullHUD(t)
-	if got := waveRule(p); got != hudWave(p)+"\n" {
-		t.Fatalf("wave rule:\n got %q\nwant %q", got, hudWave(p)+"\n")
+	if got := waveRule(p, 0); got != hudWave(p, 0)+"\n" {
+		t.Fatalf("wave rule:\n got %q\nwant %q", got, hudWave(p, 0)+"\n")
+	}
+	if got := waveRule(p, 3); got != hudWave(p, 3)+"\n" {
+		t.Fatalf("shifted wave rule:\n got %q\nwant %q", got, hudWave(p, 3)+"\n")
 	}
 }
 
@@ -98,7 +101,7 @@ func TestStatusHUDColored(t *testing.T) {
 	touchTimerFile(t, e.UnitDir, instanceTimerName(e))
 	out, code := Status(e)
 	want := "queue: timer active, last run success\n" +
-		hudWave(p) + "\n" +
+		hudWave(p, 0) + "\n" +
 		"queue: " + p.Or + "3" + p.Reset + " ready, " +
 		p.Accent + "1" + p.Reset + " working, " +
 		p.Cuivre + "2" + p.Reset + " blocked\n" +

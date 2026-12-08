@@ -19,6 +19,7 @@ var hudPalette = theme.Palette{
 	Brique: "<bri>",
 	Fer:    "<f>",
 	Reset:  "<r>",
+	Wave:   [7]string{"<w0>", "<w1>", "<w2>", "<w3>", "<w4>", "<w5>", "<w6>"},
 }
 
 func TestRoleColor(t *testing.T) {
@@ -72,6 +73,54 @@ func TestListRowHUD(t *testing.T) {
 		"  #70 Do the thing\n    🔄 since unknown · n/a · log -\n"
 	if got != want {
 		t.Fatalf("plain row:\n got %q\nwant %q", got, want)
+	}
+}
+
+// TestListWaveRuleHUD pins the animated wave under the list header:
+// the shared waveRule lands right after the title, shifted by the
+// watch tick the CLI parks in Env.WavePhase.
+func TestListWaveRuleHUD(t *testing.T) {
+	bin := stubPath(t)
+	stubGh(t, bin)
+	stubToken(t, bin)
+	e := &Env{
+		Repo:      "mlhamel/factory",
+		LogDir:    t.TempDir(),
+		TokenBin:  filepath.Join(bin, "gh-app-token"),
+		UnitDir:   t.TempDir(),
+		HUD:       hudPalette,
+		WavePhase: 2,
+	}
+	out, err := List(e)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	want := "queue list (<or>mlhamel/factory<r>)\n" + hudWave(hudPalette, 2) + "\n"
+	if !strings.HasPrefix(out, want) {
+		t.Fatalf("list wave rule:\n got %q\nwant prefix %q", out, want)
+	}
+}
+
+// TestListWaveRulePlainBytes pins the rule's own vanish: at a nonzero
+// watch phase the zero palette still contributes zero bytes — no rule,
+// no dashes, no blank line.
+func TestListWaveRulePlainBytes(t *testing.T) {
+	bin := stubPath(t)
+	stubGh(t, bin)
+	stubToken(t, bin)
+	e := &Env{
+		Repo:      "mlhamel/factory",
+		LogDir:    t.TempDir(),
+		TokenBin:  filepath.Join(bin, "gh-app-token"),
+		UnitDir:   t.TempDir(),
+		WavePhase: 3,
+	}
+	out, err := List(e)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if strings.ContainsAny(out, "\033─") {
+		t.Fatalf("zero palette must drop the rule entirely, got %q", out)
 	}
 }
 
