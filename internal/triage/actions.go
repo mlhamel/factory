@@ -24,7 +24,13 @@ var triageActLabels = map[string]bool{"duplicate": true, "invalid": true, "wontf
 
 var triageCloseLabels = map[string]bool{"duplicate": true, "invalid": true, "wontfix": true}
 
-var triagePriorityLabels = map[string]bool{"P1": true, "P2": true, "P3": true}
+func isPriorityLabel(s string) bool {
+	switch strings.ToLower(s) {
+	case "p1", "p2", "p3":
+		return true
+	}
+	return false
+}
 
 type triageChild struct {
 	Title string `json:"title"`
@@ -80,7 +86,7 @@ func parseTriageActions(s string, pile map[int][]string) ([]triageAction, []tria
 		if err == nil {
 			err = validateTriageAction(a, pile)
 		}
-		if err == nil && a.Action == "label" && triagePriorityLabels[a.Label] {
+		if err == nil && a.Action == "label" && isPriorityLabel(a.Label) {
 			if p, seen := priority[a.Issue]; seen {
 				err = fmt.Errorf("#%d already has priority %s — one priority label per issue", a.Issue, p)
 			}
@@ -94,7 +100,7 @@ func parseTriageActions(s string, pile map[int][]string) ([]triageAction, []tria
 				Detail: fmt.Sprintf("over the %d-action cap per run", triageActionCap)})
 			continue
 		}
-		if a.Action == "label" && triagePriorityLabels[a.Label] {
+		if a.Action == "label" && isPriorityLabel(a.Label) {
 			priority[a.Issue] = a.Label
 		}
 		ok = append(ok, a)
@@ -192,11 +198,11 @@ func applyTriageAction(e *queue.Env, repo string, a triageAction, pile map[int][
 	case "label":
 		appliedLine := fmt.Sprintf("#%d — labeled `%s`", a.Issue, a.Label)
 		var removes []string
-		if triagePriorityLabels[a.Label] {
+		if isPriorityLabel(a.Label) {
 			cleared := []string{fmt.Sprintf("`%s` cleared", e.Labels.Triage)}
 			removes = append(removes, e.Labels.Triage)
 			for _, l := range pile[a.Issue] {
-				if l != a.Label && triagePriorityLabels[l] {
+				if l != a.Label && isPriorityLabel(l) {
 					removes = append(removes, l)
 					cleared = append(cleared, fmt.Sprintf("`%s` cleared", l))
 				}
