@@ -163,7 +163,7 @@ func TestRespondConflictLaunchIsVisibleAndSettles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	announce := "gh pr comment 99 --repo mlhamel/factory --body queue: conflict: drainer is on it — resolving with master and force-pushing the branch (session for commit cafe123)."
+	announce := "gh pr comment 99 --repo mlhamel/factory --body queue: conflict: drainer is on it — resolving with master and pushing the merge to the branch (session for commit cafe123)."
 	if !strings.Contains(ghLog, announce) {
 		t.Fatalf("the launch does not comment on the PR, log:\n%s", ghLog)
 	}
@@ -825,7 +825,7 @@ func TestRespondConflictExhaustReArmsOnNewHead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rearm := "gh pr comment 99 --repo mlhamel/factory --body queue: conflict: drainer is on it — resolving with master and force-pushing the branch (session for commit f00dbad)."
+	rearm := "gh pr comment 99 --repo mlhamel/factory --body queue: conflict: drainer is on it — resolving with master and pushing the merge to the branch (session for commit f00dbad)."
 	if !strings.Contains(ghLog, rearm) {
 		t.Fatalf("the fresh head launches with the plain announce, log:\n%s", ghLog)
 	}
