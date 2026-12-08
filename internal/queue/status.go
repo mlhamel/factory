@@ -69,13 +69,23 @@ func Status(e *Env) (string, int) {
 		running, notRunning = legacyRunningLine, legacyNotRunningLine
 	}
 	step = time.Now()
-	countsLine(&b, e)
+	var repo string
+	var snap *statusSnapshot
+	if executable(e.TokenBin) && lookPath("gh") {
+		repo, _ = RepoSlug(e)
+		if repo != "" && statusLabelsUsable(e.Labels) {
+			snap = fetchStatusSnapshot(e, repo, e.Labels)
+		}
+	}
+	t.done("fetched", step)
+	step = time.Now()
+	countsLine(&b, e, repo, snap)
 	t.done("counts", step)
 	step = time.Now()
-	workingTaskLines(&b, e)
+	workingTaskLines(&b, e, repo, snap)
 	t.done("tasks", step)
 	step = time.Now()
-	writePrLines(&b, e)
+	writePrLines(&b, e, repo, snap)
 	t.done("prs", step)
 	step = time.Now()
 	renderConflictStatus(&b, e)
@@ -131,18 +141,24 @@ func statusVerbose(b *strings.Builder, e *Env, timer, service string, t *vtrace)
 	}
 }
 
-func countsLine(b *strings.Builder, e *Env) {
+func countsLine(b *strings.Builder, e *Env, repo string, snap *statusSnapshot) {
 	if !executable(e.TokenBin) || !lookPath("gh") {
 		return
 	}
-	repo, _ := RepoSlug(e)
 	if repo == "" {
+		return
+	}
+	p := e.HUD
+	if snap != nil {
+		fmt.Fprintf(b, "queue: %s%d%s ready, %s%d%s working, %s%d%s blocked\n",
+			p.Or, snap.ready, p.Reset,
+			p.Accent, snap.working, p.Reset,
+			p.Cuivre, snap.blocked, p.Reset)
 		return
 	}
 	ready := ghCount(e, repo, e.Labels.Ready)
 	working := ghCount(e, repo, e.Labels.Working)
 	blocked := ghCount(e, repo, e.Labels.NeedsHuman)
-	p := e.HUD
 	fmt.Fprintf(b, "queue: %s%s%s ready, %s%s%s working, %s%s%s blocked\n",
 		p.Or, orEmpty(ready, "?"), p.Reset,
 		p.Accent, orEmpty(working, "?"), p.Reset,
@@ -231,12 +247,23 @@ func passClock(now, t time.Time) string {
 	return t.Format("2006-01-02 15:04")
 }
 
-func writePrLines(b *strings.Builder, e *Env) {
+func writePrLines(b *strings.Builder, e *Env, repo string, snap *statusSnapshot) {
 	if !executable(e.TokenBin) || !lookPath("gh") || e.BotUser == "" {
 		return
 	}
-	repo, _ := RepoSlug(e)
 	if repo == "" {
+		return
+	}
+	if snap != nil {
+		prs := append([]statusPr(nil), snap.prs...)
+		sort.Slice(prs, func(i, j int) bool {
+			ni, _ := strconv.Atoi(prs[i].number)
+			nj, _ := strconv.Atoi(prs[j].number)
+			return ni < nj
+		})
+		for _, pr := range prs {
+			b.WriteString(e.HUD.Fer + prStatusLineFromSnap(e, repo, pr) + e.HUD.Reset + "\n")
+		}
 		return
 	}
 	out, err := openQueuePrs(e, repo)
@@ -260,12 +287,20 @@ func writePrLines(b *strings.Builder, e *Env) {
 // body carries acceptance checkboxes, the session runtime when it
 // does not, n/a otherwise. Same gh gating as the counts: no helper or
 // repo, no lines.
-func workingTaskLines(b *strings.Builder, e *Env) {
+func workingTaskLines(b *strings.Builder, e *Env, repo string, snap *statusSnapshot) {
 	if !executable(e.TokenBin) || !lookPath("gh") {
 		return
 	}
-	repo, _ := RepoSlug(e)
 	if repo == "" {
+		return
+	}
+	if snap != nil {
+		for _, task := range snap.workingTasks {
+			checked, total, ok := checkboxCounts(task.body)
+			seg := fmt.Sprintf("queue: #%s — %s", task.number,
+				progressText(e, task.number, "working", checked, total, ok))
+			b.WriteString(e.HUD.Fer + seg + e.HUD.Reset + "\n")
+		}
 		return
 	}
 	out := GhQuery(e, "issue", "list", "--repo", repo,
@@ -298,21 +333,7 @@ func prStatusState(e *Env, repo string, n int) string {
 		return "review in progress"
 	}
 	input, err := prReviewInputsErr(e, repo, strconv.Itoa(n))
-	if err != nil {
-		return "?"
-	}
-	wm := reviewWatermark(e.ReviewStateFile, strconv.Itoa(n))
-	if pending := reviewPendingRows(reviewFilterHuman(input, e.BotUser), wm); pending != "" {
-		k := strings.Count(strings.TrimRight(pending, "\n"), "\n") + 1
-		if k == 1 {
-			return "1 new human comment, handled at the next pass"
-		}
-		return fmt.Sprintf("%d new human comments, handled at the next pass", k)
-	}
-	if clock := lastReviewClock(e, strconv.Itoa(n)); clock != "" {
-		return "caught up (last review session " + clock + ")"
-	}
-	return "caught up"
+	return prStatusStateFromReview(e, n, input, err)
 }
 
 func reviewRunning(e *Env, repo string, n int) bool {
