@@ -9,7 +9,7 @@ work the way I want — rules, commands, skills — versioned in one repo.
 opencode/
 ├── README.md                  # You are here. Human-facing docs.
 ├── AGENTS.md                  # Agent rules. Loaded in EVERY session. Keep lean.
-├── agent_sssm_instructions.md # SSSM discipline: STATE.md logbook, selective reads, atomic actions, visible progress. Loaded in EVERY session.
+├── agent_sssm_instructions.md # SSSM discipline: per-session STATE logbook, selective reads, atomic actions, visible progress. Loaded in EVERY session.
 ├── opencode.json              # Global permissions (relaxed posture + secret denies + policies hard-deny)
 ├── profiles/                  # Per-project permission profiles (explore/feature/infra — see docs/threat-model.md)
 ├── agents/                    # Custom agents
@@ -171,9 +171,13 @@ independent perspective catches blind spots the author model shares.
 
 - Pinned to `ollama/kimi-k2.7-code:cloud` (build agent runs
   `glm-5.3-flash:cloud` — different family, so different biases)
-- Budget-constrained: single `git diff` up front, max 5 tool calls, then write
-  the review; `steps: 10` caps the overall turn count as a backstop
-- Read-only: `edit` denied; bash limited to `git diff`, `git log`, `git show`
+- Tool-free: the parent pre-stages the artifacts in the prompt —
+  `git diff <base>...HEAD` (plain `git diff` when uncommitted), the
+  touched tests, and fixtures — and the reviewer verifies against the
+  provided content only
+- `edit` and bash fully denied; findings the pasted artifacts cannot
+  support are `Unverifiable:` notes telling the parent what to run or
+  paste, never blockers by themselves
 - Severity-tagged findings (`[critical] [major] [minor] [nit]`) with a
   final verdict: APPROVE / REQUEST CHANGES / COMMENT
 - Pinned verdict criteria: blocking is bugs, security, broken
@@ -183,7 +187,8 @@ independent perspective catches blind spots the author model shares.
   diff whose findings are all nits gets APPROVE, so verdicts don't
   drift with the reviewer model
 
-Usage — after the build agent writes code:
+Usage — after the build agent writes code, paste the diff, the touched
+tests, and fixtures into the invocation:
 
 ```text
 @review check the changes
@@ -376,7 +381,7 @@ model routing (`agents.title.model`, per-agent `model:` pinning).
   forward-looking state brief holds accuracy on long-horizon work (NVIDIA,
   "You don't need long context", arXiv:2611.05306). The hidden `compaction`
   agent gets a custom system prompt requesting a forward-looking state brief
-  (the STATE.md logbook additionally tracks blockers), and execution rules
+  (the STATE logbook additionally tracks blockers), and execution rules
   live in `agent_sssm_instructions.md`, loaded every session via the
   top-level `instructions` array.
 - **Relaxed global, strict per-project:** my own repos stay friction-free;

@@ -9,6 +9,50 @@ reference the committing hash, newest commit first within a section.
 
 ## 2026-12-08
 
+- `1a539be` — a freshly installed factory binary lands on the running respond
+  service without a manual restart (#511): `make install` runs the new
+  `factory queue respond-restart` (restarts it lock-guarded, only while the
+  queue is idle, and never fails without systemd), `respond-install` restarts an
+  already-active unit right after enabling the new one, and the watch loop
+  itself quits between ticks when its own binary was replaced so
+  `Restart=always` brings the new one up
+
+- `58bbb21` — The drainer reserves one slot pool slot for respond signals
+  (conflicts → CI → reviews): a drain pass claims at most
+  `QUEUE_MAX_PARALLEL - 1` slots, and a respond tick takes the reserved highest
+  slot first before falling back to a free drain slot, so drain sessions can no
+  longer occupy every slot and starve the responder (#516). At
+  `QUEUE_MAX_PARALLEL=1` nothing is reserved and the old serial behaviour is
+  kept. The respond tick also stops swallowing a signal's fall-through output:
+  when a PR is claimable but no slot is free, the tick names the PR
+  (`queue: respond: no free slot for PR #N — the next pass retries`) instead of
+  a bare "no actionable signal".
+
+- `416d80b` — Batch the queue reap's claim-evidence lookup into one graphql
+  round-trip: `reapStaleIssues` used to shell out per working issue — up to two
+  REST calls each (`gh api …/events` for the label age,
+  `gh issue view --json comments` for the claim age); it now sends one aliased
+  document in the #447 style asking for both, so the `gh` call count drops from
+  up to 2N to one. The node traversal stays bounded at 100 x (50 + 1) = 5,100 of
+  GitHub's 500,000 cap (guard tests pin the balance and the budget), and when
+  the lookup fails the reap prints a visible WARNING and leaves every issue it
+  could not resolve alone. Session-log and live-session evidence is still
+  resolved locally before the call and never sent to graphql.
+
+- `402a2f0` — perf: `factory queue list` folds each done row's linked pull
+  request fetch into the one batched graphql call (#500): done issues join the
+  aliased `issue(number: N)` document with a `CONNECTED_EVENT` timeline reduced
+  to url, state, createdAt and mergedAt — the per-row
+  `gh pr list --search "Closes #N"` rest calls are gone and the `done` date
+  rendering stays byte-identical; the batch and its timeline windows are capped
+  at 1000 · (1 + 50 + 50) = 101000 nodes, pinned by a budget test.
+
+- `efebb10` — warn on changelog fragments whose filename hash is no longer
+  reachable from origin/master or HEAD (typically a rebase after the fragment
+  was minted): the fold prints one stderr warning per stale fragment and still
+  completes. Document the rebase re-mint convention in `opencode/AGENTS.md`
+  (#410, #418).
+
 - `42e041e` — The `internal/testgh` gh stub now validates graphql documents
   before serving canned fixtures: string-aware brace/paren/bracket balance, the
   `{`/`query`/`mutation`/`subscription` parse minimum, and selection node counts
@@ -100,6 +144,20 @@ reference the committing hash, newest commit first within a section.
   allow-list is unchanged.
 
 ## 2026-12-07
+
+- `67b1ee1` — scope the agent-queue SSSM logbook per session: drain prompts
+  point queue sessions at their own `.opencode/STATE-<issue>-<stamp>.md`
+  (pairing with the session log's stamp) and ban them from the shared
+  `.opencode/STATE.md` interactive sessions own; SSSM rule 1 documents both
+  namespaces and the `.git/info/exclude` family (#363).
+
+- `e44dd84` — make `@review` tool-free: the parent pre-stages the diff, touched
+  tests, and fixtures in the subagent prompt (`git diff
+  <base>...HEAD`, plain `git diff` for uncommitted work), the review
+  agent definition denies every bash invocation and verifies against
+  the pasted content only, unverifiable items become `Unverifiable:`
+  notes for the parent instead of REQUEST CHANGES, and test runs are
+  requested from the parent (#375).
 
 - `461c6ec` — document the GitHub App's CI-read permissions: grants of Checks +
   Commit statuses (read-only) are owner-only, with the exact steps, the

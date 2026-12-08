@@ -121,8 +121,10 @@ undeclared-formatting rule (no repo doc or lint enforcing a criterion —
 e.g. prose line width — means it is at most `[nit]`), the two examples
 (undocumented 80-column prose vs. a failing prettier/pre-commit/gofmt
 gate), the verdict gate (REQUEST CHANGES needs a blocking finding; nits
-alone approve), and the read-only frontmatter. Editing the review
-prompt without carrying the pinned criteria fails the suite.
+alone approve), and the no-tools frontmatter (`edit` and every bash
+invocation denied; the parent pastes the diff into the prompt — see
+`#375`). Editing the review prompt without carrying the pinned criteria
+fails the suite.
 
 ## Profile tests (`test/profiles/`, node:test + node:assert)
 

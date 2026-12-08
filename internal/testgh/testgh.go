@@ -279,12 +279,14 @@ fi
 if [ "$1" = "api" ]; then
   case "$2" in
     graphql)
-      # The list path's batched timeline query (#447) and the reap
+      # The list path's batched timeline query (#447, #500) and the reap
       # pass's batched claim lookup (#501) share the same -f query=…
       # shape: one -f blob carrying an i<N>: issue(number: N) alias per
       # issue, per-fixture 'label timestamp' lines in gqltimeline-<N>,
-      # and — when the query carries comments(last: — one raw comment
-      # node from gqlcomment-<N>.
+      # one JSON pull-request object per line in gqlpr-<N> for the done
+      # rows' linked-PR windows (folded under "prs" → "nodes[].subject"
+      # when the fixture exists), and — when the query carries
+      # comments(last: — one raw comment node from gqlcomment-<N>.
       q=""
       prev=""
       for a in "$@"; do
@@ -325,10 +327,17 @@ if [ "$1" = "api" ]; then
         # labeled nodes. #503: when the query also selects
         # crossReferenced (show's per-issue snapshot), gqlpr-<N> lines
         # 'flag url state [createdAt [mergedAt]]' — flag willclose|nowill
-        # — fold into cross nodes willCloseTarget source.
+        # — fold into cross nodes willCloseTarget source. #500: when the
+        # query also selects CONNECTED_EVENT (the batched list), the
+        # same gqlpr-<N> lines are read as one pull-request object per
+        # line, wrapped under "prs" subject nodes.
         cross=false
         if printf '%s' "$q" | grep -q 'CrossReferencedEvent'; then
           cross=true
+        fi
+        prs=false
+        if printf '%s' "$q" | grep -q 'CONNECTED_EVENT'; then
+          prs=true
         fi
         items=""
         sep=""
@@ -348,6 +357,18 @@ if [ "$1" = "api" ]; then
             done < "$events"
           fi
           item="\"i$num\":{\"labeled\":{\"nodes\":[$nodes]}"
+          if [ "$prs" = true ]; then
+            prnodes=""
+            psep=""
+            if [ -f "${GH_STUB_DATA:?}/gqlpr-$num" ]; then
+              while IFS= read -r line; do
+                [ -n "$line" ] || continue
+                prnodes="$prnodes$psep{\"subject\":$line}"
+                psep=","
+              done < "${GH_STUB_DATA:?}/gqlpr-$num"
+            fi
+            item="$item,\"prs\":{\"nodes\":[$prnodes]}"
+          fi
           if [ "$want_comments" = true ] && [ -f "${GH_STUB_DATA:?}/gqlcomment-$num" ]; then
             item="$item,\"comments\":{\"nodes\":[$(cat "${GH_STUB_DATA:?}/gqlcomment-$num")]}"
           fi

@@ -251,7 +251,12 @@ loginctl enable-linger <user>` — the install prints the reminder).
    ideas and a short
    goal-fit note recorded in the summary's PO section; it never
    blocks the PR or the label swap (`docs/agent-queue.md`, "PO
-   review"). (If blocked,
+   review"). The list itself is persisted in the issue body as it
+   changes — a `## Passed-on features (PO queue)` section at the end
+   of the body, rewritten with the body-editing discipline — so a
+   timed-out or needs-human session leaves it behind and the resumed
+   session loads it and finishes the PO review instead of starting
+   empty (issue #279; `docs/po-review.md`). (If blocked,
    comment what is missing, swap `agent-working` for `agent-done` at
    PR open — never before; label `needs-human`, stop). Timeout: 1 hour
    (`QUEUE_TIMEOUT_SECONDS`). Output goes to one log file per
@@ -510,6 +515,7 @@ drainer is installed:
 
 ```bash
 factory queue respond-install    # installs the responder unit (runs the installing binary, #255)
+factory queue respond-restart    # restarts an active responder, only when the queue is idle (#511)
 factory queue respond-status     # exits 0 always: not-installed / running / not running
 factory queue respond-uninstall  # removes the responder service only — the drainer stays
 ```
@@ -532,6 +538,21 @@ pass and exits (a quiet pass is a clean exit — handy in tests and by
 hand), `--watch` runs the loop, and the pass cadence is
 `QUEUE_WATCH_SECONDS` (default 60; values under 10 fall back to
 60; the retired `QUEUE_REVIEW_WATCH_SECONDS` name still reads).
+
+An active responder never keeps running an old binary after a fresh
+install (#511): `respond-install` restarts an already-active unit
+right after enabling the new one, and `make install` runs
+`factory queue respond-restart` — the same verb does it by hand. The
+restart is guarded: the drain and slot locks are probed without
+blocking and held across the `systemctl restart`, so the loop can
+neither claim a tick nor start a session mid-restart. A queue with a
+response session in flight is skipped with a note instead, and the
+watch loop itself finishes the job: at each tick boundary it compares
+a stamp of its own executable, and a replaced binary ends the loop
+with exit 0 — systemd's `Restart=always` then brings the new binary
+up (a manual, out-of-systemd loop only prints a one-time restart
+note). Without `systemctl`, or with no active responder instance, the
+verb just notes it and exits 0.
 
 ## Operate
 

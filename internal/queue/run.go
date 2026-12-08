@@ -3,6 +3,7 @@ package queue
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -235,7 +236,7 @@ func claimDrainTasks(e *Env, repo string, say func(string)) ([]*drainTask, error
 			dir:     dir,
 			n:       n,
 			title:   sessionTitle(e, n, title),
-			prompt:  buildPrompt(e, repo, n, body),
+			prompt:  buildPrompt(e, repo, n, body, stamp),
 			stamp:   stamp,
 			logFile: logFile,
 		})
@@ -284,7 +285,8 @@ func runDrainTasks(e *Env, repo string, tasks []*drainTask, secs int, say func(s
 func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string), stream io.Writer) error {
 	defer t.slot.Close()
 	say(fmt.Sprintf("queue: agent session for #%s — log: %s\n", t.n, t.logFile))
-	rc, err := SessionRun(e, t.dir, t.logFile, t.title, t.prompt, secs, stream)
+	start := time.Now()
+	rc, usage, err := SessionRun(e, t.dir, t.logFile, t.title, t.prompt, secs, stream)
 	if err != nil {
 		return err
 	}
@@ -297,6 +299,27 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 		return err
 	}
 	first, _, _ := strings.Cut(prURL, "\n")
+
+	outcome := "pr"
+	switch {
+	case rc == 124:
+		outcome = "timeout"
+	case rc != 0:
+		outcome = "error"
+	case first == "":
+		outcome = "needs-human"
+	}
+	recordCost(e, costRecord{
+		Time:      time.Now().UTC().Format(time.RFC3339),
+		Repo:      repo,
+		Issue:     t.n,
+		Kind:      "pass",
+		Model:     e.Model,
+		TokensIn:  usage.tokensIn,
+		TokensOut: usage.tokensOut,
+		DurationS: costSeconds(time.Since(start).Seconds()),
+		Outcome:   outcome,
+	}, say)
 
 	var note string
 	if rc != 0 || first == "" {
@@ -393,15 +416,111 @@ func sessionTitle(e *Env, n, title string) string {
 	return e.Slug + " #" + n + ": " + title
 }
 
+// sessionUsage is a finished session's best-effort token accounting.
+// The zero value means the runner exposed no usable usage — extraction
+// must degrade to unknown, never fail a session.
+type sessionUsage struct {
+	tokensIn, tokensOut *int64
+}
+
+// ocStepUsage mirrors the token counts of an `opencode run --format
+// json` step_finish event (verified against opencode 2.4.1, where the
+// usage nests under event.part; older binaries emit it top-level).
+type ocStepUsage struct {
+	Input  *float64 `json:"input"`
+	Output *float64 `json:"output"`
+	Total  *float64 `json:"total"`
+}
+
+type ocStepEvent struct {
+	Type   string       `json:"type"`
+	Part   *ocStepPart  `json:"part"`
+	Tokens *ocStepUsage `json:"tokens"`
+}
+
+type ocStepPart struct {
+	Tokens *ocStepUsage `json:"tokens"`
+}
+
+// extractSessionUsage sums the step_finish token usage in a session
+// transcript, mirroring eval/run.mjs: prefer part.tokens, fall back to
+// the top level, never sum both; a total-only event counts as input.
+// Only fields the runner actually reported become non-nil: a total-only
+// transcript yields tokens_out nil, not a faked 0. The transcript may be
+// truncated (timeout: the steps that did finish still count) or
+// interlaced with stderr — malformed lines, missing files and unusable
+// shapes all degrade to the zero value, and all-zero totals do too:
+// opencode's top-level tokens reported 0 on every 2.4.1 run, so zeros
+// are the unreliable-output signal that stays null. Counts sum as
+// JSON numbers and truncate to int64 at the end — opencode emits
+// integers, far below float64's exact-integer range, so a fractional
+// count (if a runner ever emits one) truncates honestly rather than
+// failing the session.
+func extractSessionUsage(transcriptPath string) sessionUsage {
+	data, err := os.ReadFile(transcriptPath)
+	if err != nil {
+		return sessionUsage{}
+	}
+	var in, out float64
+	var sawIn, sawOut bool
+	for _, line := range strings.Split(string(data), "\n") {
+		var ev ocStepEvent
+		if json.Unmarshal([]byte(strings.TrimSpace(line)), &ev) != nil {
+			continue
+		}
+		if ev.Type != "step_finish" {
+			continue
+		}
+		var t *ocStepUsage
+		if ev.Part != nil {
+			t = ev.Part.Tokens
+		}
+		if t == nil {
+			t = ev.Tokens
+		}
+		if t == nil {
+			continue
+		}
+		if t.Input != nil {
+			in += *t.Input
+			sawIn = true
+		}
+		if t.Output != nil {
+			out += *t.Output
+			sawOut = true
+		}
+		if t.Input == nil && t.Output == nil && t.Total != nil {
+			in += *t.Total
+			sawIn = true
+		}
+	}
+	if (!sawIn && !sawOut) || (in <= 0 && out <= 0) {
+		return sessionUsage{}
+	}
+	var tokIn, tokOut *int64
+	if sawIn {
+		v := int64(in)
+		tokIn = &v
+	}
+	if sawOut {
+		v := int64(out)
+		tokOut = &v
+	}
+	return sessionUsage{tokensIn: tokIn, tokensOut: tokOut}
+}
+
 // SessionRun launches one agent session with `opencode run` and waits
 // for it under the pass timeout. The session transcript (stdout+stderr)
-// always goes to logFile; when stream is non-nil — a --verbose run with
-// exactly one session — the same bytes also stream to the terminal.
-func SessionRun(e *Env, dir, logFile, title, prompt string, secs int, stream io.Writer) (int, error) {
+// always goes to logFile as --format-json events (one JSON object per
+// line, the same shape eval/run.mjs parses); when stream is non-nil —
+// a --verbose run with exactly one session — the same bytes also
+// stream to the terminal. The returned usage is best-effort: the zero
+// value means the runner exposed no usable token counts.
+func SessionRun(e *Env, dir, logFile, title, prompt string, secs int, stream io.Writer) (int, sessionUsage, error) {
 	if err := ensureOpenCodeDirs(e); err != nil {
-		return 0, DieError{msg: err.Error()}
+		return 0, sessionUsage{}, DieError{msg: err.Error()}
 	}
-	args := []string{"run", "--standalone", "--auto", "--archived"}
+	args := []string{"run", "--format", "json", "--standalone", "--auto", "--archived"}
 	if title != "" {
 		args = append(args, "--title", title)
 	}
@@ -411,7 +530,7 @@ func SessionRun(e *Env, dir, logFile, title, prompt string, secs int, stream io.
 			model := resolveCloudModel(e.Model)
 			content, err := cloudConfigJSON(model)
 			if err != nil {
-				return 0, DieError{msg: err.Error()}
+				return 0, sessionUsage{}, DieError{msg: err.Error()}
 			}
 			args = append(args, "-m", model)
 			cmdEnv = cloudSubprocessEnv(string(content))
@@ -424,7 +543,7 @@ func SessionRun(e *Env, dir, logFile, title, prompt string, secs int, stream io.
 	defer cancel()
 	logf, err := os.Create(logFile)
 	if err != nil {
-		return 0, DieError{msg: err.Error()}
+		return 0, sessionUsage{}, DieError{msg: err.Error()}
 	}
 	defer logf.Close()
 	var transcript io.Writer = logf
@@ -449,13 +568,14 @@ func SessionRun(e *Env, dir, logFile, title, prompt string, secs int, stream io.
 			fmt.Fprintf(logf, "timeout: failed to run command \"opencode\": %v\n", runErr)
 		}
 	}
+	usage := extractSessionUsage(logFile)
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return 124, nil
+		return 124, usage, nil
 	}
 	if runErr == nil {
-		return 0, nil
+		return 0, usage, nil
 	}
-	return exitCodeOf(runErr), nil
+	return exitCodeOf(runErr), usage, nil
 }
 
 func exitCodeOf(err error) int {

@@ -38,6 +38,7 @@ var argPin = []struct {
 	{"rollup", true},
 	{"respond", true},
 	{"respond-install", false},
+	{"respond-restart", true},
 	{"respond-status", true},
 	{"respond-uninstall", false},
 }

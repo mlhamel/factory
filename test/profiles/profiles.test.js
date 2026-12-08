@@ -397,16 +397,17 @@ test("read-only mode agents deny edit and bash", () => {
   );
 });
 
-test("review keeps its git-only bash allowlist", () => {
+test("review runs without tools: every bash invocation denied", () => {
   const raw = loadAgentSource("review");
-  for (const rule of [
-    '"*": deny',
-    '"git diff*": allow',
-    '"git log*": allow',
-    '"git show*": allow',
-  ]) {
-    assert.ok(raw.includes(rule), `review: bash rule missing ${rule}`);
-  }
+  assert.match(
+    raw,
+    /bash:\s*\n\s+"\*": deny/,
+    "review: bash deny-all rule missing",
+  );
+  assert.ok(
+    !/"[^"]*": allow/.test(raw),
+    "review: bash allow rules must stay removed",
+  );
 });
 
 test("plan pins the flash model used for the ACP preset", () => {

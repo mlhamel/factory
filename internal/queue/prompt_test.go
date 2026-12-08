@@ -15,7 +15,7 @@ func TestBuildPromptGolden(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := strings.TrimRight(string(bodyRaw), "\n")
-	got := buildPrompt(&Env{Labels: defaultLabels}, "github.com/mlhamel/factory", "42", body)
+	got := buildPrompt(&Env{Labels: defaultLabels}, "github.com/mlhamel/factory", "42", body, "20261207-150405")
 	if *updateGolden {
 		if err := os.WriteFile("testdata/prompt.golden", []byte(got), 0o644); err != nil {
 			t.Fatal(err)
@@ -48,9 +48,33 @@ func TestBuildPromptGolden(t *testing.T) {
 	}
 }
 
+// TestBuildPromptSessionLogbook pins the logbook scoping for queue sessions:
+// the prompt points the session at its own .opencode/STATE-<issue>-<stamp>.md
+// logbook — the stamp flowing through from the session log's stamp — and it
+// keeps the shared .opencode/STATE.md of interactive sessions off-limits.
+func TestBuildPromptSessionLogbook(t *testing.T) {
+	env := &Env{Labels: defaultLabels}
+	got := buildPrompt(env, "acme/widgets", "7", "the issue body", "20260102-031204")
+	if !strings.Contains(got, ".opencode/STATE-7-20260102-031204.md") {
+		t.Fatalf("prompt must point the session at its per-session logbook .opencode/STATE-7-20260102-031204.md")
+	}
+	for _, phrase := range []string{
+		"The shared .opencode/STATE.md",
+		"never create, edit, or overwrite it",
+	} {
+		if !strings.Contains(got, phrase) {
+			t.Fatalf("prompt must keep the shared logbook off-limits, missing %q", phrase)
+		}
+	}
+	got = buildPrompt(env, "acme/widgets", "7", "the issue body", "20260102-170001")
+	if !strings.Contains(got, ".opencode/STATE-7-20260102-170001.md") {
+		t.Fatalf("prompt ignores the session stamp: the logbook path is not per-session")
+	}
+}
+
 func TestBuildPromptFilingBar(t *testing.T) {
 	env := &Env{Labels: Labels{Ready: "r-ready", Working: "q-working", Done: "q-done", NeedsHuman: "q-human", Triage: "zz-triage"}}
-	got := buildPrompt(env, "acme/widgets", "7", "the issue body")
+	got := buildPrompt(env, "acme/widgets", "7", "the issue body", "20260102-031204")
 
 	want := []string{
 		// One combined cap across discovery + reflection + PO review.
@@ -97,7 +121,7 @@ func TestBuildPromptFilingBar(t *testing.T) {
 
 func TestBuildPromptReflection(t *testing.T) {
 	env := &Env{Labels: Labels{Ready: "r-ready", Working: "q-working", Done: "q-done", NeedsHuman: "q-human", Triage: "zz-triage"}}
-	got := buildPrompt(env, "acme/widgets", "7", "the issue body")
+	got := buildPrompt(env, "acme/widgets", "7", "the issue body", "20260102-150000")
 
 	discovery := strings.Index(got, "A discovery issue follows")
 	reflect := strings.Index(got, "run a short self-reflection pass on this session")
@@ -155,7 +179,7 @@ func TestBuildPromptReflection(t *testing.T) {
 
 func TestBuildPromptDedupAndCap(t *testing.T) {
 	env := &Env{Labels: Labels{Ready: "r-ready", Working: "q-working", Done: "q-done", NeedsHuman: "q-human", Triage: "zz-triage"}}
-	got := buildPrompt(env, "acme/widgets", "7", "the issue body")
+	got := buildPrompt(env, "acme/widgets", "7", "the issue body", "20260102-031204")
 
 	bar := strings.Index(got, "The bar for a discovery issue")
 	antiSpam := strings.Index(got, "Anti-spam:")
@@ -221,7 +245,7 @@ func TestBuildPromptDedupAndCap(t *testing.T) {
 
 func TestBuildPromptPOReview(t *testing.T) {
 	env := &Env{Labels: Labels{Ready: "r-ready", Working: "q-working", Done: "q-done", NeedsHuman: "q-human", Triage: "zz-triage"}}
-	got := buildPrompt(env, "acme/widgets", "7", "the issue body")
+	got := buildPrompt(env, "acme/widgets", "7", "the issue body", "20260102-150000")
 
 	discovery := strings.Index(got, "A discovery issue follows")
 	reflect := strings.Index(got, "run a short self-reflection pass on this session")
@@ -285,9 +309,57 @@ func TestBuildPromptPOReview(t *testing.T) {
 	}
 }
 
+func TestBuildPromptPassedOnPersisted(t *testing.T) {
+	env := &Env{Labels: Labels{Ready: "r-ready", Working: "q-working", Done: "q-done", NeedsHuman: "q-human", Triage: "zz-triage"}}
+	got := buildPrompt(env, "acme/widgets", "7", "the issue body", "20260102-150000")
+
+	// The contract sits between the list-keeping rule and the PO review.
+	keep := strings.Index(got, "Keep a passed-on list while you work")
+	persist := strings.Index(got, "persist it in the issue body, not just in the session")
+	load := strings.Index(got, "A resumed session loads the list")
+	po := strings.Index(got, "PO review (final wrap-up step, next to the reflection)")
+	if keep < 0 || persist < 0 || load < 0 || po < 0 || !(keep < persist && persist < load && load < po) {
+		t.Fatalf("persistence and load-and-continue must sit between the keeper and the PO review (keep %d, persist %d, load %d, PO %d)", keep, persist, load, po)
+	}
+
+	want := []string{
+		// Why: a timed-out or needs-human session only leaves the body.
+		"only the issue body survives",
+		// The durable store: a dedicated section, edited (not commented).
+		"## Passed-on features (PO queue)",
+		// Refresh on every change — timeouts hit before any final wrap-up.
+		"rewritten each time the list changes",
+		// Never disturb the operator note a resume appends at the body end.
+		"just above any operator's ## Note for the retry section",
+		"never move or remove that operator note",
+		// The same body-editing byte discipline as the checkbox flips.
+		"gh-app-token gh issue view 7 --json body -q .body",
+		"(head -c -1)",
+		"gh-app-token gh issue edit 7 --body-file <file>",
+		"never --body with command substitution",
+		// ONE summary comment rule still holds: body edits add no comments.
+		"Body edits add no comments",
+		"the ONE summary comment rule still holds",
+		// Load-and-continue: the resumed session adopts the section.
+		"if the body already carries the ## Passed-on features (PO queue) section",
+		"hit its 1-hour timeout or was stopped q-human",
+		"load those items as your running list",
+		"instead of starting empty",
+		"triages the whole list, loaded or fresh, exactly once",
+	}
+	for _, w := range want {
+		if !strings.Contains(got, w) {
+			t.Errorf("prompt missing %q", w)
+		}
+	}
+	if strings.Contains(got, "{{") {
+		t.Errorf("prompt still carries an unresolved placeholder: %q", got[strings.Index(got, "{{"):strings.Index(got, "{{")+20])
+	}
+}
+
 func TestBuildPromptSplitFirst(t *testing.T) {
 	env := &Env{Labels: Labels{Ready: "r-ready", Working: "q-working", Done: "q-done", NeedsHuman: "q-human", Triage: "zz-triage"}}
-	got := buildPrompt(env, "acme/widgets", "7", "the issue body")
+	got := buildPrompt(env, "acme/widgets", "7", "the issue body", "20260102-150000")
 
 	splitCheck := strings.Index(got, "Split check first")
 	branch := strings.Index(got, "dated topic branch")
@@ -377,7 +449,7 @@ func TestBuildPromptSplitFirst(t *testing.T) {
 
 func TestBuildPromptClarificationPreflight(t *testing.T) {
 	env := &Env{Labels: Labels{Ready: "r-ready", Working: "q-working", Done: "q-done", NeedsHuman: "q-human", Triage: "zz-triage"}}
-	got := buildPrompt(env, "acme/widgets", "7", "the issue body")
+	got := buildPrompt(env, "acme/widgets", "7", "the issue body", "20260102-150000")
 
 	preflight := strings.Index(got, "Clarification pre-flight")
 	splitCheck := strings.Index(got, "Split check first")
@@ -437,7 +509,7 @@ func TestBuildPromptClarificationPreflight(t *testing.T) {
 
 func TestBuildPromptBodyVerifyGuards(t *testing.T) {
 	env := &Env{Labels: defaultLabels}
-	got := buildPrompt(env, "acme/widgets", "7", "the issue body")
+	got := buildPrompt(env, "acme/widgets", "7", "the issue body", "20260102-031204")
 
 	want := []string{
 		// The round-trip runs from the checkout or passes -R explicitly:
@@ -464,7 +536,7 @@ func TestBuildPromptBodyVerifyGuards(t *testing.T) {
 
 func TestBuildPromptTimingMethodology(t *testing.T) {
 	env := &Env{Labels: Labels{Ready: "r-ready", Working: "q-working", Done: "q-done", NeedsHuman: "q-human", Triage: "zz-triage"}}
-	got := buildPrompt(env, "acme/widgets", "7", "the issue body")
+	got := buildPrompt(env, "acme/widgets", "7", "the issue body", "20260102-150000")
 
 	// The rule sits with the test-subset rule, before the body-checkbox work.
 	subset := strings.Index(got, "documented test subset")
@@ -497,7 +569,7 @@ func TestBuildPromptTimingMethodology(t *testing.T) {
 
 func TestBuildPromptReviewOrdering(t *testing.T) {
 	env := &Env{Labels: defaultLabels}
-	got := buildPrompt(env, "acme/widgets", "7", "the issue body")
+	got := buildPrompt(env, "acme/widgets", "7", "the issue body", "20260102-031204")
 
 	// The rule sits with the verification rule, before the
 	// timing-methodology and checkbox rules.

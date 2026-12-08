@@ -28,7 +28,10 @@ export LC_ALL=C
 # aborts with a non-zero exit. With no fragments the command is a no-op
 # (exit 0); a fragment with a malformed filename, or a body that does
 # not start with ``- `<hash>` — `` for the filename's own hash, aborts
-# the fold with a non-zero exit.
+# the fold with a non-zero exit. A fragment whose filename hash is not
+# reachable from origin/master or HEAD (typically a rebase after the
+# fragment was minted) still folds, but with one warning printed to
+# stderr per stale fragment.
 
 die() {
   echo "changelog.sh: $*" >&2
@@ -37,7 +40,7 @@ die() {
 
 cmd="${1:-}"
 if [ -z "${cmd}" ] || [ "${cmd}" = "-h" ] || [ "${cmd}" = "--help" ]; then
-  sed -n '7,32p' "$0"
+  sed -n '7,34p' "$0"
   exit 0
 fi
 [ "${cmd}" = "aggregate" ] || die "unknown subcommand: ${cmd} (try changelog.sh aggregate)"
@@ -51,6 +54,39 @@ changelog="${root}/CHANGELOG.md"
 FRAG_NAME_RE='^([0-9]{4}-[0-9]{2}-[0-9]{2})-([0-9a-fA-F]{7,40})\.md$'
 SENTINEL_TS=999999999999999
 TAB=$'\t'
+
+# A fragment names the commit it describes; a rebase (or amend) after the
+# fragment was minted rewrites that commit and the name goes stale. The
+# fold stamps the hash anyway — a hard failure would block the whole
+# changelog on one stale file — and warns once per stale fragment instead.
+warn_stale_hashes() {
+  local f base hash t ok targets=()
+  if git rev-parse --verify --quiet 'origin/master^{commit}' >/dev/null 2>&1; then
+    targets+=(origin/master)
+  fi
+  if git rev-parse --verify --quiet 'HEAD^{commit}' >/dev/null 2>&1; then
+    targets+=(HEAD)
+  fi
+  [ "${#targets[@]}" -gt 0 ] || return 0
+  for f in "$@"; do
+    [ -f "${f}" ] || continue
+    base="$(basename -- "${f}")"
+    hash="${base:11}"
+    hash="${hash%.md}"
+    ok=0
+    if git rev-parse --verify --quiet "${hash}^{commit}" >/dev/null 2>&1; then
+      for t in "${targets[@]}"; do
+        if git merge-base --is-ancestor "${hash}^{commit}" "${t}" >/dev/null 2>&1; then
+          ok=1
+          break
+        fi
+      done
+    fi
+    if [ "${ok}" -eq 0 ]; then
+      echo "changelog.sh: warning: fragment ${base} references ${hash}, which is not reachable from ${targets[*]} — a rebase or amend after the fragment was minted? re-mint the fragment (new filename and lead) and amend the branch tip" >&2
+    fi
+  done
+}
 
 # --- collect fragments -------------------------------------------------------
 
@@ -81,6 +117,7 @@ if [ "${f_count}" -eq 0 ]; then
   echo "changelog: no fragments in changelog.d/ — nothing to fold"
   exit 0
 fi
+warn_stale_hashes "${frag_files[@]}"
 
 # --- parse CHANGELOG.md ------------------------------------------------------
 

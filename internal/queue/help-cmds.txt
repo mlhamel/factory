@@ -339,6 +339,27 @@
 # example: factory queue respond-install
 # @cmd:respond-install-end
 
+# @cmd:respond-restart-begin
+# usage: factory queue respond-restart
+#
+# Restart the running respond service(s) so a freshly installed
+# factory binary takes effect without a manual systemctl restart
+# (called by `make install` right after the copy). Each
+# opencode-queue-respond@<repo> instance restarts only when its queue
+# is provably idle — the drain lock and every slot lock are free —
+# so a response session in flight is never killed; a busy queue is
+# skipped with a note, because the watch loop swaps itself to the new
+# binary between ticks. Never fails: without systemd, or when nothing
+# is running, it only prints a note and exits 0, so installs keep
+# working on machines the service never touched.
+# arguments: rejected — any argument is refused
+# verbose: --verbose — add detail lines (paths, checks, counts)
+#   tracing what this command did; plain output is unchanged without
+#   it
+# env: QUEUE_MAX_PARALLEL
+# example: factory queue respond-restart
+# @cmd:respond-restart-end
+
 # @cmd:respond-status-begin
 # usage: factory queue respond-status
 #
