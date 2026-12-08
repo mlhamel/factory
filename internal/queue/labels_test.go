@@ -96,12 +96,15 @@ func TestRelabelIssueNoOpWhenNothingToEmit(t *testing.T) {
 }
 
 // The labels read failed — the removals are skipped rather than fired
-// blind, and the add still lands.
+// blind, and the add still lands. Pinned per the #405 decision: the
+// degradation is one read and one edit — no retry loop (the edit rides
+// the same transport as the read, so retrying adds latency without a
+// recovery path), no abort, and no needs-human fallback write.
 func TestRelabelIssueAddsWhenLabelsUnreadable(t *testing.T) {
 	e, _ := relabelEnv(t)
 
 	if err := RelabelIssue(e, "mlhamel/factory", "42", "agent-working", "agent-ready", "agent-done"); err != nil {
-		t.Fatal(err)
+		t.Fatalf("relabel failed on the read-failure path: %v", err)
 	}
 	gh, err := envLog(t, "GH_STUB_LOG")
 	if err != nil {
@@ -113,6 +116,15 @@ func TestRelabelIssueAddsWhenLabelsUnreadable(t *testing.T) {
 	}
 	if strings.Contains(gh, "--remove-label") {
 		t.Fatalf("unreadable labels still produced removals:\n%s", gh)
+	}
+	if n := strings.Count(gh, "gh issue edit 42"); n != 1 {
+		t.Fatalf("retry loop: %d edits on the read-failure path:\n%s", n, gh)
+	}
+	if n := strings.Count(gh, "gh issue view 42"); n != 1 {
+		t.Fatalf("retry loop: %d label reads on the read-failure path:\n%s", n, gh)
+	}
+	if strings.Contains(gh, "issue comment") {
+		t.Fatalf("read failure emitted a fallback comment instead of the degradation:\n%s", gh)
 	}
 }
 
