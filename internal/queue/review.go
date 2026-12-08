@@ -254,7 +254,7 @@ func prClosingIssue(e *Env, repo, n string) string {
 
 func reviewBlocked(e *Env, repo, n, label, reason string) string {
 	var b strings.Builder
-	if _, err := GhApp(e, "issue", "edit", n, "--repo", repo, "--remove-label", e.Labels.Done, "--add-label", e.Labels.NeedsHuman); err != nil {
+	if err := RelabelIssue(e, repo, n, e.Labels.NeedsHuman, e.Labels.Done); err != nil {
 		b.WriteString(fmt.Sprintf("queue: review: WARNING could not relabel issue #%s %s — the drain continues\n", n, e.Labels.NeedsHuman))
 	}
 	GhApp(e, "issue", "comment", n, "--repo", repo, "--body", "Queue drainer: "+label+" session failed — "+reason)
@@ -413,8 +413,7 @@ func runReviewTask(e *Env, repo string, t *reviewTask, secs int, say func(string
 // and warns on failure: the labels are passed as remove/add so both
 // directions share one implementation.
 func relabelConflictIssue(e *Env, repo, closing, remove, add string) string {
-	if _, err := GhApp(e, "issue", "edit", closing, "--repo", repo,
-		"--remove-label", remove, "--add-label", add); err != nil {
+	if err := RelabelIssue(e, repo, closing, add, remove); err != nil {
 		return fmt.Sprintf("queue: conflict: WARNING could not relabel issue #%s to %s — the drain continues\n", closing, add)
 	}
 	return ""

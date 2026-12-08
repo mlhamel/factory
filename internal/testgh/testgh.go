@@ -213,14 +213,70 @@ if [ "$1" = "issue" ] && [ "${2:-}" = "view" ]; then
   exit 0
 fi
 if [ "$1" = "issue" ] && [ "${2:-}" = "edit" ]; then
+  n="${3:-}"
   if [ -n "${GH_STUB_CLAIMED:-}" ]; then
     prev=""
     for a in "$@"; do
       if [ "$prev" = "--add-label" ] && [ "$a" = "agent-working" ]; then
-        printf '%s\n' "$3" >> "$GH_STUB_CLAIMED"
+        printf '%s\n' "$n" >> "$GH_STUB_CLAIMED"
       fi
       prev="$a"
     done
+  fi
+  # Transactional relabel, opt-in via the presence of labels-<n> (#325):
+  # like real gh, a --remove-label naming a label the issue does not
+  # carry aborts the whole edit before anything changes; otherwise the
+  # removals and adds are applied and persisted so later view calls (the
+  # jq "[.labels[].name]" branch) see the new state.
+  removes=""
+  adds=""
+  prev=""
+  for a in "$@"; do
+    case "$prev" in
+      --remove-label) removes="$removes $a" ;;
+      --add-label) adds="$adds $a" ;;
+    esac
+    prev="$a"
+  done
+  if { [ -n "$removes" ] || [ -n "$adds" ]; } && [ -f "${GH_STUB_DATA:?}/labels-$n" ]; then
+    file="${GH_STUB_DATA:?}/labels-$n"
+    jq . "$file" >/dev/null 2>&1 || exit 1
+    for r in $removes; do
+      if ! jq --arg l "$r" 'any(.labels[]; .name == $l)' "$file" >/dev/null 2>&1; then
+        printf 'gh: label %s is not on issue %s\n' "$r" "$n" >&2
+        exit 1
+      fi
+    done
+    kept=""
+    for l in $(jq -r '.labels[].name' "$file" 2>/dev/null); do
+      hit=""
+      for r in $removes; do
+        [ "$l" = "$r" ] && hit=1
+      done
+      dup=""
+      for k in $kept; do
+        [ "$l" = "$k" ] && dup=1
+      done
+      if [ -z "$hit" ] && [ -z "$dup" ]; then
+        kept="$kept $l"
+      fi
+    done
+    for add in $adds; do
+      dup=""
+      for k in $kept; do
+        [ "$add" = "$k" ] && dup=1
+      done
+      if [ -z "$dup" ]; then
+        kept="$kept $add"
+      fi
+    done
+    items=""
+    sep=""
+    for l in $kept; do
+      items="$items$sep{\"name\":\"$l\"}"
+      sep=","
+    done
+    printf '{"labels":[%s]}' "$items" > "$file"
   fi
   exit 0
 fi

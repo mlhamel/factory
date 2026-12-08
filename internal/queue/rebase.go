@@ -84,7 +84,7 @@ func rebaseOpenPrs(e *Env, repo string) string {
 				"--body", fmt.Sprintf("The queue drainer tried to rebase %s onto the latest %s and hit conflicts in: %s. The issue is now labeled %s — rebase the branch by hand, resolve the conflicts, and re-run the tests before reopening the review.", branch, e.EffectiveDefaultBranch(), conflicts, e.Labels.NeedsHuman))
 			GhApp(e, "pr", "comment", num, "--repo", repo,
 				"--body", fmt.Sprintf("The drainer's rebase onto the latest %s hit conflicts in: %s. The linked issue was relabeled %s.", e.EffectiveDefaultBranch(), conflicts, e.Labels.NeedsHuman))
-			if _, err := GhApp(e, "issue", "edit", issue, "--repo", repo, "--remove-label", e.Labels.Done, "--add-label", e.Labels.NeedsHuman); err != nil {
+			if err := RelabelIssue(e, repo, issue, e.Labels.NeedsHuman, e.Labels.Done); err != nil {
 				b.WriteString(fmt.Sprintf("queue: pr rebase: WARNING could not relabel issue #%s to %s — the pass continues\n", issue, e.Labels.NeedsHuman))
 			}
 			continue

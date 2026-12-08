@@ -47,6 +47,7 @@ func TestCleanApplyRelabelsNeedsHuman(t *testing.T) {
 		time.Unix(claim, 0).UTC().Format(time.RFC3339))
 	writeStubData(t, data, "numbers-agent-working", "51\n")
 	writeStubData(t, data, "comments-51", comments)
+	writeStubData(t, data, "labels-51", `{"labels":[{"name":"agent-working"}]}`)
 
 	lockPath := filepath.Join(t.TempDir(), "locks", "queue.lock")
 	out, err := Clean(&Env{Repo: "mlhamel/factory", LogDir: logDir, TokenBin: tokenPath, Labels: defaultLabels, LockFile: lockPath}, []string{"--apply"})
@@ -86,6 +87,7 @@ func TestCleanApplyLogEvidence(t *testing.T) {
 	writeLogFile(t, logDir, "issue-41-20261130-101500.log", time.Unix(stale, 0))
 	data := stubGhData(t)
 	writeStubData(t, data, "numbers-agent-working", "41\n")
+	writeStubData(t, data, "labels-41", `{"labels":[{"name":"agent-working"}]}`)
 
 	lockPath := filepath.Join(t.TempDir(), "queue.lock")
 	out, err := Clean(&Env{Repo: "mlhamel/factory", LogDir: logDir, TokenBin: tokenPath, Labels: defaultLabels, StaleMinutes: "1", LockFile: lockPath}, []string{"--apply"})
@@ -175,6 +177,7 @@ func TestCleanApplyCommentFailureStillWarns(t *testing.T) {
 	data := stubGhData(t)
 	stubPgrep(t, bin)
 	writeStubData(t, data, "numbers-agent-working", "41\n")
+	writeStubData(t, data, "labels-41", `{"labels":[{"name":"agent-working"}]}`)
 	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
 	now := time.Now().Unix()
 	claim := now - 100000

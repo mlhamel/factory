@@ -536,7 +536,8 @@ func TestTriageDigestFileMissingFails(t *testing.T) {
 }
 
 func TestTriagePrioritiesLabelButNeverClose(t *testing.T) {
-	e, _ := triageEnv(t)
+	e, data := triageEnv(t)
+	testgh.WriteStubData(t, data, "labels-12", `{"labels":[{"name":"needs-triage"}]}`)
 	t.Setenv("GH_STUB_TRIAGE_DIGEST", "99")
 	t.Setenv("TRIAGE_STUB_DIGEST", "## Ranked shortlist (decide now)\n- #12 Flaky retry hook — high — decide now.")
 	t.Setenv("TRIAGE_STUB_ACTIONS", `{"action":"label","issue":12,"label":"P1"}
@@ -551,7 +552,7 @@ func TestTriagePrioritiesLabelButNeverClose(t *testing.T) {
 	}
 
 	gh := envLog(t, "GH_STUB_LOG")
-	if !strings.Contains(gh, "issue edit 12 --repo mlhamel/factory --add-label P1 --remove-label needs-triage") {
+	if !strings.Contains(gh, "issue edit 12 --repo mlhamel/factory --remove-label needs-triage --add-label P1") {
 		t.Errorf("gh log missing the P1 label + needs-triage clear:\n%s", gh)
 	}
 	if strings.Contains(gh, "--remove-label P2") || strings.Contains(gh, "--remove-label P3") {
@@ -574,7 +575,8 @@ func TestTriagePrioritiesLabelButNeverClose(t *testing.T) {
 }
 
 func TestTriageWritesStepSummary(t *testing.T) {
-	e, _ := triageEnv(t)
+	e, data := triageEnv(t)
+	testgh.WriteStubData(t, data, "labels-12", `{"labels":[{"name":"needs-triage"}]}`)
 	summary := filepath.Join(t.TempDir(), "summary.md")
 	t.Setenv("GITHUB_STEP_SUMMARY", summary)
 	t.Setenv("GH_STUB_TRIAGE_DIGEST", "99")
@@ -603,7 +605,7 @@ func TestTriageWritesStepSummary(t *testing.T) {
 		}
 	}
 	gh := envLog(t, "GH_STUB_LOG")
-	if !strings.Contains(gh, "issue edit 12 --repo mlhamel/factory --add-label P2 --remove-label needs-triage") {
+	if !strings.Contains(gh, "issue edit 12 --repo mlhamel/factory --remove-label needs-triage --add-label P2") {
 		t.Errorf("gh log missing the P2 label + needs-triage clear:\n%s", gh)
 	}
 	if strings.Contains(gh, "--remove-label P1") || strings.Contains(gh, "--remove-label P3") {
@@ -617,6 +619,7 @@ func TestTriagePrioritySwapClearsOtherPriorities(t *testing.T) {
   {"number": 12, "title": "Flaky retry hook", "createdAt": "2026-11-01T10:00:00Z", "updatedAt": "2026-11-20T10:00:00Z", "labels": [{"name": "needs-triage"}, {"name": "P1"}, {"name": "P3"}], "body": "Add a retry hook around the fetch step."},
   {"number": 34, "title": "Cache warmup", "createdAt": "2026-11-10T08:00:00Z", "updatedAt": "2026-11-28T08:00:00Z", "labels": [{"name": "needs-triage"}, {"name": "p2"}], "body": "Warm the opencode cache before the pass."}
 ]`)
+	testgh.WriteStubData(t, data, "labels-12", `{"labels":[{"name":"needs-triage"},{"name":"P1"},{"name":"P3"}]}`)
 	t.Setenv("GH_STUB_TRIAGE_DIGEST", "99")
 	t.Setenv("TRIAGE_STUB_DIGEST", "## Ranked shortlist (decide now)\n- #12 Flaky retry hook — high — decide now.")
 	t.Setenv("TRIAGE_STUB_ACTIONS", `{"action":"label","issue":12,"label":"P2"}`)
@@ -630,7 +633,7 @@ func TestTriagePrioritySwapClearsOtherPriorities(t *testing.T) {
 	}
 
 	gh := envLog(t, "GH_STUB_LOG")
-	want := "issue edit 12 --repo mlhamel/factory --add-label P2 --remove-label needs-triage --remove-label P1 --remove-label P3"
+	want := "issue edit 12 --repo mlhamel/factory --remove-label needs-triage --remove-label P1 --remove-label P3 --add-label P2"
 	if !strings.Contains(gh, want) {
 		t.Errorf("gh log missing the P2 swap clearing P1 and P3:\n%s", gh)
 	}

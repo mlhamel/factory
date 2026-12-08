@@ -109,8 +109,7 @@ func Resume(e *Env, args []string) (string, error) {
 	}
 
 	stamp := now.Format("20060102-150405")
-	if _, err := ghFatal(e, "issue", "edit", n, "--repo", repo,
-		"--remove-label", e.Labels.NeedsHuman, "--add-label", e.Labels.Ready); err != nil {
+	if err := RelabelIssue(e, repo, n, e.Labels.Ready, e.Labels.NeedsHuman); err != nil {
 		return "", err
 	}
 	b.WriteString(fmt.Sprintf("queue: issue #%s: relabeled %s → %s\n", n, e.Labels.NeedsHuman, e.Labels.Ready))

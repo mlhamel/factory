@@ -36,6 +36,7 @@ func TestResumeRelabelsAndAppendsNote(t *testing.T) {
 	logDir := t.TempDir()
 	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
 	writeStubData(t, data, "state-95", resumeState("OPEN", `{"name":"needs-human"}`))
+	writeStubData(t, data, "labels-95", `{"labels":[{"name":"needs-human"}]}`)
 
 	env := &Env{Repo: "mlhamel/factory", LogDir: logDir, TokenBin: tokenPath, Labels: defaultLabels}
 	out, err := Resume(env, []string{"95", "operator, rerun the e2e"})
