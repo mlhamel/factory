@@ -14,6 +14,159 @@ const GhStubBody = `if [ "$1" = "--version" ]; then
   exit 0
 fi
 if [ -n "$GH_STUB_LOG" ]; then echo "gh $*" >> "$GH_STUB_LOG"; fi
+
+# #504: before replaying canned graphql fixtures the stub parses the
+# document the way GitHub would — brace/paren/bracket balance
+# (string-aware), the {/query parse minimum and a 500000-node traversal
+# estimate — and refuses what GitHub would refuse, mirroring the
+# GH_STUB_GQL_RC loud-degrade path. Reason text is one awk line; a
+# clean document prints nothing (empty output plus exit 0).
+gql_validate() {
+  gql_reason="$(printf '%s' "$1" | awk '
+{ q = q $0 "\n" }
+END {
+  sp = 0
+  prod = 1
+  budget = 0
+  stash = 0
+  have = 0
+  nsp = 0
+  tok = ""
+  seen = 0
+  expect = ""
+  st = 0
+  err = ""
+  n = length(q)
+  i = 1
+  while (i <= n && err == "") {
+    c = substr(q, i, 1)
+    if (st == 1) {
+      if (c == "\\") { i = i + 2; continue }
+      if (c == "\n") { err = "unterminated string literal"; break }
+      if (c == "\"") { st = 0 }
+      i++
+      continue
+    }
+    if (st == 2) {
+      if (c == "\"" && substr(q, i, 3) == "\"\"\"") { st = 0; i = i + 3 } else { i++ }
+      continue
+    }
+    if (st == 3) {
+      if (c == "\n") { st = 0 }
+      i++
+      continue
+    }
+    if (c ~ /^[A-Za-z0-9_]$/) { tok = tok c; i++; continue }
+    if (tok != "") {
+      if (tok ~ /^[0-9]+$/) {
+        if (expect == "digits" && sp > 0 && chs[sp] == "(") { wins[sp] = tok + 0 }
+        expect = ""
+      } else if (tok == "first" || tok == "last") {
+        expect = "colon"
+      } else {
+        expect = ""
+        have = 0
+      }
+      if (!seen) {
+        seen = 1
+        if (tok != "query" && tok != "mutation" && tok != "subscription") {
+          err = "the first token must be { or query/mutation/subscription (got " tok ")"
+          break
+        }
+      }
+      if (tok == "nodes") { nsp = 1 } else if (nsp) { nsp = 0 }
+      tok = ""
+    }
+    if (c == " " || c == "\t" || c == "\n" || c == "\r" || c == ",") { i++; continue }
+    if (c == "#") { st = 3; i++; continue }
+    if (c == "\"") {
+      if (substr(q, i, 3) == "\"\"\"") { st = 2; i = i + 3; continue }
+      st = 1
+      i++
+      continue
+    }
+    if (!seen) {
+      if (c != "{") {
+        err = "the first token must be { or query/mutation/subscription (got " c ")"
+        break
+      }
+      seen = 1
+    }
+    if (expect == "colon") {
+      if (c == ":") { expect = "digits" } else { expect = "" }
+    }
+    if (nsp && c != "{") { nsp = 0 }
+    if (c == "{") {
+      if (nsp) {
+        budget = budget + prod
+        nsp = 0
+        if (budget > 500000) {
+          err = "the estimated node count exceeds the 500000 budget"
+          break
+        }
+      }
+      sp++
+      chs[sp] = "{"
+      fac = 1
+      if (have) { fac = stash; have = 0 }
+      wins[sp] = fac
+      prod = prod * fac
+    } else if (c == "}") {
+      if (sp < 1 || chs[sp] != "{") {
+        err = "unbalanced or mismatched closing brace"
+        break
+      }
+      prod = prod / wins[sp]
+      sp--
+    } else if (c == "(") {
+      have = 0
+      nsp = 0
+      sp++
+      chs[sp] = "("
+      wins[sp] = 1
+    } else if (c == ")") {
+      if (sp < 1 || chs[sp] != "(") {
+        err = "unbalanced or mismatched closing paren"
+        break
+      }
+      stash = wins[sp]
+      have = 1
+      sp--
+    } else if (c == "[") {
+      nsp = 0
+      sp++
+      chs[sp] = "["
+    } else if (c == "]") {
+      if (sp < 1 || chs[sp] != "[") {
+        err = "unbalanced or mismatched closing bracket"
+        break
+      }
+      sp--
+    } else {
+      nsp = 0
+    }
+    i++
+  }
+  if (err == "") {
+    if (st == 1 || st == 2) {
+      err = "unterminated string literal"
+    } else if (sp > 0) {
+      err = "unclosed " chs[sp] " before end of document"
+    } else if (!seen) {
+      err = "the document is empty"
+    }
+  }
+  if (err != "") {
+    print err
+    exit 1
+  }
+}')"
+  if [ "$?" -ne 0 ] || [ -n "$gql_reason" ]; then
+    printf 'gh: graphql query rejected: %s\n' "${gql_reason:-validator failure}" >&2
+    return 4
+  fi
+  return 0
+}
 if [ "$1" = "issue" ] && [ "$2" = "artifact" ]; then
   if [ -n "$GH_STUB_ARTIFACT_OUT" ]; then echo "$GH_STUB_ARTIFACT_OUT"; fi
   exit ${GH_STUB_ARTIFACT_RC:-0}
@@ -127,18 +280,34 @@ if [ "$1" = "api" ]; then
   case "$2" in
     graphql)
       # The list path's batched timeline query (#447) and the reap
-      # pass's batched claim lookup (#501) share the same
-      # i<N>: issue(number: N) aliases: per-fixture 'label
-      # timestamp' lines in gqltimeline-<N>, and — when the query
-      # carries comments(last: — one raw comment node from
-      # gqlcomment-<N>.
+      # pass's batched claim lookup (#501) share the same -f query=…
+      # shape: one -f blob carrying an i<N>: issue(number: N) alias per
+      # issue, per-fixture 'label timestamp' lines in gqltimeline-<N>,
+      # and — when the query carries comments(last: — one raw comment
+      # node from gqlcomment-<N>.
+      q=""
+      prev=""
+      for a in "$@"; do
+        # The queue hands over one -f query=… blob (#504): only a
+        # query=… value following -f is the document — a trailing
+        # -f variables=… or another field must not shadow it.
+        case "$prev" in
+          -f) case "$a" in query=*) q="${a#query=}" ;; esac ;;
+        esac
+        prev="$a"
+      done
       # #499 knobs: GH_STUB_GQL_ERRORS prints an errors[]-only body
       # (HTTP 200, message JSON-escaped), GH_STUB_GQL_RC≠0 fails the gh
       # call outright — either way the queue must degrade loudly, not
-      # silently blank.
+      # silently blank. #504: the extract→validate step runs first, so a
+      # malformed document is refused outright (exit 4) even when the
+      # knobs are armed.
+      if ! gql_validate "$q"; then
+        exit 4
+      fi
       if [ -n "${GH_STUB_GQL_ERRORS:-}" ]; then
-        msg="${GH_STUB_GQL_ERRORS//\\/\\\\}"
-        msg="${msg//\"/\\\"}"
+        msg="$(printf '%s\n' "$GH_STUB_GQL_ERRORS" | sed 's/\\/\\\\/g')"
+        msg="$(printf '%s\n' "$msg" | sed 's/"/\\"/g')"
         printf '{"errors":[{"message":"%s"}]}\n' "$msg"
         exit 0
       fi
@@ -146,20 +315,21 @@ if [ "$1" = "api" ]; then
         printf 'gh: the server refused the batched graphql query\n' >&2
         exit "$GH_STUB_GQL_RC"
       fi
-      q=""
-      prev=""
-      for a in "$@"; do
-        case "$prev" in
-          -f) q="$a" ;;
-        esac
-        prev="$a"
-      done
       if printf '%s' "$q" | grep -q 'pullRequests('; then
         # The status overview query: the whole snapshot is one fixture.
         cat "${GH_STUB_DATA:?}/status-gql.json" 2>/dev/null
         exit 0
       fi
       if printf '%s' "$q" | grep -q 'issue(number:'; then
+        # #447 folds gqltimeline-<N> 'label timestamp' lines into the
+        # labeled nodes. #503: when the query also selects
+        # crossReferenced (show's per-issue snapshot), gqlpr-<N> lines
+        # 'flag url state [createdAt [mergedAt]]' — flag willclose|nowill
+        # — fold into cross nodes willCloseTarget source.
+        cross=false
+        if printf '%s' "$q" | grep -q 'CrossReferencedEvent'; then
+          cross=true
+        fi
         items=""
         sep=""
         want_comments=false
@@ -177,14 +347,60 @@ if [ "$1" = "api" ]; then
               nsep=","
             done < "$events"
           fi
-          extra=""
+          item="\"i$num\":{\"labeled\":{\"nodes\":[$nodes]}"
           if [ "$want_comments" = true ] && [ -f "${GH_STUB_DATA:?}/gqlcomment-$num" ]; then
-            extra=",\"comments\":{\"nodes\":[$(cat "${GH_STUB_DATA:?}/gqlcomment-$num")]}"
+            item="$item,\"comments\":{\"nodes\":[$(cat "${GH_STUB_DATA:?}/gqlcomment-$num")]}"
           fi
-          items="$items$sep\"i$num\":{\"labeled\":{\"nodes\":[$nodes]}$extra}"
+          if [ "$cross" = true ]; then
+            cr="${GH_STUB_DATA:?}/gqlpr-$num"
+            cnodes=""
+            csep=""
+            if [ -f "$cr" ]; then
+              while IFS= read -r pr; do
+                [ -n "$pr" ] || continue
+                set -- $pr
+                flag="$1"; url="$2"; state="$3"; createdAt="${4:-}"; mergedAt="${5:-}"
+                if [ "$flag" = "willclose" ]; then wt="true"; else wt="false"; fi
+                cnodes="$cnodes$csep{\"willCloseTarget\":$wt,\"source\":{\"url\":\"$url\",\"state\":\"$state\",\"createdAt\":\"$createdAt\",\"mergedAt\":\"$mergedAt\"}}"
+                csep=","
+              done < "$cr"
+            fi
+            item="$item,\"cross\":{\"nodes\":[$cnodes]}"
+          fi
+          items="$items$sep$item}"
           sep=","
         done
         printf '{"data":{"repository":{%s}}}\n' "$items"
+        exit 0
+      fi
+      if printf '%s' "$q" | grep -q 'pullRequest(number:'; then
+        # One pull request's review inputs (#502): reviews, review
+        # threads and conversation comments in a single round-trip. A
+        # raw reviewgql-<n> fixture wins; otherwise the graphql
+        # response is synthesized from the REST-shaped reviews-<n> /
+        # prcomments-<n> / issuecomments-<n> fixtures so tests seeding
+        # those flow through the one-query path unchanged.
+        n="$(printf '%s\n' "$q" | grep -oE 'pullRequest\(number: [0-9]+' | grep -oE '[0-9]+')"
+        if [ -f "${GH_STUB_DATA:?}/reviewgql-$n" ]; then
+          cat "${GH_STUB_DATA:?}/reviewgql-$n"
+          exit 0
+        fi
+        d="${GH_STUB_DATA:?}"
+        rv='[]'; rc='[]'; cv='[]'
+        if [ -f "$d/reviews-$n" ]; then
+          rv="$(jq -c '[.[] | {databaseId:.id, submittedAt:.submitted_at, body:.body, author:{login:.user.login}}]' "$d/reviews-$n" 2>/dev/null || true)"
+          [ -n "$rv" ] || rv='[]'
+        fi
+        if [ -f "$d/prcomments-$n" ]; then
+          rc="$(jq -c '[.[] | {databaseId:.id, createdAt:.created_at, body:.body, path:.path, line:.line, originalLine:.original_line, author:{login:.user.login}}]' "$d/prcomments-$n" 2>/dev/null || true)"
+          [ -n "$rc" ] || rc='[]'
+        fi
+        if [ -f "$d/issuecomments-$n" ]; then
+          cv="$(jq -c '[.[] | {databaseId:.id, createdAt:.created_at, body:.body, author:{login:.user.login}}]' "$d/issuecomments-$n" 2>/dev/null || true)"
+          [ -n "$cv" ] || cv='[]'
+        fi
+        jq -n --argjson rv "$rv" --argjson rc "$rc" --argjson cv "$cv" \
+          '{data:{repository:{pullRequest:{reviews:{nodes:$rv},reviewThreads:{nodes:($rc | map({comments:{nodes:[.]}}))},comments:{nodes:$cv}}}}}'
         exit 0
       fi
       src="${GH_STUB_DATA:?}/rows-agent-ready"
