@@ -20,9 +20,13 @@ func TestListFull(t *testing.T) {
 	writeStubData(t, data, "rows-agent-done", "#42 landed the thing\n")
 	writeStubData(t, data, "rows-needs-human", "#43 broken thing\n#44 very broken\n")
 	writeStubData(t, data, "pr-42", "https://github.com/mlhamel/factory/pull/99\nmerged\n2026-11-30T14:30:00Z\n2026-12-01T09:00:01Z\n")
-	writeStubData(t, data, "timeline-43", "")
-	writeStubData(t, data, "timeline-44", "2026-11-28T18:00:00Z\n2026-11-29T23:05:00Z\n")
-	writeStubData(t, data, "timeline-45", "2026-12-06T22:10:00Z\n")
+	// The batched graphql timeline fixtures (#447): per-issue
+	// `label timestamp` pairs the stub folds into the i<N> envelope.
+	// #43 carries none — like its REST timeline — so the row falls
+	// back to the log mtime.
+	writeStubData(t, data, "gqltimeline-43", "")
+	writeStubData(t, data, "gqltimeline-44", "needs-human 2026-11-28T18:00:00Z\nneeds-human 2026-11-29T23:05:00Z\n")
+	writeStubData(t, data, "gqltimeline-45", "agent-ready 2026-12-06T22:10:00Z\n")
 	writeStubData(t, data, "body-41", "- [x] plan it\n- [ ] ship it\n")
 	writeStubData(t, data, "body-42", "- [x] plan it\n- [x] ship it\n")
 	writeStubData(t, data, "body-43", "- [x] fix it\n- [ ] verify it\n")
@@ -69,11 +73,15 @@ func TestListFull(t *testing.T) {
 		t.Fatal(err)
 	}
 	invocations := string(log)
+	// The batched timeline call (#447): exactly one graphql
+	// round-trip with an alias per shown human/ready issue — collected
+	// ready rows first, then human — and no per-row REST timelines
+	// left in the list path.
+	wantQ := "gh api graphql -f query=" + labeledTimelineQuery("mlhamel/factory", []int{45, 43, 44})
 	for _, wantLine := range []string{
 		"gh issue list --repo mlhamel/factory --state open --limit 1000 --json number,title,labels,body",
 		"gh pr list --repo mlhamel/factory --search Closes #42 --state all --limit 10 --json url,state,createdAt,mergedAt --jq " + jqLinkedPr,
-		"gh api repos/mlhamel/factory/issues/44/timeline --paginate --jq " + jqBrokenAt(e.Labels.NeedsHuman),
-		"gh api repos/mlhamel/factory/issues/45/timeline --paginate --jq " + jqBrokenAt(e.Labels.Ready),
+		wantQ,
 	} {
 		if !containsWholeLine(invocations, wantLine) {
 			t.Fatalf("gh invocation log missing %q; log:\n%s", wantLine, invocations)
@@ -81,6 +89,12 @@ func TestListFull(t *testing.T) {
 	}
 	if got := strings.Count(invocations, "gh issue list"); got != 1 {
 		t.Fatalf("want exactly 1 gh issue list invocation, got %d; log:\n%s", got, invocations)
+	}
+	if got := strings.Count(invocations, "gh api graphql"); got != 1 {
+		t.Fatalf("want exactly 1 batched gh api graphql invocation, got %d; log:\n%s", got, invocations)
+	}
+	if strings.Contains(invocations, "/timeline") {
+		t.Fatalf("list path still calls per-row REST timelines; log:\n%s", invocations)
 	}
 }
 

@@ -94,11 +94,24 @@ func List(e *Env) (string, error) {
 			jobs = append(jobs, rowJob{section: si, row: ri, issue: issue})
 		}
 	}
+	// One batched graphql call covers every shown human/ready row: it
+	// fetches each issue's LABELED_EVENT timeline once, replacing the
+	// per-row `gh api …/timeline --paginate` round-trips (#447).
+	var batch []int
+	seenBatch := map[int]bool{}
+	for _, j := range jobs {
+		role := sections[j.section].role
+		if (role == "human" || role == "ready") && !seenBatch[j.issue.Number] {
+			seenBatch[j.issue.Number] = true
+			batch = append(batch, j.issue.Number)
+		}
+	}
+	timelines := labeledTimelines(e, repo, batch)
 	g := new(errgroup.Group)
 	g.SetLimit(listGHConcurrency)
 	for _, j := range jobs {
 		g.Go(func() error {
-			rows[j.section][j.row] = listRow(e, repo, sections[j.section].role, sections[j.section].emoji, j.issue)
+			rows[j.section][j.row] = listRow(e, repo, sections[j.section].role, sections[j.section].emoji, j.issue, timelines)
 			return nil
 		})
 	}
@@ -123,7 +136,7 @@ func List(e *Env) (string, error) {
 	return b.String(), nil
 }
 
-func listRow(e *Env, repo, role, emoji string, issue ghIssue) string {
+func listRow(e *Env, repo, role, emoji string, issue ghIssue, timelines labeledSinceIndex) string {
 	n := strconv.Itoa(issue.Number)
 	logFile := newestLogInDir(e, n)
 	since := workingSince(e, n)
@@ -137,9 +150,9 @@ func listRow(e *Env, repo, role, emoji string, issue ghIssue) string {
 	case "done":
 		fmt.Fprintf(&b, "    %s since %s · done %s · %s · log %s\n", emoji, since, doneSince(e, repo, n), prog, orEmpty(logFile, "-"))
 	case "human":
-		fmt.Fprintf(&b, "    %s since %s · broken %s · %s · log %s\n", emoji, since, brokenSince(e, repo, n), prog, orEmpty(logFile, "-"))
+		fmt.Fprintf(&b, "    %s since %s · broken %s · %s · log %s\n", emoji, since, listBrokenSince(e, timelines, n), prog, orEmpty(logFile, "-"))
 	case "ready":
-		fmt.Fprintf(&b, "    %s armed %s · %s · log %s\n", emoji, readySince(e, repo, n), prog, orEmpty(logFile, "-"))
+		fmt.Fprintf(&b, "    %s armed %s · %s · log %s\n", emoji, listReadySince(timelines, n, e.Labels.Ready), prog, orEmpty(logFile, "-"))
 	}
 	return b.String()
 }
@@ -208,6 +221,12 @@ func brokenSince(e *Env, repo, n string) string {
 	if len(lines) > 0 && lines[len(lines)-1] != "" {
 		return isoToDisplay(lines[len(lines)-1])
 	}
+	return logMtimeFallback(e, n)
+}
+
+// logMtimeFallback is the shared last-ditch stand-in for a "since"
+// date: the newest session log's UTC mtime, else "unknown".
+func logMtimeFallback(e *Env, n string) string {
 	logFile := newestLogInDir(e, n)
 	if logFile != "" {
 		if info, err := os.Stat(logFile); err == nil {
@@ -224,6 +243,109 @@ func readySince(e *Env, repo, n string) string {
 	lines := sortLines(events)
 	if len(lines) > 0 && lines[len(lines)-1] != "" {
 		return isoToDisplay(lines[len(lines)-1])
+	}
+	return "unknown"
+}
+
+const labeledTimelineWindow = 50
+
+// labeledTimelineQuery builds one batched graphql document: an aliased
+// issue per shown row, each fetching its LABELED_EVENT timeline nodes —
+// one gh round-trip for the whole list instead of one --paginate call
+// per row (#447).
+func labeledTimelineQuery(repo string, numbers []int) string {
+	owner, name, _ := strings.Cut(repo, "/")
+	issues := make([]string, len(numbers))
+	for i, n := range numbers {
+		issues[i] = fmt.Sprintf(
+			`i%d: issue(number: %d) { labeled: timelineItems(last: %d, itemTypes: [LABELED_EVENT]) { nodes { createdAt label { name } } } }`,
+			n, n, labeledTimelineWindow)
+	}
+	return fmt.Sprintf(
+		`{ repository(owner: %s, name: %s) { %s } }`,
+		strconv.Quote(owner), strconv.Quote(name), strings.Join(issues, " "))
+}
+
+type ghTimelineEvent struct {
+	CreatedAt string   `json:"createdAt"`
+	Label     *ghLabel `json:"label"`
+}
+
+type ghLabeledTimeline struct {
+	Labeled struct {
+		Nodes []ghTimelineEvent `json:"nodes"`
+	} `json:"labeled"`
+}
+
+type ghTimelineResp struct {
+	Data struct {
+		Repository map[string]ghLabeledTimeline `json:"repository"`
+	} `json:"data"`
+}
+
+// labeledSinceIndex maps issue number (as rendered) → label name → the
+// newest LABELED_EVENT timestamp the batched timeline call returned.
+type labeledSinceIndex map[string]map[string]string
+
+func (ix labeledSinceIndex) at(n, label string) string {
+	if ts, ok := ix[n][label]; ok {
+		return isoToDisplay(ts)
+	}
+	return ""
+}
+
+// labeledTimelines makes the one batched graphql call for the whole
+// batch and reduces each issue's labeled events to the newest timestamp
+// per label — lexicographic max of createdAt, the same entry the
+// jq `… | last // empty` filter picked from the REST timeline's
+// chronological ordering. Any failure (empty batch, gh error, parse
+// miss) degrades to a nil index so the rows keep their existing
+// fallbacks; a GraphQL errors[] object is treated as such a failure.
+func labeledTimelines(e *Env, repo string, numbers []int) labeledSinceIndex {
+	if len(numbers) == 0 {
+		return nil
+	}
+	raw := GhQuery(e, "api", "graphql", "-f", "query="+labeledTimelineQuery(repo, numbers))
+	var resp ghTimelineResp
+	if err := json.Unmarshal([]byte(raw), &resp); err != nil {
+		return nil
+	}
+	index := labeledSinceIndex{}
+	for alias, issue := range resp.Data.Repository {
+		n := strings.TrimPrefix(alias, "i")
+		if _, err := strconv.Atoi(n); err != nil {
+			continue
+		}
+		per := map[string]string{}
+		for _, node := range issue.Labeled.Nodes {
+			if node.Label == nil || node.CreatedAt == "" {
+				continue
+			}
+			if cur, ok := per[node.Label.Name]; !ok || node.CreatedAt > cur {
+				per[node.Label.Name] = node.CreatedAt
+			}
+		}
+		if len(per) > 0 {
+			index[n] = per
+		}
+	}
+	return index
+}
+
+// listBrokenSince renders a human row's "broken" date off the batched
+// index, falling back exactly like the REST path: newest session-log
+// mtime, then "unknown".
+func listBrokenSince(e *Env, timelines labeledSinceIndex, n string) string {
+	if since := timelines.at(n, e.Labels.NeedsHuman); since != "" {
+		return since
+	}
+	return logMtimeFallback(e, n)
+}
+
+// listReadySince arms a ready row's "armed" date off the batched index.
+func listReadySince(timelines labeledSinceIndex, n, label string) string {
+	if since := timelines.at(n, label); since != "" {
+		return since
 	}
 	return "unknown"
 }
