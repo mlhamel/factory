@@ -61,6 +61,12 @@ func progressSegment(e *Env, repo, n, role string) string {
 	return "n/a"
 }
 
+// stampZone is where session log stamps live: run.go writes them from
+// time.Now() in local wall-clock time, so the reader parses with the
+// same location instead of time.Parse's implicit UTC. Swappable in
+// tests to simulate a non-UTC local zone.
+var stampZone = time.Local
+
 // sessionRuntimeSegment measures how long the claim's newest session
 // has been running, from its log file name's start stamp. Empty when
 // the claim carries no session log.
@@ -73,7 +79,7 @@ func sessionRuntimeSegment(e *Env, n string, now time.Time) string {
 	if !stampPattern.MatchString(stamp) {
 		return ""
 	}
-	start, err := time.Parse("20060102-150405", stamp)
+	start, err := time.ParseInLocation("20060102-150405", stamp, stampZone)
 	if err != nil {
 		return ""
 	}
