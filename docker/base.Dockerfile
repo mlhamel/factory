@@ -5,7 +5,7 @@
 #
 # Build from the repo root (the COPY needs openhands/bin/gh-app-token):
 #
-#   docker build -f docker/base.Dockerfile -t factory-queue-base:2.4.4 .
+#   docker build -f docker/base.Dockerfile -t factory-queue-base:2.4.5 .
 #
 # What belongs here: everything every queue job needs regardless of repo
 # toolchain — git, gh, the gh-app-token helper, the pinned opencode

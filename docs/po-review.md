@@ -32,11 +32,14 @@ of the repo it is working in, as stated by that repo's README +
 AGENTS.md (factory's goal for factory, the game's goal for
 second-velocity, and so on) — never a hardcoded factory goal.
 
-- **Makes sense against the goal** → file a new issue in the same repo
-  from the agent-task template with `needs-triage` only, marked as
-  coming from the PO review of #N, one line on what it is and why it
-  fits the goal. Search the open issues first; an existing issue is
-  linked from the summary instead of duplicated. Max 3 per task.
+- **Makes sense against the goal** → one line in the PR body's
+  `Observations` section: what it is, why it fits the goal, and why
+  it was not filed. Only when it also clears the filing bar and the
+  session-wide budget still has room does it file: a new issue in
+  the same repo from the agent-task template with `needs-triage`
+  only, marked as coming from the PO review of #N, one line on what
+  it is and why it fits the goal. Search the open issues first; an
+  existing issue is linked from the summary instead of duplicated.
 - **Doesn't make sense** → drop it, with the one-line reason recorded in
   the summary comment's PO section, so the reasoning is kept.
 
@@ -108,8 +111,10 @@ sketch; it stays unbuilt until more trials confirm value:
   diff/body, and the repo's explicit goal statement — its `## Goal`
   section in AGENTS.md or its one-line README `Goal:` — falling back to
   README + AGENTS.md when neither exists.
-- **Outputs**: at most 3 `needs-triage` issues, the dropped items with
-  reasons, and the goal-fit note.
+- **Outputs**: `needs-triage` issues only while the session-wide
+  filing budget of 2 (shared with discovery and reflection) still
+  has room, the PR body's `Observations` lines (the items not
+  filed), the dropped items with reasons, and the goal-fit note.
 - **Effort estimate**: roughly 1–2 days of Go work on the drainer
   (session type + prompt builder ~0.5–1 d, chaining after the task
   session ~0.5 d, golden/unit tests ~0.5 d) plus a trial window on real
@@ -129,4 +134,6 @@ outweigh the noise.
   summary section), `TestBuildPromptReflection` (ordering and summary
   contract).
 - `make test` (node + shell + Go under the CI runner env), `make lint`
-  (gofmt + go vet), prettier on the touched markdown.
+  (gofmt + go vet + the rename-residue lint — the lint fails on stale
+  pre-rename `queue-drain` names, so keep issue text on the current
+  names), prettier on the touched markdown.

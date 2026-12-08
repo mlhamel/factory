@@ -99,10 +99,23 @@ case "${3:-}" in
 esac
 exit 0`
 
+// stubPath is the review-fixture harness entry point: the returned dir
+// is both the PATH that resolves every stub binary and, via drainEnv,
+// the env's RepoDir/LogDir.
+//
+// Constraint, deliberately loud here because it bit stubOcTokens once:
+// the stub helpers (stubGh/stubOpencode/stubBin/stubPgrep/stubTail*)
+// write FILES at dir's root — notably the opencode stub file at
+// pathDir/opencode. So dir cannot host subdirectory layouts that
+// overlap a stub file name: mkdir pathDir/opencode/bin fails "not a
+// directory", which is exactly the <RepoDir>/opencode/bin subtree the
+// product resolves for the oc-tokens script (review.go). A fixture
+// needing a real directory layout must build a standalone t.TempDir()
+// checkout and repoint the env (e.RepoDir), as stubOcTokens does.
 func stubPath(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	for _, name := range []string{"sed", "cat", "jq", "sleep", "mkdir", "grep"} {
+	for _, name := range []string{"sed", "cat", "jq", "sleep", "mkdir", "grep", "awk"} {
 		src, err := filepath.EvalSymlinks("/usr/bin/" + name)
 		if err != nil {
 			t.Fatal(err)
@@ -129,9 +142,10 @@ func stubOpencode(t *testing.T, dir string) {
 
 // stubOcTokens builds a throwaway checkout layout — the product
 // resolves the usage-report script at <RepoDir>/opencode/bin/oc-tokens —
-// and repoints the env at it: the harness PATH dir cannot host the
-// opencode/bin subtree because the opencode stub binary already owns
-// the pathDir/opencode name. It logs its argv and echoes a settable body.
+// and repoints e.RepoDir at it, per the harness constraint documented
+// on stubPath: the PATH dir hosts the opencode stub file at
+// pathDir/opencode, so the opencode/bin subtree cannot be grafted
+// under it. It logs its argv and echoes a settable body.
 func stubOcTokens(t *testing.T, e *Env) {
 	t.Helper()
 	repoDir := t.TempDir()
@@ -215,11 +229,25 @@ func touchTimerFile(t *testing.T, unitDir, timer string) {
 	}
 }
 
-func containsLine(text, want string) bool {
+// containsWholeLine reports whether text contains want as an exact whole
+// line — nothing attached on either side. It deliberately does not match
+// substrings: when the line's tail varies between runs (a timestamped log
+// path, a PID), no fixed want can equal it. Assert the stable prefix of
+// such a line with containsFragment instead.
+func containsWholeLine(text, want string) bool {
 	for _, line := range strings.Split(text, "\n") {
 		if line == want {
 			return true
 		}
 	}
 	return false
+}
+
+// containsFragment reports whether want appears anywhere in text as a
+// substring of a line. Use it when the asserted text is a stable prefix
+// whose line tail varies between runs (a timestamped log path); for the
+// exact whole-line contract use containsWholeLine. On failure the test's
+// Fatalf must show the expected fragment and the actual text.
+func containsFragment(text, want string) bool {
+	return strings.Contains(text, want)
 }

@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/mlhamel/factory/internal/theme"
 )
 
 const (
@@ -44,30 +46,40 @@ func (l Labels) ok() bool {
 }
 
 type Env struct {
-	Repo               string
-	RepoDir            string
-	Slug               string
-	Root               string
-	LogDir             string
-	TokenBin           string
-	UnitDir            string
-	LockFile           string
-	WorktreeDir        string
-	MaxParallel        string
-	Pgrep              string
-	StaleMinutes       string
-	TimeoutSeconds     string
-	WatchSeconds       string
-	Signals            string
-	Model              string
-	BotUser            string
-	ReviewStateFile    string
-	CIStateFile        string
-	ConflictsStateFile string
-	DefaultBranch      string
-	Labels             Labels
-	Progress           io.Writer
-	Verbose            bool
+	Repo                string
+	RepoDir             string
+	Slug                string
+	Root                string
+	LogDir              string
+	TokenBin            string
+	UnitDir             string
+	LockFile            string
+	WorktreeDir         string
+	MaxParallel         string
+	Pgrep               string
+	StaleMinutes        string
+	TimeoutSeconds      string
+	WatchSeconds        string
+	ConflictMaxAttempts string
+	Signals             string
+	Model               string
+	BotUser             string
+	ReviewStateFile     string
+	CIStateFile         string
+	ConflictsStateFile  string
+	DefaultBranch       string
+	Labels              Labels
+	Progress            io.Writer
+	// HUD carries the steampunk palette for the stdout-bound status
+	// surface: the zero palette writes plain bytes, so tests, JSON
+	// output and piped runs stay byte-identical. The CLI decides it
+	// once, per process, from theme.For on the final sink.
+	HUD theme.Palette
+	// WavePhase is the watch tick driving the animated waveRule: each
+	// watch render advances it by one, shifting the wave's colors through
+	// the rule. One-shot runs leave it zero — today's static sweep.
+	WavePhase int
+	Verbose   bool
 	// TraceOut receives the live -v trace (steps, gh calls, disk
 	// reads); nil disables it.
 	TraceOut io.Writer
@@ -75,6 +87,13 @@ type Env struct {
 
 	branchOnce  sync.Once
 	branchValue string
+
+	// logIdx is the one-shot LogDir index behind newestLogInDir; built
+	// once per Env on first use (List pre-builds it before its row
+	// pool starts). logIdxOnce guards the pointer itself so concurrent
+	// newestLogInDir callers can't race the lazy init.
+	logIdxOnce sync.Once
+	logIdx     *logIndex
 }
 
 // VerboseTargets returns the one-line verbose detail for setup: the
@@ -99,6 +118,19 @@ func (e *Env) watchSeconds() int {
 	n, err := strconv.Atoi(strings.TrimSpace(e.WatchSeconds))
 	if err != nil || n < 10 {
 		return 60
+	}
+	return n
+}
+
+// conflictMaxAttempts is how many conflict sessions one head sha may
+// get before the signal gives up (the QUEUE_CONFLICT_MAX_ATTEMPTS
+// override, else 3): every attempt that finishes without merging is
+// relaunchable by the next tick until the count reaches this number —
+// then the head is pinned exhausted and flagged needs-human.
+func (e *Env) conflictMaxAttempts() int {
+	n, err := strconv.Atoi(strings.TrimSpace(e.ConflictMaxAttempts))
+	if err != nil || n < 1 {
+		return 3
 	}
 	return n
 }
@@ -212,7 +244,9 @@ func (e *Env) ContextLine() string {
 	if repo == "" {
 		repo = "(unresolved)"
 	}
-	return fmt.Sprintf("queue: repo %s · dir %s", repo, e.displayDir())
+	p := e.HUD
+	return fmt.Sprintf("queue: repo %s%s%s · dir %s%s%s",
+		p.Or, repo, p.Reset, p.Fer, e.displayDir(), p.Reset)
 }
 
 func (e *Env) displayDir() string {
@@ -282,37 +316,60 @@ func WithTarget(repo, dir string) *Env {
 	return newEnv(repo, dir)
 }
 
+// A bot identity renders differently per GitHub surface: `gh pr list
+// --json author` gives `app/mlhamel-factory-agent`, REST comments give
+// `mlhamel-factory-agent[bot]` and plain comments the bare login (live
+// probes in #469). normalizeLogin folds the optional `app/` prefix,
+// `[bot]` suffix and case away so all renderings compare equal.
+func normalizeLogin(login string) string {
+	login = strings.ToLower(strings.TrimSpace(login))
+	login = strings.TrimPrefix(login, "app/")
+	login = strings.TrimSuffix(login, "[bot]")
+	return login
+}
+
+// botUserMatches reports whether login belongs to the bot user modulo
+// the rendering differences normalizeLogin folds away. An empty side
+// never matches, so an unset bot user filters nothing.
+func botUserMatches(login, botUser string) bool {
+	if login == "" || botUser == "" {
+		return false
+	}
+	return normalizeLogin(login) == normalizeLogin(botUser)
+}
+
 func newEnv(repo, repoDir string) *Env {
 	home := Home()
 	root, slug := newStateRoot(repo, repoDir)
 	logDir := pathMaybeHome(os.Getenv("QUEUE_LOG_DIR"), filepath.Join(root, "logs"))
 	botUser := os.Getenv("QUEUE_BOT_USER")
 	if botUser == "" {
-		botUser = "mlhamel-openhands-agent[bot]"
+		botUser = "mlhamel-factory-agent[bot]"
 	}
 	return &Env{
-		Repo:               repo,
-		RepoDir:            repoDir,
-		Slug:               slug,
-		Root:               root,
-		LogDir:             logDir,
-		TokenBin:           pathMaybeHome(os.Getenv("QUEUE_GH_APP_TOKEN"), filepath.Join(home, ".local", "bin", "gh-app-token")),
-		UnitDir:            filepath.Join(home, ".config", "systemd", "user"),
-		LockFile:           pathMaybeHome(os.Getenv("QUEUE_LOCK_FILE"), filepath.Join(root, "queue.lock")),
-		WorktreeDir:        pathMaybeHome(os.Getenv("QUEUE_WORKTREE_DIR"), filepath.Join(root, "worktrees")),
-		MaxParallel:        os.Getenv("QUEUE_MAX_PARALLEL"),
-		Pgrep:              os.Getenv("QUEUE_PGREP"),
-		StaleMinutes:       os.Getenv("QUEUE_REAP_STALE_MINUTES"),
-		TimeoutSeconds:     os.Getenv("QUEUE_TIMEOUT_SECONDS"),
-		WatchSeconds:       watchSecondsFromEnv(),
-		Signals:            os.Getenv("QUEUE_SIGNALS"),
-		Model:              os.Getenv("QUEUE_MODEL"),
-		BotUser:            botUser,
-		ReviewStateFile:    pathMaybeHome(os.Getenv("QUEUE_REVIEW_STATE_FILE"), filepath.Join(root, "review-state.json")),
-		CIStateFile:        pathMaybeHome(os.Getenv("QUEUE_CI_STATE_FILE"), filepath.Join(root, "ci-state.json")),
-		ConflictsStateFile: pathMaybeHome(os.Getenv("QUEUE_CONFLICTS_STATE_FILE"), filepath.Join(root, "conflicts-state.json")),
-		DefaultBranch:      strings.TrimSpace(os.Getenv("QUEUE_DEFAULT_BRANCH")),
-		Labels:             labelsFromEnv(),
+		Repo:                repo,
+		RepoDir:             repoDir,
+		Slug:                slug,
+		Root:                root,
+		LogDir:              logDir,
+		TokenBin:            pathMaybeHome(os.Getenv("QUEUE_GH_APP_TOKEN"), filepath.Join(home, ".local", "bin", "gh-app-token")),
+		UnitDir:             filepath.Join(home, ".config", "systemd", "user"),
+		LockFile:            pathMaybeHome(os.Getenv("QUEUE_LOCK_FILE"), filepath.Join(root, "queue.lock")),
+		WorktreeDir:         pathMaybeHome(os.Getenv("QUEUE_WORKTREE_DIR"), filepath.Join(root, "worktrees")),
+		MaxParallel:         os.Getenv("QUEUE_MAX_PARALLEL"),
+		Pgrep:               os.Getenv("QUEUE_PGREP"),
+		StaleMinutes:        os.Getenv("QUEUE_REAP_STALE_MINUTES"),
+		TimeoutSeconds:      os.Getenv("QUEUE_TIMEOUT_SECONDS"),
+		WatchSeconds:        watchSecondsFromEnv(),
+		ConflictMaxAttempts: os.Getenv("QUEUE_CONFLICT_MAX_ATTEMPTS"),
+		Signals:             os.Getenv("QUEUE_SIGNALS"),
+		Model:               os.Getenv("QUEUE_MODEL"),
+		BotUser:             botUser,
+		ReviewStateFile:     pathMaybeHome(os.Getenv("QUEUE_REVIEW_STATE_FILE"), filepath.Join(root, "review-state.json")),
+		CIStateFile:         pathMaybeHome(os.Getenv("QUEUE_CI_STATE_FILE"), filepath.Join(root, "ci-state.json")),
+		ConflictsStateFile:  pathMaybeHome(os.Getenv("QUEUE_CONFLICTS_STATE_FILE"), filepath.Join(root, "conflicts-state.json")),
+		DefaultBranch:       strings.TrimSpace(os.Getenv("QUEUE_DEFAULT_BRANCH")),
+		Labels:              labelsFromEnv(),
 	}
 }
 

@@ -22,6 +22,10 @@ func drainEnv(t *testing.T, dir string) *Env {
 	// wrong reason) nor the CI runner's XDG-redirected state.
 	t.Setenv("HOME", t.TempDir())
 	pinXdgEmpty(t)
+	// dir doubles as RepoDir/LogDir — it is the harness PATH dir (see
+	// stubPath), so a fixture must not graft a directory layout under
+	// it; standalone TempDir checkout + e.RepoDir repoint, as
+	// stubOcTokens does.
 	return &Env{
 		Repo:        "mlhamel/factory",
 		Slug:        "mlhamel--factory",
@@ -70,7 +74,7 @@ func TestRunQueueEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v\n%s", err, out)
 	}
-	if !containsLine(out, "queue: queue empty — nothing to drain") {
+	if !containsWholeLine(out, "queue: queue empty — nothing to drain") {
 		t.Fatalf("want the empty-queue line, got:\n%s", out)
 	}
 	if strings.Contains(out, "queue: draining") {
@@ -112,7 +116,7 @@ func TestRunBodyEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v\n%s", err, out)
 	}
-	if !containsLine(out, "queue: draining issue #42") {
+	if !containsWholeLine(out, "queue: draining issue #42") {
 		t.Fatalf("want the drain line, got:\n%s", out)
 	}
 	if strings.Contains(out, "queue: agent session for #42") {
@@ -168,16 +172,16 @@ func TestRunHappy(t *testing.T) {
 		t.Fatalf("Run: %v\n%s", err, out)
 	}
 
-	if !containsLine(out, "queue: draining issue #42") {
+	if !containsWholeLine(out, "queue: draining issue #42") {
 		t.Fatalf("want the drain line, got:\n%s", out)
 	}
-	if !strings.Contains(out, "queue: agent session for #42 — log: ") {
-		t.Fatalf("want the session line, got:\n%s", out)
+	if !containsFragment(out, "queue: agent session for #42 — log: ") {
+		t.Fatalf("want the session-line fragment %q, got:\n%s", "queue: agent session for #42 — log: ", out)
 	}
-	if !strings.Contains(out, "session log attached as artifact 'Agent session log ") {
-		t.Fatalf("want the artifact line, got:\n%s", out)
+	if !containsFragment(out, "session log attached as artifact 'Agent session log ") {
+		t.Fatalf("want the artifact-line fragment %q, got:\n%s", "session log attached as artifact 'Agent session log ", out)
 	}
-	if !containsLine(out, "queue: issue #42 done: "+drainPRURL) {
+	if !containsWholeLine(out, "queue: issue #42 done: "+drainPRURL) {
 		t.Fatalf("want the done line, got:\n%s", out)
 	}
 	if strings.Contains(out, "queue: run pass:") {
@@ -226,18 +230,31 @@ func TestRunPromptCarriesReflection(t *testing.T) {
 		// The session prompt carries the whole reflection contract.
 		"self-reflection pass",
 		"gh-app-token gh issue create --repo mlhamel/factory --label needs-triage",
-		"at most 3 reflection issues per pull request",
+		"friction alone does not clear the filing bar",
+		"and the session-wide budget still has room",
 		"Search the open issues first",
 		"a session with nothing to report writes one line saying so",
+		"Search the open issues first",
+		"a drainer session may file at most one discovery issue and at most one friction issue",
 		"a reflection section — the went-well and friction lists",
 		"never delays removing agent-working and adding agent-done",
 		// ...and the PO review that follows it, in the same wrap-up.
 		"Keep a passed-on list while you work",
 		"PO review (final wrap-up step, next to the reflection)",
 		"never a hardcoded factory goal",
-		"at most 3 PO-review issues per task",
+		"at most 2 new issues — discovery + reflection + PO review combined",
 		"never blocks the agent-working → agent-done swap or the PR",
 		"a PO section — the dropped ideas with their one-line reasons",
+		// ...and the claim re-check guardrail (issue #263), at both
+		// checkpoints, with the three skip conditions.
+		"Claim re-check",
+		"re-fetch the issue live at claim and again immediately before your first commit",
+		`gh-app-token gh issue view 42 --json state,labels`,
+		`gh-app-token gh pr list --repo mlhamel/factory --search "42 in:body"`,
+		"the issue is labeled agent-working and the claim is not this session's",
+		"an open PR body references the issue",
+		"rebase onto the latest master and strip everything that PR already did",
+		"the newer claim wins",
 	}
 	for _, w := range want {
 		if !strings.Contains(ocLog, w) {
@@ -263,7 +280,7 @@ func TestRunStreamsProgress(t *testing.T) {
 	if live.String() != out {
 		t.Fatalf("live progress must equal the returned report\nlive:\n%s\nreturned:\n%s", live.String(), out)
 	}
-	if !containsLine(live.String(), "queue: draining issue #42") {
+	if !containsWholeLine(live.String(), "queue: draining issue #42") {
 		t.Fatalf("want the live stream to carry the drain line, got:\n%s", live.String())
 	}
 }
@@ -279,8 +296,8 @@ func TestRunAgentFails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v\n%s", err, out)
 	}
-	if !strings.Contains(out, "queue: issue #42 failed: the agent session exited 1") {
-		t.Fatalf("want the failure line, got:\n%s", out)
+	if !containsFragment(out, "queue: issue #42 failed: the agent session exited 1") {
+		t.Fatalf("want the failure-line fragment %q, got:\n%s", "queue: issue #42 failed: the agent session exited 1", out)
 	}
 	if !strings.Contains(out, "boom") {
 		t.Fatalf("want the log tail echoed, got:\n%s", out)
@@ -304,8 +321,8 @@ func TestRunTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v\n%s", err, out)
 	}
-	if !strings.Contains(out, "queue: issue #42 failed: the agent session timed out after 1s") {
-		t.Fatalf("want the timeout line, got:\n%s", out)
+	if !containsFragment(out, "queue: issue #42 failed: the agent session timed out after 1s") {
+		t.Fatalf("want the timeout-line fragment %q, got:\n%s", "queue: issue #42 failed: the agent session timed out after 1s", out)
 	}
 	ghLog, err := envLog(t, "GH_STUB_LOG")
 	if err != nil {
@@ -355,10 +372,10 @@ func TestRunArtifactFails(t *testing.T) {
 	if !strings.Contains(out, "could not attach the session log as an issue artifact") {
 		t.Fatalf("want the artifact warning, got:\n%s", out)
 	}
-	if !strings.Contains(out, "the drain continues") {
-		t.Fatalf("want the drain to continue, got:\n%s", out)
+	if !containsFragment(out, "the drain continues") {
+		t.Fatalf("want the warning-line tail fragment %q, got:\n%s", "the drain continues", out)
 	}
-	if !containsLine(out, "queue: issue #42 done: "+drainPRURL) {
+	if !containsWholeLine(out, "queue: issue #42 done: "+drainPRURL) {
 		t.Fatalf("want the done line, got:\n%s", out)
 	}
 }
@@ -371,8 +388,8 @@ func TestRunNoPR(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v\n%s", err, out)
 	}
-	if !strings.Contains(out, "queue: issue #42: the agent session finished but no open PR with Closes #42 was found") {
-		t.Fatalf("want the no-PR line, got:\n%s", out)
+	if !containsFragment(out, "queue: issue #42: the agent session finished but no open PR with Closes #42 was found") {
+		t.Fatalf("want the no-PR-line fragment %q, got:\n%s", "queue: issue #42: the agent session finished but no open PR with Closes #42 was found", out)
 	}
 	if strings.Contains(out, "queue: issue #42 done") {
 		t.Fatalf("did not want a done line, got:\n%s", out)
@@ -399,11 +416,11 @@ func TestRunSalvageOnFail(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v\n%s", err, out)
 	}
-	if !strings.Contains(out, "uncommitted work found in") {
-		t.Fatalf("want the salvage start line, got:\n%s", out)
+	if !containsFragment(out, "uncommitted work found in") {
+		t.Fatalf("want the salvage-start fragment %q (the worktree dir varies between runs), got:\n%s", "uncommitted work found in", out)
 	}
-	if !strings.Contains(out, "WIP snapshot attached as artifact 'WIP snapshot") {
-		t.Fatalf("want the WIP artifact line, got:\n%s", out)
+	if !containsFragment(out, "WIP snapshot attached as artifact 'WIP snapshot") {
+		t.Fatalf("want the WIP artifact-line fragment %q, got:\n%s", "WIP snapshot attached as artifact 'WIP snapshot", out)
 	}
 	gitLog, err := envLog(t, "GIT_STUB_LOG")
 	if err != nil {
@@ -447,8 +464,8 @@ func TestRunNoSalvageWhenClean(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v\n%s", err, out)
 	}
-	if !strings.Contains(out, "queue: issue #42 failed: the agent session exited 1") {
-		t.Fatalf("want the failure line, got:\n%s", out)
+	if !containsFragment(out, "queue: issue #42 failed: the agent session exited 1") {
+		t.Fatalf("want the failure-line fragment %q, got:\n%s", "queue: issue #42 failed: the agent session exited 1", out)
 	}
 	gitLog, err := envLog(t, "GIT_STUB_LOG")
 	if err != nil {
@@ -481,11 +498,11 @@ func TestRunSalvageFails(t *testing.T) {
 	if !strings.Contains(out, "WARNING could not attach the WIP snapshot as an issue artifact") {
 		t.Fatalf("want the salvage warning, got:\n%s", out)
 	}
-	if !strings.Contains(out, "the drain continues") {
-		t.Fatalf("want the drain to continue, got:\n%s", out)
+	if !containsFragment(out, "the drain continues") {
+		t.Fatalf("want the warning-line tail fragment %q, got:\n%s", "the drain continues", out)
 	}
-	if !strings.Contains(out, "queue: issue #42 failed: the agent session exited 1") {
-		t.Fatalf("want the failure line, got:\n%s", out)
+	if !containsFragment(out, "queue: issue #42 failed: the agent session exited 1") {
+		t.Fatalf("want the failure-line fragment %q, got:\n%s", "queue: issue #42 failed: the agent session exited 1", out)
 	}
 	ghLog, err := envLog(t, "GH_STUB_LOG")
 	if err != nil {
@@ -599,7 +616,7 @@ func TestRunLockHeld(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v\n%s", err, out)
 	}
-	if !containsLine(out, "queue: another drain is running — skipping this pass") {
+	if !containsWholeLine(out, "queue: another drain is running — skipping this pass") {
 		t.Fatalf("want the lock line, got:\n%s", out)
 	}
 	if live.String() != out {
@@ -641,11 +658,11 @@ func TestRunSyncSkip(t *testing.T) {
 				if strings.Contains(tc.reason, "%s") {
 					want = fmt.Sprintf(tc.reason, pathDir)
 				}
-				if !containsLine(out, want) {
+				if !containsWholeLine(out, want) {
 					t.Fatalf("want the reason line %q, got:\n%s", want, out)
 				}
 			}
-			if !containsLine(out, "queue: checkout not ready — skipping this pass") {
+			if !containsWholeLine(out, "queue: checkout not ready — skipping this pass") {
 				t.Fatalf("want the skip line, got:\n%s", out)
 			}
 		})
@@ -691,13 +708,13 @@ func TestRunSyncWarnings(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Run: %v\n%s", err, out)
 			}
-			if !containsLine(out, tc.warning) {
+			if !containsWholeLine(out, tc.warning) {
 				t.Fatalf("want the warning line %q, got:\n%s", tc.warning, out)
 			}
-			if containsLine(out, "queue: checkout not ready — skipping this pass") {
+			if containsWholeLine(out, "queue: checkout not ready — skipping this pass") {
 				t.Fatalf("a parked checkout must not skip the pass, got:\n%s", out)
 			}
-			if !containsLine(out, "queue: queue empty — nothing to drain") {
+			if !containsWholeLine(out, "queue: queue empty — nothing to drain") {
 				t.Fatalf("the pass must proceed past the parked checkout, got:\n%s", out)
 			}
 		})
@@ -712,16 +729,16 @@ func TestRunSyncDirtyHint(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v\n%s", err, out)
 	}
-	if !containsLine(out, "queue: dirty files in "+pathDir+": file.txt, other.txt, stale.txt -> new.txt, a.txt, b.txt") {
+	if !containsWholeLine(out, "queue: dirty files in "+pathDir+": file.txt, other.txt, stale.txt -> new.txt, a.txt, b.txt") {
 		t.Fatalf("want the dirty files line, got:\n%s", out)
 	}
-	if !containsLine(out, "queue: and 3 more dirty files") {
+	if !containsWholeLine(out, "queue: and 3 more dirty files") {
 		t.Fatalf("want the more line, got:\n%s", out)
 	}
-	if !containsLine(out, "queue: repair with: git -C "+pathDir+" stash push --include-untracked") {
+	if !containsWholeLine(out, "queue: repair with: git -C "+pathDir+" stash push --include-untracked") {
 		t.Fatalf("want the repair hint, got:\n%s", out)
 	}
-	if containsLine(out, "queue: checkout not ready — skipping this pass") {
+	if containsWholeLine(out, "queue: checkout not ready — skipping this pass") {
 		t.Fatalf("a dirty tree must only skip the pull, not the pass, got:\n%s", out)
 	}
 }
@@ -858,8 +875,53 @@ func TestRebaseE2EConflict(t *testing.T) {
 	t.Setenv("GH_STUB_QUEUE_PRS", "7\tagent-42\tCloses #42")
 	writeStubData(t, data, "numbers-agent-done", "42\n")
 	out := e2ePass(t, clone, pathDir)
-	if !strings.Contains(out, "conflicts rebasing PR #7 (agent-42) — handing issue #42 to needs-human") {
+	if !strings.Contains(out, "conflicts rebasing PR #7 (agent-42) — issue #42 stays agent-done") {
 		t.Fatalf("want the conflict line, got:\n%s", out)
+	}
+	log, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(log, "--remove-label") {
+		t.Errorf("the sweep must not relabel the issue, gh log:\n%s", log)
+	}
+	for _, want := range []string{"issue comment 42", "pr comment 7"} {
+		if !strings.Contains(log, want) {
+			t.Errorf("want %q in the gh log:\n%s", want, log)
+		}
+	}
+	for _, gone := range []string{"rebase the branch by hand", "was relabeled"} {
+		if strings.Contains(log, gone) {
+			t.Errorf("conflict wording must not say %q, gh log:\n%s", gone, log)
+		}
+	}
+}
+
+func TestRebaseE2EConflictNoticeDedupe(t *testing.T) {
+	clone, pathDir, data := e2eSetup(t)
+	e2eBranchAgent(t, clone, true)
+	file := filepath.Join(clone, "file.txt")
+	if err := os.WriteFile(file, []byte("master\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, "-C", clone, "add", "file.txt")
+	runGit(t, "-C", clone, "commit", "-m", "master advances")
+	runGit(t, "-C", clone, "push", "origin", "master")
+	runGit(t, "-C", clone, "fetch", "origin")
+	t.Setenv("GH_STUB_QUEUE_PRS", "7\tagent-42\tCloses #42")
+	writeStubData(t, data, "numbers-agent-done", "42\n")
+	t.Setenv("GH_STUB_PR_LAST_COMMENT",
+		"The drainer's rebase onto the latest master hit conflicts in: file.txt. The conflict session will resolve them and push this branch.")
+	out := e2ePass(t, clone, pathDir)
+	if !strings.Contains(out, "the PR already carries the conflict notice — skipping the repeat") {
+		t.Fatalf("want the dedupe line, got:\n%s", out)
+	}
+	log, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(log, "issue comment 42") || strings.Contains(log, "pr comment 7") {
+		t.Errorf("the repeat must not post the conflict notice again, gh log:\n%s", log)
 	}
 }
 
@@ -1049,12 +1111,12 @@ func TestRunVerboseTrace(t *testing.T) {
 		"queue: run pass: housekeeping — prune orphan worktrees",
 		"queue: run pass: housekeeping — check the open queue PRs for human review input",
 	} {
-		if !containsLine(out, frag) {
+		if !containsWholeLine(out, frag) {
 			t.Fatalf("verbose trace missing %q:\n%s", frag, out)
 		}
 	}
-	if !strings.Contains(out, "queue: run pass: issue #42 claimed — slot 0 · worktree ") {
-		t.Fatalf("verbose trace missing the claim line (worktree path is run-specific):\n%s", out)
+	if !containsFragment(out, "queue: run pass: issue #42 claimed — slot 0 · worktree ") {
+		t.Fatalf("verbose trace missing the claim-line fragment %q (the line ends with the run-specific worktree path), got:\n%s", "queue: run pass: issue #42 claimed — slot 0 · worktree ", out)
 	}
 }
 
@@ -1089,6 +1151,7 @@ func TestRunVerboseStreamsSingleSession(t *testing.T) {
 func TestRunVerboseKeepsParallelSessionsUnstreamed(t *testing.T) {
 	pathDir, data := drainSetup(t)
 	drainQueue2(t, data, drainPRURL)
+	t.Setenv("QUEUE_MAX_PARALLEL", "3")
 	e := drainEnv(t, pathDir)
 	e.Verbose = true
 	var progress bytes.Buffer
@@ -1102,8 +1165,9 @@ func TestRunVerboseKeepsParallelSessionsUnstreamed(t *testing.T) {
 		t.Fatalf("parallel sessions must not stream:\n%s", progress.String())
 	}
 	for _, n := range []string{"42", "43"} {
-		if !strings.Contains(out, "queue: run pass: issue #"+n+" claimed — slot ") {
-			t.Fatalf("verbose claim lines must stay in a parallel pass, missing #%s:\n%s", n, out)
+		want := "queue: run pass: issue #" + n + " claimed — slot "
+		if !containsFragment(out, want) {
+			t.Fatalf("verbose claim lines must stay in a parallel pass, want fragment %q, got:\n%s", want, out)
 		}
 	}
 }

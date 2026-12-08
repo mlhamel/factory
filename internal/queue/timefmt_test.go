@@ -1,6 +1,9 @@
 package queue
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestIsoToDisplay(t *testing.T) {
 	cases := []struct{ in, want string }{
@@ -31,6 +34,13 @@ func TestStampToDisplay(t *testing.T) {
 			t.Errorf("stampToDisplay(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
+}
+
+func splitRow(line string) (string, string) {
+	if i := strings.IndexByte(line, ' '); i >= 0 {
+		return strings.TrimPrefix(line[:i], "#"), line[i+1:]
+	}
+	return strings.TrimPrefix(line, "#"), line
 }
 
 func TestSplitRow(t *testing.T) {

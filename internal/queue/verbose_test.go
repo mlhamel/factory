@@ -144,7 +144,7 @@ func TestStatusTraceStableStdout(t *testing.T) {
 	}
 
 	raw := trace.String()
-	assertTraceShape(t, raw, "status", "units", "counts", "tasks", "prs", "detail")
+	assertTraceShape(t, raw, "status", "units", "fetched", "counts", "tasks", "prs", "detail")
 	if !strings.Contains(raw, "gh issue list") {
 		t.Fatalf("trace missing gh invocations:\n%s", raw)
 	}
@@ -229,8 +229,8 @@ func TestListTraceStableStdout(t *testing.T) {
 
 	raw := trace.String()
 	assertTraceShape(t, raw, "list", "prereqs", "repo", "working", "done", "human")
-	if !strings.Contains(raw, "1 logs matching") {
-		t.Fatalf("trace missing the per-issue log read:\n%s", raw)
+	if !strings.Contains(raw, "1 session logs in") {
+		t.Fatalf("trace missing the one-shot log index read:\n%s", raw)
 	}
 	if !strings.Contains(raw, "gh ") {
 		t.Fatalf("trace missing gh invocations:\n%s", raw)

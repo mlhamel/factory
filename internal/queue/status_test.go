@@ -1,9 +1,11 @@
 package queue
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -83,7 +85,7 @@ func TestStatusLegacyUnitsRunning(t *testing.T) {
 		"--user is-active " + legacyTimerName,
 		"--user show " + legacyServiceName + " -p Result --value",
 	} {
-		if !containsLine(string(log), wantLine) {
+		if !containsWholeLine(string(log), wantLine) {
 			t.Fatalf("systemctl invocation log missing %q; log:\n%s", wantLine, log)
 		}
 	}
@@ -192,9 +194,187 @@ func TestStatusFull(t *testing.T) {
 	}
 	for _, label := range []string{"agent-ready", "agent-working", "needs-human"} {
 		wantLine := fmt.Sprintf("gh issue list --repo mlhamel/factory --label %s --limit 100 --json number --jq length", label)
-		if !containsLine(string(log), wantLine) {
+		if !containsWholeLine(string(log), wantLine) {
 			t.Fatalf("gh invocation log missing %q; log:\n%s", wantLine, log)
 		}
+	}
+}
+
+// statusGraphqlFixtures seeds the REST-side fixtures shared by every
+// run of the status graphql equivalence test.
+func statusGraphqlFixtures(t *testing.T, data string) {
+	t.Helper()
+	writeStubData(t, data, "count-agent-ready", "3\n")
+	writeStubData(t, data, "count-agent-working", "1\n")
+	writeStubData(t, data, "count-needs-human", "2\n")
+	writeStubData(t, data, "numbers-agent-working", "77\n")
+	writeStubData(t, data, "body-77", "- [x] one\n- [x] two\n- [x] three\n- [ ] four\n- [ ] five\n")
+	writeStubData(t, data, "body-42", "- [x] a\n- [x] b\n- [x] c\n- [ ] d\n")
+	writeStubData(t, data, "reviews-7",
+		`[{"submitted_at":"2026-12-02T10:00:00Z","id":445,"user":{"login":"carol"},"body":"please rebase"}]`)
+	writeStubData(t, data, "prcomments-7",
+		`[{"created_at":"2026-12-01T10:00:00Z","id":111,"user":{"login":"alice"},"path":"src/a.sh","line":12,"body":"Rename the variable"},`+
+			`{"created_at":"2026-12-01T12:00:00Z","id":999,"user":{"login":"bob"},"path":"src/b.sh","line":5,"body":"First line\nSecond \"quoted\" \\x \ta"}]`)
+	writeStubData(t, data, "issuecomments-7",
+		`[{"created_at":"2026-12-01T10:05:00Z","id":222,"user":{"login":"mlhamel-openhands-agent[bot]"},"body":"Thanks for the review!"}]`)
+}
+
+// statusGraphqlFixture mirrors the REST fixtures above as one batched
+// overview response: same counts, same working body, same PR bodies
+// (the GH_STUB_PR_BODY default "Closes #42."), same review rows
+// (including jq @tsv-sensitive bodies), same closing-issue body.
+const statusGraphqlFixture = `{"data":{"repository":{"ready":{"totalCount":3},"blocked":{"totalCount":2},` +
+	`"workingTasks":{"totalCount":1,"nodes":[{"number":77,"body":"- [x] one\n- [x] two\n- [x] three\n- [ ] four\n- [ ] five\n"}]},` +
+	`"pullRequests":{"nodes":[` +
+	`{"number":7,"author":{"login":"app/mlhamel-openhands-agent"},"body":"Closes #42.","reviews":{"nodes":[` +
+	`{"databaseId":445,"submittedAt":"2026-12-02T10:00:00Z","author":{"login":"carol"},"body":"please rebase","comments":{"nodes":[` +
+	`{"databaseId":111,"createdAt":"2026-12-01T10:00:00Z","author":{"login":"alice"},"path":"src/a.sh","line":12,"originalLine":null,"body":"Rename the variable"},` +
+	`{"databaseId":999,"createdAt":"2026-12-01T12:00:00Z","author":{"login":"bob"},"path":"src/b.sh","line":5,"originalLine":null,"body":"First line\nSecond \"quoted\" \\x \ta"}]}}]},` +
+	`"comments":{"nodes":[{"databaseId":222,"createdAt":"2026-12-01T10:05:00Z","author":{"login":"mlhamel-openhands-agent[bot]"},"body":"Thanks for the review!"}]},` +
+	`"closingIssuesReferences":{"nodes":[{"number":42,"body":"- [x] a\n- [x] b\n- [x] c\n- [ ] d\n"}]}},` +
+	`{"number":8,"author":{"login":"app/mlhamel-openhands-agent"},"body":"Closes #42.","reviews":{"nodes":[]},"comments":{"nodes":[]},` +
+	`"closingIssuesReferences":{"nodes":[{"number":42,"body":"- [x] a\n- [x] b\n- [x] c\n- [ ] d\n"}]}}]}}}}`
+
+func statusGraphqlEnv(t *testing.T) (*Env, string) {
+	t.Helper()
+	bin := stubPath(t)
+	stubGh(t, bin)
+	tokenPath := stubToken(t, bin)
+	stubBin(t, bin, "systemctl", systemctlStubBody)
+	t.Setenv("SYSTEMCTL_ACTIVE", "active")
+	t.Setenv("SYSTEMCTL_RESULT", "success")
+	data := stubGhData(t)
+	statusGraphqlFixtures(t, data)
+	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
+	t.Setenv("GH_STUB_QUEUE_PR_AUTHORS", "7\tapp/mlhamel-openhands-agent\n8\tapp/mlhamel-openhands-agent")
+	e := &Env{
+		Repo:            "mlhamel/factory",
+		Slug:            "mlhamel--factory",
+		LogDir:          t.TempDir(),
+		TokenBin:        tokenPath,
+		UnitDir:         filepath.Join(t.TempDir(), "units"),
+		Labels:          defaultLabels,
+		BotUser:         "mlhamel-openhands-agent[bot]",
+		ReviewStateFile: filepath.Join(t.TempDir(), "review-state.json"),
+	}
+	touchTimerFile(t, e.UnitDir, instanceTimerName(e))
+	return e, data
+}
+
+const statusGraphqlWant = "queue: timer active, last run success\n" +
+	"queue: 3 ready, 1 working, 2 blocked\n" +
+	"queue: #77 — 60% (3/5 criteria)\n" +
+	"queue: PR #7 — 3 new human comments, handled at the next pass · 75% (3/4 criteria)\n" +
+	"queue: PR #8 — caught up · 75% (3/4 criteria)\n" +
+	"queue: running (a pass every 5 minutes)\n"
+
+func TestStatusGraphql(t *testing.T) {
+	t.Run("one batched round trip, byte-equal with the REST path", func(t *testing.T) {
+		e, data := statusGraphqlEnv(t)
+		outREST, code := Status(e)
+		if code != 0 {
+			t.Fatalf("exit code: want 0, got %d\nout:\n%s", code, outREST)
+		}
+		if outREST != statusGraphqlWant {
+			t.Fatalf("REST output mismatch:\nwant:\n%s\ngot:\n%s", statusGraphqlWant, outREST)
+		}
+		runREST, err := os.ReadFile(os.Getenv("GH_STUB_LOG"))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		writeStubData(t, data, "status-gql.json", statusGraphqlFixture)
+		outGQL, code := Status(e)
+		if code != 0 {
+			t.Fatalf("exit code: want 0, got %d\nout:\n%s", code, outGQL)
+		}
+		if outGQL != outREST {
+			t.Fatalf("graphql output differs from the REST path:\nrest:\n%s\ngql:\n%s", outREST, outGQL)
+		}
+
+		full, err := os.ReadFile(os.Getenv("GH_STUB_LOG"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		gqlRun := string(full[len(runREST):])
+		if got := strings.Count(gqlRun, "gh api graphql"); got != 1 {
+			t.Fatalf("want exactly 1 batched gh api graphql invocation, got %d; log:\n%s", got, gqlRun)
+		}
+		for _, banned := range []string{"issue list", "issue view", "pr list", "pr view", "repos/"} {
+			if strings.Contains(gqlRun, banned) {
+				t.Fatalf("graphql run leaked a REST-style gh call %q; log:\n%s", banned, gqlRun)
+			}
+		}
+	})
+
+	t.Run("hydrated TSV rows equal the jq output byte for byte", func(t *testing.T) {
+		e, data := statusGraphqlEnv(t)
+		writeStubData(t, data, "status-gql.json", statusGraphqlFixture)
+		input, err := prReviewInputsErr(e, "mlhamel/factory", "7")
+		if err != nil {
+			t.Fatal(err)
+		}
+		snap := fetchStatusSnapshot(e, "mlhamel/factory", defaultLabels)
+		if snap == nil {
+			t.Fatal("snapshot fetch failed; fixture:\n" + statusGraphqlFixture)
+		}
+		if len(snap.prs) != 2 {
+			t.Fatalf("want 2 prs in the snapshot, got %d", len(snap.prs))
+		}
+		if snap.prs[0].rows != input {
+			t.Fatalf("hydrated rows differ from the jq stream\n got %q\nwant %q", snap.prs[0].rows, input)
+		}
+	})
+
+	t.Run("snapshot parse failure falls back to the REST path", func(t *testing.T) {
+		e, data := statusGraphqlEnv(t)
+		writeStubData(t, data, "status-gql.json", "<not json>")
+		out, code := Status(e)
+		if code != 0 {
+			t.Fatalf("exit code: want 0, got %d\nout:\n%s", code, out)
+		}
+		if out != statusGraphqlWant {
+			t.Fatalf("fallback output mismatch:\nwant:\n%s\ngot:\n%s", statusGraphqlWant, out)
+		}
+	})
+
+	t.Run("graphql errors response falls back to the REST path", func(t *testing.T) {
+		e, data := statusGraphqlEnv(t)
+		writeStubData(t, data, "status-gql.json", `{"errors":[{"message":"Bad credentials"}]}`)
+		out, code := Status(e)
+		if code != 0 {
+			t.Fatalf("exit code: want 0, got %d\nout:\n%s", code, out)
+		}
+		if out != statusGraphqlWant {
+			t.Fatalf("fallback output mismatch:\nwant:\n%s\ngot:\n%s", statusGraphqlWant, out)
+		}
+		full, err := os.ReadFile(os.Getenv("GH_STUB_LOG"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Count(string(full), "gh api graphql"); got < 1 {
+			t.Fatalf("want the attempted graphql fetch in the gh log, got %d invocations", got)
+		}
+	})
+}
+
+func TestStatusOverviewQueryBalanced(t *testing.T) {
+	q := statusOverviewQuery("mlhamel/factory", defaultLabels)
+	if c := strings.Count(q, "{") - strings.Count(q, "}"); c != 0 {
+		t.Fatalf("unbalanced braces (%+d): %s", c, q)
+	}
+	if c := strings.Count(q, "(") - strings.Count(q, ")"); c != 0 {
+		t.Fatalf("unbalanced parens (%+d): %s", c, q)
+	}
+}
+
+func TestStatusOverviewQueryNodeBudget(t *testing.T) {
+	nodes := statusPullWindow*statusReviewWindow*statusReviewWindow +
+		statusPullWindow*statusCommentWindow +
+		statusPullWindow*statusClosingWindow +
+		statusWorkingWindow
+	if nodes > 500_000 {
+		t.Fatalf("graphql traversal requests up to %d nodes, over GitHub's 500000 cap", nodes)
 	}
 }
 
@@ -237,7 +417,7 @@ func TestStatusCustomLabels(t *testing.T) {
 	}
 	for _, label := range []string{"rdy", "wrk", "blk"} {
 		wantLine := fmt.Sprintf("gh issue list --repo mlhamel/factory --label %s --limit 100 --json number --jq length", label)
-		if !containsLine(string(log), wantLine) {
+		if !containsWholeLine(string(log), wantLine) {
 			t.Fatalf("gh invocation log missing %q; log:\n%s", wantLine, log)
 		}
 	}
@@ -637,6 +817,7 @@ func TestStatusWithPrLines(t *testing.T) {
 
 	e := drainEnv(t, pathDir)
 	e.BotUser = "mlhamel-openhands-agent[bot]"
+	t.Setenv("GH_STUB_PR_BOT_USER", "app/mlhamel-openhands-agent")
 	e.ReviewStateFile = filepath.Join(pathDir, "review-state.json")
 	writeReviewState(t, e.ReviewStateFile, "7", "2026-12-02T09:00:00Z")
 	original, err := os.ReadFile(e.ReviewStateFile)
@@ -700,17 +881,195 @@ func TestStatusVerboseDetail(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit code: want 0, got %d", code)
 	}
-	if !containsLine(out, "queue: timer active, last run success") {
+	if !containsWholeLine(out, "queue: timer active, last run success") {
 		t.Fatalf("the default report must stay, got:\n%s", out)
 	}
 	timerUnit := filepath.Join(e.UnitDir, instanceTimerName(e))
-	if !containsLine(out, "queue: status detail: timer unit "+timerUnit+" fires on schedule *:0/5") {
+	if !containsWholeLine(out, "queue: status detail: timer unit "+timerUnit+" fires on schedule *:0/5") {
 		t.Fatalf("verbose timer detail missing, got:\n%s", out)
 	}
-	if !containsLine(out, "queue: status detail: service unit "+filepath.Join(e.UnitDir, instanceServiceName(e))) {
+	if !containsWholeLine(out, "queue: status detail: service unit "+filepath.Join(e.UnitDir, instanceServiceName(e))) {
 		t.Fatalf("verbose service detail missing, got:\n%s", out)
 	}
-	if !containsLine(out, "queue: status detail: 1 session log in "+e.LogDir) {
+	if !containsWholeLine(out, "queue: status detail: 1 session log in "+e.LogDir) {
 		t.Fatalf("verbose log count missing, got:\n%s", out)
+	}
+}
+
+// pgrepListStubBody makes `pgrep -a -f` print the session rows the
+// test seeds in PGREP_LIST_OUT — the -a form prints "pid argv..." per
+// running command.
+const pgrepListStubBody = `cat "${PGREP_LIST_OUT:?}"`
+
+// conflictSessionLine fakes one `pgrep -a -f` row: pid, then the
+// opencode run argv — title flag, model flag, and the prompt text
+// whose fingerprints (`pull request #<n> in <slug>` and `(branch,
+// commit <sha>)`) conflictSessionsRunning parses. An empty branch
+// omits the head-segment so the sha regex misses, like a prompt the
+// fingerprint can't be read from.
+func conflictSessionLine(pr, branch, sha, title string) string {
+	line := fmt.Sprintf("1234567 opencode run --standalone --auto --archived --title %s -m ollama/kimi-k2:cloud -- "+
+		"You are the factory's agent running a conflict-resolution session for pull request #%s in mlhamel--factory.",
+		title, pr)
+	if branch != "" {
+		line += fmt.Sprintf(" The checkout in this session is on the PR head branch (%s, commit %s).", branch, sha)
+	}
+	return line + " Bring it up to date first: git fetch origin master && git merge origin/master."
+}
+
+// conflictStatusEnv is a timer-active status env whose pgrep prints
+// seeded rows and whose conflicts state file sits at a throwaway path.
+func conflictStatusEnv(t *testing.T) *Env {
+	t.Helper()
+	bin := stubPath(t)
+	stubGh(t, bin)
+	stubBin(t, bin, "pgrep", pgrepListStubBody)
+	stubBin(t, bin, "systemctl", systemctlStubBody)
+	t.Setenv("SYSTEMCTL_ACTIVE", "active")
+	t.Setenv("SYSTEMCTL_RESULT", "success")
+	data := stubGhData(t)
+	writeStubData(t, data, "count-agent-ready", "0\n")
+	writeStubData(t, data, "count-agent-working", "0\n")
+	writeStubData(t, data, "count-needs-human", "0\n")
+	t.Setenv("GH_STUB_LOG", t.TempDir()+"/invocations.log")
+	e := &Env{
+		Repo:     "mlhamel/factory",
+		Slug:     "mlhamel--factory",
+		LogDir:   t.TempDir(),
+		TokenBin: stubToken(t, bin),
+		UnitDir:  filepath.Join(t.TempDir(), "units"),
+		Labels:   defaultLabels,
+	}
+	e.ConflictsStateFile = filepath.Join(t.TempDir(), "conflicts-state.json")
+	touchTimerFile(t, e.UnitDir, instanceTimerName(e))
+	return e
+}
+
+// setPgrepRows installs the `pgrep -a -f` stdout the stub dumps — the
+// rows must live in a real file because the stub body cats the path
+// named by PGREP_LIST_OUT.
+func setPgrepRows(t *testing.T, rows ...string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "pgrep-rows.txt")
+	if err := os.WriteFile(path, []byte(strings.Join(rows, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PGREP_LIST_OUT", path)
+}
+
+func writeConflictsState(t *testing.T, e *Env, content string) {
+	t.Helper()
+	if err := os.WriteFile(e.ConflictsStateFile, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStatusConflictClaims(t *testing.T) {
+	e := conflictStatusEnv(t)
+	writeConflictsState(t, e, `{"__sentinel__": null, "99#": "no colon marker", "12#:abc1234": "abc1234", `+
+		`"13#:beef456": "beef456@2", "14#:daad111": "daad111@2!", "15#:eedd222": "eedd222@3!"}`)
+	out, code := Status(e)
+	want := "queue: timer active, last run success\n" +
+		"queue: 0 ready, 0 working, 0 blocked\n" +
+		"queue: conflicts — PR #12 head abc1234 · in-flight (no settle recorded — session not running)\n" +
+		"queue: conflicts — PR #13 head beef456 · clean (2 settles recorded — relaunchable below the 3-attempt cap)\n" +
+		"queue: conflicts — PR #14 head daad111 · failed (hard failure on attempt 2 of 3 — flagged needs-human)\n" +
+		"queue: conflicts — PR #15 head eedd222 · needs-human (3/3 settle attempts exhausted — a human needs to rebase with master)\n" +
+		"queue: running (a pass every 5 minutes)\n"
+	if out != want {
+		t.Fatalf("output mismatch:\nwant:\n%s\ngot:\n%s", want, out)
+	}
+	if code != 0 {
+		t.Fatalf("exit code: want 0, got %d", code)
+	}
+}
+
+func TestStatusConflictRunningSessions(t *testing.T) {
+	e := conflictStatusEnv(t)
+	writeConflictsState(t, e, `{"__sentinel__": null, "98#:beef999": "beef999@2!", "99#:cafe123": "cafe123@1", "99#:cafe777": "cafe777"}`)
+	setPgrepRows(t,
+		conflictSessionLine("97", "agent/issue-97-rebase", "dead999", "mlhamel--factory #97: rebase conflict pass"),
+		conflictSessionLine("98", "", "", "mlhamel--factory #98: unmarked rebase pass"),
+		conflictSessionLine("99", "agent/issue-99-rebase", "cafe777", "mlhamel--factory #99: rebase conflict pass"),
+		conflictSessionLine("99", "agent/issue-99-rebase", "cafe555", "mlhamel--factory #99: newer head pass"),
+	)
+	out, code := Status(e)
+	want := "queue: timer active, last run success\n" +
+		"queue: 0 ready, 0 working, 0 blocked\n" +
+		"queue: conflicts — PR #98 head beef999 · running (attempt 3/3) — session \"mlhamel--factory #98: unmarked rebase pass\"\n" +
+		"queue: conflicts — PR #99 head cafe123 · clean (1 settle recorded — relaunchable below the 3-attempt cap)\n" +
+		"queue: conflicts — PR #99 head cafe777 · running (attempt 1/3) — session \"mlhamel--factory #99: rebase conflict pass\"\n" +
+		"queue: conflicts — PR #97 · running (no watermark claim) — session \"mlhamel--factory #97: rebase conflict pass\"\n" +
+		"queue: conflicts — PR #99 · running (no watermark claim) — session \"mlhamel--factory #99: newer head pass\"\n" +
+		"queue: running (a pass every 5 minutes)\n"
+	if out != want {
+		t.Fatalf("output mismatch:\nwant:\n%s\ngot:\n%s", want, out)
+	}
+	if code != 0 {
+		t.Fatalf("exit code: want 0, got %d", code)
+	}
+}
+
+func TestStatusJSONConflicts(t *testing.T) {
+	e := conflictStatusEnv(t)
+	writeConflictsState(t, e, `{"__sentinel__": null, "98#:beef999": "beef999@2!", "99#:cafe123": "cafe123@1", "99#:cafe777": "cafe777"}`)
+	setPgrepRows(t,
+		conflictSessionLine("97", "agent/issue-97-rebase", "dead999", "mlhamel--factory #97: rebase conflict pass"),
+		conflictSessionLine("98", "", "", "mlhamel--factory #98: unmarked rebase pass"),
+		conflictSessionLine("99", "agent/issue-99-rebase", "cafe777", "mlhamel--factory #99: rebase conflict pass"),
+	)
+	out, code := StatusJSON(e)
+	if code != 0 {
+		t.Fatalf("exit code: want 0, got %d", code)
+	}
+	var got conflictData
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("parse %q: %v", out, err)
+	}
+	if len(got.Claims) != 3 {
+		t.Fatalf("claims: want 3, got %d (%q)", len(got.Claims), out)
+	}
+	if got.Claims[0].Pr != "98" || got.Claims[0].Sha != "beef999" {
+		t.Fatalf("claims[0]: want PR 98 beef999, got %+v", got.Claims[0])
+	}
+	if got.Claims[0].Settles != 2 || got.Claims[0].SettleLimit != 3 || !got.Claims[0].Exhausted {
+		t.Fatalf("claims[0] watermark: got %+v", got.Claims[0])
+	}
+	if !got.Claims[0].Running {
+		t.Fatalf("claims[0] must be running (sha-less session, one claim for the PR)")
+	}
+	if got.Claims[0].Outcome != "failed" || got.Claims[0].SessionTitle != "mlhamel--factory #98: unmarked rebase pass" {
+		t.Fatalf("claims[0] outcome/title: got %+v", got.Claims[0])
+	}
+	if got.Claims[1].Outcome != "clean" || got.Claims[1].Running {
+		t.Fatalf("claims[1]: want clean and idle, got %+v", got.Claims[1])
+	}
+	if !got.Claims[2].Running || got.Claims[2].Outcome != "in-flight" {
+		t.Fatalf("claims[2]: want running in-flight, got %+v", got.Claims[2])
+	}
+	if got.Claims[2].SessionTitle != "mlhamel--factory #99: rebase conflict pass" {
+		t.Fatalf("claims[2] title: got %+v", got.Claims[2])
+	}
+	if len(got.Sessions) != 1 {
+		t.Fatalf("sessions: want the 1 unmatched session, got %d (%q)", len(got.Sessions), out)
+	}
+	if got.Sessions[0].Pr != "97" || got.Sessions[0].Sha != "dead999" ||
+		got.Sessions[0].SessionTitle != "mlhamel--factory #97: rebase conflict pass" {
+		t.Fatalf("sessions[0]: got %+v", got.Sessions[0])
+	}
+	if strings.Contains(out, `"matched"`) {
+		t.Fatalf("the Matched bookkeeping field must not serialize: %s", out)
+	}
+}
+
+func TestStatusJSONEmpty(t *testing.T) {
+	e := conflictStatusEnv(t)
+	out, code := StatusJSON(e)
+	want := "{\n  \"conflictClaims\": [],\n  \"conflictSessions\": []\n}\n"
+	if out != want {
+		t.Fatalf("output mismatch:\nwant: %q\ngot:  %q", want, out)
+	}
+	if code != 0 {
+		t.Fatalf("exit code: want 0, got %d", code)
 	}
 }

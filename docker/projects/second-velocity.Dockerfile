@@ -13,7 +13,7 @@
 # layer. Installed system-wide via rustup so the non-root agent user finds
 # cargo/rustc on PATH without a HOME-mounted rustup dir.
 
-FROM factory-queue-base:2.4.4
+FROM factory-queue-base:2.4.5
 
 ARG RUST_VERSION=1.99.0
 

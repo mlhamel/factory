@@ -97,7 +97,7 @@ func respondTick(e *Env, repo string, signals []string, secs int) (string, error
 	}
 	lock.Close()
 	if t == nil {
-		if e.Verbose {
+		if e.Verbose && claimOut == "" {
 			say("queue: respond: no actionable signal this tick\n")
 		}
 		return b.String(), nil
@@ -110,36 +110,42 @@ func respondTick(e *Env, repo string, signals []string, secs int) (string, error
 
 // respondClaim asks each enabled signal in tick order for an actionable
 // queue PR and returns the first claim: the task of the signal that
-// won (nil when nothing is actionable) plus the lines to say. Every
-// claim is made under the drain lock the caller holds.
+// won (nil when nothing is actionable) plus the lines to say — the
+// fall-through signals' output stays in the mix, so a PR the tick could
+// not launch names itself (usually the slot shortage) instead of the
+// tick staying silent (issue #516). Every claim is made under the drain
+// lock the caller holds.
 func respondClaim(e *Env, repo string, signals []string) (*reviewTask, string, error) {
+	var b strings.Builder
 	for _, signal := range signals {
+		var t *reviewTask
+		var out string
+		var err error
 		switch signal {
 		case "conflicts":
-			t, out, err := respondConflicts(e, repo)
-			if err != nil || t != nil {
-				return t, out, err
-			}
+			t, out, err = respondConflicts(e, repo)
 		case "ci":
-			t, out, err := respondCI(e, repo)
-			if err != nil || t != nil {
-				return t, out, err
-			}
+			t, out, err = respondCI(e, repo)
 		case "reviews":
-			t, out, err := reviewPrepare(e, repo)
-			if err != nil || t != nil {
-				return t, out, err
-			}
+			t, out, err = reviewPrepare(e, repo)
 		}
+		if err != nil || t != nil {
+			return t, b.String() + out, err
+		}
+		b.WriteString(out)
 	}
-	return nil, "", nil
+	return nil, b.String(), nil
 }
 
 // respondConflicts claims the first queue PR whose merge state says it
 // needs a master merge (mergeStateStatus DIRTY or BEHIND): pairs
 // already handled for that exact head sha (conflicts-state.json,
 // keyed "<pr>#:<sha>") are skipped, so a pushed fix re-arms the signal
-// on the new head.
+// on the new head. The watermark value carries the attempts-finished
+// count ("<sha>@<k>"): an in-flight first attempt (or one lost after a
+// crash) is never relaunched, k finished attempts below the max give
+// another session on the next tick and an exhausted "<sha>@<k>!"
+// never launches again — the relaunch is bounded (issue #328).
 func respondConflicts(e *Env, repo string) (*reviewTask, string, error) {
 	var b strings.Builder
 	prs, err := openQueuePrs(e, repo)
@@ -152,19 +158,27 @@ func respondConflicts(e *Env, repo string) (*reviewTask, string, error) {
 		if (state != "DIRTY" && state != "BEHIND") || sha == "" {
 			continue
 		}
-		if reviewWatermark(e.ConflictsStateFile, n+"#:"+sha) != "" {
-			continue
+		val := reviewWatermark(e.ConflictsStateFile, n+"#:"+sha)
+		if val != "" {
+			_, done, exh := parseConflictWatermark(val)
+			if exh || done == 0 || done >= e.conflictMaxAttempts() {
+				continue
+			}
 		}
 		if state == "BEHIND" {
 			b.WriteString(fmt.Sprintf("queue: respond: PR #%s is behind master — launching a conflict session\n", n))
 		} else {
 			b.WriteString(fmt.Sprintf("queue: respond: PR #%s conflicts with master — launching a conflict session\n", n))
 		}
+		claim := sha
+		if val != "" {
+			claim = val
+		}
 		t, out, err := signalLaunch(e, repo, n, "conflicts",
 			func(head, closing string) string {
 				return buildConflictsPrompt(e, repo, n, head, closing, sha)
 			},
-			&launchWatermark{file: e.ConflictsStateFile, key: n + "#:" + sha, val: sha})
+			&launchWatermark{file: e.ConflictsStateFile, key: n + "#:" + sha, val: claim})
 		if err != nil {
 			return nil, b.String(), err
 		}
@@ -241,7 +255,7 @@ func signalLaunch(e *Env, repo, n, kind string, prompt func(head, closing string
 	}
 	t.slot = slot
 	if wm != nil && t.kind == "conflicts" {
-		t.sha = wm.val
+		t.sha, t.attempts, _ = parseConflictWatermark(wm.val)
 	}
 	out += announceLaunch(e, repo, t)
 	return t, out, nil
