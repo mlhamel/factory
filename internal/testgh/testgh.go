@@ -14,6 +14,159 @@ const GhStubBody = `if [ "$1" = "--version" ]; then
   exit 0
 fi
 if [ -n "$GH_STUB_LOG" ]; then echo "gh $*" >> "$GH_STUB_LOG"; fi
+
+# #504: before replaying canned graphql fixtures the stub parses the
+# document the way GitHub would — brace/paren/bracket balance
+# (string-aware), the {/query parse minimum and a 500000-node traversal
+# estimate — and refuses what GitHub would refuse, mirroring the
+# GH_STUB_GQL_RC loud-degrade path. Reason text is one awk line; a
+# clean document prints nothing (empty output plus exit 0).
+gql_validate() {
+  gql_reason="$(printf '%s' "$1" | awk '
+{ q = q $0 "\n" }
+END {
+  sp = 0
+  prod = 1
+  budget = 0
+  stash = 0
+  have = 0
+  nsp = 0
+  tok = ""
+  seen = 0
+  expect = ""
+  st = 0
+  err = ""
+  n = length(q)
+  i = 1
+  while (i <= n && err == "") {
+    c = substr(q, i, 1)
+    if (st == 1) {
+      if (c == "\\") { i = i + 2; continue }
+      if (c == "\n") { err = "unterminated string literal"; break }
+      if (c == "\"") { st = 0 }
+      i++
+      continue
+    }
+    if (st == 2) {
+      if (c == "\"" && substr(q, i, 3) == "\"\"\"") { st = 0; i = i + 3 } else { i++ }
+      continue
+    }
+    if (st == 3) {
+      if (c == "\n") { st = 0 }
+      i++
+      continue
+    }
+    if (c ~ /^[A-Za-z0-9_]$/) { tok = tok c; i++; continue }
+    if (tok != "") {
+      if (tok ~ /^[0-9]+$/) {
+        if (expect == "digits" && sp > 0 && chs[sp] == "(") { wins[sp] = tok + 0 }
+        expect = ""
+      } else if (tok == "first" || tok == "last") {
+        expect = "colon"
+      } else {
+        expect = ""
+        have = 0
+      }
+      if (!seen) {
+        seen = 1
+        if (tok != "query" && tok != "mutation" && tok != "subscription") {
+          err = "the first token must be { or query/mutation/subscription (got " tok ")"
+          break
+        }
+      }
+      if (tok == "nodes") { nsp = 1 } else if (nsp) { nsp = 0 }
+      tok = ""
+    }
+    if (c == " " || c == "\t" || c == "\n" || c == "\r" || c == ",") { i++; continue }
+    if (c == "#") { st = 3; i++; continue }
+    if (c == "\"") {
+      if (substr(q, i, 3) == "\"\"\"") { st = 2; i = i + 3; continue }
+      st = 1
+      i++
+      continue
+    }
+    if (!seen) {
+      if (c != "{") {
+        err = "the first token must be { or query/mutation/subscription (got " c ")"
+        break
+      }
+      seen = 1
+    }
+    if (expect == "colon") {
+      if (c == ":") { expect = "digits" } else { expect = "" }
+    }
+    if (nsp && c != "{") { nsp = 0 }
+    if (c == "{") {
+      if (nsp) {
+        budget = budget + prod
+        nsp = 0
+        if (budget > 500000) {
+          err = "the estimated node count exceeds the 500000 budget"
+          break
+        }
+      }
+      sp++
+      chs[sp] = "{"
+      fac = 1
+      if (have) { fac = stash; have = 0 }
+      wins[sp] = fac
+      prod = prod * fac
+    } else if (c == "}") {
+      if (sp < 1 || chs[sp] != "{") {
+        err = "unbalanced or mismatched closing brace"
+        break
+      }
+      prod = prod / wins[sp]
+      sp--
+    } else if (c == "(") {
+      have = 0
+      nsp = 0
+      sp++
+      chs[sp] = "("
+      wins[sp] = 1
+    } else if (c == ")") {
+      if (sp < 1 || chs[sp] != "(") {
+        err = "unbalanced or mismatched closing paren"
+        break
+      }
+      stash = wins[sp]
+      have = 1
+      sp--
+    } else if (c == "[") {
+      nsp = 0
+      sp++
+      chs[sp] = "["
+    } else if (c == "]") {
+      if (sp < 1 || chs[sp] != "[") {
+        err = "unbalanced or mismatched closing bracket"
+        break
+      }
+      sp--
+    } else {
+      nsp = 0
+    }
+    i++
+  }
+  if (err == "") {
+    if (st == 1 || st == 2) {
+      err = "unterminated string literal"
+    } else if (sp > 0) {
+      err = "unclosed " chs[sp] " before end of document"
+    } else if (!seen) {
+      err = "the document is empty"
+    }
+  }
+  if (err != "") {
+    print err
+    exit 1
+  }
+}')"
+  if [ "$?" -ne 0 ] || [ -n "$gql_reason" ]; then
+    printf 'gh: graphql query rejected: %s\n' "${gql_reason:-validator failure}" >&2
+    return 4
+  fi
+  return 0
+}
 if [ "$1" = "issue" ] && [ "$2" = "artifact" ]; then
   if [ -n "$GH_STUB_ARTIFACT_OUT" ]; then echo "$GH_STUB_ARTIFACT_OUT"; fi
   exit ${GH_STUB_ARTIFACT_RC:-0}
@@ -129,10 +282,26 @@ if [ "$1" = "api" ]; then
       # The list path's batched timeline query (#447): one -f query=…
       # carrying an i<N>: issue(number: N) alias per shown issue, and
       # per-fixture 'label timestamp' lines in gqltimeline-<N>.
+      q=""
+      prev=""
+      for a in "$@"; do
+        # The queue hands over one -f query=… blob (#504): only a
+        # query=… value following -f is the document — a trailing
+        # -f variables=… or another field must not shadow it.
+        case "$prev" in
+          -f) case "$a" in query=*) q="${a#query=}" ;; esac ;;
+        esac
+        prev="$a"
+      done
       # #499 knobs: GH_STUB_GQL_ERRORS prints an errors[]-only body
       # (HTTP 200, message JSON-escaped), GH_STUB_GQL_RC≠0 fails the gh
       # call outright — either way the queue must degrade loudly, not
-      # silently blank.
+      # silently blank. #504: the extract→validate step runs first, so a
+      # malformed document is refused outright (exit 4) even when the
+      # knobs are armed.
+      if ! gql_validate "$q"; then
+        exit 4
+      fi
       if [ -n "${GH_STUB_GQL_ERRORS:-}" ]; then
         msg="$(printf '%s\n' "$GH_STUB_GQL_ERRORS" | sed 's/\\/\\\\/g')"
         msg="$(printf '%s\n' "$msg" | sed 's/"/\\"/g')"
@@ -143,14 +312,6 @@ if [ "$1" = "api" ]; then
         printf 'gh: the server refused the batched graphql query\n' >&2
         exit "$GH_STUB_GQL_RC"
       fi
-      q=""
-      prev=""
-      for a in "$@"; do
-        case "$prev" in
-          -f) q="$a" ;;
-        esac
-        prev="$a"
-      done
       if printf '%s' "$q" | grep -q 'pullRequests('; then
         # The status overview query: the whole snapshot is one fixture.
         cat "${GH_STUB_DATA:?}/status-gql.json" 2>/dev/null
