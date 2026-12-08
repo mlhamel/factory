@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -148,13 +149,32 @@ func TestColorizeLogText(t *testing.T) {
 	}
 }
 
+// lockedBuffer guards one buffer read by the test goroutine while
+// FollowOut's tail stream writes it from the exec copy goroutine.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (lb *lockedBuffer) Write(p []byte) (int, error) {
+	lb.mu.Lock()
+	defer lb.mu.Unlock()
+	return lb.buf.Write(p)
+}
+
+func (lb *lockedBuffer) String() string {
+	lb.mu.Lock()
+	defer lb.mu.Unlock()
+	return lb.buf.String()
+}
+
 func TestFollowOutStreamsColored(t *testing.T) {
 	file := t.TempDir() + "/issue-9-20261203-100000.log"
 	if err := os.WriteFile(file, []byte("PASS one\nerror: two\nplain\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	forceColors(t, true)
-	var buf bytes.Buffer
+	var buf lockedBuffer
 	codeCh := make(chan int, 1)
 	go func() { codeCh <- FollowOut(&buf, io.Discard, file) }()
 	deadline := time.Now().Add(5 * time.Second)
