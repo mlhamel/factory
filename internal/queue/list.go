@@ -2,6 +2,7 @@ package queue
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -231,19 +232,38 @@ func workingSince(e *Env, n string) string {
 }
 
 func doneSince(e *Env, repo, n string) string {
-	pr := linkedPr(e, repo, n)
-	if pr == "" {
+	return doneDisplay(prFromRow(linkedPr(e, repo, n)))
+}
+
+// ghLinkedPr is the url/state/createdAt/mergedAt record jqLinkedPr
+// renders from the REST search and the batched snapshot pulls from
+// graphql — one shape behind the REST fallback and the batched render.
+type ghLinkedPr struct {
+	URL       string `json:"url"`
+	State     string `json:"state"`
+	CreatedAt string `json:"createdAt"`
+	MergedAt  string `json:"mergedAt"`
+}
+
+// prFromRow adapts a jqLinkedPr search row into the shared record.
+func prFromRow(row string) ghLinkedPr {
+	fields := strings.Split(row, "\n")
+	get := func(i int) string {
+		if i < len(fields) {
+			return fields[i]
+		}
+		return ""
+	}
+	return ghLinkedPr{URL: get(0), State: get(1), CreatedAt: get(2), MergedAt: get(3)}
+}
+
+// doneDisplay is a linked PR's "done since" date: its createdAt, else
+// "unknown" — the missing-field behavior of the jq path.
+func doneDisplay(pr ghLinkedPr) string {
+	if pr.CreatedAt == "" {
 		return "unknown"
 	}
-	fields := strings.Split(pr, "\n")
-	created := ""
-	if len(fields) >= 3 {
-		created = fields[2]
-	}
-	if created == "" {
-		return "unknown"
-	}
-	return isoToDisplay(created)
+	return isoToDisplay(pr.CreatedAt)
 }
 
 func brokenSince(e *Env, repo, n string) string {
@@ -281,6 +301,14 @@ func readySince(e *Env, repo, n string) string {
 
 const labeledTimelineWindow = 50
 
+// showCrossTimelineWindow bounds show's CROSS_REFERENCED_EVENT fetch:
+// the REST linked-PR search it replaces caps at 10 rows too.
+const showCrossTimelineWindow = 10
+
+const labeledTimelineItems = `labeled: timelineItems(last: %d, itemTypes: [LABELED_EVENT]) { nodes { ... on LabeledEvent { createdAt label { name } } } }`
+
+const crossReferencedItems = `cross: timelineItems(last: %d, itemTypes: [CROSS_REFERENCED_EVENT]) { nodes { ... on CrossReferencedEvent { willCloseTarget source { ... on PullRequest { url state createdAt mergedAt } } } } }`
+
 // labeledTimelineQuery builds one batched graphql document: an aliased
 // issue per shown row, each fetching its LABELED_EVENT timeline nodes —
 // one gh round-trip for the whole list instead of one --paginate call
@@ -289,9 +317,24 @@ func labeledTimelineQuery(repo string, numbers []int) string {
 	owner, name, _ := strings.Cut(repo, "/")
 	issues := make([]string, len(numbers))
 	for i, n := range numbers {
-		issues[i] = fmt.Sprintf(
-			`i%d: issue(number: %d) { labeled: timelineItems(last: %d, itemTypes: [LABELED_EVENT]) { nodes { ... on LabeledEvent { createdAt label { name } } } } }`,
-			n, n, labeledTimelineWindow)
+		issues[i] = fmt.Sprintf(`i%d: issue(number: %d) { %s }`, n, n, fmt.Sprintf(labeledTimelineItems, labeledTimelineWindow))
+	}
+	return fmt.Sprintf(
+		`{ repository(owner: %s, name: %s) { %s } }`,
+		strconv.Quote(owner), strconv.Quote(name), strings.Join(issues, " "))
+}
+
+// showTimelineQuery builds show's single graphql document: each aliased
+// issue fetches its LABELED_EVENT timeline (the brokenSince source) and
+// its will-close cross-referenced pull requests (the pr line and
+// doneSince source) — one round-trip for the whole render (#503).
+func showTimelineQuery(repo string, numbers []int) string {
+	owner, name, _ := strings.Cut(repo, "/")
+	issues := make([]string, len(numbers))
+	for i, n := range numbers {
+		issues[i] = fmt.Sprintf(`i%d: issue(number: %d) { %s %s }`, n, n,
+			fmt.Sprintf(labeledTimelineItems, labeledTimelineWindow),
+			fmt.Sprintf(crossReferencedItems, showCrossTimelineWindow))
 	}
 	return fmt.Sprintf(
 		`{ repository(owner: %s, name: %s) { %s } }`,
@@ -307,6 +350,19 @@ type ghLabeledTimeline struct {
 	Labeled struct {
 		Nodes []ghTimelineEvent `json:"nodes"`
 	} `json:"labeled"`
+	Cross struct {
+		Nodes []ghCrossRefEvent `json:"nodes"`
+	} `json:"cross"`
+}
+
+// ghCrossRefEvent is a CROSS_REFERENCED_EVENT timeline node: an issue
+// or pull request whose text references this issue, with
+// willCloseTarget true when closing it would close this issue — the
+// graphql counterpart of `gh pr list --search "Closes #N"`. The list
+// response shape never reads Cross; only the show query selects it.
+type ghCrossRefEvent struct {
+	WillCloseTarget bool        `json:"willCloseTarget"`
+	Source          *ghLinkedPr `json:"source"`
 }
 
 type ghTimelineResp struct {
@@ -351,26 +407,8 @@ func labeledTimelines(e *Env, repo string, numbers []int) labeledSinceIndex {
 	if len(resp.Errors) > 0 || resp.Data.Repository == nil {
 		return nil
 	}
-	index := labeledSinceIndex{}
-	for alias, issue := range resp.Data.Repository {
-		n := strings.TrimPrefix(alias, "i")
-		if _, err := strconv.Atoi(n); err != nil {
-			continue
-		}
-		per := map[string]string{}
-		for _, node := range issue.Labeled.Nodes {
-			if node.Label == nil || node.CreatedAt == "" {
-				continue
-			}
-			if cur, ok := per[node.Label.Name]; !ok || node.CreatedAt > cur {
-				per[node.Label.Name] = node.CreatedAt
-			}
-		}
-		if len(per) > 0 {
-			index[n] = per
-		}
-	}
-	return index
+	labeled, _ := reduceTimelines(resp.Data.Repository)
+	return labeled
 }
 
 // listBrokenSince renders a human row's "broken" date off the batched
@@ -389,4 +427,87 @@ func listReadySince(timelines labeledSinceIndex, n, label string) string {
 		return since
 	}
 	return "unknown"
+}
+
+// linkedPullIndex maps issue number (as rendered) → the newest
+// will-close cross-referenced pull request the batched call returned.
+type linkedPullIndex map[string]ghLinkedPr
+
+// reduceTimelines turns a batched timeline response into the shared
+// indexes: per-label newest labeled-event timestamps, and per-issue
+// newest will-close cross-referenced pull request. Aliases that are
+// not `i<number>` are skipped, as are labeled nodes without a label or
+// timestamp; labeled events reduce to the lexicographic max createdAt
+// per label (the entry the jq `… | last // empty` filter picked from
+// the REST timeline's chronological ordering); pull requests likewise
+// reduce to the newest createdAt, keeping the state field as graphql
+// delivered it so the render matches the REST row byte-for-byte.
+func reduceTimelines(repo map[string]ghLabeledTimeline) (labeledSinceIndex, linkedPullIndex) {
+	labeled := labeledSinceIndex{}
+	pulls := linkedPullIndex{}
+	for alias, issue := range repo {
+		n := strings.TrimPrefix(alias, "i")
+		if _, err := strconv.Atoi(n); err != nil {
+			continue
+		}
+		per := map[string]string{}
+		for _, node := range issue.Labeled.Nodes {
+			if node.Label == nil || node.CreatedAt == "" {
+				continue
+			}
+			if cur, ok := per[node.Label.Name]; !ok || node.CreatedAt > cur {
+				per[node.Label.Name] = node.CreatedAt
+			}
+		}
+		if len(per) > 0 {
+			labeled[n] = per
+		}
+		for _, node := range issue.Cross.Nodes {
+			if node.Source == nil || !node.WillCloseTarget || node.Source.URL == "" {
+				continue
+			}
+			pr := ghLinkedPr{
+				URL:       node.Source.URL,
+				State:     node.Source.State,
+				CreatedAt: node.Source.CreatedAt,
+				MergedAt:  node.Source.MergedAt,
+			}
+			if cur, ok := pulls[n]; !ok || pr.CreatedAt > cur.CreatedAt {
+				pulls[n] = pr
+			}
+		}
+	}
+	return labeled, pulls
+}
+
+// showSnapshot makes show's one batched graphql call and reduces the
+// response into the labeled timeline index and the linked-PR index —
+// a single-issue render's single gh round-trip (#503). Unlike the list
+// row family it degrades loudly: gh errors, unparseable bodies,
+// graphql errors[] and a missing repository all surface as errors so
+// Show can warn and fall back to the REST path.
+func showSnapshot(e *Env, repo string, numbers []int) (labeledSinceIndex, linkedPullIndex, error) {
+	if len(numbers) == 0 {
+		return nil, nil, errors.New("empty issue batch")
+	}
+	raw, err := GhApp(e, "api", "graphql", "-f", "query="+showTimelineQuery(repo, numbers))
+	if err != nil {
+		return nil, nil, err
+	}
+	var resp ghTimelineResp
+	if err := json.Unmarshal([]byte(raw), &resp); err != nil {
+		return nil, nil, err
+	}
+	if len(resp.Errors) > 0 {
+		msgs := make([]string, len(resp.Errors))
+		for i, gqlErr := range resp.Errors {
+			msgs[i] = gqlErr.Message
+		}
+		return nil, nil, fmt.Errorf("graphql errors[]: %s", strings.Join(msgs, "; "))
+	}
+	if resp.Data.Repository == nil {
+		return nil, nil, errors.New("graphql response has no repository")
+	}
+	labeled, pulls := reduceTimelines(resp.Data.Repository)
+	return labeled, pulls, nil
 }

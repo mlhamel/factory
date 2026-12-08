@@ -134,8 +134,8 @@ if [ "$1" = "api" ]; then
       # call outright — either way the queue must degrade loudly, not
       # silently blank.
       if [ -n "${GH_STUB_GQL_ERRORS:-}" ]; then
-        msg="${GH_STUB_GQL_ERRORS//\\/\\\\}"
-        msg="${msg//\"/\\\"}"
+        msg="$(printf '%s\n' "$GH_STUB_GQL_ERRORS" | sed 's/\\/\\\\/g')"
+        msg="$(printf '%s\n' "$msg" | sed 's/"/\\"/g')"
         printf '{"errors":[{"message":"%s"}]}\n' "$msg"
         exit 0
       fi
@@ -157,6 +157,15 @@ if [ "$1" = "api" ]; then
         exit 0
       fi
       if printf '%s' "$q" | grep -q 'issue(number:'; then
+        # #447 folds gqltimeline-<N> 'label timestamp' lines into the
+        # labeled nodes. #503: when the query also selects
+        # crossReferenced (show's per-issue snapshot), gqlpr-<N> lines
+        # 'flag url state [createdAt [mergedAt]]' — flag willclose|nowill
+        # — fold into cross nodes willCloseTarget source.
+        cross=false
+        if printf '%s' "$q" | grep -q 'CrossReferencedEvent'; then
+          cross=true
+        fi
         items=""
         sep=""
         for num in $(printf '%s\n' "$q" | grep -oE 'issue\(number: [0-9]+' | grep -oE '[0-9]+'); do
@@ -170,7 +179,24 @@ if [ "$1" = "api" ]; then
               nsep=","
             done < "$events"
           fi
-          items="$items$sep\"i$num\":{\"labeled\":{\"nodes\":[$nodes]}}"
+          item="\"i$num\":{\"labeled\":{\"nodes\":[$nodes]}"
+          if [ "$cross" = true ]; then
+            cr="${GH_STUB_DATA:?}/gqlpr-$num"
+            cnodes=""
+            csep=""
+            if [ -f "$cr" ]; then
+              while IFS= read -r pr; do
+                [ -n "$pr" ] || continue
+                set -- $pr
+                flag="$1"; url="$2"; state="$3"; createdAt="${4:-}"; mergedAt="${5:-}"
+                if [ "$flag" = "willclose" ]; then wt="true"; else wt="false"; fi
+                cnodes="$cnodes$csep{\"willCloseTarget\":$wt,\"source\":{\"url\":\"$url\",\"state\":\"$state\",\"createdAt\":\"$createdAt\",\"mergedAt\":\"$mergedAt\"}}"
+                csep=","
+              done < "$cr"
+            fi
+            item="$item,\"cross\":{\"nodes\":[$cnodes]}"
+          fi
+          items="$items$sep$item}"
           sep=","
         done
         printf '{"data":{"repository":{%s}}}\n' "$items"
