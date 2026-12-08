@@ -526,3 +526,45 @@ test("measure main records failed runs too and returns non-zero", async () => {
   assert.equal(markdown, summarize([entry]));
   assert.ok(markdown.includes("| 2/3 "));
 });
+
+test("measure marks below-threshold tasks SCORE, never bare FAIL (#260)", async () => {
+  const tasksDir = path.join(tmp, "measure-marker", "tasks");
+  fs.cpSync(
+    path.join(FIXTURES_TASKS_DIR, "task-ok"),
+    path.join(tasksDir, "task-ok"),
+    { recursive: true },
+  );
+  const resultsDir = path.join(tmp, "measure-marker", "results");
+  const env = {
+    ...process.env,
+    EVAL_MODEL: "ollama/glm-5.3-flash:cloud",
+    EVAL_TASKS_DIR: tasksDir,
+    EVAL_RESULTS_DIR: resultsDir,
+    EVAL_OPENCODE_BIN: stub,
+    EVAL_TIMEOUT_S: "10",
+  };
+  const prev = process.env.STUB_EVAL_MODE;
+  const lines = [];
+  const origLog = console.log;
+  console.log = (msg) => lines.push(msg);
+  try {
+    process.env.STUB_EVAL_MODE = "mutate";
+    assert.equal(await measureMain(["--tasks", "task-ok"], env), 0);
+    process.env.STUB_EVAL_MODE = "ok";
+    assert.equal(await measureMain(["--tasks", "task-ok"], env), 1);
+  } finally {
+    console.log = origLog;
+    if (prev === undefined) delete process.env.STUB_EVAL_MODE;
+    else process.env.STUB_EVAL_MODE = prev;
+  }
+  assert.equal(lines.filter((l) => l.includes("FAIL")).length, 0);
+  assert.equal(lines.filter((l) => /^PASS /.test(l)).length, 1);
+  assert.match(
+    lines.find((l) => /^PASS /.test(l)),
+    /^PASS task-ok score=1\.00 tokens=150 cost=0\.001 \d+s/,
+  );
+  assert.match(
+    lines.find((l) => /^SCORE /.test(l)),
+    /^SCORE task-ok score=0\.67 tokens=\d+ cost=\S+ \d+s( guard-.*)?$/,
+  );
+});

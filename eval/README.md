@@ -86,11 +86,15 @@ runs tripped the guard for no fault of the task (#242). Set
 comma-separated list where a bare path covers the subtree beneath it
 (`notes` also ignores `notes/x.txt`) and glob patterns keep `*` inside
 one path segment (`changelog.d/*.md`) or cross segments with `**`
-(`scratch/**`). The trip rides on the FAIL line itself (`FAIL task-id
-score=... guard-trip: notes/x.txt`) so the reason for the failure is
-visible where the failure is, plus in the JSON result. When the repo
-state cannot be read (not a git repo), the guard skips instead of
-failing the task; the result records the guard outcome either way.
+(`scratch/**`). The trip rides on the task's result line itself
+(`SCORE task-id score=... guard-trip: notes/x.txt`) so the reason for
+the failure is visible where the failure is, plus in the JSON result.
+Below-threshold tasks are marked `SCORE`, never bare `FAIL`, so a
+naive `grep FAIL` over a green `make test` log returns nothing while
+the id, score, tokens and cost stay visible on the line (#260). When
+the repo state cannot be read (not a git repo), the guard skips
+instead of failing the task; the result records the guard outcome
+either way.
 
 ## Running a real eval
 
