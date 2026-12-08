@@ -11,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/mlhamel/factory/internal/theme"
 )
 
 var statusNow = time.Now
@@ -53,6 +55,7 @@ func Status(e *Env) (string, int) {
 	t.done("units", step)
 	var b strings.Builder
 	fmt.Fprintf(&b, "queue: timer %s, last run %s\n", timerState, result)
+	b.WriteString(waveRule(e.HUD))
 	if e.Verbose {
 		step = time.Now()
 		statusVerbose(&b, e, timer, service, t)
@@ -83,6 +86,23 @@ func Status(e *Env) (string, int) {
 		b.WriteString(notRunning + "\n")
 	}
 	return b.String(), 0
+}
+
+// waveRule is the brass rule drawn under the status summary: one sweep
+// of the theme wave across 21 rule runes, reset at the end. An off
+// palette writes nothing — the rule exists only on a live TTY, so
+// piped, NO_COLOR and JSON bytes stay identical.
+func waveRule(p theme.Palette) string {
+	if p.Reset == "" {
+		return ""
+	}
+	var b strings.Builder
+	for i := 0; i < 21; i++ {
+		b.WriteString(p.Wave[i%len(p.Wave)])
+		b.WriteString("─")
+	}
+	b.WriteString(p.Reset)
+	return b.String() + "\n"
 }
 
 func statusVerbose(b *strings.Builder, e *Env, timer, service string, t *vtrace) {
@@ -120,8 +140,11 @@ func countsLine(b *strings.Builder, e *Env) {
 	ready := ghCount(e, repo, e.Labels.Ready)
 	working := ghCount(e, repo, e.Labels.Working)
 	blocked := ghCount(e, repo, e.Labels.NeedsHuman)
-	fmt.Fprintf(b, "queue: %s ready, %s working, %s blocked\n",
-		orEmpty(ready, "?"), orEmpty(working, "?"), orEmpty(blocked, "?"))
+	p := e.HUD
+	fmt.Fprintf(b, "queue: %s%s%s ready, %s%s%s working, %s%s%s blocked\n",
+		p.Or, orEmpty(ready, "?"), p.Reset,
+		p.Accent, orEmpty(working, "?"), p.Reset,
+		p.Cuivre, orEmpty(blocked, "?"), p.Reset)
 }
 
 func passProgressLine(e *Env, timerState string) string {
@@ -130,7 +153,10 @@ func passProgressLine(e *Env, timerState string) string {
 	switch {
 	case timerState == "active":
 		if t, ok := nextPassAt(e, now); ok {
-			segs = append(segs, fmt.Sprintf("next pass at %s (%s)", passClock(now, t), durationText(now, t)))
+			p := e.HUD
+			segs = append(segs, fmt.Sprintf("next pass at %s%s%s (%s%s%s)",
+				p.Bronze, passClock(now, t), p.Reset,
+				p.Bronze, durationText(now, t), p.Reset))
 		}
 	case timerState != "unknown":
 		segs = append(segs, "no next pass (timer inactive)")
@@ -148,7 +174,8 @@ func passStateSeg(e *Env) string {
 	busy := busySlots(e)
 	newest := ""
 	if f := newestSessionLog(e); f != "" {
-		newest = sessionClock(f)
+		p := e.HUD
+		newest = p.Bronze + sessionClock(f) + p.Reset
 	}
 	switch {
 	case busy > 0:
@@ -222,7 +249,7 @@ func writePrLines(b *strings.Builder, e *Env) {
 	}
 	sort.Ints(nums)
 	for _, n := range nums {
-		b.WriteString(prStatusLine(e, repo, n) + "\n")
+		b.WriteString(e.HUD.Fer + prStatusLine(e, repo, n) + e.HUD.Reset + "\n")
 	}
 }
 
@@ -247,7 +274,8 @@ func workingTaskLines(b *strings.Builder, e *Env) {
 		if line == "" || !isAllDigits(line) {
 			continue
 		}
-		fmt.Fprintf(b, "queue: #%s — %s\n", line, progressSegment(e, repo, line, "working"))
+		seg := fmt.Sprintf("queue: #%s — %s", line, progressSegment(e, repo, line, "working"))
+		b.WriteString(e.HUD.Fer + seg + e.HUD.Reset + "\n")
 	}
 }
 

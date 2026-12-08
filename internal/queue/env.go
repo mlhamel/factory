@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/mlhamel/factory/internal/theme"
 )
 
 const (
@@ -68,7 +70,12 @@ type Env struct {
 	DefaultBranch       string
 	Labels              Labels
 	Progress            io.Writer
-	Verbose             bool
+	// HUD carries the steampunk palette for the stdout-bound status
+	// surface: the zero palette writes plain bytes, so tests, JSON
+	// output and piped runs stay byte-identical. The CLI decides it
+	// once, per process, from theme.For on the final sink.
+	HUD     theme.Palette
+	Verbose bool
 	// TraceOut receives the live -v trace (steps, gh calls, disk
 	// reads); nil disables it.
 	TraceOut io.Writer
