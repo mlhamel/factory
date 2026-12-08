@@ -628,10 +628,10 @@ func announceLaunch(e *Env, repo string, t *reviewTask) string {
 	if t.kind == "review" {
 		body = fmt.Sprintf("%s drainer is on it — addressing the human review feedback on this PR.", prefix)
 	} else {
-		body = fmt.Sprintf("%s drainer is on it — resolving with master and force-pushing the branch (session for commit %s).", prefix, t.sha)
+		body = fmt.Sprintf("%s drainer is on it — resolving with master and pushing the merge to the branch (session for commit %s).", prefix, t.sha)
 		if t.attempts > 0 {
 			// A relaunched attempt makes its re-run visible on the PR.
-			body = fmt.Sprintf("%s drainer is on it — resolving with master and force-pushing the branch (session for commit %s, attempt %d of %d).", prefix, t.sha, t.attempts+1, e.conflictMaxAttempts())
+			body = fmt.Sprintf("%s drainer is on it — resolving with master and pushing the merge to the branch (session for commit %s, attempt %d of %d).", prefix, t.sha, t.attempts+1, e.conflictMaxAttempts())
 		}
 	}
 	if _, err := GhApp(e, "pr", "comment", t.n, "--repo", repo, "--body", body); err != nil {
