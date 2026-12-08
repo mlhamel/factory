@@ -213,6 +213,15 @@ func claimDrainTasks(e *Env, repo string, say func(string)) ([]*drainTask, error
 		dir := e.slotWorktreePath(idx)
 		if err := worktreeAdd(e, dir, "refs/remotes/origin/"+e.EffectiveDefaultBranch()); err != nil {
 			slot.Close()
+			var dirty *dirtyWorktreeError
+			if errors.As(err, &dirty) {
+				say(fmt.Sprintf("queue: issue #%s skipped: %v\n", n, err))
+				say(dirtyWorkingTreeHint(dir, dirty.status))
+				if err := RelabelIssue(e, repo, n, e.Labels.Ready, e.Labels.Working); err != nil {
+					return tasks, err
+				}
+				continue
+			}
 			reason := fmt.Sprintf("queue drainer could not set up the worktree %s — %v", dir, stderrOf(err))
 			if err := blockIssue(e, repo, n, reason, ""); err != nil {
 				return tasks, err
