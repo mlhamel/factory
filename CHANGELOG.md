@@ -9,6 +9,131 @@ reference the committing hash, newest commit first within a section.
 
 ## 2026-12-07
 
+- `e629d86` — shell-suite iteration got its own make target and loses the FILTER
+  env trap: `make test-shell` runs only unit.sh + run.sh (skipping the node/go
+  stages) and forwards an optional FILTER to run.sh positionally
+  (`make test-shell FILTER=x`, env FILTER works too, while `export FILTER=` in a
+  bare run.sh invocation is silently discarded — the usage block and
+  test/README.md now state it) (#228)
+
+- `3e4e908` — when the shell suite's self-snapshot guard fails because a mid-run
+  edit diverged live `run.sh` from the in-flight suite snapshot, it now prints a
+  one-line hint beside the FAIL (next to the kept-sandbox path), and the
+  suite-self-snapshot contract case replays that observed state
+  deterministically, asserting the failure and the hint (#227)
+
+- `8c2c748` — the changelog-fragment section pins the hash-minting order —
+  rebase-then-hash-then-fragment: rebase onto latest `master` before the change
+  commit is created, then commit the change, then take the hash, then write the
+  fragment; when `master` moves after the fragment commit, re-create the
+  fragment (filename and entry lead) under the new hash and amend the branch-tip
+  commit (#180)
+
+- `1954b5d` — the merge-commit, CI-fix and review prompts ask for the repo's
+  documented test subset with CI as the full-suite gate, matching the drain
+  prompt reword from #276 and the #62 second-velocity finding that agents were
+  paying an implicit full suite CI already runs
+
+- `945dd58` — queue: a drain or review pass whose `QUEUE_MODEL` is unset prints
+  one say-line noting that sessions run on the default model and are billed as
+  such; passes that cannot proceed (lock contention, unsynced checkout) stay
+  quiet, and nothing changes about model selection
+
+- `d5a6516` — `drainSetup` now populates `STUB_OPENCODE_LOG` (default
+  `pathDir/opencode.log`) alongside `GH_STUB_LOG`, so run-pass hook tests can
+  assert on the opencode stub without an explicit `t.Setenv` of their own (the
+  failure mode that cost PR #301's first run of
+  `TestRunPassTriageHookPreemptsDrain` a debug cycle); the one hook test that
+  overrode it with the same default drops the explicit set
+
+- `07063f9` — the promptTemplate raw string is guarded against backticks: a
+  one-line comment above the const warns that a single backtick terminates the
+  string and breaks the file, and internal/queue/promptguard parses prompt.go
+  standalone so a pasted backtick fails with a self-explanatory message while
+  the queue package itself cannot compile (the #297 compile-error round-trip)
+
+- `2c7e985` — measurement tasks name their methodology: the drainer prompt and
+  the agent-task template instruct the agent to time with bash `SECONDS`, the
+  tool's own `Finished`/summary line, `grep -c` suite counts and the runner's
+  list mode, and never to rely on `/usr/bin/time`, which is absent on the
+  drainer host (the #62 second-velocity failure)
+
+- `8993f83` — the planning skill documents its fallback for harnesses without a
+  task-tracker tool: headless queue sessions present the plan in prose (one
+  concrete verifiable step per item in dependency order, exactly one step in
+  progress, `completed` only when verified, revised immediately on new
+  information, statuses never batched) and still never block on plan approval;
+  attended sessions using the fallback still wait. The attended-session protocol
+  is otherwise unchanged (#275, #336).
+
+- `072cbec` — pickup checklist gains a repro checkpoint: before implementing a
+  bug report the session re-runs the issue's repro on current `master` and
+  records whether it reproduces, and when the issue's stated mechanism diverges
+  from the observed one the PR body and the issue's summary comment correct the
+  record (adopted from the #264 pickup reflection, #315)
+
+- `4019f00` — the review-fixture harness trap is documented: stubPath states
+  loudly that the PATH dir doubles as RepoDir/LogDir and hosts stub files at its
+  root (pathDir/opencode), so a fixture needing a real directory layout keeps
+  building a standalone TempDir and repointing e.RepoDir, as stubOcTokens does
+  (#329)
+
+- `54d6d4d` — the triage digest's contract now records the deliberate exclusion:
+  refinement never runs the pickup clarification pass and never silently
+  resolves ambiguity — remaining forks stay named in the refinement, and every
+  pickup re-judges the refined body against the ambiguity criteria (#298).
+
+- `5e6e9d6` — a stuck conflict head no longer blocks the queue forever (#328):
+  an exit-0 session that leaves the PR still conflicted counts as one settled
+  attempt (`<sha>@<k>` in `conflicts-state.json`), the next tick relaunches
+  until `QUEUE_CONFLICT_MAX_ATTEMPTS` (default 3) is spent, then the issue flips
+  to `needs-human` exactly once; a new head sha re-arms the launch fresh, and
+  the crash-after-claim residual (raw `<sha>` never relaunches) is documented in
+  `docs/queue-drainer.md`
+
+- `73490ac` — `factory queue resume` folds answered clarification rounds from
+  the comment thread into a `## Clarifications (folded from the comment thread)`
+  section at the end of the issue body before the relabel, so the retry session
+  starts from a folded body at resume time; unanswered questions stay on the
+  thread, and the prompt-level pickup fold in `internal/queue/prompt.go` remains
+  the fallback for issues relabeled by hand (#299).
+
+- `80c5cce` — review agent gains a read-only shell allowlist (git diff/log/show,
+  cut, diff, grep, head, ls, stat, tail, wc) so mechanical claims in review
+  prompts get recomputed instead of trusted on faith, the agent rules require
+  those probes for such claims and a `Not verified` verdict when they are
+  denied, and the prompt-author guidance asks for measurement evidence to be
+  attached up front
+
+- `878ed05` — triage: add a `--dry-run` preview of the weekly digest pass
+  (factory#303). `factory triage issues --dry-run` prints the caller workflow's
+  cron and its next fire date, the size of the open `needs-triage` pile and the
+  state of the standing digest issue (absent, standing, marker-corrupt, or
+  several title matches), then ends with `triage-dry: ok writes=0 sessions=0` —
+  no session, no GitHub writes, script-stable output
+
+- `92b08d2` — every queue relabel probes the issue's current labels before its
+  combined `--remove-label`/`--add-label` edit: real `gh` aborts the whole edit
+  when a removal target is absent, which silently dropped the add; the new
+  `queue.RelabelIssue` emits only removals that are actually carried (dropping
+  them, never the add, when the labels cannot be read), no-ops when nothing
+  remains to emit, all eight call sites run through it, and the testgh stub
+  replays real `gh`'s transactional edit against `labels-<n>` fixtures (#325)
+
+- `a90e9a7` — the review prompt pins what can block a `@review` verdict in
+  `opencode/agents/review.md`: blocking is bugs, security, broken invariants,
+  data-loss risk, or a criterion the repo itself documents or enforces (docs,
+  lint, formatter, tests); undeclared formatting — e.g. prose line width under
+  no documented rule or lint — is at most `[nit]` and never blocks, and REQUEST
+  CHANGES needs at least one blocking finding, with positive/negative examples
+  added. Adds the golden `test/agents/review-prompt.test.js` suite (globs wired
+  into the Makefile and CI) and documents the criteria in `opencode/README.md`.
+
+- `ac258da` — the queue drainer doc records the confirmed launch-announce
+  policy: conflicts launches announce on the PR and swap the closing issue to
+  `agent-working` (restored at settle), review and CI launches stay silent, and
+  the reuse decision for review sessions is filed as follow-up #406 (via #326)
+
 - `ddf2d04` — the PO review reads a queue repo's explicit goal statement before
   inferring the goal from its README + AGENTS.md: a short `## Goal` section in
   AGENTS.md or a one-line `Goal:` near the top of the README, owned by the repo,
@@ -176,6 +301,16 @@ reference the committing hash, newest commit first within a section.
   `opencode/skills/<name>/SKILL.md` (#267)
 
 ## 2026-12-04
+
+- `3a74805` — ships the issue #240 Docker prototype for queue sessions: a shared
+  `debian:13-slim` base image (git/gh/node/jq + opencode pinned from
+  `versions.env` + `gh-app-token` + the credential helper) with thin per-project
+  Go/Rust layers under `docker/projects/`, and `docker/session-run.sh` — a
+  hardened per-session runner (`--rm`, non-root, caps dropped, read-only
+  rootfs + tmpfs, App token minted outside `docker -e`) that mirrors the
+  drainer's env and invocation shape so a container session is indistinguishable
+  from a native one downstream; measurements and the go/no-go verdict in
+  `docs/queue-docker.md`.
 
 - `b1824f4` — markdown prose wrapping: `.prettierrc` sets `proseWrap: preserve`
   for `**/*.md` so hand-wrapped docs survive the prettier hook deterministically
