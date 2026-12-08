@@ -9,6 +9,22 @@ reference the committing hash, newest commit first within a section.
 
 ## 2026-12-07
 
+- `f2f8b08` — session runtimes no longer inflate on non-UTC hosts: the log-name
+  stamp is written in local wall-clock time and is now parsed with
+  ParseInLocation into `time.Local` instead of `time.Parse`'s implicit UTC, so
+  `queue status` renders `session for N min` as the true wall-clock gap (#415)
+
+- `217ae43` — sessions get a claim re-check guardrail: the drainer prompt and
+  the queue docs now say to re-fetch the issue state, labels and open PRs
+  referencing it at claim and again before the first commit, skipping when the
+  issue is closed, agent-working under another claim, or referenced by an open
+  PR; on mid-flight detection rebase and strip or drop (#263)
+
+- `902c0cf` — `factory queue status` (human + new `--json`) now surfaces active
+  conflict-session watermark claims (`<pr>#:<sha>`), running conflict sessions
+  (with their `sessionTitle`), the previous settle outcome, and stray sessions
+  no claim accounts for.
+
 - `5a5227f` — triage: the Monday digest gains a burn-down section (#388):
   created/closed/net counts from `gh search` at run time, the open-issue trend
   against the previous week's snapshot (carried in a hidden token on the digest
