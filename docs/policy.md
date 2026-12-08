@@ -46,9 +46,9 @@ effect }` rules. The last matching rule wins; no match means `ask`;
     `shell *` allow sits first, the shell denies after it; a pattern
     ending in a space plus `*` also matches the command without
     arguments;
-  - config sources load low-priority first (defaults, global, then
-    custom/project, then agent rules appended last) — project config
-    therefore overrides global `permissions`;
+  - config sources load low-priority first — remote defaults, global
+    config, custom config, project config; agent rules appended last —
+    project config therefore overrides global `permissions`;
   - the top-level `policies` key hard-denies **after** permission rules
     and saved approvals: it turns `allow` or `ask` into `deny` and never
     grants; global policies override project configuration, which is
@@ -74,8 +74,8 @@ effect }` rules. The last matching rule wins; no match means `ask`;
   trust in the agent assumed.
 - **Recorded 2026-12-07** from the GitHub API: ruleset **`base`** (id
   28434192), `enforcement: active`, targeting `~DEFAULT_BRANCH`, with
-  `current_user_can_bypass: never` — not even an admin (or the App)
-  bypasses it:
+  `current_user_can_bypass: never` for the token that read it and no
+  bypass actors configured:
   - branch **deletion**: blocked;
   - **non-fast-forward (force-push)** to the default branch: blocked;
   - a **pull request is required** for every change landing on the
@@ -87,7 +87,10 @@ effect }` rules. The last matching rule wins; no match means `ask`;
     enforcement;
   - required status checks: **none configured** — CI runs on the PR but
     nothing requires it green before merge;
-  - extra approval required for unattributed changes: yes.
+  - `require_extra_approval_for_unattributed_changes`: **true** — an
+    extra approval is required when a change comes from an unattributed
+    committer;
+  - allowed merge methods: merge, squash, rebase (all three).
 - **CODEOWNERS:** `.github/CODEOWNERS` exists (`* @mlhamel`). Decision:
   **keep it**. It auto-requests the maintainer as a reviewer on every
   PR, which is exactly the current review flow; with a single
