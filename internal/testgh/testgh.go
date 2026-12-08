@@ -137,6 +137,11 @@ if [ "$1" = "api" ]; then
         esac
         prev="$a"
       done
+      if printf '%s' "$q" | grep -q 'pullRequests('; then
+        # The status overview query: the whole snapshot is one fixture.
+        cat "${GH_STUB_DATA:?}/status-gql.json" 2>/dev/null
+        exit 0
+      fi
       if printf '%s' "$q" | grep -q 'issue(number:'; then
         items=""
         sep=""

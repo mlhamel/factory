@@ -200,6 +200,164 @@ func TestStatusFull(t *testing.T) {
 	}
 }
 
+// statusGraphqlFixtures seeds the REST-side fixtures shared by every
+// run of the status graphql equivalence test.
+func statusGraphqlFixtures(t *testing.T, data string) {
+	t.Helper()
+	writeStubData(t, data, "count-agent-ready", "3\n")
+	writeStubData(t, data, "count-agent-working", "1\n")
+	writeStubData(t, data, "count-needs-human", "2\n")
+	writeStubData(t, data, "numbers-agent-working", "77\n")
+	writeStubData(t, data, "body-77", "- [x] one\n- [x] two\n- [x] three\n- [ ] four\n- [ ] five\n")
+	writeStubData(t, data, "body-42", "- [x] a\n- [x] b\n- [x] c\n- [ ] d\n")
+	writeStubData(t, data, "reviews-7",
+		`[{"submitted_at":"2026-12-02T10:00:00Z","id":445,"user":{"login":"carol"},"body":"please rebase"}]`)
+	writeStubData(t, data, "prcomments-7",
+		`[{"created_at":"2026-12-01T10:00:00Z","id":111,"user":{"login":"alice"},"path":"src/a.sh","line":12,"body":"Rename the variable"},`+
+			`{"created_at":"2026-12-01T12:00:00Z","id":999,"user":{"login":"bob"},"path":"src/b.sh","line":5,"body":"First line\nSecond \"quoted\" \\x \ta"}]`)
+	writeStubData(t, data, "issuecomments-7",
+		`[{"created_at":"2026-12-01T10:05:00Z","id":222,"user":{"login":"mlhamel-openhands-agent[bot]"},"body":"Thanks for the review!"}]`)
+}
+
+// statusGraphqlFixture mirrors the REST fixtures above as one batched
+// overview response: same counts, same working body, same PR bodies
+// (the GH_STUB_PR_BODY default "Closes #42."), same review rows
+// (including jq @tsv-sensitive bodies), same closing-issue body.
+const statusGraphqlFixture = `{"data":{"repository":{"ready":{"totalCount":3},"blocked":{"totalCount":2},` +
+	`"workingTasks":{"totalCount":1,"nodes":[{"number":77,"body":"- [x] one\n- [x] two\n- [x] three\n- [ ] four\n- [ ] five\n"}]},` +
+	`"pullRequests":{"nodes":[` +
+	`{"number":7,"author":{"login":"app/mlhamel-openhands-agent"},"body":"Closes #42.","reviews":{"nodes":[` +
+	`{"databaseId":445,"submittedAt":"2026-12-02T10:00:00Z","author":{"login":"carol"},"body":"please rebase","comments":{"nodes":[` +
+	`{"databaseId":111,"createdAt":"2026-12-01T10:00:00Z","author":{"login":"alice"},"path":"src/a.sh","line":12,"originalLine":null,"body":"Rename the variable"},` +
+	`{"databaseId":999,"createdAt":"2026-12-01T12:00:00Z","author":{"login":"bob"},"path":"src/b.sh","line":5,"originalLine":null,"body":"First line\nSecond \"quoted\" \\x \ta"}]}}]},` +
+	`"comments":{"nodes":[{"databaseId":222,"createdAt":"2026-12-01T10:05:00Z","author":{"login":"mlhamel-openhands-agent[bot]"},"body":"Thanks for the review!"}]},` +
+	`"closingIssuesReferences":{"nodes":[{"number":42,"body":"- [x] a\n- [x] b\n- [x] c\n- [ ] d\n"}]}},` +
+	`{"number":8,"author":{"login":"app/mlhamel-openhands-agent"},"body":"Closes #42.","reviews":{"nodes":[]},"comments":{"nodes":[]},` +
+	`"closingIssuesReferences":{"nodes":[{"number":42,"body":"- [x] a\n- [x] b\n- [x] c\n- [ ] d\n"}]}}]}}}}`
+
+func statusGraphqlEnv(t *testing.T) (*Env, string) {
+	t.Helper()
+	bin := stubPath(t)
+	stubGh(t, bin)
+	tokenPath := stubToken(t, bin)
+	stubBin(t, bin, "systemctl", systemctlStubBody)
+	t.Setenv("SYSTEMCTL_ACTIVE", "active")
+	t.Setenv("SYSTEMCTL_RESULT", "success")
+	data := stubGhData(t)
+	statusGraphqlFixtures(t, data)
+	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
+	t.Setenv("GH_STUB_QUEUE_PR_AUTHORS", "7\tapp/mlhamel-openhands-agent\n8\tapp/mlhamel-openhands-agent")
+	e := &Env{
+		Repo:            "mlhamel/factory",
+		Slug:            "mlhamel--factory",
+		LogDir:          t.TempDir(),
+		TokenBin:        tokenPath,
+		UnitDir:         filepath.Join(t.TempDir(), "units"),
+		Labels:          defaultLabels,
+		BotUser:         "mlhamel-openhands-agent[bot]",
+		ReviewStateFile: filepath.Join(t.TempDir(), "review-state.json"),
+	}
+	touchTimerFile(t, e.UnitDir, instanceTimerName(e))
+	return e, data
+}
+
+const statusGraphqlWant = "queue: timer active, last run success\n" +
+	"queue: 3 ready, 1 working, 2 blocked\n" +
+	"queue: #77 — 60% (3/5 criteria)\n" +
+	"queue: PR #7 — 3 new human comments, handled at the next pass · 75% (3/4 criteria)\n" +
+	"queue: PR #8 — caught up · 75% (3/4 criteria)\n" +
+	"queue: running (a pass every 5 minutes)\n"
+
+func TestStatusGraphql(t *testing.T) {
+	t.Run("one batched round trip, byte-equal with the REST path", func(t *testing.T) {
+		e, data := statusGraphqlEnv(t)
+		outREST, code := Status(e)
+		if code != 0 {
+			t.Fatalf("exit code: want 0, got %d\nout:\n%s", code, outREST)
+		}
+		if outREST != statusGraphqlWant {
+			t.Fatalf("REST output mismatch:\nwant:\n%s\ngot:\n%s", statusGraphqlWant, outREST)
+		}
+		runREST, err := os.ReadFile(os.Getenv("GH_STUB_LOG"))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		writeStubData(t, data, "status-gql.json", statusGraphqlFixture)
+		outGQL, code := Status(e)
+		if code != 0 {
+			t.Fatalf("exit code: want 0, got %d\nout:\n%s", code, outGQL)
+		}
+		if outGQL != outREST {
+			t.Fatalf("graphql output differs from the REST path:\nrest:\n%s\ngql:\n%s", outREST, outGQL)
+		}
+
+		full, err := os.ReadFile(os.Getenv("GH_STUB_LOG"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		gqlRun := string(full[len(runREST):])
+		if got := strings.Count(gqlRun, "gh api graphql"); got != 1 {
+			t.Fatalf("want exactly 1 batched gh api graphql invocation, got %d; log:\n%s", got, gqlRun)
+		}
+		for _, banned := range []string{"issue list", "issue view", "pr list", "pr view", "repos/"} {
+			if strings.Contains(gqlRun, banned) {
+				t.Fatalf("graphql run leaked a REST-style gh call %q; log:\n%s", banned, gqlRun)
+			}
+		}
+	})
+
+	t.Run("hydrated TSV rows equal the jq output byte for byte", func(t *testing.T) {
+		e, data := statusGraphqlEnv(t)
+		writeStubData(t, data, "status-gql.json", statusGraphqlFixture)
+		input, err := prReviewInputsErr(e, "mlhamel/factory", "7")
+		if err != nil {
+			t.Fatal(err)
+		}
+		snap := fetchStatusSnapshot(e, "mlhamel/factory", defaultLabels)
+		if snap == nil {
+			t.Fatal("snapshot fetch failed; fixture:\n" + statusGraphqlFixture)
+		}
+		if len(snap.prs) != 2 {
+			t.Fatalf("want 2 prs in the snapshot, got %d", len(snap.prs))
+		}
+		if snap.prs[0].rows != input {
+			t.Fatalf("hydrated rows differ from the jq stream\n got %q\nwant %q", snap.prs[0].rows, input)
+		}
+	})
+
+	t.Run("snapshot parse failure falls back to the REST path", func(t *testing.T) {
+		e, data := statusGraphqlEnv(t)
+		writeStubData(t, data, "status-gql.json", "<not json>")
+		out, code := Status(e)
+		if code != 0 {
+			t.Fatalf("exit code: want 0, got %d\nout:\n%s", code, out)
+		}
+		if out != statusGraphqlWant {
+			t.Fatalf("fallback output mismatch:\nwant:\n%s\ngot:\n%s", statusGraphqlWant, out)
+		}
+	})
+
+	t.Run("graphql errors response falls back to the REST path", func(t *testing.T) {
+		e, data := statusGraphqlEnv(t)
+		writeStubData(t, data, "status-gql.json", `{"errors":[{"message":"Bad credentials"}]}`)
+		out, code := Status(e)
+		if code != 0 {
+			t.Fatalf("exit code: want 0, got %d\nout:\n%s", code, out)
+		}
+		if out != statusGraphqlWant {
+			t.Fatalf("fallback output mismatch:\nwant:\n%s\ngot:\n%s", statusGraphqlWant, out)
+		}
+		full, err := os.ReadFile(os.Getenv("GH_STUB_LOG"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Count(string(full), "gh api graphql"); got < 1 {
+			t.Fatalf("want the attempted graphql fetch in the gh log, got %d invocations", got)
+		}
+	})
+}
+
 func TestStatusCustomLabels(t *testing.T) {
 	bin := stubPath(t)
 	stubGh(t, bin)

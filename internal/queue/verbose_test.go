@@ -144,7 +144,7 @@ func TestStatusTraceStableStdout(t *testing.T) {
 	}
 
 	raw := trace.String()
-	assertTraceShape(t, raw, "status", "units", "counts", "tasks", "prs", "detail")
+	assertTraceShape(t, raw, "status", "units", "fetched", "counts", "tasks", "prs", "detail")
 	if !strings.Contains(raw, "gh issue list") {
 		t.Fatalf("trace missing gh invocations:\n%s", raw)
 	}
