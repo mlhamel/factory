@@ -9,6 +9,20 @@ reference the committing hash, newest commit first within a section.
 
 ## 2026-12-08
 
+- `5ed575f` — the list screen's batched timeline graphql query now spreads
+  `... on LabeledEvent` (GitHub rejects selections made directly on the
+  `IssueTimelineItems` union), and `labeledTimelines` checks gh's error and the
+  `errors[]` body, degrading to the nil-index fallbacks instead of silently
+  blanking the broken/armed columns (#499).
+
+- `5623a86` — drainer: persist session WIP on green review (#428) — the drainer
+  prompt's session contract now commits and pushes the dated topic branch as
+  soon as the review verdict is green, before any long-running background step;
+  a wiped or interrupted slot recovers by a plain branch checkout, no
+  `git fsck --lost-found` hunt, and `/tmp/opencode` stays the canonical draft
+  location. The provisioning guard against wiping or re-provisioning a dirty
+  slot worktree is split to #505.
+
 - `b171a5d` — Fix the batched `factory queue status` query from #496: the format
   string was missing a closing brace and the traversal asked for up to 1,000,000
   nodes, so production silently fell back to the ~75 s REST fan-out. The query
@@ -66,6 +80,21 @@ reference the committing hash, newest commit first within a section.
   allow-list is unchanged.
 
 ## 2026-12-07
+
+- `461c6ec` — document the GitHub App's CI-read permissions: grants of Checks +
+  Commit statuses (read-only) are owner-only, with the exact steps, the
+  `gh pr checks`/commit-status verify flow and queue-session behavior until
+  granted (issue #344).
+
+- `ed90421` — the drainer prompt makes issue dedup a hard pre-create step: no
+  search run, no issue filed. Before every `gh issue create` the session
+  performs — discovery, friction, PO review, a split's sub-issues — it searches
+  the repo's open issues for near-misses (`gh issue list -S "<keywords>" -L 20`)
+  and pastes the query plus the considered/rejected near-misses into the issue
+  it files. Filing is also capped per session: at most one discovery issue and
+  at most one friction issue; anything past the cap is recorded on the passed-on
+  list, marked with its kind, and rides the summary comment where the weekly
+  triage digest ranks it (#387)
 
 - `a209856` — accept the closure-audit verification rule in
   `docs/queue-drainer.md`: an audit comment may close an issue only when the
