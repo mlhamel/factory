@@ -72,14 +72,14 @@ func TestRunParallelSessionsOverlap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v\n%s", err, out)
 	}
-	if !containsLine(out, "queue: draining issue #42") || !containsLine(out, "queue: draining issue #43") {
+	if !containsWholeLine(out, "queue: draining issue #42") || !containsWholeLine(out, "queue: draining issue #43") {
 		t.Fatalf("want both drain lines, got:\n%s", out)
 	}
-	if containsLine(out, "queue: no free slot") {
+	if containsWholeLine(out, "queue: no free slot") {
 		t.Fatalf("both issues fit in parallel slots, got:\n%s", out)
 	}
-	if !containsLine(out, "queue: issue #42 done: "+drainPRURL) ||
-		!containsLine(out, "queue: issue #43 done: "+drainPRURL) {
+	if !containsWholeLine(out, "queue: issue #42 done: "+drainPRURL) ||
+		!containsWholeLine(out, "queue: issue #43 done: "+drainPRURL) {
 		t.Fatalf("want both done lines, got:\n%s", out)
 	}
 	raw, err := os.ReadFile(markers)
@@ -145,23 +145,23 @@ func TestRunMaxParallelOneIsSerial(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first Run: %v\n%s", err, out1)
 	}
-	if !containsLine(out1, "queue: draining issue #42") {
+	if !containsWholeLine(out1, "queue: draining issue #42") {
 		t.Fatalf("want issue #42 in the first pass, got:\n%s", out1)
 	}
 	if strings.Contains(out1, "queue: draining issue #43") {
 		t.Fatalf("issue #43 must wait for the next pass with one slot, got:\n%s", out1)
 	}
-	if !containsLine(out1, "queue: no free slot — skipping new issue pickup until the next pass") {
+	if !containsWholeLine(out1, "queue: no free slot — skipping new issue pickup until the next pass") {
 		t.Fatalf("the first pass should note the waiting issue, got:\n%s", out1)
 	}
 	out2, err := Run(e)
 	if err != nil {
 		t.Fatalf("second Run: %v\n%s", err, out2)
 	}
-	if !containsLine(out2, "queue: draining issue #43") {
+	if !containsWholeLine(out2, "queue: draining issue #43") {
 		t.Fatalf("want issue #43 in the second pass, got:\n%s", out2)
 	}
-	if containsLine(out2, "queue: no free slot") {
+	if containsWholeLine(out2, "queue: no free slot") {
 		t.Fatalf("the queue is empty after the second pass, got:\n%s", out2)
 	}
 	raw, err := os.ReadFile(markers)
@@ -207,13 +207,13 @@ func TestRunSlotExhaustionExternalHolder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v\n%s", err, out)
 	}
-	if !containsLine(out, "queue: draining issue #42") {
+	if !containsWholeLine(out, "queue: draining issue #42") {
 		t.Fatalf("want issue #42 on the free slot, got:\n%s", out)
 	}
 	if strings.Contains(out, "queue: draining issue #43") {
 		t.Fatalf("issue #43 must wait, got:\n%s", out)
 	}
-	if !containsLine(out, "queue: no free slot — skipping new issue pickup until the next pass") {
+	if !containsWholeLine(out, "queue: no free slot — skipping new issue pickup until the next pass") {
 		t.Fatalf("want the slot-exhaustion line, got:\n%s", out)
 	}
 	if slotDirExists(t, e, 0) {
@@ -222,7 +222,7 @@ func TestRunSlotExhaustionExternalHolder(t *testing.T) {
 	if slotDirExists(t, e, 1) {
 		t.Fatal("slot-1 worktree was not removed after the pass")
 	}
-	if !containsLine(out, "queue: issue #42 done: "+drainPRURL) {
+	if !containsWholeLine(out, "queue: issue #42 done: "+drainPRURL) {
 		t.Fatalf("want the done line, got:\n%s", out)
 	}
 	gitLog, err := envLog(t, "GIT_STUB_LOG")
@@ -257,10 +257,10 @@ func TestRunAllSlotsHeldExternally(t *testing.T) {
 	if strings.Contains(out, "queue: draining") {
 		t.Fatalf("no session may start when all slots are held, got:\n%s", out)
 	}
-	if !containsLine(out, "queue: no free slot — skipping new issue pickup until the next pass") {
+	if !containsWholeLine(out, "queue: no free slot — skipping new issue pickup until the next pass") {
 		t.Fatalf("want the slot-exhaustion line, got:\n%s", out)
 	}
-	if !containsLine(out, "queue: queue empty — nothing to drain") {
+	if !containsWholeLine(out, "queue: queue empty — nothing to drain") {
 		t.Fatalf("want the empty line, got:\n%s", out)
 	}
 	ghLog, err := envLog(t, "GH_STUB_LOG")
@@ -296,7 +296,7 @@ func TestRunPrunesOrphanWorktrees(t *testing.T) {
 		t.Fatalf("Run: %v\n%s", err, out)
 	}
 	for _, i := range []int{0, 2} {
-		if !containsLine(out, "queue: worktrees: removed the orphaned worktree "+e.slotWorktreePath(i)) {
+		if !containsWholeLine(out, "queue: worktrees: removed the orphaned worktree "+e.slotWorktreePath(i)) {
 			t.Fatalf("want the orphan line for slot-%d, got:\n%s", i, out)
 		}
 		if slotDirExists(t, e, i) {
@@ -333,8 +333,8 @@ func TestRunConcurrentPassesClaimOnce(t *testing.T) {
 	if n := strings.Count(combined, "queue: draining issue #42"); n != 1 {
 		t.Fatalf("want exactly one draining line across the two passes, got %d:\n%s", n, combined)
 	}
-	if !strings.Contains(combined, "queue: another drain is running — skipping this pass") {
-		t.Fatalf("want the loser to skip the pass:\n%s", combined)
+	if !containsWholeLine(combined, "queue: another drain is running — skipping this pass") {
+		t.Fatalf("want the loser to skip the pass, want line %q, got:\n%s", "queue: another drain is running — skipping this pass", combined)
 	}
 	claimed, err := envLog(t, "GH_STUB_CLAIMED")
 	if err != nil {
@@ -355,10 +355,10 @@ func TestRunFailedSessionWorktreeRemoved(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v\n%s", err, out)
 	}
-	if !strings.Contains(out, "queue: issue #42 failed: the agent session exited 1 — see ") {
-		t.Fatalf("want the failure line, got:\n%s", out)
+	if !containsFragment(out, "queue: issue #42 failed: the agent session exited 1 — see ") {
+		t.Fatalf("want the failure-line fragment %q, got:\n%s", "queue: issue #42 failed: the agent session exited 1 — see ", out)
 	}
-	if containsLine(out, "queue: worktrees: WARNING could not remove") {
+	if containsWholeLine(out, "queue: worktrees: WARNING could not remove") {
 		t.Fatalf("the failed session's worktree must still be removed, got:\n%s", out)
 	}
 	if slotDirExists(t, e, 0) {
