@@ -200,5 +200,6 @@ V1 adds no drainer code. Known gaps, as candidate V2 work:
   golden) + `TestBuildPromptSplitFirst` (criteria, ordering,
   template, label, dependency, parent-end-state and honesty strings;
   no unresolved placeholders).
-- `make test`, `make lint` (gofmt + go vet), prettier on touched
-  files, shell + node suites.
+- `make test`, `make lint` (gofmt + go vet + the rename-residue lint,
+  which fails on stale pre-rename `queue-drain` names — keep issue text
+  on the current names), prettier on touched files, shell + node suites.
