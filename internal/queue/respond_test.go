@@ -58,6 +58,47 @@ func TestRespondOnceLaunchesReviewSession(t *testing.T) {
 	rel.Close()
 }
 
+// A settled review session posts the per-session usage report on the
+// closing issue (#327), scoped to the session's own title — and the
+// review kind relabels nothing: the label swap stays a conflicts
+// lifecycle (#323), the announce a conflicts-only policy (#326).
+func TestRespondReviewSessionReportsUsageOnSettle(t *testing.T) {
+	e, data := respondRunSetup(t)
+	t.Setenv("GH_STUB_PR_NUMBERS", "99")
+	writeStubData(t, data, "prcomments-99", reviewHumanPRComment99)
+	t.Setenv("STUB_OC_TOKENS_OUT", "Total: 1 session | input 12000 | output 900 | cache-read 120000")
+	stubOcTokens(t, e)
+	out, err := Respond(e, []string{"--once"})
+	if err != nil {
+		t.Fatalf("Respond --once: %v\n%s", err, out)
+	}
+	reviewSessionRan(t, e)
+	tokenLog, err := envLog(t, "STUB_OC_TOKENS_LOG")
+	if err != nil {
+		t.Fatalf("the usage report did not run: %v", err)
+	}
+	if !strings.Contains(tokenLog, "oc-tokens --title mlhamel--factory #99: review") {
+		t.Fatalf("the usage report is not scoped to the session title:\n%s", tokenLog)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := "gh issue comment 42 --repo mlhamel/factory --body Queue drainer: review session for PR #99 finished clean — usage:\n\n```\nTotal: 1 session | input 12000 | output 900 | cache-read 120000\n```"
+	if !strings.Contains(ghLog, report) {
+		t.Fatalf("the closing issue does not carry the fenced usage report, log:\n%s", ghLog)
+	}
+	for _, banned := range []string{
+		"gh issue edit",
+		"gh pr comment",
+		"needs-human",
+	} {
+		if strings.Contains(ghLog, banned) {
+			t.Fatalf("a settled review session touches %q, log:\n%s", banned, ghLog)
+		}
+	}
+}
+
 func TestRespondOnceSeenSkips(t *testing.T) {
 	e, data := respondRunSetup(t)
 	t.Setenv("GH_STUB_PR_NUMBERS", "99")
@@ -284,15 +325,17 @@ func TestRespondCILaunchesSession(t *testing.T) {
 	reviewStateAbsent(t, e.ConflictsStateFile)
 }
 
-// The ci kind must stay label-less and report-less: no swap, no
-// needs-human relabel, no usage report — only the conflicts lifecycle
-// touches the closing issue.
-func TestRespondCILeavesLabelsAndUsageReportAlone(t *testing.T) {
+// The ci kind must stay label-less: no closing-issue swap and no PR
+// announce — the launch announce stays conflicts-only (#326) — but a
+// settled CI-fix session posts the per-session usage report on the
+// closing issue (#327).
+func TestRespondCIRemainsLabelLessButReportsUsage(t *testing.T) {
 	e, _ := respondRunSetup(t)
 	t.Setenv("GH_STUB_PR_NUMBERS", "99")
 	t.Setenv("GH_STUB_MERGE_STATE", "CLEAN")
 	t.Setenv("GH_STUB_PR_SHA", "fa11afe")
 	t.Setenv("GH_STUB_CHECK_RUNS", "build\tfailure\nlint\ttimed_out\n")
+	t.Setenv("STUB_OC_TOKENS_OUT", "Total: 1 session | input 12000 | output 900 | cache-read 120000")
 	stubOcTokens(t, e)
 	out, err := Respond(e, []string{"--once"})
 	if err != nil {
@@ -309,15 +352,53 @@ func TestRespondCILeavesLabelsAndUsageReportAlone(t *testing.T) {
 	for _, banned := range []string{
 		"--add-label agent-working",
 		"--remove-label agent-done",
-		"gh issue comment",
 		"gh pr comment",
 	} {
 		if strings.Contains(ghLog, banned) {
 			t.Fatalf("the ci launch touches %q, log:\n%s", banned, ghLog)
 		}
 	}
-	if _, err := envLog(t, "STUB_OC_TOKENS_LOG"); err == nil {
-		t.Fatal("the ci launch ran the usage report")
+	tokenLog, err := envLog(t, "STUB_OC_TOKENS_LOG")
+	if err != nil {
+		t.Fatalf("the usage report did not run: %v", err)
+	}
+	if !strings.Contains(tokenLog, "oc-tokens --title mlhamel--factory #99: ci") {
+		t.Fatalf("the usage report is not scoped to the session title:\n%s", tokenLog)
+	}
+	report := "gh issue comment 42 --repo mlhamel/factory --body Queue drainer: CI-fix session for PR #99 finished clean — usage:\n\n```\nTotal: 1 session | input 12000 | output 900 | cache-read 120000\n```"
+	if !strings.Contains(ghLog, report) {
+		t.Fatalf("the closing issue does not carry the fenced usage report, log:\n%s", ghLog)
+	}
+	if strings.Contains(ghLog, "needs-human") {
+		t.Fatalf("a clean ci cycle must not flag needs-human, log:\n%s", ghLog)
+	}
+}
+
+// A ci session whose scoped usage report is empty (unknown tokens —
+// missing DB or no matching rows) settles silently: the report runs
+// but the closing issue comments nothing (#323's zero-match design,
+// carried over).
+func TestRespondCIEmptyUsageStaysSilent(t *testing.T) {
+	e, _ := respondRunSetup(t)
+	t.Setenv("GH_STUB_PR_NUMBERS", "99")
+	t.Setenv("GH_STUB_MERGE_STATE", "CLEAN")
+	t.Setenv("GH_STUB_PR_SHA", "fa11afe")
+	t.Setenv("GH_STUB_CHECK_RUNS", "build\tfailure\nlint\ttimed_out\n")
+	stubOcTokens(t, e)
+	out, err := Respond(e, []string{"--once"})
+	if err != nil {
+		t.Fatalf("Respond --once: %v\n%s", err, out)
+	}
+	reviewSessionRan(t, e)
+	if _, err := envLog(t, "STUB_OC_TOKENS_LOG"); err != nil {
+		t.Fatalf("the usage report did not run: %v", err)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(ghLog, "gh issue comment") {
+		t.Fatalf("an empty scoped report must comment nothing, log:\n%s", ghLog)
 	}
 }
 
