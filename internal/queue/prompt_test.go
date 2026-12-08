@@ -309,6 +309,54 @@ func TestBuildPromptPOReview(t *testing.T) {
 	}
 }
 
+func TestBuildPromptPassedOnPersisted(t *testing.T) {
+	env := &Env{Labels: Labels{Ready: "r-ready", Working: "q-working", Done: "q-done", NeedsHuman: "q-human", Triage: "zz-triage"}}
+	got := buildPrompt(env, "acme/widgets", "7", "the issue body")
+
+	// The contract sits between the list-keeping rule and the PO review.
+	keep := strings.Index(got, "Keep a passed-on list while you work")
+	persist := strings.Index(got, "persist it in the issue body, not just in the session")
+	load := strings.Index(got, "A resumed session loads the list")
+	po := strings.Index(got, "PO review (final wrap-up step, next to the reflection)")
+	if keep < 0 || persist < 0 || load < 0 || po < 0 || !(keep < persist && persist < load && load < po) {
+		t.Fatalf("persistence and load-and-continue must sit between the keeper and the PO review (keep %d, persist %d, load %d, PO %d)", keep, persist, load, po)
+	}
+
+	want := []string{
+		// Why: a timed-out or needs-human session only leaves the body.
+		"only the issue body survives",
+		// The durable store: a dedicated section, edited (not commented).
+		"## Passed-on features (PO queue)",
+		// Refresh on every change — timeouts hit before any final wrap-up.
+		"rewritten each time the list changes",
+		// Never disturb the operator note a resume appends at the body end.
+		"just above any operator's ## Note for the retry section",
+		"never move or remove that operator note",
+		// The same body-editing byte discipline as the checkbox flips.
+		"gh-app-token gh issue view 7 --json body -q .body",
+		"(head -c -1)",
+		"gh-app-token gh issue edit 7 --body-file <file>",
+		"never --body with command substitution",
+		// ONE summary comment rule still holds: body edits add no comments.
+		"Body edits add no comments",
+		"the ONE summary comment rule still holds",
+		// Load-and-continue: the resumed session adopts the section.
+		"if the body already carries the ## Passed-on features (PO queue) section",
+		"hit its 1-hour timeout or was stopped q-human",
+		"load those items as your running list",
+		"instead of starting empty",
+		"triages the whole list, loaded or fresh, exactly once",
+	}
+	for _, w := range want {
+		if !strings.Contains(got, w) {
+			t.Errorf("prompt missing %q", w)
+		}
+	}
+	if strings.Contains(got, "{{") {
+		t.Errorf("prompt still carries an unresolved placeholder: %q", got[strings.Index(got, "{{"):strings.Index(got, "{{")+20])
+	}
+}
+
 func TestBuildPromptSplitFirst(t *testing.T) {
 	env := &Env{Labels: Labels{Ready: "r-ready", Working: "q-working", Done: "q-done", NeedsHuman: "q-human", Triage: "zz-triage"}}
 	got := buildPrompt(env, "acme/widgets", "7", "the issue body", "20260102-150000")

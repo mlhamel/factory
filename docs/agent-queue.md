@@ -343,14 +343,21 @@ pile instead of letting it die in the session.
 
 During the task the session keeps a passed-on list, each item with a
 one-line why (out of scope / too big / needs a human decision /
-conflicts with the goal). At wrap-up it judges each item against the
-goal of the repo it is working in. The goal is repo-owned, never a
-drainer-side central list: the session reads the worked repo's explicit
-goal statement first — a `## Goal` section (one or two sentences) in its
-AGENTS.md, or a one-line `Goal:` near the top of its README.md — and
-only when neither exists falls back to inferring the goal from that
-repo's README + AGENTS.md (factory's goal for factory, the game's goal
-for second-velocity), never a hardcoded factory goal:
+conflicts with the goal). The list is persisted in the issue body, not
+just in the session (#279): a `## Passed-on features (PO queue)` section
+sits at the end of the issue body and is rewritten with the body-editing
+discipline every time the list changes — a session that dies at the
+1-hour timeout or stops `needs-human` leaves the list behind, and the
+resumed session loads it and finishes the PO review instead of starting
+empty (`docs/po-review.md`, "Durability of the list"). At wrap-up it
+judges each item against the goal of the repo it is working in. The goal
+is repo-owned, never a drainer-side central list: the session reads the
+worked repo's explicit goal statement first — a `## Goal` section (one
+or two sentences) in its AGENTS.md, or a one-line `Goal:` near the top
+of its README.md — and only when neither exists falls back to inferring
+the goal from that repo's README + AGENTS.md (factory's goal for
+factory, the game's goal for second-velocity), never a hardcoded
+factory goal:
 
 - makes sense against the goal → one line in the PR body's
   `Observations` section: what it is, why it fits the goal, and why

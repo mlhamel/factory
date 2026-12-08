@@ -24,6 +24,36 @@ The why is one of: out of scope / too big / needs a human decision /
 conflicts with the goal. The list is not a discovery and not a
 reflection item; it feeds the PO review only.
 
+## Durability of the list (#279)
+
+The list lives only in the session until the persistence contract runs
+(#279): the session keeps the body in sync while it works, so a timed-out
+or needs-human session leaves the list behind and a resumed session can
+finish the PO review.
+
+- **Where**: a `## Passed-on features (PO queue)` section at the end of
+  the issue body, edited — never commented. The retry prompt is built
+  from the body (`internal/queue/resume.go` feeds it to `buildPrompt`;
+  comments never reach a retry run), so the body is the one store that
+  the resume path already reads, and body edits add no comments — the ONE
+  summary comment rule holds.
+- **How**: the same body-editing byte discipline as the
+  acceptance-criteria checkbox flips (`gh issue view --json body`,
+  `head -c -1`, `--body-file`, never `--body` with command
+  substitution), every time the list changes — the 1-hour timeout can
+  hit before any final wrap-up.
+- **Rejected options**: a file on the WIP branch — a session's worktree
+  is re-cut from the default branch on every pickup, so a fresh dated
+  branch never sees the old file; the session log artifact — attached
+  only at session end and it would need new `gh issue artifact`
+  plumbing (V2 reads it for the separate PO session, a bigger lift).
+- **The resume contract**: at pickup, if the body already carries the
+  section, the prompt tells the session to load those items as its
+  running list and finish the PO review from them instead of starting
+  empty; the review triages the whole list, loaded or fresh, exactly
+  once. Rewrites stay above the operator note a resume appends
+  (`## Note for the retry`), never moving it. No drainer change in V1.
+
 ## The review
 
 Once the PR is open and before the ONE summary comment, next to the
@@ -131,8 +161,9 @@ outweigh the noise.
 - `go test ./internal/queue` — `TestBuildPromptGolden` (byte-exact
   golden), `TestBuildPromptPOReview` (goal source, filing rules, cap,
   dedup, dropped reasons, goal-fit note, no double-filing, non-blocking,
-  summary section), `TestBuildPromptReflection` (ordering and summary
-  contract).
+  summary section), `TestBuildPromptPassedOnPersisted` (the #279
+  persistence store and the load-and-continue contract),
+  `TestBuildPromptReflection` (ordering and summary contract).
 - `make test` (node + shell + Go under the CI runner env), `make lint`
   (gofmt + go vet + the rename-residue lint — the lint fails on stale
   pre-rename `queue-drain` names, so keep issue text on the current
