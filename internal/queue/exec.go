@@ -13,6 +13,13 @@ func runOut(name string, args ...string) (string, error) {
 	return strings.TrimRight(string(out), "\n"), err
 }
 
+func runOutEnv(env []string, name string, args ...string) (string, error) {
+	cmd := exec.Command(name, args...)
+	cmd.Env = env
+	out, err := cmd.Output()
+	return strings.TrimRight(string(out), "\n"), err
+}
+
 func runCombined(name string, args ...string) (string, error) {
 	out, err := exec.Command(name, args...).CombinedOutput()
 	return strings.TrimRight(string(out), "\n"), err

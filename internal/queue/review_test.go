@@ -146,6 +146,7 @@ func reviewQueryEnv(t *testing.T) (*Env, string) {
 	data := stubGhData(t)
 	e := drainEnv(t, pathDir)
 	e.BotUser = "mlhamel-openhands-agent[bot]"
+	t.Setenv("GH_STUB_PR_BOT_USER", "app/mlhamel-openhands-agent")
 	e.ReviewStateFile = filepath.Join(pathDir, "review-state.json")
 	return e, data
 }
@@ -186,6 +187,39 @@ func TestReviewFilterHuman(t *testing.T) {
 	want := "2026-12-01T10:00:00Z\treview-comment\t111\talice\tsrc/a.sh\t12\tRename the variable\n"
 	if got := reviewFilterHuman(in, "mlhamel-openhands-agent[bot]"); got != want {
 		t.Errorf("reviewFilterHuman:\n got %q\nwant %q", got, want)
+	}
+}
+
+func TestReviewFilterHumanAuthorFamily(t *testing.T) {
+	in := "2026-12-01T10:00:00Z\tconversation\t222\tapp/github-actions\t\t0\tDependabot bump\n" +
+		"2026-12-01T10:05:00Z\tconversation\t223\tapp/mlhamel-factory-agent\t\t0\tAnnounce\n" +
+		"2026-12-01T10:06:00Z\treview\t224\talice\t\t0\tHuman eyes\n" +
+		"2026-12-01T10:07:00Z\tconversation\t225\tmlhamel-factory-agent\t\t0\tBare login\n"
+	want := "2026-12-01T10:00:00Z\tconversation\t222\tapp/github-actions\t\t0\tDependabot bump\n" +
+		"2026-12-01T10:06:00Z\treview\t224\talice\t\t0\tHuman eyes\n"
+	if got := reviewFilterHuman(in, "mlhamel-factory-agent[bot]"); got != want {
+		t.Errorf("reviewFilterHuman:\n got %q\nwant %q", got, want)
+	}
+}
+
+func TestOpenQueuePrsAuthorFamily(t *testing.T) {
+	e, _ := reviewQueryEnv(t)
+	t.Setenv("GH_STUB_QUEUE_PR_AUTHORS",
+		"7\tapp/mlhamel-factory-agent\n"+
+			"8\tapp/github-actions\n"+
+			"9\tmlhamel-factory-agent[bot]\n"+
+			"10\tsomeone\n")
+	e.BotUser = "mlhamel-factory-agent[bot]"
+	got, err := openQueuePrs(e, "mlhamel/factory")
+	if err != nil {
+		t.Fatalf("openQueuePrs: %v", err)
+	}
+	if want := "7\n9"; got != want {
+		t.Errorf("openQueuePrs:\n got %q\nwant %q", got, want)
+	}
+	t.Setenv("GH_STUB_QUEUE_PR_AUTHORS", "8\tapp/github-actions\n10\tsomeone\n")
+	if got, err := openQueuePrs(e, "mlhamel/factory"); got != "" || err != nil {
+		t.Errorf("openQueuePrs(foreign authors) = (%q, %v), want empty", got, err)
 	}
 }
 
@@ -329,6 +363,7 @@ func reviewRunSetup(t *testing.T) (*Env, string) {
 	t.Setenv("STUB_OPENCODE_LOG", filepath.Join(pathDir, "opencode.log"))
 	e := drainEnv(t, pathDir)
 	e.BotUser = "mlhamel-openhands-agent[bot]"
+	t.Setenv("GH_STUB_PR_BOT_USER", "app/mlhamel-openhands-agent")
 	e.ReviewStateFile = filepath.Join(pathDir, "review-state.json")
 	return e, data
 }
@@ -381,14 +416,14 @@ func TestReviewPassOnceLaunchesSession(t *testing.T) {
 	if !launched {
 		t.Fatalf("reviewPassOnce: launched = false, want true\n%s", out)
 	}
-	if !containsLine(out, "queue: review pass: new human review input on PR #99 — launching a review session") {
+	if !containsWholeLine(out, "queue: review pass: new human review input on PR #99 — launching a review session") {
 		t.Fatalf("the pass does not announce the session, got:\n%s", out)
 	}
-	if !strings.Contains(out, "queue: review session for PR #99 — log: ") {
-		t.Fatalf("the pass does not name the session log, got:\n%s", out)
+	if !containsFragment(out, "queue: review session for PR #99 — log: ") {
+		t.Fatalf("the pass does not name the session log, want fragment %q, got:\n%s", "queue: review session for PR #99 — log: ", out)
 	}
-	if !strings.Contains(out, "session log attached as artifact") {
-		t.Fatalf("with a closing issue the session log is uploaded, got:\n%s", out)
+	if !containsFragment(out, "session log attached as artifact") {
+		t.Fatalf("with a closing issue the session log is uploaded, want fragment %q, got:\n%s", "session log attached as artifact", out)
 	}
 	ghLog, err := envLog(t, "GH_STUB_LOG")
 	if err != nil {
@@ -496,7 +531,7 @@ func TestReviewPassOnceNeedsHumanPrompt(t *testing.T) {
 	if !launched {
 		t.Fatalf("new human input must launch a session, got out:\n%s", out)
 	}
-	if !containsLine(out, "queue: review pass: new human review input on PR #99 — launching a review session") {
+	if !containsWholeLine(out, "queue: review pass: new human review input on PR #99 — launching a review session") {
 		t.Fatalf("the pass does not announce the session, got:\n%s", out)
 	}
 	sessionLog := reviewSessionRan(t, e)
@@ -514,8 +549,11 @@ func TestReviewPassOnceNeedsHumanPrompt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(ghLog, "issue edit") {
-		t.Fatalf("the drainer itself must not relabel — relabeling is the session's job, gh log:\n%s", ghLog)
+	if strings.Contains(ghLog, "--add-label needs-human") {
+		t.Fatalf("the drainer must not do the soft needs-human flip — flipping to needs-human is the session's job here, gh log:\n%s", ghLog)
+	}
+	if !strings.Contains(ghLog, "gh issue edit 42 --repo mlhamel/factory --add-label agent-working") {
+		t.Fatalf("the launch no longer swaps the closing issue to agent-working (#406), gh log:\n%s", ghLog)
 	}
 	if got := reviewStateOf(t, e.ReviewStateFile); !strings.Contains(got, `"99": "2026-12-01T11:00:00Z"`) {
 		t.Errorf("the watermark did not advance to the unclear comment:\n%s", got)
@@ -536,7 +574,7 @@ func TestReviewPassOnceUnstartableCheckout(t *testing.T) {
 	if launched {
 		t.Fatalf("a launch that fails before the session starts is not consumed, got out:\n%s", out)
 	}
-	if !containsLine(out, "queue: review: checkout of missing-branch failed — skipping PR #99") {
+	if !containsWholeLine(out, "queue: review: checkout of missing-branch failed — skipping PR #99") {
 		t.Fatalf("the failed checkout is not reported, got:\n%s", out)
 	}
 	reviewNoSession(t, e)
@@ -566,7 +604,7 @@ func TestReviewLaunchAdvanceFailureSkipsSession(t *testing.T) {
 	if launched {
 		t.Fatalf("a launch whose watermark write fails must not run the session, got out:\n%s", out)
 	}
-	if !containsLine(out, "queue: review: could not write the watermark for PR #99 — skipping (the records retry next pass)") {
+	if !containsWholeLine(out, "queue: review: could not write the watermark for PR #99 — skipping (the records retry next pass)") {
 		t.Fatalf("the failed watermark write is not reported, got:\n%s", out)
 	}
 	if strings.Contains(out, "could not return to master") || strings.Contains(out, "review session for PR #99") {
@@ -613,7 +651,7 @@ func TestReviewLaunchAdvanceFailurePreservesState(t *testing.T) {
 	if launched {
 		t.Fatalf("a launch whose watermark write fails must not run the session, got out:\n%s", out)
 	}
-	if !containsLine(out, "queue: review: could not write the watermark for PR #99 — skipping (the records retry next pass)") {
+	if !containsWholeLine(out, "queue: review: could not write the watermark for PR #99 — skipping (the records retry next pass)") {
 		t.Fatalf("the failed watermark write is not reported, got:\n%s", out)
 	}
 	reviewNoSession(t, e)

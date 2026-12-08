@@ -1,10 +1,16 @@
 package queue
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/sync/errgroup"
+
+	"github.com/mlhamel/factory/internal/theme"
 )
 
 type DieError struct {
@@ -21,6 +27,19 @@ func Die(msg string) error {
 
 func Dief(format string, args ...any) error {
 	return DieError{msg: fmt.Sprintf(format, args...)}
+}
+
+const listGHConcurrency = 8
+
+type ghLabel struct {
+	Name string `json:"name"`
+}
+
+type ghIssue struct {
+	Number int       `json:"number"`
+	Title  string    `json:"title"`
+	Labels []ghLabel `json:"labels"`
+	Body   string    `json:"body"`
 }
 
 func List(e *Env) (string, error) {
@@ -43,8 +62,7 @@ func List(e *Env) (string, error) {
 		repo = r
 	}
 	t.done("repo", step)
-	var b strings.Builder
-	fmt.Fprintf(&b, "queue list (%s)\n", repo)
+	e.logIndex().build(e)
 	sections := []struct {
 		label, role, emoji string
 	}{
@@ -53,9 +71,68 @@ func List(e *Env) (string, error) {
 		{e.Labels.Done, "done", "✅"},
 		{e.Labels.NeedsHuman, "human", "❌"},
 	}
-	for _, section := range sections {
+	issues := issuesWithLabels(e, repo)
+	sectionRows := make([][]ghIssue, len(sections))
+	for _, issue := range issues {
+		matched := map[int]bool{}
+		for _, label := range issue.Labels {
+			for si := range sections {
+				if sections[si].label == label.Name && !matched[si] {
+					matched[si] = true
+					sectionRows[si] = append(sectionRows[si], issue)
+				}
+			}
+		}
+	}
+	rows := make([][]string, len(sectionRows))
+	type rowJob struct {
+		section, row int
+		issue        ghIssue
+	}
+	var jobs []rowJob
+	for si, sr := range sectionRows {
+		rows[si] = make([]string, len(sr))
+		for ri, issue := range sr {
+			jobs = append(jobs, rowJob{section: si, row: ri, issue: issue})
+		}
+	}
+	// One batched graphql call covers every shown human/ready row: it
+	// fetches each issue's LABELED_EVENT timeline once, replacing the
+	// per-row `gh api …/timeline --paginate` round-trips (#447).
+	var batch []int
+	seenBatch := map[int]bool{}
+	for _, j := range jobs {
+		role := sections[j.section].role
+		if (role == "human" || role == "ready") && !seenBatch[j.issue.Number] {
+			seenBatch[j.issue.Number] = true
+			batch = append(batch, j.issue.Number)
+		}
+	}
+	timelines := labeledTimelines(e, repo, batch)
+	g := new(errgroup.Group)
+	g.SetLimit(listGHConcurrency)
+	for _, j := range jobs {
+		g.Go(func() error {
+			rows[j.section][j.row] = listRow(e, repo, sections[j.section].role, sections[j.section].emoji, j.issue, timelines)
+			return nil
+		})
+	}
+	_ = g.Wait()
+	var b strings.Builder
+	p := e.HUD
+	fmt.Fprintf(&b, "queue list (%s%s%s)\n", p.Or, repo, p.Reset)
+	b.WriteString(waveRule(e.HUD, e.WavePhase))
+	for si, section := range sections {
 		sectionStart := time.Now()
-		b.WriteString(listSection(e, repo, section.label, section.role, section.emoji))
+		c := roleColor(p, section.role)
+		if len(rows[si]) == 0 {
+			b.WriteString(fmt.Sprintf("%s%s (0)\n  %snone%s\n", c, section.label, p.Fer, p.Reset))
+		} else {
+			fmt.Fprintf(&b, "%s%s (%d)\n", c, section.label, len(rows[si]))
+			for _, row := range rows[si] {
+				b.WriteString(row)
+			}
+		}
 		t.done(section.role, sectionStart)
 	}
 	if e.Verbose {
@@ -64,51 +141,76 @@ func List(e *Env) (string, error) {
 	return b.String(), nil
 }
 
-func listSection(e *Env, repo, label, role, emoji string) string {
-	rows := issuesWithLabel(e, repo, label)
-	if rows == "" {
-		return fmt.Sprintf("%s (0)\n  none\n", label)
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "%s (%d)\n", label, strings.Count(rows, "\n")+1)
-	for _, line := range strings.Split(rows, "\n") {
-		n, title := splitRow(line)
-		b.WriteString(listRow(e, repo, label, role, emoji, n, title))
-	}
-	return b.String()
-}
-
-func splitRow(line string) (string, string) {
-	if i := strings.IndexByte(line, ' '); i >= 0 {
-		return strings.TrimPrefix(line[:i], "#"), line[i+1:]
-	}
-	return strings.TrimPrefix(line, "#"), line
-}
-
-func listRow(e *Env, repo, label, role, emoji, n, title string) string {
-	logFile := newestLogInDir(e, n)
-	since := workingSince(e, n)
-	prog := progressSegment(e, repo, n, role)
-	var b strings.Builder
-	fmt.Fprintf(&b, "  #%s %s\n", n, title)
+// roleColor picks a section label's color off the role: working wears
+// the accent (status.go counts working in Accent too), ready the gold,
+// done the polished laiton, human the brique alarm — the palette's own
+// roles, zero palette stays plain.
+func roleColor(p theme.Palette, role string) string {
 	switch role {
 	case "working":
-		fmt.Fprintf(&b, "    %s since %s · %s · log %s\n", emoji, since, prog, orEmpty(logFile, "-"))
-	case "done":
-		fmt.Fprintf(&b, "    %s since %s · done %s · %s · log %s\n", emoji, since, doneSince(e, repo, n), prog, orEmpty(logFile, "-"))
-	case "human":
-		fmt.Fprintf(&b, "    %s since %s · broken %s · %s · log %s\n", emoji, since, brokenSince(e, repo, n), prog, orEmpty(logFile, "-"))
+		return p.Accent
 	case "ready":
-		fmt.Fprintf(&b, "    %s armed %s · %s · log %s\n", emoji, readySince(e, repo, n), prog, orEmpty(logFile, "-"))
+		return p.Or
+	case "done":
+		return p.Laiton
+	case "human":
+		return p.Brique
+	}
+	return ""
+}
+
+func listRow(e *Env, repo, role, emoji string, issue ghIssue, timelines labeledSinceIndex) string {
+	n := strconv.Itoa(issue.Number)
+	logFile := newestLogInDir(e, n)
+	since := workingSince(e, n)
+	checked, total, ok := checkboxCounts(issue.Body)
+	prog := progressText(e, n, role, checked, total, ok)
+	p := e.HUD
+	logText := orEmpty(logFile, "-")
+	var b strings.Builder
+	fmt.Fprintf(&b, "  %s#%s%s %s\n", p.Bronze, n, p.Reset, issue.Title)
+	switch role {
+	case "working":
+		fmt.Fprintf(&b, "    %s since %s%s%s · %s%s%s · log %s%s%s\n",
+			emoji, p.Bronze, since, p.Reset, p.Fer, prog, p.Reset, p.Fer, logText, p.Reset)
+	case "done":
+		fmt.Fprintf(&b, "    %s since %s%s%s · done %s%s%s · %s%s%s · log %s%s%s\n",
+			emoji, p.Bronze, since, p.Reset, p.Bronze, doneSince(e, repo, n), p.Reset,
+			p.Fer, prog, p.Reset, p.Fer, logText, p.Reset)
+	case "human":
+		fmt.Fprintf(&b, "    %s since %s%s%s · broken %s%s%s · %s%s%s · log %s%s%s\n",
+			emoji, p.Bronze, since, p.Reset, p.Bronze, listBrokenSince(e, timelines, n), p.Reset,
+			p.Fer, prog, p.Reset, p.Fer, logText, p.Reset)
+	case "ready":
+		fmt.Fprintf(&b, "    %s armed %s%s%s · %s%s%s · log %s%s%s\n",
+			emoji, p.Bronze, listReadySince(timelines, n, e.Labels.Ready), p.Reset,
+			p.Fer, prog, p.Reset, p.Fer, logText, p.Reset)
 	}
 	return b.String()
 }
 
-func issuesWithLabel(e *Env, repo, label string) string {
-	return GhQuery(e, "issue", "list",
-		"--repo", repo, "--label", label, "--limit", "100",
-		"--json", "number,title",
-		"--jq", jqIssueRows)
+// issuesWithLabels fetches every open issue once (numbers, titles,
+// labels and bodies in one gh call) and bucket them per label; the
+// list render never reaches back out to gh for section membership.
+func issuesWithLabels(e *Env, repo string) []ghIssue {
+	raw := GhQuery(e, "issue", "list",
+		"--repo", repo, "--state", "open",
+		"--limit", "1000",
+		"--json", "number,title,labels,body")
+	var rows []ghIssue
+	if err := json.Unmarshal([]byte(raw), &rows); err != nil {
+		return nil
+	}
+	seen := map[int]bool{}
+	issues := make([]ghIssue, 0, len(rows))
+	for _, row := range rows {
+		if row.Number <= 0 || seen[row.Number] {
+			continue
+		}
+		seen[row.Number] = true
+		issues = append(issues, row)
+	}
+	return issues
 }
 
 func linkedPr(e *Env, repo, n string) string {
@@ -151,6 +253,12 @@ func brokenSince(e *Env, repo, n string) string {
 	if len(lines) > 0 && lines[len(lines)-1] != "" {
 		return isoToDisplay(lines[len(lines)-1])
 	}
+	return logMtimeFallback(e, n)
+}
+
+// logMtimeFallback is the shared last-ditch stand-in for a "since"
+// date: the newest session log's UTC mtime, else "unknown".
+func logMtimeFallback(e *Env, n string) string {
 	logFile := newestLogInDir(e, n)
 	if logFile != "" {
 		if info, err := os.Stat(logFile); err == nil {
@@ -167,6 +275,109 @@ func readySince(e *Env, repo, n string) string {
 	lines := sortLines(events)
 	if len(lines) > 0 && lines[len(lines)-1] != "" {
 		return isoToDisplay(lines[len(lines)-1])
+	}
+	return "unknown"
+}
+
+const labeledTimelineWindow = 50
+
+// labeledTimelineQuery builds one batched graphql document: an aliased
+// issue per shown row, each fetching its LABELED_EVENT timeline nodes —
+// one gh round-trip for the whole list instead of one --paginate call
+// per row (#447).
+func labeledTimelineQuery(repo string, numbers []int) string {
+	owner, name, _ := strings.Cut(repo, "/")
+	issues := make([]string, len(numbers))
+	for i, n := range numbers {
+		issues[i] = fmt.Sprintf(
+			`i%d: issue(number: %d) { labeled: timelineItems(last: %d, itemTypes: [LABELED_EVENT]) { nodes { createdAt label { name } } } }`,
+			n, n, labeledTimelineWindow)
+	}
+	return fmt.Sprintf(
+		`{ repository(owner: %s, name: %s) { %s } }`,
+		strconv.Quote(owner), strconv.Quote(name), strings.Join(issues, " "))
+}
+
+type ghTimelineEvent struct {
+	CreatedAt string   `json:"createdAt"`
+	Label     *ghLabel `json:"label"`
+}
+
+type ghLabeledTimeline struct {
+	Labeled struct {
+		Nodes []ghTimelineEvent `json:"nodes"`
+	} `json:"labeled"`
+}
+
+type ghTimelineResp struct {
+	Data struct {
+		Repository map[string]ghLabeledTimeline `json:"repository"`
+	} `json:"data"`
+}
+
+// labeledSinceIndex maps issue number (as rendered) → label name → the
+// newest LABELED_EVENT timestamp the batched timeline call returned.
+type labeledSinceIndex map[string]map[string]string
+
+func (ix labeledSinceIndex) at(n, label string) string {
+	if ts, ok := ix[n][label]; ok {
+		return isoToDisplay(ts)
+	}
+	return ""
+}
+
+// labeledTimelines makes the one batched graphql call for the whole
+// batch and reduces each issue's labeled events to the newest timestamp
+// per label — lexicographic max of createdAt, the same entry the
+// jq `… | last // empty` filter picked from the REST timeline's
+// chronological ordering. Any failure (empty batch, gh error, parse
+// miss) degrades to a nil index so the rows keep their existing
+// fallbacks; a GraphQL errors[] object is treated as such a failure.
+func labeledTimelines(e *Env, repo string, numbers []int) labeledSinceIndex {
+	if len(numbers) == 0 {
+		return nil
+	}
+	raw := GhQuery(e, "api", "graphql", "-f", "query="+labeledTimelineQuery(repo, numbers))
+	var resp ghTimelineResp
+	if err := json.Unmarshal([]byte(raw), &resp); err != nil {
+		return nil
+	}
+	index := labeledSinceIndex{}
+	for alias, issue := range resp.Data.Repository {
+		n := strings.TrimPrefix(alias, "i")
+		if _, err := strconv.Atoi(n); err != nil {
+			continue
+		}
+		per := map[string]string{}
+		for _, node := range issue.Labeled.Nodes {
+			if node.Label == nil || node.CreatedAt == "" {
+				continue
+			}
+			if cur, ok := per[node.Label.Name]; !ok || node.CreatedAt > cur {
+				per[node.Label.Name] = node.CreatedAt
+			}
+		}
+		if len(per) > 0 {
+			index[n] = per
+		}
+	}
+	return index
+}
+
+// listBrokenSince renders a human row's "broken" date off the batched
+// index, falling back exactly like the REST path: newest session-log
+// mtime, then "unknown".
+func listBrokenSince(e *Env, timelines labeledSinceIndex, n string) string {
+	if since := timelines.at(n, e.Labels.NeedsHuman); since != "" {
+		return since
+	}
+	return logMtimeFallback(e, n)
+}
+
+// listReadySince arms a ready row's "armed" date off the batched index.
+func listReadySince(timelines labeledSinceIndex, n, label string) string {
+	if since := timelines.at(n, label); since != "" {
+		return since
 	}
 	return "unknown"
 }

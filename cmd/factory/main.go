@@ -8,6 +8,7 @@ import (
 
 	"github.com/mlhamel/factory/internal/banner"
 	"github.com/mlhamel/factory/internal/queue"
+	"github.com/mlhamel/factory/internal/theme"
 	"github.com/mlhamel/factory/internal/triage"
 )
 
@@ -342,8 +343,11 @@ func runReport(e *queue.Env, cmd string, args []string, tag string) (string, str
 			return tag, dieStderr(queue.ArgError(cmd, cmd+" takes no arguments")), 1
 		}
 	}
+	if flags.jsonOut && cmd != "status" {
+		return tag, dieStderr(queue.ArgError(cmd, "--json is only supported by queue status")), 1
+	}
 	if !flags.watch {
-		return runReportOnce(e, cmd, rest, tag)
+		return runReportOnce(e, cmd, rest, tag, flags.jsonOut)
 	}
 	interval, err := queue.WatchInterval(flags.interval)
 	if err != nil {
@@ -352,14 +356,18 @@ func runReport(e *queue.Env, cmd string, args []string, tag string) (string, str
 	spec := queue.WatchSpec{
 		Interval: interval,
 		Stdout:   os.Stdout,
-		Render:   reportRender(e, cmd, rest, tag),
+		Render:   reportRender(e, cmd, rest, tag, flags.jsonOut),
 	}
 	return watchRun(spec)
 }
 
-func runReportOnce(e *queue.Env, cmd string, rest []string, tag string) (string, string, int) {
+func runReportOnce(e *queue.Env, cmd string, rest []string, tag string, jsonOut bool) (string, string, int) {
 	switch cmd {
 	case "status":
+		if jsonOut {
+			out, code := queue.StatusJSON(e)
+			return out, "", code
+		}
 		out, code := queue.Status(e)
 		return tag + out, "", code
 	case "list":
@@ -377,10 +385,27 @@ func runReportOnce(e *queue.Env, cmd string, rest []string, tag string) (string,
 	}
 }
 
-func reportRender(e *queue.Env, cmd string, rest []string, tag string) func() (string, int, error) {
+func reportRender(e *queue.Env, cmd string, rest []string, tag string, jsonOut bool) func() (string, int, error) {
+	frame := reportFrame(e, cmd, rest, tag, jsonOut)
+	tick := 0
+	return func() (string, int, error) {
+		e.WavePhase = tick
+		tick++
+		return frame()
+	}
+}
+
+// reportFrame renders the one-shot frame for one cmd; reportRender's
+// watch wrapper above advances e.WavePhase around it so the waveRule
+// glides between ticks.
+func reportFrame(e *queue.Env, cmd string, rest []string, tag string, jsonOut bool) func() (string, int, error) {
 	switch cmd {
 	case "status":
 		return func() (string, int, error) {
+			if jsonOut {
+				out, code := queue.StatusJSON(e)
+				return out, code, nil
+			}
 			out, code := queue.Status(e)
 			return tag + out, code, nil
 		}
@@ -406,6 +431,7 @@ func reportRender(e *queue.Env, cmd string, rest []string, tag string) func() (s
 type watchFlags struct {
 	watch    bool
 	interval string
+	jsonOut  bool
 }
 
 func parseWatchArgs(args []string) (watchFlags, []string, error) {
@@ -415,6 +441,10 @@ func parseWatchArgs(args []string) (watchFlags, []string, error) {
 		a := args[i]
 		if a == "--watch" {
 			f.watch = true
+			continue
+		}
+		if a == "--json" {
+			f.jsonOut = true
 			continue
 		}
 		if a == "--watch-interval" {
@@ -435,6 +465,10 @@ func parseWatchArgs(args []string) (watchFlags, []string, error) {
 }
 
 func Run(argv []string, self string, e *queue.Env) (string, string, int) {
+	// One palette decision per process, from the final stdout sink:
+	// the zero palette — plain bytes — whenever stdout is not a TTY or
+	// NO_COLOR is set, matching the sign's gate.
+	e.HUD = theme.For(os.Stdout)
 	cmd := ""
 	if len(argv) > 0 {
 		cmd = argv[0]

@@ -78,9 +78,23 @@ A guard snapshots the live repo (HEAD + `git status
 while the agent ran, the task fails, even if every check passed — an
 agent that edits the live repo instead of its scratch dir must never
 score a pass. The harness's own transcript writes (under
-`eval/results/`) are excluded from the snapshot. When the repo state
-cannot be read (not a git repo), the guard skips instead of failing
-the task; the result records the guard outcome either way.
+`eval/results/`) are excluded from the snapshot, as is `changelog.d` —
+an uncommitted changelog fragment is the documented two-commit flow's
+legitimate mid-task state, and a session writing one while `make test`
+runs tripped the guard for no fault of the task (#242). Set
+`EVAL_GUARD_IGNORE` to extend the exemption with more paths: a
+comma-separated list where a bare path covers the subtree beneath it
+(`notes` also ignores `notes/x.txt`) and glob patterns keep `*` inside
+one path segment (`changelog.d/*.md`) or cross segments with `**`
+(`scratch/**`). The trip rides on the task's result line itself
+(`SCORE task-id score=... guard-trip: notes/x.txt`) so the reason for
+the failure is visible where the failure is, plus in the JSON result.
+Below-threshold tasks are marked `SCORE`, never bare `FAIL`, so a
+naive `grep FAIL` over a green `make test` log returns nothing while
+the id, score, tokens and cost stay visible on the line (#260). When
+the repo state cannot be read (not a git repo), the guard skips
+instead of failing the task; the result records the guard outcome
+either way.
 
 ## Running a real eval
 

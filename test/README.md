@@ -33,6 +33,29 @@ full suite runs; `make test-shell FILTER=ollama` forwards the filter to
 Use the explicit `test/plugins/*.test.js` glob: `node --test test/plugins`
 fails on Node 24 (the directory is treated as a module to load).
 
+## Counting subtests (`ok` lines in `make test` logs)
+
+The col-0 `ok N - <name>` lines are the top-level node tests; nested
+subtests are indented and never match that anchor. Count them with
+the strict pattern `grep -cE '^ok [0-9]+ - '`, and never with a bare
+`grep -c '^ok '` over a `make test` log: go-test prints
+`ok  <package>` lines that the loose pattern also counts, and a count
+taken mid-run only ever reflects the phases that have finished
+printing.
+
+That is exactly how #236's "84 ok lines on c4ad0c3 vs 88 on d27e704"
+arose even though the two commits differ only in docs: the 84 was a
+mid-run count of the completed node phase, and 88 was the same 84
+subtests plus the era's 4 Go `ok` packages, reported as "node
+subtests". The node count is stable for identical trees — both
+commits produced the same 84 `ok N - <name>` lines, identical by name,
+with zero skips (reproduced for #236). So when the strict count moves,
+code moved; when the bare-grep count moves by exactly the number of Go
+packages, the grep was too loose.
+
+Each suite's tail is the authoritative total: `# tests N` and
+`# pass N` count nested subtests too (`# suites N` does not).
+
 ## Plugin tests (`test/plugins/`, node:test + node:assert)
 
 `package.json` at the repo root exists only to mark the repo's JS as

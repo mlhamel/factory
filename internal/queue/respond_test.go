@@ -29,11 +29,11 @@ func TestRespondOnceLaunchesReviewSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Respond --once: %v\n%s", err, out)
 	}
-	if !containsLine(out, "queue: review pass: new human review input on PR #99 — launching a review session") {
+	if !containsWholeLine(out, "queue: review pass: new human review input on PR #99 — launching a review session") {
 		t.Fatalf("the tick does not announce the session, got:\n%s", out)
 	}
-	if !strings.Contains(out, "review session for PR #99 — log: ") {
-		t.Fatalf("the tick does not name the session log, got:\n%s", out)
+	if !containsFragment(out, "review session for PR #99 — log: ") {
+		t.Fatalf("the tick does not name the session log, want fragment %q, got:\n%s", "review session for PR #99 — log: ", out)
 	}
 	reviewSessionRan(t, e)
 	if got := reviewStateOf(t, e.ReviewStateFile); !strings.Contains(got, `"99": "2026-12-01T10:00:00Z"`) {
@@ -92,7 +92,7 @@ func TestRespondConflictsLaunchesSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Respond --once: %v\n%s", err, out)
 	}
-	if !containsLine(out, "queue: respond: PR #99 conflicts with master — launching a conflict session") {
+	if !containsWholeLine(out, "queue: respond: PR #99 conflicts with master — launching a conflict session") {
 		t.Fatalf("the tick does not announce the conflict session, got:\n%s", out)
 	}
 	reviewSessionRan(t, e)
@@ -230,6 +230,68 @@ func TestRespondConflictFailureKeepsNeedsHumanPath(t *testing.T) {
 	}
 }
 
+func TestRespondReviewLaunchAnnouncesOncePerLaunch(t *testing.T) {
+	e, data := respondRunSetup(t)
+	t.Setenv("GH_STUB_PR_NUMBERS", "99")
+	writeStubData(t, data, "prcomments-99", reviewHumanPRComment99)
+	for i := 0; i < 2; i++ {
+		out, err := Respond(e, []string{"--once"})
+		if err != nil {
+			t.Fatalf("Respond --once pass %d: %v\n%s", i+1, err, out)
+		}
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	announce := "gh pr comment 99 --repo mlhamel/factory --body queue: review: drainer is on it — addressing the human review feedback on this PR."
+	if !strings.Contains(ghLog, announce) {
+		t.Fatalf("the review launch does not comment on the PR, log:\n%s", ghLog)
+	}
+	for name, want := range map[string]int{
+		"gh pr comment 99 ": 1,
+		"--remove-label agent-done --add-label agent-working": 1,
+		"--remove-label agent-working --add-label agent-done": 1,
+	} {
+		if got := strings.Count(ghLog, name); got != want {
+			t.Fatalf("want %d occurrence(s) of %q across the two passes, saw %d, log:\n%s", want, name, got, ghLog)
+		}
+	}
+}
+
+func TestRespondReviewFailureKeepsNeedsHumanPath(t *testing.T) {
+	e, data := respondRunSetup(t)
+	t.Setenv("GH_STUB_PR_NUMBERS", "99")
+	writeStubData(t, data, "prcomments-99", reviewHumanPRComment99)
+	t.Setenv("STUB_OPENCODE_RC", "1")
+	out, err := Respond(e, []string{"--once"})
+	if err != nil {
+		t.Fatalf("Respond --once: %v\n%s", err, out)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ghLog, "gh pr comment 99 --repo mlhamel/factory --body queue: review: drainer is on it") {
+		t.Fatalf("a failing session still announced the launch, log:\n%s", ghLog)
+	}
+	if n := strings.Count(ghLog, "--remove-label agent-working --add-label agent-done"); n != 1 {
+		t.Fatalf("a failed session must not settle: want exactly the pre-review undo relabel, saw %d, log:\n%s", n, ghLog)
+	}
+	if !strings.Contains(ghLog, "gh issue edit 42 --repo mlhamel/factory --remove-label agent-done --add-label needs-human") {
+		t.Fatalf("the failure does not route to needs-human, log:\n%s", ghLog)
+	}
+	if needIdx, undoIdx := strings.Index(ghLog, "--add-label needs-human"), strings.Index(ghLog, "--remove-label agent-working"); undoIdx > needIdx && needIdx >= 0 {
+		t.Fatalf("the working label must be undone before the needs-human swap, log:\n%s", ghLog)
+	}
+	if !strings.Contains(ghLog, "gh issue comment 42 --repo mlhamel/factory --body Queue drainer: review session failed — the review session exited 1") {
+		t.Fatalf("the failure does not comment on the closing issue, log:\n%s", ghLog)
+	}
+	if strings.Contains(ghLog, "finished clean") {
+		t.Fatalf("a failed session must not post a settled usage report, log:\n%s", ghLog)
+	}
+}
+
 func TestRespondBehindLaunchesConflictSession(t *testing.T) {
 	e, _ := respondRunSetup(t)
 	t.Setenv("GH_STUB_PR_NUMBERS", "99")
@@ -239,7 +301,7 @@ func TestRespondBehindLaunchesConflictSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Respond --once: %v\n%s", err, out)
 	}
-	if !containsLine(out, "queue: respond: PR #99 is behind master — launching a conflict session") {
+	if !containsWholeLine(out, "queue: respond: PR #99 is behind master — launching a conflict session") {
 		t.Fatalf("the tick does not announce the behind session, got:\n%s", out)
 	}
 	reviewSessionRan(t, e)
@@ -281,7 +343,7 @@ func TestRespondCILaunchesSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Respond --once: %v\n%s", err, out)
 	}
-	if !containsLine(out, "queue: respond: PR #99 has failing CI checks — launching a CI-fix session") {
+	if !containsWholeLine(out, "queue: respond: PR #99 has failing CI checks — launching a CI-fix session") {
 		t.Fatalf("the tick does not announce the CI-fix session, got:\n%s", out)
 	}
 	reviewSessionRan(t, e)
@@ -305,7 +367,7 @@ func TestRespondCILeavesLabelsAndUsageReportAlone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Respond --once: %v\n%s", err, out)
 	}
-	if !containsLine(out, "queue: respond: PR #99 has failing CI checks — launching a CI-fix session") {
+	if !containsWholeLine(out, "queue: respond: PR #99 has failing CI checks — launching a CI-fix session") {
 		t.Fatalf("the tick does not announce the CI-fix session, got:\n%s", out)
 	}
 	reviewSessionRan(t, e)
@@ -361,7 +423,7 @@ func TestRespondConflictsWinsOverCI(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Respond --once: %v\n%s", err, out)
 	}
-	if !containsLine(out, "queue: respond: PR #99 conflicts with master — launching a conflict session") {
+	if !containsWholeLine(out, "queue: respond: PR #99 conflicts with master — launching a conflict session") {
 		t.Fatalf("conflicts must win the tick order, got:\n%s", out)
 	}
 	reviewSessionRan(t, e)
@@ -380,7 +442,7 @@ func TestRespondSignalsFilterPhases(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Respond --once: %v\n%s", err, out)
 	}
-	if !containsLine(out, "queue: review pass: new human review input on PR #99 — launching a review session") {
+	if !containsWholeLine(out, "queue: review pass: new human review input on PR #99 — launching a review session") {
 		t.Fatalf("a gated signal set must skip conflicts and ci, got:\n%s", out)
 	}
 	reviewSessionRan(t, e)
@@ -435,7 +497,7 @@ func TestRespondOnceCheckoutNotReady(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Respond --once: %v\n%s", err, out)
 	}
-	if !containsLine(out, "queue: checkout not ready — skipping this respond pass") {
+	if !containsWholeLine(out, "queue: checkout not ready — skipping this respond pass") {
 		t.Fatalf("the failed checkout is not reported, got:\n%s", out)
 	}
 	reviewNoSession(t, e)

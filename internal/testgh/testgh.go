@@ -1,8 +1,11 @@
 package testgh
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -80,6 +83,22 @@ if [ "$1" = "pr" ]; then
       printf '%s\n' "${GH_STUB_PR_NUMBERS:-}"
       exit 0
       ;;
+    number,author)
+      if [ -n "${GH_STUB_QUEUE_PR_AUTHORS:-}" ]; then
+        printf '%s\n' "$GH_STUB_QUEUE_PR_AUTHORS"
+      elif [ -n "${GH_STUB_PR_NUMBERS:-}" ]; then
+        # Legacy fixtures seed plain PR numbers (the listing's only
+        # author gate used to be server-side, so the stub ignored it);
+        # render them as bot-authored rows so those tests keep their
+        # meaning under the Go-side filter.
+        printf '%s\n' "$GH_STUB_PR_NUMBERS" | sed "s|$|\t${GH_STUB_PR_BOT_USER:-mlhamel-factory-agent[bot]}|"
+      fi
+      exit 0
+      ;;
+    comments)
+      printf '%s\n' "${GH_STUB_PR_LAST_COMMENT:-}"
+      exit 0
+      ;;
     headRefName*)
       printf '%s\n' "${GH_STUB_PR_HEAD-agent-42}"
       exit 0
@@ -107,6 +126,42 @@ fi
 if [ "$1" = "api" ]; then
   case "$2" in
     graphql)
+      # The list path's batched timeline query (#447): one -f query=…
+      # carrying an i<N>: issue(number: N) alias per shown issue, and
+      # per-fixture 'label timestamp' lines in gqltimeline-<N>.
+      q=""
+      prev=""
+      for a in "$@"; do
+        case "$prev" in
+          -f) q="$a" ;;
+        esac
+        prev="$a"
+      done
+      if printf '%s' "$q" | grep -q 'pullRequests('; then
+        # The status overview query: the whole snapshot is one fixture.
+        cat "${GH_STUB_DATA:?}/status-gql.json" 2>/dev/null
+        exit 0
+      fi
+      if printf '%s' "$q" | grep -q 'issue(number:'; then
+        items=""
+        sep=""
+        for num in $(printf '%s\n' "$q" | grep -oE 'issue\(number: [0-9]+' | grep -oE '[0-9]+'); do
+          events="${GH_STUB_DATA:?}/gqltimeline-$num"
+          nodes=""
+          nsep=""
+          if [ -f "$events" ]; then
+            while IFS= read -r ev; do
+              [ -n "$ev" ] || continue
+              nodes="$nodes$nsep{\"createdAt\":\"${ev#* }\",\"label\":{\"name\":\"${ev%% *}\"}}"
+              nsep=","
+            done < "$events"
+          fi
+          items="$items$sep\"i$num\":{\"labeled\":{\"nodes\":[$nodes]}}"
+          sep=","
+        done
+        printf '{"data":{"repository":{%s}}}\n' "$items"
+        exit 0
+      fi
       src="${GH_STUB_DATA:?}/rows-agent-ready"
       if [ -n "${GH_STUB_CLAIMED:-}" ] && [ -f "$GH_STUB_CLAIMED" ]; then
         grep -Fxv -f "$GH_STUB_CLAIMED" "$src" > "$src.gql" 2>/dev/null || true
@@ -295,6 +350,14 @@ if [ "$1" = "issue" ] && [ "${2:-}" = "edit" ]; then
   fi
   exit 0
 fi
+if [ "$1" = "search" ] && [ "$2" = "issues" ]; then
+  case "$*" in
+    *created:*) printf '%s\n' "${GH_STUB_SEARCH_CREATED:-0}" ;;
+    *closed:*) printf '%s\n' "${GH_STUB_SEARCH_CLOSED:-0}" ;;
+    *state:open*) printf '%s\n' "${GH_STUB_SEARCH_OPEN:-0}" ;;
+  esac
+  exit 0
+fi
 if [ "$1" = "issue" ] && [ "$2" = "create" ]; then
   printf '%s\n' "${GH_STUB_TRIAGE_CREATE:-}"
   exit 0
@@ -306,6 +369,35 @@ if [ "$1" = "issue" ] && [ "$2" = "list" ]; then
       exit 0
       ;;
     *--jq*) ;;
+    *number,title,labels,body*)
+      claimed=""
+      if [ -n "${GH_STUB_CLAIMED:-}" ] && [ -f "$GH_STUB_CLAIMED" ]; then
+        claimed="$GH_STUB_CLAIMED"
+      fi
+      for f in "${GH_STUB_DATA:?}"/rows-*; do
+        [ -f "$f" ] || continue
+        label="${f##*/rows-}"
+        while IFS= read -r row; do
+          [ -n "$row" ] || continue
+          if [ -n "$claimed" ] && grep -Fxq "$row" "$claimed"; then
+            continue
+          fi
+          num="${row%% *}"; num="${num#\#}"
+          if [ "$num" = "$row" ]; then
+            title="$row"
+          else
+            title="${row#* }"
+          fi
+          body=""
+          if [ -f "${GH_STUB_DATA:?}/body-$num" ]; then
+            body="$(cat "${GH_STUB_DATA:?}/body-$num")"
+          fi
+          jq -cn --arg n "$num" --arg t "$title" --arg l "$label" --arg b "$body" \
+            '{number: ($n | tonumber), title: $t, labels: [{name: $l}], body: $b}'
+        done < "$f"
+      done | jq -s '.'
+      exit 0
+      ;;
     *--json*)
       cat "${GH_STUB_DATA:?}/triage-pile.json" 2>/dev/null
       exit 0
@@ -368,8 +460,42 @@ func GhData(t *testing.T) string {
 	return data
 }
 
+const labelsFixtureShape = `{"labels":[{"name":…}]}`
+
+// The labels-<n> fixture contract, stated once where fixtures are
+// written: the issue-view stub feeds a labels-<n> file to the caller's
+// --jq program, so the file must carry gh's `issue view` response
+// shape — the root must be an object and "labels" an array, the check
+// #403 specifies. The canonical file carries gh's exact shape,
+// e.g. `{"labels":[{"name":"agent-done"}]}` (an empty array for an
+// unlabeled issue); anything else — a bare array, null, or a missing
+// "labels" key — breaks silently downstream (RelabelIssue saw empty
+// labels in #325), so the shape is validated at write time and the
+// offending file is named.
+func validateLabelsFixture(name, content string) error {
+	hint := "labels-<n> fixtures must carry gh's view shape " + labelsFixtureShape
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(content), &root); err != nil {
+		return fmt.Errorf("%s: %s; the root is not an object (%v)", name, hint, err)
+	}
+	raw, ok := root["labels"]
+	if !ok || string(raw) == "null" {
+		return fmt.Errorf("%s: %s; \"labels\" is missing or null", name, hint)
+	}
+	var labels []json.RawMessage
+	if err := json.Unmarshal(raw, &labels); err != nil {
+		return fmt.Errorf("%s: %s; \"labels\" is not an array (%v)", name, hint, err)
+	}
+	return nil
+}
+
 func WriteStubData(t *testing.T, dir, name, content string) {
 	t.Helper()
+	if strings.HasPrefix(name, "labels-") {
+		if err := validateLabelsFixture(name, content); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}

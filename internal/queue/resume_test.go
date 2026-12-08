@@ -48,7 +48,7 @@ func TestResumeRelabelsAndAppendsNote(t *testing.T) {
 		"queue: issue #95: appended the operator note to the end of the body",
 		"queue: issue #95: audit comment posted",
 	} {
-		if !containsLine(out, want) {
+		if !containsWholeLine(out, want) {
 			t.Fatalf("output missing %q:\n%s", want, out)
 		}
 	}
@@ -61,7 +61,7 @@ func TestResumeRelabelsAndAppendsNote(t *testing.T) {
 		"gh issue edit 95 --repo mlhamel/factory --remove-label needs-human --add-label agent-ready",
 		"gh issue comment 95 --repo mlhamel/factory --body Queue drainer: operator resumed this issue — relabeled needs-human → agent-ready; retry note appended to the body.",
 	} {
-		if !containsLine(ghLog, want) {
+		if !containsWholeLine(ghLog, want) {
 			t.Fatalf("gh log missing %q:\n%s", want, ghLog)
 		}
 	}
@@ -80,7 +80,7 @@ func TestResumeRelabelsAndAppendsNote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !containsLine(string(logBody), "queue: issue #95: relabeled needs-human → agent-ready") {
+	if !containsWholeLine(string(logBody), "queue: issue #95: relabeled needs-human → agent-ready") {
 		t.Fatalf("resume log missing the relabel line:\n%s", logBody)
 	}
 }
@@ -155,7 +155,7 @@ func TestResumeNoMessageRelabelsOnly(t *testing.T) {
 		"queue: issue #95: relabeled needs-human → agent-ready",
 		"queue: issue #95: no message given — the body stays as is",
 	} {
-		if !containsLine(out, want) {
+		if !containsWholeLine(out, want) {
 			t.Fatalf("output missing %q:\n%s", want, out)
 		}
 	}
@@ -167,7 +167,7 @@ func TestResumeNoMessageRelabelsOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !containsLine(ghLog, "gh issue comment 95 --repo mlhamel/factory --body Queue drainer: operator resumed this issue — relabeled needs-human → agent-ready; no retry note (no message given).") {
+	if !containsWholeLine(ghLog, "gh issue comment 95 --repo mlhamel/factory --body Queue drainer: operator resumed this issue — relabeled needs-human → agent-ready; no retry note (no message given).") {
 		t.Fatalf("gh log missing the relabel-only audit comment:\n%s", ghLog)
 	}
 	if strings.Contains(ghLog, "--body-file") {
@@ -189,13 +189,13 @@ func TestResumeDryRunTouchesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !containsLine(out, "queue: issue #95: would relabel needs-human → agent-ready") {
+	if !containsWholeLine(out, "queue: issue #95: would relabel needs-human → agent-ready") {
 		t.Fatalf("dry-run missing the planned relabel:\n%s", out)
 	}
-	if !strings.Contains(out, "+## Note for the retry (") || !containsLine(out, "+operator, rerun the e2e") {
+	if !strings.Contains(out, "+## Note for the retry (") || !containsWholeLine(out, "+operator, rerun the e2e") {
 		t.Fatalf("dry-run missing the diff-style body plan:\n%s", out)
 	}
-	if !containsLine(out, "queue: dry-run — nothing done") {
+	if !containsWholeLine(out, "queue: dry-run — nothing done") {
 		t.Fatalf("dry-run missing the nothing-done line:\n%s", out)
 	}
 
@@ -328,10 +328,10 @@ fi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !containsLine(out, "queue: issue #95: appended the folded clarification Q&A to the end of the body") {
+	if !containsWholeLine(out, "queue: issue #95: appended the folded clarification Q&A to the end of the body") {
 		t.Fatalf("output missing the fold line:\n%s", out)
 	}
-	if !containsLine(out, "queue: issue #95: appended the operator note to the end of the body") {
+	if !containsWholeLine(out, "queue: issue #95: appended the operator note to the end of the body") {
 		t.Fatalf("output missing the note line:\n%s", out)
 	}
 
@@ -339,7 +339,7 @@ fi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !containsLine(ghLog, "gh issue comment 95 --repo mlhamel/factory --body Queue drainer: operator resumed this issue — relabeled needs-human → agent-ready; folded the answered clarification Q&A into the body; retry note appended to the body.") {
+	if !containsWholeLine(ghLog, "gh issue comment 95 --repo mlhamel/factory --body Queue drainer: operator resumed this issue — relabeled needs-human → agent-ready; folded the answered clarification Q&A into the body; retry note appended to the body.") {
 		t.Fatalf("gh log missing the fold-aware audit comment:\n%s", ghLog)
 	}
 
@@ -391,7 +391,7 @@ func TestResumeFoldsQuestionWithoutNote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !containsLine(out, "queue: issue #95: appended the folded clarification Q&A to the end of the body") {
+	if !containsWholeLine(out, "queue: issue #95: appended the folded clarification Q&A to the end of the body") {
 		t.Fatalf("output missing the fold line:\n%s", out)
 	}
 	if strings.Contains(out, "appended the operator note") {
@@ -402,7 +402,7 @@ func TestResumeFoldsQuestionWithoutNote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !containsLine(ghLog, "gh issue comment 95 --repo mlhamel/factory --body Queue drainer: operator resumed this issue — relabeled needs-human → agent-ready; folded the answered clarification Q&A into the body.") {
+	if !containsWholeLine(ghLog, "gh issue comment 95 --repo mlhamel/factory --body Queue drainer: operator resumed this issue — relabeled needs-human → agent-ready; folded the answered clarification Q&A into the body.") {
 		t.Fatalf("gh log missing the fold-only audit comment:\n%s", ghLog)
 	}
 	if !strings.Contains(ghLog, "--body-file") {
@@ -428,7 +428,7 @@ func TestResumeFoldSkipsUnansweredQuestion(t *testing.T) {
 	if strings.Contains(out, "Clarifications") {
 		t.Fatalf("unanswered question must not fold:\n%s", out)
 	}
-	if !containsLine(out, "queue: issue #95: no message given — the body stays as is") {
+	if !containsWholeLine(out, "queue: issue #95: no message given — the body stays as is") {
 		t.Fatalf("output missing the relabel-only line:\n%s", out)
 	}
 
@@ -479,7 +479,7 @@ func TestResumeFoldsAnswerWithNoAuthorLogin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !containsLine(out, "queue: issue #95: appended the folded clarification Q&A to the end of the body") {
+	if !containsWholeLine(out, "queue: issue #95: appended the folded clarification Q&A to the end of the body") {
 		t.Fatalf("an authorless answer must still fold:\n%s", out)
 	}
 }
@@ -531,13 +531,13 @@ func TestResumeDryRunPreviewsTheFold(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !containsLine(out, "+## Clarifications (folded from the comment thread)") {
+	if !containsWholeLine(out, "+## Clarifications (folded from the comment thread)") {
 		t.Fatalf("dry-run missing the fold preview:\n%s", out)
 	}
-	if !containsLine(out, "+> 1. A — token.") {
+	if !containsWholeLine(out, "+> 1. A — token.") {
 		t.Fatalf("dry-run missing the quoted reply:\n%s", out)
 	}
-	if !containsLine(out, "queue: dry-run — nothing done") {
+	if !containsWholeLine(out, "queue: dry-run — nothing done") {
 		t.Fatalf("dry-run missing the nothing-done line:\n%s", out)
 	}
 

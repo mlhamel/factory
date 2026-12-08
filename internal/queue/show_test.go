@@ -65,7 +65,7 @@ func TestShowFull(t *testing.T) {
 		"gh issue view 108 --repo mlhamel/factory --json title,state,labels --jq " + jqIssueRow,
 		"gh pr list --repo mlhamel/factory --search Closes #108 --state all --limit 10 --json url,state,createdAt,mergedAt --jq " + jqLinkedPr,
 	} {
-		if !containsLine(invocations, wantLine) {
+		if !containsWholeLine(invocations, wantLine) {
 			t.Fatalf("gh invocation log missing %q; log:\n%s", wantLine, invocations)
 		}
 	}
@@ -132,7 +132,7 @@ func TestShowNeedsHumanBrokenSince(t *testing.T) {
 	}
 	invocations := string(log)
 	wantLine := "gh api repos/mlhamel/factory/issues/45/timeline --paginate --jq " + jqBrokenAt(e.Labels.NeedsHuman)
-	if !containsLine(invocations, wantLine) {
+	if !containsWholeLine(invocations, wantLine) {
 		t.Fatalf("gh invocation log missing %q; log:\n%s", wantLine, invocations)
 	}
 }
@@ -163,7 +163,7 @@ func TestShowNotFoundProbe(t *testing.T) {
 	}
 	invocations := string(log)
 	probeLine := "gh issue view 108 --repo mlhamel/factory --json number,title,state"
-	if !containsLine(invocations, probeLine) {
+	if !containsWholeLine(invocations, probeLine) {
 		t.Fatalf("gh invocation log missing %q; log:\n%s", probeLine, invocations)
 	}
 	rowLine := "gh issue view 108 --repo mlhamel/factory --json title,state,labels"

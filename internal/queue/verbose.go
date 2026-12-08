@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -16,6 +17,10 @@ type vtrace struct {
 	w     io.Writer
 	verb  string
 	start time.Time
+	// mu serializes counters and trace lines: list renders its rows
+	// from a bounded errgroup pool, so several goroutines can arrive
+	// at one vtrace concurrently.
+	mu    sync.Mutex
 	steps int
 	gh    int
 	disks int
@@ -41,6 +46,8 @@ func (t *vtrace) done(name string, started time.Time) {
 	if t == nil {
 		return
 	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	t.steps++
 	fmt.Fprintf(t.w, "queue: %s: %s done in %s\n", t.verb, name, elapsedText(time.Since(started)))
 }
@@ -50,6 +57,8 @@ func (t *vtrace) ghLog(args []string, started time.Time, err error) {
 	if t == nil {
 		return
 	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	t.gh++
 	outcome := "ok"
 	if err != nil {
@@ -65,6 +74,8 @@ func (t *vtrace) disk(detail string) {
 	if t == nil {
 		return
 	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	t.disks++
 	fmt.Fprintf(t.w, "queue: %s: disk read %s\n", t.verb, detail)
 }
@@ -74,6 +85,8 @@ func (t *vtrace) summary() {
 	if t == nil {
 		return
 	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	fmt.Fprintf(t.w, "queue: %s: done — %d steps · %d gh calls · %d disk ops · %s total\n",
 		t.verb, t.steps, t.gh, t.disks, elapsedText(time.Since(t.start)))
 }

@@ -129,7 +129,13 @@ comment listing the sub-issues; triage then orders the sub-issues
    what the re-run showed. Re-opening or closing an issue whose repro
    went stale and judging historical reports stay out of the agent's
    reach. Then it implements, runs the tests and the linter, and shows
-   the diff.
+   the diff. The review–verification ordering of the drainer contract
+   (internal/queue/prompt.go, "Review runs parallel to verification")
+   applies to manual picks too: the review of the changes (the
+   @review agent, or the `opencode/agents/review.md` fallback) launches
+   parallel to the test and lint runs, and the first commit waits for
+   the verdict; the reviewer reasons over the files, the build agent
+   owns the verification — one owner each (#284/#375).
 
    As each acceptance criterion in the issue body is implemented AND
    verified, the agent checks its box (`- [ ]` to `- [x]`) through an
@@ -139,16 +145,24 @@ comment listing the sub-issues; triage then orders the sub-issues
    terminator is handled: a capture
    (`gh-app-token gh issue view <n> --json body -q .body`) always ends
    with one extra newline that jq appends to its output — it is not body
-   content. Strip exactly that final byte (pipe the capture through
-   `head -c -1`) before staging, flip the boxes, and write the body back
-   with `gh-app-token gh issue edit <n> --body-file <file>` — never
+   content. Run that capture from the repo checkout, or pass
+   `-R <owner>/<name>` — outside a checkout `gh` resolves no repo and
+   the capture comes back empty. Strip exactly that final byte (pipe
+   the capture through `head -c -1`) before staging, flip the boxes,
+   and write the body back with
+   `gh-app-token gh issue edit <n> --body-file <file>` — never
    `--body "$(cat …)"`, which silently drops trailing newlines, while
    `gh issue edit` stores the submitted bytes verbatim and appends
    nothing. (`head -c -1` is GNU head syntax — this is fine here, because
    the drainer and its sessions always run on Linux.) Verify by
    re-capturing through the same strip and comparing byte-for-byte
-   against the staged file: it passes on the first attempt; the one-byte
-   EOF difference against a raw capture is jq's terminator and not drift;
+   against the staged file: guard the verify before any comparison —
+   assert `[ -s <staged-file> ]` first, because a zero-byte staged file
+   is a failed capture and cmp calls two empty files equal, and run the
+   verify under `set -e`, or chain the capture with `&&`, so a failing
+   `gh` never reaches cmp. It passes on the first attempt; the
+   one-byte EOF difference against a raw capture is jq's terminator and
+   not drift; an empty capture is a failed run to redo, never a match;
    and staging raw captures instead of stripped bodies is what grows
    issue bodies an extra newline per edit cycle.
 
@@ -169,19 +183,26 @@ comment listing the sub-issues; triage then orders the sub-issues
    pass: two lists, at most 3 bullets each — what went well (patterns
    worth keeping) and what the friction was (each naming a concrete
    place and a concrete cost); a session with nothing to report says
-   so in one line. Actionable friction becomes a new issue — at most 3
-   per PR, created with `gh-app-token gh issue create --repo
-OWNER/NAME --label needs-triage` on the agent-task template,
-   stating the observed friction, its cost, and the improvement;
-   search the open issues first, and an item that qualifies as both a
-   discovery and reflection counts as a discovery, filed once and
-   never also listed as friction. The summary gains a reflection
-   section with the links to the filed issues and is posted only
-   after those issues exist — the reflection never delays the label
-   swap. The same wrap-up then runs the PO review (see "PO review"
-   below): it triages the features the session passed on during the
-   task against the repo's own goal, files at most 3 triage-labeled
-   backlog issues, and the summary's PO section records the dropped
+   so in one line. Filing is the exception, never the default: a
+   whole session files at most 2 new issues — discovery +
+   reflection + PO review combined — and only findings that clear
+   the filing bar (the work is blocked, it is a bug with a
+   reproduction, or the human explicitly asked for it to be filed).
+   Everything else goes
+   to the PR body's `Observations` section, one line each stating
+   what it is and why it was not filed. A friction item that also
+   clears the bar files a `needs-triage` issue on the agent-task
+   template, stating the observed friction, its cost, and the
+   improvement; search the open issues first, and an item that
+   qualifies as both a discovery and reflection counts as a
+   discovery, filed once and never also listed as friction. The
+   summary gains a reflection section with the two lists plus links
+   to any filed issues and is posted only after those issues exist —
+   the reflection never delays the label swap. The same wrap-up then
+   runs the PO review (see "PO review" below): it triages the
+   features the session passed on during the task against the repo's
+   own goal — sensible items go to `Observations` unless they clear
+   the bar too — and the summary's PO section records the dropped
    ideas plus a short goal-fit note. The
    summary is a summary, not a dump — the session log never goes
    into the comment; the issue holds the story, the PR holds the
@@ -189,6 +210,42 @@ OWNER/NAME --label needs-triage` on the agent-task template,
    the PR exists.
 5. The human reviews and merges. The issue closes at merge. The
    review starts from the summary comment, not from a bare diff.
+
+## Claim re-check
+
+The queue's labels prevent double pickup, but a label is advisory,
+not a fence: `agent-working` marks a claim, it does not lock the
+work. Two sessions can still work the same issue — a drainer slot
+and a manually picked issue outside the queue slot flow
+(#254 and #256 collided exactly there), or two manual sessions.
+The guard is prompt/docs-level and lives in both places issues are
+claimed:
+
+- queued sessions get it in the drainer's contract
+  (`internal/queue/prompt.go`, "Claim re-check");
+- manually picked sessions get it from this doc — whoever briefs a
+  session on a manually picked issue hands it the same rule, because
+  no drainer prompt reaches that session.
+
+The rule runs twice per session:
+
+1. **At claim, before starting.** Re-fetch the issue live
+   (`gh-app-token gh issue view <n> --json state,labels`) and
+   search open PRs referencing it
+   (`gh-app-token gh pr list --repo <owner>/<name> --search "<n> in:body"`).
+   Skip — do not start, no branch — when the issue is closed, labeled
+   `agent-working` by a claim that is not yours, or referenced
+   by an open PR body. A manually picked issue is the common
+   case for the claim you do not own: if it no longer reads
+   `agent-ready`, someone got there first.
+2. **Immediately before the first commit.** The issue can move while
+   you work; re-fetch as above. Closed or PR-referenced mid-flight →
+   rebase onto the latest `master` and strip everything the closing
+   or referencing PR already did, or drop the branch when nothing
+   new is left. A newer `agent-working` claim that is not yours →
+   the newer claim wins: stop, and post ONE short comment on the
+   issue saying what you dropped. Labels stay with the drainer and
+   the queue — the check never relabels anything.
 
 ## Review (stage 2)
 
@@ -295,10 +352,13 @@ only when neither exists falls back to inferring the goal from that
 repo's README + AGENTS.md (factory's goal for factory, the game's goal
 for second-velocity), never a hardcoded factory goal:
 
-- makes sense against the goal → a new agent-task-template issue in the
-  same repo with `needs-triage` only, marked as coming from the PO
-  review of #N, one line on what it is and why it fits the goal;
-  search-first dedup, max 3 per task;
+- makes sense against the goal → one line in the PR body's
+  `Observations` section: what it is, why it fits the goal, and why
+  it was not filed. Only when it also clears the filing bar and the
+  session-wide budget still has room does it file: a new
+  agent-task-template issue in the same repo with `needs-triage`
+  only, marked as coming from the PO review of #N, one line on what
+  it is and why it fits the goal; search-first dedup;
 - doesn't make sense → dropped, with its one-line reason kept in the
   summary comment's PO section.
 

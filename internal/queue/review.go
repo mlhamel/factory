@@ -142,7 +142,7 @@ func reviewFilterHuman(text, botUser string) string {
 	var out []string
 	for _, line := range strings.Split(text, "\n") {
 		row := tsvRow(line)
-		if row[0] == "" || row[3] == botUser {
+		if row[0] == "" || botUserMatches(row[3], botUser) {
 			continue
 		}
 		out = append(out, strings.Join(row, "\t"))
@@ -262,8 +262,28 @@ Rules for this session:
 
 var prClosingLineRe = regexp.MustCompile(`^.*Closes #([0-9][0-9]*).*$`)
 
+// openQueuePrs lists every open PR and keeps the ones authored by the
+// bot identity family (see botUserMatches). The gate is applied in Go:
+// `gh pr list --author` demands one exact login while the identity
+// renders differently per surface, and the stale default blinded the
+// whole watcher (#469).
 func openQueuePrs(e *Env, repo string) (string, error) {
-	return GhApp(e, "pr", "list", "--repo", repo, "--state", "open", "--author", e.BotUser, "--limit", "100", "--json", "number", "--jq", ".[].number")
+	rows, err := GhApp(e, "pr", "list", "--repo", repo, "--state", "open", "--limit", "100",
+		"--json", "number,author", "--jq", `.[] | "\(.number)\t\(.author.login)"`)
+	if err != nil {
+		return "", err
+	}
+	var nums []string
+	for _, line := range strings.Split(rows, "\n") {
+		parts := strings.Split(line, "\t")
+		if len(parts) != 2 || parts[0] == "" {
+			continue
+		}
+		if botUserMatches(parts[1], e.BotUser) {
+			nums = append(nums, parts[0])
+		}
+	}
+	return strings.Join(nums, "\n"), nil
 }
 
 func prHeadBranch(e *Env, repo, n string) (string, error) {
@@ -335,8 +355,9 @@ func signalPrefix(kind string) string {
 }
 
 // prepareReviewLaunch prepares one review session: it renders the
-// review prompt from the queued entries and claims the review
-// watermark once the checkout succeeded.
+// review prompt from the queued entries, claims the review watermark
+// once the checkout succeeded and, on a claimed launch, announces the
+// session like a conflicts launch (#406).
 func prepareReviewLaunch(e *Env, repo, n, entries string, advanceWM bool, dir string) (*reviewTask, string, error) {
 	prompt := func(head, closing string) string {
 		return buildReviewPrompt(e, repo, n, head, closing, reviewEntriesText(entries))
@@ -345,7 +366,11 @@ func prepareReviewLaunch(e *Env, repo, n, entries string, advanceWM bool, dir st
 	if advanceWM {
 		wm = &launchWatermark{file: e.ReviewStateFile, key: n, val: maxTsField(entries)}
 	}
-	return prepareLaunch(e, repo, n, "review", prompt, wm, dir)
+	t, out, err := prepareLaunch(e, repo, n, "review", prompt, wm, dir)
+	if t != nil {
+		out += announceLaunch(e, repo, t)
+	}
+	return t, out, err
 }
 
 // prepareLaunch prepares one signal session — review, conflicts or
@@ -442,51 +467,62 @@ func runReviewTask(e *Env, repo string, t *reviewTask, secs int, say func(string
 			say(tail + "\n")
 		}
 		if t.closing != "" {
-			if t.kind == "conflicts" {
-				say(relabelConflictIssue(e, repo, t.closing, e.Labels.Working, e.Labels.Done))
+			if t.kind == "conflicts" || t.kind == "review" {
+				say(relabelLaunchIssue(e, repo, t.kind, t.closing, e.Labels.Working, e.Labels.Done))
 			}
 			say(reviewBlocked(e, repo, t.closing, label, reason))
 		}
-	} else if t.kind == "conflicts" && t.closing != "" {
+	} else if t.closing != "" && t.kind == "conflicts" {
 		say(settleConflictTask(e, repo, t))
+	} else if t.closing != "" && t.kind == "review" {
+		say(relabelLaunchIssue(e, repo, t.kind, t.closing, e.Labels.Working, e.Labels.Done))
 	}
 	return nil
 }
 
-// relabelConflictIssue swaps one direction of the conflict lifecycle
-// on the closing issue — launch: done→working, restore: working→done —
+// relabelLaunchIssue swaps one direction of the launch lifecycle on
+// the closing issue — launch: done→working, restore: working→done —
 // and warns on failure: the labels are passed as remove/add so both
-// directions share one implementation.
-func relabelConflictIssue(e *Env, repo, closing, remove, add string) string {
+// directions share one implementation. The kind flavors the warning.
+func relabelLaunchIssue(e *Env, repo, kind, closing, remove, add string) string {
 	if err := RelabelIssue(e, repo, closing, add, remove); err != nil {
-		return fmt.Sprintf("queue: conflict: WARNING could not relabel issue #%s to %s — the drain continues\n", closing, add)
+		return fmt.Sprintf("%s WARNING could not relabel issue #%s to %s — the drain continues\n", signalPrefix(kind), closing, add)
 	}
 	return ""
 }
 
-// announceLaunch makes a conflict launch visible: a terse comment on
+// announceLaunch makes a signal launch visible: a terse comment on
 // the PR itself and — when the PR closes an issue — the closing-issue
 // label swap agent-done → agent-working, so no other pass touches the
 // issue while the session runs (rebaseOpenPrs skips it for the same
-// reason). It runs after the watermark claim inside prepareLaunch, so
-// a failed checkout announces nothing and a success announces exactly
-// once per head sha. Every step is best-effort — the launch never
+// reason, and a stale working label makes a dead session re-epable).
+// Conflicts and review sessions both announce (#406); CI fixes stay
+// silent — their prompts forbid force-pushes and relabels. It runs
+// after the watermark claim inside the launch preparation, so a
+// failed checkout announces nothing and a success announces exactly
+// once per launch. Every step is best-effort — the launch never
 // fails on a failed announce.
 func announceLaunch(e *Env, repo string, t *reviewTask) string {
-	if t.kind != "conflicts" {
+	if t.kind != "conflicts" && t.kind != "review" {
 		return ""
 	}
+	prefix := signalPrefix(t.kind)
 	var b strings.Builder
-	body := fmt.Sprintf("queue: conflict: drainer is on it — resolving with master and force-pushing the branch (session for commit %s).", t.sha)
-	if t.attempts > 0 {
-		// A relaunched attempt makes its re-run visible on the PR.
-		body = fmt.Sprintf("queue: conflict: drainer is on it — resolving with master and force-pushing the branch (session for commit %s, attempt %d of %d).", t.sha, t.attempts+1, e.conflictMaxAttempts())
+	var body string
+	if t.kind == "review" {
+		body = fmt.Sprintf("%s drainer is on it — addressing the human review feedback on this PR.", prefix)
+	} else {
+		body = fmt.Sprintf("%s drainer is on it — resolving with master and force-pushing the branch (session for commit %s).", prefix, t.sha)
+		if t.attempts > 0 {
+			// A relaunched attempt makes its re-run visible on the PR.
+			body = fmt.Sprintf("%s drainer is on it — resolving with master and force-pushing the branch (session for commit %s, attempt %d of %d).", prefix, t.sha, t.attempts+1, e.conflictMaxAttempts())
+		}
 	}
 	if _, err := GhApp(e, "pr", "comment", t.n, "--repo", repo, "--body", body); err != nil {
-		b.WriteString(fmt.Sprintf("queue: conflict: WARNING could not comment on PR #%s — the drain continues\n", t.n))
+		b.WriteString(fmt.Sprintf("%s WARNING could not comment on PR #%s — the drain continues\n", prefix, t.n))
 	}
 	if t.closing != "" {
-		b.WriteString(relabelConflictIssue(e, repo, t.closing, e.Labels.Done, e.Labels.Working))
+		b.WriteString(relabelLaunchIssue(e, repo, t.kind, t.closing, e.Labels.Done, e.Labels.Working))
 	}
 	return b.String()
 }
@@ -527,13 +563,13 @@ func settleConflictTask(e *Env, repo string, t *reviewTask) string {
 		if _, err := GhApp(e, "issue", "comment", t.closing, "--repo", repo, "--body", body); err != nil {
 			b.WriteString(fmt.Sprintf("queue: conflict: WARNING could not comment on issue #%s — the drain continues\n", t.closing))
 		}
-		return b.String() + relabelConflictIssue(e, repo, t.closing, e.Labels.Working, e.Labels.NeedsHuman)
+		return b.String() + relabelLaunchIssue(e, repo, t.kind, t.closing, e.Labels.Working, e.Labels.NeedsHuman)
 	}
 	if err := reviewAdvance(e.ConflictsStateFile, t.n+"#:"+t.sha,
 		fmt.Sprintf("%s@%d", t.sha, done)); err != nil {
 		b.WriteString(fmt.Sprintf("queue: conflict: WARNING could not record the attempt watermark for PR #%s — the drain continues\n", t.n))
 	}
-	return b.String() + relabelConflictIssue(e, repo, t.closing, e.Labels.Working, e.Labels.Done)
+	return b.String() + relabelLaunchIssue(e, repo, t.kind, t.closing, e.Labels.Working, e.Labels.Done)
 }
 
 // tokenUsageReport scopes the opencode token/usage report to the
