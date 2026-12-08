@@ -84,6 +84,31 @@ func TestReviewNothingToDoWithoutInput(t *testing.T) {
 	reviewStateAbsent(t, e.ReviewStateFile)
 }
 
+func TestReviewWarnsWhenModelUnset(t *testing.T) {
+	t.Setenv("GIT_STUB_URL", "git@github.com:mlhamel/factory.git")
+	e, _ := reviewRunSetup(t)
+	out, err := Review(e, []string{"99"})
+	if err != nil {
+		t.Fatalf("Review: %v\n%s", err, out)
+	}
+	if n := strings.Count(out, "QUEUE_MODEL is unset"); n != 1 {
+		t.Fatalf("want the unset-model warning exactly once, got %d:\n%s", n, out)
+	}
+}
+
+func TestReviewQuietWhenModelSet(t *testing.T) {
+	t.Setenv("GIT_STUB_URL", "git@github.com:mlhamel/factory.git")
+	e, _ := reviewRunSetup(t)
+	e.Model = "test-model"
+	out, err := Review(e, []string{"99"})
+	if err != nil {
+		t.Fatalf("Review: %v\n%s", err, out)
+	}
+	if strings.Contains(out, "QUEUE_MODEL is unset") {
+		t.Fatalf("a set QUEUE_MODEL must not warn:\n%s", out)
+	}
+}
+
 func TestReviewDiesOnNonNumericArg(t *testing.T) {
 	for _, arg := range []string{"9x", ""} {
 		args := []string{}

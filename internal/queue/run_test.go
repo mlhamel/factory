@@ -78,6 +78,31 @@ func TestRunQueueEmpty(t *testing.T) {
 	}
 }
 
+func TestRunWarnsWhenModelUnset(t *testing.T) {
+	pathDir, _ := drainSetup(t)
+	e := drainEnv(t, pathDir)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if n := strings.Count(out, "QUEUE_MODEL is unset"); n != 1 {
+		t.Fatalf("want the unset-model warning exactly once, got %d:\n%s", n, out)
+	}
+}
+
+func TestRunQuietWhenModelSet(t *testing.T) {
+	pathDir, _ := drainSetup(t)
+	e := drainEnv(t, pathDir)
+	e.Model = "test-model"
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if strings.Contains(out, "QUEUE_MODEL is unset") {
+		t.Fatalf("a set QUEUE_MODEL must not warn:\n%s", out)
+	}
+}
+
 func TestRunBodyEmpty(t *testing.T) {
 	pathDir, data := drainSetup(t)
 	writeStubData(t, data, "rows-agent-ready", "42\n")
