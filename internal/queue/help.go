@@ -33,6 +33,7 @@ var dispatchedVerbs = map[string]bool{
 	"rollup":            true,
 	"respond":           true,
 	"respond-install":   true,
+	"respond-restart":   true,
 	"respond-status":    true,
 	"respond-uninstall": true,
 }

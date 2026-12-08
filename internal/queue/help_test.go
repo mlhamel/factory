@@ -22,6 +22,7 @@ var knownVerbs = []string{
 	"rollup",
 	"respond",
 	"respond-install",
+	"respond-restart",
 	"respond-status",
 	"respond-uninstall",
 }

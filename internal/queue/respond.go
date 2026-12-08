@@ -50,9 +50,22 @@ func Respond(e *Env, args []string) (string, error) {
 		return respondTick(e, repo, signals, EffectiveTimeout(e))
 	}
 	respondSay(e, fmt.Sprintf("queue: respond started — checking every %d seconds (signals: %s)\n", e.watchSeconds(), strings.Join(signals, ", ")))
+	binwatch := newBinaryWatch()
 	for {
 		if _, err := respondTick(e, repo, signals, EffectiveTimeout(e)); err != nil {
 			respondSay(e, fmt.Sprintf("queue: respond: tick failed (%v) — retrying in %d seconds\n", err, e.watchSeconds()))
+		}
+		// Issue #511: between ticks — never mid-tick, so no response
+		// session is in flight — an install that replaced the factory
+		// binary ends this loop and systemd's Restart=always brings
+		// the service back on the new file, in place of a manual
+		// systemctl restart.
+		switch binwatch.check() {
+		case "exit":
+			respondSay(e, "queue: the factory binary was replaced — restarting the respond service so it takes effect now\n")
+			os.Exit(0)
+		case "note":
+			respondSay(e, "queue: the factory binary was replaced — restart the respond service to run it\n")
 		}
 		time.Sleep(time.Duration(e.watchSeconds()) * time.Second)
 	}

@@ -57,6 +57,7 @@
 #   factory queue resume N [MESSAGE…]  relabel needs-human → agent-ready (+ body note) (manual)
 #   factory queue respond        the PR-signal responder, one pass (--watch runs the loop)
 #   factory queue respond-install    install the respond service (systemd)
+#   factory queue respond-restart    restart the running respond service(s) so a new factory takes effect
 #   factory queue respond-status     respond service state (report, always exits 0)
 #   factory queue respond-uninstall  disable + remove the respond service (drainer stays)
 #   factory queue uninstall  disable + remove the units (keeps the logs)
