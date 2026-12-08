@@ -48,6 +48,53 @@ func TestBuildPromptGolden(t *testing.T) {
 	}
 }
 
+func TestBuildPromptFilingBar(t *testing.T) {
+	env := &Env{Labels: Labels{Ready: "r-ready", Working: "q-working", Done: "q-done", NeedsHuman: "q-human", Triage: "zz-triage"}}
+	got := buildPrompt(env, "acme/widgets", "7", "the issue body")
+
+	want := []string{
+		// One combined cap across discovery + reflection + PO review.
+		"Filing a new GitHub issue is the exception, never the default",
+		"at most 2 new issues — discovery + reflection + PO review combined",
+		"All three draw from one budget: at most 2 new issues per session, total",
+		// The filing bar's three prongs.
+		"the finding blocks the current work",
+		"a bug with a reproduction (steps to reproduce, observed vs expected behavior)",
+		"the human explicitly asked for it to be filed",
+		// Non-filed findings never vanish: the PR body Observations section.
+		"it goes to the Observations section of the pull request body, one line each stating what it is and why it was not filed",
+		"a single None. line keeps the section auditable",
+		"The PR body carries an Observations section",
+		// Sub-issues are decomposition (#270), not observations; no relabel escape hatch.
+		"Split sub-issues do not count toward the combined cap",
+		"an observation is never relabeled as a split sub-issue to evade the cap",
+		// In doubt, do not file: Observations route.
+		"If in doubt whether it meets the bar, do not file it",
+	}
+	for _, w := range want {
+		if !strings.Contains(got, w) {
+			t.Errorf("prompt missing %q", w)
+		}
+	}
+	forbidden := []string{
+		// The removed per-mechanism caps must not come back ("at most 3
+		// bullets" is a kept list limit, not a filing cap).
+		"at most 3 new issues",
+		"at most 3 issues",
+		"3 reflection issues",
+		"3 PO-review issues",
+		"3 discovery issues",
+	}
+	for _, f := range forbidden {
+		if strings.Contains(got, f) {
+			t.Errorf("prompt regressed to a removed per-mechanism cap: %q", f)
+		}
+	}
+	if strings.Contains(got, "{{") {
+		t.Errorf("prompt still carries an unresolved placeholder: %q", got[strings.Index(got, "{{"):strings.Index(got, "{{")+20])
+	}
+}
+
 func TestBuildPromptReflection(t *testing.T) {
 	env := &Env{Labels: Labels{Ready: "r-ready", Working: "q-working", Done: "q-done", NeedsHuman: "q-human", Triage: "zz-triage"}}
 	got := buildPrompt(env, "acme/widgets", "7", "the issue body")
@@ -69,12 +116,15 @@ func TestBuildPromptReflection(t *testing.T) {
 		// Discovery vs reflection: distinct, never double-filed.
 		"Discovery (above) stays the rule for real bugs and broken invariants found during the work",
 		"file it once — as a discovery issue — and do not list it as friction too",
-		// Actionable friction becomes a triage-labeled agent-task issue with a concrete invocation.
+		// Friction goes to Observations by default, not to new issues.
+		"friction alone does not clear the filing bar",
+		// Only bar-clearing friction files, under the one session-wide budget.
+		"When a friction item also blocks the work or is a bug with a reproduction (or the human explicitly asked)",
+		"and the session-wide budget still has room",
 		"gh-app-token gh issue create --repo acme/widgets --label zz-triage",
 		"using the agent-task template like a discovery issue",
 		"the observed friction, the concrete cost, and the concrete improvement",
-		// Cap, search-first, no duplicates, triage owns the labels.
-		"at most 3 reflection issues per pull request",
+		// Search-first, no duplicates, triage owns the labels.
 		"Search the open issues first and link an existing issue from the summary instead of creating a duplicate",
 		"carry only zz-triage and are never labeled agent-ready",
 		// Reflection never blocks the label swap.
@@ -89,12 +139,12 @@ func TestBuildPromptReflection(t *testing.T) {
 		t.Errorf("prompt still carries an unresolved placeholder: %q", got[strings.Index(got, "{{"):strings.Index(got, "{{")+20])
 	}
 
-	// The ONE summary comment gains the reflection section and waits for the issues to exist.
-	if !strings.Contains(got, "a reflection section — the went-well and friction lists from the self-reflection pass, with links to the friction issues you filed") {
+	// The ONE summary comment carries the reflection section and waits for the issues to exist.
+	if !strings.Contains(got, "a reflection section — the went-well and friction lists from the self-reflection pass, plus links to any issues you filed") {
 		t.Errorf("summary comment rule lacks the reflection section")
 	}
-	if !strings.Contains(got, "Post the ONE summary comment only after the reflection and PO-review issues exist, so the links resolve") {
-		t.Errorf("summary comment rule must be posted after the reflection and PO-review issues exist")
+	if !strings.Contains(got, "When this session filed issues, post the ONE summary comment only after those issues exist, so the links resolve") {
+		t.Errorf("summary comment rule must be posted after the filed issues exist")
 	}
 }
 
@@ -124,13 +174,20 @@ func TestBuildPromptPOReview(t *testing.T) {
 		"factory's goal for factory, the game's goal for second-velocity",
 		"never a hardcoded factory goal",
 		"no central goal list: the goal stays owned by the repo",
-		// Makes sense: triage-labeled agent-task issue, PO-review origin, goal-fit line, dedup, cap.
-		"file a new issue in the same repo from the agent-task template",
+		// Makes sense: Observations is the default route; an issue only on
+		// bar + budget, triage-labeled, PO-review origin, dedup kept.
+		"it still does not become an issue by default",
+		"it goes to the Observations section of the pull request body as one line",
+		"what it is, why it fits the goal, and why it was not filed",
+		"Only when it also clears the filing bar above AND the session-wide budget",
+		"does it become an issue in the same repo from the agent-task template",
 		"WITH zz-triage and no other label",
 		"marked as coming from the PO review of #7",
 		"one line: what it is + why it fits the goal",
 		"Search the open issues first and link an existing issue from the summary comment instead of filing a duplicate",
-		"at most 3 PO-review issues per task",
+		// The one budget: at most 2 new issues per session across all three lenses.
+		"at most 2 new issues still has room",
+		"All three draw from one budget: at most 2 new issues per session, total",
 		// Doesn't make sense: dropped, reason kept in the summary.
 		"Doesn't make sense",
 		"record its one-line reason in the summary comment's PO section",
@@ -145,7 +202,7 @@ func TestBuildPromptPOReview(t *testing.T) {
 		// Never blocks the PR or the label swap.
 		"never blocks the q-working → q-done swap or the PR",
 		// The summary carries the PO section too.
-		"a PO section — the dropped ideas with their one-line reasons, links to the PO-review issues you filed, and the goal-fit note on the pull request",
+		"a PO section — the dropped ideas with their one-line reasons, links to any PO-review issues you filed, and the goal-fit note on the pull request",
 	}
 	for _, w := range want {
 		if !strings.Contains(got, w) {
@@ -194,6 +251,10 @@ func TestBuildPromptSplitFirst(t *testing.T) {
 		// Splitting procedure.
 		"split first and do no other work this session",
 		"no pull request on the parent",
+		// Sub-issues are decomposition (#270), not observations: outside the
+		// filing cap, and never a label used to dodge it.
+		"Sub-issues are the parent task decomposed into trackable work (#270), not observations: they do not draw from the session-wide filing cap",
+		"an observation is never relabeled as a sub-issue to evade it",
 		// Sub-issues from the agent-task template, in the same repo.
 		"agent-task template",
 		".github/ISSUE_TEMPLATE/agent-task.md",

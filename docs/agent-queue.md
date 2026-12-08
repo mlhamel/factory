@@ -169,19 +169,26 @@ comment listing the sub-issues; triage then orders the sub-issues
    pass: two lists, at most 3 bullets each — what went well (patterns
    worth keeping) and what the friction was (each naming a concrete
    place and a concrete cost); a session with nothing to report says
-   so in one line. Actionable friction becomes a new issue — at most 3
-   per PR, created with `gh-app-token gh issue create --repo
-OWNER/NAME --label needs-triage` on the agent-task template,
-   stating the observed friction, its cost, and the improvement;
-   search the open issues first, and an item that qualifies as both a
-   discovery and reflection counts as a discovery, filed once and
-   never also listed as friction. The summary gains a reflection
-   section with the links to the filed issues and is posted only
-   after those issues exist — the reflection never delays the label
-   swap. The same wrap-up then runs the PO review (see "PO review"
-   below): it triages the features the session passed on during the
-   task against the repo's own goal, files at most 3 triage-labeled
-   backlog issues, and the summary's PO section records the dropped
+   so in one line. Filing is the exception, never the default: a
+   whole session files at most 2 new issues — discovery +
+   reflection + PO review combined — and only findings that clear
+   the filing bar (the work is blocked, it is a bug with a
+   reproduction, or the human explicitly asked for it to be filed).
+   Everything else goes
+   to the PR body's `Observations` section, one line each stating
+   what it is and why it was not filed. A friction item that also
+   clears the bar files a `needs-triage` issue on the agent-task
+   template, stating the observed friction, its cost, and the
+   improvement; search the open issues first, and an item that
+   qualifies as both a discovery and reflection counts as a
+   discovery, filed once and never also listed as friction. The
+   summary gains a reflection section with the two lists plus links
+   to any filed issues and is posted only after those issues exist —
+   the reflection never delays the label swap. The same wrap-up then
+   runs the PO review (see "PO review" below): it triages the
+   features the session passed on during the task against the repo's
+   own goal — sensible items go to `Observations` unless they clear
+   the bar too — and the summary's PO section records the dropped
    ideas plus a short goal-fit note. The
    summary is a summary, not a dump — the session log never goes
    into the comment; the issue holds the story, the PR holds the
@@ -295,10 +302,13 @@ only when neither exists falls back to inferring the goal from that
 repo's README + AGENTS.md (factory's goal for factory, the game's goal
 for second-velocity), never a hardcoded factory goal:
 
-- makes sense against the goal → a new agent-task-template issue in the
-  same repo with `needs-triage` only, marked as coming from the PO
-  review of #N, one line on what it is and why it fits the goal;
-  search-first dedup, max 3 per task;
+- makes sense against the goal → one line in the PR body's
+  `Observations` section: what it is, why it fits the goal, and why
+  it was not filed. Only when it also clears the filing bar and the
+  session-wide budget still has room does it file: a new
+  agent-task-template issue in the same repo with `needs-triage`
+  only, marked as coming from the PO review of #N, one line on what
+  it is and why it fits the goal; search-first dedup;
 - doesn't make sense → dropped, with its one-line reason kept in the
   summary comment's PO section.
 
