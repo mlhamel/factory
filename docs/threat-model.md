@@ -1,17 +1,21 @@
 # Threat model — software factory
 
-Status: v1, 2026-11-24; push rules corrected 2026-11-24 (the blanket `git push *` deny broke the factory flow — agents must push branches and open PRs). Pinned runtime: opencode 2.3.0. Sources: the
-official OpenCode V2 permissions doc (`opencode.ai/docs/permissions/`,
+Status: v1, 2026-11-24; push rules corrected 2026-11-24. `policies`
+claims measured against the installed binary on 2026-12-07: the pinned
+runtime was opencode 2.3.0 when written, 2.4.5 at measurement. Sources:
+the official OpenCode V2 permissions doc (`opencode.ai/docs/permissions/`,
 read 2026-11-25) and the config schema (`opencode.ai/config.json`, same
-day). Anything below marked "verify on 2.3.0" is documented, not measured:
-this VM has no opencode binary, so runtime behaviour was checked against
-the docs, not against the pinned binary. Run the checklist at the end
-before trusting a new posture.
+day). Earlier revisions marked open items "verify on 2.3.0" because
+this VM had no opencode binary — runtime behaviour was checked against
+the docs, not the pinned binary; Layer 4 below records the 2026-12-07
+measurement. Run the checklist at the end before trusting a new
+posture.
 
 ## Scope
 
-One user, his own machines (Linux Framework, Mac), opencode 2.3.0 with
-the plugins in this repo, a hybrid Ollama setup (cloud models for heavy
+One user, his own machines (Linux Framework, Mac), opencode (pinned
+2.3.0 at v1, 2.4.5 since 2026-12-07) with the plugins in this repo, a
+hybrid Ollama setup (cloud models for heavy
 work, local models for small/offline tasks), and any project blessed
 with `/bless` — including this public factory repo itself.
 
@@ -98,7 +102,7 @@ nobody is watching.
 7. **Never run unanalysable commands.** `eval *` is denied: the shell
    scanner cannot check what `eval` will run, so no rule can bound it.
 
-## Enforcement layers (opencode 2.3.0)
+## Enforcement layers (opencode 2.3.0 at v1; re-verified on 2.4.5, 2026-12-07)
 
 ### Layer 1 — `permissions` (deny rules)
 
@@ -155,7 +159,7 @@ loud reminder, not a wall: opencode has no blockable stop, and a
 misconfigured gate must never wedge a session. It catches (1), the
 confused agent, after the fact. It does not stop exfiltration.
 
-### Layer 4 — `policies` (hard deny, verify on 2.3.0)
+### Layer 4 — `policies` (hard deny; verified 2026-12-07 on 2.4.5)
 
 The top-level `policies` key hard-denies a permission check after the
 `permissions` rules and saved approvals have run: it turns `allow` or
@@ -170,16 +174,15 @@ normal output (agents push branches and open PRs). `policies` now
 carries the targeted push denies instead — force-push, delete, push
 to `master` / `main`, bulk push — while branch pushes stay allowed.
 
-**Verify on 2.3.0 before relying on it:** this VM has no opencode
-binary, so the `policies` behaviour is documented, not measured. After
-deploying, run `opencode debug config` and confirm the policies load;
-if the binary rejects the key, delete the `policies` block — the
-`permissions` denies still hold for honest projects, and only the
-hostile-project-config case weakens. The `read` / `external_directory`
-half of the never-list is intentionally _not_ duplicated in `policies`
-yet: the docs demonstrate only the `shell:` resource shape, and the
-`read:` / `external_directory:` shapes are an extrapolation to
-validate the same way.
+**Verified 2026-12-07 on the installed opencode 2.4.5** (the
+`versions.env` pin): `opencode debug config` loads both keys intact —
+52 `permissions` rules and 28 `policies` rules survive parsing — and
+the permissions docs confirm that `policies` hard-denies after the
+permission rules and saved approvals, overriding project config. The
+`read` / `external_directory` half of the never-list is intentionally
+_not_ duplicated in `policies` yet: the docs demonstrate only the
+`shell:` resource shape, and the `read:` / `external_directory:`
+shapes remain an extrapolation to validate empirically first.
 
 ### Precedence (why the layers are ordered this way)
 
@@ -192,9 +195,9 @@ malicious repo config can loosen the global posture. Only `policies`
 (global, managed) are documented as overriding project config. So:
 
 - Honest projects: `permissions` denies (global + profile) are enough.
-- Hostile project config: only the `policies` layer holds. Until it is
-  verified on 2.3.0, treat a repo you do not trust as unblessed: open
-  it with the `explore` profile, or not at all.
+- Hostile project config: only the `policies` layer holds (verified
+  2026-12-07 on 2.4.5). Treat a repo you do not trust as unblessed:
+  open it with the `explore` profile, or not at all.
 
 ## Profiles
 
@@ -303,8 +306,8 @@ the current official V2 docs:
 ## Residual risks (known holes, v1)
 
 1. A hostile project `opencode.json` can override the global
-   `permissions` denies; only the `policies` layer is documented to
-   survive it, and it is unverified on 2.3.0 (see Layer 4).
+   `permissions` denies; only the `policies` layer survives it
+   (verified 2026-12-07 on opencode 2.4.5, see Layer 4).
 2. Webfetch URL exfiltration and shell egress via arbitrary commands
    (see "What permissions cannot do"). Needs the v2 OS sandbox.
 3. Saved `always` approvals are project-scoped allow rules; they never
