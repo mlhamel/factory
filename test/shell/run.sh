@@ -4156,6 +4156,12 @@ case_queue_list_graphql_timelines() {
   claim_out="$(gh api graphql -f query='{ repository(owner: "mlhamel/factory", name: "factory") { issues(labels: ["agent-ready"], states: [OPEN], first: 100, orderBy: { field: CREATED_AT, direction: ASC }) { nodes { number } } } }' --jq '.data.repository.issues.nodes[0].number // empty')"
   printf '%s\n' "${claim_out}" > "${CASE_HOME}/claim.out"
   check_contains "${CASE_HOME}/claim.out" "45" "the claim-flow issues(labels:) call still falls through the graphql dispatch"
+
+  # #504: the stub refuses a GitHub-rejected document instead of replaying
+  # a fixture — the #496 truncation class exits 4 with the reject line.
+  gh api graphql -f query="${timeline_query%%nodes*}" > "${CASE_HOME}/gql-truncated.out" 2> "${CASE_HOME}/gql-truncated.err"
+  check_rc_nonzero "$?" "a truncated graphql document is refused, not replayed"
+  check_contains "${CASE_HOME}/gql-truncated.err" "gh: graphql query rejected: " "the refusal names the validation reason on stderr"
   finish_case
 }
 

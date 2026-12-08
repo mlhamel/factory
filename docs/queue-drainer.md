@@ -172,7 +172,11 @@ loginctl enable-linger <user>` — the install prints the reminder).
    plus the dedicated worktree its session runs in; a slot is held
    from the claim until the session's verify is done. A pass that
    launched a review session skips the pickup — one session launch
-   per pass, the next tick picks the queue back up.
+   per pass, the next tick picks the queue back up. Drain passes
+   claim only the first `QUEUE_MAX_PARALLEL - 1` slots; the highest
+   slot stays reserved for the respond signals, so a drain pass can
+   never occupy all the slots. At `QUEUE_MAX_PARALLEL=1` nothing is
+   reserved and the pass keeps the whole single slot.
 7. Pickup + claim per slot: the oldest `agent-ready` issue (by
    `createdAt`, capped at the 100 most recent — a longer queue is a
    triage problem) is claimed for each free slot, oldest first:
@@ -209,8 +213,11 @@ loginctl enable-linger <user>` — the install prints the reminder).
    the dated topic branch, plan first,
    tests + linter, with the change review launched parallel to it and
    the first commit held for its verdict (the drainer prompt,
-   "Review runs parallel to verification"),
-   check off each acceptance criterion in the issue as
+   "Review runs parallel to verification"), then, once the verdict
+   is green, the WIP is persisted immediately — a commit on the
+   dated branch, pushed — before any long-running background step
+   (the drainer prompt, "Persist WIP the moment the verdict is
+   green"), check off each acceptance criterion in the issue as
    it is implemented and verified, PR with `Closes #N`, then ONE comment on
    the issue carrying the PR URL and a short summary of the work —
    per-criterion changes, main files, decisions, verification,
@@ -311,6 +318,15 @@ cannot wedge a slot.
   the old one-at-a-time behavior, and anything invalid falls back to 2.
   Issues are claimed oldest-first up to the cap, all under the
   pass lock, before any session starts.
+- One slot always stays free for the respond signals (conflicts,
+  CI failures, new human reviews): drain passes claim at most
+  `QUEUE_MAX_PARALLEL - 1` slots and signal sessions take the
+  reserved highest slot first, falling back to a free drain slot.
+  At `QUEUE_MAX_PARALLEL=1` the reservation is off — the single
+  slot is shared, and a signal waits for the next pass. When a
+  signal has no free slot at all, the tick says which PR it held
+  back, so the line names the PR:
+  `queue: respond: no free slot for PR #N — the next pass retries`
 - Review sessions and resume sessions go through the same slots: a
   review pass takes one slot, runs its session in a worktree of the
   PR head branch (falling back to a detached checkout of

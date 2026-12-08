@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -100,11 +101,66 @@ func parseConflictWatermark(val string) (sha string, done int, exhausted bool) {
 	return sha, done, exhausted
 }
 
+// Fresh caps for the per-PR review-inputs fetch (#502), superseding the
+// REST pagination caps of #496/#497. Worst case the traversal visits
+// 50 review + 50×50 thread-comment + 50 conversation = 2600 objects
+// per pull request.
 const (
-	jqReviewRows        = `.[] | [(.submitted_at // ""), "review", (.id|tostring), (.user.login // ""), "", "", (.body // "")] | @tsv`
-	jqReviewCommentRows = `.[] | [(.created_at // ""), "review-comment", (.id|tostring), (.user.login // ""), (.path // ""), ((.line // .original_line // 0)|tostring), (.body // "")] | @tsv`
-	jqConversationRows  = `.[] | [(.created_at // ""), "conversation", (.id|tostring), (.user.login // ""), "", "", (.body // "")] | @tsv`
+	prReviewReviews      = 50
+	prReviewThreads      = 50
+	prReviewThreadCmts   = 50
+	prReviewConversation = 50
 )
+
+// prReviewInputsQuery fetches one pull request's reviews, review-thread
+// comments and conversation comments in a single graphql document — one
+// gh round-trip per PR instead of three paginated REST calls. Inline
+// comments not attached to a review live on reviewThreads, so thread
+// comments — not reviews' nested comments — are the comment source.
+func prReviewInputsQuery(repo, pr string) string {
+	owner, name, _ := strings.Cut(repo, "/")
+	return fmt.Sprintf(
+		`{ repository(owner: %s, name: %s) { pullRequest(number: %s) { reviews(last: %d) { nodes { databaseId submittedAt body author { login } } } reviewThreads(last: %d) { nodes { comments(last: %d) { nodes { databaseId createdAt body path line originalLine author { login } } } } } comments(last: %d) { nodes { databaseId createdAt body author { login } } } } } }`,
+		strconv.Quote(owner), strconv.Quote(name), pr,
+		prReviewReviews, prReviewThreads, prReviewThreadCmts, prReviewConversation,
+	)
+}
+
+type prReviewGqlResp struct {
+	Errors []struct {
+		Message string `json:"message"`
+	} `json:"errors"`
+	Data struct {
+		Repository *struct {
+			PullRequest *prReviewGqlPull `json:"pullRequest"`
+		} `json:"repository"`
+	} `json:"data"`
+}
+
+type prReviewGqlReview struct {
+	DatabaseId  int            `json:"databaseId"`
+	SubmittedAt string         `json:"submittedAt"`
+	Body        string         `json:"body"`
+	Author      statusGqlLogin `json:"author"`
+}
+
+type prReviewGqlThread struct {
+	Comments struct {
+		Nodes []statusGqlReviewComment `json:"nodes"`
+	} `json:"comments"`
+}
+
+type prReviewGqlPull struct {
+	Reviews struct {
+		Nodes []prReviewGqlReview `json:"nodes"`
+	} `json:"reviews"`
+	ReviewThreads struct {
+		Nodes []prReviewGqlThread `json:"nodes"`
+	} `json:"reviewThreads"`
+	Comments struct {
+		Nodes []statusGqlIssueComment `json:"nodes"`
+	} `json:"comments"`
+}
 
 func prReviewInputs(e *Env, repo, pr string) string {
 	out, _ := prReviewInputsErr(e, repo, pr)
@@ -112,22 +168,53 @@ func prReviewInputs(e *Env, repo, pr string) string {
 }
 
 func prReviewInputsErr(e *Env, repo, pr string) (string, error) {
+	out, err := GhApp(e, "api", "graphql", "-f", "query="+prReviewInputsQuery(repo, pr))
+	if err != nil {
+		return "", err
+	}
+	var resp prReviewGqlResp
+	if err := json.Unmarshal([]byte(out), &resp); err != nil {
+		return "", err
+	}
+	if len(resp.Errors) > 0 || resp.Data.Repository == nil || resp.Data.Repository.PullRequest == nil {
+		if len(resp.Errors) > 0 {
+			return "", fmt.Errorf("pr review inputs: %s", resp.Errors[0].Message)
+		}
+		return "", fmt.Errorf("pr review inputs: no pull request %s in %s", pr, repo)
+	}
+	return prReviewTsv(resp.Data.Repository.PullRequest), nil
+}
+
+// prReviewTsv hydrates the graphql response into the same escaped TSV
+// stream the REST jq filters produced: reviews, then review comments,
+// then conversation, one block per non-empty kind.
+func prReviewTsv(pr *prReviewGqlPull) string {
+	var reviews, reviewComments, conversation []string
+	for _, r := range pr.Reviews.Nodes {
+		reviews = append(reviews, tsvLine(
+			r.SubmittedAt, "review", strconv.Itoa(r.DatabaseId),
+			r.Author.Login, "", "", r.Body,
+		))
+	}
+	for _, t := range pr.ReviewThreads.Nodes {
+		for _, c := range t.Comments.Nodes {
+			reviewComments = append(reviewComments, tsvLine(
+				c.CreatedAt, "review-comment", strconv.Itoa(c.DatabaseId),
+				c.Author.Login, c.Path, reviewCommentLine(c), c.Body,
+			))
+		}
+	}
+	for _, c := range pr.Comments.Nodes {
+		conversation = append(conversation, tsvLine(
+			c.CreatedAt, "conversation", strconv.Itoa(c.DatabaseId),
+			c.Author.Login, "", "", c.Body,
+		))
+	}
 	var b strings.Builder
-	calls := []struct{ path, jq string }{
-		{"pulls/" + pr + "/reviews", jqReviewRows},
-		{"pulls/" + pr + "/comments", jqReviewCommentRows},
-		{"issues/" + pr + "/comments", jqConversationRows},
-	}
-	for _, call := range calls {
-		out, err := GhApp(e, "api", "repos/"+repo+"/"+call.path, "--paginate", "--jq", call.jq)
-		if err != nil {
-			return "", err
-		}
-		if out != "" {
-			b.WriteString(out + "\n")
-		}
-	}
-	return b.String(), nil
+	appendJqBlock(&b, reviews)
+	appendJqBlock(&b, reviewComments)
+	appendJqBlock(&b, conversation)
+	return b.String()
 }
 
 func tsvRow(line string) []string {
@@ -327,7 +414,7 @@ type reviewTask struct {
 }
 
 func takeAnySlot(e *Env) (*os.File, int, error) {
-	taker := &slotTaker{e: e, max: e.effectiveMaxParallel(), busy: map[int]bool{}}
+	taker := &slotTaker{e: e, order: respondSlotOrder(e.effectiveMaxParallel()), busy: map[int]bool{}}
 	return taker.take()
 }
 

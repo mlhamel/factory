@@ -83,6 +83,40 @@ The recipe lives in `opencode/skills/packaging/SKILL.md`, section
 issue #154 / PR #156, session 2026-12-03, branch
 `fix/changelog-fold-prettier-2026-12-03`.
 
+## CI reads: checks and commit statuses (issue #344)
+
+Queue sessions that tick a "green in CI" acceptance box have to observe
+the PR's CI: `gh pr checks <n>` reads the check runs and the combined
+statuses of the head commit (REST `/commits/<sha>/check-runs`,
+`/check-suites` and `/status`, plus the GraphQL `statusCheckRollup`).
+Tokens minted by `gh-app-token` can only carry permissions the App
+installation already has — minting never adds scopes — so the CI reads
+must be granted on the App itself, by the owner (human step, once):
+
+1. App settings → Permissions & events → Repository permissions: set
+   **Checks** to Read-only and **Commit statuses** to Read-only.
+   `actions: read` is deliberately not granted: `gh pr checks` only
+   calls the Checks and Status APIs, so it is not needed and stays out
+   under least privilege.
+2. Accept the pending permission change for the installation when
+   GitHub's UI asks, then verify on a PR whose checks are still
+   running or pending:
+
+```bash
+gh-app-token gh pr checks <n> --repo <owner>/<repo>
+gh-app-token gh api repos/<owner>/<repo>/commits/<head-sha>/status
+```
+
+Both must list CI status where they previously 403'ed with
+"Resource not accessible by integration" (pre-grant state reproduced
+2026-12-07 on second-velocity PR #76: all three REST reads and the
+GraphQL rollup returned 403). Tokens minted after the grant carry the
+new scopes automatically — nothing to reinstall or re-wire.
+
+Until the grant lands, the flow is owner-only: a queue session leaves
+CI acceptance boxes unticked and says so, and a session that observes
+these 403s points the owner here instead of guessing.
+
 ## Verify
 
 ```bash
@@ -99,7 +133,8 @@ The private key is the only long-lived credential. It lives only in
 `~/.config/openhands/github-app.pem` (mode 600), never in the repo, never
 in a log, and tokens are minted on demand and never persisted. The App
 has the minimum permissions — repository `contents: write` and
-`pull_requests: write` only — and is installed on selected repos, never
+`pull_requests: write`, plus the read-only CI reads of issue #344
+(see "CI reads" below) — and is installed on selected repos, never
 "all repositories".
 
 - **Branch protection** is the guardrail that bounds the agent to
@@ -128,6 +163,10 @@ has the minimum permissions — repository `contents: write` and
 - `gh is not installed` — install it, then re-run `make gh-app-install`.
 - `token cannot reach <owner>/<repo>` — the App is not installed on that
   repo; install it on selected repos in the App's GitHub settings.
+- `gh pr checks` or commit-status reads return 403 "Resource not
+  accessible by integration" — the App instance lacks the CI-read
+  permissions; the owner grants Checks: Read-only and Commit statuses:
+  Read-only (see "CI reads" above).
 - `git push` prompts for a username — the credential helper is not wired;
   re-run `make gh-app-install` (or check `make status`, `github app` row).
 

@@ -234,6 +234,8 @@ func TestRunPromptCarriesReflection(t *testing.T) {
 		"and the session-wide budget still has room",
 		"Search the open issues first",
 		"a session with nothing to report writes one line saying so",
+		"Search the open issues first",
+		"a drainer session may file at most one discovery issue and at most one friction issue",
 		"a reflection section — the went-well and friction lists",
 		"never delays removing agent-working and adding agent-done",
 		// ...and the PO review that follows it, in the same wrap-up.
@@ -1149,6 +1151,7 @@ func TestRunVerboseStreamsSingleSession(t *testing.T) {
 func TestRunVerboseKeepsParallelSessionsUnstreamed(t *testing.T) {
 	pathDir, data := drainSetup(t)
 	drainQueue2(t, data, drainPRURL)
+	t.Setenv("QUEUE_MAX_PARALLEL", "3")
 	e := drainEnv(t, pathDir)
 	e.Verbose = true
 	var progress bytes.Buffer

@@ -3,6 +3,7 @@ package queue
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -66,7 +67,7 @@ func TestRunParallelSessionsOverlap(t *testing.T) {
 	markers := filepath.Join(pathDir, "markers")
 	stubOpencodeMarkers(t, pathDir, markers)
 	t.Setenv("STUB_OPENCODE_SLEEP", "1")
-	t.Setenv("QUEUE_MAX_PARALLEL", "2")
+	t.Setenv("QUEUE_MAX_PARALLEL", "3")
 	e := drainEnv(t, pathDir)
 	out, err := Run(e)
 	if err != nil {
@@ -201,6 +202,7 @@ func slotDirExistsAt(t *testing.T, dir string) bool {
 func TestRunSlotExhaustionExternalHolder(t *testing.T) {
 	pathDir, data := drainSetup(t)
 	drainQueue2(t, data, drainPRURL)
+	t.Setenv("QUEUE_MAX_PARALLEL", "3")
 	e := drainEnv(t, pathDir)
 	holdSlotLock(t, e, 0)
 	out, err := Run(e)
@@ -221,6 +223,9 @@ func TestRunSlotExhaustionExternalHolder(t *testing.T) {
 	}
 	if slotDirExists(t, e, 1) {
 		t.Fatal("slot-1 worktree was not removed after the pass")
+	}
+	if slotDirExists(t, e, 2) {
+		t.Fatal("the drain pass must not claim the reserved slot-2")
 	}
 	if !containsWholeLine(out, "queue: issue #42 done: "+drainPRURL) {
 		t.Fatalf("want the done line, got:\n%s", out)
@@ -371,5 +376,76 @@ func TestRunFailedSessionWorktreeRemoved(t *testing.T) {
 	add, remove := strings.Index(gitLog, "worktree add"), strings.Index(gitLog, "worktree remove")
 	if add < 0 || remove < 0 || remove < add {
 		t.Fatalf("want the worktree added then removed, git log:\n%s", gitLog)
+	}
+}
+
+func TestRunDrainLeavesTheRespondSlotFree(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue2(t, data, drainPRURL)
+	e := drainEnv(t, pathDir)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !containsWholeLine(out, "queue: draining issue #42") {
+		t.Fatalf("want issue #42 on the drain slot, got:\n%s", out)
+	}
+	if containsWholeLine(out, "queue: draining issue #43") {
+		t.Fatalf("issue #43 must wait behind the reserved slot, got:\n%s", out)
+	}
+	if !containsWholeLine(out, "queue: no free slot — skipping new issue pickup until the next pass") {
+		t.Fatalf("want the slot-exhaustion line, got:\n%s", out)
+	}
+	if slotDirExists(t, e, 1) {
+		t.Fatal("the drain pass must not claim the reserved slot-1")
+	}
+	if slotDirExists(t, e, 0) {
+		t.Fatal("slot-0 worktree was not removed after the pass")
+	}
+	gitLog, err := envLog(t, "GIT_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(gitLog, "slot-0") || strings.Contains(gitLog, "slot-1") {
+		t.Fatalf("the session must run on slot-0, git log:\n%s", gitLog)
+	}
+	claimed, err := envLog(t, "GH_STUB_CLAIMED")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claimed != "42\n" {
+		t.Fatalf("want only issue #42 claimed, got %q", claimed)
+	}
+}
+
+func TestDrainSlotMaxReservesOneSlot(t *testing.T) {
+	for in, want := range map[string]int{
+		"":     1,
+		"junk": 1,
+		"1":    1,
+		"2":    1,
+		"3":    2,
+		"99":   98,
+	} {
+		e := &Env{MaxParallel: in}
+		if got := drainSlotMax(e); got != want {
+			t.Errorf("drainSlotMax(%q) = %d, want %d", in, got, want)
+		}
+	}
+}
+
+func TestRespondSlotOrderPutsTheReservedSlotFirst(t *testing.T) {
+	for _, c := range []struct {
+		max  int
+		want []int
+	}{
+		{1, []int{0}},
+		{2, []int{1, 0}},
+		{3, []int{2, 0, 1}},
+	} {
+		got := respondSlotOrder(c.max)
+		if !slices.Equal(got, c.want) {
+			t.Errorf("respondSlotOrder(%d) = %v, want %v", c.max, got, c.want)
+		}
 	}
 }
