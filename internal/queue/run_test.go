@@ -873,8 +873,53 @@ func TestRebaseE2EConflict(t *testing.T) {
 	t.Setenv("GH_STUB_QUEUE_PRS", "7\tagent-42\tCloses #42")
 	writeStubData(t, data, "numbers-agent-done", "42\n")
 	out := e2ePass(t, clone, pathDir)
-	if !strings.Contains(out, "conflicts rebasing PR #7 (agent-42) — handing issue #42 to needs-human") {
+	if !strings.Contains(out, "conflicts rebasing PR #7 (agent-42) — issue #42 stays agent-done") {
 		t.Fatalf("want the conflict line, got:\n%s", out)
+	}
+	log, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(log, "--remove-label") {
+		t.Errorf("the sweep must not relabel the issue, gh log:\n%s", log)
+	}
+	for _, want := range []string{"issue comment 42", "pr comment 7"} {
+		if !strings.Contains(log, want) {
+			t.Errorf("want %q in the gh log:\n%s", want, log)
+		}
+	}
+	for _, gone := range []string{"rebase the branch by hand", "was relabeled"} {
+		if strings.Contains(log, gone) {
+			t.Errorf("conflict wording must not say %q, gh log:\n%s", gone, log)
+		}
+	}
+}
+
+func TestRebaseE2EConflictNoticeDedupe(t *testing.T) {
+	clone, pathDir, data := e2eSetup(t)
+	e2eBranchAgent(t, clone, true)
+	file := filepath.Join(clone, "file.txt")
+	if err := os.WriteFile(file, []byte("master\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, "-C", clone, "add", "file.txt")
+	runGit(t, "-C", clone, "commit", "-m", "master advances")
+	runGit(t, "-C", clone, "push", "origin", "master")
+	runGit(t, "-C", clone, "fetch", "origin")
+	t.Setenv("GH_STUB_QUEUE_PRS", "7\tagent-42\tCloses #42")
+	writeStubData(t, data, "numbers-agent-done", "42\n")
+	t.Setenv("GH_STUB_PR_LAST_COMMENT",
+		"The drainer's rebase onto the latest master hit conflicts in: file.txt. The conflict session will resolve them and push this branch.")
+	out := e2ePass(t, clone, pathDir)
+	if !strings.Contains(out, "the PR already carries the conflict notice — skipping the repeat") {
+		t.Fatalf("want the dedupe line, got:\n%s", out)
+	}
+	log, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(log, "issue comment 42") || strings.Contains(log, "pr comment 7") {
+		t.Errorf("the repeat must not post the conflict notice again, gh log:\n%s", log)
 	}
 }
 

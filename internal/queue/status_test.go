@@ -639,6 +639,7 @@ func TestStatusWithPrLines(t *testing.T) {
 
 	e := drainEnv(t, pathDir)
 	e.BotUser = "mlhamel-openhands-agent[bot]"
+	t.Setenv("GH_STUB_PR_BOT_USER", "app/mlhamel-openhands-agent")
 	e.ReviewStateFile = filepath.Join(pathDir, "review-state.json")
 	writeReviewState(t, e.ReviewStateFile, "7", "2026-12-02T09:00:00Z")
 	original, err := os.ReadFile(e.ReviewStateFile)

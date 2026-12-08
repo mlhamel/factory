@@ -79,13 +79,20 @@ func rebaseOpenPrs(e *Env, repo string) string {
 			}
 			runOut("git", "-C", wt, "rebase", "--abort")
 			cleanupRebaseWorktree(e, wt)
-			b.WriteString(fmt.Sprintf("queue: pr rebase: conflicts rebasing PR #%s (%s) — handing issue #%s to %s: %s\n", num, branch, issue, e.Labels.NeedsHuman, conflicts))
-			GhApp(e, "issue", "comment", issue, "--repo", repo,
-				"--body", fmt.Sprintf("The queue drainer tried to rebase %s onto the latest %s and hit conflicts in: %s. The issue is now labeled %s — rebase the branch by hand, resolve the conflicts, and re-run the tests before reopening the review.", branch, e.EffectiveDefaultBranch(), conflicts, e.Labels.NeedsHuman))
-			GhApp(e, "pr", "comment", num, "--repo", repo,
-				"--body", fmt.Sprintf("The drainer's rebase onto the latest %s hit conflicts in: %s. The linked issue was relabeled %s.", e.EffectiveDefaultBranch(), conflicts, e.Labels.NeedsHuman))
-			if err := RelabelIssue(e, repo, issue, e.Labels.NeedsHuman, e.Labels.Done); err != nil {
-				b.WriteString(fmt.Sprintf("queue: pr rebase: WARNING could not relabel issue #%s to %s — the pass continues\n", issue, e.Labels.NeedsHuman))
+			// #469: the issue stays agent-done so the next pass claims
+			// the conflicted PR and hands it to the conflict session —
+			// only exhausted conflict attempts park an issue on a human.
+			// The sweep runs every five minutes, so the second sighting
+			// of the same conflict (the PR notice is still the newest PR
+			// comment) says nothing new and stays silent.
+			prNotice := fmt.Sprintf("The drainer's rebase onto the latest %s hit conflicts in: %s. The conflict session will resolve them and push this branch.", e.EffectiveDefaultBranch(), conflicts)
+			if last := strings.TrimSpace(GhQuery(e, "pr", "view", num, "--repo", repo, "--json", "comments", "--jq", `.comments[-1].body // ""`)); last == prNotice {
+				b.WriteString(fmt.Sprintf("queue: pr rebase: conflicts rebasing PR #%s (%s) — the PR already carries the conflict notice — skipping the repeat\n", num, branch))
+			} else {
+				b.WriteString(fmt.Sprintf("queue: pr rebase: conflicts rebasing PR #%s (%s) — issue #%s stays %s for the conflict session: %s\n", num, branch, issue, e.Labels.Done, conflicts))
+				GhApp(e, "issue", "comment", issue, "--repo", repo,
+					"--body", fmt.Sprintf("The queue drainer tried to rebase %s onto the latest %s and hit conflicts in: %s. The issue keeps its %s label and the next pass opens a conflict session that resolves the conflicts, pushes the branch, and resumes the review — nothing is needed from a human unless the drainer exhausts its conflict attempts.", branch, e.EffectiveDefaultBranch(), conflicts, e.Labels.Done))
+				GhApp(e, "pr", "comment", num, "--repo", repo, "--body", prNotice)
 			}
 			continue
 		}

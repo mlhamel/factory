@@ -143,9 +143,14 @@ loginctl enable-linger <user>` — the install prints the reminder).
    the SHA seen at fetch time — a branch that moved underneath fails
    the push instead of being clobbered. Branches of issues still
    `agent-working` are left alone and PRs that link no issue are
-   skipped. A rebase that hits conflicts aborts, relabels the issue
-   `needs-human`, and comments the conflicting files on the issue and
-   the PR. The sweep only warns and never fails the pass.
+   skipped. A rebase that hits conflicts aborts and comments the
+   conflicting files on the issue and the PR, and that is all: the
+   issue keeps `agent-done` so the next pass claims the PR and hands
+   it to the conflict session, which resolves, pushes and resumes the
+   review — only the conflict session's settle (its attempt budget
+   spent) can still park needs-human. The notice is posted once: while
+   the PR's newest comment is still the notice, a repeat sighting
+   stays silent. The sweep only warns and never fails the pass.
 4. Reap sweep: every `agent-working` issue is checked for signs of
    life — a session process running for it, or a session log touched
    inside the stale threshold. A claim with neither is relabeled
@@ -362,8 +367,9 @@ pass looks at the open queue PRs (open PRs authored by the bot) for
 - conversation comments on the PR
   (`gh api repos/…/issues/<N>/comments`, paginated).
 
-Anything authored by the bot itself (`mlhamel-openhands-agent[bot]`,
-override with `QUEUE_BOT_USER`) is the agent's own chatter and
+Anything authored by the bot itself — any rendering of
+`QUEUE_BOT_USER` (default `mlhamel-factory-agent[bot]`): `app/…`,
+bare, or `[bot]`-suffixed — is the agent's own chatter and
 never triggers a run. A per-PR watermark — the timestamp of the newest
 processed comment, stored in
 `~/.local/share/factory/queue/<owner--repo>/review-state.json`
@@ -753,7 +759,7 @@ starts.
 | `QUEUE_CI_STATE_FILE`                               | `<state root>/ci-state.json`                                            | per-PR+head-SHA watermark so one head gets one CI-fix launch                                                                                              |
 | `QUEUE_SIGNALS`                                     | `conflicts,ci,reviews`                                                  | csv of signals `respond` reacts to, in tick order (unset/empty = all; an unknown token dies at startup)                                                   |
 | `QUEUE_WATCH_SECONDS`                               | `60`                                                                    | responder pass cadence in seconds; values under 10 fall back to 60 (the retired `QUEUE_REVIEW_WATCH_SECONDS` reads)                                       |
-| `QUEUE_BOT_USER`                                    | `mlhamel-openhands-agent[bot]`                                          | the login whose comments are never review input (shared default, not per-repo)                                                                            |
+| `QUEUE_BOT_USER`                                    | `mlhamel-factory-agent[bot]`                                            | the login whose renderings are never review input (`app/` prefix, bare or `[bot]` suffix all count; shared default, not per-repo)                         |
 | `QUEUE_GH_APP_TOKEN`                                | `~/.local/bin/gh-app-token`                                             | the App helper                                                                                                                                            |
 | `QUEUE_REAP_STALE_MINUTES`                          | `120`                                                                   | minutes of session-log silence (or claim-comment age) before a claim counts as stuck                                                                      |
 

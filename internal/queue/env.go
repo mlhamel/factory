@@ -303,13 +303,35 @@ func WithTarget(repo, dir string) *Env {
 	return newEnv(repo, dir)
 }
 
+// A bot identity renders differently per GitHub surface: `gh pr list
+// --json author` gives `app/mlhamel-factory-agent`, REST comments give
+// `mlhamel-factory-agent[bot]` and plain comments the bare login (live
+// probes in #469). normalizeLogin folds the optional `app/` prefix,
+// `[bot]` suffix and case away so all renderings compare equal.
+func normalizeLogin(login string) string {
+	login = strings.ToLower(strings.TrimSpace(login))
+	login = strings.TrimPrefix(login, "app/")
+	login = strings.TrimSuffix(login, "[bot]")
+	return login
+}
+
+// botUserMatches reports whether login belongs to the bot user modulo
+// the rendering differences normalizeLogin folds away. An empty side
+// never matches, so an unset bot user filters nothing.
+func botUserMatches(login, botUser string) bool {
+	if login == "" || botUser == "" {
+		return false
+	}
+	return normalizeLogin(login) == normalizeLogin(botUser)
+}
+
 func newEnv(repo, repoDir string) *Env {
 	home := Home()
 	root, slug := newStateRoot(repo, repoDir)
 	logDir := pathMaybeHome(os.Getenv("QUEUE_LOG_DIR"), filepath.Join(root, "logs"))
 	botUser := os.Getenv("QUEUE_BOT_USER")
 	if botUser == "" {
-		botUser = "mlhamel-openhands-agent[bot]"
+		botUser = "mlhamel-factory-agent[bot]"
 	}
 	return &Env{
 		Repo:                repo,

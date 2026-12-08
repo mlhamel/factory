@@ -146,6 +146,7 @@ func reviewQueryEnv(t *testing.T) (*Env, string) {
 	data := stubGhData(t)
 	e := drainEnv(t, pathDir)
 	e.BotUser = "mlhamel-openhands-agent[bot]"
+	t.Setenv("GH_STUB_PR_BOT_USER", "app/mlhamel-openhands-agent")
 	e.ReviewStateFile = filepath.Join(pathDir, "review-state.json")
 	return e, data
 }
@@ -186,6 +187,39 @@ func TestReviewFilterHuman(t *testing.T) {
 	want := "2026-12-01T10:00:00Z\treview-comment\t111\talice\tsrc/a.sh\t12\tRename the variable\n"
 	if got := reviewFilterHuman(in, "mlhamel-openhands-agent[bot]"); got != want {
 		t.Errorf("reviewFilterHuman:\n got %q\nwant %q", got, want)
+	}
+}
+
+func TestReviewFilterHumanAuthorFamily(t *testing.T) {
+	in := "2026-12-01T10:00:00Z\tconversation\t222\tapp/github-actions\t\t0\tDependabot bump\n" +
+		"2026-12-01T10:05:00Z\tconversation\t223\tapp/mlhamel-factory-agent\t\t0\tAnnounce\n" +
+		"2026-12-01T10:06:00Z\treview\t224\talice\t\t0\tHuman eyes\n" +
+		"2026-12-01T10:07:00Z\tconversation\t225\tmlhamel-factory-agent\t\t0\tBare login\n"
+	want := "2026-12-01T10:00:00Z\tconversation\t222\tapp/github-actions\t\t0\tDependabot bump\n" +
+		"2026-12-01T10:06:00Z\treview\t224\talice\t\t0\tHuman eyes\n"
+	if got := reviewFilterHuman(in, "mlhamel-factory-agent[bot]"); got != want {
+		t.Errorf("reviewFilterHuman:\n got %q\nwant %q", got, want)
+	}
+}
+
+func TestOpenQueuePrsAuthorFamily(t *testing.T) {
+	e, _ := reviewQueryEnv(t)
+	t.Setenv("GH_STUB_QUEUE_PR_AUTHORS",
+		"7\tapp/mlhamel-factory-agent\n"+
+			"8\tapp/github-actions\n"+
+			"9\tmlhamel-factory-agent[bot]\n"+
+			"10\tsomeone\n")
+	e.BotUser = "mlhamel-factory-agent[bot]"
+	got, err := openQueuePrs(e, "mlhamel/factory")
+	if err != nil {
+		t.Fatalf("openQueuePrs: %v", err)
+	}
+	if want := "7\n9"; got != want {
+		t.Errorf("openQueuePrs:\n got %q\nwant %q", got, want)
+	}
+	t.Setenv("GH_STUB_QUEUE_PR_AUTHORS", "8\tapp/github-actions\n10\tsomeone\n")
+	if got, err := openQueuePrs(e, "mlhamel/factory"); got != "" || err != nil {
+		t.Errorf("openQueuePrs(foreign authors) = (%q, %v), want empty", got, err)
 	}
 }
 
@@ -329,6 +363,7 @@ func reviewRunSetup(t *testing.T) (*Env, string) {
 	t.Setenv("STUB_OPENCODE_LOG", filepath.Join(pathDir, "opencode.log"))
 	e := drainEnv(t, pathDir)
 	e.BotUser = "mlhamel-openhands-agent[bot]"
+	t.Setenv("GH_STUB_PR_BOT_USER", "app/mlhamel-openhands-agent")
 	e.ReviewStateFile = filepath.Join(pathDir, "review-state.json")
 	return e, data
 }
