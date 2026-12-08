@@ -549,8 +549,11 @@ func TestReviewPassOnceNeedsHumanPrompt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(ghLog, "issue edit") {
-		t.Fatalf("the drainer itself must not relabel — relabeling is the session's job, gh log:\n%s", ghLog)
+	if strings.Contains(ghLog, "--add-label needs-human") {
+		t.Fatalf("the drainer must not do the soft needs-human flip — flipping to needs-human is the session's job here, gh log:\n%s", ghLog)
+	}
+	if !strings.Contains(ghLog, "gh issue edit 42 --repo mlhamel/factory --add-label agent-working") {
+		t.Fatalf("the launch no longer swaps the closing issue to agent-working (#406), gh log:\n%s", ghLog)
 	}
 	if got := reviewStateOf(t, e.ReviewStateFile); !strings.Contains(got, `"99": "2026-12-01T11:00:00Z"`) {
 		t.Errorf("the watermark did not advance to the unclear comment:\n%s", got)
