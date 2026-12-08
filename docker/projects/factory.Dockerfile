@@ -4,14 +4,14 @@
 # shared queue base image (issue #240 prototype, option B). Builds from the
 # repo root:
 #
-#   docker build -f docker/projects/factory.Dockerfile -t factory-queue-factory:2.4.4 .
+#   docker build -f docker/projects/factory.Dockerfile -t factory-queue-factory:2.4.5 .
 #
 # This layer adds only the toolchain this repo needs — the pinned Go toolchain
 # provisioned by the same go/install.sh + versions.env the host bootstrap uses,
 # so image and host pins never drift. Other projects keep their own thin layer
 # (docker/projects/<name>.Dockerfile) built FROM the same base.
 
-FROM factory-queue-base:2.4.4
+FROM factory-queue-base:2.4.5
 
 USER root
 

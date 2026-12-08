@@ -51,7 +51,7 @@ secs="${QUEUE_TIMEOUT_SECONDS:-3600}"
 cpus="${QUEUE_DOCKER_CPUS:-4}"
 memory="${QUEUE_DOCKER_MEMORY:-8g}"
 pids="${QUEUE_DOCKER_PIDS:-512}"
-image="${image:-${QUEUE_DOCKER_IMAGE:-factory-queue-factory:2.4.4}}"
+image="${image:-${QUEUE_DOCKER_IMAGE:-factory-queue-factory:2.4.5}}"
 netmode="${netmode:-${QUEUE_DOCKER_NETWORK:-bridge}}"
 case "$netmode" in
   bridge|host) ;;
