@@ -4106,6 +4106,52 @@ case_status_queue_skips() {
   finish_case
 }
 
+# --- queue list batched graphql timelines (#447) --------------------------------
+# The list path fetches each shown human/ready issue's label timeline with
+# ONE `gh api graphql` call carrying an i<N>: issue(number: N) alias per
+# issue, instead of per-row `gh api .../timeline --paginate`. The case
+# replays both call shapes against the very GhStubBody the Go tests embed
+# (#324: stubbed here, also tested there), asserting the per-issue envelope
+# and that the claim-flow issues(labels:) query still falls through the
+# dispatch.
+
+case_queue_list_graphql_timelines() {
+  new_case
+  awk '
+    !started && /^const GhStubBody = `/ { sub(/^const GhStubBody = `/,""); started=1 }
+    started {
+      line=$0
+      sub(/`$/, "", line)
+      print line
+      if (line != $0) exit
+    }
+  ' "${ROOT}/internal/testgh/testgh.go" > "${CASE_HOME}/gh-stub-body.sh"
+  { printf '#!/bin/sh\n'; cat "${CASE_HOME}/gh-stub-body.sh"; } > "${CASE_BIN}/gh"
+  chmod +x "${CASE_BIN}/gh"
+  mkdir -p "${CASE_HOME}/stub-data"
+  : > "${CASE_HOME}/stub-data/gqltimeline-43"
+  printf 'needs-human 2026-11-28T18:00:00Z\nneeds-human 2026-11-29T23:05:00Z\n' > "${CASE_HOME}/stub-data/gqltimeline-44"
+  printf 'agent-ready 2026-12-06T22:10:00Z\n' > "${CASE_HOME}/stub-data/gqltimeline-45"
+  printf '45\n' > "${CASE_HOME}/stub-data/rows-agent-ready"
+  export GH_STUB_DATA="${CASE_HOME}/stub-data"
+  export GH_STUB_LOG="${CASE_HOME}/gh-stub.log"
+
+  timeline_query='query{repository(owner:"mlhamel/factory",name:"factory"){i43: issue(number: 43) { labeled: timelineItems(last: 50, itemTypes: [LABELED_EVENT]) { nodes { createdAt label { name } } } }, i44: issue(number: 44) { labeled: timelineItems(last: 50, itemTypes: [LABELED_EVENT]) { nodes { createdAt label { name } } } }, i45: issue(number: 45) { labeled: timelineItems(last: 50, itemTypes: [LABELED_EVENT]) { nodes { createdAt label { name } } } } }}'
+  gh api graphql -f "query=${timeline_query}" > "${CASE_HOME}/gql-timelines.json"
+  local rc=$?
+  check_rc 0 "${rc}" "the graphql stub replays the batched timeline query"
+  check_contains "${CASE_HOME}/gql-timelines.json" '"i43":{"labeled":{"nodes":[]}}' "i43 with no fixture events folds to an empty nodes array"
+  check_contains "${CASE_HOME}/gql-timelines.json" '"i44":{"labeled":{"nodes":[{"createdAt":"2026-11-28T18:00:00Z","label":{"name":"needs-human"}},{"createdAt":"2026-11-29T23:05:00Z","label":{"name":"needs-human"}}]}}' "i44 folds both fixture events oldest-first"
+  check_contains "${CASE_HOME}/gql-timelines.json" '"i45":{"labeled":{"nodes":[{"createdAt":"2026-12-06T22:10:00Z","label":{"name":"agent-ready"}}]}}' "i45 folds its one agent-ready event"
+  check_contains "${GH_STUB_LOG}" "gh api graphql" "the stub log records the graphql call"
+  check_not_contains "${GH_STUB_LOG}" "/timeline" "no per-row REST timeline call is left in the shape"
+
+  claim_out="$(gh api graphql -f query='{ repository(owner: "mlhamel/factory", name: "factory") { issues(labels: ["agent-ready"], states: [OPEN], first: 100, orderBy: { field: CREATED_AT, direction: ASC }) { nodes { number } } } }' --jq '.data.repository.issues.nodes[0].number // empty')"
+  printf '%s\n' "${claim_out}" > "${CASE_HOME}/claim.out"
+  check_contains "${CASE_HOME}/claim.out" "45" "the claim-flow issues(labels:) call still falls through the graphql dispatch"
+  finish_case
+}
+
 # --- changelog fragments (opencode/changelog.sh aggregate) -------------------
 
 # cl_repo prints the path of a scratch git repo for the changelog fold.
@@ -4821,6 +4867,7 @@ run_case "sync-queue-heals-borked-respond" case_sync_queue_heals_borked_respond
 run_case "status-queue-active" case_status_queue_active
 run_case "status-queue-absent" case_status_queue_absent
 run_case "status-queue-skips" case_status_queue_skips
+run_case "queue-list-graphql-timelines" case_queue_list_graphql_timelines
 run_case "changelog-fold-and-remove" case_changelog_fold_and_remove
 run_case "changelog-date-order" case_changelog_date_order
 run_case "changelog-entry-order" case_changelog_entry_order

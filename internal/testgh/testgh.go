@@ -107,6 +107,37 @@ fi
 if [ "$1" = "api" ]; then
   case "$2" in
     graphql)
+      # The list path's batched timeline query (#447): one -f query=…
+      # carrying an i<N>: issue(number: N) alias per shown issue, and
+      # per-fixture 'label timestamp' lines in gqltimeline-<N>.
+      q=""
+      prev=""
+      for a in "$@"; do
+        case "$prev" in
+          -f) q="$a" ;;
+        esac
+        prev="$a"
+      done
+      if printf '%s' "$q" | grep -q 'issue(number:'; then
+        items=""
+        sep=""
+        for num in $(printf '%s\n' "$q" | grep -oE 'issue\(number: [0-9]+' | grep -oE '[0-9]+'); do
+          events="${GH_STUB_DATA:?}/gqltimeline-$num"
+          nodes=""
+          nsep=""
+          if [ -f "$events" ]; then
+            while IFS= read -r ev; do
+              [ -n "$ev" ] || continue
+              nodes="$nodes$nsep{\"createdAt\":\"${ev#* }\",\"label\":{\"name\":\"${ev%% *}\"}}"
+              nsep=","
+            done < "$events"
+          fi
+          items="$items$sep\"i$num\":{\"labeled\":{\"nodes\":[$nodes]}}"
+          sep=","
+        done
+        printf '{"data":{"repository":{%s}}}\n' "$items"
+        exit 0
+      fi
       src="${GH_STUB_DATA:?}/rows-agent-ready"
       if [ -n "${GH_STUB_CLAIMED:-}" ] && [ -f "$GH_STUB_CLAIMED" ]; then
         grep -Fxv -f "$GH_STUB_CLAIMED" "$src" > "$src.gql" 2>/dev/null || true
