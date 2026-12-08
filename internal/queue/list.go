@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"golang.org/x/sync/errgroup"
+
+	"github.com/mlhamel/factory/internal/theme"
 )
 
 type DieError struct {
@@ -117,13 +119,15 @@ func List(e *Env) (string, error) {
 	}
 	_ = g.Wait()
 	var b strings.Builder
-	fmt.Fprintf(&b, "queue list (%s)\n", repo)
+	p := e.HUD
+	fmt.Fprintf(&b, "queue list (%s%s%s)\n", p.Or, repo, p.Reset)
 	for si, section := range sections {
 		sectionStart := time.Now()
+		c := roleColor(p, section.role)
 		if len(rows[si]) == 0 {
-			b.WriteString(fmt.Sprintf("%s (0)\n  none\n", section.label))
+			b.WriteString(fmt.Sprintf("%s%s (0)\n  %snone%s\n", c, section.label, p.Fer, p.Reset))
 		} else {
-			fmt.Fprintf(&b, "%s (%d)\n", section.label, len(rows[si]))
+			fmt.Fprintf(&b, "%s%s (%d)\n", c, section.label, len(rows[si]))
 			for _, row := range rows[si] {
 				b.WriteString(row)
 			}
@@ -136,23 +140,50 @@ func List(e *Env) (string, error) {
 	return b.String(), nil
 }
 
+// roleColor picks a section label's color off the role: working wears
+// the accent (status.go counts working in Accent too), ready the gold,
+// done the polished laiton, human the brique alarm — the palette's own
+// roles, zero palette stays plain.
+func roleColor(p theme.Palette, role string) string {
+	switch role {
+	case "working":
+		return p.Accent
+	case "ready":
+		return p.Or
+	case "done":
+		return p.Laiton
+	case "human":
+		return p.Brique
+	}
+	return ""
+}
+
 func listRow(e *Env, repo, role, emoji string, issue ghIssue, timelines labeledSinceIndex) string {
 	n := strconv.Itoa(issue.Number)
 	logFile := newestLogInDir(e, n)
 	since := workingSince(e, n)
 	checked, total, ok := checkboxCounts(issue.Body)
 	prog := progressText(e, n, role, checked, total, ok)
+	p := e.HUD
+	logText := orEmpty(logFile, "-")
 	var b strings.Builder
-	fmt.Fprintf(&b, "  #%s %s\n", n, issue.Title)
+	fmt.Fprintf(&b, "  %s#%s%s %s\n", p.Bronze, n, p.Reset, issue.Title)
 	switch role {
 	case "working":
-		fmt.Fprintf(&b, "    %s since %s · %s · log %s\n", emoji, since, prog, orEmpty(logFile, "-"))
+		fmt.Fprintf(&b, "    %s since %s%s%s · %s%s%s · log %s%s%s\n",
+			emoji, p.Bronze, since, p.Reset, p.Fer, prog, p.Reset, p.Fer, logText, p.Reset)
 	case "done":
-		fmt.Fprintf(&b, "    %s since %s · done %s · %s · log %s\n", emoji, since, doneSince(e, repo, n), prog, orEmpty(logFile, "-"))
+		fmt.Fprintf(&b, "    %s since %s%s%s · done %s%s%s · %s%s%s · log %s%s%s\n",
+			emoji, p.Bronze, since, p.Reset, p.Bronze, doneSince(e, repo, n), p.Reset,
+			p.Fer, prog, p.Reset, p.Fer, logText, p.Reset)
 	case "human":
-		fmt.Fprintf(&b, "    %s since %s · broken %s · %s · log %s\n", emoji, since, listBrokenSince(e, timelines, n), prog, orEmpty(logFile, "-"))
+		fmt.Fprintf(&b, "    %s since %s%s%s · broken %s%s%s · %s%s%s · log %s%s%s\n",
+			emoji, p.Bronze, since, p.Reset, p.Bronze, listBrokenSince(e, timelines, n), p.Reset,
+			p.Fer, prog, p.Reset, p.Fer, logText, p.Reset)
 	case "ready":
-		fmt.Fprintf(&b, "    %s armed %s · %s · log %s\n", emoji, listReadySince(timelines, n, e.Labels.Ready), prog, orEmpty(logFile, "-"))
+		fmt.Fprintf(&b, "    %s armed %s%s%s · %s%s%s · log %s%s%s\n",
+			emoji, p.Bronze, listReadySince(timelines, n, e.Labels.Ready), p.Reset,
+			p.Fer, prog, p.Reset, p.Fer, logText, p.Reset)
 	}
 	return b.String()
 }
