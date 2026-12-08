@@ -179,6 +179,92 @@ func TestPRReviewInputsEmpty(t *testing.T) {
 	}
 }
 
+// The jq filters the REST path ran per pull request before #502
+// replaced them with one graphql round-trip; kept as the byte-equality
+// reference for prReviewInputsErr.
+const (
+	formerJqReviewRows        = `.[] | [(.submitted_at // ""), "review", (.id|tostring), (.user.login // ""), "", "", (.body // "")] | @tsv`
+	formerJqReviewCommentRows = `.[] | [(.created_at // ""), "review-comment", (.id|tostring), (.user.login // ""), (.path // ""), ((.line // .original_line // 0)|tostring), (.body // "")] | @tsv`
+	formerJqConversationRows  = `.[] | [(.created_at // ""), "conversation", (.id|tostring), (.user.login // ""), "", "", (.body // "")] | @tsv`
+)
+
+func TestPRReviewInputsErrMatchesFormerRESTJq(t *testing.T) {
+	e, data := reviewQueryEnv(t)
+	writeStubData(t, data, "reviews-99",
+		`[{"submitted_at":"2026-12-01T12:30:00Z","id":445,"user":{"login":"carol"},"body":"Please also update the docs."}]`)
+	writeStubData(t, data, "prcomments-99",
+		`[{"created_at":"2026-12-01T10:00:00Z","id":111,"user":{"login":"alice"},"path":"src/a.sh","line":12,"body":"Rename the variable"},{"created_at":"2026-12-01T12:00:00Z","id":444,"user":{"login":"bob"},"path":"src/b.sh","line":5,"body":"First line\nSecond \"quoted\""}]`)
+	writeStubData(t, data, "issuecomments-99",
+		`[{"created_at":"2026-12-01T10:05:00Z","id":222,"user":{"login":"mlhamel-openhands-agent[bot]"},"body":"Thanks for the review!"}]`)
+	want := ""
+	for _, c := range []struct{ path, jq string }{
+		{"repos/mlhamel/factory/pulls/99/reviews", formerJqReviewRows},
+		{"repos/mlhamel/factory/pulls/99/comments", formerJqReviewCommentRows},
+		{"repos/mlhamel/factory/issues/99/comments", formerJqConversationRows},
+	} {
+		out, err := GhApp(e, "api", c.path, "--jq", c.jq)
+		if err != nil {
+			t.Fatalf("%s: %v", c.path, err)
+		}
+		if out != "" {
+			want += out + "\n"
+		}
+	}
+	got, err := prReviewInputsErr(e, "mlhamel/factory", "99")
+	if err != nil {
+		t.Fatalf("prReviewInputsErr: %v", err)
+	}
+	if got != want {
+		t.Errorf("graphql output differs from the former REST jq stream\n got %q\nwant %q", got, want)
+	}
+}
+
+func TestPRReviewInputsRawGqlFixture(t *testing.T) {
+	e, data := reviewQueryEnv(t)
+	writeStubData(t, data, "reviewgql-99",
+		`{"data":{"repository":{"pullRequest":{`+
+			`"reviews":{"nodes":[{"databaseId":445,"submittedAt":"2026-12-01T12:30:00Z","body":"Docs please","author":null}]},`+
+			`"reviewThreads":{"nodes": [{"comments":{"nodes":[{"databaseId":111,"createdAt":"2026-12-01T10:00:00Z","body":"Rename","path":"src/a.sh","line":null,"originalLine":7,"author":{"login":"alice"}}]}},`+
+			`{"comments":{"nodes":[{"databaseId":112,"createdAt":"2026-12-01T10:01:00Z","body":"Nowhere","path":"src/b.sh","line":null,"originalLine":null,"author":{"login":"bob"}}]}}]},`+
+			`"comments":{"nodes":[{"databaseId":222,"createdAt":"2026-12-01T10:05:00Z","body":"Thanks for the review!","author":{"login":"mlhamel-openhands-agent[bot]"}}]}}}}}`)
+	got, err := prReviewInputsErr(e, "mlhamel/factory", "99")
+	if err != nil {
+		t.Fatalf("prReviewInputsErr: %v", err)
+	}
+	want := "2026-12-01T12:30:00Z\treview\t445\t\t\t\tDocs please\n" +
+		"2026-12-01T10:00:00Z\treview-comment\t111\talice\tsrc/a.sh\t7\tRename\n" +
+		"2026-12-01T10:01:00Z\treview-comment\t112\tbob\tsrc/b.sh\t0\tNowhere\n" +
+		"2026-12-01T10:05:00Z\tconversation\t222\tmlhamel-openhands-agent[bot]\t\t\tThanks for the review!\n"
+	if got != want {
+		t.Errorf("prReviewInputsErr(reviewgql-99):\n got %q\nwant %q", got, want)
+	}
+}
+
+func TestPRReviewInputsErrGraphQLFailure(t *testing.T) {
+	e, data := reviewQueryEnv(t)
+	writeStubData(t, data, "reviewgql-99", `{"errors":[{"message":"Bad credentials"}]}`)
+	if _, err := prReviewInputsErr(e, "mlhamel/factory", "99"); err == nil {
+		t.Errorf("prReviewInputsErr(graphql errors) = nil error, want error")
+	}
+}
+
+func TestPRReviewQueryBalanced(t *testing.T) {
+	q := prReviewInputsQuery("mlhamel/factory", "7")
+	if c := strings.Count(q, "{") - strings.Count(q, "}"); c != 0 {
+		t.Fatalf("unbalanced braces (%+d): %s", c, q)
+	}
+	if c := strings.Count(q, "(") - strings.Count(q, ")"); c != 0 {
+		t.Fatalf("unbalanced parens (%+d): %s", c, q)
+	}
+}
+
+func TestPRReviewQueryNodeBudget(t *testing.T) {
+	nodes := prReviewReviews + prReviewThreads*prReviewThreadCmts + prReviewConversation
+	if nodes > 500_000 {
+		t.Fatalf("graphql traversal requests up to %d nodes, over GitHub's 500000 cap", nodes)
+	}
+}
+
 func TestReviewFilterHuman(t *testing.T) {
 	in := "2026-12-01T10:00:00Z\treview-comment\t111\talice\tsrc/a.sh\t12\tRename the variable\n" +
 		"2026-12-01T10:05:00Z\tconversation\t222\tmlhamel-openhands-agent[bot]\t\t0\tThanks for the review!\n" +
@@ -429,9 +515,14 @@ func TestReviewPassOnceLaunchesSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"pulls/99/reviews", "pulls/99/comments", "issues/99/comments", "issue artifact create 42"} {
+	for _, want := range []string{"gh api graphql", "pullRequest(number: 99) { reviews(last: 50)", "issue artifact create 42"} {
 		if !strings.Contains(ghLog, want) {
 			t.Errorf("gh log misses %q:\n%s", want, ghLog)
+		}
+	}
+	for _, gone := range []string{"pulls/99/reviews", "pulls/99/comments", "issues/99/comments"} {
+		if strings.Contains(ghLog, gone) {
+			t.Errorf("gh log still hits the former REST review inputs via %q:\n%s", gone, ghLog)
 		}
 	}
 	sessionLog := reviewSessionRan(t, e)

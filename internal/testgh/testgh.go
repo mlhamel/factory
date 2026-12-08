@@ -176,6 +176,36 @@ if [ "$1" = "api" ]; then
         printf '{"data":{"repository":{%s}}}\n' "$items"
         exit 0
       fi
+      if printf '%s' "$q" | grep -q 'pullRequest(number:'; then
+        # One pull request's review inputs (#502): reviews, review
+        # threads and conversation comments in a single round-trip. A
+        # raw reviewgql-<n> fixture wins; otherwise the graphql
+        # response is synthesized from the REST-shaped reviews-<n> /
+        # prcomments-<n> / issuecomments-<n> fixtures so tests seeding
+        # those flow through the one-query path unchanged.
+        n="$(printf '%s\n' "$q" | grep -oE 'pullRequest\(number: [0-9]+' | grep -oE '[0-9]+')"
+        if [ -f "${GH_STUB_DATA:?}/reviewgql-$n" ]; then
+          cat "${GH_STUB_DATA:?}/reviewgql-$n"
+          exit 0
+        fi
+        d="${GH_STUB_DATA:?}"
+        rv='[]'; rc='[]'; cv='[]'
+        if [ -f "$d/reviews-$n" ]; then
+          rv="$(jq -c '[.[] | {databaseId:.id, submittedAt:.submitted_at, body:.body, author:{login:.user.login}}]' "$d/reviews-$n" 2>/dev/null || true)"
+          [ -n "$rv" ] || rv='[]'
+        fi
+        if [ -f "$d/prcomments-$n" ]; then
+          rc="$(jq -c '[.[] | {databaseId:.id, createdAt:.created_at, body:.body, path:.path, line:.line, originalLine:.original_line, author:{login:.user.login}}]' "$d/prcomments-$n" 2>/dev/null || true)"
+          [ -n "$rc" ] || rc='[]'
+        fi
+        if [ -f "$d/issuecomments-$n" ]; then
+          cv="$(jq -c '[.[] | {databaseId:.id, createdAt:.created_at, body:.body, author:{login:.user.login}}]' "$d/issuecomments-$n" 2>/dev/null || true)"
+          [ -n "$cv" ] || cv='[]'
+        fi
+        jq -n --argjson rv "$rv" --argjson rc "$rc" --argjson cv "$cv" \
+          '{data:{repository:{pullRequest:{reviews:{nodes:$rv},reviewThreads:{nodes:($rc | map({comments:{nodes:[.]}}))},comments:{nodes:$cv}}}}}'
+        exit 0
+      fi
       src="${GH_STUB_DATA:?}/rows-agent-ready"
       if [ -n "${GH_STUB_CLAIMED:-}" ] && [ -f "$GH_STUB_CLAIMED" ]; then
         grep -Fxv -f "$GH_STUB_CLAIMED" "$src" > "$src.gql" 2>/dev/null || true
