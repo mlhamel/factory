@@ -406,6 +406,22 @@ A manual run with no pending human input is a clean "nothing to do".
 The drainer itself never replies to comments and never merges —
 replying is the review session's job.
 
+## Closure audits
+
+An audit comment may close an issue only when the artifact it claims —
+a landed section, a merged PR, a commit — is verifiable in the tree at
+the audit's time: read the claimed file at the master tip the audit
+could see (or the sha the claim names) and cross-link the delivery
+that actually landed. A claim that does not match the tree keeps the
+issue open for a human or triage to decide, never closes it on faith.
+Corrections are appended as new comments — audit comments are never
+rewritten or deleted, so the history stays truthful about the moment
+claim and tree disagreed. Origin: mlhamel/factory#336 was closed on
+2026-12-07 by an audit whose claimed `opencode/skills/planning/SKILL.md`
+fallback was absent from the tree at `bedfc88`; the fallback landed
+through PR #365, cross-linked on both issues, with the rule recorded
+on #366.
+
 ## Signal responder
 
 The drain timer fires every five minutes, so a fresh review comment
