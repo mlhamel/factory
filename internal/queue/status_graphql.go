@@ -11,7 +11,7 @@ import (
 const (
 	statusWorkingWindow = 10
 	statusPullWindow    = 100
-	statusReviewWindow  = 100
+	statusReviewWindow  = 50
 	statusCommentWindow = 50
 	statusClosingWindow = 5
 )
@@ -23,7 +23,7 @@ const (
 func statusOverviewQuery(repo string, labels Labels) string {
 	owner, name, _ := strings.Cut(repo, "/")
 	return fmt.Sprintf(
-		`{ repository(owner: %s, name: %s) { ready: issues(labels: [%s], states: [OPEN]) { totalCount } blocked: issues(labels: [%s], states: [OPEN]) { totalCount } workingTasks: issues(labels: [%s], states: [OPEN], first: %d) { totalCount nodes { number body } } pullRequests(first: %d, states: [OPEN]) { nodes { number body author { login } reviews(last: %d) { nodes { databaseId submittedAt body author { login } comments(last: %d) { nodes { databaseId createdAt body path line originalLine author { login } } } } } comments(last: %d) { nodes { databaseId createdAt body author { login } } } closingIssuesReferences(first: %d) { nodes { number body } } } } }`,
+		`{ repository(owner: %s, name: %s) { ready: issues(labels: [%s], states: [OPEN]) { totalCount } blocked: issues(labels: [%s], states: [OPEN]) { totalCount } workingTasks: issues(labels: [%s], states: [OPEN], first: %d) { totalCount nodes { number body } } pullRequests(first: %d, states: [OPEN]) { nodes { number body author { login } reviews(last: %d) { nodes { databaseId submittedAt body author { login } comments(last: %d) { nodes { databaseId createdAt body path line originalLine author { login } } } } } comments(last: %d) { nodes { databaseId createdAt body author { login } } } closingIssuesReferences(first: %d) { nodes { number body } } } } } }`,
 		strconv.Quote(owner), strconv.Quote(name),
 		strconv.Quote(labels.Ready), strconv.Quote(labels.NeedsHuman),
 		strconv.Quote(labels.Working), statusWorkingWindow,

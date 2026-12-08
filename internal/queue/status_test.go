@@ -358,6 +358,26 @@ func TestStatusGraphql(t *testing.T) {
 	})
 }
 
+func TestStatusOverviewQueryBalanced(t *testing.T) {
+	q := statusOverviewQuery("mlhamel/factory", defaultLabels)
+	if c := strings.Count(q, "{") - strings.Count(q, "}"); c != 0 {
+		t.Fatalf("unbalanced braces (%+d): %s", c, q)
+	}
+	if c := strings.Count(q, "(") - strings.Count(q, ")"); c != 0 {
+		t.Fatalf("unbalanced parens (%+d): %s", c, q)
+	}
+}
+
+func TestStatusOverviewQueryNodeBudget(t *testing.T) {
+	nodes := statusPullWindow*statusReviewWindow*statusReviewWindow +
+		statusPullWindow*statusCommentWindow +
+		statusPullWindow*statusClosingWindow +
+		statusWorkingWindow
+	if nodes > 500_000 {
+		t.Fatalf("graphql traversal requests up to %d nodes, over GitHub's 500000 cap", nodes)
+	}
+}
+
 func TestStatusCustomLabels(t *testing.T) {
 	bin := stubPath(t)
 	stubGh(t, bin)
