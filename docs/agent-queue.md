@@ -119,12 +119,22 @@ comment listing the sub-issues; triage then orders the sub-issues
    `issues: read`).
 3. The agent works the task: for anything non-trivial it loads the
    `planning` skill, plans in the task tracker, and waits for approval
-   before building (see `opencode/AGENTS.md`). Then it implements,
-   runs the tests and the linter, and shows the diff. As each
-   acceptance criterion in the issue body is implemented AND verified,
-   the agent checks its box (`- [ ]` to `- [x]`) through an issue
-   body edit — never speculatively, and everything not verified stays
-   unchecked.
+   before building (see `opencode/AGENTS.md`). Bug reports get a repro
+   checkpoint first: before implementing, the session re-runs the
+   issue's repro against current `master` and records whether it
+   reproduces. A stale repro is not a signal to skip the task — its
+   residual value still gets delivered — and when the stated mechanism
+   diverges from the observed one, the record is corrected: the PR body
+   and the issue's ONE summary comment say what the issue claimed and
+   what the re-run showed. Re-opening or closing an issue whose repro
+   went stale and judging historical reports stay out of the agent's
+   reach. Then it implements, runs the tests and the linter, and shows
+   the diff.
+
+   As each acceptance criterion in the issue body is implemented AND
+   verified, the agent checks its box (`- [ ]` to `- [x]`) through an
+   issue body edit — never speculatively, and everything not verified
+   stays unchecked.
    The body edit round-trips byte-for-byte only when jq's output
    terminator is handled: a capture
    (`gh-app-token gh issue view <n> --json body -q .body`) always ends
@@ -141,6 +151,7 @@ comment listing the sub-issues; triage then orders the sub-issues
    EOF difference against a raw capture is jq's terminator and not drift;
    and staging raw captures instead of stripped bodies is what grows
    issue bodies an extra newline per edit cycle.
+
 4. The agent suggests shipping (see `opencode/AGENTS.md`) and, when
    the human says yes, commits on a dated topic branch, rebases it
    onto the latest `master` — fetch origin, rebase, re-run the tests;
