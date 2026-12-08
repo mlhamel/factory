@@ -9,6 +9,38 @@ reference the committing hash, newest commit first within a section.
 
 ## 2026-12-08
 
+- `23d545d` — fix: the conflict launch announce says "resolving with master and
+  pushing the merge to the branch" — the merge and plain push the conflict
+  session actually performs (its prompt forbids rebase and force-push);
+  "force-pushing the branch" described a mutation no conflict session ever ran
+  (#407).
+
+- `99d3a88` — queue: pin the `RelabelIssue` read-failure degradation as a PO
+  decision (#405): the doc comment now carries the no-retry / no-abort /
+  no-fallback rationale and a map of all seven direct call sites, and the
+  read-failure test pins the shape — one view, one edit, no removals, no
+  fallback comment.
+
+- `fa149b3` — fix: `TestBuildPromptPassedOnPersisted` now passes the stamp
+  argument to `buildPrompt`; the 5-arg signature from the passed-on persistence
+  change had left the `internal/queue` test package uncompilable on master.
+
+- `d8e5657` — fix: the missed buildPrompt test call site takes the new `stamp`
+  argument — `prompt_test.go:314` (TestBuildPromptPassedOnPersisted) was the
+  only call site not updated by the per-session logbook change, so
+  `go vet ./...` and the test build failed on master; the test now passes a
+  synthetic stamp like its siblings and vet is green again.
+
+- `d74e4d0` — repair the master-red `TestBuildPromptPassedOnPersisted`:
+  `buildPrompt` gained the session stamp argument with #369 and the test still
+  called it with four arguments, breaking the build.
+
+- `b16f68f` — refuse to clobber dirty slot worktrees: slot provisioning probes
+  `git status --porcelain` before wiping or re-adding a slot, and a dirty
+  worktree returns a `dirtyWorktreeError` instead of destroying staged, unstaged
+  or untracked session work. The drainer unclaims the issue back to agent-ready,
+  the review path skips its PR, and no foreign ref is checked into a dirty slot.
+
 - `1a539be` — a freshly installed factory binary lands on the running respond
   service without a manual restart (#511): `make install` runs the new
   `factory queue respond-restart` (restarts it lock-guarded, only while the
@@ -144,6 +176,11 @@ reference the committing hash, newest commit first within a section.
   allow-list is unchanged.
 
 ## 2026-12-07
+
+- `1c8af71` — the queue prompt makes the passed-on features list durable: the
+  session keeps a `## Passed-on features (PO queue)` section at the end of the
+  issue body and reloads it on resume, so a retried session finishes the PO
+  review instead of starting empty (#279).
 
 - `67b1ee1` — scope the agent-queue SSSM logbook per session: drain prompts
   point queue sessions at their own `.opencode/STATE-<issue>-<stamp>.md`
@@ -537,6 +574,22 @@ reference the committing hash, newest commit first within a section.
   close failure.
 
 ## 2026-12-05
+
+- `aa99317` — queue: stop recording null tokens — `sessionRun` now runs opencode
+  with `--format json`, best-effort parses the JSONL transcript (`step_finish`
+  usage, part tokens preferred over top level, total-only counts as input,
+  per-field honesty, zeros stay null) and carries real `tokens_in`/`tokens_out`
+  into the `costs.jsonl` line from both the drain and review passes; any
+  extraction failure degrades to null and never fails the session; the
+  costs.jsonl shape is unchanged (nulls still serialize), the session transcript
+  becomes JSON events (nothing parsed it structurally — audited).
+
+- `bf22477` — queue: append one JSONL cost line per finished queue session —
+  drain pass runs and review closes, success and timeout — to `costs.jsonl`
+  under the queue state root, next to the session logs: model, duration, issue +
+  repo and outcome (pr / needs-human / timeout / error; done / timeout / error
+  for the review family); tokens unknown in V1; best-effort, with a
+  `QUEUE_COST_FILE` path override.
 
 - `4ee4ce6` — conflict sessions announce themselves on GitHub: the drainer
   comments on the queue PR at launch, swaps the closing issue from `agent-done`
