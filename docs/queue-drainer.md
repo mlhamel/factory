@@ -206,20 +206,30 @@ loginctl enable-linger <user>` — the install prints the reminder).
    session runs a self-reflection pass: two lists, at most 3 bullets
    each — what went well and what the friction was (concrete place,
    concrete cost); a session with nothing to report says so in one
-   line. Each actionable friction item becomes a new issue — at most 3
-   per PR, `gh-app-token gh issue create --repo OWNER/NAME --label
-needs-triage` with the agent-task template, stating the friction,
-   its cost, and the improvement; search the open issues first, and an
-   item that qualifies as both a discovery and reflection counts as a
+   line. Filing is the exception, never the default: a whole session
+   files at most 2 new issues — discovery + reflection + PO review
+   combined — and only findings that clear the filing bar (the work
+   is blocked, it is a bug with a reproduction, or the human
+   explicitly asked). Everything else goes to the PR body's
+   `Observations` section, one line each stating what it is and why
+   it was not filed. A friction item that also clears the bar files
+   `gh-app-token gh issue create --repo OWNER/NAME --label needs-triage`
+   with the agent-task template, stating the friction, its cost, and
+   the improvement; search the open issues first, and an item that
+   qualifies as both a discovery and reflection counts as a
    discovery (filed once, never double-filed). The summary comment
-   gains a reflection section with links to the filed issues and is
-   posted only after those issues exist — the reflection never
-   delays swapping `agent-working` for `agent-done`. The same
+   gains a reflection section with the two lists plus links to any
+   filed issues and is posted only after those issues exist — the
+   reflection never delays swapping `agent-working` for
+   `agent-done`. The same
    wrap-up runs the PO review: the session's passed-on list (issue
    out-of-scope items + adjacent ideas) is triaged against the worked
    repo's own goal — its explicit `## Goal`/`Goal:` statement first,
-   else the README + AGENTS.md inference — into at most 3
-   `needs-triage` backlog issues, with the dropped ideas and a short
+   else the README + AGENTS.md inference — sensible items go to the
+   PR body's `Observations` section unless they also clear the
+   filing bar and the session-wide budget still has room; only then
+   do they file `needs-triage` backlog issues, with the dropped
+   ideas and a short
    goal-fit note recorded in the summary's PO section; it never
    blocks the PR or the label swap (`docs/agent-queue.md`, "PO
    review"). (If blocked,

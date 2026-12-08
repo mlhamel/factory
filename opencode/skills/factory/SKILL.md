@@ -55,7 +55,13 @@ comment instead (`docs/agent-queue.md`, see #77). Every queue session
 ends with a short self-reflection pass: once the PR is open, list what
 went well (≤3 bullets) and the friction (≤3 bullets, each naming a
 concrete place and cost; nothing to report → say so in one line).
-Actionable friction becomes at most 3 issues per PR, triage-labeled
+Friction alone does not clear the filing bar: a whole session files
+at most 2 new issues — discovery + reflection + PO review combined —
+and only findings that clear the bar (work blocked, bug with a
+reproduction, or the human explicitly asked); everything else goes
+to the PR body's `Observations` section, one line each stating what
+it is and why it was not filed. A friction item that also clears
+the bar files a triage-labeled issue
 (`--label needs-triage`, agent-task template: friction + cost +
 improvement) — search the open issues first, and an item that
 qualifies as both discovery and reflection counts as a discovery,
@@ -66,8 +72,10 @@ The same wrap-up runs the PO review: the passed-on list (issue
 out-of-scope items + adjacent ideas, one-line why each) is judged
 against the worked repo's own goal (explicit `## Goal`/`Goal:` statement
 first, else the README + AGENTS.md inference, never a hardcoded factory
-goal); worthy items become at most 3 `needs-triage`
-backlog issues from the agent-task template, marked as PO-review
+goal); worthy items go to the PR body's `Observations` section
+unless they also clear the filing bar and the session-wide budget
+still has room — only then they file `needs-triage` backlog issues
+from the agent-task template, marked as PO-review
 origin with the goal-fit line, deduped search-first, while dropped
 ideas and a short goal-fit note on the PR land in the summary's PO
 section. Advisory only: it never blocks the PR or the label swap, and
