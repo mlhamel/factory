@@ -3,6 +3,10 @@
 Rules for agent sessions working in this repo. The global cross-project
 rules live in `opencode/AGENTS.md`; these take precedence here.
 
+This file is guidance only — it enforces nothing. Enforced tool
+permissions live in `opencode/opencode.json`; the three policy layers
+(guidance / permissions / GitHub) are documented in `docs/policy.md`.
+
 ## Goal
 
 The factory sets up a machine with the opencode agent toolkit and runs
