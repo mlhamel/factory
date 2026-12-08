@@ -175,7 +175,11 @@ loginctl enable-linger <user>` — the install prints the reminder).
    drainer picked it up, then create the worktree. Empty queue: the
    pass ends. Issues left but no free slot: the pass says so and the
    next tick reclaims. A worktree that fails to set up blocks the
-   issue for a human instead of losing the claim.
+   issue for a human instead of losing the claim. The claim is
+   advisory, not a fence: the session's contract carries a claim
+   re-check that re-fetches the issue at claim and immediately
+   before its first commit, skipping or stripping duplicate work
+   (see `docs/agent-queue.md`, "Claim re-check").
 8. The agent sessions: one `opencode run --standalone --auto --archived`
    per claimed issue, run concurrently, each with its own
    detached worktree of the base branch as the working directory

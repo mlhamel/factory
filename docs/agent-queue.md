@@ -197,6 +197,42 @@ comment listing the sub-issues; triage then orders the sub-issues
 5. The human reviews and merges. The issue closes at merge. The
    review starts from the summary comment, not from a bare diff.
 
+## Claim re-check
+
+The queue's labels prevent double pickup, but a label is advisory,
+not a fence: `agent-working` marks a claim, it does not lock the
+work. Two sessions can still work the same issue — a drainer slot
+and a manually picked issue outside the queue slot flow
+(#254 and #256 collided exactly there), or two manual sessions.
+The guard is prompt/docs-level and lives in both places issues are
+claimed:
+
+- queued sessions get it in the drainer's contract
+  (`internal/queue/prompt.go`, "Claim re-check");
+- manually picked sessions get it from this doc — whoever briefs a
+  session on a manually picked issue hands it the same rule, because
+  no drainer prompt reaches that session.
+
+The rule runs twice per session:
+
+1. **At claim, before starting.** Re-fetch the issue live
+   (`gh-app-token gh issue view <n> --json state,labels`) and
+   search open PRs referencing it
+   (`gh-app-token gh pr list --repo <owner>/<name> --search "<n> in:body"`).
+   Skip — do not start, no branch — when the issue is closed, labeled
+   `agent-working` by a claim that is not yours, or referenced
+   by an open PR body. A manually picked issue is the common
+   case for the claim you do not own: if it no longer reads
+   `agent-ready`, someone got there first.
+2. **Immediately before the first commit.** The issue can move while
+   you work; re-fetch as above. Closed or PR-referenced mid-flight →
+   rebase onto the latest `master` and strip everything the closing
+   or referencing PR already did, or drop the branch when nothing
+   new is left. A newer `agent-working` claim that is not yours →
+   the newer claim wins: stop, and post ONE short comment on the
+   issue saying what you dropped. Labels stay with the drainer and
+   the queue — the check never relabels anything.
+
 ## Review (stage 2)
 
 In stage 1 the human's review drives everything: what goes in a

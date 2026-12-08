@@ -243,6 +243,16 @@ func TestRunPromptCarriesReflection(t *testing.T) {
 		"at most 2 new issues — discovery + reflection + PO review combined",
 		"never blocks the agent-working → agent-done swap or the PR",
 		"a PO section — the dropped ideas with their one-line reasons",
+		// ...and the claim re-check guardrail (issue #263), at both
+		// checkpoints, with the three skip conditions.
+		"Claim re-check",
+		"re-fetch the issue live at claim and again immediately before your first commit",
+		`gh-app-token gh issue view 42 --json state,labels`,
+		`gh-app-token gh pr list --repo mlhamel/factory --search "42 in:body"`,
+		"the issue is labeled agent-working and the claim is not this session's",
+		"an open PR body references the issue",
+		"rebase onto the latest master and strip everything that PR already did",
+		"the newer claim wins",
 	}
 	for _, w := range want {
 		if !strings.Contains(ocLog, w) {
