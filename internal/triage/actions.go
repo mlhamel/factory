@@ -305,22 +305,30 @@ func triageNumberFromURL(out string) int {
 	return n
 }
 
-func triageDigestComment(digest string, act bool, actions []triageAction, applied []string,
+func triageDigestComment(digest string, burn string, act bool, actions []triageAction, applied []string,
 	refused []triageRefusal, execErr error) string {
 	var b strings.Builder
 	b.WriteString(triageTruncate(strings.TrimSpace(digest), " …[capped]"))
 	b.WriteString("\n\n---\n\n")
+	if burn != "" {
+		b.WriteString(burn)
+		b.WriteString("\n---\n\n")
+	}
 	b.WriteString(triageActionsSection(act, actions, applied, refused, execErr, triageRefusalCap))
 	return b.String()
 }
 
-func triageRunSummary(digest string, act bool, actions []triageAction, applied []string,
+func triageRunSummary(digest string, burn string, act bool, actions []triageAction, applied []string,
 	refused []triageRefusal, execErr error) string {
 	var b strings.Builder
 	if act {
 		fmt.Fprintf(&b, "## Triage digest — %d action(s) applied\n\n", len(applied))
 	} else {
 		fmt.Fprintf(&b, "## Triage digest — dry run, %d action(s) proposed\n\n", len(actions))
+	}
+	if burn != "" {
+		b.WriteString(burn)
+		b.WriteString("\n---\n\n")
 	}
 	b.WriteString(triageActionsSection(act, actions, applied, refused, execErr, len(refused)))
 	b.WriteString("\n---\n\n")

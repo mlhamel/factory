@@ -295,6 +295,14 @@ if [ "$1" = "issue" ] && [ "${2:-}" = "edit" ]; then
   fi
   exit 0
 fi
+if [ "$1" = "search" ] && [ "$2" = "issues" ]; then
+  case "$*" in
+    *created:*) printf '%s\n' "${GH_STUB_SEARCH_CREATED:-0}" ;;
+    *closed:*) printf '%s\n' "${GH_STUB_SEARCH_CLOSED:-0}" ;;
+    *state:open*) printf '%s\n' "${GH_STUB_SEARCH_OPEN:-0}" ;;
+  esac
+  exit 0
+fi
 if [ "$1" = "issue" ] && [ "$2" = "create" ]; then
   printf '%s\n' "${GH_STUB_TRIAGE_CREATE:-}"
   exit 0

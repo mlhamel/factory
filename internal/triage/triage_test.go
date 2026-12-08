@@ -869,7 +869,7 @@ func TestTriageDigestCommentKeepsActionsAfterCap(t *testing.T) {
 	for utf8.RuneCountInString(digest) <= triageBodyCap {
 		digest += "- #12 a padded line so the digest body pushes past the cap\n"
 	}
-	comment := triageDigestComment(digest, true, nil, []string{"#12 — labeled `P1`"}, nil, nil)
+	comment := triageDigestComment(digest, "", true, nil, []string{"#12 — labeled `P1`"}, nil, nil)
 	if !strings.Contains(comment, "…[capped]") {
 		t.Errorf("expected the capped digest marker:\n%s", comment)
 	}
@@ -880,6 +880,174 @@ func TestTriageDigestCommentKeepsActionsAfterCap(t *testing.T) {
 	}
 	if !strings.Contains(comment, "- #12 — labeled `P1`") {
 		t.Errorf("digest comment missing the applied line:\n%s", comment)
+	}
+}
+
+func triageBurnDownEnv(t *testing.T, comments, created, closed, open string) (string, string) {
+	t.Helper()
+	e, data := triageEnv(t)
+	t.Setenv("GH_STUB_TRIAGE_DIGEST", "99")
+	t.Setenv("GH_STUB_SEARCH_CREATED", created)
+	t.Setenv("GH_STUB_SEARCH_CLOSED", closed)
+	t.Setenv("GH_STUB_SEARCH_OPEN", open)
+	if comments != "" {
+		testgh.WriteStubData(t, data, "comments-99", comments)
+	}
+	t.Setenv("TRIAGE_STUB_DIGEST", "## Ranked shortlist (decide now)\n- #12 Flaky retry hook — high — close it.")
+	out, err := Issues(e, nil)
+	if err != nil {
+		t.Fatalf("Issues: %v", err)
+	}
+	return out, readDigestComment(t, e)
+}
+
+func TestTriageBurnDownShrinkTrend(t *testing.T) {
+	comment := func() string {
+		out, c := triageBurnDownEnv(t,
+			`{"comments":[{"body":"older note"},{"body":"<!-- factory-burndown open=130 net=-9 date=2026-11-30 -->"}]}`,
+			"4", "13", "123")
+		if !strings.Contains(out, "digest done — posted to #99") {
+			t.Errorf("out:\n%s", out)
+		}
+		return c
+	}()
+	for _, want := range []string{
+		"## Burn-down (last 7 days)",
+		"- Created: 4 · Closed: 13 · Net: -9",
+		"- Open issues: 130 → 123 (-7 since last week)",
+		"- Verdict: **burn-down**",
+		"<!-- factory-burndown open=123 net=-9 date=",
+	} {
+		if !strings.Contains(comment, want) {
+			t.Errorf("digest comment missing %q:\n%s", want, comment)
+		}
+	}
+	if strings.Contains(comment, "Two consecutive") {
+		t.Errorf("a burn-down week must not claim consecutive growth:\n%s", comment)
+	}
+	burn := strings.Index(comment, "## Burn-down")
+	sep := strings.Index(comment, "\n\n---\n\n")
+	acts := strings.Index(comment, "## Actions applied")
+	if burn < 0 || sep < 0 || acts < 0 || !(sep < burn && burn < acts) {
+		t.Errorf("burn-down must sit between the digest and the actions (digest ends %d, burn %d, actions %d):\n%s",
+			sep, burn, acts, comment)
+	}
+}
+
+func TestTriageBurnDownGrowthConsecutive(t *testing.T) {
+	_, comment := triageBurnDownEnv(t,
+		`{"comments":[{"body":"<!-- factory-burndown open=130 net=2 date=2026-11-30 -->"}]}`,
+		"13", "4", "140")
+	for _, want := range []string{
+		"- Created: 13 · Closed: 4 · Net: +9",
+		"- Open issues: 130 → 140 (+10 since last week)",
+		"- Verdict: **backlog growth**",
+		"Two consecutive growth weeks — the backlog is compounding",
+		"<!-- factory-burndown open=140 net=9 date=",
+	} {
+		if !strings.Contains(comment, want) {
+			t.Errorf("digest comment missing %q:\n%s", want, comment)
+		}
+	}
+}
+
+func TestTriageBurnDownGrowthNotConsecutive(t *testing.T) {
+	_, comment := triageBurnDownEnv(t,
+		`{"comments":[{"body":"<!-- factory-burndown open=128 net=-5 date=2026-11-30 -->"}]}`,
+		"13", "4", "140")
+	if !strings.Contains(comment, "- Verdict: **backlog growth**") {
+		t.Errorf("digest comment missing the growth verdict:\n%s", comment)
+	}
+	if strings.Contains(comment, "Two consecutive") {
+		t.Errorf("a growth-after-shrink week must not claim consecutive growth:\n%s", comment)
+	}
+}
+
+func TestTriageBurnDownFirstWeek(t *testing.T) {
+	_, comment := triageBurnDownEnv(t, "", "13", "4", "123")
+	for _, want := range []string{
+		"- Open issues: 123 (no prior snapshot",
+		"- Verdict: **backlog growth**",
+		"<!-- factory-burndown open=123 net=9 date=",
+	} {
+		if !strings.Contains(comment, want) {
+			t.Errorf("digest comment missing %q:\n%s", want, comment)
+		}
+	}
+	if strings.Contains(comment, " → ") && strings.Contains(comment, "Open issues:") {
+		t.Errorf("a first week must not show a trend arrow:\n%s", comment)
+	}
+}
+
+func TestTriageBurnDownSearchErrorSkipsSection(t *testing.T) {
+	out, comment := triageBurnDownEnv(t, "", "junk", "13", "123")
+	if !strings.Contains(out, "triage: burn-down section skipped") {
+		t.Errorf("out missing the skip warning:\n%s", out)
+	}
+	if strings.Contains(comment, "## Burn-down") || strings.Contains(comment, "factory-burndown") {
+		t.Errorf("a failed search must leave no burn-down section:\n%s", comment)
+	}
+	if !strings.Contains(comment, "#12 Flaky retry hook") || !strings.Contains(comment, "## Actions applied") {
+		t.Errorf("the digest must still post when the search fails:\n%s", comment)
+	}
+}
+
+func TestTriageBurnDownZeroNetIsBurnDown(t *testing.T) {
+	_, comment := triageBurnDownEnv(t,
+		`{"comments":[{"body":"<!-- factory-burndown open=130 net=-9 date=2026-11-30 -->"}]}`,
+		"5", "5", "120")
+	for _, want := range []string{
+		"- Created: 5 · Closed: 5 · Net: +0",
+		"- Open issues: 130 → 120 (-10 since last week)",
+		"- Verdict: **burn-down**",
+	} {
+		if !strings.Contains(comment, want) {
+			t.Errorf("digest comment missing %q:\n%s", want, comment)
+		}
+	}
+	if strings.Contains(comment, "backlog growth") || strings.Contains(comment, "Two consecutive") {
+		t.Errorf("net 0 must verdict burn-down, not growth:\n%s", comment)
+	}
+}
+
+func TestTriageBurnDownOpenOnlySnapshot(t *testing.T) {
+	_, comment := triageBurnDownEnv(t,
+		`{"comments":[{"body":"<!-- factory-burndown open=137 date=2026-11-30 -->"}]}`,
+		"13", "4", "140")
+	if !strings.Contains(comment, "- Open issues: 137 → 140 (+3 since last week)") {
+		t.Errorf("an open-only snapshot must still give the trend:\n%s", comment)
+	}
+	if !strings.Contains(comment, "- Verdict: **backlog growth**") {
+		t.Errorf("digest comment missing the growth verdict:\n%s", comment)
+	}
+	if strings.Contains(comment, "Two consecutive") {
+		t.Errorf("an open-only snapshot cannot prove consecutive growth:\n%s", comment)
+	}
+}
+
+func TestTriageBurnDownTokenMustBeAComment(t *testing.T) {
+	_, comment := triageBurnDownEnv(t,
+		`{"comments":[{"body":"factory-burndown open=999 net=5 date=2026-11-30"}]}`,
+		"13", "4", "140")
+	if !strings.Contains(comment, "- Open issues: 140 (no prior snapshot") {
+		t.Errorf("a bare token outside an HTML comment is not a snapshot:\n%s", comment)
+	}
+	if !strings.Contains(comment, "- Verdict: **backlog growth**") {
+		t.Errorf("digest comment missing the growth verdict:\n%s", comment)
+	}
+}
+
+func TestTriageRunSummaryPlacesBurnBetweenHeaderAndActions(t *testing.T) {
+	s := triageRunSummary("## Ranked shortlist (decide now)\n\n- #12 Flaky retry hook",
+		"## Burn-down (last 7 days)\n\n- Created: 4 · Closed: 13 · Net: -9\n",
+		true, nil, []string{"#12 — close as `duplicate` (not planned)"}, nil, nil)
+	head := strings.Index(s, "## Triage digest")
+	burn := strings.Index(s, "## Burn-down")
+	acts := strings.Index(s, "## Actions applied")
+	dig := strings.Index(s, "## Ranked shortlist")
+	if head < 0 || burn < 0 || acts < 0 || dig < 0 || !(head < burn && burn < acts && acts < dig) {
+		t.Errorf("run summary must order header, burn-down, actions, digest (head %d, burn %d, actions %d, digest %d):\n%s",
+			head, burn, acts, dig, s)
 	}
 }
 
