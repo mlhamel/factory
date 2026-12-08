@@ -311,7 +311,7 @@ func TestBuildPromptPOReview(t *testing.T) {
 
 func TestBuildPromptPassedOnPersisted(t *testing.T) {
 	env := &Env{Labels: Labels{Ready: "r-ready", Working: "q-working", Done: "q-done", NeedsHuman: "q-human", Triage: "zz-triage"}}
-	got := buildPrompt(env, "acme/widgets", "7", "the issue body")
+	got := buildPrompt(env, "acme/widgets", "7", "the issue body", "20260102-031204")
 
 	// The contract sits between the list-keeping rule and the PO review.
 	keep := strings.Index(got, "Keep a passed-on list while you work")
