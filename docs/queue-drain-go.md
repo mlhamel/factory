@@ -127,8 +127,10 @@ immediately. Native JSON parsing is a later cleanup (see cutover).
   and before the review session launches; any failure before the
   session returns without advancing it, writes are temp file + rename,
   and a corrupted file heals to fresh.
-- `QUEUE_BOT_USER` (default `mlhamel-openhands-agent[bot]`) keeps
-  the drainer's own comments out of the human input; entries need a
+- `QUEUE_BOT_USER` (default `mlhamel-factory-agent[bot]`) keeps
+  the drainer's own comments out of the human input — the match folds
+  the `app/` prefix and the `[bot]` suffix (and case), so any
+  rendering of the login counts; entries need a
   non-empty timestamp, like the shell, and raw TSV outputs that come
   back empty are skipped.
 - The review prompt is byte-identical to shell `build_review_prompt`,

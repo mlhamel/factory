@@ -80,6 +80,22 @@ if [ "$1" = "pr" ]; then
       printf '%s\n' "${GH_STUB_PR_NUMBERS:-}"
       exit 0
       ;;
+    number,author)
+      if [ -n "${GH_STUB_QUEUE_PR_AUTHORS:-}" ]; then
+        printf '%s\n' "$GH_STUB_QUEUE_PR_AUTHORS"
+      elif [ -n "${GH_STUB_PR_NUMBERS:-}" ]; then
+        # Legacy fixtures seed plain PR numbers (the listing's only
+        # author gate used to be server-side, so the stub ignored it);
+        # render them as bot-authored rows so those tests keep their
+        # meaning under the Go-side filter.
+        printf '%s\n' "$GH_STUB_PR_NUMBERS" | sed "s|$|\t${GH_STUB_PR_BOT_USER:-mlhamel-factory-agent[bot]}|"
+      fi
+      exit 0
+      ;;
+    comments)
+      printf '%s\n' "${GH_STUB_PR_LAST_COMMENT:-}"
+      exit 0
+      ;;
     headRefName*)
       printf '%s\n' "${GH_STUB_PR_HEAD-agent-42}"
       exit 0

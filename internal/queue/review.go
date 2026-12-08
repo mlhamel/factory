@@ -142,7 +142,7 @@ func reviewFilterHuman(text, botUser string) string {
 	var out []string
 	for _, line := range strings.Split(text, "\n") {
 		row := tsvRow(line)
-		if row[0] == "" || row[3] == botUser {
+		if row[0] == "" || botUserMatches(row[3], botUser) {
 			continue
 		}
 		out = append(out, strings.Join(row, "\t"))
@@ -262,8 +262,28 @@ Rules for this session:
 
 var prClosingLineRe = regexp.MustCompile(`^.*Closes #([0-9][0-9]*).*$`)
 
+// openQueuePrs lists every open PR and keeps the ones authored by the
+// bot identity family (see botUserMatches). The gate is applied in Go:
+// `gh pr list --author` demands one exact login while the identity
+// renders differently per surface, and the stale default blinded the
+// whole watcher (#469).
 func openQueuePrs(e *Env, repo string) (string, error) {
-	return GhApp(e, "pr", "list", "--repo", repo, "--state", "open", "--author", e.BotUser, "--limit", "100", "--json", "number", "--jq", ".[].number")
+	rows, err := GhApp(e, "pr", "list", "--repo", repo, "--state", "open", "--limit", "100",
+		"--json", "number,author", "--jq", `.[] | "\(.number)\t\(.author.login)"`)
+	if err != nil {
+		return "", err
+	}
+	var nums []string
+	for _, line := range strings.Split(rows, "\n") {
+		parts := strings.Split(line, "\t")
+		if len(parts) != 2 || parts[0] == "" {
+			continue
+		}
+		if botUserMatches(parts[1], e.BotUser) {
+			nums = append(nums, parts[0])
+		}
+	}
+	return strings.Join(nums, "\n"), nil
 }
 
 func prHeadBranch(e *Env, repo, n string) (string, error) {
