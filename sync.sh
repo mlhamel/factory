@@ -35,8 +35,9 @@ WEB_TEMPLATE="${ROOT}/opencode/opencode-web.service"
 
 # The queue drainer's unit templates are embedded in the factory
 # binary; the repo files under internal/queue/templates are the
-# source of truth for make sync too (same @FACTORY_ROOT@ substitution
-# per instance, below). One instance per repo: opencode-queue@<slug>.
+# source of truth for make sync too (same two-placeholder
+# substitution per instance — @FACTORY_ROOT@ and @SELF_BIN@, below).
+# One instance per repo: opencode-queue@<slug>.
 QUEUE_TEMPLATES="${ROOT}/internal/queue/templates"
 QUEUE_RESPOND_TEMPLATE="${ROOT}/internal/queue/templates/opencode-queue-respond@.service"
 
@@ -178,17 +179,48 @@ fix_web() {
   systemctl --user restart opencode-web.service
 }
 
+# render_queue_unit prints one queue unit template with BOTH
+# substitutions `factory queue install` applies (install.go renderUnit):
+# @FACTORY_ROOT@ → the repo root, @SELF_BIN@ → the factory binary the
+# unit runs. A partial substitution re-breaks the drainer (issue #350:
+# raw @SELF_BIN@ in ExecStart → status=203/EXEC), so every compare and
+# write of these units goes through here.
+# https://github.com/mlhamel/factory/issues/350
+render_queue_unit() {
+  local template="$1" root="$2" self="$3"
+  sed -e "s|@FACTORY_ROOT@|${root//&/\\&}|g" -e "s|@SELF_BIN@|${self//&/\\&}|g" "${template}"
+}
+
+# queue_self_bin prints the factory binary one installed unit actually
+# runs: the first token of its own ExecStart= — the path the installer
+# rendered into it (absolute, issue #255: the unit runs the installing
+# binary). Anything else — unit absent, value empty or relative, or the
+# literal borked placeholder — falls back to the canonical install
+# location, so fix-mode sync heals a borked unit instead of preserving
+# its placeholder.
+queue_self_bin() {
+  local unit="$1" exec_start=""
+  exec_start="$(grep -m1 '^ExecStart=' "${unit}" 2>/dev/null || true)"
+  exec_start="${exec_start#ExecStart=}"
+  exec_start="${exec_start%%[[:space:]]*}"
+  case "${exec_start}" in
+    /*) printf '%s\n' "${exec_start}" ;;
+    *) printf '%s\n' "${HOME}/.local/bin/factory" ;;
+  esac
+}
+
 # refresh_drain_unit overwrites one installed queue unit file from
-# its repo template when it differs (same substitution as `factory
-# queue install`). Prints 1 when it changed the file, 0 when the
-# file already matched.
+# its repo template when it differs (both placeholders, rendered the
+# same way `factory queue install` renders it — see render_queue_unit;
+# `self` is the binary the installed unit itself runs). Prints 1 when
+# it changed the file, 0 when the file already matched.
 refresh_drain_unit() {
-  local template="$1" installed="$2"
-  if diff -q <(sed "s|@FACTORY_ROOT@|${ROOT//&/\\&}|g" "${template}") "${installed}" >/dev/null 2>&1; then
+  local template="$1" installed="$2" root="$3" self="$4"
+  if diff -q <(render_queue_unit "${template}" "${root}" "${self}") "${installed}" >/dev/null 2>&1; then
     printf '0\n'
     return 0
   fi
-  sed "s|@FACTORY_ROOT@|${ROOT//&/\\&}|g" "${template}" > "${installed}"
+  render_queue_unit "${template}" "${root}" "${self}" > "${installed}"
   printf '1\n'
 }
 
@@ -217,11 +249,12 @@ check_queue() {
     return 0
   fi
   # One instance per repo: opencode-queue@<slug>.{service,timer}.
-  # Every installed instance must match its repo template with
-  # @FACTORY_ROOT@ replaced by that instance's own repo root —
-  # sourced from the QUEUE_REPO_DIR knob in its env file, the exact
-  # value `factory queue install` rendered the unit from.
-  local unit="" slug="" root="" kind="" found=0
+  # Every installed instance must match its repo template with both
+  # placeholders substituted the way `factory queue install` renders
+  # it: @FACTORY_ROOT@ → that instance's own repo root (sourced from
+  # the QUEUE_REPO_DIR knob in its env file), @SELF_BIN@ → the binary
+  # the installed unit itself runs (its own ExecStart=).
+  local unit="" slug="" root="" self="" kind="" found=0
   for unit in "${HOME}"/.config/systemd/user/opencode-queue@*.timer; do
     [ -f "${unit}" ] || continue
     found=1
@@ -234,8 +267,9 @@ check_queue() {
       DRIFT_QUEUE=1
       continue
     fi
+    self="$(queue_self_bin "${HOME}/.config/systemd/user/opencode-queue@${slug}.service")"
     for kind in service timer; do
-      if ! diff -q <(sed "s|@FACTORY_ROOT@|${root//&/\\&}|g" "${QUEUE_TEMPLATES}/opencode-queue@.${kind}") "${HOME}/.config/systemd/user/opencode-queue@${slug}.${kind}" >/dev/null 2>&1; then
+      if ! diff -q <(render_queue_unit "${QUEUE_TEMPLATES}/opencode-queue@.${kind}" "${root}" "${self}") "${HOME}/.config/systemd/user/opencode-queue@${slug}.${kind}" >/dev/null 2>&1; then
         echo "[queue] drift: opencode-queue@${slug}.${kind} differs from the repo template"
         DRIFT_QUEUE=1
       fi
@@ -268,7 +302,8 @@ check_queue() {
 # is nothing to align, so that is not drift. An instance's slug lives
 # in its unit name, so the installed instances are discovered by glob
 # and each is compared against the embedded template the same way the
-# installer renders it.
+# installer renders it: the shared drainer env's QUEUE_REPO_DIR is the
+# repo root, the unit's own ExecStart= is the binary.
 check_queue_respond() {
   DRIFT_QUEUE_RESPOND=0
   if [ "${SKIP_QUEUE:-0}" = "1" ]; then
@@ -279,11 +314,21 @@ check_queue_respond() {
     echo "[queue-respond] SKIP systemctl not available — skipping (a broken sync never breaks a session)"
     return 0
   fi
-  local unit="" found=0
+  local unit="" slug="" root="" self="" found=0
   for unit in "${HOME}"/.config/systemd/user/opencode-queue-respond@*.service; do
     [ -f "${unit}" ] || continue
     found=1
-    if ! diff -q <(sed "s|@FACTORY_ROOT@|${ROOT//&/\\&}|g" "${QUEUE_RESPOND_TEMPLATE}") "${unit}" >/dev/null 2>&1; then
+    slug="$(basename "${unit}")"
+    slug="${slug#opencode-queue-respond@}"
+    slug="${slug%.service}"
+    root="$(queue_instance_root "${slug}")"
+    self="$(queue_self_bin "${unit}")"
+    if [ -z "${root}" ]; then
+      echo "[queue-respond] drift: opencode-queue@${slug}.env has no QUEUE_REPO_DIR — cannot verify the unit (re-run: factory queue respond-install)"
+      DRIFT_QUEUE_RESPOND=1
+      continue
+    fi
+    if ! diff -q <(render_queue_unit "${QUEUE_RESPOND_TEMPLATE}" "${root}" "${self}") "${unit}" >/dev/null 2>&1; then
       echo "[queue-respond] drift: $(basename "${unit}") differs from the repo template"
       DRIFT_QUEUE_RESPOND=1
     fi
@@ -300,11 +345,14 @@ check_queue_respond() {
 # fix_queue refreshes every installed drainer instance against its
 # own repo root (the QUEUE_REPO_DIR knob in its env file) and then
 # restarts every timer — restart also starts a timer that has
-# stopped, which heals the not-running drift the check reports. An
-# instance with a missing or knob-less env file cannot be rendered;
-# only a re-run of `factory queue install` heals that one.
+# stopped, which heals the not-running drift the check reports. The
+# binary stays the one the installed unit itself runs (its own
+# ExecStart=); a borked unit — raw @SELF_BIN@, issue #350 — falls
+# back to the canonical install location. An instance with a missing
+# or knob-less env file cannot be rendered; only a re-run of
+# `factory queue install` heals that one.
 fix_queue() {
-  local unit="" slug="" root="" kind="" changed=0
+  local unit="" slug="" root="" self="" kind="" changed=0
   for unit in "${HOME}"/.config/systemd/user/opencode-queue@*.timer; do
     [ -f "${unit}" ] || continue
     slug="$(basename "${unit}")"
@@ -315,8 +363,9 @@ fix_queue() {
       echo "[queue] warn: opencode-queue@${slug}.env has no QUEUE_REPO_DIR — cannot refresh its units (re-run: factory queue install)"
       continue
     fi
+    self="$(queue_self_bin "${HOME}/.config/systemd/user/opencode-queue@${slug}.service")"
     for kind in service timer; do
-      if [ "$(refresh_drain_unit "${QUEUE_TEMPLATES}/opencode-queue@.${kind}" "${HOME}/.config/systemd/user/opencode-queue@${slug}.${kind}")" = "1" ]; then
+      if [ "$(refresh_drain_unit "${QUEUE_TEMPLATES}/opencode-queue@.${kind}" "${HOME}/.config/systemd/user/opencode-queue@${slug}.${kind}" "${root}" "${self}")" = "1" ]; then
         echo "[queue] aligning: refreshing opencode-queue@${slug}.${kind} from the repo template..."
         changed=1
       fi
@@ -337,16 +386,28 @@ fix_queue() {
 
 # fix_queue_respond refreshes the INSTALLED signal responder
 # instances from the embedded template — hand-edited units are
-# overwritten, the template is the source of truth. It never installs:
-# syncing the responder stays refresh-only, same opt-in rule as the
-# check. A running responder keeps the old unit until it restarts, so
-# after a refresh the restart touches only instances systemd actively
-# runs (a stopped one picks the new unit up on its next start).
+# overwritten, the template is the source of truth. The binary stays
+# the one the installed unit itself runs (its own ExecStart=; a
+# borked raw @SELF_BIN@ falls back to the canonical install location,
+# issue #350). It never installs: syncing the responder stays
+# refresh-only, same opt-in rule as the check. A running responder
+# keeps the old unit until it restarts, so after a refresh the
+# restart touches only instances systemd actively runs (a stopped one
+# picks the new unit up on its next start).
 fix_queue_respond() {
-  local unit="" changed=0
+  local unit="" slug="" root="" self="" changed=0
   for unit in "${HOME}"/.config/systemd/user/opencode-queue-respond@*.service; do
     [ -f "${unit}" ] || continue
-    if [ "$(refresh_drain_unit "${QUEUE_RESPOND_TEMPLATE}" "${unit}")" = "1" ]; then
+    slug="$(basename "${unit}")"
+    slug="${slug#opencode-queue-respond@}"
+    slug="${slug%.service}"
+    root="$(queue_instance_root "${slug}")"
+    self="$(queue_self_bin "${unit}")"
+    if [ -z "${root}" ]; then
+      echo "[queue-respond] warn: opencode-queue@${slug}.env has no QUEUE_REPO_DIR — cannot refresh the unit (re-run: factory queue respond-install)"
+      continue
+    fi
+    if [ "$(refresh_drain_unit "${QUEUE_RESPOND_TEMPLATE}" "${unit}" "${root}" "${self}")" = "1" ]; then
       echo "[queue-respond] aligning: refreshing $(basename "${unit}") from the repo template..."
       changed=1
     fi

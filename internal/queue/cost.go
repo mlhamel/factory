@@ -11,7 +11,7 @@ import (
 // costRecord is one JSONL line of the per-repo cost log (costs.jsonl
 // at the queue state root, next to the session logs): a finished
 // queue session's model, duration, outcome and best-effort token
-// counts. sessionRun asks opencode for --format json and sums the
+// counts. SessionRun asks opencode for --format json and sums the
 // step_finish usage events (mirroring eval/run.mjs); when the runner
 // exposes no usable usage — free models, older output, a truncated
 // transcript — the tokens stay nil.

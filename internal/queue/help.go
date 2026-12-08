@@ -30,6 +30,7 @@ var dispatchedVerbs = map[string]bool{
 	"show":              true,
 	"uninstall":         true,
 	"clean":             true,
+	"rollup":            true,
 	"respond":           true,
 	"respond-install":   true,
 	"respond-status":    true,
@@ -84,7 +85,7 @@ func CommandUsage(cmd string) string {
 // ArgError builds the uniform invalid-argument error for cmd: the
 // message on one line, the command's usage line under it.
 func ArgError(cmd, msg string) error {
-	return dieError{msg: msg + "\n" + CommandUsage(cmd)}
+	return DieError{msg: msg + "\n" + CommandUsage(cmd)}
 }
 
 // HelpRequested answers a `<cmd> --help`/`-h` request for a dispatched

@@ -1,0 +1,743 @@
+package testgh
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const GhStubBody = `if [ "$1" = "--version" ]; then
+  echo "gh version ${GH_STUB_VERSION:-2.104.0} (2026-02-14)"
+  exit 0
+fi
+if [ -n "$GH_STUB_LOG" ]; then echo "gh $*" >> "$GH_STUB_LOG"; fi
+
+# #504: before replaying canned graphql fixtures the stub parses the
+# document the way GitHub would — brace/paren/bracket balance
+# (string-aware), the {/query parse minimum and a 500000-node traversal
+# estimate — and refuses what GitHub would refuse, mirroring the
+# GH_STUB_GQL_RC loud-degrade path. Reason text is one awk line; a
+# clean document prints nothing (empty output plus exit 0).
+gql_validate() {
+  gql_reason="$(printf '%s' "$1" | awk '
+{ q = q $0 "\n" }
+END {
+  sp = 0
+  prod = 1
+  budget = 0
+  stash = 0
+  have = 0
+  nsp = 0
+  tok = ""
+  seen = 0
+  expect = ""
+  st = 0
+  err = ""
+  n = length(q)
+  i = 1
+  while (i <= n && err == "") {
+    c = substr(q, i, 1)
+    if (st == 1) {
+      if (c == "\\") { i = i + 2; continue }
+      if (c == "\n") { err = "unterminated string literal"; break }
+      if (c == "\"") { st = 0 }
+      i++
+      continue
+    }
+    if (st == 2) {
+      if (c == "\"" && substr(q, i, 3) == "\"\"\"") { st = 0; i = i + 3 } else { i++ }
+      continue
+    }
+    if (st == 3) {
+      if (c == "\n") { st = 0 }
+      i++
+      continue
+    }
+    if (c ~ /^[A-Za-z0-9_]$/) { tok = tok c; i++; continue }
+    if (tok != "") {
+      if (tok ~ /^[0-9]+$/) {
+        if (expect == "digits" && sp > 0 && chs[sp] == "(") { wins[sp] = tok + 0 }
+        expect = ""
+      } else if (tok == "first" || tok == "last") {
+        expect = "colon"
+      } else {
+        expect = ""
+        have = 0
+      }
+      if (!seen) {
+        seen = 1
+        if (tok != "query" && tok != "mutation" && tok != "subscription") {
+          err = "the first token must be { or query/mutation/subscription (got " tok ")"
+          break
+        }
+      }
+      if (tok == "nodes") { nsp = 1 } else if (nsp) { nsp = 0 }
+      tok = ""
+    }
+    if (c == " " || c == "\t" || c == "\n" || c == "\r" || c == ",") { i++; continue }
+    if (c == "#") { st = 3; i++; continue }
+    if (c == "\"") {
+      if (substr(q, i, 3) == "\"\"\"") { st = 2; i = i + 3; continue }
+      st = 1
+      i++
+      continue
+    }
+    if (!seen) {
+      if (c != "{") {
+        err = "the first token must be { or query/mutation/subscription (got " c ")"
+        break
+      }
+      seen = 1
+    }
+    if (expect == "colon") {
+      if (c == ":") { expect = "digits" } else { expect = "" }
+    }
+    if (nsp && c != "{") { nsp = 0 }
+    if (c == "{") {
+      if (nsp) {
+        budget = budget + prod
+        nsp = 0
+        if (budget > 500000) {
+          err = "the estimated node count exceeds the 500000 budget"
+          break
+        }
+      }
+      sp++
+      chs[sp] = "{"
+      fac = 1
+      if (have) { fac = stash; have = 0 }
+      wins[sp] = fac
+      prod = prod * fac
+    } else if (c == "}") {
+      if (sp < 1 || chs[sp] != "{") {
+        err = "unbalanced or mismatched closing brace"
+        break
+      }
+      prod = prod / wins[sp]
+      sp--
+    } else if (c == "(") {
+      have = 0
+      nsp = 0
+      sp++
+      chs[sp] = "("
+      wins[sp] = 1
+    } else if (c == ")") {
+      if (sp < 1 || chs[sp] != "(") {
+        err = "unbalanced or mismatched closing paren"
+        break
+      }
+      stash = wins[sp]
+      have = 1
+      sp--
+    } else if (c == "[") {
+      nsp = 0
+      sp++
+      chs[sp] = "["
+    } else if (c == "]") {
+      if (sp < 1 || chs[sp] != "[") {
+        err = "unbalanced or mismatched closing bracket"
+        break
+      }
+      sp--
+    } else {
+      nsp = 0
+    }
+    i++
+  }
+  if (err == "") {
+    if (st == 1 || st == 2) {
+      err = "unterminated string literal"
+    } else if (sp > 0) {
+      err = "unclosed " chs[sp] " before end of document"
+    } else if (!seen) {
+      err = "the document is empty"
+    }
+  }
+  if (err != "") {
+    print err
+    exit 1
+  }
+}')"
+  if [ "$?" -ne 0 ] || [ -n "$gql_reason" ]; then
+    printf 'gh: graphql query rejected: %s\n' "${gql_reason:-validator failure}" >&2
+    return 4
+  fi
+  return 0
+}
+if [ "$1" = "issue" ] && [ "$2" = "artifact" ]; then
+  if [ -n "$GH_STUB_ARTIFACT_OUT" ]; then echo "$GH_STUB_ARTIFACT_OUT"; fi
+  exit ${GH_STUB_ARTIFACT_RC:-0}
+fi
+if [ "$1" = "repo" ]; then
+  if [ "${GH_STUB_REPO_RC:-0}" != "0" ]; then
+    printf 'gh: Could not resolve to a Repository with the name\n' >&2
+    exit "$GH_STUB_REPO_RC"
+  fi
+  printf '%s\n' "${GH_STUB_REPO_VIEW-}"
+  exit 0
+fi
+if [ "$1" = "secret" ]; then
+  if [ "${GH_STUB_SECRET_RC:-0}" != "0" ]; then
+    printf 'gh: the server refused the secret set\n' >&2
+    exit "$GH_STUB_SECRET_RC"
+  fi
+  exit 0
+fi
+if [ "$1" = "variable" ]; then
+  if [ "${GH_STUB_VARIABLE_RC:-0}" != "0" ]; then
+    printf 'gh: the server refused the variable set\n' >&2
+    exit "$GH_STUB_VARIABLE_RC"
+  fi
+  exit 0
+fi
+if [ "$1" = "pr" ]; then
+  fields=""
+  prog=""
+  prev=""
+  for a in "$@"; do
+    case "$prev" in
+      --json) fields="$a" ;;
+      --jq) prog="$a" ;;
+    esac
+    prev="$a"
+  done
+  case "${fields:-}" in
+    body,url)
+      printf '%s\n' "${GH_STUB_PR_URL:-}"
+      exit 0
+      ;;
+    number,headRefName*)
+      printf '%s\n' "${GH_STUB_QUEUE_PRS:-}"
+      exit 0
+      ;;
+    mergeStateStatus*)
+      head="${GH_STUB_PR_SHA:-}"
+      state="${GH_STUB_MERGE_STATE:-}"
+      # The seq index file below is per-data-dir shared state: package
+      # tests using a merge-state sequence must not run t.Parallel().
+      if [ -n "${GH_STUB_MERGE_STATE_SEQ:-}" ] && [ -n "$GH_STUB_DATA" ]; then
+        idx="${GH_STUB_DATA}/merge-seq.idx"
+        consumed=0
+        [ -f "$idx" ] && read -r consumed < "$idx"
+        item="$(printf '%s\n' "$GH_STUB_MERGE_STATE_SEQ" | sed -n "$((consumed + 1))p")"
+        if [ -n "$item" ]; then
+          echo $((consumed + 1)) > "$idx"
+          state="${item%%:*}"
+          head="${item#*:}"
+        fi
+      fi
+      printf '%s\t%s\n' "$state" "$head"
+      exit 0
+      ;;
+    number)
+      printf '%s\n' "${GH_STUB_PR_NUMBERS:-}"
+      exit 0
+      ;;
+    number,author)
+      if [ -n "${GH_STUB_QUEUE_PR_AUTHORS:-}" ]; then
+        printf '%s\n' "$GH_STUB_QUEUE_PR_AUTHORS"
+      elif [ -n "${GH_STUB_PR_NUMBERS:-}" ]; then
+        # Legacy fixtures seed plain PR numbers (the listing's only
+        # author gate used to be server-side, so the stub ignored it);
+        # render them as bot-authored rows so those tests keep their
+        # meaning under the Go-side filter.
+        printf '%s\n' "$GH_STUB_PR_NUMBERS" | sed "s|$|\t${GH_STUB_PR_BOT_USER:-mlhamel-factory-agent[bot]}|"
+      fi
+      exit 0
+      ;;
+    comments)
+      printf '%s\n' "${GH_STUB_PR_LAST_COMMENT:-}"
+      exit 0
+      ;;
+    headRefName*)
+      printf '%s\n' "${GH_STUB_PR_HEAD-agent-42}"
+      exit 0
+      ;;
+    body*)
+      if [ -n "$prog" ]; then
+        printf '%s' "${GH_STUB_PR_BODY-Closes #42.}" | jq -Rs '{body: .}' | jq "$prog" 2>/dev/null || printf '0\n'
+      else
+        printf '%s' "${GH_STUB_PR_BODY-Closes #42.}"
+      fi
+      exit 0
+      ;;
+  esac
+  search=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --search) search="$2"; break ;;
+      *) shift ;;
+    esac
+  done
+  n="$(printf '%s\n' "$search" | sed -E 's/.*#([0-9]+).*/\1/')"
+  cat "${GH_STUB_DATA:?}/pr-$n" 2>/dev/null
+  exit 0
+fi
+if [ "$1" = "api" ]; then
+  case "$2" in
+    graphql)
+      # The list path's batched timeline query (#447) and the reap
+      # pass's batched claim lookup (#501) share the same -f query=…
+      # shape: one -f blob carrying an i<N>: issue(number: N) alias per
+      # issue, per-fixture 'label timestamp' lines in gqltimeline-<N>,
+      # and — when the query carries comments(last: — one raw comment
+      # node from gqlcomment-<N>.
+      q=""
+      prev=""
+      for a in "$@"; do
+        # The queue hands over one -f query=… blob (#504): only a
+        # query=… value following -f is the document — a trailing
+        # -f variables=… or another field must not shadow it.
+        case "$prev" in
+          -f) case "$a" in query=*) q="${a#query=}" ;; esac ;;
+        esac
+        prev="$a"
+      done
+      # #499 knobs: GH_STUB_GQL_ERRORS prints an errors[]-only body
+      # (HTTP 200, message JSON-escaped), GH_STUB_GQL_RC≠0 fails the gh
+      # call outright — either way the queue must degrade loudly, not
+      # silently blank. #504: the extract→validate step runs first, so a
+      # malformed document is refused outright (exit 4) even when the
+      # knobs are armed.
+      if ! gql_validate "$q"; then
+        exit 4
+      fi
+      if [ -n "${GH_STUB_GQL_ERRORS:-}" ]; then
+        msg="$(printf '%s\n' "$GH_STUB_GQL_ERRORS" | sed 's/\\/\\\\/g')"
+        msg="$(printf '%s\n' "$msg" | sed 's/"/\\"/g')"
+        printf '{"errors":[{"message":"%s"}]}\n' "$msg"
+        exit 0
+      fi
+      if [ "${GH_STUB_GQL_RC:-0}" != "0" ]; then
+        printf 'gh: the server refused the batched graphql query\n' >&2
+        exit "$GH_STUB_GQL_RC"
+      fi
+      if printf '%s' "$q" | grep -q 'pullRequests('; then
+        # The status overview query: the whole snapshot is one fixture.
+        cat "${GH_STUB_DATA:?}/status-gql.json" 2>/dev/null
+        exit 0
+      fi
+      if printf '%s' "$q" | grep -q 'issue(number:'; then
+        # #447 folds gqltimeline-<N> 'label timestamp' lines into the
+        # labeled nodes. #503: when the query also selects
+        # crossReferenced (show's per-issue snapshot), gqlpr-<N> lines
+        # 'flag url state [createdAt [mergedAt]]' — flag willclose|nowill
+        # — fold into cross nodes willCloseTarget source.
+        cross=false
+        if printf '%s' "$q" | grep -q 'CrossReferencedEvent'; then
+          cross=true
+        fi
+        items=""
+        sep=""
+        want_comments=false
+        if printf '%s' "$q" | grep -q 'comments(last:'; then
+          want_comments=true
+        fi
+        for num in $(printf '%s\n' "$q" | grep -oE 'issue\(number: [0-9]+' | grep -oE '[0-9]+'); do
+          events="${GH_STUB_DATA:?}/gqltimeline-$num"
+          nodes=""
+          nsep=""
+          if [ -f "$events" ]; then
+            while IFS= read -r ev; do
+              [ -n "$ev" ] || continue
+              nodes="$nodes$nsep{\"createdAt\":\"${ev#* }\",\"label\":{\"name\":\"${ev%% *}\"}}"
+              nsep=","
+            done < "$events"
+          fi
+          item="\"i$num\":{\"labeled\":{\"nodes\":[$nodes]}"
+          if [ "$want_comments" = true ] && [ -f "${GH_STUB_DATA:?}/gqlcomment-$num" ]; then
+            item="$item,\"comments\":{\"nodes\":[$(cat "${GH_STUB_DATA:?}/gqlcomment-$num")]}"
+          fi
+          if [ "$cross" = true ]; then
+            cr="${GH_STUB_DATA:?}/gqlpr-$num"
+            cnodes=""
+            csep=""
+            if [ -f "$cr" ]; then
+              while IFS= read -r pr; do
+                [ -n "$pr" ] || continue
+                set -- $pr
+                flag="$1"; url="$2"; state="$3"; createdAt="${4:-}"; mergedAt="${5:-}"
+                if [ "$flag" = "willclose" ]; then wt="true"; else wt="false"; fi
+                cnodes="$cnodes$csep{\"willCloseTarget\":$wt,\"source\":{\"url\":\"$url\",\"state\":\"$state\",\"createdAt\":\"$createdAt\",\"mergedAt\":\"$mergedAt\"}}"
+                csep=","
+              done < "$cr"
+            fi
+            item="$item,\"cross\":{\"nodes\":[$cnodes]}"
+          fi
+          items="$items$sep$item}"
+          sep=","
+        done
+        printf '{"data":{"repository":{%s}}}\n' "$items"
+        exit 0
+      fi
+      if printf '%s' "$q" | grep -q 'pullRequest(number:'; then
+        # One pull request's review inputs (#502): reviews, review
+        # threads and conversation comments in a single round-trip. A
+        # raw reviewgql-<n> fixture wins; otherwise the graphql
+        # response is synthesized from the REST-shaped reviews-<n> /
+        # prcomments-<n> / issuecomments-<n> fixtures so tests seeding
+        # those flow through the one-query path unchanged.
+        n="$(printf '%s\n' "$q" | grep -oE 'pullRequest\(number: [0-9]+' | grep -oE '[0-9]+')"
+        if [ -f "${GH_STUB_DATA:?}/reviewgql-$n" ]; then
+          cat "${GH_STUB_DATA:?}/reviewgql-$n"
+          exit 0
+        fi
+        d="${GH_STUB_DATA:?}"
+        rv='[]'; rc='[]'; cv='[]'
+        if [ -f "$d/reviews-$n" ]; then
+          rv="$(jq -c '[.[] | {databaseId:.id, submittedAt:.submitted_at, body:.body, author:{login:.user.login}}]' "$d/reviews-$n" 2>/dev/null || true)"
+          [ -n "$rv" ] || rv='[]'
+        fi
+        if [ -f "$d/prcomments-$n" ]; then
+          rc="$(jq -c '[.[] | {databaseId:.id, createdAt:.created_at, body:.body, path:.path, line:.line, originalLine:.original_line, author:{login:.user.login}}]' "$d/prcomments-$n" 2>/dev/null || true)"
+          [ -n "$rc" ] || rc='[]'
+        fi
+        if [ -f "$d/issuecomments-$n" ]; then
+          cv="$(jq -c '[.[] | {databaseId:.id, createdAt:.created_at, body:.body, author:{login:.user.login}}]' "$d/issuecomments-$n" 2>/dev/null || true)"
+          [ -n "$cv" ] || cv='[]'
+        fi
+        jq -n --argjson rv "$rv" --argjson rc "$rc" --argjson cv "$cv" \
+          '{data:{repository:{pullRequest:{reviews:{nodes:$rv},reviewThreads:{nodes:($rc | map({comments:{nodes:[.]}}))},comments:{nodes:$cv}}}}}'
+        exit 0
+      fi
+      src="${GH_STUB_DATA:?}/rows-agent-ready"
+      if [ -n "${GH_STUB_CLAIMED:-}" ] && [ -f "$GH_STUB_CLAIMED" ]; then
+        grep -Fxv -f "$GH_STUB_CLAIMED" "$src" > "$src.gql" 2>/dev/null || true
+        src="$src.gql"
+      fi
+      nodes=""
+      sep=""
+      while IFS= read -r num; do
+        [ -n "$num" ] || continue
+        nodes="$nodes$sep{\"number\":$num}"
+        sep=","
+      done < "$src"
+      prog=""
+      prev=""
+      for a in "$@"; do
+        case "$prev" in
+          --jq) prog="$a" ;;
+        esac
+        prev="$a"
+      done
+      printf '{"data":{"repository":{"issues":{"nodes":[%s]}}}}' "$nodes" | jq "${prog:-.}" 2>/dev/null || true
+      exit 0
+      ;;
+    */events)
+      n="$(printf '%s\n' "$2" | sed -E 's/.*issues\/([0-9]+)\/events/\1/')"
+      prog=""
+      prev=""
+      for a in "$@"; do
+        case "$prev" in
+          --jq) prog="$a" ;;
+        esac
+        prev="$a"
+      done
+      jq "${prog}" "${GH_STUB_DATA:?}/events-$n" 2>/dev/null || true
+      exit 0
+      ;;
+    *commits/*/check-runs)
+      printf '%s\n' "${GH_STUB_CHECK_RUNS:-}"
+      exit 0
+      ;;
+    */pulls/*/reviews | */pulls/*/comments | */issues/*/comments)
+      n="$(printf '%s\n' "$2" | sed -E 's#.*/pulls/([0-9]+)/reviews#reviews-\1#; s#.*/pulls/([0-9]+)/comments#prcomments-\1#; s#.*/issues/([0-9]+)/comments#issuecomments-\1#')"
+      prog=""
+      prev=""
+      for a in "$@"; do
+        case "$prev" in
+          --jq) prog="$a" ;;
+        esac
+        prev="$a"
+      done
+      jq -r "${prog}" "${GH_STUB_DATA:?}/${n}" 2>/dev/null || true
+      exit 0
+      ;;
+  esac
+  case "$2" in
+    */timeline)
+      n="$(printf '%s\n' "$2" | sed -E 's/.*issues\/([0-9]+)\/timeline.*/\1/')"
+      cat "${GH_STUB_DATA:?}/timeline-$n" 2>/dev/null
+      ;;
+    */contents/.github/workflows/triage.yml)
+      if [ "$3" = "-X" ]; then
+        if [ "${GH_STUB_PUT_RC:-0}" != "0" ]; then
+          printf 'gh api: the server refused the PUT\n' >&2
+          exit "$GH_STUB_PUT_RC"
+        fi
+        printf '%s\n' '{"content":{"sha":"new-sha"}}'
+        exit 0
+      fi
+      if [ -n "${GH_STUB_CONTENT_JSON:-}" ]; then
+        printf '%s\n' "$GH_STUB_CONTENT_JSON"
+        exit 0
+      fi
+      printf 'gh api: GET /contents/.github/workflows/triage.yml: 404 Not Found\n' >&2
+      exit 1
+      ;;
+    *)
+      prog=""
+      prev=""
+      for a in "$@"; do
+        case "$prev" in
+          --jq) prog="$a" ;;
+        esac
+        prev="$a"
+      done
+      n="$(printf '%s\n' "$2" | sed -E 's#.*/issues/([0-9]+).*#\1#')"
+      jq -r "${prog}" "${GH_STUB_DATA:?}/id-$n" 2>/dev/null
+      ;;
+  esac
+  exit 0
+fi
+if [ "$1" = "issue" ] && [ "${2:-}" = "view" ]; then
+  n="$3"
+  fields=""
+  prog=""
+  prev=""
+  for a in "$@"; do
+    case "$prev" in
+      --json) fields="$a" ;;
+      --jq) prog="$a" ;;
+    esac
+    prev="$a"
+  done
+  if [ "${fields:-}" = "comments" ] && [ "$n" = "777" ]; then
+    printf 'not-a-number\n'
+    exit 0
+  fi
+  if [ -n "$prog" ]; then
+    if [ "$fields" = "comments" ]; then
+      jq "$prog" "${GH_STUB_DATA:?}/comments-$n" 2>/dev/null || printf '%s\n' -1
+    elif [ "$fields" = "body" ]; then
+      jq -Rs '{body: .}' "${GH_STUB_DATA:?}/${fields%%,*}-$n" 2>/dev/null | jq "$prog" 2>/dev/null || true
+    else
+      jq "$prog" "${GH_STUB_DATA:?}/${fields%%,*}-$n" 2>/dev/null || true
+    fi
+    exit 0
+  fi
+  [ -f "${GH_STUB_DATA:?}/view-$n" ] || exit 1
+  cat "${GH_STUB_DATA:?}/view-$n"
+  exit 0
+fi
+if [ "$1" = "issue" ] && [ "${2:-}" = "edit" ]; then
+  n="${3:-}"
+  if [ -n "${GH_STUB_CLAIMED:-}" ]; then
+    prev=""
+    for a in "$@"; do
+      if [ "$prev" = "--add-label" ] && [ "$a" = "agent-working" ]; then
+        printf '%s\n' "$n" >> "$GH_STUB_CLAIMED"
+      fi
+      prev="$a"
+    done
+  fi
+  # Transactional relabel, opt-in via the presence of labels-<n> (#325):
+  # like real gh, a --remove-label naming a label the issue does not
+  # carry aborts the whole edit before anything changes; otherwise the
+  # removals and adds are applied and persisted so later view calls (the
+  # jq "[.labels[].name]" branch) see the new state.
+  removes=""
+  adds=""
+  prev=""
+  for a in "$@"; do
+    case "$prev" in
+      --remove-label) removes="$removes $a" ;;
+      --add-label) adds="$adds $a" ;;
+    esac
+    prev="$a"
+  done
+  if { [ -n "$removes" ] || [ -n "$adds" ]; } && [ -f "${GH_STUB_DATA:?}/labels-$n" ]; then
+    file="${GH_STUB_DATA:?}/labels-$n"
+    jq . "$file" >/dev/null 2>&1 || exit 1
+    for r in $removes; do
+      if ! jq --arg l "$r" 'any(.labels[]; .name == $l)' "$file" >/dev/null 2>&1; then
+        printf 'gh: label %s is not on issue %s\n' "$r" "$n" >&2
+        exit 1
+      fi
+    done
+    kept=""
+    for l in $(jq -r '.labels[].name' "$file" 2>/dev/null); do
+      hit=""
+      for r in $removes; do
+        [ "$l" = "$r" ] && hit=1
+      done
+      dup=""
+      for k in $kept; do
+        [ "$l" = "$k" ] && dup=1
+      done
+      if [ -z "$hit" ] && [ -z "$dup" ]; then
+        kept="$kept $l"
+      fi
+    done
+    for add in $adds; do
+      dup=""
+      for k in $kept; do
+        [ "$add" = "$k" ] && dup=1
+      done
+      if [ -z "$dup" ]; then
+        kept="$kept $add"
+      fi
+    done
+    items=""
+    sep=""
+    for l in $kept; do
+      items="$items$sep{\"name\":\"$l\"}"
+      sep=","
+    done
+    printf '{"labels":[%s]}' "$items" > "$file"
+  fi
+  exit 0
+fi
+if [ "$1" = "search" ] && [ "$2" = "issues" ]; then
+  case "$*" in
+    *created:*) printf '%s\n' "${GH_STUB_SEARCH_CREATED:-0}" ;;
+    *closed:*) printf '%s\n' "${GH_STUB_SEARCH_CLOSED:-0}" ;;
+    *state:open*) printf '%s\n' "${GH_STUB_SEARCH_OPEN:-0}" ;;
+  esac
+  exit 0
+fi
+if [ "$1" = "issue" ] && [ "$2" = "create" ]; then
+  printf '%s\n' "${GH_STUB_TRIAGE_CREATE:-}"
+  exit 0
+fi
+if [ "$1" = "issue" ] && [ "$2" = "list" ]; then
+  case "$*" in
+    *--search*)
+      printf '%s\n' "${GH_STUB_TRIAGE_DIGEST:-}"
+      exit 0
+      ;;
+    *--jq*) ;;
+    *number,title,labels,body*)
+      claimed=""
+      if [ -n "${GH_STUB_CLAIMED:-}" ] && [ -f "$GH_STUB_CLAIMED" ]; then
+        claimed="$GH_STUB_CLAIMED"
+      fi
+      for f in "${GH_STUB_DATA:?}"/rows-*; do
+        [ -f "$f" ] || continue
+        label="${f##*/rows-}"
+        while IFS= read -r row; do
+          [ -n "$row" ] || continue
+          if [ -n "$claimed" ] && grep -Fxq "$row" "$claimed"; then
+            continue
+          fi
+          num="${row%% *}"; num="${num#\#}"
+          if [ "$num" = "$row" ]; then
+            title="$row"
+          else
+            title="${row#* }"
+          fi
+          body=""
+          if [ -f "${GH_STUB_DATA:?}/body-$num" ]; then
+            body="$(cat "${GH_STUB_DATA:?}/body-$num")"
+          fi
+          jq -cn --arg n "$num" --arg t "$title" --arg l "$label" --arg b "$body" \
+            '{number: ($n | tonumber), title: $t, labels: [{name: $l}], body: $b}'
+        done < "$f"
+      done | jq -s '.'
+      exit 0
+      ;;
+    *--json*)
+      cat "${GH_STUB_DATA:?}/triage-pile.json" 2>/dev/null
+      exit 0
+      ;;
+  esac
+fi
+label=""; jq=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --label) label="$2"; shift 2 ;;
+    --jq) jq="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+if [ "$jq" = "length" ]; then
+  cat "${GH_STUB_DATA:?}/count-$label" 2>/dev/null
+  exit 0
+fi
+if [ "$jq" = ".[].number" ]; then
+  cat "${GH_STUB_DATA:?}/numbers-$label" 2>/dev/null
+  exit 0
+fi
+if [ -n "$label" ] && [ -n "$jq" ]; then
+  if [ -n "${GH_STUB_CLAIMED:-}" ] && [ -f "$GH_STUB_CLAIMED" ]; then
+    grep -Fxv -f "$GH_STUB_CLAIMED" "${GH_STUB_DATA:?}/rows-$label" 2>/dev/null || true
+    exit 0
+  fi
+  cat "${GH_STUB_DATA:?}/rows-$label" 2>/dev/null
+  exit 0
+fi
+exit 0`
+
+func StubBin(t *testing.T, dir, name, body string) {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func StubGh(t *testing.T, dir string) {
+	t.Helper()
+	StubBin(t, dir, "opencode", "exit 0")
+	StubBin(t, dir, "gh", GhStubBody)
+}
+
+func StubOpencode(t *testing.T, dir string) {
+	t.Helper()
+	StubBin(t, dir, "opencode",
+		`if [ -n "$STUB_OPENCODE_LOG" ]; then echo "opencode $*" >> "$STUB_OPENCODE_LOG"; fi
+if [ -n "$STUB_OPENCODE_ECHO" ]; then echo "$STUB_OPENCODE_ECHO"; fi
+if [ -n "$STUB_OPENCODE_SLEEP" ]; then sleep "$STUB_OPENCODE_SLEEP" >/dev/null 2>&1; fi
+exit ${STUB_OPENCODE_RC:-0}`)
+}
+
+func GhData(t *testing.T) string {
+	t.Helper()
+	data := t.TempDir()
+	t.Setenv("GH_STUB_DATA", data)
+	return data
+}
+
+const labelsFixtureShape = `{"labels":[{"name":…}]}`
+
+// The labels-<n> fixture contract, stated once where fixtures are
+// written: the issue-view stub feeds a labels-<n> file to the caller's
+// --jq program, so the file must carry gh's `issue view` response
+// shape — the root must be an object and "labels" an array, the check
+// #403 specifies. The canonical file carries gh's exact shape,
+// e.g. `{"labels":[{"name":"agent-done"}]}` (an empty array for an
+// unlabeled issue); anything else — a bare array, null, or a missing
+// "labels" key — breaks silently downstream (RelabelIssue saw empty
+// labels in #325), so the shape is validated at write time and the
+// offending file is named.
+func validateLabelsFixture(name, content string) error {
+	hint := "labels-<n> fixtures must carry gh's view shape " + labelsFixtureShape
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(content), &root); err != nil {
+		return fmt.Errorf("%s: %s; the root is not an object (%v)", name, hint, err)
+	}
+	raw, ok := root["labels"]
+	if !ok || string(raw) == "null" {
+		return fmt.Errorf("%s: %s; \"labels\" is missing or null", name, hint)
+	}
+	var labels []json.RawMessage
+	if err := json.Unmarshal(raw, &labels); err != nil {
+		return fmt.Errorf("%s: %s; \"labels\" is not an array (%v)", name, hint, err)
+	}
+	return nil
+}
+
+func WriteStubData(t *testing.T, dir, name, content string) {
+	t.Helper()
+	if strings.HasPrefix(name, "labels-") {
+		if err := validateLabelsFixture(name, content); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}

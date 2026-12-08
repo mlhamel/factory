@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/mlhamel/factory/internal/theme"
 )
 
 const (
@@ -44,34 +46,55 @@ func (l Labels) ok() bool {
 }
 
 type Env struct {
-	Repo               string
-	RepoDir            string
-	Slug               string
-	Root               string
-	LogDir             string
-	TokenBin           string
-	UnitDir            string
-	LockFile           string
-	WorktreeDir        string
-	MaxParallel        string
-	Pgrep              string
-	StaleMinutes       string
-	TimeoutSeconds     string
-	WatchSeconds       string
-	Signals            string
-	Model              string
-	BotUser            string
-	ReviewStateFile    string
-	CIStateFile        string
-	ConflictsStateFile string
-	CostFile           string
-	DefaultBranch      string
-	Labels             Labels
-	Progress           io.Writer
-	Verbose            bool
+	Repo                string
+	RepoDir             string
+	Slug                string
+	Root                string
+	LogDir              string
+	TokenBin            string
+	UnitDir             string
+	LockFile            string
+	WorktreeDir         string
+	MaxParallel         string
+	Pgrep               string
+	StaleMinutes        string
+	TimeoutSeconds      string
+	WatchSeconds        string
+	ConflictMaxAttempts string
+	Signals             string
+	Model               string
+	BotUser             string
+	ReviewStateFile     string
+	CIStateFile         string
+	ConflictsStateFile  string
+	CostFile            string
+	DefaultBranch       string
+	Labels              Labels
+	Progress            io.Writer
+	// HUD carries the steampunk palette for the stdout-bound status
+	// surface: the zero palette writes plain bytes, so tests, JSON
+	// output and piped runs stay byte-identical. The CLI decides it
+	// once, per process, from theme.For on the final sink.
+	HUD theme.Palette
+	// WavePhase is the watch tick driving the animated waveRule: each
+	// watch render advances it by one, shifting the wave's colors through
+	// the rule. One-shot runs leave it zero — today's static sweep.
+	WavePhase int
+	Verbose   bool
+	// TraceOut receives the live -v trace (steps, gh calls, disk
+	// reads); nil disables it.
+	TraceOut io.Writer
+	trace    *vtrace
 
 	branchOnce  sync.Once
 	branchValue string
+
+	// logIdx is the one-shot LogDir index behind newestLogInDir; built
+	// once per Env on first use (List pre-builds it before its row
+	// pool starts). logIdxOnce guards the pointer itself so concurrent
+	// newestLogInDir callers can't race the lazy init.
+	logIdxOnce sync.Once
+	logIdx     *logIndex
 }
 
 // VerboseTargets returns the one-line verbose detail for setup: the
@@ -100,6 +123,19 @@ func (e *Env) watchSeconds() int {
 	return n
 }
 
+// conflictMaxAttempts is how many conflict sessions one head sha may
+// get before the signal gives up (the QUEUE_CONFLICT_MAX_ATTEMPTS
+// override, else 3): every attempt that finishes without merging is
+// relaunchable by the next tick until the count reaches this number —
+// then the head is pinned exhausted and flagged needs-human.
+func (e *Env) conflictMaxAttempts() int {
+	n, err := strconv.Atoi(strings.TrimSpace(e.ConflictMaxAttempts))
+	if err != nil || n < 1 {
+		return 3
+	}
+	return n
+}
+
 // signals parses the QUEUE_SIGNALS csv into the order respond
 // asks them in one tick (the tick order: conflicts, then ci, then
 // reviews). Unset or empty is all three in tick order; an unknown
@@ -121,7 +157,7 @@ func (e *Env) signals() ([]string, error) {
 			seen[tok] = true
 			out = append(out, tok)
 		default:
-			return nil, dieError{msg: fmt.Sprintf("unknown signal %q — QUEUE_SIGNALS takes a csv of conflicts, ci, reviews", tok)}
+			return nil, DieError{msg: fmt.Sprintf("unknown signal %q — QUEUE_SIGNALS takes a csv of conflicts, ci, reviews", tok)}
 		}
 	}
 	if len(out) == 0 {
@@ -202,14 +238,16 @@ func labelsFromEnv() Labels {
 func (e *Env) ContextLine() string {
 	repo := e.Repo
 	if repo == "" && e.RepoDir != "" {
-		if r, ok := repoSlug(e); ok {
+		if r, ok := RepoSlug(e); ok {
 			repo = r
 		}
 	}
 	if repo == "" {
 		repo = "(unresolved)"
 	}
-	return fmt.Sprintf("queue: repo %s · dir %s", repo, e.displayDir())
+	p := e.HUD
+	return fmt.Sprintf("queue: repo %s%s%s · dir %s%s%s",
+		p.Or, repo, p.Reset, p.Fer, e.displayDir(), p.Reset)
 }
 
 func (e *Env) displayDir() string {
@@ -240,7 +278,7 @@ func StateSlug(repo string) string {
 func newStateRoot(repo, repoDir string) (string, string) {
 	slug := StateSlug(repo)
 	if repo == "" {
-		if resolved, ok := repoSlug(&Env{RepoDir: repoDir}); ok {
+		if resolved, ok := RepoSlug(&Env{RepoDir: repoDir}); ok {
 			slug = StateSlug(resolved)
 		}
 	}
@@ -279,38 +317,61 @@ func WithTarget(repo, dir string) *Env {
 	return newEnv(repo, dir)
 }
 
+// A bot identity renders differently per GitHub surface: `gh pr list
+// --json author` gives `app/mlhamel-factory-agent`, REST comments give
+// `mlhamel-factory-agent[bot]` and plain comments the bare login (live
+// probes in #469). normalizeLogin folds the optional `app/` prefix,
+// `[bot]` suffix and case away so all renderings compare equal.
+func normalizeLogin(login string) string {
+	login = strings.ToLower(strings.TrimSpace(login))
+	login = strings.TrimPrefix(login, "app/")
+	login = strings.TrimSuffix(login, "[bot]")
+	return login
+}
+
+// botUserMatches reports whether login belongs to the bot user modulo
+// the rendering differences normalizeLogin folds away. An empty side
+// never matches, so an unset bot user filters nothing.
+func botUserMatches(login, botUser string) bool {
+	if login == "" || botUser == "" {
+		return false
+	}
+	return normalizeLogin(login) == normalizeLogin(botUser)
+}
+
 func newEnv(repo, repoDir string) *Env {
 	home := Home()
 	root, slug := newStateRoot(repo, repoDir)
 	logDir := pathMaybeHome(os.Getenv("QUEUE_LOG_DIR"), filepath.Join(root, "logs"))
 	botUser := os.Getenv("QUEUE_BOT_USER")
 	if botUser == "" {
-		botUser = "mlhamel-openhands-agent[bot]"
+		botUser = "mlhamel-factory-agent[bot]"
 	}
 	return &Env{
-		Repo:               repo,
-		RepoDir:            repoDir,
-		Slug:               slug,
-		Root:               root,
-		LogDir:             logDir,
-		TokenBin:           pathMaybeHome(os.Getenv("QUEUE_GH_APP_TOKEN"), filepath.Join(home, ".local", "bin", "gh-app-token")),
-		UnitDir:            filepath.Join(home, ".config", "systemd", "user"),
-		LockFile:           pathMaybeHome(os.Getenv("QUEUE_LOCK_FILE"), filepath.Join(root, "queue.lock")),
-		WorktreeDir:        pathMaybeHome(os.Getenv("QUEUE_WORKTREE_DIR"), filepath.Join(root, "worktrees")),
-		MaxParallel:        os.Getenv("QUEUE_MAX_PARALLEL"),
-		Pgrep:              os.Getenv("QUEUE_PGREP"),
-		StaleMinutes:       os.Getenv("QUEUE_REAP_STALE_MINUTES"),
-		TimeoutSeconds:     os.Getenv("QUEUE_TIMEOUT_SECONDS"),
-		WatchSeconds:       watchSecondsFromEnv(),
-		Signals:            os.Getenv("QUEUE_SIGNALS"),
-		Model:              os.Getenv("QUEUE_MODEL"),
-		BotUser:            botUser,
-		ReviewStateFile:    pathMaybeHome(os.Getenv("QUEUE_REVIEW_STATE_FILE"), filepath.Join(root, "review-state.json")),
-		CIStateFile:        pathMaybeHome(os.Getenv("QUEUE_CI_STATE_FILE"), filepath.Join(root, "ci-state.json")),
-		ConflictsStateFile: pathMaybeHome(os.Getenv("QUEUE_CONFLICTS_STATE_FILE"), filepath.Join(root, "conflicts-state.json")),
-		CostFile:           pathMaybeHome(os.Getenv("QUEUE_COST_FILE"), filepath.Join(root, "costs.jsonl")),
-		DefaultBranch:      strings.TrimSpace(os.Getenv("QUEUE_DEFAULT_BRANCH")),
-		Labels:             labelsFromEnv(),
+		Repo:                repo,
+		RepoDir:             repoDir,
+		Slug:                slug,
+		Root:                root,
+		LogDir:              logDir,
+		TokenBin:            pathMaybeHome(os.Getenv("QUEUE_GH_APP_TOKEN"), filepath.Join(home, ".local", "bin", "gh-app-token")),
+		UnitDir:             filepath.Join(home, ".config", "systemd", "user"),
+		LockFile:            pathMaybeHome(os.Getenv("QUEUE_LOCK_FILE"), filepath.Join(root, "queue.lock")),
+		WorktreeDir:         pathMaybeHome(os.Getenv("QUEUE_WORKTREE_DIR"), filepath.Join(root, "worktrees")),
+		MaxParallel:         os.Getenv("QUEUE_MAX_PARALLEL"),
+		Pgrep:               os.Getenv("QUEUE_PGREP"),
+		StaleMinutes:        os.Getenv("QUEUE_REAP_STALE_MINUTES"),
+		TimeoutSeconds:      os.Getenv("QUEUE_TIMEOUT_SECONDS"),
+		WatchSeconds:        watchSecondsFromEnv(),
+		ConflictMaxAttempts: os.Getenv("QUEUE_CONFLICT_MAX_ATTEMPTS"),
+		Signals:             os.Getenv("QUEUE_SIGNALS"),
+		Model:               os.Getenv("QUEUE_MODEL"),
+		BotUser:             botUser,
+		ReviewStateFile:     pathMaybeHome(os.Getenv("QUEUE_REVIEW_STATE_FILE"), filepath.Join(root, "review-state.json")),
+		CIStateFile:         pathMaybeHome(os.Getenv("QUEUE_CI_STATE_FILE"), filepath.Join(root, "ci-state.json")),
+		ConflictsStateFile:  pathMaybeHome(os.Getenv("QUEUE_CONFLICTS_STATE_FILE"), filepath.Join(root, "conflicts-state.json")),
+		CostFile:            pathMaybeHome(os.Getenv("QUEUE_COST_FILE"), filepath.Join(root, "costs.jsonl")),
+		DefaultBranch:       strings.TrimSpace(os.Getenv("QUEUE_DEFAULT_BRANCH")),
+		Labels:              labelsFromEnv(),
 	}
 }
 
@@ -516,7 +577,8 @@ func repoConfigCandidate(e *Env) string {
 }
 
 // ensureOcDir pre-creates one opencode startup dir, classifying what
-// the path already holds instead of dying on the raw mkdir error
+// the path already holds through the one classifier, classifyPath
+// (#287), instead of dying on the raw mkdir error
 // (issue #254): a dangling symlink — the signature of the #240 docker
 // sessions linking the host startup dir into a now-reaped slot
 // worktree — is garbage by construction, so any dangling link along
@@ -538,7 +600,8 @@ func repoConfigCandidate(e *Env) string {
 // guarantees a usable dir. An empty stateRoot disables that check.
 func ensureOcDir(dir, stateRoot, restore string) error {
 	replaced := false
-	if symlinkResolvesUnder(dir, stateRoot) || danglingStateRootLink(dir, stateRoot) {
+	switch classifyPath(dir, stateRoot) {
+	case pathLiveInternal, pathDanglingInternal:
 		if rerr := os.Remove(dir); rerr != nil {
 			if !errors.Is(rerr, os.ErrNotExist) {
 				return fmt.Errorf("%s is a symlink into drainer state and could not be removed: %w", dir, rerr)
@@ -553,7 +616,7 @@ func ensureOcDir(dir, stateRoot, restore string) error {
 		}
 		return fmt.Errorf("%s is a file, not a directory — move it aside and re-run", dir)
 	}
-	for dangle := danglingLinkIn(dir); dangle != ""; dangle = danglingLinkIn(dir) {
+	for dangle := danglingLinkIn(dir, stateRoot); dangle != ""; dangle = danglingLinkIn(dir, stateRoot) {
 		if rerr := os.Remove(dangle); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
 			return fmt.Errorf("%s is a symlink whose target is gone and could not be removed: %w", dangle, rerr)
 		}
@@ -572,57 +635,89 @@ func ensureOcDir(dir, stateRoot, restore string) error {
 	return nil
 }
 
-// symlinkResolvesUnder reports whether path itself is a symlink whose
-// resolved target lies at or under root. A target that no longer
-// exists is not reported here — dangling links are danglingLinkIn's
-// job. An empty root, a non-symlink, or an unresolvable path reports
-// false.
-func symlinkResolvesUnder(path, root string) bool {
-	if root == "" {
-		return false
+// pathClass is the complete classification every startup-dir symlink
+// decision consults: one vocabulary so a new branch in ensureOcDir
+// starts from the full picture instead of one half-view of the links
+// (#287 — the split between the EvalSymlinks-only live check and the
+// readlink-only dangling check that #265 and #281 each had to extend).
+type pathClass int
+
+const (
+	pathMissing          pathClass = iota // nothing at path
+	pathPlainDir                          // real directory
+	pathFile                              // real non-directory
+	pathLiveInternal                      // live symlink resolving at/under stateRoot
+	pathDanglingInternal                  // dangling symlink whose raw target points at/under stateRoot
+	pathDanglingExternal                  // dangling symlink whose raw target lies outside stateRoot
+	pathExternal                          // live symlink resolving outside stateRoot
+)
+
+// String names the classes for test and error output.
+func (c pathClass) String() string {
+	switch c {
+	case pathMissing:
+		return "missing"
+	case pathPlainDir:
+		return "plain-dir"
+	case pathFile:
+		return "file"
+	case pathLiveInternal:
+		return "live-internal"
+	case pathDanglingInternal:
+		return "dangling-internal"
+	case pathDanglingExternal:
+		return "dangling-external"
+	case pathExternal:
+		return "external"
+	default:
+		return fmt.Sprintf("pathClass(%d)", int(c))
 	}
-	info, err := os.Lstat(path)
-	if err != nil || info.Mode()&os.ModeSymlink == 0 {
-		return false
-	}
-	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return false
-	}
-	return resolvesUnder(root, resolved)
 }
 
-// danglingStateRootLink reports whether path is itself a symlink
-// whose target is gone and whose raw target points at or under root —
-// a startup-dir link into a reaped worktree (#281): the state root's
-// worktree is gone, so the link dangles and EvalSymlinks cannot
-// resolve it, but the readlink target still names the dead slot.
-// Classifying the raw target is the best a dead link allows; only the
-// leaf is detected here, since a dangling ancestor makes Lstat itself
-// fail and danglingLinkIn reaps those.
-func danglingStateRootLink(path, root string) bool {
-	if root == "" {
-		return false
+// classifyPath reports what path holds right now, the single
+// classification for every startup-dir symlink decision (#287): a
+// live symlink is traced with EvalSymlinks, a dangling one —
+// unresolvable by construction, #254 — through its raw readlink
+// target resolved against the link's dir (#281), the best a dead link
+// allows; a Readlink failure lands in pathDanglingExternal, garbage
+// to reap, never restore-eligible. An empty stateRoot has no
+// internal/external split: live links stay external and dangling ones
+// all fall to pathDanglingExternal, so a nil Env keeps the plain
+// remove-any-dangle repair of #247/#254. Only the leaf of a startup
+// dir shows up here; a dangling ancestor is danglingLinkIn's reap.
+func classifyPath(path, stateRoot string) pathClass {
+	info, lerr := os.Lstat(path)
+	if lerr != nil {
+		return pathMissing
 	}
-	info, err := os.Lstat(path)
-	if err != nil || info.Mode()&os.ModeSymlink == 0 {
-		return false
+	if info.Mode()&os.ModeSymlink == 0 {
+		if info.IsDir() {
+			return pathPlainDir
+		}
+		return pathFile
 	}
 	if _, serr := os.Stat(path); serr == nil {
-		return false
+		if resolved, rerr := filepath.EvalSymlinks(path); rerr == nil &&
+			stateRoot != "" && resolvesUnder(stateRoot, resolved) {
+			return pathLiveInternal
+		}
+		return pathExternal
 	}
-	target, rerr := os.Readlink(path)
-	if rerr != nil {
-		return false
+	target, rlerr := os.Readlink(path)
+	if stateRoot == "" || rlerr != nil {
+		return pathDanglingExternal
 	}
 	if !filepath.IsAbs(target) {
 		target = filepath.Join(filepath.Dir(path), target)
 	}
-	return resolvesUnder(root, target)
+	if resolvesUnder(stateRoot, target) {
+		return pathDanglingInternal
+	}
+	return pathDanglingExternal
 }
 
 // resolvesUnder reports whether target sits at or under root, the
-// shared under-test of symlinkResolvesUnder and danglingStateRootLink.
+// under-test behind classifyPath's internal/external split.
 func resolvesUnder(root, target string) bool {
 	if canonical, rerr := filepath.EvalSymlinks(root); rerr == nil {
 		root = canonical
@@ -635,15 +730,15 @@ func resolvesUnder(root, target string) bool {
 }
 
 // danglingLinkIn reports the component of path nearest the leaf that
-// is a symlink whose target no longer exists, or "" if there is none —
-// the residue a reaped worktree leaves in the startup dirs (#254).
-func danglingLinkIn(path string) string {
+// classifyPath shows dangling — pathDanglingInternal and
+// pathDanglingExternal alike; both are garbage to reap, only the
+// internal leaf is restore-eligible — or "" if there is none: the
+// residue a reaped worktree leaves in the startup dirs (#254).
+func danglingLinkIn(path, stateRoot string) string {
 	for p := path; ; p = filepath.Dir(p) {
-		info, lerr := os.Lstat(p)
-		if lerr == nil && info.Mode()&os.ModeSymlink != 0 {
-			if _, serr := os.Stat(p); serr != nil {
-				return p
-			}
+		switch classifyPath(p, stateRoot) {
+		case pathDanglingInternal, pathDanglingExternal:
+			return p
 		}
 		if parent := filepath.Dir(p); parent == p {
 			return ""

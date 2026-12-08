@@ -43,10 +43,11 @@ func TestCleanApplyRelabelsNeedsHuman(t *testing.T) {
 	claim := now - 100000
 	tm := time.Unix(claim, 0).UTC()
 	claim += int64(30 - tm.Second())
-	comments := fmt.Sprintf(`{"comments":[{"body":"Queue drainer picked #51 up","createdAt":%q}]}`,
+	comment := fmt.Sprintf(`{"body":"Queue drainer picked #51 up","createdAt":%q}`,
 		time.Unix(claim, 0).UTC().Format(time.RFC3339))
 	writeStubData(t, data, "numbers-agent-working", "51\n")
-	writeStubData(t, data, "comments-51", comments)
+	writeStubData(t, data, "gqlcomment-51", comment)
+	writeStubData(t, data, "labels-51", `{"labels":[{"name":"agent-working"}]}`)
 
 	lockPath := filepath.Join(t.TempDir(), "locks", "queue.lock")
 	out, err := Clean(&Env{Repo: "mlhamel/factory", LogDir: logDir, TokenBin: tokenPath, Labels: defaultLabels, LockFile: lockPath}, []string{"--apply"})
@@ -65,7 +66,7 @@ func TestCleanApplyRelabelsNeedsHuman(t *testing.T) {
 		"gh issue edit 51 --repo mlhamel/factory --remove-label agent-working --add-label needs-human",
 		fmt.Sprintf("gh issue comment 51 --repo mlhamel/factory --body Queue drainer reap: session gone, claim comment since %s — retry with factory queue resume 51 (or relabel `agent-ready`)", utcMinute(claim)),
 	} {
-		if !containsLine(ghLog, wantLine) {
+		if !containsWholeLine(ghLog, wantLine) {
 			t.Fatalf("gh invocation log missing %q; log:\n%s", wantLine, ghLog)
 		}
 	}
@@ -86,6 +87,7 @@ func TestCleanApplyLogEvidence(t *testing.T) {
 	writeLogFile(t, logDir, "issue-41-20261130-101500.log", time.Unix(stale, 0))
 	data := stubGhData(t)
 	writeStubData(t, data, "numbers-agent-working", "41\n")
+	writeStubData(t, data, "labels-41", `{"labels":[{"name":"agent-working"}]}`)
 
 	lockPath := filepath.Join(t.TempDir(), "queue.lock")
 	out, err := Clean(&Env{Repo: "mlhamel/factory", LogDir: logDir, TokenBin: tokenPath, Labels: defaultLabels, StaleMinutes: "1", LockFile: lockPath}, []string{"--apply"})
@@ -104,7 +106,7 @@ func TestCleanApplyLogEvidence(t *testing.T) {
 		"gh issue edit 41 --repo mlhamel/factory --remove-label agent-working --add-label needs-human",
 		fmt.Sprintf("gh issue comment 41 --repo mlhamel/factory --body Queue drainer reap: session gone, log quiet since %s — retry with factory queue resume 41 (or relabel `agent-ready`)", utcMinute(stale)),
 	} {
-		if !containsLine(ghLog, wantLine) {
+		if !containsWholeLine(ghLog, wantLine) {
 			t.Fatalf("gh invocation log missing %q; log:\n%s", wantLine, ghLog)
 		}
 	}
@@ -121,9 +123,9 @@ func TestCleanApplyRelabelFailureWarns(t *testing.T) {
 	claim := now - 100000
 	tm := time.Unix(claim, 0).UTC()
 	claim += int64(30 - tm.Second())
-	comments := fmt.Sprintf(`{"comments":[{"body":"Queue drainer picked #41 up","createdAt":%q}]}`,
+	comment := fmt.Sprintf(`{"body":"Queue drainer picked #41 up","createdAt":%q}`,
 		time.Unix(claim, 0).UTC().Format(time.RFC3339))
-	writeStubData(t, data, "comments-41", comments)
+	writeStubData(t, data, "gqlcomment-41", comment)
 	stubBin(t, bin, "gh", `if [ "$1" = "--version" ]; then
   echo "gh version 2.104.0 (2026-02-14)"
   exit 0
@@ -144,6 +146,10 @@ if [ "$1 $2" = "issue view" ]; then
     prev="$a"
   done
   jq "$prog" "${GH_STUB_DATA:?}/${fields%%,*}-$3"
+  exit 0
+fi
+if [ "$1 $2" = "api graphql" ]; then
+  printf '{"data":{"repository":{"i41":{"labeled":{"nodes":[]},"comments":{"nodes":[%s]}}}}}' "$(cat "${GH_STUB_DATA:?}/gqlcomment-41")"
   exit 0
 fi
 if [ -n "$GH_STUB_LOG" ]; then echo "gh $*" >> "$GH_STUB_LOG"; fi
@@ -164,7 +170,7 @@ exit 0`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if containsLine(ghLog, "gh issue comment 41") {
+	if containsWholeLine(ghLog, "gh issue comment 41") {
 		t.Fatalf("the reap comment must not run when the relabel fails; log:\n%s", ghLog)
 	}
 }
@@ -175,14 +181,15 @@ func TestCleanApplyCommentFailureStillWarns(t *testing.T) {
 	data := stubGhData(t)
 	stubPgrep(t, bin)
 	writeStubData(t, data, "numbers-agent-working", "41\n")
+	writeStubData(t, data, "labels-41", `{"labels":[{"name":"agent-working"}]}`)
 	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
 	now := time.Now().Unix()
 	claim := now - 100000
 	tm := time.Unix(claim, 0).UTC()
 	claim += int64(30 - tm.Second())
-	comments := fmt.Sprintf(`{"comments":[{"body":"Queue drainer picked #41 up","createdAt":%q}]}`,
+	comment := fmt.Sprintf(`{"body":"Queue drainer picked #41 up","createdAt":%q}`,
 		time.Unix(claim, 0).UTC().Format(time.RFC3339))
-	writeStubData(t, data, "comments-41", comments)
+	writeStubData(t, data, "gqlcomment-41", comment)
 	stubBin(t, bin, "gh", `if [ "$1" = "--version" ]; then
   echo "gh version 2.104.0 (2026-02-14)"
   exit 0
@@ -203,6 +210,10 @@ if [ "$1 $2" = "issue view" ]; then
     prev="$a"
   done
   jq "$prog" "${GH_STUB_DATA:?}/${fields%%,*}-$3"
+  exit 0
+fi
+if [ "$1 $2" = "api graphql" ]; then
+  printf '{"data":{"repository":{"i41":{"labeled":{"nodes":[]},"comments":{"nodes":[%s]}}}}}' "$(cat "${GH_STUB_DATA:?}/gqlcomment-41")"
   exit 0
 fi
 if [ -n "$GH_STUB_LOG" ]; then echo "gh $*" >> "$GH_STUB_LOG"; fi
@@ -346,17 +357,15 @@ func TestCleanDryReap(t *testing.T) {
 	writeLogFile(t, logDir, "issue-41-20261130-101500.log", time.Unix(now-600, 0))
 
 	labeled := now - 500000
-	writeStubData(t, data, "comments-50", `{"comments":[]}`)
-	events := fmt.Sprintf(`[{"event":"labeled","label":{"name":"agent-working"},"created_at":%q}]`,
-		time.Unix(labeled, 0).UTC().Format(time.RFC3339))
-	writeStubData(t, data, "events-50", events)
+	writeStubData(t, data, "gqltimeline-50",
+		fmt.Sprintf("agent-working %s\n", time.Unix(labeled, 0).UTC().Format(time.RFC3339)))
 
 	claim := now - 100000
 	tm := time.Unix(claim, 0).UTC()
 	claim += int64(30 - tm.Second())
-	comments := fmt.Sprintf(`{"comments":[{"body":"Queue drainer picked #51 up","createdAt":%q}]}`,
-		time.Unix(claim, 0).UTC().Format(time.RFC3339))
-	writeStubData(t, data, "comments-51", comments)
+	writeStubData(t, data, "gqlcomment-51",
+		fmt.Sprintf(`{"body":"Queue drainer picked #51 up","createdAt":%q}`,
+			time.Unix(claim, 0).UTC().Format(time.RFC3339)))
 
 	out, err := Clean(&Env{Repo: "mlhamel/factory", LogDir: logDir, TokenBin: tokenPath, Labels: defaultLabels}, nil)
 	if err != nil {
@@ -367,11 +376,11 @@ func TestCleanDryReap(t *testing.T) {
 	stuck51 := fmt.Sprintf("queue: reap: issue #51 is stuck (quiet since %s) — --apply would relabel it needs-human and comment the reap\n", utcMinute(claim))
 	want := func(age int) string {
 		return "queue: reap: skipping non-numeric issue reference 'oops' — never reaping blindly\n" +
-			fmt.Sprintf("queue: reap: issue #41 quiet %ds (under the stale threshold) — leaving it alone\n", age) +
 			"queue: reap: issue #42 has a live session — leaving it alone\n" +
+			fmt.Sprintf("queue: reap: issue #41 quiet %ds (under the stale threshold) — leaving it alone\n", age) +
 			stuck50 +
 			stuck51 +
-			"queue: reap: issue #777's claim age is unresolvable — leaving it alone\n"
+			"queue: reap: issue #777 has no session log, no claim comment and no agent-working label event — leaving it alone\n"
 	}
 	matched := false
 	for _, age := range []int{600, 601, 602} {
@@ -390,11 +399,9 @@ func TestCleanDryReap(t *testing.T) {
 	}
 	for _, wantLine := range []string{
 		"gh issue list --repo mlhamel/factory --label agent-working --limit 100 --json number --jq " + jqWorkingNumbers,
-		"gh api repos/mlhamel/factory/issues/50/events --paginate --jq " + jqWorkingAt("agent-working"),
-		"gh issue view 51 --repo mlhamel/factory --json comments --jq " + jqClaimAge,
-		"gh issue view 777 --repo mlhamel/factory --json comments --jq " + jqClaimAge,
+		"gh api graphql -f query=" + reapClaimQuery("mlhamel/factory", []int{50, 51, 777}),
 	} {
-		if !containsLine(ghLog, wantLine) {
+		if !containsWholeLine(ghLog, wantLine) {
 			t.Fatalf("gh invocation log missing %q; log:\n%s", wantLine, ghLog)
 		}
 	}
@@ -407,9 +414,26 @@ func TestCleanDryReap(t *testing.T) {
 		"pgrep -f working GitHub issue #42([^0-9]|$) in mlhamel/factory",
 		"pgrep -f working GitHub issue #777([^0-9]|$) in mlhamel/factory",
 	} {
-		if !containsLine(pgrepLog, wantLine) {
+		if !containsWholeLine(pgrepLog, wantLine) {
 			t.Fatalf("pgrep invocation log missing %q; log:\n%s", wantLine, pgrepLog)
 		}
+	}
+}
+
+func TestReapClaimQueryBalanced(t *testing.T) {
+	q := reapClaimQuery("mlhamel/factory", []int{50, 51, 777})
+	if c := strings.Count(q, "{") - strings.Count(q, "}"); c != 0 {
+		t.Fatalf("unbalanced braces (%+d): %s", c, q)
+	}
+	if c := strings.Count(q, "(") - strings.Count(q, ")"); c != 0 {
+		t.Fatalf("unbalanced parens (%+d): %s", c, q)
+	}
+}
+
+func TestReapClaimQueryNodeBudget(t *testing.T) {
+	nodes := reapBatchLimit * (labeledTimelineWindow + reapCommentWindow)
+	if nodes > 500_000 {
+		t.Fatalf("graphql traversal requests up to %d nodes, over GitHub's 500000 cap", nodes)
 	}
 }
 
@@ -436,7 +460,7 @@ func TestCleanReapPgrepScopesPromptAndTitle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !containsLine(pgrepLog, `pgrep -f working GitHub issue #41([^0-9]|$) in ex\.ample/re\.po|ex-ample--re\.po #41([^0-9]|$)`) {
+	if !containsWholeLine(pgrepLog, `pgrep -f working GitHub issue #41([^0-9]|$) in ex\.ample/re\.po|ex-ample--re\.po #41([^0-9]|$)`) {
 		t.Fatalf("the pgrep match must escape the repo regex metacharacters and match the slug-prefixed title; log:\n%s", pgrepLog)
 	}
 }
@@ -477,7 +501,7 @@ func TestCleanHugeStaleMinutesStaysQuiet(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !containsLine(pgrepLog, "pgrep -f working GitHub issue #41([^0-9]|$) in mlhamel/factory") {
+			if !containsWholeLine(pgrepLog, "pgrep -f working GitHub issue #41([^0-9]|$) in mlhamel/factory") {
 				t.Fatalf("sweep never checked issue 41; pgrep log:\n%s", pgrepLog)
 			}
 		})
@@ -517,7 +541,7 @@ func TestCleanOrphanWorktrees(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !containsLine(dry, "orphaned worktree "+e.slotWorktreePath(1)+" would be removed (run: factory queue clean --apply)") {
+	if !containsWholeLine(dry, "orphaned worktree "+e.slotWorktreePath(1)+" would be removed (run: factory queue clean --apply)") {
 		t.Fatalf("want the dry-run orphan line in clean, got:\n%s", dry)
 	}
 	if !slotDirExists(t, e, 1) {
@@ -528,7 +552,7 @@ func TestCleanOrphanWorktrees(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !containsLine(apply, "queue: worktrees: removed the orphaned worktree "+e.slotWorktreePath(1)) {
+	if !containsWholeLine(apply, "queue: worktrees: removed the orphaned worktree "+e.slotWorktreePath(1)) {
 		t.Fatalf("want the removed-orphan line in clean --apply, got:\n%s", apply)
 	}
 	if slotDirExists(t, e, 1) {
@@ -560,7 +584,7 @@ func TestCleanVerboseHeader(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !containsLine(out, "queue: clean: list mode — stale threshold 120 min, worktree dir /wt") {
+	if !containsWholeLine(out, "queue: clean: list mode — stale threshold 120 min, worktree dir /wt") {
 		t.Fatalf("verbose scan header missing, got:\n%s", out)
 	}
 

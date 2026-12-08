@@ -8,13 +8,17 @@ import (
 
 	"github.com/mlhamel/factory/internal/banner"
 	"github.com/mlhamel/factory/internal/queue"
+	"github.com/mlhamel/factory/internal/theme"
+	"github.com/mlhamel/factory/internal/triage"
 )
 
-const topUsage = "usage: factory {setup|queue} [-h|--help]\n" +
+const topUsage = "usage: factory {setup|queue|triage} [-h|--help]\n" +
 	"       factory setup [--tooling-repo owner/repo] [--no-install]\n" +
-	"       factory queue {run|review|resume|install|status|list|logs|show|uninstall|clean} [--help]\n" +
+	"       factory triage {issues|install} [--help]\n" +
+	"       factory queue {run|review|resume|install|status|list|logs|show|uninstall|clean|rollup} [--help]\n" +
 	"       factory queue {respond|respond-install|respond-status|respond-uninstall} [--help]\n" +
 	"try 'factory setup --help' to seed a repo with the queue tooling\n" +
+	"try 'factory triage --help' for the weekly triage digest\n" +
 	"try 'factory queue --help' for the agent task queue drainer\n"
 
 func dieStderr(err error) string {
@@ -47,8 +51,9 @@ func runSetup(e *queue.Env, args []string) (string, string, int) {
 			opts.NoInstall = true
 			continue
 		}
-		if a == "--verbose" {
+		if a == "--verbose" || a == "-v" {
 			e.Verbose = true
+			e.TraceOut = os.Stderr
 			continue
 		}
 		if a == "--tooling-repo" {
@@ -70,6 +75,59 @@ func runSetup(e *queue.Env, args []string) (string, string, int) {
 		return "", dieStderr(err), 1
 	}
 	return out, hint, 0
+}
+
+func triageUsage(label string) string {
+	return fmt.Sprintf("usage: %s {issues|install} [--help]\n", label)
+}
+
+func runTriage(e *queue.Env, args []string, self string) (string, string, int) {
+	label := self + " triage"
+	verb := ""
+	if len(args) > 0 {
+		verb = args[0]
+	}
+	if verb == "-h" || verb == "--help" {
+		return triageUsage(label), "", 0
+	}
+	if verb != "issues" && verb != "install" {
+		return "", triageUsage(label), 2
+	}
+	for _, a := range args[1:] {
+		if a == "-h" || a == "--help" {
+			return queue.CommandHelp("triage"), "", 0
+		}
+	}
+	flags, rest, err := parseTargetArgs(args[1:])
+	if err != nil {
+		return e.ContextLine() + "\n", dieStderr(queue.ArgError("triage", err.Error())), 1
+	}
+	if flags.repo != "" || flags.dir != "" {
+		e = queue.WithTarget(flags.repo, flags.dir)
+	}
+	if flags.verbose {
+		e.Verbose = true
+		e.TraceOut = os.Stderr
+	}
+	tag := e.ContextLine() + "\n"
+	live := e.Progress == nil
+	if live {
+		e.Progress = os.Stdout
+	}
+	fmt.Fprint(e.Progress, tag)
+	var out string
+	if verb == "issues" {
+		out, err = triage.Issues(e, rest)
+	} else {
+		out, err = triage.Install(e, rest)
+	}
+	if err != nil {
+		return "", dieStderr(err), 1
+	}
+	if live {
+		return "", "", 0
+	}
+	return tag + out, "", 0
 }
 
 func runLogs(e *queue.Env, args []string, tag string) (string, string, int) {
@@ -109,6 +167,7 @@ func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
 		}
 		if flags.verbose {
 			e.Verbose = true
+			e.TraceOut = os.Stderr
 		}
 		rest = stripped
 		tag = e.ContextLine() + "\n"
@@ -122,6 +181,12 @@ func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
 		return runReport(e, cmd, rest, tag)
 	case "clean":
 		out, err := queue.Clean(e, rest)
+		if err != nil {
+			return tag, dieStderr(err), 1
+		}
+		return tag + out, "", 0
+	case "rollup":
+		out, err := queue.Rollup(e, rest)
 		if err != nil {
 			return tag, dieStderr(err), 1
 		}
@@ -211,7 +276,7 @@ func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
 		}
 		return tag + status + listing, "", 0
 	default:
-		return "", fmt.Sprintf("usage: %s {run|review|resume|install|status|list|logs|show|uninstall|clean|respond|respond-install|respond-status|respond-uninstall} [--help]\n", label), 2
+		return "", fmt.Sprintf("usage: %s {run|review|resume|install|status|list|logs|show|uninstall|clean|rollup|respond|respond-install|respond-status|respond-uninstall} [--help]\n", label), 2
 	}
 }
 
@@ -227,14 +292,15 @@ type targetFlags struct {
 }
 
 // parseTargetArgs strips the --repo/--dir pointers and the --verbose
-// switch from the command line, taking `--flag value` or
-// `--flag=value` forms; a bare flag without a value is an error.
+// switch (-v or --verbose) from the command line, taking
+// `--flag value` or `--flag=value` forms; a bare flag without a value
+// is an error.
 func parseTargetArgs(args []string) (targetFlags, []string, error) {
 	var f targetFlags
 	rest := make([]string, 0, len(args))
 	for i := 0; i < len(args); i++ {
 		a := args[i]
-		if a == "--verbose" {
+		if a == "--verbose" || a == "-v" {
 			f.verbose = true
 			continue
 		}
@@ -277,8 +343,11 @@ func runReport(e *queue.Env, cmd string, args []string, tag string) (string, str
 			return tag, dieStderr(queue.ArgError(cmd, cmd+" takes no arguments")), 1
 		}
 	}
+	if flags.jsonOut && cmd != "status" {
+		return tag, dieStderr(queue.ArgError(cmd, "--json is only supported by queue status")), 1
+	}
 	if !flags.watch {
-		return runReportOnce(e, cmd, rest, tag)
+		return runReportOnce(e, cmd, rest, tag, flags.jsonOut)
 	}
 	interval, err := queue.WatchInterval(flags.interval)
 	if err != nil {
@@ -287,14 +356,18 @@ func runReport(e *queue.Env, cmd string, args []string, tag string) (string, str
 	spec := queue.WatchSpec{
 		Interval: interval,
 		Stdout:   os.Stdout,
-		Render:   reportRender(e, cmd, rest, tag),
+		Render:   reportRender(e, cmd, rest, tag, flags.jsonOut),
 	}
 	return watchRun(spec)
 }
 
-func runReportOnce(e *queue.Env, cmd string, rest []string, tag string) (string, string, int) {
+func runReportOnce(e *queue.Env, cmd string, rest []string, tag string, jsonOut bool) (string, string, int) {
 	switch cmd {
 	case "status":
+		if jsonOut {
+			out, code := queue.StatusJSON(e)
+			return out, "", code
+		}
 		out, code := queue.Status(e)
 		return tag + out, "", code
 	case "list":
@@ -312,10 +385,27 @@ func runReportOnce(e *queue.Env, cmd string, rest []string, tag string) (string,
 	}
 }
 
-func reportRender(e *queue.Env, cmd string, rest []string, tag string) func() (string, int, error) {
+func reportRender(e *queue.Env, cmd string, rest []string, tag string, jsonOut bool) func() (string, int, error) {
+	frame := reportFrame(e, cmd, rest, tag, jsonOut)
+	tick := 0
+	return func() (string, int, error) {
+		e.WavePhase = tick
+		tick++
+		return frame()
+	}
+}
+
+// reportFrame renders the one-shot frame for one cmd; reportRender's
+// watch wrapper above advances e.WavePhase around it so the waveRule
+// glides between ticks.
+func reportFrame(e *queue.Env, cmd string, rest []string, tag string, jsonOut bool) func() (string, int, error) {
 	switch cmd {
 	case "status":
 		return func() (string, int, error) {
+			if jsonOut {
+				out, code := queue.StatusJSON(e)
+				return out, code, nil
+			}
 			out, code := queue.Status(e)
 			return tag + out, code, nil
 		}
@@ -341,6 +431,7 @@ func reportRender(e *queue.Env, cmd string, rest []string, tag string) func() (s
 type watchFlags struct {
 	watch    bool
 	interval string
+	jsonOut  bool
 }
 
 func parseWatchArgs(args []string) (watchFlags, []string, error) {
@@ -350,6 +441,10 @@ func parseWatchArgs(args []string) (watchFlags, []string, error) {
 		a := args[i]
 		if a == "--watch" {
 			f.watch = true
+			continue
+		}
+		if a == "--json" {
+			f.jsonOut = true
 			continue
 		}
 		if a == "--watch-interval" {
@@ -370,6 +465,10 @@ func parseWatchArgs(args []string) (watchFlags, []string, error) {
 }
 
 func Run(argv []string, self string, e *queue.Env) (string, string, int) {
+	// One palette decision per process, from the final stdout sink:
+	// the zero palette — plain bytes — whenever stdout is not a TTY or
+	// NO_COLOR is set, matching the sign's gate.
+	e.HUD = theme.For(os.Stdout)
 	cmd := ""
 	if len(argv) > 0 {
 		cmd = argv[0]
@@ -377,6 +476,8 @@ func Run(argv []string, self string, e *queue.Env) (string, string, int) {
 	switch cmd {
 	case "setup":
 		return runSetup(e, argv[1:])
+	case "triage":
+		return runTriage(e, argv[1:], self)
 	case "queue":
 		return runQueue(e, argv[1:], self)
 	case "-h", "--help":

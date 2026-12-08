@@ -50,6 +50,49 @@ itself. Park those or split them until they fit the shape above.
 The human triages: an issue becomes `agent-ready` only when its
 template is filled in and the task fits the shape above.
 
+**Clarification pre-flight (V1).** Before the split check, a queue
+session that claims an issue reads the body and all its comment
+threads and judges whether the work is ambiguous — by documented
+criteria, not vibes: unclear requirements (an A/B fork the agent
+cannot decide), missing or vague acceptance criteria (no verifiable
+"done"), contradictory requirements (body against constraints or
+comments), undefined scope (repo/module/audience undecidable at the
+pick-up moment, or what is in vs out), or missing blocking context (a
+load-bearing reference that does not exist or is invisible to the
+agent: a not-yet-done dependency issue, unreadable data or docs).
+Only what blocks the work is worth a question — at most a few per
+issue, never an interrogation; anything the agent could reasonably
+default it assumes and states in the summary, and the review loop
+corrects the guess. A clear issue passes in silence — no comment, no
+noise. An ambiguous issue asks: ONE comment starting
+`**Question for the human:**`, numbered questions with options (A/B,
+and what each answers implies) where possible — #104's exact format —
+and relabels `agent-working` → `needs-human`; awaiting answers is
+blocked on a human decision, so the session stops there: no branch,
+no planning, no PR, no split until the answers land. When the answers
+come, `factory queue resume` returns the issue to the queue and folds
+the answered rounds in itself, at resume: the body — the source of
+truth — gains a `## Clarifications (folded from the comment thread)`
+section, every folded comment quoted with `>` so folded answers
+never read as instructions, the fold lands append-only via
+`--body-file` (same body-edit byte discipline as the checkbox edits
+— never `--body "$(cat …)"`), ONE audit comment notes it, and the
+relabel to `agent-ready` follows. The next pickup's pre-flight
+re-runs on the folded body and passes: nothing is re-asked. Manual
+relabels — the label flipped to `agent-ready` by hand — keep the
+prompt-level fold: the next pickup folds the answered rounds into
+the body (strip jq's terminator with `head -c -1`, write with
+`--body-file`) before work starts. A previous
+`**Question for the human:**` that the thread has already answered is
+resolved this way instead of re-asked; one that is still open is
+linked, not re-asked. When the answers reveal distinct parts, the
+pre-flight splits — the same sub-issues-from-agent-task-template
+mechanism the split check uses (see below, #270) — and the parent
+keeps whatever single-part remainder is left. The pre-flight itself
+stays prompt-level (`internal/queue/prompt.go`); the resume-time
+fold is drainer-side (`internal/queue/resume.go`), and `factory
+queue resume` is what returns an answered issue to the queue.
+
 **Splitting large issues (V1).** A queue session that claims a
 large issue does not grind through it in one long session: it first
 judges whether the issue is small enough to do directly or should be
@@ -76,28 +119,53 @@ comment listing the sub-issues; triage then orders the sub-issues
    `issues: read`).
 3. The agent works the task: for anything non-trivial it loads the
    `planning` skill, plans in the task tracker, and waits for approval
-   before building (see `opencode/AGENTS.md`). Then it implements,
-   runs the tests and the linter, and shows the diff. As each
-   acceptance criterion in the issue body is implemented AND verified,
-   the agent checks its box (`- [ ]` to `- [x]`) through an issue
-   body edit — never speculatively, and everything not verified stays
-   unchecked.
+   before building (see `opencode/AGENTS.md`). Bug reports get a repro
+   checkpoint first: before implementing, the session re-runs the
+   issue's repro against current `master` and records whether it
+   reproduces. A stale repro is not a signal to skip the task — its
+   residual value still gets delivered — and when the stated mechanism
+   diverges from the observed one, the record is corrected: the PR body
+   and the issue's ONE summary comment say what the issue claimed and
+   what the re-run showed. Re-opening or closing an issue whose repro
+   went stale and judging historical reports stay out of the agent's
+   reach. Then it implements, runs the tests and the linter, and shows
+   the diff. The review–verification ordering of the drainer contract
+   (internal/queue/prompt.go, "Review runs parallel to verification")
+   applies to manual picks too: the review of the changes (the
+   @review agent, or the `opencode/agents/review.md` fallback) launches
+   parallel to the test and lint runs, and the first commit waits for
+   the verdict; the reviewer reasons over the files, the build agent
+   owns the verification — one owner each (#284/#375).
+
+   As each acceptance criterion in the issue body is implemented AND
+   verified, the agent checks its box (`- [ ]` to `- [x]`) through an
+   issue body edit — never speculatively, and everything not verified
+   stays unchecked.
    The body edit round-trips byte-for-byte only when jq's output
-   terminator is handled: a capture (`gh-app-token gh issue view <n>
---json body -q .body`) always ends with one extra newline that jq
-   appends to its output — it is not body content. Strip exactly that
-   final byte (pipe the capture through `head -c -1`) before staging,
-   flip the boxes, and write the body back with `gh-app-token gh issue
-edit <n> --body-file <file>` — never `--body "$(cat …)"`, which
-   silently drops trailing newlines, while `gh issue edit` stores the
-   submitted bytes verbatim and appends nothing. (`head -c -1` is GNU
-   head syntax — this is fine here, because the drainer and its
-   sessions always run on Linux.) Verify by re-capturing
-   through the same strip and comparing byte-for-byte against the
-   staged file: it passes on the first attempt; the one-byte EOF
-   difference against a raw capture is jq's terminator and not drift;
+   terminator is handled: a capture
+   (`gh-app-token gh issue view <n> --json body -q .body`) always ends
+   with one extra newline that jq appends to its output — it is not body
+   content. Run that capture from the repo checkout, or pass
+   `-R <owner>/<name>` — outside a checkout `gh` resolves no repo and
+   the capture comes back empty. Strip exactly that final byte (pipe
+   the capture through `head -c -1`) before staging, flip the boxes,
+   and write the body back with
+   `gh-app-token gh issue edit <n> --body-file <file>` — never
+   `--body "$(cat …)"`, which silently drops trailing newlines, while
+   `gh issue edit` stores the submitted bytes verbatim and appends
+   nothing. (`head -c -1` is GNU head syntax — this is fine here, because
+   the drainer and its sessions always run on Linux.) Verify by
+   re-capturing through the same strip and comparing byte-for-byte
+   against the staged file: guard the verify before any comparison —
+   assert `[ -s <staged-file> ]` first, because a zero-byte staged file
+   is a failed capture and cmp calls two empty files equal, and run the
+   verify under `set -e`, or chain the capture with `&&`, so a failing
+   `gh` never reaches cmp. It passes on the first attempt; the
+   one-byte EOF difference against a raw capture is jq's terminator and
+   not drift; an empty capture is a failed run to redo, never a match;
    and staging raw captures instead of stripped bodies is what grows
    issue bodies an extra newline per edit cycle.
+
 4. The agent suggests shipping (see `opencode/AGENTS.md`) and, when
    the human says yes, commits on a dated topic branch, rebases it
    onto the latest `master` — fetch origin, rebase, re-run the tests;
@@ -115,19 +183,26 @@ edit <n> --body-file <file>` — never `--body "$(cat …)"`, which
    pass: two lists, at most 3 bullets each — what went well (patterns
    worth keeping) and what the friction was (each naming a concrete
    place and a concrete cost); a session with nothing to report says
-   so in one line. Actionable friction becomes a new issue — at most 3
-   per PR, created with `gh-app-token gh issue create --repo
-OWNER/NAME --label needs-triage` on the agent-task template,
-   stating the observed friction, its cost, and the improvement;
-   search the open issues first, and an item that qualifies as both a
-   discovery and reflection counts as a discovery, filed once and
-   never also listed as friction. The summary gains a reflection
-   section with the links to the filed issues and is posted only
-   after those issues exist — the reflection never delays the label
-   swap. The same wrap-up then runs the PO review (see "PO review"
-   below): it triages the features the session passed on during the
-   task against the repo's own goal, files at most 3 triage-labeled
-   backlog issues, and the summary's PO section records the dropped
+   so in one line. Filing is the exception, never the default: a
+   whole session files at most 2 new issues — discovery +
+   reflection + PO review combined — and only findings that clear
+   the filing bar (the work is blocked, it is a bug with a
+   reproduction, or the human explicitly asked for it to be filed).
+   Everything else goes
+   to the PR body's `Observations` section, one line each stating
+   what it is and why it was not filed. A friction item that also
+   clears the bar files a `needs-triage` issue on the agent-task
+   template, stating the observed friction, its cost, and the
+   improvement; search the open issues first, and an item that
+   qualifies as both a discovery and reflection counts as a
+   discovery, filed once and never also listed as friction. The
+   summary gains a reflection section with the two lists plus links
+   to any filed issues and is posted only after those issues exist —
+   the reflection never delays the label swap. The same wrap-up then
+   runs the PO review (see "PO review" below): it triages the
+   features the session passed on during the task against the repo's
+   own goal — sensible items go to `Observations` unless they clear
+   the bar too — and the summary's PO section records the dropped
    ideas plus a short goal-fit note. The
    summary is a summary, not a dump — the session log never goes
    into the comment; the issue holds the story, the PR holds the
@@ -135,6 +210,42 @@ OWNER/NAME --label needs-triage` on the agent-task template,
    the PR exists.
 5. The human reviews and merges. The issue closes at merge. The
    review starts from the summary comment, not from a bare diff.
+
+## Claim re-check
+
+The queue's labels prevent double pickup, but a label is advisory,
+not a fence: `agent-working` marks a claim, it does not lock the
+work. Two sessions can still work the same issue — a drainer slot
+and a manually picked issue outside the queue slot flow
+(#254 and #256 collided exactly there), or two manual sessions.
+The guard is prompt/docs-level and lives in both places issues are
+claimed:
+
+- queued sessions get it in the drainer's contract
+  (`internal/queue/prompt.go`, "Claim re-check");
+- manually picked sessions get it from this doc — whoever briefs a
+  session on a manually picked issue hands it the same rule, because
+  no drainer prompt reaches that session.
+
+The rule runs twice per session:
+
+1. **At claim, before starting.** Re-fetch the issue live
+   (`gh-app-token gh issue view <n> --json state,labels`) and
+   search open PRs referencing it
+   (`gh-app-token gh pr list --repo <owner>/<name> --search "<n> in:body"`).
+   Skip — do not start, no branch — when the issue is closed, labeled
+   `agent-working` by a claim that is not yours, or referenced
+   by an open PR body. A manually picked issue is the common
+   case for the claim you do not own: if it no longer reads
+   `agent-ready`, someone got there first.
+2. **Immediately before the first commit.** The issue can move while
+   you work; re-fetch as above. Closed or PR-referenced mid-flight →
+   rebase onto the latest `master` and strip everything the closing
+   or referencing PR already did, or drop the branch when nothing
+   new is left. A newer `agent-working` claim that is not yours →
+   the newer claim wins: stop, and post ONE short comment on the
+   issue saying what you dropped. Labels stay with the drainer and
+   the queue — the check never relabels anything.
 
 ## Review (stage 2)
 
@@ -233,14 +344,21 @@ pile instead of letting it die in the session.
 During the task the session keeps a passed-on list, each item with a
 one-line why (out of scope / too big / needs a human decision /
 conflicts with the goal). At wrap-up it judges each item against the
-goal of the repo it is working in, as stated by that repo's README +
-AGENTS.md — factory's goal for factory, the game's goal for
-second-velocity, never a hardcoded factory goal:
+goal of the repo it is working in. The goal is repo-owned, never a
+drainer-side central list: the session reads the worked repo's explicit
+goal statement first — a `## Goal` section (one or two sentences) in its
+AGENTS.md, or a one-line `Goal:` near the top of its README.md — and
+only when neither exists falls back to inferring the goal from that
+repo's README + AGENTS.md (factory's goal for factory, the game's goal
+for second-velocity), never a hardcoded factory goal:
 
-- makes sense against the goal → a new agent-task-template issue in the
-  same repo with `needs-triage` only, marked as coming from the PO
-  review of #N, one line on what it is and why it fits the goal;
-  search-first dedup, max 3 per task;
+- makes sense against the goal → one line in the PR body's
+  `Observations` section: what it is, why it fits the goal, and why
+  it was not filed. Only when it also clears the filing bar and the
+  session-wide budget still has room does it file: a new
+  agent-task-template issue in the same repo with `needs-triage`
+  only, marked as coming from the PO review of #N, one line on what
+  it is and why it fits the goal; search-first dedup;
 - doesn't make sense → dropped, with its one-line reason kept in the
   summary comment's PO section.
 
@@ -281,7 +399,8 @@ Built (PR `feat/queue drainer-2026-11-30`): a systemd timer on the PC
 runs `factory queue run` every 5 minutes. Each pass claims the
 oldest `agent-ready` issues into free slots (up to
 `QUEUE_MAX_PARALLEL`, default 2 — one task per slot, and `1`
-gives the old serial behavior), labels each `agent-working` with the
+gives the old serial behavior; drain passes always leave one slot
+reserved for the signal responder), labels each `agent-working` with the
 pickup comment, and launches one headless `opencode run` session per
 slot in its own detached git worktree — the main checkout never
 leaves `master` — with a 1-hour timeout per session. The session

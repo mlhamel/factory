@@ -12,12 +12,23 @@ These rules apply to every session, on every project. Keep this file lean.
   is done and the diff is shown, suggest shipping it yourself — offer to commit, push
   the branch and open the PR — don't wait to be asked. Pushing or merging
   `master` directly is always the human's action.
-- Always run the project's tests and linter after changes. Never claim done without verifying.
+- Run the repo's documented test subset and linter after changes; the full suite is CI's gate (project AGENTS.md takes precedence). Never claim done without verifying.
 - Prefer the ecosystem's official tooling over hand-rolled equivalents.
 - No comments in code unless I ask.
 - After substantive edits, run `@review` on the changes and report its
   verdict (APPROVE / REQUEST CHANGES) — or say why review is waived. The
-  review-enforcer plugin will remind you; don't make it.
+  review-enforcer plugin will remind you; don't make it. Its nudge is
+  advisory only — a session that loads no plugins (some queue/container
+  sessions) still owes the review. If the `@review` agent itself is not
+  exposed, fall back: spawn a `general` subagent and pass it the
+  instructions from `opencode/agents/review.md`, pointed at
+  `git diff <base>...HEAD` (or plain `git diff` for uncommitted work),
+  and report the verdict it returns.
+- When a review prompt asks for mechanical verification (line lengths,
+  counts, ordering, formatting), attach the measurement output in the
+  prompt instead of assuming the reviewer can recompute it; the review
+  agent has read-only shell probes at best, and sandboxed review
+  sessions may have none.
 
 ## File ownership
 
@@ -61,6 +72,23 @@ are unset. The private key is the only long-lived credential; tokens are
   unchanged — never fall back to plain `gh` on this machine, it would use
   my personal token.
 
+## Markdown prose wrapping
+
+Repository markdown is hand-wrapped prose under prettier
+`proseWrap: preserve`, scoped to `**/*.md` in `.prettierrc`: the
+prettier hook in `.pre-commit-config.yaml` (prek/pre-commit, prettier
+3.1.0) does not rewrap prose, so hand-wrapped docs survive it
+deterministically. Wrap prose at 80 columns, keep continuation lines
+aligned with the surrounding list-item indent, and never break an
+inline code span across a line break — prettier re-emits a span split
+across lines with its second line at column 0 and reflows the paragraph.
+Check before committing docs with
+`npx -y prettier@3.1.0 --check <files>` (or
+`prek run prettier --files <files>`). Two deliberate exceptions are
+already codified in `.prettierrc` and reflowed by prettier on purpose:
+`CHANGELOG.md` (`proseWrap: always`, `printWidth: 80`) and the
+changelog-fragment reflow (see "Changelog fragments" below).
+
 ## Changelog fragments
 
 Every change to this repo adds one changelog fragment; CHANGELOG.md itself
@@ -79,7 +107,15 @@ also completes, with a warning, when prettier is not on PATH locally.
   the short hash in backticks, an em dash — wrapped at 80 columns. It carries
   no `##` heading; the fold derives the date section from the filename.
 - Commit the change, then add its fragment in a second commit in the same
-  branch referencing the change's short hash. The fold runs on master
+  branch referencing the change's short hash. Mint the hash in the order
+  rebase-then-hash-then-fragment: rebase the branch onto the latest
+  `master` before the change commit is created, then commit the change,
+  then take the hash, then write the fragment — a short hash changes
+  under a rebase, so a fragment minted earlier names a dead commit. If
+  `master` moved after the fragment commit, rebase and re-create the fragment
+  under the new hash (filename and the entry's ``"- `<hash>` — "`` lead),
+  amending the branch-tip fragment commit; the rebase's push is the
+  already-sanctioned `--force-with-lease`. The fold runs on master
   after the merge, done by the changelog GHA — no hand-run needed; use
   `make changelog` locally only as a fallback.
 
@@ -94,6 +130,12 @@ Global commands available anywhere:
 - `/diagrams` — update architecture diagrams in `docs/diagrams/` after structural code changes; `/diagrams audit` for a full consistency check
 - `/session-handoff` — checkpoint the conversation into an Obsidian session note (needs the vault's `log_session.py`; set `OBSIDIAN_VAULT` if the vault isn't at `~/Dropbox/obsidian/general`)
 - `/progress` — live progress of everything running on the opencode server: background jobs (shells, subagents) + active sessions, one S4-quantified line per item; `/progress <filter>` deep-dives the matches (needs `jq`)
+
+Commands, agents and skills resolve from the repo's `opencode/` config
+dir; some queue/container sessions load a different or no config and see
+only a subset. In such a session reproduce the commands' documented steps
+by hand, and load in-repo skills by reading
+`opencode/skills/<name>/SKILL.md` directly instead of the skill tool.
 
 Skills: `planning` (plan-first protocol with the task tracker — load it
 before any non-trivial work), `workflow`, `scaffolding`,

@@ -39,19 +39,19 @@ func Respond(e *Env, args []string) (string, error) {
 		return "", err
 	}
 	MigrateLegacy(e)
-	repo, ok := repoSlug(e)
+	repo, ok := RepoSlug(e)
 	if !ok {
-		return "", dieError{msg: "cannot determine the repo — set QUEUE_REPO=owner/repo"}
+		return "", DieError{msg: "cannot determine the repo — set QUEUE_REPO=owner/repo"}
 	}
 	if err := os.MkdirAll(e.LogDir, 0o755); err != nil {
 		return "", err
 	}
 	if !watch {
-		return respondTick(e, repo, signals, effectiveTimeout(e))
+		return respondTick(e, repo, signals, EffectiveTimeout(e))
 	}
 	respondSay(e, fmt.Sprintf("queue: respond started — checking every %d seconds (signals: %s)\n", e.watchSeconds(), strings.Join(signals, ", ")))
 	for {
-		if _, err := respondTick(e, repo, signals, effectiveTimeout(e)); err != nil {
+		if _, err := respondTick(e, repo, signals, EffectiveTimeout(e)); err != nil {
 			respondSay(e, fmt.Sprintf("queue: respond: tick failed (%v) — retrying in %d seconds\n", err, e.watchSeconds()))
 		}
 		time.Sleep(time.Duration(e.watchSeconds()) * time.Second)
@@ -97,7 +97,7 @@ func respondTick(e *Env, repo string, signals []string, secs int) (string, error
 	}
 	lock.Close()
 	if t == nil {
-		if e.Verbose {
+		if e.Verbose && claimOut == "" {
 			say("queue: respond: no actionable signal this tick\n")
 		}
 		return b.String(), nil
@@ -110,36 +110,42 @@ func respondTick(e *Env, repo string, signals []string, secs int) (string, error
 
 // respondClaim asks each enabled signal in tick order for an actionable
 // queue PR and returns the first claim: the task of the signal that
-// won (nil when nothing is actionable) plus the lines to say. Every
-// claim is made under the drain lock the caller holds.
+// won (nil when nothing is actionable) plus the lines to say — the
+// fall-through signals' output stays in the mix, so a PR the tick could
+// not launch names itself (usually the slot shortage) instead of the
+// tick staying silent (issue #516). Every claim is made under the drain
+// lock the caller holds.
 func respondClaim(e *Env, repo string, signals []string) (*reviewTask, string, error) {
+	var b strings.Builder
 	for _, signal := range signals {
+		var t *reviewTask
+		var out string
+		var err error
 		switch signal {
 		case "conflicts":
-			t, out, err := respondConflicts(e, repo)
-			if err != nil || t != nil {
-				return t, out, err
-			}
+			t, out, err = respondConflicts(e, repo)
 		case "ci":
-			t, out, err := respondCI(e, repo)
-			if err != nil || t != nil {
-				return t, out, err
-			}
+			t, out, err = respondCI(e, repo)
 		case "reviews":
-			t, out, err := reviewPrepare(e, repo)
-			if err != nil || t != nil {
-				return t, out, err
-			}
+			t, out, err = reviewPrepare(e, repo)
 		}
+		if err != nil || t != nil {
+			return t, b.String() + out, err
+		}
+		b.WriteString(out)
 	}
-	return nil, "", nil
+	return nil, b.String(), nil
 }
 
 // respondConflicts claims the first queue PR whose merge state says it
 // needs a master merge (mergeStateStatus DIRTY or BEHIND): pairs
 // already handled for that exact head sha (conflicts-state.json,
 // keyed "<pr>#:<sha>") are skipped, so a pushed fix re-arms the signal
-// on the new head.
+// on the new head. The watermark value carries the attempts-finished
+// count ("<sha>@<k>"): an in-flight first attempt (or one lost after a
+// crash) is never relaunched, k finished attempts below the max give
+// another session on the next tick and an exhausted "<sha>@<k>!"
+// never launches again — the relaunch is bounded (issue #328).
 func respondConflicts(e *Env, repo string) (*reviewTask, string, error) {
 	var b strings.Builder
 	prs, err := openQueuePrs(e, repo)
@@ -152,19 +158,27 @@ func respondConflicts(e *Env, repo string) (*reviewTask, string, error) {
 		if (state != "DIRTY" && state != "BEHIND") || sha == "" {
 			continue
 		}
-		if reviewWatermark(e.ConflictsStateFile, n+"#:"+sha) != "" {
-			continue
+		val := reviewWatermark(e.ConflictsStateFile, n+"#:"+sha)
+		if val != "" {
+			_, done, exh := parseConflictWatermark(val)
+			if exh || done == 0 || done >= e.conflictMaxAttempts() {
+				continue
+			}
 		}
 		if state == "BEHIND" {
 			b.WriteString(fmt.Sprintf("queue: respond: PR #%s is behind master — launching a conflict session\n", n))
 		} else {
 			b.WriteString(fmt.Sprintf("queue: respond: PR #%s conflicts with master — launching a conflict session\n", n))
 		}
+		claim := sha
+		if val != "" {
+			claim = val
+		}
 		t, out, err := signalLaunch(e, repo, n, "conflicts",
 			func(head, closing string) string {
 				return buildConflictsPrompt(e, repo, n, head, closing, sha)
 			},
-			&launchWatermark{file: e.ConflictsStateFile, key: n + "#:" + sha, val: sha})
+			&launchWatermark{file: e.ConflictsStateFile, key: n + "#:" + sha, val: claim})
 		if err != nil {
 			return nil, b.String(), err
 		}
@@ -221,7 +235,10 @@ func respondCI(e *Env, repo string) (*reviewTask, string, error) {
 // signalLaunch claims a free slot and prepares the session task for
 // one actionable signal on PR n. On a failed prepare the slot is
 // released again; with no slot free it returns a line and no task —
-// the signal retries next pass, like the review pass does.
+// the signal retries next pass, like the review pass does. The
+// announce (comment + label swap) rides the watermark claim, so a
+// failed launch announces nothing and announces exactly once on
+// success.
 func signalLaunch(e *Env, repo, n, kind string, prompt func(head, closing string) string, wm *launchWatermark) (*reviewTask, string, error) {
 	slot, idx, err := takeAnySlot(e)
 	if err != nil {
@@ -237,6 +254,10 @@ func signalLaunch(e *Env, repo, n, kind string, prompt func(head, closing string
 		return nil, out, err
 	}
 	t.slot = slot
+	if wm != nil && t.kind == "conflicts" {
+		t.sha, t.attempts, _ = parseConflictWatermark(wm.val)
+	}
+	out += announceLaunch(e, repo, t)
 	return t, out, nil
 }
 
@@ -244,7 +265,7 @@ func signalLaunch(e *Env, repo, n, kind string, prompt func(head, closing string
 // a single gh call. Both values are "" when the call fails — the
 // respond pass tolerates one bad PR and retries it on the next tick.
 func prMergeState(e *Env, repo, n string) (string, string) {
-	out := strings.TrimSpace(ghQuery(e, "pr", "view", n, "--repo", repo, "--json", "mergeStateStatus,headRefOid", "--jq", "[.mergeStateStatus, .headRefOid] | @tsv"))
+	out := strings.TrimSpace(GhQuery(e, "pr", "view", n, "--repo", repo, "--json", "mergeStateStatus,headRefOid", "--jq", "[.mergeStateStatus, .headRefOid] | @tsv"))
 	fields := strings.SplitN(out, "\t", 2)
 	if len(fields) != 2 {
 		return "", ""
@@ -258,7 +279,7 @@ const jqFailingChecks = `.check_runs[] | select(.conclusion=="failure" or .concl
 // and conclusion, one TSV row per check, "" when none failed or the
 // listing failed.
 func failingChecks(e *Env, repo, sha string) string {
-	return strings.TrimSpace(ghQuery(e, "api", "repos/"+repo+"/commits/"+sha+"/check-runs", "--jq", jqFailingChecks))
+	return strings.TrimSpace(GhQuery(e, "api", "repos/"+repo+"/commits/"+sha+"/check-runs", "--jq", jqFailingChecks))
 }
 
 func respondSay(e *Env, s string) {
@@ -289,7 +310,7 @@ The checkout in this session is on the PR head branch (%s, commit %s). Bring it 
 Rules for this session:
 - Resolve each conflict file by file, preserving the intent of both sides — the changes the PR carries and the changes master carries are both real work. Never resolve by deleting one side wholesale.
 - Never push to master, never merge the pull request (merging is the human's action), never rebase and never force-push.
-- Commit the merge with a normal merge message, run the project's tests and linter, then push to %s. Never claim done without verifying.
+- Commit the merge with a normal merge message, run the repo's documented test subset and linter (the full suite is CI's gate), then push to %s. Never claim done without verifying.
 - Load the planning skill if the resolution is non-trivial.
 - When the merge is resolved and pushed, post ONE summary comment on the pull request (gh-app-token gh pr comment %s --body "...") that starts with the exact prefix "queue: conflict: ": which files conflicted, how you resolved each one, what to double-check. It is a summary, not a dump — never paste the session log.
 - A conflict that needs a real design decision (features that truly collide, or files deleted or moved on both sides) is the human's call, not yours: run git merge --abort, post ONE comment on the pull request naming the exact files and the decision needed, then %s. Do not implement a guess, do not silently scope-creep.
@@ -317,7 +338,7 @@ Rules for this session:
 - Diagnose before editing: gh-app-token gh pr checks %s lists the per-check state and gh-app-token gh run view <run-id> --log-failed shows the actual failures. Reproduce the failures locally in the checkout before changing code.
 - Fix minimally: change only what the failing checks need. Do not refactor opportunistically, never rebase and never force-push, never merge the pull request (merging is the human's action).
 - A failure that is not your code — a flaky external service, a missing secret, permissions, an upstream outage — is not yours to fix: post ONE comment on the pull request (gh-app-token gh pr comment %s --body "...") naming the checks and why they are infrastructure-bound, then %s. Do not retry-loop a failing external service.
-- Load the planning skill if the fixes are non-trivial; run the project's tests and linter before pushing; push to %s; never claim done without verifying.
+- Load the planning skill if the fixes are non-trivial; run the repo's documented test subset and linter before pushing (the full suite is CI's gate); push to %s; never claim done without verifying.
 - When the fix is pushed, post ONE summary comment on the pull request (gh-app-token gh pr comment %s --body "...") that starts with the exact prefix "queue: CI-fix: ": which checks failed, what you changed, what re-ran green. It is a summary, not a dump — never paste the session log.
 - If you cannot do the work at all (auth failure, missing branch, broken checkout), still post the one comment with what failed, then %s, and stop. Do not retry-loop.
 `, n, repo, head, sha, head, checks, n, n, needsHumanRule, head, n, needsHumanRule)

@@ -6,197 +6,11 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mlhamel/factory/internal/testgh"
 )
 
-const ghStubBody = `if [ "$1" = "--version" ]; then
-  echo "gh version ${GH_STUB_VERSION:-2.104.0} (2026-02-14)"
-  exit 0
-fi
-if [ -n "$GH_STUB_LOG" ]; then echo "gh $*" >> "$GH_STUB_LOG"; fi
-if [ "$1" = "issue" ] && [ "$2" = "artifact" ]; then
-  if [ -n "$GH_STUB_ARTIFACT_OUT" ]; then echo "$GH_STUB_ARTIFACT_OUT"; fi
-  exit ${GH_STUB_ARTIFACT_RC:-0}
-fi
-if [ "$1" = "pr" ]; then
-  fields=""
-  prog=""
-  prev=""
-  for a in "$@"; do
-    case "$prev" in
-      --json) fields="$a" ;;
-      --jq) prog="$a" ;;
-    esac
-    prev="$a"
-  done
-  case "${fields:-}" in
-    body,url)
-      printf '%s\n' "${GH_STUB_PR_URL:-}"
-      exit 0
-      ;;
-    number,headRefName*)
-      printf '%s\n' "${GH_STUB_QUEUE_PRS:-}"
-      exit 0
-      ;;
-    mergeStateStatus*)
-      printf '%s\t%s\n' "${GH_STUB_MERGE_STATE:-}" "${GH_STUB_PR_SHA:-}"
-      exit 0
-      ;;
-    number)
-      printf '%s\n' "${GH_STUB_PR_NUMBERS:-}"
-      exit 0
-      ;;
-    headRefName*)
-      printf '%s\n' "${GH_STUB_PR_HEAD-agent-42}"
-      exit 0
-      ;;
-    body*)
-      if [ -n "$prog" ]; then
-        printf '%s' "${GH_STUB_PR_BODY-Closes #42.}" | jq -Rs '{body: .}' | jq "$prog" 2>/dev/null || printf '0\n'
-      else
-        printf '%s' "${GH_STUB_PR_BODY-Closes #42.}"
-      fi
-      exit 0
-      ;;
-  esac
-  search=""
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --search) search="$2"; break ;;
-      *) shift ;;
-    esac
-  done
-  n="$(printf '%s\n' "$search" | sed -E 's/.*#([0-9]+).*/\1/')"
-  cat "${GH_STUB_DATA:?}/pr-$n" 2>/dev/null
-  exit 0
-fi
-if [ "$1" = "api" ]; then
-  case "$2" in
-    graphql)
-      src="${GH_STUB_DATA:?}/rows-agent-ready"
-      if [ -n "${GH_STUB_CLAIMED:-}" ] && [ -f "$GH_STUB_CLAIMED" ]; then
-        grep -Fxv -f "$GH_STUB_CLAIMED" "$src" > "$src.gql" 2>/dev/null || true
-        src="$src.gql"
-      fi
-      nodes=""
-      sep=""
-      while IFS= read -r num; do
-        [ -n "$num" ] || continue
-        nodes="$nodes$sep{\"number\":$num}"
-        sep=","
-      done < "$src"
-      prog=""
-      prev=""
-      for a in "$@"; do
-        case "$prev" in
-          --jq) prog="$a" ;;
-        esac
-        prev="$a"
-      done
-      printf '{"data":{"repository":{"issues":{"nodes":[%s]}}}}' "$nodes" | jq "${prog:-.}" 2>/dev/null || true
-      exit 0
-      ;;
-    */events)
-      n="$(printf '%s\n' "$2" | sed -E 's/.*issues\/([0-9]+)\/events/\1/')"
-      prog=""
-      prev=""
-      for a in "$@"; do
-        case "$prev" in
-          --jq) prog="$a" ;;
-        esac
-        prev="$a"
-      done
-      jq "${prog}" "${GH_STUB_DATA:?}/events-$n" 2>/dev/null || true
-      exit 0
-      ;;
-    *commits/*/check-runs)
-      printf '%s\n' "${GH_STUB_CHECK_RUNS:-}"
-      exit 0
-      ;;
-    */pulls/*/reviews | */pulls/*/comments | */issues/*/comments)
-      n="$(printf '%s\n' "$2" | sed -E 's#.*/pulls/([0-9]+)/reviews#reviews-\1#; s#.*/pulls/([0-9]+)/comments#prcomments-\1#; s#.*/issues/([0-9]+)/comments#issuecomments-\1#')"
-      prog=""
-      prev=""
-      for a in "$@"; do
-        case "$prev" in
-          --jq) prog="$a" ;;
-        esac
-        prev="$a"
-      done
-      jq -r "${prog}" "${GH_STUB_DATA:?}/${n}" 2>/dev/null || true
-      exit 0
-      ;;
-  esac
-  n="$(printf '%s\n' "$2" | sed -E 's/.*issues\/([0-9]+)\/timeline.*/\1/')"
-  cat "${GH_STUB_DATA:?}/timeline-$n" 2>/dev/null
-  exit 0
-fi
-if [ "$1" = "issue" ] && [ "${2:-}" = "view" ]; then
-  n="$3"
-  fields=""
-  prog=""
-  prev=""
-  for a in "$@"; do
-    case "$prev" in
-      --json) fields="$a" ;;
-      --jq) prog="$a" ;;
-    esac
-    prev="$a"
-  done
-  if [ "${fields:-}" = "comments" ] && [ "$n" = "777" ]; then
-    printf 'not-a-number\n'
-    exit 0
-  fi
-  if [ -n "$prog" ]; then
-    if [ "$fields" = "comments" ]; then
-      jq "$prog" "${GH_STUB_DATA:?}/comments-$n" 2>/dev/null || printf '%s\n' -1
-    elif [ "$fields" = "body" ]; then
-      jq -Rs '{body: .}' "${GH_STUB_DATA:?}/${fields%%,*}-$n" 2>/dev/null | jq "$prog" 2>/dev/null || true
-    else
-      jq "$prog" "${GH_STUB_DATA:?}/${fields%%,*}-$n" 2>/dev/null || true
-    fi
-    exit 0
-  fi
-  [ -f "${GH_STUB_DATA:?}/view-$n" ] || exit 1
-  cat "${GH_STUB_DATA:?}/view-$n"
-  exit 0
-fi
-if [ "$1" = "issue" ] && [ "${2:-}" = "edit" ]; then
-  if [ -n "${GH_STUB_CLAIMED:-}" ]; then
-    prev=""
-    for a in "$@"; do
-      if [ "$prev" = "--add-label" ] && [ "$a" = "agent-working" ]; then
-        printf '%s\n' "$3" >> "$GH_STUB_CLAIMED"
-      fi
-      prev="$a"
-    done
-  fi
-  exit 0
-fi
-label=""; jq=""
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --label) label="$2"; shift 2 ;;
-    --jq) jq="$2"; shift 2 ;;
-    *) shift ;;
-  esac
-done
-if [ "$jq" = "length" ]; then
-  cat "${GH_STUB_DATA:?}/count-$label" 2>/dev/null
-  exit 0
-fi
-if [ "$jq" = ".[].number" ]; then
-  cat "${GH_STUB_DATA:?}/numbers-$label" 2>/dev/null
-  exit 0
-fi
-if [ -n "$label" ] && [ -n "$jq" ]; then
-  if [ -n "${GH_STUB_CLAIMED:-}" ] && [ -f "$GH_STUB_CLAIMED" ]; then
-    grep -Fxv -f "$GH_STUB_CLAIMED" "${GH_STUB_DATA:?}/rows-$label" 2>/dev/null || true
-    exit 0
-  fi
-  cat "${GH_STUB_DATA:?}/rows-$label" 2>/dev/null
-  exit 0
-fi
-exit 0`
+var ghStubBody = testgh.GhStubBody
 
 const tokenStubBody = `if [ "$1" != "gh" ]; then
   echo "stub: expected first arg gh, got: $*" >&2
@@ -285,10 +99,23 @@ case "${3:-}" in
 esac
 exit 0`
 
+// stubPath is the review-fixture harness entry point: the returned dir
+// is both the PATH that resolves every stub binary and, via drainEnv,
+// the env's RepoDir/LogDir.
+//
+// Constraint, deliberately loud here because it bit stubOcTokens once:
+// the stub helpers (stubGh/stubOpencode/stubBin/stubPgrep/stubTail*)
+// write FILES at dir's root — notably the opencode stub file at
+// pathDir/opencode. So dir cannot host subdirectory layouts that
+// overlap a stub file name: mkdir pathDir/opencode/bin fails "not a
+// directory", which is exactly the <RepoDir>/opencode/bin subtree the
+// product resolves for the oc-tokens script (review.go). A fixture
+// needing a real directory layout must build a standalone t.TempDir()
+// checkout and repoint the env (e.RepoDir), as stubOcTokens does.
 func stubPath(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	for _, name := range []string{"sed", "cat", "jq", "sleep", "mkdir", "grep"} {
+	for _, name := range []string{"sed", "cat", "jq", "sleep", "mkdir", "grep", "awk"} {
 		src, err := filepath.EvalSymlinks("/usr/bin/" + name)
 		if err != nil {
 			t.Fatal(err)
@@ -302,26 +129,40 @@ func stubPath(t *testing.T) string {
 }
 
 func stubBin(t *testing.T, dir, name, body string) {
-	t.Helper()
-	path := filepath.Join(dir, name)
-	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testgh.StubBin(t, dir, name, body)
 }
 
 func stubGh(t *testing.T, dir string) {
-	t.Helper()
-	stubBin(t, dir, "opencode", "exit 0")
-	stubBin(t, dir, "gh", ghStubBody)
+	testgh.StubGh(t, dir)
 }
 
 func stubOpencode(t *testing.T, dir string) {
+	testgh.StubOpencode(t, dir)
+}
+
+// stubOcTokens builds a throwaway checkout layout — the product
+// resolves the usage-report script at <RepoDir>/opencode/bin/oc-tokens —
+// and repoints e.RepoDir at it, per the harness constraint documented
+// on stubPath: the PATH dir hosts the opencode stub file at
+// pathDir/opencode, so the opencode/bin subtree cannot be grafted
+// under it. It logs its argv and echoes a settable body.
+func stubOcTokens(t *testing.T, e *Env) {
 	t.Helper()
-	stubBin(t, dir, "opencode",
-		`if [ -n "$STUB_OPENCODE_LOG" ]; then echo "opencode $*" >> "$STUB_OPENCODE_LOG"; fi
-if [ -n "$STUB_OPENCODE_ECHO" ]; then echo "$STUB_OPENCODE_ECHO"; fi
-if [ -n "$STUB_OPENCODE_SLEEP" ]; then sleep "$STUB_OPENCODE_SLEEP" >/dev/null 2>&1; fi
-exit ${STUB_OPENCODE_RC:-0}`)
+	repoDir := t.TempDir()
+	dir := filepath.Join(repoDir, "opencode", "bin")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(dir, "oc-tokens")
+	body := "#!/bin/sh\n" +
+		"if [ -n \"$STUB_OC_TOKENS_LOG\" ]; then echo \"oc-tokens $*\" >> \"$STUB_OC_TOKENS_LOG\"; fi\n" +
+		"if [ -n \"$STUB_OC_TOKENS_OUT\" ]; then echo \"$STUB_OC_TOKENS_OUT\"; fi\n" +
+		"exit ${STUB_OC_TOKENS_RC:-0}\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STUB_OC_TOKENS_LOG", filepath.Join(repoDir, "oc-tokens.log"))
+	e.RepoDir = repoDir
 }
 
 func stubTail(t *testing.T, dir string) {
@@ -357,17 +198,11 @@ func stubToken(t *testing.T, dir string) string {
 }
 
 func stubGhData(t *testing.T) string {
-	t.Helper()
-	data := t.TempDir()
-	t.Setenv("GH_STUB_DATA", data)
-	return data
+	return testgh.GhData(t)
 }
 
 func writeStubData(t *testing.T, dir, name, content string) {
-	t.Helper()
-	if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testgh.WriteStubData(t, dir, name, content)
 }
 
 func writeLogFile(t *testing.T, dir, name string, mtime time.Time) string {
@@ -394,11 +229,25 @@ func touchTimerFile(t *testing.T, unitDir, timer string) {
 	}
 }
 
-func containsLine(text, want string) bool {
+// containsWholeLine reports whether text contains want as an exact whole
+// line — nothing attached on either side. It deliberately does not match
+// substrings: when the line's tail varies between runs (a timestamped log
+// path, a PID), no fixed want can equal it. Assert the stable prefix of
+// such a line with containsFragment instead.
+func containsWholeLine(text, want string) bool {
 	for _, line := range strings.Split(text, "\n") {
 		if line == want {
 			return true
 		}
 	}
 	return false
+}
+
+// containsFragment reports whether want appears anywhere in text as a
+// substring of a line. Use it when the asserted text is a stable prefix
+// whose line tail varies between runs (a timestamped log path); for the
+// exact whole-line contract use containsWholeLine. On failure the test's
+// Fatalf must show the expected fragment and the actual text.
+func containsFragment(text, want string) bool {
+	return strings.Contains(text, want)
 }

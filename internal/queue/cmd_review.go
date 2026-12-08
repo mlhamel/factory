@@ -27,12 +27,12 @@ func Review(e *Env, args []string) (string, error) {
 	if err := checkPrereqs(e); err != nil {
 		return "", err
 	}
-	repo, ok := repoSlug(e)
+	repo, ok := RepoSlug(e)
 	if !ok {
-		return "", dieError{msg: "cannot determine the repo — set QUEUE_REPO=owner/repo"}
+		return "", DieError{msg: "cannot determine the repo — set QUEUE_REPO=owner/repo"}
 	}
 	if err := os.MkdirAll(e.LogDir, 0o755); err != nil {
-		return "", dieError{msg: err.Error()}
+		return "", DieError{msg: err.Error()}
 	}
 	lock, err := acquireDrainLock(e)
 	if err != nil {
@@ -50,6 +50,7 @@ func Review(e *Env, args []string) (string, error) {
 		b.WriteString("queue: checkout not ready — skipping this review\n")
 		return b.String(), nil
 	}
+	warnModelUnset(e, &b)
 	prs, err := openQueuePrs(e, repo)
 	if err != nil {
 		prs = ""
@@ -97,6 +98,6 @@ func Review(e *Env, args []string) (string, error) {
 	}
 
 	lock.Close()
-	err = runReviewTask(e, repo, task, effectiveTimeout(e), say, nil)
+	err = runReviewTask(e, repo, task, EffectiveTimeout(e), say, nil)
 	return b.String(), err
 }

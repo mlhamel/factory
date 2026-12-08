@@ -15,10 +15,10 @@ const argProbe = "bogus-extra-arg"
 
 // argPin pins, for every dispatched verb, whether extra arguments are
 // refused (rejected) or never reach the verb's handler (ignored),
-// mirroring the dispatch in runQueue/runSetup in main.go. When a verb's
-// argument handling changes, update this table together with
+// mirroring the dispatch in runQueue/runSetup/runTriage in main.go.
+// When a verb's argument handling changes, update this table together with
 // internal/queue/help-cmds.txt — TestArgProseMatchesDispatch fails with
-// the offending help-cmds.txt line when the two drift apart.
+// the offending leading keyword when the two drift apart.
 var argPin = []struct {
 	verb     string
 	rejected bool
@@ -27,6 +27,7 @@ var argPin = []struct {
 	{"run", true},
 	{"review", true},
 	{"resume", true},
+	{"triage", true},
 	{"install", false},
 	{"status", true},
 	{"list", true},
@@ -34,6 +35,7 @@ var argPin = []struct {
 	{"show", true},
 	{"uninstall", false},
 	{"clean", true},
+	{"rollup", true},
 	{"respond", true},
 	{"respond-install", false},
 	{"respond-status", true},
@@ -57,6 +59,9 @@ func probeArgDispatch(t *testing.T, verb string) (string, string, int) {
 	}
 	if verb == "setup" {
 		return runSetup(e, []string{argProbe})
+	}
+	if verb == "triage" {
+		return runTriage(e, []string{"issues", argProbe}, "factory")
 	}
 	return runQueue(e, []string{verb, argProbe}, "factory")
 }
@@ -85,8 +90,9 @@ func TestArgProseMatchesDispatch(t *testing.T) {
 		t.Fatalf("read %s: %v", helpFile, err)
 	}
 	type proseAt struct {
-		line int
-		text string
+		line  int
+		text  string // full text after "# arguments:", trimmed
+		token string // leading vocabulary keyword; "" when unrecognized
 	}
 	prose := map[string]proseAt{}
 	var order []string
@@ -117,7 +123,13 @@ func TestArgProseMatchesDispatch(t *testing.T) {
 			continue
 		}
 		if text, ok := strings.CutPrefix(line, "# arguments:"); ok && cur != "" {
-			prose[cur] = proseAt{line: i + 1, text: strings.TrimSpace(text)}
+			text = strings.TrimSpace(text)
+			p := proseAt{line: i + 1, text: text, token: argProseToken(text)}
+			if p.token == "" {
+				t.Errorf("%s:%d: %q must lead with \"ignored — \", \"rejected — \" or \"required: <arg>\" and keep prose after the keyword",
+					helpFile, i+1, text)
+			}
+			prose[cur] = p
 		}
 	}
 	if cur != "" {
@@ -136,12 +148,19 @@ func TestArgProseMatchesDispatch(t *testing.T) {
 			}
 			continue
 		}
-		// Prose promises "extra arguments are ignored" exactly when the
-		// dispatch table pins rejected=false; every other wording,
-		// including the required-argument forms, must pin rejected=true.
-		if c.rejected == strings.Contains(p.text, "ignored") {
-			t.Errorf("%s: dispatch %s extra arguments, but %s:%d documents %q — align the prose and argPin",
-				c.verb, rejectOrIgnore(c.rejected), helpFile, p.line, p.text)
+		// The leading keyword pins the behavior exactly when the
+		// dispatch table pins it: "ignored" means extra arguments
+		// never reach the verb, "rejected" and "required: <arg>" mean
+		// they are refused. Classification keys on the keyword alone —
+		// free prose can no longer flip the verdict.
+		// Unrecognized keywords were already failed above; skip them
+		// here so the cross-check adds no noise of its own.
+		if p.token == "" {
+			continue
+		}
+		if c.rejected == (p.token == "ignored") {
+			t.Errorf("%s: dispatch %s extra arguments, but %s:%d leads with %q (%q) — align the keyword and argPin",
+				c.verb, rejectOrIgnore(c.rejected), helpFile, p.line, p.token, p.text)
 		}
 	}
 	pinned := map[string]bool{}
@@ -154,6 +173,27 @@ func TestArgProseMatchesDispatch(t *testing.T) {
 				helpFile, begin[verb], verb)
 		}
 	}
+}
+
+// argProseToken resolves the controlled-vocabulary keyword an
+// `# arguments:` line in help-cmds.txt must lead with: "ignored — ",
+// "rejected — ", or "required: <arg>" (the closing ">" is part of the
+// keyword). It returns "" for anything else so the checker can name the
+// offending file:line. The keyword is the machine-readable part the
+// checks below key on; everything after it is free prose kept for the
+// human reading `factory <verb> --help`.
+func argProseToken(text string) string {
+	switch {
+	case strings.HasPrefix(text, "ignored — "):
+		return "ignored"
+	case strings.HasPrefix(text, "rejected — "):
+		return "rejected"
+	case strings.HasPrefix(text, "required: <"):
+		if _, _, ok := strings.Cut(text, ">"); ok {
+			return "required: <arg>"
+		}
+	}
+	return ""
 }
 
 func rejectOrIgnore(rejected bool) string {

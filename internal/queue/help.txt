@@ -26,6 +26,16 @@
 # responder and the pass idempotent — whatever sees a signal first
 # runs the session — and a tick landing while a drain holds the lock
 # is a no-op retried next tick.
+# The triage digest is the pile's weekly look, propose-only: a weekly
+# GitHub Action cron (Monday 13:00 UTC; `factory triage issues` runs it
+# manually at any time) gathers every open `needs-triage` issue — the
+# filing lenses' intake — and launches one session that posts a single
+# digest comment on the standing digest issue (found by its
+# `factory-triage-digest` body marker, created on first run): grouped
+# themes, a ranked shortlist, an importance tier per item, refined
+# decision-ready scope, and duplicate/stale/oversized flags. The digest
+# labels, closes and decides nothing — importance tiers are prose,
+# never labels; Mathieu owns every queue change from it.
 # The drainer never merges, force-pushes only with --force-with-lease
 # when it rebases an open agent-done queue PR onto the latest master,
 # and never re-labels anything except to `needs-human` — when a
@@ -51,6 +61,7 @@
 #   factory queue respond-uninstall  disable + remove the respond service (drainer stays)
 #   factory queue uninstall  disable + remove the units (keeps the logs)
 #   factory queue clean      list stuck claims (reap only with --apply)
+#   factory queue rollup     weekly cost rollup from the queue cost log
 #   factory queue --help     this help
 #
 # status, list and show also take --watch: after the first render the

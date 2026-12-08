@@ -51,16 +51,16 @@ func Show(e *Env, args []string) (string, error) {
 	}
 	repo := e.Repo
 	if repo == "" {
-		r, ok := repoSlug(e)
+		r, ok := RepoSlug(e)
 		if !ok {
-			return "", dieError{msg: "cannot resolve the repo — set QUEUE_REPO or add an origin remote"}
+			return "", DieError{msg: "cannot resolve the repo — set QUEUE_REPO or add an origin remote"}
 		}
 		repo = r
 	}
-	if _, err := ghApp(e, "issue", "view", n, "--repo", repo, "--json", "number,title,state"); err != nil {
-		return "", dieError{msg: fmt.Sprintf("issue #%s not found in %s", n, repo)}
+	if _, err := GhApp(e, "issue", "view", n, "--repo", repo, "--json", "number,title,state"); err != nil {
+		return "", DieError{msg: fmt.Sprintf("issue #%s not found in %s", n, repo)}
 	}
-	row := ghQuery(e, "issue", "view", n, "--repo", repo, "--json", "title,state,labels", "--jq", jqIssueRow)
+	row := GhQuery(e, "issue", "view", n, "--repo", repo, "--json", "title,state,labels", "--jq", jqIssueRow)
 	parts := strings.Split(row, "\n")
 	field := func(i int) string {
 		if i < len(parts) {
@@ -75,27 +75,46 @@ func Show(e *Env, args []string) (string, error) {
 	fmt.Fprintf(&b, "#%s %s (%s)\n", n, title, state)
 	fmt.Fprintf(&b, "labels: %s\n", labels)
 
-	if pr := linkedPr(e, repo, n); pr != "" {
-		prParts := strings.Split(pr, "\n")
-		prField := func(i int) string {
-			if i < len(prParts) {
-				return prParts[i]
-			}
-			return ""
+	// One batched graphql snapshot feeds the pr line, the done-since
+	// date and the broken-since date (#503): a single-issue render costs
+	// exactly one graphql round-trip. When it degrades, warn on Progress
+	// and fall back to the REST lookups — there the linked-PR search
+	// runs once per render, feeding the pr and done lines alike.
+	num, _ := strconv.Atoi(n)
+	labeled, pulls, snapErr := showSnapshot(e, repo, []int{num})
+	var prRec ghLinkedPr
+	var broken string
+	if snapErr == nil {
+		key := strconv.Itoa(num)
+		prRec = pulls[key]
+		broken = labeled.at(key, e.Labels.NeedsHuman)
+		if broken == "" {
+			broken = logMtimeFallback(e, n)
 		}
-		fmt.Fprintf(&b, "pr: %s (%s, created %s", prField(0), prField(1), isoToDisplay(prField(2)))
-		if prMerged := prField(3); prMerged != "" {
-			fmt.Fprintf(&b, ", merged %s", isoToDisplay(prMerged))
+	} else {
+		if e.Progress != nil {
+			fmt.Fprintf(e.Progress, "queue show: batched graphql failed (%v); REST fallback\n", snapErr)
+		}
+		prRec = prFromRow(linkedPr(e, repo, n))
+	}
+
+	if prRec.URL != "" {
+		fmt.Fprintf(&b, "pr: %s (%s, created %s", prRec.URL, prRec.State, isoToDisplay(prRec.CreatedAt))
+		if prRec.MergedAt != "" {
+			fmt.Fprintf(&b, ", merged %s", isoToDisplay(prRec.MergedAt))
 		}
 		b.WriteString(")\n")
 	}
 
 	fmt.Fprintf(&b, "working since: %s\n", workingSince(e, n))
 	if strings.Contains(labels, e.Labels.Done) {
-		fmt.Fprintf(&b, "done since: %s\n", doneSince(e, repo, n))
+		fmt.Fprintf(&b, "done since: %s\n", doneDisplay(prRec))
 	}
 	if strings.Contains(labels, e.Labels.NeedsHuman) {
-		fmt.Fprintf(&b, "broken since: %s\n", brokenSince(e, repo, n))
+		if snapErr != nil {
+			broken = brokenSince(e, repo, n)
+		}
+		fmt.Fprintf(&b, "broken since: %s\n", broken)
 	}
 
 	if e.Verbose {

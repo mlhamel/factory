@@ -24,6 +24,12 @@
 #   bash test/shell/run.sh           # run everything
 #   bash test/shell/run.sh ollama    # only cases matching "ollama"
 #
+# The case filter is the first positional argument — a substring match on
+# the case name, read from "$1". It is NOT an env var: exporting FILTER=...
+# is silently discarded (the assignment below reloads it from "$1" and
+# finds nothing) and the full suite runs. `make test-shell FILTER=...`
+# passes it through positionally.
+#
 # Exit code is non-zero when any case fails. The gateway-down case takes
 # ~30s: setup-ollama.sh retries the gateway for 30 x 1s by design.
 #
@@ -701,16 +707,21 @@ GH_EOF
 
 # install_queue_units stages one drainer instance exactly the way
 # `factory queue install` renders it: both units come from the repo
-# templates with @FACTORY_ROOT@ replaced by the repo root, and the
-# instance env file carries the QUEUE_REPO_DIR knob that value came
-# from. The slug is arbitrary — sync and status derive it from the
-# staged unit's own name.
+# templates with the same two substitutions the installer applies —
+# @FACTORY_ROOT@ replaced by the repo root, @SELF_BIN@ by the binary
+# the unit runs (issue #255: the installing binary; the default here
+# is ~/.local/bin/factory, where make install puts it; the first
+# argument overrides for per-binary installs like build/factory) — and
+# the instance env file carries the QUEUE_REPO_DIR knob that value
+# came from. The slug is arbitrary — sync and status derive it from
+# the staged unit's own name.
 QUEUE_SLUG="mlhamel--factory"
 
 install_queue_units() {
+  local self="${1:-${HOME}/.local/bin/factory}"
   local dir="${CASE_HOME}/.config/systemd/user"
   mkdir -p "${dir}"
-  sed "s|@FACTORY_ROOT@|${ROOT//&/\\&}|g" "${ROOT}/internal/queue/templates/opencode-queue@.service" > "${dir}/opencode-queue@${QUEUE_SLUG}.service"
+  sed -e "s|@FACTORY_ROOT@|${ROOT//&/\\&}|g" -e "s|@SELF_BIN@|${self//&/\\&}|g" "${ROOT}/internal/queue/templates/opencode-queue@.service" > "${dir}/opencode-queue@${QUEUE_SLUG}.service"
   sed "s|@FACTORY_ROOT@|${ROOT//&/\\&}|g" "${ROOT}/internal/queue/templates/opencode-queue@.timer" > "${dir}/opencode-queue@${QUEUE_SLUG}.timer"
   {
     printf '# EnvironmentFile for systemd unit opencode-queue@%s\n' "${QUEUE_SLUG}"
@@ -1431,7 +1442,7 @@ case_director_force_reinstall() {
   check_rc 0 "${rc}" "FORCE_DIRECTOR reinstall exits 0"
   check_contains "${CASE_HOME}/out.log" "FORCE_DIRECTOR=1" "force message"
   check_contains "${STUB_LOG}" "fake-director-installer args: --version ${DIRECTOR_PIN}" "installer receives the pinned version"
-  check_contains "${STUB_LOG}" "director install --opencode" "wires opencode after reinstall"
+  check_not_contains "${STUB_LOG}" "install --opencode" "no installer opencode wiring on reinstall"
   check_contains "${CASE_HOME}/out.log" "Director is set up" "setup completes"
   finish_case
 }
@@ -1445,7 +1456,7 @@ case_director_fresh() {
   local rc=$?
   check_rc 0 "${rc}" "fresh install exits 0"
   check_contains "${STUB_LOG}" "fake-director-installer args: --version ${DIRECTOR_PIN}" "installer receives the pinned version"
-  check_contains "${STUB_LOG}" "director install --opencode" "wires opencode"
+  check_not_contains "${STUB_LOG}" "install --opencode" "leaves the opencode wiring to the repo"
   check_contains "${CASE_HOME}/out.log" "Director is set up" "setup message"
   finish_case
 }
@@ -1554,6 +1565,32 @@ SQL_EOF
   check_rc 0 "${rc}" "threshold 6 run exits 0"
   check_not_contains "${CASE_HOME}/out2.log" "5 msgs" "session below the threshold is not listed"
   check_contains "${CASE_HOME}/out2.log" "no session crossed the message threshold" "spirals section empty at threshold 6"
+  finish_case
+}
+
+case_oc_tokens_title_filter() {
+  new_case
+  local db="${CASE_HOME}/title.db"
+  build_db "${db}" <<'SQL_EOF'
+CREATE TABLE session_v2(id TEXT, title TEXT, agent TEXT, model TEXT, tokens_input INT, tokens_output INT, tokens_cache_read INT, time_created INT, time_updated INT);
+CREATE TABLE session_message(session_id TEXT, type TEXT);
+INSERT INTO session_v2 VALUES('s1','mlhamel--factory #99: conflicts','build','claude-x',500,50,50,NOW_MS-3600000,NOW_MS);
+INSERT INTO session_message VALUES('s1','user');
+INSERT INTO session_message VALUES('s1','assistant');
+INSERT INTO session_v2 VALUES('s2','other work','build','claude-x',200,20,20,NOW_MS-7200000,NOW_MS);
+INSERT INTO session_message VALUES('s2','user');
+INSERT INTO session_message VALUES('s2','assistant');
+SQL_EOF
+  bash "${ROOT}/opencode/bin/oc-tokens" --db "${db}" --title "factory #99: conflicts" > "${CASE_HOME}/out.log" 2> "${CASE_HOME}/err.log"
+  local rc=$?
+  check_rc 0 "${rc}" "title-filtered run exits 0"
+  check_contains "${CASE_HOME}/out.log" "Matched: 1 session(s)" "only the matching session is counted"
+  check_contains "${CASE_HOME}/out.log" "factory #99: conflicts" "the matching session is listed"
+  check_not_contains "${CASE_HOME}/out.log" "other work" "the non-matching session is not listed"
+  bash "${ROOT}/opencode/bin/oc-tokens" --db "${db}" --title "nothing matches this" > "${CASE_HOME}/out2.log" 2> "${CASE_HOME}/err2.log"
+  rc=$?
+  check_rc 0 "${rc}" "zero-match run exits 0"
+  check_empty "${CASE_HOME}/out2.log" "zero-match run prints nothing on stdout"
   finish_case
 }
 
@@ -2521,7 +2558,7 @@ case_factory_sign_pty() {
   check_rc 2 "$?" "bare invocation exits 2 on a pty"
   tr -d '\r' < "${CASE_HOME}/bare.raw" > "${CASE_HOME}/bare.log"
   check_contains "${CASE_HOME}/bare.log" "agent canvas" "the sign renders on a pty"
-  check_line_order "${CASE_HOME}/bare.log" "agent canvas" "usage: factory {setup|queue}" "plain usage follows the tagline"
+  check_line_order "${CASE_HOME}/bare.log" "agent canvas" "usage: factory {setup|queue|triage}" "plain usage follows the tagline"
   # #202 verification matrix: 7 ESC-bearing lines (6 glyph rows + tagline,
   # the tagline's 90m carries no 38;5), all 6 glyph rows in the 38;5 palette,
   # and 18 hits of 38;5;2.. (f/a/y at 220/214/240 match the 2.. prefix, the
@@ -2534,7 +2571,7 @@ case_factory_sign_pty() {
   script -qec "\"${CASE_HOME}/factory\" -h" /dev/null > "${CASE_HOME}/help.raw"
   check_rc 0 "$?" "-h exits 0 on a pty"
   tr -d '\r' < "${CASE_HOME}/help.raw" > "${CASE_HOME}/help.log"
-  check_contains "${CASE_HOME}/help.log" "usage: factory {setup|queue}" "-h prints the usage"
+  check_contains "${CASE_HOME}/help.log" "usage: factory {setup|queue|triage}" "-h prints the usage"
   check_zero_esc "${CASE_HOME}/help.log" "-h on a pty stays plain"
   # NO_COLOR=1 on a pty: the gate closes and stdout is the plain topUsage
   # again — byte-identical to the -h output once the pty CRs are stripped.
@@ -2553,7 +2590,7 @@ case_factory_sign_pty() {
   script -qec "\"${CASE_HOME}/factory\" bogus 2>\"${CASE_HOME}/bogus.err\"" /dev/null > "${CASE_HOME}/bogus.raw"
   check_rc 2 "$?" "unknown verb exits 2 on a pty"
   check_empty "${CASE_HOME}/bogus.raw" "unknown verb renders nothing on pty stdout"
-  check_contains "${CASE_HOME}/bogus.err" "usage: factory {setup|queue}" "unknown verb prints usage on stderr"
+  check_contains "${CASE_HOME}/bogus.err" "usage: factory {setup|queue|triage}" "unknown verb prints usage on stderr"
   check_not_contains "${CASE_HOME}/bogus.err" "agent canvas" "no sign on stderr"
   finish_case
 }
@@ -3766,6 +3803,7 @@ case_self_snapshot_guard_asserts() {
   fi
   if ! cmp -s "${snapshot}" "${original}"; then
     echo "  FAIL: the snapshot copy is byte-identical to the original" >&2
+    echo "  HINT: live run.sh diverges from the suite snapshot — was run.sh edited while the suite was running?" >&2
     CASE_FAILED=1
   fi
   if [[ "${snapshot}" != *"/opencode/run-sh/"* ]]; then
@@ -3781,7 +3819,7 @@ case_self_snapshot_guard_asserts() {
 # trap against a foreign file (issue #79), and snapshots take themselves away.
 case_suite_self_snapshot() {
   new_case
-  local child_run child_log rc
+  local child_run child_log rc diverged_snapshot
   child_run="${CASE_HOME}/run.sh"
   cp -- "${ROOT}/test/shell/run.sh" "${child_run}"
   # Scope the children's snapshots into this case's home: no cross-talk
@@ -3814,6 +3852,28 @@ case_suite_self_snapshot() {
     echo "  FAIL: the file the stale marker named is never deleted" >&2
     CASE_FAILED=1
   fi
+  # A live edit diverges run.sh from the in-flight snapshot; the guard must
+  # still fail the run and pin the cause with the #227 hint. Armed markers
+  # ($0 is the snapshot copy) pointing RUN_SH_SCRIPT at an already-diverged
+  # file replay the same observed state: deterministic, no mid-run edit race.
+  cp -- "${ROOT}/test/shell/run.sh" "${CASE_HOME}/run-diverged.sh"
+  printf '# live edit\n' >> "${CASE_HOME}/run-diverged.sh"
+  mkdir -p "${TMPDIR}/opencode/run-sh"
+  diverged_snapshot="$(mktemp "${TMPDIR}/opencode/run-sh/run-sh.XXXXXX")"
+  cp -- "${ROOT}/test/shell/run.sh" "${diverged_snapshot}"
+  child_log="${CASE_HOME}/diverged.log"
+  RUN_SH_SNAPSHOT=1 RUN_SH_SNAPSHOT_PATH="${diverged_snapshot}" \
+    RUN_SH_SCRIPT="${CASE_HOME}/run-diverged.sh" \
+    bash "${diverged_snapshot}" suite-self-snapshot-guard > "${child_log}" 2>&1
+  rc=$?
+  check_rc 1 "${rc}" "the guard fails the run when live run.sh diverges (#227)"
+  check_contains "${child_log}" "FAIL: the snapshot copy is byte-identical to the original" \
+    "the divergence is reported by its own assert"
+  check_contains "${child_log}" \
+    "HINT: live run.sh diverges from the suite snapshot — was run.sh edited while the suite was running?" \
+    "the divergence hint prints beside the FAIL (#227)"
+  check_contains "${child_log}" "shell tests: 0 passed, 1 failed, 0 skipped" \
+    "the diverged child still reaches its aggregate line"
   # Snapshot copies clean up after themselves: the children are gone,
   # they took their mktemp copies with them.
   find "${TMPDIR}/opencode/run-sh" -name 'run-sh.*' > "${CASE_HOME}/leftover.log"
@@ -3908,6 +3968,79 @@ case_sync_queue_skips() {
   finish_case
 }
 
+case_sync_queue_unit_aligned() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  stub_systemctl
+  # A healthy install resolves BOTH placeholders (issue #255: the unit
+  # runs the installing binary) — like a real `factory queue install
+  # build/factory`. The check must stay quiet about it: with only
+  # @FACTORY_ROOT@ substituted it flagged exactly this unit as drift
+  # and fix-mode rewrote it borked (issue #350).
+  install_queue_units "${ROOT}/build/factory"
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  bash "${ROOT}/sync.sh" --check > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "a healthy per-binary install is aligned"
+  check_not_contains "${CASE_HOME}/out.log" "differs from the repo template" "a fully rendered unit is not reported as drift"
+  check_contains "${CASE_HOME}/out.log" "[queue] aligned: timer active" "the drainer reports aligned"
+  finish_case
+}
+
+case_sync_queue_heals_borked() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  stub_systemctl
+  install_queue_units
+  # What fix-mode sync used to write: only @FACTORY_ROOT@ substituted,
+  # ExecStart left raw (issue #350) — systemd rejects the unit with
+  # status=203/EXEC.
+  sed "s|@FACTORY_ROOT@|${ROOT//&/\\&}|g" "${ROOT}/internal/queue/templates/opencode-queue@.service" > "${CASE_HOME}/.config/systemd/user/opencode-queue@${QUEUE_SLUG}.service"
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "sync heals the borked unit"
+  check_contains "${CASE_HOME}/out.log" "[queue] drift: opencode-queue@${QUEUE_SLUG}.service differs from the repo template" "the borked unit is reported in fix mode"
+  local unit="${CASE_HOME}/.config/systemd/user/opencode-queue@${QUEUE_SLUG}.service"
+  check_contains "${unit}" "ExecStart=${HOME}/.local/bin/factory queue run" "the borked ExecStart is healed to the canonical binary"
+  check_not_contains "${unit}" "@SELF_BIN@" "no raw placeholder survives the heal"
+  bash "${ROOT}/sync.sh" --check > "${CASE_HOME}/out2.log" 2>&1
+  local rc2=$?
+  check_rc 0 "${rc2}" "the healed unit reaches a stable fixpoint"
+  check_not_contains "${CASE_HOME}/out2.log" "differs from the repo template" "the next pass does not flag the healed unit again"
+  finish_case
+}
+
+case_sync_queue_heals_borked_respond() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  stub_systemctl
+  install_queue_units
+  # The responder picked up the same partially substituted unit
+  # (issue #350: raw @SELF_BIN@ in ExecStart → status=203/EXEC); this
+  # is its first test coverage.
+  sed "s|@FACTORY_ROOT@|${ROOT//&/\\&}|g" "${ROOT}/internal/queue/templates/opencode-queue-respond@.service" > "${CASE_HOME}/.config/systemd/user/opencode-queue-respond@${QUEUE_SLUG}.service"
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "sync heals the borked responder unit"
+  check_contains "${CASE_HOME}/out.log" "[queue-respond] drift: opencode-queue-respond@${QUEUE_SLUG}.service differs from the repo template" "the borked responder unit is reported"
+  local unit="${CASE_HOME}/.config/systemd/user/opencode-queue-respond@${QUEUE_SLUG}.service"
+  check_contains "${unit}" "ExecStart=${HOME}/.local/bin/factory queue respond --watch" "the borked ExecStart is healed to the canonical binary"
+  check_not_contains "${unit}" "@SELF_BIN@" "no raw placeholder survives the heal"
+  bash "${ROOT}/sync.sh" --check > "${CASE_HOME}/out2.log" 2>&1
+  local rc2=$?
+  check_rc 0 "${rc2}" "the healed responder unit reaches a stable fixpoint"
+  check_not_contains "${CASE_HOME}/out2.log" "differs from the repo template" "the next pass does not flag the healed responder again"
+  finish_case
+}
+
 case_status_queue_active() {
   new_case
   export GIT_CONFIG_GLOBAL="${CASE_HOME}/.gitconfig"
@@ -3970,6 +4103,58 @@ case_status_queue_skips() {
   check_rc 0 "${rc}" "status exits 0 with the drainer skipped"
   check_contains "${CASE_HOME}/out.log" "skipped (SKIP_QUEUE=1)" "the skipped row says so"
   check_contains "${CASE_HOME}/out.log" "status: 6 ok, 1 degraded, 0 down" "summary counts the skipped row"
+  finish_case
+}
+
+# --- queue list batched graphql timelines (#447) --------------------------------
+# The list path fetches each shown human/ready issue's label timeline with
+# ONE `gh api graphql` call carrying an i<N>: issue(number: N) alias per
+# issue, instead of per-row `gh api .../timeline --paginate`. The case
+# replays both call shapes against the very GhStubBody the Go tests embed
+# (#324: stubbed here, also tested there), asserting the per-issue envelope
+# and that the claim-flow issues(labels:) query still falls through the
+# dispatch.
+
+case_queue_list_graphql_timelines() {
+  new_case
+  awk '
+    !started && /^const GhStubBody = `/ { sub(/^const GhStubBody = `/,""); started=1 }
+    started {
+      line=$0
+      sub(/`$/, "", line)
+      print line
+      if (line != $0) exit
+    }
+  ' "${ROOT}/internal/testgh/testgh.go" > "${CASE_HOME}/gh-stub-body.sh"
+  { printf '#!/bin/sh\n'; cat "${CASE_HOME}/gh-stub-body.sh"; } > "${CASE_BIN}/gh"
+  chmod +x "${CASE_BIN}/gh"
+  mkdir -p "${CASE_HOME}/stub-data"
+  : > "${CASE_HOME}/stub-data/gqltimeline-43"
+  printf 'needs-human 2026-11-28T18:00:00Z\nneeds-human 2026-11-29T23:05:00Z\n' > "${CASE_HOME}/stub-data/gqltimeline-44"
+  printf 'agent-ready 2026-12-06T22:10:00Z\n' > "${CASE_HOME}/stub-data/gqltimeline-45"
+  printf '45\n' > "${CASE_HOME}/stub-data/rows-agent-ready"
+  export GH_STUB_DATA="${CASE_HOME}/stub-data"
+  export GH_STUB_LOG="${CASE_HOME}/gh-stub.log"
+
+  timeline_query='query{repository(owner:"mlhamel/factory",name:"factory"){i43: issue(number: 43) { labeled: timelineItems(last: 50, itemTypes: [LABELED_EVENT]) { nodes { createdAt label { name } } } }, i44: issue(number: 44) { labeled: timelineItems(last: 50, itemTypes: [LABELED_EVENT]) { nodes { createdAt label { name } } } }, i45: issue(number: 45) { labeled: timelineItems(last: 50, itemTypes: [LABELED_EVENT]) { nodes { createdAt label { name } } } } }}'
+  gh api graphql -f "query=${timeline_query}" > "${CASE_HOME}/gql-timelines.json"
+  local rc=$?
+  check_rc 0 "${rc}" "the graphql stub replays the batched timeline query"
+  check_contains "${CASE_HOME}/gql-timelines.json" '"i43":{"labeled":{"nodes":[]}}' "i43 with no fixture events folds to an empty nodes array"
+  check_contains "${CASE_HOME}/gql-timelines.json" '"i44":{"labeled":{"nodes":[{"createdAt":"2026-11-28T18:00:00Z","label":{"name":"needs-human"}},{"createdAt":"2026-11-29T23:05:00Z","label":{"name":"needs-human"}}]}}' "i44 folds both fixture events oldest-first"
+  check_contains "${CASE_HOME}/gql-timelines.json" '"i45":{"labeled":{"nodes":[{"createdAt":"2026-12-06T22:10:00Z","label":{"name":"agent-ready"}}]}}' "i45 folds its one agent-ready event"
+  check_contains "${GH_STUB_LOG}" "gh api graphql" "the stub log records the graphql call"
+  check_not_contains "${GH_STUB_LOG}" "/timeline" "no per-row REST timeline call is left in the shape"
+
+  claim_out="$(gh api graphql -f query='{ repository(owner: "mlhamel/factory", name: "factory") { issues(labels: ["agent-ready"], states: [OPEN], first: 100, orderBy: { field: CREATED_AT, direction: ASC }) { nodes { number } } } }' --jq '.data.repository.issues.nodes[0].number // empty')"
+  printf '%s\n' "${claim_out}" > "${CASE_HOME}/claim.out"
+  check_contains "${CASE_HOME}/claim.out" "45" "the claim-flow issues(labels:) call still falls through the graphql dispatch"
+
+  # #504: the stub refuses a GitHub-rejected document instead of replaying
+  # a fixture — the #496 truncation class exits 4 with the reject line.
+  gh api graphql -f query="${timeline_query%%nodes*}" > "${CASE_HOME}/gql-truncated.out" 2> "${CASE_HOME}/gql-truncated.err"
+  check_rc_nonzero "$?" "a truncated graphql document is refused, not replayed"
+  check_contains "${CASE_HOME}/gql-truncated.err" "gh: graphql query rejected: " "the refusal names the validation reason on stderr"
   finish_case
 }
 
@@ -4426,6 +4611,108 @@ EOF
   finish_case
 }
 
+# --- docker/session-run.sh: dry-run mints no real token (#246) ---------------
+
+# session_run_fix_repo DIR — minimal repo checkout that satisfies
+# session-run.sh's prerequisites: a .git with one commit, git identity, and
+# an executable openhands/bin/gh-app-token stub that records invocations in
+# STUB_LOG and prints a fake token.
+session_run_fix_repo() {
+  local repo="$1"
+  git init -q "${repo}"
+  git -C "${repo}" config user.name "Session-run test"
+  git -C "${repo}" config user.email "session-run@example.invalid"
+  git -C "${repo}" commit -q --allow-empty -m "fixture"
+  mkdir -p "${repo}/openhands/bin"
+  cat > "${repo}/openhands/bin/gh-app-token" <<'TOKEN_EOF'
+#!/bin/sh
+echo "gh-app-token $*" >> "${STUB_LOG}"
+printf '%s' "ghs_faketoken0000000000000000000000000000"
+TOKEN_EOF
+  chmod +x "${repo}/openhands/bin/gh-app-token"
+}
+
+# session_run_env REPO — export the env a sandboxed session-run.sh call needs.
+session_run_env() {
+  local repo="$1"
+  export QUEUE_REPO_DIR="${repo}"
+  export QUEUE_WORKTREE_DIR="${CASE_HOME}/worktrees"
+  export QUEUE_LOG_DIR="${CASE_HOME}/logs"
+  export XDG_RUNTIME_DIR="${CASE_HOME}/xdgrt"
+  export QUEUE_GH_APP_ID="999998"
+  export GITHUB_APP_KEY_FILE="${CASE_HOME}/app.pem"
+  mkdir -p "${CASE_HOME}/worktrees" "${CASE_HOME}/logs" "${CASE_HOME}/xdgrt"
+  : > "${GITHUB_APP_KEY_FILE}"
+}
+
+# session_run_mount_path FILE — the /secrets/gh-token ro-mount's host source
+# as printed in the docker run line, or empty when the mount is absent.
+session_run_mount_path() {
+  local file="$1"
+  grep -o -- '-v [^ ]*:/secrets/gh-token:ro' "${file}" | head -n 1 \
+    | sed -e 's/^-v //' -e 's#:/secrets/gh-token:ro$##'
+}
+
+case_docker_session_run_dryrun_no_token() {
+  new_case
+  local repo rc mnt
+  stub_docker
+  repo="${CASE_HOME}/repo"
+  session_run_fix_repo "${repo}"
+  session_run_env "${repo}"
+  rc=0
+  bash -x "${ROOT}/docker/session-run.sh" 246 --prompt "hello" --dry-run \
+    > "${CASE_HOME}/dry.out" 2> "${CASE_HOME}/dry.err" || rc=$?
+  check_rc 0 "${rc}" "dry-run exits 0"
+  check_not_contains "${STUB_LOG}" "gh-app-token token" \
+    "dry-run never calls gh-app-token"
+  mnt="$(session_run_mount_path "${CASE_HOME}/dry.out")"
+  case "${mnt}" in
+    */factory-gh-token-dryrun.[A-Za-z0-9]*) : ;;
+    *) echo "  FAIL: printed mount source is not a dry-run placeholder (got '${mnt:-none}')" >&2
+       CASE_FAILED=1 ;;
+  esac
+  case "${mnt}" in
+    "${CASE_HOME}/xdgrt"/*) : ;;
+    *) echo "  FAIL: placeholder is not in XDG_RUNTIME_DIR (got '${mnt:-none}')" >&2
+       CASE_FAILED=1 ;;
+  esac
+  ls -A "${CASE_HOME}/xdgrt" > "${CASE_HOME}/xdgrt.listing" 2>/dev/null
+  check_empty "${CASE_HOME}/xdgrt.listing" \
+    "EXIT trap cleared the dry-run placeholder file"
+  check_contains "${CASE_HOME}/dry.err" \
+    "<dry-run placeholder: not a real GitHub App token>" \
+    "placeholder file carries the canary content"
+  check_contains "${CASE_HOME}/dry.err" "chmod 600 " \
+    "placeholder file is chmod 600"
+  finish_case
+}
+
+case_docker_session_run_real_mints_token() {
+  new_case
+  local repo rc mnt
+  stub_docker
+  repo="${CASE_HOME}/repo"
+  session_run_fix_repo "${repo}"
+  session_run_env "${repo}"
+  rc=0
+  bash -x "${ROOT}/docker/session-run.sh" 246 --prompt "hello" \
+    > "${CASE_HOME}/real.out" 2> "${CASE_HOME}/real.err" || rc=$?
+  check_rc 0 "${rc}" "real run exits 0 against the docker stub"
+  check_contains "${STUB_LOG}" "gh-app-token token --repo mlhamel/factory" \
+    "real run still mints the token"
+  mnt="$(session_run_mount_path "${STUB_LOG}")"
+  case "${mnt}" in
+    "${CASE_HOME}/xdgrt"/factory-gh-token.[A-Za-z0-9]*) : ;;
+    *) echo "  FAIL: docker run did not mount a real token file (got '${mnt:-none}')" >&2
+       CASE_FAILED=1 ;;
+  esac
+  ls -A "${CASE_HOME}/xdgrt" > "${CASE_HOME}/xdgrt.listing" 2>/dev/null
+  check_empty "${CASE_HOME}/xdgrt.listing" \
+    "EXIT trap cleared the real token file"
+  finish_case
+}
+
 run_case "ollama-happy" case_ollama_happy
 run_case "ollama-local-fail" case_ollama_local_fail
 run_case "ollama-cloud-fail" case_ollama_cloud_fail
@@ -4467,6 +4754,7 @@ run_case "director-darwin" case_director_darwin
 
 run_case "oc-tokens-happy" case_oc_tokens_happy
 run_case "oc-tokens-msg-filter" case_oc_tokens_msg_filter
+run_case "oc-tokens-title-filter" case_oc_tokens_title_filter
 run_case "oc-tokens-days" case_oc_tokens_days
 run_case "oc-tokens-reconcile-max" case_oc_tokens_reconcile_max
 run_case "oc-tokens-v1-only-rows" case_oc_tokens_v1_only_rows
@@ -4579,9 +4867,13 @@ run_case "sync-queue-unit-outdated" case_sync_queue_unit_outdated
 run_case "sync-queue-down" case_sync_queue_down
 run_case "sync-queue-check-drift" case_sync_queue_check_drift
 run_case "sync-queue-skips" case_sync_queue_skips
+run_case "sync-queue-unit-aligned" case_sync_queue_unit_aligned
+run_case "sync-queue-heals-borked" case_sync_queue_heals_borked
+run_case "sync-queue-heals-borked-respond" case_sync_queue_heals_borked_respond
 run_case "status-queue-active" case_status_queue_active
 run_case "status-queue-absent" case_status_queue_absent
 run_case "status-queue-skips" case_status_queue_skips
+run_case "queue-list-graphql-timelines" case_queue_list_graphql_timelines
 run_case "changelog-fold-and-remove" case_changelog_fold_and_remove
 run_case "changelog-date-order" case_changelog_date_order
 run_case "changelog-entry-order" case_changelog_entry_order
@@ -4591,9 +4883,105 @@ run_case "changelog-bad-body" case_changelog_bad_body
 run_case "changelog-prettier-reflow" case_changelog_prettier_reflow
 run_case "changelog-prettier-missing" case_changelog_prettier_missing
 run_case "changelog-prettier-fails" case_changelog_prettier_fails
+
+# --- opencode/bin/lint-renames: rename-residue lint (issue #178) --------------
+
+# Scratch-repo recipe for the lint-renames cases: script + pattern list
+# copied beside a minimal tracked tree so a case can never touch the live
+# tree, with optional planted stale invocations of the #135 removed names.
+renames_lint_fixture() {
+  local root="$1" stale="$2"
+  mkdir -p "${root}/src"
+  printf 'package main\n' > "${root}/src/main.go"
+  printf 'docs for the current factory queue CLI\n' > "${root}/README.md"
+  cp "${ROOT}/opencode/bin/lint-renames" "${root}/"
+  cp "${ROOT}/opencode/renames.list" "${root}/"
+  if [ "${stale}" -eq 1 ]; then
+    printf 'run it with make queue-drain-install or plain make queue-drain\n' \
+      > "${root}/src/stale.txt"
+    printf 'old verb: factory queue-drain clean\n' >> "${root}/src/stale.txt"
+    printf 'old pkg path internal/queuedrain is gone\n' >> "${root}/src/stale.txt"
+  fi
+  git -C "${root}" init -q -b main
+  git -C "${root}" add -A
+}
+
+case_renames_lint_clean() {
+  new_case
+  local root="${CASE_HOME}/repo"
+  renames_lint_fixture "${root}" 0
+  ( cd "${root}" && LINT_RENAMES_LIST="${root}/renames.list" ./lint-renames . ) \
+    > "${CASE_HOME}/out.log" 2> "${CASE_HOME}/err.log"
+  local rc=$?
+  check_rc 0 "${rc}" "clean tree exits 0"
+  check_empty "${CASE_HOME}/out.log" "clean tree prints no hits"
+  check_empty "${CASE_HOME}/err.log" "clean tree prints no summary"
+  finish_case
+}
+
+case_renames_lint_stale() {
+  new_case
+  local root="${CASE_HOME}/repo"
+  renames_lint_fixture "${root}" 1
+  ( cd "${root}" && LINT_RENAMES_LIST="${root}/renames.list" ./lint-renames . ) \
+    > "${CASE_HOME}/out.log" 2> "${CASE_HOME}/err.log"
+  local rc=$?
+  check_rc_nonzero "${rc}" "stale invocations fail the lint"
+  check_contains "${CASE_HOME}/out.log" "src/stale.txt:1:" \
+    "make queue-drain hit is reported as path:line"
+  check_contains "${CASE_HOME}/out.log" "src/stale.txt:2:" \
+    "old factory queue-drain verb reported at path:line"
+  check_contains "${CASE_HOME}/out.log" "src/stale.txt:3:" \
+    "old queuedrain package reported at path:line"
+  check_contains "${CASE_HOME}/err.log" "stale invocation(s) found" \
+    "summary names the residue"
+  finish_case
+}
+
+case_renames_lint_allowlist() {
+  new_case
+  local root="${CASE_HOME}/repo"
+  renames_lint_fixture "${root}" 0
+  printf 'old make targets make queue-drain-list are history\n' \
+    > "${root}/CHANGELOG.md"
+  printf 'P2 note: the old make queue-drain-watch-install\n' > "${root}/TODOs.md"
+  mkdir -p "${root}/changelog.d"
+  printf 'fragment about QUEUE_DRAIN_SIGNALS\n' \
+    > "${root}/changelog.d/2026-01-01-abcd123.md"
+  git -C "${root}" add -A
+  ( cd "${root}" && LINT_RENAMES_LIST="${root}/renames.list" ./lint-renames . ) \
+    > "${CASE_HOME}/out.log" 2> "${CASE_HOME}/err.log"
+  local rc=$?
+  check_rc 0 "${rc}" "allowlisted historical files pass"
+  check_empty "${CASE_HOME}/out.log" "no hits printed for allowlisted paths"
+  finish_case
+}
+
+case_renames_lint_missing_list() {
+  new_case
+  local root="${CASE_HOME}/repo"
+  mkdir -p "${root}"
+  cp "${ROOT}/opencode/bin/lint-renames" "${root}/"
+  printf 'make queue-drain show\n' > "${root}/stale.txt"
+  ( cd "${root}" && ./lint-renames . ) \
+    > "${CASE_HOME}/out.log" 2> "${CASE_HOME}/err.log"
+  local rc=$?
+  check_rc 2 "${rc}" "missing pattern list is a hard error (exit 2)"
+  check_contains "${CASE_HOME}/err.log" "pattern list missing" \
+    "missing list is reported loudly"
+  check_empty "${CASE_HOME}/out.log" "no hits printed when the list is missing"
+  finish_case
+}
+
+run_case "renames-lint-clean" case_renames_lint_clean
+run_case "renames-lint-stale" case_renames_lint_stale
+run_case "renames-lint-allowlist" case_renames_lint_allowlist
+run_case "renames-lint-missing-list" case_renames_lint_missing_list
 run_case "exec-bits" case_exec_bits
 run_case "suite-self-snapshot" case_suite_self_snapshot
 run_case "suite-self-snapshot-guard" case_self_snapshot_guard_asserts
+run_case "docker-session-run-dryrun-no-token" case_docker_session_run_dryrun_no_token
+run_case "docker-session-run-real-mints-token" case_docker_session_run_real_mints_token
 
 echo "shell tests: ${PASS_COUNT} passed, ${FAIL_COUNT} failed, ${SKIP_COUNT} skipped"
 if [ "${FAIL_COUNT}" -gt 0 ]; then

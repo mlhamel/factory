@@ -2,6 +2,7 @@ package queue
 
 import (
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -21,11 +22,30 @@ const jqCheckboxes = `([.body | scan("- \\[[xX]\\]")] | length) as $c` +
 // body carries none — a jq number, same quoting guarantee as above.
 const jqClosesIssue = `[.body | ascii_downcase | scan("(?:closes|fixes|resolves) #([0-9]+)") | .[0] | tonumber] | first // 0`
 
+// localCheckbox regexes mirror jqCheckboxes on a body already in hand:
+// "- [x]"/"- [X]" count as checked, "- [ ]" joins the total.
+var (
+	reCheckboxChecked = regexp.MustCompile(`- \[[xX]\]`)
+	reCheckboxTotal   = regexp.MustCompile(`- \[[xX ]\]`)
+)
+
+// checkboxCounts reads the acceptance checkboxes out of an issue body
+// without a gh call (the list fetch carries bodies); ok is false when
+// the body carries no checklist at all.
+func checkboxCounts(body string) (checked, total int, ok bool) {
+	checked = len(reCheckboxChecked.FindAllString(body, -1))
+	total = len(reCheckboxTotal.FindAllString(body, -1))
+	if total <= 0 || checked < 0 || total < checked {
+		return 0, 0, false
+	}
+	return checked, total, true
+}
+
 // issueCompletion reads one issue body (one gh call) and reports the
 // checked and total acceptance checkboxes; ok is false when the body
 // carries no checklist at all or gh returns nothing usable.
 func issueCompletion(e *Env, repo, n string) (checked, total int, ok bool) {
-	out := strings.TrimSpace(ghQuery(e, "issue", "view", n, "--repo", repo,
+	out := strings.TrimSpace(GhQuery(e, "issue", "view", n, "--repo", repo,
 		"--json", "body", "--jq", jqCheckboxes))
 	if len(out) < 2 || out[0] != '[' || out[len(out)-1] != ']' {
 		return 0, 0, false
@@ -50,7 +70,15 @@ func issueCompletion(e *Env, repo, n string) (checked, total int, ok bool) {
 // anything else is "n/a" so a line without a signal still names
 // itself instead of going silent.
 func progressSegment(e *Env, repo, n, role string) string {
-	if checked, total, ok := issueCompletion(e, repo, n); ok {
+	checked, total, ok := issueCompletion(e, repo, n)
+	return progressText(e, n, role, checked, total, ok)
+}
+
+// progressText renders the completion segment from checkbox counts
+// already in hand, sharing the fallback ladder with the gh-backed
+// progressSegment.
+func progressText(e *Env, n, role string, checked, total int, ok bool) string {
+	if ok {
 		return fmt.Sprintf("%d%% (%d/%d criteria)", checked*100/total, checked, total)
 	}
 	if role == "working" {
@@ -60,6 +88,12 @@ func progressSegment(e *Env, repo, n, role string) string {
 	}
 	return "n/a"
 }
+
+// stampZone is where session log stamps live: run.go writes them from
+// time.Now() in local wall-clock time, so the reader parses with the
+// same location instead of time.Parse's implicit UTC. Swappable in
+// tests to simulate a non-UTC local zone.
+var stampZone = time.Local
 
 // sessionRuntimeSegment measures how long the claim's newest session
 // has been running, from its log file name's start stamp. Empty when
@@ -73,7 +107,7 @@ func sessionRuntimeSegment(e *Env, n string, now time.Time) string {
 	if !stampPattern.MatchString(stamp) {
 		return ""
 	}
-	start, err := time.Parse("20060102-150405", stamp)
+	start, err := time.ParseInLocation("20060102-150405", stamp, stampZone)
 	if err != nil {
 		return ""
 	}
@@ -88,7 +122,7 @@ func sessionRuntimeSegment(e *Env, n string, now time.Time) string {
 // #N" in the PR body) and renders that issue's progress segment,
 // empty when the PR carries no closing issue.
 func linkedIssueProgress(e *Env, repo string, pr int) string {
-	out := strings.TrimSpace(ghQuery(e, "pr", "view", strconv.Itoa(pr), "--repo", repo,
+	out := strings.TrimSpace(GhQuery(e, "pr", "view", strconv.Itoa(pr), "--repo", repo,
 		"--json", "body", "--jq", jqClosesIssue))
 	n, err := strconv.Atoi(out)
 	if err != nil || n <= 0 {

@@ -17,14 +17,33 @@ import (
 	"time"
 )
 
+// queueModelWarn is the one say-line emitted when QUEUE_MODEL is
+// unset: sessions run on the default model and costs.jsonl records an
+// empty model field — visible here, the selection itself stays a
+// separate decision.
+const queueModelWarn = "queue: QUEUE_MODEL is unset — sessions run on the default model and are billed as such\n"
+
+// warnModelUnset is best-effort observability for drain/review passes
+// that proceed past checkout sync: it never changes what runs nor what
+// model a session uses.
+func warnModelUnset(e *Env, b *strings.Builder) {
+	if e.Model != "" {
+		return
+	}
+	b.WriteString(queueModelWarn)
+	if e.Progress != nil {
+		_, _ = io.WriteString(e.Progress, queueModelWarn)
+	}
+}
+
 func Run(e *Env) (string, error) {
 	if err := checkPrereqs(e); err != nil {
 		return "", err
 	}
 	MigrateLegacy(e)
-	repo, ok := repoSlug(e)
+	repo, ok := RepoSlug(e)
 	if !ok {
-		return "", dieError{msg: "cannot determine the repo — set QUEUE_REPO=owner/repo"}
+		return "", DieError{msg: "cannot determine the repo — set QUEUE_REPO=owner/repo"}
 	}
 
 	var b strings.Builder
@@ -54,6 +73,7 @@ func Run(e *Env) (string, error) {
 		say("queue: checkout not ready — skipping this pass\n")
 		return b.String(), nil
 	}
+	warnModelUnset(e, &b)
 	if e.Verbose {
 		say("queue: run pass: housekeeping — rebase the open queue PRs\n")
 	}
@@ -85,7 +105,7 @@ func Run(e *Env) (string, error) {
 
 	lock.Close()
 	if reviewTask != nil {
-		if err := runReviewTask(e, repo, reviewTask, effectiveTimeout(e), say, sessionStream(e, 1)); err != nil {
+		if err := runReviewTask(e, repo, reviewTask, EffectiveTimeout(e), say, sessionStream(e, 1)); err != nil {
 			return b.String(), err
 		}
 		say("queue: review pass launched a session — skipping new issue pickup until the next pass\n")
@@ -95,7 +115,7 @@ func Run(e *Env) (string, error) {
 		say("queue: queue empty — nothing to drain\n")
 		return b.String(), nil
 	}
-	if err := runDrainTasks(e, repo, tasks, effectiveTimeout(e), say, sessionStream(e, len(tasks))); err != nil {
+	if err := runDrainTasks(e, repo, tasks, EffectiveTimeout(e), say, sessionStream(e, len(tasks))); err != nil {
 		return b.String(), err
 	}
 	return b.String(), nil
@@ -132,11 +152,11 @@ func claimDrainTasks(e *Env, repo string, say func(string)) ([]*drainTask, error
 	// Pre-create the opencode startup dirs before any claim (#254): a
 	// pre-create failure must die here, loudly and without claiming, not
 	// orphan a freshly claimed issue with a session log that will never
-	// exist. sessionRun still ensures right before exec.
+	// exist. SessionRun still ensures right before exec.
 	if err := ensureOpenCodeDirs(e); err != nil {
-		return nil, dieError{msg: err.Error()}
+		return nil, DieError{msg: err.Error()}
 	}
-	taker := &slotTaker{e: e, max: e.effectiveMaxParallel(), busy: map[int]bool{}}
+	taker := &slotTaker{e: e, max: drainSlotMax(e), busy: map[int]bool{}}
 	var tasks []*drainTask
 	for {
 		slot, idx, err := taker.take()
@@ -203,7 +223,7 @@ func claimDrainTasks(e *Env, repo string, say func(string)) ([]*drainTask, error
 
 		if err := os.MkdirAll(e.LogDir, 0o755); err != nil {
 			slot.Close()
-			return tasks, dieError{msg: err.Error()}
+			return tasks, DieError{msg: err.Error()}
 		}
 		stamp := time.Now().Format("20060102-150405")
 		logFile := filepath.Join(e.LogDir, fmt.Sprintf("issue-%s-%s.log", n, stamp))
@@ -266,7 +286,7 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 	defer t.slot.Close()
 	say(fmt.Sprintf("queue: agent session for #%s — log: %s\n", t.n, t.logFile))
 	start := time.Now()
-	rc, usage, err := sessionRun(e, t.dir, t.logFile, t.title, t.prompt, secs, stream)
+	rc, usage, err := SessionRun(e, t.dir, t.logFile, t.title, t.prompt, secs, stream)
 	if err != nil {
 		return err
 	}
@@ -374,7 +394,7 @@ func syncCheckout(e *Env) (string, bool) {
 	return b.String(), true
 }
 
-func effectiveTimeout(e *Env) int {
+func EffectiveTimeout(e *Env) int {
 	secs, err := strconv.Atoi(e.timeoutSeconds())
 	if err != nil || secs <= 0 {
 		return 3600
@@ -489,30 +509,41 @@ func extractSessionUsage(transcriptPath string) sessionUsage {
 	return sessionUsage{tokensIn: tokIn, tokensOut: tokOut}
 }
 
-// sessionRun launches one agent session with `opencode run` and waits
+// SessionRun launches one agent session with `opencode run` and waits
 // for it under the pass timeout. The session transcript (stdout+stderr)
 // always goes to logFile as --format-json events (one JSON object per
 // line, the same shape eval/run.mjs parses); when stream is non-nil —
 // a --verbose run with exactly one session — the same bytes also
 // stream to the terminal. The returned usage is best-effort: the zero
 // value means the runner exposed no usable token counts.
-func sessionRun(e *Env, dir, logFile, title, prompt string, secs int, stream io.Writer) (int, sessionUsage, error) {
+func SessionRun(e *Env, dir, logFile, title, prompt string, secs int, stream io.Writer) (int, sessionUsage, error) {
 	if err := ensureOpenCodeDirs(e); err != nil {
-		return 0, sessionUsage{}, dieError{msg: err.Error()}
+		return 0, sessionUsage{}, DieError{msg: err.Error()}
 	}
 	args := []string{"run", "--format", "json", "--standalone", "--auto", "--archived"}
 	if title != "" {
 		args = append(args, "--title", title)
 	}
+	var cmdEnv []string
 	if e.Model != "" {
-		args = append(args, "-m", e.Model)
+		if os.Getenv("OLLAMA_API_KEY") != "" && strings.HasPrefix(e.Model, "ollama/") {
+			model := resolveCloudModel(e.Model)
+			content, err := cloudConfigJSON(model)
+			if err != nil {
+				return 0, sessionUsage{}, DieError{msg: err.Error()}
+			}
+			args = append(args, "-m", model)
+			cmdEnv = cloudSubprocessEnv(string(content))
+		} else {
+			args = append(args, "-m", e.Model)
+		}
 	}
 	args = append(args, "--", prompt)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(secs)*time.Second)
 	defer cancel()
 	logf, err := os.Create(logFile)
 	if err != nil {
-		return 0, sessionUsage{}, dieError{msg: err.Error()}
+		return 0, sessionUsage{}, DieError{msg: err.Error()}
 	}
 	defer logf.Close()
 	var transcript io.Writer = logf
@@ -521,6 +552,9 @@ func sessionRun(e *Env, dir, logFile, title, prompt string, secs int, stream io.
 	}
 	cmd := exec.CommandContext(ctx, "opencode", args...)
 	cmd.Dir = dir
+	if cmdEnv != nil {
+		cmd.Env = cmdEnv
+	}
 	cmd.Stdout = transcript
 	cmd.Stderr = transcript
 	cmd.Cancel = func() error {
@@ -645,14 +679,11 @@ func claimIssue(e *Env, repo, n string) error {
 		"--body", "Queue drainer picked this up — an agent session is working it now."); err != nil {
 		return err
 	}
-	_, err := ghFatal(e, "issue", "edit", n, "--repo", repo,
-		"--remove-label", e.Labels.Ready, "--add-label", e.Labels.Working)
-	return err
+	return RelabelIssue(e, repo, n, e.Labels.Working, e.Labels.Ready)
 }
 
 func blockIssue(e *Env, repo, n, reason, note string) error {
-	if _, err := ghFatal(e, "issue", "edit", n, "--repo", repo,
-		"--remove-label", e.Labels.Working, "--add-label", e.Labels.NeedsHuman); err != nil {
+	if err := RelabelIssue(e, repo, n, e.Labels.NeedsHuman, e.Labels.Working); err != nil {
 		return err
 	}
 	body := "Queue drainer: blocked — " + reason
@@ -664,9 +695,9 @@ func blockIssue(e *Env, repo, n, reason, note string) error {
 }
 
 func ghFatal(e *Env, args ...string) (string, error) {
-	out, err := ghApp(e, args...)
+	out, err := GhApp(e, args...)
 	if err != nil {
-		return "", dieError{msg: stderrOf(err)}
+		return "", DieError{msg: stderrOf(err)}
 	}
 	return out, nil
 }
@@ -674,7 +705,7 @@ func ghFatal(e *Env, args ...string) (string, error) {
 func runFatal(name string, args ...string) (string, error) {
 	out, err := runOut(name, args...)
 	if err != nil {
-		return "", dieError{msg: stderrOf(err)}
+		return "", DieError{msg: stderrOf(err)}
 	}
 	return out, nil
 }
