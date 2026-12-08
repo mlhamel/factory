@@ -273,7 +273,13 @@ func TestRunStatusDelegates(t *testing.T) {
 }
 
 func TestRunStatusJSON(t *testing.T) {
-	e := &queue.Env{UnitDir: t.TempDir(), Pgrep: "false"}
+	// The live-session probe pgreps the process table, so on a box
+	// actually running a factory conflict session (the drainer's own
+	// box) the probe lists it and the bare-JSON assertion races with
+	// the workload under test. An unlaunchable pgrep makes the list
+	// deterministic: no sessions, claims included via the temp unit
+	// dir only.
+	e := &queue.Env{UnitDir: t.TempDir(), Pgrep: "factory-test-pgrep-absent"}
 	out, errMsg, code := Run([]string{"queue", "status", "--json"}, "factory", e)
 	if errMsg != "" || code != 0 {
 		t.Fatalf("stderr %q, code %d", errMsg, code)

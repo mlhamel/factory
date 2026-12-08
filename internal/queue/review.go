@@ -442,6 +442,19 @@ func signalPrefix(kind string) string {
 	}
 }
 
+// sessionLabel renders the human name of a signal kind — conflict,
+// CI-fix, review — shared by the run banner and the settle comment.
+func sessionLabel(kind string) string {
+	switch kind {
+	case "conflicts":
+		return "conflict"
+	case "ci":
+		return "CI-fix"
+	default:
+		return "review"
+	}
+}
+
 // prepareReviewLaunch prepares one review session: it renders the
 // review prompt from the queued entries, claims the review watermark
 // once the checkout succeeded and, on a claimed launch, announces the
@@ -519,13 +532,7 @@ func runReviewTask(e *Env, repo string, t *reviewTask, secs int, say func(string
 	if t.slot != nil {
 		defer t.slot.Close()
 	}
-	label := "review"
-	switch t.kind {
-	case "conflicts":
-		label = "conflict"
-	case "ci":
-		label = "CI-fix"
-	}
+	label := sessionLabel(t.kind)
 	say(fmt.Sprintf("queue: %s session for PR #%s — log: %s\n", label, t.n, t.logFile))
 	start := time.Now()
 	rc, usage, err := SessionRun(e, t.dir, t.logFile, t.title, t.prompt, secs, stream)
@@ -588,10 +595,8 @@ func runReviewTask(e *Env, repo string, t *reviewTask, secs int, say func(string
 			}
 			say(reviewBlocked(e, repo, t.closing, label, reason))
 		}
-	} else if t.closing != "" && t.kind == "conflicts" {
-		say(settleConflictTask(e, repo, t))
-	} else if t.closing != "" && t.kind == "review" {
-		say(relabelLaunchIssue(e, repo, t.kind, t.closing, e.Labels.Working, e.Labels.Done))
+	} else if t.closing != "" {
+		say(settleSignalTask(e, repo, t))
 	}
 	return nil
 }
@@ -643,49 +648,71 @@ func announceLaunch(e *Env, repo string, t *reviewTask) string {
 	return b.String()
 }
 
-// settleConflictTask closes the loop of a successful conflict session:
-// the fresh tokens/usage report for the session goes on the closing
-// issue as a drainer comment and the launch watermark is settled. If
-// the session still left the PR conflicted the attempt count advances;
-// once it reaches the max (QUEUE_CONFLICT_MAX_ATTEMPTS) the head is
-// pinned exhausted — one needs-human comment, the working label swaps
-// to needs-human and no later tick launches this sha again. Otherwise
-// the relaunchable count is recorded and the working label is restored
-// to the done label so the issue becomes signalable again. Both steps
-// are best-effort — a failed report never blocks the settle.
-func settleConflictTask(e *Env, repo string, t *reviewTask) string {
+// settleSignalTask closes the loop of a settled signal session: the
+// fresh tokens/usage report for the session goes on the closing issue
+// as a drainer comment — per-session usage visibility for every kind
+// (#327; #323 first covered the conflicts kind only) — and, conflicts
+// only, the launch label swap is restored so the issue becomes
+// signalable again. The conflicts settle keeps the bounded relaunch:
+// if the session still left the PR conflicted the attempt count
+// advances; once it reaches the max (QUEUE_CONFLICT_MAX_ATTEMPTS) the
+// head is pinned exhausted — one needs-human comment, the working
+// label swaps to needs-human and no later tick launches this sha
+// again; otherwise the relaunchable count is recorded and the working
+// label is restored to the done label. Review sessions just restore
+// the working label to the done label. Both steps are best-effort — a
+// failure in either never blocks the other or the drain.
+func settleSignalTask(e *Env, repo string, t *reviewTask) string {
+	var b strings.Builder
+	b.WriteString(postSettledUsage(e, repo, t))
+	if t.closing == "" {
+		return b.String()
+	}
+	if t.kind == "conflicts" {
+		done := t.attempts + 1
+		max := e.conflictMaxAttempts()
+		if done >= max {
+			if err := reviewAdvance(e.ConflictsStateFile, t.n+"#:"+t.sha,
+				fmt.Sprintf("%s@%d!", t.sha, done)); err != nil {
+				b.WriteString(fmt.Sprintf("queue: conflict: WARNING could not pin the exhausted watermark for PR #%s — the drain continues\n", t.n))
+			}
+			body := fmt.Sprintf("Queue drainer: conflict session for commit %s finished without resolving the conflict — %d attempts exhausted (QUEUE_CONFLICT_MAX_ATTEMPTS=%d); a human needs to rebase the branch with master.", t.sha, done, max)
+			if _, err := GhApp(e, "issue", "comment", t.closing, "--repo", repo, "--body", body); err != nil {
+				b.WriteString(fmt.Sprintf("queue: conflict: WARNING could not comment on issue #%s — the drain continues\n", t.closing))
+			}
+			return b.String() + relabelLaunchIssue(e, repo, t.kind, t.closing, e.Labels.Working, e.Labels.NeedsHuman)
+		}
+		if err := reviewAdvance(e.ConflictsStateFile, t.n+"#:"+t.sha,
+			fmt.Sprintf("%s@%d", t.sha, done)); err != nil {
+			b.WriteString(fmt.Sprintf("queue: conflict: WARNING could not record the attempt watermark for PR #%s — the drain continues\n", t.n))
+		}
+		return b.String() + relabelLaunchIssue(e, repo, t.kind, t.closing, e.Labels.Working, e.Labels.Done)
+	}
+	if t.kind == "review" {
+		b.WriteString(relabelLaunchIssue(e, repo, t.kind, t.closing, e.Labels.Working, e.Labels.Done))
+	}
+	return b.String()
+}
+
+// postSettledUsage posts one settled session's token/usage report on
+// the closing issue: a fresh, title-scoped oc-tokens run from the
+// drainer's checkout (read-only, WAL-aware), fenced, worded per kind.
+// An empty scoped report (missing DB, no matching rows) comments
+// nothing; the report and the post are both best-effort — a failed run
+// warns and the drain continues.
+func postSettledUsage(e *Env, repo string, t *reviewTask) string {
 	var b strings.Builder
 	report, warn := tokenUsageReport(e, t)
 	if warn != "" {
 		b.WriteString(warn)
 	}
 	if report != "" {
-		body := fmt.Sprintf("Queue drainer: conflict session for commit %s finished clean — usage:\n\n%s", t.sha, report)
+		body := fmt.Sprintf("Queue drainer: %s finished clean — usage:\n\n%s", usageSubject(t), report)
 		if _, err := GhApp(e, "issue", "comment", t.closing, "--repo", repo, "--body", body); err != nil {
-			b.WriteString(fmt.Sprintf("queue: conflict: WARNING could not post the usage report on issue #%s — the drain continues\n", t.closing))
+			b.WriteString(fmt.Sprintf("%s WARNING could not post the usage report on issue #%s — the drain continues\n", signalPrefix(t.kind), t.closing))
 		}
 	}
-	if t.closing == "" {
-		return b.String()
-	}
-	done := t.attempts + 1
-	max := e.conflictMaxAttempts()
-	if done >= max {
-		if err := reviewAdvance(e.ConflictsStateFile, t.n+"#:"+t.sha,
-			fmt.Sprintf("%s@%d!", t.sha, done)); err != nil {
-			b.WriteString(fmt.Sprintf("queue: conflict: WARNING could not pin the exhausted watermark for PR #%s — the drain continues\n", t.n))
-		}
-		body := fmt.Sprintf("Queue drainer: conflict session for commit %s finished without resolving the conflict — %d attempts exhausted (QUEUE_CONFLICT_MAX_ATTEMPTS=%d); a human needs to rebase the branch with master.", t.sha, done, max)
-		if _, err := GhApp(e, "issue", "comment", t.closing, "--repo", repo, "--body", body); err != nil {
-			b.WriteString(fmt.Sprintf("queue: conflict: WARNING could not comment on issue #%s — the drain continues\n", t.closing))
-		}
-		return b.String() + relabelLaunchIssue(e, repo, t.kind, t.closing, e.Labels.Working, e.Labels.NeedsHuman)
-	}
-	if err := reviewAdvance(e.ConflictsStateFile, t.n+"#:"+t.sha,
-		fmt.Sprintf("%s@%d", t.sha, done)); err != nil {
-		b.WriteString(fmt.Sprintf("queue: conflict: WARNING could not record the attempt watermark for PR #%s — the drain continues\n", t.n))
-	}
-	return b.String() + relabelLaunchIssue(e, repo, t.kind, t.closing, e.Labels.Working, e.Labels.Done)
+	return b.String()
 }
 
 // tokenUsageReport scopes the opencode token/usage report to the
@@ -697,13 +724,23 @@ func tokenUsageReport(e *Env, t *reviewTask) (string, string) {
 	script := filepath.Join(e.RepoDir, "opencode", "bin", "oc-tokens")
 	out, err := runOut(script, "--title", t.title)
 	if err != nil {
-		return "", fmt.Sprintf("queue: conflict: WARNING the oc-tokens usage report failed (%v) — the drain continues\n", err)
+		return "", fmt.Sprintf("%s WARNING the oc-tokens usage report failed (%v) — the drain continues\n", signalPrefix(t.kind), err)
 	}
 	out = strings.TrimSpace(out)
 	if out == "" {
 		return "", ""
 	}
 	return fmt.Sprintf("```\n%s\n```", out), ""
+}
+
+// usageSubject renders the settle comment's per-kind subject: the
+// conflict kind anchors on the relaunched head sha; the other kinds on
+// their session log PR.
+func usageSubject(t *reviewTask) string {
+	if t.kind == "conflicts" {
+		return fmt.Sprintf("conflict session for commit %s", t.sha)
+	}
+	return fmt.Sprintf("%s session for PR #%s", sessionLabel(t.kind), t.n)
 }
 
 func reviewPrepare(e *Env, repo string) (*reviewTask, string, error) {
