@@ -129,7 +129,13 @@ comment listing the sub-issues; triage then orders the sub-issues
    what the re-run showed. Re-opening or closing an issue whose repro
    went stale and judging historical reports stay out of the agent's
    reach. Then it implements, runs the tests and the linter, and shows
-   the diff.
+   the diff. The review–verification ordering of the drainer contract
+   (internal/queue/prompt.go, "Review runs parallel to verification")
+   applies to manual picks too: the review of the changes (the
+   @review agent, or the `opencode/agents/review.md` fallback) launches
+   parallel to the test and lint runs, and the first commit waits for
+   the verdict; the reviewer reasons over the files, the build agent
+   owns the verification — one owner each (#284/#375).
 
    As each acceptance criterion in the issue body is implemented AND
    verified, the agent checks its box (`- [ ]` to `- [x]`) through an

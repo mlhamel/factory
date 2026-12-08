@@ -207,7 +207,10 @@ loginctl enable-linger <user>` — the install prints the reminder).
    blocked issue" below). After the pre-flight: the split
    check (see `docs/agent-queue.md`, "Splitting large issues"), then
    the dated topic branch, plan first,
-   tests + linter, check off each acceptance criterion in the issue as
+   tests + linter, with the change review launched parallel to it and
+   the first commit held for its verdict (the drainer prompt,
+   "Review runs parallel to verification"),
+   check off each acceptance criterion in the issue as
    it is implemented and verified, PR with `Closes #N`, then ONE comment on
    the issue carrying the PR URL and a short summary of the work —
    per-criterion changes, main files, decisions, verification,
