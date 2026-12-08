@@ -41,3 +41,8 @@ the `/usr/local` defaults for sudo-less installs).
   session's environment exports `QUEUE_REPO` and `QUEUE_REPO_DIR`, so
   tests that exercise repo/dir targeting must pin those vars first,
   like they already pin `HOME` and the XDG vars (#264).
+- Stubbed scripted boundary: when a Go test stubs an `opencode/bin/`
+  script (for example `stubOcTokens` seeding `STUB_OC_TOKENS_OUT`),
+  add or extend the matching shell case in `test/shell/run.sh` in the
+  same change — "stubbed here, also tested there" belongs on the
+  change checklist (#324).
