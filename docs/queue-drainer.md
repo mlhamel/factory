@@ -476,15 +476,15 @@ needs-human flip). Residual: a drainer crash between the claim and
 the settle leaves the raw `<sha>` watermark, which never relaunches —
 the next push on the branch re-arms it.
 
-The two launch kinds are not equally visible — a standing policy,
-confirmed in #326: a conflicts launch announces itself with a terse
-`queue: conflict: drainer is on it` PR comment and swaps the closing
-issue `agent-done` → `agent-working` (restored at settle, failure
-path included) — which also makes `rebaseOpenPrs` skip the branch
-while the session runs. Review and CI launches stay silent: their
-prompts forbid force-pushes, and reusing the announce for review
-sessions is speced but not accepted — its follow-up (#406) carries
-the label-churn tradeoff to the PO.
+The two launch kinds that announce themselves — a standing policy,
+confirmed in #326 and extended to review launches by #406: a
+conflicts launch comments `queue: conflict: drainer is on it` on the
+PR and a review launch comments `queue: review: drainer is on it`,
+both swapping the closing issue `agent-done` → `agent-working`
+(restored at settle, failure path included) — which also makes
+`rebaseOpenPrs` skip the branch while the session runs, and a stale
+working label makes a dead review session re-epable. CI fixes stay
+silent: their prompts forbid force-pushes and relabels.
 
 The responder runs on the PC, like the drainer. Install it where the
 drainer is installed:
