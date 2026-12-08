@@ -212,6 +212,69 @@ func TestRunHappy(t *testing.T) {
 	}
 }
 
+func TestRunRefusesDirtySlot(t *testing.T) {
+	cases := []struct {
+		name   string
+		status string
+	}{
+		{"untracked", "?? wip-draft.txt"},
+		{"staged", "M  wip-draft.txt"},
+		{"unstaged", " M wip-draft.txt"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pathDir, data := drainSetup(t)
+			drainQueue(t, data, drainPRURL)
+			e := drainEnv(t, pathDir)
+			e.MaxParallel = "1"
+			// Seed the transactional relabel state (#325): the claimed issue
+			// carries agent-working, so the refusal's unclaim edit must emit
+			// the remove of agent-working together with the add of agent-ready.
+			writeStubData(t, data, "labels-42", `{"labels":[{"name":"agent-working"}]}`)
+			dir := e.slotWorktreePath(0)
+			marker := filepath.Join(dir, "wip-draft.txt")
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(marker, []byte("session WIP"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("GIT_STUB_STATUS_SLOT", tc.status)
+			var b strings.Builder
+			tasks, err := claimDrainTasks(e, e.Repo, func(line string) { b.WriteString(line) })
+			if err != nil {
+				t.Fatalf("claimDrainTasks: %v\n%s", err, b.String())
+			}
+			if len(tasks) != 0 {
+				t.Fatalf("a dirty slot must not launch a session, got %d tasks\n%s", len(tasks), b.String())
+			}
+			out := b.String()
+			if !containsWholeLine(out, "queue: issue #42 skipped: worktree "+dir+" holds uncommitted work — refusing to wipe it") {
+				t.Fatalf("want the dirty-slot refusal line, got:\n%s", out)
+			}
+			if !containsWholeLine(out, "queue: dirty files in "+dir+": wip-draft.txt") {
+				t.Fatalf("want the dirty-files hint, got:\n%s", out)
+			}
+			if _, err := os.Stat(marker); err != nil {
+				t.Fatalf("the uncommitted work was wiped: %v", err)
+			}
+			if ocLog, err := envLog(t, "STUB_OPENCODE_LOG"); err == nil && strings.Contains(ocLog, "opencode run") {
+				t.Fatalf("no session may start against a dirty slot, opencode log:\n%s", ocLog)
+			}
+			ghLog, err := envLog(t, "GH_STUB_LOG")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(ghLog, "issue edit 42") || !strings.Contains(ghLog, "--add-label agent-ready") || !strings.Contains(ghLog, "--remove-label agent-working") {
+				t.Fatalf("the refused issue must go back to the ready queue, gh log:\n%s", ghLog)
+			}
+			if strings.Contains(ghLog, "needs-human") {
+				t.Fatalf("a dirty slot must not block the issue, gh log:\n%s", ghLog)
+			}
+		})
+	}
+}
+
 func TestRunPromptCarriesReflection(t *testing.T) {
 	pathDir, data := drainSetup(t)
 	drainQueue(t, data, drainPRURL)

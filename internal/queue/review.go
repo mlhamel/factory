@@ -2,6 +2,7 @@ package queue
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -493,6 +494,11 @@ func prepareLaunch(e *Env, repo, n, kind string, prompt func(head, closing strin
 	stamp := time.Now().Format("20060102-150405")
 	logFile := filepath.Join(e.LogDir, fmt.Sprintf("issue-%s-%s-%s.log", logIssue, stamp, kind))
 	if err := reviewWorktreeAdd(e, dir, head); err != nil {
+		var dirty *dirtyWorktreeError
+		if errors.As(err, &dirty) {
+			b.WriteString(fmt.Sprintf("%s slot worktree %s holds uncommitted work — refusing to wipe it, skipping PR #%s\n", signalPrefix(kind), dir, n))
+			return nil, b.String(), nil
+		}
 		b.WriteString(fmt.Sprintf("%s checkout of %s failed — skipping PR #%s\n", signalPrefix(kind), head, n))
 		return nil, b.String(), nil
 	}

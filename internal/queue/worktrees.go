@@ -107,9 +107,35 @@ func (e *Env) slotWorktreePath(i int) string {
 	return filepath.Join(e.WorktreeDir, fmt.Sprintf("slot-%d", i))
 }
 
+type dirtyWorktreeError struct {
+	dir    string
+	status string
+}
+
+func (e *dirtyWorktreeError) Error() string {
+	return fmt.Sprintf("worktree %s holds uncommitted work — refusing to wipe it", e.dir)
+}
+
+func dirtyWorktreeStatus(dir string) (string, bool) {
+	if _, err := os.Stat(dir); err != nil {
+		return "", false
+	}
+	out, err := runOut("git", "-C", dir, "status", "--porcelain")
+	if err != nil {
+		return "", false
+	}
+	if strings.TrimSpace(out) == "" {
+		return "", false
+	}
+	return strings.TrimRight(out, "\n"), true
+}
+
 func worktreeAdd(e *Env, dir, ref string) error {
 	if err := os.MkdirAll(e.WorktreeDir, 0o755); err != nil {
 		return err
+	}
+	if status, dirty := dirtyWorktreeStatus(dir); dirty {
+		return &dirtyWorktreeError{dir: dir, status: status}
 	}
 	if _, err := os.Stat(dir); err == nil {
 		runOut("git", "-C", e.RepoDir, "worktree", "remove", "--force", dir)
@@ -120,6 +146,9 @@ func worktreeAdd(e *Env, dir, ref string) error {
 }
 
 func reviewWorktreeAdd(e *Env, dir, head string) error {
+	if status, dirty := dirtyWorktreeStatus(dir); dirty {
+		return &dirtyWorktreeError{dir: dir, status: status}
+	}
 	if _, err := runOut("git", "-C", e.RepoDir, "worktree", "add", dir, head); err == nil {
 		return nil
 	}
