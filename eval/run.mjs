@@ -846,15 +846,17 @@ export async function main(argv, env = process.env) {
     env,
   });
   for (const t of result.tasks) {
-    // The trip rides on the FAIL line itself, not a second line far above
-    // the surfaced test failure: output must say WHY the task failed
-    // where the failure is visible (issue #242).
+    // The trip rides on the task's result line itself, not a second line
+    // far above the surfaced test failure: output must say WHY the task
+    // failed where the failure is visible (issue #242). Below-threshold
+    // tasks are marked SCORE, never bare FAIL, so a naive `grep FAIL` on
+    // a green run returns nothing (issue #260).
     let guardNote = "";
     if (t.guard?.tripped)
       guardNote = ` guard-trip: ${t.guard.changed.join("; ")}`;
     else if (t.guard?.skipped) guardNote = " guard-skip";
     console.log(
-      `${t.pass ? "PASS" : "FAIL"} ${t.id} score=${t.score.toFixed(2)} ` +
+      `${t.pass ? "PASS" : "SCORE"} ${t.id} score=${t.score.toFixed(2)} ` +
         `tokens=${t.run.tokens.input + t.run.tokens.output} ` +
         `cost=${t.run.cost ?? "?"} ${Math.round(t.durationMs / 1000)}s` +
         guardNote,

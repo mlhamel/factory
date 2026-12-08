@@ -856,3 +856,44 @@ test("main returns 0 when the selected tasks pass and 1 otherwise", async () => 
   else process.env.STUB_EVAL_MODE = prevMode;
   fs.rmSync(resultsDir, { recursive: true, force: true });
 });
+
+test("main marks a below-threshold task SCORE and a green run has no bare FAIL (#260)", async () => {
+  const resultsDir = fs.mkdtempSync(path.join(os.tmpdir(), "eval-score-"));
+  const env = {
+    ...process.env,
+    EVAL_MODEL: "x/y",
+    EVAL_TASKS_DIR: syntheticTasksDir(),
+    EVAL_RESULTS_DIR: resultsDir,
+    EVAL_OPENCODE_BIN: stub,
+  };
+  const prevMode = process.env.STUB_EVAL_MODE;
+  const lines = [];
+  const origLog = console.log;
+  console.log = (msg) => lines.push(msg);
+  try {
+    process.env.STUB_EVAL_MODE = "mutate";
+    assert.equal(await main(["--tasks", "task-ok"], env), 0);
+    process.env.STUB_EVAL_MODE = "ok";
+    assert.equal(await main(["--tasks", "task-broken"], env), 1);
+  } finally {
+    console.log = origLog;
+    if (prevMode === undefined) delete process.env.STUB_EVAL_MODE;
+    else process.env.STUB_EVAL_MODE = prevMode;
+  }
+  assert.equal(lines.filter((l) => l.includes("FAIL")).length, 0);
+  assert.equal(
+    lines.filter((l) => /^PASS /.test(l)).length,
+    1,
+    `one PASS line, got ${JSON.stringify(lines)}`,
+  );
+  assert.match(
+    lines.find((l) => /^PASS /.test(l)),
+    /^PASS task-ok score=1\.00 tokens=150 cost=0\.001 \d+s/,
+  );
+  assert.equal(lines.filter((l) => /^SCORE /.test(l)).length, 1);
+  assert.match(
+    lines.find((l) => /^SCORE /.test(l)),
+    /^SCORE task-broken score=0\.00 tokens=\d+ cost=\S+ \d+s( guard-.*)?$/,
+  );
+  fs.rmSync(resultsDir, { recursive: true, force: true });
+});
