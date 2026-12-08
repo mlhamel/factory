@@ -414,7 +414,7 @@ type reviewTask struct {
 }
 
 func takeAnySlot(e *Env) (*os.File, int, error) {
-	taker := &slotTaker{e: e, max: e.effectiveMaxParallel(), busy: map[int]bool{}}
+	taker := &slotTaker{e: e, order: respondSlotOrder(e.effectiveMaxParallel()), busy: map[int]bool{}}
 	return taker.take()
 }
 

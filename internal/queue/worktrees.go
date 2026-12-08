@@ -16,13 +16,21 @@ const slotDirPrefix = "slot-"
 var errDrainLockBusy = errors.New("queue: repo lock stayed busy")
 
 type slotTaker struct {
-	e    *Env
-	max  int
-	busy map[int]bool
+	e     *Env
+	max   int
+	order []int
+	busy  map[int]bool
 }
 
 func (c *slotTaker) take() (*os.File, int, error) {
-	for i := 0; i < c.max; i++ {
+	idxs := c.order
+	if idxs == nil {
+		idxs = make([]int, 0, c.max)
+		for i := 0; i < c.max; i++ {
+			idxs = append(idxs, i)
+		}
+	}
+	for _, i := range idxs {
 		if c.busy[i] {
 			continue
 		}
@@ -41,6 +49,42 @@ func (c *slotTaker) take() (*os.File, int, error) {
 
 func (c *slotTaker) markUsed(i int) {
 	c.busy[i] = true
+}
+
+// respondReservedSlots is the number of slot-pool slots a drain pass must
+// leave unclaimed for respond sessions (issue #516): with the default two
+// slots a drain pass occupies at most one, so a tick with an actionable
+// signal always keeps a slot of its own.
+const respondReservedSlots = 1
+
+// drainSlotMax caps the slot range a drain pass claims from: the
+// single-slot pool has nothing to hold back, so maxParallel=1 keeps the
+// old serial behaviour and the queue keeps draining.
+func drainSlotMax(e *Env) int {
+	max := e.effectiveMaxParallel()
+	if max > respondReservedSlots {
+		return max - respondReservedSlots
+	}
+	return max
+}
+
+// respondSlotOrder lists the slot indices the signal sessions scan, the
+// reserved slot (the highest index) first, then the drain slots — a tick
+// never has to wait behind a drain session for its own slot.
+func respondSlotOrder(max int) []int {
+	if max <= respondReservedSlots {
+		order := make([]int, 0, max)
+		for i := 0; i < max; i++ {
+			order = append(order, i)
+		}
+		return order
+	}
+	order := make([]int, 0, max)
+	order = append(order, max-1)
+	for i := 0; i < max-respondReservedSlots; i++ {
+		order = append(order, i)
+	}
+	return order
 }
 
 func (e *Env) acquireSlotLock(i int) (*os.File, error) {

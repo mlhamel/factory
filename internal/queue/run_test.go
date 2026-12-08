@@ -1151,6 +1151,7 @@ func TestRunVerboseStreamsSingleSession(t *testing.T) {
 func TestRunVerboseKeepsParallelSessionsUnstreamed(t *testing.T) {
 	pathDir, data := drainSetup(t)
 	drainQueue2(t, data, drainPRURL)
+	t.Setenv("QUEUE_MAX_PARALLEL", "3")
 	e := drainEnv(t, pathDir)
 	e.Verbose = true
 	var progress bytes.Buffer
