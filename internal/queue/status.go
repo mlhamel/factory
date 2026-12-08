@@ -55,7 +55,7 @@ func Status(e *Env) (string, int) {
 	t.done("units", step)
 	var b strings.Builder
 	fmt.Fprintf(&b, "queue: timer %s, last run %s\n", timerState, result)
-	b.WriteString(waveRule(e.HUD))
+	b.WriteString(waveRule(e.HUD, e.WavePhase))
 	if e.Verbose {
 		step = time.Now()
 		statusVerbose(&b, e, timer, service, t)
@@ -89,16 +89,18 @@ func Status(e *Env) (string, int) {
 }
 
 // waveRule is the brass rule drawn under the status summary: one sweep
-// of the theme wave across 21 rule runes, reset at the end. An off
-// palette writes nothing — the rule exists only on a live TTY, so
-// piped, NO_COLOR and JSON bytes stay identical.
-func waveRule(p theme.Palette) string {
+// of the theme wave across 21 rule runes, reset at the end. phase
+// advances the wave one color per watch tick so the sweep glides
+// between renders; one-shot frames run at phase zero — today's sweep.
+// An off palette writes nothing — the rule exists only on a live TTY,
+// so piped, NO_COLOR and JSON bytes stay identical.
+func waveRule(p theme.Palette, phase int) string {
 	if p.Reset == "" {
 		return ""
 	}
 	var b strings.Builder
 	for i := 0; i < 21; i++ {
-		b.WriteString(p.Wave[i%len(p.Wave)])
+		b.WriteString(p.Wave[(i+phase)%len(p.Wave)])
 		b.WriteString("─")
 	}
 	b.WriteString(p.Reset)
