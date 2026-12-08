@@ -58,18 +58,18 @@ func TestListRowHUD(t *testing.T) {
 	issue := ghIssue{Number: 70, Title: "Do the thing"}
 	timelines := labeledSinceIndex{}
 	e := &Env{Repo: "mlhamel/factory", LogDir: t.TempDir(), HUD: hudPalette}
-	got, want := listRow(e, "mlhamel/factory", "working", "🔄", issue, timelines),
+	got, want := listRow(e, "working", "🔄", issue, timelines, nil),
 		"  <b>#70<r> Do the thing\n    🔄 since <b>unknown<r> · <f>n/a<r> · log <f>-<r>\n"
 	if got != want {
 		t.Fatalf("working row:\n got %q\nwant %q", got, want)
 	}
-	got, want = listRow(e, "mlhamel/factory", "ready", "🟢", issue, timelines),
+	got, want = listRow(e, "ready", "🟢", issue, timelines, nil),
 		"  <b>#70<r> Do the thing\n    🟢 armed <b>unknown<r> · <f>n/a<r> · log <f>-<r>\n"
 	if got != want {
 		t.Fatalf("ready row:\n got %q\nwant %q", got, want)
 	}
 	zero := &Env{Repo: "mlhamel/factory", LogDir: t.TempDir()}
-	got, want = listRow(zero, "mlhamel/factory", "working", "🔄", issue, timelines),
+	got, want = listRow(zero, "working", "🔄", issue, timelines, nil),
 		"  #70 Do the thing\n    🔄 since unknown · n/a · log -\n"
 	if got != want {
 		t.Fatalf("plain row:\n got %q\nwant %q", got, want)

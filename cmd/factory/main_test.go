@@ -273,7 +273,7 @@ func TestRunStatusDelegates(t *testing.T) {
 }
 
 func TestRunStatusJSON(t *testing.T) {
-	e := &queue.Env{UnitDir: t.TempDir()}
+	e := &queue.Env{UnitDir: t.TempDir(), Pgrep: "false"}
 	out, errMsg, code := Run([]string{"queue", "status", "--json"}, "factory", e)
 	if errMsg != "" || code != 0 {
 		t.Fatalf("stderr %q, code %d", errMsg, code)

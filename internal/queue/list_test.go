@@ -20,11 +20,12 @@ func TestListFull(t *testing.T) {
 	writeStubData(t, data, "rows-agent-ready", "#45 armed the thing\n")
 	writeStubData(t, data, "rows-agent-done", "#42 landed the thing\n")
 	writeStubData(t, data, "rows-needs-human", "#43 broken thing\n#44 very broken\n")
-	writeStubData(t, data, "pr-42", "https://github.com/mlhamel/factory/pull/99\nmerged\n2026-11-30T14:30:00Z\n2026-12-01T09:00:01Z\n")
-	// The batched graphql timeline fixtures (#447): per-issue
-	// `label timestamp` pairs the stub folds into the i<N> envelope.
-	// #43 carries none — like its REST timeline — so the row falls
-	// back to the log mtime.
+	// The batched graphql timeline fixtures (#447, #500): per-issue
+	// `label timestamp` pairs the stub folds into the i<N> envelope,
+	// plus one JSON pull-request object per gqlpr-<N> line for the
+	// done rows. #43 carries none — like its REST timeline — so the
+	// row falls back to the log mtime.
+	writeStubData(t, data, "gqlpr-42", `{"url":"https://github.com/mlhamel/factory/pull/99","state":"MERGED","createdAt":"2026-11-30T14:30:00Z","mergedAt":"2026-12-01T09:00:01Z"}`+"\n")
 	writeStubData(t, data, "gqltimeline-43", "")
 	writeStubData(t, data, "gqltimeline-44", "needs-human 2026-11-28T18:00:00Z\nneeds-human 2026-11-29T23:05:00Z\n")
 	writeStubData(t, data, "gqltimeline-45", "agent-ready 2026-12-06T22:10:00Z\n")
@@ -74,14 +75,13 @@ func TestListFull(t *testing.T) {
 		t.Fatal(err)
 	}
 	invocations := string(log)
-	// The batched timeline call (#447): exactly one graphql
-	// round-trip with an alias per shown human/ready issue — collected
-	// ready rows first, then human — and no per-row REST timelines
-	// left in the list path.
-	wantQ := "gh api graphql -f query=" + labeledTimelineQuery("mlhamel/factory", []int{45, 43, 44})
+	// The one batched graphql call (#447, #500): an alias per shown
+	// issue — human/ready windows collected ready rows first, then
+	// human, then the done rows' linked-PR windows — with no per-row
+	// REST timelines or `gh pr list` searches left in the list path.
+	wantQ := "gh api graphql -f query=" + listTimelineQuery("mlhamel/factory", []int{45, 43, 44}, []int{42})
 	for _, wantLine := range []string{
 		"gh issue list --repo mlhamel/factory --state open --limit 1000 --json number,title,labels,body",
-		"gh pr list --repo mlhamel/factory --search Closes #42 --state all --limit 10 --json url,state,createdAt,mergedAt --jq " + jqLinkedPr,
 		wantQ,
 	} {
 		if !containsWholeLine(invocations, wantLine) {
@@ -96,6 +96,80 @@ func TestListFull(t *testing.T) {
 	}
 	if strings.Contains(invocations, "/timeline") {
 		t.Fatalf("list path still calls per-row REST timelines; log:\n%s", invocations)
+	}
+	if strings.Contains(invocations, "gh pr list") {
+		t.Fatalf("list path still calls per-row gh pr list searches; log:\n%s", invocations)
+	}
+}
+
+// TestListTimelineQuery pins the built document: labeled windows in
+// batch order, then the done rows' linked-PR windows, and an issue in
+// both sections carrying both fields under its single alias.
+func TestListTimelineQuery(t *testing.T) {
+	want := `{ repository(owner: "mlhamel", name: "factory") { i45: issue(number: 45) { labeled: timelineItems(last: 50, itemTypes: [LABELED_EVENT]) { nodes { ... on LabeledEvent { createdAt label { name } } } } } i42: issue(number: 42) { prs: timelineItems(last: 50, itemTypes: [CONNECTED_EVENT]) { nodes { ... on ConnectedEvent { subject { ... on PullRequest { url state createdAt mergedAt } } } } } } } }`
+	if got := listTimelineQuery("mlhamel/factory", []int{45}, []int{42}); got != want {
+		t.Fatalf("query mismatch:\nwant: %s\ngot:  %s", want, got)
+	}
+	overlap := listTimelineQuery("mlhamel/factory", []int{42}, []int{42})
+	if !strings.Contains(overlap, "labeled: timelineItems") || !strings.Contains(overlap, "prs: timelineItems") {
+		t.Fatalf("both-window issue folded wrong: %s", overlap)
+	}
+	if got := strings.Count(overlap, "issue(number: 42)"); got != 1 {
+		t.Fatalf("want one issue alias, got %d: %s", got, overlap)
+	}
+}
+
+func TestListTimelineQueryBalanced(t *testing.T) {
+	for _, q := range []string{
+		listTimelineQuery("mlhamel/factory", []int{45, 43, 44}, []int{42}),
+		listTimelineQuery("mlhamel/factory", []int{42}, []int{42}),
+		listTimelineQuery("mlhamel/factory", nil, []int{42}),
+	} {
+		if c := strings.Count(q, "{") - strings.Count(q, "}"); c != 0 {
+			t.Fatalf("unbalanced braces (%+d): %s", c, q)
+		}
+		if c := strings.Count(q, "(") - strings.Count(q, ")"); c != 0 {
+			t.Fatalf("unbalanced parens (%+d): %s", c, q)
+		}
+	}
+}
+
+// TestListTimelineQueryNodeBudget pins the capped windows' arithmetic:
+// at listBatchMax issues the document walks at most one issue node plus
+// both timeline windows per issue, under GitHub's 500000-node cap.
+func TestListTimelineQueryNodeBudget(t *testing.T) {
+	nodes := listBatchMax * (1 + labeledTimelineWindow + linkedPRTimelineWindow)
+	if nodes > 500_000 {
+		t.Fatalf("graphql traversal requests up to %d nodes, over GitHub's 500000 cap", nodes)
+	}
+}
+
+// TestPickLinkedPR pins the payload shape the done render parses, the
+// newest-created-wins rule, and the skip of non-PR subjects.
+func TestPickLinkedPR(t *testing.T) {
+	got := pickLinkedPR([]ghConnectedEvent{
+		{Subject: &ghPullRequest{URL: "https://github.com/x/pull/1", State: "OPEN", CreatedAt: "2026-11-30T10:00:00Z"}},
+		{Subject: &ghPullRequest{URL: "https://github.com/x/pull/2", State: "MERGED", CreatedAt: "2026-12-01T10:00:00Z", MergedAt: "2026-12-02T10:00:00Z"}},
+	})
+	want := "https://github.com/x/pull/2\nMERGED\n2026-12-01T10:00:00Z\n2026-12-02T10:00:00Z"
+	if got != want {
+		t.Fatalf("want %q got %q", want, got)
+	}
+	if got := pickLinkedPR([]ghConnectedEvent{
+		{Subject: nil},
+		{Subject: &ghPullRequest{URL: "", State: "OPEN", CreatedAt: "2026-12-03T10:00:00Z"}},
+	}); got != "" {
+		t.Fatalf("want \"\", got %q", got)
+	}
+}
+
+func TestListDoneSince(t *testing.T) {
+	prs := prLinkIndex{"42": "https://github.com/x/pull/2\nMERGED\n2026-11-30T14:30:00Z\n2026-12-01T09:00:01Z"}
+	if got, want := listDoneSince(prs, "42"), "2026-11-30 14:30"; got != want {
+		t.Fatalf("want %q got %q", want, got)
+	}
+	if got, want := listDoneSince(prs, "43"), "unknown"; got != want {
+		t.Fatalf("want %q got %q", want, got)
 	}
 }
 
@@ -132,7 +206,7 @@ func TestLabeledTimelineQueryFragmentsOnUnion(t *testing.T) {
 }
 
 // TestLabeledTimelinesDegradesLoudly pins #499's loud degradation: a
-// graphql errors[] body — or a failed gh call — yields a nil index, so
+// graphql errors[] body — or a failed gh call — yields nil indexes, so
 // the human/ready rows keep their fallbacks instead of blanking. The
 // stub checks GH_STUB_GQL_ERRORS before GH_STUB_GQL_RC, so each case
 // runs in its own subtest to keep the knobs scoped.
@@ -145,14 +219,16 @@ func TestLabeledTimelinesDegradesLoudly(t *testing.T) {
 
 	t.Run("errors body", func(t *testing.T) {
 		t.Setenv("GH_STUB_GQL_ERRORS", "Selections can't be made directly on unions")
-		if ix := labeledTimelines(e, "mlhamel/factory", []int{43, 44}); ix != nil {
-			t.Fatalf("errors[] body must degrade to a nil index, got %v", ix)
+		timelines, prs := listTimelines(e, "mlhamel/factory", []int{43, 44}, nil)
+		if timelines != nil || prs != nil {
+			t.Fatalf("errors[] body must degrade to nil indexes, got %v %v", timelines, prs)
 		}
 	})
 	t.Run("gh failure", func(t *testing.T) {
 		t.Setenv("GH_STUB_GQL_RC", "1")
-		if ix := labeledTimelines(e, "mlhamel/factory", []int{43, 44}); ix != nil {
-			t.Fatalf("failed gh call must degrade to a nil index, got %v", ix)
+		timelines, prs := listTimelines(e, "mlhamel/factory", []int{43, 44}, nil)
+		if timelines != nil || prs != nil {
+			t.Fatalf("failed gh call must degrade to nil indexes, got %v %v", timelines, prs)
 		}
 	})
 }
