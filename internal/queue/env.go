@@ -240,7 +240,9 @@ func (e *Env) ContextLine() string {
 	if repo == "" {
 		repo = "(unresolved)"
 	}
-	return fmt.Sprintf("queue: repo %s · dir %s", repo, e.displayDir())
+	p := e.HUD
+	return fmt.Sprintf("queue: repo %s%s%s · dir %s%s%s",
+		p.Or, repo, p.Reset, p.Fer, e.displayDir(), p.Reset)
 }
 
 func (e *Env) displayDir() string {
