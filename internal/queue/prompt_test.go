@@ -364,6 +364,33 @@ func TestBuildPromptClarificationPreflight(t *testing.T) {
 	}
 }
 
+func TestBuildPromptBodyVerifyGuards(t *testing.T) {
+	env := &Env{Labels: defaultLabels}
+	got := buildPrompt(env, "acme/widgets", "7", "the issue body")
+
+	want := []string{
+		// The round-trip runs from the checkout or passes -R explicitly:
+		// outside it gh resolves no repo and the capture comes back empty.
+		"Run this round-trip's gh-app-token calls from the repo checkout, or pass -R acme/widgets",
+		"the capture comes back empty",
+		// Empty and failed captures must never compare as equal: exit
+		// status before cmp, non-empty staged file first.
+		"run the verify under set -e (or chain the capture with &&) so a failing gh never reaches cmp",
+		"assert [ -s <staged-file> ] first",
+		"a zero-byte staged file is a failed capture, not a match",
+		"an empty capture is a failed run to redo",
+		// The already-documented distinctions stay: jq terminator vs drift,
+		// no --body command substitution.
+		"the one-byte EOF difference against a raw capture is jq's terminator and not drift",
+		"never --body with command substitution",
+	}
+	for _, w := range want {
+		if !strings.Contains(got, w) {
+			t.Errorf("prompt missing %q", w)
+		}
+	}
+}
+
 func TestBuildPromptTimingMethodology(t *testing.T) {
 	env := &Env{Labels: Labels{Ready: "r-ready", Working: "q-working", Done: "q-done", NeedsHuman: "q-human", Triage: "zz-triage"}}
 	got := buildPrompt(env, "acme/widgets", "7", "the issue body")

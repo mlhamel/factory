@@ -139,16 +139,24 @@ comment listing the sub-issues; triage then orders the sub-issues
    terminator is handled: a capture
    (`gh-app-token gh issue view <n> --json body -q .body`) always ends
    with one extra newline that jq appends to its output — it is not body
-   content. Strip exactly that final byte (pipe the capture through
-   `head -c -1`) before staging, flip the boxes, and write the body back
-   with `gh-app-token gh issue edit <n> --body-file <file>` — never
+   content. Run that capture from the repo checkout, or pass
+   `-R <owner>/<name>` — outside a checkout `gh` resolves no repo and
+   the capture comes back empty. Strip exactly that final byte (pipe
+   the capture through `head -c -1`) before staging, flip the boxes,
+   and write the body back with
+   `gh-app-token gh issue edit <n> --body-file <file>` — never
    `--body "$(cat …)"`, which silently drops trailing newlines, while
    `gh issue edit` stores the submitted bytes verbatim and appends
    nothing. (`head -c -1` is GNU head syntax — this is fine here, because
    the drainer and its sessions always run on Linux.) Verify by
    re-capturing through the same strip and comparing byte-for-byte
-   against the staged file: it passes on the first attempt; the one-byte
-   EOF difference against a raw capture is jq's terminator and not drift;
+   against the staged file: guard the verify before any comparison —
+   assert `[ -s <staged-file> ]` first, because a zero-byte staged file
+   is a failed capture and cmp calls two empty files equal, and run the
+   verify under `set -e`, or chain the capture with `&&`, so a failing
+   `gh` never reaches cmp. It passes on the first attempt; the
+   one-byte EOF difference against a raw capture is jq's terminator and
+   not drift; an empty capture is a failed run to redo, never a match;
    and staging raw captures instead of stripped bodies is what grows
    issue bodies an extra newline per edit cycle.
 
