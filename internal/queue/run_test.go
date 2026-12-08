@@ -22,6 +22,10 @@ func drainEnv(t *testing.T, dir string) *Env {
 	// wrong reason) nor the CI runner's XDG-redirected state.
 	t.Setenv("HOME", t.TempDir())
 	pinXdgEmpty(t)
+	// dir doubles as RepoDir/LogDir — it is the harness PATH dir (see
+	// stubPath), so a fixture must not graft a directory layout under
+	// it; standalone TempDir checkout + e.RepoDir repoint, as
+	// stubOcTokens does.
 	return &Env{
 		Repo:        "mlhamel/factory",
 		Slug:        "mlhamel--factory",
