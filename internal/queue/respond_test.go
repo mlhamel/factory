@@ -420,6 +420,132 @@ func TestRespondConflictsSeenSkips(t *testing.T) {
 	}
 }
 
+// UNKNOWN mergeStateStatus is a transient read: the first two passes on
+// an unseen head only record the sighting marker, and the pass at the
+// threshold claims the PR through the normal conflict flow — session
+// runs, settles and the marker is replaced by the in-flight watermark.
+func TestRespondUnknownObservesThenLaunchesAtThreshold(t *testing.T) {
+	e, _ := respondRunSetup(t)
+	t.Setenv("GH_STUB_PR_NUMBERS", "99")
+	t.Setenv("GH_STUB_MERGE_STATE", "UNKNOWN")
+	t.Setenv("GH_STUB_PR_SHA", "cafe123")
+	for i := 1; i < unknownClaimThreshold; i++ {
+		out, err := Respond(e, []string{"--once"})
+		if err != nil {
+			t.Fatalf("Respond --once pass %d: %v\n%s", i, err, out)
+		}
+		if !containsWholeLine(out, fmt.Sprintf("queue: respond: PR #99 merge state UNKNOWN — pass %d of %d, observing", i, unknownClaimThreshold)) {
+			t.Fatalf("pass %d does not record the UNKNOWN sighting, got:\n%s", i, out)
+		}
+		if got := reviewStateOf(t, e.ConflictsStateFile); !strings.Contains(got, fmt.Sprintf(`"99#:cafe123": "unknown:%d"`, i)) {
+			t.Errorf("pass %d did not advance the UNKNOWN marker:\n%s", i, got)
+		}
+	}
+	out, err := Respond(e, []string{"--once"})
+	if err != nil {
+		t.Fatalf("Respond --once threshold pass: %v\n%s", err, out)
+	}
+	if !containsWholeLine(out, fmt.Sprintf("queue: respond: PR #99 merge state UNKNOWN on %d passes on the same head — treating it as a conflict candidate, launching a conflict session", unknownClaimThreshold)) {
+		t.Fatalf("the threshold pass does not claim the candidate, got:\n%s", out)
+	}
+	reviewSessionRan(t, e)
+	if got := reviewStateOf(t, e.ConflictsStateFile); !strings.Contains(got, `"99#:cafe123": "cafe123@1"`) {
+		t.Errorf("the claim did not replace the marker with the in-flight sha:\n%s", got)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(ghLog, "--remove-label agent-done --add-label agent-working"); n != 1 {
+		t.Fatalf("the threshold launch announces the closing issue exactly once, saw %d, log:\n%s", n, ghLog)
+	}
+}
+
+// A real watermark keeps full authority while the merge state reads
+// UNKNOWN: in-flight, relaunchable and exhausted heads are skipped with
+// their values untouched and no marker written over them.
+func TestRespondUnknownSkipsRealWatermarks(t *testing.T) {
+	e, _ := respondRunSetup(t)
+	t.Setenv("GH_STUB_PR_NUMBERS", "99")
+	t.Setenv("GH_STUB_MERGE_STATE", "UNKNOWN")
+	t.Setenv("GH_STUB_PR_SHA", "cafe123")
+	for name, val := range map[string]string{
+		"in-flight":    "cafe123",
+		"relaunchable": "cafe123@1",
+		"exhausted":    "cafe123@3!",
+	} {
+		seed := fmt.Sprintf("{\n  \"99#:cafe123\": %q,\n  \"__sentinel__\": null\n}\n", val)
+		if err := os.WriteFile(e.ConflictsStateFile, []byte(seed), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out, err := Respond(e, []string{"--once"})
+		if err != nil {
+			t.Fatalf("Respond --once over the %s watermark: %v\n%s", name, err, out)
+		}
+		if out != "" {
+			t.Fatalf("an UNKNOWN tick must not act on the %s watermark, got:\n%s", name, out)
+		}
+		if got := reviewStateOf(t, e.ConflictsStateFile); got != seed {
+			t.Fatalf("the UNKNOWN tick must not touch the %s watermark:\n got %q\nwant %q", name, got, seed)
+		}
+	}
+}
+
+// Recovering a former needs-human closing issue (#478): a launch
+// relabel drops the stale needs-human next to agent-done in the same
+// gh edit, so a new head resumes without a manual relabel.
+func TestRespondLaunchRecoversNeedsHumanIssue(t *testing.T) {
+	e, data := respondRunSetup(t)
+	t.Setenv("GH_STUB_PR_NUMBERS", "99")
+	t.Setenv("GH_STUB_MERGE_STATE", "BEHIND")
+	t.Setenv("GH_STUB_PR_SHA", "cafe123")
+	writeStubData(t, data, "labels-42", `{"labels":[{"name":"agent-done"},{"name":"needs-human"}]}`)
+	out, err := Respond(e, []string{"--once"})
+	if err != nil {
+		t.Fatalf("Respond --once: %v\n%s", err, out)
+	}
+	if !containsWholeLine(out, "queue: respond: PR #99 is behind master — launching a conflict session") {
+		t.Fatalf("the tick does not announce the session, got:\n%s", out)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ghLog, "gh issue edit 42 --repo mlhamel/factory --remove-label agent-done --remove-label needs-human --add-label agent-working") {
+		t.Fatalf("the launch does not clear needs-human in the same relabel, log:\n%s", ghLog)
+	}
+}
+
+// Once GitHub confirms the conflict (DIRTY), the marker wait ends: the
+// launch happens on the first confirmed pass and the claim overwrites
+// the marker with the in-flight sha.
+func TestRespondDirtyLaunchesOverUnknownMarker(t *testing.T) {
+	e, _ := respondRunSetup(t)
+	t.Setenv("GH_STUB_PR_NUMBERS", "99")
+	t.Setenv("GH_STUB_MERGE_STATE", "UNKNOWN")
+	t.Setenv("GH_STUB_PR_SHA", "cafe123")
+	if _, err := Respond(e, []string{"--once"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := reviewStateOf(t, e.ConflictsStateFile); !strings.Contains(got, `"99#:cafe123": "unknown:1"`) {
+		t.Fatalf("the first pass did not record the marker:\n%s", got)
+	}
+	t.Setenv("GH_STUB_MERGE_STATE", "DIRTY")
+	out, err := Respond(e, []string{"--once"})
+	if err != nil {
+		t.Fatalf("Respond --once over the marker: %v\n%s", err, out)
+	}
+	if !containsWholeLine(out, "queue: respond: PR #99 conflicts with master — launching a conflict session") {
+		t.Fatalf("the confirmed conflict state must launch immediately, got:\n%s", out)
+	}
+	if strings.Contains(out, "UNKNOWN") {
+		t.Fatalf("a confirmed conflict launches without the UNKNOWN wait, got:\n%s", out)
+	}
+	if got := reviewStateOf(t, e.ConflictsStateFile); !strings.Contains(got, `"99#:cafe123": "cafe123@1"`) {
+		t.Errorf("the claim did not overwrite the marker with the in-flight sha:\n%s", got)
+	}
+}
+
 func TestRespondCILaunchesSession(t *testing.T) {
 	e, _ := respondRunSetup(t)
 	t.Setenv("GH_STUB_PR_NUMBERS", "99")

@@ -159,6 +159,19 @@ func respondClaim(e *Env, repo string, signals []string) (*reviewTask, string, e
 // crash) is never relaunched, k finished attempts below the max give
 // another session on the next tick and an exhausted "<sha>@<k>!"
 // never launches again — the relaunch is bounded (issue #328).
+//
+// GitHub's UNKNOWN merge state is a transient read, so it is observed
+// before it is trusted (issue #478): while the head has no claim
+// history each pass below the threshold records the marker
+// "unknown:<n>" on the same key, and the pass that reads the marker at
+// the threshold treats the PR as a conflict candidate and launches it
+// through the normal claim flow (the marker is replaced by the
+// in-flight sha). A recorded claim keeps the watermark authority on an
+// UNKNOWN head — exhausted, in-flight and maxed heads are skipped
+// untouched and no marker is written over a real watermark value. A
+// confirmed DIRTY/BEHIND state launches immediately, also over a
+// marker; the UNKNOWN wait never delays a state the API already
+// reports as conflicted.
 func respondConflicts(e *Env, repo string) (*reviewTask, string, error) {
 	var b strings.Builder
 	prs, err := openQueuePrs(e, repo)
@@ -168,30 +181,58 @@ func respondConflicts(e *Env, repo string) (*reviewTask, string, error) {
 	}
 	for _, n := range strings.Fields(prs) {
 		state, sha := prMergeState(e, repo, n)
-		if (state != "DIRTY" && state != "BEHIND") || sha == "" {
+		if sha == "" {
 			continue
 		}
-		val := reviewWatermark(e.ConflictsStateFile, n+"#:"+sha)
-		if val != "" {
-			_, done, exh := parseConflictWatermark(val)
-			if exh || done == 0 || done >= e.conflictMaxAttempts() {
+		key := n + "#:" + sha
+		val := reviewWatermark(e.ConflictsStateFile, key)
+		claim := ""
+		switch {
+		case state == "UNKNOWN":
+			if unknownSightings(val) == 0 && val != "" {
+				// A real watermark keeps its authority on an
+				// UNKNOWN head: the claim rules decide on the
+				// next DIRTY/BEHIND read, not on a transit
+				// state.
 				continue
 			}
-		}
-		if state == "BEHIND" {
-			b.WriteString(fmt.Sprintf("queue: respond: PR #%s is behind master — launching a conflict session\n", n))
-		} else {
-			b.WriteString(fmt.Sprintf("queue: respond: PR #%s conflicts with master — launching a conflict session\n", n))
-		}
-		claim := sha
-		if val != "" {
-			claim = val
+			seen := unknownSightings(val) + 1
+			if seen < unknownClaimThreshold {
+				if err := reviewAdvance(e.ConflictsStateFile, key, fmt.Sprintf("unknown:%d", seen)); err != nil {
+					b.WriteString(fmt.Sprintf("queue: conflict: WARNING could not record the UNKNOWN sighting for PR #%s — the drain continues\n", n))
+				}
+				b.WriteString(fmt.Sprintf("queue: respond: PR #%s merge state UNKNOWN — pass %d of %d, observing\n", n, seen, unknownClaimThreshold))
+				continue
+			}
+			b.WriteString(fmt.Sprintf("queue: respond: PR #%s merge state UNKNOWN on %d passes on the same head — treating it as a conflict candidate, launching a conflict session\n", n, seen))
+			claim = sha
+		case state == "DIRTY" || state == "BEHIND":
+			if unknownSightings(val) > 0 {
+				// The confirmed conflict state launches at
+				// once; the claim overwrites the marker.
+				claim = sha
+			} else if val != "" {
+				_, done, exh := parseConflictWatermark(val)
+				if exh || done == 0 || done >= e.conflictMaxAttempts() {
+					continue
+				}
+				claim = val
+			} else {
+				claim = sha
+			}
+			if state == "BEHIND" {
+				b.WriteString(fmt.Sprintf("queue: respond: PR #%s is behind master — launching a conflict session\n", n))
+			} else {
+				b.WriteString(fmt.Sprintf("queue: respond: PR #%s conflicts with master — launching a conflict session\n", n))
+			}
+		default:
+			continue
 		}
 		t, out, err := signalLaunch(e, repo, n, "conflicts",
 			func(head, closing string) string {
 				return buildConflictsPrompt(e, repo, n, head, closing, sha)
 			},
-			&launchWatermark{file: e.ConflictsStateFile, key: n + "#:" + sha, val: claim})
+			&launchWatermark{file: e.ConflictsStateFile, key: key, val: claim})
 		if err != nil {
 			return nil, b.String(), err
 		}

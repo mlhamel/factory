@@ -419,7 +419,9 @@ func (c *conflictClaim) outcome() string {
 // readConflictsClaims loads every "<pr>#:<sha>" entry from the
 // conflicts state file, oldest history included — a PR whose head sha
 // moved keeps its previous claims, and the status shows all of them.
-// A missing or unreadable file yields no claims, like reviewWatermark.
+// UNKNOWN-sighting markers ("unknown:<n>" values, issue #478) are
+// observations, not sessions — they are skipped. A missing or
+// unreadable file yields no claims, like reviewWatermark.
 func readConflictsClaims(e *Env) []conflictClaim {
 	data, err := os.ReadFile(e.ConflictsStateFile)
 	if err != nil {
@@ -436,6 +438,9 @@ func readConflictsClaims(e *Env) []conflictClaim {
 		}
 		pr, sha, ok := strings.Cut(key, "#:")
 		if !ok || pr == "" || sha == "" {
+			continue
+		}
+		if unknownSightings(val) > 0 {
 			continue
 		}
 		_, settles, exhausted := parseConflictWatermark(val)
