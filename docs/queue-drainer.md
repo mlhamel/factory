@@ -310,8 +310,10 @@ directory, so the base branch and the checkout stay pristine while several
 sessions are live. The worktree is removed (`--force`, then pruned)
 the moment the session ends — success or failure, after any WIP
 salvage the teardown decides on (step 9) — and every pass
-prunes any orphaned worktree before claiming: a crashed session
-cannot wedge a slot.
+recovers any stale slot worktree before claiming: a crashed
+session cannot wedge a slot. Uncommitted work is never wiped — a
+dirty slot is kept for a human, in the sweep as at claim time
+(recovery mechanics in Known limits).
 
 - Two lock levels, by design. The pass lock
   (`QUEUE_LOCK_FILE`) serializes the housekeeping + claim phase
@@ -852,5 +854,27 @@ set the key or drop the pin.
   concurrent `opencode` sessions share one machine's CPU, memory and
   network, and each holds a git worktree until its task ends. Keep
   the cap modest on a PC that is also used for work.
+- A stale slot worktree used to wedge its slot forever: removal
+  past Go's read-only build caches (0555 dirs) fails silently in
+  `os.RemoveAll`, and `git worktree add` then dies with "already
+  exists" in every later pass. The sweep and the claim-time
+  fallback now tighten the tree's permissions in place (a chmod
+  walk) before removing, and tell a registered worktree (removed
+  through `git worktree remove --force` plus `git worktree prune`)
+  from an orphan directory (removed straight from disk). The sweep
+  runs before any claim, so setup never stacks a fresh worktree
+  over a stale one.
+- No silent WIP deletion anywhere, the sweep included: a slot
+  holding uncommitted work is kept with a WARNING during the
+  sweep; at claim time the drainer snapshots the dirty status and
+  diff into the log dir, relabels the issue needs-human and
+  comments the snapshot path instead of relabeling the issue back
+  to the ready queue. One carve-out, by policy: an orphan
+  directory that `git status` cannot read is removed without
+  inspection — with no worktree registration and no readable
+  status, cleanliness cannot be verified, so such debris is
+  treated as removable (each removal is reported in the pass
+  output); a registered worktree in the same state is always
+  kept for a human.
 - Log files accumulate under `QUEUE_LOG_DIR`; prune them by
   hand when they get old.

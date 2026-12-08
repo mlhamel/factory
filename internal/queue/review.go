@@ -496,7 +496,11 @@ func prepareLaunch(e *Env, repo, n, kind string, prompt func(head, closing strin
 	if err := reviewWorktreeAdd(e, dir, head); err != nil {
 		var dirty *dirtyWorktreeError
 		if errors.As(err, &dirty) {
+			dirty.snapshot = snapshotDirtyWorktree(e, dir, logIssue)
 			b.WriteString(fmt.Sprintf("%s slot worktree %s holds uncommitted work — refusing to wipe it, skipping PR #%s\n", signalPrefix(kind), dir, n))
+			if dirty.snapshot != "" {
+				b.WriteString(fmt.Sprintf("%s uncommitted-work snapshot: %s\n", signalPrefix(kind), dirty.snapshot))
+			}
 			return nil, b.String(), nil
 		}
 		b.WriteString(fmt.Sprintf("%s checkout of %s failed — skipping PR #%s\n", signalPrefix(kind), head, n))
