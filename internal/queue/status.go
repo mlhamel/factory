@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -15,16 +16,27 @@ import (
 var statusNow = time.Now
 
 func Status(e *Env) (string, int) {
+	t := e.startTrace("status")
+	defer t.summary()
+	step := time.Now()
 	timer := instanceTimerName(e)
 	service := instanceServiceName(e)
 	legacy := false
-	if _, err := os.Stat(filepath.Join(e.UnitDir, timer)); err != nil {
-		if _, lerr := os.Stat(filepath.Join(e.UnitDir, legacyTimerName)); lerr != nil {
+	timerPath := filepath.Join(e.UnitDir, timer)
+	if _, err := os.Stat(timerPath); err != nil {
+		t.disk("stat " + timerPath + " (missing)")
+		legacyPath := filepath.Join(e.UnitDir, legacyTimerName)
+		if _, lerr := os.Stat(legacyPath); lerr != nil {
+			t.disk("stat " + legacyPath + " (missing)")
+			t.done("units", step)
 			return notInstalledLine + "\n", 0
 		}
+		t.disk("stat " + legacyPath)
 		legacy = true
 		timer = legacyTimerName
 		service = legacyServiceName
+	} else {
+		t.disk("stat " + timerPath)
 	}
 	timerState := "unknown"
 	result := "unknown"
@@ -38,10 +50,13 @@ func Status(e *Env) (string, int) {
 			result = "never ran"
 		}
 	}
+	t.done("units", step)
 	var b strings.Builder
 	fmt.Fprintf(&b, "queue: timer %s, last run %s\n", timerState, result)
 	if e.Verbose {
-		statusVerbose(&b, e, timer, service)
+		step = time.Now()
+		statusVerbose(&b, e, timer, service, t)
+		t.done("detail", step)
 	}
 	if line := passProgressLine(e, timerState); line != "" {
 		b.WriteString(line + "\n")
@@ -50,9 +65,18 @@ func Status(e *Env) (string, int) {
 	if legacy {
 		running, notRunning = legacyRunningLine, legacyNotRunningLine
 	}
+	step = time.Now()
 	countsLine(&b, e)
+	t.done("counts", step)
+	step = time.Now()
 	workingTaskLines(&b, e)
+	t.done("tasks", step)
+	step = time.Now()
 	writePrLines(&b, e)
+	t.done("prs", step)
+	step = time.Now()
+	renderConflictStatus(&b, e)
+	t.done("conflicts", step)
 	if timerState == "active" {
 		b.WriteString(running + "\n")
 	} else {
@@ -61,7 +85,7 @@ func Status(e *Env) (string, int) {
 	return b.String(), 0
 }
 
-func statusVerbose(b *strings.Builder, e *Env, timer, service string) {
+func statusVerbose(b *strings.Builder, e *Env, timer, service string, t *vtrace) {
 	unit := filepath.Join(e.UnitDir, timer)
 	if cal := onCalendarIn(unit); cal != "" {
 		fmt.Fprintf(b, "queue: status detail: timer unit %s fires on schedule %s\n", unit, cal)
@@ -81,6 +105,7 @@ func statusVerbose(b *strings.Builder, e *Env, timer, service string) {
 			unit = "session log"
 		}
 		fmt.Fprintf(b, "queue: status detail: %d %s in %s\n", n, unit, e.LogDir)
+		t.disk(fmt.Sprintf("%d %s in %s", n, unit, e.LogDir))
 	}
 }
 
@@ -154,6 +179,7 @@ func busySlots(e *Env) int {
 		}
 		f.Close()
 	}
+	e.trace.disk(fmt.Sprintf("%d slot locks probed in %s", e.effectiveMaxParallel(), filepath.Dir(e.slotLockPath(0))))
 	return busy
 }
 
@@ -281,6 +307,273 @@ func lastReviewClock(e *Env, n string) string {
 		}
 	}
 	return ""
+}
+
+// conflictClaim is one watermark entry from the conflicts state file
+// (key "<pr>#:<sha>"): a PR head sha the queue tracks between
+// conflict-resolution passes. Settles counts recorded clean settles,
+// Exhausted marks the terminal "!" pin, and Running and SessionTitle
+// come from probing the sessions that run right now.
+type conflictClaim struct {
+	Pr           string `json:"pr"`
+	Sha          string `json:"sha"`
+	Settles      int    `json:"settles"`
+	SettleLimit  int    `json:"settleLimit"`
+	Exhausted    bool   `json:"exhausted"`
+	Outcome      string `json:"outcome"`
+	Running      bool   `json:"running"`
+	SessionTitle string `json:"sessionTitle"`
+}
+
+// conflictSession is a conflict-resolution session found running right
+// now, whether or not a watermark claim still accounts for it; Matched
+// marks the ones a claim already rendered.
+type conflictSession struct {
+	Pr           string `json:"pr"`
+	Sha          string `json:"sha"`
+	SessionTitle string `json:"sessionTitle"`
+	Matched      bool   `json:"-"`
+}
+
+type conflictData struct {
+	Claims   []conflictClaim   `json:"conflictClaims"`
+	Sessions []conflictSession `json:"conflictSessions"`
+}
+
+var (
+	conflictPRRe     = regexp.MustCompile(`pull request #([0-9]+) in `)
+	conflictCommitRe = regexp.MustCompile(`commit ([0-9a-f]{6,40})\)`)
+	conflictTitleRe  = regexp.MustCompile(`--title (.+?)( -m | -- )`)
+)
+
+// outcome maps a claim's watermark value to the settle outcome the
+// status reports. Exhausted ("!") pins need a human: at the cap that
+// is clean-exit exhaustion, below it a relaunched attempt failed hard
+// — both terminal. A bare sha (no settle recorded) is an attempt still
+// in flight or one that died before any settle; clean attempts stay
+// recorded and relaunchable below the cap.
+func (c *conflictClaim) outcome() string {
+	switch {
+	case c.Exhausted && c.Settles >= c.SettleLimit:
+		return "needs-human"
+	case c.Exhausted:
+		return "failed"
+	case c.Settles > 0:
+		return "clean"
+	default:
+		return "in-flight"
+	}
+}
+
+// readConflictsClaims loads every "<pr>#:<sha>" entry from the
+// conflicts state file, oldest history included — a PR whose head sha
+// moved keeps its previous claims, and the status shows all of them.
+// A missing or unreadable file yields no claims, like reviewWatermark.
+func readConflictsClaims(e *Env) []conflictClaim {
+	data, err := os.ReadFile(e.ConflictsStateFile)
+	if err != nil {
+		return nil
+	}
+	var raw map[string]string
+	if json.Unmarshal(data, &raw) != nil {
+		return nil
+	}
+	var claims []conflictClaim
+	for key, val := range raw {
+		if key == "__sentinel__" || val == "" {
+			continue
+		}
+		pr, sha, ok := strings.Cut(key, "#:")
+		if !ok || pr == "" || sha == "" {
+			continue
+		}
+		_, settles, exhausted := parseConflictWatermark(val)
+		claims = append(claims, conflictClaim{
+			Pr:          pr,
+			Sha:         sha,
+			Settles:     settles,
+			SettleLimit: e.conflictMaxAttempts(),
+			Exhausted:   exhausted,
+		})
+	}
+	sort.Slice(claims, func(i, j int) bool {
+		a, _ := strconv.Atoi(claims[i].Pr)
+		b, _ := strconv.Atoi(claims[j].Pr)
+		if a != b {
+			return a < b
+		}
+		return claims[i].Sha < claims[j].Sha
+	})
+	return claims
+}
+
+// conflictSessionsRunning finds the conflict-resolution sessions that
+// run right now by matching their prompt fingerprint in the process
+// list — the same pgrep -f probe reviewRunning uses, listed instead of
+// asked yes/no. A missing pgrep or an empty match yields no sessions.
+func conflictSessionsRunning(e *Env) []conflictSession {
+	pgrep := e.Pgrep
+	if pgrep == "" {
+		pgrep = "pgrep"
+	}
+	if !lookPath(pgrep) {
+		return nil
+	}
+	pattern := `running a conflict-resolution session for pull request #[0-9]+ in ` + regexp.QuoteMeta(e.Slug)
+	out, err := runOut(pgrep, "-a", "-f", pattern)
+	if err != nil {
+		return nil
+	}
+	var sessions []conflictSession
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		if _, cmdline, ok := strings.Cut(line, " "); ok {
+			m := conflictPRRe.FindStringSubmatch(cmdline)
+			if m == nil {
+				continue
+			}
+			s := conflictSession{Pr: m[1]}
+			if c := conflictCommitRe.FindStringSubmatch(cmdline); c != nil {
+				s.Sha = c[1]
+			}
+			if tt := conflictTitleRe.FindStringSubmatch(cmdline); tt != nil {
+				s.SessionTitle = strings.TrimSpace(tt[1])
+			}
+			sessions = append(sessions, s)
+		}
+	}
+	sort.Slice(sessions, func(i, j int) bool {
+		a, _ := strconv.Atoi(sessions[i].Pr)
+		b, _ := strconv.Atoi(sessions[j].Pr)
+		if a != b {
+			return a < b
+		}
+		return sessions[i].Sha < sessions[j].Sha
+	})
+	return sessions
+}
+
+// collectConflictData reads the claim file and probes the running
+// sessions once, then wires the two: a claim matches the session whose
+// prompt pins the same head sha (commit <sha> in the prompt); when the
+// sha is unreadable from the prompt it can still match at PR level if
+// the PR has exactly one claim. Each claim gets its outcome; the
+// sessions a claim rendered are marked Matched so they don't also list
+// standalone.
+func collectConflictData(e *Env) conflictData {
+	data := conflictData{Claims: []conflictClaim{}, Sessions: []conflictSession{}}
+	claims := readConflictsClaims(e)
+	sessions := conflictSessionsRunning(e)
+	perPr := map[string]int{}
+	for _, c := range claims {
+		perPr[c.Pr]++
+	}
+	for i := range claims {
+		c := &claims[i]
+		for j := range sessions {
+			s := &sessions[j]
+			if s.Matched || s.Pr != c.Pr {
+				continue
+			}
+			if s.Sha != "" && s.Sha != c.Sha {
+				continue
+			}
+			if s.Sha == "" && perPr[c.Pr] != 1 {
+				continue
+			}
+			s.Matched = true
+			c.Running = true
+			c.SessionTitle = s.SessionTitle
+			break
+		}
+		c.Outcome = c.outcome()
+	}
+	data.Claims = claims
+	data.Sessions = sessions
+	if data.Claims == nil {
+		data.Claims = []conflictClaim{}
+	}
+	if data.Sessions == nil {
+		data.Sessions = []conflictSession{}
+	}
+	return data
+}
+
+func settleNoun(n int) string {
+	if n == 1 {
+		return "1 settle"
+	}
+	return fmt.Sprintf("%d settles", n)
+}
+
+// renderConflictStatus appends one line per watermark claim plus the
+// running sessions no claim accounts for. The section is silent when
+// the state file holds nothing and nothing runs.
+func renderConflictStatus(b *strings.Builder, e *Env) {
+	data := collectConflictData(e)
+	for i := range data.Claims {
+		b.WriteString(conflictClaimLine(data.Claims[i]) + "\n")
+	}
+	for i := range data.Sessions {
+		s := data.Sessions[i]
+		if s.Matched {
+			continue
+		}
+		line := fmt.Sprintf("queue: conflicts — PR #%s · running (no watermark claim)", s.Pr)
+		if s.SessionTitle != "" {
+			line += fmt.Sprintf(" — session \"%s\"", s.SessionTitle)
+		}
+		b.WriteString(line + "\n")
+	}
+}
+
+func conflictClaimLine(c conflictClaim) string {
+	prefix := fmt.Sprintf("queue: conflicts — PR #%s head %s · ", c.Pr, c.Sha)
+	if c.Running {
+		attempt := c.Settles + 1
+		if attempt > c.SettleLimit {
+			attempt = c.SettleLimit
+		}
+		line := fmt.Sprintf("%srunning (attempt %d/%d)", prefix, attempt, c.SettleLimit)
+		if c.SessionTitle != "" {
+			line += fmt.Sprintf(" — session \"%s\"", c.SessionTitle)
+		}
+		return line
+	}
+	switch c.Outcome {
+	case "needs-human":
+		return prefix + fmt.Sprintf("needs-human (%d/%d settle attempts exhausted — a human needs to rebase with master)", c.Settles, c.SettleLimit)
+	case "failed":
+		return prefix + fmt.Sprintf("failed (hard failure on attempt %d of %d — flagged needs-human)", c.Settles, c.SettleLimit)
+	case "clean":
+		return prefix + fmt.Sprintf("clean (%s recorded — relaunchable below the %d-attempt cap)", settleNoun(c.Settles), c.SettleLimit)
+	default:
+		return prefix + "in-flight (no settle recorded — session not running)"
+	}
+}
+
+// StatusJSON reports the same conflict-state picture Status renders as
+// human lines, as JSON: every watermark claim with its settle outcome,
+// plus the sessions a claim does not account for — a matched session is
+// already represented by its claim's running/sessionTitle fields, so
+// listing it again would duplicate it. It prints only the JSON object —
+// no repo/dir context line — so it stays machine-parseable, and like
+// Status it never fails.
+func StatusJSON(e *Env) (string, int) {
+	t := e.startTrace("status")
+	defer t.summary()
+	data := collectConflictData(e)
+	orphans := []conflictSession{}
+	for i := range data.Sessions {
+		if !data.Sessions[i].Matched {
+			orphans = append(orphans, data.Sessions[i])
+		}
+	}
+	data.Sessions = orphans
+	out, err := json.MarshalIndent(data, "", "  ")
+	if err != nil {
+		return "", 1
+	}
+	return string(out) + "\n", 0
 }
 
 func ghCount(e *Env, repo, label string) string {

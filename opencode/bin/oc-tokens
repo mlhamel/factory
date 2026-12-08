@@ -26,6 +26,8 @@ if [ -f "${_factory_root}/banner.sh" ]; then . "${_factory_root}/banner.sh"; sho
 #   oc-tokens --spiral 50     # spiral threshold: sessions with >= N messages
 #                             # (default 50)
 #   oc-tokens --db PATH       # explicit DB path
+#   oc-tokens --title T       # restrict to sessions whose title contains T
+#                             # (prints nothing when no session matches)
 #
 # Output carries a per-session cache-read/input ratio in the burners table
 # and a "Zero-cache burn" section flagging cache-read 0 with input >= 100k.
@@ -46,6 +48,9 @@ while [ $# -gt 0 ]; do
     --spiral)
       [ $# -ge 2 ] || { echo "oc-tokens: $1 needs a value" >&2; exit 1; }
       SPIRAL_THRESHOLD="$2"; shift 2 ;;
+    --title)
+      [ $# -ge 2 ] && [ -n "$2" ] || { echo "oc-tokens: $1 needs a value" >&2; exit 1; }
+      TITLE="$2"; shift 2 ;;
     --db)
       [ $# -ge 2 ] || { echo "oc-tokens: $1 needs a value" >&2; exit 1; }
       DB="$2"; shift 2 ;;
@@ -65,13 +70,14 @@ if [ ! -f "$DB" ]; then
   exit 0
 fi
 
-python3 - "$DB" "$DAYS" "$SPIRAL_THRESHOLD" <<'PYEOF'
+python3 - "$DB" "$DAYS" "$SPIRAL_THRESHOLD" "${TITLE:-}" <<'PYEOF'
 import json
 import sqlite3
 import sys
 import time
 
 db, days, spiral_threshold = sys.argv[1], sys.argv[2], int(sys.argv[3])
+title = sys.argv[4].strip() if len(sys.argv) > 4 else ""
 
 age_sql = "WHERE 1=1"
 age_params = ()
@@ -79,6 +85,9 @@ if days:
     cutoff_ms = (int(time.time()) - int(days) * 86400) * 1000
     age_sql = "WHERE time_created >= ?"
     age_params = (cutoff_ms,)
+if title:
+    age_sql += " AND title LIKE ?"
+    age_params = age_params + (f"%{title}%",)
 
 try:
     con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
@@ -200,6 +209,34 @@ def dur(ms):
     if h >= 1:
         return f"{h:.0f}h"
     return f"{ms / 60_000:.0f}m"
+
+
+if title:
+    n, ti, to, cr = cur.execute(
+        f"""SELECT COUNT(*), COALESCE(SUM(tokens_input),0), COALESCE(SUM(tokens_output),0),
+        COALESCE(SUM(tokens_cache_read),0)
+        FROM session_r {age_sql}""",
+        age_params,
+    ).fetchone()
+    if n == 0:
+        sys.exit(0)
+    print(f'OC-TOKENS — sessions with title LIKE "{title}"')
+    print(f"Matched: {n} session(s) | input {fmt(ti)} | output {fmt(to)} | cache-read {fmt(cr)}")
+    rows = cur.execute(
+        f"""SELECT title, agent, model, tokens_input, tokens_output,
+           tokens_cache_read, msgs, time_created
+        FROM session_r {age_sql}
+        ORDER BY time_created DESC LIMIT 20""",
+        age_params,
+    ).fetchall()
+    for s_title, s_agent, s_model, s_in, s_out, s_cr, s_msgs, s_tc in rows:
+        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(s_tc / 1000))
+        print(
+            f"  {when}  in {fmt(s_in):>6} out {fmt(s_out):>6} "
+            f"cr {fmt(s_cr):>7} msgs {s_msgs:>3} {(s_agent or '-')} "
+            f"{model_id(s_model)} {str(s_title)[:40]}"
+        )
+    sys.exit(0)
 
 
 print("=" * 100)

@@ -23,7 +23,7 @@ endif
 
 export FILES
 
-.PHONY: show-banner help unit test ci-go-test lint lint-shell build clean install \
+.PHONY: show-banner help unit test test-shell ci-go-test lint lint-shell build clean install \
         openhands openhands-up openhands-down openhands-status openhands-restart \
         openhands-migrate-state openhands-migrate-workspace openhands-help \
         web web-install web-status web-uninstall \
@@ -57,13 +57,22 @@ help: ## show this help
 unit: ## fast shell-helper unit tests only (seconds; see test/README.md)
 	bash test/shell/unit.sh
 
-test: ## full suite: node tests (plugins, eval, profiles) + shell suite + go tests
+test: ## full suite: node tests (agents, plugins, eval, profiles) + shell suite + go tests
+	node --test test/agents/*.test.js
 	node --test test/plugins/*.test.js
 	node --test test/eval/*.test.js
 	node --test test/profiles/*.test.js
 	bash test/shell/unit.sh
 	bash test/shell/run.sh
 	$(MAKE) --no-print-directory ci-go-test
+
+# Shell-only slice of `test` for shell-suite iterations (#228): unit.sh
+# and run.sh, skipping the node and go stages. FILTER (when set) is
+# forwarded as run.sh's first positional argument — the filter run.sh
+# reads from "$1", not an env var (see the usage block atop run.sh).
+test-shell: ## shell suite only: unit.sh + run.sh, skip the node/go stages (optional FILTER=<substring> filters run.sh cases)
+	bash test/shell/unit.sh
+	bash test/shell/run.sh "$(FILTER)"
 
 # The CI runner env differs from a dev box in two ways that have each
 # hidden a red suite behind a green one (#248, #251): the runner
@@ -86,10 +95,13 @@ ci-go-test: ## run go test ./... the way the CI runner env does (XDG_*/QUEUE_* s
 	go test ./...
 
 # Local parity with the go job in .github/workflows/lint.yml: prek has no
-# Go hooks, so gofmt and go vet are the CI checks — no extra lint tools.
-lint: ## gofmt check + go vet (parity with the CI go job)
+# Go hooks, so gofmt and go vet are the CI checks. The last step greps
+# the tracked tree for invocations of removed command/make-target names
+# (issue #178); the CI go job runs it inline.
+lint: ## gofmt check + go vet + removed-name grep (parity with the CI go job)
 	@unformatted="$$(gofmt -l .)"; [ -z "$$unformatted" ] || { echo "unformatted: $$unformatted"; exit 1; }
 	go vet ./...
+	opencode/bin/lint-renames .
 
 lint-shell: ## shellcheck via pre-commit on FILES="a.sh b.sh" (space-separated) or, unset, every tracked *.sh (no commit needed)
 ifneq ($(strip $(FILES)),)

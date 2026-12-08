@@ -16,15 +16,22 @@ func TestListFull(t *testing.T) {
 	logDir := t.TempDir()
 
 	writeStubData(t, data, "rows-agent-working", "#41 ship the thing\n")
+	writeStubData(t, data, "rows-agent-ready", "#45 armed the thing\n")
 	writeStubData(t, data, "rows-agent-done", "#42 landed the thing\n")
 	writeStubData(t, data, "rows-needs-human", "#43 broken thing\n#44 very broken\n")
 	writeStubData(t, data, "pr-42", "https://github.com/mlhamel/factory/pull/99\nmerged\n2026-11-30T14:30:00Z\n2026-12-01T09:00:01Z\n")
-	writeStubData(t, data, "timeline-43", "")
-	writeStubData(t, data, "timeline-44", "2026-11-28T18:00:00Z\n2026-11-29T23:05:00Z\n")
+	// The batched graphql timeline fixtures (#447): per-issue
+	// `label timestamp` pairs the stub folds into the i<N> envelope.
+	// #43 carries none — like its REST timeline — so the row falls
+	// back to the log mtime.
+	writeStubData(t, data, "gqltimeline-43", "")
+	writeStubData(t, data, "gqltimeline-44", "needs-human 2026-11-28T18:00:00Z\nneeds-human 2026-11-29T23:05:00Z\n")
+	writeStubData(t, data, "gqltimeline-45", "agent-ready 2026-12-06T22:10:00Z\n")
 	writeStubData(t, data, "body-41", "- [x] plan it\n- [ ] ship it\n")
 	writeStubData(t, data, "body-42", "- [x] plan it\n- [x] ship it\n")
 	writeStubData(t, data, "body-43", "- [x] fix it\n- [ ] verify it\n")
 	writeStubData(t, data, "body-44", "plain prose — no acceptance criteria here\n")
+	writeStubData(t, data, "body-45", "- [ ] plan it\n- [ ] ship it\n")
 
 	mtime := time.Date(2026, 11, 30, 10, 20, 3, 0, time.UTC)
 	log41 := writeLogFile(t, logDir, "issue-41-20261130-101500.log", mtime)
@@ -46,6 +53,9 @@ func TestListFull(t *testing.T) {
 		"agent-working (1)\n" +
 		"  #41 ship the thing\n" +
 		"    🔄 since 2026-11-30 10:15 · 50% (1/2 criteria) · log " + log41 + "\n" +
+		"agent-ready (1)\n" +
+		"  #45 armed the thing\n" +
+		"    🟢 armed 2026-12-06 22:10 · 0% (0/2 criteria) · log -\n" +
 		"agent-done (1)\n" +
 		"  #42 landed the thing\n" +
 		"    ✅ since unknown · done 2026-11-30 14:30 · 100% (2/2 criteria) · log -\n" +
@@ -63,14 +73,28 @@ func TestListFull(t *testing.T) {
 		t.Fatal(err)
 	}
 	invocations := string(log)
+	// The batched timeline call (#447): exactly one graphql
+	// round-trip with an alias per shown human/ready issue — collected
+	// ready rows first, then human — and no per-row REST timelines
+	// left in the list path.
+	wantQ := "gh api graphql -f query=" + labeledTimelineQuery("mlhamel/factory", []int{45, 43, 44})
 	for _, wantLine := range []string{
-		"gh issue list --repo mlhamel/factory --label agent-working --limit 100 --json number,title --jq " + jqIssueRows,
+		"gh issue list --repo mlhamel/factory --state open --limit 1000 --json number,title,labels,body",
 		"gh pr list --repo mlhamel/factory --search Closes #42 --state all --limit 10 --json url,state,createdAt,mergedAt --jq " + jqLinkedPr,
-		"gh api repos/mlhamel/factory/issues/44/timeline --paginate --jq " + jqBrokenAt(e.Labels.NeedsHuman),
+		wantQ,
 	} {
-		if !containsLine(invocations, wantLine) {
+		if !containsWholeLine(invocations, wantLine) {
 			t.Fatalf("gh invocation log missing %q; log:\n%s", wantLine, invocations)
 		}
+	}
+	if got := strings.Count(invocations, "gh issue list"); got != 1 {
+		t.Fatalf("want exactly 1 gh issue list invocation, got %d; log:\n%s", got, invocations)
+	}
+	if got := strings.Count(invocations, "gh api graphql"); got != 1 {
+		t.Fatalf("want exactly 1 batched gh api graphql invocation, got %d; log:\n%s", got, invocations)
+	}
+	if strings.Contains(invocations, "/timeline") {
+		t.Fatalf("list path still calls per-row REST timelines; log:\n%s", invocations)
 	}
 }
 
@@ -93,6 +117,7 @@ func TestListEmpty(t *testing.T) {
 	}
 	want := "queue list (mlhamel/factory)\n" +
 		"agent-working (0)\n  none\n" +
+		"agent-ready (0)\n  none\n" +
 		"agent-done (0)\n  none\n" +
 		"needs-human (0)\n  none\n"
 	if out != want {

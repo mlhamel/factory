@@ -7,7 +7,462 @@ entry block exactly as it appears below, and `make changelog`
 Sections are `## YYYY-MM-DD` (local commit date), newest first; entries
 reference the committing hash, newest commit first within a section.
 
+## 2026-12-07
+
+- `0c09fa2` — docs-only fix for #236's "84 vs 88 node subtests" variance: the
+  count never varied — 84 was a mid-run snapshot of the node phase and 88 folded
+  four go-test `ok  <pkg>` lines into a bare `grep -c '^ok '`. test/README.md
+  gains a "Counting subtests" section and the root AGENTS.md a Tests-and-lint
+  bullet, both teaching the strict `grep -cE '^ok [0-9]+ - '` pattern: node
+  subtests are the col-0 `ok N - <name>` lines, a count taken mid-run only
+  reflects finished phases, and the per-suite `# tests`/`# pass` footers are the
+  authoritative totals — so a moving strict count means code moved, and a bare
+  count moving by exactly the number of Go packages means the grep was loose
+
+- `1e5d622` — the eval repo-cleanliness guard stops tripping on mid-run
+  `changelog.d` fragments and now reports where it tripped: `changelog.d` is
+  exempt by default (a session writing an uncommitted fragment while `make test`
+  runs failed the task despite score 1.00), `EVAL_GUARD_IGNORE` extends the
+  exemption with comma-separated glob patterns (`notes` covers the subtree, `*`
+  stays in one path segment, `**` crosses them), and the FAIL line itself
+  carries `guard-trip: <changed paths>` in `eval/run.mjs` and `measure.mjs`
+  instead of a far-away TAP comment (#242)
+
+- `28b1ad0` — fold the #244 push verification into docs/queue-docker.md:
+  credential go/no-go is verified — a hardened container session pushed the
+  throwaway branch through the in-image gh-app-token credential helper (2s wall,
+  2026-12-07) — and image tag literals (session-run default, per-project FROMs,
+  doc examples) sync to the versions.env 2.4.5 pin.
+
+- `49af176` — give the run-pass output helpers explicit contracts:
+  `containsLine` becomes `containsWholeLine` with the whole-line-only rule in a
+  doc comment, a new `containsFragment` covers stable prefixes whose line tail
+  varies between runs, the output-trace `strings.Contains` fallbacks route
+  through it, and their failures show the expected fragment next to the actual
+  output (#259)
+
+- `573f77f` — every `# arguments:` line in `internal/queue/help-cmds.txt` leads
+  with the controlled vocabulary — `ignored`, `rejected` or `required: <arg>` —
+  with the human prose kept after the keyword, and TestArgProseMatchesDispatch
+  now classifies on the leading token only, failing with the offending
+  `help-cmds.txt` file:line when a line's keyword is unknown or contradicts the
+  dispatch table (via #239)
+
+- `684642b` — harden the issue-body round-trip verify so a failed or empty `gh`
+  capture can never byte-compare as a match: run `gh-app-token gh` from the repo
+  checkout (or pass `-R`), assert the staged file is non-empty with `[ -s ]`
+  before the compare, keep `gh` exit-status errors from reaching `cmp` (`set -e`
+  / `&&`), and treat empty captures as failed runs to redo. The recipe lives in
+  `docs/agent-queue.md` and the drainer prompt template; a new prompt test pins
+  the guards.
+
+- `7e1d9dd` — docker/session-run: a `--dry-run` session writes a mode-0600
+  placeholder token file instead of minting a real one through gh-app-token,
+  keeping the printed /secrets/gh-token:ro mount line identical without burning
+  a one-hour token mint per preview (via #246)
+
+- `93a6948` — add `opencode/bin/lint-renames` and `opencode/renames.list`: a
+  fast grep lint wired into `make lint` and the CI go job that fails with
+  `path:line` hits on stale invocations of the #135-removed `queue-drain` names,
+  with an `allow` list exempting historical prose (issue #178).
+
+- `a302921` — new `docs/policy.md` lays out the repo's policy layers — guidance
+  (`AGENTS.md`), tool permissions (`opencode/opencode.json` + `policies`),
+  GitHub enforcement (the `base` ruleset) — each with its home, enforcement
+  strength, and limits; `AGENTS.md` states it is guidance only and links instead
+  of carrying deny lists; `policies` verification on opencode 2.4.5 folded into
+  `docs/threat-model.md` (52 permission + 28 policy rules load, deny sets mirror
+  1:1); the ruleset's actual settings and the CODEOWNERS keep-decision recorded.
+
+- `c58ca0f` — queue: batch the list render's "since" lookups into one
+  `gh api graphql` call per `List()` run, replacing the per-row
+  `…/timeline --paginate` REST calls for the human/ready rows (issue #447);
+  `queue show` keeps the REST per-row timelines.
+
+- `b5d88cc` — `queue list` stops spawning gh sequentially: the 4 per-section
+  issue-list queries merge into one fetch with local label bucketing, the
+  per-row body/pr/timeline calls run in a bounded errgroup pool (limit 8)
+  writing index-addressed slots, and LogDir is read once per run — 57 s to 5 s
+  on this repo, render byte-identical (#446)
+
+- `f2f8b08` — session runtimes no longer inflate on non-UTC hosts: the log-name
+  stamp is written in local wall-clock time and is now parsed with
+  ParseInLocation into `time.Local` instead of `time.Parse`'s implicit UTC, so
+  `queue status` renders `session for N min` as the true wall-clock gap (#415)
+
+- `217ae43` — sessions get a claim re-check guardrail: the drainer prompt and
+  the queue docs now say to re-fetch the issue state, labels and open PRs
+  referencing it at claim and again before the first commit, skipping when the
+  issue is closed, agent-working under another claim, or referenced by an open
+  PR; on mid-flight detection rebase and strip or drop (#263)
+
+- `902c0cf` — `factory queue status` (human + new `--json`) now surfaces active
+  conflict-session watermark claims (`<pr>#:<sha>`), running conflict sessions
+  (with their `sessionTitle`), the previous settle outcome, and stray sessions
+  no claim accounts for.
+
+- `5a5227f` — triage: the Monday digest gains a burn-down section (#388):
+  created/closed/net counts from `gh search` at run time, the open-issue trend
+  against the previous week's snapshot (carried in a hidden token on the digest
+  issue), and a verdict flagging two consecutive growth weeks. Searches that
+  fail or hit the 1000-result API cap skip the section with a warning instead of
+  posting understated counts.
+
+- `04cc3e7` — the queue drainer's filing bar is raised: a session files at most
+  2 new issues — discovery + reflection + PO review combined — and only findings
+  that clear the bar (the work is blocked, it is a bug with a reproduction, or
+  the human explicitly asked); everything else lands as one-line Observations
+  entries in the pull request body, and split sub-issues (#270) do not count
+  toward the cap (#455)
+
+- `e629d86` — shell-suite iteration got its own make target and loses the FILTER
+  env trap: `make test-shell` runs only unit.sh + run.sh (skipping the node/go
+  stages) and forwards an optional FILTER to run.sh positionally
+  (`make test-shell FILTER=x`, env FILTER works too, while `export FILTER=` in a
+  bare run.sh invocation is silently discarded — the usage block and
+  test/README.md now state it) (#228)
+
+- `3e4e908` — when the shell suite's self-snapshot guard fails because a mid-run
+  edit diverged live `run.sh` from the in-flight suite snapshot, it now prints a
+  one-line hint beside the FAIL (next to the kept-sandbox path), and the
+  suite-self-snapshot contract case replays that observed state
+  deterministically, asserting the failure and the hint (#227)
+
+- `8c2c748` — the changelog-fragment section pins the hash-minting order —
+  rebase-then-hash-then-fragment: rebase onto latest `master` before the change
+  commit is created, then commit the change, then take the hash, then write the
+  fragment; when `master` moves after the fragment commit, re-create the
+  fragment (filename and entry lead) under the new hash and amend the branch-tip
+  commit (#180)
+
+- `1954b5d` — the merge-commit, CI-fix and review prompts ask for the repo's
+  documented test subset with CI as the full-suite gate, matching the drain
+  prompt reword from #276 and the #62 second-velocity finding that agents were
+  paying an implicit full suite CI already runs
+
+- `945dd58` — queue: a drain or review pass whose `QUEUE_MODEL` is unset prints
+  one say-line noting that sessions run on the default model and are billed as
+  such; passes that cannot proceed (lock contention, unsynced checkout) stay
+  quiet, and nothing changes about model selection
+
+- `d5a6516` — `drainSetup` now populates `STUB_OPENCODE_LOG` (default
+  `pathDir/opencode.log`) alongside `GH_STUB_LOG`, so run-pass hook tests can
+  assert on the opencode stub without an explicit `t.Setenv` of their own (the
+  failure mode that cost PR #301's first run of
+  `TestRunPassTriageHookPreemptsDrain` a debug cycle); the one hook test that
+  overrode it with the same default drops the explicit set
+
+- `07063f9` — the promptTemplate raw string is guarded against backticks: a
+  one-line comment above the const warns that a single backtick terminates the
+  string and breaks the file, and internal/queue/promptguard parses prompt.go
+  standalone so a pasted backtick fails with a self-explanatory message while
+  the queue package itself cannot compile (the #297 compile-error round-trip)
+
+- `2c7e985` — measurement tasks name their methodology: the drainer prompt and
+  the agent-task template instruct the agent to time with bash `SECONDS`, the
+  tool's own `Finished`/summary line, `grep -c` suite counts and the runner's
+  list mode, and never to rely on `/usr/bin/time`, which is absent on the
+  drainer host (the #62 second-velocity failure)
+
+- `8993f83` — the planning skill documents its fallback for harnesses without a
+  task-tracker tool: headless queue sessions present the plan in prose (one
+  concrete verifiable step per item in dependency order, exactly one step in
+  progress, `completed` only when verified, revised immediately on new
+  information, statuses never batched) and still never block on plan approval;
+  attended sessions using the fallback still wait. The attended-session protocol
+  is otherwise unchanged (#275, #336).
+
+- `072cbec` — pickup checklist gains a repro checkpoint: before implementing a
+  bug report the session re-runs the issue's repro on current `master` and
+  records whether it reproduces, and when the issue's stated mechanism diverges
+  from the observed one the PR body and the issue's summary comment correct the
+  record (adopted from the #264 pickup reflection, #315)
+
+- `4019f00` — the review-fixture harness trap is documented: stubPath states
+  loudly that the PATH dir doubles as RepoDir/LogDir and hosts stub files at its
+  root (pathDir/opencode), so a fixture needing a real directory layout keeps
+  building a standalone TempDir and repointing e.RepoDir, as stubOcTokens does
+  (#329)
+
+- `54d6d4d` — the triage digest's contract now records the deliberate exclusion:
+  refinement never runs the pickup clarification pass and never silently
+  resolves ambiguity — remaining forks stay named in the refinement, and every
+  pickup re-judges the refined body against the ambiguity criteria (#298).
+
+- `5e6e9d6` — a stuck conflict head no longer blocks the queue forever (#328):
+  an exit-0 session that leaves the PR still conflicted counts as one settled
+  attempt (`<sha>@<k>` in `conflicts-state.json`), the next tick relaunches
+  until `QUEUE_CONFLICT_MAX_ATTEMPTS` (default 3) is spent, then the issue flips
+  to `needs-human` exactly once; a new head sha re-arms the launch fresh, and
+  the crash-after-claim residual (raw `<sha>` never relaunches) is documented in
+  `docs/queue-drainer.md`
+
+- `73490ac` — `factory queue resume` folds answered clarification rounds from
+  the comment thread into a `## Clarifications (folded from the comment thread)`
+  section at the end of the issue body before the relabel, so the retry session
+  starts from a folded body at resume time; unanswered questions stay on the
+  thread, and the prompt-level pickup fold in `internal/queue/prompt.go` remains
+  the fallback for issues relabeled by hand (#299).
+
+- `80c5cce` — review agent gains a read-only shell allowlist (git diff/log/show,
+  cut, diff, grep, head, ls, stat, tail, wc) so mechanical claims in review
+  prompts get recomputed instead of trusted on faith, the agent rules require
+  those probes for such claims and a `Not verified` verdict when they are
+  denied, and the prompt-author guidance asks for measurement evidence to be
+  attached up front
+
+- `878ed05` — triage: add a `--dry-run` preview of the weekly digest pass
+  (factory#303). `factory triage issues --dry-run` prints the caller workflow's
+  cron and its next fire date, the size of the open `needs-triage` pile and the
+  state of the standing digest issue (absent, standing, marker-corrupt, or
+  several title matches), then ends with `triage-dry: ok writes=0 sessions=0` —
+  no session, no GitHub writes, script-stable output
+
+- `92b08d2` — every queue relabel probes the issue's current labels before its
+  combined `--remove-label`/`--add-label` edit: real `gh` aborts the whole edit
+  when a removal target is absent, which silently dropped the add; the new
+  `queue.RelabelIssue` emits only removals that are actually carried (dropping
+  them, never the add, when the labels cannot be read), no-ops when nothing
+  remains to emit, all eight call sites run through it, and the testgh stub
+  replays real `gh`'s transactional edit against `labels-<n>` fixtures (#325)
+
+- `a90e9a7` — the review prompt pins what can block a `@review` verdict in
+  `opencode/agents/review.md`: blocking is bugs, security, broken invariants,
+  data-loss risk, or a criterion the repo itself documents or enforces (docs,
+  lint, formatter, tests); undeclared formatting — e.g. prose line width under
+  no documented rule or lint — is at most `[nit]` and never blocks, and REQUEST
+  CHANGES needs at least one blocking finding, with positive/negative examples
+  added. Adds the golden `test/agents/review-prompt.test.js` suite (globs wired
+  into the Makefile and CI) and documents the criteria in `opencode/README.md`.
+
+- `ac258da` — the queue drainer doc records the confirmed launch-announce
+  policy: conflicts launches announce on the PR and swap the closing issue to
+  `agent-working` (restored at settle), review and CI launches stay silent, and
+  the reuse decision for review sessions is filed as follow-up #406 (via #326)
+
+- `ddf2d04` — the PO review reads a queue repo's explicit goal statement before
+  inferring the goal from its README + AGENTS.md: a short `## Goal` section in
+  AGENTS.md or a one-line `Goal:` near the top of the README, owned by the repo,
+  keeps goal-fit verdicts consistent across sessions; the inference stays as the
+  fallback and factory seeds its own `## Goal` in AGENTS.md as the first
+  example.
+
+- `d2f761b` — sync heals borked queue units instead of creating them: the sync
+  compares and rewrites drainer/responder units with the same two substitutions
+  the installer uses (`@FACTORY_ROOT@` and `@SELF_BIN@` → the binary the
+  installed unit itself runs, canonical fallback otherwise), ending the
+  false-positive drift that made every pass rewrite a healthy unit with a raw
+  `@SELF_BIN@` in `ExecStart=` (systemd status=203/EXEC) (#350)
+
+- `29e8b4c` — setup-director.sh installs the Director binary only: it no longer
+  runs `director install --opencode`, whose managed artifacts would clobber the
+  repo-maintained opencode integration (plugins/director.js stopgap port + the
+  director commands). The plugin header now claims repo ownership, and the shell
+  suite asserts the wiring call never happens.
+
+- `03ea679` — `factory queue resume` no longer refuses a healthy OPEN issue: the
+  guard compared the raw `gh --json` state value with lowercase `open`, but gh
+  emits uppercase state values (`"OPEN"`), so every run failed before the
+  needs-human → agent-ready relabel could happen. The compare is now
+  case-insensitive (`strings.EqualFold`), with OPEN/CLOSED regression coverage
+  in resume_test.go.
+
+- `f037190` — the triage setup is now installable: a new
+  `factory triage install --repo owner/name` command preflights the GitHub App
+  and the `gh` version, writes the caller workflow via the contents API
+  (idempotent when already current), seeds the three App secrets and the
+  `QUEUE_MODEL` repo variable, and prints an exact MANUAL block for the gestures
+  the App token cannot make (workflow files, secrets). The `workflow_run` caller
+  now delegates to the new repo-scoped reusable workflow
+  `.github/workflows/triage-reusable.yml`, and the rollout gestures are
+  documented in `docs/triage-rollout.md`.
+
+- `5265e4e` — `factory queue status` and `queue list` accept `-v` as an alias
+  for `--verbose` and, behind it, trace the run live to stderr: each step with
+  its elapsed time, every `gh` invocation with its args, outcome and duration,
+  the disk reads and writes, and an end summary with counts; default output is
+  unchanged (#349)
+
+- `bda3f6c` — `factory queue list` gains an agent-ready section between
+  agent-working and agent-done: the section reuses the shared `gh issue list`
+  query shape and each row reports when the issue was armed into the queue, with
+  its checkbox progress.
+
+## 2026-12-06
+
+- `498d13c` — triage priority labels are now exclusive: when the runner applies
+  a `P1`/`P2`/`P3` label it reads the labels already on the issue and strips
+  every other priority present in the same `gh issue edit` call
+  (`--add-label P2 --remove-label needs-triage --remove-label P1`), never
+  touching a lowercase look-alike or a priority that is not there; the digest
+  line reports the added label and every cleared one, and the per-run refusal of
+  two priorities at once is unchanged.
+
+- `386a945` — triage sessions accept the repo variable `QUEUE_MODEL`: with
+  `OLLAMA_API_KEY` set and an `ollama/…:cloud` pin, the drainer resolves the
+  `:cloud` suffix off the id (same mapping as the eval harness, e.g.
+  `gemma4:cloud` → `gemma4:31b`), ships a generated provider config to the
+  session through `OPENCODE_CONFIG_CONTENT` (the api key referenced as
+  `{env:OLLAMA_API_KEY}`, never written to a file) and passes the resolved id to
+  `-m`; without the key the unpinned id reaches `opencode` unchanged
+
+- `33b5775` — triage: a priority label (P1/P2/P3) now ends the issue's triage —
+  the same `gh issue edit` call also removes `needs-triage`, so an issue the
+  digest ranked stops re-entering next week's pile (the pile is queried on that
+  label). Non-priority labels, comment/edit/split and close are untouched; the
+  applied line reports the clear, ``#N — labeled `P1`, `needs-triage` cleared``.
+
+- `0bf308b` — triage: live feedback during the weekly run — `SessionRun` tees
+  the opencode session transcript to the progress stream (GHA log follows the
+  model step by step), and each applied action prints its `triage: applied` line
+  the moment the `gh` call lands.
+
+- `40bcc7d` — triage: the weekly digest now audits the oldest queue — the prompt
+  orders a close-or-keep action on each of the 8 oldest untouched needs-triage
+  issues, the close body carries the inventory (sub-issues, merged PR or doc,
+  surviving issue), and a stale premise closes per the audit rule instead of
+  only being proposed in the digest.
+
+- `0772537` — triage: allow the generic `wontfix` label on close actions and
+  codify consolidation in the digest prompt — a split parent, a shipped
+  exploration or an expired premise is closed `wontfix` by the weekly run
+  itself, with the rationale in the close body, and children fold as duplicates
+  of the survivor instead of waiting on a human decision.
+
+- `622b832` — triage: the close action passes `--reason "not planned"` (space)
+  instead of `not_planned`, which `gh issue close` rejects — every triage close
+  had been exiting 1 deterministically, stopping the run right after its first
+  close attempt.
+
+- `07aceab` — queue: GhApp errors now carry the gh helper's stderr (wrapped with
+  %w, so errors.As still reaches the \*exec.ExitError) — the triage digest's
+  "stopped after" line shows the real reason (e.g. an HTTP 403 from the App)
+  instead of the bare "exit status 1", which is how run 47573126521 lost its
+  close failure.
+
+## 2026-12-05
+
+- `4ee4ce6` — conflict sessions announce themselves on GitHub: the drainer
+  comments on the queue PR at launch, swaps the closing issue from `agent-done`
+  to `agent-working`, posts a scoped `oc-tokens` usage report when the session
+  finishes clean and restores `agent-done`; failures keep the needs-human path,
+  and `oc-tokens --title` scopes a report to one session title
+
+- `78d6c1f` — the seven repo/dir targeting tests pin the drainer-exported
+  `QUEUE_REPO`/`QUEUE_REPO_DIR`, so a direct `go test` subset passes inside a
+  slot worktree; AGENTS.md documents the env-leak class (#264).
+
+- `78d041d` — drain contract: the queue-drain prompt and the global AGENTS.md
+  rule now say "run the repo's documented test subset and linter before
+  finishing; the full suite is CI's gate" instead of "run the project's tests
+  and linter", so agent sessions stop paying the implicit full suite that CI
+  already runs on every PR (#276, tracked in mlhamel/second-velocity#62). "Never
+  claim done without verifying" stays intact; the contract stays free of
+  repo-specific test commands.
+
+- `eb13de9` — triage: the weekly session can now label issues P1 (decide this
+  week), P2 or P3 — exactly one priority label per issue and a priority label
+  never closes an issue; the actions report no longer dies under the 4000-rune
+  digest cap (#300 ate it on Dec 5), refusals are capped in the comment with the
+  full list in the run summary, and every run appends a complete report to the
+  GitHub Actions step summary.
+
+- `8131a52` — triage: the digest session's actions.jsonl now acts — the Go
+  parses, validates (whitelist, 20-action cap, targets on the needs-triage pile)
+  and applies through the GitHub App: label duplicate/invalid, comment, edit,
+  split into sub-issues, close not_planned; untrusted bodies go in via
+  --body-file and QUEUE_TRIAGE_ACT=0 gives workflow_dispatch a dry run.
+
+- `940bb0f` — `factory triage issues` pre-creates its session `logs/` dir before
+  the digest session starts: a cold runner (the first GHA dispatch) died on
+  `os.Create` of a path under the never-created
+  `~/.local/share/factory/queue/<repo>/logs`.
+
+- `0fbb833` — the triage digest leaves the queue run pass: it is now the
+  top-level `factory triage issues`, triggered by a GitHub Action cron (Monday
+  13:00 UTC); the queue gate, `--force`, and `QUEUE_TRIAGE_STATE_FILE` are gone.
+
+- `321e59c` — new `factory triage issues` command gathers every open
+  `needs-triage` issue, launches one headless session, and posts a weekly digest
+  (ranked shortlist, theme grouping, tiers, refine, flags) as a comment on a
+  standing digest issue; a GitHub Action cron (Monday 13:00 UTC) runs it weekly,
+  and the digest proposes only — it never labels, closes, or edits anything.
+
+- `c830ecb` — the queue session contract now starts with a clarification
+  pre-flight: a claiming session reads the body and all comment threads and
+  judges ambiguity by documented criteria (unclear requirements, missing or
+  vague acceptance criteria, contradictory requirements, undefined scope,
+  missing blocking context); ambiguous issues ask in #104 format via ONE
+  `**Question for the human:**` comment plus a `agent-working` → `needs-human`
+  relabel and stop; answers are folded back into the issue body at the next
+  pickup with one resolution comment; clear issues pass in silence; answers
+  revealing distinct parts trigger the existing split rules. Prompt-level, no
+  drainer change (#290).
+
+- `d5d67eb` — document queue-session fallbacks in `opencode/AGENTS.md`: the
+  review-enforcer nudge is advisory, `@review` unavailability falls back to a
+  `general` subagent fed the instructions from `opencode/agents/review.md` over
+  the base diff, Toolkit commands are reproduced by hand when the config dir
+  differs, and missing skills are read straight from
+  `opencode/skills/<name>/SKILL.md` (#267)
+
 ## 2026-12-04
+
+- `3a74805` — ships the issue #240 Docker prototype for queue sessions: a shared
+  `debian:13-slim` base image (git/gh/node/jq + opencode pinned from
+  `versions.env` + `gh-app-token` + the credential helper) with thin per-project
+  Go/Rust layers under `docker/projects/`, and `docker/session-run.sh` — a
+  hardened per-session runner (`--rm`, non-root, caps dropped, read-only
+  rootfs + tmpfs, App token minted outside `docker -e`) that mirrors the
+  drainer's env and invocation shape so a container session is indistinguishable
+  from a native one downstream; measurements and the go/no-go verdict in
+  `docs/queue-docker.md`.
+
+- `b1824f4` — markdown prose wrapping: `.prettierrc` sets `proseWrap: preserve`
+  for `**/*.md` so hand-wrapped docs survive the prettier hook deterministically
+  (`CHANGELOG.md` `proseWrap: always` + `printWidth: 80` and the
+  changelog-fragment reflow stay intact); repair the checkbox-flip paragraph in
+  `docs/agent-queue.md` (no column-0 continuation lines, inline code spans kept
+  intact, list-item indent); document the policy in `opencode/AGENTS.md`.
+
+- `ed2a1ab` — queue: restore the install symlink for `~/.config/opencode` after
+  a drainer state-root strip empties it (issue #281): a reaped slot worktree
+  left the config-dir symlink dangling into drainer state (#240 aliasing), and
+  the dangle repair rebuilt it as a bare empty dir, silently dropping the global
+  opencode config. Dangling leaf links whose raw readlink target resolves under
+  the state root are now stripped like live ones, and when the checkout ships an
+  `opencode/` config of its own the strip re-creates the install symlink to that
+  copy — plain-dir repair remains the fallback when there is no repo config.
+  Cache/data/state dirs keep the plain-dir repair, and a deliberately relocated
+  config outside drainer state is still untouched.
+
+- `69e16bc` — queue: PO review at the end of a task (V1, prompt-level, no
+  drainer change, issue #261): the session keeps a passed-on list (issue
+  out-of-scope items + adjacent ideas, one-line why each) and, after the PR is
+  open and next to the self-reflection, triages it against the worked repo's own
+  goal (README + AGENTS.md, never a hardcoded factory goal). Worthy items become
+  at most 3 `needs-triage` agent-task issues marked as PO-review origin with the
+  goal-fit line, deduped search-first; dropped ideas and a short goal-fit note
+  on the PR land in the ONE summary comment's PO section. Advisory only: it
+  never blocks the PR or the `agent-working` → `agent-done` swap, and it does
+  not double-file with discovery or reflection. See `docs/po-review.md`.
+
+- `cfc152c` — queue: V1 split-first contract for large issues (prompt-level, no
+  drainer change, issue #270): a session claiming an issue first judges
+  small-enough-to-do-directly vs split-first (multi-part; several
+  crates/modules; several independently verifiable acceptance criteria; long
+  build/test). Splitting files small independently testable sub-issues from the
+  agent-task template — own acceptance criteria including the subset-test rule
+  (targeted subset green locally; full suite green in CI), sibling dependencies
+  recorded as `blocked by #N` and respected via triage ordering, filed with
+  `needs-triage` only — links them from the parent, and closes the parent with a
+  comment listing the sub-issues (no PR, no `agent-done`; known V1 drainer no-PR
+  caveat). See `docs/issue-splitting.md`.
+
+- `7d9cf7a` — one startup-dir symlink classifier: `classifyPath` replaces the
+  split between the EvalSymlinks-only live check and the readlink-only dangling
+  check in `internal/queue/env.go`, and the drainer's ensure/repair decisions
+  route through its full `pathClass` vocabulary (#287).
 
 - `5e1f479` — `status`, `list` and the PR lines of `status` show each task's
   completion estimate: the fraction of `- [x]` acceptance checkboxes the agent

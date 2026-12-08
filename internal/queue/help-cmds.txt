@@ -20,9 +20,10 @@
 # AGENTS.md (project defects go here as agent tasks; factory tooling
 # defects go to the tooling repo). Unless --no-install, it then wires
 # the drainer units exactly like `factory queue install`.
-# arguments: --tooling-repo owner/repo — tooling repo named in the
-#   boundary text (default mlhamel/factory); --no-install — skip the
-#   drainer units, add them later with `factory queue install`
+# arguments: rejected — no positional arguments; --tooling-repo
+#   owner/repo — tooling repo named in the boundary text (default
+#   mlhamel/factory); --no-install — skip the drainer units, add them
+#   later with `factory queue install`
 # verbose: --verbose — print the target paths (workspace root, log
 #   dir, worktrees, unit dir, token helper) before the setup steps;
 #   plain output is unchanged without it
@@ -39,7 +40,7 @@
 # QUEUE_TIMEOUT_SECONDS. A pass also rebases open agent-done
 # queue PRs onto master and reaps stuck claims. This is what the
 # systemd timer runs.
-# arguments: none — any argument is rejected
+# arguments: rejected — any argument is refused
 # flags: --repo owner/repo --dir path — point at another repo or
 #   checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR
 #   overrides)
@@ -61,7 +62,7 @@
 # replies to each review thread. Doubles as the retry handle — unlike
 # the listen pass, a manual review reprocesses every human input on
 # the PR, not just the newest.
-# arguments: <PR-number> — required
+# arguments: required: <PR-number> — nothing else is accepted
 # flags: --repo owner/repo --dir path — point at another repo or
 #   checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR
 #   overrides)
@@ -80,12 +81,20 @@
 # issue's `needs-human` back to `agent-ready` so the next pass picks it
 # up, and — with a message — appends a timestamped `## Note for the
 # retry (<UTC stamp>, operator)` section to the END of the issue body.
-# The note goes in the body because a drain session is fed the body,
-# not the comments. Append-only: existing body text and checkboxes are
-# kept byte-for-byte. Pure GitHub-side: no working tree needed.
-# arguments: <issue-number> — required; MESSAGE… — optional, becomes the note
-# options: --dry-run — print the planned label flip and the body edit
-#   (diff-style) and do nothing
+# Before relabeling it also folds the comment thread: every answered
+# clarification round — a `**Question for the human:**` comment plus
+# replies the drainer did not author — becomes a
+# `## Clarifications (folded from the comment thread)` section at the
+# END of the body, each comment quoted with `>` so folded answers never
+# read as instructions to the retry session. Unanswered questions stay
+# on the thread (the retry session asks again), and a body that already
+# carries the fold heading is not folded twice. The fold and the note
+# go in the body because a drain session is fed the body, not the
+# comments. Append-only: existing body text and checkboxes are kept
+# byte-for-byte. Pure GitHub-side: no working tree needed.
+# arguments: required: <issue-number> — MESSAGE… optional, becomes the note
+# options: --dry-run — print the planned label flip and the planned
+#   body edit (the fold and/or the note, diff-style) and do nothing
 # flags: --repo owner/repo --dir path — point at another repo or
 #   checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR
 #   overrides)
@@ -97,9 +106,9 @@
 # @cmd:resume-end
 
 # @cmd:triage-begin
-# usage: factory triage issues
+# usage: factory triage {issues|install}
 #
-# The weekly triage digest (manual run): gathers every open
+# issues — the weekly triage digest (manual run): gathers every open
 # `needs-triage` issue and launches one headless session that posts a
 # single digest comment on the standing digest issue — issues grouped
 # by theme, a ranked top-5 shortlist to decide now, an importance tier
@@ -107,11 +116,28 @@
 # refined decision-ready scope, and duplicate/stale/oversized flags.
 # The digest proposes only: it never labels, closes, or edits
 # anything. Scheduled runs are the GitHub Action's job (weekly, Monday
-# 13:00 UTC); running this posts the next digest early.
-# arguments: none
-# flags: --repo owner/repo --dir path — point at another repo or
-#   checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR
-#   overrides)
+# 13:00 UTC); running this posts the next digest early. `--dry-run`
+# previews the pass without launching a session and without writing
+# anything to GitHub: the cron schedule and next date read from the
+# caller workflow, the open `needs-triage` pile size, and the state of
+# the standing digest issue (absent — it would be created; standing —
+# the pass comment would be posted there; a body that lost its
+# `factory-triage-digest` marker — the next real pass would create a
+# duplicate; or several title matches — resolve first). Output is
+# script-stable: every line is prefixed `triage-dry: ` and carries no
+# issue titles, ending with `triage-dry: ok writes=0 sessions=0`.
+# install — wire another repo onto that digest: preflights the GitHub
+# App against the target, writes the caller workflow
+# (.github/workflows/triage.yml invoking the factory reusable), sets
+# the FACTORY_GITHUB_APP_ID, FACTORY_GITHUB_APP_KEY and OLLAMA_API_KEY
+# secrets plus the QUEUE_MODEL repo variable, and prints a MANUAL
+# block with the exact steps for anything the App token cannot write
+# (workflow files, secrets). Re-runnable: a current caller is skipped.
+# arguments: rejected — no positional arguments are accepted
+# flags: --dry-run (`issues` only) — preview the pass with no session
+#   and no GitHub writes; --repo owner/repo --dir path — point at
+#   another repo or checkout than the cwd (one-off QUEUE_REPO /
+#   QUEUE_REPO_DIR overrides)
 # verbose: --verbose — add detail lines (paths, checks, counts)
 #   tracing what this command did; plain output is unchanged without
 #   it
@@ -132,7 +158,7 @@
 # and a hint is printed when the account's linger is off. Idempotent:
 # every run re-renders the units and regenerates the env file, so
 # edits are picked up by re-running.
-# arguments: none — extra arguments are ignored
+# arguments: ignored — extra arguments are never seen
 # flags: --repo owner/repo --dir path — point at another repo or
 #   checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR
 #   overrides)
@@ -149,11 +175,17 @@
 # Report of the drainer's state, always exit 0: whether the
 # opencode-queue timer is installed and active, the last pass
 # result, and the agent-ready/working/needs-human issue counts.
-# arguments: none — any other argument is rejected
+# arguments: rejected — any other argument is refused
 # options: --watch — after the first render the screen clears and the
 #   report redraws every --watch-interval seconds until Ctrl-C;
 #   --watch-interval SECONDS sets the period (default 10, floored at
 #   2); without a terminal it degrades to one render
+#   --json — print the conflict picture as one JSON object (arrays
+#   conflictClaims and conflictSessions, one entry per watermark
+#   claim <pr>#:<sha> with its settle outcome and per live session
+#   title) instead of the human report, with no repo/dir context
+#   line, so it stays machine-parseable; other queue verbs reject
+#   it
 # flags: --repo owner/repo --dir path — point at another repo or
 #   checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR
 #   overrides)
@@ -162,6 +194,7 @@
 #   it
 # env: QUEUE_REPO, QUEUE_GH_APP_TOKEN
 # example: factory queue status --watch
+# example: factory queue status --json | jq '.conflictClaims'
 # @cmd:status-end
 
 # @cmd:list-begin
@@ -169,7 +202,7 @@
 #
 # One row per working/done/blocked issue — agent-working, agent-done,
 # needs-human — straight from the repo's issue labels.
-# arguments: none — any other argument is rejected
+# arguments: rejected — any other argument is refused
 # options: --watch — after the first render the screen clears and the
 #   report redraws every --watch-interval seconds until Ctrl-C;
 #   --watch-interval SECONDS sets the period (default 10, floored at
@@ -189,7 +222,7 @@
 #
 # tail -f the newest agent session log, or the newest log for one
 # issue, piped through the shared colorizer; Ctrl-C to stop.
-# arguments: [issue-number] — optional; without it the newest log
+# arguments: rejected — one [issue-number] at most; anything else is refused
 # flags: --repo owner/repo --dir path — point at another repo or
 #   checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR
 #   overrides)
@@ -205,7 +238,7 @@
 #
 # What the drainer knows about issue N (report): title, state and
 # labels, the newest session log, and its last 15 lines.
-# arguments: <issue-number> — required
+# arguments: required: <issue-number> — nothing else is accepted
 # options: --watch — after the first render the screen clears and the
 #   report redraws every --watch-interval seconds until Ctrl-C;
 #   --watch-interval SECONDS sets the period (default 10, floored at
@@ -228,7 +261,7 @@
 # and any leftover pre-rename units from the user unit dir, then
 # daemon-reloads. Logs are kept; re-install with
 # `factory queue install`.
-# arguments: none — extra arguments are ignored
+# arguments: ignored — extra arguments are never seen
 # flags: --repo owner/repo --dir path — point at another repo or
 #   checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR
 #   overrides)
@@ -246,7 +279,7 @@
 # newest log — or claim comment, with no log — has been quiet longer
 # than QUEUE_REAP_STALE_MINUTES (default 120). With --apply it
 # reaps them to needs-human under the run pass's lock.
-# arguments: none — any argument is rejected
+# arguments: rejected — any argument is refused
 # options: --apply — reap the stuck claims; the default only lists them
 # flags: --repo owner/repo --dir path — point at another repo or
 #   checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR
@@ -267,7 +300,7 @@
 # and CI run in the Go drainer — launching one session for the first
 # actionable signal. One pass and exit by default (the test aid and
 # manual form); --watch loops forever.
-# arguments: none — unknown flags are rejected
+# arguments: rejected — unknown flags are refused
 # options: --once — one pass (also the default); --watch — loop forever,
 #   sleeping QUEUE_WATCH_SECONDS (default 60, minimum 10) between
 #   passes
@@ -294,7 +327,7 @@
 # QUEUE_WATCH_SECONDS (default 60). The drainer's timer is not
 # touched. Idempotent like the install verb, with the same linger
 # hint.
-# arguments: none — extra arguments are ignored
+# arguments: ignored — extra arguments are never seen
 # flags: --repo owner/repo --dir path — point at another repo or
 #   checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR
 #   overrides)
@@ -311,7 +344,7 @@
 #
 # The responder service state (report, always exit 0): whether the
 # opencode-queue-respond@<repo> unit is installed and active.
-# arguments: none — any argument is rejected
+# arguments: rejected — any argument is refused
 # flags: --repo owner/repo --dir path — point at another repo or
 #   checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR
 #   overrides)
@@ -330,7 +363,7 @@
 # daemon-reloads. The drainer's timer, service and EnvironmentFile
 # are kept — re-add the responder with `factory queue
 # respond-install`.
-# arguments: none — extra arguments are ignored
+# arguments: ignored — extra arguments are never seen
 # flags: --repo owner/repo --dir path — point at another repo or
 #   checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR
 #   overrides)
@@ -340,3 +373,24 @@
 # env: QUEUE_REPO, QUEUE_REPO_DIR
 # example: factory queue respond-uninstall
 # @cmd:respond-uninstall-end
+
+# @cmd:rollup-begin
+# usage: factory queue rollup
+#
+# Weekly cost rollup over the per-session cost log (#291 format in
+# costs.jsonl): per-repo token spend and duration for the last 7
+# days with a trend against the week before (up/down/flat —
+# directional, trend not accounting), plus the timeout-killed
+# sessions with their spend where tokens are known. Tolerant read:
+# malformed or undated lines are skipped and reported, sessions
+# without token data degrade to n/a and trend on duration or session
+# counts, a missing or empty log prints quietly. Read-only — it
+# never re-parses session transcripts and changes no drain behavior.
+# arguments: rejected — any argument is refused
+# flags: --repo owner/repo --dir path — point at another repo or
+#   checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR
+#   overrides)
+# env: QUEUE_COST_FILE — override the cost log path (default
+#   <state root>/costs.jsonl)
+# example: factory queue rollup
+# @cmd:rollup-end

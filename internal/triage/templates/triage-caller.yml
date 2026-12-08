@@ -1,0 +1,25 @@
+name: triage
+
+on:
+  schedule:
+    - cron: "0 13 * * 1" # Monday 13:00 UTC = 08:00 Montréal
+  workflow_dispatch:
+    inputs:
+      act:
+        description: "Apply the session actions (1) or dry run (0); the weekly cron leaves it unset, which applies"
+        required: false
+        default: "0"
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  triage:
+    uses: mlhamel/factory/.github/workflows/triage-reusable.yml@master
+    with:
+      act: ${{ inputs.act }}
+    secrets:
+      FACTORY_GITHUB_APP_ID: ${{ secrets.FACTORY_GITHUB_APP_ID }}
+      FACTORY_GITHUB_APP_KEY: ${{ secrets.FACTORY_GITHUB_APP_KEY }}
+      OLLAMA_API_KEY: ${{ secrets.OLLAMA_API_KEY }}

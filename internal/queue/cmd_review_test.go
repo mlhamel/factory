@@ -18,11 +18,11 @@ func TestReviewManualLaunchesSession(t *testing.T) {
 	if strings.Contains(out, "warning: PR #99 is not an open queue PR") {
 		t.Fatalf("an in-queue manual review must not warn, got:\n%s", out)
 	}
-	if !containsLine(out, "queue: manual review of PR #99 — reprocessing every human input") {
+	if !containsWholeLine(out, "queue: manual review of PR #99 — reprocessing every human input") {
 		t.Fatalf("the manual review does not announce itself:\n%s", out)
 	}
-	if !strings.Contains(out, "queue: review session for PR #99 — log: ") {
-		t.Fatalf("the manual review does not start a session, got:\n%s", out)
+	if !containsFragment(out, "queue: review session for PR #99 — log: ") {
+		t.Fatalf("the manual review does not start a session, want fragment %q, got:\n%s", "queue: review session for PR #99 — log: ", out)
 	}
 	sessionLog := reviewSessionRan(t, e)
 	if !strings.Contains(sessionLog, "[2026-12-01T10:00:00Z] review thread comment id=111 by alice (file src/a.sh:12)") {
@@ -52,7 +52,7 @@ func TestReviewWarnsAboutNonQueuePR(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Review: %v\n%s", err, out)
 	}
-	if !containsLine(out, "queue: warning: PR #99 is not an open queue PR right now — processing anyway") {
+	if !containsWholeLine(out, "queue: warning: PR #99 is not an open queue PR right now — processing anyway") {
 		t.Fatalf("the manual review does not warn about a non-queue PR:\n%s", out)
 	}
 	sessionLog := reviewSessionRan(t, e)
@@ -74,7 +74,7 @@ func TestReviewNothingToDoWithoutInput(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Review: %v\n%s", err, out)
 	}
-	if !containsLine(out, "queue: no human review input on PR #99 — nothing to do") {
+	if !containsWholeLine(out, "queue: no human review input on PR #99 — nothing to do") {
 		t.Fatalf("empty input is a clean nothing-to-do, got:\n%s", out)
 	}
 	if strings.Contains(out, "warning: PR #99 is not an open queue PR") {
@@ -82,6 +82,31 @@ func TestReviewNothingToDoWithoutInput(t *testing.T) {
 	}
 	reviewNoSession(t, e)
 	reviewStateAbsent(t, e.ReviewStateFile)
+}
+
+func TestReviewWarnsWhenModelUnset(t *testing.T) {
+	t.Setenv("GIT_STUB_URL", "git@github.com:mlhamel/factory.git")
+	e, _ := reviewRunSetup(t)
+	out, err := Review(e, []string{"99"})
+	if err != nil {
+		t.Fatalf("Review: %v\n%s", err, out)
+	}
+	if n := strings.Count(out, "QUEUE_MODEL is unset"); n != 1 {
+		t.Fatalf("want the unset-model warning exactly once, got %d:\n%s", n, out)
+	}
+}
+
+func TestReviewQuietWhenModelSet(t *testing.T) {
+	t.Setenv("GIT_STUB_URL", "git@github.com:mlhamel/factory.git")
+	e, _ := reviewRunSetup(t)
+	e.Model = "test-model"
+	out, err := Review(e, []string{"99"})
+	if err != nil {
+		t.Fatalf("Review: %v\n%s", err, out)
+	}
+	if strings.Contains(out, "QUEUE_MODEL is unset") {
+		t.Fatalf("a set QUEUE_MODEL must not warn:\n%s", out)
+	}
 }
 
 func TestReviewDiesOnNonNumericArg(t *testing.T) {
@@ -112,7 +137,7 @@ func TestReviewSkipsWhenDrainLocked(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Review: %v\n%s", err, out)
 	}
-	if !containsLine(out, "queue: another drain is running — skipping this review") {
+	if !containsWholeLine(out, "queue: another drain is running — skipping this review") {
 		t.Fatalf("a locked review must skip, got:\n%s", out)
 	}
 	if strings.Contains(out, "manual review") {
@@ -129,7 +154,7 @@ func TestReviewSkipsWhenCheckoutNotSynced(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Review: %v\n%s", err, out)
 	}
-	if !containsLine(out, "queue: checkout not ready — skipping this review") {
+	if !containsWholeLine(out, "queue: checkout not ready — skipping this review") {
 		t.Fatalf("an unsynced checkout must skip the review, got:\n%s", out)
 	}
 	if strings.Contains(out, "manual review") {

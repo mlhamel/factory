@@ -3,6 +3,7 @@ package triage
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -19,9 +20,9 @@ const (
 	triageRefusalCap = 10
 )
 
-var triageActLabels = map[string]bool{"duplicate": true, "invalid": true, "P1": true, "P2": true, "P3": true}
+var triageActLabels = map[string]bool{"duplicate": true, "invalid": true, "wontfix": true, "P1": true, "P2": true, "P3": true}
 
-var triageCloseLabels = map[string]bool{"duplicate": true, "invalid": true}
+var triageCloseLabels = map[string]bool{"duplicate": true, "invalid": true, "wontfix": true}
 
 var triagePriorityLabels = map[string]bool{"P1": true, "P2": true, "P3": true}
 
@@ -64,7 +65,7 @@ func triageTruncate(s, suffix string) string {
 	return string(runes[:triageBodyCap-len([]rune(suffix))]) + suffix
 }
 
-func parseTriageActions(s string, pile map[int]bool) ([]triageAction, []triageRefusal) {
+func parseTriageActions(s string, pile map[int][]string) ([]triageAction, []triageRefusal) {
 	var ok []triageAction
 	var refused []triageRefusal
 	priority := map[int]string{}
@@ -101,17 +102,17 @@ func parseTriageActions(s string, pile map[int]bool) ([]triageAction, []triageRe
 	return ok, refused
 }
 
-func validateTriageAction(a triageAction, pile map[int]bool) error {
+func validateTriageAction(a triageAction, pile map[int][]string) error {
 	if a.Issue == 0 {
 		return fmt.Errorf("action needs an issue number")
 	}
-	if !pile[a.Issue] {
+	if _, ok := pile[a.Issue]; !ok {
 		return fmt.Errorf("#%d is not on the triage pile", a.Issue)
 	}
 	switch a.Action {
 	case "label":
 		if !triageActLabels[a.Label] {
-			return fmt.Errorf("label %q is not allowed — only duplicate, invalid or a priority P1/P2/P3", a.Label)
+			return fmt.Errorf("label %q is not allowed — only duplicate, invalid, wontfix or a priority P1/P2/P3", a.Label)
 		}
 	case "comment":
 		if strings.TrimSpace(a.Body) == "" {
@@ -132,7 +133,7 @@ func validateTriageAction(a triageAction, pile map[int]bool) error {
 		}
 	case "close":
 		if !triageCloseLabels[a.Label] {
-			return fmt.Errorf("a close runs as duplicate or invalid only, got %q", a.Label)
+			return fmt.Errorf("a close runs as duplicate, invalid or wontfix only, got %q", a.Label)
 		}
 		if strings.TrimSpace(a.Body) == "" {
 			return fmt.Errorf("a close needs a one-line explanation")
@@ -170,26 +171,42 @@ func proposeTriageAction(a triageAction) string {
 	return a.Action
 }
 
-func applyTriageActions(e *queue.Env, repo string, actions []triageAction) ([]string, error) {
+func applyTriageActions(e *queue.Env, repo string, actions []triageAction, pile map[int][]string) ([]string, error) {
 	applied := make([]string, 0, len(actions))
 	for _, a := range actions {
-		line, err := applyTriageAction(e, repo, a)
+		line, err := applyTriageAction(e, repo, a, pile)
 		if err != nil {
 			return applied, err
 		}
 		applied = append(applied, line)
+		if e.Progress != nil {
+			_, _ = io.WriteString(e.Progress, "triage: applied "+line+"\n")
+		}
 	}
 	return applied, nil
 }
 
-func applyTriageAction(e *queue.Env, repo string, a triageAction) (string, error) {
+func applyTriageAction(e *queue.Env, repo string, a triageAction, pile map[int][]string) (string, error) {
 	n := strconv.Itoa(a.Issue)
 	switch a.Action {
 	case "label":
-		if _, err := queue.GhApp(e, "issue", "edit", n, "--repo", repo, "--add-label", a.Label); err != nil {
+		appliedLine := fmt.Sprintf("#%d — labeled `%s`", a.Issue, a.Label)
+		var removes []string
+		if triagePriorityLabels[a.Label] {
+			cleared := []string{fmt.Sprintf("`%s` cleared", e.Labels.Triage)}
+			removes = append(removes, e.Labels.Triage)
+			for _, l := range pile[a.Issue] {
+				if l != a.Label && triagePriorityLabels[l] {
+					removes = append(removes, l)
+					cleared = append(cleared, fmt.Sprintf("`%s` cleared", l))
+				}
+			}
+			appliedLine = fmt.Sprintf("#%d — labeled `%s`, %s", a.Issue, a.Label, strings.Join(cleared, ", "))
+		}
+		if err := queue.RelabelIssue(e, repo, n, a.Label, removes...); err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("#%d — labeled `%s`", a.Issue, a.Label), nil
+		return appliedLine, nil
 	case "comment":
 		p, err := writeTriageBody(e, fmt.Sprintf("comment-%d.md", a.Issue), a.Body)
 		if err != nil {
@@ -228,7 +245,7 @@ func applyTriageAction(e *queue.Env, repo string, a triageAction) (string, error
 		if _, err := queue.GhApp(e, "issue", "comment", n, "--repo", repo, "--body-file", p); err != nil {
 			return "", err
 		}
-		if _, err := queue.GhApp(e, "issue", "close", n, "--repo", repo, "--reason", "not_planned"); err != nil {
+		if _, err := queue.GhApp(e, "issue", "close", n, "--repo", repo, "--reason", "not planned"); err != nil {
 			return "", err
 		}
 		return fmt.Sprintf("#%d — closed as `%s` (not planned)", a.Issue, a.Label), nil
@@ -288,22 +305,30 @@ func triageNumberFromURL(out string) int {
 	return n
 }
 
-func triageDigestComment(digest string, act bool, actions []triageAction, applied []string,
+func triageDigestComment(digest string, burn string, act bool, actions []triageAction, applied []string,
 	refused []triageRefusal, execErr error) string {
 	var b strings.Builder
 	b.WriteString(triageTruncate(strings.TrimSpace(digest), " …[capped]"))
 	b.WriteString("\n\n---\n\n")
+	if burn != "" {
+		b.WriteString(burn)
+		b.WriteString("\n---\n\n")
+	}
 	b.WriteString(triageActionsSection(act, actions, applied, refused, execErr, triageRefusalCap))
 	return b.String()
 }
 
-func triageRunSummary(digest string, act bool, actions []triageAction, applied []string,
+func triageRunSummary(digest string, burn string, act bool, actions []triageAction, applied []string,
 	refused []triageRefusal, execErr error) string {
 	var b strings.Builder
 	if act {
 		fmt.Fprintf(&b, "## Triage digest — %d action(s) applied\n\n", len(applied))
 	} else {
 		fmt.Fprintf(&b, "## Triage digest — dry run, %d action(s) proposed\n\n", len(actions))
+	}
+	if burn != "" {
+		b.WriteString(burn)
+		b.WriteString("\n---\n\n")
 	}
 	b.WriteString(triageActionsSection(act, actions, applied, refused, execErr, len(refused)))
 	b.WriteString("\n---\n\n")

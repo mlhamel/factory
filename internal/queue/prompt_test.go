@@ -48,6 +48,53 @@ func TestBuildPromptGolden(t *testing.T) {
 	}
 }
 
+func TestBuildPromptFilingBar(t *testing.T) {
+	env := &Env{Labels: Labels{Ready: "r-ready", Working: "q-working", Done: "q-done", NeedsHuman: "q-human", Triage: "zz-triage"}}
+	got := buildPrompt(env, "acme/widgets", "7", "the issue body")
+
+	want := []string{
+		// One combined cap across discovery + reflection + PO review.
+		"Filing a new GitHub issue is the exception, never the default",
+		"at most 2 new issues — discovery + reflection + PO review combined",
+		"All three draw from one budget: at most 2 new issues per session, total",
+		// The filing bar's three prongs.
+		"the finding blocks the current work",
+		"a bug with a reproduction (steps to reproduce, observed vs expected behavior)",
+		"the human explicitly asked for it to be filed",
+		// Non-filed findings never vanish: the PR body Observations section.
+		"it goes to the Observations section of the pull request body, one line each stating what it is and why it was not filed",
+		"a single None. line keeps the section auditable",
+		"The PR body carries an Observations section",
+		// Sub-issues are decomposition (#270), not observations; no relabel escape hatch.
+		"Split sub-issues do not count toward the combined cap",
+		"an observation is never relabeled as a split sub-issue to evade the cap",
+		// In doubt, do not file: Observations route.
+		"If in doubt whether it meets the bar, do not file it",
+	}
+	for _, w := range want {
+		if !strings.Contains(got, w) {
+			t.Errorf("prompt missing %q", w)
+		}
+	}
+	forbidden := []string{
+		// The removed per-mechanism caps must not come back ("at most 3
+		// bullets" is a kept list limit, not a filing cap).
+		"at most 3 new issues",
+		"at most 3 issues",
+		"3 reflection issues",
+		"3 PO-review issues",
+		"3 discovery issues",
+	}
+	for _, f := range forbidden {
+		if strings.Contains(got, f) {
+			t.Errorf("prompt regressed to a removed per-mechanism cap: %q", f)
+		}
+	}
+	if strings.Contains(got, "{{") {
+		t.Errorf("prompt still carries an unresolved placeholder: %q", got[strings.Index(got, "{{"):strings.Index(got, "{{")+20])
+	}
+}
+
 func TestBuildPromptReflection(t *testing.T) {
 	env := &Env{Labels: Labels{Ready: "r-ready", Working: "q-working", Done: "q-done", NeedsHuman: "q-human", Triage: "zz-triage"}}
 	got := buildPrompt(env, "acme/widgets", "7", "the issue body")
@@ -69,12 +116,15 @@ func TestBuildPromptReflection(t *testing.T) {
 		// Discovery vs reflection: distinct, never double-filed.
 		"Discovery (above) stays the rule for real bugs and broken invariants found during the work",
 		"file it once — as a discovery issue — and do not list it as friction too",
-		// Actionable friction becomes a triage-labeled agent-task issue with a concrete invocation.
+		// Friction goes to Observations by default, not to new issues.
+		"friction alone does not clear the filing bar",
+		// Only bar-clearing friction files, under the one session-wide budget.
+		"When a friction item also blocks the work or is a bug with a reproduction (or the human explicitly asked)",
+		"and the session-wide budget still has room",
 		"gh-app-token gh issue create --repo acme/widgets --label zz-triage",
 		"using the agent-task template like a discovery issue",
 		"the observed friction, the concrete cost, and the concrete improvement",
-		// Cap, search-first, no duplicates, triage owns the labels.
-		"at most 3 reflection issues per pull request",
+		// Search-first, no duplicates, triage owns the labels.
 		"Search the open issues first and link an existing issue from the summary instead of creating a duplicate",
 		"carry only zz-triage and are never labeled agent-ready",
 		// Reflection never blocks the label swap.
@@ -89,12 +139,12 @@ func TestBuildPromptReflection(t *testing.T) {
 		t.Errorf("prompt still carries an unresolved placeholder: %q", got[strings.Index(got, "{{"):strings.Index(got, "{{")+20])
 	}
 
-	// The ONE summary comment gains the reflection section and waits for the issues to exist.
-	if !strings.Contains(got, "a reflection section — the went-well and friction lists from the self-reflection pass, with links to the friction issues you filed") {
+	// The ONE summary comment carries the reflection section and waits for the issues to exist.
+	if !strings.Contains(got, "a reflection section — the went-well and friction lists from the self-reflection pass, plus links to any issues you filed") {
 		t.Errorf("summary comment rule lacks the reflection section")
 	}
-	if !strings.Contains(got, "Post the ONE summary comment only after the reflection and PO-review issues exist, so the links resolve") {
-		t.Errorf("summary comment rule must be posted after the reflection and PO-review issues exist")
+	if !strings.Contains(got, "When this session filed issues, post the ONE summary comment only after those issues exist, so the links resolve") {
+		t.Errorf("summary comment rule must be posted after the filed issues exist")
 	}
 }
 
@@ -115,17 +165,29 @@ func TestBuildPromptPOReview(t *testing.T) {
 		"Keep a passed-on list while you work",
 		"Every feature the issue puts out of scope and every adjacent idea you notice but set aside",
 		"out of scope / too big / needs a human decision / conflicts with the goal",
-		// Judged against the repo's own goal, never a hardcoded factory goal.
-		"the goal of the repo you are working in as its README + AGENTS.md state it",
+		// Judged against the repo's own goal: explicit goal statement
+		// first, README + AGENTS.md inference as fallback, never hardcoded.
+		"Read the repo's explicit goal statement first",
+		"a ## Goal section (one or two sentences) in its AGENTS.md",
+		"a one-line Goal: near the top of its README.md",
+		"fall back to inferring the goal from that repo's README + AGENTS.md",
 		"factory's goal for factory, the game's goal for second-velocity",
 		"never a hardcoded factory goal",
-		// Makes sense: triage-labeled agent-task issue, PO-review origin, goal-fit line, dedup, cap.
-		"file a new issue in the same repo from the agent-task template",
+		"no central goal list: the goal stays owned by the repo",
+		// Makes sense: Observations is the default route; an issue only on
+		// bar + budget, triage-labeled, PO-review origin, dedup kept.
+		"it still does not become an issue by default",
+		"it goes to the Observations section of the pull request body as one line",
+		"what it is, why it fits the goal, and why it was not filed",
+		"Only when it also clears the filing bar above AND the session-wide budget",
+		"does it become an issue in the same repo from the agent-task template",
 		"WITH zz-triage and no other label",
 		"marked as coming from the PO review of #7",
 		"one line: what it is + why it fits the goal",
 		"Search the open issues first and link an existing issue from the summary comment instead of filing a duplicate",
-		"at most 3 PO-review issues per task",
+		// The one budget: at most 2 new issues per session across all three lenses.
+		"at most 2 new issues still has room",
+		"All three draw from one budget: at most 2 new issues per session, total",
 		// Doesn't make sense: dropped, reason kept in the summary.
 		"Doesn't make sense",
 		"record its one-line reason in the summary comment's PO section",
@@ -140,7 +202,7 @@ func TestBuildPromptPOReview(t *testing.T) {
 		// Never blocks the PR or the label swap.
 		"never blocks the q-working → q-done swap or the PR",
 		// The summary carries the PO section too.
-		"a PO section — the dropped ideas with their one-line reasons, links to the PO-review issues you filed, and the goal-fit note on the pull request",
+		"a PO section — the dropped ideas with their one-line reasons, links to any PO-review issues you filed, and the goal-fit note on the pull request",
 	}
 	for _, w := range want {
 		if !strings.Contains(got, w) {
@@ -189,6 +251,10 @@ func TestBuildPromptSplitFirst(t *testing.T) {
 		// Splitting procedure.
 		"split first and do no other work this session",
 		"no pull request on the parent",
+		// Sub-issues are decomposition (#270), not observations: outside the
+		// filing cap, and never a label used to dodge it.
+		"Sub-issues are the parent task decomposed into trackable work (#270), not observations: they do not draw from the session-wide filing cap",
+		"an observation is never relabeled as a sub-issue to evade it",
 		// Sub-issues from the agent-task template, in the same repo.
 		"agent-task template",
 		".github/ISSUE_TEMPLATE/agent-task.md",
@@ -236,4 +302,144 @@ func TestBuildPromptSplitFirst(t *testing.T) {
 	if strings.Contains(got, "{{") {
 		t.Errorf("prompt still carries an unresolved placeholder: %q", got[strings.Index(got, "{{"):strings.Index(got, "{{")+20])
 	}
+}
+
+func TestBuildPromptClarificationPreflight(t *testing.T) {
+	env := &Env{Labels: Labels{Ready: "r-ready", Working: "q-working", Done: "q-done", NeedsHuman: "q-human", Triage: "zz-triage"}}
+	got := buildPrompt(env, "acme/widgets", "7", "the issue body")
+
+	preflight := strings.Index(got, "Clarification pre-flight")
+	splitCheck := strings.Index(got, "Split check first")
+	branch := strings.Index(got, "dated topic branch")
+	if preflight < 0 || splitCheck < 0 || branch < 0 {
+		t.Fatalf("pre-flight rules missing (pre-flight %d, split check %d, branch %d)", preflight, splitCheck, branch)
+	}
+	// The pre-flight is the first act at pickup: before the split check,
+	// before any branch, before any work.
+	if !(preflight < splitCheck && splitCheck < branch) {
+		t.Fatalf("clarification pre-flight must come before the split check (pre-flight %d, split check %d, branch %d)", preflight, splitCheck, branch)
+	}
+
+	want := []string{
+		// It reads the issue body AND the comment threads at pickup.
+		"Read the issue body and all its comment threads",
+		// Ambiguity criteria are documented, not vibes.
+		"unclear requirements",
+		"missing or vague acceptance criteria",
+		"contradictory requirements",
+		"undefined scope",
+		"missing blocking context",
+		// Only what blocks the work; a cap, and sane defaults over questions.
+		"Ask only what blocks the work",
+		"at most a few questions per issue",
+		"assume it, state it in the summary",
+		// Clear issues pass in silence.
+		"no comment, no noise",
+		// Fold-back: answers live in the body, byte discipline, one note comment.
+		"fold them back into the issue body, the source of truth",
+		"head -c -1",
+		"--body-file",
+		"never --body with command substitution",
+		"## Clarifications",
+		"Post ONE short comment noting the folded resolution",
+		"re-run the ambiguity check on the folded body",
+		// Asking: #104's format, exact markers, needs-human semantics.
+		"ONE comment starting **Question for the human:**",
+		"options (A/B, with what each implies) where possible",
+		"gh-app-token gh issue edit 7 --remove-label q-working --add-label q-human",
+		"link it instead of re-asking",
+		"No branch, no planning, no PR, no split until the answers land",
+		// Answers revealing parts reuse #270's split mechanism.
+		"Answers reveal distinct parts",
+		"agent-task template",
+		"blocked by #N",
+	}
+	for _, w := range want {
+		if !strings.Contains(got, w) {
+			t.Errorf("prompt missing %q", w)
+		}
+	}
+	if strings.Contains(got, "{{") {
+		t.Errorf("prompt still carries an unresolved placeholder: %q", got[strings.Index(got, "{{"):strings.Index(got, "{{")+20])
+	}
+}
+
+func TestBuildPromptBodyVerifyGuards(t *testing.T) {
+	env := &Env{Labels: defaultLabels}
+	got := buildPrompt(env, "acme/widgets", "7", "the issue body")
+
+	want := []string{
+		// The round-trip runs from the checkout or passes -R explicitly:
+		// outside it gh resolves no repo and the capture comes back empty.
+		"Run this round-trip's gh-app-token calls from the repo checkout, or pass -R acme/widgets",
+		"the capture comes back empty",
+		// Empty and failed captures must never compare as equal: exit
+		// status before cmp, non-empty staged file first.
+		"run the verify under set -e (or chain the capture with &&) so a failing gh never reaches cmp",
+		"assert [ -s <staged-file> ] first",
+		"a zero-byte staged file is a failed capture, not a match",
+		"an empty capture is a failed run to redo",
+		// The already-documented distinctions stay: jq terminator vs drift,
+		// no --body command substitution.
+		"the one-byte EOF difference against a raw capture is jq's terminator and not drift",
+		"never --body with command substitution",
+	}
+	for _, w := range want {
+		if !strings.Contains(got, w) {
+			t.Errorf("prompt missing %q", w)
+		}
+	}
+}
+
+func TestBuildPromptTimingMethodology(t *testing.T) {
+	env := &Env{Labels: Labels{Ready: "r-ready", Working: "q-working", Done: "q-done", NeedsHuman: "q-human", Triage: "zz-triage"}}
+	got := buildPrompt(env, "acme/widgets", "7", "the issue body")
+
+	// The rule sits with the test-subset rule, before the body-checkbox work.
+	subset := strings.Index(got, "documented test subset")
+	timing := strings.Index(got, "measure timings or counts")
+	checkbox := strings.Index(got, "acceptance-criteria checkboxes")
+	if subset < 0 || timing < 0 || checkbox < 0 || !(subset < timing && timing < checkbox) {
+		t.Fatalf("timing-methodology rule must sit between the test-subset rule and the checkbox rule (subset %d, timing %d, checkbox %d)", subset, timing, checkbox)
+	}
+
+	want := []string{
+		// The method is named, not left to the agent.
+		"the method must be named in the prompt or issue, not left to the agent",
+		// Portable techniques, named per the #282 fix.
+		"bash SECONDS arithmetic around the run",
+		"Finished 'test' profile",
+		"suite counts via grep -c",
+		"-- --list",
+		// /usr/bin/time explicitly avoided, with the observed failure mode.
+		"Never rely on /usr/bin/time",
+		"absent on the drainer host (invocation exits 127)",
+		// An unnamed method falls back to the portable ones, surfacing the choice.
+		"fall back to these portable ones",
+	}
+	for _, w := range want {
+		if !strings.Contains(got, w) {
+			t.Errorf("prompt missing %q", w)
+		}
+	}
+}
+
+// TestPromptTemplateHasNoBacktick only catches a backtick that still parses;
+// one that breaks the raw string stops this package from compiling, which is
+// why internal/queue/promptguard parses prompt.go from its own package.
+func TestPromptTemplateHasNoBacktick(t *testing.T) {
+	idx := strings.IndexByte(promptTemplate, '`')
+	if idx < 0 {
+		return
+	}
+	line := 1 + strings.Count(promptTemplate[:idx], "\n")
+	start := idx - 40
+	if start < 0 {
+		start = 0
+	}
+	end := idx + 40
+	if end > len(promptTemplate) {
+		end = len(promptTemplate)
+	}
+	t.Fatalf("promptTemplate contains a backtick at byte %d (template line %d, context %q): it is a Go raw string, so one backtick terminates it and leaves prompt.go unparseable — remove the backtick and its surrounding inline-code spans (see internal/queue/promptguard)", idx, line, promptTemplate[start:end])
 }

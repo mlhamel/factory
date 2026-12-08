@@ -1,0 +1,102 @@
+package queue
+
+import (
+	"fmt"
+	"io"
+	"strings"
+	"sync"
+	"time"
+)
+
+// vtrace is the live stderr tracer behind `factory queue -v`: each
+// step with its elapsed time, every gh invocation with args, outcome
+// and duration, disk reads, and an end summary. A nil *vtrace is a
+// no-op, so call sites never branch: the methods only start the
+// package-internal verbs (status, list).
+type vtrace struct {
+	w     io.Writer
+	verb  string
+	start time.Time
+	// mu serializes counters and trace lines: list renders its rows
+	// from a bounded errgroup pool, so several goroutines can arrive
+	// at one vtrace concurrently.
+	mu    sync.Mutex
+	steps int
+	gh    int
+	disks int
+}
+
+// startTrace arms the tracer for one verb call — nil unless
+// --verbose was given and a stderr writer is wired. The previous
+// tracer is always dropped first: a reused Env must not carry a
+// stale tracer into a quiet run.
+func (e *Env) startTrace(verb string) *vtrace {
+	e.trace = nil
+	if !e.Verbose || e.TraceOut == nil {
+		return nil
+	}
+	t := &vtrace{w: e.TraceOut, verb: verb, start: time.Now()}
+	fmt.Fprintf(t.w, "queue: %s: verbose\n", verb)
+	e.trace = t
+	return t
+}
+
+// done closes one named step, printing its elapsed time.
+func (t *vtrace) done(name string, started time.Time) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.steps++
+	fmt.Fprintf(t.w, "queue: %s: %s done in %s\n", t.verb, name, elapsedText(time.Since(started)))
+}
+
+// gh logs one gh invocation: joined args, outcome, duration.
+func (t *vtrace) ghLog(args []string, started time.Time, err error) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.gh++
+	outcome := "ok"
+	if err != nil {
+		outcome = "error"
+	}
+	fmt.Fprintf(t.w, "queue: %s: gh %s — %s in %s\n",
+		t.verb, strings.Join(args, " "), outcome, elapsedText(time.Since(started)))
+}
+
+// disk logs one disk read or write; grouped readers pass the count
+// in the detail text, e.g. "3 session logs in /logs".
+func (t *vtrace) disk(detail string) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.disks++
+	fmt.Fprintf(t.w, "queue: %s: disk read %s\n", t.verb, detail)
+}
+
+// summary prints the end-of-run counts line.
+func (t *vtrace) summary() {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	fmt.Fprintf(t.w, "queue: %s: done — %d steps · %d gh calls · %d disk ops · %s total\n",
+		t.verb, t.steps, t.gh, t.disks, elapsedText(time.Since(t.start)))
+}
+
+func elapsedText(d time.Duration) string {
+	if d < time.Millisecond {
+		return "<1ms"
+	}
+	if d < 10*time.Millisecond {
+		return fmt.Sprintf("%.1fms", float64(d)/float64(time.Millisecond))
+	}
+	return d.Round(time.Millisecond).String()
+}

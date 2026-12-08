@@ -160,7 +160,7 @@ func reapStaleIssues(e *Env, repo, mode string) string {
 }
 
 func reapIssue(e *Env, repo, n, evidence string) bool {
-	if _, err := GhApp(e, "issue", "edit", n, "--repo", repo, "--remove-label", e.Labels.Working, "--add-label", e.Labels.NeedsHuman); err != nil {
+	if err := RelabelIssue(e, repo, n, e.Labels.NeedsHuman, e.Labels.Working); err != nil {
 		return false
 	}
 	_, err := GhApp(e, "issue", "comment", n, "--repo", repo, "--body", fmt.Sprintf("Queue drainer reap: session gone, %s — retry with factory queue resume %s (or relabel `%s`)", evidence, n, e.Labels.Ready))

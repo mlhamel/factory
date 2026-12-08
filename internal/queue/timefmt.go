@@ -1,11 +1,14 @@
 package queue
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -43,14 +46,79 @@ func isoToDisplay(iso string) string {
 }
 
 func newestLogInDir(e *Env, n string) string {
-	matches, _ := filepath.Glob(filepath.Join(e.LogDir, "issue-"+n+"-*.log"))
-	best := ""
-	for _, f := range matches {
-		if info, err := os.Stat(f); err == nil && info.Mode().IsRegular() {
-			best = f
+	if e.LogDir == "" {
+		pattern := "issue-" + n + "-*.log"
+		matches, _ := filepath.Glob(pattern)
+		best := ""
+		for _, f := range matches {
+			if info, err := os.Stat(f); err == nil && info.Mode().IsRegular() {
+				best = f
+			}
 		}
+		e.trace.disk(fmt.Sprintf("%d logs matching %s", len(matches), pattern))
+		return best
 	}
-	return best
+	idx := e.logIndex()
+	idx.build(e)
+	num, err := strconv.Atoi(strings.TrimSpace(n))
+	if err != nil {
+		return ""
+	}
+	return idx.best[num]
+}
+
+// logIndex caches one ReadDir pass over LogDir: per issue number, the
+// lexically-last statable session log — exactly what the per-issue
+// glob used to pick, without one directory scan per row.
+type logIndex struct {
+	once sync.Once
+	best map[int]string
+}
+
+func (e *Env) logIndex() *logIndex {
+	e.logIdxOnce.Do(func() { e.logIdx = &logIndex{} })
+	return e.logIdx
+}
+
+func (li *logIndex) build(e *Env) {
+	li.once.Do(func() {
+		li.best = map[int]string{}
+		if e.LogDir == "" {
+			return
+		}
+		buckets := map[int][]string{}
+		entries, _ := os.ReadDir(e.LogDir)
+		for _, ent := range entries {
+			name := ent.Name()
+			if !strings.HasSuffix(name, ".log") {
+				continue
+			}
+			if num, ok := logIssueNumber(name); ok {
+				buckets[num] = append(buckets[num], name)
+			}
+		}
+		for num, names := range buckets {
+			for i := len(names) - 1; i >= 0; i-- {
+				path := filepath.Join(e.LogDir, names[i])
+				if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+					li.best[num] = path
+					break
+				}
+			}
+		}
+		e.trace.disk(fmt.Sprintf("%d session logs in %s", len(li.best), e.LogDir))
+	})
+}
+
+var logNameRe = regexp.MustCompile(`^issue-([0-9]+)-`)
+
+func logIssueNumber(name string) (int, bool) {
+	m := logNameRe.FindStringSubmatch(name)
+	if m == nil {
+		return 0, false
+	}
+	n, err := strconv.Atoi(m[1])
+	return n, err == nil
 }
 
 var sessionStampRe = regexp.MustCompile(`^issue-[0-9]+-([0-9]{8}-[0-9]{6})`)

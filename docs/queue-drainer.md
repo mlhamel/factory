@@ -143,9 +143,14 @@ loginctl enable-linger <user>` — the install prints the reminder).
    the SHA seen at fetch time — a branch that moved underneath fails
    the push instead of being clobbered. Branches of issues still
    `agent-working` are left alone and PRs that link no issue are
-   skipped. A rebase that hits conflicts aborts, relabels the issue
-   `needs-human`, and comments the conflicting files on the issue and
-   the PR. The sweep only warns and never fails the pass.
+   skipped. A rebase that hits conflicts aborts and comments the
+   conflicting files on the issue and the PR, and that is all: the
+   issue keeps `agent-done` so the next pass claims the PR and hands
+   it to the conflict session, which resolves, pushes and resumes the
+   review — only the conflict session's settle (its attempt budget
+   spent) can still park needs-human. The notice is posted once: while
+   the PR's newest comment is still the notice, a repeat sighting
+   stays silent. The sweep only warns and never fails the pass.
 4. Reap sweep: every `agent-working` issue is checked for signs of
    life — a session process running for it, or a session log touched
    inside the stale threshold. A claim with neither is relabeled
@@ -175,14 +180,33 @@ loginctl enable-linger <user>` — the install prints the reminder).
    drainer picked it up, then create the worktree. Empty queue: the
    pass ends. Issues left but no free slot: the pass says so and the
    next tick reclaims. A worktree that fails to set up blocks the
-   issue for a human instead of losing the claim.
+   issue for a human instead of losing the claim. The claim is
+   advisory, not a fence: the session's contract carries a claim
+   re-check that re-fetches the issue at claim and immediately
+   before its first commit, skipping or stripping duplicate work
+   (see `docs/agent-queue.md`, "Claim re-check").
 8. The agent sessions: one `opencode run --standalone --auto --archived`
    per claimed issue, run concurrently, each with its own
    detached worktree of the base branch as the working directory
    (`QUEUE_WORKTREE_DIR`, default
    `~/.local/share/factory/queue/<owner--repo>/worktrees/`) —
    the main checkout never leaves the base branch. The session gets the issue body
-   plus the drainer's contract (dated topic branch, plan first,
+   plus the drainer's contract, whose first act is the clarification
+   pre-flight (see `docs/agent-queue.md`, "Clarification pre-flight"):
+   read the body and all comment threads and judge ambiguity by
+   documented criteria — unclear requirements, missing or vague
+   acceptance criteria, contradictory requirements, undefined scope,
+   missing blocking context; ask only what blocks the work, as ONE
+   `**Question for the human:**` comment (#104 format) plus an
+   `agent-working` → `needs-human` relabel and stop; fold answered
+   questions back into the body (source of truth) with ONE resolution
+   comment; clear issues pass in silence; answers revealing distinct
+   parts trigger the split rules. The fold here is the fallback for
+   issues relabeled to `agent-ready` by hand; issues returned by
+   `factory queue resume` are folded at resume time (see "Resume a
+   blocked issue" below). After the pre-flight: the split
+   check (see `docs/agent-queue.md`, "Splitting large issues"), then
+   the dated topic branch, plan first,
    tests + linter, check off each acceptance criterion in the issue as
    it is implemented and verified, PR with `Closes #N`, then ONE comment on
    the issue carrying the PR URL and a short summary of the work —
@@ -191,19 +215,30 @@ loginctl enable-linger <user>` — the install prints the reminder).
    session runs a self-reflection pass: two lists, at most 3 bullets
    each — what went well and what the friction was (concrete place,
    concrete cost); a session with nothing to report says so in one
-   line. Each actionable friction item becomes a new issue — at most 3
-   per PR, `gh-app-token gh issue create --repo OWNER/NAME --label
-needs-triage` with the agent-task template, stating the friction,
-   its cost, and the improvement; search the open issues first, and an
-   item that qualifies as both a discovery and reflection counts as a
+   line. Filing is the exception, never the default: a whole session
+   files at most 2 new issues — discovery + reflection + PO review
+   combined — and only findings that clear the filing bar (the work
+   is blocked, it is a bug with a reproduction, or the human
+   explicitly asked). Everything else goes to the PR body's
+   `Observations` section, one line each stating what it is and why
+   it was not filed. A friction item that also clears the bar files
+   `gh-app-token gh issue create --repo OWNER/NAME --label needs-triage`
+   with the agent-task template, stating the friction, its cost, and
+   the improvement; search the open issues first, and an item that
+   qualifies as both a discovery and reflection counts as a
    discovery (filed once, never double-filed). The summary comment
-   gains a reflection section with links to the filed issues and is
-   posted only after those issues exist — the reflection never
-   delays swapping `agent-working` for `agent-done`. The same
+   gains a reflection section with the two lists plus links to any
+   filed issues and is posted only after those issues exist — the
+   reflection never delays swapping `agent-working` for
+   `agent-done`. The same
    wrap-up runs the PO review: the session's passed-on list (issue
    out-of-scope items + adjacent ideas) is triaged against the worked
-   repo's own goal (README + AGENTS.md) into at most 3
-   `needs-triage` backlog issues, with the dropped ideas and a short
+   repo's own goal — its explicit `## Goal`/`Goal:` statement first,
+   else the README + AGENTS.md inference — sensible items go to the
+   PR body's `Observations` section unless they also clear the
+   filing bar and the session-wide budget still has room; only then
+   do they file `needs-triage` backlog issues, with the dropped
+   ideas and a short
    goal-fit note recorded in the summary's PO section; it never
    blocks the PR or the label swap (`docs/agent-queue.md`, "PO
    review"). (If blocked,
@@ -332,8 +367,9 @@ pass looks at the open queue PRs (open PRs authored by the bot) for
 - conversation comments on the PR
   (`gh api repos/…/issues/<N>/comments`, paginated).
 
-Anything authored by the bot itself (`mlhamel-openhands-agent[bot]`,
-override with `QUEUE_BOT_USER`) is the agent's own chatter and
+Anything authored by the bot itself — any rendering of
+`QUEUE_BOT_USER` (default `mlhamel-factory-agent[bot]`): `app/…`,
+bare, or `[bot]`-suffixed — is the agent's own chatter and
 never triggers a run. A per-PR watermark — the timestamp of the newest
 processed comment, stored in
 `~/.local/share/factory/queue/<owner--repo>/review-state.json`
@@ -409,8 +445,30 @@ advance); the other finds nothing to do. Concretely:
 Review and signal launches dedupe through state files under
 `~/.local/share/factory/queue/<repo>/`: `review-state.json`
 (keyed by PR number) for review input, `conflicts-state.json` and
-`ci-state.json` (keyed `<pr>#:<headSha>`) so one head SHA gets at most
-one conflict or CI-fix launch.
+`ci-state.json` (keyed `<pr>#:<headSha>`). One head SHA gets one
+CI-fix launch and a bounded number of conflict launches: the
+conflicts watermark counts the attempts the head sha has spent
+(`<sha>@<k>`) — a session that exits clean but leaves the branch
+still conflicted is relaunched on a later pass until
+`QUEUE_CONFLICT_MAX_ATTEMPTS` (default 3) is spent, then the closing
+issue flips to needs-human and the sha never launches again; a new
+head sha re-arms fresh. The count only advances for PRs that close an
+issue — the settle records the attempts through the closing issue's
+task — so a conflicted PR without a closing issue keeps the older
+one-shot behavior (one session per head sha, no relaunch, no
+needs-human flip). Residual: a drainer crash between the claim and
+the settle leaves the raw `<sha>` watermark, which never relaunches —
+the next push on the branch re-arms it.
+
+The two launch kinds are not equally visible — a standing policy,
+confirmed in #326: a conflicts launch announces itself with a terse
+`queue: conflict: drainer is on it` PR comment and swaps the closing
+issue `agent-done` → `agent-working` (restored at settle, failure
+path included) — which also makes `rebaseOpenPrs` skip the branch
+while the session runs. Review and CI launches stay silent: their
+prompts forbid force-pushes, and reusing the announce for review
+sessions is speced but not accepted — its follow-up (#406) carries
+the label-churn tradeoff to the PO.
 
 The responder runs on the PC, like the drainer. Install it where the
 drainer is installed:
@@ -645,41 +703,82 @@ something else entirely (label missing). With a message it relabels
 `## Note for the retry (<UTC stamp>, operator)` section carrying the
 message to the END of the issue body — the body, not a comment: the
 retry session's prompt is built from the body, so a comment would go
-unseen. Without a message it only relabels and says so. Like every
-drainer verb the command is pure GitHub-side work: no drain lock, no
-worktree, no checkout — the flip takes effect when the next pass's
-claim sweep reads the label. Either way it leaves ONE audit comment on the
-issue ("relabeled `needs-human` → `agent-ready`; retry note appended
-to the body" / "no retry note (no message given)") and one
+unseen. Without a message it only relabels and says so.
+
+Before the relabel, resume also folds the comment thread: every
+answered clarification round — a `**Question for the human:**`
+comment plus the replies after it that the drainer did not author —
+becomes a `## Clarifications (folded from the comment thread)`
+section at the END of the issue body, every folded comment quoted
+with `>` so folded answers never read as instructions to the retry
+session. Unanswered questions stay on the thread — the retry session
+asks again — and a body that already carries the fold heading is not
+folded twice; if the issue blocks again later, fold any new rounds
+in by hand. A thread that cannot be read does not block the
+resume: the fold is skipped and everything else proceeds.
+
+Like every drainer verb the command is pure GitHub-side work: no
+drain lock, no worktree, no checkout — the flip takes effect when the
+next pass's claim sweep reads the label. Either way it leaves ONE
+audit comment on the issue ("relabeled `needs-human` →
+`agent-ready`; …", where the fold adds "folded the answered
+clarification Q&A into the body" after the relabel clause and a
+message adds "retry note appended to the body" — without one, "no
+retry note (no message given)") and one
 `issue-<N>-<stamp>-resume.log` next to the session logs.
-`--dry-run` prints the plan — what would be relabeled, what note
-would be appended — and writes nothing, not even a log file.
+`--dry-run` prints the plan — the fold preview (if any), what would
+be relabeled, what note would be appended — and writes nothing, not
+even a log file.
+
+For an issue parked by a clarification pre-flight question
+(`docs/agent-queue.md`, "Clarification pre-flight"), `factory queue
+resume` is how the answers return it to the queue: the fold happens
+at resume, so the next pickup's pre-flight re-runs on an
+already-folded body and passes in silence. Issues relabeled by hand
+skip the resume fold; for those the pickup-time pre-flight remains
+the fallback that folds answered rounds into the body before work
+starts.
 
 ## Knobs
 
-| Variable                                            | Default                                                                 | Meaning                                                                                                                 |
-| --------------------------------------------------- | ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `QUEUE_REPO`                                        | origin remote                                                           | `owner/repo` the queue lives in — its slug also names the per-repo state root and the systemd instance                  |
-| `QUEUE_REPO_DIR`                                    | this repo                                                               | checkout the agent works in                                                                                             |
-| `QUEUE_DEFAULT_BRANCH`                              | `master` (then `main`)                                                  | base branch for the checkout check, the worktrees and the rebase sweep                                                  |
-| `QUEUE_TIMEOUT_SECONDS`                             | `3600`                                                                  | cap on the agent session                                                                                                |
-| `QUEUE_MODEL`                                       | (opencode default)                                                      | `-m` passed to `opencode run`                                                                                           |
-| `QUEUE_LABEL_READY/WORKING/DONE/NEEDS_HUMAN/TRIAGE` | `agent-ready`/`agent-working`/`agent-done`/`needs-human`/`needs-triage` | queue labels; the first four all-or-nothing (a partial set falls back to the defaults), TRIAGE optional and independent |
-| `QUEUE_LOCK_FILE`                                   | `<state root>/queue.lock`                                               | the one-at-a-time pass lock                                                                                             |
-| `QUEUE_MAX_PARALLEL`                                | `2`                                                                     | max sessions per pass (`1` = the old serial behavior; invalid values fall back to 2)                                    |
-| `QUEUE_WORKTREE_DIR`                                | `<state root>/worktrees`                                                | detached per-slot worktrees the sessions run in (`slot-<n>/`)                                                           |
-| `QUEUE_LOG_DIR`                                     | `<state root>/logs`                                                     | per-issue session logs                                                                                                  |
-| `QUEUE_REVIEW_STATE_FILE`                           | `<state root>/review-state.json`                                        | per-PR watermark of the newest processed review comment                                                                 |
-| `QUEUE_CONFLICTS_STATE_FILE`                        | `<state root>/conflicts-state.json`                                     | per-PR+head-SHA watermark so one head gets one conflict-fix launch                                                      |
-| `QUEUE_CI_STATE_FILE`                               | `<state root>/ci-state.json`                                            | per-PR+head-SHA watermark so one head gets one CI-fix launch                                                            |
-| `QUEUE_SIGNALS`                                     | `conflicts,ci,reviews`                                                  | csv of signals `respond` reacts to, in tick order (unset/empty = all; an unknown token dies at startup)                 |
-| `QUEUE_WATCH_SECONDS`                               | `60`                                                                    | responder pass cadence in seconds; values under 10 fall back to 60 (the retired `QUEUE_REVIEW_WATCH_SECONDS` reads)     |
-| `QUEUE_BOT_USER`                                    | `mlhamel-openhands-agent[bot]`                                          | the login whose comments are never review input (shared default, not per-repo)                                          |
-| `QUEUE_GH_APP_TOKEN`                                | `~/.local/bin/gh-app-token`                                             | the App helper                                                                                                          |
-| `QUEUE_REAP_STALE_MINUTES`                          | `120`                                                                   | minutes of session-log silence (or claim-comment age) before a claim counts as stuck                                    |
+| Variable                                            | Default                                                                 | Meaning                                                                                                                                                   |
+| --------------------------------------------------- | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `QUEUE_REPO`                                        | origin remote                                                           | `owner/repo` the queue lives in — its slug also names the per-repo state root and the systemd instance                                                    |
+| `QUEUE_REPO_DIR`                                    | this repo                                                               | checkout the agent works in                                                                                                                               |
+| `QUEUE_DEFAULT_BRANCH`                              | `master` (then `main`)                                                  | base branch for the checkout check, the worktrees and the rebase sweep                                                                                    |
+| `QUEUE_TIMEOUT_SECONDS`                             | `3600`                                                                  | cap on the agent session                                                                                                                                  |
+| `QUEUE_MODEL`                                       | (opencode default)                                                      | `-m` passed to `opencode run`; cloud pinning when `OLLAMA_API_KEY` is set (see below)                                                                     |
+| `QUEUE_LABEL_READY/WORKING/DONE/NEEDS_HUMAN/TRIAGE` | `agent-ready`/`agent-working`/`agent-done`/`needs-human`/`needs-triage` | queue labels; the first four all-or-nothing (a partial set falls back to the defaults), TRIAGE optional and independent                                   |
+| `QUEUE_LOCK_FILE`                                   | `<state root>/queue.lock`                                               | the one-at-a-time pass lock                                                                                                                               |
+| `QUEUE_MAX_PARALLEL`                                | `2`                                                                     | max sessions per pass (`1` = the old serial behavior; invalid values fall back to 2)                                                                      |
+| `QUEUE_WORKTREE_DIR`                                | `<state root>/worktrees`                                                | detached per-slot worktrees the sessions run in (`slot-<n>/`)                                                                                             |
+| `QUEUE_LOG_DIR`                                     | `<state root>/logs`                                                     | per-issue session logs                                                                                                                                    |
+| `QUEUE_REVIEW_STATE_FILE`                           | `<state root>/review-state.json`                                        | per-PR watermark of the newest processed review comment                                                                                                   |
+| `QUEUE_CONFLICTS_STATE_FILE`                        | `<state root>/conflicts-state.json`                                     | per-PR+head-SHA watermark of the settled conflict attempts on each head                                                                                   |
+| `QUEUE_CONFLICT_MAX_ATTEMPTS`                       | `3`                                                                     | relaunch budget per conflicted head sha (unset, invalid or under 1 = 3); spent heads flip to needs-human; attempts count only for PRs that close an issue |
+| `QUEUE_CI_STATE_FILE`                               | `<state root>/ci-state.json`                                            | per-PR+head-SHA watermark so one head gets one CI-fix launch                                                                                              |
+| `QUEUE_SIGNALS`                                     | `conflicts,ci,reviews`                                                  | csv of signals `respond` reacts to, in tick order (unset/empty = all; an unknown token dies at startup)                                                   |
+| `QUEUE_WATCH_SECONDS`                               | `60`                                                                    | responder pass cadence in seconds; values under 10 fall back to 60 (the retired `QUEUE_REVIEW_WATCH_SECONDS` reads)                                       |
+| `QUEUE_BOT_USER`                                    | `mlhamel-factory-agent[bot]`                                            | the login whose renderings are never review input (`app/` prefix, bare or `[bot]` suffix all count; shared default, not per-repo)                         |
+| `QUEUE_GH_APP_TOKEN`                                | `~/.local/bin/gh-app-token`                                             | the App helper                                                                                                                                            |
+| `QUEUE_REAP_STALE_MINUTES`                          | `120`                                                                   | minutes of session-log silence (or claim-comment age) before a claim counts as stuck                                                                      |
 
 `<state root>` means `~/.local/share/factory/queue/<owner--repo>`,
 e.g. `~/.local/share/factory/queue/mlhamel--factory`.
+
+`QUEUE_MODEL` can pin the ollama cloud: when `OLLAMA_API_KEY` is set
+and the value is an `ollama/` id whose model name ends in `:cloud`,
+the drainer resolves the suffix off the id (`gemma4:cloud` becomes
+`gemma4:31b` — the same mapping as the eval harness), ships a
+generated config to the session via `OPENCODE_CONFIG_CONTENT`
+(provider `aisdk:@ai-sdk/openai-compatible` on `https://ollama.com/v1`
+with the api key referenced as `{env:OLLAMA_API_KEY}` so it never
+lands in a file, and the eval harness's permission set) and passes
+the resolved id to `-m`. Inherited `OPENCODE_CONFIG` /
+`OPENCODE_CONFIG_CONTENT` values are dropped from the session env so
+the generated doc is the only injected config. Without the key an
+unchanged `:cloud` id reaches `opencode` and fails (no such model) —
+set the key or drop the pin.
 
 ## Known limits
 

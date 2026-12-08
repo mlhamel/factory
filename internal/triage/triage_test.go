@@ -1,11 +1,14 @@
 package triage
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/mlhamel/factory/internal/queue"
@@ -20,6 +23,9 @@ shift
 exec gh "$@"`
 
 const triageStubOpencode = `echo "session: $*" >> "${STUB_OPENCODE_LOG:?}"
+if [ -n "${TRIAGE_STUB_TRANSCRIPT:-}" ]; then
+  printf '%s\n' "$TRIAGE_STUB_TRANSCRIPT"
+fi
 work="${TRIAGE_STUB_WORK:?}"
 mkdir -p "$work"
 if [ "${TRIAGE_STUB_NO_DIGEST:-0}" = "1" ]; then
@@ -33,6 +39,7 @@ exit "${STUB_OPENCODE_RC:-0}"`
 const appliedActions = `{"action":"label","issue":12,"label":"duplicate","body":"same root cause as #34"}
 {"action":"comment","issue":34,"body":"refined — warm the opencode cache right after install"}
 {"action":"edit","issue":34,"title":"Warm the opencode cache after install"}
+{"action":"label","issue":34,"label":"wontfix","body":"stale — the premise is gone"}
 {"action":"close","issue":12,"label":"duplicate","body":"Duplicate of #34 — keeping #34."}`
 
 const twoIssuePile = `[
@@ -122,9 +129,12 @@ func TestTriageDigestPostsToStandingIssue(t *testing.T) {
 		"Add a retry hook around the fetch step.",
 		"Warm the opencode cache before the pass.",
 		"Ranked shortlist", "#99", "needs-triage",
+		"Oldest-queue audit",
+		"The one-line justification in the close body IS the inventory",
 		"mlhamel--factory triage digest",
-		"duplicate, invalid or a priority", `{"action":"label","issue":N,"label":"P2"`,
+		"duplicate, invalid, wontfix or a priority", `{"action":"label","issue":N,"label":"P2"`,
 		"exactly one priority label per issue", `"action":"split"`,
+		"never runs the clarification pass and never resolves ambiguity",
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("prompt missing %q", want)
@@ -243,6 +253,217 @@ func TestTriageRejectsUnknownArgs(t *testing.T) {
 	if !strings.Contains(err.Error(), `unknown argument "--force"`) {
 		t.Errorf("err:\n%v", err)
 	}
+
+	out, err = Issues(e, []string{"--dry-run", "--force"})
+	if err == nil || !strings.Contains(err.Error(), `unknown argument "--force"`) {
+		t.Errorf("--dry-run must not launder --force: %v %s", err, out)
+	}
+}
+
+func writeCallerWorkflow(t *testing.T, home, cron string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(home, ".github", "workflows"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := "on:\n  workflow_dispatch:\n"
+	if cron != "" {
+		body = "on:\n  schedule:\n    - cron: \"" + cron + "\" # Monday 13:00 UTC = 08:00 Montréal\n"
+	}
+	if err := os.WriteFile(filepath.Join(home, ".github", "workflows", "triage.yml"),
+		[]byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func dryRunZeroWrites(t *testing.T) {
+	t.Helper()
+	if _, serr := os.Stat(os.Getenv("STUB_OPENCODE_LOG")); !os.IsNotExist(serr) {
+		t.Errorf("a dry run must not launch a session: %v", serr)
+	}
+	if _, serr := os.Stat(os.Getenv("TRIAGE_STUB_WORK")); !os.IsNotExist(serr) {
+		t.Errorf("a dry run must not prepare the session work dir: %v", serr)
+	}
+	for _, line := range strings.Split(envLog(t, "GH_STUB_LOG"), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if !strings.HasPrefix(line, "gh issue list ") && !strings.HasPrefix(line, "gh issue view ") {
+			t.Errorf("every dry-run gh call must be a read, got: %s", line)
+		}
+	}
+}
+
+func TestTriageDryRunScheduleDueAndPile(t *testing.T) {
+	e, _ := triageEnv(t)
+	writeCallerWorkflow(t, e.RepoDir, "0 13 * * 1")
+
+	out, err := Issues(e, []string{"--dry-run"})
+	if err != nil {
+		t.Fatalf("Issues: %v", err)
+	}
+	if !strings.Contains(out, `triage-dry: schedule cron "0 13 * * 1" — next Mon `) {
+		t.Errorf("out missing the schedule line:\n%s", out)
+	}
+	m := regexp.MustCompile(`next Mon (\d{4}-\d{2}-\d{2}) (\d{2}):(\d{2}) UTC`).FindStringSubmatch(out)
+	if m == nil {
+		t.Fatalf("out missing the projected date:\n%s", out)
+	}
+	next, perr := time.Parse("2006-01-02 15:04", m[1]+" "+m[2]+":"+m[3])
+	if perr != nil {
+		t.Fatalf("projected date %q %q: %v", m[1], m[2], perr)
+	}
+	now := time.Now().UTC()
+	if next.Weekday() != time.Monday || next.Hour() != 13 || next.Minute() != 0 {
+		t.Errorf("projection is not Monday 13:00 UTC: %s", next)
+	}
+	if !next.After(now) || next.After(now.Add(8*24*time.Hour)) {
+		t.Errorf("projection %s is not strictly after %s within a week", next, now)
+	}
+	if !strings.Contains(out, "triage-dry: due yes — an invocation always runs the pass; the weekly gate is the cron in .github/workflows/triage.yml") {
+		t.Errorf("out missing the due line:\n%s", out)
+	}
+	if !strings.Contains(out, "triage-dry: pile 2 open needs-triage issues") {
+		t.Errorf("out missing the pile line:\n%s", out)
+	}
+	if !strings.Contains(out, "triage-dry: digest none — the standing issue would be created") {
+		t.Errorf("out missing the would-create line:\n%s", out)
+	}
+	if !strings.Contains(out, "triage-dry: ok writes=0 sessions=0") {
+		t.Errorf("out missing the final line:\n%s", out)
+	}
+	dryRunZeroWrites(t)
+}
+
+func TestTriageDryRunScheduleUnknown(t *testing.T) {
+	e, _ := triageEnv(t)
+
+	out, err := Issues(e, []string{"--dry-run"})
+	if err != nil {
+		t.Fatalf("Issues: %v", err)
+	}
+	if !strings.Contains(out, "triage-dry: schedule unknown — .github/workflows/triage.yml is not readable in this checkout") {
+		t.Errorf("out missing the unreadable-workflow line:\n%s", out)
+	}
+
+	writeCallerWorkflow(t, e.RepoDir, "5 4 * * *")
+	out, err = Issues(e, []string{"--dry-run"})
+	if err != nil {
+		t.Fatalf("Issues: %v", err)
+	}
+	if !strings.Contains(out, `triage-dry: schedule unknown — cron "5 4 * * *" is not a single weekly time (m h * * d)`) {
+		t.Errorf("out missing the non-weekly line:\n%s", out)
+	}
+
+	writeCallerWorkflow(t, e.RepoDir, "")
+	out, err = Issues(e, []string{"--dry-run"})
+	if err != nil {
+		t.Fatalf("Issues: %v", err)
+	}
+	if !strings.Contains(out, "triage-dry: schedule unknown — no cron entry in .github/workflows/triage.yml") {
+		t.Errorf("out missing the no-cron line:\n%s", out)
+	}
+
+	writeCallerWorkflow(t, e.RepoDir, "-1 -1 * * -1")
+	out, err = Issues(e, []string{"--dry-run"})
+	if err != nil {
+		t.Fatalf("Issues: %v", err)
+	}
+	if !strings.Contains(out, `triage-dry: schedule unknown — cron "-1 -1 * * -1" is not a single weekly time (m h * * d)`) {
+		t.Errorf("out missing the negative-cron line:\n%s", out)
+	}
+}
+
+func TestTriageDryRunEmptyPile(t *testing.T) {
+	e, data := triageEnv(t)
+	testgh.WriteStubData(t, data, "triage-pile.json", emptyPile)
+
+	out, err := Issues(e, []string{"--dry-run"})
+	if err != nil {
+		t.Fatalf("Issues: %v", err)
+	}
+	if !strings.Contains(out, "triage-dry: no open needs-triage issues — nothing to digest") {
+		t.Errorf("out:\n%s", out)
+	}
+	if strings.Contains(out, "triage-dry: digest") {
+		t.Errorf("an empty pile must skip the digest search:\n%s", out)
+	}
+	if !strings.Contains(out, "triage-dry: ok writes=0 sessions=0") {
+		t.Errorf("out missing the final line:\n%s", out)
+	}
+	if strings.Contains(envLog(t, "GH_STUB_LOG"), "--search") {
+		t.Errorf("the empty pile must not touch the digest issue")
+	}
+	dryRunZeroWrites(t)
+}
+
+func TestTriageDryRunDigestAbsentWritesNothing(t *testing.T) {
+	e, _ := triageEnv(t)
+
+	out, err := Issues(e, []string{"--dry-run"})
+	if err != nil {
+		t.Fatalf("Issues: %v", err)
+	}
+	if !strings.Contains(out, "triage-dry: digest none — the standing issue would be created") {
+		t.Errorf("out:\n%s", out)
+	}
+	gh := envLog(t, "GH_STUB_LOG")
+	if strings.Contains(gh, "issue create") || strings.Contains(gh, "issue comment") {
+		t.Errorf("a dry run must not write to GitHub:\n%s", gh)
+	}
+	dryRunZeroWrites(t)
+}
+
+func TestTriageDryRunDigestStanding(t *testing.T) {
+	e, data := triageEnv(t)
+	t.Setenv("GH_STUB_TRIAGE_DIGEST", "300")
+	testgh.WriteStubData(t, data, "body-300",
+		`{"body": "<!-- factory-triage-digest --> standing home", "updatedAt": "2026-12-06T13:00:00Z"}`)
+
+	out, err := Issues(e, []string{"--dry-run"})
+	if err != nil {
+		t.Fatalf("Issues: %v", err)
+	}
+	if !strings.Contains(out, "triage-dry: digest #300 standing (updated 2026-12-06T13:00:00Z) — the pass comment would be posted there") {
+		t.Errorf("out:\n%s", out)
+	}
+	if strings.Contains(out, "digest-corrupt") || strings.Contains(out, "digest-multiple") {
+		t.Errorf("out over-reports the digest state:\n%s", out)
+	}
+	dryRunZeroWrites(t)
+}
+
+func TestTriageDryRunDigestCorrupt(t *testing.T) {
+	e, data := triageEnv(t)
+	t.Setenv("GH_STUB_TRIAGE_DIGEST", "300")
+	testgh.WriteStubData(t, data, "body-300",
+		`{"body": "the marker is gone", "updatedAt": "2026-12-06T13:00:00Z"}`)
+
+	out, err := Issues(e, []string{"--dry-run"})
+	if err != nil {
+		t.Fatalf("Issues: %v", err)
+	}
+	if !strings.Contains(out, "triage-dry: digest-corrupt #300 — the body lost the factory-triage-digest marker; the next real pass would create a duplicate") {
+		t.Errorf("out:\n%s", out)
+	}
+	dryRunZeroWrites(t)
+}
+
+func TestTriageDryRunDigestMultiple(t *testing.T) {
+	e, _ := triageEnv(t)
+	t.Setenv("GH_STUB_TRIAGE_DIGEST", "301 300")
+
+	out, err := Issues(e, []string{"--dry-run"})
+	if err != nil {
+		t.Fatalf("Issues: %v", err)
+	}
+	if !strings.Contains(out, "triage-dry: digest-multiple #300 #301 — more than one issue matches the standing digest; resolve before the next pass") {
+		t.Errorf("out:\n%s", out)
+	}
+	if strings.Contains(envLog(t, "GH_STUB_LOG"), "issue view") {
+		t.Errorf("a multiple match must be reported without probing each issue")
+	}
+	dryRunZeroWrites(t)
 }
 
 func readDigestComment(t *testing.T, e *queue.Env) string {
@@ -259,12 +480,14 @@ func TestTriageAppliesSessionActions(t *testing.T) {
 	t.Setenv("GH_STUB_TRIAGE_DIGEST", "99")
 	t.Setenv("TRIAGE_STUB_DIGEST", "## Ranked shortlist (decide now)\n- #12 Flaky retry hook — high — close it.")
 	t.Setenv("TRIAGE_STUB_ACTIONS", appliedActions)
+	prog := &bytes.Buffer{}
+	e.Progress = prog
 
 	out, err := Issues(e, nil)
 	if err != nil {
 		t.Fatalf("Issues: %v", err)
 	}
-	if !strings.Contains(out, "digest done — posted to #99 — 4 action(s) applied") {
+	if !strings.Contains(out, "digest done — posted to #99 — 5 action(s) applied") {
 		t.Errorf("out:\n%s", out)
 	}
 
@@ -273,7 +496,8 @@ func TestTriageAppliesSessionActions(t *testing.T) {
 		"issue edit 12 --repo mlhamel/factory --add-label duplicate",
 		"issue comment 34 --repo mlhamel/factory --body-file",
 		"issue edit 34 --repo mlhamel/factory --title Warm the opencode cache after install",
-		"issue close 12 --repo mlhamel/factory --reason not_planned",
+		"issue edit 34 --repo mlhamel/factory --add-label wontfix",
+		"issue close 12 --repo mlhamel/factory --reason not planned",
 		"issue comment 99 --repo mlhamel/factory --body-file",
 	} {
 		if !strings.Contains(gh, want) {
@@ -288,6 +512,21 @@ func TestTriageAppliesSessionActions(t *testing.T) {
 		t.Errorf("comment body = %q", raw)
 	}
 
+	for _, want := range []string{
+		"triage: applied #12 — labeled `duplicate`",
+		"triage: applied #34 — commented",
+		"triage: applied #34 — edited (title)",
+		"triage: applied #34 — labeled `wontfix`",
+		"triage: applied #12 — closed as `duplicate` (not planned)",
+	} {
+		if !strings.Contains(prog.String(), want) {
+			t.Errorf("progress missing %q:\n%s", want, prog.String())
+		}
+	}
+	if strings.Contains(gh, "--remove-label") {
+		t.Errorf("a non-priority label must never clear needs-triage:\n%s", gh)
+	}
+
 	comment := readDigestComment(t, e)
 	for _, want := range []string{
 		"## Ranked shortlist (decide now)",
@@ -296,11 +535,31 @@ func TestTriageAppliesSessionActions(t *testing.T) {
 		"#12 — labeled `duplicate`",
 		"#34 — commented",
 		"#34 — edited (title)",
+		"#34 — labeled `wontfix`",
 		"#12 — closed as `duplicate` (not planned)",
 	} {
 		if !strings.Contains(comment, want) {
 			t.Errorf("digest comment missing %q:\n%s", want, comment)
 		}
+	}
+}
+
+func TestTriageStreamsSessionTranscript(t *testing.T) {
+	e, _ := triageEnv(t)
+	t.Setenv("GH_STUB_TRIAGE_DIGEST", "99")
+	t.Setenv("TRIAGE_STUB_TRANSCRIPT", "ranking the pile — 44 needs-triage")
+	prog := &bytes.Buffer{}
+	e.Progress = prog
+
+	out, err := Issues(e, nil)
+	if err != nil {
+		t.Fatalf("Issues: %v", err)
+	}
+	if !strings.Contains(prog.String(), "ranking the pile — 44 needs-triage") {
+		t.Errorf("progress missing session transcript:\n%s", prog.String())
+	}
+	if strings.Contains(out, "ranking the pile") {
+		t.Errorf("out should not carry the teed transcript:\n%s", out)
 	}
 }
 
@@ -314,14 +573,14 @@ func TestTriageDryRunProposesWithoutWriting(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Issues: %v", err)
 	}
-	if !strings.Contains(out, "digest done (dry run) — posted to #99 — 4 action(s) proposed, nothing applied") {
+	if !strings.Contains(out, "digest done (dry run) — posted to #99 — 5 action(s) proposed, nothing applied") {
 		t.Errorf("out:\n%s", out)
 	}
 
 	gh := envLog(t, "GH_STUB_LOG")
 	for _, banned := range []string{
 		"issue edit 12", "issue edit 34", "issue comment 34",
-		"issue close", "--add-label", "--reason not_planned",
+		"issue close", "--add-label", "--reason not planned",
 	} {
 		if strings.Contains(gh, banned) {
 			t.Errorf("dry run must not write, found %q:\n%s", banned, gh)
@@ -337,6 +596,7 @@ func TestTriageDryRunProposesWithoutWriting(t *testing.T) {
 		"#12 — add label `duplicate`",
 		"#34 — comment on the issue",
 		"#34 — edit (title)",
+		"#34 — add label `wontfix`",
 		"#12 — close as `duplicate` (not planned)",
 	} {
 		if !strings.Contains(comment, want) {
@@ -348,8 +608,8 @@ func TestTriageDryRunProposesWithoutWriting(t *testing.T) {
 func TestTriageListsRefusedActions(t *testing.T) {
 	e, _ := triageEnv(t)
 	t.Setenv("GH_STUB_TRIAGE_DIGEST", "99")
-	t.Setenv("TRIAGE_STUB_ACTIONS", `{"action":"close","issue":12,"label":"wontfix","body":"cleanup"}
-{"action":"comment","issue":34,"body":"refined — warm the cache"}`)
+	t.Setenv("TRIAGE_STUB_ACTIONS", `{"action":"close","issue":12,"label":"wontfix","body":"superseded by the split children"}
+{"action":"close","issue":34,"label":"spam","body":"not a thing we track"}`)
 
 	out, err := Issues(e, nil)
 	if err != nil {
@@ -360,14 +620,18 @@ func TestTriageListsRefusedActions(t *testing.T) {
 	}
 
 	gh := envLog(t, "GH_STUB_LOG")
-	if strings.Contains(gh, "wontfix") {
-		t.Errorf("a refused action must never run:\n%s", gh)
+	if !strings.Contains(gh, "issue close 12") {
+		t.Errorf("a wontfix close runs, the gh log must show it:\n%s", gh)
+	}
+	if strings.Contains(gh, "issue close 34") {
+		t.Errorf("a refused close must never run:\n%s", gh)
 	}
 
 	comment := readDigestComment(t, e)
 	for _, want := range []string{
+		"#12 — closed as `wontfix` (not planned)",
 		"## Refused (not executed)",
-		"line 1: a close runs as duplicate or invalid only",
+		"line 2: a close runs as duplicate, invalid or wontfix only",
 	} {
 		if !strings.Contains(comment, want) {
 			t.Errorf("digest comment missing %q:\n%s", want, comment)
@@ -486,7 +750,8 @@ func TestTriageDigestFileMissingFails(t *testing.T) {
 }
 
 func TestTriagePrioritiesLabelButNeverClose(t *testing.T) {
-	e, _ := triageEnv(t)
+	e, data := triageEnv(t)
+	testgh.WriteStubData(t, data, "labels-12", `{"labels":[{"name":"needs-triage"}]}`)
 	t.Setenv("GH_STUB_TRIAGE_DIGEST", "99")
 	t.Setenv("TRIAGE_STUB_DIGEST", "## Ranked shortlist (decide now)\n- #12 Flaky retry hook — high — decide now.")
 	t.Setenv("TRIAGE_STUB_ACTIONS", `{"action":"label","issue":12,"label":"P1"}
@@ -501,8 +766,11 @@ func TestTriagePrioritiesLabelButNeverClose(t *testing.T) {
 	}
 
 	gh := envLog(t, "GH_STUB_LOG")
-	if !strings.Contains(gh, "issue edit 12 --repo mlhamel/factory --add-label P1") {
-		t.Errorf("gh log missing the P1 label:\n%s", gh)
+	if !strings.Contains(gh, "issue edit 12 --repo mlhamel/factory --remove-label needs-triage --add-label P1") {
+		t.Errorf("gh log missing the P1 label + needs-triage clear:\n%s", gh)
+	}
+	if strings.Contains(gh, "--remove-label P2") || strings.Contains(gh, "--remove-label P3") {
+		t.Errorf("adding P1 must never clear an absent priority:\n%s", gh)
 	}
 	if strings.Contains(gh, "issue close 12") {
 		t.Errorf("a priority close must never run:\n%s", gh)
@@ -510,9 +778,9 @@ func TestTriagePrioritiesLabelButNeverClose(t *testing.T) {
 
 	comment := readDigestComment(t, e)
 	for _, want := range []string{
-		"#12 — labeled `P1`",
+		"#12 — labeled `P1`, `needs-triage` cleared",
 		"## Refused (not executed)",
-		"line 2: a close runs as duplicate or invalid only",
+		"line 2: a close runs as duplicate, invalid or wontfix only",
 	} {
 		if !strings.Contains(comment, want) {
 			t.Errorf("digest comment missing %q:\n%s", want, comment)
@@ -521,7 +789,8 @@ func TestTriagePrioritiesLabelButNeverClose(t *testing.T) {
 }
 
 func TestTriageWritesStepSummary(t *testing.T) {
-	e, _ := triageEnv(t)
+	e, data := triageEnv(t)
+	testgh.WriteStubData(t, data, "labels-12", `{"labels":[{"name":"needs-triage"}]}`)
 	summary := filepath.Join(t.TempDir(), "summary.md")
 	t.Setenv("GITHUB_STEP_SUMMARY", summary)
 	t.Setenv("GH_STUB_TRIAGE_DIGEST", "99")
@@ -542,12 +811,56 @@ func TestTriageWritesStepSummary(t *testing.T) {
 	for _, want := range []string{
 		"## Triage digest — 1 action(s) applied",
 		"## Actions applied",
-		"#12 — labeled `P2`",
+		"#12 — labeled `P2`, `needs-triage` cleared",
 		"#12 Flaky retry hook — high — decide now.",
 	} {
 		if !strings.Contains(string(raw), want) {
 			t.Errorf("step summary missing %q:\n%s", want, raw)
 		}
+	}
+	gh := envLog(t, "GH_STUB_LOG")
+	if !strings.Contains(gh, "issue edit 12 --repo mlhamel/factory --remove-label needs-triage --add-label P2") {
+		t.Errorf("gh log missing the P2 label + needs-triage clear:\n%s", gh)
+	}
+	if strings.Contains(gh, "--remove-label P1") || strings.Contains(gh, "--remove-label P3") {
+		t.Errorf("adding P2 must never clear an absent priority:\n%s", gh)
+	}
+}
+
+func TestTriagePrioritySwapClearsOtherPriorities(t *testing.T) {
+	e, data := triageEnv(t)
+	testgh.WriteStubData(t, data, "triage-pile.json", `[
+  {"number": 12, "title": "Flaky retry hook", "createdAt": "2026-11-01T10:00:00Z", "updatedAt": "2026-11-20T10:00:00Z", "labels": [{"name": "needs-triage"}, {"name": "P1"}, {"name": "P3"}], "body": "Add a retry hook around the fetch step."},
+  {"number": 34, "title": "Cache warmup", "createdAt": "2026-11-10T08:00:00Z", "updatedAt": "2026-11-28T08:00:00Z", "labels": [{"name": "needs-triage"}, {"name": "p2"}], "body": "Warm the opencode cache before the pass."}
+]`)
+	testgh.WriteStubData(t, data, "labels-12", `{"labels":[{"name":"needs-triage"},{"name":"P1"},{"name":"P3"}]}`)
+	t.Setenv("GH_STUB_TRIAGE_DIGEST", "99")
+	t.Setenv("TRIAGE_STUB_DIGEST", "## Ranked shortlist (decide now)\n- #12 Flaky retry hook — high — decide now.")
+	t.Setenv("TRIAGE_STUB_ACTIONS", `{"action":"label","issue":12,"label":"P2"}`)
+
+	out, err := Issues(e, nil)
+	if err != nil {
+		t.Fatalf("Issues: %v", err)
+	}
+	if !strings.Contains(out, "1 action(s) applied") {
+		t.Errorf("out:\n%s", out)
+	}
+
+	gh := envLog(t, "GH_STUB_LOG")
+	want := "issue edit 12 --repo mlhamel/factory --remove-label needs-triage --remove-label P1 --remove-label P3 --add-label P2"
+	if !strings.Contains(gh, want) {
+		t.Errorf("gh log missing the P2 swap clearing P1 and P3:\n%s", gh)
+	}
+	if strings.Contains(gh, "--remove-label P2") {
+		t.Errorf("the added priority must never clear itself:\n%s", gh)
+	}
+	if strings.Contains(gh, "--remove-label p2") {
+		t.Errorf("a lowercase prior label is not a priority — never cleared:\n%s", gh)
+	}
+
+	comment := readDigestComment(t, e)
+	if !strings.Contains(comment, "#12 — labeled `P2`, `needs-triage` cleared, `P1` cleared, `P3` cleared") {
+		t.Errorf("digest comment missing the cleared line:\n%s", comment)
 	}
 }
 
@@ -556,7 +869,7 @@ func TestTriageDigestCommentKeepsActionsAfterCap(t *testing.T) {
 	for utf8.RuneCountInString(digest) <= triageBodyCap {
 		digest += "- #12 a padded line so the digest body pushes past the cap\n"
 	}
-	comment := triageDigestComment(digest, true, nil, []string{"#12 — labeled `P1`"}, nil, nil)
+	comment := triageDigestComment(digest, "", true, nil, []string{"#12 — labeled `P1`"}, nil, nil)
 	if !strings.Contains(comment, "…[capped]") {
 		t.Errorf("expected the capped digest marker:\n%s", comment)
 	}
@@ -570,8 +883,176 @@ func TestTriageDigestCommentKeepsActionsAfterCap(t *testing.T) {
 	}
 }
 
+func triageBurnDownEnv(t *testing.T, comments, created, closed, open string) (string, string) {
+	t.Helper()
+	e, data := triageEnv(t)
+	t.Setenv("GH_STUB_TRIAGE_DIGEST", "99")
+	t.Setenv("GH_STUB_SEARCH_CREATED", created)
+	t.Setenv("GH_STUB_SEARCH_CLOSED", closed)
+	t.Setenv("GH_STUB_SEARCH_OPEN", open)
+	if comments != "" {
+		testgh.WriteStubData(t, data, "comments-99", comments)
+	}
+	t.Setenv("TRIAGE_STUB_DIGEST", "## Ranked shortlist (decide now)\n- #12 Flaky retry hook — high — close it.")
+	out, err := Issues(e, nil)
+	if err != nil {
+		t.Fatalf("Issues: %v", err)
+	}
+	return out, readDigestComment(t, e)
+}
+
+func TestTriageBurnDownShrinkTrend(t *testing.T) {
+	comment := func() string {
+		out, c := triageBurnDownEnv(t,
+			`{"comments":[{"body":"older note"},{"body":"<!-- factory-burndown open=130 net=-9 date=2026-11-30 -->"}]}`,
+			"4", "13", "123")
+		if !strings.Contains(out, "digest done — posted to #99") {
+			t.Errorf("out:\n%s", out)
+		}
+		return c
+	}()
+	for _, want := range []string{
+		"## Burn-down (last 7 days)",
+		"- Created: 4 · Closed: 13 · Net: -9",
+		"- Open issues: 130 → 123 (-7 since last week)",
+		"- Verdict: **burn-down**",
+		"<!-- factory-burndown open=123 net=-9 date=",
+	} {
+		if !strings.Contains(comment, want) {
+			t.Errorf("digest comment missing %q:\n%s", want, comment)
+		}
+	}
+	if strings.Contains(comment, "Two consecutive") {
+		t.Errorf("a burn-down week must not claim consecutive growth:\n%s", comment)
+	}
+	burn := strings.Index(comment, "## Burn-down")
+	sep := strings.Index(comment, "\n\n---\n\n")
+	acts := strings.Index(comment, "## Actions applied")
+	if burn < 0 || sep < 0 || acts < 0 || !(sep < burn && burn < acts) {
+		t.Errorf("burn-down must sit between the digest and the actions (digest ends %d, burn %d, actions %d):\n%s",
+			sep, burn, acts, comment)
+	}
+}
+
+func TestTriageBurnDownGrowthConsecutive(t *testing.T) {
+	_, comment := triageBurnDownEnv(t,
+		`{"comments":[{"body":"<!-- factory-burndown open=130 net=2 date=2026-11-30 -->"}]}`,
+		"13", "4", "140")
+	for _, want := range []string{
+		"- Created: 13 · Closed: 4 · Net: +9",
+		"- Open issues: 130 → 140 (+10 since last week)",
+		"- Verdict: **backlog growth**",
+		"Two consecutive growth weeks — the backlog is compounding",
+		"<!-- factory-burndown open=140 net=9 date=",
+	} {
+		if !strings.Contains(comment, want) {
+			t.Errorf("digest comment missing %q:\n%s", want, comment)
+		}
+	}
+}
+
+func TestTriageBurnDownGrowthNotConsecutive(t *testing.T) {
+	_, comment := triageBurnDownEnv(t,
+		`{"comments":[{"body":"<!-- factory-burndown open=128 net=-5 date=2026-11-30 -->"}]}`,
+		"13", "4", "140")
+	if !strings.Contains(comment, "- Verdict: **backlog growth**") {
+		t.Errorf("digest comment missing the growth verdict:\n%s", comment)
+	}
+	if strings.Contains(comment, "Two consecutive") {
+		t.Errorf("a growth-after-shrink week must not claim consecutive growth:\n%s", comment)
+	}
+}
+
+func TestTriageBurnDownFirstWeek(t *testing.T) {
+	_, comment := triageBurnDownEnv(t, "", "13", "4", "123")
+	for _, want := range []string{
+		"- Open issues: 123 (no prior snapshot",
+		"- Verdict: **backlog growth**",
+		"<!-- factory-burndown open=123 net=9 date=",
+	} {
+		if !strings.Contains(comment, want) {
+			t.Errorf("digest comment missing %q:\n%s", want, comment)
+		}
+	}
+	if strings.Contains(comment, " → ") && strings.Contains(comment, "Open issues:") {
+		t.Errorf("a first week must not show a trend arrow:\n%s", comment)
+	}
+}
+
+func TestTriageBurnDownSearchErrorSkipsSection(t *testing.T) {
+	out, comment := triageBurnDownEnv(t, "", "junk", "13", "123")
+	if !strings.Contains(out, "triage: burn-down section skipped") {
+		t.Errorf("out missing the skip warning:\n%s", out)
+	}
+	if strings.Contains(comment, "## Burn-down") || strings.Contains(comment, "factory-burndown") {
+		t.Errorf("a failed search must leave no burn-down section:\n%s", comment)
+	}
+	if !strings.Contains(comment, "#12 Flaky retry hook") || !strings.Contains(comment, "## Actions applied") {
+		t.Errorf("the digest must still post when the search fails:\n%s", comment)
+	}
+}
+
+func TestTriageBurnDownZeroNetIsBurnDown(t *testing.T) {
+	_, comment := triageBurnDownEnv(t,
+		`{"comments":[{"body":"<!-- factory-burndown open=130 net=-9 date=2026-11-30 -->"}]}`,
+		"5", "5", "120")
+	for _, want := range []string{
+		"- Created: 5 · Closed: 5 · Net: +0",
+		"- Open issues: 130 → 120 (-10 since last week)",
+		"- Verdict: **burn-down**",
+	} {
+		if !strings.Contains(comment, want) {
+			t.Errorf("digest comment missing %q:\n%s", want, comment)
+		}
+	}
+	if strings.Contains(comment, "backlog growth") || strings.Contains(comment, "Two consecutive") {
+		t.Errorf("net 0 must verdict burn-down, not growth:\n%s", comment)
+	}
+}
+
+func TestTriageBurnDownOpenOnlySnapshot(t *testing.T) {
+	_, comment := triageBurnDownEnv(t,
+		`{"comments":[{"body":"<!-- factory-burndown open=137 date=2026-11-30 -->"}]}`,
+		"13", "4", "140")
+	if !strings.Contains(comment, "- Open issues: 137 → 140 (+3 since last week)") {
+		t.Errorf("an open-only snapshot must still give the trend:\n%s", comment)
+	}
+	if !strings.Contains(comment, "- Verdict: **backlog growth**") {
+		t.Errorf("digest comment missing the growth verdict:\n%s", comment)
+	}
+	if strings.Contains(comment, "Two consecutive") {
+		t.Errorf("an open-only snapshot cannot prove consecutive growth:\n%s", comment)
+	}
+}
+
+func TestTriageBurnDownTokenMustBeAComment(t *testing.T) {
+	_, comment := triageBurnDownEnv(t,
+		`{"comments":[{"body":"factory-burndown open=999 net=5 date=2026-11-30"}]}`,
+		"13", "4", "140")
+	if !strings.Contains(comment, "- Open issues: 140 (no prior snapshot") {
+		t.Errorf("a bare token outside an HTML comment is not a snapshot:\n%s", comment)
+	}
+	if !strings.Contains(comment, "- Verdict: **backlog growth**") {
+		t.Errorf("digest comment missing the growth verdict:\n%s", comment)
+	}
+}
+
+func TestTriageRunSummaryPlacesBurnBetweenHeaderAndActions(t *testing.T) {
+	s := triageRunSummary("## Ranked shortlist (decide now)\n\n- #12 Flaky retry hook",
+		"## Burn-down (last 7 days)\n\n- Created: 4 · Closed: 13 · Net: -9\n",
+		true, nil, []string{"#12 — close as `duplicate` (not planned)"}, nil, nil)
+	head := strings.Index(s, "## Triage digest")
+	burn := strings.Index(s, "## Burn-down")
+	acts := strings.Index(s, "## Actions applied")
+	dig := strings.Index(s, "## Ranked shortlist")
+	if head < 0 || burn < 0 || acts < 0 || dig < 0 || !(head < burn && burn < acts && acts < dig) {
+		t.Errorf("run summary must order header, burn-down, actions, digest (head %d, burn %d, actions %d, digest %d):\n%s",
+			head, burn, acts, dig, s)
+	}
+}
+
 func TestTriageParseRefusesSecondPriority(t *testing.T) {
-	pile := map[int]bool{12: true}
+	pile := map[int][]string{12: nil}
 	ok, refused := parseTriageActions(
 		`{"action":"label","issue":12,"label":"P1"}`+"\n"+
 			`{"action":"label","issue":12,"label":"P2"}`+"\n"+

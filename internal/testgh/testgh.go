@@ -15,6 +15,28 @@ if [ "$1" = "issue" ] && [ "$2" = "artifact" ]; then
   if [ -n "$GH_STUB_ARTIFACT_OUT" ]; then echo "$GH_STUB_ARTIFACT_OUT"; fi
   exit ${GH_STUB_ARTIFACT_RC:-0}
 fi
+if [ "$1" = "repo" ]; then
+  if [ "${GH_STUB_REPO_RC:-0}" != "0" ]; then
+    printf 'gh: Could not resolve to a Repository with the name\n' >&2
+    exit "$GH_STUB_REPO_RC"
+  fi
+  printf '%s\n' "${GH_STUB_REPO_VIEW-}"
+  exit 0
+fi
+if [ "$1" = "secret" ]; then
+  if [ "${GH_STUB_SECRET_RC:-0}" != "0" ]; then
+    printf 'gh: the server refused the secret set\n' >&2
+    exit "$GH_STUB_SECRET_RC"
+  fi
+  exit 0
+fi
+if [ "$1" = "variable" ]; then
+  if [ "${GH_STUB_VARIABLE_RC:-0}" != "0" ]; then
+    printf 'gh: the server refused the variable set\n' >&2
+    exit "$GH_STUB_VARIABLE_RC"
+  fi
+  exit 0
+fi
 if [ "$1" = "pr" ]; then
   fields=""
   prog=""
@@ -36,11 +58,42 @@ if [ "$1" = "pr" ]; then
       exit 0
       ;;
     mergeStateStatus*)
-      printf '%s\t%s\n' "${GH_STUB_MERGE_STATE:-}" "${GH_STUB_PR_SHA:-}"
+      head="${GH_STUB_PR_SHA:-}"
+      state="${GH_STUB_MERGE_STATE:-}"
+      # The seq index file below is per-data-dir shared state: package
+      # tests using a merge-state sequence must not run t.Parallel().
+      if [ -n "${GH_STUB_MERGE_STATE_SEQ:-}" ] && [ -n "$GH_STUB_DATA" ]; then
+        idx="${GH_STUB_DATA}/merge-seq.idx"
+        consumed=0
+        [ -f "$idx" ] && read -r consumed < "$idx"
+        item="$(printf '%s\n' "$GH_STUB_MERGE_STATE_SEQ" | sed -n "$((consumed + 1))p")"
+        if [ -n "$item" ]; then
+          echo $((consumed + 1)) > "$idx"
+          state="${item%%:*}"
+          head="${item#*:}"
+        fi
+      fi
+      printf '%s\t%s\n' "$state" "$head"
       exit 0
       ;;
     number)
       printf '%s\n' "${GH_STUB_PR_NUMBERS:-}"
+      exit 0
+      ;;
+    number,author)
+      if [ -n "${GH_STUB_QUEUE_PR_AUTHORS:-}" ]; then
+        printf '%s\n' "$GH_STUB_QUEUE_PR_AUTHORS"
+      elif [ -n "${GH_STUB_PR_NUMBERS:-}" ]; then
+        # Legacy fixtures seed plain PR numbers (the listing's only
+        # author gate used to be server-side, so the stub ignored it);
+        # render them as bot-authored rows so those tests keep their
+        # meaning under the Go-side filter.
+        printf '%s\n' "$GH_STUB_PR_NUMBERS" | sed "s|$|\t${GH_STUB_PR_BOT_USER:-mlhamel-factory-agent[bot]}|"
+      fi
+      exit 0
+      ;;
+    comments)
+      printf '%s\n' "${GH_STUB_PR_LAST_COMMENT:-}"
       exit 0
       ;;
     headRefName*)
@@ -70,6 +123,37 @@ fi
 if [ "$1" = "api" ]; then
   case "$2" in
     graphql)
+      # The list path's batched timeline query (#447): one -f query=…
+      # carrying an i<N>: issue(number: N) alias per shown issue, and
+      # per-fixture 'label timestamp' lines in gqltimeline-<N>.
+      q=""
+      prev=""
+      for a in "$@"; do
+        case "$prev" in
+          -f) q="$a" ;;
+        esac
+        prev="$a"
+      done
+      if printf '%s' "$q" | grep -q 'issue(number:'; then
+        items=""
+        sep=""
+        for num in $(printf '%s\n' "$q" | grep -oE 'issue\(number: [0-9]+' | grep -oE '[0-9]+'); do
+          events="${GH_STUB_DATA:?}/gqltimeline-$num"
+          nodes=""
+          nsep=""
+          if [ -f "$events" ]; then
+            while IFS= read -r ev; do
+              [ -n "$ev" ] || continue
+              nodes="$nodes$nsep{\"createdAt\":\"${ev#* }\",\"label\":{\"name\":\"${ev%% *}\"}}"
+              nsep=","
+            done < "$events"
+          fi
+          items="$items$sep\"i$num\":{\"labeled\":{\"nodes\":[$nodes]}}"
+          sep=","
+        done
+        printf '{"data":{"repository":{%s}}}\n' "$items"
+        exit 0
+      fi
       src="${GH_STUB_DATA:?}/rows-agent-ready"
       if [ -n "${GH_STUB_CLAIMED:-}" ] && [ -f "$GH_STUB_CLAIMED" ]; then
         grep -Fxv -f "$GH_STUB_CLAIMED" "$src" > "$src.gql" 2>/dev/null || true
@@ -129,6 +213,22 @@ if [ "$1" = "api" ]; then
       n="$(printf '%s\n' "$2" | sed -E 's/.*issues\/([0-9]+)\/timeline.*/\1/')"
       cat "${GH_STUB_DATA:?}/timeline-$n" 2>/dev/null
       ;;
+    */contents/.github/workflows/triage.yml)
+      if [ "$3" = "-X" ]; then
+        if [ "${GH_STUB_PUT_RC:-0}" != "0" ]; then
+          printf 'gh api: the server refused the PUT\n' >&2
+          exit "$GH_STUB_PUT_RC"
+        fi
+        printf '%s\n' '{"content":{"sha":"new-sha"}}'
+        exit 0
+      fi
+      if [ -n "${GH_STUB_CONTENT_JSON:-}" ]; then
+        printf '%s\n' "$GH_STUB_CONTENT_JSON"
+        exit 0
+      fi
+      printf 'gh api: GET /contents/.github/workflows/triage.yml: 404 Not Found\n' >&2
+      exit 1
+      ;;
     *)
       prog=""
       prev=""
@@ -175,15 +275,79 @@ if [ "$1" = "issue" ] && [ "${2:-}" = "view" ]; then
   exit 0
 fi
 if [ "$1" = "issue" ] && [ "${2:-}" = "edit" ]; then
+  n="${3:-}"
   if [ -n "${GH_STUB_CLAIMED:-}" ]; then
     prev=""
     for a in "$@"; do
       if [ "$prev" = "--add-label" ] && [ "$a" = "agent-working" ]; then
-        printf '%s\n' "$3" >> "$GH_STUB_CLAIMED"
+        printf '%s\n' "$n" >> "$GH_STUB_CLAIMED"
       fi
       prev="$a"
     done
   fi
+  # Transactional relabel, opt-in via the presence of labels-<n> (#325):
+  # like real gh, a --remove-label naming a label the issue does not
+  # carry aborts the whole edit before anything changes; otherwise the
+  # removals and adds are applied and persisted so later view calls (the
+  # jq "[.labels[].name]" branch) see the new state.
+  removes=""
+  adds=""
+  prev=""
+  for a in "$@"; do
+    case "$prev" in
+      --remove-label) removes="$removes $a" ;;
+      --add-label) adds="$adds $a" ;;
+    esac
+    prev="$a"
+  done
+  if { [ -n "$removes" ] || [ -n "$adds" ]; } && [ -f "${GH_STUB_DATA:?}/labels-$n" ]; then
+    file="${GH_STUB_DATA:?}/labels-$n"
+    jq . "$file" >/dev/null 2>&1 || exit 1
+    for r in $removes; do
+      if ! jq --arg l "$r" 'any(.labels[]; .name == $l)' "$file" >/dev/null 2>&1; then
+        printf 'gh: label %s is not on issue %s\n' "$r" "$n" >&2
+        exit 1
+      fi
+    done
+    kept=""
+    for l in $(jq -r '.labels[].name' "$file" 2>/dev/null); do
+      hit=""
+      for r in $removes; do
+        [ "$l" = "$r" ] && hit=1
+      done
+      dup=""
+      for k in $kept; do
+        [ "$l" = "$k" ] && dup=1
+      done
+      if [ -z "$hit" ] && [ -z "$dup" ]; then
+        kept="$kept $l"
+      fi
+    done
+    for add in $adds; do
+      dup=""
+      for k in $kept; do
+        [ "$add" = "$k" ] && dup=1
+      done
+      if [ -z "$dup" ]; then
+        kept="$kept $add"
+      fi
+    done
+    items=""
+    sep=""
+    for l in $kept; do
+      items="$items$sep{\"name\":\"$l\"}"
+      sep=","
+    done
+    printf '{"labels":[%s]}' "$items" > "$file"
+  fi
+  exit 0
+fi
+if [ "$1" = "search" ] && [ "$2" = "issues" ]; then
+  case "$*" in
+    *created:*) printf '%s\n' "${GH_STUB_SEARCH_CREATED:-0}" ;;
+    *closed:*) printf '%s\n' "${GH_STUB_SEARCH_CLOSED:-0}" ;;
+    *state:open*) printf '%s\n' "${GH_STUB_SEARCH_OPEN:-0}" ;;
+  esac
   exit 0
 fi
 if [ "$1" = "issue" ] && [ "$2" = "create" ]; then
@@ -197,6 +361,35 @@ if [ "$1" = "issue" ] && [ "$2" = "list" ]; then
       exit 0
       ;;
     *--jq*) ;;
+    *number,title,labels,body*)
+      claimed=""
+      if [ -n "${GH_STUB_CLAIMED:-}" ] && [ -f "$GH_STUB_CLAIMED" ]; then
+        claimed="$GH_STUB_CLAIMED"
+      fi
+      for f in "${GH_STUB_DATA:?}"/rows-*; do
+        [ -f "$f" ] || continue
+        label="${f##*/rows-}"
+        while IFS= read -r row; do
+          [ -n "$row" ] || continue
+          if [ -n "$claimed" ] && grep -Fxq "$row" "$claimed"; then
+            continue
+          fi
+          num="${row%% *}"; num="${num#\#}"
+          if [ "$num" = "$row" ]; then
+            title="$row"
+          else
+            title="${row#* }"
+          fi
+          body=""
+          if [ -f "${GH_STUB_DATA:?}/body-$num" ]; then
+            body="$(cat "${GH_STUB_DATA:?}/body-$num")"
+          fi
+          jq -cn --arg n "$num" --arg t "$title" --arg l "$label" --arg b "$body" \
+            '{number: ($n | tonumber), title: $t, labels: [{name: $l}], body: $b}'
+        done < "$f"
+      done | jq -s '.'
+      exit 0
+      ;;
     *--json*)
       cat "${GH_STUB_DATA:?}/triage-pile.json" 2>/dev/null
       exit 0

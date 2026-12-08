@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# setup-director.sh — install the Director binary and wire it into opencode.
+# setup-director.sh — install the Director binary only. The opencode
+# integration (plugins/director.js, commands/director-*.md) ships with the
+# repo; the installer wiring (`director install --opencode`) is never run.
 # Idempotent: safe to re-run; an existing healthy install is left alone.
 # Skip with: SKIP_DIRECTOR=1 (e.g. non-macOS CI boxes, minimal setups).
 # Align a drifted install with: FORCE_DIRECTOR=1 (reinstalls the pinned
@@ -40,7 +42,6 @@ if command -v director >/dev/null 2>&1 && director doctor >/dev/null 2>&1; then
       *"${DIRECTOR_VERSION}"*) ;;
       *) echo "NOTE installed version differs from pinned ${DIRECTOR_VERSION} — FORCE_DIRECTOR=1 to align, or remove $(command -v director) and re-run" >&2 ;;
     esac
-    echo "To re-wire opencode after a fresh deploy, run: director install --opencode"
     exit 0
   fi
 fi
@@ -57,10 +58,12 @@ command -v director >/dev/null 2>&1 || {
   exit 1
 }
 
-echo "Wiring Director into opencode..."
-director install --opencode
+# The opencode side is repo-owned (plugins/director.js is the guarded V2
+# stopgap port; commands/director-*.md are the slash commands). Never run
+# the upstream wiring: its managed artifacts would clobber the maintained
+# copies.
 
 echo "Verifying..."
 director doctor || exit 1
 
-echo "Director is set up: binary on PATH, opencode plugin wired, hub at ~/.director"
+echo "Director is set up: binary on PATH, hub at ~/.director (opencode plugin ships with the repo)"

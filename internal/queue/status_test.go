@@ -1,9 +1,11 @@
 package queue
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -83,7 +85,7 @@ func TestStatusLegacyUnitsRunning(t *testing.T) {
 		"--user is-active " + legacyTimerName,
 		"--user show " + legacyServiceName + " -p Result --value",
 	} {
-		if !containsLine(string(log), wantLine) {
+		if !containsWholeLine(string(log), wantLine) {
 			t.Fatalf("systemctl invocation log missing %q; log:\n%s", wantLine, log)
 		}
 	}
@@ -192,7 +194,7 @@ func TestStatusFull(t *testing.T) {
 	}
 	for _, label := range []string{"agent-ready", "agent-working", "needs-human"} {
 		wantLine := fmt.Sprintf("gh issue list --repo mlhamel/factory --label %s --limit 100 --json number --jq length", label)
-		if !containsLine(string(log), wantLine) {
+		if !containsWholeLine(string(log), wantLine) {
 			t.Fatalf("gh invocation log missing %q; log:\n%s", wantLine, log)
 		}
 	}
@@ -237,7 +239,7 @@ func TestStatusCustomLabels(t *testing.T) {
 	}
 	for _, label := range []string{"rdy", "wrk", "blk"} {
 		wantLine := fmt.Sprintf("gh issue list --repo mlhamel/factory --label %s --limit 100 --json number --jq length", label)
-		if !containsLine(string(log), wantLine) {
+		if !containsWholeLine(string(log), wantLine) {
 			t.Fatalf("gh invocation log missing %q; log:\n%s", wantLine, log)
 		}
 	}
@@ -637,6 +639,7 @@ func TestStatusWithPrLines(t *testing.T) {
 
 	e := drainEnv(t, pathDir)
 	e.BotUser = "mlhamel-openhands-agent[bot]"
+	t.Setenv("GH_STUB_PR_BOT_USER", "app/mlhamel-openhands-agent")
 	e.ReviewStateFile = filepath.Join(pathDir, "review-state.json")
 	writeReviewState(t, e.ReviewStateFile, "7", "2026-12-02T09:00:00Z")
 	original, err := os.ReadFile(e.ReviewStateFile)
@@ -700,17 +703,195 @@ func TestStatusVerboseDetail(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit code: want 0, got %d", code)
 	}
-	if !containsLine(out, "queue: timer active, last run success") {
+	if !containsWholeLine(out, "queue: timer active, last run success") {
 		t.Fatalf("the default report must stay, got:\n%s", out)
 	}
 	timerUnit := filepath.Join(e.UnitDir, instanceTimerName(e))
-	if !containsLine(out, "queue: status detail: timer unit "+timerUnit+" fires on schedule *:0/5") {
+	if !containsWholeLine(out, "queue: status detail: timer unit "+timerUnit+" fires on schedule *:0/5") {
 		t.Fatalf("verbose timer detail missing, got:\n%s", out)
 	}
-	if !containsLine(out, "queue: status detail: service unit "+filepath.Join(e.UnitDir, instanceServiceName(e))) {
+	if !containsWholeLine(out, "queue: status detail: service unit "+filepath.Join(e.UnitDir, instanceServiceName(e))) {
 		t.Fatalf("verbose service detail missing, got:\n%s", out)
 	}
-	if !containsLine(out, "queue: status detail: 1 session log in "+e.LogDir) {
+	if !containsWholeLine(out, "queue: status detail: 1 session log in "+e.LogDir) {
 		t.Fatalf("verbose log count missing, got:\n%s", out)
+	}
+}
+
+// pgrepListStubBody makes `pgrep -a -f` print the session rows the
+// test seeds in PGREP_LIST_OUT — the -a form prints "pid argv..." per
+// running command.
+const pgrepListStubBody = `cat "${PGREP_LIST_OUT:?}"`
+
+// conflictSessionLine fakes one `pgrep -a -f` row: pid, then the
+// opencode run argv — title flag, model flag, and the prompt text
+// whose fingerprints (`pull request #<n> in <slug>` and `(branch,
+// commit <sha>)`) conflictSessionsRunning parses. An empty branch
+// omits the head-segment so the sha regex misses, like a prompt the
+// fingerprint can't be read from.
+func conflictSessionLine(pr, branch, sha, title string) string {
+	line := fmt.Sprintf("1234567 opencode run --standalone --auto --archived --title %s -m ollama/kimi-k2:cloud -- "+
+		"You are the factory's agent running a conflict-resolution session for pull request #%s in mlhamel--factory.",
+		title, pr)
+	if branch != "" {
+		line += fmt.Sprintf(" The checkout in this session is on the PR head branch (%s, commit %s).", branch, sha)
+	}
+	return line + " Bring it up to date first: git fetch origin master && git merge origin/master."
+}
+
+// conflictStatusEnv is a timer-active status env whose pgrep prints
+// seeded rows and whose conflicts state file sits at a throwaway path.
+func conflictStatusEnv(t *testing.T) *Env {
+	t.Helper()
+	bin := stubPath(t)
+	stubGh(t, bin)
+	stubBin(t, bin, "pgrep", pgrepListStubBody)
+	stubBin(t, bin, "systemctl", systemctlStubBody)
+	t.Setenv("SYSTEMCTL_ACTIVE", "active")
+	t.Setenv("SYSTEMCTL_RESULT", "success")
+	data := stubGhData(t)
+	writeStubData(t, data, "count-agent-ready", "0\n")
+	writeStubData(t, data, "count-agent-working", "0\n")
+	writeStubData(t, data, "count-needs-human", "0\n")
+	t.Setenv("GH_STUB_LOG", t.TempDir()+"/invocations.log")
+	e := &Env{
+		Repo:     "mlhamel/factory",
+		Slug:     "mlhamel--factory",
+		LogDir:   t.TempDir(),
+		TokenBin: stubToken(t, bin),
+		UnitDir:  filepath.Join(t.TempDir(), "units"),
+		Labels:   defaultLabels,
+	}
+	e.ConflictsStateFile = filepath.Join(t.TempDir(), "conflicts-state.json")
+	touchTimerFile(t, e.UnitDir, instanceTimerName(e))
+	return e
+}
+
+// setPgrepRows installs the `pgrep -a -f` stdout the stub dumps — the
+// rows must live in a real file because the stub body cats the path
+// named by PGREP_LIST_OUT.
+func setPgrepRows(t *testing.T, rows ...string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "pgrep-rows.txt")
+	if err := os.WriteFile(path, []byte(strings.Join(rows, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PGREP_LIST_OUT", path)
+}
+
+func writeConflictsState(t *testing.T, e *Env, content string) {
+	t.Helper()
+	if err := os.WriteFile(e.ConflictsStateFile, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStatusConflictClaims(t *testing.T) {
+	e := conflictStatusEnv(t)
+	writeConflictsState(t, e, `{"__sentinel__": null, "99#": "no colon marker", "12#:abc1234": "abc1234", `+
+		`"13#:beef456": "beef456@2", "14#:daad111": "daad111@2!", "15#:eedd222": "eedd222@3!"}`)
+	out, code := Status(e)
+	want := "queue: timer active, last run success\n" +
+		"queue: 0 ready, 0 working, 0 blocked\n" +
+		"queue: conflicts — PR #12 head abc1234 · in-flight (no settle recorded — session not running)\n" +
+		"queue: conflicts — PR #13 head beef456 · clean (2 settles recorded — relaunchable below the 3-attempt cap)\n" +
+		"queue: conflicts — PR #14 head daad111 · failed (hard failure on attempt 2 of 3 — flagged needs-human)\n" +
+		"queue: conflicts — PR #15 head eedd222 · needs-human (3/3 settle attempts exhausted — a human needs to rebase with master)\n" +
+		"queue: running (a pass every 5 minutes)\n"
+	if out != want {
+		t.Fatalf("output mismatch:\nwant:\n%s\ngot:\n%s", want, out)
+	}
+	if code != 0 {
+		t.Fatalf("exit code: want 0, got %d", code)
+	}
+}
+
+func TestStatusConflictRunningSessions(t *testing.T) {
+	e := conflictStatusEnv(t)
+	writeConflictsState(t, e, `{"__sentinel__": null, "98#:beef999": "beef999@2!", "99#:cafe123": "cafe123@1", "99#:cafe777": "cafe777"}`)
+	setPgrepRows(t,
+		conflictSessionLine("97", "agent/issue-97-rebase", "dead999", "mlhamel--factory #97: rebase conflict pass"),
+		conflictSessionLine("98", "", "", "mlhamel--factory #98: unmarked rebase pass"),
+		conflictSessionLine("99", "agent/issue-99-rebase", "cafe777", "mlhamel--factory #99: rebase conflict pass"),
+		conflictSessionLine("99", "agent/issue-99-rebase", "cafe555", "mlhamel--factory #99: newer head pass"),
+	)
+	out, code := Status(e)
+	want := "queue: timer active, last run success\n" +
+		"queue: 0 ready, 0 working, 0 blocked\n" +
+		"queue: conflicts — PR #98 head beef999 · running (attempt 3/3) — session \"mlhamel--factory #98: unmarked rebase pass\"\n" +
+		"queue: conflicts — PR #99 head cafe123 · clean (1 settle recorded — relaunchable below the 3-attempt cap)\n" +
+		"queue: conflicts — PR #99 head cafe777 · running (attempt 1/3) — session \"mlhamel--factory #99: rebase conflict pass\"\n" +
+		"queue: conflicts — PR #97 · running (no watermark claim) — session \"mlhamel--factory #97: rebase conflict pass\"\n" +
+		"queue: conflicts — PR #99 · running (no watermark claim) — session \"mlhamel--factory #99: newer head pass\"\n" +
+		"queue: running (a pass every 5 minutes)\n"
+	if out != want {
+		t.Fatalf("output mismatch:\nwant:\n%s\ngot:\n%s", want, out)
+	}
+	if code != 0 {
+		t.Fatalf("exit code: want 0, got %d", code)
+	}
+}
+
+func TestStatusJSONConflicts(t *testing.T) {
+	e := conflictStatusEnv(t)
+	writeConflictsState(t, e, `{"__sentinel__": null, "98#:beef999": "beef999@2!", "99#:cafe123": "cafe123@1", "99#:cafe777": "cafe777"}`)
+	setPgrepRows(t,
+		conflictSessionLine("97", "agent/issue-97-rebase", "dead999", "mlhamel--factory #97: rebase conflict pass"),
+		conflictSessionLine("98", "", "", "mlhamel--factory #98: unmarked rebase pass"),
+		conflictSessionLine("99", "agent/issue-99-rebase", "cafe777", "mlhamel--factory #99: rebase conflict pass"),
+	)
+	out, code := StatusJSON(e)
+	if code != 0 {
+		t.Fatalf("exit code: want 0, got %d", code)
+	}
+	var got conflictData
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("parse %q: %v", out, err)
+	}
+	if len(got.Claims) != 3 {
+		t.Fatalf("claims: want 3, got %d (%q)", len(got.Claims), out)
+	}
+	if got.Claims[0].Pr != "98" || got.Claims[0].Sha != "beef999" {
+		t.Fatalf("claims[0]: want PR 98 beef999, got %+v", got.Claims[0])
+	}
+	if got.Claims[0].Settles != 2 || got.Claims[0].SettleLimit != 3 || !got.Claims[0].Exhausted {
+		t.Fatalf("claims[0] watermark: got %+v", got.Claims[0])
+	}
+	if !got.Claims[0].Running {
+		t.Fatalf("claims[0] must be running (sha-less session, one claim for the PR)")
+	}
+	if got.Claims[0].Outcome != "failed" || got.Claims[0].SessionTitle != "mlhamel--factory #98: unmarked rebase pass" {
+		t.Fatalf("claims[0] outcome/title: got %+v", got.Claims[0])
+	}
+	if got.Claims[1].Outcome != "clean" || got.Claims[1].Running {
+		t.Fatalf("claims[1]: want clean and idle, got %+v", got.Claims[1])
+	}
+	if !got.Claims[2].Running || got.Claims[2].Outcome != "in-flight" {
+		t.Fatalf("claims[2]: want running in-flight, got %+v", got.Claims[2])
+	}
+	if got.Claims[2].SessionTitle != "mlhamel--factory #99: rebase conflict pass" {
+		t.Fatalf("claims[2] title: got %+v", got.Claims[2])
+	}
+	if len(got.Sessions) != 1 {
+		t.Fatalf("sessions: want the 1 unmatched session, got %d (%q)", len(got.Sessions), out)
+	}
+	if got.Sessions[0].Pr != "97" || got.Sessions[0].Sha != "dead999" ||
+		got.Sessions[0].SessionTitle != "mlhamel--factory #97: rebase conflict pass" {
+		t.Fatalf("sessions[0]: got %+v", got.Sessions[0])
+	}
+	if strings.Contains(out, `"matched"`) {
+		t.Fatalf("the Matched bookkeeping field must not serialize: %s", out)
+	}
+}
+
+func TestStatusJSONEmpty(t *testing.T) {
+	e := conflictStatusEnv(t)
+	out, code := StatusJSON(e)
+	want := "{\n  \"conflictClaims\": [],\n  \"conflictSessions\": []\n}\n"
+	if out != want {
+		t.Fatalf("output mismatch:\nwant: %q\ngot:  %q", want, out)
+	}
+	if code != 0 {
+		t.Fatalf("exit code: want 0, got %d", code)
 	}
 }

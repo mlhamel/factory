@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# lint-renames [dir] — fail on stale invocations of removed command,
+# make-target and env-var names (issue #178). Patterns and allowlist globs
+# come from the renames.list next to this script (LINT_RENAMES_LIST
+# overrides); every match is printed as path:line. Inside a git repo only
+# tracked files count as live code (untracked scratch and build artifacts
+# stay out); outside one it walks all files. Exit 1 on hits, 0 when clean,
+# 2 on a broken list or bad usage.
+
+usage() {
+  echo "usage: lint-renames [dir]" >&2
+}
+
+case "${1:-}" in
+  '') dir="." ;;
+  -h|--help) usage; exit 0 ;;
+  -*) usage; exit 2 ;;
+  *) dir="$1" ;;
+esac
+if [ ! -d "$dir" ]; then
+  echo "lint-renames: not a directory: $dir" >&2
+  exit 2
+fi
+
+list_default="$(cd -- "$(dirname -- "$0")" && pwd)/../renames.list"
+if [ -n "${LINT_RENAMES_LIST:-}" ]; then
+  list="$(cd "$(dirname -- "${LINT_RENAMES_LIST}")" && pwd)/$(basename -- "${LINT_RENAMES_LIST}")"
+else
+  list="${list_default}"
+fi
+if [ ! -f "$list" ]; then
+  echo "lint-renames: pattern list missing: ${LINT_RENAMES_LIST:-${list_default}}" >&2
+  exit 2
+fi
+
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/lint-renames.XXXXXX")"
+trap 'rm -rf -- "$tmp"' EXIT
+patterns="${tmp}/patterns"
+allows="${tmp}/allows"
+: > "$patterns"
+: > "$allows"
+
+while IFS= read -r line || [ -n "$line" ]; do
+  case "$line" in
+    ''|'#'*) continue ;;
+    'allow '*) printf '%s\n' "${line#allow }" >> "$allows" ;;
+    *) printf '%s\n' "$line" >> "$patterns" ;;
+  esac
+done < "$list"
+
+if [ ! -s "$patterns" ]; then
+  echo "lint-renames: list has no patterns: ${LINT_RENAMES_LIST:-opencode/renames.list}" >&2
+  exit 2
+fi
+
+cd -- "$dir"
+
+# The list file carries the pattern text itself, so it would always match;
+# resolve it relative to the scanned dir (or never, if it lives outside).
+list_rel="$(realpath -m --relative-to=. -- "$list" 2>/dev/null)" || list_rel=''
+
+candidates="${tmp}/candidates"
+: > "$candidates"
+while IFS= read -r -d '' f; do
+  if [ "$f" = "$list_rel" ]; then
+    continue
+  fi
+  skip=0
+  while IFS= read -r glob || [ -n "$glob" ]; do
+    [ -n "$glob" ] || continue
+    # shellcheck disable=SC2254  # the glob is the point
+    case "$f" in
+      $glob) skip=1; break ;;
+    esac
+  done < "$allows"
+  [ "$skip" -eq 1 ] || printf '%s\0' "$f" >> "$candidates"
+done < <(
+  if git rev-parse --is-inside-work-tree > /dev/null 2>&1; then
+    git ls-files -z -- .
+  else
+    find . -name .git -prune -o -type f -printf '%P\0'
+  fi
+)
+
+[ -s "$candidates" ] || exit 0
+
+hits="${tmp}/hits"
+cmd_rc=0
+xargs -0 grep -nEHf "$patterns" -I -- < "$candidates" > "$hits" 2> "${tmp}/err" || cmd_rc=$?
+
+# Broken config must never masquerade as "clean": xargs maps grep's exit 2
+# (e.g. an unmatched parenthesis in the list) to 123, so a failing grep
+# surfaces as stderr text, not as a distinctive status — fail on it.
+if [ -s "${tmp}/err" ]; then
+  sed -n '1,20p' "${tmp}/err" >&2
+  exit 2
+fi
+
+if [ -s "$hits" ]; then
+  cat -- "$hits"
+  echo "lint-renames: $(wc -l < "$hits") stale invocation(s) found; remove them or extend the allowlist in renames.list" >&2
+  exit 1
+fi
+case "$cmd_rc" in
+  0|1|123) exit 0 ;;
+  *) sed -n '1,20p' "${tmp}/err" >&2; exit 2 ;;
+esac
