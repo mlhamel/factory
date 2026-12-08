@@ -2,6 +2,7 @@ package queue
 
 import (
 	"errors"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
@@ -52,5 +53,27 @@ func TestGhAppSuccessUnchanged(t *testing.T) {
 	out, err := GhApp(e, "issue", "view", "295")
 	if err != nil || out != "gh-ok" {
 		t.Fatalf("out = %q, err = %v — want gh-ok, nil", out, err)
+	}
+}
+
+// The env that reproduces #374: HOME unset, XDG_STATE_HOME
+// set-but-empty — gh falls back to a CWD-relative .local/state/gh
+// and a full-run spawn leaves device-id inside the package dir.
+func TestGhVersionProbeLeavesNoGhStateInTestCwd(t *testing.T) {
+	if !lookPath("gh") {
+		t.Skip("gh not installed")
+	}
+	home, had := os.LookupEnv("HOME")
+	if had {
+		os.Unsetenv("HOME")
+		defer t.Setenv("HOME", home)
+	}
+	t.Setenv("XDG_STATE_HOME", "")
+	t.Chdir(t.TempDir())
+
+	ghVersion()
+
+	if _, err := os.Stat(".local"); !os.IsNotExist(err) {
+		t.Fatalf("ghVersion left .local in the test CWD (stat: %v) — the probe must pin its own home (#374)", err)
 	}
 }

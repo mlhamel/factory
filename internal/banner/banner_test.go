@@ -4,9 +4,10 @@ import (
 	"bytes"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 	"testing"
+
+	"github.com/mlhamel/factory/internal/theme"
 )
 
 // golden mirrors banner.sh:45-53 glyph for glyph; a drift here fails the
@@ -21,51 +22,10 @@ var golden = [...]string{
 	"██╗   ██╗", "╚██╗ ██╔╝", " ╚████╔╝ ", "  ╚██╔╝  ", "   ██║   ", "   ╚═╝   ",
 }
 
-func TestGateTTYAndNoColor(t *testing.T) {
-	orig := isTTY
-	defer func() { isTTY = orig }()
-	cases := []struct {
-		name    string
-		tty     bool
-		noColor string
-		want    bool
-	}{
-		{"tty renders", true, "", true},
-		{"tty under NO_COLOR=1 sits still", true, "1", false},
-		{"tty under NO_COLOR=0 sits still", true, "0", false},
-		{"pipe sits still", false, "", false},
-		{"pipe under NO_COLOR sits still", false, "1", false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("NO_COLOR", tc.noColor)
-			isTTY = func(io.Writer) bool { return tc.tty }
-			if got := gate(&bytes.Buffer{}); got != tc.want {
-				t.Fatalf("gate: want %t, got %t", tc.want, got)
-			}
-		})
-	}
-}
-
-func TestGateRealWriters(t *testing.T) {
-	t.Setenv("NO_COLOR", "")
-	if gate(&bytes.Buffer{}) {
-		t.Fatal("a bytes.Buffer is not a terminal")
-	}
-	devnull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
-	if err != nil {
-		t.Skipf("cannot open /dev/null: %v", err)
-	}
-	defer devnull.Close()
-	if gate(devnull) {
-		t.Fatal("/dev/null is not a terminal")
-	}
-}
-
 func TestSignSilenced(t *testing.T) {
-	orig := isTTY
-	defer func() { isTTY = orig }()
-	isTTY = func(io.Writer) bool { return true }
+	orig := theme.Probe
+	defer func() { theme.Probe = orig }()
+	theme.Probe = func(io.Writer) bool { return true }
 	t.Setenv("NO_COLOR", "1")
 	if got := Sign(&bytes.Buffer{}); got != "" {
 		t.Fatalf("NO_COLOR must silence the sign, got %q", got)
@@ -103,12 +63,13 @@ func TestGlyphShape(t *testing.T) {
 		}
 	}
 	wantTotal := 0
-	for letter := range lit {
+	wave := theme.Palette{}.Wave
+	for letter := range wave {
 		wantTotal += widths[letter]
 	}
 	for row := 0; row < 6; row++ {
 		rowWidth := 0
-		for letter := range lit {
+		for letter := range wave {
 			rowWidth += widths[letter]
 		}
 		if rowWidth != wantTotal {
@@ -118,7 +79,12 @@ func TestGlyphShape(t *testing.T) {
 }
 
 func TestRenderShape(t *testing.T) {
-	out := render()
+	orig := theme.Probe
+	defer func() { theme.Probe = orig }()
+	theme.Probe = func(io.Writer) bool { return true }
+	t.Setenv("NO_COLOR", "")
+	p := theme.For(&bytes.Buffer{})
+	out := render(p)
 	if !strings.HasSuffix(out, "\033[0m\n\n") {
 		t.Fatalf("must end with the tagline line and exactly one blank line: %q", out)
 	}
@@ -129,8 +95,8 @@ func TestRenderShape(t *testing.T) {
 	}
 	for row := 0; row < 6; row++ {
 		var want strings.Builder
-		for letter := range lit {
-			fmt.Fprintf(&want, "\033[38;5;%dm%s\033[0m", lit[letter], glyphs[letter*6+row])
+		for letter := range p.Wave {
+			fmt.Fprintf(&want, "%s%s%s", p.Wave[letter], glyphs[letter*6+row], p.Reset)
 		}
 		if lines[row] != want.String() {
 			t.Fatalf("row %d:\nwant: %q\ngot:  %q", row, want.String(), lines[row])
@@ -143,10 +109,10 @@ func TestRenderShape(t *testing.T) {
 
 func TestSignRendersBehindGate(t *testing.T) {
 	t.Setenv("NO_COLOR", "")
-	orig := isTTY
-	defer func() { isTTY = orig }()
-	isTTY = func(io.Writer) bool { return true }
-	if got := Sign(&bytes.Buffer{}); got != render() {
+	orig := theme.Probe
+	defer func() { theme.Probe = orig }()
+	theme.Probe = func(io.Writer) bool { return true }
+	if got := Sign(&bytes.Buffer{}); got != render(theme.For(&bytes.Buffer{})) {
 		t.Fatal("a gated-terminal sink must receive the full sign render")
 	}
 }

@@ -74,7 +74,12 @@ export function repoStatus(root) {
 // the harness's own writes and are excluded. Returns null when the repo
 // state cannot be read (not a git repo, git missing): the guard then skips
 // instead of failing the task.
-export async function snapshotRepo(root, ignorePrefix = null) {
+function statusTarget(line) {
+  const p = line.slice(3);
+  return p.includes(" -> ") ? p.split(" -> ")[1] : p;
+}
+
+export async function snapshotRepo(root, ignorePrefix = null, ignore = []) {
   if (!root) return null;
   const head = await repoHead(root);
   const status = await repoStatus(root);
@@ -83,11 +88,11 @@ export async function snapshotRepo(root, ignorePrefix = null) {
     .split("\n")
     .filter((line) => line.length > 0)
     .filter((line) => {
-      if (!ignorePrefix) return true;
-      const p = line.slice(3);
-      const target = p.includes(" -> ") ? p.split(" -> ")[1] : p;
+      const target = statusTarget(line);
       return !(
-        target === ignorePrefix || target.startsWith(`${ignorePrefix}/`)
+        (ignorePrefix &&
+          (target === ignorePrefix || target.startsWith(`${ignorePrefix}/`))) ||
+        ignore.some((pattern) => guardIgnoreMatch(pattern, target))
       );
     });
   return { head, entries };
@@ -103,6 +108,48 @@ export function diffSnapshots(before, after) {
   for (const e of before.entries)
     if (!afterSet.has(e)) changed.push(`removed: ${e}`);
   return changed;
+}
+
+// Paths the guard must not treat as a task mutation (issue #242):
+// `changelog.d` by default — an uncommitted changelog fragment is the
+// documented two-commit flow's legitimate mid-task state, and a session
+// writing one while `make test` runs tripped the guard — extended by the
+// comma-separated EVAL_GUARD_IGNORE glob list.
+export const GUARD_IGNORE_DEFAULT = "changelog.d";
+
+export function guardIgnoreGlobs(env = process.env) {
+  const raw = env?.EVAL_GUARD_IGNORE ?? "";
+  return [
+    GUARD_IGNORE_DEFAULT,
+    ...raw
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean),
+  ];
+}
+
+function globRegex(pattern) {
+  let re = "";
+  for (let i = 0; i < pattern.length; i++) {
+    if (pattern[i] === "*") {
+      if (pattern[i + 1] === "*") {
+        re += ".*";
+        i++;
+      } else re += "[^/]*";
+    } else if (".+?^${}()|[\\".includes(pattern[i])) re += `\\${pattern[i]}`;
+    else re += pattern[i];
+  }
+  return new RegExp(`^${re}$`);
+}
+
+// A bare pattern matches the path itself and everything under it
+// (`changelog.d` also matches `changelog.d/x.md`); a glob matches whole
+// paths where `*` stays inside one path segment and `**` crosses them
+// (`changelog.d/*.md` matches one level deep, `scratch/**` everything).
+export function guardIgnoreMatch(pattern, targetPath) {
+  if (!pattern || !targetPath) return false;
+  if (pattern.includes("*")) return globRegex(pattern).test(targetPath);
+  return targetPath === pattern || targetPath.startsWith(`${pattern}/`);
 }
 
 function listFiles(dir, base = dir) {
@@ -596,6 +643,7 @@ export async function runTask(task, opts) {
   // it again below is a no-op.
   const env = opts.env ?? process.env;
   const model = resolveModel(opts.model, env);
+  const guardIgnore = guardIgnoreGlobs(env);
   fs.writeFileSync(
     path.join(workdir, "opencode.json"),
     JSON.stringify(evalConfig(model, env), null, 2),
@@ -611,7 +659,7 @@ export async function runTask(task, opts) {
     if (rel && !rel.startsWith("..") && !path.isAbsolute(rel))
       ignorePrefix = rel.split(path.sep).join("/");
   }
-  const before = await snapshotRepo(opts.root, ignorePrefix);
+  const before = await snapshotRepo(opts.root, ignorePrefix, guardIgnore);
   const run = await runAgent({
     bin: opts.bin,
     model,
@@ -626,9 +674,11 @@ export async function runTask(task, opts) {
   const score = checks.length ? passedChecks / checks.length : 0;
   // The guard fails the task when the live repo moved during the run: an
   // agent that edits the live repo instead of its scratch dir must never
-  // score a pass, even if every check passed.
+  // score a pass, even if every check passed. Entries listed by the guard
+  // ignore globs (changelog.d by default, EVAL_GUARD_IGNORE to extend) —
+  // legitimate mid-task state, not a mutation — never trip it.
   let guard;
-  const after = await snapshotRepo(opts.root, ignorePrefix);
+  const after = await snapshotRepo(opts.root, ignorePrefix, guardIgnore);
   if (before && after) {
     const changed = diffSnapshots(before, after);
     guard = { tripped: changed.length > 0, changed };
@@ -796,13 +846,21 @@ export async function main(argv, env = process.env) {
     env,
   });
   for (const t of result.tasks) {
-    console.log(
-      `${t.pass ? "PASS" : "FAIL"} ${t.id} score=${t.score.toFixed(2)} ` +
-        `tokens=${t.run.tokens.input + t.run.tokens.output} ` +
-        `cost=${t.run.cost ?? "?"} ${Math.round(t.durationMs / 1000)}s`,
-    );
+    // The trip rides on the task's result line itself, not a second line
+    // far above the surfaced test failure: output must say WHY the task
+    // failed where the failure is visible (issue #242). Below-threshold
+    // tasks are marked SCORE, never bare FAIL, so a naive `grep FAIL` on
+    // a green run returns nothing (issue #260).
+    let guardNote = "";
     if (t.guard?.tripped)
-      console.log(`  guard tripped (${t.id}): ${t.guard.changed.join("; ")}`);
+      guardNote = ` guard-trip: ${t.guard.changed.join("; ")}`;
+    else if (t.guard?.skipped) guardNote = " guard-skip";
+    console.log(
+      `${t.pass ? "PASS" : "SCORE"} ${t.id} score=${t.score.toFixed(2)} ` +
+        `tokens=${t.run.tokens.input + t.run.tokens.output} ` +
+        `cost=${t.run.cost ?? "?"} ${Math.round(t.durationMs / 1000)}s` +
+        guardNote,
+    );
   }
   console.log(
     `${result.passed}/${

@@ -430,11 +430,11 @@ func TestInstallRemovesLegacyUnitsAndMigratesState(t *testing.T) {
 	if hint != "" {
 		t.Fatalf("hint: want empty, got %q", hint)
 	}
-	if !strings.Contains(out, "queue: migrated state from "+legacy) {
-		t.Fatalf("output misses the migration notice:\n%s", out)
+	if !containsFragment(out, "queue: migrated state from "+legacy) {
+		t.Fatalf("output misses the migration notice, want fragment %q, got:\n%s", "queue: migrated state from "+legacy, out)
 	}
-	if !strings.Contains(out, "a rename pass in flight during this migration is not supported") {
-		t.Fatalf("output misses the in-flight notice:\n%s", out)
+	if !containsWholeLine(out, "queue: a rename pass in flight during this migration is not supported; if one was running, re-run: factory queue install once it exits") {
+		t.Fatalf("want the in-flight notice line %q, got:\n%s", "queue: a rename pass in flight during this migration is not supported; if one was running, re-run: factory queue install once it exits", out)
 	}
 	moved := map[string]string{
 		filepath.Join(oldState, "review-state.json"):                    e.ReviewStateFile,

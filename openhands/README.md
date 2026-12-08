@@ -153,9 +153,10 @@ or falls back to the GitHub API with `curl` + `gh-app-token token`.
    Apps → New GitHub App; free-form name (`openhands-agent`), webhook
    inactive (no useful events).
 2. **Permissions** — repository only, the minimum: `contents: write` (push
-   branches) and `pull_requests: write` (open PRs); `metadata: read` is
-   implicit. No other repository permission, no organization/user
-   permission.
+   branches), `pull_requests: write` (open PRs), and the CI reads
+   `checks: read` + `commit_statuses: read` (observe PR checks from
+   agent sessions, issue #344); `metadata: read` is implicit. No other
+   repository permission, no organization/user permission.
 3. **Private key** — "Generate a private key" (PEM), to download once.
 4. **Install the app** — on _selected repositories_ (never "all
    repositories"): factory first, then the repos to open.

@@ -92,6 +92,17 @@ fixed steps.
 5. read the digest on the standing digest issue, decide, then let the
    Monday cadence carry the repo.
 
+Each posted digest carries a **Burn-down (last 7 days)** section
+(#388): created, closed and net issue counts from `gh search` at run
+time, the open-count trend against the previous week's snapshot (a
+`factory-burndown` token attached to the posted digest comment — no
+state beyond the digest issue's comment history), and a verdict line
+(net ≤ 0 = burn-down, net > 0 = backlog growth, with two consecutive
+growth weeks flagged). `gh search` yields at most 1000 results per
+query; a saturated search skips the section with a warning instead of
+posting understated counts. Any other failed search also skips the
+section with a warning but never blocks the digest.
+
 ## Refined issues and ambiguity — the deliberate exclusion
 
 The digest refines bodies before work starts (comment/edit/split

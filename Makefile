@@ -21,7 +21,9 @@ endif
 
 .DEFAULT_GOAL := help
 
-.PHONY: show-banner help unit test test-shell ci-go-test lint build clean install \
+export FILES
+
+.PHONY: show-banner help unit test test-shell ci-go-test lint lint-shell build clean install \
         openhands openhands-up openhands-down openhands-status openhands-restart \
         openhands-migrate-state openhands-migrate-workspace openhands-help \
         web web-install web-status web-uninstall \
@@ -93,10 +95,22 @@ ci-go-test: ## run go test ./... the way the CI runner env does (XDG_*/QUEUE_* s
 	go test ./...
 
 # Local parity with the go job in .github/workflows/lint.yml: prek has no
-# Go hooks, so gofmt and go vet are the CI checks — no extra lint tools.
-lint: ## gofmt check + go vet (parity with the CI go job)
+# Go hooks, so gofmt and go vet are the CI checks. The last step greps
+# the tracked tree for invocations of removed command/make-target names
+# (issue #178); the CI go job runs it inline.
+lint: ## gofmt check + go vet + removed-name grep (parity with the CI go job)
 	@unformatted="$$(gofmt -l .)"; [ -z "$$unformatted" ] || { echo "unformatted: $$unformatted"; exit 1; }
 	go vet ./...
+	opencode/bin/lint-renames .
+
+lint-shell: ## shellcheck via pre-commit on FILES="a.sh b.sh" (space-separated) or, unset, every tracked *.sh (no commit needed)
+ifneq ($(strip $(FILES)),)
+	@set -efo pipefail; \
+	printf '%s\0' $$FILES | xargs -0 -r pre-commit run shellcheck --hook-stage manual --files
+else
+	@set -efo pipefail; \
+	git ls-files -z -- '*.sh' | xargs -0 -r pre-commit run shellcheck --hook-stage manual --files
+endif
 
 ##@ Build
 

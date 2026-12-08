@@ -189,8 +189,16 @@ func triagePublish(e *queue.Env, repo string, digest int, work string, pile []tr
 	if act {
 		applied, execErr = applyTriageActions(e, repo, actions, labels)
 	}
-	comment := triageDigestComment(string(raw), act, actions, applied, refused, execErr)
-	triageWriteStepSummary(say, triageRunSummary(string(raw), act, actions, applied, refused, execErr))
+	burn, burnErr := triageBurnDownStats(e, repo, digest)
+	if burnErr != nil {
+		say(fmt.Sprintf("triage: burn-down section skipped — %v\n", burnErr))
+	}
+	burnSection := ""
+	if burnErr == nil {
+		burnSection = burn.section()
+	}
+	comment := triageDigestComment(string(raw), burnSection, act, actions, applied, refused, execErr)
+	triageWriteStepSummary(say, triageRunSummary(string(raw), burnSection, act, actions, applied, refused, execErr))
 	commentFile := filepath.Join(work, "digest-comment.md")
 	if err := os.WriteFile(commentFile, []byte(comment), 0o644); err != nil {
 		return queue.Die(err.Error())
@@ -263,7 +271,7 @@ func triageEnsureDigestIssue(e *queue.Env, repo string) (int, error) {
 
 func triageDigestBody(e *queue.Env) string {
 	return fmt.Sprintf("<!-- %s -->\n"+
-		"Standing home for the weekly triage digest: each week GitHub Actions reads every open `%s` issue, and the session posts one comment here — grouped themes, a ranked shortlist, importance tiers, refinements, and duplicate / stale / oversized flags (#289) — now followed by the actions its JSONL list authorized: labels, comments, edits, splits, and justifying closes.\n\n"+
+		"Standing home for the weekly triage digest: each week GitHub Actions reads every open `%s` issue, and the session posts one comment here — grouped themes, a ranked shortlist, importance tiers, refinements, duplicate / stale / oversized flags (#289), and a burn-down section (#388) — followed by the actions its JSONL list authorized: labels, comments, edits, splits, and justifying closes.\n\n"+
 		"The runner validates everything before any write: targets stay on the `%s` pile, labels stay `duplicate` / `invalid` / `wontfix`, closes are limited to duplicate, invalid and wontfix issues and always carry a justification. Refused lines are listed, never executed; every other decision belongs to @mlhamel. This issue is the digest's delivery place, not a work item, and carries no `%s` label.\n",
 		TriageDigestMarker, e.Labels.Triage, e.Labels.Triage, e.Labels.Triage)
 }

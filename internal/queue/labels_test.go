@@ -46,7 +46,7 @@ func TestRelabelIssueEmitsOnlyPresentRemovals(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := "gh issue edit 42 --repo mlhamel/factory --remove-label agent-done --add-label agent-working"
-	if !containsLine(gh, want) {
+	if !containsWholeLine(gh, want) {
 		t.Fatalf("gh log missing %q:\n%s", want, gh)
 	}
 	if strings.Contains(gh, "--remove-label needs-human") {
@@ -69,7 +69,7 @@ func TestRelabelIssueSkipsSelfRemovalAndAbsent(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := "gh issue edit 42 --repo mlhamel/factory --add-label agent-working"
-	if !containsLine(gh, want) {
+	if !containsWholeLine(gh, want) {
 		t.Fatalf("gh log missing %q:\n%s", want, gh)
 	}
 	for _, banned := range []string{"--remove-label agent-working", "--remove-label agent-done"} {
@@ -108,7 +108,7 @@ func TestRelabelIssueAddsWhenLabelsUnreadable(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := "gh issue edit 42 --repo mlhamel/factory --add-label agent-working"
-	if !containsLine(gh, want) {
+	if !containsWholeLine(gh, want) {
 		t.Fatalf("gh log missing %q:\n%s", want, gh)
 	}
 	if strings.Contains(gh, "--remove-label") {
@@ -133,7 +133,7 @@ func TestClaimIssueLandsWorkingWithoutReady(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := "gh issue edit 42 --repo mlhamel/factory --add-label agent-working"
-	if !containsLine(gh, want) {
+	if !containsWholeLine(gh, want) {
 		t.Fatalf("gh log missing %q:\n%s", want, gh)
 	}
 	if strings.Contains(gh, "--remove-label") {
@@ -143,7 +143,7 @@ func TestClaimIssueLandsWorkingWithoutReady(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !containsLine(raw, "42") {
+	if !containsWholeLine(raw, "42") {
 		t.Fatalf("the claim was not detected:\n%s", raw)
 	}
 }
@@ -163,7 +163,7 @@ func TestBlockIssueLandsNeedsHumanWithoutWorking(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := "gh issue edit 42 --repo mlhamel/factory --add-label needs-human"
-	if !containsLine(gh, want) {
+	if !containsWholeLine(gh, want) {
 		t.Fatalf("gh log missing %q:\n%s", want, gh)
 	}
 	if strings.Contains(gh, "--remove-label") {
@@ -187,7 +187,7 @@ func TestBlockIssueKeepsExactCombinedEdit(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := "gh issue edit 42 --repo mlhamel/factory --remove-label agent-working --add-label needs-human"
-	if !containsLine(gh, want) {
+	if !containsWholeLine(gh, want) {
 		t.Fatalf("gh log missing %q:\n%s", want, gh)
 	}
 }
