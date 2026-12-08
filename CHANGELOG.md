@@ -9,6 +9,76 @@ reference the committing hash, newest commit first within a section.
 
 ## 2026-12-07
 
+- `0c09fa2` — docs-only fix for #236's "84 vs 88 node subtests" variance: the
+  count never varied — 84 was a mid-run snapshot of the node phase and 88 folded
+  four go-test `ok  <pkg>` lines into a bare `grep -c '^ok '`. test/README.md
+  gains a "Counting subtests" section and the root AGENTS.md a Tests-and-lint
+  bullet, both teaching the strict `grep -cE '^ok [0-9]+ - '` pattern: node
+  subtests are the col-0 `ok N - <name>` lines, a count taken mid-run only
+  reflects finished phases, and the per-suite `# tests`/`# pass` footers are the
+  authoritative totals — so a moving strict count means code moved, and a bare
+  count moving by exactly the number of Go packages means the grep was loose
+
+- `1e5d622` — the eval repo-cleanliness guard stops tripping on mid-run
+  `changelog.d` fragments and now reports where it tripped: `changelog.d` is
+  exempt by default (a session writing an uncommitted fragment while `make test`
+  runs failed the task despite score 1.00), `EVAL_GUARD_IGNORE` extends the
+  exemption with comma-separated glob patterns (`notes` covers the subtree, `*`
+  stays in one path segment, `**` crosses them), and the FAIL line itself
+  carries `guard-trip: <changed paths>` in `eval/run.mjs` and `measure.mjs`
+  instead of a far-away TAP comment (#242)
+
+- `28b1ad0` — fold the #244 push verification into docs/queue-docker.md:
+  credential go/no-go is verified — a hardened container session pushed the
+  throwaway branch through the in-image gh-app-token credential helper (2s wall,
+  2026-12-07) — and image tag literals (session-run default, per-project FROMs,
+  doc examples) sync to the versions.env 2.4.5 pin.
+
+- `49af176` — give the run-pass output helpers explicit contracts:
+  `containsLine` becomes `containsWholeLine` with the whole-line-only rule in a
+  doc comment, a new `containsFragment` covers stable prefixes whose line tail
+  varies between runs, the output-trace `strings.Contains` fallbacks route
+  through it, and their failures show the expected fragment next to the actual
+  output (#259)
+
+- `573f77f` — every `# arguments:` line in `internal/queue/help-cmds.txt` leads
+  with the controlled vocabulary — `ignored`, `rejected` or `required: <arg>` —
+  with the human prose kept after the keyword, and TestArgProseMatchesDispatch
+  now classifies on the leading token only, failing with the offending
+  `help-cmds.txt` file:line when a line's keyword is unknown or contradicts the
+  dispatch table (via #239)
+
+- `684642b` — harden the issue-body round-trip verify so a failed or empty `gh`
+  capture can never byte-compare as a match: run `gh-app-token gh` from the repo
+  checkout (or pass `-R`), assert the staged file is non-empty with `[ -s ]`
+  before the compare, keep `gh` exit-status errors from reaching `cmp` (`set -e`
+  / `&&`), and treat empty captures as failed runs to redo. The recipe lives in
+  `docs/agent-queue.md` and the drainer prompt template; a new prompt test pins
+  the guards.
+
+- `7e1d9dd` — docker/session-run: a `--dry-run` session writes a mode-0600
+  placeholder token file instead of minting a real one through gh-app-token,
+  keeping the printed /secrets/gh-token:ro mount line identical without burning
+  a one-hour token mint per preview (via #246)
+
+- `93a6948` — add `opencode/bin/lint-renames` and `opencode/renames.list`: a
+  fast grep lint wired into `make lint` and the CI go job that fails with
+  `path:line` hits on stale invocations of the #135-removed `queue-drain` names,
+  with an `allow` list exempting historical prose (issue #178).
+
+- `a302921` — new `docs/policy.md` lays out the repo's policy layers — guidance
+  (`AGENTS.md`), tool permissions (`opencode/opencode.json` + `policies`),
+  GitHub enforcement (the `base` ruleset) — each with its home, enforcement
+  strength, and limits; `AGENTS.md` states it is guidance only and links instead
+  of carrying deny lists; `policies` verification on opencode 2.4.5 folded into
+  `docs/threat-model.md` (52 permission + 28 policy rules load, deny sets mirror
+  1:1); the ruleset's actual settings and the CODEOWNERS keep-decision recorded.
+
+- `c58ca0f` — queue: batch the list render's "since" lookups into one
+  `gh api graphql` call per `List()` run, replacing the per-row
+  `…/timeline --paginate` REST calls for the human/ready rows (issue #447);
+  `queue show` keeps the REST per-row timelines.
+
 - `b5d88cc` — `queue list` stops spawning gh sequentially: the 4 per-section
   issue-list queries merge into one fetch with local label bucketing, the
   per-row body/pr/timeline calls run in a bounded errgroup pool (limit 8)
