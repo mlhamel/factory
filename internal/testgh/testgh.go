@@ -314,6 +314,35 @@ if [ "$1" = "issue" ] && [ "$2" = "list" ]; then
       exit 0
       ;;
     *--jq*) ;;
+    *number,title,labels,body*)
+      claimed=""
+      if [ -n "${GH_STUB_CLAIMED:-}" ] && [ -f "$GH_STUB_CLAIMED" ]; then
+        claimed="$GH_STUB_CLAIMED"
+      fi
+      for f in "${GH_STUB_DATA:?}"/rows-*; do
+        [ -f "$f" ] || continue
+        label="${f##*/rows-}"
+        while IFS= read -r row; do
+          [ -n "$row" ] || continue
+          if [ -n "$claimed" ] && grep -Fxq "$row" "$claimed"; then
+            continue
+          fi
+          num="${row%% *}"; num="${num#\#}"
+          if [ "$num" = "$row" ]; then
+            title="$row"
+          else
+            title="${row#* }"
+          fi
+          body=""
+          if [ -f "${GH_STUB_DATA:?}/body-$num" ]; then
+            body="$(cat "${GH_STUB_DATA:?}/body-$num")"
+          fi
+          jq -cn --arg n "$num" --arg t "$title" --arg l "$label" --arg b "$body" \
+            '{number: ($n | tonumber), title: $t, labels: [{name: $l}], body: $b}'
+        done < "$f"
+      done | jq -s '.'
+      exit 0
+      ;;
     *--json*)
       cat "${GH_STUB_DATA:?}/triage-pile.json" 2>/dev/null
       exit 0

@@ -10,10 +10,7 @@ import (
 
 const ghArtifactMin = "2.103.0"
 
-const (
-	jqIssueRows = `.[] | "#\(.number) \(.title)"`
-	jqLinkedPr  = `.[0] as $pr | if $pr == null then empty else [($pr.url // ""), ($pr.state // ""), ($pr.createdAt // ""), ($pr.mergedAt // "")] | .[] end`
-)
+const jqLinkedPr = `.[0] as $pr | if $pr == null then empty else [($pr.url // ""), ($pr.state // ""), ($pr.createdAt // ""), ($pr.mergedAt // "")] | .[] end`
 
 func jqBrokenAt(label string) string {
 	return `[.[] | select(.event == "labeled" and .label.name == ` + strconv.Quote(label) + `) | .created_at] | last // empty`
