@@ -126,9 +126,12 @@ fi
 if [ "$1" = "api" ]; then
   case "$2" in
     graphql)
-      # The list path's batched timeline query (#447): one -f query=…
-      # carrying an i<N>: issue(number: N) alias per shown issue, and
-      # per-fixture 'label timestamp' lines in gqltimeline-<N>.
+      # The list path's batched timeline query (#447, #500): one -f
+      # query=… carrying an i<N>: issue(number: N) alias per shown
+      # issue, per-fixture 'label timestamp' lines in gqltimeline-<N>
+      # for the label windows and one JSON pull-request object per line
+      # in gqlpr-<N> for the done rows' linked-PR windows (folded under
+      # "prs" → "nodes[].subject" when the fixture exists).
       q=""
       prev=""
       for a in "$@"; do
@@ -156,7 +159,16 @@ if [ "$1" = "api" ]; then
               nsep=","
             done < "$events"
           fi
-          items="$items$sep\"i$num\":{\"labeled\":{\"nodes\":[$nodes]}}"
+          prs=""
+          psep=""
+          if [ -f "${GH_STUB_DATA:?}/gqlpr-$num" ]; then
+            while IFS= read -r line; do
+              [ -n "$line" ] || continue
+              prs="$prs$psep{\"subject\":$line}"
+              psep=","
+            done < "${GH_STUB_DATA:?}/gqlpr-$num"
+          fi
+          items="$items$sep\"i$num\":{\"labeled\":{\"nodes\":[$nodes]},\"prs\":{\"nodes\":[$prs]}}"
           sep=","
         done
         printf '{"data":{"repository":{%s}}}\n' "$items"

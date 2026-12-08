@@ -96,24 +96,33 @@ func List(e *Env) (string, error) {
 			jobs = append(jobs, rowJob{section: si, row: ri, issue: issue})
 		}
 	}
-	// One batched graphql call covers every shown human/ready row: it
-	// fetches each issue's LABELED_EVENT timeline once, replacing the
-	// per-row `gh api …/timeline --paginate` round-trips (#447).
-	var batch []int
-	seenBatch := map[int]bool{}
+	// One batched graphql call covers every shown row's extra fetch:
+	// human/ready rows get each issue's LABELED_EVENT timeline (#447)
+	// and done rows get each issue's linked pull request (#500), which
+	// replaces the per-row `gh pr list --search "Closes #N"` calls.
+	var labeled, done []int
+	seenLabeled := map[int]bool{}
+	seenDone := map[int]bool{}
 	for _, j := range jobs {
-		role := sections[j.section].role
-		if (role == "human" || role == "ready") && !seenBatch[j.issue.Number] {
-			seenBatch[j.issue.Number] = true
-			batch = append(batch, j.issue.Number)
+		switch sections[j.section].role {
+		case "human", "ready":
+			if !seenLabeled[j.issue.Number] {
+				seenLabeled[j.issue.Number] = true
+				labeled = append(labeled, j.issue.Number)
+			}
+		case "done":
+			if !seenDone[j.issue.Number] {
+				seenDone[j.issue.Number] = true
+				done = append(done, j.issue.Number)
+			}
 		}
 	}
-	timelines := labeledTimelines(e, repo, batch)
+	timelines, prs := listTimelines(e, repo, labeled, done)
 	g := new(errgroup.Group)
 	g.SetLimit(listGHConcurrency)
 	for _, j := range jobs {
 		g.Go(func() error {
-			rows[j.section][j.row] = listRow(e, repo, sections[j.section].role, sections[j.section].emoji, j.issue, timelines)
+			rows[j.section][j.row] = listRow(e, sections[j.section].role, sections[j.section].emoji, j.issue, timelines, prs)
 			return nil
 		})
 	}
@@ -159,7 +168,9 @@ func roleColor(p theme.Palette, role string) string {
 	return ""
 }
 
-func listRow(e *Env, repo, role, emoji string, issue ghIssue, timelines labeledSinceIndex) string {
+// listRow renders one row off the two prefetched batch indexes:
+// timelines feeds the human/ready dates, prs the done date.
+func listRow(e *Env, role, emoji string, issue ghIssue, timelines labeledSinceIndex, prs prLinkIndex) string {
 	n := strconv.Itoa(issue.Number)
 	logFile := newestLogInDir(e, n)
 	since := workingSince(e, n)
@@ -175,7 +186,7 @@ func listRow(e *Env, repo, role, emoji string, issue ghIssue, timelines labeledS
 			emoji, p.Bronze, since, p.Reset, p.Fer, prog, p.Reset, p.Fer, logText, p.Reset)
 	case "done":
 		fmt.Fprintf(&b, "    %s since %s%s%s · done %s%s%s · %s%s%s · log %s%s%s\n",
-			emoji, p.Bronze, since, p.Reset, p.Bronze, doneSince(e, repo, n), p.Reset,
+			emoji, p.Bronze, since, p.Reset, p.Bronze, listDoneSince(prs, n), p.Reset,
 			p.Fer, prog, p.Reset, p.Fer, logText, p.Reset)
 	case "human":
 		fmt.Fprintf(&b, "    %s since %s%s%s · broken %s%s%s · %s%s%s · log %s%s%s\n",
@@ -195,7 +206,7 @@ func listRow(e *Env, repo, role, emoji string, issue ghIssue, timelines labeledS
 func issuesWithLabels(e *Env, repo string) []ghIssue {
 	raw := GhQuery(e, "issue", "list",
 		"--repo", repo, "--state", "open",
-		"--limit", "1000",
+		"--limit", strconv.Itoa(listBatchMax),
 		"--json", "number,title,labels,body")
 	var rows []ghIssue
 	if err := json.Unmarshal([]byte(raw), &rows); err != nil {
@@ -230,8 +241,11 @@ func workingSince(e *Env, n string) string {
 	return stampToDisplay(logStamp(logFile))
 }
 
-func doneSince(e *Env, repo, n string) string {
-	pr := linkedPr(e, repo, n)
+// linkedPRSince renders a done row's "done <date>" from one linked-PR
+// payload — the four \n-joined lines the REST `--jq` filter emits (url,
+// state, createdAt, mergedAt); field 2 is createdAt and an empty
+// payload or timestamp keeps the "unknown" fallback.
+func linkedPRSince(pr string) string {
 	if pr == "" {
 		return "unknown"
 	}
@@ -244,6 +258,16 @@ func doneSince(e *Env, repo, n string) string {
 		return "unknown"
 	}
 	return isoToDisplay(created)
+}
+
+func doneSince(e *Env, repo, n string) string {
+	return linkedPRSince(linkedPr(e, repo, n))
+}
+
+// listDoneSince renders a done row's date off the prefetched index, the
+// same rendering as the REST doneSince above.
+func listDoneSince(prs prLinkIndex, n string) string {
+	return linkedPRSince(prs[n])
 }
 
 func brokenSince(e *Env, repo, n string) string {
@@ -279,19 +303,67 @@ func readySince(e *Env, repo, n string) string {
 	return "unknown"
 }
 
-const labeledTimelineWindow = 50
+const (
+	labeledTimelineWindow = 50
 
-// labeledTimelineQuery builds one batched graphql document: an aliased
-// issue per shown row, each fetching its LABELED_EVENT timeline nodes —
-// one gh round-trip for the whole list instead of one --paginate call
-// per row (#447).
-func labeledTimelineQuery(repo string, numbers []int) string {
+	// linkedPRTimelineWindow caps each done issue's CONNECTED_EVENT
+	// timeline the way labeledTimelineWindow caps the label timeline:
+	// the newest 50 connected events, newest-created linked pull
+	// request wins.
+	linkedPRTimelineWindow = 50
+
+	// listBatchMax caps the batched issue count — the same ceiling
+	// issuesWithLabels puts on `gh issue list --limit`.
+	listBatchMax = 1000
+)
+
+// listTimelineQuery builds one batched graphql document covering every
+// shown row's extra fetch: an aliased issue per batch number, each
+// carrying the fields that row needs — human/ready issues a
+// LABELED_EVENT timeline (#447), done issues a CONNECTED_EVENT timeline
+// reduced to the linked pull request (#500); an issue sitting in both
+// sections carries both fields. One gh round-trip for the whole list.
+//
+// Windows: each timeline is capped at the newest window events and the
+// batch at listBatchMax issues, so the worst document walks
+// listBatchMax · (1 + labeledTimelineWindow + linkedPRTimelineWindow) =
+// 101000 nodes, inside GitHub's 500000-node traversal cap
+// (TestListTimelineQueryNodeBudget pins the arithmetic).
+func listTimelineQuery(repo string, labeled, done []int) string {
 	owner, name, _ := strings.Cut(repo, "/")
-	issues := make([]string, len(numbers))
-	for i, n := range numbers {
-		issues[i] = fmt.Sprintf(
-			`i%d: issue(number: %d) { labeled: timelineItems(last: %d, itemTypes: [LABELED_EVENT]) { nodes { createdAt label { name } } } }`,
-			n, n, labeledTimelineWindow)
+	labeledSet := make(map[int]bool, len(labeled))
+	doneSet := make(map[int]bool, len(done))
+	for _, n := range labeled {
+		labeledSet[n] = true
+	}
+	for _, n := range done {
+		doneSet[n] = true
+	}
+	seen := map[int]bool{}
+	var issues []string
+	add := func(n int) {
+		if seen[n] {
+			return
+		}
+		seen[n] = true
+		var fields []string
+		if labeledSet[n] {
+			fields = append(fields, fmt.Sprintf(
+				`labeled: timelineItems(last: %d, itemTypes: [LABELED_EVENT]) { nodes { createdAt label { name } } }`,
+				labeledTimelineWindow))
+		}
+		if doneSet[n] {
+			fields = append(fields, fmt.Sprintf(
+				`prs: timelineItems(last: %d, itemTypes: [CONNECTED_EVENT]) { nodes { subject { ... on PullRequest { url state createdAt mergedAt } } } }`,
+				linkedPRTimelineWindow))
+		}
+		issues = append(issues, fmt.Sprintf(`i%d: issue(number: %d) { %s }`, n, n, strings.Join(fields, " ")))
+	}
+	for _, n := range labeled {
+		add(n)
+	}
+	for _, n := range done {
+		add(n)
 	}
 	return fmt.Sprintf(
 		`{ repository(owner: %s, name: %s) { %s } }`,
@@ -303,21 +375,67 @@ type ghTimelineEvent struct {
 	Label     *ghLabel `json:"label"`
 }
 
-type ghLabeledTimeline struct {
+type ghConnectedEvent struct {
+	Subject *ghPullRequest `json:"subject"`
+}
+
+type ghPullRequest struct {
+	URL       string `json:"url"`
+	State     string `json:"state"`
+	CreatedAt string `json:"createdAt"`
+	MergedAt  string `json:"mergedAt"`
+}
+
+type ghIssueTimelines struct {
 	Labeled struct {
 		Nodes []ghTimelineEvent `json:"nodes"`
 	} `json:"labeled"`
+	PRs struct {
+		Nodes []ghConnectedEvent `json:"nodes"`
+	} `json:"prs"`
 }
 
 type ghTimelineResp struct {
 	Data struct {
-		Repository map[string]ghLabeledTimeline `json:"repository"`
+		Repository map[string]ghIssueTimelines `json:"repository"`
 	} `json:"data"`
 }
 
 // labeledSinceIndex maps issue number (as rendered) → label name → the
 // newest LABELED_EVENT timestamp the batched timeline call returned.
 type labeledSinceIndex map[string]map[string]string
+
+// prLinkIndex maps issue number (as rendered) → the linked pull request
+// payload — the same four \n-joined lines the REST `--jq` filter emits
+// (url, state, createdAt, mergedAt) — so a done row renders exactly
+// like the REST path did.
+type prLinkIndex map[string]string
+
+// pickLinkedPR walks one issue's CONNECTED_EVENT subjects and returns
+// the linked pull request payload: the newest-created PR with a
+// non-empty url wins, regardless of the window's ordering. Subjects
+// that are not pull requests (no subject, no url) are skipped; no
+// eligible event yields "" — the row renders "unknown".
+func pickLinkedPR(nodes []ghConnectedEvent) string {
+	best := ""
+	created := ""
+	for _, node := range nodes {
+		if node.Subject == nil || node.Subject.URL == "" {
+			continue
+		}
+		if node.Subject.CreatedAt < created {
+			continue
+		}
+		created = node.Subject.CreatedAt
+		best = strings.Join([]string{
+			node.Subject.URL,
+			node.Subject.State,
+			node.Subject.CreatedAt,
+			node.Subject.MergedAt,
+		}, "\n")
+	}
+	return best
+}
 
 func (ix labeledSinceIndex) at(n, label string) string {
 	if ts, ok := ix[n][label]; ok {
@@ -326,23 +444,26 @@ func (ix labeledSinceIndex) at(n, label string) string {
 	return ""
 }
 
-// labeledTimelines makes the one batched graphql call for the whole
-// batch and reduces each issue's labeled events to the newest timestamp
-// per label — lexicographic max of createdAt, the same entry the
-// jq `… | last // empty` filter picked from the REST timeline's
-// chronological ordering. Any failure (empty batch, gh error, parse
-// miss) degrades to a nil index so the rows keep their existing
-// fallbacks; a GraphQL errors[] object is treated as such a failure.
-func labeledTimelines(e *Env, repo string, numbers []int) labeledSinceIndex {
-	if len(numbers) == 0 {
-		return nil
+// listTimelines makes the one batched graphql call for the whole
+// list and reduces each aliased response entry: labeled events to the
+// newest timestamp per label — lexicographic max of createdAt, the same
+// entry the jq `… | last // empty` filter picked from the REST
+// timeline's chronological ordering (#447) — and connected events to
+// the linked pull request (#500). Any failure (empty batch, gh error,
+// parse miss) degrades to empty indexes so the rows keep their
+// existing fallbacks; a GraphQL errors[] object is treated as such a
+// failure.
+func listTimelines(e *Env, repo string, labeled, done []int) (labeledSinceIndex, prLinkIndex) {
+	if len(labeled) == 0 && len(done) == 0 {
+		return nil, nil
 	}
-	raw := GhQuery(e, "api", "graphql", "-f", "query="+labeledTimelineQuery(repo, numbers))
+	raw := GhQuery(e, "api", "graphql", "-f", "query="+listTimelineQuery(repo, labeled, done))
 	var resp ghTimelineResp
 	if err := json.Unmarshal([]byte(raw), &resp); err != nil {
-		return nil
+		return nil, nil
 	}
-	index := labeledSinceIndex{}
+	timelines := labeledSinceIndex{}
+	prs := prLinkIndex{}
 	for alias, issue := range resp.Data.Repository {
 		n := strings.TrimPrefix(alias, "i")
 		if _, err := strconv.Atoi(n); err != nil {
@@ -358,10 +479,13 @@ func labeledTimelines(e *Env, repo string, numbers []int) labeledSinceIndex {
 			}
 		}
 		if len(per) > 0 {
-			index[n] = per
+			timelines[n] = per
+		}
+		if link := pickLinkedPR(issue.PRs.Nodes); link != "" {
+			prs[n] = link
 		}
 	}
-	return index
+	return timelines, prs
 }
 
 // listBrokenSince renders a human row's "broken" date off the batched

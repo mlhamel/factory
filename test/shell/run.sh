@@ -4106,11 +4106,12 @@ case_status_queue_skips() {
   finish_case
 }
 
-# --- queue list batched graphql timelines (#447) --------------------------------
-# The list path fetches each shown human/ready issue's label timeline with
-# ONE `gh api graphql` call carrying an i<N>: issue(number: N) alias per
-# issue, instead of per-row `gh api .../timeline --paginate`. The case
-# replays both call shapes against the very GhStubBody the Go tests embed
+# --- queue list batched graphql timelines (#447, #500) --------------------------
+# The list path fetches each shown human/ready issue's label timeline and each
+# done issue's linked pull request with ONE `gh api graphql` call carrying an
+# i<N>: issue(number: N) alias per issue, instead of per-row `gh api
+# .../timeline --paginate` and `gh pr list --search "Closes #N"` calls. The
+# case replays all call shapes against the very GhStubBody the Go tests embed
 # (#324: stubbed here, also tested there), asserting the per-issue envelope
 # and that the claim-flow issues(labels:) query still falls through the
 # dispatch.
@@ -4132,6 +4133,7 @@ case_queue_list_graphql_timelines() {
   : > "${CASE_HOME}/stub-data/gqltimeline-43"
   printf 'needs-human 2026-11-28T18:00:00Z\nneeds-human 2026-11-29T23:05:00Z\n' > "${CASE_HOME}/stub-data/gqltimeline-44"
   printf 'agent-ready 2026-12-06T22:10:00Z\n' > "${CASE_HOME}/stub-data/gqltimeline-45"
+  printf '{"url":"https://github.com/mlhamel/factory/pull/99","state":"MERGED","createdAt":"2026-11-30T14:30:00Z","mergedAt":"2026-12-01T09:00:01Z"}\n' > "${CASE_HOME}/stub-data/gqlpr-42"
   printf '45\n' > "${CASE_HOME}/stub-data/rows-agent-ready"
   export GH_STUB_DATA="${CASE_HOME}/stub-data"
   export GH_STUB_LOG="${CASE_HOME}/gh-stub.log"
@@ -4140,11 +4142,16 @@ case_queue_list_graphql_timelines() {
   gh api graphql -f "query=${timeline_query}" > "${CASE_HOME}/gql-timelines.json"
   local rc=$?
   check_rc 0 "${rc}" "the graphql stub replays the batched timeline query"
-  check_contains "${CASE_HOME}/gql-timelines.json" '"i43":{"labeled":{"nodes":[]}}' "i43 with no fixture events folds to an empty nodes array"
-  check_contains "${CASE_HOME}/gql-timelines.json" '"i44":{"labeled":{"nodes":[{"createdAt":"2026-11-28T18:00:00Z","label":{"name":"needs-human"}},{"createdAt":"2026-11-29T23:05:00Z","label":{"name":"needs-human"}}]}}' "i44 folds both fixture events oldest-first"
-  check_contains "${CASE_HOME}/gql-timelines.json" '"i45":{"labeled":{"nodes":[{"createdAt":"2026-12-06T22:10:00Z","label":{"name":"agent-ready"}}]}}' "i45 folds its one agent-ready event"
+  check_contains "${CASE_HOME}/gql-timelines.json" '"i43":{"labeled":{"nodes":[]},"prs":{"nodes":[]}}' "i43 with no fixture events folds to an empty nodes array"
+  check_contains "${CASE_HOME}/gql-timelines.json" '"i44":{"labeled":{"nodes":[{"createdAt":"2026-11-28T18:00:00Z","label":{"name":"needs-human"}},{"createdAt":"2026-11-29T23:05:00Z","label":{"name":"needs-human"}}]},"prs":{"nodes":[]}}' "i44 folds both fixture events oldest-first"
+  check_contains "${CASE_HOME}/gql-timelines.json" '"i45":{"labeled":{"nodes":[{"createdAt":"2026-12-06T22:10:00Z","label":{"name":"agent-ready"}}]},"prs":{"nodes":[]}}' "i45 folds its one agent-ready event"
   check_contains "${GH_STUB_LOG}" "gh api graphql" "the stub log records the graphql call"
   check_not_contains "${GH_STUB_LOG}" "/timeline" "no per-row REST timeline call is left in the shape"
+
+  done_query='query{repository(owner:"mlhamel/factory",name:"factory"){i42: issue(number: 42) { prs: timelineItems(last: 50, itemTypes: [CONNECTED_EVENT]) { nodes { subject { ... on PullRequest { url state createdAt mergedAt } } } } } }}'
+  gh api graphql -f "query=${done_query}" > "${CASE_HOME}/gql-prs.json"
+  check_rc 0 "$?" "the graphql stub replays the batched linked-PR query"
+  check_contains "${CASE_HOME}/gql-prs.json" '"i42":{"labeled":{"nodes":[]},"prs":{"nodes":[{"subject":{"url":"https://github.com/mlhamel/factory/pull/99","state":"MERGED","createdAt":"2026-11-30T14:30:00Z","mergedAt":"2026-12-01T09:00:01Z"}}]}}' "the gqlpr fixture folds under the done issue's prs.subject nodes"
 
   claim_out="$(gh api graphql -f query='{ repository(owner: "mlhamel/factory", name: "factory") { issues(labels: ["agent-ready"], states: [OPEN], first: 100, orderBy: { field: CREATED_AT, direction: ASC }) { nodes { number } } } }' --jq '.data.repository.issues.nodes[0].number // empty')"
   printf '%s\n' "${claim_out}" > "${CASE_HOME}/claim.out"
