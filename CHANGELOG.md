@@ -7,7 +7,96 @@ entry block exactly as it appears below, and `make changelog`
 Sections are `## YYYY-MM-DD` (local commit date), newest first; entries
 reference the committing hash, newest commit first within a section.
 
+## 2026-12-08
+
+- `b171a5d` — Fix the batched `factory queue status` query from #496: the format
+  string was missing a closing brace and the traversal asked for up to 1,000,000
+  nodes, so production silently fell back to the ~75 s REST fan-out. The query
+  is balanced and the review window (last:50) fits GitHub's 500k node cap; guard
+  tests pin the brace balance and the node budget (live: 1 `gh` call, ~1.9 s).
+
+- `c805b57` — Speed up `factory queue status`: one batched GraphQL round-trip
+  replaces the per-PR REST fan-out, rehydrating the jq @tsv rows in Go with
+  byte-identical output (9-PR queue: ~70 s of sequential `gh` calls before).
+  Parse or response errors fall back to the REST path; review, comment and
+  closing-issue windows are capped (last:100, last:50, first:5) where REST
+  paginates.
+
+- `a26a19c` — steampunk terminal HUD phase 3: the brass wave rule glides one
+  color per watch tick, each render advancing `Env.WavePhase` to shift the
+  21-rune sweep through the palette ramp; the shared rule now lands under the
+  `queue list` header. Zero palette, non-TTY and `NO_COLOR` keep today's exact
+  bytes.
+
+- `2630688` — steampunk terminal HUD phase 2: the `queue list` header, section
+  labels and issue rows plus the `queue:` context line colorize through the
+  shared `e.HUD` palette (working accent, ready gold, done laiton, human brique
+  alarm, issue numbers and timestamps bronze); zero palette, non-TTY and
+  `NO_COLOR` keep today's exact bytes.
+
+- `577952d` — steampunk terminal HUD phase 1: a new `internal/theme` package
+  carries the shared 256-color palette; the Go banner and the queue status
+  colorize through it while non-TTY, `NO_COLOR`, pipe and JSON output keep
+  today's exact bytes.
+
+- `98bcd29` — review session launches now announce themselves like conflicts
+  launches: a terse `queue: review: drainer is on it` PR comment plus the
+  closing-issue `agent-done` → `agent-working` swap (undone before the failure
+  routing, restored at settle), which also makes `rebaseOpenPrs` skip the branch
+  while the session runs; CI fixes stay silent (#406).
+
+- `172e234` — fix the `go test -race` red on master from issue #472:
+  `TestFollowOutStreamsColored` read its `bytes.Buffer` on the test goroutine
+  while `FollowOut`'s exec copy goroutine wrote it; the test now owns a
+  mutex-guarded `lockedBuffer`, so the race detector is quiet — no production
+  change to `FollowOut`'s streamed-output ordering.
+
+- `ce1dc37` — fold the review-parallel-to-verification ordering into the drainer
+  session protocol: the change review (@review, or the #314 general-subagent
+  fallback) launches concurrent with the test-subset and linter runs — never
+  serialized after the green run — and the first commit waits for the verdict,
+  with the #284/#375 reviewer–builder pairing stated (the reviewer reasons over
+  the diff's files read-only, the build agent owns the verification and attaches
+  the mechanical measurements to the review prompt) (#412).
+
+- `eb50e5d` — triage: clear case-variant priorities on grant (#404) — priority
+  recognition is case-insensitive when a canonical grant swaps other labels on a
+  pile issue, so externally-written lowercase (`p2`-style) strays no longer
+  survive every future grant forever; grants stay canonical and the validation
+  allow-list is unchanged.
+
 ## 2026-12-07
+
+- `a209856` — accept the closure-audit verification rule in
+  `docs/queue-drainer.md`: an audit comment may close an issue only when the
+  artifact it claims is verifiable in the tree at the audit's time, and
+  corrections append as new comments instead of rewriting the audit (#366)
+
+- `5741e20` — rename the eval/profiles per-task marker for below-threshold runs
+  from `FAIL` to `SCORE` (passing tasks keep `PASS`), so `grep FAIL` over a
+  green `make test` log stops false-positiving red while the id, score, tokens
+  and cost stay on the line (#260).
+
+- `c5c7a2b` — fix queue-PR blindness and rebase-conflict parking: match any
+  rendering of the bot login (`app/…`, bare, `[bot]`) when filtering the
+  drainer's own PRs and comments, default `BotUser` to
+  `mlhamel-factory-agent[bot]`, and keep rebase-conflict issues `agent-done` so
+  the conflict session resolves them — only exhausted attempts park
+  `needs-human`.
+
+- `094bc46` — `go test ./internal/queue` no longer leaves
+  `internal/queue/.local/state/gh/device-id` behind: the stateless
+  `gh --version` prereq probe spawns gh with HOME plus the XDG homes pinned at a
+  throwaway dir under `os.TempDir()`, so a hostile test window (`HOME` unset,
+  `XDG_STATE_HOME` set-but-empty) can no longer make gh resolve its state
+  CWD-relative; GhApp keeps the inherited env (#374).
+
+- `959f873` — validate `labels-<n>` stub fixture shape at write time:
+  `testgh.WriteStubData` now requires every `labels-` fixture to carry gh's
+  `issue view` response shape (an object whose `labels` is an array) and fails
+  the test naming the offending file, closing the #325 failure class where
+  array-shaped seeds made `jq` error silently and `RelabelIssue` see empty
+  labels
 
 - `0c09fa2` — docs-only fix for #236's "84 vs 88 node subtests" variance: the
   count never varied — 84 was a mid-run snapshot of the node phase and 88 folded
@@ -407,6 +496,11 @@ reference the committing hash, newest commit first within a section.
   `opencode/skills/<name>/SKILL.md` (#267)
 
 ## 2026-12-04
+
+- `273a586` — `make lint-shell` runs shellcheck on `FILES="a.sh b.sh"` or,
+  unset, every tracked `*.sh` via
+  `pre-commit run shellcheck --hook-stage manual`, no commit or
+  shellcheck-on-PATH needed; documented next to `make lint`.
 
 - `3a74805` — ships the issue #240 Docker prototype for queue sessions: a shared
   `debian:13-slim` base image (git/gh/node/jq + opencode pinned from
