@@ -3803,6 +3803,7 @@ case_self_snapshot_guard_asserts() {
   fi
   if ! cmp -s "${snapshot}" "${original}"; then
     echo "  FAIL: the snapshot copy is byte-identical to the original" >&2
+    echo "  HINT: live run.sh diverges from the suite snapshot — was run.sh edited while the suite was running?" >&2
     CASE_FAILED=1
   fi
   if [[ "${snapshot}" != *"/opencode/run-sh/"* ]]; then
@@ -3818,7 +3819,7 @@ case_self_snapshot_guard_asserts() {
 # trap against a foreign file (issue #79), and snapshots take themselves away.
 case_suite_self_snapshot() {
   new_case
-  local child_run child_log rc
+  local child_run child_log rc diverged_snapshot
   child_run="${CASE_HOME}/run.sh"
   cp -- "${ROOT}/test/shell/run.sh" "${child_run}"
   # Scope the children's snapshots into this case's home: no cross-talk
@@ -3851,6 +3852,28 @@ case_suite_self_snapshot() {
     echo "  FAIL: the file the stale marker named is never deleted" >&2
     CASE_FAILED=1
   fi
+  # A live edit diverges run.sh from the in-flight snapshot; the guard must
+  # still fail the run and pin the cause with the #227 hint. Armed markers
+  # ($0 is the snapshot copy) pointing RUN_SH_SCRIPT at an already-diverged
+  # file replay the same observed state: deterministic, no mid-run edit race.
+  cp -- "${ROOT}/test/shell/run.sh" "${CASE_HOME}/run-diverged.sh"
+  printf '# live edit\n' >> "${CASE_HOME}/run-diverged.sh"
+  mkdir -p "${TMPDIR}/opencode/run-sh"
+  diverged_snapshot="$(mktemp "${TMPDIR}/opencode/run-sh/run-sh.XXXXXX")"
+  cp -- "${ROOT}/test/shell/run.sh" "${diverged_snapshot}"
+  child_log="${CASE_HOME}/diverged.log"
+  RUN_SH_SNAPSHOT=1 RUN_SH_SNAPSHOT_PATH="${diverged_snapshot}" \
+    RUN_SH_SCRIPT="${CASE_HOME}/run-diverged.sh" \
+    bash "${diverged_snapshot}" suite-self-snapshot-guard > "${child_log}" 2>&1
+  rc=$?
+  check_rc 1 "${rc}" "the guard fails the run when live run.sh diverges (#227)"
+  check_contains "${child_log}" "FAIL: the snapshot copy is byte-identical to the original" \
+    "the divergence is reported by its own assert"
+  check_contains "${child_log}" \
+    "HINT: live run.sh diverges from the suite snapshot — was run.sh edited while the suite was running?" \
+    "the divergence hint prints beside the FAIL (#227)"
+  check_contains "${child_log}" "shell tests: 0 passed, 1 failed, 0 skipped" \
+    "the diverged child still reaches its aggregate line"
   # Snapshot copies clean up after themselves: the children are gone,
   # they took their mktemp copies with them.
   find "${TMPDIR}/opencode/run-sh" -name 'run-sh.*' > "${CASE_HOME}/leftover.log"
