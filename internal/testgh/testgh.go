@@ -1,8 +1,11 @@
 package testgh
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -452,8 +455,42 @@ func GhData(t *testing.T) string {
 	return data
 }
 
+const labelsFixtureShape = `{"labels":[{"name":…}]}`
+
+// The labels-<n> fixture contract, stated once where fixtures are
+// written: the issue-view stub feeds a labels-<n> file to the caller's
+// --jq program, so the file must carry gh's `issue view` response
+// shape — the root must be an object and "labels" an array, the check
+// #403 specifies. The canonical file carries gh's exact shape,
+// e.g. `{"labels":[{"name":"agent-done"}]}` (an empty array for an
+// unlabeled issue); anything else — a bare array, null, or a missing
+// "labels" key — breaks silently downstream (RelabelIssue saw empty
+// labels in #325), so the shape is validated at write time and the
+// offending file is named.
+func validateLabelsFixture(name, content string) error {
+	hint := "labels-<n> fixtures must carry gh's view shape " + labelsFixtureShape
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(content), &root); err != nil {
+		return fmt.Errorf("%s: %s; the root is not an object (%v)", name, hint, err)
+	}
+	raw, ok := root["labels"]
+	if !ok || string(raw) == "null" {
+		return fmt.Errorf("%s: %s; \"labels\" is missing or null", name, hint)
+	}
+	var labels []json.RawMessage
+	if err := json.Unmarshal(raw, &labels); err != nil {
+		return fmt.Errorf("%s: %s; \"labels\" is not an array (%v)", name, hint, err)
+	}
+	return nil
+}
+
 func WriteStubData(t *testing.T, dir, name, content string) {
 	t.Helper()
+	if strings.HasPrefix(name, "labels-") {
+		if err := validateLabelsFixture(name, content); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
