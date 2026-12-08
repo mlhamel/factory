@@ -679,6 +679,51 @@ func TestReviewPassOnceUnstartableCheckout(t *testing.T) {
 	}
 }
 
+func TestReviewPassOnceRefusesDirtySlot(t *testing.T) {
+	e, data := reviewRunSetup(t)
+	e.MaxParallel = "1"
+	t.Setenv("GH_STUB_PR_NUMBERS", "99")
+	t.Setenv("GH_STUB_PR_HEAD", "feature-x")
+	writeStubData(t, data, "prcomments-99", reviewHumanPRComment99)
+	var marker string
+	for i := 0; i < 3; i++ {
+		dir := e.slotWorktreePath(i)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, "wip-draft.txt")
+		if err := os.WriteFile(path, []byte("session WIP"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			marker = path
+		}
+	}
+	t.Setenv("GIT_STUB_STATUS_SLOT", "?? wip-draft.txt")
+	out, launched, err := reviewPassOnce(e, e.Repo, 3600)
+	if err != nil {
+		t.Fatalf("reviewPassOnce: %v\n%s", err, out)
+	}
+	if launched {
+		t.Fatalf("a refused launch is not consumed, got out:\n%s", out)
+	}
+	if !containsWholeLine(out, "queue: review: slot worktree "+e.slotWorktreePath(0)+" holds uncommitted work — refusing to wipe it, skipping PR #99") {
+		t.Fatalf("the dirty-slot refusal is not reported, got:\n%s", out)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("the uncommitted work was wiped: %v", err)
+	}
+	reviewNoSession(t, e)
+	reviewStateAbsent(t, e.ReviewStateFile)
+	gitLog, err := envLog(t, "GIT_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(gitLog, "worktree add") {
+		t.Fatalf("the dirty worktree must not be re-added or wiped, git log:\n%s", gitLog)
+	}
+}
+
 func TestReviewLaunchAdvanceFailureSkipsSession(t *testing.T) {
 	e, data := reviewRunSetup(t)
 	t.Setenv("GH_STUB_PR_NUMBERS", "99")
