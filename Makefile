@@ -21,7 +21,7 @@ endif
 
 .DEFAULT_GOAL := help
 
-.PHONY: show-banner help unit test ci-go-test lint build clean install \
+.PHONY: show-banner help unit test test-shell ci-go-test lint build clean install \
         openhands openhands-up openhands-down openhands-status openhands-restart \
         openhands-migrate-state openhands-migrate-workspace openhands-help \
         web web-install web-status web-uninstall \
@@ -63,6 +63,14 @@ test: ## full suite: node tests (agents, plugins, eval, profiles) + shell suite 
 	bash test/shell/unit.sh
 	bash test/shell/run.sh
 	$(MAKE) --no-print-directory ci-go-test
+
+# Shell-only slice of `test` for shell-suite iterations (#228): unit.sh
+# and run.sh, skipping the node and go stages. FILTER (when set) is
+# forwarded as run.sh's first positional argument — the filter run.sh
+# reads from "$1", not an env var (see the usage block atop run.sh).
+test-shell: ## shell suite only: unit.sh + run.sh, skip the node/go stages (optional FILTER=<substring> filters run.sh cases)
+	bash test/shell/unit.sh
+	bash test/shell/run.sh "$(FILTER)"
 
 # The CI runner env differs from a dev box in two ways that have each
 # hidden a red suite behind a green one (#248, #251): the runner
