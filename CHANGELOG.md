@@ -9,6 +9,14 @@ reference the committing hash, newest commit first within a section.
 
 ## 2026-12-08
 
+- `42e041e` — The `internal/testgh` gh stub now validates graphql documents
+  before serving canned fixtures: string-aware brace/paren/bracket balance, the
+  `{`/`query`/`mutation`/`subscription` parse minimum, and selection node counts
+  checked against the 500000 budget (#504), so #496-class batched-graphql
+  regressions fail their tests instead of reaching the real API. A rejected
+  document exits 4 with one exact stderr line, and only a `query=…` value
+  following `-f` is treated as the document.
+
 - `10a8f31` — `queue show` renders from one batched graphql snapshot: the
   linked-PR line and the needs-human/broken-since timestamps come from the
   issue's timeline and cross-references in a single call, with the old REST
