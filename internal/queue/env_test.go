@@ -18,8 +18,8 @@ func TestFromEnvReviewDefaults(t *testing.T) {
 	t.Setenv("QUEUE_REVIEW_STATE_FILE", "")
 
 	e := FromEnv()
-	if e.BotUser != "mlhamel-openhands-agent[bot]" {
-		t.Errorf("BotUser = %q, want default mlhamel-openhands-agent[bot]", e.BotUser)
+	if e.BotUser != "mlhamel-factory-agent[bot]" {
+		t.Errorf("BotUser = %q, want default mlhamel-factory-agent[bot]", e.BotUser)
 	}
 	wantRoot := filepath.Join(home, ".local", "share", "factory", "queue", "mlhamel--factory")
 	if e.Root != wantRoot {

@@ -1,0 +1,263 @@
+# Queue sessions in Docker (prototype)
+
+This is the issue #240 prototype: run the drainer's headless `opencode
+run` sessions inside per-session Docker containers instead of plain
+worktrees on the host. It ships the images, a runner script, and the
+measurements this document records. Status after the smoke pass:
+**go — adopt as an opt-in mode**, with the caveats in
+[Go/no-go](#gono-go).
+
+## Why
+
+Today each drainer session gets a git worktree under
+`<root>/worktrees/slot-<n>` and runs on the host directly: full host
+networks, full home directory, the user's whole toolchain and credential
+zoo, and whatever the model decides to run (`opencode run --auto` has no
+permission gates in headless). Docker buys a hard boundary per session:
+CPU/memory/pids caps, a read-only root filesystem, dropped capabilities,
+its own network namespace, and only two bind mounts — the session clone
+and the log file. That matters more as more repos join the queue
+(`docs/queue-drainer.md#seed-a-workspace-repo-setup`).
+
+## Options: fat image vs base + thin layers
+
+- **Option A — one fat image** with every queue repo's toolchains
+  (Go 1.26, Rust 1.99, …). One build, one tag. Costs 1.9GB+ per
+  session-resident image even when a repo only needs one of the
+  toolchains, and every repo's pin bump rebuilds the monolith.
+- **Option B — shared base + thin per-project layers** (chosen).
+  `docker/base.Dockerfile` carries everything all sessions need
+  (git, gh, jq, node, curl, openssl, pinned opencode, the GitHub App
+  token helper, a system git credential helper wired to it, a non-root
+  `agent` user). Each queue repo adds a ~10-line layer with just its
+  toolchain: `docker/projects/factory.Dockerfile` reuses the repo's own
+  `go/install.sh` + `versions.env` so the image's Go pin can never drift
+  from the host pin, and `docker/projects/second-velocity.Dockerfile`
+  rustup-installs its `RUST_VERSION` ARG. A new queue repo is a new
+  10-line Dockerfile on top of a cached base.
+
+Layering keeps shared-cache wins too: the base layer downloads once and
+every project layer reuses it.
+
+## What was built
+
+| File                                              | Role                                                                                                                                                                                                         |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `.dockerignore` (repo root, context is repo root) | keeps `.git`, `.opencode`, logs, `node_modules` out of the build context                                                                                                                                     |
+| `docker/base.Dockerfile`                          | `debian:13-slim` + git/gh/jq/node/curl/openssl + pinned opencode (`OPENCODE_VERSION` from `versions.env`) + `openhands/bin/gh-app-token` + system credential helper + non-root `agent` (uid 1000 = host uid) |
+| `docker/projects/factory.Dockerfile`              | Go `1.26.0` layer via the repo's `go/install.sh` + `versions.env`                                                                                                                                            |
+| `docker/projects/second-velocity.Dockerfile`      | Rust layer (`ARG RUST_VERSION`, rustup minimal, system-wide `CARGO_HOME`)                                                                                                                                    |
+| `docker/session-run.sh`                           | the runner — one session per container                                                                                                                                                                       |
+
+The runner (`docker/session-run.sh <ISSUE> --prompt …`) mirrors
+`internal/queue/env.go` and `sessionRun` exactly, so a Docker session is
+indistinguishable from a native one downstream:
+
+- reads the same `QUEUE_*` env (repo, dirs, model, timeout), same
+  defaults;
+- per-session **full clone** (not a worktree) into
+  `<root>/worktrees/docker-<issue>-<stamp>` — a worktree's `.git` file
+  points at the main checkout's `.git/worktrees/slot-NN` and is useless
+  inside a container; the pack is 615KiB so a clone costs nothing;
+- origin rewritten ssh→https, bot identity copied from the checkout's
+  local git config, `.oc-xdg/` added to the clone's local exclude;
+- log file at `<root>/logs/issue-<issue>-<stamp>.log` — the same name
+  the drainer's stamp regex expects — bind-mounted read-only-into-root at
+  `/logs/session.log`, and the container's `opencode run` stdout+stderr
+  redirects there, so the collected log matches the drainer's format;
+  the runner pre-mints the GitHub App token to a `mktemp`-created
+  `0600` file (under `XDG_RUNTIME_DIR`, falling back to `/tmp` with a
+  warning), mounts it at `/secrets/gh-token:ro`, and exports
+  `GH_TOKEN` inside the container shell — **no secret ever travels in
+  `docker -e`** (the first draft put the token into env and the dry-run
+  printed it; that design was scrapped — details in
+  [Security posture](#security-posture));
+- generates a per-session `XDG_CONFIG_HOME` (`.oc-xdg/opencode/`) from
+  the repo's `opencode/opencode.json`, rewriting the Ollama gateway host
+  (`localhost`/`127.0.0.1` → `host.docker.internal`, port 11434, under
+  bridge networking) and the instructions path, so the container session
+  talks to the host gateway and loads the same SSSM instructions file
+  (proven: the probe session picked it up and wrote its own STATE.md);
+- runs with `--rm`, `--user $(id -u):$(id -g)`, `--cap-drop ALL`,
+  `--security-opt no-new-privileges`, `--read-only` + tmpfs
+  `/tmp` (2g) `/home/agent` (1g, `mode=1777`) `/run`, caps
+  `--cpus 4 --memory 8g --pids-limit 512` — every cap overridable via
+  `QUEUE_DOCKER_CPUS/MEMORY/PIDS/IMAGE/NETWORK`;
+- the in-container command is the drainer's exact invocation shape,
+  output into the log mount; container exit code = session exit code
+  (124 on timeout, same convention as the drainer's ctx kill):
+
+  ```sh
+  timeout <QUEUE_TIMEOUT_SECONDS>s opencode run --standalone --auto --archived --title … -m <model> -- <prompt>
+  ```
+
+- `--dry-run` prints the shell-quoted full `docker run` line with the
+  App ID and the prompt redacted (length only) — nothing
+  secret-sensitive lands on stdout (verified by a canary grep) — without
+  touching docker.
+
+## Measured
+
+Host: 16 cores / 30GB RAM, docker 29.10.1 (rootful), Ollama v0.32.14 on
+`localhost:11434`, GitHub App conf + key at
+`~/.config/openhands/github-app.{conf,pem}`.
+
+### Images
+
+| Image                                  | Size       | Build | Notes                                                                 |
+| -------------------------------------- | ---------- | ----- | --------------------------------------------------------------------- |
+| `factory-queue-base:2.4.5`             | **747MB**  | 13s   | 275MB of it is the standalone opencode binary                         |
+| `factory-queue-factory:2.4.5`          | **979MB**  | 15s   | +232MB: Go 1.26.0 toolchain, 8s download via the repo's own installer |
+| `factory-queue-second-velocity:1.99.0` | **1.38GB** | 17s   | +638MB: rustup minimal toolchain — Rust layers are ~3× Go             |
+
+For scale: the Canvas agent image on this host is 4.67GB; option A would
+have been ≥ that with the two toolchains combined. The 2.4.5 rows were
+measured on the rebuild at the 2026-12-07 version bump (warm cache); the
+first cold builds took 70s (base) and 10s (factory layer).
+
+### Startup overhead
+
+| Probe                             | Wall      |
+| --------------------------------- | --------- |
+| host `opencode --version`         | 87ms      |
+| bare `docker run --rm <img> true` | 310–374ms |
+| container `opencode --version`    | 421–461ms |
+
+Docker container spin-up is ~350ms and opencode itself adds ~100ms on
+top of it — so the whole per-session container premium is about half a
+second against sessions that run for minutes. Noise.
+
+### Session behavior (live probe)
+
+A real multi-step session ran through the runner (`go version`, timed
+`go build ./...`, syntax check, read-only report-back):
+
+- **32s wall, exit 0** through the runner; drainer-format log collected
+  65 lines / 3.3KB for the whole session in the single file the drainer
+  expects;
+- cold `go build ./...` inside the container: **4.8s wall** (11.8s user
+  time — the `--cpus 4` cap visibly limits parallelism; factory is
+  stdlib-only, so no module downloads were involved; module-fetching
+  repos will add network time);
+- the containerized agent loaded the rewritten config, reached the
+  Ollama gateway through `host.docker.internal`, worked off the clone,
+  and followed its prompt's read-only discipline (no edits, no push);
+- the container session cloned the queue repo **from the host
+  checkout's HEAD** (master at probe time) — by design it does not see
+  uncommitted local files, exactly like the drainer's own sessions.
+  Prototype changes must be pushed (or the runner pointed at a different
+  checkout via `QUEUE_REPO_DIR`) before a container session can exercise
+  them.
+
+### Network and auth (all from inside the hardened container)
+
+- Ollama gateway: `host.docker.internal:11434` → `{"version":"0.32.14"}`
+  (via bridge + `--add-host host.docker.internal:host-gateway`; the
+  fallback `--network host` needs no config rewrite — the runner
+  handles both);
+- `api.github.com` → 200;
+- `git ls-remote` through the in-image credential helper → works
+  (caveat: that repo is public, so this does not alone prove
+  authentication; the App token mint and `gh api` below do);
+- GitHub App token mint inside the container (`gh-app-token token --repo`)
+  → 383-char token; `gh api repos/…` with it → 200;
+- real `git push` of a throwaway branch from a live container session
+  (issue #244, 2026-12-07) → **GO**: the session pushed
+  `HEAD:refs/heads/throwaway/docker-push-verify-2026-12-07` through
+  the system credential helper — `* [new branch]` in **2s wall** (bash
+  `SECONDS`; the issue named no timing method), session total 56s
+  rc=0 on `factory-queue-factory:2.4.5`. Container- and host-side
+  `git ls-remote` both saw the branch at the clone's HEAD — the repo
+  is public, so only valid App auth completes a push;
+- throwaway-branch cleanup is host-side by policy: remote branch
+  deletion through git is denied to agent sessions — every form,
+  including `git push * --delete *`, `-d`, `:<branch>` and force
+  (`opencode/opencode.json`) — so the host runs
+  `git push origin --delete <throwaway-branch>`.
+
+## Security posture
+
+- Container: non-root uid 1000 (`--user`), all capabilities dropped,
+  `no-new-privileges`, read-only root filesystem with exec-able tmpfs
+  only for `/tmp` and `/home/agent`, named caps of 4 CPUs / 8GB / 512
+  pids, bridge network with only the host gateway extra. Bind mounts
+  into the container: the session clone (rw), the log file (stdout+
+  stderr redirected into it, truncating the pre-created copy), the App
+  key (ro), the minted token file (ro, `mktemp`-created `0600`).
+- Secrets: the App private key and the 1h GitHub App token never enter
+  env vars visible to `docker inspect`; the token lives in a `0600`
+  file outside the repo and the runner unlinks it on exit. The key file
+  is mounted read-only at a fixed `/secrets` path.
+- The session clone directory is kept on failure (the runner prints its
+  path for salvage) — but everything the session could mutate is inside
+  that directory or its tmpfs; the host home directory is not mounted.
+
+## Running it
+
+```sh
+# build (base once, then per-repo layers)
+docker build -f docker/base.Dockerfile -t factory-queue-base:2.4.5 .
+docker build -f docker/projects/factory.Dockerfile -t factory-queue-factory:2.4.5 .
+
+# dry-run (prints the docker run line, redacted)
+docker/session-run.sh 240 --prompt 'what is 2+2' --dry-run
+
+# real session
+QUEUE_TIMEOUT_SECONDS=900 docker/session-run.sh 240 \
+  --prompt-file prompts/issue-240.txt
+```
+
+The runner is a prototype that stands beside the drainer — it does not
+hook into `internal/queue` yet. The Go drainer would grow a
+`QUEUE_SANDBOX=docker` knob and build the same args (or
+`exec.Command("docker/session-run.sh", …)` as first cut), keeping the
+same logs/stamps/exit-code contracts documented above.
+
+## Go/no-go
+
+**Go** — adopt as an opt-in per-repo mode, based on the numbers: ~350ms
+per-session premium (noise), real isolation for real workloads (the
+probe session built, reported, and stayed inside its fences), identical
+log format for the review loop, image cost that amortizes into one
+cached base plus 10-line repo layers, and no change to the credential
+model the drainer already trusts.
+
+Conditions captured from the prototype, for the integration PR:
+
+1. Verified 2026-12-07 (issue #244): a live container session pushed
+   the throwaway branch `throwaway/docker-push-verify-2026-12-07`
+   through the credential helper — 2s wall (`SECONDS` fallback), seen
+   on the remote by container- and host-side `ls-remote`. Cleanup is
+   host-side: remote deletion is policy-denied in agent sessions.
+2. The Go drainer integration (`QUEUE_SANDBOX=docker`) must keep the
+   stamp/log/exit-code contracts — they are already identical.
+3. Sizing knobs per repo: tmpfs `/tmp` 2g and `/home/agent` 1g are fine
+   for these repos; bigger repos should raise `QUEUE_DOCKER_MEMORY` and
+   tmpfs sizes.
+4. Images pin toolchains from `versions.env` (Go/opencode) and `ARG`
+   (Rust); bump = rebuild the thin layer (~10–20s), not the base.
+5. Docker access still means the daemon socket (docker group, rootful
+   daemon here) — rootless mode or `podman` was not evaluated in this
+   prototype.
+
+## Known limits
+
+- No `opencode serve`/web-UI probe (the drainer never serves; bridge
+  networking reachability of a host service was proven via the Ollama
+  gateway).
+- The `gh` CLI inside the container uses the pre-minted token; if
+  minting fails pre-flight the session still runs (git push mints its
+  own token via the credential helper) but `gh` calls go
+  unauthenticated — the runner warns on stderr.
+- Session containers are removed on exit (`--rm`); only the clone
+  directory and the log file persist, matching the drainer's salvage
+  model but adding one more directory convention
+  (`worktrees/docker-*`).
+- The prototype was exercised only on this Linux host with the rootful
+  daemon; uid-mapping on a rootless daemon would need re-verification.
+- The gateway rewrite covers `localhost`/`127.0.0.1` literals only; a
+  repo config pointing at a named host would need an added rewrite rule.
+- The opencode/rustup installers are fetched at build time without
+  checksum pinning (the opencode one is the same `curl | bash` line
+  `setup.sh` runs on the host); pin or verify them before extending the
+  base image to other runners.

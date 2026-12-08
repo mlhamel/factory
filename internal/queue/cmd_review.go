@@ -50,6 +50,7 @@ func Review(e *Env, args []string) (string, error) {
 		b.WriteString("queue: checkout not ready — skipping this review\n")
 		return b.String(), nil
 	}
+	warnModelUnset(e, &b)
 	prs, err := openQueuePrs(e, repo)
 	if err != nil {
 		prs = ""

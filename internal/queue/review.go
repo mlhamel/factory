@@ -1,11 +1,13 @@
 package queue
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -72,11 +74,93 @@ func watermarkAssignRe(pr string) *regexp.Regexp {
 	return regexp.MustCompile(fmt.Sprintf(`"%s": "[^"]*"`, p))
 }
 
+// The conflicts watermark value dialect (issue #328): the value keyed
+// "<pr>#:<sha>" carries the attempts-finished count next to the head
+// sha. A bare sha is a first attempt in flight (or settled resolved, or
+// one lost after a crash); "<sha>@<k>" says k sessions finished without
+// merging and the next tick relaunches attempt k+1 while that stays
+// below the max; "<sha>@<k>!" is exhausted — pinned, never launched
+// again and flagged needs-human exactly once.
+func parseConflictWatermark(val string) (sha string, done int, exhausted bool) {
+	i := strings.IndexByte(val, '@')
+	if i < 0 {
+		return val, 0, false
+	}
+	sha = val[:i]
+	tag := val[i+1:]
+	if strings.HasSuffix(tag, "!") {
+		exhausted = true
+		tag = tag[:len(tag)-1]
+	}
+	// A malformed or non-positive count ("@0", "@-3", "@x") keeps
+	// done == 0: the relaunch gate then treats the entry like the raw
+	// in-flight sha (skipped, never relaunched).
+	if n, err := strconv.Atoi(tag); err == nil && n > 0 {
+		done = n
+	}
+	return sha, done, exhausted
+}
+
+// Fresh caps for the per-PR review-inputs fetch (#502), superseding the
+// REST pagination caps of #496/#497. Worst case the traversal visits
+// 50 review + 50×50 thread-comment + 50 conversation = 2600 objects
+// per pull request.
 const (
-	jqReviewRows        = `.[] | [(.submitted_at // ""), "review", (.id|tostring), (.user.login // ""), "", "", (.body // "")] | @tsv`
-	jqReviewCommentRows = `.[] | [(.created_at // ""), "review-comment", (.id|tostring), (.user.login // ""), (.path // ""), ((.line // .original_line // 0)|tostring), (.body // "")] | @tsv`
-	jqConversationRows  = `.[] | [(.created_at // ""), "conversation", (.id|tostring), (.user.login // ""), "", "", (.body // "")] | @tsv`
+	prReviewReviews      = 50
+	prReviewThreads      = 50
+	prReviewThreadCmts   = 50
+	prReviewConversation = 50
 )
+
+// prReviewInputsQuery fetches one pull request's reviews, review-thread
+// comments and conversation comments in a single graphql document — one
+// gh round-trip per PR instead of three paginated REST calls. Inline
+// comments not attached to a review live on reviewThreads, so thread
+// comments — not reviews' nested comments — are the comment source.
+func prReviewInputsQuery(repo, pr string) string {
+	owner, name, _ := strings.Cut(repo, "/")
+	return fmt.Sprintf(
+		`{ repository(owner: %s, name: %s) { pullRequest(number: %s) { reviews(last: %d) { nodes { databaseId submittedAt body author { login } } } reviewThreads(last: %d) { nodes { comments(last: %d) { nodes { databaseId createdAt body path line originalLine author { login } } } } } comments(last: %d) { nodes { databaseId createdAt body author { login } } } } } }`,
+		strconv.Quote(owner), strconv.Quote(name), pr,
+		prReviewReviews, prReviewThreads, prReviewThreadCmts, prReviewConversation,
+	)
+}
+
+type prReviewGqlResp struct {
+	Errors []struct {
+		Message string `json:"message"`
+	} `json:"errors"`
+	Data struct {
+		Repository *struct {
+			PullRequest *prReviewGqlPull `json:"pullRequest"`
+		} `json:"repository"`
+	} `json:"data"`
+}
+
+type prReviewGqlReview struct {
+	DatabaseId  int            `json:"databaseId"`
+	SubmittedAt string         `json:"submittedAt"`
+	Body        string         `json:"body"`
+	Author      statusGqlLogin `json:"author"`
+}
+
+type prReviewGqlThread struct {
+	Comments struct {
+		Nodes []statusGqlReviewComment `json:"nodes"`
+	} `json:"comments"`
+}
+
+type prReviewGqlPull struct {
+	Reviews struct {
+		Nodes []prReviewGqlReview `json:"nodes"`
+	} `json:"reviews"`
+	ReviewThreads struct {
+		Nodes []prReviewGqlThread `json:"nodes"`
+	} `json:"reviewThreads"`
+	Comments struct {
+		Nodes []statusGqlIssueComment `json:"nodes"`
+	} `json:"comments"`
+}
 
 func prReviewInputs(e *Env, repo, pr string) string {
 	out, _ := prReviewInputsErr(e, repo, pr)
@@ -84,22 +168,53 @@ func prReviewInputs(e *Env, repo, pr string) string {
 }
 
 func prReviewInputsErr(e *Env, repo, pr string) (string, error) {
+	out, err := GhApp(e, "api", "graphql", "-f", "query="+prReviewInputsQuery(repo, pr))
+	if err != nil {
+		return "", err
+	}
+	var resp prReviewGqlResp
+	if err := json.Unmarshal([]byte(out), &resp); err != nil {
+		return "", err
+	}
+	if len(resp.Errors) > 0 || resp.Data.Repository == nil || resp.Data.Repository.PullRequest == nil {
+		if len(resp.Errors) > 0 {
+			return "", fmt.Errorf("pr review inputs: %s", resp.Errors[0].Message)
+		}
+		return "", fmt.Errorf("pr review inputs: no pull request %s in %s", pr, repo)
+	}
+	return prReviewTsv(resp.Data.Repository.PullRequest), nil
+}
+
+// prReviewTsv hydrates the graphql response into the same escaped TSV
+// stream the REST jq filters produced: reviews, then review comments,
+// then conversation, one block per non-empty kind.
+func prReviewTsv(pr *prReviewGqlPull) string {
+	var reviews, reviewComments, conversation []string
+	for _, r := range pr.Reviews.Nodes {
+		reviews = append(reviews, tsvLine(
+			r.SubmittedAt, "review", strconv.Itoa(r.DatabaseId),
+			r.Author.Login, "", "", r.Body,
+		))
+	}
+	for _, t := range pr.ReviewThreads.Nodes {
+		for _, c := range t.Comments.Nodes {
+			reviewComments = append(reviewComments, tsvLine(
+				c.CreatedAt, "review-comment", strconv.Itoa(c.DatabaseId),
+				c.Author.Login, c.Path, reviewCommentLine(c), c.Body,
+			))
+		}
+	}
+	for _, c := range pr.Comments.Nodes {
+		conversation = append(conversation, tsvLine(
+			c.CreatedAt, "conversation", strconv.Itoa(c.DatabaseId),
+			c.Author.Login, "", "", c.Body,
+		))
+	}
 	var b strings.Builder
-	calls := []struct{ path, jq string }{
-		{"pulls/" + pr + "/reviews", jqReviewRows},
-		{"pulls/" + pr + "/comments", jqReviewCommentRows},
-		{"issues/" + pr + "/comments", jqConversationRows},
-	}
-	for _, call := range calls {
-		out, err := GhApp(e, "api", "repos/"+repo+"/"+call.path, "--paginate", "--jq", call.jq)
-		if err != nil {
-			return "", err
-		}
-		if out != "" {
-			b.WriteString(out + "\n")
-		}
-	}
-	return b.String(), nil
+	appendJqBlock(&b, reviews)
+	appendJqBlock(&b, reviewComments)
+	appendJqBlock(&b, conversation)
+	return b.String()
 }
 
 func tsvRow(line string) []string {
@@ -114,7 +229,7 @@ func reviewFilterHuman(text, botUser string) string {
 	var out []string
 	for _, line := range strings.Split(text, "\n") {
 		row := tsvRow(line)
-		if row[0] == "" || row[3] == botUser {
+		if row[0] == "" || botUserMatches(row[3], botUser) {
 			continue
 		}
 		out = append(out, strings.Join(row, "\t"))
@@ -227,15 +342,35 @@ Rules for this session:
 - Work only with the input quoted above — it is everything the human added since the last review session; do not go hunting for more.
 - A comment that is unclear or out of scope is the human's call, not yours: reply in its thread asking for clarification, then %s. Do not implement a guess, do not silently scope-creep.
 - When the addressing is done, post ONE summary comment on the PR (gh-app-token gh pr comment %s --body "..."): what you changed for each comment, what you left alone and why, anything you found on the way. It is a summary, not a dump — never paste the session log.
-- Load the planning skill if the fixes are non-trivial; run the project's tests and linter before pushing; never claim done without verifying.
+- Load the planning skill if the fixes are non-trivial; run the repo's documented test subset and linter before pushing (the full suite is CI's gate); never claim done without verifying.
 - If you cannot do the work at all (auth failure, missing branch, broken checkout), still reply once to each thread with what failed, then %s, and stop. Do not loop, do not force-push, do not merge.
 `, n, repo, head, head, entries, head, repo, n, n, needsHumanRule, n, needsHumanRule)
 }
 
 var prClosingLineRe = regexp.MustCompile(`^.*Closes #([0-9][0-9]*).*$`)
 
+// openQueuePrs lists every open PR and keeps the ones authored by the
+// bot identity family (see botUserMatches). The gate is applied in Go:
+// `gh pr list --author` demands one exact login while the identity
+// renders differently per surface, and the stale default blinded the
+// whole watcher (#469).
 func openQueuePrs(e *Env, repo string) (string, error) {
-	return GhApp(e, "pr", "list", "--repo", repo, "--state", "open", "--author", e.BotUser, "--limit", "100", "--json", "number", "--jq", ".[].number")
+	rows, err := GhApp(e, "pr", "list", "--repo", repo, "--state", "open", "--limit", "100",
+		"--json", "number,author", "--jq", `.[] | "\(.number)\t\(.author.login)"`)
+	if err != nil {
+		return "", err
+	}
+	var nums []string
+	for _, line := range strings.Split(rows, "\n") {
+		parts := strings.Split(line, "\t")
+		if len(parts) != 2 || parts[0] == "" {
+			continue
+		}
+		if botUserMatches(parts[1], e.BotUser) {
+			nums = append(nums, parts[0])
+		}
+	}
+	return strings.Join(nums, "\n"), nil
 }
 
 func prHeadBranch(e *Env, repo, n string) (string, error) {
@@ -254,7 +389,7 @@ func prClosingIssue(e *Env, repo, n string) string {
 
 func reviewBlocked(e *Env, repo, n, label, reason string) string {
 	var b strings.Builder
-	if _, err := GhApp(e, "issue", "edit", n, "--repo", repo, "--remove-label", e.Labels.Done, "--add-label", e.Labels.NeedsHuman); err != nil {
+	if err := RelabelIssue(e, repo, n, e.Labels.NeedsHuman, e.Labels.Done); err != nil {
 		b.WriteString(fmt.Sprintf("queue: review: WARNING could not relabel issue #%s %s — the drain continues\n", n, e.Labels.NeedsHuman))
 	}
 	GhApp(e, "issue", "comment", n, "--repo", repo, "--body", "Queue drainer: "+label+" session failed — "+reason)
@@ -268,14 +403,18 @@ type reviewTask struct {
 	closing string
 	kind    string
 	sha     string
-	title   string
-	prompt  string
-	stamp   string
-	logFile string
+	// attempts is the conflicts-relaunch count finished before this
+	// launch (0 = first attempt) — it drives the relaunch announce
+	// and the exhausted pin.
+	attempts int
+	title    string
+	prompt   string
+	stamp    string
+	logFile  string
 }
 
 func takeAnySlot(e *Env) (*os.File, int, error) {
-	taker := &slotTaker{e: e, max: e.effectiveMaxParallel(), busy: map[int]bool{}}
+	taker := &slotTaker{e: e, order: respondSlotOrder(e.effectiveMaxParallel()), busy: map[int]bool{}}
 	return taker.take()
 }
 
@@ -303,8 +442,9 @@ func signalPrefix(kind string) string {
 }
 
 // prepareReviewLaunch prepares one review session: it renders the
-// review prompt from the queued entries and claims the review
-// watermark once the checkout succeeded.
+// review prompt from the queued entries, claims the review watermark
+// once the checkout succeeded and, on a claimed launch, announces the
+// session like a conflicts launch (#406).
 func prepareReviewLaunch(e *Env, repo, n, entries string, advanceWM bool, dir string) (*reviewTask, string, error) {
 	prompt := func(head, closing string) string {
 		return buildReviewPrompt(e, repo, n, head, closing, reviewEntriesText(entries))
@@ -313,7 +453,11 @@ func prepareReviewLaunch(e *Env, repo, n, entries string, advanceWM bool, dir st
 	if advanceWM {
 		wm = &launchWatermark{file: e.ReviewStateFile, key: n, val: maxTsField(entries)}
 	}
-	return prepareLaunch(e, repo, n, "review", prompt, wm, dir)
+	t, out, err := prepareLaunch(e, repo, n, "review", prompt, wm, dir)
+	if t != nil {
+		out += announceLaunch(e, repo, t)
+	}
+	return t, out, err
 }
 
 // prepareLaunch prepares one signal session — review, conflicts or
@@ -388,6 +532,19 @@ func runReviewTask(e *Env, repo string, t *reviewTask, secs int, say func(string
 		say(fmt.Sprintf("queue: worktrees: WARNING could not remove %s (%s) — the next pass will prune it\n", t.dir, err))
 	}
 	if rc != 0 {
+		if t.kind == "conflicts" && t.closing != "" && t.attempts > 0 {
+			// A relaunched attempt that failed hard pins the head
+			// exhausted — counting this failed attempt — so no
+			// later tick relaunches this sha even below the max: a
+			// crashed session is terminal, and the failure path
+			// below reports the hard failure reviewBlocked on the
+			// closing issue (restoring the done label, unlike a
+			// clean-exit exhaustion, which flags needs-human).
+			if err := reviewAdvance(e.ConflictsStateFile, t.n+"#:"+t.sha,
+				fmt.Sprintf("%s@%d!", t.sha, t.attempts+1)); err != nil {
+				say(fmt.Sprintf("queue: conflict: WARNING could not pin the exhausted watermark for PR #%s — the drain continues\n", t.n))
+			}
+		}
 		reason := fmt.Sprintf("the %s session exited %d — see %s", label, rc, t.logFile)
 		if rc == 124 {
 			reason = fmt.Sprintf("the %s session timed out after %ds — see %s", label, secs, t.logFile)
@@ -397,58 +554,76 @@ func runReviewTask(e *Env, repo string, t *reviewTask, secs int, say func(string
 			say(tail + "\n")
 		}
 		if t.closing != "" {
-			if t.kind == "conflicts" {
-				say(relabelConflictIssue(e, repo, t.closing, e.Labels.Working, e.Labels.Done))
+			if t.kind == "conflicts" || t.kind == "review" {
+				say(relabelLaunchIssue(e, repo, t.kind, t.closing, e.Labels.Working, e.Labels.Done))
 			}
 			say(reviewBlocked(e, repo, t.closing, label, reason))
 		}
-	} else if t.kind == "conflicts" && t.closing != "" {
+	} else if t.closing != "" && t.kind == "conflicts" {
 		say(settleConflictTask(e, repo, t))
+	} else if t.closing != "" && t.kind == "review" {
+		say(relabelLaunchIssue(e, repo, t.kind, t.closing, e.Labels.Working, e.Labels.Done))
 	}
 	return nil
 }
 
-// relabelConflictIssue swaps one direction of the conflict lifecycle
-// on the closing issue — launch: done→working, restore: working→done —
+// relabelLaunchIssue swaps one direction of the launch lifecycle on
+// the closing issue — launch: done→working, restore: working→done —
 // and warns on failure: the labels are passed as remove/add so both
-// directions share one implementation.
-func relabelConflictIssue(e *Env, repo, closing, remove, add string) string {
-	if _, err := GhApp(e, "issue", "edit", closing, "--repo", repo,
-		"--remove-label", remove, "--add-label", add); err != nil {
-		return fmt.Sprintf("queue: conflict: WARNING could not relabel issue #%s to %s — the drain continues\n", closing, add)
+// directions share one implementation. The kind flavors the warning.
+func relabelLaunchIssue(e *Env, repo, kind, closing, remove, add string) string {
+	if err := RelabelIssue(e, repo, closing, add, remove); err != nil {
+		return fmt.Sprintf("%s WARNING could not relabel issue #%s to %s — the drain continues\n", signalPrefix(kind), closing, add)
 	}
 	return ""
 }
 
-// announceLaunch makes a conflict launch visible: a terse comment on
+// announceLaunch makes a signal launch visible: a terse comment on
 // the PR itself and — when the PR closes an issue — the closing-issue
 // label swap agent-done → agent-working, so no other pass touches the
 // issue while the session runs (rebaseOpenPrs skips it for the same
-// reason). It runs after the watermark claim inside prepareLaunch, so
-// a failed checkout announces nothing and a success announces exactly
-// once per head sha. Every step is best-effort — the launch never
+// reason, and a stale working label makes a dead session re-epable).
+// Conflicts and review sessions both announce (#406); CI fixes stay
+// silent — their prompts forbid force-pushes and relabels. It runs
+// after the watermark claim inside the launch preparation, so a
+// failed checkout announces nothing and a success announces exactly
+// once per launch. Every step is best-effort — the launch never
 // fails on a failed announce.
 func announceLaunch(e *Env, repo string, t *reviewTask) string {
-	if t.kind != "conflicts" {
+	if t.kind != "conflicts" && t.kind != "review" {
 		return ""
 	}
+	prefix := signalPrefix(t.kind)
 	var b strings.Builder
-	body := fmt.Sprintf("queue: conflict: drainer is on it — resolving with master and force-pushing the branch (session for commit %s).", t.sha)
+	var body string
+	if t.kind == "review" {
+		body = fmt.Sprintf("%s drainer is on it — addressing the human review feedback on this PR.", prefix)
+	} else {
+		body = fmt.Sprintf("%s drainer is on it — resolving with master and force-pushing the branch (session for commit %s).", prefix, t.sha)
+		if t.attempts > 0 {
+			// A relaunched attempt makes its re-run visible on the PR.
+			body = fmt.Sprintf("%s drainer is on it — resolving with master and force-pushing the branch (session for commit %s, attempt %d of %d).", prefix, t.sha, t.attempts+1, e.conflictMaxAttempts())
+		}
+	}
 	if _, err := GhApp(e, "pr", "comment", t.n, "--repo", repo, "--body", body); err != nil {
-		b.WriteString(fmt.Sprintf("queue: conflict: WARNING could not comment on PR #%s — the drain continues\n", t.n))
+		b.WriteString(fmt.Sprintf("%s WARNING could not comment on PR #%s — the drain continues\n", prefix, t.n))
 	}
 	if t.closing != "" {
-		b.WriteString(relabelConflictIssue(e, repo, t.closing, e.Labels.Done, e.Labels.Working))
+		b.WriteString(relabelLaunchIssue(e, repo, t.kind, t.closing, e.Labels.Done, e.Labels.Working))
 	}
 	return b.String()
 }
 
 // settleConflictTask closes the loop of a successful conflict session:
 // the fresh tokens/usage report for the session goes on the closing
-// issue as a drainer comment and the launch label swap is restored (the
-// working label back to the done label) so the issue becomes
-// signalable again. Both steps are best-effort — a failed report never
-// blocks the restore.
+// issue as a drainer comment and the launch watermark is settled. If
+// the session still left the PR conflicted the attempt count advances;
+// once it reaches the max (QUEUE_CONFLICT_MAX_ATTEMPTS) the head is
+// pinned exhausted — one needs-human comment, the working label swaps
+// to needs-human and no later tick launches this sha again. Otherwise
+// the relaunchable count is recorded and the working label is restored
+// to the done label so the issue becomes signalable again. Both steps
+// are best-effort — a failed report never blocks the settle.
 func settleConflictTask(e *Env, repo string, t *reviewTask) string {
 	var b strings.Builder
 	report, warn := tokenUsageReport(e, t)
@@ -461,8 +636,27 @@ func settleConflictTask(e *Env, repo string, t *reviewTask) string {
 			b.WriteString(fmt.Sprintf("queue: conflict: WARNING could not post the usage report on issue #%s — the drain continues\n", t.closing))
 		}
 	}
-	b.WriteString(relabelConflictIssue(e, repo, t.closing, e.Labels.Working, e.Labels.Done))
-	return b.String()
+	if t.closing == "" {
+		return b.String()
+	}
+	done := t.attempts + 1
+	max := e.conflictMaxAttempts()
+	if done >= max {
+		if err := reviewAdvance(e.ConflictsStateFile, t.n+"#:"+t.sha,
+			fmt.Sprintf("%s@%d!", t.sha, done)); err != nil {
+			b.WriteString(fmt.Sprintf("queue: conflict: WARNING could not pin the exhausted watermark for PR #%s — the drain continues\n", t.n))
+		}
+		body := fmt.Sprintf("Queue drainer: conflict session for commit %s finished without resolving the conflict — %d attempts exhausted (QUEUE_CONFLICT_MAX_ATTEMPTS=%d); a human needs to rebase the branch with master.", t.sha, done, max)
+		if _, err := GhApp(e, "issue", "comment", t.closing, "--repo", repo, "--body", body); err != nil {
+			b.WriteString(fmt.Sprintf("queue: conflict: WARNING could not comment on issue #%s — the drain continues\n", t.closing))
+		}
+		return b.String() + relabelLaunchIssue(e, repo, t.kind, t.closing, e.Labels.Working, e.Labels.NeedsHuman)
+	}
+	if err := reviewAdvance(e.ConflictsStateFile, t.n+"#:"+t.sha,
+		fmt.Sprintf("%s@%d", t.sha, done)); err != nil {
+		b.WriteString(fmt.Sprintf("queue: conflict: WARNING could not record the attempt watermark for PR #%s — the drain continues\n", t.n))
+	}
+	return b.String() + relabelLaunchIssue(e, repo, t.kind, t.closing, e.Labels.Working, e.Labels.Done)
 }
 
 // tokenUsageReport scopes the opencode token/usage report to the

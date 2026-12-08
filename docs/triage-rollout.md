@@ -15,7 +15,15 @@ out on a hard preflight failure (target unreachable with the App
 token) or a bad argument.
 
 `factory triage issues` stays the manual trigger for the digest
-itself; the caller workflow owns the weekly cadence.
+itself; the caller workflow owns the weekly cadence. `factory triage
+issues --dry-run` previews that trigger in place: it prints the
+caller workflow's cron and its next fire date, the size of the open
+`needs-triage` pile and the state of the standing digest issue, then
+ends with `triage-dry: ok writes=0 sessions=0` — no session, no
+GitHub writes, script-stable output. It is a different thing from the
+session's own proposal mode: `act=0` in the reusable workflow still
+launches the session and only holds back its writes, while the
+`--dry-run` flag holds back both the session and every write.
 
 ## Usage
 
@@ -83,3 +91,37 @@ fixed steps.
    unset, which applies the session's proposed actions;
 5. read the digest on the standing digest issue, decide, then let the
    Monday cadence carry the repo.
+
+Each posted digest carries a **Burn-down (last 7 days)** section
+(#388): created, closed and net issue counts from `gh search` at run
+time, the open-count trend against the previous week's snapshot (a
+`factory-burndown` token attached to the posted digest comment — no
+state beyond the digest issue's comment history), and a verdict line
+(net ≤ 0 = burn-down, net > 0 = backlog growth, with two consecutive
+growth weeks flagged). `gh search` yields at most 1000 results per
+query; a saturated search skips the section with a warning instead of
+posting understated counts. Any other failed search also skips the
+section with a warning but never blocks the digest.
+
+## Refined issues and ambiguity — the deliberate exclusion
+
+The digest refines bodies before work starts (comment/edit/split
+actions) and the pickup session's clarification pre-flight
+(docs/queue-drainer.md, from #290) judges them when a session arrives.
+The two passes are complements; they never merge. The digest does NOT
+run the clarification pass on the issues it refines, on purpose: the
+pass is an interactive pickup protocol — one `Question for the human:`
+comment plus the `agent-working → needs-human` relabel, then it stops
+and waits — while the
+digest is a weekly non-interactive run whose only writes are
+`digest.md` and `actions.jsonl`. Making it ask would need new digest
+mechanics (a new action type, a wait loop), not a contract line, and
+would duplicate the judge-at-pickup guarantee with worse timing.
+
+The exclusion stays safe through two contract rules, written into the
+digest session prompt (`internal/triage/triage.go`): a refinement
+never silently resolves ambiguity — where a fork remains it says so
+("unresolved: A vs B — pickup must ask") instead of picking a branch —
+and every pickup re-runs the clarification pre-flight on whatever body
+exists at that moment, so refined issues never bypass the ambiguity
+criteria. Codified for #298.

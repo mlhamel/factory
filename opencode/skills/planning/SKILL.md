@@ -6,7 +6,9 @@ description: Plan-first protocol for non-trivial work — build a visible task-t
 # Planning — plan first, then build
 
 You plan before you act. For any non-trivial task, the first thing you
-create is not code — it is a plan in the task tracker, visible to the user.
+create is not code — it is a plan in the task tracker, visible to the
+user (in prose, when the harness exposes no tracker — see the fallback
+below).
 
 ## When to plan
 
@@ -39,7 +41,27 @@ approver and must not block on this gate; it plans and proceeds without
 waiting. `internal/queue/prompt.go` (`buildPrompt`) is the documented
 authority for this exception. Attended sessions always wait.
 
+### When the harness exposes no task tracker
+
+The tracker above is a tool contract, and some harnesses do not expose
+it: a real headless queue session was observed with only shell, read,
+write, edit, glob, grep, question, subagent, skill, webfetch, websearch
+and execute — no plan/step/status tool anywhere. When the tracker is
+missing, fall back to prose and keep the same discipline: present the
+plan as a numbered list, one concrete verifiable step per item in
+dependency order with the unknowns surfaced as steps; keep exactly one
+step in progress and say which, as each step changes state; mark a step
+done only once it is done and verified; revise the prose plan the
+moment new information changes it; and never batch the states at the
+end. When the session is a headless queue session (no approver),
+present the prose plan and proceed without waiting, per the exception
+above. Attended sessions using this fallback still wait for approval —
+the fallback changes the medium, not the gate.
+
 ## Executing
+
+No tracker exposed? Apply these bullets to the prose plan instead —
+see the no-tracker fallback above.
 
 - Work strictly in plan order; exactly one `in_progress` item at a time.
 - Update statuses in real time — mark `in_progress` when you start a step,
@@ -54,7 +76,6 @@ authority for this exception. Attended sessions always wait.
 
 ## Wrapping up
 
-When the tracker is complete, report concisely: what shipped, what was
-verified and how, and every deviation from the approved plan (a headless
-queue session, per the exception above, reports deviations from the plan
-as presented in the tracker).
+When the plan is complete, report concisely: what shipped, what was
+verified and how, and every deviation from the plan as presented — in
+the tracker, or in prose under the fallback.

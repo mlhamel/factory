@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"os"
@@ -12,13 +13,11 @@ import (
 	"time"
 )
 
-func jqWorkingAt(label string) string {
-	return `.[] | select(.event == "labeled" and .label.name == ` + strconv.Quote(label) + `) | (.created_at | fromdateiso8601)`
-}
-
 const (
 	jqWorkingNumbers = ".[].number"
-	jqClaimAge       = `[.comments[] | select(.body | contains("Queue drainer picked")) | .createdAt] | if length == 0 then -1 else (now - (.[length - 1] | fromdateiso8601)) | floor end`
+
+	reapBatchLimit    = 100
+	reapCommentWindow = 1
 )
 
 func Clean(e *Env, args []string) (string, error) {
@@ -76,6 +75,96 @@ func reapPgrepPattern(repo, slug, n string) string {
 	return pattern
 }
 
+func reapClaimQuery(repo string, numbers []int) string {
+	owner, name, _ := strings.Cut(repo, "/")
+	issues := make([]string, len(numbers))
+	for i, n := range numbers {
+		issues[i] = fmt.Sprintf(
+			`i%d: issue(number: %d) { labeled: timelineItems(last: %d, itemTypes: [LABELED_EVENT]) { nodes { createdAt label { name } } } comments(last: %d) { nodes { body createdAt } } }`,
+			n, n, labeledTimelineWindow, reapCommentWindow)
+	}
+	return fmt.Sprintf(
+		`{ repository(owner: %s, name: %s) { %s } }`,
+		strconv.Quote(owner), strconv.Quote(name), strings.Join(issues, " "))
+}
+
+type ghClaimComment struct {
+	Body      string `json:"body"`
+	CreatedAt string `json:"createdAt"`
+}
+
+type ghReapTimeline struct {
+	ghLabeledTimeline
+	Comments struct {
+		Nodes []ghClaimComment `json:"nodes"`
+	} `json:"comments"`
+}
+
+type ghReapClaimResp struct {
+	Errors []struct {
+		Message string `json:"message"`
+	} `json:"errors"`
+	Data struct {
+		Repository map[string]ghReapTimeline `json:"repository"`
+	} `json:"data"`
+}
+
+func reapClaims(e *Env, repo string, numbers []int) map[int]ghReapTimeline {
+	if len(numbers) == 0 {
+		return nil
+	}
+	raw, err := GhApp(e, "api", "graphql", "-f", "query="+reapClaimQuery(repo, numbers))
+	if err != nil {
+		return nil
+	}
+	var resp ghReapClaimResp
+	if json.Unmarshal([]byte(raw), &resp) != nil {
+		return nil
+	}
+	if len(resp.Errors) > 0 || resp.Data.Repository == nil {
+		return nil
+	}
+	out := make(map[int]ghReapTimeline, len(resp.Data.Repository))
+	for alias, issue := range resp.Data.Repository {
+		n, perr := strconv.Atoi(strings.TrimPrefix(alias, "i"))
+		if perr != nil {
+			continue
+		}
+		out[n] = issue
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func reapClaim(tl ghReapTimeline, now int64, working string) (int64, string, string, bool) {
+	if nodes := tl.Comments.Nodes; len(nodes) > 0 {
+		if c := nodes[len(nodes)-1]; strings.Contains(c.Body, "Queue drainer picked") && c.CreatedAt != "" {
+			if ts, err := time.Parse(time.RFC3339, c.CreatedAt); err == nil {
+				return now - ts.Unix(), utcMinute(ts.Unix()), "claim comment since " + utcMinute(ts.Unix()), true
+			}
+		}
+	}
+	var labeled int64
+	for _, node := range tl.Labeled.Nodes {
+		if node.Label == nil || node.Label.Name != working || node.CreatedAt == "" {
+			continue
+		}
+		ts, err := time.Parse(time.RFC3339, node.CreatedAt)
+		if err != nil {
+			continue
+		}
+		if ts.Unix() > labeled {
+			labeled = ts.Unix()
+		}
+	}
+	if labeled == 0 {
+		return 0, "", "", false
+	}
+	return now - labeled, utcMinute(labeled), "claim labeled since " + utcMinute(labeled), true
+}
+
 func reapStaleIssues(e *Env, repo, mode string) string {
 	var b strings.Builder
 	pgrep := e.Pgrep
@@ -100,8 +189,16 @@ func reapStaleIssues(e *Env, repo, mode string) string {
 	} else {
 		threshold = v * 60
 	}
-	issues := GhQuery(e, "issue", "list", "--repo", repo, "--label", e.Labels.Working, "--limit", "100", "--json", "number", "--jq", jqWorkingNumbers)
+	issues := GhQuery(e, "issue", "list", "--repo", repo, "--label", e.Labels.Working, "--limit", strconv.Itoa(reapBatchLimit), "--json", "number", "--jq", jqWorkingNumbers)
 	now := time.Now().Unix()
+	type reapCandidate struct {
+		n        string
+		age      int64
+		since    string
+		evidence string
+	}
+	var candidates []reapCandidate
+	var missing []int
 	for _, n := range strings.Fields(issues) {
 		if !isAllDigits(n) {
 			fmt.Fprintf(&b, "queue: reap: skipping non-numeric issue reference '%s' — never reaping blindly\n", n)
@@ -111,56 +208,64 @@ func reapStaleIssues(e *Env, repo, mode string) string {
 			fmt.Fprintf(&b, "queue: reap: issue #%s has a live session — leaving it alone\n", n)
 			continue
 		}
-		var age int64
-		var since string
-		var evidence string
+		c := reapCandidate{n: n}
 		if mt := newestLogMtime(e, n); mt != "" {
 			mtime, _ := strconv.ParseInt(mt, 10, 64)
-			age = now - mtime
-			since = utcMinute(mtime)
-			evidence = "log quiet since " + since
-		} else {
-			raw := claimAge(e, repo, n)
-			switch {
-			case raw == "-1":
-				lt := workingLabelAge(e, repo, n)
-				if !isAllDigits(lt) {
-					fmt.Fprintf(&b, "queue: reap: issue #%s has no session log, no claim comment and no %s label event — leaving it alone\n", n, e.Labels.Working)
-					continue
-				}
-				labeled, _ := strconv.ParseInt(lt, 10, 64)
-				age = now - labeled
-				since = utcMinute(labeled)
-				evidence = "claim labeled since " + since
-			case !isAllDigits(raw):
-				fmt.Fprintf(&b, "queue: reap: issue #%s's claim age is unresolvable — leaving it alone\n", n)
+			c.age = now - mtime
+			c.since = utcMinute(mtime)
+			c.evidence = "log quiet since " + c.since
+		} else if ni, err := strconv.Atoi(n); err == nil {
+			missing = append(missing, ni)
+		}
+		candidates = append(candidates, c)
+	}
+	if len(missing) > 0 {
+		claims := reapClaims(e, repo, missing)
+		if claims == nil {
+			fmt.Fprintf(&b, "queue: reap: WARNING graphql claims lookup failed for %d issues, proceeding without claim evidence\n", len(missing))
+		}
+		for i := range candidates {
+			c := &candidates[i]
+			if c.evidence != "" {
 				continue
-			default:
-				v, _ := strconv.ParseInt(raw, 10, 64)
-				age = v
-				since = utcMinute(now - v)
-				evidence = "claim comment since " + since
+			}
+			ni, perr := strconv.Atoi(c.n)
+			if perr != nil {
+				continue
+			}
+			tl, ok := claims[ni]
+			if ok {
+				age, since, evidence, resolved := reapClaim(tl, now, e.Labels.Working)
+				if resolved {
+					c.age, c.since, c.evidence = age, since, evidence
+				}
 			}
 		}
-		if age < threshold {
-			fmt.Fprintf(&b, "queue: reap: issue #%s quiet %ds (under the stale threshold) — leaving it alone\n", n, age)
+	}
+	for _, c := range candidates {
+		if c.evidence == "" {
+			fmt.Fprintf(&b, "queue: reap: issue #%s has no session log, no claim comment and no %s label event — leaving it alone\n", c.n, e.Labels.Working)
+			continue
+		}
+		if c.age < threshold {
+			fmt.Fprintf(&b, "queue: reap: issue #%s quiet %ds (under the stale threshold) — leaving it alone\n", c.n, c.age)
 			continue
 		}
 		if mode == "list" {
-			fmt.Fprintf(&b, "queue: reap: issue #%s is stuck (quiet since %s) — --apply would relabel it %s and comment the reap\n", n, since, e.Labels.NeedsHuman)
+			fmt.Fprintf(&b, "queue: reap: issue #%s is stuck (quiet since %s) — --apply would relabel it %s and comment the reap\n", c.n, c.since, e.Labels.NeedsHuman)
 			continue
 		}
-		if !reapIssue(e, repo, n, evidence) {
-			fmt.Fprintf(&b, "queue: reap: WARNING could not relabel issue #%s — leaving it alone; the drain continues\n", n)
+		if !reapIssue(e, repo, c.n, c.evidence) {
+			fmt.Fprintf(&b, "queue: reap: WARNING could not relabel issue #%s — leaving it alone; the drain continues\n", c.n)
 			continue
 		}
-		fmt.Fprintf(&b, "queue: reap: issue #%s relabeled %s (quiet since %s) — retry with: factory queue resume %s (or relabel it %s)\n", n, e.Labels.NeedsHuman, since, n, e.Labels.Ready)
+		fmt.Fprintf(&b, "queue: reap: issue #%s relabeled %s (quiet since %s) — retry with: factory queue resume %s (or relabel it %s)\n", c.n, e.Labels.NeedsHuman, c.since, c.n, e.Labels.Ready)
 	}
 	return b.String()
 }
 
 func reapIssue(e *Env, repo, n, evidence string) bool {
-	if _, err := GhApp(e, "issue", "edit", n, "--repo", repo, "--remove-label", e.Labels.Working, "--add-label", e.Labels.NeedsHuman); err != nil {
+	if err := RelabelIssue(e, repo, n, e.Labels.NeedsHuman, e.Labels.Working); err != nil {
 		return false
 	}
 	_, err := GhApp(e, "issue", "comment", n, "--repo", repo, "--body", fmt.Sprintf("Queue drainer reap: session gone, %s — retry with factory queue resume %s (or relabel `%s`)", evidence, n, e.Labels.Ready))
@@ -201,35 +306,6 @@ func newestLogMtime(e *Env, n string) string {
 		return ""
 	}
 	return strconv.FormatInt(bestMod, 10)
-}
-
-func claimAge(e *Env, repo, n string) string {
-	out, err := GhApp(e, "issue", "view", n, "--repo", repo, "--json", "comments", "--jq", jqClaimAge)
-	if err != nil {
-		return "-1"
-	}
-	return out
-}
-
-func workingLabelAge(e *Env, repo, n string) string {
-	out, _ := GhApp(e, "api", fmt.Sprintf("repos/%s/issues/%s/events", repo, n), "--paginate", "--jq", jqWorkingAt(e.Labels.Working))
-	best := ""
-	var bestV int64
-	for _, line := range strings.Split(out, "\n") {
-		line = strings.TrimSpace(line)
-		if !isAllDigits(line) {
-			continue
-		}
-		v, err := strconv.ParseInt(line, 10, 64)
-		if err != nil {
-			continue
-		}
-		if best == "" || v > bestV {
-			best = strconv.FormatInt(v, 10)
-			bestV = v
-		}
-	}
-	return best
 }
 
 func utcMinute(epoch int64) string {

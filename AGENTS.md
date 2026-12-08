@@ -3,6 +3,16 @@
 Rules for agent sessions working in this repo. The global cross-project
 rules live in `opencode/AGENTS.md`; these take precedence here.
 
+This file is guidance only — it enforces nothing. Enforced tool
+permissions live in `opencode/opencode.json`; the three policy layers
+(guidance / permissions / GitHub) are documented in `docs/policy.md`.
+
+## Goal
+
+The factory sets up a machine with the opencode agent toolkit and runs
+the agent task queue — the press that turns filed, `agent-ready` issues
+into reviewed pull requests, one drain pass every five minutes.
+
 ## Go toolchain
 
 `go.mod` requires go 1.26.0. The distro `go` (`/usr/bin/go`, 1.24.x)
@@ -30,8 +40,32 @@ the `/usr/local` defaults for sudo-less installs).
   `PATH`) so a suite that only passes on the dev box — a binary leaked
   from `~/.local/bin`, an XDG-redirected state dir — goes red locally,
   not in the PR's CI (#248, #251).
-- `make lint` — gofmt check + go vet (parity with the CI go job).
+- `make test-shell` — shell stage only: unit.sh + run.sh, skipping the
+  node and Go stages; shell-suite iterations use it instead of the full
+  `make test`. An optional `FILTER=<substring>` filters the run.sh cases;
+  the filter is run.sh's first positional argument — exporting `FILTER`
+  for a direct `run.sh`/`unit.sh` invocation is silently discarded
+  (#228).
+- `make lint` — gofmt check + go vet + the rename-residue lint
+  (`opencode/bin/lint-renames`: fails with file:line on invocations of
+  removed command/make-target names, patterns in `opencode/renames.list`;
+  parity with the CI go job).
+- `make lint-shell` — shellcheck every tracked `*.sh`, or
+  `make lint-shell FILES="a.sh b.sh"` for an explicit space-separated
+  list (a filename containing whitespace isn't supported); runs
+  `pre-commit run shellcheck --hook-stage manual` (no commit needed,
+  no shellcheck binary on PATH; hook config unchanged).
 - Direct `go test ./pkg …` subsets skip the make-level scrub: a drainer
   session's environment exports `QUEUE_REPO` and `QUEUE_REPO_DIR`, so
   tests that exercise repo/dir targeting must pin those vars first,
   like they already pin `HOME` and the XDG vars (#264).
+- Stubbed scripted boundary: when a Go test stubs an `opencode/bin/`
+  script (for example `stubOcTokens` seeding `STUB_OC_TOKENS_OUT`),
+  add or extend the matching shell case in `test/shell/run.sh` in the
+  same change — "stubbed here, also tested there" belongs on the
+  change checklist (#324).
+- Counting node subtests in a `make test` log: match the strict
+  `grep -cE '^ok [0-9]+ - '`, not a bare `grep -c '^ok '` — the Go
+  phase prints `ok  <pkg>` lines that a bare grep folds in (the 84 vs
+  88 of #236 was 84 node subtests + 4 Go packages; diagnosis in
+  test/README.md).

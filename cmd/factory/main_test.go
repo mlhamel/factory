@@ -12,7 +12,7 @@ import (
 )
 
 func drainUsageLine(label string) string {
-	return "usage: " + label + " {run|review|resume|install|status|list|logs|show|uninstall|clean|respond|respond-install|respond-status|respond-uninstall} [--help]"
+	return "usage: " + label + " {run|review|resume|install|status|list|logs|show|uninstall|clean|rollup|respond|respond-install|respond-status|respond-uninstall} [--help]"
 }
 
 // ctxLine is the command's context line for a test Env with no dir:
@@ -272,6 +272,31 @@ func TestRunStatusDelegates(t *testing.T) {
 	}
 }
 
+func TestRunStatusJSON(t *testing.T) {
+	e := &queue.Env{UnitDir: t.TempDir()}
+	out, errMsg, code := Run([]string{"queue", "status", "--json"}, "factory", e)
+	if errMsg != "" || code != 0 {
+		t.Fatalf("stderr %q, code %d", errMsg, code)
+	}
+	want := "{\n  \"conflictClaims\": [],\n  \"conflictSessions\": []\n}\n"
+	if out != want {
+		t.Fatalf("output is not bare JSON:\nwant: %q\ngot:  %q", want, out)
+	}
+}
+
+func TestRunQueueJSONRejected(t *testing.T) {
+	out, errMsg, code := Run([]string{"queue", "list", "--json"}, "factory", &queue.Env{Repo: "x/y"})
+	if code != 1 {
+		t.Fatalf("exit code: want 1, got %d", code)
+	}
+	if out != ctxLine("x/y") {
+		t.Fatalf("stdout: want the context line, got %q", out)
+	}
+	if !strings.Contains(errMsg, "--json is only supported by queue status") {
+		t.Fatalf("stderr must reject --json, got %q", errMsg)
+	}
+}
+
 func TestRunListDieError(t *testing.T) {
 	out, errMsg, code := Run([]string{"queue", "list"}, "factory", &queue.Env{Repo: "x/y"})
 	if code != 1 {
@@ -319,7 +344,7 @@ func TestRunQueueWatchStatusWiring(t *testing.T) {
 	if err != nil || rc != 0 {
 		t.Fatalf("render: code %d err %v", rc, err)
 	}
-	want, _, wantCode := runReportOnce(env, "status", nil, ctxLine(""))
+	want, _, wantCode := runReportOnce(env, "status", nil, ctxLine(""), false)
 	if frame != want {
 		t.Fatalf("watched output must match the non-watch output:\nwant: %q\ngot:  %q", want, frame)
 	}

@@ -19,12 +19,14 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
+      - run: node --test test/agents/*.test.js
       - run: node --test test/plugins/*.test.js
       - run: node --test test/eval/*.test.js
       - run: node --test test/profiles/*.test.js
       - run: bash test/shell/run.sh
 
-  # prek has no Go hooks, so the Go toolchain checks live here. The
+  # prek has no Go hooks, so the Go toolchain checks and the removed-name
+  # grep (opencode/bin/lint-renames, issue #178) live here. The
   # version comes from go.mod — the single place the Go pin lives.
   go:
     runs-on: ubuntu-latest
@@ -37,6 +39,7 @@ jobs:
           unformatted="$(gofmt -l .)"
           [ -z "$unformatted" ] || { echo "unformatted: $unformatted"; exit 1; }
       - run: go vet ./...
+      - run: opencode/bin/lint-renames .
       - run: go test ./...
 
   # Note: apt/generate.sh --check is intentionally NOT run in CI — it

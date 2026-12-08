@@ -3,6 +3,8 @@ package queue
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -10,10 +12,7 @@ import (
 
 const ghArtifactMin = "2.103.0"
 
-const (
-	jqIssueRows = `.[] | "#\(.number) \(.title)"`
-	jqLinkedPr  = `.[0] as $pr | if $pr == null then empty else [($pr.url // ""), ($pr.state // ""), ($pr.createdAt // ""), ($pr.mergedAt // "")] | .[] end`
-)
+const jqLinkedPr = `.[0] as $pr | if $pr == null then empty else [($pr.url // ""), ($pr.state // ""), ($pr.createdAt // ""), ($pr.mergedAt // "")] | .[] end`
 
 func jqBrokenAt(label string) string {
 	return `[.[] | select(.event == "labeled" and .label.name == ` + strconv.Quote(label) + `) | .created_at] | last // empty`
@@ -78,12 +77,46 @@ func CheckGhPrereqs(e *Env, what string) error {
 }
 
 func ghVersion() string {
-	firstLine, _, _ := strings.Cut(query("gh", "--version"), "\n")
+	out, _ := runOutEnv(ghProbeEnv(), "gh", "--version")
+	firstLine, _, _ := strings.Cut(out, "\n")
 	fields := strings.Fields(firstLine)
 	if len(fields) >= 3 {
 		return fields[2]
 	}
 	return ""
+}
+
+// ghProbeEnv pins a throwaway home for the stateless gh --version
+// probe: real gh writes gh state (a device-id) on every invocation,
+// and with HOME unset and XDG_STATE_HOME set-but-empty its XDG
+// defaults resolve CWD-relative — a full test run then leaves
+// .local/state/gh/device-id inside the package dir (#374). --version
+// needs no gh state (unwritable or missing probe state changes
+// nothing on stdout), so HOME and the XDG homes all point at one
+// throwaway dir under os.TempDir(); gh creates whatever tree it
+// wants there. Other gh spawns (GhApp) keep the inherited env —
+// they read real gh config and auth.
+func ghProbeEnv() []string {
+	probe := filepath.Join(os.TempDir(), "factory-gh-probe")
+	_ = os.MkdirAll(probe, 0o700)
+	env := make([]string, 0, len(os.Environ())+4)
+	for _, kv := range os.Environ() {
+		name := kv
+		if i := strings.IndexByte(kv, '='); i >= 0 {
+			name = kv[:i]
+		}
+		switch name {
+		case "HOME", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME":
+			continue
+		}
+		env = append(env, kv)
+	}
+	return append(env,
+		"HOME="+probe,
+		"XDG_STATE_HOME="+filepath.Join(probe, "state"),
+		"XDG_CONFIG_HOME="+filepath.Join(probe, "config"),
+		"XDG_DATA_HOME="+filepath.Join(probe, "data"),
+	)
 }
 
 func versionBefore(a, b string) bool {

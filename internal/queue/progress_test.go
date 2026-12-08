@@ -22,7 +22,10 @@ func TestProgressSegmentCheckboxFallbackAndNA(t *testing.T) {
 	}
 
 	orig := statusNow
-	statusNow = func() time.Time { return time.Date(2026, 12, 4, 8, 40, 0, 0, time.UTC) }
+	// The stamp is written in local wall-clock time, so now must live in
+	// the same zone for the rendered duration to match the wall-clock
+	// gap on any host, however time.Local is set here.
+	statusNow = func() time.Time { return time.Date(2026, 12, 4, 8, 40, 0, 0, time.Local) }
 	defer func() { statusNow = orig }()
 	writeLogFile(t, logDir, "issue-71-20261204-080000.log", time.Date(2026, 12, 4, 8, 40, 0, 0, time.UTC))
 
@@ -39,6 +42,35 @@ func TestProgressSegmentCheckboxFallbackAndNA(t *testing.T) {
 	noLog := &Env{Repo: "mlhamel/factory", LogDir: filepath.Join(logDir, "empty"), TokenBin: tokenPath, Labels: defaultLabels}
 	if got := progressSegment(noLog, "mlhamel/factory", "71", "working"); got != "n/a" {
 		t.Errorf("no boxes and no log: %q", got)
+	}
+}
+
+func TestSessionRuntimeSegmentNonUTCLocalZone(t *testing.T) {
+	// Issue #415: the stamp is a local wall clock, the reader once
+	// parsed it as UTC, so on a local-UTC-minus-5 host a 44-minute
+	// session rendered as "session for 344 min". Exercise a zone five
+	// hours behind UTC explicitly so the symptom reproduces on any
+	// host: stamp and now agree on the zone, the duration is the
+	// wall-clock gap, not gap plus zone offset.
+	zone := time.FixedZone("utc-5", -5*60*60)
+	orig := stampZone
+	defer func() { stampZone = orig }()
+	logDir := t.TempDir()
+	writeLogFile(t, logDir, "issue-73-20261204-080000.log", time.Date(2026, 12, 4, 8, 44, 0, 0, zone))
+
+	e := &Env{LogDir: logDir}
+
+	stampZone = zone
+	now := time.Date(2026, 12, 4, 8, 44, 0, 0, zone)
+	if got := sessionRuntimeSegment(e, "73", now); got != "session for 44 min" {
+		t.Errorf("stamp and now in a %v zone: %q, want session for 44 min", zone, got)
+	}
+
+	ahead := time.FixedZone("utc+7", 7*60*60)
+	stampZone = ahead
+	now = time.Date(2026, 12, 4, 9, 14, 0, 0, ahead)
+	if got := sessionRuntimeSegment(e, "73", now); got != "session for 74 min" {
+		t.Errorf("stamp and now in a %v zone: %q, want session for 74 min", ahead, got)
 	}
 }
 

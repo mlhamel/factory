@@ -241,9 +241,11 @@ not a fix for a broken config.
       (and cache-read is 0 on the openai-compatible provider path). Add a
       $ cost column to the token loop, per project.
 - [ ] **P2 · Factory observability** — `session-logger` and `oc-tokens`
-      exist, but nobody reads them systematically. Produce a weekly rollup
-      (tasks, failures by cause, $ per project, fallback activations) so
-      the measure → fix loop runs on real production data instead of
+      exist, and #291 now records per-session usage in `costs.jsonl`
+      (`factory queue rollup` weekly-trends per-repo spend and
+      timeout-killed sessions). Tasks, failures by cause, $ per
+      project, fallback activations still lack a systematic reader.
+      Keep the measure → fix loop on real production data instead of
       impressions.
 - [ ] **P2 · Run reproducibility** — the binaries are pinned, but cloud
       models float under the same name and prompts change without

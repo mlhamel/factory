@@ -24,7 +24,13 @@ var triageActLabels = map[string]bool{"duplicate": true, "invalid": true, "wontf
 
 var triageCloseLabels = map[string]bool{"duplicate": true, "invalid": true, "wontfix": true}
 
-var triagePriorityLabels = map[string]bool{"P1": true, "P2": true, "P3": true}
+func isPriorityLabel(s string) bool {
+	switch strings.ToLower(s) {
+	case "p1", "p2", "p3":
+		return true
+	}
+	return false
+}
 
 type triageChild struct {
 	Title string `json:"title"`
@@ -80,7 +86,7 @@ func parseTriageActions(s string, pile map[int][]string) ([]triageAction, []tria
 		if err == nil {
 			err = validateTriageAction(a, pile)
 		}
-		if err == nil && a.Action == "label" && triagePriorityLabels[a.Label] {
+		if err == nil && a.Action == "label" && isPriorityLabel(a.Label) {
 			if p, seen := priority[a.Issue]; seen {
 				err = fmt.Errorf("#%d already has priority %s — one priority label per issue", a.Issue, p)
 			}
@@ -94,7 +100,7 @@ func parseTriageActions(s string, pile map[int][]string) ([]triageAction, []tria
 				Detail: fmt.Sprintf("over the %d-action cap per run", triageActionCap)})
 			continue
 		}
-		if a.Action == "label" && triagePriorityLabels[a.Label] {
+		if a.Action == "label" && isPriorityLabel(a.Label) {
 			priority[a.Issue] = a.Label
 		}
 		ok = append(ok, a)
@@ -190,20 +196,20 @@ func applyTriageAction(e *queue.Env, repo string, a triageAction, pile map[int][
 	n := strconv.Itoa(a.Issue)
 	switch a.Action {
 	case "label":
-		args := []string{"issue", "edit", n, "--repo", repo, "--add-label", a.Label}
 		appliedLine := fmt.Sprintf("#%d — labeled `%s`", a.Issue, a.Label)
-		if triagePriorityLabels[a.Label] {
+		var removes []string
+		if isPriorityLabel(a.Label) {
 			cleared := []string{fmt.Sprintf("`%s` cleared", e.Labels.Triage)}
-			args = append(args, "--remove-label", e.Labels.Triage)
+			removes = append(removes, e.Labels.Triage)
 			for _, l := range pile[a.Issue] {
-				if l != a.Label && triagePriorityLabels[l] {
-					args = append(args, "--remove-label", l)
+				if l != a.Label && isPriorityLabel(l) {
+					removes = append(removes, l)
 					cleared = append(cleared, fmt.Sprintf("`%s` cleared", l))
 				}
 			}
 			appliedLine = fmt.Sprintf("#%d — labeled `%s`, %s", a.Issue, a.Label, strings.Join(cleared, ", "))
 		}
-		if _, err := queue.GhApp(e, args...); err != nil {
+		if err := queue.RelabelIssue(e, repo, n, a.Label, removes...); err != nil {
 			return "", err
 		}
 		return appliedLine, nil
@@ -305,22 +311,30 @@ func triageNumberFromURL(out string) int {
 	return n
 }
 
-func triageDigestComment(digest string, act bool, actions []triageAction, applied []string,
+func triageDigestComment(digest string, burn string, act bool, actions []triageAction, applied []string,
 	refused []triageRefusal, execErr error) string {
 	var b strings.Builder
 	b.WriteString(triageTruncate(strings.TrimSpace(digest), " …[capped]"))
 	b.WriteString("\n\n---\n\n")
+	if burn != "" {
+		b.WriteString(burn)
+		b.WriteString("\n---\n\n")
+	}
 	b.WriteString(triageActionsSection(act, actions, applied, refused, execErr, triageRefusalCap))
 	return b.String()
 }
 
-func triageRunSummary(digest string, act bool, actions []triageAction, applied []string,
+func triageRunSummary(digest string, burn string, act bool, actions []triageAction, applied []string,
 	refused []triageRefusal, execErr error) string {
 	var b strings.Builder
 	if act {
 		fmt.Fprintf(&b, "## Triage digest — %d action(s) applied\n\n", len(applied))
 	} else {
 		fmt.Fprintf(&b, "## Triage digest — dry run, %d action(s) proposed\n\n", len(actions))
+	}
+	if burn != "" {
+		b.WriteString(burn)
+		b.WriteString("\n---\n\n")
 	}
 	b.WriteString(triageActionsSection(act, actions, applied, refused, execErr, len(refused)))
 	b.WriteString("\n---\n\n")

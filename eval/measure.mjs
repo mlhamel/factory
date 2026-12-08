@@ -66,13 +66,16 @@ export async function main(argv, env = process.env) {
       duration_s: Math.round(t.durationMs / 100) / 10,
       source: path.basename(outPath),
     });
-    console.log(
-      `${t.pass ? "PASS" : "FAIL"} ${t.id} score=${t.score.toFixed(2)} ` +
-        `tokens=${t.run.tokens.input + t.run.tokens.output} ` +
-        `cost=${t.run.cost ?? "?"} ${Math.round(t.durationMs / 1000)}s`,
-    );
+    let guardNote = "";
     if (t.guard?.tripped)
-      console.log(`  guard tripped (${t.id}): ${t.guard.changed.join("; ")}`);
+      guardNote = ` guard-trip: ${t.guard.changed.join("; ")}`;
+    else if (t.guard?.skipped) guardNote = " guard-skip";
+    console.log(
+      `${t.pass ? "PASS" : "SCORE"} ${t.id} score=${t.score.toFixed(2)} ` +
+        `tokens=${t.run.tokens.input + t.run.tokens.output} ` +
+        `cost=${t.run.cost ?? "?"} ${Math.round(t.durationMs / 1000)}s` +
+        guardNote,
+    );
   }
   const summaryPath = path.join(path.dirname(historyPath), "SUMMARY.md");
   generateSummary(historyPath, summaryPath);
