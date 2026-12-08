@@ -9,6 +9,18 @@ reference the committing hash, newest commit first within a section.
 
 ## 2026-12-08
 
+- `10a8f31` — `queue show` renders from one batched graphql snapshot: the
+  linked-PR line and the needs-human/broken-since timestamps come from the
+  issue's timeline and cross-references in a single call, with the old REST
+  lookups kept as a loud fallback on graphql failures (#503).
+
+- `57656a8` — `prReviewInputs` fetches a pull request's reviews, review-thread
+  comments and conversation comments in one graphql round-trip instead of three
+  paginated REST calls; the hydrated TSV stream keeps its shape (byte-equality
+  test against the former jq filters), the error contract is unchanged, with
+  fresh caps documented and a node-budget test under GitHub's 500k traversal
+  ceiling (#502).
+
 - `5ed575f` — the list screen's batched timeline graphql query now spreads
   `... on LabeledEvent` (GitHub rejects selections made directly on the
   `IssueTimelineItems` union), and `labeledTimelines` checks gh's error and the
