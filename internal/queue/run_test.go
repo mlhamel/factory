@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -937,7 +938,7 @@ func TestSessionRunPreCreatesOpenCodeDirs(t *testing.T) {
 	t.Setenv("HOME", home)
 	pinXdgEmpty(t)
 
-	code, err := SessionRun(&Env{}, home, filepath.Join(home, "session.log"), "", "make it so", 60, nil)
+	code, _, err := SessionRun(&Env{}, home, filepath.Join(home, "session.log"), "", "make it so", 60, nil)
 	if err != nil || code != 0 {
 		t.Fatalf("SessionRun = (%d, %v)", code, err)
 	}
@@ -957,7 +958,7 @@ func TestSessionRunConcurrentStartsShareStartupDirs(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			code, err := SessionRun(&Env{}, home, logFile, "", "make it so", 60, nil)
+			code, _, err := SessionRun(&Env{}, home, logFile, "", "make it so", 60, nil)
 			if err != nil || code != 0 {
 				if log, logErr := os.ReadFile(logFile); logErr == nil {
 					results <- fmt.Sprintf("SessionRun = (%d, %v), log:\n%s", code, err, log)
@@ -989,7 +990,7 @@ func TestSessionRunPrecreateFailureDies(t *testing.T) {
 	}
 
 	logFile := filepath.Join(home, "session.log")
-	code, err := SessionRun(&Env{}, home, logFile, "", "make it so", 60, nil)
+	code, _, err := SessionRun(&Env{}, home, logFile, "", "make it so", 60, nil)
 	var die DieError
 	if !errors.As(err, &die) {
 		t.Fatalf("want DieError from the pre-create failure, got (%d, %v)", code, err)
@@ -997,6 +998,125 @@ func TestSessionRunPrecreateFailureDies(t *testing.T) {
 	if _, statErr := os.Stat(logFile); statErr == nil {
 		t.Error("session log created although the pre-create failed before exec")
 	}
+}
+
+func TestExtractSessionUsage(t *testing.T) {
+	ev := func(tokens string) string {
+		return `{"type":"step_finish","part":{"tokens":` + tokens + `}}`
+	}
+	tests := []struct {
+		name    string
+		content string
+		wantIn  *int64
+		wantOut *int64
+	}{
+		{"part shape 2.4.1", ev(`{"input":120,"output":45}`) + "\n", ptr64(120), ptr64(45)},
+		{"top-level shape older", `{"type":"step_finish","tokens":{"input":100,"output":50}}`, ptr64(100), ptr64(50)},
+		{"part wins over top, never both", `{"type":"step_finish","part":{"tokens":{"input":10,"output":5}},"tokens":{"input":999,"output":999}}`, ptr64(10), ptr64(5)},
+		{"total-only counts as input", ev(`{"total":75}`), ptr64(75), nil},
+		{"zeros stay unknown", ev(`{"input":0,"output":0}`), nil, nil},
+		{"no usage object", `{"type":"step_finish"}`, nil, nil},
+		{"other events and junk ignored", "opencode: banner\n" + `{"type":"step_start"}` + "\n" + ev(`{"input":5,"output":2}`) + "\ntruncated {", ptr64(5), ptr64(2)},
+		{"sums across steps", ev(`{"input":15,"output":7}`) + "\n" + ev(`{"input":20,"output":30}`) + "\n", ptr64(35), ptr64(37)},
+		{"empty file", "", nil, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "transcript.jsonl")
+			if err := os.WriteFile(path, []byte(tt.content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			got := extractSessionUsage(path)
+			if (got.tokensIn == nil) != (tt.wantIn == nil) {
+				t.Fatalf("tokensIn = %v, want %v", fmtPtr(got.tokensIn), fmtPtr(tt.wantIn))
+			}
+			if got.tokensIn != nil && *got.tokensIn != *tt.wantIn {
+				t.Errorf("tokensIn = %d, want %d", *got.tokensIn, *tt.wantIn)
+			}
+			if (got.tokensOut == nil) != (tt.wantOut == nil) {
+				t.Fatalf("tokensOut = %v, want %v", fmtPtr(got.tokensOut), fmtPtr(tt.wantOut))
+			}
+			if got.tokensOut != nil && *got.tokensOut != *tt.wantOut {
+				t.Errorf("tokensOut = %d, want %d", *got.tokensOut, *tt.wantOut)
+			}
+		})
+	}
+}
+
+func TestExtractSessionUsageMissingFile(t *testing.T) {
+	if got := extractSessionUsage(filepath.Join(t.TempDir(), "absent.jsonl")); got != (sessionUsage{}) {
+		t.Errorf("missing transcript must degrade to zero usage, got %+v", got)
+	}
+}
+
+func TestSessionRunCapturesUsageAndRequestsJSON(t *testing.T) {
+	pathDir := stubPath(t)
+	argsLog := filepath.Join(t.TempDir(), "args.log")
+	stubBin(t, pathDir, "opencode",
+		`if [ -n "$STUB_OPENCODE_ARGS_LOG" ]; then echo "$@" >> "$STUB_OPENCODE_ARGS_LOG"; fi
+echo '{"type":"step_start"}'
+echo 'opencode: not a json line'
+echo '{"type":"step_finish","part":{"tokens":{"input":15,"output":7}}}'
+exit 0`)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	pinXdgEmpty(t)
+
+	logFile := filepath.Join(home, "session.log")
+	t.Setenv("STUB_OPENCODE_ARGS_LOG", argsLog)
+	code, usage, err := SessionRun(&Env{}, home, logFile, "", "make it so", 60, nil)
+	if err != nil || code != 0 {
+		t.Fatalf("SessionRun = (%d, %v)\n%s", code, err, readErrLog(logFile))
+	}
+	if usage.tokensIn == nil || *usage.tokensIn != 15 || usage.tokensOut == nil || *usage.tokensOut != 7 {
+		t.Errorf("usage = in %v out %v, want 15/7", fmtPtr(usage.tokensIn), fmtPtr(usage.tokensOut))
+	}
+	args, err := os.ReadFile(argsLog)
+	if err != nil {
+		t.Fatalf("stub args log: %v", err)
+	}
+	if !strings.Contains(string(args), "run --format json ") {
+		t.Errorf("opencode args %q missing --format json", strings.TrimSpace(string(args)))
+	}
+}
+
+func TestSessionRunTimeoutKeepsPartialUsage(t *testing.T) {
+	pathDir := stubPath(t)
+	stubOpencode(t, pathDir)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	pinXdgEmpty(t)
+
+	logFile := filepath.Join(home, "session.log")
+	t.Setenv("STUB_OPENCODE_ECHO", `{"type":"step_finish","part":{"tokens":{"input":9,"output":4}}}`)
+	t.Setenv("STUB_OPENCODE_SLEEP", "10")
+	code, usage, err := SessionRun(&Env{}, home, logFile, "", "make it so", 1, nil)
+	if err != nil {
+		t.Fatalf("a timed-out session must not error\n%s", readErrLog(logFile))
+	}
+	if code != 124 {
+		t.Errorf("code = %d, want the timeout 124", code)
+	}
+	if usage.tokensIn == nil || *usage.tokensIn != 9 || usage.tokensOut == nil || *usage.tokensOut != 4 {
+		t.Errorf("partial-transcript usage = in %v out %v, want the 9/4 the steps that finished did report", fmtPtr(usage.tokensIn), fmtPtr(usage.tokensOut))
+	}
+}
+
+func ptr64(n int64) *int64 { return &n }
+
+func fmtPtr(p *int64) string {
+	if p == nil {
+		return "<nil>"
+	}
+	return strconv.FormatInt(*p, 10)
+}
+
+func readErrLog(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return string(data)
 }
 
 const ocCloudCapture = `if [ -n "$OC_RUN_STUB_LOG" ]; then
@@ -1034,7 +1154,7 @@ func TestSessionRunCloudModelCarriesGeneratedConfig(t *testing.T) {
 	capture := filepath.Join(home, "stub.log")
 	t.Setenv("OC_RUN_STUB_LOG", capture)
 
-	code, err := SessionRun(&Env{Model: "ollama/glm-5.3-flash:cloud"}, home, filepath.Join(home, "session.log"), "", "make it so", 60, nil)
+	code, _, err := SessionRun(&Env{Model: "ollama/glm-5.3-flash:cloud"}, home, filepath.Join(home, "session.log"), "", "make it so", 60, nil)
 	if err != nil || code != 0 {
 		t.Fatalf("SessionRun = (%d, %v)", code, err)
 	}
@@ -1052,7 +1172,7 @@ func TestSessionRunCloudModelWithoutKeyPassesThrough(t *testing.T) {
 	capture := filepath.Join(home, "stub.log")
 	t.Setenv("OC_RUN_STUB_LOG", capture)
 
-	code, err := SessionRun(&Env{Model: "ollama/glm-5.3-flash:cloud"}, home, filepath.Join(home, "session.log"), "", "make it so", 60, nil)
+	code, _, err := SessionRun(&Env{Model: "ollama/glm-5.3-flash:cloud"}, home, filepath.Join(home, "session.log"), "", "make it so", 60, nil)
 	if err != nil || code != 0 {
 		t.Fatalf("SessionRun = (%d, %v)", code, err)
 	}
@@ -1070,7 +1190,7 @@ func TestSessionRunNonOllamaModelIgnoresKey(t *testing.T) {
 	capture := filepath.Join(home, "stub.log")
 	t.Setenv("OC_RUN_STUB_LOG", capture)
 
-	code, err := SessionRun(&Env{Model: "anthropic/claude-x"}, home, filepath.Join(home, "session.log"), "", "make it so", 60, nil)
+	code, _, err := SessionRun(&Env{Model: "anthropic/claude-x"}, home, filepath.Join(home, "session.log"), "", "make it so", 60, nil)
 	if err != nil || code != 0 {
 		t.Fatalf("SessionRun = (%d, %v)", code, err)
 	}

@@ -521,10 +521,33 @@ func runReviewTask(e *Env, repo string, t *reviewTask, secs int, say func(string
 		label = "CI-fix"
 	}
 	say(fmt.Sprintf("queue: %s session for PR #%s — log: %s\n", label, t.n, t.logFile))
-	rc, err := SessionRun(e, t.dir, t.logFile, t.title, t.prompt, secs, stream)
+	start := time.Now()
+	rc, usage, err := SessionRun(e, t.dir, t.logFile, t.title, t.prompt, secs, stream)
 	if err != nil {
 		return err
 	}
+	kind := t.kind
+	if kind == "" {
+		kind = "review"
+	}
+	outcome := "done"
+	switch {
+	case rc == 124:
+		outcome = "timeout"
+	case rc != 0:
+		outcome = "error"
+	}
+	recordCost(e, costRecord{
+		Time:      time.Now().UTC().Format(time.RFC3339),
+		Repo:      repo,
+		Issue:     t.n,
+		Kind:      kind,
+		Model:     e.Model,
+		TokensIn:  usage.tokensIn,
+		TokensOut: usage.tokensOut,
+		DurationS: costSeconds(time.Since(start).Seconds()),
+		Outcome:   outcome,
+	}, say)
 	if t.closing != "" {
 		say(uploadSessionLog(e, repo, t.closing, t.logFile, t.stamp))
 	}
