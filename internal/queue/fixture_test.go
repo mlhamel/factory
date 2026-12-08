@@ -115,7 +115,7 @@ exit 0`
 func stubPath(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	for _, name := range []string{"sed", "cat", "jq", "sleep", "mkdir", "grep"} {
+	for _, name := range []string{"sed", "cat", "jq", "sleep", "mkdir", "grep", "awk"} {
 		src, err := filepath.EvalSymlinks("/usr/bin/" + name)
 		if err != nil {
 			t.Fatal(err)
