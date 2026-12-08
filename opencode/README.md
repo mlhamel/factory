@@ -9,7 +9,7 @@ work the way I want — rules, commands, skills — versioned in one repo.
 opencode/
 ├── README.md                  # You are here. Human-facing docs.
 ├── AGENTS.md                  # Agent rules. Loaded in EVERY session. Keep lean.
-├── agent_sssm_instructions.md # SSSM discipline: STATE.md logbook, selective reads, atomic actions, visible progress. Loaded in EVERY session.
+├── agent_sssm_instructions.md # SSSM discipline: per-session STATE logbook, selective reads, atomic actions, visible progress. Loaded in EVERY session.
 ├── opencode.json              # Global permissions (relaxed posture + secret denies + policies hard-deny)
 ├── profiles/                  # Per-project permission profiles (explore/feature/infra — see docs/threat-model.md)
 ├── agents/                    # Custom agents
@@ -381,7 +381,7 @@ model routing (`agents.title.model`, per-agent `model:` pinning).
   forward-looking state brief holds accuracy on long-horizon work (NVIDIA,
   "You don't need long context", arXiv:2611.05306). The hidden `compaction`
   agent gets a custom system prompt requesting a forward-looking state brief
-  (the STATE.md logbook additionally tracks blockers), and execution rules
+  (the STATE logbook additionally tracks blockers), and execution rules
   live in `agent_sssm_instructions.md`, loaded every session via the
   top-level `instructions` array.
 - **Relaxed global, strict per-project:** my own repos stay friction-free;
