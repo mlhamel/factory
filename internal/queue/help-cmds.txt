@@ -347,3 +347,24 @@
 # env: QUEUE_REPO, QUEUE_REPO_DIR
 # example: factory queue respond-uninstall
 # @cmd:respond-uninstall-end
+
+# @cmd:rollup-begin
+# usage: factory queue rollup
+#
+# Weekly cost rollup over the per-session cost log (#291 format in
+# costs.jsonl): per-repo token spend and duration for the last 7
+# days with a trend against the week before (up/down/flat —
+# directional, trend not accounting), plus the timeout-killed
+# sessions with their spend where tokens are known. Tolerant read:
+# malformed or undated lines are skipped and reported, sessions
+# without token data degrade to n/a and trend on duration or session
+# counts, a missing or empty log prints quietly. Read-only — it
+# never re-parses session transcripts and changes no drain behavior.
+# arguments: none — any argument is rejected
+# flags: --repo owner/repo --dir path — point at another repo or
+#   checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR
+#   overrides)
+# env: QUEUE_COST_FILE — override the cost log path (default
+#   <state root>/costs.jsonl)
+# example: factory queue rollup
+# @cmd:rollup-end
