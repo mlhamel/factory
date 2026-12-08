@@ -4456,6 +4456,8 @@ EOF
   check_rc_nonzero "${rc}" "malformed fragment name must abort"
   check_contains "${CASE_HOME}/cl.log" "malformed fragment name: 2026-02-01-notahash.md" \
     "abort names the offending fragment"
+  check_not_contains "${CASE_HOME}/cl.log" "warning: fragment" \
+    "malformed names die in collection before any stale-hash warning"
   cmp -s "${repo}/CHANGELOG.md" "${CASE_HOME}/before.md" || {
     echo "  FAIL: aborted fold must leave CHANGELOG.md byte-identical" >&2
     CASE_FAILED=1
@@ -4498,6 +4500,90 @@ EOF
     echo "  FAIL: aborted fold must leave CHANGELOG.md byte-identical" >&2
     CASE_FAILED=1
   }
+  finish_case
+}
+
+# --- stale fragment hashes: warn once, fold still completes (#410) -----------
+
+case_changelog_stale_hash_unresolvable() {
+  new_case
+  local repo rc
+  repo="$(cl_repo)"
+  cat > "${repo}/CHANGELOG.md" <<'EOF'
+# Changelog
+
+All notable changes to this repo.
+EOF
+  # a repo with at least one commit: HEAD supplies the check's reference set
+  cl_commit "${repo}" 1767100000
+  mkdir -p "${repo}/changelog.d"
+  printf '%s\n' "- \`0ddba11\` — entry naming a hash that resolves nowhere." \
+    > "${repo}/changelog.d/2026-02-01-0ddba11.md"
+  cl_aggregate_noprettier "${repo}"; rc=$?
+  check_rc 0 "${rc}" "aggregate exits 0 despite an unresolvable fragment hash"
+  check_contains "${CASE_HOME}/cl.log" \
+    "fragment 2026-02-01-0ddba11.md references 0ddba11, which is not reachable from" \
+    "unresolvable hash: warning names the fragment, its hash and the refs"
+  check_contains "${CASE_HOME}/cl.log" "re-mint the fragment" \
+    "unresolvable hash: warning tells the author to re-mint"
+  check_count "${CASE_HOME}/cl.log" "warning: fragment" "-o" 1 \
+    "exactly one warning line for the one stale fragment"
+  check_contains "${CASE_HOME}/cl.log" "folded 1 fragment(s)" \
+    "the stale-hash fold still folds"
+  check_contains "${repo}/CHANGELOG.md" "- \`0ddba11\` — entry naming a hash" \
+    "the stale-hash entry is still stamped into CHANGELOG.md"
+  finish_case
+}
+
+case_changelog_stale_hash_unreachable() {
+  new_case
+  local repo h1 rc
+  repo="$(cl_repo)"
+  cat > "${repo}/CHANGELOG.md" <<'EOF'
+# Changelog
+
+All notable changes to this repo.
+EOF
+  h1="$(cl_commit "${repo}" 1767200000)"
+  mkdir -p "${repo}/changelog.d"
+  printf '%s\n' "- \`${h1}\` — entry for the change commit the amend killed." \
+    > "${repo}/changelog.d/2026-02-01-${h1}.md"
+  # rewrite the change commit the way a post-mint rebase does: the object
+  # still exists but no ref reaches it (the #410 repro)
+  git -C "${repo}" commit -q --amend -m "clentry amended"
+  cl_aggregate_noprettier "${repo}"; rc=$?
+  check_rc 0 "${rc}" "aggregate exits 0 despite the unreachable fragment hash"
+  check_contains "${CASE_HOME}/cl.log" \
+    "fragment 2026-02-01-${h1}.md references ${h1}, which is not reachable from" \
+    "unreachable hash: warning names the fragment and its dead hash"
+  check_count "${CASE_HOME}/cl.log" "warning: fragment" "-o" 1 \
+    "exactly one warning line for the one unreachable fragment"
+  check_contains "${CASE_HOME}/cl.log" "folded 1 fragment(s)" \
+    "the unreachable-hash fold still folds"
+  check_contains "${repo}/CHANGELOG.md" "- \`${h1}\` — entry for the change commit" \
+    "the unreachable-hash entry is still stamped"
+  finish_case
+}
+
+case_changelog_fresh_hash_silent() {
+  new_case
+  local repo h rc
+  repo="$(cl_repo)"
+  cat > "${repo}/CHANGELOG.md" <<'EOF'
+# Changelog
+
+All notable changes to this repo.
+EOF
+  h="$(cl_commit "${repo}" 1767200000)"
+  mkdir -p "${repo}/changelog.d"
+  printf '%s\n' "- \`${h}\` — fresh entry naming the change commit at the branch tip." \
+    > "${repo}/changelog.d/2026-02-01-${h}.md"
+  cl_aggregate_noprettier "${repo}"; rc=$?
+  check_rc 0 "${rc}" "healthy fragment fold exits 0"
+  check_contains "${CASE_HOME}/cl.log" "folded 1 fragment(s)" \
+    "the healthy fold still folds"
+  check_not_contains "${CASE_HOME}/cl.log" "warning: fragment" \
+    "a fragment naming a reachable commit raises no stale-hash warning"
   finish_case
 }
 
@@ -4880,6 +4966,9 @@ run_case "changelog-entry-order" case_changelog_entry_order
 run_case "changelog-noop" case_changelog_noop
 run_case "changelog-bad-name" case_changelog_bad_name
 run_case "changelog-bad-body" case_changelog_bad_body
+run_case "changelog-stale-hash-unresolvable" case_changelog_stale_hash_unresolvable
+run_case "changelog-stale-hash-unreachable" case_changelog_stale_hash_unreachable
+run_case "changelog-fresh-hash-silent" case_changelog_fresh_hash_silent
 run_case "changelog-prettier-reflow" case_changelog_prettier_reflow
 run_case "changelog-prettier-missing" case_changelog_prettier_missing
 run_case "changelog-prettier-fails" case_changelog_prettier_fails
