@@ -129,6 +129,20 @@ if [ "$1" = "api" ]; then
       # The list path's batched timeline query (#447): one -f query=…
       # carrying an i<N>: issue(number: N) alias per shown issue, and
       # per-fixture 'label timestamp' lines in gqltimeline-<N>.
+      # #499 knobs: GH_STUB_GQL_ERRORS prints an errors[]-only body
+      # (HTTP 200, message JSON-escaped), GH_STUB_GQL_RC≠0 fails the gh
+      # call outright — either way the queue must degrade loudly, not
+      # silently blank.
+      if [ -n "${GH_STUB_GQL_ERRORS:-}" ]; then
+        msg="${GH_STUB_GQL_ERRORS//\\/\\\\}"
+        msg="${msg//\"/\\\"}"
+        printf '{"errors":[{"message":"%s"}]}\n' "$msg"
+        exit 0
+      fi
+      if [ "${GH_STUB_GQL_RC:-0}" != "0" ]; then
+        printf 'gh: the server refused the batched graphql query\n' >&2
+        exit "$GH_STUB_GQL_RC"
+      fi
       q=""
       prev=""
       for a in "$@"; do
