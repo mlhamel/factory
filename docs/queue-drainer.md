@@ -425,8 +425,20 @@ advance); the other finds nothing to do. Concretely:
 Review and signal launches dedupe through state files under
 `~/.local/share/factory/queue/<repo>/`: `review-state.json`
 (keyed by PR number) for review input, `conflicts-state.json` and
-`ci-state.json` (keyed `<pr>#:<headSha>`) so one head SHA gets at most
-one conflict or CI-fix launch.
+`ci-state.json` (keyed `<pr>#:<headSha>`). One head SHA gets one
+CI-fix launch and a bounded number of conflict launches: the
+conflicts watermark counts the attempts the head sha has spent
+(`<sha>@<k>`) — a session that exits clean but leaves the branch
+still conflicted is relaunched on a later pass until
+`QUEUE_CONFLICT_MAX_ATTEMPTS` (default 3) is spent, then the closing
+issue flips to needs-human and the sha never launches again; a new
+head sha re-arms fresh. The count only advances for PRs that close an
+issue — the settle records the attempts through the closing issue's
+task — so a conflicted PR without a closing issue keeps the older
+one-shot behavior (one session per head sha, no relaunch, no
+needs-human flip). Residual: a drainer crash between the claim and
+the settle leaves the raw `<sha>` watermark, which never relaunches —
+the next push on the branch re-arms it.
 
 The responder runs on the PC, like the drainer. Install it where the
 drainer is installed:
@@ -699,26 +711,27 @@ starts.
 
 ## Knobs
 
-| Variable                                            | Default                                                                 | Meaning                                                                                                                 |
-| --------------------------------------------------- | ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `QUEUE_REPO`                                        | origin remote                                                           | `owner/repo` the queue lives in — its slug also names the per-repo state root and the systemd instance                  |
-| `QUEUE_REPO_DIR`                                    | this repo                                                               | checkout the agent works in                                                                                             |
-| `QUEUE_DEFAULT_BRANCH`                              | `master` (then `main`)                                                  | base branch for the checkout check, the worktrees and the rebase sweep                                                  |
-| `QUEUE_TIMEOUT_SECONDS`                             | `3600`                                                                  | cap on the agent session                                                                                                |
-| `QUEUE_MODEL`                                       | (opencode default)                                                      | `-m` passed to `opencode run`; cloud pinning when `OLLAMA_API_KEY` is set (see below)                                   |
-| `QUEUE_LABEL_READY/WORKING/DONE/NEEDS_HUMAN/TRIAGE` | `agent-ready`/`agent-working`/`agent-done`/`needs-human`/`needs-triage` | queue labels; the first four all-or-nothing (a partial set falls back to the defaults), TRIAGE optional and independent |
-| `QUEUE_LOCK_FILE`                                   | `<state root>/queue.lock`                                               | the one-at-a-time pass lock                                                                                             |
-| `QUEUE_MAX_PARALLEL`                                | `2`                                                                     | max sessions per pass (`1` = the old serial behavior; invalid values fall back to 2)                                    |
-| `QUEUE_WORKTREE_DIR`                                | `<state root>/worktrees`                                                | detached per-slot worktrees the sessions run in (`slot-<n>/`)                                                           |
-| `QUEUE_LOG_DIR`                                     | `<state root>/logs`                                                     | per-issue session logs                                                                                                  |
-| `QUEUE_REVIEW_STATE_FILE`                           | `<state root>/review-state.json`                                        | per-PR watermark of the newest processed review comment                                                                 |
-| `QUEUE_CONFLICTS_STATE_FILE`                        | `<state root>/conflicts-state.json`                                     | per-PR+head-SHA watermark so one head gets one conflict-fix launch                                                      |
-| `QUEUE_CI_STATE_FILE`                               | `<state root>/ci-state.json`                                            | per-PR+head-SHA watermark so one head gets one CI-fix launch                                                            |
-| `QUEUE_SIGNALS`                                     | `conflicts,ci,reviews`                                                  | csv of signals `respond` reacts to, in tick order (unset/empty = all; an unknown token dies at startup)                 |
-| `QUEUE_WATCH_SECONDS`                               | `60`                                                                    | responder pass cadence in seconds; values under 10 fall back to 60 (the retired `QUEUE_REVIEW_WATCH_SECONDS` reads)     |
-| `QUEUE_BOT_USER`                                    | `mlhamel-openhands-agent[bot]`                                          | the login whose comments are never review input (shared default, not per-repo)                                          |
-| `QUEUE_GH_APP_TOKEN`                                | `~/.local/bin/gh-app-token`                                             | the App helper                                                                                                          |
-| `QUEUE_REAP_STALE_MINUTES`                          | `120`                                                                   | minutes of session-log silence (or claim-comment age) before a claim counts as stuck                                    |
+| Variable                                            | Default                                                                 | Meaning                                                                                                                                                   |
+| --------------------------------------------------- | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `QUEUE_REPO`                                        | origin remote                                                           | `owner/repo` the queue lives in — its slug also names the per-repo state root and the systemd instance                                                    |
+| `QUEUE_REPO_DIR`                                    | this repo                                                               | checkout the agent works in                                                                                                                               |
+| `QUEUE_DEFAULT_BRANCH`                              | `master` (then `main`)                                                  | base branch for the checkout check, the worktrees and the rebase sweep                                                                                    |
+| `QUEUE_TIMEOUT_SECONDS`                             | `3600`                                                                  | cap on the agent session                                                                                                                                  |
+| `QUEUE_MODEL`                                       | (opencode default)                                                      | `-m` passed to `opencode run`; cloud pinning when `OLLAMA_API_KEY` is set (see below)                                                                     |
+| `QUEUE_LABEL_READY/WORKING/DONE/NEEDS_HUMAN/TRIAGE` | `agent-ready`/`agent-working`/`agent-done`/`needs-human`/`needs-triage` | queue labels; the first four all-or-nothing (a partial set falls back to the defaults), TRIAGE optional and independent                                   |
+| `QUEUE_LOCK_FILE`                                   | `<state root>/queue.lock`                                               | the one-at-a-time pass lock                                                                                                                               |
+| `QUEUE_MAX_PARALLEL`                                | `2`                                                                     | max sessions per pass (`1` = the old serial behavior; invalid values fall back to 2)                                                                      |
+| `QUEUE_WORKTREE_DIR`                                | `<state root>/worktrees`                                                | detached per-slot worktrees the sessions run in (`slot-<n>/`)                                                                                             |
+| `QUEUE_LOG_DIR`                                     | `<state root>/logs`                                                     | per-issue session logs                                                                                                                                    |
+| `QUEUE_REVIEW_STATE_FILE`                           | `<state root>/review-state.json`                                        | per-PR watermark of the newest processed review comment                                                                                                   |
+| `QUEUE_CONFLICTS_STATE_FILE`                        | `<state root>/conflicts-state.json`                                     | per-PR+head-SHA watermark of the settled conflict attempts on each head                                                                                   |
+| `QUEUE_CONFLICT_MAX_ATTEMPTS`                       | `3`                                                                     | relaunch budget per conflicted head sha (unset, invalid or under 1 = 3); spent heads flip to needs-human; attempts count only for PRs that close an issue |
+| `QUEUE_CI_STATE_FILE`                               | `<state root>/ci-state.json`                                            | per-PR+head-SHA watermark so one head gets one CI-fix launch                                                                                              |
+| `QUEUE_SIGNALS`                                     | `conflicts,ci,reviews`                                                  | csv of signals `respond` reacts to, in tick order (unset/empty = all; an unknown token dies at startup)                                                   |
+| `QUEUE_WATCH_SECONDS`                               | `60`                                                                    | responder pass cadence in seconds; values under 10 fall back to 60 (the retired `QUEUE_REVIEW_WATCH_SECONDS` reads)                                       |
+| `QUEUE_BOT_USER`                                    | `mlhamel-openhands-agent[bot]`                                          | the login whose comments are never review input (shared default, not per-repo)                                                                            |
+| `QUEUE_GH_APP_TOKEN`                                | `~/.local/bin/gh-app-token`                                             | the App helper                                                                                                                                            |
+| `QUEUE_REAP_STALE_MINUTES`                          | `120`                                                                   | minutes of session-log silence (or claim-comment age) before a claim counts as stuck                                                                      |
 
 `<state root>` means `~/.local/share/factory/queue/<owner--repo>`,
 e.g. `~/.local/share/factory/queue/mlhamel--factory`.

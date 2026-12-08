@@ -2,6 +2,7 @@ package queue
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -95,8 +96,8 @@ func TestRespondConflictsLaunchesSession(t *testing.T) {
 		t.Fatalf("the tick does not announce the conflict session, got:\n%s", out)
 	}
 	reviewSessionRan(t, e)
-	if got := reviewStateOf(t, e.ConflictsStateFile); !strings.Contains(got, `"99#:cafe123": "cafe123"`) {
-		t.Errorf("the conflicts watermark did not advance to the head sha:\n%s", got)
+	if got := reviewStateOf(t, e.ConflictsStateFile); !strings.Contains(got, `"99#:cafe123": "cafe123@1"`) {
+		t.Errorf("the settled conflict does not carry the attempt count:\n%s", got)
 	}
 	reviewStateAbsent(t, e.CIStateFile)
 }
@@ -148,6 +149,9 @@ func TestRespondConflictLaunchIsVisibleAndSettles(t *testing.T) {
 	if !strings.Contains(ghLog, report) {
 		t.Fatalf("the closing issue does not carry the fenced usage report, log:\n%s", ghLog)
 	}
+	if got := reviewStateOf(t, e.ConflictsStateFile); !strings.Contains(got, `"99#:cafe123": "cafe123@1"`) {
+		t.Errorf("the settle does not record one finished attempt:\n%s", got)
+	}
 	if strings.Contains(ghLog, "needs-human") {
 		t.Fatalf("a clean conflict cycle must not flag needs-human, log:\n%s", ghLog)
 	}
@@ -156,9 +160,12 @@ func TestRespondConflictLaunchIsVisibleAndSettles(t *testing.T) {
 func TestRespondConflictAnnounceIsOncePerSha(t *testing.T) {
 	e, _ := respondRunSetup(t)
 	t.Setenv("GH_STUB_PR_NUMBERS", "99")
-	t.Setenv("GH_STUB_MERGE_STATE", "DIRTY")
 	t.Setenv("GH_STUB_PR_SHA", "cafe123")
 	t.Setenv("STUB_OC_TOKENS_OUT", "Total: 1 session | input 12000 | output 900 | cache-read 120000")
+	// The seq feeds one merge-state answer per call, one line per
+	// entry: pass 1 launches on the first dirty answer, pass 2 reads
+	// the PR head merged clean and stays silent.
+	t.Setenv("GH_STUB_MERGE_STATE_SEQ", "DIRTY:cafe123\nCLEAN:cafe123\nCLEAN:cafe123")
 	stubOcTokens(t, e)
 	for i := 0; i < 2; i++ {
 		out, err := Respond(e, []string{"--once"})
@@ -236,7 +243,7 @@ func TestRespondBehindLaunchesConflictSession(t *testing.T) {
 		t.Fatalf("the tick does not announce the behind session, got:\n%s", out)
 	}
 	reviewSessionRan(t, e)
-	if got := reviewStateOf(t, e.ConflictsStateFile); !strings.Contains(got, `"99#:cafe123": "cafe123"`) {
+	if got := reviewStateOf(t, e.ConflictsStateFile); !strings.Contains(got, `"99#:cafe123": "cafe123@1"`) {
 		t.Errorf("the conflicts watermark did not advance to the head sha:\n%s", got)
 	}
 	reviewStateAbsent(t, e.CIStateFile)
@@ -615,4 +622,117 @@ func TestRespondUninstallKeepsDrainer(t *testing.T) {
 		t.Fatalf("systemctl log misses the respond disable:\n%s", sLog)
 	}
 	_ = logPath
+}
+
+func TestRespondConflictRelaunchIsBounded(t *testing.T) {
+	e, _ := respondRunSetup(t)
+	t.Setenv("GH_STUB_PR_NUMBERS", "99")
+	t.Setenv("GH_STUB_MERGE_STATE", "DIRTY")
+	t.Setenv("GH_STUB_PR_SHA", "cafe123")
+	t.Setenv("STUB_OC_TOKENS_OUT", "Total: 1 session | input 12000 | output 900 | cache-read 120000")
+	stubOcTokens(t, e)
+	wantWatermarks := []string{
+		`"99#:cafe123": "cafe123@1"`,
+		`"99#:cafe123": "cafe123@2"`,
+		`"99#:cafe123": "cafe123@3!"`,
+		`"99#:cafe123": "cafe123@3!"`,
+	}
+	for i, want := range wantWatermarks {
+		out, err := Respond(e, []string{"--once"})
+		if err != nil {
+			t.Fatalf("Respond --once pass %d: %v\n%s", i+1, err, out)
+		}
+		if i == 3 && out != "" {
+			t.Fatalf("the pass over an exhausted conflict must be silent, got:\n%s", out)
+		}
+		if got := reviewStateOf(t, e.ConflictsStateFile); !strings.Contains(got, want) {
+			t.Fatalf("pass %d must settle on %s, watermark:\n%s", i+1, want, got)
+		}
+	}
+	sessionLog, err := envLog(t, "STUB_OPENCODE_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(sessionLog, "opencode run"); got != 3 {
+		t.Fatalf("the drainer must launch exactly three conflict sessions, saw %d, log:\n%s", got, sessionLog)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(ghLog, "drainer is on it"); got != 3 {
+		t.Fatalf("each launch announces once — three launches, saw %d announces, log:\n%s", got, ghLog)
+	}
+	if strings.Contains(ghLog, "attempt 1 of") {
+		t.Fatalf("the first attempt carries no attempt tag, log:\n%s", ghLog)
+	}
+	for _, attempt := range []string{"attempt 2 of 3", "attempt 3 of 3"} {
+		tag := fmt.Sprintf("(session for commit cafe123, %s).", attempt)
+		if !strings.Contains(ghLog, tag) {
+			t.Fatalf("the relaunch announce misses %q, log:\n%s", tag, ghLog)
+		}
+	}
+	exhausted := "Queue drainer: conflict session for commit cafe123 finished without resolving the conflict — 3 attempts exhausted (QUEUE_CONFLICT_MAX_ATTEMPTS=3); a human needs to rebase the branch with master."
+	if got := strings.Count(ghLog, exhausted); got != 1 {
+		t.Fatalf("exhaustion must flag needs-human exactly once, saw %d, log:\n%s", got, ghLog)
+	}
+	if got := strings.Count(ghLog, "--add-label needs-human"); got != 1 {
+		t.Fatalf("exhaustion must relabel the closing issue exactly once, saw %d, log:\n%s", got, ghLog)
+	}
+	// The usage report posts on every settled attempt — the settle
+	// writes it before the exhaustion branch fires, so all three
+	// attempts carry "finished clean".
+	if got := strings.Count(ghLog, "finished clean"); got != 3 {
+		t.Fatalf("the three settled attempts each report clean, saw %d reports, log:\n%s", got, ghLog)
+	}
+}
+
+func TestRespondConflictExhaustReArmsOnNewHead(t *testing.T) {
+	e, _ := respondRunSetup(t)
+	t.Setenv("GH_STUB_PR_NUMBERS", "99")
+	t.Setenv("STUB_OC_TOKENS_OUT", "Total: 1 session | input 12000 | output 900 | cache-read 120000")
+	stubOcTokens(t, e)
+	t.Setenv("GH_STUB_MERGE_STATE_SEQ", "DIRTY:cafe123\n"+
+		"DIRTY:cafe123\n"+
+		"DIRTY:cafe123\n"+
+		"DIRTY:f00dbad\n"+
+		"DIRTY:f00dbad")
+	for i := 0; i < 4; i++ {
+		out, err := Respond(e, []string{"--once"})
+		if err != nil {
+			t.Fatalf("Respond --once pass %d: %v\n%s", i+1, err, out)
+		}
+		if !strings.Contains(out, "conflicts with master") {
+			if i == 3 {
+				t.Fatalf("a new head sha must re-arm the conflicts phase, got:\n%s", out)
+			}
+			t.Fatalf("pass %d must launch or relaunch, got:\n%s", i+1, out)
+		}
+	}
+	sessionLog, err := envLog(t, "STUB_OPENCODE_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(sessionLog, "opencode run"); got != 4 {
+		t.Fatalf("three exhausted attempts plus one fresh head means four sessions, saw %d, log:\n%s", got, sessionLog)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rearm := "gh pr comment 99 --repo mlhamel/factory --body queue: conflict: drainer is on it — resolving with master and force-pushing the branch (session for commit f00dbad)."
+	if !strings.Contains(ghLog, rearm) {
+		t.Fatalf("the fresh head launches with the plain announce, log:\n%s", ghLog)
+	}
+	exhausted := "3 attempts exhausted"
+	if got := strings.Count(ghLog, exhausted); got != 1 {
+		t.Fatalf("the exhausted head must never flag needs-human again, saw %d flags, log:\n%s", got, ghLog)
+	}
+	state := reviewStateOf(t, e.ConflictsStateFile)
+	if !strings.Contains(state, `"99#:cafe123": "cafe123@3!"`) {
+		t.Errorf("the exhausted head must stay exhausted:\n%s", state)
+	}
+	if !strings.Contains(state, `"99#:f00dbad": "f00dbad@1"`) {
+		t.Errorf("the fresh head settles its own first attempt:\n%s", state)
+	}
 }
