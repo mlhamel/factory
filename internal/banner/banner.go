@@ -6,12 +6,10 @@
 package banner
 
 import (
-	"fmt"
 	"io"
-	"os"
 	"strings"
 
-	"github.com/mlhamel/factory/internal/term"
+	"github.com/mlhamel/factory/internal/theme"
 )
 
 // The sign glyphs, column-major: glyphs[letter*6+row] holds the row of that
@@ -28,38 +26,27 @@ var glyphs = []string{
 	"██╗   ██╗", "╚██╗ ██╔╝", " ╚████╔╝ ", "  ╚██╔╝  ", "   ██║   ", "   ╚═╝   ",
 }
 
-// lit is the steampunk palette, one 256-color code per letter (f a c t o r
-// y), mirroring show_banner at banner.sh:62.
-var lit = [...]int{220, 214, 178, 173, 137, 124, 240}
-
-// isTTY is the terminal probe behind the gate, split out so tests pin it.
-var isTTY = func(w io.Writer) bool { return term.IsTerminal(w) }
-
 // Sign renders the factory sign for the sink w: the six glyph rows in the
-// lit palette plus the gray tagline — when w is an interactive TTY and
-// NO_COLOR is unset; every other path renders nothing. Mirrors show_banner's
-// gate at banner.sh:58-61; the steampunk wave is the shell's opening
-// flourish and only its final frame is rendered here.
+// shared theme's lit palette plus the gray tagline — when w is an
+// interactive TTY and NO_COLOR is unset; every other path renders nothing.
+// Mirrors show_banner's gate at banner.sh:58-61 via theme.For; the steampunk
+// wave is the shell's opening flourish and only its final frame is rendered
+// here.
 func Sign(w io.Writer) string {
-	if !gate(w) {
+	p := theme.For(w)
+	if p.Reset == "" {
 		return ""
 	}
-	return render()
+	return render(p)
 }
 
-// gate reproduces banner.sh:58-61 without its FACTORY_SIGN_SHOWN guard —
-// deliberately omitted: the binary renders at most once per process, so the
-// guard has no state to add. TTY-only, silent under NO_COLOR (empty or unset
-// counts as color allowed).
-func gate(w io.Writer) bool {
-	return isTTY(w) && os.Getenv("NO_COLOR") == ""
-}
-
-func render() string {
+func render(p theme.Palette) string {
 	var b strings.Builder
 	for row := 0; row < 6; row++ {
-		for letter := range lit {
-			fmt.Fprintf(&b, "\033[38;5;%dm%s\033[0m", lit[letter], glyphs[letter*6+row])
+		for letter := range p.Wave {
+			b.WriteString(p.Wave[letter])
+			b.WriteString(glyphs[letter*6+row])
+			b.WriteString(p.Reset)
 		}
 		b.WriteByte('\n')
 	}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/mlhamel/factory/internal/banner"
 	"github.com/mlhamel/factory/internal/queue"
+	"github.com/mlhamel/factory/internal/theme"
 	"github.com/mlhamel/factory/internal/triage"
 )
 
@@ -451,6 +452,10 @@ func parseWatchArgs(args []string) (watchFlags, []string, error) {
 }
 
 func Run(argv []string, self string, e *queue.Env) (string, string, int) {
+	// One palette decision per process, from the final stdout sink:
+	// the zero palette — plain bytes — whenever stdout is not a TTY or
+	// NO_COLOR is set, matching the sign's gate.
+	e.HUD = theme.For(os.Stdout)
 	cmd := ""
 	if len(argv) > 0 {
 		cmd = argv[0]
