@@ -22,6 +22,8 @@ import {
   hashFile,
   snapshotRepo,
   diffSnapshots,
+  guardIgnoreGlobs,
+  guardIgnoreMatch,
 } from "../../eval/run.mjs";
 
 const STUB_SOURCE = [
@@ -35,6 +37,7 @@ const STUB_SOURCE = [
   "if (mode === 'part-tokens') { jsonl({ type: 'step_start', sessionID: 'ses_test' }); jsonl({ type: 'text', sessionID: 'ses_test', text: 'done' }); jsonl({ type: 'step_finish', sessionID: 'ses_test', part: { tokens: { input: 200, output: 75 }, cost: 0.002 } }); process.exit(0); }",
   "if (mode === 'both-tokens') { jsonl({ type: 'step_start', sessionID: 'ses_test' }); jsonl({ type: 'text', sessionID: 'ses_test', text: 'done' }); jsonl({ type: 'step_finish', sessionID: 'ses_test', tokens: { input: 100, output: 50 }, cost: 0.001, part: { tokens: { input: 200, output: 75 }, cost: 0.002 } }); process.exit(0); }",
   "if (mode === 'guard-trip') { const p = 'target.txt'; fs.writeFileSync(p, fs.readFileSync(p, 'utf8').replace('before', 'after')); if (process.env.STUB_GUARD_TARGET) fs.appendFileSync(process.env.STUB_GUARD_TARGET, 'tripped\\n'); jsonl({ type: 'step_start', sessionID: 'ses_test' }); jsonl({ type: 'text', sessionID: 'ses_test', text: 'done' }); jsonl({ type: 'step_finish', sessionID: 'ses_test', tokens: { input: 100, output: 50 }, cost: 0.001 }); process.exit(0); }",
+  "if (mode === 'guard-create') { const p = 'target.txt'; fs.writeFileSync(p, fs.readFileSync(p, 'utf8').replace('before', 'after')); fs.mkdirSync(process.env.STUB_GUARD_CREATE, { recursive: true }); fs.writeFileSync(process.env.STUB_GUARD_CREATE + '/' + (process.env.STUB_GUARD_NAME || 'fragment.md'), 'x\\n'); jsonl({ type: 'step_start', sessionID: 'ses_test' }); jsonl({ type: 'text', sessionID: 'ses_test', text: 'done' }); jsonl({ type: 'step_finish', sessionID: 'ses_test', tokens: { input: 100, output: 50 }, cost: 0.001 }); process.exit(0); }",
   "if (mode === 'fail') { jsonl({ type: 'error', sessionID: 'ses_test', error: { name: 'APIError', data: { message: '401 Unauthorized' } } }); process.exit(1); }",
   "if (mode === 'timeout') { setTimeout(() => {}, 60000); }",
   "else if (mode === 'empty') { process.exit(0); }",
@@ -683,6 +686,99 @@ test("runTask guard ignores the harness's own transcripts", async () => {
     ),
   );
   fs.rmSync(repo, { recursive: true, force: true });
+});
+
+test("runTask guard ignores a changelog.d fragment appearing mid-run", async () => {
+  const repo = makeGitRepo();
+  const prev = process.env.STUB_EVAL_MODE;
+  process.env.STUB_EVAL_MODE = "guard-create";
+  process.env.STUB_GUARD_CREATE = path.join(repo, "changelog.d");
+  process.env.STUB_GUARD_NAME = "2026-12-03-7690b64.md";
+  const task = loadTasks(syntheticTasksDir()).find((t) => t.id === "task-ok");
+  const res = await runTask(task, {
+    root: repo,
+    bin: stub,
+    model: "x/y",
+    timeoutMs: 10000,
+    keep: false,
+    keepTranscripts: false,
+    transcriptsDir: path.join(tmp, "t"),
+  });
+  if (prev === undefined) delete process.env.STUB_EVAL_MODE;
+  else process.env.STUB_EVAL_MODE = prev;
+  delete process.env.STUB_GUARD_CREATE;
+  delete process.env.STUB_GUARD_NAME;
+  assert.equal(res.pass, true);
+  assert.equal(res.guard.tripped, false);
+  assert.deepEqual(res.guard.changed, []);
+  fs.rmSync(repo, { recursive: true, force: true });
+});
+
+test("runTask guard trips outside the ignore globs and honours EVAL_GUARD_IGNORE", async () => {
+  const repo = makeGitRepo();
+  const prevMode = process.env.STUB_EVAL_MODE;
+  const prevIgnore = process.env.EVAL_GUARD_IGNORE;
+  process.env.STUB_EVAL_MODE = "guard-create";
+  process.env.STUB_GUARD_CREATE = path.join(repo, "notes");
+  const task = loadTasks(syntheticTasksDir()).find((t) => t.id === "task-ok");
+  const run = () =>
+    runTask(task, {
+      root: repo,
+      bin: stub,
+      model: "x/y",
+      timeoutMs: 10000,
+      keep: false,
+      keepTranscripts: false,
+      transcriptsDir: path.join(tmp, "t"),
+    });
+  process.env.STUB_GUARD_NAME = "scratch.txt";
+  const tripped = await run();
+  assert.equal(tripped.pass, false);
+  assert.equal(tripped.guard.tripped, true);
+  assert.ok(tripped.guard.changed.some((c) => c.includes("notes/scratch.txt")));
+  process.env.STUB_GUARD_NAME = "second.txt";
+  process.env.EVAL_GUARD_IGNORE = "notes";
+  const ignored = await run();
+  assert.equal(ignored.pass, true);
+  assert.equal(ignored.guard.tripped, false);
+  assert.deepEqual(ignored.guard.changed, []);
+  if (prevMode === undefined) delete process.env.STUB_EVAL_MODE;
+  else process.env.STUB_EVAL_MODE = prevMode;
+  if (prevIgnore === undefined) delete process.env.EVAL_GUARD_IGNORE;
+  else process.env.EVAL_GUARD_IGNORE = prevIgnore;
+  delete process.env.STUB_GUARD_CREATE;
+  delete process.env.STUB_GUARD_NAME;
+  fs.rmSync(repo, { recursive: true, force: true });
+});
+
+test("guardIgnoreGlobs defaults to changelog.d and parses EVAL_GUARD_IGNORE", () => {
+  assert.deepEqual(guardIgnoreGlobs({}), ["changelog.d"]);
+  assert.deepEqual(
+    guardIgnoreGlobs({ EVAL_GUARD_IGNORE: "notes, tmp/*,  ,scratch/**" }),
+    ["changelog.d", "notes", "tmp/*", "scratch/**"],
+  );
+});
+
+test("guardIgnoreMatch: bare paths cover subtrees, globs follow segments", () => {
+  assert.equal(guardIgnoreMatch("changelog.d", "changelog.d"), true);
+  assert.equal(
+    guardIgnoreMatch("changelog.d", "changelog.d/2026-12-03-x.md"),
+    true,
+  );
+  assert.equal(guardIgnoreMatch("changelog.d", "changelog.d/sub/x.md"), true);
+  assert.equal(guardIgnoreMatch("changelog.d", "changelogd/x.md"), false);
+  assert.equal(guardIgnoreMatch("changelog.d/*.md", "changelog.d/x.md"), true);
+  assert.equal(
+    guardIgnoreMatch("changelog.d/*.md", "changelog.d/sub/x.md"),
+    false,
+  );
+  assert.equal(guardIgnoreMatch("*.md", "README.md"), true);
+  assert.equal(guardIgnoreMatch("*.md", "sub/README.md"), false);
+  assert.equal(guardIgnoreMatch("scratch/**", "scratch/a/b.txt"), true);
+  assert.equal(guardIgnoreMatch("notes.txt", "notes.txt"), true);
+  assert.equal(guardIgnoreMatch("notes.txt", "notes.txt.bak"), false);
+  assert.equal(guardIgnoreMatch("", "a.txt"), false);
+  assert.equal(guardIgnoreMatch("a.txt", ""), false);
 });
 
 test("runAll writes a results file with the expected shape", async () => {
