@@ -106,12 +106,14 @@ Host: 16 cores / 30GB RAM, docker 29.10.1 (rootful), Ollama v0.32.14 on
 
 | Image                                  | Size       | Build | Notes                                                                 |
 | -------------------------------------- | ---------- | ----- | --------------------------------------------------------------------- |
-| `factory-queue-base:2.4.4`             | **742MB**  | 70s   | 275MB of it is the standalone opencode binary                         |
-| `factory-queue-factory:2.4.4`          | **974MB**  | 10s   | +232MB: Go 1.26.0 toolchain, 8s download via the repo's own installer |
+| `factory-queue-base:2.4.5`             | **747MB**  | 13s   | 275MB of it is the standalone opencode binary                         |
+| `factory-queue-factory:2.4.5`          | **979MB**  | 15s   | +232MB: Go 1.26.0 toolchain, 8s download via the repo's own installer |
 | `factory-queue-second-velocity:1.99.0` | **1.38GB** | 17s   | +638MB: rustup minimal toolchain — Rust layers are ~3× Go             |
 
 For scale: the Canvas agent image on this host is 4.67GB; option A would
-have been ≥ that with the two toolchains combined.
+have been ≥ that with the two toolchains combined. The 2.4.5 rows were
+measured on the rebuild at the 2026-12-07 version bump (warm cache); the
+first cold builds took 70s (base) and 10s (factory layer).
 
 ### Startup overhead
 
@@ -158,10 +160,20 @@ A real multi-step session ran through the runner (`go version`, timed
   (caveat: that repo is public, so this does not alone prove
   authentication; the App token mint and `gh api` below do);
 - GitHub App token mint inside the container (`gh-app-token token --repo`)
-  → 383-char token; `gh api repos/…` with it → 200. One step
-  remains unverified end-to-end: an actual `git push` of a throwaway
-  branch — the credential helper path is the drainer-proofed one, but
-  the prototype should exercise one push before cutover.
+  → 383-char token; `gh api repos/…` with it → 200;
+- real `git push` of a throwaway branch from a live container session
+  (issue #244, 2026-12-07) → **GO**: the session pushed
+  `HEAD:refs/heads/throwaway/docker-push-verify-2026-12-07` through
+  the system credential helper — `* [new branch]` in **2s wall** (bash
+  `SECONDS`; the issue named no timing method), session total 56s
+  rc=0 on `factory-queue-factory:2.4.5`. Container- and host-side
+  `git ls-remote` both saw the branch at the clone's HEAD — the repo
+  is public, so only valid App auth completes a push;
+- throwaway-branch cleanup is host-side by policy: remote branch
+  deletion through git is denied to agent sessions — every form,
+  including `git push * --delete *`, `-d`, `:<branch>` and force
+  (`opencode/opencode.json`) — so the host runs
+  `git push origin --delete <throwaway-branch>`.
 
 ## Security posture
 
@@ -184,8 +196,8 @@ A real multi-step session ran through the runner (`go version`, timed
 
 ```sh
 # build (base once, then per-repo layers)
-docker build -f docker/base.Dockerfile -t factory-queue-base:2.4.4 .
-docker build -f docker/projects/factory.Dockerfile -t factory-queue-factory:2.4.4 .
+docker build -f docker/base.Dockerfile -t factory-queue-base:2.4.5 .
+docker build -f docker/projects/factory.Dockerfile -t factory-queue-factory:2.4.5 .
 
 # dry-run (prints the docker run line, redacted)
 docker/session-run.sh 240 --prompt 'what is 2+2' --dry-run
@@ -212,8 +224,11 @@ model the drainer already trusts.
 
 Conditions captured from the prototype, for the integration PR:
 
-1. Verify one real `git push` of a throwaway branch from inside a
-   container session before any cutover (credential-helper path).
+1. Verified 2026-12-07 (issue #244): a live container session pushed
+   the throwaway branch `throwaway/docker-push-verify-2026-12-07`
+   through the credential helper — 2s wall (`SECONDS` fallback), seen
+   on the remote by container- and host-side `ls-remote`. Cleanup is
+   host-side: remote deletion is policy-denied in agent sessions.
 2. The Go drainer integration (`QUEUE_SANDBOX=docker`) must keep the
    stamp/log/exit-code contracts — they are already identical.
 3. Sizing knobs per repo: tmpfs `/tmp` 2g and `/home/agent` 1g are fine
