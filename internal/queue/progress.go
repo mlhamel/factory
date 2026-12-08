@@ -2,6 +2,7 @@ package queue
 
 import (
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -20,6 +21,25 @@ const jqCheckboxes = `([.body | scan("- \\[[xX]\\]")] | length) as $c` +
 // ("Closes #N", case-insensitive; also Fixes/Resolves), 0 when the
 // body carries none — a jq number, same quoting guarantee as above.
 const jqClosesIssue = `[.body | ascii_downcase | scan("(?:closes|fixes|resolves) #([0-9]+)") | .[0] | tonumber] | first // 0`
+
+// localCheckbox regexes mirror jqCheckboxes on a body already in hand:
+// "- [x]"/"- [X]" count as checked, "- [ ]" joins the total.
+var (
+	reCheckboxChecked = regexp.MustCompile(`- \[[xX]\]`)
+	reCheckboxTotal   = regexp.MustCompile(`- \[[xX ]\]`)
+)
+
+// checkboxCounts reads the acceptance checkboxes out of an issue body
+// without a gh call (the list fetch carries bodies); ok is false when
+// the body carries no checklist at all.
+func checkboxCounts(body string) (checked, total int, ok bool) {
+	checked = len(reCheckboxChecked.FindAllString(body, -1))
+	total = len(reCheckboxTotal.FindAllString(body, -1))
+	if total <= 0 || checked < 0 || total < checked {
+		return 0, 0, false
+	}
+	return checked, total, true
+}
 
 // issueCompletion reads one issue body (one gh call) and reports the
 // checked and total acceptance checkboxes; ok is false when the body
@@ -50,7 +70,15 @@ func issueCompletion(e *Env, repo, n string) (checked, total int, ok bool) {
 // anything else is "n/a" so a line without a signal still names
 // itself instead of going silent.
 func progressSegment(e *Env, repo, n, role string) string {
-	if checked, total, ok := issueCompletion(e, repo, n); ok {
+	checked, total, ok := issueCompletion(e, repo, n)
+	return progressText(e, n, role, checked, total, ok)
+}
+
+// progressText renders the completion segment from checkbox counts
+// already in hand, sharing the fallback ladder with the gh-backed
+// progressSegment.
+func progressText(e *Env, n, role string, checked, total int, ok bool) string {
+	if ok {
 		return fmt.Sprintf("%d%% (%d/%d criteria)", checked*100/total, checked, total)
 	}
 	if role == "working" {

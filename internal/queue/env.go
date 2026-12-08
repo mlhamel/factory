@@ -76,6 +76,13 @@ type Env struct {
 
 	branchOnce  sync.Once
 	branchValue string
+
+	// logIdx is the one-shot LogDir index behind newestLogInDir; built
+	// once per Env on first use (List pre-builds it before its row
+	// pool starts). logIdxOnce guards the pointer itself so concurrent
+	// newestLogInDir callers can't race the lazy init.
+	logIdxOnce sync.Once
+	logIdx     *logIndex
 }
 
 // VerboseTargets returns the one-line verbose detail for setup: the

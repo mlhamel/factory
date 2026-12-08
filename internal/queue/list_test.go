@@ -70,8 +70,7 @@ func TestListFull(t *testing.T) {
 	}
 	invocations := string(log)
 	for _, wantLine := range []string{
-		"gh issue list --repo mlhamel/factory --label agent-working --limit 100 --json number,title --jq " + jqIssueRows,
-		"gh issue list --repo mlhamel/factory --label agent-ready --limit 100 --json number,title --jq " + jqIssueRows,
+		"gh issue list --repo mlhamel/factory --state open --limit 1000 --json number,title,labels,body",
 		"gh pr list --repo mlhamel/factory --search Closes #42 --state all --limit 10 --json url,state,createdAt,mergedAt --jq " + jqLinkedPr,
 		"gh api repos/mlhamel/factory/issues/44/timeline --paginate --jq " + jqBrokenAt(e.Labels.NeedsHuman),
 		"gh api repos/mlhamel/factory/issues/45/timeline --paginate --jq " + jqBrokenAt(e.Labels.Ready),
@@ -79,6 +78,9 @@ func TestListFull(t *testing.T) {
 		if !containsLine(invocations, wantLine) {
 			t.Fatalf("gh invocation log missing %q; log:\n%s", wantLine, invocations)
 		}
+	}
+	if got := strings.Count(invocations, "gh issue list"); got != 1 {
+		t.Fatalf("want exactly 1 gh issue list invocation, got %d; log:\n%s", got, invocations)
 	}
 }
 

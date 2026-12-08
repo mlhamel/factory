@@ -1,10 +1,14 @@
 package queue
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/sync/errgroup"
 )
 
 type DieError struct {
@@ -21,6 +25,19 @@ func Die(msg string) error {
 
 func Dief(format string, args ...any) error {
 	return DieError{msg: fmt.Sprintf(format, args...)}
+}
+
+const listGHConcurrency = 8
+
+type ghLabel struct {
+	Name string `json:"name"`
+}
+
+type ghIssue struct {
+	Number int       `json:"number"`
+	Title  string    `json:"title"`
+	Labels []ghLabel `json:"labels"`
+	Body   string    `json:"body"`
 }
 
 func List(e *Env) (string, error) {
@@ -43,8 +60,7 @@ func List(e *Env) (string, error) {
 		repo = r
 	}
 	t.done("repo", step)
-	var b strings.Builder
-	fmt.Fprintf(&b, "queue list (%s)\n", repo)
+	e.logIndex().build(e)
 	sections := []struct {
 		label, role, emoji string
 	}{
@@ -53,9 +69,52 @@ func List(e *Env) (string, error) {
 		{e.Labels.Done, "done", "✅"},
 		{e.Labels.NeedsHuman, "human", "❌"},
 	}
-	for _, section := range sections {
+	issues := issuesWithLabels(e, repo)
+	sectionRows := make([][]ghIssue, len(sections))
+	for _, issue := range issues {
+		matched := map[int]bool{}
+		for _, label := range issue.Labels {
+			for si := range sections {
+				if sections[si].label == label.Name && !matched[si] {
+					matched[si] = true
+					sectionRows[si] = append(sectionRows[si], issue)
+				}
+			}
+		}
+	}
+	rows := make([][]string, len(sectionRows))
+	type rowJob struct {
+		section, row int
+		issue        ghIssue
+	}
+	var jobs []rowJob
+	for si, sr := range sectionRows {
+		rows[si] = make([]string, len(sr))
+		for ri, issue := range sr {
+			jobs = append(jobs, rowJob{section: si, row: ri, issue: issue})
+		}
+	}
+	g := new(errgroup.Group)
+	g.SetLimit(listGHConcurrency)
+	for _, j := range jobs {
+		g.Go(func() error {
+			rows[j.section][j.row] = listRow(e, repo, sections[j.section].role, sections[j.section].emoji, j.issue)
+			return nil
+		})
+	}
+	_ = g.Wait()
+	var b strings.Builder
+	fmt.Fprintf(&b, "queue list (%s)\n", repo)
+	for si, section := range sections {
 		sectionStart := time.Now()
-		b.WriteString(listSection(e, repo, section.label, section.role, section.emoji))
+		if len(rows[si]) == 0 {
+			b.WriteString(fmt.Sprintf("%s (0)\n  none\n", section.label))
+		} else {
+			fmt.Fprintf(&b, "%s (%d)\n", section.label, len(rows[si]))
+			for _, row := range rows[si] {
+				b.WriteString(row)
+			}
+		}
 		t.done(section.role, sectionStart)
 	}
 	if e.Verbose {
@@ -64,33 +123,14 @@ func List(e *Env) (string, error) {
 	return b.String(), nil
 }
 
-func listSection(e *Env, repo, label, role, emoji string) string {
-	rows := issuesWithLabel(e, repo, label)
-	if rows == "" {
-		return fmt.Sprintf("%s (0)\n  none\n", label)
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "%s (%d)\n", label, strings.Count(rows, "\n")+1)
-	for _, line := range strings.Split(rows, "\n") {
-		n, title := splitRow(line)
-		b.WriteString(listRow(e, repo, label, role, emoji, n, title))
-	}
-	return b.String()
-}
-
-func splitRow(line string) (string, string) {
-	if i := strings.IndexByte(line, ' '); i >= 0 {
-		return strings.TrimPrefix(line[:i], "#"), line[i+1:]
-	}
-	return strings.TrimPrefix(line, "#"), line
-}
-
-func listRow(e *Env, repo, label, role, emoji, n, title string) string {
+func listRow(e *Env, repo, role, emoji string, issue ghIssue) string {
+	n := strconv.Itoa(issue.Number)
 	logFile := newestLogInDir(e, n)
 	since := workingSince(e, n)
-	prog := progressSegment(e, repo, n, role)
+	checked, total, ok := checkboxCounts(issue.Body)
+	prog := progressText(e, n, role, checked, total, ok)
 	var b strings.Builder
-	fmt.Fprintf(&b, "  #%s %s\n", n, title)
+	fmt.Fprintf(&b, "  #%s %s\n", n, issue.Title)
 	switch role {
 	case "working":
 		fmt.Fprintf(&b, "    %s since %s · %s · log %s\n", emoji, since, prog, orEmpty(logFile, "-"))
@@ -104,11 +144,28 @@ func listRow(e *Env, repo, label, role, emoji, n, title string) string {
 	return b.String()
 }
 
-func issuesWithLabel(e *Env, repo, label string) string {
-	return GhQuery(e, "issue", "list",
-		"--repo", repo, "--label", label, "--limit", "100",
-		"--json", "number,title",
-		"--jq", jqIssueRows)
+// issuesWithLabels fetches every open issue once (numbers, titles,
+// labels and bodies in one gh call) and bucket them per label; the
+// list render never reaches back out to gh for section membership.
+func issuesWithLabels(e *Env, repo string) []ghIssue {
+	raw := GhQuery(e, "issue", "list",
+		"--repo", repo, "--state", "open",
+		"--limit", "1000",
+		"--json", "number,title,labels,body")
+	var rows []ghIssue
+	if err := json.Unmarshal([]byte(raw), &rows); err != nil {
+		return nil
+	}
+	seen := map[int]bool{}
+	issues := make([]ghIssue, 0, len(rows))
+	for _, row := range rows {
+		if row.Number <= 0 || seen[row.Number] {
+			continue
+		}
+		seen[row.Number] = true
+		issues = append(issues, row)
+	}
+	return issues
 }
 
 func linkedPr(e *Env, repo, n string) string {
