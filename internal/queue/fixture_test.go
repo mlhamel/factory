@@ -99,22 +99,34 @@ case "${3:-}" in
 esac
 exit 0`
 
-// stubPath is the review-fixture harness entry point: the returned dir
-// is both the PATH that resolves every stub binary and, via drainEnv,
-// the env's RepoDir/LogDir.
+// stubPath is the review-fixture harness entry point. The returned dir
+// is the PATH that resolves every stub binary; its parent is the env's
+// RepoDir/LogDir (drainEnv derives it with filepath.Dir). Two roles,
+// two homes — the #413 split, adopted after the single-dir contract
+// bit stubOcTokens once:
 //
-// Constraint, deliberately loud here because it bit stubOcTokens once:
-// the stub helpers (stubGh/stubOpencode/stubBin/stubPgrep/stubTail*)
-// write FILES at dir's root — notably the opencode stub file at
-// pathDir/opencode. So dir cannot host subdirectory layouts that
-// overlap a stub file name: mkdir pathDir/opencode/bin fails "not a
-// directory", which is exactly the <RepoDir>/opencode/bin subtree the
-// product resolves for the oc-tokens script (review.go). A fixture
-// needing a real directory layout must build a standalone t.TempDir()
-// checkout and repoint the env (e.RepoDir), as stubOcTokens does.
+//   - <TempDir>/stubs (the returned dir) holds ONLY executables: the
+//     stub files the stub* helpers write (stubGh/stubOpencode/stubBin/
+//     stubPgrep/stubTail*, at the dir's root, never subdirectories)
+//     and the host-tool passthrough symlinks below.
+//   - <TempDir> holds everything else: via drainEnv the env's
+//     RepoDir/LogDir/WorktreeDir/LockFile, plus fixture scratch —
+//     join those against filepath.Dir(pathDir), never pathDir.
+//
+// So a stub-dir entry can only ever be an executable, and the old
+// bite — mkdir pathDir/opencode/bin failing "not a directory" against
+// the opencode stub file, exactly the <RepoDir>/opencode/bin subtree
+// the product resolves for the oc-tokens script (review.go) — is
+// structurally impossible. A fixture needing a real directory layout
+// still builds a standalone t.TempDir() checkout and repoints the env
+// (e.RepoDir), as stubOcTokens does.
 func stubPath(t *testing.T) string {
 	t.Helper()
-	dir := t.TempDir()
+	base := t.TempDir()
+	dir := filepath.Join(base, "stubs")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	for _, name := range []string{"sed", "cat", "jq", "sleep", "mkdir", "grep", "awk"} {
 		src, err := filepath.EvalSymlinks("/usr/bin/" + name)
 		if err != nil {

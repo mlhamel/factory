@@ -147,7 +147,7 @@ func reviewQueryEnv(t *testing.T) (*Env, string) {
 	e := drainEnv(t, pathDir)
 	e.BotUser = "mlhamel-openhands-agent[bot]"
 	t.Setenv("GH_STUB_PR_BOT_USER", "app/mlhamel-openhands-agent")
-	e.ReviewStateFile = filepath.Join(pathDir, "review-state.json")
+	e.ReviewStateFile = filepath.Join(filepath.Dir(pathDir), "review-state.json")
 	return e, data
 }
 
@@ -444,13 +444,13 @@ func reviewRunSetup(t *testing.T) (*Env, string) {
 	stubOpencode(t, pathDir)
 	stubBin(t, pathDir, "git", gitStubBody)
 	data := stubGhData(t)
-	t.Setenv("GH_STUB_LOG", filepath.Join(pathDir, "gh.log"))
-	t.Setenv("GIT_STUB_LOG", filepath.Join(pathDir, "git.log"))
-	t.Setenv("STUB_OPENCODE_LOG", filepath.Join(pathDir, "opencode.log"))
+	t.Setenv("GH_STUB_LOG", filepath.Join(filepath.Dir(pathDir), "gh.log"))
+	t.Setenv("GIT_STUB_LOG", filepath.Join(filepath.Dir(pathDir), "git.log"))
+	t.Setenv("STUB_OPENCODE_LOG", filepath.Join(filepath.Dir(pathDir), "opencode.log"))
 	e := drainEnv(t, pathDir)
 	e.BotUser = "mlhamel-openhands-agent[bot]"
 	t.Setenv("GH_STUB_PR_BOT_USER", "app/mlhamel-openhands-agent")
-	e.ReviewStateFile = filepath.Join(pathDir, "review-state.json")
+	e.ReviewStateFile = filepath.Join(filepath.Dir(pathDir), "review-state.json")
 	return e, data
 }
 

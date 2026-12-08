@@ -12,14 +12,18 @@ func worktreeTestEnv(t *testing.T) *Env {
 	t.Helper()
 	pathDir := stubPath(t)
 	stubBin(t, pathDir, "git", gitStubBody)
-	t.Setenv("GIT_STUB_LOG", filepath.Join(pathDir, "git.log"))
+	// pathDir is PATH-only per the stubPath split contract (#413): the
+	// env's RepoDir/LogDir/WorktreeDir and the git stub log live in its
+	// parent, never under the stub executables dir.
+	base := filepath.Dir(pathDir)
+	t.Setenv("GIT_STUB_LOG", filepath.Join(base, "git.log"))
 	t.Setenv("GIT_STUB_URL", "https://github.com/mlhamel/factory.git")
 	return &Env{
 		Repo:        "mlhamel/factory",
 		Slug:        "mlhamel--factory",
-		RepoDir:     pathDir,
-		LogDir:      pathDir,
-		WorktreeDir: filepath.Join(pathDir, "worktrees"),
+		RepoDir:     base,
+		LogDir:      base,
+		WorktreeDir: filepath.Join(base, "worktrees"),
 		Labels:      defaultLabels,
 	}
 }

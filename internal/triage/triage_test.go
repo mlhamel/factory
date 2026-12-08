@@ -49,6 +49,16 @@ const twoIssuePile = `[
 
 const emptyPile = `[]`
 
+// stubPath is the triage harness PATH dir. Disposition for #413: it
+// KEEPS the single-dir layout, unlike internal/queue's stubPath which
+// splits PATH (stubs/) from the data root — because this dir already
+// holds only executables: the sed/cat/jq/sleep/mkdir/grep symlinks and
+// the stub files testgh.StubGh/StubBin write at its root. Every data
+// path lives elsewhere — stub logs in their own t.TempDir() (envLog),
+// HOME/RepoDir in another — so no scratch/data join ever lands under
+// PATH and the queue contract's constraint cannot bite here. If a
+// future triage fixture ever needs directory layouts under PATH, it
+// must adopt the queue split instead.
 func stubPath(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()

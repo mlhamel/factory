@@ -23,18 +23,19 @@ func drainEnv(t *testing.T, dir string) *Env {
 	// wrong reason) nor the CI runner's XDG-redirected state.
 	t.Setenv("HOME", t.TempDir())
 	pinXdgEmpty(t)
-	// dir doubles as RepoDir/LogDir — it is the harness PATH dir (see
-	// stubPath), so a fixture must not graft a directory layout under
-	// it; standalone TempDir checkout + e.RepoDir repoint, as
-	// stubOcTokens does.
+	// dir is the harness PATH dir (<TempDir>/stubs, see stubPath); the
+	// env's workspace root is its parent via filepath.Dir — the stubs
+	// dir holds only executables, so data/log/worktree layouts can
+	// never land under PATH (#413).
+	base := filepath.Dir(dir)
 	return &Env{
 		Repo:        "mlhamel/factory",
 		Slug:        "mlhamel--factory",
-		RepoDir:     dir,
-		LogDir:      dir,
-		WorktreeDir: filepath.Join(dir, "worktrees"),
+		RepoDir:     base,
+		LogDir:      base,
+		WorktreeDir: filepath.Join(base, "worktrees"),
 		TokenBin:    stubToken(t, dir),
-		LockFile:    filepath.Join(dir, "drain.lock"),
+		LockFile:    filepath.Join(base, "drain.lock"),
 		Pgrep:       "pgrep",
 		MaxParallel: os.Getenv("QUEUE_MAX_PARALLEL"),
 		Labels:      defaultLabels,
@@ -49,9 +50,10 @@ func drainSetup(t *testing.T) (string, string) {
 	stubPgrep(t, pathDir)
 	stubBin(t, pathDir, "git", gitStubBody)
 	data := stubGhData(t)
-	t.Setenv("GH_STUB_LOG", filepath.Join(pathDir, "gh.log"))
-	t.Setenv("STUB_OPENCODE_LOG", filepath.Join(pathDir, "opencode.log"))
-	t.Setenv("GIT_STUB_LOG", filepath.Join(pathDir, "git.log"))
+	scratch := filepath.Dir(pathDir)
+	t.Setenv("GH_STUB_LOG", filepath.Join(scratch, "gh.log"))
+	t.Setenv("STUB_OPENCODE_LOG", filepath.Join(scratch, "opencode.log"))
+	t.Setenv("GIT_STUB_LOG", filepath.Join(scratch, "git.log"))
 	t.Setenv("GIT_STUB_URL", "https://github.com/mlhamel/factory.git")
 	return pathDir, data
 }
@@ -411,7 +413,7 @@ func TestRunSessionStartFail(t *testing.T) {
 	if !strings.Contains(out, "queue: issue #42 failed: the agent session exited 127") {
 		t.Fatalf("want the exit-127 line, got:\n%s", out)
 	}
-	logs, err := filepath.Glob(filepath.Join(pathDir, "issue-42-*.log"))
+	logs, err := filepath.Glob(filepath.Join(filepath.Dir(pathDir), "issue-42-*.log"))
 	if err != nil || len(logs) != 1 {
 		t.Fatalf("want one session log, glob: %v %v", logs, err)
 	}
@@ -506,7 +508,7 @@ func TestRunSalvageOnFail(t *testing.T) {
 	if !strings.Contains(ghLog, "gh issue artifact download 42 3 -O wip.patch && git apply --binary wip.patch") {
 		t.Fatalf("want the restore command in the failure comment, gh log:\n%s", ghLog)
 	}
-	wip, err := filepath.Glob(filepath.Join(pathDir, "issue-42-*.log.wip.md"))
+	wip, err := filepath.Glob(filepath.Join(filepath.Dir(pathDir), "issue-42-*.log.wip.md"))
 	if err != nil || len(wip) != 1 {
 		t.Fatalf("want one WIP snapshot file outside the slot, got %v (%v)", wip, err)
 	}
@@ -720,7 +722,7 @@ func TestRunSyncSkip(t *testing.T) {
 			if tc.reason != "" {
 				want := tc.reason
 				if strings.Contains(tc.reason, "%s") {
-					want = fmt.Sprintf(tc.reason, pathDir)
+					want = fmt.Sprintf(tc.reason, filepath.Dir(pathDir))
 				}
 				if !containsWholeLine(out, want) {
 					t.Fatalf("want the reason line %q, got:\n%s", want, out)
@@ -793,13 +795,13 @@ func TestRunSyncDirtyHint(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v\n%s", err, out)
 	}
-	if !containsWholeLine(out, "queue: dirty files in "+pathDir+": file.txt, other.txt, stale.txt -> new.txt, a.txt, b.txt") {
+	if !containsWholeLine(out, "queue: dirty files in "+filepath.Dir(pathDir)+": file.txt, other.txt, stale.txt -> new.txt, a.txt, b.txt") {
 		t.Fatalf("want the dirty files line, got:\n%s", out)
 	}
 	if !containsWholeLine(out, "queue: and 3 more dirty files") {
 		t.Fatalf("want the more line, got:\n%s", out)
 	}
-	if !containsWholeLine(out, "queue: repair with: git -C "+pathDir+" stash push --include-untracked") {
+	if !containsWholeLine(out, "queue: repair with: git -C "+filepath.Dir(pathDir)+" stash push --include-untracked") {
 		t.Fatalf("want the repair hint, got:\n%s", out)
 	}
 	if containsWholeLine(out, "queue: checkout not ready — skipping this pass") {
@@ -853,7 +855,7 @@ func e2eSetup(t *testing.T) (clone, pathDir, data string) {
 	stubPgrep(t, pathDir)
 	stubTail(t, pathDir)
 	data = stubGhData(t)
-	t.Setenv("GH_STUB_LOG", filepath.Join(pathDir, "gh.log"))
+	t.Setenv("GH_STUB_LOG", filepath.Join(filepath.Dir(pathDir), "gh.log"))
 	if err := os.Symlink(realGit, filepath.Join(pathDir, "git")); err != nil {
 		t.Fatal(err)
 	}

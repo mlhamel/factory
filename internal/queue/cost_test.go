@@ -162,7 +162,7 @@ func runOneDrainForCost(t *testing.T, prBody string, tweaks func(*Env)) (string,
 	pathDir, data := drainSetup(t)
 	drainQueue(t, data, prBody)
 	e := drainEnv(t, pathDir)
-	e.CostFile = filepath.Join(pathDir, "costs.jsonl")
+	e.CostFile = filepath.Join(filepath.Dir(pathDir), "costs.jsonl")
 	if tweaks != nil {
 		tweaks(e)
 	}
