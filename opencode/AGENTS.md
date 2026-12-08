@@ -115,9 +115,19 @@ also completes, with a warning, when prettier is not on PATH locally.
   `master` moved after the fragment commit, rebase and re-create the fragment
   under the new hash (filename and the entry's ``"- `<hash>` — "`` lead),
   amending the branch-tip fragment commit; the rebase's push is the
-  already-sanctioned `--force-with-lease`. The fold runs on master
-  after the merge, done by the changelog GHA — no hand-run needed; use
-  `make changelog` locally only as a fallback.
+  already-sanctioned `--force-with-lease`. Detect the move with the
+  merge-based predicate — `git merge-base HEAD origin/master` no longer
+  equals `origin/master` (or, once pushed, compare against
+  `origin/<branch>` instead of local `HEAD`); probing `HEAD~1`
+  false-positives when the branch tip is the fragment commit, because
+  `HEAD~1` is then the change commit itself. The re-mint is `git mv` plus
+  a `sed` of the entry's lead — the sed edit is unstaged, so `git add` the
+  renamed fragment before `--amend` or the hash fix is lost. The fold
+  guards you here: a fragment whose hash is not reachable from
+  `origin/master` or `HEAD` still folds, but with one warning per stale
+  fragment — a well-formed branch should fold with a silent log. The fold
+  runs on master after the merge, done by the changelog GHA — no hand-run
+  needed; use `make changelog` locally only as a fallback.
 
 ## Toolkit index
 
