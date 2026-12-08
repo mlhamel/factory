@@ -85,7 +85,7 @@ func TestStatusLegacyUnitsRunning(t *testing.T) {
 		"--user is-active " + legacyTimerName,
 		"--user show " + legacyServiceName + " -p Result --value",
 	} {
-		if !containsLine(string(log), wantLine) {
+		if !containsWholeLine(string(log), wantLine) {
 			t.Fatalf("systemctl invocation log missing %q; log:\n%s", wantLine, log)
 		}
 	}
@@ -194,7 +194,7 @@ func TestStatusFull(t *testing.T) {
 	}
 	for _, label := range []string{"agent-ready", "agent-working", "needs-human"} {
 		wantLine := fmt.Sprintf("gh issue list --repo mlhamel/factory --label %s --limit 100 --json number --jq length", label)
-		if !containsLine(string(log), wantLine) {
+		if !containsWholeLine(string(log), wantLine) {
 			t.Fatalf("gh invocation log missing %q; log:\n%s", wantLine, log)
 		}
 	}
@@ -239,7 +239,7 @@ func TestStatusCustomLabels(t *testing.T) {
 	}
 	for _, label := range []string{"rdy", "wrk", "blk"} {
 		wantLine := fmt.Sprintf("gh issue list --repo mlhamel/factory --label %s --limit 100 --json number --jq length", label)
-		if !containsLine(string(log), wantLine) {
+		if !containsWholeLine(string(log), wantLine) {
 			t.Fatalf("gh invocation log missing %q; log:\n%s", wantLine, log)
 		}
 	}
@@ -702,17 +702,17 @@ func TestStatusVerboseDetail(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit code: want 0, got %d", code)
 	}
-	if !containsLine(out, "queue: timer active, last run success") {
+	if !containsWholeLine(out, "queue: timer active, last run success") {
 		t.Fatalf("the default report must stay, got:\n%s", out)
 	}
 	timerUnit := filepath.Join(e.UnitDir, instanceTimerName(e))
-	if !containsLine(out, "queue: status detail: timer unit "+timerUnit+" fires on schedule *:0/5") {
+	if !containsWholeLine(out, "queue: status detail: timer unit "+timerUnit+" fires on schedule *:0/5") {
 		t.Fatalf("verbose timer detail missing, got:\n%s", out)
 	}
-	if !containsLine(out, "queue: status detail: service unit "+filepath.Join(e.UnitDir, instanceServiceName(e))) {
+	if !containsWholeLine(out, "queue: status detail: service unit "+filepath.Join(e.UnitDir, instanceServiceName(e))) {
 		t.Fatalf("verbose service detail missing, got:\n%s", out)
 	}
-	if !containsLine(out, "queue: status detail: 1 session log in "+e.LogDir) {
+	if !containsWholeLine(out, "queue: status detail: 1 session log in "+e.LogDir) {
 		t.Fatalf("verbose log count missing, got:\n%s", out)
 	}
 }

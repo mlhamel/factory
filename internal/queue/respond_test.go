@@ -29,11 +29,11 @@ func TestRespondOnceLaunchesReviewSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Respond --once: %v\n%s", err, out)
 	}
-	if !containsLine(out, "queue: review pass: new human review input on PR #99 — launching a review session") {
+	if !containsWholeLine(out, "queue: review pass: new human review input on PR #99 — launching a review session") {
 		t.Fatalf("the tick does not announce the session, got:\n%s", out)
 	}
-	if !strings.Contains(out, "review session for PR #99 — log: ") {
-		t.Fatalf("the tick does not name the session log, got:\n%s", out)
+	if !containsFragment(out, "review session for PR #99 — log: ") {
+		t.Fatalf("the tick does not name the session log, want fragment %q, got:\n%s", "review session for PR #99 — log: ", out)
 	}
 	reviewSessionRan(t, e)
 	if got := reviewStateOf(t, e.ReviewStateFile); !strings.Contains(got, `"99": "2026-12-01T10:00:00Z"`) {
@@ -92,7 +92,7 @@ func TestRespondConflictsLaunchesSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Respond --once: %v\n%s", err, out)
 	}
-	if !containsLine(out, "queue: respond: PR #99 conflicts with master — launching a conflict session") {
+	if !containsWholeLine(out, "queue: respond: PR #99 conflicts with master — launching a conflict session") {
 		t.Fatalf("the tick does not announce the conflict session, got:\n%s", out)
 	}
 	reviewSessionRan(t, e)
@@ -239,7 +239,7 @@ func TestRespondBehindLaunchesConflictSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Respond --once: %v\n%s", err, out)
 	}
-	if !containsLine(out, "queue: respond: PR #99 is behind master — launching a conflict session") {
+	if !containsWholeLine(out, "queue: respond: PR #99 is behind master — launching a conflict session") {
 		t.Fatalf("the tick does not announce the behind session, got:\n%s", out)
 	}
 	reviewSessionRan(t, e)
@@ -281,7 +281,7 @@ func TestRespondCILaunchesSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Respond --once: %v\n%s", err, out)
 	}
-	if !containsLine(out, "queue: respond: PR #99 has failing CI checks — launching a CI-fix session") {
+	if !containsWholeLine(out, "queue: respond: PR #99 has failing CI checks — launching a CI-fix session") {
 		t.Fatalf("the tick does not announce the CI-fix session, got:\n%s", out)
 	}
 	reviewSessionRan(t, e)
@@ -305,7 +305,7 @@ func TestRespondCILeavesLabelsAndUsageReportAlone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Respond --once: %v\n%s", err, out)
 	}
-	if !containsLine(out, "queue: respond: PR #99 has failing CI checks — launching a CI-fix session") {
+	if !containsWholeLine(out, "queue: respond: PR #99 has failing CI checks — launching a CI-fix session") {
 		t.Fatalf("the tick does not announce the CI-fix session, got:\n%s", out)
 	}
 	reviewSessionRan(t, e)
@@ -361,7 +361,7 @@ func TestRespondConflictsWinsOverCI(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Respond --once: %v\n%s", err, out)
 	}
-	if !containsLine(out, "queue: respond: PR #99 conflicts with master — launching a conflict session") {
+	if !containsWholeLine(out, "queue: respond: PR #99 conflicts with master — launching a conflict session") {
 		t.Fatalf("conflicts must win the tick order, got:\n%s", out)
 	}
 	reviewSessionRan(t, e)
@@ -380,7 +380,7 @@ func TestRespondSignalsFilterPhases(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Respond --once: %v\n%s", err, out)
 	}
-	if !containsLine(out, "queue: review pass: new human review input on PR #99 — launching a review session") {
+	if !containsWholeLine(out, "queue: review pass: new human review input on PR #99 — launching a review session") {
 		t.Fatalf("a gated signal set must skip conflicts and ci, got:\n%s", out)
 	}
 	reviewSessionRan(t, e)
@@ -435,7 +435,7 @@ func TestRespondOnceCheckoutNotReady(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Respond --once: %v\n%s", err, out)
 	}
-	if !containsLine(out, "queue: checkout not ready — skipping this respond pass") {
+	if !containsWholeLine(out, "queue: checkout not ready — skipping this respond pass") {
 		t.Fatalf("the failed checkout is not reported, got:\n%s", out)
 	}
 	reviewNoSession(t, e)

@@ -76,7 +76,7 @@ func TestListFull(t *testing.T) {
 		"gh api repos/mlhamel/factory/issues/44/timeline --paginate --jq " + jqBrokenAt(e.Labels.NeedsHuman),
 		"gh api repos/mlhamel/factory/issues/45/timeline --paginate --jq " + jqBrokenAt(e.Labels.Ready),
 	} {
-		if !containsLine(invocations, wantLine) {
+		if !containsWholeLine(invocations, wantLine) {
 			t.Fatalf("gh invocation log missing %q; log:\n%s", wantLine, invocations)
 		}
 	}

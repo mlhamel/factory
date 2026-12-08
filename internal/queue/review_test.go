@@ -381,14 +381,14 @@ func TestReviewPassOnceLaunchesSession(t *testing.T) {
 	if !launched {
 		t.Fatalf("reviewPassOnce: launched = false, want true\n%s", out)
 	}
-	if !containsLine(out, "queue: review pass: new human review input on PR #99 — launching a review session") {
+	if !containsWholeLine(out, "queue: review pass: new human review input on PR #99 — launching a review session") {
 		t.Fatalf("the pass does not announce the session, got:\n%s", out)
 	}
-	if !strings.Contains(out, "queue: review session for PR #99 — log: ") {
-		t.Fatalf("the pass does not name the session log, got:\n%s", out)
+	if !containsFragment(out, "queue: review session for PR #99 — log: ") {
+		t.Fatalf("the pass does not name the session log, want fragment %q, got:\n%s", "queue: review session for PR #99 — log: ", out)
 	}
-	if !strings.Contains(out, "session log attached as artifact") {
-		t.Fatalf("with a closing issue the session log is uploaded, got:\n%s", out)
+	if !containsFragment(out, "session log attached as artifact") {
+		t.Fatalf("with a closing issue the session log is uploaded, want fragment %q, got:\n%s", "session log attached as artifact", out)
 	}
 	ghLog, err := envLog(t, "GH_STUB_LOG")
 	if err != nil {
@@ -496,7 +496,7 @@ func TestReviewPassOnceNeedsHumanPrompt(t *testing.T) {
 	if !launched {
 		t.Fatalf("new human input must launch a session, got out:\n%s", out)
 	}
-	if !containsLine(out, "queue: review pass: new human review input on PR #99 — launching a review session") {
+	if !containsWholeLine(out, "queue: review pass: new human review input on PR #99 — launching a review session") {
 		t.Fatalf("the pass does not announce the session, got:\n%s", out)
 	}
 	sessionLog := reviewSessionRan(t, e)
@@ -536,7 +536,7 @@ func TestReviewPassOnceUnstartableCheckout(t *testing.T) {
 	if launched {
 		t.Fatalf("a launch that fails before the session starts is not consumed, got out:\n%s", out)
 	}
-	if !containsLine(out, "queue: review: checkout of missing-branch failed — skipping PR #99") {
+	if !containsWholeLine(out, "queue: review: checkout of missing-branch failed — skipping PR #99") {
 		t.Fatalf("the failed checkout is not reported, got:\n%s", out)
 	}
 	reviewNoSession(t, e)
@@ -566,7 +566,7 @@ func TestReviewLaunchAdvanceFailureSkipsSession(t *testing.T) {
 	if launched {
 		t.Fatalf("a launch whose watermark write fails must not run the session, got out:\n%s", out)
 	}
-	if !containsLine(out, "queue: review: could not write the watermark for PR #99 — skipping (the records retry next pass)") {
+	if !containsWholeLine(out, "queue: review: could not write the watermark for PR #99 — skipping (the records retry next pass)") {
 		t.Fatalf("the failed watermark write is not reported, got:\n%s", out)
 	}
 	if strings.Contains(out, "could not return to master") || strings.Contains(out, "review session for PR #99") {
@@ -613,7 +613,7 @@ func TestReviewLaunchAdvanceFailurePreservesState(t *testing.T) {
 	if launched {
 		t.Fatalf("a launch whose watermark write fails must not run the session, got out:\n%s", out)
 	}
-	if !containsLine(out, "queue: review: could not write the watermark for PR #99 — skipping (the records retry next pass)") {
+	if !containsWholeLine(out, "queue: review: could not write the watermark for PR #99 — skipping (the records retry next pass)") {
 		t.Fatalf("the failed watermark write is not reported, got:\n%s", out)
 	}
 	reviewNoSession(t, e)
