@@ -279,9 +279,12 @@ fi
 if [ "$1" = "api" ]; then
   case "$2" in
     graphql)
-      # The list path's batched timeline query (#447): one -f query=…
-      # carrying an i<N>: issue(number: N) alias per shown issue, and
-      # per-fixture 'label timestamp' lines in gqltimeline-<N>.
+      # The list path's batched timeline query (#447) and the reap
+      # pass's batched claim lookup (#501) share the same -f query=…
+      # shape: one -f blob carrying an i<N>: issue(number: N) alias per
+      # issue, per-fixture 'label timestamp' lines in gqltimeline-<N>,
+      # and — when the query carries comments(last: — one raw comment
+      # node from gqlcomment-<N>.
       q=""
       prev=""
       for a in "$@"; do
@@ -329,6 +332,10 @@ if [ "$1" = "api" ]; then
         fi
         items=""
         sep=""
+        want_comments=false
+        if printf '%s' "$q" | grep -q 'comments(last:'; then
+          want_comments=true
+        fi
         for num in $(printf '%s\n' "$q" | grep -oE 'issue\(number: [0-9]+' | grep -oE '[0-9]+'); do
           events="${GH_STUB_DATA:?}/gqltimeline-$num"
           nodes=""
@@ -341,6 +348,9 @@ if [ "$1" = "api" ]; then
             done < "$events"
           fi
           item="\"i$num\":{\"labeled\":{\"nodes\":[$nodes]}"
+          if [ "$want_comments" = true ] && [ -f "${GH_STUB_DATA:?}/gqlcomment-$num" ]; then
+            item="$item,\"comments\":{\"nodes\":[$(cat "${GH_STUB_DATA:?}/gqlcomment-$num")]}"
+          fi
           if [ "$cross" = true ]; then
             cr="${GH_STUB_DATA:?}/gqlpr-$num"
             cnodes=""
