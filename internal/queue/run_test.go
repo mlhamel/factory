@@ -230,8 +230,8 @@ func TestRunRefusesDirtySlot(t *testing.T) {
 			e := drainEnv(t, pathDir)
 			e.MaxParallel = "1"
 			// Seed the transactional relabel state (#325): the claimed issue
-			// carries agent-working, so the refusal's unclaim edit must emit
-			// the remove of agent-working together with the add of agent-ready.
+			// carries agent-working, so the block edit must emit the remove
+			// of agent-working together with the add of needs-human.
 			writeStubData(t, data, "labels-42", `{"labels":[{"name":"agent-working"}]}`)
 			dir := e.slotWorktreePath(0)
 			marker := filepath.Join(dir, "wip-draft.txt")
@@ -251,11 +251,22 @@ func TestRunRefusesDirtySlot(t *testing.T) {
 				t.Fatalf("a dirty slot must not launch a session, got %d tasks\n%s", len(tasks), b.String())
 			}
 			out := b.String()
-			if !containsWholeLine(out, "queue: issue #42 skipped: worktree "+dir+" holds uncommitted work — refusing to wipe it") {
-				t.Fatalf("want the dirty-slot refusal line, got:\n%s", out)
+			if !strings.Contains(out, "queue: issue #42 blocked: worktree "+dir+" holds uncommitted work — refusing to wipe it") {
+				t.Fatalf("want the dirty-slot blocked line, got:\n%s", out)
 			}
-			if !containsWholeLine(out, "queue: dirty files in "+dir+": wip-draft.txt") {
-				t.Fatalf("want the dirty-files hint, got:\n%s", out)
+			snaps := wipSnapshots(t, e.LogDir, "issue-42-")
+			if len(snaps) != 1 {
+				t.Fatalf("the uncommitted work must be snapshotted once, got %d snapshots\n%s", len(snaps), out)
+			}
+			contents, err := os.ReadFile(snaps[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(contents), tc.status) {
+				t.Fatalf("the snapshot must record the dirty status, got:\n%s", contents)
+			}
+			if !strings.Contains(out, " — snapshot "+snaps[0]) {
+				t.Fatalf("the blocked line must carry the snapshot path, got:\n%s", out)
 			}
 			if _, err := os.Stat(marker); err != nil {
 				t.Fatalf("the uncommitted work was wiped: %v", err)
@@ -267,11 +278,17 @@ func TestRunRefusesDirtySlot(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(ghLog, "issue edit 42") || !strings.Contains(ghLog, "--add-label agent-ready") || !strings.Contains(ghLog, "--remove-label agent-working") {
-				t.Fatalf("the refused issue must go back to the ready queue, gh log:\n%s", ghLog)
+			if !strings.Contains(ghLog, "issue edit 42") || !strings.Contains(ghLog, "--add-label needs-human") || !strings.Contains(ghLog, "--remove-label agent-working") {
+				t.Fatalf("the refused issue must go to a human, gh log:\n%s", ghLog)
 			}
-			if strings.Contains(ghLog, "needs-human") {
-				t.Fatalf("a dirty slot must not block the issue, gh log:\n%s", ghLog)
+			if strings.Contains(ghLog, "--add-label agent-ready") {
+				t.Fatalf("a dirty slot must not silently requeue the issue, gh log:\n%s", ghLog)
+			}
+			if !strings.Contains(ghLog, "issue comment 42") || !strings.Contains(ghLog, "Queue drainer: blocked —") {
+				t.Fatalf("the blocked issue must carry a comment, gh log:\n%s", ghLog)
+			}
+			if !strings.Contains(ghLog, "wip-draft.txt") || !strings.Contains(ghLog, snaps[0]) {
+				t.Fatalf("the comment must carry the dirty-files hint and the snapshot path, gh log:\n%s", ghLog)
 			}
 		})
 	}

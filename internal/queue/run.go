@@ -215,10 +215,18 @@ func claimDrainTasks(e *Env, repo string, say func(string)) ([]*drainTask, error
 			slot.Close()
 			var dirty *dirtyWorktreeError
 			if errors.As(err, &dirty) {
-				say(fmt.Sprintf("queue: issue #%s skipped: %v\n", n, err))
-				say(dirtyWorkingTreeHint(dir, dirty.status))
-				if err := RelabelIssue(e, repo, n, e.Labels.Ready, e.Labels.Working); err != nil {
+				dirty.snapshot = snapshotDirtyWorktree(e, dir, n)
+				note := dirtyWorkingTreeHint(dir, dirty.status)
+				if dirty.snapshot != "" {
+					note += "\nA snapshot of the uncommitted work was saved to " + dirty.snapshot + "."
+				}
+				if err := blockIssue(e, repo, n, dirty.Error(), note); err != nil {
 					return tasks, err
+				}
+				if dirty.snapshot != "" {
+					say(fmt.Sprintf("queue: issue #%s blocked: %v — snapshot %s\n", n, dirty, dirty.snapshot))
+				} else {
+					say(fmt.Sprintf("queue: issue #%s blocked: %v\n", n, dirty))
 				}
 				continue
 			}
@@ -374,13 +382,16 @@ func syncCheckout(e *Env) (string, bool) {
 		b.WriteString("queue: git fetch origin failed — skipping this pass\n")
 		return b.String(), false
 	}
-	current, _ := runOut("git", "-C", e.RepoDir, "rev-parse", "--abbrev-ref", "HEAD")
-	if current != branch {
-		shown := current
-		if shown == "" {
-			shown = "unknown"
+	current, _ := runOut("git", "-C", e.RepoDir, "branch", "--show-current")
+	if current == "" {
+		if sha, err := runOut("git", "-C", e.RepoDir, "rev-parse", "HEAD"); err == nil && sha != "" {
+			current = "detached HEAD (" + sha + ")"
+		} else {
+			current = "HEAD"
 		}
-		b.WriteString(fmt.Sprintf("queue: WARNING the checkout is on %s, not %s — proceeding from origin/%s\n", shown, branch, branch))
+	}
+	if current != branch {
+		b.WriteString(fmt.Sprintf("queue: WARNING the checkout is on %s, not %s — proceeding from origin/%s\n", current, branch, branch))
 		return b.String(), true
 	}
 	status, _ := runOut("git", "-C", e.RepoDir, "status", "--porcelain")

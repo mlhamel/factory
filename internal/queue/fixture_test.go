@@ -39,9 +39,6 @@ case "${3:-}" in
     ;;
   rev-parse)
     case "${4:-}" in
-      --abbrev-ref)
-        echo "${GIT_STUB_BRANCH:-master}"
-        ;;
       HEAD)
         if [ -n "$GIT_STUB_HEAD_RC" ]; then
           exit "$GIT_STUB_HEAD_RC"
@@ -50,6 +47,13 @@ case "${3:-}" in
         ;;
       origin/master)
         echo "${GIT_STUB_UPSTREAM:-}"
+        ;;
+    esac
+    ;;
+  branch)
+    case "${4:-}" in
+      --show-current)
+        echo "${GIT_STUB_BRANCH:-master}"
         ;;
     esac
     ;;
@@ -92,6 +96,10 @@ case "${3:-}" in
         ;;
       remove)
         exit "${GIT_STUB_WORKTREE_REMOVE_RC:-0}"
+        ;;
+      list)
+        echo "${GIT_STUB_WORKTREE_LIST:-}"
+        exit 0
         ;;
     esac
     exit 0
@@ -262,4 +270,21 @@ func containsWholeLine(text, want string) bool {
 // Fatalf must show the expected fragment and the actual text.
 func containsFragment(text, want string) bool {
 	return strings.Contains(text, want)
+}
+
+// wipSnapshots returns the WIP snapshots written by snapshotDirtyWorktree
+// under logDir whose file name carries prefix (empty matches all).
+func wipSnapshots(t *testing.T, logDir, prefix string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(logDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found []string
+	for _, ent := range entries {
+		if strings.HasPrefix(ent.Name(), prefix) && strings.HasSuffix(ent.Name(), "-wip.log") {
+			found = append(found, filepath.Join(logDir, ent.Name()))
+		}
+	}
+	return found
 }

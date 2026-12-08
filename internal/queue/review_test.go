@@ -710,6 +710,12 @@ func TestReviewPassOnceRefusesDirtySlot(t *testing.T) {
 	if !containsWholeLine(out, "queue: review: slot worktree "+e.slotWorktreePath(0)+" holds uncommitted work — refusing to wipe it, skipping PR #99") {
 		t.Fatalf("the dirty-slot refusal is not reported, got:\n%s", out)
 	}
+	if !containsFragment(out, "queue: review: uncommitted-work snapshot: ") {
+		t.Fatalf("the refusal must name the WIP snapshot, got:\n%s", out)
+	}
+	if len(wipSnapshots(t, e.LogDir, "")) == 0 {
+		t.Fatalf("the uncommitted work must be snapshotted, got:\n%s", out)
+	}
 	if _, err := os.Stat(marker); err != nil {
 		t.Fatalf("the uncommitted work was wiped: %v", err)
 	}
