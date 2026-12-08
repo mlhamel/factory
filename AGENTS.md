@@ -52,3 +52,8 @@ the `/usr/local` defaults for sudo-less installs).
   add or extend the matching shell case in `test/shell/run.sh` in the
   same change — "stubbed here, also tested there" belongs on the
   change checklist (#324).
+- Counting node subtests in a `make test` log: match the strict
+  `grep -cE '^ok [0-9]+ - '`, not a bare `grep -c '^ok '` — the Go
+  phase prints `ok  <pkg>` lines that a bare grep folds in (the 84 vs
+  88 of #236 was 84 node subtests + 4 Go packages; diagnosis in
+  test/README.md).
