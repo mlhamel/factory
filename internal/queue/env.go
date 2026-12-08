@@ -70,7 +70,17 @@ type Env struct {
 	CostFile            string
 	DefaultBranch       string
 	Labels              Labels
-	Progress            io.Writer
+	// Per-repo queue config (factory.toml at the checkout root,
+	// #521): ConfigPath names the probed file, ConfigPresent whether
+	// it exists, ConfigErr its parse error — checked at dispatch so
+	// a typo'd key can never silently fall back to its default — and
+	// ConfigSources the per-knob source (default/file/env) that
+	// `queue config` renders.
+	ConfigPath    string
+	ConfigPresent bool
+	ConfigErr     error
+	ConfigSources map[string]string
+	Progress      io.Writer
 	// HUD carries the steampunk palette for the stdout-bound status
 	// surface: the zero palette writes plain bytes, so tests, JSON
 	// output and piped runs stay byte-identical. The CLI decides it
@@ -346,7 +356,7 @@ func newEnv(repo, repoDir string) *Env {
 	if botUser == "" {
 		botUser = "mlhamel-factory-agent[bot]"
 	}
-	return &Env{
+	e := &Env{
 		Repo:                repo,
 		RepoDir:             repoDir,
 		Slug:                slug,
@@ -372,6 +382,8 @@ func newEnv(repo, repoDir string) *Env {
 		DefaultBranch:       strings.TrimSpace(os.Getenv("QUEUE_DEFAULT_BRANCH")),
 		Labels:              labelsFromEnv(),
 	}
+	e.loadRepoConfig()
+	return e
 }
 
 // watchSecondsFromEnv reads the respond-tick cadence: the

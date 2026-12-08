@@ -30,6 +30,7 @@ var dispatchedVerbs = map[string]bool{
 	"show":              true,
 	"uninstall":         true,
 	"clean":             true,
+	"config":            true,
 	"rollup":            true,
 	"respond":           true,
 	"respond-install":   true,

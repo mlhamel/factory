@@ -415,3 +415,23 @@
 #   <state root>/costs.jsonl)
 # example: factory queue rollup
 # @cmd:rollup-end
+
+# @cmd:config-begin
+# usage: factory queue config
+#
+# Print the drainer's effective configuration: the per-repo
+# factory.toml knobs with each one's effective value and where it
+# comes from — default, the file, or the QUEUE_* env var (env
+# overrides the file overrides the default). Reads factory.toml at
+# the checkout root; a missing file is every knob at its default.
+# Read-only, like status. A config file that fails to parse is
+# refused earlier, at dispatch, with the file and line named.
+# arguments: rejected — any argument is refused
+# flags: --repo owner/repo --dir path — point at another repo or
+#   checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR
+#   overrides)
+# env: QUEUE_MAX_PARALLEL, QUEUE_MODEL, QUEUE_SIGNALS,
+#   QUEUE_CONFLICT_MAX_ATTEMPTS, QUEUE_TIMEOUT_SECONDS — each
+#   overrides its file key
+# example: factory queue config
+# @cmd:config-end

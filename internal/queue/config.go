@@ -1,0 +1,366 @@
+package queue
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+// factoryTomlName is the per-repo queue configuration file, read from
+// the repo checkout root (Env.RepoDir): five drainer behavior knobs
+// with the precedence built-in defaults < factory.toml < QUEUE_* env
+// var. Machine paths, repo identity and tokens stay env-only, never in
+// the file.
+const factoryTomlName = "factory.toml"
+
+// configKnobs is the v1 factory.toml surface, in display order.
+var configKnobs = []struct {
+	fileKey string
+}{
+	{"max_parallel"},
+	{"model"},
+	{"signals"},
+	{"conflict_max_attempts"},
+	{"timeout_seconds"},
+}
+
+// repoConfigSignalTokens is the csv vocabulary of the signals knob,
+// mirroring Env.signals().
+var repoConfigSignalTokens = []string{"conflicts", "ci", "reviews"}
+
+// repoConfig holds the values one factory.toml sets. values carries
+// the canonical string form (signals normalized to its csv), set
+// remembers which knobs the file actually defined.
+type repoConfig struct {
+	values map[string]string
+	set    map[string]bool
+}
+
+// parseRepoConfig reads the per-repo config at path. A missing file is
+// (nil, nil) — no file is today's behavior, never an error. Every
+// syntax or validation problem fails with the file and line named, so
+// a typo'd key can never silently fall back to its default.
+func parseRepoConfig(path string) (*repoConfig, error) {
+	body, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s: %v", path, err)
+	}
+	cfg := &repoConfig{values: map[string]string{}, set: map[string]bool{}}
+	for i, line := range strings.Split(string(body), "\n") {
+		if err := parseRepoConfigLine(path, i+1, line, cfg); err != nil {
+			return nil, err
+		}
+	}
+	return cfg, nil
+}
+
+// parseRepoConfigLine parses one `key = value` line. The parser is a
+// strict TOML subset — flat keys, `#` comments, quoted strings and
+// bare integers only; anything richer (sections, arrays, escapes,
+// booleans) fails rather than parses halfway.
+func parseRepoConfigLine(path string, lineno int, line string, cfg *repoConfig) error {
+	where := func(kind string) error {
+		return fmt.Errorf("%s: line %d: %s", path, lineno, kind)
+	}
+	text := strings.TrimSpace(stripConfigComment(line))
+	if text == "" {
+		return nil
+	}
+	eq := strings.Index(text, "=")
+	if eq < 0 {
+		return where(fmt.Sprintf("want `key = value`, got %q", text))
+	}
+	key := strings.TrimSpace(text[:eq])
+	if !validConfigKey(key) {
+		return where(fmt.Sprintf("%q is not a bare lowercase key (a-z, 0-9, _)", key))
+	}
+	if cfg.set[key] {
+		return where(fmt.Sprintf("duplicate key %q — one entry per key", key))
+	}
+	raw := strings.TrimSpace(text[eq+1:])
+	if raw == "" {
+		return where(fmt.Sprintf("key %q has no value", key))
+	}
+	switch key {
+	case "max_parallel", "conflict_max_attempts", "timeout_seconds":
+		n, err := strconv.Atoi(raw)
+		if err != nil {
+			return where(fmt.Sprintf("%s takes an integer, got %q", key, raw))
+		}
+		if n < 1 {
+			return where(fmt.Sprintf("%s must be >= 1, got %d", key, n))
+		}
+		cfg.values[key] = raw
+		cfg.set[key] = true
+		return nil
+	case "model":
+		value, err := unquoteConfigValue(path, lineno, raw)
+		if err != nil {
+			return err
+		}
+		if value == "" {
+			return where("model is empty — comment the key out for the opencode default")
+		}
+		cfg.values[key] = value
+		cfg.set[key] = true
+		return nil
+	case "signals":
+		value, err := unquoteConfigValue(path, lineno, raw)
+		if err != nil {
+			return err
+		}
+		var tokens []string
+		seen := map[string]bool{}
+		for _, tok := range strings.Split(value, ",") {
+			tok = strings.TrimSpace(strings.ToLower(tok))
+			if tok == "" || seen[tok] {
+				continue
+			}
+			if !slicesContains(repoConfigSignalTokens, tok) {
+				return where(fmt.Sprintf("unknown signal %q — signals takes a csv of conflicts, ci, reviews", tok))
+			}
+			seen[tok] = true
+			tokens = append(tokens, tok)
+		}
+		if len(tokens) == 0 {
+			return where("no signal survives — comment the key out for the default (conflicts,ci,reviews)")
+		}
+		cfg.values[key] = strings.Join(tokens, ",")
+		cfg.set[key] = true
+		return nil
+	default:
+		known := make([]string, 0, len(configKnobs))
+		for _, knob := range configKnobs {
+			known = append(known, knob.fileKey)
+		}
+		return where(fmt.Sprintf("unknown key %q — known keys: %s", key, strings.Join(known, ", ")))
+	}
+}
+
+// stripConfigComment cuts a `#` comment off the line, honoring quotes
+// so a `#` inside a string value survives.
+func stripConfigComment(line string) string {
+	inDouble := false
+	inSingle := false
+	for i, r := range line {
+		switch {
+		case r == '"' && !inSingle:
+			inDouble = !inDouble
+		case r == '\'' && !inDouble:
+			inSingle = !inSingle
+		case r == '#' && !inDouble && !inSingle:
+			return line[:i]
+		}
+	}
+	return line
+}
+
+// validConfigKey accepts the bare lowercase keys the v1 surface uses:
+// [a-z_][a-z0-9_]*.
+func validConfigKey(key string) bool {
+	for i, r := range key {
+		switch {
+		case r >= 'a' && r <= 'z', r == '_':
+		case r >= '0' && r <= '9' && i > 0:
+		default:
+			return false
+		}
+	}
+	return key != ""
+}
+
+// unquoteConfigValue resolves one raw value token as a TOML string:
+// a `"basic"` or `'literal'` quoted value (escapes are outside the
+// subset), else an error pointing at the quoted-string form — the
+// string keys refuse bare tokens so `model = gpt-5` can never parse
+// as a surprise string.
+func unquoteConfigValue(path string, lineno int, raw string) (string, error) {
+	where := func(kind string) error {
+		return fmt.Errorf("%s: line %d: %s", path, lineno, kind)
+	}
+	quoted := func(quote rune) (string, bool, error) {
+		if len(raw) < 2 || !strings.HasPrefix(raw, string(quote)) {
+			return "", false, nil
+		}
+		end := strings.IndexRune(raw[1:], quote)
+		if end < 0 {
+			return "", true, where(fmt.Sprintf("unterminated %c%c string", quote, quote))
+		}
+		if rest := strings.TrimSpace(raw[end+2:]); rest != "" {
+			return "", true, where(fmt.Sprintf("unexpected text after the value: %q", rest))
+		}
+		value := raw[1 : end+1]
+		if strings.ContainsRune(value, '\\') {
+			return "", true, where("escape sequences are outside this file's subset")
+		}
+		return value, true, nil
+	}
+	if value, ok, err := quoted('"'); ok || err != nil {
+		if err != nil {
+			return "", err
+		}
+		return value, nil
+	}
+	if value, ok, err := quoted('\''); ok || err != nil {
+		if err != nil {
+			return "", err
+		}
+		return value, nil
+	}
+	return "", where(fmt.Sprintf("takes a quoted string (\"...\" or '...'), got %q", raw))
+}
+
+func slicesContains(list []string, want string) bool {
+	for _, v := range list {
+		if v == want {
+			return true
+		}
+	}
+	return false
+}
+
+// applyRepoConfig folds the file values under the env values and
+// returns the per-knob source map: env beats file beats the built-in
+// default. The raw knob strings are read off the Env fields (newEnv
+// fills them straight from the QUEUE_* vars), so the Env keeps
+// today's semantics — the raw string, empty meaning default — and the
+// file only ever fills a gap the env left.
+func applyRepoConfig(e *Env, cfg *repoConfig) map[string]string {
+	raw := map[string]string{
+		"max_parallel":          e.MaxParallel,
+		"model":                 e.Model,
+		"signals":               e.Signals,
+		"conflict_max_attempts": e.ConflictMaxAttempts,
+		"timeout_seconds":       e.TimeoutSeconds,
+	}
+	sources := make(map[string]string, len(configKnobs))
+	for _, knob := range configKnobs {
+		switch {
+		case strings.TrimSpace(raw[knob.fileKey]) != "":
+			sources[knob.fileKey] = "env"
+		case cfg != nil && cfg.set[knob.fileKey]:
+			sources[knob.fileKey] = "file"
+			val := cfg.values[knob.fileKey]
+			switch knob.fileKey {
+			case "max_parallel":
+				e.MaxParallel = val
+			case "model":
+				e.Model = val
+			case "signals":
+				e.Signals = val
+			case "conflict_max_attempts":
+				e.ConflictMaxAttempts = val
+			case "timeout_seconds":
+				e.TimeoutSeconds = val
+			}
+		default:
+			sources[knob.fileKey] = "default"
+		}
+	}
+	return sources
+}
+
+// repoConfigScaffold is what `factory setup` writes when the repo has
+// no factory.toml: every key commented out at its default, so the
+// scaffold alone changes nothing — uncommenting a key is the opt-in.
+const repoConfigScaffold = `# factory.toml — per-repo queue drainer config (v1).
+# Precedence: built-in defaults < this file < the QUEUE_* env vars.
+# Every key below is commented out at its default; uncomment to set.
+# Machine paths, repo identity and tokens stay env-only, never here.
+# Full docs: docs/queue-drainer.md in the factory checkout.
+
+# Concurrent agent sessions per pass (>= 1).
+# max_parallel = 2
+
+# Model passed to headless opencode sessions (unset: opencode default).
+# model = "provider/model"
+
+# Respond tick order, csv of conflicts, ci, reviews.
+# signals = "conflicts,ci,reviews"
+
+# Conflict sessions one head sha may get before pinning needs-human (>= 1).
+# conflict_max_attempts = 3
+
+# One drainer session's timeout in seconds (>= 1).
+# timeout_seconds = 3600
+`
+
+// seedRepoConfig scaffolds the per-repo factory.toml at the checkout
+// root: absent means written, present means left as is — the file is
+// the repo owner's, setup never rewrites it.
+func seedRepoConfig(root string) (string, error) {
+	path := filepath.Join(root, factoryTomlName)
+	if _, err := os.Stat(path); err == nil {
+		return "config: factory.toml already present — left as is", nil
+	} else if err != nil && !os.IsNotExist(err) {
+		return "", err
+	}
+	if err := os.WriteFile(path, []byte(repoConfigScaffold), 0o644); err != nil {
+		return "", err
+	}
+	return "config: scaffolded factory.toml — every key commented at its default", nil
+}
+
+// loadRepoConfig probes the per-repo factory.toml under RepoDir,
+// folding its values under the env values (env beats file beats the
+// built-in default) and recording the per-knob source map. A parse
+// failure goes to ConfigErr — the dispatch gates refuse to run — so a
+// typo'd key can never silently fall back to its default.
+func (e *Env) loadRepoConfig() {
+	path := filepath.Join(e.RepoDir, factoryTomlName)
+	e.ConfigPath = path
+	cfg, err := parseRepoConfig(path)
+	if err != nil {
+		e.ConfigErr = err
+		e.ConfigSources = map[string]string{}
+		return
+	}
+	e.ConfigPresent = cfg != nil
+	e.ConfigSources = applyRepoConfig(e, cfg)
+}
+
+// QueueConfig renders the drainer's effective configuration — the v1
+// knobs with each one's effective value and its source (default, file,
+// env) — the visibility half of the factory.toml contract. Always
+// exits 0, like Status; a broken factory.toml is a startup error the
+// dispatch gate rejects before any command runs.
+func QueueConfig(e *Env) (string, error) {
+	b := &strings.Builder{}
+	where := e.ConfigPath + ": absent — every knob takes its default (scaffold: factory setup)"
+	if e.ConfigPresent {
+		where = e.ConfigPath + " (file overrides the defaults; env overrides the file)"
+	}
+	fmt.Fprintf(b, "queue config: %s\n", where)
+	for _, knob := range configKnobs {
+		fmt.Fprintf(b, "%-22s %-20s %s\n", knob.fileKey, configValue(e, knob.fileKey), e.ConfigSources[knob.fileKey])
+	}
+	return b.String(), nil
+}
+
+// configValue resolves the effective value of one knob for display.
+func configValue(e *Env, key string) string {
+	switch key {
+	case "max_parallel":
+		return strconv.Itoa(e.effectiveMaxParallel())
+	case "model":
+		if strings.TrimSpace(e.Model) == "" {
+			return "(opencode default)"
+		}
+		return e.Model
+	case "signals":
+		if strings.TrimSpace(e.Signals) == "" {
+			return "conflicts,ci,reviews"
+		}
+		return strings.TrimSpace(e.Signals)
+	case "conflict_max_attempts":
+		return strconv.Itoa(e.conflictMaxAttempts())
+	case "timeout_seconds":
+		return e.timeoutSeconds()
+	}
+	return ""
+}
