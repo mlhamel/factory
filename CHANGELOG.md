@@ -9,6 +9,20 @@ reference the committing hash, newest commit first within a section.
 
 ## 2026-12-07
 
+- `5a5227f` — triage: the Monday digest gains a burn-down section (#388):
+  created/closed/net counts from `gh search` at run time, the open-issue trend
+  against the previous week's snapshot (carried in a hidden token on the digest
+  issue), and a verdict flagging two consecutive growth weeks. Searches that
+  fail or hit the 1000-result API cap skip the section with a warning instead of
+  posting understated counts.
+
+- `04cc3e7` — the queue drainer's filing bar is raised: a session files at most
+  2 new issues — discovery + reflection + PO review combined — and only findings
+  that clear the bar (the work is blocked, it is a bug with a reproduction, or
+  the human explicitly asked); everything else lands as one-line Observations
+  entries in the pull request body, and split sub-issues (#270) do not count
+  toward the cap (#455)
+
 - `e629d86` — shell-suite iteration got its own make target and loses the FILTER
   env trap: `make test-shell` runs only unit.sh + run.sh (skipping the node/go
   stages) and forwards an optional FILTER to run.sh positionally
