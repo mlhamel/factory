@@ -439,16 +439,20 @@ type ghPullRequest struct {
 	MergedAt  string `json:"mergedAt"`
 }
 
-type ghIssueTimelines struct {
+type ghLabeledTimeline struct {
 	Labeled struct {
 		Nodes []ghTimelineEvent `json:"nodes"`
 	} `json:"labeled"`
-	PRs struct {
-		Nodes []ghConnectedEvent `json:"nodes"`
-	} `json:"prs"`
 	Cross struct {
 		Nodes []ghCrossRefEvent `json:"nodes"`
 	} `json:"cross"`
+}
+
+type ghIssueTimelines struct {
+	ghLabeledTimeline
+	PRs struct {
+		Nodes []ghConnectedEvent `json:"nodes"`
+	} `json:"prs"`
 }
 
 // ghCrossRefEvent is a CROSS_REFERENCED_EVENT timeline node: an issue

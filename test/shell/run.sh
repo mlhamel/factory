@@ -4138,17 +4138,17 @@ case_queue_list_graphql_timelines() {
   export GH_STUB_DATA="${CASE_HOME}/stub-data"
   export GH_STUB_LOG="${CASE_HOME}/gh-stub.log"
 
-  timeline_query='query{repository(owner:"mlhamel/factory",name:"factory"){i43: issue(number: 43) { labeled: timelineItems(last: 50, itemTypes: [LABELED_EVENT]) { nodes { createdAt label { name } } } }, i44: issue(number: 44) { labeled: timelineItems(last: 50, itemTypes: [LABELED_EVENT]) { nodes { createdAt label { name } } } }, i45: issue(number: 45) { labeled: timelineItems(last: 50, itemTypes: [LABELED_EVENT]) { nodes { createdAt label { name } } } } }}'
+  timeline_query='query{repository(owner:"mlhamel/factory",name:"factory"){i43: issue(number: 43) { labeled: timelineItems(last: 50, itemTypes: [LABELED_EVENT]) { nodes { ... on LabeledEvent { createdAt label { name } } } } }, i44: issue(number: 44) { labeled: timelineItems(last: 50, itemTypes: [LABELED_EVENT]) { nodes { ... on LabeledEvent { createdAt label { name } } } } }, i45: issue(number: 45) { labeled: timelineItems(last: 50, itemTypes: [LABELED_EVENT]) { nodes { ... on LabeledEvent { createdAt label { name } } } } } }}'
   gh api graphql -f "query=${timeline_query}" > "${CASE_HOME}/gql-timelines.json"
   local rc=$?
   check_rc 0 "${rc}" "the graphql stub replays the batched timeline query"
-  check_contains "${CASE_HOME}/gql-timelines.json" '"i43":{"labeled":{"nodes":[]},"prs":{"nodes":[]}}' "i43 with no fixture events folds to an empty nodes array"
-  check_contains "${CASE_HOME}/gql-timelines.json" '"i44":{"labeled":{"nodes":[{"createdAt":"2026-11-28T18:00:00Z","label":{"name":"needs-human"}},{"createdAt":"2026-11-29T23:05:00Z","label":{"name":"needs-human"}}]},"prs":{"nodes":[]}}' "i44 folds both fixture events oldest-first"
-  check_contains "${CASE_HOME}/gql-timelines.json" '"i45":{"labeled":{"nodes":[{"createdAt":"2026-12-06T22:10:00Z","label":{"name":"agent-ready"}}]},"prs":{"nodes":[]}}' "i45 folds its one agent-ready event"
+  check_contains "${CASE_HOME}/gql-timelines.json" '"i43":{"labeled":{"nodes":[]}}' "i43 with no fixture events folds to an empty nodes array"
+  check_contains "${CASE_HOME}/gql-timelines.json" '"i44":{"labeled":{"nodes":[{"createdAt":"2026-11-28T18:00:00Z","label":{"name":"needs-human"}},{"createdAt":"2026-11-29T23:05:00Z","label":{"name":"needs-human"}}]}}' "i44 folds both fixture events oldest-first"
+  check_contains "${CASE_HOME}/gql-timelines.json" '"i45":{"labeled":{"nodes":[{"createdAt":"2026-12-06T22:10:00Z","label":{"name":"agent-ready"}}]}}' "i45 folds its one agent-ready event"
   check_contains "${GH_STUB_LOG}" "gh api graphql" "the stub log records the graphql call"
   check_not_contains "${GH_STUB_LOG}" "/timeline" "no per-row REST timeline call is left in the shape"
 
-  done_query='query{repository(owner:"mlhamel/factory",name:"factory"){i42: issue(number: 42) { prs: timelineItems(last: 50, itemTypes: [CONNECTED_EVENT]) { nodes { subject { ... on PullRequest { url state createdAt mergedAt } } } } } }}'
+  done_query='query{repository(owner:"mlhamel/factory",name:"factory"){i42: issue(number: 42) { prs: timelineItems(last: 50, itemTypes: [CONNECTED_EVENT]) { nodes { ... on ConnectedEvent { subject { ... on PullRequest { url state createdAt mergedAt } } } } } } }}'
   gh api graphql -f "query=${done_query}" > "${CASE_HOME}/gql-prs.json"
   check_rc 0 "$?" "the graphql stub replays the batched linked-PR query"
   check_contains "${CASE_HOME}/gql-prs.json" '"i42":{"labeled":{"nodes":[]},"prs":{"nodes":[{"subject":{"url":"https://github.com/mlhamel/factory/pull/99","state":"MERGED","createdAt":"2026-11-30T14:30:00Z","mergedAt":"2026-12-01T09:00:01Z"}}]}}' "the gqlpr fixture folds under the done issue's prs.subject nodes"

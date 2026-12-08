@@ -106,7 +106,7 @@ func TestListFull(t *testing.T) {
 // batch order, then the done rows' linked-PR windows, and an issue in
 // both sections carrying both fields under its single alias.
 func TestListTimelineQuery(t *testing.T) {
-	want := `{ repository(owner: "mlhamel", name: "factory") { i45: issue(number: 45) { labeled: timelineItems(last: 50, itemTypes: [LABELED_EVENT]) { nodes { createdAt label { name } } } } i42: issue(number: 42) { prs: timelineItems(last: 50, itemTypes: [CONNECTED_EVENT]) { nodes { subject { ... on PullRequest { url state createdAt mergedAt } } } } } } }`
+	want := `{ repository(owner: "mlhamel", name: "factory") { i45: issue(number: 45) { labeled: timelineItems(last: 50, itemTypes: [LABELED_EVENT]) { nodes { ... on LabeledEvent { createdAt label { name } } } } } i42: issue(number: 42) { prs: timelineItems(last: 50, itemTypes: [CONNECTED_EVENT]) { nodes { ... on ConnectedEvent { subject { ... on PullRequest { url state createdAt mergedAt } } } } } } } }`
 	if got := listTimelineQuery("mlhamel/factory", []int{45}, []int{42}); got != want {
 		t.Fatalf("query mismatch:\nwant: %s\ngot:  %s", want, got)
 	}
@@ -206,7 +206,7 @@ func TestLabeledTimelineQueryFragmentsOnUnion(t *testing.T) {
 }
 
 // TestLabeledTimelinesDegradesLoudly pins #499's loud degradation: a
-// graphql errors[] body — or a failed gh call — yields a nil index, so
+// graphql errors[] body — or a failed gh call — yields nil indexes, so
 // the human/ready rows keep their fallbacks instead of blanking. The
 // stub checks GH_STUB_GQL_ERRORS before GH_STUB_GQL_RC, so each case
 // runs in its own subtest to keep the knobs scoped.
@@ -219,14 +219,16 @@ func TestLabeledTimelinesDegradesLoudly(t *testing.T) {
 
 	t.Run("errors body", func(t *testing.T) {
 		t.Setenv("GH_STUB_GQL_ERRORS", "Selections can't be made directly on unions")
-		if ix := labeledTimelines(e, "mlhamel/factory", []int{43, 44}); ix != nil {
-			t.Fatalf("errors[] body must degrade to a nil index, got %v", ix)
+		timelines, prs := listTimelines(e, "mlhamel/factory", []int{43, 44}, nil)
+		if timelines != nil || prs != nil {
+			t.Fatalf("errors[] body must degrade to nil indexes, got %v %v", timelines, prs)
 		}
 	})
 	t.Run("gh failure", func(t *testing.T) {
 		t.Setenv("GH_STUB_GQL_RC", "1")
-		if ix := labeledTimelines(e, "mlhamel/factory", []int{43, 44}); ix != nil {
-			t.Fatalf("failed gh call must degrade to a nil index, got %v", ix)
+		timelines, prs := listTimelines(e, "mlhamel/factory", []int{43, 44}, nil)
+		if timelines != nil || prs != nil {
+			t.Fatalf("failed gh call must degrade to nil indexes, got %v %v", timelines, prs)
 		}
 	})
 }
