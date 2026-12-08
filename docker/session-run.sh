@@ -138,18 +138,28 @@ fi
 key_file="${GITHUB_APP_KEY_FILE:-$HOME/.config/openhands/github-app.pem}"
 [ -f "$key_file" ] || { echo "GitHub App key missing: $key_file" >&2; exit 3; }
 
-if token="$("$repo_dir/openhands/bin/gh-app-token" token --repo "$repo" 2>/dev/null)"; then
-  echo "queue-docker: gh token minted ok (${#token} chars)"
+if [ "$dry_run" = 1 ]; then
+  # Dry run mints no real token (#246): the placeholder keeps the printed
+  # /secrets/gh-token ro-mount identical without burning a token mint.
   token_dir="${XDG_RUNTIME_DIR:-/tmp}"
-  if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
-    echo "queue-docker: WARN XDG_RUNTIME_DIR unset; token file falls back to $token_dir (still mode 0600)" >&2
-  fi
-  gh_token_file="$(umask 077 && mktemp "$token_dir/factory-gh-token.XXXXXXXX")"
-  printf '%s' "$token" > "$gh_token_file"
+  gh_token_file="$(umask 077 && mktemp "$token_dir/factory-gh-token-dryrun.XXXXXXXX")"
+  printf '%s' '<dry-run placeholder: not a real GitHub App token>' > "$gh_token_file"
   chmod 600 "$gh_token_file"
-  unset token
+  echo "queue-docker: dry-run — gh token NOT minted; placeholder $gh_token_file"
 else
-  echo "queue-docker: WARN gh token mint failed; gh CLI will be unauthenticated (git push still mints via credential helper)" >&2
+  if token="$("$repo_dir/openhands/bin/gh-app-token" token --repo "$repo" 2>/dev/null)"; then
+    echo "queue-docker: gh token minted ok (${#token} chars)"
+    token_dir="${XDG_RUNTIME_DIR:-/tmp}"
+    if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
+      echo "queue-docker: WARN XDG_RUNTIME_DIR unset; token file falls back to $token_dir (still mode 0600)" >&2
+    fi
+    gh_token_file="$(umask 077 && mktemp "$token_dir/factory-gh-token.XXXXXXXX")"
+    printf '%s' "$token" > "$gh_token_file"
+    chmod 600 "$gh_token_file"
+    unset token
+  else
+    echo "queue-docker: WARN gh token mint failed; gh CLI will be unauthenticated (git push still mints via credential helper)" >&2
+  fi
 fi
 
 docker_args=(
