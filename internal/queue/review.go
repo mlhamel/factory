@@ -227,7 +227,7 @@ Rules for this session:
 - Work only with the input quoted above — it is everything the human added since the last review session; do not go hunting for more.
 - A comment that is unclear or out of scope is the human's call, not yours: reply in its thread asking for clarification, then %s. Do not implement a guess, do not silently scope-creep.
 - When the addressing is done, post ONE summary comment on the PR (gh-app-token gh pr comment %s --body "..."): what you changed for each comment, what you left alone and why, anything you found on the way. It is a summary, not a dump — never paste the session log.
-- Load the planning skill if the fixes are non-trivial; run the project's tests and linter before pushing; never claim done without verifying.
+- Load the planning skill if the fixes are non-trivial; run the repo's documented test subset and linter before pushing (the full suite is CI's gate); never claim done without verifying.
 - If you cannot do the work at all (auth failure, missing branch, broken checkout), still reply once to each thread with what failed, then %s, and stop. Do not loop, do not force-push, do not merge.
 `, n, repo, head, head, entries, head, repo, n, n, needsHumanRule, n, needsHumanRule)
 }
