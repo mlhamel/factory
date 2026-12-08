@@ -60,6 +60,8 @@ if [ "$1" = "pr" ]; then
     mergeStateStatus*)
       head="${GH_STUB_PR_SHA:-}"
       state="${GH_STUB_MERGE_STATE:-}"
+      # The seq index file below is per-data-dir shared state: package
+      # tests using a merge-state sequence must not run t.Parallel().
       if [ -n "${GH_STUB_MERGE_STATE_SEQ:-}" ] && [ -n "$GH_STUB_DATA" ]; then
         idx="${GH_STUB_DATA}/merge-seq.idx"
         consumed=0

@@ -91,25 +91,13 @@ func parseConflictWatermark(val string) (sha string, done int, exhausted bool) {
 		exhausted = true
 		tag = tag[:len(tag)-1]
 	}
+	// A malformed or non-positive count ("@0", "@-3", "@x") keeps
+	// done == 0: the relaunch gate then treats the entry like the raw
+	// in-flight sha (skipped, never relaunched).
 	if n, err := strconv.Atoi(tag); err == nil && n > 0 {
 		done = n
 	}
 	return sha, done, exhausted
-}
-
-// bumpConflictWatermark is the value written after one more attempt
-// finished without merging: the count advances to "<sha>@<k+1>", or —
-// once it reaches the max — pins the exhausted "<sha>@<k+1>!".
-func bumpConflictWatermark(val string, max int) string {
-	sha, done, exhausted := parseConflictWatermark(val)
-	if exhausted {
-		return val
-	}
-	done++
-	if done >= max {
-		return fmt.Sprintf("%s@%d!", sha, done)
-	}
-	return fmt.Sprintf("%s@%d", sha, done)
 }
 
 const (
@@ -434,9 +422,12 @@ func runReviewTask(e *Env, repo string, t *reviewTask, secs int, say func(string
 	if rc != 0 {
 		if t.kind == "conflicts" && t.closing != "" && t.attempts > 0 {
 			// A relaunched attempt that failed hard pins the head
-			// exhausted — counting this failed attempt — and the
-			// failure path below flags needs-human: no later tick
-			// may relaunch this sha.
+			// exhausted — counting this failed attempt — so no
+			// later tick relaunches this sha even below the max: a
+			// crashed session is terminal, and the failure path
+			// below reports the hard failure reviewBlocked on the
+			// closing issue (restoring the done label, unlike a
+			// clean-exit exhaustion, which flags needs-human).
 			if err := reviewAdvance(e.ConflictsStateFile, t.n+"#:"+t.sha,
 				fmt.Sprintf("%s@%d!", t.sha, t.attempts+1)); err != nil {
 				say(fmt.Sprintf("queue: conflict: WARNING could not pin the exhausted watermark for PR #%s — the drain continues\n", t.n))
