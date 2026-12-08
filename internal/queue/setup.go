@@ -90,6 +90,11 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 		return "", "", err
 	}
 
+	configLine, err := seedRepoConfig(root)
+	if err != nil {
+		return "", "", err
+	}
+
 	out := &strings.Builder{}
 	fmt.Fprintf(out, "queue: setup for %s\n", repo)
 	if e.Verbose {
@@ -98,6 +103,7 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 	fmt.Fprintln(out, labelLine)
 	fmt.Fprintln(out, agentsLine)
 	fmt.Fprintln(out, templateLine)
+	fmt.Fprintln(out, configLine)
 	if opts.NoInstall {
 		fmt.Fprintln(out, "units: skipped (--no-install)")
 		return out.String(), "add the drainer later with: factory queue install\n", nil

@@ -797,7 +797,57 @@ skip the resume fold; for those the pickup-time pre-flight remains
 the fallback that folds answered rounds into the body before work
 starts.
 
+## Per-repo config: `factory.toml`
+
+A repo can carry its drainer knobs in `factory.toml` at the checkout
+root, next to the checkout the agent works in. `factory setup`
+scaffolds it when absent — every key commented out at its default,
+so the scaffold alone changes nothing — and never rewrites a file
+that is already there. A repo without the file behaves exactly as
+before. Precedence is:
+
+```text
+built-in default < factory.toml < QUEUE_* env var
+```
+
+A value set by the environment always wins; the file fills only the
+gaps the environment leaves; everything else is the built-in default.
+`factory queue config` shows the effective value of every knob and
+where it came from (one of `default`, `file`, `env`), plus the file
+path it probed.
+
+The v1 keys — drainer behavior only; machine paths, repo identity and
+tokens stay in `QUEUE_*` env vars and are deliberately not settable
+from the file:
+
+| Key                     | Env override                  | Default                | Meaning                                                                                                   |
+| ----------------------- | ----------------------------- | ---------------------- | --------------------------------------------------------------------------------------------------------- |
+| `max_parallel`          | `QUEUE_MAX_PARALLEL`          | `2`                    | max agent sessions per drain pass (integer ≥ 1)                                                           |
+| `model`                 | `QUEUE_MODEL`                 | (opencode default)     | `-m` passed to headless `opencode run`; quoted string                                                     |
+| `signals`               | `QUEUE_SIGNALS`               | `conflicts,ci,reviews` | respond tick order, quoted csv of those three tokens (a token may be dropped; unknown tokens are refused) |
+| `conflict_max_attempts` | `QUEUE_CONFLICT_MAX_ATTEMPTS` | `3`                    | conflict sessions one head sha may get (integer ≥ 1)                                                      |
+| `timeout_seconds`       | `QUEUE_TIMEOUT_SECONDS`       | `3600`                 | one drainer session's timeout cap (integer ≥ 1)                                                           |
+
+The file is a strict TOML subset, parsed by the drainer with zero
+dependencies: flat `key = value` lines, `#` comments, quoted strings
+(`"..."` or `'...'`) and bare integers — no sections, arrays,
+escapes or booleans. A key may appear once. Anything outside the
+subset refuses to parse rather than parse halfway.
+
+Validation fails fast: an unknown key, a duplicate key, an integer
+below 1, an unknown signal token, or any broken syntax aborts every
+command at dispatch with `factory.toml: line N: …` naming the problem
+— a typo'd key can never silently fall back to its default. No
+default changes with the file, and behavior without the file is byte
+identical to before.
+
 ## Knobs
+
+The five drainer behavior knobs below — `QUEUE_MAX_PARALLEL`,
+`QUEUE_MODEL`, `QUEUE_SIGNALS`, `QUEUE_CONFLICT_MAX_ATTEMPTS`,
+`QUEUE_TIMEOUT_SECONDS` — can also be set per repo in `factory.toml`
+(see _Per-repo config_ above); when both name a knob the environment
+wins. Machine paths, repo identity and tokens never move to the file.
 
 | Variable                                            | Default                                                                 | Meaning                                                                                                                                                   |
 | --------------------------------------------------- | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |

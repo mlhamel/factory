@@ -15,7 +15,7 @@ import (
 const topUsage = "usage: factory {setup|queue|triage} [-h|--help]\n" +
 	"       factory setup [--tooling-repo owner/repo] [--no-install]\n" +
 	"       factory triage {issues|install} [--help]\n" +
-	"       factory queue {run|review|resume|install|status|list|logs|show|uninstall|clean|rollup} [--help]\n" +
+	"       factory queue {run|review|resume|install|status|list|logs|show|uninstall|clean|config|rollup} [--help]\n" +
 	"       factory queue {respond|respond-install|respond-restart|respond-status|respond-uninstall} [--help]\n" +
 	"try 'factory setup --help' to seed a repo with the queue tooling\n" +
 	"try 'factory triage --help' for the weekly triage digest\n" +
@@ -70,6 +70,9 @@ func runSetup(e *queue.Env, args []string) (string, string, int) {
 		}
 		return "", dieStderr(queue.ArgError("setup", fmt.Sprintf("setup: unknown argument %q", a))), 1
 	}
+	if e.ConfigErr != nil {
+		return "", dieStderr(e.ConfigErr), 1
+	}
 	out, hint, err := queue.Setup(e, opts)
 	if err != nil {
 		return "", dieStderr(err), 1
@@ -104,6 +107,9 @@ func runTriage(e *queue.Env, args []string, self string) (string, string, int) {
 	}
 	if flags.repo != "" || flags.dir != "" {
 		e = queue.WithTarget(flags.repo, flags.dir)
+	}
+	if e.ConfigErr != nil {
+		return "", dieStderr(e.ConfigErr), 1
 	}
 	if flags.verbose {
 		e.Verbose = true
@@ -172,6 +178,9 @@ func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
 		rest = stripped
 		tag = e.ContextLine() + "\n"
 	}
+	if e.ConfigErr != nil {
+		return tag, dieStderr(e.ConfigErr), 1
+	}
 	switch cmd {
 	case "status":
 		return runReport(e, cmd, rest, tag)
@@ -181,6 +190,15 @@ func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
 		return runReport(e, cmd, rest, tag)
 	case "clean":
 		out, err := queue.Clean(e, rest)
+		if err != nil {
+			return tag, dieStderr(err), 1
+		}
+		return tag + out, "", 0
+	case "config":
+		if len(rest) > 0 {
+			return tag, dieStderr(queue.ArgError("config", "config takes no arguments")), 1
+		}
+		out, err := queue.QueueConfig(e)
 		if err != nil {
 			return tag, dieStderr(err), 1
 		}
@@ -285,7 +303,7 @@ func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
 		}
 		return tag + status + listing, "", 0
 	default:
-		return "", fmt.Sprintf("usage: %s {run|review|resume|install|status|list|logs|show|uninstall|clean|rollup|respond|respond-install|respond-restart|respond-status|respond-uninstall} [--help]\n", label), 2
+		return "", fmt.Sprintf("usage: %s {run|review|resume|install|status|list|logs|show|uninstall|clean|config|rollup|respond|respond-install|respond-restart|respond-status|respond-uninstall} [--help]\n", label), 2
 	}
 }
 
