@@ -424,6 +424,43 @@ func TestBuildPromptTimingMethodology(t *testing.T) {
 	}
 }
 
+func TestBuildPromptReviewOrdering(t *testing.T) {
+	env := &Env{Labels: defaultLabels}
+	got := buildPrompt(env, "acme/widgets", "7", "the issue body")
+
+	// The rule sits with the verification rule, before the
+	// timing-methodology and checkbox rules.
+	subset := strings.Index(got, "documented test subset")
+	review := strings.Index(got, "Review runs parallel to verification")
+	timing := strings.Index(got, "measure timings or counts")
+	if subset < 0 || review < 0 || timing < 0 || !(subset < review && review < timing) {
+		t.Fatalf("review-ordering rule must sit between the test-subset rule and the timing rule (subset %d, review %d, timing %d)", subset, review, timing)
+	}
+
+	want := []string{
+		// Parallel, never serialized after the green run.
+		"launch the review of the changes at the same time as the verification runs above",
+		// The @review agent first, the #314 fallback spelled out.
+		"spawn the review — the @review agent where the harness exposes it, otherwise the fallback",
+		"pointed at the plain git diff of the uncommitted work",
+		// The verdict gates the commit.
+		"Hold the first commit until the verdict is in and addressed",
+		"an APPROVE unblocks the commit",
+		"a REQUEST CHANGES is fixed, the verification re-run, and the re-review green (or the waiver recorded with its reason)",
+		// The #284/#375 pairing: one owner per concern.
+		"the reviewer–builder pairing (#284/#375)",
+		"the reviewer reasons over the diff's files, read-only",
+		"the build agent owns the verification",
+		// Mechanical verification is attached, not recomputed.
+		"attached to the review prompt as recorded output instead of left for the reviewer to recompute",
+	}
+	for _, w := range want {
+		if !strings.Contains(got, w) {
+			t.Errorf("prompt missing %q", w)
+		}
+	}
+}
+
 // TestPromptTemplateHasNoBacktick only catches a backtick that still parses;
 // one that breaks the raw string stops this package from compiling, which is
 // why internal/queue/promptguard parses prompt.go from its own package.
