@@ -134,4 +134,6 @@ outweigh the noise.
   summary section), `TestBuildPromptReflection` (ordering and summary
   contract).
 - `make test` (node + shell + Go under the CI runner env), `make lint`
-  (gofmt + go vet), prettier on the touched markdown.
+  (gofmt + go vet + the rename-residue lint — the lint fails on stale
+  pre-rename `queue-drain` names, so keep issue text on the current
+  names), prettier on the touched markdown.

@@ -42,7 +42,10 @@ the `/usr/local` defaults for sudo-less installs).
   the filter is run.sh's first positional argument — exporting `FILTER`
   for a direct `run.sh`/`unit.sh` invocation is silently discarded
   (#228).
-- `make lint` — gofmt check + go vet (parity with the CI go job).
+- `make lint` — gofmt check + go vet + the rename-residue lint
+  (`opencode/bin/lint-renames`: fails with file:line on invocations of
+  removed command/make-target names, patterns in `opencode/renames.list`;
+  parity with the CI go job).
 - Direct `go test ./pkg …` subsets skip the make-level scrub: a drainer
   session's environment exports `QUEUE_REPO` and `QUEUE_REPO_DIR`, so
   tests that exercise repo/dir targeting must pin those vars first,

@@ -1,0 +1,35 @@
+# opencode/renames.list — removed names the rename-residue lint fails on
+# (issue #178). Consumed by opencode/bin/lint-renames (run from `make lint`
+# and the CI go job): one POSIX ERE per line, matched against every
+# git-tracked file under the scanned directory (outside a repo: every
+# file), each match reported as path:line. Blank lines and `#` comments
+# are ignored; lines starting with `allow ` are shell file globs whose
+# matches are exempt — historical prose (changelogs, TODO notes) may
+# describe the removed names but never invokes them. The list file itself
+# is skipped too: it carries the patterns, not invocations.
+#
+# The patterns run under GNU `grep -E`: word-boundary `\b` is a GNU
+# extension, not part of POSIX ERE.
+#
+# Seeded from the #135 clean-break rename (queue-drain → queue):
+#   make targets   make queue-drain{,-install,-status,-list,-logs,-show,
+#                  -review,-resume,-uninstall,-respond-install,
+#                  -respond-status,-respond-uninstall,-watch-install}
+#   CLI verb       factory queue-drain (now `factory queue …`)
+#   shell entry    opencode/queue-drain.sh (removed)
+#   env vars       QUEUE_DRAIN_* (now QUEUE_*)
+#   go package     internal/queuedrain (now internal/queue)
+
+make queue-drain(-[a-z0-9-]+)?
+factory queue-drain\b
+queue-drain\.sh\b
+QUEUE_DRAIN_[A-Z0-9_]+
+queuedrain\b
+
+# Historical prose describes removed names without invoking them; the
+# shell suite plants stale names on purpose to exercise the lint itself,
+# so its runner is exempt for the same reason.
+allow CHANGELOG.md
+allow TODOs.md
+allow changelog.d/*
+allow test/shell/run.sh
