@@ -73,8 +73,11 @@ func TestBuildPromptReflection(t *testing.T) {
 		"gh-app-token gh issue create --repo acme/widgets --label zz-triage",
 		"using the agent-task template like a discovery issue",
 		"the observed friction, the concrete cost, and the concrete improvement",
-		// Cap, search-first, no duplicates, triage owns the labels.
-		"at most 3 reflection issues per pull request",
+		// Per-session filing cap: 1 discovery + 1 friction, overflow rides the digest.
+		"at most one discovery issue and at most one friction issue",
+		"is recorded on the passed-on list",
+		"marked with its kind (discovery or friction, never re-branded)",
+		"where the weekly triage digest will rank it",
 		"Search the open issues first and link an existing issue from the summary instead of creating a duplicate",
 		"carry only zz-triage and are never labeled agent-ready",
 		// Reflection never blocks the label swap.
@@ -95,6 +98,72 @@ func TestBuildPromptReflection(t *testing.T) {
 	}
 	if !strings.Contains(got, "Post the ONE summary comment only after the reflection and PO-review issues exist, so the links resolve") {
 		t.Errorf("summary comment rule must be posted after the reflection and PO-review issues exist")
+	}
+}
+
+func TestBuildPromptDedupAndCap(t *testing.T) {
+	env := &Env{Labels: Labels{Ready: "r-ready", Working: "q-working", Done: "q-done", NeedsHuman: "q-human", Triage: "zz-triage"}}
+	got := buildPrompt(env, "acme/widgets", "7", "the issue body")
+
+	bar := strings.Index(got, "The bar for a discovery issue")
+	antiSpam := strings.Index(got, "Anti-spam:")
+	dedup := strings.Index(got, "Dedup step — hard, mechanical")
+	discovery := strings.Index(got, "A discovery issue follows")
+	friction := strings.Index(got, "Each actionable friction item becomes a new issue")
+	capIdx := strings.Index(got, "Per-session filing cap")
+	passedOn := strings.Index(got, "Keep a passed-on list while you work")
+	if bar < 0 || antiSpam < 0 || dedup < 0 || discovery < 0 || friction < 0 || capIdx < 0 || passedOn < 0 {
+		t.Fatalf("dedup/cap anchors missing (bar %d, anti-spam %d, dedup %d, discovery %d, friction %d, capIdx %d, passed-on %d)", bar, antiSpam, dedup, discovery, friction, capIdx, passedOn)
+	}
+	// The dedup step is the last rule of the discovery section, before the
+	// discovery-issue template; the cap sits inside the reflection wrap-up,
+	// before the passed-on list it defers to.
+	if !(bar < antiSpam && antiSpam < dedup && dedup < discovery && friction < capIdx && capIdx < passedOn) {
+		t.Fatalf("dedup step must close the discovery section and the cap must sit between the friction rule and the passed-on list (bar %d, anti-spam %d, dedup %d, discovery %d, friction %d, capIdx %d, passed-on %d)", bar, antiSpam, dedup, discovery, friction, capIdx, passedOn)
+	}
+
+	want := []string{
+		// The pre-create search is a hard step: no search run, no issue filed.
+		"no search run, no issue filed",
+		"Before every gh issue create this session runs (discovery, friction, PO review, a split's sub-issues)",
+		// The search command, with near-miss keywords and a bounded page.
+		"gh-app-token gh issue list --repo acme/widgets --state open -S \"<keywords>\" -L 20",
+		// The filed issue carries the search record: query + near-misses.
+		"in the issue you file paste the query you ran plus the near-misses you considered and rejected",
+		"the search record lives in the filed issue itself",
+		"where the weekly triage digest will rank these",
+		"records its query with \"no near-misses\"",
+		"the search happens before the create or there is no create",
+		// The cap, verbatim: 1 discovery + 1 friction per drainer session.
+		"a drainer session may file at most one discovery issue and at most one friction issue",
+		// Overflow rides the passed-on list / summary comment, not more issues.
+		"everything past the cap is recorded on the passed-on list",
+		"marked with its kind (discovery or friction, never re-branded)",
+		"rides in the summary comment on issue #7",
+		"not as more issues",
+		// The cap does not leak back through the PO review lens.
+		"The PO review does not re-triage capped items: it is not a second route to filing them",
+		"capped overflow from the filing cap above is the one addition",
+		"the PO review skips them by design",
+		"capped discovery/friction overflow (see the filing cap) is recorded with its kind and is never re-filed through the PO review",
+	}
+	for _, w := range want {
+		if !strings.Contains(got, w) {
+			t.Errorf("prompt missing %q", w)
+		}
+	}
+	// The old passed-on-list definition flatly excluded discovery/reflection
+	// items and double-counted with the cap; the reconciliation replaced it.
+	if !strings.Contains(got, "its entries are neither discovery nor reflection items — capped overflow") {
+		t.Errorf("prompt missing the reconciled passed-on-list definition")
+	}
+	for _, stale := range []string{"it is neither a discovery nor a reflection item.", "at most 3 reflection issues"} {
+		if strings.Contains(got, stale) {
+			t.Errorf("prompt still carries stale wording %q", stale)
+		}
+	}
+	if strings.Contains(got, "{{") {
+		t.Errorf("prompt still carries an unresolved placeholder: %q", got[strings.Index(got, "{{"):strings.Index(got, "{{")+20])
 	}
 }
 

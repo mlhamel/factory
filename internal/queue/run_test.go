@@ -230,9 +230,9 @@ func TestRunPromptCarriesReflection(t *testing.T) {
 		// The session prompt carries the whole reflection contract.
 		"self-reflection pass",
 		"gh-app-token gh issue create --repo mlhamel/factory --label needs-triage",
-		"at most 3 reflection issues per pull request",
-		"Search the open issues first",
 		"a session with nothing to report writes one line saying so",
+		"Search the open issues first",
+		"a drainer session may file at most one discovery issue and at most one friction issue",
 		"a reflection section — the went-well and friction lists",
 		"never delays removing agent-working and adding agent-done",
 		// ...and the PO review that follows it, in the same wrap-up.
