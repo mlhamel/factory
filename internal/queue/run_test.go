@@ -45,6 +45,7 @@ func drainSetup(t *testing.T) (string, string) {
 	stubBin(t, pathDir, "git", gitStubBody)
 	data := stubGhData(t)
 	t.Setenv("GH_STUB_LOG", filepath.Join(pathDir, "gh.log"))
+	t.Setenv("STUB_OPENCODE_LOG", filepath.Join(pathDir, "opencode.log"))
 	t.Setenv("GIT_STUB_LOG", filepath.Join(pathDir, "git.log"))
 	t.Setenv("GIT_STUB_URL", "https://github.com/mlhamel/factory.git")
 	return pathDir, data
@@ -184,7 +185,6 @@ func TestRunHappy(t *testing.T) {
 func TestRunPromptCarriesReflection(t *testing.T) {
 	pathDir, data := drainSetup(t)
 	drainQueue(t, data, drainPRURL)
-	t.Setenv("STUB_OPENCODE_LOG", filepath.Join(pathDir, "opencode.log"))
 	e := drainEnv(t, pathDir)
 	out, err := Run(e)
 	if err != nil {
