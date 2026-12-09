@@ -545,11 +545,13 @@ func (c *conflictClaim) outcome() string {
 }
 
 // readConflictsClaims loads every "<pr>#:<sha>" entry from the
-// conflicts state file, oldest history included — a PR whose head sha
-// moved keeps its previous claims, and the status shows all of them.
-// UNKNOWN-sighting markers ("unknown:<n>" values, issue #478) are
-// observations, not sessions — they are skipped. A missing or
-// unreadable file yields no claims, like reviewWatermark.
+// conflicts state file. The drain's gcConflictsClaims pass retires
+// entries whose PR merged or whose head moved on, so the file holds
+// the recent claim history of open PRs tracked at their live heads —
+// in-flight, relaunch and exhausted values included. UNKNOWN-sighting
+// markers ("unknown:<n>" values, issue #478) are observations, not
+// sessions — they are skipped. A missing or unreadable file yields no
+// claims, like reviewWatermark.
 func readConflictsClaims(e *Env) []conflictClaim {
 	data, err := os.ReadFile(e.ConflictsStateFile)
 	if err != nil {
