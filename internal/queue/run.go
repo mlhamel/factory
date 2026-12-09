@@ -551,6 +551,7 @@ func runDrainTasks(e *Env, repo string, tasks []*drainTask, secs int, say func(s
 // its own slot and refills nothing.
 func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string), stream io.Writer) (blocked bool, err error) {
 	say(fmt.Sprintf("queue: agent session for #%s — log: %s\n", t.n, t.logFile))
+	markSlot(t.slot, "#"+t.n)
 	start := time.Now()
 	rc, usage, err := SessionRun(e, t.dir, t.logFile, t.title, t.prompt, secs, stream)
 	if err != nil {

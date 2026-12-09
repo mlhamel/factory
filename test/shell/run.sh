@@ -683,6 +683,22 @@ case "$*" in
     if [ -n "${STUB_SYSTEMCTL_DRAIN_STATE_FILE:-}" ]; then rm -f "${STUB_SYSTEMCTL_DRAIN_STATE_FILE}"; fi
     exit 0
     ;;
+  "--user is-active opencode-queue-rollup@"*".timer")
+    # The weekly rollup timer answers with its own knobs
+    # (STUB_SYSTEMCTL_ROLLUP_*), stateful like the drainer's mark, so
+    # a case stopping one timer does not cascade into the other's
+    # checks.
+    if [ -n "${STUB_SYSTEMCTL_ROLLUP_STATE_FILE:-}" ] && [ -f "${STUB_SYSTEMCTL_ROLLUP_STATE_FILE}" ]; then
+      printf 'active\n'
+      exit 0
+    fi
+    printf '%s\n' "${STUB_SYSTEMCTL_ROLLUP_TIMER:-active}"
+    if [ "${STUB_SYSTEMCTL_ROLLUP_TIMER:-active}" = "active" ]; then exit 0; else exit 3; fi
+    ;;
+  "--user restart opencode-queue-rollup@"*".timer")
+    if [ -n "${STUB_SYSTEMCTL_ROLLUP_STATE_FILE:-}" ]; then : > "${STUB_SYSTEMCTL_ROLLUP_STATE_FILE}"; fi
+    exit 0
+    ;;
   *)
     exit 0
     ;;
@@ -706,15 +722,19 @@ GH_EOF
 # --- queue unit helpers (sync.sh and status cases) --------------------
 
 # install_queue_units stages one drainer instance exactly the way
-# `factory queue install` renders it: both units come from the repo
-# templates with the same two substitutions the installer applies —
-# @FACTORY_ROOT@ replaced by the repo root, @SELF_BIN@ by the binary
-# the unit runs (issue #255: the installing binary; the default here
-# is ~/.local/bin/factory, where make install puts it; the first
-# argument overrides for per-binary installs like build/factory) — and
-# the instance env file carries the QUEUE_REPO_DIR knob that value
-# came from. The slug is arbitrary — sync and status derive it from
-# the staged unit's own name.
+# `factory queue install` renders it: all four units (the drain pair
+# and the weekly-rollup pair) come from the repo templates with the
+# same three substitutions the installer applies — @FACTORY_ROOT@
+# replaced by the repo root, @SELF_BIN@ by the binary the unit runs
+# (issue #255: the installing binary; the default here is
+# ~/.local/bin/factory, where make install puts it; the first
+# argument overrides for per-binary installs like build/factory) and
+# @STATE_ROOT@ by the per-repo state root, the rollup log's append
+# target — and the instance env file carries the QUEUE_REPO_DIR knob
+# that value came from. The slug is arbitrary — sync and status
+# derive it from the staged unit's own name. SKIP_ROLLUP_UNITS=1
+# stages the pre-rollup history (#385): a pair-only install with no
+# rollup units on disk.
 QUEUE_SLUG="mlhamel--factory"
 
 install_queue_units() {
@@ -729,6 +749,12 @@ install_queue_units() {
     printf 'QUEUE_REPO=git@github.com:mlhamel/factory.git\n'
     printf 'QUEUE_REPO_DIR=%s\n' "${ROOT}"
   } > "${dir}/opencode-queue@${QUEUE_SLUG}.env"
+  if [ "${SKIP_ROLLUP_UNITS:-0}" = "1" ]; then
+    return 0
+  fi
+  local state="${HOME}/.local/share/factory/queue/${QUEUE_SLUG}"
+  sed -e "s|@FACTORY_ROOT@|${ROOT//&/\\&}|g" -e "s|@SELF_BIN@|${self//&/\\&}|g" -e "s|@STATE_ROOT@|${state//&/\\&}|g" "${ROOT}/internal/queue/templates/opencode-queue-rollup@.service" > "${dir}/opencode-queue-rollup@${QUEUE_SLUG}.service"
+  sed "s|@FACTORY_ROOT@|${ROOT//&/\\&}|g" "${ROOT}/internal/queue/templates/opencode-queue-rollup@.timer" > "${dir}/opencode-queue-rollup@${QUEUE_SLUG}.timer"
 }
 
 stub_getfacl() {
@@ -4041,6 +4067,62 @@ case_sync_queue_heals_borked_respond() {
   finish_case
 }
 
+case_sync_queue_rollup_down() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  stub_systemctl
+  install_queue_units
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  export STUB_SYSTEMCTL_ROLLUP_TIMER=inactive
+  export STUB_SYSTEMCTL_ROLLUP_STATE_FILE="${CASE_HOME}/rollup-active"
+  bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "sync restarts a rollup timer that is down"
+  check_contains "${CASE_HOME}/out.log" "[queue] drift: opencode-queue-rollup@${QUEUE_SLUG}.timer not running" "the down rollup timer is reported"
+  check_contains "${STUB_LOG}" "systemctl --user restart opencode-queue-rollup@${QUEUE_SLUG}.timer" "the rollup timer is restarted"
+  check_contains "${CASE_HOME}/out.log" "sync: all components at the pinned versions" "re-check confirms the alignment"
+  finish_case
+}
+
+case_sync_queue_rollup_diverged() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  stub_systemctl
+  install_queue_units
+  printf '# hand-edited\n' >> "${CASE_HOME}/.config/systemd/user/opencode-queue-rollup@${QUEUE_SLUG}.service"
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  bash "${ROOT}/sync.sh" --check > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc_nonzero "${rc}" "--check exits non-zero on rollup drift"
+  check_contains "${CASE_HOME}/out.log" "[queue] drift: opencode-queue-rollup@${QUEUE_SLUG}.service differs from the repo template" "the diverged rollup unit is reported"
+  check_not_contains "${STUB_LOG}" "restart opencode-queue" "a --check run fixes nothing"
+  finish_case
+}
+
+case_sync_queue_rollup_absent() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  stub_systemctl
+  # A pre-rollup install (issue #385): the drainer pair is current,
+  # the rollup pair was never written. Absence is not drift — sync
+  # stays refresh-only — so the check stays green and only prints the
+  # re-run hint.
+  SKIP_ROLLUP_UNITS=1 install_queue_units
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  bash "${ROOT}/sync.sh" --check > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "an install without rollup units is not drift"
+  check_contains "${CASE_HOME}/out.log" "[queue] rollup: not installed — re-run: factory queue install for the weekly spend report" "the missing rollup pair prints its re-run hint"
+  check_not_contains "${CASE_HOME}/out.log" "differs from the repo template" "nothing else is flagged"
+  finish_case
+}
+
 case_status_queue_active() {
   new_case
   export GIT_CONFIG_GLOBAL="${CASE_HOME}/.gitconfig"
@@ -4424,6 +4506,9 @@ run_case "sync-queue-skips" case_sync_queue_skips
 run_case "sync-queue-unit-aligned" case_sync_queue_unit_aligned
 run_case "sync-queue-heals-borked" case_sync_queue_heals_borked
 run_case "sync-queue-heals-borked-respond" case_sync_queue_heals_borked_respond
+run_case "sync-queue-rollup-down" case_sync_queue_rollup_down
+run_case "sync-queue-rollup-diverged" case_sync_queue_rollup_diverged
+run_case "sync-queue-rollup-absent" case_sync_queue_rollup_absent
 run_case "status-queue-active" case_status_queue_active
 run_case "status-queue-absent" case_status_queue_absent
 run_case "status-queue-skips" case_status_queue_skips

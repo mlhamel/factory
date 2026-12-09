@@ -13,7 +13,7 @@ import (
 	"github.com/mlhamel/factory/internal/spinner"
 )
 
-//go:embed templates/opencode-queue@.service templates/opencode-queue@.timer templates/opencode-queue-respond@.service
+//go:embed templates/opencode-queue@.service templates/opencode-queue@.timer templates/opencode-queue-respond@.service templates/opencode-queue-rollup@.service templates/opencode-queue-rollup@.timer
 var unitTemplates embed.FS
 
 // Pre-rename unit names (issue #135): only the legacy-removal and
@@ -39,6 +39,14 @@ func instanceTimerName(e *Env) string {
 
 func instanceRespondServiceName(e *Env) string {
 	return fmt.Sprintf("opencode-queue-respond@%s.service", e.Slug)
+}
+
+func instanceRollupServiceName(e *Env) string {
+	return fmt.Sprintf("opencode-queue-rollup@%s.service", e.Slug)
+}
+
+func instanceRollupTimerName(e *Env) string {
+	return fmt.Sprintf("opencode-queue-rollup@%s.timer", e.Slug)
 }
 
 func instanceEnvName(e *Env) string {
@@ -72,9 +80,10 @@ func writeEnvFile(e *Env, path, repo, repoDir string) error {
 	return os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
 }
 
-func renderUnit(src []byte, root, self, dst string) error {
+func renderUnit(src []byte, root, self, stateRoot, dst string) error {
 	rendered := bytes.ReplaceAll(src, []byte("@FACTORY_ROOT@"), []byte(root))
 	rendered = bytes.ReplaceAll(rendered, []byte("@SELF_BIN@"), []byte(self))
+	rendered = bytes.ReplaceAll(rendered, []byte("@STATE_ROOT@"), []byte(stateRoot))
 	return os.WriteFile(dst, rendered, 0o644)
 }
 
@@ -130,8 +139,11 @@ func Install(e *Env) (string, string, error) {
 	if e.Slug == "" {
 		e.Slug = StateSlug(repo)
 	}
+	if e.Root == "" {
+		e.Root = filepath.Join(stateQueueBase(), e.Slug)
+	}
 	root := absRepoRoot(e)
-	for _, dir := range []string{e.UnitDir, e.LogDir, filepath.Dir(e.LockFile)} {
+	for _, dir := range []string{e.UnitDir, e.LogDir, filepath.Dir(e.LockFile), e.Root} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return "", "", err
 		}
@@ -147,12 +159,14 @@ func Install(e *Env) (string, string, error) {
 	for _, unit := range []struct{ template, installed string }{
 		{serviceTemplateName, instanceServiceName(e)},
 		{timerTemplateName, instanceTimerName(e)},
+		{rollupServiceTempl, instanceRollupServiceName(e)},
+		{rollupTimerTempl, instanceRollupTimerName(e)},
 	} {
 		data, err := templateBytes(unit.template)
 		if err != nil {
 			return "", "", err
 		}
-		if err := renderUnit(data, root, self, filepath.Join(e.UnitDir, unit.installed)); err != nil {
+		if err := renderUnit(data, root, self, e.Root, filepath.Join(e.UnitDir, unit.installed)); err != nil {
 			return "", "", err
 		}
 	}
@@ -166,6 +180,9 @@ func Install(e *Env) (string, string, error) {
 	if err := exec.Command("systemctl", "--user", "enable", "--now", timer).Run(); err != nil {
 		return "", "", err
 	}
+	if err := exec.Command("systemctl", "--user", "enable", "--now", instanceRollupTimerName(e)).Run(); err != nil {
+		return "", "", err
+	}
 	out := ""
 	if migrated {
 		out += fmt.Sprintf(
@@ -177,7 +194,8 @@ func Install(e *Env) (string, string, error) {
 		"queue: installed — the timer runs a pass every 5 minutes\n"+
 			"queue: repo %s, checkout %s, instance %s\n"+
 			"queue: watch it: journalctl --user -u %s -f\n"+
-			"queue: run one pass now: factory queue run\n", repo, root, e.Slug, instanceServiceName(e))
+			"queue: run one pass now: factory queue run\n"+
+			"queue: weekly rollup: %s appends the spend report to %s\n", repo, root, e.Slug, instanceServiceName(e), instanceRollupTimerName(e), filepath.Join(e.Root, "rollup.log"))
 	if query("loginctl", "show-user", currentUser(), "-p", "Linger") != "Linger=yes" {
 		hint := fmt.Sprintf("queue: note — enable linger so the timer survives logout on this always-on PC:\n"+
 			"queue:   sudo loginctl enable-linger \"%s\"\n", currentUser())
@@ -276,7 +294,8 @@ func oldLayoutStateExists(e *Env) bool {
 
 func Uninstall(e *Env) (string, error) {
 	timer := instanceTimerName(e)
-	removed := []string{legacyServiceName, legacyTimerName, instanceServiceName(e), timer}
+	removed := []string{legacyServiceName, legacyTimerName, instanceServiceName(e), timer,
+		instanceRollupServiceName(e), instanceRollupTimerName(e)}
 	stopLegacyUnits(e)
 	for _, name := range removed {
 		_ = os.Remove(filepath.Join(e.UnitDir, name))
@@ -333,7 +352,7 @@ func RespondInstall(e *Env) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	if err := renderUnit(data, root, self, filepath.Join(e.UnitDir, instanceRespondServiceName(e))); err != nil {
+	if err := renderUnit(data, root, self, e.Root, filepath.Join(e.UnitDir, instanceRespondServiceName(e))); err != nil {
 		return "", "", err
 	}
 	if err := writeEnvFile(e, filepath.Join(e.UnitDir, instanceEnvName(e)), repo, root); err != nil {
