@@ -224,11 +224,16 @@
 # @cmd:list-end
 
 # @cmd:logs-begin
-# usage: factory queue logs [issue-number]
+# usage: factory queue logs [issue-number] [--raw]
 #
 # tail -f the newest agent session log, or the newest log for one
-# issue, piped through the shared colorizer; Ctrl-C to stop.
+# issue, piped through the shared colorizer: JSON producer lines
+# render readable — `HH:MM:SS LEVEL message (key=value …)` — while
+# non-event lines pass through unchanged; Ctrl-C to stop. `--raw`
+# shows the original JSON lines instead.
 # arguments: rejected — one [issue-number] at most; anything else is refused
+# options: --raw — show the original JSON producer lines instead of
+#   the rendered view
 # flags: --repo owner/repo --dir path — point at another repo or
 #   checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR
 #   overrides)

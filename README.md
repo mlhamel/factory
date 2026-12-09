@@ -219,7 +219,7 @@ above. A failed run recovers by re-running the same command.
 ```bash
 factory queue status         # timer state, last pass, label counts
 factory queue list           # one row per working/done/blocked issue
-factory queue logs [issue]   # tail -f newest (or one issue's) session log
+factory queue logs [issue]   # follow a session log, rendered; --raw = JSON
 factory queue show <issue>   # what the drainer knows about one issue
 factory queue run [<issue>]  # one drain pass, or one issue, right now
 factory queue clean --apply  # reap stuck claims, prune orphan worktrees

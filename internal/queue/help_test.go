@@ -73,7 +73,7 @@ func TestArgErrorFormat(t *testing.T) {
 		{"show", "show: expected an issue number",
 			"show: expected an issue number\nusage: factory queue show <issue-number>"},
 		{"logs", "logs takes a single issue number",
-			"logs takes a single issue number\nusage: factory queue logs [issue-number]"},
+			"logs takes a single issue number\nusage: factory queue logs [issue-number] [--raw]"},
 	}
 	for _, c := range cases {
 		if got := ArgError(c.cmd, c.msg).Error(); got != c.want {

@@ -36,9 +36,9 @@ func dieStderr(err error) string {
 	return "queue: " + strings.Join(lines, "\n") + "\n"
 }
 
-var follow = func(line, file string) int {
+var follow = func(line, file string, raw bool) int {
 	os.Stdout.WriteString(line)
-	return queue.FollowOut(os.Stdout, os.Stderr, file)
+	return queue.FollowOut(os.Stdout, os.Stderr, file, raw)
 }
 
 var watchRun = func(spec queue.WatchSpec) (string, string, int) {
@@ -189,14 +189,14 @@ func runChangelog(e *queue.Env, args []string, self string) (string, string, int
 }
 
 func runLogs(e *queue.Env, args []string, tag string) (string, string, int) {
-	line, file, err := queue.Logs(e, args)
+	line, file, raw, err := queue.Logs(e, args)
 	if err != nil {
 		return tag, dieStderr(err), 1
 	}
 	if follow == nil {
 		return tag + line, "", 0
 	}
-	return "", "", follow(tag+line, file)
+	return "", "", follow(tag+line, file, raw != "")
 }
 
 func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
