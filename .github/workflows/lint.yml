@@ -44,6 +44,22 @@ jobs:
       - run: opencode/bin/lint-stubs .
       - run: go test ./...
 
+  # Race-detector gate (issue #490): the full `go test -race ./...` as its
+  # own job, so a red race fails the go-race check by name while the plain
+  # `go` job keeps its fast signal. The jobs run in parallel, so the added
+  # workflow wall time is the race job itself — 25s measured on the dev
+  # box for ./... (bash SECONDS, cold-ish race build cache), which is why
+  # no package scoping applies. Local parity: `make ci-go-test-race`
+  # (same runner-env scrub as ci-go-test).
+  go-race:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: go test -race ./...
+
   # Note: apt/generate.sh --check is intentionally NOT run in CI — it
   # compares against the machine's installed package set, which on a
   # GitHub runner would always differ. Run it locally after apt changes:
