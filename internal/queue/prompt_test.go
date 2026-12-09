@@ -604,6 +604,27 @@ func TestBuildPromptReviewOrdering(t *testing.T) {
 	}
 }
 
+// TestBuildPromptInlineCodeSpan pins the {{BT}} escape hatch: the template
+// author writes {{BT}} around a code span — a Go raw string cannot hold a
+// real backtick — and buildPrompt expands it into the backtick byte, so the
+// built prompt carries the rendered span while promptTemplate stays free of
+// any backtick character (TestPromptTemplateHasNoBacktick below still holds).
+func TestBuildPromptInlineCodeSpan(t *testing.T) {
+	if !strings.Contains(promptTemplate, "{{BT}}") {
+		t.Fatal("promptTemplate carries no {{BT}} placeholder: wrap an inline-code span in {{BT}} where the author wants a rendered backtick")
+	}
+	env := &Env{Labels: defaultLabels}
+	got := buildPrompt(env, "acme/widgets", "7", "the issue body", "20260102-031204")
+
+	const span = "keep a `## Passed-on features (PO queue)` section"
+	if !strings.Contains(got, span) {
+		t.Errorf("prompt missing inline-code span %q", span)
+	}
+	if idx := strings.Index(got, "{{BT}}"); idx >= 0 {
+		t.Errorf("prompt carries an unexpanded {{BT}} at byte %d (context %q)", idx, got[idx:idx+40])
+	}
+}
+
 // TestPromptTemplateHasNoBacktick only catches a backtick that still parses;
 // one that breaks the raw string stops this package from compiling, which is
 // why internal/queue/promptguard parses prompt.go from its own package.
@@ -621,5 +642,5 @@ func TestPromptTemplateHasNoBacktick(t *testing.T) {
 	if end > len(promptTemplate) {
 		end = len(promptTemplate)
 	}
-	t.Fatalf("promptTemplate contains a backtick at byte %d (template line %d, context %q): it is a Go raw string, so one backtick terminates it and leaves prompt.go unparseable — remove the backtick and its surrounding inline-code spans (see internal/queue/promptguard)", idx, line, promptTemplate[start:end])
+	t.Fatalf("promptTemplate contains a backtick at byte %d (template line %d, context %q): it is a Go raw string, so one backtick terminates it and leaves prompt.go unparseable — write the {{BT}} placeholder where a rendered backtick is wanted instead (buildPrompt expands it; see internal/queue/promptguard)", idx, line, promptTemplate[start:end])
 }
