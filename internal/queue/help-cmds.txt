@@ -43,8 +43,8 @@
 # With an issue number the pass targets that one issue instead: any
 # open issue no agent is working (whatever its labels), the session
 # streams live to the terminal without --verbose, and exactly one slot
-# is used — the command dies (exit 1) rather than silently skipping
-# when the drain lock or the slot pool is busy.
+# is used — an explicit run never takes the drain lock nor runs the
+# pass's housekeeping; it dies (exit 1) when the slot pool is full.
 # arguments: rejected — one issue number at most; anything else is refused
 # flags: --repo owner/repo --dir path — point at another repo or
 #   checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR

@@ -299,9 +299,12 @@ a change to the drainer, or to drain one task right now without
 waiting for the timer. `factory queue run <issue>` targets one issue
 through the same machinery: any open issue no agent is working
 (whatever its labels) is claimed, its session always streams live to
-the terminal, and the command holds exactly one slot — when the drain
-lock or the slot pool is busy it dies with exit 1 instead of the
-timer's silent skip.
+the terminal, and the command holds exactly one slot. The targeted
+run never takes the drain lock and runs none of the pass's
+housekeeping (no checkout sync, PR rebase, reap or worktree prune) —
+an explicit run proceeds while a timer pass holds the lock, and the
+self-healing housekeeping stays with the next scheduled pass. Only
+the slot pool is binding: with every slot busy it dies with exit 1.
 
 ## Parallel sessions and worktrees
 

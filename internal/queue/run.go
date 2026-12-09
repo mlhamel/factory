@@ -136,10 +136,10 @@ func Run(e *Env) (string, error) {
 // lifted: any open issue no live child is working can be picked up
 // whatever labels it carries, and the session streams live to the
 // terminal the way a --verbose single-session pass does. It holds at
-// most one slot and refuses to start (exit 1, not the timer's silent
-// skip) when the lock, the checkout or the slot pool is busy — an
-// operator waiting at the keyboard learns immediately instead of
-// watching a pass silently pass by.
+// most one slot and binds only on that slot pool (exit 1 when every
+// slot is busy): it never takes the drain lock — an explicit run
+// proceeds while a timer pass holds it — and leaves the checkout sync,
+// rebase, reap and prune housekeeping to the next scheduled pass.
 // RunIssueArgError validates the targeted form of `queue run`: exactly
 // one bare issue number. RunTargeted calls it before any prereq check
 // and the dispatcher pre-validates with it, so a malformed argument
@@ -176,33 +176,7 @@ func RunTargeted(e *Env, args []string) (string, error) {
 		}
 	}
 
-	lock, err := acquireDrainLock(e)
-	if err != nil {
-		return "", err
-	}
-	if lock == nil {
-		return "", DieError{msg: "run: another drain pass is running — wait for it to finish"}
-	}
-	defer lock.Close()
-
-	out, synced := syncCheckout(e)
-	say(out)
-	if !synced {
-		return "", DieError{msg: "run: checkout not ready — sync the queue repo and try again"}
-	}
 	warnModelUnset(e, &b)
-	if e.Verbose {
-		say("queue: run pass: housekeeping — rebase the open queue PRs\n")
-	}
-	say(rebaseOpenPrs(e, repo))
-	if e.Verbose {
-		say("queue: run pass: housekeeping — reap stale claims\n")
-	}
-	say(reapStaleIssues(e, repo, "apply"))
-	if e.Verbose {
-		say("queue: run pass: housekeeping — prune orphan worktrees\n")
-	}
-	say(pruneOrphanWorktrees(e))
 
 	payload, err := ghFatal(e, "issue", "view", n, "--repo", repo,
 		"--json", "state,title,labels,body",
@@ -298,7 +272,6 @@ func RunTargeted(e *Env, args []string) (string, error) {
 		say(fmt.Sprintf("queue: run pass: issue #%s claimed — slot %d · worktree %s · log %s\n", n, idx, dir, logFile))
 	}
 
-	lock.Close()
 	var stream io.Writer = os.Stdout
 	if e.Progress != nil {
 		stream = e.Progress

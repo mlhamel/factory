@@ -1513,19 +1513,32 @@ func TestRunTargetedNoFreeSlotDies(t *testing.T) {
 	}
 }
 
-func TestRunTargetedLockBusyDies(t *testing.T) {
+func TestRunTargetedRunsUnderBusyLock(t *testing.T) {
 	pathDir, data := drainSetup(t)
 	drainQueue(t, data, drainPRURL)
 	writeStubData(t, data, "state-42", resumeState("OPEN", ""))
 	e := drainEnv(t, pathDir)
+	e.Verbose = true
 	held, err := acquireDrainLock(e)
 	if err != nil || held == nil {
 		t.Fatalf("could not take the drain lock for the fixture: %v %v", err, held)
 	}
 	defer held.Close()
 	out, err := RunTargeted(e, []string{"42"})
-	want := "run: another drain pass is running — wait for it to finish"
-	if err == nil || err.Error() != want {
-		t.Fatalf("want die %q, got err %v out:\n%s", want, err, out)
+	if err != nil {
+		t.Fatalf("an explicit run proceeds while a drain pass holds the lock: %v\n%s", err, out)
+	}
+	if !containsWholeLine(out, "queue: draining issue #42") {
+		t.Fatalf("want the targeted run to proceed under a busy lock, got:\n%s", out)
+	}
+	if strings.Contains(out, "housekeeping") {
+		t.Fatalf("the targeted run must leave the housekeeping to the next pass, got:\n%s", out)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ghLog, "issue comment 42") {
+		t.Fatalf("want issue #42 claimed, gh log:\n%s", ghLog)
 	}
 }
