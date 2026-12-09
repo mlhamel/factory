@@ -49,7 +49,7 @@ endef
 
 export FILES
 
-.PHONY: show-banner help unit count-node-subtests test test-full test-go test-shell ci-go-test lint lint-shell build clean install \
+.PHONY: show-banner help unit count-node-subtests test test-full test-go test-shell ci-go-test ci-go-test-race lint lint-shell build clean install \
         openhands openhands-up openhands-down openhands-status openhands-restart \
         openhands-migrate-state openhands-migrate-workspace openhands-help \
         web web-install web-status web-uninstall \
@@ -158,7 +158,14 @@ ci-go-test: ## run go test ./... the way the CI runner env does (XDG_*/QUEUE_* s
 	echo "runner-em env: PATH=$$PATH"; \
 	echo "runner-em env: XDG_CONFIG_HOME=$$XDG_CONFIG_HOME"; \
 	echo "runner-em env: go = $$(command -v go) ($$(go env GOVERSION))"; \
-	go test ./...
+	go test $(GO_TEST_FLAGS) ./...
+
+# The -race counterpart of ci-go-test (#490): the same runner-shaped
+# environment (see above), with -race. This is what the CI go-race job in
+# .github/workflows/lint.yml runs; pass it to any goroutine-touching
+# change before pushing.
+ci-go-test-race: ## run go test -race ./... the way the CI runner env does (the go-race job in lint.yml)
+	@$(MAKE) --no-print-directory ci-go-test GO_TEST_FLAGS="-race"
 
 # Local parity with the go job in .github/workflows/lint.yml: prek has no
 # Go hooks, so gofmt and go vet are the CI checks. The last steps grep the

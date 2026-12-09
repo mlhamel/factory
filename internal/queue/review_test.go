@@ -391,6 +391,13 @@ func TestReviewEntriesText(t *testing.T) {
 
 func checkGolden(t *testing.T, got, goldenFile string) {
 	t.Helper()
+	if *updateGolden {
+		if err := os.WriteFile(goldenFile, []byte(got), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("updated %s from current render", goldenFile)
+		return
+	}
 	want, err := os.ReadFile(goldenFile)
 	if err != nil {
 		t.Fatal(err)

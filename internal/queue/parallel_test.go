@@ -195,6 +195,70 @@ exit 0`)
 	}
 }
 
+func TestRunParallelRefillAfterCompletion(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue2(t, data, drainPRURL)
+	writeStubData(t, data, "rows-agent-ready", "42\n43\n44\n45\n")
+	writeStubData(t, data, "body-44", `{"body":"Do the fourth thing."}`)
+	writeStubData(t, data, "body-45", `{"body":"Do the fifth thing."}`)
+	markers := filepath.Join(filepath.Dir(pathDir), "markers")
+	t.Setenv("STUB_MARKERS", markers)
+	// 42 completes fast, 43 completes a beat later: both freed slots
+	// refill in the same pass, each exactly once.
+	stubBin(t, pathDir, "opencode", `for last in "$@"; do :; done
+n="$(printf '%s\n' "$last" | sed -En '/issue #[0-9]+/{s/.*issue #([0-9]+).*/\1/p;q;}')"
+echo "start $n $(pwd)" >> "$STUB_MARKERS"
+if [ "$n" = "43" ]; then sleep 1 >/dev/null 2>&1; fi
+echo "end $n" >> "$STUB_MARKERS"
+exit ${STUB_OPENCODE_RC:-0}`)
+	t.Setenv("QUEUE_MAX_PARALLEL", "3")
+	e := drainEnv(t, pathDir)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !containsWholeLine(out, "queue: no free slot — skipping new issue pickup until the next pass") {
+		t.Fatalf("the claim phase should find the pool empty, got:\n%s", out)
+	}
+	if !containsFragment(out, "queue: slot 0 refilled — draining issue #44") ||
+		!containsFragment(out, "queue: slot 1 refilled — draining issue #45") {
+		t.Fatalf("want both completed slots refilled in the same pass, got:\n%s", out)
+	}
+	if n := strings.Count(out, "refilled — draining issue"); n != 2 {
+		t.Fatalf("the refill cap must allow one refill round per slot, got %d:\n%s", n, out)
+	}
+	if !containsWholeLine(out, "queue: issue #42 done: "+drainPRURL) ||
+		!containsWholeLine(out, "queue: issue #45 done: "+drainPRURL) {
+		t.Fatalf("want issues 42 and 45 done, got:\n%s", out)
+	}
+	raw, err := os.ReadFile(markers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []string{"start 42", "start 43", "start 44", "start 45", "end 42", "end 43", "end 44", "end 45"} {
+		if n := len(markerLines(t, markers, m)); n != 1 {
+			t.Fatalf("want exactly one %q marker, got %d\n%s", m, n, raw)
+		}
+	}
+	gitLog, err := envLog(t, "GIT_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if adds := strings.Count(gitLog, "worktree add"); adds != 4 {
+		t.Fatalf("want one worktree add per drained issue, git log:\n%s", gitLog)
+	}
+	if removes := strings.Count(gitLog, "worktree remove"); removes != 4 {
+		t.Fatalf("want one worktree removal per drained issue, git log:\n%s", gitLog)
+	}
+	claimed, err := envLog(t, "GH_STUB_CLAIMED")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claimed != "42\n43\n44\n45\n" {
+		t.Fatalf("want issues 42 to 45 claimed once each, got %q", claimed)
+	}
+}
+
 func TestRunMaxParallelOneIsSerial(t *testing.T) {
 	pathDir, data := drainSetup(t)
 	drainQueue2(t, data, drainPRURL)
@@ -209,8 +273,14 @@ func TestRunMaxParallelOneIsSerial(t *testing.T) {
 	if !containsWholeLine(out1, "queue: draining issue #42") {
 		t.Fatalf("want issue #42 in the first pass, got:\n%s", out1)
 	}
-	if strings.Contains(out1, "queue: draining issue #43") {
-		t.Fatalf("issue #43 must wait for the next pass with one slot, got:\n%s", out1)
+	if !containsFragment(out1, "queue: slot 0 refilled — draining issue #43") {
+		t.Fatalf("the single slot must pick up #43 in the same pass, got:\n%s", out1)
+	}
+	if !containsWholeLine(out1, "queue: issue #43 done: "+drainPRURL) {
+		t.Fatalf("want issue #43 done by the refill, got:\n%s", out1)
+	}
+	if n := strings.Count(out1, "refilled — draining issue"); n != 1 {
+		t.Fatalf("the refill cap must allow one refill round per slot, got %d:\n%s", n, out1)
 	}
 	if !containsWholeLine(out1, "queue: no free slot — skipping new issue pickup until the next pass") {
 		t.Fatalf("the first pass should note the waiting issue, got:\n%s", out1)
@@ -219,11 +289,11 @@ func TestRunMaxParallelOneIsSerial(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second Run: %v\n%s", err, out2)
 	}
-	if !containsWholeLine(out2, "queue: draining issue #43") {
-		t.Fatalf("want issue #43 in the second pass, got:\n%s", out2)
+	if strings.Contains(out2, "queue: draining issue") {
+		t.Fatalf("issue #43 already drained in the first pass, got:\n%s", out2)
 	}
-	if containsWholeLine(out2, "queue: no free slot") {
-		t.Fatalf("the queue is empty after the second pass, got:\n%s", out2)
+	if !containsWholeLine(out2, "queue: queue empty — nothing to drain") {
+		t.Fatalf("the queue is empty after the first pass, got:\n%s", out2)
 	}
 	raw, err := os.ReadFile(markers)
 	if err != nil {
@@ -239,7 +309,7 @@ func TestRunMaxParallelOneIsSerial(t *testing.T) {
 		t.Fatal(err)
 	}
 	if adds := strings.Count(gitLog, "worktree add"); adds != 2 {
-		t.Fatalf("want one worktree add per pass, git log:\n%s", gitLog)
+		t.Fatalf("want one worktree add per drained issue, git log:\n%s", gitLog)
 	}
 	if dir := e.slotWorktreePath(0); slotDirExistsAt(t, dir) {
 		t.Fatalf("%s was not removed after the passes", dir)
@@ -272,8 +342,8 @@ func TestRunSlotExhaustionExternalHolder(t *testing.T) {
 	if !containsWholeLine(out, "queue: draining issue #42") {
 		t.Fatalf("want issue #42 on the free slot, got:\n%s", out)
 	}
-	if strings.Contains(out, "queue: draining issue #43") {
-		t.Fatalf("issue #43 must wait, got:\n%s", out)
+	if !containsFragment(out, "queue: slot 1 refilled — draining issue #43") {
+		t.Fatalf("the freed slot-1 must pick up #43 in the same pass, got:\n%s", out)
 	}
 	if !containsWholeLine(out, "queue: no free slot — skipping new issue pickup until the next pass") {
 		t.Fatalf("want the slot-exhaustion line, got:\n%s", out)
@@ -287,15 +357,19 @@ func TestRunSlotExhaustionExternalHolder(t *testing.T) {
 	if slotDirExists(t, e, 2) {
 		t.Fatal("the drain pass must not claim the reserved slot-2")
 	}
-	if !containsWholeLine(out, "queue: issue #42 done: "+drainPRURL) {
-		t.Fatalf("want the done line, got:\n%s", out)
+	if !containsWholeLine(out, "queue: issue #42 done: "+drainPRURL) ||
+		!containsWholeLine(out, "queue: issue #43 done: "+drainPRURL) {
+		t.Fatalf("want both done lines, got:\n%s", out)
+	}
+	if n := strings.Count(out, "refilled — draining issue"); n != 1 {
+		t.Fatalf("the refill cap must allow one refill round per slot, got %d:\n%s", n, out)
 	}
 	gitLog, err := envLog(t, "GIT_STUB_LOG")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(gitLog, "worktree add") != 1 {
-		t.Fatalf("want exactly one worktree add, git log:\n%s", gitLog)
+	if strings.Count(gitLog, "worktree add") != 2 {
+		t.Fatalf("want one worktree add per drained issue, git log:\n%s", gitLog)
 	}
 	if !strings.Contains(gitLog, "slot-1") || strings.Contains(gitLog, "slot-0") {
 		t.Fatalf("the session must run on slot-1, git log:\n%s", gitLog)
@@ -304,8 +378,8 @@ func TestRunSlotExhaustionExternalHolder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if claimed != "42\n" {
-		t.Fatalf("want only issue #42 claimed, got %q", claimed)
+	if claimed != "42\n43\n" {
+		t.Fatalf("want issues 42 and 43 claimed once each, got %q", claimed)
 	}
 }
 
@@ -450,8 +524,14 @@ func TestRunDrainLeavesTheRespondSlotFree(t *testing.T) {
 	if !containsWholeLine(out, "queue: draining issue #42") {
 		t.Fatalf("want issue #42 on the drain slot, got:\n%s", out)
 	}
-	if containsWholeLine(out, "queue: draining issue #43") {
-		t.Fatalf("issue #43 must wait behind the reserved slot, got:\n%s", out)
+	if !containsFragment(out, "queue: slot 0 refilled — draining issue #43") {
+		t.Fatalf("the freed slot-0 must pick up #43, keeping the respond slot free, got:\n%s", out)
+	}
+	if !containsWholeLine(out, "queue: issue #43 done: "+drainPRURL) {
+		t.Fatalf("want issue #43 done by the refill, got:\n%s", out)
+	}
+	if n := strings.Count(out, "refilled — draining issue"); n != 1 {
+		t.Fatalf("the refill cap must allow one refill round per slot, got %d:\n%s", n, out)
 	}
 	if !containsWholeLine(out, "queue: no free slot — skipping new issue pickup until the next pass") {
 		t.Fatalf("want the slot-exhaustion line, got:\n%s", out)
@@ -473,8 +553,8 @@ func TestRunDrainLeavesTheRespondSlotFree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if claimed != "42\n" {
-		t.Fatalf("want only issue #42 claimed, got %q", claimed)
+	if claimed != "42\n43\n" {
+		t.Fatalf("want issues 42 and 43 claimed once each, got %q", claimed)
 	}
 }
 
