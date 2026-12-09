@@ -221,7 +221,7 @@ factory queue status         # timer state, last pass, label counts
 factory queue list           # one row per working/done/blocked issue
 factory queue logs [issue]   # tail -f newest (or one issue's) session log
 factory queue show <issue>   # what the drainer knows about one issue
-factory queue run            # one drain pass right now
+factory queue run [<issue>]  # one drain pass, or one issue, right now
 factory queue clean --apply  # reap stuck claims, prune orphan worktrees
 ```
 

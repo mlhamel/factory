@@ -296,7 +296,12 @@ git apply --binary wip.patch`). Otherwise the issue carries
 
 `factory queue run` runs one pass in the foreground — the way to test
 a change to the drainer, or to drain one task right now without
-waiting for the timer.
+waiting for the timer. `factory queue run <issue>` targets one issue
+through the same machinery: any open issue no agent is working
+(whatever its labels) is claimed, its session always streams live to
+the terminal, and the command holds exactly one slot — when the drain
+lock or the slot pool is busy it dies with exit 1 instead of the
+timer's silent skip.
 
 ## Parallel sessions and worktrees
 

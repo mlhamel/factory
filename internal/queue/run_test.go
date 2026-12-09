@@ -1373,3 +1373,159 @@ func TestRunVerboseKeepsParallelSessionsUnstreamed(t *testing.T) {
 		}
 	}
 }
+
+func TestRunTargetedStreams(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	writeStubData(t, data, "state-42", resumeState("OPEN", ""))
+	e := drainEnv(t, pathDir)
+	var live bytes.Buffer
+	e.Progress = &live
+	t.Setenv("STUB_OPENCODE_ECHO", "live: compiling issue 42")
+	out, err := RunTargeted(e, []string{"42"})
+	if err != nil {
+		t.Fatalf("RunTargeted: %v\n%s", err, out)
+	}
+	if !containsWholeLine(live.String(), "queue: draining issue #42") {
+		t.Fatalf("want the live stream to carry the drain line, got:\n%s", live.String())
+	}
+	if !containsFragment(live.String(), "queue: agent session for #42 — log: ") {
+		t.Fatalf("want the session-line fragment, got:\n%s", live.String())
+	}
+	if !containsWholeLine(live.String(), "queue: issue #42 done: "+drainPRURL) {
+		t.Fatalf("want the live stream to carry the done line, got:\n%s", live.String())
+	}
+	if !strings.Contains(live.String(), "live: compiling issue 42") {
+		t.Fatalf("a targeted run must stream the session even without --verbose, got:\n%s", live.String())
+	}
+	if strings.Contains(out, "live: compiling issue 42") {
+		t.Fatalf("the returned report must not buffer the session chatter:\n%s", out)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ghLog, "issue comment 42") || !strings.Contains(ghLog, "issue edit 42") {
+		t.Fatalf("want issue #42 claimed, gh log:\n%s", ghLog)
+	}
+	if !strings.Contains(ghLog, "issue artifact") {
+		t.Fatalf("want the session log uploaded, gh log:\n%s", ghLog)
+	}
+}
+
+func TestRunTargetedArgErrorsBeforePrereqs(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	want := "run: expected one issue number\nusage: factory queue run [<issue>]"
+	for _, args := range [][]string{nil, {"abc"}, {"42", "43"}} {
+		out, err := RunTargeted(&Env{}, args)
+		if out != "" || err == nil {
+			t.Fatalf("%v: want die, got out %q err %v", args, out, err)
+		}
+		if err.Error() != want {
+			t.Fatalf("%v: error:\nwant: %q\ngot:  %q", args, want, err.Error())
+		}
+	}
+}
+
+func TestRunTargetedRefusesClosed(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	writeStubData(t, data, "state-42", resumeState("CLOSED", ""))
+	e := drainEnv(t, pathDir)
+	out, err := RunTargeted(e, []string{"42"})
+	want := "run: issue #42 is CLOSED — only an open issue can be run"
+	if err == nil || err.Error() != want {
+		t.Fatalf("want die %q, got err %v out:\n%s", want, err, out)
+	}
+	if strings.Contains(out, "draining issue #42") {
+		t.Fatalf("a closed issue must be refused before the pass starts:\n%s", out)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(ghLog, "issue comment 42") || strings.Contains(ghLog, "issue edit 42") {
+		t.Fatalf("a refused issue must stay untouched, gh log:\n%s", ghLog)
+	}
+}
+
+func TestRunTargetedRefusesWorkingLabel(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	writeStubData(t, data, "state-42", resumeState("OPEN", `{"name":"agent-working"}`))
+	e := drainEnv(t, pathDir)
+	out, err := RunTargeted(e, []string{"42"})
+	want := "run: issue #42 is labeled agent-working — a live child is working it"
+	if err == nil || err.Error() != want {
+		t.Fatalf("want die %q, got err %v out:\n%s", want, err, out)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(ghLog, "issue comment 42") || strings.Contains(ghLog, "issue edit 42") {
+		t.Fatalf("an issue with a live child must stay untouched, gh log:\n%s", ghLog)
+	}
+}
+
+func TestRunTargetedBlocksEmptyBody(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	writeStubData(t, data, "state-42", `{"title":"Drain the queue","state":"OPEN","body":"","labels":[]}`)
+	e := drainEnv(t, pathDir)
+	out, err := RunTargeted(e, []string{"42"})
+	want := "run: issue #42 has an empty body — it is blocked for a human"
+	if err == nil || err.Error() != want {
+		t.Fatalf("want die %q, got err %v out:\n%s", want, err, out)
+	}
+	if !containsWholeLine(out, "queue: issue #42: body is empty — blocking for a human") {
+		t.Fatalf("want the blocking note, got:\n%s", out)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ghLog, "issue comment 42") || !strings.Contains(ghLog, "issue edit 42") {
+		t.Fatalf("an empty-body issue must be blocked for a human, gh log:\n%s", ghLog)
+	}
+}
+
+func TestRunTargetedNoFreeSlotDies(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	writeStubData(t, data, "state-42", resumeState("OPEN", ""))
+	e := drainEnv(t, pathDir)
+	if err := os.MkdirAll(filepath.Dir(e.slotLockPath(0)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	holdSlotLock(t, e, 0)
+	out, err := RunTargeted(e, []string{"42"})
+	want := "run: no free slot — another session holds the pool; retry once it finishes"
+	if err == nil || err.Error() != want {
+		t.Fatalf("want die %q, got err %v out:\n%s", want, err, out)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(ghLog, "issue comment 42") || strings.Contains(ghLog, "issue edit 42") {
+		t.Fatalf("no session may start without a slot, gh log:\n%s", ghLog)
+	}
+}
+
+func TestRunTargetedLockBusyDies(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	writeStubData(t, data, "state-42", resumeState("OPEN", ""))
+	e := drainEnv(t, pathDir)
+	held, err := acquireDrainLock(e)
+	if err != nil || held == nil {
+		t.Fatalf("could not take the drain lock for the fixture: %v %v", err, held)
+	}
+	defer held.Close()
+	out, err := RunTargeted(e, []string{"42"})
+	want := "run: another drain pass is running — wait for it to finish"
+	if err == nil || err.Error() != want {
+		t.Fatalf("want die %q, got err %v out:\n%s", want, err, out)
+	}
+}
