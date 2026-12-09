@@ -131,6 +131,191 @@ func Run(e *Env) (string, error) {
 	return b.String(), nil
 }
 
+// RunTargeted runs one drain session for the issue the operator
+// named — `factory queue run 42` — with the timer pass's label rule
+// lifted: any open issue no live child is working can be picked up
+// whatever labels it carries, and the session streams live to the
+// terminal the way a --verbose single-session pass does. It holds at
+// most one slot and refuses to start (exit 1, not the timer's silent
+// skip) when the lock, the checkout or the slot pool is busy — an
+// operator waiting at the keyboard learns immediately instead of
+// watching a pass silently pass by.
+// RunIssueArgError validates the targeted form of `queue run`: exactly
+// one bare issue number. RunTargeted calls it before any prereq check
+// and the dispatcher pre-validates with it, so a malformed argument
+// keeps the context line as the first thing on stdout.
+func RunIssueArgError(args []string) error {
+	if len(args) != 1 || !isPRNumber(args[0]) {
+		return ArgError("run", "run: expected one issue number")
+	}
+	return nil
+}
+
+func RunTargeted(e *Env, args []string) (string, error) {
+	if err := RunIssueArgError(args); err != nil {
+		return "", err
+	}
+	n := args[0]
+	if err := checkPrereqs(e); err != nil {
+		return "", err
+	}
+	MigrateLegacy(e)
+	repo, ok := RepoSlug(e)
+	if !ok {
+		return "", DieError{msg: "cannot determine the repo — set QUEUE_REPO=owner/repo"}
+	}
+
+	var b strings.Builder
+	var mu sync.Mutex
+	say := func(s string) {
+		mu.Lock()
+		defer mu.Unlock()
+		b.WriteString(s)
+		if e.Progress != nil {
+			_, _ = io.WriteString(e.Progress, s)
+		}
+	}
+
+	lock, err := acquireDrainLock(e)
+	if err != nil {
+		return "", err
+	}
+	if lock == nil {
+		return "", DieError{msg: "run: another drain pass is running — wait for it to finish"}
+	}
+	defer lock.Close()
+
+	out, synced := syncCheckout(e)
+	say(out)
+	if !synced {
+		return "", DieError{msg: "run: checkout not ready — sync the queue repo and try again"}
+	}
+	warnModelUnset(e, &b)
+	if e.Verbose {
+		say("queue: run pass: housekeeping — rebase the open queue PRs\n")
+	}
+	say(rebaseOpenPrs(e, repo))
+	if e.Verbose {
+		say("queue: run pass: housekeeping — reap stale claims\n")
+	}
+	say(reapStaleIssues(e, repo, "apply"))
+	if e.Verbose {
+		say("queue: run pass: housekeeping — prune orphan worktrees\n")
+	}
+	say(pruneOrphanWorktrees(e))
+
+	payload, err := ghFatal(e, "issue", "view", n, "--repo", repo,
+		"--json", "state,title,labels,body",
+		"--jq", `[.state, (.title // ""), ([.labels[].name] | join(",")), (.body // "")] | @tsv`)
+	if err != nil {
+		return b.String(), err
+	}
+	// Same @tsv normalization as resume: real `gh --jq` prints the
+	// string raw, the test stub's plain jq JSON-encodes it (quotes,
+	// literal \t/\n) — trim, unescape, then split.
+	p := strings.TrimPrefix(strings.TrimRight(payload, "\n"), "\"")
+	fields := strings.SplitN(tsvUnescape(strings.TrimSuffix(p, "\"")), "\t", 4)
+	if len(fields) < 4 {
+		return "", DieError{msg: fmt.Sprintf("run: issue #%s: gh returned no body", n)}
+	}
+	title, body := fields[1], tsvUnescape(fields[3])
+	labels := tsvUnescape(fields[2])
+	hasLabel := func(want string) bool {
+		for _, l := range strings.Split(labels, ",") {
+			if l == want {
+				return true
+			}
+		}
+		return false
+	}
+	// Real gh exports state as "OPEN"/"CLOSED"; fold the case — the
+	// message below would otherwise fire for every open issue.
+	if !strings.EqualFold(fields[0], "open") {
+		return b.String(), DieError{msg: fmt.Sprintf("run: issue #%s is %s — only an open issue can be run", n, fields[0])}
+	}
+	if hasLabel(e.Labels.Working) {
+		return b.String(), DieError{msg: fmt.Sprintf("run: issue #%s is labeled %s — a live child is working it", n, e.Labels.Working)}
+	}
+	if body == "" {
+		say(fmt.Sprintf("queue: issue #%s: body is empty — blocking for a human\n", n))
+		if err := blockIssue(e, repo, n, "the issue body is empty — fill in the template, then label it "+e.Labels.Ready+" again.", ""); err != nil {
+			return b.String(), err
+		}
+		return b.String(), DieError{msg: fmt.Sprintf("run: issue #%s has an empty body — it is blocked for a human", n)}
+	}
+
+	if err := ensureOpenCodeDirs(e); err != nil {
+		return b.String(), DieError{msg: err.Error()}
+	}
+	taker := &slotTaker{e: e, max: drainSlotMax(e), busy: map[int]bool{}}
+	slot, idx, err := taker.take()
+	if err != nil {
+		return b.String(), err
+	}
+	if slot == nil {
+		return b.String(), DieError{msg: "run: no free slot — another session holds the pool; retry once it finishes"}
+	}
+
+	say(fmt.Sprintf("queue: draining issue #%s\n", n))
+	if err := claimIssue(e, repo, n); err != nil {
+		slot.Close()
+		return b.String(), err
+	}
+	dir := e.slotWorktreePath(idx)
+	if err := worktreeAdd(e, dir, "refs/remotes/origin/"+e.EffectiveDefaultBranch()); err != nil {
+		slot.Close()
+		var dirty *dirtyWorktreeError
+		if errors.As(err, &dirty) {
+			dirty.snapshot = snapshotDirtyWorktree(e, dir, n)
+			note := dirtyWorkingTreeHint(dir, dirty.status)
+			if dirty.snapshot != "" {
+				note += "\nA snapshot of the uncommitted work was saved to " + dirty.snapshot + "."
+			}
+			if err := blockIssue(e, repo, n, dirty.Error(), note); err != nil {
+				return b.String(), err
+			}
+			if dirty.snapshot != "" {
+				say(fmt.Sprintf("queue: issue #%s blocked: %v — snapshot %s\n", n, dirty, dirty.snapshot))
+			} else {
+				say(fmt.Sprintf("queue: issue #%s blocked: %v\n", n, dirty))
+			}
+			return b.String(), DieError{msg: fmt.Sprintf("run: issue #%s is blocked for a human — the worktree was dirty", n)}
+		}
+		reason := fmt.Sprintf("queue drainer could not set up the worktree %s — %v", dir, stderrOf(err))
+		if err := blockIssue(e, repo, n, reason, ""); err != nil {
+			return b.String(), err
+		}
+		say(fmt.Sprintf("queue: issue #%s blocked: worktree setup failed — %v\n", n, err))
+		return b.String(), DieError{msg: fmt.Sprintf("run: issue #%s is blocked for a human — worktree setup failed: %v", n, stderrOf(err))}
+	}
+	if err := os.MkdirAll(e.LogDir, 0o755); err != nil {
+		slot.Close()
+		return b.String(), DieError{msg: err.Error()}
+	}
+	stamp := time.Now().Format("20060102-150405")
+	logFile := filepath.Join(e.LogDir, fmt.Sprintf("issue-%s-%s.log", n, stamp))
+	if e.Verbose {
+		say(fmt.Sprintf("queue: run pass: issue #%s claimed — slot %d · worktree %s · log %s\n", n, idx, dir, logFile))
+	}
+
+	lock.Close()
+	var stream io.Writer = os.Stdout
+	if e.Progress != nil {
+		stream = e.Progress
+	}
+	task := &drainTask{
+		slot:    slot,
+		slotIdx: idx,
+		dir:     dir,
+		n:       n,
+		title:   sessionTitle(e, n, title),
+		prompt:  buildPrompt(e, repo, n, body, stamp),
+		stamp:   stamp,
+		logFile: logFile,
+	}
+	return b.String(), runDrainTask(e, repo, task, EffectiveTimeout(e), say, stream)
+}
+
 // sessionStream is the terminal sink for a launched session's live
 // stdout/stderr, or nil when the session is log-only: only a --verbose
 // run with exactly one session in the pass streams — parallel sessions

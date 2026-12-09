@@ -68,8 +68,8 @@ func TestArgErrorFormat(t *testing.T) {
 		msg  string
 		want string
 	}{
-		{"run", "run takes no arguments",
-			"run takes no arguments\nusage: factory queue run"},
+		{"run", "run: expected one issue number",
+			"run: expected one issue number\nusage: factory queue run [<issue>]"},
 		{"show", "show: expected an issue number",
 			"show: expected an issue number\nusage: factory queue show <issue-number>"},
 		{"logs", "logs takes a single issue number",

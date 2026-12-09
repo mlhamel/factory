@@ -32,7 +32,7 @@
 # @cmd:setup-end
 
 # @cmd:run-begin
-# usage: factory queue run
+# usage: factory queue run [<issue>]
 #
 # One drain pass: takes the oldest `agent-ready` issue, claims it
 # (`agent-working`), and launches one headless `opencode run` session
@@ -40,14 +40,20 @@
 # QUEUE_TIMEOUT_SECONDS. A pass also rebases open agent-done
 # queue PRs onto master and reaps stuck claims. This is what the
 # systemd timer runs.
-# arguments: rejected — any argument is refused
+# With an issue number the pass targets that one issue instead: any
+# open issue no agent is working (whatever its labels), the session
+# streams live to the terminal without --verbose, and exactly one slot
+# is used — the command dies (exit 1) rather than silently skipping
+# when the drain lock or the slot pool is busy.
+# arguments: rejected — one issue number at most; anything else is refused
 # flags: --repo owner/repo --dir path — point at another repo or
 #   checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR
 #   overrides)
 # verbose: --verbose — trace the pass (housekeeping, slot/worktree/log
 #   claim, review checks, skip reasons) and, when the pass launches
 #   exactly one agent session, stream its output live as it runs;
-#   plain output is unchanged without it
+#   plain output is unchanged without it; a targeted `run <issue>`
+#   streams its one session live whatever the flag
 # env: QUEUE_REPO, QUEUE_REPO_DIR, QUEUE_TIMEOUT_SECONDS,
 #   QUEUE_MODEL, QUEUE_LOCK_FILE, QUEUE_LOG_DIR,
 #   QUEUE_GH_APP_TOKEN

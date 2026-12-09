@@ -37,16 +37,17 @@ func TestRunQueueUnknownVerbHelpIsTopUsage(t *testing.T) {
 
 func TestRunQueueZeroArgVerbsRejectExtras(t *testing.T) {
 	cases := []struct {
-		cmd  string
-		argv string
+		cmd     string
+		argv    string
+		wantMsg string
 	}{
-		{"run", "run no such thing"},
-		{"respond-status", "respond-status extras"},
+		{"run", "run no such thing", "run: expected one issue number"},
+		{"respond-status", "respond-status extras", "respond-status takes no arguments"},
 	}
 	for _, c := range cases {
 		argv := append([]string{"queue"}, strings.Fields(c.argv)...)
 		out, errMsg, code := Run(argv, "factory", &queue.Env{})
-		want := "queue: " + c.cmd + " takes no arguments\n" + queue.CommandUsage(c.cmd) + "\n"
+		want := "queue: " + c.wantMsg + "\n" + queue.CommandUsage(c.cmd) + "\n"
 		if code != 1 || out != ctxLine("") || errMsg != want {
 			t.Fatalf("%s: want exit 1 stderr %q stdout %q, got code %d stderr %q stdout %q",
 				c.argv, want, ctxLine(""), code, errMsg, out)

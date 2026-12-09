@@ -277,14 +277,22 @@ func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
 		return tag + out, "", 0
 	case "run":
 		if len(rest) > 0 {
-			return tag, dieStderr(queue.ArgError("run", "run takes no arguments")), 1
+			if err := queue.RunIssueArgError(rest); err != nil {
+				return tag, dieStderr(err), 1
+			}
 		}
 		live := e.Progress == nil
 		if live {
 			e.Progress = os.Stdout
 		}
 		fmt.Fprint(e.Progress, tag)
-		out, err := queue.Run(e)
+		var out string
+		var err error
+		if len(rest) > 0 {
+			out, err = queue.RunTargeted(e, rest)
+		} else {
+			out, err = queue.Run(e)
+		}
 		if err != nil {
 			return "", dieStderr(err), 1
 		}
