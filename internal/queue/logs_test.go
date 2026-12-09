@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -13,9 +14,12 @@ import (
 func TestLogsExactForIssue(t *testing.T) {
 	logDir := t.TempDir()
 	path := writeLogFile(t, logDir, "issue-41-20261130-101500.log", time.Time{})
-	line, file, err := Logs(&Env{LogDir: logDir}, []string{"41"})
+	line, file, raw, err := Logs(&Env{LogDir: logDir}, []string{"41"})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if raw != "" {
+		t.Fatalf("raw: want empty (no --raw), got %q", raw)
 	}
 	if file != path {
 		t.Fatalf("file: want %q, got %q", path, file)
@@ -31,7 +35,7 @@ func TestLogsNewestByStampTieKeepsFirst(t *testing.T) {
 	writeLogFile(t, logDir, "issue-40-20261129-090000.log", time.Now())
 	writeLogFile(t, logDir, "issue-41-20261130-101500.log", time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC))
 	writeLogFile(t, logDir, "issue-42-20261130-101500.log", time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC))
-	line, file, err := Logs(&Env{LogDir: logDir}, nil)
+	line, file, _, err := Logs(&Env{LogDir: logDir}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,11 +51,11 @@ func TestLogsNewestByStampTieKeepsFirst(t *testing.T) {
 
 func TestLogsNonNumericDies(t *testing.T) {
 	for _, arg := range []string{"12a", "-1"} {
-		line, file, err := Logs(&Env{LogDir: t.TempDir()}, []string{arg})
-		if line != "" || file != "" || err == nil {
-			t.Fatalf("%q: want die, got (%q, %q, %v)", arg, line, file, err)
+		line, file, raw, err := Logs(&Env{LogDir: t.TempDir()}, []string{arg})
+		if line != "" || file != "" || raw != "" || err == nil {
+			t.Fatalf("%q: want die, got (%q, %q, %q, %v)", arg, line, file, raw, err)
 		}
-		want := fmt.Sprintf("issue number must be numeric (got %s)\nusage: factory queue logs [issue-number]", arg)
+		want := fmt.Sprintf("issue number must be numeric (got %s)\nusage: factory queue logs [issue-number] [--raw]", arg)
 		if err.Error() != want {
 			t.Fatalf("%q: error:\nwant: %q\ngot:  %q", arg, want, err.Error())
 		}
@@ -60,11 +64,11 @@ func TestLogsNonNumericDies(t *testing.T) {
 
 func TestLogsMissingDie(t *testing.T) {
 	empty := t.TempDir()
-	_, _, err := Logs(&Env{LogDir: empty}, []string{"41"})
+	_, _, _, err := Logs(&Env{LogDir: empty}, []string{"41"})
 	if err == nil || err.Error() != "no log file for issue #41" {
 		t.Fatalf("per-issue: want die, got err %v", err)
 	}
-	_, _, err = Logs(&Env{LogDir: empty}, nil)
+	_, _, _, err = Logs(&Env{LogDir: empty}, nil)
 	if err == nil || err.Error() != "no session logs yet in "+empty {
 		t.Fatalf("overall: want die, got err %v", err)
 	}
@@ -78,7 +82,7 @@ func TestFollowOutStreamsFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out, errOut bytes.Buffer
-	if code := FollowOut(&out, &errOut, f); code != 0 {
+	if code := FollowOut(&out, &errOut, f, false); code != 0 {
 		t.Fatalf("exit code: want 0, got %d", code)
 	}
 	if out.String() != "hello\nworld\n" {
@@ -93,7 +97,7 @@ func TestFollowOutExitCodePassthrough(t *testing.T) {
 	bin := stubPath(t)
 	stubTailExit(t, bin, "3")
 	var out, errOut bytes.Buffer
-	if code := FollowOut(&out, &errOut, filepath.Join(t.TempDir(), "any.log")); code != 3 {
+	if code := FollowOut(&out, &errOut, filepath.Join(t.TempDir(), "any.log"), false); code != 3 {
 		t.Fatalf("exit code: want 3, got %d", code)
 	}
 }
@@ -102,7 +106,7 @@ func TestFollowOutReportsSignal(t *testing.T) {
 	bin := stubPath(t)
 	stubTailSignal(t, bin)
 	var out, errOut bytes.Buffer
-	if code := FollowOut(&out, &errOut, filepath.Join(t.TempDir(), "any.log")); code != 143 {
+	if code := FollowOut(&out, &errOut, filepath.Join(t.TempDir(), "any.log"), false); code != 143 {
 		t.Fatalf("exit code: want 143 (128+SIGTERM), got %d", code)
 	}
 }
@@ -118,7 +122,7 @@ func TestFollowOutParentSurvivesSignal(t *testing.T) {
 	done := make(chan int, 1)
 	go func() {
 		var out, errOut bytes.Buffer
-		done <- FollowOut(&out, &errOut, f)
+		done <- FollowOut(&out, &errOut, f, false)
 	}()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
@@ -146,7 +150,73 @@ func TestFollowOutParentSurvivesSignal(t *testing.T) {
 func TestFollowOutMissingTail(t *testing.T) {
 	stubPath(t)
 	var out, errOut bytes.Buffer
-	if code := FollowOut(&out, &errOut, filepath.Join(t.TempDir(), "any.log")); code != 127 {
+	if code := FollowOut(&out, &errOut, filepath.Join(t.TempDir(), "any.log"), false); code != 127 {
 		t.Fatalf("exit code: want 127 (tail not found), got %d", code)
+	}
+}
+
+func TestFollowOutRendersJSON(t *testing.T) {
+	bin := stubPath(t)
+	stubTail(t, bin)
+	f := filepath.Join(t.TempDir(), "issue-5-20261208-100000.log")
+	content := `{"type":"tool_use","timestamp":1765224900000,"part":{"type":"tool_use","tool":"bash","state":{"status":"error","input":{"command":"make test"},"output":"FAIL a.go:12"}}}` + "\n" +
+		"raw text line passes through\n" +
+		`{"type":"tool_use","timestamp":1765224900001,"part":{"tool":"bash` + "\n" +
+		`{"type":"text","timestamp":1765224900002,"part":{"type":"text","text":"hi"},"extra":{"unknown":true}}` + "\n" +
+		`{"body":"ok 12 - passed"}` + "\n"
+	if err := os.WriteFile(f, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	if code := FollowOut(&out, &errOut, f, false); code != 0 {
+		t.Fatalf("exit code: want 0, got %d", code)
+	}
+	if errOut.String() != "" {
+		t.Fatalf("stderr: want empty, got %q", errOut.String())
+	}
+	stamp1 := time.UnixMilli(1765224900000).Format("15:04:05")
+	stamp2 := time.UnixMilli(1765224900002).Format("15:04:05")
+	want := stamp1 + " ERROR bash command=make test err=FAIL a.go:12\n" +
+		"raw text line passes through\n" +
+		`{"type":"tool_use","timestamp":1765224900001,"part":{"tool":"bash` + "\n" +
+		stamp2 + " INFO hi\n" +
+		`{"body":"ok 12 - passed"}` + "\n"
+	if got := out.String(); got != want {
+		t.Fatalf("rendered stdout:\nwant: %q\ngot:  %q", want, got)
+	}
+	if strings.Contains(want, "\x1b[") {
+		t.Fatal("piped render must not contain ANSI")
+	}
+}
+
+func TestFollowOutRawSkipsRender(t *testing.T) {
+	bin := stubPath(t)
+	stubTail(t, bin)
+	f := filepath.Join(t.TempDir(), "issue-5-20261208-100100.log")
+	line := `{"type":"text","timestamp":1765224900000,"part":{"type":"text","text":"hi"}}` + "\n"
+	if err := os.WriteFile(f, []byte(line), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	if code := FollowOut(&out, &errOut, f, true); code != 0 {
+		t.Fatalf("exit code: want 0, got %d", code)
+	}
+	if got := out.String(); got != line {
+		t.Fatalf("--raw stdout:\nwant: %q\ngot:  %q", line, got)
+	}
+}
+
+func TestLogsRawFlag(t *testing.T) {
+	logDir := t.TempDir()
+	path := writeLogFile(t, logDir, "issue-41-20261130-101500.log", time.Time{})
+	_, file, raw, err := Logs(&Env{LogDir: logDir}, []string{"41", "--raw"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw != "--raw" {
+		t.Fatalf("raw: want %q, got %q", "--raw", raw)
+	}
+	if file != path {
+		t.Fatalf("file: want %q, got %q", path, file)
 	}
 }

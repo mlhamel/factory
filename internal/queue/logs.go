@@ -14,10 +14,20 @@ import (
 
 const tailingLineFormat = "queue: tailing %s (Ctrl-C to stop)\n"
 
-func Logs(e *Env, args []string) (string, string, error) {
+func Logs(e *Env, args []string) (string, string, string, error) {
+	raw := ""
+	rest := make([]string, 0, len(args))
+	for _, a := range args {
+		if a == "--raw" {
+			raw = "--raw"
+			continue
+		}
+		rest = append(rest, a)
+	}
+	args = rest
 	n := ""
 	if len(args) > 1 {
-		return "", "", ArgError("logs", "logs takes a single issue number")
+		return "", "", "", ArgError("logs", "logs takes a single issue number")
 	}
 	if len(args) == 1 {
 		n = args[0]
@@ -26,7 +36,7 @@ func Logs(e *Env, args []string) (string, string, error) {
 	case n == "":
 	case isAllDigits(n):
 	default:
-		return "", "", ArgError("logs", fmt.Sprintf("issue number must be numeric (got %s)", n))
+		return "", "", "", ArgError("logs", fmt.Sprintf("issue number must be numeric (got %s)", n))
 	}
 	file := newestLogAny(e)
 	if n != "" {
@@ -34,11 +44,11 @@ func Logs(e *Env, args []string) (string, string, error) {
 	}
 	if file == "" {
 		if n != "" {
-			return "", "", DieError{msg: fmt.Sprintf("no log file for issue #%s", n)}
+			return "", "", "", DieError{msg: fmt.Sprintf("no log file for issue #%s", n)}
 		}
-		return "", "", DieError{msg: fmt.Sprintf("no session logs yet in %s", e.LogDir)}
+		return "", "", "", DieError{msg: fmt.Sprintf("no session logs yet in %s", e.LogDir)}
 	}
-	return fmt.Sprintf(tailingLineFormat, file), file, nil
+	return fmt.Sprintf(tailingLineFormat, file), file, raw, nil
 }
 
 func newestLogAny(e *Env) string {
@@ -82,13 +92,13 @@ func newestSessionLog(e *Env) string {
 	return best
 }
 
-func FollowOut(stdout, stderr io.Writer, file string) int {
+func FollowOut(stdout, stderr io.Writer, file string, raw bool) int {
 	bin, err := exec.LookPath("tail")
 	if err != nil {
 		return 127
 	}
 	cmd := exec.Command(bin, "-f", file)
-	sink := colorizedLogSink(stdout)
+	sink := colorizedLogSink(stdout, !raw)
 	cmd.Stdout = sink
 	cmd.Stderr = stderr
 	sigs := make(chan os.Signal, 1)

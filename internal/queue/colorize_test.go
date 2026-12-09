@@ -100,7 +100,7 @@ func TestLogColorWriter(t *testing.T) {
 
 func TestLogColorWriterPassthrough(t *testing.T) {
 	var buf bytes.Buffer
-	sink := colorizedLogSink(&buf)
+	sink := colorizedLogSink(&buf, false)
 	if _, ok := sink.(*logColorWriter); ok {
 		t.Fatal("non-TTY writer must not wrap")
 	}
@@ -152,7 +152,7 @@ func TestFollowOutStreamsColored(t *testing.T) {
 	fullHUD(t)
 	var buf lockedBuffer
 	codeCh := make(chan int, 1)
-	go func() { codeCh <- FollowOut(&buf, io.Discard, file) }()
+	go func() { codeCh <- FollowOut(&buf, io.Discard, file, false) }()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		if strings.Contains(buf.String(), "plain") {
@@ -181,5 +181,70 @@ func TestFollowOutStreamsColored(t *testing.T) {
 	}
 	if !strings.Contains(out, "plain") {
 		t.Fatalf("uncolored line lost: %q", out)
+	}
+}
+
+func TestColorizeLogLineRendered(t *testing.T) {
+	full := fullHUD(t)
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"info head stays dim, body plain", "12:34:56 INFO step start",
+			paletteDim + "12:34:56 INFO" + paletteReset + " step start"},
+		{"info head blocks content rules", "12:34:56 INFO step finish reason=error-retry",
+			paletteDim + "12:34:56 INFO" + paletteReset + " step finish reason=error-retry"},
+		{"error token and body go brique despite pass words", "12:34:56 ERROR bash command=make test err=stop passed",
+			paletteDim + "12:34:56" + paletteReset + " " + paletteErr + "ERROR" + paletteReset + paletteErr + " bash command=make test err=stop passed" + paletteReset},
+		{"blank stamp renders dim", "--:--:-- INFO job=shell:x",
+			paletteDim + "--:--:-- INFO" + paletteReset + " job=shell:x"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := colorizeLogLine(tc.in, full); got != tc.want {
+				t.Fatalf("want %q\ngot:  %q", tc.want, got)
+			}
+		})
+	}
+}
+
+func TestLogColorWriterStreamRendered(t *testing.T) {
+	full := fullHUD(t)
+	var buf bytes.Buffer
+	w := &logColorWriter{dst: &buf, p: full, render: true}
+	stamp := time.UnixMilli(1765224900000).Format("15:04:05")
+	if _, err := w.Write([]byte(`{"type":"background_wait","timestamp":1765224900000,"jobs":[{"id":"j1","kind":"shell","title":"make bench"}]}` + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte(`{"type":"text","timestamp":1,"part":{"type":"text","text":"before\nerror: line2"}}` + "\ntruncated trailing")); err != nil {
+		t.Fatal(err)
+	}
+	w.Flush()
+	want := paletteDim + stamp + " INFO" + paletteReset + " job=shell:make bench\n" +
+		paletteDim + time.UnixMilli(1).Format("15:04:05") + " INFO" + paletteReset + " before\n" +
+		paletteErr + "error: line2" + paletteReset + "\n" +
+		"truncated trailing"
+	if got := buf.String(); got != want {
+		t.Fatalf("streamed render:\nwant: %q\ngot:  %q", want, got)
+	}
+}
+
+func TestLogSinkRenderOnPipe(t *testing.T) {
+	var buf bytes.Buffer
+	sink := colorizedLogSink(&buf, true)
+	if _, ok := sink.(*logColorWriter); !ok {
+		t.Fatal("rendering sink must wrap even a zero palette — rendering is a reading aid, not color")
+	}
+	line := `{"type":"text","timestamp":1765224900000,"part":{"type":"text","text":"hi"}}` + "\nplain passthrough\n"
+	if _, err := sink.Write([]byte(line)); err != nil {
+		t.Fatal(err)
+	}
+	want := time.UnixMilli(1765224900000).Format("15:04:05") + " INFO hi\nplain passthrough\n"
+	if strings.Contains(want, "\x1b[") {
+		t.Fatal("piped render must not contain ANSI")
+	}
+	if got := buf.String(); got != want {
+		t.Fatalf("piped render:\nwant: %q\ngot:  %q", want, got)
 	}
 }

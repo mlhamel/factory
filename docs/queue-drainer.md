@@ -374,6 +374,43 @@ needed.
 `list`/`view` on the issue work the same way:
 `gh-app-token gh issue artifact list <N> --repo mlhamel/factory`.
 
+The log file's format is one JSON object per line, written by the
+session producer (pinned from real producer output 2026-12-08):
+
+```json
+{"type": "step_start", "timestamp": 1765224900000,
+ "sessionID": "ses_2ca5cb…", "part": {"id": "part_1",
+ "type": "step_start"}}
+{"type": "text", "timestamp": 1765224901000, "sessionID": "ses_…",
+ "part": {"type": "text", "text": "Reading the issue…"}}
+{"type": "tool_use", "timestamp": 1765224902000, "sessionID": "ses_…",
+ "part": {"type": "tool_use", "tool": "bash", "id": "part_2",
+  "state": {"status": "completed",
+            "input": {"command": "make test", "description": "…"},
+            "output": "ok 12 - …", "title": "Bash"}}}
+{"type": "step_finish", "timestamp": 1765224990000, "sessionID": "ses_…",
+ "part": {"type": "step_finish", "reason": "tool-calls",
+          "cost": 0.042,
+          "tokens": {"input": 12000, "output": 800, "reasoning": 200,
+                     "cache": {…}}}}
+{"type": "background_wait", "timestamp": 1765225000000,
+ "sessionID": "ses_…",
+ "jobs": [{"id": "job-1", "kind": "factory", "title": "run 41"}]}
+```
+
+`type` selects the event; `timestamp` is a millisecond epoch;
+`sessionID` and `part.id` are informational. `part` is
+`text`-shaped for text, `tool`-shaped for tool_use (its
+`state.input` carries the invocation, `state.output` the result,
+`state.status` `completed` or `error`), and totals-shaped for
+step_finish; `background_wait` instead carries a top-level `jobs`
+array. Tool echoes the session replays back — lines like
+`{"body": …}` with no top-level `type` — are interleaved and stay
+opaque. `factory queue logs` renders the known events
+(`HH:MM:SS LEVEL message (key=value …)`); `--raw` shows these lines
+verbatim. The level is derived at render time: a tool_use whose
+`state.status` is `error` is ERROR, everything else INFO.
+
 A failed or PR-less session that leaves uncommitted work in its slot
 gets a second artifact: name `WIP snapshot <YYYYMMDD-HHMMSS>` (same
 stamp as the log file), body = a two-line header (what was salvaged,
@@ -643,8 +680,9 @@ you can see where every issue stands without leaving the terminal:
 
 ```bash
 factory queue list            # one row per issue: working, done, broken
-factory queue logs            # tail -f the newest session log
+factory queue logs            # tail -f the newest session log, rendered
 factory queue logs 12         # tail -f the newest log of one issue
+factory queue logs 12 --raw   # the same stream, original JSON lines
 factory queue show 12         # one issue: labels, PR, log tail, timestamps
 ```
 
@@ -659,16 +697,31 @@ Timestamps render as UTC `YYYY-MM-DD HH:MM`; anything the drainer
 cannot determine prints `unknown`.
 
 The log display paths share one colorizer. `logs` streams and `show`
-reprints its last 15 lines through the same rules: pass lines (`PASS`,
-`passed`, `✓`, a word-boundary `ok`) go green, warnings amber, errors
-(`error`, `FAIL`, `failed`, `✗`) red, diff lines tinted (`+` green,
-`-` red, `@@` dim), and a leading timestamp dims while the rest of its
-line keeps its own color — so a `130 passed, 0 failed` summary stays
-green while `10 failed` goes red. Coloring happens only at display
-time: the log file on disk and the Issue Artifact upload stay plain.
-It switches off with the rest of the color output — a pipe, a
-non-terminal, or `NO_COLOR` set — and `logs` keeps flushing per line,
-so the stream stays live while you follow it.
+reprints its last 15 lines through the same rules. Rendering happens
+first: the JSON lines the drainer's session producer writes for known
+events (`step_start`, `text`, `tool_use`, `step_finish`,
+`background_wait`, schema below) read as
+`HH:MM:SS LEVEL message (key=value …)` — the tool's `command` or
+`path` as the hint, the step-finish `reason`/`tokens`/`cost` totals,
+one `job=kind:title` line per background job. Anything that is not a
+known event — plain text, truncated JSON, tool echoes without a
+`type` — passes through unchanged, so a torn, mid-stream trailing line
+appears raw and is only rendered once `tail` delivers its remainder.
+The default is rendered; `--raw` shows the original JSON lines.
+Coloring then applies to both shapes: pass lines (`PASS`, `passed`,
+`✓`, a word-boundary `ok`) go green, warnings amber, errors (`ERROR`
+level, `error`, `FAIL`, `failed`, `✗`) red, diff lines tinted
+(`+` green, `-` red, `@@` dim), and a leading timestamp dims while the
+rest of its line keeps its own color — so a `130 passed, 0 failed`
+summary stays green while `10 failed` goes red, and a rendered
+`ERROR` line keeps its red even when the message text mentions
+"passed". Coloring happens only at display time: the log file on
+disk and the Issue Artifact upload stay plain. Rendering is a
+reading aid, not color: it stays on for a
+pipe (without ANSI there), while coloring switches off with the rest
+of the color output — a pipe, a non-terminal, or `NO_COLOR` set — and
+`logs` keeps flushing per line, so the stream stays live while you
+follow it.
 
 The `factory queue …` commands are one-shot; to keep a
 report on screen, `status`, `list`

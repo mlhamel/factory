@@ -245,9 +245,12 @@ func TestRunLogsFollowOverrideStreams(t *testing.T) {
 		t.Fatal(err)
 	}
 	tailLine := ctxLine("") + "queue: tailing " + path + " (Ctrl-C to stop)\n"
-	follow = func(line, file string) int {
+	follow = func(line, file string, raw bool) int {
 		if line != tailLine || file != path {
 			t.Errorf("follow got line %q file %q", line, file)
+		}
+		if raw {
+			t.Error("follow got raw=true — default `logs` renders")
 		}
 		return 9
 	}
@@ -257,6 +260,24 @@ func TestRunLogsFollowOverrideStreams(t *testing.T) {
 	}
 	if errMsg != "" {
 		t.Fatalf("stderr: want empty, got %q", errMsg)
+	}
+}
+
+func TestRunLogsRawFlagPassthrough(t *testing.T) {
+	orig := follow
+	defer func() { follow = orig }()
+	logDir := t.TempDir()
+	path := filepath.Join(logDir, "issue-7-20261130-101500.log")
+	if err := os.WriteFile(path, []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var sawRaw bool
+	follow = func(_, _ string, raw bool) int {
+		sawRaw = raw
+		return 0
+	}
+	if _, errMsg, code := Run([]string{"queue", "logs", "7", "--raw"}, "factory", &queue.Env{LogDir: logDir}); code != 0 || errMsg != "" || !sawRaw {
+		t.Fatalf("logs 7 --raw: want code 0 empty stderr raw=true, got code %d stderr %q raw=%v", code, errMsg, sawRaw)
 	}
 }
 
