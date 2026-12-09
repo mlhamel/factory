@@ -25,7 +25,15 @@ const topUsage = "usage: factory {setup|queue|triage|changelog} [-h|--help]\n" +
 	"try 'factory changelog aggregate' to fold changelog.d/ fragments into CHANGELOG.md\n"
 
 func dieStderr(err error) string {
-	return fmt.Sprintf("queue: %s\n", err.Error())
+	p := theme.For(os.Stderr)
+	lines := strings.Split(err.Error(), "\n")
+	for i, l := range lines {
+		if strings.HasPrefix(l, "usage: ") {
+			continue
+		}
+		lines[i] = theme.Alarm(p, l)
+	}
+	return "queue: " + strings.Join(lines, "\n") + "\n"
 }
 
 var follow = func(line, file string) int {
@@ -113,7 +121,9 @@ func runTriage(e *queue.Env, args []string, self string) (string, string, int) {
 		return e.ContextLine() + "\n", dieStderr(queue.ArgError("triage", err.Error())), 1
 	}
 	if flags.repo != "" || flags.dir != "" {
+		hud := e.HUD
 		e = queue.WithTarget(flags.repo, flags.dir)
+		e.HUD = hud
 	}
 	if e.ConfigErr != nil {
 		return "", dieStderr(e.ConfigErr), 1
@@ -157,22 +167,23 @@ func runChangelog(e *queue.Env, args []string, self string) (string, string, int
 		return changelogUsage(label), "", 0
 	}
 	if verb != "aggregate" {
-		return "", changelogUsage(label) + "changelog: unknown subcommand: " + verb + " (try '" + label + " aggregate')\n", 2
+		return "", changelogUsage(label) + theme.Alarm(e.HUD,
+			"changelog: unknown subcommand: "+verb+" (try '"+label+" aggregate')") + "\n", 2
 	}
 	if len(args) > 1 {
-		return "", "changelog: aggregate takes no arguments\n" + changelogUsage(label), 1
+		return "", theme.Alarm(e.HUD, "changelog: aggregate takes no arguments") + "\n" + changelogUsage(label), 1
 	}
 	res, err := foldRun()
 	out := ""
 	if res.Stdout != "" {
-		out = "changelog: " + res.Stdout
+		out = "changelog: " + theme.Done(e.HUD, res.Stdout)
 	}
 	msg := ""
 	for _, w := range res.Warnings {
-		msg += "changelog: " + w + "\n"
+		msg += "changelog: " + theme.Blocked(e.HUD, w) + "\n"
 	}
 	if err != nil {
-		return out, msg + "changelog: " + err.Error() + "\n", 1
+		return out, msg + "changelog: " + theme.Alarm(e.HUD, err.Error()) + "\n", 1
 	}
 	return out, msg, 0
 }

@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/mlhamel/factory/internal/queue"
+	"github.com/mlhamel/factory/internal/theme"
 )
 
 //go:embed templates/triage-caller.yml
@@ -47,21 +48,21 @@ func Install(e *queue.Env, rest []string) (string, error) {
 	}
 	var manual []string
 	appID, appKey := appCredentials()
-	say(fmt.Sprintf("triage: install for %s (default branch %s)\n", slug, branch))
+	say(theme.Dim(e.HUD, fmt.Sprintf("triage: install for %s (default branch %s)", slug, branch)) + "\n")
 	seedCaller(e, slug, branch, say, &manual)
 	seedSecret(e, slug, say, &manual, "FACTORY_GITHUB_APP_ID", "GITHUB_APP_ID env or ~/.config/openhands/github-app.conf", appID)
 	seedSecret(e, slug, say, &manual, "FACTORY_GITHUB_APP_KEY", "GITHUB_APP_KEY env or ~/.config/openhands/github-app.pem", appKey)
 	seedSecret(e, slug, say, &manual, "OLLAMA_API_KEY", "OLLAMA_API_KEY env", os.Getenv("OLLAMA_API_KEY"))
 	seedModel(e, slug, say, &manual)
 	if len(manual) == 0 {
-		say(fmt.Sprintf("next: gh workflow run triage --repo %s --ref %s\n", slug, branch))
+		say(theme.Dim(e.HUD, fmt.Sprintf("next: gh workflow run triage --repo %s --ref %s", slug, branch)) + "\n")
 		return b.String(), nil
 	}
-	say(fmt.Sprintf("\nmanual steps for %s — the GitHub App token cannot write workflow files or repo secrets:\n", slug))
+	say("\n" + theme.Dim(e.HUD, fmt.Sprintf("manual steps for %s — the GitHub App token cannot write workflow files or repo secrets:", slug)) + "\n")
 	for _, step := range manual {
-		say("  " + step + "\n")
+		say(theme.Dim(e.HUD, "  "+step) + "\n")
 	}
-	say(fmt.Sprintf("then: gh workflow run triage --repo %s --ref %s\n", slug, branch))
+	say(theme.Dim(e.HUD, fmt.Sprintf("then: gh workflow run triage --repo %s --ref %s", slug, branch)) + "\n")
 	return b.String(), nil
 }
 
@@ -110,13 +111,13 @@ func fetchCaller(e *queue.Env, repo string) (sha string, body []byte, found bool
 func seedCaller(e *queue.Env, repo, branch string, say func(string), manual *[]string) {
 	sha, current, found, err := fetchCaller(e, repo)
 	if err != nil {
-		say(fmt.Sprintf("caller %s: unreadable — see the manual steps\n", callerPath))
+		say(theme.Blocked(e.HUD, fmt.Sprintf("caller %s: unreadable — see the manual steps", callerPath)) + "\n")
 		*manual = append(*manual, "inspect "+callerPath+" on "+repo+" (gh api could not read it: "+err.Error()+")")
 		*manual = append(*manual, callerManualStep(repo, branch))
 		return
 	}
 	if found && bytes.Equal(bytes.TrimRight(current, "\n"), bytes.TrimRight(triageCallerTemplate, "\n")) {
-		say(fmt.Sprintf("caller %s: already current\n", callerPath))
+		say(theme.Done(e.HUD, fmt.Sprintf("caller %s: already current", callerPath)) + "\n")
 		return
 	}
 	args := []string{
@@ -129,11 +130,11 @@ func seedCaller(e *queue.Env, repo, branch string, say func(string), manual *[]s
 		args = append(args, "-f", "sha="+sha)
 	}
 	if _, err := queue.GhApp(e, args...); err != nil {
-		say(fmt.Sprintf("caller %s: refused — see the manual steps\n", callerPath))
+		say(theme.Blocked(e.HUD, fmt.Sprintf("caller %s: refused — see the manual steps", callerPath)) + "\n")
 		*manual = append(*manual, callerManualStep(repo, branch))
 		return
 	}
-	say(fmt.Sprintf("caller %s: written on %s\n", callerPath, branch))
+	say(theme.Done(e.HUD, fmt.Sprintf("caller %s: written on %s", callerPath, branch)) + "\n")
 }
 
 func callerManualStep(repo, branch string) string {
@@ -143,29 +144,29 @@ func callerManualStep(repo, branch string) string {
 func seedSecret(e *queue.Env, repo string, say func(string), manual *[]string, name, source, value string) {
 	value = strings.TrimSpace(value)
 	if value == "" {
-		say(fmt.Sprintf("secret %s: source missing — see the manual steps\n", name))
+		say(theme.Blocked(e.HUD, fmt.Sprintf("secret %s: source missing — see the manual steps", name)) + "\n")
 		*manual = append(*manual, "gh secret set "+name+" --repo "+repo+" --body \"<"+source+">\"")
 		return
 	}
 	if _, err := queue.GhApp(e, "secret", "set", name, "--repo", repo, "--body", value); err != nil {
-		say(fmt.Sprintf("secret %s: refused — see the manual steps\n", name))
+		say(theme.Blocked(e.HUD, fmt.Sprintf("secret %s: refused — see the manual steps", name)) + "\n")
 		*manual = append(*manual, "gh secret set "+name+" --repo "+repo+" --body \"<"+source+">\"")
 		return
 	}
-	say(fmt.Sprintf("secret %s: set\n", name))
+	say(theme.Done(e.HUD, fmt.Sprintf("secret %s: set", name)) + "\n")
 }
 
 func seedModel(e *queue.Env, repo string, say func(string), manual *[]string) {
 	if e.Model == "" {
-		say("variable QUEUE_MODEL: skipped — no QUEUE_MODEL resolved, the reusable falls back to the opencode default\n")
+		say(theme.Dim(e.HUD, "variable QUEUE_MODEL: skipped — no QUEUE_MODEL resolved, the reusable falls back to the opencode default") + "\n")
 		return
 	}
 	if _, err := queue.GhApp(e, "variable", "set", "QUEUE_MODEL", "--repo", repo, "--body", e.Model); err != nil {
-		say("variable QUEUE_MODEL: refused — see the manual steps\n")
+		say(theme.Blocked(e.HUD, "variable QUEUE_MODEL: refused — see the manual steps") + "\n")
 		*manual = append(*manual, "gh variable set QUEUE_MODEL --repo "+repo+" --body \"<QUEUE_MODEL env>\"")
 		return
 	}
-	say("variable QUEUE_MODEL: set to " + e.Model + "\n")
+	say(theme.Done(e.HUD, "variable QUEUE_MODEL: set to "+e.Model) + "\n")
 }
 
 func appConf() string {

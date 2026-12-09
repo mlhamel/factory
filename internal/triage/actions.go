@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/mlhamel/factory/internal/queue"
+	"github.com/mlhamel/factory/internal/theme"
 )
 
 const triageWorkName = "triage-digest"
@@ -186,7 +187,7 @@ func applyTriageActions(e *queue.Env, repo string, actions []triageAction, pile 
 		}
 		applied = append(applied, line)
 		if e.Progress != nil {
-			_, _ = io.WriteString(e.Progress, "triage: applied "+line+"\n")
+			_, _ = io.WriteString(e.Progress, theme.Done(e.HUD, "triage: applied "+line)+"\n")
 		}
 	}
 	return applied, nil
@@ -378,7 +379,7 @@ func triageActionsSection(act bool, actions []triageAction, applied []string,
 	return b.String()
 }
 
-func triageWriteStepSummary(say func(string), markdown string) {
+func triageWriteStepSummary(e *queue.Env, say func(string), markdown string) {
 	p := os.Getenv("GITHUB_STEP_SUMMARY")
 	if p == "" || markdown == "" {
 		return
@@ -388,11 +389,11 @@ func triageWriteStepSummary(say func(string), markdown string) {
 	}
 	f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
-		say(fmt.Sprintf("triage: cannot write GITHUB_STEP_SUMMARY — %v\n", err))
+		say(theme.Blocked(e.HUD, fmt.Sprintf("triage: cannot write GITHUB_STEP_SUMMARY — %v", err)) + "\n")
 		return
 	}
 	defer f.Close()
 	if _, err := f.WriteString(markdown); err != nil {
-		say(fmt.Sprintf("triage: cannot write GITHUB_STEP_SUMMARY — %v\n", err))
+		say(theme.Blocked(e.HUD, fmt.Sprintf("triage: cannot write GITHUB_STEP_SUMMARY — %v", err)) + "\n")
 	}
 }
