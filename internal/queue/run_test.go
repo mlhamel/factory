@@ -422,40 +422,48 @@ func TestRunSlotRefillAfterBlock(t *testing.T) {
 	writeStubData(t, data, "rows-agent-ready", "42\n43\n44\n")
 	writeStubData(t, data, "body-43", `{"body":"Do the third thing."}`)
 	writeStubData(t, data, "body-44", `{"body":"Do the fourth thing."}`)
-	t.Setenv("STUB_OPENCODE_RC", "1")
+	// The pool claims 42 and 43 up front; both fail, staggered, so the
+	// first freed slot refills with #44 and the second stays silent.
+	stubBin(t, pathDir, "opencode", `for last in "$@"; do :; done
+n="$(printf '%s\n' "$last" | sed -En '/issue #[0-9]+/{s/.*issue #([0-9]+).*/\1/p;q;}')"
+if [ "$n" = "43" ]; then sleep 1 >/dev/null 2>&1; fi
+exit 1`)
 	e := drainEnv(t, pathDir)
 	out, err := Run(e)
 	if err != nil {
 		t.Fatalf("Run: %v\n%s", err, out)
 	}
+	if !containsWholeLine(out, "queue: no free slot — skipping new issue pickup until the next pass") {
+		t.Fatalf("the claim phase claims 42 and 43; #44 must wait, got:\n%s", out)
+	}
 	if !containsFragment(out, "queue: issue #42 failed: the agent session exited 1") {
 		t.Fatalf("want issue #42's failure line, got:\n%s", out)
 	}
-	if !containsFragment(out, "queue: slot 0 refilled — draining issue #43") {
-		t.Fatalf("want the freed slot refilled with issue #43, got:\n%s", out)
+	if !containsFragment(out, "queue: slot 0 refilled — draining issue #44") {
+		t.Fatalf("want the first freed slot refilled with issue #44, got:\n%s", out)
 	}
-	if !containsFragment(out, "queue: issue #43 failed: the agent session exited 1") {
+	if !containsFragment(out, "queue: issue #44 failed: the agent session exited 1") {
 		t.Fatalf("want the refilled task's failure line, got:\n%s", out)
 	}
-	if n := strings.Count(out, "refilled — draining issue"); n != 1 {
-		t.Fatalf("the refill cap must allow exactly one refill round, got %d:\n%s", n, out)
+	if !containsFragment(out, "queue: issue #43 failed: the agent session exited 1") {
+		t.Fatalf("want issue #43's failure line, got:\n%s", out)
 	}
-	if strings.Contains(out, "draining issue #44") {
-		t.Fatalf("the refill cap must stop before issue #44, got:\n%s", out)
+	if n := strings.Count(out, "refilled — draining issue"); n != 1 {
+		t.Fatalf("the refilled task must never earn another refill, got %d:\n%s", n, out)
 	}
 	gitLog, err := envLog(t, "GIT_STUB_LOG")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if adds := strings.Count(gitLog, "worktree add"); adds != 2 {
+	if adds := strings.Count(gitLog, "worktree add"); adds != 3 {
 		t.Fatalf("want one worktree per drained issue, git log:\n%s", gitLog)
 	}
 	claimed, err := envLog(t, "GH_STUB_CLAIMED")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if claimed != "42\n43\n" {
-		t.Fatalf("want issues 42 and 43 claimed and #44 never picked, got %q", claimed)
+	if claimed != "42\n43\n44\n" {
+		t.Fatalf("want issues 42, 43 and 44 claimed, got %q", claimed)
 	}
 }
 
@@ -465,10 +473,11 @@ func TestRunSlotRefillAfterCompletion(t *testing.T) {
 	writeStubData(t, data, "rows-agent-ready", "42\n43\n44\n")
 	writeStubData(t, data, "body-43", `{"body":"Do the third thing."}`)
 	writeStubData(t, data, "body-44", `{"body":"Do the fourth thing."}`)
-	// #42 completes (the Closes #42 PR opened), #43 fails — either way
-	// the slot freed and the refill ran once.
+	// #42 completes (the Closes #42 PR opened) while #43 is still
+	// failing a beat later: #42's freed slot refills with #44.
 	stubBin(t, pathDir, "opencode", `for last in "$@"; do :; done
 n="$(printf '%s\n' "$last" | sed -En '/issue #[0-9]+/{s/.*issue #([0-9]+).*/\1/p;q;}')"
+if [ "$n" = "43" ]; then sleep 1 >/dev/null 2>&1; fi
 if [ "$n" = "43" ]; then exit 1; fi
 exit 0`)
 	e := drainEnv(t, pathDir)
@@ -479,17 +488,17 @@ exit 0`)
 	if !containsWholeLine(out, "queue: issue #42 done: "+drainPRURL) {
 		t.Fatalf("want issue #42's done line, got:\n%s", out)
 	}
-	if !containsFragment(out, "queue: slot 0 refilled — draining issue #43") {
-		t.Fatalf("want the completed slot refilled with issue #43, got:\n%s", out)
+	if !containsFragment(out, "queue: slot 0 refilled — draining issue #44") {
+		t.Fatalf("want the completed slot refilled with issue #44, got:\n%s", out)
+	}
+	if !containsWholeLine(out, "queue: issue #44 done: "+drainPRURL) {
+		t.Fatalf("want the refilled task's done line, got:\n%s", out)
 	}
 	if !containsFragment(out, "queue: issue #43 failed: the agent session exited 1") {
-		t.Fatalf("want the refilled task's failure line, got:\n%s", out)
+		t.Fatalf("want issue #43's failure line, got:\n%s", out)
 	}
 	if n := strings.Count(out, "refilled — draining issue"); n != 1 {
-		t.Fatalf("the refill cap must allow exactly one refill round, got %d:\n%s", n, out)
-	}
-	if strings.Contains(out, "draining issue #44") {
-		t.Fatalf("the refill cap must stop before issue #44, got:\n%s", out)
+		t.Fatalf("the refilled task must never earn another refill, got %d:\n%s", n, out)
 	}
 	if n := strings.Count(out, "draining issue #42"); n != 1 {
 		t.Fatalf("the completed issue must never be re-picked, got %d:\n%s", n, out)
@@ -498,15 +507,15 @@ exit 0`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if adds := strings.Count(gitLog, "worktree add"); adds != 2 {
+	if adds := strings.Count(gitLog, "worktree add"); adds != 3 {
 		t.Fatalf("want one worktree per drained issue, git log:\n%s", gitLog)
 	}
 	claimed, err := envLog(t, "GH_STUB_CLAIMED")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if claimed != "42\n43\n" {
-		t.Fatalf("want issues 42 and 43 claimed once and #44 never picked, got %q", claimed)
+	if claimed != "42\n43\n44\n" {
+		t.Fatalf("want issues 42, 43 and 44 claimed once each, got %q", claimed)
 	}
 }
 
@@ -1625,7 +1634,10 @@ func TestRunTargetedNoFreeSlotDies(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(e.slotLockPath(0)), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// The pool is the whole maxParallel now: the targeted run dies only
+	// once every drain slot is held.
 	holdSlotLock(t, e, 0)
+	holdSlotLock(t, e, 1)
 	out, err := RunTargeted(e, []string{"42"})
 	want := "run: no free slot — another session holds the pool; retry once it finishes"
 	if err == nil || err.Error() != want {

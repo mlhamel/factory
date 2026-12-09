@@ -406,8 +406,10 @@ Built (PR `feat/queue drainer-2026-11-30`): a systemd timer on the PC
 runs `factory queue run` every 5 minutes. Each pass claims the
 oldest `agent-ready` issues into free slots (up to
 `QUEUE_MAX_PARALLEL`, default 2 — one task per slot, and `1`
-gives the old serial behavior; drain passes always leave one slot
-reserved for the signal responder), labels each `agent-working` with the
+gives the old serial behavior; the pool now belongs to the drain
+pass outright — the signal responder is a dedicated worker beside
+it with its own slot, so a full drain pool cannot block signals
+and vice versa), labels each `agent-working` with the
 pickup comment, and launches one headless `opencode run` session per
 slot in its own detached git worktree — the main checkout never
 leaves `master` — with a 1-hour timeout per session. The session

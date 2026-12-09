@@ -188,10 +188,13 @@ drift and prints the re-run hint instead.
    from the claim until the session's verify is done. A pass that
    launched a review session skips the pickup — one session launch
    per pass, the next tick picks the queue back up. Drain passes
-   claim only the first `QUEUE_MAX_PARALLEL - 1` slots; the highest
-   slot stays reserved for the respond signals, so a drain pass can
-   never occupy all the slots. At `QUEUE_MAX_PARALLEL=1` nothing is
-   reserved and the pass keeps the whole single slot.
+   claim all `QUEUE_MAX_PARALLEL` slots outright: the highest slot is
+   not held back for the responder. The responder is instead a
+   dedicated worker beside the pool — its own lock
+   (`queue-respond.lock`) and its own worktree `slot-respond`,
+   disjoint from the numbered drain slots (issue #557) — so the
+   total concurrent sessions are `QUEUE_MAX_PARALLEL` drain workers
+   plus the one responder.
 7. Pickup + claim per slot: the oldest `agent-ready` issue (by
    `createdAt`, capped at the 100 most recent — a longer queue is a
    triage problem) is claimed for each free slot, oldest first:
@@ -365,15 +368,16 @@ dirty slot is kept for a human, in the sweep as at claim time
   Issues are claimed oldest-first up to the cap, all under the
   pass lock, before any session starts; the end-of-pass refills
   take the slot's drain lock once more instead.
-- One slot always stays free for the respond signals (conflicts,
-  CI failures, new human reviews): drain passes claim at most
-  `QUEUE_MAX_PARALLEL - 1` slots and signal sessions take the
-  reserved highest slot first, falling back to a free drain slot.
-  At `QUEUE_MAX_PARALLEL=1` the reservation is off — the single
-  slot is shared, and a signal waits for the next pass. When a
-  signal has no free slot at all, the tick says which PR it held
-  back, so the line names the PR:
-  `queue: respond: no free slot for PR #N — the next pass retries`
+- The respond signals (conflicts, CI failures, new human reviews)
+  run on a dedicated responder worker, disjoint from the drain
+  pool: a drain pass filling every `QUEUE_MAX_PARALLEL` slot cannot
+  block a signal session, and a signal session cannot squeeze a
+  drain session (issue #557). The responder takes its own lock
+  (`queue-respond.lock`) and worktree (`slot-respond`); at most one
+  signal session runs at a time, and when the respond slot is
+  busy, the tick says which PR it held back, so the line names
+  the PR:
+  `queue: respond: the respond slot is busy — PR #N retries on the next pass`
 - Review sessions and resume sessions go through the same slots: a
   review pass takes one slot, runs its session in a worktree of the
   PR head branch (falling back to a detached checkout of
@@ -709,12 +713,17 @@ inactive)`; a missing timer or an unparseable calendar prints
   `queue: workers 1/2 busy (slot-0: #502, slot-1: free); max_parallel 2 — default`
   — busy slots name the session stamped on them (a review pass
   stamps `#12 (<signal kind>)`; a lock held without a stamp shows
-  plain `busy`), free slots show `free`, the highest slot shows
-  `reserved (respond)` — drain passes never take it (at
-  `max_parallel 1` nothing is reserved) — and a stale slot file
+  plain `busy`), free slots show `free`, and a stale slot file
   without a lock holder counts as neither. The total is the
   effective `max_parallel` with its source trailing:
   `QUEUE_MAX_PARALLEL`, `factory.toml` or `default`.
+- The respond worker reports on its own line, from its own lock
+  (the probe never touches the drain-slot locks):
+  `queue: respond worker: free — slot-respond` when idle,
+  `queue: respond worker: busy (review #9 (conflicts)) — slot-respond`
+  — the stamp is the session identity the responder writes under
+  its flock — and again a stale stamp without a live flock counts
+  free.
 - One line per open queue PR, sorted by number: `N new human
 comment(s), handled at the next pass` when comments arrived since
   `review-state.json`'s watermark, `caught up (last review session
@@ -964,7 +973,7 @@ from the file:
 
 | Key                     | Env override                  | Default                | Meaning                                                                                                   |
 | ----------------------- | ----------------------------- | ---------------------- | --------------------------------------------------------------------------------------------------------- |
-| `max_parallel`          | `QUEUE_MAX_PARALLEL`          | `2`                    | max agent sessions per drain pass (integer ≥ 1)                                                           |
+| `max_parallel`          | `QUEUE_MAX_PARALLEL`          | `2`                    | drain-slot pool size (integer ≥ 1); the responder is +1 beyond it                                         |
 | `model`                 | `QUEUE_MODEL`                 | (opencode default)     | `-m` passed to headless `opencode run`; quoted string                                                     |
 | `signals`               | `QUEUE_SIGNALS`               | `conflicts,ci,reviews` | respond tick order, quoted csv of those three tokens (a token may be dropped; unknown tokens are refused) |
 | `conflict_max_attempts` | `QUEUE_CONFLICT_MAX_ATTEMPTS` | `3`                    | conflict sessions one head sha may get (integer ≥ 1)                                                      |

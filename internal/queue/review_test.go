@@ -686,25 +686,18 @@ func TestReviewPassOnceUnstartableCheckout(t *testing.T) {
 	}
 }
 
-func TestReviewPassOnceRefusesDirtySlot(t *testing.T) {
+func TestReviewPassOnceRefusesDirtyRespondSlot(t *testing.T) {
 	e, data := reviewRunSetup(t)
-	e.MaxParallel = "1"
 	t.Setenv("GH_STUB_PR_NUMBERS", "99")
 	t.Setenv("GH_STUB_PR_HEAD", "feature-x")
 	writeStubData(t, data, "prcomments-99", reviewHumanPRComment99)
-	var marker string
-	for i := 0; i < 3; i++ {
-		dir := e.slotWorktreePath(i)
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		path := filepath.Join(dir, "wip-draft.txt")
-		if err := os.WriteFile(path, []byte("session WIP"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if i == 0 {
-			marker = path
-		}
+	dir := e.respondWorktreePath()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(dir, "wip-draft.txt")
+	if err := os.WriteFile(marker, []byte("session WIP"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	t.Setenv("GIT_STUB_STATUS_SLOT", "?? wip-draft.txt")
 	out, launched, err := reviewPassOnce(e, e.Repo, 3600)
@@ -714,7 +707,7 @@ func TestReviewPassOnceRefusesDirtySlot(t *testing.T) {
 	if launched {
 		t.Fatalf("a refused launch is not consumed, got out:\n%s", out)
 	}
-	if !containsWholeLine(out, "queue: review: slot worktree "+e.slotWorktreePath(0)+" holds uncommitted work — refusing to wipe it, skipping PR #99") {
+	if !containsWholeLine(out, "queue: review: slot worktree "+e.respondWorktreePath()+" holds uncommitted work — refusing to wipe it, skipping PR #99") {
 		t.Fatalf("the dirty-slot refusal is not reported, got:\n%s", out)
 	}
 	if !containsFragment(out, "queue: review: uncommitted-work snapshot: ") {

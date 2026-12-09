@@ -402,12 +402,12 @@ func systemctlUnitActive(unit string) bool {
 // RespondRestart restarts every running opencode-queue-respond@<slug>
 // service so a freshly installed factory binary takes effect without a
 // manual systemctl restart (issue #511). A unit is restarted only when
-// its queue is provably idle — the drain lock and every slot lock are
-// free — so a response session in flight is never killed; a busy queue
-// is skipped with a note and the watch loop swaps itself to the new
-// binary between ticks. The command never fails: systemd absent or
-// nothing running only prints a note and exits 0, so `make install`
-// can call it unconditionally.
+// its queue is provably idle — the drain lock, every slot lock and the
+// respond lock are free — so a response session in flight is never
+// killed; a busy queue is skipped with a note and the watch loop swaps
+// itself to the new binary between ticks. The command never fails:
+// systemd absent or nothing running only prints a note and exits 0, so
+// `make install` can call it unconditionally.
 func RespondRestart(e *Env) (string, string, error) {
 	if !lookPath("systemctl") {
 		return "queue respond: systemctl not found — no systemd, nothing to restart\n", "", nil
@@ -462,9 +462,10 @@ func respondUnitSlug(unit string) string {
 	return s
 }
 
-// guardRespondQueue takes the slug's drain lock and every slot lock
-// without ever blocking. Holding all of them spans the restart: a tick
-// claims only under the drain lock, sessions run one per slot lock, so
+// guardRespondQueue takes the slug's drain lock, every slot lock and
+// the respond lock without ever blocking. Holding all of them spans
+// the restart: a tick claims only under the drain lock, sessions run
+// one per slot lock, a response session one under the respond lock, so
 // with the locks held the loop can neither start nor drift into
 // starting a session while the service restarts underneath it.
 func guardRespondQueue(e *Env) ([]*os.File, error) {
@@ -494,6 +495,16 @@ func guardRespondQueue(e *Env) ([]*os.File, error) {
 		}
 		held = append(held, lock)
 	}
+	lock, err = e.acquireRespondLock()
+	if err != nil {
+		closeHeld()
+		return nil, err
+	}
+	if lock == nil {
+		closeHeld()
+		return nil, errQueueBusy
+	}
+	held = append(held, lock)
 	return held, nil
 }
 
