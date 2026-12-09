@@ -206,8 +206,11 @@ func TestRunParallelRefillAfterCompletion(t *testing.T) {
 	writeStubData(t, data, "body-45", `{"body":"Do the fifth thing."}`)
 	markers := filepath.Join(filepath.Dir(pathDir), "markers")
 	t.Setenv("STUB_MARKERS", markers)
-	// 42 completes fast, 43 completes a beat later: 42's slot refills
-	// with #45, 43's slot finds nothing left and stays silent.
+	// 42 and 44 complete fast, 43 completes a beat later: whichever
+	// fast slot reaches the claim first refills with #45, 43's slot
+	// finds nothing left and stays silent. Which fast slot wins is
+	// scheduling — don't pin the slot (same as
+	// TestRunParallelRefillAfterFailure).
 	stubBin(t, pathDir, "opencode", `for last in "$@"; do :; done
 n="$(printf '%s\n' "$last" | sed -En '/issue #[0-9]+/{s/.*issue #([0-9]+).*/\1/p;q;}')"
 echo "start $n $(pwd)" >> "$STUB_MARKERS"
@@ -223,8 +226,11 @@ exit ${STUB_OPENCODE_RC:-0}`)
 	if !containsWholeLine(out, "queue: no free slot — skipping new issue pickup until the next pass") {
 		t.Fatalf("the claim phase claims 42, 43 and 44; #45 must wait, got:\n%s", out)
 	}
-	if !containsFragment(out, "queue: slot 0 refilled — draining issue #45") {
-		t.Fatalf("want the first completed slot refilled with #45, got:\n%s", out)
+	if !containsFragment(out, "refilled — draining issue #45") {
+		t.Fatalf("want a fast completed slot refilled with #45, got:\n%s", out)
+	}
+	if containsFragment(out, "queue: slot 1 refilled") {
+		t.Fatalf("43 completes a beat later — its slot must not win the refill, got:\n%s", out)
 	}
 	if n := strings.Count(out, "refilled — draining issue"); n != 1 {
 		t.Fatalf("the second freed slot must stay silent with nothing left, got %d:\n%s", n, out)
