@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/mlhamel/factory/internal/queue"
+	"github.com/mlhamel/factory/internal/theme"
 )
 
 const TriageDigestMarker = "factory-triage-digest"
@@ -56,7 +57,7 @@ func pass(e *queue.Env, repo string, say func(string)) error {
 		return err
 	}
 	if len(pile) == 0 {
-		say("triage: no open " + e.Labels.Triage + " issues — nothing to digest\n")
+		say(theme.Done(e.HUD, "triage: no open "+e.Labels.Triage+" issues — nothing to digest") + "\n")
 		return nil
 	}
 
@@ -83,8 +84,8 @@ func pass(e *queue.Env, repo string, say func(string)) error {
 		title = e.Slug + " triage digest"
 	}
 	prompt := buildTriagePrompt(e, repo, digest, pile, now, work)
-	say(fmt.Sprintf("triage: digest over %d %s issues — session log: %s\n",
-		len(pile), e.Labels.Triage, logFile))
+	say(theme.Dim(e.HUD, fmt.Sprintf("triage: digest over %d %s issues — session log: %s",
+		len(pile), e.Labels.Triage, logFile)) + "\n")
 	rc, _, err := queue.SessionRun(e, e.RepoDir, logFile, title, prompt, queue.EffectiveTimeout(e), e.Progress)
 	if err != nil {
 		return err
@@ -96,23 +97,23 @@ func pass(e *queue.Env, repo string, say func(string)) error {
 }
 
 func dryRun(e *queue.Env, repo string, say func(string)) error {
-	say("triage-dry: dry-run — no session, no GitHub writes\n")
+	say(theme.Dim(e.HUD, "triage-dry: dry-run — no session, no GitHub writes") + "\n")
 	say(triageScheduleLine(e))
-	say("triage-dry: due yes — an invocation always runs the pass; the weekly gate is the cron in " + callerPath + "\n")
+	say(theme.Dim(e.HUD, "triage-dry: due yes — an invocation always runs the pass; the weekly gate is the cron in "+callerPath) + "\n")
 	pile, err := triagePile(e, repo)
 	if err != nil {
 		return err
 	}
 	if len(pile) == 0 {
-		say("triage-dry: no open " + e.Labels.Triage + " issues — nothing to digest\n")
-		say("triage-dry: ok writes=0 sessions=0\n")
+		say(theme.Done(e.HUD, "triage-dry: no open "+e.Labels.Triage+" issues — nothing to digest") + "\n")
+		say(theme.Done(e.HUD, "triage-dry: ok writes=0 sessions=0") + "\n")
 		return nil
 	}
-	say(fmt.Sprintf("triage-dry: pile %d open %s issues\n", len(pile), e.Labels.Triage))
+	say(theme.Dim(e.HUD, fmt.Sprintf("triage-dry: pile %d open %s issues", len(pile), e.Labels.Triage)) + "\n")
 	for _, line := range triageDigestState(e, repo) {
 		say(line)
 	}
-	say("triage-dry: ok writes=0 sessions=0\n")
+	say(theme.Done(e.HUD, "triage-dry: ok writes=0 sessions=0") + "\n")
 	return nil
 }
 
@@ -154,26 +155,30 @@ func triageDigestProbe(e *queue.Env, repo string, n int) triageDigestMeta {
 func triageDigestState(e *queue.Env, repo string) []string {
 	nums := triageFindAllDigest(e, repo)
 	if len(nums) == 0 {
-		return []string{"triage-dry: digest none — the standing issue would be created\n"}
+		return []string{theme.Dim(e.HUD, "triage-dry: digest none — the standing issue would be created") + "\n"}
 	}
 	if len(nums) > 1 {
 		parts := make([]string, len(nums))
 		for i, n := range nums {
 			parts[i] = "#" + strconv.Itoa(n)
 		}
-		return []string{"triage-dry: digest-multiple " + strings.Join(parts, " ") +
-			" — more than one issue matches the standing digest; resolve before the next pass\n"}
+		return []string{theme.Blocked(e.HUD,
+			"triage-dry: digest-multiple "+strings.Join(parts, " ")+
+				" — more than one issue matches the standing digest; resolve before the next pass") + "\n"}
 	}
 	n := nums[0]
 	meta := triageDigestProbe(e, repo, n)
 	if meta.corrupt {
-		return []string{fmt.Sprintf("triage-dry: digest-corrupt #%d — the body lost the %s marker; the next real pass would create a duplicate\n",
-			n, TriageDigestMarker)}
+		return []string{theme.Blocked(e.HUD,
+			fmt.Sprintf("triage-dry: digest-corrupt #%d — the body lost the %s marker; the next real pass would create a duplicate",
+				n, TriageDigestMarker)) + "\n"}
 	}
 	if meta.updated == "" {
-		return []string{fmt.Sprintf("triage-dry: digest #%d standing — the pass comment would be posted there\n", n)}
+		return []string{theme.Dim(e.HUD,
+			fmt.Sprintf("triage-dry: digest #%d standing — the pass comment would be posted there", n)) + "\n"}
 	}
-	return []string{fmt.Sprintf("triage-dry: digest #%d standing (updated %s) — the pass comment would be posted there\n", n, meta.updated)}
+	return []string{theme.Dim(e.HUD,
+		fmt.Sprintf("triage-dry: digest #%d standing (updated %s) — the pass comment would be posted there", n, meta.updated)) + "\n"}
 }
 
 func triagePublish(e *queue.Env, repo string, digest int, work string, pile []triageItem, say func(string)) error {
@@ -191,14 +196,14 @@ func triagePublish(e *queue.Env, repo string, digest int, work string, pile []tr
 	}
 	burn, burnErr := triageBurnDownStats(e, repo, digest)
 	if burnErr != nil {
-		say(fmt.Sprintf("triage: burn-down section skipped — %v\n", burnErr))
+		say(theme.Blocked(e.HUD, fmt.Sprintf("triage: burn-down section skipped — %v", burnErr)) + "\n")
 	}
 	burnSection := ""
 	if burnErr == nil {
 		burnSection = burn.section()
 	}
 	comment := triageDigestComment(string(raw), burnSection, act, actions, applied, refused, execErr)
-	triageWriteStepSummary(say, triageRunSummary(string(raw), burnSection, act, actions, applied, refused, execErr))
+	triageWriteStepSummary(e, say, triageRunSummary(string(raw), burnSection, act, actions, applied, refused, execErr))
 	commentFile := filepath.Join(work, "digest-comment.md")
 	if err := os.WriteFile(commentFile, []byte(comment), 0o644); err != nil {
 		return queue.Die(err.Error())
@@ -208,16 +213,16 @@ func triagePublish(e *queue.Env, repo string, digest int, work string, pile []tr
 		return err
 	}
 	if execErr != nil {
-		say(fmt.Sprintf("triage: %d action(s) applied then stopped — %v (digest still posted to #%d)\n",
-			len(applied), execErr, digest))
+		say(theme.Alarm(e.HUD, fmt.Sprintf("triage: %d action(s) applied then stopped — %v (digest still posted to #%d)",
+			len(applied), execErr, digest)) + "\n")
 		return execErr
 	}
 	if act {
-		say(fmt.Sprintf("triage: digest done — posted to #%d — %d action(s) applied; the next one runs next week\n",
-			digest, len(applied)))
+		say(theme.Done(e.HUD, fmt.Sprintf("triage: digest done — posted to #%d — %d action(s) applied; the next one runs next week",
+			digest, len(applied))) + "\n")
 	} else {
-		say(fmt.Sprintf("triage: digest done (dry run) — posted to #%d — %d action(s) proposed, nothing applied; set QUEUE_TRIAGE_ACT=1 to act\n",
-			digest, len(actions)))
+		say(theme.Done(e.HUD, fmt.Sprintf("triage: digest done (dry run) — posted to #%d — %d action(s) proposed, nothing applied; set QUEUE_TRIAGE_ACT=1 to act",
+			digest, len(actions))) + "\n")
 	}
 	return nil
 }

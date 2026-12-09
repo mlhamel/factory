@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/mlhamel/factory/internal/queue"
+	"github.com/mlhamel/factory/internal/theme"
 )
 
 var cronRe = regexp.MustCompile(`cron:\s*['"]([^'"]+)['"]`)
@@ -17,11 +18,12 @@ var cronRe = regexp.MustCompile(`cron:\s*['"]([^'"]+)['"]`)
 func triageScheduleLine(e *queue.Env) string {
 	raw, err := os.ReadFile(filepath.Join(e.RepoDir, callerPath))
 	if err != nil {
-		return "triage-dry: schedule unknown — " + callerPath + " is not readable in this checkout\n"
+		return theme.Blocked(e.HUD,
+			"triage-dry: schedule unknown — "+callerPath+" is not readable in this checkout") + "\n"
 	}
 	m := cronRe.FindSubmatch(raw)
 	if m == nil {
-		return "triage-dry: schedule unknown — no cron entry in " + callerPath + "\n"
+		return theme.Blocked(e.HUD, "triage-dry: schedule unknown — no cron entry in "+callerPath) + "\n"
 	}
 	spec := string(m[1])
 	fields := strings.Fields(spec)
@@ -32,11 +34,12 @@ func triageScheduleLine(e *queue.Env) string {
 		if minErr == nil && hourErr == nil && weekdayErr == nil &&
 			min >= 0 && hour >= 0 && weekday >= 0 && min < 60 && hour < 24 && weekday < 8 {
 			next := nextWeeklyCron(time.Now().UTC(), min, hour, weekday)
-			return fmt.Sprintf("triage-dry: schedule cron %q — next %s UTC\n",
-				spec, next.Format("Mon 2006-01-02 15:04"))
+			return theme.Dim(e.HUD, fmt.Sprintf("triage-dry: schedule cron %q — next %s UTC",
+				spec, next.Format("Mon 2006-01-02 15:04"))) + "\n"
 		}
 	}
-	return fmt.Sprintf("triage-dry: schedule unknown — cron %q is not a single weekly time (m h * * d)\n", spec)
+	return theme.Blocked(e.HUD,
+		fmt.Sprintf("triage-dry: schedule unknown — cron %q is not a single weekly time (m h * * d)", spec)) + "\n"
 }
 
 func nextWeeklyCron(now time.Time, min, hour, weekday int) time.Time {
