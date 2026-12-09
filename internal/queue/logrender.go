@@ -130,7 +130,7 @@ func toolInputHint(ev *logEvent) (key, val string, ok bool) {
 }
 
 func stepFinishMessage(ev *logEvent) string {
-	msg := "step finish reason=" + ev.Part.Reason
+	msg := "step finish reason=" + truncLogValue(oneLine(ev.Part.Reason))
 	if t := ev.Part.Tokens; t != nil {
 		sum := t.Input + t.Output + t.Reasoning
 		msg += " tokens=" + strconv.FormatFloat(sum, 'f', -1, 64)
@@ -179,7 +179,9 @@ func eventLevel(ev *logEvent) string {
 }
 
 // oneLine collapses interior line breaks in single-line values so a
-// rendered event stays one physical line per message.
+// rendered event stays one physical line per message: key=value extras
+// annotate the event's head line, multi-line raw output stays in the
+// log file (--raw shows it).
 func oneLine(s string) string {
 	s = strings.ReplaceAll(s, "\r", " ")
 	return strings.ReplaceAll(s, "\n", " ")

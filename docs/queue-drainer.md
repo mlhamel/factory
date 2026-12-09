@@ -454,7 +454,16 @@ array. Tool echoes the session replays back — lines like
 opaque. `factory queue logs` renders the known events
 (`HH:MM:SS LEVEL message (key=value …)`); `--raw` shows these lines
 verbatim. The level is derived at render time: a tool_use whose
-`state.status` is `error` is ERROR, everything else INFO.
+`state.status` is `error` is ERROR, everything else INFO. A
+multi-line message keeps its format: line breaks render as real
+line breaks and interior indentation is kept as-is, with the
+`HH:MM:SS LEVEL` head stamped on the message's first physical line
+only — a later line of the message renders verbatim, no re-stamp
+and no extra indent. `key=value` extras stay single-line: they
+annotate the event's head line, so a multi-line `command` or job
+title collapses its line breaks to spaces, `err` carries the
+output's first line, and every extra value is capped at 100 runes;
+a multi-line raw value stays available through `--raw`.
 
 A failed or PR-less session that leaves uncommitted work in its slot
 gets a second artifact: name `WIP snapshot <YYYYMMDD-HHMMSS>` (same

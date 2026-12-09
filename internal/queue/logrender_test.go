@@ -45,9 +45,19 @@ func TestRenderLogEvent(t *testing.T) {
 			want: stamp + " INFO Reading\nthe issue",
 		},
 		{
+			name: "text multi-line keeps interior indentation verbatim",
+			line: renderEvent("text", `,"part":{"type":"text","text":"checklist\n  - one\n  - two"}`),
+			want: stamp + " INFO checklist\n  - one\n  - two",
+		},
+		{
 			name: "tool use command hint",
 			line: renderEvent("tool_use", `,"part":{"type":"tool_use","tool":"bash","id":"part_2","state":{"status":"completed","input":{"command":"make test","description":"Run tests"},"output":"ok 12 - suite","title":"Bash"}}`),
 			want: stamp + " INFO bash command=make test",
+		},
+		{
+			name: "tool use multi-line command collapses to one line",
+			line: renderEvent("tool_use", `,"part":{"type":"tool_use","tool":"bash","state":{"status":"completed","input":{"command":"make test\nmake lint"}}}`),
+			want: stamp + " INFO bash command=make test make lint",
 		},
 		{
 			name: "tool use path hint",
@@ -75,6 +85,11 @@ func TestRenderLogEvent(t *testing.T) {
 			want: stamp + " ERROR bash",
 		},
 		{
+			name: "tool use error keeps the output's first line only",
+			line: renderEvent("tool_use", `,"part":{"type":"tool_use","tool":"bash","state":{"status":"error","input":{"command":"make lint"},"output":"lint a.go:1: oops\nlint b.go:2: oops\n"}}`),
+			want: stamp + " ERROR bash command=make lint err=lint a.go:1: oops",
+		},
+		{
 			name: "step finish totals",
 			line: renderEvent("step_finish", `,"part":{"type":"step_finish","reason":"tool-calls","cost":0.042,"tokens":{"input":12000,"output":800,"reasoning":200,"cache":{"read":9000}}}`),
 			want: stamp + " INFO step finish reason=tool-calls tokens=13000 cost=0.042",
@@ -85,9 +100,19 @@ func TestRenderLogEvent(t *testing.T) {
 			want: stamp + " INFO step finish reason=stop cost=0.5",
 		},
 		{
+			name: "step finish collapses a multi-line reason",
+			line: renderEvent("step_finish", `,"part":{"type":"step_finish","reason":"stop\nmanual","cost":0.5}`),
+			want: stamp + " INFO step finish reason=stop manual cost=0.5",
+		},
+		{
 			name: "background wait renders one line per job",
 			line: renderEvent("background_wait", `,"jobs":[{"id":"job-1","kind":"factory","title":"run 41"},{"id":"job-2","kind":"shell","title":"make bench"}]`),
 			want: stamp + " INFO job=factory:run 41\n" + stamp + " INFO job=shell:make bench",
+		},
+		{
+			name: "background wait collapses a multi-line job title",
+			line: renderEvent("background_wait", `,"jobs":[{"id":"job-1","kind":"shell","title":"make bench\nmake test"}]`),
+			want: stamp + " INFO job=shell:make bench make test",
 		},
 		{
 			name: "background wait without jobs",
