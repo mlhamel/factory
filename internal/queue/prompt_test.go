@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-var updateGolden = flag.Bool("update", false, "rewrite testdata/prompt.golden from current buildPrompt output")
+var updateGolden = flag.Bool("update", false, "rewrite golden files from current output instead of comparing")
 
 func TestBuildPromptGolden(t *testing.T) {
 	bodyRaw, err := os.ReadFile("testdata/prompt-body.txt")
