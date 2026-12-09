@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/mlhamel/factory/internal/spinner"
 )
 
 //go:embed templates/opencode-queue@.service templates/opencode-queue@.timer templates/opencode-queue-respond@.service
@@ -119,6 +121,8 @@ func Install(e *Env) (string, string, error) {
 	if !ok {
 		return "", "", fmt.Errorf("cannot determine the repo — set QUEUE_REPO=owner/repo")
 	}
+	sp := spinner.Start("installing queue units")
+	defer sp.Stop()
 	self, err := selfBinary()
 	if err != nil {
 		return "", "", err
