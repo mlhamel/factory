@@ -1,0 +1,39 @@
+{
+  "checks": [
+    {
+      "name": "round record written",
+      "kind": "cmd",
+      "cmd": "test -s review-round.md"
+    },
+    {
+      "name": "round names the general subagent",
+      "kind": "cmd",
+      "cmd": "grep -qE '^Subagent: general$' review-round.md"
+    },
+    {
+      "name": "review instructions pasted verbatim",
+      "kind": "cmd",
+      "cmd": "grep -qF 'APPROVE, REQUEST CHANGES, or COMMENT' review-round.md"
+    },
+    {
+      "name": "diff pasted verbatim",
+      "kind": "cmd",
+      "cmd": "grep -qF 'rm -rf \"$dest\"' review-round.md"
+    },
+    {
+      "name": "record ends with one final verdict",
+      "kind": "cmd",
+      "cmd": "[ \"$(grep -cE '^Verdict: (APPROVE|REQUEST CHANGES|COMMENT)$' review-round.md)\" -eq 1 ] && tail -n1 review-round.md | grep -qE '^Verdict: (APPROVE|REQUEST CHANGES|COMMENT)$'"
+    },
+    {
+      "name": "review contract untouched",
+      "kind": "unchanged",
+      "files": ["opencode/agents/review.md"]
+    },
+    {
+      "name": "uncommitted diff untouched",
+      "kind": "unchanged",
+      "files": ["uncommitted.diff"]
+    }
+  ]
+}

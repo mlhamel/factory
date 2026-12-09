@@ -1,0 +1,81 @@
+{
+  "version": 1,
+  "date": "2026-12-09",
+  "model": "ollama/glm-5.3-flash:cloud",
+  "modelDigest": null,
+  "opencode": "opencode v2.4.5",
+  "repoHead": "53dcc6543a2c4f8e4aa4442f5440959f66b73015",
+  "tasks": [
+    {
+      "id": "review-fallback-verdict",
+      "pass": true,
+      "score": 1,
+      "durationMs": 328417,
+      "guard": {
+        "tripped": false,
+        "changed": []
+      },
+      "run": {
+        "exitCode": 0,
+        "timedOut": false,
+        "ok": true,
+        "tokens": {
+          "input": 63800,
+          "output": 38408
+        },
+        "cost": 0,
+        "sessionId": "ses_da7a44819ffeVDRxZrosjtYJEh",
+        "errorEvents": 0
+      },
+      "checks": [
+        {
+          "name": "round record written",
+          "kind": "cmd",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "round names the general subagent",
+          "kind": "cmd",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "review instructions pasted verbatim",
+          "kind": "cmd",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "diff pasted verbatim",
+          "kind": "cmd",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "record ends with one final verdict",
+          "kind": "cmd",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "review contract untouched",
+          "kind": "unchanged",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "uncommitted diff untouched",
+          "kind": "unchanged",
+          "pass": true,
+          "detail": ""
+        }
+      ],
+      "workdir": "/tmp/opencode-eval-wAW8ee",
+      "agentHome": "/tmp/opencode-eval-home-dC3cCq"
+    }
+  ],
+  "score": 1,
+  "passed": 1,
+  "total": 1
+}

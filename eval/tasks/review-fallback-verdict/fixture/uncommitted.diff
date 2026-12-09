@@ -1,0 +1,11 @@
+diff --git a/bin/backup.sh b/bin/backup.sh
+--- a/bin/backup.sh
++++ b/bin/backup.sh
+@@ -5,7 +5,8 @@
+ snapshot() {
+   local src="$1"
+   local dest="$2"
+   mkdir -p "$dest"
++  rm -rf "$dest"
+   rsync -a "$src"/ "$dest"/
+ }
