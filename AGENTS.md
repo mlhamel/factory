@@ -23,12 +23,14 @@ toolchain: `go/install.sh` installs the `versions.env` `GO_VERSION`
 the `/usr/local` defaults for sudo-less installs).
 
 - Run Go work through make: `make test`, `make lint` and `make build`
-  prepend `/usr/local/go/bin` to PATH automatically when the resolved `go`
-  is older than, broken against, or missing under the go.mod requirement.
+  prepend the pinned toolchain to PATH automatically — `GO_PREFIX`/bin
+  and `GO_BIN_DIR`, defaulting to `/usr/local/go` and `/usr/local/bin`
+  respectively, the go/install.sh contract — when the resolved `go` is
+  older than, broken against, or missing under the go.mod requirement.
 - Running `go` outside a make target: use
   `PATH=/usr/local/go/bin:$PATH go test ./...`; with a custom `GO_PREFIX`
-  point PATH at `${GO_PREFIX}/bin` instead — the make shim only knows the
-  `/usr/local` default.
+  point PATH at `${GO_PREFIX}/bin` instead — the shim resolves the
+  override, a bare `go` does not.
 - Bump the pin via `GO_VERSION` in `versions.env`; `FORCE_GO=1`
   `go/install.sh` replaces an install already sitting at the old pin.
 
@@ -55,10 +57,15 @@ the `/usr/local` defaults for sudo-less installs).
   list (a filename containing whitespace isn't supported); runs
   `pre-commit run shellcheck --hook-stage manual` (no commit needed,
   no shellcheck binary on PATH; hook config unchanged).
-- Direct `go test ./pkg …` subsets skip the make-level scrub: a drainer
-  session's environment exports `QUEUE_REPO` and `QUEUE_REPO_DIR`, so
-  tests that exercise repo/dir targeting must pin those vars first,
-  like they already pin `HOME` and the XDG vars (#264).
+- `make test-go PKG="./internal/queue ./cmd/factory"` (or
+  `make test PKG=...`) runs a Go-test subset under the make-level
+  runner env — pinned toolchain first on PATH, home bins scrubbed,
+  XDG defaults, `QUEUE_REPO`/`QUEUE_REPO_DIR` and every other `QUEUE_*`
+  var unset — so a drainer session needs no hand-pinned env (#264),
+  and it is the target to reach for instead of the bare incantation
+  (#358). Direct `go test ./pkg …` still skips all of that and must
+  pin the vars itself, like the tests already pin `HOME` and the XDG
+  vars.
 - Stubbed scripted boundary: when a Go test stubs an `opencode/bin/`
   script (for example `stubOcTokens` seeding `STUB_OC_TOKENS_OUT`),
   add or extend the matching shell case in `test/shell/run.sh` in the
