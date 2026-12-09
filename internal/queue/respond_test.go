@@ -806,7 +806,7 @@ func TestRespondInstallGolden(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	golden := goldenUnit(t, root, respondServiceTempl)
+	golden := goldenUnit(t, root, e.Root, respondServiceTempl)
 	if !bytes.Equal(rendered, golden) {
 		t.Fatalf("rendered %s differs from sed golden:\nsed: %q\ngo:  %q", respond, golden, rendered)
 	}

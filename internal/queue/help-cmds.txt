@@ -159,11 +159,14 @@
 # opencode-queue@<repo> service and timer templates into the user
 # unit dir, writes their EnvironmentFile (QUEUE_REPO, QUEUE_REPO_DIR
 # plus the queue knobs set in the environment), then daemon-reloads
-# and enables the timer — one drain pass every 5 minutes. Leftover
-# pre-rename units are stopped and their state folded in on the way,
-# and a hint is printed when the account's linger is off. Idempotent:
-# every run re-renders the units and regenerates the env file, so
-# edits are picked up by re-running.
+# and enables the timer — one drain pass every 5 minutes. The
+# weekly spend rollup units (opencode-queue-rollup@<repo>) are
+# rendered and enabled alongside the drain timer: one
+# `factory queue rollup` pass a week appending its report to
+# <state root>/rollup.log. Leftover pre-rename units are stopped and
+# their state folded in on the way, and a hint is printed when the
+# account's linger is off. Idempotent: every run re-renders the units
+# and regenerates the env file, so edits are picked up by re-running.
 # arguments: ignored — extra arguments are never seen
 # flags: --repo owner/repo --dir path — point at another repo or
 #   checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR
@@ -268,8 +271,9 @@
 # usage: factory queue uninstall
 #
 # Remove the drainer's systemd units (manual): deletes the
-# opencode-queue@<repo> timer and service, their EnvironmentFile
-# and any leftover pre-rename units from the user unit dir, then
+# opencode-queue@<repo> timer and service, their EnvironmentFile,
+# the weekly-rollup units (opencode-queue-rollup@<repo>) and any
+# leftover pre-rename units from the user unit dir, then
 # daemon-reloads. Logs are kept; re-install with
 # `factory queue install`.
 # arguments: ignored — extra arguments are never seen

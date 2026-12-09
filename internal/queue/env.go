@@ -18,6 +18,8 @@ const (
 	serviceTemplateName = "opencode-queue@.service"
 	timerTemplateName   = "opencode-queue@.timer"
 	respondServiceTempl = "opencode-queue-respond@.service"
+	rollupServiceTempl  = "opencode-queue-rollup@.service"
+	rollupTimerTempl    = "opencode-queue-rollup@.timer"
 )
 
 const (
