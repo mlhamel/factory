@@ -64,7 +64,7 @@ func slotDirExists(t *testing.T, e *Env, i int) bool {
 func TestRunParallelSessionsOverlap(t *testing.T) {
 	pathDir, data := drainSetup(t)
 	drainQueue2(t, data, drainPRURL)
-	markers := filepath.Join(pathDir, "markers")
+	markers := filepath.Join(filepath.Dir(pathDir), "markers")
 	stubOpencodeMarkers(t, pathDir, markers)
 	t.Setenv("STUB_OPENCODE_SLEEP", "1")
 	t.Setenv("QUEUE_MAX_PARALLEL", "3")
@@ -138,7 +138,7 @@ func TestRunParallelSessionsOverlap(t *testing.T) {
 func TestRunMaxParallelOneIsSerial(t *testing.T) {
 	pathDir, data := drainSetup(t)
 	drainQueue2(t, data, drainPRURL)
-	markers := filepath.Join(pathDir, "markers")
+	markers := filepath.Join(filepath.Dir(pathDir), "markers")
 	stubOpencodeMarkers(t, pathDir, markers)
 	t.Setenv("QUEUE_MAX_PARALLEL", "1")
 	e := drainEnv(t, pathDir)

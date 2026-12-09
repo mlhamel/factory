@@ -533,7 +533,7 @@ func TestCleanOrphanWorktrees(t *testing.T) {
 	if _, err := os.Stat(e.slotWorktreePath(1)); err != nil {
 		t.Fatalf("pre-clean: the orphaned slot-1 worktree does not exist: %v", err)
 	}
-	if err := os.MkdirAll(filepath.Join(pathDir, "extra"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(filepath.Dir(pathDir), "extra"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
@@ -558,7 +558,7 @@ func TestCleanOrphanWorktrees(t *testing.T) {
 	if slotDirExists(t, e, 1) {
 		t.Fatal("clean --apply left the orphaned worktree")
 	}
-	if _, err := os.Stat(filepath.Join(pathDir, "extra")); err != nil {
+	if _, err := os.Stat(filepath.Join(filepath.Dir(pathDir), "extra")); err != nil {
 		t.Fatal("clean --apply removed a non-slot directory")
 	}
 }

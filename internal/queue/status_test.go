@@ -781,7 +781,9 @@ func TestPrStatusLine(t *testing.T) {
 
 	t.Run("review in progress", func(t *testing.T) {
 		e, data := reviewQueryEnv(t)
-		stubPgrep(t, e.RepoDir)
+		// pgrep resolves via PATH — the stubs dir, since drainEnv now
+		// points e.RepoDir at its parent (the #413 split).
+		stubPgrep(t, filepath.Join(e.RepoDir, "stubs"))
 		writeStubData(t, data, "live-7", "1\n")
 		want := "queue: PR #7 — review in progress · n/a"
 		if got := prStatusLine(e, "mlhamel/factory", 7); got != want {
@@ -818,7 +820,7 @@ func TestStatusWithPrLines(t *testing.T) {
 	e := drainEnv(t, pathDir)
 	e.BotUser = "mlhamel-openhands-agent[bot]"
 	t.Setenv("GH_STUB_PR_BOT_USER", "app/mlhamel-openhands-agent")
-	e.ReviewStateFile = filepath.Join(pathDir, "review-state.json")
+	e.ReviewStateFile = filepath.Join(filepath.Dir(pathDir), "review-state.json")
 	writeReviewState(t, e.ReviewStateFile, "7", "2026-12-02T09:00:00Z")
 	original, err := os.ReadFile(e.ReviewStateFile)
 	if err != nil {
