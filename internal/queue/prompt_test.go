@@ -72,6 +72,28 @@ func TestBuildPromptSessionLogbook(t *testing.T) {
 	}
 }
 
+func TestBuildPromptTaskTracker(t *testing.T) {
+	env := &Env{Labels: defaultLabels}
+	got := buildPrompt(env, "acme/widgets", "7", "the issue body", "20260102-031204")
+	for _, phrase := range []string{
+		// The tracker contract (#337): headless sessions manage their plan
+		// in the exposed tracker tool, with the same state rules the
+		// planning skill keeps for interactive sessions.
+		"Plan in the task tracker, not in prose alone",
+		"todowrite",
+		"experimental todo on",
+		"exactly one item in_progress at any time",
+		"flips to completed only when its work is implemented and verified",
+		"marked in_progress again immediately",
+		// The no-tool fallback stays reachable.
+		"fall back to the planning skill's prose plan and the logbook",
+	} {
+		if !strings.Contains(got, phrase) {
+			t.Errorf("prompt missing %q", phrase)
+		}
+	}
+}
+
 func TestBuildPromptFilingBar(t *testing.T) {
 	env := &Env{Labels: Labels{Ready: "r-ready", Working: "q-working", Done: "q-done", NeedsHuman: "q-human", Triage: "zz-triage"}}
 	got := buildPrompt(env, "acme/widgets", "7", "the issue body", "20260102-031204")
