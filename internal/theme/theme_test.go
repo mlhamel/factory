@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -101,4 +102,70 @@ func TestForRealWriters(t *testing.T) {
 	if p := For(devnull); p != (Palette{}) {
 		t.Errorf("/dev/null is no terminal: want zero palette, got %+v", p)
 	}
+}
+
+func TestRoleHelpersEmitCodes(t *testing.T) {
+	cases := []struct {
+		name string
+		got  string
+		code int
+	}{
+		{"Heading", Heading(full, "x"), Or},
+		{"Working", Working(full, "x"), Accent},
+		{"Done", Done(full, "x"), Laiton},
+		{"Blocked", Blocked(full, "x"), Cuivre},
+		{"Alarm", Alarm(full, "x"), Brique},
+		{"Stamp", Stamp(full, "x"), Bronze},
+		{"Dim", Dim(full, "x"), Fer},
+	}
+	for _, tc := range cases {
+		want := "\033[38;5;" + strconv.Itoa(tc.code) + "mx\033[0m"
+		if tc.got != want {
+			t.Errorf("%s: want %q, got %q", tc.name, want, tc.got)
+		}
+	}
+}
+
+func TestRoleHelpersZeroPalette(t *testing.T) {
+	p := Palette{}
+	for _, s := range []string{"plain", "", "a\tb"} {
+		for name, got := range map[string]string{
+			"Heading": Heading(p, s),
+			"Working": Working(p, s),
+			"Done":    Done(p, s),
+			"Blocked": Blocked(p, s),
+			"Alarm":   Alarm(p, s),
+			"Stamp":   Stamp(p, s),
+			"Dim":     Dim(p, s),
+		} {
+			if got != s {
+				t.Errorf("%s(zero palette): want plain %q through, got %q", name, s, got)
+			}
+		}
+	}
+}
+
+func TestRuleMatchesWaveRule(t *testing.T) {
+	cases := []int{0, 3, 6, 8}
+	for _, phase := range cases {
+		want := waveRuleShape(full, phase)
+		if got := Rule(full, phase); got != want {
+			t.Errorf("Rule(phase %d): want %q, got %q", phase, want, got)
+		}
+	}
+	if got := Rule(Palette{}, 4); got != "" {
+		t.Errorf("Rule(zero palette): want empty, got %q", got)
+	}
+}
+
+// waveRuleShape rebuilds the reference separator the status HUD draws
+// (waveRule): the wave swept across 21 rule runes, reset at the end.
+func waveRuleShape(p Palette, phase int) string {
+	var b strings.Builder
+	for i := 0; i < 21; i++ {
+		b.WriteString(p.Wave[(i+phase)%len(p.Wave)])
+		b.WriteString("─")
+	}
+	b.WriteString(p.Reset)
+	return b.String() + "\n"
 }
