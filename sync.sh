@@ -35,9 +35,9 @@ WEB_TEMPLATE="${ROOT}/opencode/opencode-web.service"
 
 # The queue drainer's unit templates are embedded in the factory
 # binary; the repo files under internal/queue/templates are the
-# source of truth for make sync too (same two-placeholder
-# substitution per instance — @FACTORY_ROOT@ and @SELF_BIN@, below).
-# One instance per repo: opencode-queue@<slug>.
+# source of truth for make sync too (same three-placeholder
+# substitution per instance — @FACTORY_ROOT@, @SELF_BIN@ and
+# @STATE_ROOT@, below). One instance per repo: opencode-queue@<slug>.
 QUEUE_TEMPLATES="${ROOT}/internal/queue/templates"
 QUEUE_RESPOND_TEMPLATE="${ROOT}/internal/queue/templates/opencode-queue-respond@.service"
 
@@ -179,16 +179,19 @@ fix_web() {
   systemctl --user restart opencode-web.service
 }
 
-# render_queue_unit prints one queue unit template with BOTH
+# render_queue_unit prints one queue unit template with ALL THREE
 # substitutions `factory queue install` applies (install.go renderUnit):
 # @FACTORY_ROOT@ → the repo root, @SELF_BIN@ → the factory binary the
-# unit runs. A partial substitution re-breaks the drainer (issue #350:
-# raw @SELF_BIN@ in ExecStart → status=203/EXEC), so every compare and
+# unit runs, @STATE_ROOT@ → the per-repo state root (the rollup units'
+# appended log path; the drain and respond templates carry no
+# @STATE_ROOT@, so the third substitution is a no-op for them). A
+# partial substitution re-breaks the drainer (issue #350: raw
+# @SELF_BIN@ in ExecStart → status=203/EXEC), so every compare and
 # write of these units goes through here.
 # https://github.com/mlhamel/factory/issues/350
 render_queue_unit() {
-  local template="$1" root="$2" self="$3"
-  sed -e "s|@FACTORY_ROOT@|${root//&/\\&}|g" -e "s|@SELF_BIN@|${self//&/\\&}|g" "${template}"
+  local template="$1" root="$2" self="$3" state="${4:-}"
+  sed -e "s|@FACTORY_ROOT@|${root//&/\\&}|g" -e "s|@SELF_BIN@|${self//&/\\&}|g" -e "s|@STATE_ROOT@|${state//&/\\&}|g" "${template}"
 }
 
 # queue_self_bin prints the factory binary one installed unit actually
@@ -210,17 +213,19 @@ queue_self_bin() {
 }
 
 # refresh_drain_unit overwrites one installed queue unit file from
-# its repo template when it differs (both placeholders, rendered the
-# same way `factory queue install` renders it — see render_queue_unit;
-# `self` is the binary the installed unit itself runs). Prints 1 when
-# it changed the file, 0 when the file already matched.
+# its repo template when it differs (all three substitutions, rendered
+# the same way `factory queue install` renders it — see
+# render_queue_unit; `self` is the binary the installed unit itself
+# runs, the optional `state` is the @STATE_ROOT@ value, empty for the
+# no-op drain and respond templates). Prints 1 when it changed the
+# file, 0 when the file already matched.
 refresh_drain_unit() {
-  local template="$1" installed="$2" root="$3" self="$4"
-  if diff -q <(render_queue_unit "${template}" "${root}" "${self}") "${installed}" >/dev/null 2>&1; then
+  local template="$1" installed="$2" root="$3" self="$4" state="${5:-}"
+  if diff -q <(render_queue_unit "${template}" "${root}" "${self}" "${state}") "${installed}" >/dev/null 2>&1; then
     printf '0\n'
     return 0
   fi
-  render_queue_unit "${template}" "${root}" "${self}" > "${installed}"
+  render_queue_unit "${template}" "${root}" "${self}" "${state}" > "${installed}"
   printf '1\n'
 }
 
@@ -236,6 +241,16 @@ queue_instance_root() {
     root="${root#QUEUE_REPO_DIR=}"
   fi
   printf '%s\n' "${root}"
+}
+
+# queue_instance_state_root prints the per-repo state root one
+# installed instance renders its rollup log path against — the exact
+# value `factory queue install` substitutes for @STATE_ROOT@. The
+# queue state base derives from HOME only (install.go stateQueueBase:
+# no XDG override), so it is HOME/.local/share/factory/queue/<slug>.
+queue_instance_state_root() {
+  local slug="$1"
+  printf '%s\n' "${HOME}/.local/share/factory/queue/${slug}"
 }
 
 check_queue() {
@@ -282,6 +297,40 @@ check_queue() {
   if [ "${found}" = "0" ]; then
     echo "[queue] SKIP not installed — skipping (run: factory queue install)"
     return 0
+  fi
+  # The weekly rollup units (issue #385) share the instance's slug:
+  # compare them against their repo templates with the three
+  # substitutions the installer applies — the state root comes from
+  # the slug itself. Sync stays refresh-only: an install predating
+  # the rollup has no units to align, and absence is not drift —
+  # only a re-run of `factory queue install` lays them down.
+  local rollup_found=0
+  for unit in "${HOME}"/.config/systemd/user/opencode-queue-rollup@*.timer; do
+    [ -f "${unit}" ] || continue
+    rollup_found=1
+    slug="$(basename "${unit}")"
+    slug="${slug#opencode-queue-rollup@}"
+    slug="${slug%.timer}"
+    root="$(queue_instance_root "${slug}")"
+    if [ -z "${root}" ]; then
+      echo "[queue] drift: opencode-queue@${slug}.env has no QUEUE_REPO_DIR — cannot verify its rollup units (re-run: factory queue install)"
+      DRIFT_QUEUE=1
+      continue
+    fi
+    self="$(queue_self_bin "${HOME}/.config/systemd/user/opencode-queue-rollup@${slug}.service")"
+    for kind in service timer; do
+      if ! diff -q <(render_queue_unit "${QUEUE_TEMPLATES}/opencode-queue-rollup@.${kind}" "${root}" "${self}" "$(queue_instance_state_root "${slug}")") "${HOME}/.config/systemd/user/opencode-queue-rollup@${slug}.${kind}" >/dev/null 2>&1; then
+        echo "[queue] drift: opencode-queue-rollup@${slug}.${kind} differs from the repo template"
+        DRIFT_QUEUE=1
+      fi
+    done
+    if [ "$(systemctl --user is-active "opencode-queue-rollup@${slug}.timer" 2>/dev/null || true)" != "active" ]; then
+      echo "[queue] drift: opencode-queue-rollup@${slug}.timer not running"
+      DRIFT_QUEUE=1
+    fi
+  done
+  if [ "${rollup_found}" = "0" ]; then
+    echo "[queue] rollup: not installed — re-run: factory queue install for the weekly spend report"
   fi
   # The agent session runs the binary it started with: an opencode
   # realignment leaves the drainer on the old binary until the timer
@@ -371,6 +420,28 @@ fix_queue() {
       fi
     done
   done
+  # Rollup units are refreshed only when present — sync never
+  # installs them (a pre-rollup install gains them only by a re-run
+  # of `factory queue install`), and a refreshed oneshot does not
+  # need a restart; the timer restart below heals a stopped one.
+  for unit in "${HOME}"/.config/systemd/user/opencode-queue-rollup@*.timer; do
+    [ -f "${unit}" ] || continue
+    slug="$(basename "${unit}")"
+    slug="${slug#opencode-queue-rollup@}"
+    slug="${slug%.timer}"
+    root="$(queue_instance_root "${slug}")"
+    if [ -z "${root}" ]; then
+      echo "[queue] warn: opencode-queue@${slug}.env has no QUEUE_REPO_DIR — cannot refresh its rollup units (re-run: factory queue install)"
+      continue
+    fi
+    self="$(queue_self_bin "${HOME}/.config/systemd/user/opencode-queue-rollup@${slug}.service")"
+    for kind in service timer; do
+      if [ "$(refresh_drain_unit "${QUEUE_TEMPLATES}/opencode-queue-rollup@.${kind}" "${HOME}/.config/systemd/user/opencode-queue-rollup@${slug}.${kind}" "${root}" "${self}" "$(queue_instance_state_root "${slug}")")" = "1" ]; then
+        echo "[queue] aligning: refreshing opencode-queue-rollup@${slug}.${kind} from the repo template..."
+        changed=1
+      fi
+    done
+  done
   if [ "${changed}" = "1" ]; then
     systemctl --user daemon-reload
   fi
@@ -381,6 +452,14 @@ fix_queue() {
     slug="${slug%.timer}"
     echo "[queue] aligning: restarting opencode-queue@${slug}.timer..."
     systemctl --user restart "opencode-queue@${slug}.timer" || echo "[queue] warn: could not restart opencode-queue@${slug}.timer — it stays stopped until started again"
+  done
+  for unit in "${HOME}"/.config/systemd/user/opencode-queue-rollup@*.timer; do
+    [ -f "${unit}" ] || continue
+    slug="$(basename "${unit}")"
+    slug="${slug#opencode-queue-rollup@}"
+    slug="${slug%.timer}"
+    echo "[queue] aligning: restarting opencode-queue-rollup@${slug}.timer..."
+    systemctl --user restart "opencode-queue-rollup@${slug}.timer" || echo "[queue] warn: could not restart opencode-queue-rollup@${slug}.timer — it stays stopped until started again"
   done
 }
 

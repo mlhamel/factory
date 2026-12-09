@@ -12,7 +12,8 @@ import (
 
 var installWantLog = "--user disable --now opencode-queue-drain.timer opencode-queue-drain.service\n" +
 	"--user daemon-reload\n" +
-	"--user enable --now opencode-queue@mlhamel--factory.timer\n"
+	"--user enable --now opencode-queue@mlhamel--factory.timer\n" +
+	"--user enable --now opencode-queue-rollup@mlhamel--factory.timer\n"
 
 var uninstallWantLog = "--user disable --now opencode-queue-drain.timer opencode-queue-drain.service\n" +
 	"--user daemon-reload\n"
@@ -33,9 +34,10 @@ func systemdUnitEnv(t *testing.T, root, tokenPath string) (*Env, string, string)
 	return e, units, logs
 }
 
-func goldenUnit(t *testing.T, root, name string) []byte {
+func goldenUnit(t *testing.T, root, stateRoot, name string) []byte {
 	t.Helper()
 	escaped := strings.ReplaceAll(root, "&", `\&`)
+	escapedState := strings.ReplaceAll(stateRoot, "&", `\&`)
 	self, err := selfBinary()
 	if err != nil {
 		t.Fatal(err)
@@ -44,6 +46,7 @@ func goldenUnit(t *testing.T, root, name string) []byte {
 	out, err := exec.Command("sed",
 		"-e", "s|@FACTORY_ROOT@|"+escaped+"|g",
 		"-e", "s|@SELF_BIN@|"+escapedSelf+"|g",
+		"-e", "s|@STATE_ROOT@|"+escapedState+"|g",
 		filepath.Join("templates", name)).Output()
 	if err != nil {
 		t.Fatal(err)
@@ -98,6 +101,8 @@ func TestInstallRendersUnitsGoldenVsSed(t *testing.T) {
 	stubBin(t, bin, "loginctl", "echo Linger=yes")
 	root := t.TempDir()
 	e, units, _ := systemdUnitEnv(t, root, tokenPath)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
 
 	out, hint, err := Install(e)
 	if err != nil {
@@ -106,12 +111,16 @@ func TestInstallRendersUnitsGoldenVsSed(t *testing.T) {
 	if hint != "" {
 		t.Fatalf("hint: want empty, got %q", hint)
 	}
+	if wantRoot := filepath.Join(home, ".local", "share", "factory", "queue", e.Slug); e.Root != wantRoot {
+		t.Fatalf("state root: want %q, got %q", wantRoot, e.Root)
+	}
 	want := fmt.Sprintf(
 		"queue: installed — the timer runs a pass every 5 minutes\n"+
 			"queue: repo mlhamel/factory, checkout %s, instance %s\n"+
 			"queue: watch it: journalctl --user -u %s -f\n"+
-			"queue: run one pass now: factory queue run\n",
-		e.RepoDir, e.Slug, instanceServiceName(e))
+			"queue: run one pass now: factory queue run\n"+
+			"queue: weekly rollup: %s appends the spend report to %s\n",
+		e.RepoDir, e.Slug, instanceServiceName(e), instanceRollupTimerName(e), filepath.Join(e.Root, "rollup.log"))
 	if out != want {
 		t.Fatalf("output:\nwant: %q\ngot:  %q", want, out)
 	}
@@ -125,12 +134,14 @@ func TestInstallRendersUnitsGoldenVsSed(t *testing.T) {
 	for _, unit := range []struct{ installed, template string }{
 		{instanceServiceName(e), serviceTemplateName},
 		{instanceTimerName(e), timerTemplateName},
+		{instanceRollupServiceName(e), rollupServiceTempl},
+		{instanceRollupTimerName(e), rollupTimerTempl},
 	} {
 		rendered, err := os.ReadFile(filepath.Join(units, unit.installed))
 		if err != nil {
 			t.Fatal(err)
 		}
-		golden := goldenUnit(t, root, unit.template)
+		golden := goldenUnit(t, root, e.Root, unit.template)
 		if !bytes.Equal(rendered, golden) {
 			t.Fatalf("rendered %s differs from sed golden:\nsed: %q\ngo:  %q", unit.installed, golden, rendered)
 		}
@@ -152,12 +163,14 @@ func TestInstallRendersUnitsAmpersandRoot(t *testing.T) {
 	for _, unit := range []struct{ installed, template string }{
 		{instanceServiceName(e), serviceTemplateName},
 		{instanceTimerName(e), timerTemplateName},
+		{instanceRollupServiceName(e), rollupServiceTempl},
+		{instanceRollupTimerName(e), rollupTimerTempl},
 	} {
 		rendered, err := os.ReadFile(filepath.Join(units, unit.installed))
 		if err != nil {
 			t.Fatal(err)
 		}
-		golden := goldenUnit(t, root, unit.template)
+		golden := goldenUnit(t, root, e.Root, unit.template)
 		if !bytes.Equal(rendered, golden) {
 			t.Fatalf("rendered %s differs from sed golden:\nsed: %q\ngo:  %q", unit.installed, golden, rendered)
 		}
@@ -306,6 +319,8 @@ func TestUninstallRemovesUnits(t *testing.T) {
 		filepath.Join(units, instanceServiceName(e)),
 		filepath.Join(units, instanceTimerName(e)),
 		filepath.Join(units, instanceEnvName(e)),
+		filepath.Join(units, instanceRollupServiceName(e)),
+		filepath.Join(units, instanceRollupTimerName(e)),
 	}
 	for _, path := range created {
 		if err := os.WriteFile(path, []byte("unit\n"), 0o644); err != nil {
@@ -346,6 +361,8 @@ func TestUninstallWithoutSystemctl(t *testing.T) {
 		filepath.Join(units, instanceServiceName(e)),
 		filepath.Join(units, instanceTimerName(e)),
 		filepath.Join(units, instanceEnvName(e)),
+		filepath.Join(units, instanceRollupServiceName(e)),
+		filepath.Join(units, instanceRollupTimerName(e)),
 	}
 	for _, path := range created {
 		if err := os.WriteFile(path, []byte("unit\n"), 0o644); err != nil {
@@ -502,6 +519,8 @@ func TestUninstallRemovesLegacyInstanceFiles(t *testing.T) {
 		filepath.Join(units, instanceServiceName(e)),
 		filepath.Join(units, instanceTimerName(e)),
 		filepath.Join(units, instanceEnvName(e)),
+		filepath.Join(units, instanceRollupServiceName(e)),
+		filepath.Join(units, instanceRollupTimerName(e)),
 	}
 	for _, path := range created {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
