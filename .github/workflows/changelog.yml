@@ -32,6 +32,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
@@ -42,7 +45,7 @@ jobs:
           printf 'FRAGMENTS=%s\n' "${#fragments[@]}" >> "$GITHUB_ENV"
       - name: fold fragments into CHANGELOG.md
         if: env.FRAGMENTS != '0'
-        run: bash opencode/changelog.sh aggregate
+        run: go run ./cmd/factory changelog aggregate
       - name: reflow the folded changelog
         if: env.FRAGMENTS != '0'
         run: npx -y prettier@3.1.0 --write CHANGELOG.md
@@ -68,7 +71,7 @@ jobs:
           git commit -m "docs: fold $FRAGMENTS changelog $noun into CHANGELOG.md"
           branch="chore/changelog-fold"
           git push --force origin "HEAD:refs/heads/$branch"
-          body='Automated changelog fold: aggregate opencode/changelog.sh, reflow with prettier@3.1.0, prek-clean. Merging this PR lands the fold commit on master and empties changelog.d/; the merge-triggered run is a no-op. Evergreen PR: the next fold force-pushes the same branch and updates this PR.'
+          body='Automated changelog fold: run factory changelog aggregate, reflow with prettier@3.1.0, prek-clean. Merging this PR lands the fold commit on master and empties changelog.d/; the merge-triggered run is a no-op. Evergreen PR: the next fold force-pushes the same branch and updates this PR.'
           title="$(git log -1 --format=%s)"
           open_pr="$(gh pr list --head "$branch" --state open --repo "$GITHUB_REPOSITORY" --json number --jq '.[0].number // empty')"
           if [ -n "$open_pr" ]; then
