@@ -14,7 +14,10 @@ title: ""
 
 ## Acceptance criteria
 
-<!-- The definition of done. Checkboxes the reviewer ticks at the PR. -->
+<!-- The definition of done. Checkboxes the reviewer ticks at the PR.
+     When a criterion pins expected CLI output, express positions as relative
+     order or ranges ("tagline before usage", "within a few lines") — never
+     absolute line numbers, which drift on render changes. -->
 
 - [ ]
 - [ ]

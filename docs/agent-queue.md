@@ -39,9 +39,11 @@ YAML, never the labels by hand in the GitHub UI.
 ## Triage — what makes a good agent task
 
 Good: small, well-specified, verifiable. One repo, one concern.
-Acceptance criteria that can be checked (tests to add or keep green).
-No secrets, no credentials, nothing that needs a human decision
-halfway through.
+Acceptance criteria that can be checked (tests to add or keep green);
+when they pin expected CLI output, express positions as relative order
+or ranges ("tagline before usage"), never absolute line numbers — line
+numbers drift on render changes (#226). No secrets, no credentials,
+nothing that needs a human decision halfway through.
 
 Bad: vague exploration, open-ended design, multi-repo refactors,
 anything whose "done" cannot be written down, work on `master`
