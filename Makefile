@@ -8,22 +8,48 @@ SHELL := /bin/bash
 
 # go.mod requires 1.26.0, but the go that resolves from the starting PATH
 # can be older (then any go command fails with an opaque GOSUMDB
-# toolchain-download error while sandboxed) or missing. The working
-# toolchain lives at /usr/local/go/bin: prepend it whenever the resolved
-# go is older than, broken against, or missing under the go.mod
+# toolchain-download error while sandboxed) or missing. The pinned
+# toolchain resolves through go/install.sh's env contract — GO_PREFIX
+# holds it, GO_BIN_DIR carries its PATH symlinks ("none" for none) — the
+# same resolution setup.sh ran at bootstrap. Prepend both whenever the
+# resolved go is older than, broken against, or missing under the go.mod
 # requirement (see AGENTS.md, "Go toolchain").
 GO_REQUIRED := $(shell awk '/^go /{print $$2; exit}' go.mod)
 GO_RESOLVED := $(shell go env GOVERSION 2>/dev/null | sed 's/^go//')
 GO_UP_TO_DATE := $(shell [ -n '$(GO_RESOLVED)' ] && printf '%s\n%s\n' '$(GO_REQUIRED)' '$(GO_RESOLVED)' | sort -VC 2>/dev/null && echo yes)
+GO_PREFIX ?= /usr/local/go
+GO_BIN_DIR ?= /usr/local/bin
 ifneq ($(GO_UP_TO_DATE),yes)
-export PATH := /usr/local/go/bin:$(PATH)
+ifneq ($(GO_BIN_DIR),none)
+export PATH := $(GO_PREFIX)/bin:$(GO_BIN_DIR):$(PATH)
+else
+export PATH := $(GO_PREFIX)/bin:$(PATH)
 endif
+endif
+
+# The runner-shaped env for every go test make target: PATH with the
+# home-local bin dirs scrubbed and $(GO_PREFIX)/bin guaranteed at the
+# head, XDG_* defaulted to the HOME-relative paths, and QUEUE_* unset
+# — a drainer session exports QUEUE_REPO and QUEUE_REPO_DIR, and
+# unpinned repo/dir resolution in tests must not see them (#248,
+# #251, #264). Each consumer expands it at the head of its recipe so
+# the whole set-up runs in the same shell as its go test: ci-go-test
+# (go test ./...) and test-go (the #358 subset) share it verbatim.
+define GO_RUNNER_ENV
+scrub=$(GO_PREFIX)/bin:$$(printf '%s\n' "$$PATH" | tr ':' '\n' | grep -v "^$${HOME:-/nonexistent}/" | paste -sd:); \
+export PATH="$$scrub"; \
+export XDG_CONFIG_HOME="$${XDG_CONFIG_HOME:-$$HOME/.config}"; \
+export XDG_CACHE_HOME="$${XDG_CACHE_HOME:-$$HOME/.cache}"; \
+export XDG_DATA_HOME="$${XDG_DATA_HOME:-$$HOME/.local/share}"; \
+export XDG_STATE_HOME="$${XDG_STATE_HOME:-$$HOME/.local/state}"; \
+for v in $$(printenv | sed -n 's/^\(QUEUE_[A-Za-z0-9_]*\)=.*/\1/p'); do unset $$v; done;
+endef
 
 .DEFAULT_GOAL := help
 
 export FILES
 
-.PHONY: show-banner help unit count-node-subtests test test-shell ci-go-test ci-go-test-race lint lint-shell build clean install \
+.PHONY: show-banner help unit count-node-subtests test test-full test-go test-shell ci-go-test ci-go-test-race lint lint-shell build clean install \
         openhands openhands-up openhands-down openhands-status openhands-restart \
         openhands-migrate-state openhands-migrate-workspace openhands-help \
         web web-install web-status web-uninstall \
@@ -57,7 +83,18 @@ help: ## show this help
 unit: ## fast shell-helper unit tests only (seconds; see test/README.md)
 	bash test/shell/unit.sh
 
-test: ## full suite: node tests (agents, plugins, eval, profiles) + shell suite + go tests
+# `make test` runs the full suite (test-full). Setting PKG routes it to
+# test-go instead (#358): the scrubbed Go subset — e.g.
+# `make test PKG="./internal/queue ./cmd/factory"`.
+ifeq ($(strip $(PKG)),)
+test: test-full
+else
+test: test-go
+endif
+
+test: ## full suite: node tests (agents, plugins, eval, profiles) + shell suite + go tests (PKG="pkg pkg" runs the test-go subset instead)
+
+test-full: ## full suite without the PKG routing: node tests (agents, plugins, eval, profiles) + shell suite + go tests
 	node --test test/agents/*.test.js
 	node --test test/plugins/*.test.js
 	node --test test/eval/*.test.js
@@ -65,6 +102,18 @@ test: ## full suite: node tests (agents, plugins, eval, profiles) + shell suite 
 	bash test/shell/unit.sh
 	bash test/shell/run.sh
 	$(MAKE) --no-print-directory ci-go-test
+
+# The queue-session Go-subset incantation (#358, #264): the runner env
+# ci-go-test applies — pinned toolchain, home bins scrubbed from PATH,
+# XDG defaults, QUEUE_* unset — over an explicit package list instead
+# of ./... Bare `go test ./pkg …` in a drainer worktree skips the scrub
+# that keeps repo/dir-targeting tests resolving "." — use this target.
+# PKG is required.
+test-go: ## scrubbed go test subset — PKG="./pkg ..." required (the ci-go-test runner env over named packages; queue sessions)
+	@test -n '$(strip $(PKG))' || { echo 'test-go: PKG is required, e.g. make test-go PKG="./internal/queue ./cmd/factory"' >&2; exit 2; }
+	@$(GO_RUNNER_ENV) \
+	echo "test-go: go = $$(command -v go) ($$(go env GOVERSION)) pkgs=$(strip $(PKG))"; \
+	go test $(strip $(PKG))
 
 # Shell-only slice of `test` for shell-suite iterations (#228): unit.sh
 # and run.sh, skipping the node and go stages. FILTER (when set) is
@@ -101,15 +150,11 @@ count-node-subtests: ## strict col-0 `ok N - ` count + per-suite `# tests`/`# pa
 # via the XDG fallbacks resolves elsewhere — and its PATH carries no
 # home-local bin dirs (no ~/.local/bin opencode, gh, gh-app-token).
 # This target runs the Go suite in a runner-shaped environment: pass
-# it to any Go change before pushing.
+# it to any Go change before pushing. The env is GO_RUNNER_ENV's
+# (defined with the toolchain shim), shared verbatim with test-go
+# (#358).
 ci-go-test: ## run go test ./... the way the CI runner env does (XDG_*/QUEUE_* scrubbed, home dirs scrubbed from PATH)
-	@scrub=/usr/local/go/bin:$$(printf '%s\n' "$$PATH" | tr ':' '\n' | grep -v "^$${HOME:-/nonexistent}/" | paste -sd:); \
-	export PATH="$$scrub"; \
-	export XDG_CONFIG_HOME="$${XDG_CONFIG_HOME:-$$HOME/.config}"; \
-	export XDG_CACHE_HOME="$${XDG_CACHE_HOME:-$$HOME/.cache}"; \
-	export XDG_DATA_HOME="$${XDG_DATA_HOME:-$$HOME/.local/share}"; \
-	export XDG_STATE_HOME="$${XDG_STATE_HOME:-$$HOME/.local/state}"; \
-	for v in $$(printenv | sed -n 's/^\(QUEUE_[A-Za-z0-9_]*\)=.*/\1/p'); do unset $$v; done; \
+	@$(GO_RUNNER_ENV) \
 	echo "runner-em env: PATH=$$PATH"; \
 	echo "runner-em env: XDG_CONFIG_HOME=$$XDG_CONFIG_HOME"; \
 	echo "runner-em env: go = $$(command -v go) ($$(go env GOVERSION))"; \
