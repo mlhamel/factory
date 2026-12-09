@@ -75,8 +75,10 @@ check_director() {
   fi
   # Same health gate setup-director.sh installs against: a broken install
   # is drift even when the version string matches.
-  if ! director doctor >/dev/null 2>&1; then
+  local doctor_output
+  if ! doctor_output="$(director doctor 2>&1)"; then
     echo "[director] drift: doctor failed (pinned ${DIRECTOR_VERSION})"
+    printf '%s\n' "${doctor_output}"
     DRIFT_DIRECTOR=1
     return 0
   fi
