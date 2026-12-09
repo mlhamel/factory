@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1135,5 +1136,30 @@ func TestVerboseTargetsLine(t *testing.T) {
 		" · token helper /home/u/.opencode/bin/gh-app-token\n"
 	if got := e.VerboseTargets(); got != want {
 		t.Errorf("VerboseTargets = %q, want %q", got, want)
+	}
+}
+
+// TestShippedOpenCodeConfigExposesTodo pins the shipped
+// opencode/opencode.json to the experimental todo flag the queue's
+// tracker contract relies on (#337): the drainer prompt tells every
+// queue session to manage its plan in the exposed tracker tool, so a
+// session whose config has the flag pruned silently loses that
+// premise. Flipping the flag off is a deliberate rework of that
+// contract, not a config prune.
+func TestShippedOpenCodeConfigExposesTodo(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "opencode", "opencode.json"))
+	if err != nil {
+		t.Fatalf("read shipped opencode/opencode.json: %v", err)
+	}
+	var cfg struct {
+		Experimental struct {
+			Todo bool `json:"todo"`
+		} `json:"experimental"`
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatalf("parse shipped opencode/opencode.json: %v", err)
+	}
+	if !cfg.Experimental.Todo {
+		t.Fatal("shipped opencode/opencode.json no longer sets experimental.todo: the queue prompt requires the tracker tool exposed (#337); restore the flag unless the tracker contract itself is reworked (internal/queue/prompt.go)")
 	}
 }
