@@ -9,29 +9,20 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/mlhamel/factory/internal/theme"
 )
 
 const (
-	paletteErr   = "\x1b[38;5;196m"
-	paletteOk    = "\x1b[38;5;46m"
-	paletteWarn  = "\x1b[38;5;208m"
+	paletteErr   = "\x1b[38;5;124m"
+	paletteOk    = "\x1b[38;5;178m"
+	paletteWarn  = "\x1b[38;5;173m"
 	paletteReset = "\x1b[0m"
-	paletteDim   = "\x1b[90m"
+	paletteDim   = "\x1b[38;5;240m"
 )
 
-func forceColors(t *testing.T, on bool) {
-	t.Helper()
-	prev := logColorsFor
-	logColorsFor = func(w io.Writer) logPalette {
-		if on {
-			return fullLogPalette
-		}
-		return logPalette{}
-	}
-	t.Cleanup(func() { logColorsFor = prev })
-}
-
 func TestColorizeLogLine(t *testing.T) {
+	full := fullHUD(t)
 	cases := []struct {
 		name string
 		in   string
@@ -60,7 +51,7 @@ func TestColorizeLogLine(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := colorizeLogLine(c.in, fullLogPalette); got != c.want {
+			if got := colorizeLogLine(c.in, full); got != c.want {
 				t.Fatalf("want %q, got %q", c.want, got)
 			}
 		})
@@ -68,6 +59,7 @@ func TestColorizeLogLine(t *testing.T) {
 }
 
 func TestColorizeLogLineTimestamp(t *testing.T) {
+	full := fullHUD(t)
 	cases := []struct{ in, want string }{
 		{"2026-12-03T07:31:02 error: x", paletteDim + "2026-12-03T07:31:02" + paletteReset + paletteErr + " error: x" + paletteReset},
 		{"2026-12-03 07:31 FAIL", paletteDim + "2026-12-03 07:31" + paletteReset + paletteErr + " FAIL" + paletteReset},
@@ -77,7 +69,7 @@ func TestColorizeLogLineTimestamp(t *testing.T) {
 		{"07:31 out of place", "07:31 out of place"},
 	}
 	for _, c := range cases {
-		if got := colorizeLogLine(c.in, fullLogPalette); got != c.want {
+		if got := colorizeLogLine(c.in, full); got != c.want {
 			t.Fatalf("%q: want %q, got %q", c.in, c.want, got)
 		}
 	}
@@ -85,32 +77,15 @@ func TestColorizeLogLineTimestamp(t *testing.T) {
 
 func TestColorizeLogLineEmptyPalette(t *testing.T) {
 	for _, line := range []string{"Error x", "+d", "@@ h", "2026-12-03 ok", "PASS"} {
-		if got := colorizeLogLine(line, logPalette{}); got != line {
+		if got := colorizeLogLine(line, theme.Palette{}); got != line {
 			t.Fatalf("passthrough: want %q, got %q", line, got)
 		}
 	}
 }
 
-func TestLogColorsGate(t *testing.T) {
-	if got := logColors(false); got.reset != "" {
-		t.Fatalf("not enabled: want empty, got %q", got.reset)
-	}
-	t.Setenv("NO_COLOR", "1")
-	if got := logColors(true); got.reset != "" {
-		t.Fatalf("NO_COLOR: want empty, got %q", got.reset)
-	}
-	os.Unsetenv("NO_COLOR")
-	if got := logColors(true); got != fullLogPalette {
-		t.Fatalf("enabled: want full palette, got %+v", got)
-	}
-	if got := logColorsFor(&bytes.Buffer{}); got.reset != "" {
-		t.Fatalf("non-TTY writer: want empty, got %q", got.reset)
-	}
-}
-
 func TestLogColorWriter(t *testing.T) {
 	var buf bytes.Buffer
-	cw := &logColorWriter{dst: &buf, p: fullLogPalette}
+	cw := &logColorWriter{dst: &buf, p: fullHUD(t)}
 	for _, chunk := range []string{"PASS ", "a\n", "error: 1\nwa", "rn: 2\nclean"} {
 		if _, err := cw.Write([]byte(chunk)); err != nil {
 			t.Fatal(err)
@@ -139,12 +114,13 @@ func TestLogColorWriterPassthrough(t *testing.T) {
 }
 
 func TestColorizeLogText(t *testing.T) {
-	got := colorizeLogText("PASS a\nerror: 1\n", fullLogPalette)
+	full := fullHUD(t)
+	got := colorizeLogText("PASS a\nerror: 1\n", full)
 	want := paletteOk + "PASS a" + paletteReset + "\n" + paletteErr + "error: 1" + paletteReset + "\n"
 	if got != want {
 		t.Fatalf("want %q, got %q", want, got)
 	}
-	if got := colorizeLogText("PASS a\nerror: 1\n", logPalette{}); got != "PASS a\nerror: 1\n" {
+	if got := colorizeLogText("PASS a\nerror: 1\n", theme.Palette{}); got != "PASS a\nerror: 1\n" {
 		t.Fatalf("passthrough: got %q", got)
 	}
 }
@@ -173,7 +149,7 @@ func TestFollowOutStreamsColored(t *testing.T) {
 	if err := os.WriteFile(file, []byte("PASS one\nerror: two\nplain\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	forceColors(t, true)
+	fullHUD(t)
 	var buf lockedBuffer
 	codeCh := make(chan int, 1)
 	go func() { codeCh <- FollowOut(&buf, io.Discard, file) }()
