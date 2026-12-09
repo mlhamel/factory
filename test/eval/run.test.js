@@ -93,6 +93,7 @@ test("the real eval tasks load and validate", () => {
       "docs-tree-sync",
       "fix-nudger-band",
       "fix-plan-exemption",
+      "review-fallback-verdict",
     ],
   );
   for (const task of tasks) {
