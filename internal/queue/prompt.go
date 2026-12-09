@@ -1,6 +1,9 @@
 package queue
 
-import "strings"
+import (
+	"path/filepath"
+	"strings"
+)
 
 // Backticks are illegal in the raw string below: one terminates it and
 // breaks the file (guard: internal/queue/promptguard). Template authors
@@ -90,4 +93,8 @@ func buildPrompt(e *Env, repo, n, body, stamp string) string {
 		"{{LABEL_NEEDS_HUMAN}}", e.Labels.NeedsHuman,
 		"{{LABEL_TRIAGE}}", e.Labels.Triage,
 	).Replace(promptTemplate)
+}
+
+func logbookPathFor(dir, n, stamp string) string {
+	return filepath.Join(dir, ".opencode", "STATE-"+n+"-"+stamp+".md")
 }

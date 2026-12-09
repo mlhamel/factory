@@ -57,6 +57,9 @@ case "${3:-}" in
         ;;
     esac
     ;;
+  log)
+    echo "${GIT_STUB_COMMITS:-}"
+    ;;
   fetch)
     exit "${GIT_STUB_FETCH_RC:-0}"
     ;;

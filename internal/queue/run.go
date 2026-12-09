@@ -230,12 +230,19 @@ func RunTargeted(e *Env, args []string) (string, error) {
 		return b.String(), DieError{msg: "run: no free slot — another session holds the pool; retry once it finishes"}
 	}
 
+	dir := e.slotWorktreePath(idx)
+	stamp := time.Now().Format("20060102-150405")
+	branch, baseSha, baseRef := claimBaseInfo(e)
+	logbook := logbookPathFor(dir, n, stamp)
 	say(fmt.Sprintf("queue: draining issue #%s\n", n))
-	if err := claimIssue(e, repo, n); err != nil {
+	if err := claimIssue(e, repo, n, claimContext(n, idx, dir, branch, baseSha, baseRef, logbook)); err != nil {
 		slot.Close()
 		return b.String(), err
 	}
-	dir := e.slotWorktreePath(idx)
+	base := baseSha
+	if base == "" {
+		base = baseRef
+	}
 	if err := worktreeAdd(e, dir, "refs/remotes/origin/"+e.EffectiveDefaultBranch()); err != nil {
 		slot.Close()
 		var dirty *dirtyWorktreeError
@@ -266,7 +273,6 @@ func RunTargeted(e *Env, args []string) (string, error) {
 		slot.Close()
 		return b.String(), DieError{msg: err.Error()}
 	}
-	stamp := time.Now().Format("20060102-150405")
 	logFile := filepath.Join(e.LogDir, fmt.Sprintf("issue-%s-%s.log", n, stamp))
 	if e.Verbose {
 		say(fmt.Sprintf("queue: run pass: issue #%s claimed — slot %d · worktree %s · log %s\n", n, idx, dir, logFile))
@@ -285,6 +291,9 @@ func RunTargeted(e *Env, args []string) (string, error) {
 		prompt:  buildPrompt(e, repo, n, body, stamp),
 		stamp:   stamp,
 		logFile: logFile,
+		branch:  branch,
+		base:    base,
+		logbook: logbook,
 	}
 	_, err = runDrainTask(e, repo, task, EffectiveTimeout(e), say, stream)
 	task.slot.Close()
@@ -319,6 +328,9 @@ type drainTask struct {
 	prompt  string
 	stamp   string
 	logFile string
+	branch  string
+	base    string
+	logbook string
 }
 
 func claimDrainTasks(e *Env, repo string, say func(string)) ([]*drainTask, error) {
@@ -403,10 +415,17 @@ func claimNextTask(e *Env, repo string, say func(string), slot *os.File, idx int
 		}
 		return nil, true, nil
 	}
-	if err := claimIssue(e, repo, n); err != nil {
+	dir := e.slotWorktreePath(idx)
+	stamp := time.Now().Format("20060102-150405")
+	branch, baseSha, baseRef := claimBaseInfo(e)
+	logbook := logbookPathFor(dir, n, stamp)
+	if err := claimIssue(e, repo, n, claimContext(n, idx, dir, branch, baseSha, baseRef, logbook)); err != nil {
 		return nil, false, err
 	}
-	dir := e.slotWorktreePath(idx)
+	base := baseSha
+	if base == "" {
+		base = baseRef
+	}
 	if err := worktreeAdd(e, dir, "refs/remotes/origin/"+e.EffectiveDefaultBranch()); err != nil {
 		var dirty *dirtyWorktreeError
 		if errors.As(err, &dirty) {
@@ -435,7 +454,6 @@ func claimNextTask(e *Env, repo string, say func(string), slot *os.File, idx int
 	if err := os.MkdirAll(e.LogDir, 0o755); err != nil {
 		return nil, false, DieError{msg: err.Error()}
 	}
-	stamp := time.Now().Format("20060102-150405")
 	logFile := filepath.Join(e.LogDir, fmt.Sprintf("issue-%s-%s.log", n, stamp))
 	if e.Verbose {
 		say(fmt.Sprintf("queue: run pass: issue #%s claimed — slot %d · worktree %s · log %s\n", n, idx, dir, logFile))
@@ -449,6 +467,9 @@ func claimNextTask(e *Env, repo string, say func(string), slot *os.File, idx int
 		prompt:  buildPrompt(e, repo, n, body, stamp),
 		stamp:   stamp,
 		logFile: logFile,
+		branch:  branch,
+		base:    base,
+		logbook: logbook,
 	}, false, nil
 }
 
@@ -555,6 +576,12 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 	start := time.Now()
 	rc, usage, err := SessionRun(e, t.dir, t.logFile, t.title, t.prompt, secs, stream)
 	if err != nil {
+		note := claimStateNote(t)
+		reason := fmt.Sprintf("the agent session failed before finishing — %v — see %s", err, t.logFile)
+		say(fmt.Sprintf("queue: issue #%s failed: %s\n", t.n, reason))
+		if berr := blockIssue(e, repo, t.n, reason, note); berr != nil {
+			say(fmt.Sprintf("queue: issue #%s: exit note also failed to post: %v\n", t.n, berr))
+		}
 		return false, err
 	}
 	say(uploadSessionLog(e, repo, t.n, t.logFile, t.stamp))
@@ -588,9 +615,10 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 		Outcome:   outcome,
 	}, say)
 
+	stateNote := claimStateNote(t)
 	var note string
 	if rc != 0 || first == "" {
-		note = salvageSlot(e, repo, t.n, t.dir, t.stamp, t.logFile, say)
+		note = joinNotes(stateNote, salvageSlot(e, repo, t.n, t.dir, t.stamp, t.logFile, say))
 	}
 	if err := removeWorktreeForTask(e, t.dir); err != nil {
 		say(fmt.Sprintf("queue: worktrees: WARNING could not remove %s (%s) — the next pass will prune it\n", t.dir, err))
@@ -618,6 +646,9 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 		return true, nil
 	}
 	say(fmt.Sprintf("queue: issue #%s done: %s\n", t.n, first))
+	if err := doneIssue(e, repo, t.n, first, stateNote); err != nil {
+		return false, err
+	}
 	return false, nil
 }
 
@@ -944,9 +975,13 @@ func dirtyWorkingTreeHint(dir, status string) string {
 	return hint
 }
 
-func claimIssue(e *Env, repo, n string) error {
+func claimIssue(e *Env, repo, n, ctx string) error {
+	body := "Queue drainer picked this up — an agent session is working it now."
+	if ctx != "" {
+		body += "\n\n" + ctx
+	}
 	if _, err := ghFatal(e, "issue", "comment", n, "--repo", repo,
-		"--body", "Queue drainer picked this up — an agent session is working it now."); err != nil {
+		"--body", body); err != nil {
 		return err
 	}
 	return RelabelIssue(e, repo, n, e.Labels.Working, e.Labels.Ready)
@@ -962,6 +997,108 @@ func blockIssue(e *Env, repo, n, reason, note string) error {
 	}
 	_, err := ghFatal(e, "issue", "comment", n, "--repo", repo, "--body", body)
 	return err
+}
+
+func doneIssue(e *Env, repo, n, prURL, note string) error {
+	body := "Queue drainer: done — " + prURL
+	if note != "" {
+		body += "\n\n" + note
+	}
+	_, err := ghFatal(e, "issue", "comment", n, "--repo", repo, "--body", body)
+	return err
+}
+
+func joinNotes(a, b string) string {
+	switch {
+	case a == "":
+		return b
+	case b == "":
+		return a
+	}
+	return a + "\n\n" + b
+}
+
+func claimBaseInfo(e *Env) (branch, baseSha, baseRef string) {
+	branch = e.EffectiveDefaultBranch()
+	baseRef = "origin/" + branch
+	if sha, err := runOut("git", "-C", e.RepoDir, "rev-parse", baseRef); err == nil {
+		baseSha = strings.TrimSpace(sha)
+	}
+	return branch, baseSha, baseRef
+}
+
+func claimContext(n string, slotIdx int, dir, branch, baseSha, baseRef, logbook string) string {
+	base := baseRef + " (sha unavailable)"
+	if baseSha != "" {
+		base = baseSha + " (" + baseRef + ")"
+	}
+	return fmt.Sprintf(
+		"Claim context:\n- slot: %d — worktree %s (seeds from %s)\n- base: %s\n- logbook: %s",
+		slotIdx, dir, branch, base, logbook)
+}
+
+func claimStateNote(t *drainTask) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Claim state at exit (%s) — slot %d, worktree %s:",
+		time.Now().UTC().Format(time.RFC3339), t.slotIdx, t.dir)
+	branch, _ := runOut("git", "-C", t.dir, "branch", "--show-current")
+	branch = strings.TrimSpace(branch)
+	if branch == "" {
+		if head, err := runOut("git", "-C", t.dir, "rev-parse", "HEAD"); err == nil {
+			head = strings.TrimSpace(head)
+			if len(head) > 12 {
+				head = head[:12]
+			}
+			branch = "detached HEAD @ " + head
+		} else {
+			branch = "unknown"
+		}
+	}
+	fmt.Fprintf(&b, "\n- branch: %s (claimed base: %s)", branch, t.base)
+	commits, _ := runOut("git", "-C", t.dir, "log", "--oneline", t.base+"..HEAD", "--")
+	commitLines := nonEmptyLines(commits)
+	if shown, more := capLines(commitLines, 10); len(shown) == 0 {
+		b.WriteString("\n- commits since base: none — nothing committed yet")
+	} else {
+		if more > 0 {
+			shown = append(shown, fmt.Sprintf("… (+%d more)", more))
+		}
+		fmt.Fprintf(&b, "\n- commits since base (%d total):\n%s", len(commitLines), strings.Join(shown, "\n"))
+	}
+	status, _ := runOut("git", "-C", t.dir, "status", "--porcelain")
+	dirty := nonEmptyLines(status)
+	if shown, more := capLines(dirty, 5); len(shown) == 0 {
+		b.WriteString("\n- uncommitted changes: none — tree is clean")
+	} else {
+		if more > 0 {
+			shown = append(shown, fmt.Sprintf("… (+%d more)", more))
+		}
+		fmt.Fprintf(&b, "\n- uncommitted changes (%d total):\n%s", len(dirty), strings.Join(shown, "\n"))
+	}
+	if _, err := os.Stat(t.logbook); err == nil {
+		fmt.Fprintf(&b, "\n- logbook: %s — present; resume from it", t.logbook)
+	} else {
+		fmt.Fprintf(&b, "\n- logbook: %s — absent; the session never wrote it", t.logbook)
+	}
+	fmt.Fprintf(&b, "\n- session log: %s\n- resume: audit the branch and the logbook above before trusting — the worktree itself may not survive the exit", t.logFile)
+	return b.String()
+}
+
+func nonEmptyLines(s string) []string {
+	var lines []string
+	for _, line := range strings.Split(s, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+func capLines(lines []string, max int) ([]string, int) {
+	if len(lines) <= max {
+		return lines, 0
+	}
+	return lines[:max], len(lines) - max
 }
 
 func ghFatal(e *Env, args ...string) (string, error) {
