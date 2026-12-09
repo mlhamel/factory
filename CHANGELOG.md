@@ -7,7 +7,250 @@ entry block exactly as it appears below, and `make changelog`
 Sections are `## YYYY-MM-DD` (local commit date), newest first; entries
 reference the committing hash, newest commit first within a section.
 
+## 2026-12-09
+
+- `9b78e5e` — Determinize the parallel refill test (a CI `go-race` flake on an
+  otherwise green PR): the drain pass refills a completed slot from its own
+  goroutine, so with the opencode stub sleeping only on issue #43, #42 and #44
+  raced over the single leftover refill and the pinned `slot 0` assertion failed
+  ~40% of the time under `-race`; the stub now sleeps on #44 too, making #42's
+  slot the deterministic first completion. Test-only; assertions unchanged.
+
+- `40a6c22` — fix the flaky `TestRunParallelRefillAfterCompletion`: the stub
+  pinned only #43 as the last completer, so the #42-vs-#44 order stayed a
+  scheduler race — when #44 finished first the queue refilled slot 2 and the
+  strict "slot 0 refilled" assertion failed (over half of 100 local runs and CI
+  master); per-issue sleeps now pin the order 42 < 44 < 43 and the strict
+  assertion holds.
+
+- `1cafff3` — pin TestRunParallelRefillAfterCompletion to the one free slot: the
+  stub sleeps for #44 too, so only #42's instant completion frees a slot while
+  #45 is claimable; removes the completion-order race on the refill line.
+
+- `1b7d791` — the parallel refill drain test is deterministic — the #43 and #44
+  stub sessions sleep, so #42's slot reliably wins the post-completion refill
+  for #45; drain behavior unchanged.
+
+- `5e7a54a` — give the queue responder a dedicated slot (issue #557): the
+  responder now runs behind its own `queue-respond.lock` on a `slot-respond`
+  worktree, disjoint from the numeric drain pool (`0..maxParallel-1`) — a pass
+  that fills its whole pool never takes the respond slot and vice versa, at most
+  one responder session runs beside the drain workers, and
+  `factory queue status` reports both pools; the reservation trio
+  (`drainSlotMax`, `respondSlotOrder`, `respondReservedSlots`) is deleted and
+  the default pool stays at 2.
+
 ## 2026-12-08
+
+- `bb3da98` — the queue drainer renders the agent's live plan-step estimate: the
+  drain prompt gains an `{{ESTIMATE}}` placeholder and a bullet instructing the
+  agent to overwrite an `.estimate.json` sidecar beside the newest session log
+  (percent, step text, RFC3339 timestamp) at every plan-step start and finish,
+  and the renderers in `factory queue status`, `list` and `queue logs` show the
+  `~<p>% (estimate)` segment beside the verified checkbox percentage — advisory
+  only, with all existing no-estimate fallbacks byte-identical (#574)
+
+- `888ef36` — add the standalone respond.go backtick guard (issue #559):
+  `TestRespondGoParses` parses `../respond.go` outside the queue package, so one
+  pasted backtick into the `buildConflictsPrompt` or `buildCIPrompt` raw
+  templates fails fast naming the suspect backtick lines near the parser's first
+  error; `doc.go` now covers both guarded files.
+
+- `72cd094` — show worker availability in `factory queue status` (issue #548):
+  the default output gains a `workers` line with total/busy slots and per-slot
+  detail — `#<issue>` or `#<issue> (<session>)` labels stamped under flock while
+  a slot is busy, `reserved (respond)` on the respond reserve — plus the
+  effective `max_parallel` and its source (`QUEUE_MAX_PARALLEL`, factory.toml,
+  default); stale lock files without a holder stay free and a just-claimed slot
+  reports plain `busy` until stamped.
+
+- `fd5e648` — refill a freed drain slot within the pass after a completion too
+  (issue #568): a `Closes #N` PR opened now frees the slot for the same-pass
+  refill that #554 gave to needs-human blocks, still capped at one refill round
+  per slot per pass, a refilled task earning no further refill, a completed
+  issue never re-picked; the pickup section of docs/queue-drainer.md documents
+  the refill for both end kinds.
+
+- `4ce7805` — race-detect the Go suite in CI (issue #490): the lint.yml workflow
+  gains a dedicated parallel `go-race` job that runs `go test -race ./...` with
+  the runner-shaped setup-go (version pinned from `go.mod`), so a red race fails
+  the `go-race` check by name while the plain `go` job keeps its fast signal,
+  and the Makefile mirrors it as `ci-go-test-race` (the same runner-env scrub as
+  `ci-go-test` with `-race` passed through, documented in AGENTS.md); the whole
+  suite stays in scope — a full `-race` run measures 25s — so no per-package
+  scoping applies.
+
+- `96417ee` — After a drain task ends blocked for a human (session failed or
+  timed out, or no `Closes #N` PR), the freed slot immediately re-claims the
+  next `agent-ready` issue within the same pass instead of idling until the next
+  timer tick: one refill round per slot per pass, the slot flock never re-taken,
+  the refill claim re-taking the pass drain lock; nothing ready, or a lock lost
+  to another claim, ends the pickup quietly, a failed refill claim is journaled
+  without failing the pass, while the refilled task's own failure still does.
+
+- `bbefa11` — render `factory queue logs` session JSON for humans: each known
+  event (step start, text, tool use, step finish, background wait) prints as
+  `HH:MM:SS LEVEL message (key=value …)` — timestamps from the event's ms
+  `timestamp`, the level derived (ERROR on a failed tool call, INFO otherwise),
+  values truncated to 100 runes — while non-JSON lines, tool-echo JSON without a
+  known `type`, and truncated trailing JSON pass through unchanged, so `tail -f`
+  streaming keeps working (Ctrl-C ends it, partial lines surface on Flush);
+  piped output stays plain yet still renders, and `--raw` restores the previous
+  raw-JSON view; the producer's event schema is now documented in
+  `docs/queue-drainer.md`.
+
+- `a496411` — make `factory queue run <issue>` force by default: the targeted
+  run no longer takes the global drain lock and no longer runs the scheduled
+  pass's mutative housekeeping (checkout sync, queue-PR rebase, stale-claim
+  reap, worktree prune) — an explicit run proceeds while a timer pass holds the
+  lock, and the self-healing repair stays with the next scheduled pass; the slot
+  pool is the only binding gate (exit 1 when every slot is busy), the per-issue
+  guards (open issue, `agent-working` label, empty body, slot, claim) stay
+  intact, and docs/help now state the new contract.
+
+- `2a089a4` — `factory queue run <issue>` runs a single issue in the foreground:
+  an optional bare issue number takes exactly that issue immediately, streaming
+  its output live, without the `agent-ready` gate, while the open-issue,
+  working-label and slot-pool checks still apply before the claim, which stays
+  behind `-v`; `RunTargeted` sits beside `Run` (`Run(e)` untouched) and the
+  dispatcher pre-validates with the shared `RunIssueArgError` so a malformed
+  argument keeps the context line as the first thing on stdout.
+
+- `0e4dd35` — Add the `review-fallback-verdict` eval task: a fixture session
+  hides the `review` agent and must recover the review round through the
+  documented fallback — spawn a `general` subagent fed
+  `opencode/agents/review.md` and record one final verdict in `review-round.md`.
+
+- `edc9902` — fold the `cmd/factory` and `internal/triage` user-facing output
+  into the `internal/theme` roles (issue #541): `dieStderr` gains per-line
+  `Alarm` spans that keep `usage:` lines plain, the changelog and triage `say()`
+  surfaces map to `Alarm`/`Blocked`/`Done`/`Dim`, `runTriage` carries `e.HUD`
+  across `queue.WithTarget` so retargeted runs keep their palette, and
+  `triageWriteStepSummary` takes the env its spans need; usage/help text stays
+  plain-greppable and piped, redirected and `NO_COLOR` output stays
+  byte-identical across all 17 dispatch surfaces.
+
+- `c920bf6` — fold the queue's ad-hoc ANSI into the `internal/theme` roles
+  (issue #540): the log palette, its gate and its tests give way to
+  `theme.Palette`, `theme.For` and the pre-existing `Env.HUD`; piped, redirected
+  and `NO_COLOR` output stays byte-identical while forced-TTY codes remap to the
+  steampunk ramp (dim Fer 240, ok Laiton 178, warn Cuivre 173, err Brique 124);
+  `watchClear` remains the one named escape.
+
+- `af2c6f8` — Approve option A of #413: split the queue fixture `pathDir` into
+  `<TempDir>/stubs` (PATH only) and an env data root at `filepath.Dir(stubs)`,
+  with product-visible paths byte-identical to the old layout. Helper dirs now
+  hold only executables, so the documented bite — `mkdir pathDir/opencode/bin`
+  dying "not a directory" against the opencode stub file exactly where the
+  product builds `<RepoDir>/opencode/bin` — is structurally impossible. The
+  triage sibling keeps its single-dir layout (comment-only, executables today,
+  data elsewhere), and future directory layouts under PATH must adopt the queue
+  split.
+
+- `06dba14` — accept a `{{BT}}` placeholder in `promptTemplate`, expanded by
+  `buildPrompt` into the rendered backtick byte, so prompt authors can mark
+  inline-code spans without breaking the raw string (#371)
+
+- `269b649` — port the changelog fold to `factory changelog aggregate`
+  (internal/changelog): byte-identical fold output, same warnings and prettier
+  semantics, zero new dependencies; delete `opencode/changelog.sh` and its 12
+  shell fold cases; `make changelog` runs the Go subcommand; the workflow step
+  swap ships as a human-applied patch.
+
+- `365fc9b` — Add the #226 rule to the agent-task template (both copies,
+  mirror-sync tested) and the queue docs' triage paragraph: acceptance criteria
+  that pin expected CLI output must express positions as relative order or
+  ranges ("tagline before usage"), never absolute line numbers, which drift on
+  render changes.
+
+- `54231dd` — extend the promptguard backtick guard to `review.go`'s
+  `buildReviewPrompt` raw template (issue #392): the new `TestReviewGoParses`
+  standalone-parse hint names the suspect backtick lines next to the parser's
+  first error, a shared `parsesStandalone` helper now serves both guard tests,
+  and the guard keeps reporting with a plain failure while `internal/queue`
+  cannot compile.
+
+- `757ded9` — the respond conflicts pass now observes GitHub's UNKNOWN merge
+  state instead of trusting one transient read: an unseen head records an
+  `unknown:<n>` sighting marker and only a third pass on the same head sha
+  claims the PR as a conflict candidate, with real watermarks (in-flight,
+  relaunchable, exhausted) still skipped untouched and a confirmed DIRTY/BEHIND
+  read launching immediately (#478); conflict and review launches now also drop
+  a stale `needs-human` next to `agent-done` in the same relabel, so a parked
+  closing issue rejoins on the next head without a manual relabel (#478)
+
+- `91719f0` — schedule the weekly queue spend rollup: `factory queue install`
+  now also lays down the read-only `opencode-queue-rollup@.service` and
+  `opencode-queue-rollup@.timer` systemd user units (default-on and idempotent;
+  weekly `OnCalendar=Mon *-*-* 06:00:00` plus `Persistent=true`), running the
+  landed `factory queue rollup` against the queue state root and appending the
+  report to the state root's `rollup.log`, beside `costs.jsonl`; `queue fix`
+  refreshes the rollup units and restarts their timers, `queue uninstall`
+  removes both files, an absent or empty costs log stays a quiet no-op exit, and
+  docs/help spell out the schedule — nothing is ever posted upstream.
+
+- `9882619` — The §1 logbook gitignore recipe is now worktree-safe and
+  idempotent: it resolves the shared exclude with
+  `git rev-parse --path-format=absolute --git-common-dir` (a worktree slot's
+  private `info/exclude` is never consulted for ignores), guards the append with
+  `grep -qxF` so reruns never duplicate lines, and documents accumulated
+  duplicates as harmless with a one-line `sort -u` cleanup
+  (`opencode/agent_sssm_instructions.md`, #206).
+
+- `a543762` — enforce the stubbed-scripted boundary mechanically: the new
+  `opencode/bin/lint-stubs` guard, wired into `make lint` and the CI go job,
+  fails when a tracked Go file seeds a `*_STUB_*_OUT` marker that
+  `opencode/stubs.list` does not claim, or when a claim names an `opencode/bin/`
+  script no `test/shell/run.sh` case exercises (#401).
+
+- `a751d3f` — queue pre-creates opencode's startup subdirs bin/log/repos and
+  ships the ready-to-file upstream startup-race report (#252).
+
+- `ab37278` — sync `opencode/AGENTS.md` with the tool-free `@review` contract
+  from #375 (issue #486): the fallback sentence now says to pre-stage the review
+  artifacts in the invocation — paste the diff, touched tests, fixtures, and
+  measurement output, and verify against the pasted artifacts only; the
+  mechanical-verification sentence drops the read-only shell-probes claim since
+  the reviewer's tool contract denies bash and measurements are parent-run.
+
+- `bd2b021` — wire the spinner into the queue commands (#542):
+  `factory queue list`, `run`, `respond --once/--watch` ticks, `setup` and
+  `install` now animate `internal/spinner` on stderr while they work — gated on
+  TTY and `NO_COLOR` so piped or redirected runs stay byte-identical, paused
+  around every tick print so lines never interleave with frames, erased cleanly
+  on completion and failure, and never reaching session logs or progress streams
+  (pinned by `internal/queue/spinner_wiring_test.go`).
+
+- `cd02550` — Add the `make count-node-subtests` target: from a captured run's
+  log (`LOG=<file>`, else stdin) it reports the strict col-0 `ok N -` subtest
+  count plus every per-suite `# tests`/`# pass` footer, reproducing
+  test/README.md's documented recipe without hand-typed greps — mid-run loose
+  counts absorbing go-test's `ok  <pkg>` lines were #236's diagnosed drift. The
+  target never runs the suites; the README now names it the preferred method.
+
+- `d79c44c` — Queue sessions now plan in the task tracker: the drainer prompt
+  carries a tracker contract (exactly one item in_progress at a time, an item
+  completed only when its work is implemented and verified, immediately back to
+  in_progress on rework), with the planning skill's prose plan as the fallback;
+  prompt phrase pins and a pin on `experimental.todo` in the shipped opencode
+  config guard the contract against silent regression.
+
+- `d93782e` — Wire the `-update` flag through `checkGolden` so the two
+  review-prompt golden tests can rewrite their goldens from rendered
+  `buildReviewPrompt` output; the compare-only path is unchanged and the flag
+  description in `prompt_test.go` covers both targets.
+
+- `efb6a21` — `factory queue logs` renders multi-line text messages verbatim —
+  line breaks and interior indentation preserved, timestamp head on the first
+  line only — and flattens multi-line `key=value` extras (including step-finish
+  `reason`) to one line; raw values stay available via `--raw`.
+
+- `fdd4315` — `make test-go PKG="./pkg ..."` runs a Go-test subset under the
+  make-level runner env — pinned toolchain first on PATH, home bins scrubbed,
+  XDG defaults, every `QUEUE_*` var unset — so a drainer session needs no
+  hand-pinned env; `make test PKG=...` routes to the same target, bare
+  `make test` still runs the full suite (`test-full`), and `ci-go-test` shares
+  the define verbatim.
 
 - `7018d5c` — the repo's own `factory.toml`: the canonical `factory setup`
   scaffold with `max_parallel = 3` active, raising this repo's drainer from the
