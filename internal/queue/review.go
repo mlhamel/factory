@@ -444,11 +444,6 @@ type reviewTask struct {
 	logFile  string
 }
 
-func takeAnySlot(e *Env) (*os.File, int, error) {
-	taker := &slotTaker{e: e, order: respondSlotOrder(e.effectiveMaxParallel()), busy: map[int]bool{}}
-	return taker.take()
-}
-
 // launchWatermark names the watermark a successful launch claims: the
 // state file, the key inside it and the value to record. The review
 // signal keys the PR number with the latest review timestamp; the
@@ -803,15 +798,14 @@ func reviewPrepare(e *Env, repo string) (*reviewTask, string, error) {
 			continue
 		}
 		b.WriteString(fmt.Sprintf("queue: review pass: new human review input on PR #%s — launching a review session\n", n))
-		slot, idx, err := takeAnySlot(e)
+		slot, dir, err := takeRespondSlot(e)
 		if err != nil {
 			return nil, b.String(), err
 		}
 		if slot == nil {
-			b.WriteString(fmt.Sprintf("queue: review: no free slot for PR #%s — the next pass retries\n", n))
+			b.WriteString(fmt.Sprintf("queue: review: the respond slot is busy — PR #%s retries on the next pass\n", n))
 			return nil, b.String(), nil
 		}
-		dir := e.slotWorktreePath(idx)
 		t, out, err := prepareReviewLaunch(e, repo, n, entries, true, dir)
 		b.WriteString(out)
 		if err != nil || t == nil {
@@ -819,7 +813,7 @@ func reviewPrepare(e *Env, repo string) (*reviewTask, string, error) {
 			return nil, b.String(), err
 		}
 		if e.Verbose {
-			b.WriteString(fmt.Sprintf("queue: review pass: %s session for PR #%s took slot %d — worktree %s · log %s\n", t.kind, n, idx, dir, t.logFile))
+			b.WriteString(fmt.Sprintf("queue: review pass: %s session for PR #%s took the respond slot — worktree %s · log %s\n", t.kind, n, dir, t.logFile))
 		}
 		t.slot = slot
 		return t, b.String(), nil

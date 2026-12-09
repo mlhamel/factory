@@ -3,7 +3,6 @@ package queue
 import (
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -135,11 +134,12 @@ func TestRunParallelSessionsOverlap(t *testing.T) {
 	}
 }
 
-func TestRunParallelRefillAfterBlock(t *testing.T) {
+func TestRunParallelRefillAfterFailure(t *testing.T) {
 	pathDir, data := drainSetup(t)
 	drainQueue2(t, data, drainPRURL)
-	writeStubData(t, data, "rows-agent-ready", "42\n43\n44\n")
+	writeStubData(t, data, "rows-agent-ready", "42\n43\n44\n45\n")
 	writeStubData(t, data, "body-44", `{"body":"Do the fourth thing."}`)
+	writeStubData(t, data, "body-45", `{"body":"Do the fifth thing."}`)
 	markers := filepath.Join(filepath.Dir(pathDir), "markers")
 	t.Setenv("STUB_MARKERS", markers)
 	stubBin(t, pathDir, "opencode", `for last in "$@"; do :; done
@@ -155,10 +155,13 @@ exit 0`)
 		t.Fatalf("Run: %v\n%s", err, out)
 	}
 	if !containsWholeLine(out, "queue: no free slot — skipping new issue pickup until the next pass") {
-		t.Fatalf("the claim phase should find the pool empty, got:\n%s", out)
+		t.Fatalf("the whole pool claims 42, 43 and 44; #45 must wait, got:\n%s", out)
 	}
-	if !containsFragment(out, "refilled — draining issue #44") {
-		t.Fatalf("want a slot refilled with issue #44 in the same pass, got:\n%s", out)
+	if !containsFragment(out, "refilled — draining issue #45") {
+		t.Fatalf("want issue #45 to refill the first freed slot, got:\n%s", out)
+	}
+	if n := strings.Count(out, "refilled — draining issue"); n != 1 {
+		t.Fatalf("want exactly one refill round, got %d:\n%s", n, out)
 	}
 	if !containsWholeLine(out, "queue: issue #42 done: "+drainPRURL) ||
 		!containsWholeLine(out, "queue: issue #44 done: "+drainPRURL) {
@@ -171,7 +174,7 @@ exit 0`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, m := range []string{"start 42", "start 43", "start 44", "end 42", "end 43", "end 44"} {
+	for _, m := range []string{"start 42", "start 43", "start 44", "start 45", "end 42", "end 43", "end 44", "end 45"} {
 		if n := len(markerLines(t, markers, m)); n != 1 {
 			t.Fatalf("want exactly one %q marker, got %d\n%s", m, n, raw)
 		}
@@ -180,18 +183,18 @@ exit 0`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if adds := strings.Count(gitLog, "worktree add"); adds != 3 {
+	if adds := strings.Count(gitLog, "worktree add"); adds != 4 {
 		t.Fatalf("want one worktree add per drained issue, git log:\n%s", gitLog)
 	}
-	if removes := strings.Count(gitLog, "worktree remove"); removes != 3 {
+	if removes := strings.Count(gitLog, "worktree remove"); removes != 4 {
 		t.Fatalf("want one worktree removal per drained issue, git log:\n%s", gitLog)
 	}
 	claimed, err := envLog(t, "GH_STUB_CLAIMED")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if claimed != "42\n43\n44\n" {
-		t.Fatalf("want issues 42, 43 and 44 claimed, got %q", claimed)
+	if claimed != "42\n43\n44\n45\n" {
+		t.Fatalf("want issues 42, 43, 44 and 45 claimed, got %q", claimed)
 	}
 }
 
@@ -203,8 +206,8 @@ func TestRunParallelRefillAfterCompletion(t *testing.T) {
 	writeStubData(t, data, "body-45", `{"body":"Do the fifth thing."}`)
 	markers := filepath.Join(filepath.Dir(pathDir), "markers")
 	t.Setenv("STUB_MARKERS", markers)
-	// 42 completes fast, 43 completes a beat later: both freed slots
-	// refill in the same pass, each exactly once.
+	// 42 completes fast, 43 completes a beat later: 42's slot refills
+	// with #45, 43's slot finds nothing left and stays silent.
 	stubBin(t, pathDir, "opencode", `for last in "$@"; do :; done
 n="$(printf '%s\n' "$last" | sed -En '/issue #[0-9]+/{s/.*issue #([0-9]+).*/\1/p;q;}')"
 echo "start $n $(pwd)" >> "$STUB_MARKERS"
@@ -218,18 +221,19 @@ exit ${STUB_OPENCODE_RC:-0}`)
 		t.Fatalf("Run: %v\n%s", err, out)
 	}
 	if !containsWholeLine(out, "queue: no free slot — skipping new issue pickup until the next pass") {
-		t.Fatalf("the claim phase should find the pool empty, got:\n%s", out)
+		t.Fatalf("the claim phase claims 42, 43 and 44; #45 must wait, got:\n%s", out)
 	}
-	if !containsFragment(out, "queue: slot 0 refilled — draining issue #44") ||
-		!containsFragment(out, "queue: slot 1 refilled — draining issue #45") {
-		t.Fatalf("want both completed slots refilled in the same pass, got:\n%s", out)
+	if !containsFragment(out, "queue: slot 0 refilled — draining issue #45") {
+		t.Fatalf("want the first completed slot refilled with #45, got:\n%s", out)
 	}
-	if n := strings.Count(out, "refilled — draining issue"); n != 2 {
-		t.Fatalf("the refill cap must allow one refill round per slot, got %d:\n%s", n, out)
+	if n := strings.Count(out, "refilled — draining issue"); n != 1 {
+		t.Fatalf("the second freed slot must stay silent with nothing left, got %d:\n%s", n, out)
 	}
 	if !containsWholeLine(out, "queue: issue #42 done: "+drainPRURL) ||
+		!containsWholeLine(out, "queue: issue #43 done: "+drainPRURL) ||
+		!containsWholeLine(out, "queue: issue #44 done: "+drainPRURL) ||
 		!containsWholeLine(out, "queue: issue #45 done: "+drainPRURL) {
-		t.Fatalf("want issues 42 and 45 done, got:\n%s", out)
+		t.Fatalf("want issues 42 to 45 all done, got:\n%s", out)
 	}
 	raw, err := os.ReadFile(markers)
 	if err != nil {
@@ -334,7 +338,10 @@ func TestRunSlotExhaustionExternalHolder(t *testing.T) {
 	drainQueue2(t, data, drainPRURL)
 	t.Setenv("QUEUE_MAX_PARALLEL", "3")
 	e := drainEnv(t, pathDir)
+	// Two external holders leave one drain slot: #42 takes it, #43
+	// finds the pool empty, and the freed slot refills with #43.
 	holdSlotLock(t, e, 0)
+	holdSlotLock(t, e, 1)
 	out, err := Run(e)
 	if err != nil {
 		t.Fatalf("Run: %v\n%s", err, out)
@@ -342,20 +349,17 @@ func TestRunSlotExhaustionExternalHolder(t *testing.T) {
 	if !containsWholeLine(out, "queue: draining issue #42") {
 		t.Fatalf("want issue #42 on the free slot, got:\n%s", out)
 	}
-	if !containsFragment(out, "queue: slot 1 refilled — draining issue #43") {
-		t.Fatalf("the freed slot-1 must pick up #43 in the same pass, got:\n%s", out)
+	if !containsFragment(out, "queue: slot 2 refilled — draining issue #43") {
+		t.Fatalf("the freed slot-2 must pick up #43 in the same pass, got:\n%s", out)
 	}
 	if !containsWholeLine(out, "queue: no free slot — skipping new issue pickup until the next pass") {
 		t.Fatalf("want the slot-exhaustion line, got:\n%s", out)
 	}
-	if slotDirExists(t, e, 0) {
-		t.Fatal("the held slot-0 must not get a session worktree")
-	}
-	if slotDirExists(t, e, 1) {
-		t.Fatal("slot-1 worktree was not removed after the pass")
+	if slotDirExists(t, e, 0) || slotDirExists(t, e, 1) {
+		t.Fatal("the held slots must not get session worktrees")
 	}
 	if slotDirExists(t, e, 2) {
-		t.Fatal("the drain pass must not claim the reserved slot-2")
+		t.Fatal("slot-2 worktree was not removed after the pass")
 	}
 	if !containsWholeLine(out, "queue: issue #42 done: "+drainPRURL) ||
 		!containsWholeLine(out, "queue: issue #43 done: "+drainPRURL) {
@@ -371,8 +375,8 @@ func TestRunSlotExhaustionExternalHolder(t *testing.T) {
 	if strings.Count(gitLog, "worktree add") != 2 {
 		t.Fatalf("want one worktree add per drained issue, git log:\n%s", gitLog)
 	}
-	if !strings.Contains(gitLog, "slot-1") || strings.Contains(gitLog, "slot-0") {
-		t.Fatalf("the session must run on slot-1, git log:\n%s", gitLog)
+	if !strings.Contains(gitLog, "slot-2") || strings.Contains(gitLog, "slot-0") || strings.Contains(gitLog, "slot-1") {
+		t.Fatalf("the sessions must run on slot-2, git log:\n%s", gitLog)
 	}
 	claimed, err := envLog(t, "GH_STUB_CLAIMED")
 	if err != nil {
@@ -513,7 +517,7 @@ func TestRunFailedSessionWorktreeRemoved(t *testing.T) {
 	}
 }
 
-func TestRunDrainLeavesTheRespondSlotFree(t *testing.T) {
+func TestRunDrainUsesTheWholePool(t *testing.T) {
 	pathDir, data := drainSetup(t)
 	drainQueue2(t, data, drainPRURL)
 	e := drainEnv(t, pathDir)
@@ -522,32 +526,36 @@ func TestRunDrainLeavesTheRespondSlotFree(t *testing.T) {
 		t.Fatalf("Run: %v\n%s", err, out)
 	}
 	if !containsWholeLine(out, "queue: draining issue #42") {
-		t.Fatalf("want issue #42 on the drain slot, got:\n%s", out)
+		t.Fatalf("want issue #42 on slot-0, got:\n%s", out)
 	}
-	if !containsFragment(out, "queue: slot 0 refilled — draining issue #43") {
-		t.Fatalf("the freed slot-0 must pick up #43, keeping the respond slot free, got:\n%s", out)
+	if !containsWholeLine(out, "queue: draining issue #43") {
+		t.Fatalf("the whole max=2 pool must claim both issues up front, got:\n%s", out)
 	}
-	if !containsWholeLine(out, "queue: issue #43 done: "+drainPRURL) {
-		t.Fatalf("want issue #43 done by the refill, got:\n%s", out)
+	if strings.Contains(out, "refilled — draining issue") {
+		t.Fatalf("no refill is needed when the pool fits the claim phase:\n%s", out)
 	}
-	if n := strings.Count(out, "refilled — draining issue"); n != 1 {
-		t.Fatalf("the refill cap must allow one refill round per slot, got %d:\n%s", n, out)
+	if containsWholeLine(out, "queue: no free slot — skipping new issue pickup until the next pass") {
+		t.Fatalf("both issues claimed, none left waiting:\n%s", out)
 	}
-	if !containsWholeLine(out, "queue: no free slot — skipping new issue pickup until the next pass") {
-		t.Fatalf("want the slot-exhaustion line, got:\n%s", out)
+	if !containsWholeLine(out, "queue: issue #42 done: "+drainPRURL) ||
+		!containsWholeLine(out, "queue: issue #43 done: "+drainPRURL) {
+		t.Fatalf("want both done lines, got:\n%s", out)
 	}
-	if slotDirExists(t, e, 1) {
-		t.Fatal("the drain pass must not claim the reserved slot-1")
+	if slotDirExists(t, e, 0) || slotDirExists(t, e, 1) {
+		t.Fatal("the drain worktrees must be removed after the pass")
 	}
-	if slotDirExists(t, e, 0) {
-		t.Fatal("slot-0 worktree was not removed after the pass")
+	if _, err := os.Stat(e.respondWorktreePath()); !os.IsNotExist(err) {
+		t.Fatal("a drain pass without a response must not create the respond worktree")
 	}
 	gitLog, err := envLog(t, "GIT_STUB_LOG")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(gitLog, "slot-0") || strings.Contains(gitLog, "slot-1") {
-		t.Fatalf("the session must run on slot-0, git log:\n%s", gitLog)
+	if !strings.Contains(gitLog, "slot-0") || !strings.Contains(gitLog, "slot-1") {
+		t.Fatalf("the sessions must run on slot-0 and slot-1, git log:\n%s", gitLog)
+	}
+	if strings.Contains(gitLog, "slot-respond") {
+		t.Fatalf("the drain pool must stay off the respond slot, git log:\n%s", gitLog)
 	}
 	claimed, err := envLog(t, "GH_STUB_CLAIMED")
 	if err != nil {
@@ -558,34 +566,67 @@ func TestRunDrainLeavesTheRespondSlotFree(t *testing.T) {
 	}
 }
 
-func TestDrainSlotMaxReservesOneSlot(t *testing.T) {
-	for in, want := range map[string]int{
-		"":     1,
-		"junk": 1,
-		"1":    1,
-		"2":    1,
-		"3":    2,
-		"99":   98,
-	} {
-		e := &Env{MaxParallel: in}
-		if got := drainSlotMax(e); got != want {
-			t.Errorf("drainSlotMax(%q) = %d, want %d", in, got, want)
-		}
+// The dedicated respond slot must be a lock and worktree of its own,
+// disjoint from the numbered drain pool: a drain pass that fills its
+// whole pool never takes the respond slot and vice versa (issue #557).
+func TestRespondSlotIsDisjointFromTheDrainPool(t *testing.T) {
+	e := &Env{
+		LockFile:    filepath.Join(t.TempDir(), "drain.lock"),
+		WorktreeDir: filepath.Join(t.TempDir(), "wt"),
+		MaxParallel: "2",
+	}
+	if want, got := filepath.Join(filepath.Dir(e.LockFile), "queue-respond.lock"), e.respondLockPath(); got != want {
+		t.Fatalf("respondLockPath: got %q, want %q", got, want)
+	}
+	if want, got := filepath.Join(e.WorktreeDir, "slot-respond"), e.respondWorktreePath(); got != want {
+		t.Fatalf("respondWorktreePath: got %q, want %q", got, want)
+	}
+	holdSlotLock(t, e, 0)
+	holdSlotLock(t, e, 1)
+	slot, dir, err := takeRespondSlot(e)
+	if err != nil {
+		t.Fatalf("takeRespondSlot with the full drain pool: %v", err)
+	}
+	if slot == nil {
+		t.Fatal("the respond slot must not compete with the drain pool")
+	}
+	t.Cleanup(func() { slot.Close() })
+	if dir != e.respondWorktreePath() {
+		t.Fatalf("respond worktree: got %q, want %q", dir, e.respondWorktreePath())
+	}
+	busy, busyDir, err := takeRespondSlot(e)
+	if err != nil {
+		t.Fatalf("second takeRespondSlot: %v", err)
+	}
+	if busy != nil {
+		t.Fatalf("the respond slot admits only one session, second take got %v", busyDir)
 	}
 }
 
-func TestRespondSlotOrderPutsTheReservedSlotFirst(t *testing.T) {
-	for _, c := range []struct {
-		max  int
-		want []int
-	}{
-		{1, []int{0}},
-		{2, []int{1, 0}},
-		{3, []int{2, 0, 1}},
-	} {
-		got := respondSlotOrder(c.max)
-		if !slices.Equal(got, c.want) {
-			t.Errorf("respondSlotOrder(%d) = %v, want %v", c.max, got, c.want)
-		}
+// acquireRespondLock clears stale stamp bytes under the fresh flock
+// like acquireSlotLock, so a probe reads the live session's identity
+// only (#548).
+func TestAcquireRespondLockClearsStaleBytes(t *testing.T) {
+	e := &Env{LockFile: filepath.Join(t.TempDir(), "drain.lock"), WorktreeDir: filepath.Join(t.TempDir(), "wt")}
+	if err := os.MkdirAll(e.WorktreeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(e.respondLockPath(), []byte("review #999\n"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := e.acquireRespondLock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lock == nil {
+		t.Fatal("respond lock busy before anything held it")
+	}
+	t.Cleanup(func() { lock.Close() })
+	raw, err := os.ReadFile(e.respondLockPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) != 0 {
+		t.Fatalf("acquire left stale bytes: %q", raw)
 	}
 }

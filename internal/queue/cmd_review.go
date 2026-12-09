@@ -71,17 +71,16 @@ func Review(e *Env, args []string) (string, error) {
 		return b.String(), nil
 	}
 	b.WriteString(fmt.Sprintf("queue: manual review of PR #%s — reprocessing every human input\n", n))
-	slot, idx, err := takeAnySlot(e)
+	slot, dir, err := takeRespondSlot(e)
 	if err != nil {
 		return b.String(), err
 	}
 	if slot == nil {
-		b.WriteString("queue: review: no free slot — skipping this review\n")
+		b.WriteString("queue: review: the respond slot is busy — skipping this review\n")
 		return b.String(), nil
 	}
-	dir := e.slotWorktreePath(idx)
 	if e.Verbose {
-		b.WriteString(fmt.Sprintf("queue: review: took slot %d — worktree %s\n", idx, dir))
+		b.WriteString(fmt.Sprintf("queue: review: took the respond slot — worktree %s\n", dir))
 	}
 	task, out, err := prepareReviewLaunch(e, repo, n, entries, true, dir)
 	b.WriteString(out)

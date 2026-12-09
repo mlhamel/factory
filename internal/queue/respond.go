@@ -294,22 +294,21 @@ func respondCI(e *Env, repo string) (*reviewTask, string, error) {
 	return nil, b.String(), nil
 }
 
-// signalLaunch claims a free slot and prepares the session task for
-// one actionable signal on PR n. On a failed prepare the slot is
-// released again; with no slot free it returns a line and no task —
-// the signal retries next pass, like the review pass does. The
-// announce (comment + label swap) rides the watermark claim, so a
+// signalLaunch claims the dedicated respond slot and prepares the
+// session task for one actionable signal on PR n. On a failed prepare
+// the slot is released again; with the slot busy it returns a line and
+// no task — the signal retries next pass, like the review pass does.
+// The announce (comment + label swap) rides the watermark claim, so a
 // failed launch announces nothing and announces exactly once on
 // success.
 func signalLaunch(e *Env, repo, n, kind string, prompt func(head, closing string) string, wm *launchWatermark) (*reviewTask, string, error) {
-	slot, idx, err := takeAnySlot(e)
+	slot, dir, err := takeRespondSlot(e)
 	if err != nil {
 		return nil, "", err
 	}
 	if slot == nil {
-		return nil, fmt.Sprintf("queue: respond: no free slot for PR #%s — the next pass retries\n", n), nil
+		return nil, fmt.Sprintf("queue: respond: the respond slot is busy — PR #%s retries on the next pass\n", n), nil
 	}
-	dir := e.slotWorktreePath(idx)
 	t, out, err := prepareLaunch(e, repo, n, kind, prompt, wm, dir)
 	if err != nil || t == nil {
 		slot.Close()

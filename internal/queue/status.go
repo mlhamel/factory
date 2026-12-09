@@ -66,6 +66,7 @@ func Status(e *Env) (string, int) {
 		b.WriteString(line + "\n")
 	}
 	b.WriteString(workersLine(e) + "\n")
+	b.WriteString(respondLine(e) + "\n")
 	running, notRunning := runningLine, notRunningLine
 	if legacy {
 		running, notRunning = legacyRunningLine, legacyNotRunningLine
@@ -223,12 +224,13 @@ type slotState struct {
 	label string
 }
 
-// slotStates probes the slot locks 0..max_parallel-1. A lock counts
-// busy only when a live process holds its flock — a stale lock file
-// with no holder is free no matter what an old session stamped into
-// it. The stamped identity is read only under a held flock, and that
-// holder cleared the file when it acquired the lock, so a label
-// always names the live session on the slot (#548).
+// slotStates probes the drain slot locks 0..max_parallel-1. A lock
+// counts busy only when a live process holds its flock — a stale lock
+// file with no holder is free no matter what an old session stamped
+// into it. The stamped identity is read only under a held flock, and
+// that holder cleared the file when it acquired the lock, so a label
+// always names the live session on the slot (#548). The dedicated
+// respond slot (#557) has its own lock and is probed by respondState.
 func slotStates(e *Env) []slotState {
 	max := e.effectiveMaxParallel()
 	states := make([]slotState, 0, max)
@@ -262,29 +264,24 @@ func busySlots(e *Env) int {
 	return busy
 }
 
-// workersLine is the default worker-availability line (issue #548):
-// how many of the effective max_parallel workers are busy, every slot
-// named by the session on it — a free slot past the drain range shows
-// as reserved for the respond sessions (#516) — plus where
-// max_parallel comes from.
+// workersLine is the drain-pool worker-availability line (issue #548):
+// how many of the effective max_parallel drain workers are busy, every
+// slot named by the session on it, plus where max_parallel comes from.
+// The dedicated respond slot (#557) reports separately in respondLine.
 func workersLine(e *Env) string {
 	p := e.HUD
 	states := slotStates(e)
 	total := len(states)
-	reservedFrom := drainSlotMax(e)
 	busy := 0
 	names := make([]string, 0, total)
 	for _, st := range states {
 		name := "free"
-		switch {
-		case st.busy:
+		if st.busy {
 			busy++
 			name = st.label
 			if name == "" {
 				name = "busy"
 			}
-		case reservedFrom < total && st.idx >= reservedFrom:
-			name = "reserved (respond)"
 		}
 		name = slotNameColor(p, name)
 		names = append(names, fmt.Sprintf("slot-%d: %s", st.idx, name))
@@ -295,11 +292,47 @@ func workersLine(e *Env) string {
 		total, maxParallelSource(e))
 }
 
+// respondState probes the dedicated respond lock (#557) the way the
+// drain slots are probed: busy only when a live process holds its
+// flock, with the identity stamped under that flock read back.
+func respondState(e *Env) (bool, string) {
+	f, err := os.OpenFile(e.respondLockPath(), os.O_RDONLY, 0)
+	if err != nil {
+		return false, ""
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		raw, rerr := io.ReadAll(f)
+		if rerr != nil {
+			return true, ""
+		}
+		return true, strings.TrimSpace(string(raw))
+	}
+	return false, ""
+}
+
+// respondLine is the responder-worker line of the status output (issue
+// #557): whether the dedicated respond slot is busy — with what a busy
+// responder is doing — or free.
+func respondLine(e *Env) string {
+	p := e.HUD
+	busy, label := respondState(e)
+	if !busy {
+		return "queue: respond worker: free — slot-respond"
+	}
+	name := label
+	if name == "" {
+		name = "busy"
+	}
+	return fmt.Sprintf("queue: respond worker: %sbusy%s (%s) — slot-respond",
+		p.Accent, p.Reset, slotNameColor(p, name))
+}
+
 // slotNameColor wraps a colored slot detail: a session label wears
-// bronze, a placeholder or a free/reserved state stays plain.
+// bronze, a free/busy state stays plain.
 func slotNameColor(p theme.Palette, name string) string {
 	switch name {
-	case "free", "reserved (respond)", "busy":
+	case "free", "busy":
 		return name
 	}
 	return p.Bronze + name + p.Reset

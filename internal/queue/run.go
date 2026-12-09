@@ -221,7 +221,7 @@ func RunTargeted(e *Env, args []string) (string, error) {
 	if err := ensureOpenCodeDirs(e); err != nil {
 		return b.String(), DieError{msg: err.Error()}
 	}
-	taker := &slotTaker{e: e, max: drainSlotMax(e), busy: map[int]bool{}}
+	taker := &slotTaker{e: e, max: e.effectiveMaxParallel(), busy: map[int]bool{}}
 	slot, idx, err := taker.take()
 	if err != nil {
 		return b.String(), err
@@ -329,7 +329,7 @@ func claimDrainTasks(e *Env, repo string, say func(string)) ([]*drainTask, error
 	if err := ensureOpenCodeDirs(e); err != nil {
 		return nil, DieError{msg: err.Error()}
 	}
-	taker := &slotTaker{e: e, max: drainSlotMax(e), busy: map[int]bool{}}
+	taker := &slotTaker{e: e, max: e.effectiveMaxParallel(), busy: map[int]bool{}}
 	var tasks []*drainTask
 	for {
 		slot, idx, err := taker.take()

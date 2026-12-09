@@ -14,6 +14,12 @@ import (
 
 const slotDirPrefix = "slot-"
 
+// respondWorktreeDir is the dedicated responder worker's worktree
+// directory: one slot outside the numbered drain pool, so a response
+// session never competes with drain sessions for worktree space
+// (issue #557).
+const respondWorktreeDir = "slot-respond"
+
 var errDrainLockBusy = errors.New("queue: repo lock stayed busy")
 
 type slotTaker struct {
@@ -52,40 +58,54 @@ func (c *slotTaker) markUsed(i int) {
 	c.busy[i] = true
 }
 
-// respondReservedSlots is the number of slot-pool slots a drain pass must
-// leave unclaimed for respond sessions (issue #516): with the default two
-// slots a drain pass occupies at most one, so a tick with an actionable
-// signal always keeps a slot of its own.
-const respondReservedSlots = 1
-
-// drainSlotMax caps the slot range a drain pass claims from: the
-// single-slot pool has nothing to hold back, so maxParallel=1 keeps the
-// old serial behaviour and the queue keeps draining.
-func drainSlotMax(e *Env) int {
-	max := e.effectiveMaxParallel()
-	if max > respondReservedSlots {
-		return max - respondReservedSlots
-	}
-	return max
+// respondLockPath is the responder worker's lock file: a flock
+// namespace of its own, disjoint from the numbered drain-slot locks —
+// a drain pass filling its whole pool cannot take the respond slot
+// (issue #557).
+func (e *Env) respondLockPath() string {
+	return filepath.Join(filepath.Dir(e.LockFile), "queue-respond.lock")
 }
 
-// respondSlotOrder lists the slot indices the signal sessions scan, the
-// reserved slot (the highest index) first, then the drain slots — a tick
-// never has to wait behind a drain session for its own slot.
-func respondSlotOrder(max int) []int {
-	if max <= respondReservedSlots {
-		order := make([]int, 0, max)
-		for i := 0; i < max; i++ {
-			order = append(order, i)
-		}
-		return order
+// respondWorktreePath is the worktree directory of the dedicated
+// respond slot.
+func (e *Env) respondWorktreePath() string {
+	return filepath.Join(e.WorktreeDir, respondWorktreeDir)
+}
+
+// acquireRespondLock takes the respond flock without blocking. Like
+// acquireSlotLock it returns nil when another process holds the lock,
+// an error only when the lock file itself cannot be opened, and it
+// clears stale stamp bytes for the new holder just before returning.
+func (e *Env) acquireRespondLock() (*os.File, error) {
+	path := e.respondLockPath()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, DieError{msg: err.Error()}
 	}
-	order := make([]int, 0, max)
-	order = append(order, max-1)
-	for i := 0; i < max-respondReservedSlots; i++ {
-		order = append(order, i)
+	lock, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o666)
+	if err != nil {
+		return nil, DieError{msg: err.Error()}
 	}
-	return order
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		lock.Close()
+		return nil, nil
+	}
+	// Same protocol as acquireSlotLock (#548): the truncate happens
+	// under the flock just won, so status readers — which probe under
+	// flock too — can never see the stamp mid-air.
+	lock.Truncate(0)
+	return lock, nil
+}
+
+// takeRespondSlot claims the dedicated respond slot for one response
+// session: the respond flock to hold for the session's lifetime plus
+// its worktree directory. A nil lock means another response session is
+// already on the slot — independent of how busy the drain pool is.
+func takeRespondSlot(e *Env) (*os.File, string, error) {
+	lock, err := e.acquireRespondLock()
+	if err != nil {
+		return nil, "", err
+	}
+	return lock, e.respondWorktreePath(), nil
 }
 
 func (e *Env) acquireSlotLock(i int) (*os.File, error) {
@@ -302,36 +322,10 @@ func pruneOrphanWorktrees(e *Env) string {
 		return b.String()
 	}
 	for _, entry := range entries {
-		if !entry.IsDir() {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), slotDirPrefix) {
 			continue
 		}
-		if !strings.HasPrefix(entry.Name(), slotDirPrefix) {
-			continue
-		}
-		slot, err := strconv.Atoi(strings.TrimPrefix(entry.Name(), slotDirPrefix))
-		if err != nil || slot < 0 {
-			continue
-		}
-		dir := e.slotWorktreePath(slot)
-		lock, err := e.acquireSlotLock(slot)
-		if err != nil {
-			b.WriteString(fmt.Sprintf("queue: worktrees: WARNING could not probe %s (%s) — skipping it this pass\n", dir, err))
-			continue
-		}
-		if lock == nil {
-			continue
-		}
-		if err := clearStaleWorktree(e, dir); err != nil {
-			var dirty *dirtyWorktreeError
-			if errors.As(err, &dirty) {
-				b.WriteString(fmt.Sprintf("queue: worktrees: WARNING %s holds uncommitted work — keeping it, a human must decide\n", dir))
-			} else {
-				b.WriteString(fmt.Sprintf("queue: worktrees: WARNING could not remove the orphaned worktree %s (%s) — the next pass retries\n", dir, err))
-			}
-		} else {
-			b.WriteString(fmt.Sprintf("queue: worktrees: removed the orphaned worktree %s\n", dir))
-		}
-		lock.Close()
+		b.WriteString(sweepOrphanEntry(e, entry.Name(), true))
 	}
 	return b.String()
 }
@@ -347,26 +341,60 @@ func listOrphanWorktrees(e *Env) string {
 		return b.String()
 	}
 	for _, entry := range entries {
-		if !entry.IsDir() {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), slotDirPrefix) {
 			continue
 		}
-		if !strings.HasPrefix(entry.Name(), slotDirPrefix) {
-			continue
-		}
-		slot, err := strconv.Atoi(strings.TrimPrefix(entry.Name(), slotDirPrefix))
-		if err != nil || slot < 0 {
-			continue
-		}
-		dir := e.slotWorktreePath(slot)
-		lock, err := e.acquireSlotLock(slot)
-		if err != nil {
-			continue
-		}
-		if lock == nil {
-			continue
-		}
-		lock.Close()
-		b.WriteString(fmt.Sprintf("orphaned worktree %s would be removed (run: factory queue clean --apply)\n", dir))
+		b.WriteString(sweepOrphanEntry(e, entry.Name(), false))
 	}
 	return b.String()
+}
+
+// sweepOrphanEntry probes one slot-prefixed worktree dir and reports
+// or removes it when orphaned: a slot-n worktree defers to its
+// numbered lock, the dedicated slot-respond (issue #557) to the
+// respond lock. A held lock means a live session owns the dir —
+// silently skipped. The apply=false listings stay silent on probe
+// errors, the apply=true removals warn, like before the respond slot
+// joined the sweep.
+func sweepOrphanEntry(e *Env, name string, apply bool) string {
+	var (
+		dir   string
+		probe func() (*os.File, error)
+	)
+	if name == respondWorktreeDir {
+		dir = e.respondWorktreePath()
+		probe = e.acquireRespondLock
+	} else {
+		slot, err := strconv.Atoi(strings.TrimPrefix(name, slotDirPrefix))
+		if err != nil || slot < 0 {
+			return ""
+		}
+		dir = e.slotWorktreePath(slot)
+		probe = func() (*os.File, error) { return e.acquireSlotLock(slot) }
+	}
+	lock, err := probe()
+	if err != nil {
+		if apply {
+			return fmt.Sprintf("queue: worktrees: WARNING could not probe %s (%s) — skipping it this pass\n", dir, err)
+		}
+		return ""
+	}
+	if lock == nil {
+		return ""
+	}
+	if !apply {
+		lock.Close()
+		return fmt.Sprintf("orphaned worktree %s would be removed (run: factory queue clean --apply)\n", dir)
+	}
+	// The base pruner removed the dir under the lock so a session
+	// could not claim the slot in between; keep it held until after.
+	defer lock.Close()
+	if err := clearStaleWorktree(e, dir); err != nil {
+		var dirty *dirtyWorktreeError
+		if errors.As(err, &dirty) {
+			return fmt.Sprintf("queue: worktrees: WARNING %s holds uncommitted work — keeping it, a human must decide\n", dir)
+		}
+		return fmt.Sprintf("queue: worktrees: WARNING could not remove the orphaned worktree %s (%s) — the next pass retries\n", dir, err)
+	}
+	return fmt.Sprintf("queue: worktrees: removed the orphaned worktree %s\n", dir)
 }

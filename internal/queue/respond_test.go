@@ -146,7 +146,7 @@ func TestRespondConflictsLaunchesSession(t *testing.T) {
 	reviewStateAbsent(t, e.CIStateFile)
 }
 
-func TestRespondPrefersTheReservedSlot(t *testing.T) {
+func TestRespondRunsOnTheDedicatedSlot(t *testing.T) {
 	e, _ := respondRunSetup(t)
 	t.Setenv("GH_STUB_PR_NUMBERS", "99")
 	t.Setenv("GH_STUB_MERGE_STATE", "DIRTY")
@@ -159,16 +159,18 @@ func TestRespondPrefersTheReservedSlot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(gitLog, "slot-1") {
-		t.Fatalf("the signal session must take the reserved slot-1, git log:\n%s", gitLog)
+	if !strings.Contains(gitLog, "slot-respond") {
+		t.Fatalf("the signal session must run on the dedicated respond slot, git log:\n%s", gitLog)
 	}
-	if strings.Contains(gitLog, "slot-0") {
-		t.Fatalf("slot-0 must stay free for the next drain pass, git log:\n%s", gitLog)
+	if strings.Contains(gitLog, "slot-0") || strings.Contains(gitLog, "slot-1") {
+		t.Fatalf("the respond pass must stay off the drain pool, git log:\n%s", gitLog)
 	}
 	reviewSessionRan(t, e)
 }
 
-func TestRespondTickNamesThePRBlockedBySlots(t *testing.T) {
+// A busy drain pool must not block the respond pass: the responder
+// runs on its own slot, disjoint from the numbered pool (issue #557).
+func TestRespondRunsBesideABusyDrainPool(t *testing.T) {
 	e, _ := respondRunSetup(t)
 	t.Setenv("GH_STUB_PR_NUMBERS", "99")
 	t.Setenv("GH_STUB_MERGE_STATE", "DIRTY")
@@ -180,13 +182,52 @@ func TestRespondTickNamesThePRBlockedBySlots(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Respond --once: %v\n%s", err, out)
 	}
-	if !containsWholeLine(out, "queue: respond: no free slot for PR #99 — the next pass retries") {
+	if containsWholeLine(out, "queue: respond: the respond slot is busy — PR #99 retries on the next pass") {
+		t.Fatalf("a full drain pool is not a busy respond slot, got:\n%s", out)
+	}
+	if containsWholeLine(out, "no actionable signal this tick") {
+		t.Fatalf("the launch must not be swallowed by the generic line, got:\n%s", out)
+	}
+	gitLog, err := envLog(t, "GIT_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(gitLog, "slot-respond") {
+		t.Fatalf("the signal session must still take the respond slot, git log:\n%s", gitLog)
+	}
+	reviewSessionRan(t, e)
+}
+
+func TestRespondTickNamesTheBusyRespondSlot(t *testing.T) {
+	e, _ := respondRunSetup(t)
+	t.Setenv("GH_STUB_PR_NUMBERS", "99")
+	t.Setenv("GH_STUB_MERGE_STATE", "DIRTY")
+	t.Setenv("GH_STUB_PR_SHA", "cafe123")
+	e.Verbose = true
+	holdRespondLock(t, e)
+	out, err := Respond(e, []string{"--once"})
+	if err != nil {
+		t.Fatalf("Respond --once: %v\n%s", err, out)
+	}
+	if !containsWholeLine(out, "queue: respond: the respond slot is busy — PR #99 retries on the next pass") {
 		t.Fatalf("the tick must name the PR it could not launch, got:\n%s", out)
 	}
 	if containsWholeLine(out, "no actionable signal this tick") {
 		t.Fatalf("the shortage line must not be swallowed by the generic one, got:\n%s", out)
 	}
 	reviewNoSession(t, e)
+}
+
+func holdRespondLock(t *testing.T, e *Env) {
+	t.Helper()
+	lock, err := os.OpenFile(e.respondLockPath(), os.O_RDWR|os.O_CREATE, 0o666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { lock.Close() })
 }
 
 func TestRespondConflictLaunchIsVisibleAndSettles(t *testing.T) {

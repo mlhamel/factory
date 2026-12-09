@@ -102,7 +102,8 @@ func TestStatusHUDColored(t *testing.T) {
 	out, code := Status(e)
 	want := "queue: timer active, last run success\n" +
 		hudWave(p, 0) + "\n" +
-		"queue: workers " + p.Accent + "0/2" + p.Reset + " busy (slot-0: free, slot-1: reserved (respond)); max_parallel 2 — default\n" +
+		"queue: workers " + p.Accent + "0/2" + p.Reset + " busy (slot-0: free, slot-1: free); max_parallel 2 — default\n" +
+		"queue: respond worker: free — slot-respond\n" +
 		"queue: " + p.Or + "3" + p.Reset + " ready, " +
 		p.Accent + "1" + p.Reset + " working, " +
 		p.Cuivre + "2" + p.Reset + " blocked\n" +
