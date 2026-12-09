@@ -19,16 +19,20 @@ These rules apply to every session, on every project. Keep this file lean.
   verdict (APPROVE / REQUEST CHANGES) — or say why review is waived. The
   review-enforcer plugin will remind you; don't make it. Its nudge is
   advisory only — a session that loads no plugins (some queue/container
-  sessions) still owes the review. If the `@review` agent itself is not
-  exposed, fall back: spawn a `general` subagent and pass it the
-  instructions from `opencode/agents/review.md`, pointed at
-  `git diff <base>...HEAD` (or plain `git diff` for uncommitted work),
-  and report the verdict it returns.
-- When a review prompt asks for mechanical verification (line lengths,
-  counts, ordering, formatting), attach the measurement output in the
-  prompt instead of assuming the reviewer can recompute it; the review
-  agent has read-only shell probes at best, and sandboxed review
-  sessions may have none.
+  sessions) still owes the review. Pre-stage the review artifacts in
+  the invocation: paste the full diff (`git diff <base>...HEAD`, plain
+  `git diff` for uncommitted work), the touched test files, any
+  fixtures the diff depends on, and measurement output for mechanical
+  claims — the reviewer verifies against the pasted artifacts only.
+  If the `@review` agent itself is not exposed, fall back: spawn a
+  `general` subagent and pass it the instructions from
+  `opencode/agents/review.md` with the same artifacts pasted into its
+  prompt, and report the verdict it returns.
+- Measure mechanical claims (line lengths, counts, ordering,
+  formatting) in the parent session and paste the output into the
+  review prompt, together with any lint/test results the diff already
+  has; the reviewer runs no shell (its tool contract denies bash), so
+  a measurement the prompt does not carry cannot be verified.
 
 ## File ownership
 
