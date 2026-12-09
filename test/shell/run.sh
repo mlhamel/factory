@@ -76,7 +76,7 @@ CANVAS_PIN="$(. "${ROOT}/versions.env" >/dev/null 2>&1; printf '%s' "${AGENT_CAN
 export STUB_CANVAS_PIN="$CANVAS_PIN"
 export STUB_OPENCODE_VERSION="${STUB_OPENCODE_VERSION:-${OPENCODE_PIN}}"
 export STUB_DOCKER_VERSION="${STUB_DOCKER_VERSION:-${OPENCODE_PIN}}"
-export STUB_DIRECTOR_VERSION_OUTPUT="${STUB_DIRECTOR_VERSION_OUTPUT:-director version ${DIRECTOR_PIN}}"
+export STUB_DIRECTOR_VERSION_OUTPUT="${STUB_DIRECTOR_VERSION_OUTPUT:-director ${DIRECTOR_PIN}}"
 PASS_COUNT=0
 FAIL_COUNT=0
 SKIP_COUNT=0
@@ -165,7 +165,7 @@ new_case() {
   # from a clean drainer environment.
   unset BASH_ENV QUEUE_GH_APP_TOKEN QUEUE_LOCK_FILE \
     QUEUE_LOG_DIR QUEUE_MODEL QUEUE_REPO \
-    QUEUE_REPO_DIR QUEUE_TIMEOUT_SECONDS
+    QUEUE_REPO_DIR QUEUE_TIMEOUT_SECONDS DIRECTOR_CLEANUP_LEGACY
   CASE_HOME="$(mktemp -d "${TMPDIR:-/tmp}/factory-test-home.XXXXXX")"
   CASE_BIN="$(mktemp -d "${TMPDIR:-/tmp}/factory-test-bin.XXXXXX")"
   STUB_LOG="${CASE_HOME}/stub.log"
@@ -299,12 +299,13 @@ INSTALLER_EOF
 echo "fake-director-installer args: $*" >> "$STUB_LOG"
 echo "fake-director-installer os=$(uname -s) arch=$(uname -m)" >> "$STUB_LOG"
 mkdir -p "$HOME/.local/bin"
-cat > "$HOME/.local/bin/director" <<'DIRECTOR_EOF'
+VER="$(printf '%s\n' "$*" | sed -n 's/.*--version \([^ ]*\).*/\1/p')"
+cat > "$HOME/.local/bin/director" <<DIRECTOR_EOF
 #!/bin/sh
-echo "director $*" >> "$STUB_LOG"
-case "$1" in
+echo "director \$*" >> "\$STUB_LOG"
+case "\$1" in
   doctor) exit 0 ;;
-  version) echo "${STUB_DIRECTOR_VERSION_OUTPUT-}" ;;
+  version) echo "director ${VER}" ;;
   install) exit 0 ;;
   *) exit 0 ;;
 esac
@@ -474,17 +475,26 @@ UV_EOF
 }
 
 stub_director() {
-  cat > "${CASE_BIN}/director" <<'DIRECTOR_EOF'
+  mkdir -p "${HOME}/.local/bin"
+  cat > "${HOME}/.local/bin/director" <<'DIRECTOR_EOF'
 #!/bin/sh
 echo "director $*" >> "$STUB_LOG"
 case "${1:-}" in
-  doctor) exit "${STUB_DIRECTOR_DOCTOR_RC:-0}" ;;
+  doctor)
+    if [ -n "${STUB_DIRECTOR_LEGACY:-}" ] && [ -e "${STUB_DIRECTOR_LEGACY}" ]; then
+      echo "incompatible legacy Director: ${STUB_DIRECTOR_LEGACY}" >&2
+      exit 1
+    fi
+    printf '%s\n' "${STUB_DIRECTOR_DOCTOR_OUTPUT:-}"
+    exit "${STUB_DIRECTOR_DOCTOR_RC:-0}"
+    ;;
   version) echo "${STUB_DIRECTOR_VERSION_OUTPUT-}" ;;
   install) exit 0 ;;
   *) exit 0 ;;
 esac
 DIRECTOR_EOF
-  chmod +x "${CASE_BIN}/director"
+  chmod +x "${HOME}/.local/bin/director"
+  ln -sf "${HOME}/.local/bin/director" "${CASE_BIN}/director"
 }
 
 stub_dpkg() {
@@ -1436,11 +1446,196 @@ case_setup_go_toolchain() {
 }
 
 # --- setup-director.sh ------------------------------------------------------
+director_fixture() {
+  local repo="${CASE_HOME}/director-repo"
+  mkdir -p "${repo}/opencode" "${CASE_HOME}/legacy"
+  cp "${ROOT}/versions.env" "${ROOT}/sync.sh" "${ROOT}/setup.sh" "${repo}/"
+  cp "${ROOT}/opencode/install.sh" "${ROOT}/opencode/opencode.json" "${repo}/opencode/"
+  sed "s|/usr/local/bin/director|${CASE_HOME}/legacy/director|g" \
+    "${ROOT}/opencode/setup-director.sh" > "${repo}/opencode/setup-director.sh"
+  chmod +x "${repo}/opencode/setup-director.sh"
+  DIRECTOR_SETUP_SCRIPT="${repo}/opencode/setup-director.sh"
+}
+director_legacy_fixture() {
+  director_fixture
+  stub_director
+  stub_curl
+  stub_sudo
+  export STUB_DIRECTOR_LEGACY="${CASE_HOME}/legacy/director"
+  cat > "${STUB_DIRECTOR_LEGACY}" <<'LEGACY_EOF'
+#!/bin/sh
+case "${1:-}" in
+  version) printf '%s\n' "${STUB_LEGACY_VERSION:-director v1.14.0}" ;;
+  *) exit 1 ;;
+esac
+LEGACY_EOF
+  chmod +x "${STUB_DIRECTOR_LEGACY}"
+}
+
+case_director_legacy_refuse() {
+  new_case
+  director_legacy_fixture
+  FORCE_DIRECTOR=1 bash "${DIRECTOR_SETUP_SCRIPT}" > "${CASE_HOME}/out.log" 2>&1
+  check_rc 1 "$?" "legacy deletion requires explicit opt-in"
+  check_contains "${CASE_HOME}/out.log" "DIRECTOR_CLEANUP_LEGACY=1" "actionable opt-in hint"
+  check_contains "${CASE_HOME}/out.log" "${STUB_DIRECTOR_LEGACY} (1.14.0" "legacy path and version reported"
+  check_not_contains "${STUB_LOG}" "fake-director-installer" "no reinstall loop"
+  check_not_contains "${STUB_LOG}" "sudo" "no privilege escalation without opt-in"
+  check_rc 0 "$([ -x "${STUB_DIRECTOR_LEGACY}" ]; printf '%s' "$?")" "legacy binary remains"
+  finish_case
+}
+
+case_director_legacy_cleanup() {
+  new_case
+  director_legacy_fixture
+  PATH="${CASE_HOME}/legacy:${HOME}/.local/bin:${PATH}" \
+    DIRECTOR_CLEANUP_LEGACY=1 FORCE_DIRECTOR=1 bash "${DIRECTOR_SETUP_SCRIPT}" > "${CASE_HOME}/out.log" 2>&1
+  check_rc 0 "$?" "opt-in cleanup succeeds"
+  check_contains "${CASE_HOME}/out.log" "Deleting stale Director binary:" "deletion is announced"
+  check_not_contains "${STUB_LOG}" "fake-director-installer" "pinned canonical avoids reinstall even when forced"
+  check_not_contains "${STUB_LOG}" "sudo" "writable legacy directory needs no sudo"
+  ls -A "${CASE_HOME}/legacy" > "${CASE_HOME}/legacy.list"
+  check_empty "${CASE_HOME}/legacy.list" "legacy binary removed without a backup"
+  DIRECTOR_CLEANUP_LEGACY=1 bash "${DIRECTOR_SETUP_SCRIPT}" > "${CASE_HOME}/again.log" 2>&1
+  check_rc 0 "$?" "second setup is a no-op"
+  check_not_contains "${CASE_HOME}/again.log" "Deleting" "second run does not repeat deletion"
+  check_not_contains "${STUB_LOG}" "fake-director-installer" "second run does not install"
+  finish_case
+}
+
+case_director_legacy_permissions() {
+  new_case
+  if [ "$(id -u)" = "0" ]; then return 125; fi
+  director_legacy_fixture
+  chmod 555 "${CASE_HOME}/legacy"
+  DIRECTOR_CLEANUP_LEGACY=1 bash "${DIRECTOR_SETUP_SCRIPT}" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  chmod 755 "${CASE_HOME}/legacy"
+  check_rc 1 "${rc}" "sudo failure aborts cleanup"
+  check_contains "${STUB_LOG}" "sudo rm -- ${STUB_DIRECTOR_LEGACY}" "sudo limited to authorized legacy path"
+  check_contains "${CASE_HOME}/out.log" "sudo permission is required" "permission failure is actionable"
+  check_rc 0 "$([ -x "${STUB_DIRECTOR_LEGACY}" ]; printf '%s' "$?")" "failed cleanup preserves legacy"
+  finish_case
+}
+
+case_director_legacy_sudo() {
+  new_case
+  if [ "$(id -u)" = "0" ]; then return 125; fi
+  director_legacy_fixture
+  cat > "${CASE_BIN}/sudo" <<'SUDO_EOF'
+#!/bin/sh
+echo "sudo $*" >> "$STUB_LOG"
+[ "$*" = "rm -- ${STUB_DIRECTOR_LEGACY}" ] || exit 1
+chmod 755 "$(dirname "${STUB_DIRECTOR_LEGACY}")" || exit 1
+exec /bin/rm -- "${STUB_DIRECTOR_LEGACY}"
+SUDO_EOF
+  chmod 555 "${CASE_HOME}/legacy"
+  DIRECTOR_CLEANUP_LEGACY=1 bash "${DIRECTOR_SETUP_SCRIPT}" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  chmod 755 "${CASE_HOME}/legacy"
+  check_rc 0 "${rc}" "stubbed privilege escalation permits cleanup"
+  check_contains "${STUB_LOG}" "sudo rm -- ${STUB_DIRECTOR_LEGACY}" "only legacy path passed to sudo"
+  ls -A "${CASE_HOME}/legacy" > "${CASE_HOME}/legacy.list"
+  check_empty "${CASE_HOME}/legacy.list" "sudo cleanup leaves no backup"
+  finish_case
+}
+
+case_director_legacy_install_replacement() {
+  new_case
+  director_legacy_fixture
+  mv "${HOME}/.local/bin/director" "${CASE_HOME}/original-director"
+  PATH="${CASE_HOME}/legacy:${HOME}/.local/bin:${PATH}" \
+    DIRECTOR_CLEANUP_LEGACY=1 bash "${DIRECTOR_SETUP_SCRIPT}" > "${CASE_HOME}/out.log" 2>&1
+  check_rc 0 "$?" "missing canonical is installed before cleanup"
+  check_contains "${STUB_LOG}" "fake-director-installer args: --version ${DIRECTOR_PIN}" "replacement install uses pin"
+  check_line_order "${CASE_HOME}/out.log" "Installing Director" "Deleting stale" "install precedes deletion"
+  check_rc 0 "$([ -x "${HOME}/.local/bin/director" ]; printf '%s' "$?")" "canonical replacement remains"
+  ls -A "${CASE_HOME}/legacy" > "${CASE_HOME}/legacy.list"
+  check_empty "${CASE_HOME}/legacy.list" "legacy deleted only after replacement"
+  finish_case
+}
+
+case_director_legacy_preserve() {
+  new_case
+  director_legacy_fixture
+  cat > "${CASE_BIN}/curl" <<'CURL_EOF'
+#!/bin/sh
+echo 'exit 0'
+CURL_EOF
+  local version
+  for version in "director version ${DIRECTOR_PIN}" "director version v999.0.0" "unknown" "director version v1.14.0-dev" "v18446744073709551617.0.0"; do
+    STUB_LEGACY_VERSION="${version}" DIRECTOR_CLEANUP_LEGACY=1 \
+      bash "${DIRECTOR_SETUP_SCRIPT}" > "${CASE_HOME}/out.log" 2>&1
+    check_rc_nonzero "$?" "unhealthy preserved duplicate still fails verification"
+    check_not_contains "${CASE_HOME}/out.log" "Deleting stale" "equal/newer/unknown versions are never deleted"
+    check_rc 0 "$([ -x "${STUB_DIRECTOR_LEGACY}" ]; printf '%s' "$?")" "unapproved version remains"
+  done
+  finish_case
+}
+
+case_director_legacy_bad_replacement() {
+  new_case
+  director_legacy_fixture
+  export STUB_DIRECTOR_VERSION_OUTPUT="director version v1.0.0"
+  cat > "${CASE_BIN}/curl" <<'CURL_EOF'
+#!/bin/sh
+echo 'exit 0'
+CURL_EOF
+  DIRECTOR_CLEANUP_LEGACY=1 bash "${DIRECTOR_SETUP_SCRIPT}" > "${CASE_HOME}/out.log" 2>&1
+  check_rc 1 "$?" "unpinned replacement blocks cleanup"
+  check_contains "${CASE_HOME}/out.log" "refusing legacy cleanup" "explains replacement guard"
+  check_rc 0 "$([ -x "${STUB_DIRECTOR_LEGACY}" ]; printf '%s' "$?")" "legacy preserved without verified replacement"
+  finish_case
+}
+
+case_director_shadowing() {
+  new_case
+  director_fixture
+  stub_director
+  mkdir -p "${CASE_HOME}/shadow"
+  cp "${HOME}/.local/bin/director" "${CASE_HOME}/shadow/director"
+  PATH="${CASE_HOME}/shadow:${PATH}" bash "${DIRECTOR_SETUP_SCRIPT}" > "${CASE_HOME}/out.log" 2>&1
+  check_rc 1 "$?" "unrelated shadowing is not silently accepted"
+  check_contains "${CASE_HOME}/out.log" "shadows ${HOME}/.local/bin/director" "diagnostic names canonical path"
+  finish_case
+}
+
+case_director_legacy_same_file() {
+  new_case
+  director_fixture
+  stub_director
+  ln -s "${HOME}/.local/bin/director" "${CASE_HOME}/legacy/director"
+  DIRECTOR_CLEANUP_LEGACY=1 bash "${DIRECTOR_SETUP_SCRIPT}" > "${CASE_HOME}/out.log" 2>&1
+  check_rc 0 "$?" "same-file alias remains safe"
+  check_symlink_to "${CASE_HOME}/legacy/director" "${HOME}/.local/bin/director" "canonical alias is not deleted"
+  finish_case
+}
+
+case_sync_director_legacy() {
+  new_case
+  director_legacy_fixture
+  stub_opencode
+  export SKIP_CANVAS=1 SKIP_WEB=1 SKIP_QUEUE=1
+  DIRECTOR_CLEANUP_LEGACY=1 bash "${CASE_HOME}/director-repo/sync.sh" --check > "${CASE_HOME}/check.log" 2>&1
+  check_rc 1 "$?" "check-only reports failed health"
+  check_contains "${CASE_HOME}/check.log" "incompatible legacy Director:" "doctor stderr survives sync"
+  check_rc 0 "$([ -x "${STUB_DIRECTOR_LEGACY}" ]; printf '%s' "$?")" "check-only never deletes even with opt-in"
+  check_not_contains "${STUB_LOG}" "fake-director-installer" "check-only never installs"
+  DIRECTOR_CLEANUP_LEGACY=1 bash "${CASE_HOME}/director-repo/sync.sh" > "${CASE_HOME}/out.log" 2>&1
+  check_rc 0 "$?" "sync passes opt-in through setup"
+  check_contains "${CASE_HOME}/out.log" "sync: all components at the pinned versions" "sync recheck succeeds"
+  check_not_contains "${STUB_LOG}" "fake-director-installer" "sync avoids reinstalling pinned canonical"
+  bash "${CASE_HOME}/director-repo/sync.sh" > "${CASE_HOME}/again.log" 2>&1
+  check_rc 0 "$?" "second sync succeeds without opt-in"
+  check_not_contains "${CASE_HOME}/again.log" "aligning" "second sync is a no-op"
+  finish_case
+}
 
 case_director_skip_pinned() {
   new_case
+  director_fixture
   stub_director
-  bash "${ROOT}/opencode/setup-director.sh" > "${CASE_HOME}/out.log" 2>&1
+  bash "${DIRECTOR_SETUP_SCRIPT}" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "healthy pinned install exits 0"
   check_contains "${CASE_HOME}/out.log" "already installed and healthy" "healthy message"
@@ -1450,20 +1645,22 @@ case_director_skip_pinned() {
 
 case_director_drift() {
   new_case
+  director_fixture
+  stub_curl
   stub_director
-  STUB_DIRECTOR_VERSION_OUTPUT="director version v1.20.0" bash "${ROOT}/opencode/setup-director.sh" > "${CASE_HOME}/out.log" 2>&1
+  STUB_DIRECTOR_VERSION_OUTPUT="director version v1.20.0" bash "${DIRECTOR_SETUP_SCRIPT}" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "drift path exits 0"
-  check_contains "${CASE_HOME}/out.log" "NOTE installed version differs from pinned ${DIRECTOR_PIN}" "drift note names the pin"
-  check_not_contains "${STUB_LOG}" "raw.githubusercontent.com" "no installer download without FORCE_DIRECTOR"
+  check_contains "${STUB_LOG}" "fake-director-installer args: --version ${DIRECTOR_PIN}" "drifted canonical binary is aligned"
   finish_case
 }
 
 case_director_force_reinstall() {
   new_case
+  director_fixture
   stub_curl
   stub_director
-  STUB_DIRECTOR_VERSION_OUTPUT="director version v1.20.0" FORCE_DIRECTOR=1 bash "${ROOT}/opencode/setup-director.sh" > "${CASE_HOME}/out.log" 2>&1
+  STUB_DIRECTOR_VERSION_OUTPUT="director version v1.20.0" FORCE_DIRECTOR=1 bash "${DIRECTOR_SETUP_SCRIPT}" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "FORCE_DIRECTOR reinstall exits 0"
   check_contains "${CASE_HOME}/out.log" "FORCE_DIRECTOR=1" "force message"
@@ -1475,10 +1672,11 @@ case_director_force_reinstall() {
 
 case_director_fresh() {
   new_case
+  director_fixture
   PATH="$(path_without director)"
   export PATH
   stub_curl
-  bash "${ROOT}/opencode/setup-director.sh" > "${CASE_HOME}/out.log" 2>&1
+  bash "${DIRECTOR_SETUP_SCRIPT}" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "fresh install exits 0"
   check_contains "${STUB_LOG}" "fake-director-installer args: --version ${DIRECTOR_PIN}" "installer receives the pinned version"
@@ -1489,8 +1687,9 @@ case_director_fresh() {
 
 case_director_skip() {
   new_case
+  director_fixture
   stub_director
-  SKIP_DIRECTOR=1 bash "${ROOT}/opencode/setup-director.sh" > "${CASE_HOME}/out.log" 2>&1
+  SKIP_DIRECTOR=1 bash "${DIRECTOR_SETUP_SCRIPT}" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "SKIP_DIRECTOR=1 exits 0"
   check_contains "${CASE_HOME}/out.log" "SKIP_DIRECTOR=1" "skip message"
@@ -1506,11 +1705,12 @@ case_director_skip() {
 
 case_director_darwin() {
   new_case
+  director_fixture
   PATH="$(path_without director)"
   export PATH
   stub_curl
   stub_uname
-  STUB_UNAME_S=Darwin STUB_UNAME_M=arm64 bash "${ROOT}/opencode/setup-director.sh" > "${CASE_HOME}/out.log" 2>&1
+  STUB_UNAME_S=Darwin STUB_UNAME_M=arm64 bash "${DIRECTOR_SETUP_SCRIPT}" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "darwin fresh install exits 0"
   check_contains "${STUB_LOG}" "fake-director-installer os=Darwin arch=arm64" "installer sees Darwin/arm64"
@@ -2661,6 +2861,7 @@ case_sync_opencode_drift() {
 
 case_sync_director_drift() {
   new_case
+  director_fixture
   stub_curl
   stub_dpkg
   stub_sudo
@@ -2670,7 +2871,7 @@ case_sync_director_drift() {
   export STUB_DIRECTOR_VERSION_OUTPUT="director version v1.20.0"
   export STUB_LAND_DIRECTOR=1
   export STUB_DOCKER_PS_A="openhands-canvas"
-  bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
+  bash "${CASE_HOME}/director-repo/sync.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "sync aligns a drifted director"
   check_contains "${CASE_HOME}/out.log" "[director] drift: director version v1.20.0 differs from pinned ${DIRECTOR_PIN}" "director drift is reported"
@@ -4387,6 +4588,16 @@ run_case "director-force-reinstall" case_director_force_reinstall
 run_case "director-fresh" case_director_fresh
 run_case "director-skip" case_director_skip
 run_case "director-darwin" case_director_darwin
+run_case "director-legacy-refuse" case_director_legacy_refuse
+run_case "director-legacy-cleanup" case_director_legacy_cleanup
+run_case "director-legacy-permissions" case_director_legacy_permissions
+run_case "director-legacy-sudo" case_director_legacy_sudo
+run_case "director-legacy-install-replacement" case_director_legacy_install_replacement
+run_case "director-legacy-preserve" case_director_legacy_preserve
+run_case "director-legacy-bad-replacement" case_director_legacy_bad_replacement
+run_case "director-shadowing" case_director_shadowing
+run_case "director-legacy-same-file" case_director_legacy_same_file
+run_case "sync-director-legacy" case_sync_director_legacy
 
 run_case "oc-tokens-happy" case_oc_tokens_happy
 run_case "oc-tokens-msg-filter" case_oc_tokens_msg_filter
