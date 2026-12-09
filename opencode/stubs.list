@@ -1,0 +1,18 @@
+# lint-stubs claims (issue #401): "<family-prefix> <opencode/bin-script | ->"
+#
+# Every [A-Z0-9_]*STUB[A-Z0-9_]*_OUT marker in a tracked Go file must be
+# covered by the longest matching prefix below. A script column names the
+# opencode/bin/ script the Go stub fakes; lint-stubs then requires
+# test/shell/run.sh to exercise the real script (grep for
+# "opencode/bin/<script>"). A "-" column claims a family that is NOT an
+# opencode/bin/ script (env vars read by a runtime-generated fake or a
+# PATH-level stub), no shell case required. Default-deny: an unclaimed
+# marker fails the lint, so new stub families must be declared here.
+#
+# stubOcTokens (internal/queue/fixture_test.go) fakes
+# <tmpdir>/opencode/bin/oc-tokens reading STUB_OC_TOKENS_LOG/_OUT/_RC;
+# run.sh exercises the real script in its oc-tokens cases.
+STUB_OC_TOKENS	oc-tokens
+# GH_STUB_* markers drive the runtime-generated gh fake (testgh.go),
+# not an opencode/bin/ script.
+GH_STUB	-
