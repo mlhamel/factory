@@ -3,7 +3,7 @@
 All notable changes to this repo. Entries are folded in from fragments, not
 edited by hand: each change adds `changelog.d/YYYY-MM-DD-<hash>.md` holding the
 entry block exactly as it appears below, and `make changelog`
-(opencode/changelog.sh aggregate) folds those fragments in and deletes them.
+(`factory changelog aggregate`) folds those fragments in and deletes them.
 Sections are `## YYYY-MM-DD` (local commit date), newest first; entries
 reference the committing hash, newest commit first within a section.
 

@@ -7,19 +7,22 @@ import (
 	"strings"
 
 	"github.com/mlhamel/factory/internal/banner"
+	"github.com/mlhamel/factory/internal/changelog"
 	"github.com/mlhamel/factory/internal/queue"
 	"github.com/mlhamel/factory/internal/theme"
 	"github.com/mlhamel/factory/internal/triage"
 )
 
-const topUsage = "usage: factory {setup|queue|triage} [-h|--help]\n" +
+const topUsage = "usage: factory {setup|queue|triage|changelog} [-h|--help]\n" +
 	"       factory setup [--tooling-repo owner/repo] [--no-install]\n" +
 	"       factory triage {issues|install} [--help]\n" +
 	"       factory queue {run|review|resume|install|status|list|logs|show|uninstall|clean|config|rollup} [--help]\n" +
 	"       factory queue {respond|respond-install|respond-restart|respond-status|respond-uninstall} [--help]\n" +
+	"       factory changelog aggregate\n" +
 	"try 'factory setup --help' to seed a repo with the queue tooling\n" +
 	"try 'factory triage --help' for the weekly triage digest\n" +
-	"try 'factory queue --help' for the agent task queue drainer\n"
+	"try 'factory queue --help' for the agent task queue drainer\n" +
+	"try 'factory changelog aggregate' to fold changelog.d/ fragments into CHANGELOG.md\n"
 
 func dieStderr(err error) string {
 	return fmt.Sprintf("queue: %s\n", err.Error())
@@ -39,6 +42,10 @@ var watchRun = func(spec queue.WatchSpec) (string, string, int) {
 }
 
 var showSign = banner.Sign
+
+var foldRun = func() (changelog.Result, error) {
+	return changelog.Fold(changelog.ExecGit{}, changelog.ExecPrettier{})
+}
 
 func runSetup(e *queue.Env, args []string) (string, string, int) {
 	opts := queue.SetupOptions{}
@@ -134,6 +141,40 @@ func runTriage(e *queue.Env, args []string, self string) (string, string, int) {
 		return "", "", 0
 	}
 	return tag + out, "", 0
+}
+
+func changelogUsage(label string) string {
+	return fmt.Sprintf("usage: %s aggregate\n", label)
+}
+
+func runChangelog(e *queue.Env, args []string, self string) (string, string, int) {
+	label := self + " changelog"
+	verb := ""
+	if len(args) > 0 {
+		verb = args[0]
+	}
+	if verb == "" || verb == "-h" || verb == "--help" {
+		return changelogUsage(label), "", 0
+	}
+	if verb != "aggregate" {
+		return "", changelogUsage(label) + "changelog: unknown subcommand: " + verb + " (try '" + label + " aggregate')\n", 2
+	}
+	if len(args) > 1 {
+		return "", "changelog: aggregate takes no arguments\n" + changelogUsage(label), 1
+	}
+	res, err := foldRun()
+	out := ""
+	if res.Stdout != "" {
+		out = "changelog: " + res.Stdout
+	}
+	msg := ""
+	for _, w := range res.Warnings {
+		msg += "changelog: " + w + "\n"
+	}
+	if err != nil {
+		return out, msg + "changelog: " + err.Error() + "\n", 1
+	}
+	return out, msg, 0
 }
 
 func runLogs(e *queue.Env, args []string, tag string) (string, string, int) {
@@ -507,6 +548,8 @@ func Run(argv []string, self string, e *queue.Env) (string, string, int) {
 		return runTriage(e, argv[1:], self)
 	case "queue":
 		return runQueue(e, argv[1:], self)
+	case "changelog":
+		return runChangelog(e, argv[1:], self)
 	case "-h", "--help":
 		return topUsage, "", 0
 	case "":

@@ -94,7 +94,7 @@ changelog-fragment reflow (see "Changelog fragments" below).
 Every change to this repo adds one changelog fragment; CHANGELOG.md itself
 is never edited by hand — the changelog GitHub Action folds the fragments
 in and deletes them on every push to `master` and on manual dispatch
-(`.github/workflows/changelog.yml` runs `opencode/changelog.sh aggregate`,
+(`.github/workflows/changelog.yml` runs `factory changelog aggregate`,
 reflows the result with `npx -y prettier@3.1.0 --write`, and commits the
 fold as github-actions[bot]), so parallel PRs cannot conflict on the
 changelog. Hand-wrapped fragments are normalized by that reflow; the fold

@@ -26,6 +26,12 @@ queue-drain\.sh\b
 QUEUE_DRAIN_[A-Z0-9_]+
 queuedrain\b
 
+# The #524 port replaced opencode/changelog.sh with `factory changelog
+# aggregate` (internal/changelog). .github/workflows/changelog.yml still
+# names the script until the human applies the workflow patch in the same
+# merge series; that file is exempt until then, same as historical prose.
+changelog\.sh\b
+
 # Historical prose describes removed names without invoking them; the
 # shell suite plants stale names on purpose to exercise the lint itself,
 # so its runner is exempt for the same reason.
@@ -33,3 +39,4 @@ allow CHANGELOG.md
 allow TODOs.md
 allow changelog.d/*
 allow test/shell/run.sh
+allow .github/workflows/changelog.yml
