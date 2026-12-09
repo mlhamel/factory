@@ -458,9 +458,9 @@ signals and launches the matching session the moment one lands:
 
 - **reviews** — new human review input; the same review session the
   five-minute pass launches (watermark, human filter, prompt);
-- **conflicts** — the PR's merge state reads DIRTY/BEHIND: merge
-  master into the PR head, resolve, push, one PR comment
-  (`queue: conflict: …`);
+- **conflicts** — the PR's merge state reads DIRTY/BEHIND (UNKNOWN is
+  observed, not launched — see below): merge master into the PR head,
+  resolve, push, one PR comment (`queue: conflict: …`);
 - **ci** — failing check runs on the head SHA: read the failed checks,
   launch a fix session, comment (`queue: CI-fix: …`).
 
@@ -502,12 +502,30 @@ needs-human flip). Residual: a drainer crash between the claim and
 the settle leaves the raw `<sha>` watermark, which never relaunches —
 the next push on the branch re-arms it.
 
+An UNKNOWN merge-state read — GitHub returning no verdict — is
+observed, not believed (#478): a pass over an unseen head records a
+sighting marker (`unknown:<n>`) at the head's `<pr>#:<sha>` key and
+announces how many passes have seen it; the third pass on the same
+head sha treats the PR as a conflict candidate through the ordinary
+claim path — the marker is replaced by the in-flight watermark, and
+the launches stay bounded by `QUEUE_CONFLICT_MAX_ATTEMPTS`. A real
+watermark on the key keeps full authority while the reads stay
+UNKNOWN: in-flight, relaunchable and exhausted heads are skipped with
+their value untouched, and no marker is ever written over one. A
+confirmed DIRTY/BEHIND read ends the observation at once and launches
+immediately, whatever the marker says. Sighting markers are
+observations, not sessions, so the status output never shows them as
+in-flight claims.
+
 The two launch kinds that announce themselves — a standing policy,
 confirmed in #326 and extended to review launches by #406: a
 conflicts launch comments `queue: conflict: drainer is on it` on the
 PR and a review launch comments `queue: review: drainer is on it`,
 both swapping the closing issue `agent-done` → `agent-working`
-(restored at settle, failure path included) — which also makes
+(restored at settle, failure path included) and dropping a stale
+`needs-human` next to `agent-done` in the same edit — a closing issue
+parked needs-human rejoins the queue on the next head without a
+manual relabel (#478) — which also makes
 `rebaseOpenPrs` skip the branch while the session runs, and a stale
 working label makes a dead review session re-epable. CI fixes stay
 silent: their prompts forbid force-pushes and relabels.

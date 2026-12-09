@@ -102,6 +102,36 @@ func parseConflictWatermark(val string) (sha string, done int, exhausted bool) {
 	return sha, done, exhausted
 }
 
+// The unknown-sighting marker rides the same dialect (issue #478):
+// GitHub's UNKNOWN merge state is a transient read — healthy PRs flip
+// through it while the server recomputes the merge state — so the
+// respond pass claims a head after unknownClaimThreshold passes on
+// the same sha have read UNKNOWN. The count only accumulates: a
+// verdict-bearing read in between does not clear it, and a confirming
+// DIRTY/BEHIND read ends the wait by launching. While there is no
+// claim history on the head, each pass below the threshold records
+// the marker "unknown:<n>" on the ordinary "<pr>#:<sha>" key instead
+// of launching. The marker never consumes attempts: the claim
+// replaces it wholesale, and a recorded claim keeps the watermark
+// rules as-is on an UNKNOWN head — exhausted, in-flight and capped
+// heads stay skipped, a relaunchable "<sha>@<k>" launches (attempt
+// k+1, counts untouched).
+const unknownClaimThreshold = 3
+
+var unknownMarkerRe = regexp.MustCompile(`^unknown:([1-9][0-9]*)$`)
+
+// unknownSightings reports how many UNKNOWN passes a marker value
+// already counted — 0 when val holds anything else, so callers use it
+// to tell markers apart from real watermark values.
+func unknownSightings(val string) int {
+	m := unknownMarkerRe.FindStringSubmatch(val)
+	if m == nil {
+		return 0
+	}
+	n, _ := strconv.Atoi(m[1])
+	return n
+}
+
 // Fresh caps for the per-PR review-inputs fetch (#502), superseding the
 // REST pagination caps of #496/#497. Worst case the traversal visits
 // 50 review + 50×50 thread-comment + 50 conversation = 2600 objects
@@ -595,7 +625,7 @@ func runReviewTask(e *Env, repo string, t *reviewTask, secs int, say func(string
 		}
 		if t.closing != "" {
 			if t.kind == "conflicts" || t.kind == "review" {
-				say(relabelLaunchIssue(e, repo, t.kind, t.closing, e.Labels.Working, e.Labels.Done))
+				say(relabelLaunchIssue(e, repo, t.kind, t.closing, e.Labels.Done, e.Labels.Working))
 			}
 			say(reviewBlocked(e, repo, t.closing, label, reason))
 		}
@@ -606,11 +636,17 @@ func runReviewTask(e *Env, repo string, t *reviewTask, secs int, say func(string
 }
 
 // relabelLaunchIssue swaps one direction of the launch lifecycle on
-// the closing issue — launch: done→working, restore: working→done —
-// and warns on failure: the labels are passed as remove/add so both
-// directions share one implementation. The kind flavors the warning.
-func relabelLaunchIssue(e *Env, repo, kind, closing, remove, add string) string {
-	if err := RelabelIssue(e, repo, closing, add, remove); err != nil {
+// the closing issue — launch: done→working (and, recovering a former
+// needs-human closing issue, a stale needs-human label leaves the
+// issue with the remnant done label it replaced — issue #478),
+// restore: working→done, exhausted: working→needs-human — and warns
+// on failure: the labels are passed as add/Remove so all directions
+// share one implementation. RelabelIssue fires the removals only for
+// labels the issue actually carries, so a needs-human removal on a
+// healthy done-labeled issue is a no-op, not an abort. The kind
+// flavors the warning.
+func relabelLaunchIssue(e *Env, repo, kind, closing, add string, remove ...string) string {
+	if err := RelabelIssue(e, repo, closing, add, remove...); err != nil {
 		return fmt.Sprintf("%s WARNING could not relabel issue #%s to %s — the drain continues\n", signalPrefix(kind), closing, add)
 	}
 	return ""
@@ -618,9 +654,12 @@ func relabelLaunchIssue(e *Env, repo, kind, closing, remove, add string) string 
 
 // announceLaunch makes a signal launch visible: a terse comment on
 // the PR itself and — when the PR closes an issue — the closing-issue
-// label swap agent-done → agent-working, so no other pass touches the
-// issue while the session runs (rebaseOpenPrs skips it for the same
-// reason, and a stale working label makes a dead session re-epable).
+// label swap to agent-working, so no other pass touches the issue
+// while the session runs (rebaseOpenPrs skips it for the same reason,
+// and a stale working label makes a dead session re-epable). The swap
+// drops the done label and, recovering a former needs-human closing
+// issue (#478), any stale needs-human a previous exhausted head left
+// behind — the new head launches without a manual relabel.
 // Conflicts and review sessions both announce (#406); CI fixes stay
 // silent — their prompts forbid force-pushes and relabels. It runs
 // after the watermark claim inside the launch preparation, so a
@@ -647,7 +686,7 @@ func announceLaunch(e *Env, repo string, t *reviewTask) string {
 		b.WriteString(fmt.Sprintf("%s WARNING could not comment on PR #%s — the drain continues\n", prefix, t.n))
 	}
 	if t.closing != "" {
-		b.WriteString(relabelLaunchIssue(e, repo, t.kind, t.closing, e.Labels.Done, e.Labels.Working))
+		b.WriteString(relabelLaunchIssue(e, repo, t.kind, t.closing, e.Labels.Working, e.Labels.Done, e.Labels.NeedsHuman))
 	}
 	return b.String()
 }
@@ -684,16 +723,16 @@ func settleSignalTask(e *Env, repo string, t *reviewTask) string {
 			if _, err := GhApp(e, "issue", "comment", t.closing, "--repo", repo, "--body", body); err != nil {
 				b.WriteString(fmt.Sprintf("queue: conflict: WARNING could not comment on issue #%s — the drain continues\n", t.closing))
 			}
-			return b.String() + relabelLaunchIssue(e, repo, t.kind, t.closing, e.Labels.Working, e.Labels.NeedsHuman)
+			return b.String() + relabelLaunchIssue(e, repo, t.kind, t.closing, e.Labels.NeedsHuman, e.Labels.Working)
 		}
 		if err := reviewAdvance(e.ConflictsStateFile, t.n+"#:"+t.sha,
 			fmt.Sprintf("%s@%d", t.sha, done)); err != nil {
 			b.WriteString(fmt.Sprintf("queue: conflict: WARNING could not record the attempt watermark for PR #%s — the drain continues\n", t.n))
 		}
-		return b.String() + relabelLaunchIssue(e, repo, t.kind, t.closing, e.Labels.Working, e.Labels.Done)
+		return b.String() + relabelLaunchIssue(e, repo, t.kind, t.closing, e.Labels.Done, e.Labels.Working)
 	}
 	if t.kind == "review" {
-		b.WriteString(relabelLaunchIssue(e, repo, t.kind, t.closing, e.Labels.Working, e.Labels.Done))
+		b.WriteString(relabelLaunchIssue(e, repo, t.kind, t.closing, e.Labels.Done, e.Labels.Working))
 	}
 	return b.String()
 }
