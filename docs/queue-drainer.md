@@ -397,6 +397,15 @@ fails, the drainer logs a `WARNING` to stdout (the journal) and
 continues — the drain's outcome is already decided and a missing
 artifact must not flip it.
 
+Beside every session log the agent also keeps a sidecar estimate
+file, `issue-<N>-<stamp>.estimate.json` under the same directory —
+its live progress signal, written by the agent at every plan-step
+start and finish (the tracker's percent, 100 once the work is
+done) in the shape
+`{"percent": <0-100>, "step": "<step>", "updated_at": "<RFC3339>"}`.
+It is advisory display data only: nothing reads it but the
+renderer, and a malformed or out-of-range file counts as absent.
+
 Verified 2026-11-30: the GitHub App installation token (as minted by
 `gh-app-token`) can create and list issue artifacts — a probe
 artifact (`Artifact endpoint verification 20261130`, artifact 1) was
@@ -737,6 +746,18 @@ about one issue: the current labels, the linked PR with its state, the
 newest log with its last 15 lines, and those same timestamps.
 Timestamps render as UTC `YYYY-MM-DD HH:MM`; anything the drainer
 cannot determine prints `unknown`.
+
+For a working issue the progress segment on `list` and `status`
+rows prefers a live estimate, rendered as
+`~40% (estimate) · 75% (3/4 criteria)` — the agent's estimate over
+the verified checkbox percent — or `~40% (estimate)` alone when no
+usable checkbox data exists. The estimate is only live while the
+session log it pairs with was written in the last 15 minutes, so
+estimates from finished or quiet sessions never render; without a
+live estimate the ladder falls back exactly as before (verified
+checkbox percent, else "session for X min"), PR lines never carry
+one, and `queue logs`/`show` gain the same estimate in the tailing
+header, `· ~40% (estimate) · <step> · updated 5m ago`.
 
 The log display paths share one colorizer. `logs` streams and `show`
 reprints its last 15 lines through the same rules. Rendering happens

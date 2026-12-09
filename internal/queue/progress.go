@@ -76,13 +76,34 @@ func progressSegment(e *Env, repo, n, role string) string {
 
 // progressText renders the completion segment from checkbox counts
 // already in hand, sharing the fallback ladder with the gh-backed
-// progressSegment.
+// progressSegment. While the claim is working, a live sidecar estimate
+// (the agent-overwritten .estimate.json beside the newest session log)
+// prefixes the segment and carries the labeled live signal — the
+// checkbox counts stay visible alongside as the verified signal; with
+// no usable checklist the estimate stands alone; without an estimate
+// the ladder is exactly as before (checkboxes, session runtime, n/a).
 func progressText(e *Env, n, role string, checked, total int, ok bool) string {
+	now := statusNow()
+	verified := ""
 	if ok {
-		return fmt.Sprintf("%d%% (%d/%d criteria)", checked*100/total, checked, total)
+		verified = fmt.Sprintf("%d%% (%d/%d criteria)", checked*100/total, checked, total)
 	}
 	if role == "working" {
-		if seg := sessionRuntimeSegment(e, n, statusNow()); seg != "" {
+		if logFile := newestLogInDir(e, n); logFile != "" {
+			if est, _, live := readEstimate(logFile, now); live {
+				seg := estimateSegment(est)
+				if verified != "" {
+					return seg + " · " + verified
+				}
+				return seg
+			}
+		}
+	}
+	if verified != "" {
+		return verified
+	}
+	if role == "working" {
+		if seg := sessionRuntimeSegment(e, n, now); seg != "" {
 			return seg
 		}
 	}

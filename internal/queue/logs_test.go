@@ -49,6 +49,55 @@ func TestLogsNewestByStampTieKeepsFirst(t *testing.T) {
 	}
 }
 
+func TestLogsTailingHeaderEstimate(t *testing.T) {
+	logDir := t.TempDir()
+	now := time.Now()
+	path := writeLogFile(t, logDir, "issue-41-20261208-100000.log", now.Add(-time.Minute))
+	writeEstimate(t, path, stepEstimate{
+		Percent:   40,
+		Step:      "2/5 — implement",
+		UpdatedAt: now.Add(-2 * time.Minute).Format(time.RFC3339),
+	})
+	e := &Env{LogDir: logDir}
+
+	line, _, _, err := Logs(e, []string{"41"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "queue: tailing " + path + " · ~40% (estimate) · 2/5 — implement · updated 2m ago (Ctrl-C to stop)\n"
+	if line != want {
+		t.Fatalf("decorated header:\nwant: %q\ngot:  %q", want, line)
+	}
+
+	line, _, raw, err := Logs(e, []string{"41", "--raw"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw == "" {
+		t.Fatal("--raw must set the raw flag")
+	}
+	want = "queue: tailing " + path + " (Ctrl-C to stop)\n"
+	if line != want {
+		t.Fatalf("--raw keeps the plain header:\nwant: %q\ngot:  %q", want, line)
+	}
+}
+
+func TestLogsTailingHeaderWithoutEstimate(t *testing.T) {
+	logDir := t.TempDir()
+	now := time.Now()
+	path := writeLogFile(t, logDir, "issue-41-20261208-100000.log", now.Add(-30*time.Minute))
+	writeEstimate(t, path, stepEstimate{Percent: 40})
+
+	line, _, _, err := Logs(&Env{LogDir: logDir}, []string{"41"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "queue: tailing " + path + " (Ctrl-C to stop)\n"
+	if line != want {
+		t.Fatalf("quiet log keeps the plain header:\nwant: %q\ngot:  %q", want, line)
+	}
+}
+
 func TestLogsNonNumericDies(t *testing.T) {
 	for _, arg := range []string{"12a", "-1"} {
 		line, file, raw, err := Logs(&Env{LogDir: t.TempDir()}, []string{arg})
