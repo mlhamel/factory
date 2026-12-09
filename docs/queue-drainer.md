@@ -11,9 +11,11 @@ Since the Go migration completed (#108) the production drainer is
 the `factory` binary: the timer unit runs it — ExecStart = the binary
 that performed `factory queue install` (issue #255: repos that do not
 build Go tooling, like `second-velocity`, install and run the
-machine's `factory`), and every manual verb in this guide is a
+machine's `factory`) — and every manual verb in this guide is a
 `factory queue …` subcommand; the migration record lives in
-`docs/queue-drain-go.md`. Its manual commands still default to the
+`docs/queue-drain-go.md`. Since warm pickup the timer unit runs
+`factory queue dispatch`, the light pre-check of the next section,
+not a full pass. Its manual commands still default to the
 legacy single-repo state root (they predate the per-repo layout) —
 to operate on a repo's per-repo state by hand, export the same
 knobs the instance env file carries (`QUEUE_REPO`,
@@ -36,6 +38,8 @@ drainer (`internal/queue/gh.go`).
 ```bash
 factory queue install   # installs the service + timer, enables the timer
 factory queue status    # timer state, next pass, workers, queue counts
+factory queue dispatch  # the timer's tick: pre-check, launch a pass
+                        # (transient unit) only when work + a slot exist
 ```
 
 After `setup.sh` (or on a PC you already have), the update flow from
@@ -114,10 +118,26 @@ never re-migrates between repos);
 locks and worktrees are never moved (a live session may still be
 running in a legacy worktree).
 
-The timer runs a pass every 5 minutes (`OnCalendar=*:0/5`), plus
-one catch-up pass when it is enabled (`Persistent=true`). Enable
-linger so the timer survives logout on this always-on PC (`sudo
-loginctl enable-linger <user>` — the install prints the reminder).
+Warm pickup: the timer runs `factory queue dispatch` every 5 minutes
+(`OnCalendar=*:0/5`), plus one catch-up tick when it is enabled
+(`Persistent=true`). Dispatch is a light pre-check, not a pass: it
+probes the drain-slot flocks (`busySlots`, the same picture `status`
+reports from) and the oldest `agent-ready` issue (the same graphql
+probe the claim phase uses), and only when a slot is free AND an
+issue is ready does it launch one full pass as a transient systemd
+unit — `systemd-run --user --transient --same-dir`, running exactly
+the `queue run` the timer used to invoke, with the dispatcher's
+environment forwarded via one `--setenv` per variable. When either
+check misses there is nothing to do: the tick exits 0 quietly, no
+unit, no output — an idle tick costs two probes instead of a full
+pass start. When the pre-check itself fails — `gh` broken, repo
+unknown, `systemd-run` absent — dispatch dies loudly (exit 1) so the
+oneshot unit reads `failed` instead of silently skipping ticks. The
+transient unit's name stays auto (`run-…`): a fixed name would
+collide with a still-running transient pass fired by a previous tick.
+Enable linger so the timer survives logout on this always-on PC
+(`sudo loginctl enable-linger <user>` — the install prints the
+reminder).
 
 ### Weekly spend rollup
 
@@ -704,6 +724,19 @@ skips the whole section when no drainer instance is installed
 also refreshes the signal responder's installed units the same way,
 never installing them (the responder is opt-in). `make status` has
 a `queue` row.
+
+Order matters when a merge changes the unit template — warm pickup
+did, moving ExecStart to `queue dispatch`: the sync heal refreshes
+the installed units from the repo templates but deliberately leaves
+the binary alone ("the binary stays the one the installed unit
+itself runs"), so healing alone can put `ExecStart=… queue dispatch`
+on an instance whose installed `factory` still dates from before the
+verb existed — every timer tick then fails with an unknown-command
+exit until the binary catches up. Refresh the binary first: on the
+PC checkout run `make install`, then `factory queue install` (it
+re-renders the units from the new binary's checkout), and only then
+`make sync` — which reports the unit pairs as aligned instead of
+rewriting them around a stale binary.
 
 The `queue drainer:` lines of `status` (timer + last run result, the
 label counts, installed/running) are unchanged. Everything the

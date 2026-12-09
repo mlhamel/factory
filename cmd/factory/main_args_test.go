@@ -25,6 +25,7 @@ var argPin = []struct {
 }{
 	{"setup", true},
 	{"run", true},
+	{"dispatch", true},
 	{"review", true},
 	{"resume", true},
 	{"triage", true},

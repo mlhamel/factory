@@ -275,6 +275,15 @@ func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
 			return tag, dieStderr(err), 1
 		}
 		return tag + out, "", 0
+	case "dispatch":
+		if len(rest) > 0 {
+			return tag, dieStderr(queue.ArgError("dispatch", "dispatch takes no arguments")), 1
+		}
+		out, err := queue.Dispatch(e)
+		if err != nil {
+			return "", dieStderr(err), 1
+		}
+		return tag + out, "", 0
 	case "run":
 		if len(rest) > 0 {
 			if err := queue.RunIssueArgError(rest); err != nil {
