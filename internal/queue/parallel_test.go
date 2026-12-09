@@ -206,12 +206,13 @@ func TestRunParallelRefillAfterCompletion(t *testing.T) {
 	writeStubData(t, data, "body-45", `{"body":"Do the fifth thing."}`)
 	markers := filepath.Join(filepath.Dir(pathDir), "markers")
 	t.Setenv("STUB_MARKERS", markers)
-	// 42 completes fast, 43 completes a beat later: 42's slot refills
-	// with #45, 43's slot finds nothing left and stays silent.
+	// 42 completes fast, 43 and 44 complete a beat later: 42's slot is
+	// always the first completed one and refills with #45, the later
+	// freed slots find nothing left and stay silent.
 	stubBin(t, pathDir, "opencode", `for last in "$@"; do :; done
 n="$(printf '%s\n' "$last" | sed -En '/issue #[0-9]+/{s/.*issue #([0-9]+).*/\1/p;q;}')"
 echo "start $n $(pwd)" >> "$STUB_MARKERS"
-if [ "$n" = "43" ]; then sleep 1 >/dev/null 2>&1; fi
+if [ "$n" = "43" ] || [ "$n" = "44" ]; then sleep 1 >/dev/null 2>&1; fi
 echo "end $n" >> "$STUB_MARKERS"
 exit ${STUB_OPENCODE_RC:-0}`)
 	t.Setenv("QUEUE_MAX_PARALLEL", "3")
