@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# lint-stubs [dir] — fail on Go tests stubbing an opencode/bin/ script
+# without a matching shell case in test/shell/run.sh (issue #401). The
+# Go tree is swept for bin-script stub markers (env vars the fake script
+# reads, the STUB_<NAME>_OUT style, e.g. STUB_OC_TOKENS_OUT); every
+# marker must be claimed in the stubs.list next to this script
+# (LINT_STUBS_LIST overrides): a claim pairs the marker's family prefix
+# with the opencode/bin/ script the test stubs, and the lint then
+# requires the real script's name to appear in test/shell/run.sh — the
+# mechanical half of the AGENTS.md rule "stubbed here, also tested
+# there" (#324). A `-` second column claims a family that is NOT an
+# opencode/bin/ script (e.g. env vars read by a runtime-generated fake),
+# needing no shell case. Every failure is printed as path:line. Inside a
+# git repo only tracked files count as live code (untracked scratch and
+# build artifacts stay out); outside one it walks all files. Exit 0 when
+# clean, 1 on orphan markers or claims with no run.sh case, 2 on a
+# broken list or bad usage.
+
+usage() {
+  echo "usage: lint-stubs [dir]" >&2
+}
+
+case "${1:-}" in
+  '') dir="." ;;
+  -h|--help) usage; exit 0 ;;
+  -*) usage; exit 2 ;;
+  *) dir="$1" ;;
+esac
+if [ ! -d "$dir" ]; then
+  echo "lint-stubs: not a directory: $dir" >&2
+  exit 2
+fi
+
+list_default="$(cd -- "$(dirname -- "$0")" && pwd)/../stubs.list"
+if [ -n "${LINT_STUBS_LIST:-}" ]; then
+  list="$(cd "$(dirname -- "${LINT_STUBS_LIST}")" && pwd)/$(basename -- "${LINT_STUBS_LIST}")"
+else
+  list="${list_default}"
+fi
+if [ ! -f "$list" ]; then
+  echo "lint-stubs: list missing: ${LINT_STUBS_LIST:-${list_default}}" >&2
+  exit 2
+fi
+# The run.sh the claims are answered against lives beside the list's
+# repo checkout, not beside the scanned dir (which make and CI always
+# pass as the repo root anyway).
+repo_root="$(cd -- "$(dirname -- "$list")/.." && pwd)"
+runsh="${repo_root}/test/shell/run.sh"
+if [ ! -f "$runsh" ]; then
+  echo "lint-stubs: test/shell/run.sh missing under ${repo_root}" >&2
+  exit 2
+fi
+
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/lint-stubs.XXXXXX")"
+trap 'rm -rf -- "$tmp"' EXIT
+claims="${tmp}/claims"
+: > "$claims"
+
+# Claim lines: "<family-prefix> <script>". The prefix anchors the start
+# of a marker (rest is empty or begins with _); the script column is "-"
+# for families that are not opencode/bin/ scripts, the script name for
+# ones that are.
+while IFS= read -r line || [ -n "$line" ]; do
+  case "$line" in
+    ''|'#'*) continue ;;
+  esac
+  prefix="${line%%[[:space:]]*}"
+  script="$(printf '%s\n' "$line" | awk '{print $2}')"
+  case "$prefix" in
+    *[!A-Za-z0-9_]*) echo "lint-stubs: bad prefix column: ${line}" >&2; exit 2 ;;
+  esac
+  case "$script" in
+    '') echo "lint-stubs: bad claim line (want '<prefix> <script or ->': ${line}" >&2; exit 2 ;;
+    -) ;;
+    */*) echo "lint-stubs: bad script column (bare name or -): ${line}" >&2; exit 2 ;;
+  esac
+  printf '%s\t%s\n' "$prefix" "$script" >> "$claims"
+done < "$list"
+
+if [ ! -s "$claims" ]; then
+  echo "lint-stubs: list has no claims: ${LINT_STUBS_LIST:-opencode/stubs.list}" >&2
+  exit 2
+fi
+
+cd -- "$dir"
+
+hits="${tmp}/marker-hits"
+: > "$hits"
+while IFS= read -r -d '' f; do
+  # \b anchors: a bare [A-Z] prefix class would eat the S of a marker
+  # that begins with STUB (e.g. STUB_OC_TOKENS_OUT) and then never find
+  # the literal STUB — the sweep went blind on exactly the family it
+  # exists to catch.
+  grep -HnoE '\b[A-Z0-9_]*STUB[A-Z0-9_]*_OUT\b' -- "$f" >> "$hits" || true
+done < <(
+  if git rev-parse --is-inside-work-tree > /dev/null 2>&1; then
+    git ls-files -z -- '*.go'
+  else
+    find . -name .git -prune -o -type f -name '*.go' -printf '%P\0'
+  fi
+)
+
+[ -s "$hits" ] || exit 0
+
+fail="${tmp}/failures"
+: > "$fail"
+orphans=0
+uncased=0
+
+while IFS= read -r marker; do
+  # Longest matching family prefix wins, so a prefix that is itself a
+  # prefix of another family never shadows the more specific claim.
+  claim_prefix=''; claim_script=''
+  while IFS=$'\t' read -r prefix script; do
+    [ -n "$prefix" ] || continue
+    rest="${marker#"$prefix"}"
+    if [ "${#rest}" -ne "${#marker}" ] && { [ -z "$rest" ] || [ "${rest#_}" != "$rest" ]; }; then
+      if [ "${#prefix}" -gt "${#claim_prefix}" ]; then
+        claim_prefix="$prefix"
+        claim_script="$script"
+      fi
+    fi
+  done < "$claims"
+  if [ -z "$claim_prefix" ]; then
+    orphans=$((orphans + 1))
+    grep -F -- ":${marker}" "$hits" >> "$fail"
+    continue
+  fi
+  if [ "$claim_script" != "-" ] && ! grep -qF -- "opencode/bin/${claim_script}" "$runsh"; then
+    uncased=$((uncased + 1))
+    grep -F -- ":${marker}" "$hits" >> "$fail"
+  fi
+done < <(sed 's/.*://' "$hits" | sort -u)
+
+if [ -s "$fail" ]; then
+  cat -- "$fail" >&2
+  echo "lint-stubs: ${orphans} unclaimed stub marker(s), ${uncased} without a test/shell/run.sh case; claim each family in ${LINT_STUBS_LIST:-opencode/stubs.list} (<prefix> <script|->), and cover the real opencode/bin/ script with a shell case (AGENTS.md #324)" >&2
+  exit 1
+fi
+exit 0

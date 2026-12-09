@@ -116,13 +116,16 @@ ci-go-test: ## run go test ./... the way the CI runner env does (XDG_*/QUEUE_* s
 	go test ./...
 
 # Local parity with the go job in .github/workflows/lint.yml: prek has no
-# Go hooks, so gofmt and go vet are the CI checks. The last step greps
-# the tracked tree for invocations of removed command/make-target names
-# (issue #178); the CI go job runs it inline.
-lint: ## gofmt check + go vet + removed-name grep (parity with the CI go job)
+# Go hooks, so gofmt and go vet are the CI checks. The last steps grep the
+# tracked tree for invocations of removed command/make-target names
+# (lint-renames, issue #178) and for Go-test stubs of opencode/bin/ scripts
+# lacking a run.sh case (lint-stubs, issue #401); the CI go job runs both
+# inline.
+lint: ## gofmt check + go vet + removed-name grep + stub/shell-case guard (parity with the CI go job)
 	@unformatted="$$(gofmt -l .)"; [ -z "$$unformatted" ] || { echo "unformatted: $$unformatted"; exit 1; }
 	go vet ./...
 	opencode/bin/lint-renames .
+	opencode/bin/lint-stubs .
 
 lint-shell: ## shellcheck via pre-commit on FILES="a.sh b.sh" (space-separated) or, unset, every tracked *.sh (no commit needed)
 ifneq ($(strip $(FILES)),)

@@ -63,7 +63,12 @@ the `/usr/local` defaults for sudo-less installs).
   script (for example `stubOcTokens` seeding `STUB_OC_TOKENS_OUT`),
   add or extend the matching shell case in `test/shell/run.sh` in the
   same change — "stubbed here, also tested there" belongs on the
-  change checklist (#324).
+  change checklist (#324). The mechanical half is enforced: every
+  `[A-Z0-9_]*STUB[A-Z0-9_]*_OUT` marker in a tracked Go file must be
+  claimed in `opencode/stubs.list` (`<prefix> <script|->`), and a
+  script claim additionally requires `opencode/bin/<script>` in
+  `test/shell/run.sh`; the failure is `make lint`'s `opencode/bin/lint-stubs`
+  step (#401).
 - Counting node subtests in a `make test` log: match the strict
   `grep -cE '^ok [0-9]+ - '`, not a bare `grep -c '^ok '` — the Go
   phase prints `ok  <pkg>` lines that a bare grep folds in (the 84 vs
