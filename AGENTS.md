@@ -46,6 +46,9 @@ the `/usr/local` defaults for sudo-less installs).
   the filter is run.sh's first positional argument — exporting `FILTER`
   for a direct `run.sh`/`unit.sh` invocation is silently discarded
   (#228).
+- `make ci-go-test-race` — `go test -race ./...` under the same
+  runner-shaped env as `ci-go-test`; what the CI `go-race` job in
+  `.github/workflows/lint.yml` runs (#490).
 - `make lint` — gofmt check + go vet + the rename-residue lint
   (`opencode/bin/lint-renames`: fails with file:line on invocations of
   removed command/make-target names, patterns in `opencode/renames.list`;
