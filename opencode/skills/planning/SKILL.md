@@ -31,6 +31,11 @@ assumptions. Then create the plan in the task tracker:
    implied.
 3. Surface unknowns as their own items (confirm assumption X, ask the
    user about Y) instead of burying guesses inside steps.
+4. If the task prompt defines a live-estimate sidecar (queue-drainer
+   sessions do), keep it current at every tracker milestone: at each
+   plan-step start and finish, overwrite it with the percent done and
+   the current step. It mirrors the tracker for `factory queue status`;
+   the tracker items remain the source of truth.
 
 Present the plan and wait for approval when the project rules require it
 (this repo's global rules require it of attended sessions). Exception —

@@ -9,7 +9,9 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"syscall"
+	"time"
 )
 
 const tailingLineFormat = "queue: tailing %s (Ctrl-C to stop)\n"
@@ -48,7 +50,19 @@ func Logs(e *Env, args []string) (string, string, string, error) {
 		}
 		return "", "", "", DieError{msg: fmt.Sprintf("no session logs yet in %s", e.LogDir)}
 	}
-	return fmt.Sprintf(tailingLineFormat, file), file, raw, nil
+	return tailingHeader(e, file, raw, statusNow()), file, raw, nil
+}
+
+func tailingHeader(e *Env, file, raw string, now time.Time) string {
+	base := fmt.Sprintf(tailingLineFormat, file)
+	if raw != "" {
+		return base
+	}
+	seg := estimateTailSegment(file, now)
+	if seg == "" {
+		return base
+	}
+	return strings.Replace(base, " (Ctrl-C to stop)", " · "+seg+" (Ctrl-C to stop)", 1)
 }
 
 func newestLogAny(e *Env) string {

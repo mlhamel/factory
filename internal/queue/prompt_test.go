@@ -72,6 +72,31 @@ func TestBuildPromptSessionLogbook(t *testing.T) {
 	}
 }
 
+func TestBuildPromptEstimateSidecar(t *testing.T) {
+	env := &Env{Labels: defaultLabels, LogDir: "/qlogs"}
+	got := buildPrompt(env, "acme/widgets", "7", "the issue body", "20260102-031204")
+	if !strings.Contains(got, "/qlogs/issue-7-20260102-031204.estimate.json") {
+		t.Fatalf("prompt must point at the sidecar beside the session log, missing %q", "/qlogs/issue-7-20260102-031204.estimate.json")
+	}
+	for _, phrase := range []string{
+		`"percent"`,
+		`"step"`,
+		`"updated_at"`,
+		"0–100",
+		"Alongside every tracker milestone",
+		"advisory display only",
+	} {
+		if !strings.Contains(got, phrase) {
+			t.Errorf("prompt missing %q", phrase)
+		}
+	}
+
+	bare := buildPrompt(&Env{Labels: defaultLabels}, "acme/widgets", "7", "the issue body", "20260102-031204")
+	if !strings.Contains(bare, "issue-7-20260102-031204.estimate.json") {
+		t.Fatalf("empty LogDir must fall back to the bare file name")
+	}
+}
+
 func TestBuildPromptTaskTracker(t *testing.T) {
 	env := &Env{Labels: defaultLabels}
 	got := buildPrompt(env, "acme/widgets", "7", "the issue body", "20260102-031204")
