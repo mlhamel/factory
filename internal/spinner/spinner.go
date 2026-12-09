@@ -36,6 +36,15 @@ var Probe = func(w io.Writer) bool { return term.IsTerminal(w) }
 // construction. Tests swap it to observe the frames.
 var stderr io.Writer = os.Stderr
 
+// SetSink swaps the frame sink and returns the func that restores it. It
+// exists so cross-package tests can observe the frames without owning the
+// process stderr — same role as Probe above; serial use only.
+func SetSink(w io.Writer) (restore func()) {
+	old := stderr
+	stderr = w
+	return func() { stderr = old }
+}
+
 // Spinner animates one frame line on stderr and erases it at each state
 // change (Pause, Stop) so output around it stays clean. All methods are
 // safe from any goroutine, safe to call on an inert or stopped spinner,

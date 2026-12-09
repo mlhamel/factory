@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/mlhamel/factory/internal/spinner"
 )
 
 //go:embed templates/agent-task.md
@@ -58,6 +60,8 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 	if opts.ToolingRepo == "" {
 		opts.ToolingRepo = defaultToolingRepo
 	}
+	sp := spinner.Start("setting up the queue")
+	defer sp.Stop()
 	if err := checkGhPrereqs(e, "issue artifacts need"); err != nil {
 		return "", "", err
 	}
@@ -108,6 +112,7 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 		fmt.Fprintln(out, "units: skipped (--no-install)")
 		return out.String(), "add the drainer later with: factory queue install\n", nil
 	}
+	sp.Stop()
 	installOut, installHint, err := Install(e)
 	if err != nil {
 		return "", "", err

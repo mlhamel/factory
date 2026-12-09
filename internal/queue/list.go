@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
+	"github.com/mlhamel/factory/internal/spinner"
 	"github.com/mlhamel/factory/internal/theme"
 )
 
@@ -72,6 +73,7 @@ func List(e *Env) (string, error) {
 		{e.Labels.Done, "done", "✅"},
 		{e.Labels.NeedsHuman, "human", "❌"},
 	}
+	sp := spinner.Start("querying the queue")
 	issues := issuesWithLabels(e, repo)
 	sectionRows := make([][]ghIssue, len(sections))
 	for _, issue := range issues {
@@ -119,6 +121,7 @@ func List(e *Env) (string, error) {
 		}
 	}
 	timelines, prs := listTimelines(e, repo, labeled, done)
+	sp.Stop()
 	g := new(errgroup.Group)
 	g.SetLimit(listGHConcurrency)
 	for _, j := range jobs {

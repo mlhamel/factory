@@ -15,6 +15,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/mlhamel/factory/internal/spinner"
 )
 
 // queueModelWarn is the one say-line emitted when QUEUE_MODEL is
@@ -47,10 +49,13 @@ func Run(e *Env) (string, error) {
 	}
 
 	var b strings.Builder
+	sp := new(spinner.Spinner)
 	var mu sync.Mutex
 	say := func(s string) {
 		mu.Lock()
 		defer mu.Unlock()
+		sp.Pause()
+		defer sp.Resume()
 		b.WriteString(s)
 		if e.Progress != nil {
 			_, _ = io.WriteString(e.Progress, s)
@@ -66,6 +71,8 @@ func Run(e *Env) (string, error) {
 		return b.String(), nil
 	}
 	defer lock.Close()
+	sp = spinner.Start("draining the queue")
+	defer sp.Stop()
 
 	out, synced := syncCheckout(e)
 	say(out)
@@ -73,7 +80,9 @@ func Run(e *Env) (string, error) {
 		say("queue: checkout not ready — skipping this pass\n")
 		return b.String(), nil
 	}
-	warnModelUnset(e, &b)
+	if e.Model == "" {
+		say(queueModelWarn)
+	}
 	if e.Verbose {
 		say("queue: run pass: housekeeping — rebase the open queue PRs\n")
 	}
@@ -103,6 +112,7 @@ func Run(e *Env) (string, error) {
 		}
 	}
 
+	sp.Stop()
 	lock.Close()
 	if reviewTask != nil {
 		if err := runReviewTask(e, repo, reviewTask, EffectiveTimeout(e), say, sessionStream(e, 1)); err != nil {
