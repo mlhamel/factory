@@ -9,6 +9,11 @@ reference the committing hash, newest commit first within a section.
 
 ## 2026-12-09
 
+- `062ffb4` — Add opt-in deletion of an outdated `/usr/local/bin/director` after
+  verifying the pinned replacement, avoid redundant reinstalls during cleanup,
+  and expose Director health-check failures during sync. Cover cleanup,
+  permissions, PATH shadowing, and repeat runs with isolated shell tests.
+
 - `9b78e5e` — Determinize the parallel refill test (a CI `go-race` flake on an
   otherwise green PR): the drain pass refills a completed slot from its own
   goroutine, so with the opencode stub sleeping only on issue #43, #42 and #44
