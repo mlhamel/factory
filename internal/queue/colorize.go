@@ -3,28 +3,11 @@ package queue
 import (
 	"bytes"
 	"io"
-	"os"
 	"regexp"
 	"strings"
 
-	"github.com/mlhamel/factory/internal/term"
+	"github.com/mlhamel/factory/internal/theme"
 )
-
-const (
-	logAnsiReset = "\x1b[0m"
-	logAnsiDim   = "\x1b[90m"
-	logAnsiOk    = "\x1b[38;5;46m"
-	logAnsiWarn  = "\x1b[38;5;208m"
-	logAnsiErr   = "\x1b[38;5;196m"
-)
-
-// logPalette colors a whole line at a time; a zero palette means "colors
-// are off — write log bytes through untouched".
-type logPalette struct {
-	dim, ok, warn, err, reset string
-}
-
-var fullLogPalette = logPalette{dim: logAnsiDim, ok: logAnsiOk, warn: logAnsiWarn, err: logAnsiErr, reset: logAnsiReset}
 
 var (
 	logTimestampRe = regexp.MustCompile(`^(?:[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[ T][0-9]{2}:[0-9]{2}(?::[0-9]{2})?)?|[0-9]{2}:[0-9]{2}:[0-9]{2})`)
@@ -34,28 +17,13 @@ var (
 	logOkRe        = regexp.MustCompile(`PASS|passed|✓|\bok\b`)
 )
 
-// logColors decides the palette for a stdout-bound view: on only when the
-// sink is a terminal and NO_COLOR is unset. The session log on disk and
-// the Issue Artifact upload never pass through here, so they stay plain.
-// Package var so tests can force the palette on a non-TTY writer.
-var logColorsFor = func(w io.Writer) logPalette {
-	return logColors(term.IsTerminal(w))
-}
-
-func logColors(enabled bool) logPalette {
-	if !enabled || os.Getenv("NO_COLOR") != "" {
-		return logPalette{}
-	}
-	return fullLogPalette
-}
-
-// colorizeLogLine colors a captured log line: a
-// leading timestamp dims, diff lines get @@/+/- colors, and whole-line
+// colorizeLogLine colors a captured log line with theme roles: a leading
+// timestamp dims (Fer), diff lines get @@/+/- colors, and whole-line
 // colors win in the order error → warn → pass so a failure beats an ok on
-// the same line ("0 failed" with no bigger zero digit stays a pass). An
-// empty palette returns the line unchanged.
-func colorizeLogLine(line string, p logPalette) string {
-	if p.reset == "" {
+// the same line ("0 failed" with no bigger zero digit stays a pass). The
+// zero palette returns the line unchanged.
+func colorizeLogLine(line string, p theme.Palette) string {
+	if p.Reset == "" {
 		return line
 	}
 	prefix, body := "", line
@@ -64,28 +32,28 @@ func colorizeLogLine(line string, p logPalette) string {
 	}
 	switch {
 	case strings.HasPrefix(body, "@@"):
-		body = p.dim + body + p.reset
+		body = p.Fer + body + p.Reset
 	case strings.HasPrefix(body, "+"):
-		body = p.ok + body + p.reset
+		body = p.Laiton + body + p.Reset
 	case strings.HasPrefix(body, "-"):
-		body = p.err + body + p.reset
+		body = p.Brique + body + p.Reset
 	case logErrRe.MatchString(body) || (strings.Contains(body, "failed") && !logFailedRe.MatchString(body)):
-		body = p.err + body + p.reset
+		body = p.Brique + body + p.Reset
 	case logWarnRe.MatchString(body):
-		body = p.warn + body + p.reset
+		body = p.Cuivre + body + p.Reset
 	case logOkRe.MatchString(body):
-		body = p.ok + body + p.reset
+		body = p.Laiton + body + p.Reset
 	}
 	if prefix == "" {
 		return body
 	}
-	return p.dim + prefix + p.reset + body
+	return p.Fer + prefix + p.Reset + body
 }
 
 // colorizeLogText colorizes every line of a captured log excerpt — the
 // failure-path tail — preserving the trailing line breaks exactly.
-func colorizeLogText(text string, p logPalette) string {
-	if p.reset == "" {
+func colorizeLogText(text string, p theme.Palette) string {
+	if p.Reset == "" {
 		return text
 	}
 	lines := strings.SplitAfter(text, "\n")
@@ -107,7 +75,7 @@ func colorizeLogText(text string, p logPalette) string {
 // output stays live.
 type logColorWriter struct {
 	dst io.Writer
-	p   logPalette
+	p   theme.Palette
 	buf []byte
 }
 
@@ -141,10 +109,11 @@ func (w *logColorWriter) Flush() {
 }
 
 // colorizedLogSink wraps a log stream in the palette for w — or returns w
-// unchanged when colors are off (piped, NO_COLOR, not a terminal).
+// unchanged when colors are off (piped, NO_COLOR, not a terminal). The
+// gate is theme.For's, evaluated on the exact sink.
 func colorizedLogSink(w io.Writer) io.Writer {
-	p := logColorsFor(w)
-	if p.reset == "" {
+	p := theme.For(w)
+	if p.Reset == "" {
 		return w
 	}
 	return &logColorWriter{dst: w, p: p}

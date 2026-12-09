@@ -136,7 +136,7 @@ func Show(e *Env, args []string) (string, error) {
 	tailOut := strings.TrimRight(string(tailWindow(data, 15)), "\n")
 	if tailOut != "" {
 		b.WriteString("last 15 lines:\n")
-		colors := logColorsFor(os.Stdout)
+		colors := e.HUD
 		for _, line := range strings.Split(tailOut, "\n") {
 			fmt.Fprintf(&b, "  %s\n", strings.Trim(colorizeLogLine(line, colors), " \t"))
 		}
