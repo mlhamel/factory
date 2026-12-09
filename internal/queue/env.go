@@ -518,16 +518,32 @@ func pathPrefix(home string) {
 }
 
 // ensureOpenCodeDirs pre-creates the directories opencode makes at
-// startup. opencode itself makes them with a plain, non-recursive
-// mkdir, so two sessions starting together race the same path and one
-// dies with "EEXIST: file already exists, mkdir ~/.config/opencode"
+// startup. Under concurrent cold starts opencode's own creation of a
+// shared path can race and one session dies with
+// "EEXIST: file already exists, mkdir ~/.config/opencode"
 // (issue #247, opencode v2.4.3). This helper pre-creates them with
 // os.MkdirAll — idempotent, concurrency-safe — so those mkdirs become
-// no-ops. Each base honors the XDG vars with the usual home fallback.
-// The dir set follows what opencode creates at startup as of v2.4.3 —
-// revisit it if a newer opencode mkdirs different paths. Root is the
-// drainer's own per-repo state root; a startup-dir symlink resolving
-// inside it is stripped (see ensureOcDir, #265). When the strip hits
+// no-ops. NOTE: opencode's global bootstrap already uses
+// fs.promises.mkdir(..., { recursive: true }) concurrently over its
+// seven roots — packages/util/src/global.ts as of v2.4.6, verified
+// byte-identical from v2.4.3 through the v2.4.6 tag and the dev
+// branch. Upstream's FSUtil.ensureDir (packages/util/src/fs-util.ts)
+// re-checks isDir on EEXIST because Bun can throw EEXIST despite
+// recursive mode (oven-sh/bun#21901), but the Global bootstrap takes
+// the raw promise mkdir — pre-creating here is defense-in-depth, not
+// a claim that opencode uses a plain non-recursive mkdir. Each base
+// honors the XDG vars with the usual home fallback. The dir set
+// follows what opencode creates at startup as of v2.4.6: its global
+// bootstrap mkdirs <config>/opencode, <cache>/opencode,
+// <cache>/opencode/bin, <data>/opencode, <data>/opencode/log,
+// <data>/opencode/repos, <state>/opencode and <tmpdir>/opencode.
+// The <tmpdir> entry is NOT pre-created here (issue #252; upstream
+// tracks the shared-tmpdir crash as opencode #50259). opencode's
+// OPENCODE_CONFIG_DIR override relocates the config base and is
+// likewise left to opencode. Revisit this set if a newer opencode
+// mkdirs different paths. Root is the drainer's own per-repo state
+// root; a startup-dir symlink resolving inside it is stripped (see
+// ensureOcDir, #265). When the strip hits
 // the config dir and the checkout ships an opencode/ config of its
 // own, the install symlink to it is re-created instead of a fresh
 // empty dir (#281) — the link the worktree aliasing pointed there held
@@ -552,9 +568,14 @@ func ensureOpenCodeDirs(e *Env) error {
 	if err := ensureOcDir(filepath.Join(xdg("XDG_CONFIG_HOME", ".config"), "opencode"), stateRoot, restore); err != nil {
 		return err
 	}
+	cache := filepath.Join(xdg("XDG_CACHE_HOME", ".cache"), "opencode")
+	data := filepath.Join(xdg("XDG_DATA_HOME", ".local", "share"), "opencode")
 	for _, dir := range []string{
-		filepath.Join(xdg("XDG_CACHE_HOME", ".cache"), "opencode"),
-		filepath.Join(xdg("XDG_DATA_HOME", ".local", "share"), "opencode"),
+		cache,
+		filepath.Join(cache, "bin"),
+		data,
+		filepath.Join(data, "log"),
+		filepath.Join(data, "repos"),
 		filepath.Join(xdg("XDG_STATE_HOME", ".local", "state"), "opencode"),
 	} {
 		if err := ensureOcDir(dir, stateRoot, ""); err != nil {

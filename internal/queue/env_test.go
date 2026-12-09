@@ -389,6 +389,9 @@ func TestEnsureOpenCodeDirsCreatesStartupDirs(t *testing.T) {
 		filepath.Join(home, ".cache", "opencode"),
 		filepath.Join(home, ".local", "share", "opencode"),
 		filepath.Join(home, ".local", "state", "opencode"),
+		filepath.Join(home, ".cache", "opencode", "bin"),
+		filepath.Join(home, ".local", "share", "opencode", "log"),
+		filepath.Join(home, ".local", "share", "opencode", "repos"),
 	} {
 		st, err := os.Stat(dir)
 		if err != nil || !st.IsDir() {
@@ -413,6 +416,9 @@ func TestEnsureOpenCodeDirsHonorsXDG(t *testing.T) {
 		filepath.Join(home, "cache", "opencode"),
 		filepath.Join(home, "data", "opencode"),
 		filepath.Join(home, "state", "opencode"),
+		filepath.Join(home, "cache", "opencode", "bin"),
+		filepath.Join(home, "data", "opencode", "log"),
+		filepath.Join(home, "data", "opencode", "repos"),
 	} {
 		if st, err := os.Stat(dir); err != nil || !st.IsDir() {
 			t.Errorf("want dir %s created, stat: %v", dir, err)
