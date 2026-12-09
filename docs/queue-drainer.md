@@ -294,19 +294,21 @@ git apply --binary wip.patch`). Otherwise the issue carries
    journal and never changes the outcome. Success leaves no salvage
    artifact behind — a clean slot exit is byte-for-byte unchanged.
 
-When a drain task ends blocked for a human (session failed or
-timed out, or no `Closes #N` PR), the freed slot refills within the
+When a drain task ends — blocked for a human (session failed or
+timed out, or no `Closes #N` PR) or with the PR opened and the
+issue handed to `agent-done` — the freed slot refills within the
 same pass instead of idling until the next tick: the slot takes
 its drain lock once more, picks up the next `agent-ready` issue
 and drains it through the same teardown and verify machinery.
 The refill is capped at one round per slot per pass: a slot
-whose refilled task also ends blocked stays idle until the next
-tick, whatever is still `agent-ready`. With nothing ready the
-refill ends quietly. Losing the drain lock to another claim in
-flight also ends the refill quietly: the other claim wins the
-pickup, the slot waits. A refill claim that fails (a GitHub API
-error) is journaled and ends the slot's pickup without failing
-the pass; the refilled task's own failure still does.
+whose refilled task also ends — success or block — stays idle
+until the next tick, whatever is still `agent-ready`. With
+nothing ready the refill ends quietly. Losing the drain lock to
+another claim in flight also ends the refill quietly: the other
+claim wins the pickup, the slot waits. A refill claim that fails
+(a GitHub API error) is journaled and ends the slot's pickup
+without failing the pass; the refilled task's own failure still
+does.
 
 `factory queue run` runs one pass in the foreground — the way to test
 a change to the drainer, or to drain one task right now without

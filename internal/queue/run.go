@@ -466,22 +466,21 @@ func firstReadyIssue(e *Env, repo string) (string, error) {
 	return n, nil
 }
 
-// refillMax bounds how many refill rounds a slot gets per pass: after a
-// needs-human block frees a slot, pickup re-claims and drains the next
-// agent-ready issue once — a bounded refill, not a loop. The pass lock
-// is re-taken for each refill claim (Run released it before the
-// sessions) and one drained task inherits the pass's streaming choice.
+// refillMax bounds how many refill rounds a slot gets per pass: when a
+// drained task ends — a `Closes #N` PR opened, or a needs-human block —
+// the freed slot re-claims and drains the next agent-ready issue once:
+// a bounded refill, not a loop. A refilled task never earns another
+// refill; the round cap is the only bound. The pass lock is re-taken
+// for each refill claim (Run released it before the sessions) and one
+// drained task inherits the pass's streaming choice.
 const refillMax = 1
 
-func refillSlot(e *Env, repo string, t *drainTask, secs int, say func(string), stream io.Writer, freed bool) error {
-	if !freed {
-		return nil
-	}
+func refillSlot(e *Env, repo string, t *drainTask, secs int, say func(string), stream io.Writer) error {
 	for round := 0; round < refillMax; round++ {
 		task, err := claimRefillTask(e, repo, say, t.slot, t.slotIdx)
 		if err != nil {
 			// A failed refill claim must not fail the pass: the
-			// blocked issue was already handled — pickup ends.
+			// drained task was already handled — pickup ends.
 			say(fmt.Sprintf("queue: slot %d refill: %v — pickup ends\n", t.slotIdx, err))
 			return nil
 		}
@@ -491,12 +490,8 @@ func refillSlot(e *Env, repo string, t *drainTask, secs int, say func(string), s
 			return nil
 		}
 		say(fmt.Sprintf("queue: slot %d refilled — draining issue #%s\n", t.slotIdx, task.n))
-		blocked, err := runDrainTask(e, repo, task, secs, say, stream)
-		if err != nil {
+		if _, err := runDrainTask(e, repo, task, secs, say, stream); err != nil {
 			return err
-		}
-		if !blocked {
-			return nil
 		}
 	}
 	return nil
@@ -532,10 +527,10 @@ func runDrainTasks(e *Env, repo string, tasks []*drainTask, secs int, say func(s
 		wg.Add(1)
 		go func(i int, t *drainTask) {
 			defer wg.Done()
-			blocked, err := runDrainTask(e, repo, t, secs, say, stream)
+			_, err := runDrainTask(e, repo, t, secs, say, stream)
 			errs[i] = err
 			if err == nil {
-				errs[i] = refillSlot(e, repo, t, secs, say, stream, blocked)
+				errs[i] = refillSlot(e, repo, t, secs, say, stream)
 			}
 			t.slot.Close()
 		}(i, t)
@@ -549,10 +544,11 @@ func runDrainTasks(e *Env, repo string, tasks []*drainTask, secs int, say func(s
 	return nil
 }
 
-// runDrainTask runs one agent session for the task. blocked=true means
-// the issue was needs-human blocked (failed session or no PR) — the
-// caller owns the slot fd and may refill the freed slot, so the slot
-// must not be closed here.
+// runDrainTask runs one agent session for the task. A nil err is a
+// completed task — the `Closes #N` PR opened, or the issue needs-human
+// blocked — and the drain-loop caller may refill the freed slot either
+// way, so the slot must not be closed here; the targeted run closes
+// its own slot and refills nothing.
 func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string), stream io.Writer) (blocked bool, err error) {
 	say(fmt.Sprintf("queue: agent session for #%s — log: %s\n", t.n, t.logFile))
 	start := time.Now()
