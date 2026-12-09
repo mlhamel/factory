@@ -23,7 +23,7 @@ endif
 
 export FILES
 
-.PHONY: show-banner help unit test test-shell ci-go-test lint lint-shell build clean install \
+.PHONY: show-banner help unit count-node-subtests test test-shell ci-go-test lint lint-shell build clean install \
         openhands openhands-up openhands-down openhands-status openhands-restart \
         openhands-migrate-state openhands-migrate-workspace openhands-help \
         web web-install web-status web-uninstall \
@@ -73,6 +73,27 @@ test: ## full suite: node tests (agents, plugins, eval, profiles) + shell suite 
 test-shell: ## shell suite only: unit.sh + run.sh, skip the node/go stages (optional FILTER=<substring> filters run.sh cases)
 	bash test/shell/unit.sh
 	bash test/shell/run.sh "$(FILTER)"
+
+# Strict node-subtest counting from a captured run's log (#426) — the
+# documented method of test/README.md's "Counting subtests". Col-0
+# `ok N - ` lines are the top-level node tests (go-test's `ok  <package>`
+# lines never match: the digit must follow one space plus a dash); the
+# `# tests`/`# pass` footers are the authoritative totals. The target
+# never runs the suites itself: point it at the log of a finished run with
+# `make count-node-subtests LOG=/path/to/log` (pipe the log in instead of
+# setting LOG to read stdin).
+count-node-subtests: ## strict col-0 `ok N - ` count + per-suite `# tests`/`# pass` footers from a captured run's log — never runs the suites (LOG=<file>, else stdin)
+	@awk '\
+	/^ok [0-9]+ - / { ok++ } \
+	/^# (tests|pass) [0-9]+$$/ { ft = ft $$0 "\n"; n++ } \
+	END { \
+		printf "strict col-0 ok-line count: %d\n", ok; \
+		if (n != 0) { \
+			printf "per-suite footers:\n%s", ft; \
+		} else { \
+			printf "no `# tests`/`# pass` footers in the input (empty or non-TAP log?)\n"; \
+		} \
+	}' $(if $(LOG),$(LOG),/dev/stdin)
 
 # The CI runner env differs from a dev box in two ways that have each
 # hidden a red suite behind a green one (#248, #251): the runner

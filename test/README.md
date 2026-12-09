@@ -43,6 +43,15 @@ the strict pattern `grep -cE '^ok [0-9]+ - '`, and never with a bare
 taken mid-run only ever reflects the phases that have finished
 printing.
 
+The preferred method is the make target: it counts a captured log
+instead of hand-typed greps (#236's diagnosed drift) and never runs
+the suites itself — `make count-node-subtests LOG=<log-file>` on a
+finished run's log, or pipe the log in to read stdin. Its regex
+matches the recipe above exactly (col-0 `ok <number> -` lines;
+go-test's `ok  <package>` lines excluded), and alongside the count it
+prints every per-suite `# tests`/`# pass` footer the log carries, so
+the strict count and the authoritative totals are read together.
+
 That is exactly how #236's "84 ok lines on c4ad0c3 vs 88 on d27e704"
 arose even though the two commits differ only in docs: the 84 was a
 mid-run count of the completed node phase, and 88 was the same 84
