@@ -9,6 +9,49 @@ reference the committing hash, newest commit first within a section.
 
 ## 2026-12-08
 
+- `7018d5c` — the repo's own `factory.toml`: the canonical `factory setup`
+  scaffold with `max_parallel = 3` active, raising this repo's drainer from the
+  default 2 to 3 concurrent agent per-pass sessions.
+
+- `07d3ef7` — Add `internal/spinner` (#538), the terminal-feedback component the
+  cabling slice will wire into long-running `factory` commands: a braille frame
+  line to stderr only, under the theme gate (interactive TTY, `NO_COLOR` unset —
+  via `term.IsTerminal` through a stubbable `Probe` var, no second gate). A
+  clean erase on `Pause`/`Update`/`Stop` leaves no residue, and `Pause`/`Resume`
+  let callers print their own output without frames interleaving. Gated off it
+  is inert — zero bytes, every method a safe no-op.
+
+- `0a91b6e` — Recover stale slot worktrees instead of wedging the slot forever
+  (#537): a leftover worktree made every later `git worktree add` die with
+  "already exists", parking the claimed issue needs-human before any code was
+  written. The sweep and the claim-time fallback now classify the stale dir
+  (registered vs orphan, readable status) and clear it safely — a chmod walk
+  first tightens read-only build caches so `os.RemoveAll` cannot fail silently.
+  Uncommitted work is never wiped: a dirty slot is kept during the sweep with a
+  WARNING, and at claim time the drainer snapshots the dirty status and diff
+  into the log dir, labels the issue needs-human and comments the snapshot path.
+
+- `e6fe9ef` — Make the `factory queue status --json` tests hermetic against live
+  factory sessions: `TestRunStatusJSON` pgrepped the process table for
+  conflict-session fingerprints, so the drainer's own box listed its running
+  session (PR #409, head sha) and the bare-JSON assertion raced with the
+  workload under test. The test now runs the probe with an unlaunchable
+  `Env.Pgrep`, the seam `conflictSessionsRunning` itself provides.
+
+- `b85faa1` — per-repo `factory.toml` queue config: five knobs (`max_parallel`,
+  `model`, `signals`, `conflict_max_attempts`, `timeout_seconds`) with env var >
+  file > default precedence, fail-fast strict parsing, `factory setup`
+  scaffolding and a `factory queue config` display verb.
+
+- `eadaacb` — Document the canonical theme role→meaning mapping (#539): the
+  `internal/theme` package doc comment and a `docs/theme-styleguide.md` mirror
+  pin one role per meaning as `status` and `list` render it (Or heading, Accent
+  working, Laiton done, Cuivre blocked, Brique alarm, Bronze stamps, Fer dim,
+  Wave rule), with the inspected call sites named. New zero-palette-safe
+  per-role helpers (`Heading`, `Working`, `Done`, `Blocked`, `Alarm`, `Stamp`,
+  `Dim`, `Rule`) wrap one string in a role's code with the Reset after; call
+  sites are untouched, so all output stays byte-identical.
+
 - `23d545d` — fix: the conflict launch announce says "resolving with master and
   pushing the merge to the branch" — the merge and plain push the conflict
   session actually performs (its prompt forbids rebase and force-push);
@@ -176,6 +219,11 @@ reference the committing hash, newest commit first within a section.
   allow-list is unchanged.
 
 ## 2026-12-07
+
+- `2faa605` — settled ci/review sessions now post the per-session usage report
+  (the fenced `oc-tokens --title` output) on the closing issue, like conflicts
+  already did; the label restore and the launch announce stay conflicts-only
+  (#327)
 
 - `1c8af71` — the queue prompt makes the passed-on features list durable: the
   session keeps a `## Passed-on features (PO queue)` section at the end of the
