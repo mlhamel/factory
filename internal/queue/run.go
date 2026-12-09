@@ -88,6 +88,10 @@ func Run(e *Env) (string, error) {
 	}
 	say(rebaseOpenPrs(e, repo))
 	if e.Verbose {
+		say("queue: run pass: housekeeping — gc the conflicts ledger\n")
+	}
+	say(gcConflictsClaims(e, repo))
+	if e.Verbose {
 		say("queue: run pass: housekeeping — reap stale claims\n")
 	}
 	say(reapStaleIssues(e, repo, "apply"))

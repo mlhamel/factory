@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -130,6 +131,115 @@ func unknownSightings(val string) int {
 	}
 	n, _ := strconv.Atoi(m[1])
 	return n
+}
+
+// gcHeadsLimit bounds the open-PR read backing the survival rule —
+// one page, so a response that fills it may be truncated and the
+// pass refuses to judge any key dead from it.
+const gcHeadsLimit = 1000
+
+// gcConflictsClaims retires dead "<pr>#:<sha>" claims from the
+// conflicts ledger on every drain pass: reviewAdvance only appends,
+// so merged PRs and moved heads would render in `queue status`
+// forever — the phantom `conflicts —` lines this pass retires. A key
+// survives exactly when its PR is still open AND its live headRefOid
+// equals the recorded sha: in-flight, relaunch-cap and
+// UNKNOWN-sighting values on live heads stay intact, as do the
+// sentinel and keys that do not parse as "<digits>#:<rest>". The
+// dedicated "pr list --state open" truth source is separate from
+// rebaseOpenPrs' capped list; gh is skipped while the ledger holds
+// no "<pr>#" keys, and every failure — unreadable or unparseable
+// ledger, gh error, a page that fills gcHeadsLimit — fails open,
+// leaving the file byte-identical and nothing reported. A drop
+// rewrites the file atomically (the reviewAdvance tmp+rename shape),
+// kept keys sorted, values verbatim, "__sentinel__": null last.
+func gcConflictsClaims(e *Env, repo string) string {
+	path := e.ConflictsStateFile
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	var raw map[string]string
+	if json.Unmarshal(data, &raw) != nil {
+		return ""
+	}
+	keys := make([]string, 0, len(raw))
+	for key := range raw {
+		pr, _, ok := strings.Cut(key, "#:")
+		if key == "__sentinel__" || !ok {
+			continue
+		}
+		if _, perr := strconv.Atoi(pr); perr != nil {
+			continue
+		}
+		keys = append(keys, key)
+	}
+	if len(keys) == 0 {
+		return ""
+	}
+	out, err := GhApp(e, "pr", "list", "--repo", repo, "--state", "open",
+		"--limit", strconv.Itoa(gcHeadsLimit), "--json", "number,headRefOid")
+	if err != nil {
+		return ""
+	}
+	var heads []struct {
+		Number     int    `json:"number"`
+		HeadRefOid string `json:"headRefOid"`
+	}
+	if json.Unmarshal([]byte(out), &heads) != nil {
+		return ""
+	}
+	if len(heads) >= gcHeadsLimit {
+		return ""
+	}
+	live := make(map[string]string, len(heads))
+	for _, h := range heads {
+		live[strconv.Itoa(h.Number)] = h.HeadRefOid
+	}
+	dropped := 0
+	for _, key := range keys {
+		pr, sha, _ := strings.Cut(key, "#:")
+		if live[pr] == sha {
+			continue
+		}
+		delete(raw, key)
+		dropped++
+	}
+	if dropped == 0 {
+		return ""
+	}
+	kept := make([]string, 0, len(raw))
+	for key := range raw {
+		if key == "__sentinel__" {
+			continue
+		}
+		kept = append(kept, key)
+	}
+	sort.Strings(kept)
+	var b strings.Builder
+	b.WriteString("{\n")
+	for _, key := range kept {
+		fmt.Fprintf(&b, "  %q: %q,\n", key, raw[key])
+	}
+	b.WriteString("  \"__sentinel__\": null\n}\n")
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp.*")
+	if err != nil {
+		return ""
+	}
+	if _, werr := tmp.WriteString(b.String()); werr != nil {
+		tmp.Close()
+		os.Remove(tmp.Name())
+		return ""
+	}
+	if cerr := tmp.Close(); cerr != nil {
+		os.Remove(tmp.Name())
+		return ""
+	}
+	if rerr := os.Rename(tmp.Name(), path); rerr != nil {
+		os.Remove(tmp.Name())
+		return ""
+	}
+	return fmt.Sprintf("queue: conflicts gc: dropped %d stale claim key(s) — PRs merged or heads moved on\n", dropped)
 }
 
 // Fresh caps for the per-PR review-inputs fetch (#502), superseding the

@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -136,6 +137,172 @@ func TestReviewAdvanceCreateError(t *testing.T) {
 	path := filepath.Join(blocker, "review-state.json")
 	if err := reviewAdvance(path, "42", ts42); err == nil {
 		t.Errorf("reviewAdvance under a file path = nil error, want error")
+	}
+}
+
+func gcTestEnv(t *testing.T) (*Env, string) {
+	t.Helper()
+	pathDir := stubPath(t)
+	stubGh(t, pathDir)
+	e := drainEnv(t, pathDir)
+	base := filepath.Dir(pathDir)
+	e.ConflictsStateFile = filepath.Join(base, "conflicts-state.json")
+	return e, base
+}
+
+func fullHeadPage() string {
+	rows := make([]string, 0, gcHeadsLimit)
+	for i := 1; i <= gcHeadsLimit; i++ {
+		rows = append(rows, fmt.Sprintf(`{"number":%d,"headRefOid":"sha%d"}`, i, i))
+	}
+	return "[" + strings.Join(rows, ",") + "]"
+}
+
+func TestGCConflictsClaims(t *testing.T) {
+	live := `[{"number":42,"headRefOid":"aaaa"},{"number":43,"headRefOid":"ffff"}]`
+	seed := "{\n" +
+		"  \"42#:aaaa\": \"aaaa\",\n" +
+		"  \"42#:bbbb\": \"bbbb@1\",\n" +
+		"  \"43#:ffff\": \"ffff@1\",\n" +
+		"  \"43#:eeee\": \"eeee@2!\",\n" +
+		"  \"43#:0000\": \"unknown:3\",\n" +
+		"  \"7#:dddd\": \"dddd\",\n" +
+		"  \"x#:yyy\": \"keep-me\",\n" +
+		"  \"junk\": \"v\",\n" +
+		"  \"__sentinel__\": null\n}\n"
+	dropped := 4
+	tests := []struct {
+		name   string
+		seed   string
+		heads  string
+		rc     string
+		report string
+		check  func(t *testing.T, e *Env, base string)
+	}{
+		{
+			name: "drops dead claims, keeps live heads, canonical rewrite",
+			seed: seed, heads: live,
+			report: fmt.Sprintf("queue: conflicts gc: dropped %d stale claim key(s) — PRs merged or heads moved on\n", dropped),
+			check: func(t *testing.T, e *Env, base string) {
+				want := "{\n" +
+					"  \"42#:aaaa\": \"aaaa\",\n" +
+					"  \"43#:ffff\": \"ffff@1\",\n" +
+					"  \"junk\": \"v\",\n" +
+					"  \"x#:yyy\": \"keep-me\",\n" +
+					"  \"__sentinel__\": null\n}\n"
+				got, err := os.ReadFile(e.ConflictsStateFile)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(got) != want {
+					t.Errorf("ledger after gc =\n%s\nwant\n%s", got, want)
+				}
+			},
+		},
+		{
+			name:  "nothing dead — no report, file byte-identical",
+			seed:  "{\n  \"42#:aaaa\": \"aaaa\",\n  \"__sentinel__\": null\n}\n",
+			heads: live,
+			check: func(t *testing.T, e *Env, base string) {
+				got, err := os.ReadFile(e.ConflictsStateFile)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(got) != "{\n  \"42#:aaaa\": \"aaaa\",\n  \"__sentinel__\": null\n}\n" {
+					t.Errorf("untouched ledger mutated:\n%s", got)
+				}
+			},
+		},
+		{
+			name: "gh error — fail-open, ledger untouched",
+			seed: seed, heads: live, rc: "3",
+			check: func(t *testing.T, e *Env, base string) {
+				got, err := os.ReadFile(e.ConflictsStateFile)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(got) != seed {
+					t.Errorf("fail-open ledger mutated:\n%s", got)
+				}
+				if _, serr := os.Stat(filepath.Join(base, "heads.log")); serr != nil {
+					t.Errorf("the gh call was not attempted: %v", serr)
+				}
+			},
+		},
+		{
+			name:  "no <pr># keys — gh skipped, sentinel only",
+			seed:  "{\n  \"__sentinel__\": null\n}\n",
+			heads: live,
+			check: func(t *testing.T, e *Env, base string) {
+				if _, serr := os.Stat(filepath.Join(base, "heads.log")); !os.IsNotExist(serr) {
+					t.Errorf("gh was called without any <pr># key to reconcile: %v", serr)
+				}
+			},
+		},
+		{
+			name:  "missing ledger — no-op",
+			heads: live,
+			check: func(t *testing.T, e *Env, base string) {
+				if _, serr := os.Stat(e.ConflictsStateFile); !os.IsNotExist(serr) {
+					t.Errorf("missing ledger was created: %v", serr)
+				}
+				if _, serr := os.Stat(filepath.Join(base, "heads.log")); !os.IsNotExist(serr) {
+					t.Errorf("gh was called on a missing ledger: %v", serr)
+				}
+			},
+		},
+		{
+			name: "unparseable ledger — no-op",
+			seed: "{bad", heads: live,
+			check: func(t *testing.T, e *Env, base string) {
+				got, err := os.ReadFile(e.ConflictsStateFile)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(got) != "{bad" {
+					t.Errorf("unparseable ledger mutated:\n%s", got)
+				}
+				if _, serr := os.Stat(filepath.Join(base, "heads.log")); !os.IsNotExist(serr) {
+					t.Errorf("gh was called on an unparseable ledger: %v", serr)
+				}
+			},
+		},
+		{
+			name:  "page at the limit may be truncated — fail-open",
+			seed:  "{\n  \"7#:dddd\": \"dddd\",\n  \"__sentinel__\": null\n}\n",
+			heads: fullHeadPage(),
+			check: func(t *testing.T, e *Env, base string) {
+				got, err := os.ReadFile(e.ConflictsStateFile)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(got) != "{\n  \"7#:dddd\": \"dddd\",\n  \"__sentinel__\": null\n}\n" {
+					t.Errorf("guarded ledger mutated:\n%s", got)
+				}
+				if _, serr := os.Stat(filepath.Join(base, "heads.log")); serr != nil {
+					t.Errorf("the gh call was not attempted: %v", serr)
+				}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e, base := gcTestEnv(t)
+			t.Setenv("GH_STUB_QUEUE_PR_HEADS", tt.heads)
+			t.Setenv("GH_STUB_QUEUE_PR_HEADS_LOG", filepath.Join(base, "heads.log"))
+			if tt.rc != "" {
+				t.Setenv("GH_STUB_QUEUE_PR_HEADS_RC", tt.rc)
+			}
+			if tt.seed != "" {
+				if err := os.WriteFile(e.ConflictsStateFile, []byte(tt.seed), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := gcConflictsClaims(e, e.Repo); got != tt.report {
+				t.Errorf("gcConflictsClaims report = %q, want %q", got, tt.report)
+			}
+			tt.check(t, e, base)
+		})
 	}
 }
 

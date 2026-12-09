@@ -213,6 +213,19 @@ if [ "$1" = "pr" ]; then
       printf '%s\n' "${GH_STUB_QUEUE_PRS:-}"
       exit 0
       ;;
+    number,headRefOid)
+      # gcConflictsClaims' truth source: one "pr list --json
+      # number,headRefOid" row set, verbatim JSON in the var.
+      if [ -n "$GH_STUB_QUEUE_PR_HEADS_LOG" ]; then
+        echo "pr list $*" >> "$GH_STUB_QUEUE_PR_HEADS_LOG"
+      fi
+      if [ "${GH_STUB_QUEUE_PR_HEADS_RC:-0}" != "0" ]; then
+        printf 'gh: the open-PR list read failed\n' >&2
+        exit "$GH_STUB_QUEUE_PR_HEADS_RC"
+      fi
+      printf '%s\n' "${GH_STUB_QUEUE_PR_HEADS:-}"
+      exit 0
+      ;;
     mergeStateStatus*)
       head="${GH_STUB_PR_SHA:-}"
       state="${GH_STUB_MERGE_STATE:-}"
