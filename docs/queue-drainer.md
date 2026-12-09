@@ -199,7 +199,10 @@ drift and prints the re-run hint instead.
    `createdAt`, capped at the 100 most recent — a longer queue is a
    triage problem) is claimed for each free slot, oldest first:
    remove `agent-ready`, add `agent-working`, comment that the
-   drainer picked it up, then create the worktree. Empty queue: the
+   drainer picked it up — the claim comment keeps the reaper prefix
+   and carries the claim context (slot and worktree path, base
+   branch or sha resolved at pickup, the session's logbook path),
+   then create the worktree. Empty queue: the
    pass ends. Issues left but no free slot: the pass says so and the
    next tick reclaims. A worktree that fails to set up blocks the
    issue for a human instead of losing the claim. The claim is
@@ -305,12 +308,19 @@ drift and prints the re-run hint instead.
    `needs-human` with a comment naming the reason and the log file —
    and, when WIP was salvaged, the artifact name plus the exact restore
    command (`gh issue artifact download <N> <artifact> -O wip.patch &&
-git apply --binary wip.patch`). Otherwise the issue carries
+git apply --binary wip.patch`). Every
+   exit also carries a claim-state note — the branch at HEAD, the
+   commits since the claim base (capped at 10), the dirty files
+   (capped at 5), and whether the session logbook survives — so a
+   fresh session resumes from the record; on success the same claim
+   state rides a `Queue drainer: done — <PR URL>` comment posted
+   after teardown. Otherwise the issue carries
    `agent-done` (the session swapped it in when the PR opened) and
    closes at merge. Either way the session's log was already attached
    as an artifact (step 8); a failed artifact upload only warns on the
    journal and never changes the outcome. Success leaves no salvage
-   artifact behind — a clean slot exit is byte-for-byte unchanged.
+   artifact behind — the clean slot's worktree exit is byte-for-byte
+   unchanged, and the issue gains only the done comment's exit note.
 
 When a drain task ends — blocked for a human (session failed or
 timed out, or no `Closes #N` PR) or with the PR opened and the
@@ -881,7 +891,12 @@ alive: no process on the PC matches `working GitHub issue #N`, and
 the newest `issue-<N>-*.log` under `QUEUE_LOG_DIR` is older
 than `QUEUE_REAP_STALE_MINUTES` (default 120). With no log at
 all, the fallback evidence is the age of the "Queue drainer picked
-this up" claim comment. Anything ambiguous — no evidence, no
+this up" claim comment. That comment also carries the pickup
+context — slot and worktree path, base branch or sha, the session's
+logbook path — so the worktree and logbook behind a stuck claim are
+named on the issue. Every exit also leaves a claim-state exit note
+(done, blocked, or crashed), so a human audits the last known state
+without touching the worktree. Anything ambiguous — no evidence, no
 resolvable claim age, `pgrep` missing — is left alone with a warning:
 the drainer never reaps blind and never signals a process.
 

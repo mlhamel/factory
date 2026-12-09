@@ -137,7 +137,10 @@ func TestClaimIssueLandsWorkingWithoutReady(t *testing.T) {
 	claimed := filepath.Join(t.TempDir(), "claimed")
 	t.Setenv("GH_STUB_CLAIMED", claimed)
 
-	if err := claimIssue(e, "mlhamel/factory", "42"); err != nil {
+	ctx := claimContext("42", 3, "/tmp/slot-3",
+		"master", "abc123", "origin/master",
+		"/tmp/slot-3/.opencode/STATE-42-stamp.md")
+	if err := claimIssue(e, "mlhamel/factory", "42", ctx); err != nil {
 		t.Fatal(err)
 	}
 	gh, err := envLog(t, "GH_STUB_LOG")
@@ -150,6 +153,17 @@ func TestClaimIssueLandsWorkingWithoutReady(t *testing.T) {
 	}
 	if strings.Contains(gh, "--remove-label") {
 		t.Fatalf("the absent ready removal fired:\n%s", gh)
+	}
+	for _, frag := range []string{
+		"Queue drainer picked this up",
+		"Claim context:",
+		"slot: 3 — worktree /tmp/slot-3",
+		"base: abc123 (origin/master)",
+		"logbook: /tmp/slot-3/.opencode/STATE-42-stamp.md",
+	} {
+		if !strings.Contains(gh, frag) {
+			t.Fatalf("claim comment missing %q:\n%s", frag, gh)
+		}
 	}
 	raw, err := envLog(t, "GH_STUB_CLAIMED")
 	if err != nil {

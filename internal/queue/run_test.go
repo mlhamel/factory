@@ -197,6 +197,17 @@ func TestRunHappy(t *testing.T) {
 	if !strings.Contains(ghLog, "issue comment 42") || !strings.Contains(ghLog, "issue edit 42") {
 		t.Fatalf("want issue #42 claimed, gh log:\n%s", ghLog)
 	}
+	for _, frag := range []string{
+		"Queue drainer picked this up",
+		"Claim context:",
+		"Queue drainer: done — " + drainPRURL,
+		"Claim state at exit",
+		"commits since base: none",
+	} {
+		if !strings.Contains(ghLog, frag) {
+			t.Fatalf("gh log missing %q:\n%s", frag, ghLog)
+		}
+	}
 	if !strings.Contains(ghLog, "issue artifact") {
 		t.Fatalf("want the session log uploaded, gh log:\n%s", ghLog)
 	}
@@ -391,6 +402,9 @@ func TestRunAgentFails(t *testing.T) {
 	}
 	if !strings.Contains(ghLog, "issue edit 42") {
 		t.Fatalf("want issue #42 blocked, gh log:\n%s", ghLog)
+	}
+	if !strings.Contains(ghLog, "Claim state at exit") {
+		t.Fatalf("want the exit note posted on the failed session, gh log:\n%s", ghLog)
 	}
 }
 
@@ -1543,6 +1557,17 @@ func TestRunTargetedStreams(t *testing.T) {
 	}
 	if !strings.Contains(ghLog, "issue comment 42") || !strings.Contains(ghLog, "issue edit 42") {
 		t.Fatalf("want issue #42 claimed, gh log:\n%s", ghLog)
+	}
+	for _, frag := range []string{
+		"Queue drainer picked this up",
+		"Claim context:",
+		"Queue drainer: done — " + drainPRURL,
+		"Claim state at exit",
+		"commits since base: none",
+	} {
+		if !strings.Contains(ghLog, frag) {
+			t.Fatalf("gh log missing %q:\n%s", frag, ghLog)
+		}
 	}
 	if !strings.Contains(ghLog, "issue artifact") {
 		t.Fatalf("want the session log uploaded, gh log:\n%s", ghLog)
