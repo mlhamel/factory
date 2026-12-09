@@ -1,6 +1,6 @@
 # factory.toml — per-repo queue drainer config (v1).
 # Precedence: built-in defaults < this file < the QUEUE_* env vars.
-# Every key below is commented out at its default; uncomment to set.
+# Any key left commented out stays at its default; uncomment to set.
 # Machine paths, repo identity and tokens stay env-only, never here.
 # Full docs: docs/queue-drainer.md in the factory checkout.
 
