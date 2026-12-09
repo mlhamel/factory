@@ -33,9 +33,35 @@ at all times:
 
 Never presume the previous transcript persists: every architectural decision
 and key result must land in the logbook the moment it happens. On creation,
-also add its path to the project's `.git/info/exclude` — for queue sessions
-the whole family (`.opencode/STATE.md` plus `.opencode/STATE-*.md`) — so it
+also add its path to the project's git ignores — for queue sessions the
+whole family (`.opencode/STATE.md` plus `.opencode/STATE-*.md`) — so it
 never shows in `git status` and never enters a commit.
+
+Worktree-safe, idempotent recipe. Resolve the ignore file from git itself,
+never from the literal `.git/info/exclude` path: a worktree checkout (the
+queue's `slot-N` slots) carries a `.git` stub file rather than a directory
+— the literal append dies with `bash: .git/info/exclude: Not a directory`
+— and `info/exclude` is common gitdir state, so the only file to write is
+the shared exclude at the common gitdir: a slot's private gitdir is never
+read for ignores, so an append there would silently no-op. Guard the
+append so reruns never duplicate lines (`grep -qxF` matches the exact
+line):
+
+```sh
+exclude="$(git rev-parse --path-format=absolute --git-common-dir)/info/exclude"
+grep -qxF '.opencode/STATE.md' "$exclude" ||
+  echo '.opencode/STATE.md' >> "$exclude"
+```
+
+Guard-append the remaining family pattern the same way —
+`.opencode/STATE-*.md` for queue sessions — and never the per-session
+filename itself: the glob covers every session, and an unguarded
+append — one more copy each time a session runs the recipe — is exactly
+how duplicates pile up. Already-accumulated duplicate lines in a shared
+exclude are harmless (one matching line is enough — extra copies are dead
+weight); the optional one-line cleanup, when the file is open anyway, is
+`sort -u "$exclude" > "$exclude.tmp" && mv "$exclude.tmp" "$exclude"` —
+no migration beyond that.
 
 ## 2. Selective reads — zero context flooding
 
