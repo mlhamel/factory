@@ -3,6 +3,7 @@ package queue
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -64,6 +65,7 @@ func Status(e *Env) (string, int) {
 	if line := passProgressLine(e, timerState); line != "" {
 		b.WriteString(line + "\n")
 	}
+	b.WriteString(workersLine(e) + "\n")
 	running, notRunning := runningLine, notRunningLine
 	if legacy {
 		running, notRunning = legacyRunningLine, legacyNotRunningLine
@@ -212,20 +214,113 @@ func passStateSeg(e *Env) string {
 	return ""
 }
 
-func busySlots(e *Env) int {
-	busy := 0
-	for i := 0; i < e.effectiveMaxParallel(); i++ {
+// slotState is one worker slot as the status sees it: whether a live
+// session holds its lock (busy) and the identity the running session
+// stamped into the lock file (label — busy slots only).
+type slotState struct {
+	idx   int
+	busy  bool
+	label string
+}
+
+// slotStates probes the slot locks 0..max_parallel-1. A lock counts
+// busy only when a live process holds its flock — a stale lock file
+// with no holder is free no matter what an old session stamped into
+// it. The stamped identity is read only under a held flock, and that
+// holder cleared the file when it acquired the lock, so a label
+// always names the live session on the slot (#548).
+func slotStates(e *Env) []slotState {
+	max := e.effectiveMaxParallel()
+	states := make([]slotState, 0, max)
+	for i := 0; i < max; i++ {
 		f, err := os.OpenFile(e.slotLockPath(i), os.O_RDONLY, 0)
 		if err != nil {
+			states = append(states, slotState{idx: i})
 			continue
 		}
+		st := slotState{idx: i}
 		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-			busy++
+			st.busy = true
+			if raw, rerr := io.ReadAll(f); rerr == nil {
+				st.label = strings.TrimSpace(string(raw))
+			}
 		}
 		f.Close()
+		states = append(states, st)
 	}
-	e.trace.disk(fmt.Sprintf("%d slot locks probed in %s", e.effectiveMaxParallel(), filepath.Dir(e.slotLockPath(0))))
+	e.trace.disk(fmt.Sprintf("%d slot locks probed in %s", max, filepath.Dir(e.slotLockPath(0))))
+	return states
+}
+
+func busySlots(e *Env) int {
+	busy := 0
+	for _, st := range slotStates(e) {
+		if st.busy {
+			busy++
+		}
+	}
 	return busy
+}
+
+// workersLine is the default worker-availability line (issue #548):
+// how many of the effective max_parallel workers are busy, every slot
+// named by the session on it — a free slot past the drain range shows
+// as reserved for the respond sessions (#516) — plus where
+// max_parallel comes from.
+func workersLine(e *Env) string {
+	p := e.HUD
+	states := slotStates(e)
+	total := len(states)
+	reservedFrom := drainSlotMax(e)
+	busy := 0
+	names := make([]string, 0, total)
+	for _, st := range states {
+		name := "free"
+		switch {
+		case st.busy:
+			busy++
+			name = st.label
+			if name == "" {
+				name = "busy"
+			}
+		case reservedFrom < total && st.idx >= reservedFrom:
+			name = "reserved (respond)"
+		}
+		name = slotNameColor(p, name)
+		names = append(names, fmt.Sprintf("slot-%d: %s", st.idx, name))
+	}
+	return fmt.Sprintf("queue: workers %s%d/%d%s busy (%s); max_parallel %d — %s",
+		p.Accent, busy, total, p.Reset,
+		strings.Join(names, ", "),
+		total, maxParallelSource(e))
+}
+
+// slotNameColor wraps a colored slot detail: a session label wears
+// bronze, a placeholder or a free/reserved state stays plain.
+func slotNameColor(p theme.Palette, name string) string {
+	switch name {
+	case "free", "reserved (respond)", "busy":
+		return name
+	}
+	return p.Bronze + name + p.Reset
+}
+
+// maxParallelSource names where max_parallel comes from: the per-knob
+// source map the factory.toml fold records (#521), falling back to
+// the raw env value for Env paths that never loaded a repo config.
+func maxParallelSource(e *Env) string {
+	switch e.ConfigSources["max_parallel"] {
+	case "env":
+		return "QUEUE_MAX_PARALLEL"
+	case "file":
+		return "factory.toml"
+	case "default":
+		return "default"
+	}
+	if strings.TrimSpace(e.MaxParallel) != "" {
+		return "QUEUE_MAX_PARALLEL"
+	}
+	return "default"
 }
 
 func nextPassAt(e *Env, now time.Time) (time.Time, bool) {
