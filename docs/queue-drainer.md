@@ -35,7 +35,7 @@ drainer (`internal/queue/gh.go`).
 
 ```bash
 factory queue install   # installs the service + timer, enables the timer
-factory queue status    # timer state, next pass, queue counts
+factory queue status    # timer state, next pass, workers, queue counts
 ```
 
 After `setup.sh` (or on a PC you already have), the update flow from
@@ -639,7 +639,7 @@ verb just notes it and exits 0.
 ## Operate
 
 ```bash
-factory queue status  # timer state, next pass, queue counts + per-PR review lines
+factory queue status  # timer state, next pass, workers, queue counts + per-PR review lines
 journalctl --user -u 'opencode-queue@*.service' -f   # the drainer's own lines
 journalctl --user -u 'opencode-queue@*.service' -n 50 --no-pager
 ls ~/.local/share/factory/queue/mlhamel--factory/logs/   # one log file per drained issue
@@ -681,6 +681,16 @@ inactive)`; a missing timer or an unparseable calendar prints
   pass shows its session count and oldest start time, an idle drainer
   with a log shows `last pass started HH:MM` (clocks are host-local,
   `YYYY-MM-DD HH:MM` once a pass crosses midnight).
+- Worker slots join the same pass-activity probe:
+  `queue: workers 1/2 busy (slot-0: #502, slot-1: free); max_parallel 2 — default`
+  — busy slots name the session stamped on them (a review pass
+  stamps `#12 (<signal kind>)`; a lock held without a stamp shows
+  plain `busy`), free slots show `free`, the highest slot shows
+  `reserved (respond)` — drain passes never take it (at
+  `max_parallel 1` nothing is reserved) — and a stale slot file
+  without a lock holder counts as neither. The total is the
+  effective `max_parallel` with its source trailing:
+  `QUEUE_MAX_PARALLEL`, `factory.toml` or `default`.
 - One line per open queue PR, sorted by number: `N new human
 comment(s), handled at the next pass` when comments arrived since
   `review-state.json`'s watermark, `caught up (last review session

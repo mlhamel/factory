@@ -568,6 +568,7 @@ func runReviewTask(e *Env, repo string, t *reviewTask, secs int, say func(string
 	}
 	label := sessionLabel(t.kind)
 	say(fmt.Sprintf("queue: %s session for PR #%s — log: %s\n", label, t.n, t.logFile))
+	markSlot(t.slot, fmt.Sprintf("#%s (%s)", t.n, label))
 	start := time.Now()
 	rc, usage, err := SessionRun(e, t.dir, t.logFile, t.title, t.prompt, secs, stream)
 	if err != nil {

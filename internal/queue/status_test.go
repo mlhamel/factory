@@ -6,9 +6,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
+
+// workersLineWant is the idle two-slot worker line the status
+// fixtures expect between the pass-progress line and the counts.
+const workersLineWant = "queue: workers 0/2 busy (slot-0: free, slot-1: reserved (respond)); max_parallel 2 — default\n"
 
 func TestStatusNotInstalled(t *testing.T) {
 	bin := stubPath(t)
@@ -68,6 +73,7 @@ func TestStatusLegacyUnitsRunning(t *testing.T) {
 	touchTimerFile(t, e.UnitDir, legacyTimerName)
 	out, code := Status(e)
 	want := "queue: timer active, last run success\n" +
+		workersLineWant +
 		"queue: 2 ready, 0 working, 0 blocked\n" +
 		legacyRunningLine + "\n"
 	if out != want {
@@ -112,6 +118,7 @@ func TestStatusLegacyUnitsNotRunning(t *testing.T) {
 	touchTimerFile(t, e.UnitDir, legacyTimerName)
 	out, code := Status(e)
 	want := "queue: timer unknown, last run never ran\n" +
+		workersLineWant +
 		"queue: ? ready, ? working, ? blocked\n" +
 		legacyNotRunningLine + "\n"
 	if out != want {
@@ -142,6 +149,7 @@ func TestStatusCountsUnknown(t *testing.T) {
 	touchTimerFile(t, e.UnitDir, instanceTimerName(e))
 	out, code := Status(e)
 	want := "queue: timer unknown, last run never ran\n" +
+		workersLineWant +
 		"queue: ? ready, ? working, ? blocked\n" +
 		"queue: not running — re-run: factory queue install\n"
 	if out != want {
@@ -178,6 +186,7 @@ func TestStatusFull(t *testing.T) {
 	touchTimerFile(t, e.UnitDir, instanceTimerName(e))
 	out, code := Status(e)
 	want := "queue: timer active, last run success\n" +
+		workersLineWant +
 		"queue: 3 ready, 1 working, 2 blocked\n" +
 		"queue: #77 — 60% (3/5 criteria)\n" +
 		"queue: running (a pass every 5 minutes)\n"
@@ -262,6 +271,7 @@ func statusGraphqlEnv(t *testing.T) (*Env, string) {
 }
 
 const statusGraphqlWant = "queue: timer active, last run success\n" +
+	workersLineWant +
 	"queue: 3 ready, 1 working, 2 blocked\n" +
 	"queue: #77 — 60% (3/5 criteria)\n" +
 	"queue: PR #7 — 3 new human comments, handled at the next pass · 75% (3/4 criteria)\n" +
@@ -402,6 +412,7 @@ func TestStatusCustomLabels(t *testing.T) {
 	touchTimerFile(t, e.UnitDir, instanceTimerName(e))
 	out, code := Status(e)
 	want := "queue: timer active, last run success\n" +
+		workersLineWant +
 		"queue: 5 ready, 2 working, 1 blocked\n" +
 		"queue: running (a pass every 5 minutes)\n"
 	if out != want {
@@ -702,6 +713,171 @@ func TestBusySlots(t *testing.T) {
 	}
 }
 
+// holdSlotLockStamp holds a slot lock and stamps it the way a running
+// session does at start (markSlot under the flock).
+func holdSlotLockStamp(t *testing.T, e *Env, i int, label string) {
+	t.Helper()
+	lock, err := os.OpenFile(e.slotLockPath(i), os.O_RDWR|os.O_CREATE, 0o666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	markSlot(lock, label)
+	t.Cleanup(func() { lock.Close() })
+}
+
+func TestWorkersLineIdle(t *testing.T) {
+	e := &Env{LockFile: filepath.Join(t.TempDir(), "drain.lock")}
+	want := "queue: workers 0/2 busy (slot-0: free, slot-1: reserved (respond)); max_parallel 2 — default"
+	if got := workersLine(e); got != want {
+		t.Fatalf("idle:\nwant: %q\ngot:  %q", want, got)
+	}
+}
+
+func TestWorkersLineBusyMarked(t *testing.T) {
+	e := &Env{
+		LockFile:      filepath.Join(t.TempDir(), "drain.lock"),
+		MaxParallel:   "2",
+		ConfigSources: map[string]string{"max_parallel": "env"},
+	}
+	holdSlotLockStamp(t, e, 0, "#502")
+	want := "queue: workers 1/2 busy (slot-0: #502, slot-1: reserved (respond)); max_parallel 2 — QUEUE_MAX_PARALLEL"
+	if got := workersLine(e); got != want {
+		t.Fatalf("marked busy:\nwant: %q\ngot:  %q", want, got)
+	}
+}
+
+func TestWorkersLineBusyUnmarked(t *testing.T) {
+	e := &Env{
+		LockFile:      filepath.Join(t.TempDir(), "drain.lock"),
+		MaxParallel:   "2",
+		ConfigSources: map[string]string{"max_parallel": "env"},
+	}
+	holdSlotLock(t, e, 0)
+	want := "queue: workers 1/2 busy (slot-0: busy, slot-1: reserved (respond)); max_parallel 2 — QUEUE_MAX_PARALLEL"
+	if got := workersLine(e); got != want {
+		t.Fatalf("unmarked busy (claim window):\nwant: %q\ngot:  %q", want, got)
+	}
+}
+
+// A stale lock file stamped by an old session counts no ghost worker:
+// without a flock holder the slot is free and the stamp is unread.
+func TestWorkersLineStaleLabelNeverShows(t *testing.T) {
+	e := &Env{LockFile: filepath.Join(t.TempDir(), "drain.lock")}
+	if err := os.WriteFile(e.slotLockPath(0), []byte("#999\n"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if got := busySlots(e); got != 0 {
+		t.Fatalf("stale stamp counted busy: %d", got)
+	}
+	want := "queue: workers 0/2 busy (slot-0: free, slot-1: reserved (respond)); max_parallel 2 — default"
+	if got := workersLine(e); got != want {
+		t.Fatalf("stale stamp:\nwant: %q\ngot:  %q", want, got)
+	}
+}
+
+// The acquire clears a previous session's leftovers under the fresh
+// flock, so the claim window — between the acquire and markSlot — can
+// only read plain `busy`, never the old session's identity (#548).
+func TestAcquireSlotLockClearsStaleBytes(t *testing.T) {
+	e := &Env{
+		LockFile:    filepath.Join(t.TempDir(), "drain.lock"),
+		MaxParallel: "2",
+	}
+	if err := os.WriteFile(e.slotLockPath(0), []byte("#999 (conflict)\n"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := e.acquireSlotLock(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lock == nil {
+		t.Fatal("slot lock busy before anything held it")
+	}
+	t.Cleanup(func() { lock.Close() })
+	raw, err := os.ReadFile(e.slotLockPath(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) != 0 {
+		t.Fatalf("acquire left stale bytes: %q", raw)
+	}
+	if got := busySlots(e); got != 1 {
+		t.Fatalf("held slot counted busy: %d", got)
+	}
+	want := "queue: workers 1/2 busy (slot-0: busy, slot-1: reserved (respond)); max_parallel 2 — QUEUE_MAX_PARALLEL"
+	if got := workersLine(e); got != want {
+		t.Fatalf("claim window label:\nwant: %q\ngot:  %q", want, got)
+	}
+}
+
+// max_parallel 1 has no reserved slot (drainSlotMax clamps to 1) and
+// no held-back worker.
+func TestWorkersLineSingleSlot(t *testing.T) {
+	e := &Env{
+		LockFile:      filepath.Join(t.TempDir(), "drain.lock"),
+		MaxParallel:   "1",
+		ConfigSources: map[string]string{"max_parallel": "file"},
+	}
+	want := "queue: workers 0/1 busy (slot-0: free); max_parallel 1 — factory.toml"
+	if got := workersLine(e); got != want {
+		t.Fatalf("single slot:\nwant: %q\ngot:  %q", want, got)
+	}
+}
+
+func TestWorkersLineSource(t *testing.T) {
+	cases := []struct {
+		name        string
+		maxParallel string
+		sources     map[string]string
+		want        string
+	}{
+		{"map env", "2", map[string]string{"max_parallel": "env"}, "QUEUE_MAX_PARALLEL"},
+		{"map file", "", map[string]string{"max_parallel": "file"}, "factory.toml"},
+		{"map default", "", map[string]string{"max_parallel": "default"}, "default"},
+		{"fallback env", "3", nil, "QUEUE_MAX_PARALLEL"},
+		{"fallback default", "", nil, "default"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := &Env{LockFile: filepath.Join(t.TempDir(), "drain.lock"), MaxParallel: tc.maxParallel, ConfigSources: tc.sources}
+			if got := maxParallelSource(e); got != tc.want {
+				t.Fatalf("max_parallel source: want %q, got %q", tc.want, got)
+			}
+		})
+	}
+}
+
+// markSlot stamps under the holder's flock; a re-stamp truncates the
+// longer previous label, and a nil slot is a silent no-op.
+func TestMarkSlot(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "queue-slot-0.lock")
+	lock, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	markSlot(lock, "#502")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != "#502\n" {
+		t.Fatalf("stamp: got %q", raw)
+	}
+	markSlot(lock, "#7")
+	raw, err = os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != "#7\n" {
+		t.Fatalf("re-stamp truncates: got %q", raw)
+	}
+	markSlot(nil, "#7")
+}
+
 func writeReviewState(t *testing.T, path, pr, ts string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -833,6 +1009,7 @@ func TestStatusWithPrLines(t *testing.T) {
 	out, code := Status(e)
 	want := "queue: timer active, last run success\n" +
 		"queue: next pass at 10:25 (in 2 min)\n" +
+		workersLineWant +
 		"queue: 0 ready, 0 working, 0 blocked\n" +
 		"queue: PR #7 — 1 new human comment, handled at the next pass · n/a\n" +
 		"queue: PR #8 — caught up · n/a\n" +
@@ -972,6 +1149,7 @@ func TestStatusConflictClaims(t *testing.T) {
 		`"13#:beef456": "beef456@2", "14#:daad111": "daad111@2!", "15#:eedd222": "eedd222@3!"}`)
 	out, code := Status(e)
 	want := "queue: timer active, last run success\n" +
+		workersLineWant +
 		"queue: 0 ready, 0 working, 0 blocked\n" +
 		"queue: conflicts — PR #12 head abc1234 · in-flight (no settle recorded — session not running)\n" +
 		"queue: conflicts — PR #13 head beef456 · clean (2 settles recorded — relaunchable below the 3-attempt cap)\n" +
@@ -997,6 +1175,7 @@ func TestStatusConflictRunningSessions(t *testing.T) {
 	)
 	out, code := Status(e)
 	want := "queue: timer active, last run success\n" +
+		workersLineWant +
 		"queue: 0 ready, 0 working, 0 blocked\n" +
 		"queue: conflicts — PR #98 head beef999 · running (attempt 3/3) — session \"mlhamel--factory #98: unmarked rebase pass\"\n" +
 		"queue: conflicts — PR #99 head cafe123 · clean (1 settle recorded — relaunchable below the 3-attempt cap)\n" +
