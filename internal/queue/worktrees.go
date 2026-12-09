@@ -101,7 +101,31 @@ func (e *Env) acquireSlotLock(i int) (*os.File, error) {
 		lock.Close()
 		return nil, nil
 	}
+	// The stamp bytes belong to the current holder: clear whatever the
+	// previous session left so the claim window — between this
+	// truncate and the session's markSlot — reads as plain `busy`,
+	// not as a ghost identity from an old session (#548). The
+	// truncate happens under the flock just won, so a status reader
+	// (which also probes under flock) can never see it mid-air; a
+	// failed truncate leaves cosmetic leftovers only.
+	lock.Truncate(0)
 	return lock, nil
+}
+
+// markSlot stamps the identity of the session running on a held slot
+// into its lock file — the label `factory queue status` shows next to
+// each busy slot (issue #548). Best-effort sugar: a stamp failure must
+// never fail a session. acquireSlotLock clears the file for the new
+// holder and the status reader only trusts the content while the lock
+// is held, so a label always belongs to the live session on the slot.
+func markSlot(slot *os.File, label string) {
+	if slot == nil {
+		return
+	}
+	if err := slot.Truncate(0); err != nil {
+		return
+	}
+	slot.WriteAt([]byte(label+"\n"), 0)
 }
 
 func (e *Env) slotWorktreePath(i int) string {
