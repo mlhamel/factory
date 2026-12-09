@@ -207,12 +207,13 @@ func TestRunParallelRefillAfterCompletion(t *testing.T) {
 	markers := filepath.Join(filepath.Dir(pathDir), "markers")
 	t.Setenv("STUB_MARKERS", markers)
 	// 42 completes first, 44 a beat later, 43 last: the sleeps pin
-	// the completion order — without them the 42-vs-44 race flipped
-	// to slot 2 under CI's scheduler and locally over half of 100
-	// runs. 42's slot refills with #45, the later slots find nothing
-	// left and stay silent; the assertions still don't pin which
-	// fast slot wins (same as TestRunParallelRefillAfterFailure) and
-	// 43's slot must never take the refill.
+	// the completion order, and 43 and 44 must outlive 42 — without
+	// them the 42-vs-44 race flipped to slot 2 under CI's scheduler
+	// and locally over half of 100 runs. 42's slot refills with #45,
+	// the later slots find nothing left and stay silent; the
+	// assertions still don't pin which fast slot wins (same as
+	// TestRunParallelRefillAfterFailure) and 43's slot must never
+	// take the refill.
 	stubBin(t, pathDir, "opencode", `for last in "$@"; do :; done
 n="$(printf '%s\n' "$last" | sed -En '/issue #[0-9]+/{s/.*issue #([0-9]+).*/\1/p;q;}')"
 echo "start $n $(pwd)" >> "$STUB_MARKERS"
