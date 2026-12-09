@@ -15,8 +15,15 @@
 
 FROM debian:13-slim
 
+# curl|bash style RUNs need pipefail so a failed download fails the build;
+# bash is an essential package, present in debian:*-slim from the start.
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
 # curl fetches opencode + tokens; openssl mints the App JWTs;
 # node/npm run the repo's node --test suites and npx prettier.
+# DL3008: the debian:13-slim tag pins the distro; exact .deb versions would
+# churn on every point release and buy nothing over the tag.
+# hadolint ignore=DL3008
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         bash ca-certificates curl git gh jq make nodejs npm openssl \
@@ -57,6 +64,10 @@ RUN git config --system credential.helper "/usr/local/bin/gh-app-token credentia
 RUN useradd -m -u 1000 -s /bin/bash agent \
     && mkdir -p /workspace \
     && chown agent:agent /workspace
+# DL3066: the runner launches with --user <host-uid>:<gid>; resolvability
+# of that numeric id is what matters, the named agent account only anchors
+# the interactive-shell identity.
+# hadolint ignore=DL3066
 USER agent
 WORKDIR /workspace
 

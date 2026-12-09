@@ -75,6 +75,20 @@ jobs:
           persist-credentials: false
       - run: opencode/bin/lint-workflows .
 
+  # The Dockerfile lint (opencode/bin/lint-dockerfiles, issue #594) runs
+  # the same sha256-pinned hadolint as make lint; no setup needed, the
+  # script resolves the pinned binary on its own. Same zizmor-clean job
+  # shape as the workflows job above, so it adds no entry to zizmor.yml's
+  # ignore list.
+  dockerfiles:
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: opencode/bin/lint-dockerfiles .
+
   # Note: apt/generate.sh --check is intentionally NOT run in CI — it
   # compares against the machine's installed package set, which on a
   # GitHub runner would always differ. Run it locally after apt changes:

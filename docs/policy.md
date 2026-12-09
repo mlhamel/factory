@@ -152,3 +152,22 @@ since the gate needs no Go toolchain.
   ruleset, changed by the human in the UI and recorded here.
 - Per-task queue-flow rules: Layer 4 — the drainer prompt contract
   (`internal/queue/prompt.go`).
+
+## The Dockerfile lint
+
+Between Layer 1 and Layer 2: keeping the Dockerfiles hadolint-clean is a
+repo-hygiene rule, and since issue #594 it is mechanically checked —
+`make lint` runs `opencode/bin/lint-dockerfiles`, which lints every
+git-tracked `*Dockerfile*` with hadolint and fails the target on any
+finding. The hadolint version is pinned in `versions.env`; the binary
+resolves from `HADOLINT_BIN`, a PATH `hadolint`, or a sha256-verified
+release download cached under `~/.cache/factory/hadolint`. A finding is
+silenced only by a scoped `# hadolint ignore=DLxxxx` directly above the
+affected line with a reason comment above that — nothing may
+blanket-suppress and still pass the lint. It acts on commits, not on
+agent tool calls, so it is neither Layer 2 nor Layer 3. Locally it
+rides in `make lint`; in CI it runs as a dedicated `dockerfiles` job
+in `.github/workflows/lint.yml` — the same zizmor-clean shape as the
+`workflows` job (pinned checkout, empty permissions block,
+`persist-credentials: false`) — so a finding that fails `make lint`
+on a local branch fails the PR on GitHub too.

@@ -170,15 +170,18 @@ ci-go-test-race: ## run go test -race ./... the way the CI runner env does (the 
 # Local parity with the go job in .github/workflows/lint.yml: prek has no
 # Go hooks, so gofmt and go vet are the CI checks. The last steps grep the
 # tracked tree for invocations of removed command/make-target names
-# (lint-renames, issue #178) and for Go-test stubs of opencode/bin/ scripts
-# lacking a run.sh case (lint-stubs, issue #401); the CI go job runs both
-# inline.
-lint: ## gofmt check + go vet + removed-name grep + stub/shell-case guard (parity with the CI go job)
+# (lint-renames, issue #178), for Go-test stubs of opencode/bin/ scripts
+# lacking a run.sh case (lint-stubs, issue #401), and lint the tracked
+# Dockerfiles with hadolint (lint-dockerfiles, issue #594); the CI go job
+# runs the first two inline and a dedicated dockerfiles job in
+# .github/workflows/lint.yml runs the Dockerfile lint — full parity.
+lint: ## gofmt check + go vet + removed-name grep + stub/shell-case guard + Dockerfile hadolint (full CI parity)
 	@unformatted="$$(gofmt -l .)"; [ -z "$$unformatted" ] || { echo "unformatted: $$unformatted"; exit 1; }
 	go vet ./...
 	opencode/bin/lint-renames .
 	opencode/bin/lint-stubs .
 	opencode/bin/lint-workflows .
+	opencode/bin/lint-dockerfiles .
 
 lint-shell: ## shellcheck via pre-commit on FILES="a.sh b.sh" (space-separated) or, unset, every tracked *.sh (no commit needed)
 ifneq ($(strip $(FILES)),)

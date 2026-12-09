@@ -1,0 +1,169 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# lint-dockerfiles [dir] — fail on Dockerfile findings (issue #594), running
+# hadolint strictly: any finding fails. The binary resolves in order:
+# HADOLINT_BIN (must be executable), a PATH hadolint, then a pinned
+# download — HADOLINT_VERSION from versions.env (environment override wins),
+# sha256-verified against the per-asset pins embedded below and cached under
+# HADOLINT_CACHE_DIR. Inside a git repo only tracked files are scanned;
+# outside one every *Dockerfile* file is. A directory with no Dockerfiles
+# passes vacuously, like lint-renames. Exit 0 clean, 1 findings, 2 bad
+# usage or setup error.
+
+usage() {
+  echo "usage: lint-dockerfiles [dir]" >&2
+}
+
+case "${1:-}" in
+  '') dir="." ;;
+  -h|--help) usage; exit 0 ;;
+  -*) usage; exit 2 ;;
+  *) dir="$1" ;;
+esac
+if [ ! -d "$dir" ]; then
+  echo "lint-dockerfiles: not a directory: $dir" >&2
+  exit 2
+fi
+
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/lint-dockerfiles.XXXXXX")"
+trap 'rm -rf -- "$tmp"' EXIT
+
+version="${HADOLINT_VERSION:-2.16.1}"
+versions_env="$(cd -- "$(dirname -- "$0")" && pwd)/../../versions.env"
+if [ -f "$versions_env" ]; then
+  # shellcheck source=../../versions.env
+  . "$versions_env"
+  version="${HADOLINT_VERSION:-2.16.1}"
+fi
+
+# hadolint_pin ASSET — the official v2.16.1 sha256 for each release asset.
+hadolint_pin() {
+  case "$1" in
+    hadolint-linux-arm64) echo "1456de767eff1cdd566a4a2f73d600f98d9f7af7e010212de98b40a02e02802e" ;;
+    hadolint-linux-x86_64) echo "a61d39d96e6567f80066a978f37374116392ebae7024f1e09130eb1c96402244" ;;
+    hadolint-macos-arm64) echo "9c04539bd0eb6306b07bb42431013ddc2099f3d3e2363449df11709008d61712" ;;
+    hadolint-macos-x86_64) echo "a92fe0bfefe1d4aa5082c54ad051f1e9c8b5b21f0a9cfa475867ee1cd5882672" ;;
+    *) return 1 ;;
+  esac
+}
+
+hadolint_asset() {
+  local os arch
+  case "$(uname -s)" in
+    Darwin) os=macos ;;
+    Linux) os=linux ;;
+    *) return 1 ;;
+  esac
+  case "$(uname -m)" in
+    x86_64) arch=x86_64 ;;
+    aarch64|arm64) arch=arm64 ;;
+    *) return 1 ;;
+  esac
+  echo "hadolint-${os}-${arch}"
+}
+
+# download_hadolint — fetch the pinned release asset, verify its sha256 and
+# cache it; print the cached path. curl and sha256sum are invoked by PATH so
+# the shell suite can stub them.
+download_hadolint() {
+  local asset pin url cache cached hash
+  asset="$(hadolint_asset)" || {
+    echo "lint-dockerfiles: no hadolint asset for $(uname -s)/$(uname -m)" >&2
+    return 2
+  }
+  pin="$(hadolint_pin "$asset")" || {
+    echo "lint-dockerfiles: no sha256 pin for ${asset}" >&2
+    return 2
+  }
+  url="https://github.com/hadolint/hadolint/releases/download/v${version}/${asset}"
+  cache="${HADOLINT_CACHE_DIR:-${XDG_CACHE_HOME:-${HOME}/.cache}}/factory/hadolint"
+  cached="${cache}/${version}-${asset}"
+  mkdir -p "$cache"
+  if [ -f "$cached" ]; then
+    hash="$(sha256sum -- "$cached" | awk '{print $1}')"
+    if [ "$hash" = "$pin" ]; then
+      echo "$cached"
+      return 0
+    fi
+    # Stale cache: fall through and re-download over it.
+  fi
+  if ! curl -fsSL -- "$url" > "${tmp}/dl"; then
+    echo "lint-dockerfiles: download failed: ${url}" >&2
+    return 2
+  fi
+  hash="$(sha256sum -- "${tmp}/dl" | awk '{print $1}')"
+  if [ "$hash" != "$pin" ]; then
+    echo "lint-dockerfiles: checksum mismatch for ${asset}: expected ${pin}, got ${hash}" >&2
+    return 2
+  fi
+  mv -- "${tmp}/dl" "$cached"
+  chmod 0755 "$cached"
+  echo "$cached"
+}
+
+resolve_hadolint() {
+  if [ -n "${HADOLINT_BIN:-}" ]; then
+    if [ ! -x "${HADOLINT_BIN}" ]; then
+      echo "lint-dockerfiles: HADOLINT_BIN is not executable: ${HADOLINT_BIN}" >&2
+      return 2
+    fi
+    echo "${HADOLINT_BIN}"
+    return 0
+  fi
+  if command -v hadolint > /dev/null 2>&1; then
+    command -v hadolint
+    return 0
+  fi
+  download_hadolint
+}
+
+hadolint="$(resolve_hadolint)" || exit "$?"
+
+cd -- "$dir"
+
+candidates="${tmp}/candidates"
+: > "$candidates"
+# git ls-files yields repo-root-relative paths; find yields ./-prefixed
+# ones — strip to a uniform relative form (portable: no find -printf).
+while IFS= read -r -d '' f; do
+  case "${f##*/}" in
+    *Dockerfile*) printf '%s\0' "${f#./}" >> "$candidates" ;;
+  esac
+done < <(
+  if git rev-parse --is-inside-work-tree > /dev/null 2>&1; then
+    git ls-files -z -- .
+  else
+    find . -name .git -prune -o -type f -name '*Dockerfile*' -print0
+  fi
+)
+
+[ -s "$candidates" ] || exit 0
+
+findings=0
+scanned=0
+status=0
+while IFS= read -r -d '' f; do
+  scanned=$((scanned + 1))
+  rc=0
+  out="$("${hadolint}" "$f" 2>&1)" || rc=$?
+  case "$rc" in
+    0) ;;
+    1)
+      printf '%s\n' "$out"
+      findings=$((findings + $(grep -cE 'DL[0-9]+' <<< "$out" || true)))
+      status=1
+      ;;
+    *)
+      printf '%s\n' "$out" >&2
+      echo "lint-dockerfiles: hadolint error on ${f} (exit ${rc})" >&2
+      exit 2
+      ;;
+  esac
+done < "$candidates"
+
+if [ "$status" -eq 1 ]; then
+  echo "lint-dockerfiles: ${findings} finding(s) across ${scanned} Dockerfile(s); fix them or add a scoped '# hadolint ignore=DLxxxx' with a reason comment" >&2
+  exit 1
+fi
+exit 0
