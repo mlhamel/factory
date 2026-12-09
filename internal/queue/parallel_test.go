@@ -135,6 +135,66 @@ func TestRunParallelSessionsOverlap(t *testing.T) {
 	}
 }
 
+func TestRunParallelRefillAfterBlock(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue2(t, data, drainPRURL)
+	writeStubData(t, data, "rows-agent-ready", "42\n43\n44\n")
+	writeStubData(t, data, "body-44", `{"body":"Do the fourth thing."}`)
+	markers := filepath.Join(filepath.Dir(pathDir), "markers")
+	t.Setenv("STUB_MARKERS", markers)
+	stubBin(t, pathDir, "opencode", `for last in "$@"; do :; done
+n="$(printf '%s\n' "$last" | sed -En '/issue #[0-9]+/{s/.*issue #([0-9]+).*/\1/p;q;}')"
+echo "start $n $(pwd)" >> "$STUB_MARKERS"
+echo "end $n" >> "$STUB_MARKERS"
+if [ "$n" = "43" ]; then exit 1; fi
+exit 0`)
+	t.Setenv("QUEUE_MAX_PARALLEL", "3")
+	e := drainEnv(t, pathDir)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !containsWholeLine(out, "queue: no free slot — skipping new issue pickup until the next pass") {
+		t.Fatalf("the claim phase should find the pool empty, got:\n%s", out)
+	}
+	if !containsFragment(out, "refilled — draining issue #44") {
+		t.Fatalf("want a slot refilled with issue #44 in the same pass, got:\n%s", out)
+	}
+	if !containsWholeLine(out, "queue: issue #42 done: "+drainPRURL) ||
+		!containsWholeLine(out, "queue: issue #44 done: "+drainPRURL) {
+		t.Fatalf("want issues 42 and 44 done, got:\n%s", out)
+	}
+	if !containsFragment(out, "queue: issue #43 failed: the agent session exited 1") {
+		t.Fatalf("want issue #43's failure line, got:\n%s", out)
+	}
+	raw, err := os.ReadFile(markers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []string{"start 42", "start 43", "start 44", "end 42", "end 43", "end 44"} {
+		if n := len(markerLines(t, markers, m)); n != 1 {
+			t.Fatalf("want exactly one %q marker, got %d\n%s", m, n, raw)
+		}
+	}
+	gitLog, err := envLog(t, "GIT_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if adds := strings.Count(gitLog, "worktree add"); adds != 3 {
+		t.Fatalf("want one worktree add per drained issue, git log:\n%s", gitLog)
+	}
+	if removes := strings.Count(gitLog, "worktree remove"); removes != 3 {
+		t.Fatalf("want one worktree removal per drained issue, git log:\n%s", gitLog)
+	}
+	claimed, err := envLog(t, "GH_STUB_CLAIMED")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claimed != "42\n43\n44\n" {
+		t.Fatalf("want issues 42, 43 and 44 claimed, got %q", claimed)
+	}
+}
+
 func TestRunMaxParallelOneIsSerial(t *testing.T) {
 	pathDir, data := drainSetup(t)
 	drainQueue2(t, data, drainPRURL)

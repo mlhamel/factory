@@ -286,7 +286,12 @@ func RunTargeted(e *Env, args []string) (string, error) {
 		stamp:   stamp,
 		logFile: logFile,
 	}
-	return b.String(), runDrainTask(e, repo, task, EffectiveTimeout(e), say, stream)
+	_, err = runDrainTask(e, repo, task, EffectiveTimeout(e), say, stream)
+	task.slot.Close()
+	if err != nil {
+		return b.String(), err
+	}
+	return b.String(), nil
 }
 
 // sessionStream is the terminal sink for a launched session's live
@@ -342,91 +347,109 @@ func claimDrainTasks(e *Env, repo string, say func(string)) ([]*drainTask, error
 		}
 		taker.markUsed(idx)
 
-		n, err := firstReadyIssue(e, repo)
+		task, blocked, err := claimNextTask(e, repo, say, slot, idx)
 		if err != nil {
 			slot.Close()
 			return tasks, err
 		}
-		if n == "" {
+		if task == nil {
 			slot.Close()
+			if blocked {
+				// claim-phase block (say + blockIssue already
+				// ran): the pool, not the taken slot, decides
+				// whether pickup keeps going.
+				continue
+			}
 			if e.Verbose {
 				say(fmt.Sprintf("queue: run pass: slot %d — no agent-ready issue left, pickup ends\n", idx))
 			}
 			break
 		}
-		say(fmt.Sprintf("queue: draining issue #%s\n", n))
-
-		payload, err := ghFatal(e, "issue", "view", n, "--repo", repo, "--json", "body,title",
-			"--jq", `"\(.body // "")\n\(.title // "")"`)
-		if err != nil {
-			slot.Close()
-			return tasks, err
-		}
-		body, title := payload, ""
-		if i := strings.LastIndexByte(payload, '\n'); i >= 0 {
-			body, title = payload[:i], strings.TrimRight(payload[i+1:], "\n")
-		}
-		if body == "" {
-			slot.Close()
-			say(fmt.Sprintf("queue: issue #%s: body is empty — blocking for a human\n", n))
-			if err := blockIssue(e, repo, n, "the issue body is empty — fill in the template, then label it "+e.Labels.Ready+" again.", ""); err != nil {
-				return tasks, err
-			}
-			continue
-		}
-		if err := claimIssue(e, repo, n); err != nil {
-			slot.Close()
-			return tasks, err
-		}
-		dir := e.slotWorktreePath(idx)
-		if err := worktreeAdd(e, dir, "refs/remotes/origin/"+e.EffectiveDefaultBranch()); err != nil {
-			slot.Close()
-			var dirty *dirtyWorktreeError
-			if errors.As(err, &dirty) {
-				dirty.snapshot = snapshotDirtyWorktree(e, dir, n)
-				note := dirtyWorkingTreeHint(dir, dirty.status)
-				if dirty.snapshot != "" {
-					note += "\nA snapshot of the uncommitted work was saved to " + dirty.snapshot + "."
-				}
-				if err := blockIssue(e, repo, n, dirty.Error(), note); err != nil {
-					return tasks, err
-				}
-				if dirty.snapshot != "" {
-					say(fmt.Sprintf("queue: issue #%s blocked: %v — snapshot %s\n", n, dirty, dirty.snapshot))
-				} else {
-					say(fmt.Sprintf("queue: issue #%s blocked: %v\n", n, dirty))
-				}
-				continue
-			}
-			reason := fmt.Sprintf("queue drainer could not set up the worktree %s — %v", dir, stderrOf(err))
-			if err := blockIssue(e, repo, n, reason, ""); err != nil {
-				return tasks, err
-			}
-			say(fmt.Sprintf("queue: issue #%s blocked: worktree setup failed — %v\n", n, err))
-			continue
-		}
-
-		if err := os.MkdirAll(e.LogDir, 0o755); err != nil {
-			slot.Close()
-			return tasks, DieError{msg: err.Error()}
-		}
-		stamp := time.Now().Format("20060102-150405")
-		logFile := filepath.Join(e.LogDir, fmt.Sprintf("issue-%s-%s.log", n, stamp))
-		if e.Verbose {
-			say(fmt.Sprintf("queue: run pass: issue #%s claimed — slot %d · worktree %s · log %s\n", n, idx, dir, logFile))
-		}
-		tasks = append(tasks, &drainTask{
-			slot:    slot,
-			slotIdx: idx,
-			dir:     dir,
-			n:       n,
-			title:   sessionTitle(e, n, title),
-			prompt:  buildPrompt(e, repo, n, body, stamp),
-			stamp:   stamp,
-			logFile: logFile,
-		})
+		tasks = append(tasks, task)
 	}
 	return tasks, nil
+}
+
+// claimNextTask claims the next agent-ready issue onto an already-taken
+// slot (caller owns slot). It never closes the slot: a claimed task
+// carries it open, and the caller closes it on (nil task) or error.
+// (nil, false, nil) — nothing agent-ready left. (nil, true, nil) — the
+// issue was claim-phase blocked for a human (say + blockIssue already
+// ran; the pool, not the slot, keeps pickup going), with (nil, true,
+// err) if that blockIssue itself fails.
+func claimNextTask(e *Env, repo string, say func(string), slot *os.File, idx int) (task *drainTask, blocked bool, err error) {
+	n, err := firstReadyIssue(e, repo)
+	if err != nil {
+		return nil, false, err
+	}
+	if n == "" {
+		return nil, false, nil
+	}
+	say(fmt.Sprintf("queue: draining issue #%s\n", n))
+
+	payload, err := ghFatal(e, "issue", "view", n, "--repo", repo, "--json", "body,title",
+		"--jq", `"\(.body // "")\n\(.title // "")"`)
+	if err != nil {
+		return nil, false, err
+	}
+	body, title := payload, ""
+	if i := strings.LastIndexByte(payload, '\n'); i >= 0 {
+		body, title = payload[:i], strings.TrimRight(payload[i+1:], "\n")
+	}
+	if body == "" {
+		say(fmt.Sprintf("queue: issue #%s: body is empty — blocking for a human\n", n))
+		if err := blockIssue(e, repo, n, "the issue body is empty — fill in the template, then label it "+e.Labels.Ready+" again.", ""); err != nil {
+			return nil, true, err
+		}
+		return nil, true, nil
+	}
+	if err := claimIssue(e, repo, n); err != nil {
+		return nil, false, err
+	}
+	dir := e.slotWorktreePath(idx)
+	if err := worktreeAdd(e, dir, "refs/remotes/origin/"+e.EffectiveDefaultBranch()); err != nil {
+		var dirty *dirtyWorktreeError
+		if errors.As(err, &dirty) {
+			dirty.snapshot = snapshotDirtyWorktree(e, dir, n)
+			note := dirtyWorkingTreeHint(dir, dirty.status)
+			if dirty.snapshot != "" {
+				note += "\nA snapshot of the uncommitted work was saved to " + dirty.snapshot + "."
+			}
+			if berr := blockIssue(e, repo, n, dirty.Error(), note); berr != nil {
+				return nil, true, berr
+			}
+			if dirty.snapshot != "" {
+				say(fmt.Sprintf("queue: issue #%s blocked: %v — snapshot %s\n", n, dirty, dirty.snapshot))
+			} else {
+				say(fmt.Sprintf("queue: issue #%s blocked: %v\n", n, dirty))
+			}
+			return nil, true, nil
+		}
+		reason := fmt.Sprintf("queue drainer could not set up the worktree %s — %v", dir, stderrOf(err))
+		if berr := blockIssue(e, repo, n, reason, ""); berr != nil {
+			return nil, true, berr
+		}
+		say(fmt.Sprintf("queue: issue #%s blocked: worktree setup failed — %v\n", n, err))
+		return nil, true, nil
+	}
+	if err := os.MkdirAll(e.LogDir, 0o755); err != nil {
+		return nil, false, DieError{msg: err.Error()}
+	}
+	stamp := time.Now().Format("20060102-150405")
+	logFile := filepath.Join(e.LogDir, fmt.Sprintf("issue-%s-%s.log", n, stamp))
+	if e.Verbose {
+		say(fmt.Sprintf("queue: run pass: issue #%s claimed — slot %d · worktree %s · log %s\n", n, idx, dir, logFile))
+	}
+	return &drainTask{
+		slot:    slot,
+		slotIdx: idx,
+		dir:     dir,
+		n:       n,
+		title:   sessionTitle(e, n, title),
+		prompt:  buildPrompt(e, repo, n, body, stamp),
+		stamp:   stamp,
+		logFile: logFile,
+	}, false, nil
 }
 
 func firstReadyIssue(e *Env, repo string) (string, error) {
@@ -443,6 +466,60 @@ func firstReadyIssue(e *Env, repo string) (string, error) {
 	return n, nil
 }
 
+// refillMax bounds how many refill rounds a slot gets per pass: after a
+// needs-human block frees a slot, pickup re-claims and drains the next
+// agent-ready issue once — a bounded refill, not a loop. The pass lock
+// is re-taken for each refill claim (Run released it before the
+// sessions) and one drained task inherits the pass's streaming choice.
+const refillMax = 1
+
+func refillSlot(e *Env, repo string, t *drainTask, secs int, say func(string), stream io.Writer, freed bool) error {
+	if !freed {
+		return nil
+	}
+	for round := 0; round < refillMax; round++ {
+		task, err := claimRefillTask(e, repo, say, t.slot, t.slotIdx)
+		if err != nil {
+			// A failed refill claim must not fail the pass: the
+			// blocked issue was already handled — pickup ends.
+			say(fmt.Sprintf("queue: slot %d refill: %v — pickup ends\n", t.slotIdx, err))
+			return nil
+		}
+		if task == nil {
+			// Nothing agent-ready left (or another drain holds the
+			// pool) — pickup quietly ends.
+			return nil
+		}
+		say(fmt.Sprintf("queue: slot %d refilled — draining issue #%s\n", t.slotIdx, task.n))
+		blocked, err := runDrainTask(e, repo, task, secs, say, stream)
+		if err != nil {
+			return err
+		}
+		if !blocked {
+			return nil
+		}
+	}
+	return nil
+}
+
+// claimRefillTask claims the next agent-ready issue onto a freed slot,
+// re-taking the pass drain lock first: the pool mutations here would
+// otherwise run while Run long released the lock. A nil lock means
+// another drain owns the pool — the caller treats (nil, nil) as a quiet
+// end. It never closes the slot.
+func claimRefillTask(e *Env, repo string, say func(string), slot *os.File, idx int) (*drainTask, error) {
+	lock, err := acquireDrainLock(e)
+	if err != nil {
+		return nil, err
+	}
+	if lock == nil {
+		return nil, nil
+	}
+	defer lock.Close()
+	task, _, err := claimNextTask(e, repo, say, slot, idx)
+	return task, err
+}
+
 func runDrainTasks(e *Env, repo string, tasks []*drainTask, secs int, say func(string), stream io.Writer) error {
 	// Parallel sessions never stream: their raw transcripts would
 	// interleave into unreadable noise on one terminal.
@@ -455,7 +532,12 @@ func runDrainTasks(e *Env, repo string, tasks []*drainTask, secs int, say func(s
 		wg.Add(1)
 		go func(i int, t *drainTask) {
 			defer wg.Done()
-			errs[i] = runDrainTask(e, repo, t, secs, say, stream)
+			blocked, err := runDrainTask(e, repo, t, secs, say, stream)
+			errs[i] = err
+			if err == nil {
+				errs[i] = refillSlot(e, repo, t, secs, say, stream, blocked)
+			}
+			t.slot.Close()
 		}(i, t)
 	}
 	wg.Wait()
@@ -467,13 +549,16 @@ func runDrainTasks(e *Env, repo string, tasks []*drainTask, secs int, say func(s
 	return nil
 }
 
-func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string), stream io.Writer) error {
-	defer t.slot.Close()
+// runDrainTask runs one agent session for the task. blocked=true means
+// the issue was needs-human blocked (failed session or no PR) — the
+// caller owns the slot fd and may refill the freed slot, so the slot
+// must not be closed here.
+func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string), stream io.Writer) (blocked bool, err error) {
 	say(fmt.Sprintf("queue: agent session for #%s — log: %s\n", t.n, t.logFile))
 	start := time.Now()
 	rc, usage, err := SessionRun(e, t.dir, t.logFile, t.title, t.prompt, secs, stream)
 	if err != nil {
-		return err
+		return false, err
 	}
 	say(uploadSessionLog(e, repo, t.n, t.logFile, t.stamp))
 
@@ -481,7 +566,7 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 		"--limit", "20", "--json", "body,url",
 		"--jq", fmt.Sprintf(`.[] | select((.body // "") | contains("Closes #%s")) | .url`, t.n))
 	if err != nil {
-		return err
+		return false, err
 	}
 	first, _, _ := strings.Cut(prURL, "\n")
 
@@ -523,20 +608,20 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 			say(colorizeLogText(tail, e.HUD) + "\n")
 		}
 		if err := blockIssue(e, repo, t.n, reason, note); err != nil {
-			return err
+			return false, err
 		}
-		return nil
+		return true, nil
 	}
 	if first == "" {
 		reason := fmt.Sprintf("the agent session finished but no open PR with Closes #%s was found — see %s", t.n, t.logFile)
 		say(fmt.Sprintf("queue: issue #%s: %s\n", t.n, reason))
 		if err := blockIssue(e, repo, t.n, reason, note); err != nil {
-			return err
+			return false, err
 		}
-		return nil
+		return true, nil
 	}
 	say(fmt.Sprintf("queue: issue #%s done: %s\n", t.n, first))
-	return nil
+	return false, nil
 }
 
 func syncCheckout(e *Env) (string, bool) {

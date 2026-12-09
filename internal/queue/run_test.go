@@ -416,6 +416,66 @@ func TestRunTimeout(t *testing.T) {
 	}
 }
 
+func TestRunSlotRefillAfterBlock(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	writeStubData(t, data, "rows-agent-ready", "42\n43\n44\n")
+	writeStubData(t, data, "body-43", `{"body":"Do the third thing."}`)
+	writeStubData(t, data, "body-44", `{"body":"Do the fourth thing."}`)
+	t.Setenv("STUB_OPENCODE_RC", "1")
+	e := drainEnv(t, pathDir)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !containsFragment(out, "queue: issue #42 failed: the agent session exited 1") {
+		t.Fatalf("want issue #42's failure line, got:\n%s", out)
+	}
+	if !containsFragment(out, "queue: slot 0 refilled — draining issue #43") {
+		t.Fatalf("want the freed slot refilled with issue #43, got:\n%s", out)
+	}
+	if !containsFragment(out, "queue: issue #43 failed: the agent session exited 1") {
+		t.Fatalf("want the refilled task's failure line, got:\n%s", out)
+	}
+	if n := strings.Count(out, "refilled — draining issue"); n != 1 {
+		t.Fatalf("the refill cap must allow exactly one refill round, got %d:\n%s", n, out)
+	}
+	if strings.Contains(out, "draining issue #44") {
+		t.Fatalf("the refill cap must stop before issue #44, got:\n%s", out)
+	}
+	gitLog, err := envLog(t, "GIT_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if adds := strings.Count(gitLog, "worktree add"); adds != 2 {
+		t.Fatalf("want one worktree per drained issue, git log:\n%s", gitLog)
+	}
+	claimed, err := envLog(t, "GH_STUB_CLAIMED")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claimed != "42\n43\n" {
+		t.Fatalf("want issues 42 and 43 claimed and #44 never picked, got %q", claimed)
+	}
+}
+
+func TestRunRefillQuietWhenNothingReady(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	t.Setenv("STUB_OPENCODE_RC", "1")
+	e := drainEnv(t, pathDir)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !containsFragment(out, "queue: issue #42 failed: the agent session exited 1") {
+		t.Fatalf("want issue #42 blocked, got:\n%s", out)
+	}
+	if strings.Contains(out, "refilled") || strings.Contains(out, "refill:") {
+		t.Fatalf("want a quiet end with no refill candidate, got:\n%s", out)
+	}
+}
+
 func TestRunSessionStartFail(t *testing.T) {
 	pathDir, data := drainSetup(t)
 	drainQueue(t, data, drainPRURL)
