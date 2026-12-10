@@ -38,10 +38,10 @@ var argPin = []struct {
 	{"config", true},
 	{"rollup", true},
 	{"respond", true},
-	{"respond-install", false},
-	{"respond-restart", true},
-	{"respond-status", true},
-	{"respond-uninstall", false},
+	{"respond install", false},
+	{"respond restart", true},
+	{"respond status", true},
+	{"respond uninstall", false},
 }
 
 // probeArgDispatch runs verb with a bogus extra argument through the real
@@ -65,7 +65,7 @@ func probeArgDispatch(t *testing.T, verb string) (string, string, int) {
 	if verb == "triage" {
 		return runTriage(e, []string{"issues", argProbe}, "factory")
 	}
-	return runQueue(e, []string{verb, argProbe}, "factory")
+	return runQueue(e, append(strings.Fields(verb), argProbe), "factory")
 }
 
 func TestDispatchArgHandlingPerVerb(t *testing.T) {

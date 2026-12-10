@@ -945,7 +945,7 @@ func TestRespondUninstallKeepsDrainer(t *testing.T) {
 	timer := instanceTimerName(e)
 	envName := instanceEnvName(e)
 	// Issue #135: stage the pre-rename respond instance to prove
-	// respond-uninstall clears it too.
+	// respond uninstall clears it too.
 	legacyRespond := "opencode-queue-drain-respond@" + e.Slug + ".service"
 	if err := os.MkdirAll(units, 0o755); err != nil {
 		t.Fatal(err)

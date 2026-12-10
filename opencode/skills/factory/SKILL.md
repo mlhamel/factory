@@ -95,7 +95,7 @@ thread, never merge — one comment processed exactly once via a
 watermark); re-run every human review input on an open PR by hand
 with `factory queue review N` (see `docs/queue-drainer.md`,
 "Review loop"); an opt-in signal responder
-(`factory queue respond-install`, ~60s loop on the PC) reuses the
+(`factory queue respond install`, ~60s loop on the PC) reuses the
 same check and watermarks to pick review input up in about a minute
 instead of five, and reacts to merge conflicts and failing CI checks
 on the open queue PRs the same way (see `docs/queue-drainer.md`,

@@ -16,7 +16,7 @@
 # `review N` reprocesses every human input on that PR and doubles as
 # the retry handle.
 # The responder is the same signals, sooner: an optional
-# `respond` service (opt-in via respond-install; off by
+# `respond` service (opt-in via respond install; off by
 # default — the 5-minute pass runs with or without it) that listens
 # back on the open queue PRs it opened every QUEUE_WATCH_SECONDS
 # (default 60) and starts one response session per pass, in tick order
@@ -56,10 +56,10 @@
 #   factory queue review N   re-run every human review input on open PR N (manual)
 #   factory queue resume N [MESSAGE…]  relabel needs-human → agent-ready (+ body note) (manual)
 #   factory queue respond        the PR-signal responder, one pass (--watch runs the loop)
-#   factory queue respond-install    install the respond service (systemd)
-#   factory queue respond-restart    restart the running respond service(s) so a new factory takes effect
-#   factory queue respond-status     respond service state (report, always exits 0)
-#   factory queue respond-uninstall  disable + remove the respond service (drainer stays)
+#   factory queue respond install    install the respond service (systemd)
+#   factory queue respond restart    restart the running respond service(s) so a new factory takes effect
+#   factory queue respond status     respond service state (report, always exits 0)
+#   factory queue respond uninstall  disable + remove the respond service (drainer stays)
 #   factory queue uninstall  disable + remove the units (keeps the logs)
 #   factory queue clean      list stuck claims (reap only with --apply)
 #   factory queue rollup     weekly cost rollup from the queue cost log
