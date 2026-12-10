@@ -178,6 +178,7 @@ lint: ## gofmt check + go vet + removed-name grep + stub/shell-case guard (parit
 	go vet ./...
 	opencode/bin/lint-renames .
 	opencode/bin/lint-stubs .
+	opencode/bin/lint-workflows .
 
 lint-shell: ## shellcheck via pre-commit on FILES="a.sh b.sh" (space-separated) or, unset, every tracked *.sh (no commit needed)
 ifneq ($(strip $(FILES)),)

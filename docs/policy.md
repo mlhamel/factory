@@ -119,6 +119,29 @@ protocol in `docs/agent-queue.md`. Its rules are **not** duplicated in
 this document or in AGENTS.md — that file is the single source of truth
 for them.
 
+## The workflow lint
+
+Between Layer 1 and Layer 2: keeping the Actions ecosystem zizmor-clean
+is a repo-hygiene rule, and since issue #595 it is mechanically checked
+— `make lint` runs `opencode/bin/lint-workflows`, which audits
+every `.github/workflows/*.yml` on disk (tracked or not — an
+untracked workflow left mid-edit is in scope) plus Dependabot and
+pre-commit configs with zizmor and fails the target on any finding.
+zizmor's version is pinned in `versions.env`; the binary resolves from
+`ZIZMOR_BIN`, a PATH `zizmor`, or a sha256-verified release download
+cached under `~/.cache/factory/zizmor`. A finding is silenced only by a
+scoped `basename:line` entry under the offending rule's `ignore:` in the
+root `zizmor.yml`, each with a justification comment naming its fix
+ticket (#603) — nothing may blanket-suppress and still pass the lint.
+The finding fixes themselves touch `.github/` files, which this repo's
+automation never pushes (#154/#524), so those fixes ride the #603
+follow-up rather than the PR that adds the gate. It acts on commits,
+not on agent tool calls, so it is neither Layer 2 nor Layer 3. Where
+the other `make lint` checks ride the CI go job, CI runs this one as
+its own `workflows` job in `.github/workflows/lint.yml` — a checkout
+that persists no credentials plus `opencode/bin/lint-workflows .` —
+since the gate needs no Go toolchain.
+
 ## Which layer do I change?
 
 - The agent should do X: Layer 1 — `AGENTS.md` (root or global).
