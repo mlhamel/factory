@@ -375,7 +375,7 @@ check_queue_respond() {
     root="$(queue_instance_root "${slug}")"
     self="$(queue_self_bin "${unit}")"
     if [ -z "${root}" ]; then
-      echo "[queue-respond] drift: opencode-queue@${slug}.env has no QUEUE_REPO_DIR — cannot verify the unit (re-run: factory queue respond-install)"
+      echo "[queue-respond] drift: opencode-queue@${slug}.env has no QUEUE_REPO_DIR — cannot verify the unit (re-run: factory queue respond install)"
       DRIFT_QUEUE_RESPOND=1
       continue
     fi
@@ -385,7 +385,7 @@ check_queue_respond() {
     fi
   done
   if [ "${found}" = "0" ]; then
-    echo "[queue-respond] not installed (opt-in — nothing to align; opt in with: factory queue respond-install)"
+    echo "[queue-respond] not installed (opt-in — nothing to align; opt in with: factory queue respond install)"
     return 0
   fi
   if [ "${DRIFT_QUEUE_RESPOND}" = "0" ]; then
@@ -485,7 +485,7 @@ fix_queue_respond() {
     root="$(queue_instance_root "${slug}")"
     self="$(queue_self_bin "${unit}")"
     if [ -z "${root}" ]; then
-      echo "[queue-respond] warn: opencode-queue@${slug}.env has no QUEUE_REPO_DIR — cannot refresh the unit (re-run: factory queue respond-install)"
+      echo "[queue-respond] warn: opencode-queue@${slug}.env has no QUEUE_REPO_DIR — cannot refresh the unit (re-run: factory queue respond install)"
       continue
     fi
     if [ "$(refresh_drain_unit "${QUEUE_RESPOND_TEMPLATE}" "${unit}" "${root}" "${self}")" = "1" ]; then

@@ -38,7 +38,7 @@ func TestRespondRestartNoSystemctl(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	out, hint, err := RespondRestart(&Env{})
 	if err != nil || hint != "" {
-		t.Fatalf("without systemd respond-restart never fails: err %v hint %q", err, hint)
+		t.Fatalf("without systemd respond restart never fails: err %v hint %q", err, hint)
 	}
 	if !strings.Contains(out, "systemctl not found") {
 		t.Fatalf("want the no-systemd note, got:\n%s", out)
@@ -51,7 +51,7 @@ func TestRespondRestartNoUnits(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	out, hint, err := RespondRestart(&Env{})
 	if err != nil || hint != "" {
-		t.Fatalf("without units respond-restart never fails: err %v hint %q", err, hint)
+		t.Fatalf("without units respond restart never fails: err %v hint %q", err, hint)
 	}
 	if !strings.Contains(out, "nothing to restart") {
 		t.Fatalf("want the nothing-running note, got:\n%s", out)

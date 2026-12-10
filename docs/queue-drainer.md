@@ -95,7 +95,7 @@ second run changes nothing. Flags: `--tooling-repo owner/repo`
 `mlhamel/factory`) and `--no-install` (seed only — add the drainer
 later with `factory queue install`). The signal responder is
 deliberately out of scope: it stays an opt-in via
-`factory queue respond-install`.
+`factory queue respond install`.
 
 ## Per-repo state
 
@@ -646,11 +646,15 @@ The responder runs on the PC, like the drainer. Install it where the
 drainer is installed:
 
 ```bash
-factory queue respond-install    # installs the responder unit (runs the installing binary, #255)
-factory queue respond-restart    # restarts an active responder, only when the queue is idle (#511)
-factory queue respond-status     # exits 0 always: not-installed / running / not running
-factory queue respond-uninstall  # removes the responder service only — the drainer stays
+factory queue respond install    # installs the responder unit (runs the installing binary, #255)
+factory queue respond restart    # restarts an active responder, only when the queue is idle (#511)
+factory queue respond status     # exits 0 always: not-installed / running / not running
+factory queue respond uninstall  # removes the responder service only — the drainer stays
 ```
+
+The four responder actions are `respond` subcommands (#608): the old
+flat `respond-install` and friends print the top-level usage and exit
+2 — spell them `factory queue respond install` instead.
 
 The unit is `opencode-queue-respond@<repo>.service`
 (`Type=simple`, `Restart=always`, `RestartSec=30`), sharing the
@@ -672,9 +676,9 @@ hand), `--watch` runs the loop, and the pass cadence is
 60; the retired `QUEUE_REVIEW_WATCH_SECONDS` name still reads).
 
 An active responder never keeps running an old binary after a fresh
-install (#511): `respond-install` restarts an already-active unit
+install (#511): `respond install` restarts an already-active unit
 right after enabling the new one, and `make install` runs
-`factory queue respond-restart` — the same verb does it by hand. The
+`factory queue respond restart` — the same verb does it by hand. The
 restart is guarded: the drain and slot locks are probed without
 blocking and held across the `systemctl restart`, so the loop can
 neither claim a tick nor start a session mid-restart. A queue with a

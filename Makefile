@@ -202,7 +202,7 @@ build: ## compile the factory binary to build/factory (CGO_ENABLED=0)
 install: build ## install the factory binary to ~/.local/bin/factory (then `factory queue install` ships the timer)
 	@mkdir -p "$(HOME)/.local/bin"
 	install -m 0755 build/factory "$(HOME)/.local/bin/factory"
-	-build/factory queue respond-restart
+	-build/factory queue respond restart
 
 clean: ## remove the build/ artifacts
 	rm -rf build

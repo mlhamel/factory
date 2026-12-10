@@ -33,10 +33,10 @@ var dispatchedVerbs = map[string]bool{
 	"config":            true,
 	"rollup":            true,
 	"respond":           true,
-	"respond-install":   true,
-	"respond-restart":   true,
-	"respond-status":    true,
-	"respond-uninstall": true,
+	"respond install":   true,
+	"respond restart":   true,
+	"respond status":    true,
+	"respond uninstall": true,
 }
 
 func commandSection(cmd string) []string {

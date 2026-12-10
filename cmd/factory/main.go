@@ -17,7 +17,7 @@ const topUsage = "usage: factory {setup|queue|triage|changelog} [-h|--help]\n" +
 	"       factory setup [--tooling-repo owner/repo] [--no-install]\n" +
 	"       factory triage {issues|install} [--help]\n" +
 	"       factory queue {run|review|resume|install|status|list|logs|show|uninstall|clean|config|rollup} [--help]\n" +
-	"       factory queue {respond|respond-install|respond-restart|respond-status|respond-uninstall} [--help]\n" +
+	"       factory queue respond {install|restart|status|uninstall} [--help]\n" +
 	"       factory changelog aggregate\n" +
 	"try 'factory setup --help' to seed a repo with the queue tooling\n" +
 	"try 'factory triage --help' for the weekly triage digest\n" +
@@ -205,6 +205,13 @@ func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
 	if len(args) > 0 {
 		cmd = args[0]
 	}
+	if cmd == "respond" && len(args) > 1 {
+		switch args[1] {
+		case "install", "restart", "status", "uninstall":
+			cmd = "respond " + args[1]
+			args = append([]string{cmd}, args[2:]...)
+		}
+	}
 	if len(args) > 1 {
 		if help, ok := queue.HelpRequested(cmd, args[1:]); ok {
 			return help, "", 0
@@ -326,28 +333,28 @@ func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
 			return "", "", 0
 		}
 		return out, "", 0
-	case "respond-install":
+	case "respond install":
 		out, hint, err := queue.RespondInstall(e)
 		if err != nil {
 			return tag, dieStderr(err), 1
 		}
 		return tag + out, hint, 0
-	case "respond-restart":
+	case "respond restart":
 		if len(rest) > 0 {
-			return tag, dieStderr(queue.ArgError("respond-restart", "respond-restart takes no arguments")), 1
+			return tag, dieStderr(queue.ArgError("respond restart", "respond restart takes no arguments")), 1
 		}
 		out, _, err := queue.RespondRestart(e)
 		if err != nil {
 			return tag, dieStderr(err), 1
 		}
 		return tag + out, "", 0
-	case "respond-status":
+	case "respond status":
 		if len(rest) > 0 {
-			return tag, dieStderr(queue.ArgError("respond-status", "respond-status takes no arguments")), 1
+			return tag, dieStderr(queue.ArgError("respond status", "respond status takes no arguments")), 1
 		}
 		out, code := queue.RespondStatus(e)
 		return tag + out, "", code
-	case "respond-uninstall":
+	case "respond uninstall":
 		out, err := queue.RespondUninstall(e)
 		if err != nil {
 			return tag, dieStderr(err), 1
@@ -363,7 +370,7 @@ func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
 		}
 		return tag + status + listing, "", 0
 	default:
-		return "", fmt.Sprintf("usage: %s {run|review|resume|install|status|list|logs|show|uninstall|clean|config|rollup|respond|respond-install|respond-restart|respond-status|respond-uninstall} [--help]\n", label), 2
+		return "", fmt.Sprintf("usage: %s {run|review|resume|install|status|list|logs|show|uninstall|clean|config|rollup|respond} [--help]\n", label), 2
 	}
 }
 

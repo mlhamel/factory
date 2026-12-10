@@ -6,7 +6,7 @@
 # Ported from the retired shell drainer;
 # differs wherever the Go binary took over — binary prefix, the
 # Go-only --watch flags and the four systemd verbs (install,
-# uninstall, respond-install, respond-uninstall).
+# uninstall, respond install, respond uninstall).
 
 # @cmd:setup-begin
 # usage: factory setup [--tooling-repo owner/repo] [--no-install]
@@ -335,8 +335,8 @@
 # example: factory queue respond --watch
 # @cmd:respond-end
 
-# @cmd:respond-install-begin
-# usage: factory queue respond-install
+# @cmd:respond install-begin
+# usage: factory queue respond install
 #
 # Install the responder's systemd unit (manual, opt-in on top of
 # `factory queue install`): renders the
@@ -356,11 +356,11 @@
 #   it
 # env: QUEUE_REPO, QUEUE_REPO_DIR, QUEUE_WATCH_SECONDS,
 #   QUEUE_GH_APP_TOKEN
-# example: factory queue respond-install
-# @cmd:respond-install-end
+# example: factory queue respond install
+# @cmd:respond install-end
 
-# @cmd:respond-restart-begin
-# usage: factory queue respond-restart
+# @cmd:respond restart-begin
+# usage: factory queue respond restart
 #
 # Restart the running respond service(s) so a freshly installed
 # factory binary takes effect without a manual systemctl restart
@@ -377,11 +377,11 @@
 #   tracing what this command did; plain output is unchanged without
 #   it
 # env: QUEUE_MAX_PARALLEL
-# example: factory queue respond-restart
-# @cmd:respond-restart-end
+# example: factory queue respond restart
+# @cmd:respond restart-end
 
-# @cmd:respond-status-begin
-# usage: factory queue respond-status
+# @cmd:respond status-begin
+# usage: factory queue respond status
 #
 # The responder service state (report, always exit 0): whether the
 # opencode-queue-respond@<repo> unit is installed and active.
@@ -393,17 +393,17 @@
 #   tracing what this command did; plain output is unchanged without
 #   it
 # env: QUEUE_REPO
-# example: factory queue respond-status
-# @cmd:respond-status-end
+# example: factory queue respond status
+# @cmd:respond status-end
 
-# @cmd:respond-uninstall-begin
-# usage: factory queue respond-uninstall
+# @cmd:respond uninstall-begin
+# usage: factory queue respond uninstall
 #
 # Remove the responder's systemd unit (manual): disables and deletes
 # opencode-queue-respond@<repo> from the user unit dir, then
 # daemon-reloads. The drainer's timer, service and EnvironmentFile
 # are kept — re-add the responder with `factory queue
-# respond-install`.
+# respond install`.
 # arguments: ignored — extra arguments are never seen
 # flags: --repo owner/repo --dir path — point at another repo or
 #   checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR
@@ -412,8 +412,8 @@
 #   tracing what this command did; plain output is unchanged without
 #   it
 # env: QUEUE_REPO, QUEUE_REPO_DIR
-# example: factory queue respond-uninstall
-# @cmd:respond-uninstall-end
+# example: factory queue respond uninstall
+# @cmd:respond uninstall-end
 
 # @cmd:rollup-begin
 # usage: factory queue rollup
