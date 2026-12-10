@@ -134,11 +134,13 @@ scoped `basename:line` entry under the offending rule's `ignore:` in the
 root `zizmor.yml`, each with a justification comment naming its fix
 ticket (#603) — nothing may blanket-suppress and still pass the lint.
 The finding fixes themselves touch `.github/` files, which this repo's
-automation never pushes (#154/#524), so they ride the #603 follow-up
-instead of the PR that adds the gate. It acts on commits, not on agent
-tool calls, so it is neither Layer 2 nor Layer 3, and like the other
-`make lint` steps it rides only locally (the CI go job does not run
-this script inline).
+automation never pushes (#154/#524), so those fixes ride the #603
+follow-up rather than the PR that adds the gate. It acts on commits,
+not on agent tool calls, so it is neither Layer 2 nor Layer 3. Where
+the other `make lint` checks ride the CI go job, CI runs this one as
+its own `workflows` job in `.github/workflows/lint.yml` — a checkout
+that persists no credentials plus `opencode/bin/lint-workflows .` —
+since the gate needs no Go toolchain.
 
 ## Which layer do I change?
 

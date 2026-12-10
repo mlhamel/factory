@@ -60,6 +60,21 @@ jobs:
           go-version-file: go.mod
       - run: go test -race ./...
 
+  # The workflow lint (opencode/bin/lint-workflows, issue #595) gets its
+  # own job rather than riding the go job: it needs no toolchain, the
+  # script resolves zizmor from PATH or a sha256-pinned release download
+  # on its own. persist-credentials: false and an empty permissions
+  # block keep this job itself zizmor-clean, so it adds no entry to
+  # zizmor.yml's ignore list (legacy findings stay ignored pending #603).
+  workflows:
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: opencode/bin/lint-workflows .
+
   # Note: apt/generate.sh --check is intentionally NOT run in CI — it
   # compares against the machine's installed package set, which on a
   # GitHub runner would always differ. Run it locally after apt changes:
