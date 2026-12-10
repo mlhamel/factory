@@ -230,7 +230,10 @@ drift and prints the re-run hint instead.
    issues relabeled to `agent-ready` by hand; issues returned by
    `factory queue resume` are folded at resume time (see "Resume a
    blocked issue" below). After the pre-flight: the split
-   check (see `docs/agent-queue.md`, "Splitting large issues"), then
+   check (see `docs/agent-queue.md`, "Splitting large issues"; a
+   hybrid — a work spec in the issue's own body AND a parent of step
+   sub-issues — is restructured first instead of asked about, see
+   `docs/issue-splitting.md`), then
    the dated topic branch, plan first,
    tests + linter, with the change review launched parallel to it and
    the first commit held for its verdict (the drainer prompt,

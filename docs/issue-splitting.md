@@ -130,6 +130,54 @@ Triage can clear the label on the open parent; drainer awareness of
 splits is V2. The splitting session itself follows the prompt
 contract and applies nothing beyond removing `agent-working`.
 
+## The hybrid shape: restructure, don't ask
+
+Sometimes the claimed issue — or a hard dependency the session is
+blocked by — is already a parent of step sub-issues **and** still
+carries the work spec in its own body: the #587 **hybrid**. The #597
+session stopped to ask how to sequence the steps when the shape alone
+answered it — the steps run in order, one per sub-issue — and the
+human restructured by hand: #587 became a pure tracker, the step-1
+work moved to the new sub-issue #610 with the spec and session
+history, the blockers on #597/#598 re-pointed to #610, and the
+sequencing question was answered A (steps in order). The stop was
+avoidable. A session that finds this shape restructures it instead of
+stopping to ask — the reshape itself is the sequencing answer:
+
+1. **Create one work sub-issue carrying the spec**: the title names
+   the step/part; the body carries the parent's task / acceptance
+   criteria / constraints verbatim, adapted only to point at the new
+   home, plus the inherited state — session history, blocked status,
+   and a reference to any WIP snapshot (referenced only, never moved
+   or applied). Same real-sub-issue linking as a split above
+   (`sub_issue_write` with `parent_issue_number`, or the REST
+   endpoint). One new work sub-issue max — and this one counts
+   toward the session-wide filing cap of 2 new issues (#455), unlike
+   the split-rule sub-issues above.
+2. **Rewrite the parent body as a pure tracker**: its context, the
+   steps/parts with links, the sequence, status per step — no work
+   spec left in the parent body; after the move the spec exists in
+   exactly one place.
+3. **Re-point the blockers**: every other sub-issue's
+   `blocked by #parent` line names the new work sub-issue.
+4. **Record the restructure**: comments on the parent and on every
+   affected sub-issue describing what moved where; answer any
+   pending sequencing question on the new sub-issue consistently
+   with the restructure (steps in order, one sub-issue per step).
+   Labels stay untouched — the human moves them; the comment notes
+   where the active-state label belongs.
+
+Restructure only the unambiguous shape: a work spec in the parent
+body **plus** real sub-issues that are steps of that same work. A
+parent whose body is already a pure tracker is not restructured, and
+a plain work issue is never reshaped by this rule — its own split
+decision stays with the split check. No scope change: the new
+sub-issue carries the parent's existing spec, nothing invented.
+After the restructure the normal rules take over unchanged: the
+parent ends per "Parent end state after a split" above, and the
+session stops only on the real blocker — the step's work itself not
+being done — never on a clarifying question about shape or sequence.
+
 ## Coordination
 
 - **#169** (per-issue coordinator): shares the
