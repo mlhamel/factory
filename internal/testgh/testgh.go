@@ -330,6 +330,27 @@ if [ "$1" = "api" ]; then
         printf 'gh: the server refused the batched graphql query\n' >&2
         exit "$GH_STUB_GQL_RC"
       fi
+      if printf '%s' "$q" | grep -q 'subIssues('; then
+        # #618 show --tree: the wave queries carry an i<N>:
+        # issue(number: N) alias per issue plus one level of
+        # subIssues(first: — gqltree-<N> is the complete alias value
+        # (number, title, state, body, createdAt, labels nodes and the
+        # subIssues page with totalCount and node objects). A missing
+        # fixture omits the alias, which the tree fetch degrades loudly
+        # on — the not-found case. No timeline/pr/comment folding here:
+        # the tree query selects none of those fields.
+        items=""
+        sep=""
+        for num in $(printf '%s\n' "$q" | grep -oE 'issue\(number: [0-9]+' | grep -oE '[0-9]+'); do
+          fixture="${GH_STUB_DATA:?}/gqltree-$num"
+          if [ -f "$fixture" ]; then
+            items="$items$sep\"i$num\":$(cat "$fixture")"
+            sep=","
+          fi
+        done
+        printf '{"data":{"repository":{%s}}}\n' "$items"
+        exit 0
+      fi
       if printf '%s' "$q" | grep -q 'pullRequests('; then
         # The status overview query: the whole snapshot is one fixture.
         cat "${GH_STUB_DATA:?}/status-gql.json" 2>/dev/null

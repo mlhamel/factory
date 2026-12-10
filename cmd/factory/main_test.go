@@ -193,7 +193,7 @@ func TestRunShowDiesExit1(t *testing.T) {
 	if out != ctxLine("") {
 		t.Fatalf("stdout: want the context line, got %q", out)
 	}
-	want := "queue: show: expected an issue number\nusage: factory queue show <issue-number>\n"
+	want := "queue: show: expected an issue number\nusage: factory queue show <issue-number> [--tree]\n"
 	if errMsg != want {
 		t.Fatalf("stderr:\nwant: %q\ngot:  %q", want, errMsg)
 	}

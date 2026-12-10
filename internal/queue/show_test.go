@@ -285,7 +285,7 @@ func TestShowUsageBeforePrereqs(t *testing.T) {
 		if out != "" || err == nil {
 			t.Fatalf("%v: want die, got out %q err %v", args, out, err)
 		}
-		want := "show: expected an issue number\nusage: factory queue show <issue-number>"
+		want := "show: expected an issue number\nusage: factory queue show <issue-number> [--tree]"
 		if err.Error() != want {
 			t.Fatalf("%v: error:\nwant: %q\ngot:  %q", args, want, err.Error())
 		}

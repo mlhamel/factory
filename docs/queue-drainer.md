@@ -766,6 +766,7 @@ factory queue logs            # tail -f the newest session log, rendered
 factory queue logs 12         # tail -f the newest log of one issue
 factory queue logs 12 --raw   # the same stream, original JSON lines
 factory queue show 12         # one issue: labels, PR, log tail, timestamps
+factory queue show 12 --tree  # one issue's sub-issue tree: state, blockers
 ```
 
 `list` groups the issue board into the three drainer states —
@@ -777,6 +778,17 @@ about one issue: the current labels, the linked PR with its state, the
 newest log with its last 15 lines, and those same timestamps.
 Timestamps render as UTC `YYYY-MM-DD HH:MM`; anything the drainer
 cannot determine prints `unknown`.
+
+`show <N> --tree` renders the issue's parent/child (sub-issue) graph
+as a plain-text tree instead: one line per node with the issue number,
+the title truncated at 48 runes, the state, the queue labels, the
+body's `blocked by` references and the closed-children progress, plus
+a `done` marker when the node's whole subtree — the node and every
+descendant — is closed. Siblings sort dependency-first: every
+`blocked by` dependency renders before the issue it blocks, sub-issue
+order breaks ties, and the full subtree fetches in waves of batched
+graphql queries. When the output is piped (or `NO_COLOR` is set) the
+lines are identical to the colored ones.
 
 For a working issue the progress segment on `list` and `status`
 rows prefers a live estimate, rendered as
