@@ -4550,6 +4550,86 @@ case_docker_session_run_real_mints_token() {
   finish_case
 }
 
+# --- #613: the docker-mode drainer hands the script its own stamp and
+# transcript name (QUEUE_DOCKER_STAMP / QUEUE_DOCKER_LOG_NAME) so the Go-side
+# logFile and the script-side session identity stay in sync, and passes the
+# prompt as --prompt-file instead of --prompt.
+
+case_docker_session_run_drainer_knobs_dryrun() {
+  new_case
+  local repo rc
+  stub_docker
+  repo="${CASE_HOME}/repo"
+  session_run_fix_repo "${repo}"
+  session_run_env "${repo}"
+  printf '%s\n' "canary-613-prompt" > "${CASE_HOME}/prompt.txt"
+  export QUEUE_DOCKER_STAMP="20261210-114905"
+  export QUEUE_DOCKER_LOG_NAME="issue-42-20261210-114905.log"
+  rc=0
+  bash "${ROOT}/docker/session-run.sh" 42 --prompt-file "${CASE_HOME}/prompt.txt" --dry-run \
+    > "${CASE_HOME}/dry.out" 2> "${CASE_HOME}/dry.err" || rc=$?
+  check_rc 0 "${rc}" "dry-run with drainer knobs exits 0"
+  check_contains "${CASE_HOME}/dry.out" \
+    "-v ${CASE_HOME}/logs/issue-42-20261210-114905.log:/logs/session.log" \
+    "QUEUE_DOCKER_LOG_NAME is joined onto QUEUE_LOG_DIR"
+  check_contains "${CASE_HOME}/dry.out" "docker-42-20261210-114905" \
+    "the session dir carries the drainer stamp"
+  check_contains "${CASE_HOME}/dry.out" \
+    "--name factory-queue-42-20261210-114905" \
+    "the container name carries the drainer stamp"
+  check_contains "${CASE_HOME}/dry.out" 'PROMPT=\<redacted\ len=17\>' \
+    "the redacted prompt length mirrors the --prompt-file content"
+  check_not_contains "${CASE_HOME}/dry.out" "canary-613-prompt" \
+    "the prompt text is redacted in the dry-run line"
+  check_contains "${CASE_HOME}/dry.out" '--format\ json' \
+    "the dry-run inner command carries --format json"
+  check_not_contains "${STUB_LOG}" "docker " "dry-run never invokes docker"
+  if [ ! -f "${CASE_HOME}/logs/issue-42-20261210-114905.log" ] \
+    || [ -s "${CASE_HOME}/logs/issue-42-20261210-114905.log" ]; then
+    echo "  FAIL: the drainer-named transcript is not pre-created empty" >&2
+    CASE_FAILED=1
+  fi
+  finish_case
+}
+
+case_docker_session_run_prompt_file_real() {
+  new_case
+  local repo rc
+  stub_docker
+  repo="${CASE_HOME}/repo"
+  session_run_fix_repo "${repo}"
+  session_run_env "${repo}"
+  printf '%s\n' "canary-613-prompt" > "${CASE_HOME}/prompt.txt"
+  export QUEUE_DOCKER_STAMP="20261210-114905"
+  export QUEUE_DOCKER_LOG_NAME="issue-42-20261210-114905.log"
+  rc=0
+  bash "${ROOT}/docker/session-run.sh" 42 --prompt-file "${CASE_HOME}/prompt.txt" \
+    > "${CASE_HOME}/real.out" 2> "${CASE_HOME}/real.err" || rc=$?
+  check_rc 0 "${rc}" "a --prompt-file real run exits 0 against the docker stub"
+  check_contains "${CASE_HOME}/real.out" "session exited rc=0" \
+    "the script relays the container exit code"
+  check_contains "${STUB_LOG}" "gh-app-token token --repo mlhamel/factory" \
+    "the real run still mints the token"
+  check_contains "${STUB_LOG}" "-e PROMPT=canary-613-prompt" \
+    "--prompt-file content arrives as the container's PROMPT env"
+  check_not_contains "${STUB_LOG}" "canary-613-promptcanary" \
+    "the prompt file content must reach the container exactly once"
+  check_contains "${STUB_LOG}" "--format json" \
+    "the container command keeps --format json"
+  check_contains "${STUB_LOG}" \
+    "-v ${CASE_HOME}/logs/issue-42-20261210-114905.log:/logs/session.log" \
+    "the drainer-named transcript is mounted at /logs/session.log"
+  check_contains "${STUB_LOG}" "--name factory-queue-42-20261210-114905" \
+    "the container name carries the drainer stamp"
+  if [ -d "${CASE_HOME}/worktrees/docker-42-20261210-114905/.git" ]; then
+    : ;
+  else
+    echo "  FAIL: the session clone is kept under the drainer-stamped worktree name" >&2
+    CASE_FAILED=1
+  fi
+  finish_case
+}
+
 run_case "ollama-happy" case_ollama_happy
 run_case "ollama-local-fail" case_ollama_local_fail
 run_case "ollama-cloud-fail" case_ollama_cloud_fail
@@ -5134,6 +5214,8 @@ run_case "suite-self-snapshot" case_suite_self_snapshot
 run_case "suite-self-snapshot-guard" case_self_snapshot_guard_asserts
 run_case "docker-session-run-dryrun-no-token" case_docker_session_run_dryrun_no_token
 run_case "docker-session-run-real-mints-token" case_docker_session_run_real_mints_token
+run_case "docker-session-run-drainer-knobs-dryrun" case_docker_session_run_drainer_knobs_dryrun
+run_case "docker-session-run-prompt-file-real" case_docker_session_run_prompt_file_real
 
 # --- opencode/bin/lint-workflows: Actions-config zizmor (issue #595) ---------
 
