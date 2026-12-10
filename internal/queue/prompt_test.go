@@ -248,7 +248,7 @@ func TestBuildPromptDedupAndCap(t *testing.T) {
 	want := []string{
 		// The pre-create search is a hard step: no search run, no issue filed.
 		"no search run, no issue filed",
-		"Before every gh issue create this session runs (discovery, friction, PO review, a split's sub-issues)",
+		"Before every issue this session files — gh issue create, the connector's sub_issue_write, or the REST sub_issues endpoint",
 		// The search command, with near-miss keywords and a bounded page.
 		"gh-app-token gh issue list --repo acme/widgets --state open -S \"<keywords>\" -L 20",
 		// The filed issue carries the search record: query + near-misses.
@@ -256,7 +256,7 @@ func TestBuildPromptDedupAndCap(t *testing.T) {
 		"the search record lives in the filed issue itself",
 		"where the weekly triage digest will rank these",
 		"records its query with \"no near-misses\"",
-		"the search happens before the create or there is no create",
+		"the search happens before the filing or there is no filing",
 		// The cap, verbatim: 1 discovery + 1 friction per drainer session.
 		"a drainer session may file at most one discovery issue and at most one friction issue",
 		// Overflow rides the passed-on list / summary comment, not more issues.
@@ -412,13 +412,17 @@ func TestBuildPromptSplitFirst(t *testing.T) {
 	branch := strings.Index(got, "dated topic branch")
 	planning := strings.Index(got, "Load the planning skill")
 	whenSplitting := strings.Index(got, "When splitting")
+	link := strings.Index(got, "Link from the parent")
+	verify := strings.Index(got, "Verify the parent shows the children before finishing")
+	complete := strings.Index(got, "Completeness check")
 	parentEnd := strings.Index(got, "Parent end state after a split")
-	if splitCheck < 0 || branch < 0 || planning < 0 || whenSplitting < 0 || parentEnd < 0 {
-		t.Fatalf("split rules missing (split check %d, branch %d, planning %d, when splitting %d, parent end %d)", splitCheck, branch, planning, whenSplitting, parentEnd)
+	if splitCheck < 0 || branch < 0 || planning < 0 || whenSplitting < 0 || link < 0 || verify < 0 || complete < 0 || parentEnd < 0 {
+		t.Fatalf("split rules missing (split check %d, branch %d, planning %d, when splitting %d, link %d, verify %d, completeness %d, parent end %d)", splitCheck, branch, planning, whenSplitting, link, verify, complete, parentEnd)
 	}
-	// The split check runs first, at pickup, before any branch or planning.
-	if !(splitCheck < branch && splitCheck < planning && splitCheck < whenSplitting && whenSplitting < parentEnd) {
-		t.Fatalf("split check must come first (split check %d, branch %d, planning %d, when splitting %d, parent end %d)", splitCheck, branch, planning, whenSplitting, parentEnd)
+	// The split check runs first, at pickup, before any branch or planning;
+	// the split procedure runs in order and the parent end state comes last.
+	if !(splitCheck < branch && splitCheck < planning && splitCheck < whenSplitting && whenSplitting < link && link < verify && verify < complete && complete < parentEnd) {
+		t.Fatalf("split check must come first and split steps must run in order (split check %d, branch %d, planning %d, when splitting %d, link %d, verify %d, completeness %d, parent end %d)", splitCheck, branch, planning, whenSplitting, link, verify, complete, parentEnd)
 	}
 
 	want := []string{
@@ -449,7 +453,14 @@ func TestBuildPromptSplitFirst(t *testing.T) {
 		"agent-task template",
 		".github/ISSUE_TEMPLATE/agent-task.md",
 		"Context, Task, Acceptance criteria, Constraints, Out of scope",
-		"gh-app-token gh issue create --repo acme/widgets --label zz-triage",
+		// Real sub-issues: attached to the parent in the same operation,
+		// via the connector path or the REST fallback — not text-only mentions.
+		"attached to the parent in the same operation",
+		"real sub-issue links, not text-only mentions",
+		"sub_issue_write",
+		"parent_issue_number #7",
+		"gh-app-token gh api repos/acme/widgets/issues/7/sub_issues --input",
+		"a plain gh issue create leaves the parent without a sub-issue link (no has_children)",
 		// No duplicates.
 		"check existing open issues first",
 		// Small + independently testable + own acceptance criteria + subset-test rule.
@@ -471,12 +482,23 @@ func TestBuildPromptSplitFirst(t *testing.T) {
 		// Linked from the parent: checklist in body or comment.
 		"Link from the parent",
 		"a checklist in the parent body or a comment listing every sub-issue",
-		// Parent end state after a split.
-		"close the parent with a comment listing the sub-issues",
-		"its purpose is fulfilled by the split; the children are the trackable work",
+		// Verify the parent shows the children before finishing.
+		"Verify the parent shows the children before finishing",
+		"the parent state must read has_children: true",
+		"must return the number of sub-issues filed",
+		"a split without real sub-issue links is not a split (the #590 defect)",
+		// Completeness check: every task/promise mapped or explicitly deferred.
+		"map every task in the parent body and every promised follow-up",
+		"record an explicit deferral in the parent link comment",
+		"orphaned promises, filed nowhere and deferred by nobody",
+		// Parent end state after a split — the parent stays open.
+		"the parent stays open; never close it",
+		"is the tracker for its children and closes only after its children close",
+		"a later call, never the splitting session's",
+		"closing a parent whose children are still open is a bug, not a completion",
 		"Remove q-working",
 		"do NOT apply q-done",
-		"no pull request is opened on the parent for a split",
+		"pull request is opened on the parent for a split",
 		"do not check off parent acceptance-criteria boxes in the splitting session",
 		// V1 prompt-level, no drainer change; drainer no-PR note honest; V2.
 		"V1 is prompt-level with no drainer change",

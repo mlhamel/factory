@@ -47,13 +47,23 @@ of a sub-issue:
 
 1. **No duplicates.** Search the open issues first; link an existing
    issue instead of re-filing it (the queue's anti-spam rule).
-2. **Create each sub-issue in the same repo from the agent-task
-   template** (`.github/ISSUE_TEMPLATE/agent-task.md`, installed by
-   `factory queue setup`; Context, Task, Acceptance criteria,
-   Constraints, Out of scope):
-   `gh-app-token gh issue create --repo OWNER/NAME --label needs-triage
---title … --body-file …`. Bodies are staged in files, never shell
-   command substitution.
+2. **Create each sub-issue as a real GitHub sub-issue, attached to the
+   parent in the same operation** — real sub-issue links, not
+   text-only mentions: with the session's GitHub MCP connector, create
+   each one with the connector's `sub_issue_write` passing
+   `parent_issue_number` #N so the attach happens at creation;
+   otherwise use the REST sub-issues endpoint — stage the payload in
+   a file (a JSON object: title, body, labels: [`needs-triage`]) and
+   run
+   `gh-app-token gh api repos/OWNER/NAME/issues/N/sub_issues --input <file>`.
+   Either path ends with #N attached as the parent; a plain
+   `gh issue create` leaves the parent without a sub-issue link (no
+   `has_children`) — the #590 defect, not a split. Same repo, from the
+   agent-task template (`.github/ISSUE_TEMPLATE/agent-task.md`,
+   installed by `factory queue setup`; Context, Task, Acceptance
+   criteria, Constraints, Out of scope); bodies are staged in files,
+   never shell command substitution that silently drops trailing
+   newlines.
 3. **Each sub-issue is small and independently testable**: one concern;
    its own acceptance criteria checkable on its own; merged alone it
    keeps everything green; and its acceptance criteria **include the
@@ -78,33 +88,47 @@ of a sub-issue:
 6. **Link from the parent**: after creating all sub-issues, a checklist
    in the parent body or a comment lists every sub-issue (number +
    title + `blocked by #N` edges).
+7. **Verify the parent shows the children before finishing.** With the
+   connector, the parent state must read `has_children: true`; with
+   REST, re-read the parent —
+   `gh-app-token gh api repos/OWNER/NAME/issues/N/sub_issues --jq 'length'`
+   must return the number of sub-issues filed. A zero count, or fewer
+   than filed, means the attach failed: fix it before ending the
+   session — a split without real sub-issue links is not a split (the
+   #590 defect).
+8. **Completeness check.** Before ending the session, map every task
+   in the parent body and every promised follow-up (a separate issue,
+   a follow-up, a next step elsewhere) to a sub-issue number, or
+   record an explicit deferral in the parent link comment — naming
+   the item and why it is deferred. A task or promise with neither a
+   child nor a deferral means the split is not done: file the missing
+   child or defer it deliberately — orphaned promises, filed nowhere
+   and deferred by nobody, are the #587 defect this check exists to
+   prevent.
 
 ## Parent end state after a split
 
-The session **closes the parent with a comment listing the
-sub-issues** (numbers + titles + dependency edges): the parent's
-purpose is fulfilled by the split; the children are the trackable
-work. It removes `agent-working`, does **not** apply `agent-done`
-(no PR exists for the parent), does **not** re-queue it, and opens
-**no pull request on the parent** (no `Closes #N`), and **parent
-acceptance-criteria boxes are not checked off** in the splitting
-session — nothing was implemented here; the sub-issues carry the
-verifiable criteria.
+The session **leaves the parent open — it never closes the
+parent**. The parent is the tracker for its children and closes only
+after its children close — a later call, never the splitting
+session's; closing a parent whose children are still open is a bug,
+not a completion (the #590 defect). It removes `agent-working`, does
+**not** apply `agent-done` (no PR exists for the parent), does **not**
+re-queue it, and opens **no pull request on the parent** (no
+`Closes #N`), and **parent acceptance-criteria boxes are not checked
+off** in the splitting session — nothing was implemented here; the
+sub-issues carry the verifiable criteria. The open parent is not
+re-picked: `agent-ready` was removed at claim, and pickup requires
+open + `agent-ready`.
 
 **Known V1 limitation (no drainer change).** The stage-2 drainer
 (`internal/queue/run.go`, `runDrainTask`) applies `needs-human` when a
 session finishes without an open PR whose body contains `Closes #N`;
 it cannot tell a split from an unfinished session. Under the drainer a
-split session may therefore also get `needs-human` on the parent. The
-closed parent is not re-picked (it is not open + `agent-ready`), and
-triage can clear the label; drainer awareness of splits is V2. The
-splitting session itself follows the prompt contract and applies
-nothing beyond removing `agent-working`.
-
-**Alternative end state**, if the close-parent recommendation does not
-hold in practice: **leave the parent open for Mathieu (triage) to
-close** once the sub-issues are ordered. The recommendation is to
-close; the alternative is noted in the PR for this feature.
+split session may therefore also get `needs-human` on the parent.
+Triage can clear the label on the open parent; drainer awareness of
+splits is V2. The splitting session itself follows the prompt
+contract and applies nothing beyond removing `agent-working`.
 
 ## Coordination
 
@@ -184,7 +208,7 @@ V1 adds no drainer code. Known gaps, as candidate V2 work:
 
 - **drainer no-PR check**: skip the "no open PR with Closes #N" →
   `needs-human` verdict for split sessions, and/or clear `needs-human`
-  on a closed parent (the known limitation above).
+  on an open parent (the known limitation above).
 - **dependency awareness**: skip a sub-issue whose `blocked by #N`
   siblings aren't done, or order sub-issues automatically instead of
   relying on triage ordering (explicitly out of scope in V1).
@@ -197,9 +221,9 @@ V1 adds no drainer code. Known gaps, as candidate V2 work:
 ## Verification
 
 - `go test ./internal/queue` — `TestBuildPromptGolden` (byte-exact
-  golden) + `TestBuildPromptSplitFirst` (criteria, ordering,
-  template, label, dependency, parent-end-state and honesty strings;
-  no unresolved placeholders).
+  golden) + `TestBuildPromptSplitFirst` (criteria, ordering, template,
+  sub-issue attach, verify, completeness, label, dependency,
+  parent-end-state and honesty strings; no unresolved placeholders).
 - `make test`, `make lint` (gofmt + go vet + the rename-residue lint,
   which fails on stale pre-rename `queue-drain` names — keep issue text
   on the current names), prettier on touched files, shell + node suites.

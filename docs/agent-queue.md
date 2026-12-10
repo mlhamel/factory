@@ -426,11 +426,15 @@ when the session fails, times out, or finishes without a PR. Install
 and operate: `docs/queue-drainer.md`.
 
 A session that **splits** a large issue (see "Splitting large issues"
-above and `docs/issue-splitting.md`) opens no PR on the parent: it
-closes the parent with a comment listing the sub-issues. V1 is
-prompt-level with no drainer change, so the no-PR check above can
-still label a split parent `needs-human`; the closed parent is not
-re-picked and triage can clear the label.
+above and `docs/issue-splitting.md`) opens no PR on the parent and
+never closes it: it files real sub-issues attached to the parent in
+the same operation (connector `sub_issue_write` or the REST
+sub-issues endpoint), verifies the parent shows them (`has_children`,
+sub-issue count), and leaves the parent open — it is the tracker for
+its children and closes only after they close. V1 is prompt-level
+with no drainer change, so the no-PR check above can still label a
+split parent `needs-human`; the open parent is not re-picked and
+triage can clear the label.
 
 Every queue verdict names its target: each `factory queue <verb>`
 output opens with the resolved repo and checkout —
