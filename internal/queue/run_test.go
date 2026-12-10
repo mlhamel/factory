@@ -1706,3 +1706,589 @@ func TestRunTargetedRunsUnderBusyLock(t *testing.T) {
 		t.Fatalf("want issue #42 claimed, gh log:\n%s", ghLog)
 	}
 }
+
+// --- docker sandbox mode (QUEUE_SANDBOX=docker, #613) ----------------------
+//
+// Fork-level contract tests against a recording script stub: identical
+// transcript naming, stamp parse, env contract, exit-code relay and
+// prompt plumbing as the host path — plus real-script dry-run/real
+// runs against a docker stub so the suite never needs Docker.
+
+const dockerStubScriptBody = `{
+echo "argv $1"
+echo "argv $2"
+echo "argv $3"
+echo "argv $4"
+echo "prompt $(cat "$3")"
+echo "env stamp=${QUEUE_DOCKER_STAMP-}"
+echo "env logname=${QUEUE_DOCKER_LOG_NAME-}"
+echo "env logdir=${QUEUE_LOG_DIR-}"
+echo "env worktree=${QUEUE_WORKTREE_DIR-}"
+echo "env repo=${QUEUE_REPO-}"
+echo "env repodir=${QUEUE_REPO_DIR-}"
+echo "env secs=${QUEUE_TIMEOUT_SECONDS-}"
+echo "env model=${QUEUE_MODEL-}"
+} >> "$STUB_DOCKER_SESSION_LOG"
+sleep "${STUB_DOCKER_SLEEP:-0}"
+exit "${STUB_DOCKER_EXIT:-0}"`
+
+func dockerStubScript(t *testing.T, dir string) string {
+	t.Helper()
+	path := filepath.Join(dir, "stub-session-run.sh")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+dockerStubScriptBody), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func dockerEnv(t *testing.T, base string) *Env {
+	t.Helper()
+	return &Env{
+		Sandbox:     "docker",
+		Repo:        "mlhamel/factory",
+		RepoDir:     base,
+		WorktreeDir: filepath.Join(base, "worktrees"),
+	}
+}
+
+func TestSessionRunDockerRejectsUnstampedLogName(t *testing.T) {
+	stubPath(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	pinXdgEmpty(t)
+	t.Setenv("STUB_DOCKER_SESSION_LOG", filepath.Join(home, "stub.log"))
+	t.Setenv("QUEUE_DOCKER_SCRIPT", dockerStubScript(t, home))
+
+	code, _, err := SessionRun(dockerEnv(t, home), home, filepath.Join(home, "session.log"), "", "hi", 61, nil)
+	if code != 0 || err == nil {
+		t.Fatalf("session.log must fail the docker naming contract, got (%d, %v)", code, err)
+	}
+	var de DieError
+	if !errors.As(err, &de) {
+		t.Fatalf("want a DieError, got: %v", err)
+	}
+	if !strings.Contains(err.Error(), `requires a transcript named issue-<n>-<dashed-stamp>`) {
+		t.Fatalf("want the naming-contract hint, got: %q", err.Error())
+	}
+	if _, statErr := os.Stat(home + "/stub.log"); !os.IsNotExist(statErr) {
+		t.Fatalf("the script must never fork against a non-conformant transcript: %v", statErr)
+	}
+}
+
+func TestSessionRunDockerPassesContractToScript(t *testing.T) {
+	stubPath(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	pinXdgEmpty(t)
+	t.Setenv("STUB_DOCKER_SESSION_LOG", filepath.Join(home, "stub.log"))
+	t.Setenv("QUEUE_DOCKER_SCRIPT", dockerStubScript(t, home))
+	t.Setenv("STUB_DOCKER_EXIT", "7")
+
+	e := dockerEnv(t, home)
+	// the review kind rides in the log basename; the Go side parses n +
+	// stamp from it and hands the full name back to the script
+	logFile := filepath.Join(home, "issue-42-20261210-114905-review.log")
+	code, usage, err := SessionRun(e, home, logFile, "", "make it so", 61, nil)
+	if err != nil || code != 7 {
+		t.Fatalf("the script's exit code must relay verbatim, got (%d, %v)", code, err)
+	}
+	if usage != (sessionUsage{}) {
+		t.Fatalf("the stub writes no transcript, want zero usage, got %+v", usage)
+	}
+	log, logErr := envLog(t, "STUB_DOCKER_SESSION_LOG")
+	if logErr != nil {
+		t.Fatal(logErr)
+	}
+	for _, want := range []string{
+		"argv 42",
+		"argv --prompt-file",
+		"env stamp=20261210-114905",
+		"env logname=issue-42-20261210-114905-review.log",
+		"env logdir=" + home,
+		"env worktree=" + home + "/worktrees",
+		"env repo=mlhamel/factory",
+		"env repodir=" + home,
+		"env secs=61",
+		"prompt make it so",
+	} {
+		if !strings.Contains(log, want) {
+			t.Fatalf("missing %q in the script contract:\n%s", want, log)
+		}
+	}
+	// the stub echoes the whole prompt file: the content must appear
+	// exactly once, never concatenated to itself
+	if got := strings.Count(log, "make it so"); got != 1 {
+		t.Fatalf("the prompt must be written to the temp file exactly once, got %d copies:\n%s", got, log)
+	}
+	if strings.Contains(log, "argv --dry-run") {
+		t.Fatalf("no --dry-run flag may leak into a real run:\n%s", log)
+	}
+	if !strings.Contains(log, "env model=\n") {
+		t.Fatalf("no model may pass while e.Model is empty:\n%s", log)
+	}
+	// the prompt rides a 0600 temp file that must not outlive the run:
+	// pull the path back out of the recorded argv
+	lines := strings.Split(strings.TrimSpace(log), "\n")
+	promptPath := strings.TrimPrefix(lines[2], "argv ")
+	if _, statErr := os.Stat(promptPath); !os.IsNotExist(statErr) {
+		t.Fatalf("the prompt temp file must be removed after the run: %v", statErr)
+	}
+}
+
+func TestSessionRunDockerForwardsDryRunFlag(t *testing.T) {
+	stubPath(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	pinXdgEmpty(t)
+	t.Setenv("STUB_DOCKER_SESSION_LOG", filepath.Join(home, "stub.log"))
+	t.Setenv("QUEUE_DOCKER_SCRIPT", dockerStubScript(t, home))
+	t.Setenv("QUEUE_DOCKER_DRY_RUN", "1")
+
+	logFile := filepath.Join(home, "issue-42-20261210-114905.log")
+	code, _, err := SessionRun(dockerEnv(t, home), home, logFile, "", "make it so", 61, nil)
+	if err != nil || code != 0 {
+		t.Fatalf("a dry-run stub exits 0, got (%d, %v)", code, err)
+	}
+	log, logErr := envLog(t, "STUB_DOCKER_SESSION_LOG")
+	if logErr != nil {
+		t.Fatal(logErr)
+	}
+	if !strings.Contains(log, "argv --dry-run") {
+		t.Fatalf("QUEUE_DOCKER_DRY_RUN must forward --dry-run:\n%s", log)
+	}
+}
+
+func TestSessionRunDockerModelKnobRawAndResolved(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		apiKey    string
+		wantModel string
+	}{
+		{"no-ollama-key-passes-raw", "", "ollama/glm-5.3-flash:cloud"},
+		{"ollama-key-resolves-cloud-suffix", "fixture-key", "ollama/glm-5.3-flash"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stubPath(t)
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			pinXdgEmpty(t)
+			t.Setenv("STUB_DOCKER_SESSION_LOG", filepath.Join(home, "stub.log"))
+			t.Setenv("QUEUE_DOCKER_SCRIPT", dockerStubScript(t, home))
+			t.Setenv("OLLAMA_API_KEY", tc.apiKey)
+			e := dockerEnv(t, home)
+			e.Model = "ollama/glm-5.3-flash:cloud"
+
+			logFile := filepath.Join(home, "issue-42-20261210-114905.log")
+			code, _, err := SessionRun(e, home, logFile, "", "make it so", 61, nil)
+			if err != nil || code != 0 {
+				t.Fatalf("want exit 0, got (%d, %v)", code, err)
+			}
+			log, logErr := envLog(t, "STUB_DOCKER_SESSION_LOG")
+			if logErr != nil {
+				t.Fatal(logErr)
+			}
+			want := fmt.Sprintf("env model=%s\n", tc.wantModel)
+			if !strings.Contains(log, want) {
+				t.Fatalf("want %q on QUEUE_MODEL, got:\n%s", want, log)
+			}
+		})
+	}
+}
+
+func TestSessionRunDockerDieOnBadScripts(t *testing.T) {
+	stubPath(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	pinXdgEmpty(t)
+	t.Setenv("STUB_DOCKER_SESSION_LOG", filepath.Join(home, "stub.log"))
+	e := dockerEnv(t, home)
+	logFile := filepath.Join(home, "issue-42-20261210-114905.log")
+
+	t.Setenv("QUEUE_DOCKER_SCRIPT", "/fixtures-613-no-such-dir/session-run.sh")
+	_, _, err := SessionRun(e, home, logFile, "", "hi", 61, nil)
+	if err == nil || !strings.Contains(err.Error(), "missing or not executable") {
+		t.Fatalf("an absent override script must die at entry, got: %v", err)
+	}
+	if _, statErr := os.Stat(home + "/stub.log"); !os.IsNotExist(statErr) {
+		t.Fatalf("nothing may fork on a bad script: %v", statErr)
+	}
+
+	nonExec := filepath.Join(home, "non-exec.sh")
+	if err := os.WriteFile(nonExec, []byte("#!/bin/sh\nexit 0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("QUEUE_DOCKER_SCRIPT", nonExec)
+	_, _, err = SessionRun(e, home, logFile, "", "hi", 61, nil)
+	if err == nil || !strings.Contains(err.Error(), "missing or not executable") {
+		t.Fatalf("a non-executable override script must die at entry, got: %v", err)
+	}
+
+	// default resolution walks <RepoDir>/docker/session-run.sh: absent
+	// there, the die names the default, and nothing forks
+	t.Setenv("QUEUE_DOCKER_SCRIPT", "")
+	_, _, err = SessionRun(e, home, logFile, "", "hi", 61, nil)
+	if err == nil || !strings.Contains(err.Error(),
+		"requires an executable "+filepath.Join(home, "docker", "session-run.sh")) {
+		t.Fatalf("a missing default script must die naming the default, got: %v", err)
+	}
+	if _, statErr := os.Stat(home + "/stub.log"); !os.IsNotExist(statErr) {
+		t.Fatalf("nothing may fork on a missing default script: %v", statErr)
+	}
+}
+
+func TestSessionRunDockerInvalidSandboxDiesBeforeFork(t *testing.T) {
+	pathDir := stubPath(t)
+	stubOpencode(t, pathDir)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	pinXdgEmpty(t)
+	t.Setenv("STUB_DOCKER_SESSION_LOG", filepath.Join(home, "stub.log"))
+	t.Setenv("QUEUE_DOCKER_SCRIPT", dockerStubScript(t, home))
+	t.Setenv("STUB_OPENCODE_LOG", filepath.Join(home, "opencode.log"))
+
+	e := dockerEnv(t, home)
+	e.Sandbox = "podman"
+	code, _, err := SessionRun(e, home, filepath.Join(home, "issue-42-20261210-114905.log"), "", "hi", 61, nil)
+	if code != 0 || err == nil {
+		t.Fatalf("an unknown sandbox must die at entry, got (%d, %v)", code, err)
+	}
+	if !strings.Contains(err.Error(), `QUEUE_SANDBOX="podman" is not supported`) {
+		t.Fatalf("want the unsupported-knob die, got: %v", err)
+	}
+	if _, statErr := os.Stat(home + "/stub.log"); !os.IsNotExist(statErr) {
+		t.Fatalf("no script may fork on a bad knob: %v", statErr)
+	}
+	if _, statErr := os.Stat(home + "/opencode.log"); !os.IsNotExist(statErr) {
+		t.Fatalf("the host path must never fork on a docker-mode knob, opencode ran: %v", statErr)
+	}
+}
+
+func TestSessionRunDockerRelaysTimeoutAs124(t *testing.T) {
+	stubPath(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	pinXdgEmpty(t)
+	t.Setenv("STUB_DOCKER_SESSION_LOG", filepath.Join(home, "stub.log"))
+	t.Setenv("QUEUE_DOCKER_SCRIPT", dockerStubScript(t, home))
+	// the stub sleeps past the drainer ctx — stubPath symlinks the real
+	// sleep, STUB_DOCKER_SLEEP drives it
+	t.Setenv("STUB_DOCKER_SLEEP", "3")
+
+	code, _, err := SessionRun(dockerEnv(t, home), home,
+		filepath.Join(home, "issue-42-20261210-114905.log"), "", "hi", 1, nil)
+	if err != nil {
+		t.Fatalf("a timeout is an exit code, not an error: %v", err)
+	}
+	if code != 124 {
+		t.Fatalf("the drainer timeout must surface as 124 like the host path, got %d", code)
+	}
+}
+
+func TestSessionRunDockerAppendsNonExitFailureToTranscript(t *testing.T) {
+	stubPath(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	pinXdgEmpty(t)
+	// a script whose interpreter does not exist gives exec a non-exit
+	// error: the failure must land on the transcript for the upstream
+	// tail -n 20, not vanish
+	broken := filepath.Join(home, "broken-session-run.sh")
+	if err := os.WriteFile(broken, []byte("#/opencode-no-such-interpreter-613/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STUB_DOCKER_SESSION_LOG", filepath.Join(home, "stub.log"))
+	t.Setenv("QUEUE_DOCKER_SCRIPT", broken)
+
+	code, _, err := SessionRun(dockerEnv(t, home), home,
+		filepath.Join(home, "issue-42-20261210-114905.log"), "", "hi", 61, nil)
+	if err != nil {
+		t.Fatalf("an exec failure relays as an exit code, not an error: %v", err)
+	}
+	if code != 127 {
+		t.Fatalf("want the exec-failure exit code 127, got %d", code)
+	}
+	data, readErr := os.ReadFile(filepath.Join(home, "issue-42-20261210-114905.log"))
+	if readErr != nil || !strings.Contains(string(data), "docker session: failed to run command") {
+		t.Fatalf("the transcript must carry the fork failure (read %v):\n%s", readErr, data)
+	}
+}
+
+func TestClaimDrainTasksDiesOnUnsupportedSandbox(t *testing.T) {
+	pathDir, _ := drainSetup(t)
+	e := drainEnv(t, pathDir)
+	e.Sandbox = "podman"
+
+	tasks, err := claimDrainTasks(e, "mlhamel/factory", func(string) {})
+	if err == nil || len(tasks) != 0 {
+		t.Fatalf("a claim pass with a bad sandbox must die before claiming, got (%d tasks, %v)", len(tasks), err)
+	}
+	var de DieError
+	if !errors.As(err, &de) || !strings.Contains(err.Error(), `QUEUE_SANDBOX="podman" is not supported`) {
+		t.Fatalf("want the unsupported-knob die at claim time, got: %v", err)
+	}
+}
+
+func TestPrepareLaunchDiesOnUnsupportedSandbox(t *testing.T) {
+	pathDir, _ := drainSetup(t)
+	e := drainEnv(t, pathDir)
+	e.Sandbox = "podman"
+
+	_, out, err := prepareLaunch(e, "mlhamel/factory", "42", "review", func(head, closing string) string { return "" }, nil, os.Getenv("HOME"))
+	if err == nil {
+		t.Fatalf("a signal launch with a bad sandbox must die before the watermark, got out %q", out)
+	}
+	if len([]rune(out+"")) > 0 && strings.Contains(out, "issue comment") {
+		t.Fatalf("no launch side effects may run on a bad knob, got out:\n%s", out)
+	}
+	var de DieError
+	if !errors.As(err, &de) || !strings.Contains(err.Error(), `QUEUE_SANDBOX="podman" is not supported`) {
+		t.Fatalf("want the unsupported-knob die at launch time, got: %v", err)
+	}
+}
+
+// dockerRealSetup stages the REAL docker/session-run.sh (the repo's
+// working-tree copy, reachable via the package dir the test binary runs
+// in) against a recording docker stub — the fork-level contract without
+// a Docker daemon. The fixture repo satisfies the script's prereqs: a
+// .git checkout, an executable gh-app-token stub that mints and
+// records, and a 0600 key file passed as GITHUB_APP_KEY_FILE.
+func dockerRealSetup(t *testing.T) (*Env, string, string, string) {
+	t.Helper()
+	pathDir := stubPath(t)
+	t.Setenv("PATH", pathDir+string(os.PathListSeparator)+"/usr/bin")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	runDir := filepath.Join(home, "xdg-run")
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_RUNTIME_DIR", runDir)
+	base := filepath.Dir(pathDir)
+	t.Setenv("STUB_DOCKER_SESSION_LOG", filepath.Join(base, "docker-stub.log"))
+
+	script := filepath.Join(base, "real-session-run.sh")
+	if wd, err := os.Getwd(); err != nil {
+		t.Fatal(err)
+	} else if data, err := os.ReadFile(filepath.Join(wd, "..", "..", "docker", "session-run.sh")); err != nil {
+		t.Skipf("the repo docker/session-run.sh is not reachable from the test tree: %v", err)
+	} else if err := os.WriteFile(script, data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("QUEUE_DOCKER_SCRIPT", script)
+	if out, err := exec.Command("/usr/bin/git", "init", base).CombinedOutput(); err != nil {
+		t.Fatalf("git init fixture: %v\n%s", err, out)
+	}
+	bin := filepath.Join(base, "openhands", "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stubBin(t, bin, "gh-app-token",
+		`echo "ghapp $*" >> "$STUB_DOCKER_SESSION_LOG"`+"\n"+`echo "fixture-gh-app-token-0123456789"`)
+	stubBin(t, pathDir, "docker",
+		`{ printf 'docker'; for a in "$@"; do printf ' %s' "$a"; done; } >> "$STUB_DOCKER_SESSION_LOG"`+"\n"+`exit "${STUB_DOCKER_EXIT:-0}"`)
+	keyFile := filepath.Join(home, "github-app.pem")
+	if err := os.WriteFile(keyFile, []byte("fixture key body\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GITHUB_APP_KEY_FILE", keyFile)
+	t.Setenv("QUEUE_GH_APP_ID", "fixture-app-id-613")
+
+	return &Env{
+		Sandbox:     "docker",
+		Repo:        "mlhamel/factory",
+		RepoDir:     base,
+		WorktreeDir: filepath.Join(base, "worktrees"),
+	}, base, keyFile, runDir
+}
+
+func dockerStubLog(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile(os.Getenv("STUB_DOCKER_SESSION_LOG"))
+	if err != nil {
+		t.Fatalf("nothing invoked the docker/token stubs: %v", err)
+	}
+	return string(data)
+}
+
+// dockerTokens collects the argv the docker stub recorded — one
+// `docker <args>` line per session run, whitespace-split. The raw line
+// carries the un-%q'd docker_args, so exact-argument assertions belong
+// here on tokens, not on the log string.
+func dockerTokens(t *testing.T) []string {
+	t.Helper()
+	var tokens []string
+	for _, rec := range strings.Split(dockerStubLog(t), "\n") {
+		if strings.HasPrefix(rec, "docker ") {
+			tokens = append(tokens, strings.Fields(rec)...)
+		}
+	}
+	if tokens == nil {
+		t.Fatalf("no docker invocation recorded:\n%s", dockerStubLog(t))
+	}
+	return tokens
+}
+
+func checkTokens(t *testing.T, tokens []string, want []string) {
+	t.Helper()
+	for _, w := range want {
+		found := false
+		for _, tok := range tokens {
+			if tok == w {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("missing token %q in the docker args:\n%v", w, tokens)
+		}
+	}
+}
+
+func TestSessionRunDockerRealScriptDryRun(t *testing.T) {
+	e, base, keyFile, runDir := dockerRealSetup(t)
+	t.Setenv("QUEUE_DOCKER_DRY_RUN", "1")
+
+	var out bytes.Buffer
+	logFile := filepath.Join(base, "logs", "issue-42-20261210-114905.log")
+	code, usage, err := SessionRun(e, base, logFile, "", "the docker dry prompt!!", 61, &out)
+	if err != nil || code != 0 {
+		t.Fatalf("a dry run against the real script exits 0, got (%d, %v)\n%s", code, err, out.String())
+	}
+	if usage != (sessionUsage{}) {
+		t.Fatalf("a dry-run transcript stays empty, got %+v", usage)
+	}
+	got := out.String()
+	for _, want := range []string{
+		"queue-docker: dry-run — gh token NOT minted",
+		"bash -c: ",
+		// the inner command prints bash %q-quoted, where whitespace
+		// comes back as backslash-escaped sequences — match the
+		// escaped runs, never a raw spaced phrase
+		"opencode\\ run\\ --standalone\\ --auto\\ --archived\\ --format\\ json",
+		"GITHUB_APP_ID=\\<redacted\\>",
+		"-e SESSION_TIMEOUT=61",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q in dry-run output:\n%s", want, got)
+		}
+	}
+	for _, leak := range []string{"fixture-app-id-613", "the docker dry prompt!!", "fixture-gh-app-token-0123456789"} {
+		if strings.Contains(got, leak) {
+			t.Fatalf("redaction leak %q in dry-run output:\n%s", leak, got)
+		}
+	}
+	wantPrompt := fmt.Sprintf(`PROMPT=\<redacted\ len=%d\>`, len("the docker dry prompt!!"))
+	if !strings.Contains(got, wantPrompt) {
+		t.Fatalf("want the redacted prompt length, got:\n%s", got)
+	}
+	if !strings.Contains(got, keyFile+":/secrets/github-app.pem:ro") {
+		t.Fatalf("the key file must mount ro for the container:\n%s", got)
+	}
+	if !strings.Contains(got, "--name factory-queue-42-20261210-114905") {
+		t.Fatalf("the container name must carry the drainer stamp:\n%s", got)
+	}
+	// docker never ran: the stub log only gets a node when the stub fires
+	if _, statErr := os.Stat(os.Getenv("STUB_DOCKER_SESSION_LOG")); !os.IsNotExist(statErr) {
+		t.Fatalf("a dry run must not invoke docker: %v", statErr)
+	}
+	// the transcript is pre-created before the dry-run print, at the
+	// exact logFile the Go side hands over
+	data, readErr := os.ReadFile(logFile)
+	if readErr != nil || len(data) != 0 {
+		t.Fatalf("the transcript must be pre-created empty (read: %v): %q", readErr, data)
+	}
+	ents, _ := os.ReadDir(runDir)
+	if len(ents) != 0 {
+		t.Fatalf("the EXIT trap must clear the dry-run placeholder, xdg-run holds %v", ents)
+	}
+}
+
+func TestSessionRunDockerRealScriptRealRun(t *testing.T) {
+	e, base, keyFile, runDir := dockerRealSetup(t)
+
+	var out bytes.Buffer
+	logFile := filepath.Join(base, "logs", "issue-42-20261210-114905.log")
+	code, usage, err := SessionRun(e, base, logFile, "", "the real prompt", 61, &out)
+	if err != nil || code != 0 {
+		t.Fatalf("a real run against the docker stub exits 0, got (%d, %v)\n%s", code, err, out.String())
+	}
+	if usage != (sessionUsage{}) {
+		t.Fatalf("the stub writes no transcript, want zero usage, got %+v", usage)
+	}
+	if !strings.Contains(out.String(), "session exited rc=0") {
+		t.Fatalf("the script must report the container exit, got:\n%s", out.String())
+	}
+	log := dockerStubLog(t)
+	for _, want := range []string{
+		"ghapp token --repo mlhamel/factory",
+		"--rm",
+		"--name factory-queue-42-20261210-114905",
+		"--network bridge",
+		"--cpus 4",
+		"--memory 8g",
+		"--cap-drop ALL",
+		"--read-only",
+		"-v " + base + "/worktrees/docker-42-20261210-114905:/workspace",
+		"-v " + keyFile + ":/secrets/github-app.pem:ro",
+		"-e GITHUB_APP_ID=fixture-app-id-613",
+		"-e GITHUB_APP_KEY_FILE=/secrets/github-app.pem",
+		"-e TITLE=queue #42 (docker proto)",
+		"-e MODEL=ollama/glm-5.3-flash:cloud",
+		"-e SESSION_TIMEOUT=61",
+		"-w /workspace",
+		"bash",
+	} {
+		if !strings.Contains(log, want) {
+			t.Fatalf("missing %q in the docker argv:\n%s", want, log)
+		}
+	}
+	tokenList := dockerTokens(t)
+	checkTokens(t, tokenList, []string{
+		"--security-opt", "no-new-privileges",
+		"--add-host", "host.docker.internal:host-gateway",
+		"--tmpfs", "/tmp:rw,exec,size=2g,mode=1777",
+	})
+	if !strings.Contains(log, logFile+":/logs/session.log") {
+		t.Fatalf("the transcript must mount at the Go-side logFile:\n%s", log)
+	}
+	if !strings.Contains(log, "--format json --title") {
+		t.Fatalf("the container opencode run parses --format json:\n%s", log)
+	}
+	if !strings.Contains(log, "factory-queue-factory:2.4.5") {
+		t.Fatalf("the pinned prototype image must ride the run:\n%s", log)
+	}
+	// the minted token file and the salvage clone's leftovers: the EXIT
+	// trap must have cleared the token file, the session dir is kept
+	ents, _ := os.ReadDir(runDir)
+	if len(ents) != 0 {
+		t.Fatalf("the EXIT trap must clear the minted token file, xdg-run holds %v", ents)
+	}
+	if _, statErr := os.Stat(filepath.Join(base, "worktrees", "docker-42-20261210-114905")); statErr != nil {
+		t.Fatalf("the session clone stays behind for salvage: %v", statErr)
+	}
+	if _, readErr := os.ReadFile(logFile); readErr != nil {
+		t.Fatalf("the transcript must exist after the run: %v", readErr)
+	}
+}
+
+func TestSessionRunDockerRealScriptRelaysContainerExit(t *testing.T) {
+	e, base, _, runDir := dockerRealSetup(t)
+	t.Setenv("STUB_DOCKER_EXIT", "7")
+
+	var out bytes.Buffer
+	logFile := filepath.Join(base, "logs", "issue-42-20261210-114905.log")
+	code, _, err := SessionRun(e, base, logFile, "", "the real prompt", 61, &out)
+	if err != nil {
+		t.Fatalf("a container failure relays as an exit code, not an error: %v", err)
+	}
+	if code != 7 {
+		t.Fatalf("the container exit code must reach the drainer verbatim (rc 7), got %d", code)
+	}
+	if !strings.Contains(out.String(), "session exited rc=7") {
+		t.Fatalf("the script must report the container exit, got:\n%s", out.String())
+	}
+	ents, _ := os.ReadDir(runDir)
+	if len(ents) != 0 {
+		t.Fatalf("the EXIT trap must clear the token file even on failure, xdg-run holds %v", ents)
+	}
+}

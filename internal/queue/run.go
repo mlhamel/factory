@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -344,6 +345,12 @@ func claimDrainTasks(e *Env, repo string, say func(string)) ([]*drainTask, error
 	// exist. SessionRun still ensures right before exec.
 	if err := ensureOpenCodeDirs(e); err != nil {
 		return nil, DieError{msg: err.Error()}
+	}
+	// Same pre-claim discipline for the sandbox knob: an unsupported
+	// QUEUE_SANDBOX dies before any issue is claimed, and SessionRun
+	// validates again right before exec.
+	if err := sandboxValidate(e.Sandbox); err != nil {
+		return nil, err
 	}
 	taker := &slotTaker{e: e, max: e.effectiveMaxParallel(), busy: map[int]bool{}}
 	var tasks []*drainTask
@@ -814,6 +821,157 @@ func extractSessionUsage(transcriptPath string) sessionUsage {
 	return sessionUsage{tokensIn: tokIn, tokensOut: tokOut}
 }
 
+// queueLogFileRe matches the transcripts the passes name by
+// construction: `issue-<n>-<stamp>.log` from claimDrainTasks and the
+// `issue-<n>-<stamp>-<kind>.log` variants the review pass writes, both
+// stamped with the drainer's dashed format. Sandbox mode re-mounts the
+// container transcript at exactly that file; anything else dies rather
+// than guessing where the transcript lands.
+var queueLogFileRe = regexp.MustCompile(`^issue-(\d+)-(\d{8}-\d{6})(?:-\w+)?\.log$`)
+
+// sandboxValidate accepts the QUEUE_SANDBOX knob values. Empty keeps the
+// host opencode path identical to the pre-knob behavior; "docker" routes
+// sessions through docker/session-run.sh. An unknown value dies at
+// entry so a typo cannot silently fall back to the host path.
+func sandboxValidate(v string) error {
+	switch v {
+	case "", "docker":
+		return nil
+	default:
+		return DieError{msg: fmt.Sprintf("queue: QUEUE_SANDBOX=%q is not supported (want empty or \"docker\")", v)}
+	}
+}
+
+// sandboxDockerScript resolves the session-run script sandbox mode
+// executes: QUEUE_DOCKER_SCRIPT wins, else <RepoDir>/docker/session-run.sh.
+// A missing or non-executable script dies before any session runs.
+func sandboxDockerScript(e *Env) (string, error) {
+	if v := os.Getenv("QUEUE_DOCKER_SCRIPT"); v != "" {
+		info, err := os.Stat(v)
+		if err != nil || info.IsDir() || info.Mode()&0o111 == 0 {
+			return "", DieError{msg: fmt.Sprintf("queue: QUEUE_DOCKER_SCRIPT=%q is missing or not executable", v)}
+		}
+		return v, nil
+	}
+	p := filepath.Join(e.RepoDir, "docker", "session-run.sh")
+	info, err := os.Stat(p)
+	if err != nil || info.IsDir() || info.Mode()&0o111 == 0 {
+		return "", DieError{msg: fmt.Sprintf("queue: QUEUE_SANDBOX=docker requires an executable %s (override with QUEUE_DOCKER_SCRIPT)", p)}
+	}
+	return p, nil
+}
+
+// overrideEnv drops an inherited key from a command environment and
+// appends the override. exec keeps the last duplicate, so the drop is
+// what makes the override authoritative over a stray inherited QUEUE_*.
+func overrideEnv(env []string, key, val string) []string {
+	prefix := key + "="
+	out := env[:0:0]
+	for _, kv := range env {
+		if !strings.HasPrefix(kv, prefix) {
+			out = append(out, kv)
+		}
+	}
+	return append(out, key+"="+val)
+}
+
+// sessionRunDocker is the QUEUE_SANDBOX=docker fork of SessionRun: the
+// session runs through docker/session-run.sh, which binds the container
+// transcript at exactly logFile — the drain stamp and the log basename
+// are handed over via QUEUE_DOCKER_STAMP and QUEUE_DOCKER_LOG_NAME — so
+// the review loop, extractSessionUsage and uploadSessionLog see the same
+// artifact the host path writes. The prompt travels by --prompt-file
+// argv from a 0600 temp file removed after the run, never inline text
+// that would print into process lists. Exit codes match the host
+// contract: the container `timeout` fires first and the script relays
+// its 124; the drainer-side context with SIGTERM+WaitDelay stays for
+// parity with the host path and as the belt for a runaway docker run.
+// Script chatter (session dir, token mint, container lifecycle) goes to
+// stream, the same terminal surface it reaches on the host path.
+func sessionRunDocker(e *Env, dir, logFile, title, prompt string, secs int, stream io.Writer) (int, sessionUsage, error) {
+	base := filepath.Base(logFile)
+	parts := queueLogFileRe.FindStringSubmatch(base)
+	if parts == nil {
+		return 0, sessionUsage{}, DieError{msg: fmt.Sprintf("queue: QUEUE_SANDBOX=docker requires a transcript named issue-<n>-<dashed-stamp>[-<kind>].log, got %q", base)}
+	}
+	script, err := sandboxDockerScript(e)
+	if err != nil {
+		return 0, sessionUsage{}, err
+	}
+	promptFile, err := os.CreateTemp("", "queue-prompt-*.md")
+	if err != nil {
+		return 0, sessionUsage{}, DieError{msg: err.Error()}
+	}
+	defer os.Remove(promptFile.Name())
+	if _, err := promptFile.WriteString(prompt); err != nil {
+		promptFile.Close()
+		return 0, sessionUsage{}, DieError{msg: err.Error()}
+	}
+	if err := promptFile.Close(); err != nil {
+		return 0, sessionUsage{}, DieError{msg: err.Error()}
+	}
+	cmdEnv := os.Environ()
+	for _, kv := range [][2]string{
+		{"QUEUE_DOCKER_STAMP", parts[2]},
+		{"QUEUE_DOCKER_LOG_NAME", base},
+		{"QUEUE_LOG_DIR", filepath.Dir(logFile)},
+		{"QUEUE_WORKTREE_DIR", e.WorktreeDir},
+		{"QUEUE_REPO", e.Repo},
+		{"QUEUE_REPO_DIR", e.RepoDir},
+		{"QUEUE_TIMEOUT_SECONDS", strconv.Itoa(secs)},
+	} {
+		cmdEnv = overrideEnv(cmdEnv, kv[0], kv[1])
+	}
+	// Same model-name resolution the host path applies before "-m":
+	// the cloud config-content env does NOT propagate — the container
+	// never sees OPENCODE_CONFIG_CONTENT (it would leak the provider
+	// settings into docker inspect, against the secrets contract).
+	model := e.Model
+	if model != "" && os.Getenv("OLLAMA_API_KEY") != "" && strings.HasPrefix(model, "ollama/") {
+		model = resolveCloudModel(model)
+	}
+	if model != "" {
+		cmdEnv = overrideEnv(cmdEnv, "QUEUE_MODEL", model)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(secs)*time.Second)
+	defer cancel()
+	args := []string{parts[1], "--prompt-file", promptFile.Name()}
+	if os.Getenv("QUEUE_DOCKER_DRY_RUN") != "" {
+		args = append(args, "--dry-run")
+	}
+	cmd := exec.CommandContext(ctx, script, args...)
+	cmd.Dir = dir
+	cmd.Env = cmdEnv
+	cmd.Stdout = stream
+	cmd.Stderr = stream
+	cmd.Cancel = func() error {
+		return cmd.Process.Signal(syscall.SIGTERM)
+	}
+	cmd.WaitDelay = 10 * time.Second
+	runErr := cmd.Run()
+	if runErr != nil {
+		var exitErr *exec.ExitError
+		if !errors.As(runErr, &exitErr) {
+			// The transcript file may not exist at all when the script
+			// never started (missing docker, bad prerequisites) — leave
+			// the failure on logFile so the upstream `tail -n 20` of the
+			// transcript has something to show.
+			if logf, ferr := os.OpenFile(logFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); ferr == nil {
+				fmt.Fprintf(logf, "docker session: failed to run command %q: %v\n", script, runErr)
+				logf.Close()
+			}
+		}
+	}
+	usage := extractSessionUsage(logFile)
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return 124, usage, nil
+	}
+	if runErr == nil {
+		return 0, usage, nil
+	}
+	return exitCodeOf(runErr), usage, nil
+}
+
 // SessionRun launches one agent session with `opencode run` and waits
 // for it under the pass timeout. The session transcript (stdout+stderr)
 // always goes to logFile as --format-json events (one JSON object per
@@ -822,6 +980,12 @@ func extractSessionUsage(transcriptPath string) sessionUsage {
 // stream to the terminal. The returned usage is best-effort: the zero
 // value means the runner exposed no usable token counts.
 func SessionRun(e *Env, dir, logFile, title, prompt string, secs int, stream io.Writer) (int, sessionUsage, error) {
+	if err := sandboxValidate(e.Sandbox); err != nil {
+		return 0, sessionUsage{}, err
+	}
+	if e.Sandbox == "docker" {
+		return sessionRunDocker(e, dir, logFile, title, prompt, secs, stream)
+	}
 	if err := ensureOpenCodeDirs(e); err != nil {
 		return 0, sessionUsage{}, DieError{msg: err.Error()}
 	}

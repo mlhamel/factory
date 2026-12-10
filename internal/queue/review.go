@@ -615,6 +615,13 @@ func prepareReviewLaunch(e *Env, repo, n, entries string, advanceWM bool, dir st
 // succeeded, claims the signal's watermark so a failed checkout never
 // silently swallows the signal (it retries next pass).
 func prepareLaunch(e *Env, repo, n, kind string, prompt func(head, closing string) string, wm *launchWatermark, dir string) (*reviewTask, string, error) {
+	// Sandbox validation before the watermark claim and the label flip
+	// (#254 precedent): a bad QUEUE_SANDBOX must die here, loudly and
+	// without claiming, not orphan a claimed signal whose session can
+	// never start. SessionRun validates again right before exec.
+	if err := sandboxValidate(e.Sandbox); err != nil {
+		return nil, "", err
+	}
 	var b strings.Builder
 	head, err := prHeadBranch(e, repo, n)
 	if err != nil || head == "" {

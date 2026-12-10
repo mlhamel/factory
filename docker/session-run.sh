@@ -70,7 +70,7 @@ done
 [ -d "$repo_dir/.git" ] || { echo "repo checkout missing: $repo_dir" >&2; exit 3; }
 [ -x "$repo_dir/openhands/bin/gh-app-token" ] || { echo "gh-app-token missing in $repo_dir" >&2; exit 3; }
 
-stamp="$(date +%Y%m%d%H%M%S)"
+stamp="${QUEUE_DOCKER_STAMP:-$(date +%Y%m%d%H%M%S)}"
 dir="$worktree_dir/docker-$issue-$stamp"
 title="queue #$issue (docker proto)"
 
@@ -108,7 +108,7 @@ git -C "$dir" config user.name "$name"
 git -C "$dir" config user.email "$email"
 
 mkdir -p "$log_dir"
-logfile="$log_dir/issue-$issue-$stamp.log"
+logfile="$log_dir/${QUEUE_DOCKER_LOG_NAME:-issue-$issue-$stamp.log}"
 : > "$logfile"
 chmod 644 "$logfile"
 
@@ -201,7 +201,7 @@ echo "queue-docker: log $logfile"
 
 # single-quoted on purpose: the variables expand inside the container shell, not here
 # shellcheck disable=SC2016
-inner_cmd='export GH_TOKEN="$(cat /secrets/gh-token 2>/dev/null || true)"; exec timeout "${SESSION_TIMEOUT}s" opencode run --standalone --auto --archived --title "${TITLE}" -m "${MODEL}" -- "${PROMPT}" > /logs/session.log 2>&1'
+inner_cmd='export GH_TOKEN="$(cat /secrets/gh-token 2>/dev/null || true)"; exec timeout "${SESSION_TIMEOUT}s" opencode run --standalone --auto --archived --format json --title "${TITLE}" -m "${MODEL}" -- "${PROMPT}" > /logs/session.log 2>&1'
 
 if [ "$dry_run" = 1 ]; then
   printf 'docker run'
