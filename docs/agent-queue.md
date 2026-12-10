@@ -105,10 +105,17 @@ independently testable sub-issues from the agent-task template (each
 with its own acceptance criteria including the subset-test rule —
 targeted subset green locally, full suite green in CI), links them
 from the parent, records sibling dependencies as `blocked by #N`, and
-files them with `needs-triage` only. The parent is closed with a
-comment listing the sub-issues; triage then orders the sub-issues
-(blockers first) and labels them `agent-ready`. V1 is prompt-level
-(`internal/queue/prompt.go`); no drainer dependency awareness. See
+files them with `needs-triage` only. The parent stays open as the
+tracker with a comment listing the sub-issues (the #599 hardening);
+triage then orders the sub-issues (blockers first) and labels them
+`agent-ready`. V1 is prompt-level (`internal/queue/prompt.go`); no
+drainer dependency awareness. The hybrid edge case — the claimed
+issue or a hard dependency is already a parent of step sub-issues
+while still carrying the work spec in its own body (the #587 shape) —
+is restructured by the session itself instead of asked about: one
+work sub-issue takes the spec (counting toward the filing cap), the
+parent body becomes a pure tracker, blockers re-point, the
+restructure recorded in comments, labels untouched. See
 `docs/issue-splitting.md`.
 
 ## Pickup (stage 1, manual)

@@ -516,6 +516,59 @@ func TestBuildPromptSplitFirst(t *testing.T) {
 	}
 }
 
+func TestBuildPromptHybridRestructure(t *testing.T) {
+	env := &Env{Labels: Labels{Ready: "r-ready", Working: "q-working", Done: "q-done", NeedsHuman: "q-human", Triage: "zz-triage"}}
+	got := buildPrompt(env, "acme/widgets", "7", "the issue body", "20260102-150000")
+
+	parentEnd := strings.Index(got, "Parent end state after a split")
+	hybrid := strings.Index(got, "Hybrid shape — restructure it, never a sequencing question")
+	steps := strings.Index(got, "Create one new work sub-issue carrying the spec")
+	tracker := strings.Index(got, "Rewrite the parent body as a pure tracker")
+	repoint := strings.Index(got, "Re-point the blockers")
+	record := strings.Index(got, "Record the restructure")
+	claim := strings.Index(got, "Claim re-check")
+	if parentEnd < 0 || hybrid < 0 || steps < 0 || tracker < 0 || repoint < 0 || record < 0 || claim < 0 {
+		t.Fatalf("hybrid restructure rules missing (parent end %d, hybrid %d, steps %d, tracker %d, re-point %d, record %d, claim %d)", parentEnd, hybrid, steps, tracker, repoint, record, claim)
+	}
+	// The hybrid rule sits after the parent end state it hands off to and
+	// before the claim re-check; its four steps run in order.
+	if !(parentEnd < hybrid && hybrid < steps && steps < tracker && tracker < repoint && repoint < record && record < claim) {
+		t.Fatalf("hybrid rule must sit after the parent end state and run its steps in order, before the claim re-check (parent end %d, hybrid %d, steps %d, tracker %d, re-point %d, record %d, claim %d)", parentEnd, hybrid, steps, tracker, repoint, record, claim)
+	}
+
+	want := []string{
+		// The pre-flight routes the #597 avoidable stop here instead of asking.
+		"the restructure rule below resolves it without a question (the #597 avoidable stop)",
+		// The #587 shape: work spec in own body AND parent of step sub-issues.
+		"a work spec living in its own body AND a real parent of sub-issues that are steps/parts of that same work (the #587 shape; #611)",
+		"the reshape itself is the sequencing answer (steps in order, A: one sub-issue per step)",
+		// Inherited state moves with the spec; WIP is referenced, never moved or applied.
+		"plus the inherited state — the session history, the blocked status, and a reference to any salvaged WIP snapshot (never moved, never applied — referenced only)",
+		// One new issue, against the #455 filing cap.
+		"One new issue max, and it counts toward the filing cap of 2 below",
+		// Parent rewritten as a pure tracker: the spec exists in exactly one place.
+		"no work spec left in the parent's body; after the move the spec exists in exactly one place",
+		// Labels stay with the human.
+		"Leave labels untouched — the human moves them",
+		// Scope guards: only the unambiguous shape, no scope change.
+		"Restructure only when the hybrid shape is unambiguous",
+		"a parent whose body is already a pure tracker is not restructured",
+		"its own split decision stays with the split check",
+		"No scope change: the new sub-issue carries the parent's existing spec, nothing invented",
+		// Handoff: tracker parent ends per the parent end state; stop only on the real blocker.
+		"a parent that became a tracker ends per the parent end state above (stays open, q-working removed, no PR, no Closes #7)",
+		"the step's work itself not being done — never on a clarifying question about shape or sequence",
+	}
+	for _, w := range want {
+		if !strings.Contains(got, w) {
+			t.Errorf("prompt missing %q", w)
+		}
+	}
+	if strings.Contains(got, "{{") {
+		t.Errorf("prompt still carries an unresolved placeholder: %q", got[strings.Index(got, "{{"):strings.Index(got, "{{")+20])
+	}
+}
+
 func TestBuildPromptClarificationPreflight(t *testing.T) {
 	env := &Env{Labels: Labels{Ready: "r-ready", Working: "q-working", Done: "q-done", NeedsHuman: "q-human", Triage: "zz-triage"}}
 	got := buildPrompt(env, "acme/widgets", "7", "the issue body", "20260102-150000")
