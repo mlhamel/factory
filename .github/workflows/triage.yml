@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   triage:
-    uses: mlhamel/factory/.github/workflows/triage-reusable.yml@master
+    uses: mlhamel/factory/.github/workflows/triage-reusable.yml@03f1f07309648c200bf6a32143be6498c554b55e # master pin; bump on triage-reusable.yml change
     with:
       act: ${{ inputs.act }}
     secrets:

@@ -32,6 +32,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -70,7 +71,7 @@ jobs:
           git add -A -- CHANGELOG.md changelog.d
           git commit -m "docs: fold $FRAGMENTS changelog $noun into CHANGELOG.md"
           branch="chore/changelog-fold"
-          git push --force origin "HEAD:refs/heads/$branch"
+          git push --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/$branch"
           body='Automated changelog fold: run factory changelog aggregate, reflow with prettier@3.1.0, prek-clean. Merging this PR lands the fold commit on master and empties changelog.d/; the merge-triggered run is a no-op. Evergreen PR: the next fold force-pushes the same branch and updates this PR.'
           title="$(git log -1 --format=%s)"
           open_pr="$(gh pr list --head "$branch" --state open --repo "$GITHUB_REPOSITORY" --json number --jq '.[0].number // empty')"
