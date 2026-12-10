@@ -7,7 +7,48 @@ entry block exactly as it appears below, and `make changelog`
 Sections are `## YYYY-MM-DD` (local commit date), newest first; entries
 reference the committing hash, newest commit first within a section.
 
+## 2026-12-10
+
+- `8aac51a` — Run the lint-workflows gate in CI as its own `workflows` job: a
+  SHA-pinned checkout that persists no credentials plus an empty permissions
+  block keeps the job itself zizmor-clean, and the script needs no Go toolchain.
+  The policy doc describes the CI wiring.
+
 ## 2026-12-09
+
+- `9fc6d9d` — Split sessions file real GitHub sub-issues (connector
+  `sub_issue_write` or the REST sub-issues endpoint) and verify them on the
+  parent via `has_children`, keep the parent open — no PR and no `Closes #N`
+  until its children close — and run a completeness check mapping every task and
+  follow-up to a child or an explicit deferral. The rules are operative in the
+  drainer prompt and mirrored in `docs/issue-splitting.md` and
+  `docs/agent-queue.md`.
+
+- `abd2e9d` — Retire stale conflicts-ledger claims on every drain pass: drop
+  claim keys whose PR merged or whose head moved on, preserving in-flight,
+  relaunch and UNKNOWN-sighting values on live heads plus the sentinel.
+  Fail-open on unreadable, unparseable or truncated open-PR reads; skip `gh`
+  while no claim key remains; rewrite the file atomically from the reviewAdvance
+  shape. Cover survival, fail-open, gh-skip, canonical rewrite and the full-page
+  guard with package tests.
+
+- `b686ee0` — Enrich the drainer claim comment at pickup with the slot,
+  worktree, base branch or sha, and logbook path while keeping the reaper
+  prefix, and leave a claim-state note on every drain exit — done, blocked, or
+  crashed. Cover the claim comment contents and the exit notes with isolated
+  queue tests and queue-doc updates.
+
+- `29c3e7f` — Security-lint the Actions ecosystem from `make lint`: new
+  `opencode/bin/lint-workflows` audits every `.github/workflows/*.yml` plus the
+  Dependabot and pre-commit configs with sha256-pinned zizmor 1.33.1 and fails
+  on any finding; existing findings are recorded as scoped, reasoned
+  `basename:line` ignores in the root `zizmor.yml` (fixes ride #603).
+
+- `68420ef` — Fix the workflows-lint pin case in the shell suite: the zizmor pin
+  override moves from an assignment prefix on the `.` builtin (which rolls back
+  in the CI-shaped shell) to a case-scoped `export` in `test/shell/run.sh`, with
+  the default check second so `make lint`'s shellcheck stays free of SC2031
+  findings.
 
 - `062ffb4` — Add opt-in deletion of an outdated `/usr/local/bin/director` after
   verifying the pinned replacement, avoid redundant reinstalls during cleanup,
