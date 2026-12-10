@@ -9,6 +9,62 @@ reference the committing hash, newest commit first within a section.
 
 ## 2026-12-10
 
+- `cf7b51e` — Opt-in docker sandbox for the queue drainer: with
+  `QUEUE_SANDBOX=docker`, `SessionRun` in `internal/queue` routes the opencode
+  launch through `docker/session-run.sh`, keeping the host contract
+  byte-identical (dashed stamp naming, `--format json` transcript, `124` timeout
+  relay, prompt via `--prompt-file`). Secrets stay out of env and
+  `docker inspect` — the App token is minted to a `0600` file and the App key
+  mounts read-only. Any other sandbox value dies at claim and launch time; with
+  the knob unset the host path is unchanged. Covered by 12 new Go tests and 2
+  shell cases; no Docker needed in the test suite.
+
+- `61ab40d` — hybrid issues restructured, never asked about: a session finding
+  the #587 shape (work spec in the issue's own body AND a parent of step
+  sub-issues) — in its claimed issue or a hard dependency — now applies the
+  restructure itself: one new work sub-issue carries the spec (counting toward
+  the filing cap of 2), the parent body becomes a pure tracker, sibling blockers
+  re-point, the move is recorded in comments, labels untouched. Prompt
+  contract + docs + test; closes #611.
+
+- `a8bec35` — `make lint` lints every git-tracked Dockerfile with
+  `opencode/bin/lint-dockerfiles`, a strict hadolint pass backed by a
+  sha256-pinned hadolint 2.16.1 download cached under the user cache dir. The
+  repo's Dockerfiles are fixed or scoped-ignore-cleaned to pass it, and the lint
+  is documented in `docs/policy.md`; run by `make lint` locally and by a
+  dedicated `dockerfiles` job in CI, and covered by seven new shell-suite cases.
+
+- `6e411f6` — Fix the six zizmor finding groups across the Actions ecosystem
+  configs: `persist-credentials: false` on the nine unscoped `actions/checkout`
+  uses (the two pushing sites pair it with an explicit tokenized push URL),
+  workflow-level `contents: read` with per-job scope in lint.yml, env
+  indirection for the measure.yml results push, a SHA pin for the triage
+  reusable workflow, a dependabot review window, and the maintained rbubley
+  prettier mirror. The `zizmor.yml` suppression list drops to `rules: {}`; the
+  workflow files plus that drop ship as a human-applied handoff patch in the PR
+  description (GH006 protocol).
+
+- `715d957` — `queue show <n> --tree` renders the issue parent/child (sub-issue)
+  graph as plain text: per node the number, the title truncated at 48 runes, the
+  state, the queue labels, the body `blocked by` references, the closed-children
+  progress and a `done` marker once the whole subtree is closed, with siblings
+  sorted dependency-first (Kahn over the sibling blockedBy edges, tie-break by
+  sub-issue order). The graph walks batched graphql waves (`subIssues`),
+  `ParseBlockedBy` lands in `internal/queue` for #615 to adopt, the show help
+  section documents `--tree`, and both the README command table and the drainer
+  docs carry it.
+
+- `740dc74` — Apply prettier 3.10.2's trailing commas (JSONC) to
+  `.markdownlint-cli2.jsonc`; the rbubley mirror bump in #617 turned those
+  commas into a required reflow in CI's all-files prettier run.
+
+- `c5e713a` — Sync `internal/triage/templates/triage-caller.yml` to the full-SHA
+  `triage-reusable.yml` pin that 53ff429 applied to
+  `.github/workflows/triage.yml`: the byte-identity guard
+  `TestCallerTemplateMatchesWorkflow` (the red `go` and `go-race` checks of
+  #617) failed while the template still said `@master`, and a triage install
+  would otherwise have reverted the pin.
+
 - `8aac51a` — Run the lint-workflows gate in CI as its own `workflows` job: a
   SHA-pinned checkout that persists no credentials plus an empty permissions
   block keeps the job itself zizmor-clean, and the script needs no Go toolchain.
