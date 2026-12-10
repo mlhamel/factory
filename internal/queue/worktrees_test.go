@@ -43,6 +43,21 @@ func seedDirtySlot(t *testing.T, e *Env, name string) string {
 	return marker
 }
 
+// seedClaimFlip arms the post-claim status gate (#615): the gh stub log
+// already carries the claim edit, so the git stub reports `status` dirty
+// from now on — the state a slot reaches between the pre-claim probe and
+// the reseed. GIT_STUB_STATUS_SLOT stays overridden while the gate holds.
+func seedClaimFlip(t *testing.T, e *Env, n, status string) {
+	t.Helper()
+	ghLog := filepath.Join(e.LogDir, "gh.log")
+	if err := os.WriteFile(ghLog, []byte("issue edit "+n+" --add-label agent-working --remove-label agent-ready\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GH_STUB_LOG", ghLog)
+	t.Setenv("GIT_STUB_CLAIM_STATUS", status)
+	t.Setenv("GIT_STUB_CLAIM_ISSUE", n)
+}
+
 func TestWorktreeAddRefusesDirtySlot(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -247,5 +262,179 @@ func TestPruneRemovesCleanStaleSlot(t *testing.T) {
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Fatalf("the clean stale slot must be gone: %v", err)
+	}
+}
+
+func TestRescueDirtyWorktreeLeavesCleanSlotAlone(t *testing.T) {
+	e := worktreeTestEnv(t)
+	t.Setenv("GIT_STUB_STATUS_SLOT", "")
+	dir := e.slotWorktreePath(0)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := rescueDirtyWorktree(e, dir, "42")
+	if err != nil {
+		t.Fatalf("a clean slot must not be rescued: %v", err)
+	}
+	if snapshot != "" {
+		t.Fatalf("a clean slot must not produce a snapshot, got %s", snapshot)
+	}
+	gitLog, err := envLog(t, "GIT_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(gitLog, "stash") {
+		t.Fatalf("a clean slot must never touch the shared stash, git log:\n%s", gitLog)
+	}
+	snaps, _ := filepath.Glob(filepath.Join(e.LogDir, "issue-42-*-wip.log"))
+	if len(snaps) != 0 {
+		t.Fatalf("a clean slot must not write a wip snapshot: %v", snaps)
+	}
+}
+
+func TestRescueDirtyWorktreeSnapshotsAndStashes(t *testing.T) {
+	e := worktreeTestEnv(t)
+	seedDirtySlot(t, e, "?? wip-draft.txt")
+	dir := e.slotWorktreePath(0)
+	snapshot, err := rescueDirtyWorktree(e, dir, "42")
+	if err != nil {
+		t.Fatalf("a stash-backed rescue must succeed: %v", err)
+	}
+	if snapshot == "" {
+		t.Fatal("the rescue must keep a wip snapshot")
+	}
+	data, err := os.ReadFile(snapshot)
+	if err != nil {
+		t.Fatalf("the snapshot must be kept on disk: %v", err)
+	}
+	if !strings.Contains(string(data), "?? wip-draft.txt") {
+		t.Fatalf("the snapshot must record the dirty status, got:\n%s", data)
+	}
+	gitLog, err := envLog(t, "GIT_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(gitLog, "stash push --include-untracked") ||
+		!strings.Contains(gitLog, "issue #42 uncommitted work before a slot reseed — snapshot "+snapshot) {
+		t.Fatalf("the stash must be issue-labeled and carry the snapshot path, git log:\n%s", gitLog)
+	}
+}
+
+func TestRescueDirtyWorktreeKeepsSnapshotWhenStashFails(t *testing.T) {
+	e := worktreeTestEnv(t)
+	seedDirtySlot(t, e, "?? wip-draft.txt")
+	t.Setenv("GIT_STUB_STASH_RC", "1")
+	dir := e.slotWorktreePath(0)
+	snapshot, err := rescueDirtyWorktree(e, dir, "42")
+	if err == nil {
+		t.Fatal("a failed stash must surface as an error")
+	}
+	if !strings.Contains(err.Error(), "could not stash the dirty worktree "+dir+": exit status 1") {
+		t.Fatalf("want the stash failure message, got: %v", err)
+	}
+	if snapshot == "" {
+		t.Fatal("the rescue must keep a wip snapshot")
+	}
+	if _, err := os.Stat(snapshot); err != nil {
+		t.Fatalf("the snapshot must survive the stash failure: %v", err)
+	}
+}
+
+func TestRescueDirtyWorktreeRefusesStillDirtyTree(t *testing.T) {
+	e := worktreeTestEnv(t)
+	seedDirtySlot(t, e, "?? wip-draft.txt")
+	t.Setenv("GIT_STUB_STASH_KEEP_DIRTY", "1")
+	dir := e.slotWorktreePath(0)
+	snapshot, err := rescueDirtyWorktree(e, dir, "42")
+	if err == nil {
+		t.Fatal("a tree still dirty after the stash must be an error")
+	}
+	if !strings.Contains(err.Error(), dir+" is unreadable or still dirty after the stash — refusing to wipe it") {
+		t.Fatalf("want the still-dirty message, got: %v", err)
+	}
+	if _, err := os.Stat(snapshot); err != nil {
+		t.Fatalf("the snapshot must be kept alongside the refusal: %v", err)
+	}
+}
+
+func TestClaimWorktreeAddRescuesDirtyAtClaim(t *testing.T) {
+	e := worktreeTestEnv(t)
+	seedDirtySlot(t, e, "?? claimed-wip.txt")
+	seedClaimFlip(t, e, "42", "?? claimed-wip.txt")
+	dir := e.slotWorktreePath(0)
+	snapshot, err := addWorktreeForClaim(e, dir, "refs/remotes/origin/master", "42")
+	if err != nil {
+		t.Fatalf("a claim-time dirty tree must be rescued and reseeded: %v", err)
+	}
+	if snapshot == "" {
+		t.Fatal("the rescue must keep a wip snapshot")
+	}
+	data, err := os.ReadFile(snapshot)
+	if err != nil {
+		t.Fatalf("the snapshot must be kept on disk: %v", err)
+	}
+	if !strings.Contains(string(data), "?? claimed-wip.txt") {
+		t.Fatalf("the snapshot must record the claim-time status, got:\n%s", data)
+	}
+	gitLog, err := envLog(t, "GIT_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(gitLog, "stash push --include-untracked") || !strings.Contains(gitLog, "worktree add --detach") {
+		t.Fatalf("the rescue must stash then reseed once, git log:\n%s", gitLog)
+	}
+	if strings.Count(gitLog, "worktree add --detach") != 1 {
+		t.Fatalf("a rescued claim reseed must add the worktree exactly once, git log:\n%s", gitLog)
+	}
+}
+
+func TestClaimWorktreeAddBlocksStickyDirtyAtClaim(t *testing.T) {
+	e := worktreeTestEnv(t)
+	seedDirtySlot(t, e, "?? claimed-wip.txt")
+	seedClaimFlip(t, e, "42", "?? claimed-wip.txt")
+	t.Setenv("GIT_STUB_STASH_RC", "1")
+	dir := e.slotWorktreePath(0)
+	snapshot, err := addWorktreeForClaim(e, dir, "refs/remotes/origin/master", "42")
+	var dirty *dirtyWorktreeError
+	if !errors.As(err, &dirty) {
+		t.Fatalf("want dirtyWorktreeError, got %v", err)
+	}
+	if dirty.snapshot == "" {
+		t.Fatal("the dirty error must carry the fallback rescue's snapshot")
+	}
+	if snapshot == "" {
+		t.Fatal("the fallback rescue must keep a wip snapshot")
+	}
+	gitLog, err := envLog(t, "GIT_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(gitLog, "worktree add") {
+		t.Fatalf("a stuck dirty-at-claim tree must never be reseeded, git log:\n%s", gitLog)
+	}
+}
+
+func TestClaimWorktreeAddPassesNonDirtyFailureThrough(t *testing.T) {
+	e := worktreeTestEnv(t)
+	t.Setenv("GIT_STUB_STATUS_SLOT", "")
+	t.Setenv("GIT_STUB_WORKTREE_DETACH_RC", "1")
+	dir := e.slotWorktreePath(0)
+	snapshot, err := addWorktreeForClaim(e, dir, "refs/remotes/origin/master", "42")
+	if err == nil {
+		t.Fatal("the worktree add failure must pass through")
+	}
+	var dirty *dirtyWorktreeError
+	if errors.As(err, &dirty) {
+		t.Fatalf("a non-dirty failure must not be rewrapped, got: %v", err)
+	}
+	if snapshot != "" {
+		t.Fatalf("a non-dirty failure must not rescue, got snapshot %s", snapshot)
+	}
+	gitLog, err := envLog(t, "GIT_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(gitLog, "stash") {
+		t.Fatalf("a non-dirty failure must not touch the shared stash, git log:\n%s", gitLog)
 	}
 }

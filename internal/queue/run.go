@@ -240,6 +240,18 @@ func RunTargeted(e *Env, args []string) (string, error) {
 	branch, baseSha, baseRef := claimBaseInfo(e)
 	logbook := logbookPathFor(dir, n, stamp)
 	say(fmt.Sprintf("queue: draining issue #%s\n", n))
+	rescue, err := prepSlotForClaim(e, dir, n)
+	if err != nil {
+		slot.Close()
+		msg := fmt.Sprintf("run: slot %d worktree %s is dirty and could not be rescued — issue #%s stays %s unclaimed: %v", idx, dir, n, e.Labels.Ready, err)
+		if rescue != "" {
+			msg += " — wip snapshot kept at " + rescue
+		}
+		return b.String(), DieError{msg: msg}
+	}
+	if rescue != "" {
+		say(fmt.Sprintf("queue: issue #%s: slot %d dirty worktree rescued before the claim — snapshot %s\n", n, idx, rescue))
+	}
 	if err := claimIssue(e, repo, n, claimContext(n, idx, dir, branch, baseSha, baseRef, logbook)); err != nil {
 		slot.Close()
 		return b.String(), err
@@ -248,11 +260,11 @@ func RunTargeted(e *Env, args []string) (string, error) {
 	if base == "" {
 		base = baseRef
 	}
-	if err := worktreeAdd(e, dir, "refs/remotes/origin/"+e.EffectiveDefaultBranch()); err != nil {
+	staked, err := addWorktreeForClaim(e, dir, "refs/remotes/origin/"+e.EffectiveDefaultBranch(), n)
+	if err != nil {
 		slot.Close()
 		var dirty *dirtyWorktreeError
 		if errors.As(err, &dirty) {
-			dirty.snapshot = snapshotDirtyWorktree(e, dir, n)
 			note := dirtyWorkingTreeHint(dir, dirty.status)
 			if dirty.snapshot != "" {
 				note += "\nA snapshot of the uncommitted work was saved to " + dirty.snapshot + "."
@@ -273,6 +285,9 @@ func RunTargeted(e *Env, args []string) (string, error) {
 		}
 		say(fmt.Sprintf("queue: issue #%s blocked: worktree setup failed — %v\n", n, err))
 		return b.String(), DieError{msg: fmt.Sprintf("run: issue #%s is blocked for a human — worktree setup failed: %v", n, stderrOf(err))}
+	}
+	if staked != "" {
+		say(fmt.Sprintf("queue: issue #%s: slot %d worktree went dirty during the claim — rescued with a labeled stash and reseeded, snapshot %s\n", n, idx, staked))
 	}
 	if err := os.MkdirAll(e.LogDir, 0o755); err != nil {
 		slot.Close()
@@ -396,10 +411,19 @@ func claimDrainTasks(e *Env, repo string, say func(string)) ([]*drainTask, error
 // claimNextTask claims the next agent-ready issue onto an already-taken
 // slot (caller owns slot). It never closes the slot: a claimed task
 // carries it open, and the caller closes it on (nil task) or error.
-// (nil, false, nil) — nothing agent-ready left. (nil, true, nil) — the
-// issue was claim-phase blocked for a human (say + blockIssue already
-// ran; the pool, not the slot, keeps pickup going), with (nil, true,
-// err) if that blockIssue itself fails.
+//
+//   - (nil, false, nil) — nothing agent-ready left.
+//   - (nil, false, err) — a plain, non-blocking error: the ready-issue
+//     scan, the issue body read, the claim or the log-dir pre-create
+//     failed and the pass surfaces it.
+//   - (nil, true, nil) — this slot yields its round while the pool
+//     keeps pickup going: the issue was claim-phase blocked for a
+//     human (empty body, dirty worktree or worktree-setup failure —
+//     the say + blockIssue already ran), or its worktree could not be
+//     rescued before the claim (nothing was claimed; the issue stays
+//     agent-ready).
+//   - (nil, true, err) — that claim-phase blockIssue write itself
+//     failed.
 func claimNextTask(e *Env, repo string, say func(string), slot *os.File, idx int) (task *drainTask, blocked bool, err error) {
 	n, err := firstReadyIssue(e, repo)
 	if err != nil {
@@ -430,6 +454,18 @@ func claimNextTask(e *Env, repo string, say func(string), slot *os.File, idx int
 	stamp := time.Now().Format("20060102-150405")
 	branch, baseSha, baseRef := claimBaseInfo(e)
 	logbook := logbookPathFor(dir, n, stamp)
+	rescue, err := prepSlotForClaim(e, dir, n)
+	if err != nil {
+		skipped := fmt.Sprintf("queue: issue #%s skipped: slot %d worktree %s is dirty and could not be rescued — the issue stays %s: %v", n, idx, dir, e.Labels.Ready, err)
+		if rescue != "" {
+			skipped += " — wip snapshot kept at " + rescue
+		}
+		say(skipped + "\n")
+		return nil, true, nil
+	}
+	if rescue != "" {
+		say(fmt.Sprintf("queue: issue #%s: slot %d dirty worktree rescued before the claim — snapshot %s\n", n, idx, rescue))
+	}
 	if err := claimIssue(e, repo, n, claimContext(n, idx, dir, branch, baseSha, baseRef, logbook)); err != nil {
 		return nil, false, err
 	}
@@ -437,10 +473,10 @@ func claimNextTask(e *Env, repo string, say func(string), slot *os.File, idx int
 	if base == "" {
 		base = baseRef
 	}
-	if err := worktreeAdd(e, dir, "refs/remotes/origin/"+e.EffectiveDefaultBranch()); err != nil {
+	staked, err := addWorktreeForClaim(e, dir, "refs/remotes/origin/"+e.EffectiveDefaultBranch(), n)
+	if err != nil {
 		var dirty *dirtyWorktreeError
 		if errors.As(err, &dirty) {
-			dirty.snapshot = snapshotDirtyWorktree(e, dir, n)
 			note := dirtyWorkingTreeHint(dir, dirty.status)
 			if dirty.snapshot != "" {
 				note += "\nA snapshot of the uncommitted work was saved to " + dirty.snapshot + "."
@@ -461,6 +497,9 @@ func claimNextTask(e *Env, repo string, say func(string), slot *os.File, idx int
 		}
 		say(fmt.Sprintf("queue: issue #%s blocked: worktree setup failed — %v\n", n, err))
 		return nil, true, nil
+	}
+	if staked != "" {
+		say(fmt.Sprintf("queue: issue #%s: slot %d worktree went dirty during the claim — rescued with a labeled stash and reseeded, snapshot %s\n", n, idx, staked))
 	}
 	if err := os.MkdirAll(e.LogDir, 0o755); err != nil {
 		return nil, false, DieError{msg: err.Error()}

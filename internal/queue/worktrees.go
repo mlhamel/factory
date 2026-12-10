@@ -259,6 +259,70 @@ func snapshotDirtyWorktree(e *Env, dir, n string) string {
 	return path
 }
 
+// rescueDirtyWorktree makes a dirty slot worktree reseedable (#615): the
+// uncommitted work of a dead session gets two copies before anything is
+// wiped — a wip snapshot log (snapshotDirtyWorktree) and an issue-labeled
+// entry on the shared stash (stash entries live on the common gitdir, so
+// they survive the worktree reseed). A missing or already-clean tree is a
+// no-op nil with an empty snapshot. The tree staying dirty or unreadable
+// after the stash is an error — a tree the drainer still refuses to wipe.
+func rescueDirtyWorktree(e *Env, dir, n string) (string, error) {
+	_, dirty, unreadable := worktreeStatus(dir)
+	if !dirty && !unreadable {
+		return "", nil
+	}
+	snapshot := snapshotDirtyWorktree(e, dir, n)
+	message := fmt.Sprintf("factory: issue #%s uncommitted work before a slot reseed — snapshot %s", n, snapshot)
+	if _, err := runOut("git", "-C", dir, "stash", "push", "--include-untracked", "-m", message); err != nil {
+		return snapshot, fmt.Errorf("could not stash the dirty worktree %s: %v", dir, err)
+	}
+	if _, still, stale := worktreeStatus(dir); still || stale {
+		return snapshot, fmt.Errorf("worktree %s is unreadable or still dirty after the stash — refusing to wipe it", dir)
+	}
+	return snapshot, nil
+}
+
+// prepSlotForClaim probes a slot worktree BEFORE the issue is claimed
+// (#615): a dirty tree left behind by a dead session is rescued there, so
+// a poisoned slot can never flip an agent-ready issue to blocked — the
+// claim, the ready→working relabel and the parked issue all happen only
+// after the rescue already succeeded.
+func prepSlotForClaim(e *Env, dir, n string) (string, error) {
+	return rescueDirtyWorktree(e, dir, n)
+}
+
+// addWorktreeForClaim reseeds a claimed slot, rescuing a dirty tree that
+// shows up between the pre-claim probe and the reseed (#615): one rescue
+// plus one retry; only a tree that stays dirty falls back to the caller's
+// parked path, with the dirty error already carrying the rescue snapshot.
+// Non-dirty failures pass through untouched. The snapshot return names the
+// fallback rescue's wip log when a retry succeeded after one.
+func addWorktreeForClaim(e *Env, dir, ref, n string) (string, error) {
+	err := worktreeAdd(e, dir, ref)
+	if err == nil {
+		return "", nil
+	}
+	var dirty *dirtyWorktreeError
+	if !errors.As(err, &dirty) {
+		return "", err
+	}
+	snapshot, rerr := rescueDirtyWorktree(e, dir, n)
+	retryErr := worktreeAdd(e, dir, ref)
+	if retryErr == nil {
+		return snapshot, nil
+	}
+	if rerr != nil {
+		dirty.snapshot = snapshot
+		return snapshot, dirty
+	}
+	var retryDirty *dirtyWorktreeError
+	if !errors.As(retryErr, &retryDirty) {
+		return snapshot, retryErr
+	}
+	retryDirty.snapshot = snapshot
+	return snapshot, retryDirty
+}
+
 func worktreeAdd(e *Env, dir, ref string) error {
 	if err := os.MkdirAll(e.WorktreeDir, 0o755); err != nil {
 		return err

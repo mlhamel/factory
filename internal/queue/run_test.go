@@ -225,25 +225,20 @@ func TestRunHappy(t *testing.T) {
 	}
 }
 
-func TestRunRefusesDirtySlot(t *testing.T) {
-	cases := []struct {
+func TestRunRescuesDirtySlotBeforeClaim(t *testing.T) {
+	for _, tc := range []struct {
 		name   string
 		status string
 	}{
 		{"untracked", "?? wip-draft.txt"},
 		{"staged", "M  wip-draft.txt"},
 		{"unstaged", " M wip-draft.txt"},
-	}
-	for _, tc := range cases {
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pathDir, data := drainSetup(t)
 			drainQueue(t, data, drainPRURL)
 			e := drainEnv(t, pathDir)
 			e.MaxParallel = "1"
-			// Seed the transactional relabel state (#325): the claimed issue
-			// carries agent-working, so the block edit must emit the remove
-			// of agent-working together with the add of needs-human.
-			writeStubData(t, data, "labels-42", `{"labels":[{"name":"agent-working"}]}`)
 			dir := e.slotWorktreePath(0)
 			marker := filepath.Join(dir, "wip-draft.txt")
 			if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -258,13 +253,10 @@ func TestRunRefusesDirtySlot(t *testing.T) {
 			if err != nil {
 				t.Fatalf("claimDrainTasks: %v\n%s", err, b.String())
 			}
-			if len(tasks) != 0 {
-				t.Fatalf("a dirty slot must not launch a session, got %d tasks\n%s", len(tasks), b.String())
+			if len(tasks) != 1 {
+				t.Fatalf("a rescued slot must still claim the issue, got %d tasks\n%s", len(tasks), b.String())
 			}
 			out := b.String()
-			if !strings.Contains(out, "queue: issue #42 blocked: worktree "+dir+" holds uncommitted work — refusing to wipe it") {
-				t.Fatalf("want the dirty-slot blocked line, got:\n%s", out)
-			}
 			snaps := wipSnapshots(t, e.LogDir, "issue-42-")
 			if len(snaps) != 1 {
 				t.Fatalf("the uncommitted work must be snapshotted once, got %d snapshots\n%s", len(snaps), out)
@@ -276,32 +268,202 @@ func TestRunRefusesDirtySlot(t *testing.T) {
 			if !strings.Contains(string(contents), tc.status) {
 				t.Fatalf("the snapshot must record the dirty status, got:\n%s", contents)
 			}
-			if !strings.Contains(out, " — snapshot "+snaps[0]) {
-				t.Fatalf("the blocked line must carry the snapshot path, got:\n%s", out)
+			if !strings.Contains(out, "queue: issue #42: slot 0 dirty worktree rescued before the claim — snapshot "+snaps[0]) {
+				t.Fatalf("want the rescued-before-claim line, got:\n%s", out)
 			}
-			if _, err := os.Stat(marker); err != nil {
-				t.Fatalf("the uncommitted work was wiped: %v", err)
+			gitLog, err := envLog(t, "GIT_STUB_LOG")
+			if err != nil {
+				t.Fatal(err)
 			}
-			if ocLog, err := envLog(t, "STUB_OPENCODE_LOG"); err == nil && strings.Contains(ocLog, "opencode run") {
-				t.Fatalf("no session may start against a dirty slot, opencode log:\n%s", ocLog)
+			if !strings.Contains(gitLog, "stash push --include-untracked -m factory: issue #42 uncommitted work before a slot reseed — snapshot "+snaps[0]) {
+				t.Fatalf("the rescue must stash the uncommitted work under an issue-labeled entry, git log:\n%s", gitLog)
 			}
 			ghLog, err := envLog(t, "GH_STUB_LOG")
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(ghLog, "issue edit 42") || !strings.Contains(ghLog, "--add-label needs-human") || !strings.Contains(ghLog, "--remove-label agent-working") {
-				t.Fatalf("the refused issue must go to a human, gh log:\n%s", ghLog)
+			if !strings.Contains(ghLog, "issue edit 42") || !strings.Contains(ghLog, "--add-label agent-working") {
+				t.Fatalf("the rescued issue must be claimed as agent-working, gh log:\n%s", ghLog)
 			}
-			if strings.Contains(ghLog, "--add-label agent-ready") {
-				t.Fatalf("a dirty slot must not silently requeue the issue, gh log:\n%s", ghLog)
-			}
-			if !strings.Contains(ghLog, "issue comment 42") || !strings.Contains(ghLog, "Queue drainer: blocked —") {
-				t.Fatalf("the blocked issue must carry a comment, gh log:\n%s", ghLog)
-			}
-			if !strings.Contains(ghLog, "wip-draft.txt") || !strings.Contains(ghLog, snaps[0]) {
-				t.Fatalf("the comment must carry the dirty-files hint and the snapshot path, gh log:\n%s", ghLog)
+			if strings.Contains(ghLog, "--add-label needs-human") {
+				t.Fatalf("a rescued slot must not park the issue, gh log:\n%s", ghLog)
 			}
 		})
+	}
+}
+
+func TestRunSkipsIssueWhenRescueFailsBeforeClaim(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	e := drainEnv(t, pathDir)
+	e.MaxParallel = "1"
+	dir := e.slotWorktreePath(0)
+	marker := filepath.Join(dir, "wip-draft.txt")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(marker, []byte("session WIP"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_STUB_STATUS_SLOT", "?? wip-draft.txt")
+	t.Setenv("GIT_STUB_STASH_RC", "1")
+	var b strings.Builder
+	tasks, err := claimDrainTasks(e, e.Repo, func(line string) { b.WriteString(line) })
+	if err != nil {
+		t.Fatalf("claimDrainTasks: %v\n%s", err, b.String())
+	}
+	if len(tasks) != 0 {
+		t.Fatalf("a slot that cannot be rescued must launch nothing, got %d tasks\n%s", len(tasks), b.String())
+	}
+	out := b.String()
+	if !strings.Contains(out, "queue: issue #42 skipped: slot 0 worktree "+dir+" is dirty and could not be rescued — the issue stays agent-ready: could not stash the dirty worktree") {
+		t.Fatalf("want the skip line, got:\n%s", out)
+	}
+	snaps := wipSnapshots(t, e.LogDir, "issue-42-")
+	if len(snaps) != 1 {
+		t.Fatalf("a failed rescue must still keep its snapshot, got %d snapshots\n%s", len(snaps), out)
+	}
+	if !strings.Contains(out, " — wip snapshot kept at "+snaps[0]) {
+		t.Fatalf("the skip line must carry the kept snapshot, got:\n%s", out)
+	}
+	contents, err := os.ReadFile(snaps[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(contents), "?? wip-draft.txt") {
+		t.Fatalf("the snapshot must record the dirty status, got:\n%s", contents)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("the uncommitted work was wiped: %v", err)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(ghLog, "issue edit 42") || strings.Contains(ghLog, "issue comment 42") {
+		t.Fatalf("an unrescued issue must stay untouched — no claim, no park, gh log:\n%s", ghLog)
+	}
+}
+
+func TestRunRescuesSlotDirtyAtClaim(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	e := drainEnv(t, pathDir)
+	e.MaxParallel = "1"
+	dir := e.slotWorktreePath(0)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "wip-draft.txt"), []byte("session WIP"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The claim-time probe greps the live gh log for the claim edit, so
+	// the tree only goes dirty once the issue has been claimed.
+	t.Setenv("GIT_STUB_CLAIM_STATUS", "?? wip-draft.txt")
+	t.Setenv("GIT_STUB_CLAIM_ISSUE", "42")
+	var b strings.Builder
+	tasks, err := claimDrainTasks(e, e.Repo, func(line string) { b.WriteString(line) })
+	if err != nil {
+		t.Fatalf("claimDrainTasks: %v\n%s", err, b.String())
+	}
+	if len(tasks) != 1 {
+		t.Fatalf("a claim-time rescue must still claim the issue, got %d tasks\n%s", len(tasks), b.String())
+	}
+	out := b.String()
+	snaps := wipSnapshots(t, e.LogDir, "issue-42-")
+	if len(snaps) != 1 {
+		t.Fatalf("the claim-time dirty tree must be snapshotted once, got %d snapshots\n%s", len(snaps), out)
+	}
+	contents, err := os.ReadFile(snaps[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(contents), "?? wip-draft.txt") {
+		t.Fatalf("the snapshot must record the claim-time status, got:\n%s", contents)
+	}
+	if !strings.Contains(out, "queue: issue #42: slot 0 worktree went dirty during the claim — rescued with a labeled stash and reseeded, snapshot "+snaps[0]) {
+		t.Fatalf("want the claim-time rescue line, got:\n%s", out)
+	}
+	gitLog, err := envLog(t, "GIT_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(gitLog, "stash push --include-untracked -m factory: issue #42 uncommitted work before a slot reseed — snapshot "+snaps[0]) {
+		t.Fatalf("the claim-time rescue must stash under an issue-labeled entry, git log:\n%s", gitLog)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ghLog, "--add-label agent-working") || strings.Contains(ghLog, "--add-label needs-human") {
+		t.Fatalf("a rescued claim must not be parked, gh log:\n%s", ghLog)
+	}
+}
+
+func TestRunBlocksIssueWhenClaimRescueFails(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	e := drainEnv(t, pathDir)
+	e.MaxParallel = "1"
+	// Seed the transactional relabel state (#325): the claimed issue
+	// carries agent-working, so the block edit must emit the remove
+	// of agent-working together with the add of needs-human.
+	writeStubData(t, data, "labels-42", `{"labels":[{"name":"agent-working"}]}`)
+	dir := e.slotWorktreePath(0)
+	marker := filepath.Join(dir, "wip-draft.txt")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(marker, []byte("session WIP"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_STUB_CLAIM_STATUS", "?? wip-draft.txt")
+	t.Setenv("GIT_STUB_CLAIM_ISSUE", "42")
+	t.Setenv("GIT_STUB_STASH_RC", "1")
+	var b strings.Builder
+	tasks, err := claimDrainTasks(e, e.Repo, func(line string) { b.WriteString(line) })
+	if err != nil {
+		t.Fatalf("claimDrainTasks: %v\n%s", err, b.String())
+	}
+	if len(tasks) != 0 {
+		t.Fatalf("a blocked claim must launch nothing, got %d tasks\n%s", len(tasks), b.String())
+	}
+	out := b.String()
+	if !strings.Contains(out, "queue: issue #42 blocked: worktree "+dir+" holds uncommitted work — refusing to wipe it") {
+		t.Fatalf("want the dirty-slot blocked line, got:\n%s", out)
+	}
+	snaps := wipSnapshots(t, e.LogDir, "issue-42-")
+	if len(snaps) != 1 {
+		t.Fatalf("the uncommitted work must be snapshotted once, got %d snapshots\n%s", len(snaps), out)
+	}
+	contents, err := os.ReadFile(snaps[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(contents), "?? wip-draft.txt") {
+		t.Fatalf("the snapshot must record the dirty status, got:\n%s", contents)
+	}
+	if !strings.Contains(out, " — snapshot "+snaps[0]) {
+		t.Fatalf("the blocked line must carry the snapshot path, got:\n%s", out)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("the uncommitted work was wiped: %v", err)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ghLog, "issue edit 42") || !strings.Contains(ghLog, "--add-label needs-human") || !strings.Contains(ghLog, "--remove-label agent-working") {
+		t.Fatalf("the refused issue must go to a human, gh log:\n%s", ghLog)
+	}
+	if strings.Contains(ghLog, "--add-label agent-ready") {
+		t.Fatalf("a dirty slot must not silently requeue the issue, gh log:\n%s", ghLog)
+	}
+	if !strings.Contains(ghLog, "issue comment 42") || !strings.Contains(ghLog, "Queue drainer: blocked —") {
+		t.Fatalf("the blocked issue must carry a comment, gh log:\n%s", ghLog)
+	}
+	if !strings.Contains(ghLog, "wip-draft.txt") || !strings.Contains(ghLog, snaps[0]) {
+		t.Fatalf("the comment must carry the dirty-files hint and the snapshot path, gh log:\n%s", ghLog)
 	}
 }
 
