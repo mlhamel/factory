@@ -39,8 +39,7 @@
 # for it — one task at a time, behind the drain lock, capped by
 # QUEUE_TIMEOUT_SECONDS. A pass also rebases open agent-done
 # queue PRs onto master and reaps stuck claims. This is what the
-# timer's dispatch pre-check launches when there is work and a free
-# slot.
+# systemd timer runs.
 # With an issue number the pass targets that one issue instead: any
 # open issue no agent is working (whatever its labels), the session
 # streams live to the terminal without --verbose, and exactly one slot
@@ -60,29 +59,6 @@
 #   QUEUE_GH_APP_TOKEN
 # example: factory queue run
 # @cmd:run-end
-
-# @cmd:dispatch-begin
-# usage: factory queue dispatch
-#
-# The warm-pickup pre-check the systemd timer runs every tick: probe
-# the drain slot flocks and the oldest agent-ready issue, and when
-# both check out launch one full `queue run` pass as a transient
-# systemd unit (systemd-run --user --transient --same-dir, the
-# dispatcher environment forwarded via --setenv). When either is
-# missing there is nothing to do: quiet exit 0, no unit, no output.
-# A failing pre-check (gh broken, repo unknown, systemd-run gone) is
-# not quiet — it fails, so the oneshot unit shows failed instead of
-# silently skipping ticks. Dispatch never drains anything itself: the
-# transient unit is the same `queue run` code path the timer used
-# before warm pickup.
-# arguments: rejected — anything else is refused
-# flags: --repo owner/repo --dir path — point at another repo or
-#   checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR
-#   overrides)
-# env: QUEUE_REPO, QUEUE_REPO_DIR, QUEUE_MAX_PARALLEL, QUEUE_LOCK_FILE,
-#   QUEUE_GH_APP_TOKEN
-# example: factory queue dispatch
-# @cmd:dispatch-end
 
 # @cmd:review-begin
 # usage: factory queue review <PR-number>

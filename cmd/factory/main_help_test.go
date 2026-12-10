@@ -8,8 +8,8 @@ import (
 )
 
 var drainedVerbs = []string{
-	"run", "dispatch", "review", "install", "status", "list", "logs",
-	"show", "uninstall", "clean", "config", "respond", "respond-install",
+	"run", "review", "install", "status", "list", "logs", "show",
+	"uninstall", "clean", "config", "respond", "respond-install",
 	"respond-restart", "respond-status", "respond-uninstall",
 }
 
@@ -42,7 +42,6 @@ func TestRunQueueZeroArgVerbsRejectExtras(t *testing.T) {
 		wantMsg string
 	}{
 		{"run", "run no such thing", "run: expected one issue number"},
-		{"dispatch", "dispatch extras", "dispatch takes no arguments"},
 		{"respond-status", "respond-status extras", "respond-status takes no arguments"},
 	}
 	for _, c := range cases {

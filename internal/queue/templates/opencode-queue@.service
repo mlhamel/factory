@@ -22,7 +22,7 @@ Wants=network-online.target
 Type=oneshot
 EnvironmentFile=-%h/.config/systemd/user/opencode-queue@%i.env
 WorkingDirectory=@FACTORY_ROOT@
-ExecStart=@SELF_BIN@ queue dispatch
+ExecStart=@SELF_BIN@ queue run
 
 [Install]
 WantedBy=default.target

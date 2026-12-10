@@ -10,7 +10,6 @@ import (
 // usage line.
 var knownVerbs = []string{
 	"run",
-	"dispatch",
 	"review",
 	"resume",
 	"install",
