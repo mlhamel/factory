@@ -247,6 +247,98 @@ curl -i https://api.github.com   # allowed through the CONNECT proxy
 curl -s http://host.docker.internal:11434  # NO_PROXY-exempt gateway
 ```
 
+## gVisor (runsc) sandbox mode
+
+`QUEUE_SANDBOX=gvisor` runs the same `docker/session-run.sh` runner and
+the same session contracts as the docker mode above — transcript naming,
+exit 124 on timeout, `0600` token file, read-only App key mount, and the
+default-deny egress fence are all unchanged. The only difference: the
+Go drainer injects `QUEUE_DOCKER_RUNTIME=runsc` (unless the env knob is
+already set — an explicit value wins), and the runner appends
+`--runtime runsc` to the `docker run` line. The knob itself is generic:
+in docker mode the runner passes no `--runtime` flag at all, so the
+daemon default (`runc`) applies.
+
+### When to choose gVisor over Docker
+
+Docker mode isolates sessions with the kernel's runc pair: namespaces
+and cgroups, all capabilities dropped, `no-new-privileges`, a read-only
+rootfs, and docker's default seccomp profile. That is a solid boundary
+for the workload this queue runs (the session already never sees the
+host home, holds no host credentials except its read-only mounts, and
+egresses only through the fence). Choose gVisor instead when the threat
+model includes kernel-level exploits as a live concern:
+
+- a session under test executes untrusted or semi-trusted code whose
+  syscalls you do not want landing on the host kernel at all;
+- you want a second, independent isolation layer behind the runc
+  boundary (gVisor's sentry implements a user-space kernel and
+  intercepts the container's syscalls itself);
+- you accept the trade-offs: syscall interception costs CPU on
+  syscall-dense work (`go build` is exactly that), and gVisor implements
+  a Linux-compatible surface — it does not cover every
+  syscall/feature a real kernel does, so images or tools may fail in
+  ways they do not under runc.
+
+For normal queue sessions the docker mode remains the default
+recommendation; gVisor is the opt-in belt-and-suspenders mode.
+
+### Prereq: the daemon must know the runtime
+
+This needs a human with root. The runtime is registered on the docker
+daemon side — there is no usable runtime-path form (`docker
+--runtime <path>` answers `unknown or invalid runtime name` on docker
+29.10.1), and probing `--security-opt sandbox=gvisor` answers
+`invalid --security-opt 2: "sandbox=gvisor"` — so agent sessions, which
+hold no sudo on this host, cannot flip the daemon themselves. What an
+agent session did verify, without root:
+
+```sh
+# gVisor release verified standalone (no install, no root):
+# https://storage.googleapis.com/gvisor/releases/release/20261207.3/x86_64/gvisor.tar.bz2
+# 85,719,513 bytes, sha512 verified; tarball = runsc + containerd-shim-runsc-v1
+./runsc version   # runsc version release-20261207.3
+```
+
+The human steps to enable real runsc sessions:
+
+```sh
+curl -L -o /tmp/gvisor.tar.bz2 \
+  https://storage.googleapis.com/gvisor/releases/release/20261207.3/x86_64/gvisor.tar.bz2
+tar -xjf /tmp/gvisor.tar.bz2 -C /tmp/gvisor/
+mv /tmp/gvisor/runsc /tmp/gvisor/containerd-shim-runsc-v1 /usr/local/bin/
+runsc version  # expect release-20261207.3
+
+# /etc/docker/daemon.json (create or merge):
+{ "runtimes": { "runsc": { "path": "/usr/local/bin/runsc" } } }
+
+systemctl restart docker   # production containers on this daemon: drain first
+docker info | grep -A2 Runtimes
+```
+
+Until that lands, `QUEUE_SANDBOX=gvisor` produces a run line docker
+rejects with `unknown or invalid runtime name: runsc` — the session
+exits nonzero and the drainer salvages the transcript as for any other
+failed run.
+
+### Overhead measurement (method)
+
+Once the runtime is registered, measure with the same probes as the
+"Measured" section above, `bash SECONDS` for wall time (never a
+`/usr/bin/time` parse), one variable per probe — the `--runtime` flag
+alone:
+
+| Probe                                            | docker (runc)     | gvisor (runsc) |
+| ------------------------------------------------ | ----------------- | -------------- |
+| bare `docker run --rm --runtime <rt> <img> true` | 310–374ms (above) | pending        |
+| container `opencode --version` under the runner  | 421–461ms (above) | pending        |
+| cold `go build ./...` inside the runner          | 4.8s wall (above) | pending        |
+
+Run both runtime variants of each probe back to back on the same
+daemon, same image, same fence network, and record the deltas in this
+table. The gvisor column stays "pending" until then — no invented
+numbers.
+
 ## Running it
 
 ```sh

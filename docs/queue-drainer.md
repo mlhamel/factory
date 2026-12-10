@@ -1001,6 +1001,14 @@ unset the host path is byte-identical to the pre-knob behavior
 and is validated again right in front of every exec — a typo cannot
 silently fall back to the host path.
 
+`QUEUE_SANDBOX=gvisor` (#597) picks the same script and the same
+contracts and only adds `--runtime runsc` to the container run line —
+the drainer injects `QUEUE_DOCKER_RUNTIME=runsc` unless the env knob
+is already set. It rides the daemon's registered `runsc` runtime, so
+the one-time root prerequisite (daemon.json + restart) and the
+when-to-choose trade-offs live in `docs/queue-docker.md`, "gVisor
+(runsc) sandbox mode".
+
 Sandbox sessions need Docker, `python3` on the host (the egress proxy
 below) and the session image built first (`docs/queue-docker.md`,
 "Running it"). The script is looked up at
@@ -1018,6 +1026,7 @@ they are deliberately not `factory.toml` keys.
 | `QUEUE_DOCKER_PIDS`    | `512`                                    | container `--pids-limit`                                                    |
 | `QUEUE_DOCKER_IMAGE`   | `factory-queue-factory:2.4.5`            | image tag (build lineage in `docs/queue-docker.md`)                         |
 | `QUEUE_DOCKER_NETWORK` | `fence`                                  | `fence` = egress allow-list (below); `bridge`/`host` are unfenced overrides |
+| `QUEUE_DOCKER_RUNTIME` | docker: unset; gvisor: `runsc`           | runner appends `--runtime <value>`; docker mode stays flag-free             |
 
 The container drops all capabilities (`--cap-drop ALL`), runs as the
 invoking host uid (non-root), and mounts only what the session needs
