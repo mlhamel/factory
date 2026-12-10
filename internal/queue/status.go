@@ -282,6 +282,11 @@ func workersLine(e *Env) string {
 			if name == "" {
 				name = "busy"
 			}
+		} else if _, dirty, unreadable := worktreeStatus(e.slotWorktreePath(st.idx)); dirty || unreadable {
+			// A free slot holding an uncommitted tree is the toxic
+			// state #615 fixed: before the claim-time rescue, every
+			// claim landing on it flipped the issue to needs-human.
+			name = "dirty"
 		}
 		name = slotNameColor(p, name)
 		names = append(names, fmt.Sprintf("slot-%d: %s", st.idx, name))

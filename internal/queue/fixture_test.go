@@ -69,13 +69,26 @@ case "${3:-}" in
   status)
     case "$2" in
       *slot-*)
-        echo "${GIT_STUB_STATUS_SLOT:-}"
+        if [ -n "$GIT_STUB_LOG" ] && [ -f "${GIT_STUB_LOG%/*}/stash-flip" ]; then
+          echo ""
+        elif [ -n "${GIT_STUB_CLAIM_STATUS:-}" ] && [ -n "${GH_STUB_LOG:-}" ] &&
+          grep -qs "issue edit ${GIT_STUB_CLAIM_ISSUE:-} " "$GH_STUB_LOG"; then
+          echo "$GIT_STUB_CLAIM_STATUS"
+        else
+          echo "${GIT_STUB_STATUS_SLOT:-}"
+        fi
         ;;
       *)
         echo "$GIT_STUB_STATUS"
         ;;
     esac
     exit 0
+    ;;
+  stash)
+    if [ "${GIT_STUB_STASH_RC:-0}" = 0 ] && [ -z "${GIT_STUB_STASH_KEEP_DIRTY:-}" ] && [ -n "$GIT_STUB_LOG" ]; then
+      : > "${GIT_STUB_LOG%/*}/stash-flip"
+    fi
+    exit "${GIT_STUB_STASH_RC:-0}"
     ;;
   add)
     exit "${GIT_STUB_ADD_RC:-0}"

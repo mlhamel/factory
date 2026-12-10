@@ -787,6 +787,19 @@ func TestWorkersLineStaleLabelNeverShows(t *testing.T) {
 	}
 }
 
+// A free slot whose worktree holds uncommitted work is the toxic state
+// #615 closed: every claim landing on it used to flip the issue to
+// needs-human. The workers line marks the slot dirty so the operator
+// sees it; a slot whose worktree dir is gone is probed clean again.
+func TestWorkersLineDirtyWorktreeMarksSlot(t *testing.T) {
+	e := worktreeTestEnv(t)
+	seedDirtySlot(t, e, "?? wip-draft.txt")
+	want := "queue: workers 0/2 busy (slot-0: dirty, slot-1: free); max_parallel 2 — default"
+	if got := workersLine(e); got != want {
+		t.Fatalf("dirty worktree:\nwant: %q\ngot:  %q", want, got)
+	}
+}
+
 // The acquire clears a previous session's leftovers under the fresh
 // flock, so the claim window — between the acquire and markSlot — can
 // only read plain `busy`, never the old session's identity (#548).
