@@ -9,6 +9,40 @@ reference the committing hash, newest commit first within a section.
 
 ## 2026-12-10
 
+- `103598f` — queue: group the four responder actions as `queue respond`
+  subcommands — `queue respond install|restart|status|uninstall`; bare
+  `queue respond` is unchanged, and the flat `respond-<sub>` names are hidden
+  outright (top-level usage, exit 2) (#608)
+
+- `583b899` — `queue status` now draws the loading spinner while the snapshot is
+  fetched: it clears before the report prints, spins on one-shot runs and the
+  initial `--watch` load only (refreshes stay quiet), and
+  piped/`NO_COLOR`/`--json` output stays byte-identical with new pins in
+  `internal/queue/spinner_wiring_test.go` (#607).
+
+- `0b0b15e` — a dirty queue worktree no longer poisons every claim (#615): the
+  claim path probes the slot before `claimIssue` (`prepSlotForClaim`) and
+  auto-rescues uncommitted work — a wip snapshot log plus an issue-labeled
+  `git stash --include-untracked` — both before the claim and during the reseed
+  (`addWorktreeForClaim` retries the rescue once after the stash); a pre-claim
+  rescue failure frees the slot while the issue stays agent-ready instead of
+  parking it as needs-human, the post-stash refusal distinguishes unreadable
+  from still-dirty, and `queue` status marks the slot dirty in the workers line.
+
+- `3b8645d` — Docker queue-session containers default to a new egress fence
+  (#612): each session gets a per-session `--internal` docker network plus a
+  host-side CONNECT allow-list proxy (`docker/egress-proxy.py`) reached only
+  through the injected `HTTPS_PROXY`/`https_proxy` env; unlisted hosts are
+  answered 403 before any upstream connection and clients that ignore the proxy
+  env are dropped by the network namespace itself. The fence is fail-closed
+  (network-create or proxy failure aborts the session with exit 3 before any
+  container runs) and the EXIT trap tears down the proxy, port file and network
+  on every exit path; `bridge` and `host` stay explicit, loudly-warned
+  overrides, the exact allow-list lives in `EGRESS_ALLOW_HOSTS` and in
+  `docs/queue-docker.md` with the rationale per host and in-container curl
+  examples, and 6 new shell cases cover the fence wiring, both fail-closed
+  aborts, the override and the proxy gate.
+
 - `cf7b51e` — Opt-in docker sandbox for the queue drainer: with
   `QUEUE_SANDBOX=docker`, `SessionRun` in `internal/queue` routes the opencode
   launch through `docker/session-run.sh`, keeping the host contract
