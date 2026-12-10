@@ -5137,16 +5137,16 @@ FAKE
 case_workflows_lint_versions_env() {
   new_case
   unset ZIZMOR_VERSION
-  . "${ROOT}/versions.env"
+  export ZIZMOR_VERSION=9.9.9
   ( . "${ROOT}/versions.env" && printf '%s\n' "${ZIZMOR_VERSION}" ) \
     > "${CASE_HOME}/out.log"
-  check_contains "${CASE_HOME}/out.log" "1.33.1" \
-    "versions.env carries the zizmor pin"
-  ( ZIZMOR_VERSION=9.9.9 . "${ROOT}/versions.env" && \
-    printf '%s\n' "${ZIZMOR_VERSION}" ) \
-    > "${CASE_HOME}/out2.log"
-  check_contains "${CASE_HOME}/out2.log" "9.9.9" \
+  check_contains "${CASE_HOME}/out.log" "9.9.9" \
     "environment override wins over the file"
+  unset ZIZMOR_VERSION
+  ( . "${ROOT}/versions.env" && printf '%s\n' "${ZIZMOR_VERSION}" ) \
+    > "${CASE_HOME}/out2.log"
+  check_contains "${CASE_HOME}/out2.log" "1.33.1" \
+    "versions.env carries the zizmor pin"
   finish_case
 }
 
