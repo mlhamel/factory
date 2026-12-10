@@ -991,6 +991,118 @@ skip the resume fold; for those the pickup-time pre-flight remains
 the fallback that folds answered rounds into the body before work
 starts.
 
+## Docker sandbox mode
+
+`QUEUE_SANDBOX=docker` makes `SessionRun` launch each agent session
+through `docker/session-run.sh`: the same `opencode run` invocation,
+inside a per-session container on the PC's Docker. With the knob
+unset the host path is byte-identical to the pre-knob behavior
+(#613); any other value dies at startup, before any issue is claimed,
+and is validated again right in front of every exec — a typo cannot
+silently fall back to the host path.
+
+Sandbox sessions need Docker, `python3` on the host (the egress proxy
+below) and the session image built first (`docs/queue-docker.md`,
+"Running it"). The script is looked up at
+`<QUEUE_REPO_DIR>/docker/session-run.sh` and must be executable;
+`QUEUE_DOCKER_SCRIPT` points the drainer at a different copy. The
+knobs in this section are env-only — like machine paths and tokens
+they are deliberately not `factory.toml` keys.
+
+| Variable               | Default                                  | Meaning                                                                     |
+| ---------------------- | ---------------------------------------- | --------------------------------------------------------------------------- |
+| `QUEUE_SANDBOX`        | unset                                    | `docker` = container path, unset = host path; anything else dies early      |
+| `QUEUE_DOCKER_SCRIPT`  | `<QUEUE_REPO_DIR>/docker/session-run.sh` | runner-script override; must be executable                                  |
+| `QUEUE_DOCKER_CPUS`    | `4`                                      | container `--cpus`                                                          |
+| `QUEUE_DOCKER_MEMORY`  | `8g`                                     | container `--memory`                                                        |
+| `QUEUE_DOCKER_PIDS`    | `512`                                    | container `--pids-limit`                                                    |
+| `QUEUE_DOCKER_IMAGE`   | `factory-queue-factory:2.4.5`            | image tag (build lineage in `docs/queue-docker.md`)                         |
+| `QUEUE_DOCKER_NETWORK` | `fence`                                  | `fence` = egress allow-list (below); `bridge`/`host` are unfenced overrides |
+
+The container drops all capabilities (`--cap-drop ALL`), runs as the
+invoking host uid (non-root), and mounts only what the session needs
+— the clone, its log mount, the instructions path. Image sizes,
+startup overhead and the go/no-go probes live in `docs/queue-docker.md`.
+
+### Egress fence
+
+Open egress is the same blank spot a host session has: a prompt
+injected into the agent could `curl` an attacker URL and succeed
+(#612). Fence mode (the default network here) makes default-deny a
+property of the network itself: each session gets a per-session
+`docker network create --internal` bridge
+(`factory-fence-<issue>-<stamp>`) — dockerd drops everything the
+container sends toward the internet — plus a host-side CONNECT
+allow-list proxy (`docker/egress-proxy.py`, stdlib `python3`) bound
+to the fence's gateway IP. The container's only configured route out
+is that proxy (`HTTPS_PROXY=http://host.docker.internal:<port>`);
+the proxy refuses (403) any host not on the list, and a client that
+ignores the proxy env is dropped at the network layer — the deny
+holds without the proxy too.
+
+The allow-list is exactly what a queue session legitimately needs
+(one line per registry family; extend by editing `EGRESS_ALLOW_HOSTS`
+in `docker/session-run.sh`, whose per-host rationale lives in
+`docs/queue-docker.md`, "Egress fence"):
+
+- `api.github.com`, `github.com` — GitHub REST and git-over-HTTPS,
+  for the mint/push/PR flow;
+- `proxy.golang.org`, `sum.golang.org` — Go modules and checksums;
+- `crates.io`, `index.crates.io`, `static.crates.io` — Rust crates
+  registry (index, download CDN, static assets).
+
+The model gateway is deliberately off the proxy path: the fence pins
+`host.docker.internal` to the fence gateway and exempts it via
+`NO_PROXY`, so traffic to Ollama rides the container-to-host bridge
+path without the proxy.
+
+Fail-closed: any fence failure — network create, gateway probe, proxy
+startup — aborts the launch before a session can run in a
+silently-open network, and the EXIT trap tears the fence network and
+proxy down on every exit path. `bridge`/`host` keep working as
+explicit, loudly-warned (`UNFENCED`) overrides.
+
+### Contracts kept identical to the host path
+
+Same transcript naming (`issue-<n>-<stamp>.log` under `QUEUE_LOG_DIR`
+— the drainer hands the script the stamp and the exact name, so the
+same usage parser reads the same file), same `--format json` stdout,
+same `124` relay on a session timeout, and the prompt travels via
+`--prompt-file` exactly once, never on argv. Secrets: the App key is
+mounted read-only at `/secrets/github-app.pem` and a freshly minted
+token at `/secrets/gh-token` (the session can re-mint through the
+in-image credential helper); `OPENCODE_CONFIG_CONTENT` never enters
+the container — those provider settings would leak into
+`docker inspect` output; and `--dry-run` prints the launch line with
+secrets redacted.
+
+### Troubleshooting
+
+- `QUEUE_SANDBOX=… is not supported` — typo; the knob takes an empty
+  value or exactly `docker`.
+- `requires an executable docker/session-run.sh` — the checkout's
+  script is missing or not executable; fix it or set
+  `QUEUE_DOCKER_SCRIPT`.
+- `fence mode needs python3 on the host` — install `python3`, or run
+  `QUEUE_DOCKER_NETWORK=bridge` knowing the session is unfenced.
+- `fence proxy failed to start; aborting (fail-closed)` — the proxy's
+  stderr is appended to that issue's session log; nothing ran, so the
+  pass is safe to retry.
+- `WARN network=… UNFENCED` — you overrode the fence; the container
+  has full egress.
+- `unsupported origin URL` — the remote must be HTTPS and use the App
+  credential helper.
+
+### Sandbox upgrade path
+
+Docker is step 1 of the sandbox upgrade path (#610): step 2 runs the
+same sessions under gVisor (`--runtime=runsc`, #597) and step 3
+evaluates microVMs (#598). Both reuse the seam this mode created —
+`SessionRun` already executes a runner script rather than forking
+opencode directly, and everything downstream reads the same mounted
+transcript — so the later steps swap the runner underneath unchanged
+contracts.
+
 ## Per-repo config: `factory.toml`
 
 A repo can carry its drainer knobs in `factory.toml` at the checkout
