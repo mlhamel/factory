@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/mlhamel/factory/internal/spinner"
 	"github.com/mlhamel/factory/internal/theme"
 )
 
@@ -72,6 +73,10 @@ func Status(e *Env) (string, int) {
 		running, notRunning = legacyRunningLine, legacyNotRunningLine
 	}
 	step = time.Now()
+	if e.WavePhase == 0 {
+		sp := spinner.Start("loading queue status")
+		defer sp.Stop()
+	}
 	var repo string
 	var snap *statusSnapshot
 	if executable(e.TokenBin) && lookPath("gh") {
