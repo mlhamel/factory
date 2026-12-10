@@ -202,3 +202,107 @@ func TestRespondOnceOutputIdenticalWithAndWithoutTTY(t *testing.T) {
 		t.Fatalf("the progress stream differs between the gated-off and live runs:\noff=%q\non=%q", progOff, progOn)
 	}
 }
+
+// statusSpinEnv is the TestStatusFull fixture as one builder: a status
+// env whose render fetches a real snapshot — three gh label counts plus
+// a working-task body read — so the pins below exercise the exact phase
+// the issue wires, not the instant not-installed early return.
+func statusSpinEnv(t *testing.T) *Env {
+	t.Helper()
+	bin := stubPath(t)
+	stubGh(t, bin)
+	tokenPath := stubToken(t, bin)
+	stubBin(t, bin, "systemctl", systemctlStubBody)
+	t.Setenv("SYSTEMCTL_ACTIVE", "active")
+	t.Setenv("SYSTEMCTL_RESULT", "success")
+	data := stubGhData(t)
+	writeStubData(t, data, "count-agent-ready", "3\n")
+	writeStubData(t, data, "count-agent-working", "1\n")
+	writeStubData(t, data, "count-needs-human", "2\n")
+	writeStubData(t, data, "numbers-agent-working", "77\n")
+	writeStubData(t, data, "body-77", "- [x] one\n- [x] two\n- [x] three\n- [ ] four\n- [ ] five\n")
+
+	e := &Env{
+		Repo:     "mlhamel/factory",
+		Slug:     "mlhamel--factory",
+		LogDir:   t.TempDir(),
+		TokenBin: tokenPath,
+		UnitDir:  filepath.Join(t.TempDir(), "units"),
+		Labels:   defaultLabels,
+	}
+	touchTimerFile(t, e.UnitDir, instanceTimerName(e))
+	return e
+}
+
+// The issue's pin on the status wiring: with the spinner live, a `queue
+// status` render draws "loading queue status" into the sink while the
+// snapshot is fetched, and no frame byte reaches the report — the wire
+// is display-only.
+func TestStatusSpinnerDrawsWhileFetchingAndNeverReachesOutput(t *testing.T) {
+	spinProbe(t, true)
+	sink := spinSink(t)
+	e := statusSpinEnv(t)
+
+	out, code := Status(e)
+	if code != 0 {
+		t.Fatalf("Status exit code: want 0, got %d\n%s", code, out)
+	}
+	if !strings.Contains(out, "queue: 3 ready, 1 working, 2 blocked") {
+		t.Fatalf("the pin is vacuous — the report did not render from the snapshot:\n%q", out)
+	}
+	if got := sink.String(); !strings.Contains(got, "loading queue status") || !hasFrameByte(got) {
+		t.Fatalf("the live spinner never drew the status message — the wiring has dropped out:\n%q", got)
+	}
+	if hasFrameByte(out) || hasFrameControl(out) {
+		t.Fatalf("spinner bytes reached the status report:\n%q", out)
+	}
+}
+
+// The --watch pin: WavePhase is the watch tick — 0 on the initial load,
+// 1+ on refreshes — and only phase zero spins, so a refresh redraw
+// never flickers or spams spinner frames.
+func TestStatusWatchRefreshNeverSpins(t *testing.T) {
+	spinProbe(t, true)
+	sink := spinSink(t)
+	e := statusSpinEnv(t)
+	e.WavePhase = 2
+
+	out, code := Status(e)
+	if code != 0 {
+		t.Fatalf("Status exit code: want 0, got %d\n%s", code, out)
+	}
+	if !strings.Contains(out, "queue: 3 ready, 1 working, 2 blocked") {
+		t.Fatalf("the pin is vacuous — the refresh did not render from the snapshot:\n%q", out)
+	}
+	if sink.Len() != 0 {
+		t.Fatalf("a watch refresh tick drew spinner frames:\n%q", sink.String())
+	}
+}
+
+// The byte-identity pin: a status run emits exactly the same visible
+// output with the spinner gated off as with it live — the wiring never
+// changes what the command says, only what stderr animates while it
+// fetches.
+func TestStatusOutputIdenticalWithAndWithoutTTY(t *testing.T) {
+	run := func(live bool) string {
+		spinProbe(t, live)
+		sink := spinSink(t)
+		out, code := Status(statusSpinEnv(t))
+		if code != 0 {
+			t.Fatalf("Status exit code: want 0, got %d", code)
+		}
+		if live && !hasFrameByte(sink.String()) {
+			t.Fatalf("the live spinner never drew — the identity pin is vacuous:\n%q", sink.String())
+		}
+		return out
+	}
+
+	outOff := run(false)
+	if outOff == "" {
+		t.Fatal("the gated-off run produced no report — the pin cannot compare")
+	}
+	outOn := run(true)
+	if outOff != outOn {
+		t.Fatalf("the status report differs between the gated-off and live runs:\noff=%q\non=%q", outOff, outOn)
+	}
+}
