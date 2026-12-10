@@ -15,6 +15,10 @@
 
 FROM factory-queue-base:2.4.5
 
+# the rustup install pipes curl through sh; pipefail makes a failed
+# download fail the build.
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
 ARG RUST_VERSION=1.99.0
 
 USER root
@@ -30,5 +34,9 @@ RUN curl -sSf https://sh.rustup.rs \
     && cargo --version | grep -q "cargo ${RUST_VERSION}" \
     && rustc --version && cargo --version
 
+# DL3066: the runner launches with --user <host-uid>:<gid>; resolvability
+# of that numeric id is what matters, the named agent account only anchors
+# the interactive-shell identity.
+# hadolint ignore=DL3066
 USER agent
 WORKDIR /workspace

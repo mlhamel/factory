@@ -13,6 +13,10 @@
 
 FROM factory-queue-base:2.4.5
 
+# the toolchain RUN pipes `go version` into grep; pipefail makes a silent
+# miss fail the build.
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
 USER root
 
 COPY go/install.sh /tmp/go/install.sh
@@ -30,5 +34,9 @@ RUN set -eu \
     && go version | grep -q "go${go_expected}" \
     && go version
 
+# DL3066: the runner launches with --user <host-uid>:<gid>; resolvability
+# of that numeric id is what matters, the named agent account only anchors
+# the interactive-shell identity.
+# hadolint ignore=DL3066
 USER agent
 WORKDIR /workspace
