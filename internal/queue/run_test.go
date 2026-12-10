@@ -2237,6 +2237,11 @@ func dockerRealSetup(t *testing.T) (*Env, string, string, string) {
 		t.Fatal(err)
 	}
 	t.Setenv("QUEUE_DOCKER_SCRIPT", script)
+	// These cases stage the bridge contract of the real script (--network
+	// bridge); the fence default needs a docker stub that answers network
+	// inspect with a bindable gateway, which lives in the shell suite
+	// (test/shell/run.sh docker-session-run-fence-* cases)
+	t.Setenv("QUEUE_DOCKER_NETWORK", "bridge")
 	if out, err := exec.Command("/usr/bin/git", "init", base).CombinedOutput(); err != nil {
 		t.Fatalf("git init fixture: %v\n%s", err, out)
 	}
