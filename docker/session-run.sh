@@ -9,13 +9,22 @@
 # by container --rm.
 #
 #   docker/session-run.sh 240 [--prompt TEXT | --prompt-file PATH]
-#                             [--image TAG] [--network bridge|host] [--dry-run]
+#                             [--image TAG] [--network fence|bridge|host]
+#                             [--dry-run]
 #
 # Env: QUEUE_REPO, QUEUE_REPO_DIR, QUEUE_LOG_DIR, QUEUE_WORKTREE_DIR,
 #      QUEUE_GH_APP_ID, QUEUE_MODEL, QUEUE_TIMEOUT_SECONDS,
 #      QUEUE_DOCKER_CPUS, QUEUE_DOCKER_MEMORY, QUEUE_DOCKER_PIDS,
 #      QUEUE_DOCKER_IMAGE, QUEUE_DOCKER_NETWORK
+#
+# fence is the default network mode: a per-session `docker network create
+# --internal` bridge (dockerd drops everything not routed to the fence's
+# gateway) plus a host-side CONNECT allow-list proxy (docker/egress-proxy.py,
+# EGRESS_ALLOW_HOSTS below) that the container reaches through HTTPS_PROXY.
+# bridge|host are the loud, explicit, unfenced override modes.
 set -euo pipefail
+
+script_dir="$(cd "$(dirname "$0")" && pwd)"
 
 usage() {
   echo "usage: $0 ISSUE-NUMBER [--prompt TEXT | --prompt-file PATH] [--image TAG] [--network MODE] [--dry-run]" >&2
@@ -52,11 +61,30 @@ cpus="${QUEUE_DOCKER_CPUS:-4}"
 memory="${QUEUE_DOCKER_MEMORY:-8g}"
 pids="${QUEUE_DOCKER_PIDS:-512}"
 image="${image:-${QUEUE_DOCKER_IMAGE:-factory-queue-factory:2.4.5}}"
-netmode="${netmode:-${QUEUE_DOCKER_NETWORK:-bridge}}"
+netmode="${netmode:-${QUEUE_DOCKER_NETWORK:-fence}}"
 case "$netmode" in
-  bridge|host) ;;
-  *) echo "unsupported network mode: $netmode (bridge|host)" >&2; exit 2 ;;
+  fence|bridge|host) ;;
+  *) echo "unsupported network mode: $netmode (fence|bridge|host)" >&2; exit 2 ;;
 esac
+case "$netmode" in
+  bridge|host)
+    echo "queue-docker: WARN network=$netmode override: session container is UNFENCED (full egress, no allow-list; fence is the default)" >&2 ;;
+esac
+
+# Egress fence allow-list (#612): the exact hostnames a session container
+# may reach through the fence proxy. Extend the array when a toolchain
+# needs a registry endpoint not already baked into the image;
+# docs/queue-docker.md "Egress fence" carries the rationale per host.
+EGRESS_ALLOW_HOSTS=(
+  api.github.com
+  github.com
+  proxy.golang.org
+  sum.golang.org
+  crates.io
+  index.crates.io
+  static.crates.io
+)
+run_network="$netmode"
 
 if [ -n "$prompt_file" ]; then
   [ ! -f "$prompt_file" ] && { echo "no prompt file: $prompt_file" >&2; exit 2; }
@@ -75,15 +103,26 @@ dir="$worktree_dir/docker-$issue-$stamp"
 title="queue #$issue (docker proto)"
 
 # One EXIT trap for the whole session: clear the minted token file if one
-# exists, then always point at the clone kept for salvage. Installed
-# before any token is minted so there is no window where a 0600 token
-# file outlives the session.
+# exists, tear down the egress fence if one was provisioned, then always
+# point at the clone kept for salvage. Installed before any token is minted
+# so there is no window where a 0600 token file outlives the session.
 gh_token_file=""
+fence_net=""
+fence_proxy_pid=""
+fence_port_file=""
 # shellcheck disable=SC2329  # invoked via the EXIT trap; shellcheck misses the link when the script ends with exit
 cleanup() {
   if [ -n "$gh_token_file" ] && [ -f "$gh_token_file" ]; then
     : > "$gh_token_file"
     rm -f "$gh_token_file"
+  fi
+  if [ -n "$fence_proxy_pid" ]; then
+    kill "$fence_proxy_pid" 2>/dev/null || true
+    wait "$fence_proxy_pid" 2>/dev/null || true
+  fi
+  [ -z "$fence_port_file" ] || rm -f "$fence_port_file"
+  if [ -n "$fence_net" ]; then
+    docker network rm "$fence_net" >/dev/null 2>&1 || true
   fi
   echo "session dir kept for salvage: $dir (delete when done)" >&2
 }
@@ -118,9 +157,9 @@ base_cfg="$repo_dir/opencode/opencode.json"
 if [ -f "$base_cfg" ]; then
   case "$netmode" in
     host) cp "$base_cfg" "$cfg/opencode.json" ;;
-    bridge) sed -e "s/localhost:11434/host.docker.internal:11434/g" \
-                -e "s/127\.0\.0\.1:11434/host.docker.internal:11434/g" \
-                                                              "$base_cfg" > "$cfg/opencode.json" ;;
+    fence|bridge) sed -e "s/localhost:11434/host.docker.internal:11434/g" \
+                  -e "s/127\.0\.0\.1:11434/host.docker.internal:11434/g" \
+                                                                "$base_cfg" > "$cfg/opencode.json" ;;
   esac
   instr="$repo_dir/opencode/agent_sssm_instructions.md"
   if [ -f "$instr" ]; then
@@ -162,11 +201,59 @@ else
   fi
 fi
 
+# Egress fence (#612): fence mode provisions a per-session
+# `docker network create --internal` bridge — dockerd drops everything the
+# session sends toward the internet, so default-deny is a property of the
+# network itself — and starts a host-side CONNECT allow-list proxy bound to
+# the fence gateway IP. The proxy is the only route out of the fence and
+# tunnels exactly the hosts named in EGRESS_ALLOW_HOSTS; clients that
+# ignore the proxy env are dropped at the network layer. Fail-closed: any
+# fence failure aborts before a run happens in a silently-open network; the
+# EXIT trap removes network and proxy on every exit path.
+fence_gw=""
+fence_port=""
+if [ "$netmode" = fence ]; then
+  command -v python3 >/dev/null 2>&1 \
+    || { echo "queue-docker: fence mode needs python3 on the host" >&2; exit 3; }
+  fence_net="factory-fence-$issue-$stamp"
+  if ! docker network create --internal "$fence_net" >/dev/null; then
+    echo "queue-docker: fence network create failed; aborting" >&2
+    exit 3
+  fi
+  fence_gw="$(docker network inspect -f '{{range .IPAM.Config}}{{.Gateway}}{{end}}' "$fence_net")"
+  if [ -z "$fence_gw" ]; then
+    echo "queue-docker: fence network $fence_net has no gateway; aborting" >&2
+    exit 3
+  fi
+  fence_port_file="$(mktemp "${XDG_RUNTIME_DIR:-/tmp}/factory-fence-port.XXXXXXXX")"
+  python3 "$script_dir/egress-proxy.py" \
+    --bind "$fence_gw" --port-file "$fence_port_file" \
+    --allow "${EGRESS_ALLOW_HOSTS[@]}" \
+    2>>"$logfile" &
+  fence_proxy_pid="$!"
+  for _ in $(seq 1 50); do
+    if [ -s "$fence_port_file" ]; then
+      fence_port="$(cat "$fence_port_file")"
+      break
+    fi
+    if ! kill -0 "$fence_proxy_pid" 2>/dev/null; then
+      break
+    fi
+    sleep 0.2
+  done
+  if [ -z "$fence_port" ]; then
+    echo "queue-docker: fence proxy failed to start; aborting (fail-closed)" >&2
+    exit 3
+  fi
+  run_network="$fence_net"
+  echo "queue-docker: fence $fence_net gw=$fence_gw proxy=:$fence_port allow=$(IFS=,; echo "${EGRESS_ALLOW_HOSTS[*]}")" >&2
+fi
+
 docker_args=(
   --rm
   --name "factory-queue-$issue-$stamp"
   --user "$(id -u):$(id -g)"
-  --network "$netmode"
+  --network "$run_network"
   --cpus "$cpus"
   --memory "$memory"
   --pids-limit "$pids"
@@ -192,11 +279,17 @@ docker_args=(
 if [ -n "$gh_token_file" ]; then
   docker_args+=(-v "$gh_token_file:/secrets/gh-token:ro")
 fi
-if [ "$netmode" = bridge ]; then
+if [ "$netmode" = fence ]; then
+  docker_args+=(--add-host "host.docker.internal:$fence_gw")
+  docker_args+=(-e "HTTPS_PROXY=http://host.docker.internal:$fence_port")
+  docker_args+=(-e "https_proxy=http://host.docker.internal:$fence_port")
+  docker_args+=(-e "NO_PROXY=host.docker.internal,localhost,127.0.0.1")
+  docker_args+=(-e "no_proxy=host.docker.internal,localhost,127.0.0.1")
+elif [ "$netmode" = bridge ]; then
   docker_args+=(--add-host host.docker.internal:host-gateway)
 fi
 
-echo "queue-docker: container factory-queue-$issue-$stamp ($cpus cpus, $memory, net=$netmode)"
+echo "queue-docker: container factory-queue-$issue-$stamp ($cpus cpus, $memory, net=$run_network)"
 echo "queue-docker: log $logfile"
 
 # single-quoted on purpose: the variables expand inside the container shell, not here

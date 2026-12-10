@@ -151,6 +151,12 @@ A real multi-step session ran through the runner (`go version`, timed
 
 ### Network and auth (all from inside the hardened container)
 
+These probes ran on the unfenced bridge mode that was the runner's only
+mode before #612; since that issue the default is the egress fence
+(section below) and `bridge` is an explicit, warned-about override. The
+Ollama gateway line below is exactly the path the fence keeps working
+through its `host.docker.internal` gateway pin and `NO_PROXY` exemption.
+
 - Ollama gateway: `host.docker.internal:11434` → `{"version":"0.32.14"}`
   (via bridge + `--add-host host.docker.internal:host-gateway`; the
   fallback `--network host` needs no config rewrite — the runner
@@ -180,7 +186,9 @@ A real multi-step session ran through the runner (`go version`, timed
 - Container: non-root uid 1000 (`--user`), all capabilities dropped,
   `no-new-privileges`, read-only root filesystem with exec-able tmpfs
   only for `/tmp` and `/home/agent`, named caps of 4 CPUs / 8GB / 512
-  pids, bridge network with only the host gateway extra. Bind mounts
+  pids. Network: the default-deny egress fence of the next section —
+  the unfenced bridge is now an explicit, loudly-warned override, and
+  `--network host` stays a debugging-only manual choice. Bind mounts
   into the container: the session clone (rw), the log file (stdout+
   stderr redirected into it, truncating the pre-created copy), the App
   key (ro), the minted token file (ro, `mktemp`-created `0600`).
@@ -191,6 +199,53 @@ A real multi-step session ran through the runner (`go version`, timed
 - The session clone directory is kept on failure (the runner prints its
   path for salvage) — but everything the session could mutate is inside
   that directory or its tmpfs; the host home directory is not mounted.
+
+## Egress fence (default-deny)
+
+Since #612 the runner's default is the egress fence: a per-session
+docker bridge network created with `--internal`, plus a host-side
+CONNECT allow-list proxy. External egress is denied by the container's
+network namespace itself (an `--internal` network has no external
+route); the proxy is not a filter the container may politely ignore
+but the only path that keeps allow-listed hosts reachable. A session
+tool that ignores its proxy env simply fails to connect — it does not
+fall through to an open network.
+
+- The proxy (`docker/egress-proxy.py`, python3 stdlib only) binds on
+  the host to the fence network's gateway IP and speaks plain HTTP
+  CONNECT. `docker/session-run.sh` provisions network + proxy per
+  session, pins `host.docker.internal` to the fence gateway IP, and
+  exports `HTTPS_PROXY`/`https_proxy` plus
+  `NO_PROXY=/no_proxy=host.docker.internal,localhost,127.0.0.1` so
+  the Ollama gateway keeps working without a proxy hop. Allow and
+  deny decisions are logged to the session log file (`ALLOW`/`DENY`
+  lines per host:port).
+- Allow-list, exact hosts in `EGRESS_ALLOW_HOSTS` at the top of
+  `docker/session-run.sh`: `api.github.com`, `github.com` (GitHub API
+  and git-over-HTTPS), `proxy.golang.org`, `sum.golang.org` (Go
+  modules), `crates.io`, `index.crates.io`, `static.crates.io` (Rust
+  crates). The Ollama gateway rides the `NO_PROXY` exemption, not the
+  list. Extending the list: edit the array — one exact lowercase host
+  per entry, any port — and re-run; no other wiring is needed.
+- Fail-closed: if the fence network create or the proxy fails to
+  start, the runner aborts with exit 3 before any container runs — no
+  session is ever launched without the fence. The proxy needs
+  `python3` on the host (stdlib only); without it the runner aborts
+  the same way. Dry-run provisions the fence for real (network +
+  proxy) so the printed run line reflects a fence that existed, and
+  the EXIT trap tears both down.
+- Overrides are loud: `--network host` or
+  `QUEUE_DOCKER_NETWORK=<host|bridge>` still run, but print a stderr
+  `WARN ... UNFENCED` line naming the mode; the override is a
+  debugging choice, never a silently open container.
+
+From inside a session container:
+
+```sh
+curl -i https://example.com      # 403 Forbidden from the proxy
+curl -i https://api.github.com   # allowed through the CONNECT proxy
+curl -s http://host.docker.internal:11434  # NO_PROXY-exempt gateway
+```
 
 ## Running it
 
@@ -242,6 +297,10 @@ Conditions captured from the prototype, for the integration PR:
 
 ## Known limits
 
+- The egress fence allows by hostname with any port (a CONNECT
+  tunnel): no scheme, path or content filtering of an allow-listed
+  host, and DNS lookups still resolve through the daemon's embedded
+  resolver — only outbound connections are fenced.
 - No `opencode serve`/web-UI probe (the drainer never serves; bridge
   networking reachability of a host service was proven via the Ollama
   gateway).
