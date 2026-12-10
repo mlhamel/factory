@@ -71,7 +71,7 @@ func TestArgErrorFormat(t *testing.T) {
 		{"run", "run: expected one issue number",
 			"run: expected one issue number\nusage: factory queue run [<issue>]"},
 		{"show", "show: expected an issue number",
-			"show: expected an issue number\nusage: factory queue show <issue-number>"},
+			"show: expected an issue number\nusage: factory queue show <issue-number> [--tree]"},
 		{"logs", "logs takes a single issue number",
 			"logs takes a single issue number\nusage: factory queue logs [issue-number] [--raw]"},
 	}

@@ -39,11 +39,20 @@ func countWord(n int, word string) string {
 }
 
 func Show(e *Env, args []string) (string, error) {
-	n := ""
-	if len(args) == 1 {
-		n = args[0]
+	tree := false
+	positional := []string{}
+	for _, arg := range args {
+		if arg == "--tree" {
+			tree = true
+			continue
+		}
+		positional = append(positional, arg)
 	}
-	if len(args) != 1 || !isAllDigits(n) {
+	n := ""
+	if len(positional) == 1 {
+		n = positional[0]
+	}
+	if len(positional) != 1 || !isAllDigits(n) {
 		return "", ArgError("show", "show: expected an issue number")
 	}
 	if err := checkPrereqs(e); err != nil {
@@ -56,6 +65,10 @@ func Show(e *Env, args []string) (string, error) {
 			return "", DieError{msg: "cannot resolve the repo — set QUEUE_REPO or add an origin remote"}
 		}
 		repo = r
+	}
+	num, _ := strconv.Atoi(n)
+	if tree {
+		return showTree(e, repo, num)
 	}
 	if _, err := GhApp(e, "issue", "view", n, "--repo", repo, "--json", "number,title,state"); err != nil {
 		return "", DieError{msg: fmt.Sprintf("issue #%s not found in %s", n, repo)}
@@ -80,7 +93,6 @@ func Show(e *Env, args []string) (string, error) {
 	// exactly one graphql round-trip. When it degrades, warn on Progress
 	// and fall back to the REST lookups — there the linked-PR search
 	// runs once per render, feeding the pr and done lines alike.
-	num, _ := strconv.Atoi(n)
 	labeled, pulls, snapErr := showSnapshot(e, repo, []int{num})
 	var prRec ghLinkedPr
 	var broken string

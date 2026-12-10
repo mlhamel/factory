@@ -248,15 +248,20 @@
 # @cmd:logs-end
 
 # @cmd:show-begin
-# usage: factory queue show <issue-number>
+# usage: factory queue show <issue-number> [--tree]
 #
 # What the drainer knows about issue N (report): title, state and
 # labels, the newest session log, and its last 15 lines.
 # arguments: required: <issue-number> — nothing else is accepted
-# options: --watch — after the first render the screen clears and the
-#   report redraws every --watch-interval seconds until Ctrl-C;
-#   --watch-interval SECONDS sets the period (default 10, floored at
-#   2); without a terminal it degrades to one render
+# options: --tree — render the sub-issue tree instead of the report:
+#   one line per node: number, title (48 runes), state, queue
+#   labels, the body's `blocked by` references, the closed-children
+#   progress — siblings sorted dependency-first; `done` marks a node
+#   whose whole subtree is closed; --watch — after the first render
+#   the screen clears and the report redraws every --watch-interval
+#   seconds until Ctrl-C; --watch-interval SECONDS sets the period
+#   (default 10, floored at 2); without a terminal it degrades to
+#   one render
 # flags: --repo owner/repo --dir path — point at another repo or
 #   checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR
 #   overrides)
