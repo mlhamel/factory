@@ -166,6 +166,37 @@ func TestBuildPromptFilingBar(t *testing.T) {
 	}
 }
 
+func TestBuildPromptCompileGate(t *testing.T) {
+	env := &Env{Labels: defaultLabels}
+	got := buildPrompt(env, "acme/widgets", "7", "the issue body", "20260102-031204")
+	for _, phrase := range []string{
+		// The compile gate (#664): the merge-base recheck answers whether
+		// the baseline moved, not whether it builds. A red fetched tip is
+		// a parallel merge still in flight, so the answer is a rebase onto
+		// the next merge-batch tip — never a drafted reconcile commit on
+		// the red tip.
+		"Gate on a compiling tip before committing",
+		"red means rebase onto a newer tip, not reconcile",
+		"The merge-base recheck answers whether master moved; it does not answer whether it builds (#656)",
+		"PATH=/usr/local/go/bin:$PATH go build ./...",
+		"go vet via the make runner",
+		"throwaway detached checkout of origin/master",
+		"git worktree add <dir> origin/master",
+		"git worktree remove <dir> when done",
+		"drop the drafted reconcile commit",
+		"rebase onto the next merge-batch tip",
+		"never patch the red tip yourself",
+		"never commit on it",
+	} {
+		if !strings.Contains(got, phrase) {
+			t.Errorf("prompt missing %q", phrase)
+		}
+	}
+	if strings.Contains(got, "{{") {
+		t.Errorf("prompt still carries an unresolved placeholder: %q", got[strings.Index(got, "{{"):strings.Index(got, "{{")+20])
+	}
+}
+
 func TestBuildPromptReflection(t *testing.T) {
 	env := &Env{Labels: Labels{Ready: "r-ready", Working: "q-working", Done: "q-done", NeedsHuman: "q-human", Triage: "zz-triage"}}
 	got := buildPrompt(env, "acme/widgets", "7", "the issue body", "20260102-150000")
