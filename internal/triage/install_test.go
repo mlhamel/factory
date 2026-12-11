@@ -66,7 +66,7 @@ func TestInstallFreshRepo(t *testing.T) {
 
 	log := envLog(t, "GH_STUB_LOG")
 	for _, want := range []string{
-		"gh repo view --repo mlhamel/factory --json nameWithOwner,defaultBranchRef",
+		"gh repo view mlhamel/factory --json nameWithOwner,defaultBranchRef",
 		"gh api repos/mlhamel/factory/contents/.github/workflows/triage.yml -X PUT -f message=",
 		"-f branch=main",
 		"gh secret set FACTORY_GITHUB_APP_ID --repo mlhamel/factory",

@@ -67,7 +67,7 @@ func Install(e *queue.Env, rest []string) (string, error) {
 }
 
 func preflight(e *queue.Env, repo string) (string, string, error) {
-	out, err := queue.GhApp(e, "repo", "view", "--repo", repo, "--json", "nameWithOwner,defaultBranchRef")
+	out, err := queue.GhApp(e, "repo", "view", repo, "--json", "nameWithOwner,defaultBranchRef")
 	if err != nil {
 		return "", "", fmt.Errorf("cannot reach %s with the GitHub App token — check the app installation for this repo: %w", repo, err)
 	}
