@@ -358,6 +358,35 @@ line docker rejects with `unknown or invalid runtime name: runsc` —
 the session exits nonzero and the drainer salvages the transcript as
 for any other failed run.
 
+### sync and gVisor
+
+`make sync` probes the same four layers gvisor.sh does — the pinned
+runsc binary, the complete-install marker, the `daemon.json`
+registration, and the live daemon's runtime table — but only where
+gVisor is a machine concern: after a provisioning (the artifacts
+gvisor.sh installs under `/usr/local/bin`) or on a machine whose queue
+instances opt in (`QUEUE_SANDBOX=gvisor` in the instance's env file).
+Everywhere else the gVisor layer stays out of sync's report entirely,
+preserving the classic three-pin output on machines without the
+sandbox.
+
+When the probe reports drift, a converging `make sync` tries to repair
+it automatically: if passwordless sudo is available, it re-runs the
+installer the same way `make gvisor-install` would (delegated as
+`sudo -n`, with `FORCE_GVISOR_RESTART=1` so the daemon restart is not
+fenced behind an empty `docker ps`, and one sync converges instead of
+two). When the escalation is unavailable — a host the queue cannot
+sudo on is the normal case, agent sessions hold no sudo anywhere — or
+the installer itself fails, sync prints a `[gvisor] warning` naming
+`make gvisor-install`, keeps every other component converging, and
+still exits 0: the sandbox is never a hard dependency of a session, so
+a gVisor running one `make gvisor-install` behind never turns the
+human's sync red. Set `SKIP_GVISOR=1` to skip the probe and the fix
+entirely (the one-line `[gvisor] SKIP_GVISOR=1 — skipping` ack
+replaces both; same convention as `SKIP_OLLAMA`). `./sync.sh --check`
+stays report-only: gVisor drift is reported and exits 1, and nothing
+is installed.
+
 ### Overhead measurement (method)
 
 Once the runtime is registered, measure with the same probes as the

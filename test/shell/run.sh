@@ -2107,7 +2107,30 @@ stub_sudo_passthrough() {
   cat > "${CASE_BIN}/sudo" <<'SUDO_EOF'
 #!/bin/sh
 echo "sudo $*" >> "$STUB_LOG"
+# emulate sudo's own argv handling: every leading option (-n, -E, ...)
+# is consumed before the command is exec'd, so `sudo -n true` and
+# `sudo -n env VAR=1 cmd` pass through exactly like `sudo cmd` does.
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -*) shift ;;
+    *) break ;;
+  esac
+done
 exec "$@"
+SUDO_EOF
+  chmod +x "${CASE_BIN}/sudo"
+}
+
+# stub_sudo_locked — a sudo stub that emulates a host where passwordless
+# sudo is unavailable (`sudo -n` fails the way a locked-down sudoers
+# does): every invocation is refused, nothing is ever exec'd. Cases
+# using it assert that sync warns instead of delegating — no
+# escalation, no installer run, no restart crosses the harness.
+stub_sudo_locked() {
+  cat > "${CASE_BIN}/sudo" <<'SUDO_EOF'
+#!/bin/sh
+echo "sudo $*" >> "$STUB_LOG"
+exit 1
 SUDO_EOF
   chmod +x "${CASE_BIN}/sudo"
 }
@@ -4661,6 +4684,112 @@ case_sync_gvisor_drift_heals() {
     "final line appends the gvisor segment"
   check_mode 755 "${CASE_HOME}/bin/runsc" "runsc installed 0755"
   check_contains "${STUB_LOG}" "systemctl restart docker" "the restart ran under the harness"
+  check_contains "${STUB_LOG}" "sudo -n true" \
+    "the fix probed for passwordless sudo before delegating"
+  check_contains "${STUB_LOG}" "sudo -n env FORCE_GVISOR_RESTART=1 bash" \
+    "the fix delegated to gvisor.sh through sudo -n (not its interactive sudo)"
+  finish_case
+}
+
+case_sync_gvisor_no_sudo_warns() {
+  # AC1 of the sudo-gate contract: on a host where passwordless sudo is
+  # unavailable (locked sudoers), the drifted gVisor is NOT auto-repaired
+  # and does NOT abort the sync. The gate probe runs, the delegation
+  # never happens, the human gets `make gvisor-install`, and sync still
+  # exits 0 with the classic three-pin final line.
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  seed_image_stamps
+  stub_systemctl
+  stub_sudo_locked
+  # Binaries at the pin but no registration: in scope, drift at the
+  # daemon.json layer, exactly like the drift-heals case — the only
+  # difference is the sudo stub. The fixture exists (pins GV_TEST_VER
+  # / GV_TEST_SHA for the invocation) even though nothing downloads it.
+  gvisor_fixture || return 125
+  sync_gvisor_seed_binaries
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  printf 'Runtimes: runc\n' > "${CASE_HOME}/docker-info"
+  export STUB_DOCKER_INFO_FILE="${CASE_HOME}/docker-info" \
+    STUB_DOCKER_INFO_POST_RESTART=" Runtimes: runsc runc"
+  RUNSC_VERSION="${GV_TEST_VER}" RUNSC_SHA512="${GV_TEST_SHA}" \
+    bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "a locked sudo never fails make sync"
+  check_contains "${CASE_HOME}/out.log" \
+    "[gvisor] drift: ${CASE_HOME}/etc/docker/daemon.json does not register the runsc runtime" \
+    "the drift is still named"
+  check_contains "${CASE_HOME}/out.log" \
+    "[gvisor] warning: no passwordless sudo — gVisor not repaired; run 'make gvisor-install' once by hand and re-run make sync" \
+    "the locked-sudo warning names the human command"
+  check_contains "${CASE_HOME}/out.log" \
+    "[gvisor] warning: gVisor is still drifting — run 'make gvisor-install' when convenient; never enough to fail a sync" \
+    "the residual gvisor-only drift is a warning, not a failure"
+  check_not_contains "${CASE_HOME}/out.log" "components are still drifting after the fixes" \
+    "the gvisor-only drift takes no exit-1 branch"
+  check_contains "${CASE_HOME}/out.log" \
+    "sync: all components at the pinned versions (open ${OPENCODE_PIN} / director ${DIRECTOR_PIN} / canvas ${CANVAS_PIN})" \
+    "the classic final line prints, without the gvisor segment"
+  check_not_contains "${STUB_LOG}" "env FORCE_GVISOR_RESTART=1 bash" \
+    "locked sudo: no delegation to gvisor.sh happened"
+  check_not_contains "${STUB_LOG}" "systemctl restart docker" \
+    "locked sudo: nothing restarted the daemon"
+  check_contains "${STUB_LOG}" "sudo -n true" \
+    "the locked-sudo branch came from the gate probe itself"
+  finish_case
+}
+
+case_sync_gvisor_delegate_fails_warns() {
+  # The delegation runs (passwordless sudo) but gvisor.sh itself fails —
+  # here at its download step, before any escalation — and sync still
+  # exits 0 with the warning that names the human command, instead of
+  # letting `set -euo pipefail` kill the whole run.
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  seed_image_stamps
+  stub_systemctl
+  stub_sudo_passthrough
+  gvisor_fixture || return 125
+  sync_gvisor_seed_binaries
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  printf 'Runtimes: runc\n' > "${CASE_HOME}/docker-info"
+  export STUB_DOCKER_INFO_FILE="${CASE_HOME}/docker-info" \
+    STUB_DOCKER_INFO_POST_RESTART=" Runtimes: runsc runc"
+  # a curl that refuses: gvisor.sh dies at its download, before its
+  # first sudo escalation, so the STUB_LOG shows the delegation attempt
+  # and no restart.
+  cat > "${CASE_BIN}/curl" <<'CURL_EOF'
+#!/bin/sh
+echo "curl $*" >> "$STUB_LOG"
+exit 1
+CURL_EOF
+  chmod +x "${CASE_BIN}/curl"
+  RUNSC_VERSION="${GV_TEST_VER}" RUNSC_SHA512="${GV_TEST_SHA}" \
+    bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "a failed gvisor.sh delegation never fails make sync"
+  check_contains "${CASE_HOME}/out.log" \
+    "[gvisor] aligning: running docker/gvisor.sh (FORCE_GVISOR_RESTART=1) to land release-${GV_TEST_VER}..." \
+    "the fix route still tries the delegation"
+  check_contains "${CASE_HOME}/out.log" \
+    "[gvisor] warning: docker/gvisor.sh did not align gVisor (see its output above); run 'make gvisor-install' by hand and re-run make sync" \
+    "the delegation-failure warning names the human command"
+  check_contains "${CASE_HOME}/out.log" \
+    "[gvisor] warning: gVisor is still drifting — run 'make gvisor-install' when convenient; never enough to fail a sync" \
+    "the residual gvisor-only drift is a warning, not a failure"
+  check_not_contains "${CASE_HOME}/out.log" "components are still drifting after the fixes" \
+    "the gvisor-only drift takes no exit-1 branch"
+  check_contains "${CASE_HOME}/out.log" \
+    "sync: all components at the pinned versions (open ${OPENCODE_PIN} / director ${DIRECTOR_PIN} / canvas ${CANVAS_PIN})" \
+    "the classic final line prints, without the gvisor segment"
+  check_contains "${STUB_LOG}" "sudo -n env FORCE_GVISOR_RESTART=1 bash" \
+    "the delegation was attempted through sudo -n"
+  check_not_contains "${STUB_LOG}" "systemctl restart docker" \
+    "the failed installer never reached the restart"
   finish_case
 }
 
@@ -7150,6 +7279,8 @@ run_case "gvisor-status-all-aligned" case_gvisor_status_all_aligned
 run_case "gvisor-status-instance-drift" case_gvisor_status_instance_drift
 run_case "gvisor-status-pins-absent" case_gvisor_status_pins_absent
 run_case "sync-gvisor-drift-heals" case_sync_gvisor_drift_heals
+run_case "sync-gvisor-no-sudo-warns" case_sync_gvisor_no_sudo_warns
+run_case "sync-gvisor-delegate-fails-warns" case_sync_gvisor_delegate_fails_warns
 run_case "sync-gvisor-aligned-noop" case_sync_gvisor_aligned_noop
 run_case "sync-gvisor-half-install-heals" case_sync_gvisor_half_install_heals
 run_case "sync-gvisor-restart-pending-heals" case_sync_gvisor_restart_pending_heals

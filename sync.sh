@@ -648,10 +648,23 @@ check_gvisor() {
 # fix_gvisor re-runs the gvisor.sh installer with the restart guard
 # lifted: the live daemon lacking runsc is exactly what it repairs, and
 # waiting for an empty `docker ps -q` on a production machine would
-# never converge.
+# never converge. The delegation is gated on passwordless sudo:
+# gvisor.sh escalates to root internally, and a sync running under
+# `set -euo pipefail` must never hang on a hidden password prompt or
+# abort at the first sudo refusal. When the escalation is unavailable —
+# or the installer itself fails — the drift stays put and the human
+# gets the command; a sandbox that is one `make gvisor-install` behind
+# must never fail a sync.
 fix_gvisor() {
   echo "[gvisor] aligning: running docker/gvisor.sh (FORCE_GVISOR_RESTART=1) to land release-${RUNSC_VERSION}..."
-  FORCE_GVISOR_RESTART=1 bash "${ROOT}/docker/gvisor.sh"
+  if ! sudo -n true 2>/dev/null; then
+    echo "[gvisor] warning: no passwordless sudo — gVisor not repaired; run 'make gvisor-install' once by hand and re-run make sync" >&2
+    return 0
+  fi
+  if ! sudo -n env FORCE_GVISOR_RESTART=1 bash "${ROOT}/docker/gvisor.sh"; then
+    echo "[gvisor] warning: docker/gvisor.sh did not align gVisor (see its output above); run 'make gvisor-install' by hand and re-run make sync" >&2
+    return 0
+  fi
 }
 
 check_all() {
@@ -684,8 +697,18 @@ if ! check_all; then
   if [ "${DRIFT_GVISOR}" = "1" ]; then fix_gvisor; fi
   echo "re-checking after the fixes..."
   if ! check_all; then
-    echo "sync: components are still drifting after the fixes" >&2
-    exit 1
+    if [ "${DRIFT_GVISOR}" = "1" ] && [ "${DRIFT_OC}" = "0" ] && [ "${DRIFT_DIRECTOR}" = "0" ] && [ "${DRIFT_CANVAS}" = "0" ] && [ "${DRIFT_IMAGES}" = "0" ] && [ "${DRIFT_WEB}" = "0" ] && [ "${DRIFT_QUEUE}" = "0" ] && [ "${DRIFT_QUEUE_RESPOND}" = "0" ]; then
+      # The three pins are aligned and nothing in a session depends on
+      # the sandbox: a gVisor the sync could not repair (no passwordless
+      # sudo, installer failure) stays a warning, never a failed sync.
+      # The human command is in the fix_gvisor warning above; the
+      # success line below simply stops advertising the gvisor pin.
+      echo "[gvisor] warning: gVisor is still drifting — run 'make gvisor-install' when convenient; never enough to fail a sync" >&2
+      DRIFT_GVISOR=0
+    else
+      echo "sync: components are still drifting after the fixes" >&2
+      exit 1
+    fi
   fi
 fi
 
