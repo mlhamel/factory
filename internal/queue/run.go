@@ -104,6 +104,11 @@ func Run(e *Env) (string, error) {
 		say("queue: run pass: housekeeping — prune orphan sandbox fences\n")
 	}
 	say(pruneOrphanFences(e))
+	if e.Verbose {
+		say("queue: run pass: housekeeping — lint the origin master head\n")
+	}
+	lintOut, lintHead := lintProbe(e)
+	say(lintOut)
 
 	if e.Verbose {
 		say("queue: run pass: housekeeping — check the open queue PRs for human review input\n")
@@ -114,10 +119,22 @@ func Run(e *Env) (string, error) {
 		return b.String(), err
 	}
 	var tasks []*drainTask
+	frozen := false
 	if reviewTask == nil {
-		tasks, err = claimDrainTasks(e, repo, say)
-		if err != nil {
-			return b.String(), err
+		// The master lint sensor gates the claim step (#666): a fresh
+		// red verdict pauses new claims until a green one — review
+		// passes above are untouched, and every fail-open path only
+		// warns. The freeze doubles as the pass's announcement and is
+		// pinned to the head the probe resolved above (lintHead).
+		if line, freeze := lintFreeze(e, lintHead); line != "" {
+			say(line)
+			frozen = freeze
+		}
+		if !frozen {
+			tasks, err = claimDrainTasks(e, repo, say)
+			if err != nil {
+				return b.String(), err
+			}
 		}
 	}
 
@@ -131,7 +148,12 @@ func Run(e *Env) (string, error) {
 		return b.String(), nil
 	}
 	if len(tasks) == 0 {
-		say("queue: queue empty — nothing to drain\n")
+		// A frozen pass announced the pause above; the plain
+		// empty-queue line would read as a contradiction. It stays for
+		// a genuinely empty, unfrozen queue.
+		if !frozen {
+			say("queue: queue empty — nothing to drain\n")
+		}
 		return b.String(), nil
 	}
 	if err := runDrainTasks(e, repo, tasks, EffectiveTimeout(e), say, sessionStream(e, len(tasks))); err != nil {

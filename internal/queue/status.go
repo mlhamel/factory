@@ -109,6 +109,9 @@ func Status(e *Env) (string, int) {
 	step = time.Now()
 	renderConflictStatus(&b, e)
 	t.done("conflicts", step)
+	step = time.Now()
+	renderLintStatus(&b, e)
+	t.done("lint", step)
 	if timerState == "active" {
 		b.WriteString(running + "\n")
 	} else {

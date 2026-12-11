@@ -25,6 +25,16 @@ func runCombined(name string, args ...string) (string, error) {
 	return strings.TrimRight(string(out), "\n"), err
 }
 
+// runCombinedDir is runCombined with the command running in dir — the
+// lint gate reads `make lint` out of its detached scratch worktree this
+// way.
+func runCombinedDir(dir, name string, args ...string) (string, error) {
+	cmd := exec.Command(name, args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	return strings.TrimRight(string(out), "\n"), err
+}
+
 func withStderr(err error) error {
 	var exitErr *exec.ExitError
 	if !errors.As(err, &exitErr) {
