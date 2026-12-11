@@ -324,40 +324,40 @@ drift and prints the re-run hint instead.
    named `Agent session log <timestamp>` — the same timestamp as the
    log file's name (see below).
 10. Teardown + verify, per task while its slot lock is still held. The
-   open-PR check (`gh pr list`) runs first — its verdict decides the
-   task's outcome; if that check itself fails (a GitHub API error), the
-   task aborts for the pass — the worktree stays until the next pass's
-   orphan prune, and nothing is salvaged or relabeled in between. If the
-   session failed, timed out, or finished with
-   no `Closes #N` PR and the slot's worktree is dirty, the uncommitted
-   work is salvaged before anything is removed: the
-   `git add -A` + `git diff --cached --binary --full-index` snapshot
-   (tracked and untracked) is written beside the session log as
-   `issue-<N>-<stamp>.log.wip.md` — outside the worktree, so the removal
-   cannot lose it — and attached as an artifact named
-   `WIP snapshot <stamp>`. Snapshots are capped at 4 MiB; over the cap
-   the snapshot is dropped with a loud warning and the worktree is
-   removed as-is. Salvage is best-effort like every upload: a failure
-   logs a `WARNING` to the journal and the drain continues. Then the
-   worktree is removed (`--force`, then pruned) — anything the removal
-   leaves behind is pruned by the next pass. If the session failed,
-   timed out, or finished without the `Closes #N` PR, the issue goes to
-   `needs-human` with a comment naming the reason and the log file —
-   and, when WIP was salvaged, the artifact name plus the exact restore
-   command (`gh issue artifact download <N> <artifact> -O wip.patch &&
+    open-PR check (`gh pr list`) runs first — its verdict decides the
+    task's outcome; if that check itself fails (a GitHub API error), the
+    task aborts for the pass — the worktree stays until the next pass's
+    orphan prune, and nothing is salvaged or relabeled in between. If the
+    session failed, timed out, or finished with
+    no `Closes #N` PR and the slot's worktree is dirty, the uncommitted
+    work is salvaged before anything is removed: the
+    `git add -A` + `git diff --cached --binary --full-index` snapshot
+    (tracked and untracked) is written beside the session log as
+    `issue-<N>-<stamp>.log.wip.md` — outside the worktree, so the removal
+    cannot lose it — and attached as an artifact named
+    `WIP snapshot <stamp>`. Snapshots are capped at 4 MiB; over the cap
+    the snapshot is dropped with a loud warning and the worktree is
+    removed as-is. Salvage is best-effort like every upload: a failure
+    logs a `WARNING` to the journal and the drain continues. Then the
+    worktree is removed (`--force`, then pruned) — anything the removal
+    leaves behind is pruned by the next pass. If the session failed,
+    timed out, or finished without the `Closes #N` PR, the issue goes to
+    `needs-human` with a comment naming the reason and the log file —
+    and, when WIP was salvaged, the artifact name plus the exact restore
+    command (`gh issue artifact download <N> <artifact> -O wip.patch &&
 git apply --binary wip.patch`). Every
-   exit also carries a claim-state note — the branch at HEAD, the
-   commits since the claim base (capped at 10), the dirty files
-   (capped at 5), and whether the session logbook survives — so a
-   fresh session resumes from the record; on success the same claim
-   state rides a `Queue drainer: done — <PR URL>` comment posted
-   after teardown. Otherwise the issue carries
-   `agent-done` (the session swapped it in when the PR opened) and
-   closes at merge. Either way the session's log was already attached
-   as an artifact (step 9); a failed artifact upload only warns on the
-   journal and never changes the outcome. Success leaves no salvage
-   artifact behind — the clean slot's worktree exit is byte-for-byte
-   unchanged, and the issue gains only the done comment's exit note.
+    exit also carries a claim-state note — the branch at HEAD, the
+    commits since the claim base (capped at 10), the dirty files
+    (capped at 5), and whether the session logbook survives — so a
+    fresh session resumes from the record; on success the same claim
+    state rides a `Queue drainer: done — <PR URL>` comment posted
+    after teardown. Otherwise the issue carries
+    `agent-done` (the session swapped it in when the PR opened) and
+    closes at merge. Either way the session's log was already attached
+    as an artifact (step 9); a failed artifact upload only warns on the
+    journal and never changes the outcome. Success leaves no salvage
+    artifact behind — the clean slot's worktree exit is byte-for-byte
+    unchanged, and the issue gains only the done comment's exit note.
 
 When a drain task ends — blocked for a human (session failed or
 timed out, or no `Closes #N` PR) or with the PR opened and the
