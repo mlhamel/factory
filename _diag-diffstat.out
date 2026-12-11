@@ -1,2 +1,4 @@
- changelog.d/2026-12-11-967a6fe.md | 4 ++--
- 1 file changed, 2 insertions(+), 2 deletions(-)
+ _diag-diffstat.out |   2 -
+ _diag-install.txt  |   2 +-
+ _diag-prek.out     | 310 ++++++++++++++++++++++++++---------------------------
+ 3 files changed, 156 insertions(+), 158 deletions(-)

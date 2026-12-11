@@ -1,6 +1,5 @@
- M changelog.d/2026-12-11-967a6fe.md
-?? _diag-diffstat.out
-?? _diag-install.txt
-?? _diag-prek-fixes.diff
-?? _diag-prek.out
-?? _diag-status.out
+ M _diag-diffstat.out
+ M _diag-install.txt
+ M _diag-prek-fixes.diff
+ M _diag-prek.out
+ M _diag-status.out
