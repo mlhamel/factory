@@ -446,6 +446,21 @@ done) in the shape
 It is advisory display data only: nothing reads it but the
 renderer, and a malformed or out-of-range file counts as absent.
 
+Beside the estimate the claim itself (#656) captures one more
+sidecar, `issue-<N>-<stamp>.claim.json`: at claim time the URL
+`gh issue comment` prints carries the comment ID, and the drainer
+stores it (`{"comment_id": "...", ...}`) so the respond pass can
+edit that one comment in place with the live estimate — a
+`Live progress: <seg>` section spliced into the claim body,
+rate-guarded to a material change (a step change or ≥5 percent
+points) and at most once every three minutes. Every failure is a
+silent no-op: a session whose comment ID was never captured, or
+whose stored ID no longer resolves, is indistinguishable from no
+progress update — the updater never guesses a comment to edit. On
+done or block the comment gets one final freeze line
+(`finished — <URL>` / `blocked — <reason>`) and the `done` flag in
+the sidecar retires the updater for that session.
+
 Verified 2026-11-30: the GitHub App installation token (as minted by
 `gh-app-token`) can create and list issue artifacts — a probe
 artifact (`Artifact endpoint verification 20261130`, artifact 1) was

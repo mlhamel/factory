@@ -256,7 +256,7 @@ func RunTargeted(e *Env, args []string) (string, error) {
 	if rescue != "" {
 		say(fmt.Sprintf("queue: issue #%s: slot %d dirty worktree rescued before the claim — snapshot %s\n", n, idx, rescue))
 	}
-	if err := claimIssue(e, repo, n, claimContext(n, idx, dir, branch, baseSha, baseRef, logbook)); err != nil {
+	if err := claimIssue(e, repo, n, stamp, claimContext(n, idx, dir, branch, baseSha, baseRef, logbook)); err != nil {
 		slot.Close()
 		return b.String(), err
 	}
@@ -273,6 +273,7 @@ func RunTargeted(e *Env, args []string) (string, error) {
 			if dirty.snapshot != "" {
 				note += "\nA snapshot of the uncommitted work was saved to " + dirty.snapshot + "."
 			}
+			freezeClaimProgress(e, repo, claimPathFor(e, n, stamp), "blocked — "+dirty.Error())
 			if err := blockIssue(e, repo, n, dirty.Error(), note); err != nil {
 				return b.String(), err
 			}
@@ -284,6 +285,7 @@ func RunTargeted(e *Env, args []string) (string, error) {
 			return b.String(), DieError{msg: fmt.Sprintf("run: issue #%s is blocked for a human — the worktree was dirty", n)}
 		}
 		reason := fmt.Sprintf("queue drainer could not set up the worktree %s — %v", dir, stderrOf(err))
+		freezeClaimProgress(e, repo, claimPathFor(e, n, stamp), "blocked — "+reason)
 		if err := blockIssue(e, repo, n, reason, ""); err != nil {
 			return b.String(), err
 		}
@@ -483,7 +485,7 @@ func claimNextTask(e *Env, repo string, say func(string), slot *os.File, idx int
 	if rescue != "" {
 		say(fmt.Sprintf("queue: issue #%s: slot %d dirty worktree rescued before the claim — snapshot %s\n", n, idx, rescue))
 	}
-	if err := claimIssue(e, repo, n, claimContext(n, idx, dir, branch, baseSha, baseRef, logbook)); err != nil {
+	if err := claimIssue(e, repo, n, stamp, claimContext(n, idx, dir, branch, baseSha, baseRef, logbook)); err != nil {
 		return nil, false, err
 	}
 	base := baseSha
@@ -498,6 +500,7 @@ func claimNextTask(e *Env, repo string, say func(string), slot *os.File, idx int
 			if dirty.snapshot != "" {
 				note += "\nA snapshot of the uncommitted work was saved to " + dirty.snapshot + "."
 			}
+			freezeClaimProgress(e, repo, claimPathFor(e, n, stamp), "blocked — "+dirty.Error())
 			if berr := blockIssue(e, repo, n, dirty.Error(), note); berr != nil {
 				return nil, true, berr
 			}
@@ -509,6 +512,7 @@ func claimNextTask(e *Env, repo string, say func(string), slot *os.File, idx int
 			return nil, true, nil
 		}
 		reason := fmt.Sprintf("queue drainer could not set up the worktree %s — %v", dir, stderrOf(err))
+		freezeClaimProgress(e, repo, claimPathFor(e, n, stamp), "blocked — "+reason)
 		if berr := blockIssue(e, repo, n, reason, ""); berr != nil {
 			return nil, true, berr
 		}
@@ -646,6 +650,7 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 		note := claimStateNote(t)
 		reason := fmt.Sprintf("the agent session failed before finishing — %v — see %s", err, t.logFile)
 		say(fmt.Sprintf("queue: issue #%s failed: %s\n", t.n, reason))
+		freezeClaimProgress(e, repo, claimFile(t.logFile), "blocked — "+reason)
 		if berr := blockIssue(e, repo, t.n, reason, note); berr != nil {
 			say(fmt.Sprintf("queue: issue #%s: exit note also failed to post: %v\n", t.n, berr))
 		}
@@ -699,6 +704,7 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 		if tail := query("tail", "-n", "20", t.logFile); tail != "" {
 			say(colorizeLogText(tail, e.HUD) + "\n")
 		}
+		freezeClaimProgress(e, repo, claimFile(t.logFile), "blocked — "+reason)
 		if err := blockIssue(e, repo, t.n, reason, note); err != nil {
 			return false, err
 		}
@@ -707,12 +713,14 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 	if first == "" {
 		reason := fmt.Sprintf("the agent session finished but no open PR with Closes #%s was found — see %s", t.n, t.logFile)
 		say(fmt.Sprintf("queue: issue #%s: %s\n", t.n, reason))
+		freezeClaimProgress(e, repo, claimFile(t.logFile), "blocked — "+reason)
 		if err := blockIssue(e, repo, t.n, reason, note); err != nil {
 			return false, err
 		}
 		return true, nil
 	}
 	say(fmt.Sprintf("queue: issue #%s done: %s\n", t.n, first))
+	freezeClaimProgress(e, repo, claimFile(t.logFile), "finished — "+first)
 	if err := doneIssue(e, repo, t.n, first, stateNote); err != nil {
 		return false, err
 	}
@@ -1221,15 +1229,17 @@ func dirtyWorkingTreeHint(dir, status string) string {
 	return hint
 }
 
-func claimIssue(e *Env, repo, n, ctx string) error {
+func claimIssue(e *Env, repo, n, stamp, ctx string) error {
 	body := "Queue drainer picked this up — an agent session is working it now."
 	if ctx != "" {
 		body += "\n\n" + ctx
 	}
-	if _, err := ghFatal(e, "issue", "comment", n, "--repo", repo,
-		"--body", body); err != nil {
+	out, err := ghFatal(e, "issue", "comment", n, "--repo", repo,
+		"--body", body)
+	if err != nil {
 		return err
 	}
+	captureClaimCommentID(e, n, stamp, out)
 	return RelabelIssue(e, repo, n, e.Labels.Working, e.Labels.Ready)
 }
 
