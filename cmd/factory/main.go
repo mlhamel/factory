@@ -18,6 +18,7 @@ const topUsage = "usage: factory {setup|queue|triage|changelog} [-h|--help]\n" +
 	"       factory triage {issues|install} [--help]\n" +
 	"       factory queue {run|review|resume|install|status|list|logs|show|uninstall|clean|config|rollup} [--help]\n" +
 	"       factory queue respond {install|restart|status|uninstall} [--help]\n" +
+	"       factory queue sandbox {prune} [--help]\n" +
 	"       factory changelog aggregate\n" +
 	"try 'factory setup --help' to seed a repo with the queue tooling\n" +
 	"try 'factory triage --help' for the weekly triage digest\n" +
@@ -212,6 +213,10 @@ func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
 			args = append([]string{cmd}, args[2:]...)
 		}
 	}
+	if cmd == "sandbox" && len(args) > 1 && args[1] == "prune" {
+		cmd = "sandbox prune"
+		args = append([]string{cmd}, args[2:]...)
+	}
 	if len(args) > 1 {
 		if help, ok := queue.HelpRequested(cmd, args[1:]); ok {
 			return help, "", 0
@@ -369,6 +374,12 @@ func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
 			return tag, dieStderr(err), 1
 		}
 		return tag + out, "", 0
+	case "sandbox prune":
+		out, err := queue.PruneSandboxFences(e, rest)
+		if err != nil {
+			return tag, dieStderr(err), 1
+		}
+		return tag + out, "", 0
 	case "-h", "--help":
 		return queue.Help(), "", 0
 	case "":
@@ -379,7 +390,7 @@ func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
 		}
 		return tag + status + listing, "", 0
 	default:
-		return "", fmt.Sprintf("usage: %s {run|review|resume|install|status|list|logs|show|uninstall|clean|config|rollup|respond} [--help]\n", label), 2
+		return "", fmt.Sprintf("usage: %s {run|review|resume|install|status|list|logs|show|uninstall|clean|config|rollup|respond|sandbox} [--help]\n", label), 2
 	}
 }
 

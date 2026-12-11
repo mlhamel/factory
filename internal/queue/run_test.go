@@ -1623,6 +1623,7 @@ func TestRunVerboseTrace(t *testing.T) {
 		"queue: run pass: housekeeping — rebase the open queue PRs",
 		"queue: run pass: housekeeping — reap stale claims",
 		"queue: run pass: housekeeping — prune orphan worktrees",
+		"queue: run pass: housekeeping — prune orphan sandbox fences",
 		"queue: run pass: housekeeping — check the open queue PRs for human review input",
 	} {
 		if !containsWholeLine(out, frag) {

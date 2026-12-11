@@ -4978,6 +4978,35 @@ case_docker_session_run_fence_proxy_dead() {
   finish_case
 }
 
+case_docker_session_run_fence_pidfile() {
+  require_python3 || return 0
+  new_case
+  local repo rc
+  stub_docker
+  repo="${CASE_HOME}/repo"
+  session_run_fix_repo "${repo}"
+  session_run_env "${repo}"
+  rc=0
+  bash -x "${ROOT}/docker/session-run.sh" 612 --prompt "hello" --dry-run \
+    > "${CASE_HOME}/pid.out" 2> "${CASE_HOME}/pid.err" || rc=$?
+  check_rc 0 "${rc}" "fence dry-run exits 0"
+  grep -Eq "printf '%s\\\\n' [0-9]+( > .*issue-612-[0-9]+\.fence\.pid)?$" \
+    "${CASE_HOME}/pid.err" || {
+    echo "  FAIL: no trace of writing the fence proxy pidfile" >&2
+    CASE_FAILED=1
+  }
+  grep -Eq "rm -f .*issue-612-[0-9]+\.fence\.pid$" \
+    "${CASE_HOME}/pid.err" || {
+    echo "  FAIL: no trace of the EXIT trap clearing the fence pidfile" >&2
+    CASE_FAILED=1
+  }
+  ls "${CASE_HOME}/logs"/issue-612-*.fence.pid \
+    > "${CASE_HOME}/pid.left" 2>/dev/null
+  check_empty "${CASE_HOME}/pid.left" \
+    "no fence pidfile survives the session"
+  finish_case
+}
+
 case_docker_session_run_bridge_override_unfenced() {
   require_python3 || return 0
   new_case
@@ -5787,6 +5816,7 @@ run_case "docker-session-run-prompt-file-real" case_docker_session_run_prompt_fi
 run_case "docker-session-run-fence-dryrun-args" case_docker_session_run_fence_dryrun_args
 run_case "docker-session-run-fence-create-fails" case_docker_session_run_fence_create_fails
 run_case "docker-session-run-fence-proxy-dead" case_docker_session_run_fence_proxy_dead
+run_case "docker-session-run-fence-pidfile" case_docker_session_run_fence_pidfile
 run_case "docker-session-run-bridge-override-unfenced" case_docker_session_run_bridge_override_unfenced
 run_case "docker-session-run-runtime-passthrough" case_docker_session_run_runtime_passthrough
 run_case "egress-proxy-deny-default" case_docker_egress_proxy_deny_default

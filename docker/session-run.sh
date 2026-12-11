@@ -126,6 +126,7 @@ gh_token_file=""
 fence_net=""
 fence_proxy_pid=""
 fence_port_file=""
+fence_pid_file=""
 # shellcheck disable=SC2329  # invoked via the EXIT trap; shellcheck misses the link when the script ends with exit
 cleanup() {
   if [ -n "$gh_token_file" ] && [ -f "$gh_token_file" ]; then
@@ -137,6 +138,7 @@ cleanup() {
     wait "$fence_proxy_pid" 2>/dev/null || true
   fi
   [ -z "$fence_port_file" ] || rm -f "$fence_port_file"
+  [ -z "$fence_pid_file" ] || rm -f "$fence_pid_file"
   if [ -n "$fence_net" ]; then
     docker network rm "$fence_net" >/dev/null 2>&1 || true
   fi
@@ -247,6 +249,8 @@ if [ "$netmode" = fence ]; then
     --allow "${EGRESS_ALLOW_HOSTS[@]}" \
     2>>"$logfile" &
   fence_proxy_pid="$!"
+  fence_pid_file="${logfile%.log}.fence.pid"
+  printf '%s\n' "$fence_proxy_pid" > "$fence_pid_file"
   for _ in $(seq 1 50); do
     if [ -s "$fence_port_file" ]; then
       fence_port="$(cat "$fence_port_file")"
