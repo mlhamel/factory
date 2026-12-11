@@ -1,0 +1,263 @@
+trim trailing whitespace.................................................Passed
+fix end of files.........................................................Passed
+check for merge conflicts................................................Passed
+mixed line ending........................................................Passed
+check for added large files..............................................Passed
+check json...............................................................Passed
+check that executables have shebangs.....................................Passed
+markdownlint-cli2........................................................Passed
+shellcheck...............................................................Passed
+prettier.................................................................Failed
+- hook id: prettier
+- files were modified by this hook
+
+  opencode/lib/session-classify.js 99ms (unchanged)
+  changelog.d/2026-12-11-4d2f95f.md 78ms (unchanged)
+  opencode/commands/director-complete.md 85ms (unchanged)
+  changelog.d/2026-12-10-abd16d1.md 13ms (unchanged)
+  opencode/skills/factory/SKILL.md 136ms (unchanged)
+  .github/workflows/triage-reusable.yml 44ms (unchanged)
+  eval/tasks/review-fallback-verdict/checks.json 8ms (unchanged)
+  changelog.d/2026-12-10-b834dd4.md 6ms (unchanged)
+  eval/tasks/fix-nudger-band/prompt.md 3ms (unchanged)
+  eval/tasks/fix-plan-exemption/fixture/test/plugins/review-enforcer.test.js 81ms (unchanged)
+  opencode/AGENTS.md 83ms (unchanged)
+  test/eval/run.test.js 145ms (unchanged)
+  opencode/skills/planning/SKILL.md 30ms (unchanged)
+  eval/tasks/add-darwin-services-fail-case/checks.json 4ms (unchanged)
+  opencode/commands/director-handoff.md 17ms (unchanged)
+  opencode/agents/build-mini.md 6ms (unchanged)
+  .markdownlint-cli2.jsonc 1ms (unchanged)
+  changelog.d/2026-12-10-505a88a.md 2ms (unchanged)
+  .github/labels.yml 3ms (unchanged)
+  opencode/commands/diagrams.md 5ms (unchanged)
+  eval/tasks/docs-tree-sync/fixture/opencode/agents/diagrams.md 37ms (unchanged)
+  docs/po-review.md 50ms (unchanged)
+  test/eval/history.test.js 51ms (unchanged)
+  opencode/skills/grilling/SKILL.md 19ms (unchanged)
+  changelog.d/2026-12-10-3bfbc21.md 3ms (unchanged)
+  eval/tasks/docs-tree-sync/fixture/opencode/agents/build-local.md 6ms (unchanged)
+  changelog.d/2026-12-10-ba0c80e.md 2ms (unchanged)
+  AGENTS.md 46ms (unchanged)
+  opencode/agents/build-no-flash.md 5ms (unchanged)
+  test/eval/fixtures/tasks/task-broken/checks.json 4ms (unchanged)
+  changelog.d/2026-12-10-dbd3a99.md 2ms (unchanged)
+  changelog.d/2026-12-10-f1b866e.md 3ms (unchanged)
+  homebrew/README.md 17ms (unchanged)
+  test/plugins/cloud-fallback.test.js 56ms (unchanged)
+  CHANGELOG.md 542ms (unchanged)
+  changelog.d/2026-12-11-d01683b.md 3ms (unchanged)
+  docs/upstream-opencode-startup-race.md 35ms (unchanged)
+  eval/tasks/fix-plan-exemption/prompt.md 2ms (unchanged)
+  docs/queue-coordinator.md 20ms (unchanged)
+  test/plugins/session-classify.test.js 14ms (unchanged)
+  eval/tasks/add-fallback-gateway-test/fixture/test/plugins/cloud-fallback.test.js 18ms (unchanged)
+  changelog.d/2026-12-11-2a72011.md 2ms (unchanged)
+  changelog.d/2026-12-11-967a6fe.md 60ms (unchanged)
+  opencode/agents/diagrams.md 78ms (unchanged)
+  README.md 98ms (unchanged)
+  test/README.md 123ms (unchanged)
+  docs/agent-queue.md 221ms (unchanged)
+  eval/tasks/review-fallback-verdict/prompt.md 18ms (unchanged)
+  eval/tasks/review-fallback-verdict/fixture/opencode/agents/review.md 27ms (unchanged)
+  changelog.d/2026-12-11-b01f760.md 3ms (unchanged)
+  specs/measure-ollama-cloud.md 60ms (unchanged)
+  opencode/profiles/infra.json 56ms (unchanged)
+  test/plugins/mock-context.js 36ms (unchanged)
+  .github/dependabot.yml 3ms (unchanged)
+  specs/openhands-github-app.md 66ms (unchanged)
+  opencode/agents/plan.md 7ms (unchanged)
+  eval/tasks/fix-plan-exemption/checks.json 2ms (unchanged)
+  changelog.d/2026-12-10-7135a8b.md 3ms (unchanged)
+  eval/tasks/docs-tree-sync/checks.json 2ms (unchanged)
+  eval/measure.mjs 46ms (unchanged)
+  eval/tasks/add-fallback-gateway-test/fixture/package.json 1ms (unchanged)
+  opencode/commands/progress.md 6ms (unchanged)
+  docs/github-app-opencode.md 62ms (unchanged)
+  changelog.d/2026-12-10-01412b6.md 3ms (unchanged)
+  eval/tasks/docs-tree-sync/prompt.md 1ms (unchanged)
+  eval/tasks/docs-tree-sync/fixture/opencode/agents/ask-local.md 5ms (unchanged)
+  test/profiles/profiles.test.js 42ms (unchanged)
+  opencode/skills/scaffolding/SKILL.md 11ms (unchanged)
+  .github/workflows/versions.yml 8ms (unchanged)
+  changelog.d/2026-12-10-70af235.md 2ms (unchanged)
+  eval/tasks/docs-tree-sync/fixture/opencode/agents/build-no-flash.md 5ms (unchanged)
+  .pre-commit-config.yaml 18ms (unchanged)
+  opencode/agents/review.md 39ms (unchanged)
+  docs/threat-model.md 96ms (unchanged)
+  openhands/README.md 64ms (unchanged)
+  .github/workflows/triage.yml 11ms (unchanged)
+  changelog.d/2026-12-10-6a3cf14.md 2ms (unchanged)
+  changelog.d/2026-12-11-8d7df62.md 2ms (unchanged)
+  eval/run.mjs 80ms (unchanged)
+  opencode/agents/build-local.md 2ms (unchanged)
+  eval/tasks/docs-tree-sync/fixture/opencode/agents/ask.md 2ms (unchanged)
+  test/plugins/review-enforcer.test.js 18ms (unchanged)
+  opencode/commands/grill-me.md 2ms (unchanged)
+  renovate.json 1ms (unchanged)
+  changelog.d/2026-12-11-ad45388.md 3ms (unchanged)
+  opencode/skills/token-optimization/SKILL.md 21ms (unchanged)
+  changelog.d/2026-12-11-3ae066a.md 64ms (unchanged)
+  eval/tasks/add-fallback-gateway-test/fixture/test/plugins/mock-context.js 82ms (unchanged)
+  test/plugins/director.test.js 103ms (unchanged)
+  eval/record.mjs 29ms (unchanged)
+  eval/tasks/fix-nudger-band/fixture/test/plugins/session-nudger.test.js 29ms (unchanged)
+  apt/README.md 36ms (unchanged)
+  opencode/opencode.json 16ms (unchanged)
+  changelog.d/2026-12-10-2cd4988.md 7ms (unchanged)
+  docs/issue-splitting.md 99ms (unchanged)
+  docs/triage-rollout.md 37ms (unchanged)
+  eval/tasks/add-fallback-gateway-test/fixture/opencode/plugins/cloud-fallback.js 33ms (unchanged)
+  eval/README.md 54ms (unchanged)
+  changelog.d/2026-12-10-0f4d63d.md 2ms (unchanged)
+  test/eval/fixtures/tasks/task-broken/prompt.md 2ms (unchanged)
+  specs/secrets-management.md 162ms (unchanged)
+  docs/queue-drain-go.md 103ms (unchanged)
+  changelog.d/2026-12-10-87babe4.md 10ms (unchanged)
+  package.json 3ms (unchanged)
+  opencode/README.md 87ms (unchanged)
+  changelog.d/2026-12-11-4cd853c.md 6ms (unchanged)
+  opencode/agent_sssm_instructions.md 34ms (unchanged)
+  eval/tasks/docs-tree-sync/fixture/opencode/README.md 63ms (unchanged)
+  opencode/commands/director-adopt.md 14ms (unchanged)
+  eval/history.mjs 43ms (unchanged)
+  eval/tasks/add-darwin-services-fail-case/prompt.md 3ms (unchanged)
+  opencode/commands/bless.md 4ms (unchanged)
+  internal/queue/templates/agent-task.md 5ms (unchanged)
+  zizmor.yml 2ms (unchanged)
+  docs/web-ui.md 9ms (unchanged)
+  .github/workflows/measure.yml 9ms (unchanged)
+  docs/queue-docker.md 151ms (unchanged)
+  opencode/profiles/feature.json 8ms (unchanged)
+  specs/measure-github-actions.md 66ms (unchanged)
+  opencode/commands/new.md 3ms (unchanged)
+  opencode/agents/ask-local.md 8ms (unchanged)
+  docs/policy.md 45ms (unchanged)
+  opencode/commands/session-handoff.md 12ms (unchanged)
+  changelog.d/2026-12-10-6200f41.md 4ms (unchanged)
+  specs/measure-eval-v1.md 67ms (unchanged)
+  eval/tasks/docs-tree-sync/fixture/opencode/agents/build-mini.md 8ms (unchanged)
+  opencode/skills/workflow/SKILL.md 143ms (unchanged)
+  docs/queue-drainer.md 574ms
+  .github/ISSUE_TEMPLATE/agent-task.md 15ms (unchanged)
+  changelog.d/2026-12-11-2b86774.md 8ms (unchanged)
+  eval/tasks/fix-plan-exemption/fixture/opencode/plugins/review-enforcer.js 65ms (unchanged)
+  opencode/profiles/explore.json 7ms (unchanged)
+  test/eval/fixtures/tasks/task-ok/checks.json 2ms (unchanged)
+  eval/tasks/fix-nudger-band/fixture/opencode/plugins/session-nudger.js 29ms (unchanged)
+  eval/tasks/fix-nudger-band/fixture/test/plugins/mock-context.js 29ms (unchanged)
+  opencode/skills/packaging/SKILL.md 35ms (unchanged)
+  eval/tasks/add-fallback-gateway-test/prompt.md 3ms (unchanged)
+  .github/workflows/labels.yml 21ms (unchanged)
+  eval/tasks/fix-plan-exemption/fixture/test/plugins/mock-context.js 23ms (unchanged)
+  TODOs.md 125ms (unchanged)
+  opencode/skills/progress/SKILL.md 29ms (unchanged)
+  opencode/agents/ask.md 6ms (unchanged)
+  test/agents/review-prompt.test.js 10ms (unchanged)
+  changelog.d/2026-12-11-7e04728.md 2ms (unchanged)
+  test/plugins/session-logger.test.js 21ms (unchanged)
+  eval/tasks/review-fallback-verdict/fixture/AGENTS.md 3ms (unchanged)
+  specs/README.md 11ms (unchanged)
+  changelog.d/2026-12-10-b99d604.md 2ms (unchanged)
+  eval/tasks/fix-plan-exemption/fixture/package.json 3ms (unchanged)
+  changelog.d/2026-12-10-fee1268.md 2ms (unchanged)
+  test/plugins/session-nudger.test.js 14ms (unchanged)
+  eval/tasks/add-fallback-gateway-test/checks.json 1ms (unchanged)
+  .github/workflows/changelog.yml 8ms (unchanged)
+  eval/tasks/fix-nudger-band/fixture/package.json 1ms (unchanged)
+  specs/opencode-2x-migration.md 55ms (unchanged)
+  opencode/skills/grill-me/SKILL.md 4ms (unchanged)
+  docs/theme-styleguide.md 13ms (unchanged)
+  test/eval/fixtures/tasks/task-ok/prompt.md 1ms (unchanged)
+  .prettierrc 4ms (unchanged)
+  eval/tasks/docs-tree-sync/fixture/opencode/agents/review.md 6ms (unchanged)
+  changelog.d/2026-12-10-77471ec.md 1ms (unchanged)
+  .github/workflows/lint.yml 9ms (unchanged)
+  eval/tasks/fix-nudger-band/checks.json 1ms (unchanged)
+  internal/triage/templates/triage-caller.yml 3ms (unchanged)
+  opencode/reports/2026-11-11.md 8ms (unchanged)
+
+hint: Some hooks made changes to the files.
+If you are seeing this message in CI, reproduce locally with: `prek run --all-files`
+To run prek as part of Git workflow, use `prek install` to set up Git shims.
+
+All changes made by hooks:
+diff --git a/docs/queue-drainer.md b/docs/queue-drainer.md
+index 28f1091..05ca16c 100644
+--- a/docs/queue-drainer.md
++++ b/docs/queue-drainer.md
+@@ -323,40 +323,40 @@ drift and prints the re-run hint instead.
+    named `Agent session log <timestamp>` — the same timestamp as the
+    log file's name (see below).
+ 10. Teardown + verify, per task while its slot lock is still held. The
+-   open-PR check (`gh pr list`) runs first — its verdict decides the
+-   task's outcome; if that check itself fails (a GitHub API error), the
+-   task aborts for the pass — the worktree stays until the next pass's
+-   orphan prune, and nothing is salvaged or relabeled in between. If the
+-   session failed, timed out, or finished with
+-   no `Closes #N` PR and the slot's worktree is dirty, the uncommitted
+-   work is salvaged before anything is removed: the
+-   `git add -A` + `git diff --cached --binary --full-index` snapshot
+-   (tracked and untracked) is written beside the session log as
+-   `issue-<N>-<stamp>.log.wip.md` — outside the worktree, so the removal
+-   cannot lose it — and attached as an artifact named
+-   `WIP snapshot <stamp>`. Snapshots are capped at 4 MiB; over the cap
+-   the snapshot is dropped with a loud warning and the worktree is
+-   removed as-is. Salvage is best-effort like every upload: a failure
+-   logs a `WARNING` to the journal and the drain continues. Then the
+-   worktree is removed (`--force`, then pruned) — anything the removal
+-   leaves behind is pruned by the next pass. If the session failed,
+-   timed out, or finished without the `Closes #N` PR, the issue goes to
+-   `needs-human` with a comment naming the reason and the log file —
+-   and, when WIP was salvaged, the artifact name plus the exact restore
+-   command (`gh issue artifact download <N> <artifact> -O wip.patch &&
++    open-PR check (`gh pr list`) runs first — its verdict decides the
++    task's outcome; if that check itself fails (a GitHub API error), the
++    task aborts for the pass — the worktree stays until the next pass's
++    orphan prune, and nothing is salvaged or relabeled in between. If the
++    session failed, timed out, or finished with
++    no `Closes #N` PR and the slot's worktree is dirty, the uncommitted
++    work is salvaged before anything is removed: the
++    `git add -A` + `git diff --cached --binary --full-index` snapshot
++    (tracked and untracked) is written beside the session log as
++    `issue-<N>-<stamp>.log.wip.md` — outside the worktree, so the removal
++    cannot lose it — and attached as an artifact named
++    `WIP snapshot <stamp>`. Snapshots are capped at 4 MiB; over the cap
++    the snapshot is dropped with a loud warning and the worktree is
++    removed as-is. Salvage is best-effort like every upload: a failure
++    logs a `WARNING` to the journal and the drain continues. Then the
++    worktree is removed (`--force`, then pruned) — anything the removal
++    leaves behind is pruned by the next pass. If the session failed,
++    timed out, or finished without the `Closes #N` PR, the issue goes to
++    `needs-human` with a comment naming the reason and the log file —
++    and, when WIP was salvaged, the artifact name plus the exact restore
++    command (`gh issue artifact download <N> <artifact> -O wip.patch &&
+ git apply --binary wip.patch`). Every
+-   exit also carries a claim-state note — the branch at HEAD, the
+-   commits since the claim base (capped at 10), the dirty files
+-   (capped at 5), and whether the session logbook survives — so a
+-   fresh session resumes from the record; on success the same claim
+-   state rides a `Queue drainer: done — <PR URL>` comment posted
+-   after teardown. Otherwise the issue carries
+-   `agent-done` (the session swapped it in when the PR opened) and
+-   closes at merge. Either way the session's log was already attached
+-   as an artifact (step 9); a failed artifact upload only warns on the
+-   journal and never changes the outcome. Success leaves no salvage
+-   artifact behind — the clean slot's worktree exit is byte-for-byte
+-   unchanged, and the issue gains only the done comment's exit note.
++    exit also carries a claim-state note — the branch at HEAD, the
++    commits since the claim base (capped at 10), the dirty files
++    (capped at 5), and whether the session logbook survives — so a
++    fresh session resumes from the record; on success the same claim
++    state rides a `Queue drainer: done — <PR URL>` comment posted
++    after teardown. Otherwise the issue carries
++    `agent-done` (the session swapped it in when the PR opened) and
++    closes at merge. Either way the session's log was already attached
++    as an artifact (step 9); a failed artifact upload only warns on the
++    journal and never changes the outcome. Success leaves no salvage
++    artifact behind — the clean slot's worktree exit is byte-for-byte
++    unchanged, and the issue gains only the done comment's exit note.
+ 
+ When a drain task ends — blocked for a human (session failed or
+ timed out, or no `Closes #N` PR) or with the PR opened and the
+PREK_EXIT=1
