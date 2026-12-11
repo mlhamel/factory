@@ -60,7 +60,7 @@ of a sub-issue:
    `gh issue create` leaves the parent without a sub-issue link (no
    `has_children`) — the #590 defect, not a split. Same repo, from the
    agent-task template (`.github/ISSUE_TEMPLATE/agent-task.md`,
-   installed by `factory queue setup`; Context, Task, Acceptance
+   installed by `factory setup`; Context, Task, Acceptance
    criteria, Constraints, Out of scope); bodies are staged in files,
    never shell command substitution that silently drops trailing
    newlines.

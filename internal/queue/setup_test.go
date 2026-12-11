@@ -152,7 +152,7 @@ func TestSetupIdempotentSecondRun(t *testing.T) {
 			t.Fatalf("out missing %q:\n%s", frag, out)
 		}
 	}
-	if hint != "add the drainer later with: factory queue install\n" {
+	if hint != "add the drainer later with: factory install\n" {
 		t.Fatalf("hint: %q", hint)
 	}
 	if got := readCreatedLog(t, logFile); len(got) != 5 {

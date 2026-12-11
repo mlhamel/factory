@@ -47,7 +47,7 @@ func TestRollupUnknownArgDiesWithUsage(t *testing.T) {
 		if out != "" || err == nil {
 			t.Fatalf("%v: want die, got out %q err %v", args, out, err)
 		}
-		want := fmt.Sprintf("rollup: unknown argument '%s'\nusage: factory queue rollup",
+		want := fmt.Sprintf("rollup: unknown argument '%s'\nusage: factory rollup",
 			args[len(args)-1])
 		if err.Error() != want {
 			t.Fatalf("%v: error:\nwant: %q\ngot:  %q", args, want, err.Error())

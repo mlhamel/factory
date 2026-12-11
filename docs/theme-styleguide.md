@@ -9,12 +9,12 @@ truth; this page mirrors it.
 
 ## The reference
 
-The mapping is captured from how `factory queue status` and
-`factory queue list` render today — the style reference the theme
+The mapping is captured from how `factory status` and
+`factory list` render today — the style reference the theme
 conversion slices (#526 and children) align to. The inspected call
 sites:
 
-- `internal/queue/list.go` — the `"queue list (…)"` heading, the
+- `internal/queue/list.go` — the `"factory list (…)"` heading, the
   per-section labels through `roleColor`, and `listRow`'s issue
   numbers, clocks, progress and log paths.
 - `internal/queue/status.go` — `waveRule`'s separator sweep, the
@@ -38,7 +38,7 @@ same code everywhere it appears.
 | Rule    | Wave [7]   | the separator sweep (also the banner's letters) |
 
 - **Heading (Or 220)** — the stand-out word in a heading line: the
-  repo name in `queue list (…)` and the ready count in the status
+  repo name in `factory list (…)` and the ready count in the status
   counts line.
 - **Working (Accent 214)** — in-flight work: the working count, the
   working section label and its rows' roles.

@@ -40,11 +40,11 @@ func TestQueueRepoFlagOverridesEnv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, errMsg, code := Run([]string{"queue", "list", "--repo", "a/b"}, "factory", &queue.Env{Repo: "x/y"})
+	out, errMsg, code := Run([]string{"list", "--repo", "a/b"}, "factory", &queue.Env{Repo: "x/y"})
 	if code != 0 || errMsg != "" {
 		t.Fatalf("code %d stderr %q", code, errMsg)
 	}
-	want := "queue: repo a/b · dir " + cwd + "\nqueue list (a/b)\n"
+	want := "queue: repo a/b · dir " + cwd + "\nfactory list (a/b)\n"
 	if !strings.HasPrefix(out, want) {
 		t.Fatalf("stdout must open with the flag ctxLine and the flagged list header:\nwant prefix %q\ngot:  %q", want, out)
 	}
@@ -54,7 +54,7 @@ func TestQueueDirFlagTargetsAnotherCheckout(t *testing.T) {
 	stubTools(t)
 	t.Setenv("QUEUE_REPO", "")
 	dir := t.TempDir()
-	out, errMsg, code := Run([]string{"queue", "list", "--dir", dir}, "factory", &queue.Env{Repo: "x/y"})
+	out, errMsg, code := Run([]string{"list", "--dir", dir}, "factory", &queue.Env{Repo: "x/y"})
 	if code != 1 {
 		t.Fatalf("exit code: want 1 (the dir has no origin to discover), got %d", code)
 	}
@@ -70,7 +70,7 @@ func TestQueueDirFlagTargetsAnotherCheckout(t *testing.T) {
 func TestQueueTargetFlagEqualsForms(t *testing.T) {
 	stubTools(t)
 	dir := t.TempDir()
-	out, errMsg, code := Run([]string{"queue", "list", "--repo=a/b", "--dir=" + dir}, "factory", &queue.Env{})
+	out, errMsg, code := Run([]string{"list", "--repo=a/b", "--dir=" + dir}, "factory", &queue.Env{})
 	if code != 0 || errMsg != "" {
 		t.Fatalf("code %d stderr %q", code, errMsg)
 	}
@@ -85,7 +85,7 @@ func TestQueueTargetFlagRequiresValue(t *testing.T) {
 		{"--repo", "owner/repo"},
 		{"--dir", "path to the repo checkout"},
 	} {
-		out, errMsg, code := Run([]string{"queue", "list", tc.argv}, "factory", &queue.Env{})
+		out, errMsg, code := Run([]string{"list", tc.argv}, "factory", &queue.Env{})
 		if code != 1 {
 			t.Fatalf("%s: exit code: want 1, got %d", tc.argv, code)
 		}
@@ -106,11 +106,11 @@ func TestQueueShowPositionalSurvivesTargetFlags(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, errMsg, code := Run([]string{"queue", "show", "--repo", "a/b", "7"}, "factory", &queue.Env{})
+	out, errMsg, code := Run([]string{"show", "--repo", "a/b", "7"}, "factory", &queue.Env{})
 	if code != 0 || errMsg != "" {
 		t.Fatalf("code %d stderr %q", code, errMsg)
 	}
-	if !strings.Contains(out, "queue show #7 (a/b)") {
+	if !strings.Contains(out, "factory show #7 (a/b)") {
 		t.Fatalf("stdout must open with the flagged show header:\n%s", out)
 	}
 	if !strings.HasPrefix(out, "queue: repo a/b · dir "+cwd+"\n") {
@@ -178,7 +178,7 @@ func TestQueueListVerbosePlumbsDetailLine(t *testing.T) {
 	var out, errMsg string
 	var code int
 	captureStderr(t, func() {
-		out, errMsg, code = Run([]string{"queue", "list", "--repo", "a/b", "--verbose"}, "factory", &queue.Env{Repo: "x/y"})
+		out, errMsg, code = Run([]string{"list", "--repo", "a/b", "--verbose"}, "factory", &queue.Env{Repo: "x/y"})
 	})
 	if code != 0 || errMsg != "" {
 		t.Fatalf("code %d stderr %q", code, errMsg)
@@ -193,7 +193,7 @@ func TestQueueListVFlagTracesToStderr(t *testing.T) {
 	var out, errMsg string
 	var code int
 	trace := captureStderr(t, func() {
-		out, errMsg, code = Run([]string{"queue", "list", "--repo", "a/b", "-v"}, "factory", &queue.Env{Repo: "x/y"})
+		out, errMsg, code = Run([]string{"list", "--repo", "a/b", "-v"}, "factory", &queue.Env{Repo: "x/y"})
 	})
 	if code != 0 || errMsg != "" {
 		t.Fatalf("code %d stderr %q", code, errMsg)
@@ -228,7 +228,7 @@ func TestQueueRunStreamsContextLineFirst(t *testing.T) {
 		LogDir:   filepath.Join(dir, "logs"),
 		TokenBin: token,
 	}
-	out, errMsg, code := Run([]string{"queue", "run"}, "factory", e)
+	out, errMsg, code := Run([]string{"run"}, "factory", e)
 	if code != 0 || errMsg != "" {
 		t.Fatalf("code %d stderr %q", code, errMsg)
 	}
@@ -249,7 +249,7 @@ func TestQueueDirFlagBeatsQueueRepoDir(t *testing.T) {
 	t.Setenv("QUEUE_REPO", "")
 	dir := t.TempDir()
 	t.Setenv("QUEUE_REPO_DIR", filepath.Join(dir, "not-this"))
-	out, errMsg, code := Run([]string{"queue", "list", "--dir", dir}, "factory", &queue.Env{})
+	out, errMsg, code := Run([]string{"list", "--dir", dir}, "factory", &queue.Env{})
 	if code != 1 {
 		t.Fatalf("exit code: want 1 (the flag dir has no origin to discover), got %d", code)
 	}
@@ -269,11 +269,11 @@ func TestQueueRepeatedTargetFlagsLastWins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, errMsg, code := Run([]string{"queue", "list", "--repo", "x/y", "--repo", "a/b"}, "factory", &queue.Env{})
+	out, errMsg, code := Run([]string{"list", "--repo", "x/y", "--repo", "a/b"}, "factory", &queue.Env{})
 	if code != 0 || errMsg != "" {
 		t.Fatalf("code %d stderr %q", code, errMsg)
 	}
-	want := "queue: repo a/b · dir " + cwd + "\nqueue list (a/b)\n"
+	want := "queue: repo a/b · dir " + cwd + "\nfactory list (a/b)\n"
 	if !strings.HasPrefix(out, want) {
 		t.Fatalf("stdout must open with the last --repo's context line and header:\nwant prefix %q\ngot:  %q", want, out)
 	}

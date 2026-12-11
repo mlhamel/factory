@@ -1739,7 +1739,7 @@ func TestRunTargetedStreams(t *testing.T) {
 
 func TestRunTargetedArgErrorsBeforePrereqs(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
-	want := "run: expected one issue number\nusage: factory queue run [<issue>]"
+	want := "run: expected one issue number\nusage: factory run [<issue>]"
 	for _, args := range [][]string{nil, {"abc"}, {"42", "43"}} {
 		out, err := RunTargeted(&Env{}, args)
 		if out != "" || err == nil {

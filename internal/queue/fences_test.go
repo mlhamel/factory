@@ -191,7 +191,7 @@ func TestSandboxPruneRejectsArgs(t *testing.T) {
 	if !strings.Contains(err.Error(), "unknown argument '--all'") {
 		t.Fatalf("the refusal must name the argument, got:\n%v", err)
 	}
-	if !strings.Contains(err.Error(), "usage: factory queue sandbox prune") {
+	if !strings.Contains(err.Error(), "usage: factory sandbox prune") {
 		t.Fatalf("the refusal must carry the usage line, got:\n%v", err)
 	}
 }

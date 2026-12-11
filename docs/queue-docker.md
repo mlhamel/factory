@@ -259,7 +259,7 @@ curl -s http://host.docker.internal:11434  # NO_PROXY-exempt gateway
 A session killed without its EXIT trap leaves its fence behind: the
 per-session `factory-fence-<issue>-<stamp>` docker network and the
 host-side `docker/egress-proxy.py` CONNECT proxy bound to its
-gateway. `factory queue sandbox prune` reaps orphaned fences on
+gateway. `factory sandbox prune` reaps orphaned fences on
 demand, and the drain pass runs the same sweep as housekeeping on
 every pass — every five minutes at the default cadence; a
 `--verbose` pass traces it as
@@ -303,7 +303,7 @@ already set — an explicit value wins), and the runner appends
 `--runtime runsc` to the `docker run` line. The knob itself is generic:
 in docker mode the runner passes no `--runtime` flag at all, so the
 daemon default (`runc`) applies. Since #699 (2026-12-11) gVisor is also
-the install default: a fresh `factory queue install` renders
+the install default: a fresh `factory install` renders
 `QUEUE_SANDBOX=gvisor` when the knob is unset — docker and the
 set-but-empty host opt-out stay first-class — and the install
 preflights the daemon before writing anything ("Prereq: the daemon
@@ -363,9 +363,9 @@ docker info | grep -A2 Runtimes   # expect a runsc line
 ```
 
 Since #699 the install catches an unprovisioned daemon before it can
-hurt: `factory queue install` with the gvisor mode (the default, or an
+hurt: `factory install` with the gvisor mode (the default, or an
 explicit `QUEUE_SANDBOX=gvisor`) preflights the prerequisite set that
-`factory queue sandbox check` (#646) runs — the docker CLI on PATH, a
+`factory sandbox check` (#646) runs — the docker CLI on PATH, a
 live daemon (a connect failure quotes the daemon's own stderr and the
 `check DOCKER_HOST` hint), and the effective runtime
 (`QUEUE_DOCKER_RUNTIME` trimmed, else `runsc`) present in the daemon's
@@ -549,8 +549,8 @@ QUEUE_TIMEOUT_SECONDS=900 docker/session-run.sh 240 \
   --prompt-file prompts/issue-240.txt
 
 # preflight: verify daemon, script, pinned images, knobs, python3
-factory queue sandbox check
-factory queue sandbox check --live   # + the egress fence probe
+factory sandbox check
+factory sandbox check --live   # + the egress fence probe
 ```
 
 `make sync` keeps the images at the pin, so a `OPENCODE_VERSION` bump in
@@ -577,7 +577,7 @@ the knob and preflights the daemon (docker on PATH, live daemon,
 effective runtime registered) before writing anything, so an
 unprovisioned install dies loudly with the manual steps instead of
 writing a sandbox the daemon cannot run. After a
-build — or any daemon, script or env change — `factory queue sandbox
+build — or any daemon, script or env change — `factory sandbox
 check [--live]` runs the prerequisite set for a real drain and prints
 the exact fix for every failed check; a pass that fails its preflight
 claims nothing.

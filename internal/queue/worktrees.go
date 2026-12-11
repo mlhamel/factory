@@ -133,7 +133,7 @@ func (e *Env) acquireSlotLock(i int) (*os.File, error) {
 }
 
 // markSlot stamps the identity of the session running on a held slot
-// into its lock file — the label `factory queue status` shows next to
+// into its lock file — the label `factory status` shows next to
 // each busy slot (issue #548). Best-effort sugar: a stamp failure must
 // never fail a session. acquireSlotLock clears the file for the new
 // holder and the status reader only trusts the content while the lock
@@ -448,7 +448,7 @@ func sweepOrphanEntry(e *Env, name string, apply bool) string {
 	}
 	if !apply {
 		lock.Close()
-		return fmt.Sprintf("orphaned worktree %s would be removed (run: factory queue clean --apply)\n", dir)
+		return fmt.Sprintf("orphaned worktree %s would be removed (run: factory clean --apply)\n", dir)
 	}
 	// The base pruner removed the dir under the lock so a session
 	// could not claim the slot in between; keep it held until after.

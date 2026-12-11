@@ -9,11 +9,12 @@ queue into sessions and ships the PRs.
 
 Since the Go migration completed (#108) the production drainer is
 the `factory` binary: the timer unit runs it — ExecStart = the binary
-that performed `factory queue install` (issue #255: repos that do not
+that performed `factory install` (issue #255: repos that do not
 build Go tooling, like `second-velocity`, install and run the
 machine's `factory`), and every manual verb in this guide is a
-`factory queue …` subcommand; the migration record lives in
-`docs/queue-drain-go.md`. Its manual commands still default to the
+top-level `factory` command (#698 promoted the old `factory queue …`
+namespace — that spelling lingers as a deprecated alias); the
+migration record lives in `docs/queue-drain-go.md`. Its manual commands still default to the
 legacy single-repo state root (they predate the per-repo layout) —
 to operate on a repo's per-repo state by hand, export the same
 knobs the instance env file carries (`QUEUE_REPO`,
@@ -34,19 +35,19 @@ with an upgrade hint; the check lives in `check_prereqs` in the Go
 drainer (`internal/queue/gh.go`).
 
 ```bash
-factory queue install   # installs the service + timer, enables the timer
-factory queue status    # timer state, next pass, workers, queue counts
+factory install   # installs the service + timer, enables the timer
+factory status    # timer state, next pass, workers, queue counts
 ```
 
 After `setup.sh` (or on a PC you already have), the update flow from
 a fresh checkout is `make sync` → `make install` →
-`factory queue install`: `make sync` copies the repo's opencode
+`factory install`: `make sync` copies the repo's opencode
 config into place, `make install` builds the binary and puts it on
 PATH at `~/.local/bin/factory`, and the installer then refreshes the
 systemd units in place (the timer stays enabled). After that,
-`factory queue status`/`list` work from any directory.
+`factory status`/`list` work from any directory.
 
-`factory queue install` renders the template units embedded in the Go binary
+`factory install` renders the template units embedded in the Go binary
 (`internal/queue/templates/`) into `~/.config/systemd/user/` as
 one instance per repo — `opencode-queue@<owner--repo>.{service,timer}`
 by the resolved repo slug (e.g. `opencode-queue@mlhamel--factory`)
@@ -59,7 +60,7 @@ in the install's environment: `QUEUE_DEFAULT_BRANCH`, the
 `needs-triage`), and the sandbox knobs (`QUEUE_SANDBOX` plus the
 `QUEUE_DOCKER_*` set). Seeding is from the install environment
 only: a knob absent from it is not written, and the next
-`factory queue install` regenerates the file without it — the one
+`factory install` regenerates the file without it — the one
 exception is the #699 install default: an unset `QUEUE_SANDBOX`
 still renders `QUEUE_SANDBOX=gvisor` (a set-but-empty value is the
 host opt-out and renders no line), and the install refuses to write
@@ -83,7 +84,7 @@ idempotent run — the first target was the game repo
 order:
 
 1. Prerequisite check — `gh` ≥ 2.103.0 and the `gh-app-token`
-   helper on `PATH`, same as `factory queue install`; then a
+   helper on `PATH`, same as `factory install`; then a
    fail-fast probe that the GitHub App token can actually reach
    `<owner>/<repo>` (`gh repo view`) before anything is written.
 2. The five queue labels — `agent-ready`, `agent-working`,
@@ -112,7 +113,7 @@ order:
    file, or a target whose git state cannot answer) → reported
    as `left locally modified` / `left untracked`, left untouched.
 6. The drainer install — the exact same path as
-   `factory queue install`, unless `--no-install`.
+   `factory install`, unless `--no-install`.
 
 Each step reports `created`, `already present` or `skipped`, so a
 second run changes nothing; the label state machine step instead
@@ -123,9 +124,9 @@ the label state machine was distributed migrates by re-running
 still without anything being pushed. Flags: `--tooling-repo owner/repo`
 (selects which repo the `AGENTS.md` boundary text names; default
 `mlhamel/factory`) and `--no-install` (seed only — add the drainer
-later with `factory queue install`). The signal responder is
+later with `factory install`). The signal responder is
 deliberately out of scope: it stays an opt-in via
-`factory queue respond install`.
+`factory respond install`.
 
 ## Per-repo state
 
@@ -147,11 +148,11 @@ running in a legacy worktree).
 
 The timer dispatches a pass every 5 minutes by default
 (`OnCalendar=*:0/5`); the cadence is the `timer_interval` knob in
-`factory.toml`, read at install time — re-run `factory queue install`
+`factory.toml`, read at install time — re-run `factory install`
 to apply. There is also one catch-up pass when the timer is enabled
 (`Persistent=true`). Each
 tick is the dispatcher unit (`opencode-queue@<repo>.service`) making
-one fast `factory queue spawn` call: it starts the pass under its
+one fast `factory spawn` call: it starts the pass under its
 own systemd-run transient
 (`opencode-queue-pass-<repo>-<stamp>.service`, surfaced by
 `queue status` as a pass-unit count when running) and returns before
@@ -160,11 +161,11 @@ serialized by the pass lock (step 1) and slot exclusivity by the
 slot locks; a pass that loses the drain-lock race exits quietly.
 `queue uninstall` stops lingering pass transients with a
 `systemctl --user stop 'opencode-queue-pass-<repo>-*.service'`. The
-pass verb stays `factory queue run`; a manual `factory queue spawn`
+pass verb stays `factory run`; a manual `factory spawn`
 dispatches an extra pass the same way from a shell. Enable linger
 so the timer survives logout on this always-on PC (`sudo
 loginctl enable-linger <user>` — the install prints the reminder).
-The installed units refresh on the next `factory queue install`
+The installed units refresh on the next `factory install`
 (the update flow at the top already includes it) — until that
 re-run, an installed pre-#636 unit keeps the old serialized tick
 behavior.
@@ -173,14 +174,14 @@ behavior.
 
 The install also lays down
 `opencode-queue-rollup@<repo>.{service,timer}` next to the drainer's
-units: one `factory queue rollup` pass a week
+units: one `factory rollup` pass a week
 (`OnCalendar=Mon *-*-* 06:00:00`, `Persistent=true` for a pass missed
 while the machine was off) whose report appends to
 `~/.local/share/factory/queue/<owner--repo>/rollup.log`, beside the
 `costs.jsonl` it reads. The pass is read-only over the queue — it
 never writes to GitHub — and exits 0 quietly when the costs log is
 missing or empty, so a repo with no spend on record never turns the
-pass red. `factory queue uninstall` removes the rollup pair with the
+pass red. `factory uninstall` removes the rollup pair with the
 drainer's; agent sync treats a pair-less pre-rollup install as not
 drift and prints the re-run hint instead.
 
@@ -304,7 +305,7 @@ drift and prints the re-run hint instead.
     comment; clear issues pass in silence; answers revealing distinct
     parts trigger the split rules. The fold here is the fallback for
     issues relabeled to `agent-ready` by hand; issues returned by
-    `factory queue resume` are folded at resume time (see "Resume a
+    `factory resume` are folded at resume time (see "Resume a
     blocked issue" below). After the pre-flight: the split
     check (see `docs/agent-queue.md`, "Splitting large issues"; a
     hybrid — a work spec in the issue's own body AND a parent of step
@@ -417,9 +418,9 @@ claim wins the pickup, the slot waits. A refill claim that fails
 without failing the pass; the refilled task's own failure still
 does.
 
-`factory queue run` runs one pass in the foreground — the way to test
+`factory run` runs one pass in the foreground — the way to test
 a change to the drainer, or to drain one task right now without
-waiting for the timer. `factory queue run <issue>` targets one issue
+waiting for the timer. `factory run <issue>` targets one issue
 through the same machinery: any open issue no agent is working
 (whatever its labels) is claimed, its session always streams live to
 the terminal, and the command holds exactly one slot. The targeted
@@ -555,7 +556,7 @@ session producer (pinned from real producer output 2026-12-08):
 step_finish; `background_wait` instead carries a top-level `jobs`
 array. Tool echoes the session replays back — lines like
 `{"body": …}` with no top-level `type` — are interleaved and stay
-opaque. `factory queue logs` renders the known events
+opaque. `factory logs` renders the known events
 (`HH:MM:SS LEVEL message (key=value …)`); `--raw` shows these lines
 verbatim. The level is derived at render time: a tool_use whose
 `state.status` is `error` is ERROR, everything else INFO. A
@@ -643,7 +644,7 @@ closing issue as `Agent session log <stamp>`.
 To run the review pass by hand:
 
 ```bash
-factory queue review 99
+factory review 99
 ```
 
 A manual run with no pending human input is a clean "nothing to do".
@@ -753,15 +754,15 @@ The responder runs on the PC, like the drainer. Install it where the
 drainer is installed:
 
 ```bash
-factory queue respond install    # installs the responder unit (runs the installing binary, #255)
-factory queue respond restart    # restarts an active responder, only when the queue is idle (#511)
-factory queue respond status     # exits 0 always: not-installed / running / not running
-factory queue respond uninstall  # removes the responder service only — the drainer stays
+factory respond install    # installs the responder unit (runs the installing binary, #255)
+factory respond restart    # restarts an active responder, only when the queue is idle (#511)
+factory respond status     # exits 0 always: not-installed / running / not running
+factory respond uninstall  # removes the responder service only — the drainer stays
 ```
 
 The four responder actions are `respond` subcommands (#608): the old
 flat `respond-install` and friends print the top-level usage and exit
-2 — spell them `factory queue respond install` instead.
+2 — spell them `factory respond install` instead.
 
 The unit is `opencode-queue-respond@<repo>.service`
 (`Type=simple`, `Restart=always`, `RestartSec=30`), sharing the
@@ -785,7 +786,7 @@ hand), `--watch` runs the loop, and the pass cadence is
 An active responder never keeps running an old binary after a fresh
 install (#511): `respond install` restarts an already-active unit
 right after enabling the new one, and `make install` runs
-`factory queue respond restart` — the same verb does it by hand. The
+`factory respond restart` — the same verb does it by hand. The
 restart is guarded: the drain and slot locks are probed without
 blocking and held across the `systemctl restart`, so the loop can
 neither claim a tick nor start a session mid-restart. A queue with a
@@ -800,7 +801,7 @@ verb just notes it and exits 0.
 ## Operate
 
 ```bash
-factory queue status  # timer state, next pass, workers, queue counts + per-PR review lines
+factory status  # timer state, next pass, workers, queue counts + per-PR review lines
 journalctl --user -u 'opencode-queue@*.service' -f   # the drainer's own lines
 journalctl --user -u 'opencode-queue@*.service' -n 50 --no-pager
 ls ~/.local/share/factory/queue/mlhamel--factory/logs/   # one log file per drained issue
@@ -885,12 +886,12 @@ The report commands read the labels and the session-log directory, so
 you can see where every issue stands without leaving the terminal:
 
 ```bash
-factory queue list            # one row per issue: working, done, broken
-factory queue logs            # tail -f the newest session log, rendered
-factory queue logs 12         # tail -f the newest log of one issue
-factory queue logs 12 --raw   # the same stream, original JSON lines
-factory queue show 12         # one issue: labels, PR, log tail, timestamps
-factory queue show 12 --tree  # one issue's sub-issue tree: state, blockers
+factory list            # one row per issue: working, done, broken
+factory logs            # tail -f the newest session log, rendered
+factory logs 12         # tail -f the newest log of one issue
+factory logs 12 --raw   # the same stream, original JSON lines
+factory show 12         # one issue: labels, PR, log tail, timestamps
+factory show 12 --tree  # one issue's sub-issue tree: state, blockers
 ```
 
 `list` groups the issue board into the three drainer states —
@@ -953,7 +954,7 @@ of the color output — a pipe, a non-terminal, or `NO_COLOR` set — and
 `logs` keeps flushing per line, so the stream stays live while you
 follow it.
 
-The `factory queue …` commands are one-shot; to keep a
+The drainer's commands are one-shot; to keep a
 report on screen, `status`, `list`
 and `show` take `--watch`: after the first render the screen clears
 and the report redraws on an interval until Ctrl-C, which exits 0
@@ -965,13 +966,13 @@ command's output.
 
 Every dispatched command documents itself: `<cmd> --help` (or `-h`)
 shows the synopsis, arguments, env knobs and one example, exit 0 — in
-the Go drainer as `factory queue logs --help`. Invalid arguments get
+the Go drainer as `factory logs --help`. Invalid arguments get
 the uniform two-line error instead: the message, then the command's
 usage line, exit 1.
 
 ## Verbose mode
 
-Every `factory queue` subcommand and `factory setup` accept
+Every queue verb and `factory setup` accept
 `--verbose`. Plain output is byte-identical to what the command
 printed before the flag existed; `--verbose` only adds detail lines:
 
@@ -992,8 +993,8 @@ printed before the flag existed; `--verbose` only adds detail lines:
 
 Streaming belongs to a manually invoked `run --verbose` pass that
 launches a single session. Explicit `review N` or `respond`-launched
-sessions and the timer-driven passes never stream — `factory queue
-logs` is still the way to watch those.
+sessions and the timer-driven passes never stream — `factory logs`
+is still the way to watch those.
 
 ## When something is stuck
 
@@ -1016,8 +1017,8 @@ logs` is still the way to watch those.
   anyway (commit or stash the stray change, check out the base branch)
   so the interactive work stays sane, and fix the network for the real
   skips.
-- **Timer down.** `factory queue status`, then
-  `make sync` (or `factory queue install` again) — the
+- **Timer down.** `factory status`, then
+  `make sync` (or `factory install` again) — the
   timer restarts from the repo templates.
 - **The drainer drained the wrong thing.** It only ever takes the
   oldest `agent-ready` issue. Triage is the control: an issue that is
@@ -1050,8 +1051,8 @@ pass. A failed reap only warns; the pass continues.
 To look without changing anything:
 
 ```bash
-factory queue clean          # dry-run: lists stuck issues + the action --apply would take
-factory queue clean --apply   # relabel + comment for real
+factory clean          # dry-run: lists stuck issues + the action --apply would take
+factory clean --apply   # relabel + comment for real
 ```
 
 `--apply` takes the same one-at-a-time lock as a pass
@@ -1064,8 +1065,8 @@ Requeueing a `needs-human` issue after answering its report used to be
 a bare label swap by hand. The drainer has a verb for it:
 
 ```bash
-factory queue resume <issue-number> [MESSAGE…]
-# example: factory queue resume 95 the e2e fix landed, rerun them
+factory resume <issue-number> [MESSAGE…]
+# example: factory resume 95 the e2e fix landed, rerun them
 ```
 
 It refuses anything that is not an open `needs-human` issue, each with
@@ -1104,8 +1105,8 @@ be relabeled, what note would be appended — and writes nothing, not
 even a log file.
 
 For an issue parked by a clarification pre-flight question
-(`docs/agent-queue.md`, "Clarification pre-flight"), `factory queue
-resume` is how the answers return it to the queue: the fold happens
+(`docs/agent-queue.md`, "Clarification pre-flight"), `factory resume`
+is how the answers return it to the queue: the fold happens
 at resume, so the next pickup's pre-flight re-runs on an
 already-folded body and passes in silence. Issues relabeled by hand
 skip the resume fold; for those the pickup-time pre-flight remains
@@ -1121,10 +1122,10 @@ unset the host path is byte-identical to the pre-knob behavior
 (#613); any other value dies at startup, before any issue is claimed,
 and is validated again right in front of every exec — a typo cannot
 silently fall back to the host path. Installed instances rarely see
-an unset knob anymore: since #699 `factory queue install` renders
+an unset knob anymore: since #699 `factory install` renders
 `QUEUE_SANDBOX=gvisor` whenever the knob is unset in its environment,
 so the host path survives (a) for invocations outside an install
-(e.g. `factory queue run` in a dev checkout) and (b) as the explicit
+(e.g. `factory run` in a dev checkout) and (b) as the explicit
 set-but-empty `QUEUE_SANDBOX=` opt-out written into an env file.
 
 `QUEUE_SANDBOX=gvisor` (#597) picks the same script and the same
@@ -1134,9 +1135,9 @@ is already set. It rides the daemon's registered `runsc` runtime, so
 the one-time root prerequisite (daemon.json + restart) and the
 when-to-choose trade-offs live in `docs/queue-docker.md`, "gVisor
 (runsc) sandbox mode". It is also the install default (#699): a
-fresh `factory queue install` renders `QUEUE_SANDBOX=gvisor` from an
+fresh `factory install` renders `QUEUE_SANDBOX=gvisor` from an
 unset knob, and the same install preflights the daemon exactly like
-`factory queue sandbox check` (#646) — docker on PATH, a live daemon,
+`factory sandbox check` (#646) — docker on PATH, a live daemon,
 and the effective runtime (`QUEUE_DOCKER_RUNTIME` trimmed, else
 `runsc`) in the daemon's runtime table — aborting with the exact
 manual steps and the opt-outs when any of the three fails, before a
@@ -1231,9 +1232,9 @@ the container — those provider settings would leak into
 `docker inspect` output; and `--dry-run` prints the launch line with
 secrets redacted.
 
-### Preflight: `factory queue sandbox check`
+### Preflight: `factory sandbox check`
 
-`factory queue sandbox check` runs the prerequisite set a sandboxed
+`factory sandbox check` runs the prerequisite set a sandboxed
 session needs and prints one `ok:`/`FAIL:` line per check: the docker
 daemon is reachable, the session-run script exists and is executable
 (the `QUEUE_DOCKER_SCRIPT` override honored), the image pin resolves
@@ -1277,7 +1278,7 @@ report lands in the pass log.
   stderr is appended to that issue's session log; nothing ran, so the
   pass is safe to retry.
 - `sandbox preflight failed: N of M checks failed` — run
-  `factory queue sandbox check` for the per-check report and fix; the
+  `factory sandbox check` for the per-check report and fix; the
   pass aborted before claiming anything, so retrying after the fix is
   safe.
 - `WARN network=… UNFENCED` — you overrode the fence; the container
@@ -1310,7 +1311,7 @@ built-in default < factory.toml < QUEUE_* env var
 
 A value set by the environment always wins; the file fills only the
 gaps the environment leaves; everything else is the built-in default.
-`factory queue config` shows the effective value of every knob and
+`factory config` shows the effective value of every knob and
 where it came from (one of `default`, `file`, `env`), plus the file
 path it probed.
 
@@ -1328,7 +1329,7 @@ the file and the env var:
 | `conflict_max_attempts` | `QUEUE_CONFLICT_MAX_ATTEMPTS` | `3`                    | conflict sessions one head sha may get (integer ≥ 1)                                                               |
 | `timeout_seconds`       | `QUEUE_TIMEOUT_SECONDS`       | `3600`                 | one drainer session's timeout cap (integer ≥ 1)                                                                    |
 | `egress_allow_hosts`    | `QUEUE_EGRESS_ALLOW_HOSTS`    | unset                  | additive host csv appended to the fence allow-list defaults (unset = the shipped list)                             |
-| `timer_interval`        | `QUEUE_TIMER_INTERVAL`        | `5`                    | drain-pass cadence in minutes (integer 1..30 dividing 60); install-time — re-run `factory queue install` to apply  |
+| `timer_interval`        | `QUEUE_TIMER_INTERVAL`        | `5`                    | drain-pass cadence in minutes (integer 1..30 dividing 60); install-time — re-run `factory install` to apply        |
 
 The file is a strict TOML subset, parsed by the drainer with zero
 dependencies: flat `key = value` lines, `#` comments, quoted strings
@@ -1345,8 +1346,8 @@ default changes with the file, and behavior without the file is byte
 identical to before.
 
 `egress_allow_hosts` is additive by design (#649): the file never
-removes a shipped default host, it only appends extras. `factory queue
-config` shows the result as the `egress_allow_list` row with its
+removes a shipped default host, it only appends extras. `factory config`
+shows the result as the `egress_allow_list` row with its
 source — `default`, `default + file` or `default + env`.
 
 ## Knobs
@@ -1401,7 +1402,7 @@ set the key or drop the pin.
 ## Known limits
 
 - Many repos, many drainers: each repo gets its own systemd instance
-  plus env file (one `factory queue install` per repo) and a
+  plus env file (one `factory install` per repo) and a
   disjoint state root — no repo reaps or reworks another's worktrees.
   Passes of the same repo stay serialized by the per-repo lock.
 - The `opencode run` flags (`--standalone --auto --archived`) are the

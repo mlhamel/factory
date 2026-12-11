@@ -23,15 +23,15 @@ const (
 )
 
 const (
-	notInstalledLine = "queue: not installed — re-run: factory queue install"
-	notRunningLine   = "queue: not running — re-run: factory queue install"
+	notInstalledLine = "queue: not installed — re-run: factory install"
+	notRunningLine   = "queue: not running — re-run: factory install"
 	runningLine      = "queue: running (a pass every 5 minutes)"
 
-	legacyRunningLine    = "queue: running (legacy single-repo layout) — re-run: factory queue install to migrate to per-repo units"
-	legacyNotRunningLine = "queue: not running (legacy single-repo layout) — re-run: factory queue install to migrate to per-repo units"
+	legacyRunningLine    = "queue: running (legacy single-repo layout) — re-run: factory install to migrate to per-repo units"
+	legacyNotRunningLine = "queue: not running (legacy single-repo layout) — re-run: factory install to migrate to per-repo units"
 
-	respondNotInstalledLine = "queue respond: not installed — re-run: factory queue respond install"
-	respondNotRunningLine   = "queue respond: not running — re-run: factory queue respond install"
+	respondNotInstalledLine = "queue respond: not installed — re-run: factory respond install"
+	respondNotRunningLine   = "queue respond: not running — re-run: factory respond install"
 	respondRunningLine      = "queue respond: running (a listen pass ~every 60 seconds)"
 )
 

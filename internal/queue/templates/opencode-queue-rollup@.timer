@@ -1,6 +1,6 @@
 # opencode-queue-rollup@.timer — systemd timer template for one
 # repo's weekly queue spend rollup. Installed by
-# `factory queue install`, which writes instances
+# `factory install`, which writes instances
 # opencode-queue-rollup@<instance>.timer — one per repo. Do not edit
 # the installed copy by hand — re-run install after changing this
 # template. One pass Monday 06:00 local time (the weekly cadence the

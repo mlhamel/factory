@@ -38,7 +38,7 @@ type fenceNetwork struct {
 	gateway    string
 }
 
-// PruneSandboxFences backs `factory queue sandbox prune`: remove the
+// PruneSandboxFences backs `factory sandbox prune`: remove the
 // orphaned egress fences (network + CONNECT proxy) sessions left
 // behind when they died without running their EXIT trap. With no
 // arguments it prunes; any argument is rejected.

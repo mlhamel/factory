@@ -239,7 +239,7 @@ fix_web() {
 }
 
 # render_queue_unit prints one queue unit template with ALL THREE
-# substitutions `factory queue install` applies (install.go renderUnit):
+# substitutions `factory install` applies (install.go renderUnit):
 # @FACTORY_ROOT@ → the repo root, @SELF_BIN@ → the factory binary the
 # unit runs, @STATE_ROOT@ → the per-repo state root (the rollup units'
 # appended log path; the drain and respond templates carry no
@@ -273,7 +273,7 @@ queue_self_bin() {
 
 # refresh_drain_unit overwrites one installed queue unit file from
 # its repo template when it differs (all three substitutions, rendered
-# the same way `factory queue install` renders it — see
+# the same way `factory install` renders it — see
 # render_queue_unit; `self` is the binary the installed unit itself
 # runs, the optional `state` is the @STATE_ROOT@ value, empty for the
 # no-op drain and respond templates). Prints 1 when it changed the
@@ -290,7 +290,7 @@ refresh_drain_unit() {
 
 # queue_instance_root prints the repo root one installed instance
 # renders against — the QUEUE_REPO_DIR knob in its env file, the
-# exact value `factory queue install` substituted for @FACTORY_ROOT@.
+# exact value `factory install` substituted for @FACTORY_ROOT@.
 # Empty when the env file is missing or the knob is unset.
 queue_instance_root() {
   local slug="$1" root=""
@@ -304,7 +304,7 @@ queue_instance_root() {
 
 # queue_instance_state_root prints the per-repo state root one
 # installed instance renders its rollup log path against — the exact
-# value `factory queue install` substitutes for @STATE_ROOT@. The
+# value `factory install` substitutes for @STATE_ROOT@. The
 # queue state base derives from HOME only (install.go stateQueueBase:
 # no XDG override), so it is HOME/.local/share/factory/queue/<slug>.
 queue_instance_state_root() {
@@ -324,7 +324,7 @@ check_queue() {
   fi
   # One instance per repo: opencode-queue@<slug>.{service,timer}.
   # Every installed instance must match its repo template with both
-  # placeholders substituted the way `factory queue install` renders
+  # placeholders substituted the way `factory install` renders
   # it: @FACTORY_ROOT@ → that instance's own repo root (sourced from
   # the QUEUE_REPO_DIR knob in its env file), @SELF_BIN@ → the binary
   # the installed unit itself runs (its own ExecStart=).
@@ -337,7 +337,7 @@ check_queue() {
     slug="${slug%.timer}"
     root="$(queue_instance_root "${slug}")"
     if [ -z "${root}" ]; then
-      echo "[queue] drift: opencode-queue@${slug}.env has no QUEUE_REPO_DIR — cannot verify its units (re-run: factory queue install)"
+      echo "[queue] drift: opencode-queue@${slug}.env has no QUEUE_REPO_DIR — cannot verify its units (re-run: factory install)"
       DRIFT_QUEUE=1
       continue
     fi
@@ -354,7 +354,7 @@ check_queue() {
     fi
   done
   if [ "${found}" = "0" ]; then
-    echo "[queue] SKIP not installed — skipping (run: factory queue install)"
+    echo "[queue] SKIP not installed — skipping (run: factory install)"
     return 0
   fi
   # The weekly rollup units (issue #385) share the instance's slug:
@@ -362,7 +362,7 @@ check_queue() {
   # substitutions the installer applies — the state root comes from
   # the slug itself. Sync stays refresh-only: an install predating
   # the rollup has no units to align, and absence is not drift —
-  # only a re-run of `factory queue install` lays them down.
+  # only a re-run of `factory install` lays them down.
   local rollup_found=0
   for unit in "${HOME}"/.config/systemd/user/opencode-queue-rollup@*.timer; do
     [ -f "${unit}" ] || continue
@@ -372,7 +372,7 @@ check_queue() {
     slug="${slug%.timer}"
     root="$(queue_instance_root "${slug}")"
     if [ -z "${root}" ]; then
-      echo "[queue] drift: opencode-queue@${slug}.env has no QUEUE_REPO_DIR — cannot verify its rollup units (re-run: factory queue install)"
+      echo "[queue] drift: opencode-queue@${slug}.env has no QUEUE_REPO_DIR — cannot verify its rollup units (re-run: factory install)"
       DRIFT_QUEUE=1
       continue
     fi
@@ -389,7 +389,7 @@ check_queue() {
     fi
   done
   if [ "${rollup_found}" = "0" ]; then
-    echo "[queue] rollup: not installed — re-run: factory queue install for the weekly spend report"
+    echo "[queue] rollup: not installed — re-run: factory install for the weekly spend report"
   fi
   # The agent session runs the binary it started with: an opencode
   # realignment leaves the drainer on the old binary until the timer
@@ -432,7 +432,7 @@ check_queue_respond() {
     root="$(queue_instance_root "${slug}")"
     self="$(queue_self_bin "${unit}")"
     if [ -z "${root}" ]; then
-      echo "[queue-respond] drift: opencode-queue@${slug}.env has no QUEUE_REPO_DIR — cannot verify the unit (re-run: factory queue respond install)"
+      echo "[queue-respond] drift: opencode-queue@${slug}.env has no QUEUE_REPO_DIR — cannot verify the unit (re-run: factory respond install)"
       DRIFT_QUEUE_RESPOND=1
       continue
     fi
@@ -442,7 +442,7 @@ check_queue_respond() {
     fi
   done
   if [ "${found}" = "0" ]; then
-    echo "[queue-respond] not installed (opt-in — nothing to align; opt in with: factory queue respond install)"
+    echo "[queue-respond] not installed (opt-in — nothing to align; opt in with: factory respond install)"
     return 0
   fi
   if [ "${DRIFT_QUEUE_RESPOND}" = "0" ]; then
@@ -458,7 +458,7 @@ check_queue_respond() {
 # ExecStart=); a borked unit — raw @SELF_BIN@, issue #350 — falls
 # back to the canonical install location. An instance with a missing
 # or knob-less env file cannot be rendered; only a re-run of
-# `factory queue install` heals that one.
+# `factory install` heals that one.
 fix_queue() {
   local unit="" slug="" root="" self="" kind="" changed=0
   for unit in "${HOME}"/.config/systemd/user/opencode-queue@*.timer; do
@@ -468,7 +468,7 @@ fix_queue() {
     slug="${slug%.timer}"
     root="$(queue_instance_root "${slug}")"
     if [ -z "${root}" ]; then
-      echo "[queue] warn: opencode-queue@${slug}.env has no QUEUE_REPO_DIR — cannot refresh its units (re-run: factory queue install)"
+      echo "[queue] warn: opencode-queue@${slug}.env has no QUEUE_REPO_DIR — cannot refresh its units (re-run: factory install)"
       continue
     fi
     self="$(queue_self_bin "${HOME}/.config/systemd/user/opencode-queue@${slug}.service")"
@@ -481,7 +481,7 @@ fix_queue() {
   done
   # Rollup units are refreshed only when present — sync never
   # installs them (a pre-rollup install gains them only by a re-run
-  # of `factory queue install`), and a refreshed oneshot does not
+  # of `factory install`), and a refreshed oneshot does not
   # need a restart; the timer restart below heals a stopped one.
   for unit in "${HOME}"/.config/systemd/user/opencode-queue-rollup@*.timer; do
     [ -f "${unit}" ] || continue
@@ -490,7 +490,7 @@ fix_queue() {
     slug="${slug%.timer}"
     root="$(queue_instance_root "${slug}")"
     if [ -z "${root}" ]; then
-      echo "[queue] warn: opencode-queue@${slug}.env has no QUEUE_REPO_DIR — cannot refresh its rollup units (re-run: factory queue install)"
+      echo "[queue] warn: opencode-queue@${slug}.env has no QUEUE_REPO_DIR — cannot refresh its rollup units (re-run: factory install)"
       continue
     fi
     self="$(queue_self_bin "${HOME}/.config/systemd/user/opencode-queue-rollup@${slug}.service")"
@@ -542,7 +542,7 @@ fix_queue_respond() {
     root="$(queue_instance_root "${slug}")"
     self="$(queue_self_bin "${unit}")"
     if [ -z "${root}" ]; then
-      echo "[queue-respond] warn: opencode-queue@${slug}.env has no QUEUE_REPO_DIR — cannot refresh the unit (re-run: factory queue respond install)"
+      echo "[queue-respond] warn: opencode-queue@${slug}.env has no QUEUE_REPO_DIR — cannot refresh the unit (re-run: factory respond install)"
       continue
     fi
     if [ "$(refresh_drain_unit "${QUEUE_RESPOND_TEMPLATE}" "${unit}" "${root}" "${self}")" = "1" ]; then

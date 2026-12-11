@@ -1,6 +1,6 @@
-# factory queue — the agent task queue drainer. A systemd timer
-# ticks every 5 minutes on the PC: each tick dispatches `factory
-# queue run` as its own systemd-run pass unit, which takes the
+# The agent task queue drainer. A systemd timer ticks every 5
+# minutes on the PC: each tick dispatches `factory run` as its own
+# systemd-run pass unit, which takes the
 # oldest issue labeled `agent-ready`, claims it (`agent-working`), and
 # launches one headless `opencode run` session for it — one task at a
 # time, behind a lock, with a timeout. The agent session pushes its
@@ -48,25 +48,27 @@
 # `resume` is the one relabel out of `needs-human` (back to
 # `agent-ready`); the automated passes never un-block anything.
 #
-#   factory queue run        one drain pass (the pass the timer's units run)
-#   factory queue spawn      dispatch a pass unit (what the timer runs per tick)
-#   factory queue install    install the systemd service + timer
-#   factory queue status     timer state + queue counts (report, always exits 0)
-#   factory queue list       one row per working/done/broken issue (report)
-#   factory queue logs [N]   tail -f the newest (or per-issue) session log
-#   factory queue show N     what the drainer knows about issue N (report)
-#   factory queue review N   re-run every human review input on open PR N (manual)
-#   factory queue resume N [MESSAGE…]  relabel needs-human → agent-ready (+ body note) (manual)
-#   factory queue respond        the PR-signal responder, one pass (--watch runs the loop)
-#   factory queue respond install    install the respond service (systemd)
-#   factory queue respond restart    restart the running respond service(s) so a new factory takes effect
-#   factory queue respond status     respond service state (report, always exits 0)
-#   factory queue respond uninstall  disable + remove the respond service (drainer stays)
-#   factory queue sandbox prune      remove orphaned egress fences (network + proxy)
-#   factory queue uninstall  disable + remove the units (keeps the logs)
-#   factory queue clean      list stuck claims (reap only with --apply)
-#   factory queue rollup     weekly cost rollup from the queue cost log
-#   factory queue --help     this help
+#   factory run                 one drain pass (the pass the timer's units run)
+#   factory spawn               dispatch a pass unit (what the timer runs per tick)
+#   factory install             install the systemd service + timer
+#   factory status              timer state + queue counts (report, always exits 0)
+#   factory list                one row per working/done/broken issue (report)
+#   factory logs [N]            tail -f the newest (or per-issue) session log
+#   factory show N              what the drainer knows about issue N (report)
+#   factory review N            re-run every human review input on open PR N (manual)
+#   factory resume N [MESSAGE…] relabel needs-human → agent-ready (+ body note) (manual)
+#   factory respond             the PR-signal responder, one pass (--watch runs the loop)
+#   factory respond install     install the respond service (systemd)
+#   factory respond restart     restart the running respond service(s) so a new factory takes effect
+#   factory respond status      respond service state (report, always exits 0)
+#   factory respond uninstall   disable + remove the respond service (drainer stays)
+#   factory sandbox prune       remove orphaned egress fences (network + proxy)
+#   factory uninstall           disable + remove the units (keeps the logs)
+#   factory clean               list stuck claims (reap only with --apply)
+#   factory rollup              weekly cost rollup from the queue cost log
+#   factory <verb> --help       this help
+#
+# note: 'factory queue <verb>' is a deprecated alias for 'factory <verb>'.
 #
 # status, list and show also take --watch: after the first render the
 # screen clears and the report redraws on an interval until Ctrl-C,

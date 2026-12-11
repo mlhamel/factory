@@ -137,4 +137,4 @@ no migration beyond that.
   `mkdir -p /tmp/opencode/trash && mv DIR /tmp/opencode/trash/`; remove
   tracked in-repo files with `git rm` (allowed — `rm *` does not match
   it); stale drainer worktrees and session logs are reaped with
-  `factory queue clean` (list; add `--apply`).
+  `factory clean` (list; add `--apply`).
