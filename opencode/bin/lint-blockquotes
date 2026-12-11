@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# lint-blockquotes [dir] — fail on markdown lines that a prose wrap left
+# starting with ">" outside intentional blockquotes (issue #663): a
+# hand-wrapped paragraph whose continuation begins with ">=" (or any
+# ">"-led word) parses as a blockquote, prettier --check passes the shape
+# and --write legalizes it — silently folding the wrapped clause into the
+# quote. Flagged shape: a ">"-led line at indent < 4 whose previous line
+# is plain prose. Left alone on purpose: a blank line before the ">"
+# (intentional standalone quote), another ">"-led line (quote
+# continuation), fenced code, a >=4-space indent (indented code), and any
+# ">" after a heading, list item, table row, link-reference definition,
+# thematic break or at front-of-file. Inside a git repo only tracked
+# *.md files count (untracked scratch stays out); outside one every *.md
+# under dir is walked. Exit 1 on hits, 0 clean, 2 on bad usage.
+
+usage() {
+  echo "usage: lint-blockquotes [dir]" >&2
+}
+
+if [ "$#" -gt 1 ]; then
+  usage
+  exit 2
+fi
+case "${1:-}" in
+  '') dir="." ;;
+  -h|--help) usage; exit 0 ;;
+  -*) usage; exit 2 ;;
+  *) dir="$1" ;;
+esac
+if [ ! -d "$dir" ]; then
+  echo "lint-blockquotes: not a directory: $dir" >&2
+  exit 2
+fi
+
+cd -- "$dir"
+
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/lint-blockquotes.XXXXXX")"
+trap 'rm -rf -- "$tmp"' EXIT
+
+candidates="${tmp}/candidates"
+: > "$candidates"
+
+if git rev-parse --is-inside-work-tree > /dev/null 2>&1; then
+  git ls-files -z -- '*.md' >> "$candidates"
+else
+  find . -name .git -prune -o -type f -name '*.md' -printf '%P\0' \
+    >> "$candidates"
+fi
+
+hits="${tmp}/hits"
+: > "$hits"
+
+while IFS= read -r -d '' f; do
+  awk -v fn="$f" '
+    BEGIN { infence = 0; fclass = ""; prev = "bof" }
+    {
+      raw = $0
+      sub(/\r$/, "", raw)
+      # Leading whitespace: spaces count toward the indent, a tab makes
+      # the line indented code (>= 4 columns) from the first column on.
+      n = 1; indent = 0
+      while (n <= length(raw)) {
+        c = substr(raw, n, 1)
+        if (c == " ") { indent++; n++ }
+        else if (c == "\t") { indent = 4; break }
+        else break
+      }
+      line = substr(raw, n)
+
+      if (infence) {
+        # fence content never touches prev; only a same-class fence
+        # marker closes the block (CommonMark: closing fence, same char)
+        if (substr(line, 1, 1) == fclass &&
+            (substr(line, 1, 3) == "```" || substr(line, 1, 3) == "~~~"))
+          infence = 0
+        next
+      }
+
+      if (line == "") { prev = "blank"; next }
+      # >= 4 columns (spaces, or any tab) is indented code, even when
+      # the line carries a fence marker: an indented ``` is code, not
+      # a fence (reviewer nit on the pre-reorder ordering)
+      if (indent >= 4) { prev = "code"; next }
+      if (substr(line, 1, 3) == "```" || substr(line, 1, 3) == "~~~") {
+        infence = 1
+        fclass = substr(line, 1, 1)
+        prev = "fence"
+        next
+      }
+
+      first = substr(line, 1, 1)
+      if (first == ">") {
+        # prose -> ">" is the wrapped-into-a-quote shape; every other
+        # predecessor marks a deliberate quote position
+        if (prev == "prose") {
+          printf "%s:%d: %s\n", fn, FNR, line
+        }
+        prev = "quote"
+        next
+      }
+
+      if (first == "#") { prev = "heading"; next }
+      if (first == "|") { prev = "table"; next }
+      if (line ~ /^[-=*_+]+$/) { prev = "break"; next }
+      if ((first == "-" || first == "*" || first == "+") &&
+          substr(line, 2, 1) ~ /[ \t]/) { prev = "list"; next }
+      if (line ~ /^[0-9][0-9]*[.)][ \t]/) { prev = "list"; next }
+      if (line ~ /^\[[^]]*\]:/) { prev = "refdef"; next }
+      # a plain line directly after a quote line lazily continues the
+      # blockquote (CommonMark) while no blank line or structural
+      # marker intervenes — the block stays open, its next "> " line
+      # is a quote line, not a wrapped-into-a-quote hit
+      if (prev == "quote" || prev == "lazy") { prev = "lazy"; next }
+      prev = "prose"
+    }
+  ' "$f" >> "$hits"
+done < "$candidates"
+
+if [ -s "$hits" ]; then
+  cat -- "$hits"
+  echo "lint-blockquotes: $(wc -l < "$hits") blockquote-continuation hit(s) \
+found; wrap so a word leads every continuation line (a comparator like \
+\">= 5 points\" starts a line with \">\" and reads as a quote), or stand a \
+deliberate blockquote on its own line after a blank one (issue #663)" >&2
+  exit 1
+fi
+exit 0
