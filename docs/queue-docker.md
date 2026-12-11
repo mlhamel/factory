@@ -339,6 +339,110 @@ daemon, same image, same fence network, and record the deltas in this
 table. The gvisor column stays "pending" until then — no invented
 numbers.
 
+## microVM (Firecracker) evaluation — verdict: not yet (issue #598)
+
+The third rung of the sandbox ladder asked for a `docker sbx` /
+Firecracker evaluation: a session prototype holding the same runner
+contracts, measured overhead against docker mode, and a decision with
+explicit adoption triggers. Evaluated 2026-12-10 on this host, fully
+unprivileged, entirely inside `/tmp/opencode/microvm` scratch.
+
+### `docker sbx` is not a probe on this host
+
+`docker sbx` is a Docker Desktop command; this host runs the rootful
+Docker Engine (29.10.1) whose CLI answers `docker: unknown command:
+docker sbx`. The knob named in the issue cannot be exercised here, so
+it is recorded out of scope rather than pending.
+
+### What works unprivileged
+
+Verified without sudo, no system packages installed:
+
+- `/dev/kvm` carries an ACL entry for the session uid (the user sits in
+  the `kvm` group) and `kvm_amd` is loaded — the session itself can run
+  hardware-virtualized guests. `/dev/vhost-vsock` has the same group
+  permissions (present but unexercised by the prototype).
+- Firecracker v1.18.0 is a static-pie binary: the github-release tarball
+  (sha256-verified) runs as a plain user on this glibc host with no
+  interpreter to install.
+- A guest kernel came from the Firecracker CI artifact bucket —
+  `vmlinux-6.1.155` (44MB static ELF).
+- The guest rootfs was a per-session initramfs: busybox plus its three
+  glibc libraries (2.3MB gzip), built in 149ms per session.
+
+The prototype session booted, ran, and terminated through the guest's
+own reboot — when the guest requests reboot the VMM exits cleanly
+(`exit_code=0`). Guest init executed at 90ms guest uptime, the session
+command set completed at ~100ms, and the full VMM lifetime was
+716–720ms wall at queue-session caps (4 vCPU, 8192 MiB — the same
+4-cpu/8g the docker runner applies).
+
+### The contracts do not move over
+
+The runner contracts are host-filesystem and egress shaped; Firecracker
+exposes neither. Every row was checked against the running prototype:
+
+| Contract                                    | docker mode                                   | microVM (Firecracker)                                                                                                                                                      |
+| ------------------------------------------- | --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| transcript at `issue-<n>-<stamp>.log`       | runner writes the container transcript there  | maps: the VMM's stdout file carries the guest console under the same host-side name                                                                                        |
+| exit 124 on timeout                         | runner enforces it                            | maps: `timeout(1)` wraps the VMM with the same signal semantics                                                                                                            |
+| session exit status                         | container exit code passthrough               | does not map: the VMM exits with its own code (0 on guest reboot); session status must be recovered from console markers or a custom guest agent                           |
+| `0600` token file                           | bind mount `/secrets/gh-token:ro`             | no bind mounts — token baked into the per-session initramfs; mode survives the cpio build (verified `-rw-------` in-guest)                                                 |
+| read-only App key mount                     | bind mount                                    | no bind mounts — same baking required, and the baked copy is no longer host-read-only by construction                                                                      |
+| worktree in and out                         | bind mounts; guest writes land on the host fs | does not map: no fs passthrough — the repo must be baked into the image or fetched by the guest, and guest-side writes never land back on the host filesystem              |
+| egress fence (`--internal` + CONNECT proxy) | userspace proxy on a fenced network           | no NIC configured = zero egress (a total fence, useless for a queue session); GitHub access needs tap/bridge/iptables (root) or a vsock proxy with a custom in-guest agent |
+
+### Measured (method: one variable per probe, host wall time)
+
+| Probe                                                                                   | docker (runc)      | firecracker (microVM)          |
+| --------------------------------------------------------------------------------------- | ------------------ | ------------------------------ |
+| full guest lifecycle: boot → trivial echo session → clean exit, same caps (4 vcpu / 8g) | 175–253ms (3 runs) | 716–720ms (3 runs)             |
+| per-session prepare step                                                                | cached image, none | initramfs build: 149ms / 2.3MB |
+| guest kernel boot → session commands                                                    | not separable      | ~100ms (guest uptime markers)  |
+
+Same host, same caps, three runs per column, `date +%s%N` deltas. The
+firecracker column is a minimal busybox guest — no opencode or Go
+toolchain lived inside it — so 720ms is a floor for the lifecycle shape,
+not a session-comparable figure; the docker row is likewise a
+bare `docker run --rm` echo, not the full `session-run.sh` path
+(that one measured 310–374ms in the section above).
+
+### Decision
+
+**Not yet (2026-12-10).** The compute cell itself is solved:
+hardware-virtualized isolation runs unprivileged on exactly this class
+of host, boots in milliseconds, and its overhead (0.72s vs 0.2s
+lifecycle, both floors) is noise at queue-session scale — sessions run
+for minutes. The blocker is contract parity: two of the seven runner
+contracts (worktree in/out, session exit status) cannot map without a
+custom guest agent, the egress fence cannot map without root network
+plumbing or a vsock proxy reimplementation, and the secret mounts
+degrade from read-only-bind to baked-into-image. Shipping a `microvm`
+knob today would mean a runner that cannot check out a repo.
+
+### Adoption triggers — revisit when all of these hold
+
+1. A guest agent exists that carries the broken contracts: worktree
+   checkout in and diff/branch out, the session exit status, and the
+   transcript — over vsock (`/dev/vhost-vsock` already has session-uid
+   permissions) or guest networking — without root help on the host.
+2. Kernel and rootfs artifacts join the factory build pipeline: images
+   containing the pinned toolchains (`versions.env`), versioned beside
+   `docker/base.Dockerfile`, with the per-repo layer story reproduced.
+3. Unprivileged KVM is guaranteed on every queue host (kvm group or an
+   ACL entry on `/dev/kvm`), since the whole mode holds only while
+   sessions can run the VMM themselves.
+4. The threat model asks for hardware-isolated kernel boundaries
+   beyond gVisor — and note the ordering: gVisor delivers a user-space
+   kernel boundary inside the existing docker contract once one root
+   daemon-registration lands (section above), while the microVM path
+   needs new guest code, new images, and a new egress design before its
+   first session. MicroVM wins only when even gVisor's boundary is
+   not enough.
+5. If boot overhead ever matters at scale, Firecracker snapshot
+   restore is the known mitigation — unmeasured here, recorded as a
+   mechanism only.
+
 ## Running it
 
 ```sh
