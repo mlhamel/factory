@@ -573,7 +573,11 @@ case "$*" in
     ;;
   "ps -q")
     if [ -n "${STUB_DOCKER_PS_Q:-}" ]; then printf '%s\n' "${STUB_DOCKER_PS_Q}"; fi
-    exit 0
+    # STUB_DOCKER_PS_Q_RC=1 emulates a daemon that cannot answer `docker
+    # ps -q` (the gvisor status board's load line must stay aligned while
+    # flagging the read failure, since the info line already carries the
+    # unreachable verdict).
+    exit "${STUB_DOCKER_PS_Q_RC:-0}"
     ;;
   "ps --format {{.Names}}")
     if [ -n "${STUB_DOCKER_PS:-}" ]; then printf '%s\n' "${STUB_DOCKER_PS}"; fi
@@ -6927,6 +6931,199 @@ ROOT_SUDO_EOF
   finish_case
 }
 
+# gvisor-status snapshot — the only CASE_HOME state the status verb may
+# touch is its own log redirection: a `find` over every directory the
+# board could realistically write (the binary dir, the daemon.json dir,
+# the queue env dir) must be identical across runs.
+gvisor_status_snapshot() {
+  find "${1}" "${2}" "${3}" -type f 2>/dev/null | sort
+}
+
+case_gvisor_status_unprovisioned() {
+  new_case
+  stub_docker
+  gvisor_fixture || return 125
+  local gv_bin="${CASE_HOME}/bin" gv_json="${CASE_HOME}/etc/docker/daemon.json"
+  export GVISOR_BIN_DIR="${gv_bin}" GVISOR_DAEMON_JSON="${gv_json}"
+  # Nothing provisioned: no binary, no marker, no runsc on PATH, a daemon
+  # that lists no runsc, no daemon.json. Every gated area drifts — yet the
+  # board stays a report in the default mode (exit 0), and an env file
+  # with no sandbox knobs is informational truth that aligns regardless.
+  export STUB_DOCKER_INFO=" Runtimes: runc"
+  mkdir -p "${CASE_HOME}/.config/systemd/user"
+  printf 'QUEUE_REPO=mlhamel/factory\n' \
+    > "${CASE_HOME}/.config/systemd/user/opencode-queue@mlhamel--factory.env"
+  # A sudo stub that fails loudly: an accidental mutating call aborts the
+  # script instead of prompting, and leaves a trace for the assertions.
+  cat > "${CASE_BIN}/sudo" <<'STATUS_SUDO_EOF'
+#!/bin/sh
+echo "unexpected sudo in status mode: $*" >> "${STUB_LOG}"
+exit 1
+STATUS_SUDO_EOF
+  chmod 0755 "${CASE_BIN}/sudo"
+  gvisor_status_snapshot "${gv_bin}" "$(dirname "${gv_json}")" \
+    "${CASE_HOME}/.config" | sort > "${CASE_HOME}/files.start"
+  PATH="$(path_without runsc)" \
+    RUNSC_VERSION="${GV_TEST_VER}" RUNSC_SHA512="${GV_TEST_SHA}" \
+    bash "${ROOT}/docker/gvisor.sh" status > "${CASE_HOME}/out.log" 2>&1
+  check_rc 0 "$?" "plain status exits 0 while drifted"
+  check_contains "${CASE_HOME}/out.log" \
+    "aligned pins: RUNSC_VERSION=${GV_TEST_VER}" "the version pin is read from versions.env"
+  check_contains "${CASE_HOME}/out.log" \
+    "aligned pins: RUNSC_SHA512=${GV_TEST_SHA}" "the sha pin is read from versions.env"
+  check_contains "${CASE_HOME}/out.log" \
+    "drift   host: installed runsc missing" "a missing binary is drift"
+  check_contains "${CASE_HOME}/out.log" \
+    "host: complete-install marker missing or stale" "the marker line reports the gap"
+  check_contains "${CASE_HOME}/out.log" "host: runsc not on PATH" \
+    "a PATH gap is drift"
+  check_contains "${CASE_HOME}/out.log" \
+    "daemon: docker info does not list the runsc runtime" \
+    "a daemon without runsc is drift"
+  check_contains "${CASE_HOME}/out.log" "daemon: ${gv_json} absent" \
+    "a missing daemon.json is drift"
+  check_contains "${CASE_HOME}/out.log" \
+    "aligned load: 0 running containers" "the load line is informational"
+  check_contains "${CASE_HOME}/out.log" \
+    "aligned instances: mlhamel--factory QUEUE_SANDBOX=unset" \
+    "unset instance knobs align while drifted (informational)"
+  gvisor_status_snapshot "${gv_bin}" "$(dirname "${gv_json}")" \
+    "${CASE_HOME}/.config" | sort > "${CASE_HOME}/files.before"
+  if ! cmp -s "${CASE_HOME}/files.start" "${CASE_HOME}/files.before"; then
+    echo "  FAIL: plain status rewrote the probe tree" >&2
+    diff "${CASE_HOME}/files.start" "${CASE_HOME}/files.before" \
+      | head -n 3 >&2
+    CASE_FAILED=1
+  fi
+  RUNSC_VERSION="${GV_TEST_VER}" RUNSC_SHA512="${GV_TEST_SHA}" \
+    bash "${ROOT}/docker/gvisor.sh" status --check \
+    >> "${CASE_HOME}/out.log" 2>&1
+  check_rc_nonzero "$?" "--check exits nonzero when the board drifts"
+  gvisor_status_snapshot "${gv_bin}" "$(dirname "${gv_json}")" \
+    "${CASE_HOME}/.config" | sort > "${CASE_HOME}/files.after"
+  if ! cmp -s "${CASE_HOME}/files.before" "${CASE_HOME}/files.after"; then
+    echo "  FAIL: status rewrote the probe tree" >&2
+    diff "${CASE_HOME}/files.before" "${CASE_HOME}/files.after" \
+      | head -n 3 >&2
+    CASE_FAILED=1
+  fi
+  check_contains "${STUB_LOG}" "docker info" "the board probes with docker info"
+  check_contains "${STUB_LOG}" "docker ps -q" "the board probes with docker ps -q"
+  check_not_contains "${STUB_LOG}" "curl" "status never fetches"
+  check_not_contains "${STUB_LOG}" "sudo" "status never invokes the installer"
+  check_not_contains "${STUB_LOG}" "systemctl" "status never restarts the daemon"
+  finish_case
+}
+
+case_gvisor_status_all_aligned() {
+  new_case
+  stub_docker
+  gvisor_fixture || return 125
+  local gv_bin="${CASE_HOME}/bin" gv_json="${CASE_HOME}/etc/docker/daemon.json"
+  export GVISOR_BIN_DIR="${gv_bin}" GVISOR_DAEMON_JSON="${gv_json}"
+  # The exact state #650's provisioning leaves: binaries + companions +
+  # marker + registered daemon.json. With runsc on PATH, a daemon that
+  # lists runsc and one loaded container, everything aligns — including
+  # an instance whose env knobs demand the now-usable sandbox.
+  sync_gvisor_seed_aligned
+  # The "registers the pinned runsc" assertion rides the jq-present arm
+  # of the daemon.json verdict; hosts without jq report the shallow
+  # mention line instead, so the case needs jq to be meaningful.
+  require_jq || return 125
+  export STUB_DOCKER_INFO=" Runtimes: runsc runc" STUB_DOCKER_PS_Q="abc123de"
+  mkdir -p "${CASE_HOME}/.config/systemd/user"
+  printf 'QUEUE_REPO=mlhamel/factory\nQUEUE_SANDBOX=gvisor\nQUEUE_DOCKER_RUNTIME=runsc\n' \
+    > "${CASE_HOME}/.config/systemd/user/opencode-queue@mlhamel--factory.env"
+  RUNSC_VERSION="${GV_TEST_VER}" RUNSC_SHA512="${GV_TEST_SHA}" \
+    PATH="${gv_bin}:${PATH}" \
+    bash "${ROOT}/docker/gvisor.sh" status --check > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "--check exits 0 when everything aligns"
+  check_contains "${CASE_HOME}/out.log" \
+    "aligned host: installed runsc runsc version release-${GV_TEST_VER}" \
+    "the host line reports the installed pin"
+  check_contains "${CASE_HOME}/out.log" \
+    "aligned host: complete-install marker" "the marker certifies a complete install"
+  check_contains "${CASE_HOME}/out.log" \
+    "aligned host: runsc on PATH at ${gv_bin}/runsc" "the PATH line reports the binary"
+  check_contains "${CASE_HOME}/out.log" \
+    "aligned daemon: docker info lists the runsc runtime" "the daemon line reports runsc"
+  check_contains "${CASE_HOME}/out.log" \
+    "registers the pinned runsc" "the registration line reports the pinned path"
+  check_contains "${CASE_HOME}/out.log" \
+    "aligned load: 1 running containers" "the load line reports the running container"
+  check_contains "${CASE_HOME}/out.log" \
+    "aligned instances: mlhamel--factory QUEUE_SANDBOX=gvisor QUEUE_DOCKER_RUNTIME=runsc" \
+    "a demanded sandbox aligns once the host can honour it"
+  check_not_contains "${STUB_LOG}" "curl" "status never fetches"
+  check_not_contains "${STUB_LOG}" "sudo" "status never invokes the installer"
+  check_not_contains "${STUB_LOG}" "systemctl" "status never restarts the daemon"
+  finish_case
+}
+
+case_gvisor_status_instance_drift() {
+  new_case
+  stub_docker
+  gvisor_fixture || return 125
+  local gv_bin="${CASE_HOME}/bin" gv_json="${CASE_HOME}/etc/docker/daemon.json"
+  export GVISOR_BIN_DIR="${gv_bin}" GVISOR_DAEMON_JSON="${gv_json}"
+  # Binaries + daemon.json registration in place, but NO install
+  # marker (sync_gvisor_seed_half_install) and a daemon that lists no
+  # runsc: host, daemon and the instance whose knobs demand the
+  # sandbox all drift; a knob-less neighbour stays aligned. The load
+  # read failing underneath must not add a second failure: the load
+  # line holds aligned and informational.
+  sync_gvisor_seed_half_install
+  export STUB_DOCKER_INFO=" Runtimes: runc" STUB_DOCKER_PS_Q_RC=1
+  mkdir -p "${CASE_HOME}/.config/systemd/user"
+  printf 'QUEUE_SANDBOX=gvisor\nQUEUE_DOCKER_RUNTIME=runsc\n' \
+    > "${CASE_HOME}/.config/systemd/user/opencode-queue@mlhamel--factory.env"
+  printf 'QUEUE_REPO=mlhamel/factory\n' \
+    > "${CASE_HOME}/.config/systemd/user/opencode-queue@mlhamel--sandbox.env"
+  RUNSC_VERSION="${GV_TEST_VER}" RUNSC_SHA512="${GV_TEST_SHA}" \
+    PATH="${gv_bin}:${PATH}" \
+    bash "${ROOT}/docker/gvisor.sh" status --check > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc_nonzero "${rc}" "--check exits nonzero while a knob demand is unmet"
+  check_contains "${CASE_HOME}/out.log" \
+    "drift   instances: mlhamel--factory QUEUE_SANDBOX=gvisor" \
+    "a demanded sandbox drifts while the daemon cannot serve it"
+  check_contains "${CASE_HOME}/out.log" \
+    "sandbox demand unmet" "the instance line names the unmet demand"
+  check_contains "${CASE_HOME}/out.log" \
+    "aligned instances: mlhamel--sandbox QUEUE_SANDBOX=unset" \
+    "a knob-less neighbour stays aligned"
+  check_contains "${CASE_HOME}/out.log" \
+    "aligned load: 0 running containers (docker ps -q failed; daemon unreachable)" \
+    "a failed load read stays an aligned observation"
+  finish_case
+}
+
+case_gvisor_status_pins_absent() {
+  new_case
+  stub_docker
+  # A versions.env that forgot the RUNSC pins: the board reads the pins
+  # through the sourced file (never hardcoded), so a pin-less file drifts
+  # the pins area and --check fails. The script tree is copied verbatim
+  # minus the pins; banner.sh's absence is guarded by the script itself.
+  local fake_root="${CASE_HOME}/fake-root"
+  mkdir -p "${fake_root}/docker"
+  cp "${ROOT}/docker/gvisor.sh" "${fake_root}/docker/gvisor.sh"
+  cp "${ROOT}/versions.env" "${fake_root}/versions.env"
+  grep -v '^export RUNSC' "${fake_root}/versions.env" \
+    > "${fake_root}/versions.env.tmp"
+  mv "${fake_root}/versions.env.tmp" "${fake_root}/versions.env"
+  bash "${fake_root}/docker/gvisor.sh" status --check \
+    > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc_nonzero "${rc}" "--check exits nonzero when versions.env lacks the pins"
+  check_contains "${CASE_HOME}/out.log" \
+    "drift   pins: RUNSC_VERSION absent from versions.env" "the version pin gap is named"
+  check_contains "${CASE_HOME}/out.log" \
+    "drift   pins: RUNSC_SHA512 absent from versions.env" "the sha pin gap is named"
+  finish_case
+}
+
 run_case "workflows-lint-clean" case_workflows_lint_clean
 run_case "workflows-lint-findings" case_workflows_lint_findings
 run_case "workflows-lint-vacuous" case_workflows_lint_vacuous
@@ -6948,6 +7145,10 @@ run_case "gvisor-restart-deferred" case_gvisor_restart_deferred
 run_case "gvisor-restart-forced" case_gvisor_restart_forced
 run_case "gvisor-daemon-json-invalid" case_gvisor_daemon_json_invalid
 run_case "gvisor-install-as-root" case_gvisor_install_as_root
+run_case "gvisor-status-unprovisioned" case_gvisor_status_unprovisioned
+run_case "gvisor-status-all-aligned" case_gvisor_status_all_aligned
+run_case "gvisor-status-instance-drift" case_gvisor_status_instance_drift
+run_case "gvisor-status-pins-absent" case_gvisor_status_pins_absent
 run_case "sync-gvisor-drift-heals" case_sync_gvisor_drift_heals
 run_case "sync-gvisor-aligned-noop" case_sync_gvisor_aligned_noop
 run_case "sync-gvisor-half-install-heals" case_sync_gvisor_half_install_heals
