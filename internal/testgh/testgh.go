@@ -541,6 +541,41 @@ if [ "$1" = "api" ]; then
         printf '[]\n'
       fi
       ;;
+    */issues/comments/*)
+      # GET reads the fixture's body; --method PATCH -f body=… persists
+      # it back — the claim-comment updater's whole REST contract.
+      id="$(printf '%s\n' "$2" | sed -E 's#.*/issues/comments/([0-9]+)$#\1#')"
+      f="${GH_STUB_DATA:?}/claimcomment-$id"
+      prev=""
+      method="GET"
+      for a in "$@"; do
+        case "$prev" in
+          --method) method="$a" ;;
+        esac
+        prev="$a"
+      done
+      if [ "$method" = "PATCH" ]; then
+        pb=""
+        prev=""
+        for a in "$@"; do
+          case "$prev" in
+            -f) case "$a" in body=*) pb="${a#body=}" ;; esac ;;
+          esac
+          prev="$a"
+        done
+        jq -cn --arg b "$pb" '{body: $b}' > "$f"
+        exit 0
+      fi
+      prog=""
+      for a in "$@"; do
+        case "$prev" in
+          --jq) prog="$a" ;;
+        esac
+        prev="$a"
+      done
+      jq -r "${prog}" "$f" 2>/dev/null
+      exit 0
+      ;;
     *)
       prog=""
       prev=""
@@ -554,6 +589,18 @@ if [ "$1" = "api" ]; then
       jq -r "${prog}" "${GH_STUB_DATA:?}/id-$n" 2>/dev/null
       ;;
   esac
+  exit 0
+fi
+if [ "$1" = "issue" ] && [ "${2:-}" = "comment" ]; then
+  # The capture path (#656) needs the URL the real gh prints at claim
+  # time; the default carries a deterministic comment ID so tests can
+  # seed claimcomment-<id> fixtures to match.
+  n="${3:-}"
+  if [ -n "${GH_STUB_COMMENT_URL:-}" ]; then
+    printf '%s\n' "$GH_STUB_COMMENT_URL"
+  else
+    printf 'https://github.com/mlhamel/factory/issues/%s#issuecomment-901%s\n' "$n" "$n"
+  fi
   exit 0
 fi
 if [ "$1" = "issue" ] && [ "${2:-}" = "view" ]; then

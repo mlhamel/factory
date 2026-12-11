@@ -120,6 +120,7 @@ func respondTick(e *Env, sp *spinner.Spinner, repo string, signals []string, sec
 		lock.Close()
 		return b.String(), nil
 	}
+	say(updateClaimProgress(e, repo, time.Now()))
 	t, claimOut, err := respondClaim(e, repo, signals)
 	say(claimOut)
 	if err != nil {

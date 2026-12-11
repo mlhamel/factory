@@ -140,7 +140,7 @@ func TestClaimIssueLandsWorkingWithoutReady(t *testing.T) {
 	ctx := claimContext("42", 3, "/tmp/slot-3",
 		"master", "abc123", "origin/master",
 		"/tmp/slot-3/.opencode/STATE-42-stamp.md")
-	if err := claimIssue(e, "mlhamel/factory", "42", ctx); err != nil {
+	if err := claimIssue(e, "mlhamel/factory", "42", "20261211-035900", ctx); err != nil {
 		t.Fatal(err)
 	}
 	gh, err := envLog(t, "GH_STUB_LOG")
