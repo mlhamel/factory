@@ -535,8 +535,8 @@ artifact of the issue.
 ## Master lint sensor
 
 Each pass keeps a master-lint verdict on file. The probe runs
-`make lint` in a detached scratch worktree of `origin/<default
-branch>` (`lint-head` under the repo's `worktrees/`, removed when
+`make lint` in a detached scratch worktree of `origin/<default branch>`
+(`lint-head` under the repo's `worktrees/`, removed when
 the probe ends — the owner's checkout is never touched) and records
 `{head, verdict, first failure, checked_at}` into `lint-state.json`.
 A sha bump or a verdict older than 24 h probes; an unchanged master
