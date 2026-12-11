@@ -83,6 +83,16 @@ The recipe lives in `opencode/skills/packaging/SKILL.md`, section
 issue #154 / PR #156, session 2026-12-03, branch
 `fix/changelog-fold-prettier-2026-12-03`.
 
+Since #695 the drainer's handoff sweep turns those declarations into
+label state: every open queue PR (bot author, `agent-<issue>-<stamp>`
+branch) whose body carries the block's column-0 `Needs-human: <path>`
+lines is labelled `needs-human` without anyone remembering to, and the
+label comes off only by the sweep once every declared blob has landed
+on the default branch (`path@<blob>` pins exact content; a bare path
+for a deleted file lands by absence). A PR body with no declaration is
+never relabelled, so a human who labels `needs-human` by hand keeps
+removal in their own hands.
+
 ## CI reads: checks and commit statuses (issue #344)
 
 Queue sessions that tick a "green in CI" acceptance box have to observe

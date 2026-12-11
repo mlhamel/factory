@@ -166,8 +166,8 @@ drift and prints the re-run hint instead.
 1. Pass lock (`flock`,
    `~/.local/share/factory/queue/<owner--repo>/queue.lock`),
    held for the housekeeping and claim phase and released before the
-   sessions start (step 9) — session parallelism is governed by the
-   slot locks (step 7), not by this lock. A pass that finds the lock
+   sessions start (step 10) — session parallelism is governed by the
+   slot locks (step 8), not by this lock. A pass that finds the lock
    held exits quietly — the next tick retries.
 2. Fetch: `git fetch origin` runs unconditionally; a missing origin
    remote or a failed fetch is the only checkout-driven skip (the next
@@ -203,12 +203,28 @@ drift and prints the re-run hint instead.
    and a body referencing a different issue still gains its own, so
    no pass appends the line twice. Off-convention and human PRs are
    skipped quietly and the sweep only warns and never fails the pass.
-5. Reap sweep: every `agent-working` issue is checked for signs of
+5. Handoff sweep: every open queue PR (same bot-author +
+   `agent-<issue>-<stamp>` gates as the closing-ref sweep) whose body
+   declares a human handoff gets the `needs-human` label without a
+   manual add (#695). The declaration is one column-0
+   `Needs-human: <path>@<blob>` line per handed-off workflow file —
+   the `oh-patch` handoff block emits it, so the recurring GH006 case
+   declares for free — with the bare `Needs-human: <path>` spelling
+   for a file the branch deletes. The label stays while any declared
+   handoff is unsatisfied on `origin/<default>`: a `path@<blob>` pin
+   until the file exists there carrying exactly that blob, a bare
+   path until the file is gone (its landing is the absence, and the
+   file still present keeps the label). The sweep strips the label
+   only once every declared handoff has landed. A PR body without a
+   marker is never relabelled — a human who applied `needs-human` by
+   hand keeps it (and hands back removal). The sweep only warns and
+   never fails the pass.
+6. Reap sweep: every `agent-working` issue is checked for signs of
    life — a session process running for it, or a session log touched
    inside the stale threshold. A claim with neither is relabeled
    `needs-human` with a comment naming the evidence (see below). The
    sweep only warns and never fails the pass.
-6. Review loop: every open queue PR (a PR authored by the bot that
+7. Review loop: every open queue PR (a PR authored by the bot that
    closes an issue) is checked for **new human review input** — review
    bodies, review thread comments, and PR conversation comments;
    anything not authored by the bot counts. Comments past the per-PR
@@ -217,8 +233,8 @@ drift and prints the re-run hint instead.
    launch a review session; the watermark advances the moment the
    session starts, so a started session is consumed even if it fails
    and a launch that fails before that retries next pass.
-   Already-seen comments never re-run. Empty: continue to step 7.
-7. Slots: a pass runs up to `QUEUE_MAX_PARALLEL` sessions at
+   Already-seen comments never re-run. Empty: continue to step 8.
+8. Slots: a pass runs up to `QUEUE_MAX_PARALLEL` sessions at
    once — default 2, `1` being the old serial behavior. Each slot is
    a flock file (`queue-slot-<n>.lock`, next to the pass lock)
    plus the dedicated worktree its session runs in; a slot is held
@@ -232,7 +248,7 @@ drift and prints the re-run hint instead.
    disjoint from the numbered drain slots (issue #557) — so the
    total concurrent sessions are `QUEUE_MAX_PARALLEL` drain workers
    plus the one responder.
-8. Pickup + claim per slot: the oldest `agent-ready` issue (by
+9. Pickup + claim per slot: the oldest `agent-ready` issue (by
    `createdAt`, capped at the 100 most recent — a longer queue is a
    triage problem) is claimed for each free slot, oldest first:
    remove `agent-ready`, add `agent-working`, comment that the
@@ -247,7 +263,7 @@ drift and prints the re-run hint instead.
    re-check that re-fetches the issue at claim and immediately
    before its first commit, skipping or stripping duplicate work
    (see `docs/agent-queue.md`, "Claim re-check").
-9. The agent sessions: one `opencode run --standalone --auto --archived`
+10. The agent sessions: one `opencode run --standalone --auto --archived`
    per claimed issue, run concurrently, each with its own
    detached worktree of the base branch as the working directory
    (`QUEUE_WORKTREE_DIR`, default
@@ -326,7 +342,7 @@ drift and prints the re-run hint instead.
    the session ends the log is attached to the issue as an artifact
    named `Agent session log <timestamp>` — the same timestamp as the
    log file's name (see below).
-10. Teardown + verify, per task while its slot lock is still held. The
+11. Teardown + verify, per task while its slot lock is still held. The
     open-PR check (`gh pr list`) runs first — its verdict decides the
     task's outcome; if that check itself fails (a GitHub API error), the
     task aborts for the pass — the worktree stays until the next pass's
@@ -357,7 +373,7 @@ git apply --binary wip.patch`). Every
     after teardown. Otherwise the issue carries
     `agent-done` (the session swapped it in when the PR opened) and
     closes at merge. Either way the session's log was already attached
-    as an artifact (step 9); a failed artifact upload only warns on the
+    as an artifact (step 10); a failed artifact upload only warns on the
     journal and never changes the outcome. Success leaves no salvage
     artifact behind — the clean slot's worktree exit is byte-for-byte
     unchanged, and the issue gains only the done comment's exit note.
@@ -401,7 +417,7 @@ directory `slot-<n>/`). The session runs with that worktree as its working
 directory, so the base branch and the checkout stay pristine while several
 sessions are live. The worktree is removed (`--force`, then pruned)
 the moment the session ends — success or failure, after any WIP
-salvage the teardown decides on (step 10) — and every pass
+salvage the teardown decides on (step 11) — and every pass
 recovers any stale slot worktree before claiming: a crashed
 session cannot wedge a slot. Uncommitted work is never wiped — a
 dirty slot is kept for a human, in the sweep as at claim time
@@ -960,7 +976,7 @@ logs` is still the way to watch those.
 
 - **Issue sits in `agent-working` with no PR.** Read the drainer's
   log file for that issue: a session that exited 0 without opening a
-  PR is blocked by the drainer itself (see step 10). If the log shows
+  PR is blocked by the drainer itself (see step 11). If the log shows
   the session died another way, the issue carries the reason in its
   comments.
 - **Issue seems done but still says `agent-working` for hours.** The
@@ -1000,7 +1016,8 @@ without touching the worktree. Anything ambiguous — no evidence, no
 resolvable claim age, `pgrep` missing — is left alone with a warning:
 the drainer never reaps blind and never signals a process.
 
-Every pass sweeps before claiming (step 5 above): a stuck claim is
+Every pass sweeps before claiming (the reap sweep, step 6 above): a
+stuck claim is
 relabeled `needs-human` and comments what was observed — "Queue
 drainer reap: session gone, log quiet since <timestamp> — relabel
 `agent-ready` to retry". Requeueing is intentionally left to a human:

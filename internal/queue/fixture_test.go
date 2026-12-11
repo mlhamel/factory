@@ -48,6 +48,32 @@ case "${3:-}" in
       origin/master)
         echo "${GIT_STUB_UPSTREAM:-}"
         ;;
+      refs/remotes/origin/*)
+        # <ref>:<path> blob probe for the #695 handoff sweep: the fourth
+        # arg is "refs/remotes/origin/<branch>:<path>" and the answer
+        # comes from the GIT_STUB_ORIGIN_BLOBS manifest — "<path>=<sha>"
+        # lines. A path the manifest does not list exits 1, git's own
+        # answer for an unknown rev. Colon-less probes
+        # ("refs/remotes/origin/<branch>", no ":<path>") also land here
+        # and exit 1 with no output — behaviorally the old exit-0/empty
+        # for the stub's query() callers, which discard the exit code
+        # and gate on empty output; the manifest answer only matters to
+        # runOut callers, which probe with a colon.
+        probe="${4#*:}"
+        found=""
+        while IFS= read -r entry; do
+          case "$entry" in
+            "$probe="*) found="${entry#*=}"; break ;;
+          esac
+        done <<EOF
+${GIT_STUB_ORIGIN_BLOBS:-}
+EOF
+        if [ -n "$found" ]; then
+          printf '%s\n' "$found"
+          exit 0
+        fi
+        exit 1
+        ;;
     esac
     ;;
   branch)

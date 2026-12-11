@@ -431,8 +431,14 @@ the work on the issue (what changed per criterion, files touched,
 key decisions, verification, known follow-ups — a summary, not a
 dump), then swaps the label to `agent-done`; the drainer then checks
 that an open PR closing the issue exists, and labels `needs-human`
-when the session fails, times out, or finishes without a PR. Install
-and operate: `docs/queue-drainer.md`.
+when the session fails, times out, or finishes without a PR. The
+same pass relabels PRs by declaration (#695): a queue PR whose body
+declares a workflow-file handoff (the `oh-patch` block's column-0
+`Needs-human: <path>@<blob>` lines, bare for a deleted file) carries
+`needs-human` until every declared handoff has landed on the base
+branch — a pin until the landed blob matches, a bare path until the
+file is gone — and a declaration-free PR body is never relabelled.
+Install and operate: `docs/queue-drainer.md`.
 
 A session that **splits** a large issue (see "Splitting large issues"
 above and `docs/issue-splitting.md`) opens no PR on the parent and
