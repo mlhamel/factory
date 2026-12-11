@@ -624,6 +624,16 @@ case "$*" in
   *"network rm"*)
     exit 0
     ;;
+  *"image inspect"*)
+    # sync.sh's image probe: a ref named in STUB_DOCKER_MISSING_IMAGES
+    # probes as absent (docker rmi or daemon GC simulation); all others exist.
+    for missing in ${STUB_DOCKER_MISSING_IMAGES:-}; do
+      case " $* " in
+        *" ${missing} "*) exit 1 ;;
+      esac
+    done
+    exit 0
+    ;;
   *inspect*)
     echo "running"
     exit 0
@@ -645,6 +655,16 @@ case "$*" in
 esac
 DOCKER_EOF
   chmod +x "${CASE_BIN}/docker"
+}
+
+# Pre-write the image stamps for a sync case, so every docker-stubbing sync
+# case starts with images that match the pin and only the component the case
+# deliberately drifts reports drift.
+seed_image_stamps() {
+  local stamp_dir="${HOME}/.local/share/factory/docker"
+  mkdir -p "${stamp_dir}"
+  printf '%s\n' "${OPENCODE_PIN}" > "${stamp_dir}/base.stamp"
+  printf '%s\n' "${OPENCODE_PIN}" > "${stamp_dir}/factory.stamp"
 }
 
 stub_setfacl() {
@@ -1644,7 +1664,7 @@ case_sync_director_legacy() {
   new_case
   director_legacy_fixture
   stub_opencode
-  export SKIP_CANVAS=1 SKIP_WEB=1 SKIP_QUEUE=1
+  export SKIP_CANVAS=1 SKIP_WEB=1 SKIP_QUEUE=1 SKIP_IMAGES=1
   DIRECTOR_CLEANUP_LEGACY=1 bash "${CASE_HOME}/director-repo/sync.sh" --check > "${CASE_HOME}/check.log" 2>&1
   check_rc 1 "$?" "check-only reports failed health"
   check_contains "${CASE_HOME}/check.log" "incompatible legacy Director:" "doctor stderr survives sync"
@@ -2857,6 +2877,7 @@ case_sync_all_aligned() {
   stub_opencode
   stub_director
   stub_docker
+  seed_image_stamps
   export STUB_DOCKER_PS_A="openhands-canvas"
   bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
@@ -2874,6 +2895,7 @@ case_sync_opencode_drift() {
   stub_opencode
   stub_director
   stub_docker
+  seed_image_stamps
   export STUB_OPENCODE_VERSION="1.2.3"
   export STUB_LAND_OPENCODE=1
   export STUB_DOCKER_PS_A="openhands-canvas"
@@ -2897,6 +2919,7 @@ case_sync_director_drift() {
   stub_opencode
   stub_director
   stub_docker
+  seed_image_stamps
   export STUB_DIRECTOR_VERSION_OUTPUT="director version v1.20.0"
   export STUB_LAND_DIRECTOR=1
   export STUB_DOCKER_PS_A="openhands-canvas"
@@ -2915,6 +2938,7 @@ case_sync_canvas_up() {
   new_case
   stub_curl
   stub_docker
+  seed_image_stamps
   stub_setfacl
   stub_getfacl
   stub_opencode
@@ -2936,6 +2960,7 @@ case_sync_canvas_restart() {
   new_case
   stub_curl
   stub_docker
+  seed_image_stamps
   stub_setfacl
   stub_getfacl
   stub_opencode
@@ -2962,6 +2987,7 @@ case_sync_check_aligned() {
   stub_opencode
   stub_director
   stub_docker
+  seed_image_stamps
   export STUB_DOCKER_PS_A="openhands-canvas"
   bash "${ROOT}/sync.sh" --check > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
@@ -2977,6 +3003,7 @@ case_sync_check_drift() {
   stub_opencode
   stub_director
   stub_docker
+  seed_image_stamps
   export STUB_OPENCODE_VERSION="1.2.3"
   export STUB_DOCKER_PS_A="openhands-canvas"
   bash "${ROOT}/sync.sh" --check > "${CASE_HOME}/out.log" 2>&1
@@ -3007,6 +3034,7 @@ case_sync_docker_missing() {
   local rc=$?
   check_rc 0 "${rc}" "a missing docker never fails a sync"
   check_contains "${CASE_HOME}/out.log" "[canvas] SKIP docker not available — skipping (a broken sync never breaks a session)" "canvas skip is announced"
+  check_contains "${CASE_HOME}/out.log" "[images] SKIP docker not available — skipping (a broken sync never breaks a session)" "images skip is announced with the canvas one"
   check_not_contains "${CASE_HOME}/out.log" "aligning" "nothing is fixed for a missing docker"
   check_contains "${CASE_HOME}/out.log" "sync: all components at the pinned versions" "sync still succeeds"
   finish_case
@@ -3020,6 +3048,7 @@ case_sync_still_drifting() {
   stub_opencode
   stub_director
   stub_docker
+  seed_image_stamps
   export STUB_OPENCODE_VERSION="1.2.3"
   export STUB_DOCKER_PS_A="openhands-canvas"
   bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
@@ -3029,6 +3058,135 @@ case_sync_still_drifting() {
   check_not_contains "${STUB_LOG}" "fake-opencode-installer landed" "the installer did not land a binary"
   check_contains "${CASE_HOME}/out.log" "sync: components are still drifting after the fixes" "the honest verdict is reported"
   check_not_contains "${CASE_HOME}/out.log" "sync: all components at the pinned versions" "no success line on failure"
+  finish_case
+}
+
+case_sync_images_noop_when_pin_unchanged() {
+  new_case
+  stub_curl
+  stub_dpkg
+  stub_sudo
+  stub_opencode
+  stub_director
+  stub_docker
+  seed_image_stamps
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "sync exits 0 when images already match the pin"
+  check_contains "${CASE_HOME}/out.log" "[images] aligned: factory-queue-base:${OPENCODE_PIN}" "the base layer probes aligned"
+  check_contains "${CASE_HOME}/out.log" "[images] aligned: factory-queue-factory:${OPENCODE_PIN}" "the repo layer probes aligned"
+  check_not_contains "${STUB_LOG}" "docker build" "unchanged pin + present images rebuild nothing"
+  check_contains "${CASE_HOME}/out.log" "sync: all components at the pinned versions" "final line unchanged"
+  finish_case
+}
+
+case_sync_images_rebuild_when_pin_moves() {
+  new_case
+  stub_curl
+  stub_dpkg
+  stub_sudo
+  stub_opencode
+  stub_director
+  stub_docker
+  seed_image_stamps
+  printf '%s\n' "1.2.3" > "${HOME}/.local/share/factory/docker/base.stamp"
+  printf '%s\n' "1.2.3" > "${HOME}/.local/share/factory/docker/factory.stamp"
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "a moved pin rebuilds and re-lands"
+  check_contains "${CASE_HOME}/out.log" "[images] drift: factory-queue-base:${OPENCODE_PIN} was stamped 1.2.3 — the pinned tag is ${OPENCODE_PIN}" "the stale stamp is named"
+  check_contains "${CASE_HOME}/out.log" "[images] aligning: building the session images at factory (docker/build.sh)..." "the rebuild is dispatched"
+  check_contains "${STUB_LOG}" "docker build" "docker/build.sh ran"
+  check_contains "${HOME}/.local/share/factory/docker/base.stamp" "${OPENCODE_PIN}" "base stamp refreshed to the pin"
+  check_contains "${HOME}/.local/share/factory/docker/factory.stamp" "${OPENCODE_PIN}" "repo stamp refreshed to the pin"
+  check_contains "${CASE_HOME}/out.log" "sync: all components at the pinned versions" "final line unchanged"
+  finish_case
+}
+
+case_sync_images_never_built_converges() {
+  new_case
+  stub_curl
+  stub_dpkg
+  stub_sudo
+  stub_opencode
+  stub_director
+  stub_docker
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "a machine that never built the images converges"
+  check_contains "${CASE_HOME}/out.log" "[images] drift: no stamp for factory-queue-base:${OPENCODE_PIN} — never built for this machine" "the absence is named"
+  check_contains "${CASE_HOME}/out.log" "[images] aligning: building the session images at factory (docker/build.sh)..." "the build is dispatched"
+  check_contains "${STUB_LOG}" "docker build" "docker/build.sh ran"
+  check_contains "${HOME}/.local/share/factory/docker/base.stamp" "${OPENCODE_PIN}" "base stamp lands after the build"
+  check_contains "${HOME}/.local/share/factory/docker/factory.stamp" "${OPENCODE_PIN}" "repo stamp lands after the build"
+  check_contains "${CASE_HOME}/out.log" "sync: all components at the pinned versions" "final line unchanged"
+  finish_case
+}
+
+case_sync_images_gc_heals() {
+  new_case
+  stub_curl
+  stub_dpkg
+  stub_sudo
+  stub_opencode
+  stub_director
+  stub_docker
+  seed_image_stamps
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  export STUB_DOCKER_MISSING_IMAGES="factory-queue-factory:${OPENCODE_PIN}"
+  bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 1 "${rc}" "an image the rebuild does not restore is still drift"
+  check_contains "${CASE_HOME}/out.log" "[images] drift: image factory-queue-factory:${OPENCODE_PIN} is gone — its stamp still reads ${OPENCODE_PIN} (docker rmi or daemon GC?)" "the vanishing is named"
+  check_contains "${CASE_HOME}/out.log" "[images] aligning: building the session images at factory (docker/build.sh)..." "the rebuild is attempted"
+  check_contains "${CASE_HOME}/out.log" "sync: components are still drifting after the fixes" "the honest verdict is reported"
+  export STUB_DOCKER_MISSING_IMAGES=""
+  bash "${ROOT}/sync.sh" > "${CASE_HOME}/out2.log" 2>&1
+  local rc2=$?
+  check_rc 0 "${rc2}" "once the image exists again, sync heals"
+  check_contains "${CASE_HOME}/out2.log" "[images] aligned: factory-queue-factory:${OPENCODE_PIN}" "the repo layer is aligned again"
+  check_contains "${CASE_HOME}/out2.log" "sync: all components at the pinned versions" "final line unchanged"
+  finish_case
+}
+
+case_sync_images_check_reports_drift() {
+  new_case
+  stub_curl
+  stub_dpkg
+  stub_sudo
+  stub_opencode
+  stub_director
+  stub_docker
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  bash "${ROOT}/sync.sh" --check > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 1 "${rc}" "--check exits 1 when the images drifted"
+  check_contains "${CASE_HOME}/out.log" "[images] drift: no stamp for factory-queue-base:${OPENCODE_PIN} — never built for this machine" "the absence is named"
+  check_contains "${CASE_HOME}/out.log" "sync --check: drift detected (no fixes applied; re-run make sync to align)" "report-only verdict names the no-fixes behavior"
+  check_not_contains "${CASE_HOME}/out.log" "aligning" "--check applies no fixes"
+  check_not_contains "${STUB_LOG}" "docker build" "--check never rebuilds"
+  finish_case
+}
+
+case_sync_images_skipped_when_disabled() {
+  new_case
+  stub_curl
+  stub_dpkg
+  stub_sudo
+  stub_opencode
+  stub_director
+  stub_docker
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  SKIP_IMAGES=1 bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "SKIP_IMAGES opts every image step out"
+  check_contains "${CASE_HOME}/out.log" "[images] SKIP_IMAGES=1 — skipping" "the opt-out is announced"
+  check_not_contains "${STUB_LOG}" "image inspect" "the probes are skipped too"
+  check_not_contains "${STUB_LOG}" "docker build" "no builds either"
+  check_contains "${CASE_HOME}/out.log" "sync: all components at the pinned versions" "final line unchanged"
   finish_case
 }
 
@@ -3541,6 +3699,7 @@ case_sync_web_restart_after_opencode() {
   stub_opencode
   stub_director
   stub_docker
+  seed_image_stamps
   stub_systemctl
   install_web_unit
   export STUB_OPENCODE_VERSION="1.2.3"
@@ -3561,6 +3720,7 @@ case_sync_web_unit_outdated() {
   stub_opencode
   stub_director
   stub_docker
+  seed_image_stamps
   stub_systemctl
   mkdir -p "${CASE_HOME}/.config/systemd/user"
   printf '[Unit]\nDescription=stale unit\n' > "${CASE_HOME}/.config/systemd/user/opencode-web.service"
@@ -3582,6 +3742,7 @@ case_sync_web_down() {
   stub_opencode
   stub_director
   stub_docker
+  seed_image_stamps
   stub_systemctl
   install_web_unit
   export STUB_DOCKER_PS_A="openhands-canvas"
@@ -3601,6 +3762,7 @@ case_sync_web_absent() {
   stub_opencode
   stub_director
   stub_docker
+  seed_image_stamps
   stub_systemctl
   export STUB_DOCKER_PS_A="openhands-canvas"
   bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
@@ -3617,6 +3779,7 @@ case_sync_web_check_drift() {
   stub_opencode
   stub_director
   stub_docker
+  seed_image_stamps
   stub_systemctl
   mkdir -p "${CASE_HOME}/.config/systemd/user"
   printf '[Unit]\nDescription=stale unit\n' > "${CASE_HOME}/.config/systemd/user/opencode-web.service"
@@ -3635,6 +3798,7 @@ case_sync_web_skips() {
   stub_opencode
   stub_director
   stub_docker
+  seed_image_stamps
   stub_systemctl
   mkdir -p "${CASE_HOME}/.config/systemd/user"
   printf '[Unit]\nDescription=stale unit\n' > "${CASE_HOME}/.config/systemd/user/opencode-web.service"
@@ -4144,6 +4308,7 @@ case_sync_queue_absent() {
   stub_opencode
   stub_director
   stub_docker
+  seed_image_stamps
   stub_systemctl
   export STUB_DOCKER_PS_A="openhands-canvas"
   bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
@@ -4159,6 +4324,7 @@ case_sync_queue_unit_outdated() {
   stub_opencode
   stub_director
   stub_docker
+  seed_image_stamps
   stub_systemctl
   install_queue_units
   printf '# hand-edited\n' >> "${CASE_HOME}/.config/systemd/user/opencode-queue@${QUEUE_SLUG}.timer"
@@ -4179,6 +4345,7 @@ case_sync_queue_down() {
   stub_opencode
   stub_director
   stub_docker
+  seed_image_stamps
   stub_systemctl
   install_queue_units
   export STUB_DOCKER_PS_A="openhands-canvas"
@@ -4198,6 +4365,7 @@ case_sync_queue_check_drift() {
   stub_opencode
   stub_director
   stub_docker
+  seed_image_stamps
   stub_systemctl
   install_queue_units
   export STUB_DOCKER_PS_A="openhands-canvas"
@@ -4215,6 +4383,7 @@ case_sync_queue_skips() {
   stub_opencode
   stub_director
   stub_docker
+  seed_image_stamps
   stub_systemctl
   export STUB_DOCKER_PS_A="openhands-canvas"
   SKIP_QUEUE=1 bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
@@ -4229,6 +4398,7 @@ case_sync_queue_unit_aligned() {
   stub_opencode
   stub_director
   stub_docker
+  seed_image_stamps
   stub_systemctl
   # A healthy install resolves BOTH placeholders (issue #255: the unit
   # runs the installing binary) — like a real `factory queue install
@@ -4250,6 +4420,7 @@ case_sync_queue_heals_borked() {
   stub_opencode
   stub_director
   stub_docker
+  seed_image_stamps
   stub_systemctl
   install_queue_units
   # What fix-mode sync used to write: only @FACTORY_ROOT@ substituted,
@@ -4276,6 +4447,7 @@ case_sync_queue_heals_borked_respond() {
   stub_opencode
   stub_director
   stub_docker
+  seed_image_stamps
   stub_systemctl
   install_queue_units
   # The responder picked up the same partially substituted unit
@@ -4302,6 +4474,7 @@ case_sync_queue_rollup_down() {
   stub_opencode
   stub_director
   stub_docker
+  seed_image_stamps
   stub_systemctl
   install_queue_units
   export STUB_DOCKER_PS_A="openhands-canvas"
@@ -4321,6 +4494,7 @@ case_sync_queue_rollup_diverged() {
   stub_opencode
   stub_director
   stub_docker
+  seed_image_stamps
   stub_systemctl
   install_queue_units
   printf '# hand-edited\n' >> "${CASE_HOME}/.config/systemd/user/opencode-queue-rollup@${QUEUE_SLUG}.service"
@@ -4338,6 +4512,7 @@ case_sync_queue_rollup_absent() {
   stub_opencode
   stub_director
   stub_docker
+  seed_image_stamps
   stub_systemctl
   # A pre-rollup install (issue #385): the drainer pair is current,
   # the rollup pair was never written. Absence is not drift — sync
@@ -5125,6 +5300,12 @@ run_case "sync-check-aligned" case_sync_check_aligned
 run_case "sync-check-drift" case_sync_check_drift
 run_case "sync-docker-missing" case_sync_docker_missing
 run_case "sync-still-drifting" case_sync_still_drifting
+run_case "sync-images-noop-when-pin-unchanged" case_sync_images_noop_when_pin_unchanged
+run_case "sync-images-rebuild-when-pin-moves" case_sync_images_rebuild_when_pin_moves
+run_case "sync-images-never-built-converges" case_sync_images_never_built_converges
+run_case "sync-images-gc-heals" case_sync_images_gc_heals
+run_case "sync-images-check-reports-drift" case_sync_images_check_reports_drift
+run_case "sync-images-skipped-when-disabled" case_sync_images_skipped_when_disabled
 run_case "sync-invalid-args" case_sync_invalid_args
 run_case "sync-web-restart-after-opencode" case_sync_web_restart_after_opencode
 run_case "sync-web-unit-outdated" case_sync_web_unit_outdated
