@@ -38,6 +38,7 @@ if [ -f "${_factory_root}/banner.sh" ]; then . "${_factory_root}/banner.sh"; sho
 
 DAYS=""
 SPIRAL_THRESHOLD=50
+TITLE=""
 DB="${OPENCODE_DB:-$HOME/.local/share/opencode/opencode.db}"
 
 while [ $# -gt 0 ]; do
