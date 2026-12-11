@@ -195,9 +195,10 @@ reports `created` / `already present` / `skipped`:
    as an exact full line, so a re-run does not append twice
 3. seeds `.github/ISSUE_TEMPLATE/agent-task.md` — the template agent
    tasks are filed with (an existing template is never overwritten)
-4. wires the drainer systemd user units — a timer runs one drain pass
-   every 5 minutes. Pass `--no-install` to stop after the repo edits
-   and wire the units later with `factory queue install`
+4. wires the drainer systemd user units — a timer dispatches one drain
+   pass every 5 minutes (each pass its own systemd-run transient, so
+   overlapping ticks are safe). Pass `--no-install` to stop after the
+   repo edits and wire the units later with `factory queue install`
 
 Flags: `--tooling-repo owner/repo` replaces `mlhamel/factory` in the
 boundary text (for vendored factory checkouts); `--no-install` as

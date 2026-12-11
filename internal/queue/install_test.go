@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -16,6 +17,7 @@ var installWantLog = "--user disable --now opencode-queue-drain.timer opencode-q
 	"--user enable --now opencode-queue-rollup@mlhamel--factory.timer\n"
 
 var uninstallWantLog = "--user disable --now opencode-queue-drain.timer opencode-queue-drain.service\n" +
+	"--user stop opencode-queue-pass-mlhamel--factory-*.service\n" +
 	"--user daemon-reload\n"
 
 func stubSystemctl(t *testing.T, dir string) string {
@@ -115,12 +117,12 @@ func TestInstallRendersUnitsGoldenVsSed(t *testing.T) {
 		t.Fatalf("state root: want %q, got %q", wantRoot, e.Root)
 	}
 	want := fmt.Sprintf(
-		"queue: installed — the timer runs a pass every 5 minutes\n"+
+		"queue: installed — the timer dispatches a pass every 5 minutes, each pass its own systemd-run unit\n"+
 			"queue: repo mlhamel/factory, checkout %s, instance %s\n"+
-			"queue: watch it: journalctl --user -u %s -f\n"+
+			"queue: watch it: journalctl --user -u '%s' -f\n"+
 			"queue: run one pass now: factory queue run\n"+
 			"queue: weekly rollup: %s appends the spend report to %s\n",
-		e.RepoDir, e.Slug, instanceServiceName(e), instanceRollupTimerName(e), filepath.Join(e.Root, "rollup.log"))
+		e.RepoDir, e.Slug, passUnitPrefix(e.Slug)+"*.service", instanceRollupTimerName(e), filepath.Join(e.Root, "rollup.log"))
 	if out != want {
 		t.Fatalf("output:\nwant: %q\ngot:  %q", want, out)
 	}
@@ -145,6 +147,13 @@ func TestInstallRendersUnitsGoldenVsSed(t *testing.T) {
 		if !bytes.Equal(rendered, golden) {
 			t.Fatalf("rendered %s differs from sed golden:\nsed: %q\ngo:  %q", unit.installed, golden, rendered)
 		}
+	}
+	dispatcher, err := os.ReadFile(filepath.Join(units, instanceServiceName(e)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`(?m)^ExecStart=.* queue spawn$`).Match(dispatcher) {
+		t.Fatalf("timer oneshot must dispatch the transient pass unit (ExecStart=… queue spawn), installed:\n%s", dispatcher)
 	}
 }
 

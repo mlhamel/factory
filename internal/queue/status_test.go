@@ -1319,3 +1319,26 @@ func TestStatusJSONEmpty(t *testing.T) {
 		t.Fatalf("exit code: want 0, got %d", code)
 	}
 }
+
+func TestPassUnitsSeg(t *testing.T) {
+	bin := stubPath(t)
+	stubBin(t, bin, "systemctl", "printf '%s' \"$SYSTEMCTL_STUB_UNITS\"")
+	one := "opencode-queue-pass-tester-1001.service active running\n"
+	two := one + "opencode-queue-pass-tester-1002.service active running\n"
+	env := func() *Env { return &Env{Slug: "tester", LogDir: t.TempDir(), UnitDir: t.TempDir()} }
+
+	t.Setenv("SYSTEMCTL_STUB_UNITS", one)
+	if got := passUnitsSeg(env()); got != "pass unit opencode-queue-pass-tester-1001.service running now" {
+		t.Fatalf("single pass unit:\n got %q\nwant \"pass unit opencode-queue-pass-tester-1001.service running now\"", got)
+	}
+
+	t.Setenv("SYSTEMCTL_STUB_UNITS", two)
+	if got := passUnitsSeg(env()); got != "2 pass units running now (opencode-queue-pass-tester-1001.service, opencode-queue-pass-tester-1002.service)" {
+		t.Fatalf("two pass units:\n got %q", got)
+	}
+
+	t.Setenv("SYSTEMCTL_STUB_UNITS", "")
+	if got := passUnitsSeg(env()); got != "" {
+		t.Fatalf("no pass units must yield an empty seg, got %q", got)
+	}
+}

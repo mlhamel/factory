@@ -21,6 +21,7 @@ func Help() string {
 // top-level usage.
 var dispatchedVerbs = map[string]bool{
 	"run":               true,
+	"spawn":             true,
 	"review":            true,
 	"resume":            true,
 	"install":           true,

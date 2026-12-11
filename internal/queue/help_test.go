@@ -11,6 +11,7 @@ import (
 // `queue respond install` and friends are coalesced by the runQueue shim.
 var knownVerbs = []string{
 	"run",
+	"spawn",
 	"review",
 	"resume",
 	"install",

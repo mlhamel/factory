@@ -191,11 +191,11 @@ func Install(e *Env) (string, string, error) {
 			legacyStateRoot(), e.Root)
 	}
 	out += fmt.Sprintf(
-		"queue: installed — the timer runs a pass every 5 minutes\n"+
+		"queue: installed — the timer dispatches a pass every 5 minutes, each pass its own systemd-run unit\n"+
 			"queue: repo %s, checkout %s, instance %s\n"+
-			"queue: watch it: journalctl --user -u %s -f\n"+
+			"queue: watch it: journalctl --user -u '%s' -f\n"+
 			"queue: run one pass now: factory queue run\n"+
-			"queue: weekly rollup: %s appends the spend report to %s\n", repo, root, e.Slug, instanceServiceName(e), instanceRollupTimerName(e), filepath.Join(e.Root, "rollup.log"))
+			"queue: weekly rollup: %s appends the spend report to %s\n", repo, root, e.Slug, passUnitPrefix(e.Slug)+"*.service", instanceRollupTimerName(e), filepath.Join(e.Root, "rollup.log"))
 	if query("loginctl", "show-user", currentUser(), "-p", "Linger") != "Linger=yes" {
 		hint := fmt.Sprintf("queue: note — enable linger so the timer survives logout on this always-on PC:\n"+
 			"queue:   sudo loginctl enable-linger \"%s\"\n", currentUser())
@@ -249,6 +249,16 @@ func stopLegacyUnits(e *Env) {
 	}
 }
 
+// stopPassUnits stops this repo's lingering pass transients (issue
+// #636): systemctl accepts a glob, so every dispatched pass dies with
+// the units that spawned it.
+func stopPassUnits(e *Env) {
+	if !lookPath("systemctl") {
+		return
+	}
+	_ = exec.Command("systemctl", "--user", "stop", passUnitPrefix(e.Slug)+"*.service").Run()
+}
+
 func removeLegacyUnitFiles(e *Env) {
 	for _, name := range []string{legacyServiceName, legacyTimerName} {
 		_ = os.Remove(filepath.Join(e.UnitDir, name))
@@ -297,6 +307,7 @@ func Uninstall(e *Env) (string, error) {
 	removed := []string{legacyServiceName, legacyTimerName, instanceServiceName(e), timer,
 		instanceRollupServiceName(e), instanceRollupTimerName(e)}
 	stopLegacyUnits(e)
+	stopPassUnits(e)
 	for _, name := range removed {
 		_ = os.Remove(filepath.Join(e.UnitDir, name))
 	}

@@ -1,5 +1,6 @@
 # factory queue — the agent task queue drainer. A systemd timer
-# runs `factory queue run` every 5 minutes on the PC: it takes the
+# ticks every 5 minutes on the PC: each tick dispatches `factory
+# queue run` as its own systemd-run pass unit, which takes the
 # oldest issue labeled `agent-ready`, claims it (`agent-working`), and
 # launches one headless `opencode run` session for it — one task at a
 # time, behind a lock, with a timeout. The agent session pushes its
@@ -47,7 +48,8 @@
 # `resume` is the one relabel out of `needs-human` (back to
 # `agent-ready`); the automated passes never un-block anything.
 #
-#   factory queue run        one drain pass (what the timer runs)
+#   factory queue run        one drain pass (the pass the timer's units run)
+#   factory queue spawn      dispatch a pass unit (what the timer runs per tick)
 #   factory queue install    install the systemd service + timer
 #   factory queue status     timer state + queue counts (report, always exits 0)
 #   factory queue list       one row per working/done/broken issue (report)

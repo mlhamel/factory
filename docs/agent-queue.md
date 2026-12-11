@@ -412,7 +412,7 @@ runs on more than this repo.
 ## Stage 2: the drainer
 
 Built (PR `feat/queue drainer-2026-11-30`): a systemd timer on the PC
-runs `factory queue run` every 5 minutes. Each pass claims the
+dispatches `factory queue run` every 5 minutes. Each pass claims the
 oldest `agent-ready` issues into free slots (up to
 `QUEUE_MAX_PARALLEL`, default 2 — one task per slot, and `1`
 gives the old serial behavior; the pool now belongs to the drain

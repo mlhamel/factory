@@ -114,10 +114,26 @@ never re-migrates between repos);
 locks and worktrees are never moved (a live session may still be
 running in a legacy worktree).
 
-The timer runs a pass every 5 minutes (`OnCalendar=*:0/5`), plus
-one catch-up pass when it is enabled (`Persistent=true`). Enable
-linger so the timer survives logout on this always-on PC (`sudo
+The timer dispatches a pass every 5 minutes (`OnCalendar=*:0/5`),
+plus one catch-up pass when it is enabled (`Persistent=true`). Each
+tick is the dispatcher unit (`opencode-queue@<repo>.service`) making
+one fast `factory queue spawn` call: it starts the pass under its
+own systemd-run transient
+(`opencode-queue-pass-<repo>-<stamp>.service`, surfaced by
+`queue status` as a pass-unit count when running) and returns before
+the pass finishes — overlapping ticks are safe, because claiming is
+serialized by the pass lock (step 1) and slot exclusivity by the
+slot locks; a pass that loses the drain-lock race exits quietly.
+`queue uninstall` stops lingering pass transients with a
+`systemctl --user stop 'opencode-queue-pass-<repo>-*.service'`. The
+pass verb stays `factory queue run`; a manual `factory queue spawn`
+dispatches an extra pass the same way from a shell. Enable linger
+so the timer survives logout on this always-on PC (`sudo
 loginctl enable-linger <user>` — the install prints the reminder).
+The installed units refresh on the next `factory queue install`
+(the update flow at the top already includes it) — until that
+re-run, an installed pre-#636 unit keeps the old serialized tick
+behavior.
 
 ### Weekly spend rollup
 

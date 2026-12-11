@@ -190,10 +190,32 @@ func passProgressLine(e *Env, timerState string) string {
 	if seg := passStateSeg(e); seg != "" {
 		segs = append(segs, seg)
 	}
+	if seg := passUnitsSeg(e); seg != "" {
+		segs = append(segs, seg)
+	}
 	if len(segs) == 0 {
 		return ""
 	}
 	return "queue: " + strings.Join(segs, "; ")
+}
+
+// passUnitsSeg reports the transient pass units `queue spawn`
+// dispatched that systemd still lists as running (issue #636): the
+// status evidence that overlapping passes are in flight side by side.
+func passUnitsSeg(e *Env) string {
+	units, err := activePassUnits(e)
+	if err != nil || len(units) == 0 {
+		return ""
+	}
+	p := e.HUD
+	colored := make([]string, len(units))
+	for i, u := range units {
+		colored[i] = p.Bronze + u + p.Reset
+	}
+	if len(units) == 1 {
+		return "pass unit " + colored[0] + " running now"
+	}
+	return fmt.Sprintf("%d pass units running now (%s)", len(units), strings.Join(colored, ", "))
 }
 
 func passStateSeg(e *Env) string {

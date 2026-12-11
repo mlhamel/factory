@@ -307,6 +307,15 @@ func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
 			return "", "", 0
 		}
 		return out, "", 0
+	case "spawn":
+		if len(rest) > 0 {
+			return tag, dieStderr(queue.ArgError("spawn", "spawn takes no arguments")), 1
+		}
+		out, err := queue.Spawn(e)
+		if err != nil {
+			return tag, dieStderr(err), 1
+		}
+		return tag + out, "", 0
 	case "review":
 		out, err := queue.Review(e, rest)
 		if err != nil {
