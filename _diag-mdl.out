@@ -1,0 +1,5 @@
+markdownlint-cli2 v0.22.1 (markdownlint v0.40.0)
+Finding: **/*.md !opencode/node_modules/** !.opencode/** **/*.md !opencode/node_modules/** !.opencode/**
+Linting: 107 file(s)
+Summary: 0 error(s)
+MDL_EXIT=0
