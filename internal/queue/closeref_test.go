@@ -10,21 +10,23 @@ import (
 
 // closerefEditShim stands in front of the shared gh stub: it handles the
 // one call the sweep makes that the shared body has no arm for —
-// `gh pr edit <n> --repo R --body-file F` — by recording the body GitHub
-// receives (raw into closeref-body-<n>) and exiting 0, the flipSetup
-// capture pattern. Everything else falls through to the shared body.
-var closerefEditShim = `if [ "$1" = "pr" ] && [ "${2:-}" = "edit" ]; then
+// `gh api repos/R/pulls/N -X PATCH --input F` — by recording the PATCH
+// payload GitHub receives (into closeref-body-<n>) and exiting 0, the
+// flipSetup capture pattern. Everything else falls through to the shared
+// body.
+var closerefEditShim = `if [ "$1" = "api" ]; then
+  n="${2##*/pulls/}"
   prev=""
   for a in "$@"; do
-    if [ "$prev" = "--body-file" ]; then
-      cat "$a" > "${GH_STUB_DATA:?}/closeref-body-$3"
+    if [ "$prev" = "--input" ]; then
+      cat "$a" > "${GH_STUB_DATA:?}/closeref-body-$n"
     fi
     prev="$a"
   done
   if [ -n "$GH_STUB_LOG" ]; then echo "gh $*" >> "$GH_STUB_LOG"; fi
-  if [ "${GH_STUB_QUEUE_PR_EDIT_RC:-0}" != "0" ]; then
-    echo "gh: the pr edit failed" >&2
-    exit "$GH_STUB_QUEUE_PR_EDIT_RC"
+  if [ "${GH_STUB_QUEUE_PR_PATCH_RC:-0}" != "0" ]; then
+    echo "gh: the patch failed" >&2
+    exit "$GH_STUB_QUEUE_PR_PATCH_RC"
   fi
   exit 0
 fi
@@ -67,14 +69,21 @@ func closerefBodyLiteral(t *testing.T, body string) string {
 	return string(literal)
 }
 
-// closerefBodyReadsBack returns the raw body GitHub received for PR <n>.
+// closerefBodyReadsBack returns the body the sweep staged for PR <n>,
+// parsed back out of the recorded PATCH payload.
 func closerefBodyReadsBack(t *testing.T, data, n string) string {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(data, "closeref-body-"+n))
 	if err != nil {
 		t.Fatalf("PR #%s was never edited: %v", n, err)
 	}
-	return string(raw)
+	var payload struct {
+		Body string `json:"body"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatalf("the PATCH payload for PR #%s is unreadable: %v", n, err)
+	}
+	return payload.Body
 }
 
 func TestEnsurePrClosingRefsAppendsMissingRef(t *testing.T) {
@@ -207,7 +216,7 @@ func TestEnsurePrClosingRefsUnreadableBodyDegraded(t *testing.T) {
 
 func TestEnsurePrClosingRefsEditFailsDegraded(t *testing.T) {
 	e, data := closerefSetup(t)
-	t.Setenv("GH_STUB_QUEUE_PR_EDIT_RC", "4")
+	t.Setenv("GH_STUB_QUEUE_PR_PATCH_RC", "4")
 	t.Setenv("GH_STUB_QUEUE_PRS", strings.Join([]string{
 		strings.Join([]string{"91", "agent-7-20261207-221412", "mlhamel-factory-agent[bot]",
 			closerefBodyLiteral(t, "no ref")}, "\t"),
@@ -228,7 +237,7 @@ func TestClosingRefsE2EHappy(t *testing.T) {
 	clone, pathDir, data := e2eSetup(t)
 	e2eBranchAgent(t, clone, false)
 	// Swap the plain shared gh stub for the capture shim: identical
-	// behavior everywhere except the sweep's `pr edit`, whose body is
+	// behavior everywhere except the sweep's REST PATCH, whose payload is
 	// recorded instead of erroring out at the shared body's fall-through.
 	stubBin(t, pathDir, "gh", closerefEditShim)
 	rows := []string{

@@ -73,17 +73,17 @@ func ensurePrClosingRefs(e *Env, repo string) string {
 			staged += "\n\n"
 		}
 		staged += "Closes #" + issue
-		bodyPath, err := stageBody("factory-closeref-*.md", staged)
+		payloadPath, err := stagePatchPayload("factory-closeref-*.json", staged)
 		if err != nil {
 			b.WriteString(fmt.Sprintf("queue: pr closing refs: WARNING PR #%s could not stage the body — skipping this pass\n", parts[0]))
 			continue
 		}
-		if _, err := GhApp(e, "pr", "edit", parts[0], "--repo", repo, "--body-file", bodyPath); err != nil {
+		if _, err := GhApp(e, "api", "repos/"+repo+"/pulls/"+parts[0], "-X", "PATCH", "--input", payloadPath); err != nil {
 			b.WriteString(fmt.Sprintf("queue: pr closing refs: WARNING PR #%s could not be edited with Closes #%s — the pass continues\n", parts[0], issue))
-			os.Remove(bodyPath)
+			os.Remove(payloadPath)
 			continue
 		}
-		os.Remove(bodyPath)
+		os.Remove(payloadPath)
 		b.WriteString(fmt.Sprintf("queue: pr closing refs: appended Closes #%s to PR #%s\n", issue, parts[0]))
 	}
 	return b.String()
@@ -100,15 +100,25 @@ func bodyCarriesClosingRef(body, issue string) bool {
 	return false
 }
 
-// stageBody writes staged body text to a temp file for a --body-file edit,
-// the way respondFlip stages its issue-body flips.
-func stageBody(pattern, body string) (string, error) {
+// stagePatchPayload writes a REST PATCH payload — {"body": <staged>} — to
+// a temp file for a `gh api --input` edit, the way respondFlip stages its
+// issue-body flips. `gh pr edit` never enters the picture: this box's gh
+// (2.46) queries the sunset projects-classic GraphQL field on every edit
+// and fails before the mutation, while the pull-request PATCH endpoint is
+// plain REST the release handles fine.
+func stagePatchPayload(pattern, body string) (string, error) {
+	payload, err := json.Marshal(struct {
+		Body string `json:"body"`
+	}{Body: body})
+	if err != nil {
+		return "", err
+	}
 	tmp, err := os.CreateTemp("", pattern)
 	if err != nil {
 		return "", err
 	}
 	path := tmp.Name()
-	if _, err := tmp.WriteString(body); err != nil {
+	if _, err := tmp.Write(payload); err != nil {
 		tmp.Close()
 		os.Remove(path)
 		return "", err

@@ -193,8 +193,9 @@ drift and prints the re-run hint instead.
 4. Closing-ref sweep: every open PR authored by the bot whose branch
    follows the queue convention (`agent-<issue>-<stamp>`) has its body
    topped up with `Closes #N` for the issue the branch names (#675) —
-   the staged body travels as a `--body-file` so multi-line bodies
-   survive. A body already closing the issue in any spelling
+   the staged body travels as a `gh api` REST PATCH payload (a
+   `{"body": …}` temp file) so multi-line bodies survive. A body
+   already closing the issue in any spelling
    (`Closes`/`Fixes`/`Resolves #N`, case-insensitive) is left alone
    and a body referencing a different issue still gains its own, so
    no pass appends the line twice. Off-convention and human PRs are
