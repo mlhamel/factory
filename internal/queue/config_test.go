@@ -17,7 +17,7 @@ func pinKnobEnv(t *testing.T) string {
 	for _, k := range []string{
 		"QUEUE_MAX_PARALLEL", "QUEUE_MODEL", "QUEUE_SIGNALS",
 		"QUEUE_CONFLICT_MAX_ATTEMPTS", "QUEUE_TIMEOUT_SECONDS",
-		"QUEUE_EGRESS_ALLOW_HOSTS",
+		"QUEUE_EGRESS_ALLOW_HOSTS", "QUEUE_TIMER_INTERVAL",
 	} {
 		t.Setenv(k, "")
 	}
@@ -38,7 +38,8 @@ func TestParseRepoConfigValidAllKeys(t *testing.T) {
 		"signals = ' CI, ci , Reviews '\n" +
 		"conflict_max_attempts=7\n" +
 		"timeout_seconds = 7200\n" +
-		"egress_allow_hosts = ' host.docker.internal , registry.example.org '\n"
+		"egress_allow_hosts = ' host.docker.internal , registry.example.org '\n" +
+		"timer_interval = 15\n"
 	path := filepath.Join(t.TempDir(), configTestToml)
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
@@ -54,6 +55,7 @@ func TestParseRepoConfigValidAllKeys(t *testing.T) {
 		"conflict_max_attempts": "7",
 		"timeout_seconds":       "7200",
 		"egress_allow_hosts":    "host.docker.internal,registry.example.org",
+		"timer_interval":        "15",
 	}
 	for key, wantValue := range want {
 		if !cfg.set[key] {
@@ -89,6 +91,11 @@ func TestParseRepoConfigErrors(t *testing.T) {
 		{"no value", "model =\n", 1, "has no value"},
 		{"no equals", "garbage\n", 1, "want `key = value`"},
 		{"uppercase key", "MAX_PARALLEL = 2\n", 1, "not a bare lowercase key"},
+		{"interval zero", "timer_interval = 0\n", 1, "not a legal cadence"},
+		{"interval non-divisor", "timer_interval = 7\n", 1, "not a legal cadence"},
+		{"interval over thirty", "timer_interval = 45\n", 1, "not a legal cadence"},
+		{"interval negative", "timer_interval = -1\n", 1, "not a legal cadence"},
+		{"interval not a number", "timer_interval = x\n", 1, "takes a whole number"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), configTestToml)
@@ -404,6 +411,45 @@ func TestQueueConfigEgressListSources(t *testing.T) {
 			}
 			assertConfigRow(t, out, c.knobRow)
 			assertConfigRow(t, out, c.listRow)
+		})
+	}
+}
+
+// TestQueueConfigTimerIntervalRow pins the effective-cadence row
+// (#679): the knob shows the minutes the timer will actually render —
+// 5 when nothing sets it, the file or env value when one does — with
+// the same source suffix the other knobs carry.
+func TestQueueConfigTimerIntervalRow(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		fileBody  string
+		envValue  string
+		wantRow   string
+		wantField string
+	}{
+		{"nothing set shows the built-in 5", "", "", "timer_interval 5 default", ""},
+		{"file value folds in", "timer_interval = 15\n", "", "timer_interval 15 file", "15"},
+		{"env rides over file", "timer_interval = 20\n", "30", "timer_interval 30 env", "30"},
+		{"garbage env falls back", "", "banana", "timer_interval 5 env", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := pinKnobEnv(t)
+			if c.fileBody != "" {
+				if err := os.WriteFile(filepath.Join(dir, configTestToml), []byte(c.fileBody), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("QUEUE_TIMER_INTERVAL", c.envValue)
+			e := &Env{RepoDir: dir, TimerInterval: c.envValue}
+			e.loadRepoConfig()
+			if c.wantField != "" && e.TimerInterval != c.wantField {
+				t.Errorf("the effective value must be %q, got %q", c.wantField, e.TimerInterval)
+			}
+			out, err := QueueConfig(e)
+			if err != nil {
+				t.Fatalf("QueueConfig: %v", err)
+			}
+			assertConfigRow(t, out, c.wantRow)
 		})
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -36,7 +37,7 @@ func systemdUnitEnv(t *testing.T, root, tokenPath string) (*Env, string, string)
 	return e, units, logs
 }
 
-func goldenUnit(t *testing.T, root, stateRoot, name string) []byte {
+func goldenUnit(t *testing.T, root, stateRoot, name string, interval int) []byte {
 	t.Helper()
 	escaped := strings.ReplaceAll(root, "&", `\&`)
 	escapedState := strings.ReplaceAll(stateRoot, "&", `\&`)
@@ -49,6 +50,7 @@ func goldenUnit(t *testing.T, root, stateRoot, name string) []byte {
 		"-e", "s|@FACTORY_ROOT@|"+escaped+"|g",
 		"-e", "s|@SELF_BIN@|"+escapedSelf+"|g",
 		"-e", "s|@STATE_ROOT@|"+escapedState+"|g",
+		"-e", "s|@INTERVAL_MIN@|"+strconv.Itoa(interval)+"|g",
 		filepath.Join("templates", name)).Output()
 	if err != nil {
 		t.Fatal(err)
@@ -143,7 +145,7 @@ func TestInstallRendersUnitsGoldenVsSed(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		golden := goldenUnit(t, root, e.Root, unit.template)
+		golden := goldenUnit(t, root, e.Root, unit.template, e.timerIntervalMinutes())
 		if !bytes.Equal(rendered, golden) {
 			t.Fatalf("rendered %s differs from sed golden:\nsed: %q\ngo:  %q", unit.installed, golden, rendered)
 		}
@@ -154,6 +156,51 @@ func TestInstallRendersUnitsGoldenVsSed(t *testing.T) {
 	}
 	if !regexp.MustCompile(`(?m)^ExecStart=.* queue spawn$`).Match(dispatcher) {
 		t.Fatalf("timer oneshot must dispatch the transient pass unit (ExecStart=… queue spawn), installed:\n%s", dispatcher)
+	}
+}
+
+// TestInstallRendersConfiguredInterval pins the factory.toml-driven
+// cadence (#679): timer_interval = 15 folds into the env through
+// loadRepoConfig and renders the timer at *:0/15 — with the install
+// phrase and the sed golden tracking the same 15 — while the default
+// env keeps shipping the byte-identical 5-minute unit.
+func TestInstallRendersConfiguredInterval(t *testing.T) {
+	bin := stubPath(t)
+	stubGh(t, bin)
+	tokenPath := stubToken(t, bin)
+	stubSystemctl(t, bin)
+	stubBin(t, bin, "loginctl", "echo Linger=yes")
+	root := t.TempDir()
+	e, units, _ := systemdUnitEnv(t, root, tokenPath)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("QUEUE_TIMER_INTERVAL", "")
+	if err := os.WriteFile(filepath.Join(root, "factory.toml"), []byte("timer_interval = 15\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e.loadRepoConfig()
+	if e.TimerInterval != "15" {
+		t.Fatalf("the file value must fold into the env, got %q", e.TimerInterval)
+	}
+	out, _, err := Install(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "the timer dispatches a pass every 15 minutes"; !strings.Contains(out, want) {
+		t.Fatalf("install phrase must contain %q, got:\n%s", want, out)
+	}
+	rendered, err := os.ReadFile(filepath.Join(units, instanceTimerName(e)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	golden := goldenUnit(t, root, e.Root, timerTemplateName, e.timerIntervalMinutes())
+	if !bytes.Equal(rendered, golden) {
+		t.Fatalf("rendered timer differs from the 15-minute sed golden:\nsed: %q\ngo: %q", golden, rendered)
+	}
+	for _, want := range []string{"OnBootSec=15min", "OnCalendar=*:0/15"} {
+		if !strings.Contains(string(rendered), want) {
+			t.Fatalf("installed timer must contain %q:\n%s", want, rendered)
+		}
 	}
 }
 
@@ -179,7 +226,7 @@ func TestInstallRendersUnitsAmpersandRoot(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		golden := goldenUnit(t, root, e.Root, unit.template)
+		golden := goldenUnit(t, root, e.Root, unit.template, e.timerIntervalMinutes())
 		if !bytes.Equal(rendered, golden) {
 			t.Fatalf("rendered %s differs from sed golden:\nsed: %q\ngo:  %q", unit.installed, golden, rendered)
 		}
@@ -221,6 +268,7 @@ func TestInstallWritesEnvFile(t *testing.T) {
 	e, units, _ := systemdUnitEnv(t, root, tokenPath)
 	t.Setenv("QUEUE_DEFAULT_BRANCH", "trunk")
 	t.Setenv("QUEUE_LABEL_READY", "ready-lbl")
+	t.Setenv("QUEUE_TIMER_INTERVAL", "15")
 
 	if _, _, err := Install(e); err != nil {
 		t.Fatal(err)
@@ -234,7 +282,8 @@ func TestInstallWritesEnvFile(t *testing.T) {
 		"QUEUE_REPO=mlhamel/factory\n" +
 		"QUEUE_REPO_DIR=" + root + "\n" +
 		"QUEUE_DEFAULT_BRANCH=trunk\n" +
-		"QUEUE_LABEL_READY=ready-lbl\n"
+		"QUEUE_LABEL_READY=ready-lbl\n" +
+		"QUEUE_TIMER_INTERVAL=15\n"
 	if string(data) != want {
 		t.Fatalf("env file:\nwant: %q\ngot:  %q", want, string(data))
 	}

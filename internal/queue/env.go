@@ -58,6 +58,7 @@ type Env struct {
 	LockFile            string
 	WorktreeDir         string
 	MaxParallel         string
+	TimerInterval       string
 	Pgrep               string
 	StaleMinutes        string
 	TimeoutSeconds      string
@@ -124,6 +125,19 @@ func (e *Env) timeoutSeconds() string {
 		return "3600"
 	}
 	return e.TimeoutSeconds
+}
+
+// timerIntervalMinutes is the effective drain-pass cadence in minutes:
+// the QUEUE_TIMER_INTERVAL override or the file value folded in by
+// applyRepoConfig when both are whole legal minutes, else the built-in
+// 5. Garbage on the env side follows the max_parallel precedent — fall
+// back to the default, never die: the file validator is the fail-fast
+// half of the contract.
+func (e *Env) timerIntervalMinutes() int {
+	if n, err := strconv.Atoi(strings.TrimSpace(e.TimerInterval)); err == nil && validTimerInterval(n) {
+		return n
+	}
+	return timerIntervalDefault
 }
 
 // watchSeconds is the sleep between respond ticks (seconds): the
@@ -373,6 +387,7 @@ func newEnv(repo, repoDir string) *Env {
 		LockFile:            pathMaybeHome(os.Getenv("QUEUE_LOCK_FILE"), filepath.Join(root, "queue.lock")),
 		WorktreeDir:         pathMaybeHome(os.Getenv("QUEUE_WORKTREE_DIR"), filepath.Join(root, "worktrees")),
 		MaxParallel:         os.Getenv("QUEUE_MAX_PARALLEL"),
+		TimerInterval:       os.Getenv("QUEUE_TIMER_INTERVAL"),
 		Pgrep:               os.Getenv("QUEUE_PGREP"),
 		StaleMinutes:        os.Getenv("QUEUE_REAP_STALE_MINUTES"),
 		TimeoutSeconds:      os.Getenv("QUEUE_TIMEOUT_SECONDS"),

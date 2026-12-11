@@ -6,7 +6,9 @@ The factory is a small brass-and-copper workshop for one machine. It
 provisions the machine — opencode, Director, Agent Canvas, the web UI
 over Tailscale, Homebrew and apt packages, all pinned in `versions.env`
 — and it runs the agent task queue: the press that turns filed issues
-into reviewed pull requests, one drain pass every five minutes.
+into reviewed pull requests, one drain pass every five
+minutes by default (the `timer_interval` knob in `factory.toml` —
+re-run `factory queue install` to apply a change).
 
 Half machine setup, half agent toolkit. The `factory` binary seeds any
 repo with the task-queue tooling and drains that repo's queue, driving
@@ -196,9 +198,11 @@ reports `created` / `already present` / `skipped`:
 3. seeds `.github/ISSUE_TEMPLATE/agent-task.md` — the template agent
    tasks are filed with (an existing template is never overwritten)
 4. wires the drainer systemd user units — a timer dispatches one drain
-   pass every 5 minutes (each pass its own systemd-run transient, so
-   overlapping ticks are safe). Pass `--no-install` to stop after the
-   repo edits and wire the units later with `factory queue install`
+   pass every 5 minutes by default (`timer_interval` in `factory.toml`
+   sets the cadence at install time — re-run `factory queue install`
+   to apply; each pass its own systemd-run transient, so overlapping
+   ticks are safe). Pass `--no-install` to stop after the repo edits
+   and wire the units later with `factory queue install`
 
 Flags: `--tooling-repo owner/repo` replaces `mlhamel/factory` in the
 boundary text (for vendored factory checkouts); `--no-install` as

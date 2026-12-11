@@ -3,14 +3,14 @@
 # which writes instances
 # opencode-queue@<instance>.timer — one per repo. Do not edit the
 # installed copy by hand — re-run install after changing this template.
-# A pass every 5 minutes; Persistent=true runs one catch-up pass when
+# A pass every @INTERVAL_MIN@ minutes; Persistent=true runs one catch-up pass when
 # the timer is enabled after a missed tick (e.g. right after install).
 [Unit]
 Description=Agent task queue drainer timer for %i
 
 [Timer]
-OnBootSec=5min
-OnCalendar=*:0/5
+OnBootSec=@INTERVAL_MIN@min
+OnCalendar=*:0/@INTERVAL_MIN@
 Persistent=true
 Unit=opencode-queue@%i.service
 
