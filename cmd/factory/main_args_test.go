@@ -43,6 +43,7 @@ var argPin = []struct {
 	{"respond restart", true},
 	{"respond status", true},
 	{"respond uninstall", false},
+	{"sandbox prune", true},
 	{"sandbox check", true},
 }
 

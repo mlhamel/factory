@@ -436,6 +436,32 @@
 # example: factory queue respond uninstall
 # @cmd:respond uninstall-end
 
+# @cmd:sandbox prune-begin
+# usage: factory queue sandbox prune
+#
+# Remove the egress fences — per-session docker networks named
+# factory-fence-<issue>-<stamp> plus their host-side CONNECT proxies —
+# that killed sessions left behind without running their EXIT trap.
+# A fence counts orphaned only when it is older than 5 minutes, has
+# no container attached, no live docker-run launcher for its
+# issue+stamp pair, and no held slot lock for its issue; anything
+# else is kept and logged, never removed (fail-closed). An orphaned
+# fence has its proxy stopped first — the pidfile the session wrote
+# when present (verified against /proc to guard against PID reuse),
+# a gateway-pinned pgrep match otherwise — then the network is
+# removed. Idempotent: pruning with nothing orphaned says so and
+# removes nothing.
+# arguments: rejected — any argument is refused
+# flags: --repo owner/repo --dir path — point at another repo or
+#   checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR
+#   overrides)
+# verbose: --verbose — add detail lines (pattern, age floor,
+#   pidfile dir) tracing what this command did; plain output is
+#   unchanged without it
+# env: QUEUE_PGREP
+# example: factory queue sandbox prune
+# @cmd:sandbox prune-end
+
 # @cmd:rollup-begin
 # usage: factory queue rollup
 #

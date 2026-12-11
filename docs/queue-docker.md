@@ -254,6 +254,43 @@ curl -i https://api.github.com   # allowed through the CONNECT proxy
 curl -s http://host.docker.internal:11434  # NO_PROXY-exempt gateway
 ```
 
+### Orphaned fence reaping (#648)
+
+A session killed without its EXIT trap leaves its fence behind: the
+per-session `factory-fence-<issue>-<stamp>` docker network and the
+host-side `docker/egress-proxy.py` CONNECT proxy bound to its
+gateway. `factory queue sandbox prune` reaps orphaned fences on
+demand, and the drain pass runs the same sweep as housekeeping every
+five minutes; a `--verbose` pass traces it as
+`housekeeping — prune orphan sandbox fences`. The sweep is idempotent
+and safe to rerun; without a docker binary the CLI form fails loudly,
+while the housekeeping pass stays silent.
+
+Detection is fail-closed: a fence is reaped only when every probe
+agrees it is orphaned — a failed `docker network inspect`, a missing
+`pgrep`, or a pgrep probe that errors instead of answering keeps it
+too — and every keep is logged with its reason:
+
+- the network is younger than 5 minutes, inside the launch floor (a
+  session may sit between network create and launcher start);
+- any container is still attached to it;
+- a live `factory-queue-<issue>-<stamp>` launcher process answers the
+  pgrep probe;
+- the session holds a queue slot lock whose label starts `#<issue>`.
+
+Reap order matters: the proxy dies before the network is removed (the
+pgrep pattern pins the gateway, which disappears with the network).
+Its pid comes from the pidfile the runner writes next to the session
+log (`<log>.fence.pid`), confirmed against `/proc/<pid>/cmdline` — an
+`egress-proxy.py --bind <gateway>` argv shape — before SIGTERM, so a
+recycled pid is left alone; a gateway-pinned pgrep sweep covers
+sessions from before the pidfile existed and stale pidfiles. The kill
+waits for the exit within a short grace, escalating to SIGKILL, and
+the network rm only runs once `/proc` shows the proxy gone; a proxy
+that outlives even SIGKILL keeps its fence (fail-closed). Every kill,
+removal, and skip is logged, so a fence that refuses to die explains
+why.
+
 ## gVisor (runsc) sandbox mode
 
 `QUEUE_SANDBOX=gvisor` runs the same `docker/session-run.sh` runner and

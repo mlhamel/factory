@@ -421,7 +421,7 @@ func egressListSource(e *Env) string {
 // reports visibility, never blocks on the runner's env.
 func egressDefaultHosts(e *Env) []string {
 	list := filepath.Join(e.RepoDir, "docker", "egress-allow-hosts.txt")
-	if script, err := sandboxDockerScript(e); err == nil {
+	if script, err := sandboxDockerScript(e, e.Sandbox, os.Getenv("QUEUE_DOCKER_SCRIPT")); err == nil {
 		list = filepath.Join(filepath.Dir(script), "egress-allow-hosts.txt")
 	}
 	body, err := os.ReadFile(list)

@@ -100,6 +100,10 @@ func Run(e *Env) (string, error) {
 		say("queue: run pass: housekeeping — prune orphan worktrees\n")
 	}
 	say(pruneOrphanWorktrees(e))
+	if e.Verbose {
+		say("queue: run pass: housekeeping — prune orphan sandbox fences\n")
+	}
+	say(pruneOrphanFences(e))
 
 	if e.Verbose {
 		say("queue: run pass: housekeeping — check the open queue PRs for human review input\n")

@@ -62,6 +62,7 @@
 #   factory queue respond restart    restart the running respond service(s) so a new factory takes effect
 #   factory queue respond status     respond service state (report, always exits 0)
 #   factory queue respond uninstall  disable + remove the respond service (drainer stays)
+#   factory queue sandbox prune      remove orphaned egress fences (network + proxy)
 #   factory queue uninstall  disable + remove the units (keeps the logs)
 #   factory queue clean      list stuck claims (reap only with --apply)
 #   factory queue rollup     weekly cost rollup from the queue cost log
