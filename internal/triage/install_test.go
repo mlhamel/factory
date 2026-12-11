@@ -168,6 +168,12 @@ func TestInstallMissingSourcesGoesManual(t *testing.T) {
 	t.Setenv("GITHUB_APP_ID", "")
 	t.Setenv("GITHUB_APP_KEY", "")
 	t.Setenv("OLLAMA_API_KEY", "")
+	// Blank the ambient GitHub-App credentials too (#682): a box whose
+	// drainer exports GH_TOKEN/GITHUB_TOKEN/GITHUB_APP_ID/GITHUB_APP_KEY_FILE
+	// otherwise resolves a key source and flips this rendering to "set".
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("GITHUB_TOKEN", "")
+	t.Setenv("GITHUB_APP_KEY_FILE", "")
 
 	out, err := Install(e, nil)
 	if err != nil {
@@ -267,6 +273,12 @@ func TestInstallFallsBackToAppFiles(t *testing.T) {
 	e, _ := installEnv(t)
 	t.Setenv("GITHUB_APP_ID", "")
 	t.Setenv("GITHUB_APP_KEY", "")
+	// Blank the ambient GitHub-App credentials too (#682): an ambient
+	// GITHUB_APP_KEY_FILE overrides the openhands pem this test writes,
+	// so the fallback resolves the drainer box's key instead.
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("GITHUB_TOKEN", "")
+	t.Setenv("GITHUB_APP_KEY_FILE", "")
 
 	confDir := filepath.Join(e.RepoDir, ".config", "openhands")
 	if err := os.MkdirAll(confDir, 0o755); err != nil {
