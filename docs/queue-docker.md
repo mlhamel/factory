@@ -417,16 +417,18 @@ Once the runtime is registered, measure with the same probes as the
 `/usr/bin/time` parse), one variable per probe — the `--runtime` flag
 alone:
 
-| Probe                                            | docker (runc)     | gvisor (runsc) |
-| ------------------------------------------------ | ----------------- | -------------- |
-| bare `docker run --rm --runtime <rt> <img> true` | 310–374ms (above) | pending        |
-| container `opencode --version` under the runner  | 421–461ms (above) | pending        |
-| cold `go build ./...` inside the runner          | 4.8s wall (above) | pending        |
+| Probe                                            | docker (runc)     | gvisor (runsc)               |
+| ------------------------------------------------ | ----------------- | ---------------------------- |
+| bare `docker run --rm --runtime <rt> <img> true` | 310–374ms (above) | works (overhead unmeasured)  |
+| container `opencode --version` under the runner  | 421–461ms (above) | works (overhead unmeasured)  |
+| cold `go build ./...` inside the runner          | 4.8s wall (above) | works (overhead unmeasured)  |
 
 Run both runtime variants of each probe back to back on the same
 daemon, same image, same fence network, and record the deltas in this
-table. The gvisor column stays "pending" until then — no invented
-numbers.
+table. The gvisor column carries functional status, not a placeholder:
+gVisor is tested and working (2026-12-11, #699). The overhead deltas
+themselves stay unmeasured on this host until that back-to-back run —
+nothing here invents numbers.
 
 ## microVM (Firecracker) evaluation — verdict: not yet (issue #598)
 
