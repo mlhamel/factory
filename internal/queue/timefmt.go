@@ -45,18 +45,38 @@ func isoToDisplay(iso string) string {
 	return "unknown"
 }
 
+// pickNewestLog picks the freshest statable log from candidates, preferring
+// session logs (passLogName: issue-N-<stamp>.log) over companion receipts
+// (issue-N-<stamp>-resume.log, -review.log), which only win when no session
+// log exists. Ties keep the first candidate.
+func pickNewestLog(paths []string) string {
+	sessionBest, sessionStamp := "", ""
+	anyBest, anyStamp := "", ""
+	for _, f := range paths {
+		info, err := os.Stat(f)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		stamp := logStamp(f)
+		if anyBest == "" || stamp > anyStamp {
+			anyBest, anyStamp = f, stamp
+		}
+		if passLogName.MatchString(filepath.Base(f)) && (sessionBest == "" || stamp > sessionStamp) {
+			sessionBest, sessionStamp = f, stamp
+		}
+	}
+	if sessionBest != "" {
+		return sessionBest
+	}
+	return anyBest
+}
+
 func newestLogInDir(e *Env, n string) string {
 	if e.LogDir == "" {
 		pattern := "issue-" + n + "-*.log"
 		matches, _ := filepath.Glob(pattern)
-		best := ""
-		for _, f := range matches {
-			if info, err := os.Stat(f); err == nil && info.Mode().IsRegular() {
-				best = f
-			}
-		}
 		e.trace.disk(fmt.Sprintf("%d logs matching %s", len(matches), pattern))
-		return best
+		return pickNewestLog(matches)
 	}
 	idx := e.logIndex()
 	idx.build(e)
@@ -68,8 +88,9 @@ func newestLogInDir(e *Env, n string) string {
 }
 
 // logIndex caches one ReadDir pass over LogDir: per issue number, the
-// lexically-last statable session log — exactly what the per-issue
-// glob used to pick, without one directory scan per row.
+// freshest statable log, preferring session logs over companion receipts —
+// exactly what the per-issue glob now picks, without one directory scan
+// per row.
 type logIndex struct {
 	once sync.Once
 	best map[int]string
@@ -98,12 +119,12 @@ func (li *logIndex) build(e *Env) {
 			}
 		}
 		for num, names := range buckets {
-			for i := len(names) - 1; i >= 0; i-- {
-				path := filepath.Join(e.LogDir, names[i])
-				if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
-					li.best[num] = path
-					break
-				}
+			paths := make([]string, 0, len(names))
+			for _, name := range names {
+				paths = append(paths, filepath.Join(e.LogDir, name))
+			}
+			if best := pickNewestLog(paths); best != "" {
+				li.best[num] = best
 			}
 		}
 		e.trace.disk(fmt.Sprintf("%d session logs in %s", len(li.best), e.LogDir))

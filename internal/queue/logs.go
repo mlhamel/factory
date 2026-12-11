@@ -67,43 +67,20 @@ func tailingHeader(e *Env, file, raw string, now time.Time) string {
 
 func newestLogAny(e *Env) string {
 	matches, _ := filepath.Glob(filepath.Join(e.LogDir, "issue-*.log"))
-	best := ""
-	bestStamp := ""
-	for _, f := range matches {
-		info, err := os.Stat(f)
-		if err != nil || !info.Mode().IsRegular() {
-			continue
-		}
-		stamp := logStamp(f)
-		if best == "" || stamp > bestStamp {
-			best = f
-			bestStamp = stamp
-		}
-	}
-	return best
+	return pickNewestLog(matches)
 }
 
 var passLogName = regexp.MustCompile(`^issue-[0-9]+-[0-9]{8}-[0-9]{6}\.log$`)
 
 func newestSessionLog(e *Env) string {
 	matches, _ := filepath.Glob(filepath.Join(e.LogDir, "issue-*.log"))
-	best := ""
-	bestStamp := ""
+	sessions := make([]string, 0, len(matches))
 	for _, f := range matches {
-		if !passLogName.MatchString(filepath.Base(f)) {
-			continue
-		}
-		info, err := os.Stat(f)
-		if err != nil || !info.Mode().IsRegular() {
-			continue
-		}
-		stamp := logStamp(f)
-		if best == "" || stamp > bestStamp {
-			best = f
-			bestStamp = stamp
+		if passLogName.MatchString(filepath.Base(f)) {
+			sessions = append(sessions, f)
 		}
 	}
-	return best
+	return pickNewestLog(sessions)
 }
 
 func FollowOut(stdout, stderr io.Writer, file string, raw bool) int {

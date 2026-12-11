@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The `state-<n>` stub file for issue view --json state,title,labels,body.
@@ -597,5 +598,38 @@ func TestClarificationSectionRendersQuotedRounds(t *testing.T) {
 _Folded 2026-12-07 23:59 UTC by the queue drainer._`
 	if got := clarificationSection("2026-12-07 23:59 UTC", rounds); got != want {
 		t.Fatalf("clarificationSection:\nwant: %q\ngot:  %q", want, got)
+	}
+}
+
+func TestResumeReceiptStampIsLocalTime(t *testing.T) {
+	bin := stubPath(t)
+	tokenPath := stubToken(t, bin)
+	data := stubGhData(t)
+	stubGh(t, bin)
+	logDir := t.TempDir()
+	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
+	t.Setenv("TZ", "EST5EDT")
+	writeStubData(t, data, "state-95", resumeState("OPEN", `{"name":"needs-human"}`))
+	writeStubData(t, data, "labels-95", `{"labels":[{"name":"needs-human"}]}`)
+
+	env := &Env{Repo: "mlhamel/factory", LogDir: logDir, TokenBin: tokenPath, Labels: defaultLabels}
+	if _, err := Resume(env, []string{"95", "operator, rerun the e2e"}); err != nil {
+		t.Fatal(err)
+	}
+
+	logs, err := filepath.Glob(filepath.Join(logDir, "issue-95-2026*-resume.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(logs) != 1 {
+		t.Fatalf("want exactly one resume log in %s, got %v", logDir, logs)
+	}
+	stamp := strings.TrimSuffix(logStamp(logs[0]), "-resume")
+	parsed, err := time.ParseInLocation("20060102-150405", stamp, time.Local)
+	if err != nil {
+		t.Fatalf("stamp %q: %v", stamp, err)
+	}
+	if skew := time.Since(parsed); skew < -2*time.Second || skew > 2*time.Second {
+		t.Fatalf("receipt stamp %q is %s away from local now — the UTC stamp leaked into the file name", stamp, skew)
 	}
 }
