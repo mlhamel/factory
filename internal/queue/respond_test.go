@@ -608,11 +608,14 @@ func TestRespondCILaunchesSession(t *testing.T) {
 	reviewStateAbsent(t, e.ConflictsStateFile)
 }
 
-// The ci kind must stay label-less: no closing-issue swap and no PR
-// announce — the launch announce stays conflicts-only (#326) — but a
-// settled CI-fix session posts the per-session usage report on the
-// closing issue (#327).
-func TestRespondCIRemainsLabelLessButReportsUsage(t *testing.T) {
+// Since #709 a CI-fix launch rides the same closing-issue lifecycle as
+// conflicts and review: the launch relabels the closing issue
+// done→working and a settled session restores working→done — while the
+// PR itself stays silent (no comment: #406's "CI fixes stay silent"
+// lives on for comments) and a clean cycle never reaches needs-human.
+// A settled CI-fix session also posts the per-session usage report on
+// the closing issue (#327).
+func TestRespondCIReworkRelabelsButStaysSilentOnPR(t *testing.T) {
 	e, _ := respondRunSetup(t)
 	t.Setenv("GH_STUB_PR_NUMBERS", "99")
 	t.Setenv("GH_STUB_MERGE_STATE", "CLEAN")
@@ -632,14 +635,19 @@ func TestRespondCIRemainsLabelLessButReportsUsage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, banned := range []string{
-		"--add-label agent-working",
-		"--remove-label agent-done",
-		"gh pr comment",
+	if strings.Contains(ghLog, "gh pr comment") {
+		t.Fatalf("the ci launch must stay silent on the PR, log:\n%s", ghLog)
+	}
+	for _, want := range []string{
+		"gh issue edit 42 --repo mlhamel/factory --remove-label agent-done --add-label agent-working",
+		"gh issue edit 42 --repo mlhamel/factory --remove-label agent-working --add-label agent-done",
 	} {
-		if strings.Contains(ghLog, banned) {
-			t.Fatalf("the ci launch touches %q, log:\n%s", banned, ghLog)
+		if !strings.Contains(ghLog, want) {
+			t.Fatalf("the ci rework lifecycle is missing %q, log:\n%s", want, ghLog)
 		}
+	}
+	if strings.Contains(ghLog, "needs-human") {
+		t.Fatalf("a clean ci cycle must not flag needs-human, log:\n%s", ghLog)
 	}
 	tokenLog, err := envLog(t, "STUB_OC_TOKENS_LOG")
 	if err != nil {
@@ -652,8 +660,116 @@ func TestRespondCIRemainsLabelLessButReportsUsage(t *testing.T) {
 	if !strings.Contains(ghLog, report) {
 		t.Fatalf("the closing issue does not carry the fenced usage report, log:\n%s", ghLog)
 	}
-	if strings.Contains(ghLog, "needs-human") {
-		t.Fatalf("a clean ci cycle must not flag needs-human, log:\n%s", ghLog)
+}
+
+// A ci signal on an issue that already carries agent-working — a
+// conflicts session launched just before, say — must not churn the
+// label (#709): the launch relabel is skipped entirely, so no
+// --add-label agent-working fires anywhere in the cycle; the only
+// relabel is the settle's restore.
+func TestRespondCIOnWorkingIssueDoesNotChurn(t *testing.T) {
+	e, data := respondRunSetup(t)
+	t.Setenv("GH_STUB_PR_NUMBERS", "99")
+	t.Setenv("GH_STUB_MERGE_STATE", "CLEAN")
+	t.Setenv("GH_STUB_PR_SHA", "fa11afe")
+	t.Setenv("GH_STUB_CHECK_RUNS", "build\tfailure\nlint\ttimed_out\n")
+	writeStubData(t, data, "labels-42", `{"labels":[{"name":"agent-working"}]}`)
+	stubOcTokens(t, e)
+	out, err := Respond(e, []string{"--once"})
+	if err != nil {
+		t.Fatalf("Respond --once: %v\n%s", err, out)
+	}
+	if !containsWholeLine(out, "queue: respond: PR #99 has failing CI checks — launching a CI-fix session") {
+		t.Fatalf("the tick does not launch the CI-fix session, got:\n%s", out)
+	}
+	reviewSessionRan(t, e)
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(ghLog, "--add-label agent-working") {
+		t.Fatalf("the launch churned an already-working issue, log:\n%s", ghLog)
+	}
+	restore := "gh issue edit 42 --repo mlhamel/factory --remove-label agent-working --add-label agent-done"
+	if !strings.Contains(ghLog, restore) {
+		t.Fatalf("the settle did not restore the done label, log:\n%s", ghLog)
+	}
+	if n := strings.Count(ghLog, "gh issue edit 42"); n != 1 {
+		t.Fatalf("exactly one relabel (the settle restore) expected, got %d:\n%s", n, ghLog)
+	}
+}
+
+// A labels read that fails keeps the #405 degradation on both
+// (#709) flips: no removal fires blind, the add still lands — no
+// retry, no error, the drain continues.
+func TestRespondCIRelabelDegradesToPlainAddOnReadFailure(t *testing.T) {
+	e, data := respondRunSetup(t)
+	t.Setenv("GH_STUB_PR_NUMBERS", "99")
+	t.Setenv("GH_STUB_MERGE_STATE", "CLEAN")
+	t.Setenv("GH_STUB_PR_SHA", "fa11afe")
+	t.Setenv("GH_STUB_CHECK_RUNS", "build\tfailure\nlint\ttimed_out\n")
+	if err := os.Remove(filepath.Join(data, "labels-42")); err != nil {
+		t.Fatal(err)
+	}
+	stubOcTokens(t, e)
+	out, err := Respond(e, []string{"--once"})
+	if err != nil {
+		t.Fatalf("Respond --once: %v\n%s", err, out)
+	}
+	reviewSessionRan(t, e)
+	if strings.Contains(out, "WARNING could not relabel") {
+		t.Fatalf("the degraded relabel must not warn, got:\n%s", out)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"gh issue edit 42 --repo mlhamel/factory --add-label agent-working",
+		"gh issue edit 42 --repo mlhamel/factory --add-label agent-done",
+	} {
+		if !strings.Contains(ghLog, want) {
+			t.Fatalf("the degraded relabel must still land the add %q, log:\n%s", want, ghLog)
+		}
+	}
+	for _, line := range strings.Split(ghLog, "\n") {
+		if strings.Contains(line, "gh issue edit 42") && strings.Contains(line, "--remove-label") {
+			t.Fatalf("no removal may fire on an unreadable labels set, log:\n%s", ghLog)
+		}
+	}
+}
+
+// A closing issue carrying neither agent-done nor agent-working — a
+// split parent, say — tolerates the relabel without error: the launch
+// adds agent-working on top of the empty set and the settle still
+// restores agent-done.
+func TestRespondCIRelabelToleratesMissingBaseLabels(t *testing.T) {
+	e, data := respondRunSetup(t)
+	t.Setenv("GH_STUB_PR_NUMBERS", "99")
+	t.Setenv("GH_STUB_MERGE_STATE", "CLEAN")
+	t.Setenv("GH_STUB_PR_SHA", "fa11afe")
+	t.Setenv("GH_STUB_CHECK_RUNS", "build\tfailure\nlint\ttimed_out\n")
+	writeStubData(t, data, "labels-42", `{"labels":[]}`)
+	stubOcTokens(t, e)
+	out, err := Respond(e, []string{"--once"})
+	if err != nil {
+		t.Fatalf("Respond --once: %v\n%s", err, out)
+	}
+	reviewSessionRan(t, e)
+	if strings.Contains(out, "WARNING could not relabel") {
+		t.Fatalf("a label-less closing issue must relabel without error, got:\n%s", out)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"gh issue edit 42 --repo mlhamel/factory --add-label agent-working",
+		"gh issue edit 42 --repo mlhamel/factory --remove-label agent-working --add-label agent-done",
+	} {
+		if !strings.Contains(ghLog, want) {
+			t.Fatalf("the label-less closing issue did not tolerate %q, log:\n%s", want, ghLog)
+		}
 	}
 }
 
