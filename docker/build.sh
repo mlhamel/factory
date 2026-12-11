@@ -10,6 +10,17 @@
 # per-repo layer takes it as BASE_IMAGE_TAG, so the layer's FROM always
 # matches the tag the base was just tagged with.
 #
+# After a successful build each image's tag is stamped under the factory
+# state root (${HOME}/.local/share/factory/docker — HOME-derived like the
+# queue state base, install.go's stateQueueBase, no XDG override; the
+# images are docker-daemon state and machine-global, so the stamp must
+# be too, not per-checkout). sync.sh's images component reads those
+# stamps to converge the images to the pin without rebuilding (#647):
+# pin moved → rebuild, pin unchanged → fast no-op. The write is
+# best-effort: the images are the deliverable, the stamp is only
+# provenance, and a failed write just leaves sync reporting the layer
+# as never-built (run: make docker-build).
+#
 # REPO picks the layer and defaults to factory; it is validated against
 # the docker/projects/*.Dockerfile files, so an unknown name fails before
 # any docker call with the available layers named.
@@ -68,3 +79,15 @@ cd "${repo_root}"
 docker build -f docker/base.Dockerfile -t "${base_image}" .
 docker build --build-arg "BASE_IMAGE_TAG=${tag}" \
   -f "docker/projects/${repo}.Dockerfile" -t "${image}" .
+
+# Stamp both tags after both builds succeeded — the stamp means "these
+# images exist for this tag" and is machine-global state-root state
+# (see the header). Home-local per-layer files: base carries the base
+# image, <layer> carries the layer image. sync.sh converges against it.
+stamp_dir="${HOME}/.local/share/factory/docker"
+if mkdir -p "${stamp_dir}" && printf '%s\n' "${tag}" > "${stamp_dir}/base.stamp" &&
+  printf '%s\n' "${tag}" > "${stamp_dir}/${repo}.stamp"; then
+  :
+else
+  echo "docker-build: could not write the stamp under ${stamp_dir} — sync will report this layer as never built" >&2
+fi

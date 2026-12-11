@@ -458,6 +458,22 @@ QUEUE_TIMEOUT_SECONDS=900 docker/session-run.sh 240 \
   --prompt-file prompts/issue-240.txt
 ```
 
+`make sync` keeps the images at the pin, so a `OPENCODE_VERSION` bump in
+`versions.env` no longer leaves the next docker session failing at
+`docker run` with a missing image (#647): every successful
+`docker/build.sh` run stamps the tag it built into
+`${HOME}/.local/share/factory/docker/{base,<repo>}.stamp` — HOME-derived
+and machine-global, because the images themselves are docker-daemon
+state, not per-checkout. sync reads those stamps: pin moved or stamp
+missing (never built on this machine) → re-run `docker/build.sh`; stamp
+at the pin and both images present → fast no-op (zero `docker build`
+calls); stamp at the pin but an image gone (`docker rmi` or daemon GC) →
+drift, rebuild attempted. `SKIP_IMAGES=1` opts a host out — a broken
+build never breaks a sync — and `REPO=<layer>` selects the per-repo
+image the same way `docker/build.sh` takes it. A rebuild that does not
+restore a vanished image still reports the components as drifting; the
+hard-fail route for a missing-image session lands with #646.
+
 The runner is a prototype that stands beside the drainer — it does not
 hook into `internal/queue` yet. The Go drainer would grow a
 `QUEUE_SANDBOX=docker` knob and build the same args (or

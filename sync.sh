@@ -2,11 +2,12 @@
 set -euo pipefail
 
 # sync.sh — bring the machine to the pins in versions.env, one command:
-# host opencode, Director, the Agent Canvas, the opencode web UI when
-# it is installed, and the queue drainer when it is installed. Reports
-# each component, then fixes only what drifts (safe to re-run; skip any
-# component with SKIP_OPENCODE=1 / SKIP_DIRECTOR=1 / SKIP_CANVAS=1 /
-# SKIP_WEB=1 / SKIP_QUEUE=1). --check is report-only:
+# host opencode, Director, the Agent Canvas, the Docker session images,
+# the opencode web UI when it is installed, and the queue drainer when
+# it is installed. Reports each component, then fixes only what drifts
+# (safe to re-run; skip any component with SKIP_OPENCODE=1 /
+# SKIP_DIRECTOR=1 / SKIP_CANVAS=1 / SKIP_IMAGES=1 / SKIP_WEB=1 /
+# SKIP_QUEUE=1). --check is report-only:
 # exit 1 on any drift, nothing is installed.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -131,6 +132,60 @@ fix_canvas() {
     echo "[canvas] aligning: no container, bringing the Canvas up..."
     bash "${ROOT}/openhands/openhands.sh" up
   fi
+}
+
+# check_images converges the Docker session images to the versions.env
+# pin (issue #647): docker/session-run.sh runs factory-queue-<repo>:<tag>
+# with the tag derived from the pin (#644), but building was manual-only
+# (make docker-build) — a pin bump used to leave the next drain pass
+# failing at docker run with a missing image. docker/build.sh stamps
+# every tag it built under the state root (${HOME}/.local/share/factory/
+# docker — machine-global, like the images themselves; see that file's
+# header), one file per layer: base and this repo's layer (REPO, default
+# factory, the same knob docker/build.sh takes). An image is drifted
+# when its stamp differs from the pin (the pin moved since the last
+# build), when the stamp is missing (never built for this machine), or
+# when the image is gone while its stamp still matches (docker rmi /
+# daemon GC). A stamp at the pin with the image present is a fast
+# no-op: no docker build call anywhere on the unchanged-pin path.
+# Fixing re-runs docker/build.sh, which rebuilds and re-stamps.
+check_images() {
+  DRIFT_IMAGES=0
+  if [ "${SKIP_IMAGES:-0}" = "1" ]; then
+    echo "[images] SKIP_IMAGES=1 — skipping"
+    return 0
+  fi
+  if ! command -v docker >/dev/null 2>&1; then
+    echo "[images] SKIP docker not available — skipping (a broken sync never breaks a session)"
+    return 0
+  fi
+  local stamp_dir="${HOME}/.local/share/factory/docker" name="" stamp="" image=""
+  for name in base "${REPO:-factory}"; do
+    if [ "${name}" = "base" ]; then
+      image="factory-queue-base:${OPENCODE_VERSION}"
+    else
+      image="factory-queue-${name}:${OPENCODE_VERSION}"
+    fi
+    stamp="$(cat "${stamp_dir}/${name}.stamp" 2>/dev/null || true)"
+    if [ "${stamp}" != "${OPENCODE_VERSION}" ]; then
+      if [ -z "${stamp}" ]; then
+        echo "[images] drift: no stamp for ${image} — never built for this machine"
+      else
+        echo "[images] drift: ${image} was stamped ${stamp} — the pinned tag is ${OPENCODE_VERSION}"
+      fi
+      DRIFT_IMAGES=1
+    elif ! docker image inspect -f 'ok' "${image}" >/dev/null 2>&1; then
+      echo "[images] drift: image ${image} is gone — its stamp still reads ${stamp} (docker rmi or daemon GC?)"
+      DRIFT_IMAGES=1
+    else
+      echo "[images] aligned: ${image}"
+    fi
+  done
+}
+
+fix_images() {
+  echo "[images] aligning: building the session images at ${REPO:-factory} (docker/build.sh)..."
+  REPO="${REPO:-factory}" bash "${ROOT}/docker/build.sh"
 }
 
 check_web() {
@@ -509,10 +564,11 @@ check_all() {
   check_opencode
   check_director
   check_canvas
+  check_images
   check_web
   check_queue
   check_queue_respond
-  if [ "${DRIFT_OC}" = "1" ] || [ "${DRIFT_DIRECTOR}" = "1" ] || [ "${DRIFT_CANVAS}" = "1" ] || [ "${DRIFT_WEB}" = "1" ] || [ "${DRIFT_QUEUE}" = "1" ] || [ "${DRIFT_QUEUE_RESPOND}" = "1" ]; then
+  if [ "${DRIFT_OC}" = "1" ] || [ "${DRIFT_DIRECTOR}" = "1" ] || [ "${DRIFT_CANVAS}" = "1" ] || [ "${DRIFT_IMAGES}" = "1" ] || [ "${DRIFT_WEB}" = "1" ] || [ "${DRIFT_QUEUE}" = "1" ] || [ "${DRIFT_QUEUE_RESPOND}" = "1" ]; then
     return 1
   fi
   return 0
@@ -526,6 +582,7 @@ if ! check_all; then
   if [ "${DRIFT_OC}" = "1" ]; then fix_opencode; fi
   if [ "${DRIFT_DIRECTOR}" = "1" ]; then fix_director; fi
   if [ "${DRIFT_CANVAS}" = "1" ]; then fix_canvas; fi
+  if [ "${DRIFT_IMAGES}" = "1" ]; then fix_images; fi
   if [ "${DRIFT_WEB}" = "1" ]; then fix_web; fi
   if [ "${DRIFT_QUEUE}" = "1" ]; then fix_queue; fi
   if [ "${DRIFT_QUEUE_RESPOND}" = "1" ]; then fix_queue_respond; fi
