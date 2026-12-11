@@ -533,6 +533,14 @@ if [ "$1" = "api" ]; then
       printf 'gh api: GET /contents/.github/workflows/triage.yml: 404 Not Found\n' >&2
       exit 1
       ;;
+    *sub_issues*)
+      n="$(printf '%s\n' "$2" | sed -E 's#.*/issues/([0-9]+).*#\1#')"
+      if [ -f "${GH_STUB_DATA:?}/subissues-$n" ]; then
+        cat "${GH_STUB_DATA:?}/subissues-$n"
+      else
+        printf '[]\n'
+      fi
+      ;;
     *)
       prog=""
       prev=""

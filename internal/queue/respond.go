@@ -1,9 +1,12 @@
 package queue
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,9 +18,16 @@ import (
 // launches one session per tick for the first actionable signal in
 // tick order — merge conflicts with master (conflicts), failed CI
 // checks (ci) or NEW human review input (reviews). The enabled signals
-// come from QUEUE_SIGNALS (csv, default all three). The tick
-// holds the drain lock only long enough to claim the signal (watermark
-// advance included) and runs the session lock-free, mirroring Run — so
+// come from QUEUE_SIGNALS (csv, default all three; flip is opt-in).
+// The flip signal claims nothing — it flips tracked parent issues'
+// acceptance-criterion checkboxes whose referenced sub-issues are all
+// closed (issue #633) and its output stays in the tick's say-mix. Flip
+// runs its whole pass inside the locked claim span — bounded gh I/O
+// (one discovery list, at most three calls per matched parent), no
+// session launch. The
+// tick holds the drain lock only long enough to claim the signal
+// (watermark advance included) and runs the session lock-free,
+// mirroring Run — so
 // the 5-minute drain passes are never blocked by a session in flight,
 // and a drain in flight makes the tick a no-op (the signals retry next
 // tick).
@@ -149,6 +159,8 @@ func respondClaim(e *Env, repo string, signals []string) (*reviewTask, string, e
 			t, out, err = respondCI(e, repo)
 		case "reviews":
 			t, out, err = reviewPrepare(e, repo)
+		case "flip":
+			t, out, err = nil, respondFlip(e, repo), nil
 		}
 		if err != nil || t != nil {
 			return t, b.String() + out, err
@@ -158,7 +170,219 @@ func respondClaim(e *Env, repo string, signals []string) (*reviewTask, string, e
 	return nil, b.String(), nil
 }
 
-// respondConflicts claims the first queue PR whose merge state says it
+// flip-box grammar: the checkbox prefix, the trailing parenthesized
+// ref group and its inner shape — `#`+digits, comma-space separated,
+// nothing else inside the parens, the LAST parenthesized group on the
+// line (issue #633). Tail-anchored, never widened: a ref anything
+// other than the mapped form is at most a logged skip.
+var (
+	flipBoxRe  = regexp.MustCompile(`^([ \t]*)- \[([ xX])\]`)
+	flipTailRe = regexp.MustCompile(`^(.*)\(([^()]*)\)$`)
+	flipRefsRe = regexp.MustCompile(`^#[0-9]+(, #[0-9]+)*$`)
+	flipHashRe = regexp.MustCompile(`#[0-9]`)
+)
+
+// flipBoxState classifies one candidate AC line for the flip phase:
+// "" — not a checkbox line at all; "checked" — an already-flipped box
+// (an idempotent no-op); "ignored" — an unchecked box whose trailing
+// group is no ref list (or absent, with no ref-shaped #N anywhere);
+// "degraded" — an unchecked box that mentions a ref-shaped #N but
+// carries no mapped ref group (logged-and-skipped); "mapped" — an
+// unchecked box with a compliant trailing group, returned with the
+// parsed refs.
+func flipBoxState(line string) (string, []int) {
+	m := flipBoxRe.FindStringSubmatch(line)
+	if m == nil {
+		return "", nil
+	}
+	if m[2] != " " {
+		return "checked", nil
+	}
+	tail := flipTailRe.FindStringSubmatch(line)
+	if tail == nil {
+		if flipHashRe.MatchString(line) {
+			return "degraded", nil
+		}
+		return "ignored", nil
+	}
+	if !flipRefsRe.MatchString(tail[2]) {
+		// no mapped trailing group here: a line that still mentions a
+		// ref-shaped #N is degraded — logged-and-skipped, never guessed
+		if flipHashRe.MatchString(line) {
+			return "degraded", nil
+		}
+		return "ignored", nil
+	}
+	var refs []int
+	for _, part := range strings.Split(tail[2], ", ") {
+		n, err := strconv.Atoi(strings.TrimPrefix(part, "#"))
+		if err != nil {
+			return "degraded", nil
+		}
+		refs = append(refs, n)
+	}
+	return "mapped", refs
+}
+
+// flipChecked turns an unchecked box into a checked one in place: the
+// first [ in a box line is the checkbox by construction, so the splice
+// is byte-preserving.
+func flipChecked(line string) string {
+	open := strings.Index(line, "[")
+	if open < 0 || open+2 > len(line) {
+		return line
+	}
+	return line[:open+1] + "x" + line[open+2:]
+}
+
+// respondFlip flips tracked parents' acceptance-criterion checkboxes
+// whose referenced sub-issues are all closed (issues #629, #633). One
+// discovery list per pass finds the tracked parents — open issues whose
+// bodies carry mapped box lines ending in a `(refs)` group — then each
+// matched parent gets one sub_issues read; a line flips `- [ ]` →
+// `- [x]` only when every ref it names is closed, a ref the response
+// does not list counts as not-closed (logged once per pass), and the
+// whole parent is rewritten in a single body edit via a staged temp
+// file (fresh body read, re-parse, splice — the resume.go discipline).
+// Unmapped lines stay untouched, a degraded-looking line is logged and
+// skipped, and no failure here is fatal: flip claims nothing and its
+// output stays in the tick's say-mix. No state is kept — a re-flip is
+// a no-op because a checked box never matches the unchecked parser
+// again.
+func respondFlip(e *Env, repo string) string {
+	var b strings.Builder
+	raw, err := GhApp(e, "issue", "list", "--repo", repo, "--state", "open",
+		"--limit", strconv.Itoa(listBatchMax), "--json", "number,title,labels,body")
+	if err != nil {
+		b.WriteString("queue: respond: could not list open queue issues — skipping the flip phase\n")
+		return b.String()
+	}
+	var tracked []struct {
+		Number int    `json:"number"`
+		Body   string `json:"body"`
+	}
+	if err := json.Unmarshal([]byte(raw), &tracked); err != nil {
+		b.WriteString("queue: respond: could not parse the open-issue list — skipping the flip phase\n")
+		return b.String()
+	}
+	var parents []int
+	for _, iss := range tracked {
+		var mapped bool
+		for _, line := range strings.Split(iss.Body, "\n") {
+			state, _ := flipBoxState(line)
+			switch state {
+			case "mapped":
+				mapped = true
+			case "degraded":
+				b.WriteString(fmt.Sprintf("queue: respond: flip: issue #%d: unmapped ref line, skipping: %s\n", iss.Number, strings.TrimSpace(line)))
+			}
+		}
+		if mapped {
+			parents = append(parents, iss.Number)
+		}
+	}
+	for _, p := range parents {
+		apiOut, err := GhApp(e, "api", fmt.Sprintf("repos/%s/issues/%d/sub_issues?per_page=100", repo, p))
+		if err != nil {
+			b.WriteString(fmt.Sprintf("queue: respond: flip: issue #%d: could not list the sub-issues — skipping the parent this pass\n", p))
+			continue
+		}
+		var subs []struct {
+			Number int    `json:"number"`
+			State  string `json:"state"`
+		}
+		if out := strings.TrimSpace(apiOut); out != "" {
+			if err := json.Unmarshal([]byte(out), &subs); err != nil {
+				b.WriteString(fmt.Sprintf("queue: respond: flip: issue #%d: could not parse the sub-issue list — skipping the parent this pass\n", p))
+				continue
+			}
+		}
+		subState := map[int]string{}
+		for _, s := range subs {
+			subState[s.Number] = s.State
+		}
+		bodyOut, err := GhApp(e, "issue", "view", strconv.Itoa(p), "--repo", repo, "--json", "body")
+		if err != nil {
+			b.WriteString(fmt.Sprintf("queue: respond: flip: issue #%d: could not read the body — skipping the parent this pass\n", p))
+			continue
+		}
+		var fresh struct {
+			Body string `json:"body"`
+		}
+		if err := json.Unmarshal([]byte(bodyOut), &fresh); err != nil {
+			b.WriteString(fmt.Sprintf("queue: respond: flip: issue #%d: could not parse the body — skipping the parent this pass\n", p))
+			continue
+		}
+		lines := strings.Split(fresh.Body, "\n")
+		flipped := 0
+		loggedMiss := map[int]bool{}
+		closedSeen := map[int]bool{}
+		var closedRefs []int
+		for i, line := range lines {
+			state, refs := flipBoxState(line)
+			if state != "mapped" {
+				continue
+			}
+			all := true
+			for _, r := range refs {
+				st, known := subState[r]
+				if !known {
+					all = false
+					if !loggedMiss[r] {
+						loggedMiss[r] = true
+						b.WriteString(fmt.Sprintf("queue: respond: flip: issue #%d: ref #%d is not a sub-issue of the parent — treated as not closed\n", p, r))
+					}
+					continue
+				}
+				if st != "closed" {
+					all = false
+				}
+			}
+			if !all {
+				continue
+			}
+			lines[i] = flipChecked(line)
+			flipped++
+			for _, r := range refs {
+				if !closedSeen[r] {
+					closedSeen[r] = true
+					closedRefs = append(closedRefs, r)
+				}
+			}
+		}
+		if flipped == 0 {
+			continue
+		}
+		tmp, err := os.CreateTemp("", "factory-flip-*.md")
+		if err != nil {
+			b.WriteString(fmt.Sprintf("queue: respond: flip: issue #%d: could not stage the body — skipping the parent this pass\n", p))
+			continue
+		}
+		bodyPath := tmp.Name()
+		_, writeErr := tmp.WriteString(strings.Join(lines, "\n"))
+		if closeErr := tmp.Close(); closeErr != nil && writeErr == nil {
+			writeErr = closeErr
+		}
+		if writeErr != nil {
+			os.Remove(bodyPath)
+			b.WriteString(fmt.Sprintf("queue: respond: flip: issue #%d: could not stage the body — skipping the parent this pass\n", p))
+			continue
+		}
+		if _, err := ghFatal(e, "issue", "edit", strconv.Itoa(p), "--repo", repo, "--body-file", bodyPath); err != nil {
+			os.Remove(bodyPath)
+			b.WriteString(fmt.Sprintf("queue: respond: flip: issue #%d: could not save the body — skipping the parent this pass\n", p))
+			continue
+		}
+		os.Remove(bodyPath)
+		names := make([]string, len(closedRefs))
+		for i, r := range closedRefs {
+			names[i] = "#" + strconv.Itoa(r)
+		}
+		b.WriteString(fmt.Sprintf("queue: respond: flip: issue #%d: flipped %d AC box(es) — %s closed\n", p, flipped, strings.Join(names, ", ")))
+	}
+	return b.String()
+}
+
 // needs a master merge (mergeStateStatus DIRTY or BEHIND): pairs
 // already handled for that exact head sha (conflicts-state.json,
 // keyed "<pr>#:<sha>") are skipped, so a pushed fix re-arms the signal

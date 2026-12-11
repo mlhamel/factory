@@ -151,8 +151,9 @@ func (e *Env) conflictMaxAttempts() int {
 
 // signals parses the QUEUE_SIGNALS csv into the order respond
 // asks them in one tick (the tick order: conflicts, then ci, then
-// reviews). Unset or empty is all three in tick order; an unknown
-// token is a hard error so a typo never silently disables a signal.
+// reviews, then flip). Unset or empty is the default set — flip is
+// opt-in — and an unknown token is a hard error so a typo never
+// silently disables a signal.
 func (e *Env) signals() ([]string, error) {
 	raw := strings.TrimSpace(e.Signals)
 	if raw == "" {
@@ -166,11 +167,11 @@ func (e *Env) signals() ([]string, error) {
 			continue
 		}
 		switch tok {
-		case "conflicts", "ci", "reviews":
+		case "conflicts", "ci", "reviews", "flip":
 			seen[tok] = true
 			out = append(out, tok)
 		default:
-			return nil, DieError{msg: fmt.Sprintf("unknown signal %q — QUEUE_SIGNALS takes a csv of conflicts, ci, reviews", tok)}
+			return nil, DieError{msg: fmt.Sprintf("unknown signal %q — QUEUE_SIGNALS takes a csv of conflicts, ci, reviews, flip", tok)}
 		}
 	}
 	if len(out) == 0 {
