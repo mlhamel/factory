@@ -108,7 +108,7 @@ func TestRunQueueNoArgsShowsStatusAndListExit0(t *testing.T) {
 		t.Fatalf("stderr: want empty, got %q", errMsg)
 	}
 	statusAt := strings.Index(out, "queue: not installed")
-	listAt := strings.Index(out, "queue list (x/y)")
+	listAt := strings.Index(out, "factory list (x/y)")
 	if statusAt < 0 || listAt < 0 {
 		t.Fatalf("stdout must hold the status report and the list:\n%s", out)
 	}
@@ -130,7 +130,7 @@ func TestRunQueueHelpFlagsExit0(t *testing.T) {
 }
 
 func TestRunDrainUnknownCommand(t *testing.T) {
-	label := "factory queue"
+	label := "factory"
 	out, errMsg, code := Run([]string{"queue", "bogus"}, "factory", &queue.Env{})
 	if code != 2 {
 		t.Fatalf("exit code: want 2, got %d", code)
@@ -145,14 +145,14 @@ func TestRunDrainUnknownCommand(t *testing.T) {
 }
 
 func TestRunCleanUnknownArgDies(t *testing.T) {
-	out, errMsg, code := Run([]string{"queue", "clean", "--force"}, "factory", &queue.Env{})
+	out, errMsg, code := Run([]string{"clean", "--force"}, "factory", &queue.Env{})
 	if code != 1 {
 		t.Fatalf("exit code: want 1, got %d", code)
 	}
 	if out != ctxLine("") {
 		t.Fatalf("stdout: want the context line, got %q", out)
 	}
-	want := "queue: clean: unknown argument '--force'\nusage: factory queue clean [--apply]\n"
+	want := "queue: clean: unknown argument '--force'\nusage: factory clean [--apply]\n"
 	if errMsg != want {
 		t.Fatalf("stderr:\nwant: %q\ngot:  %q", want, errMsg)
 	}
@@ -172,7 +172,7 @@ func TestRunCleanApplyRunsExit0(t *testing.T) {
 		t.Fatal(err)
 	}
 	e := &queue.Env{Repo: "x/y", TokenBin: tokenPath, LockFile: filepath.Join(t.TempDir(), "queue.lock")}
-	out, errMsg, code := Run([]string{"queue", "clean", "--apply"}, "factory", e)
+	out, errMsg, code := Run([]string{"clean", "--apply"}, "factory", e)
 	if code != 0 {
 		t.Fatalf("exit code: want 0, got %d", code)
 	}
@@ -186,14 +186,14 @@ func TestRunCleanApplyRunsExit0(t *testing.T) {
 
 func TestRunShowDiesExit1(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
-	out, errMsg, code := Run([]string{"queue", "show", "abc"}, "factory", &queue.Env{})
+	out, errMsg, code := Run([]string{"show", "abc"}, "factory", &queue.Env{})
 	if code != 1 {
 		t.Fatalf("exit code: want 1, got %d", code)
 	}
 	if out != ctxLine("") {
 		t.Fatalf("stdout: want the context line, got %q", out)
 	}
-	want := "queue: show: expected an issue number\nusage: factory queue show <issue-number> [--tree]\n"
+	want := "queue: show: expected an issue number\nusage: factory show <issue-number> [--tree]\n"
 	if errMsg != want {
 		t.Fatalf("stderr:\nwant: %q\ngot:  %q", want, errMsg)
 	}
@@ -201,7 +201,7 @@ func TestRunShowDiesExit1(t *testing.T) {
 
 func TestRunLogsDiesExit1(t *testing.T) {
 	logDir := t.TempDir()
-	out, errMsg, code := Run([]string{"queue", "logs", "7"}, "factory", &queue.Env{LogDir: logDir})
+	out, errMsg, code := Run([]string{"logs", "7"}, "factory", &queue.Env{LogDir: logDir})
 	if code != 1 {
 		t.Fatalf("exit code: want 1, got %d", code)
 	}
@@ -226,7 +226,7 @@ func TestRunLogsFollowOverrideGetsLine(t *testing.T) {
 		}
 	}
 	writeLog("7")
-	out, errMsg, code := Run([]string{"queue", "logs", "7"}, "factory", &queue.Env{LogDir: logDir})
+	out, errMsg, code := Run([]string{"logs", "7"}, "factory", &queue.Env{LogDir: logDir})
 	if code != 0 || errMsg != "" {
 		t.Fatalf("code %d stderr %q", code, errMsg)
 	}
@@ -254,7 +254,7 @@ func TestRunLogsFollowOverrideStreams(t *testing.T) {
 		}
 		return 9
 	}
-	_, errMsg, code := Run([]string{"queue", "logs", "7"}, "factory", &queue.Env{LogDir: logDir})
+	_, errMsg, code := Run([]string{"logs", "7"}, "factory", &queue.Env{LogDir: logDir})
 	if code != 9 {
 		t.Fatalf("exit code: want 9 from the overridden follow, got %d", code)
 	}
@@ -277,7 +277,7 @@ func TestRunLogsPrefersSessionOverReceipt(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	out, errMsg, code := Run([]string{"queue", "logs", "7"}, "factory", &queue.Env{LogDir: logDir})
+	out, errMsg, code := Run([]string{"logs", "7"}, "factory", &queue.Env{LogDir: logDir})
 	if code != 0 || errMsg != "" {
 		t.Fatalf("code %d stderr %q", code, errMsg)
 	}
@@ -300,18 +300,18 @@ func TestRunLogsRawFlagPassthrough(t *testing.T) {
 		sawRaw = raw
 		return 0
 	}
-	if _, errMsg, code := Run([]string{"queue", "logs", "7", "--raw"}, "factory", &queue.Env{LogDir: logDir}); code != 0 || errMsg != "" || !sawRaw {
+	if _, errMsg, code := Run([]string{"logs", "7", "--raw"}, "factory", &queue.Env{LogDir: logDir}); code != 0 || errMsg != "" || !sawRaw {
 		t.Fatalf("logs 7 --raw: want code 0 empty stderr raw=true, got code %d stderr %q raw=%v", code, errMsg, sawRaw)
 	}
 }
 
 func TestRunStatusDelegates(t *testing.T) {
 	e := &queue.Env{UnitDir: t.TempDir()}
-	out, errMsg, code := Run([]string{"queue", "status"}, "factory", e)
+	out, errMsg, code := Run([]string{"status"}, "factory", e)
 	if errMsg != "" || code != 0 {
 		t.Fatalf("stderr %q, code %d", errMsg, code)
 	}
-	want := ctxLine("") + "queue: not installed — re-run: factory queue install\n"
+	want := ctxLine("") + "queue: not installed — re-run: factory install\n"
 	if out != want {
 		t.Fatalf("output:\nwant: %q\ngot:  %q", want, out)
 	}
@@ -325,7 +325,7 @@ func TestRunStatusJSON(t *testing.T) {
 	// deterministic: no sessions, claims included via the temp unit
 	// dir only.
 	e := &queue.Env{UnitDir: t.TempDir(), Pgrep: "factory-test-pgrep-absent"}
-	out, errMsg, code := Run([]string{"queue", "status", "--json"}, "factory", e)
+	out, errMsg, code := Run([]string{"status", "--json"}, "factory", e)
 	if errMsg != "" || code != 0 {
 		t.Fatalf("stderr %q, code %d", errMsg, code)
 	}
@@ -336,20 +336,20 @@ func TestRunStatusJSON(t *testing.T) {
 }
 
 func TestRunQueueJSONRejected(t *testing.T) {
-	out, errMsg, code := Run([]string{"queue", "list", "--json"}, "factory", &queue.Env{Repo: "x/y"})
+	out, errMsg, code := Run([]string{"list", "--json"}, "factory", &queue.Env{Repo: "x/y"})
 	if code != 1 {
 		t.Fatalf("exit code: want 1, got %d", code)
 	}
 	if out != ctxLine("x/y") {
 		t.Fatalf("stdout: want the context line, got %q", out)
 	}
-	if !strings.Contains(errMsg, "--json is only supported by queue status") {
+	if !strings.Contains(errMsg, "--json is only supported by status") {
 		t.Fatalf("stderr must reject --json, got %q", errMsg)
 	}
 }
 
 func TestRunListDieError(t *testing.T) {
-	out, errMsg, code := Run([]string{"queue", "list"}, "factory", &queue.Env{Repo: "x/y"})
+	out, errMsg, code := Run([]string{"list"}, "factory", &queue.Env{Repo: "x/y"})
 	if code != 1 {
 		t.Fatalf("exit code: want 1, got %d", code)
 	}
@@ -372,7 +372,7 @@ func TestRunQueueWatchStatusWiring(t *testing.T) {
 		return "", "", 9
 	}
 	env := &queue.Env{UnitDir: t.TempDir()}
-	_, errMsg, code := Run([]string{"queue", "status", "--watch"}, "factory", env)
+	_, errMsg, code := Run([]string{"status", "--watch"}, "factory", env)
 	if calls != 1 {
 		t.Fatalf("watchRun calls: want 1, got %d", calls)
 	}
@@ -424,13 +424,13 @@ func TestRunQueueWatchIntervalFlag(t *testing.T) {
 		{argv: []string{"show", "7", "--watch", "--watch-interval=2"}, want: 2 * time.Second, calls: 1},
 		{argv: []string{"list", "--watch", "--watch-interval", "1"}, want: 2 * time.Second, calls: 1},
 		{argv: []string{"status", "--watch", "--watch-interval"},
-			die: "queue: flag --watch-interval requires a value (seconds)\nusage: factory queue status\n"},
+			die: "queue: flag --watch-interval requires a value (seconds)\nusage: factory status\n"},
 		{argv: []string{"status", "--watch", "--watch-interval", "x"},
-			die: "queue: invalid --watch-interval \"x\" (seconds)\nusage: factory queue status\n"},
+			die: "queue: invalid --watch-interval \"x\" (seconds)\nusage: factory status\n"},
 	}
 	for _, c := range cases {
 		calls = 0
-		out, errMsg, code := Run(append([]string{"queue"}, c.argv...), "factory", &queue.Env{UnitDir: t.TempDir()})
+		out, errMsg, code := Run(c.argv, "factory", &queue.Env{UnitDir: t.TempDir()})
 		if c.die != "" {
 			if code != 1 || errMsg != c.die || out != ctxLine("") {
 				t.Fatalf("%v: want exit 1 stderr %q, got code %d stderr %q stdout %q",
@@ -459,7 +459,7 @@ func TestRunQueueNoWatchLeavesWatchRunAlone(t *testing.T) {
 		return "", "", 0
 	}
 	env := &queue.Env{UnitDir: t.TempDir()}
-	out, errMsg, code := Run([]string{"queue", "status", "--watch-interval", "9"}, "factory", env)
+	out, errMsg, code := Run([]string{"status", "--watch-interval", "9"}, "factory", env)
 	if calls != 0 {
 		t.Fatalf("watchRun calls without --watch: want 0, got %d", calls)
 	}
@@ -478,7 +478,7 @@ func TestRunQueueWatchShowRenderMatchesDiePath(t *testing.T) {
 	}
 	t.Setenv("PATH", t.TempDir())
 	env := &queue.Env{UnitDir: t.TempDir()}
-	_, errMsg, code := Run([]string{"queue", "show", "7", "--watch"}, "factory", env)
+	_, errMsg, code := Run([]string{"show", "7", "--watch"}, "factory", env)
 	if code != 0 || errMsg != "" {
 		t.Fatalf("code %d stderr %q", code, errMsg)
 	}
@@ -556,7 +556,7 @@ func TestRunSetupNoInstallRunsExit0(t *testing.T) {
 			t.Fatalf("stdout missing %q:\n%s", frag, out)
 		}
 	}
-	if errMsg != "add the drainer later with: factory queue install\n" {
+	if errMsg != "add the drainer later with: factory install\n" {
 		t.Fatalf("stderr (hint): %q", errMsg)
 	}
 	body, err := os.ReadFile(filepath.Join(repoDir, "AGENTS.md"))
@@ -565,5 +565,95 @@ func TestRunSetupNoInstallRunsExit0(t *testing.T) {
 	}
 	if !strings.Contains(string(body), "in `mlhamel/factory`, label `needs-triage`") {
 		t.Fatalf("AGENTS.md:\n%s", body)
+	}
+}
+
+// queueAliasHint cases pin the deprecation hint's gating (issue #698):
+// dispatched verbs hint (respond/sandbox extend to the sub-verb),
+// while the bare alias, the help flags and unknown verbs stay
+// hint-free.
+func TestQueueAliasHintGating(t *testing.T) {
+	cases := []struct {
+		args []string
+		want string
+	}{
+		{args: []string{"run"},
+			want: "queue: 'factory queue run' is a deprecated alias — use 'factory run'\n"},
+		{args: []string{"clean", "--apply"},
+			want: "queue: 'factory queue clean' is a deprecated alias — use 'factory clean'\n"},
+		{args: []string{"respond", "status"},
+			want: "queue: 'factory queue respond status' is a deprecated alias — use 'factory respond status'\n"},
+		{args: []string{"sandbox", "prune"},
+			want: "queue: 'factory queue sandbox prune' is a deprecated alias — use 'factory sandbox prune'\n"},
+		{args: []string{"sandbox"},
+			want: "queue: 'factory queue sandbox' is a deprecated alias — use 'factory sandbox'\n"},
+		{args: nil, want: ""},
+		{args: []string{"--help"}, want: ""},
+		{args: []string{"-h"}, want: ""},
+		{args: []string{"bogus"}, want: ""},
+	}
+	for _, c := range cases {
+		if got := queueAliasHint(c.args); got != c.want {
+			t.Errorf("queueAliasHint(%q): want %q, got %q", c.args, c.want, got)
+		}
+	}
+}
+
+// The alias composites the hint ahead of runQueue's own stderr byte
+// for byte; at top level the same argv runs with no hint at all.
+func TestRunQueueAliasCompositesHintOnError(t *testing.T) {
+	topOut, topErr, topCode := Run([]string{"clean", "--force"}, "factory", &queue.Env{})
+	aliasOut, aliasErr, aliasCode := Run([]string{"queue", "clean", "--force"}, "factory", &queue.Env{})
+	hint := queueAliasHint([]string{"clean", "--force"})
+	if hint == "" || topErr == "" {
+		t.Fatalf("fixture must yield a hint and a die, got hint %q err %q", hint, topErr)
+	}
+	if aliasCode != topCode || aliasOut != topOut {
+		t.Fatalf("parity: code/out differ (alias %d/%q, top %d/%q)", aliasCode, aliasOut, topCode, topOut)
+	}
+	if aliasErr != hint+topErr {
+		t.Fatalf("alias stderr must be the hint + the top-level stderr:\nwant: %q\ngot:  %q", hint+topErr, aliasErr)
+	}
+}
+
+// Every promoted verb must reach the same runQueue at both levels:
+// identical stdout/exit code, and the alias adds only the hint.
+func TestRunQueueAliasParityPerVerb(t *testing.T) {
+	for verb := range queueVerbs {
+		topOut, topErr, topCode := Run([]string{verb, "--help"}, "factory", &queue.Env{})
+		aliasOut, aliasErr, aliasCode := Run([]string{"queue", verb, "--help"}, "factory", &queue.Env{})
+		if queue.Dispatched(verb) {
+			if topCode != 0 || topOut == "" {
+				t.Fatalf("%s --help: want exit 0 stdout, got exit %d stdout %q stderr %q",
+					verb, topCode, topOut, topErr)
+			}
+		} else {
+			// queueVerbs that carry no help page (bare `sandbox`) die
+			// with the one-line usage; the alias composites nothing
+			// but the hint.
+			if topCode != 2 || topOut != "" || topErr == "" {
+				t.Fatalf("%s --help: want exit 2 one-liner, got exit %d stdout %q stderr %q",
+					verb, topCode, topOut, topErr)
+			}
+		}
+		if aliasCode != topCode || aliasOut != topOut {
+			t.Fatalf("%s: alias and top-level diverge (code %d/%d, out %q/%q)",
+				verb, aliasCode, topCode, aliasOut, topOut)
+		}
+		if aliasErr != queueAliasHint([]string{verb, "--help"})+topErr {
+			t.Fatalf("%s: alias stderr must composite the hint + top stderr (%q vs %q)",
+				verb, aliasErr, queueAliasHint([]string{verb, "--help"})+topErr)
+		}
+	}
+}
+
+// topUsage carries the alias note and no `factory queue <verb>` forms.
+func TestTopUsageNamesAliasNoteOnly(t *testing.T) {
+	note := "note: 'factory queue <verb>' is a deprecated alias for 'factory <verb>'\n"
+	if !strings.Contains(topUsage, note) {
+		t.Fatalf("topUsage must carry the alias note:\n%s", topUsage)
+	}
+	if strings.Contains(topUsage, "factory queue run") {
+		t.Fatalf("topUsage must not carry stale factory-queue forms:\n%s", topUsage)
 	}
 }

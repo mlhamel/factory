@@ -1,11 +1,11 @@
 # opencode-queue-rollup@.service — systemd template unit running the
 # weekly spend rollup for one repo's agent task queue: one
-# `factory queue rollup` pass whose report appends to
+# `factory rollup` pass whose report appends to
 # <state root>/rollup.log (issue #385 — the rollup is read-only, and
 # the report has to reach a human without anyone remembering to run
 # it, so the scheduled pass accumulates into the durable,
 # human-readable append file beside costs.jsonl; the journal stays
-# the secondary history). Installed by `factory queue install`,
+# the secondary history). Installed by `factory install`,
 # which replaces @FACTORY_ROOT@ with the repo root, @SELF_BIN@ with
 # the path of the factory binary that performed the install and
 # @STATE_ROOT@ with the repo's queue state root, and writes instances
@@ -22,7 +22,7 @@ Description=Agent task queue weekly spend rollup for %i
 Type=oneshot
 EnvironmentFile=-%h/.config/systemd/user/opencode-queue@%i.env
 WorkingDirectory=@FACTORY_ROOT@
-ExecStart=@SELF_BIN@ queue rollup
+ExecStart=@SELF_BIN@ rollup
 StandardOutput=append:@STATE_ROOT@/rollup.log
 StandardError=append:@STATE_ROOT@/rollup.log
 

@@ -133,7 +133,7 @@ func List(e *Env) (string, error) {
 	_ = g.Wait()
 	var b strings.Builder
 	p := e.HUD
-	fmt.Fprintf(&b, "queue list (%s%s%s)\n", p.Or, repo, p.Reset)
+	fmt.Fprintf(&b, "factory list (%s%s%s)\n", p.Or, repo, p.Reset)
 	b.WriteString(waveRule(e.HUD, e.WavePhase))
 	for si, section := range sections {
 		sectionStart := time.Now()

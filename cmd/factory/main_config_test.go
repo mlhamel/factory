@@ -39,7 +39,7 @@ func TestQueueConfigErrGateRefusesEveryVerb(t *testing.T) {
 	for _, verb := range []string{"status", "run", "list", "config"} {
 		t.Run(verb, func(t *testing.T) {
 			pinConfigEnv(t, dir)
-			_, errMsg, code := Run([]string{"queue", verb}, "factory", queue.FromEnv())
+			_, errMsg, code := Run([]string{verb}, "factory", queue.FromEnv())
 			if code != 1 {
 				t.Fatalf("a broken factory.toml must refuse every verb, want exit 1, got %d", code)
 			}
@@ -65,7 +65,7 @@ func TestQueueConfigVerbPrintsEffectiveConfig(t *testing.T) {
 	dir := t.TempDir()
 	writeRepoConfig(t, dir, "max_parallel = 4\nmodel = \"p/m\"\n")
 	pinConfigEnv(t, dir)
-	out, errMsg, code := Run([]string{"queue", "config"}, "factory", queue.FromEnv())
+	out, errMsg, code := Run([]string{"config"}, "factory", queue.FromEnv())
 	if code != 0 || errMsg != "" {
 		t.Fatalf("want exit 0, got %d stderr %q", code, errMsg)
 	}
@@ -99,7 +99,7 @@ func TestQueueConfigVerbPrintsEgressAllowList(t *testing.T) {
 	writeRepoConfig(t, dir, "egress_allow_hosts = \"host.docker.internal\"\n")
 	pinConfigEnv(t, dir)
 	t.Setenv("QUEUE_EGRESS_ALLOW_HOSTS", "registry.example.org")
-	out, errMsg, code := Run([]string{"queue", "config"}, "factory", queue.FromEnv())
+	out, errMsg, code := Run([]string{"config"}, "factory", queue.FromEnv())
 	if code != 0 || errMsg != "" {
 		t.Fatalf("want exit 0, got %d stderr %q", code, errMsg)
 	}
@@ -114,7 +114,7 @@ func TestQueueConfigFlagTargetResolvesFile(t *testing.T) {
 	pinConfigEnv(t, dir)
 	other := t.TempDir()
 	writeRepoConfig(t, other, "max_parallel = 9\n")
-	out, errMsg, code := Run([]string{"queue", "config", "--repo", "x/y", "--dir", other}, "factory", queue.FromEnv())
+	out, errMsg, code := Run([]string{"config", "--repo", "x/y", "--dir", other}, "factory", queue.FromEnv())
 	if code != 0 || errMsg != "" {
 		t.Fatalf("want exit 0, got %d stderr %q", code, errMsg)
 	}

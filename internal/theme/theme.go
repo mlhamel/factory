@@ -11,7 +11,7 @@
 // these roles, none invents its own meaning for a code:
 //
 //   - Heading, Or 220: the stand-out word in a heading line — the repo
-//     name in the "queue list (…)" title, the ready count and the
+//     name in the "factory list (…)" title, the ready count and the
 //     ready section's label.
 //   - Working, Accent 214: in-flight work — the working count and the
 //     working section label.
@@ -120,7 +120,7 @@ func role(p Palette, c, s string) string {
 }
 
 // Heading wraps s in the Or heading role: the stand-out word in a
-// heading line, as the repo name in the "queue list (…)" title and the
+// heading line, as the repo name in the "factory list (…)" title and the
 // ready count in status's counts line.
 func Heading(p Palette, s string) string { return role(p, p.Or, s) }
 

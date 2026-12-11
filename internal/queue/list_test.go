@@ -51,7 +51,7 @@ func TestListFull(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "queue list (mlhamel/factory)\n" +
+	want := "factory list (mlhamel/factory)\n" +
 		"agent-working (1)\n" +
 		"  #41 ship the thing\n" +
 		"    🔄 since 2026-11-30 10:15 · 50% (1/2 criteria) · log " + log41 + "\n" +
@@ -250,7 +250,7 @@ func TestListEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "queue list (mlhamel/factory)\n" +
+	want := "factory list (mlhamel/factory)\n" +
 		"agent-working (0)\n  none\n" +
 		"agent-ready (0)\n  none\n" +
 		"agent-done (0)\n  none\n" +

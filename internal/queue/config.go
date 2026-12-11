@@ -17,7 +17,7 @@ const factoryTomlName = "factory.toml"
 
 // configKnobs is the v1 factory.toml surface, in display order.
 // timer_interval (#679) is the one install-rendered knob: it only
-// reaches the units on the next `factory queue install`.
+// reaches the units on the next `factory install`.
 var configKnobs = []struct {
 	fileKey string
 }{
@@ -360,7 +360,7 @@ const repoConfigScaffold = `# factory.toml — per-repo queue drainer config (v1
 
 # Drain-pass cadence in minutes: a whole number from 1 to 30 that
 # divides 60 evenly (1, 2, 3, 4, 5, 6, 10, 12, 15, 20 or 30). Applied
-# only by the factory queue install command — changing it means
+# only by the factory install command — changing it means
 # re-running the install so the timer unit is re-rendered.
 # timer_interval = 5
 `

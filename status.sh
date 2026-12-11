@@ -298,11 +298,11 @@ check_queue() {
     if [ "${timer_state}" = "active" ]; then
       row ok "queue" "opencode-queue@${slug}.timer active (a pass every 5 min) · last run ${result}"
     else
-      row warn "queue" "opencode-queue@${slug}.timer ${timer_state} · last run ${result} — re-run: factory queue install"
+      row warn "queue" "opencode-queue@${slug}.timer ${timer_state} · last run ${result} — re-run: factory install"
     fi
   done
   if [ "${found}" = "0" ]; then
-    row warn "queue" "not installed — re-run: factory queue install"
+    row warn "queue" "not installed — re-run: factory install"
   fi
 }
 

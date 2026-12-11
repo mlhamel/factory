@@ -259,7 +259,7 @@ func reapStaleIssues(e *Env, repo, mode string) string {
 			fmt.Fprintf(&b, "queue: reap: WARNING could not relabel issue #%s — leaving it alone; the drain continues\n", c.n)
 			continue
 		}
-		fmt.Fprintf(&b, "queue: reap: issue #%s relabeled %s (quiet since %s) — retry with: factory queue resume %s (or relabel it %s)\n", c.n, e.Labels.NeedsHuman, c.since, c.n, e.Labels.Ready)
+		fmt.Fprintf(&b, "queue: reap: issue #%s relabeled %s (quiet since %s) — retry with: factory resume %s (or relabel it %s)\n", c.n, e.Labels.NeedsHuman, c.since, c.n, e.Labels.Ready)
 	}
 	return b.String()
 }
@@ -268,7 +268,7 @@ func reapIssue(e *Env, repo, n, evidence string) bool {
 	if err := RelabelIssue(e, repo, n, e.Labels.NeedsHuman, e.Labels.Working); err != nil {
 		return false
 	}
-	_, err := GhApp(e, "issue", "comment", n, "--repo", repo, "--body", fmt.Sprintf("Queue drainer reap: session gone, %s — retry with factory queue resume %s (or relabel `%s`)", evidence, n, e.Labels.Ready))
+	_, err := GhApp(e, "issue", "comment", n, "--repo", repo, "--body", fmt.Sprintf("Queue drainer reap: session gone, %s — retry with factory resume %s (or relabel `%s`)", evidence, n, e.Labels.Ready))
 	return err == nil
 }
 

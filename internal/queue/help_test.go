@@ -6,7 +6,7 @@ import (
 )
 
 // The 20 dispatched verbs — 18 verbs plus the two sandbox subcommands
-// (`factory queue sandbox prune` from #648 and `factory queue sandbox
+// (`factory sandbox prune` from #648 and `factory sandbox
 // check` from #646); every `<cmd> --help`/`-h` must find a section
 // in help-cmds.txt and every invalid-arg error must carry the matching
 // usage line. The four respond subcommands and the two `sandbox`
@@ -36,7 +36,7 @@ var knownVerbs = []string{
 }
 
 func wantUsage(cmd string) string {
-	return "usage: factory queue " + cmd
+	return "usage: factory " + cmd
 }
 
 func TestCommandHelpPerVerb(t *testing.T) {
@@ -76,11 +76,11 @@ func TestArgErrorFormat(t *testing.T) {
 		want string
 	}{
 		{"run", "run: expected one issue number",
-			"run: expected one issue number\nusage: factory queue run [<issue>]"},
+			"run: expected one issue number\nusage: factory run [<issue>]"},
 		{"show", "show: expected an issue number",
-			"show: expected an issue number\nusage: factory queue show <issue-number> [--tree]"},
+			"show: expected an issue number\nusage: factory show <issue-number> [--tree]"},
 		{"logs", "logs takes a single issue number",
-			"logs takes a single issue number\nusage: factory queue logs [issue-number] [--raw]"},
+			"logs takes a single issue number\nusage: factory logs [issue-number] [--raw]"},
 	}
 	for _, c := range cases {
 		if got := ArgError(c.cmd, c.msg).Error(); got != c.want {

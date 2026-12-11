@@ -104,7 +104,7 @@ func TestLogsNonNumericDies(t *testing.T) {
 		if line != "" || file != "" || raw != "" || err == nil {
 			t.Fatalf("%q: want die, got (%q, %q, %q, %v)", arg, line, file, raw, err)
 		}
-		want := fmt.Sprintf("issue number must be numeric (got %s)\nusage: factory queue logs [issue-number] [--raw]", arg)
+		want := fmt.Sprintf("issue number must be numeric (got %s)\nusage: factory logs [issue-number] [--raw]", arg)
 		if err.Error() != want {
 			t.Fatalf("%q: error:\nwant: %q\ngot:  %q", arg, want, err.Error())
 		}

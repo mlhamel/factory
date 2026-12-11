@@ -282,7 +282,7 @@ func TestSandboxCheckEnvFileBackfill(t *testing.T) {
 		if err := os.MkdirAll(e.UnitDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		body := "# installed by factory queue respond install\n" +
+		body := "# installed by factory respond install\n" +
 			"QUEUE_SANDBOX=gvisor\n" +
 			"QUEUE_DOCKER_SCRIPT=" + script + "\n" +
 			"QUEUE_DOCKER_RUNTIME=runsc\n"

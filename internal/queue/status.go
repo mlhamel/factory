@@ -264,8 +264,8 @@ func dispatcherBusySeg(e *Env, service string, now time.Time) string {
 }
 
 // dispatcherArgv classifies the busy dispatcher's process for triage
-// (issue #665): a `queue run` argv is the legacy in-process pass, a
-// hung `queue spawn` argv is systemd-run itself stuck. "" when the pid
+// (issue #665): a `factory run` argv is the legacy in-process pass, a
+// hung `factory spawn` argv is systemd-run itself stuck. "" when the pid
 // is gone or the argv is unreadable — the busy line drops its triage
 // clause instead of failing.
 func dispatcherArgv(pid string) string {
@@ -281,7 +281,7 @@ func dispatcherArgv(pid string) string {
 		return ""
 	}
 	// Token scan is deliberately loose triage: real dispatchers run
-	// as `factory queue run|spawn`, and run wins when both tokens
+	// as `factory run|spawn`, and run wins when both tokens
 	// appear; an unrelated argv simply classifies as "".
 	run, spawn := false, false
 	for _, arg := range strings.FieldsFunc(string(data), func(r rune) bool { return r == '\x00' }) {
@@ -294,14 +294,14 @@ func dispatcherArgv(pid string) string {
 	}
 	switch {
 	case run:
-		return "queue run"
+		return "factory run"
 	case spawn:
-		return "queue spawn"
+		return "factory spawn"
 	}
 	return ""
 }
 
-// passUnitsSeg reports the transient pass units `queue spawn`
+// passUnitsSeg reports the transient pass units `factory spawn`
 // dispatched that systemd still lists as running (issue #636): the
 // status evidence that overlapping passes are in flight side by side.
 func passUnitsSeg(e *Env) string {
