@@ -7583,6 +7583,246 @@ run_case "blockquotes-lint-continuation" case_blockquotes_lint_continuation
 run_case "blockquotes-lint-untracked" case_blockquotes_lint_untracked
 run_case "blockquotes-lint-usage" case_blockquotes_lint_usage
 
+# --- label-state (issue #678: queue label state machine) --------------------
+#
+# opencode/bin/enforce-label-state takes the event context from env only, so
+# a case passes LS_* per invocation and asserts on the gh calls recorded in
+# $STUB_LOG. Issues and PRs share one script path (the issues API mutates
+# both), so the cases exercise one; the handoff workflow mirrors all three
+# actions on both triggers. Removals are blind and idempotent by design:
+# absent labels surface as HTTP 404 and are tolerated.
+
+# stub_gh_label_state — gh records every call to $STUB_LOG and succeeds;
+# STUB_GH_LS_DELETE_CODE / STUB_GH_LS_POST_CODE (must be exported) turn the
+# matching call into an "HTTP <code>" failure.
+stub_gh_label_state() {
+  cat > "${CASE_BIN}/gh" <<'GH_EOF'
+#!/bin/sh
+echo "gh $*" >> "$STUB_LOG"
+case "$*" in
+  *"-X DELETE"*)
+    if [ -n "${STUB_GH_LS_DELETE_CODE:-}" ]; then
+      echo "gh: stubbed failure (HTTP ${STUB_GH_LS_DELETE_CODE})" >&2
+      exit 1
+    fi
+    ;;
+  *"-X POST"*)
+    if [ -n "${STUB_GH_LS_POST_CODE:-}" ]; then
+      echo "gh: stubbed failure (HTTP ${STUB_GH_LS_POST_CODE})" >&2
+      exit 1
+    fi
+    ;;
+esac
+exit 0
+GH_EOF
+  chmod +x "${CASE_BIN}/gh"
+}
+
+# run_enforce OUT ERR ACTION [LABEL] [NUMBER] — normalize one event. #664 is
+# the drifted issue that motivated #678, so it stands in as the number and
+# every call passes it explicitly.
+run_enforce() {
+  local out="$1" err="$2" action="$3" label="${4:-}" number="${5-}"
+  LS_EVENT_ACTION="$action" LS_LABEL="$label" LS_NUMBER="$number" \
+    GITHUB_REPOSITORY="mlhamel/factory" GH_TOKEN="stub" \
+    bash "${ROOT}/opencode/bin/enforce-label-state" \
+    > "${CASE_HOME}/${out}" 2> "${CASE_HOME}/${err}"
+}
+
+case_label_state_labeled_last_set_wins() {
+  new_case
+  stub_gh_label_state
+  run_enforce out.log err.log labeled agent-ready 664
+  local rc=$?
+  check_rc 0 "${rc}" "labeled agent-ready exits 0"
+  local l
+  for l in needs-triage agent-working agent-done needs-human; do
+    check_contains "${CASE_HOME}/stub.log" \
+      "-X DELETE repos/mlhamel/factory/issues/664/labels/${l}" \
+      "agent-ready removes ${l}"
+  done
+  check_not_contains "${CASE_HOME}/stub.log" "labels/agent-ready" \
+    "agent-ready itself stays"
+  check_not_contains "${CASE_HOME}/stub.log" "-f labels[]=" "no label is added"
+  check_contains "${CASE_HOME}/out.log" "removed needs-triage" \
+    "each removal is reported"
+  finish_case
+}
+
+case_label_state_labeled_needs_human() {
+  new_case
+  stub_gh_label_state
+  run_enforce out.log err.log labeled needs-human 664
+  local rc=$?
+  check_rc 0 "${rc}" "labeled needs-human exits 0"
+  local l
+  for l in needs-triage agent-ready agent-done; do
+    check_contains "${CASE_HOME}/stub.log" "labels/${l}" \
+      "needs-human removes ${l}"
+  done
+  check_not_contains "${CASE_HOME}/stub.log" "labels/agent-working" \
+    "decision 1: agent-working stays beside needs-human"
+  check_not_contains "${CASE_HOME}/stub.log" "labels/needs-human" \
+    "needs-human itself stays"
+  finish_case
+}
+
+case_label_state_labeled_non_state() {
+  new_case
+  stub_gh_label_state
+  run_enforce out.log err.log labeled "priority:high" 664
+  local rc=$?
+  check_rc 0 "${rc}" "a non-state label exits 0"
+  check_empty "${CASE_HOME}/stub.log" "non-state labels make no API call"
+  check_contains "${CASE_HOME}/out.log" "not a state label" \
+    "the no-op is reported"
+  finish_case
+}
+
+case_label_state_removal_404_idempotent() {
+  new_case
+  stub_gh_label_state
+  export STUB_GH_LS_DELETE_CODE=404
+  run_enforce out.log err.log labeled agent-working 664
+  local rc=$?
+  check_rc 0 "${rc}" "removing an absent label does not fail the run"
+  local n
+  n="$(grep -c -- '-X DELETE' "${CASE_HOME}/stub.log")"
+  if [ "${n}" -eq 4 ]; then
+    :
+  else
+    echo "  FAIL: expected 4 blind DELETEs, got ${n}" >&2
+    CASE_FAILED=1
+  fi
+  local l
+  for l in needs-triage agent-ready agent-done needs-human; do
+    check_contains "${CASE_HOME}/out.log" "not set: ${l} (nothing to remove)" \
+      "absent ${l} is reported, not an error"
+  done
+  check_empty "${CASE_HOME}/err.log" "nothing lands on stderr"
+  finish_case
+}
+
+case_label_state_removal_api_fail() {
+  new_case
+  stub_gh_label_state
+  export STUB_GH_LS_DELETE_CODE=500
+  run_enforce out.log err.log labeled agent-done 664
+  local rc=$?
+  check_rc_nonzero "${rc}" "a non-404 failure fails the run"
+  check_contains "${CASE_HOME}/err.log" \
+    "removing 'needs-triage' from mlhamel/factory#664 failed" \
+    "the failure names the step"
+  local n
+  n="$(grep -c -- '-X DELETE' "${CASE_HOME}/stub.log")"
+  if [ "${n}" -eq 1 ]; then
+    :
+  else
+    echo "  FAIL: run stops at the first failing removal, got ${n} DELETEs" >&2
+    CASE_FAILED=1
+  fi
+  finish_case
+}
+
+case_label_state_closed_keeps_done() {
+  new_case
+  stub_gh_label_state
+  run_enforce out.log err.log closed "" 664
+  local rc=$?
+  check_rc 0 "${rc}" "closed exits 0"
+  local l
+  for l in needs-triage agent-ready agent-working needs-human; do
+    check_contains "${CASE_HOME}/stub.log" "labels/${l}" \
+      "closed strips ${l}"
+  done
+  check_not_contains "${CASE_HOME}/stub.log" "labels/agent-done" \
+    "closed keeps agent-done as provenance"
+  check_not_contains "${CASE_HOME}/stub.log" "-f labels[]=" \
+    "closed adds nothing"
+  finish_case
+}
+
+case_label_state_reopened_needs_triage() {
+  new_case
+  stub_gh_label_state
+  run_enforce out.log err.log reopened "" 664
+  local rc=$?
+  check_rc 0 "${rc}" "reopened exits 0"
+  local l
+  for l in agent-ready agent-working agent-done needs-human; do
+    check_contains "${CASE_HOME}/stub.log" \
+      "-X DELETE repos/mlhamel/factory/issues/664/labels/${l}" \
+      "reopened removes ${l}"
+  done
+  local n
+  n="$(grep -c -- '-X DELETE' "${CASE_HOME}/stub.log")"
+  if [ "${n}" -eq 4 ]; then
+    :
+  else
+    echo "  FAIL: reopen evicts the other four state labels, got ${n} DELETEs" >&2
+    CASE_FAILED=1
+  fi
+  check_contains "${CASE_HOME}/stub.log" "-f labels[]=needs-triage" \
+    "decision 2: reopen sets needs-triage"
+  check_contains "${CASE_HOME}/out.log" "set needs-triage" \
+    "the add is reported"
+  finish_case
+}
+
+case_label_state_reopen_add_conflict() {
+  new_case
+  stub_gh_label_state
+  export STUB_GH_LS_POST_CODE=422
+  run_enforce out.log err.log reopened "" 664
+  local rc=$?
+  check_rc 0 "${rc}" "needs-triage already present is tolerated"
+  check_contains "${CASE_HOME}/out.log" "already set: needs-triage" \
+    "the 422 is reported as already set"
+  check_contains "${CASE_HOME}/err.log" "gh: stubbed failure (HTTP 422)" \
+    "the API body is echoed to stderr so a missing-label 422 is diagnosable"
+  finish_case
+}
+
+case_label_state_noop_and_bad_input() {
+  new_case
+  stub_gh_label_state
+  run_enforce out.log err.log unlabeled agent-ready 664
+  local rc=$?
+  check_rc 0 "${rc}" "unlabeled is a no-op"
+  check_empty "${CASE_HOME}/stub.log" "no-op makes no API call"
+  check_contains "${CASE_HOME}/out.log" "not state-changing" \
+    "the no-op is reported"
+  run_enforce out2.log err2.log labeled agent-working ""
+  rc=$?
+  check_rc_nonzero "${rc}" "a missing number fails"
+  check_contains "${CASE_HOME}/err2.log" "LS_NUMBER is required" \
+    "the error names the missing input"
+  run_enforce out3.log err3.log closed "" notanumber
+  rc=$?
+  check_rc_nonzero "${rc}" "a non-numeric number fails"
+  check_contains "${CASE_HOME}/err3.log" "must be a number" \
+    "the error names the bad input"
+  LS_EVENT_ACTION=labeled LS_LABEL=agent-ready LS_NUMBER=664 \
+    GITHUB_REPOSITORY="mlhamel/factory" GH_TOKEN="stub" \
+    bash "${ROOT}/opencode/bin/enforce-label-state" extra-arg \
+    > "${CASE_HOME}/out4.log" 2> "${CASE_HOME}/err4.log"
+  rc=$?
+  check_rc 2 "${rc}" "a positional argument is a usage error"
+  check_contains "${CASE_HOME}/err4.log" "usage: enforce-label-state" \
+    "the usage line names the env contract"
+  finish_case
+}
+
+run_case "label-state-labeled-last-set-wins" case_label_state_labeled_last_set_wins
+run_case "label-state-labeled-needs-human" case_label_state_labeled_needs_human
+run_case "label-state-labeled-non-state" case_label_state_labeled_non_state
+run_case "label-state-removal-404" case_label_state_removal_404_idempotent
+run_case "label-state-removal-api-fail" case_label_state_removal_api_fail
+run_case "label-state-closed-keeps-done" case_label_state_closed_keeps_done
+run_case "label-state-reopened" case_label_state_reopened_needs_triage
+run_case "label-state-reopen-422" case_label_state_reopen_add_conflict
+run_case "label-state-noop-and-bad-input" case_label_state_noop_and_bad_input
+
 echo "shell tests: ${PASS_COUNT} passed, ${FAIL_COUNT} failed, ${SKIP_COUNT} skipped"
 if [ "${FAIL_COUNT}" -gt 0 ]; then
   printf 'failed cases: %s\n' "${FAILED[@]}" >&2
