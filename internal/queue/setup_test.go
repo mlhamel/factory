@@ -93,7 +93,7 @@ func TestSetupFreshInstallFull(t *testing.T) {
 		"labels: created agent-ready, agent-working, agent-done, needs-human, needs-triage",
 		"agents: created AGENTS.md with the tooling boundary",
 		"template: created .github/ISSUE_TEMPLATE/agent-task.md",
-		"queue: installed — the timer runs a pass every 5 minutes",
+		"queue: installed — the timer dispatches a pass every 5 minutes, each pass its own systemd-run unit",
 	} {
 		if !strings.Contains(out, frag) {
 			t.Fatalf("out missing %q:\n%s", frag, out)

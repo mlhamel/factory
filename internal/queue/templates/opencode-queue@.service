@@ -1,5 +1,5 @@
-# opencode-queue@.service — systemd template unit for one drain
-# pass of one repo's agent task queue. Installed by
+# opencode-queue@.service — systemd template unit for one timer tick
+# of one repo's agent task queue. Installed by
 # `factory queue install`, which replaces @FACTORY_ROOT@ with the
 # repo root and @SELF_BIN@ with the path of the factory binary that
 # performed the install (issue #255: the per-repo binary
@@ -9,10 +9,15 @@
 # next to a
 # opencode-queue@<instance>.env EnvironmentFile. Do not edit the
 # installed copy by hand — re-run install after changing this template.
-# Type=oneshot: the timer starts one pass per tick, and the drainer's
-# per-repo lock makes overlapping passes of the same repo a no-op. The
-# drainer binary prepends ~/.local/bin and ~/.opencode/bin to PATH
-# itself, so the unit stays minimal.
+# Type=oneshot: this unit is a dispatcher, not the pass itself (issue
+# #636) — ExecStart launches one drain pass as a short-lived
+# systemd-run transient (opencode-queue-pass-<instance>-*.service)
+# with its own unique name per tick and exits fast, so overlapping
+# ticks no longer queue behind the fixed unit instance; the passes run
+# side by side and mutual exclusion lives in the jobs — the per-repo
+# drain lock serializes claiming, the slot locks keep slots
+# exclusive. The drainer binary prepends ~/.local/bin and
+# ~/.opencode/bin to PATH itself, so the unit stays minimal.
 [Unit]
 Description=Agent task queue drainer — one pass for %i
 After=network-online.target
@@ -22,7 +27,7 @@ Wants=network-online.target
 Type=oneshot
 EnvironmentFile=-%h/.config/systemd/user/opencode-queue@%i.env
 WorkingDirectory=@FACTORY_ROOT@
-ExecStart=@SELF_BIN@ queue run
+ExecStart=@SELF_BIN@ queue spawn
 
 [Install]
 WantedBy=default.target

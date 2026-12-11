@@ -4262,7 +4262,7 @@ case_sync_queue_heals_borked() {
   check_rc 0 "${rc}" "sync heals the borked unit"
   check_contains "${CASE_HOME}/out.log" "[queue] drift: opencode-queue@${QUEUE_SLUG}.service differs from the repo template" "the borked unit is reported in fix mode"
   local unit="${CASE_HOME}/.config/systemd/user/opencode-queue@${QUEUE_SLUG}.service"
-  check_contains "${unit}" "ExecStart=${HOME}/.local/bin/factory queue run" "the borked ExecStart is healed to the canonical binary"
+  check_contains "${unit}" "ExecStart=${HOME}/.local/bin/factory queue spawn" "the borked ExecStart is healed to the canonical binary"
   check_not_contains "${unit}" "@SELF_BIN@" "no raw placeholder survives the heal"
   bash "${ROOT}/sync.sh" --check > "${CASE_HOME}/out2.log" 2>&1
   local rc2=$?

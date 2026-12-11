@@ -8,7 +8,7 @@ import (
 )
 
 var drainedVerbs = []string{
-	"run", "review", "install", "status", "list", "logs", "show",
+	"run", "spawn", "review", "install", "status", "list", "logs", "show",
 	"uninstall", "clean", "config", "respond", "respond install",
 	"respond restart", "respond status", "respond uninstall",
 }
