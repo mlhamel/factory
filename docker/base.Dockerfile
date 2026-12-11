@@ -3,9 +3,14 @@
 # docker/base.Dockerfile — slim shared base image for queue sessions
 # (issue #240 prototype, option B: base + per-project layer).
 #
-# Build from the repo root (the COPY needs openhands/bin/gh-app-token):
+# Build the full set (base first, then the per-repo layers) from the repo
+# root with:
 #
-#   docker build -f docker/base.Dockerfile -t factory-queue-base:2.4.5 .
+#   make docker-build
+#
+# or the base alone, raw (the tag is the versions.env opencode pin):
+#
+#   docker build -f docker/base.Dockerfile -t factory-queue-base:"$(. versions.env && echo "$OPENCODE_VERSION")" .
 #
 # What belongs here: everything every queue job needs regardless of repo
 # toolchain — git, gh, the gh-app-token helper, the pinned opencode
