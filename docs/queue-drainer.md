@@ -1242,8 +1242,7 @@ report lands in the pass log.
 
 - `QUEUE_SANDBOX=… is not supported` — typo; the knob takes an empty
   value, `docker` or `gvisor`.
-- `the gvisor mode (the install default, or explicit QUEUE_SANDBOX=gvisor)
-  needs …` — the #699
+- `the gvisor mode (the install default, or explicit QUEUE_SANDBOX=gvisor) needs …` — the #699
   install preflight found the daemon unable to run the gvisor mode (no
   docker CLI, daemon down, or the effective runtime not registered),
   whether the knob was left to the default or set explicitly;
