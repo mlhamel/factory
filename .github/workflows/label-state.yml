@@ -1,0 +1,51 @@
+name: label-state
+
+# Enforce the queue label state machine (issue #678): at most one queue state
+# label (needs-triage, agent-ready, agent-working, agent-done, needs-human) at
+# a time — the last one set wins; closed issues keep agent-done as provenance
+# and strip the active states; reopened goes back to needs-triage (decision 2);
+# needs-human stays beside agent-working (decision 1). v1 is labels only: the
+# GITHUB_TOKEN cannot write a Projects v2 Status field (decision 3).
+#
+# All rules live in opencode/bin/enforce-label-state; this file only copies
+# the event context into step-level env vars, so untrusted event data is
+# never interpolated into the run step itself.
+#
+# Events: labeled + closed + reopened. unlabeled is deliberately absent —
+# removing a label can never violate "at most one". One run reads nothing and
+# applies every removal at once (no event chaining), and removals tolerate
+# HTTP 404 so a repeated event is harmless. PR numbers are included: PRs
+# carry the state labels too (mirroring the issues triggers).
+#
+# Applied by hand from a real clone — the factory GitHub App token cannot
+# push workflow files (GH006; see #575, handoff precedent #536).
+
+on:
+  issues:
+    types: [labeled, closed, reopened]
+  pull_request:
+    types: [labeled, closed, reopened]
+
+concurrency:
+  # Issues and PRs share one number sequence, so this group is unique per
+  # issue/PR and runs for one object queue up instead of racing writes.
+  group: label-state-${{ github.event.number }}
+
+jobs:
+  enforce:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Enforce the label state machine
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LS_EVENT_ACTION: ${{ github.event.action }}
+          LS_LABEL: ${{ github.event.label.name }}
+          LS_NUMBER: ${{ github.event.number }}
+        run: bash opencode/bin/enforce-label-state
