@@ -161,11 +161,12 @@ check_mode() {
 
 new_case() {
   # A drain-pass agent session exporting the live drainer's env would leak
-  # real drainer state (lock, logs, repo) into a case; every case starts
+  # real drainer state (lock, logs, repo) into a case — docker/session-run.sh
+  # even exports TITLE into every session it spawns — so every case starts
   # from a clean drainer environment.
   unset BASH_ENV QUEUE_GH_APP_TOKEN QUEUE_LOCK_FILE \
     QUEUE_LOG_DIR QUEUE_MODEL QUEUE_REPO \
-    QUEUE_REPO_DIR QUEUE_TIMEOUT_SECONDS DIRECTOR_CLEANUP_LEGACY
+    QUEUE_REPO_DIR QUEUE_TIMEOUT_SECONDS DIRECTOR_CLEANUP_LEGACY TITLE
   CASE_HOME="$(mktemp -d "${TMPDIR:-/tmp}/factory-test-home.XXXXXX")"
   CASE_BIN="$(mktemp -d "${TMPDIR:-/tmp}/factory-test-bin.XXXXXX")"
   STUB_LOG="${CASE_HOME}/stub.log"
@@ -2093,6 +2094,47 @@ SQL_EOF
   # Pin: --days 0 must enforce a real cutoff (not be treated as "no filter"),
   # else the total would be 2 sessions and Old Co would appear.
   check_not_contains "${CASE_HOME}/out.log" "Old Co" "'0' is filtered, not treated as no-filter"
+  finish_case
+}
+
+case_oc_tokens_env_title_guard() {
+  new_case
+  local db="${CASE_HOME}/guard.db"
+  build_db "${db}" <<'SQL_EOF'
+CREATE TABLE session_v2(id TEXT, title TEXT, agent TEXT, model TEXT, tokens_input INT, tokens_output INT, tokens_cache_read INT, time_created INT, time_updated INT);
+CREATE TABLE session_message(session_id TEXT, type TEXT);
+INSERT INTO session_v2 VALUES('g1','Guard One','build','claude-x',420,42,42,NOW_MS-3600000,NOW_MS);
+INSERT INTO session_message VALUES('g1','user');
+INSERT INTO session_message VALUES('g1','assistant');
+INSERT INTO session_v2 VALUES('g2','other work','build','claude-x',260,26,26,NOW_MS-7200000,NOW_MS);
+INSERT INTO session_message VALUES('g2','user');
+INSERT INTO session_message VALUES('g2','assistant');
+SQL_EOF
+  # #676 regression (fix in 8d7df62 for #670): the drainer exports
+  # TITLE=<issue title> into every session, and before the script-side init
+  # any ambient value acted as an implicit --title filter — emptying the
+  # report and returning 0 whenever it matched nothing. TITLE below replays
+  # the drainer's literal shape (docker/session-run.sh passes the claimed
+  # issue's title, e.g. "queue #42 (docker proto)"); it matches no
+  # fixture session.
+  TITLE="queue #42 (docker proto)" \
+    bash "${ROOT}/opencode/bin/oc-tokens" --db "${db}" > "${CASE_HOME}/out.log" 2> "${CASE_HOME}/err.log"
+  local rc=$?
+  check_rc 0 "${rc}" "ambient-TITLE run exits 0"
+  check_contains "${CASE_HOME}/out.log" "Total: 2 sessions" "an ambient TITLE is not an implicit --title filter"
+  check_contains "${CASE_HOME}/out.log" "Guard One" "both sessions survive the ambient TITLE"
+  check_contains "${CASE_HOME}/out.log" "other work" "the non-matching title is still listed"
+  # Byte-parity: with --title absent the TITLE-bearing run must print
+  # exactly what a clean run prints.
+  bash "${ROOT}/opencode/bin/oc-tokens" --db "${db}" > "${CASE_HOME}/out2.log" 2> "${CASE_HOME}/err2.log"
+  if cmp -s "${CASE_HOME}/out.log" "${CASE_HOME}/out2.log"; then
+    :
+  else
+    echo "  FAIL: ambient TITLE changed the no-flag report" >&2
+    CASE_FAILED=1
+  fi
+  check_empty "${CASE_HOME}/err.log" "stderr clean under an ambient TITLE"
+  check_empty "${CASE_HOME}/err2.log" "stderr clean on the clean run"
   finish_case
 }
 
@@ -5820,6 +5862,7 @@ run_case "oc-tokens-malformed" case_oc_tokens_malformed
 run_case "oc-tokens-bad-args" case_oc_tokens_bad_args
 run_case "oc-tokens-env-db" case_oc_tokens_env_db
 run_case "oc-tokens-days-zero-pin" case_oc_tokens_days_zero_pin
+run_case "oc-tokens-env-title-guard" case_oc_tokens_env_title_guard
 
 run_case "oh-fix-happy" case_oh_fix_happy
 run_case "oh-fix-dry-run" case_oh_fix_dry_run
