@@ -97,7 +97,7 @@ func TestShowTreeFullGraph(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "factory queue show #100 (mlhamel/factory) sub-issue tree\n" +
+	want := "factory show #100 (mlhamel/factory) sub-issue tree\n" +
 		"#100 Root epic (open) [agent-working] · children 0/3 closed\n" +
 		"├─ #110 Wave A (open) [agent-ready] · children 1/2 closed\n" +
 		"│  ├─ #111 Child one (open)\n" +
@@ -141,7 +141,7 @@ func TestShowTreeSiblingOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "factory queue show #200 (mlhamel/factory) sub-issue tree\n" +
+	want := "factory show #200 (mlhamel/factory) sub-issue tree\n" +
 		"#200 Epic (open) · children 0/2 closed\n" +
 		"├─ #122 Unblocked (open)\n" +
 		"└─ #121 Waiting on its sibling (open) · blocked by #122\n"
@@ -164,7 +164,7 @@ func TestShowTreeNoChildren(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "factory queue show #140 (mlhamel/factory) sub-issue tree\n" +
+	want := "factory show #140 (mlhamel/factory) sub-issue tree\n" +
 		"#140 Solo issue (open)\n"
 	if out != want {
 		t.Fatalf("tree render:\nwant:\n%s\ngot:\n%s", want, out)
@@ -196,7 +196,7 @@ func TestShowTreeDone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "factory queue show #150 (mlhamel/factory) sub-issue tree\n" +
+	want := "factory show #150 (mlhamel/factory) sub-issue tree\n" +
 		"#150 Closed epic (closed) · children 2/2 closed · done\n" +
 		"├─ #151 First (closed) · done\n" +
 		"└─ #152 Second (closed) · children 1/1 closed · done\n" +
@@ -218,7 +218,7 @@ func TestShowTreeDone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want = "factory queue show #160 (mlhamel/factory) sub-issue tree\n" +
+	want = "factory show #160 (mlhamel/factory) sub-issue tree\n" +
 		"#160 Half (open) · children 1/2 closed\n" +
 		"├─ #161 Done child (closed) · done\n" +
 		"└─ #162 Open child (open)\n"
@@ -261,7 +261,7 @@ func TestShowTreeArgParsing(t *testing.T) {
 			if out != "" {
 				t.Fatalf("stdout: want empty, got %q", out)
 			}
-			if err == nil || err.Error() != "show: expected an issue number\nusage: factory queue show <issue-number> [--tree]" {
+			if err == nil || err.Error() != "show: expected an issue number\nusage: factory show <issue-number> [--tree]" {
 				t.Fatalf("want ArgError \"show: expected an issue number\", got %v", err)
 			}
 		})

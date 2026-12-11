@@ -167,7 +167,7 @@ func Run(e *Env) (string, error) {
 }
 
 // RunTargeted runs one drain session for the issue the operator
-// named — `factory queue run 42` — with the timer pass's label rule
+// named — `factory run 42` — with the timer pass's label rule
 // lifted: any open issue no live child is working can be picked up
 // whatever labels it carries, and the session streams live to the
 // terminal the way a --verbose single-session pass does. It holds at
@@ -175,7 +175,7 @@ func Run(e *Env) (string, error) {
 // slot is busy): it never takes the drain lock — an explicit run
 // proceeds while a timer pass holds it — and leaves the checkout sync,
 // rebase, reap and prune housekeeping to the next scheduled pass.
-// RunIssueArgError validates the targeted form of `queue run`: exactly
+// RunIssueArgError validates the targeted form of `factory run`: exactly
 // one bare issue number. RunTargeted calls it before any prereq check
 // and the dispatcher pre-validates with it, so a malformed argument
 // keeps the context line as the first thing on stdout.

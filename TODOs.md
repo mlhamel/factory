@@ -242,7 +242,7 @@ not a fix for a broken config.
       $ cost column to the token loop, per project.
 - [ ] **P2 · Factory observability** — `session-logger` and `oc-tokens`
       exist, and #291 now records per-session usage in `costs.jsonl`
-      (`factory queue rollup` weekly-trends per-repo spend and
+      (`factory rollup` weekly-trends per-repo spend and
       timeout-killed sessions). Tasks, failures by cause, $ per
       project, fallback activations still lack a systematic reader.
       Keep the measure → fix loop on real production data instead of

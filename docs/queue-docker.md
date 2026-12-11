@@ -259,7 +259,7 @@ curl -s http://host.docker.internal:11434  # NO_PROXY-exempt gateway
 A session killed without its EXIT trap leaves its fence behind: the
 per-session `factory-fence-<issue>-<stamp>` docker network and the
 host-side `docker/egress-proxy.py` CONNECT proxy bound to its
-gateway. `factory queue sandbox prune` reaps orphaned fences on
+gateway. `factory sandbox prune` reaps orphaned fences on
 demand, and the drain pass runs the same sweep as housekeeping on
 every pass — every five minutes at the default cadence; a
 `--verbose` pass traces it as
@@ -525,8 +525,8 @@ QUEUE_TIMEOUT_SECONDS=900 docker/session-run.sh 240 \
   --prompt-file prompts/issue-240.txt
 
 # preflight: verify daemon, script, pinned images, knobs, python3
-factory queue sandbox check
-factory queue sandbox check --live   # + the egress fence probe
+factory sandbox check
+factory sandbox check --live   # + the egress fence probe
 ```
 
 `make sync` keeps the images at the pin, so a `OPENCODE_VERSION` bump in
@@ -548,7 +548,7 @@ hard-fail route for a missing-image session lands with #646.
 The drainer drives the same runner through the `QUEUE_SANDBOX=docker` /
 `gvisor` knob (docs/queue-drainer.md, "Docker sandbox mode"): same
 args, same logs/stamps/exit-code contracts documented above. After a
-build — or any daemon, script or env change — `factory queue sandbox
+build — or any daemon, script or env change — `factory sandbox
 check [--live]` runs the prerequisite set for a real drain and prints
 the exact fix for every failed check; a pass that fails its preflight
 claims nothing.

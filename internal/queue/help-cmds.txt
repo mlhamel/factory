@@ -19,11 +19,11 @@
 # never overwritten) and the `## Tooling boundary` section in
 # AGENTS.md (project defects go here as agent tasks; factory tooling
 # defects go to the tooling repo). Unless --no-install, it then wires
-# the drainer units exactly like `factory queue install`.
+# the drainer units exactly like `factory install`.
 # arguments: rejected — no positional arguments; --tooling-repo
 #   owner/repo — tooling repo named in the boundary text (default
 #   mlhamel/factory); --no-install — skip the drainer units, add them
-#   later with `factory queue install`
+#   later with `factory install`
 # verbose: --verbose — print the target paths (workspace root, log
 #   dir, worktrees, unit dir, token helper) before the setup steps;
 #   plain output is unchanged without it
@@ -32,7 +32,7 @@
 # @cmd:setup-end
 
 # @cmd:run-begin
-# usage: factory queue run [<issue>]
+# usage: factory run [<issue>]
 #
 # One drain pass: takes the oldest `agent-ready` issue, claims it
 # (`agent-working`), and launches one headless `opencode run` session
@@ -58,11 +58,11 @@
 # env: QUEUE_REPO, QUEUE_REPO_DIR, QUEUE_TIMEOUT_SECONDS,
 #   QUEUE_MODEL, QUEUE_LOCK_FILE, QUEUE_LOG_DIR,
 #   QUEUE_GH_APP_TOKEN
-# example: factory queue run
+# example: factory run
 # @cmd:run-end
 
 # @cmd:spawn-begin
-# usage: factory queue spawn
+# usage: factory spawn
 #
 # Dispatches one drain pass as a systemd transient unit
 # (opencode-queue-pass-<instance>-<stamp>.service) and returns
@@ -78,11 +78,11 @@
 #   checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR
 #   overrides)
 # env: QUEUE_REPO, QUEUE_REPO_DIR, QUEUE_MAX_PARALLEL
-# example: factory queue spawn
+# example: factory spawn
 # @cmd:spawn-end
 
 # @cmd:review-begin
-# usage: factory queue review <PR-number>
+# usage: factory review <PR-number>
 #
 # Re-runs every human review input on open PR N (manual): checks out
 # the PR head branch, fixes the code, pushes to the same branch, and
@@ -98,11 +98,11 @@
 #   it
 # env: QUEUE_MODEL, QUEUE_TIMEOUT_SECONDS, QUEUE_LOG_DIR,
 #   QUEUE_LOCK_FILE, QUEUE_GH_APP_TOKEN
-# example: factory queue review 42
+# example: factory review 42
 # @cmd:review-end
 
 # @cmd:resume-begin
-# usage: factory queue resume <issue-number> [MESSAGE…]
+# usage: factory resume <issue-number> [MESSAGE…]
 #
 # The retry handle for a blocked task (manual): relabels the open
 # issue's `needs-human` back to `agent-ready` so the next pass picks it
@@ -129,7 +129,7 @@
 #   tracing what this command did; plain output is unchanged without
 #   it
 # env: QUEUE_REPO, QUEUE_LOG_DIR, QUEUE_GH_APP_TOKEN
-# example: factory queue resume 95 "rerun after the flaky e2e"
+# example: factory resume 95 "rerun after the flaky e2e"
 # @cmd:resume-end
 
 # @cmd:triage-begin
@@ -174,7 +174,7 @@
 # @cmd:triage-end
 
 # @cmd:install-begin
-# usage: factory queue install
+# usage: factory install
 #
 # Install the drainer's systemd units (manual): renders the
 # opencode-queue@<repo> service and timer templates into the user
@@ -182,10 +182,10 @@
 # plus the queue knobs set in the environment), then daemon-reloads
 # and enables the timer — one drain pass every 5 minutes by default
 # (the `timer_interval` knob in factory.toml sets the cadence at
-# install time — re-run `factory queue install` to apply). The
+# install time — re-run `factory install` to apply). The
 # weekly spend rollup units (opencode-queue-rollup@<repo>) are
 # rendered and enabled alongside the drain timer: one
-# `factory queue rollup` pass a week appending its report to
+# `factory rollup` pass a week appending its report to
 # <state root>/rollup.log. Leftover pre-rename units are stopped and
 # their state folded in on the way, and a hint is printed when the
 # account's linger is off. Idempotent: every run re-renders the units
@@ -198,11 +198,11 @@
 #   tracing what this command did; plain output is unchanged without
 #   it
 # env: QUEUE_REPO, QUEUE_REPO_DIR, QUEUE_GH_APP_TOKEN
-# example: factory queue install
+# example: factory install
 # @cmd:install-end
 
 # @cmd:status-begin
-# usage: factory queue status
+# usage: factory status
 #
 # Report of the drainer's state, always exit 0: whether the
 # opencode-queue timer is installed and active, the last pass
@@ -225,12 +225,12 @@
 #   tracing what this command did; plain output is unchanged without
 #   it
 # env: QUEUE_REPO, QUEUE_GH_APP_TOKEN
-# example: factory queue status --watch
-# example: factory queue status --json | jq '.conflictClaims'
+# example: factory status --watch
+# example: factory status --json | jq '.conflictClaims'
 # @cmd:status-end
 
 # @cmd:list-begin
-# usage: factory queue list
+# usage: factory list
 #
 # One row per working/done/blocked issue — agent-working, agent-done,
 # needs-human — straight from the repo's issue labels.
@@ -246,11 +246,11 @@
 #   tracing what this command did; plain output is unchanged without
 #   it
 # env: QUEUE_REPO, QUEUE_GH_APP_TOKEN
-# example: factory queue list --watch
+# example: factory list --watch
 # @cmd:list-end
 
 # @cmd:logs-begin
-# usage: factory queue logs [issue-number] [--raw]
+# usage: factory logs [issue-number] [--raw]
 #
 # tail -f the newest agent session log, or the newest log for one
 # issue, piped through the shared colorizer: JSON producer lines
@@ -267,11 +267,11 @@
 #   tracing what this command did; plain output is unchanged without
 #   it
 # env: QUEUE_LOG_DIR
-# example: factory queue logs 42
+# example: factory logs 42
 # @cmd:logs-end
 
 # @cmd:show-begin
-# usage: factory queue show <issue-number> [--tree]
+# usage: factory show <issue-number> [--tree]
 #
 # What the drainer knows about issue N (report): title, state and
 # labels, the newest session log, and its last 15 lines.
@@ -292,18 +292,18 @@
 #   tracing what this command did; plain output is unchanged without
 #   it
 # env: QUEUE_REPO, QUEUE_LOG_DIR, QUEUE_GH_APP_TOKEN
-# example: factory queue show 130
+# example: factory show 130
 # @cmd:show-end
 
 # @cmd:uninstall-begin
-# usage: factory queue uninstall
+# usage: factory uninstall
 #
 # Remove the drainer's systemd units (manual): deletes the
 # opencode-queue@<repo> timer and service, their EnvironmentFile,
 # the weekly-rollup units (opencode-queue-rollup@<repo>) and any
 # leftover pre-rename units from the user unit dir, then
 # daemon-reloads. Logs are kept; re-install with
-# `factory queue install`.
+# `factory install`.
 # arguments: ignored — extra arguments are never seen
 # flags: --repo owner/repo --dir path — point at another repo or
 #   checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR
@@ -312,11 +312,11 @@
 #   tracing what this command did; plain output is unchanged without
 #   it
 # env: QUEUE_REPO, QUEUE_REPO_DIR, QUEUE_LOG_DIR
-# example: factory queue uninstall
+# example: factory uninstall
 # @cmd:uninstall-end
 
 # @cmd:clean-begin
-# usage: factory queue clean [--apply]
+# usage: factory clean [--apply]
 #
 # Lists stuck claims: agent-working issues with no live session whose
 # newest log — or claim comment, with no log — has been quiet longer
@@ -332,11 +332,11 @@
 #   it
 # env: QUEUE_REAP_STALE_MINUTES, QUEUE_LOCK_FILE,
 #   QUEUE_GH_APP_TOKEN
-# example: factory queue clean --apply
+# example: factory clean --apply
 # @cmd:clean-end
 
 # @cmd:respond-begin
-# usage: factory queue respond [--once|--watch]
+# usage: factory respond [--once|--watch]
 #
 # The signal responder (the shell drainer's `respond` mirrors it): one
 # listen pass over the open queue PRs — review signal only, conflicts
@@ -355,14 +355,14 @@
 #   it
 # env: QUEUE_WATCH_SECONDS, QUEUE_REPO, QUEUE_LOG_DIR,
 #   QUEUE_GH_APP_TOKEN
-# example: factory queue respond --watch
+# example: factory respond --watch
 # @cmd:respond-end
 
 # @cmd:respond install-begin
-# usage: factory queue respond install
+# usage: factory respond install
 #
 # Install the responder's systemd unit (manual, opt-in on top of
-# `factory queue install`): renders the
+# `factory install`): renders the
 # opencode-queue-respond@<repo> service template into the user unit
 # dir, rewrites the drainer's shared EnvironmentFile, then
 # daemon-reloads and enables it — a Type=simple `queue respond
@@ -379,11 +379,11 @@
 #   it
 # env: QUEUE_REPO, QUEUE_REPO_DIR, QUEUE_WATCH_SECONDS,
 #   QUEUE_GH_APP_TOKEN
-# example: factory queue respond install
+# example: factory respond install
 # @cmd:respond install-end
 
 # @cmd:respond restart-begin
-# usage: factory queue respond restart
+# usage: factory respond restart
 #
 # Restart the running respond service(s) so a freshly installed
 # factory binary takes effect without a manual systemctl restart
@@ -400,11 +400,11 @@
 #   tracing what this command did; plain output is unchanged without
 #   it
 # env: QUEUE_MAX_PARALLEL
-# example: factory queue respond restart
+# example: factory respond restart
 # @cmd:respond restart-end
 
 # @cmd:respond status-begin
-# usage: factory queue respond status
+# usage: factory respond status
 #
 # The responder service state (report, always exit 0): whether the
 # opencode-queue-respond@<repo> unit is installed and active.
@@ -416,17 +416,16 @@
 #   tracing what this command did; plain output is unchanged without
 #   it
 # env: QUEUE_REPO
-# example: factory queue respond status
+# example: factory respond status
 # @cmd:respond status-end
 
 # @cmd:respond uninstall-begin
-# usage: factory queue respond uninstall
+# usage: factory respond uninstall
 #
 # Remove the responder's systemd unit (manual): disables and deletes
 # opencode-queue-respond@<repo> from the user unit dir, then
 # daemon-reloads. The drainer's timer, service and EnvironmentFile
-# are kept — re-add the responder with `factory queue
-# respond install`.
+# are kept — re-add the responder with `factory respond install`.
 # arguments: ignored — extra arguments are never seen
 # flags: --repo owner/repo --dir path — point at another repo or
 #   checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR
@@ -435,11 +434,11 @@
 #   tracing what this command did; plain output is unchanged without
 #   it
 # env: QUEUE_REPO, QUEUE_REPO_DIR
-# example: factory queue respond uninstall
+# example: factory respond uninstall
 # @cmd:respond uninstall-end
 
 # @cmd:sandbox prune-begin
-# usage: factory queue sandbox prune
+# usage: factory sandbox prune
 #
 # Remove the egress fences — per-session docker networks named
 # factory-fence-<issue>-<stamp> plus their host-side CONNECT proxies —
@@ -461,11 +460,11 @@
 #   pidfile dir) tracing what this command did; plain output is
 #   unchanged without it
 # env: QUEUE_PGREP
-# example: factory queue sandbox prune
+# example: factory sandbox prune
 # @cmd:sandbox prune-end
 
 # @cmd:rollup-begin
-# usage: factory queue rollup
+# usage: factory rollup
 #
 # Weekly cost rollup over the per-session cost log (#291 format in
 # costs.jsonl): per-repo token spend and duration for the last 7
@@ -482,11 +481,11 @@
 #   overrides)
 # env: QUEUE_COST_FILE — override the cost log path (default
 #   <state root>/costs.jsonl)
-# example: factory queue rollup
+# example: factory rollup
 # @cmd:rollup-end
 
 # @cmd:config-begin
-# usage: factory queue config
+# usage: factory config
 #
 # Print the drainer's effective configuration: the per-repo
 # factory.toml knobs with each one's effective value and where it
@@ -502,11 +501,11 @@
 # env: QUEUE_MAX_PARALLEL, QUEUE_MODEL, QUEUE_SIGNALS,
 #   QUEUE_CONFLICT_MAX_ATTEMPTS, QUEUE_TIMEOUT_SECONDS,
 #   QUEUE_EGRESS_ALLOW_HOSTS — each overrides its file key
-# example: factory queue config
+# example: factory config
 # @cmd:config-end
 
 # @cmd:sandbox check-begin
-# usage: factory queue sandbox check [--live]
+# usage: factory sandbox check [--live]
 #
 # Sandbox preflight (#646): verify the docker/gvisor sandbox
 # prerequisites before any sandboxed session runs — the docker
@@ -536,6 +535,6 @@
 #   QUEUE_DOCKER_RUNTIME (process env wins, the installed
 #   EnvironmentFile backfills the rest), OPENCODE_VERSION, QUEUE_REPO,
 #   QUEUE_REPO_DIR
-# example: factory queue sandbox check
-# example: factory queue sandbox check --live
+# example: factory sandbox check
+# example: factory sandbox check --live
 # @cmd:sandbox check-end

@@ -49,7 +49,7 @@ var argPin = []struct {
 
 // probeArgDispatch runs verb with a bogus extra argument through the real
 // dispatch — runQueue, runSetup for setup — exactly as
-// `factory queue <verb> bogus-extra-arg` would. PATH is emptied so every
+// `factory <verb> bogus-extra-arg` would. PATH is emptied so every
 // probe stops at its first prerequisite: rejected verbs refuse the
 // argument (an ArgError whose message carries the usage line) before any
 // tooling runs; ignored verbs never see the argument and end at a prereq

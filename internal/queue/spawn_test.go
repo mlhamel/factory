@@ -71,12 +71,12 @@ func TestSpawnDispatchesPassUnit(t *testing.T) {
 	if !regexp.MustCompile(`^--unit=opencode-queue-pass-mlhamel--factory-\d+\.service$`).MatchString(unitArg) {
 		t.Fatalf("transient name is not the per-tick pass unit: %q", unitArg)
 	}
-	if len(args) != 8 || args[0] != "--user" || args[1] != unitArg || !contains(args, "--same-dir") ||
+	if len(args) != 7 || args[0] != "--user" || args[1] != unitArg || !contains(args, "--same-dir") ||
 		!contains(args, "--collect") || !contains(args, wantEnvFile) {
-		t.Fatalf("systemd-run args: want [--user --unit=<unit> --same-dir --collect %s <self> queue run], got %v", wantEnvFile, args)
+		t.Fatalf("systemd-run args: want [--user --unit=<unit> --same-dir --collect %s <self> run], got %v", wantEnvFile, args)
 	}
-	if args[5] != self || args[6] != "queue" || args[7] != "run" {
-		t.Fatalf("systemd-run command: want <%s> queue run tail, got %v", self, args)
+	if args[5] != self || args[6] != "run" {
+		t.Fatalf("systemd-run command: want <%s> run tail, got %v", self, args)
 	}
 	unit := strings.TrimPrefix(unitArg, "--unit=")
 	if want := "queue: pass dispatched to " + unit + " — follow it: journalctl --user -u " + unit + " -f\n"; out != want {

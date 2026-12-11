@@ -84,7 +84,7 @@ func Show(e *Env, args []string) (string, error) {
 	title, state, labels := field(0), field(1), field(2)
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "factory queue show #%s (%s)\n\n", n, repo)
+	fmt.Fprintf(&b, "factory show #%s (%s)\n\n", n, repo)
 	fmt.Fprintf(&b, "#%s %s (%s)\n", n, title, state)
 	fmt.Fprintf(&b, "labels: %s\n", labels)
 

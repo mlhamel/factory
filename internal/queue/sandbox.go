@@ -1,6 +1,6 @@
 package queue
 
-// Sandbox preflight (#646): `factory queue sandbox check` verifies the
+// Sandbox preflight (#646): `factory sandbox check` verifies the
 // docker/gvisor sandbox prerequisites before any sandboxed session runs —
 // daemon reachability, the session-run script, the session and base images
 // at the versions.env OPENCODE_VERSION pin, the QUEUE_SANDBOX knob value,

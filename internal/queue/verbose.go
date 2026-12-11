@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// vtrace is the live stderr tracer behind `factory queue -v`: each
+// vtrace is the live stderr tracer behind the queue verbs' `-v` flag: each
 // step with its elapsed time, every gh invocation with args, outcome
 // and duration, disk reads, and an end summary. A nil *vtrace is a
 // no-op, so call sites never branch: the methods only start the

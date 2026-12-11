@@ -58,7 +58,7 @@ func TestShowFull(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "factory queue show #108 (mlhamel/factory)\n" +
+	want := "factory show #108 (mlhamel/factory)\n" +
 		"\n" +
 		"#108 \"Port the drainer to Go\" (\"OPEN\")\n" +
 		"labels: \"agent-working, agent-done\"\n" +
@@ -111,7 +111,7 @@ func TestShowMergedWithNoLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "factory queue show #42 (mlhamel/factory)\n" +
+	want := "factory show #42 (mlhamel/factory)\n" +
 		"\n" +
 		"#42 \"Landed the thing\" (\"MERGED\")\n" +
 		"labels: \"agent-done\"\n" +
@@ -179,7 +179,7 @@ func TestShowNeedsHumanBrokenSince(t *testing.T) {
 			}
 
 			if tc.knob == "" {
-				want := "factory queue show #45 (mlhamel/factory)\n" +
+				want := "factory show #45 (mlhamel/factory)\n" +
 					"\n" +
 					"#45 \"Broken thing\" (\"OPEN\")\n" +
 					"labels: \"needs-human\"\n" +
@@ -193,7 +193,7 @@ func TestShowNeedsHumanBrokenSince(t *testing.T) {
 					t.Fatalf("quiet path must not warn; got %q", progress.String())
 				}
 			} else {
-				want := "factory queue show #45 (mlhamel/factory)\n" +
+				want := "factory show #45 (mlhamel/factory)\n" +
 					"\n" +
 					"#45 \"Broken thing\" (\"OPEN\")\n" +
 					"labels: \"needs-human\"\n" +
@@ -285,7 +285,7 @@ func TestShowUsageBeforePrereqs(t *testing.T) {
 		if out != "" || err == nil {
 			t.Fatalf("%v: want die, got out %q err %v", args, out, err)
 		}
-		want := "show: expected an issue number\nusage: factory queue show <issue-number> [--tree]"
+		want := "show: expected an issue number\nusage: factory show <issue-number> [--tree]"
 		if err.Error() != want {
 			t.Fatalf("%v: error:\nwant: %q\ngot:  %q", args, want, err.Error())
 		}

@@ -1,6 +1,6 @@
 # opencode-queue@.service — systemd template unit for one timer tick
 # of one repo's agent task queue. Installed by
-# `factory queue install`, which replaces @FACTORY_ROOT@ with the
+# `factory install`, which replaces @FACTORY_ROOT@ with the
 # repo root and @SELF_BIN@ with the path of the factory binary that
 # performed the install (issue #255: the per-repo binary
 # build/factory can never exist in repos that do not build the Go
@@ -27,7 +27,7 @@ Wants=network-online.target
 Type=oneshot
 EnvironmentFile=-%h/.config/systemd/user/opencode-queue@%i.env
 WorkingDirectory=@FACTORY_ROOT@
-ExecStart=@SELF_BIN@ queue spawn
+ExecStart=@SELF_BIN@ spawn
 
 [Install]
 WantedBy=default.target

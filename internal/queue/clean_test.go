@@ -23,7 +23,7 @@ func TestCleanUnknownArgBeforePrereqs(t *testing.T) {
 		if out != "" || err == nil {
 			t.Fatalf("%v: want die, got out %q err %v", args, out, err)
 		}
-		want := fmt.Sprintf("clean: unknown argument '%s'\nusage: factory queue clean [--apply]", args[len(args)-1])
+		want := fmt.Sprintf("clean: unknown argument '%s'\nusage: factory clean [--apply]", args[len(args)-1])
 		if err.Error() != want {
 			t.Fatalf("%v: error:\nwant: %q\ngot:  %q", args, want, err.Error())
 		}
@@ -54,7 +54,7 @@ func TestCleanApplyRelabelsNeedsHuman(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := fmt.Sprintf("queue: reap: issue #51 relabeled needs-human (quiet since %s) — retry with: factory queue resume 51 (or relabel it agent-ready)\n", utcMinute(claim))
+	want := fmt.Sprintf("queue: reap: issue #51 relabeled needs-human (quiet since %s) — retry with: factory resume 51 (or relabel it agent-ready)\n", utcMinute(claim))
 	if out != want {
 		t.Fatalf("output:\nwant: %q\ngot:  %q", want, out)
 	}
@@ -64,7 +64,7 @@ func TestCleanApplyRelabelsNeedsHuman(t *testing.T) {
 	}
 	for _, wantLine := range []string{
 		"gh issue edit 51 --repo mlhamel/factory --remove-label agent-working --add-label needs-human",
-		fmt.Sprintf("gh issue comment 51 --repo mlhamel/factory --body Queue drainer reap: session gone, claim comment since %s — retry with factory queue resume 51 (or relabel `agent-ready`)", utcMinute(claim)),
+		fmt.Sprintf("gh issue comment 51 --repo mlhamel/factory --body Queue drainer reap: session gone, claim comment since %s — retry with factory resume 51 (or relabel `agent-ready`)", utcMinute(claim)),
 	} {
 		if !containsWholeLine(ghLog, wantLine) {
 			t.Fatalf("gh invocation log missing %q; log:\n%s", wantLine, ghLog)
@@ -94,7 +94,7 @@ func TestCleanApplyLogEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := fmt.Sprintf("queue: reap: issue #41 relabeled needs-human (quiet since %s) — retry with: factory queue resume 41 (or relabel it agent-ready)\n", utcMinute(stale))
+	want := fmt.Sprintf("queue: reap: issue #41 relabeled needs-human (quiet since %s) — retry with: factory resume 41 (or relabel it agent-ready)\n", utcMinute(stale))
 	if out != want {
 		t.Fatalf("output:\nwant: %q\ngot:  %q", want, out)
 	}
@@ -104,7 +104,7 @@ func TestCleanApplyLogEvidence(t *testing.T) {
 	}
 	for _, wantLine := range []string{
 		"gh issue edit 41 --repo mlhamel/factory --remove-label agent-working --add-label needs-human",
-		fmt.Sprintf("gh issue comment 41 --repo mlhamel/factory --body Queue drainer reap: session gone, log quiet since %s — retry with factory queue resume 41 (or relabel `agent-ready`)", utcMinute(stale)),
+		fmt.Sprintf("gh issue comment 41 --repo mlhamel/factory --body Queue drainer reap: session gone, log quiet since %s — retry with factory resume 41 (or relabel `agent-ready`)", utcMinute(stale)),
 	} {
 		if !containsWholeLine(ghLog, wantLine) {
 			t.Fatalf("gh invocation log missing %q; log:\n%s", wantLine, ghLog)
@@ -541,7 +541,7 @@ func TestCleanOrphanWorktrees(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !containsWholeLine(dry, "orphaned worktree "+e.slotWorktreePath(1)+" would be removed (run: factory queue clean --apply)") {
+	if !containsWholeLine(dry, "orphaned worktree "+e.slotWorktreePath(1)+" would be removed (run: factory clean --apply)") {
 		t.Fatalf("want the dry-run orphan line in clean, got:\n%s", dry)
 	}
 	if !slotDirExists(t, e, 1) {

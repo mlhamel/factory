@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# session-run.sh — run one factory queue job in a per-session Docker container
+# session-run.sh — run one queue job in a per-session Docker container
 # (issue #240 prototype).
 #
 # Mirrors internal/queue/env.go + sessionRun: per-session worktree/clone under

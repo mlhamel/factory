@@ -8,8 +8,8 @@ import (
 	"time"
 )
 
-// passUnitPrefix namespaces the transient pass units `queue spawn`
-// dispatches (issue #636): each timer tick and `queue run` never
+// passUnitPrefix namespaces the transient pass units `factory spawn`
+// dispatches (issue #636): each timer tick and `factory run` never
 // share a unit — the drainer's per-repo lock makes overlapping passes
 // safe, so they run side by side under their own names.
 func passUnitPrefix(slug string) string {
@@ -55,7 +55,7 @@ func Spawn(e *Env) (string, error) {
 		"--same-dir",
 		"--collect",
 		"--property=EnvironmentFile="+envFile,
-		self, "queue", "run")
+		self, "run")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("systemd-run failed: %w: %s", err, strings.TrimSpace(string(out)))
 	}

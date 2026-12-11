@@ -14,7 +14,9 @@ estimate and the go/no-go call.
 ## What the spike delivered
 
 - Go module `github.com/mlhamel/factory` at the repo root, code in
-  `cmd/factory/` (one binary exposing `factory queue …` — the
+  `cmd/factory/` (one binary exposing `factory queue …` — at the
+  time; #698 later promoted every verb to `factory <verb>` top
+  level, leaving `factory queue <verb>` a deprecated alias — the
   phase-5 flip folded the original dispatcher `cmd/queue/`
   into it) and `internal/queue/` (env,
   exec, gh, timefmt, status, list, embedded help). 504 lines of Go,
@@ -193,9 +195,11 @@ shell drainer stayed the production one until the last phase.
    implementations against the same fixtures and diffs their
    decisions and outputs; the timer still runs the shell.
 5. Done, phase 5 (#108): the timer unit now runs
-   `build/factory queue run`, the dispatcher is folded into
-   the single `factory` binary, and the 62 drainer cases were
-   retired from `test/shell/run.sh` (the sync/status drift cases
+   `build/factory queue run` (at the time — #698 later promoted the
+   verbs, so the timer dispatches `build/factory run`), the
+   dispatcher is folded into the single `factory` binary, and the 62
+   drainer cases were retired from `test/shell/run.sh` (the
+   sync/status drift cases
    against sync.sh/status.sh remain). `opencode/queue.sh` was
    kept as the manual fallback (deleted outright in 2026-12 once
    the Go verbs had settled), and the `make queue-*` commands

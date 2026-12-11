@@ -22,7 +22,7 @@ const defaultToolingRepo = "mlhamel/factory"
 // SetupOptions tunes Setup:
 //   - ToolingRepo replaces `mlhamel/factory` in the AGENTS.md boundary
 //     text for shops that vendor their own factory checkout.
-//   - NoInstall stops one step before `factory queue install`; the
+//   - NoInstall stops one step before `factory install`; the
 //     drainer units can be wired later with that command.
 type SetupOptions struct {
 	ToolingRepo string
@@ -53,7 +53,7 @@ const toolingBoundaryBody = "Defects of this project: file here as an agent task
 
 // Setup seeds a workspace repo with the full queue tooling: the five
 // queue labels, the agent-task issue template, the AGENTS.md tooling
-// boundary and — unless NoInstall — the same units as `factory queue
+// boundary and — unless NoInstall — the same units as `factory
 // install`. Every step is idempotent and reported as created /
 // already present / skipped so the command can be re-run.
 func Setup(e *Env, opts SetupOptions) (string, string, error) {
@@ -110,7 +110,7 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 	fmt.Fprintln(out, configLine)
 	if opts.NoInstall {
 		fmt.Fprintln(out, "units: skipped (--no-install)")
-		return out.String(), "add the drainer later with: factory queue install\n", nil
+		return out.String(), "add the drainer later with: factory install\n", nil
 	}
 	sp.Stop()
 	installOut, installHint, err := Install(e)

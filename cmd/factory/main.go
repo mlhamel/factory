@@ -16,15 +16,16 @@ import (
 const topUsage = "usage: factory {setup|queue|triage|changelog} [-h|--help]\n" +
 	"       factory setup [--tooling-repo owner/repo] [--no-install]\n" +
 	"       factory triage {issues|install} [--help]\n" +
-	"       factory queue {run|review|resume|install|status|list|logs|show|uninstall|clean|config|rollup} [--help]\n" +
-	"       factory queue respond {install|restart|status|uninstall} [--help]\n" +
-	"       factory queue sandbox prune [--help]\n" +
-	"       factory queue sandbox check [--live] [--help]\n" +
+	"       factory {run|review|resume|install|status|list|logs|show|uninstall|clean|config|rollup} [--help]\n" +
+	"       factory respond {install|restart|status|uninstall} [--help]\n" +
+	"       factory sandbox prune [--help]\n" +
+	"       factory sandbox check [--live] [--help]\n" +
 	"       factory changelog aggregate\n" +
 	"try 'factory setup --help' to seed a repo with the queue tooling\n" +
 	"try 'factory triage --help' for the weekly triage digest\n" +
-	"try 'factory queue --help' for the agent task queue drainer\n" +
-	"try 'factory changelog aggregate' to fold changelog.d/ fragments into CHANGELOG.md\n"
+	"try 'factory status --help' for the agent task queue drainer\n" +
+	"try 'factory changelog aggregate' to fold changelog.d/ fragments into CHANGELOG.md\n" +
+	"note: 'factory queue <verb>' is a deprecated alias for 'factory <verb>'\n"
 
 func dieStderr(err error) string {
 	p := theme.For(os.Stderr)
@@ -201,8 +202,12 @@ func runLogs(e *queue.Env, args []string, tag string) (string, string, int) {
 	return "", "", follow(tag+line, file, raw != "")
 }
 
+// runQueue dispatches the drainer verbs, reached from the top level
+// (`factory status`, issue #698) or through the deprecated
+// `factory queue <verb>` alias; the usage label renders the new form
+// in both modes.
 func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
-	label := self + " queue"
+	label := self
 	cmd := ""
 	if len(args) > 0 {
 		cmd = args[0]
@@ -473,7 +478,7 @@ func runReport(e *queue.Env, cmd string, args []string, tag string) (string, str
 		}
 	}
 	if flags.jsonOut && cmd != "status" {
-		return tag, dieStderr(queue.ArgError(cmd, "--json is only supported by queue status")), 1
+		return tag, dieStderr(queue.ArgError(cmd, "--json is only supported by status")), 1
 	}
 	if !flags.watch {
 		return runReportOnce(e, cmd, rest, tag, flags.jsonOut)
@@ -593,6 +598,30 @@ func parseWatchArgs(args []string) (watchFlags, []string, error) {
 	return f, rest, nil
 }
 
+// queueVerbs is the top-level queue surface (issue #698): every verb
+// the drainer answers, promoted out of the `factory queue <verb>`
+// namespace, which stays behind as a deprecated alias.
+var queueVerbs = map[string]bool{
+	"run": true, "spawn": true, "review": true, "resume": true,
+	"install": true, "status": true, "list": true, "logs": true,
+	"show": true, "uninstall": true, "clean": true, "config": true,
+	"rollup": true, "respond": true, "sandbox": true,
+}
+
+// queueAliasHint is the one-line deprecation hint the `factory queue
+// <verb>` alias emits to stderr for a dispatched verb (issue #698);
+// empty for the bare alias and for help, which stay hint-free.
+func queueAliasHint(args []string) string {
+	if len(args) == 0 || !queueVerbs[args[0]] {
+		return ""
+	}
+	verb := args[0]
+	if (verb == "respond" || verb == "sandbox") && len(args) > 1 {
+		verb += " " + args[1]
+	}
+	return fmt.Sprintf("queue: 'factory queue %s' is a deprecated alias — use 'factory %s'\n", verb, verb)
+}
+
 func Run(argv []string, self string, e *queue.Env) (string, string, int) {
 	// One palette decision per process, from the final stdout sink:
 	// the zero palette — plain bytes — whenever stdout is not a TTY or
@@ -608,7 +637,17 @@ func Run(argv []string, self string, e *queue.Env) (string, string, int) {
 	case "triage":
 		return runTriage(e, argv[1:], self)
 	case "queue":
-		return runQueue(e, argv[1:], self)
+		out, errMsg, code := runQueue(e, argv[1:], self)
+		if hint := queueAliasHint(argv[1:]); hint != "" {
+			errMsg = hint + errMsg
+		}
+		return out, errMsg, code
+	case "run", "spawn", "review", "resume", "install", "status", "list",
+		"logs", "show", "uninstall", "clean", "config", "rollup",
+		"respond", "sandbox":
+		// The verb sits at slot 0 here (the alias case strips its own
+		// "queue" token first) — pass argv through untouched (issue #698).
+		return runQueue(e, argv, self)
 	case "changelog":
 		return runChangelog(e, argv[1:], self)
 	case "-h", "--help":

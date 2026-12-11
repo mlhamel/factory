@@ -157,7 +157,7 @@ func TestStatusCountsUnknown(t *testing.T) {
 		workersLineWant +
 		respondLineWant +
 		"queue: ? ready, ? working, ? blocked\n" +
-		"queue: not running — re-run: factory queue install\n"
+		"queue: not running — re-run: factory install\n"
 	if out != want {
 		t.Fatalf("output mismatch:\nwant: %q\ngot:  %q", want, out)
 	}
@@ -672,7 +672,7 @@ func TestPassProgressLineDispatcherBusy(t *testing.T) {
 		dir := stubPath(t)
 		stubDispatcherProps(t, dir, instanceServiceName(e), propsFor("activating", 4242), false)
 		writeProc(t, "4242", "factory\x00queue\x00run\x00")
-		want := "queue: dispatcher busy since 09:57 (26 min, queue run) — timer ticks skipped until it exits (next pass at 10:25 may be skipped)"
+		want := "queue: dispatcher busy since 09:57 (26 min, factory run) — timer ticks skipped until it exits (next pass at 10:25 may be skipped)"
 		if got := passProgressLine(e, "active", instanceServiceName(e)); got != want {
 			t.Fatalf("\n got %q\nwant %q", got, want)
 		}
@@ -684,7 +684,7 @@ func TestPassProgressLineDispatcherBusy(t *testing.T) {
 		dir := stubPath(t)
 		stubDispatcherProps(t, dir, instanceServiceName(e), propsFor("activating", 4242), false)
 		writeProc(t, "4242", "factory\x00queue\x00spawn\x00--max-parallel\x002\x00")
-		want := "queue: dispatcher busy since 09:57 (26 min, queue spawn) — timer ticks skipped until it exits (next pass at 10:25 may be skipped)"
+		want := "queue: dispatcher busy since 09:57 (26 min, factory spawn) — timer ticks skipped until it exits (next pass at 10:25 may be skipped)"
 		if got := passProgressLine(e, "active", instanceServiceName(e)); got != want {
 			t.Fatalf("\n got %q\nwant %q", got, want)
 		}
@@ -696,7 +696,7 @@ func TestPassProgressLineDispatcherBusy(t *testing.T) {
 		dir := stubPath(t)
 		stubDispatcherProps(t, dir, legacyServiceName, propsFor("activating", 4242), false)
 		writeProc(t, "4242", "factory\x00queue\x00run\x00")
-		want := "queue: dispatcher busy since 09:57 (26 min, queue run) — timer ticks skipped until it exits (next pass at 10:25 may be skipped)"
+		want := "queue: dispatcher busy since 09:57 (26 min, factory run) — timer ticks skipped until it exits (next pass at 10:25 may be skipped)"
 		if got := passProgressLine(e, "active", legacyServiceName); got != want {
 			t.Fatalf("\n got %q\nwant %q", got, want)
 		}
@@ -789,8 +789,8 @@ func TestDispatcherArgv(t *testing.T) {
 		pid  string
 		want string
 	}{
-		{"legacy pass", "4242", "queue run"},
-		{"stuck spawn", "4243", "queue spawn"},
+		{"legacy pass", "4242", "factory run"},
+		{"stuck spawn", "4243", "factory spawn"},
 		{"unrecognized argv", "4244", ""},
 		{"process gone", "4245", ""},
 		{"pid zero", "0", ""},

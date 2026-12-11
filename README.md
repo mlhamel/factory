@@ -8,7 +8,7 @@ over Tailscale, Homebrew and apt packages, all pinned in `versions.env`
 — and it runs the agent task queue: the press that turns filed issues
 into reviewed pull requests, one drain pass every five
 minutes by default (the `timer_interval` knob in `factory.toml` —
-re-run `factory queue install` to apply a change).
+re-run `factory install` to apply a change).
 
 Half machine setup, half agent toolkit. The `factory` binary seeds any
 repo with the task-queue tooling and drains that repo's queue, driving
@@ -199,10 +199,10 @@ reports `created` / `already present` / `skipped`:
    tasks are filed with (an existing template is never overwritten)
 4. wires the drainer systemd user units — a timer dispatches one drain
    pass every 5 minutes by default (`timer_interval` in `factory.toml`
-   sets the cadence at install time — re-run `factory queue install`
+   sets the cadence at install time — re-run `factory install`
    to apply; each pass its own systemd-run transient, so overlapping
    ticks are safe). Pass `--no-install` to stop after the repo edits
-   and wire the units later with `factory queue install`
+   and wire the units later with `factory install`
 
 Flags: `--tooling-repo owner/repo` replaces `mlhamel/factory` in the
 boundary text (for vendored factory checkouts); `--no-install` as
@@ -222,17 +222,17 @@ above. A failed run recovers by re-running the same command.
 3. Watch and operate from the PC:
 
 ```bash
-factory queue status         # timer state, last pass, label counts
-factory queue list           # one row per working/done/blocked issue
-factory queue logs [issue]   # follow a session log, rendered; --raw = JSON
-factory queue show <issue>   # what the drainer knows about one issue
-factory queue show <issue> --tree   # its sub-issue tree: state, blockers
-factory queue run [<issue>]  # one drain pass, or one issue, right now
-factory queue clean --apply  # reap stuck claims, prune orphan worktrees
+factory status         # timer state, last pass, label counts
+factory list           # one row per working/done/blocked issue
+factory logs [issue]   # follow a session log, rendered; --raw = JSON
+factory show <issue>   # what the drainer knows about one issue
+factory show <issue> --tree   # its sub-issue tree: state, blockers
+factory run [<issue>]  # one drain pass, or one issue, right now
+factory clean --apply  # reap stuck claims, prune orphan worktrees
 ```
 
 The remaining verbs (`review`, `resume`, `uninstall` and the `respond*`
-responders) are documented in `factory queue --help` and
+responders) are documented in `factory --help` and
 [docs/queue-drainer.md](docs/queue-drainer.md). Install writes each
 instance a systemd EnvironmentFile pairing the repo with its checkout
 (`QUEUE_REPO`, `QUEUE_REPO_DIR`); the GitHub credential comes from

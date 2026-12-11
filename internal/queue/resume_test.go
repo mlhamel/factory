@@ -17,7 +17,7 @@ func resumeState(state, labels string) string {
 
 func TestResumeArgErrorsBeforePrereqs(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
-	want := "resume: expected an issue number\nusage: factory queue resume <issue-number> [MESSAGE\u2026]"
+	want := "resume: expected an issue number\nusage: factory resume <issue-number> [MESSAGE\u2026]"
 	for _, args := range [][]string{nil, {"95x"}, {"--dry-run"}} {
 		out, err := Resume(&Env{}, args)
 		if out != "" || err == nil {
@@ -451,7 +451,7 @@ func TestResumeFoldIgnoresDrainerAndBotComments(t *testing.T) {
 	writeStubData(t, data, "state-95", resumeState("open", `{"name":"needs-human"}`))
 	writeStubData(t, data, "comments-95", clarCommentsFixture(fmt.Sprintf(
 		`{"author":{"login":"mlhamel-factory-agent[bot]"},"body":%q,"createdAt":"2026-12-07T22:05:00Z"},
-{"author":{"login":"mlhamel-factory-agent[bot]"},"body":"Queue drainer reap: session gone — retry with factory queue resume 95.","createdAt":"2026-12-07T22:30:00Z"},
+{"author":{"login":"mlhamel-factory-agent[bot]"},"body":"Queue drainer reap: session gone — retry with factory resume 95.","createdAt":"2026-12-07T22:30:00Z"},
 {"author":{"login":"github-actions[bot]"},"body":"1. A — token.","createdAt":"2026-12-07T23:00:00Z"}`, clarQuestion95)))
 
 	env := &Env{Repo: "mlhamel/factory", LogDir: t.TempDir(), TokenBin: tokenPath, Labels: defaultLabels}

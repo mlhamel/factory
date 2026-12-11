@@ -72,7 +72,7 @@ and what each answers implies) where possible — #104's exact format —
 and relabels `agent-working` → `needs-human`; awaiting answers is
 blocked on a human decision, so the session stops there: no branch,
 no planning, no PR, no split until the answers land. When the answers
-come, `factory queue resume` returns the issue to the queue and folds
+come, `factory resume` returns the issue to the queue and folds
 the answered rounds in itself, at resume: the body — the source of
 truth — gains a `## Clarifications (folded from the comment thread)`
 section, every folded comment quoted with `>` so folded answers
@@ -270,7 +270,7 @@ reply to every review thread, post ONE summary comment on the PR,
 never merge. An unclear or out-of-scope request gets a
 clarification reply and a `needs-human` relabel of the closing
 issue — never a guess. Each comment is processed exactly once
-(a per-PR watermark); `factory queue review N` re-runs the
+(a per-PR watermark); `factory review N` re-runs the
 review pass on one PR by hand. Details: `docs/queue-drainer.md`
 ("Review loop").
 
@@ -285,7 +285,7 @@ a PR opens — never a plain `--force`. It labels the issue
 `needs-human` itself (or the drainer does
 it when the session fails outright); the human moves it back to
 `agent-ready` once the missing piece is supplied — with
-`factory queue resume <N> [MESSAGE…]`, which also appends the
+`factory resume <N> [MESSAGE…]`, which also appends the
 answer as a retry note to the end of the issue body
 (`docs/queue-drainer.md`, "Resume a blocked issue").
 
@@ -405,16 +405,16 @@ the flow.
 - `gh issue list --label agent-done` — PR open, awaiting review/merge
 - `gh issue list --label needs-human` — blocked
 
-Direct `factory queue status` / `factory queue list`
+Direct `factory status` / `factory list`
 across repos is a later step, once the queue
 runs on more than this repo.
 
 ## Stage 2: the drainer
 
 Built (PR `feat/queue drainer-2026-11-30`): a systemd timer on the PC
-dispatches `factory queue run` every 5 minutes — the cadence is the
+dispatches `factory run` every 5 minutes — the cadence is the
 `timer_interval` knob in `factory.toml`, read at install time (re-run
-`factory queue install` to apply). Each pass claims the
+`factory install` to apply). Each pass claims the
 oldest `agent-ready` issues into free slots (up to
 `QUEUE_MAX_PARALLEL`, default 2 — one task per slot, and `1`
 gives the old serial behavior; the pool now belongs to the drain
@@ -445,7 +445,7 @@ with no drainer change, so the no-PR check above can still label a
 split parent `needs-human`; the open parent is not re-picked and
 triage can clear the label.
 
-Every queue verdict names its target: each `factory queue <verb>`
+Every queue verdict names its target: each `factory <verb>`
 output opens with the resolved repo and checkout —
 `queue: repo <owner/repo> · dir <path/to/repo>` — computed the same
 way the state root is, from the current checkout with the repo

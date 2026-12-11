@@ -95,7 +95,7 @@ func TestListWaveRuleHUD(t *testing.T) {
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
-	want := "queue list (<or>mlhamel/factory<r>)\n" + hudWave(hudPalette, 2) + "\n"
+	want := "factory list (<or>mlhamel/factory<r>)\n" + hudWave(hudPalette, 2) + "\n"
 	if !strings.HasPrefix(out, want) {
 		t.Fatalf("list wave rule:\n got %q\nwant prefix %q", out, want)
 	}

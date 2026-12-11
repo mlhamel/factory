@@ -34,7 +34,7 @@ assumptions. Then create the plan in the task tracker:
 4. If the task prompt defines a live-estimate sidecar (queue-drainer
    sessions do), keep it current at every tracker milestone: at each
    plan-step start and finish, overwrite it with the percent done and
-   the current step. It mirrors the tracker for `factory queue status`;
+   the current step. It mirrors the tracker for `factory status`;
    the tracker items remain the source of truth.
 
 Present the plan and wait for approval when the project rules require it
