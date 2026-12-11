@@ -457,6 +457,34 @@ func writeNextPassTimer(t *testing.T, e *Env, calendar string) {
 	}
 }
 
+// TestRunningCadenceLine pins the derived cadence phrase (#679): the
+// installed timer's OnCalendar reads back as the running line, so an
+// install at interval 15 reports 15 — while anything unreadable (unit
+// missing, calendar absent or outside the *:0/N form) falls back to
+// the built-in 5-minute constant the legacy goldens expect.
+func TestRunningCadenceLine(t *testing.T) {
+	for _, c := range []struct{ calendar, want string }{
+		{"*:0/15", "queue: running (a pass every 15 minutes)"},
+		{"*:0/20", "queue: running (a pass every 20 minutes)"},
+		{"*:0/5", runningLine},
+		{"banana split", runningLine},
+	} {
+		t.Run(c.calendar, func(t *testing.T) {
+			e := &Env{Slug: "tester", UnitDir: t.TempDir()}
+			writeNextPassTimer(t, e, c.calendar)
+			if got := runningCadenceLine(e); got != c.want {
+				t.Fatalf("runningCadenceLine for %q:\n got %q\nwant %q", c.calendar, got, c.want)
+			}
+		})
+	}
+	t.Run("unit missing falls back", func(t *testing.T) {
+		e := &Env{Slug: "tester", UnitDir: t.TempDir()}
+		if got := runningCadenceLine(e); got != runningLine {
+			t.Fatalf("missing unit:\n got %q\nwant %q", got, runningLine)
+		}
+	})
+}
+
 func TestPassProgressLine(t *testing.T) {
 	oldNow := statusNow
 	t.Cleanup(func() { statusNow = oldNow })
@@ -539,6 +567,15 @@ func TestPassProgressLine(t *testing.T) {
 		got := passProgressLine(e, "active", instanceServiceName(e))
 		if got != "queue: next pass at 10:25 (in 2 min)" {
 			t.Fatalf("\n got %q\nwant %q", got, "queue: next pass at 10:25 (in 2 min)")
+		}
+	})
+
+	t.Run("quarter-hour calendar", func(t *testing.T) {
+		e := env(t)
+		writeNextPassTimer(t, e, "*:0/15")
+		got := passProgressLine(e, "active", instanceServiceName(e))
+		if got != "queue: next pass at 10:30 (in 7 min)" {
+			t.Fatalf("\n got %q\nwant %q", got, "queue: next pass at 10:30 (in 7 min)")
 		}
 	})
 

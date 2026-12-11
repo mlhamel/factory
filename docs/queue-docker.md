@@ -260,8 +260,9 @@ A session killed without its EXIT trap leaves its fence behind: the
 per-session `factory-fence-<issue>-<stamp>` docker network and the
 host-side `docker/egress-proxy.py` CONNECT proxy bound to its
 gateway. `factory queue sandbox prune` reaps orphaned fences on
-demand, and the drain pass runs the same sweep as housekeeping every
-five minutes; a `--verbose` pass traces it as
+demand, and the drain pass runs the same sweep as housekeeping on
+every pass — every five minutes at the default cadence; a
+`--verbose` pass traces it as
 `housekeeping — prune orphan sandbox fences`. The sweep is idempotent
 and safe to rerun; without a docker binary the CLI form fails loudly,
 while the housekeeping pass stays silent.

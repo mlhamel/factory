@@ -122,8 +122,11 @@ never re-migrates between repos);
 locks and worktrees are never moved (a live session may still be
 running in a legacy worktree).
 
-The timer dispatches a pass every 5 minutes (`OnCalendar=*:0/5`),
-plus one catch-up pass when it is enabled (`Persistent=true`). Each
+The timer dispatches a pass every 5 minutes by default
+(`OnCalendar=*:0/5`); the cadence is the `timer_interval` knob in
+`factory.toml`, read at install time — re-run `factory queue install`
+to apply. There is also one catch-up pass when the timer is enabled
+(`Persistent=true`). Each
 tick is the dispatcher unit (`opencode-queue@<repo>.service`) making
 one fast `factory queue spawn` call: it starts the pass under its
 own systemd-run transient
@@ -626,8 +629,9 @@ on #366.
 
 ## Signal responder
 
-The drain timer fires every five minutes, so a fresh review comment
-can sit unanswered for up to five minutes. The signal responder is an
+The drain timer fires on its configured cadence — every five minutes
+by default — so a fresh review comment can sit unanswered for up to
+a full interval. The signal responder is an
 opt-in systemd service that reacts in roughly a minute: a
 `queue respond` loop that checks the open queue PRs for three
 signals and launches the matching session the moment one lands:
@@ -1263,6 +1267,7 @@ the file and the env var:
 | `conflict_max_attempts` | `QUEUE_CONFLICT_MAX_ATTEMPTS` | `3`                    | conflict sessions one head sha may get (integer ≥ 1)                                                               |
 | `timeout_seconds`       | `QUEUE_TIMEOUT_SECONDS`       | `3600`                 | one drainer session's timeout cap (integer ≥ 1)                                                                    |
 | `egress_allow_hosts`    | `QUEUE_EGRESS_ALLOW_HOSTS`    | unset                  | additive host csv appended to the fence allow-list defaults (unset = the shipped list)                             |
+| `timer_interval`        | `QUEUE_TIMER_INTERVAL`        | `5`                    | drain-pass cadence in minutes (integer 1..30 dividing 60); install-time — re-run `factory queue install` to apply  |
 
 The file is a strict TOML subset, parsed by the drainer with zero
 dependencies: flat `key = value` lines, `#` comments, quoted strings
