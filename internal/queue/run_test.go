@@ -2214,7 +2214,10 @@ func TestPrepareLaunchDiesOnUnsupportedSandbox(t *testing.T) {
 // in) against a recording docker stub — the fork-level contract without
 // a Docker daemon. The fixture repo satisfies the script's prereqs: a
 // .git checkout, an executable gh-app-token stub that mints and
-// records, and a 0600 key file passed as GITHUB_APP_KEY_FILE.
+// records, and a 0600 key file passed as GITHUB_APP_KEY_FILE. The
+// staged layout mirrors production (#644): the script under <base>/docker/,
+// versions.env at the fixture repo root, so the script's derived default
+// image tag resolves the same relative pin.
 func dockerRealSetup(t *testing.T) (*Env, string, string, string) {
 	t.Helper()
 	pathDir := stubPath(t)
@@ -2229,12 +2232,28 @@ func dockerRealSetup(t *testing.T) (*Env, string, string, string) {
 	base := filepath.Dir(pathDir)
 	t.Setenv("STUB_DOCKER_SESSION_LOG", filepath.Join(base, "docker-stub.log"))
 
-	script := filepath.Join(base, "real-session-run.sh")
-	if wd, err := os.Getwd(); err != nil {
+	wd, err := os.Getwd()
+	if err != nil {
 		t.Fatal(err)
-	} else if data, err := os.ReadFile(filepath.Join(wd, "..", "..", "docker", "session-run.sh")); err != nil {
+	}
+	data, err := os.ReadFile(filepath.Join(wd, "..", "..", "docker", "session-run.sh"))
+	if err != nil {
 		t.Skipf("the repo docker/session-run.sh is not reachable from the test tree: %v", err)
-	} else if err := os.WriteFile(script, data, 0o755); err != nil {
+	}
+	// Mirrored stage (#644): the script under <base>/docker/ with
+	// versions.env right above it, the same relative layout production
+	// runs. The pin is a fixture sentinel, not the repo's 2.5.1 — a run
+	// line carrying factory-queue-factory:9.9.9 proves the tag was
+	// derived from THIS staged file, never by ambient coincidence.
+	script := filepath.Join(base, "docker", "real-session-run.sh")
+	if err := os.MkdirAll(filepath.Dir(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(script, data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pin := `export OPENCODE_VERSION="9.9.9"` + "\n"
+	if err := os.WriteFile(filepath.Join(base, "versions.env"), []byte(pin), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("QUEUE_DOCKER_SCRIPT", script)
@@ -2422,8 +2441,8 @@ func TestSessionRunDockerRealScriptRealRun(t *testing.T) {
 	if !strings.Contains(log, "--format json --title") {
 		t.Fatalf("the container opencode run parses --format json:\n%s", log)
 	}
-	if !strings.Contains(log, "factory-queue-factory:2.4.5") {
-		t.Fatalf("the pinned prototype image must ride the run:\n%s", log)
+	if !strings.Contains(log, "factory-queue-factory:9.9.9") {
+		t.Fatalf("the default image must derive from the staged versions.env pin (#644):\n%s", log)
 	}
 	// the minted token file and the salvage clone's leftovers: the EXIT
 	// trap must have cleared the token file, the session dir is kept
@@ -2436,6 +2455,22 @@ func TestSessionRunDockerRealScriptRealRun(t *testing.T) {
 	}
 	if _, readErr := os.ReadFile(logFile); readErr != nil {
 		t.Fatalf("the transcript must exist after the run: %v", readErr)
+	}
+}
+
+func TestSessionRunDockerRealScriptImageOverrideWins(t *testing.T) {
+	e, base, _, _ := dockerRealSetup(t)
+	t.Setenv("QUEUE_DOCKER_IMAGE", "registry.example/custom:override")
+
+	var out bytes.Buffer
+	logFile := filepath.Join(base, "logs", "issue-42-20261210-114905.log")
+	code, _, err := SessionRun(e, base, logFile, "", "the real prompt", 61, &out)
+	if err != nil || code != 0 {
+		t.Fatalf("a real run with QUEUE_DOCKER_IMAGE set exits 0, got (%d, %v)\n%s", code, err, out.String())
+	}
+	log := dockerStubLog(t)
+	if !strings.Contains(log, "registry.example/custom:override") || strings.Contains(log, "factory-queue-factory:9.9.9") {
+		t.Fatalf("QUEUE_DOCKER_IMAGE must ride the run instead of the versions.env-derived default:\n%s", log)
 	}
 }
 

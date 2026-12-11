@@ -1047,7 +1047,7 @@ they are deliberately not `factory.toml` keys.
 | `QUEUE_DOCKER_CPUS`    | `4`                                      | container `--cpus`                                                          |
 | `QUEUE_DOCKER_MEMORY`  | `8g`                                     | container `--memory`                                                        |
 | `QUEUE_DOCKER_PIDS`    | `512`                                    | container `--pids-limit`                                                    |
-| `QUEUE_DOCKER_IMAGE`   | `factory-queue-factory:2.4.5`            | image tag (build lineage in `docs/queue-docker.md`)                         |
+| `QUEUE_DOCKER_IMAGE`   | `factory-queue-factory:<opencode-pin>`   | image tag (build lineage in `docs/queue-docker.md`)                         |
 | `QUEUE_DOCKER_NETWORK` | `fence`                                  | `fence` = egress allow-list (below); `bridge`/`host` are unfenced overrides |
 | `QUEUE_DOCKER_RUNTIME` | docker: unset; gvisor: `runsc`           | runner appends `--runtime <value>`; docker mode stays flag-free             |
 
