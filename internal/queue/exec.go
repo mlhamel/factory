@@ -13,6 +13,15 @@ func runOut(name string, args ...string) (string, error) {
 	return strings.TrimRight(string(out), "\n"), err
 }
 
+// runOutRaw is runOut without the trailing-newline trim: byte-exact
+// stdout for plumbing that compares blobs whole (`git show :<path>`,
+// `git show HEAD:<path>` — a trimmed final newline would misjudge
+// content identical except for its terminator).
+func runOutRaw(name string, args ...string) ([]byte, error) {
+	return exec.Command(name, args...).Output()
+}
+
+// runOutEnv is runOut with the command's env replaced.
 func runOutEnv(env []string, name string, args ...string) (string, error) {
 	cmd := exec.Command(name, args...)
 	cmd.Env = env

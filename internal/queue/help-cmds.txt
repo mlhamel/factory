@@ -16,7 +16,11 @@
 # skipped: the five queue labels (agent-ready, agent-working,
 # agent-done, needs-human, needs-triage), the agent-task issue
 # template (.github/ISSUE_TEMPLATE/agent-task.md — an existing one is
-# never overwritten) and the `## Tooling boundary` section in
+# never overwritten), the label state machine
+# (.github/workflows/label-state.yml + opencode/bin/enforce-label-state
+# — stale copies that git can restore are refreshed, locally modified
+# or untracked ones are left untouched; setup never commits or pushes,
+# the repo owner does) and the `## Tooling boundary` section in
 # AGENTS.md (project defects go here as agent tasks; factory tooling
 # defects go to the tooling repo). Unless --no-install, it then wires
 # the drainer units exactly like `factory queue install`.
