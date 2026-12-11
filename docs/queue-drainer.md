@@ -264,84 +264,84 @@ drift and prints the re-run hint instead.
    before its first commit, skipping or stripping duplicate work
    (see `docs/agent-queue.md`, "Claim re-check").
 10. The agent sessions: one `opencode run --standalone --auto --archived`
-   per claimed issue, run concurrently, each with its own
-   detached worktree of the base branch as the working directory
-   (`QUEUE_WORKTREE_DIR`, default
-   `~/.local/share/factory/queue/<owner--repo>/worktrees/`) —
-   the main checkout never leaves the base branch. The session gets the issue body
-   plus the drainer's contract, whose first act is the clarification
-   pre-flight (see `docs/agent-queue.md`, "Clarification pre-flight"):
-   read the body and all comment threads and judge ambiguity by
-   documented criteria — unclear requirements, missing or vague
-   acceptance criteria, contradictory requirements, undefined scope,
-   missing blocking context; ask only what blocks the work, as ONE
-   `**Question for the human:**` comment (#104 format) plus an
-   `agent-working` → `needs-human` relabel and stop; fold answered
-   questions back into the body (source of truth) with ONE resolution
-   comment; clear issues pass in silence; answers revealing distinct
-   parts trigger the split rules. The fold here is the fallback for
-   issues relabeled to `agent-ready` by hand; issues returned by
-   `factory queue resume` are folded at resume time (see "Resume a
-   blocked issue" below). After the pre-flight: the split
-   check (see `docs/agent-queue.md`, "Splitting large issues"; a
-   hybrid — a work spec in the issue's own body AND a parent of step
-   sub-issues — is restructured first instead of asked about, see
-   `docs/issue-splitting.md`), then
-   the dated topic branch, plan first,
-   tests + linter, with the change review launched parallel to it and
-   the first commit held for its verdict (the drainer prompt,
-   "Review runs parallel to verification"), then, once the verdict
-   is green, the WIP is persisted immediately — a commit on the
-   dated branch, pushed — before any long-running background step
-   (the drainer prompt, "Persist WIP the moment the verdict is
-   green"), check off each acceptance criterion in the issue as
-   it is implemented and verified, PR with `Closes #N`, then ONE comment on
-   the issue carrying the PR URL and a short summary of the work —
-   per-criterion changes, main files, decisions, verification,
-   follow-ups, never the session log). After the PR is open, the
-   session runs a self-reflection pass: two lists, at most 3 bullets
-   each — what went well and what the friction was (concrete place,
-   concrete cost); a session with nothing to report says so in one
-   line. Filing is the exception, never the default: a whole session
-   files at most 2 new issues — discovery + reflection + PO review
-   combined — and only findings that clear the filing bar (the work
-   is blocked, it is a bug with a reproduction, or the human
-   explicitly asked). Everything else goes to the PR body's
-   `Observations` section, one line each stating what it is and why
-   it was not filed. A friction item that also clears the bar files
-   `gh-app-token gh issue create --repo OWNER/NAME --label needs-triage`
-   with the agent-task template, stating the friction, its cost, and
-   the improvement; search the open issues first, and an item that
-   qualifies as both a discovery and reflection counts as a
-   discovery (filed once, never double-filed). The summary comment
-   gains a reflection section with the two lists plus links to any
-   filed issues and is posted only after those issues exist — the
-   reflection never delays swapping `agent-working` for
-   `agent-done`. The same
-   wrap-up runs the PO review: the session's passed-on list (issue
-   out-of-scope items + adjacent ideas) is triaged against the worked
-   repo's own goal — its explicit `## Goal`/`Goal:` statement first,
-   else the README + AGENTS.md inference — sensible items go to the
-   PR body's `Observations` section unless they also clear the
-   filing bar and the session-wide budget still has room; only then
-   do they file `needs-triage` backlog issues, with the dropped
-   ideas and a short
-   goal-fit note recorded in the summary's PO section; it never
-   blocks the PR or the label swap (`docs/agent-queue.md`, "PO
-   review"). The list itself is persisted in the issue body as it
-   changes — a `## Passed-on features (PO queue)` section at the end
-   of the body, rewritten with the body-editing discipline — so a
-   timed-out or needs-human session leaves it behind and the resumed
-   session loads it and finishes the PO review instead of starting
-   empty (issue #279; `docs/po-review.md`). (If blocked,
-   comment what is missing, swap `agent-working` for `agent-done` at
-   PR open — never before; label `needs-human`, stop). Timeout: 1 hour
-   (`QUEUE_TIMEOUT_SECONDS`). Output goes to one log file per
-   issue under
-   `~/.local/share/factory/queue/<owner--repo>/`, and right after
-   the session ends the log is attached to the issue as an artifact
-   named `Agent session log <timestamp>` — the same timestamp as the
-   log file's name (see below).
+    per claimed issue, run concurrently, each with its own
+    detached worktree of the base branch as the working directory
+    (`QUEUE_WORKTREE_DIR`, default
+    `~/.local/share/factory/queue/<owner--repo>/worktrees/`) —
+    the main checkout never leaves the base branch. The session gets the issue body
+    plus the drainer's contract, whose first act is the clarification
+    pre-flight (see `docs/agent-queue.md`, "Clarification pre-flight"):
+    read the body and all comment threads and judge ambiguity by
+    documented criteria — unclear requirements, missing or vague
+    acceptance criteria, contradictory requirements, undefined scope,
+    missing blocking context; ask only what blocks the work, as ONE
+    `**Question for the human:**` comment (#104 format) plus an
+    `agent-working` → `needs-human` relabel and stop; fold answered
+    questions back into the body (source of truth) with ONE resolution
+    comment; clear issues pass in silence; answers revealing distinct
+    parts trigger the split rules. The fold here is the fallback for
+    issues relabeled to `agent-ready` by hand; issues returned by
+    `factory queue resume` are folded at resume time (see "Resume a
+    blocked issue" below). After the pre-flight: the split
+    check (see `docs/agent-queue.md`, "Splitting large issues"; a
+    hybrid — a work spec in the issue's own body AND a parent of step
+    sub-issues — is restructured first instead of asked about, see
+    `docs/issue-splitting.md`), then
+    the dated topic branch, plan first,
+    tests + linter, with the change review launched parallel to it and
+    the first commit held for its verdict (the drainer prompt,
+    "Review runs parallel to verification"), then, once the verdict
+    is green, the WIP is persisted immediately — a commit on the
+    dated branch, pushed — before any long-running background step
+    (the drainer prompt, "Persist WIP the moment the verdict is
+    green"), check off each acceptance criterion in the issue as
+    it is implemented and verified, PR with `Closes #N`, then ONE comment on
+    the issue carrying the PR URL and a short summary of the work —
+    per-criterion changes, main files, decisions, verification,
+    follow-ups, never the session log). After the PR is open, the
+    session runs a self-reflection pass: two lists, at most 3 bullets
+    each — what went well and what the friction was (concrete place,
+    concrete cost); a session with nothing to report says so in one
+    line. Filing is the exception, never the default: a whole session
+    files at most 2 new issues — discovery + reflection + PO review
+    combined — and only findings that clear the filing bar (the work
+    is blocked, it is a bug with a reproduction, or the human
+    explicitly asked). Everything else goes to the PR body's
+    `Observations` section, one line each stating what it is and why
+    it was not filed. A friction item that also clears the bar files
+    `gh-app-token gh issue create --repo OWNER/NAME --label needs-triage`
+    with the agent-task template, stating the friction, its cost, and
+    the improvement; search the open issues first, and an item that
+    qualifies as both a discovery and reflection counts as a
+    discovery (filed once, never double-filed). The summary comment
+    gains a reflection section with the two lists plus links to any
+    filed issues and is posted only after those issues exist — the
+    reflection never delays swapping `agent-working` for
+    `agent-done`. The same
+    wrap-up runs the PO review: the session's passed-on list (issue
+    out-of-scope items + adjacent ideas) is triaged against the worked
+    repo's own goal — its explicit `## Goal`/`Goal:` statement first,
+    else the README + AGENTS.md inference — sensible items go to the
+    PR body's `Observations` section unless they also clear the
+    filing bar and the session-wide budget still has room; only then
+    do they file `needs-triage` backlog issues, with the dropped
+    ideas and a short
+    goal-fit note recorded in the summary's PO section; it never
+    blocks the PR or the label swap (`docs/agent-queue.md`, "PO
+    review"). The list itself is persisted in the issue body as it
+    changes — a `## Passed-on features (PO queue)` section at the end
+    of the body, rewritten with the body-editing discipline — so a
+    timed-out or needs-human session leaves it behind and the resumed
+    session loads it and finishes the PO review instead of starting
+    empty (issue #279; `docs/po-review.md`). (If blocked,
+    comment what is missing, swap `agent-working` for `agent-done` at
+    PR open — never before; label `needs-human`, stop). Timeout: 1 hour
+    (`QUEUE_TIMEOUT_SECONDS`). Output goes to one log file per
+    issue under
+    `~/.local/share/factory/queue/<owner--repo>/`, and right after
+    the session ends the log is attached to the issue as an artifact
+    named `Agent session log <timestamp>` — the same timestamp as the
+    log file's name (see below).
 11. Teardown + verify, per task while its slot lock is still held. The
     open-PR check (`gh pr list`) runs first — its verdict decides the
     task's outcome; if that check itself fails (a GitHub API error), the
