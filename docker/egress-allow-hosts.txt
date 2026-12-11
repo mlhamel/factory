@@ -1,0 +1,16 @@
+# Egress fence allow-list defaults (#649): one exact lowercase hostname
+# per line — the only hosts a session container may reach through the
+# fence proxy. '#' starts a comment anywhere on a line; blank lines
+# are ignored. docker/session-run.sh loads this file before it starts
+# the proxy: a missing or host-less file aborts the run, fail-closed.
+# `factory queue config` reads it for the effective allow-list row.
+# Per-repo extras ride factory.toml egress_allow_hosts /
+# QUEUE_EGRESS_ALLOW_HOSTS — additive only, these defaults always stay
+# allowed. Per-host rationale: docs/queue-docker.md, "Egress fence".
+api.github.com
+github.com
+proxy.golang.org
+sum.golang.org
+crates.io
+index.crates.io
+static.crates.io

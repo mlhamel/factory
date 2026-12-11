@@ -18,7 +18,8 @@ const topUsage = "usage: factory {setup|queue|triage|changelog} [-h|--help]\n" +
 	"       factory triage {issues|install} [--help]\n" +
 	"       factory queue {run|review|resume|install|status|list|logs|show|uninstall|clean|config|rollup} [--help]\n" +
 	"       factory queue respond {install|restart|status|uninstall} [--help]\n" +
-	"       factory queue sandbox {prune} [--help]\n" +
+	"       factory queue sandbox prune [--help]\n" +
+	"       factory queue sandbox check [--live] [--help]\n" +
 	"       factory changelog aggregate\n" +
 	"try 'factory setup --help' to seed a repo with the queue tooling\n" +
 	"try 'factory triage --help' for the weekly triage digest\n" +
@@ -213,8 +214,8 @@ func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
 			args = append([]string{cmd}, args[2:]...)
 		}
 	}
-	if cmd == "sandbox" && len(args) > 1 && args[1] == "prune" {
-		cmd = "sandbox prune"
+	if cmd == "sandbox" && len(args) > 1 && (args[1] == "prune" || args[1] == "check") {
+		cmd = "sandbox " + args[1]
 		args = append([]string{cmd}, args[2:]...)
 	}
 	if len(args) > 1 {
@@ -378,6 +379,20 @@ func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
 		out, err := queue.PruneSandboxFences(e, rest)
 		if err != nil {
 			return tag, dieStderr(err), 1
+		}
+		return tag + out, "", 0
+	case "sandbox check":
+		live := false
+		for _, a := range rest {
+			if a == "--live" {
+				live = true
+				continue
+			}
+			return tag, dieStderr(queue.ArgError("sandbox check", fmt.Sprintf("sandbox check: unknown argument %q", a))), 1
+		}
+		out, err := queue.SandboxCheck(e, live)
+		if err != nil {
+			return tag + out, dieStderr(err), 1
 		}
 		return tag + out, "", 0
 	case "-h", "--help":

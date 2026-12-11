@@ -371,6 +371,19 @@ func claimDrainTasks(e *Env, repo string, say func(string)) ([]*drainTask, error
 	if err := sandboxValidate(e.Sandbox); err != nil {
 		return nil, err
 	}
+	// Preflight the sandbox before claiming (#646): with QUEUE_SANDBOX
+	// set, the same checks `sandbox check` runs gate the pass the way
+	// the knob validation does — a broken sandbox aborts the pass with
+	// the report logged and nothing claimed, instead of claiming into
+	// sessions that die seconds into docker setup. The report is said
+	// on both outcomes so the drain log always carries what was tested.
+	if e.Sandbox != "" {
+		report, err := SandboxCheck(e, false)
+		say(report)
+		if err != nil {
+			return nil, err
+		}
+	}
 	taker := &slotTaker{e: e, max: e.effectiveMaxParallel(), busy: map[int]bool{}}
 	var tasks []*drainTask
 	for {
@@ -887,20 +900,24 @@ func sandboxValidate(v string) error {
 }
 
 // sandboxDockerScript resolves the session-run script sandbox mode
-// executes: QUEUE_DOCKER_SCRIPT wins, else <RepoDir>/docker/session-run.sh.
-// A missing or non-executable script dies before any session runs.
-func sandboxDockerScript(e *Env) (string, error) {
-	if v := os.Getenv("QUEUE_DOCKER_SCRIPT"); v != "" {
-		info, err := os.Stat(v)
+// executes: the QUEUE_DOCKER_SCRIPT knob wins, else
+// <RepoDir>/docker/session-run.sh. A missing or non-executable script
+// dies before any session runs. sandbox passes the resolved QUEUE_SANDBOX
+// for the error message; script passes the resolved knob — sessionRunDocker
+// reads its process env, `sandbox check` backfills the knob from the
+// installed drainer EnvironmentFile first.
+func sandboxDockerScript(e *Env, sandbox, script string) (string, error) {
+	if script != "" {
+		info, err := os.Stat(script)
 		if err != nil || info.IsDir() || info.Mode()&0o111 == 0 {
-			return "", DieError{msg: fmt.Sprintf("queue: QUEUE_DOCKER_SCRIPT=%q is missing or not executable", v)}
+			return "", DieError{msg: fmt.Sprintf("queue: QUEUE_DOCKER_SCRIPT=%q is missing or not executable", script)}
 		}
-		return v, nil
+		return script, nil
 	}
 	p := filepath.Join(e.RepoDir, "docker", "session-run.sh")
 	info, err := os.Stat(p)
 	if err != nil || info.IsDir() || info.Mode()&0o111 == 0 {
-		return "", DieError{msg: fmt.Sprintf("queue: QUEUE_SANDBOX=%s requires an executable %s (override with QUEUE_DOCKER_SCRIPT)", e.Sandbox, p)}
+		return "", DieError{msg: fmt.Sprintf("queue: QUEUE_SANDBOX=%s requires an executable %s (override with QUEUE_DOCKER_SCRIPT)", sandbox, p)}
 	}
 	return p, nil
 }
@@ -943,7 +960,7 @@ func sessionRunDocker(e *Env, dir, logFile, title, prompt string, secs int, stre
 	if parts == nil {
 		return 0, sessionUsage{}, DieError{msg: fmt.Sprintf("queue: QUEUE_SANDBOX=%s requires a transcript named issue-<n>-<dashed-stamp>[-<kind>].log, got %q", e.Sandbox, base)}
 	}
-	script, err := sandboxDockerScript(e)
+	script, err := sandboxDockerScript(e, e.Sandbox, os.Getenv("QUEUE_DOCKER_SCRIPT"))
 	if err != nil {
 		return 0, sessionUsage{}, err
 	}
@@ -968,6 +985,7 @@ func sessionRunDocker(e *Env, dir, logFile, title, prompt string, secs int, stre
 		{"QUEUE_REPO", e.Repo},
 		{"QUEUE_REPO_DIR", e.RepoDir},
 		{"QUEUE_TIMEOUT_SECONDS", strconv.Itoa(secs)},
+		{"QUEUE_EGRESS_ALLOW_HOSTS", e.EgressAllowHosts},
 	} {
 		cmdEnv = overrideEnv(cmdEnv, kv[0], kv[1])
 	}

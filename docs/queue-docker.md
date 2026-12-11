@@ -220,13 +220,20 @@ fall through to an open network.
   the Ollama gateway keeps working without a proxy hop. Allow and
   deny decisions are logged to the session log file (`ALLOW`/`DENY`
   lines per host:port).
-- Allow-list, exact hosts in `EGRESS_ALLOW_HOSTS` at the top of
-  `docker/session-run.sh`: `api.github.com`, `github.com` (GitHub API
-  and git-over-HTTPS), `proxy.golang.org`, `sum.golang.org` (Go
+- Allow-list: the defaults live in the data file
+  `docker/egress-allow-hosts.txt`, next to the runner — one exact
+  host per line, `#` comments (whole-line or trailing) and blank
+  lines ignored: `api.github.com`, `github.com` (GitHub API and
+  git-over-HTTPS), `proxy.golang.org`, `sum.golang.org` (Go
   modules), `crates.io`, `index.crates.io`, `static.crates.io` (Rust
   crates). The Ollama gateway rides the `NO_PROXY` exemption, not the
-  list. Extending the list: edit the array — one exact lowercase host
-  per entry, any port — and re-run; no other wiring is needed.
+  list. Per-repo extras are additive (#649): a host csv in
+  `QUEUE_EGRESS_ALLOW_HOSTS` — the drainer derives it from the
+  `egress_allow_hosts` key in `factory.toml` (see
+  `docs/queue-drainer.md`) — is trimmed and appended to the defaults;
+  the shipped list is never reduced. Extending the defaults: edit the
+  data file, not the script. Fail-closed: the runner exits 3 rather
+  than launch with a missing or host-less allow-list file.
 - Fail-closed: if the fence network create or the proxy fails to
   start, the runner aborts with exit 3 before any container runs — no
   session is ever launched without the fence. The proxy needs
@@ -493,6 +500,10 @@ docker/session-run.sh 240 --prompt 'what is 2+2' --dry-run
 # real session
 QUEUE_TIMEOUT_SECONDS=900 docker/session-run.sh 240 \
   --prompt-file prompts/issue-240.txt
+
+# preflight: verify daemon, script, pinned images, knobs, python3
+factory queue sandbox check
+factory queue sandbox check --live   # + the egress fence probe
 ```
 
 `make sync` keeps the images at the pin, so a `OPENCODE_VERSION` bump in
@@ -511,11 +522,13 @@ image the same way `docker/build.sh` takes it. A rebuild that does not
 restore a vanished image still reports the components as drifting; the
 hard-fail route for a missing-image session lands with #646.
 
-The runner is a prototype that stands beside the drainer — it does not
-hook into `internal/queue` yet. The Go drainer would grow a
-`QUEUE_SANDBOX=docker` knob and build the same args (or
-`exec.Command("docker/session-run.sh", …)` as first cut), keeping the
-same logs/stamps/exit-code contracts documented above.
+The drainer drives the same runner through the `QUEUE_SANDBOX=docker` /
+`gvisor` knob (docs/queue-drainer.md, "Docker sandbox mode"): same
+args, same logs/stamps/exit-code contracts documented above. After a
+build — or any daemon, script or env change — `factory queue sandbox
+check [--live]` runs the prerequisite set for a real drain and prints
+the exact fix for every failed check; a pass that fails its preflight
+claims nothing.
 
 ## Go/no-go
 

@@ -498,7 +498,42 @@
 #   checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR
 #   overrides)
 # env: QUEUE_MAX_PARALLEL, QUEUE_MODEL, QUEUE_SIGNALS,
-#   QUEUE_CONFLICT_MAX_ATTEMPTS, QUEUE_TIMEOUT_SECONDS — each
-#   overrides its file key
+#   QUEUE_CONFLICT_MAX_ATTEMPTS, QUEUE_TIMEOUT_SECONDS,
+#   QUEUE_EGRESS_ALLOW_HOSTS — each overrides its file key
 # example: factory queue config
 # @cmd:config-end
+
+# @cmd:sandbox check-begin
+# usage: factory queue sandbox check [--live]
+#
+# Sandbox preflight (#646): verify the docker/gvisor sandbox
+# prerequisites before any sandboxed session runs — the docker
+# daemon, the session-run script, the session and base images at the
+# versions.env pin, the QUEUE_SANDBOX knob value, the runtime
+# registration (runsc under gvisor) and python3 for the fence egress
+# proxy. Each check prints an ok line, every failure a FAIL line
+# naming the check and the exact fix, and the exit code is non-zero
+# when anything failed. From a shell the QUEUE_SANDBOX and
+# QUEUE_DOCKER_* knobs are backfilled from the installed
+# EnvironmentFile, so the check tests what the next drain pass runs
+# under.
+# --live goes one step further and probes the real fence end to end:
+# a temp --internal network, an egress proxy bound to its gateway and
+# a trivial container whose curls must show example.com blocked at
+# the fence, api.github.com tunneled through the proxy and the
+# host.docker.internal model gateway still reachable directly.
+# A queue run with QUEUE_SANDBOX set runs the same checks (without
+# --live) before claiming: on failure the report is logged and the
+# pass stops without claiming an issue.
+# arguments: rejected — any argument other than --live is refused
+# flags: --live — also probe the fence end to end
+#   --repo owner/repo --dir path — point at another repo or
+#   checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR
+#   overrides)
+# env: QUEUE_SANDBOX, QUEUE_DOCKER_SCRIPT, QUEUE_DOCKER_IMAGE,
+#   QUEUE_DOCKER_RUNTIME (process env wins, the installed
+#   EnvironmentFile backfills the rest), OPENCODE_VERSION, QUEUE_REPO,
+#   QUEUE_REPO_DIR
+# example: factory queue sandbox check
+# example: factory queue sandbox check --live
+# @cmd:sandbox check-end

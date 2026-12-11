@@ -17,6 +17,7 @@ func pinConfigEnv(t *testing.T, dir string) {
 		"QUEUE_LOG_DIR", "QUEUE_BOT_USER", "QUEUE_REVIEW_STATE_FILE",
 		"QUEUE_MAX_PARALLEL", "QUEUE_MODEL", "QUEUE_SIGNALS",
 		"QUEUE_CONFLICT_MAX_ATTEMPTS", "QUEUE_TIMEOUT_SECONDS",
+		"QUEUE_EGRESS_ALLOW_HOSTS",
 	} {
 		t.Setenv(k, "")
 	}
@@ -74,6 +75,38 @@ func TestQueueConfigVerbPrintsEffectiveConfig(t *testing.T) {
 	}
 	assertCfgRow(t, out, "max_parallel", "4", "file")
 	assertCfgRow(t, out, "model", "p/m", "file")
+}
+
+// cmdWantDefaultEgress is the fence default list expected verbatim in
+// the queue config output (#649) — the no-op checkout's effective list.
+const cmdWantDefaultEgress = "api.github.com,github.com,proxy.golang.org,sum.golang.org,crates.io,index.crates.io,static.crates.io"
+
+func writeDockerEgressFixture(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(dir, "docker"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "docker", "egress-allow-hosts.txt"), []byte(
+		"# fence defaults (#649)\napi.github.com\ngithub.com\nproxy.golang.org\nsum.golang.org\ncrates.io\nindex.crates.io\nstatic.crates.io\n",
+	), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestQueueConfigVerbPrintsEgressAllowList(t *testing.T) {
+	dir := t.TempDir()
+	writeDockerEgressFixture(t, dir)
+	writeRepoConfig(t, dir, "egress_allow_hosts = \"host.docker.internal\"\n")
+	pinConfigEnv(t, dir)
+	t.Setenv("QUEUE_EGRESS_ALLOW_HOSTS", "registry.example.org")
+	out, errMsg, code := Run([]string{"queue", "config"}, "factory", queue.FromEnv())
+	if code != 0 || errMsg != "" {
+		t.Fatalf("want exit 0, got %d stderr %q", code, errMsg)
+	}
+	assertCfgRow(t, out, "egress_allow_hosts", "registry.example.org", "env")
+	if !strings.Contains(out, cmdWantDefaultEgress+",registry.example.org default + env\n") {
+		t.Errorf("stdout must show the effective allow-list row with env extras:\n%s", out)
+	}
 }
 
 func TestQueueConfigFlagTargetResolvesFile(t *testing.T) {
