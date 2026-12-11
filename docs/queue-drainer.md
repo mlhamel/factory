@@ -99,11 +99,29 @@ order:
    in the binary (`internal/queue/templates/agent-task.md`, kept in
    sync with `.github/ISSUE_TEMPLATE/agent-task.md`); a template
    that already exists is never clobbered.
-5. The drainer install — the exact same path as
+5. The label state machine — `.github/workflows/label-state.yml`
+   and `opencode/bin/enforce-label-state`, copied from the same
+   embedded template home. The files are repo content: setup never
+   pushes (the GitHub App token cannot write workflow files
+   anyway), the repo owner commits and pushes what setup staged.
+   The policy per file: missing → created; byte-identical to the
+   factory copy → `already present`; different but git-restorable
+   (the working-tree bytes match the index or the HEAD copy, so
+   nothing is lost) → refreshed, reported as
+   `refreshed stale … commit to apply`; different and not
+   restorable (a locally modified tracked file, an untracked
+   file, or a target whose git state cannot answer) → reported
+   as `left locally modified` / `left untracked`, left untouched.
+6. The drainer install — the exact same path as
    `factory install`, unless `--no-install`.
 
 Each step reports `created`, `already present` or `skipped`, so a
-second run changes nothing. Flags: `--tooling-repo owner/repo`
+second run changes nothing; the label state machine step instead
+reports its policy outcome (`refreshed stale`,
+`left locally modified`, `left untracked`). A repo seeded before
+the label state machine was distributed migrates by re-running
+`factory setup` — the stale tracked copies are then refreshed,
+still without anything being pushed. Flags: `--tooling-repo owner/repo`
 (selects which repo the `AGENTS.md` boundary text names; default
 `mlhamel/factory`) and `--no-install` (seed only — add the drainer
 later with `factory install`). The signal responder is

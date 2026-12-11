@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"bytes"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -13,6 +14,12 @@ import (
 
 //go:embed templates/agent-task.md
 var agentTaskTemplate []byte
+
+//go:embed templates/label-state.yml
+var labelStateWorkflow []byte
+
+//go:embed templates/enforce-label-state
+var enforceLabelStateScript []byte
 
 // defaultToolingRepo is where defects of the factory tooling itself
 // are filed; --tooling-repo overrides it in the AGENTS.md boundary
@@ -94,6 +101,11 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 		return "", "", err
 	}
 
+	stateLines, err := seedLabelStateMechanism(root)
+	if err != nil {
+		return "", "", err
+	}
+
 	configLine, err := seedRepoConfig(root)
 	if err != nil {
 		return "", "", err
@@ -107,6 +119,9 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 	fmt.Fprintln(out, labelLine)
 	fmt.Fprintln(out, agentsLine)
 	fmt.Fprintln(out, templateLine)
+	for _, line := range stateLines {
+		fmt.Fprintln(out, line)
+	}
 	fmt.Fprintln(out, configLine)
 	if opts.NoInstall {
 		fmt.Fprintln(out, "units: skipped (--no-install)")
@@ -226,4 +241,127 @@ func seedAgentTaskTemplate(root string) (string, error) {
 		return "", err
 	}
 	return "template: created .github/ISSUE_TEMPLATE/agent-task.md", nil
+}
+
+// labelStateWorkflowRel and labelStateScriptRel are the label state
+// machine's paths in the target checkout — the workflow the state
+// script needs is the one the script itself runs at.
+const (
+	labelStateWorkflowRel = ".github/workflows/label-state.yml"
+	labelStateScriptRel   = "opencode/bin/enforce-label-state"
+)
+
+// labelStateAssets are the two embedded copies of the factory
+// checkout's `.github/workflows/label-state.yml` and
+// `opencode/bin/enforce-label-state` (pinned byte-identical by tests,
+// like agent-task.md). Modes are the sources' bits: the distributed
+// script stays executable (invocable directly by path; the workflow
+// runs it through `bash`, so nothing breaks either way). The refresh
+// re-pins the mode; an `already present` file whose bits were dropped
+// is left as-is, matching the byte-identical-untouched policy.
+var labelStateAssets = []struct {
+	rel  string
+	body []byte
+	mode os.FileMode
+}{
+	{labelStateWorkflowRel, labelStateWorkflow, 0o644},
+	{labelStateScriptRel, enforceLabelStateScript, 0o755},
+}
+
+// seedLabelStateMechanism installs the queue label state machine —
+// .github/workflows/label-state.yml plus opencode/bin/enforce-label-state —
+// into the target checkout. It never touches GitHub: the files arrive as
+// repo content and the repo owner reviews, commits and pushes them
+// themselves (setup never pushes; the GitHub App token cannot write
+// workflow files, GH006). One asset at a time:
+//   - missing → created;
+//   - byte-identical to the factory copy → already present, untouched;
+//   - different but git-restorable (the working-tree bytes equal the
+//     index or the HEAD copy) → refreshed to the factory copy, reported
+//     for the owner's commit;
+//   - different and not restorable (a tracked local modification, or an
+//     untracked file) → left untouched: content that exists nowhere in
+//     git is never clobbered.
+func seedLabelStateMechanism(root string) ([]string, error) {
+	lines := make([]string, 0, len(labelStateAssets))
+	for _, asset := range labelStateAssets {
+		line, err := seedLabelStateAsset(root, asset.rel, asset.body, asset.mode)
+		if err != nil {
+			return nil, err
+		}
+		lines = append(lines, line)
+	}
+	return lines, nil
+}
+
+// seedLabelStateAsset applies the distribution policy to one file and
+// reports its outcome as a `label-state:` line.
+func seedLabelStateAsset(root, rel string, body []byte, mode os.FileMode) (string, error) {
+	path := filepath.Join(root, filepath.FromSlash(rel))
+	current, err := os.ReadFile(path)
+	switch {
+	case os.IsNotExist(err):
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return "", err
+		}
+		if err := writeFileMode(path, body, mode); err != nil {
+			return "", err
+		}
+		return "label-state: created " + rel, nil
+	case err != nil:
+		return "", err
+	case bytes.Equal(current, body):
+		return "label-state: already present (" + rel + ")", nil
+	}
+	if gitRestorable(root, rel, current) {
+		if err := writeFileMode(path, body, mode); err != nil {
+			return "", err
+		}
+		return "label-state: refreshed stale " + rel + " (git-restorable — commit to apply)", nil
+	}
+	if gitTracked(root, rel) {
+		return "label-state: left locally modified " + rel + " untouched — never clobbered", nil
+	}
+	return "label-state: left untracked " + rel + " untouched — never clobbered", nil
+}
+
+// writeFileMode writes body and pins the mode: os.WriteFile applies
+// mode only at creation, so a refreshed file would otherwise keep the
+// stale copy's bits.
+func writeFileMode(path string, body []byte, mode os.FileMode) error {
+	if err := os.WriteFile(path, body, mode); err != nil {
+		return err
+	}
+	return os.Chmod(path, mode)
+}
+
+// gitRestorable reports whether the file's current bytes can still be
+// recovered from the target checkout's git state — equal to the staged
+// (index) copy or the HEAD copy — so replacing it with the factory copy
+// loses nothing. Any git failure (not a repo, unborn HEAD, path absent
+// from it) answers false: the file is then never rewritten.
+func gitRestorable(root, rel string, current []byte) bool {
+	for _, spec := range []string{":" + rel, "HEAD:" + rel} {
+		if have, ok := gitBlob(root, spec); ok && bytes.Equal(have, current) {
+			return true
+		}
+	}
+	return false
+}
+
+// gitBlob reads one blob through `git show` byte-exactly (runOutRaw —
+// runOut trims the terminating newline these files carry).
+func gitBlob(root, spec string) ([]byte, bool) {
+	out, err := runOutRaw("git", "-C", root, "show", spec)
+	if err != nil {
+		return nil, false
+	}
+	return out, true
+}
+
+// gitTracked reports whether the path has an entry in the checkout's
+// index; a failed ls-files (no git repo) answers false.
+func gitTracked(root, rel string) bool {
+	out, err := runOut("git", "-C", root, "ls-files", "--", rel)
+	return err == nil && out != ""
 }

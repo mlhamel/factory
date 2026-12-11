@@ -197,7 +197,16 @@ reports `created` / `already present` / `skipped`:
    as an exact full line, so a re-run does not append twice
 3. seeds `.github/ISSUE_TEMPLATE/agent-task.md` — the template agent
    tasks are filed with (an existing template is never overwritten)
-4. wires the drainer systemd user units — a timer dispatches one drain
+4. distributes the queue label state machine —
+   `.github/workflows/label-state.yml`, the workflow that runs the
+   state script `opencode/bin/enforce-label-state`. A missing file
+   is created; a stale copy that git can
+   restore (the working-tree bytes match the index or the HEAD copy)
+   is refreshed — the repo owner reviews, commits and pushes it
+   themselves, `factory setup` never pushes (GitHub App tokens cannot
+   write workflow files); a locally modified or untracked file is
+   reported and left untouched, never clobbered
+5. wires the drainer systemd user units — a timer dispatches one drain
    pass every 5 minutes by default (`timer_interval` in `factory.toml`
    sets the cadence at install time — re-run `factory install`
    to apply; each pass its own systemd-run transient, so overlapping
