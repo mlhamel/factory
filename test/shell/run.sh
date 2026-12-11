@@ -553,6 +553,11 @@ stub_docker() {
 echo "docker $*" >> "$STUB_LOG"
 case "$*" in
   "info")
+    if [ -n "${STUB_DOCKER_INFO:-}" ]; then printf '%s\n' "${STUB_DOCKER_INFO}"; fi
+    exit 0
+    ;;
+  "ps -q")
+    if [ -n "${STUB_DOCKER_PS_Q:-}" ]; then printf '%s\n' "${STUB_DOCKER_PS_Q}"; fi
     exit 0
     ;;
   "ps --format {{.Names}}")
@@ -6186,6 +6191,275 @@ case_workflows_lint_versions_env() {
   finish_case
 }
 
+# --- docker/gvisor.sh --------------------------------------------------------
+
+# require_jq — guard for the gvisor daemon.json merge cases, which exercise
+# the script's jq-based conservative merge. Hosts without jq bail out as
+# skipped (rc 125) instead of failing spuriously; the create-from-scratch
+# branch deliberately avoids jq and stays runnable without it.
+require_jq() {
+  if command -v jq >/dev/null 2>&1; then
+    return 0
+  fi
+  echo "SKIP: jq not installed; the gvisor daemon.json merge cases require it"
+  return 125
+}
+
+# gvisor_fixture VER — build the fake gVisor release tarball the curl stub
+# "downloads", and surface the pins as GV_TEST_VER / GV_TEST_SHA for the
+# case to pass inline to the script (`RUNSC_VERSION=… RUNSC_SHA512=…`);
+# versions.env keeps any pre-set assignment, so the inline env wins there.
+# The payload runsc answers like the real binary (`runsc version
+# release-<ver>`); the shim is a token file. Bail out as skipped when the
+# host tar cannot emit bzip2.
+gvisor_fixture() {
+  local ver="${1:-20261207.3}"
+  local payload="${CASE_HOME}/fixture/payload"
+  GVISOR_TEST_TARBALL="${CASE_HOME}/fixture/gvisor.tar.bz2"
+  mkdir -p "${payload}"
+  cat > "${payload}/runsc" <<GVRUNSC
+#!/bin/sh
+echo "runsc version release-${ver}"
+GVRUNSC
+  chmod 0755 "${payload}/runsc"
+  printf 'runsc-shim-token\n' > "${payload}/containerd-shim-runsc-v1"
+  tar -cjf "${GVISOR_TEST_TARBALL}" -C "${payload}" \
+    runsc containerd-shim-runsc-v1 \
+    || { echo "SKIP: tar(1) cannot write bzip2; gvisor fixtures require it"; return 125; }
+  GV_TEST_VER="${ver}"
+  GV_TEST_SHA="$(sha512sum "${GVISOR_TEST_TARBALL}" | cut -d' ' -f1)"
+}
+
+# stub_gvisor_curl — a curl stub that "downloads" the case's fixture tarball:
+# writes it to the -o target like the real curl would, so the script's
+# sha512 check and tar extraction run against genuinely real bytes. The
+# fixture path is baked per case; $STUB_LOG resolves at stub runtime.
+stub_gvisor_curl() {
+  cat > "${CASE_BIN}/curl" <<GV_CURL
+#!/bin/sh
+echo "curl \$*" >> "\${STUB_LOG}"
+out=""
+prev=""
+for a in "\$@"; do
+  if [ "\${prev}" = "-o" ]; then out="\${a}"; fi
+  prev="\${a}"
+done
+if [ -n "\${out}" ]; then
+  cp "${GVISOR_TEST_TARBALL}" "\${out}"
+fi
+exit 0
+GV_CURL
+  chmod 0755 "${CASE_BIN}/curl"
+}
+
+case_gvisor_install_fresh() {
+  new_case
+  stub_docker
+  stub_systemctl
+  stub_sudo_passthrough
+  gvisor_fixture || return 125
+  stub_gvisor_curl
+  local gv_bin="${CASE_HOME}/bin" gv_json="${CASE_HOME}/etc/docker/daemon.json"
+  export GVISOR_BIN_DIR="${gv_bin}" GVISOR_DAEMON_JSON="${gv_json}"
+  # Persisted across both invocations of this case: the stub env is
+  # one-shot when passed as a command prefix, so the second run would
+  # otherwise see an empty `docker info` and never reach the fast path.
+  export STUB_DOCKER_INFO=" Runtimes: runsc runc"
+  RUNSC_VERSION="${GV_TEST_VER}" RUNSC_SHA512="${GV_TEST_SHA}" \
+    bash "${ROOT}/docker/gvisor.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "fresh install exits 0"
+  check_contains "${CASE_HOME}/out.log" \
+    "installed runsc + containerd-shim-runsc-v1 (release-${GV_TEST_VER})" \
+    "installs both binaries"
+  check_mode 755 "${gv_bin}/runsc" "runsc installed 0755"
+  check_mode 755 "${gv_bin}/containerd-shim-runsc-v1" "shim installed 0755"
+  check_contains "${gv_json}" "\"path\": \"${gv_bin}/runsc\"" \
+    "creates daemon.json with the runsc path"
+  jq -e . "${gv_json}" > /dev/null
+  check_rc 0 "$?" "created daemon.json is valid JSON"
+  check_line_order "${STUB_LOG}" "sudo install" "systemctl restart docker" \
+    "installs before restarting"
+  check_contains "${CASE_HOME}/out.log" \
+    "restarted docker to activate the runsc runtime" "restarts the daemon"
+  check_contains "${CASE_HOME}/out.log" "docker daemon now offers runsc" \
+    "probes runsc after the restart"
+  # Idempotent second run: the install is now aligned, so the fast path
+  # short-circuits — no second fetch, no second restart.
+  RUNSC_VERSION="${GV_TEST_VER}" RUNSC_SHA512="${GV_TEST_SHA}" \
+    bash "${ROOT}/docker/gvisor.sh" > "${CASE_HOME}/out2.log" 2>&1
+  check_rc 0 "$?" "second run exits 0"
+  check_contains "${CASE_HOME}/out2.log" "already aligned" \
+    "second run takes the aligned fast path"
+  check_count "${STUB_LOG}" "curl -fsSL" "" 1 "fetches the tarball only once"
+  check_count "${STUB_LOG}" "^systemctl" "" 1 \
+    "restarts the daemon only once"
+  finish_case
+}
+
+case_gvisor_aligned_fast_path() {
+  new_case
+  stub_docker
+  stub_sudo_passthrough
+  gvisor_fixture || return 125
+  local gv_bin="${CASE_HOME}/bin" gv_json="${CASE_HOME}/etc/docker/daemon.json"
+  export GVISOR_BIN_DIR="${gv_bin}" GVISOR_DAEMON_JSON="${gv_json}"
+  mkdir -p "${gv_bin}" "$(dirname "${gv_json}")"
+  install -m 0755 "${CASE_HOME}/fixture/payload/runsc" "${gv_bin}/runsc"
+  printf '{\n  "runtimes": {\n    "runsc": {\n      "path": "%s"\n    }\n  }\n}\n' \
+    "${gv_bin}/runsc" > "${gv_json}"
+  STUB_DOCKER_INFO=" Runtimes: runsc runc" \
+    RUNSC_VERSION="${GV_TEST_VER}" RUNSC_SHA512="${GV_TEST_SHA}" \
+    bash "${ROOT}/docker/gvisor.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "aligned install short-circuits"
+  check_contains "${CASE_HOME}/out.log" \
+    "already aligned: runsc release-${GV_TEST_VER}" "aligned message names the pin"
+  check_not_contains "${STUB_LOG}" "curl" "aligned install never fetches"
+  check_not_contains "${STUB_LOG}" "sudo" "aligned install never writes"
+  check_not_contains "${STUB_LOG}" "systemctl" "aligned install never restarts"
+  finish_case
+}
+
+case_gvisor_daemon_json_merge() {
+  new_case
+  require_jq || return 125
+  stub_docker
+  stub_systemctl
+  stub_sudo_passthrough
+  gvisor_fixture || return 125
+  stub_gvisor_curl
+  local gv_bin="${CASE_HOME}/bin" gv_json="${CASE_HOME}/etc/docker/daemon.json"
+  export GVISOR_BIN_DIR="${gv_bin}" GVISOR_DAEMON_JSON="${gv_json}"
+  mkdir -p "$(dirname "${gv_json}")"
+  cat > "${gv_json}" <<'JSON_EOF'
+{
+  "dns": ["10.0.0.10"],
+  "log-driver": "json-file",
+  "runtimes": {
+    "runc": {
+      "path": "/usr/sbin/runc"
+    }
+  }
+}
+JSON_EOF
+  STUB_DOCKER_INFO=" Runtimes: runsc runc" \
+    RUNSC_VERSION="${GV_TEST_VER}" RUNSC_SHA512="${GV_TEST_SHA}" \
+    bash "${ROOT}/docker/gvisor.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "merge install exits 0"
+  check_contains "${CASE_HOME}/out.log" "registered runsc runtime" \
+    "merge registers the runtime"
+  jq -e --arg path "${gv_bin}/runsc" \
+    '.runtimes.runsc.path == $path
+      and .runtimes.runc.path == "/usr/sbin/runc"
+      and .dns[0] == "10.0.0.10"
+      and .["log-driver"] == "json-file"' \
+    "${gv_json}" > /dev/null \
+    || { echo "  FAIL: merge preserves the pre-existing keys" >&2; CASE_FAILED=1; }
+  check_contains "${STUB_LOG}" "systemctl restart docker" \
+    "changed registration restarts the daemon"
+  finish_case
+}
+
+case_gvisor_sha_mismatch() {
+  new_case
+  stub_docker
+  stub_systemctl
+  stub_sudo_passthrough
+  gvisor_fixture || return 125
+  stub_gvisor_curl
+  local gv_bin="${CASE_HOME}/bin" gv_json="${CASE_HOME}/etc/docker/daemon.json"
+  export GVISOR_BIN_DIR="${gv_bin}" GVISOR_DAEMON_JSON="${gv_json}"
+  RUNSC_VERSION="${GV_TEST_VER}" \
+    RUNSC_SHA512="0000000000000000000000000000000000000000000000000000000000000000" \
+    bash "${ROOT}/docker/gvisor.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc_nonzero "${rc}" "sha512 mismatch aborts the install"
+  check_contains "${CASE_HOME}/out.log" "sha512 mismatch" "mismatch names the cause"
+  check_not_contains "${STUB_LOG}" "sudo install" "bad checksum never installs"
+  check_not_contains "${STUB_LOG}" "systemctl" "bad checksum never restarts"
+  if [ -e "${gv_json}" ]; then
+    echo "  FAIL: bad checksum never writes daemon.json" >&2
+    CASE_FAILED=1
+  fi
+  finish_case
+}
+
+case_gvisor_restart_deferred() {
+  new_case
+  require_jq || return 125
+  stub_docker
+  stub_systemctl
+  stub_sudo_passthrough
+  gvisor_fixture || return 125
+  stub_gvisor_curl
+  local gv_bin="${CASE_HOME}/bin" gv_json="${CASE_HOME}/etc/docker/daemon.json"
+  export GVISOR_BIN_DIR="${gv_bin}" GVISOR_DAEMON_JSON="${gv_json}"
+  mkdir -p "$(dirname "${gv_json}")"
+  printf '{\n  "dns": ["10.0.0.10"]\n}\n' > "${gv_json}"
+  STUB_DOCKER_PS_Q="deebee0001" \
+    RUNSC_VERSION="${GV_TEST_VER}" RUNSC_SHA512="${GV_TEST_SHA}" \
+    bash "${ROOT}/docker/gvisor.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "deferred restart still exits 0"
+  check_contains "${CASE_HOME}/out.log" \
+    "registered runsc runtime" "merge happened"
+  check_contains "${CASE_HOME}/out.log" "carries running containers" \
+    "running containers block the restart"
+  check_contains "${CASE_HOME}/out.log" "FORCE_GVISOR_RESTART" \
+    "the deferral names the override"
+  check_not_contains "${STUB_LOG}" "systemctl" "no restart while draining"
+  finish_case
+}
+
+case_gvisor_restart_forced() {
+  new_case
+  require_jq || return 125
+  stub_docker
+  stub_systemctl
+  stub_sudo_passthrough
+  gvisor_fixture || return 125
+  stub_gvisor_curl
+  local gv_bin="${CASE_HOME}/bin" gv_json="${CASE_HOME}/etc/docker/daemon.json"
+  export GVISOR_BIN_DIR="${gv_bin}" GVISOR_DAEMON_JSON="${gv_json}"
+  mkdir -p "$(dirname "${gv_json}")"
+  printf '{\n  "dns": ["10.0.0.10"]\n}\n' > "${gv_json}"
+  STUB_DOCKER_INFO=" Runtimes: runsc runc" \
+    FORCE_GVISOR_RESTART=1 \
+    RUNSC_VERSION="${GV_TEST_VER}" RUNSC_SHA512="${GV_TEST_SHA}" \
+    bash "${ROOT}/docker/gvisor.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "forced restart exits 0"
+  check_contains "${CASE_HOME}/out.log" "restarted docker" \
+    "the override restarts the daemon"
+  check_contains "${STUB_LOG}" "systemctl restart docker" "restart recorded"
+  finish_case
+}
+
+case_gvisor_daemon_json_invalid() {
+  new_case
+  require_jq || return 125
+  stub_docker
+  stub_systemctl
+  stub_sudo_passthrough
+  gvisor_fixture || return 125
+  stub_gvisor_curl
+  local gv_bin="${CASE_HOME}/bin" gv_json="${CASE_HOME}/etc/docker/daemon.json"
+  export GVISOR_BIN_DIR="${gv_bin}" GVISOR_DAEMON_JSON="${gv_json}"
+  mkdir -p "$(dirname "${gv_json}")"
+  printf '{ "runtimes": ' > "${gv_json}"
+  RUNSC_VERSION="${GV_TEST_VER}" RUNSC_SHA512="${GV_TEST_SHA}" \
+    bash "${ROOT}/docker/gvisor.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc_nonzero "${rc}" "corrupt daemon.json aborts the install"
+  check_contains "${CASE_HOME}/out.log" "is not valid JSON" \
+    "the error names the corrupt config"
+  check_not_contains "${STUB_LOG}" "sudo tee" "corrupt config is never overwritten"
+  check_not_contains "${STUB_LOG}" "systemctl" "corrupt config never restarts"
+  finish_case
+}
+
 run_case "workflows-lint-clean" case_workflows_lint_clean
 run_case "workflows-lint-findings" case_workflows_lint_findings
 run_case "workflows-lint-vacuous" case_workflows_lint_vacuous
@@ -6198,6 +6472,13 @@ run_case "workflows-lint-download-cache" case_workflows_lint_download_cache
 run_case "workflows-lint-checksum-mismatch" \
   case_workflows_lint_checksum_mismatch
 run_case "workflows-lint-versions-env" case_workflows_lint_versions_env
+run_case "gvisor-install-fresh" case_gvisor_install_fresh
+run_case "gvisor-aligned-fast-path" case_gvisor_aligned_fast_path
+run_case "gvisor-daemon-json-merge" case_gvisor_daemon_json_merge
+run_case "gvisor-sha-mismatch" case_gvisor_sha_mismatch
+run_case "gvisor-restart-deferred" case_gvisor_restart_deferred
+run_case "gvisor-restart-forced" case_gvisor_restart_forced
+run_case "gvisor-daemon-json-invalid" case_gvisor_daemon_json_invalid
 
 echo "shell tests: ${PASS_COUNT} passed, ${FAIL_COUNT} failed, ${SKIP_COUNT} skipped"
 if [ "${FAIL_COUNT}" -gt 0 ]; then
