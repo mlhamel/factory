@@ -58,7 +58,7 @@ export FILES
         setup sync status opencode-install ollama director \
         go-install \
         changelog \
-        oh-fix oc-tokens apt-sources apt-install apt-generate gvisor-install
+        oh-fix oc-tokens apt-sources apt-install apt-generate gvisor-install gvisor-status
 
 # The "factory" sign: cosmetic header shown before every user-facing
 # command (banner.sh at the repo root). It renders only on an interactive
@@ -306,6 +306,9 @@ apt-sources: ## configure the third-party apt sources (sudo; apt/sources.sh)
 
 gvisor-install: ## provision the gVisor (runsc) runtime (sudo; docker/gvisor.sh)
 	sudo docker/gvisor.sh
+
+gvisor-status: ## gVisor sandbox status board, report-only, no sudo (docker/gvisor.sh status)
+	./docker/gvisor.sh status
 
 apt-install: ## install the packages listed in apt/Aptfile (sudo)
 	sudo apt/install.sh
