@@ -456,6 +456,10 @@ docker/session-run.sh 240 --prompt 'what is 2+2' --dry-run
 # real session
 QUEUE_TIMEOUT_SECONDS=900 docker/session-run.sh 240 \
   --prompt-file prompts/issue-240.txt
+
+# preflight: verify daemon, script, pinned images, knobs, python3
+factory queue sandbox check
+factory queue sandbox check --live   # + the egress fence probe
 ```
 
 `make sync` keeps the images at the pin, so a `OPENCODE_VERSION` bump in
@@ -474,11 +478,13 @@ image the same way `docker/build.sh` takes it. A rebuild that does not
 restore a vanished image still reports the components as drifting; the
 hard-fail route for a missing-image session lands with #646.
 
-The runner is a prototype that stands beside the drainer — it does not
-hook into `internal/queue` yet. The Go drainer would grow a
-`QUEUE_SANDBOX=docker` knob and build the same args (or
-`exec.Command("docker/session-run.sh", …)` as first cut), keeping the
-same logs/stamps/exit-code contracts documented above.
+The drainer drives the same runner through the `QUEUE_SANDBOX=docker` /
+`gvisor` knob (docs/queue-drainer.md, "Docker sandbox mode"): same
+args, same logs/stamps/exit-code contracts documented above. After a
+build — or any daemon, script or env change — `factory queue sandbox
+check [--live]` runs the prerequisite set for a real drain and prints
+the exact fix for every failed check; a pass that fails its preflight
+claims nothing.
 
 ## Go/no-go
 

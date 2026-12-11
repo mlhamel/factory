@@ -38,6 +38,7 @@ var dispatchedVerbs = map[string]bool{
 	"respond restart":   true,
 	"respond status":    true,
 	"respond uninstall": true,
+	"sandbox check":     true,
 }
 
 func commandSection(cmd string) []string {
