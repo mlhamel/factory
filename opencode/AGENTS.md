@@ -93,6 +93,16 @@ already codified in `.prettierrc` and reflowed by prettier on purpose:
 `CHANGELOG.md` (`proseWrap: always`, `printWidth: 80`) and the
 changelog-fragment reflow (see "Changelog fragments" below).
 
+`make lint` also runs `opencode/bin/lint-blockquotes` (issue #663),
+which fails any markdown file where a prose wrap left a continuation
+line starting with `>`: that shape parses as a blockquote,
+`prettier --check` passes it and `--write` reflows the tail of the
+clause into the quote. Wrap so a word leads every continuation line —
+spell comparators out ("at least 5 points"), never break a line right
+before a leading `>` or `>=` — and stand a deliberate blockquote on
+its own line after a blank one. Indented code (>= 4 spaces) and
+fenced code are exempt.
+
 ## Changelog fragments
 
 Every change to this repo adds one changelog fragment; CHANGELOG.md itself

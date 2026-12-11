@@ -51,6 +51,7 @@ jobs:
       - run: go vet ./...
       - run: opencode/bin/lint-renames .
       - run: opencode/bin/lint-stubs .
+      - run: opencode/bin/lint-blockquotes .
       - run: go test ./...
 
   # Race-detector gate (issue #490): the full `go test -race ./...` as its
