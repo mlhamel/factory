@@ -1,0 +1,51 @@
+name: debug-prek
+
+# Throwaway diagnostic workflow: runs the exact prek hook suite and commits
+# its output back to this branch (_diag-*.out files) so the CI-fix session can
+# read it via the API (actions logs are unreachable from that environment).
+# Skips when the pushing commit is itself a diagnostic commit to avoid a loop.
+
+on:
+  push:
+    branches:
+      - "throwaway/prek-diag-*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  debug:
+    runs-on: ubuntu-latest
+    if: ${{ !startsWith(github.event.head_commit.message, 'diag:') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: run prek (exact CI suite)
+        run: |
+          set +e
+          python -m pip install --user prek > _diag-install.txt 2>&1
+          prek --version >> _diag-install.txt 2>&1
+          prek run --color=never --all-files > _diag-prek.out 2>&1
+          echo "PREK_EXIT=$?" >> _diag-prek.out
+          git diff --stat > _diag-diffstat.out 2>&1
+          git diff > _diag-prek-fixes.diff 2>&1
+          git status --porcelain > _diag-status.out 2>&1
+      - name: markdownlint directly (hook rev v0.22.1)
+        run: |
+          set +e
+          npx -y markdownlint-cli2@0.22.1 "**/*.md" "!opencode/node_modules/**" "!.opencode/**" > _diag-mdl.out 2>&1
+          echo "MDL_EXIT=$?" >> _diag-mdl.out
+      - name: prettier directly (hook rev v3.10.2)
+        run: |
+          set +e
+          npx -y prettier@3.10.2 --check "README.md" "changelog.d/2026-12-11-c6c83ac.md" "docs/agent-queue.md" "docs/queue-docker.md" "docs/queue-drainer.md" > _diag-pret.out 2>&1
+          echo "PRET_EXIT=$?" >> _diag-pret.out
+      - name: publish diagnostics to branch
+        run: |
+          set +e
+          git config user.name "prek-diag"
+          git config user.email "noreply@users.noreply.github.com"
+          git add -f _diag-prek.out _diag-prek-fixes.diff _diag-mdl.out _diag-pret.out _diag-diffstat.out _diag-status.out _diag-install.txt 2>&1 || true
+          git commit -m "diag: prek/mardownlint/prettier diagnostics" --no-verify 2>&1 || true
+          git push 2>&1
+          echo "PUSHED $?"
