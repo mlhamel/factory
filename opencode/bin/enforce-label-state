@@ -1,0 +1,163 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# enforce-label-state — apply the queue label state machine to one event
+# (issue #678). Invoked by the handoff workflow .github/workflows/label-state.yml
+# on every label change, close and reopen of an issue or PR: at most one queue
+# state label (needs-triage, agent-ready, agent-working, agent-done,
+# needs-human) at a time, the last one set wins; closed keeps agent-done as
+# provenance; reopened goes back to needs-triage.
+#
+# The factory App token cannot push workflow files (GH006 — see #575 and the
+# #536 changelog handoff), so this script is the pushable half of the change;
+# the workflow wiring it lands by hand from a real clone.
+#
+# Inputs come only from the environment — the workflow copies the event
+# context into step-level env vars, so untrusted event data is never
+# interpolated into the run step itself:
+#   LS_EVENT_ACTION    labeled | closed | reopened (anything else is a no-op)
+#   LS_LABEL           the label name (labeled events only)
+#   LS_NUMBER          issue or PR number
+#   GITHUB_REPOSITORY  owner/name
+#   GH_TOKEN           credential for gh (the workflow passes github.token)
+# Removals are issued blind and tolerate HTTP 404: the workflow must never
+# fail on a label that is already gone, and one run fetches nothing and
+# applies every removal at once — no event chaining. Rule recap (issue #678,
+# decisions 1–3):
+#   - setting a state label removes the other four (last set wins);
+#   - needs-human keeps agent-working (decision 1): the blocked-session flag
+#     must not hide the still-running claim (#636's drainer clears it);
+#   - closed: strip the active states, keep agent-done;
+#   - reopened: needs-triage is set and wins (decision 2), so every other
+#     state label goes. The body's reopen row names only agent-done because
+#     a close through this machine already stripped the actives — but a
+#     drifted issue (e.g. #664, closed carrying needs-human + agent-done)
+#     brings survivors into the reopen, and normalizing them here is the
+#     no-second-event fix the issue's acceptance asks for;
+#   - labels only — no Projects v2 sync, GITHUB_TOKEN cannot write it
+#     (decision 3). PR numbers are included: PRs carry the state labels too
+#     (issue's pull_request: labeled requirement), and the same three
+#     actions are mirrored there.
+#
+# Known v1 gap: the machine is state-blind — a labeled event landing on an
+# already-closed issue or merged PR still moves its labels, so a
+# close-then-relabel reopens the #537/#288/#362 hygiene class until state
+# awareness ships (the workflow would pass the event's object state as env).
+
+usage() {
+  echo "usage: enforce-label-state" >&2
+  echo "  inputs are env-only: LS_EVENT_ACTION LS_LABEL LS_NUMBER GITHUB_REPOSITORY GH_TOKEN" >&2
+}
+
+case $# in
+  0) ;;
+  *) usage; exit 2 ;;
+esac
+
+repository="${GITHUB_REPOSITORY:?enforce-label-state: GITHUB_REPOSITORY is required}"
+number="${LS_NUMBER:?enforce-label-state: LS_NUMBER is required}"
+action="${LS_EVENT_ACTION:-}"
+label="${LS_LABEL:-}"
+
+case "$number" in
+  '' | *[!0-9]*)
+    echo "enforce-label-state: LS_NUMBER must be a number, got '$number'" >&2
+    exit 2
+    ;;
+esac
+
+STATE_LABELS=(needs-triage agent-ready agent-working agent-done needs-human)
+
+# keep = state labels this event must leave alone; add = state labels to set.
+# The removal list is STATE_LABELS minus keep, computed below.
+keep=()
+add=()
+case "$action" in
+  labeled)
+    case "$label" in
+      needs-triage | agent-ready | agent-working | agent-done)
+        keep=("$label")
+        ;;
+      needs-human)
+        # decision 1: keep the running claim visible beside the flag
+        keep=(needs-human agent-working)
+        ;;
+      *)
+        # not a state label: the machine is untouched
+        echo "label-state: $repository#$number labeled '$label' is not a state label — nothing to do"
+        exit 0
+        ;;
+    esac
+    ;;
+  closed)
+    # closed carries agent-done as provenance, the active states go
+    keep=(agent-done)
+    ;;
+  reopened)
+    # decision 2: a reopened issue is undecided again until the human
+    # triages it, so needs-triage goes back on — and the invariant makes it
+    # the last one set. The body's reopen row names only agent-done because
+    # a close through this machine already stripped the actives, but a
+    # drifted issue (#664 closed carrying needs-human + agent-done) brings
+    # survivors into the reopen; evicting all of them is strictly more than
+    # the row and a no-op (404) wherever the row's assumption holds.
+    keep=(needs-triage)
+    add=(needs-triage)
+    ;;
+  *)
+    # unlabeled and any event not in the workflow's types list: no-op
+    echo "label-state: $repository#$number action '$action' is not state-changing — nothing to do"
+    exit 0
+    ;;
+esac
+
+remove=()
+for s in "${STATE_LABELS[@]}"; do
+  drop=1
+  for k in "${keep[@]}"; do
+    if [ "$s" = "$k" ]; then
+      drop=0
+      break
+    fi
+  done
+  if [ "$drop" -eq 1 ]; then
+    remove+=("$s")
+  fi
+done
+
+# The names flow into API URLs; anything outside the known charset is a
+# misconfiguration, not a label name worth a request.
+for l in "${remove[@]}" "${add[@]}"; do
+  case "$l" in
+    '' | *[!a-z-]*)
+      echo "enforce-label-state: refusing malformed label name '$l'" >&2
+      exit 2
+      ;;
+  esac
+done
+
+echo "label-state: $repository#$number action=$action label=$label remove=[${remove[*]:-}] add=[${add[*]:-}]"
+for l in "${remove[@]}"; do
+  if out="$(gh api -X DELETE "repos/$repository/issues/$number/labels/$l" 2>&1)"; then
+    echo "removed $l"
+  elif grep -q 'HTTP 404' <<<"$out"; then
+    echo "not set: $l (nothing to remove)"
+  else
+    printf '%s\n' "$out" >&2
+    echo "label-state: removing '$l' from $repository#$number failed" >&2
+    exit 1
+  fi
+done
+
+for l in "${add[@]}"; do
+  if out="$(gh api -X POST "repos/$repository/issues/$number/labels" -f "labels[]=$l" 2>&1)"; then
+    echo "set $l"
+  elif grep -q 'HTTP 422' <<<"$out"; then
+    printf '%s\n' "$out" >&2
+    echo "already set: $l"
+  else
+    printf '%s\n' "$out" >&2
+    echo "label-state: adding '$l' to $repository#$number failed" >&2
+    exit 1
+  fi
+done
