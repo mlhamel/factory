@@ -104,9 +104,9 @@ of a sub-issue:
    file, and write back with
    `gh-app-token gh issue edit N --body-file <file>` — never `--body`
    with command substitution — touching only the mapped box lines. The
-   respond watcher then reads these ref groups: a parent box flips to
-   checked only when every issue referenced in its ref group is
-   closed.
+   respond watcher (#633, the flip half) then reads these ref groups: a
+   parent box flips to checked only when every issue referenced in its
+   ref group is closed.
 7. **Verify the parent shows the children before finishing.** With the
    connector, the parent state must read `has_children: true`; with
    REST, re-read the parent —
