@@ -62,6 +62,9 @@ memory="${QUEUE_DOCKER_MEMORY:-8g}"
 pids="${QUEUE_DOCKER_PIDS:-512}"
 image="${image:-${QUEUE_DOCKER_IMAGE:-factory-queue-factory:2.4.5}}"
 netmode="${netmode:-${QUEUE_DOCKER_NETWORK:-fence}}"
+# QUEUE_DOCKER_RUNTIME (#597): optional docker --runtime passthrough.
+# Unset keeps the daemon default; a set value rides the run line.
+runtime="${QUEUE_DOCKER_RUNTIME:-}"
 case "$netmode" in
   fence|bridge|host) ;;
   *) echo "unsupported network mode: $netmode (fence|bridge|host)" >&2; exit 2 ;;
@@ -287,6 +290,9 @@ if [ "$netmode" = fence ]; then
   docker_args+=(-e "no_proxy=host.docker.internal,localhost,127.0.0.1")
 elif [ "$netmode" = bridge ]; then
   docker_args+=(--add-host host.docker.internal:host-gateway)
+fi
+if [ -n "$runtime" ]; then
+  docker_args+=(--runtime "$runtime")
 fi
 
 echo "queue-docker: container factory-queue-$issue-$stamp ($cpus cpus, $memory, net=$run_network)"

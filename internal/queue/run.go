@@ -869,15 +869,16 @@ func extractSessionUsage(transcriptPath string) sessionUsage {
 var queueLogFileRe = regexp.MustCompile(`^issue-(\d+)-(\d{8}-\d{6})(?:-\w+)?\.log$`)
 
 // sandboxValidate accepts the QUEUE_SANDBOX knob values. Empty keeps the
-// host opencode path identical to the pre-knob behavior; "docker" routes
-// sessions through docker/session-run.sh. An unknown value dies at
-// entry so a typo cannot silently fall back to the host path.
+// host opencode path identical to the pre-knob behavior; "docker" and
+// "gvisor" route sessions through docker/session-run.sh (gvisor asks the
+// script for the runsc runtime, see sessionRunDocker). An unknown value
+// dies at entry so a typo cannot silently fall back to the host path.
 func sandboxValidate(v string) error {
 	switch v {
-	case "", "docker":
+	case "", "docker", "gvisor":
 		return nil
 	default:
-		return DieError{msg: fmt.Sprintf("queue: QUEUE_SANDBOX=%q is not supported (want empty or \"docker\")", v)}
+		return DieError{msg: fmt.Sprintf("queue: QUEUE_SANDBOX=%q is not supported (want empty, \"docker\" or \"gvisor\")", v)}
 	}
 }
 
@@ -895,7 +896,7 @@ func sandboxDockerScript(e *Env) (string, error) {
 	p := filepath.Join(e.RepoDir, "docker", "session-run.sh")
 	info, err := os.Stat(p)
 	if err != nil || info.IsDir() || info.Mode()&0o111 == 0 {
-		return "", DieError{msg: fmt.Sprintf("queue: QUEUE_SANDBOX=docker requires an executable %s (override with QUEUE_DOCKER_SCRIPT)", p)}
+		return "", DieError{msg: fmt.Sprintf("queue: QUEUE_SANDBOX=%s requires an executable %s (override with QUEUE_DOCKER_SCRIPT)", e.Sandbox, p)}
 	}
 	return p, nil
 }
@@ -914,12 +915,17 @@ func overrideEnv(env []string, key, val string) []string {
 	return append(out, key+"="+val)
 }
 
-// sessionRunDocker is the QUEUE_SANDBOX=docker fork of SessionRun: the
-// session runs through docker/session-run.sh, which binds the container
-// transcript at exactly logFile — the drain stamp and the log basename
+// sessionRunDocker is the QUEUE_SANDBOX=docker|gvisor fork of
+// SessionRun: the session runs through docker/session-run.sh, which binds the
+// container transcript at exactly logFile — the drain stamp and the log basename
 // are handed over via QUEUE_DOCKER_STAMP and QUEUE_DOCKER_LOG_NAME — so
 // the review loop, extractSessionUsage and uploadSessionLog see the same
-// artifact the host path writes. The prompt travels by --prompt-file
+// artifact the host path writes. Under QUEUE_SANDBOX=gvisor the Go side
+// injects QUEUE_DOCKER_RUNTIME=runsc as the default (an explicit
+// QUEUE_DOCKER_RUNTIME wins): docker runs the same hardened profile on the
+// gVisor Sentry instead of runc, and a daemon that has not registered the
+// runsc runtime rejects the run before any container exists. The prompt
+// travels by --prompt-file
 // argv from a 0600 temp file removed after the run, never inline text
 // that would print into process lists. Exit codes match the host
 // contract: the container `timeout` fires first and the script relays
@@ -931,7 +937,7 @@ func sessionRunDocker(e *Env, dir, logFile, title, prompt string, secs int, stre
 	base := filepath.Base(logFile)
 	parts := queueLogFileRe.FindStringSubmatch(base)
 	if parts == nil {
-		return 0, sessionUsage{}, DieError{msg: fmt.Sprintf("queue: QUEUE_SANDBOX=docker requires a transcript named issue-<n>-<dashed-stamp>[-<kind>].log, got %q", base)}
+		return 0, sessionUsage{}, DieError{msg: fmt.Sprintf("queue: QUEUE_SANDBOX=%s requires a transcript named issue-<n>-<dashed-stamp>[-<kind>].log, got %q", e.Sandbox, base)}
 	}
 	script, err := sandboxDockerScript(e)
 	if err != nil {
@@ -960,6 +966,17 @@ func sessionRunDocker(e *Env, dir, logFile, title, prompt string, secs int, stre
 		{"QUEUE_TIMEOUT_SECONDS", strconv.Itoa(secs)},
 	} {
 		cmdEnv = overrideEnv(cmdEnv, kv[0], kv[1])
+	}
+	// QUEUE_SANDBOX=gvisor asks docker for the runsc runtime. Only the
+	// default is injected — an explicit QUEUE_DOCKER_RUNTIME passes
+	// through untouched (LookupEnv so an explicit QUEUE_DOCKER_RUNTIME=
+	// is honored as set-empty, not filled with the default), and docker
+	// mode stays flag-free so the daemon default runc behavior is
+	// unchanged.
+	if e.Sandbox == "gvisor" {
+		if _, set := os.LookupEnv("QUEUE_DOCKER_RUNTIME"); !set {
+			cmdEnv = overrideEnv(cmdEnv, "QUEUE_DOCKER_RUNTIME", "runsc")
+		}
 	}
 	// Same model-name resolution the host path applies before "-m":
 	// the cloud config-content env does NOT propagate — the container
@@ -1022,7 +1039,7 @@ func SessionRun(e *Env, dir, logFile, title, prompt string, secs int, stream io.
 	if err := sandboxValidate(e.Sandbox); err != nil {
 		return 0, sessionUsage{}, err
 	}
-	if e.Sandbox == "docker" {
+	if e.Sandbox == "docker" || e.Sandbox == "gvisor" {
 		return sessionRunDocker(e, dir, logFile, title, prompt, secs, stream)
 	}
 	if err := ensureOpenCodeDirs(e); err != nil {

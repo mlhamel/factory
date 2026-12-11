@@ -4629,6 +4629,37 @@ case_docker_session_run_drainer_knobs_dryrun() {
   finish_case
 }
 
+# --- docker/session-run.sh: QUEUE_DOCKER_RUNTIME passthrough (#597) -------
+# gVisor mode (#597) names this runsc; the knob itself is generic — unset
+# keeps the docker daemon default with no --runtime flag on the run line.
+
+case_docker_session_run_runtime_passthrough() {
+  require_python3 || return 0
+  new_case
+  local repo rc
+  stub_docker
+  repo="${CASE_HOME}/repo"
+  session_run_fix_repo "${repo}"
+  session_run_env "${repo}"
+  export QUEUE_DOCKER_RUNTIME="runsc"
+  export QUEUE_DOCKER_STAMP="20261210-114905"
+  rc=0
+  bash "${ROOT}/docker/session-run.sh" 597 --prompt "hello" --dry-run \
+    > "${CASE_HOME}/gvisor.out" 2> "${CASE_HOME}/gvisor.err" || rc=$?
+  check_rc 0 "${rc}" "dry-run with QUEUE_DOCKER_RUNTIME=runsc exits 0"
+  check_contains "${CASE_HOME}/gvisor.out" '--runtime runsc' \
+    "the runtime knob rides the run line as --runtime runsc"
+  unset QUEUE_DOCKER_RUNTIME
+  export QUEUE_DOCKER_STAMP="20261210-114906"
+  rc=0
+  bash "${ROOT}/docker/session-run.sh" 597 --prompt "hello" --dry-run \
+    > "${CASE_HOME}/default.out" 2> "${CASE_HOME}/default.err" || rc=$?
+  check_rc 0 "${rc}" "dry-run without the runtime knob exits 0"
+  check_not_contains "${CASE_HOME}/default.out" '--runtime' \
+    "an unset QUEUE_DOCKER_RUNTIME stays flag-free (daemon default)"
+  finish_case
+}
+
 case_docker_session_run_prompt_file_real() {
   require_python3 || return 0
   new_case
@@ -5471,6 +5502,7 @@ run_case "docker-session-run-fence-dryrun-args" case_docker_session_run_fence_dr
 run_case "docker-session-run-fence-create-fails" case_docker_session_run_fence_create_fails
 run_case "docker-session-run-fence-proxy-dead" case_docker_session_run_fence_proxy_dead
 run_case "docker-session-run-bridge-override-unfenced" case_docker_session_run_bridge_override_unfenced
+run_case "docker-session-run-runtime-passthrough" case_docker_session_run_runtime_passthrough
 run_case "egress-proxy-deny-default" case_docker_egress_proxy_deny_default
 run_case "egress-proxy-allow-tunnel" case_docker_egress_proxy_allow_tunnel
 

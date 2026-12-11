@@ -1890,6 +1890,7 @@ echo "env repo=${QUEUE_REPO-}"
 echo "env repodir=${QUEUE_REPO_DIR-}"
 echo "env secs=${QUEUE_TIMEOUT_SECONDS-}"
 echo "env model=${QUEUE_MODEL-}"
+echo "env runtime=${QUEUE_DOCKER_RUNTIME-}"
 } >> "$STUB_DOCKER_SESSION_LOG"
 sleep "${STUB_DOCKER_SLEEP:-0}"
 exit "${STUB_DOCKER_EXIT:-0}"`
@@ -2457,5 +2458,123 @@ func TestSessionRunDockerRealScriptRelaysContainerExit(t *testing.T) {
 	ents, _ := os.ReadDir(runDir)
 	if len(ents) != 0 {
 		t.Fatalf("the EXIT trap must clear the token file even on failure, xdg-run holds %v", ents)
+	}
+}
+
+// --- gvisor sandbox mode (QUEUE_SANDBOX=gvisor, #597) ----------------------
+//
+// gvisor rides the docker fork — same script, same naming/exit contracts —
+// and adds a QUEUE_DOCKER_RUNTIME=runsc default: the script relays it to
+// docker as --runtime runsc, and an explicit QUEUE_DOCKER_RUNTIME wins.
+
+func TestSessionRunGvisorInjectsRunscRuntimeDefault(t *testing.T) {
+	stubPath(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	pinXdgEmpty(t)
+	t.Setenv("STUB_DOCKER_SESSION_LOG", filepath.Join(home, "stub.log"))
+	t.Setenv("QUEUE_DOCKER_SCRIPT", dockerStubScript(t, home))
+
+	e := dockerEnv(t, home)
+	e.Sandbox = "gvisor"
+	code, _, err := SessionRun(e, home, filepath.Join(home, "issue-42-20261210-114905.log"), "", "hi", 61, nil)
+	if err != nil || code != 0 {
+		t.Fatalf("the gvisor sandbox must fork the same docker script, got (%d, %v)", code, err)
+	}
+	log := dockerStubLog(t)
+	if !strings.Contains(log, "env runtime=runsc\n") {
+		t.Fatalf("gvisor mode must inject the runsc runtime default, stub log:\n%s", log)
+	}
+}
+
+func TestSessionRunGvisorHonorsExplicitRuntime(t *testing.T) {
+	stubPath(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	pinXdgEmpty(t)
+	t.Setenv("STUB_DOCKER_SESSION_LOG", filepath.Join(home, "stub.log"))
+	t.Setenv("QUEUE_DOCKER_SCRIPT", dockerStubScript(t, home))
+	t.Setenv("QUEUE_DOCKER_RUNTIME", "runsc-pinned")
+
+	e := dockerEnv(t, home)
+	e.Sandbox = "gvisor"
+	code, _, err := SessionRun(e, home, filepath.Join(home, "issue-42-20261210-114905.log"), "", "hi", 61, nil)
+	if err != nil || code != 0 {
+		t.Fatalf("gvisor keeps every script contract: %v", err)
+	}
+	log := dockerStubLog(t)
+	if !strings.Contains(log, "env runtime=runsc-pinned") || strings.Contains(log, "env runtime=runsc\n") {
+		t.Fatalf("an explicit QUEUE_DOCKER_RUNTIME must win over the runsc default, stub log:\n%s", log)
+	}
+}
+
+func TestSessionRunGvisorHonorsExplicitEmptyRuntime(t *testing.T) {
+	stubPath(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	pinXdgEmpty(t)
+	t.Setenv("STUB_DOCKER_SESSION_LOG", filepath.Join(home, "stub.log"))
+	t.Setenv("QUEUE_DOCKER_SCRIPT", dockerStubScript(t, home))
+	t.Setenv("QUEUE_DOCKER_RUNTIME", "")
+
+	e := dockerEnv(t, home)
+	e.Sandbox = "gvisor"
+	code, _, err := SessionRun(e, home, filepath.Join(home, "issue-42-20261210-114905.log"), "", "hi", 61, nil)
+	if err != nil || code != 0 {
+		t.Fatalf("gvisor must treat a set-empty runtime as explicit: (%d, %v)", code, err)
+	}
+	log := dockerStubLog(t)
+	if !strings.Contains(log, "env runtime=\n") || strings.Contains(log, "env runtime=runsc\n") {
+		t.Fatalf("a set-empty QUEUE_DOCKER_RUNTIME must pass through untouched (not filled with the runsc default), stub log:\n%s", log)
+	}
+}
+
+func TestSessionRunGvisorRealScriptPassesRunscToDocker(t *testing.T) {
+	e, base, _, _ := dockerRealSetup(t)
+	e.Sandbox = "gvisor"
+
+	var out bytes.Buffer
+	logFile := filepath.Join(base, "logs", "issue-42-20261210-114905.log")
+	code, _, err := SessionRun(e, base, logFile, "", "the real prompt", 61, &out)
+	if err != nil || code != 0 {
+		t.Fatalf("a real gvisor run against the docker stub exits 0, got (%d, %v)\n%s", code, err, out.String())
+	}
+	checkTokens(t, dockerTokens(t), []string{"--runtime", "runsc"})
+	if !strings.Contains(out.String(), "session exited rc=0") {
+		t.Fatalf("the script must report the container exit, got:\n%s", out.String())
+	}
+}
+
+func TestSessionRunGvisorRealScriptRuntimeOverrideWins(t *testing.T) {
+	e, base, _, _ := dockerRealSetup(t)
+	e.Sandbox = "gvisor"
+	t.Setenv("QUEUE_DOCKER_RUNTIME", "runsc-pinned")
+
+	var out bytes.Buffer
+	logFile := filepath.Join(base, "logs", "issue-42-20261210-114905.log")
+	code, _, err := SessionRun(e, base, logFile, "", "the real prompt", 61, &out)
+	if err != nil || code != 0 {
+		t.Fatalf("a real gvisor run with an explicit runtime exits 0, got (%d, %v)\n%s", code, err, out.String())
+	}
+	tokens := dockerTokens(t)
+	checkTokens(t, tokens, []string{"--runtime", "runsc-pinned"})
+	for _, tok := range tokens {
+		if tok == "runsc" {
+			t.Fatalf("the injected default must not ride along an explicit runtime:\n%v", tokens)
+		}
+	}
+}
+
+func TestSessionRunDockerRealScriptLeavesRuntimeToDaemonDefault(t *testing.T) {
+	e, base, _, _ := dockerRealSetup(t)
+
+	var out bytes.Buffer
+	logFile := filepath.Join(base, "logs", "issue-42-20261210-114905.log")
+	code, _, err := SessionRun(e, base, logFile, "", "the real prompt", 61, &out)
+	if err != nil || code != 0 {
+		t.Fatalf("a real docker-mode run against the stub exits 0, got (%d, %v)\n%s", code, err, out.String())
+	}
+	if log := dockerStubLog(t); strings.Contains(log, "--runtime") {
+		t.Fatalf("docker mode must pass no --runtime flag (daemon default runc):\n%s", log)
 	}
 }
