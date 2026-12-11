@@ -140,7 +140,7 @@ func Resume(e *Env, args []string) (string, error) {
 		return b.String(), nil
 	}
 
-	stamp := now.Format("20060102-150405")
+	stamp := time.Now().Format("20060102-150405")
 	if err := RelabelIssue(e, repo, n, e.Labels.Ready, e.Labels.NeedsHuman); err != nil {
 		return "", err
 	}

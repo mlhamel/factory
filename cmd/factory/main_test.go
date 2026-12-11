@@ -263,6 +263,30 @@ func TestRunLogsFollowOverrideStreams(t *testing.T) {
 	}
 }
 
+func TestRunLogsPrefersSessionOverReceipt(t *testing.T) {
+	orig := follow
+	defer func() { follow = orig }()
+	follow = nil
+	logDir := t.TempDir()
+	session := filepath.Join(logDir, "issue-7-20261210-100000.log")
+	for name, body := range map[string]string{
+		"issue-7-20261210-121500-resume.log": "receipt\n",
+		"issue-7-20261210-100000.log":        "log\n",
+	} {
+		if err := os.WriteFile(filepath.Join(logDir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, errMsg, code := Run([]string{"queue", "logs", "7"}, "factory", &queue.Env{LogDir: logDir})
+	if code != 0 || errMsg != "" {
+		t.Fatalf("code %d stderr %q", code, errMsg)
+	}
+	want := ctxLine("") + "queue: tailing " + session + " (Ctrl-C to stop)\n"
+	if out != want {
+		t.Fatalf("stdout:\nwant: %q\ngot:  %q", want, out)
+	}
+}
+
 func TestRunLogsRawFlagPassthrough(t *testing.T) {
 	orig := follow
 	defer func() { follow = orig }()

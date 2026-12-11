@@ -1,6 +1,8 @@
 package queue
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -70,4 +72,37 @@ func TestVersionBefore(t *testing.T) {
 	if !versionBefore("", ghArtifactMin) {
 		t.Error("unknown version must be treated as too old")
 	}
+}
+
+func TestPickNewestLogPrefersSessionOverReceipt(t *testing.T) {
+	logDir := t.TempDir()
+	session := filepath.Join(logDir, "issue-7-20261210-100000.log")
+	receipt := filepath.Join(logDir, "issue-7-20261210-121500-resume.log")
+	for _, p := range []string{session, receipt} {
+		if err := os.WriteFile(p, []byte("log\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := pickNewestLog([]string{receipt, session}); got != session {
+		t.Fatalf("session log must win over the receipt:\nwant: %q\ngot:  %q", session, got)
+	}
+}
+
+func TestPickNewestLogFallsBackToReceipt(t *testing.T) {
+	logDir := t.TempDir()
+	receipt := filepath.Join(logDir, "issue-7-20261210-121500-resume.log")
+	if err := os.WriteFile(receipt, []byte("log\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := pickNewestLog([]string{receipt}); got != receipt {
+		t.Fatalf("receipt-only dir has no session log to prefer:\nwant: %q\ngot:  %q", receipt, got)
+	}
+	if got := pickNewestLog([]string{missingLogPath(t)}); got != "" {
+		t.Fatalf("unstatable candidates must fall out:\nwant: \"\"\ngot:  %q", got)
+	}
+}
+
+func missingLogPath(t *testing.T) string {
+	t.Helper()
+	return filepath.Join(t.TempDir(), "issue-7-20261210-100000.log")
 }

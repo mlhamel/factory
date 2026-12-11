@@ -269,3 +269,28 @@ func TestLogsRawFlag(t *testing.T) {
 		t.Fatalf("file: want %q, got %q", path, file)
 	}
 }
+
+func TestLogsIssuePrefersSessionOverReceipt(t *testing.T) {
+	logDir := t.TempDir()
+	session := writeLogFile(t, logDir, "issue-41-20261210-100000.log", time.Time{})
+	writeLogFile(t, logDir, "issue-41-20261210-121500-resume.log", time.Time{})
+	_, file, _, err := Logs(&Env{LogDir: logDir}, []string{"41"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if file != session {
+		t.Fatalf("file: want the session log %q, got %q", session, file)
+	}
+}
+
+func TestLogsIssueFallsBackToReceiptWhenNoSessionLog(t *testing.T) {
+	logDir := t.TempDir()
+	receipt := writeLogFile(t, logDir, "issue-41-20261210-121500-resume.log", time.Time{})
+	_, file, _, err := Logs(&Env{LogDir: logDir}, []string{"41"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if file != receipt {
+		t.Fatalf("file: want the receipt fallback %q, got %q", receipt, file)
+	}
+}
