@@ -177,6 +177,14 @@ new_case() {
   PATH="${CASE_BIN}:${PATH}"
   export PATH
   touch "${STUB_LOG}"
+  # A host may carry a real runsc (a prior `make gvisor-install`); pin
+  # both gvisor paths at the sandbox so gVisor joins a sync only when a
+  # case opts in — fixture binaries in CASE_HOME/bin, or a queue env
+  # file. The isolation HOME/CASE_BIN already give `make sync`'s other
+  # components.
+  GVISOR_BIN_DIR="${CASE_HOME}/bin"
+  GVISOR_DAEMON_JSON="${CASE_HOME}/etc/docker/daemon.json"
+  export GVISOR_BIN_DIR GVISOR_DAEMON_JSON
   # prek and uv are stubbed for every case: without a prek stub, setup.sh's
   # hooks step would run the real prek against the actual repo tree (DIR
   # points at it), and a host uv would reach the network mid-test. Cases
@@ -553,7 +561,14 @@ stub_docker() {
 echo "docker $*" >> "$STUB_LOG"
 case "$*" in
   "info")
-    if [ -n "${STUB_DOCKER_INFO:-}" ]; then printf '%s\n' "${STUB_DOCKER_INFO}"; fi
+    # STUB_DOCKER_INFO_FILE (when set and present) makes the daemon
+    # stateful like the systemd stub's land-mark: a `systemctl restart
+    # docker` flips the payload to STUB_DOCKER_INFO_POST_RESTART, so a
+    # fix that restarts docker sees the post-restart probe answer. The
+    # static STUB_DOCKER_INFO is the stateless fallback.
+    if [ -n "${STUB_DOCKER_INFO_FILE:-}" ] && [ -f "${STUB_DOCKER_INFO_FILE}" ]; then
+      cat "${STUB_DOCKER_INFO_FILE}"
+    elif [ -n "${STUB_DOCKER_INFO:-}" ]; then printf '%s\n' "${STUB_DOCKER_INFO}"; fi
     exit 0
     ;;
   "ps -q")
@@ -761,6 +776,16 @@ case "$*" in
     ;;
   "--user restart opencode-queue-rollup@"*".timer")
     if [ -n "${STUB_SYSTEMCTL_ROLLUP_STATE_FILE:-}" ]; then : > "${STUB_SYSTEMCTL_ROLLUP_STATE_FILE}"; fi
+    exit 0
+    ;;
+  "restart docker")
+    # The gvisor installer's forced daemon restart: when the case seeds
+    # STUB_DOCKER_INFO_POST_RESTART, the live-daemon probe (docker info,
+    # served from STUB_DOCKER_INFO_FILE) flips to runsc — the docker
+    # daemon is stateful under the stub like the systemd services above.
+    if [ -n "${STUB_DOCKER_INFO_FILE:-}" ] && [ -n "${STUB_DOCKER_INFO_POST_RESTART:-}" ]; then
+      printf '%s\n' "${STUB_DOCKER_INFO_POST_RESTART}" > "${STUB_DOCKER_INFO_FILE}"
+    fi
     exit 0
     ;;
   *)
@@ -4533,6 +4558,251 @@ case_sync_queue_rollup_absent() {
   finish_case
 }
 
+# --- sync gVisor (sync.sh's check_gvisor/fix_gvisor routing) ------------------
+#
+# gVisor joins a sync only when it is in scope: provisioned binaries in
+# GVISOR_BIN_DIR (new_case pins it at the sandbox), or a queue instance's
+# env file opting in with QUEUE_SANDBOX=gvisor. Cases that let gvisor.sh
+# install pass the fixture's pins inline — versions.env's `${VAR:-…}`
+# assignment keeps them, and sync.sh passes them through to gvisor.sh — so
+# the fake release is verified against its own hash, not versions.env's.
+
+# sync_gvisor_seed_binaries — land the fixture runsc + shim at the pin,
+# without any daemon.json: a box where the binaries are provisioned but
+# the registration never made it. sync_gvisor_seed_aligned writes the
+# registered daemon.json on top — the exact on-disk state gvisor.sh's
+# fast path accepts. Both need gvisor_fixture run first.
+sync_gvisor_seed_binaries() {
+  local gv_bin="${CASE_HOME}/bin"
+  mkdir -p "${gv_bin}"
+  install -m 0755 "${CASE_HOME}/fixture/payload/runsc" "${gv_bin}/runsc"
+  install -m 0755 "${CASE_HOME}/fixture/payload/containerd-shim-runsc-v1" \
+    "${gv_bin}/containerd-shim-runsc-v1"
+}
+
+sync_gvisor_seed_aligned() {
+  local gv_bin="${CASE_HOME}/bin" gv_json="${CASE_HOME}/etc/docker/daemon.json"
+  sync_gvisor_seed_binaries
+  mkdir -p "$(dirname "${gv_json}")"
+  printf '{\n  "runtimes": {\n    "runsc": {\n      "path": "%s"\n    }\n  }\n}\n' \
+    "${gv_bin}/runsc" > "${gv_json}"
+}
+
+case_sync_gvisor_drift_heals() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  seed_image_stamps
+  stub_systemctl
+  stub_sudo_passthrough
+  gvisor_fixture || return 125
+  stub_gvisor_curl
+  # Binaries at the pin but no registration yet: in scope by the
+  # provisioned-binaries rule, drift at the daemon.json layer. The daemon
+  # is up but blind to runsc before the fix's restart; the post-restart
+  # payload comes from the systemctl stub's restart arm.
+  sync_gvisor_seed_binaries
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  printf 'Runtimes: runc\n' > "${CASE_HOME}/docker-info"
+  export STUB_DOCKER_INFO_FILE="${CASE_HOME}/docker-info" \
+    STUB_DOCKER_INFO_POST_RESTART=" Runtimes: runsc runc"
+  RUNSC_VERSION="${GV_TEST_VER}" RUNSC_SHA512="${GV_TEST_SHA}" \
+    bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "sync converges a drifted gvisor install"
+  check_contains "${CASE_HOME}/out.log" \
+    "[gvisor] drift: ${CASE_HOME}/etc/docker/daemon.json does not register the runsc runtime" \
+    "the unregistered runtime is named as drift"
+  check_not_contains "${CASE_HOME}/out.log" "no runsc binary" \
+    "the binaries report the pin — no binary drift"
+  check_contains "${CASE_HOME}/out.log" \
+    "[gvisor] aligning: running docker/gvisor.sh (FORCE_GVISOR_RESTART=1) to land release-${GV_TEST_VER}..." \
+    "the fix route runs the gvisor installer"
+  check_contains "${CASE_HOME}/out.log" \
+    "installed runsc + containerd-shim-runsc-v1 (release-${GV_TEST_VER}) to ${CASE_HOME}/bin" \
+    "the fix lands the pinned binaries"
+  check_contains "${CASE_HOME}/out.log" \
+    "creating ${CASE_HOME}/etc/docker/daemon.json with the runsc runtime" \
+    "the fix registers the runtime"
+  check_contains "${CASE_HOME}/out.log" \
+    "restarted docker to activate the runsc runtime" "the forced restart happens"
+  check_contains "${CASE_HOME}/out.log" \
+    "[gvisor] aligned: runsc release-${GV_TEST_VER} installed, registered and live" \
+    "the re-check verifies all three layers"
+  check_contains "${CASE_HOME}/out.log" \
+    "sync: all components at the pinned versions (open ${OPENCODE_PIN} / director ${DIRECTOR_PIN} / canvas ${CANVAS_PIN}) / gvisor ${GV_TEST_VER}" \
+    "final line appends the gvisor segment"
+  check_mode 755 "${CASE_HOME}/bin/runsc" "runsc installed 0755"
+  check_contains "${STUB_LOG}" "systemctl restart docker" "the restart ran under the harness"
+  finish_case
+}
+
+case_sync_gvisor_aligned_noop() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  seed_image_stamps
+  gvisor_fixture || return 125
+  sync_gvisor_seed_aligned
+  export STUB_DOCKER_PS_A="openhands-canvas" STUB_DOCKER_INFO=" Runtimes: runsc runc"
+  RUNSC_VERSION="${GV_TEST_VER}" RUNSC_SHA512="${GV_TEST_SHA}" \
+    bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "an aligned gvisor keeps sync green"
+  check_contains "${CASE_HOME}/out.log" \
+    "[gvisor] aligned: runsc release-${GV_TEST_VER} installed, registered and live" \
+    "all three gvisor layers verify without a fix"
+  check_not_contains "${CASE_HOME}/out.log" "aligning" "no fix route runs"
+  check_not_contains "${STUB_LOG}" "curl" "nothing is fetched"
+  check_contains "${CASE_HOME}/out.log" \
+    "sync: all components at the pinned versions (open ${OPENCODE_PIN} / director ${DIRECTOR_PIN} / canvas ${CANVAS_PIN}) / gvisor ${GV_TEST_VER}" \
+    "final line appends the gvisor segment"
+  finish_case
+}
+
+case_sync_gvisor_restart_pending_heals() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  seed_image_stamps
+  stub_systemctl
+  stub_sudo_passthrough
+  require_jq || return 125
+  gvisor_fixture || return 125
+  stub_gvisor_curl
+  sync_gvisor_seed_aligned
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  # Binary and daemon.json are at the pin, but the live daemon has not
+  # been told yet — the state `make gvisor-install` leaves on a box with
+  # running containers. The fix's forced restart flips the probe even
+  # though `docker ps -q` is non-empty.
+  printf 'Runtimes: runc\n' > "${CASE_HOME}/docker-info"
+  export STUB_DOCKER_INFO_FILE="${CASE_HOME}/docker-info" \
+    STUB_DOCKER_INFO_POST_RESTART=" Runtimes: runsc runc" \
+    STUB_DOCKER_PS_Q="prod-container-id"
+  RUNSC_VERSION="${GV_TEST_VER}" RUNSC_SHA512="${GV_TEST_SHA}" \
+    bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "sync converges the restart-pending state"
+  check_contains "${CASE_HOME}/out.log" \
+    "[gvisor] drift: the live docker daemon does not offer runsc (restart pending)" \
+    "the pending restart is the drift"
+  check_not_contains "${CASE_HOME}/out.log" "no runsc binary" "the binaries are at the pin"
+  check_contains "${CASE_HOME}/out.log" \
+    "restarted docker to activate the runsc runtime" \
+    "the forced restart happens despite the containers"
+  check_contains "${CASE_HOME}/out.log" \
+    "[gvisor] aligned: runsc release-${GV_TEST_VER} installed, registered and live" \
+    "the re-check sees a daemon that now offers runsc"
+  check_contains "${CASE_HOME}/out.log" \
+    "sync: all components at the pinned versions (open ${OPENCODE_PIN} / director ${DIRECTOR_PIN} / canvas ${CANVAS_PIN}) / gvisor ${GV_TEST_VER}" \
+    "final line appends the gvisor segment"
+  check_contains "${STUB_LOG}" "systemctl restart docker" "the restart ran under the harness"
+  finish_case
+}
+
+case_sync_gvisor_skipped() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  seed_image_stamps
+  gvisor_fixture || return 125
+  sync_gvisor_seed_aligned
+  export STUB_DOCKER_PS_A="openhands-canvas" \
+    STUB_DOCKER_INFO=" Runtimes: runsc runc" \
+    SKIP_GVISOR=1
+  bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "SKIP_GVISOR=1 keeps sync green"
+  check_contains "${CASE_HOME}/out.log" \
+    "[gvisor] SKIP_GVISOR=1 — skipping" "the skip line names the off switch"
+  check_not_contains "${CASE_HOME}/out.log" "[gvisor] aligned" \
+    "a skipped gvisor is not verified"
+  check_not_contains "${CASE_HOME}/out.log" "/ gvisor" \
+    "final line keeps the three-pin form"
+  finish_case
+}
+
+case_sync_gvisor_out_of_scope() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  seed_image_stamps
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "an unprovisioned, unopted-in machine stays green"
+  check_not_contains "${CASE_HOME}/out.log" "[gvisor]" \
+    "gVisor is silent when out of scope"
+  check_contains "${CASE_HOME}/out.log" \
+    "sync: all components at the pinned versions (open ${OPENCODE_PIN} / director ${DIRECTOR_PIN} / canvas ${CANVAS_PIN})" \
+    "the three-pin final line is unchanged"
+  check_not_contains "${CASE_HOME}/out.log" "/ gvisor" \
+    "final line does not claim a gvisor segment"
+  finish_case
+}
+
+case_sync_gvisor_env_opt_in() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  seed_image_stamps
+  stub_systemctl
+  gvisor_fixture || return 125
+  sync_gvisor_seed_aligned
+  install_queue_units
+  printf 'QUEUE_SANDBOX=gvisor\n' \
+    >> "${CASE_HOME}/.config/systemd/user/opencode-queue@${QUEUE_SLUG}.env"
+  export STUB_DOCKER_PS_A="openhands-canvas" STUB_DOCKER_INFO=" Runtimes: runsc runc"
+  RUNSC_VERSION="${GV_TEST_VER}" RUNSC_SHA512="${GV_TEST_SHA}" \
+    bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "a queue instance's opt-in puts gVisor in scope"
+  check_contains "${CASE_HOME}/out.log" \
+    "[gvisor] aligned: runsc release-${GV_TEST_VER} installed, registered and live" \
+    "the opt-in scope verifies gvisor even on a machine without a prior install"
+  check_not_contains "${CASE_HOME}/out.log" "aligning" "gvisor already aligned — nothing to fix"
+  check_contains "${CASE_HOME}/out.log" \
+    "sync: all components at the pinned versions (open ${OPENCODE_PIN} / director ${DIRECTOR_PIN} / canvas ${CANVAS_PIN}) / gvisor ${GV_TEST_VER}" \
+    "final line appends the gvisor segment"
+  finish_case
+}
+
+case_sync_gvisor_check_report_only() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  seed_image_stamps
+  stub_systemctl
+  # A queue instance's QUEUE_SANDBOX=gvisor puts gVisor in scope on a
+  # machine with no binaries: --check reports the binary drift and exits
+  # 1 without applying any fix (also covers the binary-layer drift line,
+  # which the short-circuit hides from the other fix cases).
+  install_queue_units
+  printf 'QUEUE_SANDBOX=gvisor\n' \
+    >> "${CASE_HOME}/.config/systemd/user/opencode-queue@${QUEUE_SLUG}.env"
+  export STUB_DOCKER_PS_A="openhands-canvas" STUB_DOCKER_INFO=" Runtimes: runc"
+  bash "${ROOT}/sync.sh" --check > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 1 "${rc}" "--check exits 1 with gvisor drifted"
+  check_contains "${CASE_HOME}/out.log" \
+    "[gvisor] drift: no runsc binary in ${CASE_HOME}/bin" "the missing runsc binary is named"
+  check_not_contains "${CASE_HOME}/out.log" "does not register the runsc runtime" \
+    "a binary drift short-circuits the deeper layers"
+  check_not_contains "${CASE_HOME}/out.log" "aligning" "--check applies no fixes"
+  check_not_contains "${CASE_HOME}/out.log" "/ gvisor" \
+    "final line keeps the three-pin form"
+  check_not_contains "${STUB_LOG}" "sudo install" "--check runs no installer"
+  finish_case
+}
+
 case_status_queue_active() {
   new_case
   export GIT_CONFIG_GLOBAL="${CASE_HOME}/.gitconfig"
@@ -6553,6 +6823,13 @@ run_case "gvisor-restart-deferred" case_gvisor_restart_deferred
 run_case "gvisor-restart-forced" case_gvisor_restart_forced
 run_case "gvisor-daemon-json-invalid" case_gvisor_daemon_json_invalid
 run_case "gvisor-install-as-root" case_gvisor_install_as_root
+run_case "sync-gvisor-drift-heals" case_sync_gvisor_drift_heals
+run_case "sync-gvisor-aligned-noop" case_sync_gvisor_aligned_noop
+run_case "sync-gvisor-restart-pending-heals" case_sync_gvisor_restart_pending_heals
+run_case "sync-gvisor-skipped" case_sync_gvisor_skipped
+run_case "sync-gvisor-out-of-scope" case_sync_gvisor_out_of_scope
+run_case "sync-gvisor-env-opt-in" case_sync_gvisor_env_opt_in
+run_case "sync-gvisor-check-report-only" case_sync_gvisor_check_report_only
 
 echo "shell tests: ${PASS_COUNT} passed, ${FAIL_COUNT} failed, ${SKIP_COUNT} skipped"
 if [ "${FAIL_COUNT}" -gt 0 ]; then
