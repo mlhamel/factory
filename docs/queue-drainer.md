@@ -59,7 +59,12 @@ in the install's environment: `QUEUE_DEFAULT_BRANCH`, the
 `needs-triage`), and the sandbox knobs (`QUEUE_SANDBOX` plus the
 `QUEUE_DOCKER_*` set). Seeding is from the install environment
 only: a knob absent from it is not written, and the next
-`factory queue install` regenerates the file without it —
+`factory queue install` regenerates the file without it — the one
+exception is the #699 install default: an unset `QUEUE_SANDBOX`
+still renders `QUEUE_SANDBOX=gvisor` (a set-but-empty value is the
+host opt-out and renders no line), and the install refuses to write
+the gvisor line when the daemon cannot run it ("Docker sandbox
+mode" below) —
 hand-edits to the env file do not survive regeneration, so set
 sandbox knobs in the environment that runs `install`
 (re-run `install` with `QUEUE_SANDBOX=…` exported or re-export
@@ -1097,7 +1102,12 @@ inside a per-session container on the PC's Docker. With the knob
 unset the host path is byte-identical to the pre-knob behavior
 (#613); any other value dies at startup, before any issue is claimed,
 and is validated again right in front of every exec — a typo cannot
-silently fall back to the host path.
+silently fall back to the host path. Installed instances rarely see
+an unset knob anymore: since #699 `factory queue install` renders
+`QUEUE_SANDBOX=gvisor` whenever the knob is unset in its environment,
+so the host path survives (a) for invocations outside an install
+(e.g. `factory queue run` in a dev checkout) and (b) as the explicit
+set-but-empty `QUEUE_SANDBOX=` opt-out written into an env file.
 
 `QUEUE_SANDBOX=gvisor` (#597) picks the same script and the same
 contracts and only adds `--runtime runsc` to the container run line —
@@ -1105,7 +1115,15 @@ the drainer injects `QUEUE_DOCKER_RUNTIME=runsc` unless the env knob
 is already set. It rides the daemon's registered `runsc` runtime, so
 the one-time root prerequisite (daemon.json + restart) and the
 when-to-choose trade-offs live in `docs/queue-docker.md`, "gVisor
-(runsc) sandbox mode".
+(runsc) sandbox mode". It is also the install default (#699): a
+fresh `factory queue install` renders `QUEUE_SANDBOX=gvisor` from an
+unset knob, and the same install preflights the daemon exactly like
+`factory queue sandbox check` (#646) — docker on PATH, a live daemon,
+and the effective runtime (`QUEUE_DOCKER_RUNTIME` trimmed, else
+`runsc`) in the daemon's runtime table — aborting with the exact
+manual steps and the opt-outs when any of the three fails, before a
+single unit is enabled. Existing installs seeded before #699 keep
+their env-file value until the next install regenerates the file.
 
 Sandbox sessions need Docker, `python3` on the host (the egress proxy
 below) and the session image built first (`docs/queue-docker.md`,
@@ -1119,17 +1137,17 @@ that also has a `factory.toml` counterpart, `egress_allow_hosts`
 (see _Per-repo config_); the environment wins over the file, as with
 every knob.
 
-| Variable                   | Default                                  | Meaning                                                                                                               |
-| -------------------------- | ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `QUEUE_SANDBOX`            | unset                                    | `docker`/`gvisor` = container, unset = host; anything else dies early                                                 |
-| `QUEUE_DOCKER_SCRIPT`      | `<QUEUE_REPO_DIR>/docker/session-run.sh` | runner-script override; must be executable                                                                            |
-| `QUEUE_DOCKER_CPUS`        | `4`                                      | container `--cpus`                                                                                                    |
-| `QUEUE_DOCKER_MEMORY`      | `8g`                                     | container `--memory`                                                                                                  |
-| `QUEUE_DOCKER_PIDS`        | `512`                                    | container `--pids-limit`                                                                                              |
-| `QUEUE_DOCKER_IMAGE`       | `factory-queue-factory:<opencode-pin>`   | image tag (build lineage in `docs/queue-docker.md`)                                                                   |
-| `QUEUE_DOCKER_NETWORK`     | `fence`                                  | `fence` = egress allow-list (below); `bridge`/`host` are unfenced overrides                                           |
-| `QUEUE_DOCKER_RUNTIME`     | docker: unset; gvisor: `runsc`           | runner appends `--runtime <value>`; docker mode stays flag-free                                                       |
-| `QUEUE_EGRESS_ALLOW_HOSTS` | unset                                    | additive host csv appended to the fence allow-list defaults (the one env-only knob with a `factory.toml` counterpart) |
+| Variable                   | Default                                  | Meaning                                                                                                                 |
+| -------------------------- | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `QUEUE_SANDBOX`            | unset (install seeds `gvisor`, #699)     | `docker`/`gvisor` = container, unset = host; anything else dies early; set-but-empty renders no env line (host opt-out) |
+| `QUEUE_DOCKER_SCRIPT`      | `<QUEUE_REPO_DIR>/docker/session-run.sh` | runner-script override; must be executable                                                                              |
+| `QUEUE_DOCKER_CPUS`        | `4`                                      | container `--cpus`                                                                                                      |
+| `QUEUE_DOCKER_MEMORY`      | `8g`                                     | container `--memory`                                                                                                    |
+| `QUEUE_DOCKER_PIDS`        | `512`                                    | container `--pids-limit`                                                                                                |
+| `QUEUE_DOCKER_IMAGE`       | `factory-queue-factory:<opencode-pin>`   | image tag (build lineage in `docs/queue-docker.md`)                                                                     |
+| `QUEUE_DOCKER_NETWORK`     | `fence`                                  | `fence` = egress allow-list (below); `bridge`/`host` are unfenced overrides                                             |
+| `QUEUE_DOCKER_RUNTIME`     | docker: unset; gvisor: `runsc`           | runner appends `--runtime <value>`; docker mode stays flag-free                                                         |
+| `QUEUE_EGRESS_ALLOW_HOSTS` | unset                                    | additive host csv appended to the fence allow-list defaults (the one env-only knob with a `factory.toml` counterpart)   |
 
 The container drops all capabilities (`--cap-drop ALL`), runs as the
 invoking host uid (non-root), and mounts only what the session needs
@@ -1224,6 +1242,14 @@ report lands in the pass log.
 
 - `QUEUE_SANDBOX=… is not supported` — typo; the knob takes an empty
   value, `docker` or `gvisor`.
+- `the gvisor mode (the install default, or explicit QUEUE_SANDBOX=gvisor) needs …` — the #699
+  install preflight found the daemon unable to run the gvisor mode (no
+  docker CLI, daemon down, or the effective runtime not registered),
+  whether the knob was left to the default or set explicitly;
+  the error carries the exact manual steps
+  (docs/queue-docker.md, "gVisor (runsc) sandbox mode"). Opt the
+  install out with `QUEUE_SANDBOX=docker` or `QUEUE_SANDBOX=` (host)
+  in the install environment.
 - `requires an executable docker/session-run.sh` — the checkout's
   script is missing or not executable; fix it or set
   `QUEUE_DOCKER_SCRIPT`.
