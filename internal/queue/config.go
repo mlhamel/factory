@@ -24,6 +24,7 @@ var configKnobs = []struct {
 	{"signals"},
 	{"conflict_max_attempts"},
 	{"timeout_seconds"},
+	{"egress_allow_hosts"},
 }
 
 // repoConfigSignalTokens is the csv vocabulary of the signals knob,
@@ -133,6 +134,25 @@ func parseRepoConfigLine(path string, lineno int, line string, cfg *repoConfig) 
 		cfg.values[key] = strings.Join(tokens, ",")
 		cfg.set[key] = true
 		return nil
+	case "egress_allow_hosts":
+		value, err := unquoteConfigValue(path, lineno, raw)
+		if err != nil {
+			return err
+		}
+		tokens := []string{}
+		for _, tok := range strings.Split(value, ",") {
+			tok = strings.TrimSpace(tok)
+			if tok == "" {
+				continue
+			}
+			tokens = append(tokens, tok)
+		}
+		if len(tokens) == 0 {
+			return where("no host survives — comment the key out for the default allow-list")
+		}
+		cfg.values[key] = strings.Join(tokens, ",")
+		cfg.set[key] = true
+		return nil
 	default:
 		known := make([]string, 0, len(configKnobs))
 		for _, knob := range configKnobs {
@@ -237,6 +257,7 @@ func applyRepoConfig(e *Env, cfg *repoConfig) map[string]string {
 		"signals":               e.Signals,
 		"conflict_max_attempts": e.ConflictMaxAttempts,
 		"timeout_seconds":       e.TimeoutSeconds,
+		"egress_allow_hosts":    e.EgressAllowHosts,
 	}
 	sources := make(map[string]string, len(configKnobs))
 	for _, knob := range configKnobs {
@@ -257,6 +278,8 @@ func applyRepoConfig(e *Env, cfg *repoConfig) map[string]string {
 				e.ConflictMaxAttempts = val
 			case "timeout_seconds":
 				e.TimeoutSeconds = val
+			case "egress_allow_hosts":
+				e.EgressAllowHosts = val
 			}
 		default:
 			sources[knob.fileKey] = "default"
@@ -288,6 +311,11 @@ const repoConfigScaffold = `# factory.toml — per-repo queue drainer config (v1
 
 # One drainer session's timeout in seconds (>= 1).
 # timeout_seconds = 3600
+
+# Extra hosts a session container may reach through the fence proxy,
+# csv — additive to the shared default list, which can never be
+# revoked. No lowercasing: the hostname must match exactly as written.
+# egress_allow_hosts = "host.docker.internal, registry.example.org"
 `
 
 // seedRepoConfig scaffolds the per-repo factory.toml at the checkout
@@ -339,6 +367,7 @@ func QueueConfig(e *Env) (string, error) {
 	for _, knob := range configKnobs {
 		fmt.Fprintf(b, "%-22s %-20s %s\n", knob.fileKey, configValue(e, knob.fileKey), e.ConfigSources[knob.fileKey])
 	}
+	fmt.Fprintf(b, "%-22s %-20s %s\n", "egress_allow_list", effectiveEgressList(e), egressListSource(e))
 	return b.String(), nil
 }
 
@@ -361,6 +390,75 @@ func configValue(e *Env, key string) string {
 		return strconv.Itoa(e.conflictMaxAttempts())
 	case "timeout_seconds":
 		return e.timeoutSeconds()
+	case "egress_allow_hosts":
+		if strings.TrimSpace(e.EgressAllowHosts) == "" {
+			return "(none)"
+		}
+		return strings.TrimSpace(e.EgressAllowHosts)
 	}
 	return ""
+}
+
+// egressListSource names where the extras above the default list come
+// from, mirroring the knob row's source vocabulary.
+func egressListSource(e *Env) string {
+	switch e.ConfigSources["egress_allow_hosts"] {
+	case "file":
+		return "default + file"
+	case "env":
+		return "default + env"
+	}
+	return "default"
+}
+
+// egressDefaultHosts reads the runner's defaults data file beside the
+// docker session script sandboxDockerScript resolves to (a
+// QUEUE_DOCKER_SCRIPT override relocates the list with the script's
+// dir; an unresolved script falls back to the <RepoDir>/docker/ copy).
+// The parse mirrors docker/session-run.sh's loader: '#' strips a
+// comment anywhere on the line, blanks drop. Any failure — swallowed
+// DieError, unreadable file — returns nil: the renderer only ever
+// reports visibility, never blocks on the runner's env.
+func egressDefaultHosts(e *Env) []string {
+	list := filepath.Join(e.RepoDir, "docker", "egress-allow-hosts.txt")
+	if script, err := sandboxDockerScript(e); err == nil {
+		list = filepath.Join(filepath.Dir(script), "egress-allow-hosts.txt")
+	}
+	body, err := os.ReadFile(list)
+	if err != nil {
+		return nil
+	}
+	hosts := []string{}
+	for _, line := range strings.Split(string(body), "\n") {
+		if cut := strings.Index(line, "#"); cut >= 0 {
+			line = line[:cut]
+		}
+		if line = strings.TrimSpace(line); line != "" {
+			hosts = append(hosts, line)
+		}
+	}
+	return hosts
+}
+
+// effectiveEgressList renders the allow-list the fence enforces: the
+// shared defaults plus the per-repo extras, additive only. When the
+// defaults file cannot be read the row leads with the not-found note
+// and still keeps whatever extras the env or the file contribute, so
+// the value and its source cannot disagree — the renderer reports,
+// never blocks.
+func effectiveEgressList(e *Env) string {
+	hosts := []string{}
+	if defaults := egressDefaultHosts(e); defaults == nil {
+		hosts = append(hosts, "(docker/egress-allow-hosts.txt not found)")
+	} else {
+		hosts = append(hosts, defaults...)
+	}
+	if extras := strings.TrimSpace(e.EgressAllowHosts); extras != "" {
+		for _, tok := range strings.Split(extras, ",") {
+			if tok = strings.TrimSpace(tok); tok != "" {
+				hosts = append(hosts, tok)
+			}
+		}
+	}
+	return strings.Join(hosts, ",")
 }

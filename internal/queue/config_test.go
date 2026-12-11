@@ -17,6 +17,7 @@ func pinKnobEnv(t *testing.T) string {
 	for _, k := range []string{
 		"QUEUE_MAX_PARALLEL", "QUEUE_MODEL", "QUEUE_SIGNALS",
 		"QUEUE_CONFLICT_MAX_ATTEMPTS", "QUEUE_TIMEOUT_SECONDS",
+		"QUEUE_EGRESS_ALLOW_HOSTS",
 	} {
 		t.Setenv(k, "")
 	}
@@ -36,7 +37,8 @@ func TestParseRepoConfigValidAllKeys(t *testing.T) {
 		"  model = \"provider/model\" # trailing comment with a # bare\n" +
 		"signals = ' CI, ci , Reviews '\n" +
 		"conflict_max_attempts=7\n" +
-		"timeout_seconds = 7200\n"
+		"timeout_seconds = 7200\n" +
+		"egress_allow_hosts = ' host.docker.internal , registry.example.org '\n"
 	path := filepath.Join(t.TempDir(), configTestToml)
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
@@ -51,6 +53,7 @@ func TestParseRepoConfigValidAllKeys(t *testing.T) {
 		"signals":               "ci,reviews",
 		"conflict_max_attempts": "7",
 		"timeout_seconds":       "7200",
+		"egress_allow_hosts":    "host.docker.internal,registry.example.org",
 	}
 	for key, wantValue := range want {
 		if !cfg.set[key] {
@@ -77,6 +80,8 @@ func TestParseRepoConfigErrors(t *testing.T) {
 		{"empty model", "model = \"\"\n", 1, "model is empty"},
 		{"unknown signal", "signals = \"conflicts,deploy\"\n", 1, "unknown signal"},
 		{"signals all empty", "signals = \",,\"\n", 1, "no signal survives"},
+		{"egress all empty", "egress_allow_hosts = ' , '\n", 1, "no host survives"},
+		{"egress bare token", "egress_allow_hosts = host.a\n", 1, "takes a quoted string"},
 		{"unterminated basic", "model = \"gpt\n", 1, "unterminated"},
 		{"unterminated literal", "signals = 'conflicts\n", 1, "unterminated"},
 		{"text after value", "model = \"gpt\" extra\n", 1, "unexpected text after the value"},
@@ -288,6 +293,8 @@ func TestQueueConfigAbsentFile(t *testing.T) {
 		"signals":               "conflicts,ci,reviews default",
 		"conflict_max_attempts": "3 default",
 		"timeout_seconds":       "3600 default",
+		"egress_allow_hosts":    "(none) default",
+		"egress_allow_list":     "(docker/egress-allow-hosts.txt not found) default",
 	} {
 		assertConfigRow(t, out, knob+" "+row)
 	}
@@ -315,9 +322,120 @@ func TestQueueConfigWithFileAndEnv(t *testing.T) {
 		"signals":               "conflicts,ci,reviews default",
 		"conflict_max_attempts": "3 default",
 		"timeout_seconds":       "1800 env",
+		"egress_allow_hosts":    "(none) default",
+		"egress_allow_list":     "(docker/egress-allow-hosts.txt not found) default",
 	} {
 		assertConfigRow(t, out, knob+" "+row)
 	}
+}
+
+// wantDefaultEgress is the exact fence allow-list the runner loads
+// from docker/egress-allow-hosts.txt (#612) — the no-op repo must get
+// exactly today's list, so the fixture pins it host by host.
+const wantDefaultEgress = "api.github.com,github.com,proxy.golang.org,sum.golang.org," +
+	"crates.io,index.crates.io,static.crates.io"
+
+// writeDockerEgressFixture lays down the runner's data file the way
+// the repo ships it, so the renderer resolves the defaults beside the
+// script the way a drainer checkout looks.
+func writeDockerEgressFixture(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(dir, "docker"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := "# fence defaults (#649)\napi.github.com\n" +
+		"github.com\nproxy.golang.org\n\nsum.golang.org\ncrates.io\n" +
+		"index.crates.io\nstatic.crates.io  # trailing reasonless comment\n"
+	if err := os.WriteFile(filepath.Join(dir, "docker", "egress-allow-hosts.txt"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestQueueConfigEgressListSources(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		fileBody string
+		envValue string
+		knobRow  string
+		listRow  string
+	}{
+		{
+			name:    "no-op repo takes exactly the shipped default list",
+			knobRow: "egress_allow_hosts (none) default",
+			listRow: "egress_allow_list " + wantDefaultEgress + " default",
+		},
+		{
+			name:     "file extras are additive to the defaults",
+			fileBody: "egress_allow_hosts = ' host.docker.internal , Registry.Example '\n",
+			knobRow:  "egress_allow_hosts host.docker.internal,Registry.Example file",
+			listRow:  "egress_allow_list " + wantDefaultEgress + ",host.docker.internal,Registry.Example default + file",
+		},
+		{
+			name:     "env extras ride over the file extras",
+			fileBody: "egress_allow_hosts = 'host.docker.internal'\n",
+			envValue: "registry.example.org",
+			knobRow:  "egress_allow_hosts registry.example.org env",
+			listRow:  "egress_allow_list " + wantDefaultEgress + ",registry.example.org default + env",
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := pinKnobEnv(t)
+			writeDockerEgressFixture(t, dir)
+			if c.fileBody != "" {
+				if err := os.WriteFile(filepath.Join(dir, configTestToml), []byte(c.fileBody), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("QUEUE_EGRESS_ALLOW_HOSTS", c.envValue)
+			e := &Env{RepoDir: dir, EgressAllowHosts: c.envValue}
+			e.loadRepoConfig()
+			out, err := QueueConfig(e)
+			if err != nil {
+				t.Fatalf("QueueConfig: %v", err)
+			}
+			if c.envValue != "" {
+				if e.EgressAllowHosts != c.envValue {
+					t.Errorf("the env value must survive, got %q", e.EgressAllowHosts)
+				}
+			} else if c.fileBody != "" {
+				if e.EgressAllowHosts != "host.docker.internal,Registry.Example" {
+					t.Errorf("the file value must fold in trimmed, got %q", e.EgressAllowHosts)
+				}
+			}
+			assertConfigRow(t, out, c.knobRow)
+			assertConfigRow(t, out, c.listRow)
+		})
+	}
+}
+
+// TestQueueConfigEgressListNotFoundKeepsExtras pins the not-found
+// row's consistency (#649 review nit): with the defaults file absent
+// the list row leads with the note and still carries the extras, so
+// it keeps agreeing with its source.
+func TestQueueConfigEgressListNotFoundKeepsExtras(t *testing.T) {
+	dir := pinKnobEnv(t)
+	t.Setenv("QUEUE_EGRESS_ALLOW_HOSTS", "registry.example.org")
+	e := &Env{RepoDir: dir, EgressAllowHosts: "registry.example.org"}
+	e.loadRepoConfig()
+	out, err := QueueConfig(e)
+	if err != nil {
+		t.Fatalf("QueueConfig: %v", err)
+	}
+	assertConfigRow(t, out,
+		"egress_allow_list (docker/egress-allow-hosts.txt not found),registry.example.org default + env")
+}
+
+// The same render with no extras stays the bare not-found row.
+func TestQueueConfigEgressListNotFoundBare(t *testing.T) {
+	dir := pinKnobEnv(t)
+	e := &Env{RepoDir: dir}
+	e.loadRepoConfig()
+	out, err := QueueConfig(e)
+	if err != nil {
+		t.Fatalf("QueueConfig: %v", err)
+	}
+	assertConfigRow(t, out,
+		"egress_allow_list (docker/egress-allow-hosts.txt not found) default")
 }
 
 func assertConfigRow(t *testing.T, out, want string) {

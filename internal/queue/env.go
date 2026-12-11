@@ -64,6 +64,7 @@ type Env struct {
 	WatchSeconds        string
 	ConflictMaxAttempts string
 	Sandbox             string
+	EgressAllowHosts    string
 	Signals             string
 	Model               string
 	BotUser             string
@@ -378,6 +379,7 @@ func newEnv(repo, repoDir string) *Env {
 		ConflictMaxAttempts: os.Getenv("QUEUE_CONFLICT_MAX_ATTEMPTS"),
 		Signals:             os.Getenv("QUEUE_SIGNALS"),
 		Sandbox:             strings.TrimSpace(os.Getenv("QUEUE_SANDBOX")),
+		EgressAllowHosts:    strings.TrimSpace(os.Getenv("QUEUE_EGRESS_ALLOW_HOSTS")),
 		Model:               os.Getenv("QUEUE_MODEL"),
 		BotUser:             botUser,
 		ReviewStateFile:     pathMaybeHome(os.Getenv("QUEUE_REVIEW_STATE_FILE"), filepath.Join(root, "review-state.json")),

@@ -220,13 +220,20 @@ fall through to an open network.
   the Ollama gateway keeps working without a proxy hop. Allow and
   deny decisions are logged to the session log file (`ALLOW`/`DENY`
   lines per host:port).
-- Allow-list, exact hosts in `EGRESS_ALLOW_HOSTS` at the top of
-  `docker/session-run.sh`: `api.github.com`, `github.com` (GitHub API
-  and git-over-HTTPS), `proxy.golang.org`, `sum.golang.org` (Go
+- Allow-list: the defaults live in the data file
+  `docker/egress-allow-hosts.txt`, next to the runner — one exact
+  host per line, `#` comments (whole-line or trailing) and blank
+  lines ignored: `api.github.com`, `github.com` (GitHub API and
+  git-over-HTTPS), `proxy.golang.org`, `sum.golang.org` (Go
   modules), `crates.io`, `index.crates.io`, `static.crates.io` (Rust
   crates). The Ollama gateway rides the `NO_PROXY` exemption, not the
-  list. Extending the list: edit the array — one exact lowercase host
-  per entry, any port — and re-run; no other wiring is needed.
+  list. Per-repo extras are additive (#649): a host csv in
+  `QUEUE_EGRESS_ALLOW_HOSTS` — the drainer derives it from the
+  `egress_allow_hosts` key in `factory.toml` (see
+  `docs/queue-drainer.md`) — is trimmed and appended to the defaults;
+  the shipped list is never reduced. Extending the defaults: edit the
+  data file, not the script. Fail-closed: the runner exits 3 rather
+  than launch with a missing or host-less allow-list file.
 - Fail-closed: if the fence network create or the proxy fails to
   start, the runner aborts with exit 3 before any container runs — no
   session is ever launched without the fence. The proxy needs

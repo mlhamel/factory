@@ -472,8 +472,8 @@
 #   checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR
 #   overrides)
 # env: QUEUE_MAX_PARALLEL, QUEUE_MODEL, QUEUE_SIGNALS,
-#   QUEUE_CONFLICT_MAX_ATTEMPTS, QUEUE_TIMEOUT_SECONDS — each
-#   overrides its file key
+#   QUEUE_CONFLICT_MAX_ATTEMPTS, QUEUE_TIMEOUT_SECONDS,
+#   QUEUE_EGRESS_ALLOW_HOSTS — each overrides its file key
 # example: factory queue config
 # @cmd:config-end
 
