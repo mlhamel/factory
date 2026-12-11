@@ -8,11 +8,13 @@ set -euo pipefail
 #
 #   sudo docker/gvisor.sh    # fetch, verify, install, register, restart
 #
-# Safe to re-run: an aligned install (pinned runsc binary on disk AND the
-# runtime visible to the docker daemon) short-circuits. The daemon is
-# restarted only when the registration changed and `docker ps -q` is
-# empty (FORCE_GVISOR_RESTART=1 overrides the emptiness guard) — the
-# daemon carries production containers that want an orderly drain first.
+# Safe to re-run: an aligned install (pinned runsc binary on disk, the
+# complete-install marker it writes after landing everything including
+# the gvisor-bin/ companion sidecar, and the runtime visible to the
+# docker daemon) short-circuits. The daemon is restarted only when the
+# registration changed and `docker ps -q` is empty
+# (FORCE_GVISOR_RESTART=1 overrides the emptiness guard) — the daemon
+# carries production containers that want an orderly drain first.
 #
 # The install/config paths may be pointed at a sandbox for tests:
 #   GVISOR_BIN_DIR (default /usr/local/bin)
@@ -27,6 +29,7 @@ if [ -f "${_factory_root}/banner.sh" ]; then . "${_factory_root}/banner.sh"; sho
 BIN_DIR="${GVISOR_BIN_DIR:-/usr/local/bin}"
 DAEMON_JSON="${GVISOR_DAEMON_JSON:-/etc/docker/daemon.json}"
 RUNSC_BIN="${BIN_DIR}/runsc"
+INSTALL_MARKER="${BIN_DIR}/.factory-gvisor-installed"
 
 SUDO=()
 [ "$(id -u)" != 0 ] && SUDO=(sudo)
@@ -51,6 +54,20 @@ daemon_offers_runsc() {
   printf '%s' "$(daemon_runtime_info)" | grep -q "runsc"
 }
 
+# A pinned runsc reporting its version is not proof of a complete
+# install: since release-20261207.3 the tarball also carries a
+# gvisor-bin/ directory of companion binaries that runsc requires next
+# to itself (gvisor_sentry first). Without them every container start
+# dies with "sidecar gvisor_sentry not usable" — the docker CLI exits
+# 127 — while `runsc version` keeps reporting the pin. The install
+# marker below is written only after everything is in place, so a
+# half-install (binaries landed, companions missing, exactly the state
+# the run of 2026-12-10 left on the queue machine) is never aligned.
+install_marker_current() {
+  [ -f "${INSTALL_MARKER}" ] || return 1
+  grep -qsx "release-${RUNSC_VERSION}" "${INSTALL_MARKER}"
+}
+
 probe() {
   local i out
   for i in 1 2 3 4 5; do
@@ -63,7 +80,7 @@ probe() {
   die "docker info does not list runsc after the restart; check ${DAEMON_JSON}"
 }
 
-if runsc_reports_pinned && daemon_offers_runsc; then
+if runsc_reports_pinned && install_marker_current && daemon_offers_runsc; then
   say "already aligned: runsc release-${RUNSC_VERSION} installed and registered"
   exit 0
 fi
@@ -88,6 +105,15 @@ fi
 "${SUDO[@]}" install -m 0755 "${tmp}/containerd-shim-runsc-v1" \
   "${BIN_DIR}/containerd-shim-runsc-v1"
 say "installed runsc + containerd-shim-runsc-v1 (release-${RUNSC_VERSION}) to ${BIN_DIR}"
+if [ -d "${tmp}/gvisor-bin" ]; then
+  "${SUDO[@]}" mkdir -p "${BIN_DIR}/gvisor-bin"
+  for companion in "${tmp}/gvisor-bin"/*; do
+    [ -f "${companion}" ] || continue
+    "${SUDO[@]}" install -m 0755 "${companion}" \
+      "${BIN_DIR}/gvisor-bin/$(basename "${companion}")"
+  done
+  say "installed gvisor-bin/ companions to ${BIN_DIR}/gvisor-bin"
+fi
 
 changed=0
 if [ ! -f "${DAEMON_JSON}" ]; then
@@ -112,6 +138,13 @@ else
     changed=1
   fi
 fi
+
+# The marker lands only here — binaries, companions and registration all
+# settled — so a run that dies anywhere above (a corrupt daemon.json, a
+# failed merge) leaves no certificate behind and the next run redoes the
+# whole install.
+printf 'release-%s\n' "${RUNSC_VERSION}" | \
+  "${SUDO[@]}" tee "${INSTALL_MARKER}" >/dev/null
 
 needs_restart=0
 if [ "${changed}" = 1 ]; then

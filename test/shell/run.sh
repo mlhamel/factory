@@ -4567,22 +4567,44 @@ case_sync_queue_rollup_absent() {
 # assignment keeps them, and sync.sh passes them through to gvisor.sh — so
 # the fake release is verified against its own hash, not versions.env's.
 
-# sync_gvisor_seed_binaries — land the fixture runsc + shim at the pin,
-# without any daemon.json: a box where the binaries are provisioned but
-# the registration never made it. sync_gvisor_seed_aligned writes the
+# sync_gvisor_seed_binaries — model a completed gvisor.sh install minus
+# the daemon.json registration: the fixture runsc + shim at the pin plus
+# the gvisor-bin/ companions and the install marker gvisor.sh writes
+# only after landing all of them. sync_gvisor_seed_aligned writes the
 # registered daemon.json on top — the exact on-disk state gvisor.sh's
-# fast path accepts. Both need gvisor_fixture run first.
+# fast path accepts. sync_gvisor_seed_half_install keeps only the
+# binaries and the registration: the state the pre-sidecar installer of
+# 2026-12-10 left behind (pinned `runsc version`, registered runtime,
+# unusable sandbox). All need gvisor_fixture run first.
 sync_gvisor_seed_binaries() {
   local gv_bin="${CASE_HOME}/bin"
   mkdir -p "${gv_bin}"
   install -m 0755 "${CASE_HOME}/fixture/payload/runsc" "${gv_bin}/runsc"
   install -m 0755 "${CASE_HOME}/fixture/payload/containerd-shim-runsc-v1" \
     "${gv_bin}/containerd-shim-runsc-v1"
+  mkdir -p "${gv_bin}/gvisor-bin"
+  install -m 0755 "${CASE_HOME}/fixture/payload/gvisor-bin/gvisor_sentry" \
+    "${gv_bin}/gvisor-bin/gvisor_sentry"
+  install -m 0755 "${CASE_HOME}/fixture/payload/gvisor-bin/runsc-netgofer" \
+    "${gv_bin}/gvisor-bin/runsc-netgofer"
+  printf 'release-%s\n' "${GV_TEST_VER}" \
+    > "${gv_bin}/.factory-gvisor-installed"
 }
 
 sync_gvisor_seed_aligned() {
   local gv_bin="${CASE_HOME}/bin" gv_json="${CASE_HOME}/etc/docker/daemon.json"
   sync_gvisor_seed_binaries
+  mkdir -p "$(dirname "${gv_json}")"
+  printf '{\n  "runtimes": {\n    "runsc": {\n      "path": "%s"\n    }\n  }\n}\n' \
+    "${gv_bin}/runsc" > "${gv_json}"
+}
+
+sync_gvisor_seed_half_install() {
+  local gv_bin="${CASE_HOME}/bin" gv_json="${CASE_HOME}/etc/docker/daemon.json"
+  mkdir -p "${gv_bin}"
+  install -m 0755 "${CASE_HOME}/fixture/payload/runsc" "${gv_bin}/runsc"
+  install -m 0755 "${CASE_HOME}/fixture/payload/containerd-shim-runsc-v1" \
+    "${gv_bin}/containerd-shim-runsc-v1"
   mkdir -p "$(dirname "${gv_json}")"
   printf '{\n  "runtimes": {\n    "runsc": {\n      "path": "%s"\n    }\n  }\n}\n' \
     "${gv_bin}/runsc" > "${gv_json}"
@@ -4629,7 +4651,7 @@ case_sync_gvisor_drift_heals() {
     "restarted docker to activate the runsc runtime" "the forced restart happens"
   check_contains "${CASE_HOME}/out.log" \
     "[gvisor] aligned: runsc release-${GV_TEST_VER} installed, registered and live" \
-    "the re-check verifies all three layers"
+    "the re-check verifies all four layers"
   check_contains "${CASE_HOME}/out.log" \
     "sync: all components at the pinned versions (open ${OPENCODE_PIN} / director ${DIRECTOR_PIN} / canvas ${CANVAS_PIN}) / gvisor ${GV_TEST_VER}" \
     "final line appends the gvisor segment"
@@ -4653,9 +4675,56 @@ case_sync_gvisor_aligned_noop() {
   check_rc 0 "${rc}" "an aligned gvisor keeps sync green"
   check_contains "${CASE_HOME}/out.log" \
     "[gvisor] aligned: runsc release-${GV_TEST_VER} installed, registered and live" \
-    "all three gvisor layers verify without a fix"
+    "all four gvisor layers verify without a fix"
   check_not_contains "${CASE_HOME}/out.log" "aligning" "no fix route runs"
   check_not_contains "${STUB_LOG}" "curl" "nothing is fetched"
+  check_contains "${CASE_HOME}/out.log" \
+    "sync: all components at the pinned versions (open ${OPENCODE_PIN} / director ${DIRECTOR_PIN} / canvas ${CANVAS_PIN}) / gvisor ${GV_TEST_VER}" \
+    "final line appends the gvisor segment"
+  finish_case
+}
+
+case_sync_gvisor_half_install_heals() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  seed_image_stamps
+  stub_systemctl
+  stub_sudo_passthrough
+  require_jq || return 125
+  gvisor_fixture || return 125
+  stub_gvisor_curl
+  sync_gvisor_seed_half_install
+  export STUB_DOCKER_PS_A="openhands-canvas" STUB_DOCKER_INFO=" Runtimes: runsc runc"
+  # The 2026-12-10 incident state: binaries at the pin, runtime
+  # registered, daemon live — but the install marker and the gvisor-bin/
+  # companions missing, so `runsc version` keeps reporting healthy while
+  # every `--runtime runsc` container 127s. The marker layer must flag
+  # the drift and the fix must land the companions without touching the
+  # registered, live daemon.
+  RUNSC_VERSION="${GV_TEST_VER}" RUNSC_SHA512="${GV_TEST_SHA}" \
+    bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "sync converges a half-installed gvisor"
+  check_contains "${CASE_HOME}/out.log" \
+    "[gvisor] drift: ${CASE_HOME}/bin/.factory-gvisor-installed missing or stale — the release-${GV_TEST_VER} install never completed (gvisor-bin/ companions absent)" \
+    "the incomplete install is named as drift"
+  check_contains "${CASE_HOME}/out.log" \
+    "[gvisor] aligning: running docker/gvisor.sh (FORCE_GVISOR_RESTART=1) to land release-${GV_TEST_VER}..." \
+    "the fix route runs the gvisor installer"
+  check_contains "${CASE_HOME}/out.log" \
+    "installed gvisor-bin/ companions to ${CASE_HOME}/bin/gvisor-bin" \
+    "the fix lands the companion sidecar"
+  check_contains "${CASE_HOME}/out.log" \
+    "runsc runtime already registered in ${CASE_HOME}/etc/docker/daemon.json" \
+    "the fix leaves the registration alone"
+  check_contains "${CASE_HOME}/out.log" \
+    "docker daemon already offers runsc" "the daemon needs no restart to heal"
+  check_not_contains "${STUB_LOG}" "systemctl restart" "the fix never restarts the daemon"
+  check_contains "${CASE_HOME}/out.log" \
+    "[gvisor] aligned: runsc release-${GV_TEST_VER} installed, registered and live" \
+    "the re-check verifies all four layers"
   check_contains "${CASE_HOME}/out.log" \
     "sync: all components at the pinned versions (open ${OPENCODE_PIN} / director ${DIRECTOR_PIN} / canvas ${CANVAS_PIN}) / gvisor ${GV_TEST_VER}" \
     "final line appends the gvisor segment"
@@ -6523,8 +6592,20 @@ echo "runsc version release-${ver}"
 GVRUNSC
   chmod 0755 "${payload}/runsc"
   printf 'runsc-shim-token\n' > "${payload}/containerd-shim-runsc-v1"
+  # The pinned release also ships a gvisor-bin/ directory of companion
+  # binaries next to runsc; runsc cannot start containers without it
+  # (the 2026-12-10 incident: an installer that dropped the dir left
+  # `runsc version` healthy while every sandboxed container 127'd). The
+  # fixture mirrors the tarball layout.
+  mkdir -p "${payload}/gvisor-bin"
+  cat > "${payload}/gvisor-bin/gvisor_sentry" <<GVSENTRY
+#!/bin/sh
+echo "gvisor_sentry release-${ver}"
+GVSENTRY
+  chmod 0755 "${payload}/gvisor-bin/gvisor_sentry"
+  printf 'gofer-token\n' > "${payload}/gvisor-bin/runsc-netgofer"
   tar -cjf "${GVISOR_TEST_TARBALL}" -C "${payload}" \
-    runsc containerd-shim-runsc-v1 \
+    runsc containerd-shim-runsc-v1 gvisor-bin \
     || { echo "SKIP: tar(1) cannot write bzip2; gvisor fixtures require it"; return 125; }
   GV_TEST_VER="${ver}"
   GV_TEST_SHA="$(sha512sum "${GVISOR_TEST_TARBALL}" | cut -d' ' -f1)"
@@ -6574,6 +6655,13 @@ case_gvisor_install_fresh() {
     "installs both binaries"
   check_mode 755 "${gv_bin}/runsc" "runsc installed 0755"
   check_mode 755 "${gv_bin}/containerd-shim-runsc-v1" "shim installed 0755"
+  check_contains "${CASE_HOME}/out.log" \
+    "installed gvisor-bin/ companions to ${gv_bin}/gvisor-bin" \
+    "lands the release's companion sidecar"
+  check_mode 755 "${gv_bin}/gvisor-bin/gvisor_sentry" \
+    "companion installed 0755"
+  check_contains "${gv_bin}/.factory-gvisor-installed" \
+    "release-${GV_TEST_VER}" "the marker certifies the completed install"
   check_contains "${gv_json}" "\"path\": \"${gv_bin}/runsc\"" \
     "creates daemon.json with the runsc path"
   jq -e . "${gv_json}" > /dev/null
@@ -6584,8 +6672,9 @@ case_gvisor_install_fresh() {
     "restarted docker to activate the runsc runtime" "restarts the daemon"
   check_contains "${CASE_HOME}/out.log" "docker daemon now offers runsc" \
     "probes runsc after the restart"
-  # Idempotent second run: the install is now aligned, so the fast path
-  # short-circuits — no second fetch, no second restart.
+  # Idempotent second run: the install is now aligned — the marker
+  # certifies the completed install — so the fast path short-circuits,
+  # with no second fetch and no second restart.
   RUNSC_VERSION="${GV_TEST_VER}" RUNSC_SHA512="${GV_TEST_SHA}" \
     bash "${ROOT}/docker/gvisor.sh" > "${CASE_HOME}/out2.log" 2>&1
   check_rc 0 "$?" "second run exits 0"
@@ -6604,10 +6693,9 @@ case_gvisor_aligned_fast_path() {
   gvisor_fixture || return 125
   local gv_bin="${CASE_HOME}/bin" gv_json="${CASE_HOME}/etc/docker/daemon.json"
   export GVISOR_BIN_DIR="${gv_bin}" GVISOR_DAEMON_JSON="${gv_json}"
-  mkdir -p "${gv_bin}" "$(dirname "${gv_json}")"
-  install -m 0755 "${CASE_HOME}/fixture/payload/runsc" "${gv_bin}/runsc"
-  printf '{\n  "runtimes": {\n    "runsc": {\n      "path": "%s"\n    }\n  }\n}\n' \
-    "${gv_bin}/runsc" > "${gv_json}"
+  # The aligned state gvisor.sh's fast path accepts in one seed call:
+  # binaries + gvisor-bin/ companions + install marker + registration.
+  sync_gvisor_seed_aligned
   STUB_DOCKER_INFO=" Runtimes: runsc runc" \
     RUNSC_VERSION="${GV_TEST_VER}" RUNSC_SHA512="${GV_TEST_SHA}" \
     bash "${ROOT}/docker/gvisor.sh" > "${CASE_HOME}/out.log" 2>&1
@@ -6618,6 +6706,42 @@ case_gvisor_aligned_fast_path() {
   check_not_contains "${STUB_LOG}" "curl" "aligned install never fetches"
   check_not_contains "${STUB_LOG}" "sudo" "aligned install never writes"
   check_not_contains "${STUB_LOG}" "systemctl" "aligned install never restarts"
+  finish_case
+}
+
+case_gvisor_half_install_heals() {
+  new_case
+  stub_docker
+  stub_sudo_passthrough
+  require_jq || return 125
+  gvisor_fixture || return 125
+  stub_gvisor_curl
+  local gv_bin="${CASE_HOME}/bin" gv_json="${CASE_HOME}/etc/docker/daemon.json"
+  export GVISOR_BIN_DIR="${gv_bin}" GVISOR_DAEMON_JSON="${gv_json}"
+  # The 2026-12-10 incident: a pinned runsc, a registered runtime and a
+  # live daemon — everything the old alignment check inspected — while
+  # the gvisor-bin/ companions are missing, so `docker run --runtime
+  # runsc` exits 127. The missing marker must force a refetch, the
+  # sidecar must land, and no restart is needed.
+  sync_gvisor_seed_half_install
+  export STUB_DOCKER_INFO=" Runtimes: runsc runc"
+  RUNSC_VERSION="${GV_TEST_VER}" RUNSC_SHA512="${GV_TEST_SHA}" \
+    bash "${ROOT}/docker/gvisor.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "half-install heal exits 0"
+  check_not_contains "${CASE_HOME}/out.log" "already aligned" \
+    "a missing marker disqualifies the fast path"
+  check_contains "${CASE_HOME}/out.log" \
+    "installed gvisor-bin/ companions to ${gv_bin}/gvisor-bin" \
+    "the refetch lands the missing companions"
+  check_contains "${CASE_HOME}/out.log" \
+    "runsc runtime already registered in ${gv_json}" \
+    "the registered runtime is left alone"
+  check_contains "${CASE_HOME}/out.log" \
+    "docker daemon already offers runsc" "the daemon needs no restart to heal"
+  check_not_contains "${STUB_LOG}" "systemctl" "never restarts the daemon"
+  check_contains "${gv_bin}/.factory-gvisor-installed" \
+    "release-${GV_TEST_VER}" "the healed install is certified by the marker"
   finish_case
 }
 
@@ -6817,6 +6941,7 @@ run_case "workflows-lint-checksum-mismatch" \
 run_case "workflows-lint-versions-env" case_workflows_lint_versions_env
 run_case "gvisor-install-fresh" case_gvisor_install_fresh
 run_case "gvisor-aligned-fast-path" case_gvisor_aligned_fast_path
+run_case "gvisor-half-install-heals" case_gvisor_half_install_heals
 run_case "gvisor-daemon-json-merge" case_gvisor_daemon_json_merge
 run_case "gvisor-sha-mismatch" case_gvisor_sha_mismatch
 run_case "gvisor-restart-deferred" case_gvisor_restart_deferred
@@ -6825,6 +6950,7 @@ run_case "gvisor-daemon-json-invalid" case_gvisor_daemon_json_invalid
 run_case "gvisor-install-as-root" case_gvisor_install_as_root
 run_case "sync-gvisor-drift-heals" case_sync_gvisor_drift_heals
 run_case "sync-gvisor-aligned-noop" case_sync_gvisor_aligned_noop
+run_case "sync-gvisor-half-install-heals" case_sync_gvisor_half_install_heals
 run_case "sync-gvisor-restart-pending-heals" case_sync_gvisor_restart_pending_heals
 run_case "sync-gvisor-skipped" case_sync_gvisor_skipped
 run_case "sync-gvisor-out-of-scope" case_sync_gvisor_out_of_scope
