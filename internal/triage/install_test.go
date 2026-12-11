@@ -40,6 +40,22 @@ func installEnv(t *testing.T) (*queue.Env, string) {
 	return e, logs
 }
 
+// scrubAmbientGitHubCreds blanks the ambient GitHub-App credentials a
+// drainer box exports, so the ambient env cannot leak into the install
+// rendering: GH_TOKEN/GITHUB_TOKEN are #682's defensive scrub (nothing in
+// this package reads them), and GITHUB_APP_KEY_FILE/GITHUB_APP_CONF
+// (#682/#690) feed the appCredentials() fallbacks — fileBody(appKeyFile)
+// and confValue(appConf) — exactly while GITHUB_APP_ID is empty, the state
+// both tests put themselves in, so the fallbacks resolve the test's own
+// files, never the drainer box's.
+func scrubAmbientGitHubCreds(t *testing.T) {
+	t.Helper()
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("GITHUB_TOKEN", "")
+	t.Setenv("GITHUB_APP_KEY_FILE", "")
+	t.Setenv("GITHUB_APP_CONF", "")
+}
+
 func TestInstallFreshRepo(t *testing.T) {
 	e, _ := installEnv(t)
 
@@ -168,12 +184,7 @@ func TestInstallMissingSourcesGoesManual(t *testing.T) {
 	t.Setenv("GITHUB_APP_ID", "")
 	t.Setenv("GITHUB_APP_KEY", "")
 	t.Setenv("OLLAMA_API_KEY", "")
-	// Blank the ambient GitHub-App credentials too (#682): a box whose
-	// drainer exports GH_TOKEN/GITHUB_TOKEN/GITHUB_APP_ID/GITHUB_APP_KEY_FILE
-	// otherwise resolves a key source and flips this rendering to "set".
-	t.Setenv("GH_TOKEN", "")
-	t.Setenv("GITHUB_TOKEN", "")
-	t.Setenv("GITHUB_APP_KEY_FILE", "")
+	scrubAmbientGitHubCreds(t)
 
 	out, err := Install(e, nil)
 	if err != nil {
@@ -273,12 +284,7 @@ func TestInstallFallsBackToAppFiles(t *testing.T) {
 	e, _ := installEnv(t)
 	t.Setenv("GITHUB_APP_ID", "")
 	t.Setenv("GITHUB_APP_KEY", "")
-	// Blank the ambient GitHub-App credentials too (#682): an ambient
-	// GITHUB_APP_KEY_FILE overrides the openhands pem this test writes,
-	// so the fallback resolves the drainer box's key instead.
-	t.Setenv("GH_TOKEN", "")
-	t.Setenv("GITHUB_TOKEN", "")
-	t.Setenv("GITHUB_APP_KEY_FILE", "")
+	scrubAmbientGitHubCreds(t)
 
 	confDir := filepath.Join(e.RepoDir, ".config", "openhands")
 	if err := os.MkdirAll(confDir, 0o755); err != nil {
