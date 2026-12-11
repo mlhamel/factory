@@ -7,10 +7,13 @@ name: debug-prek
 # (actions logs and artifact downloads are unreachable from that env).
 
 on:
+  push:
+    branches:
+      - "throwaway/prek-diag-675-*"
   workflow_dispatch:
     inputs:
       ref:
-        description: "full git sha to check out and scan (default: this branch tip)"
+        description: "full git sha to check out and scan (default: PR #685 head)"
         required: false
         default: ""
 
@@ -20,10 +23,11 @@ permissions:
 jobs:
   debug:
     runs-on: ubuntu-latest
+    if: ${{ !startsWith(github.event.head_commit.message, 'diag:') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ inputs.ref || 'f6b93d4561018b0e3596bd3611896048674ed29c' }}
       - name: capture tree
         run: |
           git rev-parse HEAD > _diag-status.out
