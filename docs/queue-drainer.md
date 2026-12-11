@@ -54,13 +54,20 @@ by the resolved repo slug (e.g. `opencode-queue@mlhamel--factory`)
 EnvironmentFile. It always pins `QUEUE_REPO` (same resolution as
 `run`: `QUEUE_REPO` or the invoking checkout's origin remote) and
 `QUEUE_REPO_DIR` (absolute), and carries every knob that is set
-in the install's environment: `QUEUE_DEFAULT_BRANCH` and the
+in the install's environment: `QUEUE_DEFAULT_BRANCH`, the
 `QUEUE_LABEL_*` set (`TRIAGE` optional, default
-`needs-triage`). `WorkingDirectory=` stays the factory
-checkout the install ran from; the env file points the pass at the
-repo it manages, and `status`/`uninstall` operate on that same
-instance. The shell script's `install`/`uninstall` print a pointer to
-the Go installer instead.
+`needs-triage`), and the sandbox knobs (`QUEUE_SANDBOX` plus the
+`QUEUE_DOCKER_*` set). Seeding is from the install environment
+only: a knob absent from it is not written, and the next
+`factory queue install` regenerates the file without it —
+hand-edits to the env file do not survive regeneration, so set
+sandbox knobs in the environment that runs `install`
+(re-run `install` with `QUEUE_SANDBOX=…` exported or re-export
+it in the profile that runs `install`). `WorkingDirectory=` stays
+the factory checkout the install ran from; the env file points the
+pass at the repo it manages, and `status`/`uninstall` operate on
+that same instance. The shell script's `install`/`uninstall` print
+a pointer to the Go installer instead.
 
 ## Seed a workspace repo (setup)
 
@@ -1035,7 +1042,7 @@ they are deliberately not `factory.toml` keys.
 
 | Variable               | Default                                  | Meaning                                                                     |
 | ---------------------- | ---------------------------------------- | --------------------------------------------------------------------------- |
-| `QUEUE_SANDBOX`        | unset                                    | `docker` = container path, unset = host path; anything else dies early      |
+| `QUEUE_SANDBOX`        | unset                                    | `docker`/`gvisor` = container, unset = host; anything else dies early       |
 | `QUEUE_DOCKER_SCRIPT`  | `<QUEUE_REPO_DIR>/docker/session-run.sh` | runner-script override; must be executable                                  |
 | `QUEUE_DOCKER_CPUS`    | `4`                                      | container `--cpus`                                                          |
 | `QUEUE_DOCKER_MEMORY`  | `8g`                                     | container `--memory`                                                        |
@@ -1104,7 +1111,7 @@ secrets redacted.
 ### Troubleshooting
 
 - `QUEUE_SANDBOX=… is not supported` — typo; the knob takes an empty
-  value or exactly `docker`.
+  value, `docker` or `gvisor`.
 - `requires an executable docker/session-run.sh` — the checkout's
   script is missing or not executable; fix it or set
   `QUEUE_DOCKER_SCRIPT`.

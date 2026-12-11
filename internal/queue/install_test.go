@@ -240,6 +240,56 @@ func TestInstallWritesEnvFile(t *testing.T) {
 	}
 }
 
+func TestInstallSeedsSandboxKnobs(t *testing.T) {
+	bin := stubPath(t)
+	stubGh(t, bin)
+	tokenPath := stubToken(t, bin)
+	stubSystemctl(t, bin)
+	stubBin(t, bin, "loginctl", "echo Linger=yes")
+	root := t.TempDir()
+	e, units, _ := systemdUnitEnv(t, root, tokenPath)
+	readEnv := func() string {
+		t.Helper()
+		// Install fills e.Slug, so resolve the name at read time.
+		data, err := os.ReadFile(filepath.Join(units, instanceEnvName(e)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+
+	t.Setenv("QUEUE_SANDBOX", "docker")
+	t.Setenv("QUEUE_DOCKER_MEMORY", "4g")
+	if _, _, err := Install(e); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"QUEUE_SANDBOX=docker\n", "QUEUE_DOCKER_MEMORY=4g\n"} {
+		if !strings.Contains(readEnv(), want) {
+			t.Fatalf("env file missing %q:\n%s", want, readEnv())
+		}
+	}
+
+	os.Unsetenv("QUEUE_DOCKER_MEMORY")
+	t.Setenv("QUEUE_SANDBOX", "gvisor")
+	if _, _, err := Install(e); err != nil {
+		t.Fatal(err)
+	}
+	if got := readEnv(); !strings.Contains(got, "QUEUE_SANDBOX=gvisor\n") {
+		t.Fatalf("gvisor seed missing:\n%s", got)
+	}
+	if got := readEnv(); strings.Contains(got, "QUEUE_DOCKER_MEMORY=") {
+		t.Fatalf("a second install without QUEUE_DOCKER_MEMORY kept the knob:\n%s", got)
+	}
+
+	os.Unsetenv("QUEUE_SANDBOX")
+	if _, _, err := Install(e); err != nil {
+		t.Fatal(err)
+	}
+	if got := readEnv(); strings.Contains(got, "QUEUE_SANDBOX=") {
+		t.Fatalf("a second install without the host env kept QUEUE_SANDBOX:\n%s", got)
+	}
+}
+
 func TestInstallLingerHint(t *testing.T) {
 	bin := stubPath(t)
 	stubGh(t, bin)
