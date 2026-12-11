@@ -4,10 +4,12 @@ set -euo pipefail
 # sync.sh — bring the machine to the pins in versions.env, one command:
 # host opencode, Director, the Agent Canvas, the Docker session images,
 # the opencode web UI when it is installed, and the queue drainer when
-# it is installed. Reports each component, then fixes only what drifts
-# (safe to re-run; skip any component with SKIP_OPENCODE=1 /
-# SKIP_DIRECTOR=1 / SKIP_CANVAS=1 / SKIP_IMAGES=1 / SKIP_WEB=1 /
-# SKIP_QUEUE=1). --check is report-only:
+# it is installed. gVisor (runsc) joins the report when it is in scope:
+# already provisioned, or opted in by a queue instance's env file
+# (QUEUE_SANDBOX=gvisor) — silent otherwise. Reports each component,
+# then fixes only what drifts (safe to re-run; skip any component with
+# SKIP_OPENCODE=1 / SKIP_DIRECTOR=1 / SKIP_CANVAS=1 / SKIP_IMAGES=1 /
+# SKIP_WEB=1 / SKIP_QUEUE=1 / SKIP_GVISOR=1). --check is report-only:
 # exit 1 on any drift, nothing is installed.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -560,6 +562,91 @@ fix_queue_respond() {
   fi
 }
 
+# gvisor_in_scope prints 1 when gVisor is a machine concern for sync:
+# either it is already provisioned (a runsc binary in the bin dir, the
+# state `make gvisor-install` leaves behind) or a queue instance opts
+# in with QUEUE_SANDBOX=gvisor in its env file. Anything else keeps
+# gVisor out of sync's report entirely, preserving the classic
+# three-pin output on machines without the sandbox.
+gvisor_in_scope() {
+  local bin_dir="${GVISOR_BIN_DIR:-/usr/local/bin}"
+  if [ -e "${bin_dir}/runsc" ] || [ -e "${bin_dir}/containerd-shim-runsc-v1" ]; then
+    printf '1\n'
+    return 0
+  fi
+  local env_file=""
+  for env_file in "${HOME}"/.config/systemd/user/opencode-queue@*.env; do
+    [ -f "${env_file}" ] || continue
+    if grep -qsxF 'QUEUE_SANDBOX=gvisor' "${env_file}"; then
+      printf '1\n'
+      return 0
+    fi
+  done
+  printf '0\n'
+}
+
+# check_gvisor verifies the three gvisor.sh layers, mirroring its own
+# probes: a pinned runsc binary, the runsc runtime registered in
+# daemon.json, and the live daemon actually offering it (a registration
+# the daemon has not picked up yet is drift, and the fix pass forces
+# the restart so one sync converges).
+check_gvisor() {
+  DRIFT_GVISOR=0
+  VERIFIED_GVISOR=0
+  if [ "${SKIP_GVISOR:-0}" = "1" ]; then
+    echo "[gvisor] SKIP_GVISOR=1 — skipping"
+    return 0
+  fi
+  if [ "$(gvisor_in_scope)" != "1" ]; then
+    return 0
+  fi
+  if ! command -v docker >/dev/null 2>&1; then
+    echo "[gvisor] SKIP docker not available — skipping (a broken sync never breaks a session)"
+    return 0
+  fi
+  local bin_dir="${GVISOR_BIN_DIR:-/usr/local/bin}"
+  local json="${GVISOR_DAEMON_JSON:-/etc/docker/daemon.json}"
+  local pin="release-${RUNSC_VERSION}"
+  local reports=""
+  if [ -x "${bin_dir}/runsc" ]; then
+    reports="$("${bin_dir}/runsc" version 2>/dev/null || true)"
+  fi
+  if [ ! -x "${bin_dir}/runsc" ]; then
+    echo "[gvisor] drift: no runsc binary in ${bin_dir} (pinned ${pin})"
+    DRIFT_GVISOR=1
+    return 0
+  fi
+  case "${reports}" in
+    *"${pin}"*) ;;
+    *)
+      echo "[gvisor] drift: runsc '${reports:-unknown}' differs from the pinned ${pin}"
+      DRIFT_GVISOR=1
+      return 0
+      ;;
+  esac
+  if ! grep -qs '"runsc"' "${json}"; then
+    echo "[gvisor] drift: ${json} does not register the runsc runtime"
+    DRIFT_GVISOR=1
+    return 0
+  fi
+  if ! docker info 2>/dev/null | grep -qs 'runsc'; then
+    echo "[gvisor] drift: the live docker daemon does not offer runsc (restart pending)"
+    DRIFT_GVISOR=1
+    return 0
+  fi
+  echo "[gvisor] aligned: runsc ${pin} installed, registered and live"
+  VERIFIED_GVISOR=1
+}
+
+# fix_gvisor re-runs the gvisor.sh installer with the restart guard
+# lifted: the live daemon lacking runsc is exactly what it repairs, and
+# waiting for an empty `docker ps -q` on a production machine would
+# never converge.
+fix_gvisor() {
+  echo "[gvisor] aligning: running docker/gvisor.sh (FORCE_GVISOR_RESTART=1) to land release-${RUNSC_VERSION}..."
+  FORCE_GVISOR_RESTART=1 bash "${ROOT}/docker/gvisor.sh"
+}
+
 check_all() {
   check_opencode
   check_director
@@ -568,7 +655,8 @@ check_all() {
   check_web
   check_queue
   check_queue_respond
-  if [ "${DRIFT_OC}" = "1" ] || [ "${DRIFT_DIRECTOR}" = "1" ] || [ "${DRIFT_CANVAS}" = "1" ] || [ "${DRIFT_IMAGES}" = "1" ] || [ "${DRIFT_WEB}" = "1" ] || [ "${DRIFT_QUEUE}" = "1" ] || [ "${DRIFT_QUEUE_RESPOND}" = "1" ]; then
+  check_gvisor
+  if [ "${DRIFT_OC}" = "1" ] || [ "${DRIFT_DIRECTOR}" = "1" ] || [ "${DRIFT_CANVAS}" = "1" ] || [ "${DRIFT_IMAGES}" = "1" ] || [ "${DRIFT_WEB}" = "1" ] || [ "${DRIFT_QUEUE}" = "1" ] || [ "${DRIFT_QUEUE_RESPOND}" = "1" ] || [ "${DRIFT_GVISOR}" = "1" ]; then
     return 1
   fi
   return 0
@@ -586,6 +674,7 @@ if ! check_all; then
   if [ "${DRIFT_WEB}" = "1" ]; then fix_web; fi
   if [ "${DRIFT_QUEUE}" = "1" ]; then fix_queue; fi
   if [ "${DRIFT_QUEUE_RESPOND}" = "1" ]; then fix_queue_respond; fi
+  if [ "${DRIFT_GVISOR}" = "1" ]; then fix_gvisor; fi
   echo "re-checking after the fixes..."
   if ! check_all; then
     echo "sync: components are still drifting after the fixes" >&2
@@ -593,4 +682,8 @@ if ! check_all; then
   fi
 fi
 
-echo "sync: all components at the pinned versions (open ${OPENCODE_VERSION} / director ${DIRECTOR_VERSION} / canvas ${AGENT_CANVAS_VERSION})"
+final_line="sync: all components at the pinned versions (open ${OPENCODE_VERSION} / director ${DIRECTOR_VERSION} / canvas ${AGENT_CANVAS_VERSION})"
+if [ "${VERIFIED_GVISOR:-0}" = "1" ]; then
+  final_line="${final_line} / gvisor ${RUNSC_VERSION}"
+fi
+echo "${final_line}"
