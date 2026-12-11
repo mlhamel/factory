@@ -585,11 +585,12 @@ gvisor_in_scope() {
   printf '0\n'
 }
 
-# check_gvisor verifies the three gvisor.sh layers, mirroring its own
-# probes: a pinned runsc binary, the runsc runtime registered in
-# daemon.json, and the live daemon actually offering it (a registration
-# the daemon has not picked up yet is drift, and the fix pass forces
-# the restart so one sync converges).
+# check_gvisor verifies the four gvisor.sh layers, mirroring its own
+# probes: a pinned runsc binary, the complete-install marker gvisor.sh
+# writes after landing everything including the gvisor-bin/ companions,
+# the runsc runtime registered in daemon.json, and the live daemon
+# actually offering it (a registration the daemon has not picked up yet
+# is drift, and the fix pass forces the restart so one sync converges).
 check_gvisor() {
   DRIFT_GVISOR=0
   VERIFIED_GVISOR=0
@@ -624,6 +625,12 @@ check_gvisor() {
       return 0
       ;;
   esac
+  local marker="${bin_dir}/.factory-gvisor-installed"
+  if ! grep -qsx "${pin}" "${marker}"; then
+    echo "[gvisor] drift: ${marker} missing or stale — the ${pin} install never completed (gvisor-bin/ companions absent)"
+    DRIFT_GVISOR=1
+    return 0
+  fi
   if ! grep -qs '"runsc"' "${json}"; then
     echo "[gvisor] drift: ${json} does not register the runsc runtime"
     DRIFT_GVISOR=1
