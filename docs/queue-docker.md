@@ -329,41 +329,34 @@ recommendation; gVisor is the opt-in belt-and-suspenders mode.
 
 ### Prereq: the daemon must know the runtime
 
-This needs a human with root. The runtime is registered on the docker
-daemon side — there is no usable runtime-path form (`docker
---runtime <path>` answers `unknown or invalid runtime name` on docker
-29.10.1), and probing `--security-opt sandbox=gvisor` answers
-`invalid --security-opt 2: "sandbox=gvisor"` — so agent sessions, which
-hold no sudo on this host, cannot flip the daemon themselves. What an
-agent session did verify, without root:
+This needs a human with root: agent sessions hold no sudo on this host,
+and the runtime must be registered on the docker daemon side — there is
+no usable runtime-path form (`docker --runtime <path>` answers
+`unknown or invalid runtime name` on docker 29.10.1), and probing
+`--security-opt sandbox=gvisor` answers
+`invalid --security-opt 2: "sandbox=gvisor"`.
+
+The provisioning is scripted and idempotent. `make gvisor-install`
+(sudo; `docker/gvisor.sh`) fetches the release pinned in `versions.env`
+(`RUNSC_VERSION`, checksum-verified against `RUNSC_SHA512`), installs
+`runsc` and `containerd-shim-runsc-v1` under `/usr/local/bin`,
+registers the runtime in `/etc/docker/daemon.json` (created when
+absent; otherwise a conservative jq merge that keeps every other key
+and runtime), and restarts the daemon — only when the registration
+changed and only while `docker ps -q` is empty
+(`FORCE_GVISOR_RESTART=1` overrides the emptiness guard). Re-running is
+safe: an aligned install (pinned binary on disk, runtime visible to
+the daemon) short-circuits.
 
 ```sh
-# gVisor release verified standalone (no install, no root):
-# https://storage.googleapis.com/gvisor/releases/release/20261207.3/x86_64/gvisor.tar.bz2
-# 85,719,513 bytes, sha512 verified; tarball = runsc + containerd-shim-runsc-v1
-./runsc version   # runsc version release-20261207.3
+make gvisor-install               # sudo docker/gvisor.sh under the hood
+docker info | grep -A2 Runtimes   # expect a runsc line
 ```
 
-The human steps to enable real runsc sessions:
-
-```sh
-curl -L -o /tmp/gvisor.tar.bz2 \
-  https://storage.googleapis.com/gvisor/releases/release/20261207.3/x86_64/gvisor.tar.bz2
-tar -xjf /tmp/gvisor.tar.bz2 -C /tmp/gvisor/
-mv /tmp/gvisor/runsc /tmp/gvisor/containerd-shim-runsc-v1 /usr/local/bin/
-runsc version  # expect release-20261207.3
-
-# /etc/docker/daemon.json (create or merge):
-{ "runtimes": { "runsc": { "path": "/usr/local/bin/runsc" } } }
-
-systemctl restart docker   # production containers on this daemon: drain first
-docker info | grep -A2 Runtimes
-```
-
-Until that lands, `QUEUE_SANDBOX=gvisor` produces a run line docker
-rejects with `unknown or invalid runtime name: runsc` — the session
-exits nonzero and the drainer salvages the transcript as for any other
-failed run.
+Until the daemon is provisioned, `QUEUE_SANDBOX=gvisor` produces a run
+line docker rejects with `unknown or invalid runtime name: runsc` —
+the session exits nonzero and the drainer salvages the transcript as
+for any other failed run.
 
 ### Overhead measurement (method)
 
