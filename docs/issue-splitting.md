@@ -87,7 +87,26 @@ of a sub-issue:
    splitting session.
 6. **Link from the parent**: after creating all sub-issues, a checklist
    in the parent body or a comment lists every sub-issue (number +
-   title + `blocked by #N` edges).
+   title + `blocked by #N` edges). In the same edit, record the
+   parent→child acceptance-box mapping in the parent body: a mapped
+   checkbox line ends with one trailing parenthesized ref group —
+   `(#612)` for one child, `(#612, #613)` for several — `#` + digits,
+   comma-space separated, nothing else inside the parens, and it is
+   the LAST parenthesized group on the line (example:
+   `- [ ] AC text. (#612)`). Unmapped box lines are untouched; an
+   existing ref group is updated only when the mapping changes — refs
+   are never duplicated, never removed. A parent task that matches no
+   checkbox is recorded only in the split comment — no invented boxes.
+   The mapping edit follows the body-edit discipline: fetch the
+   current body with
+   `gh-app-token gh issue view N --json body -q .body`, strip exactly
+   the one jq terminator byte (`head -c -1`), stage the rewrite in a
+   file, and write back with
+   `gh-app-token gh issue edit N --body-file <file>` — never `--body`
+   with command substitution — touching only the mapped box lines. The
+   respond watcher then reads these ref groups: a parent box flips to
+   checked only when every issue referenced in its ref group is
+   closed.
 7. **Verify the parent shows the children before finishing.** With the
    connector, the parent state must read `has_children: true`; with
    REST, re-read the parent —

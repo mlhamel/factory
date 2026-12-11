@@ -482,6 +482,18 @@ func TestBuildPromptSplitFirst(t *testing.T) {
 		// Linked from the parent: checklist in body or comment.
 		"Link from the parent",
 		"a checklist in the parent body or a comment listing every sub-issue",
+		// Mapping recorded in the same edit: trailing (#N…) ref groups on
+		// mapped box lines.
+		"and in the same edit record the parent→child acceptance-box mapping",
+		"trailing parenthesized ref group appended at the end of the line",
+		"(#612, #613)",
+		"LAST parenthesized group on the line",
+		"- [ ] AC text. (#612)",
+		"unmapped box lines change nothing",
+		"refs are never duplicated, never removed",
+		"recorded only in the split comment, no invented boxes",
+		"the same body-edit discipline as the checkbox-flip rules applies",
+		"touch only the mapped box lines, never unrelated parts of the body",
 		// Verify the parent shows the children before finishing.
 		"Verify the parent shows the children before finishing",
 		"the parent state must read has_children: true",
