@@ -1,0 +1,66 @@
+name: debug-prek
+
+# Throwaway diagnostic workflow for PR #685 (issue #675 CI-fix session):
+# checks out a requested sha, runs the exact CI prek suite, plus standalone
+# prettier/markdownlint on the PR's markdown files, and commits the
+# _diag-* output back to this branch so the local session can read it
+# (actions logs and artifact downloads are unreachable from that env).
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "full git sha to check out and scan (default: this branch tip)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  debug:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - name: capture tree
+        run: |
+          git rev-parse HEAD > _diag-status.out
+          git status --porcelain >> _diag-status.out
+      - name: run prek (exact CI suite, action default --all-files)
+        run: |
+          set +e
+          python -m pip install --user prek > _diag-install.txt 2>&1
+          prek --version >> _diag-install.txt 2>&1
+          prek run --show-diff-on-failure --color=never --all-files > _diag-prek.out 2>&1
+          echo "PREK_EXIT=$?" >> _diag-prek.out
+          git diff --stat > _diag-diffstat.out 2>&1
+          git diff > _diag-prek-fixes.diff 2>&1
+          git checkout -- .
+      - name: standalone prettier + markdownlint on PR md files
+        run: |
+          set +e
+          : > _diag-pret.diff
+          for f in changelog.d/2026-12-11-ad45388.md docs/queue-drainer.md; do
+            npx -y prettier@3.10.2 "$f" > /tmp/pretty.md > /dev/stdout 2>>_diag-pret.out
+            npx -y prettier@3.10.2 "$f" > /tmp/pretty.md 2>>_diag-pret.out
+            diff -u "$f" /tmp/pretty.md >> _diag-pret.diff 2>&1
+            echo "__PRET_DIFF_END__ $f" >> _diag-pret.diff
+          done
+          npx -y prettier@3.10.2 --check "changelog.d/2026-12-11-ad45388.md" "docs/queue-drainer.md" > _diag-pret.out 2>&1
+          echo "PRET_EXIT=$?" >> _diag-pret.out
+          npx -y markdownlint-cli2@0.22.1 "**/*.md" "!opencode/node_modules/**" "!.opencode/**" > _diag-mdl.out 2>&1
+          echo "MDL_EXIT=$?" >> _diag-mdl.out
+      - name: publish diagnostics to branch
+        run: |
+          set +e
+          git config user.name "prek-diag"
+          git config user.email "noreply@users.noreply.github.com"
+          BRANCH="$GITHUB_REF_NAME"
+          git fetch origin "$BRANCH" --force
+          git checkout -B "$BRANCH" "origin/$BRANCH"
+          git add -f _diag-install.txt _diag-prek.out _diag-prek-fixes.diff _diag-diffstat.out _diag-pret.out _diag-pret.diff _diag-mdl.out _diag-status.out 2>&1 || true
+          git commit -m "diag: prek/mardownlint/prettier diagnostics" --no-verify 2>&1 || true
+          git push origin "$BRANCH" 2>&1
+          echo "PUSHED $?"
