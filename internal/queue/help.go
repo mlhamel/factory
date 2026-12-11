@@ -6,15 +6,8 @@ import (
 	_ "embed"
 )
 
-//go:embed help.txt
-var helpText string
-
 //go:embed help-cmds.txt
 var helpCmdsText string
-
-func Help() string {
-	return helpText
-}
 
 // The dispatched verbs; `<cmd> --help`/`-h` is answered from the
 // embedded @cmd:<name> section. Unknown verbs fall through to the

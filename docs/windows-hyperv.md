@@ -177,13 +177,13 @@ your SSH session. This is the number-one trap of this installation.
 
 ```bash
 factory setup            # in the target repo, if not already done
-factory queue status     # timer active, next pass shown
+factory status           # timer active, next pass shown
 ```
 
 Then the end-to-end test:
 
 1. Label a trivial issue `agent-ready` in the target repo.
-2. Wait for the tick (≤ 5 minutes) or run `factory queue run`.
+2. Wait for the tick (≤ 5 minutes) or run `factory run`.
 3. Confirm the session runs under gVisor and the egress fence holds (a request
    outside the allow-list, e.g. `example.com`, must be refused).
 4. Confirm the PR opens with `Closes #N`.
@@ -192,7 +192,7 @@ Then the end-to-end test:
 
 1. Restart the VM: the timer must come back on its own, with no login.
 2. Restart Windows: the VM must start automatically, and factory with it.
-3. `factory queue status` after each restart.
+3. `factory status` after each restart.
 
 If both pass, the installation is done for good.
 
@@ -205,7 +205,7 @@ If both pass, the installation is done for good.
 - **Clock**: a paused or restored VM can drift. Keep the distro's NTP sync on
   (`timedatectl` should report synchronization active).
 - **Disk**: images, worktrees, and logs grow. Start at 100 GB;
-  `factory queue clean` exists for housekeeping.
+  `factory clean` exists for housekeeping.
 - **Dynamic memory**: keep it off, or Windows reclaims RAM during a build and
   sessions get killed.
 - **WSL2 instead of a VM**: systemd is supported inside WSL2 and Docker Engine
