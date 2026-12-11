@@ -129,7 +129,13 @@ untracked workflow left mid-edit is in scope) plus Dependabot and
 pre-commit configs with zizmor and fails the target on any finding.
 zizmor's version is pinned in `versions.env`; the binary resolves from
 `ZIZMOR_BIN`, a PATH `zizmor`, or a sha256-verified release download
-cached under `~/.cache/factory/zizmor`. A finding is silenced only by a
+cached under `~/.cache/factory/zizmor`. When the release download
+cannot be fetched — the egress-restricted shape of issue #689 — the
+stage skips locally with a warning on stderr and exit 0 (a fetch
+failure degrades, everything else on the resolve chain — the `_BIN`
+env override, checksum mismatch, an unpacked-binary check — stays a
+hard exit 2); the box is not certifying a clean tree, CI is the gate,
+and it runs exactly this lint. A finding is silenced only by a
 scoped `basename:line` entry under the offending rule's `ignore:` in the
 root `zizmor.yml`, each with a justification comment naming its fix
 ticket (#603) — nothing may blanket-suppress and still pass the lint.
@@ -161,10 +167,15 @@ repo-hygiene rule, and since issue #594 it is mechanically checked —
 git-tracked `*Dockerfile*` with hadolint and fails the target on any
 finding. The hadolint version is pinned in `versions.env`; the binary
 resolves from `HADOLINT_BIN`, a PATH `hadolint`, or a sha256-verified
-release download cached under `~/.cache/factory/hadolint`. A finding is
-silenced only by a scoped `# hadolint ignore=DLxxxx` directly above the
-affected line with a reason comment above that — nothing may
-blanket-suppress and still pass the lint. It acts on commits, not on
+release download cached under `~/.cache/factory/hadolint`. When that
+download cannot be fetched — the egress-restricted shape of issue #689
+— the stage skips locally with a warning on stderr and exit 0 (a fetch
+failure degrades; the `_BIN` env override, a checksum mismatch and every
+other setup error stay a hard exit 2), because CI's `dockerfiles` job
+runs exactly this lint and gates the tree. A finding is silenced only
+by a scoped `# hadolint ignore=DLxxxx` directly above the affected line
+with a reason comment above that — nothing may blanket-suppress and
+still pass the lint. It acts on commits, not on
 agent tool calls, so it is neither Layer 2 nor Layer 3. Locally it
 rides in `make lint`; in CI it runs as a dedicated `dockerfiles` job
 in `.github/workflows/lint.yml` — the same zizmor-clean shape as the
