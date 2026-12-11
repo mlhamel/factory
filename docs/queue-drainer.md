@@ -1137,17 +1137,17 @@ that also has a `factory.toml` counterpart, `egress_allow_hosts`
 (see _Per-repo config_); the environment wins over the file, as with
 every knob.
 
-| Variable                   | Default                                  | Meaning                                                                                                               |
-| -------------------------- | ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| Variable                   | Default                                  | Meaning                                                                                                                 |
+| -------------------------- | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
 | `QUEUE_SANDBOX`            | unset (install seeds `gvisor`, #699)     | `docker`/`gvisor` = container, unset = host; anything else dies early; set-but-empty renders no env line (host opt-out) |
-| `QUEUE_DOCKER_SCRIPT`      | `<QUEUE_REPO_DIR>/docker/session-run.sh` | runner-script override; must be executable                                                                            |
-| `QUEUE_DOCKER_CPUS`        | `4`                                      | container `--cpus`                                                                                                    |
-| `QUEUE_DOCKER_MEMORY`      | `8g`                                     | container `--memory`                                                                                                  |
-| `QUEUE_DOCKER_PIDS`        | `512`                                    | container `--pids-limit`                                                                                              |
-| `QUEUE_DOCKER_IMAGE`       | `factory-queue-factory:<opencode-pin>`   | image tag (build lineage in `docs/queue-docker.md`)                                                                   |
-| `QUEUE_DOCKER_NETWORK`     | `fence`                                  | `fence` = egress allow-list (below); `bridge`/`host` are unfenced overrides                                           |
-| `QUEUE_DOCKER_RUNTIME`     | docker: unset; gvisor: `runsc`           | runner appends `--runtime <value>`; docker mode stays flag-free                                                       |
-| `QUEUE_EGRESS_ALLOW_HOSTS` | unset                                    | additive host csv appended to the fence allow-list defaults (the one env-only knob with a `factory.toml` counterpart) |
+| `QUEUE_DOCKER_SCRIPT`      | `<QUEUE_REPO_DIR>/docker/session-run.sh` | runner-script override; must be executable                                                                              |
+| `QUEUE_DOCKER_CPUS`        | `4`                                      | container `--cpus`                                                                                                      |
+| `QUEUE_DOCKER_MEMORY`      | `8g`                                     | container `--memory`                                                                                                    |
+| `QUEUE_DOCKER_PIDS`        | `512`                                    | container `--pids-limit`                                                                                                |
+| `QUEUE_DOCKER_IMAGE`       | `factory-queue-factory:<opencode-pin>`   | image tag (build lineage in `docs/queue-docker.md`)                                                                     |
+| `QUEUE_DOCKER_NETWORK`     | `fence`                                  | `fence` = egress allow-list (below); `bridge`/`host` are unfenced overrides                                             |
+| `QUEUE_DOCKER_RUNTIME`     | docker: unset; gvisor: `runsc`           | runner appends `--runtime <value>`; docker mode stays flag-free                                                         |
+| `QUEUE_EGRESS_ALLOW_HOSTS` | unset                                    | additive host csv appended to the fence allow-list defaults (the one env-only knob with a `factory.toml` counterpart)   |
 
 The container drops all capabilities (`--cap-drop ALL`), runs as the
 invoking host uid (non-root), and mounts only what the session needs

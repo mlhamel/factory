@@ -417,11 +417,11 @@ Once the runtime is registered, measure with the same probes as the
 `/usr/bin/time` parse), one variable per probe — the `--runtime` flag
 alone:
 
-| Probe                                            | docker (runc)     | gvisor (runsc)               |
-| ------------------------------------------------ | ----------------- | ---------------------------- |
-| bare `docker run --rm --runtime <rt> <img> true` | 310–374ms (above) | works (overhead unmeasured)  |
-| container `opencode --version` under the runner  | 421–461ms (above) | works (overhead unmeasured)  |
-| cold `go build ./...` inside the runner          | 4.8s wall (above) | works (overhead unmeasured)  |
+| Probe                                            | docker (runc)     | gvisor (runsc)              |
+| ------------------------------------------------ | ----------------- | --------------------------- |
+| bare `docker run --rm --runtime <rt> <img> true` | 310–374ms (above) | works (overhead unmeasured) |
+| container `opencode --version` under the runner  | 421–461ms (above) | works (overhead unmeasured) |
+| cold `go build ./...` inside the runner          | 4.8s wall (above) | works (overhead unmeasured) |
 
 Run both runtime variants of each probe back to back on the same
 daemon, same image, same fence network, and record the deltas in this
