@@ -866,6 +866,7 @@ func TestRespondInstallGolden(t *testing.T) {
 	tokenPath := stubToken(t, bin)
 	stubSystemctl(t, bin)
 	stubBin(t, bin, "loginctl", "echo Linger=yes")
+	stubSandboxRunsc(t, bin)
 	root := t.TempDir()
 	e, units, _ := systemdUnitEnv(t, root, tokenPath)
 	t.Setenv("QUEUE_WATCH_SECONDS", "30")

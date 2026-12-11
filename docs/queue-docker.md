@@ -302,7 +302,12 @@ Go drainer injects `QUEUE_DOCKER_RUNTIME=runsc` (unless the env knob is
 already set — an explicit value wins), and the runner appends
 `--runtime runsc` to the `docker run` line. The knob itself is generic:
 in docker mode the runner passes no `--runtime` flag at all, so the
-daemon default (`runc`) applies.
+daemon default (`runc`) applies. Since #699 (2026-12-11) gVisor is also
+the install default: a fresh `factory install` renders
+`QUEUE_SANDBOX=gvisor` when the knob is unset — docker and the
+set-but-empty host opt-out stay first-class — and the install
+preflights the daemon before writing anything ("Prereq: the daemon
+must know the runtime" below).
 
 ### When to choose gVisor over Docker
 
@@ -325,8 +330,11 @@ model includes kernel-level exploits as a live concern:
   syscall/feature a real kernel does, so images or tools may fail in
   ways they do not under runc.
 
-For normal queue sessions the docker mode remains the default
-recommendation; gVisor is the opt-in belt-and-suspenders mode.
+For normal queue sessions gVisor is now the install default (#699) —
+belt-and-suspenders isolation for every session a fresh install
+drives. A repo whose workload loses too much to syscall interception
+opts its installs down with `QUEUE_SANDBOX=docker`, or back to the
+host directly with the set-but-empty `QUEUE_SANDBOX=`.
 
 ### Prereq: the daemon must know the runtime
 
@@ -354,10 +362,23 @@ make gvisor-install               # sudo docker/gvisor.sh under the hood
 docker info | grep -A2 Runtimes   # expect a runsc line
 ```
 
-Until the daemon is provisioned, `QUEUE_SANDBOX=gvisor` produces a run
-line docker rejects with `unknown or invalid runtime name: runsc` —
-the session exits nonzero and the drainer salvages the transcript as
-for any other failed run.
+Since #699 the install catches an unprovisioned daemon before it can
+hurt: `factory install` with the gvisor mode (the default, or an
+explicit `QUEUE_SANDBOX=gvisor`) preflights the prerequisite set that
+`factory sandbox check` (#646) runs — the docker CLI on PATH, a
+live daemon (a connect failure quotes the daemon's own stderr and the
+`check DOCKER_HOST` hint), and the effective runtime
+(`QUEUE_DOCKER_RUNTIME` trimmed, else `runsc`) present in the daemon's
+runtime table. Any miss aborts the install before a single unit is
+enabled and prints the exact manual steps — the provisioning above for
+the runsc case, the daemon fix, or the docker install steps — plus the
+opt-outs (`QUEUE_SANDBOX=` host, `QUEUE_SANDBOX=docker`); no env file
+is written on a failed install. A run that still lands on a daemon
+without runsc (a hand-set knob that bypassed the install, a runtime
+dropped from `daemon.json` after the fact) produces a run line docker
+rejects with `unknown or invalid runtime name: runsc` — the session
+exits nonzero and the drainer salvages the transcript as for any
+other failed run.
 
 ### sync and gVisor
 
@@ -366,7 +387,8 @@ runsc binary, the complete-install marker, the `daemon.json`
 registration, and the live daemon's runtime table — but only where
 gVisor is a machine concern: after a provisioning (the artifacts
 gvisor.sh installs under `/usr/local/bin`) or on a machine whose queue
-instances opt in (`QUEUE_SANDBOX=gvisor` in the instance's env file).
+instances opt in (`QUEUE_SANDBOX=gvisor` in the instance's env file —
+a line every fresh install writes by default since #699).
 Everywhere else the gVisor layer stays out of sync's report entirely,
 preserving the classic three-pin output on machines without the
 sandbox.
@@ -395,16 +417,18 @@ Once the runtime is registered, measure with the same probes as the
 `/usr/bin/time` parse), one variable per probe — the `--runtime` flag
 alone:
 
-| Probe                                            | docker (runc)     | gvisor (runsc) |
-| ------------------------------------------------ | ----------------- | -------------- |
-| bare `docker run --rm --runtime <rt> <img> true` | 310–374ms (above) | pending        |
-| container `opencode --version` under the runner  | 421–461ms (above) | pending        |
-| cold `go build ./...` inside the runner          | 4.8s wall (above) | pending        |
+| Probe                                            | docker (runc)     | gvisor (runsc)              |
+| ------------------------------------------------ | ----------------- | --------------------------- |
+| bare `docker run --rm --runtime <rt> <img> true` | 310–374ms (above) | works (overhead unmeasured) |
+| container `opencode --version` under the runner  | 421–461ms (above) | works (overhead unmeasured) |
+| cold `go build ./...` inside the runner          | 4.8s wall (above) | works (overhead unmeasured) |
 
 Run both runtime variants of each probe back to back on the same
 daemon, same image, same fence network, and record the deltas in this
-table. The gvisor column stays "pending" until then — no invented
-numbers.
+table. The gvisor column carries functional status, not a placeholder:
+gVisor is tested and working (2026-12-11, #699). The overhead deltas
+themselves stay unmeasured on this host until that back-to-back run —
+nothing here invents numbers.
 
 ## microVM (Firecracker) evaluation — verdict: not yet (issue #598)
 
@@ -547,7 +571,12 @@ hard-fail route for a missing-image session lands with #646.
 
 The drainer drives the same runner through the `QUEUE_SANDBOX=docker` /
 `gvisor` knob (docs/queue-drainer.md, "Docker sandbox mode"): same
-args, same logs/stamps/exit-code contracts documented above. After a
+args, same logs/stamps/exit-code contracts documented above.
+`gvisor` is the install default since #699 — a fresh install seeds
+the knob and preflights the daemon (docker on PATH, live daemon,
+effective runtime registered) before writing anything, so an
+unprovisioned install dies loudly with the manual steps instead of
+writing a sandbox the daemon cannot run. After a
 build — or any daemon, script or env change — `factory sandbox
 check [--live]` runs the prerequisite set for a real drain and prints
 the exact fix for every failed check; a pass that fails its preflight

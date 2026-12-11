@@ -29,6 +29,17 @@ func stubSystemctl(t *testing.T, dir string) string {
 	return logPath
 }
 
+// stubSandboxRunsc stubs the docker CLI with a daemon whose `docker
+// info` reports runsc registered — the shape the #699 install default
+// (QUEUE_SANDBOX=gvisor) preflight verifies. Every Install and
+// RespondInstall fixture that reaches the env-file render must lay it
+// down, or the install dies loudly with the runsc fix.
+func stubSandboxRunsc(t *testing.T, bin string) {
+	t.Helper()
+	stubBin(t, bin, "docker", sandboxDockerStubBody)
+	t.Setenv("STUB_SANDBOX_INFO", infoWithRunsc)
+}
+
 func systemdUnitEnv(t *testing.T, root, tokenPath string) (*Env, string, string) {
 	t.Helper()
 	units := filepath.Join(t.TempDir(), "units")
@@ -103,6 +114,7 @@ func TestInstallRendersUnitsGoldenVsSed(t *testing.T) {
 	tokenPath := stubToken(t, bin)
 	sysctlLog := stubSystemctl(t, bin)
 	stubBin(t, bin, "loginctl", "echo Linger=yes")
+	stubSandboxRunsc(t, bin)
 	root := t.TempDir()
 	e, units, _ := systemdUnitEnv(t, root, tokenPath)
 	home := t.TempDir()
@@ -170,6 +182,7 @@ func TestInstallRendersConfiguredInterval(t *testing.T) {
 	tokenPath := stubToken(t, bin)
 	stubSystemctl(t, bin)
 	stubBin(t, bin, "loginctl", "echo Linger=yes")
+	stubSandboxRunsc(t, bin)
 	root := t.TempDir()
 	e, units, _ := systemdUnitEnv(t, root, tokenPath)
 	home := t.TempDir()
@@ -210,6 +223,7 @@ func TestInstallRendersUnitsAmpersandRoot(t *testing.T) {
 	tokenPath := stubToken(t, bin)
 	stubSystemctl(t, bin)
 	stubBin(t, bin, "loginctl", "echo Linger=yes")
+	stubSandboxRunsc(t, bin)
 	root := filepath.Join(t.TempDir(), "ro&ot")
 	e, units, _ := systemdUnitEnv(t, root, tokenPath)
 
@@ -239,6 +253,7 @@ func TestInstallRendersServiceWorkingDirectory(t *testing.T) {
 	tokenPath := stubToken(t, bin)
 	stubSystemctl(t, bin)
 	stubBin(t, bin, "loginctl", "echo Linger=yes")
+	stubSandboxRunsc(t, bin)
 	root := t.TempDir()
 	e, units, _ := systemdUnitEnv(t, root, tokenPath)
 
@@ -264,6 +279,7 @@ func TestInstallWritesEnvFile(t *testing.T) {
 	tokenPath := stubToken(t, bin)
 	stubSystemctl(t, bin)
 	stubBin(t, bin, "loginctl", "echo Linger=yes")
+	stubSandboxRunsc(t, bin)
 	root := t.TempDir()
 	e, units, _ := systemdUnitEnv(t, root, tokenPath)
 	t.Setenv("QUEUE_DEFAULT_BRANCH", "trunk")
@@ -283,6 +299,8 @@ func TestInstallWritesEnvFile(t *testing.T) {
 		"QUEUE_REPO_DIR=" + root + "\n" +
 		"QUEUE_DEFAULT_BRANCH=trunk\n" +
 		"QUEUE_LABEL_READY=ready-lbl\n" +
+		// #699: an unset QUEUE_SANDBOX adopts the gvisor install default.
+		"QUEUE_SANDBOX=gvisor\n" +
 		"QUEUE_TIMER_INTERVAL=15\n"
 	if string(data) != want {
 		t.Fatalf("env file:\nwant: %q\ngot:  %q", want, string(data))
@@ -295,6 +313,7 @@ func TestInstallSeedsSandboxKnobs(t *testing.T) {
 	tokenPath := stubToken(t, bin)
 	stubSystemctl(t, bin)
 	stubBin(t, bin, "loginctl", "echo Linger=yes")
+	stubSandboxRunsc(t, bin)
 	root := t.TempDir()
 	e, units, _ := systemdUnitEnv(t, root, tokenPath)
 	readEnv := func() string {
@@ -334,8 +353,181 @@ func TestInstallSeedsSandboxKnobs(t *testing.T) {
 	if _, _, err := Install(e); err != nil {
 		t.Fatal(err)
 	}
+	// #699: unset now adopts the gvisor install default — the old
+	// host no-op is an explicit set-but-empty QUEUE_SANDBOX=.
+	if got := readEnv(); !strings.Contains(got, "QUEUE_SANDBOX=gvisor\n") {
+		t.Fatalf("an unset knob must adopt the gvisor install default:\n%s", got)
+	}
+
+	// The host opt-out: a set-but-empty QUEUE_SANDBOX renders no
+	// QUEUE_SANDBOX line and skips the gvisor preflight entirely —
+	// docker is gone from PATH, so a preflight run here would die.
+	t.Setenv("QUEUE_SANDBOX", "")
+	if err := os.Remove(filepath.Join(bin, "docker")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Install(e); err != nil {
+		t.Fatal(err)
+	}
 	if got := readEnv(); strings.Contains(got, "QUEUE_SANDBOX=") {
-		t.Fatalf("a second install without the host env kept QUEUE_SANDBOX:\n%s", got)
+		t.Fatalf("the set-but-empty host opt-out must render no sandbox line:\n%s", got)
+	}
+}
+
+// #699: the install default QUEUE_SANDBOX=gvisor must fail loudly —
+// quoting the manual runsc recipe from docs/queue-docker.md — when the
+// daemon cannot run it, and leave no env file behind. The fixture's
+// default `docker info` reports runc only, no runsc.
+func TestInstallGvisorDefaultDiesWithoutRunsc(t *testing.T) {
+	bin := stubPath(t)
+	stubGh(t, bin)
+	tokenPath := stubToken(t, bin)
+	stubSystemctl(t, bin)
+	stubBin(t, bin, "loginctl", "echo Linger=yes")
+	stubBin(t, bin, "docker", sandboxDockerStubBody)
+	t.Setenv("STUB_SANDBOX_INFO", "")
+	root := t.TempDir()
+	e, units, _ := systemdUnitEnv(t, root, tokenPath)
+	_, _, err := Install(e)
+	if err == nil {
+		t.Fatal("want the gvisor install default to die without runsc, got nil")
+	}
+	for _, want := range []string{
+		"the gvisor mode (the install default, or explicit QUEUE_SANDBOX=gvisor) needs the runsc runtime registered in the docker daemon",
+		"found: io.containerd.runc.v2, runc",
+		"/usr/local/bin/runsc",
+		"re-run: factory install once the daemon runs runsc",
+		"export QUEUE_SANDBOX= (host, no sandbox) or QUEUE_SANDBOX=docker",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the runsc fix is missing %q:\n%s", want, err.Error())
+		}
+	}
+	if _, err := os.Stat(filepath.Join(units, instanceEnvName(e))); !os.IsNotExist(err) {
+		t.Fatalf("the failed install must not write the env file: %v", err)
+	}
+}
+
+func TestInstallGvisorPreflightDiesWhenDaemonUnreachable(t *testing.T) {
+	bin := stubPath(t)
+	stubGh(t, bin)
+	tokenPath := stubToken(t, bin)
+	stubSystemctl(t, bin)
+	stubBin(t, bin, "loginctl", "echo Linger=yes")
+	stubBin(t, bin, "docker", sandboxDockerStubBody)
+	t.Setenv("STUB_SANDBOX_INFO_FAIL", "1")
+	root := t.TempDir()
+	e, units, _ := systemdUnitEnv(t, root, tokenPath)
+	_, _, err := Install(e)
+	if err == nil {
+		t.Fatal("want the install to die when the docker daemon is unreachable, got nil")
+	}
+	for _, want := range []string{
+		"the gvisor mode (the install default, or explicit QUEUE_SANDBOX=gvisor) needs the docker daemon",
+		"Cannot connect to the Docker daemon",
+		"check DOCKER_HOST",
+		"export QUEUE_SANDBOX= (host, no sandbox) or QUEUE_SANDBOX=docker",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the daemon-down fix is missing %q:\n%s", want, err.Error())
+		}
+	}
+	if _, err := os.Stat(filepath.Join(units, instanceEnvName(e))); !os.IsNotExist(err) {
+		t.Fatalf("the failed install must not write the env file: %v", err)
+	}
+}
+
+func TestInstallPreflightDiesWithoutDockerCLI(t *testing.T) {
+	// No docker stub on PATH at all: the gvisor default dies with the
+	// exact manual steps instead of silently downgrading to host.
+	bin := stubPath(t)
+	stubGh(t, bin)
+	tokenPath := stubToken(t, bin)
+	stubSystemctl(t, bin)
+	stubBin(t, bin, "loginctl", "echo Linger=yes")
+	root := t.TempDir()
+	e, units, _ := systemdUnitEnv(t, root, tokenPath)
+	_, _, err := Install(e)
+	if err == nil {
+		t.Fatal("want the install to die without the docker CLI, got nil")
+	}
+	for _, want := range []string{
+		"the gvisor mode (the install default, or explicit QUEUE_SANDBOX=gvisor) needs docker",
+		"docker not on PATH",
+		"install docker (docs/queue-docker.md), then re-run: factory install",
+		"export QUEUE_SANDBOX= (host, no sandbox) or QUEUE_SANDBOX=docker",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the no-docker fix is missing %q:\n%s", want, err.Error())
+		}
+	}
+	if _, err := os.Stat(filepath.Join(units, instanceEnvName(e))); !os.IsNotExist(err) {
+		t.Fatalf("the failed install must not write the env file: %v", err)
+	}
+}
+
+func TestInstallDockerModeInstallsWithoutDockerAvailable(t *testing.T) {
+	// The explicit docker opt-out installs even with no docker CLI
+	// present — the preflight gates only the mode it writes into the
+	// env file, so docker sessions fail noisily at run time they must
+	// not silently downgrade here (#699 keeps docker first-class).
+	bin := stubPath(t)
+	stubGh(t, bin)
+	tokenPath := stubToken(t, bin)
+	stubSystemctl(t, bin)
+	stubBin(t, bin, "loginctl", "echo Linger=yes")
+	root := t.TempDir()
+	e, units, _ := systemdUnitEnv(t, root, tokenPath)
+	t.Setenv("QUEUE_SANDBOX", "docker")
+	if _, _, err := Install(e); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(units, instanceEnvName(e)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "QUEUE_SANDBOX=docker\n") {
+		t.Fatalf("env file misses the docker opt-out:\n%s", data)
+	}
+}
+
+func TestInstallGvisorPreflightHonorsQueueDockerRuntime(t *testing.T) {
+	// QUEUE_DOCKER_RUNTIME steers the preflight like the live sandbox
+	// check: a custom runtime verifies against that name, not runsc.
+	bin := stubPath(t)
+	stubGh(t, bin)
+	tokenPath := stubToken(t, bin)
+	stubSystemctl(t, bin)
+	stubBin(t, bin, "loginctl", "echo Linger=yes")
+	stubBin(t, bin, "docker", sandboxDockerStubBody)
+	root := t.TempDir()
+	e, units, _ := systemdUnitEnv(t, root, tokenPath)
+	t.Setenv("QUEUE_DOCKER_RUNTIME", "kata")
+	t.Setenv("STUB_SANDBOX_INFO", "version=29.10.1 runtimes=io.containerd.runc.v2 runc")
+
+	_, _, err := Install(e)
+	if err == nil {
+		t.Fatal("want the install to die while kata is not registered, got nil")
+	}
+	if !strings.Contains(err.Error(), "QUEUE_SANDBOX=gvisor with QUEUE_DOCKER_RUNTIME=kata needs that runtime registered") {
+		t.Fatalf("the custom-runtime miss must say so:\n%s", err.Error())
+	}
+	if _, err := os.Stat(filepath.Join(units, instanceEnvName(e))); !os.IsNotExist(err) {
+		t.Fatalf("the failed install must not write the env file: %v", err)
+	}
+
+	t.Setenv("STUB_SANDBOX_INFO", "version=29.10.1 runtimes=io.containerd.runc.v2 runc kata")
+	if _, _, err := Install(e); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(units, instanceEnvName(e)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"QUEUE_SANDBOX=gvisor\n", "QUEUE_DOCKER_RUNTIME=kata\n"} {
+		if !strings.Contains(string(data), want) {
+			t.Fatalf("env file misses %q:\n%s", want, data)
+		}
 	}
 }
 
@@ -345,6 +537,7 @@ func TestInstallLingerHint(t *testing.T) {
 	tokenPath := stubToken(t, bin)
 	stubSystemctl(t, bin)
 	stubBin(t, bin, "loginctl", "echo Linger=no")
+	stubSandboxRunsc(t, bin)
 	root := t.TempDir()
 	e, _, _ := systemdUnitEnv(t, root, tokenPath)
 	t.Setenv("USER", "alice")
@@ -370,6 +563,7 @@ func TestInstallLingerHintIDFallback(t *testing.T) {
 	stubSystemctl(t, bin)
 	stubBin(t, bin, "loginctl", "exit 1")
 	stubBin(t, bin, "id", "echo bob")
+	stubSandboxRunsc(t, bin)
 	root := t.TempDir()
 	e, _, _ := systemdUnitEnv(t, root, tokenPath)
 	t.Setenv("USER", "")
@@ -391,6 +585,7 @@ func TestInstallSecondRepoKeepsFirst(t *testing.T) {
 	tokenPath := stubToken(t, bin)
 	stubSystemctl(t, bin)
 	stubBin(t, bin, "loginctl", "echo Linger=yes")
+	stubSandboxRunsc(t, bin)
 	units := filepath.Join(t.TempDir(), "units")
 	first := &Env{Repo: "mlhamel/one", RepoDir: t.TempDir(), UnitDir: units, LogDir: t.TempDir(), TokenBin: tokenPath}
 	second := &Env{Repo: "mlhamel/two", RepoDir: t.TempDir(), UnitDir: units, LogDir: t.TempDir(), TokenBin: tokenPath}
@@ -499,6 +694,7 @@ func TestInstallRemovesLegacyUnitsAndMigratesState(t *testing.T) {
 	tokenPath := stubToken(t, bin)
 	sysctlLog := stubSystemctl(t, bin)
 	stubBin(t, bin, "loginctl", "echo Linger=yes")
+	stubSandboxRunsc(t, bin)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	// Old state base (issue #135) is only named here to stage the

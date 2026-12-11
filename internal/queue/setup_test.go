@@ -36,6 +36,10 @@ func setupEnv(t *testing.T, repo string) (*Env, string, string, string, string) 
 	stubBin(t, bin, "opencode", "exit 0")
 	tokenPath := stubToken(t, bin)
 	sysLog := stubSystemctl(t, bin)
+	// #699: the queue install inside Setup adopts the gvisor default, so
+	// the shared fixture runs a docker daemon with runsc registered.
+	stubBin(t, bin, "docker", sandboxDockerStubBody)
+	t.Setenv("STUB_SANDBOX_INFO", infoWithRunsc)
 	listFile := filepath.Join(t.TempDir(), "labels.json")
 	t.Setenv("GH_LABEL_LIST_FILE", listFile)
 	logFile := filepath.Join(t.TempDir(), "labels-created.log")
