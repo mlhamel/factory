@@ -768,6 +768,19 @@ queue: next pass at 10:25 (in 2 min); a pass is running now (3 sessions, started
   next elapse. An inactive timer prints `no next pass (timer
 inactive)`; a missing timer or an unparseable calendar prints
   nothing for this line.
+- A stuck dispatcher qualifies the same segment: the active timer's
+  oneshot unit is probed (`ActiveState`, `SubState`, `ExecMainPID`,
+  `ExecMainStartTimestampUSec` via one `systemctl --user show`), and
+  while it sits `activating` past a 30 s grace budget — legacy passes
+  run in-process, spawned dispatchers live ~1–2 s (#636), so longer is
+  a hang — while it is up systemd silently discards every timer tick,
+  so the segment reads
+  `dispatcher busy since 09:57 (26 min, queue run) — timer ticks skipped until it exits (next pass at 10:25 may be skipped)`
+  instead, naming the busy process from `/proc/<pid>/cmdline`
+  (`queue run` legacy pass, `queue spawn` stuck dispatcher; the clause
+  drops when the argv is unreadable). A young spawn (under grace), a
+  non-`activating` unit or any probe failure keeps today's rendering —
+  the qualification is report-only and fail-open.
 - Pass activity comes from the `queue-slot-<n>.lock` files
   (non-blocking `flock` probes) and the newest session log: a live
   pass shows its session count and oldest start time, an idle drainer

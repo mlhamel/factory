@@ -475,7 +475,7 @@ func TestPassProgressLine(t *testing.T) {
 	t.Run("active next pass", func(t *testing.T) {
 		e := env(t)
 		writeNextPassTimer(t, e, "*:0/5")
-		got := passProgressLine(e, "active")
+		got := passProgressLine(e, "active", instanceServiceName(e))
 		if got != "queue: next pass at 10:25 (in 2 min)" {
 			t.Fatalf("\n got %q\nwant %q", got, "queue: next pass at 10:25 (in 2 min)")
 		}
@@ -485,7 +485,7 @@ func TestPassProgressLine(t *testing.T) {
 		e := env(t)
 		writeNextPassTimer(t, e, "*:0/5")
 		writeLogFile(t, e.LogDir, "issue-41-20261203-100000.log", time.Time{})
-		got := passProgressLine(e, "inactive")
+		got := passProgressLine(e, "inactive", instanceServiceName(e))
 		want := "queue: no next pass (timer inactive); last pass started 10:00"
 		if got != want {
 			t.Fatalf("\n got %q\nwant %q", got, want)
@@ -498,7 +498,7 @@ func TestPassProgressLine(t *testing.T) {
 		writeLogFile(t, e.LogDir, "issue-41-20261203-100000.log", time.Time{})
 		holdSlotLock(t, e, 0)
 		holdSlotLock(t, e, 1)
-		got := passProgressLine(e, "active")
+		got := passProgressLine(e, "active", instanceServiceName(e))
 		want := "queue: next pass at 10:25 (in 2 min); a pass is running now (2 sessions, started 10:00)"
 		if got != want {
 			t.Fatalf("\n got %q\nwant %q", got, want)
@@ -510,7 +510,7 @@ func TestPassProgressLine(t *testing.T) {
 		writeNextPassTimer(t, e, "*:0/5")
 		writeLogFile(t, e.LogDir, "issue-41-20261203-100000.log", time.Time{})
 		writeLogFile(t, e.LogDir, "issue-42-20261203-101500-review.log", time.Time{})
-		got := passProgressLine(e, "inactive")
+		got := passProgressLine(e, "inactive", instanceServiceName(e))
 		want := "queue: no next pass (timer inactive); last pass started 10:00"
 		if got != want {
 			t.Fatalf("\n got %q\nwant %q", got, want)
@@ -521,7 +521,7 @@ func TestPassProgressLine(t *testing.T) {
 		e := env(t)
 		writeNextPassTimer(t, e, "*:0/5")
 		writeLogFile(t, e.LogDir, "issue-41-20261203-100000.log", time.Time{})
-		got := passProgressLine(e, "unknown")
+		got := passProgressLine(e, "unknown", instanceServiceName(e))
 		if got != "queue: last pass started 10:00" {
 			t.Fatalf("\n got %q\nwant %q", got, "queue: last pass started 10:00")
 		}
@@ -536,7 +536,7 @@ func TestPassProgressLine(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(e.UnitDir, instanceTimerName(e)), []byte(body), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		got := passProgressLine(e, "active")
+		got := passProgressLine(e, "active", instanceServiceName(e))
 		if got != "queue: next pass at 10:25 (in 2 min)" {
 			t.Fatalf("\n got %q\nwant %q", got, "queue: next pass at 10:25 (in 2 min)")
 		}
@@ -545,7 +545,7 @@ func TestPassProgressLine(t *testing.T) {
 	t.Run("empty when nothing known", func(t *testing.T) {
 		e := env(t)
 		writeNextPassTimer(t, e, "")
-		if got := passProgressLine(e, "active"); got != "" {
+		if got := passProgressLine(e, "active", instanceServiceName(e)); got != "" {
 			t.Fatalf("line omitted: got %q", got)
 		}
 	})
@@ -553,10 +553,219 @@ func TestPassProgressLine(t *testing.T) {
 	t.Run("unparseable calendar omitted", func(t *testing.T) {
 		e := env(t)
 		writeNextPassTimer(t, e, "banana split")
-		if got := passProgressLine(e, "active"); got != "" {
+		if got := passProgressLine(e, "active", instanceServiceName(e)); got != "" {
 			t.Fatalf("line omitted: got %q", got)
 		}
 	})
+}
+
+// TestPassProgressLineDispatcherBusy covers the #665 rendering fork on
+// a fake PATH: the systemctl stub answers only the dispatcher probe
+// (a canned key=value props file) and an empty fake /proc replaces the
+// process tree, so each of the three renderings — young dispatcher
+// (today's line), busy dispatcher (qualified, per-argv triage clause)
+// and probe failure (today's line, fail-open) — matches byte for byte.
+func TestPassProgressLineDispatcherBusy(t *testing.T) {
+	oldNow := statusNow
+	t.Cleanup(func() { statusNow = oldNow })
+	now := time.Date(2026, 12, 3, 10, 23, 50, 0, time.UTC)
+	statusNow = func() time.Time { return now }
+	oldRoot := statusProcRoot
+	t.Cleanup(func() { statusProcRoot = oldRoot })
+
+	start := now.Add(-26 * time.Minute)
+	propsFor := func(state string, pid int) string {
+		return fmt.Sprintf("ActiveState=%s\nSubState=running\nExecMainPID=%d\nExecMainStartTimestampUSec=%d\n",
+			state, pid, start.UnixMicro())
+	}
+	// stubDispatcherProps drops a systemctl stub that cats the canned
+	// props for the dispatcher probe call and asserts the unit it was
+	// invoked with ($3 — the probe is `systemctl --user show <service>
+	// ... -p ActiveState ...`), so rewiring the probe away from
+	// Status's legacy-aware service name fails the busy subtests
+	// instead of silently still passing; every other invocation (the
+	// pass-unit listing) prints nothing and exits 0. dead drops the
+	// body: the script exits 0 printing nothing and `query` discards
+	// both, so props stay empty — status must keep today's line.
+	stubDispatcherProps := func(t *testing.T, dir, service, props string, dead bool) {
+		t.Helper()
+		propsFile := filepath.Join(dir, "systemctl-props")
+		if err := os.WriteFile(propsFile, []byte(props), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		body := "case \"$*\" in *ActiveState*) if [ \"$3\" = " + service +
+			" ]; then cat " + propsFile + "; else exit 1; fi ;; esac\n"
+		if dead {
+			body = ""
+		}
+		stubBin(t, dir, "systemctl", body)
+	}
+	writeProc := func(t *testing.T, pid, argv string) {
+		t.Helper()
+		statusProcRoot = t.TempDir()
+		if pid == "" {
+			return
+		}
+		dir := filepath.Join(statusProcRoot, pid)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "cmdline"), []byte(argv), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("young dispatcher keeps today's line", func(t *testing.T) {
+		e := &Env{Slug: "tester", LogDir: t.TempDir(), UnitDir: t.TempDir()}
+		writeNextPassTimer(t, e, "*:0/5")
+		dir := stubPath(t)
+		stubDispatcherProps(t, dir, instanceServiceName(e), fmt.Sprintf(
+			"ActiveState=activating\nSubState=running\nExecMainPID=4242\nExecMainStartTimestampUSec=%d\n",
+			now.Add(-10*time.Second).UnixMicro()), false)
+		writeProc(t, "4242", "factory\x00queue\x00run\x00")
+		got := passProgressLine(e, "active", instanceServiceName(e))
+		if got != "queue: next pass at 10:25 (in 2 min)" {
+			t.Fatalf("\n got %q\nwant %q", got, "queue: next pass at 10:25 (in 2 min)")
+		}
+	})
+
+	t.Run("busy legacy pass qualifies the next pass", func(t *testing.T) {
+		e := &Env{Slug: "tester", LogDir: t.TempDir(), UnitDir: t.TempDir()}
+		writeNextPassTimer(t, e, "*:0/5")
+		dir := stubPath(t)
+		stubDispatcherProps(t, dir, instanceServiceName(e), propsFor("activating", 4242), false)
+		writeProc(t, "4242", "factory\x00queue\x00run\x00")
+		want := "queue: dispatcher busy since 09:57 (26 min, queue run) — timer ticks skipped until it exits (next pass at 10:25 may be skipped)"
+		if got := passProgressLine(e, "active", instanceServiceName(e)); got != want {
+			t.Fatalf("\n got %q\nwant %q", got, want)
+		}
+	})
+
+	t.Run("busy spawned dispatcher names the argv", func(t *testing.T) {
+		e := &Env{Slug: "tester", LogDir: t.TempDir(), UnitDir: t.TempDir()}
+		writeNextPassTimer(t, e, "*:0/5")
+		dir := stubPath(t)
+		stubDispatcherProps(t, dir, instanceServiceName(e), propsFor("activating", 4242), false)
+		writeProc(t, "4242", "factory\x00queue\x00spawn\x00--max-parallel\x002\x00")
+		want := "queue: dispatcher busy since 09:57 (26 min, queue spawn) — timer ticks skipped until it exits (next pass at 10:25 may be skipped)"
+		if got := passProgressLine(e, "active", instanceServiceName(e)); got != want {
+			t.Fatalf("\n got %q\nwant %q", got, want)
+		}
+	})
+
+	t.Run("busy legacy drain unit is probed by name", func(t *testing.T) {
+		e := &Env{Slug: "tester", LogDir: t.TempDir(), UnitDir: t.TempDir()}
+		writeNextPassTimer(t, e, "*:0/5")
+		dir := stubPath(t)
+		stubDispatcherProps(t, dir, legacyServiceName, propsFor("activating", 4242), false)
+		writeProc(t, "4242", "factory\x00queue\x00run\x00")
+		want := "queue: dispatcher busy since 09:57 (26 min, queue run) — timer ticks skipped until it exits (next pass at 10:25 may be skipped)"
+		if got := passProgressLine(e, "active", legacyServiceName); got != want {
+			t.Fatalf("\n got %q\nwant %q", got, want)
+		}
+	})
+
+	t.Run("gone cmdline drops the triage clause", func(t *testing.T) {
+		e := &Env{Slug: "tester", LogDir: t.TempDir(), UnitDir: t.TempDir()}
+		writeNextPassTimer(t, e, "*:0/5")
+		dir := stubPath(t)
+		stubDispatcherProps(t, dir, instanceServiceName(e), propsFor("activating", 4242), false)
+		// Busy pid but an empty fake /proc: the cmdline read fails and
+		// the line renders without the argv clause (the pid-0 shape
+		// stays in TestDispatcherArgv).
+		writeProc(t, "", "")
+		want := "queue: dispatcher busy since 09:57 (26 min) — timer ticks skipped until it exits (next pass at 10:25 may be skipped)"
+		if got := passProgressLine(e, "active", instanceServiceName(e)); got != want {
+			t.Fatalf("\n got %q\nwant %q", got, want)
+		}
+	})
+
+	t.Run("busy tail omitted when the calendar is unparseable", func(t *testing.T) {
+		e := &Env{Slug: "tester", LogDir: t.TempDir(), UnitDir: t.TempDir()}
+		writeNextPassTimer(t, e, "banana split")
+		dir := stubPath(t)
+		stubDispatcherProps(t, dir, instanceServiceName(e), propsFor("activating", 4242), false)
+		// Busy pid whose argv classifies to nothing: the busy core
+		// must still render, while the unparseable calendar only drops
+		// the `(next pass at ... may be skipped)` tail.
+		writeProc(t, "", "")
+		want := "queue: dispatcher busy since 09:57 (26 min) — timer ticks skipped until it exits"
+		if got := passProgressLine(e, "active", instanceServiceName(e)); got != want {
+			t.Fatalf("\n got %q\nwant %q", got, want)
+		}
+	})
+
+	t.Run("garbage probe output falls back", func(t *testing.T) {
+		e := &Env{Slug: "tester", LogDir: t.TempDir(), UnitDir: t.TempDir()}
+		writeNextPassTimer(t, e, "*:0/5")
+		dir := stubPath(t)
+		stubDispatcherProps(t, dir, instanceServiceName(e), "no properties here\n", false)
+		writeProc(t, "4242", "factory\x00queue\x00run\x00")
+		if got := passProgressLine(e, "active", instanceServiceName(e)); got != "queue: next pass at 10:25 (in 2 min)" {
+			t.Fatalf("fallback: got %q", got)
+		}
+	})
+
+	t.Run("failing systemctl falls back", func(t *testing.T) {
+		e := &Env{Slug: "tester", LogDir: t.TempDir(), UnitDir: t.TempDir()}
+		writeNextPassTimer(t, e, "*:0/5")
+		dir := stubPath(t)
+		stubDispatcherProps(t, dir, instanceServiceName(e), propsFor("activating", 4242), true)
+		writeProc(t, "4242", "factory\x00run\x00")
+		if got := passProgressLine(e, "active", instanceServiceName(e)); got != "queue: next pass at 10:25 (in 2 min)" {
+			t.Fatalf("fallback: got %q", got)
+		}
+	})
+
+	t.Run("no systemctl falls back", func(t *testing.T) {
+		stubPath(t)
+		e := &Env{Slug: "tester", LogDir: t.TempDir(), UnitDir: t.TempDir()}
+		writeNextPassTimer(t, e, "*:0/5")
+		if got := passProgressLine(e, "active", instanceServiceName(e)); got != "queue: next pass at 10:25 (in 2 min)" {
+			t.Fatalf("fallback: got %q", got)
+		}
+	})
+}
+
+func TestDispatcherArgv(t *testing.T) {
+	oldRoot := statusProcRoot
+	t.Cleanup(func() { statusProcRoot = oldRoot })
+	statusProcRoot = t.TempDir()
+	write := func(pid, argv string) {
+		t.Helper()
+		if pid == "" || argv == "" {
+			return
+		}
+		dir := filepath.Join(statusProcRoot, pid)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "cmdline"), []byte(argv), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("4242", "factory\x00queue\x00run\x00")
+	write("4243", "factory\x00queue\x00spawn\x00--max-parallel\x002\x00")
+	write("4244", "bash\x00-c\x00sleep 300\x00")
+	cases := []struct {
+		name string
+		pid  string
+		want string
+	}{
+		{"legacy pass", "4242", "queue run"},
+		{"stuck spawn", "4243", "queue spawn"},
+		{"unrecognized argv", "4244", ""},
+		{"process gone", "4245", ""},
+		{"pid zero", "0", ""},
+		{"pid junk", "banana", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := dispatcherArgv(c.pid); got != c.want {
+				t.Fatalf("dispatcherArgv(%q): got %q, want %q", c.pid, got, c.want)
+			}
+		})
+	}
 }
 
 func TestNextFiring(t *testing.T) {

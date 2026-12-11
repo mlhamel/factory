@@ -137,7 +137,7 @@ func TestStatusHUDNextPassBronze(t *testing.T) {
 	writeLogFile(t, e.LogDir, "issue-41-20261203-100000.log", time.Time{})
 	holdSlotLock(t, e, 0)
 	holdSlotLock(t, e, 1)
-	got := passProgressLine(e, "active")
+	got := passProgressLine(e, "active", instanceServiceName(e))
 	want := "queue: next pass at " + p.Bronze + "10:25" + p.Reset +
 		" (" + p.Bronze + "in 2 min" + p.Reset + ")" +
 		"; a pass is running now (2 sessions, started " + p.Bronze + "10:00" + p.Reset + ")"
