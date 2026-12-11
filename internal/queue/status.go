@@ -19,6 +19,17 @@ import (
 
 var statusNow = time.Now
 
+// dispatcherBusyGrace is the age at which an activating dispatcher
+// counts as stuck: the spawn design keeps the oneshot unit alive only
+// ~1-2 s (#636), so `activating` a full grace budget old is either a
+// legacy in-process pass or a hung systemd-run — and while the
+// dispatcher is up, systemd silently discards every timer tick (#665).
+const dispatcherBusyGrace = 30 * time.Second
+
+// statusProcRoot is where process cmdlines are read; a var so tests
+// can point the dispatcher argv reader at a fake process tree.
+var statusProcRoot = "/proc"
+
 func Status(e *Env) (string, int) {
 	t := e.startTrace("status")
 	defer t.summary()
@@ -63,7 +74,7 @@ func Status(e *Env) (string, int) {
 		statusVerbose(&b, e, timer, service, t)
 		t.done("detail", step)
 	}
-	if line := passProgressLine(e, timerState); line != "" {
+	if line := passProgressLine(e, timerState, service); line != "" {
 		b.WriteString(line + "\n")
 	}
 	b.WriteString(workersLine(e) + "\n")
@@ -173,12 +184,14 @@ func countsLine(b *strings.Builder, e *Env, repo string, snap *statusSnapshot) {
 		p.Cuivre, orEmpty(blocked, "?"), p.Reset)
 }
 
-func passProgressLine(e *Env, timerState string) string {
+func passProgressLine(e *Env, timerState, service string) string {
 	now := statusNow()
 	var segs []string
 	switch {
 	case timerState == "active":
-		if t, ok := nextPassAt(e, now); ok {
+		if seg := dispatcherBusySeg(e, service, now); seg != "" {
+			segs = append(segs, seg)
+		} else if t, ok := nextPassAt(e, now); ok {
 			p := e.HUD
 			segs = append(segs, fmt.Sprintf("next pass at %s%s%s (%s%s%s)",
 				p.Bronze, passClock(now, t), p.Reset,
@@ -197,6 +210,92 @@ func passProgressLine(e *Env, timerState string) string {
 		return ""
 	}
 	return "queue: " + strings.Join(segs, "; ")
+}
+
+// dispatcherBusySeg qualifies the next pass when the oneshot dispatcher
+// unit is stuck activating (issue #665): while it is up, systemd drops
+// every timer tick silently, so today's `next pass at <ts>` reads as a
+// guarantee while nothing will fire. Key=value props arrive from one
+// `systemctl show`; SubState rides the same call (the issue's probe
+// lists it) and may sharpen triage later — rendering keys only on
+// ActiveState, and ExecMainStartTimestampUSec over the localized
+// timestamp because Go cannot parse a "CET"-style zone abbreviation
+// back to its true offset. Any unreadable piece degrades to "" —
+// status keeps today's rendering, fail-open.
+func dispatcherBusySeg(e *Env, service string, now time.Time) string {
+	if !lookPath("systemctl") {
+		return ""
+	}
+	props := map[string]string{}
+	for _, line := range strings.Split(query("systemctl", "--user", "show", service,
+		"-p", "ActiveState", "-p", "SubState", "-p", "ExecMainPID",
+		"-p", "ExecMainStartTimestampUSec"), "\n") {
+		if key, value, ok := strings.Cut(line, "="); ok {
+			props[key] = value
+		}
+	}
+	if props["ActiveState"] != "activating" {
+		return ""
+	}
+	usec, err := strconv.ParseInt(strings.TrimSpace(props["ExecMainStartTimestampUSec"]), 10, 64)
+	if err != nil || usec <= 0 {
+		return ""
+	}
+	start := time.UnixMicro(usec)
+	if now.Sub(start) < dispatcherBusyGrace {
+		return ""
+	}
+	p := e.HUD
+	age := strings.TrimPrefix(durationText(start, now), "in ")
+	seg := fmt.Sprintf("dispatcher busy since %s (%s",
+		p.Bronze+passClock(now, start)+p.Reset, p.Bronze+age+p.Reset)
+	if argv := dispatcherArgv(props["ExecMainPID"]); argv != "" {
+		seg += ", " + argv
+	}
+	seg += ") — timer ticks skipped until it exits"
+	if t, ok := nextPassAt(e, now); ok {
+		seg += fmt.Sprintf(" (next pass at %s%s%s may be skipped)",
+			p.Bronze, passClock(now, t), p.Reset)
+	}
+	return seg
+}
+
+// dispatcherArgv classifies the busy dispatcher's process for triage
+// (issue #665): a `queue run` argv is the legacy in-process pass, a
+// hung `queue spawn` argv is systemd-run itself stuck. "" when the pid
+// is gone or the argv is unreadable — the busy line drops its triage
+// clause instead of failing.
+func dispatcherArgv(pid string) string {
+	// systemd leaves ExecMainPID 0 until the exec starts, so a 0
+	// cannot be busy; pid 1 is init, whose argv can never be this
+	// unit — both read as "no triage" rather than a classification.
+	n, err := strconv.Atoi(strings.TrimSpace(pid))
+	if err != nil || n <= 1 {
+		return ""
+	}
+	data, err := os.ReadFile(filepath.Join(statusProcRoot, strconv.Itoa(n), "cmdline"))
+	if err != nil {
+		return ""
+	}
+	// Token scan is deliberately loose triage: real dispatchers run
+	// as `factory queue run|spawn`, and run wins when both tokens
+	// appear; an unrelated argv simply classifies as "".
+	run, spawn := false, false
+	for _, arg := range strings.FieldsFunc(string(data), func(r rune) bool { return r == '\x00' }) {
+		switch arg {
+		case "run":
+			run = true
+		case "spawn":
+			spawn = true
+		}
+	}
+	switch {
+	case run:
+		return "queue run"
+	case spawn:
+		return "queue spawn"
+	}
+	return ""
 }
 
 // passUnitsSeg reports the transient pass units `queue spawn`
