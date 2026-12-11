@@ -60,7 +60,20 @@ secs="${QUEUE_TIMEOUT_SECONDS:-3600}"
 cpus="${QUEUE_DOCKER_CPUS:-4}"
 memory="${QUEUE_DOCKER_MEMORY:-8g}"
 pids="${QUEUE_DOCKER_PIDS:-512}"
-image="${image:-${QUEUE_DOCKER_IMAGE:-factory-queue-factory:2.4.5}}"
+# The default image tag follows the versions.env contract (#644): source the
+# file, and a pre-set OPENCODE_VERSION override keeps winning over it — the
+# same derivation docker/build.sh uses, never a literal here (the versions.env
+# OPENCODE_VERSION pin is the single source of truth). --image and
+# QUEUE_DOCKER_IMAGE stay the explicit overrides with the precedence below.
+if ! oc_version="$(. "${script_dir}/../versions.env" >/dev/null 2>&1 && printf '%s' "${OPENCODE_VERSION:-}")"; then
+  echo "session-run: could not read versions.env from ${script_dir}/../versions.env" >&2
+  exit 1
+fi
+if [ -z "${oc_version}" ]; then
+  echo "session-run: no OPENCODE_VERSION pin in versions.env" >&2
+  exit 1
+fi
+image="${image:-${QUEUE_DOCKER_IMAGE:-factory-queue-factory:${oc_version}}}"
 netmode="${netmode:-${QUEUE_DOCKER_NETWORK:-fence}}"
 # QUEUE_DOCKER_RUNTIME (#597): optional docker --runtime passthrough.
 # Unset keeps the daemon default; a set value rides the run line.
