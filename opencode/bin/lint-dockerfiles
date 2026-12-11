@@ -6,10 +6,14 @@ set -euo pipefail
 # HADOLINT_BIN (must be executable), a PATH hadolint, then a pinned
 # download — HADOLINT_VERSION from versions.env (environment override wins),
 # sha256-verified against the per-asset pins embedded below and cached under
-# HADOLINT_CACHE_DIR. Inside a git repo only tracked files are scanned;
+# HADOLINT_CACHE_DIR. When the download cannot be fetched (an
+# egress-restricted host, issue #689) the stage skips with a warning on
+# stderr and exits 0 — CI's dockerfiles job in .github/workflows/lint.yml
+# is the gate; a checksum mismatch (tampered bytes) and every other setup
+# error stay exit 2. Inside a git repo only tracked files are scanned;
 # outside one every *Dockerfile* file is. A directory with no Dockerfiles
-# passes vacuously, like lint-renames. Exit 0 clean, 1 findings, 2 bad
-# usage or setup error.
+# passes vacuously, like lint-renames. Exit 0 clean (or skipped), 1
+# findings, 2 bad usage or setup error.
 
 usage() {
   echo "usage: lint-dockerfiles [dir]" >&2
@@ -88,9 +92,12 @@ download_hadolint() {
     fi
     # Stale cache: fall through and re-download over it.
   fi
+  # A failed fetch is the egress shape of issue #689: the host cannot reach
+  # the release CDN. Distinguish it with return 3 so the caller can degrade
+  # to a skip; a bad checksum stays a hard return 2 below.
   if ! curl -fsSL -- "$url" > "${tmp}/dl"; then
     echo "lint-dockerfiles: download failed: ${url}" >&2
-    return 2
+    return 3
   fi
   hash="$(sha256sum -- "${tmp}/dl" | awk '{print $1}')"
   if [ "$hash" != "$pin" ]; then
@@ -118,7 +125,17 @@ resolve_hadolint() {
   download_hadolint
 }
 
-hadolint="$(resolve_hadolint)" || exit "$?"
+# resolve_hadolint returns 3 when the pinned download cannot be fetched
+# (egress-restricted box, issue #689): warn and skip — no scan ran, so this
+# is not a pass; CI's dockerfiles job gates the lint.
+hadolint="$(resolve_hadolint)" || {
+  resolve_rc="$?"
+  if [ "${resolve_rc}" -eq 3 ]; then
+    echo "lint-dockerfiles: hadolint unavailable on this box (download failed); skipping the Dockerfile lint — CI's dockerfiles job gates it" >&2
+    exit 0
+  fi
+  exit "${resolve_rc}"
+}
 
 cd -- "$dir"
 

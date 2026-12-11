@@ -11,8 +11,12 @@ set -euo pipefail
 # scan runs, not only where zizmor's own discovery finds the file. zizmor
 # maps finding severity to its exit code (3 no-inputs, 11 low … 14 high),
 # which this script folds: 0 and 3 exit 0 (clean / nothing to audit), 11-14
-# exit 1, anything else is a hard error. Exit 0 clean, 1 findings, 2 bad
-# usage or setup error.
+# exit 1, anything else is a hard error. Exit 0 clean (a release download
+# that cannot be fetched also skips here: warning on stderr, exit 0 — the
+# egress-restricted box of issue #689; CI's workflows job in
+# .github/workflows/lint.yml is the gate), 1 findings, 2 bad usage or setup
+# error (bad env, no asset/pin mapping, unpack failure, checksum mismatch —
+# tampered bytes, never a skip).
 
 usage() {
   echo "usage: lint-workflows [dir]" >&2
@@ -98,9 +102,12 @@ download_zizmor() {
     [ "$hash" = "$pin" ] || needs=1
   fi
   if [ -n "$needs" ]; then
+    # A failed fetch is the egress shape of issue #689: the host cannot
+    # reach the release CDN. Distinguish it with return 3 so the caller can
+    # degrade to a skip; a bad checksum stays a hard return 2 below.
     if ! curl -fsSL -- "$url" > "${tmp}/dl"; then
       echo "lint-workflows: download failed: ${url}" >&2
-      return 2
+      return 3
     fi
     hash="$(sha256sum -- "${tmp}/dl" | awk '{print $1}')"
     if [ "$hash" != "$pin" ]; then
@@ -136,7 +143,17 @@ resolve_zizmor() {
   download_zizmor
 }
 
-zizmor="$(resolve_zizmor)" || exit "$?"
+# resolve_zizmor returns 3 when the pinned download cannot be fetched
+# (egress-restricted box, issue #689): warn and skip — no scan ran, so this
+# is not a pass; CI's workflows job gates the lint.
+zizmor="$(resolve_zizmor)" || {
+  resolve_rc="$?"
+  if [ "${resolve_rc}" -eq 3 ]; then
+    echo "lint-workflows: zizmor unavailable on this box (download failed); skipping the workflows lint — CI's workflows job gates it" >&2
+    exit 0
+  fi
+  exit "${resolve_rc}"
+}
 
 args=(--offline --no-progress --color never)
 if [ -f "${dir}/zizmor.yml" ]; then

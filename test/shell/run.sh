@@ -6373,6 +6373,62 @@ case_dockerfile_lint_git_discovery() {
   finish_case
 }
 
+# The download leg's egress failure (issue #689): the pinned release fetch
+# fails, so the stage warns on stderr and exits 0 — no scan ran, so this is
+# a skip, not a pass; CI's dockerfiles job gates the lint. Also pins that
+# no verified binary ever reaches the cache and sha256sum is never reached.
+case_dockerfile_lint_download_unavailable() {
+  new_case
+  local root="${CASE_HOME}/repo"
+  dockerfile_lint_fixture "${root}" 0
+  local os arch asset cache_file
+  case "$(uname -s)" in
+    Darwin) os=macos ;;
+    *) os=linux ;;
+  esac
+  case "$(uname -m)" in
+    x86_64) arch=x86_64 ;;
+    *) arch=arm64 ;;
+  esac
+  asset="hadolint-${os}-${arch}"
+  cat > "${CASE_BIN}/curl" <<'FAKE'
+#!/usr/bin/env bash
+echo "curl: (56) CONNECT tunnel failed, response 403" >&2
+exit 56
+FAKE
+  chmod 0755 "${CASE_BIN}/curl"
+  cat > "${CASE_BIN}/sha256sum" <<FAKE
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "${CASE_HOME}/sha.log"
+echo "0000000000000000000000000000000000000000000000000000000000000000"
+FAKE
+  chmod 0755 "${CASE_BIN}/sha256sum"
+  export HADOLINT_CACHE_DIR="${CASE_HOME}/cache"
+  unset HADOLINT_BIN XDG_CACHE_HOME
+  . "${ROOT}/versions.env"
+  cache_file="${HADOLINT_CACHE_DIR}/factory/hadolint/${HADOLINT_VERSION}-${asset}"
+  ( cd "${root}" && ./lint-dockerfiles . ) \
+    > "${CASE_HOME}/out.log" 2> "${CASE_HOME}/err.log"
+  local rc=$?
+  check_rc 0 "${rc}" "failed download degrades to a skip with exit 0"
+  check_contains "${CASE_HOME}/err.log" "download failed:" \
+    "the failure names the release URL"
+  check_contains "${CASE_HOME}/err.log" "releases/download" \
+    "the warning carries the pinned URL"
+  check_contains "${CASE_HOME}/err.log" "skipping the Dockerfile lint" \
+    "the skip warning names CI's gate"
+  check_empty "${CASE_HOME}/out.log" "no findings output on the skip path"
+  [ ! -e "${cache_file}" ] || {
+    echo "  FAIL: failed download must not be cached: ${cache_file}" >&2
+    CASE_FAILED=1
+  }
+  if [ -e "${CASE_HOME}/sha.log" ]; then
+    echo "  FAIL: checksum verification must not run on a failed fetch" >&2
+    CASE_FAILED=1
+  fi
+  finish_case
+}
+
 run_case "renames-lint-clean" case_renames_lint_clean
 run_case "renames-lint-stale" case_renames_lint_stale
 run_case "renames-lint-allowlist" case_renames_lint_allowlist
@@ -6385,6 +6441,8 @@ run_case "dockerfile-lint-hadolint-error" case_dockerfile_lint_hadolint_error
 run_case "dockerfile-lint-download-cache" case_dockerfile_lint_download_cache
 run_case "dockerfile-lint-checksum-mismatch" \
   case_dockerfile_lint_checksum_mismatch
+run_case "dockerfile-lint-download-unavailable" \
+  case_dockerfile_lint_download_unavailable
 run_case "dockerfile-lint-git-discovery" case_dockerfile_lint_git_discovery
 run_case "exec-bits" case_exec_bits
 run_case "suite-self-snapshot" case_suite_self_snapshot
@@ -6717,6 +6775,62 @@ FAKE
     echo "  FAIL: unverified download must not be cached: ${cache_file}" >&2
     CASE_FAILED=1
   }
+  finish_case
+}
+
+# The download leg's egress failure (issue #689): the pinned release fetch
+# fails, so the stage warns on stderr and exits 0 — no scan ran, so this is
+# a skip, not a pass; CI's workflows job gates the lint. Also pins that
+# no verified tarball ever reaches the cache and sha256sum is never reached.
+case_workflows_lint_download_unavailable() {
+  new_case
+  local root="${CASE_HOME}/repo"
+  workflows_lint_fixture "${root}" 0
+  local os arch asset
+  case "$(uname -s)" in
+    Darwin) os=apple-darwin ;;
+    *) os=unknown-linux-gnu ;;
+  esac
+  case "$(uname -m)" in
+    x86_64) arch=x86_64 ;;
+    *) arch=aarch64 ;;
+  esac
+  asset="zizmor-${arch}-${os}"
+  cat > "${CASE_BIN}/curl" <<'FAKE'
+#!/usr/bin/env bash
+echo "curl: (56) CONNECT tunnel failed, response 403" >&2
+exit 56
+FAKE
+  chmod 0755 "${CASE_BIN}/curl"
+  cat > "${CASE_BIN}/sha256sum" <<FAKE
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "${CASE_HOME}/sha.log"
+echo "0000000000000000000000000000000000000000000000000000000000000000"
+FAKE
+  chmod 0755 "${CASE_BIN}/sha256sum"
+  export ZIZMOR_CACHE_DIR="${CASE_HOME}/cache"
+  unset ZIZMOR_BIN ZIZMOR_VERSION XDG_CACHE_HOME FAKE_ZIZMOR_RC FAKE_ZIZMOR_LOG
+  . "${ROOT}/versions.env"
+  local cache_file="${ZIZMOR_CACHE_DIR}/factory/zizmor/${ZIZMOR_VERSION}-${asset}.tar.gz"
+  ( cd "${root}" && ./lint-workflows . ) \
+    > "${CASE_HOME}/out.log" 2> "${CASE_HOME}/err.log"
+  local rc=$?
+  check_rc 0 "${rc}" "failed download degrades to a skip with exit 0"
+  check_contains "${CASE_HOME}/err.log" "download failed:" \
+    "the failure names the release URL"
+  check_contains "${CASE_HOME}/err.log" "releases/download" \
+    "the warning carries the pinned URL"
+  check_contains "${CASE_HOME}/err.log" "skipping the workflows lint" \
+    "the skip warning names CI's gate"
+  check_empty "${CASE_HOME}/out.log" "no findings output on the skip path"
+  [ ! -e "${cache_file}" ] || {
+    echo "  FAIL: failed download must not be cached: ${cache_file}" >&2
+    CASE_FAILED=1
+  }
+  if [ -e "${CASE_HOME}/sha.log" ]; then
+    echo "  FAIL: checksum verification must not run on a failed fetch" >&2
+    CASE_FAILED=1
+  fi
   finish_case
 }
 
@@ -7307,6 +7421,8 @@ run_case "workflows-lint-auto-config" case_workflows_lint_auto_config
 run_case "workflows-lint-download-cache" case_workflows_lint_download_cache
 run_case "workflows-lint-checksum-mismatch" \
   case_workflows_lint_checksum_mismatch
+run_case "workflows-lint-download-unavailable" \
+  case_workflows_lint_download_unavailable
 run_case "workflows-lint-versions-env" case_workflows_lint_versions_env
 run_case "gvisor-install-fresh" case_gvisor_install_fresh
 run_case "gvisor-aligned-fast-path" case_gvisor_aligned_fast_path
