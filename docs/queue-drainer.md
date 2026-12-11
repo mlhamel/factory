@@ -593,8 +593,8 @@ advance); the other finds nothing to do. Concretely:
   makes the tick a quiet no-op; a checkout parked off the base branch
   or a dirty tree only warns and the tick proceeds;
 - `QUEUE_SIGNALS` (csv) selects the signals each instance
-  reacts to in tick order (unset/empty: `conflicts,ci,reviews`); an
-  unknown token is a hard error at startup.
+  reacts to in tick order (unset/empty: `conflicts,ci,reviews`; add
+  `flip` to opt in); an unknown token is a hard error at startup.
 
 Review and signal launches dedupe through state files under
 `~/.local/share/factory/queue/<repo>/`: `review-state.json`
@@ -1135,13 +1135,13 @@ The v1 keys — drainer behavior only; machine paths, repo identity and
 tokens stay in `QUEUE_*` env vars and are deliberately not settable
 from the file:
 
-| Key                     | Env override                  | Default                | Meaning                                                                                                   |
-| ----------------------- | ----------------------------- | ---------------------- | --------------------------------------------------------------------------------------------------------- |
-| `max_parallel`          | `QUEUE_MAX_PARALLEL`          | `2`                    | drain-slot pool size (integer ≥ 1); the responder is +1 beyond it                                         |
-| `model`                 | `QUEUE_MODEL`                 | (opencode default)     | `-m` passed to headless `opencode run`; quoted string                                                     |
-| `signals`               | `QUEUE_SIGNALS`               | `conflicts,ci,reviews` | respond tick order, quoted csv of those three tokens (a token may be dropped; unknown tokens are refused) |
-| `conflict_max_attempts` | `QUEUE_CONFLICT_MAX_ATTEMPTS` | `3`                    | conflict sessions one head sha may get (integer ≥ 1)                                                      |
-| `timeout_seconds`       | `QUEUE_TIMEOUT_SECONDS`       | `3600`                 | one drainer session's timeout cap (integer ≥ 1)                                                           |
+| Key                     | Env override                  | Default                | Meaning                                                                                                            |
+| ----------------------- | ----------------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `max_parallel`          | `QUEUE_MAX_PARALLEL`          | `2`                    | drain-slot pool size (integer ≥ 1); the responder is +1 beyond it                                                  |
+| `model`                 | `QUEUE_MODEL`                 | (opencode default)     | `-m` passed to headless `opencode run`; quoted string                                                              |
+| `signals`               | `QUEUE_SIGNALS`               | `conflicts,ci,reviews` | respond tick order, quoted csv of those tokens, `flip` opt-in (a token may be dropped; unknown tokens are refused) |
+| `conflict_max_attempts` | `QUEUE_CONFLICT_MAX_ATTEMPTS` | `3`                    | conflict sessions one head sha may get (integer ≥ 1)                                                               |
+| `timeout_seconds`       | `QUEUE_TIMEOUT_SECONDS`       | `3600`                 | one drainer session's timeout cap (integer ≥ 1)                                                                    |
 
 The file is a strict TOML subset, parsed by the drainer with zero
 dependencies: flat `key = value` lines, `#` comments, quoted strings
@@ -1180,7 +1180,7 @@ wins. Machine paths, repo identity and tokens never move to the file.
 | `QUEUE_CONFLICTS_STATE_FILE`                        | `<state root>/conflicts-state.json`                                     | per-PR+head-SHA watermark of the settled conflict attempts on each head                                                                                   |
 | `QUEUE_CONFLICT_MAX_ATTEMPTS`                       | `3`                                                                     | relaunch budget per conflicted head sha (unset, invalid or under 1 = 3); spent heads flip to needs-human; attempts count only for PRs that close an issue |
 | `QUEUE_CI_STATE_FILE`                               | `<state root>/ci-state.json`                                            | per-PR+head-SHA watermark so one head gets one CI-fix launch                                                                                              |
-| `QUEUE_SIGNALS`                                     | `conflicts,ci,reviews`                                                  | csv of signals `respond` reacts to, in tick order (unset/empty = all; an unknown token dies at startup)                                                   |
+| `QUEUE_SIGNALS`                                     | `conflicts,ci,reviews`                                                  | csv of signals `respond` reacts to, in tick order (unset/empty = the default set; add `flip` to opt in; an unknown token dies at startup)                 |
 | `QUEUE_WATCH_SECONDS`                               | `60`                                                                    | responder pass cadence in seconds; values under 10 fall back to 60 (the retired `QUEUE_REVIEW_WATCH_SECONDS` reads)                                       |
 | `QUEUE_BOT_USER`                                    | `mlhamel-factory-agent[bot]`                                            | the login whose renderings are never review input (`app/` prefix, bare or `[bot]` suffix all count; shared default, not per-repo)                         |
 | `QUEUE_GH_APP_TOKEN`                                | `~/.local/bin/gh-app-token`                                             | the App helper                                                                                                                                            |

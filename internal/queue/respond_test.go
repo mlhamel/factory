@@ -2,6 +2,7 @@ package queue
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -756,6 +757,46 @@ func TestRespondSignalsUnknownDies(t *testing.T) {
 	}
 }
 
+func TestRespondSignalsFlipOptIn(t *testing.T) {
+	e := &Env{Signals: "flip"}
+	out, err := e.signals()
+	if err != nil {
+		t.Fatalf("flip must parse as a valid signal: %v", err)
+	}
+	if len(out) != 1 || out[0] != "flip" {
+		t.Fatalf("want [flip], got %v", out)
+	}
+	e.Signals = "conflicts,flip"
+	out, err = e.signals()
+	if err != nil {
+		t.Fatalf("flip must compose with the default tokens: %v", err)
+	}
+	if len(out) != 2 || out[1] != "flip" {
+		t.Fatalf("want [conflicts flip] in tick order, got %v", out)
+	}
+}
+
+func TestRespondSignalsDefaultsExcludeFlip(t *testing.T) {
+	out, err := (&Env{}).signals()
+	if err != nil {
+		t.Fatalf("the default signal set must parse: %v", err)
+	}
+	if len(out) != 3 || out[0] != "conflicts" || out[1] != "ci" || out[2] != "reviews" {
+		t.Fatalf("flip must stay out of the default set, got %v", out)
+	}
+}
+
+func TestRespondSignalsFlipTypoDies(t *testing.T) {
+	e := &Env{Signals: "flp"}
+	_, err := e.signals()
+	if err == nil {
+		t.Fatal("want die on the typo, got nil")
+	}
+	if !strings.Contains(err.Error(), "conflicts, ci, reviews, flip") {
+		t.Fatalf("the error must list the opt-in flip token, got: %v", err)
+	}
+}
+
 func TestRespondSkipsWhenLockHeld(t *testing.T) {
 	e, _ := respondRunSetup(t)
 	if err := os.MkdirAll(filepath.Dir(e.LockFile), 0o755); err != nil {
@@ -1090,5 +1131,241 @@ func TestRespondConflictExhaustReArmsOnNewHead(t *testing.T) {
 	}
 	if !strings.Contains(state, `"99#:f00dbad": "f00dbad@1"`) {
 		t.Errorf("the fresh head settles its own first attempt:\n%s", state)
+	}
+}
+
+// --- flip (#633): the parent AC-box flip phase -----------------------------
+
+// flipSetup stands a lean gh-stub env up for one respondFlip scenario: no
+// git/opencode calls, a capture shim on `gh issue edit <parent>` that
+// records the body GitHub receives (raw into body-<n>, jq-encoded back
+// into view-<n> so a follow-up pass reads the flipped state).
+func flipSetup(t *testing.T, parent string) (*Env, string) {
+	t.Helper()
+	bin := stubPath(t)
+	tokenPath := stubToken(t, bin)
+	data := stubGhData(t)
+	stubBin(t, bin, "gh",
+		`if [ "$1" = "issue" ] && [ "$2" = "edit" ] && [ "$3" = "`+parent+`" ]; then
+  prev=""
+  for a in "$@"; do
+    if [ "$prev" = "--body-file" ]; then
+      cat "$a" > "${GH_STUB_DATA:?}/body-`+parent+`"
+      jq -Rs '{body: .}' "$a" > "${GH_STUB_DATA:?}/view-`+parent+`"
+    fi
+    prev="$a"
+  done
+fi
+`+ghStubBody)
+	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "gh.log"))
+	e := &Env{Repo: "mlhamel/factory", LogDir: t.TempDir(), TokenBin: tokenPath, Labels: defaultLabels}
+	return e, data
+}
+
+// flipParent writes one discovery row plus the parent's body at both
+// layers the flip reads it from: body-<n> raw (the open-issue list) and
+// view-<n> as {"body": …} (the fresh pre-edit read).
+func flipParent(t *testing.T, data, parent, body string) {
+	t.Helper()
+	writeStubData(t, data, "rows-flip", parent+" Parent tracking\n")
+	writeStubData(t, data, "body-"+parent, body)
+	enc, err := json.Marshal(struct {
+		Body string `json:"body"`
+	}{Body: body})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeStubData(t, data, "view-"+parent, string(enc))
+}
+
+func flipSubs(t *testing.T, data, parent, subs string) {
+	t.Helper()
+	writeStubData(t, data, "subissues-"+parent, subs)
+}
+
+// flipBodyReadsBack reads the body GitHub received: the shim's raw
+// copy, byte-exact.
+func flipBodyReadsBack(t *testing.T, data, parent string) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(data, "body-"+parent))
+	if err != nil {
+		t.Fatalf("the parent was never edited: %v", err)
+	}
+	return string(raw)
+}
+
+func TestRespondFlipFlipsEveryMappedBoxInOneEdit(t *testing.T) {
+	e, data := flipSetup(t, "901")
+	flipParent(t, data, "901",
+		"Track the flip.\n\n- [ ] AC one (#911)\n- [ ] AC two (#912)\n")
+	flipSubs(t, data, "901",
+		`[{"number":911,"state":"closed"},{"number":912,"state":"closed"}]`)
+	out := respondFlip(e, "mlhamel/factory")
+	want := "queue: respond: flip: issue #901: flipped 2 AC box(es) — #911, #912 closed\n"
+	if out != want {
+		t.Fatalf("flip output:\n%q\nwant:\n%q", out, want)
+	}
+	if got := flipBodyReadsBack(t, data, "901"); got != "Track the flip.\n\n- [x] AC one (#911)\n- [x] AC two (#912)\n" {
+		t.Errorf("both boxes must flip in one edit, got:\n%s", got)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(ghLog, "gh issue edit 901"); got != 1 {
+		t.Fatalf("want exactly one body edit for the parent, saw %d:\n%s", got, ghLog)
+	}
+}
+
+func TestRespondFlipWaitsForEveryRefToClose(t *testing.T) {
+	e, data := flipSetup(t, "902")
+	flipParent(t, data, "902",
+		"- [ ] AC one (#921)\n- [ ] AC three (#921, #922)\n")
+	flipSubs(t, data, "902",
+		`[{"number":921,"state":"closed"},{"number":922,"state":"open"}]`)
+	out := respondFlip(e, "mlhamel/factory")
+	want := "queue: respond: flip: issue #902: flipped 1 AC box(es) — #921 closed\n"
+	if out != want {
+		t.Fatalf("only the single-ref box may flip, got:\n%q\nwant:\n%q", out, want)
+	}
+	if got := flipBodyReadsBack(t, data, "902"); got != "- [x] AC one (#921)\n- [ ] AC three (#921, #922)\n" {
+		t.Fatalf("the two-ref box must wait for its last child, got:\n%s", got)
+	}
+	flipSubs(t, data, "902",
+		`[{"number":921,"state":"closed"},{"number":922,"state":"closed"}]`)
+	out = respondFlip(e, "mlhamel/factory")
+	want = "queue: respond: flip: issue #902: flipped 1 AC box(es) — #921, #922 closed\n"
+	if out != want {
+		t.Fatalf("flip output after the last close:\n%q\nwant:\n%q", out, want)
+	}
+	if got := flipBodyReadsBack(t, data, "902"); got != "- [x] AC one (#921)\n- [x] AC three (#921, #922)\n" {
+		t.Errorf("every mapped box flips once the last child closes, got:\n%s", got)
+	}
+}
+
+func TestRespondFlipLeavesUnmappedBoxesAlone(t *testing.T) {
+	e, data := flipSetup(t, "903")
+	body := `- [ ] AC mapped (#931)
+- [ ] AC no group
+- [x] AC already done (#932)
+Just prose with [brackets] but no box.
+- [ ] AC parenthetical (see docs)
+`
+	flipParent(t, data, "903", body)
+	flipSubs(t, data, "903", `[{"number":931,"state":"closed"}]`)
+	out := respondFlip(e, "mlhamel/factory")
+	want := "queue: respond: flip: issue #903: flipped 1 AC box(es) — #931 closed\n"
+	if out != want {
+		t.Fatalf("flip output:\n%q\nwant:\n%q", out, want)
+	}
+	wantBody := `- [x] AC mapped (#931)
+- [ ] AC no group
+- [x] AC already done (#932)
+Just prose with [brackets] but no box.
+- [ ] AC parenthetical (see docs)
+`
+	if got := flipBodyReadsBack(t, data, "903"); got != wantBody {
+		t.Errorf("only the mapped box may flip, unmapped lines stay byte-identical, got:\n%s", got)
+	}
+}
+
+func TestRespondFlipLogsDegradedLinesAndSkipsThem(t *testing.T) {
+	e, data := flipSetup(t, "904")
+	flipParent(t, data, "904",
+		"- [ ] AC mentions #942 in prose\n- [ ] AC degraded tail (references #941 loosely)\n- [ ] Learn C#\n")
+	out := respondFlip(e, "mlhamel/factory")
+	want := "queue: respond: flip: issue #904: unmapped ref line, skipping: - [ ] AC mentions #942 in prose\n" +
+		"queue: respond: flip: issue #904: unmapped ref line, skipping: - [ ] AC degraded tail (references #941 loosely)\n"
+	if out != want {
+		t.Fatalf("degraded lines are logged and skipped, got:\n%q\nwant:\n%q", out, want)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(ghLog, "sub_issues") || strings.Contains(ghLog, "gh issue view 904") ||
+		strings.Contains(ghLog, "gh issue edit 904") {
+		t.Fatalf("an unmapped parent is unreachable — no sub-issue read, no edit:\n%s", ghLog)
+	}
+}
+
+func TestRespondFlipSkipsParentsWithoutMappedBoxes(t *testing.T) {
+	e, data := flipSetup(t, "905")
+	writeStubData(t, data, "rows-flip", "905 Prose parent\n906 Checked parent\n")
+	writeStubData(t, data, "body-905", "Just prose.\nMore prose.\n")
+	writeStubData(t, data, "view-905", `{"body": "Just prose.\nMore prose.\n"}`)
+	writeStubData(t, data, "body-906", "- [x] AC already checked (#951)\n")
+	writeStubData(t, data, "view-906", `{"body": "- [x] AC already checked (#951)\n"}`)
+	if out := respondFlip(e, "mlhamel/factory"); out != "" {
+		t.Fatalf("parents without a mapped box are invisible to the flip phase, got:\n%s", out)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(ghLog, "sub_issues") || strings.Contains(ghLog, "gh issue edit") {
+		t.Fatalf("no box to flip means no parent traffic past the list:\n%s", ghLog)
+	}
+}
+
+func TestRespondFlipMissingRefCountsAsNotClosed(t *testing.T) {
+	e, data := flipSetup(t, "907")
+	flipParent(t, data, "907", "- [ ] AC phantom (#952)\n")
+	flipSubs(t, data, "907", `[{"number":999,"state":"closed"}]`)
+	out := respondFlip(e, "mlhamel/factory")
+	want := "queue: respond: flip: issue #907: ref #952 is not a sub-issue of the parent — treated as not closed\n"
+	if out != want {
+		t.Fatalf("an unresolvable ref is a logged not-closed, got:\n%q\nwant:\n%q", out, want)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(ghLog, "gh issue edit 907") {
+		t.Fatalf("a missing ref must never flip its box:\n%s", ghLog)
+	}
+}
+
+func TestRespondFlipRerunIsIdempotentNoStateFile(t *testing.T) {
+	e, data := flipSetup(t, "908")
+	flipParent(t, data, "908",
+		"Top.\n- [ ] AC one (#961)\n- [ ] AC two mapped (#962, #963)\n")
+	flipSubs(t, data, "908",
+		`[{"number":961,"state":"closed"},{"number":962,"state":"closed"},{"number":963,"state":"closed"}]`)
+	out := respondFlip(e, "mlhamel/factory")
+	want := "queue: respond: flip: issue #908: flipped 2 AC box(es) — #961, #962, #963 closed\n"
+	if out != want {
+		t.Fatalf("flip output:\n%q\nwant:\n%q", out, want)
+	}
+	if got := flipBodyReadsBack(t, data, "908"); got != "Top.\n- [x] AC one (#961)\n- [x] AC two mapped (#962, #963)\n" {
+		t.Fatalf("pass one must flip, got:\n%s", got)
+	}
+	if out := respondFlip(e, "mlhamel/factory"); out != "" {
+		t.Fatalf("a re-run over flipped boxes is a silent no-op, got:\n%s", out)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(ghLog, "gh issue edit 908"); got != 1 {
+		t.Fatalf("the re-run must not edit the body again, saw %d edits:\n%s", got, ghLog)
+	}
+}
+
+func TestRespondClaimFlipStaysInSayMix(t *testing.T) {
+	e, data := flipSetup(t, "910")
+	flipParent(t, data, "910",
+		"Track the flip.\n- [ ] AC one (#971)\n")
+	flipSubs(t, data, "910", `[{"number":971,"state":"closed"}]`)
+	task, out, err := respondClaim(e, "mlhamel/factory", []string{"flip"})
+	if err != nil {
+		t.Fatalf("respondClaim with the flip signal: %v", err)
+	}
+	if task != nil {
+		t.Fatalf("flip must never claim a task, got %+v", task)
+	}
+	want := "queue: respond: flip: issue #910: flipped 1 AC box(es) — #971 closed\n"
+	if out != want {
+		t.Fatalf("the flip output must stay in the say-mix, got:\n%q\nwant:\n%q", out, want)
 	}
 }
