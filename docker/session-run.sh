@@ -87,19 +87,47 @@ case "$netmode" in
     echo "queue-docker: WARN network=$netmode override: session container is UNFENCED (full egress, no allow-list; fence is the default)" >&2 ;;
 esac
 
-# Egress fence allow-list (#612): the exact hostnames a session container
-# may reach through the fence proxy. Extend the array when a toolchain
-# needs a registry endpoint not already baked into the image;
+# Egress fence allow-list (#612, #649): defaults live in the data file
+# beside this script — one exact hostname per line, '#' comments and
+# blank lines ignored — so the shared list is config, not code;
 # docs/queue-docker.md "Egress fence" carries the rationale per host.
-EGRESS_ALLOW_HOSTS=(
-  api.github.com
-  github.com
-  proxy.golang.org
-  sum.golang.org
-  crates.io
-  index.crates.io
-  static.crates.io
-)
+# Per-repo extras ride factory.toml egress_allow_hosts via
+# QUEUE_EGRESS_ALLOW_HOSTS (csv): additive only, the defaults can
+# never be revoked. A missing or host-less data file aborts
+# (fail-closed) — fence mode only: the bridge|host overrides are
+# unfenced by declaration and never reach for the list.
+EGRESS_ALLOW_HOSTS=()
+if [ "$netmode" = "fence" ]; then
+  _egress_list="$script_dir/egress-allow-hosts.txt"
+  if [ ! -f "$_egress_list" ]; then
+    echo "queue-docker: $_egress_list missing; aborting (fail-closed)" >&2
+    exit 3
+  fi
+  while IFS= read -r _egress_line || [ -n "$_egress_line" ]; do
+    _egress_line="${_egress_line%%#*}"
+    _egress_line="${_egress_line#"${_egress_line%%[![:space:]]*}"}"
+    _egress_line="${_egress_line%"${_egress_line##*[![:space:]]}"}"
+    if [ -n "$_egress_line" ]; then
+      EGRESS_ALLOW_HOSTS+=("$_egress_line")
+    fi
+  done < "$_egress_list"
+  if [ "${#EGRESS_ALLOW_HOSTS[@]}" -eq 0 ]; then
+    echo "queue-docker: $_egress_list has no allow-listed host; aborting (fail-closed)" >&2
+    exit 3
+  fi
+  if [ -n "${QUEUE_EGRESS_ALLOW_HOSTS:-}" ]; then
+    IFS=',' read -r -a _egress_extras <<<"$QUEUE_EGRESS_ALLOW_HOSTS" || true
+    if [ "${#_egress_extras[@]}" -gt 0 ]; then
+      for _egress_extra in "${_egress_extras[@]}"; do
+        _egress_extra="${_egress_extra#"${_egress_extra%%[![:space:]]*}"}"
+        _egress_extra="${_egress_extra%"${_egress_extra##*[![:space:]]}"}"
+        if [ -n "$_egress_extra" ]; then
+          EGRESS_ALLOW_HOSTS+=("$_egress_extra")
+        fi
+      done
+    fi
+  fi
+fi
 run_network="$netmode"
 
 if [ -n "$prompt_file" ]; then

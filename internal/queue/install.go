@@ -71,6 +71,7 @@ var envFileKnobs = []string{
 	"QUEUE_DOCKER_IMAGE",
 	"QUEUE_DOCKER_NETWORK",
 	"QUEUE_DOCKER_RUNTIME",
+	"QUEUE_EGRESS_ALLOW_HOSTS",
 }
 
 func writeEnvFile(e *Env, path, repo, repoDir string) error {

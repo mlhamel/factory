@@ -964,6 +964,7 @@ func sessionRunDocker(e *Env, dir, logFile, title, prompt string, secs int, stre
 		{"QUEUE_REPO", e.Repo},
 		{"QUEUE_REPO_DIR", e.RepoDir},
 		{"QUEUE_TIMEOUT_SECONDS", strconv.Itoa(secs)},
+		{"QUEUE_EGRESS_ALLOW_HOSTS", e.EgressAllowHosts},
 	} {
 		cmdEnv = overrideEnv(cmdEnv, kv[0], kv[1])
 	}

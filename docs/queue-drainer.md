@@ -1038,18 +1038,23 @@ below) and the session image built first (`docs/queue-docker.md`,
 `<QUEUE_REPO_DIR>/docker/session-run.sh` and must be executable;
 `QUEUE_DOCKER_SCRIPT` points the drainer at a different copy. The
 knobs in this section are env-only — like machine paths and tokens
-they are deliberately not `factory.toml` keys.
+they are deliberately not `factory.toml` keys. The one exception
+(#649) is `QUEUE_EGRESS_ALLOW_HOSTS`: repo-specific allow-list data
+that also has a `factory.toml` counterpart, `egress_allow_hosts`
+(see _Per-repo config_); the environment wins over the file, as with
+every knob.
 
-| Variable               | Default                                  | Meaning                                                                     |
-| ---------------------- | ---------------------------------------- | --------------------------------------------------------------------------- |
-| `QUEUE_SANDBOX`        | unset                                    | `docker`/`gvisor` = container, unset = host; anything else dies early       |
-| `QUEUE_DOCKER_SCRIPT`  | `<QUEUE_REPO_DIR>/docker/session-run.sh` | runner-script override; must be executable                                  |
-| `QUEUE_DOCKER_CPUS`    | `4`                                      | container `--cpus`                                                          |
-| `QUEUE_DOCKER_MEMORY`  | `8g`                                     | container `--memory`                                                        |
-| `QUEUE_DOCKER_PIDS`    | `512`                                    | container `--pids-limit`                                                    |
-| `QUEUE_DOCKER_IMAGE`   | `factory-queue-factory:<opencode-pin>`   | image tag (build lineage in `docs/queue-docker.md`)                         |
-| `QUEUE_DOCKER_NETWORK` | `fence`                                  | `fence` = egress allow-list (below); `bridge`/`host` are unfenced overrides |
-| `QUEUE_DOCKER_RUNTIME` | docker: unset; gvisor: `runsc`           | runner appends `--runtime <value>`; docker mode stays flag-free             |
+| Variable                   | Default                                  | Meaning                                                                                                               |
+| -------------------------- | ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `QUEUE_SANDBOX`            | unset                                    | `docker`/`gvisor` = container, unset = host; anything else dies early                                                 |
+| `QUEUE_DOCKER_SCRIPT`      | `<QUEUE_REPO_DIR>/docker/session-run.sh` | runner-script override; must be executable                                                                            |
+| `QUEUE_DOCKER_CPUS`        | `4`                                      | container `--cpus`                                                                                                    |
+| `QUEUE_DOCKER_MEMORY`      | `8g`                                     | container `--memory`                                                                                                  |
+| `QUEUE_DOCKER_PIDS`        | `512`                                    | container `--pids-limit`                                                                                              |
+| `QUEUE_DOCKER_IMAGE`       | `factory-queue-factory:<opencode-pin>`   | image tag (build lineage in `docs/queue-docker.md`)                                                                   |
+| `QUEUE_DOCKER_NETWORK`     | `fence`                                  | `fence` = egress allow-list (below); `bridge`/`host` are unfenced overrides                                           |
+| `QUEUE_DOCKER_RUNTIME`     | docker: unset; gvisor: `runsc`           | runner appends `--runtime <value>`; docker mode stays flag-free                                                       |
+| `QUEUE_EGRESS_ALLOW_HOSTS` | unset                                    | additive host csv appended to the fence allow-list defaults (the one env-only knob with a `factory.toml` counterpart) |
 
 The container drops all capabilities (`--cap-drop ALL`), runs as the
 invoking host uid (non-root), and mounts only what the session needs
@@ -1072,10 +1077,14 @@ the proxy refuses (403) any host not on the list, and a client that
 ignores the proxy env is dropped at the network layer — the deny
 holds without the proxy too.
 
-The allow-list is exactly what a queue session legitimately needs
-(one line per registry family; extend by editing `EGRESS_ALLOW_HOSTS`
-in `docker/session-run.sh`, whose per-host rationale lives in
-`docs/queue-docker.md`, "Egress fence"):
+The default allow-list is exactly what a queue session legitimately
+needs — it lives in the data file `docker/egress-allow-hosts.txt`
+(#649), one line per registry family; per-repo extras ride the
+`QUEUE_EGRESS_ALLOW_HOSTS` csv (or the `egress_allow_hosts`
+`factory.toml` key, _Per-repo config_ below) and are appended to
+those defaults, never replacing them; extending the defaults means
+editing the data file. The per-host rationale lives in
+`docs/queue-docker.md`, "Egress fence":
 
 - `api.github.com`, `github.com` — GitHub REST and git-over-HTTPS,
   for the mint/push/PR flow;
@@ -1091,7 +1100,10 @@ path without the proxy.
 Fail-closed: any fence failure — network create, gateway probe, proxy
 startup — aborts the launch before a session can run in a
 silently-open network, and the EXIT trap tears the fence network and
-proxy down on every exit path. `bridge`/`host` keep working as
+proxy down on every exit path. The allow-list loader is fail-closed
+the same way (#649): a missing or host-less
+`docker/egress-allow-hosts.txt` aborts with exit 3 before anything
+runs. `bridge`/`host` keep working as
 explicit, loudly-warned (`UNFENCED`) overrides.
 
 ### Contracts kept identical to the host path
@@ -1156,7 +1168,9 @@ path it probed.
 
 The v1 keys — drainer behavior only; machine paths, repo identity and
 tokens stay in `QUEUE_*` env vars and are deliberately not settable
-from the file:
+from the file. The one exception is `egress_allow_hosts` (#649):
+repo-specific egress data, not machine wiring — settable from both
+the file and the env var:
 
 | Key                     | Env override                  | Default                | Meaning                                                                                                            |
 | ----------------------- | ----------------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------ |
@@ -1165,6 +1179,7 @@ from the file:
 | `signals`               | `QUEUE_SIGNALS`               | `conflicts,ci,reviews` | respond tick order, quoted csv of those tokens, `flip` opt-in (a token may be dropped; unknown tokens are refused) |
 | `conflict_max_attempts` | `QUEUE_CONFLICT_MAX_ATTEMPTS` | `3`                    | conflict sessions one head sha may get (integer ≥ 1)                                                               |
 | `timeout_seconds`       | `QUEUE_TIMEOUT_SECONDS`       | `3600`                 | one drainer session's timeout cap (integer ≥ 1)                                                                    |
+| `egress_allow_hosts`    | `QUEUE_EGRESS_ALLOW_HOSTS`    | unset                  | additive host csv appended to the fence allow-list defaults (unset = the shipped list)                             |
 
 The file is a strict TOML subset, parsed by the drainer with zero
 dependencies: flat `key = value` lines, `#` comments, quoted strings
@@ -1173,17 +1188,24 @@ escapes or booleans. A key may appear once. Anything outside the
 subset refuses to parse rather than parse halfway.
 
 Validation fails fast: an unknown key, a duplicate key, an integer
-below 1, an unknown signal token, or any broken syntax aborts every
+below 1, an unknown signal token, an `egress_allow_hosts` value whose
+csv trims to nothing, or any broken syntax aborts every
 command at dispatch with `factory.toml: line N: …` naming the problem
 — a typo'd key can never silently fall back to its default. No
 default changes with the file, and behavior without the file is byte
 identical to before.
 
+`egress_allow_hosts` is additive by design (#649): the file never
+removes a shipped default host, it only appends extras. `factory queue
+config` shows the result as the `egress_allow_list` row with its
+source — `default`, `default + file` or `default + env`.
+
 ## Knobs
 
-The five drainer behavior knobs below — `QUEUE_MAX_PARALLEL`,
+The six drainer behavior knobs below — `QUEUE_MAX_PARALLEL`,
 `QUEUE_MODEL`, `QUEUE_SIGNALS`, `QUEUE_CONFLICT_MAX_ATTEMPTS`,
-`QUEUE_TIMEOUT_SECONDS` — can also be set per repo in `factory.toml`
+`QUEUE_TIMEOUT_SECONDS`, `QUEUE_EGRESS_ALLOW_HOSTS` — can also be set
+per repo in `factory.toml`
 (see _Per-repo config_ above); when both name a knob the environment
 wins. Machine paths, repo identity and tokens never move to the file.
 
