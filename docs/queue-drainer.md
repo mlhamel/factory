@@ -109,7 +109,8 @@ deliberately out of scope: it stays an opt-in via
 Drain state is scoped to the repo — everything lives under
 `~/.local/share/factory/queue/<owner--repo>/` (e.g.
 `mlhamel--factory`): `queue.lock`, the `queue-slot-<n>.lock`
-slot locks, `worktrees/`, `logs/` and `review-state.json`. Repositories
+slot locks, `worktrees/`, `logs/`, `review-state.json` and
+`lint-state.json`. Repositories
 drain side by side with no shared locks, worktrees or logs, and the
 reap sweep only sees its own repo's sessions (the pgrep match includes
 the repo slug, which is also the session title's prefix). Legacy
@@ -530,6 +531,21 @@ command; if the artifact number cannot be parsed from the upload
 output, the comment falls back to
 `gh-app-token gh issue artifact download <N> -O .` which dumps every
 artifact of the issue.
+
+## Master lint sensor
+
+Each pass keeps a master-lint verdict on file. The probe runs
+`make lint` in a detached scratch worktree of `origin/<default branch>`
+(`lint-head` under the repo's `worktrees/`, removed when
+the probe ends — the owner's checkout is never touched) and records
+`{head, verdict, first failure, checked_at}` into `lint-state.json`.
+A sha bump or a verdict older than 24 h probes; an unchanged master
+within 24 h reads the recorded verdict instead. A fresh red verdict
+pauses new drain claims (review passes keep running) until the next
+green; everything else fails open — a probe that cannot run records
+`unknown` and a verdict older than 24 h only warns. Setting
+`FACTORY_LINT_SENSOR=off` skips the probe and the freeze entirely,
+and `queue status` renders the current verdict with its age.
 
 ## Review loop
 
@@ -1282,6 +1298,7 @@ wins. Machine paths, repo identity and tokens never move to the file.
 | `QUEUE_CONFLICTS_STATE_FILE`                        | `<state root>/conflicts-state.json`                                     | per-PR+head-SHA watermark of the settled conflict attempts on each head                                                                                   |
 | `QUEUE_CONFLICT_MAX_ATTEMPTS`                       | `3`                                                                     | relaunch budget per conflicted head sha (unset, invalid or under 1 = 3); spent heads flip to needs-human; attempts count only for PRs that close an issue |
 | `QUEUE_CI_STATE_FILE`                               | `<state root>/ci-state.json`                                            | per-PR+head-SHA watermark so one head gets one CI-fix launch                                                                                              |
+| `QUEUE_LINT_STATE_FILE`                             | `<state root>/lint-state.json`                                          | master-lint verdict record for the lint sensor (probe cache: `make lint` runs on a sha bump or a verdict over 24 h old)                                   |
 | `QUEUE_SIGNALS`                                     | `conflicts,ci,reviews`                                                  | csv of signals `respond` reacts to, in tick order (unset/empty = the default set; add `flip` to opt in; an unknown token dies at startup)                 |
 | `QUEUE_WATCH_SECONDS`                               | `60`                                                                    | responder pass cadence in seconds; values under 10 fall back to 60 (the retired `QUEUE_REVIEW_WATCH_SECONDS` reads)                                       |
 | `QUEUE_BOT_USER`                                    | `mlhamel-factory-agent[bot]`                                            | the login whose renderings are never review input (`app/` prefix, bare or `[bot]` suffix all count; shared default, not per-repo)                         |

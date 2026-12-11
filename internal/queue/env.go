@@ -71,6 +71,7 @@ type Env struct {
 	ReviewStateFile     string
 	CIStateFile         string
 	ConflictsStateFile  string
+	LintStateFile       string
 	CostFile            string
 	DefaultBranch       string
 	Labels              Labels
@@ -385,6 +386,7 @@ func newEnv(repo, repoDir string) *Env {
 		ReviewStateFile:     pathMaybeHome(os.Getenv("QUEUE_REVIEW_STATE_FILE"), filepath.Join(root, "review-state.json")),
 		CIStateFile:         pathMaybeHome(os.Getenv("QUEUE_CI_STATE_FILE"), filepath.Join(root, "ci-state.json")),
 		ConflictsStateFile:  pathMaybeHome(os.Getenv("QUEUE_CONFLICTS_STATE_FILE"), filepath.Join(root, "conflicts-state.json")),
+		LintStateFile:       pathMaybeHome(os.Getenv("QUEUE_LINT_STATE_FILE"), filepath.Join(root, "lint-state.json")),
 		CostFile:            pathMaybeHome(os.Getenv("QUEUE_COST_FILE"), filepath.Join(root, "costs.jsonl")),
 		DefaultBranch:       strings.TrimSpace(os.Getenv("QUEUE_DEFAULT_BRANCH")),
 		Labels:              labelsFromEnv(),
