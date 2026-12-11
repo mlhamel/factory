@@ -7,7 +7,291 @@ entry block exactly as it appears below, and `make changelog`
 Sections are `## YYYY-MM-DD` (local commit date), newest first; entries
 reference the committing hash, newest commit first within a section.
 
+## 2026-12-11
+
+- `1c5e0ca` — make lint degrades gracefully on an egress-restricted box: when
+  lint-workflows/lint-dockerfiles cannot fetch their pinned release binary (the
+  curl 56 / 403 CONNECT shape) the stage warns on stderr naming the URL and CI's
+  gate and exits 0 — a skip, not a pass — instead of dying as a hard setup error
+  before later stages (#689). Every other resolve-chain error stays hard exit 2,
+  including a checksum mismatch: tampered bytes are not an egress outage.
+
+- `c6c83ac` — `queue install` takes the drain cadence from `timer_interval` in
+  the per-repo factory.toml (env override `QUEUE_TIMER_INTERVAL`), a whole
+  number of minutes from 1 to 30 that divides 60 evenly so `OnCalendar=*:0/<n>`
+  never drifts at the hour wrap (#679). Default 5 renders today's units
+  byte-identically; invalid values fail fast at config parse naming the legal
+  options; `queue config` gains the row and `queue status` reads the installed
+  unit's `OnCalendar` back as the running cadence; the knob is install-time only
+  — re-run `factory queue install` to apply.
+
+- `8d7df62` — oc-tokens no longer treats an inherited `TITLE` env var as an
+  implicit `--title` filter: the flag is initialized empty next to `DAYS` and
+  `SPIRAL_THRESHOLD`, so only an explicit `--title` sets a filter. The drainer
+  env injects TITLE (the issue's title), which made every oc-tokens invocation
+  inside a queue session print an empty report (#670).
+
+- `2a72011` — markdown lint guard for the prose-wrapped blockquote trap (#663):
+  a `>`-led continuation line after plain prose parses as a blockquote
+  `prettier --check` passes and `--write` legalizes.
+  `opencode/bin/lint-blockquotes` flags the shape on tracked `*.md` (quote
+  continuations, fenced/indented code and other deliberate quote positions stay
+  exempt), `make lint` and the CI go job run it, the writing rule lands in
+  opencode/AGENTS.md and 4 shell cases cover the exits and the tracked-file
+  scope
+
+- `d01683b` — drainer prompt gates the pre-ship commit on a compiling tip: after
+  the merge-base recheck and before committing, the session builds the fetched
+  origin/{{BRANCH}} tip with the pinned toolchain (PATH=/usr/local/go/bin:$PATH
+  go build ./... or go vet via the make runner) on a throwaway detached checkout
+  (git worktree add <dir>, removed when done); a red tip means drop the drafted
+  reconcile commit and rebase onto the next merge-batch tip — never patch the
+  red tip, never commit on it (the #656 friction: parallel merges left the
+  fetched tip red and a reconcile commit became redundant minutes later).
+
+- `4d2f95f` — `factory queue logs <n>` tails the live session log instead of the
+  tiny resume receipt: the log selectors (`newestLogAny`, `newestSessionLog`,
+  the per-issue glob and `logIndex.build`) now prefer session logs
+  (`issue-N-<stamp>.log`) over companion receipts (`-resume.log`,
+  `-review.log`), which fall back only when no session log exists, and `resume`
+  stamps the receipt file name in local time like every other live log writer —
+  its UTC stamp had made a 158-byte receipt outrank the 490 KB session log of
+  the same pass in EST
+
+- `3ae066a` — the gVisor installer lands the tarball's `gvisor-bin/` companion
+  sidecar and certifies completed installs: `gvisor.sh` copies the pinned
+  release's `gvisor-bin/` binaries (0755) when the tarball carries them — a
+  missing sidecar left every `--runtime runsc` container exec'ing 127 while
+  `runsc version` stayed healthy — and writes a completion marker only after
+  binaries, companions and the `daemon.json` registration all settle; the fast
+  path requires the marker and `sync.sh` verifies it as a fourth gvisor layer,
+  so the half-install of 2026-12-10 is flagged as drift and healed without
+  touching the registered, live daemon
+
+- `7e04728` — make sync now covers gVisor (runsc) end to end: it reports the
+  three gvisor.sh layers (pinned binary, daemon.json registration, live daemon
+  offering it) and treats a stale registration or a pending docker restart as
+  drift, routing the repair through docker/gvisor.sh with FORCE_GVISOR_RESTART=1
+  so one sync converges (docker restart included, prod containers bounce via
+  restart policies); gVisor is a sync concern only when a runsc binary or shim
+  sits in ${GVISOR_BIN_DIR:-/usr/local/bin} or when a queue env file carries the
+  exact line `QUEUE_SANDBOX=gvisor`, silent otherwise (SKIP_GVISOR=1 skips the
+  component).
+
+- `2b86774` — `docker/gvisor.sh status` / `make gvisor-status`: a read-only
+  gVisor sandbox status board reporting pins, host (installed runsc, completion
+  marker, PATH), daemon (runtime list + daemon.json registration), per-instance
+  sandbox knobs and daemon load, with `[gvisor] aligned` / `[gvisor] drift` row
+  prefixes; plain status always exits 0, `status --check` exits non-zero iff a
+  row drifted, and every action is a read-only probe — the install path is
+  untouched.
+
+- `2f02df9` — the queue label state machine is enforced by
+  `opencode/bin/enforce-label-state`: on `labeled`/`closed`/`reopened` events it
+  converges the queue labels to at most one state label at a time, last set wins
+  — `needs-human` keeps `agent-working` (decision 1), closing removes the
+  actives but keeps `agent-done`, reopening evicts all four other state labels
+  and re-queues as `needs-triage` (decision 2); removals are blind 404-tolerant
+  DELETEs, the reopen POST tolerates 422, and one run applies every removal at
+  once so no rule depends on a second event (#678). The workflow wiring arrives
+  separately as a handoff patch (GH006 — the factory App token cannot write
+  workflow files).
+
+- `33f33c9` — the `internal/triage` install tests are hermetic to the agent
+  box's own credentials (#682): `TestInstallMissingSourcesGoesManual` and
+  `TestInstallFallsBackToAppFiles` now blank the ambient `GH_TOKEN`,
+  `GITHUB_TOKEN` and `GITHUB_APP_KEY_FILE` next to the existing
+  `GITHUB_APP_ID`/`GITHUB_APP_KEY` unsets, so a drainer box that exports the
+  GitHub-App env resolves no key source of its own and the manual-steps
+  rendering plus the openhands-file fallback come out exactly as on a
+  credential-free box.
+
+- `4cd853c` — the shell suite pins the `oc-tokens` `TITLE` fix in two ways:
+  `new_case` scrubs the drainer-injected `TITLE` alongside the `QUEUE_*` vars,
+  and a new `oc-tokens-env-title-guard` case replays the drainer's literal TITLE
+  shape against a two-session fixture — the report must stay complete, stay
+  byte-identical to a clean run, and write nothing to stderr. The case fails on
+  the pre-`8d7df62` script (#676).
+
+- `4e1cb59` — queue drain passes now carry a master lint sensor: once per pass
+  the origin master head is resolved and, when the recorded verdict is missing,
+  stale (over 24 h old) or for another sha, `make lint` runs in a detached
+  scratch worktree (always removed afterwards) and the verdict lands in
+  `lint-state.json` in the state dir. A fresh red verdict pauses new drain
+  claims (review passes keep running) and `queue status` renders the verdict
+  with its age; every probe or staleness failure fails open with a warning, and
+  `FACTORY_LINT_SENSOR=off` disables both the probe and the freeze (#666).
+
+- `967a6fe` — `queue status` qualifies the `next pass at <ts>` segment when the
+  oneshot dispatcher unit is stuck `activating` past a 30 s grace budget (#665):
+  one `systemctl --user show opencode-queue@<slug>.service` probe (ActiveState,
+  SubState, ExecMainPID, ExecMainStartTimestampUSec) turns the bare segment into
+  `dispatcher busy since HH:MM (<age>[, queue run|queue spawn]) — timer ticks skipped until it exits (next pass at HH:MM may be skipped)`,
+  naming the busy process from `/proc/<pid>/cmdline` (legacy `queue run` vs
+  stuck `queue spawn`); any probe failure, young (under-grace) spawn or
+  unrelated unit keeps today's rendering, fail-open and extra-noise-free — the
+  check is report-only, the timer, unit and passes are untouched.
+
+- `ad45388` — the drain pass now repairs the queue's closing references
+  mechanically: in the housekeeping block, right after the rebase sweep, every
+  open bot PR on an `agent-<n>-*` branch whose body lacks one gets the canonical
+  `Closes #<n>` appended — the number is derivable from the branch name, so no
+  judgement call is involved. The edit is idempotent: an existing
+  `close/fix/resolve`-family reference for the PR's own issue is a no-op across
+  passes (a reference to a different issue still gains its own line), the append
+  travels as a temp `gh api` REST PATCH payload so multi-line bodies stay
+  intact, human PRs and off-convention bot branches are skipped quietly, and
+  every failure (list, unparseable body, staging, patch) warns with a
+  `queue: pr closing refs:` line instead of failing the pass
+
+- `b01f760` — sync's gVisor auto-fix is gated on passwordless sudo and degrades
+  to a warning: when `sudo -n true` fails (agent/cron sessions with no tty),
+  fix_gvisor leaves the drift in place, points the operator at
+  `make gvisor-install` on stderr and keeps exit 0 instead of hanging on a
+  hidden password prompt or dying at the first sudo refusal; with sudo available
+  it delegates exactly as before
+  (`sudo -n env FORCE_GVISOR_RESTART=1 bash docker/gvisor.sh` — the installer
+  keeps owning every escalation and daemon-restart decision) and an installer
+  failure degrades to the same warning — a gVisor sync cannot repair never fails
+  a sync again (the success line drops the gvisor pin), while every other
+  component keeps its exit-1 drift semantics and `make sync --check` stays
+  report-only
+
 ## 2026-12-10
+
+- `6a3cf14` — `make gvisor-install` run under sudo no longer dies with bash exit
+  127: `docker/gvisor.sh` expanded a quoted empty `SUDO` scalar in command
+  position when invoked as root (uid 0); `SUDO` is now an array expanded as
+  `"${SUDO[@]}"` (zero words when empty) at all seven call sites, and a new
+  `gvisor-install-as-root` shell case covers the previously untested uid=0
+  branch.
+
+- `abd16d1` — the drainer's claim comment now carries live progress (#656): the
+  comment ID captured at claim time is stored in a new
+  `issue-<N>-<stamp>.claim.json` sidecar next to the session log, respond passes
+  edit that one comment in place with the running estimate and rate-guarding (a
+  step change, or at least 5 points of movement, at most one edit per 3
+  minutes), done/block freeze the comment with a final line (the done flag is
+  persisted before the final patch so a concurrent respond pass cannot overrun
+  the freeze line), and a session whose comment ID was never captured or no
+  longer resolves is silently skipped — a comment is never guessed
+
+- `ba0c80e` — fix(queue): egressDefaultHosts calls sandboxDockerScript with the
+  resolved sandbox/script knobs (#657's three-arg signature left the one-arg
+  call site from #659 stale, breaking go vet and go test on master and branches
+  above it; fix rides PR #661)
+
+- `7135a8b` — gVisor (runsc) provisioning becomes a make target (#650):
+  `docker/gvisor.sh` installs the runsc and shim release pinned by versions.env
+  (`RUNSC_VERSION`/`RUNSC_SHA512`), sha512- verifies the tarball, creates or
+  conservatively jq-merges `/etc/docker/daemon.json`, restarts the daemon only
+  when the registration changes and no session containers are running, and
+  `make gvisor-install` runs it; the docs prereq points at the target and 7
+  shell cases exercise the script
+
+- `77471ec` — ci(queue): add the missed `sandbox prune` argPin row so
+  `TestArgProseMatchesDispatch` holds for the new help section (#658)
+
+- `01412b6` — the egress fence allow-list becomes per-repo config (#649): the
+  seven shipped defaults move out of `session-run.sh` into the data file
+  `docker/egress-allow-hosts.txt` (`#` comments and blank lines ignored; a
+  missing or host-less file aborts the fence run, fail-closed), the
+  `egress_allow_hosts` factory.toml key (env `QUEUE_EGRESS_ALLOW_HOSTS`) appends
+  per-repo extras additively and never revokes a default, and
+  `factory queue config` reports the effective list in an `egress_allow_list`
+  row with its source — `default`, `default + file` or `default + env`
+
+- `b99d604` — new `factory queue sandbox prune` reaps orphaned egress fences: a
+  `factory-fence-<issue>-<stamp>` network counts orphaned only when it is older
+  than 5 minutes with no containers attached, no live docker-run launcher and no
+  held slot lock (fail-closed — any probe doubt keeps it), the run pass sweeps
+  it as housekeeping, and a reaped fence's CONNECT proxy is stopped first — via
+  the session's pidfile verified against /proc, else a gateway-pinned pgrep —
+  before the network is removed
+
+- `70af235` — queue grows a sandbox preflight (#646):
+  `factory queue sandbox check [--live]` verifies the docker sandbox
+  prerequisites — daemon, session-run script, versions.env image pin,
+  QUEUE_SANDBOX validity, runsc for gvisor, python3 — prints the exact fix for
+  every failure and exits non-zero; `--live` probes the egress fence through a
+  real container, and a drain pass that fails its preflight aborts without
+  claiming anything
+
+- `dbd3a99` — sync now converges the docker session images to the versions.env
+  pin (#647): every `docker/build.sh` run stamps its tag under the
+  machine-global state root, so `make sync` rebuilds base and the repo layer on
+  a pin bump or a missing image, no-ops while the images match, skips hosts
+  without docker, and opts out via `SKIP_IMAGES=1`
+
+- `f1b866e` — `docker/session-run.sh` derives its default image tag
+  `factory-queue-factory:<opencode-pin>` from the versions.env OPENCODE_VERSION
+  pin (the same derivation `make docker-build` uses) instead of a hard-coded
+  2.4.5, hard-failing when the pin file is unreadable or the pin is blank;
+  `--image` and `QUEUE_DOCKER_IMAGE` keep beating the derived default, and the
+  Go suite pins both behaviors against a mirrored versions.env fixture staged
+  with a 9.9.9 sentinel pin.
+
+- `3bfbc21` — `make docker-build` builds the session images (base, then the
+  per-repo layer) with the tag derived from the versions.env opencode pin,
+  `REPO=` layer selection with filesystem-discovered validation, and docs that
+  point at the target; the project Dockerfiles take `ARG BASE_IMAGE_TAG` instead
+  of hard-coded base tags.
+
+- `505a88a` — `factory queue install` seeds the sandbox knobs (`QUEUE_SANDBOX`
+  plus the seven documented `QUEUE_DOCKER_*` set) into the regenerated systemd
+  env file, exactly like the other `envFileKnobs`, so a second install no longer
+  wipes a configured sandbox (#638). Seeding is from the install environment
+  only: a knob absent at install time is not written and a hand edit does not
+  survive regeneration — `docs/queue-drainer.md` documents the semantics and
+  stops claiming the knob takes only `docker` (`sandboxValidate` accepts empty,
+  `docker` or `gvisor`). `TestInstallSeedsSandboxKnobs` covers the docker and
+  gvisor seeds and the drop when the host env is unset.
+
+- `0f4d63d` — timer ticks now dispatch each drain pass into a transient systemd
+  unit (`factory queue spawn`), so overlapping ticks run concurrent passes while
+  claiming stays serialized by the drain lock and slots stay exclusive;
+  `queue status` shows running pass units and `queue uninstall` stops
+  stragglers.
+
+- `fee1268` — the drain tick's responder gains an opt-in `flip` signal: each
+  pass scans the open-issue list for mapped parent AC boxes — an unchecked
+  `- [ ]` line whose last parenthesized group at EOL is a trailing ref group
+  `^#[0-9]+(, #[0-9]+)*$`, the mapping the split prompt records (#632) — and
+  flips every box whose group is entirely closed in one staged `--body-file`
+  edit; unmapped, degraded and unresolvable refs are logged and skipped, re-runs
+  are no-ops, the parent gets no comments, and the default `QUEUE_SIGNALS` set
+  is unchanged (#633).
+
+- `6200f41` — the split prompt records the parent→child acceptance-box mapping:
+  split step 6 (Link from the parent) appends one trailing parenthesized ref
+  group — `(#612)` / `(#612, #613)`, the LAST parenthesized group on the line —
+  to each mapped AC box line in the parent body, while unmapped box lines go
+  untouched and refs are never duplicated or removed; unmatched parent tasks
+  land only in the split comment, and the parent-body edit follows the same
+  body-edit discipline as the checkbox flips. Golden template, split-prompt
+  tests and `docs/issue-splitting.md` updated; the respond-watcher flip is #633
+  (#632).
+
+- `87babe4` — microVM sandbox evaluation (#598): `docker sbx` is
+  Docker-Desktop-only, while Firecracker runs a contract-mirroring guest session
+  unprivileged (716–720 ms lifecycle vs 175–253 ms docker at the same 4 vcpu/8 g
+  caps), but with no bind mounts, no session exit status through the VMM exit,
+  and no unprivileged egress fence the mode cannot host queue sessions — verdict
+  "not yet", five adoption triggers recorded in `docs/queue-docker.md`.
+
+- `b834dd4` — triage: `factory triage install` preflight passed `--repo` to
+  `gh repo view`, a flag gh does not define (the repository is the positional
+  `[<repository>]` argument), so every run died before the reachability check
+  with a misleading app-install error; pass the slug positionally, matching the
+  queue `Setup` probe.
+
+- `2cd4988` — `QUEUE_SANDBOX=gvisor` runs the same docker session runner on the
+  gVisor runtime: the drainer injects `QUEUE_DOCKER_RUNTIME=runsc` as the
+  default (an explicit value wins; docker mode stays flag-free) and the hardened
+  profile plus the egress fence are untouched. Registering `runsc` with the
+  daemon is a root-only prerequisite, documented with the when-to-choose
+  trade-offs and the overhead measurement method in `docs/queue-docker.md`
+  (#597).
 
 - `103598f` — queue: group the four responder actions as `queue respond`
   subcommands — `queue respond install|restart|status|uninstall`; bare
