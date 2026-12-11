@@ -5,8 +5,11 @@
 # (GH006: 403), so agent sessions leave those commits on the feature
 # branch and hand them over. Prints the workflow diff between <base>
 # (default: master) and <branch> as a markdown block ready to paste
-# into a PR body: a heading, the why, a two-item human checklist and
-# the fenced patch. --patch-only prints just the fenced patch block.
+# into a PR body: a heading, the why, one column-0 `Needs-human:
+# <path>@<blob>` line per handed-off file — the queue drainer keys the
+# `needs-human` label on those declarations (#695) — a two-item human
+# checklist and the fenced patch. --patch-only prints just the fenced
+# patch block (no declarations).
 #
 # Exit codes: 0 success, 1 no workflow changes between the refs,
 # 2 usage error.
@@ -86,7 +89,18 @@ main() {
     exit 0
   fi
   printf '%s\n' '## ⚠ Workflow-file changes — human handoff required'
-  printf "The GitHub App cannot push commits that touch \`.github/workflows/*\` (GitHub rejects the push with GH006: 403), so the workflow-only commit(s) on %s are handed off here. The push recipe lives in \`opencode/skills/packaging/SKILL.md\` and the background docs at \`docs/github-app-opencode.md\`.\n\n" "$branch"
+  printf "The GitHub App cannot push commits that touch \`.github/workflows/*\` (GitHub rejects the push with GH006: 403), so the workflow-only commit(s) on %s are handed off here. The push recipe lives in \`opencode/skills/packaging/SKILL.md\` and the background docs at \`docs/github-app-opencode.md\`. The \`Needs-human:\` lines below are the declarations the queue drainer keys its \`needs-human\` label on — relay them verbatim; the label clears once every declared blob lands on the default branch.\n\n" "$branch"
+  # One column-0 `Needs-human: <path>@<blob>` line per handed-off file:
+  # the drainer (#695, internal/queue/handoff.go) parses these from the
+  # PR body. A deleted file has no branch blob, so it declares the bare
+  # path — for a deletion the landing test is the path's absence.
+  while IFS= read -r -d '' path; do
+    if blob="$(git rev-parse --verify --quiet "${branch}:${path}")" && [[ -n "$blob" ]]; then
+      printf 'Needs-human: %s@%s\n\n' "$path" "$blob"
+    else
+      printf 'Needs-human: %s\n\n' "$path"
+    fi
+  done < <(git diff -z --name-only "${base}..${branch}" -- .github/workflows/)
   printf '%s\n' "- [ ] Apply the patch below from a real clone (\`git apply <patch>\`)."
   printf '%s\n' '- [ ] Push and watch CI go green.'
   printf "\n\`\`\`diff\n%s\n\`\`\`\n" "$patch"

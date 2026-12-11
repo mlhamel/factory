@@ -101,7 +101,12 @@ The helper emits one markdown fragment: a
 agent cannot push the commit(s) itself, a human checklist with
 checkboxes — apply the patch from a real clone, push, watch CI go
 green — and the applyable patch in one fenced code block tagged
-`diff`.
+`diff`. It also emits one column-0 `Needs-human: <path>` line per
+handed-off workflow file (with the branch-side blob sha when the
+file still exists there). Those lines are the declaration the queue
+drainer keys the PR's `needs-human` label on and clears once every
+declared blob lands on the default branch — relay them verbatim,
+never edit or drop them.
 
 Contract: `opencode/bin/oh-patch <branch> [--base <ref>]
 [--patch-only]`, default base `master`, the handoff block on stdout,
