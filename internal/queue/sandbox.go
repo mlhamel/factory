@@ -1,0 +1,511 @@
+package queue
+
+// Sandbox preflight (#646): `factory queue sandbox check` verifies the
+// docker/gvisor sandbox prerequisites before any sandboxed session runs —
+// daemon reachability, the session-run script, the session and base images
+// at the versions.env OPENCODE_VERSION pin, the QUEUE_SANDBOX knob value,
+// the runtime registration (runsc under gvisor) and python3 for the fence
+// egress proxy. A drain pass with QUEUE_SANDBOX set runs the same checks
+// before claiming, so a broken sandbox aborts the pass with the report
+// logged instead of claiming into sessions that die seconds into docker
+// setup. --live goes one step further and probes the real fence: a temp
+// --internal network, an egress-proxy.py bound to its gateway, and a
+// trivial container whose curls must show example.com blocked at the
+// fence, api.github.com tunneled through the proxy, and the
+// host.docker.internal model gateway still reachable directly.
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+)
+
+// sandboxKnobFileKeys are the knobs a `sandbox check` backfills from the
+// drainer EnvironmentFile: from a shell the process env often lacks what
+// systemd feeds the drain pass, and the check must test what the drainer
+// will actually see. The same keys envFileKnobs carries.
+var sandboxKnobFileKeys = []string{
+	"QUEUE_SANDBOX",
+	"QUEUE_DOCKER_SCRIPT",
+	"QUEUE_DOCKER_IMAGE",
+	"QUEUE_DOCKER_RUNTIME",
+}
+
+// sandboxKnobs is the resolved QUEUE_SANDBOX / QUEUE_DOCKER_* set the
+// preflight tests: the drain pass holds these in its environment (systemd
+// EnvironmentFile), while a shell `sandbox check` may only have them in
+// the env file — resolveSandboxKnobs fills the gap.
+type sandboxKnobs struct {
+	sandbox string
+	script  string
+	image   string
+	runtime string
+}
+
+// resolveSandboxKnobs reads QUEUE_SANDBOX and the QUEUE_DOCKER_* knobs
+// with the process env winning and each knob it leaves unset backfilled
+// from the installed drainer EnvironmentFile
+// (<UnitDir>/opencode-queue@<slug>.env) — the same file systemd feeds the
+// drain pass, so the report from a shell matches what the next pass runs
+// under. On that drainer env the env-file read is a no-op.
+func resolveSandboxKnobs(e *Env) sandboxKnobs {
+	fileVals := envFileKnobValues(filepath.Join(e.UnitDir, instanceEnvName(e)), sandboxKnobFileKeys)
+	pick := func(key, proc string) string {
+		if v := strings.TrimSpace(proc); v != "" {
+			return v
+		}
+		return fileVals[key]
+	}
+	return sandboxKnobs{
+		sandbox: pick("QUEUE_SANDBOX", os.Getenv("QUEUE_SANDBOX")),
+		script:  pick("QUEUE_DOCKER_SCRIPT", os.Getenv("QUEUE_DOCKER_SCRIPT")),
+		image:   pick("QUEUE_DOCKER_IMAGE", os.Getenv("QUEUE_DOCKER_IMAGE")),
+		runtime: pick("QUEUE_DOCKER_RUNTIME", os.Getenv("QUEUE_DOCKER_RUNTIME")),
+	}
+}
+
+// envFileKnobValues parses KEY=value lines and keeps the first value for
+// each requested key. Comment and blank lines are skipped — the format
+// writeEnvFile writes and systemd's EnvironmentFile reads.
+func envFileKnobValues(path string, keys []string) map[string]string {
+	vals := map[string]string{}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return vals
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		key = strings.TrimSpace(key)
+		if _, seen := vals[key]; !seen && slices.Contains(keys, key) {
+			vals[key] = strings.TrimSpace(value)
+		}
+	}
+	return vals
+}
+
+// sandboxReport accumulates the check lines: one ok line per passing
+// check, one FAIL line plus one indented fix per failing one.
+type sandboxReport struct {
+	lines []string
+	ran   int
+	fails int
+}
+
+func (r *sandboxReport) header(s string) { r.lines = append(r.lines, s) }
+
+func (r *sandboxReport) ok(s string) {
+	r.ran++
+	r.lines = append(r.lines, "ok:   "+s)
+}
+
+// fail records a failed check and prints its exact fix under it, one line
+// per `\n`-separated fix line — the issue's contract: every failure names
+// the check and the exact fix.
+func (r *sandboxReport) fail(name, detail, fix string) {
+	r.ran++
+	r.fails++
+	r.lines = append(r.lines, "FAIL: "+name+": "+detail)
+	for _, line := range strings.Split(fix, "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		r.lines = append(r.lines, "      fix: "+strings.TrimSpace(line))
+	}
+}
+
+func (r *sandboxReport) String() string {
+	return strings.Join(r.lines, "\n") + "\n"
+}
+
+// dockerRun runs one docker CLI call and returns stdout plus trimmed
+// stderr; docker errors land on stderr, so callers quote it directly.
+func dockerRun(ctx context.Context, args ...string) (string, string, error) {
+	var stdout, stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, "docker", args...)
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	return stdout.String(), strings.TrimSpace(stderr.String()), err
+}
+
+func execNotFound(err error) bool {
+	var execErr *exec.Error
+	return errors.As(err, &execErr)
+}
+
+// versionsEnvOpenCodeRe matches the ${OPENCODE_VERSION:-x.y.z} default
+// assignment versions.env carries; a pre-set OPENCODE_VERSION env var wins
+// over it — the same keep-pre-set rule the sourced file itself follows.
+var versionsEnvOpenCodeRe = regexp.MustCompile(`\$\{OPENCODE_VERSION:-([^}"]+)\}`)
+
+// sandboxImagePin resolves the image tag pin the session-run script will
+// actually run with: a pre-set OPENCODE_VERSION wins, else the
+// versions.env beside the script (its ../versions.env — under a
+// QUEUE_DOCKER_SCRIPT override that is the override's checkout, exactly
+// what sandboxScriptFor's own sourcing reads).
+func sandboxImagePin(scriptPath string) (string, error) {
+	if v := strings.TrimSpace(os.Getenv("OPENCODE_VERSION")); v != "" {
+		return v, nil
+	}
+	versionsPath := filepath.Join(filepath.Dir(scriptPath), "..", "versions.env")
+	data, err := os.ReadFile(versionsPath)
+	if err != nil {
+		return "", fmt.Errorf("read %s: %w", versionsPath, err)
+	}
+	m := versionsEnvOpenCodeRe.FindSubmatch(data)
+	if m == nil {
+		return "", fmt.Errorf("no ${OPENCODE_VERSION:-x.y.z} default in %s", versionsPath)
+	}
+	return string(m[1]), nil
+}
+
+// SandboxCheck runs the full sandbox preflight and returns the report
+// text plus a DieError when any check failed. The CLI prints the report
+// on stdout and the error on stderr (exit 1); a drain pass says the
+// report into its log and aborts claiming on the error.
+func SandboxCheck(e *Env, live bool) (string, error) {
+	k := resolveSandboxKnobs(e)
+	r := &sandboxReport{}
+	head := "sandbox preflight (QUEUE_SANDBOX=" + k.sandbox
+	if live {
+		head += ", --live"
+	}
+	r.header(head + ")")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	// One docker info serves the daemon check and the runtime registry
+	// the runsc check reads — the exact registry `docker run --runtime`
+	// consults.
+	var runtimes []string
+	dockerOK := false
+	out, stderr, err := dockerRun(ctx, "info", "--format",
+		"version={{.ServerVersion}} runtimes={{range $name, $_ := .Runtimes}}{{$name}} {{end}}")
+	switch {
+	case err != nil && execNotFound(err):
+		r.fail("docker daemon reachable", "docker not on PATH",
+			"install docker (docs/queue-docker.md)")
+	case err != nil:
+		r.fail("docker daemon reachable", stderr,
+			"start the docker daemon (sudo systemctl start docker) or check DOCKER_HOST")
+	default:
+		version, runtimesLine, _ := strings.Cut(strings.TrimSpace(out), " runtimes=")
+		runtimes = strings.Fields(runtimesLine)
+		dockerOK = true
+		r.ok("docker daemon reachable (server " + strings.TrimPrefix(version, "version=") + ")")
+	}
+
+	scriptPath, scriptErr := sandboxDockerScript(e, k.sandbox, k.script)
+	if scriptErr != nil {
+		r.fail("session-run script available", strings.TrimPrefix(scriptErr.Error(), "queue: "),
+			"restore docker/session-run.sh in the queue checkout or point QUEUE_DOCKER_SCRIPT at an executable copy")
+		scriptPath = ""
+	} else {
+		r.ok("session-run script available (" + scriptPath + ")")
+	}
+
+	// The image checks only mean something once the script is resolved:
+	// the pin comes from the versions.env beside whichever script runs,
+	// and without a runnable script there are no docker sessions anyway.
+	if scriptPath != "" {
+		sandboxCheckImages(e, k, scriptPath, dockerOK, ctx, r)
+	}
+
+	if knobErr := sandboxValidate(k.sandbox); knobErr != nil {
+		r.fail("QUEUE_SANDBOX knob value", strings.TrimPrefix(knobErr.Error(), "queue: "),
+			"set QUEUE_SANDBOX to empty, docker or gvisor in the environment or "+instanceEnvName(e))
+	} else if k.sandbox == "" {
+		r.ok("QUEUE_SANDBOX knob value (empty — sessions run on the host; set docker or gvisor to sandbox them)")
+	} else {
+		r.ok("QUEUE_SANDBOX knob value: " + k.sandbox)
+	}
+
+	// Under gvisor the run needs the runsc runtime; an explicit
+	// QUEUE_DOCKER_RUNTIME wins over the injected default (the same
+	// precedence sessionRunDocker applies), so the check follows the
+	// effective value.
+	effectiveRuntime := k.runtime
+	if effectiveRuntime == "" && k.sandbox == "gvisor" {
+		effectiveRuntime = "runsc"
+	}
+	sandboxCheckRuntime(effectiveRuntime, runtimes, dockerOK, r)
+
+	if p, err := exec.LookPath("python3"); err != nil {
+		r.fail("python3 on the host", "not on PATH",
+			"install python3 (e.g. sudo apt-get install python3) — the fence egress proxy needs it")
+	} else {
+		r.ok("python3 on the host (" + p + ")")
+	}
+
+	if live {
+		sandboxLiveProbe(e, k, effectiveRuntime, scriptPath, dockerOK, r)
+	}
+
+	if r.fails > 0 {
+		return r.String(), DieError{msg: fmt.Sprintf("sandbox preflight failed: %d of %d checks failed", r.fails, r.ran)}
+	}
+	return r.String(), nil
+}
+
+// sandboxCheckImages verifies the session image and the base image the
+// run will use, at the versions.env pin: QUEUE_DOCKER_IMAGE overrides the
+// session tag (the same precedence session-run.sh applies), the default
+// is the literal factory-queue-factory:<pin> layer the script names, and
+// factory-queue-base:<pin> is its FROM. Missing images print the
+// make docker-build fix (#639).
+func sandboxCheckImages(e *Env, k sandboxKnobs, scriptPath string, dockerOK bool, ctx context.Context, r *sandboxReport) {
+	pin, pinErr := sandboxImagePin(scriptPath)
+	if pinErr != nil {
+		r.fail("image pin resolvable", pinErr.Error(),
+			"export OPENCODE_VERSION=x.y.z or restore the ${OPENCODE_VERSION:-x.y.z} default in the versions.env beside the session-run script")
+		return
+	}
+	r.ok(fmt.Sprintf("image pin resolvable (OPENCODE_VERSION=%s)", pin))
+
+	sessionTag := "factory-queue-factory:" + pin
+	if k.image != "" {
+		sessionTag = k.image
+	}
+	baseTag := "factory-queue-base:" + pin
+	for _, check := range []struct{ name, tag string }{
+		{"session image " + sessionTag, sessionTag},
+		{"base image " + baseTag, baseTag},
+	} {
+		if !dockerOK {
+			r.fail(check.name, "docker daemon unreachable — cannot verify", "")
+			continue
+		}
+		_, stderr, err := dockerRun(ctx, "image", "inspect", check.tag)
+		if err != nil {
+			r.fail(check.name, stderr, "run make docker-build in "+e.RepoDir)
+		} else {
+			r.ok(check.name + " present")
+		}
+	}
+}
+
+// sandboxRunscFix is the manual root-side recipe quoted from
+// docs/queue-docker.md, "Prereq: the daemon must know the runtime".
+const sandboxRunscFix = `needs root on the docker host:
+curl -L -o /tmp/gvisor.tar.bz2 https://storage.googleapis.com/gvisor/releases/release/20261207.3/x86_64/gvisor.tar.bz2
+tar -xjf /tmp/gvisor.tar.bz2 -C /tmp/gvisor/
+mv /tmp/gvisor/runsc /tmp/gvisor/containerd-shim-runsc-v1 /usr/local/bin/
+# /etc/docker/daemon.json (create or merge):
+{ "runtimes": { "runsc": { "path": "/usr/local/bin/runsc" } } }
+systemctl restart docker — drain first: production containers run on this daemon
+see docs/queue-docker.md, "Prereq: the daemon must know the runtime"`
+
+func sandboxCheckRuntime(effectiveRuntime string, runtimes []string, dockerOK bool, r *sandboxReport) {
+	switch {
+	case effectiveRuntime == "":
+		// Daemon-default runtime: nothing to verify.
+	case !dockerOK:
+		r.fail("runtime "+effectiveRuntime+" registered", "docker daemon unreachable — cannot verify", "")
+	case slices.Contains(runtimes, effectiveRuntime):
+		r.ok(fmt.Sprintf("runtime %s registered (%s)", effectiveRuntime, strings.Join(runtimes, ", ")))
+	default:
+		detail := fmt.Sprintf("docker daemon runtimes: %s", strings.Join(runtimes, ", "))
+		fix := "install and register the " + effectiveRuntime + " runtime in /etc/docker/daemon.json, then systemctl restart docker (drain first: production containers run on this daemon)"
+		if effectiveRuntime == "runsc" {
+			detail += " (no runsc)"
+			fix = sandboxRunscFix
+		}
+		r.fail("runtime "+effectiveRuntime+" registered", detail, fix)
+	}
+}
+
+// sandboxLiveProbe is the --live fence probe: it builds the same
+// per-session fence docker/session-run.sh builds — an --internal network
+// whose gateway is the single egress point with a python3 CONNECT
+// allow-list proxy bound to it — runs a trivial container through it and
+// asserts the fence semantics: example.com must be blocked at the fence,
+// api.github.com must tunnel through the proxy, and the
+// host.docker.internal model gateway must stay reachable directly
+// (NO_PROXY keeps it off the proxy). A real pull/run can far outrun the
+// checks' 30s budget, so the probe carries its own fresh 2m context —
+// a child deadline can never extend its parent's.
+func sandboxLiveProbe(e *Env, k sandboxKnobs, effectiveRuntime, scriptPath string, dockerOK bool, r *sandboxReport) {
+	name := "fence live probe"
+	if !dockerOK {
+		r.fail(name, "docker daemon unreachable — cannot probe", "")
+		return
+	}
+	if scriptPath == "" {
+		r.fail(name, "no session-run script to derive the egress proxy from", "")
+		return
+	}
+	pin, pinErr := sandboxImagePin(scriptPath)
+	if pinErr != nil {
+		r.fail(name, "no image pin to probe with: "+pinErr.Error(), "")
+		return
+	}
+	image := "factory-queue-factory:" + pin
+	if k.image != "" {
+		image = k.image
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	net := fmt.Sprintf("factory-preflight-%d-%d", time.Now().Unix(), os.Getpid())
+	if _, stderr, err := dockerRun(ctx, "network", "create", "--internal", net); err != nil {
+		r.fail(name, "network create failed: "+stderr, "free docker bridge space or check the daemon")
+		return
+	}
+	// Registered first so cleanup runs it last: the proxy is killed
+	// before its network disappears underneath it.
+	defer dockerRun(context.Background(), "network", "rm", net)
+
+	portFile, err := os.CreateTemp("", "factory-preflight-port-")
+	if err != nil {
+		r.fail(name, "temp port file: "+err.Error(), "")
+		return
+	}
+	portPath := portFile.Name()
+	portFile.Close()
+	defer os.Remove(portPath)
+
+	out, stderr, err := dockerRun(ctx, "network", "inspect", "-f", "{{range .IPAM.Config}}{{.Gateway}}{{end}}", net)
+	gw := strings.TrimSpace(out)
+	if err != nil || gw == "" {
+		r.fail(name, "fence network has no gateway (inspect: "+stderr+")", "")
+		return
+	}
+
+	var perr bytes.Buffer
+	proxy := exec.Command("python3", filepath.Join(e.RepoDir, "docker", "egress-proxy.py"),
+		"--bind", gw, "--port-file", portPath, "--allow", "api.github.com")
+	proxy.Stderr = &perr
+	proxy.Stdout = io.Discard
+	if err := proxy.Start(); err != nil {
+		r.fail(name, "start egress proxy: "+err.Error(), "the fence needs python3 and docker/egress-proxy.py beside the session-run script")
+		return
+	}
+	proxyDone := make(chan error, 1)
+	go func() { proxyDone <- proxy.Wait() }()
+	defer func() {
+		_ = proxy.Process.Kill()
+		select {
+		case <-proxyDone:
+		case <-time.After(2 * time.Second):
+		}
+	}()
+
+	port := ""
+	for i := 0; i < 100; i++ {
+		if data, readErr := os.ReadFile(portPath); readErr == nil && strings.TrimSpace(string(data)) != "" {
+			port = strings.TrimSpace(string(data))
+			break
+		}
+		select {
+		case <-proxyDone:
+			r.fail(name, "egress proxy exited before listening: "+strings.TrimSpace(perr.String()),
+				"run docker/egress-proxy.py --bind <gw> --port-file <pf> --allow api.github.com by hand for the error")
+			return
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	if port == "" {
+		r.fail(name, "egress proxy never published a port",
+			"run docker/egress-proxy.py --bind <gw> --port-file <pf> --allow api.github.com by hand for the error")
+		return
+	}
+
+	// Mirror session-run.sh's fence env exactly: HTTPS_PROXY points at
+	// the host-gateway alias, NO_PROXY keeps the model gateway off the
+	// tunnel — direct traffic to host.docker.internal must survive the
+	// fence since the sessions depend on it.
+	probe := "c1=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 https://example.com 2>/dev/null); " +
+		"echo \"example=$c1\"; " +
+		"c2=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 https://api.github.com 2>/dev/null); " +
+		"echo \"github=$c2\"; " +
+		"c3=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 6 http://host.docker.internal:11434/ 2>/dev/null); " +
+		"echo \"ollama=$c3 rc=$?\""
+	args := []string{
+		"run", "--rm", "--network", net,
+		"--add-host", "host.docker.internal:" + gw,
+		"-e", "HTTPS_PROXY=http://host.docker.internal:" + port,
+		"-e", "https_proxy=http://host.docker.internal:" + port,
+		"-e", "NO_PROXY=host.docker.internal,localhost,127.0.0.1",
+		"-e", "no_proxy=host.docker.internal,localhost,127.0.0.1",
+	}
+	if effectiveRuntime != "" {
+		args = append(args, "--runtime", effectiveRuntime)
+	}
+	args = append(args, image, "sh", "-c", probe)
+	out, stderr, err = dockerRun(ctx, args...)
+	if err != nil {
+		r.fail(name, "probe container failed: "+stderr, "docker run the session image with the same fence env by hand to debug")
+		return
+	}
+
+	c1, c2, c3, rc3 := "", "", "", ""
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok {
+			continue
+		}
+		switch key {
+		case "example":
+			c1 = value
+		case "github":
+			c2 = value
+		case "ollama":
+			c3, rc3, _ = strings.Cut(value, " rc=")
+		}
+	}
+
+	// 2xx/3xx anywhere means the fence leaked; 403 or 000 (curl rc 56 on
+	// a proxy DENIED, drop at the network) both mean blocked.
+	httpPass := func(code string) bool {
+		return strings.HasPrefix(code, "2") || strings.HasPrefix(code, "3")
+	}
+	var problems []string
+	if httpPass(c1) {
+		problems = append(problems, "example.com answered "+c1+" through the fence — egress is NOT default-deny")
+	}
+	if !httpPass(c2) {
+		problems = append(problems,
+			fmt.Sprintf("api.github.com did not answer through the proxy (curl %s) — the tunnel host is not allowed or the proxy env is missing", orDash(c2)))
+	}
+	// Direct model-gateway route: rc 0 means any HTTP answer, rc 7 means
+	// connection refused (route open, Ollama just not running here).
+	// Anything else — above all rc 28, a timeout — means the fence is
+	// eating the host.docker.internal traffic the sessions need.
+	if rc3 != "0" && rc3 != "7" {
+		problems = append(problems,
+			fmt.Sprintf("model gateway host.docker.internal:11434 not reachable directly (curl rc %s, code %s) — the fence must leave the host gateway open (NO_PROXY)", orDash(rc3), orDash(c3)))
+	}
+	if len(problems) > 0 {
+		r.fail(name, strings.Join(problems, "; "), "compare the fence setup against docker/session-run.sh (fence network, gateway alias, HTTPS_PROXY/NO_PROXY env)")
+		return
+	}
+	detail := fmt.Sprintf("example.com blocked (%s), api.github.com tunneled (%s), model gateway direct (code %s, rc %s)", orDash(c1), orDash(c2), orDash(c3), orDash(rc3))
+	if rc3 == "7" {
+		detail += " — route open, Ollama not answering on this host"
+	}
+	r.ok(fmt.Sprintf("%s — %s", name, detail))
+}
+
+func orDash(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return "-"
+	}
+	return s
+}

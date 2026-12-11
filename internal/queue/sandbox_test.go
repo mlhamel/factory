@@ -1,0 +1,465 @@
+package queue
+
+// Sandbox preflight tests (#646): the preflight runs against a
+// subcommand-keyed docker stub (the STUB_DOCKER_* stub used by the
+// session-run tests only records argv, while the preflight reads docker
+// info and image inspect output) plus a staged versions.env pin. --live
+// cases stub the docker side of the fence entirely — the probe container
+// is the stub's canned curl report — but run the real egress-proxy.py
+// (staged beside the fixture RepoDir) so the proxy contract the fence
+// depends on stays real.
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// sandboxDockerStubBody steers the preflight's docker calls by
+// subcommand: `docker info` output from STUB_SANDBOX_INFO, image inspect
+// failing exactly for the tag in STUB_SANDBOX_NO_IMAGE, the fence
+// network's gateway from STUB_SANDBOX_GW and the probe container's curl
+// report from STUB_SANDBOX_RUN. Every argv lands in $STUB_SANDBOX_LOG.
+const sandboxDockerStubBody = `if [ -n "${STUB_SANDBOX_LOG:-}" ]; then
+	echo "$*" >> "$STUB_SANDBOX_LOG"
+fi
+case $1 in
+info)
+	if [ -n "${STUB_SANDBOX_INFO_FAIL:-}" ]; then
+		echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock" >&2
+		exit 1
+	fi
+	echo "${STUB_SANDBOX_INFO:-version=29.10.1 runtimes=io.containerd.runc.v2 runc}"
+	;;
+image)
+	case $3 in
+	"${STUB_SANDBOX_NO_IMAGE:-none-such}")
+		echo "Error: No such image: $3" >&2
+		exit 1
+		;;
+	esac
+	;;
+network)
+	case $2 in
+	inspect) echo "${STUB_SANDBOX_GW:-127.0.0.1}" ;;
+	esac
+	;;
+run)
+	printf '%s\n' "${STUB_SANDBOX_RUN:-example=403
+github=200
+ollama=101 rc=0}"
+	;;
+esac`
+
+const (
+	infoWithRunsc = "version=29.10.1 runtimes=io.containerd.runc.v2 runc runsc"
+	runLeak       = "example=200\ngithub=000\nollama=000 rc=28"
+)
+
+// sandboxEnv builds the preflight's Env over the stub layout: the docker
+// stub first on PATH with /usr/bin behind it so the python3 check
+// exercises the real interpreter. The QUEUE_* knobs start empty — this
+// host is itself a drain host, so inherited QUEUE_* must never leak into
+// a fixture; each test pins the knob set it means to exercise.
+func sandboxEnv(t *testing.T) *Env {
+	t.Helper()
+	pathDir := stubPath(t)
+	t.Setenv("PATH", pathDir+string(os.PathListSeparator)+"/usr/bin")
+	for _, key := range sandboxKnobFileKeys {
+		t.Setenv(key, "")
+	}
+	t.Setenv("OPENCODE_VERSION", "")
+	t.Setenv("STUB_SANDBOX_LOG", "")
+	stubBin(t, pathDir, "docker", sandboxDockerStubBody)
+	base := filepath.Dir(pathDir)
+	return &Env{
+		Repo:    "mlhamel/factory",
+		Slug:    "mlhamel--factory",
+		RepoDir: base,
+		UnitDir: filepath.Join(base, "config", "systemd", "user"),
+	}
+}
+
+// sandboxStageScript lays out the mirror-production fixture: an
+// executable session-run script under <RepoDir>/docker/ with the
+// versions.env pin right above it — the same relative layout
+// sandboxImagePin and the real script consume.
+func sandboxStageScript(t *testing.T, e *Env, pin string) string {
+	t.Helper()
+	script := filepath.Join(e.RepoDir, "docker", "session-run.sh")
+	if err := os.MkdirAll(filepath.Dir(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	versions := `OPENCODE_VERSION="${OPENCODE_VERSION:-` + pin + `}"` + "\n"
+	if err := os.WriteFile(filepath.Join(e.RepoDir, "versions.env"), []byte(versions), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return script
+}
+
+// sandboxWant fails when any of the want strings is missing from the
+// report — the tests assert the exact ok/FAIL/fix line prefixes.
+func sandboxWant(t *testing.T, report string, want ...string) {
+	t.Helper()
+	for _, s := range want {
+		if !strings.Contains(report, s) {
+			t.Errorf("report missing %q:\n%s", s, report)
+		}
+	}
+}
+
+func sandboxStubLog(t *testing.T) string {
+	t.Helper()
+	return os.Getenv("STUB_SANDBOX_LOG")
+}
+
+func TestSandboxCheckAllHealthy(t *testing.T) {
+	e := sandboxEnv(t)
+	script := sandboxStageScript(t, e, "9.9.9")
+	t.Setenv("OPENCODE_VERSION", "8.8.8") // a pre-set pin wins over the file
+	t.Setenv("QUEUE_SANDBOX", "docker")
+	t.Setenv("QUEUE_DOCKER_SCRIPT", script)
+
+	report, err := SandboxCheck(e, false)
+	if err != nil {
+		t.Fatalf("healthy sandbox must pass, got: %v\n%s", err, report)
+	}
+	sandboxWant(t, report,
+		"sandbox preflight (QUEUE_SANDBOX=docker)\n",
+		"ok:   docker daemon reachable (server 29.10.1)",
+		"ok:   session-run script available ("+script+")",
+		"ok:   image pin resolvable (OPENCODE_VERSION=8.8.8)",
+		"ok:   session image factory-queue-factory:8.8.8 present",
+		"ok:   base image factory-queue-base:8.8.8 present",
+		"ok:   QUEUE_SANDBOX knob value: docker",
+		"ok:   python3 on the host (/usr/bin/python3)",
+	)
+	if strings.Contains(report, "runtime ") {
+		t.Errorf("docker mode with no QUEUE_DOCKER_RUNTIME runs the daemon default — no runtime check expected:\n%s", report)
+	}
+	if strings.Contains(report, "fence live probe") {
+		t.Errorf("live=false must not probe:\n%s", report)
+	}
+}
+
+func TestSandboxCheckDaemonDown(t *testing.T) {
+	e := sandboxEnv(t)
+	script := sandboxStageScript(t, e, "9.9.9")
+	t.Setenv("QUEUE_SANDBOX", "docker")
+	t.Setenv("QUEUE_DOCKER_SCRIPT", script)
+	t.Setenv("STUB_SANDBOX_INFO_FAIL", "1")
+
+	report, err := SandboxCheck(e, false)
+	if err == nil {
+		t.Fatalf("a down daemon must fail the check:\n%s", report)
+	}
+	sandboxWant(t, report,
+		"FAIL: docker daemon reachable: Cannot connect to the Docker daemon",
+		"      fix: start the docker daemon (sudo systemctl start docker) or check DOCKER_HOST",
+		"FAIL: session image factory-queue-factory:9.9.9: docker daemon unreachable — cannot verify",
+		"FAIL: base image factory-queue-base:9.9.9: docker daemon unreachable — cannot verify",
+	)
+	sandboxWant(t, report,
+		"ok:   session-run script available ("+script+")",
+		"ok:   image pin resolvable (OPENCODE_VERSION=9.9.9)",
+		"ok:   QUEUE_SANDBOX knob value: docker",
+		"ok:   python3 on the host (/usr/bin/python3)",
+	)
+	if want := "sandbox preflight failed: 3 of 7 checks failed"; !strings.Contains(err.Error(), want) {
+		t.Errorf("want summary %q, got: %v\n%s", want, err, report)
+	}
+}
+
+func TestSandboxCheckMissingImage(t *testing.T) {
+	e := sandboxEnv(t)
+	script := sandboxStageScript(t, e, "9.9.9")
+	t.Setenv("QUEUE_SANDBOX", "docker")
+	t.Setenv("QUEUE_DOCKER_SCRIPT", script)
+	t.Setenv("STUB_SANDBOX_NO_IMAGE", "factory-queue-factory:9.9.9")
+
+	report, err := SandboxCheck(e, false)
+	if err == nil {
+		t.Fatalf("a missing session image must fail:\n%s", report)
+	}
+	sandboxWant(t, report,
+		"FAIL: session image factory-queue-factory:9.9.9: Error: No such image: factory-queue-factory:9.9.9",
+		"      fix: run make docker-build in "+e.RepoDir,
+		"ok:   base image factory-queue-base:9.9.9 present",
+	)
+}
+
+func TestSandboxCheckGvisorRunsc(t *testing.T) {
+	t.Run("missing", func(t *testing.T) {
+		e := sandboxEnv(t)
+		t.Setenv("QUEUE_SANDBOX", "gvisor")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", sandboxStageScript(t, e, "9.9.9"))
+
+		report, err := SandboxCheck(e, false)
+		if err == nil {
+			t.Fatalf("gvisor without runsc must fail:\n%s", report)
+		}
+		sandboxWant(t, report,
+			"FAIL: runtime runsc registered: docker daemon runtimes: io.containerd.runc.v2, runc (no runsc)",
+			"      fix: needs root on the docker host:",
+			"https://storage.googleapis.com/gvisor/releases/release/20261207.3/x86_64/gvisor.tar.bz2",
+			"/etc/docker/daemon.json",
+			"see docs/queue-docker.md, \"Prereq: the daemon must know the runtime\"",
+		)
+	})
+	t.Run("registered", func(t *testing.T) {
+		e := sandboxEnv(t)
+		t.Setenv("QUEUE_SANDBOX", "gvisor")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", sandboxStageScript(t, e, "9.9.9"))
+		t.Setenv("STUB_SANDBOX_INFO", infoWithRunsc)
+
+		report, err := SandboxCheck(e, false)
+		if err != nil {
+			t.Fatalf("gvisor with runsc must pass, got: %v\n%s", err, report)
+		}
+		sandboxWant(t, report,
+			"ok:   runtime runsc registered (io.containerd.runc.v2, runc, runsc)",
+		)
+	})
+	t.Run("explicit docker runtime knob", func(t *testing.T) {
+		e := sandboxEnv(t)
+		t.Setenv("QUEUE_SANDBOX", "docker")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", sandboxStageScript(t, e, "9.9.9"))
+		t.Setenv("QUEUE_DOCKER_RUNTIME", "runsc")
+
+		report, err := SandboxCheck(e, false)
+		if err == nil {
+			t.Fatalf("an explicit QUEUE_DOCKER_RUNTIME must be checked even under docker:\n%s", report)
+		}
+		sandboxWant(t, report, "FAIL: runtime runsc registered:")
+	})
+}
+
+func TestSandboxCheckBadKnob(t *testing.T) {
+	e := sandboxEnv(t)
+	t.Setenv("QUEUE_SANDBOX", "podman")
+
+	report, err := SandboxCheck(e, false)
+	if err == nil {
+		t.Fatalf("an unsupported knob must fail:\n%s", report)
+	}
+	sandboxWant(t, report,
+		`FAIL: QUEUE_SANDBOX knob value: QUEUE_SANDBOX="podman" is not supported (want empty, "docker" or "gvisor")`,
+		"      fix: set QUEUE_SANDBOX to empty, docker or gvisor in the environment or "+instanceEnvName(e),
+	)
+}
+
+func TestSandboxCheckScriptMissing(t *testing.T) {
+	e := sandboxEnv(t)
+	missing := filepath.Join(e.RepoDir, "nowhere", "session-run.sh")
+	t.Setenv("QUEUE_SANDBOX", "docker")
+	t.Setenv("QUEUE_DOCKER_SCRIPT", missing)
+
+	report, err := SandboxCheck(e, false)
+	if err == nil {
+		t.Fatalf("a missing script must fail:\n%s", report)
+	}
+	sandboxWant(t, report,
+		`FAIL: session-run script available: QUEUE_DOCKER_SCRIPT="`+missing+`" is missing or not executable`,
+		"      fix: restore docker/session-run.sh in the queue checkout or point QUEUE_DOCKER_SCRIPT at an executable copy",
+	)
+	if strings.Contains(report, "image pin") {
+		t.Errorf("the image checks wait on the script — nothing to pin from:\n%s", report)
+	}
+}
+
+func TestSandboxCheckEnvFileBackfill(t *testing.T) {
+	t.Run("file fills empty process env", func(t *testing.T) {
+		e := sandboxEnv(t)
+		script := sandboxStageScript(t, e, "9.9.9")
+		t.Setenv("STUB_SANDBOX_INFO", infoWithRunsc)
+		envFile := filepath.Join(e.UnitDir, instanceEnvName(e))
+		if err := os.MkdirAll(e.UnitDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		body := "# installed by factory queue respond install\n" +
+			"QUEUE_SANDBOX=gvisor\n" +
+			"QUEUE_DOCKER_SCRIPT=" + script + "\n" +
+			"QUEUE_DOCKER_RUNTIME=runsc\n"
+		if err := os.WriteFile(envFile, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		report, err := SandboxCheck(e, false)
+		if err != nil {
+			t.Fatalf("the env-file knobs must resolve the whole preflight, got: %v\n%s", err, report)
+		}
+		sandboxWant(t, report,
+			"sandbox preflight (QUEUE_SANDBOX=gvisor)\n",
+			"ok:   session-run script available ("+script+")",
+			"ok:   QUEUE_SANDBOX knob value: gvisor",
+			"ok:   runtime runsc registered",
+		)
+	})
+	t.Run("process env wins", func(t *testing.T) {
+		e := sandboxEnv(t)
+		sandboxStageScript(t, e, "9.9.9")
+		envFile := filepath.Join(e.UnitDir, instanceEnvName(e))
+		if err := os.MkdirAll(e.UnitDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(envFile, []byte("QUEUE_SANDBOX=gvisor\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("QUEUE_SANDBOX", "docker")
+
+		report, err := SandboxCheck(e, false)
+		if err != nil {
+			t.Fatalf("the process env must win over the file, got: %v\n%s", err, report)
+		}
+		sandboxWant(t, report,
+			"sandbox preflight (QUEUE_SANDBOX=docker)\n",
+			"ok:   QUEUE_SANDBOX knob value: docker",
+		)
+	})
+}
+
+// sandboxStageProxy copies the repo's egress-proxy.py beside the fixture
+// RepoDir — the live probe launches <RepoDir>/docker/egress-proxy.py.
+func sandboxStageProxy(t *testing.T, e *Env) {
+	t.Helper()
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := os.ReadFile(filepath.Join(wd, "..", "..", "docker", "egress-proxy.py"))
+	if err != nil {
+		t.Skipf("repo docker/egress-proxy.py is not reachable from the test tree: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(e.RepoDir, "docker"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(e.RepoDir, "docker", "egress-proxy.py"), src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSandboxCheckLiveFenceProbe(t *testing.T) {
+	t.Run("fence holds", func(t *testing.T) {
+		e := sandboxEnv(t)
+		script := sandboxStageScript(t, e, "9.9.9")
+		sandboxStageProxy(t, e)
+		t.Setenv("QUEUE_SANDBOX", "docker")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", script)
+		t.Setenv("STUB_SANDBOX_LOG", filepath.Join(e.RepoDir, "sandbox-docker.log"))
+
+		report, err := SandboxCheck(e, true)
+		if err != nil {
+			t.Fatalf("the stubbed fence must hold, got: %v\n%s", err, report)
+		}
+		sandboxWant(t, report,
+			"ok:   fence live probe — example.com blocked (403), api.github.com tunneled (200), model gateway direct (code 101, rc 0)",
+		)
+		data, err := os.ReadFile(sandboxStubLog(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		log := string(data)
+		sandboxWant(t, log,
+			"network create --internal factory-preflight-",
+			"run --rm --network factory-preflight-",
+			"--add-host host.docker.internal:127.0.0.1",
+			"-e https_proxy=http://host.docker.internal:",
+			"-e no_proxy=host.docker.internal,localhost,127.0.0.1",
+		)
+		if strings.Contains(log, "--runtime") {
+			t.Errorf("docker mode with no runtime knob must use the daemon default:\n%s", log)
+		}
+	})
+	t.Run("fence leaks", func(t *testing.T) {
+		e := sandboxEnv(t)
+		t.Setenv("QUEUE_SANDBOX", "gvisor")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", sandboxStageScript(t, e, "9.9.9"))
+		sandboxStageProxy(t, e)
+		t.Setenv("STUB_SANDBOX_INFO", infoWithRunsc)
+		t.Setenv("STUB_SANDBOX_RUN", runLeak)
+		t.Setenv("STUB_SANDBOX_LOG", filepath.Join(e.RepoDir, "sandbox-docker.log"))
+
+		report, err := SandboxCheck(e, true)
+		if err == nil {
+			t.Fatalf("a leaking fence must fail:\n%s", report)
+		}
+		sandboxWant(t, report,
+			"FAIL: fence live probe: example.com answered 200 through the fence — egress is NOT default-deny",
+			"api.github.com did not answer through the proxy (curl 000)",
+			"model gateway host.docker.internal:11434 not reachable directly (curl rc 28, code 000)",
+			"      fix: compare the fence setup against docker/session-run.sh (fence network, gateway alias, HTTPS_PROXY/NO_PROXY env)",
+		)
+		data, err := os.ReadFile(sandboxStubLog(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(data), "--runtime runsc") {
+			t.Errorf("the gvisor probe must run under runsc:\n%s", data)
+		}
+	})
+	t.Run("proxy missing", func(t *testing.T) {
+		e := sandboxEnv(t)
+		t.Setenv("QUEUE_SANDBOX", "docker")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", sandboxStageScript(t, e, "9.9.9"))
+
+		report, err := SandboxCheck(e, true)
+		if err == nil {
+			t.Fatalf("a live probe without the proxy script must fail:\n%s", report)
+		}
+		sandboxWant(t, report,
+			"FAIL: fence live probe: egress proxy exited before listening:",
+		)
+	})
+	t.Run("daemon down", func(t *testing.T) {
+		e := sandboxEnv(t)
+		t.Setenv("QUEUE_SANDBOX", "docker")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", sandboxStageScript(t, e, "9.9.9"))
+		t.Setenv("STUB_SANDBOX_INFO_FAIL", "1")
+
+		report, err := SandboxCheck(e, true)
+		if err == nil {
+			t.Fatalf("a live probe without a daemon must fail:\n%s", report)
+		}
+		sandboxWant(t, report,
+			"FAIL: fence live probe: docker daemon unreachable — cannot probe",
+		)
+	})
+}
+
+func TestClaimDrainTasksPreflightAbortsClaiming(t *testing.T) {
+	pathDir, _ := drainSetup(t)
+	stubBin(t, pathDir, "docker", sandboxDockerStubBody)
+	e := drainEnv(t, pathDir)
+	e.UnitDir = t.TempDir()
+	e.Sandbox = "docker"
+	for _, key := range sandboxKnobFileKeys {
+		t.Setenv(key, "")
+	}
+	t.Setenv("OPENCODE_VERSION", "")
+	// A production drain env carries e.Sandbox from QUEUE_SANDBOX; the
+	// preflight must see the same value from the process env.
+	t.Setenv("QUEUE_SANDBOX", "docker")
+
+	var say bytes.Buffer
+	tasks, err := claimDrainTasks(e, e.Repo, sayCapture(&say))
+	if err == nil || len(tasks) != 0 {
+		t.Fatalf("a broken sandbox must abort the pass before claiming, got (%d tasks, %v)", len(tasks), err)
+	}
+	var de DieError
+	if !errors.As(err, &de) || !strings.Contains(err.Error(), "sandbox preflight failed: ") {
+		t.Fatalf("want the preflight die, got: %v", err)
+	}
+	out := say.String()
+	if !strings.Contains(out, "FAIL: session-run script available") {
+		t.Errorf("the pass log must carry the preflight report, got:\n%s", out)
+	}
+	if strings.Contains(out, "fence live probe") {
+		t.Errorf("the drain pass preflights without --live, got:\n%s", out)
+	}
+}

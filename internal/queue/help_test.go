@@ -5,10 +5,12 @@ import (
 	"testing"
 )
 
-// The 17 dispatched verbs; every `<cmd> --help`/`-h` must find a section
-// in help-cmds.txt and every invalid-arg error must carry the matching
-// usage line. The four respond subcommands are space-joined keys —
-// `queue respond install` and friends are coalesced by the runQueue shim.
+// The 19 dispatched verbs — 18 verbs plus the queue sandbox check;
+// every `<cmd> --help`/`-h` must find a section in help-cmds.txt and
+// every invalid-arg error must carry the matching usage line. The four
+// respond subcommands and `sandbox check` are space-joined keys —
+// `queue respond install` and `queue sandbox check` are coalesced by
+// the runQueue shim.
 var knownVerbs = []string{
 	"run",
 	"spawn",
@@ -28,6 +30,7 @@ var knownVerbs = []string{
 	"respond restart",
 	"respond status",
 	"respond uninstall",
+	"sandbox check",
 }
 
 func wantUsage(cmd string) string {

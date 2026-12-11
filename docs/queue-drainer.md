@@ -1108,6 +1108,31 @@ the container — those provider settings would leak into
 `docker inspect` output; and `--dry-run` prints the launch line with
 secrets redacted.
 
+### Preflight: `factory queue sandbox check`
+
+`factory queue sandbox check` runs the prerequisite set a sandboxed
+session needs and prints one `ok:`/`FAIL:` line per check: the docker
+daemon is reachable, the session-run script exists and is executable
+(the `QUEUE_DOCKER_SCRIPT` override honored), the image pin resolves
+from `versions.env` (`OPENCODE_VERSION`) and both the session and
+base images exist — a missing tag prints `run make docker-build` —
+plus the `QUEUE_SANDBOX` value and, in gvisor mode, the daemon's
+`runsc` registration. Knobs resolve exactly like a drain resolves
+them: from the process env, backfilled from the installed drainer
+unit file where unset, so the report shows what a pass would see.
+
+`--live` adds the fence probe: a throwaway container on the fence
+network runs the egress assertions through the real proxy process —
+example.com must be blocked, api.github.com must reach the API, the
+model gateway must answer directly. The probe mirrors
+`session-run.sh`'s fence (above) one-for-one.
+
+Every `FAIL:` line carries the exact fix and the command exits
+non-zero; a healthy setup exits 0 and runs nothing. A drain pass with
+a sandbox mode set runs the same checks (never `--live`) before
+claiming: any failure aborts the pass with nothing claimed, and the
+report lands in the pass log.
+
 ### Troubleshooting
 
 - `QUEUE_SANDBOX=… is not supported` — typo; the knob takes an empty
@@ -1120,6 +1145,10 @@ secrets redacted.
 - `fence proxy failed to start; aborting (fail-closed)` — the proxy's
   stderr is appended to that issue's session log; nothing ran, so the
   pass is safe to retry.
+- `sandbox preflight failed: N of M checks failed` — run
+  `factory queue sandbox check` for the per-check report and fix; the
+  pass aborted before claiming anything, so retrying after the fix is
+  safe.
 - `WARN network=… UNFENCED` — you overrode the fence; the container
   has full egress.
 - `unsupported origin URL` — the remote must be HTTPS and use the App
