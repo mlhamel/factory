@@ -28,8 +28,8 @@ BIN_DIR="${GVISOR_BIN_DIR:-/usr/local/bin}"
 DAEMON_JSON="${GVISOR_DAEMON_JSON:-/etc/docker/daemon.json}"
 RUNSC_BIN="${BIN_DIR}/runsc"
 
-SUDO=""
-[ "$(id -u)" != 0 ] && SUDO="sudo"
+SUDO=()
+[ "$(id -u)" != 0 ] && SUDO=(sudo)
 
 GVISOR_URL="https://storage.googleapis.com/gvisor/releases/release/${RUNSC_VERSION}/x86_64/gvisor.tar.bz2"
 
@@ -83,18 +83,18 @@ if [ ! -f "${tmp}/containerd-shim-runsc-v1" ]; then
   die "tarball does not contain containerd-shim-runsc-v1"
 fi
 
-"${SUDO}" mkdir -p "${BIN_DIR}"
-"${SUDO}" install -m 0755 "${tmp}/runsc" "${RUNSC_BIN}"
-"${SUDO}" install -m 0755 "${tmp}/containerd-shim-runsc-v1" \
+"${SUDO[@]}" mkdir -p "${BIN_DIR}"
+"${SUDO[@]}" install -m 0755 "${tmp}/runsc" "${RUNSC_BIN}"
+"${SUDO[@]}" install -m 0755 "${tmp}/containerd-shim-runsc-v1" \
   "${BIN_DIR}/containerd-shim-runsc-v1"
 say "installed runsc + containerd-shim-runsc-v1 (release-${RUNSC_VERSION}) to ${BIN_DIR}"
 
 changed=0
 if [ ! -f "${DAEMON_JSON}" ]; then
   say "creating ${DAEMON_JSON} with the runsc runtime"
-  "${SUDO}" mkdir -p "$(dirname "${DAEMON_JSON}")"
+  "${SUDO[@]}" mkdir -p "$(dirname "${DAEMON_JSON}")"
   printf '{\n  "runtimes": {\n    "runsc": {\n      "path": "%s"\n    }\n  }\n}\n' \
-    "${RUNSC_BIN}" | "${SUDO}" tee "${DAEMON_JSON}" >/dev/null
+    "${RUNSC_BIN}" | "${SUDO[@]}" tee "${DAEMON_JSON}" >/dev/null
   changed=1
 elif ! command -v jq >/dev/null 2>&1; then
   die "merging ${DAEMON_JSON} needs jq, which is not on PATH; install jq and re-run"
@@ -107,7 +107,7 @@ else
   if [ "${staged}" = "${current}" ]; then
     say "runsc runtime already registered in ${DAEMON_JSON}"
   else
-    printf '%s\n' "${staged}" | "${SUDO}" tee "${DAEMON_JSON}" >/dev/null
+    printf '%s\n' "${staged}" | "${SUDO[@]}" tee "${DAEMON_JSON}" >/dev/null
     say "registered runsc runtime in ${DAEMON_JSON}"
     changed=1
   fi
@@ -131,6 +131,6 @@ if [ -n "${containers}" ] && [ "${FORCE_GVISOR_RESTART:-0}" != 1 ]; then
   exit 0
 fi
 
-"${SUDO}" systemctl restart docker
+"${SUDO[@]}" systemctl restart docker
 say "restarted docker to activate the runsc runtime"
 probe

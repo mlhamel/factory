@@ -6490,6 +6490,49 @@ case_gvisor_daemon_json_invalid() {
   finish_case
 }
 
+case_gvisor_install_as_root() {
+  new_case
+  stub_docker
+  stub_systemctl
+  gvisor_fixture || return 125
+  stub_gvisor_curl
+  # Simulate the make target's root invocation (`sudo docker/gvisor.sh`
+  # runs as uid 0): an `id` stub reporting 0 flips the script to the
+  # no-sudo branch. A shadowing `sudo` there fails loudly, so any sudo
+  # call in root mode is a case failure — the empty string SUDO used to
+  # break this exact path with bash exit 127 ("line 86: : command not
+  # found") on 2026-12-10.
+  local rootbin="${CASE_HOME}/root-uid-bin"
+  mkdir -p "${rootbin}"
+  printf '#!/bin/sh\necho 0\n' > "${rootbin}/id"
+  cat > "${rootbin}/sudo" <<'ROOT_SUDO_EOF'
+#!/bin/sh
+echo "unexpected sudo in root mode: $*" >> "${STUB_LOG}"
+exit 1
+ROOT_SUDO_EOF
+  chmod +x "${rootbin}/id" "${rootbin}/sudo"
+  local gv_bin="${CASE_HOME}/bin" gv_json="${CASE_HOME}/etc/docker/daemon.json"
+  export GVISOR_BIN_DIR="${gv_bin}" GVISOR_DAEMON_JSON="${gv_json}"
+  STUB_DOCKER_INFO=" Runtimes: runsc runc" \
+    RUNSC_VERSION="${GV_TEST_VER}" RUNSC_SHA512="${GV_TEST_SHA}" \
+    PATH="${rootbin}:${PATH}" \
+    bash "${ROOT}/docker/gvisor.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "root-mode install exits 0"
+  check_contains "${CASE_HOME}/out.log" \
+    "installed runsc + containerd-shim-runsc-v1 (release-${GV_TEST_VER})" \
+    "root mode installs both binaries"
+  check_mode 755 "${gv_bin}/runsc" "runsc installed 0755 in root mode"
+  check_mode 755 "${gv_bin}/containerd-shim-runsc-v1" \
+    "shim installed 0755 in root mode"
+  check_contains "${gv_json}" "\"path\": \"${gv_bin}/runsc\"" \
+    "root mode creates daemon.json with the runsc path"
+  check_contains "${STUB_LOG}" "systemctl restart docker" \
+    "root mode registers and restarts the daemon"
+  check_not_contains "${STUB_LOG}" "sudo" "root mode never invokes sudo"
+  finish_case
+}
+
 run_case "workflows-lint-clean" case_workflows_lint_clean
 run_case "workflows-lint-findings" case_workflows_lint_findings
 run_case "workflows-lint-vacuous" case_workflows_lint_vacuous
@@ -6509,6 +6552,7 @@ run_case "gvisor-sha-mismatch" case_gvisor_sha_mismatch
 run_case "gvisor-restart-deferred" case_gvisor_restart_deferred
 run_case "gvisor-restart-forced" case_gvisor_restart_forced
 run_case "gvisor-daemon-json-invalid" case_gvisor_daemon_json_invalid
+run_case "gvisor-install-as-root" case_gvisor_install_as_root
 
 echo "shell tests: ${PASS_COUNT} passed, ${FAIL_COUNT} failed, ${SKIP_COUNT} skipped"
 if [ "${FAIL_COUNT}" -gt 0 ]; then
