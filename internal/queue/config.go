@@ -16,6 +16,8 @@ import (
 const factoryTomlName = "factory.toml"
 
 // configKnobs is the v1 factory.toml surface, in display order.
+// timer_interval (#679) is the one install-rendered knob: it only
+// reaches the units on the next `factory queue install`.
 var configKnobs = []struct {
 	fileKey string
 }{
@@ -25,6 +27,31 @@ var configKnobs = []struct {
 	{"conflict_max_attempts"},
 	{"timeout_seconds"},
 	{"egress_allow_hosts"},
+	{"timer_interval"},
+}
+
+// timerIntervalDefault is the drain-pass cadence the timer ships with
+// when nothing overrides it — the cadence every doc and golden expects.
+const timerIntervalDefault = 5
+
+// validTimerInterval reports whether n minutes is a legal drain-pass
+// cadence: a whole number from 1 to 30 that divides 60 evenly. The
+// divisor rule keeps OnCalendar=*:0/N uniform — a non-divisor (7) fires
+// at :56 then :00, a four-minute drift at the hour wrap.
+func validTimerInterval(n int) bool {
+	return n >= 1 && n <= 30 && 60%n == 0
+}
+
+// timerIntervalNames is the spelled-out vocabulary the validators use,
+// so an error never leaves the user guessing which values pass.
+func timerIntervalNames() string {
+	names := make([]string, 0, 11)
+	for n := 1; n <= 30; n++ {
+		if validTimerInterval(n) {
+			names = append(names, strconv.Itoa(n))
+		}
+	}
+	return strings.Join(names, ", ")
 }
 
 // repoConfigSignalTokens is the csv vocabulary of the signals knob,
@@ -153,6 +180,17 @@ func parseRepoConfigLine(path string, lineno int, line string, cfg *repoConfig) 
 		cfg.values[key] = strings.Join(tokens, ",")
 		cfg.set[key] = true
 		return nil
+	case "timer_interval":
+		n, err := strconv.Atoi(raw)
+		if err != nil {
+			return where(fmt.Sprintf("timer_interval takes a whole number of minutes, got %q", raw))
+		}
+		if !validTimerInterval(n) {
+			return where(fmt.Sprintf("timer_interval %d is not a legal cadence — a whole number of minutes from 1 to 30 that divides 60 evenly (%s)", n, timerIntervalNames()))
+		}
+		cfg.values[key] = raw
+		cfg.set[key] = true
+		return nil
 	default:
 		known := make([]string, 0, len(configKnobs))
 		for _, knob := range configKnobs {
@@ -258,6 +296,7 @@ func applyRepoConfig(e *Env, cfg *repoConfig) map[string]string {
 		"conflict_max_attempts": e.ConflictMaxAttempts,
 		"timeout_seconds":       e.TimeoutSeconds,
 		"egress_allow_hosts":    e.EgressAllowHosts,
+		"timer_interval":        e.TimerInterval,
 	}
 	sources := make(map[string]string, len(configKnobs))
 	for _, knob := range configKnobs {
@@ -280,6 +319,8 @@ func applyRepoConfig(e *Env, cfg *repoConfig) map[string]string {
 				e.TimeoutSeconds = val
 			case "egress_allow_hosts":
 				e.EgressAllowHosts = val
+			case "timer_interval":
+				e.TimerInterval = val
 			}
 		default:
 			sources[knob.fileKey] = "default"
@@ -316,6 +357,12 @@ const repoConfigScaffold = `# factory.toml — per-repo queue drainer config (v1
 # csv — additive to the shared default list, which can never be
 # revoked. No lowercasing: the hostname must match exactly as written.
 # egress_allow_hosts = "host.docker.internal, registry.example.org"
+
+# Drain-pass cadence in minutes: a whole number from 1 to 30 that
+# divides 60 evenly (1, 2, 3, 4, 5, 6, 10, 12, 15, 20 or 30). Applied
+# only by the factory queue install command — changing it means
+# re-running the install so the timer unit is re-rendered.
+# timer_interval = 5
 `
 
 // seedRepoConfig scaffolds the per-repo factory.toml at the checkout
@@ -395,6 +442,8 @@ func configValue(e *Env, key string) string {
 			return "(none)"
 		}
 		return strings.TrimSpace(e.EgressAllowHosts)
+	case "timer_interval":
+		return strconv.Itoa(e.timerIntervalMinutes())
 	}
 	return ""
 }

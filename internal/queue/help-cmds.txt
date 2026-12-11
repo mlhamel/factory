@@ -180,7 +180,9 @@
 # opencode-queue@<repo> service and timer templates into the user
 # unit dir, writes their EnvironmentFile (QUEUE_REPO, QUEUE_REPO_DIR
 # plus the queue knobs set in the environment), then daemon-reloads
-# and enables the timer — one drain pass every 5 minutes. The
+# and enables the timer — one drain pass every 5 minutes by default
+# (the `timer_interval` knob in factory.toml sets the cadence at
+# install time — re-run `factory queue install` to apply). The
 # weekly spend rollup units (opencode-queue-rollup@<repo>) are
 # rendered and enabled alongside the drain timer: one
 # `factory queue rollup` pass a week appending its report to

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/mlhamel/factory/internal/spinner"
@@ -72,6 +73,7 @@ var envFileKnobs = []string{
 	"QUEUE_DOCKER_NETWORK",
 	"QUEUE_DOCKER_RUNTIME",
 	"QUEUE_EGRESS_ALLOW_HOSTS",
+	"QUEUE_TIMER_INTERVAL",
 }
 
 func writeEnvFile(e *Env, path, repo, repoDir string) error {
@@ -175,6 +177,11 @@ func Install(e *Env) (string, string, error) {
 		if err != nil {
 			return "", "", err
 		}
+		// Only the timer template carries @INTERVAL_MIN@ (#679); the
+		// other three render unchanged. Unset, the effective cadence is
+		// the built-in 5: the rendered bytes match the pre-#679 units
+		// exactly, the timer comment line included.
+		data = bytes.ReplaceAll(data, []byte("@INTERVAL_MIN@"), []byte(strconv.Itoa(e.timerIntervalMinutes())))
 		if err := renderUnit(data, root, self, e.Root, filepath.Join(e.UnitDir, unit.installed)); err != nil {
 			return "", "", err
 		}
@@ -200,11 +207,11 @@ func Install(e *Env) (string, string, error) {
 			legacyStateRoot(), e.Root)
 	}
 	out += fmt.Sprintf(
-		"queue: installed — the timer dispatches a pass every 5 minutes, each pass its own systemd-run unit\n"+
+		"queue: installed — the timer dispatches a pass every %d minutes, each pass its own systemd-run unit\n"+
 			"queue: repo %s, checkout %s, instance %s\n"+
 			"queue: watch it: journalctl --user -u '%s' -f\n"+
 			"queue: run one pass now: factory queue run\n"+
-			"queue: weekly rollup: %s appends the spend report to %s\n", repo, root, e.Slug, passUnitPrefix(e.Slug)+"*.service", instanceRollupTimerName(e), filepath.Join(e.Root, "rollup.log"))
+			"queue: weekly rollup: %s appends the spend report to %s\n", e.timerIntervalMinutes(), repo, root, e.Slug, passUnitPrefix(e.Slug)+"*.service", instanceRollupTimerName(e), filepath.Join(e.Root, "rollup.log"))
 	if query("loginctl", "show-user", currentUser(), "-p", "Linger") != "Linger=yes" {
 		hint := fmt.Sprintf("queue: note — enable linger so the timer survives logout on this always-on PC:\n"+
 			"queue:   sudo loginctl enable-linger \"%s\"\n", currentUser())
