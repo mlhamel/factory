@@ -1,17 +1,24 @@
 # syntax=docker/dockerfile:1
 
 # docker/projects/factory.Dockerfile — thin per-project layer on top of the
-# shared queue base image (issue #240 prototype, option B). Builds from the
-# repo root:
+# shared queue base image (issue #240 prototype, option B). Build it (base
+# first) from the repo root with:
 #
-#   docker build -f docker/projects/factory.Dockerfile -t factory-queue-factory:2.4.5 .
+#   make docker-build
+#
+# or raw, passing the base tag the make target derives from the versions.env
+# opencode pin (no version literal lives in this file, #639):
+#
+#   docker build --build-arg "BASE_IMAGE_TAG=$(. versions.env && echo "$OPENCODE_VERSION")" \
+#     -f docker/projects/factory.Dockerfile -t factory-queue-factory:<tag> .
 #
 # This layer adds only the toolchain this repo needs — the pinned Go toolchain
 # provisioned by the same go/install.sh + versions.env the host bootstrap uses,
 # so image and host pins never drift. Other projects keep their own thin layer
 # (docker/projects/<name>.Dockerfile) built FROM the same base.
 
-FROM factory-queue-base:2.4.5
+ARG BASE_IMAGE_TAG
+FROM factory-queue-base:${BASE_IMAGE_TAG}
 
 # the toolchain RUN pipes `go version` into grep; pipefail makes a silent
 # miss fail the build.

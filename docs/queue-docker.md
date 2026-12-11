@@ -446,9 +446,9 @@ knob today would mean a runner that cannot check out a repo.
 ## Running it
 
 ```sh
-# build (base once, then per-repo layers)
-docker build -f docker/base.Dockerfile -t factory-queue-base:2.4.5 .
-docker build -f docker/projects/factory.Dockerfile -t factory-queue-factory:2.4.5 .
+# build (base once, then per-repo layers; tag = versions.env opencode pin)
+make docker-build                        # base + factory-queue-factory
+make docker-build REPO=second-velocity   # base + factory-queue-second-velocity
 
 # dry-run (prints the docker run line, redacted)
 docker/session-run.sh 240 --prompt 'what is 2+2' --dry-run

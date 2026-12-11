@@ -54,6 +54,7 @@ export FILES
         openhands-migrate-state openhands-migrate-workspace openhands-help \
         web web-install web-status web-uninstall \
         gh-app-install gh-app-status gh-app-uninstall \
+        docker-build \
         setup sync status opencode-install ollama director \
         go-install \
         changelog \
@@ -206,6 +207,14 @@ install: build ## install the factory binary to ~/.local/bin/factory (then `fact
 
 clean: ## remove the build/ artifacts
 	rm -rf build
+
+##@ Docker (docker/build.sh, session images)
+
+# docker/build.sh owns the tag derivation (opencode pin in versions.env -
+# never a literal here, #639) and the REPO validation, so a pin bump
+# re-tags the images without touching this Makefile.
+docker-build: ## build session images: base, then REPO layer (tag = versions.env opencode pin; REPO default factory)
+	docker/build.sh
 
 ##@ Agent Canvas (openhands/openhands.sh)
 

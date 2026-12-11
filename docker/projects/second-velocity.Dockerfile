@@ -5,15 +5,14 @@
 # from the factory repo root (the base image carries the opencode/git plumbing;
 # only the toolchain differs per queue repo):
 #
-#   docker build -f docker/projects/second-velocity.Dockerfile \
-#     -t factory-queue-second-velocity:1.99.0 .
+#   make docker-build REPO=second-velocity
 #
-# second-velocity uses edition 2024 (needs >=1.85) and the host runs 1.99.0,
-# so ARG is the single pin knob, same discipline as GO_VERSION in the factory
-# layer. Installed system-wide via rustup so the non-root agent user finds
-# cargo/rustc on PATH without a HOME-mounted rustup dir.
+# (base first, then this layer; the tag is the versions.env opencode pin)
 
-FROM factory-queue-base:2.4.5
+# BASE_IMAGE_TAG pins the base layer: `make docker-build` derives it from the
+# versions.env opencode pin and passes it; no version literal lives here (#639).
+ARG BASE_IMAGE_TAG
+FROM factory-queue-base:${BASE_IMAGE_TAG}
 
 # the rustup install pipes curl through sh; pipefail makes a failed
 # download fail the build.
