@@ -139,7 +139,14 @@ order:
    failure (a mid-check network or rate-limit failure) degrades to one
    `unable to verify` line. The check never aborts the run and never
    commits or pushes.
-7. The drainer install — the exact same path as
+7. The per-repo config `factory.toml` at the repo root —
+   scaffolded only when the file is absent, every documented key
+   commented out — the numeric knobs at their built-in defaults and
+   the rest illustrative examples (the #521 shape), so the scaffold
+   alone changes nothing; a file that already exists is left
+   byte-for-byte untouched, never overwritten. Key list, defaults
+   and the precedence order live under _Per-repo config_ below.
+8. The drainer install — the exact same path as
    `factory install`, unless `--no-install`.
 
 Each step reports `created`, `already present` or `skipped`, so a

@@ -152,6 +152,7 @@ func TestSetupFreshInstallFull(t *testing.T) {
 		"label-state: created .github/workflows/label-state.yml",
 		"label-state: created opencode/bin/enforce-label-state",
 		"label-state: already pushed to mlhamel/second-velocity@main (.github/workflows/label-state.yml, opencode/bin/enforce-label-state)",
+		"config: scaffolded factory.toml — every key commented out; uncomment to set",
 		"queue: installed — the timer dispatches a pass every 5 minutes, each pass its own systemd-run unit",
 	} {
 		if !strings.Contains(out, frag) {
@@ -172,6 +173,10 @@ func TestSetupFreshInstallFull(t *testing.T) {
 	tmpl := readOrEmpty(t, filepath.Join(e.RepoDir, ".github", "ISSUE_TEMPLATE", "agent-task.md"))
 	if tmpl != string(agentTaskTemplate) {
 		t.Fatal("seeded template differs from the embedded one")
+	}
+	cfgBody := readOrEmpty(t, filepath.Join(e.RepoDir, "factory.toml"))
+	if cfgBody != repoConfigScaffold {
+		t.Fatal("scaffolded factory.toml differs from the embedded repoConfigScaffold")
 	}
 	sysBody := readOrEmpty(t, sysLog)
 	if !strings.Contains(sysBody, "--user daemon-reload") ||
@@ -509,6 +514,7 @@ func TestSetupIdempotentSecondRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	firstAgents := readOrEmpty(t, filepath.Join(e.RepoDir, "AGENTS.md"))
+	firstConfig := readOrEmpty(t, filepath.Join(e.RepoDir, "factory.toml"))
 	writeLabelList(t, listFile, "agent-ready", "agent-working", "agent-done", "needs-human", "needs-triage")
 
 	out, hint, err := Setup(e, SetupOptions{NoInstall: true})
@@ -519,6 +525,7 @@ func TestSetupIdempotentSecondRun(t *testing.T) {
 		"labels: all 5 already present",
 		"agents: tooling boundary already present",
 		"template: already present (.github/ISSUE_TEMPLATE/agent-task.md)",
+		"config: factory.toml already present — left as is",
 		"units: skipped (--no-install)",
 	} {
 		if !strings.Contains(out, frag) {
@@ -533,6 +540,9 @@ func TestSetupIdempotentSecondRun(t *testing.T) {
 	}
 	if got := readOrEmpty(t, filepath.Join(e.RepoDir, "AGENTS.md")); got != firstAgents {
 		t.Fatalf("AGENTS.md changed on re-run:\nfirst:\n%s\nsecond:\n%s", firstAgents, got)
+	}
+	if got := readOrEmpty(t, filepath.Join(e.RepoDir, "factory.toml")); got != firstConfig {
+		t.Fatalf("factory.toml changed on re-run:\nfirst:\n%s\nsecond:\n%s", firstConfig, got)
 	}
 	if body := readOrEmpty(t, sysLog); strings.Contains(body, "daemon-reload") {
 		t.Fatalf("systemd touched despite --no-install:\n%s", body)

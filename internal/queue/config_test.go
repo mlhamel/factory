@@ -196,6 +196,38 @@ func TestSeedRepoConfigFreshAndExisting(t *testing.T) {
 	}
 }
 
+// #743 — the scaffold itself must stay valid TOML in the #521 shape
+// and change nothing on its own: every documented key sits commented
+// out — the numeric knobs at their built-in defaults, the rest
+// illustrative examples — so loading the bare scaffold yields the
+// all-default source map: uncommenting a key is the opt-in.
+func TestRepoConfigScaffoldParsesAllDefaults(t *testing.T) {
+	dir := pinKnobEnv(t)
+	t.Setenv("QUEUE_REPO", "mlhamel/factory")
+	t.Setenv("QUEUE_REPO_DIR", dir)
+	t.Setenv("QUEUE_LOG_DIR", "")
+	t.Setenv("QUEUE_BOT_USER", "")
+	t.Setenv("QUEUE_REVIEW_STATE_FILE", "")
+	if err := os.WriteFile(filepath.Join(dir, configTestToml), []byte(repoConfigScaffold), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e := FromEnv()
+	if e.ConfigErr != nil {
+		t.Fatalf("scaffold does not parse: %v", e.ConfigErr)
+	}
+	if !e.ConfigPresent {
+		t.Fatal("ConfigPresent = false, want true for the scaffolded file")
+	}
+	for _, knob := range configKnobs {
+		if got := e.ConfigSources[knob.fileKey]; got != "default" {
+			t.Errorf("scaffold sources[%s] = %q, want default — a commented key must not register", knob.fileKey, got)
+		}
+		if !strings.Contains(repoConfigScaffold, "# "+knob.fileKey+" = ") {
+			t.Errorf("scaffold is missing the commented line for %s", knob.fileKey)
+		}
+	}
+}
+
 // TestRepoConfigScaffoldPinsNumericDefaults pins the scaffold's
 // commented numeric literals to the live built-in defaults (#752): a
 // default bumped in env.go must force the scaffold to follow it so
