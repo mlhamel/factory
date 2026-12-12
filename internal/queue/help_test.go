@@ -3,6 +3,8 @@ package queue
 import (
 	"strings"
 	"testing"
+
+	"github.com/mlhamel/factory/internal/theme"
 )
 
 // The 20 dispatched verbs — 18 verbs plus the two sandbox subcommands
@@ -110,5 +112,52 @@ func TestHelpRequested(t *testing.T) {
 	}
 	if _, ok := HelpRequested("bogus", []string{"--help"}); ok {
 		t.Fatal("unknown verb must fall through to top-level usage")
+	}
+}
+
+// ColorHelp's zero-palette contract: piped output and NO_COLOR get
+// bytes identical to CommandHelp — no spans, no changed whitespace.
+func TestColorHelpZeroPaletteMatchesCommandHelp(t *testing.T) {
+	for _, cmd := range knownVerbs {
+		want := CommandHelp(cmd)
+		if got := ColorHelp(theme.Palette{}, cmd); got != want {
+			t.Fatalf("%s: ColorHelp(zero palette) must equal CommandHelp:\nwant: %q\ngot:  %q",
+				cmd, want, got)
+		}
+	}
+}
+
+// The colored form dresses exactly the heading label tokens in the
+// Heading role — the usage synopsis, the prose and the example bodies
+// stay plain, so the pinned synopsis fragments stay contiguous under
+// every ArgError contract.
+func TestColorHelpDressesHeadingLabels(t *testing.T) {
+	for _, cmd := range knownVerbs {
+		plain := CommandHelp(cmd)
+		got := ColorHelp(hudPalette, cmd)
+		if got == plain {
+			t.Fatalf("%s: ColorHelp on a live palette must differ from plain", cmd)
+		}
+		if !strings.Contains(got, wantUsage(cmd)) {
+			t.Fatalf("%s: synopsis fragment must stay contiguous in the colored help:\n%s",
+				cmd, got)
+		}
+		labels := 0
+		for _, line := range strings.Split(plain, "\n") {
+			for _, label := range helpHeadingLabels {
+				if rest, ok := strings.CutPrefix(line, label); ok {
+					labels++
+					if !strings.Contains(got, hudPalette.Or+label+hudPalette.Reset+rest) {
+						t.Fatalf("%s: heading label %q not dressed in the Heading role (want %q)",
+							cmd, label, hudPalette.Or+label+hudPalette.Reset+rest)
+					}
+					break
+				}
+			}
+		}
+		if n := strings.Count(got, hudPalette.Or); n != labels {
+			t.Fatalf("%s: got %d Heading spans, want %d — one per heading label (coloring must not leak into usage or prose)",
+				cmd, n, labels)
+		}
 	}
 }

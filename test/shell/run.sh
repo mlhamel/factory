@@ -2926,34 +2926,50 @@ case_factory_sign_pty() {
   build_factory "${CASE_HOME}/factory"
   check_rc 0 "$?" "cmd/factory builds"
   # Bare invocation on a real pty: terminal probe runs for true, so the
-  # 6 glyph rows plus the tagline carry escapes, the plain usage follows
-  # the tagline, and the process keeps its routing exit 2.
+  # 6 glyph rows plus the tagline carry their sign escapes and the
+  # grouped #697 help follows — group labels and command names in the
+  # Heading role, the flags tail and pointer lines dim, usage and
+  # description plain behind the plain first usage line, and the
+  # process keeps its routing exit 2.
   script -qec "\"${CASE_HOME}/factory\"" /dev/null > "${CASE_HOME}/bare.raw"
   check_rc 2 "$?" "bare invocation exits 2 on a pty"
   tr -d '\r' < "${CASE_HOME}/bare.raw" > "${CASE_HOME}/bare.log"
   check_contains "${CASE_HOME}/bare.log" "agent canvas" "the sign renders on a pty"
   check_line_order "${CASE_HOME}/bare.log" "agent canvas" "usage: factory {setup|triage|changelog}" "plain usage follows the tagline"
-  # #202 verification matrix: 7 ESC-bearing lines (6 glyph rows + tagline,
-  # the tagline's 90m carries no 38;5), all 6 glyph rows in the 38;5 palette,
-  # and 18 hits of 38;5;2.. (f/a/y at 220/214/240 match the 2.. prefix, the
-  # other four letters start with 1 — so exactly 3 per row x 6 rows).
-  check_count "${CASE_HOME}/bare.log" "$(printf '\033')" "" 7 "6 glyph rows + tagline carry escapes"
-  check_count "${CASE_HOME}/bare.log" '38;5;' "" 6 "exactly the 6 glyph rows use the 38;5 palette"
-  check_count "${CASE_HOME}/bare.log" '38;5;2..' "-o" 18 "f/a/y warm codes hit 18 times across 6 rows"
-  # `factory -h` is the yardstick for plainness: usage without the sign,
-  # exit 0, zero escapes even when stdout is a pty.
+  # #202/#697 verification matrix: 13 ESC-bearing lines — the sign's
+  # 6 glyph rows + tagline (the tagline's 90m carries no 38;5) plus the
+  # help's 6 colored lines (flags tail, 3 group rows, 2 pointers), all
+  # 12 38;5 lines; 42 hits of 38;5;2.. (the warm 2xx codes: sign's
+  # f/a/y at 18 — 3 per row x 6 rows — plus the help's 24 spans: 1 flag
+  # tail + 21 command/label tokens across the 3 group rows + 2 pointer
+  # lines).
+  check_count "${CASE_HOME}/bare.log" "$(printf '\033')" "" 13 "6 glyph rows + tagline + 6 help lines carry escapes"
+  check_count "${CASE_HOME}/bare.log" '38;5;' "" 12 "exactly the 6 glyph rows and 6 help lines use the 38;5 palette"
+  check_count "${CASE_HOME}/bare.log" '38;5;2..' "-o" 42 "warm codes hit 18 times in the sign, 24 in the help"
+  # `factory -h` on a pty is colored now: the grouped help with its
+  # Heading/Dim spans — usage line and description plain, groups in
+  # daily/manual/admin order, the per-command pointer present — and
+  # exit 0, still without the sign.
   script -qec "\"${CASE_HOME}/factory\" -h" /dev/null > "${CASE_HOME}/help.raw"
   check_rc 0 "$?" "-h exits 0 on a pty"
   tr -d '\r' < "${CASE_HOME}/help.raw" > "${CASE_HOME}/help.log"
   check_contains "${CASE_HOME}/help.log" "usage: factory {setup|triage|changelog}" "-h prints the usage"
-  check_zero_esc "${CASE_HOME}/help.log" "-h on a pty stays plain"
-  # NO_COLOR=1 on a pty: the gate closes and stdout is the plain topUsage
-  # again — byte-identical to the -h output once the pty CRs are stripped.
+  check_count "${CASE_HOME}/help.log" "$(printf '\033')" "" 6 "help on a pty carries exactly its 6 colored lines"
+  check_count "${CASE_HOME}/help.log" '38;5;2..' "-o" 24 "help tokens wear 24 warm-code spans"
+  check_line_order "${CASE_HOME}/help.log" "daily:" "manual:" "admin:" "groups render in daily/manual/admin order"
+  check_contains "${CASE_HOME}/help.log" "try 'factory <command> --help'" "-h points at the per-command help"
+  # NO_COLOR=1 on a pty: the gate closes for both the sign and the
+  # help — bare is the sign-suppressed plain topUsage and NO_COLOR -h
+  # the same help, the two byte-identical once the pty CRs are stripped.
   script -qec "NO_COLOR=1 \"${CASE_HOME}/factory\"" /dev/null > "${CASE_HOME}/nocolor.raw"
   check_rc 2 "$?" "NO_COLOR=1 bare invocation exits 2 on a pty"
   tr -d '\r' < "${CASE_HOME}/nocolor.raw" > "${CASE_HOME}/nocolor.log"
-  check_zero_esc "${CASE_HOME}/nocolor.log" "NO_COLOR suppresses the sign on a pty"
-  if cmp -s "${CASE_HOME}/nocolor.log" "${CASE_HOME}/help.log"; then
+  check_zero_esc "${CASE_HOME}/nocolor.log" "NO_COLOR suppresses sign and help color on a pty"
+  script -qec "NO_COLOR=1 \"${CASE_HOME}/factory\" -h" /dev/null > "${CASE_HOME}/nc-help.raw"
+  check_rc 0 "$?" "NO_COLOR=1 -h exits 0 on a pty"
+  tr -d '\r' < "${CASE_HOME}/nc-help.raw" > "${CASE_HOME}/nc-help.log"
+  check_zero_esc "${CASE_HOME}/nc-help.log" "NO_COLOR -h on a pty stays plain"
+  if cmp -s "${CASE_HOME}/nocolor.log" "${CASE_HOME}/nc-help.log"; then
     :
   else
     echo "  FAIL: NO_COLOR bare output is not the plain topUsage (-h) text" >&2

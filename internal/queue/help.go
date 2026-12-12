@@ -4,6 +4,8 @@ import (
 	"strings"
 
 	_ "embed"
+
+	"github.com/mlhamel/factory/internal/theme"
 )
 
 //go:embed help-cmds.txt
@@ -62,6 +64,37 @@ func CommandHelp(cmd string) string {
 		return ""
 	}
 	return strings.Join(section, "\n") + "\n"
+}
+
+// helpHeading labels are the section-label tokens ColorHelp dresses in
+// the Heading role; everything else — the usage synopsis, the prose,
+// the example bodies — stays plain, so the pinned synopsis fragments
+// stay contiguous and piped/NO_COLOR output is unchanged. `skipped:`
+// is deliberately absent: in setup's help it opens a mid-sentence
+// phrase, not a heading.
+var helpHeadingLabels = []string{
+	"arguments:", "env:", "example:", "flags:", "verbose:", "options:",
+}
+
+// ColorHelp returns the help section printed for `<cmd> --help`, with
+// its heading label tokens dressed in the palette's Heading role. On
+// the zero palette (piped output, NO_COLOR) it is byte-identical to
+// CommandHelp(cmd).
+func ColorHelp(p theme.Palette, cmd string) string {
+	help := CommandHelp(cmd)
+	if help == "" {
+		return ""
+	}
+	lines := strings.Split(strings.TrimSuffix(help, "\n"), "\n")
+	for i, line := range lines {
+		for _, label := range helpHeadingLabels {
+			if rest, ok := strings.CutPrefix(line, label); ok {
+				lines[i] = theme.Heading(p, label) + rest
+				break
+			}
+		}
+	}
+	return strings.Join(lines, "\n") + "\n"
 }
 
 // Dispatched reports whether verb is one of the dispatched queue
