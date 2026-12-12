@@ -43,6 +43,35 @@ if [ "$1" = "api" ]; then
     printf '%s\n' "$body"
     exit 0
     ;;
+  repos/*/contents/*)
+    for miss in ${GH_STUB_CONTENTS_404:-}; do
+      case "$2" in
+      *"$miss"*)
+        echo "gh api: GET $2: 404 Not Found" >&2
+        exit 1
+        ;;
+      esac
+    done
+    rc="${GH_STUB_CONTENTS_RC:-0}"
+    if [ "$rc" != "0" ]; then
+      echo "gh api: GET $2: simulated api failure" >&2
+      echo "second-diagnostic line from the network layer" >&2
+      exit "$rc"
+    fi
+    printf '{"name":"stub"}\n'
+    exit 0
+    ;;
+  repos/*)
+    rc="${GH_STUB_BRANCH_RC:-0}"
+    if [ "$rc" != "0" ]; then
+      echo "gh api: GET $2: simulated api failure" >&2
+      exit "$rc"
+    fi
+    body='{"default_branch":"main"}'
+    if [ -n "$GH_STUB_BRANCH" ]; then body="$GH_STUB_BRANCH"; fi
+    printf '%s\n' "$body"
+    exit 0
+    ;;
   esac
 fi
 echo "gh stub: unexpected args: $*" >&2
@@ -119,6 +148,7 @@ func TestSetupFreshInstallFull(t *testing.T) {
 		"template: created .github/ISSUE_TEMPLATE/agent-task.md",
 		"label-state: created .github/workflows/label-state.yml",
 		"label-state: created opencode/bin/enforce-label-state",
+		"label-state: already pushed to mlhamel/second-velocity@main (.github/workflows/label-state.yml, opencode/bin/enforce-label-state)",
 		"queue: installed — the timer dispatches a pass every 5 minutes, each pass its own systemd-run unit",
 	} {
 		if !strings.Contains(out, frag) {
@@ -321,6 +351,150 @@ func TestSetupReportsAppInstalledOverrideBody(t *testing.T) {
 	want := "app: installed on mlhamel/second-velocity (installation 999, app other-app)"
 	if !strings.Contains(out, want) {
 		t.Fatalf("stdout missing %q:\n%s", want, out)
+	}
+}
+
+// #742 push verification — the default stub answers the repo-root and
+// contents API calls, so each case pins the failure it simulates with
+// GH_STUB_* env vars and asserts one of the three report shapes:
+// already pushed, written locally not yet pushed, or unable to verify;
+// every case also proves setup continues after the line.
+
+func TestSetupReportsLabelStateNotPushed(t *testing.T) {
+	e, bin, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
+	writeLabelList(t, listFile)
+	stubBin(t, bin, "loginctl", "echo Linger=no")
+	t.Setenv("GH_STUB_CONTENTS_404", "label-state.yml enforce-label-state")
+
+	out, _, err := Setup(e, SetupOptions{NoInstall: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "label-state: written locally, not yet pushed to mlhamel/second-velocity@main (.github/workflows/label-state.yml, opencode/bin/enforce-label-state)"
+	if !strings.Contains(out, want) {
+		t.Fatalf("stdout missing %q:\n%s", want, out)
+	}
+	if !strings.Contains(out, "template: created") {
+		t.Fatalf("setup did not continue past the unpushed files:\n%s", out)
+	}
+}
+
+func TestSetupReportsLabelStateWorkflowMissingOnly(t *testing.T) {
+	e, bin, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
+	writeLabelList(t, listFile)
+	stubBin(t, bin, "loginctl", "echo Linger=no")
+	t.Setenv("GH_STUB_CONTENTS_404", "label-state.yml")
+
+	out, _, err := Setup(e, SetupOptions{NoInstall: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "label-state: written locally, not yet pushed to mlhamel/second-velocity@main (.github/workflows/label-state.yml)"
+	if !strings.Contains(out, want) {
+		t.Fatalf("stdout missing %q:\n%s", want, out)
+	}
+	if strings.Contains(out, "already pushed") {
+		t.Fatalf("workflow-only miss must not read as pushed:\n%s", out)
+	}
+}
+
+func TestSetupReportsLabelStateScriptMissingOnly(t *testing.T) {
+	e, bin, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
+	writeLabelList(t, listFile)
+	stubBin(t, bin, "loginctl", "echo Linger=no")
+	t.Setenv("GH_STUB_CONTENTS_404", "enforce-label-state")
+
+	out, _, err := Setup(e, SetupOptions{NoInstall: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "label-state: written locally, not yet pushed to mlhamel/second-velocity@main (opencode/bin/enforce-label-state)"
+	if !strings.Contains(out, want) {
+		t.Fatalf("stdout missing %q:\n%s", want, out)
+	}
+	if strings.Contains(out, "already pushed") {
+		t.Fatalf("script-only miss must not read as pushed:\n%s", out)
+	}
+}
+
+func TestSetupReportsLabelStateUnverifiedOnContentsError(t *testing.T) {
+	e, bin, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
+	writeLabelList(t, listFile)
+	stubBin(t, bin, "loginctl", "echo Linger=no")
+	t.Setenv("GH_STUB_CONTENTS_RC", "7")
+
+	out, _, err := Setup(e, SetupOptions{NoInstall: true})
+	if err != nil {
+		t.Fatalf("an api failure must degrade to a line, not abort: %v\n%s", err, out)
+	}
+	want := "label-state: unable to verify on mlhamel/second-velocity@main ("
+	if !strings.Contains(out, want) {
+		t.Fatalf("stdout missing %q:\n%s", want, out)
+	}
+	// gh stderr arrived as two lines; the report must stay one.
+	line := out[strings.Index(out, "label-state: unable to verify"):]
+	if !strings.Contains(line[:strings.Index(line, "\n")], "second-diagnostic") {
+		t.Fatalf("multi-line stderr not flattened to one report line:\n%s", out)
+	}
+	if !strings.Contains(out, "template: created") {
+		t.Fatalf("setup did not continue past the api failure:\n%s", out)
+	}
+}
+
+func TestSetupReportsLabelStateUnverifiedOnBranchError(t *testing.T) {
+	e, bin, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
+	writeLabelList(t, listFile)
+	stubBin(t, bin, "loginctl", "echo Linger=no")
+	t.Setenv("GH_STUB_BRANCH_RC", "7")
+
+	out, _, err := Setup(e, SetupOptions{NoInstall: true})
+	if err != nil {
+		t.Fatalf("an api failure must degrade to a line, not abort: %v\n%s", err, out)
+	}
+	want := "label-state: unable to verify on mlhamel/second-velocity ("
+	if !strings.Contains(out, want) {
+		t.Fatalf("stdout missing %q:\n%s", want, out)
+	}
+}
+
+func TestSetupReportsLabelStateUnverifiedOnBadBranchBody(t *testing.T) {
+	e, bin, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
+	writeLabelList(t, listFile)
+	stubBin(t, bin, "loginctl", "echo Linger=no")
+	t.Setenv("GH_STUB_BRANCH", `{"id":831}`)
+
+	out, _, err := Setup(e, SetupOptions{NoInstall: true})
+	if err != nil {
+		t.Fatalf("an unparsable body must degrade to a line, not abort: %v\n%s", err, out)
+	}
+	want := `label-state: unable to verify on mlhamel/second-velocity — unexpected gh output "{\"id\":831}"`
+	if !strings.Contains(out, want) {
+		t.Fatalf("stdout missing %q:\n%s", want, out)
+	}
+}
+
+// #742/GH006: the push check reports but never commits — after setup,
+// the freshly written files are still uncommitted in the repo.
+func TestSetupLabelStatePushCheckLeavesFilesUncommitted(t *testing.T) {
+	e, _, _ := setupEnvGitRepo(t, "mlhamel/second-velocity")
+	t.Setenv("GH_STUB_CONTENTS_404", "label-state.yml enforce-label-state")
+
+	out, _, err := Setup(e, SetupOptions{NoInstall: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "label-state: written locally, not yet pushed to mlhamel/second-velocity@main (.github/workflows/label-state.yml, opencode/bin/enforce-label-state)"
+	if !strings.Contains(out, want) {
+		t.Fatalf("stdout missing %q:\n%s", want, out)
+	}
+	status, _ := runOut("git", "-C", e.RepoDir, "status", "--porcelain", "-uall")
+	for _, frag := range []string{
+		"?? .github/workflows/label-state.yml",
+		"?? opencode/bin/enforce-label-state",
+	} {
+		if !strings.Contains(status, frag) {
+			t.Fatalf("git status missing %q (committed?):\n%s", frag, status)
+		}
 	}
 }
 

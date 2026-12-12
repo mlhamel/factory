@@ -31,6 +31,14 @@
 # (GITHUB_APP_KEY_FILE, else /run/openhands-github-app.pem, else
 # ~/.config/openhands/github-app.pem) with mode 600. The key file is
 # only stat'd; its bytes are never read, created, copied, or printed.
+# After the steps, a report-only push check (#742) queries the GitHub
+# API for the repo's default branch and reports whether the two
+# label-state files are already pushed there: a miss is one "written
+# locally, not yet pushed" line naming the absent files as the repo
+# owner's action item, a hit confirms "already pushed", and an API
+# failure (a mid-check network or rate-limit failure) degrades to one
+# "unable to verify" line — the check never aborts the run and never
+# commits or pushes.
 # Unless --no-install, it then wires
 # the drainer units exactly like `factory install`.
 # arguments: rejected — no positional arguments; --tooling-repo
