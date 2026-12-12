@@ -207,7 +207,8 @@ reports `created` / `already present` / `skipped`:
    write workflow files); a locally modified or untracked file is
    reported and left untouched, never clobbered
 5. scaffolds the per-repo config `factory.toml` — only when the file
-   is absent, with every documented key commented out at its default
+   is absent, with every documented key commented out — the numeric
+   knobs at their built-in defaults, the rest illustrative examples
    (precedence: built-in defaults < file < `QUEUE_*` env vars), so the
    scaffold alone changes nothing until a knob is uncommented; a
    `factory.toml` that already exists — hand-written or locally

@@ -152,7 +152,7 @@ func TestSetupFreshInstallFull(t *testing.T) {
 		"label-state: created .github/workflows/label-state.yml",
 		"label-state: created opencode/bin/enforce-label-state",
 		"label-state: already pushed to mlhamel/second-velocity@main (.github/workflows/label-state.yml, opencode/bin/enforce-label-state)",
-		"config: scaffolded factory.toml — every key commented at its default",
+		"config: scaffolded factory.toml — every key commented out; uncomment to set",
 		"queue: installed — the timer dispatches a pass every 5 minutes, each pass its own systemd-run unit",
 	} {
 		if !strings.Contains(out, frag) {

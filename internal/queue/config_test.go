@@ -198,8 +198,9 @@ func TestSeedRepoConfigFreshAndExisting(t *testing.T) {
 
 // #743 — the scaffold itself must stay valid TOML in the #521 shape
 // and change nothing on its own: every documented key sits commented
-// out at its default, so loading the bare scaffold yields the
-// all-default source map — uncommenting a key is the opt-in.
+// out — the numeric knobs at their built-in defaults, the rest
+// illustrative examples — so loading the bare scaffold yields the
+// all-default source map: uncommenting a key is the opt-in.
 func TestRepoConfigScaffoldParsesAllDefaults(t *testing.T) {
 	dir := pinKnobEnv(t)
 	t.Setenv("QUEUE_REPO", "mlhamel/factory")

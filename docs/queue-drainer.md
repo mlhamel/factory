@@ -141,7 +141,8 @@ order:
    commits or pushes.
 7. The per-repo config `factory.toml` at the repo root —
    scaffolded only when the file is absent, every documented key
-   commented out at its default (the #521 shape), so the scaffold
+   commented out — the numeric knobs at their built-in defaults and
+   the rest illustrative examples (the #521 shape), so the scaffold
    alone changes nothing; a file that already exists is left
    byte-for-byte untouched, never overwritten. Key list, defaults
    and the precedence order live under _Per-repo config_ below.

@@ -23,9 +23,10 @@
 # the repo owner does), the `## Tooling boundary` section in AGENTS.md
 # (project defects go here as agent tasks; factory tooling defects go
 # to the tooling repo) and the per-repo config factory.toml —
-# scaffolded only when absent, every documented key commented out at
-# its default (#521's shape), so the file alone changes nothing until
-# a knob is uncommented; one already present is left byte-for-byte
+# scaffolded only when absent, every documented key commented out
+# (#521's shape — the numeric knobs at their built-in defaults, the
+# rest illustrative examples), so the file alone changes nothing
+# until a knob is uncommented; one already present is left byte-for-byte
 # untouched, never overwritten. Before the steps, two report-only
 # credential preflight checks (#744) are printed under the header and
 # never abort the run: whether the GitHub App is installed on this
