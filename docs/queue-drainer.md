@@ -991,6 +991,15 @@ the Go drainer as `factory logs --help`. Invalid arguments get
 the uniform two-line error instead: the message, then the command's
 usage line, exit 1.
 
+Bare `factory` (and `factory --help` / `-h`) prints the one-screen
+index (#697) instead of a per-verb synopsis wall: the usage line, the
+one-line description, the verbs grouped `daily` / `manual` / `admin`,
+and a pointer to the per-command help and to this document. On a
+terminal the group labels and command names wear the theme's heading
+color and the pointer lines dim; piped output (or `NO_COLOR`) renders
+the same text plain. An unknown verb prints that plain text on stderr
+with exit 2.
+
 ## Verbose mode
 
 Every queue verb and `factory setup` accept
