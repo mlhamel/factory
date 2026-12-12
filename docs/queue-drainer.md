@@ -1524,10 +1524,10 @@ source — `default`, `default + file` or `default + env`.
 
 ## Knobs
 
-The seven drainer behavior knobs below — `QUEUE_MAX_PARALLEL`,
+The eight drainer behavior knobs below — `QUEUE_MAX_PARALLEL`,
 `QUEUE_MODEL`, `QUEUE_SIGNALS`, `QUEUE_CONFLICT_MAX_ATTEMPTS`,
 `QUEUE_TIMEOUT_SECONDS`, `QUEUE_EGRESS_ALLOW_HOSTS`,
-`QUEUE_DOCKER_IMAGE` — can also be set
+`QUEUE_DOCKER_IMAGE`, `QUEUE_TIMER_INTERVAL` — can also be set
 per repo in `factory.toml`
 (see _Per-repo config_ above); when both name a knob the environment
 wins. Machine paths, repo identity and tokens never move to the file.
