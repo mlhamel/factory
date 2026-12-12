@@ -1220,17 +1220,17 @@ the `factory.toml` counterpart `egress_allow_hosts`, and
 `image` (both see _Per-repo config_); the environment wins over the
 file, as with every knob.
 
-| Variable                   | Default                                  | Meaning                                                                                                                 |
-| -------------------------- | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `QUEUE_SANDBOX`            | unset (install seeds `gvisor`, #699)     | `docker`/`gvisor` = container, unset = host; anything else dies early; set-but-empty renders no env line (host opt-out) |
-| `QUEUE_DOCKER_SCRIPT`      | `<QUEUE_REPO_DIR>/docker/session-run.sh` | runner-script override; must be executable                                                                              |
-| `QUEUE_DOCKER_CPUS`        | `4`                                      | container `--cpus`                                                                                                      |
-| `QUEUE_DOCKER_MEMORY`      | `8g`                                     | container `--memory`                                                                                                    |
-| `QUEUE_DOCKER_PIDS`        | `512`                                    | container `--pids-limit`                                                                                                |
-| `QUEUE_DOCKER_IMAGE`       | unset (the runner's `factory-queue-factory:<opencode-pin>` default stands) | session image; `factory.toml` counterpart `image` (the sandbox preflight layers env > drainer env-file > factory.toml > pin); build lineage in `docs/queue-docker.md`                       |
-| `QUEUE_DOCKER_NETWORK`     | `fence`                                  | `fence` = egress allow-list (below); `bridge`/`host` are unfenced overrides                                             |
-| `QUEUE_DOCKER_RUNTIME`     | docker: unset; gvisor: `runsc`           | runner appends `--runtime <value>`; docker mode stays flag-free                                                         |
-| `QUEUE_EGRESS_ALLOW_HOSTS` | unset                                    | additive host csv appended to the fence allow-list defaults                                                              |
+| Variable                   | Default                                                                    | Meaning                                                                                                                                                               |
+| -------------------------- | -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `QUEUE_SANDBOX`            | unset (install seeds `gvisor`, #699)                                       | `docker`/`gvisor` = container, unset = host; anything else dies early; set-but-empty renders no env line (host opt-out)                                               |
+| `QUEUE_DOCKER_SCRIPT`      | `<QUEUE_REPO_DIR>/docker/session-run.sh`                                   | runner-script override; must be executable                                                                                                                            |
+| `QUEUE_DOCKER_CPUS`        | `4`                                                                        | container `--cpus`                                                                                                                                                    |
+| `QUEUE_DOCKER_MEMORY`      | `8g`                                                                       | container `--memory`                                                                                                                                                  |
+| `QUEUE_DOCKER_PIDS`        | `512`                                                                      | container `--pids-limit`                                                                                                                                              |
+| `QUEUE_DOCKER_IMAGE`       | unset (the runner's `factory-queue-factory:<opencode-pin>` default stands) | session image; `factory.toml` counterpart `image` (the sandbox preflight layers env > drainer env-file > factory.toml > pin); build lineage in `docs/queue-docker.md` |
+| `QUEUE_DOCKER_NETWORK`     | `fence`                                                                    | `fence` = egress allow-list (below); `bridge`/`host` are unfenced overrides                                                                                           |
+| `QUEUE_DOCKER_RUNTIME`     | docker: unset; gvisor: `runsc`                                             | runner appends `--runtime <value>`; docker mode stays flag-free                                                                                                       |
+| `QUEUE_EGRESS_ALLOW_HOSTS` | unset                                                                      | additive host csv appended to the fence allow-list defaults                                                                                                           |
 
 The container drops all capabilities (`--cap-drop ALL`), runs as the
 invoking host uid (non-root), and mounts only what the session needs
@@ -1386,16 +1386,16 @@ repo-specific egress data, and `image` (#722): the session image the
 docker/gvisor sandbox runs — neither machine wiring, both settable
 from the file and the env var:
 
-| Key                     | Env override                  | Default                | Meaning                                                                                                            |
-| ----------------------- | ----------------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `max_parallel`          | `QUEUE_MAX_PARALLEL`          | `2`                    | drain-slot pool size (integer ≥ 1); the responder is +1 beyond it                                                  |
-| `model`                 | `QUEUE_MODEL`                 | (opencode default)     | `-m` passed to headless `opencode run`; quoted string                                                              |
-| `signals`               | `QUEUE_SIGNALS`               | `conflicts,ci,reviews` | respond tick order, quoted csv of those tokens, `flip` opt-in (a token may be dropped; unknown tokens are refused) |
-| `conflict_max_attempts` | `QUEUE_CONFLICT_MAX_ATTEMPTS` | `3`                    | conflict sessions one head sha may get (integer ≥ 1)                                                               |
-| `timeout_seconds`       | `QUEUE_TIMEOUT_SECONDS`       | `3600`                 | one drainer session's timeout cap (integer ≥ 1)                                                                    |
-| `egress_allow_hosts`    | `QUEUE_EGRESS_ALLOW_HOSTS`    | unset                  | additive host csv appended to the fence allow-list defaults (unset = the shipped list)                             |
+| Key                     | Env override                  | Default                                             | Meaning                                                                                                                                  |
+| ----------------------- | ----------------------------- | --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `max_parallel`          | `QUEUE_MAX_PARALLEL`          | `2`                                                 | drain-slot pool size (integer ≥ 1); the responder is +1 beyond it                                                                        |
+| `model`                 | `QUEUE_MODEL`                 | (opencode default)                                  | `-m` passed to headless `opencode run`; quoted string                                                                                    |
+| `signals`               | `QUEUE_SIGNALS`               | `conflicts,ci,reviews`                              | respond tick order, quoted csv of those tokens, `flip` opt-in (a token may be dropped; unknown tokens are refused)                       |
+| `conflict_max_attempts` | `QUEUE_CONFLICT_MAX_ATTEMPTS` | `3`                                                 | conflict sessions one head sha may get (integer ≥ 1)                                                                                     |
+| `timeout_seconds`       | `QUEUE_TIMEOUT_SECONDS`       | `3600`                                              | one drainer session's timeout cap (integer ≥ 1)                                                                                          |
+| `egress_allow_hosts`    | `QUEUE_EGRESS_ALLOW_HOSTS`    | unset                                               | additive host csv appended to the fence allow-list defaults (unset = the shipped list)                                                   |
 | `image`                 | `QUEUE_DOCKER_IMAGE`          | the runner's `factory-queue-factory:<opencode-pin>` | session image the docker/gvisor sandbox runs (`docs/queue-docker.md`); quoted string; unset/empty falls to the runner's versions.env pin |
-| `timer_interval`        | `QUEUE_TIMER_INTERVAL`        | `5`                    | drain-pass cadence in minutes (integer 1..30 dividing 60); install-time — re-run `factory install` to apply        |
+| `timer_interval`        | `QUEUE_TIMER_INTERVAL`        | `5`                                                 | drain-pass cadence in minutes (integer 1..30 dividing 60); install-time — re-run `factory install` to apply                              |
 
 The file is a strict TOML subset, parsed by the drainer with zero
 dependencies: flat `key = value` lines, `#` comments, quoted strings
