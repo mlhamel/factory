@@ -131,7 +131,15 @@ order:
    restorable (a locally modified tracked file, an untracked
    file, or a target whose git state cannot answer) → reported
    as `left locally modified` / `left untracked`, left untouched.
-6. The drainer install — the exact same path as
+6. A report-only push check (#742) — `gh api` asks the repo's default
+   branch whether the two label-state files are already there: a hit
+   reports `already pushed to <repo>@<branch>` naming the two files, a
+   miss reports `written locally, not yet pushed to <repo>@<branch>`
+   naming the absent files as the repo owner's action item, and an API
+   failure (a mid-check network or rate-limit failure) degrades to one
+   `unable to verify` line. The check never aborts the run and never
+   commits or pushes.
+7. The drainer install — the exact same path as
    `factory install`, unless `--no-install`.
 
 Each step reports `created`, `already present` or `skipped`, so a
