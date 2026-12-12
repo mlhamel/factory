@@ -14,6 +14,7 @@ import (
 
 var installWantLog = "--user disable --now opencode-queue-drain.timer opencode-queue-drain.service\n" +
 	"--user daemon-reload\n" +
+	"--user is-active opencode-queue-respond@mlhamel--factory.service\n" +
 	"--user enable --now opencode-queue@mlhamel--factory.timer\n" +
 	"--user enable --now opencode-queue-rollup@mlhamel--factory.timer\n"
 
@@ -152,6 +153,7 @@ func TestInstallRendersUnitsGoldenVsSed(t *testing.T) {
 		{instanceTimerName(e), timerTemplateName},
 		{instanceRollupServiceName(e), rollupServiceTempl},
 		{instanceRollupTimerName(e), rollupTimerTempl},
+		{instanceRespondServiceName(e), respondServiceTempl},
 	} {
 		rendered, err := os.ReadFile(filepath.Join(units, unit.installed))
 		if err != nil {
@@ -168,6 +170,165 @@ func TestInstallRendersUnitsGoldenVsSed(t *testing.T) {
 	}
 	if !regexp.MustCompile(`(?m)^ExecStart=.* spawn$`).Match(dispatcher) {
 		t.Fatalf("timer oneshot must dispatch the transient pass unit (ExecStart=… spawn), installed:\n%s", dispatcher)
+	}
+}
+
+// Issue #727: one install pass heals this repo's respond unit. A
+// stale render — an ExecStart spelling an invocation the current
+// template no longer produces, the #718-style drift — is re-rendered
+// from the current template, and a running respond loop restarts in
+// the same pass so the freshly written unit goes live without a
+// manual systemctl touch.
+func TestInstallRerendersStaleRespondUnitAndAligns(t *testing.T) {
+	bin := stubPath(t)
+	stubGh(t, bin)
+	tokenPath := stubToken(t, bin)
+	sysctlLog := stubRestartSystemctl(t, bin)
+	stubBin(t, bin, "loginctl", "echo Linger=yes")
+	stubSandboxRunsc(t, bin)
+	t.Setenv("SYSTEMCTL_ACTIVE", "active")
+	root := t.TempDir()
+	e, units, _ := systemdUnitEnv(t, root, tokenPath)
+	t.Setenv("HOME", t.TempDir())
+	// A pre-#727 render whose ExecStart the current template no longer
+	// spells, left behind by `docker`/install-era drift. The units dir
+	// does not exist until Install's MkdirAll, so lay it down first.
+	stale := "[Unit]\nDescription=pre-#727 render\n[Service]\nExecStart=/usr/local/bin/factory queue drain --respond\n"
+	if err := os.MkdirAll(units, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(units, instanceRespondServiceName(e)), []byte(stale), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out, hint, err := Install(e)
+	if err != nil {
+		t.Fatalf("Install: %v\n%s", err, out)
+	}
+	if hint != "" {
+		t.Fatalf("hint: want empty, got %q", hint)
+	}
+	align := "queue respond: aligning " + instanceRespondServiceName(e) +
+		" — the queue is idle, restarting the service on the new binary (issue #511)\n"
+	want := fmt.Sprintf(
+		"queue: installed — the timer dispatches a pass every 5 minutes, each pass its own systemd-run unit\n"+
+			"queue: repo mlhamel/factory, checkout %s, instance %s\n"+
+			"queue: watch it: journalctl --user -u '%s' -f\n"+
+			"queue: run one pass now: factory run\n"+
+			"queue: weekly rollup: %s appends the spend report to %s\n",
+		e.RepoDir, e.Slug, passUnitPrefix(e.Slug)+"*.service", instanceRollupTimerName(e), filepath.Join(e.Root, "rollup.log")) + align
+	if out != want {
+		t.Fatalf("output:\nwant: %q\ngot:  %q", want, out)
+	}
+	logData, err := os.ReadFile(sysctlLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantLog := installWantLog + "--user restart " + instanceRespondServiceName(e) + "\n"
+	if string(logData) != wantLog {
+		t.Fatalf("systemctl calls:\nwant: %q\ngot:  %q", wantLog, string(logData))
+	}
+	rendered, err := os.ReadFile(filepath.Join(units, instanceRespondServiceName(e)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	golden := goldenUnit(t, root, e.Root, respondServiceTempl, e.timerIntervalMinutes())
+	if !bytes.Equal(rendered, golden) {
+		t.Fatalf("re-rendered respond unit differs from the sed golden:\nsed: %q\ngo: %q", golden, rendered)
+	}
+}
+
+// The same heal, quiet variant: a stale render is re-rendered even
+// when the respond loop is not running, but nothing restarts and no
+// align note appears — the pass must stay inert while nothing uses
+// the unit.
+func TestInstallRerendersStaleRespondUnitWithoutRestart(t *testing.T) {
+	bin := stubPath(t)
+	stubGh(t, bin)
+	tokenPath := stubToken(t, bin)
+	sysctlLog := stubRestartSystemctl(t, bin)
+	stubBin(t, bin, "loginctl", "echo Linger=yes")
+	stubSandboxRunsc(t, bin)
+	root := t.TempDir()
+	e, units, _ := systemdUnitEnv(t, root, tokenPath)
+	t.Setenv("HOME", t.TempDir())
+	stale := "[Unit]\nDescription=pre-#727 render\n[Service]\nExecStart=/usr/local/bin/factory queue drain --respond\n"
+	if err := os.MkdirAll(units, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(units, instanceRespondServiceName(e)), []byte(stale), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out, hint, err := Install(e)
+	if err != nil {
+		t.Fatalf("Install: %v\n%s", err, out)
+	}
+	if hint != "" {
+		t.Fatalf("hint: want empty, got %q", hint)
+	}
+	if strings.Contains(out, "queue respond:") {
+		t.Fatalf("an inactive respond unit must not announce anything, got:\n%s", out)
+	}
+	logData, err := os.ReadFile(sysctlLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(logData) != installWantLog {
+		t.Fatalf("systemctl calls:\nwant: %q\ngot:  %q", installWantLog, string(logData))
+	}
+	rendered, err := os.ReadFile(filepath.Join(units, instanceRespondServiceName(e)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	golden := goldenUnit(t, root, e.Root, respondServiceTempl, e.timerIntervalMinutes())
+	if !bytes.Equal(rendered, golden) {
+		t.Fatalf("re-rendered respond unit differs from the sed golden:\nsed: %q\ngo: %q", golden, rendered)
+	}
+}
+
+// A response session in flight holds the drain lock, so the guard
+// inside the align step skips the restart with the standard note —
+// the re-render still lands and the busy loop swaps itself between
+// ticks. The queue is never restarted while it is busy.
+func TestInstallRespondSkipsRestartWhileSessionInFlight(t *testing.T) {
+	bin := stubPath(t)
+	stubGh(t, bin)
+	tokenPath := stubToken(t, bin)
+	sysctlLog := stubRestartSystemctl(t, bin)
+	stubBin(t, bin, "loginctl", "echo Linger=yes")
+	stubSandboxRunsc(t, bin)
+	t.Setenv("SYSTEMCTL_ACTIVE", "active")
+	root := t.TempDir()
+	e, _, _ := systemdUnitEnv(t, root, tokenPath)
+	t.Setenv("HOME", t.TempDir())
+	// Take the drain lock the guard claims first — the shape a
+	// response session leaves behind.
+	held, err := acquireDrainLock(&Env{LockFile: filepath.Join(stateQueueBase(), "mlhamel--factory", "queue.lock")})
+	if err != nil || held == nil {
+		t.Fatalf("could not take the drain lock for the fixture: %v %v", err, held)
+	}
+	defer held.Close()
+
+	out, hint, err := Install(e)
+	if err != nil || hint != "" {
+		t.Fatalf("a busy queue never fails the install: err %v hint %q out:\n%s", err, hint, out)
+	}
+	if !strings.Contains(out, "skipped — a response session is in flight") {
+		t.Fatalf("want the busy-skip line, got:\n%s", out)
+	}
+	if !strings.Contains(out, "swaps itself to the new binary between ticks") {
+		t.Fatalf("the skip line says why it is safe, got:\n%s", out)
+	}
+	logData, err := os.ReadFile(sysctlLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(logData), "--user restart") {
+		t.Fatalf("a busy respond unit must not be restarted:\n%s", logData)
+	}
+	if string(logData) != installWantLog {
+		t.Fatalf("systemctl calls beyond the probe are unexpected:\nwant: %q\ngot:  %q", installWantLog, string(logData))
 	}
 }
 
@@ -235,6 +396,7 @@ func TestInstallRendersUnitsAmpersandRoot(t *testing.T) {
 		{instanceTimerName(e), timerTemplateName},
 		{instanceRollupServiceName(e), rollupServiceTempl},
 		{instanceRollupTimerName(e), rollupTimerTempl},
+		{instanceRespondServiceName(e), respondServiceTempl},
 	} {
 		rendered, err := os.ReadFile(filepath.Join(units, unit.installed))
 		if err != nil {
