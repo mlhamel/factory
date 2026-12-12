@@ -9,10 +9,10 @@ import (
 )
 
 // factoryTomlName is the per-repo queue configuration file, read from
-// the repo checkout root (Env.RepoDir): five drainer behavior knobs
-// with the precedence built-in defaults < factory.toml < QUEUE_* env
-// var. Machine paths, repo identity and tokens stay env-only, never in
-// the file.
+// the repo checkout root (Env.RepoDir): the drainer's per-repo
+// behavior knobs with the precedence built-in defaults < factory.toml
+// < QUEUE_* env var. Machine paths, repo identity and tokens stay
+// env-only, never in the file.
 const factoryTomlName = "factory.toml"
 
 // configKnobs is the v1 factory.toml surface, in display order.
@@ -27,6 +27,7 @@ var configKnobs = []struct {
 	{"conflict_max_attempts"},
 	{"timeout_seconds"},
 	{"egress_allow_hosts"},
+	{"image"},
 	{"timer_interval"},
 }
 
@@ -180,6 +181,17 @@ func parseRepoConfigLine(path string, lineno int, line string, cfg *repoConfig) 
 		cfg.values[key] = strings.Join(tokens, ",")
 		cfg.set[key] = true
 		return nil
+	case "image":
+		value, err := unquoteConfigValue(path, lineno, raw)
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(value) == "" {
+			return where("image is empty — comment the key out for the base image")
+		}
+		cfg.values[key] = value
+		cfg.set[key] = true
+		return nil
 	case "timer_interval":
 		n, err := strconv.Atoi(raw)
 		if err != nil {
@@ -296,6 +308,7 @@ func applyRepoConfig(e *Env, cfg *repoConfig) map[string]string {
 		"conflict_max_attempts": e.ConflictMaxAttempts,
 		"timeout_seconds":       e.TimeoutSeconds,
 		"egress_allow_hosts":    e.EgressAllowHosts,
+		"image":                 e.DockerImage,
 		"timer_interval":        e.TimerInterval,
 	}
 	sources := make(map[string]string, len(configKnobs))
@@ -319,6 +332,10 @@ func applyRepoConfig(e *Env, cfg *repoConfig) map[string]string {
 				e.TimeoutSeconds = val
 			case "egress_allow_hosts":
 				e.EgressAllowHosts = val
+			case "image":
+				// Trimmed like the env layer (FromEnv) so the display
+				// and the docker run below see the same tag.
+				e.DockerImage = strings.TrimSpace(val)
 			case "timer_interval":
 				e.TimerInterval = val
 			}
@@ -357,6 +374,11 @@ const repoConfigScaffold = `# factory.toml — per-repo queue drainer config (v1
 # csv — additive to the shared default list, which can never be
 # revoked. No lowercasing: the hostname must match exactly as written.
 # egress_allow_hosts = "host.docker.internal, registry.example.org"
+
+# Session image docker-mode drainer sessions run in. Unset: the base
+# image session-run.sh derives from the versions.env pin
+# (factory-queue-factory:<opencode-pin>).
+# image = "ghcr.io/example/example-session:1.0.0"
 
 # Drain-pass cadence in minutes: a whole number from 1 to 30 that
 # divides 60 evenly (1, 2, 3, 4, 5, 6, 10, 12, 15, 20 or 30). Applied
@@ -442,10 +464,34 @@ func configValue(e *Env, key string) string {
 			return "(none)"
 		}
 		return strings.TrimSpace(e.EgressAllowHosts)
+	case "image":
+		if v := strings.TrimSpace(e.DockerImage); v != "" {
+			return v
+		}
+		return baseImageDisplay(e)
 	case "timer_interval":
 		return strconv.Itoa(e.timerIntervalMinutes())
 	}
 	return ""
+}
+
+// baseImageDisplay names the session image the docker-mode run uses
+// when neither the env nor factory.toml sets one: the literal
+// factory-queue-factory:<pin> layer session-run.sh derives from the
+// versions.env pin beside the script (#722). The nominal script path
+// under RepoDir is the fallback when no QUEUE_DOCKER_SCRIPT override
+// or real script exists; an unresolvable pin degrades to the
+// (base image) placeholder — the renderer reports, never blocks.
+func baseImageDisplay(e *Env) string {
+	script, err := sandboxDockerScript(e, e.Sandbox, os.Getenv("QUEUE_DOCKER_SCRIPT"))
+	if err != nil {
+		script = filepath.Join(e.RepoDir, "docker", "session-run.sh")
+	}
+	pin, pinErr := sandboxImagePin(script)
+	if pinErr != nil {
+		return "(base image)"
+	}
+	return "factory-queue-factory:" + pin
 }
 
 // egressListSource names where the extras above the default list come

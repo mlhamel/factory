@@ -59,7 +59,11 @@ type sandboxKnobs struct {
 // from the installed drainer EnvironmentFile
 // (<UnitDir>/opencode-queue@<slug>.env) — the same file systemd feeds the
 // drain pass, so the report from a shell matches what the next pass runs
-// under. On that drainer env the env-file read is a no-op.
+// under. On that drainer env the env-file read is a no-op. The image
+// knob has one more layer behind the env file (#722): the repo's
+// factory.toml image key, already folded into e.DockerImage (env beats
+// file), fills the image knob when neither the process env nor the env
+// file names one — the same precedence the run walks.
 func resolveSandboxKnobs(e *Env) sandboxKnobs {
 	fileVals := envFileKnobValues(filepath.Join(e.UnitDir, instanceEnvName(e)), sandboxKnobFileKeys)
 	pick := func(key, proc string) string {
@@ -68,12 +72,16 @@ func resolveSandboxKnobs(e *Env) sandboxKnobs {
 		}
 		return fileVals[key]
 	}
-	return sandboxKnobs{
+	knobs := sandboxKnobs{
 		sandbox: pick("QUEUE_SANDBOX", os.Getenv("QUEUE_SANDBOX")),
 		script:  pick("QUEUE_DOCKER_SCRIPT", os.Getenv("QUEUE_DOCKER_SCRIPT")),
 		image:   pick("QUEUE_DOCKER_IMAGE", os.Getenv("QUEUE_DOCKER_IMAGE")),
 		runtime: pick("QUEUE_DOCKER_RUNTIME", os.Getenv("QUEUE_DOCKER_RUNTIME")),
 	}
+	if knobs.image == "" {
+		knobs.image = strings.TrimSpace(e.DockerImage)
+	}
+	return knobs
 }
 
 // envFileKnobValues parses KEY=value lines and keeps the first value for

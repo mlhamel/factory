@@ -2462,6 +2462,11 @@ func TestSessionRunDockerRealScriptRealRun(t *testing.T) {
 func TestSessionRunDockerRealScriptImageOverrideWins(t *testing.T) {
 	e, base, _, _ := dockerRealSetup(t)
 	t.Setenv("QUEUE_DOCKER_IMAGE", "registry.example/custom:override")
+	// The ride exports the drainer's effective knob, so the override
+	// must enter the Env the way FromEnv builds it in production — the
+	// env value, trimmed: env beats the versions.env pin before
+	// sessionRunDocker ever forks.
+	e.DockerImage = strings.TrimSpace(os.Getenv("QUEUE_DOCKER_IMAGE"))
 
 	var out bytes.Buffer
 	logFile := filepath.Join(base, "logs", "issue-42-20261210-114905.log")
