@@ -187,7 +187,7 @@ make install  # installs it to ~/.local/bin/factory
 ### Seed any repo: `factory setup`
 
 Run it inside the target repo, with a `gh` authenticated against that
-repo. It writes no per-repo glue; one idempotent pass — every step
+repo. It writes no per-repo scripts; one idempotent pass — every step
 reports `created` / `already present` / `skipped`:
 
 1. creates the five queue labels (`agent-ready`, `agent-working`,
