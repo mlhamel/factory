@@ -251,6 +251,49 @@ func TestStatsChartsThemed(t *testing.T) {
 	}
 }
 
+func TestStatsChartsBarStride(t *testing.T) {
+	e := statsEnv(t)
+	e.HUD = func() theme.Palette {
+		p := theme.Palette{}
+		p.Reset = "\x1b[0m"
+		p.Wave = [7]string{"\x1b[31m", "", "", "\x1b[32m", "", "", "\x1b[34m"}
+		return p
+	}()
+	statsWriteRoot(t, e,
+		statsLine(statsStampAgo(26), "mlhamel/factory", "", "pass", "stub/model", "pr", 1000, 0, 60),
+		statsLine(statsStampAgo(2), "mlhamel/factory", "", "pass", "stub/model", "pr", 500, 0, 60),
+	)
+	out, err := Stats(e, []string{"--by", "day"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sess, tok, succ string
+	for _, line := range strings.Split(out, "\n") {
+		switch {
+		case strings.HasPrefix(line, "sessions"):
+			sess = line
+		case strings.HasPrefix(line, "tokens"):
+			tok = line
+		case strings.HasPrefix(line, "success"):
+			succ = line
+		}
+	}
+	// Period k takes the ramp 3 apart (roles 0 then 3 in the sessions
+	// row) and each row steps a stride further, so one day's three
+	// stacked bars take the distinct roles 0/3/6 — here red, green and
+	// blue — instead of sharing one color.
+	if !strings.Contains(sess, "\x1b[31m") || !strings.Contains(sess, "\x1b[32m") {
+		t.Fatalf("sessions stride roles missing:\n%s", sess)
+	}
+	if !strings.Contains(tok, "\x1b[32m") || !strings.Contains(tok, "\x1b[34m") {
+		t.Fatalf("tokens row-offset roles missing:\n%s", tok)
+	}
+	if !strings.Contains(succ, "\x1b[34m") || strings.Contains(succ, "\x1b[31m") ||
+		strings.Contains(succ, "\x1b[32m") {
+		t.Fatalf("success row colors wrong:\n%s", succ)
+	}
+}
+
 func TestStatsByDimsAndFilters(t *testing.T) {
 	e := statsEnv(t)
 	base := statsStampAgo(1)

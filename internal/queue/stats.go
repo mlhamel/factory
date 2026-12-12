@@ -811,14 +811,26 @@ func statsBar(v, max float64, zeroGlyph bool) string {
 	return strings.Repeat(string(statsRampRunes[statsChartSteps-1]), n)
 }
 
-// statsPaintWave colors one glyph with the palette's wave roles, one
-// role per period; the zero palette (piped, NO_COLOR) writes the plain
+// statsBarStride steps the wave ramp for the stats chart rows: the ramp
+// is gradient-ordered, so a plain wrap leaves near-identical golds on
+// adjacent periods; taking the ramp in steps of 3 alternates light and
+// dark roles on neighbors (220·173·240·178·124·214·137 in the default
+// palette) and visits all seven roles before repeating.
+const statsBarStride = 3
+
+// statsPaintWave colors one chart glyph — bar or spark — with the
+// palette's wave roles: a period takes the ramp statsBarStride apart
+// (the ramp is gradient-ordered, so a plain wrap leaves near-identical
+// golds on adjacent periods), and each chart row steps a stride
+// further, so the three bars stacked in one period — sessions, tokens,
+// success — never share a role; both axes still cycle all seven roles
+// (gcd(3,7)=1); the zero palette (piped, NO_COLOR) writes the plain
 // glyph so bytes stay identical.
-func statsPaintWave(p theme.Palette, i int, s string) string {
+func statsPaintWave(p theme.Palette, i, row int, s string) string {
 	if p.Reset == "" {
 		return s
 	}
-	return p.Wave[i%len(p.Wave)] + s + p.Reset
+	return p.Wave[((i+row)*statsBarStride)%len(p.Wave)] + s + p.Reset
 }
 
 // statsSpark maps pr/pass onto the ramp: a period with no pass sessions
@@ -851,9 +863,9 @@ func statsCharts(b *strings.Builder, d *statsData) {
 	tokG := make([]string, 0, len(d.groups))
 	succG := make([]string, 0, len(d.groups))
 	for i, g := range d.groups {
-		sessG = append(sessG, statsPaintWave(d.p, i, statsBar(float64(g.session), float64(maxSess), true)))
-		tokG = append(tokG, statsPaintWave(d.p, i, statsBar(float64(g.tokIn+g.tokOut), float64(maxTok), true)))
-		succG = append(succG, statsPaintWave(d.p, i, statsSpark(g.prs, g.pass)))
+		sessG = append(sessG, statsPaintWave(d.p, i, 0, statsBar(float64(g.session), float64(maxSess), true)))
+		tokG = append(tokG, statsPaintWave(d.p, i, 1, statsBar(float64(g.tokIn+g.tokOut), float64(maxTok), true)))
+		succG = append(succG, statsPaintWave(d.p, i, 2, statsSpark(g.prs, g.pass)))
 	}
 	fmt.Fprintf(b, "\nsessions  %s  (peak %d)\n", strings.Join(sessG, ""), maxSess)
 	fmt.Fprintf(b, "tokens    %s\n", strings.Join(tokG, ""))
