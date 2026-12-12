@@ -160,13 +160,18 @@ func TestEnsurePrHandoffLabelsSkipsWhenLabelsUnreadable(t *testing.T) {
 	e, _ := handoffSetup(t)
 	// The label read is the row's first external call: with the
 	// labels-91 fixture missing, issueLabels fails and the sweep skips
-	// on the WARNING. The blob probe — whose answer is sitting in the
-	// manifest for a pinned declaration — must never run, so the output
-	// carries no outstanding reason and no relabel (the ordering-critical
+	// on the WARNING. The blob probe must never run before the labels
+	// are known readable — the skip has to happen regardless of what
+	// the probe would answer. That is why the manifest seeds the
+	// *divergent* pin (the origin blob is the declared sha's sibling,
+	// not the sha itself): a probe-first regression would answer
+	// "on origin with different content" and ring the test's
+	// "on origin" assertion, while a satisfied pin would let the
+	// regression hide behind the warning alone (the ordering-critical
 	// guard: nothing probes before the labels are known readable).
 	t.Setenv("GH_STUB_QUEUE_PRS", handoffRow(t,
 		"Needs-human: .github/workflows/ci.yml@"+handoffWorkSha))
-	t.Setenv("GIT_STUB_ORIGIN_BLOBS", ".github/workflows/ci.yml="+handoffWorkSha)
+	t.Setenv("GIT_STUB_ORIGIN_BLOBS", ".github/workflows/ci.yml="+handoffOtherSha)
 	out := ensurePrHandoffLabels(e, "mlhamel/factory")
 	if !strings.Contains(out, "labels are unreadable") {
 		t.Fatalf("want the unreadable-labels skip, got:\n%s", out)

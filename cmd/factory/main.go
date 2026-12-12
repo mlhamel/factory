@@ -41,7 +41,7 @@ func topHelp(p theme.Palette) string {
 		"the press: filed agent-ready issues in, reviewed pull requests out.\n" +
 		"\n" +
 		group("daily", "status", "list", "logs", "show") + "\n" +
-		group("manual", "run", "review", "resume", "respond", "sandbox", "rollup") + "\n" +
+		group("manual", "run", "review", "resume", "respond", "sandbox", "rollup", "stats") + "\n" +
 		group("admin", "setup", "install", "uninstall", "clean", "config", "spawn", "triage", "changelog") + "\n" +
 		"\n" +
 		try + "\n" +
@@ -257,6 +257,10 @@ func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
 	if len(args) > 1 {
 		rest = args[1:]
 	}
+	// explicit scopes `stats` to one repo's cost log (--repo/--dir or
+	// QUEUE_REPO; the default reads every repo; QUEUE_COST_FILE wins
+	// inside the lens).
+	explicit := strings.TrimSpace(os.Getenv("QUEUE_REPO")) != ""
 	tag := ""
 	if queue.Dispatched(cmd) {
 		flags, stripped, err := parseTargetArgs(rest)
@@ -265,6 +269,7 @@ func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
 		}
 		if flags.repo != "" || flags.dir != "" {
 			e = queue.WithTarget(flags.repo, flags.dir)
+			explicit = true
 		}
 		if flags.verbose {
 			e.Verbose = true
@@ -300,6 +305,12 @@ func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
 		return tag + out, "", 0
 	case "rollup":
 		out, err := queue.Rollup(e, rest)
+		if err != nil {
+			return tag, dieStderr(err), 1
+		}
+		return tag + out, "", 0
+	case "stats":
+		out, err := queue.Stats(e, rest, explicit)
 		if err != nil {
 			return tag, dieStderr(err), 1
 		}
@@ -426,7 +437,7 @@ func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
 		}
 		return tag + out, "", 0
 	default:
-		return "", fmt.Sprintf("usage: %s {run|review|resume|install|status|list|logs|show|uninstall|clean|config|rollup|respond|sandbox} [--help]\n", label), 2
+		return "", fmt.Sprintf("usage: %s {run|review|resume|install|status|list|logs|show|uninstall|clean|config|rollup|stats|respond|sandbox} [--help]\n", label), 2
 	}
 }
 
@@ -621,7 +632,7 @@ var queueVerbs = map[string]bool{
 	"run": true, "spawn": true, "review": true, "resume": true,
 	"install": true, "status": true, "list": true, "logs": true,
 	"show": true, "uninstall": true, "clean": true, "config": true,
-	"rollup": true, "respond": true, "sandbox": true,
+	"rollup": true, "stats": true, "respond": true, "sandbox": true,
 }
 
 func Run(argv []string, self string, e *queue.Env) (string, string, int) {
@@ -639,7 +650,7 @@ func Run(argv []string, self string, e *queue.Env) (string, string, int) {
 	case "triage":
 		return runTriage(e, argv[1:], self)
 	case "run", "spawn", "review", "resume", "install", "status", "list",
-		"logs", "show", "uninstall", "clean", "config", "rollup",
+		"logs", "show", "uninstall", "clean", "config", "rollup", "stats",
 		"respond", "sandbox":
 		// The verb sits at slot 0 — pass argv through untouched (issue
 		// #698); the `factory queue <verb>` alias was removed (#705).

@@ -2939,13 +2939,13 @@ case_factory_sign_pty() {
   # #202/#697 verification matrix: 13 ESC-bearing lines — the sign's
   # 6 glyph rows + tagline (the tagline's 90m carries no 38;5) plus the
   # help's 6 colored lines (flags tail, 3 group rows, 2 pointers), all
-  # 12 38;5 lines; 42 hits of 38;5;2.. (the warm 2xx codes: sign's
-  # f/a/y at 18 — 3 per row x 6 rows — plus the help's 24 spans: 1 flag
-  # tail + 21 command/label tokens across the 3 group rows + 2 pointer
+  # 12 38;5 lines; 43 hits of 38;5;2.. (the warm 2xx codes: sign's
+  # f/a/y at 18 — 3 per row x 6 rows — plus the help's 25 spans: 1 flag
+  # tail + 22 command/label tokens across the 3 group rows + 2 pointer
   # lines).
   check_count "${CASE_HOME}/bare.log" "$(printf '\033')" "" 13 "6 glyph rows + tagline + 6 help lines carry escapes"
   check_count "${CASE_HOME}/bare.log" '38;5;' "" 12 "exactly the 6 glyph rows and 6 help lines use the 38;5 palette"
-  check_count "${CASE_HOME}/bare.log" '38;5;2..' "-o" 42 "warm codes hit 18 times in the sign, 24 in the help"
+  check_count "${CASE_HOME}/bare.log" '38;5;2..' "-o" 43 "warm codes hit 18 times in the sign, 25 in the help"
   # `factory -h` on a pty is colored now: the grouped help with its
   # Heading/Dim spans — usage line and description plain, groups in
   # daily/manual/admin order, the per-command pointer present — and
@@ -2955,7 +2955,7 @@ case_factory_sign_pty() {
   tr -d '\r' < "${CASE_HOME}/help.raw" > "${CASE_HOME}/help.log"
   check_contains "${CASE_HOME}/help.log" "usage: factory {setup|triage|changelog}" "-h prints the usage"
   check_count "${CASE_HOME}/help.log" "$(printf '\033')" "" 6 "help on a pty carries exactly its 6 colored lines"
-  check_count "${CASE_HOME}/help.log" '38;5;2..' "-o" 24 "help tokens wear 24 warm-code spans"
+  check_count "${CASE_HOME}/help.log" '38;5;2..' "-o" 25 "help tokens wear 25 warm-code spans"
   check_line_order "${CASE_HOME}/help.log" "daily:" "manual:" "admin:" "groups render in daily/manual/admin order"
   check_contains "${CASE_HOME}/help.log" "try 'factory <command> --help'" "-h points at the per-command help"
   # NO_COLOR=1 on a pty: the gate closes for both the sign and the
