@@ -45,7 +45,17 @@ a fresh checkout is `make sync` → `make install` →
 config into place, `make install` builds the binary and puts it on
 PATH at `~/.local/bin/factory`, and the installer then refreshes the
 systemd units in place (the timer stays enabled). After that,
-`factory status`/`list` work from any directory.
+`factory status`/`list` work from any directory. On a machine that
+already runs queue instances, `make install` also re-renders each
+seeded per-repo instance with the new binary (the seeds are the
+state root's top-level directories; the recorded env knobs
+round-trip, and an env file without a `QUEUE_SANDBOX` line — the
+`#699` host opt-out, which installs encode as that absence —
+re-installs with an empty export so the key drops again instead of
+adopting the gvisor default) and prints an upgrade note naming what
+it re-rendered; any slug it cannot re-render is a `queue:` warning,
+never a failed make — finish those by hand with `factory install`
+and check `factory status` afterwards.
 
 `factory install` renders the template units embedded in the Go binary
 (`internal/queue/templates/`) into `~/.config/systemd/user/` as
@@ -816,7 +826,10 @@ hand), `--watch` runs the loop, and the pass cadence is
 An active responder never keeps running an old binary after a fresh
 install (#511): `respond install` restarts an already-active unit
 right after enabling the new one, and `make install` runs
-`factory respond restart` — the same verb does it by hand. The
+`factory respond restart` then re-renders every seeded per-repo
+instance's drain/rollup/respond units — by hand the restart verb
+still restarts, and the re-renders are `factory install` runs in
+each seeded checkout. The
 restart is guarded: the drain and slot locks are probed without
 blocking and held across the `systemctl restart`, so the loop can
 neither claim a tick nor start a session mid-restart. A queue with a
