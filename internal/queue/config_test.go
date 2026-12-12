@@ -39,6 +39,8 @@ func TestParseRepoConfigValidAllKeys(t *testing.T) {
 		"  model = \"provider/model\" # trailing comment with a # bare\n" +
 		"signals = ' CI, ci , Reviews '\n" +
 		"conflict_max_attempts=7\n" +
+		"stall_seconds = 600\n" +
+		"stall_max_attempts=2\n" +
 		"timeout_seconds = 7200\n" +
 		"egress_allow_hosts = ' host.docker.internal , registry.example.org '\n" +
 		"image = \"ghcr.io/mlhamel/second-velocity-session:1.0.0\"\n" +
@@ -56,6 +58,8 @@ func TestParseRepoConfigValidAllKeys(t *testing.T) {
 		"model":                 "provider/model",
 		"signals":               "ci,reviews",
 		"conflict_max_attempts": "7",
+		"stall_seconds":         "600",
+		"stall_max_attempts":    "2",
 		"timeout_seconds":       "7200",
 		"egress_allow_hosts":    "host.docker.internal,registry.example.org",
 		"image":                 "ghcr.io/mlhamel/second-velocity-session:1.0.0",
@@ -151,7 +155,7 @@ func TestApplyRepoConfigPrecedence(t *testing.T) {
 	if sources["max_parallel"] != "env" || sources["model"] != "file" || sources["image"] != "env" {
 		t.Errorf("sources: max_parallel %q, model %q, image %q — want env, file, env", sources["max_parallel"], sources["model"], sources["image"])
 	}
-	for _, key := range []string{"signals", "conflict_max_attempts", "timeout_seconds"} {
+	for _, key := range []string{"signals", "conflict_max_attempts", "stall_seconds", "stall_max_attempts", "timeout_seconds"} {
 		if sources[key] != "default" {
 			t.Errorf("sources[%s] = %q, want default", key, sources[key])
 		}
@@ -231,7 +235,7 @@ func TestRepoConfigScaffoldParsesAllDefaults(t *testing.T) {
 // TestRepoConfigScaffoldPinsNumericDefaults pins the scaffold's
 // commented numeric literals to the live built-in defaults (#752): a
 // default bumped in env.go must force the scaffold to follow it so
-// factory setup never seeds a stale commented default. Only the four
+// factory setup never seeds a stale commented default. Only the six
 // numeric keys have true defaults to pin — model, egress_allow_hosts
 // and image show illustrative examples, and their presence is
 // asserted in TestSeedRepoConfigFreshAndExisting.
@@ -241,6 +245,8 @@ func TestRepoConfigScaffoldPinsNumericDefaults(t *testing.T) {
 	defaults := map[string]string{
 		"max_parallel":          strconv.Itoa(env.effectiveMaxParallel()),
 		"conflict_max_attempts": strconv.Itoa(env.conflictMaxAttempts()),
+		"stall_seconds":         strconv.Itoa(env.stallSeconds()),
+		"stall_max_attempts":    strconv.Itoa(env.stallMaxAttempts()),
 		"timeout_seconds":       env.timeoutSeconds(),
 		"timer_interval":        strconv.Itoa(env.timerIntervalMinutes()),
 	}
@@ -388,6 +394,8 @@ func TestQueueConfigAbsentFile(t *testing.T) {
 		"model":                 "(opencode default) default",
 		"signals":               "conflicts,ci,reviews default",
 		"conflict_max_attempts": "3 default",
+		"stall_seconds":         "900 default",
+		"stall_max_attempts":    "3 default",
 		"timeout_seconds":       "3600 default",
 		"egress_allow_hosts":    "(none) default",
 		"egress_allow_list":     "(docker/egress-allow-hosts.txt not found) default",
@@ -418,6 +426,8 @@ func TestQueueConfigWithFileAndEnv(t *testing.T) {
 		"model":                 "env/model env",
 		"signals":               "conflicts,ci,reviews default",
 		"conflict_max_attempts": "3 default",
+		"stall_seconds":         "900 default",
+		"stall_max_attempts":    "3 default",
 		"timeout_seconds":       "1800 env",
 		"egress_allow_hosts":    "(none) default",
 		"egress_allow_list":     "(docker/egress-allow-hosts.txt not found) default",

@@ -804,6 +804,10 @@ func TestRunSalvageOnFail(t *testing.T) {
 	drainQueue(t, data, drainPRURL)
 	t.Setenv("STUB_OPENCODE_RC", "1")
 	t.Setenv("GIT_STUB_STATUS_SLOT", " M salvaged.txt")
+	// The pushed-branch salvage (#760) is the preferred path and the
+	// stub push succeeds by default; these tests pin the patch-artifact
+	// fallback, so the push must fail.
+	t.Setenv("GIT_STUB_PUSH_RC", "1")
 	t.Setenv("GIT_STUB_DIFF", "wip-patch-body")
 	t.Setenv("GH_STUB_ARTIFACT_OUT", "created\t3\tWIP snapshot 20261203-120000")
 	e := drainEnv(t, pathDir)
@@ -883,6 +887,10 @@ func TestRunSalvageFails(t *testing.T) {
 	drainQueue(t, data, drainPRURL)
 	t.Setenv("STUB_OPENCODE_RC", "1")
 	t.Setenv("GIT_STUB_STATUS_SLOT", " M salvaged.txt")
+	// The pushed-branch salvage (#760) is the preferred path and the
+	// stub push succeeds by default; this test pins the patch-artifact
+	// fallback, so the push must fail.
+	t.Setenv("GIT_STUB_PUSH_RC", "1")
 	t.Setenv("GIT_STUB_DIFF", "wip-patch-body")
 	t.Setenv("GH_STUB_ARTIFACT_RC", "1")
 	e := drainEnv(t, pathDir)
@@ -917,6 +925,10 @@ func TestRunSalvageTooLarge(t *testing.T) {
 	t.Setenv("STUB_OPENCODE_RC", "1")
 	t.Setenv("GIT_STUB_STATUS_SLOT", " M salvaged.txt")
 	t.Setenv("GIT_STUB_DIFF_BIG", "4194305")
+	// The 4 MiB cap guards the patch-artifact fallback only: the
+	// #760 preferred path (a git commit + push) transports any size
+	// diff, so force the fallback for the commit to be refused.
+	t.Setenv("GIT_STUB_COMMIT_RC", "1")
 	e := drainEnv(t, pathDir)
 	out, err := Run(e)
 	if err != nil {
@@ -941,6 +953,10 @@ func TestRunSalvageNoPR(t *testing.T) {
 	pathDir, data := drainSetup(t)
 	drainQueue(t, data, "")
 	t.Setenv("GIT_STUB_STATUS_SLOT", " M salvaged.txt")
+	// The pushed-branch salvage (#760) is the preferred path and the
+	// stub push succeeds by default; this test pins the patch-artifact
+	// fallback, so the push must fail.
+	t.Setenv("GIT_STUB_PUSH_RC", "1")
 	t.Setenv("GIT_STUB_DIFF", "wip-patch-body")
 	e := drainEnv(t, pathDir)
 	out, err := Run(e)
@@ -959,6 +975,263 @@ func TestRunSalvageNoPR(t *testing.T) {
 	}
 	if !strings.Contains(ghLog, "gh issue artifact download 42 -O .") {
 		t.Fatalf("want the fallback restore hint in the comment, gh log:\n%s", ghLog)
+	}
+}
+
+func TestRunSalvagePushesBranch(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	t.Setenv("STUB_OPENCODE_RC", "1")
+	t.Setenv("GIT_STUB_STATUS_SLOT", " M salvaged.txt")
+	// The stub push succeeds by default: the #760 salvage prefers a
+	// git commit onto a session branch over the patch artifact, and
+	// the artifact round-trip must never even start.
+	e := drainEnv(t, pathDir)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !containsFragment(out, "WIP snapshot pushed as branch 'queue/wip/issue-42-") {
+		t.Fatalf("want the pushed-branch line, got:\n%s", out)
+	}
+	gitLog, err := envLog(t, "GIT_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The patch is still captured before the commit: a failed push
+	// later in the same salvage must keep its content.
+	if !strings.Contains(gitLog, "diff --cached --binary --full-index") || !strings.Contains(gitLog, "commit -m WIP snapshot ") || !strings.Contains(gitLog, "push -u origin queue/wip/issue-42-") {
+		t.Fatalf("want the salvage commit+push in the slot (patch captured first), git log:\n%s", gitLog)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(ghLog, "--name WIP snapshot") {
+		t.Fatalf("a pushed WIP branch must skip the patch-artifact upload, gh log:\n%s", ghLog)
+	}
+	// For a failed session the salvage note rides in the block comment.
+	if !strings.Contains(ghLog, "uncommitted work was salvaged as the pushed branch 'queue/wip/issue-42-") {
+		t.Fatalf("want the pushed-branch note in the comment, gh log:\n%s", ghLog)
+	}
+	if !strings.Contains(ghLog, "git fetch origin && git checkout queue/wip/issue-42-") {
+		t.Fatalf("want the pushed-branch restore hint in the comment, gh log:\n%s", ghLog)
+	}
+}
+
+func TestRunSalvageCommitFails(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	t.Setenv("STUB_OPENCODE_RC", "1")
+	t.Setenv("GIT_STUB_STATUS_SLOT", " M salvaged.txt")
+	// A commit that fails (no git identity, a broken index) falls back
+	// to the patch artifact — the work is not dropped.
+	t.Setenv("GIT_STUB_COMMIT_RC", "1")
+	t.Setenv("GIT_STUB_DIFF", "wip-patch-body")
+	t.Setenv("GH_STUB_ARTIFACT_OUT", "created\t3\tWIP snapshot 20261203-120000")
+	e := drainEnv(t, pathDir)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !containsFragment(out, "git commit failed (") {
+		t.Fatalf("want the commit-failure warning, got:\n%s", out)
+	}
+	if !containsFragment(out, "WIP snapshot attached as artifact 'WIP snapshot") {
+		t.Fatalf("want the patch-artifact salvage after the commit failure, got:\n%s", out)
+	}
+	gitLog, err := envLog(t, "GIT_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(gitLog, "commit -m WIP snapshot ") {
+		t.Fatalf("want the salvage commit attempt, git log:\n%s", gitLog)
+	}
+	if strings.Contains(gitLog, "push -u origin queue/wip/") {
+		t.Fatalf("a failed commit must not attempt the salvage push, git log:\n%s", gitLog)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ghLog, "--name WIP snapshot") {
+		t.Fatalf("want the fallback artifact upload, gh log:\n%s", ghLog)
+	}
+}
+
+// stallE2EEnv returns a drain env whose stall knobs pin the window low
+// (the stub-written chatter line never resets, so the watcher fires
+// well inside the fake session's 3s sleep) and whose stall counts ride
+// their own state file — the real drain never sets ConflictsStateFile,
+// so every stall test must (#760).
+func stallE2EEnv(t *testing.T, pathDir string) *Env {
+	t.Helper()
+	e := drainEnv(t, pathDir)
+	e.TimeoutSeconds = "10"
+	e.StallSeconds = "1"
+	e.ConflictsStateFile = filepath.Join(filepath.Dir(pathDir), "conflicts-state.json")
+	return e
+}
+
+func readStallState(t *testing.T, path string) string {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("stall state file: %v", err)
+	}
+	return string(raw)
+}
+
+func TestRunStallRequeues(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	// One non-reset chatter line, then silence: the watcher fires while
+	// the fake session is still sleeping, and SessionStalledRC — not
+	// the 124 deadline — reaches the drain.
+	t.Setenv("STUB_OPENCODE_ECHO", `{"type":"mystery"}`)
+	t.Setenv("STUB_OPENCODE_SLEEP", "3")
+	e := stallE2EEnv(t, pathDir)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !containsFragment(out, "queue: issue #42 failed: stalled: no session-log activity for 1s (provider transport suspected) — stall attempt 1") {
+		t.Fatalf("want the stall verdict line, got:\n%s", out)
+	}
+	if !containsFragment(out, "queue: issue #42 stalls under the cap — requeued for a fresh session") {
+		t.Fatalf("want the under-cap requeue line, got:\n%s", out)
+	}
+	state := readStallState(t, e.ConflictsStateFile)
+	if !strings.Contains(state, `"stall:42": "1"`) {
+		t.Fatalf("want the stall attempt recorded, state:\n%s", state)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ghLog, "issue edit 42") || !strings.Contains(ghLog, "--add-label agent-ready") {
+		t.Fatalf("want issue #42 relabeled back to agent-ready, gh log:\n%s", ghLog)
+	}
+	if !strings.Contains(ghLog, "Queue drainer: requeued — ") || !strings.Contains(ghLog, "stalled: no session-log activity for 1s (provider transport suspected) (stall attempt 1 of 3) — see ") {
+		t.Fatalf("want the requeue comment with the stall named, gh log:\n%s", ghLog)
+	}
+	if strings.Contains(ghLog, "needs-human") {
+		t.Fatalf("an under-cap stall must not need a human, gh log:\n%s", ghLog)
+	}
+	if strings.Contains(ghLog, "WIP snapshot") {
+		t.Fatalf("a clean slot has no WIP salvage, gh log:\n%s", ghLog)
+	}
+	// The worktree is gone either way: the stall costs a worktree and
+	// the requeue must not skip its removal.
+	gitLog, err := envLog(t, "GIT_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(gitLog, "worktree remove"); n != 1 {
+		t.Fatalf("want the stalled slot's worktree removed, git log:\n%s", gitLog)
+	}
+}
+
+func TestRunStallBlocksWhenOverCap(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	t.Setenv("STUB_OPENCODE_ECHO", `{"type":"mystery"}`)
+	t.Setenv("STUB_OPENCODE_SLEEP", "3")
+	e := stallE2EEnv(t, pathDir)
+	e.StallMaxAttempts = "1"
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !containsFragment(out, "queue: issue #42 failed: stalled: no session-log activity for 1s (provider transport suspected) — stall attempt 1") {
+		t.Fatalf("want the stall verdict line, got:\n%s", out)
+	}
+	if strings.Contains(out, "stalls under the cap") {
+		t.Fatalf("a maxed-out stall budget must not requeue, got:\n%s", out)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ghLog, "issue edit 42") || !strings.Contains(ghLog, "--add-label needs-human") {
+		t.Fatalf("want issue #42 blocked, gh log:\n%s", ghLog)
+	}
+	if !strings.Contains(ghLog, "Queue drainer: blocked — ") || !strings.Contains(ghLog, "stalled: no session-log activity for 1s (provider transport suspected) — see ") {
+		t.Fatalf("want the block comment with the stall named, gh log:\n%s", ghLog)
+	}
+}
+
+func TestRunStallUntrackableBlocks(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	t.Setenv("STUB_OPENCODE_ECHO", `{"type":"mystery"}`)
+	t.Setenv("STUB_OPENCODE_SLEEP", "3")
+	e := stallE2EEnv(t, pathDir)
+	// The state file cannot be written (its parent is a regular file):
+	// fail-closed — an untrackable stall still must not requeue forever.
+	base := filepath.Dir(pathDir)
+	blocker := filepath.Join(base, "blocker")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.ConflictsStateFile = filepath.Join(blocker, "conflicts-state.json")
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !containsFragment(out, "WARNING could not record the stall attempt — fail-closed to needs-human") {
+		t.Fatalf("want the fail-closed warning, got:\n%s", out)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ghLog, "--add-label needs-human") {
+		t.Fatalf("want issue #42 blocked, gh log:\n%s", ghLog)
+	}
+}
+
+func TestRunStallGraceResets(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	t.Setenv("STUB_OPENCODE_ECHO", `{"type":"mystery"}`)
+	t.Setenv("STUB_OPENCODE_SLEEP", "3")
+	e := stallE2EEnv(t, pathDir)
+	if _, err := Run(e); err != nil {
+		t.Fatalf("stall pass: %v", err)
+	}
+	if state := readStallState(t, e.ConflictsStateFile); !strings.Contains(state, `"stall:42": "1"`) {
+		t.Fatalf("want the stall attempt recorded, state:\n%s", state)
+	}
+	// The stall requeue returned issue #42 to agent-ready, so a fresh
+	// session may claim it again: empty the stub's claimed file to open
+	// pass two (nothing else re-arms the dedup between Run calls).
+	claimed := filepath.Join(data, "claimed")
+	if err := os.WriteFile(claimed, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A non-stall ending — the fake session now completes — must return
+	// the issue's full stall grace: the next limp-mode series starts
+	// from zero.
+	t.Setenv("STUB_OPENCODE_SLEEP", "")
+	t.Setenv("STUB_OPENCODE_RC", "0")
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("second pass: %v\n%s", err, out)
+	}
+	if !containsFragment(out, "queue: issue #42 done: "+drainPRURL) {
+		t.Fatalf("want the second pass to finish the issue, got:\n%s", out)
+	}
+	state := readStallState(t, e.ConflictsStateFile)
+	if strings.Contains(state, `"stall:42"`) {
+		t.Fatalf("a non-stall ending must drop the stall count, state:\n%s", state)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ghLog, "Queue drainer: done — "+drainPRURL) {
+		t.Fatalf("want the pass-two done comment, gh log:\n%s", ghLog)
 	}
 }
 

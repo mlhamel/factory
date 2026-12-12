@@ -91,6 +91,9 @@ func pass(e *queue.Env, repo string, say func(string)) error {
 		return err
 	}
 	if rc != 0 {
+		if rc == queue.SessionStalledRC {
+			return queue.Dief("digest session %s — see %s; re-run factory triage issues to retry", queue.StallVerdict(e), logFile)
+		}
 		return queue.Dief("digest session exited %d — see %s; re-run factory triage issues to retry", rc, logFile)
 	}
 	return triagePublish(e, repo, digest, work, pile, say)
