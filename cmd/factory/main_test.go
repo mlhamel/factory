@@ -472,6 +472,7 @@ func TestRunSetupToolingRepoRequiresValue(t *testing.T) {
 
 const runSetupGhStubBody = `if [ "$1" = "--version" ]; then echo "gh version 2.106.0"; exit 0; fi
 if [ "$1 $2" = "repo view" ]; then printf '{"nameWithOwner":"x/y"}\n'; exit 0; fi
+if [ "$2" = "repos/x/y/installation" ]; then echo '{"id":831,"app_slug":"x-app"}'; exit 0; fi
 if [ "$1 $2" = "label list" ]; then echo '[]'; exit 0; fi
 if [ "$1 $2" = "label create" ]; then exit 0; fi
 exit 1
@@ -496,6 +497,7 @@ func TestRunSetupNoInstallRunsExit0(t *testing.T) {
 	}
 	for _, frag := range []string{
 		"queue: setup for x/y",
+		"app: installed on x/y (installation 831, app x-app)",
 		"template: created .github/ISSUE_TEMPLATE/agent-task.md",
 		"units: skipped (--no-install)",
 	} {

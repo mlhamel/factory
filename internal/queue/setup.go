@@ -88,6 +88,11 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 		return "", "", fmt.Errorf("cannot reach %s with the GitHub App token — check the installation for this repo (%v)", repo, err)
 	}
 
+	// #744: report-only credential preflight — two findings that never
+	// abort the run: the GitHub App installation on this repo and the
+	// App private key at the path the token helper reads.
+	appLine, keyLine := credentialPreflight(e, repo)
+
 	labelLine, err := createMissingLabels(e, repo)
 	if err != nil {
 		return "", "", err
@@ -113,6 +118,8 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 
 	out := &strings.Builder{}
 	fmt.Fprintf(out, "queue: setup for %s\n", repo)
+	fmt.Fprintln(out, appLine)
+	fmt.Fprintln(out, keyLine)
 	if e.Verbose {
 		fmt.Fprint(out, e.VerboseTargets())
 	}
@@ -134,6 +141,86 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 	}
 	out.WriteString(installOut)
 	return out.String(), installHint, nil
+}
+
+// credentialPreflight reports the state of the two GitHub App
+// credentials so a missing installation or a mis-permissioned key
+// surfaces during setup (as an action item with the exact fix) instead
+// of later as a confusing drainer failure (#744). Report-only by
+// design: neither check aborts setup or changes any step, and the key
+// file is only stat'd — its bytes are never read, created, copied, or
+// printed.
+func credentialPreflight(e *Env, repo string) (app, key string) {
+	return appInstallationLine(e, repo), appKeyLine()
+}
+
+// appInstallationLine asks GitHub whether the App is installed on the
+// repo (GET /repos/{owner}/{repo}/installation). A 404 means "not
+// installed" and reports the installation URL derived from the
+// configured bot login; any other failure is reported inline because
+// the drainer works as long as the token itself is valid.
+func appInstallationLine(e *Env, repo string) string {
+	body, err := GhApp(e, "api", "repos/"+repo+"/installation")
+	if err != nil {
+		if strings.Contains(err.Error(), "404") { // gh prints "404 Not Found"
+			return fmt.Sprintf("app: not installed on %s — open %s and install the App for this repo", repo, appInstallURL(e))
+		}
+		return fmt.Sprintf("app: installation unknown for %s (%s)", repo, strings.ReplaceAll(err.Error(), "\n", " "))
+	}
+	var installed struct {
+		ID      int64  `json:"id"`
+		AppSlug string `json:"app_slug"`
+	}
+	if jsonErr := json.Unmarshal([]byte(strings.TrimSpace(body)), &installed); jsonErr != nil || installed.ID == 0 {
+		return fmt.Sprintf("app: installation unknown for %s — unexpected gh output %q", repo, strings.TrimSpace(body))
+	}
+	if installed.AppSlug == "" {
+		return fmt.Sprintf("app: installed on %s (installation %d)", repo, installed.ID)
+	}
+	return fmt.Sprintf("app: installed on %s (installation %d, app %s)", repo, installed.ID, installed.AppSlug)
+}
+
+// appInstallURL names the App's installation page from the configured
+// bot login (QUEUE_BOT_USER, defaultBotUser): stripping the bot
+// suffix gives the app slug, so the URL follows from configuration —
+// never a guessed address.
+func appInstallURL(e *Env) string {
+	slug := strings.TrimSuffix(e.BotUser, "[bot]")
+	if slug == "" {
+		slug = strings.TrimSuffix(defaultBotUser, "[bot]")
+	}
+	return "https://github.com/apps/" + slug + "/installations/new"
+}
+
+// appKeyLine reports the state of the App private key where the token
+// helper reads it: present (mode 600), absent, the wrong mode, or not
+// a regular file.
+func appKeyLine() string {
+	path := appKeyPath()
+	fi, err := os.Stat(path) // stat only — never open the key
+	if err != nil {
+		return fmt.Sprintf("key: absent at %s — put the GitHub App private key there (mode 600), see docs/github-app-opencode.md", path)
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Sprintf("key: not a regular file at %s — put the GitHub App private key there instead (mode 600)", path)
+	}
+	if perm := fi.Mode().Perm(); perm != 0o600 {
+		return fmt.Sprintf("key: mode %o at %s — the key file must be visible only to the owner: chmod 600 %s", perm, path, path)
+	}
+	return fmt.Sprintf("key: present at %s (mode 600)", path)
+}
+
+// appKeyPath mirrors the token helper's key lookup (gh-app-token):
+// GITHUB_APP_KEY_FILE wins, then the container key path, then the
+// user config path.
+func appKeyPath() string {
+	if v := os.Getenv("GITHUB_APP_KEY_FILE"); v != "" {
+		return v
+	}
+	if _, err := os.Stat("/run/openhands-github-app.pem"); err == nil {
+		return "/run/openhands-github-app.pem"
+	}
+	return filepath.Join(Home(), ".config", "openhands", "github-app.pem")
 }
 
 // createMissingLabels lists the repo's labels once and creates only

@@ -369,13 +369,18 @@ func botUserMatches(login, botUser string) bool {
 	return normalizeLogin(login) == normalizeLogin(botUser)
 }
 
+// defaultBotUser is the queue's GitHub App bot login when QUEUE_BOT_USER
+// is unset; GitHub names an app's bot account <app-slug>[bot], so the
+// app slug is recoverable from the login itself.
+const defaultBotUser = "mlhamel-factory-agent[bot]"
+
 func newEnv(repo, repoDir string) *Env {
 	home := Home()
 	root, slug := newStateRoot(repo, repoDir)
 	logDir := pathMaybeHome(os.Getenv("QUEUE_LOG_DIR"), filepath.Join(root, "logs"))
 	botUser := os.Getenv("QUEUE_BOT_USER")
 	if botUser == "" {
-		botUser = "mlhamel-factory-agent[bot]"
+		botUser = defaultBotUser
 	}
 	e := &Env{
 		Repo:                repo,

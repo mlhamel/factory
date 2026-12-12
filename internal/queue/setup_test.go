@@ -26,6 +26,25 @@ if [ "$1 $2" = "label create" ]; then
   if [ -n "$GH_LABEL_LOG" ]; then printf '%s\n' "$*" >> "$GH_LABEL_LOG"; fi
   exit 0
 fi
+if [ "$1" = "api" ]; then
+  case "$2" in
+  */installation)
+    rc="${GH_STUB_INSTALLATION_RC:-0}"
+    if [ "$rc" = "404" ]; then
+      echo "gh api: GET $2: 404 Not Found" >&2
+      exit 1
+    fi
+    if [ "$rc" != "0" ]; then
+      echo "gh api: GET $2: simulated api failure" >&2
+      exit "$rc"
+    fi
+    body='{"id":831,"app_slug":"mlhamel-factory-agent"}'
+    if [ -n "$GH_STUB_INSTALLATION" ]; then body="$GH_STUB_INSTALLATION"; fi
+    printf '%s\n' "$body"
+    exit 0
+    ;;
+  esac
+fi
 echo "gh stub: unexpected args: $*" >&2
 exit 1
 `
@@ -125,6 +144,183 @@ func TestSetupFreshInstallFull(t *testing.T) {
 	if !strings.Contains(sysBody, "--user daemon-reload") ||
 		!strings.Contains(sysBody, "--user enable --now opencode-queue@mlhamel--second-velocity.timer") {
 		t.Fatalf("systemctl log:\n%s", sysBody)
+	}
+}
+
+// #744 credential preflight — both report lines land right after the
+// `queue: setup for` header and never abort the run. The helpers
+// resolve the key path exactly like the token helper (GITHUB_APP_KEY_FILE,
+// then the container path, then ~/.config/openhands) and derive the
+// install URL from the configured bot login, so each test pins
+// GITHUB_APP_KEY_FILE and e.BotUser to keep the report deterministic.
+
+func TestSetupReportsAppInstalled(t *testing.T) {
+	e, bin, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
+	writeLabelList(t, listFile)
+	stubBin(t, bin, "loginctl", "echo Linger=no")
+
+	out, _, err := Setup(e, SetupOptions{NoInstall: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "app: installed on mlhamel/second-velocity (installation 831, app mlhamel-factory-agent)"
+	if !strings.Contains(out, want) {
+		t.Fatalf("stdout missing %q:\n%s", want, out)
+	}
+}
+
+func TestSetupReportsAppNotInstalledWithInstallURL(t *testing.T) {
+	e, bin, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
+	writeLabelList(t, listFile)
+	stubBin(t, bin, "loginctl", "echo Linger=no")
+	t.Setenv("GH_STUB_INSTALLATION_RC", "404")
+	e.BotUser = "acme-cicd[bot]"
+
+	out, _, err := Setup(e, SetupOptions{NoInstall: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "app: not installed on mlhamel/second-velocity — open https://github.com/apps/acme-cicd/installations/new and install the App for this repo"
+	if !strings.Contains(out, want) {
+		t.Fatalf("stdout missing %q:\n%s", want, out)
+	}
+	if !strings.Contains(out, "template: created") {
+		t.Fatalf("setup did not continue past the missing App:\n%s", out)
+	}
+}
+
+func TestSetupAppInstallURLFollowsDefaultBot(t *testing.T) {
+	e, bin, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
+	writeLabelList(t, listFile)
+	stubBin(t, bin, "loginctl", "echo Linger=no")
+	t.Setenv("GH_STUB_INSTALLATION_RC", "404")
+
+	out, _, err := Setup(e, SetupOptions{NoInstall: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "app: not installed on mlhamel/second-velocity — open https://github.com/apps/mlhamel-factory-agent/installations/new and install the App for this repo"
+	if !strings.Contains(out, want) {
+		t.Fatalf("stdout missing %q:\n%s", want, out)
+	}
+}
+
+func TestSetupReportsAppInstallationUnknown(t *testing.T) {
+	e, bin, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
+	writeLabelList(t, listFile)
+	stubBin(t, bin, "loginctl", "echo Linger=no")
+	t.Setenv("GH_STUB_INSTALLATION_RC", "7")
+
+	out, _, err := Setup(e, SetupOptions{NoInstall: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "app: installation unknown for mlhamel/second-velocity (") {
+		t.Fatalf("stdout missing installation-unknown line:\n%s", out)
+	}
+	if !strings.Contains(out, "template: created") {
+		t.Fatalf("setup did not continue past the unknown installation:\n%s", out)
+	}
+}
+
+func TestSetupReportsKeyPresentAtMode600(t *testing.T) {
+	e, bin, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
+	writeLabelList(t, listFile)
+	stubBin(t, bin, "loginctl", "echo Linger=no")
+	key := filepath.Join(t.TempDir(), "github-app.pem")
+	if err := os.WriteFile(key, []byte("TOPSECRET-744-KEY"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GITHUB_APP_KEY_FILE", key)
+
+	out, _, err := Setup(e, SetupOptions{NoInstall: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "key: present at " + key + " (mode 600)"
+	if !strings.Contains(out, want) {
+		t.Fatalf("stdout missing %q:\n%s", want, out)
+	}
+	if strings.Contains(out, "TOPSECRET-744-KEY") {
+		t.Fatalf("key bytes leaked into the report:\n%s", out)
+	}
+}
+
+func TestSetupReportsKeyAbsent(t *testing.T) {
+	e, bin, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
+	writeLabelList(t, listFile)
+	stubBin(t, bin, "loginctl", "echo Linger=no")
+	key := filepath.Join(t.TempDir(), "github-app.pem")
+	t.Setenv("GITHUB_APP_KEY_FILE", key)
+
+	out, _, err := Setup(e, SetupOptions{NoInstall: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "key: absent at " + key + " — put the GitHub App private key there (mode 600), see docs/github-app-opencode.md"
+	if !strings.Contains(out, want) {
+		t.Fatalf("stdout missing %q:\n%s", want, out)
+	}
+}
+
+func TestSetupReportsKeyModeNot600(t *testing.T) {
+	e, bin, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
+	writeLabelList(t, listFile)
+	stubBin(t, bin, "loginctl", "echo Linger=no")
+	key := filepath.Join(t.TempDir(), "github-app.pem")
+	if err := os.WriteFile(key, []byte("key"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GITHUB_APP_KEY_FILE", key)
+
+	out, _, err := Setup(e, SetupOptions{NoInstall: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "key: mode 644 at " + key + " — the key file must be visible only to the owner: chmod 600 " + key
+	if !strings.Contains(out, want) {
+		t.Fatalf("stdout missing %q:\n%s", want, out)
+	}
+}
+
+func TestSetupReportsKeyNotRegularFile(t *testing.T) {
+	e, bin, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
+	writeLabelList(t, listFile)
+	stubBin(t, bin, "loginctl", "echo Linger=no")
+	key := filepath.Join(t.TempDir(), "github-app.pem")
+	// a directory with perm 600 would read as "present" without the
+	// regular-file guard — the discriminating case for the guard
+	if err := os.Mkdir(key, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GITHUB_APP_KEY_FILE", key)
+
+	out, _, err := Setup(e, SetupOptions{NoInstall: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "key: not a regular file at " + key + " — put the GitHub App private key there instead (mode 600)"
+	if !strings.Contains(out, want) {
+		t.Fatalf("stdout missing %q:\n%s", want, out)
+	}
+	if !strings.Contains(out, "template: created") {
+		t.Fatalf("setup did not continue past the bad key path:\n%s", out)
+	}
+}
+
+func TestSetupReportsAppInstalledOverrideBody(t *testing.T) {
+	e, bin, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
+	writeLabelList(t, listFile)
+	stubBin(t, bin, "loginctl", "echo Linger=no")
+	t.Setenv("GH_STUB_INSTALLATION", `{"id":999,"app_slug":"other-app"}`)
+
+	out, _, err := Setup(e, SetupOptions{NoInstall: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "app: installed on mlhamel/second-velocity (installation 999, app other-app)"
+	if !strings.Contains(out, want) {
+		t.Fatalf("stdout missing %q:\n%s", want, out)
 	}
 }
 
