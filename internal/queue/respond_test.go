@@ -1092,6 +1092,74 @@ func TestRespondStatusRunning(t *testing.T) {
 	}
 }
 
+// #726: the respond page warns when the shared env file's stamp
+// drifted from the binary on disk, and heals with a respond
+// re-install.
+func TestRespondStatusBinaryDriftWarns(t *testing.T) {
+	bin := stubPath(t)
+	stubGh(t, bin)
+	stubToken(t, bin)
+	stubBin(t, bin, "systemctl", systemctlStubBody)
+	t.Setenv("SYSTEMCTL_ACTIVE", "active")
+	e := &Env{
+		Repo:     "mlhamel/factory",
+		Slug:     "mlhamel--factory",
+		LogDir:   t.TempDir(),
+		TokenBin: filepath.Join(bin, "gh-app-token"),
+		UnitDir:  t.TempDir(),
+	}
+	fakeBin := filepath.Join(t.TempDir(), "factory")
+	if err := os.WriteFile(fakeBin, []byte("old binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stampedEnvFixture(t, e, fakeBin)
+	if err := os.WriteFile(fakeBin, []byte("old binary, upgraded"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(e.UnitDir, instanceRespondServiceName(e)), []byte("[Unit]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, code := RespondStatus(e)
+	want := "queue respond: service active\n" +
+		"queue: binary drift — " + instanceRespondServiceName(e) + " rendered by an older factory binary — heal: factory respond install\n" +
+		respondRunningLine + "\n"
+	if out != want {
+		t.Fatalf("output mismatch:\nwant: %q\ngot:  %q", want, out)
+	}
+	if code != 0 {
+		t.Fatalf("exit code: want 0, got %d", code)
+	}
+}
+
+func TestRespondStatusQuietWhenStampMatches(t *testing.T) {
+	bin := stubPath(t)
+	stubGh(t, bin)
+	stubToken(t, bin)
+	stubBin(t, bin, "systemctl", systemctlStubBody)
+	t.Setenv("SYSTEMCTL_ACTIVE", "active")
+	e := &Env{
+		Repo:     "mlhamel/factory",
+		Slug:     "mlhamel--factory",
+		LogDir:   t.TempDir(),
+		TokenBin: filepath.Join(bin, "gh-app-token"),
+		UnitDir:  t.TempDir(),
+	}
+	// The stamp is taken from the binary as it stands — nothing edits
+	// it afterwards, so the check must stay quiet.
+	stampedEnvFixture(t, e, formerBinary(t))
+	if err := os.WriteFile(filepath.Join(e.UnitDir, instanceRespondServiceName(e)), []byte("[Unit]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, code := RespondStatus(e)
+	want := "queue respond: service active\n" + respondRunningLine + "\n"
+	if out != want {
+		t.Fatalf("output mismatch:\nwant: %q\ngot:  %q", want, out)
+	}
+	if code != 0 {
+		t.Fatalf("exit code: want 0, got %d", code)
+	}
+}
+
 func TestRespondUninstallKeepsDrainer(t *testing.T) {
 	bin := stubPath(t)
 	stubGh(t, bin)

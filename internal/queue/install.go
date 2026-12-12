@@ -129,7 +129,23 @@ func sandboxInstallPreflight(sandbox string) error {
 		effective, strings.Join(runtimes, ", "))
 }
 
-func writeEnvFile(e *Env, path, repo, repoDir string) error {
+// envBinStampKey carries the identity of the binary that rendered the
+// env file (#726): after an upgrade the installed units keep executing
+// the file their ExecStart names while the env file still encodes the
+// old binary's assumptions. Status compares this stamp against the
+// file on disk and warns — it never repairs; the heal is the
+// re-install command the warning names.
+const envBinStampKey = "FACTORY_BIN_STAMP"
+
+// formatBinaryStamp renders the stamp as `path inode size mtime-sec
+// mtime-nsec`: the four numbers trail the path so a path containing
+// spaces survives the env-file round trip — the reader cuts the
+// numbers from the right and keeps the rest.
+func formatBinaryStamp(s binaryStamp) string {
+	return fmt.Sprintf("%s %d %d %d %d", s.path, s.inode, s.size, s.mtime.Sec, s.mtime.Nsec)
+}
+
+func writeEnvFile(e *Env, path, repo, repoDir, self string) error {
 	env, set := os.LookupEnv("QUEUE_SANDBOX")
 	env = strings.TrimSpace(env)
 	// #699: an unset QUEUE_SANDBOX adopts gvisor as the install-time
@@ -161,6 +177,14 @@ func writeEnvFile(e *Env, path, repo, repoDir string) error {
 		}
 		if value := strings.TrimSpace(os.Getenv(key)); value != "" {
 			lines = append(lines, key+"="+value)
+		}
+	}
+	// #726: stamp the rendering binary, best-effort — a failed stat
+	// still renders the env file, just unstamped, and the status-side
+	// drift check stays quiet on a file without a stamp.
+	if self != "" {
+		if stamp, err := stampFile(self); err == nil {
+			lines = append(lines, envBinStampKey+"="+formatBinaryStamp(stamp))
 		}
 	}
 	return os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
@@ -261,7 +285,7 @@ func Install(e *Env) (string, string, error) {
 			return "", "", err
 		}
 	}
-	if err := writeEnvFile(e, filepath.Join(e.UnitDir, instanceEnvName(e)), repo, root); err != nil {
+	if err := writeEnvFile(e, filepath.Join(e.UnitDir, instanceEnvName(e)), repo, root, self); err != nil {
 		return "", "", err
 	}
 	timer := instanceTimerName(e)
@@ -457,7 +481,7 @@ func RespondInstall(e *Env) (string, string, error) {
 	if err := renderUnit(data, root, self, e.Root, filepath.Join(e.UnitDir, instanceRespondServiceName(e))); err != nil {
 		return "", "", err
 	}
-	if err := writeEnvFile(e, filepath.Join(e.UnitDir, instanceEnvName(e)), repo, root); err != nil {
+	if err := writeEnvFile(e, filepath.Join(e.UnitDir, instanceEnvName(e)), repo, root, self); err != nil {
 		return "", "", err
 	}
 	if err := exec.Command("systemctl", "--user", "daemon-reload").Run(); err != nil {
