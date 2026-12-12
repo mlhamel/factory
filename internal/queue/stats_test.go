@@ -73,6 +73,27 @@ func statsKeyOf(group, stamp string) string {
 	return statsPeriodKey(group, t)
 }
 
+// trendStampAgo stamps a moment weeksAgo weeks back, measured from the
+// current week's Monday: weeks ago land mid-week (Thursday, local) so
+// the entry always buckets into that week's trend cell whatever weekday
+// the test runs on; 0 stays inside [Monday, now) — normally 30min ago.
+func trendStampAgo(weeksAgo int) string {
+	now := time.Now().Local()
+	mon := now.AddDate(0, 0, -(int(now.Weekday())+6)%7)
+	if weeksAgo <= 0 {
+		t := now.Add(-30 * time.Minute)
+		if t.Before(mon) {
+			t = mon.Add(now.Sub(mon) / 2)
+		}
+		return t.Format(time.RFC3339)
+	}
+	return mon.AddDate(0, 0, 3-7*weeksAgo).Format(time.RFC3339)
+}
+
+func trendStampFixed(weeksAgo int) string {
+	return time.Date(2026, 11, 30, 23, 59, 59, 0, time.Local).AddDate(0, 0, -7*weeksAgo).Format(time.RFC3339)
+}
+
 func TestStatsUnknownArgDiesWithUsage(t *testing.T) {
 	e := &Env{}
 	for _, args := range [][]string{{"bogus"}, {"--json=yes"}, {"--by"}} {
@@ -190,8 +211,9 @@ func TestStatsTableMetrics(t *testing.T) {
 	if !strings.Contains(out, "tokens known for 4 of 4 session(s)") {
 		t.Fatalf("coverage foot:\n%s", out)
 	}
-	// repo groupings draw no charts.
-	if strings.Contains(out, "sessions  ") {
+	// repo groupings draw no charts (the trend curve is fine — the
+	// charts' success row carries the (%pr of pass) legend).
+	if strings.Contains(out, "(%pr of pass)") {
 		t.Fatalf("repo grouping must not draw charts:\n%s", out)
 	}
 }
@@ -270,7 +292,8 @@ func TestStatsByDimsAndFilters(t *testing.T) {
 		!strings.Contains(out, "<unknown>") {
 		t.Fatalf("--by model rows:\n%s", out)
 	}
-	if strings.Contains(out, "sessions  ") {
+	// --by model draws no charts either (charts-only success legend).
+	if strings.Contains(out, "(%pr of pass)") {
 		t.Fatalf("--by model must not draw charts:\n%s", out)
 	}
 	iUnknown := strings.Index(out, "<unknown>")
@@ -422,6 +445,209 @@ func TestStatsJSONGroups(t *testing.T) {
 	}
 	if doc.TokKnown == nil || doc.TokKnown.Known != 1 {
 		t.Fatalf("tokens_known coverage: %+v", doc.TokKnown)
+	}
+}
+
+type trendWeek struct {
+	Week     string `json:"week"`
+	Sessions *int64 `json:"sessions"`
+	Passes   *int64 `json:"pass_sessions"`
+	PRs      *int64 `json:"pr"`
+	Tokens   struct {
+		Total *int64 `json:"total"`
+		Known int    `json:"known"`
+	} `json:"tokens"`
+}
+
+type trendJSON struct {
+	Weeks    []trendWeek `json:"weeks"`
+	Baseline []trendWeek `json:"baseline"`
+	Delta    struct {
+		Sessions *float64 `json:"sessions"`
+		Tokens   *float64 `json:"tokens"`
+		Success  *float64 `json:"success"`
+	} `json:"delta"`
+}
+
+func trendJSONOf(t *testing.T, out string) *trendJSON {
+	t.Helper()
+	var wrap struct {
+		Trend *trendJSON `json:"trend"`
+	}
+	if err := json.Unmarshal([]byte(out), &wrap); err != nil {
+		t.Fatalf("json: %v\n%s", err, out)
+	}
+	if wrap.Trend == nil {
+		t.Fatalf("trend absent from output\n%s", out)
+	}
+	return wrap.Trend
+}
+
+func trendFixtureLines() []string {
+	lines := []string{
+		statsLine(trendStampFixed(15), "factory", "", "pass", "glm", "pr", 800, 200, nil),
+		statsLine(trendStampFixed(14), "factory", "", "pass", "glm", "op", nil, nil, nil),
+		statsLine(trendStampFixed(13), "factory", "", "pass", "glm", "pr", nil, nil, nil),
+		statsLine(trendStampFixed(12), "factory", "", "pass", "glm", "op", nil, nil, nil),
+	}
+	toks := []int{500, 1000, 1500, 2000, 2500, 3000, 4000, 4000}
+	prs := []int{0, 0, 1, 1, 1, 2, 2, 2}
+	for i := 0; i < 8; i++ {
+		for j := 0; j <= i; j++ {
+			tokIn, tokOut := any(nil), any(nil)
+			if j == 0 {
+				tokIn, tokOut = toks[i]/2, toks[i]-toks[i]/2
+			}
+			outcome := "op"
+			if j < prs[i] {
+				outcome = "pr"
+			}
+			lines = append(lines, statsLine(trendStampFixed(7-i), "factory", "", "pass", "glm", outcome, tokIn, tokOut, nil))
+		}
+	}
+	return lines
+}
+
+func TestStatsChartsTrend(t *testing.T) {
+	e := statsEnv(t)
+	args := []string{"--since", "2026-08-01", "--until", "2026-12-02", "--by", "day"}
+	statsWriteRoot(t, e, trendFixtureLines()...)
+	main, err := Stats(e, args, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(main, "\x1b[") {
+		t.Fatalf("palette leaked into trend rows:\n%s", main)
+	}
+	for _, want := range []string{
+		"\nlast 8 weeks  (Δ vs prior 8 weeks)\n",
+		"sessions  ▂▂▂▂▁▁▁▁▂▃▄▅▆▇██  (peak 8)  +800%\n",
+		"tokens    ▃▁▁▁▁▁▁▁▂▃▄▅▆▇██  +1750%\n",
+		"success   ████████▁████████▁····▁▁███████████████  -50%\n",
+	} {
+		if !strings.Contains(main, want) {
+			t.Fatalf("trend rows missing %q in:\n%s", want, main)
+		}
+	}
+	statsWriteRoot(t, e,
+		statsLine(trendStampFixed(10), "factory", "", "pass", "glm", "pr", nil, nil, nil),
+		statsLine(trendStampFixed(0), "factory", "", "pass", "glm", "pr", nil, nil, nil),
+	)
+	mini, err := Stats(e, args, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(mini, "\x1b[") {
+		t.Fatalf("palette leaked into trend rows:\n%s", mini)
+	}
+	for _, want := range []string{
+		"sessions  ·····█▁▁▁▁▁▁▁▁▁█  (peak 1)  +0%\n",
+		"tokens    ·····▁▁▁▁▁▁▁▁▁▁▁  +0%\n",
+		"success   ·····████████·········████████  +0%\n",
+	} {
+		if !strings.Contains(mini, want) {
+			t.Fatalf("trend rows missing %q in:\n%s", want, mini)
+		}
+	}
+	statsWriteRoot(t, e, statsLine(trendStampFixed(0), "factory", "", "pass", "glm", "pr", nil, nil, nil))
+	only, err := Stats(e, args, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"sessions  ···············█  (peak 1)  n/a\n",
+		"tokens    ···············▁  n/a\n",
+		"success   ···············████████  n/a\n",
+	} {
+		if !strings.Contains(only, want) {
+			t.Fatalf("trend rows missing %q in:\n%s", want, only)
+		}
+	}
+}
+
+func TestStatsJSONTrend(t *testing.T) {
+	e := statsEnv(t)
+	args := []string{"--json", "--since", "2026-08-01", "--until", "2026-12-02", "--by", "repo"}
+	statsWriteRoot(t, e, trendFixtureLines()...)
+	out, err := Stats(e, args, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := trendJSONOf(t, out)
+	if len(doc.Weeks) != 8 || len(doc.Baseline) != 8 {
+		t.Fatalf("trend weeks %d baseline %d", len(doc.Weeks), len(doc.Baseline))
+	}
+	if doc.Weeks[0].Week != "2026-10-12" || doc.Weeks[7].Week != "2026-11-30" ||
+		doc.Baseline[0].Week != "2026-08-17" || doc.Baseline[7].Week != "2026-10-05" {
+		t.Fatalf("week stamps: %q %q %q %q",
+			doc.Baseline[0].Week, doc.Baseline[7].Week, doc.Weeks[0].Week, doc.Weeks[7].Week)
+	}
+	bSess := []int64{1, 1, 1, 1, 0, 0, 0, 0}
+	bPrs := []int64{1, 0, 1, 0, 0, 0, 0, 0}
+	for i, w := range doc.Baseline {
+		if w.Sessions == nil || *w.Sessions != bSess[i] || w.Passes == nil || *w.Passes != bSess[i] || w.PRs == nil || *w.PRs != bPrs[i] {
+			t.Fatalf("baseline %d: %+v", i, w)
+		}
+		if i == 0 {
+			if w.Tokens.Known != 1 || w.Tokens.Total == nil || *w.Tokens.Total != 1000 {
+				t.Fatalf("baseline 0 tokens: %+v", w.Tokens)
+			}
+		} else if w.Tokens.Known != 0 || w.Tokens.Total != nil {
+			t.Fatalf("baseline %d tokens: %+v", i, w.Tokens)
+		}
+	}
+	wToks := []int64{500, 1000, 1500, 2000, 2500, 3000, 4000, 4000}
+	wPrs := []int64{0, 0, 1, 1, 1, 2, 2, 2}
+	for i, w := range doc.Weeks {
+		want := int64(i + 1)
+		if w.Sessions == nil || *w.Sessions != want || w.Passes == nil || *w.Passes != want || w.PRs == nil || *w.PRs != wPrs[i] {
+			t.Fatalf("week %d: %+v", i, w)
+		}
+		if w.Tokens.Known != 1 || w.Tokens.Total == nil || *w.Tokens.Total != wToks[i] {
+			t.Fatalf("week %d tokens: %+v", i, w.Tokens)
+		}
+	}
+	if doc.Delta.Sessions == nil || *doc.Delta.Sessions != 800.0 ||
+		doc.Delta.Tokens == nil || *doc.Delta.Tokens != 1750.0 ||
+		doc.Delta.Success == nil || *doc.Delta.Success != -50.0 {
+		t.Fatalf("delta: %+v", doc.Delta)
+	}
+	statsWriteRoot(t, e,
+		statsLine(trendStampFixed(10), "factory", "", "pass", "glm", "pr", nil, nil, nil),
+		statsLine(trendStampFixed(0), "factory", "", "pass", "glm", "pr", nil, nil, nil),
+	)
+	miniOut, err := Stats(e, args, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mini := trendJSONOf(t, miniOut)
+	if mini.Delta.Sessions == nil || *mini.Delta.Sessions != 0.0 || mini.Delta.Tokens != nil ||
+		mini.Delta.Success == nil || *mini.Delta.Success != 0.0 {
+		t.Fatalf("mini delta: %+v", mini.Delta)
+	}
+	if mini.Weeks[7].Sessions == nil || *mini.Weeks[7].Sessions != 1 ||
+		mini.Weeks[7].PRs == nil || *mini.Weeks[7].PRs != 1 ||
+		mini.Weeks[0].Sessions == nil || *mini.Weeks[0].Sessions != 0 ||
+		mini.Weeks[0].Tokens.Known != 0 || mini.Weeks[0].Tokens.Total != nil {
+		t.Fatalf("mini weeks: %+v %+v", mini.Weeks[0], mini.Weeks[7])
+	}
+	statsWriteRoot(t, e, statsLine(trendStampFixed(0), "factory", "", "pass", "glm", "pr", nil, nil, nil))
+	onlyOut, err := Stats(e, args, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	only := trendJSONOf(t, onlyOut)
+	if only.Delta.Sessions != nil || only.Delta.Tokens != nil || only.Delta.Success != nil {
+		t.Fatalf("baseline-unmeasured delta: %+v", only.Delta)
+	}
+	if only.Baseline[0].Sessions != nil || only.Baseline[7].Sessions != nil {
+		t.Fatalf("unmeasured baseline should keep null counts: %+v %+v", only.Baseline[0], only.Baseline[7])
+	}
+	if only.Weeks[7].Sessions == nil || *only.Weeks[7].Sessions != 1 ||
+		only.Weeks[7].PRs == nil || *only.Weeks[7].PRs != 1 ||
+		only.Weeks[7].Tokens.Known != 0 || only.Weeks[7].Tokens.Total != nil ||
+		only.Weeks[7].Week != "2026-11-30" || only.Baseline[0].Week != "2026-08-17" {
+		t.Fatalf("only week: %+v baseline 0: %+v", only.Weeks[7], only.Baseline[0])
 	}
 }
 
