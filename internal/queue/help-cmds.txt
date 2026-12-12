@@ -565,8 +565,8 @@
 #   overrides)
 # env: QUEUE_MAX_PARALLEL, QUEUE_MODEL, QUEUE_SIGNALS,
 #   QUEUE_CONFLICT_MAX_ATTEMPTS, QUEUE_TIMEOUT_SECONDS,
-#   QUEUE_EGRESS_ALLOW_HOSTS, QUEUE_DOCKER_IMAGE — each overrides its
-#   file key
+#   QUEUE_EGRESS_ALLOW_HOSTS, QUEUE_DOCKER_IMAGE,
+#   QUEUE_TIMER_INTERVAL — each overrides its file key
 # example: factory config
 # @cmd:config-end
 
