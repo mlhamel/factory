@@ -623,7 +623,17 @@ and no extra indent. `key=value` extras stay single-line: they
 annotate the event's head line, so a multi-line `command` or job
 title collapses its line breaks to spaces, `err` carries the
 output's first line, and every extra value is capped at 100 runes;
-a multi-line raw value stays available through `--raw`.
+a multi-line raw value stays available through `--raw`. `factory
+show <N>` pipes its report tail through this same renderer: the
+newest session log's last 15 events (40 under `--verbose`), one
+entry per event — tool calls summarized to name and target, long
+event blocks trimmed to their first three lines plus a
+`… (+n more lines)` marker. A line the renderer cannot parse never
+lands in the report raw: JSON-shaped lines shorten to a
+`(unrendered JSON, n bytes)` placeholder, plain-text lines (a
+drainer failure reason) keep a trimmed one-line head, and
+`show <N> --raw` swaps the rendered tail for the original log
+lines.
 
 A failed or PR-less session that leaves uncommitted work in its slot
 gets a second artifact: name `WIP snapshot <YYYYMMDD-HHMMSS>` (same
@@ -950,6 +960,7 @@ factory logs 12         # tail -f the newest log of one issue
 factory logs 12 --raw   # the same stream, original JSON lines
 factory show 12         # one issue: labels, PR, log tail, timestamps
 factory show 12 --tree  # one issue's sub-issue tree: state, blockers
+factory show 12 --raw   # the report, the log tail as original lines
 ```
 
 `list` groups the issue board into the three drainer states —
@@ -958,7 +969,8 @@ factory show 12 --tree  # one issue's sub-issue tree: state, blockers
 and `needs-human` (❌, broken since the label was applied, falling back
 to the newest log's mtime). `show <N>` prints what the drainer knows
 about one issue: the current labels, the linked PR with its state, the
-newest log with its last 15 lines, and those same timestamps.
+newest log's tail rendered as its last 15 events, and those same
+timestamps.
 Timestamps render as UTC `YYYY-MM-DD HH:MM`; anything the drainer
 cannot determine prints `unknown`.
 
@@ -986,7 +998,8 @@ one, and `factory logs`/`show` gain the same estimate in the tailing
 header, `· ~40% (estimate) · <step> · updated 5m ago`.
 
 The log display paths share one colorizer. `logs` streams and `show`
-reprints its last 15 lines through the same rules. Rendering happens
+reprints its last 15 events through the same rules — `show --raw`
+keeps the original lines instead (§ above). Rendering happens
 first: the JSON lines the drainer's session producer writes for known
 events (`step_start`, `text`, `tool_use`, `step_finish`,
 `background_wait`, schema below) read as

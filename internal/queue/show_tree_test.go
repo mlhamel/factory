@@ -261,7 +261,7 @@ func TestShowTreeArgParsing(t *testing.T) {
 			if out != "" {
 				t.Fatalf("stdout: want empty, got %q", out)
 			}
-			if err == nil || err.Error() != "show: expected an issue number\nusage: factory show <issue-number> [--tree]" {
+			if err == nil || err.Error() != "show: expected an issue number\nusage: factory show <issue-number> [--tree] [--raw]" {
 				t.Fatalf("want ArgError \"show: expected an issue number\", got %v", err)
 			}
 		})
