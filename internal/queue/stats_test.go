@@ -1,0 +1,785 @@
+package queue
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mlhamel/factory/internal/theme"
+)
+
+// statsEnv builds a hermetic stats target: no QUEUE_COST_FILE override
+// and a private HOME so the all-repos scan (stateQueueBase) sees only
+// what the test writes, whatever the runner's real state dir holds.
+func statsEnv(t *testing.T) *Env {
+	t.Helper()
+	t.Setenv("QUEUE_COST_FILE", "")
+	t.Setenv("HOME", t.TempDir())
+	return &Env{Root: t.TempDir()}
+}
+
+func statsWriteLog(t *testing.T, path string, lines ...string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func statsWriteRoot(t *testing.T, e *Env, lines ...string) {
+	t.Helper()
+	statsWriteLog(t, filepath.Join(e.Root, "costs.jsonl"), lines...)
+}
+
+// statsLine renders one costs.jsonl record. issue carries the raw JSON
+// value ("714" a writer-style string, "714" a bare number, "" for a
+// session without one); empty repo/kind/model fields are omitted so a
+// line can exercise the blanks-gather-under-<unknown> paths.
+func statsLine(stamp, repo, issue, kind, model, outcome string, tokIn, tokOut, dur any) string {
+	var b strings.Builder
+	b.WriteString(fmt.Sprintf(`{"time":%q`, stamp))
+	if repo != "" {
+		b.WriteString(fmt.Sprintf(`,"repo":%q`, repo))
+	}
+	if issue != "" {
+		b.WriteString(`,"issue":` + issue)
+	}
+	if kind != "" {
+		b.WriteString(fmt.Sprintf(`,"kind":%q`, kind))
+	}
+	if model != "" {
+		b.WriteString(fmt.Sprintf(`,"model":%q`, model))
+	}
+	b.WriteString(fmt.Sprintf(`,"tokens_in":%s,"tokens_out":%s,"duration_s":%s,"outcome":%q}`,
+		rollupNum(tokIn), rollupNum(tokOut), rollupNum(dur), outcome))
+	return b.String()
+}
+
+// statsStampAgo makes an RFC3339 stamp now-hoursAgo hours old.
+func statsStampAgo(hoursAgo float64) string {
+	return time.Now().UTC().Add(-time.Duration(hoursAgo * float64(time.Hour))).Format(time.RFC3339)
+}
+
+// statsKeyOf computes the group key a stamp lands in, exactly the way
+// statsCollect does.
+func statsKeyOf(group, stamp string) string {
+	t, _ := rollupTime(stamp)
+	return statsPeriodKey(group, t)
+}
+
+func TestStatsUnknownArgDiesWithUsage(t *testing.T) {
+	e := &Env{}
+	for _, args := range [][]string{{"bogus"}, {"--json=yes"}, {"--by"}} {
+		out, err := Stats(e, args, true)
+		if out != "" || err == nil {
+			t.Fatalf("%v: want die, got out %q err %v", args, out, err)
+		}
+		if !strings.HasPrefix(err.Error(), "stats: ") ||
+			!strings.Contains(err.Error(), "usage: factory stats") {
+			t.Fatalf("%v: error missing usage:\n%q", args, err.Error())
+		}
+	}
+}
+
+func TestStatsQuietMissingLog(t *testing.T) {
+	e := statsEnv(t)
+	out, err := Stats(e, nil, true)
+	if err != nil {
+		t.Fatalf("missing file should not die: %v", err)
+	}
+	want := fmt.Sprintf("stats: no cost log at %s (window",
+		filepath.Join(e.Root, "costs.jsonl"))
+	if !strings.Contains(out, want) {
+		t.Fatalf("missing log output:\nwant fragment: %q\ngot:\n%s", want, out)
+	}
+}
+
+func TestStatsQuietEmptyLog(t *testing.T) {
+	e := statsEnv(t)
+	statsWriteRoot(t, e)
+	out, err := Stats(e, nil, true)
+	if err != nil {
+		t.Fatalf("empty log should not die: %v", err)
+	}
+	if !strings.Contains(out, "stats: no cost entries in") ||
+		!strings.Contains(out, "(0 line(s) read)") {
+		t.Fatalf("empty log output:\n%s", out)
+	}
+}
+
+func TestStatsQuietMissingScan(t *testing.T) {
+	e := statsEnv(t) // no scan dirs under HOME, no e.Root log either
+	out, err := Stats(e, nil, false)
+	if err != nil {
+		t.Fatalf("missing scan should not die: %v", err)
+	}
+	want := fmt.Sprintf("stats: no cost log under %s (window", stateQueueBase())
+	if !strings.Contains(out, want) {
+		t.Fatalf("missing scan output:\nwant fragment: %q\ngot:\n%s", want, out)
+	}
+}
+
+func TestStatsDefaultWeekWindow(t *testing.T) {
+	e := statsEnv(t)
+	stamps := []string{statsStampAgo(2), statsStampAgo(9 * 24), statsStampAgo(31 * 24)}
+	statsWriteRoot(t, e,
+		statsLine(stamps[0], "mlhamel/factory", "714", "pass", "stub/model", "pr", 100, 20, 60),
+		statsLine(stamps[1], "mlhamel/factory", "714", "pass", "stub/model", "pr", 100, 20, 60),
+		statsLine(stamps[2], "mlhamel/factory", "714", "pass", "stub/model", "pr", 100, 20, 60),
+	)
+	// explicit=false is exactly the default view: no --repo, no scan
+	// dirs → the e.Root fallback log.
+	out, err := Stats(e, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "factory stats · ") || !strings.Contains(out, " by week") {
+		t.Fatalf("default header:\n%s", out)
+	}
+	inKeys := []string{statsKeyOf("week", stamps[0]), statsKeyOf("week", stamps[1])}
+	outKey := statsKeyOf("week", stamps[2])
+	if inKeys[0] == inKeys[1] {
+		if strings.Count(out, "  "+inKeys[0]) != 1 {
+			t.Fatalf("expected one row for the shared week %q:\n%s", inKeys[0], out)
+		}
+	} else {
+		for _, k := range inKeys {
+			if !strings.Contains(out, k) {
+				t.Fatalf("missing week row %q:\n%s", k, out)
+			}
+		}
+	}
+	if strings.Contains(out, outKey) {
+		t.Fatalf("31d-old session leaked into the default window:\n%s", out)
+	}
+	if !strings.Contains(out, "3 line(s) read") ||
+		!strings.Contains(out, "tokens known for 2 of 2 session(s)") {
+		t.Fatalf("honesty foot:\n%s", out)
+	}
+}
+
+func TestStatsTableMetrics(t *testing.T) {
+	e := statsEnv(t)
+	durs := []int{60, 120, 600, 3000}
+	var lines []string
+	for _, d := range durs {
+		lines = append(lines, statsLine(
+			statsStampAgo(1), "mlhamel/factory", "714", "pass", "stub/model", "pr", 1000, 0, d))
+	}
+	statsWriteRoot(t, e, lines...)
+	out, err := Stats(e, []string{"--by", "repo"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// med of 4 = (120+600)/2 = 360s; p95 nearest-rank = 4th = 3000s.
+	// succ 4/4, nh 0/4, t/o 0/4; tokens known for all four.
+	for _, frag := range []string{
+		"mlhamel/factory     4     4     4   100%", "   0%", "      6m", "     50m",
+		"  4.0k(4)", "     0(4)", "  4.0k(4)",
+	} {
+		if !strings.Contains(out, frag) {
+			t.Fatalf("table missing %q:\n%s", frag, out)
+		}
+	}
+	if !strings.Contains(out, "tokens known for 4 of 4 session(s)") {
+		t.Fatalf("coverage foot:\n%s", out)
+	}
+	// repo groupings draw no charts.
+	if strings.Contains(out, "sessions  ") {
+		t.Fatalf("repo grouping must not draw charts:\n%s", out)
+	}
+}
+
+func TestStatsChartsTemporal(t *testing.T) {
+	e := statsEnv(t)
+	statsWriteRoot(t, e,
+		statsLine(statsStampAgo(1), "mlhamel/factory", "", "pass", "stub/model", "pr", 1000, 0, 60),
+	)
+	out, err := Stats(e, []string{"--by", "day"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// One period, one session: the bar is full-height on both rows and
+	// the spark maps 1/1 onto the top glyph; plain bytes, no palette.
+	for _, frag := range []string{
+		"sessions  ████████  (peak 1)",
+		"tokens    ████████",
+		"success   ████████  (%pr of pass)",
+	} {
+		if !strings.Contains(out, frag) {
+			t.Fatalf("chart missing %q:\n%s", frag, out)
+		}
+	}
+	if strings.Contains(out, "\x1b[") {
+		t.Fatalf("unthemed output must be plain bytes:\n%s", out)
+	}
+
+	// A pass with no pr is a 0 reading, not unknown; a no-pass period is
+	// the bare dot.
+	if got := statsSpark(0, 1); got != "▁" {
+		t.Fatalf("0%% spark = %q, want ▁", got)
+	}
+	if got := statsSpark(1, 0); got != "·" {
+		t.Fatalf("no-pass spark = %q, want ·", got)
+	}
+}
+
+func TestStatsChartsThemed(t *testing.T) {
+	e := statsEnv(t)
+	e.HUD = func() theme.Palette {
+		p := theme.Palette{}
+		p.Reset = "\x1b[0m"
+		p.Wave = [7]string{"\x1b[31m", "\x1b[32m", "", "", "", "", ""}
+		return p
+	}()
+	statsWriteRoot(t, e,
+		statsLine(statsStampAgo(1), "mlhamel/factory", "", "pass", "stub/model", "pr", 1000, 0, 60),
+	)
+	out, err := Stats(e, []string{"--by", "day"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// One period paints with wave role 0 — glyph wrapped in the color.
+	if !strings.Contains(out, "\x1b[31m████████\x1b[0m") {
+		t.Fatalf("themed bar missing:\n%s", out)
+	}
+}
+
+func TestStatsByDimsAndFilters(t *testing.T) {
+	e := statsEnv(t)
+	base := statsStampAgo(1)
+	statsWriteRoot(t, e,
+		statsLine(base, "mlhamel/factory", "", "pass", "stub/model", "pr", 100, 0, 60),
+		statsLine(statsStampAgo(2), "", "", "", "", "needs-human", nil, nil, nil),
+		statsLine(statsStampAgo(3), "mlhamel/factory", "", "", "other/model", "timeout", 10, 0, nil),
+		statsLine(statsStampAgo(4), "acme/other", "", "review", "stub/model", "done", 20, 0, 30),
+	)
+	// --by model: both named models, the blank-model pair under
+	// <unknown>, which sorts last.
+	out, err := Stats(e, []string{"--by", "model"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "stub/model") || !strings.Contains(out, "other/model") ||
+		!strings.Contains(out, "<unknown>") {
+		t.Fatalf("--by model rows:\n%s", out)
+	}
+	if strings.Contains(out, "sessions  ") {
+		t.Fatalf("--by model must not draw charts:\n%s", out)
+	}
+	iUnknown := strings.Index(out, "<unknown>")
+	if iUnknown >= 0 && strings.LastIndex(out, "stub/model") > iUnknown {
+		t.Fatalf("<unknown> must sort last:\n%s", out)
+	}
+
+	// --by kind: blanks gather under <unknown> too.
+	out, err = Stats(e, []string{"--by", "kind"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, frag := range []string{"  pass  ", "review", "<unknown>"} {
+		if !strings.Contains(out, frag) {
+			t.Fatalf("--by kind missing %q:\n%s", frag, out)
+		}
+	}
+
+	// --outcome filters before grouping: only the timeout session.
+	out, err = Stats(e, []string{"--outcome", "timeout", "--by", "outcome"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "timeout     1") {
+		t.Fatalf("--outcome timeout row:\n%s", out)
+	}
+	if strings.Contains(out, "needs-human") && strings.Contains(out, "needs-human   ") {
+		t.Fatalf("outcome filter leaked other outcomes:\n%s", out)
+	}
+}
+
+func TestStatsRepoScanMultiSource(t *testing.T) {
+	e := statsEnv(t)
+	base := stateQueueBase()
+	repoA := filepath.Join(base, "mlhamel--factory")
+	repoB := filepath.Join(base, "acme--other")
+	// repo blank in the record: the scan supplies the slug's repo.
+	statsWriteLog(t, filepath.Join(repoA, "costs.jsonl"),
+		statsLine(statsStampAgo(1), "", "", "pass", "stub/model", "pr", 100, 0, 60))
+	statsWriteLog(t, filepath.Join(repoB, "costs.jsonl"),
+		statsLine(statsStampAgo(2), "", "714", "pass", "stub/model", "pr", 200, 0, 60))
+	out, err := Stats(e, []string{"--by", "repo"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "mlhamel/factory") || !strings.Contains(out, "acme/other") {
+		t.Fatalf("scan rows missing slug repos:\n%s", out)
+	}
+	if strings.Contains(out, "<unknown>") {
+		t.Fatalf("blank repo must fall back to the slug:\n%s", out)
+	}
+	if !strings.Contains(out, "sources: ") ||
+		!strings.Contains(out, filepath.Join(repoA, "costs.jsonl")) ||
+		!strings.Contains(out, filepath.Join(repoB, "costs.jsonl")) {
+		t.Fatalf("sources foot:\n%s", out)
+	}
+}
+
+func TestStatsMalformedUndated(t *testing.T) {
+	e := statsEnv(t)
+	statsWriteRoot(t, e,
+		statsLine(statsStampAgo(1), "mlhamel/factory", "", "pass", "stub/model", "pr", 100, 0, 60),
+		"not json at all",
+		`{"repo":"mlhamel/factory","outcome":"pr"}`,
+	)
+	out, err := Stats(e, []string{"--by", "day"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "3 line(s) read") ||
+		!strings.Contains(out, "1 malformed skipped") ||
+		!strings.Contains(out, "1 undated skipped") {
+		t.Fatalf("skip counts missing:\n%s", out)
+	}
+	if !strings.Contains(out, "tokens known for 1 of 1 session(s)") {
+		t.Fatalf("coverage must count kept sessions only:\n%s", out)
+	}
+}
+
+func TestStatsJSONGroups(t *testing.T) {
+	e := statsEnv(t)
+	statsWriteRoot(t, e,
+		statsLine(statsStampAgo(1), "mlhamel/factory", "714", "pass", "stub/model", "pr", 1000, 100, 60),
+		statsLine(statsStampAgo(2), "acme/other", "", "review", "stub/model", "timeout", nil, nil, nil),
+		"garbage",
+	)
+	out, err := Stats(e, []string{"--json", "--by", "repo"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Window    struct{ Since, Until string } `json:"window"`
+		By        string                        `json:"by"`
+		Sources   []string                      `json:"sources"`
+		LinesRead int                           `json:"lines_read"`
+		Malformed int                           `json:"malformed_skipped"`
+		TokKnown  *struct {
+			Total *int64 `json:"total"`
+			Known int    `json:"known"`
+		} `json:"tokens_known"`
+		Groups []struct {
+			Key  string   `json:"key"`
+			Sess int      `json:"sessions"`
+			Pass int      `json:"pass_sessions"`
+			PR   int      `json:"pr"`
+			Succ *float64 `json:"success_rate"`
+			In   struct {
+				Total *int64 `json:"total"`
+				Known int    `json:"known"`
+			} `json:"tokens_in"`
+			Dur struct {
+				Median *float64 `json:"median_s"`
+				P95    *float64 `json:"p95_s"`
+			} `json:"duration_s"`
+		} `json:"groups"`
+	}
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("json: %v\n%s", err, out)
+	}
+	if doc.By != "repo" || len(doc.Groups) != 2 || doc.LinesRead != 3 || doc.Malformed != 1 {
+		t.Fatalf("json summary: by %q groups %d read %d bad %d", doc.By, len(doc.Groups), doc.LinesRead, doc.Malformed)
+	}
+	var repoA struct {
+		Key  string   `json:"key"`
+		Sess int      `json:"sessions"`
+		Succ *float64 `json:"success_rate"`
+		In   struct {
+			Total *int64 `json:"total"`
+			Known int    `json:"known"`
+		} `json:"tokens_in"`
+		Dur struct {
+			Median *float64 `json:"median_s"`
+			P95    *float64 `json:"p95_s"`
+		} `json:"duration_s"`
+	}
+	for _, g := range doc.Groups {
+		if g.Key == "mlhamel/factory" {
+			repoA.Key, repoA.Sess, repoA.Succ, repoA.In, repoA.Dur = g.Key, g.Sess, g.Succ, g.In, g.Dur
+		}
+	}
+	if repoA.Sess != 1 || repoA.Succ == nil || *repoA.Succ != 1 {
+		t.Fatalf("mlhamel/factory group: %+v", repoA)
+	}
+	if repoA.In.Total == nil || *repoA.In.Total != 1000 || repoA.In.Known != 1 {
+		t.Fatalf("mlhamel/factory tokens_in: %+v", repoA.In)
+	}
+	if repoA.Dur.Median == nil || *repoA.Dur.Median != 60 {
+		t.Fatalf("mlhamel/factory duration_s: %+v", repoA.Dur)
+	}
+	if doc.TokKnown == nil || doc.TokKnown.Known != 1 {
+		t.Fatalf("tokens_known coverage: %+v", doc.TokKnown)
+	}
+}
+
+func TestStatsIssueView(t *testing.T) {
+	e := statsEnv(t)
+	// Known tokens first, unknown trails; the writer's string issue and
+	// a bare numeric issue both count toward #714.
+	statsWriteRoot(t, e,
+		statsLine(statsStampAgo(2), "mlhamel/factory", `"714"`, "pass", "stub/model", "pr", nil, nil, 120),
+		statsLine(statsStampAgo(1), "mlhamel/factory", `714`, "pass", "stub/model", "pr", 2000, 400, 60),
+		statsLine(statsStampAgo(1), "mlhamel/factory", `999`, "pass", "stub/model", "pr", 5000, 0, 60),
+	)
+	out, err := Stats(e, []string{"--issue", "714"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, frag := range []string{
+		"factory stats · issue #714 ·",
+		"  sessions    2",
+		"  outcomes    pr 2",
+		"rates       succ 100% (of 2 pass)",
+		"  duration    med 1m · p95 2m (of 2 with duration)",
+		"in 2.0k(1)",
+		"in n/a",
+		"costliest sessions (tokens known first, top 5):",
+	} {
+		if !strings.Contains(out, frag) {
+			t.Fatalf("issue view missing %q:\n%s", frag, out)
+		}
+	}
+	if strings.Count(out, "in 2.0k(1)") != 1 || strings.Count(out, "in n/a") != 1 {
+		t.Fatalf("costliest rows wrong:\n%s", out)
+	}
+	// The known-token session leads.
+	if iKnown := strings.Index(out, "in 2.0k(1)"); iKnown >= 0 {
+		if iNA := strings.Index(out, "in n/a"); iNA >= 0 && iNA < iKnown {
+			t.Fatalf("unknown-token session must trail:\n%s", out)
+		}
+	}
+	if !strings.Contains(out, "3 line(s) read") {
+		t.Fatalf("the #999 session is read, not kept:\n%s", out)
+	}
+}
+
+func TestStatsIssueJSON(t *testing.T) {
+	e := statsEnv(t)
+	statsWriteRoot(t, e,
+		statsLine(statsStampAgo(1), "mlhamel/factory", `"714"`, "pass", "stub/model", "pr", 1000, 100, 60),
+		statsLine(statsStampAgo(2), "mlhamel/factory", `"714"`, "pass", "stub/model", "needs-human", nil, nil, 180),
+		statsLine(statsStampAgo(3), "mlhamel/factory", `999`, "pass", "stub/model", "pr", 100, 0, 60),
+	)
+	out, err := Stats(e, []string{"--json", "--issue", "#714"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Issue    string         `json:"issue"`
+		Sessions int            `json:"sessions"`
+		Pass     int            `json:"pass_sessions"`
+		Outcomes map[string]int `json:"outcomes"`
+		Succ     *float64       `json:"success_rate"`
+		NH       *float64       `json:"needs_human_rate"`
+		TO       *float64       `json:"timeout_rate"`
+		In       struct {
+			Total *int64 `json:"total"`
+			Known int    `json:"known"`
+		} `json:"tokens_in"`
+		Costliest []struct {
+			Time string `json:"time"`
+		} `json:"costliest_sessions"`
+	}
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("json: %v\n%s", err, out)
+	}
+	if doc.Issue != "#714" || doc.Sessions != 2 || doc.Pass != 2 {
+		t.Fatalf("issue json summary: %q sess %d pass %d", doc.Issue, doc.Sessions, doc.Pass)
+	}
+	if doc.Outcomes["pr"] != 1 || doc.Outcomes["needs-human"] != 1 {
+		t.Fatalf("outcomes: %v", doc.Outcomes)
+	}
+	if doc.Succ == nil || *doc.Succ != 0.5 {
+		t.Fatalf("success_rate: %+v", doc.Succ)
+	}
+	if doc.NH == nil || *doc.NH != 0.5 || doc.TO == nil || *doc.TO != 0 {
+		t.Fatalf("rates: nh %+v t/o %+v", doc.NH, doc.TO)
+	}
+	if doc.In.Total == nil || *doc.In.Total != 1000 || doc.In.Known != 1 {
+		t.Fatalf("tokens_in coverage: %+v", doc.In)
+	}
+	if len(doc.Costliest) != 2 {
+		t.Fatalf("costliest_sessions: %d", len(doc.Costliest))
+	}
+}
+
+func TestStatsIssueAndByRejected(t *testing.T) {
+	e := &Env{}
+	out, err := Stats(e, []string{"--issue", "714", "--by", "day"}, true)
+	if out != "" || err == nil {
+		t.Fatalf("want die, got out %q err %v", out, err)
+	}
+	if !strings.Contains(err.Error(), "--issue and --by cannot be combined") {
+		t.Fatalf("error:\n%q", err.Error())
+	}
+}
+
+func TestStatsIssueNotFoundMessage(t *testing.T) {
+	e := statsEnv(t)
+	statsWriteRoot(t, e,
+		statsLine(statsStampAgo(1), "mlhamel/factory", `1`, "pass", "stub/model", "pr", 100, 0, 60),
+	)
+	out, err := Stats(e, []string{"--issue", "999"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "no cost entries for #999") ||
+		!strings.Contains(out, "1 line(s) read") {
+		t.Fatalf("issue not-found message:\n%s", out)
+	}
+}
+
+func TestStatsWindowBeforeLogStartNote(t *testing.T) {
+	e := statsEnv(t)
+	stamp := statsStampAgo(1)
+	statsWriteRoot(t, e,
+		statsLine(stamp, "mlhamel/factory", "", "pass", "stub/model", "pr", 100, 0, 60))
+	out, err := Stats(e, nil, true) // default 30d window reaches before the log
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("log starts %s — the window reaches earlier",
+		statsKeyOf("day", stamp)[:10])
+	if !strings.Contains(out, want) {
+		t.Fatalf("log-start note:\nwant fragment: %q\ngot:\n%s", want, out)
+	}
+}
+
+func TestStatsSpanValidation(t *testing.T) {
+	e := &Env{}
+	cases := [][]string{
+		{"--until", "2026-12-01", "--since", "2026-12-10"},
+		{"--since", "0d"},
+		{"--since", "4x"},
+		{"--since", "6000w"},  // 42000 days — past the 100-year cap
+		{"--since", "40000d"}, // past the 100-year cap
+		{"--by", "decade"},
+		{"--issue", "pr"},
+	}
+	for _, args := range cases {
+		out, err := Stats(e, args, true)
+		if out != "" || err == nil {
+			t.Fatalf("%v: want die, got out %q err %v", args, out, err)
+		}
+		if !strings.HasPrefix(err.Error(), "stats: ") {
+			t.Fatalf("%v: error not stats-prefixed: %q", args, err.Error())
+		}
+	}
+	if _, err := Stats(e, []string{"--until", "2026-12-01", "--since", "2026-12-10"}, true); err != nil &&
+		!strings.Contains(err.Error(), "before --since") {
+		t.Fatalf("reversed window error:\n%q", err.Error())
+	}
+}
+
+// Review round 2, blind spot: --json must emit a JSON document on the
+// empty paths too — the prose quiet/not-found messages are text-mode
+// only, so `stats --json | jq` never meets plain words.
+func TestStatsJSONMissingLogStaysJSON(t *testing.T) {
+	e := statsEnv(t)
+	out, err := Stats(e, []string{"--json"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		LinesRead int `json:"lines_read"`
+		Groups    []struct {
+			Key string `json:"key"`
+		} `json:"groups"`
+	}
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("--json on a missing log is not JSON:\n%s", out)
+	}
+	if doc.LinesRead != 0 || len(doc.Groups) != 0 {
+		t.Fatalf("missing log json: read %d groups %d", doc.LinesRead, len(doc.Groups))
+	}
+}
+
+func TestStatsJSONEmptyWindowStaysJSON(t *testing.T) {
+	e := statsEnv(t)
+	statsWriteRoot(t, e,
+		statsLine(statsStampAgo(100*24), "mlhamel/factory", `714`, "pass", "stub/model", "pr", 10, 1, 30),
+	)
+	out, err := Stats(e, []string{"--json"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		LinesRead int        `json:"lines_read"`
+		Groups    []struct{} `json:"groups"`
+	}
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("--json on an empty window is not JSON:\n%s", out)
+	}
+	if doc.LinesRead != 1 || len(doc.Groups) != 0 {
+		t.Fatalf("empty window json: read %d groups %d", doc.LinesRead, len(doc.Groups))
+	}
+	if strings.Contains(out, "no cost entries") {
+		t.Fatalf("--json leaked the no-window prose:\n%s", out)
+	}
+}
+
+// The issue view's zero-group branch: no kept sessions must render a
+// JSON answer with sessions:0, never panic on groups[0].
+func TestStatsJSONIssueNoSessions(t *testing.T) {
+	e := statsEnv(t)
+	statsWriteRoot(t, e,
+		statsLine(statsStampAgo(1), "mlhamel/factory", `999`, "pass", "stub/model", "pr", 10, 1, 30),
+	)
+	out, err := Stats(e, []string{"--json", "--issue", "#714"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Issue     string         `json:"issue"`
+		Sessions  int            `json:"sessions"`
+		Outcomes  map[string]int `json:"outcomes"`
+		Costliest []struct{}     `json:"costliest_sessions"`
+	}
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("--json issue view with no kept sessions is not JSON:\n%s", out)
+	}
+	if doc.Issue != "#714" || doc.Sessions != 0 || len(doc.Outcomes) != 0 || len(doc.Costliest) != 0 {
+		t.Fatalf("issue no-sessions json: issue %q sessions %d outcomes %v costliest %d",
+			doc.Issue, doc.Sessions, doc.Outcomes, len(doc.Costliest))
+	}
+	if strings.Contains(out, "no cost entries for #714") {
+		t.Fatalf("--json leaked the not-found prose:\n%s", out)
+	}
+}
+
+// Per-PR tokens: the numerator sums only PR sessions carrying token
+// data and so does the denominator — an unknown-PR line never dilutes
+// the mean and a needs-human line never contributes, even a
+// token-carrying one.
+func TestStatsPerPRTokenDilution(t *testing.T) {
+	e := statsEnv(t)
+	statsWriteRoot(t, e,
+		statsLine(statsStampAgo(1), "mlhamel/factory", `714`, "pass", "stub/model", "pr", 1000, 100, 60),
+		statsLine(statsStampAgo(2), "mlhamel/factory", `715`, "pass", "stub/model", "pr", nil, nil, nil),
+		statsLine(statsStampAgo(3), "mlhamel/factory", `716`, "pass", "stub/model", "needs-human", 500, 50, 60),
+	)
+	out, err := Stats(e, []string{"--json", "--by", "repo"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Groups []struct {
+			PRs struct {
+				Total *int64 `json:"total"`
+				Known int    `json:"known"`
+			} `json:"tokens_per_pr"`
+		} `json:"groups"`
+	}
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("json: %v\n%s", err, out)
+	}
+	if len(doc.Groups) != 1 {
+		t.Fatalf("groups: %d", len(doc.Groups))
+	}
+	prs := doc.Groups[0].PRs
+	if prs.Total == nil || *prs.Total != 1100 || prs.Known != 1 {
+		t.Fatalf("per-PR tokens: total %v known %d — want 1100/1", prs.Total, prs.Known)
+	}
+}
+
+// Kind and outcome are a fixed lowercase vocabulary (cost.go); a
+// hand-fed log can shout — entries normalize on read so the exact-
+// match classification sees one form, and the --kind/--outcome flags
+// normalize the same way.
+func TestStatsKindOutcomeCaseNormalization(t *testing.T) {
+	e := statsEnv(t)
+	statsWriteRoot(t, e,
+		statsLine(statsStampAgo(1), "mlhamel/factory", `714`, "PASS", "stub/model", " PR ", 1000, 100, 60),
+		statsLine(statsStampAgo(2), "mlhamel/factory", `715`, " Review", "stub/model", "Done", 1, 0, 30),
+	)
+	out, err := Stats(e, []string{"--json", "--by", "repo"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Groups []struct {
+			Sessions int      `json:"sessions"`
+			Pass     int      `json:"pass_sessions"`
+			PR       int      `json:"pr"`
+			Succ     *float64 `json:"success_rate"`
+		} `json:"groups"`
+	}
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("json: %v\n%s", err, out)
+	}
+	if len(doc.Groups) != 1 {
+		t.Fatalf("groups: %d", len(doc.Groups))
+	}
+	g := doc.Groups[0]
+	if g.Sessions != 2 || g.Pass != 1 || g.PR != 1 {
+		t.Fatalf("normalized group: sessions %d pass %d pr %d", g.Sessions, g.Pass, g.PR)
+	}
+	if g.Succ == nil || *g.Succ != 1 {
+		t.Fatalf("success_rate: %v — want 1", g.Succ)
+	}
+
+	// The uppercase flags meet the lowercased entries.
+	for _, args := range [][]string{
+		{"--outcome", "PR"},
+		{"--kind", "Pass"},
+	} {
+		out, err := Stats(e, append([]string{"--json", "--by", "repo"}, args...), true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc struct {
+			Groups []struct {
+				Sessions int `json:"sessions"`
+			} `json:"groups"`
+		}
+		if err := json.Unmarshal([]byte(out), &doc); err != nil {
+			t.Fatalf("%v json: %v\n%s", args, err, out)
+		}
+		if len(doc.Groups) != 1 || doc.Groups[0].Sessions != 1 {
+			t.Fatalf("%v: want one kept session, got %+v", args, doc.Groups)
+		}
+	}
+}
+
+// The --issue flag parses unsigned: signs die ("-5", "+714"), a
+// zero-padded count reads back as its number ("0714" → "#714").
+func TestStatsIssueArgSignAndZeroPad(t *testing.T) {
+	e := &Env{}
+	for _, args := range [][]string{
+		{"--issue", "-5"},
+		{"--issue", "+714"},
+		{"--issue=-3"},
+	} {
+		out, err := Stats(e, args, true)
+		if out != "" || err == nil {
+			t.Fatalf("%v: want die, got out %q err %v", args, out, err)
+		}
+		if !strings.Contains(err.Error(), "--issue wants a number") {
+			t.Fatalf("%v: unexpected error %q", args, err.Error())
+		}
+	}
+	herm := statsEnv(t)
+	statsWriteRoot(t, herm,
+		statsLine(statsStampAgo(1), "mlhamel/factory", `999`, "pass", "stub/model", "pr", 10, 1, 30),
+	)
+	out, err := Stats(herm, []string{"--issue", "0714"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "no cost entries for #714") {
+		t.Fatalf("zero-padded issue not normalized to #714:\n%s", out)
+	}
+}

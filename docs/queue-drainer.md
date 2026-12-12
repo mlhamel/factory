@@ -185,6 +185,27 @@ pass red. `factory uninstall` removes the rollup pair with the
 drainer's; agent sync treats a pair-less pre-rollup install as not
 drift and prints the re-run hint instead.
 
+### Cost-history stats
+
+`factory stats` is a read-only lens over the same `costs.jsonl`
+the rollup reads: it filters (window, repo, dir, kind, model,
+outcome, issue) and aggregates (sessions, success /
+needs-human / timeout rates, duration median and p95, token
+in/out and per-PR totals with their coverage), defaulting to the
+last 30 days grouped by week across every repo's log. Temporal
+groupings draw dependency-free Unicode block-glyph bar charts —
+plain bytes piped, themed on a live TTY; `--json` emits the same
+aggregates machine-readably, always as a JSON document — a missing
+or empty log is `sessions: 0`, never prose. The command is offline
+and changes nothing — it never writes, not even the legacy-state
+migration the write paths run: every rendered element says what it
+does not know, malformed and undated lines are skipped and counted,
+a log that cannot be read aborts loudly instead of rendering a
+partial view, a missing or empty log prints quietly (in text mode),
+and a note marks when the window reaches back before the log
+starts. The rollup stays: it appends its weekly narrative to
+`rollup.log` on a timer, while stats reads the cost log on demand.
+
 ## One pass, step by step
 
 1. Pass lock (`flock`,
