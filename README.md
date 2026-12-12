@@ -206,7 +206,13 @@ reports `created` / `already present` / `skipped`:
    themselves, `factory setup` never pushes (GitHub App tokens cannot
    write workflow files); a locally modified or untracked file is
    reported and left untouched, never clobbered
-5. wires the drainer systemd user units — a timer dispatches one drain
+5. scaffolds the per-repo config `factory.toml` — only when the file
+   is absent, with every documented key commented out at its default
+   (precedence: built-in defaults < file < `QUEUE_*` env vars), so the
+   scaffold alone changes nothing until a knob is uncommented; a
+   `factory.toml` that already exists — hand-written or locally
+   modified — is left byte-for-byte untouched, never rewritten
+6. wires the drainer systemd user units — a timer dispatches one drain
    pass every 5 minutes by default (`timer_interval` in `factory.toml`
    sets the cadence at install time — re-run `factory install`
    to apply; each pass its own systemd-run transient, so overlapping

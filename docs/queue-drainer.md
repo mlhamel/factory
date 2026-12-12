@@ -131,7 +131,13 @@ order:
    restorable (a locally modified tracked file, an untracked
    file, or a target whose git state cannot answer) → reported
    as `left locally modified` / `left untracked`, left untouched.
-6. The drainer install — the exact same path as
+6. The per-repo config `factory.toml` at the repo root —
+   scaffolded only when the file is absent, every documented key
+   commented out at its default (the #521 shape), so the scaffold
+   alone changes nothing; a file that already exists is left
+   byte-for-byte untouched, never overwritten. Key list, defaults
+   and the precedence order live under _Per-repo config_ below.
+7. The drainer install — the exact same path as
    `factory install`, unless `--no-install`.
 
 Each step reports `created`, `already present` or `skipped`, so a
