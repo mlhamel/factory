@@ -758,7 +758,32 @@ func runReviewTask(e *Env, repo string, t *reviewTask, secs int, say func(string
 // labels the issue actually carries, so a needs-human removal on a
 // healthy done-labeled issue is a no-op, not an abort. The kind
 // flavors the warning.
+//
+// No churn on repeated signals (#709): the swap is skipped when a
+// labels read shows the issue already sits at the swap's target — add
+// label present and none of the removals carried — so a second launch
+// (the same or another kind, e.g. ci after conflicts) on an issue
+// already working and a restore onto an issue already done fire no
+// edit at all. A labels read that fails keeps the #405 degradation:
+// the edit runs anyway, drop-and-add — no removals fired, the add
+// (invariant-bearing) still lands, no retry.
 func relabelLaunchIssue(e *Env, repo, kind, closing, add string, remove ...string) string {
+	if present, ok := issueLabels(e, repo, closing); ok {
+		atTarget := add != "" && present[add]
+		for _, r := range remove {
+			// The r != "" && r != add exclusions mirror RelabelIssue's
+			// so the at-target check can never be stricter than the
+			// edit it gates — an issue carrying only the add label is
+			// already at target even if a future direction passed add
+			// inside remove.
+			if r != "" && r != add && present[r] {
+				atTarget = false
+			}
+		}
+		if atTarget {
+			return ""
+		}
+	}
 	if err := RelabelIssue(e, repo, closing, add, remove...); err != nil {
 		return fmt.Sprintf("%s WARNING could not relabel issue #%s to %s — the drain continues\n", signalPrefix(kind), closing, add)
 	}
@@ -773,30 +798,35 @@ func relabelLaunchIssue(e *Env, repo, kind, closing, add string, remove ...strin
 // drops the done label and, recovering a former needs-human closing
 // issue (#478), any stale needs-human a previous exhausted head left
 // behind — the new head launches without a manual relabel.
-// Conflicts and review sessions both announce (#406); CI fixes stay
-// silent — their prompts forbid force-pushes and relabels. It runs
-// after the watermark claim inside the launch preparation, so a
-// failed checkout announces nothing and a success announces exactly
-// once per launch. Every step is best-effort — the launch never
-// fails on a failed announce.
+// Conflicts and review sessions both announce on the PR (#406); CI
+// fixes stay silent there — their prompts forbid force-pushes and
+// relabels — but since #709 a CI-fix launch rides the same
+// closing-issue lifecycle as the other kinds: the issue goes working
+// while the rework session runs, and the PR comment remains the only
+// per-kind difference. The swap is skipped when the issue already
+// carries the target label (relabelLaunchIssue's #709 no-churn
+// guard), so a ci signal right after a conflicts launch fires no edit.
+// It runs after the watermark claim inside the launch preparation, so
+// a failed checkout announces nothing and a success announces exactly
+// once per launch. Every step is best-effort — the launch never fails
+// on a failed announce.
 func announceLaunch(e *Env, repo string, t *reviewTask) string {
-	if t.kind != "conflicts" && t.kind != "review" {
-		return ""
-	}
 	prefix := signalPrefix(t.kind)
 	var b strings.Builder
-	var body string
-	if t.kind == "review" {
-		body = fmt.Sprintf("%s drainer is on it — addressing the human review feedback on this PR.", prefix)
-	} else {
-		body = fmt.Sprintf("%s drainer is on it — resolving with master and pushing the merge to the branch (session for commit %s).", prefix, t.sha)
-		if t.attempts > 0 {
-			// A relaunched attempt makes its re-run visible on the PR.
-			body = fmt.Sprintf("%s drainer is on it — resolving with master and pushing the merge to the branch (session for commit %s, attempt %d of %d).", prefix, t.sha, t.attempts+1, e.conflictMaxAttempts())
+	if t.kind == "conflicts" || t.kind == "review" {
+		var body string
+		if t.kind == "review" {
+			body = fmt.Sprintf("%s drainer is on it — addressing the human review feedback on this PR.", prefix)
+		} else {
+			body = fmt.Sprintf("%s drainer is on it — resolving with master and pushing the merge to the branch (session for commit %s).", prefix, t.sha)
+			if t.attempts > 0 {
+				// A relaunched attempt makes its re-run visible on the PR.
+				body = fmt.Sprintf("%s drainer is on it — resolving with master and pushing the merge to the branch (session for commit %s, attempt %d of %d).", prefix, t.sha, t.attempts+1, e.conflictMaxAttempts())
+			}
 		}
-	}
-	if _, err := GhApp(e, "pr", "comment", t.n, "--repo", repo, "--body", body); err != nil {
-		b.WriteString(fmt.Sprintf("%s WARNING could not comment on PR #%s — the drain continues\n", prefix, t.n))
+		if _, err := GhApp(e, "pr", "comment", t.n, "--repo", repo, "--body", body); err != nil {
+			b.WriteString(fmt.Sprintf("%s WARNING could not comment on PR #%s — the drain continues\n", prefix, t.n))
+		}
 	}
 	if t.closing != "" {
 		b.WriteString(relabelLaunchIssue(e, repo, t.kind, t.closing, e.Labels.Working, e.Labels.Done, e.Labels.NeedsHuman))
@@ -815,9 +845,13 @@ func announceLaunch(e *Env, repo string, t *reviewTask) string {
 // head is pinned exhausted — one needs-human comment, the working
 // label swaps to needs-human and no later tick launches this sha
 // again; otherwise the relaunchable count is recorded and the working
-// label is restored to the done label. Review sessions just restore
-// the working label to the done label. Both steps are best-effort — a
-// failure in either never blocks the other or the drain.
+// label is restored to the done label. Review and CI-fix sessions just
+// restore the working label to the done label when their rework
+// concludes (#709 brings the ci kind into the same cycle: the issue
+// goes back to done the moment the session ends, and a still-failing
+// head relaunches on its next sha — the label tracks the session, not
+// CI's status). Both steps are best-effort — a failure in either never
+// blocks the other or the drain.
 func settleSignalTask(e *Env, repo string, t *reviewTask) string {
 	var b strings.Builder
 	b.WriteString(postSettledUsage(e, repo, t))
@@ -844,7 +878,7 @@ func settleSignalTask(e *Env, repo string, t *reviewTask) string {
 		}
 		return b.String() + relabelLaunchIssue(e, repo, t.kind, t.closing, e.Labels.Done, e.Labels.Working)
 	}
-	if t.kind == "review" {
+	if t.kind == "review" || t.kind == "ci" {
 		b.WriteString(relabelLaunchIssue(e, repo, t.kind, t.closing, e.Labels.Done, e.Labels.Working))
 	}
 	return b.String()
