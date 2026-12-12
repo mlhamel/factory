@@ -445,7 +445,7 @@ starts. The rollup stays: it appends its weekly narrative to
     the issue goes to `needs-human` with a comment naming the reason and
     the log file — and, when WIP was salvaged, the salvage pointer plus
     the exact restore command: the pushed branch's name to `git
-    checkout` when that landed, else the artifact name with
+checkout` when that landed, else the artifact name with
     (`gh issue artifact download <N> <artifact> -O wip.patch &&
 git apply --binary wip.patch`). Every
     exit also carries a claim-state note — the branch at HEAD, the
