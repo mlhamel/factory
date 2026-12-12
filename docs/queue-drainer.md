@@ -985,6 +985,34 @@ clear-between-renders only happens when stdout is a terminal; piped,
 `--watch` prints the report once, byte-identical to the plain
 command's output.
 
+`show <N> --watch` on an issue whose session is running switches to
+a live job view instead of the report loop. Each tick — one second
+by default, or the explicit `--watch-interval` — redraws a frame for
+the live session: its current activity as a single line from the
+newest log event, the step phase the log implies (planning for
+read/grep-type work, implementing on edit/write, testing when
+test/build commands run, PR when a `gh pr` command appears — `can't
+tell` when nothing in the recent log is decisive), and a blended
+progress bar fusing three raw signals — the estimate sidecar the
+agent checkpoints, the issue's verified acceptance boxes, and
+elapsed time against the issue's historical median duration — into
+one percentage that only ever moves forward and caps at 99% until
+something known (a complete-boxes snapshot) says 100. The raw
+signals line up beside the bar honestly: whatever is missing
+renders as `—` with a reason (`est — (no estimate)`, `boxes — (not
+read)`, `median — (no history)`) rather than being guessed. ETA,
+token tallies, model and slot round out the frame. Every tick
+re-reads the cost file; when the session's end record appears the
+view prints a final end frame — the outcome gloss (`landed a PR`,
+`ended (no outcome recorded)`), the linked PR URL when there is
+one, duration, token and model tallies — and exits cleanly. The
+gh-call budget stays at one up-front call (the issue body for the
+estimate/boxes signals); the PR URL is fetched only on the end
+frame that needs it. With nothing live — no fresh log, or a session
+whose end is already recorded — the watch falls back to the
+classic report redraw it always was, and piped output still renders
+exactly once.
+
 Every dispatched command documents itself: `<cmd> --help` (or `-h`)
 shows the synopsis, arguments, env knobs and one example, exit 0 — in
 the Go drainer as `factory logs --help`. Invalid arguments get
