@@ -8,7 +8,10 @@ package queue
 // egress proxy. A drain pass with QUEUE_SANDBOX set runs the same checks
 // before claiming, so a broken sandbox aborts the pass with the report
 // logged instead of claiming into sessions that die seconds into docker
-// setup. --live goes one step further and probes the real fence: a temp
+// setup. The #699 empty-knob host mode has no docker sessions, so it runs
+// none of that docker stack — the daemon, knob-value and python3 checks
+// still report, the rest print a host-mode "not needed" line (#720). --live
+// goes one step further and probes the real fence: a temp
 // --internal network, an egress-proxy.py bound to its gateway, and a
 // trivial container whose curls must show example.com blocked at the
 // fence, api.github.com tunneled through the proxy, and the
@@ -211,13 +214,24 @@ func SandboxCheck(e *Env, live bool) (string, error) {
 		r.ok("docker daemon reachable (server " + strings.TrimPrefix(version, "version=") + ")")
 	}
 
-	scriptPath, scriptErr := sandboxDockerScript(e, k.sandbox, k.script)
-	if scriptErr != nil {
-		r.fail("session-run script available", strings.TrimPrefix(scriptErr.Error(), "queue: "),
-			"restore docker/session-run.sh in the queue checkout or point QUEUE_DOCKER_SCRIPT at an executable copy")
-		scriptPath = ""
+	// The empty knob is host mode (#699): sessions run on the host and
+	// never fork session-run.sh, so none of the docker-session
+	// infrastructure is in play. The drain pass skips the whole preflight
+	// for this knob (claimDrainTasks); the check mirrors that (#720) and
+	// reports host mode instead of demanding the script host sessions
+	// would never run.
+	var scriptPath string
+	if k.sandbox == "" {
+		r.ok("session-run script not needed (host mode: no docker sessions, so no script, images or egress fence to check)")
 	} else {
-		r.ok("session-run script available (" + scriptPath + ")")
+		p, scriptErr := sandboxDockerScript(e, k.sandbox, k.script)
+		if scriptErr != nil {
+			r.fail("session-run script available", strings.TrimPrefix(scriptErr.Error(), "queue: "),
+				"restore docker/session-run.sh in the queue checkout or point QUEUE_DOCKER_SCRIPT at an executable copy")
+		} else {
+			r.ok("session-run script available (" + p + ")")
+			scriptPath = p
+		}
 	}
 
 	// The image checks only mean something once the script is resolved:
@@ -244,7 +258,11 @@ func SandboxCheck(e *Env, live bool) (string, error) {
 	if effectiveRuntime == "" && k.sandbox == "gvisor" {
 		effectiveRuntime = "runsc"
 	}
-	sandboxCheckRuntime(effectiveRuntime, runtimes, dockerOK, r)
+	// Host mode never sits a session container down, so the runtime
+	// registry is beside the point (#720).
+	if k.sandbox != "" {
+		sandboxCheckRuntime(effectiveRuntime, runtimes, dockerOK, r)
+	}
 
 	if p, err := exec.LookPath("python3"); err != nil {
 		r.fail("python3 on the host", "not on PATH",
@@ -254,7 +272,13 @@ func SandboxCheck(e *Env, live bool) (string, error) {
 	}
 
 	if live {
-		sandboxLiveProbe(e, k, effectiveRuntime, scriptPath, dockerOK, r)
+		// The fence stands around docker sessions; host mode has no
+		// fence to probe (#720).
+		if k.sandbox == "" {
+			r.ok("fence live probe not needed (host mode: no egress fence without docker sessions)")
+		} else {
+			sandboxLiveProbe(e, k, effectiveRuntime, scriptPath, dockerOK, r)
+		}
 	}
 
 	if r.fails > 0 {

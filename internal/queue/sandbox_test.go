@@ -273,6 +273,79 @@ func TestSandboxCheckScriptMissing(t *testing.T) {
 	}
 }
 
+// #720: the empty knob is host mode (#699) — the drain pass skips its
+// whole preflight for it, so `sandbox check` must stop demanding the
+// docker-session script host sessions never fork and report host mode
+// explicitly, exit 0.
+func TestSandboxCheckHostMode(t *testing.T) {
+	const hostScriptLine = "ok:   session-run script not needed (host mode: no docker sessions, so no script, images or egress fence to check)"
+
+	t.Run("no script, no docker demands", func(t *testing.T) {
+		e := sandboxEnv(t)
+		t.Setenv("QUEUE_SANDBOX", "")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", filepath.Join(e.RepoDir, "nowhere", "session-run.sh"))
+
+		report, err := SandboxCheck(e, false)
+		if err != nil {
+			t.Fatalf("host mode must pass with no script to run, got: %v\n%s", err, report)
+		}
+		sandboxWant(t, report,
+			hostScriptLine,
+			"ok:   QUEUE_SANDBOX knob value (empty — sessions run on the host; set docker or gvisor to sandbox them)",
+		)
+		// The script check's two failure lines for a preset-but-missing
+		// QUEUE_DOCKER_SCRIPT or a missing default path must stay out —
+		// the negative here is the actual regression pin.
+		for _, s := range []string{"is missing or not executable", "requires an executable"} {
+			if strings.Contains(report, s) {
+				t.Errorf("host mode must skip the script check: report says %q:\n%s", s, report)
+			}
+		}
+		if strings.Contains(report, "image pin") {
+			t.Errorf("host mode must skip the image checks:\n%s", report)
+		}
+	})
+
+	t.Run("a resolvable script is not demanded either", func(t *testing.T) {
+		e := sandboxEnv(t)
+		t.Setenv("QUEUE_SANDBOX", "")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", sandboxStageScript(t, e, "9.9.9"))
+
+		report, err := SandboxCheck(e, false)
+		if err != nil {
+			t.Fatalf("host mode runs no docker sessions even when the script resolves, got: %v\n%s", err, report)
+		}
+		sandboxWant(t, report, hostScriptLine)
+	})
+
+	t.Run("--live skips the fence probe", func(t *testing.T) {
+		e := sandboxEnv(t)
+		t.Setenv("QUEUE_SANDBOX", "")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", filepath.Join(e.RepoDir, "nowhere", "session-run.sh"))
+		// The stub logs every argv it serves — if the probe ran, a
+		// network/docker-call argv would land in the log next to the
+		// daemon's info call.
+		t.Setenv("STUB_SANDBOX_LOG", filepath.Join(e.RepoDir, "sandbox-docker.log"))
+
+		report, err := SandboxCheck(e, true)
+		if err != nil {
+			t.Fatalf("host mode --live must pass with no fence to probe, got: %v\n%s", err, report)
+		}
+		sandboxWant(t, report, hostScriptLine,
+			"ok:   fence live probe not needed (host mode: no egress fence without docker sessions)")
+
+		stubbed, err := os.ReadFile(filepath.Join(e.RepoDir, "sandbox-docker.log"))
+		if err != nil {
+			t.Fatalf("the docker stub must have served the daemon check: %v", err)
+		}
+		for _, line := range strings.Split(strings.TrimSpace(string(stubbed)), "\n") {
+			if args := strings.TrimSpace(line); !strings.HasPrefix(args, "info") {
+				t.Errorf("host mode --live must only run the daemon check, the stub got: %s", args)
+			}
+		}
+	})
+}
+
 func TestSandboxCheckEnvFileBackfill(t *testing.T) {
 	t.Run("file fills empty process env", func(t *testing.T) {
 		e := sandboxEnv(t)
