@@ -17,7 +17,8 @@ func pinKnobEnv(t *testing.T) string {
 	for _, k := range []string{
 		"QUEUE_MAX_PARALLEL", "QUEUE_MODEL", "QUEUE_SIGNALS",
 		"QUEUE_CONFLICT_MAX_ATTEMPTS", "QUEUE_TIMEOUT_SECONDS",
-		"QUEUE_EGRESS_ALLOW_HOSTS", "QUEUE_TIMER_INTERVAL",
+		"QUEUE_EGRESS_ALLOW_HOSTS", "QUEUE_DOCKER_IMAGE",
+		"QUEUE_DOCKER_SCRIPT", "QUEUE_TIMER_INTERVAL", "OPENCODE_VERSION",
 	} {
 		t.Setenv(k, "")
 	}
@@ -39,6 +40,7 @@ func TestParseRepoConfigValidAllKeys(t *testing.T) {
 		"conflict_max_attempts=7\n" +
 		"timeout_seconds = 7200\n" +
 		"egress_allow_hosts = ' host.docker.internal , registry.example.org '\n" +
+		"image = \"ghcr.io/mlhamel/second-velocity-session:1.0.0\"\n" +
 		"timer_interval = 15\n"
 	path := filepath.Join(t.TempDir(), configTestToml)
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
@@ -55,6 +57,7 @@ func TestParseRepoConfigValidAllKeys(t *testing.T) {
 		"conflict_max_attempts": "7",
 		"timeout_seconds":       "7200",
 		"egress_allow_hosts":    "host.docker.internal,registry.example.org",
+		"image":                 "ghcr.io/mlhamel/second-velocity-session:1.0.0",
 		"timer_interval":        "15",
 	}
 	for key, wantValue := range want {
@@ -84,6 +87,9 @@ func TestParseRepoConfigErrors(t *testing.T) {
 		{"signals all empty", "signals = \",,\"\n", 1, "no signal survives"},
 		{"egress all empty", "egress_allow_hosts = ' , '\n", 1, "no host survives"},
 		{"egress bare token", "egress_allow_hosts = host.a\n", 1, "takes a quoted string"},
+		{"bare image", "image = ghcr.io/x/y:1\n", 1, "takes a quoted string"},
+		{"empty image", "image = \"\"\n", 1, "image is empty"},
+		{"whitespace image", "image = \"   \"\n", 1, "image is empty"},
 		{"unterminated basic", "model = \"gpt\n", 1, "unterminated"},
 		{"unterminated literal", "signals = 'conflicts\n", 1, "unterminated"},
 		{"text after value", "model = \"gpt\" extra\n", 1, "unexpected text after the value"},
@@ -118,15 +124,17 @@ func TestParseRepoConfigErrors(t *testing.T) {
 }
 
 func TestApplyRepoConfigPrecedence(t *testing.T) {
-	e := &Env{MaxParallel: "8"}
+	e := &Env{MaxParallel: "8", DockerImage: "registry.example/env:1"}
 	cfg := &repoConfig{
 		values: map[string]string{
 			"max_parallel": "4",
 			"model":        "p/m",
+			"image":        "ghcr.io/file:2",
 		},
 		set: map[string]bool{
 			"max_parallel": true,
 			"model":        true,
+			"image":        true,
 		},
 	}
 	sources := applyRepoConfig(e, cfg)
@@ -136,8 +144,11 @@ func TestApplyRepoConfigPrecedence(t *testing.T) {
 	if e.Model != "p/m" {
 		t.Errorf("the file fills the env gap: Model = %q, want p/m", e.Model)
 	}
-	if sources["max_parallel"] != "env" || sources["model"] != "file" {
-		t.Errorf("sources: max_parallel %q, model %q — want env, file", sources["max_parallel"], sources["model"])
+	if e.DockerImage != "registry.example/env:1" {
+		t.Errorf("env must beat the file: DockerImage = %q, want registry.example/env:1", e.DockerImage)
+	}
+	if sources["max_parallel"] != "env" || sources["model"] != "file" || sources["image"] != "env" {
+		t.Errorf("sources: max_parallel %q, model %q, image %q — want env, file, env", sources["max_parallel"], sources["model"], sources["image"])
 	}
 	for _, key := range []string{"signals", "conflict_max_attempts", "timeout_seconds"} {
 		if sources[key] != "default" {
@@ -222,6 +233,24 @@ func TestLoadRepoConfigFoldsFileUnderEnv(t *testing.T) {
 				"conflict_max_attempts": "default", "timeout_seconds": "default",
 			},
 		},
+		{
+			name:     "image file only",
+			file:     "image = \"ghcr.io/mlhamel/second-velocity-session:1.0.0\"\n",
+			wantFunc: func(e *Env) bool { return e.DockerImage == "ghcr.io/mlhamel/second-velocity-session:1.0.0" },
+			wantSources: map[string]string{
+				"image": "file",
+			},
+		},
+		{
+			name:     "image env beats file",
+			envKey:   "QUEUE_DOCKER_IMAGE",
+			envValue: "registry.example/session:9",
+			file:     "image = \"ghcr.io/mlhamel/second-velocity-session:1.0.0\"\n",
+			wantFunc: func(e *Env) bool { return e.DockerImage == "registry.example/session:9" },
+			wantSources: map[string]string{
+				"image": "env",
+			},
+		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dir := pinKnobEnv(t)
@@ -302,6 +331,7 @@ func TestQueueConfigAbsentFile(t *testing.T) {
 		"timeout_seconds":       "3600 default",
 		"egress_allow_hosts":    "(none) default",
 		"egress_allow_list":     "(docker/egress-allow-hosts.txt not found) default",
+		"image":                 "(base image) default",
 	} {
 		assertConfigRow(t, out, knob+" "+row)
 	}
@@ -331,6 +361,7 @@ func TestQueueConfigWithFileAndEnv(t *testing.T) {
 		"timeout_seconds":       "1800 env",
 		"egress_allow_hosts":    "(none) default",
 		"egress_allow_list":     "(docker/egress-allow-hosts.txt not found) default",
+		"image":                 "(base image) default",
 	} {
 		assertConfigRow(t, out, knob+" "+row)
 	}
@@ -444,6 +475,62 @@ func TestQueueConfigTimerIntervalRow(t *testing.T) {
 			e.loadRepoConfig()
 			if c.wantField != "" && e.TimerInterval != c.wantField {
 				t.Errorf("the effective value must be %q, got %q", c.wantField, e.TimerInterval)
+			}
+			out, err := QueueConfig(e)
+			if err != nil {
+				t.Fatalf("QueueConfig: %v", err)
+			}
+			assertConfigRow(t, out, c.wantRow)
+		})
+	}
+}
+
+// TestQueueConfigImageRow pins the image row across the same surface
+// the other knobs cover: the unresolvable `(base image)` placeholder,
+// the versions.env-derived pin behind the staged session script, the
+// file value and the env ride (#722).
+func TestQueueConfigImageRow(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		stagePin  bool
+		fileBody  string
+		envValue  string
+		wantRow   string
+		wantField string
+	}{
+		{"nothing set shows the base image placeholder", false, "", "", "image (base image) default", ""},
+		{"staged script derives the versions.env pin", true, "", "", "image factory-queue-factory:8.8.8 default", ""},
+		{"file value folds in", false, "image = \"ghcr.io/mlhamel/second-velocity-session:1.0.0\"\n", "", "image ghcr.io/mlhamel/second-velocity-session:1.0.0 file", "ghcr.io/mlhamel/second-velocity-session:1.0.0"},
+		{"env rides over file", false, "image = \"ghcr.io/mlhamel/second-velocity-session:1.0.0\"\n", "registry.example/session:9", "image registry.example/session:9 env", "registry.example/session:9"},
+		{"whitespace env is unset — the file stands", false, "image = \"ghcr.io/mlhamel/second-velocity-session:1.0.0\"\n", "   ", "image ghcr.io/mlhamel/second-velocity-session:1.0.0 file", "ghcr.io/mlhamel/second-velocity-session:1.0.0"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := pinKnobEnv(t)
+			if c.stagePin {
+				scriptDir := filepath.Join(dir, "docker")
+				if err := os.MkdirAll(scriptDir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				script := filepath.Join(scriptDir, "session-run.sh")
+				if err := os.WriteFile(script, []byte("#!/bin/sh\n"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "versions.env"), []byte("OPENCODE_VERSION=\"${OPENCODE_VERSION:-8.8.8}\"\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.fileBody != "" {
+				if err := os.WriteFile(filepath.Join(dir, configTestToml), []byte(c.fileBody), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("QUEUE_DOCKER_IMAGE", c.envValue)
+			// DockerImage mirrors FromEnv: the env var is trimmed on
+			// the way in, so whitespace is unset like an empty value.
+			e := &Env{RepoDir: dir, DockerImage: strings.TrimSpace(c.envValue)}
+			e.loadRepoConfig()
+			if c.wantField != "" && e.DockerImage != c.wantField {
+				t.Errorf("the effective value must be %q, got %q", c.wantField, e.DockerImage)
 			}
 			out, err := QueueConfig(e)
 			if err != nil {

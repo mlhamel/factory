@@ -397,6 +397,49 @@ func TestSandboxCheckEnvFileBackfill(t *testing.T) {
 	})
 }
 
+// TestSandboxCheckImageKnobFold proves the preflight follows the
+// factory.toml image key (#722): FromEnv folds the file into
+// e.DockerImage, so a file-pinned image must steer the session-image
+// check when neither the process env nor the drainer env file names one,
+// and the process env outranks the file layer like the run walks it.
+func TestSandboxCheckImageKnobFold(t *testing.T) {
+	t.Run("factory.toml image fills empty env", func(t *testing.T) {
+		e := sandboxEnv(t)
+		script := sandboxStageScript(t, e, "9.9.9")
+		t.Setenv("QUEUE_SANDBOX", "docker")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", script)
+		e.DockerImage = "registry.example/file-pinned:7.7"
+
+		report, err := SandboxCheck(e, false)
+		if err != nil {
+			t.Fatalf("a factory.toml-pinned image must pass the preflight, got: %v\n%s", err, report)
+		}
+		sandboxWant(t, report,
+			"ok:   session image registry.example/file-pinned:7.7 present",
+			"ok:   base image factory-queue-base:9.9.9 present",
+		)
+	})
+	t.Run("process env ranks above the file pin", func(t *testing.T) {
+		e := sandboxEnv(t)
+		script := sandboxStageScript(t, e, "9.9.9")
+		t.Setenv("QUEUE_SANDBOX", "docker")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", script)
+		t.Setenv("QUEUE_DOCKER_IMAGE", "registry.example/env-pin:8.8")
+		e.DockerImage = "registry.example/file-pinned:7.7"
+
+		report, err := SandboxCheck(e, false)
+		if err != nil {
+			t.Fatalf("the env pin must outrank the factory.toml pin, got: %v\n%s", err, report)
+		}
+		sandboxWant(t, report,
+			"ok:   session image registry.example/env-pin:8.8 present",
+		)
+		if strings.Contains(report, "file-pinned") {
+			t.Errorf("the factory.toml pin must hide behind the env pin:\n%s", report)
+		}
+	})
+}
+
 // sandboxStageProxy copies the repo's egress-proxy.py beside the fixture
 // RepoDir — the live probe launches <RepoDir>/docker/egress-proxy.py.
 func sandboxStageProxy(t *testing.T, e *Env) {

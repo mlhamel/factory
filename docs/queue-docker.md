@@ -569,6 +569,13 @@ image the same way `docker/build.sh` takes it. A rebuild that does not
 restore a vanished image still reports the components as drifting; the
 hard-fail route for a missing-image session lands with #646.
 
+The session image a run uses is also a per-repo choice (#722): a
+quoted string under the `image` key in `factory.toml` — or a
+`QUEUE_DOCKER_IMAGE` env override, which wins over the file — replaces
+the `factory-queue-factory:<pin>` default; unset or empty keeps the
+runner's versions.env-derived tag. See `docs/queue-drainer.md`,
+_Per-repo config_, for the precedence and the `factory config` row.
+
 The drainer drives the same runner through the `QUEUE_SANDBOX=docker` /
 `gvisor` knob (docs/queue-drainer.md, "Docker sandbox mode"): same
 args, same logs/stamps/exit-code contracts documented above.
