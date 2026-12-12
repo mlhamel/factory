@@ -1278,11 +1278,44 @@ func claimIssue(e *Env, repo, n, stamp, ctx string) error {
 	return RelabelIssue(e, repo, n, e.Labels.Working, e.Labels.Ready)
 }
 
+// blockCommentPrefix opens the first line of every blockIssue note.
+const blockCommentPrefix = "Queue drainer: blocked — "
+
+// blockCommentPosted reports whether the issue already carries a drainer
+// block note with the same first line. Pre-claim blocks fire on every
+// drain pass while an issue sits parked (the #721 spam: the parked issue
+// kept re-picking, 22 identical comments in 45 minutes), and the dirty
+// note carries a stamp-varying snapshot path, so the match is on the
+// first line only — "queue drainer: blocked — " + reason — never the
+// full body. The thread read fails open: an unreadable thread re-comments
+// rather than silently dropping the reason.
+func blockCommentPosted(e *Env, repo, n, reason string) bool {
+	out, err := GhApp(e, "issue", "view", n, "--repo", repo,
+		"--json", "comments", "--jq", "[.comments[].body]")
+	if err != nil {
+		return false
+	}
+	var bodies []string
+	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &bodies); err != nil {
+		return false
+	}
+	want := blockCommentPrefix + reason
+	for _, body := range bodies {
+		if line, _, _ := strings.Cut(body, "\n"); strings.TrimSpace(line) == want {
+			return true
+		}
+	}
+	return false
+}
+
 func blockIssue(e *Env, repo, n, reason, note string) error {
-	if err := RelabelIssue(e, repo, n, e.Labels.NeedsHuman, e.Labels.Working); err != nil {
+	if err := RelabelIssue(e, repo, n, e.Labels.NeedsHuman, e.Labels.Working, e.Labels.Ready); err != nil {
 		return err
 	}
-	body := "Queue drainer: blocked — " + reason
+	if blockCommentPosted(e, repo, n, reason) {
+		return nil
+	}
+	body := blockCommentPrefix + reason
 	if note != "" {
 		body += "\n\n" + note
 	}
