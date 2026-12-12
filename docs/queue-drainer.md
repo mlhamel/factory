@@ -1371,7 +1371,11 @@ session needs and prints one `ok:`/`FAIL:` line per check: the docker
 daemon is reachable, the session-run script exists and is executable
 (the `QUEUE_DOCKER_SCRIPT` override honored), the image pin resolves
 from `versions.env` (`OPENCODE_VERSION`) and both the session and
-base images exist — a missing tag prints `run make docker-build` —
+base images exist — a missing image is pulled on the host before the
+check can fail (`docker pull`, #723), and only a still-missing one
+FAILs with the tag-appropriate fix (`run make docker-build` for the
+local layer tags, publish-or-fix-the-`image`-key for a configured
+ref, #722) —
 plus the `QUEUE_SANDBOX` value and, in gvisor mode, the daemon's
 `runsc` registration. Knobs resolve exactly like a drain resolves
 them: from the process env, backfilled from the installed drainer
