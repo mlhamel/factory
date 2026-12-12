@@ -292,8 +292,8 @@
 #   log is silent), a blended progress bar (estimate sidecar,
 #   acceptance boxes, elapsed vs the historical median) beside the
 #   raw signals it was drawn from, ETA, token tallies, model and
-#   slot, ending with a done frame (outcome, PR link) when the
-#   session ends; with nothing running it degrades to the report
+#   slot, ending with a done frame (outcome with its reason, PR link)
+#   when the session ends; with nothing running it degrades to the report
 #   redraw it always was; --watch-interval SECONDS sets the period
 #   (default 10, floored at 2 — the live view steps at 1 second
 #   unless an explicit interval is given, missing signals degrade

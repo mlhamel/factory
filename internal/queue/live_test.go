@@ -258,7 +258,7 @@ func TestLiveShowBuildsLiveSpec(t *testing.T) {
 		"est ~35%", "boxes 2/4 (10:05)", "run 5m / median 10m",
 		bar + " 43%",
 		"~5m left at the 10m median",
-		"tokens: in 0 · out 0",
+		"tokens: — (no tokens counted yet)",
 		"slot — · glm-5.3-flash",
 		"Ctrl-C exits",
 	} {
@@ -283,8 +283,8 @@ func TestLiveShowBuildsLiveSpec(t *testing.T) {
 }
 
 // TestLiveTailBuildsActivityPhaseTokens feeds tailed JSONL events and
-// pins the three counters they feed: the one-line activity, the
-// classified phase window and the step-finish token sums.
+// pins the counters they feed: the one-line activity, the classified
+// phase, the event count and the step-finish token sums.
 func TestLiveTailBuildsActivityPhaseTokens(t *testing.T) {
 	logDir := t.TempDir()
 	logFile := filepath.Join(logDir, "issue-717-"+liveRunStamp+".log")
@@ -309,6 +309,12 @@ func TestLiveTailBuildsActivityPhaseTokens(t *testing.T) {
 	if lv.tokensIn != 1200 || lv.tokensOut != 340 {
 		t.Errorf("token sums: in %v out %v", lv.tokensIn, lv.tokensOut)
 	}
+	if lv.events != 4 {
+		t.Errorf("every parsed event feeds the count: %d", lv.events)
+	}
+	if got := lv.tokenSegment(); !strings.Contains(got, "in 1.2k · out 340") {
+		t.Errorf("tokenSegment shows the tallies once counted: %q", got)
+	}
 
 	gh := fmt.Sprintf(`{"type":"tool_use","timestamp":%d,"part":{"tool":"bash","state":{"input":{"command":"gh pr create --title ship"}}}}`, ms(5*time.Second))
 	f, err := os.OpenFile(logFile, os.O_WRONLY|os.O_APPEND, 0o644)
@@ -323,6 +329,9 @@ func TestLiveTailBuildsActivityPhaseTokens(t *testing.T) {
 	}
 	if !strings.Contains(lv.activity, "gh pr create") {
 		t.Errorf("activity must trail the newest event: %q", lv.activity)
+	}
+	if lv.events != 5 {
+		t.Errorf("the appended event is counted once: %d", lv.events)
 	}
 
 	// A rotated or truncated log resets the offset, so the file is
@@ -340,6 +349,54 @@ func TestLiveTailBuildsActivityPhaseTokens(t *testing.T) {
 	if lv.tokensIn != 1200 || lv.tokensOut != 340 {
 		t.Errorf("truncation must not double-count tokens: in %v out %v", lv.tokensIn, lv.tokensOut)
 	}
+	if lv.events != 6 {
+		t.Errorf("the restart's one event counts once — no reset, no double count: %d", lv.events)
+	}
+}
+
+// TestLiveTailKeepsTornLines pins the offset rule: a line cut mid-write
+// (no newline yet) is not consumed — nothing past the last newline is
+// parsed, and the line is read whole (once) after the writer finishes.
+func TestLiveTailKeepsTornLines(t *testing.T) {
+	start := time.Date(2026, 12, 12, 10, 0, 0, 0, time.Local)
+	logFile := filepath.Join(t.TempDir(), "issue-717-"+liveRunStamp+".log")
+	first := fmt.Sprintf(`{"type":"text","timestamp":%d,"part":{"text":"first event"}}`, start.Add(time.Second).UnixMilli())
+	writeSessionLog(t, logFile, start.Add(time.Second), first)
+
+	lv := &liveState{e: &Env{}, log: logFile, start: start}
+	lv.tail()
+	if lv.events != 1 || !strings.Contains(lv.activity, "first event") {
+		t.Fatalf("complete line parsed once: events %d activity %q", lv.events, lv.activity)
+	}
+
+	torn := `{"type":"text","timestamp":` // the writer is cut mid-line
+	if err := appendSessionLog(t, logFile, torn); err != nil {
+		t.Fatal(err)
+	}
+	lv.tail()
+	if lv.events != 1 || strings.Contains(lv.activity, "torn") {
+		t.Fatalf("a torn tail must keep the offset and stay unparsed: events %d activity %q", lv.events, lv.activity)
+	}
+
+	rest := fmt.Sprintf(`%d,"part":{"text":"torn line"}}`+"\n", start.Add(2*time.Second).UnixMilli())
+	if err := appendSessionLog(t, logFile, rest); err != nil {
+		t.Fatal(err)
+	}
+	lv.tail()
+	if lv.events != 2 || !strings.Contains(lv.activity, "torn line") {
+		t.Fatalf("the completed line must parse exactly once: events %d activity %q", lv.events, lv.activity)
+	}
+}
+
+func appendSessionLog(t *testing.T, logFile, line string) error {
+	t.Helper()
+	f, err := os.OpenFile(logFile, os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = fmt.Fprint(f, line)
+	return err
 }
 
 func TestLiveBlendWeightsMonotonicAndHonesty(t *testing.T) {
@@ -537,6 +594,44 @@ func TestLiveFinalFrameDegradesHonesty(t *testing.T) {
 	gh := liveGhLog(t)
 	if strings.Contains(gh, "pr list") {
 		t.Errorf("no PR probe without a pr outcome; gh log:\n%s", gh)
+	}
+}
+
+// TestLiveFinalFrameCarriesReason pins box 25: a timeout/error/
+// needs-human end frame states the recorded reason, and a pr outcome
+// with no recorded reason adds none.
+func TestLiveFinalFrameCarriesReason(t *testing.T) {
+	e, _ := liveFixtures(t)
+	now := time.Date(2026, 12, 12, 10, 5, 0, 0, time.Local)
+	liveNow(t, now)
+	start := time.Date(2026, 12, 12, 10, 0, 0, 0, time.Local)
+	logFile := filepath.Join(e.LogDir, "issue-717-"+liveRunStamp+".log")
+	writeSessionLog(t, logFile, now.Add(-time.Minute))
+
+	lv := newLiveState(e, e.Repo, "717", logFile, start, &bytes.Buffer{}, nil)
+	end := lv.finalFrame(costRecord{
+		Time:      start.Add(2 * time.Minute).Format(time.RFC3339),
+		Repo:      e.Repo,
+		Issue:     "717",
+		Kind:      "pass",
+		Outcome:   "needs-human",
+		DurationS: 120,
+		Reason:    "no open PR with Closes #717 — see issue-719-fake.log",
+	})
+	for _, want := range []string{
+		"needs a human",
+		"no open PR with Closes #717",
+	} {
+		if !strings.Contains(end, want) {
+			t.Errorf("end frame missing %q:\n%s", want, end)
+		}
+	}
+
+	plain := lv.finalFrame(costRecord{
+		Repo: e.Repo, Issue: "717", Kind: "pass", Outcome: "pr", DurationS: 60,
+	})
+	if strings.Contains(plain, "landed a PR —") {
+		t.Errorf("no reason, no dash:\n%s", plain)
 	}
 }
 

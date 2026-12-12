@@ -31,6 +31,7 @@ type costRecord struct {
 	TokensOut *int64  `json:"tokens_out"`
 	DurationS float64 `json:"duration_s"`
 	Outcome   string  `json:"outcome"`
+	Reason    string  `json:"reason,omitempty"`
 }
 
 // appendCost writes rec as one JSON line onto e.CostFile, creating

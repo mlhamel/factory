@@ -691,11 +691,14 @@ func runReviewTask(e *Env, repo string, t *reviewTask, secs int, say func(string
 		kind = "review"
 	}
 	outcome := "done"
+	reason := ""
 	switch {
 	case rc == 124:
 		outcome = "timeout"
+		reason = fmt.Sprintf("timed out after %ds — see %s", secs, t.logFile)
 	case rc != 0:
 		outcome = "error"
+		reason = fmt.Sprintf("session exited %d — see %s", rc, t.logFile)
 	}
 	recordCost(e, costRecord{
 		Time:      time.Now().UTC().Format(time.RFC3339),
@@ -707,6 +710,7 @@ func runReviewTask(e *Env, repo string, t *reviewTask, secs int, say func(string
 		TokensOut: usage.tokensOut,
 		DurationS: costSeconds(time.Since(start).Seconds()),
 		Outcome:   outcome,
+		Reason:    reason,
 	}, say)
 	if t.closing != "" {
 		say(uploadSessionLog(e, repo, t.closing, t.logFile, t.stamp))

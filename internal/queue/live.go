@@ -23,13 +23,9 @@ const liveStopCode = -1
 // glyphs the statsRamp precedent already set.
 const liveBarRunes = 20
 
-// liveRecentWindow caps the rolling classified-events window behind
-// the phase read: the newest decisive event wins.
-const liveRecentWindow = 20
-
-// livePhaseUnknown is what the phase line says when the recent window
-// carries nothing classifiable — the raw log still shows in the
-// activity line, but the view refuses to guess.
+// livePhaseUnknown is what the phase line says when nothing parsed so
+// far classifies — the raw log still shows in the activity line, but
+// the view refuses to guess.
 const livePhaseUnknown = "can't tell"
 
 // The phase buckets the classification maps events into, in the order
@@ -201,12 +197,17 @@ type liveState struct {
 
 	activity string // stamp + one-line message from the newest known event
 
-	offset    int64
-	tokensIn  float64
-	tokensOut float64
+	offset     int64
+	tokensIn   float64
+	tokensOut  float64
+	tokensSeen bool // true once a step_finish carries a token tally
 
-	phase  string
-	recent []string
+	phase string
+
+	// events counts every parsed log line so far; cumulative, so a
+	// truncated-log restart must not double-count it (rule shared
+	// with the token tallies)
+	events int
 
 	tick int // the watch tick, feeding the wave rule and the spinner
 
@@ -249,9 +250,10 @@ func (lv *liveState) render() func() (string, int, error) {
 
 // tail reads the session log's newly appended lines in one pass. The
 // offset survives across ticks (a rotated or truncated log restarts
-// the read) and every known event feeds three counters: the one-line
-// activity, the rolling classified window behind the phase, and the
-// token totals summed from per-step step_finish tallies.
+// the read); every parsed event feeds the one-line activity, the
+// phase classification and the event count, and per-step step_finish
+// tallies sum the token totals. The cumulative counters persist
+// across a restart so a re-read cannot double-count.
 func (lv *liveState) tail() {
 	f, err := os.Open(lv.log)
 	if err != nil {
@@ -268,8 +270,15 @@ func (lv *liveState) tail() {
 	if err != nil {
 		return
 	}
-	lv.offset += int64(len(rest))
-	for _, line := range strings.Split(string(rest), "\n") {
+	// Advance only over complete lines: a torn tail (the writer was
+	// mid-write) would fail to parse and be lost, so nothing past the
+	// last newline is consumed — the line is re-read whole next tick.
+	cut := strings.LastIndex(string(rest), "\n")
+	if cut < 0 {
+		return
+	}
+	lv.offset += int64(cut + 1)
+	for _, line := range strings.Split(string(rest[:cut+1]), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
@@ -278,6 +287,7 @@ func (lv *liveState) tail() {
 		if json.Unmarshal([]byte(line), &ev) != nil {
 			continue
 		}
+		lv.events++
 		msgs, known := eventMessages(&ev)
 		if !known {
 			continue
@@ -289,13 +299,10 @@ func (lv *liveState) tail() {
 			if t := ev.Part.Tokens; t != nil {
 				lv.tokensIn += t.Input
 				lv.tokensOut += t.Output + t.Reasoning
+				lv.tokensSeen = true
 			}
 		}
 		if kind := classifyEvent(&ev); kind != "" {
-			lv.recent = append(lv.recent, kind)
-			if len(lv.recent) > liveRecentWindow {
-				lv.recent = lv.recent[len(lv.recent)-liveRecentWindow:]
-			}
 			lv.phase = kind
 		}
 	}
@@ -383,6 +390,9 @@ func (lv *liveState) blend(now time.Time) blendResult {
 		run += " / median — (no history)"
 	}
 	notes = append(notes, run)
+	// the raw step/event count rides along unblended: with no local
+	// denominator for it, any percent would be invented
+	notes = append(notes, fmt.Sprintf("events %d", lv.events))
 
 	out := blendResult{est: est, estOK: estOK, raw: strings.Join(notes, " · ")}
 	switch {
@@ -478,6 +488,9 @@ func (lv *liveState) etaSegment(p theme.Palette, now time.Time) string {
 }
 
 func (lv *liveState) tokenSegment() string {
+	if !lv.tokensSeen {
+		return "— (no tokens counted yet)"
+	}
 	return fmt.Sprintf("in %s · out %s", liveTokens(lv.tokensIn), liveTokens(lv.tokensOut))
 }
 
@@ -517,7 +530,11 @@ func (lv *liveState) finalFrame(rec costRecord) string {
 	var w strings.Builder
 	fmt.Fprintf(&w, "%s\n", theme.Heading(p, fmt.Sprintf("factory live #%s — done", lv.n)))
 	fmt.Fprintln(&w, waveRule(p, lv.tick))
-	fmt.Fprintf(&w, "%s %s\n", theme.Dim(p, "outcome:"), liveOutcome(p, rec.Outcome))
+	outcome := liveOutcome(p, rec.Outcome)
+	if reason := strings.TrimSpace(rec.Reason); reason != "" {
+		outcome += theme.Dim(p, " — "+reason)
+	}
+	fmt.Fprintf(&w, "%s %s\n", theme.Dim(p, "outcome:"), outcome)
 	if rec.Outcome == "pr" {
 		if url := strings.TrimSpace(linkedPr(lv.e, lv.repo, lv.n)); url != "" {
 			fmt.Fprintf(&w, "%s %s\n", theme.Dim(p, "pr:"), theme.Done(p, url))

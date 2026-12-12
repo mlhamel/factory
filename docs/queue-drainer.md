@@ -1000,11 +1000,16 @@ one percentage that only ever moves forward and caps at 99% until
 something known (a complete-boxes snapshot) says 100. The raw
 signals line up beside the bar honestly: whatever is missing
 renders as `—` with a reason (`est — (no estimate)`, `boxes — (not
-read)`, `median — (no history)`) rather than being guessed. ETA,
-token tallies, model and slot round out the frame. Every tick
+read)`, `median — (no history)`) rather than being guessed, and the
+running count of parsed log events rides along unblended (`events
+N` — it has no honest denominator, so it moves no bar). ETA, token
+tallies (— until the first counted step), model and slot round out
+the frame. Every tick
 re-reads the cost file; when the session's end record appears the
 view prints a final end frame — the outcome gloss (`landed a PR`,
-`ended (no outcome recorded)`), the linked PR URL when there is
+`ended (no outcome recorded)`) with the recorded reason (a timed
+out or failed session and a needs-human outcome say why — which log
+to read, why no PR was found), the linked PR URL when there is
 one, duration, token and model tallies — and exits cleanly. The
 gh-call budget stays at one up-front call (the issue body for the
 estimate/boxes signals); the PR URL is fetched only on the end

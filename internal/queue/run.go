@@ -697,13 +697,17 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 	first, _, _ := strings.Cut(prURL, "\n")
 
 	outcome := "pr"
+	reason := ""
 	switch {
 	case rc == 124:
 		outcome = "timeout"
+		reason = fmt.Sprintf("timed out after %ds — see %s", secs, t.logFile)
 	case rc != 0:
 		outcome = "error"
+		reason = fmt.Sprintf("session exited %d — see %s", rc, t.logFile)
 	case first == "":
 		outcome = "needs-human"
+		reason = fmt.Sprintf("no open PR with Closes #%s — see %s", t.n, t.logFile)
 	}
 	recordCost(e, costRecord{
 		Time:      time.Now().UTC().Format(time.RFC3339),
@@ -715,6 +719,7 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 		TokensOut: usage.tokensOut,
 		DurationS: costSeconds(time.Since(start).Seconds()),
 		Outcome:   outcome,
+		Reason:    reason,
 	}, say)
 
 	stateNote := claimStateNote(t)
