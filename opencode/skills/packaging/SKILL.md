@@ -123,8 +123,19 @@ hand-typed into a heredoc.
 - Ship only after verification passed and the tree is clean.
 - If part of the branch already landed (an earlier PR merged the head
   commits, upstream moved), the open PR's diff is only the remainder —
-  rewrite the description to the remaining diff and deliver it with
-  `gh pr edit <number> --body-file - <<'EOF' … EOF`. A description that
+  rewrite the description to the remaining diff. Deliver the rewrite
+  with the REST PATCH fallback, never `gh pr edit`: this box's gh
+  (2.46) queries the retired projects-classic GraphQL field on every
+  edit and fails before mutating (#750). Fetch the current body
+  (`gh pr view <number> --repo <owner>/<repo> --json body -q .body`),
+  strip jq's one terminator byte (`head -c -1`), stage the corrected
+  body in a file, wrap it byte-exactly as a payload
+  (`jq -Rs '{body: .}' body.md > payload.json`) and patch it back:
+  `gh api -X PATCH repos/<owner>/<repo>/pulls/<number>
+--input payload.json` (the `-f "body=$(cat body.md)"` one-liner also
+  lands but command substitution drops all trailing newlines).
+  Re-inject the `Closes #N` line verbatim — GitHub evaluates closing
+  references only at merge time (#137/#101). A description that
   narrates commits the PR does not contain is wrong history.
 - No credentials to push? Say so plainly and hand over the block
   unchanged; the user runs it on a credentialed machine.
