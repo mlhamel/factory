@@ -15,7 +15,8 @@
 #   make targets   make queue-drain{,-install,-status,-list,-logs,-show,
 #                  -review,-resume,-uninstall,-respond-install,
 #                  -respond-status,-respond-uninstall,-watch-install}
-#   CLI verb       factory queue-drain (now `factory queue …`)
+#   CLI verb       factory queue-drain (first `factory queue …`, then
+#                  `factory …` — #698 top level, #705 removed the alias)
 #   shell entry    opencode/queue-drain.sh (removed)
 #   env vars       QUEUE_DRAIN_* (now QUEUE_*)
 #   go package     internal/queuedrain (now internal/queue)

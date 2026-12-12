@@ -32,9 +32,8 @@ func TestRunQueueCommandHelp(t *testing.T) {
 }
 
 func TestRunQueueUnknownVerbHelpIsTopUsage(t *testing.T) {
-	// `factory bogus --help` answers with the full top-level usage:
-	// the one-line usage belongs to the deprecated alias surface
-	// (`factory queue bogus`), covered by TestRunDrainUnknownCommand.
+	// `factory bogus --help` answers with the full top-level usage on
+	// stderr and exit 2 — no unknown verb has a help page.
 	out, errMsg, code := Run([]string{"bogus", "--help"}, "factory", &queue.Env{})
 	if code != 2 || out != "" || errMsg != topUsage {
 		t.Fatalf("want empty stdout, topUsage on stderr, exit 2, got code %d stdout %q stderr %q",

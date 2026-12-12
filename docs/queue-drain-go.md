@@ -16,7 +16,7 @@ estimate and the go/no-go call.
 - Go module `github.com/mlhamel/factory` at the repo root, code in
   `cmd/factory/` (one binary exposing `factory queue …` — at the
   time; #698 later promoted every verb to `factory <verb>` top
-  level, leaving `factory queue <verb>` a deprecated alias — the
+  level and #705 removed the `factory queue <verb>` alias — the
   phase-5 flip folded the original dispatcher `cmd/queue/`
   into it) and `internal/queue/` (env,
   exec, gh, timefmt, status, list, embedded help). 504 lines of Go,
@@ -119,7 +119,7 @@ immediately. Native JSON parsing is a later cleanup (see cutover).
   in-pass sweep (`reviewPassOnce` — after the mutative reap, before the
   new-issue pickup; a launched review session skips that pass's pickup,
   a failed launch lets the pass continue) and the manual
-  `queue review <PR>` relaunch (prereqs → repo → lock → checkout
+  `factory review <PR>` relaunch (prereqs → repo → lock → checkout
   sync → not-an-open-queue-PR warning — warn, then proceed anyway →
   every human input reprocessed; a manual run never moves the
   watermark).

@@ -13,8 +13,8 @@ that performed `factory install` (issue #255: repos that do not
 build Go tooling, like `second-velocity`, install and run the
 machine's `factory`), and every manual verb in this guide is a
 top-level `factory` command (#698 promoted the old `factory queue …`
-namespace — that spelling lingers as a deprecated alias); the
-migration record lives in `docs/queue-drain-go.md`. Its manual commands still default to the
+namespace; the alias spelling itself was removed entirely — #705);
+the migration record lives in `docs/queue-drain-go.md`. Its manual commands still default to the
 legacy single-repo state root (they predate the per-repo layout) —
 to operate on a repo's per-repo state by hand, export the same
 knobs the instance env file carries (`QUEUE_REPO`,
@@ -155,11 +155,11 @@ tick is the dispatcher unit (`opencode-queue@<repo>.service`) making
 one fast `factory spawn` call: it starts the pass under its
 own systemd-run transient
 (`opencode-queue-pass-<repo>-<stamp>.service`, surfaced by
-`queue status` as a pass-unit count when running) and returns before
+`factory status` as a pass-unit count when running) and returns before
 the pass finishes — overlapping ticks are safe, because claiming is
 serialized by the pass lock (step 1) and slot exclusivity by the
 slot locks; a pass that loses the drain-lock race exits quietly.
-`queue uninstall` stops lingering pass transients with a
+`factory uninstall` stops lingering pass transients with a
 `systemctl --user stop 'opencode-queue-pass-<repo>-*.service'`. The
 pass verb stays `factory run`; a manual `factory spawn`
 dispatches an extra pass the same way from a shell. Enable linger
@@ -598,7 +598,7 @@ pauses new drain claims (review passes keep running) until the next
 green; everything else fails open — a probe that cannot run records
 `unknown` and a verdict older than 24 h only warns. Setting
 `FACTORY_LINT_SENSOR=off` skips the probe and the freeze entirely,
-and `queue status` renders the current verdict with its age.
+and `factory status` renders the current verdict with its age.
 
 ## Review loop
 
@@ -673,7 +673,7 @@ The drain timer fires on its configured cadence — every five minutes
 by default — so a fresh review comment can sit unanswered for up to
 a full interval. The signal responder is an
 opt-in systemd service that reacts in roughly a minute: a
-`queue respond` loop that checks the open queue PRs for three
+`factory respond` loop that checks the open queue PRs for three
 signals and launches the matching session the moment one lands:
 
 - **reviews** — new human review input; the same review session the
@@ -767,7 +767,7 @@ flat `respond-install` and friends print the top-level usage and exit
 The unit is `opencode-queue-respond@<repo>.service`
 (`Type=simple`, `Restart=always`, `RestartSec=30`), sharing the
 drainer's EnvironmentFile. It is deliberately not installed or enabled
-by `queue install`, and `make sync` only refreshes the units of
+by `factory install`, and `make sync` only refreshes the units of
 instances that are already installed — the responder stays opt-in. The
 responder logs to the journal like the drainer, and its sessions log
 exactly as from a drain pass (`issue-<N>-<stamp>-review.log`,
@@ -845,9 +845,9 @@ inactive)`; a missing timer or an unparseable calendar prints
   run in-process, spawned dispatchers live ~1–2 s (#636), so longer is
   a hang — while it is up systemd silently discards every timer tick,
   so the segment reads
-  `dispatcher busy since 09:57 (26 min, queue run) — timer ticks skipped until it exits (next pass at 10:25 may be skipped)`
+  `dispatcher busy since 09:57 (26 min, factory run) — timer ticks skipped until it exits (next pass at 10:25 may be skipped)`
   instead, naming the busy process from `/proc/<pid>/cmdline`
-  (`queue run` legacy pass, `queue spawn` stuck dispatcher; the clause
+  (`factory run` legacy pass, `factory spawn` stuck dispatcher; the clause
   drops when the argv is unreadable). A young spawn (under grace), a
   non-`activating` unit or any probe failure keeps today's rendering —
   the qualification is report-only and fail-open.
@@ -924,7 +924,7 @@ session log it pairs with was written in the last 15 minutes, so
 estimates from finished or quiet sessions never render; without a
 live estimate the ladder falls back exactly as before (verified
 checkbox percent, else "session for X min"), PR lines never carry
-one, and `queue logs`/`show` gain the same estimate in the tailing
+one, and `factory logs`/`show` gain the same estimate in the tailing
 header, `· ~40% (estimate) · <step> · updated 5m ago`.
 
 The log display paths share one colorizer. `logs` streams and `show`

@@ -11,10 +11,6 @@ import (
 	"github.com/mlhamel/factory/internal/queue"
 )
 
-func drainUsageLine(label string) string {
-	return "usage: " + label + " {run|review|resume|install|status|list|logs|show|uninstall|clean|config|rollup|respond|sandbox} [--help]"
-}
-
 // ctxLine is the command's context line for a test Env with no dir:
 // no git probe runs on an empty RepoDir, so the repo stays
 // "(unresolved)" and the dir shows ".".
@@ -83,64 +79,15 @@ func TestRunUnknownTopCommand(t *testing.T) {
 	}
 }
 
-func TestRunQueueNoArgsShowsStatusAndListExit0(t *testing.T) {
-	bin := t.TempDir()
-	t.Setenv("PATH", bin)
-	for _, tool := range []string{"gh", "opencode"} {
-		body := "#!/bin/sh\nexit 0\n"
-		if tool == "gh" {
-			body = "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'gh version 2.103.1'; fi\nexit 0\n"
-		}
-		if err := os.WriteFile(filepath.Join(bin, tool), []byte(body), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	tokenPath := filepath.Join(t.TempDir(), "gh-app-token")
-	if err := os.WriteFile(tokenPath, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	e := &queue.Env{Repo: "x/y", TokenBin: tokenPath, UnitDir: t.TempDir()}
-	out, errMsg, code := Run([]string{"queue"}, "factory", e)
-	if code != 0 {
-		t.Fatalf("exit code: want 0, got %d", code)
-	}
-	if errMsg != "" {
-		t.Fatalf("stderr: want empty, got %q", errMsg)
-	}
-	statusAt := strings.Index(out, "queue: not installed")
-	listAt := strings.Index(out, "factory list (x/y)")
-	if statusAt < 0 || listAt < 0 {
-		t.Fatalf("stdout must hold the status report and the list:\n%s", out)
-	}
-	if statusAt > listAt {
-		t.Fatal("the status report must come before the list")
-	}
-}
-
-func TestRunQueueHelpFlagsExit0(t *testing.T) {
-	for _, argv := range [][]string{{"-h"}, {"--help"}} {
-		out, errMsg, code := Run([]string{"queue", string(argv[0])}, "factory", &queue.Env{})
-		if code != 0 {
-			t.Fatalf("%v: exit code: want 0, got %d", argv, code)
-		}
-		if errMsg != "" || out != queue.Help() {
-			t.Fatalf("%v: mismatched output", argv)
-		}
-	}
-}
-
-func TestRunDrainUnknownCommand(t *testing.T) {
-	label := "factory"
-	out, errMsg, code := Run([]string{"queue", "bogus"}, "factory", &queue.Env{})
+// `factory queue` — the bare removed alias — is just an unknown verb
+// now: it dies with the top-level usage on stderr and exit 2 (#705).
+func TestRunQueueNoArgsDiesWithTopUsage(t *testing.T) {
+	out, errMsg, code := Run([]string{"queue"}, "factory", &queue.Env{})
 	if code != 2 {
 		t.Fatalf("exit code: want 2, got %d", code)
 	}
-	if out != "" {
-		t.Fatalf("stdout: want empty, got %q", out)
-	}
-	want := drainUsageLine(label) + "\n"
-	if errMsg != want {
-		t.Fatalf("stderr:\nwant: %q\ngot:  %q", want, errMsg)
+	if out != "" || errMsg != topUsage {
+		t.Fatalf("want empty stdout, topUsage on stderr, got stdout %q stderr %q", out, errMsg)
 	}
 }
 
@@ -568,92 +515,34 @@ func TestRunSetupNoInstallRunsExit0(t *testing.T) {
 	}
 }
 
-// queueAliasHint cases pin the deprecation hint's gating (issue #698):
-// dispatched verbs hint (respond/sandbox extend to the sub-verb),
-// while the bare alias, the help flags and unknown verbs stay
-// hint-free.
-func TestQueueAliasHintGating(t *testing.T) {
-	cases := []struct {
-		args []string
-		want string
-	}{
-		{args: []string{"run"},
-			want: "queue: 'factory queue run' is a deprecated alias — use 'factory run'\n"},
-		{args: []string{"clean", "--apply"},
-			want: "queue: 'factory queue clean' is a deprecated alias — use 'factory clean'\n"},
-		{args: []string{"respond", "status"},
-			want: "queue: 'factory queue respond status' is a deprecated alias — use 'factory respond status'\n"},
-		{args: []string{"sandbox", "prune"},
-			want: "queue: 'factory queue sandbox prune' is a deprecated alias — use 'factory sandbox prune'\n"},
-		{args: []string{"sandbox"},
-			want: "queue: 'factory queue sandbox' is a deprecated alias — use 'factory sandbox'\n"},
-		{args: nil, want: ""},
-		{args: []string{"--help"}, want: ""},
-		{args: []string{"-h"}, want: ""},
-		{args: []string{"bogus"}, want: ""},
-	}
-	for _, c := range cases {
-		if got := queueAliasHint(c.args); got != c.want {
-			t.Errorf("queueAliasHint(%q): want %q, got %q", c.args, c.want, got)
-		}
-	}
-}
-
-// The alias composites the hint ahead of runQueue's own stderr byte
-// for byte; at top level the same argv runs with no hint at all.
-func TestRunQueueAliasCompositesHintOnError(t *testing.T) {
-	topOut, topErr, topCode := Run([]string{"clean", "--force"}, "factory", &queue.Env{})
-	aliasOut, aliasErr, aliasCode := Run([]string{"queue", "clean", "--force"}, "factory", &queue.Env{})
-	hint := queueAliasHint([]string{"clean", "--force"})
-	if hint == "" || topErr == "" {
-		t.Fatalf("fixture must yield a hint and a die, got hint %q err %q", hint, topErr)
-	}
-	if aliasCode != topCode || aliasOut != topOut {
-		t.Fatalf("parity: code/out differ (alias %d/%q, top %d/%q)", aliasCode, aliasOut, topCode, topOut)
-	}
-	if aliasErr != hint+topErr {
-		t.Fatalf("alias stderr must be the hint + the top-level stderr:\nwant: %q\ngot:  %q", hint+topErr, aliasErr)
-	}
-}
-
-// Every promoted verb must reach the same runQueue at both levels:
-// identical stdout/exit code, and the alias adds only the hint.
-func TestRunQueueAliasParityPerVerb(t *testing.T) {
+// Every promoted verb at the top level reaches runQueue with argv
+// untouched: dispatched verbs print their help page and exit 0, verbs
+// with no help page (bare `sandbox`) die with the one-line usage
+// (issue #705).
+func TestRunQueueVerbsTopLevelHelp(t *testing.T) {
 	for verb := range queueVerbs {
 		topOut, topErr, topCode := Run([]string{verb, "--help"}, "factory", &queue.Env{})
-		aliasOut, aliasErr, aliasCode := Run([]string{"queue", verb, "--help"}, "factory", &queue.Env{})
 		if queue.Dispatched(verb) {
 			if topCode != 0 || topOut == "" {
 				t.Fatalf("%s --help: want exit 0 stdout, got exit %d stdout %q stderr %q",
 					verb, topCode, topOut, topErr)
 			}
 		} else {
-			// queueVerbs that carry no help page (bare `sandbox`) die
-			// with the one-line usage; the alias composites nothing
-			// but the hint.
 			if topCode != 2 || topOut != "" || topErr == "" {
 				t.Fatalf("%s --help: want exit 2 one-liner, got exit %d stdout %q stderr %q",
 					verb, topCode, topOut, topErr)
 			}
 		}
-		if aliasCode != topCode || aliasOut != topOut {
-			t.Fatalf("%s: alias and top-level diverge (code %d/%d, out %q/%q)",
-				verb, aliasCode, topCode, aliasOut, topOut)
-		}
-		if aliasErr != queueAliasHint([]string{verb, "--help"})+topErr {
-			t.Fatalf("%s: alias stderr must composite the hint + top stderr (%q vs %q)",
-				verb, aliasErr, queueAliasHint([]string{verb, "--help"})+topErr)
-		}
 	}
 }
 
-// topUsage carries the alias note and no `factory queue <verb>` forms.
-func TestTopUsageNamesAliasNoteOnly(t *testing.T) {
-	note := "note: 'factory queue <verb>' is a deprecated alias for 'factory <verb>'\n"
-	if !strings.Contains(topUsage, note) {
-		t.Fatalf("topUsage must carry the alias note:\n%s", topUsage)
+// topUsage pins the palette without `queue` and no `factory queue`
+// forms anywhere (issue #705).
+func TestTopUsageHasNoFactoryQueueForms(t *testing.T) {
+	if strings.Contains(topUsage, "|queue|") {
+		t.Fatalf("topUsage palette must not name the removed queue verb:\n%s", topUsage)
 	}
-	if strings.Contains(topUsage, "factory queue run") {
+	if strings.Contains(topUsage, "factory queue") {
 		t.Fatalf("topUsage must not carry stale factory-queue forms:\n%s", topUsage)
 	}
 }
