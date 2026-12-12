@@ -295,12 +295,47 @@ func SandboxCheck(e *Env, live bool) (string, error) {
 	return r.String(), nil
 }
 
+// sandboxPullTimeout bounds one host-side pull of a missing image: a
+// fresh multi-GB session image can take minutes, far past the 30s
+// preflight context, so each pull runs on its own timeout. The drain
+// pass sitting on the pull is the design (#723): pull before claiming,
+// once, and the image stays cached on the daemon for the sessions.
+var sandboxPullTimeout = 10 * time.Minute
+
+// sandboxPullImage pulls one image on the host — docker pull, never
+// inside the session, so the egress fence never sees registry traffic.
+// It returns a single report line: docker prints multi-line progress
+// and errors on stderr, and a report check is one line, so a pull
+// failure flattens. A timeout kills the exec (the report then names the
+// deadline) because a context deadline kills the process, not the error.
+func sandboxPullImage(tag string) (string, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), sandboxPullTimeout)
+	defer cancel()
+	_, stderr, err := dockerRun(ctx, "pull", tag)
+	if err == nil {
+		return "", true
+	}
+	if ctx.Err() == context.DeadlineExceeded {
+		return fmt.Sprintf("absent locally; docker pull %s did not finish in %s — pre-pull the image host-side, then rerun", tag, sandboxPullTimeout), false
+	}
+	detail := strings.ReplaceAll(strings.TrimSpace(stderr), "\n", "; ")
+	if detail == "" {
+		detail = err.Error()
+	}
+	return fmt.Sprintf("absent locally; docker pull %s failed: %s", tag, detail), false
+}
+
 // sandboxCheckImages verifies the session image and the base image the
-// run will use, at the versions.env pin: QUEUE_DOCKER_IMAGE overrides the
-// session tag (the same precedence session-run.sh applies), the default
-// is the literal factory-queue-factory:<pin> layer the script names, and
-// factory-queue-base:<pin> is its FROM. Missing images print the
-// make docker-build fix (#639).
+// run will use, at the versions.env pin: QUEUE_DOCKER_IMAGE (or the
+// factory.toml image key, #722) overrides the session tag (the same
+// precedence session-run.sh applies), the default is the literal
+// factory-queue-factory:<pin> layer the script names, and
+// factory-queue-base:<pin> is its FROM. A missing image is pulled on the
+// host before the pass claims (#723); only an image that stays absent
+// fails the #646 check. The local layer tags (#639) keep their
+// make docker-build fix — no registry carries them, so their pull
+// attempt merely proves it — while a configured registry ref names the
+// publish-or-fix-key outcome a claim would otherwise hit mid-session.
 func sandboxCheckImages(e *Env, k sandboxKnobs, scriptPath string, dockerOK bool, ctx context.Context, r *sandboxReport) {
 	pin, pinErr := sandboxImagePin(scriptPath)
 	if pinErr != nil {
@@ -315,20 +350,31 @@ func sandboxCheckImages(e *Env, k sandboxKnobs, scriptPath string, dockerOK bool
 		sessionTag = k.image
 	}
 	baseTag := "factory-queue-base:" + pin
-	for _, check := range []struct{ name, tag string }{
-		{"session image " + sessionTag, sessionTag},
-		{"base image " + baseTag, baseTag},
+	localFix := "run make docker-build in " + e.RepoDir + " — the local layer tag is not in any registry"
+	for _, check := range []struct{ name, tag, fix string }{
+		{"session image " + sessionTag, sessionTag, localFix},
+		{"base image " + baseTag, baseTag, localFix},
 	} {
 		if !dockerOK {
 			r.fail(check.name, "docker daemon unreachable — cannot verify", "")
 			continue
 		}
-		_, stderr, err := dockerRun(ctx, "image", "inspect", check.tag)
-		if err != nil {
-			r.fail(check.name, stderr, "run make docker-build in "+e.RepoDir)
-		} else {
+		_, _, err := dockerRun(ctx, "image", "inspect", check.tag)
+		if err == nil {
 			r.ok(check.name + " present")
+			continue
 		}
+		detail, pulled := sandboxPullImage(check.tag)
+		if pulled {
+			r.ok(check.name + " present (pulled — was missing)")
+			continue
+		}
+		if check.tag == k.image {
+			r.fail(check.name, detail,
+				"publish the image or fix the image key (QUEUE_DOCKER_IMAGE / factory.toml image, #722) — the #646 preflight refuses to claim while the session image is missing")
+			continue
+		}
+		r.fail(check.name, detail, check.fix)
 	}
 }
 

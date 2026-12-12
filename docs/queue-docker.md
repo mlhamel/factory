@@ -575,6 +575,15 @@ quoted string under the `image` key in `factory.toml` — or a
 the `factory-queue-factory:<pin>` default; unset or empty keeps the
 runner's versions.env-derived tag. See `docs/queue-drainer.md`,
 _Per-repo config_, for the precedence and the `factory config` row.
+A missing image no longer blocks a claim straight away: the #646
+preflight pulls it on the host (`docker pull <tag>` — registry traffic
+never enters the session), reports the tag
+`present (pulled — was missing)` when the
+pull rescues it, and only an unpullable one FAILs — a configured ref
+with `publish the image or fix the image key` (#722), the local layer
+tags with `make docker-build` (#639), which no registry carries. The
+pull runs on its own 10-minute budget, independent of the preflight's
+per-check contexts.
 
 The drainer drives the same runner through the `QUEUE_SANDBOX=docker` /
 `gvisor` knob (docs/queue-drainer.md, "Docker sandbox mode"): same
