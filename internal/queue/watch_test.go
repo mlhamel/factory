@@ -108,6 +108,72 @@ func TestWatchFloorAppliesToLoopWait(t *testing.T) {
 	}
 }
 
+func TestWatchMinIntervalOverridesFloor(t *testing.T) {
+	var buf bytes.Buffer
+	waits := []time.Duration{}
+	run := func(min time.Duration) WatchSpec {
+		return WatchSpec{
+			Interval:    300 * time.Millisecond,
+			MinInterval: min,
+			Stdout:      &buf,
+			Limit:       2,
+			IsTTY:       func() bool { return true },
+			Wait: func(d time.Duration) bool {
+				waits = append(waits, d)
+				return true
+			},
+			Render: func() (string, int, error) { return "f\n", 0, nil },
+		}
+	}
+	if _, err := Watch(run(900 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Watch(run(50 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	// A positive MinInterval replaces the 2s package floor in both
+	// directions: a faster floor still clamps the interval up, a
+	// slower one lets the loop step faster than the floor.
+	if len(waits) != 2 || waits[0] != 900*time.Millisecond || waits[1] != 300*time.Millisecond {
+		t.Fatalf("waits: want [900ms 300ms], got %v", waits)
+	}
+}
+
+func TestWatchStopCodeEndsCleanly(t *testing.T) {
+	var buf bytes.Buffer
+	calls := 0
+	spec := WatchSpec{
+		Interval: time.Second,
+		Stdout:   &buf,
+		StopCode: 77,
+		IsTTY:    func() bool { return true },
+		Wait:     func(time.Duration) bool { return true },
+		Render: func() (string, int, error) {
+			calls++
+			if calls == 2 {
+				return "end\n", 77, nil
+			}
+			return "tick\n", 0, nil
+		},
+	}
+	code, err := Watch(spec)
+	if err != nil || code != 0 {
+		t.Fatalf("a stop-code render must end with code 0, got %d err %v", code, err)
+	}
+	if calls != 2 || buf.String() != "tick\n"+watchClear+"end\n" {
+		t.Fatalf("stop render must print the final frame and quit: %d calls %q", calls, buf.String())
+	}
+
+	// A different non-zero code still passes through even while the
+	// stop code is armed.
+	failing := spec
+	failing.Render = func() (string, int, error) { return "boom\n", 5, nil }
+	code, err = Watch(failing)
+	if err != nil || code != 5 {
+		t.Fatalf("non-stop codes must pass through, got %d err %v", code, err)
+	}
+}
+
 func TestWatchPipedDegradesToSingleRender(t *testing.T) {
 	var buf bytes.Buffer
 	called := false

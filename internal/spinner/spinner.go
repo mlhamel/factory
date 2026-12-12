@@ -23,6 +23,12 @@ import (
 // reader expects at the default tick.
 var frames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 
+// Frame returns frame i of the braille rotation, wrapping around the
+// slice length — the one frame the live view prints inside its own
+// redraw (the animated Spinner is stderr-only and cannot decorate the
+// watch frame on stdout).
+func Frame(i int) string { return frames[i%len(frames)] }
+
 // defaultInterval is the frame tick; tests pin faster schedules through
 // start() so they never wait on a real one.
 const defaultInterval = 100 * time.Millisecond
