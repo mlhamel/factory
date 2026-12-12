@@ -132,7 +132,7 @@ hand-typed into a heredoc.
   body in a file, wrap it byte-exactly as a payload
   (`jq -Rs '{body: .}' body.md > payload.json`) and patch it back:
   `gh api -X PATCH repos/<owner>/<repo>/pulls/<number>
-  --input payload.json` (the `-f "body=$(cat body.md)"` one-liner also
+--input payload.json` (the `-f "body=$(cat body.md)"` one-liner also
   lands but command substitution drops all trailing newlines).
   Re-inject the `Closes #N` line verbatim — GitHub evaluates closing
   references only at merge time (#137/#101). A description that
