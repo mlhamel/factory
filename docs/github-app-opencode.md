@@ -34,6 +34,13 @@ github.com. A previous credential helper, if any, is recorded in
 `gh` is required (for `gh pr create`). If it is missing, install it
 first — Debian: `sudo apt install gh` — then re-run the install.
 
+`factory setup` in a target repo reports the credentials state
+(report-only, never fatal): whether the App is installed on that repo
+(a miss prints the exact installation URL) and whether the App private
+key exists at the path the `gh-app-token` helper reads with mode 600
+— the key's bytes are never read. See the queue drainer's setup
+section in docs/queue-drainer.md.
+
 ## Use
 
 `git push` works transparently: git asks the helper, the helper mints a

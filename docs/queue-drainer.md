@@ -86,7 +86,16 @@ order:
 1. Prerequisite check — `gh` ≥ 2.103.0 and the `gh-app-token`
    helper on `PATH`, same as `factory install`; then a
    fail-fast probe that the GitHub App token can actually reach
-   `<owner>/<repo>` (`gh repo view`) before anything is written.
+   `<owner>/<repo>` (`gh repo view`) before anything is written. Two
+   report-only credential preflight checks then print under the
+   header and never abort the run: whether the GitHub App is
+   installed on the repo — a miss reports the App's exact installation
+   URL, derived from the configured bot login (`QUEUE_BOT_USER`) —
+   and whether the App private key exists at the path the token
+   helper reads (`GITHUB_APP_KEY_FILE`, else
+   `/run/openhands-github-app.pem`, else
+   `~/.config/openhands/github-app.pem`) with mode 600; the key bytes
+   are never read, only the file's metadata is.
 2. The five queue labels — `agent-ready`, `agent-working`,
    `agent-done`, `needs-human`, `needs-triage` — created with the
    colors/descriptions kept in sync with `.github/labels.yml`;
