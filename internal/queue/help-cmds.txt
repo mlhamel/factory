@@ -488,6 +488,48 @@
 # example: factory rollup
 # @cmd:rollup-end
 
+# @cmd:stats-begin
+# usage: factory stats [flags]
+#
+# Cost-history lens over the per-session cost log (#291 format in
+# costs.jsonl): the sessions rollup reads, filtered and grouped
+# freely — by day, week, month, repo, model, kind or outcome — with
+# per-group session counts, success / needs-human / timeout rates,
+# duration median and p95, token in/out totals, and tokens per PR.
+# The default view is the last 30 days by week across every repo's
+# log; `--since` / `--until` move the window, `--issue N` folds the
+# view into one per-issue total with the costliest sessions, and
+# `--json` emits the same aggregates machine-readably. Temporal
+# groupings draw Unicode block-glyph bar charts — hand-drawn, themed
+# only on a live TTY, plain bytes when piped or under NO_COLOR; zero
+# dependencies. Tolerant, honest read: malformed and undated lines
+# are skipped and counted, token totals carry their coverage (known
+# of total sessions), a missing or empty log prints quietly, and a
+# note says when the window reaches back before the log starts.
+# Read-only — it changes nothing and enriches nothing.
+# arguments: rejected — only the flags below; --issue and --by
+#   cannot combine (the issue view is one total, not a grouping)
+# flags: --by day|week|month|repo|model|kind|outcome — the grouping
+#   (default week; only day/week/month draw the charts)
+#   --since date|span — window start: YYYY-MM-DD or 30d / 4w / 2m
+#   --until date|span — window end, same forms
+#   --repo owner/repo --dir path — point at another repo or checkout
+#   than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR overrides);
+#   either scopes stats to that repo's log — without one, every
+#   repo's log under the state root is read
+#   --kind kind — only sessions of this kind (pass, review, conflicts,
+#   ci)
+#   --model model — only sessions on this model
+#   --outcome outcome — only sessions with this outcome (pr,
+#   needs-human, timeout, error, done)
+#   --issue N — the per-issue total (accepts "714" or "#714")
+#   --json — machine-readable output instead of the table
+# env: QUEUE_COST_FILE — override the cost log path; with it set
+#   stats reads that one file alone
+# example: factory stats --since 14d --by repo
+# example: factory stats --issue 714 --json
+# @cmd:stats-end
+
 # @cmd:config-begin
 # usage: factory config
 #

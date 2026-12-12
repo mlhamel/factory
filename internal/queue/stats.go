@@ -1,0 +1,1260 @@
+package queue
+
+// Stats is the read-only cost-history lens over costs.jsonl (#714): the
+// same per-session records rollup reads, grouped and filtered freely —
+// by day/week/month/repo/model/kind/outcome — with an --issue total and
+// a machine-readable --json twin. Zero new dependencies: the charts are
+// hand-drawn Unicode bars, theme-colored only on a live TTY.
+//
+// Honesty rules carried over from rollup (#291): token aggregates show
+// their coverage (known/total), malformed and undated lines are skipped
+// and counted, a missing or empty log prints quietly, and when the log
+// starts after the requested window opens a note says so. Read-only —
+// no merge-state enrichment, nothing written back.
+
+import (
+	"encoding/json"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/mlhamel/factory/internal/theme"
+)
+
+// statsEntry is one costs.jsonl line for the stats lens. Issue keeps
+// the raw JSON: the writer (costRecord) serializes a string ("714")
+// while older and synthetic logs can carry a number, and a typed int
+// field would drop the string form exactly the way rollup's int-typed
+// field rejects the writer's own output. The token/duration pointers
+// mirror rollup's nullable json.Number fields — the same tolerant read.
+type statsEntry struct {
+	Time      string          `json:"time"`
+	Repo      string          `json:"repo"`
+	Issue     json.RawMessage `json:"issue"`
+	Kind      string          `json:"kind"`
+	Model     string          `json:"model"`
+	TokensIn  *json.Number    `json:"tokens_in"`
+	TokensOut *json.Number    `json:"tokens_out"`
+	DurationS *json.Number    `json:"duration_s"`
+	Outcome   string          `json:"outcome"`
+}
+
+// statsSource is one costs.jsonl to read: dir names the state-root
+// directory the file was found under — the repo fallback for records
+// that leave their repo field blank.
+type statsSource struct {
+	dir  string
+	path string
+}
+
+// statsParse reads one costs.jsonl the way rollupParse does: blank
+// lines pass, malformed lines are skipped and counted, and undated
+// lines stay in the entry list so the caller's counting decides their
+// fate. A missing file is not an error — the default view scans many
+// roots that need not exist.
+func statsParse(path, fallbackRepo string) ([]statsEntry, int, int, error) {
+	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil, 0, 0, nil
+	}
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	var entries []statsEntry
+	read, skipped := 0, 0
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		read++
+		var en statsEntry
+		if json.Unmarshal([]byte(line), &en) != nil {
+			skipped++
+			continue
+		}
+		if strings.TrimSpace(en.Repo) == "" {
+			en.Repo = fallbackRepo
+		}
+		// Kind/outcome have a fixed lowercase vocabulary (cost.go); the
+		// writer can never emit otherwise, but a hand-fed log can —
+		// normalize once here so the exact-match outcome switch and the
+		// lowercase flag filters see one canonical form.
+		en.Kind = strings.ToLower(strings.TrimSpace(en.Kind))
+		en.Outcome = strings.ToLower(strings.TrimSpace(en.Outcome))
+		entries = append(entries, en)
+	}
+	return entries, read, skipped, nil
+}
+
+func statsTime(iso string) (time.Time, bool) {
+	return rollupTime(strings.TrimSpace(iso))
+}
+
+// statsDuration mirrors rollupDuration for statsEntry: duration_s is
+// nullable and an unknown duration contributes no duration stats.
+func statsDuration(en *statsEntry) (float64, bool) {
+	if en.DurationS == nil {
+		return 0, false
+	}
+	return rollupParseNum(string(*en.DurationS)), true
+}
+
+// statsTokTotal mirrors rollupTokens for statsEntry: either side of the
+// token pair present counts the session as carrying token data.
+func statsTokTotal(en *statsEntry) (int64, bool) {
+	if en.TokensIn == nil && en.TokensOut == nil {
+		return 0, false
+	}
+	var sum int64
+	if en.TokensIn != nil {
+		sum += rollupParseInt(string(*en.TokensIn))
+	}
+	if en.TokensOut != nil {
+		sum += rollupParseInt(string(*en.TokensOut))
+	}
+	return sum, true
+}
+
+// statsHasTokens is the coverage-only half of statsTokTotal.
+func statsHasTokens(en *statsEntry) bool {
+	return en.TokensIn != nil || en.TokensOut != nil
+}
+
+// statsIssueLabel renders the issue as "#N" ("" when absent): the raw
+// value is a JSON string or number and either decodes leniently. An
+// unparseable value passes through trimmed so the line still shows up
+// under its own text rather than vanishing.
+func statsIssueLabel(en statsEntry) string {
+	raw := strings.TrimSpace(string(en.Issue))
+	if raw == "" || raw == "null" {
+		return ""
+	}
+	if s, err := strconv.Unquote(raw); err == nil {
+		raw = strings.TrimSpace(s)
+	}
+	if n, err := strconv.ParseInt(raw, 10, 64); err == nil {
+		return "#" + strconv.FormatInt(n, 10)
+	}
+	return strings.Trim(raw, `"`)
+}
+
+// statsIssueArg normalizes an --issue value to the "#N" label form,
+// rejecting anything that is not a plain non-negative number: the
+// unsigned parse refuses signs ("-5", "+714") the signed one would
+// accept, and "0714" reads back as "#714".
+func statsIssueArg(v string) (string, error) {
+	v = strings.TrimPrefix(strings.TrimSpace(v), "#")
+	n, err := strconv.ParseUint(v, 10, 64)
+	if err != nil {
+		return "", fmt.Errorf("--issue wants a number, got %q", v)
+	}
+	return "#" + strconv.FormatUint(n, 10), nil
+}
+
+// slugToRepo reverses StateSlug where it is reversible: "owner--repo"
+// splits on the first double dash (owner names cannot carry one); a
+// slug without one (sanitized leftovers, or "default") passes through.
+func slugToRepo(slug string) string {
+	if i := strings.Index(slug, "--"); i > 0 {
+		return slug[:i] + "/" + slug[i+2:]
+	}
+	return slug
+}
+
+func statsRepoTxt(en statsEntry) string {
+	if repo := strings.TrimSpace(en.Repo); repo != "" {
+		return repo
+	}
+	return "<unknown>"
+}
+
+const (
+	statsDefaultWindow = 30 * 24 * time.Hour
+	statsTopSessions   = 5
+	statsChartSteps    = 8
+	statsSpanMaxDays   = 100 * 365 // relative spans cap at ~100 years
+)
+
+// The one Unicode ramp the stats charts draw from — but the value lives
+// in the repeat length, not the glyph height: statsBar repeats the ramp's
+// tallest glyph █ once per ceil(v/max·8) steps, and statsSpark borrows
+// the bottom glyph ▁ only for a real zero (· stays an unknown). No font,
+// no library.
+const statsRamp = "▁▂▃▄▅▆▇█"
+
+// statsRampRunes is the ramp cut by rune, not byte: the glyphs are
+// three bytes in UTF-8 and statsRamp[:n] would slice mid-rune.
+var statsRampRunes = []rune(statsRamp)
+
+var statsSpanRe = regexp.MustCompile(`^([0-9]+)([dwm])$`)
+
+var statsGroupKinds = []string{"day", "week", "month", "repo", "model", "kind", "outcome"}
+
+var statsValueFlags = map[string]bool{
+	"--by": true, "--since": true, "--until": true,
+	"--kind": true, "--model": true, "--outcome": true, "--issue": true,
+}
+
+type statsOptions struct {
+	since   time.Time
+	until   time.Time
+	group   string
+	kind    string
+	model   string
+	outcome string
+	issue   string
+	jsonOut bool
+}
+
+// parseStatsSpan accepts a date (YYYY-MM-DD, or a full RFC3339 stamp)
+// or a relative span (30d / 4w / 2m — months are calendar months back
+// from now). Date-only values are read on the local clock: since takes
+// that day's 00:00, until that day's 23:59:59, so "until 2026-12-12"
+// keeps everything stamped later that local evening.
+func parseStatsSpan(v string, now time.Time, isUntil bool) (time.Time, error) {
+	if m := statsSpanRe.FindStringSubmatch(v); m != nil {
+		n, err := strconv.Atoi(m[1])
+		if err != nil || n <= 0 {
+			return time.Time{}, fmt.Errorf("span %q wants a positive count", v)
+		}
+		days := n
+		switch m[2] {
+		case "w":
+			days = n * 7
+		case "m":
+			days = n * 31
+		}
+		if days < 0 || days > statsSpanMaxDays { // overflow wraps negative
+			return time.Time{}, fmt.Errorf("span %q exceeds the 100-year cap", v)
+		}
+		switch m[2] {
+		case "m":
+			return now.AddDate(0, -n, 0), nil
+		default:
+			return now.Add(-time.Duration(days) * 24 * time.Hour), nil
+		}
+	}
+	if t, err := time.ParseInLocation("2006-01-02", v, time.Local); err == nil {
+		if isUntil {
+			return t.AddDate(0, 0, 1).Add(-time.Second), nil
+		}
+		return t, nil
+	}
+	if t, ok := rollupTime(v); ok {
+		return t, nil
+	}
+	return time.Time{}, fmt.Errorf("want a YYYY-MM-DD date or a span like 30d, 4w, 2m, got %q", v)
+}
+
+func parseStatsArgs(rest []string, now time.Time) (statsOptions, error) {
+	var o statsOptions
+	o.group = "week"
+	bySet := false
+	set := func(flag, v string) error {
+		switch flag {
+		case "--by":
+			ok := false
+			for _, k := range statsGroupKinds {
+				if v == k {
+					ok = true
+					break
+				}
+			}
+			if !ok {
+				return fmt.Errorf("--by wants one of %s, got %q",
+					strings.Join(statsGroupKinds, "|"), v)
+			}
+			o.group = v
+			bySet = true
+		case "--since":
+			t, err := parseStatsSpan(v, now, false)
+			if err != nil {
+				return fmt.Errorf("--since: %v", err)
+			}
+			o.since = t
+		case "--until":
+			t, err := parseStatsSpan(v, now, true)
+			if err != nil {
+				return fmt.Errorf("--until: %v", err)
+			}
+			o.until = t
+		case "--kind":
+			o.kind = strings.ToLower(strings.TrimSpace(v))
+		case "--model":
+			o.model = strings.TrimSpace(v)
+		case "--outcome":
+			o.outcome = strings.ToLower(strings.TrimSpace(v))
+		case "--issue":
+			if o.issue != "" {
+				return fmt.Errorf("--issue given twice")
+			}
+			label, err := statsIssueArg(v)
+			if err != nil {
+				return err
+			}
+			o.issue = label
+		default:
+			return fmt.Errorf("unknown argument '%s'", flag)
+		}
+		return nil
+	}
+	for i := 0; i < len(rest); i++ {
+		a := rest[i]
+		var flag, inline string
+		if v, ok := strings.CutPrefix(a, "--"); ok {
+			if f, val, hasEq := strings.Cut(v, "="); hasEq {
+				flag, inline = "--"+f, val
+			} else {
+				flag = "--" + v
+			}
+		} else {
+			return o, fmt.Errorf("unknown argument '%s'", a)
+		}
+		if flag == "--json" {
+			if inline != "" {
+				return o, fmt.Errorf("flag --json takes no value")
+			}
+			o.jsonOut = true
+			continue
+		}
+		if _, ok := statsValueFlags[flag]; !ok {
+			return o, fmt.Errorf("unknown argument '%s'", flag)
+		}
+		if inline != "" {
+			if err := set(flag, inline); err != nil {
+				return o, err
+			}
+			continue
+		}
+		if i+1 >= len(rest) {
+			return o, fmt.Errorf("flag %s requires a value", flag)
+		}
+		i++
+		if err := set(flag, rest[i]); err != nil {
+			return o, err
+		}
+	}
+	if o.issue != "" && bySet {
+		return o, fmt.Errorf("--issue and --by cannot be combined — the issue view is one total, not a grouping")
+	}
+	if !o.since.IsZero() && !o.until.IsZero() && o.until.Before(o.since) {
+		return o, fmt.Errorf("--until %s is before --since %s",
+			o.until.Format("2006-01-02"), o.since.Format("2006-01-02"))
+	}
+	return o, nil
+}
+
+// statsIsTemporal reports whether the grouping is time-based — the
+// charts apply to those groupings only.
+func statsIsTemporal(g string) bool {
+	return g == "day" || g == "week" || g == "month"
+}
+
+// Stats prints the cost-history view over the cost log. explicit is
+// true when the caller pointed at one repo (a --repo/--dir flag or
+// QUEUE_REPO): the view then scopes to that repo's log alone. The
+// default — no pointer — scans every repo's log under the queue state
+// root. QUEUE_COST_FILE always wins, exactly as rollup resolves its
+// path. Read-only by contract: unlike rollup it does not even run the
+// legacy-state migration — nothing here writes.
+func Stats(e *Env, rest []string, explicit bool) (string, error) {
+	now := time.Now()
+	o, err := parseStatsArgs(rest, now)
+	if err != nil {
+		return "", ArgError("stats", "stats: "+err.Error())
+	}
+	if o.since.IsZero() {
+		o.since = now.Add(-statsDefaultWindow)
+	}
+	if o.until.IsZero() {
+		o.until = now
+	}
+	return runStats(e, o, explicit)
+}
+
+// statsSources resolves the cost logs to read. QUEUE_COST_FILE wins
+// outright; an explicit repo pointer reads that repo's log alone; the
+// default scans every state-root directory. When the scan finds no
+// directory at all the per-repo log still gets one read so an isolated
+// Root (override, test) works.
+func statsSources(e *Env, explicit bool) []statsSource {
+	if f := pathMaybeHome(os.Getenv("QUEUE_COST_FILE"), ""); f != "" {
+		return []statsSource{{dir: filepath.Base(filepath.Dir(f)), path: f}}
+	}
+	if explicit {
+		if e.CostFile == "" {
+			e.CostFile = rollupCostPath(e)
+		}
+		return []statsSource{{dir: e.Slug, path: e.CostFile}}
+	}
+	var srcs []statsSource
+	base := stateQueueBase()
+	des, _ := os.ReadDir(base)
+	for _, de := range des {
+		if !de.IsDir() || strings.HasPrefix(de.Name(), ".") {
+			continue
+		}
+		srcs = append(srcs, statsSource{
+			dir:  de.Name(),
+			path: filepath.Join(base, de.Name(), "costs.jsonl"),
+		})
+	}
+	if srcs == nil {
+		srcs = []statsSource{{dir: e.Slug, path: rollupCostPath(e)}}
+	}
+	return srcs
+}
+
+// statsAgg accumulates one group's raw counts; the derived metrics —
+// rates, duration quantiles, per-PR tokens — are computed at render
+// time so the table's wording and the JSON's nulls share one source.
+type statsAgg struct {
+	key    string
+	sortBy time.Time
+
+	session int
+	pass    int
+	prs     int
+	needsH  int
+	timeout int
+	done    int
+	errors  int
+
+	durs []float64
+
+	tokIn   int64
+	tokInN  int
+	tokOut  int64
+	tokOutN int
+	prTok   int64
+	prTokN  int
+}
+
+type statsData struct {
+	p        theme.Palette
+	opts     statsOptions
+	sources  []statsSource
+	groups   []*statsAgg
+	kept     []statsEntry
+	read     int
+	skipped  int
+	undated  int
+	logStart time.Time
+	tokAnyN  int
+}
+
+// statsDimKey maps an entry to its group key for the non-time dims;
+// blanks gather under "<unknown>" so nothing vanishes from the table.
+func statsDimKey(dim string, en statsEntry) string {
+	switch dim {
+	case "repo":
+		return statsRepoTxt(en)
+	case "model":
+		if v := strings.TrimSpace(en.Model); v != "" {
+			return v
+		}
+	case "kind":
+		if v := strings.TrimSpace(en.Kind); v != "" {
+			return v
+		}
+	default:
+		if v := strings.TrimSpace(en.Outcome); v != "" {
+			return v
+		}
+	}
+	return "<unknown>"
+}
+
+// statsPeriodKey maps an entry to its time-bucket key: day ISO, week
+// Monday-start marked with a " wk" suffix, month YYYY-MM. Weeks anchor
+// on the local clock.
+func statsPeriodKey(g string, t time.Time) string {
+	local := t.Local()
+	switch g {
+	case "day":
+		return local.Format("2006-01-02")
+	case "week":
+		monday := local.AddDate(0, 0, -(int(local.Weekday())+6)%7)
+		return monday.Format("2006-01-02") + " wk"
+	default: // month
+		return local.Format("2006-01")
+	}
+}
+
+func statsPasses(o statsOptions, en *statsEntry) bool {
+	if o.kind != "" && !strings.EqualFold(strings.TrimSpace(en.Kind), o.kind) {
+		return false
+	}
+	if o.model != "" && !strings.EqualFold(strings.TrimSpace(en.Model), o.model) {
+		return false
+	}
+	if o.outcome != "" && !strings.EqualFold(strings.TrimSpace(en.Outcome), o.outcome) {
+		return false
+	}
+	if o.issue != "" && statsIssueLabel(*en) != o.issue {
+		return false
+	}
+	return true
+}
+
+func statsCollect(e *Env, o statsOptions, explicit bool) (*statsData, error) {
+	d := &statsData{p: e.HUD, opts: o, sources: statsSources(e, explicit)}
+	for _, src := range d.sources {
+		entries, read, skipped, err := statsParse(src.path, slugToRepo(src.dir))
+		if err != nil {
+			return nil, DieError{msg: fmt.Sprintf("stats: %s: %v", src.path, err)}
+		}
+		d.read += read
+		d.skipped += skipped
+		for i := range entries {
+			t, dated := statsTime(entries[i].Time)
+			if !dated {
+				d.undated++
+				continue
+			}
+			if d.logStart.IsZero() || t.Before(d.logStart) {
+				d.logStart = t
+			}
+			if t.Before(o.since) || t.After(o.until) {
+				continue
+			}
+			if !statsPasses(o, &entries[i]) {
+				continue
+			}
+			d.keep(&entries[i], t)
+		}
+	}
+	if o.issue == "" {
+		if statsIsTemporal(o.group) {
+			sort.Slice(d.groups, func(i, j int) bool {
+				if !d.groups[i].sortBy.Equal(d.groups[j].sortBy) {
+					return d.groups[i].sortBy.Before(d.groups[j].sortBy)
+				}
+				return d.groups[i].key < d.groups[j].key
+			})
+		} else {
+			sort.Slice(d.groups, func(i, j int) bool {
+				return statsKeyLess(d.groups[i].key, d.groups[j].key)
+			})
+		}
+	}
+	return d, nil
+}
+
+// statsKeyLess orders dimension keys alphabetically with "<unknown>"
+// kept last — the unknown bucket reads as an appendix, not a heading.
+func statsKeyLess(a, b string) bool {
+	if a == "<unknown>" {
+		return false
+	}
+	if b == "<unknown>" {
+		return true
+	}
+	return a < b
+}
+
+func (d *statsData) keep(en *statsEntry, t time.Time) {
+	key := d.opts.issue
+	if key == "" {
+		if statsIsTemporal(d.opts.group) {
+			key = statsPeriodKey(d.opts.group, t)
+		} else {
+			key = statsDimKey(d.opts.group, *en)
+		}
+	}
+	g := d.groupFor(key, t)
+	g.session++
+	d.kept = append(d.kept, *en)
+	if strings.EqualFold(strings.TrimSpace(en.Kind), "pass") {
+		g.pass++
+	}
+	switch {
+	case en.Outcome == "pr":
+		g.prs++
+	case en.Outcome == "needs-human":
+		g.needsH++
+	case en.Outcome == "timeout":
+		g.timeout++
+	case en.Outcome == "done":
+		g.done++
+	case en.Outcome == "error":
+		g.errors++
+	}
+	if dur, ok := statsDuration(en); ok {
+		g.durs = append(g.durs, dur)
+	}
+	if en.TokensIn != nil {
+		g.tokIn += rollupParseInt(string(*en.TokensIn))
+		g.tokInN++
+	}
+	if en.TokensOut != nil {
+		g.tokOut += rollupParseInt(string(*en.TokensOut))
+		g.tokOutN++
+	}
+	if statsHasTokens(en) {
+		d.tokAnyN++
+	}
+	// tokens per PR counts only PR-outcome sessions: the numerator sums
+	// their known tokens, the denominator the PR sessions that carry
+	// token data — unknown-PR spend never dilutes the mean.
+	if en.Outcome == "pr" && statsHasTokens(en) {
+		g.prTok += rollupParseInt(string(*en.TokensIn)) + rollupParseInt(string(*en.TokensOut))
+		g.prTokN++
+	}
+}
+
+func (d *statsData) groupFor(key string, t time.Time) *statsAgg {
+	for _, g := range d.groups {
+		if g.key == key {
+			return g
+		}
+	}
+	g := &statsAgg{key: key, sortBy: t}
+	d.groups = append(d.groups, g)
+	return g
+}
+
+func runStats(e *Env, o statsOptions, explicit bool) (string, error) {
+	d, err := statsCollect(e, o, explicit)
+	if err != nil {
+		return "", err
+	}
+	if o.jsonOut {
+		// JSON branches before the empty-path gates: --json must always
+		// emit a JSON document (missing log and empty window included)
+		// so `stats --json | jq` never meets prose.
+		if o.issue != "" {
+			return statsIssueJSON(d)
+		}
+		return statsGroupsJSON(d)
+	}
+	if d.read == 0 {
+		return statsQuietMsg(e, d, explicit), nil
+	}
+	if len(d.groups) == 0 {
+		return statsNoWindowMsg(d), nil
+	}
+	if o.issue != "" {
+		return statsIssueText(d), nil
+	}
+	return statsGroupsText(d), nil
+}
+
+// statsQuietMsg covers the missing-log and empty-log cases quietly: no
+// table, no charts, one line with the window so the absence is dated.
+func statsQuietMsg(e *Env, d *statsData, explicit bool) string {
+	window := fmt.Sprintf("%s → %s",
+		d.opts.since.Local().Format("2006-01-02"), d.opts.until.Local().Format("2006-01-02"))
+	exists := false
+	for _, src := range d.sources {
+		if _, err := os.Stat(src.path); err == nil {
+			exists = true
+			break
+		}
+	}
+	if exists {
+		// An existing file with no usable lines is an empty log, not a
+		// missing one.
+		return fmt.Sprintf("stats: no cost entries in %s in %s (0 line(s) read)\n",
+			window, statsSourcesLabel(d))
+	}
+	if f := pathMaybeHome(os.Getenv("QUEUE_COST_FILE"), ""); f != "" {
+		return fmt.Sprintf("stats: no cost log at %s (window %s)\n", f, window)
+	}
+	if explicit {
+		return fmt.Sprintf("stats: no cost log at %s (window %s)\n",
+			rollupCostPath(e), window)
+	}
+	return fmt.Sprintf("stats: no cost log under %s (window %s)\n", stateQueueBase(), window)
+}
+
+// statsNoWindowMsg covers a log that read fine but kept nothing in the
+// window — rollup's "no cost entries" line, with the skip counts so a
+// fully-malformed or fully-undated log explains itself.
+func statsNoWindowMsg(d *statsData) string {
+	what := ""
+	if d.opts.issue != "" {
+		what = " for " + d.opts.issue
+	}
+	msg := fmt.Sprintf("stats: no cost entries%s in %s → %s (%d line(s) read",
+		what,
+		d.opts.since.Local().Format("2006-01-02"), d.opts.until.Local().Format("2006-01-02"),
+		d.read)
+	if d.skipped > 0 {
+		msg += fmt.Sprintf(", %d malformed skipped", d.skipped)
+	}
+	if d.undated > 0 {
+		msg += fmt.Sprintf(", %d undated skipped", d.undated)
+	}
+	return msg + ")\n"
+}
+
+// ---- text rendering -------------------------------------------------
+
+func statsGroupsText(d *statsData) string {
+	b := &strings.Builder{}
+	fmt.Fprintf(b, "factory stats · %s → %s · by %s\n",
+		d.opts.since.Local().Format("2006-01-02"), d.opts.until.Local().Format("2006-01-02"),
+		d.opts.group)
+	statsGroupTable(b, d)
+	if statsIsTemporal(d.opts.group) {
+		statsCharts(b, d)
+	}
+	statsFoot(b, d)
+	return b.String()
+}
+
+func statsGroupTable(b *strings.Builder, d *statsData) {
+	w := len(d.opts.group)
+	for _, g := range d.groups {
+		if len(g.key) > w {
+			w = len(g.key)
+		}
+	}
+	fmt.Fprintf(b, "\n  %-*s  %4s  %4s  %4s  %5s  %5s  %5s  %7s  %7s  %9s  %9s  %9s\n",
+		w, d.opts.group,
+		"sess", "pass", "pr", "succ%", "nh%", "t/o%", "dur med", "dur p95",
+		"tok in", "tok out", "tok/PR")
+	for _, g := range d.groups {
+		medTxt, p95Txt := "n/a", "n/a"
+		if med, ok := statsMedian(g.durs); ok {
+			medTxt = rollupDur(med)
+		}
+		if p95, ok := statsP95(g.durs); ok {
+			p95Txt = rollupDur(p95)
+		}
+		fmt.Fprintf(b, "  %-*s  %4d  %4d  %4d  %5s  %5s  %5s  %7s  %7s  %9s  %9s  %9s\n",
+			w, g.key,
+			g.session, g.pass, g.prs,
+			statsRateOrNa(g.prs, g.pass),
+			statsRateOrNa(g.needsH, g.pass),
+			statsRateOrNa(g.timeout, g.session),
+			medTxt, p95Txt,
+			statsTokCell(g.tokIn, g.tokInN),
+			statsTokCell(g.tokOut, g.tokOutN),
+			statsTokCell(g.prTok, g.prTokN))
+	}
+}
+
+// statsTokCell shows an aggregate as value(known-sessions): the paren
+// is the coverage, so a total built from partial data says so inline.
+func statsTokCell(total int64, knownN int) string {
+	if knownN == 0 {
+		return "n/a"
+	}
+	return fmt.Sprintf("%s(%d)", rollupTok(total), knownN)
+}
+
+func statsRateOrNa(part, whole int) string {
+	if whole == 0 {
+		return "n/a"
+	}
+	return fmt.Sprintf("%.0f%%", 100*float64(part)/float64(whole))
+}
+
+// statsMedian is the plain median — even counts average the two
+// middles; statsP95 is nearest-rank. Both report ok=false on empty
+// input so callers render n/a / JSON null instead of a fake 0.
+func statsMedian(xs []float64) (float64, bool) {
+	if len(xs) == 0 {
+		return 0, false
+	}
+	s := append([]float64(nil), xs...)
+	sort.Float64s(s)
+	mid := len(s) / 2
+	if len(s)%2 == 1 {
+		return s[mid], true
+	}
+	return (s[mid-1] + s[mid]) / 2, true
+}
+
+func statsP95(xs []float64) (float64, bool) {
+	if len(xs) == 0 {
+		return 0, false
+	}
+	s := append([]float64(nil), xs...)
+	sort.Float64s(s)
+	idx := int(math.Ceil(0.95 * float64(len(s))))
+	if idx < 1 {
+		idx = 1
+	}
+	if idx > len(s) {
+		idx = len(s)
+	}
+	return s[idx-1], true
+}
+
+// statsBar renders one value as a run of block glyphs whose length
+// scales with v relative to the period maximum; a bare middle dot when
+// the period carries nothing — zero is a real reading, not silence.
+func statsBar(v, max float64, zeroGlyph bool) string {
+	if v <= 0 || max <= 0 {
+		if zeroGlyph {
+			return "·"
+		}
+		return ""
+	}
+	n := int(math.Ceil(v / max * float64(statsChartSteps)))
+	if n < 1 {
+		n = 1
+	}
+	if n > statsChartSteps {
+		n = statsChartSteps
+	}
+	return strings.Repeat(string(statsRampRunes[statsChartSteps-1]), n)
+}
+
+// statsPaintWave colors one glyph with the palette's wave roles, one
+// role per period; the zero palette (piped, NO_COLOR) writes the plain
+// glyph so bytes stay identical.
+func statsPaintWave(p theme.Palette, i int, s string) string {
+	if p.Reset == "" {
+		return s
+	}
+	return p.Wave[i%len(p.Wave)] + s + p.Reset
+}
+
+// statsSpark maps pr/pass onto the ramp: a period with no pass sessions
+// is not a zero — it is unknown, drawn as a bare dot; a pass with no pr
+// is a real zero, drawn with the ramp's bottom glyph.
+func statsSpark(prs, pass int) string {
+	if pass == 0 {
+		return "·"
+	}
+	if prs <= 0 {
+		return string(statsRampRunes[0])
+	}
+	return statsBar(float64(prs)/float64(pass)*100, 100, true)
+}
+
+// statsCharts draws the temporal charts: two bar rows (sessions and
+// known tokens) and one success-rate sparkline, one glyph per period,
+// oldest first. Only time groupings get charts.
+func statsCharts(b *strings.Builder, d *statsData) {
+	maxSess, maxTok := 0, int64(0)
+	for _, g := range d.groups {
+		if g.session > maxSess {
+			maxSess = g.session
+		}
+		if tok := g.tokIn + g.tokOut; tok > maxTok {
+			maxTok = tok
+		}
+	}
+	sessG := make([]string, 0, len(d.groups))
+	tokG := make([]string, 0, len(d.groups))
+	succG := make([]string, 0, len(d.groups))
+	for i, g := range d.groups {
+		sessG = append(sessG, statsPaintWave(d.p, i, statsBar(float64(g.session), float64(maxSess), true)))
+		tokG = append(tokG, statsPaintWave(d.p, i, statsBar(float64(g.tokIn+g.tokOut), float64(maxTok), true)))
+		succG = append(succG, statsPaintWave(d.p, i, statsSpark(g.prs, g.pass)))
+	}
+	fmt.Fprintf(b, "\nsessions  %s  (peak %d)\n", strings.Join(sessG, ""), maxSess)
+	fmt.Fprintf(b, "tokens    %s\n", strings.Join(tokG, ""))
+	fmt.Fprintf(b, "success   %s  (%%pr of pass)\n", strings.Join(succG, ""))
+}
+
+func statsSourcePaths(d *statsData) []string {
+	paths := make([]string, 0, len(d.sources))
+	for _, s := range d.sources {
+		paths = append(paths, s.path)
+	}
+	return paths
+}
+
+func statsSourcesLabel(d *statsData) string {
+	paths := statsSourcePaths(d)
+	if len(paths) == 1 {
+		return paths[0]
+	}
+	if len(paths) > 3 {
+		return strings.Join(paths[:3], ", ") + fmt.Sprintf(" +%d more", len(paths)-3)
+	}
+	return strings.Join(paths, ", ")
+}
+
+// statsFoot writes the honesty foot footer: where the data came from,
+// how many lines were read and skipped, token coverage, and the
+// log-start note when the window reaches back further than the log
+// does (#291).
+func statsFoot(b *strings.Builder, d *statsData) {
+	fmt.Fprintf(b, "\nsources: %s · %d line(s) read", statsSourcesLabel(d), d.read)
+	if d.skipped > 0 {
+		fmt.Fprintf(b, " · %d malformed skipped", d.skipped)
+	}
+	if d.undated > 0 {
+		fmt.Fprintf(b, " · %d undated skipped", d.undated)
+	}
+	if len(d.kept) > 0 {
+		fmt.Fprintf(b, " · tokens known for %d of %d session(s)", d.tokAnyN, len(d.kept))
+	}
+	if !d.logStart.IsZero() && d.opts.since.Before(d.logStart) {
+		fmt.Fprintf(b, "\nlog starts %s — the window reaches earlier",
+			d.logStart.Local().Format("2006-01-02"))
+	}
+	b.WriteString("\n")
+}
+
+// ---- per-issue view --------------------------------------------------
+
+// statsOutcomesTxt lists the nonzero outcome counts inline; a group
+// with no rendered outcome (all lines blank there) reads "none".
+func statsOutcomesTxt(g *statsAgg) string {
+	var parts []string
+	add := func(n int, label string) {
+		if n > 0 {
+			parts = append(parts, fmt.Sprintf("%s %d", label, n))
+		}
+	}
+	add(g.prs, "pr")
+	add(g.needsH, "needs-human")
+	add(g.timeout, "timeout")
+	add(g.errors, "error")
+	add(g.done, "done")
+	if parts == nil {
+		return "none"
+	}
+	return strings.Join(parts, " · ")
+}
+
+// statsCostliest orders kept sessions for the per-issue view: known
+// tokens first, descending; ties break on duration descending (unknown
+// counts as the smallest), then on the newest stamp. Unknown-token
+// sessions trail the known ones.
+func statsCostliest(d *statsData) []*statsEntry {
+	rows := make([]*statsEntry, len(d.kept))
+	for i := range d.kept {
+		rows[i] = &d.kept[i]
+	}
+	sort.SliceStable(rows, func(i, j int) bool {
+		ti, ki := statsTokTotal(rows[i])
+		tj, kj := statsTokTotal(rows[j])
+		if ki != kj {
+			return ki
+		}
+		if ki && ti != tj {
+			return ti > tj
+		}
+		di, dk := statsDuration(rows[i])
+		dj, dkj := statsDuration(rows[j])
+		if !dk {
+			di = -1
+		}
+		if !dkj {
+			dj = -1
+		}
+		if di != dj {
+			return di > dj
+		}
+		ta, _ := statsTime(rows[i].Time)
+		tb, _ := statsTime(rows[j].Time)
+		return ta.After(tb)
+	})
+	if len(rows) > statsTopSessions {
+		rows = rows[:statsTopSessions]
+	}
+	return rows
+}
+
+// statsSessionLabel renders one costliest row: repo (multi-source
+// scans only), local stamp, outcome, duration and the token pair —
+// each honest about what it does not know.
+func statsSessionLabel(d *statsData, en *statsEntry) string {
+	prefix := ""
+	if len(d.sources) > 1 {
+		if repo := statsRepoTxt(*en); repo != "<unknown>" {
+			prefix = repo + " "
+		}
+	}
+	stamp := "?"
+	if t, ok := statsTime(en.Time); ok {
+		stamp = t.Local().Format("2006-01-02 15:04")
+	}
+	out := strings.TrimSpace(en.Outcome)
+	if out == "" {
+		out = "(no outcome)"
+	}
+	durTxt := "dur n/a"
+	if dur, ok := statsDuration(en); ok {
+		durTxt = rollupDur(dur)
+	}
+	inTxt, outTxt := "n/a", "n/a"
+	if en.TokensIn != nil {
+		inTxt = rollupTok(rollupParseInt(string(*en.TokensIn)))
+	}
+	if en.TokensOut != nil {
+		outTxt = rollupTok(rollupParseInt(string(*en.TokensOut)))
+	}
+	return fmt.Sprintf("%s%s — %s · %s · in %s, out %s",
+		prefix, stamp, out, durTxt, inTxt, outTxt)
+}
+
+// statsIssueText renders the --issue total: every session kind for the
+// issue (pass, conflicts, ci, review) folded into one block, plus the
+// costliest sessions. d arrives with exactly one group — the issue's —
+// because --by refuses to combine with --issue.
+func statsIssueText(d *statsData) string {
+	g := d.groups[0]
+	b := &strings.Builder{}
+	fmt.Fprintf(b, "factory stats · issue %s · %s → %s\n",
+		d.opts.issue,
+		d.opts.since.Local().Format("2006-01-02"), d.opts.until.Local().Format("2006-01-02"))
+	fmt.Fprintf(b, "  sessions    %d\n", g.session)
+	fmt.Fprintf(b, "  outcomes    %s\n", statsOutcomesTxt(g))
+	fmt.Fprintf(b, "  rates       succ %s (of %d pass) · nh %s (of %d pass) · t/o %s (of %d session(s))\n",
+		statsRateOrNa(g.prs, g.pass), g.pass,
+		statsRateOrNa(g.needsH, g.pass), g.pass,
+		statsRateOrNa(g.timeout, g.session), g.session)
+	medTxt, p95Txt := "n/a", "n/a"
+	if med, ok := statsMedian(g.durs); ok {
+		medTxt = rollupDur(med)
+	}
+	if p95, ok := statsP95(g.durs); ok {
+		p95Txt = rollupDur(p95)
+	}
+	fmt.Fprintf(b, "  duration    med %s · p95 %s (of %d with duration)\n", medTxt, p95Txt, len(g.durs))
+	fmt.Fprintf(b, "  tokens      in %s · out %s · per PR %s (value(known sessions))\n",
+		statsTokCell(g.tokIn, g.tokInN), statsTokCell(g.tokOut, g.tokOutN),
+		statsTokCell(g.prTok, g.prTokN))
+	if rows := statsCostliest(d); len(rows) > 0 {
+		fmt.Fprintf(b, "\n  costliest sessions (tokens known first, top %d):\n", statsTopSessions)
+		for _, en := range rows {
+			fmt.Fprintf(b, "    · %s\n", statsSessionLabel(d, en))
+		}
+	}
+	statsFoot(b, d)
+	return b.String()
+}
+
+// ---- JSON ------------------------------------------------------------
+
+type statsJSONWindow struct {
+	Since string `json:"since"`
+	Until string `json:"until"`
+}
+
+// statsJSONTokens shows a token aggregate with its coverage: total is
+// null when no session in the bucket carried token data — null means
+// unknown, never zero.
+type statsJSONTokens struct {
+	Total *int64 `json:"total"`
+	Known int    `json:"known"`
+}
+
+type statsJSONGroup struct {
+	Key      string   `json:"key"`
+	Sessions int      `json:"sessions"`
+	Pass     int      `json:"pass_sessions"`
+	PR       int      `json:"pr"`
+	Succ     *float64 `json:"success_rate"`
+	NH       *float64 `json:"needs_human_rate"`
+	TO       *float64 `json:"timeout_rate"`
+	Dur      struct {
+		Median *float64 `json:"median_s"`
+		P95    *float64 `json:"p95_s"`
+	} `json:"duration_s"`
+	In  statsJSONTokens `json:"tokens_in"`
+	Out statsJSONTokens `json:"tokens_out"`
+	PRs statsJSONTokens `json:"tokens_per_pr"`
+}
+
+type statsJSONSession struct {
+	Time      string       `json:"time"`
+	Repo      *string      `json:"repo"`
+	Issue     *string      `json:"issue"`
+	Kind      *string      `json:"kind"`
+	Model     *string      `json:"model"`
+	Outcome   *string      `json:"outcome"`
+	TokensIn  *json.Number `json:"tokens_in"`
+	TokensOut *json.Number `json:"tokens_out"`
+	DurationS *float64     `json:"duration_s"`
+}
+
+func statsF64(f float64) *float64 { return &f }
+
+func statsI64(n int64) *int64 { return &n }
+
+func statsStrPtr(v string) *string {
+	if v == "" {
+		return nil
+	}
+	return &v
+}
+
+func statsJSONTok(total int64, known int) statsJSONTokens {
+	t := statsJSONTokens{Known: known}
+	if known > 0 {
+		t.Total = statsI64(total)
+	}
+	return t
+}
+
+func statsRateF64(part, whole int) *float64 {
+	if whole == 0 {
+		return nil
+	}
+	return statsF64(float64(part) / float64(whole))
+}
+
+func statsJSONDurs(durs []float64) (med, p95 *float64) {
+	if m, ok := statsMedian(durs); ok {
+		med = statsF64(m)
+	}
+	if p, ok := statsP95(durs); ok {
+		p95 = statsF64(p)
+	}
+	return med, p95
+}
+
+func statsJSONSessionOf(en *statsEntry) statsJSONSession {
+	var s statsJSONSession
+	s.Time = strings.TrimSpace(en.Time)
+	s.Repo = statsStrPtr(strings.TrimSpace(en.Repo))
+	if lab := statsIssueLabel(*en); lab != "" {
+		s.Issue = &lab
+	}
+	s.Kind = statsStrPtr(strings.TrimSpace(en.Kind))
+	s.Model = statsStrPtr(strings.TrimSpace(en.Model))
+	s.Outcome = statsStrPtr(strings.TrimSpace(en.Outcome))
+	s.TokensIn = en.TokensIn
+	s.TokensOut = en.TokensOut
+	if dur, ok := statsDuration(en); ok {
+		s.DurationS = statsF64(dur)
+	}
+	return s
+}
+
+func statsGroupsJSON(d *statsData) (string, error) {
+	doc := struct {
+		Window    statsJSONWindow  `json:"window"`
+		By        string           `json:"by"`
+		Sources   []string         `json:"sources"`
+		LinesRead int              `json:"lines_read"`
+		Malformed int              `json:"malformed_skipped"`
+		Undated   int              `json:"undated_skipped"`
+		TokKnown  *statsJSONTokens `json:"tokens_known"`
+		LogStart  *string          `json:"log_start"`
+		Groups    []statsJSONGroup `json:"groups"`
+	}{
+		Window: statsJSONWindow{
+			Since: d.opts.since.Local().Format(time.RFC3339),
+			Until: d.opts.until.Local().Format(time.RFC3339),
+		},
+		By:        d.opts.group,
+		Sources:   statsSourcePaths(d),
+		LinesRead: d.read,
+		Malformed: d.skipped,
+		Undated:   d.undated,
+		Groups:    []statsJSONGroup{}, // nil would marshal "null"
+	}
+	if len(d.kept) > 0 {
+		doc.TokKnown = &statsJSONTokens{Total: statsI64(int64(len(d.kept))), Known: d.tokAnyN}
+	}
+	if !d.logStart.IsZero() {
+		s := d.logStart.Local().Format(time.RFC3339)
+		doc.LogStart = &s
+	}
+	for _, g := range d.groups {
+		var gr statsJSONGroup
+		gr.Key = g.key
+		gr.Sessions = g.session
+		gr.Pass = g.pass
+		gr.PR = g.prs
+		gr.Succ = statsRateF64(g.prs, g.pass)
+		gr.NH = statsRateF64(g.needsH, g.pass)
+		gr.TO = statsRateF64(g.timeout, g.session)
+		gr.Dur.Median, gr.Dur.P95 = statsJSONDurs(g.durs)
+		gr.In = statsJSONTok(g.tokIn, g.tokInN)
+		gr.Out = statsJSONTok(g.tokOut, g.tokOutN)
+		gr.PRs = statsJSONTok(g.prTok, g.prTokN)
+		doc.Groups = append(doc.Groups, gr)
+	}
+	out, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	return string(out) + "\n", nil
+}
+
+func statsIssueJSON(d *statsData) (string, error) {
+	// The issue view can be reached with no kept sessions (missing log,
+	// empty window): aggregate a zero-value group so the document stays
+	// a JSON answer with sessions:0, not a panic.
+	g := &statsAgg{}
+	if len(d.groups) > 0 {
+		g = d.groups[0]
+	}
+	outcomes := map[string]int{}
+	add := func(n int, k string) {
+		if n > 0 {
+			outcomes[k] = n
+		}
+	}
+	add(g.prs, "pr")
+	add(g.needsH, "needs-human")
+	add(g.timeout, "timeout")
+	add(g.errors, "error")
+	add(g.done, "done")
+	add(g.session-g.prs-g.needsH-g.timeout-g.errors-g.done, "other")
+	med, p95 := statsJSONDurs(g.durs)
+	doc := struct {
+		Window   statsJSONWindow `json:"window"`
+		Issue    string          `json:"issue"`
+		Sessions int             `json:"sessions"`
+		Pass     int             `json:"pass_sessions"`
+		Outcomes map[string]int  `json:"outcomes"`
+		Succ     *float64        `json:"success_rate"`
+		NH       *float64        `json:"needs_human_rate"`
+		TO       *float64        `json:"timeout_rate"`
+		Dur      struct {
+			Median *float64 `json:"median_s"`
+			P95    *float64 `json:"p95_s"`
+		} `json:"duration_s"`
+		In        statsJSONTokens    `json:"tokens_in"`
+		Out       statsJSONTokens    `json:"tokens_out"`
+		PRs       statsJSONTokens    `json:"tokens_per_pr"`
+		LinesRead int                `json:"lines_read"`
+		Malformed int                `json:"malformed_skipped"`
+		Undated   int                `json:"undated_skipped"`
+		LogStart  *string            `json:"log_start"`
+		Costliest []statsJSONSession `json:"costliest_sessions"`
+	}{
+		Window: statsJSONWindow{
+			Since: d.opts.since.Local().Format(time.RFC3339),
+			Until: d.opts.until.Local().Format(time.RFC3339),
+		},
+		Issue:     d.opts.issue,
+		Sessions:  g.session,
+		Pass:      g.pass,
+		Outcomes:  outcomes,
+		Succ:      statsRateF64(g.prs, g.pass),
+		NH:        statsRateF64(g.needsH, g.pass),
+		TO:        statsRateF64(g.timeout, g.session),
+		In:        statsJSONTok(g.tokIn, g.tokInN),
+		Out:       statsJSONTok(g.tokOut, g.tokOutN),
+		PRs:       statsJSONTok(g.prTok, g.prTokN),
+		LinesRead: d.read,
+		Malformed: d.skipped,
+		Undated:   d.undated,
+		Costliest: []statsJSONSession{}, // nil would marshal "null"
+	}
+	doc.Dur.Median, doc.Dur.P95 = med, p95
+	if !d.logStart.IsZero() {
+		s := d.logStart.Local().Format(time.RFC3339)
+		doc.LogStart = &s
+	}
+	for _, en := range statsCostliest(d) {
+		doc.Costliest = append(doc.Costliest, statsJSONSessionOf(en))
+	}
+	out, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	return string(out) + "\n", nil
+}
