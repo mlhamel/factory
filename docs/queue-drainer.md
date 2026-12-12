@@ -1225,7 +1225,8 @@ they are deliberately not `factory.toml` keys. The exceptions are
 `QUEUE_EGRESS_ALLOW_HOSTS` (#649): repo-specific allow-list data with
 the `factory.toml` counterpart `egress_allow_hosts`, and
 `QUEUE_DOCKER_IMAGE` (#722): the session image with the counterpart
-`image` (both see _Per-repo config_); the environment wins over the
+`image` (both see _Per-repo config_, and _The session-image model_
+below for who builds and pins each); the environment wins over the
 file, as with every knob.
 
 | Variable                   | Default                                                                    | Meaning                                                                                                                                                               |
@@ -1244,6 +1245,65 @@ The container drops all capabilities (`--cap-drop ALL`), runs as the
 invoking host uid (non-root), and mounts only what the session needs
 — the clone, its log mount, the instructions path. Image sizes,
 startup overhead and the go/no-go probes live in `docs/queue-docker.md`.
+
+### The session-image model
+
+Docker-sandbox sessions run inside images; #719 decides who owns
+which one:
+
+- **The base image is factory's.** `ghcr.io/mlhamel/factory-base` is
+  built and published by factory CI (`.github/workflows/base-image.yml`,
+  #721) — multi-arch (linux/amd64 + linux/arm64), tagged with the
+  `versions.env` `OPENCODE_VERSION` pin, and public: it carries no
+  secrets (the App key is mounted at run time), so a pull needs no
+  auth and no local build, from a box that has never built it or
+  otherwise. When the pin moves, CI republishes under the new tag.
+- **`make docker-build` is the dev fallback** (`docs/queue-docker.md`,
+  "Running it"): a dev checkout or an offline host builds the same
+  lineage locally; `make sync`'s stamp (#647) keeps a repeat build a
+  no-op unless the pin moved.
+- **A per-repo session image is the naming repo's.** The
+  `factory.toml` `image` key (see _Per-repo config_ below) names it;
+  the Dockerfile lives in the repo that names it —
+  `FROM ghcr.io/mlhamel/factory-base:<pin>` plus whatever the repo
+  adds — and that repo's own CI builds and publishes it to its own
+  GHCR namespace. Factory carries no project-specific image
+  definitions.
+
+**Pinning.** Tag for convenience, digest for reproducibility. The
+documented default is the tag: `:1.2.3` says what a run rides, stays
+readable in `factory config` output and is what the knobs above name.
+A reproduction that must be byte-identical across time pins the
+digest (`ghcr.io/mlhamel/factory-base@sha256:…`) instead — immutable,
+but only kept honest by a Renovate-style bump when the base
+republishes.
+
+**Renovate propagation.** The consumer recipe, end to end:
+
+1. factory bumps the pin in `versions.env`; CI republishes
+   `ghcr.io/mlhamel/factory-base:<new pin>`;
+2. the consumer repo's Renovate opens a PR bumping the reference its
+   Dockerfile carries (`FROM ghcr.io/mlhamel/factory-base:…` — tag
+   or digest, whichever the consumer pins);
+3. merging that PR runs the consumer's CI, which rebuilds and
+   publishes its session image;
+4. the consumer bumps the `image` key in its `factory.toml` (tag, or
+   the fresh digest when digest-pinned), and the next drain pass
+   picks the new image up — nothing in factory changes. A repo that
+   runs the base image directly, with no session Dockerfile of its
+   own, stops at step 2: no image to rebuild and no `image` key to
+   bump — Renovate's reference bump is the whole change.
+
+The per-repo `renovate.json` itself belongs in each consumer repo
+(#719, PO queue): this documents the recipe, not any one config.
+
+**#647's disposition.** `make sync`'s local rebuild stamp stays as
+the dev-fallback mechanics (above), but the update path #647 was
+originally proposed for — auto-rebuild on a pin move — is
+superseded: CI republishes the base and Renovate propagates, so no
+per-machine rebuild is needed. #647 is proposed to stay closed
+(completed, as the dev fallback) and any leftover intent to go
+through #719; the owner's call is flagged in the #725 docs PR.
 
 ### Egress fence
 
@@ -1392,7 +1452,9 @@ tokens stay in `QUEUE_*` env vars and are deliberately not settable
 from the file. The exceptions are `egress_allow_hosts` (#649):
 repo-specific egress data, and `image` (#722): the session image the
 docker/gvisor sandbox runs — neither machine wiring, both settable
-from the file and the env var:
+from the file and the env var; an `image` is owned by the repo that
+names it (the division of labor is in _The session-image model_,
+under _Docker sandbox mode_):
 
 | Key                     | Env override                  | Default                                             | Meaning                                                                                                                                  |
 | ----------------------- | ----------------------------- | --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
