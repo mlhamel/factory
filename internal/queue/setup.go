@@ -111,6 +111,12 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 		return "", "", err
 	}
 
+	// #742: report whether the two label-state files are on the repo's
+	// default branch yet — setup writes but never commits or pushes,
+	// so a locally seeded file set still absent from the remote is an
+	// action item for the repo owner, like the preflight findings.
+	pushLine := verifyLabelStatePushed(e, repo)
+
 	configLine, err := seedRepoConfig(root)
 	if err != nil {
 		return "", "", err
@@ -129,9 +135,11 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 	for _, line := range stateLines {
 		fmt.Fprintln(out, line)
 	}
+	fmt.Fprintln(out, pushLine)
 	fmt.Fprintln(out, configLine)
 	if opts.NoInstall {
 		fmt.Fprintln(out, "units: skipped (--no-install)")
+		out.WriteString(sandboxSetupPreflight(e))
 		return out.String(), "add the drainer later with: factory install\n", nil
 	}
 	sp.Stop()
@@ -140,7 +148,30 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 		return "", "", err
 	}
 	out.WriteString(installOut)
+	out.WriteString(sandboxSetupPreflight(e))
 	return out.String(), installHint, nil
+}
+
+// sandboxSetupPreflight runs the #646 sandbox preflight inside setup's
+// pass (#745): with a sandbox mode configured for the repo — the process
+// env QUEUE_SANDBOX or the mode the install just rendered into the
+// drainer env file (the #699 gvisor adoption included) — the exact
+// report `factory sandbox check` prints lands in the setup output, per
+// item, so a host that cannot drain surfaces at setup time instead of at
+// the first aborted drain pass. The report is embedded verbatim — states
+// and fixes come straight from SandboxCheck, so a pullable image (#723)
+// or any later refinement of the checks carries over without a change
+// here. With no sandbox configured the step reports skipped. It is
+// report-only: nothing it checks is changed and failed items do not fail
+// setup — the drain pass stays the gate that aborts claiming on this
+// same check.
+func sandboxSetupPreflight(e *Env) string {
+	k := resolveSandboxKnobs(e)
+	if k.sandbox == "" {
+		return "sandbox: skipped (no sandbox configured)\n"
+	}
+	report, _ := SandboxCheck(e, false)
+	return report
 }
 
 // credentialPreflight reports the state of the two GitHub App
@@ -451,4 +482,54 @@ func gitBlob(root, spec string) ([]byte, bool) {
 func gitTracked(root, rel string) bool {
 	out, err := runOut("git", "-C", root, "ls-files", "--", rel)
 	return err == nil && out != ""
+}
+
+// verifyLabelStatePushed reports (#742) whether the two label-state
+// files the seed step just dealt with are on the repo's default branch
+// yet: setup writes them to the checkout but never commits or pushes
+// (GH006 — the App token cannot write workflow files), so files that
+// exist locally but not on the remote are an action item for the repo
+// owner, reported like the credential preflight lines — never a
+// failure. A 404 from the contents API means "not on the branch"; any
+// other API error degrades the whole step to one "unable to verify"
+// line so a dead token or network loss cannot abort setup or fake a
+// present answer.
+func verifyLabelStatePushed(e *Env, repo string) string {
+	body, err := GhApp(e, "api", "repos/"+repo)
+	if err != nil {
+		return labelStateUnverified(repo, "", err)
+	}
+	var meta struct {
+		DefaultBranch string `json:"default_branch"`
+	}
+	if jsonErr := json.Unmarshal([]byte(strings.TrimSpace(body)), &meta); jsonErr != nil || meta.DefaultBranch == "" {
+		return fmt.Sprintf("label-state: unable to verify on %s — unexpected gh output %q", repo, strings.TrimSpace(body))
+	}
+	branch := meta.DefaultBranch
+	var missing []string
+	for _, rel := range []string{labelStateWorkflowRel, labelStateScriptRel} {
+		if _, err := GhApp(e, "api", "repos/"+repo+"/contents/"+rel+"?ref="+branch); err != nil {
+			if strings.Contains(err.Error(), " 404 Not Found") { // exact gh 404 stderr suffix
+				missing = append(missing, rel)
+				continue
+			}
+			return labelStateUnverified(repo, branch, err)
+		}
+	}
+	at := repo + "@" + branch
+	if len(missing) == 0 {
+		return fmt.Sprintf("label-state: already pushed to %s (%s, %s)", at, labelStateWorkflowRel, labelStateScriptRel)
+	}
+	return "label-state: written locally, not yet pushed to " + at + " (" + strings.Join(missing, ", ") + ")"
+}
+
+// labelStateUnverified flattens a gh failure into the #742 report
+// line: multi-line stderr becomes one line, and the branch is named
+// only when it was resolved before the failure.
+func labelStateUnverified(repo, branch string, cause error) string {
+	at := repo
+	if branch != "" {
+		at += "@" + branch
+	}
+	return fmt.Sprintf("label-state: unable to verify on %s (%s)", at, strings.ReplaceAll(cause.Error(), "\n", " "))
 }
