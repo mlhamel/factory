@@ -271,13 +271,20 @@ func Install(e *Env) (string, string, error) {
 		{timerTemplateName, instanceTimerName(e)},
 		{rollupServiceTempl, instanceRollupServiceName(e)},
 		{rollupTimerTempl, instanceRollupTimerName(e)},
+		// Issue #727: the respond instance renders here too — one
+		// plain install pass re-renders it so a drifted ExecStart (a
+		// CLI the binary no longer spells, the #718-style crash loop)
+		// heals without a `factory respond install` detour. The unit
+		// is not enabled from here; a previously-running loop is
+		// aligned below.
+		{respondServiceTempl, instanceRespondServiceName(e)},
 	} {
 		data, err := templateBytes(unit.template)
 		if err != nil {
 			return "", "", err
 		}
 		// Only the timer template carries @INTERVAL_MIN@ (#679); the
-		// other three render unchanged. Unset, the effective cadence is
+		// other four render unchanged. Unset, the effective cadence is
 		// the built-in 5: the rendered bytes match the pre-#679 units
 		// exactly, the timer comment line included.
 		data = bytes.ReplaceAll(data, []byte("@INTERVAL_MIN@"), []byte(strconv.Itoa(e.timerIntervalMinutes())))
@@ -292,6 +299,15 @@ func Install(e *Env) (string, string, error) {
 	if err := exec.Command("systemctl", "--user", "daemon-reload").Run(); err != nil {
 		return "", "", err
 	}
+	// Issue #727: a respond loop that was already running keeps the
+	// old rendered unit until a restart, so record its running state
+	// now and align it after the queue units settle. The check is
+	// inert when respond was never installed — is-active answers
+	// anything but "active" and nothing restarts — and a loop busy in
+	// a response session is skipped with a note by the align helper
+	// instead of being killed mid-flight.
+	respond := instanceRespondServiceName(e)
+	wasActive := systemctlUnitActive(respond)
 	if err := exec.Command("systemctl", "--user", "enable", "--now", timer).Run(); err != nil {
 		return "", "", err
 	}
@@ -311,6 +327,9 @@ func Install(e *Env) (string, string, error) {
 			"queue: watch it: journalctl --user -u '%s' -f\n"+
 			"queue: run one pass now: factory run\n"+
 			"queue: weekly rollup: %s appends the spend report to %s\n", e.timerIntervalMinutes(), repo, root, e.Slug, passUnitPrefix(e.Slug)+"*.service", instanceRollupTimerName(e), filepath.Join(e.Root, "rollup.log"))
+	if wasActive {
+		out += alignRespondUnit(e, respond)
+	}
 	if query("loginctl", "show-user", currentUser(), "-p", "Linger") != "Linger=yes" {
 		hint := fmt.Sprintf("queue: note — enable linger so the timer survives logout on this always-on PC:\n"+
 			"queue:   sudo loginctl enable-linger \"%s\"\n", currentUser())
