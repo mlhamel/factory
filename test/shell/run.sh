@@ -5639,10 +5639,21 @@ case_docker_egress_proxy_deny_default() {
     --allow github.com > "${CASE_HOME}/proxy.err" 2>&1 &
   pid=$!
   port=""
-  for _ in 1 2 3 4 5 6 7 8 9 10; do
-    [ -s "${CASE_HOME}/port" ] && { port="$(cat "${CASE_HOME}/port")"; break; }
-    sleep 0.1
+  for _ in $(seq 1 50); do
+    if [ -s "${CASE_HOME}/port" ]; then
+      port="$(cat "${CASE_HOME}/port")"
+      break
+    fi
+    if ! kill -0 "${pid}" 2>/dev/null; then
+      break
+    fi
+    sleep 0.2
   done
+  [ -n "${port}" ] || {
+    echo "  FAIL: egress proxy never published a port within 10s" >&2
+    sed 's/^/    /' "${CASE_HOME}/proxy.err" >&2
+    CASE_FAILED=1
+  }
   python3 - "${port}" > "${CASE_HOME}/deny.out" <<'PROBE_EOF'
 import socket, sys
 s = socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=10)
@@ -5676,10 +5687,21 @@ case_docker_egress_proxy_allow_tunnel() {
     --allow 127.0.0.1 > "${CASE_HOME}/proxy.err" 2>&1 &
   pid=$!
   port=""
-  for _ in 1 2 3 4 5 6 7 8 9 10; do
-    [ -s "${CASE_HOME}/port" ] && { port="$(cat "${CASE_HOME}/port")"; break; }
-    sleep 0.1
+  for _ in $(seq 1 50); do
+    if [ -s "${CASE_HOME}/port" ]; then
+      port="$(cat "${CASE_HOME}/port")"
+      break
+    fi
+    if ! kill -0 "${pid}" 2>/dev/null; then
+      break
+    fi
+    sleep 0.2
   done
+  [ -n "${port}" ] || {
+    echo "  FAIL: egress proxy never published a port within 10s" >&2
+    sed 's/^/    /' "${CASE_HOME}/proxy.err" >&2
+    CASE_FAILED=1
+  }
   python3 - "${port}" "${http_port}" > "${CASE_HOME}/allow.out" <<'PROBE_EOF'
 import socket, sys
 proxy_port, target_port = int(sys.argv[1]), int(sys.argv[2])
