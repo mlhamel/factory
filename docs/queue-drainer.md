@@ -1167,6 +1167,14 @@ retry note (no message given)") and one
 be relabeled, what note would be appended — and writes nothing, not
 even a log file.
 
+Blocking and resuming are two sides of one label rule. A block
+(`agent-working`/`agent-ready` → `needs-human`) always strips
+`agent-ready` too, so a parked issue leaves the pickup list: the
+same block comment posts once per identical reason instead of once
+per pass (#721) — a genuinely new reason still comments. The way
+back is this verb: the `needs-human` → `agent-ready` relabel is
+what returns the issue to the pickup list.
+
 For an issue parked by a clarification pre-flight question
 (`docs/agent-queue.md`, "Clarification pre-flight"), `factory resume`
 is how the answers return it to the queue: the fold happens
