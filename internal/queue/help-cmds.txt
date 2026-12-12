@@ -285,10 +285,20 @@
 #   labels, the body's `blocked by` references, the closed-children
 #   progress — siblings sorted dependency-first; `done` marks a node
 #   whose whole subtree is closed; --watch — after the first render
-#   the screen clears and the report redraws every --watch-interval
-#   seconds until Ctrl-C; --watch-interval SECONDS sets the period
-#   (default 10, floored at 2); without a terminal it degrades to
-#   one render
+#   the screen clears and the view redraws until Ctrl-C; while a
+#   session for the issue is running this is the live job view — the
+#   session's current activity (last log event), its step phase
+#   (planning / implementing / testing / PR, `can't tell` when the
+#   log is silent), a blended progress bar (estimate sidecar,
+#   acceptance boxes, elapsed vs the historical median) beside the
+#   raw signals it was drawn from, ETA, token tallies, model and
+#   slot, ending with a done frame (outcome with its reason, PR link)
+#   when the session ends; with nothing running it degrades to the report
+#   redraw it always was; --watch-interval SECONDS sets the period
+#   (default 10, floored at 2 — the live view steps at 1 second
+#   unless an explicit interval is given, missing signals degrade
+#   visibly rather than being guessed); without a terminal it
+#   degrades to one render
 # flags: --repo owner/repo --dir path — point at another repo or
 #   checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR
 #   overrides)

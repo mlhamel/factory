@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/mlhamel/factory/internal/banner"
 	"github.com/mlhamel/factory/internal/changelog"
@@ -513,6 +514,21 @@ func runReport(e *queue.Env, cmd string, args []string, tag string) (string, str
 	interval, err := queue.WatchInterval(flags.interval)
 	if err != nil {
 		return tag, dieStderr(queue.ArgError(cmd, err.Error())), 1
+	}
+	if cmd == "show" && flags.watch {
+		// A running session gets the live view: current activity,
+		// blended progress, and the session's end frame. Live redraws
+		// cheap local state, so its default steps at 1s — an explicit
+		// --watch-interval keeps its parsed value. ok=false (nothing
+		// live: no fresh log, or the session already ended) falls
+		// through to the classic redraw below.
+		liveInterval := interval
+		if flags.interval == "" {
+			liveInterval = time.Second
+		}
+		if live, ok := queue.LiveShow(e, rest, liveInterval, os.Stdout); ok {
+			return watchRun(live)
+		}
 	}
 	spec := queue.WatchSpec{
 		Interval: interval,
