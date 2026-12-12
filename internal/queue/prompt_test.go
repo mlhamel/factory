@@ -197,6 +197,45 @@ func TestBuildPromptCompileGate(t *testing.T) {
 	}
 }
 
+func TestBuildPromptPRBodyPatch(t *testing.T) {
+	env := &Env{Labels: defaultLabels}
+	got := buildPrompt(env, "acme/widgets", "7", "the issue body", "20260102-031204")
+	for _, phrase := range []string{
+		// The REST PATCH fallback (#750): gh pr edit dies on this box's
+		// gh (2.46) — the projects-classic GraphQL sunset fails the edit
+		// before the mutation — while the pull-request PATCH endpoint is
+		// plain REST (the closeref staging precedent; the bullet's
+		// view/create-unaffected boundary is asserted below).
+		"Editing a pull request's body after creation — the REST PATCH, never gh pr edit",
+		"Post-creation PR-body corrections",
+		"stripping a draft-file marker that leaked into the body (#749)",
+		"cannot use gh-app-token gh pr edit on this box",
+		"Projects (classic) is being deprecated error before mutating (#750)",
+		"gh-app-token gh pr view <n> --json body and gh-app-token gh pr create --body-file are unaffected",
+		// The round-trip discipline carries over from the issue-body
+		// edits: jq strips one terminator byte, and the fetch/patch spell
+		// out the REST fallback with the rendered repo slug.
+		"gh-app-token gh pr view <n> --repo acme/widgets --json body -q .body",
+		"strip exactly the one jq terminator byte (head -c -1)",
+		"stage a JSON payload around it",
+		"jq -Rs '{body: .}'",
+		"gh-app-token gh api -X PATCH repos/acme/widgets/pulls/<n> --input payload.json",
+		// -f "body=$(cat …)" strips all trailing newlines, byte discipline
+		// the prompt keeps restating; and a rewrite must re-inject the
+		// closing reference (rendered here as #7).
+		"command substitution drops all trailing newlines",
+		"prefer the --input payload",
+		"re-injects the Closes #7 line verbatim",
+	} {
+		if !strings.Contains(got, phrase) {
+			t.Errorf("prompt missing %q", phrase)
+		}
+	}
+	if strings.Contains(got, "{{") {
+		t.Errorf("prompt still carries an unresolved placeholder: %q", got[strings.Index(got, "{{"):strings.Index(got, "{{")+20])
+	}
+}
+
 func TestBuildPromptReflection(t *testing.T) {
 	env := &Env{Labels: Labels{Ready: "r-ready", Working: "q-working", Done: "q-done", NeedsHuman: "q-human", Triage: "zz-triage"}}
 	got := buildPrompt(env, "acme/widgets", "7", "the issue body", "20260102-150000")

@@ -23,8 +23,13 @@ Labels are the queue's state. No other tracker: no TODOs.md entry per
 task, no side list. The PR body says `Closes #N`, so the issue closes
 at merge. GitHub evaluates closing references only at merge time, so
 any later PR body edit must read the current body first and re-inject
-the closing line verbatim. Rewriting the body without it (for
-instance to refresh a summary) leaves the issue open after the merge
+the closing line verbatim. Repairs go through the REST PATCH —
+`gh api -X PATCH repos/<owner>/<repo>/pulls/<n> --input payload.json`
+around a staged body — never `gh pr edit`, which on this box's gh
+(2.46) queries the retired projects-classic GraphQL field on every
+edit and fails before mutating (#750). Rewriting the body without the
+closing line (for instance to refresh a summary) leaves the issue open
+after the merge
 and needs a manual close (seen with #137/#101). The lifecycle is
 `agent-ready` → `agent-working` →
 `agent-done` → merge closes the issue. When the agent opens the PR it
