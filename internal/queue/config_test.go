@@ -3,6 +3,7 @@ package queue
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -172,7 +173,7 @@ func TestSeedRepoConfigFreshAndExisting(t *testing.T) {
 	}
 	for _, knob := range configKnobs {
 		if !strings.Contains(string(body), "# "+knob.fileKey+" = ") {
-			t.Errorf("scaffold must carry %q commented at its default:\n%s", knob.fileKey, body)
+			t.Errorf("scaffold must carry %q as a commented key:\n%s", knob.fileKey, body)
 		}
 	}
 	custom := "# mine\n"
@@ -192,6 +193,33 @@ func TestSeedRepoConfigFreshAndExisting(t *testing.T) {
 	}
 	if string(body) != custom {
 		t.Errorf("existing file must be left as is, got:\n%s", body)
+	}
+}
+
+// TestRepoConfigScaffoldPinsNumericDefaults pins the scaffold's
+// commented numeric literals to the live built-in defaults (#752): a
+// default bumped in env.go must force the scaffold to follow it so
+// factory setup never seeds a stale commented default. Only the four
+// numeric keys have true defaults to pin — model, egress_allow_hosts
+// and image show illustrative examples, and their presence is
+// asserted in TestSeedRepoConfigFreshAndExisting.
+func TestRepoConfigScaffoldPinsNumericDefaults(t *testing.T) {
+	pinKnobEnv(t)
+	env := &Env{}
+	defaults := map[string]string{
+		"max_parallel":          strconv.Itoa(env.effectiveMaxParallel()),
+		"conflict_max_attempts": strconv.Itoa(env.conflictMaxAttempts()),
+		"timeout_seconds":       env.timeoutSeconds(),
+		"timer_interval":        strconv.Itoa(env.timerIntervalMinutes()),
+	}
+	for key, want := range defaults {
+		m := regexp.MustCompile(`(?m)^# ` + key + ` = (.+)$`).FindStringSubmatch(repoConfigScaffold)
+		if m == nil {
+			t.Fatalf("scaffold must carry %q as a commented assignment:\n%s", key, repoConfigScaffold)
+		}
+		if got := strings.TrimSpace(m[1]); got != want {
+			t.Errorf("scaffold pins %q = %q, want %q — the built-in default it must not drift from", key, got, want)
+		}
 	}
 }
 

@@ -347,11 +347,13 @@ func applyRepoConfig(e *Env, cfg *repoConfig) map[string]string {
 }
 
 // repoConfigScaffold is what `factory setup` writes when the repo has
-// no factory.toml: every key commented out at its default, so the
-// scaffold alone changes nothing — uncommenting a key is the opt-in.
+// no factory.toml: every key commented out — the numeric knobs at
+// their built-in defaults, the rest illustrative examples — so the
+// scaffold alone changes nothing; uncommenting a key is the opt-in.
 const repoConfigScaffold = `# factory.toml — per-repo queue drainer config (v1).
 # Precedence: built-in defaults < this file < the QUEUE_* env vars.
-# Every key below is commented out at its default; uncomment to set.
+# Every key below is commented out — the numeric knobs at their
+# built-in defaults, the rest illustrative examples; uncomment to set.
 # Machine paths, repo identity and tokens stay env-only, never here.
 # Full docs: docs/queue-drainer.md in the factory checkout.
 
@@ -400,7 +402,7 @@ func seedRepoConfig(root string) (string, error) {
 	if err := os.WriteFile(path, []byte(repoConfigScaffold), 0o644); err != nil {
 		return "", err
 	}
-	return "config: scaffolded factory.toml — every key commented at its default", nil
+	return "config: scaffolded factory.toml — every key commented out; uncomment to set", nil
 }
 
 // loadRepoConfig probes the per-repo factory.toml under RepoDir,
