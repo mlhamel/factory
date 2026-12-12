@@ -139,6 +139,7 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 	fmt.Fprintln(out, configLine)
 	if opts.NoInstall {
 		fmt.Fprintln(out, "units: skipped (--no-install)")
+		out.WriteString(sandboxSetupPreflight(e))
 		return out.String(), "add the drainer later with: factory install\n", nil
 	}
 	sp.Stop()
@@ -147,7 +148,30 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 		return "", "", err
 	}
 	out.WriteString(installOut)
+	out.WriteString(sandboxSetupPreflight(e))
 	return out.String(), installHint, nil
+}
+
+// sandboxSetupPreflight runs the #646 sandbox preflight inside setup's
+// pass (#745): with a sandbox mode configured for the repo — the process
+// env QUEUE_SANDBOX or the mode the install just rendered into the
+// drainer env file (the #699 gvisor adoption included) — the exact
+// report `factory sandbox check` prints lands in the setup output, per
+// item, so a host that cannot drain surfaces at setup time instead of at
+// the first aborted drain pass. The report is embedded verbatim — states
+// and fixes come straight from SandboxCheck, so a pullable image (#723)
+// or any later refinement of the checks carries over without a change
+// here. With no sandbox configured the step reports skipped. It is
+// report-only: nothing it checks is changed and failed items do not fail
+// setup — the drain pass stays the gate that aborts claiming on this
+// same check.
+func sandboxSetupPreflight(e *Env) string {
+	k := resolveSandboxKnobs(e)
+	if k.sandbox == "" {
+		return "sandbox: skipped (no sandbox configured)\n"
+	}
+	report, _ := SandboxCheck(e, false)
+	return report
 }
 
 // credentialPreflight reports the state of the two GitHub App
