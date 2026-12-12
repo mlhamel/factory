@@ -182,6 +182,14 @@ const (
 	statsSpanMaxDays   = 100 * 365 // relative spans cap at ~100 years
 )
 
+// The trend curve is anchored in weeks, wider than --by: statsTrendCells
+// weeks ending at --until's week plus the same number of prior weeks as
+// the Δ baseline.
+const (
+	statsTrendCells = 8
+	statsTrendBase  = 8
+)
+
 // The one Unicode ramp the stats charts draw from — but the value lives
 // in the repeat length, not the glyph height: statsBar repeats the ramp's
 // tallest glyph █ once per ceil(v/max·8) steps, and statsSpark borrows
@@ -437,6 +445,15 @@ type statsAgg struct {
 	prTokN  int
 }
 
+type statsTrendCell struct {
+	monday time.Time // Monday, local week start
+	sessn  int
+	pass   int
+	prs    int
+	tok    int64
+	tokN   int // sessions carrying token data
+}
+
 type statsData struct {
 	p        theme.Palette
 	opts     statsOptions
@@ -448,6 +465,12 @@ type statsData struct {
 	undated  int
 	logStart time.Time
 	tokAnyN  int
+
+	// trend: week cells oldest first — the statsTrendBase baseline then
+	// the statsTrendCells curve — ending at until's Monday; a zero
+	// anchor (the --issue view) turns the curve off.
+	trendAnchor time.Time
+	trend       [statsTrendCells + statsTrendBase]statsTrendCell
 }
 
 // statsDimKey maps an entry to its group key for the non-time dims;
@@ -506,6 +529,9 @@ func statsPasses(o statsOptions, en *statsEntry) bool {
 
 func statsCollect(e *Env, o statsOptions, explicit bool) (*statsData, error) {
 	d := &statsData{p: e.HUD, opts: o, sources: statsSources(e, explicit)}
+	if o.issue == "" {
+		d.trendInit()
+	}
 	for _, src := range d.sources {
 		entries, read, skipped, err := statsParse(src.path, slugToRepo(src.dir))
 		if err != nil {
@@ -522,10 +548,15 @@ func statsCollect(e *Env, o statsOptions, explicit bool) (*statsData, error) {
 			if d.logStart.IsZero() || t.Before(d.logStart) {
 				d.logStart = t
 			}
-			if t.Before(o.since) || t.After(o.until) {
+			if !statsPasses(o, &entries[i]) {
 				continue
 			}
-			if !statsPasses(o, &entries[i]) {
+			// the trend's own span is wider than --since by default,
+			// so bucket before the window drop
+			if !t.After(o.until) {
+				d.trendKeep(&entries[i], t)
+			}
+			if t.Before(o.since) || t.After(o.until) {
 				continue
 			}
 			d.keep(&entries[i], t)
@@ -607,6 +638,53 @@ func (d *statsData) keep(en *statsEntry, t time.Time) {
 	if en.Outcome == "pr" && statsHasTokens(en) {
 		g.prTok += rollupParseInt(string(*en.TokensIn)) + rollupParseInt(string(*en.TokensOut))
 		g.prTokN++
+	}
+}
+
+// trendInit pre-creates the week cells ending at until's Monday,
+// oldest first: the first statsTrendBase cells are the Δ baseline, the
+// last statsTrendCells are the curve.
+func (d *statsData) trendInit() {
+	anchor := d.opts.until.Local()
+	anchor = anchor.AddDate(0, 0, -(int(anchor.Weekday())+6)%7)
+	d.trendAnchor = anchor
+	n := len(d.trend)
+	for i := range d.trend {
+		d.trend[i].monday = anchor.AddDate(0, 0, -7*(n-1-i))
+	}
+}
+
+// trendKeep adds one entry to its week cell — Mondays step a fixed 7
+// days from until's anchor, and a DST-shifted week is rounded back onto
+// its cell (the drift is at most an hour against 168); entries outside
+// the span fall through.
+func (d *statsData) trendKeep(en *statsEntry, t time.Time) {
+	if d.trendAnchor.IsZero() {
+		return
+	}
+	monday := t.Local()
+	monday = monday.AddDate(0, 0, -(int(monday.Weekday())+6)%7)
+	off := int(math.Round(monday.Sub(d.trendAnchor).Hours() / 168))
+	idx := len(d.trend) - 1 + off
+	if idx < 0 || idx >= len(d.trend) || off > 0 {
+		return
+	}
+	c := &d.trend[idx]
+	c.sessn++
+	if strings.EqualFold(strings.TrimSpace(en.Kind), "pass") {
+		c.pass++
+	}
+	if en.Outcome == "pr" {
+		c.prs++
+	}
+	if en.TokensIn != nil {
+		c.tok += rollupParseInt(string(*en.TokensIn))
+	}
+	if en.TokensOut != nil {
+		c.tok += rollupParseInt(string(*en.TokensOut))
+	}
+	if statsHasTokens(en) {
+		c.tokN++
 	}
 }
 
@@ -707,6 +785,7 @@ func statsGroupsText(d *statsData) string {
 	if statsIsTemporal(d.opts.group) {
 		statsCharts(b, d)
 	}
+	statsTrendText(b, d)
 	statsFoot(b, d)
 	return b.String()
 }
@@ -858,6 +937,146 @@ func statsCharts(b *strings.Builder, d *statsData) {
 	fmt.Fprintf(b, "\nsessions  %s  (peak %d)\n", strings.Join(sessG, ""), maxSess)
 	fmt.Fprintf(b, "tokens    %s\n", strings.Join(tokG, ""))
 	fmt.Fprintf(b, "success   %s  (%%pr of pass)\n", strings.Join(succG, ""))
+}
+
+// statsCurveGlyph draws one week as a positional ramp glyph (▁..█)
+// scaled against its row's trend peak — unlike statsBar, which repeats
+// the tallest glyph. A measured zero keeps the ramp's bottom glyph (a
+// real reading, not silence); an unmeasured week is the bare dot.
+func statsCurveGlyph(v, max float64, known bool) string {
+	if !known {
+		return "·"
+	}
+	if max <= 0 {
+		return string(statsRampRunes[0])
+	}
+	n := int(math.Ceil(v / max * float64(len(statsRampRunes)-1)))
+	if n > len(statsRampRunes)-1 {
+		n = len(statsRampRunes) - 1
+	}
+	return string(statsRampRunes[n])
+}
+
+// trendCellKnown reports whether a trend week overlaps the measured
+// span [logStart, until]: weeks before the log started or after until
+// are unmeasured, not empty — they render as unknown dots.
+func (d *statsData) trendCellKnown(i int) bool {
+	if d.logStart.IsZero() {
+		return false
+	}
+	c := d.trend[i]
+	return c.monday.Before(d.opts.until) && c.monday.AddDate(0, 0, 7).After(d.logStart)
+}
+
+// trendHalfKnown sweeps one half (baseline or curve) for a measured
+// week: a half with no known cell carries no Δ.
+func (d *statsData) trendHalfKnown(base bool) bool {
+	lo, hi := statsTrendBase, len(d.trend)
+	if base {
+		lo, hi = 0, statsTrendBase
+	}
+	for i := lo; i < hi; i++ {
+		if d.trendCellKnown(i) {
+			return true
+		}
+	}
+	return false
+}
+
+// trendSum adds one count over a half of the cells.
+func (d *statsData) trendSum(pick func(statsTrendCell) float64, base bool) float64 {
+	lo, hi := statsTrendBase, len(d.trend)
+	if base {
+		lo, hi = 0, statsTrendBase
+	}
+	s := 0.0
+	for i := lo; i < hi; i++ {
+		s += pick(d.trend[i])
+	}
+	return s
+}
+
+// trendMax scales one metric against its trend-half peak — the eight
+// baseline weeks never stretch the curve.
+func (d *statsData) trendMax(pick func(statsTrendCell) float64) float64 {
+	max := 0.0
+	for i := statsTrendBase; i < len(d.trend); i++ {
+		if v := pick(d.trend[i]); v > max {
+			max = v
+		}
+	}
+	return max
+}
+
+// statsTrendDeltaTxt renders Δ%: the relative change of one metric
+// between the two halves — "n/a" when either half was never measured,
+// "+new" when the prior weeks were all empty and the curve is not,
+// "+0%" when both halves round to no movement.
+func statsTrendDeltaTxt(cur, base float64, curKnown, baseKnown bool) string {
+	if !curKnown || !baseKnown {
+		return "n/a"
+	}
+	if base <= 0 {
+		if cur > 0 {
+			return "+new"
+		}
+		return "+0%"
+	}
+	p := math.Round((cur - base) / base * 100)
+	if p == 0 {
+		return "+0%"
+	}
+	return fmt.Sprintf("%+.0f%%", p)
+}
+
+// statsTrendText draws the week curve under the charts: one painted row
+// per metric with the Δ% against the eight prior weeks. Unmeasured weeks
+// — before the log started or ahead of until — stay bare dots so the
+// pre-history is never mistaken for a zero.
+func statsTrendText(b *strings.Builder, d *statsData) {
+	if d.trendAnchor.IsZero() {
+		return
+	}
+	n := len(d.trend)
+	known := make([]bool, n)
+	for i := range known {
+		known[i] = d.trendCellKnown(i)
+	}
+	halfKnownT, halfKnownB := d.trendHalfKnown(false), d.trendHalfKnown(true)
+	maxSess := d.trendMax(func(c statsTrendCell) float64 { return float64(c.sessn) })
+	maxTok := d.trendMax(func(c statsTrendCell) float64 { return float64(c.tok) })
+	sessG := make([]string, n)
+	tokG := make([]string, n)
+	succG := make([]string, n)
+	for i, c := range d.trend {
+		sessG[i] = statsPaintWave(d.p, i, statsCurveGlyph(float64(c.sessn), maxSess, known[i]))
+		tokG[i] = statsPaintWave(d.p, i, statsCurveGlyph(float64(c.tok), maxTok, known[i]))
+		g := "·"
+		if known[i] {
+			g = statsSpark(c.prs, c.pass)
+		}
+		succG[i] = statsPaintWave(d.p, i, g)
+	}
+	dSess := statsTrendDeltaTxt(
+		d.trendSum(func(c statsTrendCell) float64 { return float64(c.sessn) }, false),
+		d.trendSum(func(c statsTrendCell) float64 { return float64(c.sessn) }, true),
+		halfKnownT, halfKnownB)
+	dTok := statsTrendDeltaTxt(
+		d.trendSum(func(c statsTrendCell) float64 { return float64(c.tok) }, false),
+		d.trendSum(func(c statsTrendCell) float64 { return float64(c.tok) }, true),
+		halfKnownT, halfKnownB)
+	dSucc := "n/a"
+	tPass := d.trendSum(func(c statsTrendCell) float64 { return float64(c.pass) }, false)
+	bPass := d.trendSum(func(c statsTrendCell) float64 { return float64(c.pass) }, true)
+	if tPass > 0 && bPass > 0 {
+		rateT := 100 / tPass * d.trendSum(func(c statsTrendCell) float64 { return float64(c.prs) }, false)
+		rateB := 100 / bPass * d.trendSum(func(c statsTrendCell) float64 { return float64(c.prs) }, true)
+		dSucc = statsTrendDeltaTxt(rateT, rateB, true, true)
+	}
+	fmt.Fprintf(b, "\nlast %d weeks  (Δ vs prior %d weeks)\n", statsTrendCells, statsTrendBase)
+	fmt.Fprintf(b, "sessions  %s  (peak %d)  %s\n", strings.Join(sessG, ""), int(maxSess), dSess)
+	fmt.Fprintf(b, "tokens    %s  %s\n", strings.Join(tokG, ""), dTok)
+	fmt.Fprintf(b, "success   %s  %s\n", strings.Join(succG, ""), dSucc)
 }
 
 func statsSourcePaths(d *statsData) []string {
@@ -1064,6 +1283,26 @@ type statsJSONGroup struct {
 	PRs statsJSONTokens `json:"tokens_per_pr"`
 }
 
+// statsJSONWeek is one trend cell: null marks an unmeasured week —
+// unknown, never zero (weeks the log never covered).
+type statsJSONWeek struct {
+	Week     string          `json:"week"`
+	Sessions *int64          `json:"sessions"`
+	Tokens   statsJSONTokens `json:"tokens"`
+	Passes   *int64          `json:"pass_sessions"`
+	PRs      *int64          `json:"pr"`
+}
+
+type statsJSONTrend struct {
+	Weeks    []statsJSONWeek `json:"weeks"`
+	Baseline []statsJSONWeek `json:"baseline"`
+	Delta    struct {
+		Sessions *float64 `json:"sessions"`
+		Tokens   *float64 `json:"tokens"`
+		Success  *float64 `json:"success"`
+	} `json:"delta"`
+}
+
 type statsJSONSession struct {
 	Time      string       `json:"time"`
 	Repo      *string      `json:"repo"`
@@ -1100,6 +1339,60 @@ func statsRateF64(part, whole int) *float64 {
 		return nil
 	}
 	return statsF64(float64(part) / float64(whole))
+}
+
+// statsTrendDeltaF64 pairs with statsTrendDeltaTxt in percent units:
+// nil when either half is unmeasured or the baseline is empty (the
+// text's "+new" case) — a percent is only defined against a non-zero
+// prior reading.
+func statsTrendDeltaF64(cur, base float64, curKnown, baseKnown bool) *float64 {
+	if !curKnown || !baseKnown || base <= 0 {
+		return nil
+	}
+	return statsF64(math.Round((cur-base)/base*1000) / 10)
+}
+
+func statsTrendJSON(d *statsData) statsJSONTrend {
+	var t statsJSONTrend
+	t.Weeks = statsTrendJSONWeeks(d, statsTrendBase, len(d.trend))
+	t.Baseline = statsTrendJSONWeeks(d, 0, statsTrendBase)
+	t.Delta.Sessions = statsTrendDeltaF64(
+		d.trendSum(func(c statsTrendCell) float64 { return float64(c.sessn) }, false),
+		d.trendSum(func(c statsTrendCell) float64 { return float64(c.sessn) }, true),
+		d.trendHalfKnown(false), d.trendHalfKnown(true))
+	t.Delta.Tokens = statsTrendDeltaF64(
+		d.trendSum(func(c statsTrendCell) float64 { return float64(c.tok) }, false),
+		d.trendSum(func(c statsTrendCell) float64 { return float64(c.tok) }, true),
+		d.trendHalfKnown(false), d.trendHalfKnown(true))
+	tPass := d.trendSum(func(c statsTrendCell) float64 { return float64(c.pass) }, false)
+	bPass := d.trendSum(func(c statsTrendCell) float64 { return float64(c.pass) }, true)
+	if tPass > 0 && bPass > 0 {
+		rateT := 100 / tPass * d.trendSum(func(c statsTrendCell) float64 { return float64(c.prs) }, false)
+		rateB := 100 / bPass * d.trendSum(func(c statsTrendCell) float64 { return float64(c.prs) }, true)
+		t.Delta.Success = statsTrendDeltaF64(rateT, rateB, true, true)
+	}
+	return t
+}
+
+// statsTrendJSONWeeks walks one half of the cells oldest first; a cell
+// the log never covered keeps its counts null and its token pair
+// follows the known-coverage convention.
+func statsTrendJSONWeeks(d *statsData, lo, hi int) []statsJSONWeek {
+	ws := make([]statsJSONWeek, 0, hi-lo)
+	for i := lo; i < hi; i++ {
+		c := d.trend[i]
+		w := statsJSONWeek{
+			Week:   c.monday.Local().Format("2006-01-02"),
+			Tokens: statsJSONTok(c.tok, c.tokN),
+		}
+		if d.trendCellKnown(i) {
+			w.Sessions = statsI64(int64(c.sessn))
+			w.Passes = statsI64(int64(c.pass))
+			w.PRs = statsI64(int64(c.prs))
+		}
+		ws = append(ws, w)
+	}
+	return ws
 }
 
 func statsJSONDurs(durs []float64) (med, p95 *float64) {
@@ -1141,6 +1434,7 @@ func statsGroupsJSON(d *statsData) (string, error) {
 		TokKnown  *statsJSONTokens `json:"tokens_known"`
 		LogStart  *string          `json:"log_start"`
 		Groups    []statsJSONGroup `json:"groups"`
+		Trend     *statsJSONTrend  `json:"trend"`
 	}{
 		Window: statsJSONWindow{
 			Since: d.opts.since.Local().Format(time.RFC3339),
@@ -1159,6 +1453,10 @@ func statsGroupsJSON(d *statsData) (string, error) {
 	if !d.logStart.IsZero() {
 		s := d.logStart.Local().Format(time.RFC3339)
 		doc.LogStart = &s
+	}
+	if !d.trendAnchor.IsZero() {
+		t := statsTrendJSON(d)
+		doc.Trend = &t
 	}
 	for _, g := range d.groups {
 		var gr statsJSONGroup
