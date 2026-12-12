@@ -1466,7 +1466,8 @@ contracts.
 
 A repo can carry its drainer knobs in `factory.toml` at the checkout
 root, next to the checkout the agent works in. `factory setup`
-scaffolds it when absent — every key commented out at its default,
+scaffolds it when absent — every key commented out, the numeric
+knobs at their built-in defaults and the rest illustrative examples,
 so the scaffold alone changes nothing — and never rewrites a file
 that is already there. A repo without the file behaves exactly as
 before. Precedence is:
