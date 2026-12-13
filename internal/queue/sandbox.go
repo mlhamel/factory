@@ -190,6 +190,16 @@ func sandboxImagePin(scriptPath string) (string, error) {
 // on stdout and the error on stderr (exit 1); a drain pass says the
 // report into its log and aborts claiming on the error.
 func SandboxCheck(e *Env, live bool) (string, error) {
+	return sandboxCheck(e, live, true)
+}
+
+// sandboxCheck is SandboxCheck's core, with pullMissing deciding what a
+// locally absent image is worth: the pullers (the run preflight,
+// `factory sandbox check`, a write-mode setup pass) run the #723
+// host-side pull before the pass claims, while setup's --check reports
+// the would-pull instead — a docker pull writes the image store, and a
+// check-mode pass writes nothing (#746 review).
+func sandboxCheck(e *Env, live, pullMissing bool) (string, error) {
 	k := resolveSandboxKnobs(e)
 	r := &sandboxReport{}
 	head := "sandbox preflight (QUEUE_SANDBOX=" + k.sandbox
@@ -246,7 +256,7 @@ func SandboxCheck(e *Env, live bool) (string, error) {
 	// the pin comes from the versions.env beside whichever script runs,
 	// and without a runnable script there are no docker sessions anyway.
 	if scriptPath != "" {
-		sandboxCheckImages(e, k, scriptPath, dockerOK, ctx, r)
+		sandboxCheckImages(e, k, scriptPath, dockerOK, ctx, r, pullMissing)
 	}
 
 	if knobErr := sandboxValidate(k.sandbox); knobErr != nil {
@@ -336,7 +346,7 @@ func sandboxPullImage(tag string) (string, bool) {
 // make docker-build fix — no registry carries them, so their pull
 // attempt merely proves it — while a configured registry ref names the
 // publish-or-fix-key outcome a claim would otherwise hit mid-session.
-func sandboxCheckImages(e *Env, k sandboxKnobs, scriptPath string, dockerOK bool, ctx context.Context, r *sandboxReport) {
+func sandboxCheckImages(e *Env, k sandboxKnobs, scriptPath string, dockerOK bool, ctx context.Context, r *sandboxReport, pullMissing bool) {
 	pin, pinErr := sandboxImagePin(scriptPath)
 	if pinErr != nil {
 		r.fail("image pin resolvable", pinErr.Error(),
@@ -364,10 +374,15 @@ func sandboxCheckImages(e *Env, k sandboxKnobs, scriptPath string, dockerOK bool
 			r.ok(check.name + " present")
 			continue
 		}
-		detail, pulled := sandboxPullImage(check.tag)
-		if pulled {
-			r.ok(check.name + " present (pulled — was missing)")
-			continue
+		detail, pulled := "", false
+		if pullMissing {
+			detail, pulled = sandboxPullImage(check.tag)
+			if pulled {
+				r.ok(check.name + " present (pulled — was missing)")
+				continue
+			}
+		} else {
+			detail = fmt.Sprintf("absent locally — setup --check pulls nothing; a full setup would docker pull %s host-side (#723)", check.tag)
 		}
 		if check.tag == k.image {
 			r.fail(check.name, detail,

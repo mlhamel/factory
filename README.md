@@ -224,6 +224,38 @@ Flags: `--tooling-repo owner/repo` replaces `mlhamel/factory` in the
 boundary text (for vendored factory checkouts); `--no-install` as
 above. A failed run recovers by re-running the same command.
 
+#### The closing report and exit codes
+
+The pass closes with a consolidated report (`#746`): one line per step
+— the credential preflights, the five artifact steps, the push check,
+the config, the drainer units, the sandbox preflight — each with its
+state on the report lines (`✓` verified, `created`, `present`,
+`skipped`, `absent`, `action required` prefixed by the exact fix), and
+an explicit remaining-manual-actions list. When a human has nothing
+left to do the report reads `queue: remaining manual actions: none`
+and `queue: setup ready`; otherwise every open item is named with its
+fix — adding a missing App key, installing the GitHub App, pushing the
+label-state files, enabling the drainer units — under
+`queue: setup action required (N)`. Setup prints what it needs; it
+never commits, pushes, or installs the GitHub App itself.
+
+Exit codes: `0` — everything is ready; `2` — the pass completed, but
+at least one manual action remains (the report on stdout is the
+product, the stderr hint stays empty); `1` — hard errors only (unknown
+arguments, a step failing mid-pass).
+
+#### Readiness probe: `factory setup --check`
+
+`--check` runs every step's verification with zero writes — no file,
+label, or unit is touched — and prints the same report, its rows
+phrasing what a full setup would create. Its exit code turns the
+report into the automation-facing readiness probe: `0` ready, `2`
+action required, `1` hard error. `--check` and `--no-install` are
+mutually exclusive — a verification pass has no install step to skip.
+Even the sandbox image probe stays read-only: an image missing from the
+docker store is reported as what a full setup would do — docker-pull it
+host-side before claiming (#723) — never pulled during the check.
+
 ### File and drain agent tasks
 
 1. File agent tasks as issues on the Agent task template (context,

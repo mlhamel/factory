@@ -9,7 +9,7 @@
 # uninstall, respond install, respond uninstall).
 
 # @cmd:setup-begin
-# usage: factory setup [--tooling-repo owner/repo] [--no-install]
+# usage: factory setup [--tooling-repo owner/repo] [--no-install] [--check]
 #
 # Seed a workspace repo with the full agent task queue tooling, in one
 # idempotent pass — every step reports created / already present /
@@ -46,15 +46,37 @@
 # commits or pushes.
 # Unless --no-install, it then wires
 # the drainer units exactly like `factory install`.
+# The pass closes with a consolidated report (#746): one line per step —
+# the two credential preflights, the five artifact steps, the push
+# check, the config, the drainer units and the sandbox preflight — each
+# carrying its state (✓ verified, created, present, skipped, absent, or
+# action required with the exact fix), a per-step detail line above it,
+# and an explicit remaining-manual-actions list: "none" when a human has
+# nothing left to do, otherwise every open item named with its fix
+# (adding a missing App key, installing the App, pushing the label-state
+# files, enabling the drainer units) — setup prints what it needs, it
+# never commits, pushes, or installs the App itself. Exit codes:
+# 0 — everything is ready; 2 — the pass completed, but at least one
+# manual action remains (the report on stdout is the product, the
+# stderr hint stays empty); 1 — hard errors only (unknown arguments,
+# the --check and --no-install pair, a step failing mid-pass).
+# --check runs every step's verification read-only (#746): no file,
+# label, or unit is touched, the report keeps the same shape and its
+# rows phrase what a full setup would create — the exit code turns it
+# into the automation-facing readiness probe. --check and --no-install
+# are mutually exclusive (a verification pass has no install step to
+# skip).
 # arguments: rejected — no positional arguments; --tooling-repo
 #   owner/repo — tooling repo named in the boundary text (default
 #   mlhamel/factory); --no-install — skip the drainer units, add them
-#   later with `factory install`
+#   later with `factory install`; --check — verify every step with
+#   zero writes and report, exit 2 when an action remains
 # verbose: --verbose — print the target paths (workspace root, log
 #   dir, worktrees, unit dir, token helper) before the setup steps;
 #   plain output is unchanged without it
 # env: QUEUE_REPO, QUEUE_REPO_DIR, QUEUE_GH_APP_TOKEN, QUEUE_BOT_USER, GITHUB_APP_KEY_FILE
 # example: factory setup
+# example: factory setup --check
 # @cmd:setup-end
 
 # @cmd:run-begin
