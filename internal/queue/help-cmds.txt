@@ -297,17 +297,23 @@
 # @cmd:logs-end
 
 # @cmd:show-begin
-# usage: factory show <issue-number> [--tree]
+# usage: factory show <issue-number> [--tree] [--raw]
 #
 # What the drainer knows about issue N (report): title, state and
-# labels, the newest session log, and its last 15 lines.
+# labels, the newest session log, and its last 15 events — the tail
+# through the same log renderer as `factory logs`: one entry per
+# event, tool calls summarized to name and target, long events
+# trimmed to their head lines; unknown and malformed lines shorten
+# to a placeholder, never a raw dump. --verbose widens the tail.
 # arguments: required: <issue-number> — nothing else is accepted
 # options: --tree — render the sub-issue tree instead of the report:
 #   one line per node: number, title (48 runes), state, queue
 #   labels, the body's `blocked by` references, the closed-children
 #   progress — siblings sorted dependency-first; `done` marks a node
-#   whose whole subtree is closed; --watch — after the first render
-#   the screen clears and the view redraws until Ctrl-C; while a
+#   whose whole subtree is closed; --raw — show the tail's original
+#   log lines instead of the rendered events; --watch — after the
+#   first render the screen clears and the view redraws until Ctrl-C;
+#   while a
 #   session for the issue is running this is the live job view — the
 #   session's current activity (last log event), its step phase
 #   (planning / implementing / testing / PR, `can't tell` when the
@@ -325,8 +331,8 @@
 #   checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR
 #   overrides)
 # verbose: --verbose — add detail lines (paths, checks, counts)
-#   tracing what this command did; plain output is unchanged without
-#   it
+#   tracing what this command did and widen the log tail to 40
+#   events; plain output is unchanged without it
 # env: QUEUE_REPO, QUEUE_LOG_DIR, QUEUE_GH_APP_TOKEN
 # example: factory show 130
 # @cmd:show-end
