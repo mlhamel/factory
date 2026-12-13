@@ -34,7 +34,7 @@ Verified against master; in-progress work is marked.
   `image` key in `factory.toml`.
 - Label state machine: `agent-ready` → `agent-working` → `agent-done` /
   `needs-human`, enforced by the repo workflow and guard script `factory
-  setup` installs.
+setup` installs.
 - One-command idempotent `factory setup` with a read-only `--check` probe.
 - Session-cost stats and rollup over `costs.jsonl` (`factory stats`,
   `factory rollup`).
@@ -50,12 +50,12 @@ Verified against master; in-progress work is marked.
 
 ## Platform support
 
-| Platform | Mode                  | Isolation                                    | Supervision          | Status                                |
-| -------- | --------------------- | -------------------------------------------- | -------------------- | ------------------------------------- |
-| Linux    | native                | gVisor sandbox + egress fence                | systemd user units   | supported                             |
-| macOS    | native                | none — host mode, sessions run unsandboxed   | launchd              | in progress ([#713](https://github.com/mlhamel/factory/issues/713)) |
-| Windows  | native                | none — host mode, sessions run unsandboxed   | Task Scheduler       | in progress ([#713](https://github.com/mlhamel/factory/issues/713)) |
-| Windows  | Hyper-V Linux VM      | gVisor sandbox + egress fence                | systemd in the guest | documented ([docs/windows-hyperv.md](docs/windows-hyperv.md)) |
+| Platform | Mode             | Isolation                                  | Supervision          | Status                                                              |
+| -------- | ---------------- | ------------------------------------------ | -------------------- | ------------------------------------------------------------------- |
+| Linux    | native           | gVisor sandbox + egress fence              | systemd user units   | supported                                                           |
+| macOS    | native           | none — host mode, sessions run unsandboxed | launchd              | in progress ([#713](https://github.com/mlhamel/factory/issues/713)) |
+| Windows  | native           | none — host mode, sessions run unsandboxed | Task Scheduler       | in progress ([#713](https://github.com/mlhamel/factory/issues/713)) |
+| Windows  | Hyper-V Linux VM | gVisor sandbox + egress fence              | systemd in the guest | documented ([docs/windows-hyperv.md](docs/windows-hyperv.md))       |
 
 Until [#713](https://github.com/mlhamel/factory/issues/713) lands, macOS and
 Windows are supported only through the Hyper-V route; running host-mode there
@@ -99,17 +99,17 @@ factory setup --check  # same verification, fully read-only
 Key commands — everything else is `factory <command> --help` plus
 [docs/queue-drainer.md](docs/queue-drainer.md):
 
-| Command                       | What it does                                  |
-| ----------------------------- | --------------------------------------------- |
-| `factory status`              | queue and service overview                    |
-| `factory list`                | recent jobs in the queue                      |
-| `factory show <n> [--watch]`  | job report, live with `--watch`               |
-| `factory show <n> --tree`     | sub-issue dependency tree                     |
-| `factory logs [n]`            | session log, one rendered event per line      |
-| `factory run [n]`             | drain one job right now                       |
-| `factory stats`               | cost history over `costs.jsonl`               |
-| `factory clean [--apply]`     | reap stale worktrees and session logs         |
-| `factory setup [--check]`     | wire this repo into the press                 |
+| Command                      | What it does                             |
+| ---------------------------- | ---------------------------------------- |
+| `factory status`             | queue and service overview               |
+| `factory list`               | recent jobs in the queue                 |
+| `factory show <n> [--watch]` | job report, live with `--watch`          |
+| `factory show <n> --tree`    | sub-issue dependency tree                |
+| `factory logs [n]`           | session log, one rendered event per line |
+| `factory run [n]`            | drain one job right now                  |
+| `factory stats`              | cost history over `costs.jsonl`          |
+| `factory clean [--apply]`    | reap stale worktrees and session logs    |
+| `factory setup [--check]`    | wire this repo into the press            |
 
 ## Configuration
 
@@ -124,15 +124,15 @@ in this repo.
 
 `make` lists the targets (help output only); the working set:
 
-| Target                            | What it does                                          |
-| --------------------------------- | ----------------------------------------------------- |
-| `make build` / `make install`     | compile / install the binary                          |
-| `make test`                       | node tests + shell suite + Go tests (`PKG=…` → those) |
-| `make test-shell [FILTER=…]`      | shell suite only                                      |
-| `make lint` / `make lint-shell`   | gofmt + vet + repo lints / shellcheck                 |
-| `make ci-go-test-race`            | `go test -race ./…` under the CI runner env           |
-| `make docker-build`               | build the session images                              |
-| `make changelog`                  | fold `changelog.d/` into `CHANGELOG.md`               |
+| Target                          | What it does                                          |
+| ------------------------------- | ----------------------------------------------------- |
+| `make build` / `make install`   | compile / install the binary                          |
+| `make test`                     | node tests + shell suite + Go tests (`PKG=…` → those) |
+| `make test-shell [FILTER=…]`    | shell suite only                                      |
+| `make lint` / `make lint-shell` | gofmt + vet + repo lints / shellcheck                 |
+| `make ci-go-test-race`          | `go test -race ./…` under the CI runner env           |
+| `make docker-build`             | build the session images                              |
+| `make changelog`                | fold `changelog.d/` into `CHANGELOG.md`               |
 
 Go 1.26 per `go.mod`: when the resolved `go` is older or missing, the make
 targets prepend the repo-provisioned toolchain (`go/install.sh`, pinned in
