@@ -15,7 +15,7 @@ set -euo pipefail
 #   ./status.sh           the board
 #   ./status.sh --help    this help
 #
-# It never mutates anything and always exits 0: `make status` is a report,
+# It never mutates anything and always exits 0: `./status.sh` is a report,
 # not a gate — drift gating is `./sync.sh --check` (exit 1 on drift).
 # SKIP_OPENCODE=1 / SKIP_DIRECTOR=1 / SKIP_CANVAS=1 mark a row as skipped,
 # mirroring sync.sh; SKIP_WEB=1 marks the web row as skipped, SKIP_GH_APP=1
@@ -84,7 +84,7 @@ check_opencode() {
     return 0
   fi
   if ! command -v opencode >/dev/null 2>&1; then
-    row err "opencode" "not installed (pinned ${OPENCODE_VERSION}) — re-run: make opencode-install"
+    row err "opencode" "not installed (pinned ${OPENCODE_VERSION}) — re-run: opencode/install.sh"
     return 0
   fi
   # Same extraction as sync.sh: tolerate multi-line or extra output.
@@ -103,7 +103,7 @@ check_director() {
     return 0
   fi
   if ! command -v director >/dev/null 2>&1; then
-    row err "director" "not installed (pinned ${DIRECTOR_VERSION}) — re-run: make director"
+    row err "director" "not installed (pinned ${DIRECTOR_VERSION}) — re-run: opencode/setup-director.sh"
     return 0
   fi
   # Same health gate sync.sh checks against: a broken install is not
@@ -113,7 +113,7 @@ check_director() {
   installed_ver="$(director version 2>/dev/null | head -1 || true)"
   installed_ver="${installed_ver:-unknown}"
   if ! director doctor >/dev/null 2>&1; then
-    row warn "director" "${installed_ver}, doctor failed — re-run: make director"
+    row warn "director" "${installed_ver}, doctor failed — re-run: opencode/setup-director.sh"
     return 0
   fi
   if printf '%s' "${installed_ver}" | grep -q "${DIRECTOR_VERSION}"; then
@@ -135,12 +135,12 @@ check_canvas() {
   # Same probes as openhands.sh: ps = running, ps -a = exists at all.
   if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "openhands-canvas"; then
     canvas_state="running"
-    canvas_hint="re-run: make openhands"
+    canvas_hint="re-run: openhands/openhands.sh up"
   elif docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "openhands-canvas"; then
     canvas_state="stopped"
-    canvas_hint="re-run: make openhands"
+    canvas_hint="re-run: openhands/openhands.sh up"
   else
-    row err "agent canvas" "absent (pinned ${AGENT_CANVAS_VERSION}) — re-run: make openhands"
+    row err "agent canvas" "absent (pinned ${AGENT_CANVAS_VERSION}) — re-run: openhands/openhands.sh up"
     return 0
   fi
   # Same identity sync.sh compares: image tag + user, or it is stale even
@@ -172,9 +172,9 @@ check_ollama() {
   if curl -fsS -m 3 -o /dev/null "localhost:11434" 2>/dev/null; then
     row ok "ollama gateway" "answering (localhost:11434)"
   elif ! command -v ollama >/dev/null 2>&1; then
-    row warn "ollama gateway" "not installed (optional) — re-run: make ollama"
+    row warn "ollama gateway" "not installed (optional) — re-run: opencode/setup-ollama.sh"
   else
-    row warn "ollama gateway" "not answering (localhost:11434) — re-run: make ollama, or: ollama serve"
+    row warn "ollama gateway" "not answering (localhost:11434) — re-run: opencode/setup-ollama.sh, or: ollama serve"
   fi
 }
 
@@ -221,11 +221,11 @@ check_web() {
   if [ "${unit_state}" = "active" ] && [ "${up}" = "1" ]; then
     row ok "opencode web" "running · ${url}"
   elif [ "${up}" = "1" ]; then
-    row warn "opencode web" "answering ${url} but the unit is ${unit_state} — re-run: make web-install"
+    row warn "opencode web" "answering ${url} but the unit is ${unit_state} — re-run: opencode/web.sh install"
   elif [ "${unit_state}" = "active" ]; then
-    row err "opencode web" "unit active but ${url} does not answer — re-run: make web-install"
+    row err "opencode web" "unit active but ${url} does not answer — re-run: opencode/web.sh install"
   else
-    row warn "opencode web" "not running (unit ${unit_state}) — re-run: make web-install"
+    row warn "opencode web" "not running (unit ${unit_state}) — re-run: opencode/web.sh install"
   fi
 }
 
@@ -318,6 +318,6 @@ summary="status: ${OK_COUNT} ok, ${WARN_COUNT} degraded, ${ERR_COUNT} down"
 if [ "${WARN_COUNT}" = "0" ] && [ "${ERR_COUNT}" = "0" ]; then
   summary+=" — everything running and at the pins"
 else
-  summary+=" — details above (make sync aligns drift, make openhands runs the canvas)"
+  summary+=" — details above (make sync aligns drift, openhands/openhands.sh runs the canvas)"
 fi
 printf '%s\n' "${summary}"

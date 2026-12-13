@@ -201,7 +201,7 @@ check_web() {
     return 0
   fi
   if [ ! -f "${WEB_UNIT_FILE}" ]; then
-    echo "[web] SKIP not installed — skipping (run: make web-install)"
+    echo "[web] SKIP not installed — skipping (run: opencode/web.sh install)"
     return 0
   fi
   # Same substitution web.sh install applies: the installed unit must
