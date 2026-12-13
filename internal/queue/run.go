@@ -702,6 +702,9 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 	case rc == 124:
 		outcome = "timeout"
 		reason = fmt.Sprintf("timed out after %ds — see %s", secs, t.logFile)
+	case rc == SessionStalledRC:
+		outcome = "stalled"
+		reason = StallVerdict(e) + " — see " + t.logFile
 	case rc != 0:
 		outcome = "error"
 		reason = fmt.Sprintf("session exited %d — see %s", rc, t.logFile)
@@ -721,6 +724,12 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 		Outcome:   outcome,
 		Reason:    reason,
 	}, say)
+	if rc != SessionStalledRC {
+		// A run that ended other than stalled returns the issue's
+		// stall grace: the count is a per-limp-mode retry budget,
+		// not a lifetime tally (#760).
+		stallAttemptsDrop(e, t.n)
+	}
 
 	stateNote := claimStateNote(t)
 	var note string
@@ -734,6 +743,37 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 		reason := fmt.Sprintf("the agent session exited %d — see %s", rc, t.logFile)
 		if rc == 124 {
 			reason = fmt.Sprintf("the agent session timed out after %ds — see %s", secs, t.logFile)
+		}
+		if rc == SessionStalledRC {
+			// A stall is retried, not parked — the drain
+			// requeues the issue until stall_max_attempts
+			// burns out, then hands it to a human with the
+			// stall named (#760). The killed session's
+			// salvage (the pushed WIP branch or the patch
+			// artifact, in `note`) rides along either way.
+			count, ok := stallAttemptsAdvance(e, t.n)
+			say(fmt.Sprintf("queue: issue #%s failed: %s — stall attempt %d\n", t.n, StallVerdict(e), count))
+			if tail := query("tail", "-n", "20", t.logFile); tail != "" {
+				say(colorizeLogText(tail, e.HUD) + "\n")
+			}
+			if ok && count < e.stallMaxAttempts() {
+				stallReason := StallVerdict(e) + fmt.Sprintf(" (stall attempt %d of %d)", count, e.stallMaxAttempts()) + " — see " + t.logFile
+				say(fmt.Sprintf("queue: issue #%s stalls under the cap — requeued for a fresh session\n", t.n))
+				freezeClaimProgress(e, repo, claimFile(t.logFile), "requeued — "+stallReason)
+				if err := requeueIssue(e, repo, t.n, stallReason, note); err != nil {
+					return false, err
+				}
+				return true, nil
+			}
+			if !ok {
+				say(fmt.Sprintf("queue: issue #%s: WARNING could not record the stall attempt — fail-closed to needs-human\n", t.n))
+			}
+			stallReason := StallVerdict(e) + " — see " + t.logFile
+			freezeClaimProgress(e, repo, claimFile(t.logFile), "blocked — "+stallReason)
+			if err := blockIssue(e, repo, t.n, stallReason, note); err != nil {
+				return false, err
+			}
+			return true, nil
 		}
 		say(fmt.Sprintf("queue: issue #%s failed: %s\n", t.n, reason))
 		if tail := query("tail", "-n", "20", t.logFile); tail != "" {
@@ -1070,6 +1110,12 @@ func sessionRunDocker(e *Env, dir, logFile, title, prompt string, secs int, stre
 		return cmd.Process.Signal(syscall.SIGTERM)
 	}
 	cmd.WaitDelay = 10 * time.Second
+	// The stall watcher (#760) tails the transcript in the
+	// background and cancels ctx when the log stops showing
+	// meaningful activity; cancel feeds the cmd.Cancel SIGTERM +
+	// WaitDelay kill, so a stalled session dies exactly like a
+	// timed-out one and Fired() distinguishes the two below.
+	stall := startStallWatcher(ctx, logFile, time.Duration(e.stallSeconds())*time.Second, cancel)
 	runErr := cmd.Run()
 	if runErr != nil {
 		var exitErr *exec.ExitError
@@ -1085,6 +1131,9 @@ func sessionRunDocker(e *Env, dir, logFile, title, prompt string, secs int, stre
 		}
 	}
 	usage := extractSessionUsage(logFile)
+	if stall.Fired() {
+		return SessionStalledRC, usage, nil
+	}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return 124, usage, nil
 	}
@@ -1152,6 +1201,12 @@ func SessionRun(e *Env, dir, logFile, title, prompt string, secs int, stream io.
 		return cmd.Process.Signal(syscall.SIGTERM)
 	}
 	cmd.WaitDelay = 10 * time.Second
+	// The stall watcher (#760) tails the transcript in the
+	// background and cancels ctx when the log stops showing
+	// meaningful activity; cancel feeds the cmd.Cancel SIGTERM +
+	// WaitDelay kill, so a stalled session dies exactly like a
+	// timed-out one and Fired() distinguishes the two below.
+	stall := startStallWatcher(ctx, logFile, time.Duration(e.stallSeconds())*time.Second, cancel)
 	runErr := cmd.Run()
 	if runErr != nil {
 		var exitErr *exec.ExitError
@@ -1160,6 +1215,9 @@ func SessionRun(e *Env, dir, logFile, title, prompt string, secs int, stream io.
 		}
 	}
 	usage := extractSessionUsage(logFile)
+	if stall.Fired() {
+		return SessionStalledRC, usage, nil
+	}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return 124, usage, nil
 	}
@@ -1209,6 +1267,15 @@ func salvageSlot(e *Env, repo, n, dir, stamp, logFile string, say func(string)) 
 		say(fmt.Sprintf("queue: issue #%s: WARNING could not salvage uncommitted work — git diff failed (%s) — the drain continues\n", n, stderrOf(err)))
 		return ""
 	}
+	// Preferred salvage (#760): commit the staged tree and push it
+	// as its own session branch — git survives binaries and any
+	// patch-apply fragility the artifact round-trip has. The patch
+	// captured above stays as the fallback for when the push is not
+	// possible (no push creds, an egress-blocked slot); it is read
+	// before the commit so a failed push still has real content.
+	if branch := salvageWipPush(e, repo, n, dir, stamp, say); branch != "" {
+		return fmt.Sprintf("uncommitted work was salvaged as the pushed branch '%s' — restore it with: git fetch origin && git checkout %s", branch, branch)
+	}
 	body := fmt.Sprintf("WIP snapshot %s — uncommitted work the queue drainer salvaged from the slot for issue #%s before the worktree was removed.\n\nRestore with: gh issue artifact download %s <artifact-number> -O wip.patch && git apply --binary wip.patch\n\n", stamp, n, n)
 	if len(body)+len(patch) > salvageMaxPatch {
 		say(fmt.Sprintf("queue: issue #%s: WARNING could not salvage uncommitted work — the snapshot is %d bytes, over the %d-byte limit — the worktree will be removed as-is\n", n, len(body)+len(patch), salvageMaxPatch))
@@ -1238,6 +1305,34 @@ func artifactNumber(out string) string {
 		return fields[1]
 	}
 	return ""
+}
+
+// salvageWipPush commits the slot's staged tree and pushes it as a
+// dedicated session branch `queue/wip/issue-<n>-<stamp>` (#760) — a
+// killed or timed-out session's work comes back as a fetchable branch,
+// which survives the binary/patch round-trip the artifact fallback
+// carries. The commit author is the configured bot (e.BotUser) with a
+// synthetic noreply address; it is never hardcoded to one repo's bot.
+// No-op on every failure: the caller falls back to the patch artifact.
+func salvageWipPush(e *Env, repo, n, dir, stamp string, say func(string)) string {
+	branch := fmt.Sprintf("queue/wip/issue-%s-%s", n, stamp)
+	name := e.BotUser
+	if name == "" {
+		name = defaultBotUser
+	}
+	msg := fmt.Sprintf("WIP snapshot %s — uncommitted work the queue drainer salvaged from the slot for issue #%s before the worktree was removed.", stamp, n)
+	if _, err := runOut("git", "-C", dir, "-c", "user.name="+name,
+		"-c", "user.email="+name+"@users.noreply.github.com",
+		"commit", "-m", msg); err != nil {
+		say(fmt.Sprintf("queue: issue #%s: WARNING could not salvage uncommitted work as a WIP branch — git commit failed (%s) — falling back to the patch artifact\n", n, stderrOf(err)))
+		return ""
+	}
+	if _, err := runOut("git", "-C", dir, "push", "-u", "origin", branch); err != nil {
+		say(fmt.Sprintf("queue: issue #%s: WARNING could not salvage uncommitted work as a WIP branch — the push of '%s' failed (%s) — falling back to the patch artifact\n", n, branch, stderrOf(err)))
+		return ""
+	}
+	say(fmt.Sprintf("queue: issue #%s: WIP snapshot pushed as branch '%s'\n", n, branch))
+	return branch
 }
 
 func dirtyWorkingTreeHint(dir, status string) string {
@@ -1326,6 +1421,27 @@ func blockIssue(e *Env, repo, n, reason, note string) error {
 
 func doneIssue(e *Env, repo, n, prURL, note string) error {
 	body := "Queue drainer: done — " + prURL
+	if note != "" {
+		body += "\n\n" + note
+	}
+	_, err := ghFatal(e, "issue", "comment", n, "--repo", repo, "--body", body)
+	return err
+}
+
+// requeueCommentPrefix opens the first line of every requeueIssue note.
+const requeueCommentPrefix = "Queue drainer: requeued — "
+
+// requeueIssue returns a stalled issue to the Ready pool (#760): it
+// relabels Working back to Ready and names the stall on the issue so a
+// human watching the thread sees why a fresh session is being spun up.
+// Unlike blockIssue it does not dedup on the first line — each stall
+// attempt carries its own attempt count, so even a repeated verdict is a
+// new, distinct requeue event.
+func requeueIssue(e *Env, repo, n, reason, note string) error {
+	if err := RelabelIssue(e, repo, n, e.Labels.Ready, e.Labels.Working); err != nil {
+		return err
+	}
+	body := requeueCommentPrefix + reason
 	if note != "" {
 		body += "\n\n" + note
 	}

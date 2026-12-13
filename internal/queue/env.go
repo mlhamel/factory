@@ -64,6 +64,8 @@ type Env struct {
 	TimeoutSeconds      string
 	WatchSeconds        string
 	ConflictMaxAttempts string
+	StallSeconds        string
+	StallMaxAttempts    string
 	Sandbox             string
 	EgressAllowHosts    string
 	DockerImage         string
@@ -160,6 +162,32 @@ func (e *Env) watchSeconds() int {
 // then the head is pinned exhausted and flagged needs-human.
 func (e *Env) conflictMaxAttempts() int {
 	n, err := strconv.Atoi(strings.TrimSpace(e.ConflictMaxAttempts))
+	if err != nil || n < 1 {
+		return 3
+	}
+	return n
+}
+
+// stallSeconds is how long a session log may show no meaningful
+// activity before the stall watcher kills the session (the
+// QUEUE_STALL_SECONDS override, else the stall.go default of 900s).
+// A non-second, or under a second, value falls back to the default —
+// a typo never disables the detector (#760).
+func (e *Env) stallSeconds() int {
+	n, err := strconv.Atoi(strings.TrimSpace(e.StallSeconds))
+	if err != nil || n < 1 {
+		return stallSecondsDefault
+	}
+	return n
+}
+
+// stallMaxAttempts is how many stalled sessions one issue may burn
+// through before the drain gives up and blocks it needs-human (the
+// QUEUE_STALL_MAX_ATTEMPTS override, else 3). Every non-stall run
+// returns the issue's grace — the count is a per-limp-mode retry
+// budget, not a lifetime tally (#760).
+func (e *Env) stallMaxAttempts() int {
+	n, err := strconv.Atoi(strings.TrimSpace(e.StallMaxAttempts))
 	if err != nil || n < 1 {
 		return 3
 	}
@@ -399,6 +427,8 @@ func newEnv(repo, repoDir string) *Env {
 		TimeoutSeconds:      os.Getenv("QUEUE_TIMEOUT_SECONDS"),
 		WatchSeconds:        watchSecondsFromEnv(),
 		ConflictMaxAttempts: os.Getenv("QUEUE_CONFLICT_MAX_ATTEMPTS"),
+		StallSeconds:        os.Getenv("QUEUE_STALL_SECONDS"),
+		StallMaxAttempts:    os.Getenv("QUEUE_STALL_MAX_ATTEMPTS"),
 		Signals:             os.Getenv("QUEUE_SIGNALS"),
 		Sandbox:             strings.TrimSpace(os.Getenv("QUEUE_SANDBOX")),
 		EgressAllowHosts:    strings.TrimSpace(os.Getenv("QUEUE_EGRESS_ALLOW_HOSTS")),

@@ -415,7 +415,9 @@ starts. The rollup stays: it appends its weekly narrative to
     empty (issue #279; `docs/po-review.md`). (If blocked,
     comment what is missing, swap `agent-working` for `agent-done` at
     PR open — never before; label `needs-human`, stop). Timeout: 1 hour
-    (`QUEUE_TIMEOUT_SECONDS`). Output goes to one log file per
+    (`QUEUE_TIMEOUT_SECONDS`); a session whose session log stops
+    moving is killed sooner by the stall watcher (see _Stall detection
+    and WIP salvage_). Output goes to one log file per
     issue under
     `~/.local/share/factory/queue/<owner--repo>/`, and right after
     the session ends the log is attached to the issue as an artifact
@@ -439,10 +441,12 @@ starts. The rollup stays: it appends its weekly narrative to
     logs a `WARNING` to the journal and the drain continues. Then the
     worktree is removed (`--force`, then pruned) — anything the removal
     leaves behind is pruned by the next pass. If the session failed,
-    timed out, or finished without the `Closes #N` PR, the issue goes to
-    `needs-human` with a comment naming the reason and the log file —
-    and, when WIP was salvaged, the artifact name plus the exact restore
-    command (`gh issue artifact download <N> <artifact> -O wip.patch &&
+    timed out, or stalled past its budget without the `Closes #N` PR,
+    the issue goes to `needs-human` with a comment naming the reason and
+    the log file — and, when WIP was salvaged, the salvage pointer plus
+    the exact restore command: the pushed branch's name to `git
+checkout` when that landed, else the artifact name with
+    (`gh issue artifact download <N> <artifact> -O wip.patch &&
 git apply --binary wip.patch`). Every
     exit also carries a claim-state note — the branch at HEAD, the
     commits since the claim base (capped at 10), the dirty files
@@ -484,6 +488,53 @@ housekeeping (no checkout sync, PR rebase, reap or worktree prune) —
 an explicit run proceeds while a timer pass holds the lock, and the
 self-healing housekeeping stays with the next scheduled pass. Only
 the slot pool is binding: with every slot busy it dies with exit 1.
+
+## Stall detection and WIP salvage (#760)
+
+A wedged session — the provider transport hung, the harness stuck —
+used to hold its slot until the timeout burned down and then exited
+`124`, indistinguishable from a busy session. The drainer now watches
+the session's JSONL log from inside the run
+(`internal/queue/stall.go`): every poll (a fifth of the stall window,
+clamped to 200 ms…15 s) it re-tails the log, and a kill fires when
+the log has shown no meaningful activity for `stall_seconds`
+(default 900). Activity is event-shaped, not byte-shaped: a step
+boundary, model text, a background-wait ack or a **completed** tool
+call resets the window; a tool call still pending or running does
+not, and neither does chatter that does not parse — silence after a
+partial log line still counts as silence. A stalled session is
+killed and reports exit `125` (`SessionStalledRC`), a distinct
+outcome.
+
+The drain treats a stall as a retry, not a failure: the verdict line
+`stalled: no session-log activity for 15m (provider transport
+suspected)` — the same words the claim comment and the cost ledger
+carry — closes the session, and the issue is requeued and refilled by
+the same-or-next pass. Each issue has a budget of
+`stall_max_attempts` (default 3) stalls; it is grace per limp-mode,
+not a lifetime tally — the next exit of any other kind (timeout,
+failure, success) clears the count. Over the cap, or when the
+attempt could not be recorded (the watermark write is fail-closed:
+an unwritable conflicts-state file hands the issue to `needs-human`
+instead of retrying forever), the issue flips to `needs-human` with
+the verdict and the session-log path in the comment.
+
+Salvage rides every non-success ending, stalls first: the killed
+slot's uncommitted work is committed as `WIP snapshot <stamp>` on a
+`queue/wip/issue-<N>-<stamp>` branch and pushed to origin before the
+worktree is removed; when the commit or the push fails the 4 MiB
+patch artifact of step 11 takes over (details and exact restore
+commands there). Per-issue stall counts live beside the other
+watermarks in the conflicts-state file (`stall:<issue>` keys).
+
+The second half of #760 is persistence while the session is alive:
+the prompt contract makes the session commit its dated topic branch
+after every landed step — the first commit right after a green
+review verdict, before any long-running background step — and push
+it on a cadence after that, so a stall kill salvages minutes of
+work, never hours. Cadence commits are append-only: never amend or
+force-push a branch a previous cadence push already landed on the
+shared repo.
 
 ## Parallel sessions and worktrees
 
@@ -1120,6 +1171,11 @@ is still the way to watch those.
   session left no live process and the log went quiet — a stuck
   claim. The next healthy pass reaps it automatically; to act on your
   own schedule, run `clean` (see "Recovering stuck claims").
+- **Issue cycles back to `agent-ready` with stall comments.** Its
+  session went quiet on the wire, so the stall watchdog killed it and
+  requeued; each issue gets `QUEUE_STALL_MAX_ATTEMPTS` (default 3)
+  fresh sessions before it flips to `needs-human`. Every stall
+  comment ends with the exact session log to read.
 - **Issue sits in `agent-done` with no open PR.** Its PR was closed
   without merging — review it and move the issue back to
   `agent-ready` if rework is needed (see `docs/agent-queue.md`).
@@ -1518,6 +1574,8 @@ under _Docker sandbox mode_):
 | `signals`               | `QUEUE_SIGNALS`               | `conflicts,ci,reviews`                              | respond tick order, quoted csv of those tokens, `flip` opt-in (a token may be dropped; unknown tokens are refused)                       |
 | `conflict_max_attempts` | `QUEUE_CONFLICT_MAX_ATTEMPTS` | `3`                                                 | conflict sessions one head sha may get (integer ≥ 1)                                                                                     |
 | `timeout_seconds`       | `QUEUE_TIMEOUT_SECONDS`       | `3600`                                              | one drainer session's timeout cap (integer ≥ 1)                                                                                          |
+| `stall_seconds`         | `QUEUE_STALL_SECONDS`         | `900`                                               | stall watchdog window — seconds of session-log silence before the session is killed and the issue requeued (integer ≥ 1)                 |
+| `stall_max_attempts`    | `QUEUE_STALL_MAX_ATTEMPTS`    | `3`                                                 | requeue budget for stalls of one issue (integer ≥ 1); the spent budget flips it to `needs-human`                                         |
 | `egress_allow_hosts`    | `QUEUE_EGRESS_ALLOW_HOSTS`    | unset                                               | additive host csv appended to the fence allow-list defaults (unset = the shipped list)                                                   |
 | `image`                 | `QUEUE_DOCKER_IMAGE`          | the runner's `factory-queue-factory:<opencode-pin>` | session image the docker/gvisor sandbox runs (`docs/queue-docker.md`); quoted string; unset/empty falls to the runner's versions.env pin |
 | `timer_interval`        | `QUEUE_TIMER_INTERVAL`        | `5`                                                 | drain-pass cadence in minutes (integer 1..30 dividing 60); install-time — re-run `factory install` to apply                              |
@@ -1544,9 +1602,10 @@ source — `default`, `default + file` or `default + env`.
 
 ## Knobs
 
-The eight drainer behavior knobs below — `QUEUE_MAX_PARALLEL`,
+The ten drainer behavior knobs below — `QUEUE_MAX_PARALLEL`,
 `QUEUE_MODEL`, `QUEUE_SIGNALS`, `QUEUE_CONFLICT_MAX_ATTEMPTS`,
-`QUEUE_TIMEOUT_SECONDS`, `QUEUE_EGRESS_ALLOW_HOSTS`,
+`QUEUE_TIMEOUT_SECONDS`, `QUEUE_STALL_SECONDS`,
+`QUEUE_STALL_MAX_ATTEMPTS`, `QUEUE_EGRESS_ALLOW_HOSTS`,
 `QUEUE_DOCKER_IMAGE`, `QUEUE_TIMER_INTERVAL` — can also be set
 per repo in `factory.toml`
 (see _Per-repo config_ above); when both name a knob the environment
@@ -1558,6 +1617,8 @@ wins. Machine paths, repo identity and tokens never move to the file.
 | `QUEUE_REPO_DIR`                                    | this repo                                                               | checkout the agent works in                                                                                                                               |
 | `QUEUE_DEFAULT_BRANCH`                              | `master` (then `main`)                                                  | base branch for the checkout check, the worktrees and the rebase sweep                                                                                    |
 | `QUEUE_TIMEOUT_SECONDS`                             | `3600`                                                                  | cap on the agent session                                                                                                                                  |
+| `QUEUE_STALL_SECONDS`                               | `900`                                                                   | stall watchdog window (seconds of session-log silence; unset, invalid or under 1 = 900)                                                                   |
+| `QUEUE_STALL_MAX_ATTEMPTS`                          | `3`                                                                     | stall requeue budget per issue (unset, invalid or under 1 = 3); over the cap → `needs-human`; the next non-stall exit clears the count                    |
 | `QUEUE_MODEL`                                       | (opencode default)                                                      | `-m` passed to `opencode run`; cloud pinning when `OLLAMA_API_KEY` is set (see below)                                                                     |
 | `QUEUE_LABEL_READY/WORKING/DONE/NEEDS_HUMAN/TRIAGE` | `agent-ready`/`agent-working`/`agent-done`/`needs-human`/`needs-triage` | queue labels; the first four all-or-nothing (a partial set falls back to the defaults), TRIAGE optional and independent                                   |
 | `QUEUE_LOCK_FILE`                                   | `<state root>/queue.lock`                                               | the one-at-a-time pass lock                                                                                                                               |

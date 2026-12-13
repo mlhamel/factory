@@ -18,9 +18,9 @@ import (
 //
 // Outcomes:
 //
-//   - pass sessions: "pr", "needs-human", "timeout", "error"
+//   - pass sessions: "pr", "needs-human", "timeout", "error", "stalled"
 //   - review-family sessions ("review", "conflicts", "ci"): "done",
-//     "timeout", "error"
+//     "timeout", "error", "stalled"
 type costRecord struct {
 	Time      string  `json:"time"`
 	Repo      string  `json:"repo"`
