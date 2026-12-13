@@ -7863,6 +7863,59 @@ case_label_state_closed_labeled_needs_human() {
   finish_case
 }
 
+# Reflection-on-#764 rows: the two actives the cases above do not cover.
+# Same removals-only code path, but the closed×labeled table rows stay
+# fully under test — every active state label lands in the override.
+case_label_state_closed_labeled_agent_ready() {
+  new_case
+  stub_gh_label_state
+  run_enforce out.log err.log labeled agent-ready 664 closed
+  local rc=$?
+  check_rc 0 "${rc}" "labeled agent-ready on a closed object exits 0"
+  local l
+  for l in needs-triage agent-ready agent-working needs-human; do
+    check_contains "${CASE_HOME}/stub.log" \
+      "-X DELETE repos/mlhamel/factory/issues/664/labels/${l}" \
+      "closed strips ${l} — the just-set label goes out with the actives"
+  done
+  local n
+  n="$(grep -c -- '-X DELETE' "${CASE_HOME}/stub.log")"
+  if [ "${n}" -eq 4 ]; then
+    :
+  else
+    echo "  FAIL: expected the 4 non-kept labels removed, got ${n} DELETEs" >&2
+    CASE_FAILED=1
+  fi
+  check_not_contains "${CASE_HOME}/stub.log" "-f labels[]=" \
+    "removals only: agent-done is not minted on a closed object"
+  finish_case
+}
+
+case_label_state_closed_labeled_needs_triage() {
+  new_case
+  stub_gh_label_state
+  run_enforce out.log err.log labeled needs-triage 664 closed
+  local rc=$?
+  check_rc 0 "${rc}" "labeled needs-triage on a closed object exits 0"
+  local l
+  for l in needs-triage agent-ready agent-working needs-human; do
+    check_contains "${CASE_HOME}/stub.log" \
+      "-X DELETE repos/mlhamel/factory/issues/664/labels/${l}" \
+      "closed strips ${l} — needs-triage is an active like the others"
+  done
+  local n
+  n="$(grep -c -- '-X DELETE' "${CASE_HOME}/stub.log")"
+  if [ "${n}" -eq 4 ]; then
+    :
+  else
+    echo "  FAIL: expected the 4 non-kept labels removed, got ${n} DELETEs" >&2
+    CASE_FAILED=1
+  fi
+  check_not_contains "${CASE_HOME}/stub.log" "-f labels[]=" \
+    "removals only: agent-done is not minted on a closed object"
+  finish_case
+}
+
 # LS_STATE itself: garbage is a usage error, and the explicit open value
 # keeps the live rules — the open-object rows do not change with #764.
 case_label_state_state_input() {
@@ -7896,6 +7949,54 @@ case_label_state_reopened_needs_triage() {
     check_contains "${CASE_HOME}/stub.log" \
       "-X DELETE repos/mlhamel/factory/issues/664/labels/${l}" \
       "reopened removes ${l}"
+  done
+  local n
+  n="$(grep -c -- '-X DELETE' "${CASE_HOME}/stub.log")"
+  if [ "${n}" -eq 4 ]; then
+    :
+  else
+    echo "  FAIL: reopen evicts the other four state labels, got ${n} DELETEs" >&2
+    CASE_FAILED=1
+  fi
+  check_contains "${CASE_HOME}/stub.log" "-f labels[]=needs-triage" \
+    "decision 2: reopen sets needs-triage"
+  check_contains "${CASE_HOME}/out.log" "set needs-triage" \
+    "the add is reported"
+  finish_case
+}
+
+# Reflection-on-#764 rows: the `closed`/`reopened` actions keep their own
+# rules with a SET LS_STATE too — the state is validated up front, but
+# only the `labeled` branch consults it, so a set value changes nothing.
+case_label_state_closed_action_state_set() {
+  new_case
+  stub_gh_label_state
+  run_enforce out.log err.log closed "" 664 closed
+  local rc=$?
+  check_rc 0 "${rc}" "closed with LS_STATE=closed runs the closed rule"
+  local l
+  for l in needs-triage agent-ready agent-working needs-human; do
+    check_contains "${CASE_HOME}/stub.log" "labels/${l}" \
+      "closed strips ${l} with the state set too"
+  done
+  check_not_contains "${CASE_HOME}/stub.log" "labels/agent-done" \
+    "agent-done stays as provenance"
+  check_not_contains "${CASE_HOME}/stub.log" "-f labels[]=" \
+    "closed adds nothing"
+  finish_case
+}
+
+case_label_state_reopened_state_set() {
+  new_case
+  stub_gh_label_state
+  run_enforce out.log err.log reopened "" 664 open
+  local rc=$?
+  check_rc 0 "${rc}" "reopened with LS_STATE=open exits 0"
+  local l
+  for l in agent-ready agent-working agent-done needs-human; do
+    check_contains "${CASE_HOME}/stub.log" \
+      "-X DELETE repos/mlhamel/factory/issues/664/labels/${l}" \
+      "reopened removes ${l} with the state set too"
   done
   local n
   n="$(grep -c -- '-X DELETE' "${CASE_HOME}/stub.log")"
@@ -7965,7 +8066,11 @@ run_case "label-state-closed-keeps-done" case_label_state_closed_keeps_done
 run_case "label-state-closed-labeled-active" case_label_state_closed_labeled_active
 run_case "label-state-closed-labeled-agent-done" case_label_state_closed_labeled_agent_done
 run_case "label-state-closed-labeled-needs-human" case_label_state_closed_labeled_needs_human
+run_case "label-state-closed-labeled-agent-ready" case_label_state_closed_labeled_agent_ready
+run_case "label-state-closed-labeled-needs-triage" case_label_state_closed_labeled_needs_triage
 run_case "label-state-state-input" case_label_state_state_input
+run_case "label-state-closed-action-state-set" case_label_state_closed_action_state_set
+run_case "label-state-reopened-state-set" case_label_state_reopened_state_set
 run_case "label-state-reopened" case_label_state_reopened_needs_triage
 run_case "label-state-reopen-422" case_label_state_reopen_add_conflict
 run_case "label-state-noop-and-bad-input" case_label_state_noop_and_bad_input
