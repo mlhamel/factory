@@ -7656,12 +7656,15 @@ GH_EOF
   chmod +x "${CASE_BIN}/gh"
 }
 
-# run_enforce OUT ERR ACTION [LABEL] [NUMBER] — normalize one event. #664 is
-# the drifted issue that motivated #678, so it stands in as the number and
-# every call passes it explicitly.
+# run_enforce OUT ERR ACTION [LABEL] [NUMBER] [STATE] — normalize one event.
+# #664 is the drifted issue that motivated #678, so it stands in as the
+# number and every call passes it explicitly. STATE is the LS_STATE env value:
+# "" (the default) is what a stale workflow passes — the pre-#764, state-blind
+# shape — and every pre-existing case runs that path; explicit closed rows are
+# new-with-#764.
 run_enforce() {
-  local out="$1" err="$2" action="$3" label="${4:-}" number="${5-}"
-  LS_EVENT_ACTION="$action" LS_LABEL="$label" LS_NUMBER="$number" \
+  local out="$1" err="$2" action="$3" label="${4:-}" number="${5-}" state="${6-}"
+  LS_EVENT_ACTION="$action" LS_LABEL="$label" LS_NUMBER="$number" LS_STATE="$state" \
     GITHUB_REPOSITORY="mlhamel/factory" GH_TOKEN="stub" \
     bash "${ROOT}/opencode/bin/enforce-label-state" \
     > "${CASE_HOME}/${out}" 2> "${CASE_HOME}/${err}"
@@ -7780,6 +7783,108 @@ case_label_state_closed_keeps_done() {
   finish_case
 }
 
+# The issue-#764 rows: a labeled event landing on an already-closed object
+# (#721's shape — a relabel after the close) runs the closed-state rule
+# instead of the live one. Removals only — the machine never mints
+# agent-done on the relabel.
+case_label_state_closed_labeled_active() {
+  new_case
+  stub_gh_label_state
+  run_enforce out.log err.log labeled "priority:high" 664 closed
+  local rc=$?
+  check_rc 0 "${rc}" "a non-state label is a no-op on a closed object too"
+  check_empty "${CASE_HOME}/stub.log" "the no-op still makes no API call"
+  run_enforce out2.log err2.log labeled agent-working 664 closed
+  rc=$?
+  check_rc 0 "${rc}" "a labeled active state on a closed object exits 0"
+  local l
+  for l in needs-triage agent-ready agent-working needs-human; do
+    check_contains "${CASE_HOME}/stub.log" \
+      "-X DELETE repos/mlhamel/factory/issues/664/labels/${l}" \
+      "closed strips ${l} — the just-set label goes out with the actives"
+  done
+  local n
+  n="$(grep -c -- '-X DELETE' "${CASE_HOME}/stub.log")"
+  if [ "${n}" -eq 4 ]; then
+    :
+  else
+    echo "  FAIL: expected the 4 non-kept labels removed, got ${n} DELETEs" >&2
+    CASE_FAILED=1
+  fi
+  check_not_contains "${CASE_HOME}/stub.log" "-f labels[]=" \
+    "removals only: agent-done is not minted on a closed object"
+  finish_case
+}
+
+# Labeled agent-done on a closed object: the label just set is the one the
+# closed rule keeps, so only the four others go; removals only, nothing added.
+case_label_state_closed_labeled_agent_done() {
+  new_case
+  stub_gh_label_state
+  run_enforce out.log err.log labeled agent-done 664 closed
+  local rc=$?
+  check_rc 0 "${rc}" "labeled agent-done on a closed object exits 0"
+  local l
+  for l in needs-triage agent-ready agent-working needs-human; do
+    check_contains "${CASE_HOME}/stub.log" \
+      "-X DELETE repos/mlhamel/factory/issues/664/labels/${l}" \
+      "closed strips ${l}"
+  done
+  check_not_contains "${CASE_HOME}/stub.log" "labels/agent-done" \
+    "the label just set survives: agent-done stays as provenance"
+  check_not_contains "${CASE_HOME}/stub.log" "-f labels[]=" \
+    "removals only: closed adds nothing"
+  local n
+  n="$(grep -c -- '-X DELETE' "${CASE_HOME}/stub.log")"
+  if [ "${n}" -eq 4 ]; then
+    :
+  else
+    echo "  FAIL: expected exactly 4 DELETEs, got ${n}" >&2
+    CASE_FAILED=1
+  fi
+  finish_case
+}
+
+case_label_state_closed_labeled_needs_human() {
+  new_case
+  stub_gh_label_state
+  run_enforce out.log err.log labeled needs-human 664 closed
+  local rc=$?
+  check_rc 0 "${rc}" "a labeled needs-human on a closed object exits 0"
+  local l
+  for l in needs-triage agent-ready agent-working needs-human; do
+    check_contains "${CASE_HOME}/stub.log" "labels/${l}" \
+      "closed strips ${l}"
+  done
+  check_not_contains "${CASE_HOME}/stub.log" "labels/agent-done" \
+    "agent-done stays as provenance, never removed"
+  check_not_contains "${CASE_HOME}/stub.log" "-f labels[]=" \
+    "closed adds nothing"
+  finish_case
+}
+
+# LS_STATE itself: garbage is a usage error, and the explicit open value
+# keeps the live rules — the open-object rows do not change with #764.
+case_label_state_state_input() {
+  new_case
+  stub_gh_label_state
+  run_enforce out.log err.log labeled agent-working 664 nonsense
+  local rc=$?
+  check_rc 2 "${rc}" "an unknown state is a usage error"
+  check_contains "${CASE_HOME}/err.log" \
+    "LS_STATE must be open or closed, got 'nonsense'" \
+    "the error names the bad input"
+  check_empty "${CASE_HOME}/stub.log" "nothing is removed on a bad input"
+  run_enforce out2.log err2.log labeled needs-human 664 open
+  rc=$?
+  check_rc 0 "${rc}" "an explicit open state runs the live rules"
+  check_not_contains "${CASE_HOME}/stub.log" "labels/agent-working" \
+    "decision 1 survives on an open object: agent-working stays"
+  check_contains "${CASE_HOME}/stub.log" "labels/agent-done" \
+    "the open rules remove agent-done beside the others"
+  finish_case
+}
+
 case_label_state_reopened_needs_triage() {
   new_case
   stub_gh_label_state
@@ -7857,6 +7962,10 @@ run_case "label-state-labeled-non-state" case_label_state_labeled_non_state
 run_case "label-state-removal-404" case_label_state_removal_404_idempotent
 run_case "label-state-removal-api-fail" case_label_state_removal_api_fail
 run_case "label-state-closed-keeps-done" case_label_state_closed_keeps_done
+run_case "label-state-closed-labeled-active" case_label_state_closed_labeled_active
+run_case "label-state-closed-labeled-agent-done" case_label_state_closed_labeled_agent_done
+run_case "label-state-closed-labeled-needs-human" case_label_state_closed_labeled_needs_human
+run_case "label-state-state-input" case_label_state_state_input
 run_case "label-state-reopened" case_label_state_reopened_needs_triage
 run_case "label-state-reopen-422" case_label_state_reopen_add_conflict
 run_case "label-state-noop-and-bad-input" case_label_state_noop_and_bad_input
