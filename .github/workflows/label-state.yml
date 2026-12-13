@@ -7,6 +7,11 @@ name: label-state
 # needs-human stays beside agent-working (decision 1). v1 is labels only: the
 # GITHUB_TOKEN cannot write a Projects v2 Status field (decision 3).
 #
+# The machine is state-aware since #764: a labeled event landing on an
+# already-closed issue or merged PR runs the closed-state rule instead of the
+# live one, so this file copies the event's object state into
+# LS_EVENT_ACTION's sibling LS_STATE alongside the other event context.
+#
 # All rules live in opencode/bin/enforce-label-state; this file only copies
 # the event context into step-level env vars, so untrusted event data is
 # never interpolated into the run step itself.
@@ -48,4 +53,9 @@ jobs:
           LS_EVENT_ACTION: ${{ github.event.action }}
           LS_LABEL: ${{ github.event.label.name }}
           LS_NUMBER: ${{ github.event.number }}
+          # The event's object state: issues carry issue.state, PRs
+          # pull_request.state, and one `||` covers both triggers. A merged
+          # PR reports closed, and closed/reopened payloads reflect the
+          # post-event state. Enforced since #764.
+          LS_STATE: ${{ github.event.issue.state || github.event.pull_request.state }}
         run: bash opencode/bin/enforce-label-state
