@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -87,10 +88,15 @@ var foldRun = func() (changelog.Result, error) {
 
 func runSetup(e *queue.Env, args []string) (string, string, int) {
 	opts := queue.SetupOptions{}
+	check := false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if a == "-h" || a == "--help" {
 			return queue.ColorHelp(e.HUD, "setup"), "", 0
+		}
+		if a == "--check" {
+			check = true
+			continue
 		}
 		if a == "--no-install" {
 			opts.NoInstall = true
@@ -115,11 +121,23 @@ func runSetup(e *queue.Env, args []string) (string, string, int) {
 		}
 		return "", dieStderr(queue.ArgError("setup", fmt.Sprintf("setup: unknown argument %q", a))), 1
 	}
+	// --check verifies without installing, so an install skip flag next
+	// to it is a contradiction, not a supported pair (#746).
+	if check && opts.NoInstall {
+		return "", dieStderr(queue.ArgError("setup", "setup: --check and --no-install are mutually exclusive")), 1
+	}
+	opts.Check = check
 	if e.ConfigErr != nil {
 		return "", dieStderr(e.ConfigErr), 1
 	}
 	out, hint, err := queue.Setup(e, opts)
 	if err != nil {
+		if errors.Is(err, queue.ErrSetupAction) {
+			// #746: an action-required pass is not a failure — the
+			// report on stdout is the product, exit 2 tells automation
+			// there are manual steps left.
+			return out, hint, 2
+		}
 		return "", dieStderr(err), 1
 	}
 	return out, hint, 0

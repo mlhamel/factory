@@ -4,6 +4,7 @@ import (
 	"bytes"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -31,9 +32,14 @@ const defaultToolingRepo = "mlhamel/factory"
 //     text for shops that vendor their own factory checkout.
 //   - NoInstall stops one step before `factory install`; the
 //     drainer units can be wired later with that command.
+//   - Check runs every verification read-only (#746): no file write,
+//     no label create, no unit install — each step reports what a
+//     full setup would create, and absent artifacts become action
+//     items whose fix is the command that creates them.
 type SetupOptions struct {
 	ToolingRepo string
 	NoInstall   bool
+	Check       bool
 }
 
 // setupLabels mirrors .github/labels.yml in the factory checkout; gh
@@ -58,11 +64,193 @@ const toolingBoundaryBody = "Defects of this project: file here as an agent task
 	"them in `%s`, label `needs-triage`, and reference the issue here.\n" +
 	"Never modify factory files from this repo — it is not checked out here.\n"
 
+// ErrSetupAction marks a setup pass that completed but left at least
+// one step wanting manual action (#746): Setup wraps it in the error
+// it returns so cmd/factory can exit with the distinct code 2 while
+// the full report still lands on stdout. Hard failures — unknown
+// arguments, missing gh, a mid-pass error — keep exit 1.
+var ErrSetupAction = errors.New("setup action required")
+
+// setupState is one consolidated-report row's verdict (#746). absent
+// exists only in --check ("setup would create the artifact"); action
+// required marks manual work in either mode.
+type setupState string
+
+const (
+	setupVerified       setupState = "✓"
+	setupCreated        setupState = "created"
+	setupPresent        setupState = "present"
+	setupSkipped        setupState = "skipped"
+	setupAbsent         setupState = "absent"
+	setupActionRequired setupState = "action required"
+)
+
+// setupStep couples a step's verdict with the manual fix it needs —
+// fix carries text only on actionable steps. Each row is derived from
+// the step's own detail line: the lines printed above the report stay
+// the single source of truth.
+type setupStep struct {
+	name  string
+	state setupState
+	fix   string
+}
+
+// renderSetupReport renders the consolidated block appended after the
+// detail lines: one row per step, then the remaining-manual-actions
+// list — "none" plus "setup ready" when every step is fine, else one
+// item per actionable step with the trailing count.
+func renderSetupReport(steps []setupStep) string {
+	var b strings.Builder
+	b.WriteString("queue: setup report\n")
+	var items []string
+	for _, st := range steps {
+		row := fmt.Sprintf("  %s: %s", st.name, st.state)
+		if st.fix != "" {
+			row += " — " + st.fix
+		}
+		b.WriteString(row + "\n")
+		if st.state == setupActionRequired || st.state == setupAbsent {
+			items = append(items, fmt.Sprintf("  - %s: %s", st.name, st.fix))
+		}
+	}
+	if len(items) == 0 {
+		b.WriteString("queue: remaining manual actions: none\n")
+		b.WriteString("queue: setup ready\n")
+	} else {
+		b.WriteString("queue: remaining manual actions:\n")
+		for _, item := range items {
+			b.WriteString(item + "\n")
+		}
+		fmt.Fprintf(&b, "queue: setup action required (%d)\n", len(items))
+	}
+	return "\n" + b.String()
+}
+
+// finishSetupReport appends the consolidated report to out and returns
+// the pass's final (out, hint, error): a pass that left actions open
+// wraps ErrSetupAction (#746) — exit 2 with the report kept on stdout;
+// a clean pass returns the hint and a nil error.
+func finishSetupReport(out *strings.Builder, steps []setupStep, hint string) (string, string, error) {
+	out.WriteString(renderSetupReport(steps))
+	if n := setupActionCount(steps); n > 0 {
+		return out.String(), "", fmt.Errorf("%w: %d item(s) — see the report above", ErrSetupAction, n)
+	}
+	return out.String(), hint, nil
+}
+
+// setupActionCount counts the steps wanting manual work: action rows
+// plus --check's absent artifacts (#746).
+func setupActionCount(steps []setupStep) int {
+	n := 0
+	for _, st := range steps {
+		if st.state == setupActionRequired || st.state == setupAbsent {
+			n++
+		}
+	}
+	return n
+}
+
+// appReportStep derives the app row (#744): installed is present; the
+// not-installed and installation-unknown findings are actions whose
+// fix is the detail line's own instruction.
+func appReportStep(line string) setupStep {
+	if strings.HasPrefix(line, "app: installed") {
+		return setupStep{"app", setupPresent, ""}
+	}
+	return setupStep{"app", setupActionRequired, strings.TrimPrefix(line, "app: ")}
+}
+
+// keyReportStep derives the key row (#744): present, otherwise an
+// action — all three findings (absent, not a regular file, wrong
+// mode) end in a put/chmod instruction the line itself carries.
+func keyReportStep(line string) setupStep {
+	if strings.HasPrefix(line, "key: present") {
+		return setupStep{"key", setupPresent, ""}
+	}
+	return setupStep{"key", setupActionRequired, strings.TrimPrefix(line, "key: ")}
+}
+
+// labelsReportStep derives the labels row: the whole set present, the
+// absent set in --check (fix: re-run setup), or a create pass that
+// wrote something.
+func labelsReportStep(line string) setupStep {
+	switch {
+	case strings.HasPrefix(line, "labels: all"):
+		return setupStep{"labels", setupPresent, ""}
+	case strings.HasPrefix(line, "labels: absent"):
+		return setupStep{"labels", setupAbsent, "run: factory setup"}
+	default:
+		return setupStep{"labels", setupCreated, ""}
+	}
+}
+
+// seedReportStep derives a file-seeding row (tooling boundary, issue
+// template, factory.toml): absent in --check means setup would create
+// it, "already present" is untouched, anything else was written now.
+func seedReportStep(name, line string) setupStep {
+	switch {
+	case strings.Contains(line, "absent"):
+		return setupStep{name, setupAbsent, "run: factory setup"}
+	case strings.Contains(line, "already present"):
+		return setupStep{name, setupPresent, ""}
+	default:
+		return setupStep{name, setupCreated, ""}
+	}
+}
+
+// labelStateReportStep derives the label-state artifact row from the
+// seed pass's lines: any --check absent/stale finding means setup
+// would fix the artifact, any write (created or refreshed) counts as
+// created, and the leave-alone cases (already present, local
+// modifications or untracked files) are present — never clobbered.
+func labelStateReportStep(lines []string) setupStep {
+	step := setupStep{"label-state", setupPresent, ""}
+	for _, line := range lines {
+		rest := strings.TrimPrefix(line, "label-state: ")
+		switch {
+		case strings.HasPrefix(rest, "absent") || strings.HasPrefix(rest, "stale"):
+			return setupStep{"label-state", setupAbsent, "run: factory setup"}
+		case strings.HasPrefix(rest, "created") || strings.HasPrefix(rest, "refreshed"):
+			step = setupStep{"label-state", setupCreated, ""}
+		}
+	}
+	return step
+}
+
+// pushReportStep derives the #742 push row: files written to the
+// checkout but not yet on the default branch are the owner's commit +
+// push action; pushed files count ✓, and a degraded unable-to-verify
+// answer stays ✓ too — #742 never aborts the pass.
+func pushReportStep(line string) setupStep {
+	if strings.HasPrefix(line, "label-state: written locally, not yet pushed") {
+		return setupStep{"push", setupActionRequired, strings.TrimPrefix(line, "label-state: ")}
+	}
+	return setupStep{"push", setupVerified, ""}
+}
+
+// unitsReportStep derives the units row before Install touches
+// anything (#746): units already on disk are a re-install in place (a
+// second run reports every step present), a fresh render is created.
+// Deliberately not is-active-derived — a stopped timer is honest on a
+// dev box while the rendered files stay in place.
+func unitsReportStep(e *Env) setupStep {
+	if len(missingUnitFiles(e)) > 0 {
+		return setupStep{"units", setupCreated, ""}
+	}
+	return setupStep{"units", setupPresent, ""}
+}
+
 // Setup seeds a workspace repo with the full queue tooling: the five
 // queue labels, the agent-task issue template, the AGENTS.md tooling
 // boundary and — unless NoInstall — the same units as `factory
 // install`. Every step is idempotent and reported as created /
 // already present / skipped so the command can be re-run.
+//
+// The pass closes with a consolidated report (#746): one row per step
+// (✓, created, present, skipped, action required) followed by the
+// remaining manual actions — none left means "setup ready"; any open
+// action wraps ErrSetupAction so the CLI exits 2. With Check the pass
+// is read-only: it reports what setup would create and writes nothing.
 func Setup(e *Env, opts SetupOptions) (string, string, error) {
 	if opts.ToolingRepo == "" {
 		opts.ToolingRepo = defaultToolingRepo
@@ -92,35 +280,51 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 	// abort the run: the GitHub App installation on this repo and the
 	// App private key at the path the token helper reads.
 	appLine, keyLine := credentialPreflight(e, repo)
+	appStep, keyStep := appReportStep(appLine), keyReportStep(keyLine)
 
-	labelLine, err := createMissingLabels(e, repo)
+	// Every step runs (or, with Check, is mirrored read-only by) its
+	// seeder and appends its detail line; the consolidated report's
+	// row (#746) is derived from that line in the step list below, so
+	// the detail lines stay the single source of truth.
+	labelLine, err := createMissingLabels(e, repo, opts.Check)
 	if err != nil {
 		return "", "", err
 	}
-	agentsLine, err := seedToolingBoundary(root, opts.ToolingRepo)
+	labelStep := labelsReportStep(labelLine)
+	agentsLine, err := seedToolingBoundary(root, opts.ToolingRepo, opts.Check)
 	if err != nil {
 		return "", "", err
 	}
-	templateLine, err := seedAgentTaskTemplate(root)
+	agentsStep := seedReportStep("agents", agentsLine)
+	templateLine, err := seedAgentTaskTemplate(root, opts.Check)
 	if err != nil {
 		return "", "", err
 	}
+	templateStep := seedReportStep("template", templateLine)
 
-	stateLines, err := seedLabelStateMechanism(root)
+	stateLines, err := seedLabelStateMechanism(root, opts.Check)
 	if err != nil {
 		return "", "", err
 	}
+	labelStateStep := labelStateReportStep(stateLines)
 
 	// #742: report whether the two label-state files are on the repo's
 	// default branch yet — setup writes but never commits or pushes,
 	// so a locally seeded file set still absent from the remote is an
 	// action item for the repo owner, like the preflight findings.
 	pushLine := verifyLabelStatePushed(e, repo)
+	pushStep := pushReportStep(pushLine)
 
-	configLine, err := seedRepoConfig(root)
+	var configLine string
+	if opts.Check {
+		configLine, err = seedRepoConfigCheck(root)
+	} else {
+		configLine, err = seedRepoConfig(root)
+	}
 	if err != nil {
 		return "", "", err
 	}
+	configStep := seedReportStep("config", configLine)
 
 	out := &strings.Builder{}
 	fmt.Fprintf(out, "queue: setup for %s\n", repo)
@@ -137,19 +341,45 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 	}
 	fmt.Fprintln(out, pushLine)
 	fmt.Fprintln(out, configLine)
+	if opts.Check {
+		unitsLine, unitsStep := checkUnits(e)
+		fmt.Fprintln(out, unitsLine)
+		sandboxReport, sandboxStep := sandboxSetupPreflight(e, opts.Check)
+		out.WriteString(sandboxReport)
+		return finishSetupReport(out, setupStepList(appStep, keyStep, labelStep, agentsStep,
+			templateStep, labelStateStep, pushStep, configStep, unitsStep, sandboxStep), "")
+	}
 	if opts.NoInstall {
 		fmt.Fprintln(out, "units: skipped (--no-install)")
-		out.WriteString(sandboxSetupPreflight(e))
-		return out.String(), "add the drainer later with: factory install\n", nil
+		sandboxReport, sandboxStep := sandboxSetupPreflight(e, false)
+		out.WriteString(sandboxReport)
+		return finishSetupReport(out, setupStepList(appStep, keyStep, labelStep, agentsStep,
+			templateStep, labelStateStep, pushStep, configStep,
+			setupStep{"units", setupSkipped, ""}, sandboxStep),
+			"add the drainer later with: factory install\n")
 	}
+	// The write-mode units row is decided before Install touches
+	// anything (#746): the artifacts already in UnitDir are a
+	// re-install in place, a fresh render is created.
+	unitsStep := unitsReportStep(e)
 	sp.Stop()
 	installOut, installHint, err := Install(e)
 	if err != nil {
 		return "", "", err
 	}
 	out.WriteString(installOut)
-	out.WriteString(sandboxSetupPreflight(e))
-	return out.String(), installHint, nil
+	sandboxReport, sandboxStep := sandboxSetupPreflight(e, false)
+	out.WriteString(sandboxReport)
+	return finishSetupReport(out, setupStepList(appStep, keyStep, labelStep, agentsStep,
+		templateStep, labelStateStep, pushStep, configStep, unitsStep, sandboxStep),
+		installHint)
+}
+
+// setupStepList collects a pass's report rows in the order their detail
+// lines print — the app and key preflight findings, then labels,
+// agents, template, label-state, push, config, units and sandbox.
+func setupStepList(app, key, labels, agents, template, labelState, push, config, units, sandbox setupStep) []setupStep {
+	return []setupStep{app, key, labels, agents, template, labelState, push, config, units, sandbox}
 }
 
 // sandboxSetupPreflight runs the #646 sandbox preflight inside setup's
@@ -159,19 +389,31 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 // report `factory sandbox check` prints lands in the setup output, per
 // item, so a host that cannot drain surfaces at setup time instead of at
 // the first aborted drain pass. The report is embedded verbatim — states
-// and fixes come straight from SandboxCheck, so a pullable image (#723)
-// or any later refinement of the checks carries over without a change
-// here. With no sandbox configured the step reports skipped. It is
-// report-only: nothing it checks is changed and failed items do not fail
-// setup — the drain pass stays the gate that aborts claiming on this
-// same check.
-func sandboxSetupPreflight(e *Env) string {
+// and fixes come straight from the shared check core, so any refinement
+// of the non-image checks carries over without a change here. One
+// difference the caller selects: a write-mode pass still lets the image
+// checks pull a missing tag host-side (#723), while --check reports the
+// would-be pull instead — the docker image store is state a verification
+// pass must not write (#746 review). With no sandbox configured the step
+// reports skipped. It is report-only: nothing it checks is changed and
+// failed items do not fail setup — the drain pass stays the gate that
+// aborts claiming on this same check. The return pairs the report with
+// its consolidated-report row (#746): skipped with no sandbox
+// configured, action required on a failed check, ✓ otherwise.
+func sandboxSetupPreflight(e *Env, check bool) (string, setupStep) {
 	k := resolveSandboxKnobs(e)
 	if k.sandbox == "" {
-		return "sandbox: skipped (no sandbox configured)\n"
+		return "sandbox: skipped (no sandbox configured)\n", setupStep{"sandbox", setupSkipped, ""}
 	}
-	report, _ := SandboxCheck(e, false)
-	return report
+	report, err := sandboxCheck(e, false, !check)
+	if err != nil {
+		// The failure text is "sandbox preflight failed: N of M checks
+		// failed"; the row's fix points at the per-item fixes the
+		// report above already printed.
+		msg := strings.TrimPrefix(err.Error(), "sandbox preflight failed: ")
+		return report, setupStep{"sandbox", setupActionRequired, msg + " — fixes in the sandbox report above"}
+	}
+	return report, setupStep{"sandbox", setupVerified, ""}
 }
 
 // credentialPreflight reports the state of the two GitHub App
@@ -254,27 +496,55 @@ func appKeyPath() string {
 	return filepath.Join(Home(), ".config", "openhands", "github-app.pem")
 }
 
-// createMissingLabels lists the repo's labels once and creates only
-// the missing queue ones, mirroring .github/labels.yml.
-func createMissingLabels(e *Env, repo string) (string, error) {
+// missingQueueLabels lists the repo's labels once and returns the
+// queue labels absent from it — the discovery half of the label step,
+// shared by the creating pass and the read-only --check (#746).
+func missingQueueLabels(e *Env, repo string) ([]string, error) {
 	listed, err := GhApp(e, "label", "list", "--repo", repo, "--json", "name", "--limit", "1000")
 	if err != nil {
-		return "", fmt.Errorf("gh label list failed for %s — %v", repo, err)
+		return nil, fmt.Errorf("gh label list failed for %s — %v", repo, err)
 	}
 	var rows []struct {
 		Name string `json:"name"`
 	}
 	if err := json.Unmarshal([]byte(listed), &rows); err != nil {
-		return "", fmt.Errorf("gh label list returned unexpected output — %v", err)
+		return nil, fmt.Errorf("gh label list returned unexpected output — %v", err)
 	}
 	existing := map[string]bool{}
 	for _, row := range rows {
 		existing[row.Name] = true
 	}
-	var created, present []string
+	var missing []string
 	for _, label := range setupLabels {
-		if existing[label.name] {
-			present = append(present, label.name)
+		if !existing[label.name] {
+			missing = append(missing, label.name)
+		}
+	}
+	return missing, nil
+}
+
+// createMissingLabels creates the queue labels missing from the repo,
+// mirroring .github/labels.yml — or, with check (#746), reports which
+// ones a full pass would create without creating anything.
+func createMissingLabels(e *Env, repo string, check bool) (string, error) {
+	missing, err := missingQueueLabels(e, repo)
+	if err != nil {
+		return "", err
+	}
+	if len(missing) == 0 {
+		return fmt.Sprintf("labels: all %d already present", len(setupLabels)), nil
+	}
+	if check {
+		return "labels: absent " + strings.Join(missing, ", ") +
+			" — factory setup would create them (--check)", nil
+	}
+	missingSet := map[string]bool{}
+	for _, name := range missing {
+		missingSet[name] = true
+	}
+	var created []string
+	for _, label := range setupLabels {
+		if !missingSet[label.name] {
 			continue
 		}
 		if _, err := ghAppCombined(e, "label", "create", label.name, "--repo", repo,
@@ -283,22 +553,26 @@ func createMissingLabels(e *Env, repo string) (string, error) {
 		}
 		created = append(created, label.name)
 	}
-	switch {
-	case len(created) == 0:
-		return fmt.Sprintf("labels: all %d already present", len(setupLabels)), nil
-	case len(present) == 0:
+	if len(created) == len(setupLabels) {
 		return "labels: created " + strings.Join(created, ", "), nil
-	default:
-		return fmt.Sprintf("labels: created %s (already present: %s)",
-			strings.Join(created, ", "), strings.Join(present, ", ")), nil
 	}
+	present := make([]string, 0, len(setupLabels)-len(created))
+	for _, label := range setupLabels {
+		if !missingSet[label.name] {
+			present = append(present, label.name)
+		}
+	}
+	return fmt.Sprintf("labels: created %s (already present: %s)",
+		strings.Join(created, ", "), strings.Join(present, ", ")), nil
 }
 
 // seedToolingBoundary appends the `## Tooling boundary` section to
 // AGENTS.md, creating the file when the repo has none. It never
 // modifies an existing section, and always separates the appended
 // heading from the previous content with exactly one blank line.
-func seedToolingBoundary(root, tooling string) (string, error) {
+// With check (#746) it only verifies — the absent line names what a
+// full pass would add.
+func seedToolingBoundary(root, tooling string, check bool) (string, error) {
 	path := filepath.Join(root, "AGENTS.md")
 	body, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
@@ -308,6 +582,9 @@ func seedToolingBoundary(root, tooling string) (string, error) {
 	content := string(body)
 	if boundaryPresent(content) {
 		return "agents: tooling boundary already present", nil
+	}
+	if check {
+		return "agents: absent — factory setup would add the tooling boundary to AGENTS.md (--check)", nil
 	}
 	// Exactly one blank line separates the existing content from the
 	// appended heading, however AGENTS.md terminates: a file ending
@@ -324,6 +601,8 @@ func seedToolingBoundary(root, tooling string) (string, error) {
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		return "", err
 	}
+	// A pre-existing AGENTS.md gains a section; a missing one is
+	// created whole.
 	if existed {
 		return "agents: tooling boundary appended to AGENTS.md", nil
 	}
@@ -344,13 +623,17 @@ func boundaryPresent(content string) bool {
 
 // seedAgentTaskTemplate writes the embedded agent-task issue template
 // the first time only: an existing template is human-owned and never
-// clobbered.
-func seedAgentTaskTemplate(root string) (string, error) {
+// clobbered. With check (#746) it only verifies — the absent line
+// names what a full pass would create.
+func seedAgentTaskTemplate(root string, check bool) (string, error) {
 	path := filepath.Join(root, ".github", "ISSUE_TEMPLATE", "agent-task.md")
 	if _, err := os.Stat(path); err == nil {
 		return "template: already present (.github/ISSUE_TEMPLATE/agent-task.md)", nil
 	} else if !os.IsNotExist(err) {
 		return "", err
+	}
+	if check {
+		return "template: absent — factory setup would create .github/ISSUE_TEMPLATE/agent-task.md (--check)", nil
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return "", err
@@ -392,18 +675,22 @@ var labelStateAssets = []struct {
 // repo content and the repo owner reviews, commits and pushes them
 // themselves (setup never pushes; the GitHub App token cannot write
 // workflow files, GH006). One asset at a time:
-//   - missing → created;
+//   - missing → created (check: absent, reported);
 //   - byte-identical to the factory copy → already present, untouched;
 //   - different but git-restorable (the working-tree bytes equal the
 //     index or the HEAD copy) → refreshed to the factory copy, reported
-//     for the owner's commit;
+//     for the owner's commit (check: stale, reported);
 //   - different and not restorable (a tracked local modification, or an
 //     untracked file) → left untouched: content that exists nowhere in
 //     git is never clobbered.
-func seedLabelStateMechanism(root string) ([]string, error) {
+//
+// With check (#746) nothing is written: the absent and stale findings
+// become report lines only. gitRestorable is read-only, so the stale
+// classification is still computed.
+func seedLabelStateMechanism(root string, check bool) ([]string, error) {
 	lines := make([]string, 0, len(labelStateAssets))
 	for _, asset := range labelStateAssets {
-		line, err := seedLabelStateAsset(root, asset.rel, asset.body, asset.mode)
+		line, err := seedLabelStateAsset(root, asset.rel, asset.body, asset.mode, check)
 		if err != nil {
 			return nil, err
 		}
@@ -413,12 +700,16 @@ func seedLabelStateMechanism(root string) ([]string, error) {
 }
 
 // seedLabelStateAsset applies the distribution policy to one file and
-// reports its outcome as a `label-state:` line.
-func seedLabelStateAsset(root, rel string, body []byte, mode os.FileMode) (string, error) {
+// reports its outcome as a `label-state:` line — check (#746) maps
+// would-write findings to report lines without writing.
+func seedLabelStateAsset(root, rel string, body []byte, mode os.FileMode, check bool) (string, error) {
 	path := filepath.Join(root, filepath.FromSlash(rel))
 	current, err := os.ReadFile(path)
 	switch {
 	case os.IsNotExist(err):
+		if check {
+			return "label-state: absent " + rel + " — factory setup would create it (--check)", nil
+		}
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			return "", err
 		}
@@ -432,6 +723,9 @@ func seedLabelStateAsset(root, rel string, body []byte, mode os.FileMode) (strin
 		return "label-state: already present (" + rel + ")", nil
 	}
 	if gitRestorable(root, rel, current) {
+		if check {
+			return "label-state: stale " + rel + " — factory setup would refresh it (--check)", nil
+		}
 		if err := writeFileMode(path, body, mode); err != nil {
 			return "", err
 		}

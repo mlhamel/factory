@@ -491,6 +491,14 @@ func TestRunSetupNoInstallRunsExit0(t *testing.T) {
 	if err := os.WriteFile(tokenPath, []byte("#!/bin/sh\nif [ \"$1\" = gh ]; then shift; exec gh \"$@\"; fi\nexit 9\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// #746: an absent App key is an action item that flips setup to
+	// exit 2, so the fixture presents its own 0600 key instead of
+	// leaning on the runner's ambient GITHUB_APP_KEY_FILE.
+	keyPath := filepath.Join(t.TempDir(), "app-key.pem")
+	if err := os.WriteFile(keyPath, []byte("FAKE-PEM-KEY-NOT-REAL\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GITHUB_APP_KEY_FILE", keyPath)
 	repoDir := t.TempDir()
 	e := &queue.Env{Repo: "x/y", RepoDir: repoDir, TokenBin: tokenPath}
 	out, errMsg, code := Run([]string{"setup", "--no-install"}, "factory", e)
@@ -549,5 +557,75 @@ func TestTopUsageHasNoFactoryQueueForms(t *testing.T) {
 	}
 	if strings.Contains(topUsage, "factory queue") {
 		t.Fatalf("topUsage must not carry stale factory-queue forms:\n%s", topUsage)
+	}
+}
+
+// #746 --check with --no-install is a contradiction: a verification
+// pass has no install step to skip. The CLI rejects the pair up front,
+// exit 1 with the standard argument error and usage on stderr.
+func TestRunSetupCheckAndNoInstallMutuallyExclusive(t *testing.T) {
+	out, errMsg, code := Run([]string{"setup", "--check", "--no-install"}, "factory", &queue.Env{})
+	want := "queue: setup: --check and --no-install are mutually exclusive\n" + queue.CommandUsage("setup") + "\n"
+	if code != 1 || out != "" || errMsg != want {
+		t.Fatalf("want exit 1, usage-only stderr — got exit %d stdout %q stderr %q (want stderr %q)",
+			code, out, errMsg, want)
+	}
+}
+
+// #746 --check on an untouched checkout runs read-only and comes back
+// with an action-required exit: the report on stdout lists every
+// artifact setup would create, and nothing is written anywhere.
+// Automation turns on the exit code; a human reads the rows.
+func TestRunSetupCheckFreshRepoExits2WithReport(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	if err := os.WriteFile(filepath.Join(bin, "gh"),
+		[]byte("#!/bin/sh\n"+runSetupGhStubBody), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tokenPath := filepath.Join(t.TempDir(), "gh-app-token")
+	if err := os.WriteFile(tokenPath, []byte("#!/bin/sh\nif [ \"$1\" = gh ]; then shift; exec gh \"$@\"; fi\nexit 9\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(t.TempDir(), "app-key.pem")
+	if err := os.WriteFile(keyPath, []byte("FAKE-PEM-KEY-NOT-REAL\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GITHUB_APP_KEY_FILE", keyPath)
+	e := &queue.Env{
+		Repo:     "x/y",
+		RepoDir:  t.TempDir(),
+		UnitDir:  filepath.Join(t.TempDir(), "units"),
+		TokenBin: tokenPath,
+	}
+	out, errMsg, code := Run([]string{"setup", "--check"}, "factory", e)
+	if code != 2 || errMsg != "" {
+		t.Fatalf("--check on a fresh repo: want exit 2 with an empty stderr, got exit %d stderr %q", code, errMsg)
+	}
+	for _, frag := range []string{
+		"queue: setup for x/y",
+		// the credential preflights still read: the app is installed, the
+		// key sits at its fixture path in mode 600.
+		"app: installed on x/y (installation 831, app x-app)",
+		"key: present at",
+		"queue: setup report",
+		"  labels: absent — run: factory setup",
+		"  agents: absent — run: factory setup",
+		"  template: absent — run: factory setup",
+		"  label-state: absent — run: factory setup",
+		"  push: ✓",
+		"  config: absent — run: factory setup",
+		"  units: absent — run: factory install",
+		"queue: setup action required (6)",
+	} {
+		if !strings.Contains(out, frag) {
+			t.Fatalf("--check report missing %q:\n%s", frag, out)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(e.RepoDir, "factory.toml")); !os.IsNotExist(err) {
+		t.Fatalf("--check must not scaffold factory.toml, stat: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(e.RepoDir, "AGENTS.md")); !os.IsNotExist(err) {
+		t.Fatalf("--check must not scaffold AGENTS.md, stat: %v", err)
 	}
 }

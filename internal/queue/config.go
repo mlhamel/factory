@@ -421,6 +421,19 @@ func seedRepoConfig(root string) (string, error) {
 	return "config: scaffolded factory.toml — every key commented out; uncomment to set", nil
 }
 
+// seedRepoConfigCheck is the read-only --check mirror of seedRepoConfig
+// (#746): absent scaffolds nothing, it only reports what a full pass
+// would write.
+func seedRepoConfigCheck(root string) (string, error) {
+	path := filepath.Join(root, factoryTomlName)
+	if _, err := os.Stat(path); err == nil {
+		return "config: factory.toml already present — left as is", nil
+	} else if err != nil && !os.IsNotExist(err) {
+		return "", err
+	}
+	return "config: absent (factory.toml) — factory setup would scaffold it (--check)", nil
+}
+
 // loadRepoConfig probes the per-repo factory.toml under RepoDir,
 // folding its values under the env values (env beats file beats the
 // built-in default) and recording the per-knob source map. A parse

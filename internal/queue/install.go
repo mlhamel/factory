@@ -546,6 +546,51 @@ func systemctlUnitActive(unit string) bool {
 	return err == nil && strings.TrimSpace(string(out)) == "active"
 }
 
+// unitFileNames lists the six per-repo artifacts Install renders into
+// UnitDir: the five instance units plus the env file feeding them —
+// the file set both the setup report row (#746) and the --check line
+// verify.
+func unitFileNames(e *Env) []string {
+	return []string{
+		instanceServiceName(e),
+		instanceTimerName(e),
+		instanceRespondServiceName(e),
+		instanceRollupServiceName(e),
+		instanceRollupTimerName(e),
+		instanceEnvName(e),
+	}
+}
+
+// missingUnitFiles returns the unit artifacts absent from UnitDir,
+// statting only — Install never runs so the decision travels with the
+// setup report even in write mode.
+func missingUnitFiles(e *Env) []string {
+	var missing []string
+	for _, name := range unitFileNames(e) {
+		if _, err := os.Stat(filepath.Join(e.UnitDir, name)); os.IsNotExist(err) {
+			missing = append(missing, name)
+		}
+	}
+	return missing
+}
+
+// checkUnits is the setup --check units step (#746): report the absent
+// artifacts and the not-running timer a full factory install would fix,
+// never running Install itself.
+func checkUnits(e *Env) (string, setupStep) {
+	if missing := missingUnitFiles(e); len(missing) > 0 {
+		return "units: absent (" + strings.Join(missing, ", ") + ")" +
+				" — factory install would render them (--check)",
+			setupStep{"units", setupAbsent, "run: factory install"}
+	}
+	timer := instanceTimerName(e)
+	if !systemctlUnitActive(timer) {
+		return "units: timer " + timer + " not active — factory install would enable the drainer (--check)",
+			setupStep{"units", setupActionRequired, "run: factory install"}
+	}
+	return fmt.Sprintf("units: all %d present", len(unitFileNames(e))), setupStep{"units", setupVerified, ""}
+}
+
 // RespondRestart restarts every running opencode-queue-respond@<slug>
 // service so a freshly installed factory binary takes effect without a
 // manual systemctl restart (issue #511). A unit is restarted only when
