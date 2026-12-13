@@ -1,0 +1,70 @@
+# Machine bootstrap
+
+The factory itself needs only the prerequisites listed in the
+[README](../README.md#install). Everything below is the machine-level detail
+behind them — the parts of the original dotfiles-era setup that still matter,
+kept here instead of in the README. The wrapper targets that used to back
+them (`make setup`, `make status`, `make ollama`, `make web-install`, …) are
+gone: run the scripts directly.
+
+## opencode with the version pins
+
+`versions.env` is the single source of truth for every pin (opencode, Go,
+Director). Install the pinned opencode CLI:
+
+```sh
+opencode/install.sh
+```
+
+`./sync.sh --check` reports drift against the pins without touching anything;
+`make sync` aligns the machine. The report-only status board:
+
+```sh
+./status.sh
+```
+
+## Go toolchain
+
+`go.mod` requires go 1.26.0; a distro `go` older than that fails with an
+opaque toolchain-download error. `go/install.sh` installs the pinned version
+under `GO_PREFIX` (default `/usr/local/go`) and symlinks the binaries into
+`GO_BIN_DIR` (default `/usr/local/bin`); the make targets prepend that
+directory to `PATH` whenever the resolved `go` does not satisfy `go.mod`.
+`FORCE_GO=1 go/install.sh` replaces an install sitting at the old pin.
+
+## GitHub App
+
+`make gh-app-install` (or `opencode/gh-app.sh install`) installs the
+credential helper; `opencode/gh-app.sh status` and `uninstall` manage it.
+Details: [github-app-opencode.md](github-app-opencode.md).
+
+## Sandbox runtime
+
+`make gvisor-install` provisions the gVisor (runsc) runtime for the sandboxed
+session modes (sudo, Linux only); `./docker/gvisor.sh status` is the
+read-only report. Details: [queue-docker.md](queue-docker.md).
+
+## Optional local-model gateway
+
+```sh
+opencode/setup-ollama.sh
+```
+
+## Third-party apt sources
+
+```sh
+sudo apt/sources.sh          # configure the sources
+sudo apt/install.sh          # install the apt/Aptfile packages
+apt/generate.sh              # regenerate the Aptfile from what is installed
+```
+
+## Agent canvas
+
+The openhands canvas is managed by `openhands/openhands.sh`
+(`up|down|status|restart|migrate-state|migrate-workspace|help`); see
+[openhands/README.md](../openhands/README.md).
+
+## Web UI
+
+`opencode/web.sh` (`install|status|run|uninstall`) manages the opencode web
+UI over Tailscale. Details: [web-ui.md](web-ui.md).

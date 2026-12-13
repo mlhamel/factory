@@ -1,5 +1,5 @@
 # opencode-web.service — systemd user unit template for the opencode web UI.
-# Installed by `make web-install` (opencode/web.sh install), which replaces
+# Installed by `opencode/web.sh install`, which replaces
 # @FACTORY_ROOT@ with the repo root and copies this file to
 # ~/.config/systemd/user/opencode-web.service. Do not edit the installed
 # copy by hand — re-run install after changing this template.

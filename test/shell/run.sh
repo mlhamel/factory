@@ -3316,7 +3316,7 @@ case_sync_invalid_args() {
 }
 
 # --- status.sh ----------------------------------------------------------------
-# `make status` is a report: exit 0 always, mutates nothing. Captured output
+# status.sh is a report: exit 0 always, mutates nothing. Captured output
 # is plain (the banner palette is TTY-only) with the ✅/⚠️/❌ markers intact.
 # Host ollama is real, so every case stubs curl; faked ollama presence comes
 # from stub_ollama, absence from path_without.
@@ -3423,7 +3423,7 @@ case_status_canvas_stopped() {
   check_rc 0 "${rc}" "status exits 0 with a stopped canvas"
   check_contains "${CASE_HOME}/out.log" "⚠️" "a stopped canvas is degraded"
   check_contains "${CASE_HOME}/out.log" "stopped · image matches pin" "row separates running state from pin state"
-  check_contains "${CASE_HOME}/out.log" "make openhands" "row points at make openhands"
+  check_contains "${CASE_HOME}/out.log" "openhands/openhands.sh up" "row points at the canvas script"
   check_contains "${CASE_HOME}/out.log" "status: 4 ok, 3 degraded, 0 down" "summary counts the degraded row"
   finish_case
 }
@@ -3503,7 +3503,7 @@ case_status_ollama_missing() {
   check_rc 0 "${rc}" "status exits 0 without ollama installed"
   check_contains "${CASE_HOME}/out.log" "⚠️" "a missing gateway is degraded, never down"
   check_contains "${CASE_HOME}/out.log" "not installed (optional)" "row says the gateway is optional"
-  check_contains "${CASE_HOME}/out.log" "make ollama" "row points at make ollama"
+  check_contains "${CASE_HOME}/out.log" "opencode/setup-ollama.sh" "row points at the ollama script"
   check_contains "${CASE_HOME}/out.log" "status: 4 ok, 3 degraded, 0 down" "summary counts the degraded row"
   finish_case
 }
@@ -3595,7 +3595,7 @@ case_web_run_no_password() {
   local rc=$?
   check_rc 0 "${rc}" "run still starts without a password (generated per start)"
   check_contains "${CASE_HOME}/out.log" "no password configured" "the missing password is warned about"
-  check_contains "${CASE_HOME}/out.log" "make web-install" "the warning points at the install"
+  check_contains "${CASE_HOME}/out.log" "opencode/web.sh install" "the warning points at the install"
   finish_case
 }
 
@@ -3773,7 +3773,7 @@ case_status_web_absent() {
   check_rc 0 "${rc}" "status exits 0 with no web UI installed"
   check_contains "${CASE_HOME}/out.log" "⚠️" "an uninstalled web UI is degraded, never down"
   check_contains "${CASE_HOME}/out.log" "not running (unit inactive)" "the row names the unit state"
-  check_contains "${CASE_HOME}/out.log" "make web-install" "the row points at the install"
+  check_contains "${CASE_HOME}/out.log" "opencode/web.sh install" "the row points at the install"
   check_contains "${CASE_HOME}/out.log" "status: 4 ok, 3 degraded, 0 down" "summary counts the degraded row"
   finish_case
 }
@@ -3883,7 +3883,7 @@ case_sync_web_absent() {
   bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "sync succeeds when the web UI is not installed"
-  check_contains "${CASE_HOME}/out.log" "[web] SKIP not installed — skipping (run: make web-install)" "an uninstalled web UI is skipped, not drift"
+  check_contains "${CASE_HOME}/out.log" "[web] SKIP not installed — skipping (run: opencode/web.sh install)" "an uninstalled web UI is skipped, not drift"
   check_not_contains "${STUB_LOG}" "restart opencode-web" "no service is touched"
   check_contains "${CASE_HOME}/out.log" "sync: all components at the pinned versions" "the final line still reports the pins"
   finish_case
@@ -5833,7 +5833,7 @@ case_docker_build_make_help_lists() {
   check_contains "${CASE_HOME}/out.log" "docker-build" \
     "make help lists the docker-build target"
   check_contains "${CASE_HOME}/out.log" \
-    "Docker (docker/build.sh, session images)" \
+    "Docker (docker/build.sh" \
     "make help carries the Docker section"
   finish_case
 }
