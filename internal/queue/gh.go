@@ -44,7 +44,7 @@ func ghAppCombined(e *Env, args ...string) (string, error) {
 
 func checkPrereqs(e *Env) error {
 	if !lookPath("opencode") {
-		return errors.New("opencode not installed — re-run: make opencode-install")
+		return errors.New("opencode not installed — re-run: opencode/install.sh")
 	}
 	return checkGhPrereqs(e, "issue artifacts need")
 }

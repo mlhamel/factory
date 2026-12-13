@@ -49,37 +49,26 @@ endef
 
 export FILES
 
-.PHONY: show-banner help unit count-node-subtests test test-full test-go test-shell ci-go-test ci-go-test-race lint lint-shell build clean install \
-        openhands openhands-up openhands-down openhands-status openhands-restart \
-        openhands-migrate-state openhands-migrate-workspace openhands-help \
-        web web-install web-status web-uninstall \
+.PHONY: help unit count-node-subtests test test-full test-go test-shell ci-go-test ci-go-test-race lint lint-shell \
+        build clean install \
+        docker-build gvisor-install gvisor-status \
         gh-app-install gh-app-status gh-app-uninstall \
-        docker-build \
-        setup sync status opencode-install ollama director \
-        go-install \
-        changelog \
-        oh-fix oc-tokens apt-sources apt-install apt-generate gvisor-install gvisor-status
+        sync \
+        changelog
 
 # The "factory" sign: cosmetic header shown before every user-facing
 # command (banner.sh at the repo root). It renders only on an interactive
 # TTY and never under NO_COLOR, so pipes, CI and the test suite stay
-# plain. The sign renders exactly once per invocation chain: `make
-# show-banner` runs it on demand and `help` prints it from its own recipe
-# (sourcing banner.sh for the palette), while work targets (unit, test,
-# lint, changelog) never pay the animation. Targets backed by a script
-# that shows the sign itself (openhands.sh, setup.sh, the opencode setup
-# and apt scripts, bin/oh-fix, bin/oc-tokens) likewise do not take it as
-# a prerequisite: the script prints it exactly once per invocation,
-# directly or through make.
-show-banner:
-	@./banner.sh
+# plain. `help` prints it from its own recipe (sourcing banner.sh for the
+# palette) and renders it exactly once per invocation; work targets
+# (unit, test, lint, changelog) never pay the animation.
 
 ##@ Workflow
 
 help: ## show this help
 	@. ./banner.sh; \
 	show_banner; \
-	awk 'BEGIN { FS = ":.*##"; sec = ENVIRON["C_OK"]; cmd = ENVIRON["C_STEP"]; rst = ENVIRON["C_RESET"]; printf "\nUsage:\n  make %s<target>%s [ISSUE=N] [PR=N]\n\n", cmd, rst } /^##@/ { printf "%s%s%s\n", sec, substr($$0, 5), rst } /^[a-zA-Z0-9_%\/][^=]*:.*##/ { d = $$2; sub(/^[ \t]+/, "", d); printf "  %s%-32s%s %s\n", cmd, $$1, rst, d }' $(MAKEFILE_LIST)
+	awk 'BEGIN { FS = ":.*##"; sec = ENVIRON["C_OK"]; cmd = ENVIRON["C_STEP"]; rst = ENVIRON["C_RESET"]; printf "\nUsage:\n  make %s<target>%s\n\n", cmd, rst } /^##@/ { printf "%s%s%s\n", sec, substr($$0, 5), rst } /^[a-zA-Z0-9_%\/][^=]*:.*##/ { d = $$2; sub(/^[ \t]+/, "", d); printf "  %s%-32s%s %s\n", cmd, $$1, rst, d }' $(MAKEFILE_LIST)
 
 unit: ## fast shell-helper unit tests only (seconds; see test/README.md)
 	bash test/shell/unit.sh
@@ -297,7 +286,7 @@ install: build ## install the factory binary to ~/.local/bin/factory, then re-re
 clean: ## remove the build/ artifacts
 	rm -rf build
 
-##@ Docker (docker/build.sh, session images)
+##@ Docker (docker/build.sh, docker/gvisor.sh; session images + sandbox runtime)
 
 # docker/build.sh owns the tag derivation (opencode pin in versions.env -
 # never a literal here, #639) and the REPO validation, so a pin bump
@@ -305,43 +294,11 @@ clean: ## remove the build/ artifacts
 docker-build: ## build session images: base, then REPO layer (tag = versions.env opencode pin; REPO default factory)
 	docker/build.sh
 
-##@ Agent Canvas (openhands/openhands.sh)
+gvisor-install: ## provision the gVisor (runsc) runtime for the sandboxed modes (sudo; docker/gvisor.sh)
+	sudo docker/gvisor.sh
 
-# openhands.sh resolves its own directory, so these work from here.
-openhands openhands-up: ## bring the Canvas up
-	openhands/openhands.sh up
-
-openhands-down: ## bring the Canvas down
-	openhands/openhands.sh down
-
-openhands-status: ## report the Canvas state
-	openhands/openhands.sh status
-
-openhands-restart: ## restart the Canvas
-	openhands/openhands.sh restart
-
-openhands-migrate-state: ## migrate the Canvas state to the current layout
-	openhands/openhands.sh migrate-state
-
-openhands-migrate-workspace: ## migrate the Canvas workspace to the current layout
-	openhands/openhands.sh migrate-workspace
-
-openhands-help: ## Canvas help
-	openhands/openhands.sh help
-
-##@ Web UI (opencode/web.sh, Tailscale)
-
-web: ## run the opencode web UI in the foreground (Tailscale IP, port 4096)
-	opencode/web.sh run
-
-web-install: ## install + enable the web UI service
-	opencode/web.sh install
-
-web-status: ## report the web UI service state
-	opencode/web.sh status
-
-web-uninstall: ## remove the web UI service
-	opencode/web.sh uninstall
+gvisor-status: ## gVisor sandbox status board, report-only, no sudo (docker/gvisor.sh status)
+	./docker/gvisor.sh status
 
 ##@ GitHub App (opencode/gh-app.sh, direct)
 
@@ -356,51 +313,10 @@ gh-app-uninstall: ## remove the GitHub App setup
 
 ##@ Machine bootstrap
 
-setup: ## full machine bootstrap (./setup.sh)
-	./setup.sh
-
 sync: ## converge opencode, Director, Canvas + web UI to the versions.env pins (./sync.sh --check = report-only)
 	./sync.sh
-
-status: ## status board: running + pinned versions, report-only (./status.sh)
-	./status.sh
-
-opencode-install: ## install + symlink the opencode config (opencode/install.sh)
-	opencode/install.sh
-
-ollama: ## set up the Ollama gateway and models (opencode/setup-ollama.sh)
-	opencode/setup-ollama.sh
-
-director: ## set up Director + wiring (opencode/setup-director.sh)
-	opencode/setup-director.sh
-
-go-install: ## install the pinned Go toolchain (go/install.sh; sudo)
-	go/install.sh
 
 ##@ Changelog
 
 changelog: ## fold changelog.d/ fragments into CHANGELOG.md (prettier-reflowed) and delete them
 	go run ./cmd/factory changelog aggregate
-
-##@ Maintenance
-
-oh-fix: ## retake ownership of agent-created files in this repo (opencode/bin/oh-fix)
-	opencode/bin/oh-fix
-
-oc-tokens: ## opencode token usage report (opencode/bin/oc-tokens)
-	opencode/bin/oc-tokens
-
-apt-sources: ## configure the third-party apt sources (sudo; apt/sources.sh)
-	sudo apt/sources.sh
-
-gvisor-install: ## provision the gVisor (runsc) runtime (sudo; docker/gvisor.sh)
-	sudo docker/gvisor.sh
-
-gvisor-status: ## gVisor sandbox status board, report-only, no sudo (docker/gvisor.sh status)
-	./docker/gvisor.sh status
-
-apt-install: ## install the packages listed in apt/Aptfile (sudo)
-	sudo apt/install.sh
-
-apt-generate: ## regenerate apt/Aptfile from the installed packages
-	apt/generate.sh

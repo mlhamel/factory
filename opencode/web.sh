@@ -10,7 +10,7 @@ set -euo pipefail
 # interface. Do not run the managed background service (`opencode service
 # start`, port 49374) alongside it: one server per machine.
 #
-#   opencode/web.sh run        serve in the foreground (make web)
+#   opencode/web.sh run        serve in the foreground
 #   opencode/web.sh install    install the systemd user unit + enable/start it
 #   opencode/web.sh status     unit state + HTTP probe (report, always exits 0)
 #   opencode/web.sh uninstall  disable + remove the unit (keeps the password file)
@@ -36,7 +36,7 @@ WEB_PORT="${OPENCODE_WEB_PORT:-4096}"
 WEB_WAIT_SECONDS="${OPENCODE_WEB_WAIT_SECONDS:-30}"
 
 # The systemd user unit runs this script with the manager's PATH, which
-# lacks ~/.opencode/bin — the default location of `make opencode-install`.
+# lacks ~/.opencode/bin — the default location of `opencode/install.sh`.
 # Prepend it when present so run/install work under systemd, not only in
 # the interactive shell.
 if [ -d "${HOME}/.opencode/bin" ]; then
@@ -104,7 +104,7 @@ load_password() {
 
 cmd_run() {
   if ! command -v opencode >/dev/null 2>&1; then
-    printf 'web.sh: opencode not installed — re-run: make opencode-install\n' >&2
+    printf 'web.sh: opencode not installed — re-run: opencode/install.sh\n' >&2
     return 1
   fi
   local host=""
@@ -112,7 +112,7 @@ cmd_run() {
   load_password
   if [ -z "${OPENCODE_PASSWORD:-}" ]; then
     printf 'web.sh: no password configured — the server generates a new one on every start\n' >&2
-    printf 'web.sh: run make web-install once to create %s\n' "${ENV_FILE}" >&2
+    printf 'web.sh: run opencode/web.sh install once to create %s\n' "${ENV_FILE}" >&2
   fi
   printf 'web.sh: serving the web UI on http://%s:%s\n' "${host}" "${WEB_PORT}"
   exec opencode serve --hostname "${host}" --port "${WEB_PORT}"
@@ -129,7 +129,7 @@ generate_password() {
 
 cmd_install() {
   if ! command -v opencode >/dev/null 2>&1; then
-    printf 'web.sh: opencode not installed — re-run: make opencode-install\n' >&2
+    printf 'web.sh: opencode not installed — re-run: opencode/install.sh\n' >&2
     return 1
   fi
   if ! command -v systemctl >/dev/null 2>&1; then
@@ -204,9 +204,9 @@ cmd_status() {
   if [ "${unit_state}" = "active" ] && [ "${up}" = "1" ]; then
     printf 'web UI: running\n'
   elif [ "${up}" = "1" ]; then
-    printf 'web UI: answering, but the unit is %s — re-run: make web-install\n' "${unit_state}"
+    printf 'web UI: answering, but the unit is %s — re-run: opencode/web.sh install\n' "${unit_state}"
   else
-    printf 'web UI: not answering — re-run: make web-install, or: make web\n'
+    printf 'web UI: not answering — re-run: opencode/web.sh install, or: opencode/web.sh run\n'
   fi
   return 0
 }

@@ -58,7 +58,7 @@ At the end of a task, the agent suggests shipping itself (see
 `opencode/AGENTS.md`, "Working style"): it shows the diff, offers to
 commit, push the branch and open the PR, and runs the packaging block
 when the human says yes. Check the wiring any time with
-`make gh-app-status`, or `make status` for the whole board (the
+`make gh-app-status`, or `./status.sh` for the whole board (the
 `github app` row).
 
 ## Workflow-file handoff (GH006)
@@ -185,7 +185,7 @@ has the minimum permissions — repository `contents: write` and
   permissions; the owner grants Checks: Read-only and Commit statuses:
   Read-only (see "CI reads" above).
 - `git push` prompts for a username — the credential helper is not wired;
-  re-run `make gh-app-install` (or check `make status`, `github app` row).
+  re-run `make gh-app-install` (or check `./status.sh`, `github app` row).
 
 ## Uninstall
 

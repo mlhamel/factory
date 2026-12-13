@@ -936,7 +936,7 @@ installed instance's service + timer units from the repo templates
 skips the whole section when no drainer instance is installed
 (`SKIP_QUEUE=1`) — it
 also refreshes the signal responder's installed units the same way,
-never installing them (the responder is opt-in). `make status` has
+never installing them (the responder is opt-in). `./status.sh` has
 a `queue` row.
 
 The `queue drainer:` lines of `status` (timer + last run result, the

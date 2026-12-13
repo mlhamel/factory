@@ -8,7 +8,7 @@ process under systemd.
 ## Install (on the PC)
 
 ```bash
-make web-install
+opencode/web.sh install
 ```
 
 That installs the systemd user unit (`opencode-web.service`), generates a
@@ -35,9 +35,9 @@ connects to the same server:
 OPENCODE_PASSWORD=<password> opencode --server http://<tailscale-ip>:4096
 ```
 
-Check the service any time with `make web-status`, or `make status` for
-the whole board (the `opencode web` row). Run it in the foreground
-instead with `make web`; remove it with `make web-uninstall` (the
+Check the service any time with `opencode/web.sh status`, or `./status.sh` for
+the whole board (the `opencode web` row). Run it in the foreground instead
+with `opencode/web.sh run`; remove it with `opencode/web.sh uninstall` (the
 password file is kept).
 
 ## Password
@@ -51,8 +51,8 @@ systemctl --user restart opencode-web.service
 
 Changing the password signs every session out. With no password file and
 no `OPENCODE_PASSWORD` in the environment, the server generates a new
-password on every start and prints it to its log — run `make web-install`
-once instead.
+password on every start and prints it to its log — run
+`opencode/web.sh install` once instead.
 
 ## Security
 
@@ -69,13 +69,13 @@ desktop app all connect to it and share its sessions.
 
 ## Troubleshooting
 
-- `make web-status` shows the unit state and the HTTP probe. A unit
+- `opencode/web.sh status` shows the unit state and the HTTP probe. A unit
   `active` that does not answer means the server failed after start —
   read the log:
   `journalctl --user -u opencode-web.service -n 100`
 - "No Tailscale IPv4" means `tailscaled` is down or not logged in; the
   unit retries on its own (`Restart=on-failure`, 5 s).
-- `make web-install` failing with `permission denied` means the scripts
+- `opencode/web.sh install` failing with `permission denied` means the scripts
   lost their executable bit in transit — run
   `bash opencode/web.sh install` instead, then `chmod +x opencode/web.sh`
   from a real clone.
