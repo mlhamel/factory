@@ -79,6 +79,16 @@ func Status(e *Env) (string, int) {
 	}
 	b.WriteString(workersLine(e) + "\n")
 	b.WriteString(respondLine(e) + "\n")
+	// #726: binary drift between the env file's stamp and the file on
+	// disk — warn-only, and never on the legacy page whose units were
+	// never stamped.
+	if !legacy {
+		if line := binaryDriftLine(e,
+			instanceServiceName(e)+", "+instanceRollupServiceName(e),
+			"factory install"); line != "" {
+			b.WriteString(line + "\n")
+		}
+	}
 	running, notRunning := runningCadenceLine(e), notRunningLine
 	if legacy {
 		running, notRunning = legacyRunningLine, legacyNotRunningLine
@@ -118,6 +128,74 @@ func Status(e *Env) (string, int) {
 		b.WriteString(notRunning + "\n")
 	}
 	return b.String(), 0
+}
+
+// binaryDriftLine is the #726 warning: the env file's stamp records
+// the identity of the binary that rendered it, and the installed units
+// keep executing the file the stamp's path names — when that file has
+// since changed, the units run a binary their configuration never came
+// from (the #718 upgrade incident). Read-only: status warns and names
+// the heal, it never repairs. Quiet on every absent-data case: no env
+// file, no stamp (a legacy env file predates the stamp; a render that
+// could not stat its own binary), a stamp whose path no longer stats,
+// and a match.
+func binaryDriftLine(e *Env, units, heal string) string {
+	stamp, ok := envFileStamp(e)
+	if !ok {
+		return ""
+	}
+	cur, err := stampFile(stamp.path)
+	if err != nil || cur == stamp {
+		return ""
+	}
+	return fmt.Sprintf(
+		"queue: binary drift — %s rendered by an older factory binary — heal: %s",
+		units, heal)
+}
+
+// envFileStamp reads the FACTORY_BIN_STAMP the last render wrote into
+// the instance env file; ok is false when the file or the stamp is
+// missing or the stamp line does not parse.
+func envFileStamp(e *Env) (binaryStamp, bool) {
+	data, err := os.ReadFile(filepath.Join(e.UnitDir, instanceEnvName(e)))
+	if err != nil {
+		return binaryStamp{}, false
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		key, value, found := strings.Cut(line, "=")
+		if found && strings.TrimSpace(key) == envBinStampKey {
+			return parseBinaryStamp(value)
+		}
+	}
+	return binaryStamp{}, false
+}
+
+// parseBinaryStamp decodes the stamp line writeEnvFile wrote: the path
+// first — it may contain spaces — and the four numbers last, so the
+// numbers are cut from the right and everything before them is the
+// path. A hand-mangled line degrades to quiet, never to a false
+// warning.
+func parseBinaryStamp(value string) (binaryStamp, bool) {
+	fields := strings.Fields(value)
+	if len(fields) < 5 {
+		return binaryStamp{}, false
+	}
+	tail := fields[len(fields)-4:]
+	ino, errIno := strconv.ParseUint(tail[0], 10, 64)
+	size, errSize := strconv.ParseInt(tail[1], 10, 64)
+	sec, errSec := strconv.ParseInt(tail[2], 10, 64)
+	nsec, errNsec := strconv.ParseInt(tail[3], 10, 64)
+	if errIno != nil || errSize != nil || errSec != nil || errNsec != nil {
+		return binaryStamp{}, false
+	}
+	numeric := len(tail[0]) + len(tail[1]) + len(tail[2]) + len(tail[3]) + len(tail) - 1
+	path := strings.TrimSpace(value[:len(value)-numeric])
+	return binaryStamp{
+		path:  path,
+		inode: ino,
+		size:  size,
+		mtime: syscall.Timespec{Sec: sec, Nsec: nsec},
+	}, true
 }
 
 // waveRule is the brass rule drawn under the status summary: one sweep
@@ -935,6 +1013,12 @@ func RespondStatus(e *Env) (string, int) {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "queue respond: service %s\n", state)
+	// #726: the shared env file's stamp records the binary that last
+	// rendered it; a drifted stamp warns here so the respond unit gets
+	// its own heal — factory respond install.
+	if line := binaryDriftLine(e, respond, "factory respond install"); line != "" {
+		b.WriteString(line + "\n")
+	}
 	if state == "active" {
 		b.WriteString(respondRunningLine + "\n")
 	} else {

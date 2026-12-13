@@ -45,7 +45,17 @@ a fresh checkout is `make sync` → `make install` →
 config into place, `make install` builds the binary and puts it on
 PATH at `~/.local/bin/factory`, and the installer then refreshes the
 systemd units in place (the timer stays enabled). After that,
-`factory status`/`list` work from any directory.
+`factory status`/`list` work from any directory. On a machine that
+already runs queue instances, `make install` also re-renders each
+seeded per-repo instance with the new binary (the seeds are the
+state root's top-level directories; the recorded env knobs
+round-trip, and an env file without a `QUEUE_SANDBOX` line — the
+`#699` host opt-out, which installs encode as that absence —
+re-installs with an empty export so the key drops again instead of
+adopting the gvisor default) and prints an upgrade note naming what
+it re-rendered; any slug it cannot re-render is a `queue:` warning,
+never a failed make — finish those by hand with `factory install`
+and check `factory status` afterwards.
 
 `factory install` renders the template units embedded in the Go binary
 (`internal/queue/templates/`) into `~/.config/systemd/user/` as
@@ -86,7 +96,16 @@ order:
 1. Prerequisite check — `gh` ≥ 2.103.0 and the `gh-app-token`
    helper on `PATH`, same as `factory install`; then a
    fail-fast probe that the GitHub App token can actually reach
-   `<owner>/<repo>` (`gh repo view`) before anything is written.
+   `<owner>/<repo>` (`gh repo view`) before anything is written. Two
+   report-only credential preflight checks then print under the
+   header and never abort the run: whether the GitHub App is
+   installed on the repo — a miss reports the App's exact installation
+   URL, derived from the configured bot login (`QUEUE_BOT_USER`) —
+   and whether the App private key exists at the path the token
+   helper reads (`GITHUB_APP_KEY_FILE`, else
+   `/run/openhands-github-app.pem`, else
+   `~/.config/openhands/github-app.pem`) with mode 600; the key bytes
+   are never read, only the file's metadata is.
 2. The five queue labels — `agent-ready`, `agent-working`,
    `agent-done`, `needs-human`, `needs-triage` — created with the
    colors/descriptions kept in sync with `.github/labels.yml`;
@@ -112,7 +131,22 @@ order:
    restorable (a locally modified tracked file, an untracked
    file, or a target whose git state cannot answer) → reported
    as `left locally modified` / `left untracked`, left untouched.
-6. The drainer install — the exact same path as
+6. A report-only push check (#742) — `gh api` asks the repo's default
+   branch whether the two label-state files are already there: a hit
+   reports `already pushed to <repo>@<branch>` naming the two files, a
+   miss reports `written locally, not yet pushed to <repo>@<branch>`
+   naming the absent files as the repo owner's action item, and an API
+   failure (a mid-check network or rate-limit failure) degrades to one
+   `unable to verify` line. The check never aborts the run and never
+   commits or pushes.
+7. The per-repo config `factory.toml` at the repo root —
+   scaffolded only when the file is absent, every documented key
+   commented out — the numeric knobs at their built-in defaults and
+   the rest illustrative examples (the #521 shape), so the scaffold
+   alone changes nothing; a file that already exists is left
+   byte-for-byte untouched, never overwritten. Key list, defaults
+   and the precedence order live under _Per-repo config_ below.
+8. The drainer install — the exact same path as
    `factory install`, unless `--no-install`.
 
 Each step reports `created`, `already present` or `skipped`, so a
@@ -381,7 +415,9 @@ starts. The rollup stays: it appends its weekly narrative to
     empty (issue #279; `docs/po-review.md`). (If blocked,
     comment what is missing, swap `agent-working` for `agent-done` at
     PR open — never before; label `needs-human`, stop). Timeout: 1 hour
-    (`QUEUE_TIMEOUT_SECONDS`). Output goes to one log file per
+    (`QUEUE_TIMEOUT_SECONDS`); a session whose session log stops
+    moving is killed sooner by the stall watcher (see _Stall detection
+    and WIP salvage_). Output goes to one log file per
     issue under
     `~/.local/share/factory/queue/<owner--repo>/`, and right after
     the session ends the log is attached to the issue as an artifact
@@ -405,10 +441,12 @@ starts. The rollup stays: it appends its weekly narrative to
     logs a `WARNING` to the journal and the drain continues. Then the
     worktree is removed (`--force`, then pruned) — anything the removal
     leaves behind is pruned by the next pass. If the session failed,
-    timed out, or finished without the `Closes #N` PR, the issue goes to
-    `needs-human` with a comment naming the reason and the log file —
-    and, when WIP was salvaged, the artifact name plus the exact restore
-    command (`gh issue artifact download <N> <artifact> -O wip.patch &&
+    timed out, or stalled past its budget without the `Closes #N` PR,
+    the issue goes to `needs-human` with a comment naming the reason and
+    the log file — and, when WIP was salvaged, the salvage pointer plus
+    the exact restore command: the pushed branch's name to `git
+checkout` when that landed, else the artifact name with
+    (`gh issue artifact download <N> <artifact> -O wip.patch &&
 git apply --binary wip.patch`). Every
     exit also carries a claim-state note — the branch at HEAD, the
     commits since the claim base (capped at 10), the dirty files
@@ -450,6 +488,53 @@ housekeeping (no checkout sync, PR rebase, reap or worktree prune) —
 an explicit run proceeds while a timer pass holds the lock, and the
 self-healing housekeeping stays with the next scheduled pass. Only
 the slot pool is binding: with every slot busy it dies with exit 1.
+
+## Stall detection and WIP salvage (#760)
+
+A wedged session — the provider transport hung, the harness stuck —
+used to hold its slot until the timeout burned down and then exited
+`124`, indistinguishable from a busy session. The drainer now watches
+the session's JSONL log from inside the run
+(`internal/queue/stall.go`): every poll (a fifth of the stall window,
+clamped to 200 ms…15 s) it re-tails the log, and a kill fires when
+the log has shown no meaningful activity for `stall_seconds`
+(default 900). Activity is event-shaped, not byte-shaped: a step
+boundary, model text, a background-wait ack or a **completed** tool
+call resets the window; a tool call still pending or running does
+not, and neither does chatter that does not parse — silence after a
+partial log line still counts as silence. A stalled session is
+killed and reports exit `125` (`SessionStalledRC`), a distinct
+outcome.
+
+The drain treats a stall as a retry, not a failure: the verdict line
+`stalled: no session-log activity for 15m (provider transport
+suspected)` — the same words the claim comment and the cost ledger
+carry — closes the session, and the issue is requeued and refilled by
+the same-or-next pass. Each issue has a budget of
+`stall_max_attempts` (default 3) stalls; it is grace per limp-mode,
+not a lifetime tally — the next exit of any other kind (timeout,
+failure, success) clears the count. Over the cap, or when the
+attempt could not be recorded (the watermark write is fail-closed:
+an unwritable conflicts-state file hands the issue to `needs-human`
+instead of retrying forever), the issue flips to `needs-human` with
+the verdict and the session-log path in the comment.
+
+Salvage rides every non-success ending, stalls first: the killed
+slot's uncommitted work is committed as `WIP snapshot <stamp>` on a
+`queue/wip/issue-<N>-<stamp>` branch and pushed to origin before the
+worktree is removed; when the commit or the push fails the 4 MiB
+patch artifact of step 11 takes over (details and exact restore
+commands there). Per-issue stall counts live beside the other
+watermarks in the conflicts-state file (`stall:<issue>` keys).
+
+The second half of #760 is persistence while the session is alive:
+the prompt contract makes the session commit its dated topic branch
+after every landed step — the first commit right after a green
+review verdict, before any long-running background step — and push
+it on a cadence after that, so a stall kill salvages minutes of
+work, never hours. Cadence commits are append-only: never amend or
+force-push a branch a previous cadence push already landed on the
+shared repo.
 
 ## Parallel sessions and worktrees
 
@@ -589,7 +674,17 @@ and no extra indent. `key=value` extras stay single-line: they
 annotate the event's head line, so a multi-line `command` or job
 title collapses its line breaks to spaces, `err` carries the
 output's first line, and every extra value is capped at 100 runes;
-a multi-line raw value stays available through `--raw`.
+a multi-line raw value stays available through `--raw`. `factory
+show <N>` pipes its report tail through this same renderer: the
+newest session log's last 15 events (40 under `--verbose`), one
+entry per event — tool calls summarized to name and target, long
+event blocks trimmed to their first three lines plus a
+`… (+n more lines)` marker. A line the renderer cannot parse never
+lands in the report raw: JSON-shaped lines shorten to a
+`(unrendered JSON, n bytes)` placeholder, plain-text lines (a
+drainer failure reason) keep a trimmed one-line head, and
+`show <N> --raw` swaps the rendered tail for the original log
+lines.
 
 A failed or PR-less session that leaves uncommitted work in its slot
 gets a second artifact: name `WIP snapshot <YYYYMMDD-HHMMSS>` (same
@@ -807,7 +902,10 @@ hand), `--watch` runs the loop, and the pass cadence is
 An active responder never keeps running an old binary after a fresh
 install (#511): `respond install` restarts an already-active unit
 right after enabling the new one, and `make install` runs
-`factory respond restart` — the same verb does it by hand. The
+`factory respond restart` then re-renders every seeded per-repo
+instance's drain/rollup/respond units — by hand the restart verb
+still restarts, and the re-renders are `factory install` runs in
+each seeded checkout. The
 restart is guarded: the drain and slot locks are probed without
 blocking and held across the `systemctl restart`, so the loop can
 neither claim a tick nor start a session mid-restart. A queue with a
@@ -913,6 +1011,7 @@ factory logs 12         # tail -f the newest log of one issue
 factory logs 12 --raw   # the same stream, original JSON lines
 factory show 12         # one issue: labels, PR, log tail, timestamps
 factory show 12 --tree  # one issue's sub-issue tree: state, blockers
+factory show 12 --raw   # the report, the log tail as original lines
 ```
 
 `list` groups the issue board into the three drainer states —
@@ -921,7 +1020,8 @@ factory show 12 --tree  # one issue's sub-issue tree: state, blockers
 and `needs-human` (❌, broken since the label was applied, falling back
 to the newest log's mtime). `show <N>` prints what the drainer knows
 about one issue: the current labels, the linked PR with its state, the
-newest log with its last 15 lines, and those same timestamps.
+newest log's tail rendered as its last 15 events, and those same
+timestamps.
 Timestamps render as UTC `YYYY-MM-DD HH:MM`; anything the drainer
 cannot determine prints `unknown`.
 
@@ -949,7 +1049,8 @@ one, and `factory logs`/`show` gain the same estimate in the tailing
 header, `· ~40% (estimate) · <step> · updated 5m ago`.
 
 The log display paths share one colorizer. `logs` streams and `show`
-reprints its last 15 lines through the same rules. Rendering happens
+reprints its last 15 events through the same rules — `show --raw`
+keeps the original lines instead (§ above). Rendering happens
 first: the JSON lines the drainer's session producer writes for known
 events (`step_start`, `text`, `tool_use`, `step_finish`,
 `background_wait`, schema below) read as
@@ -985,11 +1086,53 @@ clear-between-renders only happens when stdout is a terminal; piped,
 `--watch` prints the report once, byte-identical to the plain
 command's output.
 
+`show <N> --watch` on an issue whose session is running switches to
+a live job view instead of the report loop. Each tick — one second
+by default, or the explicit `--watch-interval` — redraws a frame for
+the live session: its current activity as a single line from the
+newest log event, the step phase the log implies (planning for
+read/grep-type work, implementing on edit/write, testing when
+test/build commands run, PR when a `gh pr` command appears — `can't
+tell` when nothing in the recent log is decisive), and a blended
+progress bar fusing three raw signals — the estimate sidecar the
+agent checkpoints, the issue's verified acceptance boxes, and
+elapsed time against the issue's historical median duration — into
+one percentage that only ever moves forward and caps at 99% until
+something known (a complete-boxes snapshot) says 100. The raw
+signals line up beside the bar honestly: whatever is missing
+renders as `—` with a reason (`est — (no estimate)`, `boxes — (not
+read)`, `median — (no history)`) rather than being guessed, and the
+running count of parsed log events rides along unblended (`events
+N` — it has no honest denominator, so it moves no bar). ETA, token
+tallies (— until the first counted step), model and slot round out
+the frame. Every tick
+re-reads the cost file; when the session's end record appears the
+view prints a final end frame — the outcome gloss (`landed a PR`,
+`ended (no outcome recorded)`) with the recorded reason (a timed
+out or failed session and a needs-human outcome say why — which log
+to read, why no PR was found), the linked PR URL when there is
+one, duration, token and model tallies — and exits cleanly. The
+gh-call budget stays at one up-front call (the issue body for the
+estimate/boxes signals); the PR URL is fetched only on the end
+frame that needs it. With nothing live — no fresh log, or a session
+whose end is already recorded — the watch falls back to the
+classic report redraw it always was, and piped output still renders
+exactly once.
+
 Every dispatched command documents itself: `<cmd> --help` (or `-h`)
 shows the synopsis, arguments, env knobs and one example, exit 0 — in
 the Go drainer as `factory logs --help`. Invalid arguments get
 the uniform two-line error instead: the message, then the command's
 usage line, exit 1.
+
+Bare `factory` (and `factory --help` / `-h`) prints the one-screen
+index (#697) instead of a per-verb synopsis wall: the usage line, the
+one-line description, the verbs grouped `daily` / `manual` / `admin`,
+and a pointer to the per-command help and to this document. On a
+terminal the group labels and command names wear the theme's heading
+color and the pointer lines dim; piped output (or `NO_COLOR`) renders
+the same text plain. An unknown verb prints that plain text on stderr
+with exit 2.
 
 ## Verbose mode
 
@@ -1028,6 +1171,11 @@ is still the way to watch those.
   session left no live process and the log went quiet — a stuck
   claim. The next healthy pass reaps it automatically; to act on your
   own schedule, run `clean` (see "Recovering stuck claims").
+- **Issue cycles back to `agent-ready` with stall comments.** Its
+  session went quiet on the wire, so the stall watchdog killed it and
+  requeued; each issue gets `QUEUE_STALL_MAX_ATTEMPTS` (default 3)
+  fresh sessions before it flips to `needs-human`. Every stall
+  comment ends with the exact session log to read.
 - **Issue sits in `agent-done` with no open PR.** Its PR was closed
   without merging — review it and move the issue back to
   `agent-ready` if rework is needed (see `docs/agent-queue.md`).
@@ -1125,6 +1273,14 @@ retry note (no message given)") and one
 be relabeled, what note would be appended — and writes nothing, not
 even a log file.
 
+Blocking and resuming are two sides of one label rule. A block
+(`agent-working`/`agent-ready` → `needs-human`) always strips
+`agent-ready` too, so a parked issue leaves the pickup list: the
+same block comment posts once per identical reason instead of once
+per pass (#721) — a genuinely new reason still comments. The way
+back is this verb: the `needs-human` → `agent-ready` relabel is
+what returns the issue to the pickup list.
+
 For an issue parked by a clarification pre-flight question
 (`docs/agent-queue.md`, "Clarification pre-flight"), `factory resume`
 is how the answers return it to the queue: the fold happens
@@ -1171,28 +1327,89 @@ below) and the session image built first (`docs/queue-docker.md`,
 `<QUEUE_REPO_DIR>/docker/session-run.sh` and must be executable;
 `QUEUE_DOCKER_SCRIPT` points the drainer at a different copy. The
 knobs in this section are env-only — like machine paths and tokens
-they are deliberately not `factory.toml` keys. The one exception
-(#649) is `QUEUE_EGRESS_ALLOW_HOSTS`: repo-specific allow-list data
-that also has a `factory.toml` counterpart, `egress_allow_hosts`
-(see _Per-repo config_); the environment wins over the file, as with
-every knob.
+they are deliberately not `factory.toml` keys. The exceptions are
+`QUEUE_EGRESS_ALLOW_HOSTS` (#649): repo-specific allow-list data with
+the `factory.toml` counterpart `egress_allow_hosts`, and
+`QUEUE_DOCKER_IMAGE` (#722): the session image with the counterpart
+`image` (both see _Per-repo config_, and _The session-image model_
+below for who builds and pins each); the environment wins over the
+file, as with every knob.
 
-| Variable                   | Default                                  | Meaning                                                                                                                 |
-| -------------------------- | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `QUEUE_SANDBOX`            | unset (install seeds `gvisor`, #699)     | `docker`/`gvisor` = container, unset = host; anything else dies early; set-but-empty renders no env line (host opt-out) |
-| `QUEUE_DOCKER_SCRIPT`      | `<QUEUE_REPO_DIR>/docker/session-run.sh` | runner-script override; must be executable                                                                              |
-| `QUEUE_DOCKER_CPUS`        | `4`                                      | container `--cpus`                                                                                                      |
-| `QUEUE_DOCKER_MEMORY`      | `8g`                                     | container `--memory`                                                                                                    |
-| `QUEUE_DOCKER_PIDS`        | `512`                                    | container `--pids-limit`                                                                                                |
-| `QUEUE_DOCKER_IMAGE`       | `factory-queue-factory:<opencode-pin>`   | image tag (build lineage in `docs/queue-docker.md`)                                                                     |
-| `QUEUE_DOCKER_NETWORK`     | `fence`                                  | `fence` = egress allow-list (below); `bridge`/`host` are unfenced overrides                                             |
-| `QUEUE_DOCKER_RUNTIME`     | docker: unset; gvisor: `runsc`           | runner appends `--runtime <value>`; docker mode stays flag-free                                                         |
-| `QUEUE_EGRESS_ALLOW_HOSTS` | unset                                    | additive host csv appended to the fence allow-list defaults (the one env-only knob with a `factory.toml` counterpart)   |
+| Variable                   | Default                                                                    | Meaning                                                                                                                                                               |
+| -------------------------- | -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `QUEUE_SANDBOX`            | unset (install seeds `gvisor`, #699)                                       | `docker`/`gvisor` = container, unset = host; anything else dies early; set-but-empty renders no env line (host opt-out)                                               |
+| `QUEUE_DOCKER_SCRIPT`      | `<QUEUE_REPO_DIR>/docker/session-run.sh`                                   | runner-script override; must be executable                                                                                                                            |
+| `QUEUE_DOCKER_CPUS`        | `4`                                                                        | container `--cpus`                                                                                                                                                    |
+| `QUEUE_DOCKER_MEMORY`      | `8g`                                                                       | container `--memory`                                                                                                                                                  |
+| `QUEUE_DOCKER_PIDS`        | `512`                                                                      | container `--pids-limit`                                                                                                                                              |
+| `QUEUE_DOCKER_IMAGE`       | unset (the runner's `factory-queue-factory:<opencode-pin>` default stands) | session image; `factory.toml` counterpart `image` (the sandbox preflight layers env > drainer env-file > factory.toml > pin); build lineage in `docs/queue-docker.md` |
+| `QUEUE_DOCKER_NETWORK`     | `fence`                                                                    | `fence` = egress allow-list (below); `bridge`/`host` are unfenced overrides                                                                                           |
+| `QUEUE_DOCKER_RUNTIME`     | docker: unset; gvisor: `runsc`                                             | runner appends `--runtime <value>`; docker mode stays flag-free                                                                                                       |
+| `QUEUE_EGRESS_ALLOW_HOSTS` | unset                                                                      | additive host csv appended to the fence allow-list defaults                                                                                                           |
 
 The container drops all capabilities (`--cap-drop ALL`), runs as the
 invoking host uid (non-root), and mounts only what the session needs
 — the clone, its log mount, the instructions path. Image sizes,
 startup overhead and the go/no-go probes live in `docs/queue-docker.md`.
+
+### The session-image model
+
+Docker-sandbox sessions run inside images; #719 decides who owns
+which one:
+
+- **The base image is factory's.** `ghcr.io/mlhamel/factory-base` is
+  built and published by factory CI (`.github/workflows/base-image.yml`,
+  #721) — multi-arch (linux/amd64 + linux/arm64), tagged with the
+  `versions.env` `OPENCODE_VERSION` pin, and public: it carries no
+  secrets (the App key is mounted at run time), so a pull needs no
+  auth and no local build, from a box that has never built it or
+  otherwise. When the pin moves, CI republishes under the new tag.
+- **`make docker-build` is the dev fallback** (`docs/queue-docker.md`,
+  "Running it"): a dev checkout or an offline host builds the same
+  lineage locally; `make sync`'s stamp (#647) keeps a repeat build a
+  no-op unless the pin moved.
+- **A per-repo session image is the naming repo's.** The
+  `factory.toml` `image` key (see _Per-repo config_ below) names it;
+  the Dockerfile lives in the repo that names it —
+  `FROM ghcr.io/mlhamel/factory-base:<pin>` plus whatever the repo
+  adds — and that repo's own CI builds and publishes it to its own
+  GHCR namespace. Factory carries no project-specific image
+  definitions.
+
+**Pinning.** Tag for convenience, digest for reproducibility. The
+documented default is the tag: `:1.2.3` says what a run rides, stays
+readable in `factory config` output and is what the knobs above name.
+A reproduction that must be byte-identical across time pins the
+digest (`ghcr.io/mlhamel/factory-base@sha256:…`) instead — immutable,
+but only kept honest by a Renovate-style bump when the base
+republishes.
+
+**Renovate propagation.** The consumer recipe, end to end:
+
+1. factory bumps the pin in `versions.env`; CI republishes
+   `ghcr.io/mlhamel/factory-base:<new pin>`;
+2. the consumer repo's Renovate opens a PR bumping the reference its
+   Dockerfile carries (`FROM ghcr.io/mlhamel/factory-base:…` — tag
+   or digest, whichever the consumer pins);
+3. merging that PR runs the consumer's CI, which rebuilds and
+   publishes its session image;
+4. the consumer bumps the `image` key in its `factory.toml` (tag, or
+   the fresh digest when digest-pinned), and the next drain pass
+   picks the new image up — nothing in factory changes. A repo that
+   runs the base image directly, with no session Dockerfile of its
+   own, stops at step 2: no image to rebuild and no `image` key to
+   bump — Renovate's reference bump is the whole change.
+
+The per-repo `renovate.json` itself belongs in each consumer repo
+(#719, PO queue): this documents the recipe, not any one config.
+
+**#647's disposition.** `make sync`'s local rebuild stamp stays as
+the dev-fallback mechanics (above), but the update path #647 was
+originally proposed for — auto-rebuild on a pin move — is
+superseded: CI republishes the base and Renovate propagates, so no
+per-machine rebuild is needed. #647 is proposed to stay closed
+(completed, as the dev fallback) and any leftover intent to go
+through #719; the owner's call is flagged in the #725 docs PR.
 
 ### Egress fence
 
@@ -1260,7 +1477,11 @@ session needs and prints one `ok:`/`FAIL:` line per check: the docker
 daemon is reachable, the session-run script exists and is executable
 (the `QUEUE_DOCKER_SCRIPT` override honored), the image pin resolves
 from `versions.env` (`OPENCODE_VERSION`) and both the session and
-base images exist — a missing tag prints `run make docker-build` —
+base images exist — a missing image is pulled on the host before the
+check can fail (`docker pull`, #723), and only a still-missing one
+FAILs with the tag-appropriate fix (`run make docker-build` for the
+local layer tags, publish-or-fix-the-`image`-key for a configured
+ref, #722) —
 plus the `QUEUE_SANDBOX` value and, in gvisor mode, the daemon's
 `runsc` registration. Knobs resolve exactly like a drain resolves
 them: from the process env, backfilled from the installed drainer
@@ -1321,7 +1542,8 @@ contracts.
 
 A repo can carry its drainer knobs in `factory.toml` at the checkout
 root, next to the checkout the agent works in. `factory setup`
-scaffolds it when absent — every key commented out at its default,
+scaffolds it when absent — every key commented out, the numeric
+knobs at their built-in defaults and the rest illustrative examples,
 so the scaffold alone changes nothing — and never rewrites a file
 that is already there. A repo without the file behaves exactly as
 before. Precedence is:
@@ -1338,19 +1560,25 @@ path it probed.
 
 The v1 keys — drainer behavior only; machine paths, repo identity and
 tokens stay in `QUEUE_*` env vars and are deliberately not settable
-from the file. The one exception is `egress_allow_hosts` (#649):
-repo-specific egress data, not machine wiring — settable from both
-the file and the env var:
+from the file. The exceptions are `egress_allow_hosts` (#649):
+repo-specific egress data, and `image` (#722): the session image the
+docker/gvisor sandbox runs — neither machine wiring, both settable
+from the file and the env var; an `image` is owned by the repo that
+names it (the division of labor is in _The session-image model_,
+under _Docker sandbox mode_):
 
-| Key                     | Env override                  | Default                | Meaning                                                                                                            |
-| ----------------------- | ----------------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `max_parallel`          | `QUEUE_MAX_PARALLEL`          | `2`                    | drain-slot pool size (integer ≥ 1); the responder is +1 beyond it                                                  |
-| `model`                 | `QUEUE_MODEL`                 | (opencode default)     | `-m` passed to headless `opencode run`; quoted string                                                              |
-| `signals`               | `QUEUE_SIGNALS`               | `conflicts,ci,reviews` | respond tick order, quoted csv of those tokens, `flip` opt-in (a token may be dropped; unknown tokens are refused) |
-| `conflict_max_attempts` | `QUEUE_CONFLICT_MAX_ATTEMPTS` | `3`                    | conflict sessions one head sha may get (integer ≥ 1)                                                               |
-| `timeout_seconds`       | `QUEUE_TIMEOUT_SECONDS`       | `3600`                 | one drainer session's timeout cap (integer ≥ 1)                                                                    |
-| `egress_allow_hosts`    | `QUEUE_EGRESS_ALLOW_HOSTS`    | unset                  | additive host csv appended to the fence allow-list defaults (unset = the shipped list)                             |
-| `timer_interval`        | `QUEUE_TIMER_INTERVAL`        | `5`                    | drain-pass cadence in minutes (integer 1..30 dividing 60); install-time — re-run `factory install` to apply        |
+| Key                     | Env override                  | Default                                             | Meaning                                                                                                                                  |
+| ----------------------- | ----------------------------- | --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `max_parallel`          | `QUEUE_MAX_PARALLEL`          | `2`                                                 | drain-slot pool size (integer ≥ 1); the responder is +1 beyond it                                                                        |
+| `model`                 | `QUEUE_MODEL`                 | (opencode default)                                  | `-m` passed to headless `opencode run`; quoted string                                                                                    |
+| `signals`               | `QUEUE_SIGNALS`               | `conflicts,ci,reviews`                              | respond tick order, quoted csv of those tokens, `flip` opt-in (a token may be dropped; unknown tokens are refused)                       |
+| `conflict_max_attempts` | `QUEUE_CONFLICT_MAX_ATTEMPTS` | `3`                                                 | conflict sessions one head sha may get (integer ≥ 1)                                                                                     |
+| `timeout_seconds`       | `QUEUE_TIMEOUT_SECONDS`       | `3600`                                              | one drainer session's timeout cap (integer ≥ 1)                                                                                          |
+| `stall_seconds`         | `QUEUE_STALL_SECONDS`         | `900`                                               | stall watchdog window — seconds of session-log silence before the session is killed and the issue requeued (integer ≥ 1)                 |
+| `stall_max_attempts`    | `QUEUE_STALL_MAX_ATTEMPTS`    | `3`                                                 | requeue budget for stalls of one issue (integer ≥ 1); the spent budget flips it to `needs-human`                                         |
+| `egress_allow_hosts`    | `QUEUE_EGRESS_ALLOW_HOSTS`    | unset                                               | additive host csv appended to the fence allow-list defaults (unset = the shipped list)                                                   |
+| `image`                 | `QUEUE_DOCKER_IMAGE`          | the runner's `factory-queue-factory:<opencode-pin>` | session image the docker/gvisor sandbox runs (`docs/queue-docker.md`); quoted string; unset/empty falls to the runner's versions.env pin |
+| `timer_interval`        | `QUEUE_TIMER_INTERVAL`        | `5`                                                 | drain-pass cadence in minutes (integer 1..30 dividing 60); install-time — re-run `factory install` to apply                              |
 
 The file is a strict TOML subset, parsed by the drainer with zero
 dependencies: flat `key = value` lines, `#` comments, quoted strings
@@ -1360,7 +1588,8 @@ subset refuses to parse rather than parse halfway.
 
 Validation fails fast: an unknown key, a duplicate key, an integer
 below 1, an unknown signal token, an `egress_allow_hosts` value whose
-csv trims to nothing, or any broken syntax aborts every
+csv trims to nothing, an `image` value that trims to nothing, or any
+broken syntax aborts every
 command at dispatch with `factory.toml: line N: …` naming the problem
 — a typo'd key can never silently fall back to its default. No
 default changes with the file, and behavior without the file is byte
@@ -1373,9 +1602,11 @@ source — `default`, `default + file` or `default + env`.
 
 ## Knobs
 
-The six drainer behavior knobs below — `QUEUE_MAX_PARALLEL`,
+The ten drainer behavior knobs below — `QUEUE_MAX_PARALLEL`,
 `QUEUE_MODEL`, `QUEUE_SIGNALS`, `QUEUE_CONFLICT_MAX_ATTEMPTS`,
-`QUEUE_TIMEOUT_SECONDS`, `QUEUE_EGRESS_ALLOW_HOSTS` — can also be set
+`QUEUE_TIMEOUT_SECONDS`, `QUEUE_STALL_SECONDS`,
+`QUEUE_STALL_MAX_ATTEMPTS`, `QUEUE_EGRESS_ALLOW_HOSTS`,
+`QUEUE_DOCKER_IMAGE`, `QUEUE_TIMER_INTERVAL` — can also be set
 per repo in `factory.toml`
 (see _Per-repo config_ above); when both name a knob the environment
 wins. Machine paths, repo identity and tokens never move to the file.
@@ -1386,6 +1617,8 @@ wins. Machine paths, repo identity and tokens never move to the file.
 | `QUEUE_REPO_DIR`                                    | this repo                                                               | checkout the agent works in                                                                                                                               |
 | `QUEUE_DEFAULT_BRANCH`                              | `master` (then `main`)                                                  | base branch for the checkout check, the worktrees and the rebase sweep                                                                                    |
 | `QUEUE_TIMEOUT_SECONDS`                             | `3600`                                                                  | cap on the agent session                                                                                                                                  |
+| `QUEUE_STALL_SECONDS`                               | `900`                                                                   | stall watchdog window (seconds of session-log silence; unset, invalid or under 1 = 900)                                                                   |
+| `QUEUE_STALL_MAX_ATTEMPTS`                          | `3`                                                                     | stall requeue budget per issue (unset, invalid or under 1 = 3); over the cap → `needs-human`; the next non-stall exit clears the count                    |
 | `QUEUE_MODEL`                                       | (opencode default)                                                      | `-m` passed to `opencode run`; cloud pinning when `OLLAMA_API_KEY` is set (see below)                                                                     |
 | `QUEUE_LABEL_READY/WORKING/DONE/NEEDS_HUMAN/TRIAGE` | `agent-ready`/`agent-working`/`agent-done`/`needs-human`/`needs-triage` | queue labels; the first four all-or-nothing (a partial set falls back to the defaults), TRIAGE optional and independent                                   |
 | `QUEUE_LOCK_FILE`                                   | `<state root>/queue.lock`                                               | the one-at-a-time pass lock                                                                                                                               |

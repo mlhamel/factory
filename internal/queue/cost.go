@@ -18,9 +18,9 @@ import (
 //
 // Outcomes:
 //
-//   - pass sessions: "pr", "needs-human", "timeout", "error"
+//   - pass sessions: "pr", "needs-human", "timeout", "error", "stalled"
 //   - review-family sessions ("review", "conflicts", "ci"): "done",
-//     "timeout", "error"
+//     "timeout", "error", "stalled"
 type costRecord struct {
 	Time      string  `json:"time"`
 	Repo      string  `json:"repo"`
@@ -31,6 +31,7 @@ type costRecord struct {
 	TokensOut *int64  `json:"tokens_out"`
 	DurationS float64 `json:"duration_s"`
 	Outcome   string  `json:"outcome"`
+	Reason    string  `json:"reason,omitempty"`
 }
 
 // appendCost writes rec as one JSON line onto e.CostFile, creating

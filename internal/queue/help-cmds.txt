@@ -9,7 +9,7 @@
 # uninstall, respond install, respond uninstall).
 
 # @cmd:setup-begin
-# usage: factory setup [--tooling-repo owner/repo] [--no-install]
+# usage: factory setup [--tooling-repo owner/repo] [--no-install] [--check]
 #
 # Seed a workspace repo with the full agent task queue tooling, in one
 # idempotent pass — every step reports created / already present /
@@ -20,19 +20,63 @@
 # (.github/workflows/label-state.yml + opencode/bin/enforce-label-state
 # — stale copies that git can restore are refreshed, locally modified
 # or untracked ones are left untouched; setup never commits or pushes,
-# the repo owner does) and the `## Tooling boundary` section in
-# AGENTS.md (project defects go here as agent tasks; factory tooling
-# defects go to the tooling repo). Unless --no-install, it then wires
+# the repo owner does), the `## Tooling boundary` section in AGENTS.md
+# (project defects go here as agent tasks; factory tooling defects go
+# to the tooling repo) and the per-repo config factory.toml —
+# scaffolded only when absent, every documented key commented out
+# (#521's shape — the numeric knobs at their built-in defaults, the
+# rest illustrative examples), so the file alone changes nothing
+# until a knob is uncommented; one already present is left byte-for-byte
+# untouched, never overwritten. Before the steps, two report-only
+# credential preflight checks (#744) are printed under the header and
+# never abort the run: whether the GitHub App is installed on this
+# repo — a miss reports the exact installation URL, derived from the
+# configured bot login (QUEUE_BOT_USER), never a guessed address — and
+# whether the App private key sits at the path the token helper reads
+# (GITHUB_APP_KEY_FILE, else /run/openhands-github-app.pem, else
+# ~/.config/openhands/github-app.pem) with mode 600. The key file is
+# only stat'd; its bytes are never read, created, copied, or printed.
+# After the steps, a report-only push check (#742) queries the GitHub
+# API for the repo's default branch and reports whether the two
+# label-state files are already pushed there: a miss is one "written
+# locally, not yet pushed" line naming the absent files as the repo
+# owner's action item, a hit confirms "already pushed", and an API
+# failure (a mid-check network or rate-limit failure) degrades to one
+# "unable to verify" line — the check never aborts the run and never
+# commits or pushes.
+# Unless --no-install, it then wires
 # the drainer units exactly like `factory install`.
+# The pass closes with a consolidated report (#746): one line per step —
+# the two credential preflights, the five artifact steps, the push
+# check, the config, the drainer units and the sandbox preflight — each
+# carrying its state (✓ verified, created, present, skipped, absent, or
+# action required with the exact fix), a per-step detail line above it,
+# and an explicit remaining-manual-actions list: "none" when a human has
+# nothing left to do, otherwise every open item named with its fix
+# (adding a missing App key, installing the App, pushing the label-state
+# files, enabling the drainer units) — setup prints what it needs, it
+# never commits, pushes, or installs the App itself. Exit codes:
+# 0 — everything is ready; 2 — the pass completed, but at least one
+# manual action remains (the report on stdout is the product, the
+# stderr hint stays empty); 1 — hard errors only (unknown arguments,
+# the --check and --no-install pair, a step failing mid-pass).
+# --check runs every step's verification read-only (#746): no file,
+# label, or unit is touched, the report keeps the same shape and its
+# rows phrase what a full setup would create — the exit code turns it
+# into the automation-facing readiness probe. --check and --no-install
+# are mutually exclusive (a verification pass has no install step to
+# skip).
 # arguments: rejected — no positional arguments; --tooling-repo
 #   owner/repo — tooling repo named in the boundary text (default
 #   mlhamel/factory); --no-install — skip the drainer units, add them
-#   later with `factory install`
+#   later with `factory install`; --check — verify every step with
+#   zero writes and report, exit 2 when an action remains
 # verbose: --verbose — print the target paths (workspace root, log
 #   dir, worktrees, unit dir, token helper) before the setup steps;
 #   plain output is unchanged without it
-# env: QUEUE_REPO, QUEUE_REPO_DIR, QUEUE_GH_APP_TOKEN
+# env: QUEUE_REPO, QUEUE_REPO_DIR, QUEUE_GH_APP_TOKEN, QUEUE_BOT_USER, GITHUB_APP_KEY_FILE
 # example: factory setup
+# example: factory setup --check
 # @cmd:setup-end
 
 # @cmd:run-begin
@@ -275,26 +319,42 @@
 # @cmd:logs-end
 
 # @cmd:show-begin
-# usage: factory show <issue-number> [--tree]
+# usage: factory show <issue-number> [--tree] [--raw]
 #
 # What the drainer knows about issue N (report): title, state and
-# labels, the newest session log, and its last 15 lines.
+# labels, the newest session log, and its last 15 events — the tail
+# through the same log renderer as `factory logs`: one entry per
+# event, tool calls summarized to name and target, long events
+# trimmed to their head lines; unknown and malformed lines shorten
+# to a placeholder, never a raw dump. --verbose widens the tail.
 # arguments: required: <issue-number> — nothing else is accepted
 # options: --tree — render the sub-issue tree instead of the report:
 #   one line per node: number, title (48 runes), state, queue
 #   labels, the body's `blocked by` references, the closed-children
 #   progress — siblings sorted dependency-first; `done` marks a node
-#   whose whole subtree is closed; --watch — after the first render
-#   the screen clears and the report redraws every --watch-interval
-#   seconds until Ctrl-C; --watch-interval SECONDS sets the period
-#   (default 10, floored at 2); without a terminal it degrades to
-#   one render
+#   whose whole subtree is closed; --raw — show the tail's original
+#   log lines instead of the rendered events; --watch — after the
+#   first render the screen clears and the view redraws until Ctrl-C;
+#   while a
+#   session for the issue is running this is the live job view — the
+#   session's current activity (last log event), its step phase
+#   (planning / implementing / testing / PR, `can't tell` when the
+#   log is silent), a blended progress bar (estimate sidecar,
+#   acceptance boxes, elapsed vs the historical median) beside the
+#   raw signals it was drawn from, ETA, token tallies, model and
+#   slot, ending with a done frame (outcome with its reason, PR link)
+#   when the session ends; with nothing running it degrades to the report
+#   redraw it always was; --watch-interval SECONDS sets the period
+#   (default 10, floored at 2 — the live view steps at 1 second
+#   unless an explicit interval is given, missing signals degrade
+#   visibly rather than being guessed); without a terminal it
+#   degrades to one render
 # flags: --repo owner/repo --dir path — point at another repo or
 #   checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR
 #   overrides)
 # verbose: --verbose — add detail lines (paths, checks, counts)
-#   tracing what this command did; plain output is unchanged without
-#   it
+#   tracing what this command did and widen the log tail to 40
+#   events; plain output is unchanged without it
 # env: QUEUE_REPO, QUEUE_LOG_DIR, QUEUE_GH_APP_TOKEN
 # example: factory show 130
 # @cmd:show-end
@@ -546,7 +606,8 @@
 #   overrides)
 # env: QUEUE_MAX_PARALLEL, QUEUE_MODEL, QUEUE_SIGNALS,
 #   QUEUE_CONFLICT_MAX_ATTEMPTS, QUEUE_TIMEOUT_SECONDS,
-#   QUEUE_EGRESS_ALLOW_HOSTS — each overrides its file key
+#   QUEUE_EGRESS_ALLOW_HOSTS, QUEUE_DOCKER_IMAGE,
+#   QUEUE_TIMER_INTERVAL — each overrides its file key
 # example: factory config
 # @cmd:config-end
 

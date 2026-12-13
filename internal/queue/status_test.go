@@ -286,6 +286,152 @@ const statusGraphqlWant = "queue: timer active, last run success\n" +
 	"queue: PR #8 — caught up · 75% (3/4 criteria)\n" +
 	"queue: running (a pass every 5 minutes)\n"
 
+// stampedEnvFixture writes the instance env file with a stamp of
+// fakeBin's current stat — the act of writeEnvFile frozen at a point,
+// so the test can age the binary afterwards and arm drift (#726).
+func stampedEnvFixture(t *testing.T, e *Env, fakeBin string) {
+	t.Helper()
+	stamp, err := stampFile(fakeBin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := "# EnvironmentFile for systemd unit " + instanceEnvName(e) + "\n" +
+		"QUEUE_REPO=mlhamel/factory\n" +
+		envBinStampKey + "=" + formatBinaryStamp(stamp) + "\n"
+	if err := os.MkdirAll(e.UnitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(e.UnitDir, instanceEnvName(e)), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// driftStatusEnv is the env + stubs the binary-drift tests share: the
+// queue page with gh counts answering "?" and systemctl silent.
+func driftStatusEnv(t *testing.T, bin string) *Env {
+	t.Helper()
+	stubGh(t, bin)
+	stubToken(t, bin)
+	stubBin(t, bin, "systemctl", systemctlStubBody)
+	t.Setenv("SYSTEMCTL_ACTIVE", "")
+	t.Setenv("SYSTEMCTL_RESULT", "")
+	stubGhData(t)
+	return &Env{
+		Repo:     "mlhamel/factory",
+		Slug:     "mlhamel--factory",
+		LogDir:   t.TempDir(),
+		TokenBin: filepath.Join(bin, "gh-app-token"),
+		UnitDir:  filepath.Join(t.TempDir(), "units"),
+		Labels:   defaultLabels,
+	}
+}
+
+// formerBinary is a stand-in factory binary on disk: the env fixture
+// stamps it, then the caller replaces its content to arm the drift —
+// the #718 shape where an upgrade swaps the file under a unit.
+func formerBinary(t *testing.T) string {
+	t.Helper()
+	fakeBin := filepath.Join(t.TempDir(), "factory")
+	if err := os.WriteFile(fakeBin, []byte("old binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return fakeBin
+}
+
+func TestStatusBinaryDriftWarns(t *testing.T) {
+	bin := stubPath(t)
+	e := driftStatusEnv(t, bin)
+	fakeBin := formerBinary(t)
+	stampedEnvFixture(t, e, fakeBin)
+	if err := os.WriteFile(fakeBin, []byte("old binary, upgraded"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	touchTimerFile(t, e.UnitDir, instanceTimerName(e))
+	out, code := Status(e)
+	want := "queue: timer unknown, last run never ran\n" +
+		workersLineWant +
+		respondLineWant +
+		"queue: binary drift — " + instanceServiceName(e) + ", " + instanceRollupServiceName(e) +
+		" rendered by an older factory binary — heal: factory install\n" +
+		"queue: ? ready, ? working, ? blocked\n" +
+		"queue: not running — re-run: factory install\n"
+	if out != want {
+		t.Fatalf("output mismatch:\nwant: %q\ngot:  %q", want, out)
+	}
+	if code != 0 {
+		t.Fatalf("exit code: want 0, got %d", code)
+	}
+}
+
+func TestStatusQuietWhenStampMatches(t *testing.T) {
+	bin := stubPath(t)
+	e := driftStatusEnv(t, bin)
+	// The stamp is taken from the binary as it stands — nothing edits
+	// it afterwards, so the check must stay quiet.
+	stampedEnvFixture(t, e, formerBinary(t))
+	touchTimerFile(t, e.UnitDir, instanceTimerName(e))
+	out, code := Status(e)
+	want := "queue: timer unknown, last run never ran\n" +
+		workersLineWant +
+		respondLineWant +
+		"queue: ? ready, ? working, ? blocked\n" +
+		"queue: not running — re-run: factory install\n"
+	if out != want {
+		t.Fatalf("output mismatch:\nwant: %q\ngot:  %q", want, out)
+	}
+	if code != 0 {
+		t.Fatalf("exit code: want 0, got %d", code)
+	}
+}
+
+// A stampless env file — every file rendered before the stamp landed —
+// leaves status quiet: the check degrades to no warning, never a
+// failure.
+func TestStatusQuietOnStamplessEnvFile(t *testing.T) {
+	bin := stubPath(t)
+	e := driftStatusEnv(t, bin)
+	stampless := "# EnvironmentFile for systemd unit " + instanceEnvName(e) + "\n" +
+		"QUEUE_REPO=mlhamel/factory\n"
+	if err := os.MkdirAll(e.UnitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(e.UnitDir, instanceEnvName(e)), []byte(stampless), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	touchTimerFile(t, e.UnitDir, instanceTimerName(e))
+	out, code := Status(e)
+	if strings.Contains(out, "binary drift") {
+		t.Fatalf("stampless env file must not warn:\n%s", out)
+	}
+	if code != 0 {
+		t.Fatalf("exit code: want 0, got %d", code)
+	}
+}
+
+// The legacy page never drift-warns: the legacy units were never
+// stamped, and an instance env file left behind does not turn the
+// legacy page into a warning about units it does not name.
+func TestStatusLegacyQuietOnDrift(t *testing.T) {
+	bin := stubPath(t)
+	e := driftStatusEnv(t, bin)
+	fakeBin := formerBinary(t)
+	stampedEnvFixture(t, e, fakeBin)
+	if err := os.WriteFile(fakeBin, []byte("old binary, upgraded"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	touchTimerFile(t, e.UnitDir, legacyTimerName)
+	out, code := Status(e)
+	if strings.Contains(out, "binary drift") {
+		t.Fatalf("the legacy page must not warn on binary drift:\n%s", out)
+	}
+	if !strings.Contains(out, "timer") {
+		t.Fatalf("want a rendered legacy page, got:\n%s", out)
+	}
+	if code != 0 {
+		t.Fatalf("exit code: want 0, got %d", code)
+	}
+}
+
 func TestStatusGraphql(t *testing.T) {
 	t.Run("one batched round trip, byte-equal with the REST path", func(t *testing.T) {
 		e, data := statusGraphqlEnv(t)

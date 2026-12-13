@@ -1,0 +1,102 @@
+# base-image — publish the shared queue-session base image (issue #721).
+#
+# Builds docker/base.Dockerfile for linux/amd64 + linux/arm64 (QEMU for the
+# arm64 leg) and pushes it to ghcr.io/mlhamel/factory-base, tagged with the
+# versions.env OPENCODE_VERSION pin — the same tag the per-repo layer builds
+# (docker/build.sh) and the host-side pull (issue #723) resolve. Runs on
+# every master-side change to the pin or the base Dockerfile so a fresh
+# machine pulls a current base without building it locally. The first push
+# creates the GHCR package private: flip its visibility to public once by
+# hand (package settings → change visibility), the GITHUB_TOKEN cannot.
+#
+# The tag and every build input come from versions.env extracted to
+# step-level GITHUB_ENV — no untrusted `${{ }}` inside `run:`.
+
+name: base-image
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - versions.env
+      - docker/base.Dockerfile
+      - .github/workflows/base-image.yml
+  pull_request:
+    paths:
+      - versions.env
+      - docker/base.Dockerfile
+      - .github/workflows/base-image.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: base-image
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: extract the image tag (versions.env OPENCODE_VERSION pin)
+        run: |
+          tag="$(sed -n 's/^export OPENCODE_VERSION="${OPENCODE_VERSION:-\([^}]*\)}"$/\1/p' versions.env)"
+          [ -n "$tag" ] || {
+            echo "no OPENCODE_VERSION pin in versions.env — is the 'export VAR=\"\${VAR:-...}\"' format intact?" >&2
+            exit 1
+          }
+          echo "IMAGE_TAG=$tag" >> "$GITHUB_ENV"
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          # amd64 is native on the ubuntu-latest runner; QEMU serves the arm64 leg.
+          platforms: linux/arm64
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        # The push runs only on non-PR events; login is skipped on PRs too
+        # (a fork PR's GITHUB_TOKEN cannot auth to ghcr.io, and the
+        # build-only run never touches the registry).
+        if: github.event_name != 'pull_request'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          # context is the repo root: base.Dockerfile COPYs versions.env
+          # (its opencode pin source) and openhands/bin/gh-app-token out of it.
+          context: .
+          file: docker/base.Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ghcr.io/mlhamel/factory-base:${{ env.IMAGE_TAG }}
+          labels: org.opencontainers.image.source=${{ github.repository_url }}
+          # arm64-under-QEMU is the slow leg; GHA cache keeps republishes short.
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: smoke the published image (amd64 leg, native)
+        if: github.event_name != 'pull_request'
+        run: |
+          # login above persists ghcr.io credentials in the docker config,
+          # so the run pulls directly from the registry. The image has no
+          # CMD/ENTRYPOINT — invoke the pinned binary by name.
+          out="$(docker run --rm --platform linux/amd64 "ghcr.io/mlhamel/factory-base:${IMAGE_TAG}" opencode --version)"
+          printf '%s\n' "$out"
+          # the gate runs before the summary, so the run only claims a
+          # publish whose smoke output matched the pin
+          grep -q "$IMAGE_TAG" <<<"$out" || {
+            echo "published image does not run the versions.env pin $IMAGE_TAG" >&2
+            exit 1
+          }
+          printf 'Published ghcr.io/mlhamel/factory-base:%s (%s)\n' "${IMAGE_TAG}" "$out" >> "$GITHUB_STEP_SUMMARY"

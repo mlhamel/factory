@@ -3,6 +3,7 @@ package queue
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -17,7 +18,8 @@ func pinKnobEnv(t *testing.T) string {
 	for _, k := range []string{
 		"QUEUE_MAX_PARALLEL", "QUEUE_MODEL", "QUEUE_SIGNALS",
 		"QUEUE_CONFLICT_MAX_ATTEMPTS", "QUEUE_TIMEOUT_SECONDS",
-		"QUEUE_EGRESS_ALLOW_HOSTS", "QUEUE_TIMER_INTERVAL",
+		"QUEUE_EGRESS_ALLOW_HOSTS", "QUEUE_DOCKER_IMAGE",
+		"QUEUE_DOCKER_SCRIPT", "QUEUE_TIMER_INTERVAL", "OPENCODE_VERSION",
 	} {
 		t.Setenv(k, "")
 	}
@@ -37,8 +39,11 @@ func TestParseRepoConfigValidAllKeys(t *testing.T) {
 		"  model = \"provider/model\" # trailing comment with a # bare\n" +
 		"signals = ' CI, ci , Reviews '\n" +
 		"conflict_max_attempts=7\n" +
+		"stall_seconds = 600\n" +
+		"stall_max_attempts=2\n" +
 		"timeout_seconds = 7200\n" +
 		"egress_allow_hosts = ' host.docker.internal , registry.example.org '\n" +
+		"image = \"ghcr.io/mlhamel/second-velocity-session:1.0.0\"\n" +
 		"timer_interval = 15\n"
 	path := filepath.Join(t.TempDir(), configTestToml)
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
@@ -53,8 +58,11 @@ func TestParseRepoConfigValidAllKeys(t *testing.T) {
 		"model":                 "provider/model",
 		"signals":               "ci,reviews",
 		"conflict_max_attempts": "7",
+		"stall_seconds":         "600",
+		"stall_max_attempts":    "2",
 		"timeout_seconds":       "7200",
 		"egress_allow_hosts":    "host.docker.internal,registry.example.org",
+		"image":                 "ghcr.io/mlhamel/second-velocity-session:1.0.0",
 		"timer_interval":        "15",
 	}
 	for key, wantValue := range want {
@@ -84,6 +92,9 @@ func TestParseRepoConfigErrors(t *testing.T) {
 		{"signals all empty", "signals = \",,\"\n", 1, "no signal survives"},
 		{"egress all empty", "egress_allow_hosts = ' , '\n", 1, "no host survives"},
 		{"egress bare token", "egress_allow_hosts = host.a\n", 1, "takes a quoted string"},
+		{"bare image", "image = ghcr.io/x/y:1\n", 1, "takes a quoted string"},
+		{"empty image", "image = \"\"\n", 1, "image is empty"},
+		{"whitespace image", "image = \"   \"\n", 1, "image is empty"},
 		{"unterminated basic", "model = \"gpt\n", 1, "unterminated"},
 		{"unterminated literal", "signals = 'conflicts\n", 1, "unterminated"},
 		{"text after value", "model = \"gpt\" extra\n", 1, "unexpected text after the value"},
@@ -118,15 +129,17 @@ func TestParseRepoConfigErrors(t *testing.T) {
 }
 
 func TestApplyRepoConfigPrecedence(t *testing.T) {
-	e := &Env{MaxParallel: "8"}
+	e := &Env{MaxParallel: "8", DockerImage: "registry.example/env:1"}
 	cfg := &repoConfig{
 		values: map[string]string{
 			"max_parallel": "4",
 			"model":        "p/m",
+			"image":        "ghcr.io/file:2",
 		},
 		set: map[string]bool{
 			"max_parallel": true,
 			"model":        true,
+			"image":        true,
 		},
 	}
 	sources := applyRepoConfig(e, cfg)
@@ -136,10 +149,13 @@ func TestApplyRepoConfigPrecedence(t *testing.T) {
 	if e.Model != "p/m" {
 		t.Errorf("the file fills the env gap: Model = %q, want p/m", e.Model)
 	}
-	if sources["max_parallel"] != "env" || sources["model"] != "file" {
-		t.Errorf("sources: max_parallel %q, model %q — want env, file", sources["max_parallel"], sources["model"])
+	if e.DockerImage != "registry.example/env:1" {
+		t.Errorf("env must beat the file: DockerImage = %q, want registry.example/env:1", e.DockerImage)
 	}
-	for _, key := range []string{"signals", "conflict_max_attempts", "timeout_seconds"} {
+	if sources["max_parallel"] != "env" || sources["model"] != "file" || sources["image"] != "env" {
+		t.Errorf("sources: max_parallel %q, model %q, image %q — want env, file, env", sources["max_parallel"], sources["model"], sources["image"])
+	}
+	for _, key := range []string{"signals", "conflict_max_attempts", "stall_seconds", "stall_max_attempts", "timeout_seconds"} {
 		if sources[key] != "default" {
 			t.Errorf("sources[%s] = %q, want default", key, sources[key])
 		}
@@ -161,7 +177,7 @@ func TestSeedRepoConfigFreshAndExisting(t *testing.T) {
 	}
 	for _, knob := range configKnobs {
 		if !strings.Contains(string(body), "# "+knob.fileKey+" = ") {
-			t.Errorf("scaffold must carry %q commented at its default:\n%s", knob.fileKey, body)
+			t.Errorf("scaffold must carry %q as a commented key:\n%s", knob.fileKey, body)
 		}
 	}
 	custom := "# mine\n"
@@ -181,6 +197,67 @@ func TestSeedRepoConfigFreshAndExisting(t *testing.T) {
 	}
 	if string(body) != custom {
 		t.Errorf("existing file must be left as is, got:\n%s", body)
+	}
+}
+
+// #743 — the scaffold itself must stay valid TOML in the #521 shape
+// and change nothing on its own: every documented key sits commented
+// out — the numeric knobs at their built-in defaults, the rest
+// illustrative examples — so loading the bare scaffold yields the
+// all-default source map: uncommenting a key is the opt-in.
+func TestRepoConfigScaffoldParsesAllDefaults(t *testing.T) {
+	dir := pinKnobEnv(t)
+	t.Setenv("QUEUE_REPO", "mlhamel/factory")
+	t.Setenv("QUEUE_REPO_DIR", dir)
+	t.Setenv("QUEUE_LOG_DIR", "")
+	t.Setenv("QUEUE_BOT_USER", "")
+	t.Setenv("QUEUE_REVIEW_STATE_FILE", "")
+	if err := os.WriteFile(filepath.Join(dir, configTestToml), []byte(repoConfigScaffold), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e := FromEnv()
+	if e.ConfigErr != nil {
+		t.Fatalf("scaffold does not parse: %v", e.ConfigErr)
+	}
+	if !e.ConfigPresent {
+		t.Fatal("ConfigPresent = false, want true for the scaffolded file")
+	}
+	for _, knob := range configKnobs {
+		if got := e.ConfigSources[knob.fileKey]; got != "default" {
+			t.Errorf("scaffold sources[%s] = %q, want default — a commented key must not register", knob.fileKey, got)
+		}
+		if !strings.Contains(repoConfigScaffold, "# "+knob.fileKey+" = ") {
+			t.Errorf("scaffold is missing the commented line for %s", knob.fileKey)
+		}
+	}
+}
+
+// TestRepoConfigScaffoldPinsNumericDefaults pins the scaffold's
+// commented numeric literals to the live built-in defaults (#752): a
+// default bumped in env.go must force the scaffold to follow it so
+// factory setup never seeds a stale commented default. Only the six
+// numeric keys have true defaults to pin — model, egress_allow_hosts
+// and image show illustrative examples, and their presence is
+// asserted in TestSeedRepoConfigFreshAndExisting.
+func TestRepoConfigScaffoldPinsNumericDefaults(t *testing.T) {
+	pinKnobEnv(t)
+	env := &Env{}
+	defaults := map[string]string{
+		"max_parallel":          strconv.Itoa(env.effectiveMaxParallel()),
+		"conflict_max_attempts": strconv.Itoa(env.conflictMaxAttempts()),
+		"stall_seconds":         strconv.Itoa(env.stallSeconds()),
+		"stall_max_attempts":    strconv.Itoa(env.stallMaxAttempts()),
+		"timeout_seconds":       env.timeoutSeconds(),
+		"timer_interval":        strconv.Itoa(env.timerIntervalMinutes()),
+	}
+	for key, want := range defaults {
+		m := regexp.MustCompile(`(?m)^# ` + key + ` = (.+)$`).FindStringSubmatch(repoConfigScaffold)
+		if m == nil {
+			t.Fatalf("scaffold must carry %q as a commented assignment:\n%s", key, repoConfigScaffold)
+		}
+		if got := strings.TrimSpace(m[1]); got != want {
+			t.Errorf("scaffold pins %q = %q, want %q — the built-in default it must not drift from", key, got, want)
+		}
 	}
 }
 
@@ -220,6 +297,24 @@ func TestLoadRepoConfigFoldsFileUnderEnv(t *testing.T) {
 			wantSources: map[string]string{
 				"max_parallel": "default", "model": "default", "signals": "default",
 				"conflict_max_attempts": "default", "timeout_seconds": "default",
+			},
+		},
+		{
+			name:     "image file only",
+			file:     "image = \"ghcr.io/mlhamel/second-velocity-session:1.0.0\"\n",
+			wantFunc: func(e *Env) bool { return e.DockerImage == "ghcr.io/mlhamel/second-velocity-session:1.0.0" },
+			wantSources: map[string]string{
+				"image": "file",
+			},
+		},
+		{
+			name:     "image env beats file",
+			envKey:   "QUEUE_DOCKER_IMAGE",
+			envValue: "registry.example/session:9",
+			file:     "image = \"ghcr.io/mlhamel/second-velocity-session:1.0.0\"\n",
+			wantFunc: func(e *Env) bool { return e.DockerImage == "registry.example/session:9" },
+			wantSources: map[string]string{
+				"image": "env",
 			},
 		},
 	} {
@@ -299,9 +394,12 @@ func TestQueueConfigAbsentFile(t *testing.T) {
 		"model":                 "(opencode default) default",
 		"signals":               "conflicts,ci,reviews default",
 		"conflict_max_attempts": "3 default",
+		"stall_seconds":         "900 default",
+		"stall_max_attempts":    "3 default",
 		"timeout_seconds":       "3600 default",
 		"egress_allow_hosts":    "(none) default",
 		"egress_allow_list":     "(docker/egress-allow-hosts.txt not found) default",
+		"image":                 "(base image) default",
 	} {
 		assertConfigRow(t, out, knob+" "+row)
 	}
@@ -328,9 +426,12 @@ func TestQueueConfigWithFileAndEnv(t *testing.T) {
 		"model":                 "env/model env",
 		"signals":               "conflicts,ci,reviews default",
 		"conflict_max_attempts": "3 default",
+		"stall_seconds":         "900 default",
+		"stall_max_attempts":    "3 default",
 		"timeout_seconds":       "1800 env",
 		"egress_allow_hosts":    "(none) default",
 		"egress_allow_list":     "(docker/egress-allow-hosts.txt not found) default",
+		"image":                 "(base image) default",
 	} {
 		assertConfigRow(t, out, knob+" "+row)
 	}
@@ -444,6 +545,62 @@ func TestQueueConfigTimerIntervalRow(t *testing.T) {
 			e.loadRepoConfig()
 			if c.wantField != "" && e.TimerInterval != c.wantField {
 				t.Errorf("the effective value must be %q, got %q", c.wantField, e.TimerInterval)
+			}
+			out, err := QueueConfig(e)
+			if err != nil {
+				t.Fatalf("QueueConfig: %v", err)
+			}
+			assertConfigRow(t, out, c.wantRow)
+		})
+	}
+}
+
+// TestQueueConfigImageRow pins the image row across the same surface
+// the other knobs cover: the unresolvable `(base image)` placeholder,
+// the versions.env-derived pin behind the staged session script, the
+// file value and the env ride (#722).
+func TestQueueConfigImageRow(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		stagePin  bool
+		fileBody  string
+		envValue  string
+		wantRow   string
+		wantField string
+	}{
+		{"nothing set shows the base image placeholder", false, "", "", "image (base image) default", ""},
+		{"staged script derives the versions.env pin", true, "", "", "image factory-queue-factory:8.8.8 default", ""},
+		{"file value folds in", false, "image = \"ghcr.io/mlhamel/second-velocity-session:1.0.0\"\n", "", "image ghcr.io/mlhamel/second-velocity-session:1.0.0 file", "ghcr.io/mlhamel/second-velocity-session:1.0.0"},
+		{"env rides over file", false, "image = \"ghcr.io/mlhamel/second-velocity-session:1.0.0\"\n", "registry.example/session:9", "image registry.example/session:9 env", "registry.example/session:9"},
+		{"whitespace env is unset — the file stands", false, "image = \"ghcr.io/mlhamel/second-velocity-session:1.0.0\"\n", "   ", "image ghcr.io/mlhamel/second-velocity-session:1.0.0 file", "ghcr.io/mlhamel/second-velocity-session:1.0.0"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := pinKnobEnv(t)
+			if c.stagePin {
+				scriptDir := filepath.Join(dir, "docker")
+				if err := os.MkdirAll(scriptDir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				script := filepath.Join(scriptDir, "session-run.sh")
+				if err := os.WriteFile(script, []byte("#!/bin/sh\n"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "versions.env"), []byte("OPENCODE_VERSION=\"${OPENCODE_VERSION:-8.8.8}\"\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.fileBody != "" {
+				if err := os.WriteFile(filepath.Join(dir, configTestToml), []byte(c.fileBody), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("QUEUE_DOCKER_IMAGE", c.envValue)
+			// DockerImage mirrors FromEnv: the env var is trimmed on
+			// the way in, so whitespace is unset like an empty value.
+			e := &Env{RepoDir: dir, DockerImage: strings.TrimSpace(c.envValue)}
+			e.loadRepoConfig()
+			if c.wantField != "" && e.DockerImage != c.wantField {
+				t.Errorf("the effective value must be %q, got %q", c.wantField, e.DockerImage)
 			}
 			out, err := QueueConfig(e)
 			if err != nil {

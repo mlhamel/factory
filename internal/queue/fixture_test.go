@@ -92,6 +92,20 @@ EOF
   pull)
     exit "${GIT_STUB_PULL_RC:-0}"
     ;;
+  push)
+    exit "${GIT_STUB_PUSH_RC:-0}"
+    ;;
+  -c)
+    # The #760 salvage commit runs as "git -C <dir> -c user.name=<x>
+    # -c user.email=<x> commit -m <msg>": the -c pairs occupy args
+    # 3-6, so arg 7 is the first real subcommand.
+    case "${7:-}" in
+      commit)
+        exit "${GIT_STUB_COMMIT_RC:-0}"
+        ;;
+    esac
+    exit 0
+    ;;
   status)
     case "$2" in
       *slot-*)

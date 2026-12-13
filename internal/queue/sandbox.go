@@ -8,7 +8,10 @@ package queue
 // egress proxy. A drain pass with QUEUE_SANDBOX set runs the same checks
 // before claiming, so a broken sandbox aborts the pass with the report
 // logged instead of claiming into sessions that die seconds into docker
-// setup. --live goes one step further and probes the real fence: a temp
+// setup. The #699 empty-knob host mode has no docker sessions, so it runs
+// none of that docker stack — the daemon, knob-value and python3 checks
+// still report, the rest print a host-mode "not needed" line (#720). --live
+// goes one step further and probes the real fence: a temp
 // --internal network, an egress-proxy.py bound to its gateway, and a
 // trivial container whose curls must show example.com blocked at the
 // fence, api.github.com tunneled through the proxy, and the
@@ -56,7 +59,11 @@ type sandboxKnobs struct {
 // from the installed drainer EnvironmentFile
 // (<UnitDir>/opencode-queue@<slug>.env) — the same file systemd feeds the
 // drain pass, so the report from a shell matches what the next pass runs
-// under. On that drainer env the env-file read is a no-op.
+// under. On that drainer env the env-file read is a no-op. The image
+// knob has one more layer behind the env file (#722): the repo's
+// factory.toml image key, already folded into e.DockerImage (env beats
+// file), fills the image knob when neither the process env nor the env
+// file names one — the same precedence the run walks.
 func resolveSandboxKnobs(e *Env) sandboxKnobs {
 	fileVals := envFileKnobValues(filepath.Join(e.UnitDir, instanceEnvName(e)), sandboxKnobFileKeys)
 	pick := func(key, proc string) string {
@@ -65,12 +72,16 @@ func resolveSandboxKnobs(e *Env) sandboxKnobs {
 		}
 		return fileVals[key]
 	}
-	return sandboxKnobs{
+	knobs := sandboxKnobs{
 		sandbox: pick("QUEUE_SANDBOX", os.Getenv("QUEUE_SANDBOX")),
 		script:  pick("QUEUE_DOCKER_SCRIPT", os.Getenv("QUEUE_DOCKER_SCRIPT")),
 		image:   pick("QUEUE_DOCKER_IMAGE", os.Getenv("QUEUE_DOCKER_IMAGE")),
 		runtime: pick("QUEUE_DOCKER_RUNTIME", os.Getenv("QUEUE_DOCKER_RUNTIME")),
 	}
+	if knobs.image == "" {
+		knobs.image = strings.TrimSpace(e.DockerImage)
+	}
+	return knobs
 }
 
 // envFileKnobValues parses KEY=value lines and keeps the first value for
@@ -179,6 +190,16 @@ func sandboxImagePin(scriptPath string) (string, error) {
 // on stdout and the error on stderr (exit 1); a drain pass says the
 // report into its log and aborts claiming on the error.
 func SandboxCheck(e *Env, live bool) (string, error) {
+	return sandboxCheck(e, live, true)
+}
+
+// sandboxCheck is SandboxCheck's core, with pullMissing deciding what a
+// locally absent image is worth: the pullers (the run preflight,
+// `factory sandbox check`, a write-mode setup pass) run the #723
+// host-side pull before the pass claims, while setup's --check reports
+// the would-pull instead — a docker pull writes the image store, and a
+// check-mode pass writes nothing (#746 review).
+func sandboxCheck(e *Env, live, pullMissing bool) (string, error) {
 	k := resolveSandboxKnobs(e)
 	r := &sandboxReport{}
 	head := "sandbox preflight (QUEUE_SANDBOX=" + k.sandbox
@@ -211,20 +232,31 @@ func SandboxCheck(e *Env, live bool) (string, error) {
 		r.ok("docker daemon reachable (server " + strings.TrimPrefix(version, "version=") + ")")
 	}
 
-	scriptPath, scriptErr := sandboxDockerScript(e, k.sandbox, k.script)
-	if scriptErr != nil {
-		r.fail("session-run script available", strings.TrimPrefix(scriptErr.Error(), "queue: "),
-			"restore docker/session-run.sh in the queue checkout or point QUEUE_DOCKER_SCRIPT at an executable copy")
-		scriptPath = ""
+	// The empty knob is host mode (#699): sessions run on the host and
+	// never fork session-run.sh, so none of the docker-session
+	// infrastructure is in play. The drain pass skips the whole preflight
+	// for this knob (claimDrainTasks); the check mirrors that (#720) and
+	// reports host mode instead of demanding the script host sessions
+	// would never run.
+	var scriptPath string
+	if k.sandbox == "" {
+		r.ok("session-run script not needed (host mode: no docker sessions, so no script, images or egress fence to check)")
 	} else {
-		r.ok("session-run script available (" + scriptPath + ")")
+		p, scriptErr := sandboxDockerScript(e, k.sandbox, k.script)
+		if scriptErr != nil {
+			r.fail("session-run script available", strings.TrimPrefix(scriptErr.Error(), "queue: "),
+				"restore docker/session-run.sh in the queue checkout or point QUEUE_DOCKER_SCRIPT at an executable copy")
+		} else {
+			r.ok("session-run script available (" + p + ")")
+			scriptPath = p
+		}
 	}
 
 	// The image checks only mean something once the script is resolved:
 	// the pin comes from the versions.env beside whichever script runs,
 	// and without a runnable script there are no docker sessions anyway.
 	if scriptPath != "" {
-		sandboxCheckImages(e, k, scriptPath, dockerOK, ctx, r)
+		sandboxCheckImages(e, k, scriptPath, dockerOK, ctx, r, pullMissing)
 	}
 
 	if knobErr := sandboxValidate(k.sandbox); knobErr != nil {
@@ -244,7 +276,11 @@ func SandboxCheck(e *Env, live bool) (string, error) {
 	if effectiveRuntime == "" && k.sandbox == "gvisor" {
 		effectiveRuntime = "runsc"
 	}
-	sandboxCheckRuntime(effectiveRuntime, runtimes, dockerOK, r)
+	// Host mode never sits a session container down, so the runtime
+	// registry is beside the point (#720).
+	if k.sandbox != "" {
+		sandboxCheckRuntime(effectiveRuntime, runtimes, dockerOK, r)
+	}
 
 	if p, err := exec.LookPath("python3"); err != nil {
 		r.fail("python3 on the host", "not on PATH",
@@ -254,7 +290,13 @@ func SandboxCheck(e *Env, live bool) (string, error) {
 	}
 
 	if live {
-		sandboxLiveProbe(e, k, effectiveRuntime, scriptPath, dockerOK, r)
+		// The fence stands around docker sessions; host mode has no
+		// fence to probe (#720).
+		if k.sandbox == "" {
+			r.ok("fence live probe not needed (host mode: no egress fence without docker sessions)")
+		} else {
+			sandboxLiveProbe(e, k, effectiveRuntime, scriptPath, dockerOK, r)
+		}
 	}
 
 	if r.fails > 0 {
@@ -263,13 +305,48 @@ func SandboxCheck(e *Env, live bool) (string, error) {
 	return r.String(), nil
 }
 
+// sandboxPullTimeout bounds one host-side pull of a missing image: a
+// fresh multi-GB session image can take minutes, far past the 30s
+// preflight context, so each pull runs on its own timeout. The drain
+// pass sitting on the pull is the design (#723): pull before claiming,
+// once, and the image stays cached on the daemon for the sessions.
+var sandboxPullTimeout = 10 * time.Minute
+
+// sandboxPullImage pulls one image on the host — docker pull, never
+// inside the session, so the egress fence never sees registry traffic.
+// It returns a single report line: docker prints multi-line progress
+// and errors on stderr, and a report check is one line, so a pull
+// failure flattens. A timeout kills the exec (the report then names the
+// deadline) because a context deadline kills the process, not the error.
+func sandboxPullImage(tag string) (string, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), sandboxPullTimeout)
+	defer cancel()
+	_, stderr, err := dockerRun(ctx, "pull", tag)
+	if err == nil {
+		return "", true
+	}
+	if ctx.Err() == context.DeadlineExceeded {
+		return fmt.Sprintf("absent locally; docker pull %s did not finish in %s — pre-pull the image host-side, then rerun", tag, sandboxPullTimeout), false
+	}
+	detail := strings.ReplaceAll(strings.TrimSpace(stderr), "\n", "; ")
+	if detail == "" {
+		detail = err.Error()
+	}
+	return fmt.Sprintf("absent locally; docker pull %s failed: %s", tag, detail), false
+}
+
 // sandboxCheckImages verifies the session image and the base image the
-// run will use, at the versions.env pin: QUEUE_DOCKER_IMAGE overrides the
-// session tag (the same precedence session-run.sh applies), the default
-// is the literal factory-queue-factory:<pin> layer the script names, and
-// factory-queue-base:<pin> is its FROM. Missing images print the
-// make docker-build fix (#639).
-func sandboxCheckImages(e *Env, k sandboxKnobs, scriptPath string, dockerOK bool, ctx context.Context, r *sandboxReport) {
+// run will use, at the versions.env pin: QUEUE_DOCKER_IMAGE (or the
+// factory.toml image key, #722) overrides the session tag (the same
+// precedence session-run.sh applies), the default is the literal
+// factory-queue-factory:<pin> layer the script names, and
+// factory-queue-base:<pin> is its FROM. A missing image is pulled on the
+// host before the pass claims (#723); only an image that stays absent
+// fails the #646 check. The local layer tags (#639) keep their
+// make docker-build fix — no registry carries them, so their pull
+// attempt merely proves it — while a configured registry ref names the
+// publish-or-fix-key outcome a claim would otherwise hit mid-session.
+func sandboxCheckImages(e *Env, k sandboxKnobs, scriptPath string, dockerOK bool, ctx context.Context, r *sandboxReport, pullMissing bool) {
 	pin, pinErr := sandboxImagePin(scriptPath)
 	if pinErr != nil {
 		r.fail("image pin resolvable", pinErr.Error(),
@@ -283,20 +360,36 @@ func sandboxCheckImages(e *Env, k sandboxKnobs, scriptPath string, dockerOK bool
 		sessionTag = k.image
 	}
 	baseTag := "factory-queue-base:" + pin
-	for _, check := range []struct{ name, tag string }{
-		{"session image " + sessionTag, sessionTag},
-		{"base image " + baseTag, baseTag},
+	localFix := "run make docker-build in " + e.RepoDir + " — the local layer tag is not in any registry"
+	for _, check := range []struct{ name, tag, fix string }{
+		{"session image " + sessionTag, sessionTag, localFix},
+		{"base image " + baseTag, baseTag, localFix},
 	} {
 		if !dockerOK {
 			r.fail(check.name, "docker daemon unreachable — cannot verify", "")
 			continue
 		}
-		_, stderr, err := dockerRun(ctx, "image", "inspect", check.tag)
-		if err != nil {
-			r.fail(check.name, stderr, "run make docker-build in "+e.RepoDir)
-		} else {
+		_, _, err := dockerRun(ctx, "image", "inspect", check.tag)
+		if err == nil {
 			r.ok(check.name + " present")
+			continue
 		}
+		detail, pulled := "", false
+		if pullMissing {
+			detail, pulled = sandboxPullImage(check.tag)
+			if pulled {
+				r.ok(check.name + " present (pulled — was missing)")
+				continue
+			}
+		} else {
+			detail = fmt.Sprintf("absent locally — setup --check pulls nothing; a full setup would docker pull %s host-side (#723)", check.tag)
+		}
+		if check.tag == k.image {
+			r.fail(check.name, detail,
+				"publish the image or fix the image key (QUEUE_DOCKER_IMAGE / factory.toml image, #722) — the #646 preflight refuses to claim while the session image is missing")
+			continue
+		}
+		r.fail(check.name, detail, check.fix)
 	}
 }
 

@@ -27,6 +27,14 @@ type WatchSpec struct {
 	Limit    int
 	Wait     func(time.Duration) bool
 	IsTTY    func() bool
+	// MinInterval overrides the package floor when positive: a watcher
+	// that redraws cheap local state (the live view) may step faster
+	// than MinWatchIntervalSeconds; zero keeps today's floor.
+	MinInterval time.Duration
+	// StopCode marks the one render code that means "final frame, stop
+	// cleanly" instead of an error exit: Watch prints that frame and
+	// returns 0. Zero keeps code passthrough exactly as today.
+	StopCode int
 }
 
 func WatchInterval(s string) (time.Duration, error) {
@@ -55,8 +63,12 @@ func Watch(spec WatchSpec) (int, error) {
 	if interval <= 0 {
 		interval = DefaultWatchIntervalSeconds * time.Second
 	}
-	if interval < MinWatchIntervalSeconds*time.Second {
-		interval = MinWatchIntervalSeconds * time.Second
+	floor := MinWatchIntervalSeconds * time.Second
+	if spec.MinInterval > 0 {
+		floor = spec.MinInterval
+	}
+	if interval < floor {
+		interval = floor
 	}
 	isTTY := spec.IsTTY
 	if isTTY == nil {
@@ -101,6 +113,9 @@ func Watch(spec WatchSpec) (int, error) {
 			return 0, err
 		}
 		fmt.Fprint(out, frame)
+		if spec.StopCode != 0 && code == spec.StopCode {
+			return 0, nil
+		}
 		if code != 0 {
 			return code, nil
 		}

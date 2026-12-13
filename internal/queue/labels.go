@@ -31,7 +31,9 @@ import (
 // human-owned issues the stale removal is cosmetic.
 //
 // Site map: claim (run.go, ready→working), block (run.go,
-// working→needs-human), review blocked (review.go, done→needs-human),
+// working + ready→needs-human — the ready strip keeps firstReadyIssue
+// from re-picking a parked issue every pass, #721), review blocked
+// (review.go, done→needs-human),
 // launch + restore + exhausted (relabelLaunchIssue, review.go:
 // done→working, working→done, working→needs-human), resume (resume.go,
 // needs-human→ready), reap (clean.go, working→needs-human), triage

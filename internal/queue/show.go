@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/mlhamel/factory/internal/theme"
 )
 
 const jqIssueRow = `.title, .state, ([.labels[].name] | join(", "))`
@@ -40,10 +42,15 @@ func countWord(n int, word string) string {
 
 func Show(e *Env, args []string) (string, error) {
 	tree := false
+	raw := false
 	positional := []string{}
 	for _, arg := range args {
 		if arg == "--tree" {
 			tree = true
+			continue
+		}
+		if arg == "--raw" {
+			raw = true
 			continue
 		}
 		positional = append(positional, arg)
@@ -145,13 +152,14 @@ func Show(e *Env, args []string) (string, error) {
 	}
 	fmt.Fprintf(&b, "log: %s (%s lines)\n", logFile, lineCount)
 
-	tailOut := strings.TrimRight(string(tailWindow(data, 15)), "\n")
-	if tailOut != "" {
-		b.WriteString("last 15 lines:\n")
-		colors := e.HUD
-		for _, line := range strings.Split(tailOut, "\n") {
-			fmt.Fprintf(&b, "  %s\n", strings.Trim(colorizeLogLine(line, colors), " \t"))
-		}
+	tailN := showTailEvents
+	if e.Verbose {
+		tailN = showTailEventsVerbose
+	}
+	if raw {
+		writeRawTail(&b, data, tailN, e.HUD)
+	} else {
+		writeRenderedTail(&b, data, tailN, e.HUD)
 	}
 	return b.String(), nil
 }
@@ -166,6 +174,103 @@ func isAllDigits(s string) bool {
 		}
 	}
 	return true
+}
+
+// showTailEvents bounds the report's tail: the last n rendered entries
+// — one per log event, not per raw line — so a long session still ends
+// in a report (#761). showTailEventsVerbose is the wider window
+// --verbose buys.
+const (
+	showTailEvents        = 15
+	showTailEventsVerbose = 40
+)
+
+// showTailEventLines caps one rendered event's block in the tail: an
+// event's first lines stay and the rest fold into a `… (+n lines)`
+// marker, so a long multi-line text event trims to its gist — the full
+// text remains in the log file (`factory logs` and --raw show it).
+const showTailEventLines = 3
+
+// writeRenderedTail appends the rendered log tail to the report: the
+// last n entries from renderedTail, each physical line under the
+// report's two-space indent and through the shared log colorizer, so
+// a rendered event's `HH:MM:SS LEVEL` head and a plain line's error or
+// pass keywords keep the palette they get in `factory logs`.
+func writeRenderedTail(b *strings.Builder, data []byte, n int, colors theme.Palette) {
+	entries := renderedTail(data, n)
+	if len(entries) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "last %d events:\n", n)
+	for _, entry := range entries {
+		for _, line := range entry {
+			fmt.Fprintf(b, "  %s\n", colorizeLogLine(line, colors))
+		}
+	}
+}
+
+// writeRawTail is the --raw escape hatch (mirroring `factory logs
+// --raw`): the verbatim tail of the log, byte-for-byte the tail the
+// report had before the rendered view (#761).
+func writeRawTail(b *strings.Builder, data []byte, n int, colors theme.Palette) {
+	tailOut := strings.TrimRight(string(tailWindow(data, n)), "\n")
+	if tailOut == "" {
+		return
+	}
+	fmt.Fprintf(b, "last %d lines:\n", n)
+	for _, line := range strings.Split(tailOut, "\n") {
+		fmt.Fprintf(b, "  %s\n", strings.Trim(colorizeLogLine(line, colors), " \t"))
+	}
+}
+
+// renderedTail walks the log's physical lines through the shared event
+// renderer (logrender.go — the same one `factory logs` pipes through)
+// and keeps the last n entries, one per event. A line that renders
+// becomes its event's block (capped, see showTailEventLines); a line
+// that does not degrades to a short placeholder — tailEntry keeps the
+// report a report without ever dumping raw JSON. Blank lines are not
+// entries.
+func renderedTail(data []byte, n int) [][]string {
+	var entries [][]string
+	for _, line := range strings.Split(strings.TrimSuffix(string(data), "\n"), "\n") {
+		entry := tailEntry(line)
+		if entry == nil {
+			continue
+		}
+		entries = append(entries, entry)
+	}
+	if len(entries) > n {
+		entries = entries[len(entries)-n:]
+	}
+	return entries
+}
+
+// tailEntry renders one physical log line for the tail. Known events
+// come back as their rendered block, folded to the first
+// showTailEventLines lines plus a `… (+n more lines)` marker. Anything
+// else stays short: JSON-shaped lines (truncated writes, tool echoes,
+// unknown types) become a byte-count placeholder, plain-text lines
+// keep a one-line, 100-rune head so drainer failure reasons stay
+// visible; blank lines return no entry.
+func tailEntry(line string) []string {
+	if rendered, ok := renderLogEvent(line); ok {
+		block := strings.Split(rendered, "\n")
+		if len(block) > showTailEventLines {
+			block = append(block[:showTailEventLines:showTailEventLines],
+				fmt.Sprintf("… (+%d more lines)", len(block)-showTailEventLines))
+		}
+		return block
+	}
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" {
+		return nil
+	}
+	// Producer lines are JSON objects, so a leading brace means the
+	// line is log JSON that failed to render — not prose to show.
+	if strings.HasPrefix(trimmed, "{") {
+		return []string{fmt.Sprintf("(unrendered JSON, %d bytes)", len(line))}
+	}
+	return []string{truncLogValue(oneLine(trimmed))}
 }
 
 func tailWindow(data []byte, n int) []byte {

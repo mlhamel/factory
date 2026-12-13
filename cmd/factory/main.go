@@ -1,10 +1,12 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/mlhamel/factory/internal/banner"
 	"github.com/mlhamel/factory/internal/changelog"
@@ -13,18 +15,45 @@ import (
 	"github.com/mlhamel/factory/internal/triage"
 )
 
-const topUsage = "usage: factory {setup|triage|changelog} [-h|--help]\n" +
-	"       factory setup [--tooling-repo owner/repo] [--no-install]\n" +
-	"       factory triage {issues|install} [--help]\n" +
-	"       factory {run|review|resume|install|status|list|logs|show|uninstall|clean|config|rollup|stats} [--help]\n" +
-	"       factory respond {install|restart|status|uninstall} [--help]\n" +
-	"       factory sandbox prune [--help]\n" +
-	"       factory sandbox check [--live] [--help]\n" +
-	"       factory changelog aggregate\n" +
-	"try 'factory setup --help' to seed a repo with the queue tooling\n" +
-	"try 'factory triage --help' for the weekly triage digest\n" +
-	"try 'factory status --help' for the agent task queue drainer\n" +
-	"try 'factory changelog aggregate' to fold changelog.d/ fragments into CHANGELOG.md\n"
+// topHelp renders the top-level help (issue #697): the usage synopsis,
+// the one-line description, the verbs grouped into the day's reading
+// (daily), the operator interventions (manual) and the lifecycle and
+// digest work (admin), and two pointers — ten lines, one screen, no
+// prose wall. The per-verb synopsis lines this used to carry live in
+// the per-command help behind the `<cmd> --help` pointer. On the zero
+// palette every span helper is a pass-through, so topUsage below is
+// the plain-bytes contract; on a TTY the group labels and command
+// names wear Heading (Or 220), the flags and pointer lines Dim (Fer
+// 240), and the usage and description lines stay plain.
+func topHelp(p theme.Palette) string {
+	group := func(label string, cmds ...string) string {
+		line := theme.Heading(p, label+":") + strings.Repeat(" ", 7-len(label)) + " "
+		for i, cmd := range cmds {
+			if i > 0 {
+				line += " "
+			}
+			line += theme.Heading(p, cmd)
+		}
+		return line
+	}
+	try := theme.Dim(p, "try 'factory <command> --help' for usage, arguments, env and an example")
+	docs := theme.Dim(p, "docs: docs/queue-drainer.md — the drainer, the responder, the triage digest")
+	return "usage: factory {setup|triage|changelog} " + theme.Dim(p, "[-h|--help]") + "\n" +
+		"\n" +
+		"the press: filed agent-ready issues in, reviewed pull requests out.\n" +
+		"\n" +
+		group("daily", "status", "list", "logs", "show") + "\n" +
+		group("manual", "run", "review", "resume", "respond", "sandbox", "rollup", "stats") + "\n" +
+		group("admin", "setup", "install", "uninstall", "clean", "config", "spawn", "triage", "changelog") + "\n" +
+		"\n" +
+		try + "\n" +
+		docs + "\n"
+}
+
+// topUsage is the plain-bytes form of the top-level help: what an
+// unknown verb prints on stderr and what `factory -h` prints to a
+// pipe — byte-identical to topHelp's zero-palette output.
+var topUsage = topHelp(theme.Palette{})
 
 func dieStderr(err error) string {
 	p := theme.For(os.Stderr)
@@ -59,10 +88,15 @@ var foldRun = func() (changelog.Result, error) {
 
 func runSetup(e *queue.Env, args []string) (string, string, int) {
 	opts := queue.SetupOptions{}
+	check := false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if a == "-h" || a == "--help" {
-			return queue.CommandHelp("setup"), "", 0
+			return queue.ColorHelp(e.HUD, "setup"), "", 0
+		}
+		if a == "--check" {
+			check = true
+			continue
 		}
 		if a == "--no-install" {
 			opts.NoInstall = true
@@ -87,11 +121,23 @@ func runSetup(e *queue.Env, args []string) (string, string, int) {
 		}
 		return "", dieStderr(queue.ArgError("setup", fmt.Sprintf("setup: unknown argument %q", a))), 1
 	}
+	// --check verifies without installing, so an install skip flag next
+	// to it is a contradiction, not a supported pair (#746).
+	if check && opts.NoInstall {
+		return "", dieStderr(queue.ArgError("setup", "setup: --check and --no-install are mutually exclusive")), 1
+	}
+	opts.Check = check
 	if e.ConfigErr != nil {
 		return "", dieStderr(e.ConfigErr), 1
 	}
 	out, hint, err := queue.Setup(e, opts)
 	if err != nil {
+		if errors.Is(err, queue.ErrSetupAction) {
+			// #746: an action-required pass is not a failure — the
+			// report on stdout is the product, exit 2 tells automation
+			// there are manual steps left.
+			return out, hint, 2
+		}
 		return "", dieStderr(err), 1
 	}
 	return out, hint, 0
@@ -115,7 +161,7 @@ func runTriage(e *queue.Env, args []string, self string) (string, string, int) {
 	}
 	for _, a := range args[1:] {
 		if a == "-h" || a == "--help" {
-			return queue.CommandHelp("triage"), "", 0
+			return queue.ColorHelp(e.HUD, "triage"), "", 0
 		}
 	}
 	flags, rest, err := parseTargetArgs(args[1:])
@@ -222,8 +268,8 @@ func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
 		args = append([]string{cmd}, args[2:]...)
 	}
 	if len(args) > 1 {
-		if help, ok := queue.HelpRequested(cmd, args[1:]); ok {
-			return help, "", 0
+		if _, ok := queue.HelpRequested(cmd, args[1:]); ok {
+			return queue.ColorHelp(e.HUD, cmd), "", 0
 		}
 	}
 	rest := []string(nil)
@@ -487,6 +533,21 @@ func runReport(e *queue.Env, cmd string, args []string, tag string) (string, str
 	if err != nil {
 		return tag, dieStderr(queue.ArgError(cmd, err.Error())), 1
 	}
+	if cmd == "show" && flags.watch {
+		// A running session gets the live view: current activity,
+		// blended progress, and the session's end frame. Live redraws
+		// cheap local state, so its default steps at 1s — an explicit
+		// --watch-interval keeps its parsed value. ok=false (nothing
+		// live: no fresh log, or the session already ended) falls
+		// through to the classic redraw below.
+		liveInterval := interval
+		if flags.interval == "" {
+			liveInterval = time.Second
+		}
+		if live, ok := queue.LiveShow(e, rest, liveInterval, os.Stdout); ok {
+			return watchRun(live)
+		}
+	}
 	spec := queue.WatchSpec{
 		Interval: interval,
 		Stdout:   os.Stdout,
@@ -631,9 +692,9 @@ func Run(argv []string, self string, e *queue.Env) (string, string, int) {
 	case "changelog":
 		return runChangelog(e, argv[1:], self)
 	case "-h", "--help":
-		return topUsage, "", 0
+		return topHelp(e.HUD), "", 0
 	case "":
-		return showSign(os.Stdout) + topUsage, "", 2
+		return showSign(os.Stdout) + topHelp(e.HUD), "", 2
 	default:
 		return "", topUsage, 2
 	}

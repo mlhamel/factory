@@ -16,13 +16,16 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // sandboxDockerStubBody steers the preflight's docker calls by
 // subcommand: `docker info` output from STUB_SANDBOX_INFO, image inspect
-// failing exactly for the tag in STUB_SANDBOX_NO_IMAGE, the fence
-// network's gateway from STUB_SANDBOX_GW and the probe container's curl
-// report from STUB_SANDBOX_RUN. Every argv lands in $STUB_SANDBOX_LOG.
+// failing exactly for the tag in STUB_SANDBOX_NO_IMAGE, `docker pull`
+// failing with the message in STUB_SANDBOX_PULL_FAIL (and sleeping for
+// STUB_SANDBOX_PULL_SLEEP seconds, the #723 pull-timeout case), the
+// fence network's gateway from STUB_SANDBOX_GW and the probe container's
+// curl report from STUB_SANDBOX_RUN. Every argv lands in $STUB_SANDBOX_LOG.
 const sandboxDockerStubBody = `if [ -n "${STUB_SANDBOX_LOG:-}" ]; then
 	echo "$*" >> "$STUB_SANDBOX_LOG"
 fi
@@ -41,6 +44,16 @@ image)
 		exit 1
 		;;
 	esac
+	;;
+pull)
+	if [ -n "${STUB_SANDBOX_PULL_FAIL:-}" ]; then
+		echo "${STUB_SANDBOX_PULL_FAIL}" >&2
+		exit 1
+	fi
+	if [ -n "${STUB_SANDBOX_PULL_SLEEP:-}" ]; then
+		sleep "${STUB_SANDBOX_PULL_SLEEP}"
+	fi
+	echo "sha256:stubbed"
 	;;
 network)
 	case $2 in
@@ -176,22 +189,118 @@ func TestSandboxCheckDaemonDown(t *testing.T) {
 	}
 }
 
-func TestSandboxCheckMissingImage(t *testing.T) {
-	e := sandboxEnv(t)
-	script := sandboxStageScript(t, e, "9.9.9")
-	t.Setenv("QUEUE_SANDBOX", "docker")
-	t.Setenv("QUEUE_DOCKER_SCRIPT", script)
-	t.Setenv("STUB_SANDBOX_NO_IMAGE", "factory-queue-factory:9.9.9")
+// TestSandboxCheckImagePull covers the #723 pull step: a missing image
+// is pulled on the host before the claim, a local layer tag that no
+// registry carries keeps the make docker-build fix, a configured
+// registry ref that stays unpullable fails fast with the #646
+// refuse-to-claim fix, an image already on the daemon never triggers a
+// pull, and a pull past the deadline reports the timeout.
+func TestSandboxCheckImagePull(t *testing.T) {
+	t.Run("pull rescues a missing image", func(t *testing.T) {
+		e := sandboxEnv(t)
+		script := sandboxStageScript(t, e, "9.9.9")
+		t.Setenv("QUEUE_SANDBOX", "docker")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", script)
+		t.Setenv("STUB_SANDBOX_NO_IMAGE", "factory-queue-factory:9.9.9")
+		t.Setenv("STUB_SANDBOX_LOG", filepath.Join(e.RepoDir, "sandbox-docker.log"))
 
-	report, err := SandboxCheck(e, false)
-	if err == nil {
-		t.Fatalf("a missing session image must fail:\n%s", report)
-	}
-	sandboxWant(t, report,
-		"FAIL: session image factory-queue-factory:9.9.9: Error: No such image: factory-queue-factory:9.9.9",
-		"      fix: run make docker-build in "+e.RepoDir,
-		"ok:   base image factory-queue-base:9.9.9 present",
-	)
+		report, err := SandboxCheck(e, false)
+		if err != nil {
+			t.Fatalf("a pullable missing image must pass, got: %v\n%s", err, report)
+		}
+		sandboxWant(t, report,
+			"ok:   session image factory-queue-factory:9.9.9 present (pulled — was missing)",
+			"ok:   base image factory-queue-base:9.9.9 present",
+		)
+		stubbed, err := os.ReadFile(filepath.Join(e.RepoDir, "sandbox-docker.log"))
+		if err != nil {
+			t.Fatalf("the docker stub must have served the inspect and pull: %v", err)
+		}
+		log := string(stubbed)
+		if !strings.Contains(log, "image inspect factory-queue-factory:9.9.9\npull factory-queue-factory:9.9.9\n") {
+			t.Errorf("the pull must follow the failed inspect of the same tag:\n%s", log)
+		}
+		if strings.Contains(log, "pull factory-queue-base") {
+			t.Errorf("a present image must never be pulled:\n%s", log)
+		}
+	})
+	t.Run("unpullable local layer tag keeps the make docker-build fix", func(t *testing.T) {
+		e := sandboxEnv(t)
+		script := sandboxStageScript(t, e, "9.9.9")
+		t.Setenv("QUEUE_SANDBOX", "docker")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", script)
+		t.Setenv("STUB_SANDBOX_NO_IMAGE", "factory-queue-factory:9.9.9")
+		t.Setenv("STUB_SANDBOX_PULL_FAIL", "Error response from daemon: pull access denied for factory-queue-factory")
+
+		report, err := SandboxCheck(e, false)
+		if err == nil {
+			t.Fatalf("an unpullable missing session image must fail:\n%s", report)
+		}
+		var die DieError
+		if !errors.As(err, &die) {
+			t.Fatalf("the preflight must die, got: %T (%v)", err, err)
+		}
+		sandboxWant(t, report,
+			"FAIL: session image factory-queue-factory:9.9.9: absent locally; docker pull factory-queue-factory:9.9.9 failed: Error response from daemon: pull access denied for factory-queue-factory",
+			"      fix: run make docker-build in "+e.RepoDir+" — the local layer tag is not in any registry",
+			"ok:   base image factory-queue-base:9.9.9 present",
+		)
+	})
+	t.Run("unpullable configured ref fails fast with the refuse-to-claim fix", func(t *testing.T) {
+		e := sandboxEnv(t)
+		script := sandboxStageScript(t, e, "9.9.9")
+		t.Setenv("QUEUE_SANDBOX", "docker")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", script)
+		e.DockerImage = "ghcr.io/mlhamel/second-velocity-session:1.0.0"
+		t.Setenv("STUB_SANDBOX_NO_IMAGE", e.DockerImage)
+		t.Setenv("STUB_SANDBOX_PULL_FAIL", "Error response from daemon: manifest for ghcr.io/mlhamel/second-velocity-session:1.0.0 not found")
+
+		report, err := SandboxCheck(e, false)
+		if err == nil {
+			t.Fatalf("an unpullable configured image must fail before claiming:\n%s", report)
+		}
+		sandboxWant(t, report,
+			"FAIL: session image ghcr.io/mlhamel/second-velocity-session:1.0.0: absent locally; docker pull ghcr.io/mlhamel/second-velocity-session:1.0.0 failed: Error response from daemon: manifest for ghcr.io/mlhamel/second-velocity-session:1.0.0 not found",
+			"      fix: publish the image or fix the image key (QUEUE_DOCKER_IMAGE / factory.toml image, #722) — the #646 preflight refuses to claim while the session image is missing",
+		)
+	})
+	t.Run("present images never trigger a pull", func(t *testing.T) {
+		e := sandboxEnv(t)
+		script := sandboxStageScript(t, e, "9.9.9")
+		t.Setenv("QUEUE_SANDBOX", "docker")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", script)
+		t.Setenv("STUB_SANDBOX_LOG", filepath.Join(e.RepoDir, "sandbox-docker.log"))
+
+		if _, err := SandboxCheck(e, false); err != nil {
+			t.Fatalf("healthy sandbox must pass: %v", err)
+		}
+		stubbed, err := os.ReadFile(filepath.Join(e.RepoDir, "sandbox-docker.log"))
+		if err != nil {
+			t.Fatalf("the docker stub must have served the daemon check: %v", err)
+		}
+		if strings.Contains(string(stubbed), "\npull ") {
+			t.Errorf("a healthy preflight must not pull:\n%s", stubbed)
+		}
+	})
+	t.Run("a pull past the deadline names the timeout", func(t *testing.T) {
+		e := sandboxEnv(t)
+		script := sandboxStageScript(t, e, "9.9.9")
+		t.Setenv("QUEUE_SANDBOX", "docker")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", script)
+		t.Setenv("STUB_SANDBOX_NO_IMAGE", "factory-queue-factory:9.9.9")
+		t.Setenv("STUB_SANDBOX_PULL_SLEEP", "2")
+		old := sandboxPullTimeout
+		sandboxPullTimeout = 150 * time.Millisecond
+		t.Cleanup(func() { sandboxPullTimeout = old })
+
+		report, err := SandboxCheck(e, false)
+		if err == nil {
+			t.Fatalf("a timed-out pull must fail:\n%s", report)
+		}
+		sandboxWant(t, report,
+			"FAIL: session image factory-queue-factory:9.9.9: absent locally; docker pull factory-queue-factory:9.9.9 did not finish in 150ms — pre-pull the image host-side, then rerun",
+		)
+	})
 }
 
 func TestSandboxCheckGvisorRunsc(t *testing.T) {
@@ -273,6 +382,79 @@ func TestSandboxCheckScriptMissing(t *testing.T) {
 	}
 }
 
+// #720: the empty knob is host mode (#699) — the drain pass skips its
+// whole preflight for it, so `sandbox check` must stop demanding the
+// docker-session script host sessions never fork and report host mode
+// explicitly, exit 0.
+func TestSandboxCheckHostMode(t *testing.T) {
+	const hostScriptLine = "ok:   session-run script not needed (host mode: no docker sessions, so no script, images or egress fence to check)"
+
+	t.Run("no script, no docker demands", func(t *testing.T) {
+		e := sandboxEnv(t)
+		t.Setenv("QUEUE_SANDBOX", "")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", filepath.Join(e.RepoDir, "nowhere", "session-run.sh"))
+
+		report, err := SandboxCheck(e, false)
+		if err != nil {
+			t.Fatalf("host mode must pass with no script to run, got: %v\n%s", err, report)
+		}
+		sandboxWant(t, report,
+			hostScriptLine,
+			"ok:   QUEUE_SANDBOX knob value (empty — sessions run on the host; set docker or gvisor to sandbox them)",
+		)
+		// The script check's two failure lines for a preset-but-missing
+		// QUEUE_DOCKER_SCRIPT or a missing default path must stay out —
+		// the negative here is the actual regression pin.
+		for _, s := range []string{"is missing or not executable", "requires an executable"} {
+			if strings.Contains(report, s) {
+				t.Errorf("host mode must skip the script check: report says %q:\n%s", s, report)
+			}
+		}
+		if strings.Contains(report, "image pin") {
+			t.Errorf("host mode must skip the image checks:\n%s", report)
+		}
+	})
+
+	t.Run("a resolvable script is not demanded either", func(t *testing.T) {
+		e := sandboxEnv(t)
+		t.Setenv("QUEUE_SANDBOX", "")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", sandboxStageScript(t, e, "9.9.9"))
+
+		report, err := SandboxCheck(e, false)
+		if err != nil {
+			t.Fatalf("host mode runs no docker sessions even when the script resolves, got: %v\n%s", err, report)
+		}
+		sandboxWant(t, report, hostScriptLine)
+	})
+
+	t.Run("--live skips the fence probe", func(t *testing.T) {
+		e := sandboxEnv(t)
+		t.Setenv("QUEUE_SANDBOX", "")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", filepath.Join(e.RepoDir, "nowhere", "session-run.sh"))
+		// The stub logs every argv it serves — if the probe ran, a
+		// network/docker-call argv would land in the log next to the
+		// daemon's info call.
+		t.Setenv("STUB_SANDBOX_LOG", filepath.Join(e.RepoDir, "sandbox-docker.log"))
+
+		report, err := SandboxCheck(e, true)
+		if err != nil {
+			t.Fatalf("host mode --live must pass with no fence to probe, got: %v\n%s", err, report)
+		}
+		sandboxWant(t, report, hostScriptLine,
+			"ok:   fence live probe not needed (host mode: no egress fence without docker sessions)")
+
+		stubbed, err := os.ReadFile(filepath.Join(e.RepoDir, "sandbox-docker.log"))
+		if err != nil {
+			t.Fatalf("the docker stub must have served the daemon check: %v", err)
+		}
+		for _, line := range strings.Split(strings.TrimSpace(string(stubbed)), "\n") {
+			if args := strings.TrimSpace(line); !strings.HasPrefix(args, "info") {
+				t.Errorf("host mode --live must only run the daemon check, the stub got: %s", args)
+			}
+		}
+	})
+}
+
 func TestSandboxCheckEnvFileBackfill(t *testing.T) {
 	t.Run("file fills empty process env", func(t *testing.T) {
 		e := sandboxEnv(t)
@@ -321,6 +503,49 @@ func TestSandboxCheckEnvFileBackfill(t *testing.T) {
 			"sandbox preflight (QUEUE_SANDBOX=docker)\n",
 			"ok:   QUEUE_SANDBOX knob value: docker",
 		)
+	})
+}
+
+// TestSandboxCheckImageKnobFold proves the preflight follows the
+// factory.toml image key (#722): FromEnv folds the file into
+// e.DockerImage, so a file-pinned image must steer the session-image
+// check when neither the process env nor the drainer env file names one,
+// and the process env outranks the file layer like the run walks it.
+func TestSandboxCheckImageKnobFold(t *testing.T) {
+	t.Run("factory.toml image fills empty env", func(t *testing.T) {
+		e := sandboxEnv(t)
+		script := sandboxStageScript(t, e, "9.9.9")
+		t.Setenv("QUEUE_SANDBOX", "docker")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", script)
+		e.DockerImage = "registry.example/file-pinned:7.7"
+
+		report, err := SandboxCheck(e, false)
+		if err != nil {
+			t.Fatalf("a factory.toml-pinned image must pass the preflight, got: %v\n%s", err, report)
+		}
+		sandboxWant(t, report,
+			"ok:   session image registry.example/file-pinned:7.7 present",
+			"ok:   base image factory-queue-base:9.9.9 present",
+		)
+	})
+	t.Run("process env ranks above the file pin", func(t *testing.T) {
+		e := sandboxEnv(t)
+		script := sandboxStageScript(t, e, "9.9.9")
+		t.Setenv("QUEUE_SANDBOX", "docker")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", script)
+		t.Setenv("QUEUE_DOCKER_IMAGE", "registry.example/env-pin:8.8")
+		e.DockerImage = "registry.example/file-pinned:7.7"
+
+		report, err := SandboxCheck(e, false)
+		if err != nil {
+			t.Fatalf("the env pin must outrank the factory.toml pin, got: %v\n%s", err, report)
+		}
+		sandboxWant(t, report,
+			"ok:   session image registry.example/env-pin:8.8 present",
+		)
+		if strings.Contains(report, "file-pinned") {
+			t.Errorf("the factory.toml pin must hide behind the env pin:\n%s", report)
+		}
 	})
 }
 

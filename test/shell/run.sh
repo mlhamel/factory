@@ -2926,34 +2926,50 @@ case_factory_sign_pty() {
   build_factory "${CASE_HOME}/factory"
   check_rc 0 "$?" "cmd/factory builds"
   # Bare invocation on a real pty: terminal probe runs for true, so the
-  # 6 glyph rows plus the tagline carry escapes, the plain usage follows
-  # the tagline, and the process keeps its routing exit 2.
+  # 6 glyph rows plus the tagline carry their sign escapes and the
+  # grouped #697 help follows — group labels and command names in the
+  # Heading role, the flags tail and pointer lines dim, usage and
+  # description plain behind the plain first usage line, and the
+  # process keeps its routing exit 2.
   script -qec "\"${CASE_HOME}/factory\"" /dev/null > "${CASE_HOME}/bare.raw"
   check_rc 2 "$?" "bare invocation exits 2 on a pty"
   tr -d '\r' < "${CASE_HOME}/bare.raw" > "${CASE_HOME}/bare.log"
   check_contains "${CASE_HOME}/bare.log" "agent canvas" "the sign renders on a pty"
   check_line_order "${CASE_HOME}/bare.log" "agent canvas" "usage: factory {setup|triage|changelog}" "plain usage follows the tagline"
-  # #202 verification matrix: 7 ESC-bearing lines (6 glyph rows + tagline,
-  # the tagline's 90m carries no 38;5), all 6 glyph rows in the 38;5 palette,
-  # and 18 hits of 38;5;2.. (f/a/y at 220/214/240 match the 2.. prefix, the
-  # other four letters start with 1 — so exactly 3 per row x 6 rows).
-  check_count "${CASE_HOME}/bare.log" "$(printf '\033')" "" 7 "6 glyph rows + tagline carry escapes"
-  check_count "${CASE_HOME}/bare.log" '38;5;' "" 6 "exactly the 6 glyph rows use the 38;5 palette"
-  check_count "${CASE_HOME}/bare.log" '38;5;2..' "-o" 18 "f/a/y warm codes hit 18 times across 6 rows"
-  # `factory -h` is the yardstick for plainness: usage without the sign,
-  # exit 0, zero escapes even when stdout is a pty.
+  # #202/#697 verification matrix: 13 ESC-bearing lines — the sign's
+  # 6 glyph rows + tagline (the tagline's 90m carries no 38;5) plus the
+  # help's 6 colored lines (flags tail, 3 group rows, 2 pointers), all
+  # 12 38;5 lines; 43 hits of 38;5;2.. (the warm 2xx codes: sign's
+  # f/a/y at 18 — 3 per row x 6 rows — plus the help's 25 spans: 1 flag
+  # tail + 22 command/label tokens across the 3 group rows + 2 pointer
+  # lines).
+  check_count "${CASE_HOME}/bare.log" "$(printf '\033')" "" 13 "6 glyph rows + tagline + 6 help lines carry escapes"
+  check_count "${CASE_HOME}/bare.log" '38;5;' "" 12 "exactly the 6 glyph rows and 6 help lines use the 38;5 palette"
+  check_count "${CASE_HOME}/bare.log" '38;5;2..' "-o" 43 "warm codes hit 18 times in the sign, 25 in the help"
+  # `factory -h` on a pty is colored now: the grouped help with its
+  # Heading/Dim spans — usage line and description plain, groups in
+  # daily/manual/admin order, the per-command pointer present — and
+  # exit 0, still without the sign.
   script -qec "\"${CASE_HOME}/factory\" -h" /dev/null > "${CASE_HOME}/help.raw"
   check_rc 0 "$?" "-h exits 0 on a pty"
   tr -d '\r' < "${CASE_HOME}/help.raw" > "${CASE_HOME}/help.log"
   check_contains "${CASE_HOME}/help.log" "usage: factory {setup|triage|changelog}" "-h prints the usage"
-  check_zero_esc "${CASE_HOME}/help.log" "-h on a pty stays plain"
-  # NO_COLOR=1 on a pty: the gate closes and stdout is the plain topUsage
-  # again — byte-identical to the -h output once the pty CRs are stripped.
+  check_count "${CASE_HOME}/help.log" "$(printf '\033')" "" 6 "help on a pty carries exactly its 6 colored lines"
+  check_count "${CASE_HOME}/help.log" '38;5;2..' "-o" 25 "help tokens wear 25 warm-code spans"
+  check_line_order "${CASE_HOME}/help.log" "daily:" "manual:" "admin:" "groups render in daily/manual/admin order"
+  check_contains "${CASE_HOME}/help.log" "try 'factory <command> --help'" "-h points at the per-command help"
+  # NO_COLOR=1 on a pty: the gate closes for both the sign and the
+  # help — bare is the sign-suppressed plain topUsage and NO_COLOR -h
+  # the same help, the two byte-identical once the pty CRs are stripped.
   script -qec "NO_COLOR=1 \"${CASE_HOME}/factory\"" /dev/null > "${CASE_HOME}/nocolor.raw"
   check_rc 2 "$?" "NO_COLOR=1 bare invocation exits 2 on a pty"
   tr -d '\r' < "${CASE_HOME}/nocolor.raw" > "${CASE_HOME}/nocolor.log"
-  check_zero_esc "${CASE_HOME}/nocolor.log" "NO_COLOR suppresses the sign on a pty"
-  if cmp -s "${CASE_HOME}/nocolor.log" "${CASE_HOME}/help.log"; then
+  check_zero_esc "${CASE_HOME}/nocolor.log" "NO_COLOR suppresses sign and help color on a pty"
+  script -qec "NO_COLOR=1 \"${CASE_HOME}/factory\" -h" /dev/null > "${CASE_HOME}/nc-help.raw"
+  check_rc 0 "$?" "NO_COLOR=1 -h exits 0 on a pty"
+  tr -d '\r' < "${CASE_HOME}/nc-help.raw" > "${CASE_HOME}/nc-help.log"
+  check_zero_esc "${CASE_HOME}/nc-help.log" "NO_COLOR -h on a pty stays plain"
+  if cmp -s "${CASE_HOME}/nocolor.log" "${CASE_HOME}/nc-help.log"; then
     :
   else
     echo "  FAIL: NO_COLOR bare output is not the plain topUsage (-h) text" >&2
@@ -5623,10 +5639,21 @@ case_docker_egress_proxy_deny_default() {
     --allow github.com > "${CASE_HOME}/proxy.err" 2>&1 &
   pid=$!
   port=""
-  for _ in 1 2 3 4 5 6 7 8 9 10; do
-    [ -s "${CASE_HOME}/port" ] && { port="$(cat "${CASE_HOME}/port")"; break; }
-    sleep 0.1
+  for _ in $(seq 1 50); do
+    if [ -s "${CASE_HOME}/port" ]; then
+      port="$(cat "${CASE_HOME}/port")"
+      break
+    fi
+    if ! kill -0 "${pid}" 2>/dev/null; then
+      break
+    fi
+    sleep 0.2
   done
+  [ -n "${port}" ] || {
+    echo "  FAIL: egress proxy never published a port within 10s" >&2
+    sed 's/^/    /' "${CASE_HOME}/proxy.err" >&2
+    CASE_FAILED=1
+  }
   python3 - "${port}" > "${CASE_HOME}/deny.out" <<'PROBE_EOF'
 import socket, sys
 s = socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=10)
@@ -5660,10 +5687,21 @@ case_docker_egress_proxy_allow_tunnel() {
     --allow 127.0.0.1 > "${CASE_HOME}/proxy.err" 2>&1 &
   pid=$!
   port=""
-  for _ in 1 2 3 4 5 6 7 8 9 10; do
-    [ -s "${CASE_HOME}/port" ] && { port="$(cat "${CASE_HOME}/port")"; break; }
-    sleep 0.1
+  for _ in $(seq 1 50); do
+    if [ -s "${CASE_HOME}/port" ]; then
+      port="$(cat "${CASE_HOME}/port")"
+      break
+    fi
+    if ! kill -0 "${pid}" 2>/dev/null; then
+      break
+    fi
+    sleep 0.2
   done
+  [ -n "${port}" ] || {
+    echo "  FAIL: egress proxy never published a port within 10s" >&2
+    sed 's/^/    /' "${CASE_HOME}/proxy.err" >&2
+    CASE_FAILED=1
+  }
   python3 - "${port}" "${http_port}" > "${CASE_HOME}/allow.out" <<'PROBE_EOF'
 import socket, sys
 proxy_port, target_port = int(sys.argv[1]), int(sys.argv[2])
@@ -7618,12 +7656,15 @@ GH_EOF
   chmod +x "${CASE_BIN}/gh"
 }
 
-# run_enforce OUT ERR ACTION [LABEL] [NUMBER] — normalize one event. #664 is
-# the drifted issue that motivated #678, so it stands in as the number and
-# every call passes it explicitly.
+# run_enforce OUT ERR ACTION [LABEL] [NUMBER] [STATE] — normalize one event.
+# #664 is the drifted issue that motivated #678, so it stands in as the
+# number and every call passes it explicitly. STATE is the LS_STATE env value:
+# "" (the default) is what a stale workflow passes — the pre-#764, state-blind
+# shape — and every pre-existing case runs that path; explicit closed rows are
+# new-with-#764.
 run_enforce() {
-  local out="$1" err="$2" action="$3" label="${4:-}" number="${5-}"
-  LS_EVENT_ACTION="$action" LS_LABEL="$label" LS_NUMBER="$number" \
+  local out="$1" err="$2" action="$3" label="${4:-}" number="${5-}" state="${6-}"
+  LS_EVENT_ACTION="$action" LS_LABEL="$label" LS_NUMBER="$number" LS_STATE="$state" \
     GITHUB_REPOSITORY="mlhamel/factory" GH_TOKEN="stub" \
     bash "${ROOT}/opencode/bin/enforce-label-state" \
     > "${CASE_HOME}/${out}" 2> "${CASE_HOME}/${err}"
@@ -7742,6 +7783,161 @@ case_label_state_closed_keeps_done() {
   finish_case
 }
 
+# The issue-#764 rows: a labeled event landing on an already-closed object
+# (#721's shape — a relabel after the close) runs the closed-state rule
+# instead of the live one. Removals only — the machine never mints
+# agent-done on the relabel.
+case_label_state_closed_labeled_active() {
+  new_case
+  stub_gh_label_state
+  run_enforce out.log err.log labeled "priority:high" 664 closed
+  local rc=$?
+  check_rc 0 "${rc}" "a non-state label is a no-op on a closed object too"
+  check_empty "${CASE_HOME}/stub.log" "the no-op still makes no API call"
+  run_enforce out2.log err2.log labeled agent-working 664 closed
+  rc=$?
+  check_rc 0 "${rc}" "a labeled active state on a closed object exits 0"
+  local l
+  for l in needs-triage agent-ready agent-working needs-human; do
+    check_contains "${CASE_HOME}/stub.log" \
+      "-X DELETE repos/mlhamel/factory/issues/664/labels/${l}" \
+      "closed strips ${l} — the just-set label goes out with the actives"
+  done
+  local n
+  n="$(grep -c -- '-X DELETE' "${CASE_HOME}/stub.log")"
+  if [ "${n}" -eq 4 ]; then
+    :
+  else
+    echo "  FAIL: expected the 4 non-kept labels removed, got ${n} DELETEs" >&2
+    CASE_FAILED=1
+  fi
+  check_not_contains "${CASE_HOME}/stub.log" "-f labels[]=" \
+    "removals only: agent-done is not minted on a closed object"
+  finish_case
+}
+
+# Labeled agent-done on a closed object: the label just set is the one the
+# closed rule keeps, so only the four others go; removals only, nothing added.
+case_label_state_closed_labeled_agent_done() {
+  new_case
+  stub_gh_label_state
+  run_enforce out.log err.log labeled agent-done 664 closed
+  local rc=$?
+  check_rc 0 "${rc}" "labeled agent-done on a closed object exits 0"
+  local l
+  for l in needs-triage agent-ready agent-working needs-human; do
+    check_contains "${CASE_HOME}/stub.log" \
+      "-X DELETE repos/mlhamel/factory/issues/664/labels/${l}" \
+      "closed strips ${l}"
+  done
+  check_not_contains "${CASE_HOME}/stub.log" "labels/agent-done" \
+    "the label just set survives: agent-done stays as provenance"
+  check_not_contains "${CASE_HOME}/stub.log" "-f labels[]=" \
+    "removals only: closed adds nothing"
+  local n
+  n="$(grep -c -- '-X DELETE' "${CASE_HOME}/stub.log")"
+  if [ "${n}" -eq 4 ]; then
+    :
+  else
+    echo "  FAIL: expected exactly 4 DELETEs, got ${n}" >&2
+    CASE_FAILED=1
+  fi
+  finish_case
+}
+
+case_label_state_closed_labeled_needs_human() {
+  new_case
+  stub_gh_label_state
+  run_enforce out.log err.log labeled needs-human 664 closed
+  local rc=$?
+  check_rc 0 "${rc}" "a labeled needs-human on a closed object exits 0"
+  local l
+  for l in needs-triage agent-ready agent-working needs-human; do
+    check_contains "${CASE_HOME}/stub.log" "labels/${l}" \
+      "closed strips ${l}"
+  done
+  check_not_contains "${CASE_HOME}/stub.log" "labels/agent-done" \
+    "agent-done stays as provenance, never removed"
+  check_not_contains "${CASE_HOME}/stub.log" "-f labels[]=" \
+    "closed adds nothing"
+  finish_case
+}
+
+# Reflection-on-#764 rows: the two actives the cases above do not cover.
+# Same removals-only code path, but the closed×labeled table rows stay
+# fully under test — every active state label lands in the override.
+case_label_state_closed_labeled_agent_ready() {
+  new_case
+  stub_gh_label_state
+  run_enforce out.log err.log labeled agent-ready 664 closed
+  local rc=$?
+  check_rc 0 "${rc}" "labeled agent-ready on a closed object exits 0"
+  local l
+  for l in needs-triage agent-ready agent-working needs-human; do
+    check_contains "${CASE_HOME}/stub.log" \
+      "-X DELETE repos/mlhamel/factory/issues/664/labels/${l}" \
+      "closed strips ${l} — the just-set label goes out with the actives"
+  done
+  local n
+  n="$(grep -c -- '-X DELETE' "${CASE_HOME}/stub.log")"
+  if [ "${n}" -eq 4 ]; then
+    :
+  else
+    echo "  FAIL: expected the 4 non-kept labels removed, got ${n} DELETEs" >&2
+    CASE_FAILED=1
+  fi
+  check_not_contains "${CASE_HOME}/stub.log" "-f labels[]=" \
+    "removals only: agent-done is not minted on a closed object"
+  finish_case
+}
+
+case_label_state_closed_labeled_needs_triage() {
+  new_case
+  stub_gh_label_state
+  run_enforce out.log err.log labeled needs-triage 664 closed
+  local rc=$?
+  check_rc 0 "${rc}" "labeled needs-triage on a closed object exits 0"
+  local l
+  for l in needs-triage agent-ready agent-working needs-human; do
+    check_contains "${CASE_HOME}/stub.log" \
+      "-X DELETE repos/mlhamel/factory/issues/664/labels/${l}" \
+      "closed strips ${l} — needs-triage is an active like the others"
+  done
+  local n
+  n="$(grep -c -- '-X DELETE' "${CASE_HOME}/stub.log")"
+  if [ "${n}" -eq 4 ]; then
+    :
+  else
+    echo "  FAIL: expected the 4 non-kept labels removed, got ${n} DELETEs" >&2
+    CASE_FAILED=1
+  fi
+  check_not_contains "${CASE_HOME}/stub.log" "-f labels[]=" \
+    "removals only: agent-done is not minted on a closed object"
+  finish_case
+}
+
+# LS_STATE itself: garbage is a usage error, and the explicit open value
+# keeps the live rules — the open-object rows do not change with #764.
+case_label_state_state_input() {
+  new_case
+  stub_gh_label_state
+  run_enforce out.log err.log labeled agent-working 664 nonsense
+  local rc=$?
+  check_rc 2 "${rc}" "an unknown state is a usage error"
+  check_contains "${CASE_HOME}/err.log" \
+    "LS_STATE must be open or closed, got 'nonsense'" \
+    "the error names the bad input"
+  check_empty "${CASE_HOME}/stub.log" "nothing is removed on a bad input"
+  run_enforce out2.log err2.log labeled needs-human 664 open
+  rc=$?
+  check_rc 0 "${rc}" "an explicit open state runs the live rules"
+  check_not_contains "${CASE_HOME}/stub.log" "labels/agent-working" \
+    "decision 1 survives on an open object: agent-working stays"
+  check_contains "${CASE_HOME}/stub.log" "labels/agent-done" \
+    "the open rules remove agent-done beside the others"
+  finish_case
+}
+
 case_label_state_reopened_needs_triage() {
   new_case
   stub_gh_label_state
@@ -7753,6 +7949,54 @@ case_label_state_reopened_needs_triage() {
     check_contains "${CASE_HOME}/stub.log" \
       "-X DELETE repos/mlhamel/factory/issues/664/labels/${l}" \
       "reopened removes ${l}"
+  done
+  local n
+  n="$(grep -c -- '-X DELETE' "${CASE_HOME}/stub.log")"
+  if [ "${n}" -eq 4 ]; then
+    :
+  else
+    echo "  FAIL: reopen evicts the other four state labels, got ${n} DELETEs" >&2
+    CASE_FAILED=1
+  fi
+  check_contains "${CASE_HOME}/stub.log" "-f labels[]=needs-triage" \
+    "decision 2: reopen sets needs-triage"
+  check_contains "${CASE_HOME}/out.log" "set needs-triage" \
+    "the add is reported"
+  finish_case
+}
+
+# Reflection-on-#764 rows: the `closed`/`reopened` actions keep their own
+# rules with a SET LS_STATE too — the state is validated up front, but
+# only the `labeled` branch consults it, so a set value changes nothing.
+case_label_state_closed_action_state_set() {
+  new_case
+  stub_gh_label_state
+  run_enforce out.log err.log closed "" 664 closed
+  local rc=$?
+  check_rc 0 "${rc}" "closed with LS_STATE=closed runs the closed rule"
+  local l
+  for l in needs-triage agent-ready agent-working needs-human; do
+    check_contains "${CASE_HOME}/stub.log" "labels/${l}" \
+      "closed strips ${l} with the state set too"
+  done
+  check_not_contains "${CASE_HOME}/stub.log" "labels/agent-done" \
+    "agent-done stays as provenance"
+  check_not_contains "${CASE_HOME}/stub.log" "-f labels[]=" \
+    "closed adds nothing"
+  finish_case
+}
+
+case_label_state_reopened_state_set() {
+  new_case
+  stub_gh_label_state
+  run_enforce out.log err.log reopened "" 664 open
+  local rc=$?
+  check_rc 0 "${rc}" "reopened with LS_STATE=open exits 0"
+  local l
+  for l in agent-ready agent-working agent-done needs-human; do
+    check_contains "${CASE_HOME}/stub.log" \
+      "-X DELETE repos/mlhamel/factory/issues/664/labels/${l}" \
+      "reopened removes ${l} with the state set too"
   done
   local n
   n="$(grep -c -- '-X DELETE' "${CASE_HOME}/stub.log")"
@@ -7819,6 +8063,14 @@ run_case "label-state-labeled-non-state" case_label_state_labeled_non_state
 run_case "label-state-removal-404" case_label_state_removal_404_idempotent
 run_case "label-state-removal-api-fail" case_label_state_removal_api_fail
 run_case "label-state-closed-keeps-done" case_label_state_closed_keeps_done
+run_case "label-state-closed-labeled-active" case_label_state_closed_labeled_active
+run_case "label-state-closed-labeled-agent-done" case_label_state_closed_labeled_agent_done
+run_case "label-state-closed-labeled-needs-human" case_label_state_closed_labeled_needs_human
+run_case "label-state-closed-labeled-agent-ready" case_label_state_closed_labeled_agent_ready
+run_case "label-state-closed-labeled-needs-triage" case_label_state_closed_labeled_needs_triage
+run_case "label-state-state-input" case_label_state_state_input
+run_case "label-state-closed-action-state-set" case_label_state_closed_action_state_set
+run_case "label-state-reopened-state-set" case_label_state_reopened_state_set
 run_case "label-state-reopened" case_label_state_reopened_needs_triage
 run_case "label-state-reopen-422" case_label_state_reopen_add_conflict
 run_case "label-state-noop-and-bad-input" case_label_state_noop_and_bad_input

@@ -23,8 +23,13 @@ Labels are the queue's state. No other tracker: no TODOs.md entry per
 task, no side list. The PR body says `Closes #N`, so the issue closes
 at merge. GitHub evaluates closing references only at merge time, so
 any later PR body edit must read the current body first and re-inject
-the closing line verbatim. Rewriting the body without it (for
-instance to refresh a summary) leaves the issue open after the merge
+the closing line verbatim. Repairs go through the REST PATCH —
+`gh api -X PATCH repos/<owner>/<repo>/pulls/<n> --input payload.json`
+around a staged body — never `gh pr edit`, which on this box's gh
+(2.46) queries the retired projects-classic GraphQL field on every
+edit and fails before mutating (#750). Rewriting the body without the
+closing line (for instance to refresh a summary) leaves the issue open
+after the merge
 and needs a manual close (seen with #137/#101). The lifecycle is
 `agent-ready` → `agent-working` →
 `agent-done` → merge closes the issue. When the agent opens the PR it
@@ -465,4 +470,14 @@ repo or checkout without `cd` or env exports.
 The template and the labels copy over as-is: add
 `.github/ISSUE_TEMPLATE/agent-task.md` and the four queue labels to
 any repo the App is installed on. The queue is per repo — the work
-stays where the code lives.
+stays where the code lives. Images follow the same split: factory CI
+publishes only the shared base, `ghcr.io/mlhamel/factory-base`
+(tagged by the opencode pin, public), and `make docker-build`
+remains factory's dev fallback. A repo that names a session image
+under `factory.toml`'s `image` key owns that image — the Dockerfile
+lives, and CI publishes, in the naming repo's GHCR namespace, on top
+of `FROM ghcr.io/mlhamel/factory-base:<pin>`. When factory's base
+republishes, the consumer repo's Renovate bumps the base reference,
+its CI republishes the session image, and its `image` key is bumped
+to match — tag for convenience, digest for reproducibility. The
+recipe lives in `docs/queue-drainer.md`, "The session-image model".

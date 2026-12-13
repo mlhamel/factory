@@ -202,10 +202,97 @@ endif
 build: ## compile the factory binary to build/factory (CGO_ENABLED=0)
 	CGO_ENABLED=0 go build -trimpath -o build/factory ./cmd/factory
 
-install: build ## install the factory binary to ~/.local/bin/factory (then `factory install` ships the timer)
+# Per-repo queue-unit re-render on upgrade (#728 — the #718 heal): a
+# plain binary replace left the installed units running the old CLI
+# spell (`factory queue spawn`) and every drain pass died with usage
+# text, status=2/INVALIDARGUMENT. After the replace, install re-renders
+# each seeded instance's units with the new binary — drain and rollup,
+# plus the respond unit that #727 taught `factory install` to refresh.
+# Enumeration mirrors the Go side (stateQueueBase and the statsSources
+# scan, internal/queue/stats.go): the state root's top-level
+# directories are the seeded slugs — the wildcard skips dot entries,
+# and a stray file folds into the loop's -d filter. Each instance's
+# EnvironmentFile (~/.config/systemd/user/opencode-queue@<slug>.env)
+# carries QUEUE_REPO/QUEUE_REPO_DIR and the recorded QUEUE_* knobs,
+# which round-trip through the re-install: comment lines and the #726
+# binary stamp are skipped from the export (the new install re-stamps,
+# writeEnvFile), and writeEnvFile regenerates the file wholesale — a
+# foreign KEY= line never reaches the re-install and drops with the
+# rewrite, exactly what a hand-run factory install does today.
+# QUEUE_SANDBOX gets one extra touch because writeEnvFile represents
+# the #699 host opt-out as ABSENCE (the set-but-empty value drops
+# from the file): an env file without the
+# key re-installs with an explicit empty export, so the new install
+# re-drops the key instead of adopting the #699 gvisor default (and
+# skips the docker daemon preflight gvisor would demand), while a
+# recorded gvisor/docker value re-renders as-is (sandboxInstallPreflight
+# gates gvisor, unknown values die in sandboxValidate). A slug the
+# EnvironmentFile cannot evidence (no file, no QUEUE_REPO_DIR, checkout
+# gone) or a per-repo install failure is a queue: note, never a failed
+# make — the fresh-machine case stays the exact no-op it is today.
+QUEUE_SEEDED = $(wildcard $(HOME)/.local/share/factory/queue/*)
+
+install: build ## install the factory binary to ~/.local/bin/factory, then re-render each seeded repo's queue units
 	@mkdir -p "$(HOME)/.local/bin"
 	install -m 0755 build/factory "$(HOME)/.local/bin/factory"
 	-build/factory respond restart
+	@factory="$(HOME)/.local/bin/factory"; \
+	seeds=0; ok=0; bad=0; skipped=0; slugs=""; \
+	for dir in $(QUEUE_SEEDED); do \
+	  [ -d "$$dir" ] || continue; \
+	  slug="$$(basename "$$dir")"; \
+	  seeds=$$((seeds+1)); \
+	  envfile="$(HOME)/.config/systemd/user/opencode-queue@$${slug}.env"; \
+	  if [ ! -r "$$envfile" ]; then \
+	    skipped=$$((skipped+1)); \
+	    echo "queue: $$slug: no EnvironmentFile (units never installed?); skipping re-render" >&2; \
+	    continue; \
+	  fi; \
+	  if ( \
+	    saw_sandbox=0; \
+	    while IFS= read -r line; do \
+	      case "$$line" in \
+	        ''|'#'*|FACTORY_BIN_STAMP=*) ;; \
+	        QUEUE_SANDBOX=*) export "$$line"; saw_sandbox=1;; \
+	        QUEUE_*=*) export "$$line";; \
+	      esac; \
+	    done < "$$envfile"; \
+	    [ "$$saw_sandbox" -eq 1 ] || export QUEUE_SANDBOX=; \
+	    if [ -z "$${QUEUE_REPO_DIR:-}" ]; then \
+	      echo "queue: $$slug: EnvironmentFile records no QUEUE_REPO_DIR; skipping re-render" >&2; \
+	      exit 2; \
+	    fi; \
+	    if [ ! -d "$$QUEUE_REPO_DIR" ]; then \
+	      echo "queue: $$slug: recorded checkout $$QUEUE_REPO_DIR is gone; skipping re-render" >&2; \
+	      exit 2; \
+	    fi; \
+	    exec "$$factory" install \
+	  ); then \
+	    ok=$$((ok+1)); slugs="$${slugs:+$$slugs }$${slug}"; \
+	  else \
+	    re_status=$$?; \
+	    if [ "$$re_status" -eq 2 ]; then \
+	      skipped=$$((skipped+1)); \
+	    else \
+	      bad=$$((bad+1)); \
+	      echo "queue: $$slug: re-render failed — run factory install in the repo checkout for the full error" >&2; \
+	    fi; \
+	  fi; \
+	done; \
+	if [ "$$seeds" -eq 0 ]; then \
+	  echo "make install: no seeded repos — nothing to re-render (factory install seeds the first one); verify the install with: factory status"; \
+	elif [ "$$ok" -eq 0 ]; then \
+	  echo "make install: no seeded repo re-rendered — see the queue: warnings above (hand-run: factory install in each checkout), then check: factory status"; \
+	else \
+	  printf 'make install: re-rendered the drain, rollup and respond units of %s seeded repo(s): %s\n' "$$ok" "$$slugs"; \
+	  printf 'make install: upgrade note — units re-rendered for the new binary; verify the drainer with: factory status\n'; \
+	  if [ "$$bad" -gt 0 ]; then \
+	    printf 'make install: %s of %s seeded repo(s) failed to re-render — see the queue: warnings above\n' "$$bad" "$$seeds"; \
+	  fi; \
+	  if [ "$$skipped" -gt 0 ]; then \
+	    printf 'make install: %s of %s seeded repo(s) skipped re-render — see the queue: lines above\n' "$$skipped" "$$seeds"; \
+	  fi; \
+	fi
 
 clean: ## remove the build/ artifacts
 	rm -rf build

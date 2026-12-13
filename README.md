@@ -187,7 +187,7 @@ make install  # installs it to ~/.local/bin/factory
 ### Seed any repo: `factory setup`
 
 Run it inside the target repo, with a `gh` authenticated against that
-repo. It writes no per-repo glue; one idempotent pass — every step
+repo. It writes no per-repo scripts; one idempotent pass — every step
 reports `created` / `already present` / `skipped`:
 
 1. creates the five queue labels (`agent-ready`, `agent-working`,
@@ -206,7 +206,14 @@ reports `created` / `already present` / `skipped`:
    themselves, `factory setup` never pushes (GitHub App tokens cannot
    write workflow files); a locally modified or untracked file is
    reported and left untouched, never clobbered
-5. wires the drainer systemd user units — a timer dispatches one drain
+5. scaffolds the per-repo config `factory.toml` — only when the file
+   is absent, with every documented key commented out — the numeric
+   knobs at their built-in defaults, the rest illustrative examples
+   (precedence: built-in defaults < file < `QUEUE_*` env vars), so the
+   scaffold alone changes nothing until a knob is uncommented; a
+   `factory.toml` that already exists — hand-written or locally
+   modified — is left byte-for-byte untouched, never rewritten
+6. wires the drainer systemd user units — a timer dispatches one drain
    pass every 5 minutes by default (`timer_interval` in `factory.toml`
    sets the cadence at install time — re-run `factory install`
    to apply; each pass its own systemd-run transient, so overlapping
@@ -216,6 +223,38 @@ reports `created` / `already present` / `skipped`:
 Flags: `--tooling-repo owner/repo` replaces `mlhamel/factory` in the
 boundary text (for vendored factory checkouts); `--no-install` as
 above. A failed run recovers by re-running the same command.
+
+#### The closing report and exit codes
+
+The pass closes with a consolidated report (`#746`): one line per step
+— the credential preflights, the five artifact steps, the push check,
+the config, the drainer units, the sandbox preflight — each with its
+state on the report lines (`✓` verified, `created`, `present`,
+`skipped`, `absent`, `action required` prefixed by the exact fix), and
+an explicit remaining-manual-actions list. When a human has nothing
+left to do the report reads `queue: remaining manual actions: none`
+and `queue: setup ready`; otherwise every open item is named with its
+fix — adding a missing App key, installing the GitHub App, pushing the
+label-state files, enabling the drainer units — under
+`queue: setup action required (N)`. Setup prints what it needs; it
+never commits, pushes, or installs the GitHub App itself.
+
+Exit codes: `0` — everything is ready; `2` — the pass completed, but
+at least one manual action remains (the report on stdout is the
+product, the stderr hint stays empty); `1` — hard errors only (unknown
+arguments, a step failing mid-pass).
+
+#### Readiness probe: `factory setup --check`
+
+`--check` runs every step's verification with zero writes — no file,
+label, or unit is touched — and prints the same report, its rows
+phrasing what a full setup would create. Its exit code turns the
+report into the automation-facing readiness probe: `0` ready, `2`
+action required, `1` hard error. `--check` and `--no-install` are
+mutually exclusive — a verification pass has no install step to skip.
+Even the sandbox image probe stays read-only: an image missing from the
+docker store is reported as what a full setup would do — docker-pull it
+host-side before claiming (#723) — never pulled during the check.
 
 ### File and drain agent tasks
 

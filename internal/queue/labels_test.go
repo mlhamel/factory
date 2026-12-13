@@ -217,3 +217,66 @@ func TestBlockIssueKeepsExactCombinedEdit(t *testing.T) {
 		t.Fatalf("gh log missing %q:\n%s", want, gh)
 	}
 }
+
+// #721 spam crux: a pre-claim block on a parked issue must strip
+// agent-ready too — firstReadyIssue picks open agent-ready issues, so a
+// blocked-but-still-ready issue re-picks and re-blocks every drain pass.
+func TestBlockIssueStripsAgentReadyOffAParkedIssue(t *testing.T) {
+	e, data := relabelEnv(t)
+	seedLabels(t, data, "42", "agent-ready", "agent-working")
+
+	if err := blockIssue(e, "mlhamel/factory", "42", "ci failed", ""); err != nil {
+		t.Fatal(err)
+	}
+	gh, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "gh issue edit 42 --repo mlhamel/factory --remove-label agent-working --remove-label agent-ready --add-label needs-human"
+	if !containsWholeLine(gh, want) {
+		t.Fatalf("gh log missing %q:\n%s", want, gh)
+	}
+}
+
+// #721: a parked block re-fires every drain pass with the same reason —
+// the comment dedupes on the first line, so the note (a stamp-varying
+// snapshot path) must not defeat the match. The relabel still runs.
+func TestBlockIssueSkipsCommentForARepeatedReason(t *testing.T) {
+	e, data := relabelEnv(t)
+	writeStubData(t, data, "comments-42", `{"comments":[{"body":"Queue drainer: blocked — ci failed\n\nqueue: WIP snapshot 20261212-010203"}]}`)
+
+	if err := blockIssue(e, "mlhamel/factory", "42", "ci failed", "queue: WIP snapshot 20261214-085412"); err != nil {
+		t.Fatal(err)
+	}
+	gh, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(gh, "gh issue comment 42") {
+		t.Fatalf("a repeated block reason must not re-comment:\n%s", gh)
+	}
+	if strings.Contains(gh, "--remove-label") {
+		t.Fatalf("the degradation emitted a removal:\n%s", gh)
+	}
+	if !containsWholeLine(gh, "gh issue edit 42 --repo mlhamel/factory --add-label needs-human") {
+		t.Fatalf("the relabel still runs on a deduped comment:\n%s", gh)
+	}
+}
+
+// The dedupe is per reason, not per issue: a genuinely new block lands
+// a fresh comment the human can see.
+func TestBlockIssueCommentsADifferentReason(t *testing.T) {
+	e, data := relabelEnv(t)
+	writeStubData(t, data, "comments-42", `{"comments":[{"body":"Queue drainer: blocked — empty body"}]}`)
+
+	if err := blockIssue(e, "mlhamel/factory", "42", "worktree setup failed", ""); err != nil {
+		t.Fatal(err)
+	}
+	gh, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(gh, "gh issue comment 42") || !strings.Contains(gh, "worktree setup failed") {
+		t.Fatalf("a block with a new reason must still comment, gh log:\n%s", gh)
+	}
+}
