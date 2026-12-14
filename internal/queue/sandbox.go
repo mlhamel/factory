@@ -111,7 +111,8 @@ func envFileKnobValues(path string, keys []string) map[string]string {
 }
 
 // sandboxReport accumulates the check lines: one ok line per passing
-// check, one FAIL line plus one indented fix per failing one.
+// check, one FAIL line plus one indented fix per failing one, and warn
+// lines for loud, non-gating posture notes.
 type sandboxReport struct {
 	lines []string
 	ran   int
@@ -138,6 +139,16 @@ func (r *sandboxReport) fail(name, detail, fix string) {
 		}
 		r.lines = append(r.lines, "      fix: "+strings.TrimSpace(line))
 	}
+}
+
+// warn records a check that ran, failed nothing, and must still be
+// loud: the drain proceeds (the summary and the die key on fails only)
+// but the posture the line names must not be read as verified. It
+// counts as a ran check so the "n of m checks failed" denominator
+// stays honest.
+func (r *sandboxReport) warn(s string) {
+	r.ran++
+	r.lines = append(r.lines, "warn: "+s)
 }
 
 func (r *sandboxReport) String() string {
@@ -259,12 +270,14 @@ func sandboxCheck(e *Env, live, pullMissing bool) (string, error) {
 		sandboxCheckImages(e, k, scriptPath, dockerOK, ctx, r, pullMissing)
 	}
 
-	if knobErr := sandboxValidate(k.sandbox); knobErr != nil {
+	knobErr := sandboxValidate(k.sandbox)
+	switch {
+	case knobErr != nil:
 		r.fail("QUEUE_SANDBOX knob value", strings.TrimPrefix(knobErr.Error(), "queue: "),
 			"set QUEUE_SANDBOX to empty, docker or gvisor in the environment or "+instanceEnvName(e))
-	} else if k.sandbox == "" {
+	case k.sandbox == "":
 		r.ok("QUEUE_SANDBOX knob value (empty — sessions run on the host; set docker or gvisor to sandbox them)")
-	} else {
+	default:
 		r.ok("QUEUE_SANDBOX knob value: " + k.sandbox)
 	}
 
@@ -281,6 +294,11 @@ func sandboxCheck(e *Env, live, pullMissing bool) (string, error) {
 	if k.sandbox != "" {
 		sandboxCheckRuntime(effectiveRuntime, runtimes, dockerOK, r)
 	}
+
+	// #805 — on a WSL2 host the posture must be loud: docker sandbox is
+	// the supported route, gvisor is stated only once its proof landed,
+	// and an unset knob is a host-mode warning, never a silent downgrade.
+	sandboxPostureWSL2(k, effectiveRuntime, knobErr, dockerOK, live, r)
 
 	if p, err := exec.LookPath("python3"); err != nil {
 		r.fail("python3 on the host", "not on PATH",
@@ -420,6 +438,70 @@ func sandboxCheckRuntime(effectiveRuntime string, runtimes []string, dockerOK bo
 			fix = sandboxRunscFix
 		}
 		r.fail("runtime "+effectiveRuntime+" registered", detail, fix)
+	}
+}
+
+// wsl2SandboxMetaRead is the posture's WSL2-detection probe — the same
+// two /proc identity files the #803 setup preflight reads. It is a
+// package var so the tests inject the host's identity without /proc.
+var wsl2SandboxMetaRead = readWSL2Meta
+
+// sandboxWSL2Unproven is the loud line the posture prints while the
+// gVisor verdict under the WSL2 kernel is unproven: the posture it
+// states is docker sandbox, and gvisor appears only inside the proof
+// instruction, never as a state.
+const sandboxWSL2Unproven = "sandbox posture on WSL2: docker sandbox (QUEUE_SANDBOX=gvisor is unproven " +
+	"on this WSL2 kernel — state gvisor only after the proof lands: " +
+	"docker run --runtime=runsc --rm hello-world; prove it with sandbox check --live; docs/queue-docker.md#wsl2)"
+
+// sandboxPostureWSL2 is the #805 posture rule applied on a WSL2 host:
+// docker sandbox is the supported route (a plain Linux dockerd inside
+// the WSL2 VM takes a custom OCI runtime; Docker Desktop's managed
+// engine cannot, docs/windows-hyperv.md), gvisor is stated only after
+// its proof landed — docker run --runtime=runsc --rm hello-world, the
+// #805 manual command, run for the operator under the --live check —
+// and an unset knob is a loud host-mode warning. A native host prints
+// none of this and gains no report rows. Nothing here gates the drain
+// pass (warns count as ran-but-not-failed checks) except the proof
+// itself: a registered runsc that cannot run a container is a broken
+// sandbox, not a quieter posture.
+func sandboxPostureWSL2(k sandboxKnobs, effectiveRuntime string, knobErr error, dockerOK, live bool, r *sandboxReport) {
+	if knobErr != nil {
+		return // the invalid-knob row above already names the fix
+	}
+	osrel, version := wsl2SandboxMetaRead()
+	if !isWSL2Meta(osrel, version) {
+		return // native host: the Linux path reports the posture as before
+	}
+	switch {
+	case k.sandbox == "":
+		r.warn("sandbox posture on WSL2: host mode — no container isolation " +
+			"(sessions run straight on the WSL2 VM; set QUEUE_SANDBOX=docker — docs/queue-docker.md#wsl2)")
+	case !dockerOK:
+		return // the daemon FAIL above is the posture blocker
+	case k.sandbox == "docker":
+		r.ok("sandbox posture on WSL2: docker sandbox (supported route: docker-ce inside the distro — " +
+			"Docker Desktop's engine cannot host a custom OCI runtime; docs/queue-docker.md#wsl2)")
+	case !live || r.fails > 0:
+		// Unproven: a non-live pass cannot run the proof, and an earlier
+		// failure (typically runsc unregistered) makes the proof pointless —
+		// the unproven line keeps the posture stated while those fail rows
+		// carry their own fixes.
+		r.warn(sandboxWSL2Unproven)
+	default:
+		// The #805 proof, run for the operator: the exact manual command,
+		// judged only on the container running and exiting — the fence
+		// probe below is the separate egress question.
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		_, stderr, err := dockerRun(ctx, "run", "--runtime="+effectiveRuntime, "--rm", "hello-world")
+		if err != nil {
+			r.fail("sandbox posture on WSL2: gvisor proof", stderr,
+				"prove it by hand: docker run --runtime=runsc --rm hello-world (install steps: docs/windows-hyperv.md, section 6, or docker/gvisor.sh)\n"+
+					"until the proof passes, run sessions under docker: QUEUE_SANDBOX=docker (docs/queue-docker.md#wsl2)")
+			return
+		}
+		r.ok(fmt.Sprintf("sandbox posture on WSL2: gvisor (proven — the %s container hello-world ran and exited on this WSL2 kernel)", effectiveRuntime))
 	}
 }
 

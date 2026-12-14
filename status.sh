@@ -20,6 +20,11 @@ set -euo pipefail
 # SKIP_OPENCODE=1 / SKIP_DIRECTOR=1 / SKIP_CANVAS=1 mark a row as skipped,
 # mirroring sync.sh; SKIP_WEB=1 marks the web row as skipped, SKIP_GH_APP=1
 # the GitHub App row, SKIP_QUEUE=1 the queue drainer row.
+# On a WSL2 host the board gains a "queue sandbox" row (#805): what runs
+# the sessions — the docker route (supported), the gvisor knob (stated
+# unproven until its proof lands) or loud host mode — and nothing on a
+# native kernel. WSL_OSRELEASE / WSL_VERSION override the /proc files the
+# WSL detection reads (tests).
 # @help-end
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -306,6 +311,75 @@ check_queue() {
   fi
 }
 
+# WSL2 seam: the two /proc files a WSL kernel names itself in, same probe
+# internal/queue's posture uses. WSL_OSRELEASE / WSL_VERSION override the
+# paths so the shell suite can stage WSL identity on a native box.
+WSL_OSRELEASE="${WSL_OSRELEASE:-/proc/sys/kernel/osrelease}"
+WSL_VERSION="${WSL_VERSION:-/proc/version}"
+
+# check_queue_sandbox is the #805 posture row, WSL2 hosts only: say what
+# runs the sessions — the docker route (the supported route: docker-ce
+# inside the distro; Docker Desktop's managed engine cannot host a custom
+# OCI runtime), the gvisor knob (stated unproven until the proof lands:
+# `docker run --runtime=runsc --rm hello-world` under `sandbox check
+# --live` — a read-only board never runs containers), or loud host mode.
+# Native kernels gain no row, so non-WSL2 boards stay byte-identical.
+# The docker knob also probes the daemon: a configured sandbox the host
+# cannot serve is a down row, not a silent ok (the same stance
+# docker/gvisor.sh's board takes on drift). Knob resolution mirrors
+# resolveSandboxKnobs: a QUEUE_SANDBOX that trims non-empty wins in the
+# environment, else the first opencode-queue@*.env value, else empty.
+check_queue_sandbox() {
+  local osrel="" version=""
+  osrel="$(cat "${WSL_OSRELEASE}" 2>/dev/null || true)"
+  version="$(cat "${WSL_VERSION}" 2>/dev/null || true)"
+  # isWSL2Meta's match: microsoft|wsl, case-insensitive, across both reads.
+  if ! printf '%s\n%s' "${osrel}" "${version}" | grep -iqE 'microsoft|wsl'; then
+    return 0
+  fi
+  local knob="" env_file=""
+  # Endpoint trim only: resolveSandboxKnobs and the drain's env both use
+  # TrimSpace-style endpoint trimming, so value-internal whitespace
+  # ("dock er") stays an invalid knob here and on the drain — stripping
+  # it inside would print a docker row over a drain that dies.
+  knob="$(printf '%s' "${QUEUE_SANDBOX:-}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+  if [ -z "${knob}" ]; then
+    for env_file in "${HOME}"/.config/systemd/user/opencode-queue@*.env; do
+      [ -f "${env_file}" ] || continue
+      # sed, not grep: a file with no QUEUE_SANDBOX line keeps the pipeline
+      # at exit 0 under set -euo pipefail (grep's no-match exit would kill
+      # the whole board — the idiom check_queue_sandbox's own row extraction
+      # uses for the same reason). The line trim before the key match is
+      # the envFileKnobValues mirror (systemd-fed indented lines count,
+      # spacing around = included); the first value wins like its
+      # seen-map; the endpoint quote strip approximates the EnvironmentFile
+      # parse systemd feeds the drain pass. Second sed consumes the whole
+      # stream (1p, no head -n1) so a multi-QUEUE_SANDBOX file cannot
+      # SIGPIPE-kill the board under pipefail.
+      knob="$(sed -n 's/^[[:space:]]*QUEUE_SANDBOX[[:space:]]*=//p' "${env_file}" 2>/dev/null | sed -n '1p' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e "s/^\([\"']\)\(.*\)\1$/\2/")"
+      break
+    done
+  fi
+  case "${knob}" in
+    docker)
+      if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+        row ok "queue sandbox" "docker sandbox (supported route: docker-ce inside the distro — Docker Desktop's engine cannot host a custom OCI runtime; docs/queue-docker.md#wsl2)"
+      else
+        row err "queue sandbox" "QUEUE_SANDBOX=docker but the docker daemon is unreachable — sessions cannot start; start docker (docs/queue-docker.md#wsl2)"
+      fi
+      ;;
+    gvisor)
+      row warn "queue sandbox" "QUEUE_SANDBOX=gvisor — unproven on this WSL2 kernel until the proof lands (docker run --runtime=runsc --rm hello-world; prove with: sandbox check --live) — docs/queue-docker.md#wsl2"
+      ;;
+    "")
+      row warn "queue sandbox" "host mode — sessions run straight on the WSL2 VM; set QUEUE_SANDBOX=docker — docs/queue-docker.md#wsl2"
+      ;;
+    *)
+      row warn "queue sandbox" "QUEUE_SANDBOX=${knob} is not a supported knob value (empty, docker or gvisor) — set it in the environment or the opencode-queue@ instance env — docs/queue-docker.md#wsl2"
+      ;;
+  esac
+}
+
 check_opencode
 check_director
 check_canvas
@@ -313,6 +387,7 @@ check_ollama
 check_web
 check_github_app
 check_queue
+check_queue_sandbox
 
 summary="status: ${OK_COUNT} ok, ${WARN_COUNT} degraded, ${ERR_COUNT} down"
 if [ "${WARN_COUNT}" = "0" ] && [ "${ERR_COUNT}" = "0" ]; then

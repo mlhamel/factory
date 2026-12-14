@@ -313,7 +313,8 @@ the install default: a fresh `factory install` renders
 `QUEUE_SANDBOX=gvisor` when the knob is unset — docker and the
 set-but-empty host opt-out stay first-class — and the install
 preflights the daemon before writing anything ("Prereq: the daemon
-must know the runtime" below).
+must know the runtime" below). On a WSL2 host this mode stays
+**unproven** until its proof lands — see [WSL2](#wsl2).
 
 ### When to choose gVisor over Docker
 
@@ -435,6 +436,89 @@ table. The gvisor column carries functional status, not a placeholder:
 gVisor is tested and working (2026-12-11, #699). The overhead deltas
 themselves stay unmeasured on this host until that back-to-back run —
 nothing here invents numbers.
+
+## WSL2
+
+A Windows machine reaches factory's Linux bits through WSL2 (or the
+Hyper-V walkthrough). The session-runner contract is unchanged there —
+same runner script, same tokens, same fence — but #805 records three
+things this doc owed the route: which docker route a WSL2 host must
+use, what gVisor can claim there, and how the status surfaces say it.
+Nothing here is measured on a WSL2 machine yet; it is the written
+verdict, not a benchmark.
+
+### Route: docker-ce inside the distro, not Docker Desktop
+
+The supported route is the distro's own dockerd — docker-ce installed
+inside the WSL2 distro. The reasoning is `docs/windows-hyperv.md`'s,
+restated: Docker Desktop's engine lives in a VM Docker Desktop manages,
+and adding a custom OCI runtime such as `runsc` to it is not a
+supported path. That constraint binds a WSL2 host exactly like a
+Hyper-V VM: the sandbox ladder in this doc needs a daemon that accepts
+a `runtimes` block in `/etc/docker/daemon.json`, and only a dockerd you
+control does that. Docker Desktop's managed engine does not.
+
+Everything else on the runner contract is inherited unchanged: docker-ce
+inside the distro answers `docker info`, runs the pinned images, and
+hosts the default-deny egress fence like any bare-Linux daemon. The
+Hyper-V walkthrough applies as-is with the WSL2 distro in the VM's
+place — install docker-ce in the distro, register `runsc` at the
+version pinned in the gVisor section above per its manual steps (the
+root-level ones, `docs/windows-hyperv.md` section 6), restart the
+daemon. The dedicated WSL2 walkthrough (docs/wsl2.md, issue #807) owns
+the full host setup; this section is the route/verdict record, not a
+setup guide.
+
+### gVisor verdict on WSL2: unproven
+
+Every measured claim above — the overhead table, the fence probes, the
+runsc functionality that made gVisor the #699 install default — comes
+from bare-Linux hosts. The verdict for the Microsoft kernel is
+therefore **unproven**, and it is stated, not hidden: no factory host
+so far is a WSL2 machine. What the route above buys is expectation —
+the distro's dockerd takes a custom OCI runtime, so gVisor there is
+expected to work — and expectation is not the verdict. #699's install
+default still renders `QUEUE_SANDBOX=gvisor`, so a fresh WSL2 install
+lands exactly where an operator can see it: the loud unproven posture
+below, until the proof lands. State `gvisor` on a WSL2 host only after
+the proof passes.
+
+Manual proof, run on the WSL2 host — the same command the live check
+runs for the operator:
+
+```bash
+docker run --runtime=runsc --rm hello-world
+sandbox check --live
+```
+
+`hello-world` boots under `runsc` and exits cleanly; `sandbox check
+--live` reports the posture "proven — the … container hello-world ran
+and exited on this WSL2 kernel". Before that, nothing claims gVisor.
+
+### Posture: loud, never a silent downgrade
+
+`sandbox check` and `./status.sh` both state the posture on a WSL2 host
+(detected the same way the #803 setup preflight detects it: microsoft
+or wsl in the kernel identity). On a native host both are byte-silent —
+no row, no new wording. Knob resolution mirrors `resolveSandboxKnobs`
+in both surfaces: the environment wins when it trims non-empty, else
+the first `opencode-queue@*.env` value backfills it, else the knob is
+empty.
+
+| knob | posture | where it is loud |
+| --- | --- | --- |
+| `docker`, daemon answers | ok — docker sandbox, the supported route ("docker-ce inside the distro — Docker Desktop's engine cannot host a custom OCI runtime") | `sandbox check` ok row; `./status.sh` ✅ |
+| `docker`, daemon unreachable | not a sandbox — the daemon FAIL row (`sandbox check`) / ❌ down row ("QUEUE_SANDBOX=docker but the docker daemon is unreachable"; the read-only board has no other daemon probe, so it probes itself) | never a silent ok |
+| `gvisor`, proof not landed | warn — "QUEUE_SANDBOX=gvisor (is) unproven on this WSL2 kernel … docker run --runtime=runsc --rm hello-world; prove it with sandbox check --live" | ⚠️ degraded row on `./status.sh` |
+| `gvisor`, proof passed | ok — "gvisor (proven — the \<runtime\> container hello-world ran and exited on this WSL2 kernel)" | only `sandbox check --live` can run the proof; the read-only board keeps stating unproven |
+| unset or empty (nothing to backfill) | warn — host mode ("sessions run straight on the WSL2 VM; set QUEUE_SANDBOX=docker") | ⚠️ degraded row on `./status.sh` |
+| any other value | the invalid-knob row already names the supported values | ⚠️ degraded row on `./status.sh` |
+
+The posture never gates the drain pass — warns count as checks ran —
+with one deliberate exception: under `sandbox check --live` a
+registered `runsc` that cannot boot the proof container is a FAIL, not
+a quieter posture. A broken sandbox must be loud; silence is the one
+forbidden answer.
 
 ## microVM (Firecracker) evaluation — verdict: not yet (issue #598)
 
