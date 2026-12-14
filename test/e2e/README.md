@@ -109,6 +109,41 @@ What the CI job covers beyond raw `run.sh`:
   the wrapper's mint path is the same `openssl` + `curl` fallback any
   VM uses.
 
+## The CI drain run (nightly, #773)
+
+`.github/workflows/e2e-drain.yml` runs `test/e2e/drain.sh` — the full
+drain leg — on `ubuntu-latest` against the disposable repo. Triggers:
+a nightly cron and `workflow_dispatch` only, never `push` or
+`pull_request` (the leg files a real `agent-ready` issue and leaves a
+real PR open behind it); the `e2e-drain` concurrency group serializes
+runs, same as the setup run above. Secrets: the two test-App secrets
+plus `FACTORY_E2E_OLLAMA_API_KEY`, the opencode/ollama key the
+session's `:cloud` model needs — still no production credential.
+
+The leg, in order (the exact steps are the script's):
+
+- the credential gate, git hygiene and `reset.sh` — the same baseline
+  guarantee the setup legs ride;
+- one test-App installation token, one minimal `agent-ready` issue
+  filed in `mlhamel/factory-e2e`, and a disposable clone scaffolded
+  with the session-run scripts, the egress fence files and the pinned
+  `opencode/opencode.json` — which carries no apiKey;
+- the model gateway: the job installs ollama, stops the auto-started
+  systemd service, then serves it on `0.0.0.0:11434` (the address a
+  fenced container reaches as `host.docker.internal`) with the cloud
+  key in the daemon env, and registers the `:cloud` model the session
+  config names before the drain starts;
+- the drain: `factory run` claims the issue and the session runs in a
+  gVisor sandbox on the pulled GHCR base image (retagged to the
+  local-only tag the sandbox preflight hard-checks) with stall
+  detection (#760);
+- the assert: the open PR body contains `Closes #<that issue number>`
+  and touches `e2e-ok.txt`; the issue is closed if the session left it
+  open and an orphaned `agent-working` label is removed. The PR is
+  deliberately left open, and each run asserts against the PR
+  referencing its own issue number, so previous drains' PRs cannot
+  false-positive the match.
+
 ## Credentials — the FACTORY_E2E_* interface
 
 These names exist **only** for the e2e test App. Never point them at
@@ -191,7 +226,9 @@ mlhamel/factory#776, per this repo's no-Go-side-changes-here rule.
 
 ## Out of scope
 
-A nightly drain (#773) and parameterizing the repo name — deliberately
-fixed to keep the guard paranoid. The CI wiring itself lives in
+Parameterizing the repo name — deliberately fixed to keep the guard
+paranoid (the nightly drain is out of that fix's scope no longer: it
+shipped as `test/e2e/drain.sh` + `.github/workflows/e2e-drain.yml`,
+"The CI drain run" above). The CI wiring itself lives in
 `.github/workflows/e2e-setup.yml` (#772, "The CI run" above); this file
 is its docs, not its implementation.
