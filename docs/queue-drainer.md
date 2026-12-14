@@ -1453,6 +1453,8 @@ editing the data file. The per-host rationale lives in
 - `proxy.golang.org`, `sum.golang.org` — Go modules and checksums;
 - `crates.io`, `index.crates.io`, `static.crates.io` — Rust crates
   registry (index, download CDN, static assets);
+- `registry.npmjs.org` — npm packages: the documented
+  `npx -y prettier@3.1.0 --check` prose gate (#785);
 - `models.opencode.ai` — the opencode client's model catalog
   (periodic `experimental/v2.0/api.json` sync); off the list that
   sync logs DENY bursts into the session log (27 observed in a 1 h
