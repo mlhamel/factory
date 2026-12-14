@@ -78,8 +78,8 @@ e2e_info "reset: deleted $deleted non-default label(s)"
 
 # ---- 4. seeded files: DELETE via the Contents API, tolerate already-gone
 # GETs the blob sha first; 404 means the file is already absent and is
-# not an error. The DELETE carries the sha and the branch — never a
-# force-push of anything.
+# not an error. The DELETE carries the required commit message plus the
+# sha and the branch — never a force-push of anything.
 # shellcheck disable=SC2086  # deliberate word split over the seeded-file list
 for rel in $FACTORY_E2E_SEEDED_FILES; do
   sha=""
@@ -92,7 +92,9 @@ for rel in $FACTORY_E2E_SEEDED_FILES; do
     esac
   fi
   [ -n "$sha" ] || { e2e_info "reset: $rel already absent from $branch"; continue; }
-  e2e_gh api -X DELETE "repos/$FACTORY_E2E_REPO/contents/$rel" -f sha="$sha" -f branch="$branch"
+  e2e_gh api -X DELETE "repos/$FACTORY_E2E_REPO/contents/$rel" \
+    -f message="factory-e2e reset: delete seeded file $rel" \
+    -f sha="$sha" -f branch="$branch"
   e2e_info "reset: deleted $rel from $branch"
 done
 
