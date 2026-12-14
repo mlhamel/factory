@@ -149,15 +149,15 @@ The leg, in order (the exact steps are the script's):
 These names exist **only** for the e2e test App. Never point them at
 the production App, and never set them in CI for the production repo.
 
-| variable                          | meaning                                                                                                                                |
-| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `FACTORY_E2E_APP_ID`              | numeric App id of the **test** App (required)                                                                                          |
-| `FACTORY_E2E_APP_PRIVATE_KEY`     | the test App's private key as PEM **text** (used only when `FACTORY_E2E_APP_KEY_FILE` is unset — the file path wins when both are set) |
-| `FACTORY_E2E_APP_KEY_FILE`        | path to the key file instead (mode 600 expected)                                                                                       |
-| `FACTORY_E2E_APP_INSTALLATION_ID` | optional: pin the installation instead of looking it up                                                                                |
-| `FACTORY_E2E_FACTORY_BIN`         | optional: use this factory binary instead of `make build`                                                                              |
-| `FACTORY_E2E_API`                 | optional: non-default GitHub API base (forwarded to `gh` too)                                                                          |
-| `FACTORY_E2E_RESET_OFFLINE=1`     | opt-in offline mode for the reset guard legs (what `offline.sh` sets)                                                                  |
+| variable                          | meaning                                                                                                                                                                             |
+| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `FACTORY_E2E_APP_ID`              | numeric App id of the **test** App (required)                                                                                                                                       |
+| `FACTORY_E2E_APP_PRIVATE_KEY`     | the test App's private key as PEM **text** (used only when `FACTORY_E2E_APP_KEY_FILE` is unset — the file path wins when both are set)                                              |
+| `FACTORY_E2E_APP_KEY_FILE`        | path to the key file instead (mode 600 expected)                                                                                                                                    |
+| `FACTORY_E2E_APP_INSTALLATION_ID` | optional: pin the installation instead of looking it up                                                                                                                             |
+| `FACTORY_E2E_FACTORY_BIN`         | optional: use this factory binary instead of `make build`                                                                                                                           |
+| `FACTORY_E2E_API`                 | optional: non-default GitHub API base (forwarded to `gh` too)                                                                                                                       |
+| `FACTORY_E2E_RESET_OFFLINE=1`     | opt-in offline mode for the reset guard legs (what `offline.sh` sets)                                                                                                               |
 | `FACTORY_E2E_TMP_ROOT`            | tests-only: scratch root for every e2e workdir (default `/tmp/opencode`); the harness `mkdir -p`s it first, so a virgin CI runner works — aim it at a missing dir to reproduce #790 |
 
 ### Scratch root #790
