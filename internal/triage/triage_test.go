@@ -34,6 +34,9 @@ else
   printf '%s\n' "${TRIAGE_STUB_DIGEST:-digest placeholder}" > "$work/digest.md"
 fi
 printf '%s' "${TRIAGE_STUB_ACTIONS:-}" > "$work/actions.jsonl"
+if [ -n "${TRIAGE_STUB_ISSUE:-}" ]; then
+  printf '%s\n' "${TRIAGE_STUB_EVAL:-verdict: ready to drain}" > "$work/$TRIAGE_STUB_ISSUE"
+fi
 exit "${STUB_OPENCODE_RC:-0}"`
 
 const appliedActions = `{"action":"label","issue":12,"label":"duplicate","body":"same root cause as #34"}
@@ -1111,5 +1114,172 @@ func TestTriageParseRefusesSecondPriority(t *testing.T) {
 			!strings.Contains(r.Detail, "one priority label per issue") {
 			t.Errorf("refusal detail:\n%s", r.Detail)
 		}
+	}
+}
+
+const oneIssueOpen = `{"number": 41, "title": "Sealed queue drain", "state": "OPEN", "createdAt": "2026-11-05T10:00:00Z", "updatedAt": "2026-12-01T10:00:00Z", "labels": [{"name": "agent-done"}], "body": "Drain the sealed queue."}`
+
+const oneIssueClosed = `{"number": 41, "title": "Sealed queue drain", "state": "CLOSED", "createdAt": "2026-11-05T10:00:00Z", "updatedAt": "2026-12-01T10:00:00Z", "labels": [{"name": "agent-done"}], "body": "Drain the sealed queue."}`
+
+const oneEvaluation = "## Sealed queue drain\n\n**medium** — small fetch-side change...\n\nverdict: stale draft — superseded later\n\n## Recommendation\n\n**ready to drain**\nverdict: ready to drain — P2"
+
+func ghStubLog(t *testing.T) string {
+	t.Helper()
+	path := os.Getenv("GH_STUB_LOG")
+	if _, err := os.Stat(path); err != nil {
+		return ""
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	return string(raw)
+}
+
+func TestTriageOnePostsEvaluationOnIssue(t *testing.T) {
+	e, data := triageEnv(t)
+	testgh.WriteStubData(t, data, "view-41", oneIssueOpen)
+	t.Setenv("TRIAGE_STUB_ISSUE", "issue-41.md")
+	t.Setenv("TRIAGE_STUB_EVAL", oneEvaluation)
+	evalPath := filepath.Join(triageWorkdir(e.RepoDir), "issue-41.md")
+
+	out, err := One(e, 41, nil)
+	if err != nil {
+		t.Fatalf("One: %v", err)
+	}
+	if !strings.Contains(out, "triage: evaluating #41") {
+		t.Errorf("out missing the per-issue preamble:\n%s", out)
+	}
+	if !strings.Contains(out, "triage: done — posted to #41 — verdict: ready to drain — P2") {
+		t.Errorf("out missing the verdict line:\n%s", out)
+	}
+	if strings.Contains(out, "stale draft — superseded later") {
+		t.Errorf("an earlier verdict line must not outrank the final one:\n%s", out)
+	}
+
+	prompt := envLog(t, "STUB_OPENCODE_LOG")
+	for _, want := range []string{
+		`"number": 41`, `"title": "Sealed queue drain"`, "Drain the sealed queue.",
+		"agent-done",
+		"importance tier", "## Scope", "## Flags", "## Recommendation",
+		"ready to drain", "needs-human", "split first", "close",
+		"Propose only", "no writes to GitHub at all",
+		"Judge the request, not the drainer", "Do not touch the checkout",
+		"mlhamel--factory triage #41",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("prompt missing %q", want)
+		}
+	}
+	if !strings.Contains(prompt, evalPath) {
+		t.Errorf("prompt must hand over the work file %q", evalPath)
+	}
+	if strings.Contains(prompt, "Ranked shortlist") {
+		t.Errorf("per-issue prompt must not carry the digest ranking rubric")
+	}
+	raw, err := os.ReadFile(evalPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", evalPath, err)
+	}
+	if !strings.HasSuffix(string(raw), "verdict: ready to drain — P2\n") {
+		t.Errorf("posted evaluation must end with the contract verdict line:\n%s", raw)
+	}
+
+	gh := ghStubLog(t)
+	if want := "gh issue view 41 --repo mlhamel/factory --json number,title,state,labels,createdAt,updatedAt,body"; !strings.Contains(gh, want) {
+		t.Errorf("gh log missing the issue view fetch:\n%s", gh)
+	}
+	if want := "gh issue comment 41 --repo mlhamel/factory --body-file " + evalPath; !strings.Contains(gh, want) {
+		t.Errorf("gh log missing the single evaluation comment:\n%s", gh)
+	}
+	for _, banned := range []string{"issue edit", "issue close"} {
+		if strings.Contains(gh, banned) {
+			t.Errorf("per-issue triage is propose-only — gh log must not carry %q:\n%s", banned, gh)
+		}
+	}
+}
+
+func TestTriageOneRefusesClosedIssue(t *testing.T) {
+	e, data := triageEnv(t)
+	testgh.WriteStubData(t, data, "view-41", oneIssueClosed)
+
+	out, err := One(e, 41, nil)
+	if err == nil {
+		t.Fatalf("want a refusal, got out:\n%s", out)
+	}
+	if !strings.Contains(err.Error(), "issue #41 is CLOSED — per-issue triage works on open issues only") {
+		t.Errorf("err:\n%v", err)
+	}
+	if gh := ghStubLog(t); strings.Contains(gh, "issue comment") {
+		t.Errorf("a closed issue must be refused before any comment:\n%s", gh)
+	}
+	if _, err := os.Stat(os.Getenv("STUB_OPENCODE_LOG")); !os.IsNotExist(err) {
+		t.Errorf("a closed issue must be refused with no session, log exists: %v", err)
+	}
+}
+
+func TestTriageOneRejectsUnknownArgs(t *testing.T) {
+	e, _ := triageEnv(t)
+
+	out, err := One(e, 41, []string{"--dry-run"})
+	if err == nil {
+		t.Fatalf("want error, got out:\n%s", out)
+	}
+	for _, want := range []string{`triage 41: unknown argument "--dry-run"`, "\nusage: "} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("err missing %q:\n%v", want, err)
+		}
+	}
+	if gh := ghStubLog(t); gh != "" {
+		t.Errorf("the argument check must run before any gh call:\n%s", gh)
+	}
+}
+
+func TestTriageOneMissingEvaluationFailsBeforeComment(t *testing.T) {
+	e, data := triageEnv(t)
+	testgh.WriteStubData(t, data, "view-41", oneIssueOpen)
+	// No TRIAGE_STUB_ISSUE — the session produces no evaluation — and a
+	// stale file from an earlier run that must not survive.
+	stale := filepath.Join(triageWorkdir(e.RepoDir), "issue-41.md")
+	if err := os.MkdirAll(filepath.Dir(stale), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stale, []byte("verdict: older run"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := One(e, 41, nil)
+	if err == nil {
+		t.Fatalf("want error, got out:\n%s", out)
+	}
+	if !strings.Contains(err.Error(), "the session wrote no "+stale) {
+		t.Errorf("err:\n%v", err)
+	}
+	if envLog(t, "STUB_OPENCODE_LOG") == "" {
+		t.Errorf("the session must have run before the file check")
+	}
+	if _, serr := os.Stat(stale); !os.IsNotExist(serr) {
+		t.Errorf("a stale evaluation must be removed before the session: %v", serr)
+	}
+	if gh := ghStubLog(t); strings.Contains(gh, "issue comment") {
+		t.Errorf("no evaluation, no comment:\n%s", gh)
+	}
+}
+
+func TestTriageOneRequiresVerdictLine(t *testing.T) {
+	e, data := triageEnv(t)
+	testgh.WriteStubData(t, data, "view-41", oneIssueOpen)
+	t.Setenv("TRIAGE_STUB_ISSUE", "issue-41.md")
+	t.Setenv("TRIAGE_STUB_EVAL", "## Sealed queue drain\n\n**medium** — no verdict line here")
+
+	out, err := One(e, 41, nil)
+	if err == nil {
+		t.Fatalf("want error, got out:\n%s", out)
+	}
+	if !strings.Contains(err.Error(), "has no final verdict: line") {
+		t.Errorf("err:\n%v", err)
+	}
+	if gh := ghStubLog(t); strings.Contains(gh, "issue comment") {
+		t.Errorf("no contract verdict, no comment:\n%s", gh)
 	}
 }

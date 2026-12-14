@@ -288,9 +288,12 @@ type triageLabel struct {
 	Name string `json:"name"`
 }
 
+// triageRow is gh's issue JSON: the digest list rows, plus the state
+// the per-issue view fetches and gates on.
 type triageRow struct {
 	Number    int           `json:"number"`
 	Title     string        `json:"title"`
+	State     string        `json:"state"`
 	CreatedAt string        `json:"createdAt"`
 	UpdatedAt string        `json:"updatedAt"`
 	Labels    []triageLabel `json:"labels"`

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -144,7 +145,7 @@ func runSetup(e *queue.Env, args []string) (string, string, int) {
 }
 
 func triageUsage(label string) string {
-	return fmt.Sprintf("usage: %s {issues|install} [--help]\n", label)
+	return fmt.Sprintf("usage: %s {issues|install|<issue-number>} [--help]\n", label)
 }
 
 func runTriage(e *queue.Env, args []string, self string) (string, string, int) {
@@ -156,7 +157,10 @@ func runTriage(e *queue.Env, args []string, self string) (string, string, int) {
 	if verb == "-h" || verb == "--help" {
 		return triageUsage(label), "", 0
 	}
-	if verb != "issues" && verb != "install" {
+	issueN := 0
+	if n, err := strconv.Atoi(verb); err == nil && n > 0 {
+		issueN = n
+	} else if verb != "issues" && verb != "install" {
 		return "", triageUsage(label), 2
 	}
 	for _, a := range args[1:] {
@@ -187,9 +191,12 @@ func runTriage(e *queue.Env, args []string, self string) (string, string, int) {
 	}
 	fmt.Fprint(e.Progress, tag)
 	var out string
-	if verb == "issues" {
+	switch {
+	case issueN > 0:
+		out, err = triage.One(e, issueN, rest)
+	case verb == "issues":
 		out, err = triage.Issues(e, rest)
-	} else {
+	default:
 		out, err = triage.Install(e, rest)
 	}
 	if err != nil {

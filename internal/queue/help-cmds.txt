@@ -206,7 +206,7 @@
 # @cmd:ready-end
 
 # @cmd:triage-begin
-# usage: factory triage {issues|install}
+# usage: factory triage {issues|install|<issue-number>}
 #
 # issues — the weekly triage digest (manual run): gathers every open
 # `needs-triage` issue and launches one headless session that posts a
@@ -233,7 +233,8 @@
 # secrets plus the QUEUE_MODEL repo variable, and prints a MANUAL
 # block with the exact steps for anything the App token cannot write
 # (workflow files, secrets). Re-runnable: a current caller is skipped.
-# arguments: rejected — no positional arguments are accepted
+# arguments: rejected — the digest form accepts no positional
+#   arguments
 # flags: --dry-run (`issues` only) — preview the pass with no session
 #   and no GitHub writes; --repo owner/repo --dir path — point at
 #   another repo or checkout than the cwd (one-off QUEUE_REPO /
@@ -245,6 +246,35 @@
 #   QUEUE_LOG_DIR, QUEUE_GH_APP_TOKEN
 # example: factory triage issues
 # @cmd:triage-end
+
+# @cmd:triage <n>-begin
+# usage: factory triage <issue-number>
+#
+# The per-issue triage handle for one filed task (manual): the weekly
+# digest narrowed to a single item, minus the ranking. Launches one
+# headless session scoped to that issue and posts its evaluation as
+# one comment on the issue — the importance tier with a one-line
+# impact/effort/goal-fit justification, a refined decision-ready
+# scope, duplicate/stale/oversized flags, named blockers, and exactly
+# one recommendation: ready to drain, needs-human (the decision to
+# make), split first (the children), or close (duplicate or dead
+# premise). The runner prints the recommendation as a short verdict
+# line. Proposes only: nothing is labeled, closed, or edited — this
+# comment is the proposal. Works on any open issue regardless of its
+# queue label (`needs-triage`, `needs-human`, unlabeled, even
+# `agent-done` — judge the request, not the pipeline); a closed issue
+# is refused with its state and no session.
+# arguments: required: <issue-number>
+# flags: --repo owner/repo --dir path — point at another repo or
+#   checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR
+#   overrides)
+# verbose: --verbose — add detail lines (paths, checks, counts)
+#   tracing what this command did; plain output is unchanged without
+#   it
+# env: QUEUE_REPO, QUEUE_REPO_DIR, QUEUE_MODEL, QUEUE_TIMEOUT_SECONDS,
+#   QUEUE_LOG_DIR, QUEUE_GH_APP_TOKEN
+# example: factory triage 41
+# @cmd:triage <n>-end
 
 # @cmd:install-begin
 # usage: factory install
