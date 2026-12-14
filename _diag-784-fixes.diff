@@ -1,0 +1,11 @@
+diff --git a/changelog.d/2026-12-14-62b4268.md b/changelog.d/2026-12-14-62b4268.md
+index ecce2e2..e9b095d 100644
+--- a/changelog.d/2026-12-14-62b4268.md
++++ b/changelog.d/2026-12-14-62b4268.md
+@@ -1,5 +1,5 @@
+ - `62b4268` — document in `docs/agent-queue.md` that `gh issue view
+-  <n> --comments` dies on this box's gh 2.46.0 with the retired
++<n> --comments` dies on this box's gh 2.46.0 with the retired
+   projects-classic GraphQL field — the same failure class as
+   `gh pr edit` (#750) — and give the REST one-liner fallback for
+   reading a comment thread; the packaging skill cross-references it

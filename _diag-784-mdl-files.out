@@ -1,0 +1,5 @@
+markdownlint-cli2 v0.22.1 (markdownlint v0.40.0)
+Finding: changelog.d/2026-12-14-62b4268.md docs/agent-queue.md opencode/skills/packaging/SKILL.md **/*.md !opencode/node_modules/** !.opencode/**
+Linting: 119 file(s)
+Summary: 0 error(s)
+MDL_FILES_EXIT=0
