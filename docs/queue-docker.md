@@ -505,14 +505,14 @@ in both surfaces: the environment wins when it trims non-empty, else
 the first `opencode-queue@*.env` value backfills it, else the knob is
 empty.
 
-| knob | posture | where it is loud |
-| --- | --- | --- |
-| `docker`, daemon answers | ok — docker sandbox, the supported route ("docker-ce inside the distro — Docker Desktop's engine cannot host a custom OCI runtime") | `sandbox check` ok row; `./status.sh` ✅ |
-| `docker`, daemon unreachable | not a sandbox — the daemon FAIL row (`sandbox check`) / ❌ down row ("QUEUE_SANDBOX=docker but the docker daemon is unreachable"; the read-only board has no other daemon probe, so it probes itself) | never a silent ok |
-| `gvisor`, proof not landed | warn — "QUEUE_SANDBOX=gvisor (is) unproven on this WSL2 kernel … docker run --runtime=runsc --rm hello-world; prove it with sandbox check --live" | ⚠️ degraded row on `./status.sh` |
-| `gvisor`, proof passed | ok — "gvisor (proven — the \<runtime\> container hello-world ran and exited on this WSL2 kernel)" | only `sandbox check --live` can run the proof; the read-only board keeps stating unproven |
-| unset or empty (nothing to backfill) | warn — host mode ("sessions run straight on the WSL2 VM; set QUEUE_SANDBOX=docker") | ⚠️ degraded row on `./status.sh` |
-| any other value | the invalid-knob row already names the supported values | ⚠️ degraded row on `./status.sh` |
+| knob                                 | posture                                                                                                                                                                                               | where it is loud                                                                          |
+| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `docker`, daemon answers             | ok — docker sandbox, the supported route ("docker-ce inside the distro — Docker Desktop's engine cannot host a custom OCI runtime")                                                                   | `sandbox check` ok row; `./status.sh` ✅                                                  |
+| `docker`, daemon unreachable         | not a sandbox — the daemon FAIL row (`sandbox check`) / ❌ down row ("QUEUE_SANDBOX=docker but the docker daemon is unreachable"; the read-only board has no other daemon probe, so it probes itself) | never a silent ok                                                                         |
+| `gvisor`, proof not landed           | warn — "QUEUE_SANDBOX=gvisor (is) unproven on this WSL2 kernel … docker run --runtime=runsc --rm hello-world; prove it with sandbox check --live"                                                     | ⚠️ degraded row on `./status.sh`                                                          |
+| `gvisor`, proof passed               | ok — "gvisor (proven — the \<runtime\> container hello-world ran and exited on this WSL2 kernel)"                                                                                                     | only `sandbox check --live` can run the proof; the read-only board keeps stating unproven |
+| unset or empty (nothing to backfill) | warn — host mode ("sessions run straight on the WSL2 VM; set QUEUE_SANDBOX=docker")                                                                                                                   | ⚠️ degraded row on `./status.sh`                                                          |
+| any other value                      | the invalid-knob row already names the supported values                                                                                                                                               | ⚠️ degraded row on `./status.sh`                                                          |
 
 The posture never gates the drain pass — warns count as checks ran —
 with one deliberate exception: under `sandbox check --live` a
