@@ -182,3 +182,33 @@ in `.github/workflows/lint.yml` — the same zizmor-clean shape as the
 `workflows` job (pinned checkout, empty permissions block,
 `persist-credentials: false`) — so a finding that fails `make lint`
 on a local branch fails the PR on GitHub too.
+
+## The prek hooks lint
+
+Between Layer 1 and Layer 2: keeping the tree clean under prek's full
+hook battery is repo hygiene too, and since issue #780 `make lint`
+ends with `opencode/bin/lint-hooks .`, which runs prek over the root
+`.pre-commit-config.yaml` with `run --show-diff-on-failure --color
+never --all-files` — the same battery CI's `prek` job executes
+(pinned `j178/prek-action` in `.github/workflows/lint.yml`), with
+colors muted for the make log. The binary resolves from `PREK_BIN`,
+then a PATH `prek`; unlike the other lint stages there is no
+`versions.env` pin or cached release download — the host carries
+prek 0.6.0 with warm hook environments (#222), which containers
+cannot rebuild (no uv or pip, egress restricted, #689), so the stage
+degrades wherever the battery cannot actually run: prek absent, a
+non-git tree, or a prek run that dies before reporting findings
+(exit neither 0 nor 1) each skip with a one-line warning and exit 0,
+because CI is the gate and runs the battery on every PR. One skip is
+deliberate even where prek warms: a tracked tree carrying uncommitted
+changes — the battery ships fixers (trailing-whitespace,
+end-of-file-fixer, mixed-line-ending, prettier) that rewrite files in
+place, and the lint will not let them loose on uncommitted owner
+work; drainer scratch worktrees and CI checkouts are clean by
+construction, so the battery runs there for real. Hook findings exit
+1 with prek's own output on the make log; the skip warning carries
+prek's exit code. A bad `PREK_BIN` (present but not executable) or a
+target that is not a directory stays a hard exit 2 — a setup error
+never degrades. It acts on commits, not on agent tool calls, so it is
+neither Layer 2 nor Layer 3, and in CI it is not a stage of the go
+job: the dedicated `prek` job runs the battery itself.

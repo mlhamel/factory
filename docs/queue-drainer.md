@@ -714,7 +714,12 @@ pauses new drain claims (review passes keep running) until the next
 green; everything else fails open — a probe that cannot run records
 `unknown` and a verdict older than 24 h only warns. Setting
 `FACTORY_LINT_SENSOR=off` skips the probe and the freeze entirely,
-and `factory status` renders the current verdict with its age.
+and `factory status` renders the current verdict with its age. Since
+issue #780 the probe's `make lint` also carries the prek hooks stage:
+the sensors' scratch worktree is clean, so on the host the battery
+runs for real and adds its hook-ensemble runtime to the probe;
+wherever prek is unavailable the stage skips with exit 0 and the
+verdict is unaffected.
 
 ## Review loop
 

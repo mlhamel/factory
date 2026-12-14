@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# lint-hooks [dir] — lint all tracked files with the repo's configured
+# prek hooks (issue #780), the make lint stage matching the CI prek job
+# in .github/workflows/lint.yml: the action always invokes prek as
+# `prek run --show-diff-on-failure --color=always --all-files` against
+# the repo's own .pre-commit-config.yaml, and this stage reruns the
+# same scan locally with colors muted for the make log. Hook args ride
+# along from that config, like CI (shellcheck's --external-sources and
+# friends). Exit contract splits CI's duties: 0 clean or skipped (a
+# skip is not a pass — the CI prek job gates the lint), 1 hook
+# findings, 2 setup error (bad usage, not a directory, unusable
+# PREK_BIN). Skips, one line on stderr and exit 0: no executable prek
+# at PREK_BIN or on PATH (drain runners scrub home bins; canvas
+# containers never see prek); a tracked tree carrying uncommitted
+# changes — the config includes fixer hooks (trailing-whitespace,
+# end-of-file-fixer, mixed-line-ending, prettier) that rewrite files in
+# place, and they must never touch uncommitted owner work; and any
+# other prek exit before findings (hook-env builds on egress-blocked
+# hosts, git errors) — prek's own infra failure is not a repo finding.
+# On a clean tree fixers may rewrite committed files when they find
+# violations; those edits pair with exit 1 — keep them via commit or
+# drop them via checkout, never silently.
+
+usage() {
+  echo "usage: lint-hooks [dir]" >&2
+}
+
+case "${1:-}" in
+  '') dir="." ;;
+  -h|--help) usage; exit 0 ;;
+  -*) usage; exit 2 ;;
+  *) dir="$1" ;;
+esac
+if [ ! -d "$dir" ]; then
+  echo "lint-hooks: not a directory: $dir" >&2
+  exit 2
+fi
+
+if [ -n "${PREK_BIN:-}" ]; then
+  if [ ! -x "${PREK_BIN}" ]; then
+    echo "lint-hooks: PREK_BIN is not executable: ${PREK_BIN}" >&2
+    exit 2
+  fi
+  prek="${PREK_BIN}"
+elif command -v prek >/dev/null 2>&1; then
+  prek="$(command -v prek)"
+else
+  echo "lint-hooks: no executable prek on this box (set PREK_BIN); skipping the hooks lint — CI's prek job in .github/workflows/lint.yml gates it" >&2
+  exit 0
+fi
+
+# prek needs its hooks' git repo context and selects tracked files with
+# --all-files, so [dir] is the run root, not a scan-target argument.
+cd "$dir"
+
+if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  echo "lint-hooks: ${dir} is not a git work tree; prek cannot run its hooks without one — skipping — CI's prek job in .github/workflows/lint.yml gates it" >&2
+  exit 0
+fi
+
+if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+  echo "lint-hooks: tracked tree has uncommitted changes; prek hooks include fixers that rewrite files in place, so skipping rather than risk uncommitted work — CI's prek job in .github/workflows/lint.yml gates it" >&2
+  exit 0
+fi
+
+rc=0
+out="$("$prek" run --show-diff-on-failure --color never --all-files 2>&1)" || rc=$?
+case "$rc" in
+  0) ;;
+  1)
+    printf '%s\n' "$out"
+    echo "lint-hooks: prek reported hook findings under ${dir}; fix them (issue #780)" >&2
+    exit 1
+    ;;
+  *)
+    printf '%s\n' "$out" >&2
+    echo "lint-hooks: prek run failed (exit ${rc}) before reporting findings; skipping the hooks lint — CI's prek job in .github/workflows/lint.yml gates it" >&2
+    exit 0
+    ;;
+esac
+exit 0
