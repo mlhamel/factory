@@ -1191,8 +1191,8 @@ printed before the flag existed; `--verbose` only adds detail lines:
   OnCalendar and next fire, and the session-log count.
 - `clean` prints the scan header (mode, stale threshold, worktree
   dir); `setup` prints the target paths; `list` and `show` add
-  log-path extras; the manual verbs (`review`, `resume`) and the
-  responder narrate whatever steps and paths they touch.
+  log-path extras; the manual verbs (`review`, `resume`, `ready`) and
+  the responder narrate whatever steps and paths they touch.
 
 Streaming belongs to a manually invoked `run --verbose` pass that
 launches a single session. Explicit `review N` or `respond`-launched
@@ -1328,6 +1328,37 @@ already-folded body and passes in silence. Issues relabeled by hand
 skip the resume fold; for those the pickup-time pre-flight remains
 the fallback that folds answered rounds into the body before work
 starts.
+
+## Ready a filed issue (skip the triage digest)
+
+A freshly filed issue normally waits for the triage digest before it
+can be armed. When the filing already looked at it and the drainer
+should start on it immediately, arm it directly:
+
+```bash
+factory ready <issue-number>
+# example: factory ready 95
+```
+
+The opposite of `resume`: resume requeues a blocked issue from
+`needs-human`; `ready` arms any open issue that has not started yet —
+`needs-triage` (skipping the triage slot), plain `needs-human`,
+`agent-done` (re-file a finished run), or a bare open issue with no
+queue label at all. The swap removes the issue's queue-state labels
+explicitly and adds `agent-ready`; the other labels triage filed
+(`priority:high`, `enhancement`, …) are kept untouched, and the
+resulting label set is echoed so the operator sees what the next pass
+inherits.
+
+Refusals, each with its reason and nothing changed: a closed issue,
+and an issue an agent is actively working (`agent-working`) — a live
+child owns it. An issue already labeled `agent-ready` is an exit-0
+no-op.
+
+Like `resume` the command is pure GitHub-side work: no drain lock, no
+worktree, no checkout — the flip takes effect when the next pass's
+claim sweep reads the label. It leaves one
+`issue-<N>-<stamp>-ready.log` next to the session logs.
 
 ## Docker sandbox mode
 
