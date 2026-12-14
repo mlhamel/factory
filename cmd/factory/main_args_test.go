@@ -30,6 +30,7 @@ var argPin = []struct {
 	{"resume", true},
 	{"ready", true},
 	{"triage", true},
+	{"triage <n>", true},
 	{"install", false},
 	{"status", true},
 	{"list", true},
@@ -69,6 +70,9 @@ func probeArgDispatch(t *testing.T, verb string) (string, string, int) {
 	}
 	if verb == "triage" {
 		return runTriage(e, []string{"issues", argProbe}, "factory")
+	}
+	if verb == "triage <n>" {
+		return runTriage(e, []string{"41", argProbe}, "factory")
 	}
 	return runQueue(e, append(strings.Fields(verb), argProbe), "factory")
 }

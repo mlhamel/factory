@@ -25,6 +25,28 @@ session's own proposal mode: `act=0` in the reusable workflow still
 launches the session and only holds back its writes, while the
 `--dry-run` flag holds back both the session and every write.
 
+## One issue — `factory triage <n>`
+
+The other manual form is the weekly digest narrowed to a single item,
+minus the ranking (issue #793): `factory triage 41` launches one
+headless session scoped to that issue and posts its evaluation as one
+comment on the issue — the importance tier with a one-line
+impact/effort/goal-fit justification, a refined decision-ready scope
+(unresolved forks named, not silently picked), duplicate/stale/
+oversized flags, the concrete blockers, and exactly one
+recommendation: ready to drain, needs-human (the decision Mathieu
+must make), split first (the children), or close (duplicate or dead
+premise). The runner parses the evaluation's final `verdict:` line
+and prints it — `triage: done — posted to #41 — verdict: …`.
+
+It proposes only: nothing is labeled, closed, or edited — the comment
+is the proposal. It runs on any open issue regardless of its queue
+label (`needs-triage`, `needs-human`, unlabeled, even `agent-done` —
+queue-state labels say where the issue sits in the pipeline, nothing
+about the request); a closed issue is refused with its state and no
+session. Use it to get a second pair of eyes on one filing before
+promoting or draining it, without waiting for the weekly digest.
+
 ## Usage
 
 Run it from any checkout of this repo — the binary, the embedded
