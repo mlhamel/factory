@@ -158,6 +158,19 @@ the production App, and never set them in CI for the production repo.
 | `FACTORY_E2E_FACTORY_BIN`         | optional: use this factory binary instead of `make build`                                                                              |
 | `FACTORY_E2E_API`                 | optional: non-default GitHub API base (forwarded to `gh` too)                                                                          |
 | `FACTORY_E2E_RESET_OFFLINE=1`     | opt-in offline mode for the reset guard legs (what `offline.sh` sets)                                                                  |
+| `FACTORY_E2E_TMP_ROOT`            | tests-only: scratch root for every e2e workdir (default `/tmp/opencode`); the harness `mkdir -p`s it first, so a virgin CI runner works — aim it at a missing dir to reproduce #790 |
+
+### Scratch root #790
+
+The harness mints its workdirs under one scratch root, `/tmp/opencode`
+by default. That root is **created on demand**
+(`e2e_mktemp_workdir` in `lib.sh`): the dir exists on a dev box only
+because opencode or the queue ran there first, and a virgin CI runner
+starts without it — the first e2e-setup CI run failed at exactly that
+point. Nothing else in the harness names a host path outside the
+root. `FACTORY_E2E_TMP_ROOT` moves the root for tests (the shell suite
+reproduces #790 with it); no product code reads it — it moves only
+where the harness mints its scratch.
 
 Missing credentials are a documented abort before any leg starts, with
 the export instructions printed — never a half-run.

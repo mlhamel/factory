@@ -24,9 +24,11 @@ set -euo pipefail -o errtrace
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 e2e_scrub_env
 
-# Per-run scratch: stub binary, per-case stub states and logs. Moved to
-# the trash dir at the end (rm is never used).
-E2E_WORK=$(mktemp -d /tmp/opencode/factory-e2e-offline-XXXXXX)
+# Per-run scratch under the harness root: stub binary, per-case stub
+# states and logs. The run leaves them in place for diagnosis (a CI
+# box is discarded whole) — e2e_mktemp_workdir makes the root first if
+# the host lacks it (#790).
+E2E_WORK=$(e2e_mktemp_workdir factory-e2e-offline-XXXXXX)
 chmod 700 "$E2E_WORK"
 
 OFFLINE_CASE='?'
