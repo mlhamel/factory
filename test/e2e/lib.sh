@@ -163,7 +163,7 @@ e2e_wrap_jwt() {
 }
 
 e2e_wrap_json_string() { # $1 = json, $2 = key
-  sed -nE "s/.*\"$2\":\"([^\"]+)\".*/\1/p" <<<"$1" | head -n1
+  sed -nE "s/.*\"$2\": ?\"([^\"]+)\".*/\1/p" <<<"$1" | head -n1
 }
 
 e2e_wrap_mint_fresh() {
@@ -186,12 +186,13 @@ e2e_wrap_mint_fresh() {
   if [ -z "$E2E_INSTALLATION_ID" ]; then
     response=$(curl -fsS -H "Authorization: Bearer $jwt" -H 'Accept: application/vnd.github+json' "$E2E_API/app/installations") ||
       e2e_wrap_die "GET /app/installations failed — is the test App installed on the owner of $E2E_REPO?"
-    installations=$(grep -oE '"id":[0-9]+' <<<"$response")
+    installations=$(grep -oE '"app_id": ?[0-9]+' <<<"$response")
     case $(printf '%s\n' "$installations" | grep -c .) in
       0) e2e_wrap_die "the test App has no visible installation — install it on the owner of $E2E_REPO" ;;
-      1) E2E_INSTALLATION_ID=$(grep -oE '[0-9]+' <<<"$installations") ;;
+      1) E2E_INSTALLATION_ID=$(grep -m1 -oE '"id": ?[0-9]+' <<<"$response" | grep -oE '[0-9]+' | head -n1) ;;
       *) e2e_wrap_die "multiple installations — set FACTORY_E2E_APP_INSTALLATION_ID" ;;
     esac
+    [ -n "$E2E_INSTALLATION_ID" ] || e2e_wrap_die "installation id not found — set FACTORY_E2E_APP_INSTALLATION_ID"
   fi
   jwt=$(e2e_wrap_jwt)
   response=$(curl -fsS -X POST \
