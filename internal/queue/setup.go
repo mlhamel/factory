@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/mlhamel/factory/internal/spinner"
 )
@@ -326,6 +328,12 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 	}
 	configStep := seedReportStep("config", configLine)
 
+	// #803: the WSL2 environment checks run inside setup's pass so a
+	// WSL2 host surfaces its gaps here instead of at the first broken
+	// drain. Gated on the host: a native Linux/macOS pass prints none
+	// of it and its step list gains no rows.
+	wsl2Report, wsl2Steps := wsl2SetupPreflight(e)
+
 	out := &strings.Builder{}
 	fmt.Fprintf(out, "queue: setup for %s\n", repo)
 	fmt.Fprintln(out, appLine)
@@ -346,16 +354,20 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 		fmt.Fprintln(out, unitsLine)
 		sandboxReport, sandboxStep := sandboxSetupPreflight(e, opts.Check)
 		out.WriteString(sandboxReport)
-		return finishSetupReport(out, setupStepList(appStep, keyStep, labelStep, agentsStep,
-			templateStep, labelStateStep, pushStep, configStep, unitsStep, sandboxStep), "")
+		out.WriteString(wsl2Report)
+		return finishSetupReport(out, append(setupStepList(appStep, keyStep, labelStep, agentsStep,
+			templateStep, labelStateStep, pushStep, configStep, unitsStep, sandboxStep),
+			wsl2Steps...), "")
 	}
 	if opts.NoInstall {
 		fmt.Fprintln(out, "units: skipped (--no-install)")
 		sandboxReport, sandboxStep := sandboxSetupPreflight(e, false)
 		out.WriteString(sandboxReport)
-		return finishSetupReport(out, setupStepList(appStep, keyStep, labelStep, agentsStep,
+		out.WriteString(wsl2Report)
+		return finishSetupReport(out, append(setupStepList(appStep, keyStep, labelStep, agentsStep,
 			templateStep, labelStateStep, pushStep, configStep,
 			setupStep{"units", setupSkipped, ""}, sandboxStep),
+			wsl2Steps...),
 			"add the drainer later with: factory install\n")
 	}
 	// The write-mode units row is decided before Install touches
@@ -370,14 +382,19 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 	out.WriteString(installOut)
 	sandboxReport, sandboxStep := sandboxSetupPreflight(e, false)
 	out.WriteString(sandboxReport)
-	return finishSetupReport(out, setupStepList(appStep, keyStep, labelStep, agentsStep,
+	out.WriteString(wsl2Report)
+	return finishSetupReport(out, append(setupStepList(appStep, keyStep, labelStep, agentsStep,
 		templateStep, labelStateStep, pushStep, configStep, unitsStep, sandboxStep),
+		wsl2Steps...),
 		installHint)
 }
 
 // setupStepList collects a pass's report rows in the order their detail
 // lines print — the app and key preflight findings, then labels,
-// agents, template, label-state, push, config, units and sandbox.
+// agents, template, label-state, push, config, units and sandbox. The
+// #803 WSL2 environment rows (wsl2, paths, clock) print when the host
+// is WSL2; the caller appends them after sandbox so the list keeps
+// tracking the detail lines' print order.
 func setupStepList(app, key, labels, agents, template, labelState, push, config, units, sandbox setupStep) []setupStep {
 	return []setupStep{app, key, labels, agents, template, labelState, push, config, units, sandbox}
 }
@@ -425,6 +442,239 @@ func sandboxSetupPreflight(e *Env, check bool) (string, setupStep) {
 // printed.
 func credentialPreflight(e *Env, repo string) (app, key string) {
 	return appInstallationLine(e, repo), appKeyLine()
+}
+
+// #803 — the WSL2 environment preflight on a Windows host. A WSL2
+// distro is a full Linux userland, but three setup-relevant facts hold
+// only there: the drainer's per-repo systemd units need the distro to
+// run systemd (opt-in via /etc/wsl.conf), a checkout or state root the
+// user put under /mnt/ sits on a Windows drive mount that loses the
+// 9P-performant I/O, the permission bits and inotify the queue's file
+// watching relies on, and a distro clock that drifts outside GitHub's
+// token-window makes token minting reject the GitHub App JWT's iat/exp.
+// Every check below is gated on the host actually being WSL2: a native
+// Linux or macOS pass prints none of it and gains no report rows, and
+// all of it is report-only — nothing is written or mutated, findings
+// land as action-required rows and setup exits 2 with the report, per
+// the #746 report contract.
+const (
+	wslOsreleasePath = "/proc/sys/kernel/osrelease"
+	wslVersionPath   = "/proc/version"
+	// systemdRuns reads this marker directory: it exists exactly while
+	// the distro's init is systemd — pid 1 on a systemd boot populates
+	// it during early boot and keeps it through runtime.
+	systemdRunDir = "/run/systemd/system"
+	// The live clock check pings GitHub's API endpoint and reads the
+	// response's Date header — one HEAD, no auth, no body, stdlib only.
+	clockCheckURL     = "https://api.github.com"
+	clockCheckTimeout = 5 * time.Second
+	// GitHub rejects App tokens whose iat/exp sit outside a window
+	// measured from API server time; skew inside this tolerance cannot
+	// trip that window (git fetches alone tolerate more).
+	clockTolerance = 2 * time.Minute
+)
+
+// wsl2SetupPreflight runs the #803 WSL2 environment checks. The
+// detection is best-effort: /proc's two identity files name a WSL
+// kernel in their release strings, and both are absent or silent on a
+// native boot, which reads as not-WSL2. On a WSL2 host the return is
+// the detail lines plus their three consolidated rows (wsl2, paths,
+// clock); on any other host ("", nil) — the caller's report and step
+// list are left untouched.
+func wsl2SetupPreflight(e *Env) (string, []setupStep) {
+	osrel, version := readWSL2Meta()
+	if !isWSL2Meta(osrel, version) {
+		return "", nil
+	}
+	client := &http.Client{Timeout: clockCheckTimeout}
+	return wsl2SetupPreflightFor(e, osrel, version, systemdRunning(), fetchClockSkew(client, clockCheckURL, time.Now()))
+}
+
+// wsl2SetupPreflightFor is the WSL2 preflight's testable form: the
+// host's identity files, the systemd marker and the live clock result
+// are probes passed in, so a fixture host needs no /proc or network.
+func wsl2SetupPreflightFor(e *Env, osrel, version string, systemd bool, skew *time.Duration) (string, []setupStep) {
+	var b strings.Builder
+	fmt.Fprintf(&b, "wsl2: WSL2 detected (osrelease %s)\n", osrel)
+	if systemd {
+		b.WriteString("wsl2: systemd is running — the per-repo systemd units can start\n")
+	} else {
+		b.WriteString("wsl2: systemd is not running — the drainer's per-repo systemd units need it\n")
+		b.WriteString("wsl2: enable systemd: append to /etc/wsl.conf:\n")
+		b.WriteString("wsl2:   [boot]\n")
+		b.WriteString("wsl2:   systemd=true\n")
+		b.WriteString("wsl2: then exit the distro, run `wsl --shutdown` from Windows, and restart the distro\n")
+	}
+	under := wsl2PathFindings(e)
+	for _, p := range under {
+		b.WriteString("paths: " + p + " lives under /mnt/ — 9P file I/O is slow, permission bits and inotify do not survive; move it into the distro's own filesystem\n")
+	}
+	if len(under) == 0 {
+		b.WriteString("paths: nothing lives under /mnt/ — OK\n")
+	}
+	b.WriteString("clock: token minting rejects a skewed clock (the GitHub App JWT's iat/exp must track GitHub)\n")
+	b.WriteString("clock: resync the distro clock with `hwclock -s` (root) or by restarting the distro\n")
+	switch {
+	case skew == nil:
+		b.WriteString("clock: live check: skipped (unreachable)\n")
+	case skew.Abs() <= clockTolerance:
+		fmt.Fprintf(&b, "clock: live check: local clock matches %s (skew %s) — OK\n", clockCheckURL, skew.Abs())
+	default:
+		fmt.Fprintf(&b, "clock: live check: local clock is %s off %s — resync with `hwclock -s` (root) or restart the distro\n", skew.Abs(), clockCheckURL)
+	}
+	report := b.String()
+	return report, wsl2ReportSteps(report)
+}
+
+// wsl2ReportSteps derives the preflight's three consolidated rows from
+// the detail lines above them — the lines stay the single source of
+// truth, so a wording change reflows into the rows instead of drifting.
+// Rows carry fix text only where theirs is action-required: on a clean
+// step the fix slot stays empty (a ✓ or skipped row is no work order).
+func wsl2ReportSteps(report string) []setupStep {
+	var (
+		systemdMissing, systemdUp     bool
+		clockOK, clockSkip, clockSeen bool
+		under                         []string
+	)
+	for line := range strings.SplitSeq(report, "\n") {
+		switch {
+		case strings.Contains(line, "systemd is not running"):
+			systemdMissing = true
+		case strings.Contains(line, "systemd is running"):
+			systemdUp = true
+		}
+		if rest, ok := strings.CutPrefix(line, "paths: "); ok {
+			// The finding phrase — the path plus the mount-drawn cost —
+			// keys the row: the nothing-under-/mnt/ OK line shares the
+			// prefix and must not parse as a finding.
+			if p, _, found := strings.Cut(rest, " lives under /mnt/ — 9P file I/O"); found {
+				under = append(under, p)
+			}
+		}
+		if rest, ok := strings.CutPrefix(line, "clock: live check: "); ok {
+			clockSeen = true
+			switch {
+			case strings.Contains(rest, "— OK"):
+				clockOK = true
+			case strings.Contains(rest, "skipped"):
+				clockSkip = true
+			}
+		}
+	}
+	wsl2 := setupStep{name: "wsl2", state: setupVerified}
+	if systemdMissing {
+		wsl2.state = setupActionRequired
+		wsl2.fix = "enable systemd: [boot] systemd=true in /etc/wsl.conf, then wsl --shutdown from Windows and restart the distro"
+	} else if systemdUp {
+		wsl2.state = setupVerified
+	}
+	paths := setupStep{name: "paths", state: setupVerified}
+	if len(under) > 0 {
+		paths.state = setupActionRequired
+		paths.fix = strings.Join(under, ", ") + " out of /mnt/ into the distro's own filesystem"
+	}
+	clock := setupStep{name: "clock", state: setupSkipped}
+	switch {
+	case !clockSeen:
+	case clockOK:
+		clock.state = setupVerified
+	case clockSkip:
+		clock.state = setupSkipped
+	default:
+		clock.state = setupActionRequired
+		clock.fix = "resync with hwclock -s (root) or restart the distro"
+	}
+	return []setupStep{wsl2, paths, clock}
+}
+
+// readWSL2Meta reads the two /proc files a WSL kernel names itself in,
+// best-effort: unreadable or missing reads stay empty and leave the
+// not-WSL2 verdict to whatever metadata did land.
+func readWSL2Meta() (osrel, version string) {
+	if data, err := os.ReadFile(wslOsreleasePath); err == nil {
+		osrel = strings.TrimSpace(string(data))
+	}
+	if data, err := os.ReadFile(wslVersionPath); err == nil {
+		version = strings.TrimSpace(string(data))
+	}
+	return osrel, version
+}
+
+// isWSL2Meta reports whether kernel metadata names a WSL host — the
+// release strings carry "microsoft" or "WSL" on WSL1 and WSL2 alike,
+// case-insensitively, and neither marker occurs on a native kernel.
+func isWSL2Meta(meta ...string) bool {
+	low := strings.ToLower(strings.Join(meta, "\n"))
+	return strings.Contains(low, "microsoft") || strings.Contains(low, "wsl")
+}
+
+// systemdRunning reports whether the distro's init is systemd — the
+// /run/systemd/system marker directory exists exactly while systemd is
+// pid 1 and keeps the user manager the drainer's units run under.
+func systemdRunning() bool {
+	info, err := os.Stat(systemdRunDir)
+	return err == nil && info.IsDir()
+}
+
+// wsl2PathFindings returns the env's filesystem anchors that sit under
+// a /mnt/ drive mount, first-seen order, checkout included: the repo
+// checkout plus the state root, worktree dir and log dir. Empty values
+// are skipped and repeated anchors dedup — e.Root and the state
+// base often coincide.
+func wsl2PathFindings(e *Env) []string {
+	var found []string
+	seen := map[string]bool{}
+	for _, p := range []string{absRepoRoot(e), e.Root, e.WorktreeDir, e.LogDir} {
+		if p == "" {
+			continue
+		}
+		if abs, err := filepath.Abs(p); err == nil {
+			p = abs
+		}
+		if !underMnt(p) || seen[p] {
+			continue
+		}
+		seen[p] = true
+		found = append(found, p)
+	}
+	return found
+}
+
+// underMnt reports whether p is /mnt itself or lives below it — the
+// drive mount root and its children are all 9P-mounted Windows space.
+// Only exact-prefix matches count: /mnt2 is a native directory.
+func underMnt(p string) bool {
+	p = filepath.Clean(p)
+	return p == "/mnt" || strings.HasPrefix(p, "/mnt/")
+}
+
+// fetchClockSkew reads GitHub's API endpoint and returns the skew
+// between the response's Date header and local now — nil when the
+// request or the header parse fails. The failure is deliberate in the
+// type: a skipped live check keeps the pass report-only instead of
+// turning network trouble into a setup action.
+func fetchClockSkew(client *http.Client, url string, now time.Time) *time.Duration {
+	resp, err := client.Head(url)
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	return skewFromDateHeader(resp.Header.Get("Date"), now)
+}
+
+// skewFromDateHeader parses an HTTP Date header (RFC 7231, GMT, what
+// http.ParseTime reads) and returns the server-vs-local skew.
+func skewFromDateHeader(header string, now time.Time) *time.Duration {
+	if header == "" {
+		return nil
+	}
+	server, err := http.ParseTime(header)
+	if err != nil {
+		return nil
+	}
+	d := server.Sub(now)
+	return &d
 }
 
 // appInstallationLine proves the App can act on the repo by minting a

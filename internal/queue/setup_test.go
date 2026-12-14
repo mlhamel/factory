@@ -4,12 +4,15 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 )
 
 const setupGhStubBody = `if [ "$1" = "--version" ]; then
@@ -1668,4 +1671,200 @@ func TestSetupSecondRunReportAllPresent(t *testing.T) {
 	if got := readCreatedLog(t, logFile); len(got) != 0 {
 		t.Fatalf("second pass must not recreate labels, logged:\n%v", got)
 	}
+}
+
+// --- #803: the WSL2 environment preflight ---
+
+const wsl2Osrelease = "5.15.167.4-microsoft-standard-WSL2"
+
+func TestIsWSL2Meta(t *testing.T) {
+	cases := []struct {
+		meta    []string
+		want    bool
+		because string
+	}{
+		{[]string{wsl2Osrelease, "Linux version 5.15.167.4 (gcc (GCC) 11) #1 SMP"}, true, "wsl2 kernel names itself in both files"},
+		{[]string{"4.4.0-18362-Microsoft", "Linux version 4.4.0-18362 (gcc) #47-Microsoft"}, true, "wsl1 also carries the markers"},
+		{[]string{"5.15.163.0-WSL2", ""}, true, "osrelease alone decides"},
+		{[]string{"", "Linux version 6.6 #1 SMP PREEMPT_DYNAMIC Debian"}, false, "a native kernel version is not a marker"},
+		{[]string{"4.19.0-gvisor", "Linux version 4.19.0 ()"}, false, "gvisor reads native"},
+		{[]string{"", ""}, false, "unreadable proc files read native"},
+	}
+	for _, tc := range cases {
+		if got := isWSL2Meta(tc.meta...); got != tc.want {
+			t.Errorf("isWSL2Meta(%q) = %v, want %v (%s)", tc.meta, got, tc.want, tc.because)
+		}
+	}
+}
+
+func TestWSL2SetupPreflightNativeReportsNothing(t *testing.T) {
+	// The gate is the real entry's: this box's kernel reads native
+	// (gvisor), so a full pass prints nothing and gains no rows —
+	// non-WSL2 output stays byte-identical to the pre-#803 pass.
+	report, steps := wsl2SetupPreflight(setupEnvOrDie(t))
+	if report != "" || steps != nil {
+		t.Fatalf("native host must print nothing, got report %q rows %v", report, steps)
+	}
+}
+
+func TestWSL2SetupPreflightForSystemdMissingIsActionRequired(t *testing.T) {
+	report, steps := wsl2SetupPreflightFor(setupEnvOrDie(t), wsl2Osrelease, "Linux version 5.15 (gcc)", false, withinClockTolerance())
+	// The exact enablement steps the drainer needs on a bare WSL2 distro.
+	for _, want := range []string{
+		"wsl2: WSL2 detected (osrelease " + wsl2Osrelease + ")",
+		"wsl2: systemd is not running",
+		"wsl2: enable systemd: append to /etc/wsl.conf:",
+		"wsl2:   [boot]",
+		"wsl2:   systemd=true",
+		"wsl2: then exit the distro, run `wsl --shutdown` from Windows, and restart the distro",
+		"clock: token minting rejects a skewed clock (the GitHub App JWT's iat/exp must track GitHub)",
+		"clock: resync the distro clock with `hwclock -s` (root) or by restarting the distro",
+	} {
+		if !strings.Contains(report, want) {
+			t.Errorf("report must spell out %q\nreport:\n%s", want, report)
+		}
+	}
+	row := findStep(t, steps, "wsl2")
+	if row.state != setupActionRequired {
+		t.Errorf("wsl2 row = %q, want %q", row.state, setupActionRequired)
+	}
+	for _, want := range []string{"[boot]", "systemd=true", "/etc/wsl.conf", "wsl --shutdown"} {
+		if !strings.Contains(row.fix, want) {
+			t.Errorf("wsl2 row fix %q must carry %q", row.fix, want)
+		}
+	}
+	if s := findStep(t, steps, "paths"); s.state != setupVerified {
+		t.Errorf("clean paths row = %q, want %q (fixture env lives in temp space)", s.state, setupVerified)
+	}
+}
+
+func TestWSL2SetupPreflightForSystemdUpIsReady(t *testing.T) {
+	report, steps := wsl2SetupPreflightFor(setupEnvOrDie(t), wsl2Osrelease, "Linux version 5.15 (gcc)", true, withinClockTolerance())
+	if !strings.Contains(report, "wsl2: systemd is running") {
+		t.Errorf("running systemd must print its line, report:\n%s", report)
+	}
+	if s := findStep(t, steps, "wsl2"); s.state != setupVerified {
+		t.Errorf("wsl2 row = %q, want %q", s.state, setupVerified)
+	}
+}
+
+func TestWSL2SetupPreflightForPathsUnderMntIsActionRequired(t *testing.T) {
+	env := setupEnvOrDie(t)
+	env.Root = "/mnt/c/factory-state"
+	env.WorktreeDir = "/mnt/c/factory-worktrees"
+	env.LogDir = "/mnt/c/factory-logs"
+	report, steps := wsl2SetupPreflightFor(env, wsl2Osrelease, "Linux version 5.15 (gcc)", true, withinClockTolerance())
+	for _, want := range []string{
+		"/mnt/c/factory-state lives under /mnt/ — 9P file I/O is slow, permission bits and inotify do not survive",
+	} {
+		if !strings.Contains(report, want) {
+			t.Errorf("report must flag %q\nreport:\n%s", want, report)
+		}
+	}
+	s := findStep(t, steps, "paths")
+	if s.state != setupActionRequired {
+		t.Errorf("paths row = %q, want %q", s.state, setupActionRequired)
+	}
+	for _, want := range []string{"/mnt/c/factory-state", "/mnt/c/factory-worktrees", "/mnt/c/factory-logs", "out of /mnt/"} {
+		if !strings.Contains(s.fix, want) {
+			t.Errorf("paths row fix %q must name %q", s.fix, want)
+		}
+	}
+}
+
+func TestWSL2SetupPreflightForPathsDedupAndSkipEmpty(t *testing.T) {
+	env := setupEnvOrDie(t)
+	mnt := "/mnt/f/state"
+	env.Root = mnt
+	env.RepoDir = mnt           // the state root and the checkout coincide
+	env.WorktreeDir = ""        // an unset anchor is skipped, never flagged as ""
+	env.LogDir = "/mnt2/f/logs" // near-prefix is a native directory
+	_, steps := wsl2SetupPreflightFor(env, wsl2Osrelease, "Linux version 5.15 (gcc)", true, withinClockTolerance())
+	s := findStep(t, steps, "paths")
+	if s.state != setupActionRequired {
+		t.Fatal("the shared /mnt/f/state anchor is the one finding")
+	}
+	if !strings.Contains(s.fix, "/mnt/f/state") || strings.Contains(s.fix, "/mnt2") {
+		t.Errorf("fix must name only the real finding, got %q", s.fix)
+	}
+}
+
+func TestWSL2SetupPreflightForClockSkewIsActionRequired(t *testing.T) {
+	skewed := 10 * time.Minute
+	report, steps := wsl2SetupPreflightFor(setupEnvOrDie(t), wsl2Osrelease, "Linux version 5.15 (gcc)", true, &skewed)
+	if !strings.Contains(report, "clock: live check: local clock is 10m0s off https://api.github.com — resync with `hwclock -s` (root) or restart the distro") {
+		t.Errorf("skewed clock must print its off line, report:\n%s", report)
+	}
+	s := findStep(t, steps, "clock")
+	if s.state != setupActionRequired || !strings.Contains(s.fix, "hwclock -s") {
+		t.Errorf("clock row = %q fix %q, want action required pointing at hwclock -s", s.state, s.fix)
+	}
+}
+
+func TestWSL2SetupPreflightForClockUnreachableIsSkipped(t *testing.T) {
+	report, steps := wsl2SetupPreflightFor(setupEnvOrDie(t), wsl2Osrelease, "Linux version 5.15 (gcc)", true, nil)
+	if !strings.Contains(report, "clock: live check: skipped (unreachable)") {
+		t.Errorf("nil skew must read as unreachable, report:\n%s", report)
+	}
+	if s := findStep(t, steps, "clock"); s.state != setupSkipped {
+		t.Errorf("skipped clock row = %q, want %q", s.state, setupSkipped)
+	}
+}
+
+func TestSkewFromDateHeader(t *testing.T) {
+	serverAhead := time.Now().Add(30 * time.Second)
+	skew := skewFromDateHeader(serverAhead.UTC().Format(http.TimeFormat), time.Now())
+	if skew == nil || skew.Abs() > clockTolerance {
+		t.Fatalf("30s ahead stays inside the token window, got %v", skew)
+	}
+	if skew.Abs() <= 20*time.Second || skew.Abs() >= 40*time.Second {
+		t.Errorf("skew = %v, want roughly 30s", skew)
+	}
+	if skewFromDateHeader("", time.Now()) != nil {
+		t.Error("no header is no skew")
+	}
+	if skewFromDateHeader("not an http date", time.Now()) != nil {
+		t.Error("garbage header is no skew")
+	}
+}
+
+func TestFetchClockSkewReadsTheDateHeader(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Date", time.Now().Add(-time.Minute).UTC().Format(http.TimeFormat))
+	}))
+	defer srv.Close()
+	skew := fetchClockSkew(srv.Client(), srv.URL, time.Now())
+	if skew == nil {
+		t.Fatal("a Date-carrying response yields a skew")
+	}
+	if skew.Abs() > 90*time.Second {
+		t.Errorf("skew = %v, want around a minute", skew)
+	}
+	if got := fetchClockSkew(srv.Client(), "http://127.0.0.1:1/nope", time.Now()); got != nil {
+		t.Error("an unreachable endpoint is report-only, no skew")
+	}
+}
+
+// --- helpers ---
+
+func setupEnvOrDie(t *testing.T) *Env {
+	t.Helper()
+	env, _, _, _, _ := setupEnv(t, "mlhamel/factory")
+	return env
+}
+
+func findStep(t *testing.T, steps []setupStep, name string) setupStep {
+	t.Helper()
+	for _, s := range steps {
+		if s.name == name {
+			return s
+		}
+	}
+	t.Fatalf("no %s row in %v", name, steps)
+	return setupStep{}
+}
+
+func withinClockTolerance() *time.Duration {
+	d := 30 * time.Second
+	return &d
 }
