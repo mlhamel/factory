@@ -570,7 +570,9 @@ case "$*" in
     if [ -n "${STUB_DOCKER_INFO_FILE:-}" ] && [ -f "${STUB_DOCKER_INFO_FILE}" ]; then
       cat "${STUB_DOCKER_INFO_FILE}"
     elif [ -n "${STUB_DOCKER_INFO:-}" ]; then printf '%s\n' "${STUB_DOCKER_INFO}"; fi
-    exit 0
+    # STUB_DOCKER_INFO_RC=1 emulates an unreachable daemon: setup-wsl2.sh's
+    # stage-9 gate must stop loudly on it, never downgrade silently.
+    exit "${STUB_DOCKER_INFO_RC:-0}"
     ;;
   "ps -q")
     if [ -n "${STUB_DOCKER_PS_Q:-}" ]; then printf '%s\n' "${STUB_DOCKER_PS_Q}"; fi
@@ -673,6 +675,13 @@ case "$*" in
       : > "${STUB_DOCKER_LAND_MARK}"
     fi
     exit 0
+    ;;
+  *"run --runtime=runsc"*)
+    # setup-wsl2.sh's stage-9 proof (`docker run --runtime=runsc --rm
+    # hello-world`): the default exit 0 is the proven gVisor route;
+    # STUB_RUNSC_PROOF_RC=1 emulates the unproven route, where the script
+    # declares the docker-sandbox posture loudly and keeps going.
+    exit "${STUB_RUNSC_PROOF_RC:-0}"
     ;;
   *)
     exit 0
@@ -811,6 +820,79 @@ esac
 exit 0
 GH_EOF
   chmod +x "${CASE_BIN}/gh"
+}
+
+# --- setup-wsl2.sh stubs (#806) ----------------------------------------------
+# Repo-adjacent binaries the WSL2 bootstrap drives (directly or through
+# sudo). apt-get covers the stage-2 prereq install; git answers the origin
+# remote the stage-8 slug resolution falls back to; make and factory are
+# plain loggers with exit knobs.
+
+stub_apt_get() {
+  cat > "${CASE_BIN}/apt-get" <<'APT_GET_EOF'
+#!/bin/sh
+echo "apt-get $*" >> "$STUB_LOG"
+exit "${STUB_APT_GET_RC:-0}"
+APT_GET_EOF
+  chmod +x "${CASE_BIN}/apt-get"
+}
+
+stub_git() {
+  cat > "${CASE_BIN}/git" <<'GIT_EOF'
+#!/bin/sh
+echo "git $*" >> "$STUB_LOG"
+case "$*" in
+  *"remote get-url origin"*)
+    # a failing `git remote get-url` prints nothing on stdout
+    [ "${STUB_GIT_RC:-0}" = 0 ] && printf '%s\n' "${STUB_GIT_URL:-git@github.com:mlhamel/factory.git}"
+    ;;
+esac
+exit "${STUB_GIT_RC:-0}"
+GIT_EOF
+  chmod +x "${CASE_BIN}/git"
+}
+
+stub_make() {
+  cat > "${CASE_BIN}/make" <<'MAKE_EOF'
+#!/bin/sh
+echo "make $*" >> "$STUB_LOG"
+exit "${STUB_MAKE_RC:-0}"
+MAKE_EOF
+  chmod +x "${CASE_BIN}/make"
+}
+
+# stub_factory — stage 10's `factory setup` pass exits 0 by default;
+# STUB_FACTORY_SETUP_RC replays the exit-2 manual-action relay (and any
+# other non-zero exit) without running setup's real checks.
+stub_factory() {
+  cat > "${CASE_BIN}/factory" <<'FACTORY_EOF'
+#!/bin/sh
+echo "factory $*" >> "$STUB_LOG"
+exit "${STUB_FACTORY_SETUP_RC:-0}"
+FACTORY_EOF
+  chmod +x "${CASE_BIN}/factory"
+}
+
+# stub_go — stage 5 re-probes `go version` after the go/install.sh marker:
+# answering the versions.env pin (exported by the sourcing script) proves
+# the no-retry branch; STUB_GO_CURRENT_FILE pins a stale install so the
+# FORCE_GO retry runs instead.
+stub_go() {
+  cat > "${CASE_BIN}/go" <<'GO_EOF'
+#!/bin/sh
+echo "go $*" >> "$STUB_LOG"
+case "$*" in
+  version)
+    if [ -n "${STUB_GO_CURRENT_FILE:-}" ] && [ -f "${STUB_GO_CURRENT_FILE}" ]; then
+      printf 'go version go%s linux/amd64\n' "$(cat "${STUB_GO_CURRENT_FILE}")"
+    else
+      printf 'go version go%s linux/amd64\n' "${GO_VERSION:-unknown}"
+    fi
+    ;;
+esac
+exit 0
+GO_EOF
+  chmod +x "${CASE_BIN}/go"
 }
 
 # --- queue unit helpers (sync.sh and status cases) --------------------
@@ -1114,6 +1196,90 @@ echo "marker-ollama invoked" >> "$STUB_LOG"
 exit 1
 MARKER_EOF
   chmod +x "${repo}/go/install.sh" "${repo}/opencode/setup-director.sh" "${repo}/opencode/setup-ollama.sh"
+}
+
+# wsl2_meta — stands up a fixture kernel-identity host for setup-wsl2.sh
+# (#806): the file names and layout the script derives from WSL_META_DIR,
+# mirroring the #803 identity probes it imitates. Pass 1 (default) to also
+# create the systemd run-dir — systemd already init, stage 3 resumes — or
+# 0 for an idle distro, where stage 3 writes the conf and stops.
+wsl2_meta() {
+  local dir="${CASE_HOME}/wsl-meta"
+  mkdir -p "${dir}"
+  printf '5.15.167.4-microsoft-standard-WSL2\n' > "${dir}/osrelease"
+  printf 'Linux version 5.15.167.4-microsoft-standard-WSL2 (gcc) #1 SMP\n' > "${dir}/version"
+  if [ "${1:-1}" != 0 ]; then mkdir -p "${dir}/systemd"; fi
+  printf '%s' "${dir}"
+}
+
+# wsl2_meta_native — the same fixture with a non-WSL kernel: stage-1
+# detection must stop with the ./setup.sh pointer before stage 2.
+wsl2_meta_native() {
+  local dir="${CASE_HOME}/wsl-meta-native"
+  mkdir -p "${dir}"
+  printf '6.1.0-18-amd64\n' > "${dir}/osrelease"
+  printf 'Linux version 6.1.0-18-amd64 (gcc) #1 SMP\n' > "${dir}/version"
+  printf '%s' "${dir}"
+}
+
+# wsl2_repo — the repo-adjacent sub-scripts setup-wsl2.sh invokes are
+# markers (mirror of setup_skip_repo): the observable contract is that the
+# right sub-script ran from the right DIR, not what the installer does —
+# the real installers are exercised in their own suites. The gh-app and
+# gvisor markers carry exit knobs (the auth stop is exit 2 for real; the
+# gvisor-provision failure is the unproven-downgrade route).
+wsl2_repo() {
+  local repo="${CASE_HOME}/repo"
+  mkdir -p "${repo}/opencode" "${repo}/go" "${repo}/apt" "${repo}/docker"
+  cp "${ROOT}/setup-wsl2.sh" "${repo}/setup-wsl2.sh"
+  cp "${ROOT}/versions.env" "${repo}/versions.env"
+  cat > "${repo}/opencode/install.sh" <<'MARKER_EOF'
+#!/bin/sh
+echo "marker-opencode-config invoked" >> "$STUB_LOG"
+exit 0
+MARKER_EOF
+  cat > "${repo}/opencode/gh-app.sh" <<'MARKER_EOF'
+#!/bin/sh
+echo "marker-gh-app invoked" >> "$STUB_LOG"
+exit "${STUB_GH_APP_RC:-0}"
+MARKER_EOF
+  cat > "${repo}/go/install.sh" <<'MARKER_EOF'
+#!/bin/sh
+echo "marker-go invoked" >> "$STUB_LOG"
+exit 0
+MARKER_EOF
+  cat > "${repo}/apt/sources.sh" <<'MARKER_EOF'
+#!/bin/sh
+echo "marker-apt-sources invoked" >> "$STUB_LOG"
+exit 0
+MARKER_EOF
+  cat > "${repo}/apt/install.sh" <<'MARKER_EOF'
+#!/bin/sh
+echo "marker-apt-install invoked" >> "$STUB_LOG"
+exit 0
+MARKER_EOF
+  cat > "${repo}/docker/gvisor.sh" <<'MARKER_EOF'
+#!/bin/sh
+echo "marker-gvisor invoked" >> "$STUB_LOG"
+exit "${STUB_GVISOR_RC:-0}"
+MARKER_EOF
+  chmod +x "${repo}/opencode/install.sh" "${repo}/opencode/gh-app.sh" \
+    "${repo}/go/install.sh" "${repo}/apt/sources.sh" "${repo}/apt/install.sh" \
+    "${repo}/docker/gvisor.sh"
+}
+
+# wsl2_stubs_full — the PATH tools setup-wsl2.sh touches at repo-adjacent
+# stages: every case with a clean host PATH needs exactly this set to
+# reach the end. Cases that test a specific absence (docker missing, gh
+# missing) opt out of the matching stub.
+wsl2_stubs_full() {
+  stub_sudo_passthrough
+  stub_apt_get
+  stub_curl
+  stub_go
+  stub_make
+  stub_factory
+  stub_docker
 }
 
 case_setup_skip_both() {
@@ -5891,6 +6057,329 @@ case_docker_build_env_override_wins() {
   finish_case
 }
 
+# --- setup-wsl2.sh (#806) ----------------------------------------------------
+# The fixture host comes from wsl2_meta (kernel identity files plus an
+# optional systemd run-dir) and wsl2_repo (the repo-adjacent sub-scripts as
+# log markers); the PATH tools come from wsl2_stubs_full. Every case resets
+# each script knob first (new_case only sanitizes the drainer env), then
+# exports exactly what it exercises.
+
+# wsl2_reset_env — a leftover SKIP_*/STUB_*/WSL_* from an earlier wsl2 case
+# would silently reshuffle a later run, so unset them all up front.
+wsl2_reset_env() {
+  unset WSL_META_DIR WSL_CONF SKIP_PREREQ SKIP_OPENCODE FORCE_OPENCODE \
+    SKIP_GO FORCE_GO SKIP_PACKAGES SKIP_SANDBOX QUEUE_REPO QUEUE_REPO_DIR \
+    STUB_APT_GET_RC STUB_GIT_URL STUB_GIT_RC STUB_MAKE_RC \
+    STUB_FACTORY_SETUP_RC STUB_GO_CURRENT_FILE STUB_GH_APP_RC \
+    STUB_GVISOR_RC STUB_DOCKER_INFO_RC STUB_RUNSC_PROOF_RC
+}
+
+# wsl2_run — invokes the fixture copy the way a user does (bash <repo>/… from
+# the case HOME) and captures both streams; the exit code is read right after.
+wsl2_run() {
+  ( cd "${CASE_HOME}" && bash "${CASE_HOME}/repo/setup-wsl2.sh" ) \
+    > "${CASE_HOME}/out.log" 2>&1
+}
+
+case_setup_wsl2_happy() {
+  new_case
+  wsl2_reset_env
+  # the dev box may carry a real opencode (host /usr/local/bin); strip the
+  # dir before the stubs land one in CASE_BIN — `command -v opencode`
+  # must miss here so stage 4 takes the install route, and the fake
+  # installer must never overwrite a real host binary (it lands exactly
+  # where `command -v opencode` resolves).
+  local no_oc_path="$(path_without opencode)"
+  wsl2_repo
+  export WSL_META_DIR="$(wsl2_meta)"
+  wsl2_stubs_full
+  export QUEUE_REPO="mlhamel/factory-queue"
+  export STUB_LAND_OPENCODE=1
+  export PATH="${CASE_BIN}:${no_oc_path}"
+  wsl2_run
+  local rc=$?
+  check_rc 0 "${rc}" "the full bootstrap exits 0"
+  check_contains "${CASE_HOME}/out.log" "[wsl2] WSL2 distro detected" "stage 1 detects the fixture distro"
+  check_contains "${CASE_HOME}/out.log" "[prereqs] installing git curl ca-certificates make" "stage 2 installs the prereqs"
+  check_contains "${CASE_HOME}/out.log" "[systemd] SKIP systemd is already init" "stage 3 skips on an active systemd"
+  check_contains "${CASE_HOME}/out.log" "[opencode] running official V2 install script (pinned ${OPENCODE_PIN})" "stage 4 installs the pinned opencode"
+  check_contains "${CASE_HOME}/out.log" "[go] installing pinned toolchain go${GO_PIN}" "stage 5 installs the pinned toolchain"
+  check_contains "${CASE_HOME}/out.log" "[factory] make install" "stage 6 installs the factory CLI"
+  check_contains "${CASE_HOME}/out.log" "[gh-app] credential helper wired" "stage 7 wires the credential helper"
+  check_contains "${CASE_HOME}/out.log" "[queue] QUEUE_REPO=mlhamel/factory-queue" "stage 8 resolves the explicit slug"
+  check_contains "${CASE_HOME}/out.log" "QUEUE_REPO_DIR=${CASE_HOME}/repo" "stage 8 echoes the checkout dir"
+  check_contains "${CASE_HOME}/out.log" "[sandbox] runsc runtime provisioned" "stage 9 provisions runsc"
+  check_contains "${CASE_HOME}/out.log" "runsc proof passed" "stage 9 proves the runsc probe"
+  check_contains "${CASE_HOME}/out.log" "[setup] running the final factory setup pass" "stage 10 runs the setup pass"
+  check_contains "${CASE_HOME}/out.log" "=== factory WSL2 bootstrap complete" "the pipeline completes"
+  check_line_order "${CASE_HOME}/out.log" "[wsl2] WSL2 distro detected" "[opencode] running official V2 install script" "stage order: detection precedes opencode"
+  check_line_order "${CASE_HOME}/out.log" "[go] installing pinned toolchain" "[gh-app] credential helper wired" "stage order: go precedes gh-app"
+  check_line_order "${CASE_HOME}/out.log" "[gh-app] credential helper wired" "[sandbox] runsc runtime provisioned" "stage order: gh-app precedes sandbox"
+  check_line_order "${CASE_HOME}/out.log" "runsc proof passed" "[setup] running the final factory setup pass" "stage order: sandbox precedes the setup pass"
+  check_contains "${STUB_LOG}" "marker-opencode-config invoked" "opencode config deploys through DIR"
+  check_contains "${STUB_LOG}" "marker-gh-app invoked" "gh-app wires through DIR"
+  check_contains "${STUB_LOG}" "marker-go invoked" "go/install.sh runs through DIR"
+  check_contains "${STUB_LOG}" "fake-opencode-installer landed" "the installer lands the pinned binary"
+  check_contains "${STUB_LOG}" "marker-gvisor invoked" "gvisor.sh runs through DIR"
+  check_contains "${STUB_LOG}" "factory setup" "the final pass invokes factory setup"
+  finish_case
+}
+
+case_setup_wsl2_idempotent_resume() {
+  new_case
+  wsl2_reset_env
+  wsl2_repo
+  export WSL_META_DIR="$(wsl2_meta)"
+  wsl2_stubs_full
+  export QUEUE_REPO="mlhamel/factory-queue"
+  stub_gh
+  # a preinstalled opencode at the pin answers its own --version
+  cat > "${CASE_BIN}/opencode" <<OC_VERSION_EOF
+#!/bin/sh
+echo "opencode ${OPENCODE_PIN}"
+OC_VERSION_EOF
+  chmod +x "${CASE_BIN}/opencode"
+  export SKIP_PREREQ=1 SKIP_GO=1 SKIP_SANDBOX=1
+  wsl2_run
+  local rc=$?
+  check_rc 0 "${rc}" "the resume run completes"
+  check_contains "${CASE_HOME}/out.log" "[prereqs] SKIP_PREREQ=1" "stage 2 honors SKIP_PREREQ"
+  check_contains "${CASE_HOME}/out.log" "[opencode] SKIP" "stage 4 skips the installed binary"
+  check_contains "${CASE_HOME}/out.log" "already at the pin" "the installed binary sits at the pin"
+  check_contains "${CASE_HOME}/out.log" "[go] SKIP_GO=1" "stage 5 honors SKIP_GO"
+  check_contains "${CASE_HOME}/out.log" "[packages] SKIP gh and docker present" "stage 7 skips when both tools resolve"
+  check_contains "${CASE_HOME}/out.log" "[sandbox] SKIP_SANDBOX=1" "stage 9 honors SKIP_SANDBOX"
+  check_contains "${STUB_LOG}" "marker-opencode-config invoked" "the config deploy still runs on a resume"
+  check_contains "${CASE_HOME}/out.log" "=== factory WSL2 bootstrap complete" "a fully-served run still completes"
+  finish_case
+}
+
+case_setup_wsl2_native_dies() {
+  new_case
+  wsl2_reset_env
+  wsl2_repo
+  export WSL_META_DIR="$(wsl2_meta_native)"
+  wsl2_run
+  local rc=$?
+  check_rc 1 "${rc}" "a native boot refuses to run the WSL2 script"
+  check_contains "${CASE_HOME}/out.log" "this is not a WSL2 distro" "the verdict names the host kind"
+  check_contains "${CASE_HOME}/out.log" "native Linux/macOS machines: ./setup.sh" "the pointer at setup.sh is printed"
+  check_not_contains "${CASE_HOME}/out.log" "[prereqs]" "stage 2 never runs on a native host"
+  finish_case
+}
+
+case_setup_wsl2_conf_write_stops() {
+  new_case
+  wsl2_reset_env
+  wsl2_repo
+  export WSL_META_DIR="$(wsl2_meta 0)"
+  mkdir -p "${CASE_HOME}/etc"
+  export WSL_CONF="${CASE_HOME}/etc/wsl.conf"
+  wsl2_stubs_full
+  wsl2_run
+  local rc=$?
+  check_rc 2 "${rc}" "the enablement stop exits 2"
+  printf '[boot]\nsystemd=true\n' > "${CASE_HOME}/expected-wsl.conf"
+  cmp -s "${WSL_CONF}" "${CASE_HOME}/expected-wsl.conf"
+  check_rc 0 "$?" "the written conf holds exactly the boot stanza"
+  check_contains "${CASE_HOME}/out.log" "[systemd] systemd is not running — /etc/wsl.conf" "stage 3 announces the opt-in"
+  check_contains "${CASE_HOME}/out.log" "[systemd] enabled: [boot] systemd=true written to" "the conf write is verbatim"
+  check_contains "${CASE_HOME}/out.log" "=== MANUAL ACTION — systemd enablement (Windows side) ===" "the Windows-side step is named"
+  check_contains "${CASE_HOME}/out.log" "wsl --shutdown" "the verbatim Windows command is printed"
+  check_not_contains "${CASE_HOME}/out.log" "[opencode]" "stage 4 waits behind the restart"
+  finish_case
+}
+
+case_setup_wsl2_conf_already_set_waits() {
+  new_case
+  wsl2_reset_env
+  wsl2_repo
+  export WSL_META_DIR="$(wsl2_meta 0)"
+  mkdir -p "${CASE_HOME}/etc"
+  printf 'PRE-EXISTING\n[boot]\nsystemd=true\n' > "${CASE_HOME}/etc/wsl.conf"
+  cp "${CASE_HOME}/etc/wsl.conf" "${CASE_HOME}/wsl.conf.bak"
+  export WSL_CONF="${CASE_HOME}/etc/wsl.conf"
+  wsl2_stubs_full
+  wsl2_run
+  local rc=$?
+  check_rc 2 "${rc}" "the already-enabled stop exits 2"
+  check_contains "${CASE_HOME}/out.log" "[systemd] /etc/wsl.conf already enables systemd — waiting on the restart" "the wait is announced"
+  cmp -s "${WSL_CONF}" "${CASE_HOME}/wsl.conf.bak"
+  check_rc 0 "$?" "an already-enabled conf is never rewritten"
+  check_not_contains "${CASE_HOME}/out.log" "[systemd] enabled: [boot]" "no duplicate enablement line"
+  check_contains "${CASE_HOME}/out.log" "=== MANUAL ACTION — systemd enablement (Windows side) ===" "the restart is still the manual action"
+  finish_case
+}
+
+case_setup_wsl2_gh_app_missing_stops() {
+  new_case
+  wsl2_reset_env
+  wsl2_repo
+  export WSL_META_DIR="$(wsl2_meta)"
+  wsl2_stubs_full
+  export STUB_GH_APP_RC=1
+  wsl2_run
+  local rc=$?
+  check_rc 2 "${rc}" "a missing App credential stops the script"
+  check_contains "${CASE_HOME}/out.log" "=== MANUAL ACTION — GitHub App auth (once, human step) ===" "the auth manual action is named"
+  check_contains "${CASE_HOME}/out.log" "docs/github-app-opencode.md" "the steps doc is pointed at"
+  check_contains "${CASE_HOME}/out.log" "github-app.pem" "the key artifact is named"
+  check_not_contains "${CASE_HOME}/out.log" "[queue]" "stage 8 waits behind the auth"
+  finish_case
+}
+
+case_setup_wsl2_queue_slug_from_remote() {
+  new_case
+  wsl2_reset_env
+  wsl2_repo
+  export WSL_META_DIR="$(wsl2_meta)"
+  wsl2_stubs_full
+  stub_git
+  wsl2_run
+  local rc=$?
+  check_rc 0 "${rc}" "the origin remote resolves the slug"
+  check_contains "${CASE_HOME}/out.log" "[queue] QUEUE_REPO=mlhamel/factory QUEUE_REPO_DIR=${CASE_HOME}/repo" "the ssh url strips to owner/repo"
+  check_contains "${STUB_LOG}" "remote get-url origin" "the checkout's origin is consulted"
+  check_contains "${CASE_HOME}/out.log" "=== factory WSL2 bootstrap complete" "a resolved slug completes the run"
+  finish_case
+}
+
+case_setup_wsl2_queue_slug_unresolved() {
+  new_case
+  wsl2_reset_env
+  wsl2_repo
+  export WSL_META_DIR="$(wsl2_meta)"
+  wsl2_stubs_full
+  stub_git
+  export STUB_GIT_RC=1
+  wsl2_run
+  local rc=$?
+  check_rc 1 "${rc}" "an unresolvable slug stops the run"
+  check_contains "${CASE_HOME}/out.log" "[queue] ERROR could not resolve the queue slug" "the error names the resolution failure"
+  check_contains "${CASE_HOME}/out.log" "set QUEUE_REPO=owner/repo and re-run" "the recovery knob is named"
+  check_not_contains "${CASE_HOME}/out.log" "[sandbox]" "stage 9 waits behind the slug"
+  finish_case
+}
+
+case_setup_wsl2_daemon_unreachable_stops() {
+  new_case
+  wsl2_reset_env
+  wsl2_repo
+  export WSL_META_DIR="$(wsl2_meta)"
+  wsl2_stubs_full
+  export QUEUE_REPO="mlhamel/factory-queue"
+  export STUB_DOCKER_INFO_RC=1
+  wsl2_run
+  local rc=$?
+  check_rc 1 "${rc}" "an unverifiable daemon stops the run"
+  check_contains "${CASE_HOME}/out.log" "[sandbox] ERROR docker daemon not reachable (docker info failed)" "the daemon is named the blocker"
+  check_contains "${CASE_HOME}/out.log" "sudo systemctl start docker" "the daemon recovery is named"
+  check_not_contains "${CASE_HOME}/out.log" "[sandbox] provisioning the pinned runsc runtime" "no provisioning on an unverifiable daemon"
+  check_not_contains "${CASE_HOME}/out.log" "=== factory WSL2 bootstrap complete" "the run stops before completion"
+  finish_case
+}
+
+case_setup_wsl2_docker_missing_stops() {
+  new_case
+  wsl2_reset_env
+  wsl2_repo
+  export WSL_META_DIR="$(wsl2_meta)"
+  # docker must be genuinely unresolvable, but path_without docker drops
+  # /usr/bin wholesale — mirror /usr/bin minus docker into an overlay kept
+  # ahead of the pruned search path (the case_sync_docker_missing pattern).
+  local no_docker_bin="${CASE_HOME}/bin-no-docker"
+  mkdir -p "${no_docker_bin}"
+  for entry in /usr/bin/*; do
+    case "${entry##*/}" in docker) continue ;; esac
+    ln -s "${entry}" "${no_docker_bin}/"
+  done
+  # the full set minus stub_docker: nothing on PATH answers `docker`
+  stub_sudo_passthrough
+  stub_apt_get
+  stub_curl
+  stub_go
+  stub_make
+  stub_factory
+  export QUEUE_REPO="mlhamel/factory-queue"
+  PATH="${CASE_BIN}:${no_docker_bin}:$(path_without docker)" wsl2_run
+  local rc=$?
+  check_rc 1 "${rc}" "a missing docker stops before the sandbox work"
+  check_contains "${STUB_LOG}" "marker-apt-sources invoked" "the Aptfile sources run through DIR"
+  check_contains "${STUB_LOG}" "marker-apt-install invoked" "the Aptfile install runs through DIR"
+  check_contains "${CASE_HOME}/out.log" "[sandbox] ERROR docker is not installed — the packages stage should have installed docker-ce" "the error names the Aptfile as the source"
+  check_not_contains "${CASE_HOME}/out.log" "[sandbox] provisioning the pinned runsc runtime" "no gvisor work without docker"
+  check_not_contains "${CASE_HOME}/out.log" "=== factory WSL2 bootstrap complete" "the run stops before completion"
+  finish_case
+}
+
+case_setup_wsl2_runsc_unproven_declares_docker() {
+  new_case
+  wsl2_reset_env
+  wsl2_repo
+  export WSL_META_DIR="$(wsl2_meta)"
+  wsl2_stubs_full
+  export QUEUE_REPO="mlhamel/factory-queue"
+  export STUB_RUNSC_PROOF_RC=1
+  wsl2_run
+  local rc=$?
+  check_rc 0 "${rc}" "an unproven probe never fails the run"
+  check_contains "${CASE_HOME}/out.log" "[sandbox] runsc runtime provisioned" "the runtime landed before the probe"
+  check_contains "${CASE_HOME}/out.log" "WARNING gVisor unproven: the runsc probe failed" "the unproven verdict is loud"
+  check_contains "${CASE_HOME}/out.log" "the container posture is docker-sandbox" "the docker-sandbox posture is declared"
+  check_contains "${CASE_HOME}/out.log" "docker/gvisor.sh status re-checks" "the #805 recheck path is pointed at"
+  check_contains "${CASE_HOME}/out.log" "=== factory WSL2 bootstrap complete" "the declared posture completes the run"
+  finish_case
+}
+
+case_setup_wsl2_gvisor_provision_fail_nonfatal() {
+  new_case
+  wsl2_reset_env
+  wsl2_repo
+  export WSL_META_DIR="$(wsl2_meta)"
+  wsl2_stubs_full
+  export QUEUE_REPO="mlhamel/factory-queue"
+  export STUB_GVISOR_RC=1
+  wsl2_run
+  local rc=$?
+  check_rc 0 "${rc}" "a provisioning failure never fails the run"
+  check_contains "${CASE_HOME}/out.log" "[sandbox] WARNING gvisor provisioning failed — treating runsc as unproven" "the provisioning failure is a warning"
+  check_contains "${CASE_HOME}/out.log" "runsc proof passed" "the probe still decides the posture"
+  check_contains "${CASE_HOME}/out.log" "=== factory WSL2 bootstrap complete" "the run completes"
+  finish_case
+}
+
+case_setup_wsl2_factory_setup_relay_manual() {
+  new_case
+  wsl2_reset_env
+  wsl2_repo
+  export WSL_META_DIR="$(wsl2_meta)"
+  wsl2_stubs_full
+  export QUEUE_REPO="mlhamel/factory-queue"
+  export STUB_FACTORY_SETUP_RC=2
+  wsl2_run
+  local rc=$?
+  check_rc 2 "${rc}" "setup's manual-action stop is relayed"
+  check_contains "${CASE_HOME}/out.log" "[setup] running the final factory setup pass" "stage 10 runs the pass"
+  check_contains "${CASE_HOME}/out.log" "=== factory setup named manual actions above (exit 2) — fix them, then re-run setup-wsl2.sh ===" "the manual-action relay is verbatim"
+  check_not_contains "${CASE_HOME}/out.log" "drain keepalive" "the keepalive sketch waits behind a successful pass"
+  finish_case
+}
+
+case_setup_wsl2_factory_setup_fail() {
+  new_case
+  wsl2_reset_env
+  wsl2_repo
+  export WSL_META_DIR="$(wsl2_meta)"
+  wsl2_stubs_full
+  export QUEUE_REPO="mlhamel/factory-queue"
+  export STUB_FACTORY_SETUP_RC=5
+  wsl2_run
+  local rc=$?
+  check_rc 5 "${rc}" "the setup failure propagates"
+  check_contains "${CASE_HOME}/out.log" "=== factory setup failed (exit 5) — see the output above, then re-run setup-wsl2.sh ===" "the non-2 failure relay is verbatim"
+  finish_case
+}
+
 case_docker_build_make_help_lists() {
   new_case
   ( cd "${ROOT}" && make help ) > "${CASE_HOME}/out.log" 2>&1
@@ -5935,6 +6424,20 @@ run_case "go-install-darwin" case_go_install_darwin
 run_case "go-skip-install-symlinks" case_go_skip_install_symlinks
 run_case "go-bin-dir-none" case_go_bin_dir_none
 run_case "setup-go-toolchain" case_setup_go_toolchain
+run_case "setup-wsl2-happy" case_setup_wsl2_happy
+run_case "setup-wsl2-idempotent-resume" case_setup_wsl2_idempotent_resume
+run_case "setup-wsl2-native-dies" case_setup_wsl2_native_dies
+run_case "setup-wsl2-conf-write-stops" case_setup_wsl2_conf_write_stops
+run_case "setup-wsl2-conf-already-set-waits" case_setup_wsl2_conf_already_set_waits
+run_case "setup-wsl2-gh-app-missing-stops" case_setup_wsl2_gh_app_missing_stops
+run_case "setup-wsl2-queue-slug-from-remote" case_setup_wsl2_queue_slug_from_remote
+run_case "setup-wsl2-queue-slug-unresolved" case_setup_wsl2_queue_slug_unresolved
+run_case "setup-wsl2-daemon-unreachable-stops" case_setup_wsl2_daemon_unreachable_stops
+run_case "setup-wsl2-docker-missing-stops" case_setup_wsl2_docker_missing_stops
+run_case "setup-wsl2-runsc-unproven-declares-docker" case_setup_wsl2_runsc_unproven_declares_docker
+run_case "setup-wsl2-gvisor-provision-fail-nonfatal" case_setup_wsl2_gvisor_provision_fail_nonfatal
+run_case "setup-wsl2-factory-setup-relay-manual" case_setup_wsl2_factory_setup_relay_manual
+run_case "setup-wsl2-factory-setup-fail" case_setup_wsl2_factory_setup_fail
 run_case "director-skip-pinned" case_director_skip_pinned
 run_case "director-drift" case_director_drift
 run_case "director-force-reinstall" case_director_force_reinstall
