@@ -98,10 +98,17 @@ order:
    fail-fast probe that the GitHub App token can actually reach
    `<owner>/<repo>` (`gh repo view`) before anything is written. Two
    report-only credential preflight checks then print under the
-   header and never abort the run: whether the GitHub App is
-   installed on the repo — a miss reports the App's exact installation
-   URL, derived from the configured bot login (`QUEUE_BOT_USER`) —
-   and whether the App private key exists at the path the token
+   header and never abort the run: whether the GitHub App can act on
+   the repo — proven by minting a repo-scoped installation token
+   through the helper (`gh-app-token token --repo <owner>/<repo>`,
+   which walks the whole credential chain: App key, identity JWT,
+   installation lookup, repository grant; the minted token itself is
+   dropped, never printed or stored). A miss — the helper reports the
+   App is not installed for the owner, or the token cannot reach the
+   repo — reports the App's exact installation URL, derived from the
+   configured bot login (`QUEUE_BOT_USER`); any other mint failure is
+   reported as unverifiable. Also: whether the App private key exists
+   at the path the token
    helper reads (`GITHUB_APP_KEY_FILE`, else
    `/run/openhands-github-app.pem`, else
    `~/.config/openhands/github-app.pem`) with mode 600; the key bytes
