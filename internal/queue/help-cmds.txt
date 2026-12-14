@@ -604,7 +604,7 @@
 # @cmd:rollup-end
 
 # @cmd:stats-begin
-# usage: factory stats [flags]
+# usage: factory stats [flags] [<job>]
 #
 # Cost-history lens over the per-session cost log (#291 format in
 # costs.jsonl): the sessions rollup reads, filtered and grouped
@@ -622,8 +622,20 @@
 # of total sessions), a missing or empty log prints quietly, and a
 # note says when the window reaches back before the log starts.
 # Read-only — it changes nothing and enriches nothing.
-# arguments: rejected — only the flags below; --issue and --by
-#   cannot combine (the issue view is one total, not a grouping)
+#
+# The per-job view: `stats 810` renders one job's consumption alone
+# (the number positionally, "810" or "#810"). A session the pass is
+# still running shows its live tokens in/out — read incrementally off
+# the session log — the model when the stream or run state carries it
+# (never invented), and the time since the session started. A
+# finished job prints its recorded view from the costs log's terminal
+# record, the same shape: totals, model, outcome and duration. Tokens
+# are the currency: with no rate configured nothing invents a cost
+# figure — no cost line appears in a job view. The job view takes no
+# flag — it is one session: --issue, --json, --by and the window and
+# filters cannot combine with the job number.
+# arguments: rejected — the one accepted positional is a job number
+#   ("810" or "#810", the per-job view); any other positional refused
 # flags: --by day|week|month|repo|model|kind|outcome — the grouping
 #   (default week; only day/week/month draw the charts)
 #   --since date|span — window start: YYYY-MM-DD or 30d / 4w / 2m
@@ -639,10 +651,16 @@
 #   needs-human, timeout, error, done)
 #   --issue N — the per-issue total (accepts "714" or "#714")
 #   --json — machine-readable output instead of the table
+#   --watch — watch one job's view: fresh every interval, exits
+#   cleanly when the session ends, the recorded totals as the final
+#   frame; watches one job only — give the job number
+#   --watch-interval N — watch frame spacing in seconds (default 2)
 # env: QUEUE_COST_FILE — override the cost log path; with it set
 #   stats reads that one file alone
 # example: factory stats --since 14d --by repo
 # example: factory stats --issue 714 --json
+# example: factory stats 810
+# example: factory stats 810 --watch
 # @cmd:stats-end
 
 # @cmd:config-begin

@@ -629,3 +629,53 @@ func TestRunSetupCheckFreshRepoExits2WithReport(t *testing.T) {
 		t.Fatalf("--check must not scaffold AGENTS.md, stat: %v", err)
 	}
 }
+
+func TestRunStatsWatchIntervalRouting(t *testing.T) {
+	orig := watchRun
+	defer func() { watchRun = orig }()
+	var got queue.WatchSpec
+	calls := 0
+	watchRun = func(spec queue.WatchSpec) (string, string, int) {
+		calls++
+		got = spec
+		return "", "", 0
+	}
+	t.Setenv("QUEUE_COST_FILE", "")
+	t.Setenv("HOME", t.TempDir())
+	cases := []struct {
+		argv []string
+		want time.Duration
+		die  string
+	}{
+		{argv: []string{"stats", "810", "--watch", "--watch-interval", "3"}, want: 3 * time.Second},
+		{argv: []string{"stats", "810", "--watch", "--watch-interval=3"}, want: 3 * time.Second},
+		{argv: []string{"stats", "810", "--watch", "--watch-interval", "1"}, want: 2 * time.Second},
+		{argv: []string{"stats", "810", "--watch", "--watch-interval", "x"},
+			die: "queue: invalid --watch-interval \"x\" (seconds)\nusage: factory stats [flags] [<job>]\n"},
+		{argv: []string{"stats", "--watch"},
+			die: "queue: stats: --watch watches one job — give the job number to watch\nusage: factory stats [flags] [<job>]\n"},
+		{argv: []string{"stats", "810", "--watch", "--json"},
+			die: "queue: stats: --json cannot be combined with the 810 argument — the job view prints text, not JSON\nusage: factory stats [flags] [<job>]\n"},
+	}
+	for _, c := range cases {
+		calls = 0
+		env := &queue.Env{UnitDir: t.TempDir(), Repo: "mlhamel/factory", Root: t.TempDir(), LogDir: t.TempDir()}
+		out, errMsg, code := Run(c.argv, "factory", env)
+		if c.die != "" {
+			if code != 1 || errMsg != c.die || out != ctxLine("mlhamel/factory") {
+				t.Fatalf("%v: want exit 1 stderr %q, got code %d stderr %q stdout %q",
+					c.argv, c.die, code, errMsg, out)
+			}
+			if calls != 0 {
+				t.Fatalf("%v: watchRun must not run when the watch is refused", c.argv)
+			}
+			continue
+		}
+		if code != 0 || errMsg != "" {
+			t.Fatalf("%v: code %d stderr %q", c.argv, code, errMsg)
+		}
+		if calls != 1 || got.Interval != c.want {
+			t.Fatalf("%v: calls %d interval %v, want 1/%v", c.argv, calls, got.Interval, c.want)
+		}
+	}
+}

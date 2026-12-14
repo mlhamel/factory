@@ -158,6 +158,19 @@ func statsIssueArg(v string) (string, error) {
 	return "#" + strconv.FormatUint(n, 10), nil
 }
 
+// statsJobArg normalizes a positional job argument to its digits:
+// "810" (or issue-style "#810") reads back as "810"; the unsigned
+// parse refuses signs so "-5" and "+714" fail like they do for
+// --issue.
+func statsJobArg(a string) (string, error) {
+	a = strings.TrimPrefix(strings.TrimSpace(a), "#")
+	n, err := strconv.ParseUint(a, 10, 64)
+	if err != nil {
+		return "", fmt.Errorf("stats wants a job number, got %q", a)
+	}
+	return strconv.FormatUint(n, 10), nil
+}
+
 // slugToRepo reverses StateSlug where it is reversible: "owner--repo"
 // splits on the first double dash (owner names cannot carry one); a
 // slug without one (sanitized leftovers, or "default") passes through.
@@ -218,6 +231,7 @@ type statsOptions struct {
 	model   string
 	outcome string
 	issue   string
+	job     string
 	jsonOut bool
 }
 
@@ -323,7 +337,15 @@ func parseStatsArgs(rest []string, now time.Time) (statsOptions, error) {
 				flag = "--" + v
 			}
 		} else {
-			return o, fmt.Errorf("unknown argument '%s'", a)
+			if o.job != "" {
+				return o, fmt.Errorf("job given twice")
+			}
+			digits, err := statsJobArg(a)
+			if err != nil {
+				return o, err
+			}
+			o.job = digits
+			continue // a positional token is done — the flag tail does not apply
 		}
 		if flag == "--json" {
 			if inline != "" {
@@ -352,6 +374,33 @@ func parseStatsArgs(rest []string, now time.Time) (statsOptions, error) {
 	if o.issue != "" && bySet {
 		return o, fmt.Errorf("--issue and --by cannot be combined — the issue view is one total, not a grouping")
 	}
+	if o.job != "" {
+		conflict := func(flag, reason string) (statsOptions, error) {
+			return o, fmt.Errorf("%s cannot be combined with the %s argument — %s", flag, o.job, reason)
+		}
+		if o.issue != "" {
+			return conflict("--issue", "both pick one session — give the job number alone")
+		}
+		if o.jsonOut {
+			return conflict("--json", "the job view prints text, not JSON")
+		}
+		if bySet {
+			return conflict("--by", "the job view is one session, not a grouping")
+		}
+		for _, kv := range [][2]string{
+			{"--kind", o.kind}, {"--model", o.model}, {"--outcome", o.outcome},
+		} {
+			if kv[1] != "" {
+				return conflict(kv[0], "the job view is one session, not a filter")
+			}
+		}
+		if !o.since.IsZero() {
+			return conflict("--since", "the job view shows one session, not a window")
+		}
+		if !o.until.IsZero() {
+			return conflict("--until", "the job view shows one session, not a window")
+		}
+	}
 	if !o.since.IsZero() && !o.until.IsZero() && o.until.Before(o.since) {
 		return o, fmt.Errorf("--until %s is before --since %s",
 			o.until.Format("2006-01-02"), o.since.Format("2006-01-02"))
@@ -372,11 +421,18 @@ func statsIsTemporal(g string) bool {
 // root. QUEUE_COST_FILE always wins, exactly as rollup resolves its
 // path. Read-only by contract: unlike rollup it does not even run the
 // legacy-state migration — nothing here writes.
+//
+// A positional job argument switches to the per-job view: the one
+// session's consumption, live when it is still running and from its
+// recorded terminal record once it finished (statsJobView).
 func Stats(e *Env, rest []string, explicit bool) (string, error) {
 	now := time.Now()
 	o, err := parseStatsArgs(rest, now)
 	if err != nil {
 		return "", ArgError("stats", "stats: "+err.Error())
+	}
+	if o.job != "" {
+		return statsJobView(e, o.job, explicit)
 	}
 	if o.since.IsZero() {
 		o.since = now.Add(-statsDefaultWindow)
@@ -1261,6 +1317,257 @@ func statsIssueText(d *statsData) string {
 	}
 	statsFoot(b, d)
 	return b.String()
+}
+
+// ---- per-job view (stats <n>) -----------------------------------------
+
+// statsJobFrame is one rendered per-job frame. Every cell arrives
+// pre-formatted so the live path (the #809 usage reader over the
+// session log) and the recorded path (the costs.jsonl terminal
+// record) cannot drift apart in output shape — parity is by
+// construction here, and stats_test.go renders both paths through the
+// same text.
+type statsJobFrame struct {
+	state   string // "running", "recorded", or the no-session marker
+	tokIn   string // rollupTok cells; n/a when that side is unknown
+	tokOut  string
+	model   string // n/a when nothing carries a model — never invented
+	session string // "running · elapsed 3m" or "passed · dur 14m"
+	note    string // empty = no note row
+}
+
+const (
+	statsJobRunningState  = "running"
+	statsJobRecordedState = "recorded"
+	statsJobNoneState     = "no session on record"
+)
+
+// statsJobText renders the per-job frame: plain text, row-for-row the
+// same shape on both paths. The no-session case is the header line
+// alone — nothing else is known, and n/a rows would fake a session
+// that exists.
+func statsJobText(label string, f statsJobFrame) string {
+	b := &strings.Builder{}
+	fmt.Fprintf(b, "factory stats · job %s · %s\n", label, f.state)
+	if f.state == statsJobNoneState {
+		return b.String()
+	}
+	fmt.Fprintf(b, "  tokens      in %s · out %s\n", f.tokIn, f.tokOut)
+	if f.model == "" {
+		fmt.Fprintf(b, "  model       n/a\n")
+	} else {
+		fmt.Fprintf(b, "  model       %s\n", f.model)
+	}
+	fmt.Fprintf(b, "  session     %s\n", f.session)
+	if f.note != "" {
+		fmt.Fprintf(b, "  note        %s\n", f.note)
+	}
+	return b.String()
+}
+
+// statsJobUsageCell rolls one usage pointer into its display cell:
+// nil means that side (reader or record) carried no usable number —
+// unknown, never zero.
+func statsJobUsageCell(p *int64) string {
+	if p == nil {
+		return "n/a"
+	}
+	return rollupTok(*p)
+}
+
+// statsJobModel infers the model cell for a running session from the
+// job's own records — the newest non-empty Model on file, the "run
+// state carries it" side. No record names one, the cell is empty.
+func statsJobModel(recs []costRecord) string {
+	if m, ok := modelFromRecords(recs); ok {
+		return m
+	}
+	return ""
+}
+
+// statsJobRecordedSession formats the recorded frame's session row:
+// the record's outcome and its reason — `passed · dur 14m`,
+// `failed — exit 1 · dur 3m` — with a zero duration reading n/a: a
+// record that never measured the run says so.
+func statsJobRecordedSession(rec costRecord) string {
+	s := rec.Outcome
+	if rec.Reason != "" {
+		if s != "" {
+			s += " — "
+		}
+		s += rec.Reason
+	}
+	durTxt := "dur " + rollupDur(rec.DurationS)
+	if rec.DurationS <= 0 {
+		durTxt = "dur n/a"
+	}
+	if s != "" {
+		s += " · "
+	}
+	return s + durTxt
+}
+
+// statsTerminalRecord is latestTerminalRecord's newest-wins and
+// start-gate over a records slice the caller already read — the
+// issue's records: the newest record whose Time is at-or-after the
+// session's start is that session's ending. Records before the start
+// are prior-session history; a record with an unreadable stamp counts
+// as terminal (conservative, and the final frame shows its outcome or
+// its raw fields). A zero start (no session log — nothing to gate on)
+// passes every record, which is exactly how a watch started before
+// the job runs still catches its ending.
+func statsTerminalRecord(recs []costRecord, start time.Time) (costRecord, bool) {
+	found := false
+	var best costRecord
+	var bestT time.Time
+	for _, rec := range recs {
+		t, err := time.Parse(time.RFC3339, rec.Time)
+		if err != nil {
+			t = start
+		}
+		if t.Before(start) {
+			continue
+		}
+		if !found || t.After(bestT) {
+			best, bestT, found = rec, t, true
+		}
+	}
+	return best, found
+}
+
+// statsCostRecordsFrom reads every costs.jsonl in srcs and hands back
+// the records that name this repo and job: a record's blank repo
+// field falls back to the slug its state-root directory encodes (the
+// same fallback statsParse applies), malformed and kindless lines are
+// skipped exactly as readCostRecords skips them, and other issues'
+// records never leave this file.
+func statsCostRecordsFrom(srcs []statsSource, repo, digits string) []costRecord {
+	var out []costRecord
+	for _, src := range srcs {
+		raw, err := os.ReadFile(src.path)
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(raw), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			var rec costRecord
+			if json.Unmarshal([]byte(line), &rec) != nil || rec.Kind == "" {
+				continue
+			}
+			if rec.Repo == "" {
+				rec.Repo = slugToRepo(src.dir)
+			}
+			if rec.Repo == repo && rec.Issue == digits {
+				out = append(out, rec)
+			}
+		}
+	}
+	return out
+}
+
+// statsJobRepo resolves the repo gate for the per-job view — the
+// explicit e.Repo wins, else the working checkout's slug. Neither
+// resolves and the job column is ambiguous, so the view refuses.
+func statsJobRepo(e *Env) (string, error) {
+	if repo := strings.TrimSpace(e.Repo); repo != "" {
+		return repo, nil
+	}
+	slug, ok := RepoSlug(e)
+	if !ok {
+		return "", ArgError("stats", "stats: the job view needs a repo — point it at one with --repo or QUEUE_REPO")
+	}
+	return slug, nil
+}
+
+// statsJobStart resolves the job's session-start gate and its log:
+// the newest session log's name stamp (the live view's stamp rules),
+// or zero when no log is on disk — and when a stamp is unreadable —
+// leaving nothing to gate on, so every record counts conservatively.
+func statsJobStart(e *Env, digits string) (string, time.Time) {
+	path := newestLogInDir(e, digits)
+	if path == "" {
+		return "", time.Time{}
+	}
+	stamp := logStamp(path)
+	if !stampPattern.MatchString(stamp) {
+		return path, time.Time{}
+	}
+	start, err := time.ParseInLocation("20060102-150405", stamp, stampZone)
+	if err != nil {
+		return path, time.Time{}
+	}
+	return path, start
+}
+
+// statsJobRecordedFrame is the finished-job frame: the terminal
+// record's own cells. A running reader's accumulated tail is
+// reconciled against the record when one is on hand (the watch's
+// final frame) — a mismatch names itself in the note row; a one-shot
+// render passes no reader and never reconciles.
+func statsJobRecordedFrame(rec costRecord, rd *usageReader) statsJobFrame {
+	frame := statsJobFrame{
+		state:   statsJobRecordedState,
+		tokIn:   statsJobUsageCell(rec.TokensIn),
+		tokOut:  statsJobUsageCell(rec.TokensOut),
+		model:   rec.Model,
+		session: statsJobRecordedSession(rec),
+	}
+	if rd != nil {
+		if r := rd.reconcile(rec); !r.Match {
+			frame.note = r.Note
+		}
+	}
+	return frame
+}
+
+// statsJobLiveFrame is the running-session frame: tokens and elapsed
+// off the usage reader's latest tail, the model only when the job's
+// own records carry one.
+func statsJobLiveFrame(rd *usageReader, recs []costRecord) statsJobFrame {
+	u := rd.usage()
+	elapsedTxt := "n/a"
+	if d, ok := rd.elapsed(statusNow()); ok {
+		elapsedTxt = liveDur(d)
+	}
+	return statsJobFrame{
+		state:   statsJobRunningState,
+		tokIn:   statsJobUsageCell(u.tokensIn),
+		tokOut:  statsJobUsageCell(u.tokensOut),
+		model:   statsJobModel(recs),
+		session: "running · elapsed " + elapsedTxt,
+	}
+}
+
+// statsJobView renders one job's consumption frame: the session still
+// running on top of the usage reader (#809) — live tokens, elapsed
+// since the log's start stamp, the model only when the job's records
+// carry one — otherwise the recorded view over the terminal record,
+// gated to the session log's start so prior-session history never
+// reads as a new ending. Tokens are the whole measure: no rate is
+// configured anywhere, so there is no cost row on either path
+// (unknown is never priced).
+func statsJobView(e *Env, digits string, explicit bool) (string, error) {
+	repo, err := statsJobRepo(e)
+	if err != nil {
+		return "", err
+	}
+	label := "#" + digits
+	path, start := statsJobStart(e, digits)
+	recs := statsCostRecordsFrom(statsSources(e, explicit), repo, digits)
+	rec, done := statsTerminalRecord(recs, start)
+	if done {
+		return statsJobText(label, statsJobRecordedFrame(rec, nil)), nil
+	}
+	// Still unrecorded: live tail, or nothing at all on record.
+	if path == "" {
+		return statsJobText(label, statsJobFrame{state: statsJobNoneState}), nil
+	}
+	reader := newUsageReader(path)
+	reader.refresh()
+	return statsJobText(label, statsJobLiveFrame(reader, recs)), nil
 }
 
 // ---- JSON ------------------------------------------------------------
