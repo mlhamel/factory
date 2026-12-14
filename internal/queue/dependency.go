@@ -9,8 +9,9 @@ import (
 // blockedByRe matches the "Blocked by #N" phrases issue bodies use to
 // record their hard dependencies: "Blocked by #610 (must exist first)."
 // and "(blocked by #612)" both yield one number per phrase. This is the
-// single shared parser — the #618 tree renders it today and the #615
-// claim path adopts it when that feature lands.
+// single shared parser — the #618 tree renders it and the #815 claim
+// path gates pickup on it. Only this phrasing parses: an edge must read
+// "Blocked by #N" (not "Depends on #N" or a bare "relates to #N").
 var blockedByRe = regexp.MustCompile(`(?mi)blocked\s+by\s+#(\d+)`)
 
 // ParseBlockedBy returns the distinct issue numbers a body says it is

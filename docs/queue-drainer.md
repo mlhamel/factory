@@ -334,11 +334,20 @@ starts. The rollup stays: it appends its weekly narrative to
    disjoint from the numbered drain slots (issue #557) — so the
    total concurrent sessions are `QUEUE_MAX_PARALLEL` drain workers
    plus the one responder.
-9. Pickup + claim per slot: the oldest `agent-ready` issue (by
-   `createdAt`, capped at the 100 most recent — a longer queue is a
-   triage problem) is claimed for each free slot, oldest first:
-   remove `agent-ready`, add `agent-working`, comment that the
-   drainer picked it up — the claim comment keeps the reaper prefix
+9. Pickup + claim per slot: the oldest `agent-ready` issue that is
+   not dependency-blocked (by `createdAt`, capped at the 100 most
+   recent — a longer queue is a triage problem) is claimed for each
+   free slot, oldest first. Dependency-aware: a candidate whose body
+   cites `Blocked by #N` (`ParseBlockedBy`, the single shared parser —
+   only that phrasing, the #618 tree's parser too) with the target
+   still open is skipped, each hold logged
+   (`issue #N skipped — blocked by open #M`, or
+   "state unknown — treated as open" when the blocker's state cannot
+   be resolved — fail closed); a landed blocker is claimed past
+   (a closed issue, a merged PR); every candidate held, the pass ends
+   quietly. The claim: remove `agent-ready`, add `agent-working`,
+   comment that the drainer picked it up — the claim comment keeps
+   the reaper prefix
    and carries the claim context (slot and worktree path, base
    branch or sha resolved at pickup, the session's logbook path),
    then create the worktree. Empty queue: the

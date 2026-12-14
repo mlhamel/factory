@@ -356,6 +356,35 @@ if [ "$1" = "api" ]; then
         cat "${GH_STUB_DATA:?}/status-gql.json" 2>/dev/null
         exit 0
       fi
+      if printf '%s' "$q" | grep -qE 'issue\(number: [0-9]+\) \{ state \}'; then
+        # #815 blocker-state scan: one i<N>/p<N> alias pair per cited
+        # issue or pull request — the resolving side carries state from
+        # state-<n> (OPEN/CLOSED/MERGED), the other is null. A missing
+        # state-<n> leaves BOTH aliases null: GitHub answers per-alias
+        # NOT_FOUND errors[] here (the number resolves as neither), and
+        # the walk treats an unresolved state as open — fail closed. The
+        # errors[] are NOT emitted: unlike the tree fetch, a half-hit
+        # document is the expected shape, decoded by ghBlockerResp.
+        items=""
+        sep=""
+        # The dedupe is awk, not sort: the test harness PATH
+        # (<TempDir>/stubs) mirrors only sed/cat/jq/sleep/mkdir/grep/awk
+        # (stubPath) — sort is not on the stub's PATH, and the numbers
+        # loop silently answers an empty document there.
+        nums="$(printf '%s\n' "$q" | grep -oE 'issue\(number: [0-9]+\) \{ state \}' | grep -oE '[0-9]+' | awk '!seen[$0]++')"
+        for num in $nums; do
+          st="null"
+          if [ -f "${GH_STUB_DATA:?}/state-$num" ]; then
+            # GitHub emits the state as a JSON string; the fixture file
+            # carries the bare token (OPEN/CLOSED/MERGED).
+            st="\"$(cat "${GH_STUB_DATA:?}/state-$num")\""
+          fi
+          items="$items$sep\"i$num\":{\"state\":$st},\"p$num\":null"
+          sep=","
+        done
+        printf '{"data":{"repository":{%s}}}\n' "$items"
+        exit 0
+      fi
       if printf '%s' "$q" | grep -q 'issue(number:'; then
         # #447 folds gqltimeline-<N> 'label timestamp' lines into the
         # labeled nodes. #503: when the query also selects
@@ -467,7 +496,21 @@ if [ "$1" = "api" ]; then
       sep=""
       while IFS= read -r num; do
         [ -n "$num" ] || continue
-        nodes="$nodes$sep{\"number\":$num}"
+        # #815: the pickup scan selects number body — carry the body
+        # from body-<n>: a fixture parseable as an object with a string
+        # body contributes that body verbatim; anything else (raw
+        # markdown, empty file) is string-encoded as-is. Missing fixture
+        # keeps the bare number node (blockers parse from no body).
+        node="{\"number\":$num}"
+        bfile="${GH_STUB_DATA:?}/body-$num"
+        if [ -f "$bfile" ]; then
+          obj="$(jq -c --arg num "$num" 'if (type == "object") and (.body? | type == "string") then {number: ($num|tonumber), body: .body} else empty end' "$bfile" 2>/dev/null)"
+          if [ -z "$obj" ]; then
+            obj="$(jq -Rs -c --arg num "$num" '{number: ($num|tonumber), body: .}' "$bfile" 2>/dev/null)"
+          fi
+          [ -n "$obj" ] && node="$obj"
+        fi
+        nodes="$nodes$sep$node"
         sep=","
       done < "$src"
       prog=""

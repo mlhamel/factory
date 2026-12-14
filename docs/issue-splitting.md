@@ -75,11 +75,17 @@ of a sub-issue:
    that rule itself is out of scope, second-velocity #62 on that repo).
 4. **Dependencies between sub-issues** are recorded in their bodies as
    `blocked by #N` (the sibling's issue number; create blockers first,
-   then reference the assigned numbers). **No drainer dependency
-   awareness in V1**: triage orders sub-issues (blockers first) and
-   labels them `agent-ready`; the sequential queue picks them up in
-   that order. Filing in dependency order plus `blocked by #N` lines is
-   what gives ordering for free.
+   then reference the assigned numbers). The parser reads exactly that
+   phrasing — case-insensitive, a parenthesized reason allowed
+   ("Blocked by #809 (must land first)"); "Depends on #N" does not
+   parse — and the drainer's pickup is dependency-aware: a sub-issue
+   whose blocker is still open is skipped (each hold logged; an
+   unresolvable blocker state holds too, fail closed) until the
+   blocker lands as a closed issue or a merged PR
+   (`docs/queue-drainer.md`, pickup step). Triage still orders
+   sub-issues (blockers first) and labels them `agent-ready`;
+   `blocked by #N` lines are the safety net that keeps a
+   wrongly-ordered `agent-ready` claim from starting early.
 5. **File with the triage label only** (`needs-triage`, the queue's
    `{{LABEL_TRIAGE}}`; every other label stays triage's). **Triage
    orders** the sub-issues and labels them `agent-ready`. Splitting is
@@ -276,9 +282,11 @@ V1 adds no drainer code. Known gaps, as candidate V2 work:
 - **drainer no-PR check**: skip the "no open PR with Closes #N" →
   `needs-human` verdict for split sessions, and/or clear `needs-human`
   on an open parent (the known limitation above).
-- **dependency awareness**: skip a sub-issue whose `blocked by #N`
-  siblings aren't done, or order sub-issues automatically instead of
-  relying on triage ordering (explicitly out of scope in V1).
+- **dependency awareness** — landed (the drainer's claim walk skips
+  candidates whose `blocked by #N` target is open; see
+  `docs/queue-drainer.md`, pickup step). Ordering sub-issues
+  automatically instead of relying on triage ordering remains a
+  sketch.
 - **dedicated decompose session type**: a drainer session type whose
   contract is only splitting (nothing else), with measurement of
   split quality per trial.

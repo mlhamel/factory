@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -424,7 +425,7 @@ func claimDrainTasks(e *Env, repo string, say func(string)) ([]*drainTask, error
 			return tasks, err
 		}
 		if slot == nil {
-			if first, err := firstReadyIssue(e, repo); err == nil && first != "" {
+			if first, err := firstReadyIssue(e, repo, say); err == nil && first != "" {
 				say("queue: no free slot — skipping new issue pickup until the next pass\n")
 				if e.Verbose {
 					say(fmt.Sprintf("queue: run pass: issue #%s is ready and waiting — the next pass picks it up\n", first))
@@ -461,10 +462,12 @@ func claimDrainTasks(e *Env, repo string, say func(string)) ([]*drainTask, error
 // slot (caller owns slot). It never closes the slot: a claimed task
 // carries it open, and the caller closes it on (nil task) or error.
 //
-//   - (nil, false, nil) — nothing agent-ready left.
+//   - (nil, false, nil) — nothing agent-ready left: the scan came up
+//     empty, or dependency-aware pickup holds back every candidate
+//     (#815) and the pass ends quietly.
 //   - (nil, false, err) — a plain, non-blocking error: the ready-issue
-//     scan, the issue body read, the claim or the log-dir pre-create
-//     failed and the pass surfaces it.
+//     scan (candidates or blocker states), the issue body read, the
+//     claim or the log-dir pre-create failed and the pass surfaces it.
 //   - (nil, true, nil) — this slot yields its round while the pool
 //     keeps pickup going: the issue was claim-phase blocked for a
 //     human (empty body, dirty worktree or worktree-setup failure —
@@ -474,7 +477,7 @@ func claimDrainTasks(e *Env, repo string, say func(string)) ([]*drainTask, error
 //   - (nil, true, err) — that claim-phase blockIssue write itself
 //     failed.
 func claimNextTask(e *Env, repo string, say func(string), slot *os.File, idx int) (task *drainTask, blocked bool, err error) {
-	n, err := firstReadyIssue(e, repo)
+	n, err := firstReadyIssue(e, repo, say)
 	if err != nil {
 		return nil, false, err
 	}
@@ -574,18 +577,179 @@ func claimNextTask(e *Env, repo string, say func(string), slot *os.File, idx int
 	}, false, nil
 }
 
-func firstReadyIssue(e *Env, repo string) (string, error) {
+// firstReadyIssue returns the number of the next issue the drainer may
+// claim, or "" when there is nothing to claim. One graphql round-trip
+// scans the open agent-ready issues oldest-first with their bodies
+// (CREATED_AT ASC — #615: claim #610 before #597 when all are ready);
+// as long as no candidate body carries a "Blocked by #N" phrase
+// (ParseBlockedBy — the single shared parser) the oldest candidate
+// claims, exactly the pre-#815 behavior. When blockers appear, a second
+// round-trip resolves their states and the walk claims the first
+// candidate whose blockers are all resolved, one say-line per held
+// candidate so the pass log shows why the queue's head stayed behind:
+//
+//	queue: issue #42 skipped — blocked by open #44
+//	queue: issue #42 skipped — blocker #44 state unknown — treated as open
+//
+// A blocker that resolves to nothing at all counts as open (fail
+// closed) — every cited issue stays a hard gate until it is verifiably
+// landed. When every candidate is held the scan returns "" and the
+// pass ends in the nothing-left lane, quietly.
+func firstReadyIssue(e *Env, repo string, say func(string)) (string, error) {
 	owner, name, _ := strings.Cut(repo, "/")
 	query := fmt.Sprintf(
-		`{ repository(owner: %s, name: %s) { issues(labels: [%s], states: [OPEN], first: 100, orderBy: { field: CREATED_AT, direction: ASC }) { nodes { number } } } }`,
+		`{ repository(owner: %s, name: %s) { issues(labels: [%s], states: [OPEN], first: 100, orderBy: { field: CREATED_AT, direction: ASC }) { nodes { number body } } } }`,
 		strconv.Quote(owner), strconv.Quote(name), strconv.Quote(e.Labels.Ready))
-	n, err := ghFatal(e, "api", "graphql", "-f", "query="+query,
-		"--jq", ".data.repository.issues.nodes[0].number // empty")
+	raw, err := GhApp(e, "api", "graphql", "-f", "query="+query)
 	if err != nil {
 		return "", err
 	}
-	n, _, _ = strings.Cut(n, "\n")
-	return n, nil
+	var resp ghReadyResp
+	if err := json.Unmarshal([]byte(raw), &resp); err != nil {
+		return "", fmt.Errorf("ready-issue scan: %v", err)
+	}
+	if len(resp.Errors) > 0 {
+		msgs := make([]string, len(resp.Errors))
+		for i, gqlErr := range resp.Errors {
+			msgs[i] = gqlErr.Message
+		}
+		return "", fmt.Errorf("ready-issue scan: graphql errors[]: %s", strings.Join(msgs, "; "))
+	}
+	if resp.Data.Repository == nil {
+		return "", errors.New("ready-issue scan: graphql response has no repository")
+	}
+	nodes := resp.Data.Repository.Issues.Nodes
+	blockers := map[int]bool{}
+	for i, nd := range nodes {
+		nodes[i].Blockers = ParseBlockedBy(nd.Body)
+		for _, b := range nodes[i].Blockers {
+			blockers[b] = true
+		}
+	}
+	states := map[int]string{}
+	if len(blockers) > 0 {
+		nums := make([]int, 0, len(blockers))
+		for n := range blockers {
+			nums = append(nums, n)
+		}
+		sort.Ints(nums)
+		if states, err = blockerIssueStates(e, repo, nums); err != nil {
+			return "", err
+		}
+	}
+	for _, nd := range nodes {
+		claimable := true
+		for _, b := range nd.Blockers {
+			if blockerIssueResolved(states[b]) {
+				continue
+			}
+			if states[b] == "" {
+				say(fmt.Sprintf("queue: issue #%d skipped — blocker #%d state unknown — treated as open\n", nd.Number, b))
+			} else {
+				say(fmt.Sprintf("queue: issue #%d skipped — blocked by open #%d\n", nd.Number, b))
+			}
+			claimable = false
+		}
+		if claimable {
+			return strconv.Itoa(nd.Number), nil
+		}
+	}
+	return "", nil
+}
+
+// ghReadyResp mirrors ghTreeResp: the ready-issue scan's document
+// wrapper, degraded loudly — errors[] surface (a bad label document is
+// a claim-path error, never a silently empty queue).
+type ghReadyResp struct {
+	Errors []struct {
+		Message string `json:"message"`
+	} `json:"errors"`
+	Data struct {
+		Repository *struct {
+			Issues struct {
+				Nodes []readyIssue `json:"nodes"`
+			} `json:"issues"`
+		} `json:"repository"`
+	} `json:"data"`
+}
+
+// readyIssue is one open agent-ready candidate from the pickup scan,
+// with the blockers its body cited.
+type readyIssue struct {
+	Number   int    `json:"number"`
+	Body     string `json:"body"`
+	Blockers []int  `json:"-"`
+}
+
+// blockerIssueResolved reports a blocker the drainer may claim past:
+// a CLOSED issue is landed or decided-away, and a MERGED pull request
+// is landed code — the queue's edges cite PRs (the #810 → #809 "must
+// land first" link) as often as issues. Anything else — an OPEN one,
+// or a number whose state could not be resolved at all — keeps the
+// candidate behind, fail closed.
+func blockerIssueResolved(state string) bool {
+	return state == "CLOSED" || state == "MERGED"
+}
+
+// blockerIssueStates resolves the state of every cited blocker in one
+// graphql round-trip, through the issue alias AND the pull-request
+// alias: a number only resolves as one of the two, so GitHub answers
+// per-alias NOT_FOUND errors[] over the document while returning the
+// resolving field's data. Those errors[] are expected — unlike
+// fetchTreeWave they never fail the scan — and a number that resolves
+// to neither keeps "" below, fail closed in the walk above.
+func blockerIssueStates(e *Env, repo string, numbers []int) (map[int]string, error) {
+	owner, name, _ := strings.Cut(repo, "/")
+	issues := make([]string, len(numbers))
+	for i, n := range numbers {
+		issues[i] = fmt.Sprintf(
+			`i%d: issue(number: %d) { state } p%d: pullRequest(number: %d) { state }`,
+			n, n, n, n)
+	}
+	query := fmt.Sprintf(
+		`{ repository(owner: %s, name: %s) { %s } }`,
+		strconv.Quote(owner), strconv.Quote(name), strings.Join(issues, " "))
+	raw, err := GhApp(e, "api", "graphql", "-f", "query="+query)
+	if err != nil {
+		return nil, err
+	}
+	var resp ghBlockerResp
+	if err := json.Unmarshal([]byte(raw), &resp); err != nil {
+		return nil, fmt.Errorf("blocker state scan: %v", err)
+	}
+	if resp.Data.Repository == nil {
+		return nil, errors.New("blocker state scan: graphql response has no repository")
+	}
+	states := make(map[int]string, len(numbers))
+	for _, n := range numbers {
+		states[n] = aliasBlockerState(resp.Data.Repository, "i"+strconv.Itoa(n))
+		if states[n] == "" {
+			states[n] = aliasBlockerState(resp.Data.Repository, "p"+strconv.Itoa(n))
+		}
+	}
+	return states, nil
+}
+
+type ghBlockerResp struct {
+	Data struct {
+		Repository map[string]json.RawMessage `json:"repository"`
+	} `json:"data"`
+}
+
+// aliasBlockerState reads one aliased state node: a missing or null
+// alias (the unresolving side of an issue/pullRequest pair) is "".
+func aliasBlockerState(repo map[string]json.RawMessage, alias string) string {
+	raw, ok := repo[alias]
+	if !ok || string(raw) == "null" {
+		return ""
+	}
+	var node struct {
+		State string `json:"state"`
+	}
+	if err := json.Unmarshal(raw, &node); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(node.State)
 }
 
 // refillMax bounds how many refill rounds a slot gets per pass: when a
