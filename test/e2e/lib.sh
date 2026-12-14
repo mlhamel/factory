@@ -324,11 +324,24 @@ e2e_label_is_default() {
   grep -Fxq -- "$1" <(factory_e2e_default_labels)
 }
 
-# The per-run workdir (0700, /tmp/opencode — sanctioned scratch):
+# Mint a unique e2e workdir under the harness scratch root, ensuring
+# the root exists first (#790): /tmp/opencode is sanctioned scratch,
+# but it exists only where opencode or the queue ran before — a virgin
+# CI runner starts without it, and `mktemp -d` refuses a missing
+# parent. FACTORY_E2E_TMP_ROOT is a tests-only override (the shell
+# suite reproduces #790 by aiming it at a missing dir); the harness
+# speaks no other path outside the root.
+e2e_mktemp_workdir() {
+  local root="${FACTORY_E2E_TMP_ROOT:-/tmp/opencode}"
+  mkdir -p "$root"
+  mktemp -d "$root/$1"
+}
+
+# The per-run workdir (0700, under the #790 scratch root):
 # holds the staged key, the token cache and the clone.
 e2e_ensure_work() {
   if [ -z "${E2E_WORK:-}" ]; then
-    E2E_WORK=$(mktemp -d /tmp/opencode/factory-e2e-XXXXXX)
+    E2E_WORK=$(e2e_mktemp_workdir factory-e2e-XXXXXX)
   fi
   mkdir -p "$E2E_WORK"
   chmod 700 "$E2E_WORK"
