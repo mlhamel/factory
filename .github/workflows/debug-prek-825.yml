@@ -1,0 +1,61 @@
+name: debug-prek-825
+
+# Throwaway diagnostic workflow for PR #825: runs the exact CI prek suite
+# (--all-files, matching j178/prek-action defaults) and commits its output
+# back to this branch (_diag-825-* files) so the CI-fix session can read it
+# via the API (actions logs are unreachable from that environment).
+# Skips when the pushing commit is itself a diagnostic commit to avoid a loop.
+
+on:
+  push:
+    branches:
+      - "throwaway/prek-diag-*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  debug:
+    runs-on: ubuntu-latest
+    if: ${{ !startsWith(github.event.head_commit.message, 'diag:') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: run prek (exact CI suite)
+        run: |
+          set +e
+          python -m pip install --user prek > _diag-825-install.txt 2>&1
+          prek --version >> _diag-825-install.txt 2>&1
+          prek run --color=never --all-files > _diag-825-prek.out 2>&1
+          echo "PREK_EXIT=$?" >> _diag-825-prek.out
+          git diff --stat > _diag-825-diffstat.out 2>&1
+          git diff > _diag-825-fixes.diff 2>&1
+          git status --porcelain > _diag-825-status.out 2>&1
+      - name: markdownlint directly (hook rev v0.22.1)
+        run: |
+          set +e
+          npx -y markdownlint-cli2@0.22.1 "**/*.md" "!opencode/node_modules/**" "!.opencode/**" > _diag-825-mdl.out 2>&1
+          echo "MDL_EXIT=$?" >> _diag-825-mdl.out
+          npx -y markdownlint-cli2@0.22.1 docs/queue-docker.md > _diag-825-mdl-files.out 2>&1
+          echo "MDL_FILES_EXIT=$?" >> _diag-825-mdl-files.out
+      - name: prettier directly (hook rev v3.10.2)
+        run: |
+          set +e
+          npx -y prettier@3.10.2 --check . > _diag-825-pret.out 2>&1
+          echo "PRET_EXIT=$?" >> _diag-825-pret.out
+      - name: shellcheck directly (hook rev v0.11.0.1, hook args)
+        run: |
+          set +e
+          python -m pip install --user shellcheck-py > _diag-825-scinstall.txt 2>&1
+          "$HOME/.local/bin/shellcheck" --version >> _diag-825-sc.txt 2>&1
+          "$HOME/.local/bin/shellcheck" --external-sources --source-path=SCRIPTDIR --source-path=. status.sh test/shell/run.sh >> _diag-825-sc.txt 2>&1
+          echo "SC_EXIT=$?" >> _diag-825-sc.txt
+      - name: publish diagnostics to branch
+        run: |
+          set +e
+          git config user.name "prek-diag"
+          git config user.email "noreply@users.noreply.github.com"
+          git add -f _diag-825-* 2>&1 || true
+          git commit -m "diag: prek/markdownlint/prettier/shellcheck diagnostics for PR 825" --no-verify 2>&1 || true
+          git push 2>&1
+          echo "PUSHED $?"
