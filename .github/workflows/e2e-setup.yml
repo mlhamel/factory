@@ -75,6 +75,38 @@ jobs:
             exit 1
           }
 
+      # One-shot 401 diagnosis (revert once credentials go green):
+      # prints only non-secret material so the log can be diffed
+      # against locally computed expectations — the secret APP_ID's
+      # length and sha256, the PEM's real-newline count and header
+      # type, and the stored key's public fingerprint. Never prints
+      # the key, the token or the id itself.
+      - name: credentials fingerprint (debug)
+        env:
+          FACTORY_E2E_APP_ID: ${{ secrets.FACTORY_E2E_APP_ID }}
+          FACTORY_E2E_APP_PRIVATE_KEY: ${{ secrets.FACTORY_E2E_APP_PRIVATE_KEY }}
+        run: |
+          work="$(mktemp -d)"
+          printf 'APP_ID length: %s\n' "${#FACTORY_E2E_APP_ID}"
+          printf 'APP_ID sha256: %s\n' "$(printf '%s' "$FACTORY_E2E_APP_ID" | sha256sum | cut -d' ' -f1)"
+          printf 'PEM bytes: %s\n' "${#FACTORY_E2E_APP_PRIVATE_KEY}"
+          printf 'PEM newlines: %s\n' "$(printf '%s' "$FACTORY_E2E_APP_PRIVATE_KEY" | wc -l)"
+          key="$work/key.pem"
+          printf '%s\n' "$FACTORY_E2E_APP_PRIVATE_KEY" > "$key"
+          case "$FACTORY_E2E_APP_PRIVATE_KEY" in
+            *"BEGIN RSA PRIVATE KEY"*) hdr="PKCS1 (BEGIN RSA PRIVATE KEY)";;
+            *"BEGIN PRIVATE KEY"*) hdr="PKCS8 (BEGIN PRIVATE KEY)";;
+            *"BEGIN OPENSSH PRIVATE KEY"*) hdr="OPENSSH (BEGIN OPENSSH PRIVATE KEY)";;
+            *) hdr="UNKNOWN - no BEGIN line found";;
+          esac
+          printf 'PEM header: %s\n' "$hdr"
+          if ! openssl pkey -in "$key" -pubout -outform DER > "$work/pub.der" 2>"$work/err"; then
+            printf 'PEM pubkey: UNREADABLE by openssl — check the newline encoding and header type above\n'
+            exit 1
+          fi
+          printf 'PEM pubkey sha256 (hex): %s\n' "$(sha256sum "$work/pub.der" | cut -d' ' -f1)"
+          printf 'PEM pubkey fingerprint: %s\n' "$(openssl dgst -sha256 -binary "$work/pub.der" | base64 -w0)"
+
       # The harness mints the test-App installation token itself from
       # these env names (test/e2e/lib.sh contract) and drives the
       # disposable repo unmodified.
