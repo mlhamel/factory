@@ -49,7 +49,7 @@ endef
 
 export FILES
 
-.PHONY: help unit count-node-subtests test test-full test-go test-shell ci-go-test ci-go-test-race lint lint-shell \
+.PHONY: help unit count-node-subtests test test-full test-go test-shell e2e ci-go-test ci-go-test-race lint lint-shell \
         build clean install \
         docker-build gvisor-install gvisor-status \
         gh-app-install gh-app-status gh-app-uninstall \
@@ -112,6 +112,14 @@ test-go: ## scrubbed go test subset — PKG="./pkg ..." required (the ci-go-test
 test-shell: ## shell suite only: unit.sh + run.sh, skip the node/go stages (optional FILTER=<substring> filters run.sh cases)
 	bash test/shell/unit.sh
 	bash test/shell/run.sh "$(FILTER)"
+
+# The CI e2e-setup job runs test/e2e/run.sh with the test-App creds from
+# repo secrets; locally the same env names feed the harness (lib.sh
+# contract): FACTORY_E2E_APP_ID plus FACTORY_E2E_APP_PRIVATE_KEY (PEM
+# text) or FACTORY_E2E_APP_KEY_FILE (path). Ambient GITHUB_*/GH_* is
+# scrubbed and the token is minted by the harness itself.
+e2e: ## run the e2e harness (test/e2e/run.sh) — export FACTORY_E2E_APP_ID and FACTORY_E2E_APP_PRIVATE_KEY/_KEY_FILE first
+	test/e2e/run.sh
 
 # Strict node-subtest counting from a captured run's log (#426) — the
 # documented method of test/README.md's "Counting subtests". Col-0
