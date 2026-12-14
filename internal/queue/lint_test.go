@@ -538,6 +538,7 @@ func TestFirstLintFailureParsesSteps(t *testing.T) {
 		{"step signature", "make: gofmt check\nfoo.go: unformatted: bar\nexit 1", "gofmt"},
 		{"earliest signature wins", "vet ok\nlint-stubs: 1 unclaimed marker\n...\ngofmt: unformatted: baz", "lint-stubs"},
 		{"vet diagnostic", "foo_test.go:12:3: bar baz qux", "go vet"},
+		{"hooks signature", "make: *** [lint-hooks] Error 1\nlint-hooks: prek reported hook findings under .\nexit 1", "lint-hooks"},
 		{"nothing recognized", "make: *** [all] Error 1", "make lint"},
 	}
 	for _, tc := range cases {

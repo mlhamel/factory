@@ -261,6 +261,13 @@ in their own job, `.github/workflows/lint.yml` (pinned action SHAs,
 `go-version-file: go.mod`). That is the CI addition the spike needed;
 a `prek` Go hook would be redundant with the job and is not planned.
 
+Conversely, prek's own hook battery (everything under
+`.pre-commit-config.yaml`) is now probed host-side: since #780
+`make lint` ends with `opencode/bin/lint-hooks`, which runs the
+battery and skips gracefully where prek cannot run (`docs/policy.md`
+carries the skip contract) — CI's `prek` job remains the gate for
+those hooks.
+
 ## Known deltas found by the spike
 
 - self name: the shell always canonicalized to the absolute script

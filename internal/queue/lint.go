@@ -240,6 +240,7 @@ var lintStepSigs = []struct {
 	{"lint-workflows:", "lint-workflows"},
 	{"lint-dockerfiles:", "lint-dockerfiles"},
 	{"lint-blockquotes:", "lint-blockquotes"},
+	{"lint-hooks:", "lint-hooks"},
 }
 
 var lintVetRe = regexp.MustCompile(`\.go:\d+:\d+:`)
