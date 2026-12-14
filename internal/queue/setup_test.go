@@ -46,7 +46,7 @@ if [ "$1" = "api" ]; then
     for miss in ${GH_STUB_CONTENTS_404:-}; do
       case "$2" in
       *"$miss"*)
-        echo "gh api: GET $2: 404 Not Found" >&2
+        echo "${GH_STUB_CONTENTS_404_MSG:-gh api: GET $2: 404 Not Found}" >&2
         exit 1
         ;;
       esac
@@ -493,6 +493,26 @@ func TestSetupReportsLabelStateNotPushed(t *testing.T) {
 	}
 	if !strings.Contains(out, "template: created") {
 		t.Fatalf("setup did not continue past the unpushed files:\n%s", out)
+	}
+}
+
+func TestSetupReportsLabelStateNotPushedOnRealGh404(t *testing.T) {
+	e, bin, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
+	writeLabelList(t, listFile)
+	stubBin(t, bin, "loginctl", "echo Linger=no")
+	t.Setenv("GH_STUB_CONTENTS_404", "label-state.yml enforce-label-state")
+	t.Setenv("GH_STUB_CONTENTS_404_MSG", "gh: This repository is empty. (HTTP 404)")
+
+	out, _, err := Setup(e, SetupOptions{NoInstall: true})
+	if !errors.Is(err, ErrSetupAction) {
+		t.Fatalf("real-gh 404 form must come back action-required: %v\n%s", err, out)
+	}
+	want := "label-state: written locally, not yet pushed to mlhamel/second-velocity@main (.github/workflows/label-state.yml, opencode/bin/enforce-label-state)"
+	if !strings.Contains(out, want) {
+		t.Fatalf("stdout missing %q:\n%s", want, out)
+	}
+	if strings.Contains(out, "unable to verify") {
+		t.Fatalf("real-gh 404 form degraded to unable-to-verify:\n%s", out)
 	}
 }
 
