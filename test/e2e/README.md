@@ -76,6 +76,50 @@ The harness never needs to run on the repository host: it drives the
 remote repo via `gh`/API and a disposable local clone, so any VM with
 outbound HTTPS works.
 
+## The WSL2 leg (#822)
+
+A standalone, opt-in leg for a real WSL2 distro — the prod-shaped WSL2
+pipeline skeleton. It is **never** part of the default pass: `test/e2e/run.sh`
+does not call it, and no default leg needs it. Run it by hand, inside
+the distro, from a checkout of this repo:
+
+```sh
+FACTORY_E2E_WSL2=1 test/e2e/wsl2.sh
+```
+
+**Two enable paths (neither is required for the default e2e run).**
+
+1. **windows-latest GitHub Actions runner.** Enable WSL2 on the runner
+   with `wsl --install` (plus the default Ubuntu distro, which a WSL2
+   kernel brings up), clone this repo inside the distro, and run the
+   leg there with the test-App creds exported.
+2. **A physical Windows box.** Enable WSL2 manually (`wsl --install`
+   or `Enable-WindowsOptionalFeature` with the kernel package — see
+   `docs/bootstrap.md` for the #806 rationale, which the leg then
+   applies verbatim), clone this repo inside the distro, run the leg.
+
+**What it runs.** The gate order is host guard → opt-in → credentials:
+the guard reads the same kernel probes as setup's #803 WSL2 detection
+(`/proc/sys/kernel/osrelease` + `/proc/version`; `WSL_META_DIR`
+overrides both, the #806 fixture knob the shell suite drives), misses
+exit 0 with one explicit skip naming both enable paths above — a skip
+is not a failure, and it is also not a green ("nothing ran"), so a
+non-WSL2 machine can never turn the leg into a was-proven win. On a
+real distro, the leg then: mints one test-App token (`lib.sh`
+wrapper — no `gh` needed yet, the bootstrap installs it), cred-helper
+clones the disposable repo, runs the #806 bootstrap
+(`setup-wsl2.sh`, idempotent), runs its own `factory setup` pass
+against the clone and asserts the setup report header, and finally
+hands ONE full-drain pass to `drain.sh` (#773), which re-gates
+gh/docker itself. The same `FACTORY_E2E_*` credentials interface as
+every other leg applies.
+
+**Deliberate blanks (the sibling split).** The checkpoint slots inside
+the leg are inert placeholders — asserting the #803 setup rows, the
+drain keepalive boundary (#804), and the #805 sandbox posture belongs
+to #823's content, and the recorded CI/manual run plus the gVisor
+verdict on WSL2 are #824's: this leg never claims either was proven.
+
 ## The CI run (GitHub Actions, #772)
 
 `.github/workflows/e2e-setup.yml` runs `test/e2e/run.sh` — the legs
