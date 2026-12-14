@@ -132,7 +132,10 @@ e2e_info "scaffold copied (7 files, untracked in the clone)"
 # ----------------------------------------------------- image pull+retag
 
 # The pin is exactly what the preflight resolves (versionsEnvOpenCodeRe over
-# the versions.env beside the session script — the clone's copy).
+# the versions.env beside the session script — the clone's copy). The sed
+# script is single-quoted on purpose: it matches the literal
+# ${OPENCODE_VERSION:-...} line, nothing expands here.
+# shellcheck disable=SC2016
 pin="$(sed -n 's/.*\${OPENCODE_VERSION:-\([^}"]*\)}.*/\1/p' "$CLONE/versions.env" | head -n1)"
 [ -n "$pin" ] || e2e_die "no \${OPENCODE_VERSION:-x.y.z} default in $CLONE/versions.env (mirror of versionsEnvOpenCodeRe failed)"
 e2e_info "image pin: $pin"
@@ -157,6 +160,9 @@ e2e_info "image ready: $IMAGE (also tagged factory-queue-base:$pin)"
 
 stamp="$(date +%Y%m%d-%H%M%S)"
 payload="$E2E_WORK/issue.json"
+# single-quoted with '"$stamp"' on purpose: the JSON keeps its literal
+# backticks (the issue body quotes them), nothing else expands here.
+# shellcheck disable=SC2016
 printf '%s' '{"title": "e2e drain '"$stamp"' (full-drain leg, mlhamel/factory#773)", "body": "## e2e full-drain test issue\n\nFiled by `test/e2e/drain.sh` (mlhamel/factory#773): this issue exercises the REAL drainer end to end — claim, gVisor sandbox, session, PR.\n\nSmallest complete job, nothing to review:\n\n- [ ] Create a file named `e2e-ok.txt` at the repo root whose only content is the word `ok`.\n- [ ] Push the file to a feature branch and open a pull request against the default branch. The pull request body must contain `Closes #<number of this issue>`.\n\nThe drain never merges the PR; this issue is tidied closed by the leg itself.", "labels": ["agent-ready"]}' >"$payload"
 issue=""
 set +e
@@ -179,10 +185,12 @@ tidy() {
   set +e
   state="$(e2e_gh api "repos/$FACTORY_E2E_REPO/issues/$issue" --jq .state 2>/dev/null)"
   if [ "$state" = "open" ]; then
-    e2e_gh api -X PATCH "repos/$FACTORY_E2E_REPO/issues/$issue" \
-      -f state='closed' -f state_reason='not_planned' >/dev/null 2>&1 &&
-      e2e_info "tidy: closed issue #$issue (the drain never merges — Closes #N only fires on a human merge)" ||
+    if e2e_gh api -X PATCH "repos/$FACTORY_E2E_REPO/issues/$issue" \
+      -f state='closed' -f state_reason='not_planned' >/dev/null 2>&1; then
+      e2e_info "tidy: closed issue #$issue (the drain never merges — Closes #N only fires on a human merge)"
+    else
       e2e_warn "tidy: could not close issue #$issue"
+    fi
   fi
   labels=$(e2e_gh api "repos/$FACTORY_E2E_REPO/issues/$issue/labels" --jq '.[].name' 2>/dev/null)
   if grep -Fxq 'agent-working' <<<"$labels"; then
