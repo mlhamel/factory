@@ -7,6 +7,18 @@ kept here instead of in the README. The wrapper targets that used to back
 them (`make setup`, `make status`, `make ollama`, `make web-install`, …) are
 gone: run the scripts directly.
 
+## WSL2
+
+`setup-wsl2.sh` takes a fresh WSL2 distro to a running factory in one pass:
+WSL2 detection, distro prerequisites, systemd enablement in `/etc/wsl.conf`
+(a VM restart from the Windows side separates the two halves), the pinned
+opencode CLI and Go toolchain, the factory CLI, the GitHub App helper, the
+queue knobs, the gVisor sandbox + runsc proof, then the final
+`factory setup` pass. It defers to this doc and to the `#803` checks inside
+`factory setup`; the Windows-side manual actions are printed verbatim. Stages
+and knobs are documented in the script itself — read
+[`setup-wsl2.sh`](../setup-wsl2.sh) before the first run.
+
 ## opencode with the version pins
 
 `versions.env` is the single source of truth for every pin (opencode, Go,
