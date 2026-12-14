@@ -129,9 +129,10 @@ func TestClaimEditDue(t *testing.T) {
 }
 
 // The claim-comment updater end to end against the gh stub: a captured
-// sidecar plus a fresh estimate edits the claim comment in place (GET
-// body, splice, PATCH), the rate guard keeps the second identical tick
-// quiet, and a session never captured stays silent.
+// comment state plus tracker milestones in the session log edits the
+// claim comment in place (GET body, splice, PATCH), the rate guard
+// keeps the second identical tick quiet, and a session never captured
+// stays silent.
 func TestUpdateClaimProgressEditsAndRateGuards(t *testing.T) {
 	dir := t.TempDir()
 	e, _ := relabelEnv(t)
@@ -139,7 +140,7 @@ func TestUpdateClaimProgressEditsAndRateGuards(t *testing.T) {
 	data := t.TempDir()
 	t.Setenv("GH_STUB_DATA", data)
 	logFile := filepath.Join(dir, "issue-42-20261211-040000.log")
-	if err := os.WriteFile(logFile, []byte("session log"), 0o644); err != nil {
+	if err := os.WriteFile(logFile, []byte("session log\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	sidecar := claimFile(logFile)
@@ -149,9 +150,8 @@ func TestUpdateClaimProgressEditsAndRateGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now()
-	writeEstimateRaw(t, logFile, stepEstimate{
-		Percent: 30, Step: "implement", UpdatedAt: now.Format(time.RFC3339),
-	})
+	// 6 done + 1 of 20 started: ~33% (estimate) · 6/20 — implement.
+	appendTodowriteAt(t, logFile, now, plan(6, 1, "implement", 20))
 	saveClaimState(sidecar, claimState{CommentID: "90142", LastPercent: -1})
 	out := updateClaimProgress(e, "mlhamel/factory", now)
 	if !strings.Contains(out, "live progress for #42") {
@@ -165,19 +165,18 @@ func TestUpdateClaimProgressEditsAndRateGuards(t *testing.T) {
 	if json.Unmarshal(raw, &patched) != nil {
 		t.Fatalf("PATCH did not persist the JSON body: %s", raw)
 	}
-	want := "Queue drainer picked this up — an agent session is working it now.\n\nLive progress: ~30% (estimate) · implement · updated 0m ago"
+	want := "Queue drainer picked this up — an agent session is working it now.\n\nLive progress: ~33% (estimate) · 6/20 — implement · updated 0m ago"
 	if patched["body"] != want {
 		t.Errorf("edited body = %q, want %q", patched["body"], want)
 	}
 	st, ok := loadClaimState(sidecar)
-	if !ok || st.LastPercent != 30 || st.LastStep != "implement" || st.LastEditAt == "" {
+	if !ok || st.LastPercent != 33 || st.LastStep != "6/20 — implement" || st.LastEditAt == "" {
 		t.Fatalf("sidecar not advanced: %+v ok=%v", st, ok)
 	}
 	// The rate guard: a fresh estimate below 5 points of drift inside
-	// the gap stays quiet.
-	writeEstimateRaw(t, logFile, stepEstimate{
-		Percent: 32, Step: "implement", UpdatedAt: now.Format(time.RFC3339),
-	})
+	// the gap, and the same step label, stays quiet. 6 done + 2 of 20
+	// started: ~35%, same 6/20 — implement label — drift is 2.
+	appendTodowriteAt(t, logFile, now, plan(6, 2, "implement", 20))
 	if out := updateClaimProgress(e, "mlhamel/factory", now); out != "" {
 		t.Errorf("rate guard: got %q, want silence", out)
 	}
@@ -185,9 +184,7 @@ func TestUpdateClaimProgressEditsAndRateGuards(t *testing.T) {
 	st.Done = true
 	st.DoneNote = "finished"
 	saveClaimState(sidecar, st)
-	writeEstimateRaw(t, logFile, stepEstimate{
-		Percent: 90, Step: "verify", UpdatedAt: now.Format(time.RFC3339),
-	})
+	appendTodowriteAt(t, logFile, now, plan(9, 0, "", 10))
 	if out := updateClaimProgress(e, "mlhamel/factory", now); out != "" {
 		t.Errorf("done flag: got %q, want silence", out)
 	}
@@ -203,12 +200,10 @@ func TestUpdateClaimProgressSkipsUncapturedAndVariantLogs(t *testing.T) {
 		"issue-44-20261211-040000-review.log", // review-pass variant
 		"issue-45.log",                        // non-stamped shape
 	} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte("log"), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("log\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		writeEstimateRaw(t, filepath.Join(dir, name), stepEstimate{
-			Percent: 40, Step: "implement", UpdatedAt: now.Format(time.RFC3339),
-		})
+		appendTodowrite(t, filepath.Join(dir, name), plan(4, 0, "", 10))
 	}
 	if out := updateClaimProgress(e, "mlhamel/factory", now); out != "" {
 		t.Errorf("uncaptured sessions must stay silent, got %q", out)
@@ -233,7 +228,7 @@ func TestFreezeClaimProgressFinalLineAndNoReFreeze(t *testing.T) {
 	data := t.TempDir()
 	t.Setenv("GH_STUB_DATA", data)
 	logFile := filepath.Join(dir, "issue-46-20261211-040000.log")
-	if err := os.WriteFile(logFile, []byte("log"), 0o644); err != nil {
+	if err := os.WriteFile(logFile, []byte("log\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	sidecar := claimFile(logFile)
@@ -282,9 +277,4 @@ func TestClaimIssueCapturesCommentID(t *testing.T) {
 	if st.CommentID != "90142" {
 		t.Errorf("CommentID = %q, want the stub's deterministic 90142", st.CommentID)
 	}
-}
-
-func writeEstimateRaw(t *testing.T, logFile string, est stepEstimate) {
-	t.Helper()
-	writeEstimate(t, logFile, est)
 }

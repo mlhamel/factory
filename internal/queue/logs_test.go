@@ -53,18 +53,16 @@ func TestLogsTailingHeaderEstimate(t *testing.T) {
 	logDir := t.TempDir()
 	now := time.Now()
 	path := writeLogFile(t, logDir, "issue-41-20261208-100000.log", now.Add(-time.Minute))
-	writeEstimate(t, path, stepEstimate{
-		Percent:   40,
-		Step:      "2/5 — implement",
-		UpdatedAt: now.Add(-2 * time.Minute).Format(time.RFC3339),
-	})
+	// 3 of 10 done plus 2 started — ~40% (estimate) · 3/10 — implement,
+	// stamped two minutes ago (the event time doubles as the stamp).
+	appendTodowriteAt(t, path, now.Add(-2*time.Minute), plan(3, 2, "implement", 10))
 	e := &Env{LogDir: logDir}
 
 	line, _, _, err := Logs(e, []string{"41"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "queue: tailing " + path + " · ~40% (estimate) · 2/5 — implement · updated 2m ago (Ctrl-C to stop)\n"
+	want := "queue: tailing " + path + " · ~40% (estimate) · 3/10 — implement · updated 2m ago (Ctrl-C to stop)\n"
 	if line != want {
 		t.Fatalf("decorated header:\nwant: %q\ngot:  %q", want, line)
 	}
@@ -86,7 +84,8 @@ func TestLogsTailingHeaderWithoutEstimate(t *testing.T) {
 	logDir := t.TempDir()
 	now := time.Now()
 	path := writeLogFile(t, logDir, "issue-41-20261208-100000.log", now.Add(-30*time.Minute))
-	writeEstimate(t, path, stepEstimate{Percent: 40})
+	// No tracker events and an mtime thirty minutes stale: whatever the
+	// session once logged, the quiet window keeps the header plain.
 
 	line, _, _, err := Logs(&Env{LogDir: logDir}, []string{"41"})
 	if err != nil {

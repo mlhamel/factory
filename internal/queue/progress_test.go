@@ -83,18 +83,14 @@ func TestProgressTextEstimateLadder(t *testing.T) {
 	defer func() { statusNow = orig }()
 
 	liveLog := writeLogFile(t, logDir, "issue-60-20261204-080000.log", now.Add(-2*time.Minute))
-	writeEstimate(t, liveLog, stepEstimate{
-		Percent:   40,
-		Step:      "2/5 — ship",
-		UpdatedAt: now.Add(-3 * time.Minute).Format(time.RFC3339),
-	})
-	quietLog := writeLogFile(t, logDir, "issue-61-20261204-070000.log", now.Add(-30*time.Minute))
-	writeEstimate(t, quietLog, stepEstimate{Percent: 90, UpdatedAt: now.Add(-time.Minute).Format(time.RFC3339)})
-	old62 := writeLogFile(t, logDir, "issue-62-20261204-070000.log", now.Add(-time.Minute))
-	writeEstimate(t, old62, stepEstimate{Percent: 55, UpdatedAt: now.Add(-time.Minute).Format(time.RFC3339)})
+	// 3 of 10 done plus 2 started — a ~40% (estimate) milestone stamped
+	// three minutes ago.
+	appendTodowriteAt(t, liveLog, now.Add(-3*time.Minute), plan(3, 2, "ship", 10))
+	writeLogFile(t, logDir, "issue-61-20261204-070000.log", now.Add(-30*time.Minute))
+	_ = writeLogFile(t, logDir, "issue-62-20261204-070000.log", now.Add(-time.Minute))
 	_ = writeLogFile(t, logDir, "issue-62-20261204-082000.log", now.Add(-time.Minute))
 	garbageLog := writeLogFile(t, logDir, "issue-63-20261204-081000.log", now.Add(-time.Minute))
-	if err := os.WriteFile(estimateFile(garbageLog), []byte("{not json"), 0o644); err != nil {
+	if err := os.WriteFile(garbageLog, []byte("{not json"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -121,7 +117,7 @@ func TestProgressTextEstimateLadder(t *testing.T) {
 		t.Errorf("previous session's estimate never consulted: want %q, got %q", want, got)
 	}
 	if got, want := progressText(env(), "63", "working", 3, 4, true), "75% (3/4 criteria)"; got != want {
-		t.Errorf("malformed sidecar falls back to boxes: want %q, got %q", want, got)
+		t.Errorf("garbage log falls back to boxes: want %q, got %q", want, got)
 	}
 }
 

@@ -16,8 +16,7 @@ import (
 // with fresh comments: the URL `gh issue comment` prints at claim time
 // carries the comment ID, and everything after that edits the same
 // comment in place. The ID is captured into the claim sidecar next to
-// the session log — `issue-<n>-<stamp>.claim.json`, the estimate
-// sidecar's sibling. A session whose ID was never captured stays
+// the session log — `issue-<n>-<stamp>.claim.json`. A session whose ID was never captured stays
 // silent: the updater never guesses a comment to edit, never appends
 // a hidden marker, and a missing or unresolvable ID is
 // indistinguishable from no progress update.
@@ -172,7 +171,7 @@ func claimEditDue(st claimState, now time.Time) bool {
 }
 
 // updateClaimProgress refreshes every live claim comment from the
-// estimate sidecar beside its session log — the respond pass's edit of
+// tracker milestones in its session log — the respond pass's edit of
 // the `Live progress:` section, one comment per captured session, rate
 // guarded and silent on anything unresolvable. It returns the pass
 // notes to say.
