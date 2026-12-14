@@ -25,7 +25,9 @@ import (
 // failing with the message in STUB_SANDBOX_PULL_FAIL (and sleeping for
 // STUB_SANDBOX_PULL_SLEEP seconds, the #723 pull-timeout case), the
 // fence network's gateway from STUB_SANDBOX_GW and the probe container's
-// curl report from STUB_SANDBOX_RUN. Every argv lands in $STUB_SANDBOX_LOG.
+// curl report from STUB_SANDBOX_RUN, and the #805 WSL2 gvisor proof —
+// `docker run --runtime=<rt> --rm hello-world` — failing with the
+// message in STUB_SANDBOX_HELLO_FAIL. Every argv lands in $STUB_SANDBOX_LOG.
 const sandboxDockerStubBody = `if [ -n "${STUB_SANDBOX_LOG:-}" ]; then
 	echo "$*" >> "$STUB_SANDBOX_LOG"
 fi
@@ -61,9 +63,22 @@ network)
 	esac
 	;;
 run)
-	printf '%s\n' "${STUB_SANDBOX_RUN:-example=403
+	case $* in
+	*" --rm hello-world")
+		# the #805 gvisor proof; a fence-probe run never names
+		# hello-world, so the canned report stays theirs
+		if [ -n "${STUB_SANDBOX_HELLO_FAIL:-}" ]; then
+			echo "runsc: runtime create failed: operation not permitted" >&2
+			exit 1
+		fi
+		echo "Hello from Docker!"
+		;;
+	*)
+		printf '%s\n' "${STUB_SANDBOX_RUN:-example=403
 github=200
 ollama=101 rc=0}"
+		;;
+	esac
 	;;
 esac`
 
@@ -506,6 +521,42 @@ func TestSandboxCheckEnvFileBackfill(t *testing.T) {
 	})
 }
 
+// TestEnvFileKnobValues pins the env-file knob parse itself, beyond the
+// integration subtests above: lines and keys are endpoint-trimmed, the
+// first value per key wins, and value internals survive untouched — the
+// quotes stay raw, so a quoted "dock er" remains an invalid knob instead
+// of sanitizing to docker (the failure the board's old all-over tr -d
+// invited). status.sh's board adds one endpoint quote-pair strip on top,
+// mirroring the EnvironmentFile parse systemd feeds the drain pass; the
+// check keeps the raw form and fails loudly on it.
+func TestEnvFileKnobValues(t *testing.T) {
+	e := sandboxEnv(t)
+	envFile := filepath.Join(e.UnitDir, instanceEnvName(e))
+	if err := os.MkdirAll(e.UnitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := "# installed by factory respond install\n" +
+		"\n" +
+		"  QUEUE_SANDBOX = \"dock er\"  \n" +
+		"QUEUE_DOCKER_RUNTIME=runsc\n" +
+		"QUEUE_SANDBOX=docker\n" +
+		"OTHER=ignored\n"
+	if err := os.WriteFile(envFile, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	vals := envFileKnobValues(envFile, sandboxKnobFileKeys)
+	if got, want := vals["QUEUE_SANDBOX"], "\"dock er\""; got != want {
+		t.Fatalf("the first QUEUE_SANDBOX line wins endpoint-trimmed with quotes kept, got %q want %q", got, want)
+	}
+	if got, want := vals["QUEUE_DOCKER_RUNTIME"], "runsc"; got != want {
+		t.Fatalf("a later knob line resolves endpoint-trimmed, got %q want %q", got, want)
+	}
+	if _, ok := vals["OTHER"]; ok {
+		t.Fatalf("keys outside sandboxKnobFileKeys must be dropped")
+	}
+}
+
 // TestSandboxCheckImageKnobFold proves the preflight follows the
 // factory.toml image key (#722): FromEnv folds the file into
 // e.DockerImage, so a file-pinned image must steer the session-image
@@ -653,6 +704,171 @@ func TestSandboxCheckLiveFenceProbe(t *testing.T) {
 		}
 		sandboxWant(t, report,
 			"FAIL: fence live probe: docker daemon unreachable — cannot probe",
+		)
+	})
+}
+
+// sandboxStageWSL2 aims the posture's WSL2 detection at fixture meta for
+// the whole test: this box's kernel reads native (it is itself a gVisor
+// sandbox), so the #805 posture is only reachable through the seam.
+func sandboxStageWSL2(t *testing.T) {
+	t.Helper()
+	old := wsl2SandboxMetaRead
+	wsl2SandboxMetaRead = func() (string, string) {
+		return wsl2Osrelease, "Linux version 5.15 (gcc)"
+	}
+	t.Cleanup(func() { wsl2SandboxMetaRead = old })
+}
+
+func TestSandboxCheckWSL2Posture(t *testing.T) {
+	t.Run("native host gains nothing", func(t *testing.T) {
+		e := sandboxEnv(t)
+		t.Setenv("QUEUE_SANDBOX", "docker")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", sandboxStageScript(t, e, "9.9.9"))
+		// Keep this native box native under the seam, wherever it runs.
+		old := wsl2SandboxMetaRead
+		wsl2SandboxMetaRead = func() (string, string) { return "5.15.0-generic", "Linux version 5.15 (gcc)" }
+		t.Cleanup(func() { wsl2SandboxMetaRead = old })
+
+		report, err := SandboxCheck(e, false)
+		if err != nil {
+			t.Fatalf("the healthy native pass must stay healthy, got: %v\n%s", err, report)
+		}
+		// The precise row prefix: a bare "WSL2" contains-check would hit
+		// this very subtest's name inside the e.RepoDir temp path.
+		if strings.Contains(report, "sandbox posture on WSL2") {
+			t.Errorf("a native host must gain no posture rows:\n%s", report)
+		}
+	})
+
+	t.Run("invalid knob stays on the knob row", func(t *testing.T) {
+		e := sandboxEnv(t)
+		t.Setenv("QUEUE_SANDBOX", "bogus")
+		sandboxStageWSL2(t)
+
+		report, err := SandboxCheck(e, false)
+		if err == nil {
+			t.Fatalf("an invalid knob must still fail:\n%s", report)
+		}
+		sandboxWant(t, report, "FAIL: QUEUE_SANDBOX knob value")
+		if strings.Contains(report, "sandbox posture") {
+			t.Errorf("the invalid-knob row already names the fix; the posture must stay out:\n%s", report)
+		}
+	})
+
+	t.Run("daemon down stays on the daemon row", func(t *testing.T) {
+		e := sandboxEnv(t)
+		t.Setenv("QUEUE_SANDBOX", "docker")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", sandboxStageScript(t, e, "9.9.9"))
+		t.Setenv("STUB_SANDBOX_INFO_FAIL", "1")
+		sandboxStageWSL2(t)
+
+		report, err := SandboxCheck(e, false)
+		if err == nil {
+			t.Fatalf("a dead daemon must still fail:\n%s", report)
+		}
+		sandboxWant(t, report, "FAIL: docker daemon reachable")
+		if strings.Contains(report, "sandbox posture") {
+			t.Errorf("the daemon row is the posture blocker; the posture must stay out:\n%s", report)
+		}
+	})
+
+	t.Run("host mode warns loudly", func(t *testing.T) {
+		e := sandboxEnv(t)
+		sandboxStageWSL2(t)
+
+		report, err := SandboxCheck(e, false)
+		if err != nil {
+			t.Fatalf("a posture warn must not gate the pass, got: %v\n%s", err, report)
+		}
+		sandboxWant(t, report,
+			"warn: sandbox posture on WSL2: host mode — no container isolation",
+			"sessions run straight on the WSL2 VM; set QUEUE_SANDBOX=docker — docs/queue-docker.md#wsl2",
+		)
+	})
+
+	t.Run("docker route states the supported posture", func(t *testing.T) {
+		e := sandboxEnv(t)
+		t.Setenv("QUEUE_SANDBOX", "docker")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", sandboxStageScript(t, e, "9.9.9"))
+		sandboxStageWSL2(t)
+
+		report, err := SandboxCheck(e, false)
+		if err != nil {
+			t.Fatalf("the supported route must pass, got: %v\n%s", err, report)
+		}
+		sandboxWant(t, report,
+			"ok:   sandbox posture on WSL2: docker sandbox (supported route: docker-ce inside the distro",
+			"Docker Desktop's engine cannot host a custom OCI runtime",
+		)
+	})
+
+	t.Run("gvisor unproven on a non-live pass", func(t *testing.T) {
+		e := sandboxEnv(t)
+		t.Setenv("QUEUE_SANDBOX", "gvisor")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", sandboxStageScript(t, e, "9.9.9"))
+		t.Setenv("STUB_SANDBOX_INFO", infoWithRunsc)
+		sandboxStageWSL2(t)
+
+		report, err := SandboxCheck(e, false)
+		if err != nil {
+			t.Fatalf("an unproven posture must not gate the drain pass, got: %v\n%s", err, report)
+		}
+		sandboxWant(t, report,
+			"warn: sandbox posture on WSL2: docker sandbox (QUEUE_SANDBOX=gvisor is unproven on this WSL2 kernel",
+			"state gvisor only after the proof lands: docker run --runtime=runsc --rm hello-world",
+			"prove it with sandbox check --live; docs/queue-docker.md#wsl2",
+		)
+		if strings.Contains(report, "proven —") {
+			t.Errorf("gvisor without the proof must never be stated as a posture:\n%s", report)
+		}
+	})
+
+	t.Run("gvisor live proof passes", func(t *testing.T) {
+		e := sandboxEnv(t)
+		script := sandboxStageScript(t, e, "9.9.9")
+		sandboxStageProxy(t, e)
+		t.Setenv("QUEUE_SANDBOX", "gvisor")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", script)
+		t.Setenv("STUB_SANDBOX_INFO", infoWithRunsc)
+		t.Setenv("STUB_SANDBOX_LOG", filepath.Join(e.RepoDir, "sandbox-docker.log"))
+		sandboxStageWSL2(t)
+
+		report, err := SandboxCheck(e, true)
+		if err != nil {
+			t.Fatalf("the stubbed proof and fence must both pass, got: %v\n%s", err, report)
+		}
+		sandboxWant(t, report,
+			"ok:   sandbox posture on WSL2: gvisor (proven — the runsc container hello-world ran and exited on this WSL2 kernel)",
+		)
+		data, err := os.ReadFile(sandboxStubLog(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		log := string(data)
+		if !strings.Contains(log, "run --runtime=runsc --rm hello-world") {
+			t.Errorf("the live check must run the issue's exact proof command:\n%s", log)
+		}
+	})
+
+	t.Run("gvisor live proof failure fails loudly", func(t *testing.T) {
+		e := sandboxEnv(t)
+		script := sandboxStageScript(t, e, "9.9.9")
+		sandboxStageProxy(t, e)
+		t.Setenv("QUEUE_SANDBOX", "gvisor")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", script)
+		t.Setenv("STUB_SANDBOX_INFO", infoWithRunsc)
+		t.Setenv("STUB_SANDBOX_HELLO_FAIL", "1")
+		sandboxStageWSL2(t)
+
+		report, err := SandboxCheck(e, true)
+		if err == nil {
+			t.Fatalf("a registered runtime that cannot start a container must fail:\n%s", report)
+		}
+		sandboxWant(t, report,
+			"FAIL: sandbox posture on WSL2: gvisor proof: runsc: runtime create failed: operation not permitted",
+			"      fix: prove it by hand: docker run --runtime=runsc --rm hello-world (install steps: docs/windows-hyperv.md, section 6, or docker/gvisor.sh)",
+			"      fix: until the proof passes, run sessions under docker: QUEUE_SANDBOX=docker (docs/queue-docker.md#wsl2)",
 		)
 	})
 }
