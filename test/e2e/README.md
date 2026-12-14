@@ -116,9 +116,9 @@ every other leg applies.
 
 **Deliberate blanks (the sibling split).** The checkpoint slots inside
 the leg are inert placeholders — asserting the #803 setup rows, the
-#804 boundary, and the #805 sandbox posture is #823's content — and
-the recorded CI/manual run plus the gVisor verdict on WSL2 are #824's:
-this leg never claims either was proven.
+drain keepalive boundary (#804), and the #805 sandbox posture belongs
+to #823's content, and the recorded CI/manual run plus the gVisor
+verdict on WSL2 are #824's: this leg never claims either was proven.
 
 ## The CI run (GitHub Actions, #772)
 
