@@ -177,10 +177,10 @@ else
     echo "[go] go${GO_VERSION} did not resolve — retrying with FORCE_GO=1..."
     FORCE_GO=1 "${DIR}/go/install.sh"
   fi
-  command -v go >/dev/null 2>&1 && go version 2>/dev/null | grep -qF "go${GO_VERSION}" || {
+  if ! command -v go >/dev/null 2>&1 || ! go version 2>/dev/null | grep -qF "go${GO_VERSION}"; then
     echo "[go] ERROR go${GO_VERSION} still not on PATH — export PATH=\"<install-prefix>/bin:\$PATH\" and re-run" >&2
     exit 1
-  }
+  fi
 fi
 
 # 6. factory CLI -------------------------------------------------------------
