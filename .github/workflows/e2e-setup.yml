@@ -107,6 +107,19 @@ jobs:
           printf 'PEM pubkey sha256 (hex): %s\n' "$(sha256sum "$work/pub.der" | cut -d' ' -f1)"
           printf 'PEM pubkey fingerprint: %s\n' "$(openssl dgst -sha256 -binary "$work/pub.der" | base64 -w0)"
 
+      # The writable `factory setup` leg opens with Install(e) →
+      # checkPrereqs, which lookPath()es the opencode binary
+      # unconditionally (internal/queue/gh.go); a fresh runner ships none,
+      # so the leg exits 1 before any report. Run the same pinned official
+      # installer setup.sh runs: it drops the binary in ~/.opencode/bin,
+      # which internal/queue/env.go's pathPrefix already puts on PATH
+      # (no $GITHUB_PATH needed).
+      - name: install opencode (versions.env pin)
+        run: |
+          . versions.env
+          echo "installing opencode ${OPENCODE_VERSION} (versions.env pin)"
+          curl -fsSL https://opencode.ai/v2/install | bash -s -- --version "${OPENCODE_VERSION}"
+
       # The harness mints the test-App installation token itself from
       # these env names (test/e2e/lib.sh contract) and drives the
       # disposable repo unmodified.
