@@ -329,11 +329,7 @@ func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
 		}
 		return tag + out, "", 0
 	case "stats":
-		out, err := queue.Stats(e, rest, explicit)
-		if err != nil {
-			return tag, dieStderr(err), 1
-		}
-		return tag + out, "", 0
+		return runStatsCmd(e, cmd, rest, tag, explicit)
 	case "logs":
 		return runLogs(e, rest, tag)
 	case "install":
@@ -586,6 +582,34 @@ func runReportOnce(e *queue.Env, cmd string, rest []string, tag string, jsonOut 
 	}
 }
 
+// runStatsCmd runs `factory stats`, one-shot or --watch. The watch
+// peels only its own two flags — stats owns --json for its aggregate
+// view, so parseWatchArgs's peel would steal a flag the job view must
+// refuse itself — and hands the rest to queue.StatsWatch, whose parse
+// of the stats arguments decides whether a watch is a job view at all.
+func runStatsCmd(e *queue.Env, cmd string, args []string, tag string, explicit bool) (string, string, int) {
+	wf, rest, err := parseStatsWatchArgs(args)
+	if err != nil {
+		return tag, dieStderr(queue.ArgError(cmd, err.Error())), 1
+	}
+	if !wf.watch {
+		out, err := queue.Stats(e, rest, explicit)
+		if err != nil {
+			return tag, dieStderr(err), 1
+		}
+		return tag + out, "", 0
+	}
+	interval, err := queue.StatsWatchInterval(wf.interval)
+	if err != nil {
+		return tag, dieStderr(queue.ArgError(cmd, err.Error())), 1
+	}
+	spec, err := queue.StatsWatch(e, rest, explicit, interval, os.Stdout)
+	if err != nil {
+		return tag, dieStderr(err), 1
+	}
+	return watchRun(spec)
+}
+
 func reportRender(e *queue.Env, cmd string, rest []string, tag string, jsonOut bool) func() (string, int, error) {
 	frame := reportFrame(e, cmd, rest, tag, jsonOut)
 	tick := 0
@@ -646,6 +670,37 @@ func parseWatchArgs(args []string) (watchFlags, []string, error) {
 		}
 		if a == "--json" {
 			f.jsonOut = true
+			continue
+		}
+		if a == "--watch-interval" {
+			if i+1 >= len(args) {
+				return f, nil, fmt.Errorf("flag --watch-interval requires a value (seconds)")
+			}
+			f.interval = args[i+1]
+			i++
+			continue
+		}
+		if v, ok := strings.CutPrefix(a, "--watch-interval="); ok {
+			f.interval = v
+			continue
+		}
+		rest = append(rest, a)
+	}
+	return f, rest, nil
+}
+
+// parseStatsWatchArgs peels stats's watch flags. parseWatchArgs
+// cannot be reused here: it would steal --json, which stats owns —
+// its aggregate view prints it and its job view refuses it — so the
+// stats peel takes only --watch and --watch-interval, leaving every
+// other flag for queue.Stats's or queue.StatsWatch's own parse.
+func parseStatsWatchArgs(args []string) (watchFlags, []string, error) {
+	var f watchFlags
+	rest := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--watch" {
+			f.watch = true
 			continue
 		}
 		if a == "--watch-interval" {

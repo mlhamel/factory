@@ -1,8 +1,10 @@
 package queue
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1052,5 +1054,305 @@ func TestStatsIssueArgSignAndZeroPad(t *testing.T) {
 	}
 	if !strings.Contains(out, "no cost entries for #714") {
 		t.Fatalf("zero-padded issue not normalized to #714:\n%s", out)
+	}
+}
+
+// ---- per-job stats view (#810) -----------------------------------------
+
+// statsJobEnv is a hermetic job-view target: the stats env pinned to
+// one repo, with its own log dir to host the session log.
+func statsJobEnv(t *testing.T) *Env {
+	t.Helper()
+	e := statsEnv(t)
+	e.Repo = "mlhamel/factory"
+	e.LogDir = filepath.Join(e.Root, "logs")
+	return e
+}
+
+// statsPinJobClock pins the log-stamp zone and the session clock so
+// start gates and elapsed renders are deterministic across runners.
+func statsPinJobClock(t *testing.T, now time.Time) {
+	t.Helper()
+	origZone, origNow := stampZone, statusNow
+	t.Cleanup(func() { stampZone, statusNow = origZone, origNow })
+	stampZone = time.UTC
+	statusNow = func() time.Time { return now }
+}
+
+const statsJobLogStart = "20261214-100000"
+
+// statsJobLog writes the fixture session log — 40 tokens in, 12 out —
+// at the fixture start stamp.
+func statsJobLog(t *testing.T, e *Env) string {
+	t.Helper()
+	path := filepath.Join(e.LogDir, "issue-810-"+statsJobLogStart+".log")
+	statsWriteLog(t, path, consumeFrame(`{"input":40,"output":12}`))
+	return path
+}
+
+func TestStatsJobRunningLiveTail(t *testing.T) {
+	e := statsJobEnv(t)
+	statsPinJobClock(t, time.Date(2026, 12, 14, 10, 1, 30, 0, time.UTC))
+	log := statsJobLog(t, e)
+
+	out, err := Stats(e, []string{"810"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "factory stats · job #810 · running\n" +
+		"  tokens      in 40 · out 12\n" +
+		"  model       n/a\n" +
+		"  session     running · elapsed 1m\n"
+	if out != want {
+		t.Fatalf("running job view:\n%q\nwant:\n%q", out, want)
+	}
+
+	// The run continues and appends its step; the next view counts the
+	// appended bytes — in 50 · out 17 — on top of what it already held.
+	if err := appendFile(log, consumeFrame(`{"input":10,"output":5}`)+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	out, err = Stats(e, []string{"810"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "  tokens      in 50 · out 17\n") {
+		t.Fatalf("appended steps not reflected in the live view:\n%s", out)
+	}
+}
+
+// A record stamped before the session log's start is prior-session
+// history: it must not read as this session's ending.
+func TestStatsJobPriorRecordNotTerminal(t *testing.T) {
+	e := statsJobEnv(t)
+	statsPinJobClock(t, time.Date(2026, 12, 14, 10, 1, 30, 0, time.UTC))
+	statsJobLog(t, e)
+	statsWriteRoot(t, e, statsLine("2026-12-14T09:00:00Z", "mlhamel/factory", `"810"`, "pass", "old/model", "pr", 999, 999, 60))
+
+	out, err := Stats(e, []string{"810"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "factory stats · job #810 · running\n") {
+		t.Fatalf("prior-session record must leave the session running:\n%s", out)
+	}
+	if !strings.Contains(out, "  tokens      in 40 · out 12\n") {
+		t.Fatalf("prior-session tokens must not enter the view:\n%s", out)
+	}
+	// The job's own records carry a model — it is reported, never invented.
+	if !strings.Contains(out, "  model       old/model\n") {
+		t.Fatalf("records carrying a model must report it:\n%s", out)
+	}
+}
+
+func TestStatsJobRecordedView(t *testing.T) {
+	t.Run("terminal record", func(t *testing.T) {
+		e := statsJobEnv(t)
+		statsWriteRoot(t, e, statsLine("2026-12-14T10:01:00Z", "mlhamel/factory", `"810"`, "pass", "stub/model", "passed", 40, 12, 30))
+
+		out, err := Stats(e, []string{"810"}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "factory stats · job #810 · recorded\n" +
+			"  tokens      in 40 · out 12\n" +
+			"  model       stub/model\n" +
+			"  session     passed · dur <1m\n"
+		if out != want {
+			t.Fatalf("recorded job view:\n%q\nwant:\n%q", out, want)
+		}
+		// A finished job without --watch simply prints its recorded
+		// view — once, no watch loop.
+		if strings.Count(out, "factory stats · job #810") != 1 {
+			t.Fatalf("finished job rendered more than once:\n%s", out)
+		}
+	})
+	t.Run("unmeasured duration reads n/a", func(t *testing.T) {
+		e := statsJobEnv(t)
+		statsWriteRoot(t, e, statsLine("2026-12-14T10:01:00Z", "mlhamel/factory", `"810"`, "pass", "", "failed", 7, 3, 0))
+
+		out, err := Stats(e, []string{"810"}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out, "  session     failed · dur n/a\n") {
+			t.Fatalf("dur 0 must read n/a:\n%s", out)
+		}
+		if !strings.Contains(out, "  model       n/a\n") {
+			t.Fatalf("no record carries a model, so none is reported:\n%s", out)
+		}
+	})
+}
+
+// Both paths render the same frame shape: same row count, same token
+// cells — live tail or recorded total, the cells hold the story.
+func TestStatsJobShapeParity(t *testing.T) {
+	statsPinJobClock(t, time.Date(2026, 12, 14, 10, 1, 30, 0, time.UTC))
+
+	live := statsJobEnv(t)
+	statsJobLog(t, live)
+	liveOut, err := Stats(live, []string{"810"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	recorded := statsJobEnv(t)
+	statsWriteRoot(t, recorded, statsLine("2026-12-14T10:01:00Z", "mlhamel/factory", `"810"`, "pass", "stub/model", "passed", 40, 12, 30))
+	recordedOut, err := Stats(recorded, []string{"810"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got, want := len(strings.Split(strings.TrimRight(liveOut, "\n"), "\n")), len(strings.Split(strings.TrimRight(recordedOut, "\n"), "\n")); got != want {
+		t.Fatalf("shape mismatch: live has %d rows, recorded %d\nlive:\n%s\nrecorded:\n%s", got, want, liveOut, recordedOut)
+	}
+	tokens := "  tokens      in 40 · out 12"
+	if !strings.Contains(liveOut, tokens) || !strings.Contains(recordedOut, tokens) {
+		t.Fatalf("token cells diverge between paths\nlive:\n%s\nrecorded:\n%s", liveOut, recordedOut)
+	}
+}
+
+func TestStatsJobWatch(t *testing.T) {
+	t.Run("terminal lands mid-watch and exits cleanly", func(t *testing.T) {
+		e := statsJobEnv(t)
+		statsPinJobClock(t, time.Date(2026, 12, 14, 10, 5, 0, 0, time.UTC))
+		statsJobLog(t, e)
+
+		var out bytes.Buffer
+		spec, err := StatsWatch(e, []string{"810"}, false, 2*time.Second, &out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if spec.Interval != 2*time.Second || spec.StopCode != liveStopCode {
+			t.Fatalf("watch spec: %+v", spec)
+		}
+		spec.IsTTY = func() bool { return true }
+		waits := 0
+		spec.Wait = func(time.Duration) bool {
+			waits++
+			statsWriteRoot(t, e, statsLine("2026-12-14T10:02:00Z", "mlhamel/factory", `"810"`, "pass", "stub/model", "passed", 40, 12, 120))
+			return true
+		}
+		code, werr := Watch(spec)
+		if code != 0 || werr != nil {
+			t.Fatalf("Watch: code %d, err %v", code, werr)
+		}
+		if waits != 1 {
+			t.Fatalf("waits=%d — the watch must exit at the terminal frame", waits)
+		}
+		got := out.String()
+		if !strings.Contains(got, "factory stats · job #810 · running\n") {
+			t.Fatalf("first frame not the live view:\n%q", got)
+		}
+		final := "factory stats · job #810 · recorded\n" +
+			"  tokens      in 40 · out 12\n" +
+			"  model       stub/model\n" +
+			"  session     passed · dur 2m\n"
+		if !strings.Contains(got, final) {
+			t.Fatalf("final frame not the recorded totals:\n%q", got)
+		}
+		if strings.Contains(got, "  note        ") {
+			t.Fatalf("totals that match the tail must not carry a note:\n%q", got)
+		}
+	})
+	t.Run("reader divergence renders its note", func(t *testing.T) {
+		e := statsJobEnv(t)
+		statsPinJobClock(t, time.Date(2026, 12, 14, 10, 5, 0, 0, time.UTC))
+		statsJobLog(t, e)
+
+		var out bytes.Buffer
+		spec, err := StatsWatch(e, []string{"810"}, false, 2*time.Second, &out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		spec.IsTTY = func() bool { return true }
+		spec.Wait = func(time.Duration) bool {
+			statsWriteRoot(t, e, statsLine("2026-12-14T10:02:00Z", "mlhamel/factory", `"810"`, "pass", "", "failed", 60, 30, 120))
+			return true
+		}
+		if _, err := Watch(spec); err != nil {
+			t.Fatal(err)
+		}
+		if got := out.String(); !strings.Contains(got, "  note        record ahead of the last tail — final step not yet flushed\n") {
+			t.Fatalf("divergence note missing:\n%q", got)
+		}
+	})
+}
+
+func TestStatsWatchInterval(t *testing.T) {
+	cases := []struct {
+		in   string
+		want time.Duration
+		die  string
+	}{
+		{in: "", want: MinWatchIntervalSeconds * time.Second},
+		{in: "3", want: 3 * time.Second},
+		{in: "1", want: MinWatchIntervalSeconds * time.Second},
+		{in: "0", want: MinWatchIntervalSeconds * time.Second},
+		{in: "x", die: `invalid --watch-interval "x" (seconds)`},
+	}
+	for _, c := range cases {
+		d, err := StatsWatchInterval(c.in)
+		if c.die != "" {
+			if err == nil || !strings.Contains(err.Error(), c.die) {
+				t.Fatalf("StatsWatchInterval(%q): %v, want die %q", c.in, err, c.die)
+			}
+			continue
+		}
+		if err != nil || d != c.want {
+			t.Fatalf("StatsWatchInterval(%q) = (%v, %v), want %v", c.in, d, err, c.want)
+		}
+	}
+}
+
+func TestStatsJobNoneView(t *testing.T) {
+	e := statsJobEnv(t)
+	out, err := Stats(e, []string{"809"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "factory stats · job #809 · no session on record\n"; out != want {
+		t.Fatalf("jobless view:\n%q\nwant:\n%q", out, want)
+	}
+}
+
+// No repo anywhere — a plain env whose repo probe has no git origin —
+// and the job view refuses rather than guessing.
+func TestStatsJobNeedsRepo(t *testing.T) {
+	e := statsEnv(t)
+	e.RepoDir = filepath.Join(e.Root, "not-git")
+	if _, err := Stats(e, []string{"810"}, false); err == nil || !strings.Contains(err.Error(), "stats: the job view needs a repo — point it at one with --repo or QUEUE_REPO") {
+		t.Fatalf("missing-repo job view: %v, want the repo arg error", err)
+	}
+}
+
+func TestStatsJobArgumentConflicts(t *testing.T) {
+	e := statsJobEnv(t)
+	cases := []struct {
+		argv []string
+		die  string
+	}{
+		{[]string{"810", "--issue", "9"}, "--issue cannot be combined with the 810 argument — both pick one session — give the job number alone"},
+		{[]string{"810", "--json"}, "--json cannot be combined with the 810 argument — the job view prints text, not JSON"},
+		{[]string{"810", "--by", "kind"}, "--by cannot be combined with the 810 argument — the job view is one session, not a grouping"},
+		{[]string{"810", "--kind", "run"}, "--kind cannot be combined with the 810 argument — the job view is one session, not a filter"},
+		{[]string{"810", "--model", "m"}, "--model cannot be combined with the 810 argument — the job view is one session, not a filter"},
+		{[]string{"810", "--outcome", "passed"}, "--outcome cannot be combined with the 810 argument — the job view is one session, not a filter"},
+		{[]string{"810", "--since", "30d"}, "--since cannot be combined with the 810 argument — the job view shows one session, not a window"},
+		{[]string{"810", "--until", "2026-12-13"}, "--until cannot be combined with the 810 argument — the job view shows one session, not a window"},
+		{[]string{"810", "905"}, "job given twice"},
+		{[]string{"905x"}, `stats wants a job number, got "905x"`},
+	}
+	for _, c := range cases {
+		if _, err := Stats(e, c.argv, false); err == nil || !strings.Contains(err.Error(), c.die) {
+			t.Fatalf("stats %v: %v, want die %q", c.argv, err, c.die)
+		}
+	}
+}
+
+func TestStatsWatchRefusesNonJob(t *testing.T) {
+	e := statsJobEnv(t)
+	if _, err := StatsWatch(e, nil, false, 2*time.Second, io.Discard); err == nil || !strings.Contains(err.Error(), "stats: --watch watches one job — give the job number to watch") {
+		t.Fatalf("stats --watch without a job: %v, want the one-job refusal", err)
 	}
 }

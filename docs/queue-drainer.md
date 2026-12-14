@@ -247,6 +247,19 @@ and a note marks when the window reaches back before the log
 starts. The rollup stays: it appends its weekly narrative to
 `rollup.log` on a timer, while stats reads the cost log on demand.
 
+A job-level lens sits on the same log (`factory stats 810`): a
+session the pass is still running shows its live tokens in/out —
+read incrementally off the session log — the model when the stream
+or run state carries it (never invented), and the time since the
+session started; a finished job prints its recorded view from the
+costs log's terminal record, the same shape (totals, model,
+outcome, duration). Tokens are the currency: with no rate
+configured, no job view invents a cost figure — there is no cost
+line anywhere in it. `--watch` keeps the frame fresh, one view
+every two seconds by default (`--watch-interval` moves it), and
+exits cleanly when the session ends, leaving the recorded totals
+as the final frame.
+
 ## One pass, step by step
 
 1. Pass lock (`flock`,
