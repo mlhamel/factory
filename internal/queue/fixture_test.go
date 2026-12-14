@@ -12,8 +12,25 @@ import (
 
 var ghStubBody = testgh.GhStubBody
 
-const tokenStubBody = `if [ "$1" != "gh" ]; then
-  echo "stub: expected first arg gh, got: $*" >&2
+// tokenStubBody stands in for the gh-app-token helper. #779: the
+// token mode (the repo-scoped mint the app preflight drives) logs its
+// invocation to GH_STUB_TOKEN_LOG and answers with a fixed fake token;
+// a nonzero GH_STUB_TOKEN_RC dies on stderr with the real helper's
+// message shape ("gh-app-token: ERROR: ..."), which is what the report
+// classifies on. The gh mode stays a pass-through: TokenBin's gh invocations
+// are the drainer's normal calls, served by the gh stub.
+const tokenStubBody = `if [ "$1" = "token" ]; then
+  if [ -n "$GH_STUB_TOKEN_LOG" ]; then echo "$*" >> "$GH_STUB_TOKEN_LOG"; fi
+  rc="${GH_STUB_TOKEN_RC:-0}"
+  if [ "$rc" != "0" ]; then
+    echo "gh-app-token: ERROR: ${GH_STUB_TOKEN_ERR:-stub token failure}" >&2
+    exit "$rc"
+  fi
+  printf 'v1.stub-installation-token\n'
+  exit 0
+fi
+if [ "$1" != "gh" ]; then
+  echo "stub: expected first arg gh or token, got: $*" >&2
   exit 9
 fi
 shift

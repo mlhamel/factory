@@ -30,21 +30,17 @@ if [ "$1 $2" = "label create" ]; then
   exit 0
 fi
 if [ "$1" = "api" ]; then
+  if [ -n "$GH_STUB_API_LOG" ]; then echo "$2" >> "$GH_STUB_API_LOG"; fi
   case "$2" in
   */installation)
-    rc="${GH_STUB_INSTALLATION_RC:-0}"
-    if [ "$rc" = "404" ]; then
-      echo "gh api: GET $2: 404 Not Found" >&2
-      exit 1
-    fi
-    if [ "$rc" != "0" ]; then
-      echo "gh api: GET $2: simulated api failure" >&2
-      exit "$rc"
-    fi
-    body='{"id":831,"app_slug":"mlhamel-factory-agent"}'
-    if [ -n "$GH_STUB_INSTALLATION" ]; then body="$GH_STUB_INSTALLATION"; fi
-    printf '%s\n' "$body"
-    exit 0
+    # #779 pin: GET /repos/{owner}/{repo}/installation requires App JWT
+    # auth — a call authenticating with an installation token (what the
+    # gh-app-token gh mode injects) must die here the way the real
+    # endpoint does. The app preflight proves the installation by
+    # minting a repo-scoped token instead, so any code path that lands
+    # back on this endpoint fails loudly rather than faking success.
+    echo "gh api: GET $2: 401 Could not use authentication: A JSON web token could not be decoded" >&2
+    exit 1
     ;;
   repos/*/contents/*)
     for miss in ${GH_STUB_CONTENTS_404:-}; do
@@ -233,22 +229,30 @@ func TestSetupReportsAppInstalled(t *testing.T) {
 	e, bin, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
 	writeLabelList(t, listFile)
 	stubBin(t, bin, "loginctl", "echo Linger=no")
+	tokenLog := filepath.Join(t.TempDir(), "token-mint.log")
+	t.Setenv("GH_STUB_TOKEN_LOG", tokenLog)
 
 	out, _, err := Setup(e, SetupOptions{NoInstall: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "app: installed on mlhamel/second-velocity (installation 831, app mlhamel-factory-agent)"
+	// #779: the mint is the proof — a working installation reports
+	// installed without ever touching the JWT-only installation endpoint.
+	want := "app: installed on mlhamel/second-velocity (installation token minted)"
 	if !strings.Contains(out, want) {
 		t.Fatalf("stdout missing %q:\n%s", want, out)
 	}
+	assertTokenMinted(t, tokenLog, "mlhamel/second-velocity")
 }
 
 func TestSetupReportsAppNotInstalledWithInstallURL(t *testing.T) {
 	e, bin, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
 	writeLabelList(t, listFile)
 	stubBin(t, bin, "loginctl", "echo Linger=no")
-	t.Setenv("GH_STUB_INSTALLATION_RC", "404")
+	// #779: the helper's die for "no installation matches this repo",
+	// verbatim.
+	t.Setenv("GH_STUB_TOKEN_RC", "1")
+	t.Setenv("GH_STUB_TOKEN_ERR", "App is not installed for 'mlhamel' (installed for: acme other-org)")
 	e.BotUser = "acme-cicd[bot]"
 
 	out, _, err := Setup(e, SetupOptions{NoInstall: true})
@@ -270,7 +274,10 @@ func TestSetupAppInstallURLFollowsDefaultBot(t *testing.T) {
 	e, bin, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
 	writeLabelList(t, listFile)
 	stubBin(t, bin, "loginctl", "echo Linger=no")
-	t.Setenv("GH_STUB_INSTALLATION_RC", "404")
+	// #779: the helper's die for "no installation matches this repo",
+	// verbatim.
+	t.Setenv("GH_STUB_TOKEN_RC", "1")
+	t.Setenv("GH_STUB_TOKEN_ERR", "App is not installed for 'mlhamel' (installed for: acme other-org)")
 
 	out, _, err := Setup(e, SetupOptions{NoInstall: true})
 	// #746: same action-item semantics for the default-bot install URL.
@@ -287,7 +294,11 @@ func TestSetupReportsAppInstallationUnknown(t *testing.T) {
 	e, bin, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
 	writeLabelList(t, listFile)
 	stubBin(t, bin, "loginctl", "echo Linger=no")
-	t.Setenv("GH_STUB_INSTALLATION_RC", "7")
+	// #779: a mint that fails outside the two not-installed dies — a
+	// key the helper cannot read, a network error — stays in the
+	// could-not-verify class.
+	t.Setenv("GH_STUB_TOKEN_RC", "7")
+	t.Setenv("GH_STUB_TOKEN_ERR", "failed to sign JWT with /run/openhands-github-app.pem")
 
 	out, _, err := Setup(e, SetupOptions{NoInstall: true})
 	// #746: an unknown installation is an action item, not a hard error.
@@ -390,20 +401,73 @@ func TestSetupReportsKeyNotRegularFile(t *testing.T) {
 	}
 }
 
-func TestSetupReportsAppInstalledOverrideBody(t *testing.T) {
+func TestSetupReportsGrantExcludedRepoAsNotInstalled(t *testing.T) {
 	e, bin, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
 	writeLabelList(t, listFile)
 	stubBin(t, bin, "loginctl", "echo Linger=no")
-	t.Setenv("GH_STUB_INSTALLATION", `{"id":999,"app_slug":"other-app"}`)
+	// #779: the helper's die for "installed, but the repo is outside the
+	// grant" — mint succeeds, then the repo check refuses. Same action
+	// as a missing installation: install / grant the App on this repo.
+	t.Setenv("GH_STUB_TOKEN_RC", "1")
+	t.Setenv("GH_STUB_TOKEN_ERR", "token cannot reach mlhamel/second-velocity (grant repository access to the App, or check OWNER/NAME)")
+	e.BotUser = "acme-cicd[bot]"
+
+	out, _, err := Setup(e, SetupOptions{NoInstall: true})
+	if !errors.Is(err, ErrSetupAction) {
+		t.Fatalf("App finding must come back action-required: %v", err)
+	}
+	want := "app: not installed on mlhamel/second-velocity — open https://github.com/apps/acme-cicd/installations/new and install the App for this repo"
+	if !strings.Contains(out, want) {
+		t.Fatalf("stdout missing %q:\n%s", want, out)
+	}
+}
+
+// #779 regression pin, from both sides: the app preflight mints through
+// the token helper (logged in GH_STUB_TOKEN_LOG), and the gh stub —
+// which refuses the JWT-only installation endpoint outright — was never
+// asked for it. A regression that re-asks "is the App installed" with
+// gh+installation-token auth dies in the stub with the real-world 401
+// and turns the run into an installation-unknown action.
+func TestSetupAppCheckMintsAndNeverQueriesInstallationEndpoint(t *testing.T) {
+	e, bin, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
+	writeLabelList(t, listFile)
+	stubBin(t, bin, "loginctl", "echo Linger=no")
+	tokenLog := filepath.Join(t.TempDir(), "token-mint.log")
+	apiLog := filepath.Join(t.TempDir(), "gh-api.log")
+	t.Setenv("GH_STUB_TOKEN_LOG", tokenLog)
+	t.Setenv("GH_STUB_API_LOG", apiLog)
 
 	out, _, err := Setup(e, SetupOptions{NoInstall: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "app: installed on mlhamel/second-velocity (installation 999, app other-app)"
-	if !strings.Contains(out, want) {
-		t.Fatalf("stdout missing %q:\n%s", want, out)
+	assertTokenMinted(t, tokenLog, "mlhamel/second-velocity")
+	if calls := readFileOrFatal(t, apiLog); strings.Contains(calls, "/installation") {
+		t.Fatalf("installation endpoint queried with helper auth (must be mint-only):\n%s", calls)
 	}
+	if !strings.Contains(out, "app: installed on mlhamel/second-velocity (installation token minted)") {
+		t.Fatalf("stdout missing installed line:\n%s", out)
+	}
+}
+
+// assertTokenMinted checks the token-helper stub's invocation log: the
+// app preflight must have driven the token mode with --repo set to the
+// target repo (the mint that proves the installation).
+func assertTokenMinted(t *testing.T, tokenLog, repo string) {
+	t.Helper()
+	log := readFileOrFatal(t, tokenLog)
+	if !strings.Contains(log, "token --repo "+repo) {
+		t.Fatalf("token helper log missing the repo-scoped mint (token --repo %s):\n%s", repo, log)
+	}
+}
+
+func readFileOrFatal(t *testing.T, path string) string {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
 }
 
 // #742 push verification — the default stub answers the repo-root and

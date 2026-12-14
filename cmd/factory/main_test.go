@@ -472,7 +472,7 @@ func TestRunSetupToolingRepoRequiresValue(t *testing.T) {
 
 const runSetupGhStubBody = `if [ "$1" = "--version" ]; then echo "gh version 2.106.0"; exit 0; fi
 if [ "$1 $2" = "repo view" ]; then printf '{"nameWithOwner":"x/y"}\n'; exit 0; fi
-if [ "$2" = "repos/x/y/installation" ]; then echo '{"id":831,"app_slug":"x-app"}'; exit 0; fi
+if [ "$2" = "repos/x/y/installation" ]; then echo "gh api: GET $2: 401 Could not use authentication: A JSON web token could not be decoded" >&2; exit 1; fi
 if [ "$2" = "repos/x/y" ]; then echo '{"default_branch":"main"}'; exit 0; fi
 case "$2" in repos/x/y/contents/*) exit 0 ;; esac
 if [ "$1 $2" = "label list" ]; then echo '[]'; exit 0; fi
@@ -488,7 +488,7 @@ func TestRunSetupNoInstallRunsExit0(t *testing.T) {
 		t.Fatal(err)
 	}
 	tokenPath := filepath.Join(t.TempDir(), "gh-app-token")
-	if err := os.WriteFile(tokenPath, []byte("#!/bin/sh\nif [ \"$1\" = gh ]; then shift; exec gh \"$@\"; fi\nexit 9\n"), 0o755); err != nil {
+	if err := os.WriteFile(tokenPath, []byte("#!/bin/sh\nif [ \"$1\" = token ]; then printf 'v1.stub-installation-token\\n'; exit 0; fi\nif [ \"$1\" = gh ]; then shift; exec gh \"$@\"; fi\nexit 9\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	// #746: an absent App key is an action item that flips setup to
@@ -507,7 +507,7 @@ func TestRunSetupNoInstallRunsExit0(t *testing.T) {
 	}
 	for _, frag := range []string{
 		"queue: setup for x/y",
-		"app: installed on x/y (installation 831, app x-app)",
+		"app: installed on x/y (installation token minted)",
 		"template: created .github/ISSUE_TEMPLATE/agent-task.md",
 		"label-state: already pushed to x/y@main (.github/workflows/label-state.yml, opencode/bin/enforce-label-state)",
 		"units: skipped (--no-install)",
@@ -584,7 +584,7 @@ func TestRunSetupCheckFreshRepoExits2WithReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	tokenPath := filepath.Join(t.TempDir(), "gh-app-token")
-	if err := os.WriteFile(tokenPath, []byte("#!/bin/sh\nif [ \"$1\" = gh ]; then shift; exec gh \"$@\"; fi\nexit 9\n"), 0o755); err != nil {
+	if err := os.WriteFile(tokenPath, []byte("#!/bin/sh\nif [ \"$1\" = token ]; then printf 'v1.stub-installation-token\\n'; exit 0; fi\nif [ \"$1\" = gh ]; then shift; exec gh \"$@\"; fi\nexit 9\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	keyPath := filepath.Join(t.TempDir(), "app-key.pem")
@@ -606,7 +606,7 @@ func TestRunSetupCheckFreshRepoExits2WithReport(t *testing.T) {
 		"queue: setup for x/y",
 		// the credential preflights still read: the app is installed, the
 		// key sits at its fixture path in mode 600.
-		"app: installed on x/y (installation 831, app x-app)",
+		"app: installed on x/y (installation token minted)",
 		"key: present at",
 		"queue: setup report",
 		"  labels: absent — run: factory setup",

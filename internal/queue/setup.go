@@ -427,30 +427,34 @@ func credentialPreflight(e *Env, repo string) (app, key string) {
 	return appInstallationLine(e, repo), appKeyLine()
 }
 
-// appInstallationLine asks GitHub whether the App is installed on the
-// repo (GET /repos/{owner}/{repo}/installation). A 404 means "not
-// installed" and reports the installation URL derived from the
-// configured bot login; any other failure is reported inline because
-// the drainer works as long as the token itself is valid.
+// appInstallationLine proves the App can act on the repo by minting a
+// repo-scoped installation token (gh-app-token token --repo, #779):
+// one mint walks the whole credential chain — the App key signs the
+// identity JWT, the JWT (the auth type GET /repos/{owner}/{repo}/installation
+// actually requires) resolves the installation, the grant covers the
+// repo, and the helper's final check verifies the minted token against
+// the repo itself. Asking that endpoint through the helper's gh mode —
+// the old check — authenticated with an installation token, which the
+// endpoint rejects, so a working installation reported 401 "unknown".
+// Findings: mint success is "installed"; the helper's "App is not
+// installed for" and "token cannot reach" dies are the not-installed
+// action (its fix is the installation URL); any other failure
+// (unreadable key, unset App ID, network) stays in the
+// could-not-verify class, report-only per #746. The minted token is the
+// proof, not a result: it is dropped immediately — never logged,
+// printed, or stored.
 func appInstallationLine(e *Env, repo string) string {
-	body, err := GhApp(e, "api", "repos/"+repo+"/installation")
+	_, err := runOut(e.TokenBin, "token", "--repo", repo)
 	if err != nil {
-		if strings.Contains(err.Error(), "404") { // gh prints "404 Not Found"
+		// withStderr appends the helper's die text (the classification
+		// keys on those messages — a bare "exit status 1" is useless).
+		msg := strings.ReplaceAll(withStderr(err).Error(), "\n", " ")
+		if strings.Contains(msg, "App is not installed for") || strings.Contains(msg, "token cannot reach") {
 			return fmt.Sprintf("app: not installed on %s — open %s and install the App for this repo", repo, appInstallURL(e))
 		}
-		return fmt.Sprintf("app: installation unknown for %s (%s)", repo, strings.ReplaceAll(err.Error(), "\n", " "))
+		return fmt.Sprintf("app: installation unknown for %s (%s)", repo, msg)
 	}
-	var installed struct {
-		ID      int64  `json:"id"`
-		AppSlug string `json:"app_slug"`
-	}
-	if jsonErr := json.Unmarshal([]byte(strings.TrimSpace(body)), &installed); jsonErr != nil || installed.ID == 0 {
-		return fmt.Sprintf("app: installation unknown for %s — unexpected gh output %q", repo, strings.TrimSpace(body))
-	}
-	if installed.AppSlug == "" {
-		return fmt.Sprintf("app: installed on %s (installation %d)", repo, installed.ID)
-	}
-	return fmt.Sprintf("app: installed on %s (installation %d, app %s)", repo, installed.ID, installed.AppSlug)
+	return fmt.Sprintf("app: installed on %s (installation token minted)", repo)
 }
 
 // appInstallURL names the App's installation page from the configured
