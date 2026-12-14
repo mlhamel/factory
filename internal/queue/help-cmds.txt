@@ -180,6 +180,31 @@
 # example: factory resume 95 "rerun after the flaky e2e"
 # @cmd:resume-end
 
+# @cmd:ready-begin
+# usage: factory ready <issue-number>
+#
+# The intake handle for a filed task (manual): relabels any open issue
+# that has not started yet to `agent-ready` so the very next drain pass
+# claims it — an armed issue never waits for its triage slot. Accepts
+# every not-started queue state: `needs-triage` (skips the triage
+# digest), plain `needs-human`, `agent-done` (re-file a finished run),
+# and a bare open issue carrying no queue label at all.
+# Refusals, each with its reason: a closed issue, and an issue an
+# agent is actively working (`agent-working`) — those labels are left
+# exactly as they are. An issue already labeled `agent-ready` is an
+# exit-0 no-op. Only queue-state labels are swapped; the other labels
+# triage filed (`priority:high`, `enhancement`, …) are kept.
+# arguments: required: <issue-number>
+# flags: --repo owner/repo --dir path — point at another repo or
+#   checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR
+#   overrides)
+# verbose: --verbose — add detail lines (paths, checks, counts)
+#   tracing what this command did; plain output is unchanged without
+#   it
+# env: QUEUE_REPO, QUEUE_LOG_DIR, QUEUE_GH_APP_TOKEN
+# example: factory ready 95
+# @cmd:ready-end
+
 # @cmd:triage-begin
 # usage: factory triage {issues|install}
 #

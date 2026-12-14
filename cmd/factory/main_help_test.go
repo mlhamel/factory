@@ -87,7 +87,7 @@ func TestRunQueueReportVerbsRejectExtras(t *testing.T) {
 // subcommands behind their own --help).
 var topHelpCommands = map[string]bool{
 	"setup": true, "triage": true,
-	"run": true, "spawn": true, "review": true, "resume": true,
+	"run": true, "spawn": true, "review": true, "resume": true, "ready": true,
 	"status": true, "list": true, "logs": true, "show": true,
 	"install": true, "uninstall": true, "clean": true, "config": true,
 	"rollup": true, "stats": true, "respond": true, "sandbox": true, "changelog": true,
@@ -157,8 +157,8 @@ func TestTopHelpGroups(t *testing.T) {
 }
 
 // The colored top help dresses group labels and command tokens in the
-// Heading role and the flags tail plus pointer lines in Dim — 22+3 = 25
-// warm spans, the same 25 the pty matrix pins in test/shell/run.sh —
+// Heading role and the flags tail plus pointer lines in Dim — 23+3 = 26
+// warm spans, the same 26 the pty matrix pins in test/shell/run.sh —
 // while the usage synopsis and the description line stay plain.
 func TestTopHelpColored(t *testing.T) {
 	p := theme.Palette{Reset: "\033[0m", Or: "\033[38;5;220m", Fer: "\033[38;5;240m"}
@@ -166,8 +166,8 @@ func TestTopHelpColored(t *testing.T) {
 	if got == topUsage {
 		t.Fatal("colored topHelp must differ from the plain form")
 	}
-	if n := strings.Count(got, p.Or); n != 22 {
-		t.Fatalf("colored top help has %d Heading spans, want 22 (3 labels + 19 command tokens)", n)
+	if n := strings.Count(got, p.Or); n != 23 {
+		t.Fatalf("colored top help has %d Heading spans, want 23 (3 labels + 20 command tokens)", n)
 	}
 	if n := strings.Count(got, p.Fer); n != 3 {
 		t.Fatalf("colored top help has %d Dim spans, want 3 (flags tail + 2 pointer lines)", n)

@@ -43,7 +43,7 @@ func topHelp(p theme.Palette) string {
 		"the press: filed agent-ready issues in, reviewed pull requests out.\n" +
 		"\n" +
 		group("daily", "status", "list", "logs", "show") + "\n" +
-		group("manual", "run", "review", "resume", "respond", "sandbox", "rollup", "stats") + "\n" +
+		group("manual", "run", "review", "resume", "ready", "respond", "sandbox", "rollup", "stats") + "\n" +
 		group("admin", "setup", "install", "uninstall", "clean", "config", "spawn", "triage", "changelog") + "\n" +
 		"\n" +
 		try + "\n" +
@@ -394,6 +394,12 @@ func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
 			return tag, dieStderr(err), 1
 		}
 		return tag + out, "", 0
+	case "ready":
+		out, err := queue.Ready(e, rest)
+		if err != nil {
+			return tag, dieStderr(err), 1
+		}
+		return tag + out, "", 0
 	case "respond":
 		live := e.Progress == nil
 		if live {
@@ -456,7 +462,7 @@ func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
 		}
 		return tag + out, "", 0
 	default:
-		return "", fmt.Sprintf("usage: %s {run|review|resume|install|status|list|logs|show|uninstall|clean|config|rollup|stats|respond|sandbox} [--help]\n", label), 2
+		return "", fmt.Sprintf("usage: %s {run|review|resume|ready|install|status|list|logs|show|uninstall|clean|config|rollup|stats|respond|sandbox} [--help]\n", label), 2
 	}
 }
 
@@ -667,6 +673,7 @@ var queueVerbs = map[string]bool{
 	"install": true, "status": true, "list": true, "logs": true,
 	"show": true, "uninstall": true, "clean": true, "config": true,
 	"rollup": true, "stats": true, "respond": true, "sandbox": true,
+	"ready": true,
 }
 
 func Run(argv []string, self string, e *queue.Env) (string, string, int) {
@@ -683,9 +690,9 @@ func Run(argv []string, self string, e *queue.Env) (string, string, int) {
 		return runSetup(e, argv[1:])
 	case "triage":
 		return runTriage(e, argv[1:], self)
-	case "run", "spawn", "review", "resume", "install", "status", "list",
-		"logs", "show", "uninstall", "clean", "config", "rollup", "stats",
-		"respond", "sandbox":
+	case "run", "spawn", "review", "resume", "ready", "install", "status",
+		"list", "logs", "show", "uninstall", "clean", "config", "rollup",
+		"stats", "respond", "sandbox":
 		// The verb sits at slot 0 — pass argv through untouched (issue
 		// #698); the `factory queue <verb>` alias was removed (#705).
 		return runQueue(e, argv, self)

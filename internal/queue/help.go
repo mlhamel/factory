@@ -19,6 +19,7 @@ var dispatchedVerbs = map[string]bool{
 	"spawn":             true,
 	"review":            true,
 	"resume":            true,
+	"ready":             true,
 	"install":           true,
 	"status":            true,
 	"list":              true,
