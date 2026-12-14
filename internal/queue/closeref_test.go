@@ -13,8 +13,10 @@ import (
 // `gh api repos/R/pulls/N -X PATCH --input F` — by recording the PATCH
 // payload GitHub receives (into closeref-body-<n>) and exiting 0, the
 // flipSetup capture pattern. Everything else falls through to the shared
-// body.
-var closerefEditShim = `if [ "$1" = "api" ]; then
+// body — including `gh api graphql`, whose documents (the #815 ready
+// scan, the blocker state query) the shared body replays and a REST-only
+// api arm would answer with an empty body, decoding as a JSON error.
+var closerefEditShim = `if [ "$1" = "api" ] && [ "${2:-}" != "graphql" ]; then
   n="${2##*/pulls/}"
   prev=""
   for a in "$@"; do

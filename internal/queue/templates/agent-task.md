@@ -12,6 +12,16 @@ title: ""
 
 <!-- What the agent should do, concretely. One task per issue. If the task asks to measure timings or counts, name the method here: bash `SECONDS` arithmetic around the run, the tool's own summary line (e.g. cargo's `Finished 'test' profile ... in Xs`), suite counts via `grep -c`, totals via `cargo test ... -- --list`. Never assume `/usr/bin/time` — it is absent on the drainer host (exits 127). -->
 
+## Dependencies
+
+<!-- Hard ordering between issues: ONE machine-readable line per
+     blocker, "Blocked by #N (reason)". Only that phrasing registers —
+     the drainer and `factory show --tree` parse exactly "blocked by #N"
+     (case-insensitive) through ParseBlockedBy; "depends on #N" or a
+     bare "relates to #N" is invisible to them. Pickup skips an issue
+     whose blocker is still open; a blocker counts as landed once the
+     issue is closed or the PR is merged. -->
+
 ## Acceptance criteria
 
 <!-- The definition of done. Checkboxes the reviewer ticks at the PR.
