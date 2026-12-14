@@ -7,7 +7,480 @@ entry block exactly as it appears below, and `make changelog`
 Sections are `## YYYY-MM-DD` (local commit date), newest first; entries
 reference the committing hash, newest commit first within a section.
 
+## 2026-12-14
+
+- `d606575` — e2e-setup CI retires the one-shot `credentials fingerprint` debug
+  step added by b7a24c1: it was written for the 401 diagnosis, and credentials
+  have gone green on every master run since the pinned-opencode fix (#799), so
+  the revert the step documented is done.
+
+- `7c298f1` — drainer claim pickup ignored "Blocked by #N" body edges: the ready
+  scan now parses each candidate body with the shared `ParseBlockedBy`, resolves
+  every blocker (issue closed or PR merged counts as landed, unknown state fails
+  closed), claims the first unblocked candidate, and the freed-slot refill
+  inherits the walk.
+
+- `b61aff0` — `factory triage <n>`, the per-issue triage from #793: one headless
+  session scoped to a single filed issue writes one evaluation — the importance
+  tier with a one-line impact/effort/ goal-fit justification, a refined
+  decision-ready scope that names unresolved forks instead of picking them,
+  duplicate/stale/ oversized flags, blockers, and exactly one recommendation
+  (ready to drain / needs-human / split first / close) — posted as one comment
+  on the issue, the recommendation echoed as a short terminal verdict line.
+  Proposes only: nothing is labeled, closed, or edited; runs on any open issue
+  regardless of its queue label and refuses a closed one.
+
+- `af26071` — `factory setup` grows WSL2-specific environment checks (#803):
+  systemd detection with the exact `/etc/wsl.conf` `[boot] systemd=true`
+  enablement steps, `/mnt/` placement warnings with the 9P I/O / permission-bit
+  / inotify reasons, and a clock-skew doc plus optional live check against the
+  GitHub API `Date` header. All checks are WSL2-gated; native Linux and macOS
+  output is byte-unchanged.
+
+- `5812c2e` — Retired the agent-written estimate sidecar for #791: the drainer
+  now derives the live estimate host-side from todowrite milestones in the
+  session log (newest snapshot, 15-minute mtime quiet window, emptied plan
+  clears the carried signal), posts live-progress updates on the claim comment
+  while the session runs, and degrades tracker-less sessions to the
+  checkbox/elapsed blend without noise. The estimate stays advisory — nothing
+  gates on it.
+
+- `5e07dd1` — `factory ready <n>` arms a filed issue from the CLI (#794): the
+  verb relabels any open issue that has not started yet — needs-triage (skips
+  the triage digest), plain needs-human, agent-done (re-file a finished run) or
+  a bare open issue — to `agent-ready`, removing the other queue-state labels
+  explicitly (#325 semantics: only the ones present) instead of relying on the
+  label-state workflow; refusals with reasons: closed issues, and issues a live
+  child is working (`agent-working`); an already-armed issue is an exit-0 no-op;
+  the resulting label set is re-read and echoed so non-state labels ride along
+  verifiably; log artifact `issue-<n>-<stamp>-ready.log` pairs with resume's;
+  --repo/--dir overrides and QUEUE*LABEL*\* labels apply as everywhere else.
+
+- `277263c` — Re-minted the two 2026-12-14 fragments the fold rejected as
+  malformed: the #779/#790 entries were named after GitHub issues instead of
+  commit hashes and carried no hash lead, which sent the master fold to exit 1
+  (`malformed fragment name: 2026-12-14-issue779.md`) as soon as the
+  squash-merges landed. The files now carry the reachable squash hashes
+  (`6f7cd3e`, `151c60a`) and the canonical lead; the entries land in
+  CHANGELOG.md, bodies unchanged.
+
+- `5c476f5` — e2e-setup CI installs the versions.env-pinned opencode binary
+  before the harness leg: `Setup`'s `checkPrereqs` lookPath()es opencode
+  unconditionally, so a fresh runner exited 1 before any setup report (fac-fresh
+  "exit code 1, want 2"). The step sources the pin centrally and runs setup.sh's
+  canonical installer; the binary lands in `~/.opencode/bin`, already on PATH
+  via `pathPrefix`.
+
+- `8f9d1f4` — e2e: the token-wrapper mint fallback now parses GitHub's
+  pretty-printed JSON, counting `"app_id"` for installation discovery and
+  guarding the id extraction, which unblocks the e2e-setup runs that died with
+  "the test App has no visible installation" although the installation exists;
+  `e2e_wrap_json_string` accepts the same optional space so the access_tokens
+  POST parses too.
+
+- `f20f1a7` — e2e reset's seeded-file DELETE never carried the required
+  `message` field (latent since #771): when a seed existed on
+  `mlhamel/factory-e2e`, the real reset leg died with HTTP 422 ("message" wasn't
+  supplied); the DELETE now names its own commit.
+
+- `305e7f8` — Added a `make e2e` target running the e2e harness with the CI env
+  contract (`FACTORY_E2E_APP_ID` plus
+  `FACTORY_E2E_APP_PRIVATE_KEY`/`FACTORY_E2E_APP_KEY_FILE`), and a one-shot
+  `credentials fingerprint (debug)` step in the `e2e-setup` workflow printing
+  only non-secret material (lengths, sha256 digests, PEM header type, public-key
+  fingerprint) so the 401 at the credentials leg can be diffed against
+  expectations computed locally.
+
+- `151c60a` — The e2e harness no longer assumes its scratch root exists (#790):
+  every workdir is minted through a new lib.sh helper, `e2e_mktemp_workdir`,
+  which `mkdir -p`s `FACTORY_E2E_TMP_ROOT` (default `/tmp/opencode`) before the
+  `mktemp -d` — a virgin CI runner, where `/tmp/opencode` does not yet exist, is
+  exactly where the first e2e-setup run of `test/e2e/run.sh` died (`mktemp -d`
+  refuses a missing parent). The override is tests-only (it survives
+  `e2e_scrub_env`, which strips only the `GITHUB_*`/`GH_*`/`QUEUE_*` namespaces)
+  and the shell suite aims it at a missing dir to reproduce the bug end to end:
+  one case runs `offline.sh` against an absent root and asserts the 4/4 green
+  summary plus the root's creation, a second drives lib.sh directly and pins the
+  workdir's reuse, its `0700` mode and the surviving `factory-e2e-` template;
+  the README documents the variable and the scratch-root contract, and
+  offline.sh's stale "moved to the trash dir at the end" comment now describes
+  reality (the run leaves its scratch in place for diagnosis).
+
+- `62b4268` — document in `docs/agent-queue.md` that
+  `gh issue view <n> --comments` dies on this box's gh 2.46.0 with the retired
+  projects-classic GraphQL field — the same failure class as `gh pr edit` (#750)
+  — and give the REST one-liner fallback for reading a comment thread; the
+  packaging skill cross-references it (#778).
+
+- `6f7cd3e` — the `factory setup` App installation preflight proves the
+  installation by minting a repo-scoped installation token through the
+  `gh-app-token` helper (`token --repo <owner>/<repo>`) instead of asking
+  `GET /repos/{owner}/{repo}/installation` with `gh` (#779). That endpoint
+  requires App JWT auth, which the helper's `gh` mode cannot provide, so the old
+  check authenticated with an installation token and a perfectly working
+  installation reported a false-alarm 401 `app: installation unknown`. One mint
+  walks the whole credential chain — App key, identity JWT, installation lookup,
+  repository grant, plus the helper's final check that the minted token really
+  reaches the repo — and is the proof: success prints
+  `app: installed on <owner>/<repo> (installation token minted)`, the helper's
+  `App is not installed for` and `token cannot reach` deaths map to the
+  not-installed action (still pointing at the installation URL derived from the
+  configured bot login, `QUEUE_BOT_USER`), and any other failure (unreadable
+  key, unset App ID, network) stays in the could-not-verify class. All findings
+  remain report-only per #746; the minted token is dropped immediately and is
+  never printed, logged, or stored. The stubbed test suite pins the
+  success/not-installed/unknown classification and that the installation
+  endpoint is never queried with helper auth.
+
+## 2026-12-13
+
+- `673b545` — setup: real-gh 404 stderr (`HTTP 404`) is now recognized in
+  label-state push verification, so an empty GitHub repo surfaces
+  `written locally, not yet pushed` with exit 2 instead of a false push ✓;
+  `test/e2e/lib.sh` keeps `make build` off stdout so `FACTORY_BIN` stays one
+  line.
+
+- `ab56023` — add `registry.npmjs.org` to the session egress allow-list: the
+  documented `npx -y prettier@3.1.0 --check` prose gate got E403 DENY receipts
+  from fenced session containers because the npm registry host was off the
+  fail-closed CONNECT defaults (#649); the data file and every mirror of it —
+  the two Go config-test fixtures, the two shell fence assertions and both docs'
+  per-host rationale — move in one pass, per-repo extras stay additive,
+  production code untouched (#785).
+
+- `7ec3c23` — make lint: append the prek hooks stage (lint-hooks, issue #780).
+  `opencode/bin/lint-hooks` runs the repo's configured prek battery — the same
+  hooks CI's `prek` job gates with, colors muted — skipping gracefully wherever
+  the battery cannot run (no prek, non-git or tracked-dirty tree, a prek run
+  dying before findings; CI's gate unchanged); hook findings exit 1, setup
+  errors 2. The drainer's lint sensor parses the new `lint-hooks` stage and nine
+  hooks-lint shell cases cover the exit contract.
+
+- `4e32c74` — add `models.opencode.ai` to the session egress allowlist: the
+  opencode client syncs `experimental/v2.0/api.json` from the host and the
+  fail-closed proxy denied it 27 times in one drain pass (761); config-side
+  extension (#649) with docs and fence assertions updated.
+
+- `fe72f38` — stats-chart bar coloring strides the wave ramp: the ramp is
+  gradient-ordered, so a plain `i%len` wrap painted near-identical golds on
+  adjacent periods and stacked rows shared roles; every glyph now takes the ramp
+  in steps of `statsBarStride` (3) shifted further per chart row, so adjacent
+  periods and the three rows of one period — sessions, tokens, success — keep
+  distinct roles while both axes still cycle all seven (`gcd(3,7)=1`);
+  piped/NO_COLOR output stays byte-identical.
+
+- `9a4089c` — README rewritten to the issue's 9-section concise shape and the
+  Makefile pruned to factory-only targets (#767): the dotfiles bootstrap targets
+  (show-banner, openhands, web, setup, status, opencode-install, director,
+  go-install, oh-fix, oc-tokens, ollama, apt) are gone, and every script or doc
+  that advised a removed make target now invokes the underlying script directly
+  (`opencode/web.sh`, `./status.sh`, `./sync.sh`); the relocated bootstrap lore
+  lives in the new docs/bootstrap.md, linked from the README, and the binary
+  changes one error string
+  (`opencode not installed — re-run: opencode/install.sh`).
+
+- `ba2dae0` — the full-drain e2e leg (#773): `test/e2e/drain.sh` runs the
+  disposable-repo harness end to end through the REAL drainer — baseline tidy,
+  clone, the versions.env-pinned GHCR base image retagged to the
+  `factory-queue-base:<pin>` layer tag the sandbox preflight hard-checks, the
+  minimal `agent-ready` issue (an `e2e-ok.txt` + `Closes #N` prompt) filed and
+  drained under gVisor with the #760 stall detection, the returned PR asserted
+  on its `Closes #<issue>` body and file list, and an EXIT trap that leaves the
+  repo without a half-claimed issue or an orphaned `agent-working` label; the
+  README's CI-drain section pins the nightly workflow shape and its
+  runner-hosted ollama model route.
+
+- `d24ad70` — the label state machine honors the object state on `labeled`
+  events (#764): a label landing on an already-closed issue or merged PR no
+  longer runs the open-object rules — when `LS_STATE` is `closed` the `labeled`
+  branch overrides the just-computed keep list with `agent-done` alone, removals
+  only, nothing minted (#721 shows the shape — either the label was set after
+  the close or the `closed` event did not do its work, either way a closed
+  object was left wrongly active); empty `LS_STATE` keeps the pre-#764
+  state-blind behavior so the distributed copies keep working through the GH006
+  workflow handoff, any other value is a usage error (exit 2).
+
+## 2026-12-12
+
+- `89c982e` — `factory show <N>` renders its log tail through the shared
+  JSON-log renderer instead of dumping raw session lines (#761): the newest
+  session log's last 15 events (40 under `--verbose`, one entry per event) read
+  exactly like `factory logs` — tool calls summarize to name and target, long
+  event blocks trim to their first three lines with a `… (+n more lines)`
+  marker, a truncated or unparseable JSON line shortens to an
+  `(unrendered JSON, n bytes)` placeholder and a plain-text drainer line keeps a
+  trimmed one-line head, so raw JSON never reappears in the report; the header
+  keeps its byte-for-byte `log:` shape, the `--tree` view ignores the change,
+  and `show <N> --raw` is the escape hatch that reprints the original log lines
+  — the pre-#761 tail, blank line and all.
+
+- `e36a91a` — Harden the shell suite's egress-proxy readiness wait: the two
+  cases now hold a 10 s deadline with a process-liveness check (mirroring the
+  session-run fence wait) and dump the proxy stderr on failure, fixing the
+  intermittent `test` CI flake of `egress-proxy-allow-tunnel`.
+
+- `ac0ca4d` — docs consistency for the `QUEUE_TIMER_INTERVAL` drainer knob
+  (#753): the `@cmd:config` help section now names it in the env list alongside
+  the other seven `QUEUE_*` knobs, the drainer doc's knob intro counts and names
+  all eight instead of seven, and the README's `factory setup` claim says
+  "per-repo scripts" instead of the misleading "per-repo glue".
+
+- `57d5cbc` — `factory setup` runs the #646 sandbox preflight in its same pass
+  (#745): with a sandbox mode configured — the process env `QUEUE_SANDBOX` or
+  the mode the install just rendered into the drainer env file (#699) — the
+  exact report `factory sandbox check` prints lands in the setup output after
+  install, per item (docker daemon, runsc runtime, session-run script, image
+  pin, session + base images present-or-pullable via #723, knob value, python3),
+  every failing item carrying its fix line under the failure. With no sandbox
+  configured anywhere the step reports skipped. Report-only: failed items never
+  fail setup and nothing they check is changed — the drain pass stays the gate
+  that aborts claiming on this same check, and the container-launching fence
+  probe stays out of setup (`live=false`).
+
+- `ae11d7a` — `factory setup` scaffolding of the per-repo `factory.toml` is now
+  documented where the behavior lives (#743): the `@cmd:setup` help block, the
+  README seed list (new step 5, with the defaults < file < `QUEUE_*` precedence)
+  and the queue-drainer manual's numbered seed list (new step 6, drainer install
+  renumbered to 7) all state the contract — scaffolded only when the file is
+  absent, every documented key commented out — the numeric knobs at their
+  built-in defaults, the rest illustrative examples — an already-present file
+  left byte-for-byte untouched — and the units step's previously dangling
+  `factory.toml` reference now resolves. Tests pin the contract at setup level:
+  the fresh install's bytes equal the embedded `repoConfigScaffold`, the
+  idempotent re-run leaves it byte-for-byte unchanged, and
+  `TestRepoConfigScaffoldParsesAllDefaults` loads the scaffold through the real
+  loader and requires every `configKnobs` key to stay a commented `default`. No
+  behavior change — #521's scaffold is untouched.
+
+- `8a62407` — `factory setup` gains a report-only push check for the label state
+  machine (#742): after the seeding steps it queries the GitHub API for the
+  repo's default branch and reports whether `.github/workflows/label-state.yml`
+  and `opencode/bin/enforce-label-state` are already pushed. A miss prints
+  `label-state: written locally, not yet pushed to <repo>@<branch>` and names
+  the absent files as the repo owner's action item; a present answer confirms
+  `already pushed to <repo>@<branch>`; an API failure (a mid-check network or
+  rate-limit failure) degrades to one `unable to verify` line, multi-line gh
+  stderr is flattened to one line, and `unexpected gh output` reports a
+  default-branch reply that does not parse. Absence on the branch is the exact
+  gh `404 Not Found` stderr suffix. The check never aborts the run and setup
+  still never commits or pushes (GH006). Setup help and the queue-drainer docs
+  describe the step; the stubbed test suite covers both missing / one missing /
+  both present / contents-API failure / default-branch failure / unparsable
+  branch body, plus a git-status proof that setup stages and commits nothing.
+
+- `ae18e79` — `factory setup` gains two report-only credential preflight
+  findings (#744): whether the GitHub App is installed on the target repo — a
+  miss reports the App's exact installation URL, derived from the configured bot
+  login (`QUEUE_BOT_USER`), never a guessed address — and whether the App
+  private key sits at the path the `gh-app-token` helper reads with mode 600.
+  Both lines print under the `queue: setup for` header and never abort the run;
+  the key file is only stat'd, its bytes are never read, created, copied, or
+  printed. Setup help and the queue-drainer + GitHub App docs mention both
+  checks; the stubbed test suite covers installed / not-installed / unknown
+  installation and key present / absent / mode 644 / non-regular file.
+
+- `2a24b0e` — `make install` re-renders the seeded queue units after the binary
+  replace (#728): the state root's top-level directories are the seeds, each
+  instance's recorded `QUEUE_*` env (including the #699 host opt-out encoded as
+  a missing `QUEUE_SANDBOX` line) round-trips through a per-seed
+  `factory install`, so the drain, rollup and respond units refresh with the new
+  binary instead of the #718-style CLI-drift crash loop; seeds that cannot be
+  re-rendered are one-line `queue:` warnings, never a failed make, with a
+  re-rendered-list upgrade note and a `factory status` pointer.
+
+- `6125dcc` — the #646 preflight pulls a missing session/base image on the host
+  before the drain pass claims (#723): a failed inspect triggers `docker pull`
+  on its own 10-minute budget, a rescued tag reports
+  `present (pulled — was missing)`, and only a still-absent one FAILs with the
+  tag-appropriate fix — publish-or-fix-the-key for a configured ref (#722),
+  `make docker-build` for the local layer tags (#639) — so an unpullable image
+  now fails fast at the preflight instead of mid-session. The pull is host-side
+  docker only; the session egress fence is untouched.
+
+- `8831dc6` — document the session-image ownership model (#725): factory
+  publishes the base and keeps `make docker-build` as the dev fallback, while a
+  repo naming a session image in `factory.toml`'s `image` key owns that image;
+  the documented pin default is the tag, with digest for
+  reproducibility-sensitive runs, plus the Renovate propagation recipe for
+  consumer repos and #647's disposition.
+
+- `cd3341c` — CI publishes the shared queue-session base image
+  `ghcr.io/mlhamel/factory-base` (#721): a new base-image workflow builds the
+  existing `docker/base.Dockerfile` for linux/amd64 + linux/arm64 (QEMU on the
+  arm64 leg) on every master-side change to `versions.env`, the base Dockerfile,
+  or the workflow itself, and pushes to GHCR tagged with the `versions.env`
+  `OPENCODE_VERSION` pin — the same value `docker/build.sh` derives for the
+  per-repo layer builds; PR legs build both platforms without touching the
+  registry, pushed images are smoke-tested via `opencode --version` against that
+  pin before the run claims success, and the one-time package-visibility flip to
+  public stays a manual step the token cannot do.
+
+- `e78292e` — `factory stats` gains a last-8-weeks trend under the charts: 8+8
+  Monday-anchored week buckets where the earlier eight form the Δ baseline for
+  the newer eight (n/a before a full baseline, +new on a zero prior total, else
+  a rounded ±N%), sessions and tokens drawn as ▁..█ curve glyphs, zero weeks at
+  ▁ and unmeasured weeks as bare dots so the log's pre-history is never read as
+  zero, success as the pass sparkline, and a `trend` object (`weeks`,
+  `baseline`) added to `--json` with null counts on unmeasured weeks.
+
+- `f53f97b` — Parking an issue no longer spams it with an identical block
+  comment every pass: `blockIssue` strips `agent-ready` too, so a parked issue
+  leaves the pickup list, and the block comment posts only once per identical
+  reason (#721).
+
+- `d7aed30` — `factory sandbox check` stops FAILing the #699 empty-knob host
+  mode when the checkout lacks `docker/session-run.sh` (#720): an empty knob
+  means sessions run on the host, so the check mirrors the drain pass's
+  preflight skip — an ok "session-run script not needed" line instead of
+  demanding the script, with the image and runtime checks and the `--live` fence
+  probe also standing down in host mode; the daemon, knob-value and python3
+  checks are unchanged.
+
+- `138b71d` — the top-level help is one screen: bare `factory` (and
+  `factory --help`/`-h`) prints the usage line, a one-line description and the
+  verbs grouped `daily`/`manual`/`admin` with a pointer to each command's own
+  `--help`, instead of the per-verb synopsis wall; on a terminal the group
+  labels and command names wear the theme heading color and the pointer lines
+  dim, while piped or `NO_COLOR` output renders the same byte-for-byte; the
+  per-command `--help` sections dress their heading labels the same way on a TTY
+  (#697).
+
+- `3ed8562` — the drainer learns `factory stats` (#714): a read-only cost
+  history over `costs.jsonl` and the state-queue logs — filters
+  `--since/--until` (dates or relative spans) and
+  `--repo/--dir/--kind/--model/--outcome/--issue`, groupings
+  `--by day|week|month|repo|model|kind|outcome` (default last 30 days by week,
+  all repos), a per-issue view with its costliest sessions, `--json` carrying
+  the same aggregates, and Unicode block-glyph bar + success-sparkline charts
+  for day/week/month — token coverage, malformed-line and log-start honesty
+  footers throughout, and it never writes, not even the legacy-state migration;
+  `factory rollup` stays untouched for its forecast shape.
+
+- `737b7f9` — the drainer's `factory.toml` learns `image` (#722): the session
+  image the docker/gvisor sandbox run uses (default: the pin
+  `docker/session-run.sh` derives from `versions.env`, surfaced as
+  `factory-queue-factory:<opencode-pin>`), under the usual built-in default <
+  file < `QUEUE_DOCKER_IMAGE` env precedence — a set-but-empty env still falls
+  through to the pin, bare/empty `image` values fail fast like every other knob
+  while padded ones are trimmed (env and file layers alike, so
+  `factory queue config` displays and sandbox preflight checks the same tag the
+  run gets), and the preflight (`factory sandbox check`) ranks env > drainer
+  env-file > `factory.toml` > pin for its image check, the session ride exports
+  the effective image and `factory queue config` gains the `image` row with its
+  default/file/env source; docs (queue-drainer, queue-docker) and the help
+  golden follow, and host-side image pull/verify stays with #723.
+
+- `e13b2c8` — `factory show <n> --watch` becomes a live job view while the
+  issue's session runs (#717): current activity tailing the newest session log,
+  a step phase (planning → implementing → testing → PR, `can't tell` when the
+  log is silent), a monotonic blended progress bar — estimate sidecar 3,
+  acceptance boxes 2, elapsed vs median 1 — beside its raw signals with visible
+  degradation (`— (no estimate)`, `— (not read)`, `— (no history)`) and the
+  unblended parsed-event count, ETA/tokens/model/slot row, and a final end frame
+  (outcome with its reason, PR link, duration, tokens, model) when the session
+  ends, then a clean exit. The gh budget is one upfront call; the PR url is
+  fetched only for the end frame. Without a running session the report redraw is
+  unchanged, and `--watch-interval` is honored (live defaults to 1s);
+  `WatchSpec` gains `MinInterval`/`StopCode`.
+
+- `ec2d3d4` — the drainer prompt teaches post-creation PR-body edits as the REST
+  PATCH, never `gh pr edit` (#750): fetch the body
+  (`gh pr view <n> --repo <owner>/<repo> --json body -q .body`), strip jq's one
+  terminator byte, wrap the corrected file byte-exactly (`jq -Rs '{body: .}'`)
+  and PATCH `repos/<owner>/<repo>/pulls/<n> --input payload.json`; this box's gh
+  (2.46) dies on the retired projects-classic GraphQL field every edit touches,
+  before mutating. The issue-blessed `-f "body=$(cat body.md)"` one-liner is
+  taught with its drops-all-trailing-newlines caveat (`--input` preferred), and
+  every rewrite re-injects the `Closes #N` line verbatim. Skill and agent docs
+  mirror the rule.
+
+- `f822b15` — a plain `factory install` heals this repo's respond unit too
+  (#727): the pass re-renders the unit from the current template — a stale
+  ExecStart, the #718-style CLI-drift crash loop, is rewritten without the
+  `factory respond install` detour — and, when the respond loop is already
+  running, restarts it in the same stroke through the #511 idle-guarded
+  alignment; a busy queue (a response session in flight) is never killed,
+  skipped with a note, and swaps itself to the new binary between ticks. Drain
+  and rollup behavior are untouched, and the step stays inert when the respond
+  unit was never installed.
+
 ## 2026-12-11
+
+- `721b52b` — the deprecated `factory queue <verb>` alias is removed (#705): the
+  top-level `factory <verb>` form is the only surface. Bare `factory queue`,
+  `factory queue -h` and bogus verbs now answer with the top-level usage on
+  stderr at exit 2, with no hint; the alias dispatch, the hint machinery, the
+  embedded full help they served (`internal/queue/help.txt`, `queue.Help()`) and
+  the alias tests go with them, and docs, the shell-test palette pins and the
+  help notes show the top-level form only.
+
+- `fc2bd63` — setup distributes the queue label state machine: missing copies
+  are created, byte-identical ones reported as already present, stale
+  git-restorable copies refreshed, locally modified or untracked copies left
+  untouched — never clobbered; the step runs regardless of --no-install (issue
+  #707)
+
+- `5918dbf` — the queue verbs are promoted to the top level (#698):
+  `factory run`, `spawn`, `respond` and the rest reach the same drainer surface
+  as the old invocations, while `factory queue <verb>` stays as a deprecated
+  alias that emits a one-line hint to stderr
+  (`queue: 'factory queue <verb>' is a deprecated alias — use 'factory <verb>'`)
+  before running the identical code — the bare alias, `-h`/`--help` and bogus
+  verbs stay hint-free. The systemd unit templates, the `make install` recipe,
+  the help palette and every doc/script referencing the invocations now show the
+  top-level form; command-echo headers (`factory list (…)`, `factory show #N`)
+  follow the new form, while colon-style service labels (`queue respond:`) keep
+  their names. Alias removal is a later issue.
+
+- `9f02f92` — the drainer keeps `needs-human` on queue PRs whose body declares a
+  human handoff (#695): a column-0
+  `Needs-human: <path>`/`Needs-human: <path>@<blob>` marker the sweeping session
+  emits per handed-off workflow file (`oh-patch` prints the block for free, the
+  prompt relays it verbatim), enforced by a new handoff sweep right after the
+  closing-refs pass — the label is added while the declared blob is missing from
+  `origin/<default>` (or, the deletion case, the bare path still resolves there)
+  and removed once every declared handoff has landed; marker-free PRs are never
+  touched, so hand-applied `needs-human` keeps human ownership.
+
+- `219980b` — new `docs/windows-hyperv.md`: the supported way to run factory on
+  a Windows machine is a Linux VM under Hyper-V (gVisor is Linux-only and Docker
+  Desktop cannot take a custom runtime), walked through end to end — VM sizing
+  and autostart, Docker Engine, runsc registration,
+  `make install SANDBOX=gvisor`, the mandatory `loginctl enable-linger` for
+  headless user units, and the reboot resilience test.
+
+- `44789c5` — the `internal/triage` install tests are hermetic to the agent
+  box's own GitHub-App conf (#690): a shared `scrubAmbientGitHubCreds` helper
+  now folds #682's per-test scrub and adds `GITHUB_APP_CONF`, so both
+  `TestInstallMissingSourcesGoesManual` and `TestInstallFallsBackToAppFiles`
+  blank every ambient credential input — a drainer box exporting
+  `GITHUB_APP_CONF` no longer feeds the `appCredentials()` conf fallback and the
+  manual-steps rendering plus the openhands-file fallback come out exactly as on
+  a credential-free box.
+
+- `6c36457` — gVisor is the install-time default sandbox mode (#699):
+  `factory install` renders `QUEUE_SANDBOX=gvisor` from an unset knob while a
+  set-but-empty value stays the explicit host opt-out (both docker and host
+  remain first-class), and the install preflights the gvisor mode at the
+  `writeEnvFile` choke point — `Install` and `RespondInstall` regeneration both
+  funnel through it — with `factory sandbox check` (#646) semantics: docker on
+  PATH, a live daemon (its stderr plus the `DOCKER_HOST` hint), and the
+  effective runtime (`QUEUE_DOCKER_RUNTIME` trimmed, else `runsc`) in the
+  daemon's runtime table. A miss dies loudly, before the env file is written or
+  a single unit is enabled, with the exact manual steps plus the
+  `QUEUE_SANDBOX=` and `QUEUE_SANDBOX=docker` opt-outs; an explicit
+  `QUEUE_SANDBOX=gvisor` is preflighted the same way.
+
+- `7afa59a` — the handoff sweep's unreadable-labels skip is pinned test-side
+  (#702): `TestEnsurePrHandoffLabelsSkipsWhenLabelsUnreadable` seeds its
+  origin-blob manifest with the divergent pin (`handoffOtherSha`) instead of the
+  satisfied pin (`handoffWorkSha`), so a regression that probes origin before
+  the label read now rings — the probe answers "on origin with different
+  content" and the test's existing "on origin" assertion catches it — where the
+  satisfied seed let the probe's satisfied answer hide behind the
+  unreadable-labels WARNING alone. No production change: the sweep's existing
+  ordering (nothing probes before the labels are known readable) is what both
+  the retuned comment and the assertions now genuinely pin.
 
 - `1c5e0ca` — make lint degrades gracefully on an egress-restricted box: when
   lint-workflows/lint-dockerfiles cannot fetch their pinned release binary (the
