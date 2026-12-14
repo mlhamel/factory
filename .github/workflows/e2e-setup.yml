@@ -1,0 +1,85 @@
+# e2e-setup — run the #771 e2e harness on GitHub Actions (issue #772).
+#
+# test/e2e/run.sh drives `factory setup` end to end against the disposable
+# repo mlhamel/factory-e2e; this workflow is parent #770's AC1: the same
+# legs as the local run, unmodified, on ubuntu-latest. The legs mutate
+# shared external state (the disposable repo's labels and seeds), so the
+# concurrency group serializes runs. Only test-App credentials travel in —
+# the FACTORY_E2E_APP_ID / FACTORY_E2E_APP_PRIVATE_KEY secrets, mapped to
+# the exact env names the harness expects via a step-level block (no
+# untrusted `${{ }}` inside `run:`, like base-image).
+#
+# Beyond the harness the job proves the sandbox half of issue #772:
+# `sudo docker/gvisor.sh` installs the versions.env-pinned runsc (sha512
+# verified) and registers the `runsc` runtime with docker, and a dedicated
+# leg then runs the #646 sandbox preflight in gvisor mode —
+# `factory sandbox check` — asserting the `runtime runsc registered` row.
+# That leg exists because the harness legs pin QUEUE_SANDBOX= empty (host
+# mode, #699) by design, so the "sandbox: skipped (no sandbox configured)"
+# row inside a setup run is the expected shape there, not a failure.
+
+name: e2e-setup
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-setup
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The Makefile shim pre-paths a pinned toolchain but never installs
+      # it; on a fresh runner this lays down the versions.env GO_VERSION
+      # (self-elevates where the write targets need root, idempotent).
+      - run: go/install.sh
+
+      - run: make build
+
+      # runsc install (issue #772): pinned RUNSC_VERSION tarball, sha512
+      # verified, runsc + companions installed, the runtime merged into
+      # /etc/docker/daemon.json, docker restarted when registration
+      # changed. Idempotent — re-runs converge to the pin.
+      - run: sudo docker/gvisor.sh
+
+      # The #646 image rows verify the local factory-queue-factory /
+      # factory-queue-base tags (built for the versions.env opencode pin);
+      # those tags are not in any registry, so the preflight cannot pull
+      # them — build them first.
+      - run: make docker-build
+
+      # Gvisor-mode sandbox preflight, run straight from the checkout so
+      # session-run.sh resolves at docker/session-run.sh. Exit 0 means every
+      # row was ok; the grep pinpoints the row this job exists to prove.
+      - name: sandbox preflight (QUEUE_SANDBOX=gvisor)
+        env:
+          QUEUE_SANDBOX: gvisor
+        run: |
+          out="$(mktemp -t factory-sandbox-check.XXXXXX)"
+          rc=0
+          ./build/factory sandbox check > "$out" 2>&1 || rc=$?
+          cat "$out"
+          [ "$rc" -eq 0 ] || { echo "factory sandbox check exited $rc (report above)" >&2; exit "$rc"; }
+          grep -q '^ok:   runtime runsc registered' "$out" || {
+            echo "sandbox preflight: the runtime runsc registered row is not ok (report above)" >&2
+            exit 1
+          }
+
+      # The harness mints the test-App installation token itself from
+      # these env names (test/e2e/lib.sh contract) and drives the
+      # disposable repo unmodified.
+      - name: e2e harness (test/e2e/run.sh)
+        env:
+          FACTORY_E2E_APP_ID: ${{ secrets.FACTORY_E2E_APP_ID }}
+          FACTORY_E2E_APP_PRIVATE_KEY: ${{ secrets.FACTORY_E2E_APP_PRIVATE_KEY }}
+        run: test/e2e/run.sh
