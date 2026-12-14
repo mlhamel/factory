@@ -1,0 +1,113 @@
+# e2e-drain — the #773 full-drain e2e leg on GitHub Actions (nightly).
+#
+# test/e2e/drain.sh drives the REAL drainer end to end against the
+# disposable repo mlhamel/factory-e2e: file a trivial `agent-ready`
+# issue, let `factory run` claim it, run the session in a gVisor sandbox
+# on the pulled GHCR base image, and assert the closing PR — the #724
+# manual verification, automated and unattended.
+#
+# Nightly/manual only (schedule + workflow_dispatch): the leg mutates
+# shared external state — it files a real issue and leaves a real PR —
+# so a pull_request or push trigger would run it on every branch push
+# and race its own instances; the concurrency group serializes runs.
+#
+# Model provider: the runner installs and serves ollama on 0.0.0.0
+# (the address a fenced container reaches as host.docker.internal), with
+# the cloud key in the daemon env so `:cloud` models resolve, and no
+# apiKey in the session's opencode.json. GitHub egress rides the fence
+# CONNECT allow-list (egress-allow-hosts.txt); the model rides the
+# NO_PROXY bypass straight to the host gateway. The three FACTORY_E2E_*
+# secrets map to leg env names via step-level blocks (no untrusted
+# `${{ }}` inside `run:`, like e2e-setup).
+#
+# The GHCR base image (ghcr.io/mlhamel/factory-base, #719) must be
+# public or pullable from this job — the leg pulls it, retags it to the
+# local-only tag the sandbox preflight hard-checks, and fails fast with
+# that reason when the pull does not answer.
+
+name: e2e-drain
+
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-drain
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The Makefile shim pre-paths a pinned toolchain but never installs
+      # it; on a fresh runner this lays down the versions.env GO_VERSION
+      # (self-elevates where the write targets need root, idempotent).
+      - run: go/install.sh
+
+      - run: make build
+
+      # runsc install (issue #772): pinned RUNSC_VERSION tarball, sha512
+      # verified, the runtime merged into /etc/docker/daemon.json, docker
+      # restarted when registration changed. Idempotent — re-runs
+      # converge to the pin.
+      - run: sudo docker/gvisor.sh
+
+      # The model provider (the #773 ollama half): install ollama, stop
+      # the auto-started systemd service, then serve on 0.0.0.0 with the
+      # cloud key in the daemon env (the session container carries no
+      # key — the daemon proxied through the fence gateway is the only
+      # model route; ollama.com is not on the egress allow-list). Health
+      # gate, then register the exact model the session's opencode.json
+      # names: a failed pull means a bad key and kills the job here, not
+      # minutes into the drain.
+      - name: ollama gateway (model provider on 0.0.0.0:11434)
+        env:
+          OLLAMA_API_KEY: ${{ secrets.FACTORY_E2E_OLLAMA_API_KEY }}
+        run: |
+          curl -fsSL https://ollama.com/install.sh | sudo sh
+          sudo systemctl stop ollama 2>/dev/null || true
+          ollama --version
+          OLLAMA_HOST=0.0.0.0:11434 OLLAMA_API_KEY="$OLLAMA_API_KEY" \
+            nohup ollama serve >"$GITHUB_WORKSPACE/ollama-serve.log" 2>&1 &
+          up=""
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:11434/api/version >"$GITHUB_WORKSPACE/ollama-version.json"; then
+              up=1
+              break
+            fi
+            sleep 2
+          done
+          cat "$GITHUB_WORKSPACE/ollama-version.json" 2>/dev/null || true
+          [ -n "$up" ] || { echo "ollama serve did not answer on 127.0.0.1:11434 (ollama-serve.log above)" >&2; \
+            cat "$GITHUB_WORKSPACE/ollama-serve.log"; exit 1; }
+          pull=""
+          for i in 1 2 3; do
+            if ollama pull glm-5.3-flash:cloud; then
+              pull=1
+              break
+            fi
+            sleep 10
+          done
+          [ -n "$pull" ] || { echo "ollama pull glm-5.3-flash:cloud failed — the cloud key (FACTORY_E2E_OLLAMA_API_KEY) must authorize the :cloud model" >&2; \
+            cat "$GITHUB_WORKSPACE/ollama-serve.log"; exit 1; }
+
+      # The full-drain leg itself (test/e2e/README.md, "The CI drain
+      # run"): reset.sh, the e2e issue, `factory run` under gVisor, the
+      # PR assertion, the exit trap tidy. The harness mints the test-App
+      # installation token itself from these env names.
+      - name: e2e full-drain (test/e2e/drain.sh)
+        env:
+          FACTORY_E2E_APP_ID: ${{ secrets.FACTORY_E2E_APP_ID }}
+          FACTORY_E2E_APP_PRIVATE_KEY: ${{ secrets.FACTORY_E2E_APP_PRIVATE_KEY }}
+          FACTORY_E2E_OLLAMA_API_KEY: ${{ secrets.FACTORY_E2E_OLLAMA_API_KEY }}
+          # make build already ran at the top of the job; hand the leg the
+          # binary it produced instead of a second (cache-warm) build.
+          FACTORY_E2E_FACTORY_BIN: ${{ github.workspace }}/build/factory
+        run: test/e2e/drain.sh
