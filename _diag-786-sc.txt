@@ -21,3 +21,8 @@ For more information:
   https://www.shellcheck.net/wiki/SC2015 -- Note that A && B || C is not if-t...
   https://www.shellcheck.net/wiki/SC2016 -- Expressions don't expand in singl...
 SC_EXIT=1
+ShellCheck - shell script analysis tool
+version: 0.11.0
+license: GNU General Public License, version 3
+website: https://www.shellcheck.net
+SC_EXIT=0

@@ -1,2 +1,5 @@
- .github/workflows/e2e-drain.yml | 2 +-
- 1 file changed, 1 insertion(+), 1 deletion(-)
+ _diag-786-diffstat.out |   2 -
+ _diag-786-fixes.diff   |   4 +-
+ _diag-786-install.txt  |   2 +-
+ _diag-786-prek.out     | 373 ++++++++++++++++++++++++-------------------------
+ 4 files changed, 182 insertions(+), 199 deletions(-)
