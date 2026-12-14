@@ -751,7 +751,15 @@ func TestPassProgressLine(t *testing.T) {
 func TestPassProgressLineDispatcherBusy(t *testing.T) {
 	oldNow := statusNow
 	t.Cleanup(func() { statusNow = oldNow })
-	now := time.Date(2026, 12, 3, 10, 23, 50, 0, time.UTC)
+	// Every busy line renders a wall clock out of a local-zone product:
+	// the dispatcher start rides ExecMainStartTimestampUSec and is
+	// re-derived inside status.go with time.UnixMicro, whose result
+	// carries time.Local — with now pinned in UTC the exact strings only
+	// match on a UTC host. now lives in time.Local (the progress_test.go
+	// precedent) so fixture and formatter share one location on any host;
+	// start and the next firing inherit it, and the UnixMicro round-trip
+	// stays timestamp-true.
+	now := time.Date(2026, 12, 3, 10, 23, 50, 0, time.Local)
 	statusNow = func() time.Time { return now }
 	oldRoot := statusProcRoot
 	t.Cleanup(func() { statusProcRoot = oldRoot })
