@@ -76,6 +76,39 @@ The harness never needs to run on the repository host: it drives the
 remote repo via `gh`/API and a disposable local clone, so any VM with
 outbound HTTPS works.
 
+## The CI run (GitHub Actions, #772)
+
+`.github/workflows/e2e-setup.yml` runs `test/e2e/run.sh` — the legs
+above, unmodified — on `ubuntu-latest` against the disposable repo
+(parent #770's AC1). Triggers: `push` to `master` and
+`workflow_dispatch`; a `concurrency` group serializes runs, because the
+legs mutate shared external state (the disposable repo). Required
+secrets: `FACTORY_E2E_APP_ID` and `FACTORY_E2E_APP_PRIVATE_KEY` (PEM
+text — rotation is a secret update, see "Key rotation"); everything
+else is built in the job.
+
+What the CI job covers beyond raw `run.sh`:
+
+- **Toolchain + build.** `go/install.sh` lays down the pinned Go
+  toolchain (versions.env) and `make build` produces the binary; the
+  harness's build helper then re-runs `make build`, which is
+  incremental after the job's own.
+- **runsc install.** `sudo docker/gvisor.sh` — the repo's own
+  idempotent installer: pinned `RUNSC_VERSION` tarball, sha512-verified,
+  runsc + companions installed, the `runsc` runtime merged into
+  `/etc/docker/daemon.json`, docker restarted.
+- **A dedicated sandbox-preflight leg.** The setup rows inside the legs
+  pin `QUEUE_SANDBOX=` empty (host mode, #699), so the sandbox row is
+  always the empty-knob line there. The job therefore runs
+  `QUEUE_SANDBOX=gvisor ./build/factory sandbox check` (#646) after
+  `make docker-build` has produced the local session/base image tags,
+  and asserts the `ok:   runtime runsc registered` line: that is where
+  the "sandbox row reports verified" claim lives (#772 AC21). The
+  harness file stays untouched.
+- **No production credentials.** Only the test-App secrets travel in;
+  the wrapper's mint path is the same `openssl` + `curl` fallback any
+  VM uses.
+
 ## Credentials — the FACTORY_E2E_* interface
 
 These names exist **only** for the e2e test App. Never point them at
@@ -158,5 +191,7 @@ mlhamel/factory#776, per this repo's no-Go-side-changes-here rule.
 
 ## Out of scope
 
-CI wiring (#772), a nightly drain (#773), and parameterizing the repo
-name — deliberately fixed to keep the guard paranoid.
+A nightly drain (#773) and parameterizing the repo name — deliberately
+fixed to keep the guard paranoid. The CI wiring itself lives in
+`.github/workflows/e2e-setup.yml` (#772, "The CI run" above); this file
+is its docs, not its implementation.
