@@ -21,6 +21,7 @@
 
 set -euo pipefail
 
+# shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 e2e_scrub_env
 
@@ -79,6 +80,7 @@ e2e_info "reset: deleted $deleted non-default label(s)"
 # GETs the blob sha first; 404 means the file is already absent and is
 # not an error. The DELETE carries the sha and the branch — never a
 # force-push of anything.
+# shellcheck disable=SC2086  # deliberate word split over the seeded-file list
 for rel in $FACTORY_E2E_SEEDED_FILES; do
   sha=""
   if out=$(e2e_gh api "repos/$FACTORY_E2E_REPO/contents/$rel?ref=$branch" --jq .sha 2>&1); then
@@ -104,6 +106,7 @@ while IFS= read -r name; do
 done <<EOF
 $(e2e_label_names)
 EOF
+# shellcheck disable=SC2086  # deliberate word split over the seeded-file list
 for rel in $FACTORY_E2E_SEEDED_FILES; do
   if out=$(e2e_gh api "repos/$FACTORY_E2E_REPO/contents/$rel?ref=$branch" --jq .sha 2>&1); then
     e2e_die "reset: verify failed — $rel is still on $branch"

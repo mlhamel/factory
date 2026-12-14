@@ -36,6 +36,7 @@
 
 set -euo pipefail -o errtrace
 
+# shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 e2e_scrub_env
 
@@ -108,7 +109,8 @@ set +e
 reset_rc=$?
 set -e
 e2e_assert_rc "real reset.sh exit" "$reset_rc" 0
-e2e_info "repo reset to baseline ($(cat "$E2E_WORK/legs/reset.out" | grep -c 'deleted ') deletes)"
+reset_deletes=$(grep -c 'deleted ' "$E2E_WORK/legs/reset.out" || true)
+e2e_info "repo reset to baseline ($reset_deletes deletes)"
 PASS=$((PASS + 1))
 
 # Git hygiene for every git call below: no prompts, no ambient
@@ -181,6 +183,7 @@ PASS=$((PASS + 1))
 
 # 8. the harness pushes what setup only writes (GH006).
 begin_leg 'push-seeds'
+# shellcheck disable=SC2086  # deliberate word split over the seeded-file list
 for f in $FACTORY_E2E_SEEDED_FILES; do
   [ -s "$E2E_CLONE/$f" ] || e2e_fail "seed file missing/empty in the clone: $f"
 done

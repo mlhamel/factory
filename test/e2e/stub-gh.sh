@@ -149,7 +149,7 @@ if [[ "$path" == "repos/$REPO/contents/"* ]]; then
       if [ -z "$sha" ]; then
         not_found # deleting a file that is not on the branch
       fi
-     want=$(param sha)
+      want=$(param sha)
       [ "$want" = "$sha" ] || {
         printf 'stub: sha mismatch for %s (on branch %s, payload %s)\n' "$rel" "$sha" "$want" >&2
         exit 1

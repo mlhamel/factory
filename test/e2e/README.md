@@ -12,19 +12,19 @@ test/e2e/run.sh
 
 Resets the repo to its baseline and runs every leg in order:
 
-| # | leg | proves |
-|---|------------|--------|
-| 1 | `offline-guard` | `reset.sh`'s name guard and delete passes, via a stubbed `gh` — no network, no credentials |
-| 2 | `credentials` | the test-App gate: one installation token is minted, cached 0600, reused for the whole run |
-| 3 | `build` | factory binary resolve (`make build`, or `FACTORY_E2E_FACTORY_BIN`) |
-| 4 | `reset` | real `reset.sh` wipes the repo to baseline (default-only labels, seeded files deleted) |
-| 5 | `clone` | harness clones through a throwaway credential helper |
-| 6 | `fac-fresh` | **leg 1**: fresh setup exits **2**, one action row (push), the 5 seeded files written locally |
-| 7 | `fac-check-stale` | **negative (b)**: `setup --check` with the workflow unpushed exits **2** and flags the stale artifact |
-| 8 | `push-seeds` | the harness pushes the 5 seed files (setup never pushes workflow files — GH006) |
-| 9 | `fac-rerun` | **leg 2**: idempotent re-run exits **0**, `queue: setup ready` |
-| 10 | `fac-check-clean` | **leg 3**: `setup --check` exits **0**, clean report, checkout untouched |
-| 11 | `neg-app-id` | **negative (a)**: a bogus App id makes setup die (`cannot reach mlhamel/factory-e2e with the GitHub App token`) and change nothing |
+| Leg | Name              | Proves                                                                                                                             |
+| --- | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | `offline-guard`   | `reset.sh`'s name guard and delete passes, via a stubbed `gh` — no network, no credentials                                         |
+| 2   | `credentials`     | the test-App gate: one installation token is minted, cached 0600, reused for the whole run                                         |
+| 3   | `build`           | factory binary resolve (`make build`, or `FACTORY_E2E_FACTORY_BIN`)                                                                |
+| 4   | `reset`           | real `reset.sh` wipes the repo to baseline (default-only labels, seeded files deleted)                                             |
+| 5   | `clone`           | harness clones through a throwaway credential helper                                                                               |
+| 6   | `fac-fresh`       | **leg 1**: fresh setup exits **2**, one action row (push), the 5 seeded files written locally                                      |
+| 7   | `fac-check-stale` | **negative (b)**: `setup --check` with the workflow unpushed exits **2** and flags the stale artifact                              |
+| 8   | `push-seeds`      | the harness pushes the 5 seed files (setup never pushes workflow files — GH006)                                                    |
+| 9   | `fac-rerun`       | **leg 2**: idempotent re-run exits **0**, `queue: setup ready`                                                                     |
+| 10  | `fac-check-clean` | **leg 3**: `setup --check` exits **0**, clean report, checkout untouched                                                           |
+| 11  | `neg-app-id`      | **negative (a)**: a bogus App id makes setup die (`cannot reach mlhamel/factory-e2e with the GitHub App token`) and change nothing |
 
 Exit semantics of the harness itself: non-zero on the first failing
 leg; the last line is always `e2e: run: <pass>/<total> legs passed`.
@@ -81,15 +81,15 @@ outbound HTTPS works.
 These names exist **only** for the e2e test App. Never point them at
 the production App, and never set them in CI for the production repo.
 
-| variable | meaning |
-|---|---|
-| `FACTORY_E2E_APP_ID` | numeric App id of the **test** App (required) |
-| `FACTORY_E2E_APP_PRIVATE_KEY` | the test App's private key as PEM **text** (used only when `FACTORY_E2E_APP_KEY_FILE` is unset — the file path wins when both are set) |
-| `FACTORY_E2E_APP_KEY_FILE` | path to the key file instead (mode 600 expected) |
-| `FACTORY_E2E_APP_INSTALLATION_ID` | optional: pin the installation instead of looking it up |
-| `FACTORY_E2E_FACTORY_BIN` | optional: use this factory binary instead of `make build` |
-| `FACTORY_E2E_API` | optional: non-default GitHub API base (forwarded to `gh` too) |
-| `FACTORY_E2E_RESET_OFFLINE=1` | opt-in offline mode for the reset guard legs (what `offline.sh` sets) |
+| variable                          | meaning                                                                                                                                |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `FACTORY_E2E_APP_ID`              | numeric App id of the **test** App (required)                                                                                          |
+| `FACTORY_E2E_APP_PRIVATE_KEY`     | the test App's private key as PEM **text** (used only when `FACTORY_E2E_APP_KEY_FILE` is unset — the file path wins when both are set) |
+| `FACTORY_E2E_APP_KEY_FILE`        | path to the key file instead (mode 600 expected)                                                                                       |
+| `FACTORY_E2E_APP_INSTALLATION_ID` | optional: pin the installation instead of looking it up                                                                                |
+| `FACTORY_E2E_FACTORY_BIN`         | optional: use this factory binary instead of `make build`                                                                              |
+| `FACTORY_E2E_API`                 | optional: non-default GitHub API base (forwarded to `gh` too)                                                                          |
+| `FACTORY_E2E_RESET_OFFLINE=1`     | opt-in offline mode for the reset guard legs (what `offline.sh` sets)                                                                  |
 
 Missing credentials are a documented abort before any leg starts, with
 the export instructions printed — never a half-run.

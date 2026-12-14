@@ -20,6 +20,7 @@
 
 set -euo pipefail -o errtrace
 
+# shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 e2e_scrub_env
 
