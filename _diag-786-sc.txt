@@ -1,0 +1,23 @@
+ShellCheck - shell script analysis tool
+version: 0.11.0
+license: GNU General Public License, version 3
+website: https://www.shellcheck.net
+
+In test/e2e/drain.sh line 136:
+pin="$(sed -n 's/.*\${OPENCODE_VERSION:-\([^}"]*\)}.*/\1/p' "$CLONE/versions.env" | head -n1)"
+              ^-- SC2016 (info): Expressions don't expand in single quotes, use double quotes for that.
+
+
+In test/e2e/drain.sh line 160:
+printf '%s' '{"title": "e2e drain '"$stamp"' (full-drain leg, mlhamel/factory#773)", "body": "## e2e full-drain test issue\n\nFiled by `test/e2e/drain.sh` (mlhamel/factory#773): this issue exercises the REAL drainer end to end — claim, gVisor sandbox, session, PR.\n\nSmallest complete job, nothing to review:\n\n- [ ] Create a file named `e2e-ok.txt` at the repo root whose only content is the word `ok`.\n- [ ] Push the file to a feature branch and open a pull request against the default branch. The pull request body must contain `Closes #<number of this issue>`.\n\nThe drain never merges the PR; this issue is tidied closed by the leg itself.", "labels": ["agent-ready"]}' >"$payload"
+                                           ^-- SC2016 (info): Expressions don't expand in single quotes, use double quotes for that.
+
+
+In test/e2e/drain.sh line 183:
+      -f state='closed' -f state_reason='not_planned' >/dev/null 2>&1 &&
+                                                                      ^-- SC2015 (info): Note that A && B || C is not if-then-else. C may run when A is true.
+
+For more information:
+  https://www.shellcheck.net/wiki/SC2015 -- Note that A && B || C is not if-t...
+  https://www.shellcheck.net/wiki/SC2016 -- Expressions don't expand in singl...
+SC_EXIT=1

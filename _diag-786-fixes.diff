@@ -1,0 +1,13 @@
+diff --git a/.github/workflows/e2e-drain.yml b/.github/workflows/e2e-drain.yml
+index fbb92ca..0b77a92 100644
+--- a/.github/workflows/e2e-drain.yml
++++ b/.github/workflows/e2e-drain.yml
+@@ -29,7 +29,7 @@ name: e2e-drain
+ 
+ on:
+   schedule:
+-    - cron: '17 3 * * *'
++    - cron: "17 3 * * *"
+   workflow_dispatch:
+ 
+ permissions:
