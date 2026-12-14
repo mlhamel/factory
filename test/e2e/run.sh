@@ -45,7 +45,7 @@ e2e_scrub_env
 e2e_ensure_work
 export E2E_WORK # reset.sh re-ensures the token in its own process
 
-RUN_CASE=?
+RUN_CASE='?'
 PASS=0
 TOTAL=0
 
@@ -140,10 +140,17 @@ run_factory() { # $@ = factory setup arguments
   local log=$E2E_WORK/legs/$RUN_CASE.out
   : >"$log"
   set +e
+  # The QUEUE_* exports are scoped to this subshell on purpose: factory
+  # must see the env for exactly this one invocation and nothing may
+  # leak into the harness process between legs.
   (
+    # shellcheck disable=SC2030
     export QUEUE_REPO="$FACTORY_E2E_REPO"
+    # shellcheck disable=SC2030
     export QUEUE_REPO_DIR="$E2E_CLONE"
+    # shellcheck disable=SC2030
     export QUEUE_SANDBOX=
+    # shellcheck disable=SC2030
     export QUEUE_GH_APP_TOKEN="$E2E_WRAPPER"
     export GITHUB_APP_KEY_FILE="$E2E_KEY_FILE"
     "$FACTORY_BIN" setup "$@"
@@ -232,9 +239,15 @@ set +e
   export FACTORY_E2E_TOKEN_CACHE="$E2E_WORK/legs/neg-app-id-token" # fresh: no cache to serve
   unset FACTORY_E2E_APP_PRIVATE_KEY FACTORY_E2E_APP_INSTALLATION_ID
   export FACTORY_E2E_APP_ID=999999999 # bogus: simulates App-not-installed
+  # QUEUE_* is subshell-scoped like run_factory above: the leg's env must
+  # reach only this factory invocation, never the harness process.
+  # shellcheck disable=SC2031
   export QUEUE_REPO="$FACTORY_E2E_REPO"
+  # shellcheck disable=SC2031
   export QUEUE_REPO_DIR="$E2E_CLONE"
+  # shellcheck disable=SC2031
   export QUEUE_SANDBOX=
+  # shellcheck disable=SC2031
   export QUEUE_GH_APP_TOKEN="$E2E_WRAPPER"
   "$FACTORY_BIN" setup
 ) >"$E2E_WORK/legs/neg-app-id.out" 2>&1

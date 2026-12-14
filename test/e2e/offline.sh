@@ -29,7 +29,7 @@ e2e_scrub_env
 E2E_WORK=$(mktemp -d /tmp/opencode/factory-e2e-offline-XXXXXX)
 chmod 700 "$E2E_WORK"
 
-OFFLINE_CASE=?
+OFFLINE_CASE='?'
 PASS=0
 TOTAL=0
 

@@ -31,7 +31,9 @@ factory_e2e_default_labels() {
 # the source constants (internal/queue/setup.go: AGENTS.md, issue-task
 # template, label-state workflow + script; internal/queue/config.go:
 # factory.toml). reset.sh removes exactly these, run.sh pushes exactly
-# these.
+# these. Both consume the variable after sourcing lib.sh; the hooks also
+# analyze lib.sh standalone, where those uses are invisible:
+# shellcheck disable=SC2034
 FACTORY_E2E_SEEDED_FILES="AGENTS.md factory.toml .github/ISSUE_TEMPLATE/agent-task.md .github/workflows/label-state.yml opencode/bin/enforce-label-state"
 
 e2e_die() {

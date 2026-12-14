@@ -54,7 +54,7 @@ test/e2e/offline.sh
 
 **Systemd + linger VM (supported route).** The `units` report row is
 deliberately file-presence-derived (#746), but the install step still
-writes systemd *user* units — run the legs inside a Linux VM whose
+writes systemd _user_ units — run the legs inside a Linux VM whose
 user session has a systemd user manager:
 
 ```sh
@@ -68,7 +68,7 @@ test/e2e/run.sh
 
 **Docker: best-effort.** A plain container has no systemd user
 manager, so setup's units installation step (which writes systemd
-*user* units) can fail there; that is an honest
+_user_ units) can fail there; that is an honest
 finding to file, not something the harness works around. Everything
 before the units step behaves the same.
 
