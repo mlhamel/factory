@@ -1440,7 +1440,11 @@ editing the data file. The per-host rationale lives in
   for the mint/push/PR flow;
 - `proxy.golang.org`, `sum.golang.org` — Go modules and checksums;
 - `crates.io`, `index.crates.io`, `static.crates.io` — Rust crates
-  registry (index, download CDN, static assets).
+  registry (index, download CDN, static assets);
+- `models.opencode.ai` — the opencode client's model catalog
+  (periodic `experimental/v2.0/api.json` sync); off the list that
+  sync logs DENY bursts into the session log (27 observed in a 1 h
+  drain session), non-fatal — the client falls back locally.
 
 The model gateway is deliberately off the proxy path: the fence pins
 `host.docker.internal` to the fence gateway and exempts it via

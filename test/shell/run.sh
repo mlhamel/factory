@@ -5428,7 +5428,7 @@ case_docker_session_run_egress_extras_dryrun() {
     > "${CASE_HOME}/dry.out" 2> "${CASE_HOME}/dry.err" || rc=$?
   check_rc 0 "${rc}" "fence dry-run with extras exits 0"
   check_contains "${CASE_HOME}/dry.err" \
-    "allow=api.github.com,github.com,proxy.golang.org,sum.golang.org,crates.io,index.crates.io,static.crates.io,host.docker.internal,reg.example,reg.example" \
+    "allow=api.github.com,github.com,proxy.golang.org,sum.golang.org,crates.io,index.crates.io,static.crates.io,models.opencode.ai,host.docker.internal,reg.example,reg.example" \
     "extras append trimmed to the full default allow-list"
   finish_case
 }
@@ -5493,7 +5493,7 @@ case_docker_session_run_fence_dryrun_args() {
     "queue-docker: fence factory-fence-612-" \
     "the fence bootstrap is echoed"
   check_contains "${CASE_HOME}/dry.err" \
-    "allow=api.github.com,github.com,proxy.golang.org,sum.golang.org,crates.io,index.crates.io,static.crates.io" \
+    "allow=api.github.com,github.com,proxy.golang.org,sum.golang.org,crates.io,index.crates.io,static.crates.io,models.opencode.ai" \
     "the fence echo renders the full EGRESS_ALLOW_HOSTS list"
   check_contains "${CASE_HOME}/dry.out" \
     "--network factory-fence-612-" \

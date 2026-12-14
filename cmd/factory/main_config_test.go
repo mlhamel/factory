@@ -80,7 +80,7 @@ func TestQueueConfigVerbPrintsEffectiveConfig(t *testing.T) {
 
 // cmdWantDefaultEgress is the fence default list expected verbatim in
 // the queue config output (#649) — the no-op checkout's effective list.
-const cmdWantDefaultEgress = "api.github.com,github.com,proxy.golang.org,sum.golang.org,crates.io,index.crates.io,static.crates.io"
+const cmdWantDefaultEgress = "api.github.com,github.com,proxy.golang.org,sum.golang.org,crates.io,index.crates.io,static.crates.io,models.opencode.ai"
 
 func writeDockerEgressFixture(t *testing.T, dir string) {
 	t.Helper()
@@ -88,7 +88,7 @@ func writeDockerEgressFixture(t *testing.T, dir string) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "docker", "egress-allow-hosts.txt"), []byte(
-		"# fence defaults (#649)\napi.github.com\ngithub.com\nproxy.golang.org\nsum.golang.org\ncrates.io\nindex.crates.io\nstatic.crates.io\n",
+		"# fence defaults (#649)\napi.github.com\ngithub.com\nproxy.golang.org\nsum.golang.org\ncrates.io\nindex.crates.io\nstatic.crates.io\nmodels.opencode.ai\n",
 	), 0o644); err != nil {
 		t.Fatal(err)
 	}

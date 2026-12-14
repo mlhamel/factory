@@ -226,7 +226,11 @@ fall through to an open network.
   lines ignored: `api.github.com`, `github.com` (GitHub API and
   git-over-HTTPS), `proxy.golang.org`, `sum.golang.org` (Go
   modules), `crates.io`, `index.crates.io`, `static.crates.io` (Rust
-  crates). The Ollama gateway rides the `NO_PROXY` exemption, not the
+  crates), `models.opencode.ai` (the opencode client's model-catalog
+  sync: the client periodically fetches its
+  `experimental/v2.0/api.json` and, off the list, that sync logs DENY
+  bursts into the session log — non-fatal, the client falls back
+  locally). The Ollama gateway rides the `NO_PROXY` exemption, not the
   list. Per-repo extras are additive (#649): a host csv in
   `QUEUE_EGRESS_ALLOW_HOSTS` — the drainer derives it from the
   `egress_allow_hosts` key in `factory.toml` (see

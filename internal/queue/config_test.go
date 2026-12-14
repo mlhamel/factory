@@ -441,7 +441,7 @@ func TestQueueConfigWithFileAndEnv(t *testing.T) {
 // from docker/egress-allow-hosts.txt (#612) — the no-op repo must get
 // exactly today's list, so the fixture pins it host by host.
 const wantDefaultEgress = "api.github.com,github.com,proxy.golang.org,sum.golang.org," +
-	"crates.io,index.crates.io,static.crates.io"
+	"crates.io,index.crates.io,static.crates.io,models.opencode.ai"
 
 // writeDockerEgressFixture lays down the runner's data file the way
 // the repo ships it, so the renderer resolves the defaults beside the
@@ -453,7 +453,8 @@ func writeDockerEgressFixture(t *testing.T, dir string) {
 	}
 	body := "# fence defaults (#649)\napi.github.com\n" +
 		"github.com\nproxy.golang.org\n\nsum.golang.org\ncrates.io\n" +
-		"index.crates.io\nstatic.crates.io  # trailing reasonless comment\n"
+		"index.crates.io\nstatic.crates.io  # trailing reasonless comment\n" +
+		"models.opencode.ai\n"
 	if err := os.WriteFile(filepath.Join(dir, "docker", "egress-allow-hosts.txt"), []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
