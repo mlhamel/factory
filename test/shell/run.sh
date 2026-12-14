@@ -6089,9 +6089,11 @@ case_setup_wsl2_happy() {
   # must miss here so stage 4 takes the install route, and the fake
   # installer must never overwrite a real host binary (it lands exactly
   # where `command -v opencode` resolves).
-  local no_oc_path="$(path_without opencode)"
+  local no_oc_path
+  no_oc_path="$(path_without opencode)"
   wsl2_repo
-  export WSL_META_DIR="$(wsl2_meta)"
+  WSL_META_DIR="$(wsl2_meta)"
+  export WSL_META_DIR
   wsl2_stubs_full
   export QUEUE_REPO="mlhamel/factory-queue"
   export STUB_LAND_OPENCODE=1
@@ -6129,7 +6131,8 @@ case_setup_wsl2_idempotent_resume() {
   new_case
   wsl2_reset_env
   wsl2_repo
-  export WSL_META_DIR="$(wsl2_meta)"
+  WSL_META_DIR="$(wsl2_meta)"
+  export WSL_META_DIR
   wsl2_stubs_full
   export QUEUE_REPO="mlhamel/factory-queue"
   stub_gh
@@ -6158,7 +6161,8 @@ case_setup_wsl2_native_dies() {
   new_case
   wsl2_reset_env
   wsl2_repo
-  export WSL_META_DIR="$(wsl2_meta_native)"
+  WSL_META_DIR="$(wsl2_meta_native)"
+  export WSL_META_DIR
   wsl2_run
   local rc=$?
   check_rc 1 "${rc}" "a native boot refuses to run the WSL2 script"
@@ -6172,7 +6176,8 @@ case_setup_wsl2_conf_write_stops() {
   new_case
   wsl2_reset_env
   wsl2_repo
-  export WSL_META_DIR="$(wsl2_meta 0)"
+  WSL_META_DIR="$(wsl2_meta 0)"
+  export WSL_META_DIR
   mkdir -p "${CASE_HOME}/etc"
   export WSL_CONF="${CASE_HOME}/etc/wsl.conf"
   wsl2_stubs_full
@@ -6194,7 +6199,8 @@ case_setup_wsl2_conf_already_set_waits() {
   new_case
   wsl2_reset_env
   wsl2_repo
-  export WSL_META_DIR="$(wsl2_meta 0)"
+  WSL_META_DIR="$(wsl2_meta 0)"
+  export WSL_META_DIR
   mkdir -p "${CASE_HOME}/etc"
   printf 'PRE-EXISTING\n[boot]\nsystemd=true\n' > "${CASE_HOME}/etc/wsl.conf"
   cp "${CASE_HOME}/etc/wsl.conf" "${CASE_HOME}/wsl.conf.bak"
@@ -6215,7 +6221,8 @@ case_setup_wsl2_gh_app_missing_stops() {
   new_case
   wsl2_reset_env
   wsl2_repo
-  export WSL_META_DIR="$(wsl2_meta)"
+  WSL_META_DIR="$(wsl2_meta)"
+  export WSL_META_DIR
   wsl2_stubs_full
   export STUB_GH_APP_RC=1
   wsl2_run
@@ -6232,7 +6239,8 @@ case_setup_wsl2_queue_slug_from_remote() {
   new_case
   wsl2_reset_env
   wsl2_repo
-  export WSL_META_DIR="$(wsl2_meta)"
+  WSL_META_DIR="$(wsl2_meta)"
+  export WSL_META_DIR
   wsl2_stubs_full
   stub_git
   wsl2_run
@@ -6248,7 +6256,8 @@ case_setup_wsl2_queue_slug_unresolved() {
   new_case
   wsl2_reset_env
   wsl2_repo
-  export WSL_META_DIR="$(wsl2_meta)"
+  WSL_META_DIR="$(wsl2_meta)"
+  export WSL_META_DIR
   wsl2_stubs_full
   stub_git
   export STUB_GIT_RC=1
@@ -6265,7 +6274,8 @@ case_setup_wsl2_daemon_unreachable_stops() {
   new_case
   wsl2_reset_env
   wsl2_repo
-  export WSL_META_DIR="$(wsl2_meta)"
+  WSL_META_DIR="$(wsl2_meta)"
+  export WSL_META_DIR
   wsl2_stubs_full
   export QUEUE_REPO="mlhamel/factory-queue"
   export STUB_DOCKER_INFO_RC=1
@@ -6283,7 +6293,8 @@ case_setup_wsl2_docker_missing_stops() {
   new_case
   wsl2_reset_env
   wsl2_repo
-  export WSL_META_DIR="$(wsl2_meta)"
+  WSL_META_DIR="$(wsl2_meta)"
+  export WSL_META_DIR
   # docker must be genuinely unresolvable, but path_without docker drops
   # /usr/bin wholesale — mirror /usr/bin minus docker into an overlay kept
   # ahead of the pruned search path (the case_sync_docker_missing pattern).
@@ -6316,7 +6327,8 @@ case_setup_wsl2_runsc_unproven_declares_docker() {
   new_case
   wsl2_reset_env
   wsl2_repo
-  export WSL_META_DIR="$(wsl2_meta)"
+  WSL_META_DIR="$(wsl2_meta)"
+  export WSL_META_DIR
   wsl2_stubs_full
   export QUEUE_REPO="mlhamel/factory-queue"
   export STUB_RUNSC_PROOF_RC=1
@@ -6335,7 +6347,8 @@ case_setup_wsl2_gvisor_provision_fail_nonfatal() {
   new_case
   wsl2_reset_env
   wsl2_repo
-  export WSL_META_DIR="$(wsl2_meta)"
+  WSL_META_DIR="$(wsl2_meta)"
+  export WSL_META_DIR
   wsl2_stubs_full
   export QUEUE_REPO="mlhamel/factory-queue"
   export STUB_GVISOR_RC=1
@@ -6352,7 +6365,8 @@ case_setup_wsl2_factory_setup_relay_manual() {
   new_case
   wsl2_reset_env
   wsl2_repo
-  export WSL_META_DIR="$(wsl2_meta)"
+  WSL_META_DIR="$(wsl2_meta)"
+  export WSL_META_DIR
   wsl2_stubs_full
   export QUEUE_REPO="mlhamel/factory-queue"
   export STUB_FACTORY_SETUP_RC=2
@@ -6369,7 +6383,8 @@ case_setup_wsl2_factory_setup_fail() {
   new_case
   wsl2_reset_env
   wsl2_repo
-  export WSL_META_DIR="$(wsl2_meta)"
+  WSL_META_DIR="$(wsl2_meta)"
+  export WSL_META_DIR
   wsl2_stubs_full
   export QUEUE_REPO="mlhamel/factory-queue"
   export STUB_FACTORY_SETUP_RC=5

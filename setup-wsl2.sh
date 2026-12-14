@@ -53,7 +53,11 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # The "factory" sign: shared cosmetic header (banner.sh at the repo root).
 # Renders on a TTY only, skipped under NO_COLOR so captured output stays
 # plain; exported FACTORY_SIGN_SHOWN keeps the chained steps signless.
-if [ -f "${DIR}/banner.sh" ]; then . "${DIR}/banner.sh"; show_banner; fi
+if [ -f "${DIR}/banner.sh" ]; then
+  # shellcheck source=/dev/null
+  . "${DIR}/banner.sh"
+  show_banner
+fi
 
 # Version pins — centrally pinned in versions.env (see header there).
 # shellcheck source=versions.env
