@@ -1,0 +1,162 @@
+# factory setup — local e2e harness (#771)
+
+Shell-only harness that proves `factory setup` end to end against the
+disposable GitHub repo **mlhamel/factory-e2e**, using a dedicated test
+GitHub App. No Go, no test framework — just bash, `gh` and coreutils.
+
+## THE one command
+
+```sh
+test/e2e/run.sh
+```
+
+Resets the repo to its baseline and runs every leg in order:
+
+| # | leg | proves |
+|---|------------|--------|
+| 1 | `offline-guard` | `reset.sh`'s name guard and delete passes, via a stubbed `gh` — no network, no credentials |
+| 2 | `credentials` | the test-App gate: one installation token is minted, cached 0600, reused for the whole run |
+| 3 | `build` | factory binary resolve (`make build`, or `FACTORY_E2E_FACTORY_BIN`) |
+| 4 | `reset` | real `reset.sh` wipes the repo to baseline (default-only labels, seeded files deleted) |
+| 5 | `clone` | harness clones through a throwaway credential helper |
+| 6 | `fac-fresh` | **leg 1**: fresh setup exits **2**, one action row (push), the 5 seeded files written locally |
+| 7 | `fac-check-stale` | **negative (b)**: `setup --check` with the workflow unpushed exits **2** and flags the stale artifact |
+| 8 | `push-seeds` | the harness pushes the 5 seed files (setup never pushes workflow files — GH006) |
+| 9 | `fac-rerun` | **leg 2**: idempotent re-run exits **0**, `queue: setup ready` |
+| 10 | `fac-check-clean` | **leg 3**: `setup --check` exits **0**, clean report, checkout untouched |
+| 11 | `neg-app-id` | **negative (a)**: a bogus App id makes setup die (`cannot reach mlhamel/factory-e2e with the GitHub App token`) and change nothing |
+
+Exit semantics of the harness itself: non-zero on the first failing
+leg; the last line is always `e2e: run: <pass>/<total> legs passed`.
+Every leg's full output is kept under the run's work dir
+(`/tmp/opencode/factory-e2e-XXXXXXXX/legs/`).
+
+Run the offline guard alone (no credentials needed):
+
+```sh
+test/e2e/offline.sh
+```
+
+## Requirements
+
+- bash, GNU coreutils, git, the GitHub CLI (`gh` >= 2.103.0).
+- `gh-app-token` on PATH is preferred for token minting; without it
+  the harness's wrapper falls back to an `openssl` + `curl` JWT mint.
+- A **test GitHub App** installed on `mlhamel/factory-e2e` — never the
+  production App (below).
+  Its installation must grant the `workflows` repository permission:
+  leg 8 (`push-seeds`) pushes `.github/workflows/label-state.yml` with
+  the installation token, and GitHub rejects App-token writes of
+  workflow files without it (GH006) — the same constraint that stops
+  `setup` itself from pushing.
+
+## Where the legs can run
+
+**Systemd + linger VM (supported route).** The `units` report row is
+deliberately file-presence-derived (#746), but the install step still
+writes systemd *user* units — run the legs inside a Linux VM whose
+user session has a systemd user manager:
+
+```sh
+# macOS: a local Lima VM; on Linux, any local VM/container with systemd
+limactl start factory-e2e
+limactl shell factory-e2e
+loginctl enable-linger "$USER"     # keep the user manager alive
+# inside the VM: install gh + clone this repo, then
+test/e2e/run.sh
+```
+
+**Docker: best-effort.** A plain container has no systemd user
+manager, so setup's units installation step (which writes systemd
+*user* units) can fail there; that is an honest
+finding to file, not something the harness works around. Everything
+before the units step behaves the same.
+
+The harness never needs to run on the repository host: it drives the
+remote repo via `gh`/API and a disposable local clone, so any VM with
+outbound HTTPS works.
+
+## Credentials — the FACTORY_E2E_* interface
+
+These names exist **only** for the e2e test App. Never point them at
+the production App, and never set them in CI for the production repo.
+
+| variable | meaning |
+|---|---|
+| `FACTORY_E2E_APP_ID` | numeric App id of the **test** App (required) |
+| `FACTORY_E2E_APP_PRIVATE_KEY` | the test App's private key as PEM **text** (used only when `FACTORY_E2E_APP_KEY_FILE` is unset — the file path wins when both are set) |
+| `FACTORY_E2E_APP_KEY_FILE` | path to the key file instead (mode 600 expected) |
+| `FACTORY_E2E_APP_INSTALLATION_ID` | optional: pin the installation instead of looking it up |
+| `FACTORY_E2E_FACTORY_BIN` | optional: use this factory binary instead of `make build` |
+| `FACTORY_E2E_API` | optional: non-default GitHub API base (forwarded to `gh` too) |
+| `FACTORY_E2E_RESET_OFFLINE=1` | opt-in offline mode for the reset guard legs (what `offline.sh` sets) |
+
+Missing credentials are a documented abort before any leg starts, with
+the export instructions printed — never a half-run.
+
+```sh
+export FACTORY_E2E_APP_ID=123456
+export FACTORY_E2E_APP_PRIVATE_KEY="$(cat /secure/path/to/e2e-test-app.pem)"
+test/e2e/run.sh
+```
+
+The harness stages the key to a 0600 file under its work dir (factory
+refuses non-600 key files; the source is never modified) and mints
+exactly one installation token per run, cached 0600 and reused. The
+token never appears in a URL, argv or git config: clones and pushes go
+through a throwaway credential helper, factory sees only
+`QUEUE_GH_APP_TOKEN` pointing at the harness's token wrapper.
+
+### Prohibitions
+
+- The **production App private key must never be read, copied, logged
+  or referenced here** — not via env, not via any path. The harness
+  scrubs ambient `GITHUB_*`/`GH_*` and `QUEUE_*` on every script start
+  and speaks only `FACTORY_E2E_*`.
+- The disposable repo name is fixed (`mlhamel/factory-e2e`): the reset
+  guard compares the repo's `full_name` via the API and refuses
+  anything else. There is **no override flag, by design**.
+
+### Key rotation
+
+Rotate by minting a new key on the test App's GitHub settings page,
+then re-export one of:
+
+```sh
+export FACTORY_E2E_APP_PRIVATE_KEY="$(cat /secure/path/to/new-e2e-test-app.pem)"
+# or
+export FACTORY_E2E_APP_KEY_FILE=/secure/path/to/new-e2e-test-app.pem
+```
+
+Old tokens die with the old key at the next mint (cache age is capped
+at 30 minutes); rerun `test/e2e/run.sh` to prove the new key.
+
+## Repo reset semantics (`test/e2e/reset.sh`)
+
+- deletes every label that is not one of GitHub's defaults
+  (`bug`, `documentation`, `duplicate`, `enhancement`,
+  `good first issue`, `help wanted`, `invalid`, `question`, `wontfix`);
+- deletes the five seeded files from the default branch
+  (`AGENTS.md`, `factory.toml`,
+  `.github/ISSUE_TEMPLATE/agent-task.md`,
+  `.github/workflows/label-state.yml`,
+  `opencode/bin/enforce-label-state`);
+- verifies the baseline: default labels only and none of the seeded
+  paths present (the default-branch ref is never touched).
+
+It refuses to run unless the API reports the repo's `full_name` as
+literally `mlhamel/factory-e2e` (and validates every delete target
+before deleting anything). There is no danger-override flag.
+
+## Known divergence (filed, not smuggled)
+
+The issue expected the credential-less negative leg to exit 2; the
+actual `factory setup` behavior is a die with exit **1** and the
+literal `cannot reach mlhamel/factory-e2e with the GitHub App token`.
+The harness asserts the actual behavior; the divergence is tracked in
+mlhamel/factory#776, per this repo's no-Go-side-changes-here rule.
+
+## Out of scope
+
+CI wiring (#772), a nightly drain (#773), and parameterizing the repo
+name — deliberately fixed to keep the guard paranoid.
