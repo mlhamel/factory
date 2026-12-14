@@ -27,7 +27,15 @@ the closing line verbatim. Repairs go through the REST PATCH —
 `gh api -X PATCH repos/<owner>/<repo>/pulls/<n> --input payload.json`
 around a staged body — never `gh pr edit`, which on this box's gh
 (2.46) queries the retired projects-classic GraphQL field on every
-edit and fails before mutating (#750). Rewriting the body without the
+edit and fails before mutating (#750). Reading comment threads is
+one more affected surface: `gh issue view <n> --comments` also
+queries the retired `repository.issue.projectCards` field and dies
+the same way on this box's gh 2.46.0 (#778) — the clarification
+pre-flight below reads threads over REST instead:
+`gh-app-token gh api repos/<owner>/<repo>/issues/<n>/comments` with
+`--jq '.[] | "== \(.user.login) @ \(.created_at) ==\n\(.body)"'` to
+print each comment with its author and timestamp.
+Rewriting the body without the
 closing line (for instance to refresh a summary) leaves the issue open
 after the merge
 and needs a manual close (seen with #137/#101). The lifecycle is
@@ -59,7 +67,9 @@ template is filled in and the task fits the shape above.
 
 **Clarification pre-flight (V1).** Before the split check, a queue
 session that claims an issue reads the body and all its comment
-threads and judges whether the work is ambiguous — by documented
+threads (over REST — `gh issue view <n> --comments` dies on the
+retired projects-classic field, see the gh 2.46.0 note above), judging
+whether the work is ambiguous — by documented
 criteria, not vibes: unclear requirements (an A/B fork the agent
 cannot decide), missing or vague acceptance criteria (no verifiable
 "done"), contradictory requirements (body against constraints or

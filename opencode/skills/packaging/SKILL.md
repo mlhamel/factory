@@ -126,7 +126,10 @@ hand-typed into a heredoc.
   rewrite the description to the remaining diff. Deliver the rewrite
   with the REST PATCH fallback, never `gh pr edit`: this box's gh
   (2.46) queries the retired projects-classic GraphQL field on every
-  edit and fails before mutating (#750). Fetch the current body
+  edit and fails before mutating (#750); the same retired field also
+  breaks `gh issue view <n> --comments`, so read issue comment
+  threads over REST as well (#778 — `docs/agent-queue.md` documents
+  the one-liner). Fetch the current body
   (`gh pr view <number> --repo <owner>/<repo> --json body -q .body`),
   strip jq's one terminator byte (`head -c -1`), stage the corrected
   body in a file, wrap it byte-exactly as a payload
