@@ -382,7 +382,7 @@ e2e_build_factory() {
     printf '%s\n' "$FACTORY_E2E_FACTORY_BIN"
     return
   fi
-  (cd "$FACTORY_E2E_REPO_ROOT" && make build) || e2e_die "make build failed"
+  (cd "$FACTORY_E2E_REPO_ROOT" && make build 1>&2) || e2e_die "make build failed"
   printf '%s\n' "$FACTORY_E2E_REPO_ROOT/build/factory"
 }
 

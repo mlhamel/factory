@@ -807,7 +807,7 @@ func verifyLabelStatePushed(e *Env, repo string) string {
 	var missing []string
 	for _, rel := range []string{labelStateWorkflowRel, labelStateScriptRel} {
 		if _, err := GhApp(e, "api", "repos/"+repo+"/contents/"+rel+"?ref="+branch); err != nil {
-			if strings.Contains(err.Error(), " 404 Not Found") { // exact gh 404 stderr suffix
+			if ghAPINotFound(err) {
 				missing = append(missing, rel)
 				continue
 			}
@@ -819,6 +819,11 @@ func verifyLabelStatePushed(e *Env, repo string) string {
 		return fmt.Sprintf("label-state: already pushed to %s (%s, %s)", at, labelStateWorkflowRel, labelStateScriptRel)
 	}
 	return "label-state: written locally, not yet pushed to " + at + " (" + strings.Join(missing, ", ") + ")"
+}
+
+func ghAPINotFound(err error) bool {
+	msg := err.Error()
+	return strings.Contains(msg, " 404 Not Found") || strings.Contains(msg, "HTTP 404")
 }
 
 // labelStateUnverified flattens a gh failure into the #742 report
