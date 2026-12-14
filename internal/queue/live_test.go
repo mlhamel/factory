@@ -198,9 +198,10 @@ func TestLiveShowDeclinesWithoutRunningSession(t *testing.T) {
 }
 
 // TestLiveShowBuildsLiveSpec walks the happy path: a fresh running
-// session with an estimate sidecar, an acceptance-box snapshot and one
-// historical pass record. It pins the spec shape, the frame's honesty
-// lines, the blended bar and the one-upfront-gh-call budget.
+// session carrying tracker milestones in its log, an acceptance-box
+// snapshot and one historical pass record. It pins the spec shape, the
+// frame's honesty lines, the blended bar and the one-upfront-gh-call
+// budget.
 func TestLiveShowBuildsLiveSpec(t *testing.T) {
 	e, data := liveFixtures(t)
 	now := time.Date(2026, 12, 12, 10, 5, 0, 0, time.Local)
@@ -209,13 +210,15 @@ func TestLiveShowBuildsLiveSpec(t *testing.T) {
 
 	logFile := filepath.Join(e.LogDir, "issue-717-"+liveRunStamp+".log")
 	writeSessionLog(t, logFile, now.Add(-1*time.Minute))
-	writeStubData(t, data, "body-717", "- [x] a\n- [x] b\n- [ ] c\n- [ ] d\n")
-	sidecar := estimateFile(logFile)
-	if err := os.WriteFile(sidecar, []byte(fmt.Sprintf(
-		`{"percent":35,"step":"implementing","updated_at":%q}`,
-		start.Format(time.RFC3339))), 0o644); err != nil {
+	// The tracker milestones live in the session log: 3 of 10 done plus
+	// a started implementing step → ~35% — estimate, stamped at the
+	// plan's own timestamp (start, five minutes before now) while the
+	// log keeps its live mtime for the running-session gate.
+	appendTodowriteAt(t, logFile, start, plan(3, 1, "implementing", 10))
+	if err := os.Chtimes(logFile, now.Add(-1*time.Minute), now.Add(-1*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
+	writeStubData(t, data, "body-717", "- [x] a\n- [x] b\n- [ ] c\n- [ ] d\n")
 	writeCostRecords(t, e, costRecord{
 		Time: start.Add(-2 * time.Hour).Format(time.RFC3339),
 		Repo: e.Repo, Issue: "717", Kind: "pass", Outcome: "pr",
@@ -253,7 +256,7 @@ func TestLiveShowBuildsLiveSpec(t *testing.T) {
 		strings.Repeat("░", liveBarRunes-43*liveBarRunes/100)
 	for _, want := range []string{
 		"factory live #717 (mlhamel/factory)",
-		"activity: — (no events yet)",
+		"activity: 10:00:00 todowrite",
 		"phase:", "can't tell",
 		"est ~35%", "boxes 2/4 (10:05)", "run 5m / median 10m",
 		bar + " 43%",
@@ -290,6 +293,15 @@ func TestLiveTailBuildsActivityPhaseTokens(t *testing.T) {
 	logFile := filepath.Join(logDir, "issue-717-"+liveRunStamp+".log")
 	start := time.Date(2026, 12, 12, 10, 0, 0, 0, time.Local)
 	ms := func(after time.Duration) int64 { return start.Add(after).UnixMilli() }
+	// An event-less log carries no parsed activity; the renderer falls
+	// back honestly instead of fabricating a line.
+	empty := filepath.Join(logDir, "issue-716-"+liveRunStamp+".log")
+	writeSessionLog(t, empty, start)
+	emptyLv := &liveState{e: &Env{}, log: empty, start: start}
+	emptyLv.tail()
+	if got := emptyLv.activitySegment(); got != "— (no events yet)" {
+		t.Errorf("empty log carries the honest fallback: %q", got)
+	}
 	events := []string{
 		fmt.Sprintf(`{"type":"text","timestamp":%d,"part":{"text":"reading the plan"}}`, ms(time.Second)),
 		fmt.Sprintf(`{"type":"tool_use","timestamp":%d,"part":{"tool":"bash","state":{"input":{"command":"go test ./internal/queue"}}}}`, ms(2*time.Second)),
@@ -427,10 +439,8 @@ func TestLiveBlendWeightsMonotonicAndHonesty(t *testing.T) {
 
 	t.Run("weighted blend", func(t *testing.T) {
 		logFile := mkLog(t, true)
-		if err := os.WriteFile(estimateFile(logFile), []byte(fmt.Sprintf(
-			`{"percent":50,"step":"","updated_at":%q}`, now.Format(time.RFC3339))), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		// One of two done renders a 50 estimate stamped at now.
+		appendTodowriteAt(t, logFile, now, plan(1, 0, "", 2))
 		lv := &liveState{
 			log: logFile, start: now.Add(-60 * time.Second),
 			boxesOK: true, boxes: 3, boxesTot: 5, boxesAt: now,
@@ -448,10 +458,7 @@ func TestLiveBlendWeightsMonotonicAndHonesty(t *testing.T) {
 
 	t.Run("monotonic clamp", func(t *testing.T) {
 		logFile := mkLog(t, true)
-		if err := os.WriteFile(estimateFile(logFile), []byte(fmt.Sprintf(
-			`{"percent":40,"step":"","updated_at":%q}`, now.Format(time.RFC3339))), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		appendTodowriteAt(t, logFile, now, plan(2, 0, "", 5))
 		lv := &liveState{
 			log: logFile, start: now.Add(-60 * time.Second), percent: 47,
 			boxesOK: true, boxes: 3, boxesTot: 5, boxesAt: now,
@@ -466,10 +473,7 @@ func TestLiveBlendWeightsMonotonicAndHonesty(t *testing.T) {
 
 	t.Run("pre-final cap at 99", func(t *testing.T) {
 		logFile := mkLog(t, true)
-		if err := os.WriteFile(estimateFile(logFile), []byte(fmt.Sprintf(
-			`{"percent":100,"step":"","updated_at":%q}`, now.Format(time.RFC3339))), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		appendTodowriteAt(t, logFile, now, plan(1, 0, "", 1))
 		lv := &liveState{
 			log: logFile, start: now.Add(-700 * time.Second),
 			medianOK: true, median: 600,

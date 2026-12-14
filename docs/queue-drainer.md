@@ -604,16 +604,33 @@ fails, the drainer logs a `WARNING` to stdout (the journal) and
 continues — the drain's outcome is already decided and a missing
 artifact must not flip it.
 
-Beside every session log the agent also keeps a sidecar estimate
-file, `issue-<N>-<stamp>.estimate.json` under the same directory —
-its live progress signal, written by the agent at every plan-step
-start and finish (the tracker's percent, 100 once the work is
-done) in the shape
-`{"percent": <0-100>, "step": "<step>", "updated_at": "<RFC3339>"}`.
-It is advisory display data only: nothing reads it but the
-renderer, and a malformed or out-of-range file counts as absent.
+The agent writes no progress sidecar at all: the live estimate is
+derived host-side from the session log itself. With the tracker tool
+(`todowrite`) exposed and the prompt asking for a plan-first session,
+every plan milestone the agent records lands in the log as a
+`tool_use` event whose `part.tool` is `todowrite` and whose
+`state.input` carries the plan snapshot — normally
+`{"todos": [{"content": …, "status": "pending" | "in_progress" |
+"completed"}, …]}` (a bare `[{"content": …}, …]` array is tolerated
+for older producers). The drainer folds those milestones into the
+estimate at every read: the percent is
+`round(100*(done + 0.5*in_progress)/total)` of the newest milestone
+(`~40%` for 3 done plus 2 started of 10), the step reads
+`"<done>/<total> — <first in_progress>"` with values capped at 100
+runes, and the stamp is the milestone event's own timestamp. The
+estimate is advisory display data only — nothing in the drainer
+checks a box, flips a label or gates a decision on it — and it is
+fresh only while the log's mtime sits within 15 minutes (the same
+quiet window the live watch attaches on): a finished or quiet
+session reports no estimate at all. An emptied plan (`{"todos":[]}`)
+clears the carried signal until the agent records the next milestone
+(a bare empty `[]` input does not — a plan-less older producer is no
+signal at all, never an erasure), and a log that never carried a
+tracker event simply
+carries no estimate — callers degrade to their checkbox/elapsed
+blend without noise.
 
-Beside the estimate the claim itself (#656) captures one more
+Beside the log the claim itself (#656) captures one more
 sidecar, `issue-<N>-<stamp>.claim.json`: at claim time the URL
 `gh issue comment` prints carries the comment ID, and the drainer
 stores it (`{"comment_id": "...", ...}`) so the respond pass can
@@ -651,6 +668,13 @@ session producer (pinned from real producer output 2026-12-08):
   "state": {"status": "completed",
             "input": {"command": "make test", "description": "…"},
             "output": "ok 12 - …", "title": "Bash"}}}
+{"type": "tool_use", "timestamp": 1765224903000, "sessionID": "ses_…",
+ "part": {"type": "tool_use", "tool": "todowrite", "id": "part_3",
+   "state": {"status": "completed",
+             "input": {"todos": [{"content": "plan the fix",
+                                  "status": "completed"},
+                                 {"content": "ship it",
+                                  "status": "in_progress"}]}}}}
 {"type": "step_finish", "timestamp": 1765224990000, "sessionID": "ses_…",
  "part": {"type": "step_finish", "reason": "tool-calls",
           "cost": 0.042,
@@ -669,7 +693,10 @@ session producer (pinned from real producer output 2026-12-08):
 step_finish; `background_wait` instead carries a top-level `jobs`
 array. Tool echoes the session replays back — lines like
 `{"body": …}` with no top-level `type` — are interleaved and stay
-opaque. `factory logs` renders the known events
+opaque. A `todowrite` tool_use is the one the live-estimate parser
+reads: its `state.input` carries the plan snapshot (the estimate
+section above gives the shape and the percent arithmetic).
+`factory logs` renders the known events
 (`HH:MM:SS LEVEL message (key=value …)`); `--raw` shows these lines
 verbatim. The level is derived at render time: a tool_use whose
 `state.status` is `error` is ERROR, everything else INFO. A
@@ -1050,7 +1077,7 @@ lines are identical to the colored ones.
 
 For a working issue the progress segment on `list` and `status`
 rows prefers a live estimate, rendered as
-`~40% (estimate) · 75% (3/4 criteria)` — the agent's estimate over
+`~40% (estimate) · 75% (3/4 criteria)` — the tracker-milestone estimate over
 the verified checkbox percent — or `~40% (estimate)` alone when no
 usable checkbox data exists. The estimate is only live while the
 session log it pairs with was written in the last 15 minutes, so
@@ -1106,8 +1133,8 @@ newest log event, the step phase the log implies (planning for
 read/grep-type work, implementing on edit/write, testing when
 test/build commands run, PR when a `gh pr` command appears — `can't
 tell` when nothing in the recent log is decisive), and a blended
-progress bar fusing three raw signals — the estimate sidecar the
-agent checkpoints, the issue's verified acceptance boxes, and
+progress bar fusing three raw signals — the tracker milestones the
+agent checkpoints in the log, the issue's verified acceptance boxes, and
 elapsed time against the issue's historical median duration — into
 one percentage that only ever moves forward and caps at 99% until
 something known (a complete-boxes snapshot) says 100. The raw

@@ -72,18 +72,18 @@ func TestBuildPromptSessionLogbook(t *testing.T) {
 	}
 }
 
-func TestBuildPromptEstimateSidecar(t *testing.T) {
+func TestBuildPromptNoEstimateSidecar(t *testing.T) {
 	env := &Env{Labels: defaultLabels, LogDir: "/qlogs"}
 	got := buildPrompt(env, "acme/widgets", "7", "the issue body", "20260102-031204")
-	if !strings.Contains(got, "/qlogs/issue-7-20260102-031204.estimate.json") {
-		t.Fatalf("prompt must point at the sidecar beside the session log, missing %q", "/qlogs/issue-7-20260102-031204.estimate.json")
+	// The estimate is host-side now: the drainer parses the session log,
+	// so the prompt must not ask the agent (which cannot write the queue
+	// log dir anyway) to maintain a sidecar beside it.
+	if strings.Contains(got, "estimate.json") || strings.Contains(got, "{{ESTIMATE}}") {
+		t.Fatalf("prompt must not mention an estimate sidecar")
 	}
 	for _, phrase := range []string{
-		`"percent"`,
-		`"step"`,
-		`"updated_at"`,
-		"0–100",
-		"Alongside every tracker milestone",
+		"tracker milestones (todowrite) drive it",
+		"no sidecar write is asked of you",
 		"advisory display only",
 	} {
 		if !strings.Contains(got, phrase) {
@@ -92,8 +92,8 @@ func TestBuildPromptEstimateSidecar(t *testing.T) {
 	}
 
 	bare := buildPrompt(&Env{Labels: defaultLabels}, "acme/widgets", "7", "the issue body", "20260102-031204")
-	if !strings.Contains(bare, "issue-7-20260102-031204.estimate.json") {
-		t.Fatalf("empty LogDir must fall back to the bare file name")
+	if strings.Contains(bare, "estimate.json") {
+		t.Fatalf("empty LogDir must not resurrect a sidecar path")
 	}
 }
 

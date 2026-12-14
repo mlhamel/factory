@@ -338,9 +338,9 @@ func classifyEvent(ev *logEvent) string {
 	return ""
 }
 
-// blendReads is blend's per-frame read of the sidecar estimate: the
-// estimate freshness readEstimate already checks (the session log's
-// mtime) is what makes the signal appear and disappear.
+// blendReads is blend's per-frame read of the estimate derived from
+// the session log: the log's mtime is the freshness signal, and when
+// it goes quiet readEstimate stops reporting.
 type blendResult struct {
 	percent int
 	known   bool
@@ -349,9 +349,10 @@ type blendResult struct {
 	raw     string
 }
 
-// blend folds the present raw signals into one percentage: the sidecar
-// estimate (weight 3), the acceptance-box snapshot (weight 2) and the
-// elapsed run against the historical median duration (weight 1).
+// blend folds the present raw signals into one percentage: the
+// log-derived tracker estimate (weight 3), the acceptance-box snapshot
+// (weight 2) and the elapsed run against the historical median
+// duration (weight 1).
 // Absent signals drop out with their weight and the raw line says so —
 // the view never pretends a signal exists.
 func (lv *liveState) blend(now time.Time) blendResult {
