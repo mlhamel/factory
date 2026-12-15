@@ -144,7 +144,8 @@ const envBinStampKey = "FACTORY_BIN_STAMP"
 // spaces survives the env-file round trip — the reader cuts the
 // numbers from the right and keeps the rest.
 func formatBinaryStamp(s binaryStamp) string {
-	return fmt.Sprintf("%s %d %d %d %d", s.path, s.inode, s.size, s.mtime.Sec, s.mtime.Nsec)
+	sec, nsec := s.mtimeParts()
+	return fmt.Sprintf("%s %d %d %d %d", s.path, s.inode, s.size, sec, nsec)
 }
 
 func writeEnvFile(e *Env, path, repo, repoDir, self string) error {

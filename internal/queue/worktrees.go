@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -85,7 +84,7 @@ func (e *Env) acquireRespondLock() (*os.File, error) {
 	if err != nil {
 		return nil, DieError{msg: err.Error()}
 	}
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := flockExclusiveNB(lock); err != nil {
 		lock.Close()
 		return nil, nil
 	}
@@ -117,7 +116,7 @@ func (e *Env) acquireSlotLock(i int) (*os.File, error) {
 	if err != nil {
 		return nil, DieError{msg: err.Error()}
 	}
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := flockExclusiveNB(lock); err != nil {
 		lock.Close()
 		return nil, nil
 	}
