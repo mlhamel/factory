@@ -358,32 +358,41 @@ if [ "$1" = "api" ]; then
       fi
       if printf '%s' "$q" | grep -qE 'issue\(number: [0-9]+\) \{ state \}'; then
         # #815 blocker-state scan: one i<N>/p<N> alias pair per cited
-        # issue or pull request — the resolving side carries state from
-        # state-<n> (OPEN/CLOSED/MERGED), the other is null. A missing
-        # state-<n> leaves BOTH aliases null: GitHub answers per-alias
-        # NOT_FOUND errors[] here (the number resolves as neither), and
-        # the walk treats an unresolved state as open — fail closed. The
-        # errors[] are NOT emitted: unlike the tree fetch, a half-hit
-        # document is the expected shape, decoded by ghBlockerResp.
+        # issue or pull request — the number resolves on at most one
+        # side (a missing state-<n> means it resolves as neither), so
+        # GitHub answers per-alias NOT_FOUND errors[] and gh exits
+        # non-zero with the partial document on stdout. The stub
+        # imitates that shape faithfully: state-<n> (OPEN/CLOSED/MERGED)
+        # drives the resolving i<N> state with p<N> NOT_FOUND, a
+        # missing state-<n> is both aliases null with both NOT_FOUNDs.
+        # The walk treats an unresolved state as open — fail closed —
+        # and must not take the gh exit for a failed scan.
         items=""
+        errs=""
         sep=""
+        esep=""
         # The dedupe is awk, not sort: the test harness PATH
         # (<TempDir>/stubs) mirrors only sed/cat/jq/sleep/mkdir/grep/awk
         # (stubPath) — sort is not on the stub's PATH, and the numbers
         # loop silently answers an empty document there.
         nums="$(printf '%s\n' "$q" | grep -oE 'issue\(number: [0-9]+\) \{ state \}' | grep -oE '[0-9]+' | awk '!seen[$0]++')"
         for num in $nums; do
-          st="null"
+          ierr="{\"type\":\"NOT_FOUND\",\"path\":[\"repository\",\"i$num\"],\"message\":\"Could not resolve to an Issue with the number of $num.\"}"
+          perr="{\"type\":\"NOT_FOUND\",\"path\":[\"repository\",\"p$num\"],\"message\":\"Could not resolve to a PullRequest with the number of $num.\"}"
           if [ -f "${GH_STUB_DATA:?}/state-$num" ]; then
             # GitHub emits the state as a JSON string; the fixture file
             # carries the bare token (OPEN/CLOSED/MERGED).
-            st="\"$(cat "${GH_STUB_DATA:?}/state-$num")\""
+            items="$items$sep\"i$num\":{\"state\":\"$(cat "${GH_STUB_DATA:?}/state-$num")\"},\"p$num\":null"
+            errs="$errs$esep$perr"
+          else
+            items="$items$sep\"i$num\":null,\"p$num\":null"
+            errs="$errs$esep$ierr,$perr"
           fi
-          items="$items$sep\"i$num\":{\"state\":$st},\"p$num\":null"
           sep=","
+          esep=","
         done
-        printf '{"data":{"repository":{%s}}}\n' "$items"
-        exit 0
+        printf '{"data":{"repository":{%s}},"errors":[%s]}\n' "$items" "$errs"
+        exit 1
       fi
       if printf '%s' "$q" | grep -q 'issue(number:'; then
         # #447 folds gqltimeline-<N> 'label timestamp' lines into the

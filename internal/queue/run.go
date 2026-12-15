@@ -695,9 +695,12 @@ func blockerIssueResolved(state string) bool {
 // graphql round-trip, through the issue alias AND the pull-request
 // alias: a number only resolves as one of the two, so GitHub answers
 // per-alias NOT_FOUND errors[] over the document while returning the
-// resolving field's data. Those errors[] are expected — unlike
-// fetchTreeWave they never fail the scan — and a number that resolves
-// to neither keeps "" below, fail closed in the walk above.
+// resolving field's data. Those errors[] are expected — gh exits
+// non-zero on them yet leaves the partial document on stdout for the
+// scan to decode, so only a missing or unreadable document fails the
+// scan (unlike fetchTreeWave, the errors[] shape never fails the
+// walk) — and a number that resolves to neither keeps "" below, fail
+// closed in the walk above.
 func blockerIssueStates(e *Env, repo string, numbers []int) (map[int]string, error) {
 	owner, name, _ := strings.Cut(repo, "/")
 	issues := make([]string, len(numbers))
@@ -709,13 +712,14 @@ func blockerIssueStates(e *Env, repo string, numbers []int) (map[int]string, err
 	query := fmt.Sprintf(
 		`{ repository(owner: %s, name: %s) { %s } }`,
 		strconv.Quote(owner), strconv.Quote(name), strings.Join(issues, " "))
-	raw, err := GhApp(e, "api", "graphql", "-f", "query="+query)
-	if err != nil {
-		return nil, err
-	}
+	raw, ghErr := GhApp(e, "api", "graphql", "-f", "query="+query)
 	var resp ghBlockerResp
-	if err := json.Unmarshal([]byte(raw), &resp); err != nil {
-		return nil, fmt.Errorf("blocker state scan: %v", err)
+	decodeErr := json.Unmarshal([]byte(raw), &resp)
+	if ghErr != nil && (decodeErr != nil || resp.Data.Repository == nil) {
+		return nil, ghErr
+	}
+	if decodeErr != nil {
+		return nil, fmt.Errorf("blocker state scan: %v", decodeErr)
 	}
 	if resp.Data.Repository == nil {
 		return nil, errors.New("blocker state scan: graphql response has no repository")

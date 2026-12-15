@@ -254,3 +254,30 @@ func TestRunNoFreeSlotPeeksPastBlockedCandidates(t *testing.T) {
 		t.Fatalf("want 43 then the refill's 44 claimed, got %q", claimed)
 	}
 }
+
+func TestBlockerIssueStatesSparesPartialDocumentOnGhExit(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	e := drainEnv(t, pathDir)
+	writeStubData(t, data, "state-44", "CLOSED")
+	states, err := blockerIssueStates(e, "mlhamel/factory", []int{44, 45})
+	if err != nil {
+		t.Fatalf("blockerIssueStates: %v", err)
+	}
+	if states[44] != "CLOSED" {
+		t.Fatalf("want #44 resolved from the partial document, got %q", states[44])
+	}
+	if states[45] != "" {
+		t.Fatalf("want #45 fail-closed empty, got %q", states[45])
+	}
+}
+
+func TestBlockerIssueStatesFailsLoudWithoutPartialDocument(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	e := drainEnv(t, pathDir)
+	writeStubData(t, data, "state-44", "CLOSED")
+	t.Setenv("GH_STUB_GQL_RC", "1")
+	states, err := blockerIssueStates(e, "mlhamel/factory", []int{44})
+	if err == nil {
+		t.Fatalf("gh exit with no readable document must fail the scan, got %v", states)
+	}
+}
