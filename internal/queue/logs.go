@@ -119,8 +119,8 @@ func FollowOut(stdout, stderr io.Writer, file string, raw bool) int {
 	if err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
-			if ws, ok := exitErr.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
-				return 128 + int(ws.Signal())
+			if code, signaled := signalExited(exitErr.ProcessState); signaled {
+				return code
 			}
 			return exitErr.ExitCode()
 		}

@@ -1398,8 +1398,8 @@ func SessionRun(e *Env, dir, logFile, title, prompt string, secs int, stream io.
 func exitCodeOf(err error) int {
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
-		if ws, ok := exitErr.ProcessState.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
-			return 128 + int(ws.Signal())
+		if code, signaled := signalExited(exitErr.ProcessState); signaled {
+			return code
 		}
 		return exitErr.ExitCode()
 	}

@@ -1,10 +1,8 @@
 package queue
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
-	"syscall"
 )
 
 // Issue #511: the respond watch loop tracks the factory binary it
@@ -14,11 +12,25 @@ import (
 // mid-tick, so an in-flight response session is interrupted by
 // nothing. A manually started loop (no systemd) only prints a note.
 
+// stampNanosPerSec splits the stamp's mtime into the env-file wire
+// pair (sec, nsec): formatBinaryStamp and parseBinaryStamp share it so
+// the stored line keeps its #726 shape across the #842 targets.
+const stampNanosPerSec int64 = 1_000_000_000
+
 type binaryStamp struct {
 	path  string
 	inode uint64
 	size  int64
-	mtime syscall.Timespec
+	// mtime in nanoseconds since the epoch (issue #842):
+	// os.Stat's ModTime is portable, while the raw field differs
+	// per target — Mtim on linux, Mtimespec on darwin, nothing
+	// comparable on windows.
+	mtime int64
+}
+
+// mtimeParts renders the wire pair from the stored nanoseconds.
+func (s binaryStamp) mtimeParts() (sec, nsec int64) {
+	return s.mtime / stampNanosPerSec, s.mtime % stampNanosPerSec
 }
 
 // stampBinary stamps the running executable, resolving a symlinked
@@ -46,11 +58,11 @@ func stampFile(path string) (binaryStamp, error) {
 	if err != nil {
 		return binaryStamp{}, err
 	}
-	raw, ok := info.Sys().(*syscall.Stat_t)
-	if !ok {
-		return binaryStamp{}, fmt.Errorf("stat %s: unsupported system", path)
+	inode, err := stampInode(info)
+	if err != nil {
+		return binaryStamp{}, err
 	}
-	return binaryStamp{path: path, inode: raw.Ino, size: info.Size(), mtime: raw.Mtim}, nil
+	return binaryStamp{path: path, inode: inode, size: info.Size(), mtime: info.ModTime().UnixNano()}, nil
 }
 
 // changed re-stats the stamped file: a different inode, size or mtime

@@ -10,7 +10,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/mlhamel/factory/internal/spinner"
@@ -194,7 +193,7 @@ func parseBinaryStamp(value string) (binaryStamp, bool) {
 		path:  path,
 		inode: ino,
 		size:  size,
-		mtime: syscall.Timespec{Sec: sec, Nsec: nsec},
+		mtime: sec*stampNanosPerSec + nsec,
 	}, true
 }
 
@@ -448,7 +447,7 @@ func slotStates(e *Env) []slotState {
 			continue
 		}
 		st := slotState{idx: i}
-		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		if err := flockExclusiveNB(f); err != nil {
 			st.busy = true
 			if raw, rerr := io.ReadAll(f); rerr == nil {
 				st.label = strings.TrimSpace(string(raw))
@@ -513,7 +512,7 @@ func respondState(e *Env) (bool, string) {
 		return false, ""
 	}
 	defer f.Close()
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := flockExclusiveNB(f); err != nil {
 		raw, rerr := io.ReadAll(f)
 		if rerr != nil {
 			return true, ""
