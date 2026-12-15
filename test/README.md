@@ -155,6 +155,16 @@ reference the profiles (checked too).
 
 ## Shell tests (`test/shell/run.sh`, plain bash)
 
+`run.sh` is only the runner: the suite header (snapshot-exec guard), the
+per-case sandbox, PATH surgery, stubs, the `run_case` machinery, the
+aggregate line and a handful of helpers shared across topics. Every case
+lives in `test/shell/cases/`, one `<nn>-<subject>.sh` file per subject
+banner; the runner sources them in file-number order at the bottom, so
+sourcing order is execution order and there is no discovery step. The
+snapshot exec copies `cases/` alongside `run.sh` too, so a mid-run edit
+of either is covered the same way (issue #848, the split of the former
+10 000-line `run.sh` monolith).
+
 The OpenHands host-identity cases cover distinct UID/GID values, root
 refusal, legacy-container rejection, key ACL retirement, selected-repo
 migration boundaries, and private backup ordering. The separate opt-in
@@ -253,16 +263,19 @@ the failure directories are safe to clear by hand. Cases (169):
   `opencode/gh-app.sh` and `openhands/bin/gh-app-token` were all merged
   at 644 and broke their make targets on a fresh clone.
 
-- `suite-self-snapshot`: the suite header execs a byte-identical mktemp
-  snapshot of `run.sh` itself (under `${TMPDIR:-/tmp}/opencode/run-sh`)
-  before running any case, so bash never parses a file that can change
-  mid-run. Issue #175 was a silent truncation: an agent edited repo files
-  while the suite ran, the byte shifts corrupted incremental parsing of
-  the script's tail, and the run ended 89 cases in with exit 0 and no
-  aggregate line. The snapshot deletes itself on exit; the copy that bash
-  reads is never the repo file. A child that inherits `RUN_SH_SNAPSHOT=1`
-  without `$0` matching `RUN_SH_SNAPSHOT_PATH` re-snapshots instead of
-  trusting the inherited trap (issue #79 lesson).
+- `suite-self-snapshot`: the suite header execs a snapshot directory
+  (`mktemp -d`, under `${TMPDIR:-/tmp}/opencode/run-sh`) holding a
+  byte-identical copy of `run.sh` and of the sourced `cases/` before
+  running any case, so bash never parses files that can change mid-run.
+  Issue #175 was a silent truncation: an agent edited repo files while
+  the suite ran, the byte shifts corrupted incremental parsing of the
+  script's tail, and the run ended 89 cases in with exit 0 and no
+  aggregate line. The snapshot deletes itself on exit; the copies that
+  bash reads are never the repo files, and the `cases/` coverage came
+  with the move of the cases into `test/shell/cases/` (issue #848). A
+  child that inherits `RUN_SH_SNAPSHOT=1` without `$0` matching
+  `RUN_SH_SNAPSHOT_PATH` re-snapshots instead of trusting the inherited
+  trap (issue #79 lesson).
 - `suite-self-snapshot-guard`: the in-suite assertions for the guard —
   inside a filtered child run, `$0` is the snapshot, the snapshot and the
   original both exist and are byte-identical, and the snapshot lives in

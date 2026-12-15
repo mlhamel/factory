@@ -1,0 +1,312 @@
+4710	e2e_scratch_root_missing	test/e2e scratch root (#790) ---------------------------------------------
+4711	e2e_ensure_work_reuses	test/e2e scratch root (#790) ---------------------------------------------
+5027	e2e_wsl2_native_host_skip	test/e2e/wsl2.sh checkpoint content (#823) -------------------------------
+5028	e2e_wsl2_optin_gate	test/e2e/wsl2.sh checkpoint content (#823) -------------------------------
+5029	e2e_wsl2_creds_gate	test/e2e/wsl2.sh checkpoint content (#823) -------------------------------
+5030	e2e_wsl2_check_setup_green	test/e2e/wsl2.sh checkpoint content (#823) -------------------------------
+5031	e2e_wsl2_check_setup_none_red	test/e2e/wsl2.sh checkpoint content (#823) -------------------------------
+5032	e2e_wsl2_check_setup_missing_row_red	test/e2e/wsl2.sh checkpoint content (#823) -------------------------------
+5033	e2e_wsl2_check_setup_lying_trailer_red	test/e2e/wsl2.sh checkpoint content (#823) -------------------------------
+5034	e2e_wsl2_check_setup_row_without_item_red	test/e2e/wsl2.sh checkpoint content (#823) -------------------------------
+5035	e2e_wsl2_check_drain_posture_green	test/e2e/wsl2.sh checkpoint content (#823) -------------------------------
+5036	e2e_wsl2_check_drain_posture_absent_red	test/e2e/wsl2.sh checkpoint content (#823) -------------------------------
+5037	e2e_wsl2_no_windows_disruption	test/e2e/wsl2.sh checkpoint content (#823) -------------------------------
+6907	ollama_happy	setup-wsl2.sh (#806) ----------------------------------------------------
+6908	ollama_local_fail	setup-wsl2.sh (#806) ----------------------------------------------------
+6909	ollama_cloud_fail	setup-wsl2.sh (#806) ----------------------------------------------------
+6910	ollama_skip	setup-wsl2.sh (#806) ----------------------------------------------------
+6911	ollama_gateway_down	setup-wsl2.sh (#806) ----------------------------------------------------
+6912	ollama_darwin_install	setup-wsl2.sh (#806) ----------------------------------------------------
+6913	ollama_darwin_no_brew	setup-wsl2.sh (#806) ----------------------------------------------------
+6914	setup_skip_pinned	setup-wsl2.sh (#806) ----------------------------------------------------
+6915	setup_drift	setup-wsl2.sh (#806) ----------------------------------------------------
+6916	setup_force	setup-wsl2.sh (#806) ----------------------------------------------------
+6917	setup_fresh	setup-wsl2.sh (#806) ----------------------------------------------------
+6918	setup_skip_opencode	setup-wsl2.sh (#806) ----------------------------------------------------
+6919	setup_skip_both	setup-wsl2.sh (#806) ----------------------------------------------------
+6920	setup_hooks_uv_provisions_and_wires	setup-wsl2.sh (#806) ----------------------------------------------------
+6921	setup_hooks_prek_present_skips_uv	setup-wsl2.sh (#806) ----------------------------------------------------
+6922	setup_hooks_uv_fail_degrades	setup-wsl2.sh (#806) ----------------------------------------------------
+6923	setup_hooks_no_uv_no_prek	setup-wsl2.sh (#806) ----------------------------------------------------
+6924	setup_no_skip_calls_director	setup-wsl2.sh (#806) ----------------------------------------------------
+6925	setup_no_skip_calls_go	setup-wsl2.sh (#806) ----------------------------------------------------
+6926	setup_skip_director_only	setup-wsl2.sh (#806) ----------------------------------------------------
+6927	setup_packages_darwin	setup-wsl2.sh (#806) ----------------------------------------------------
+6928	setup_packages_darwin_no_brew	setup-wsl2.sh (#806) ----------------------------------------------------
+6929	setup_packages_darwin_bundle_fail	setup-wsl2.sh (#806) ----------------------------------------------------
+6930	setup_packages_darwin_skip	setup-wsl2.sh (#806) ----------------------------------------------------
+6931	go_install_happy	setup-wsl2.sh (#806) ----------------------------------------------------
+6932	go_install_idempotent_force	setup-wsl2.sh (#806) ----------------------------------------------------
+6933	go_install_sha_mismatch	setup-wsl2.sh (#806) ----------------------------------------------------
+6934	go_install_dry_run	setup-wsl2.sh (#806) ----------------------------------------------------
+6935	go_install_darwin	setup-wsl2.sh (#806) ----------------------------------------------------
+6936	go_skip_install_symlinks	setup-wsl2.sh (#806) ----------------------------------------------------
+6937	go_bin_dir_none	setup-wsl2.sh (#806) ----------------------------------------------------
+6938	setup_go_toolchain	setup-wsl2.sh (#806) ----------------------------------------------------
+6939	setup_wsl2_happy	setup-wsl2.sh (#806) ----------------------------------------------------
+6940	setup_wsl2_idempotent_resume	setup-wsl2.sh (#806) ----------------------------------------------------
+6941	setup_wsl2_native_dies	setup-wsl2.sh (#806) ----------------------------------------------------
+6942	setup_wsl2_conf_write_stops	setup-wsl2.sh (#806) ----------------------------------------------------
+6943	setup_wsl2_conf_already_set_waits	setup-wsl2.sh (#806) ----------------------------------------------------
+6944	setup_wsl2_gh_app_missing_stops	setup-wsl2.sh (#806) ----------------------------------------------------
+6945	setup_wsl2_queue_slug_from_remote	setup-wsl2.sh (#806) ----------------------------------------------------
+6946	setup_wsl2_queue_slug_unresolved	setup-wsl2.sh (#806) ----------------------------------------------------
+6947	setup_wsl2_daemon_unreachable_stops	setup-wsl2.sh (#806) ----------------------------------------------------
+6948	setup_wsl2_docker_missing_stops	setup-wsl2.sh (#806) ----------------------------------------------------
+6949	setup_wsl2_runsc_unproven_declares_docker	setup-wsl2.sh (#806) ----------------------------------------------------
+6950	setup_wsl2_gvisor_provision_fail_nonfatal	setup-wsl2.sh (#806) ----------------------------------------------------
+6951	setup_wsl2_factory_setup_relay_manual	setup-wsl2.sh (#806) ----------------------------------------------------
+6952	setup_wsl2_factory_setup_fail	setup-wsl2.sh (#806) ----------------------------------------------------
+6953	director_skip_pinned	setup-wsl2.sh (#806) ----------------------------------------------------
+6954	director_drift	setup-wsl2.sh (#806) ----------------------------------------------------
+6955	director_force_reinstall	setup-wsl2.sh (#806) ----------------------------------------------------
+6956	director_fresh	setup-wsl2.sh (#806) ----------------------------------------------------
+6957	director_skip	setup-wsl2.sh (#806) ----------------------------------------------------
+6958	director_darwin	setup-wsl2.sh (#806) ----------------------------------------------------
+6959	director_legacy_refuse	setup-wsl2.sh (#806) ----------------------------------------------------
+6960	director_legacy_cleanup	setup-wsl2.sh (#806) ----------------------------------------------------
+6961	director_legacy_permissions	setup-wsl2.sh (#806) ----------------------------------------------------
+6962	director_legacy_sudo	setup-wsl2.sh (#806) ----------------------------------------------------
+6963	director_legacy_install_replacement	setup-wsl2.sh (#806) ----------------------------------------------------
+6964	director_legacy_preserve	setup-wsl2.sh (#806) ----------------------------------------------------
+6965	director_legacy_bad_replacement	setup-wsl2.sh (#806) ----------------------------------------------------
+6966	director_shadowing	setup-wsl2.sh (#806) ----------------------------------------------------
+6967	director_legacy_same_file	setup-wsl2.sh (#806) ----------------------------------------------------
+6968	sync_director_legacy	setup-wsl2.sh (#806) ----------------------------------------------------
+6970	oc_tokens_happy	setup-wsl2.sh (#806) ----------------------------------------------------
+6971	oc_tokens_msg_filter	setup-wsl2.sh (#806) ----------------------------------------------------
+6972	oc_tokens_title_filter	setup-wsl2.sh (#806) ----------------------------------------------------
+6973	oc_tokens_days	setup-wsl2.sh (#806) ----------------------------------------------------
+6974	oc_tokens_reconcile_max	setup-wsl2.sh (#806) ----------------------------------------------------
+6975	oc_tokens_v1_only_rows	setup-wsl2.sh (#806) ----------------------------------------------------
+6976	oc_tokens_v1_half	setup-wsl2.sh (#806) ----------------------------------------------------
+6977	oc_tokens_prev2	setup-wsl2.sh (#806) ----------------------------------------------------
+6978	oc_tokens_missing_db	setup-wsl2.sh (#806) ----------------------------------------------------
+6979	oc_tokens_malformed	setup-wsl2.sh (#806) ----------------------------------------------------
+6980	oc_tokens_bad_args	setup-wsl2.sh (#806) ----------------------------------------------------
+6981	oc_tokens_env_db	setup-wsl2.sh (#806) ----------------------------------------------------
+6982	oc_tokens_days_zero_pin	setup-wsl2.sh (#806) ----------------------------------------------------
+6983	oc_tokens_env_title_guard	setup-wsl2.sh (#806) ----------------------------------------------------
+6985	oh_fix_happy	setup-wsl2.sh (#806) ----------------------------------------------------
+6986	oh_fix_dry_run	setup-wsl2.sh (#806) ----------------------------------------------------
+6987	oh_fix_refuse	setup-wsl2.sh (#806) ----------------------------------------------------
+6988	oh_fix_no_args	setup-wsl2.sh (#806) ----------------------------------------------------
+6990	openhands_help	setup-wsl2.sh (#806) ----------------------------------------------------
+6991	openhands_up	setup-wsl2.sh (#806) ----------------------------------------------------
+6992	openhands_up_stale_opencode	setup-wsl2.sh (#806) ----------------------------------------------------
+6993	openhands_up_profiles_keep	setup-wsl2.sh (#806) ----------------------------------------------------
+6994	openhands_up_standalone	setup-wsl2.sh (#806) ----------------------------------------------------
+6995	openhands_status	setup-wsl2.sh (#806) ----------------------------------------------------
+6996	openhands_gh_app_up	setup-wsl2.sh (#806) ----------------------------------------------------
+6997	openhands_gh_app_no_key	setup-wsl2.sh (#806) ----------------------------------------------------
+6998	openhands_gh_app_bad_mode	setup-wsl2.sh (#806) ----------------------------------------------------
+6999	openhands_gh_app_missing_id	setup-wsl2.sh (#806) ----------------------------------------------------
+7000	openhands_gh_app_real_acl	setup-wsl2.sh (#806) ----------------------------------------------------
+7001	openhands_gh_app_reject_acl	setup-wsl2.sh (#806) ----------------------------------------------------
+7002	gh_app_token_credential_dialects	setup-wsl2.sh (#806) ----------------------------------------------------
+7003	openhands_early_crash	setup-wsl2.sh (#806) ----------------------------------------------------
+7004	openhands_status_stopped	setup-wsl2.sh (#806) ----------------------------------------------------
+7005	openhands_gh_app_existing_mount	setup-wsl2.sh (#806) ----------------------------------------------------
+7006	openhands_host_identity	setup-wsl2.sh (#806) ----------------------------------------------------
+7007	openhands_legacy_identity	setup-wsl2.sh (#806) ----------------------------------------------------
+7008	openhands_workspace_migration	setup-wsl2.sh (#806) ----------------------------------------------------
+7009	openhands_state_backup	setup-wsl2.sh (#806) ----------------------------------------------------
+7010	openhands_state_failures	setup-wsl2.sh (#806) ----------------------------------------------------
+7012	banner_nontty_silent	setup-wsl2.sh (#806) ----------------------------------------------------
+7013	banner_tty_renders	setup-wsl2.sh (#806) ----------------------------------------------------
+7014	banner_steampunk_palette	setup-wsl2.sh (#806) ----------------------------------------------------
+7015	banner_guard_shows_once	setup-wsl2.sh (#806) ----------------------------------------------------
+7016	banner_make_help	setup-wsl2.sh (#806) ----------------------------------------------------
+7018	factory_sign_plain	setup-wsl2.sh (#806) ----------------------------------------------------
+7019	factory_sign_pty	setup-wsl2.sh (#806) ----------------------------------------------------
+7021	sync_all_aligned	setup-wsl2.sh (#806) ----------------------------------------------------
+7022	sync_opencode_drift	setup-wsl2.sh (#806) ----------------------------------------------------
+7023	sync_director_drift	setup-wsl2.sh (#806) ----------------------------------------------------
+7024	sync_canvas_up	setup-wsl2.sh (#806) ----------------------------------------------------
+7025	sync_canvas_restart	setup-wsl2.sh (#806) ----------------------------------------------------
+7026	sync_check_aligned	setup-wsl2.sh (#806) ----------------------------------------------------
+7027	sync_check_drift	setup-wsl2.sh (#806) ----------------------------------------------------
+7028	sync_docker_missing	setup-wsl2.sh (#806) ----------------------------------------------------
+7029	sync_still_drifting	setup-wsl2.sh (#806) ----------------------------------------------------
+7030	sync_images_noop_when_pin_unchanged	setup-wsl2.sh (#806) ----------------------------------------------------
+7031	sync_images_rebuild_when_pin_moves	setup-wsl2.sh (#806) ----------------------------------------------------
+7032	sync_images_never_built_converges	setup-wsl2.sh (#806) ----------------------------------------------------
+7033	sync_images_gc_heals	setup-wsl2.sh (#806) ----------------------------------------------------
+7034	sync_images_check_reports_drift	setup-wsl2.sh (#806) ----------------------------------------------------
+7035	sync_images_skipped_when_disabled	setup-wsl2.sh (#806) ----------------------------------------------------
+7036	sync_invalid_args	setup-wsl2.sh (#806) ----------------------------------------------------
+7037	sync_web_restart_after_opencode	setup-wsl2.sh (#806) ----------------------------------------------------
+7038	sync_web_unit_outdated	setup-wsl2.sh (#806) ----------------------------------------------------
+7039	sync_web_down	setup-wsl2.sh (#806) ----------------------------------------------------
+7040	sync_web_absent	setup-wsl2.sh (#806) ----------------------------------------------------
+7041	sync_web_check_drift	setup-wsl2.sh (#806) ----------------------------------------------------
+7042	sync_web_skips	setup-wsl2.sh (#806) ----------------------------------------------------
+7043	gh_app_install	setup-wsl2.sh (#806) ----------------------------------------------------
+7044	gh_app_install_keeps_prev_helper	setup-wsl2.sh (#806) ----------------------------------------------------
+7045	gh_app_install_no_key	setup-wsl2.sh (#806) ----------------------------------------------------
+7046	gh_app_install_bad_mode	setup-wsl2.sh (#806) ----------------------------------------------------
+7047	gh_app_install_missing_id	setup-wsl2.sh (#806) ----------------------------------------------------
+7048	gh_app_install_no_gh	setup-wsl2.sh (#806) ----------------------------------------------------
+7049	gh_app_status_wired	setup-wsl2.sh (#806) ----------------------------------------------------
+7050	gh_app_status_not_wired	setup-wsl2.sh (#806) ----------------------------------------------------
+7051	gh_app_uninstall	setup-wsl2.sh (#806) ----------------------------------------------------
+7052	gh_app_help	setup-wsl2.sh (#806) ----------------------------------------------------
+7053	gh_app_token_host_fallback	setup-wsl2.sh (#806) ----------------------------------------------------
+7054	gh_app_token_host_fallback_no_files	setup-wsl2.sh (#806) ----------------------------------------------------
+7055	gh_app_token_gh_mode_host	setup-wsl2.sh (#806) ----------------------------------------------------
+7056	status_gh_app_wired	setup-wsl2.sh (#806) ----------------------------------------------------
+7057	status_gh_app_absent	setup-wsl2.sh (#806) ----------------------------------------------------
+7058	status_gh_app_bad_mode	setup-wsl2.sh (#806) ----------------------------------------------------
+7059	status_gh_app_skips	setup-wsl2.sh (#806) ----------------------------------------------------
+7060	status_all_aligned	setup-wsl2.sh (#806) ----------------------------------------------------
+7061	status_wsl2_docker_sandbox	setup-wsl2.sh (#806) ----------------------------------------------------
+7062	status_wsl2_docker_daemon_down	setup-wsl2.sh (#806) ----------------------------------------------------
+7063	status_wsl2_gvisor_unproven	setup-wsl2.sh (#806) ----------------------------------------------------
+7064	status_wsl2_host_mode	setup-wsl2.sh (#806) ----------------------------------------------------
+7065	status_wsl2_envfile_knob_backfills	setup-wsl2.sh (#806) ----------------------------------------------------
+7066	status_opencode_drift	setup-wsl2.sh (#806) ----------------------------------------------------
+7067	status_director_drift	setup-wsl2.sh (#806) ----------------------------------------------------
+7068	status_director_doctor	setup-wsl2.sh (#806) ----------------------------------------------------
+7069	status_canvas_stopped	setup-wsl2.sh (#806) ----------------------------------------------------
+7070	status_canvas_stale	setup-wsl2.sh (#806) ----------------------------------------------------
+7071	status_canvas_absent	setup-wsl2.sh (#806) ----------------------------------------------------
+7072	status_ollama_down	setup-wsl2.sh (#806) ----------------------------------------------------
+7073	status_ollama_missing	setup-wsl2.sh (#806) ----------------------------------------------------
+7074	status_skips	setup-wsl2.sh (#806) ----------------------------------------------------
+7075	status_help	setup-wsl2.sh (#806) ----------------------------------------------------
+7076	status_invalid_args	setup-wsl2.sh (#806) ----------------------------------------------------
+7077	status_web_down	setup-wsl2.sh (#806) ----------------------------------------------------
+7078	status_web_absent	setup-wsl2.sh (#806) ----------------------------------------------------
+7079	status_web_manual	setup-wsl2.sh (#806) ----------------------------------------------------
+7080	web_run_tailscale	setup-wsl2.sh (#806) ----------------------------------------------------
+7081	web_run_host_override	setup-wsl2.sh (#806) ----------------------------------------------------
+7082	web_run_no_password	setup-wsl2.sh (#806) ----------------------------------------------------
+7083	web_run_no_ip	setup-wsl2.sh (#806) ----------------------------------------------------
+7084	web_run_systemd_path	setup-wsl2.sh (#806) ----------------------------------------------------
+7085	web_install	setup-wsl2.sh (#806) ----------------------------------------------------
+7086	web_install_keeps_password	setup-wsl2.sh (#806) ----------------------------------------------------
+7087	web_status_running	setup-wsl2.sh (#806) ----------------------------------------------------
+7088	web_status_down	setup-wsl2.sh (#806) ----------------------------------------------------
+7089	web_uninstall	setup-wsl2.sh (#806) ----------------------------------------------------
+7090	web_help	setup-wsl2.sh (#806) ----------------------------------------------------
+7091	web_invalid_args	setup-wsl2.sh (#806) ----------------------------------------------------
+7092	sync_queue_absent	setup-wsl2.sh (#806) ----------------------------------------------------
+7093	sync_queue_unit_outdated	setup-wsl2.sh (#806) ----------------------------------------------------
+7094	sync_queue_down	setup-wsl2.sh (#806) ----------------------------------------------------
+7095	sync_queue_check_drift	setup-wsl2.sh (#806) ----------------------------------------------------
+7096	sync_queue_skips	setup-wsl2.sh (#806) ----------------------------------------------------
+7097	sync_queue_unit_aligned	setup-wsl2.sh (#806) ----------------------------------------------------
+7098	sync_queue_heals_borked	setup-wsl2.sh (#806) ----------------------------------------------------
+7099	sync_queue_heals_borked_respond	setup-wsl2.sh (#806) ----------------------------------------------------
+7100	sync_queue_rollup_down	setup-wsl2.sh (#806) ----------------------------------------------------
+7101	sync_queue_rollup_diverged	setup-wsl2.sh (#806) ----------------------------------------------------
+7102	sync_queue_rollup_absent	setup-wsl2.sh (#806) ----------------------------------------------------
+7103	status_queue_active	setup-wsl2.sh (#806) ----------------------------------------------------
+7104	status_queue_absent	setup-wsl2.sh (#806) ----------------------------------------------------
+7105	status_queue_skips	setup-wsl2.sh (#806) ----------------------------------------------------
+7106	queue_list_graphql_timelines	setup-wsl2.sh (#806) ----------------------------------------------------
+7555	renames_lint_clean	opencode/bin/lint-dockerfiles: Dockerfile hadolint (issue #594) ---------
+7556	renames_lint_stale	opencode/bin/lint-dockerfiles: Dockerfile hadolint (issue #594) ---------
+7557	renames_lint_allowlist	opencode/bin/lint-dockerfiles: Dockerfile hadolint (issue #594) ---------
+7558	renames_lint_missing_list	opencode/bin/lint-dockerfiles: Dockerfile hadolint (issue #594) ---------
+7559	dockerfile_lint_clean	opencode/bin/lint-dockerfiles: Dockerfile hadolint (issue #594) ---------
+7560	dockerfile_lint_findings	opencode/bin/lint-dockerfiles: Dockerfile hadolint (issue #594) ---------
+7561	dockerfile_lint_bin_not_executable	opencode/bin/lint-dockerfiles: Dockerfile hadolint (issue #594) ---------
+7563	dockerfile_lint_hadolint_error	opencode/bin/lint-dockerfiles: Dockerfile hadolint (issue #594) ---------
+7564	dockerfile_lint_download_cache	opencode/bin/lint-dockerfiles: Dockerfile hadolint (issue #594) ---------
+7565	dockerfile_lint_checksum_mismatch	opencode/bin/lint-dockerfiles: Dockerfile hadolint (issue #594) ---------
+7567	dockerfile_lint_download_unavailable	opencode/bin/lint-dockerfiles: Dockerfile hadolint (issue #594) ---------
+7569	dockerfile_lint_git_discovery	opencode/bin/lint-dockerfiles: Dockerfile hadolint (issue #594) ---------
+7570	exec_bits	opencode/bin/lint-dockerfiles: Dockerfile hadolint (issue #594) ---------
+7571	suite_self_snapshot	opencode/bin/lint-dockerfiles: Dockerfile hadolint (issue #594) ---------
+7572	self_snapshot_guard_asserts	opencode/bin/lint-dockerfiles: Dockerfile hadolint (issue #594) ---------
+7573	docker_session_run_dryrun_no_token	opencode/bin/lint-dockerfiles: Dockerfile hadolint (issue #594) ---------
+7574	docker_session_run_real_mints_token	opencode/bin/lint-dockerfiles: Dockerfile hadolint (issue #594) ---------
+7575	docker_session_run_drainer_knobs_dryrun	opencode/bin/lint-dockerfiles: Dockerfile hadolint (issue #594) ---------
+7576	docker_session_run_prompt_file_real	opencode/bin/lint-dockerfiles: Dockerfile hadolint (issue #594) ---------
+7577	docker_session_run_fence_dryrun_args	opencode/bin/lint-dockerfiles: Dockerfile hadolint (issue #594) ---------
+7578	docker_session_run_egress_extras_dryrun	opencode/bin/lint-dockerfiles: Dockerfile hadolint (issue #594) ---------
+7579	docker_session_run_egress_list_missing	opencode/bin/lint-dockerfiles: Dockerfile hadolint (issue #594) ---------
+7580	docker_session_run_egress_list_hostless	opencode/bin/lint-dockerfiles: Dockerfile hadolint (issue #594) ---------
+7581	docker_session_run_fence_create_fails	opencode/bin/lint-dockerfiles: Dockerfile hadolint (issue #594) ---------
+7582	docker_session_run_fence_proxy_dead	opencode/bin/lint-dockerfiles: Dockerfile hadolint (issue #594) ---------
+7583	docker_session_run_fence_pidfile	opencode/bin/lint-dockerfiles: Dockerfile hadolint (issue #594) ---------
+7584	docker_session_run_bridge_override_unfenced	opencode/bin/lint-dockerfiles: Dockerfile hadolint (issue #594) ---------
+7585	docker_session_run_runtime_passthrough	opencode/bin/lint-dockerfiles: Dockerfile hadolint (issue #594) ---------
+7586	docker_egress_proxy_deny_default	opencode/bin/lint-dockerfiles: Dockerfile hadolint (issue #594) ---------
+7587	docker_egress_proxy_allow_tunnel	opencode/bin/lint-dockerfiles: Dockerfile hadolint (issue #594) ---------
+7588	docker_build_defaults	opencode/bin/lint-dockerfiles: Dockerfile hadolint (issue #594) ---------
+7589	docker_build_repo_layer_select	opencode/bin/lint-dockerfiles: Dockerfile hadolint (issue #594) ---------
+7590	docker_build_unknown_repo_fails	opencode/bin/lint-dockerfiles: Dockerfile hadolint (issue #594) ---------
+7591	docker_build_env_override_wins	opencode/bin/lint-dockerfiles: Dockerfile hadolint (issue #594) ---------
+7592	docker_build_make_help_lists	opencode/bin/lint-dockerfiles: Dockerfile hadolint (issue #594) ---------
+8536	workflows_lint_clean	docker/gvisor.sh --------------------------------------------------------
+8537	workflows_lint_findings	docker/gvisor.sh --------------------------------------------------------
+8538	workflows_lint_vacuous	docker/gvisor.sh --------------------------------------------------------
+8539	workflows_lint_zizmor_error	docker/gvisor.sh --------------------------------------------------------
+8540	workflows_lint_bin_not_executable	docker/gvisor.sh --------------------------------------------------------
+8542	workflows_lint_usage_and_flag	docker/gvisor.sh --------------------------------------------------------
+8543	workflows_lint_auto_config	docker/gvisor.sh --------------------------------------------------------
+8544	workflows_lint_download_cache	docker/gvisor.sh --------------------------------------------------------
+8545	workflows_lint_checksum_mismatch	docker/gvisor.sh --------------------------------------------------------
+8547	workflows_lint_download_unavailable	docker/gvisor.sh --------------------------------------------------------
+8549	workflows_lint_versions_env	docker/gvisor.sh --------------------------------------------------------
+8550	gvisor_install_fresh	docker/gvisor.sh --------------------------------------------------------
+8551	gvisor_aligned_fast_path	docker/gvisor.sh --------------------------------------------------------
+8552	gvisor_half_install_heals	docker/gvisor.sh --------------------------------------------------------
+8553	gvisor_daemon_json_merge	docker/gvisor.sh --------------------------------------------------------
+8554	gvisor_sha_mismatch	docker/gvisor.sh --------------------------------------------------------
+8555	gvisor_restart_deferred	docker/gvisor.sh --------------------------------------------------------
+8556	gvisor_restart_forced	docker/gvisor.sh --------------------------------------------------------
+8557	gvisor_daemon_json_invalid	docker/gvisor.sh --------------------------------------------------------
+8558	gvisor_install_as_root	docker/gvisor.sh --------------------------------------------------------
+8559	gvisor_status_unprovisioned	docker/gvisor.sh --------------------------------------------------------
+8560	gvisor_status_all_aligned	docker/gvisor.sh --------------------------------------------------------
+8561	gvisor_status_instance_drift	docker/gvisor.sh --------------------------------------------------------
+8562	gvisor_status_pins_absent	docker/gvisor.sh --------------------------------------------------------
+8563	sync_gvisor_drift_heals	docker/gvisor.sh --------------------------------------------------------
+8564	sync_gvisor_no_sudo_warns	docker/gvisor.sh --------------------------------------------------------
+8565	sync_gvisor_delegate_fails_warns	docker/gvisor.sh --------------------------------------------------------
+8566	sync_gvisor_aligned_noop	docker/gvisor.sh --------------------------------------------------------
+8567	sync_gvisor_half_install_heals	docker/gvisor.sh --------------------------------------------------------
+8568	sync_gvisor_restart_pending_heals	docker/gvisor.sh --------------------------------------------------------
+8569	sync_gvisor_skipped	docker/gvisor.sh --------------------------------------------------------
+8570	sync_gvisor_out_of_scope	docker/gvisor.sh --------------------------------------------------------
+8571	sync_gvisor_env_opt_in	docker/gvisor.sh --------------------------------------------------------
+8572	sync_gvisor_check_report_only	docker/gvisor.sh --------------------------------------------------------
+8704	blockquotes_lint_clean	opencode/bin/lint-blockquotes: markdown blockquote-continuation
+8705	blockquotes_lint_continuation	opencode/bin/lint-blockquotes: markdown blockquote-continuation
+8706	blockquotes_lint_untracked	opencode/bin/lint-blockquotes: markdown blockquote-continuation
+8707	blockquotes_lint_usage	opencode/bin/lint-blockquotes: markdown blockquote-continuation
+8897	lint_hooks_clean	opencode/bin/lint-hooks: prek hooks lint (issue #780) -------------------
+8898	lint_hooks_findings	opencode/bin/lint-hooks: prek hooks lint (issue #780) -------------------
+8899	lint_hooks_ci_parity_invocation	opencode/bin/lint-hooks: prek hooks lint (issue #780) -------------------
+8900	lint_hooks_no_prek	opencode/bin/lint-hooks: prek hooks lint (issue #780) -------------------
+8901	lint_hooks_prek_bin_not_executable	opencode/bin/lint-hooks: prek hooks lint (issue #780) -------------------
+8902	lint_hooks_dirty_tree	opencode/bin/lint-hooks: prek hooks lint (issue #780) -------------------
+8903	lint_hooks_no_git	opencode/bin/lint-hooks: prek hooks lint (issue #780) -------------------
+8904	lint_hooks_prek_error	opencode/bin/lint-hooks: prek hooks lint (issue #780) -------------------
+8905	lint_hooks_usage	opencode/bin/lint-hooks: prek hooks lint (issue #780) -------------------
+9343	label_state_labeled_last_set_wins	label-state (issue #678: queue label state machine) --------------------
+9344	label_state_labeled_needs_human	label-state (issue #678: queue label state machine) --------------------
+9345	label_state_labeled_non_state	label-state (issue #678: queue label state machine) --------------------
+9346	label_state_removal_404_idempotent	label-state (issue #678: queue label state machine) --------------------
+9347	label_state_removal_api_fail	label-state (issue #678: queue label state machine) --------------------
+9348	label_state_closed_keeps_done	label-state (issue #678: queue label state machine) --------------------
+9349	label_state_closed_labeled_active	label-state (issue #678: queue label state machine) --------------------
+9350	label_state_closed_labeled_agent_done	label-state (issue #678: queue label state machine) --------------------
+9351	label_state_closed_labeled_needs_human	label-state (issue #678: queue label state machine) --------------------
+9352	label_state_closed_labeled_agent_ready	label-state (issue #678: queue label state machine) --------------------
+9353	label_state_closed_labeled_needs_triage	label-state (issue #678: queue label state machine) --------------------
+9354	label_state_state_input	label-state (issue #678: queue label state machine) --------------------
+9355	label_state_closed_action_state_set	label-state (issue #678: queue label state machine) --------------------
+9356	label_state_reopened_state_set	label-state (issue #678: queue label state machine) --------------------
+9357	label_state_reopened_needs_triage	label-state (issue #678: queue label state machine) --------------------
+9358	label_state_reopen_add_conflict	label-state (issue #678: queue label state machine) --------------------
+9359	label_state_noop_and_bad_input	label-state (issue #678: queue label state machine) --------------------
+9580	release_build_six_pairs	scripts/release-build.sh -------------------------------------------------
+9581	release_build_guards	scripts/release-build.sh -------------------------------------------------
+10095	install_sh_os_arch_mapping	install.sh ---------------------------------------------------------------
+10096	install_sh_checksum_pass	install.sh ---------------------------------------------------------------
+10097	install_sh_checksum_mismatch_abort	install.sh ---------------------------------------------------------------
+10098	install_sh_upgrade_re_render	install.sh ---------------------------------------------------------------
