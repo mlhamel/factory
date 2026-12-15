@@ -44,9 +44,10 @@ setup` installs.
   only module dependency is `golang.org/x/sync`.
 - Model-agnostic: every session is a headless opencode run, and the model
   comes from `factory.toml`.
-- In progress: native macOS and Windows host mode — no isolation, sessions
-  launch on the host itself
-  ([#713](https://github.com/mlhamel/factory/issues/713)).
+- In progress: native macOS host mode — no isolation, sessions launch on the
+  host itself ([#713](https://github.com/mlhamel/factory/issues/713)). Native
+  Windows stays unsupported: the supported Windows route is WSL2
+  ([#801](https://github.com/mlhamel/factory/issues/801)).
 
 ## Platform support
 
@@ -54,34 +55,48 @@ setup` installs.
 | -------- | ----------------- | ---------------------------------------------- | --------------------- | ------------------------------------------------------------------- |
 | Linux    | native            | gVisor sandbox + egress fence                  | systemd user units    | supported                                                           |
 | macOS    | native            | none — host mode, sessions run unsandboxed     | launchd               | in progress ([#713](https://github.com/mlhamel/factory/issues/713)) |
-| Windows  | native            | none — host mode, sessions run unsandboxed     | Task Scheduler        | in progress ([#713](https://github.com/mlhamel/factory/issues/713)) |
+| Windows  | native            | —                                              | —                     | no native port — use [WSL2](docs/wsl2.md)                           |
 | Windows  | Hyper-V Linux VM  | gVisor sandbox + egress fence                  | systemd in the guest  | documented ([docs/windows-hyperv.md](docs/windows-hyperv.md))       |
 | Windows  | WSL2 Linux distro | gVisor sandbox + egress fence (runsc unproven) | systemd in the distro | documented ([docs/wsl2.md](docs/wsl2.md))                           |
 
-Until [#713](https://github.com/mlhamel/factory/issues/713) lands, Windows
-is supported only through the documented Linux routes — a
-[Hyper-V guest](docs/windows-hyperv.md) or a [WSL2 distro](docs/wsl2.md);
-macOS has no route yet. Running host mode on either OS today means
-sessions execute directly on your workstation with no isolation.
+Windows has no native port: the supported routes run the Linux binary
+under Windows — a [WSL2 distro](docs/wsl2.md)
+([#801](https://github.com/mlhamel/factory/issues/801)) or a
+[Hyper-V guest](docs/windows-hyperv.md). Native macOS host mode
+([#713](https://github.com/mlhamel/factory/issues/713)) is in progress;
+until it lands, macOS has no route.
 
 ## Install
 
-Prerequisites — the machine-level detail (pinned opencode, Go toolchain,
-optional local-model gateway) lives in [docs/bootstrap.md](docs/bootstrap.md):
-
-- `git`
-- `opencode` — version-pinned by `versions.env`; `opencode/install.sh`
-  installs it
-- Docker, plus runsc for the sandboxed modes: `make gvisor-install` (sudo,
-  Linux only)
-- The GitHub App credential helper: `make gh-app-install`
-
-Build and install the binary:
+Install — and upgrade — the binary in one line:
 
 ```sh
-make build    # compiles build/factory (CGO_ENABLED=0)
-make install  # copies it to ~/.local/bin/factory and re-renders seeded queue units
+curl -fsSL https://raw.githubusercontent.com/mlhamel/factory/master/install.sh | sh
 ```
+
+The script installs the latest release to `~/.local/bin/factory` and
+re-renders the seeded queue units for the new binary
+([#718](https://github.com/mlhamel/factory/issues/718)) — run it again to
+upgrade in place, same steps, newer release. Linux is the supported host.
+On Windows, run it inside a [WSL2 distro](docs/wsl2.md) or a
+[Hyper-V guest](docs/windows-hyperv.md) — the release also ships a windows
+asset, but that is not a supported route
+([#801](https://github.com/mlhamel/factory/issues/801)); native macOS host
+mode is in progress ([#713](https://github.com/mlhamel/factory/issues/713)).
+
+Prerequisites are guided, never auto-installed: the installer prints the
+next steps, the exact commands below (machine-level detail lives in
+[docs/bootstrap.md](docs/bootstrap.md)). The in-repo steps need a factory
+checkout — the clone command comes first:
+
+1. `git` — the queue clones repos with it (`git --version` to check).
+2. `opencode`, version-pinned by `versions.env` — clone the repo, then run
+   `opencode/install.sh` from the checkout
+   (`git clone https://github.com/mlhamel/factory && cd factory`).
+3. Docker, plus runsc for the sandboxed modes — from the same checkout:
+   `make gvisor-install` (asks for sudo, Linux only).
+4. The GitHub App credential helper the queue authenticates with — from the
+   same checkout: `make gh-app-install`.
 
 Wire a repo into the press:
 
@@ -90,6 +105,9 @@ cd path/to/your-repo
 factory setup          # scaffold + labels + drainer units
 factory setup --check  # same verification, fully read-only
 ```
+
+Building from source is the development route — clone and build; the
+incantation is in [Development](#development).
 
 ## Use
 
@@ -124,6 +142,15 @@ stay env-only. The knobs: `max_parallel`, `model`, `signals`,
 in this repo.
 
 ## Development
+
+The development route — clone and build from source:
+
+```sh
+git clone https://github.com/mlhamel/factory
+cd factory
+make build    # compiles build/factory (CGO_ENABLED=0)
+make install  # copies it to ~/.local/bin/factory and re-renders seeded queue units
+```
 
 `make` lists the targets (help output only); the working set:
 
