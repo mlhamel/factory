@@ -260,6 +260,19 @@ every two seconds by default (`--watch-interval` moves it), and
 exits cleanly when the session ends, leaving the recorded totals
 as the final frame.
 
+The aggregate views close with a running list — "running now" —
+one row per session a pass is live in: tokens in/out read
+incrementally off the session log's fresh tail (the same reader the
+per-job view tails), the model when the stream or the job's cost
+records carry it and n/a when neither does — never invented — and
+the time since the session started. Sessions with a terminal record
+are ended and belong to
+the per-job view; rows name their repo when more than one repo's
+log is in play, ordered repo then job. The list rides the text
+views only — `--json` stays the pure aggregate document — and costs
+money nowhere: tokens are the primary currency, with no rate
+configured nothing invents a cost figure.
+
 ## One pass, step by step
 
 1. Pass lock (`flock`,

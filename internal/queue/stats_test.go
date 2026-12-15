@@ -1356,3 +1356,163 @@ func TestStatsWatchRefusesNonJob(t *testing.T) {
 		t.Fatalf("stats --watch without a job: %v, want the one-job refusal", err)
 	}
 }
+
+// ---- running jobs list (#811) ------------------------------------------
+
+// statsRunningLog writes one pass-session log — the name shape the
+// queue mints — under a scan dir's logs/ and returns its path. The
+// state-root scan idiom is the same one TestStatsRepoScanMultiSource
+// reads: dirs under stateQueueBase(), beneath the pinned HOME.
+func statsRunningLog(t *testing.T, slug, issue, stamp, frame string) string {
+	t.Helper()
+	path := filepath.Join(stateQueueBase(), slug, "logs",
+		fmt.Sprintf("issue-%s-%s.log", issue, stamp))
+	statsWriteLog(t, path, frame)
+	return path
+}
+
+func TestStatsRunningJobsListTracksAppends(t *testing.T) {
+	e := statsEnv(t)
+	statsPinJobClock(t, time.Date(2026, 12, 14, 10, 6, 30, 0, time.UTC))
+	log811 := statsRunningLog(t, "mlhamel--factory", "811", "20261214-100000",
+		consumeFrame(`{"input":40,"output":12}`))
+	statsRunningLog(t, "mlhamel--factory", "812", "20261214-100200",
+		consumeFrame(`{"input":7,"output":2}`))
+	// #811's only costs record is prior-session history (it precedes
+	// the log's start): its model is reported, its tokens are not. The
+	// issue is a JSON string — the shape appendCost serializes.
+	statsWriteLog(t, filepath.Join(stateQueueBase(), "mlhamel--factory", "costs.jsonl"),
+		statsLine("2026-12-14T09:00:00Z", "mlhamel/factory", `"811"`, "pass", "stub/model", "pr", 999, 999, 60))
+
+	out, err := Stats(e, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantList := "\n  running now · 2 jobs\n" +
+		"  #811 · in 40 · out 12 · model stub/model · running · elapsed 6m\n" +
+		"  #812 · in 7 · out 2 · model n/a · running · elapsed 4m\n"
+	if !strings.Contains(out, wantList) {
+		t.Fatalf("running list:\n%s\nwant fragment:\n%q", out, wantList)
+	}
+
+	// The run continues and appends its step; the next aggregate view
+	// counts the appended bytes — in 50 · out 17 — while the other
+	// job's row stands untouched.
+	if err := appendFile(log811, consumeFrame(`{"input":10,"output":5}`)+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	out, err = Stats(e, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "  #811 · in 50 · out 17 · model stub/model · running · elapsed 6m\n") {
+		t.Fatalf("appended steps not reflected in the running list:\n%s", out)
+	}
+	if !strings.Contains(out, "  #812 · in 7 · out 2 · model n/a · running · elapsed 4m\n") {
+		t.Fatalf("the other running job lost its row:\n%s", out)
+	}
+}
+
+// A terminal record on or after the session's start is the session's
+// ending — #810's recorded view owns it and the running list must not
+// list it; a record before the start is prior history and must not
+// end the next session either.
+func TestStatsRunningTerminalJobSuppressed(t *testing.T) {
+	e := statsEnv(t)
+	statsPinJobClock(t, time.Date(2026, 12, 14, 10, 3, 0, 0, time.UTC))
+	statsRunningLog(t, "mlhamel--factory", "813", "20261214-100000",
+		consumeFrame(`{"input":40,"output":12}`))
+	statsRunningLog(t, "mlhamel--factory", "814", "20261214-100100",
+		consumeFrame(`{"input":9,"output":3}`))
+	statsWriteLog(t, filepath.Join(stateQueueBase(), "mlhamel--factory", "costs.jsonl"),
+		statsLine("2026-12-14T10:03:00Z", "mlhamel/factory", `"813"`, "pass", "stub/model", "passed", 40, 12, 180),
+		statsLine("2026-12-14T09:00:00Z", "mlhamel/factory", `"814"`, "pass", "stub/model", "pr", 77, 22, 60))
+
+	out, err := Stats(e, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "#813") {
+		t.Fatalf("ended session read as running:\n%s", out)
+	}
+	want814 := "\n  running now · 1 job\n" +
+		"  #814 · in 9 · out 3 · model stub/model · running · elapsed 2m\n"
+	if !strings.Contains(out, want814) {
+		t.Fatalf("prior-session record must leave the session running:\n%s\nwant fragment:\n%q", out, want814)
+	}
+}
+
+// A live burn writes nothing to costs.jsonl, so the aggregate itself
+// reads quiet — and the live list is still the answer.
+func TestStatsRunningOnQuietPath(t *testing.T) {
+	e := statsEnv(t)
+	statsPinJobClock(t, time.Date(2026, 12, 14, 10, 2, 0, 0, time.UTC))
+	statsRunningLog(t, "mlhamel--factory", "815", "20261214-100000",
+		consumeFrame(`{"input":5,"output":1}`))
+
+	out, err := Stats(e, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	quiet := fmt.Sprintf("stats: no cost log under %s (window", stateQueueBase())
+	if !strings.Contains(out, quiet) {
+		t.Fatalf("quiet message without the cost log:\n%s", out)
+	}
+	want := "\n  running now · 1 job\n" +
+		"  #815 · in 5 · out 1 · model n/a · running · elapsed 2m\n"
+	if !strings.Contains(out, want) {
+		t.Fatalf("quiet output must still list the live burn:\n%s\nwant fragment:\n%q", out, want)
+	}
+}
+
+// Multiple scan dirs are in play: each row names the repo it belongs
+// to, ordered repo then issue.
+func TestStatsRunningRepoPrefixMultiSource(t *testing.T) {
+	e := statsEnv(t)
+	statsPinJobClock(t, time.Date(2026, 12, 14, 10, 2, 0, 0, time.UTC))
+	statsRunningLog(t, "mlhamel--factory", "816", "20261214-100000",
+		consumeFrame(`{"input":1,"output":2}`))
+	statsRunningLog(t, "acme--other", "714", "20261214-100000",
+		consumeFrame(`{"input":3,"output":4}`))
+
+	out, err := Stats(e, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "\n  running now · 2 jobs\n" +
+		"  acme/other  #714 · in 3 · out 4 · model n/a · running · elapsed 2m\n" +
+		"  mlhamel/factory  #816 · in 1 · out 2 · model n/a · running · elapsed 2m\n"
+	if !strings.Contains(out, want) {
+		t.Fatalf("multi-source rows:\n%s\nwant fragment:\n%q", out, want)
+	}
+}
+
+// --json stays a pure aggregate document and the --issue view renders
+// its own shape — neither meets the running list.
+func TestStatsRunningSectionStaysOffJSONAndIssue(t *testing.T) {
+	e := statsEnv(t)
+	statsPinJobClock(t, time.Date(2026, 12, 14, 10, 2, 0, 0, time.UTC))
+	statsRunningLog(t, "mlhamel--factory", "817", "20261214-100000",
+		consumeFrame(`{"input":1,"output":1}`))
+	statsWriteLog(t, filepath.Join(stateQueueBase(), "mlhamel--factory", "costs.jsonl"),
+		statsLine("2026-12-14T09:00:00Z", "mlhamel/factory", `"900"`, "pass", "stub/model", "pr", 5, 5, 5))
+
+	jsonOut, err := Stats(e, []string{"--json"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(jsonOut, "running now") {
+		t.Fatalf("--json must stay a pure aggregate document:\n%s", jsonOut)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(jsonOut), &doc); err != nil {
+		t.Fatalf("--json broke as a document: %v\n%s", err, jsonOut)
+	}
+	issueOut, err := Stats(e, []string{"--issue", "817"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(issueOut, "running now") {
+		t.Fatalf("--issue must render its own view, not the running list:\n%s", issueOut)
+	}
+}

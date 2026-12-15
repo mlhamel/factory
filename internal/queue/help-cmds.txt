@@ -634,6 +634,17 @@
 # figure — no cost line appears in a job view. The job view takes no
 # flag — it is one session: --issue, --json, --by and the window and
 # filters cannot combine with the job number.
+#
+# The aggregate views close with a "running now" list: every session
+# a pass is live in, with tokens in/out read incrementally off the
+# session log's fresh tail, the model when the stream or the job's
+# cost records carry it (n/a, never invented), and the time since the
+# session started —
+# repo-named when more than one repo's log is in play, ordered repo
+# then job. A session with a terminal record is already ended and is
+# the per-job view's to show. Tokens are the primary currency: no
+# cost appears without a known rate. --json stays the pure aggregate
+# document — the running list rides the text views only.
 # arguments: rejected — the one accepted positional is a job number
 #   ("810" or "#810", the per-job view); any other positional refused
 # flags: --by day|week|month|repo|model|kind|outcome — the grouping

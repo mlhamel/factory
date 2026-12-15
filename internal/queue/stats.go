@@ -47,10 +47,14 @@ type statsEntry struct {
 
 // statsSource is one costs.jsonl to read: dir names the state-root
 // directory the file was found under — the repo fallback for records
-// that leave their repo field blank.
+// that leave their repo field blank — and logs is the session-log dir
+// paired with that repo (the queue's sibling logs/ of the cost file;
+// the explicit repo honors QUEUE_LOG_DIR). Every construction path
+// sets it; a source whose dir names no readable logs scans empty.
 type statsSource struct {
 	dir  string
 	path string
+	logs string
 }
 
 // statsParse reads one costs.jsonl the way rollupParse does: blank
@@ -450,13 +454,18 @@ func Stats(e *Env, rest []string, explicit bool) (string, error) {
 // Root (override, test) works.
 func statsSources(e *Env, explicit bool) []statsSource {
 	if f := pathMaybeHome(os.Getenv("QUEUE_COST_FILE"), ""); f != "" {
-		return []statsSource{{dir: filepath.Base(filepath.Dir(f)), path: f}}
+		return []statsSource{{dir: filepath.Base(filepath.Dir(f)), path: f,
+			logs: filepath.Join(filepath.Dir(f), "logs")}}
 	}
 	if explicit {
 		if e.CostFile == "" {
 			e.CostFile = rollupCostPath(e)
 		}
-		return []statsSource{{dir: e.Slug, path: e.CostFile}}
+		logs := e.LogDir
+		if logs == "" {
+			logs = filepath.Join(filepath.Dir(e.CostFile), "logs")
+		}
+		return []statsSource{{dir: e.Slug, path: e.CostFile, logs: logs}}
 	}
 	var srcs []statsSource
 	base := stateQueueBase()
@@ -468,10 +477,15 @@ func statsSources(e *Env, explicit bool) []statsSource {
 		srcs = append(srcs, statsSource{
 			dir:  de.Name(),
 			path: filepath.Join(base, de.Name(), "costs.jsonl"),
+			logs: filepath.Join(base, de.Name(), "logs"),
 		})
 	}
 	if srcs == nil {
-		srcs = []statsSource{{dir: e.Slug, path: rollupCostPath(e)}}
+		logs := e.LogDir
+		if logs == "" {
+			logs = filepath.Join(filepath.Dir(rollupCostPath(e)), "logs")
+		}
+		srcs = []statsSource{{dir: e.Slug, path: rollupCostPath(e), logs: logs}}
 	}
 	return srcs
 }
@@ -769,16 +783,25 @@ func runStats(e *Env, o statsOptions, explicit bool) (string, error) {
 		}
 		return statsGroupsJSON(d)
 	}
+	// The running-jobs section (#811) rides every aggregate text path —
+	// a still-running job contributes nothing to costs.jsonl, so the
+	// live list stays visible even on the quiet and no-window paths.
+	// --json stays a pure aggregate document, and the --issue view
+	// already carries its own live frame.
+	var running string
+	if o.issue == "" {
+		running = statsRunningSection(d)
+	}
 	if d.read == 0 {
-		return statsQuietMsg(e, d, explicit), nil
+		return statsQuietMsg(e, d, explicit) + running, nil
 	}
 	if len(d.groups) == 0 {
-		return statsNoWindowMsg(d), nil
+		return statsNoWindowMsg(d) + running, nil
 	}
 	if o.issue != "" {
 		return statsIssueText(d), nil
 	}
-	return statsGroupsText(d), nil
+	return statsGroupsText(d) + running, nil
 }
 
 // statsQuietMsg covers the missing-log and empty-log cases quietly: no
@@ -1435,14 +1458,19 @@ func statsTerminalRecord(recs []costRecord, start time.Time) (costRecord, bool) 
 	return best, found
 }
 
-// statsCostRecordsFrom reads every costs.jsonl in srcs and hands back
-// the records that name this repo and job: a record's blank repo
-// field falls back to the slug its state-root directory encodes (the
-// same fallback statsParse applies), malformed and kindless lines are
-// skipped exactly as readCostRecords skips them, and other issues'
-// records never leave this file.
-func statsCostRecordsFrom(srcs []statsSource, repo, digits string) []costRecord {
-	var out []costRecord
+// statsCostIndex buckets every record the costs sources carry by
+// (repo, issue): one pass over the sources feeds both the per-job view
+// and the running-jobs list, so the list never re-reads a costs file
+// per candidate. Bucket order is per-source, per-line — the same order
+// statsCostRecordsFrom hands back for the model side.
+type statsCostIndex map[string][]costRecord
+
+func statsCostKey(repo, digits string) string {
+	return repo + "#" + digits
+}
+
+func statsCostRecordsIndex(srcs []statsSource) statsCostIndex {
+	idx := statsCostIndex{}
 	for _, src := range srcs {
 		raw, err := os.ReadFile(src.path)
 		if err != nil {
@@ -1460,12 +1488,25 @@ func statsCostRecordsFrom(srcs []statsSource, repo, digits string) []costRecord 
 			if rec.Repo == "" {
 				rec.Repo = slugToRepo(src.dir)
 			}
-			if rec.Repo == repo && rec.Issue == digits {
-				out = append(out, rec)
-			}
+			key := statsCostKey(rec.Repo, rec.Issue)
+			idx[key] = append(idx[key], rec)
 		}
 	}
-	return out
+	return idx
+}
+
+func (idx statsCostIndex) records(repo, digits string) []costRecord {
+	return idx[statsCostKey(repo, digits)]
+}
+
+// statsCostRecordsFrom reads every costs.jsonl in srcs and hands back
+// the records that name this repo and job: a record's blank repo
+// field falls back to the slug its state-root directory encodes (the
+// same fallback statsParse applies), malformed and kindless lines are
+// skipped exactly as readCostRecords skips them, and other issues'
+// records never leave this file.
+func statsCostRecordsFrom(srcs []statsSource, repo, digits string) []costRecord {
+	return statsCostRecordsIndex(srcs).records(repo, digits)
 }
 
 // statsJobRepo resolves the repo gate for the per-job view — the
@@ -1568,6 +1609,131 @@ func statsJobView(e *Env, digits string, explicit bool) (string, error) {
 	reader := newUsageReader(path)
 	reader.refresh()
 	return statsJobText(label, statsJobLiveFrame(reader, recs)), nil
+}
+
+// ---- running jobs (#811) ------------------------------------------------
+
+// statsRunningJob is one still-running session in the aggregate view:
+// the per-job live frame (#810) folded into a list row, plus the
+// coordinates the scan found it under. Tokens come only off the
+// usage reader's (#809) incremental tail — nothing here reparses the
+// session log by hand.
+type statsRunningJob struct {
+	repo    string
+	digits  string
+	logPath string
+	start   time.Time
+	frame   statsJobFrame
+}
+
+// statsSessionLogs lists the pass-session logs in one logs dir, the
+// queue's own name shape — review and resume tails never read as
+// sessions, the same gate the per-job view keeps.
+func statsSessionLogs(dir string) []string {
+	if dir == "" {
+		return nil
+	}
+	matches, _ := filepath.Glob(filepath.Join(dir, "issue-*.log"))
+	var out []string
+	for _, f := range matches {
+		if passLogName.MatchString(filepath.Base(f)) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// statsRunningScan walks every source's session-log dir: the newest
+// log per (repo, issue) is that job's live candidate, its start gated
+// off the name stamp exactly as the per-job view gates. A candidate
+// with a terminal record on the costs files has already ended — the
+// recorded path of #810 covers it — so the scan drops it and keeps the
+// rest, ordered repo-then-issue, each with a live frame off a fresh
+// usage reader.
+func statsRunningScan(srcs []statsSource, idx statsCostIndex) []statsRunningJob {
+	cands := map[string]statsRunningJob{}
+	for _, src := range srcs {
+		for _, path := range statsSessionLogs(src.logs) {
+			n, ok := logIssueNumber(filepath.Base(path))
+			if !ok {
+				continue
+			}
+			digits := strconv.Itoa(n)
+			job := statsRunningJob{repo: slugToRepo(src.dir), digits: digits, logPath: path}
+			if stamp := logStamp(path); stampPattern.MatchString(stamp) {
+				if t, err := time.ParseInLocation("20060102-150405", stamp, stampZone); err == nil {
+					job.start = t
+				}
+			}
+			key := statsCostKey(job.repo, digits)
+			if prev, seen := cands[key]; seen && logStamp(path) <= logStamp(prev.logPath) {
+				continue // a newer session log already carries this job
+			}
+			cands[key] = job
+		}
+	}
+	var out []statsRunningJob
+	for _, job := range cands {
+		recs := idx.records(job.repo, job.digits)
+		if _, done := statsTerminalRecord(recs, job.start); done {
+			continue // the session ended — never read as running
+		}
+		reader := newUsageReader(job.logPath)
+		reader.refresh()
+		job.frame = statsJobLiveFrame(reader, recs)
+		out = append(out, job)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].repo != out[j].repo {
+			return out[i].repo < out[j].repo
+		}
+		a, _ := strconv.Atoi(out[i].digits)
+		b, _ := strconv.Atoi(out[j].digits)
+		return a < b
+	})
+	return out
+}
+
+// statsRunningText folds the live frame back into one line per running
+// session — tokens, model, session, in the same order the job view
+// prints them — under a count header. The repo is named only when
+// several source dirs are in play; unknown cells read n/a; tokens are
+// the whole measure, no cost anywhere (no rate is known). Zero running
+// jobs render nothing: the silence is the answer, and the recorded
+// aggregate stands on its own.
+func statsRunningText(jobs []statsRunningJob, multi bool) string {
+	if len(jobs) == 0 {
+		return ""
+	}
+	noun := "job"
+	if len(jobs) > 1 {
+		noun = "jobs"
+	}
+	b := &strings.Builder{}
+	fmt.Fprintf(b, "\n  running now · %d %s\n", len(jobs), noun)
+	for _, r := range jobs {
+		who := "#" + r.digits
+		if multi {
+			who = r.repo + "  " + who
+		}
+		model := r.frame.model
+		if model == "" {
+			model = "n/a"
+		}
+		fmt.Fprintf(b, "  %s · in %s · out %s · model %s · %s\n",
+			who, r.frame.tokIn, r.frame.tokOut, model, r.frame.session)
+	}
+	return b.String()
+}
+
+// statsRunningSection is the #811 block on the aggregate text paths:
+// the live rows under their count header, empty when nothing runs.
+// The index re-reads the costs sources — a second pass after
+// statsCollect, deliberate: the aggregate holds entries, not records,
+// and nothing running means one cheap read of a small log.
+func statsRunningSection(d *statsData) string {
+	jobs := statsRunningScan(d.sources, statsCostRecordsIndex(d.sources))
+	return statsRunningText(jobs, len(d.sources) > 1)
 }
 
 // ---- JSON ------------------------------------------------------------
