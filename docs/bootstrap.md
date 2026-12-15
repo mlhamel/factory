@@ -17,7 +17,9 @@ queue knobs, the gVisor sandbox + runsc proof, then the final
 `factory setup` pass. It defers to this doc and to the `#803` checks inside
 `factory setup`; the Windows-side manual actions are printed verbatim. Stages
 and knobs are documented in the script itself — read
-[`setup-wsl2.sh`](../setup-wsl2.sh) before the first run.
+[`setup-wsl2.sh`](../setup-wsl2.sh) before the first run. The operating
+facts of a distro once factory runs — environment checks, keepalive,
+sandbox posture — are consolidated on [wsl2.md](wsl2.md).
 
 ## opencode with the version pins
 

@@ -50,16 +50,19 @@ setup` installs.
 
 ## Platform support
 
-| Platform | Mode             | Isolation                                  | Supervision          | Status                                                              |
-| -------- | ---------------- | ------------------------------------------ | -------------------- | ------------------------------------------------------------------- |
-| Linux    | native           | gVisor sandbox + egress fence              | systemd user units   | supported                                                           |
-| macOS    | native           | none — host mode, sessions run unsandboxed | launchd              | in progress ([#713](https://github.com/mlhamel/factory/issues/713)) |
-| Windows  | native           | none — host mode, sessions run unsandboxed | Task Scheduler       | in progress ([#713](https://github.com/mlhamel/factory/issues/713)) |
-| Windows  | Hyper-V Linux VM | gVisor sandbox + egress fence              | systemd in the guest | documented ([docs/windows-hyperv.md](docs/windows-hyperv.md))       |
+| Platform | Mode              | Isolation                                      | Supervision           | Status                                                              |
+| -------- | ----------------- | ---------------------------------------------- | --------------------- | ------------------------------------------------------------------- |
+| Linux    | native            | gVisor sandbox + egress fence                  | systemd user units    | supported                                                           |
+| macOS    | native            | none — host mode, sessions run unsandboxed     | launchd               | in progress ([#713](https://github.com/mlhamel/factory/issues/713)) |
+| Windows  | native            | none — host mode, sessions run unsandboxed     | Task Scheduler        | in progress ([#713](https://github.com/mlhamel/factory/issues/713)) |
+| Windows  | Hyper-V Linux VM  | gVisor sandbox + egress fence                  | systemd in the guest  | documented ([docs/windows-hyperv.md](docs/windows-hyperv.md))       |
+| Windows  | WSL2 Linux distro | gVisor sandbox + egress fence (runsc unproven) | systemd in the distro | documented ([docs/wsl2.md](docs/wsl2.md))                           |
 
-Until [#713](https://github.com/mlhamel/factory/issues/713) lands, macOS and
-Windows are supported only through the Hyper-V route; running host-mode there
-today means sessions execute directly on your workstation with no isolation.
+Until [#713](https://github.com/mlhamel/factory/issues/713) lands, Windows
+is supported only through the documented Linux routes — a
+[Hyper-V guest](docs/windows-hyperv.md) or a [WSL2 distro](docs/wsl2.md);
+macOS has no route yet. Running host mode on either OS today means
+sessions execute directly on your workstation with no isolation.
 
 ## Install
 
@@ -158,6 +161,7 @@ Docs, in reading order:
 - [docs/web-ui.md](docs/web-ui.md) — the opencode web UI over Tailscale
 - [docs/windows-hyperv.md](docs/windows-hyperv.md) — Windows via a Hyper-V
   guest
+- [docs/wsl2.md](docs/wsl2.md) — Windows via a WSL2 distro
 - design history: [docs/queue-drain-go.md](docs/queue-drain-go.md),
   [docs/theme-styleguide.md](docs/theme-styleguide.md)
 - upstream startup-race notes:
