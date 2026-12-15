@@ -5015,8 +5015,10 @@ case_e2e_wsl2_no_windows_disruption() {
   check_not_contains "${leg}" 'Restart-Computer' 'the leg never reboots the Windows host'
   check_not_contains "${leg}" 'schtasks' 'the leg never writes Task Scheduler entries'
   check_not_contains "${leg}" 'reboot' 'the leg never reboots anything'
+  # shellcheck disable=SC2016  # the needle matches the literal wsl2.sh call site, ${...} must not expand here
   check_contains "${leg}" 'e2e_wsl2_check_setup "$setup_log"' \
     'the setup checkpoints stay wired after the setup pass'
+  # shellcheck disable=SC2016  # the needle matches the literal wsl2.sh call site, ${...} must not expand here
   check_contains "${leg}" 'e2e_wsl2_check_drain "$drain_log"' \
     'the drain checkpoint stays wired after the drain'
   finish_case
