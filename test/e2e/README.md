@@ -114,11 +114,26 @@ hands ONE full-drain pass to `drain.sh` (#773), which re-gates
 gh/docker itself. The same `FACTORY_E2E_*` credentials interface as
 every other leg applies.
 
-**Deliberate blanks (the sibling split).** The checkpoint slots inside
-the leg are inert placeholders — asserting the #803 setup rows, the
-drain keepalive boundary (#804), and the #805 sandbox posture belongs
-to #823's content, and the recorded CI/manual run plus the gVisor
-verdict on WSL2 are #824's: this leg never claims either was proven.
+**Pipeline checkpoints (#823).** The skeleton's inert slots now assert,
+on the leg's own captured logs — `e2e_wsl2_check_setup` fires right after
+the setup pass (fail fast, before the drain) and `e2e_wsl2_check_drain`
+after it (the setup pass exports `QUEUE_SANDBOX=` (empty), so only the
+drain child's log can carry the posture). The setup log must render every
+checkpoint row of #803 (`wsl2`/`paths`/`clock`), keep the remaining
+manual-actions block consistent (exactly one tail verdict; an actionable
+row carries its named item), and — the #804 boundary — the block must
+NAME the Windows-side drain keepalive as a manual action. The leg never
+performs that keepalive itself: no host reboot, no `wsl --shutdown`, no
+Task Scheduler work from here (the bootstrap's stage-10 sketch is the
+operator pointer, and the assertion reads the setup log only, never the
+bootstrap log). The assertion is unconditional by design: on a distro
+where every setup check passes, today's setup prints "remaining manual
+actions: none", so the leg reads honestly red until #804 lands. After
+the drain, the #805 posture must be loud (`sandbox posture on WSL2:`,
+any of its four variants — silently losing the WSL2 framing reads as the
+downgrade #805 forbids). The recorded CI/manual run plus the gVisor
+verdict on WSL2 are still #824's: this leg never claims either was
+proven.
 
 ## The CI run (GitHub Actions, #772)
 
