@@ -118,9 +118,10 @@ crates/modules, has several independently verifiable acceptance
 criteria, or needs a long build/test cycle. Splitting files small,
 independently testable sub-issues from the agent-task template (each
 with its own acceptance criteria including the subset-test rule —
-targeted subset green locally, full suite green in CI), links them
-from the parent, records sibling dependencies as `blocked by #N`, and
-files them with `needs-triage` only. The parent stays open as the
+targeted subset green locally, full suite green in CI, and every
+sub-issue draft cleared by the issue-draft review below before it is
+filed), links them from the parent, records sibling dependencies as
+`blocked by #N`, and files them with `needs-triage` only. The parent stays open as the
 tracker with a comment listing the sub-issues (the #599 hardening);
 triage then orders the sub-issues (blockers first) and labels them
 `agent-ready`. V1 is prompt-level (`internal/queue/prompt.go`); no
@@ -211,7 +212,9 @@ restructure recorded in comments, labels untouched. See
    whole session files at most 2 new issues — discovery +
    reflection + PO review combined — and only findings that clear
    the filing bar (the work is blocked, it is a bug with a
-   reproduction, or the human explicitly asked for it to be filed).
+   reproduction, or the human explicitly asked for it to be filed) —
+   and clearing the bar earns a draft the issue-draft review below,
+   still not the issue itself.
    Everything else goes
    to the PR body's `Observations` section, one line each stating
    what it is and why it was not filed. A friction item that also
@@ -356,6 +359,24 @@ impact, and a concrete suggestion. Discovery issues are created with
 the `needs-triage` label — every other label stays triage's, and
 triage alone promotes one to
 `agent-ready`.
+
+Before anything is filed, every issue draft this session produces
+clears the issue-draft review defined once in the drainer prompt
+(`internal/queue/prompt.go`): the duplication search runs with the
+draft in hand, then the draft is checked against the six-point
+comprehensibility rubric — the first sentence states the problem or
+the want in plain language, a why-now of at most two lines, a bounded
+scope with an explicit out-list, testable acceptance criteria rather
+than intentions, links that resolve with no orphan references, and
+one screen of length with a split or a summary past it — in two
+passes: the session's self-review fixes what fails, then a second
+agent reviews the draft (the reviewer–builder pairing of #284/#375)
+and returns APPROVE or REQUEST CHANGES before the issue exists. An
+un-reviewed draft is never filed, and clearing the filing bar earns
+the draft a review, not the issue; human pre-approval is not the
+mechanism. The filed body shows the rubric's shape. This landing
+stays `needs-triage`-only — an agent-filed issue never enters the
+drainable queue directly.
 
 ## PO review
 

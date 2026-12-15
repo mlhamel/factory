@@ -360,6 +360,73 @@ func TestBuildPromptDedupAndCap(t *testing.T) {
 	}
 }
 
+func TestBuildPromptIssueDraftReview(t *testing.T) {
+	env := &Env{Labels: Labels{Ready: "r-ready", Working: "q-working", Done: "q-done", NeedsHuman: "q-human", Triage: "zz-triage"}}
+	got := buildPrompt(env, "acme/widgets", "7", "the issue body", "20260102-031204")
+
+	// The review rule itself, in one place.
+	header := strings.Index(got, "Issue-draft review — every new issue this session files clears it first, in one place")
+	dedup := strings.Index(got, "Dedup step — hard, mechanical")
+	discovery := strings.Index(got, "A discovery issue follows")
+	if header < 0 || dedup < 0 || discovery < 0 {
+		t.Fatalf("draft-review anchors missing (header %d, dedup %d, discovery %d)", header, dedup, discovery)
+	}
+	// The rubric sits between the dedup step that feeds it and the
+	// per-kind body templates it disciplines.
+	if !(dedup < header && header < discovery) {
+		t.Fatalf("issue-draft review must sit between the dedup step and the discovery template (dedup %d, header %d, discovery %d)", dedup, header, discovery)
+	}
+
+	want := []string{
+		// The rule is a gate, not advice: no reviewed draft, no filed issue.
+		"an un-reviewed draft is never filed",
+		"clearing the filing bar earns the draft a review, not the issue",
+		// Dedup is part of the review flow, not a parallel step.
+		"The dedup step above is part of this review, not a parallel formality",
+		// The rubric's six points, aimed at comprehensibility.
+		"**First sentence is the problem or the want**",
+		"**Why now** — at most two lines",
+		"**Bounded scope** — what is in and what is explicitly out",
+		"**Testable acceptance criteria** — verifiable outcomes, never intentions",
+		"`returns X`, not `should be better`",
+		"**Links resolve** — parent, blockers, related issues all named and existing; no orphan references",
+		"**Length** — one screen maximum; past that the draft splits or summarizes",
+		// Two passes in order: the session's self-review, then the second agent.
+		"**self-review against the six points**",
+		"**second-agent review**",
+		"the reviewer–builder pairing of #284/#375 applied to issue drafts",
+		"the @review agent where the harness exposes it",
+		"returns APPROVE or REQUEST CHANGES before the issue exists",
+		"REQUEST CHANGES is fixed in the draft and re-reviewed",
+		"only approved drafts are filed",
+		"Human pre-approval is not the mechanism",
+		// Agent-filed issues land needs-triage: never directly drainable.
+		"an agent-filed issue never enters the drainable queue directly",
+		"it is created with zz-triage and no other label on every filing path in this prompt",
+		"the weekly digest (#300) is the safety net behind this review, not the first read",
+		// Every issue-creation instruction points at the rule: split, hybrid,
+		// filing bar, discovery, friction, PO review.
+		"The drafts clear the issue-draft review below — self-review against its six points, then the second-agent verdict on the whole batch — before anything the split creates is filed",
+		"its draft clears the issue-draft review below before it is filed",
+		"it is created with zz-triage and no other label (triage relabels it drainable)",
+		"Clearing the bar earns a draft the issue-draft review below — nothing is created until the review clears",
+		"a draft shaped to the rubric and cleared by the issue-draft review above before it is filed",
+		"clearing the issue-draft review above first",
+		"its draft cleared by the issue-draft review above",
+	}
+	for _, w := range want {
+		if !strings.Contains(got, w) {
+			t.Errorf("prompt missing %q", w)
+		}
+	}
+	// One rubric definition, and exactly the six pointers to it: the
+	// header plus split, hybrid, filing bar, discovery, friction and PO
+	// review — no second copy, no orphan instruction.
+	if n := strings.Count(strings.ToLower(got), "issue-draft review"); n != 7 {
+		t.Errorf("want exactly 7 issue-draft-review mentions (1 definition + 6 pointers), got %d", n)
+	}
+}
+
 func TestBuildPromptPOReview(t *testing.T) {
 	env := &Env{Labels: Labels{Ready: "r-ready", Working: "q-working", Done: "q-done", NeedsHuman: "q-human", Triage: "zz-triage"}}
 	got := buildPrompt(env, "acme/widgets", "7", "the issue body", "20260102-150000")

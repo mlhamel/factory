@@ -432,8 +432,12 @@ configured nothing invents a cost figure.
     it was not filed. A friction item that also clears the bar files
     `gh-app-token gh issue create --repo OWNER/NAME --label needs-triage`
     with the agent-task template, stating the friction, its cost, and
-    the improvement; search the open issues first, and an item that
-    qualifies as both a discovery and reflection counts as a
+    the improvement; the draft then clears the issue-draft review —
+    the dedup search with the draft in hand, the six-point
+    comprehensibility rubric, the second-agent verdict — before the
+    issue is created (the one-place rule of the drainer prompt,
+    `internal/queue/prompt.go`). Search the open issues first, and an
+    item that qualifies as both a discovery and reflection counts as a
     discovery (filed once, never double-filed). The summary comment
     gains a reflection section with the two lists plus links to any
     filed issues and is posted only after those issues exist — the
@@ -445,7 +449,8 @@ configured nothing invents a cost figure.
     else the README + AGENTS.md inference — sensible items go to the
     PR body's `Observations` section unless they also clear the
     filing bar and the session-wide budget still has room; only then
-    do they file `needs-triage` backlog issues, with the dropped
+    do they file `needs-triage` backlog issues whose drafts clear the
+    issue-draft review first, with the dropped
     ideas and a short
     goal-fit note recorded in the summary's PO section; it never
     blocks the PR or the label swap (`docs/agent-queue.md`, "PO
