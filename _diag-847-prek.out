@@ -6,33 +6,165 @@ check for added large files..............................................Passed
 check json...............................................................Passed
 check that executables have shebangs.....................................Passed
 markdownlint-cli2........................................................Passed
-shellcheck...............................................................Failed
-- hook id: shellcheck
-- description: Test shell scripts with shellcheck
-- exit code: 1
+shellcheck...............................................................Passed
+prettier.................................................................Failed
+- hook id: prettier
+- files were modified by this hook
 
-  In test/shell/run.sh line 9949:
-    entries="$(ls -A "${install_dir}" | wc -l)"
-               ^--------------------^ SC2012 (info): Use find instead of ls to better handle non-alphanumeric filenames.
-
-
-  In install.sh line 131:
-    trap 'exit_status=$?; rm -rf "${tmp}"; exit ${exit_status}' EXIT
-         ^-- SC2154 (warning): exit_status is referenced but not assigned.
-
-
-  In install.sh line 261:
-            'QUEUE_SANDBOX='*) export "${line}"; saw_sandbox=1 ;;
-                                      ^-------^ SC2163 (warning): This does not export 'line'. Remove $/${} for that, or use ${var?} to quiet.
-
-
-  In install.sh line 262:
-            'QUEUE_'*=*) export "${line}" ;;
-                                ^-------^ SC2163 (warning): This does not export 'line'. Remove $/${} for that, or use ${var?} to quiet.
-
-  For more information:
-    https://www.shellcheck.net/wiki/SC2154 -- exit_status is referenced but not...
-    https://www.shellcheck.net/wiki/SC2163 -- This does not export 'line'. Remo...
-    https://www.shellcheck.net/wiki/SC2012 -- Use find instead of ls to better ...
-prettier.................................................................Passed
+  opencode/agents/build-no-flash.md 46ms (unchanged)
+  changelog.d/2026-12-15-804c497.md 13ms (unchanged)
+  .github/workflows/triage-reusable.yml 15ms (unchanged)
+  opencode/commands/session-handoff.md 27ms (unchanged)
+  .github/workflows/e2e-setup.yml 12ms (unchanged)
+  test/eval/run.test.js 201ms (unchanged)
+  specs/measure-eval-v1.md 72ms (unchanged)
+  eval/tasks/fix-plan-exemption/checks.json 3ms (unchanged)
+  eval/tasks/fix-plan-exemption/prompt.md 2ms (unchanged)
+  opencode/commands/director-adopt.md 17ms (unchanged)
+  test/plugins/session-logger.test.js 18ms (unchanged)
+  test/plugins/session-classify.test.js 73ms (unchanged)
+  .github/labels.yml 4ms (unchanged)
+  opencode/skills/grilling/SKILL.md 20ms (unchanged)
+  eval/tasks/docs-tree-sync/fixture/opencode/agents/review.md 7ms (unchanged)
+  docs/queue-docker.md 270ms (unchanged)
+  opencode/commands/bless.md 10ms (unchanged)
+  eval/tasks/docs-tree-sync/fixture/opencode/agents/build-mini.md 5ms (unchanged)
+  .github/workflows/versions.yml 6ms (unchanged)
+  AGENTS.md 19ms (unchanged)
+  opencode/skills/scaffolding/SKILL.md 11ms (unchanged)
+  docs/github-app-opencode.md 47ms (unchanged)
+  changelog.d/2026-12-14-2a74fe3.md 3ms (unchanged)
+  changelog.d/2026-12-14-3d2fa93.md 5ms (unchanged)
+  test/eval/fixtures/tasks/task-broken/checks.json 1ms (unchanged)
+  docs/wsl2.md 45ms (unchanged)
+  eval/tasks/review-fallback-verdict/checks.json 2ms (unchanged)
+  docs/queue-drainer.md 480ms (unchanged)
+  opencode/opencode.json 8ms (unchanged)
+  eval/tasks/add-fallback-gateway-test/fixture/test/plugins/mock-context.js 11ms (unchanged)
+  changelog.d/2026-12-15-3183956.md 5ms (unchanged)
+  .prettierrc 4ms (unchanged)
+  opencode/agents/diagrams.md 12ms (unchanged)
+  opencode/skills/planning/SKILL.md 10ms (unchanged)
+  opencode/agents/build-local.md 47ms (unchanged)
+  docs/po-review.md 123ms (unchanged)
+  .pre-commit-config.yaml 14ms (unchanged)
+  opencode/skills/factory/SKILL.md 70ms (unchanged)
+  package.json 27ms (unchanged)
+  specs/measure-ollama-cloud.md 60ms (unchanged)
+  .github/dependabot.yml 2ms (unchanged)
+  internal/queue/templates/label-state.yml 9ms (unchanged)
+  eval/tasks/fix-plan-exemption/fixture/opencode/plugins/review-enforcer.js 96ms (unchanged)
+  eval/tasks/docs-tree-sync/fixture/opencode/README.md 133ms (unchanged)
+  docs/issue-splitting.md 98ms (unchanged)
+  eval/record.mjs 32ms (unchanged)
+  homebrew/README.md 18ms (unchanged)
+  eval/tasks/add-fallback-gateway-test/fixture/test/plugins/cloud-fallback.test.js 61ms (unchanged)
+  opencode/agents/ask-local.md 16ms (unchanged)
+  docs/policy.md 62ms (unchanged)
+  eval/tasks/fix-nudger-band/checks.json 2ms (unchanged)
+  eval/tasks/docs-tree-sync/fixture/opencode/agents/ask.md 7ms (unchanged)
+  specs/README.md 10ms (unchanged)
+  .github/workflows/label-state.yml 5ms (unchanged)
+  apt/README.md 12ms (unchanged)
+  test/profiles/profiles.test.js 59ms (unchanged)
+  eval/tasks/docs-tree-sync/fixture/opencode/agents/diagrams.md 13ms (unchanged)
+  docs/bootstrap.md 8ms (unchanged)
+  .github/workflows/measure.yml 8ms (unchanged)
+  docs/web-ui.md 9ms (unchanged)
+  .github/workflows/e2e-wsl2.yml 9ms (unchanged)
+  opencode/agents/build-mini.md 4ms (unchanged)
+  eval/tasks/add-darwin-services-fail-case/checks.json 1ms (unchanged)
+  eval/tasks/docs-tree-sync/fixture/opencode/agents/build-local.md 7ms (unchanged)
+  eval/tasks/review-fallback-verdict/prompt.md 13ms (unchanged)
+  renovate.json 1ms (unchanged)
+  opencode/README.md 67ms (unchanged)
+  opencode/profiles/infra.json 7ms (unchanged)
+  eval/tasks/add-darwin-services-fail-case/prompt.md 2ms (unchanged)
+  opencode/commands/grill-me.md 3ms (unchanged)
+  changelog.d/2026-12-15-6e2c261.md 2ms (unchanged)
+  eval/tasks/add-fallback-gateway-test/prompt.md 1ms (unchanged)
+  eval/run.mjs 77ms (unchanged)
+  eval/tasks/fix-nudger-band/prompt.md 2ms (unchanged)
+  opencode/skills/packaging/SKILL.md 29ms (unchanged)
+  test/plugins/mock-context.js 14ms (unchanged)
+  docs/queue-coordinator.md 41ms (unchanged)
+  docs/windows-hyperv.md 195ms (unchanged)
+  eval/tasks/add-fallback-gateway-test/fixture/package.json 2ms (unchanged)
+  eval/history.mjs 147ms (unchanged)
+  opencode/skills/workflow/SKILL.md 89ms (unchanged)
+  docs/threat-model.md 137ms (unchanged)
+  opencode/profiles/feature.json 12ms (unchanged)
+  changelog.d/2026-12-15-7f55bb5.md 2ms (unchanged)
+  eval/tasks/docs-tree-sync/fixture/opencode/agents/ask-local.md 13ms (unchanged)
+  eval/measure.mjs 51ms (unchanged)
+  docs/agent-queue.md 178ms (unchanged)
+  eval/tasks/add-fallback-gateway-test/checks.json 6ms (unchanged)
+  internal/triage/templates/triage-caller.yml 12ms (unchanged)
+  specs/openhands-github-app.md 90ms (unchanged)
+  eval/README.md 66ms (unchanged)
+  opencode/profiles/explore.json 7ms (unchanged)
+  test/eval/fixtures/tasks/task-broken/prompt.md 3ms (unchanged)
+  docs/theme-styleguide.md 24ms (unchanged)
+  opencode/commands/progress.md 3ms (unchanged)
+  test/plugins/review-enforcer.test.js 47ms (unchanged)
+  .github/workflows/labels.yml 6ms (unchanged)
+  opencode/agent_sssm_instructions.md 54ms (unchanged)
+  .markdownlint-cli2.jsonc 2ms (unchanged)
+  docs/queue-drain-go.md 100ms (unchanged)
+  test/plugins/director.test.js 41ms (unchanged)
+  internal/queue/templates/agent-task.md 5ms (unchanged)
+  test/eval/fixtures/tasks/task-ok/prompt.md 1ms (unchanged)
+  zizmor.yml 1ms (unchanged)
+  eval/tasks/docs-tree-sync/fixture/opencode/agents/build-no-flash.md 3ms (unchanged)
+  opencode/commands/new.md 6ms (unchanged)
+  docs/triage-rollout.md 23ms (unchanged)
+  .github/ISSUE_TEMPLATE/agent-task.md 4ms (unchanged)
+  specs/measure-github-actions.md 41ms (unchanged)
+  changelog.d/2026-12-15-542b432.md 3ms (unchanged)
+  eval/tasks/fix-plan-exemption/fixture/package.json 4ms (unchanged)
+  opencode/agents/review.md 16ms (unchanged)
+  test/README.md 55ms (unchanged)
+  eval/tasks/fix-nudger-band/fixture/test/plugins/session-nudger.test.js 12ms (unchanged)
+  test/eval/history.test.js 30ms (unchanged)
+  test/agents/review-prompt.test.js 3ms (unchanged)
+  eval/tasks/docs-tree-sync/checks.json 1ms (unchanged)
+  opencode/lib/session-classify.js 12ms (unchanged)
+  .github/workflows/changelog.yml 9ms (unchanged)
+  eval/tasks/fix-plan-exemption/fixture/test/plugins/review-enforcer.test.js 17ms (unchanged)
+  CHANGELOG.md 1054ms (unchanged)
+  opencode/commands/director-complete.md 40ms (unchanged)
+  opencode/skills/progress/SKILL.md 27ms (unchanged)
+  changelog.d/2026-12-15-a264eaa.md 4ms (unchanged)
+  eval/tasks/review-fallback-verdict/fixture/opencode/agents/review.md 15ms (unchanged)
+  test/e2e/README.md 93ms (unchanged)
+  opencode/reports/2026-11-11.md 30ms (unchanged)
+  eval/tasks/fix-plan-exemption/fixture/test/plugins/mock-context.js 96ms (unchanged)
+  changelog.d/2026-12-14-cdf3c1d.md 6ms (unchanged)
+  test/plugins/session-nudger.test.js 32ms (unchanged)
+  TODOs.md 228ms (unchanged)
+  eval/tasks/add-fallback-gateway-test/fixture/opencode/plugins/cloud-fallback.js 49ms (unchanged)
+  specs/opencode-2x-migration.md 54ms (unchanged)
+  .github/workflows/base-image.yml 11ms (unchanged)
+  eval/tasks/fix-nudger-band/fixture/test/plugins/mock-context.js 14ms (unchanged)
+  docs/upstream-opencode-startup-race.md 23ms (unchanged)
+  openhands/README.md 46ms (unchanged)
+  .github/workflows/triage.yml 3ms (unchanged)
+  eval/tasks/docs-tree-sync/prompt.md 1ms (unchanged)
+  .github/workflows/debug-prek-847.yml 2ms (unchanged)
+  eval/tasks/fix-nudger-band/fixture/opencode/plugins/session-nudger.js 6ms (unchanged)
+  eval/tasks/fix-nudger-band/fixture/package.json 1ms (unchanged)
+  opencode/skills/grill-me/SKILL.md 3ms (unchanged)
+  specs/secrets-management.md 29ms (unchanged)
+  README.md 14ms (unchanged)
+  opencode/agents/plan.md 3ms (unchanged)
+  test/plugins/cloud-fallback.test.js 19ms (unchanged)
+  .github/workflows/e2e-drain.yml 4ms (unchanged)
+  opencode/AGENTS.md 14ms (unchanged)
+  opencode/commands/diagrams.md 2ms (unchanged)
+  eval/tasks/review-fallback-verdict/fixture/AGENTS.md 2ms (unchanged)
+  opencode/commands/director-handoff.md 6ms (unchanged)
+  opencode/agents/ask.md 2ms (unchanged)
+  test/eval/fixtures/tasks/task-ok/checks.json 1ms (unchanged)
+  opencode/skills/token-optimization/SKILL.md 9ms (unchanged)
+  .github/workflows/lint.yml 6ms (unchanged)
 PREK_EXIT=1

@@ -27,3 +27,8 @@ For more information:
   https://www.shellcheck.net/wiki/SC2163 -- This does not export 'line'. Remo...
   https://www.shellcheck.net/wiki/SC2012 -- Use find instead of ls to better ...
 SC_EXIT=1
+ShellCheck - shell script analysis tool
+version: 0.11.0
+license: GNU General Public License, version 3
+website: https://www.shellcheck.net
+SC_EXIT=0
