@@ -119,7 +119,7 @@ on the leg's own captured logs — `e2e_wsl2_check_setup` fires right after
 the setup pass (fail fast, before the drain) and `e2e_wsl2_check_drain`
 after it (the setup pass exports `QUEUE_SANDBOX=` (empty), so only the
 drain child's log can carry the posture). The setup log must render every
-#803 checkpoint row (`wsl2`/`paths`/`clock`), keep the remaining
+checkpoint row of #803 (`wsl2`/`paths`/`clock`), keep the remaining
 manual-actions block consistent (exactly one tail verdict; an actionable
 row carries its named item), and — the #804 boundary — the block must
 NAME the Windows-side drain keepalive as a manual action. The leg never
