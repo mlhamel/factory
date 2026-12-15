@@ -15,8 +15,8 @@ VM and the host. Budget 1 to 1.5 hours, much of it downloads.
 
 - **Windows edition**: Hyper-V requires Windows 10/11 **Pro, Enterprise, or
   Education**. Home editions do not have it — upgrade to Pro or pick another
-  route (WSL2, with the lifecycle caveats below). Check under Settings →
-  System → About.
+  route (WSL2 — whose keepalive recipe and environment facts live in
+  [wsl2.md](wsl2.md)). Check under Settings → System → About.
 - **Resources**: session containers are capped at 4 CPU / 8 GB by default and
   `maxParallel` is 2–3. Give the VM **8 vCPUs, 16 GB of RAM minimum (32 GB is
   comfortable), and 100 GB of disk** (session images ~1 GB, worktrees, logs).
