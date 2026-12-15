@@ -738,6 +738,20 @@ var queueVerbs = map[string]bool{
 	"ready": true,
 }
 
+// version is the release stamp the binary reports. The release
+// workflow sub-issue (#842) stamps the semver git tag into it at
+// release build time via the go linker flag
+//
+//	go build -ldflags "-X main.version=<tag>"
+//
+// Unstamped builds — `make build`, `go run`, a dev checkout — keep
+// this `dev` default, marking a build that came from no release tag.
+// `factory --version` prints it as exactly one plain line,
+// "factory version <value>" — the one-line output style the help
+// verbs share (help-cmds.txt usage: lines): fixed word order, plain
+// bytes, parseable.
+var version = "dev"
+
 func Run(argv []string, self string, e *queue.Env) (string, string, int) {
 	// One palette decision per process, from the final stdout sink:
 	// the zero palette — plain bytes — whenever stdout is not a TTY or
@@ -760,6 +774,10 @@ func Run(argv []string, self string, e *queue.Env) (string, string, int) {
 		return runQueue(e, argv, self)
 	case "changelog":
 		return runChangelog(e, argv[1:], self)
+	case "--version":
+		// One plain line, no theme, no arguments honored past the
+		// flag — same posture as the -h/--help case below.
+		return "factory version " + version + "\n", "", 0
 	case "-h", "--help":
 		return topHelp(e.HUD), "", 0
 	case "":
