@@ -1,0 +1,38 @@
+trim trailing whitespace.................................................Passed
+fix end of files.........................................................Passed
+check for merge conflicts................................................Passed
+mixed line ending........................................................Passed
+check for added large files..............................................Passed
+check json...............................................................Passed
+check that executables have shebangs.....................................Passed
+markdownlint-cli2........................................................Passed
+shellcheck...............................................................Failed
+- hook id: shellcheck
+- description: Test shell scripts with shellcheck
+- exit code: 1
+
+  In test/shell/run.sh line 9949:
+    entries="$(ls -A "${install_dir}" | wc -l)"
+               ^--------------------^ SC2012 (info): Use find instead of ls to better handle non-alphanumeric filenames.
+
+
+  In install.sh line 131:
+    trap 'exit_status=$?; rm -rf "${tmp}"; exit ${exit_status}' EXIT
+         ^-- SC2154 (warning): exit_status is referenced but not assigned.
+
+
+  In install.sh line 261:
+            'QUEUE_SANDBOX='*) export "${line}"; saw_sandbox=1 ;;
+                                      ^-------^ SC2163 (warning): This does not export 'line'. Remove $/${} for that, or use ${var?} to quiet.
+
+
+  In install.sh line 262:
+            'QUEUE_'*=*) export "${line}" ;;
+                                ^-------^ SC2163 (warning): This does not export 'line'. Remove $/${} for that, or use ${var?} to quiet.
+
+  For more information:
+    https://www.shellcheck.net/wiki/SC2154 -- exit_status is referenced but not...
+    https://www.shellcheck.net/wiki/SC2163 -- This does not export 'line'. Remo...
+    https://www.shellcheck.net/wiki/SC2012 -- Use find instead of ls to better ...
+prettier.................................................................Passed
+PREK_EXIT=1
