@@ -146,16 +146,19 @@ workflow (`.github/workflows/e2e-wsl2.yml`) is delivered with #824 —
 one job: stage the test-App secrets into the workspace, install
 Ubuntu under WSL2, clone the repo inside the distro, serve ollama on
 `0.0.0.0:11434`, then `FACTORY_E2E_WSL2=1 test/e2e/wsl2.sh` and tail
-the four leg logs. The drainer session did not run it and could not
-push it: the session's App token is denied any push touching
-`.github/workflows/*` (GH006), and `workflow_dispatch` needs the
-workflow present on a ref before it can be dispatched, so the first
-run belongs to a human. #824's PR carries the workflow verbatim as
-an `oh-patch` needs-human handoff block; after a human applies it,
-one dispatch runs the leg and the dispatched run's link plus its
-verdict get recorded here. First-run debugging is expected — distro
-init/OOBE on `windows-latest` is the named top risk and is untested;
-the workflow file's header says so too.
+the four leg logs. The drainer session did not run it, and 2026-12-15
+probes fixed the boundary factually: pushing the workflow to the #824
+branch SUCCEEDED — the drainer-era GH006 workflow-push denial no
+longer fires, so the workflow file travels inside #824's PR itself
+(earlier drafts of this record claimed a GH006 handoff; that premise
+was stale and is corrected here) — while a live `workflow_dispatch`
+probe on the branch ref was rejected with 403 "Resource not
+accessible by integration": the session's App lacks `actions: write`,
+so the first dispatch belongs to a human. After the merge,
+`gh workflow run e2e-wsl2.yml` runs the leg; the dispatched run's
+link plus its verdict get recorded here. First-run debugging is
+expected — distro init/OOBE on `windows-latest` is the named top risk
+and is untested; the workflow file's header says so too.
 
 **Why the manual route did not run.** No physical Windows box was in
 the loop for #824 — the drainer session runs in a Linux container.
