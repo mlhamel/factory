@@ -434,3 +434,94 @@ e2e_assert_file_contains() { # $1 label, $2 file, $3 needle
 e2e_assert_no_file_contains() { # $1 label, $2 file, $3 needle
   ! grep -qF -- "$3" "$2" || e2e_fail "assert $1: $2 unexpectedly contains '$3'"
 }
+
+# --- #823: WSL2-leg pipeline checkpoints -------------------------------------
+
+# e2e_wsl2_check_setup <setup_log> — the content for the wsl2 leg's factory
+# setup pass. Asserts, on the leg's own captured setup log ONLY:
+#
+#   #803 — every WSL2 setup checkpoint renders loud: the wsl2/paths/clock
+#          report rows (their states are host-dependent, so the row prefix
+#          is the assertion surface, not the state).
+#   lying-output guard — the remaining-manual-actions block carries exactly
+#          one tail verdict ("setup ready" behind "none", or "setup action
+#          required (N)" behind named item rows), and an owned row in
+#          "action required"/"absent" state carries its matching named item.
+#   #804 — the block names the Windows-side drain keepalive
+#          (case-insensitive: the issue is still open and owns the exact
+#          row name). The check reads only the block's slice — never the
+#          whole log — so keepalive text printed by the bootstrap's own
+#          sketch (setup-wsl2.sh, behind a successful stage 10) or by a
+#          ready-state row's fix can never green it.
+#
+# Unconditional by design: on a host where every setup check passes,
+# today's setup prints "queue: remaining manual actions: none" — the
+# keepalive assert then fails and the leg reads honestly red until #804
+# produces the named action. Keep in sync with
+# internal/queue/setup.go's renderSetupReport.
+e2e_wsl2_check_setup() { # $1 = setup log file
+  local log="$1" block
+  [ -f "$log" ] || e2e_fail "wsl2 setup checkpoints (#823): log missing: $log"
+  # #803: the three WSL2 checkpoint rows must all be rendered.
+  e2e_assert_file_contains "wsl2 checkpoint row" "$log" '  wsl2: '
+  e2e_assert_file_contains "paths checkpoint row" "$log" '  paths: '
+  e2e_assert_file_contains "clock checkpoint row" "$log" '  clock: '
+  # The manual-actions block is the report's tail slice: from the first
+  # remaining-actions line (the "none" variant carries the same prefix) to
+  # end of log. Both verdict checks below run on the slice; a log that
+  # drops the header entirely yields an empty slice and fails on the
+  # header assert itself, with the missing header named.
+  block="$(sed -n '/queue: remaining manual actions/,$p' "$log")"
+  e2e_assert_contains "remaining actions header present" "$block" \
+    'queue: remaining manual actions'
+  if grep -qF -- 'queue: setup ready' <<<"$block"; then
+    e2e_assert_contains "remaining actions verdict: none behind ready" \
+      "$block" 'queue: remaining manual actions: none'
+    e2e_assert_not_contains "remaining actions verdict: no count behind ready" \
+      "$block" 'queue: setup action required ('
+    e2e_assert_not_contains "remaining actions verdict: no item rows behind ready" \
+      "$block" '  - '
+  else
+    e2e_assert_contains "remaining actions verdict: a count" \
+      "$block" 'queue: setup action required ('
+    e2e_assert_contains "remaining actions verdict: item rows" "$block" '  - '
+    e2e_assert_not_contains "remaining actions verdict: no none behind a count" \
+      "$block" 'queue: remaining manual actions: none'
+  fi
+  # An owned row that says "action required"/"absent" must have its fix
+  # named in the remaining-actions list: the renderer derives both from
+  # the same step, so a row without its item is lying output.
+  if grep -qE -- '^  wsl2: (action required|absent)' "$log"; then
+    e2e_assert_contains "wsl2 fix named in remaining actions" "$block" '  - wsl2: '
+  fi
+  if grep -qE -- '^  paths: (action required|absent)' "$log"; then
+    e2e_assert_contains "paths fix named in remaining actions" "$block" '  - paths: '
+  fi
+  if grep -qE -- '^  clock: (action required|absent)' "$log"; then
+    e2e_assert_contains "clock fix named in remaining actions" "$block" '  - clock: '
+  fi
+  # #804 boundary: the block — and only the block — must name the
+  # Windows-side drain keepalive. The leg asserts the naming; it never
+  # performs the keepalive (no host reboot, no wsl shutdown, no scheduled
+  # tasks from here).
+  grep -qi 'keepalive' <<<"$block" ||
+    e2e_fail "assert drain keepalive named (#804): setup's remaining manual actions do not name the Windows-side drain keepalive — setup prints 'none' on a green host today, so this line is the designed honest red until #804 lands"
+}
+
+# e2e_wsl2_check_drain <drain_log> — the #805 posture checkpoint for the
+# wsl2 leg's drain pass: drain.sh (#773) runs factory run with
+# QUEUE_SANDBOX=gvisor exported and run.go's pre-claim sandbox report is
+# said on both outcomes, so the drain log must carry the loud WSL2 posture
+# line. All four WSL2 variants are loud (host-mode warn, docker route ok,
+# unproven warn, gvisor-proven ok) — this asserts the posture is stated,
+# never which verdict won, and never the gVisor proof itself (#824 owns
+# the recorded run). A posture that lost its WSL2 framing — the Linux
+# path's line reads without "on WSL2" — fails as the silent downgrade
+# #805 forbids. Keep in sync with internal/queue/sandbox.go's
+# sandboxPostureWSL2.
+e2e_wsl2_check_drain() { # $1 = drain log file
+  local log="$1"
+  [ -f "$log" ] || e2e_fail "wsl2 drain checkpoints (#823): log missing: $log"
+  e2e_assert_file_contains "sandbox posture printed on WSL2 (#805)" \
+    "$log" 'sandbox posture on WSL2: '
+}
