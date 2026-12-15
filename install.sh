@@ -128,7 +128,7 @@ main() {
 
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/factory-install.XXXXXX")" \
     || die "mktemp -d failed — a writable ${TMPDIR:-/tmp} is all the scratch space the installer needs"
-  trap 'exit_status=$?; rm -rf "${tmp}"; exit ${exit_status}' EXIT
+  trap 'rm -rf "${tmp}"' EXIT
 
   fetch() {
     # fetch url dest — curl first, wget as the fallback; both write to
@@ -258,8 +258,15 @@ main() {
       while IFS= read -r line; do
         case "${line}" in
           ''|'#'*|'FACTORY_BIN_STAMP='*) : ;;
-          'QUEUE_SANDBOX='*) export "${line}"; saw_sandbox=1 ;;
-          'QUEUE_'*=*) export "${line}" ;;
+          'QUEUE_SANDBOX='*)
+            # shellcheck disable=SC2163  # "line" is a "KEY=value" pair from the env file; export sets and exports that key
+            export "${line}"
+            saw_sandbox=1
+            ;;
+          'QUEUE_'*=*)
+            # shellcheck disable=SC2163  # "line" is a "KEY=value" pair from the env file; export sets and exports that key
+            export "${line}"
+            ;;
         esac
       done < "${envfile}"
       if [ "${saw_sandbox}" -eq 0 ]; then

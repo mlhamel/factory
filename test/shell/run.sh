@@ -9946,7 +9946,7 @@ case_install_sh_checksum_mismatch_abort() {
     CASE_FAILED=1
   fi
   local entries
-  entries="$(ls -A "${install_dir}" | wc -l)"
+  entries="$(find "${install_dir}" -mindepth 1 -maxdepth 1 | wc -l)"
   if [ "${entries}" -eq 1 ]; then
     : "no .factory.install.$$ temp is left in the install dir"
   else
