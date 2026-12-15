@@ -176,15 +176,20 @@ esac
 e2e_assert_file_contains "setup report header present" "$setup_log" 'queue: setup report'
 e2e_info "wsl2: factory setup pass done (exit $setup_rc; log: $setup_log)"
 
-# --------------------------------------------- inert checkpoints (#823)
+# ------------------------------------------ #823 pipeline checkpoints
 
-# #822 skeleton: these slots are intentionally INERT placeholders — their
-# assertions are the sibling split's content (#823), not this issue's. The
-# leg's green below means the steps ran; it must never read as "the
-# checkpoints were proven".
-e2e_info "wsl2: checkpoint slot (inert, #823): #803 setup rows — the wsl2/paths/clock report lines asserted here"
-e2e_info "wsl2: checkpoint slot (inert, #823): #804 boundary — the Windows-side manual actions (drain keepalive) named by setup asserted here"
-e2e_info "wsl2: checkpoint slot (inert, #823): #805 posture — the sandbox/gVisor posture asserted loud here"
+# The sibling split's content, replacing the #822 skeleton's inert slots:
+# the setup-log checkpoints (#803 rows, manual-actions consistency, the
+# #804 keepalive boundary) run right after the setup pass — fail fast,
+# before any drain work — while the drain-log checkpoints (#805 posture)
+# run after the drain below: this pass exports QUEUE_SANDBOX= (empty) and
+# only the drain child (drain.sh sets QUEUE_SANDBOX=gvisor) says the
+# sandbox posture. A missing or lying checkpoint dies the leg here. The
+# keepalive assertion is unconditional by design — on a green host,
+# today's setup prints "remaining manual actions: none", so the leg reads
+# honestly red until #804's keepalive naming lands.
+e2e_info "wsl2: asserting #823 setup checkpoints (#803 rows, manual-actions consistency, #804 keepalive boundary)"
+e2e_wsl2_check_setup "$setup_log"
 
 # --------------------------------------------------------------- drain
 
@@ -216,6 +221,9 @@ drain_rc=$?
 set -e
 [ "$drain_rc" -eq 0 ] || e2e_fail "drain.sh exited $drain_rc (log: $drain_log)"
 e2e_assert_file_contains "drain leg reached its reset" "$drain_log" "resetting $FACTORY_E2E_REPO to baseline"
+
+e2e_info "wsl2: asserting #823 drain checkpoint (#805 sandbox posture loud)"
+e2e_wsl2_check_drain "$drain_log"
 
 e2e_info "wsl2: leg finished (bootstrap → factory setup → one drain pass); full logs under $E2E_WORK/legs"
 e2e_info "wsl2: the recorded run + gVisor verdict are deliberately not proven here — #824 owns them"
