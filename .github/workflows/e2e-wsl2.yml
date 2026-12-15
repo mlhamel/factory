@@ -1,15 +1,25 @@
 # e2e-wsl2 — the #822/#824 WSL2 e2e leg on GitHub Actions (dispatch-only).
 #
-# STATUS: THIS WORKFLOW HAS NEVER RUN. It is an armed, CI-able path, not
-# a recorded job: there is no run link, no log, and no gVisor verdict to
-# point at anywhere — the run record in test/e2e/README.md (#824) is the
-# loud "unrun", and first-run debugging here is expected. The named top
-# risk is distro init/OOBE on windows-latest (a fresh `wsl --install` +
-# its first real launch): the root-u exec below means to skip OOBE, but
-# nothing on this file has executed once, and runner-image WSL drift is
-# part of the same risk. A human is expected to apply this file (drain
-# sessions are denied workflow pushes, GH006 — it arrives as an oh-patch
-# needs-human handoff), dispatch it, and record what actually happened.
+# STATUS: one dispatched run exists (run 49438762364, 2026-12-15, master
+# after #831 — the human's dispatch; the session App lacks `actions:
+# write`, probed 403) and it is RED at the secrets-staging step, ~20 s
+# in, before any step code executed: the stage's script carried a pwsh
+# parse error — "secret $name: …" puts a colon right after a plain
+# variable and pwsh parses `$name:` as a scope-qualified reference
+# (ParserError at the generated .ps1's line 10) — so `wsl --install` and
+# the leg never started; the leg is still UNRUN. That same failing
+# step's env echo carries the independent second cause: the App-ID and
+# private-key secrets stage as present (`***`), while
+# FACTORY_E2E_OLLAMA_API_KEY reads EMPTY — the secret is absent from the
+# repo, so the next run waits on a human adding it (test/e2e/README.md,
+# 'Credentials — the FACTORY_E2E_* interface'). The parse bug is fixed
+# here to ${name}. No gVisor verdict exists to point at anywhere — the
+# run record in test/e2e/README.md (#824) carries the run link and both
+# causes. The named top risk past this step is distro init/OOBE on
+# windows-latest (a fresh `wsl --install` + its first real launch): the
+# root-u exec below means to skip OOBE, but nothing past the staging
+# step has executed once, and runner-image WSL drift is part of the same
+# risk. A human dispatches it and records what actually happened.
 #
 # What the job runs: test/e2e/wsl2.sh inside a real Ubuntu WSL2 distro —
 # the #806 bootstrap (gh/Go/docker/runsc inside the distro), `factory
@@ -73,10 +83,10 @@ jobs:
           )) {
             $value = [Environment]::GetEnvironmentVariable($name)
             if ([string]::IsNullOrEmpty($value)) {
-              Write-Output "secret $name: MISSING — add it to the repo secrets (test/e2e/README.md, 'Credentials — the FACTORY_E2E_* interface')"
+              Write-Output "secret ${name}: MISSING — add it to the repo secrets (test/e2e/README.md, 'Credentials — the FACTORY_E2E_* interface')"
               exit 1
             }
-            Write-Output "secret $name: staged"
+            Write-Output "secret ${name}: staged"
             $lines += [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($value))
           }
           [IO.File]::WriteAllText(

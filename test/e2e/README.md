@@ -128,18 +128,21 @@ Task Scheduler work from here (the bootstrap's stage-10 sketch is the
 operator pointer, and the assertion reads the setup log only, never the
 bootstrap log). The assertion is unconditional by design: on a distro
 where every setup check passes, today's setup prints "remaining manual
-actions: none", so the leg reads honestly red until #804 lands. After
+actions: none", so the leg read honestly red until #804 landed (it
+did, 2026-12-15 via #832; whether the naming now shows on the WSL2
+path is unrun — the record below). After
 the drain, the #805 posture must be loud (`sandbox posture on WSL2:`,
 any of its four variants — silently losing the WSL2 framing reads as the
 downgrade #805 forbids). The recorded CI/manual run plus the gVisor
 verdict on WSL2 are still #824's: this leg never claims either was
 proven.
 
-**Run record (#824).** The leg has NEVER RUN: no recorded output of
-any kind exists — not from CI, not from a manual distro — and no run
-link exists to attach anywhere. This subsection is that record, and
-the only honest state it can name is the loud "unrun"; any "ran once,
-passed" phrasing would be invented.
+**Run record (#824).** The leg itself (`test/e2e/wsl2.sh`) has NEVER
+RUN: no recorded leg output of any kind exists — not from CI, not from
+a manual distro. One dispatched workflow run now exists (below), but it
+is red at the secrets-staging step, before any leg code; the only
+honest state the leg can still claim is the loud "unrun", and any "ran
+once, passed" phrasing would be invented.
 
 **Why the CI route did not run.** A dispatch-only `windows-latest`
 workflow (`.github/workflows/e2e-wsl2.yml`) is delivered with #824 —
@@ -154,11 +157,33 @@ longer fires, so the workflow file travels inside #824's PR itself
 was stale and is corrected here) — while a live `workflow_dispatch`
 probe on the branch ref was rejected with 403 "Resource not
 accessible by integration": the session's App lacks `actions: write`,
-so the first dispatch belongs to a human. After the merge,
-`gh workflow run e2e-wsl2.yml` runs the leg; the dispatched run's
-link plus its verdict get recorded here. First-run debugging is
+so the first dispatch belongs to a human. First-run debugging is
 expected — distro init/OOBE on `windows-latest` is the named top risk
-and is untested; the workflow file's header says so too.
+and is still untested; the workflow file's header says so too.
+
+**The one dispatched run: red before any leg code (2026-12-15).** After #831
+merged, the human dispatched run
+[49438762364](https://github.com/mlhamel/factory/actions/runs/49438762364)
+(`e2e-wsl2`, `workflow_dispatch`, master, windows-latest/eastus3,
+attempt 1, ~20 s): FAILURE at the "stage test-App secrets" step, and
+the named `secret $name: MISSING` message never printed — the step's
+whole script died at pwsh parse time, on line 10 of the generated
+`.ps1`. Cause 1, fixed by the parse bug's fix on this branch
+(`secret ${name}: …` — a colon directly after a plain variable in a
+double-quoted PowerShell string parses as a scope-qualified reference,
+a ParserError that kills the script before any statement runs).
+Cause 2, independent and still standing: the same failing step's env
+echo shows `FACTORY_E2E_APP_ID` and `FACTORY_E2E_APP_PRIVATE_KEY`
+staged as present (`***` in the echo) while
+`FACTORY_E2E_OLLAMA_API_KEY` reads empty — that secret does not exist
+on the repo, and only a human can add it ("Credentials — the
+FACTORY_E2E_* interface" section below). Consequences, dated:
+`wsl --install` never ran, no distro was ever installed on the runner,
+the leg and its four logs never started (the `always()` tail step
+found `WSL_E_DISTRO_NOT_FOUND`), so the leg record keeps its loud
+"unrun" and the gVisor verdict keeps UNPROVEN. The parse bug does not
+block the next run; the missing secret and every re-dispatch stay
+with the human.
 
 **Why the manual route did not run.** No physical Windows box was in
 the loop for #824 — the drainer session runs in a Linux container.
@@ -176,12 +201,17 @@ tails it into the Actions log too). Until that log exists from a
 real run, the verdict reads UNPROVEN: trust a bootstrap log, never a
 summary.
 
-**Expected first run: red, not green.** Even a clean distro ends red
-at the setup checkpoint: the #823 assertion must NAME the
-Windows-side drain keepalive as a manual action, and today's setup
-prints "remaining manual actions: none", so the leg reads honestly
-red until #804 lands. When the consolidated WSL2 route page lands
-(#807, still open), a later run's record should live there instead.
+**Expected first run: red, not green — with one open question.** Even a
+clean distro ends red at the setup checkpoint unless the setup log
+names the Windows-side drain keepalive as a manual action (the #823
+assertion demands it). When this record was written, today's setup
+printed "remaining manual actions: none", so the leg read honestly red
+until #804 landed — and #804 has since landed (2026-12-15, via #832:
+the keepalive preflight step), but no leg run exists to prove the
+required naming now appears on the WSL2 path, so the red expectation
+now rides on the next run itself, not on this paragraph. When the
+consolidated WSL2 route page lands (#807, still open), a later run's
+record should live there instead.
 
 ## The CI run (GitHub Actions, #772)
 
