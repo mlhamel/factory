@@ -1,0 +1,26 @@
+trim trailing whitespace.................................................Passed
+fix end of files.........................................................Passed
+check for merge conflicts................................................Passed
+mixed line ending........................................................Passed
+check for added large files..............................................Passed
+check json...............................................................Passed
+check that executables have shebangs.....................................Passed
+markdownlint-cli2........................................................Passed
+shellcheck...............................................................Failed
+- hook id: shellcheck
+- description: Test shell scripts with shellcheck
+- exit code: 1
+
+  In test/shell/run.sh line 5018:
+    check_contains "${leg}" 'e2e_wsl2_check_setup "$setup_log"' \
+                            ^-- SC2016 (info): Expressions don't expand in single quotes, use double quotes for that.
+
+
+  In test/shell/run.sh line 5020:
+    check_contains "${leg}" 'e2e_wsl2_check_drain "$drain_log"' \
+                            ^-- SC2016 (info): Expressions don't expand in single quotes, use double quotes for that.
+
+  For more information:
+    https://www.shellcheck.net/wiki/SC2016 -- Expressions don't expand in singl...
+prettier.................................................................Passed
+PREK_EXIT=1
