@@ -1,0 +1,214 @@
+# e2e-wsl2 — the #822/#824 WSL2 e2e leg on GitHub Actions (dispatch-only).
+#
+# STATUS: THIS WORKFLOW HAS NEVER RUN. It is an armed, CI-able path, not
+# a recorded job: there is no run link, no log, and no gVisor verdict to
+# point at anywhere — the run record in test/e2e/README.md (#824) is the
+# loud "unrun", and first-run debugging here is expected. The named top
+# risk is distro init/OOBE on windows-latest (a fresh `wsl --install` +
+# its first real launch): the root-u exec below means to skip OOBE, but
+# nothing on this file has executed once, and runner-image WSL drift is
+# part of the same risk. A human is expected to apply this file (drain
+# sessions are denied workflow pushes, GH006 — it arrives as an oh-patch
+# needs-human handoff), dispatch it, and record what actually happened.
+#
+# What the job runs: test/e2e/wsl2.sh inside a real Ubuntu WSL2 distro —
+# the #806 bootstrap (gh/Go/docker/runsc inside the distro), `factory
+# setup` under the e2e test-App env, the #823 checkpoint assertions, and
+# one full-drain pass (#773). No factory binary is built outside the
+# distro: the harness builds it itself after the bootstrap lays the
+# pinned toolchain (setup-wsl2.sh stage 5), so FACTORY_E2E_FACTORY_BIN
+# stays unset. The model provider is ollama served inside the distro on
+# 0.0.0.0:11434 — a mirror of the ubuntu job's step in e2e-drain.yml —
+# which the drain's fenced containers reach as host.docker.internal
+# (the docker/session-run.sh host-gateway contract).
+#
+# Dispatch-only: the leg files real issues and a real PR in the
+# disposable repo, and the concurrency group serializes runs (shared
+# disposable-repo state) — a push/pull_request trigger would rerun it on
+# every branch push, so this file has no schedule either: the run is a
+# human decision until the record says otherwise.
+#
+# Secrets: the three FACTORY_E2E_* values exist only at step-level env
+# (never inside `run:` — no untrusted `${{ }}` there, like e2e-drain)
+# and are staged here as one base64 line each into a workspace file,
+# which the distro decodes with `base64 -d` and removes after staging.
+# PEM text never crosses wsl.exe args or WSLENV — the multiline quirks
+# of both are avoided by never pushing raw key material through the
+# Windows/WSL boundary at all.
+
+name: e2e-wsl2
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-wsl2
+
+jobs:
+  e2e-wsl2:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Stage the three secrets as b64 lines into a workspace file: byte
+      # lines, no shell quoting, nothing env-crossing the distro
+      # boundary. A missing secret fails here with a named reason — not
+      # mid-drain.
+      - name: stage test-App secrets (b64 lines, step-level env only)
+        env:
+          FACTORY_E2E_APP_ID: ${{ secrets.FACTORY_E2E_APP_ID }}
+          FACTORY_E2E_APP_PRIVATE_KEY: ${{ secrets.FACTORY_E2E_APP_PRIVATE_KEY }}
+          FACTORY_E2E_OLLAMA_API_KEY: ${{ secrets.FACTORY_E2E_OLLAMA_API_KEY }}
+        run: |
+          $lines = @()
+          foreach ($name in @(
+            'FACTORY_E2E_APP_ID',
+            'FACTORY_E2E_APP_PRIVATE_KEY',
+            'FACTORY_E2E_OLLAMA_API_KEY'
+          )) {
+            $value = [Environment]::GetEnvironmentVariable($name)
+            if ([string]::IsNullOrEmpty($value)) {
+              Write-Output "secret $name: MISSING — add it to the repo secrets (test/e2e/README.md, 'Credentials — the FACTORY_E2E_* interface')"
+              exit 1
+            }
+            Write-Output "secret $name: staged"
+            $lines += [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($value))
+          }
+          [IO.File]::WriteAllText(
+            "$env:GITHUB_WORKSPACE\e2e-secrets.b64",
+            (($lines -join "`n") + "`n")
+          )
+
+      # The distro: install (no launch — its first real launch is the
+      # exec proof below), default it, prove it answers a root bash.
+      # First-run debugging lives in this step — distro init/OOBE is the
+      # named top risk (workflow header), so the failure says so.
+      - name: WSL2 distro (install + root-exec proof)
+        run: |
+          wsl --install -d Ubuntu --no-launch --web-download
+          if ($LASTEXITCODE -ne 0) {
+            wsl -l -v
+            exit $LASTEXITCODE
+          }
+          wsl --set-default Ubuntu
+          wsl --status
+          wsl -l -v
+          & wsl -d Ubuntu -u root --exec bash -lc 'echo wsl2 exec proof: bash OK; uname -srm; head -2 /etc/os-release'
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "the WSL2 distro did not answer a root bash exec — first-run distro init/OOBE debugging on windows-latest is the named top risk (workflow header; the #824 run record in test/e2e/README.md)"
+            exit 1
+          }
+
+      # The leg itself, distro-side. The script is generated here (LF
+      # bytes, RUNNER_TEMP) and executed by path: no long script crosses
+      # wsl.exe args. Sequence: decode creds + remove the staged file,
+      # clone the host checkout into ext4 (bypasses /mnt/c modes+speed;
+      # the shallow checkout is fine — the pass re-clones what it needs),
+      # serve ollama on 0.0.0.0:11434 (the e2e-drain.yml mirror, with the
+      # cloud key ambient for serve and pull), then
+      # FACTORY_E2E_WSL2=1 test/e2e/wsl2.sh with E2E_WORK anchored so the
+      # log-tail step below knows the path. NOTE: every line of the
+      # here-string below sits at this run-block's exact dedent level —
+      # PowerShell requires the terminator at column 0 of the script it
+      # sees, which this YAML indentation guarantees.
+      - name: "e2e WSL2 leg (distro-side: creds, clone, ollama, wsl2.sh)"
+        run: |
+          function to-wsl($p) {
+            '/mnt/' + $p.Substring(0,1).ToLower() + $p.Substring(2).Replace('\', '/')
+          }
+          $wslWorkspace = to-wsl $env:GITHUB_WORKSPACE
+          $wslRunnerTemp = to-wsl $env:RUNNER_TEMP
+          $script = @'
+          #!/usr/bin/env bash
+          # Generated by .github/workflows/e2e-wsl2.yml — never committed.
+          set -euo pipefail
+          export PATH="/usr/local/go/bin:/usr/local/bin:$PATH"
+
+          WSL_WSR="__WSL_WORKSPACE__"
+          REPO=/root/factory
+          E2E_WORK=/root/e2e-work
+          mkdir -p "$E2E_WORK/legs"
+
+          # ---- creds: decode the staged b64 lines, then remove them
+          line() { sed -n "${1}p" "$WSL_WSR/e2e-secrets.b64" | base64 -d; }
+          line 1 > /root/e2e-app-id
+          line 2 > /root/e2e-app.key
+          line 3 > /root/e2e-ollama.key
+          chmod 600 /root/e2e-app.key /root/e2e-ollama.key /root/e2e-app-id
+          shred -u "$WSL_WSR/e2e-secrets.b64" 2>/dev/null || {
+            echo "shred refused on the drvfs mount — truncating instead" >&2
+            : > "$WSL_WSR/e2e-secrets.b64"
+          }
+          export OLLAMA_API_KEY="$(cat /root/e2e-ollama.key)"
+
+          # ---- the checkout, in ext4 where the legs can execute it
+          git clone "$WSL_WSR" "$REPO"
+          cd "$REPO"
+          git log --oneline -1
+
+          # ---- model route: ollama inside the distro (the e2e-drain.yml
+          # mirror; the drain's containers reach it as host.docker.internal
+          # — the docker/session-run.sh host-gateway contract)
+          curl -fsSL https://ollama.com/install.sh | sh
+          systemctl stop ollama 2>/dev/null || true
+          ollama --version
+          OLLAMA_HOST=0.0.0.0:11434 nohup ollama serve >"$E2E_WORK/ollama-serve.log" 2>&1 &
+          up=""
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:11434/api/version >"$E2E_WORK/ollama-version.json"; then
+              up=1
+              break
+            fi
+            sleep 2
+          done
+          cat "$E2E_WORK/ollama-version.json" 2>/dev/null || true
+          [ -n "$up" ] || { echo "ollama serve did not answer on 127.0.0.1:11434 (ollama-serve.log above)" >&2; cat "$E2E_WORK/ollama-serve.log"; exit 1; }
+          pull=""
+          for i in 1 2 3; do
+            if ollama pull glm-5.3-flash:cloud; then
+              pull=1
+              break
+            fi
+            sleep 10
+          done
+          [ -n "$pull" ] || { echo "ollama pull glm-5.3-flash:cloud failed — the cloud key (FACTORY_E2E_OLLAMA_API_KEY) must authorize the :cloud model" >&2; cat "$E2E_WORK/ollama-serve.log"; exit 1; }
+
+          # ---- the leg: #806 bootstrap, setup, #823 assertions, one
+          # drain pass. A skip is never a green; an honest red at the
+          # setup checkpoint is today's expected outcome while #804 is
+          # open (README run record #824).
+          FACTORY_E2E_WSL2=1 \
+          E2E_WORK="$E2E_WORK" \
+          FACTORY_E2E_APP_ID="$(cat /root/e2e-app-id)" \
+          FACTORY_E2E_APP_KEY_FILE=/root/e2e-app.key \
+          FACTORY_E2E_OLLAMA_API_KEY="$(cat /root/e2e-ollama.key)" \
+            bash test/e2e/wsl2.sh
+          '@
+          $script = $script.Replace('__WSL_WORKSPACE__', $wslWorkspace)
+          $script = ($script -replace "`r`n", "`n")
+          [IO.File]::WriteAllBytes(
+            "$env:RUNNER_TEMP\e2e-wsl2-distro.sh",
+            [Text.Encoding]::UTF8.GetBytes($script)
+          )
+          & wsl -d Ubuntu -u root --exec bash "$wslRunnerTemp/e2e-wsl2-distro.sh"
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "the WSL2 leg failed (distro-side log above; the four leg logs land in the next step's output)"
+            exit $LASTEXITCODE
+          }
+
+      # Whatever the outcome, the four leg logs land in the Actions log
+      # (wsl2-clone/bootstrap/setup/drain.out under $E2E_WORK/legs); the
+      # bootstrap log carries the runsc proof the record points at.
+      - name: the leg's four logs (bootstrap log carries the runsc proof)
+        if: always()
+        run: |
+          & wsl -d Ubuntu -u root --exec bash -lc 'for f in /root/e2e-work/legs/*.out; do echo "=== $f"; cat "$f" 2>/dev/null || echo "(missing)"; done; true'
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "the distro is unreachable for log tailing — the logs died with it"
+            exit 0
+          }
