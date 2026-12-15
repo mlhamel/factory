@@ -2,12 +2,14 @@ package queue
 
 import (
 	"bytes"
+	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -472,28 +474,100 @@ const (
 	// measured from API server time; skew inside this tolerance cannot
 	// trip that window (git fetches alone tolerate more).
 	clockTolerance = 2 * time.Minute
+	// #804: the keepalive Task Scheduler entry has a fixed name — the
+	// name is the whole verification surface (a read-only schtasks
+	// /query on it is the only thing setup can verify), so a hold
+	// registered under any other name stays unverified forever.
+	wsl2KeepaliveTask    = "FactoryWSL2Keepalive"
+	wsl2KeepaliveTimeout = 5 * time.Second
 )
 
-// wsl2SetupPreflight runs the #803 WSL2 environment checks. The
-// detection is best-effort: /proc's two identity files name a WSL
-// kernel in their release strings, and both are absent or silent on a
-// native boot, which reads as not-WSL2. On a WSL2 host the return is
-// the detail lines plus their three consolidated rows (wsl2, paths,
-// clock); on any other host ("", nil) — the caller's report and step
-// list are left untouched.
+// wsl2SetupPreflight runs the #803 WSL2 environment checks plus the
+// #804 keepalive verification. The detection is best-effort: /proc's
+// two identity files name a WSL kernel in their release strings, and
+// both are absent or silent on a native boot, which reads as
+// not-WSL2. On a WSL2 host the return is the detail lines plus their
+// four consolidated rows (wsl2, paths, clock, keepalive); on any other
+// host ("", nil) — the caller's report and step list are left
+// untouched.
 func wsl2SetupPreflight(e *Env) (string, []setupStep) {
 	osrel, version := readWSL2Meta()
 	if !isWSL2Meta(osrel, version) {
 		return "", nil
 	}
 	client := &http.Client{Timeout: clockCheckTimeout}
-	return wsl2SetupPreflightFor(e, osrel, version, systemdRunning(), fetchClockSkew(client, clockCheckURL, time.Now()))
+	return wsl2SetupPreflightFor(e, osrel, version, os.Getenv("WSL_DISTRO_NAME"), systemdRunning(), fetchClockSkew(client, clockCheckURL, time.Now()), wsl2KeepaliveProbe())
+}
+
+// wsl2KeepaliveProbe asks Windows, read-only through the drive mounts
+// and interop, whether the keepalive Task Scheduler entry already
+// exists: schtasks.exe /query on the fixed name is a lookup, never a
+// create — #804 keeps Windows-side registration manual. The probe
+// maps to the row states: the entry present → verified; schtasks
+// running but holding no such name → missing (setup names the manual
+// action); anything the probe cannot answer through — no Windows root
+// found, interop refusing the exec, a hang past the timeout → nil,
+// unverifiable, and the manual action stays printed anyway (the
+// report is loud by construction, #746). The exact not-found answer
+// (exit status, wording) is one of the #804 verify-on-real-hardware
+// mechanics; classifying "schtasks answered nonzero" as missing is
+// the code's best-effort reading until real hardware says otherwise.
+func wsl2KeepaliveProbe() *bool {
+	tool := wsl2FindWindowsTool("schtasks.exe")
+	if tool == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), wsl2KeepaliveTimeout)
+	defer cancel()
+	// Output, not CombinedOutput: the classification reads stdout
+	// only; schtasks' own stderr rides the ExitError and never
+	// leaks into the report.
+	out, err := exec.CommandContext(ctx, tool, "/query", "/tn", wsl2KeepaliveTask).Output()
+	if err != nil {
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) {
+			// Interop refused to run the host binary (unregistered,
+			// wrong format): the probe cannot answer either way.
+			return nil
+		}
+		missing := false
+		return &missing
+	}
+	found := strings.Contains(strings.ToLower(string(out)), strings.ToLower(wsl2KeepaliveTask))
+	return &found
+}
+
+// wsl2FindWindowsTool locates a Windows host tool through the drive
+// mounts — System32 under /mnt/<drive>/Windows — so a query runs the
+// host's own binary and nothing new ships inside the distro.
+// Best-effort: an unmounted, differently-arranged or case-shifted
+// host reads as absent, which leaves the keepalive row unverifiable
+// (the fix text below carries the manual action either way).
+func wsl2FindWindowsTool(name string) string {
+	matches, err := filepath.Glob(filepath.Join("/mnt", "*", "Windows", "System32", name))
+	if err != nil || len(matches) == 0 {
+		return ""
+	}
+	return matches[0]
+}
+
+// wsl2KeepaliveSnippet renders the recipe's schtasks line with the
+// distro name the host exposes — or the <DISTRO> placeholder when it
+// does not — so the printed snippet pastes into Windows as-is on a
+// known distro and instructs plainly on an unknown one.
+func wsl2KeepaliveSnippet(distro string) string {
+	if distro == "" {
+		distro = "<DISTRO>"
+	}
+	hold := "sleep infinity"
+	return fmt.Sprintf("schtasks /create /tn %q /sc onlogon /tr \"wsl.exe -d %s -- %s\"", wsl2KeepaliveTask, distro, hold)
 }
 
 // wsl2SetupPreflightFor is the WSL2 preflight's testable form: the
-// host's identity files, the systemd marker and the live clock result
-// are probes passed in, so a fixture host needs no /proc or network.
-func wsl2SetupPreflightFor(e *Env, osrel, version string, systemd bool, skew *time.Duration) (string, []setupStep) {
+// host's identity files, the systemd marker, the live clock result,
+// the distro name and the keepalive probe are passed in, so a fixture
+// host needs no /proc, network or Windows root.
+func wsl2SetupPreflightFor(e *Env, osrel, version, distro string, systemd bool, skew *time.Duration, keepalive *bool) (string, []setupStep) {
 	var b strings.Builder
 	fmt.Fprintf(&b, "wsl2: WSL2 detected (osrelease %s)\n", osrel)
 	if systemd {
@@ -522,19 +596,46 @@ func wsl2SetupPreflightFor(e *Env, osrel, version string, systemd bool, skew *ti
 	default:
 		fmt.Fprintf(&b, "clock: live check: local clock is %s off %s — resync with `hwclock -s` (root) or restart the distro\n", skew.Abs(), clockCheckURL)
 	}
+	// #804: the drain dies where the distro dies — the WSL2 VM stops
+	// when the last Linux session closes (and after its idle timeout),
+	// taking the drain timer with it. The fix is a Windows-side manual
+	// action, printed here in exact snippet form, and the only lift to
+	// verified is the schtasks probe answering that the entry exists.
+	// A nil probe (unverifiable) and a missing entry both print the
+	// snippet — never silently green.
+	b.WriteString("keepalive: the WSL2 VM stops when the last Linux session closes (and when idle) — the drain timer dies with it\n")
+	switch {
+	case keepalive == nil:
+		b.WriteString("keepalive: schtasks.exe query unreachable through interop — cannot verify the Task Scheduler entry\n")
+		b.WriteString("keepalive: hold the distro alive from Windows: a Task Scheduler entry that starts it at logon\n")
+	case *keepalive:
+		fmt.Fprintf(&b, "keepalive: Task Scheduler entry %q found via schtasks.exe query — verified\n", wsl2KeepaliveTask)
+	default:
+		b.WriteString("keepalive: schtasks.exe query found no Task Scheduler entry — missing\n")
+		b.WriteString("keepalive: hold the distro alive from Windows: a Task Scheduler entry that starts it at logon\n")
+	}
+	if keepalive == nil || !*keepalive {
+		fmt.Fprintf(&b, "keepalive:   %s\n", wsl2KeepaliveSnippet(distro))
+	}
 	report := b.String()
 	return report, wsl2ReportSteps(report)
 }
 
-// wsl2ReportSteps derives the preflight's three consolidated rows from
+// wsl2ReportSteps derives the preflight's four consolidated rows from
 // the detail lines above them — the lines stay the single source of
-// truth, so a wording change reflows into the rows instead of drifting.
-// Rows carry fix text only where theirs is action-required: on a clean
-// step the fix slot stays empty (a ✓ or skipped row is no work order).
+// truth, so a wording change reflows into the rows instead of
+// drifting. Rows carry fix text only where theirs is action-required:
+// on a clean step the fix slot stays empty (a ✓ or skipped row is no
+// work order). The keepalive row appears only when the report names
+// the keepalive at all (the snippet line doubles as the row's fix,
+// distro substitution included); a hand-built report without those
+// lines gains no row.
 func wsl2ReportSteps(report string) []setupStep {
 	var (
 		systemdMissing, systemdUp     bool
 		clockOK, clockSkip, clockSeen bool
+		keepaliveOK, keepaliveNo      bool
+		keepaliveSnippet              string
 		under                         []string
 	)
 	for line := range strings.SplitSeq(report, "\n") {
@@ -561,6 +662,26 @@ func wsl2ReportSteps(report string) []setupStep {
 				clockSkip = true
 			}
 		}
+		if rest, ok := strings.CutPrefix(line, "keepalive: "); ok {
+			switch {
+			case strings.Contains(rest, "found via schtasks.exe query"):
+				keepaliveOK = true
+			case strings.Contains(rest, "unreachable through interop"):
+				// unverifiable: the manual action stands
+				keepaliveNo = true
+			case strings.Contains(rest, "found no Task Scheduler entry"):
+				keepaliveNo = true
+			}
+		}
+		// The indented snippet line carries the distro-substituted
+		// command; the row's fix reuses it so the manual action in the
+		// remaining-manual-actions block never drifts from what the
+		// pass printed above it.
+		if keepaliveSnippet == "" {
+			if rest, ok := strings.CutPrefix(line, "keepalive:   "); ok {
+				keepaliveSnippet = strings.TrimSpace(rest)
+			}
+		}
 	}
 	wsl2 := setupStep{name: "wsl2", state: setupVerified}
 	if systemdMissing {
@@ -585,7 +706,16 @@ func wsl2ReportSteps(report string) []setupStep {
 		clock.state = setupActionRequired
 		clock.fix = "resync with hwclock -s (root) or restart the distro"
 	}
-	return []setupStep{wsl2, paths, clock}
+	steps := []setupStep{wsl2, paths, clock}
+	if keepaliveOK || keepaliveNo || keepaliveSnippet != "" {
+		keepalive := setupStep{name: "keepalive", state: setupActionRequired, fix: keepaliveSnippet + " (Windows, docs/wsl2.md)"}
+		if keepaliveOK {
+			keepalive.state = setupVerified
+			keepalive.fix = ""
+		}
+		steps = append(steps, keepalive)
+	}
+	return steps
 }
 
 // readWSL2Meta reads the two /proc files a WSL kernel names itself in,
