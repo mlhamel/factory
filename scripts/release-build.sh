@@ -76,10 +76,10 @@ done
 # rm -rf hard stops before the archive cleanup: '.' and '..' typos must
 # not turn "clean the dist dir" into "delete the checkout or worse".
 case "${dist}" in
-  /|${HOME:-/no-home}|${factory_root}|.) die "refusing dangerous dist dir" ;;
+  /|"${HOME:-/no-home}"|"${factory_root}"|.) die "refusing dangerous dist dir" ;;
 esac
 case "${dist}" in
-  */..|*/../*|*/.|/.) die "refusing '.'/'..' path segments in the dist dir" ;;
+  */..|*/../*|*/.) die "refusing '.'/'..' path segments in the dist dir" ;;
 esac
 
 # Clean dist per run: a rehearsed rebuild must not mix archives from an
