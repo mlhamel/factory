@@ -1708,7 +1708,7 @@ func TestWSL2SetupPreflightNativeReportsNothing(t *testing.T) {
 }
 
 func TestWSL2SetupPreflightForSystemdMissingIsActionRequired(t *testing.T) {
-	report, steps := wsl2SetupPreflightFor(setupEnvOrDie(t), wsl2Osrelease, "Linux version 5.15 (gcc)", false, withinClockTolerance())
+	report, steps := wsl2SetupPreflightFor(setupEnvOrDie(t), wsl2Osrelease, "Linux version 5.15 (gcc)", "", false, withinClockTolerance(), nil)
 	// The exact enablement steps the drainer needs on a bare WSL2 distro.
 	for _, want := range []string{
 		"wsl2: WSL2 detected (osrelease " + wsl2Osrelease + ")",
@@ -1739,7 +1739,7 @@ func TestWSL2SetupPreflightForSystemdMissingIsActionRequired(t *testing.T) {
 }
 
 func TestWSL2SetupPreflightForSystemdUpIsReady(t *testing.T) {
-	report, steps := wsl2SetupPreflightFor(setupEnvOrDie(t), wsl2Osrelease, "Linux version 5.15 (gcc)", true, withinClockTolerance())
+	report, steps := wsl2SetupPreflightFor(setupEnvOrDie(t), wsl2Osrelease, "Linux version 5.15 (gcc)", "", true, withinClockTolerance(), nil)
 	if !strings.Contains(report, "wsl2: systemd is running") {
 		t.Errorf("running systemd must print its line, report:\n%s", report)
 	}
@@ -1753,7 +1753,7 @@ func TestWSL2SetupPreflightForPathsUnderMntIsActionRequired(t *testing.T) {
 	env.Root = "/mnt/c/factory-state"
 	env.WorktreeDir = "/mnt/c/factory-worktrees"
 	env.LogDir = "/mnt/c/factory-logs"
-	report, steps := wsl2SetupPreflightFor(env, wsl2Osrelease, "Linux version 5.15 (gcc)", true, withinClockTolerance())
+	report, steps := wsl2SetupPreflightFor(env, wsl2Osrelease, "Linux version 5.15 (gcc)", "", true, withinClockTolerance(), nil)
 	for _, want := range []string{
 		"/mnt/c/factory-state lives under /mnt/ — 9P file I/O is slow, permission bits and inotify do not survive",
 	} {
@@ -1779,7 +1779,7 @@ func TestWSL2SetupPreflightForPathsDedupAndSkipEmpty(t *testing.T) {
 	env.RepoDir = mnt           // the state root and the checkout coincide
 	env.WorktreeDir = ""        // an unset anchor is skipped, never flagged as ""
 	env.LogDir = "/mnt2/f/logs" // near-prefix is a native directory
-	_, steps := wsl2SetupPreflightFor(env, wsl2Osrelease, "Linux version 5.15 (gcc)", true, withinClockTolerance())
+	_, steps := wsl2SetupPreflightFor(env, wsl2Osrelease, "Linux version 5.15 (gcc)", "", true, withinClockTolerance(), nil)
 	s := findStep(t, steps, "paths")
 	if s.state != setupActionRequired {
 		t.Fatal("the shared /mnt/f/state anchor is the one finding")
@@ -1791,7 +1791,7 @@ func TestWSL2SetupPreflightForPathsDedupAndSkipEmpty(t *testing.T) {
 
 func TestWSL2SetupPreflightForClockSkewIsActionRequired(t *testing.T) {
 	skewed := 10 * time.Minute
-	report, steps := wsl2SetupPreflightFor(setupEnvOrDie(t), wsl2Osrelease, "Linux version 5.15 (gcc)", true, &skewed)
+	report, steps := wsl2SetupPreflightFor(setupEnvOrDie(t), wsl2Osrelease, "Linux version 5.15 (gcc)", "", true, &skewed, nil)
 	if !strings.Contains(report, "clock: live check: local clock is 10m0s off https://api.github.com — resync with `hwclock -s` (root) or restart the distro") {
 		t.Errorf("skewed clock must print its off line, report:\n%s", report)
 	}
@@ -1802,12 +1802,112 @@ func TestWSL2SetupPreflightForClockSkewIsActionRequired(t *testing.T) {
 }
 
 func TestWSL2SetupPreflightForClockUnreachableIsSkipped(t *testing.T) {
-	report, steps := wsl2SetupPreflightFor(setupEnvOrDie(t), wsl2Osrelease, "Linux version 5.15 (gcc)", true, nil)
+	report, steps := wsl2SetupPreflightFor(setupEnvOrDie(t), wsl2Osrelease, "Linux version 5.15 (gcc)", "", true, nil, nil)
 	if !strings.Contains(report, "clock: live check: skipped (unreachable)") {
 		t.Errorf("nil skew must read as unreachable, report:\n%s", report)
 	}
 	if s := findStep(t, steps, "clock"); s.state != setupSkipped {
 		t.Errorf("skipped clock row = %q, want %q", s.state, setupSkipped)
+	}
+}
+
+func TestWSL2KeepaliveSnippetSubstitutesDistro(t *testing.T) {
+	withDistro := `schtasks /create /tn "FactoryWSL2Keepalive" /sc onlogon /tr "wsl.exe -d Ubuntu-22.04 -- sleep infinity"`
+	if got := wsl2KeepaliveSnippet("Ubuntu-22.04"); got != withDistro {
+		t.Errorf("snippet with a distro = %q, want %q", got, withDistro)
+	}
+	placeholder := `schtasks /create /tn "FactoryWSL2Keepalive" /sc onlogon /tr "wsl.exe -d <DISTRO> -- sleep infinity"`
+	if got := wsl2KeepaliveSnippet(""); got != placeholder {
+		t.Errorf("snippet without a distro = %q, want the %q placeholder form", got, placeholder)
+	}
+}
+
+func TestWSL2SetupPreflightForKeepaliveVerifiedSuppressesManualAction(t *testing.T) {
+	verified := true
+	report, steps := wsl2SetupPreflightFor(setupEnvOrDie(t), wsl2Osrelease, "Linux version 5.15 (gcc)", "Ubuntu", true, withinClockTolerance(), &verified)
+	if !strings.Contains(report, `keepalive: Task Scheduler entry "FactoryWSL2Keepalive" found via schtasks.exe query — verified`) {
+		t.Errorf("a found entry must print its verified line, report:\n%s", report)
+	}
+	if strings.Contains(report, "keepalive:   schtasks") {
+		t.Errorf("a verified keepalive must not still carry the manual snippet, report:\n%s", report)
+	}
+	s := findStep(t, steps, "keepalive")
+	if s.state != setupVerified || s.fix != "" {
+		t.Errorf("keepalive row = %q fix %q, want verified with no fix", s.state, s.fix)
+	}
+}
+
+func TestWSL2SetupPreflightForKeepaliveMissingIsActionRequired(t *testing.T) {
+	missing := false
+	report, steps := wsl2SetupPreflightFor(setupEnvOrDie(t), wsl2Osrelease, "Linux version 5.15 (gcc)", "Ubuntu-22.04", true, withinClockTolerance(), &missing)
+	for _, want := range []string{
+		"keepalive: schtasks.exe query found no Task Scheduler entry — missing",
+		`keepalive:   schtasks /create /tn "FactoryWSL2Keepalive" /sc onlogon /tr "wsl.exe -d Ubuntu-22.04 -- sleep infinity"`,
+	} {
+		if !strings.Contains(report, want) {
+			t.Errorf("a missing entry must print the manual action, want %q\nreport:\n%s", want, report)
+		}
+	}
+	s := findStep(t, steps, "keepalive")
+	if s.state != setupActionRequired || !strings.Contains(s.fix, `schtasks /create /tn "FactoryWSL2Keepalive"`) {
+		t.Errorf("keepalive row = %q fix %q, want action required carrying the snippet", s.state, s.fix)
+	}
+}
+
+func TestWSL2SetupPreflightForKeepaliveUnverifiableStillNamesManualAction(t *testing.T) {
+	report, steps := wsl2SetupPreflightFor(setupEnvOrDie(t), wsl2Osrelease, "Linux version 5.15 (gcc)", "", true, withinClockTolerance(), nil)
+	for _, want := range []string{
+		"keepalive: schtasks.exe query unreachable through interop — cannot verify the Task Scheduler entry",
+		`keepalive:   schtasks /create /tn "FactoryWSL2Keepalive" /sc onlogon /tr "wsl.exe -d <DISTRO> -- sleep infinity"`,
+	} {
+		if !strings.Contains(report, want) {
+			t.Errorf("an unverifiable probe must still print the manual action, want %q\nreport:\n%s", want, report)
+		}
+	}
+	s := findStep(t, steps, "keepalive")
+	if s.state != setupActionRequired || !strings.Contains(s.fix, "<DISTRO>") {
+		t.Errorf("keepalive row = %q fix %q, want action required with the placeholder snippet", s.state, s.fix)
+	}
+}
+
+func TestWSL2ReportStepsOmitKeepaliveRowWhenUnmentioned(t *testing.T) {
+	// Hand-built three-row report (the shape before #804): the row
+	// derivation must not grow an empty keepalive row out of nothing.
+	report := strings.Join([]string{
+		"wsl2: WSL2 detected (osrelease " + wsl2Osrelease + ")",
+		"wsl2: systemd is running — the per-repo systemd units can start",
+		"paths: nothing lives under /mnt/ — OK",
+		"clock: token minting rejects a skewed clock (the GitHub App JWT's iat/exp must track GitHub)",
+		"clock: live check: local clock matches https://api.github.com (skew 30s) — OK",
+		"",
+	}, "\n")
+	steps := wsl2ReportSteps(report)
+	if len(steps) != 3 {
+		t.Fatalf("no keepalive lines must keep the old three rows, got %v", steps)
+	}
+	for _, s := range steps {
+		if s.name == "keepalive" {
+			t.Errorf("keepalive row must be absent without keepalive lines, got %v", steps)
+		}
+	}
+	for _, name := range []string{"wsl2", "paths", "clock"} {
+		if findStep(t, steps, name).name != name {
+			t.Errorf("%s row missing, got %v", name, steps)
+		}
+	}
+}
+
+func TestWSL2KeepaliveProbeWithoutWindowsRootIsUnverifiable(t *testing.T) {
+	// Honest-host test: the probe is read-only and never creates the
+	// entry, so anywhere without a mounted Windows System32 it must
+	// answer unverifiable (nil, the manual action stands). A host
+	// that really mounts a Windows root runs the real query — that
+	// box is the #804 verify-on-hardware check, not a unit fixture.
+	if wsl2FindWindowsTool("schtasks.exe") != "" {
+		t.Skip("this host mounts a real Windows System32 — the nil-result fixture does not apply")
+	}
+	if got := wsl2KeepaliveProbe(); got != nil {
+		t.Errorf("no Windows root must read as unverifiable, got %v", *got)
 	}
 }
 
