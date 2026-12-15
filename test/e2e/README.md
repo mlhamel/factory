@@ -161,8 +161,8 @@ so the first dispatch belongs to a human. First-run debugging is
 expected — distro init/OOBE on `windows-latest` is the named top risk
 and is still untested; the workflow file's header says so too.
 
-**The one dispatched run: red before any leg code (2026-12-15).** After
-#831 merged, the human dispatched run
+**The one dispatched run: red before any leg code (2026-12-15).** After #831
+merged, the human dispatched run
 [49438762364](https://github.com/mlhamel/factory/actions/runs/49438762364)
 (`e2e-wsl2`, `workflow_dispatch`, master, windows-latest/eastus3,
 attempt 1, ~20 s): FAILURE at the "stage test-App secrets" step, and
