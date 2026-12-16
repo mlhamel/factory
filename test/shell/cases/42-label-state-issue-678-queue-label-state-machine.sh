@@ -10,6 +10,13 @@
 # both), so the cases exercise one; the handoff workflow mirrors all three
 # actions on both triggers. Removals are blind and idempotent by design:
 # absent labels surface as HTTP 404 and are tolerated.
+#
+# The workflow's own env mapping is asserted too: LS_NUMBER must read the
+# number from both payload shapes. github.event.number only exists on
+# pull_request payloads, so the bare mapping made every issues-event run
+# fail the script's required-number guard and the machine never fired on
+# issues (41/41 failed workflow runs) — asserted on the repo workflow and
+# on the template that `factory setup` distributes, which must stay in sync.
 
 # stub_gh_label_state — gh records every call to $STUB_LOG and succeeds;
 # STUB_GH_LS_DELETE_CODE / STUB_GH_LS_POST_CODE (must be exported) turn the
@@ -438,6 +445,28 @@ case_label_state_noop_and_bad_input() {
   finish_case
 }
 
+case_label_state_workflow_number_mapping() {
+  new_case
+  local wf
+  for wf in "${ROOT}/.github/workflows/label-state.yml" \
+    "${ROOT}/internal/queue/templates/label-state.yml"; do
+    # shellcheck disable=SC2016  # GitHub expression literal, ${...} must not expand here
+    check_contains "${wf}" \
+      'LS_NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}' \
+      "${wf##*/}: LS_NUMBER reads the number from both payload shapes"
+    # shellcheck disable=SC2016  # GitHub expression literal, ${...} must not expand here
+    check_not_contains "${wf}" \
+      'LS_NUMBER: ${{ github.event.number }}' \
+      "${wf##*/}: the bare github.event.number mapping is gone"
+  done
+  cmp -s "${ROOT}/.github/workflows/label-state.yml" \
+    "${ROOT}/internal/queue/templates/label-state.yml" || {
+    echo "  FAIL: workflow and embedded template have drifted apart" >&2
+    CASE_FAILED=1
+  }
+  finish_case
+}
+
 run_case "label-state-labeled-last-set-wins" case_label_state_labeled_last_set_wins
 run_case "label-state-labeled-needs-human" case_label_state_labeled_needs_human
 run_case "label-state-labeled-non-state" case_label_state_labeled_non_state
@@ -455,3 +484,4 @@ run_case "label-state-reopened-state-set" case_label_state_reopened_state_set
 run_case "label-state-reopened" case_label_state_reopened_needs_triage
 run_case "label-state-reopen-422" case_label_state_reopen_add_conflict
 run_case "label-state-noop-and-bad-input" case_label_state_noop_and_bad_input
+run_case "label-state-workflow-number-mapping" case_label_state_workflow_number_mapping
