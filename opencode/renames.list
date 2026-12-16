@@ -33,11 +33,13 @@ queuedrain\b
 # merge series; that file is exempt until then, same as historical prose.
 changelog\.sh\b
 
-# Historical prose describes removed names without invoking them; the
-# shell suite plants stale names on purpose to exercise the lint itself,
-# so its runner is exempt for the same reason.
+# Historical prose describes removed names without invoking them. The
+# shell suite plants stale names on purpose to exercise the lint itself:
+# since #848 the fixture lives in its own case file (the runner no longer
+# carries case bodies, see issue #848), so that exact case file is
+# exempt instead of run.sh.
 allow CHANGELOG.md
 allow TODOs.md
 allow changelog.d/*
-allow test/shell/run.sh
+allow test/shell/cases/36-opencode-bin-lint-renames-rename-residue-lint-issue-178.sh
 allow .github/workflows/changelog.yml

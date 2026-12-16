@@ -2,20 +2,22 @@
 set -euo pipefail
 
 # lint-stubs [dir] — fail on Go tests stubbing an opencode/bin/ script
-# without a matching shell case in test/shell/run.sh (issue #401). The
+# without a matching shell case in the shell suite (issue #401). The
 # Go tree is swept for bin-script stub markers (env vars the fake script
 # reads, the STUB_<NAME>_OUT style, e.g. STUB_OC_TOKENS_OUT); every
 # marker must be claimed in the stubs.list next to this script
 # (LINT_STUBS_LIST overrides): a claim pairs the marker's family prefix
 # with the opencode/bin/ script the test stubs, and the lint then
-# requires the real script's name to appear in test/shell/run.sh — the
-# mechanical half of the AGENTS.md rule "stubbed here, also tested
-# there" (#324). A `-` second column claims a family that is NOT an
+# requires the real script's name to appear in test/shell/run.sh or in
+# one of the test/shell/cases/*.sh files it sources (issue #848 moved
+# the cases out of the runner) — the mechanical half of the AGENTS.md
+# rule "stubbed here, also tested there" (#324). A `-` second column
+# claims a family that is NOT an
 # opencode/bin/ script (e.g. env vars read by a runtime-generated fake),
 # needing no shell case. Every failure is printed as path:line. Inside a
 # git repo only tracked files count as live code (untracked scratch and
 # build artifacts stay out); outside one it walks all files. Exit 0 when
-# clean, 1 on orphan markers or claims with no run.sh case, 2 on a
+# clean, 1 on orphan markers or claims with no shell case, 2 on a
 # broken list or bad usage.
 
 usage() {
@@ -55,6 +57,19 @@ fi
 
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/lint-stubs.XXXXXX")"
 trap 'rm -rf -- "$tmp"' EXIT
+# Coverage corpus (issue #848): since the shell cases moved to
+# test/shell/cases/ (run.sh sources them in file order), a real script
+# counts as exercised when its name appears in run.sh or any
+# cases/*.sh file; with no cases/ dir only run.sh counts.
+corpus="${tmp}/corpus"
+{
+  cat -- "$runsh"
+  for f in "${repo_root}/test/shell/cases/"*.sh; do
+    if [ -f "$f" ]; then
+      cat -- "$f"
+    fi
+  done
+} > "$corpus"
 claims="${tmp}/claims"
 : > "$claims"
 
@@ -128,7 +143,7 @@ while IFS= read -r marker; do
     grep -F -- ":${marker}" "$hits" >> "$fail"
     continue
   fi
-  if [ "$claim_script" != "-" ] && ! grep -qF -- "opencode/bin/${claim_script}" "$runsh"; then
+  if [ "$claim_script" != "-" ] && ! grep -qF -- "opencode/bin/${claim_script}" "$corpus"; then
     uncased=$((uncased + 1))
     grep -F -- ":${marker}" "$hits" >> "$fail"
   fi
@@ -136,7 +151,7 @@ done < <(sed 's/.*://' "$hits" | sort -u)
 
 if [ -s "$fail" ]; then
   cat -- "$fail" >&2
-  echo "lint-stubs: ${orphans} unclaimed stub marker(s), ${uncased} without a test/shell/run.sh case; claim each family in ${LINT_STUBS_LIST:-opencode/stubs.list} (<prefix> <script|->), and cover the real opencode/bin/ script with a shell case (AGENTS.md #324)" >&2
+  echo "lint-stubs: ${orphans} unclaimed stub marker(s), ${uncased} without a shell case (run.sh or cases/); claim each family in ${LINT_STUBS_LIST:-opencode/stubs.list} (<prefix> <script|->), and cover the real opencode/bin/ script in run.sh or a cases/*.sh file (AGENTS.md #324)" >&2
   exit 1
 fi
 exit 0

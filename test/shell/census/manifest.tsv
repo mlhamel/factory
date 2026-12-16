@@ -1,0 +1,44 @@
+01	setup-ollama	93	6	0	setup-ollama.sh
+02	setup-ollama-on-darwin	42	2	0	setup-ollama.sh on Darwin
+03	setup	87	6	0	setup.sh
+04	setup-skip-guards	139	6	0	setup.sh SKIP_* guards
+05	setup-git-hooks-prek-provisioning-wiring	134	7	0	setup.sh git hooks (prek provisioning + wiring)
+06	setup-packages-step-on-darwin	73	4	0	setup.sh packages step on Darwin
+07	go-install-setup-go-step	197	9	0	go/install.sh + setup.sh go step
+08	setup-director	254	17	0	setup-director.sh
+09	setup-director-on-darwin	26	1	0	setup-director.sh on Darwin
+10	bin-oc-tokens	339	15	0	bin/oc-tokens
+11	bin-oh-fix	83	5	0	bin/oh-fix
+12	openhands-openhands	470	20	0	openhands/openhands.sh
+13	banner	119	6	0	banner.sh
+14	cmd-factory-go-sign-e2e	159	6	0	cmd/factory Go sign e2e
+15	sync-cases-sync-make-sync	333	16	0	sync cases (sync.sh / make sync)
+16	status	41	1	0	status.sh
+17	status-wsl2-posture-row	370	17	0	status.sh WSL2 posture row (#805)
+18	opencode-web	251	15	0	opencode/web.sh
+19	sync-web-ui	134	7	0	sync.sh web UI
+20	opencode-gh-app-host-helper-fallback	298	18	0	opencode/gh-app.sh + host helper fallback
+21	repo-hygiene-tracked-scripts-keep-their-executable-bit	56	1	0	repo hygiene: tracked scripts keep their executable bit
+22	test-e2e-scratch-root	69	2	2	test/e2e scratch root (#790)
+23	test-e2e-wsl2-gates	81	3	0	test/e2e/wsl2.sh gates (#822)
+24	test-e2e-wsl2-checkpoint-content	251	8	11	test/e2e/wsl2.sh checkpoint content (#823)
+25	suite-header-self-snapshot-exec-issue-175	118	2	0	suite header: self-snapshot exec (issue #175)
+26	queue-drift-as-seen-by-sync-and-status	230	11	0	queue drift as seen by sync.sh and status.sh
+27	sync-gvisor-sync-s-check-gvisor-fix-gvisor-routing	488	16	0	sync gVisor (sync.sh's check_gvisor/fix_gvisor routing)
+28	queue-list-batched-graphql-timelines-447-500	62	1	0	queue list batched graphql timelines (#447, #500)
+29	docker-session-run-dry-run-mints-no-real-token	108	5	0	docker/session-run.sh: dry-run mints no real token (#246)
+30	613-the-docker-mode-drainer-hands-the-script-its-own-stamp-and	52	1	0	#613: the docker-mode drainer hands the script its own stamp and
+31	docker-session-run-queue-docker-runtime-passthrough	74	2	0	docker/session-run.sh: QUEUE_DOCKER_RUNTIME passthrough (#597)
+32	egress-allow-list-as-config-defaults-live-in	63	3	0	egress allow-list as config (#649): defaults live in
+33	docker-egress-fence-per-session-internal-net-allow-list	268	7	0	docker/egress fence (#612): per-session --internal net + allow-list
+34	docker-build-make-docker-build-builds-the-session-images	97	4	0	docker/build.sh: make docker-build builds the session images (#639)
+35	setup-wsl2	554	17	194	setup-wsl2.sh (#806)
+36	opencode-bin-lint-renames-rename-residue-lint-issue-178	93	5	0	opencode/bin/lint-renames: rename-residue lint (issue #178)
+37	opencode-bin-lint-dockerfiles-dockerfile-hadolint-issue-594	402	11	35	opencode/bin/lint-dockerfiles: Dockerfile hadolint (issue #594)
+38	opencode-bin-lint-workflows-actions-config-zizmor-issue-595	387	15	0	opencode/bin/lint-workflows: Actions-config zizmor (issue #595)
+39	docker-gvisor	531	14	34	docker/gvisor.sh
+40	opencode-bin-lint-blockquotes-markdown-blockquote-continuation	139	5	4	opencode/bin/lint-blockquotes: markdown blockquote-continuation
+41	opencode-bin-lint-hooks-prek-hooks-lint-issue-780	202	11	9	opencode/bin/lint-hooks: prek hooks lint (issue #780)
+42	label-state-issue-678-queue-label-state-machine	458	19	17	label-state (issue #678: queue label state machine)
+43	scripts-release-build	226	3	2	scripts/release-build.sh
+44	install	521	8	4	install.sh
