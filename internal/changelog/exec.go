@@ -36,6 +36,20 @@ func (ExecGit) CommitTime(root, hash string) (string, bool) {
 	return strings.TrimSpace(string(out)), true
 }
 
+func (ExecGit) Tags(root string) []string {
+	out, err := exec.Command("git", "-C", root, "tag", "--list").Output()
+	if err != nil {
+		return nil
+	}
+	var tags []string
+	for _, line := range strings.Split(string(out), "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			tags = append(tags, line)
+		}
+	}
+	return tags
+}
+
 type ExecPrettier struct{}
 
 func (ExecPrettier) OnPath() bool {

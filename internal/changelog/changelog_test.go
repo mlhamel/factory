@@ -14,6 +14,7 @@ type stubGit struct {
 	times     map[string]int64
 	known     map[string]bool
 	ancestors map[[2]string]bool
+	tags      []string
 }
 
 func (g *stubGit) Toplevel() (string, bool) {
@@ -34,6 +35,10 @@ func (g *stubGit) CommitTime(_, hash string) (string, bool) {
 		return "", false
 	}
 	return strconv.FormatInt(ts, 10), true
+}
+
+func (g *stubGit) Tags(_ string) []string {
+	return g.tags
 }
 
 type stubPrettier struct {
@@ -78,6 +83,22 @@ func (r *repo) commit(hash string, ts int64) {
 	r.git.times[hash] = ts
 	r.git.known[hash] = true
 	r.git.ancestors[[2]string{hash, "HEAD"}] = true
+}
+
+// tag mints a release tag the Since tests see as reachable from HEAD and
+// dated ts. For an unreachable tag, delete the ancestry edge by hand:
+// delete(git.ancestors, [2]string{name, "HEAD"}).
+func (r *repo) tag(name string, ts int64) {
+	r.git.tags = append(r.git.tags, name)
+	r.git.times[name] = ts
+	r.git.known[name] = true
+	r.git.ancestors[[2]string{name, "HEAD"}] = true
+}
+
+// inTag wires commit hash as an ancestor of tag: the change predates the
+// tag cut, whatever its committer time says.
+func (r *repo) inTag(hash, tag string) {
+	r.git.ancestors[[2]string{hash, tag}] = true
 }
 
 func (r *repo) frag(t *testing.T, name, body string) {

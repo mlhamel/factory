@@ -91,6 +91,10 @@ var pendingRun = func() (changelog.Result, error) {
 	return changelog.Pending(changelog.ExecGit{})
 }
 
+var listRun = func() (changelog.Result, error) {
+	return changelog.Since(changelog.ExecGit{})
+}
+
 func runSetup(e *queue.Env, args []string) (string, string, int) {
 	opts := queue.SetupOptions{}
 	check := false
@@ -213,7 +217,7 @@ func runTriage(e *queue.Env, args []string, self string) (string, string, int) {
 }
 
 func changelogUsage(label string) string {
-	return fmt.Sprintf("usage: %s fold|aggregate|pending\n", label)
+	return fmt.Sprintf("usage: %s list|fold|aggregate|pending\n", label)
 }
 
 func runChangelog(e *queue.Env, args []string, self string) (string, string, int) {
@@ -222,17 +226,22 @@ func runChangelog(e *queue.Env, args []string, self string) (string, string, int
 	if len(args) > 0 {
 		verb = args[0]
 	}
-	if verb == "" || verb == "-h" || verb == "--help" {
+	// With no verb the default is the read-only view of every change since
+	// the last reachable release tag (issue #851).
+	if verb == "-h" || verb == "--help" {
 		return changelogUsage(label), "", 0
 	}
-	if verb != "fold" && verb != "aggregate" && verb != "pending" {
+	if verb != "" && verb != "list" && verb != "fold" && verb != "aggregate" && verb != "pending" {
 		return "", changelogUsage(label) + theme.Alarm(e.HUD,
-			"changelog: unknown subcommand: "+verb+" (try '"+label+" fold')") + "\n", 2
+			"changelog: unknown subcommand: "+verb+" (try '"+label+" list')") + "\n", 2
 	}
 	if len(args) > 1 {
 		return "", theme.Alarm(e.HUD, "changelog: "+verb+" takes no arguments") + "\n" + changelogUsage(label), 1
 	}
-	runner := foldRun
+	runner := listRun
+	if verb == "fold" || verb == "aggregate" {
+		runner = foldRun
+	}
 	if verb == "pending" {
 		runner = pendingRun
 	}

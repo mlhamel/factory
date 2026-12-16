@@ -8,23 +8,25 @@ import (
 	"github.com/mlhamel/factory/internal/queue"
 )
 
-var changelogVerbs = []string{"fold", "aggregate", "pending"}
+var changelogVerbs = []string{"fold", "aggregate", "pending", "list"}
 
-// stubChangelogRunners swaps both changelog runners for one stub so every
-// verb loop subtest exercises its stub no matter which runner its verb
+// stubChangelogRunners swaps all three changelog runners for one stub so
+// every verb loop subtest exercises its stub no matter which runner its verb
 // dispatches to.
 func stubChangelogRunners(t *testing.T, stub func() (changelog.Result, error)) {
 	t.Helper()
-	origFold, origPending := foldRun, pendingRun
-	foldRun, pendingRun = stub, stub
+	origFold, origPending, origList := foldRun, pendingRun, listRun
+	foldRun, pendingRun, listRun = stub, stub, stub
 	t.Cleanup(func() {
-		foldRun, pendingRun = origFold, origPending
+		foldRun, pendingRun, listRun = origFold, origPending, origList
 	})
 }
 
 func TestChangelogUsageFormsExit0(t *testing.T) {
-	want := "usage: factory changelog fold|aggregate|pending\n"
-	for _, argv := range [][]string{{"changelog"}, {"changelog", "-h"}, {"changelog", "--help"}} {
+	// The no-argument form dispatches to the list runner (issue #851), so
+	// only -h/--help stay usage-only.
+	want := "usage: factory changelog list|fold|aggregate|pending\n"
+	for _, argv := range [][]string{{"changelog", "-h"}, {"changelog", "--help"}} {
 		out, errMsg, code := Run(argv, "factory", &queue.Env{})
 		if code != 0 {
 			t.Fatalf("exit code for %v: want 0, got %d", argv, code)
@@ -46,12 +48,12 @@ func TestChangelogUnknownSubcommand(t *testing.T) {
 	if out != "" {
 		t.Fatalf("stdout: want empty, got %q", out)
 	}
-	want := "usage: factory changelog fold|aggregate|pending\nchangelog: unknown subcommand: bogus (try 'factory changelog fold')\n"
+	want := "usage: factory changelog list|fold|aggregate|pending\nchangelog: unknown subcommand: bogus (try 'factory changelog list')\n"
 	if errMsg != want {
 		t.Fatalf("stderr must lead with the usage and name the verb:\nwant: %q\ngot:  %q", want, errMsg)
 	}
 	_, errMsg, _ = Run([]string{"changelog", "bogus"}, "oc", &queue.Env{})
-	wantOC := "usage: oc changelog fold|aggregate|pending\nchangelog: unknown subcommand: bogus (try 'oc changelog fold')\n"
+	wantOC := "usage: oc changelog list|fold|aggregate|pending\nchangelog: unknown subcommand: bogus (try 'oc changelog list')\n"
 	if errMsg != wantOC {
 		t.Fatalf("the label must interpolate into the usage and try line:\nwant: %q\ngot:  %q", wantOC, errMsg)
 	}
@@ -71,7 +73,7 @@ func TestChangelogFoldAndAggregateRejectExtraArgs(t *testing.T) {
 			if out != "" {
 				t.Fatalf("stdout: want empty, got %q", out)
 			}
-			want := "changelog: " + verb + " takes no arguments\nusage: factory changelog fold|aggregate|pending\n"
+			want := "changelog: " + verb + " takes no arguments\nusage: factory changelog list|fold|aggregate|pending\n"
 			if errMsg != want {
 				t.Fatalf("stderr:\nwant: %q\ngot:  %q", want, errMsg)
 			}
@@ -196,5 +198,37 @@ func TestChangelogPendingDispatchesToPendingRunner(t *testing.T) {
 	}
 	if errMsg != "" {
 		t.Fatalf("stderr: want empty, got %q", errMsg)
+	}
+}
+
+// TestChangelogListDispatchesToListRunner pins AC1 of issue #851: the bare
+// command and the list verb are one view. Both argv shapes dispatch to the
+// list runner, and neither may fall into the fold/pending runners.
+func TestChangelogListDispatchesToListRunner(t *testing.T) {
+	origFold, origPending, origList := foldRun, pendingRun, listRun
+	defer func() { foldRun, pendingRun, listRun = origFold, origPending, origList }()
+	foldRun = func() (changelog.Result, error) {
+		t.Fatal("the list view dispatched into the fold runner")
+		return changelog.Result{}, nil
+	}
+	pendingRun = func() (changelog.Result, error) {
+		t.Fatal("the list view dispatched into the pending runner")
+		return changelog.Result{}, nil
+	}
+	listRun = func() (changelog.Result, error) {
+		return changelog.Result{Stdout: "changes since v0.1.0:\n1 change(s) since v0.1.0\n"}, nil
+	}
+	for _, argv := range [][]string{{"changelog", "list"}, {"changelog"}} {
+		out, errMsg, code := Run(argv, "factory", &queue.Env{})
+		if code != 0 {
+			t.Fatalf("exit code for %v: want 0, got %d", argv, code)
+		}
+		wantOut := "changelog: changes since v0.1.0:\n1 change(s) since v0.1.0\n"
+		if out != wantOut {
+			t.Fatalf("stdout for %v must carry the list lead:\nwant: %q\ngot:  %q", argv, wantOut, out)
+		}
+		if errMsg != "" {
+			t.Fatalf("stderr for %v: want empty, got %q", argv, errMsg)
+		}
 	}
 }

@@ -16,6 +16,7 @@ type Git interface {
 	Verify(root, ref string) bool
 	Ancestor(root, ref, target string) bool
 	CommitTime(root, hash string) (ts string, ok bool)
+	Tags(root string) []string
 }
 
 type Prettier interface {
