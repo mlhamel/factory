@@ -153,7 +153,24 @@ order:
    alone changes nothing; a file that already exists is left
    byte-for-byte untouched, never overwritten. Key list, defaults
    and the precedence order live under _Per-repo config_ below.
-8. The drainer install — the exact same path as
+8. The provider knobs (#858) — the pass asks which provider the
+   queue drains with (`anthropic`, `ollama` or `openai`) and which
+   model to run (a per-provider default is suggested), then offers
+   to store that provider's API key in the home key store
+   (`~/.config/factory/keys/<provider>`, directory 0700, key 0600)
+   with masked input — the characters never echo. The knobs are
+   recorded to `factory.toml` — provider and model, never a key;
+   the key never lands in the file, the report or any log. An
+   empty answer keeps what is already configured (and when nothing
+   has ever been configured, the stage is skipped outright — setup
+   never pushes a provider onto a repo that drains on the opencode
+   default); a `--provider`/`--model` flag pre-answers its
+   question; and a run with no terminal on stdin prompts nothing —
+   the flags, else the file's current knobs, are the answers, and
+   the key seeds itself from the provider's standard environment
+   variable only when no key is stored yet. Full story under
+   _Providers, models and keys_ below.
+9. The drainer install — the exact same path as
    `factory install`, unless `--no-install`.
 
 Each step reports `created`, `already present` or `skipped`, so a
@@ -162,10 +179,13 @@ reports its policy outcome (`refreshed stale`,
 `left locally modified`, `left untracked`). A repo seeded before
 the label state machine was distributed migrates by re-running
 `factory setup` — the stale tracked copies are then refreshed,
-still without anything being pushed. Flags: `--tooling-repo owner/repo`
-(selects which repo the `AGENTS.md` boundary text names; default
-`mlhamel/factory`) and `--no-install` (seed only — add the drainer
-later with `factory install`). The signal responder is
+still without anything being pushed. Flags: `--tooling-repo
+owner/repo` (selects which repo the `AGENTS.md` boundary text names;
+default `mlhamel/factory`), `--provider anthropic|ollama|openai` and
+`--model name` (pre-answer their prompts), `--check` (the pass
+read-only — nothing written, nothing prompted) and `--no-install`
+(seed only — add the drainer later with `factory install`). The
+signal responder is
 deliberately out of scope: it stays an opt-in via
 `factory respond install`.
 
@@ -1621,6 +1641,12 @@ plus the `QUEUE_SANDBOX` value and, in gvisor mode, the daemon's
 `runsc` registration. Knobs resolve exactly like a drain resolves
 them: from the process env, backfilled from the installed drainer
 unit file where unset, so the report shows what a pass would see.
+A set `QUEUE_PROVIDER` adds the #860 provider rows — the key
+resolution (a missing or shaped-out key FAILs with the exact fix;
+a keyless ollama on a non-`:cloud` model is a valid local-server
+setup, no row owed) and, fence mode, the provider's API host
+joining the egress allow-list. An unset provider prints no row and
+keeps the pre-#860 preflight.
 
 `--live` adds the fence probe: a throwaway container on the fence
 network runs the egress assertions through the real proxy process —
@@ -1702,18 +1728,19 @@ from the file and the env var; an `image` is owned by the repo that
 names it (the division of labor is in _The session-image model_,
 under _Docker sandbox mode_):
 
-| Key                     | Env override                  | Default                                             | Meaning                                                                                                                                  |
-| ----------------------- | ----------------------------- | --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `max_parallel`          | `QUEUE_MAX_PARALLEL`          | `2`                                                 | drain-slot pool size (integer ≥ 1); the responder is +1 beyond it                                                                        |
-| `model`                 | `QUEUE_MODEL`                 | (opencode default)                                  | `-m` passed to headless `opencode run`; quoted string                                                                                    |
-| `signals`               | `QUEUE_SIGNALS`               | `conflicts,ci,reviews`                              | respond tick order, quoted csv of those tokens, `flip` opt-in (a token may be dropped; unknown tokens are refused)                       |
-| `conflict_max_attempts` | `QUEUE_CONFLICT_MAX_ATTEMPTS` | `3`                                                 | conflict sessions one head sha may get (integer ≥ 1)                                                                                     |
-| `timeout_seconds`       | `QUEUE_TIMEOUT_SECONDS`       | `3600`                                              | one drainer session's timeout cap (integer ≥ 1)                                                                                          |
-| `stall_seconds`         | `QUEUE_STALL_SECONDS`         | `900`                                               | stall watchdog window — seconds of session-log silence before the session is killed and the issue requeued (integer ≥ 1)                 |
-| `stall_max_attempts`    | `QUEUE_STALL_MAX_ATTEMPTS`    | `3`                                                 | requeue budget for stalls of one issue (integer ≥ 1); the spent budget flips it to `needs-human`                                         |
-| `egress_allow_hosts`    | `QUEUE_EGRESS_ALLOW_HOSTS`    | unset                                               | additive host csv appended to the fence allow-list defaults (unset = the shipped list)                                                   |
-| `image`                 | `QUEUE_DOCKER_IMAGE`          | the runner's `factory-queue-factory:<opencode-pin>` | session image the docker/gvisor sandbox runs (`docs/queue-docker.md`); quoted string; unset/empty falls to the runner's versions.env pin |
-| `timer_interval`        | `QUEUE_TIMER_INTERVAL`        | `5`                                                 | drain-pass cadence in minutes (integer 1..30 dividing 60); install-time — re-run `factory install` to apply                              |
+| Key                     | Env override                  | Default                                             | Meaning                                                                                                                                                                                                                                                                             |
+| ----------------------- | ----------------------------- | --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `max_parallel`          | `QUEUE_MAX_PARALLEL`          | `2`                                                 | drain-slot pool size (integer ≥ 1); the responder is +1 beyond it                                                                                                                                                                                                                   |
+| `model`                 | `QUEUE_MODEL`                 | (opencode default)                                  | `-m` passed to headless `opencode run`; quoted string; under a configured `provider` a bare name composes as `provider/<model>` and a `provider/`-prefixed value rides as-is (a foreign prefix is refused at launch — see _Providers, models and keys_)                             |
+| `provider`              | `QUEUE_PROVIDER`              | (opencode default)                                  | provider backing the queue sessions — `anthropic`, `ollama` or `openai` (`backend` is an accepted alias of the same knob, the two never disagree); the setup pass records it with the model — never a key; unset = the opencode default behavior (see _Providers, models and keys_) |
+| `signals`               | `QUEUE_SIGNALS`               | `conflicts,ci,reviews`                              | respond tick order, quoted csv of those tokens, `flip` opt-in (a token may be dropped; unknown tokens are refused)                                                                                                                                                                  |
+| `conflict_max_attempts` | `QUEUE_CONFLICT_MAX_ATTEMPTS` | `3`                                                 | conflict sessions one head sha may get (integer ≥ 1)                                                                                                                                                                                                                                |
+| `timeout_seconds`       | `QUEUE_TIMEOUT_SECONDS`       | `3600`                                              | one drainer session's timeout cap (integer ≥ 1)                                                                                                                                                                                                                                     |
+| `stall_seconds`         | `QUEUE_STALL_SECONDS`         | `900`                                               | stall watchdog window — seconds of session-log silence before the session is killed and the issue requeued (integer ≥ 1)                                                                                                                                                            |
+| `stall_max_attempts`    | `QUEUE_STALL_MAX_ATTEMPTS`    | `3`                                                 | requeue budget for stalls of one issue (integer ≥ 1); the spent budget flips it to `needs-human`                                                                                                                                                                                    |
+| `egress_allow_hosts`    | `QUEUE_EGRESS_ALLOW_HOSTS`    | unset                                               | additive host csv appended to the fence allow-list defaults (unset = the shipped list)                                                                                                                                                                                              |
+| `image`                 | `QUEUE_DOCKER_IMAGE`          | the runner's `factory-queue-factory:<opencode-pin>` | session image the docker/gvisor sandbox runs (`docs/queue-docker.md`); quoted string; unset/empty falls to the runner's versions.env pin                                                                                                                                            |
+| `timer_interval`        | `QUEUE_TIMER_INTERVAL`        | `5`                                                 | drain-pass cadence in minutes (integer 1..30 dividing 60); install-time — re-run `factory install` to apply                                                                                                                                                                         |
 
 The file is a strict TOML subset, parsed by the drainer with zero
 dependencies: flat `key = value` lines, `#` comments, quoted strings
@@ -1723,7 +1750,10 @@ subset refuses to parse rather than parse halfway.
 
 Validation fails fast: an unknown key, a duplicate key, an integer
 below 1, an unknown signal token, an `egress_allow_hosts` value whose
-csv trims to nothing, an `image` value that trims to nothing, or any
+csv trims to nothing, an `image` value that trims to nothing, an
+unknown `provider` or `backend` value or a `provider`/`backend` pair
+that disagree (they are one knob, the mis-pasted value never echoed),
+or any
 broken syntax aborts every
 command at dispatch with `factory.toml: line N: …` naming the problem
 — a typo'd key can never silently fall back to its default. No
@@ -1737,8 +1767,10 @@ source — `default`, `default + file` or `default + env`.
 
 ## Knobs
 
-The ten drainer behavior knobs below — `QUEUE_MAX_PARALLEL`,
-`QUEUE_MODEL`, `QUEUE_SIGNALS`, `QUEUE_CONFLICT_MAX_ATTEMPTS`,
+The eleven
+drainer behavior knobs below — `QUEUE_MAX_PARALLEL`,
+`QUEUE_MODEL`, `QUEUE_PROVIDER`, `QUEUE_SIGNALS`,
+`QUEUE_CONFLICT_MAX_ATTEMPTS`,
 `QUEUE_TIMEOUT_SECONDS`, `QUEUE_STALL_SECONDS`,
 `QUEUE_STALL_MAX_ATTEMPTS`, `QUEUE_EGRESS_ALLOW_HOSTS`,
 `QUEUE_DOCKER_IMAGE`, `QUEUE_TIMER_INTERVAL` — can also be set
@@ -1746,30 +1778,31 @@ per repo in `factory.toml`
 (see _Per-repo config_ above); when both name a knob the environment
 wins. Machine paths, repo identity and tokens never move to the file.
 
-| Variable                                                    | Default                                                                                 | Meaning                                                                                                                                                   |
-| ----------------------------------------------------------- | --------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `QUEUE_REPO`                                                | origin remote                                                                           | `owner/repo` the queue lives in — its slug also names the per-repo state root and the systemd instance                                                    |
-| `QUEUE_REPO_DIR`                                            | this repo                                                                               | checkout the agent works in                                                                                                                               |
-| `QUEUE_DEFAULT_BRANCH`                                      | `master` (then `main`)                                                                  | base branch for the checkout check, the worktrees and the rebase sweep                                                                                    |
-| `QUEUE_TIMEOUT_SECONDS`                                     | `3600`                                                                                  | cap on the agent session                                                                                                                                  |
-| `QUEUE_STALL_SECONDS`                                       | `900`                                                                                   | stall watchdog window (seconds of session-log silence; unset, invalid or under 1 = 900)                                                                   |
-| `QUEUE_STALL_MAX_ATTEMPTS`                                  | `3`                                                                                     | stall requeue budget per issue (unset, invalid or under 1 = 3); over the cap → `needs-human`; the next non-stall exit clears the count                    |
-| `QUEUE_MODEL`                                               | (opencode default)                                                                      | `-m` passed to `opencode run`; cloud pinning when `OLLAMA_API_KEY` is set (see below)                                                                     |
-| `QUEUE_LABEL_READY/WORKING/DONE/BLOCKED/NEEDS_HUMAN/TRIAGE` | `agent-ready`/`agent-working`/`agent-done`/`agent-blocked`/`needs-human`/`needs-triage` | queue labels; the first five all-or-nothing (a partial set falls back to the defaults), TRIAGE optional and independent                                   |
-| `QUEUE_LOCK_FILE`                                           | `<state root>/queue.lock`                                                               | the one-at-a-time pass lock                                                                                                                               |
-| `QUEUE_MAX_PARALLEL`                                        | `2`                                                                                     | max sessions per pass (`1` = the old serial behavior; invalid values fall back to 2)                                                                      |
-| `QUEUE_WORKTREE_DIR`                                        | `<state root>/worktrees`                                                                | detached per-slot worktrees the sessions run in (`slot-<n>/`)                                                                                             |
-| `QUEUE_LOG_DIR`                                             | `<state root>/logs`                                                                     | per-issue session logs                                                                                                                                    |
-| `QUEUE_REVIEW_STATE_FILE`                                   | `<state root>/review-state.json`                                                        | per-PR watermark of the newest processed review comment                                                                                                   |
-| `QUEUE_CONFLICTS_STATE_FILE`                                | `<state root>/conflicts-state.json`                                                     | per-PR+head-SHA watermark of the settled conflict attempts on each head                                                                                   |
-| `QUEUE_CONFLICT_MAX_ATTEMPTS`                               | `3`                                                                                     | relaunch budget per conflicted head sha (unset, invalid or under 1 = 3); spent heads flip to needs-human; attempts count only for PRs that close an issue |
-| `QUEUE_CI_STATE_FILE`                                       | `<state root>/ci-state.json`                                                            | per-PR+head-SHA watermark so one head gets one CI-fix launch                                                                                              |
-| `QUEUE_LINT_STATE_FILE`                                     | `<state root>/lint-state.json`                                                          | master-lint verdict record for the lint sensor (probe cache: `make lint` runs on a sha bump or a verdict over 24 h old)                                   |
-| `QUEUE_SIGNALS`                                             | `conflicts,ci,reviews`                                                                  | csv of signals `respond` reacts to, in tick order (unset/empty = the default set; add `flip` to opt in; an unknown token dies at startup)                 |
-| `QUEUE_WATCH_SECONDS`                                       | `60`                                                                                    | responder pass cadence in seconds; values under 10 fall back to 60 (the retired `QUEUE_REVIEW_WATCH_SECONDS` reads)                                       |
-| `QUEUE_BOT_USER`                                            | `mlhamel-factory-agent[bot]`                                                            | the login whose renderings are never review input (`app/` prefix, bare or `[bot]` suffix all count; shared default, not per-repo)                         |
-| `QUEUE_GH_APP_TOKEN`                                        | `~/.local/bin/gh-app-token`                                                             | the App helper                                                                                                                                            |
-| `QUEUE_REAP_STALE_MINUTES`                                  | `120`                                                                                   | minutes of session-log silence (or claim-comment age) before a claim counts as stuck                                                                      |
+| Variable                                                    | Default                                                                                 | Meaning                                                                                                                                                                                                                   |
+| ----------------------------------------------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `QUEUE_REPO`                                                | origin remote                                                                           | `owner/repo` the queue lives in — its slug also names the per-repo state root and the systemd instance                                                                                                                    |
+| `QUEUE_REPO_DIR`                                            | this repo                                                                               | checkout the agent works in                                                                                                                                                                                               |
+| `QUEUE_DEFAULT_BRANCH`                                      | `master` (then `main`)                                                                  | base branch for the checkout check, the worktrees and the rebase sweep                                                                                                                                                    |
+| `QUEUE_TIMEOUT_SECONDS`                                     | `3600`                                                                                  | cap on the agent session                                                                                                                                                                                                  |
+| `QUEUE_STALL_SECONDS`                                       | `900`                                                                                   | stall watchdog window (seconds of session-log silence; unset, invalid or under 1 = 900)                                                                                                                                   |
+| `QUEUE_STALL_MAX_ATTEMPTS`                                  | `3`                                                                                     | stall requeue budget per issue (unset, invalid or under 1 = 3); over the cap → `needs-human`; the next non-stall exit clears the count                                                                                    |
+| `QUEUE_MODEL`                                               | (opencode default)                                                                      | `-m` passed to `opencode run`; cloud pinning when `OLLAMA_API_KEY` is set and no `provider` stands (see below); under a configured provider a bare name composes as `provider/<model>` (see _Providers, models and keys_) |
+| `QUEUE_PROVIDER`                                            | (opencode default)                                                                      | provider backing the headless sessions — `anthropic`, `ollama` or `openai` (file key `provider`, alias `backend`); rides the sandboxed session env as the fence contract — see _Providers, models and keys_               |
+| `QUEUE_LABEL_READY/WORKING/DONE/BLOCKED/NEEDS_HUMAN/TRIAGE` | `agent-ready`/`agent-working`/`agent-done`/`agent-blocked`/`needs-human`/`needs-triage` | queue labels; the first five all-or-nothing (a partial set falls back to the defaults), TRIAGE optional and independent                                                                                                   |
+| `QUEUE_LOCK_FILE`                                           | `<state root>/queue.lock`                                                               | the one-at-a-time pass lock                                                                                                                                                                                               |
+| `QUEUE_MAX_PARALLEL`                                        | `2`                                                                                     | max sessions per pass (`1` = the old serial behavior; invalid values fall back to 2)                                                                                                                                      |
+| `QUEUE_WORKTREE_DIR`                                        | `<state root>/worktrees`                                                                | detached per-slot worktrees the sessions run in (`slot-<n>/`)                                                                                                                                                             |
+| `QUEUE_LOG_DIR`                                             | `<state root>/logs`                                                                     | per-issue session logs                                                                                                                                                                                                    |
+| `QUEUE_REVIEW_STATE_FILE`                                   | `<state root>/review-state.json`                                                        | per-PR watermark of the newest processed review comment                                                                                                                                                                   |
+| `QUEUE_CONFLICTS_STATE_FILE`                                | `<state root>/conflicts-state.json`                                                     | per-PR+head-SHA watermark of the settled conflict attempts on each head                                                                                                                                                   |
+| `QUEUE_CONFLICT_MAX_ATTEMPTS`                               | `3`                                                                                     | relaunch budget per conflicted head sha (unset, invalid or under 1 = 3); spent heads flip to needs-human; attempts count only for PRs that close an issue                                                                 |
+| `QUEUE_CI_STATE_FILE`                                       | `<state root>/ci-state.json`                                                            | per-PR+head-SHA watermark so one head gets one CI-fix launch                                                                                                                                                              |
+| `QUEUE_LINT_STATE_FILE`                                     | `<state root>/lint-state.json`                                                          | master-lint verdict record for the lint sensor (probe cache: `make lint` runs on a sha bump or a verdict over 24 h old)                                                                                                   |
+| `QUEUE_SIGNALS`                                             | `conflicts,ci,reviews`                                                                  | csv of signals `respond` reacts to, in tick order (unset/empty = the default set; add `flip` to opt in; an unknown token dies at startup)                                                                                 |
+| `QUEUE_WATCH_SECONDS`                                       | `60`                                                                                    | responder pass cadence in seconds; values under 10 fall back to 60 (the retired `QUEUE_REVIEW_WATCH_SECONDS` reads)                                                                                                       |
+| `QUEUE_BOT_USER`                                            | `mlhamel-factory-agent[bot]`                                                            | the login whose renderings are never review input (`app/` prefix, bare or `[bot]` suffix all count; shared default, not per-repo)                                                                                         |
+| `QUEUE_GH_APP_TOKEN`                                        | `~/.local/bin/gh-app-token`                                                             | the App helper                                                                                                                                                                                                            |
+| `QUEUE_REAP_STALE_MINUTES`                                  | `120`                                                                                   | minutes of session-log silence (or claim-comment age) before a claim counts as stuck                                                                                                                                      |
 
 `<state root>` means `~/.local/share/factory/queue/<owner--repo>`,
 e.g. `~/.local/share/factory/queue/mlhamel--factory`.
@@ -1786,7 +1819,117 @@ the resolved id to `-m`. Inherited `OPENCODE_CONFIG` /
 `OPENCODE_CONFIG_CONTENT` values are dropped from the session env so
 the generated doc is the only injected config. Without the key an
 unchanged `:cloud` id reaches `opencode` and fails (no such model) —
-set the key or drop the pin.
+set the key or drop the pin. The pin belongs to the unset-provider
+mode only: once `provider` (or `backend`) is configured, sessions
+take the provider route described in _Providers, models and keys_
+below and this pin never fires.
+
+## Providers, models and keys
+
+Since #854 the drainer can back its headless sessions with an
+explicit OpenCode provider: `anthropic`, `ollama` and `openai` are
+the supported vocabulary. The knobs are `provider` (the file also
+accepts `backend` as an alias of the same knob — the two keys may
+never disagree) and `model`, settable from `factory.toml` and
+overridable by the `QUEUE_PROVIDER` / `QUEUE_MODEL` environment
+variables (env beats file beats the opencode default, like every
+knob above). `factory config` reports both knobs with their source.
+
+Leaving `provider` unset is today's exact behavior — the first
+acceptance criterion of the feature: the session runs on opencode's
+own provider handling and model resolution, including the `QUEUE_MODEL`
+ollama cloud pin above. Nothing migrates by installing this feature;
+a repo opts in by configuring the knobs (usually through `factory
+setup`).
+
+### What setup writes and where
+
+`factory setup` (step 8 of the setup list above) settles the three answers:
+
+- the **provider** — `anthropic | ollama | openai`; an unknown value
+  is refused with the vocabulary named (the mis-pasted value itself
+  is never echoed);
+- the **model** — suggested per provider; a bare name composes as
+  `provider/<model>` at launch, so the value stays what the file
+  layer documents (see _Per-repo config_);
+- the **API key** — offered once per provider, with masked input
+  (the characters never echo) and a re-ask on a malformed value, so
+  a mis-pasted secret is fought over before anything is stored;
+  pressing Enter keeps an already-stored key.
+
+The knobs land in `factory.toml` — provider and model, never a key.
+The key, when one is stored, goes to the home key store
+`~/.config/factory/keys/<provider>` — always under the real home
+directory, never inside a repo or worktree: the directory is
+tightened to 0700 and the key file 0600, and a stored key found
+group- or world-readable fails closed with the exact `chmod 0600`
+fix named. The store is seeded from the provider's standard
+environment variable (`ANTHROPIC_API_KEY`, `OLLAMA_API_KEY`,
+`OPENAI_API_KEY`) only when its file is still absent — an env var
+may fill an empty store, never silently overwrite a stored key.
+
+### Which key a session uses
+
+Resolution is layered: the stored key is the default, the provider's
+standard environment variable overrides it, and the two layers are
+checked for shape (a present-but-blank override stops the run instead
+of hiding behind a stored key; a malformed stored key is a failure
+naming the path). The resolution happens before a session touches
+disk — a missing or invalid key stops the launch with zero side
+effects, and the key rides the session environment under its standard
+variable, never argv, a prompt or a transcript. Ollama is the one
+key-optional provider: no stored key and no `OLLAMA_API_KEY` is the
+valid local-server setup, and only a `:cloud` model id turns a
+missing key into an error. Every other provider names the fix in its
+error: export the variable or store one with `factory setup`.
+
+### Checking without changing
+
+`factory setup --check` runs the provider part read-only: it reports
+the configured provider and model plus whether a key resolves —
+printed only as configured or absent, never the value — and writes
+nothing. A provider with no key anywhere is an `action required`
+line (exit 2) naming the fix (re-run setup or export the variable);
+a key-less ollama on a non-`:cloud` model reports ready — the local
+server needs no key.
+
+### No silent fallback
+
+Failures are explicit, never degraded:
+
+- an unknown provider (file or environment) is refused naming the
+  vocabulary, before any session;
+- `provider` and `backend` disagreeing is refused (one knob, one
+  value);
+- at launch, a `model` carrying another provider's prefix (e.g.
+  `ollama/…` under `provider = "openai"`) errors instead of silently
+  launching another provider's model, and an empty model errors
+  naming the provider with its setup default suggested;
+- a key that fails to resolve or validate fails the launch (and is
+  rendered as a fail by `factory sandbox check` before any claim) —
+  the session never starts on a guessed or silently absent key.
+
+### Sandbox sessions: key injection and egress
+
+Under the docker/gvisor sandbox a configured provider changes two
+things (#860), and nothing else:
+
+- the key is injected into the container environment under the
+  provider's standard variable (an explicit `-e` carve) — the
+  generated-config route the unset-provider ollama pin uses is never
+  taken, so no provider settings leak into `docker inspect` or the
+  image;
+- the egress fence opens only that provider's API host:
+  `api.anthropic.com` for anthropic, `api.openai.com` for openai.
+  Ollama adds no host — its API is the local model gateway
+  (`host.docker.internal`), which the fence exempts via `NO_PROXY`
+  (_Egress fence_ in `docs/queue-docker.md`).
+
+No provider configured → no carve and no host row: the pre-#860
+fence behavior stands. `factory sandbox check` renders exactly the
+rows the launch would carve — resolveProviderKey runs there too, so
+a shaped-out or missing key fails the preflight before the pass
+claims anything.
 
 ## Known limits
 

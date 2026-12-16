@@ -240,6 +240,25 @@ fall through to an open network.
   the shipped list is never reduced. Extending the defaults: edit the
   data file, not the script. Fail-closed: the runner exits 3 rather
   than launch with a missing or host-less allow-list file.
+- Provider scoping (#860): when the job carries a `QUEUE_PROVIDER`
+  (see _Providers, models and keys_ in `docs/queue-drainer.md`), the
+  container is provisioned for exactly that provider and nothing
+  wider. A fence-mode allow-list gains one additive host —
+  `api.anthropic.com` for anthropic, `api.openai.com` for openai —
+  appended after the defaults and the per-repo extras; ollama adds
+  no host, its API being the `NO_PROXY`-exempt local gateway. The
+  key rides into the container under the provider's standard
+  variable (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
+  `OLLAMA_API_KEY`) via a name-only `-e` carve — docker resolves
+  the value from the launcher's environment, so it never lands in
+  argv, the dry-run echo or a log, and no other provider's variable
+  is ever carved. A provider whose key is absent aborts before any
+  container exists (exit 3, fail-closed), mirroring the launcher's
+  own pre-launch resolution; the one keyless carrier is ollama on a
+  non-`:cloud` model — the local server needs no key. An unset
+  provider keeps the pre-#860 behavior: no host row, no key carve.
+  `factory sandbox check` renders exactly these rows before any
+  claim.
 - Fail-closed: if the fence network create or the proxy fails to
   start, the runner aborts with exit 3 before any container runs — no
   session is ever launched without the fence. The proxy needs

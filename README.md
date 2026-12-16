@@ -35,7 +35,13 @@ Verified against master; in-progress work is marked.
 - Label state machine: `agent-ready` → `agent-working` → `agent-done` /
   `needs-human`, enforced by the repo workflow and guard script `factory
 setup` installs.
-- One-command idempotent `factory setup` with a read-only `--check` probe.
+- One-command idempotent `factory setup` with a read-only `--check` probe,
+  including the provider knobs: pick `anthropic`, `ollama` or `openai`, a
+  model (a per-provider default is suggested) and an API key stored at
+  `~/.config/factory/keys/<provider>` (0700/0600) — never in `factory.toml`.
+  Unset provider keeps opencode's default behavior. Details in
+  [docs/queue-drainer.md](docs/queue-drainer.md) under _Providers, models
+  and keys_.
 - Session-cost stats and rollup over `costs.jsonl` (`factory stats`,
   `factory rollup`).
 - Live job view: `factory show <n> --watch` follows a running session —
@@ -43,7 +49,8 @@ setup` installs.
 - One static Go binary (`CGO_ENABLED=0`), no database, no message broker; the
   only module dependency is `golang.org/x/sync`.
 - Model-agnostic: every session is a headless opencode run, and the model
-  comes from `factory.toml`.
+  comes from `factory.toml` — with an optional `provider` knob directing
+  which backend serves it.
 - In progress: native macOS host mode — no isolation, sessions launch on the
   host itself ([#713](https://github.com/mlhamel/factory/issues/713)). Native
   Windows stays unsupported: the supported Windows route is WSL2
