@@ -21,6 +21,14 @@ and knobs are documented in the script itself — read
 facts of a distro once factory runs — environment checks, keepalive,
 sandbox posture — are consolidated on [wsl2.md](wsl2.md).
 
+The installer one-liner is a second entry point on a distro: under
+WSL2, `install.sh` detects the distro from `uname -r`, then chains with
+execution into `setup-wsl2.sh` from a factory checkout, cloning the
+checkout first when the machine has none — no separate clone-and-run
+needed. When the pipe has no terminal to hand over (`curl | sh` never
+reads its own stdin), the installer prints the exact commands instead
+of chaining, and returns.
+
 ## opencode with the version pins
 
 `versions.env` is the single source of truth for every pin (opencode, Go,

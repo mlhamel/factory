@@ -133,7 +133,9 @@ else
   fi
   echo "=== MANUAL ACTION — systemd enablement (Windows side) ==="
   echo "  1. exit this distro, then run from Windows: wsl --shutdown"
-  echo "  2. restart the distro and re-run setup-wsl2.sh — it resumes from here"
+  echo "  2. restart the distro and re-run setup-wsl2.sh — it resumes from"
+  echo "     here (the same install.sh one-liner reaches this resume too:"
+  echo "     it detects WSL2 and chains back into this script)"
   echo "  hint: a restarted distro's clock may drift: resync with hwclock -s (root) or by restarting the distro"
   exit 2
 fi

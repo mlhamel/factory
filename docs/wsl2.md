@@ -29,7 +29,14 @@ loud "unrun" state — so no claim below has machine evidence behind it.
 
 `setup-wsl2.sh` takes a fresh distro to a running factory in one pass —
 [bootstrap.md](bootstrap.md#wsl2) owns the walkthrough and the script's
-knobs; this page does not restate them.
+knobs; this page does not restate them. One command reaches it on a
+distro: the installer one-liner from the
+[README](../README.md#install), run under WSL2, detects the distro and
+chains straight into the script from a factory checkout — cloning the
+checkout first when none exists — and with no terminal reachable from
+the pipe it hands the exact manual commands back instead. The chain
+itself is exercised by the shell suite; like every claim on this page,
+it has not yet run on WSL2 hardware.
 
 ## 2. What `factory setup` checks on this host
 

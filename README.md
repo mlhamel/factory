@@ -84,8 +84,18 @@ asset, but that is not a supported route
 ([#801](https://github.com/mlhamel/factory/issues/801)); native macOS host
 mode is in progress ([#713](https://github.com/mlhamel/factory/issues/713)).
 
-Prerequisites are guided, never auto-installed: the installer prints the
-next steps, the exact commands below (machine-level detail lives in
+Inside a WSL2 distro the same one-liner goes further, still one command:
+the installer detects the distro from `uname -r` and chains straight
+into `setup-wsl2.sh` from a factory checkout — cloning the checkout
+first when none exists — so the WSL2 bootstrap ends in the script's own
+`factory setup` pass
+([docs/bootstrap.md](docs/bootstrap.md#wsl2)). With no terminal
+reachable from the pipe, the installer prints the exact commands to run
+by hand and returns.
+
+On a native Linux host, prerequisites are guided, never auto-installed:
+the installer prints the next steps, the exact commands below
+(machine-level detail lives in
 [docs/bootstrap.md](docs/bootstrap.md)). The in-repo steps need a factory
 checkout — the clone command comes first:
 

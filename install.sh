@@ -20,18 +20,35 @@
 # Environment pins:
 #	FACTORY_INSTALL_VERSION	install this tag instead of the latest release
 #	FACTORY_INSTALL_DIR	install dir, default ~/.local/bin
+#	FACTORY_DIR	WSL2 chain: the factory checkout setup-wsl2.sh runs
+#			from, default ~/src/github.com/mlhamel/factory
+#			(cloned when missing)
+#	FACTORY_WSL_TTY	WSL2 chain: where the bootstrap's stdin is pointed
+#			(its prompts read the terminal), default /dev/tty
 #
 # Honesty posture (the installer must not claim what does not exist):
 # Linux is the supported platform (systemd user units, slot flocks,
 # gVisor sandboxing). The windows asset is downloadable because the
-# release contract covers the pair, but the supported Windows route is
-# WSL2 — run this installer inside a Linux distro in WSL2 (issue #801),
-# not against the native .exe. There is no native macOS support yet —
+# release contract covers the pair, but the supported route into
+# Windows hardware is WSL2 (issue #801), reached through the chain
+# below — not the native .exe. There is no native macOS support yet —
 # host-mode support is tracked in issue #713.
 #
-# Prerequisites (git, pinned opencode, Docker + runsc, the GitHub App
-# credential helper) are guided by the next-steps output at the end;
-# nothing is fetched or installed beyond the factory binary itself.
+# WSL2 chain (issue #875): run from inside a WSL2 distro, this
+# installer stops after the binary install and launches the in-repo
+# setup-wsl2.sh from a factory checkout — the whole-machine bootstrap
+# (distro prereqs, systemd, pinned opencode, go, docker + runsc) that
+# ends in `factory setup`. It needs git and a checkout, so both are
+# provided here (git apt-installed with sudo, the checkout cloned under
+# FACTORY_DIR when missing); a step that cannot be completed — no
+# terminal to hand the bootstrap, no sudo/apt-get, a failed clone —
+# prints the exact hand command instead and returns. The chain's stdin
+# is the terminal, never the pipe this script is read from.
+#
+# Outside WSL2, prerequisites (git, pinned opencode, Docker + runsc,
+# the GitHub App credential helper) stay guided, never installed: the
+# next-steps output at the end is the whole contract, and nothing is
+# fetched or installed beyond the factory binary itself.
 #
 # Zero external dependencies: POSIX sh + curl or wget + tar + sha256sum
 # (shasum -a 256 as the fallback), nothing else — this runs on stdin
@@ -56,6 +73,93 @@ die() {
 
 have() {
   command -v "$1" >/dev/null 2>&1
+}
+
+is_wsl2() {
+  # The installer's own WSL probe (issue #875): it runs before any
+  # checkout exists, so it rides `uname -r` — inside WSL the kernel
+  # release names its host. The match is the same case-insensitive
+  # microsoft|wsl vocabulary setup-wsl2.sh's #803 probes apply to the
+  # /proc files once the repo exists. Prints nothing; the caller logs.
+  uname_r="$(uname -r 2>/dev/null || true)"
+  printf '%s' "${uname_r}" | tr '[:upper:]' '[:lower:]' | grep -qE 'microsoft|wsl'
+}
+
+chain_wsl2() {
+  # issue #875's routing decision, executed at the end of the install:
+  # inside WSL2 this installer chains — with execution, not print-out —
+  # into the in-repo setup-wsl2.sh from a factory checkout. That script
+  # owns the whole WSL2 bootstrap after the binary (distro prereqs,
+  # systemd, pinned opencode, go, docker + runsc) and ends in
+  # `factory setup`, so the guided next-steps route never runs here.
+  # The git + checkout preflight exists because setup-wsl2.sh runs from
+  # the repo and a bare WSL2 distro may hold neither; every step that
+  # cannot be completed here prints its exact hand command instead and
+  # returns. The chain's stdin is the terminal — under `curl | sh`
+  # stdin is the pipe and is never touched; with no terminal reachable
+  # nothing is launched at all.
+  repo_dir="${FACTORY_DIR:-${HOME}/src/github.com/mlhamel/factory}"
+  tty_dev="${FACTORY_WSL_TTY:-/dev/tty}"
+
+  if ! ( : < "${tty_dev}" ) 2>/dev/null; then
+    log "WSL2: no terminal is reachable to hand the bootstrap (sudo and setup-wsl2.sh prompt on it; this installer never reads its own stdin)"
+    log "finish the WSL2 bootstrap by hand:"
+    if ! have git; then
+      log "  1. sudo apt-get install -y git"
+      log "  2. git clone ${GH_REPO}.git \"${repo_dir}\""
+      log "  3. bash \"${repo_dir}/setup-wsl2.sh\""
+    elif [ ! -d "${repo_dir}/.git" ]; then
+      log "  1. git clone ${GH_REPO}.git \"${repo_dir}\""
+      log "  2. bash \"${repo_dir}/setup-wsl2.sh\""
+    else
+      log "  bash \"${repo_dir}/setup-wsl2.sh\""
+    fi
+    return 0
+  fi
+
+  if ! have git; then
+    if ! have sudo || ! have apt-get; then
+      warn "git is missing and with it sudo/apt-get — setup-wsl2.sh runs from a checkout, so the clone needs git; install git by hand, then re-run this installer"
+      log "  git clone ${GH_REPO}.git \"${repo_dir}\""
+      log "  bash \"${repo_dir}/setup-wsl2.sh\""
+      return 0
+    fi
+    log "git is missing — apt-get installs it (the clone step needs it)"
+    DEBIAN_FRONTEND=noninteractive sudo apt-get update || {
+      warn "apt-get update failed — install git by hand, then re-run this installer"
+      return 0
+    }
+    DEBIAN_FRONTEND=noninteractive sudo apt-get install -y git || {
+      warn "apt-get could not install git — install it by hand, then re-run this installer"
+      return 0
+    }
+  fi
+
+  if [ ! -d "${repo_dir}/.git" ]; then
+    log "no factory checkout at ${repo_dir} — cloning it (setup-wsl2.sh runs from the repo)"
+    git clone "${GH_REPO}.git" "${repo_dir}" || {
+      warn "git clone failed — clone it by hand, then re-run this installer"
+      return 0
+    }
+  else
+    log "using the factory checkout at ${repo_dir}"
+  fi
+
+  log "chaining into ${repo_dir}/setup-wsl2.sh — the full WSL2 bootstrap (it ends in: factory setup)"
+  chain_rc=0
+  bash "${repo_dir}/setup-wsl2.sh" < "${tty_dev}" || chain_rc=$?
+  case "${chain_rc}" in
+    0)
+      log "WSL2 bootstrap finished — verify with: factory --version"
+      ;;
+    2)
+      warn "setup-wsl2.sh paused at its manual step (its output is all above) — resume after the restart with: bash \"${repo_dir}/setup-wsl2.sh\" (or this installer again)"
+      ;;
+    *)
+      warn "setup-wsl2.sh exited ${chain_rc} — its output is above; fix it, then re-run this installer to resume the bootstrap"
+      ;;
+  esac
+  return 0
 }
 
 # latest_tag — resolve the newest published release tag without a json
@@ -314,12 +418,24 @@ main() {
     fi
   fi
 
+  # issue #875 — the one-liner's WSL2 half: inside WSL2 the install is
+  # the first half of the whole-machine bootstrap, so the chain below
+  # runs (prereqs, systemd, opencode, go, docker + runsc, ending in
+  # `factory setup`) and the guided next-steps route does not.
+  if is_wsl2; then
+    warn "WSL2 distro detected (uname -r '${uname_r}') — this install chains into the WSL2 bootstrap (issue #875)"
+    chain_wsl2
+    return 0
+  fi
+
   print_next_steps
 }
 
 # print_next_steps — prerequisites are guided, never installed. Every
 # command below is the exact one to run by hand; the in-repo targets need
-# a factory checkout, so the clone command comes first.
+# a factory checkout, so the clone command comes first. The WSL2 route
+# returns before reaching this message: its contract is the setup-wsl2.sh
+# chain (issue #875), which installs those prerequisites itself.
 print_next_steps() {
   log "next steps — prerequisites are guided, not auto-installed:"
   log "  1. git: factory's queue clones repos with git (git --version to check)"

@@ -189,6 +189,10 @@ new_case() {
   # validity check need it.
   PATH="${CASE_BIN}:${PATH}"
   export PATH
+  # Deterministic file modes regardless of the host umask: fixtures
+  # created by redirection (a 644 stand-in) and mode assertions inherit
+  # the ambient umask otherwise.
+  umask 022
   touch "${STUB_LOG}"
   # A host may carry a real runsc (a prior `make gvisor-install`); pin
   # both gvisor paths at the sandbox so gVisor joins a sync only when a
