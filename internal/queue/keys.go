@@ -13,6 +13,7 @@ import (
 // config layer's provider vocabulary (#857).
 var providerEnvKeys = map[string]string{
 	"anthropic": "ANTHROPIC_API_KEY",
+	"ollama":    "OLLAMA_API_KEY",
 	"openai":    "OPENAI_API_KEY",
 }
 
@@ -124,6 +125,11 @@ type providerKeyResolution struct {
 // first acceptance criterion. A set-but-blank env var is an error,
 // not a fallback to the store — an override that lost its value must
 // stop the run, not hide behind the stored key.
+//
+// Ollama is the one key-optional provider (#859): with no store
+// entry and no env var a non-`:cloud` model resolves clean — that is
+// the local-server setup; a `:cloud` model still gets the
+// missing-key error.
 func resolveProviderKey(provider, model string) (providerKeyResolution, error) {
 	provider = strings.ToLower(strings.TrimSpace(provider))
 	if provider == "" {
@@ -164,6 +170,11 @@ func resolveProviderKey(provider, model string) (providerKeyResolution, error) {
 	res.KeyPath = path
 	stored, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
+		// Ollama's key is optional: no store entry and no env var is
+		// the local-server setup — only a `:cloud` model needs a key.
+		if provider == "ollama" && !strings.HasSuffix(res.Model, ":cloud") {
+			return res, nil
+		}
 		return providerKeyResolution{}, fmt.Errorf("no %s key found — set %s or store one in the key store at %s (factory setup)", provider, envVar, path)
 	}
 	if err != nil {

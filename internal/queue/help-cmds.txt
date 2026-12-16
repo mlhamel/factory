@@ -9,7 +9,7 @@
 # uninstall, respond install, respond uninstall).
 
 # @cmd:setup-begin
-# usage: factory setup [--tooling-repo owner/repo] [--provider anthropic|openai] [--model name] [--no-install] [--check]
+# usage: factory setup [--tooling-repo owner/repo] [--provider anthropic|ollama|openai] [--model name] [--no-install] [--check]
 #
 # Seed a workspace repo with the full agent task queue tooling, in one
 # idempotent pass — every step reports created / already present /
@@ -29,7 +29,7 @@
 # until a knob is uncommented; one already present is left byte-for-byte
 # untouched, never overwritten. The pass also settles the provider
 # knobs (#858): it asks which model provider the queue drains with
-# (anthropic or openai) and which model to run (a per-provider default
+# (anthropic, ollama or openai) and which model to run (a per-provider default
 # is suggested), persists both to factory.toml — provider and model,
 # never a key — and offers to store the provider API key in the home
 # key store, asked with masked input (the characters never echo, and
@@ -85,8 +85,8 @@
 # skip).
 # arguments: rejected — no positional arguments; --tooling-repo
 #   owner/repo — tooling repo named in the boundary text (default
-#   mlhamel/factory); --provider anthropic|openai — pre-answer the
-#   provider prompt (skipping it in a TTY run, the only answer in a
+#   mlhamel/factory); --provider anthropic|ollama|openai — pre-answer
+#   the provider prompt (skipping it in a TTY run, the only answer in a
 #   non-interactive one); --model name — pre-answer the model prompt;
 #   the API key deliberately takes no flag (a secret on a command line
 #   leaks into shell history); FACTORY_SETUP_NO_PROMPTS set — silence

@@ -47,6 +47,8 @@ func providerModelDefault(provider string) string {
 	switch provider {
 	case "anthropic":
 		return "claude-sonnet-4-5"
+	case "ollama":
+		return "ollama/glm-5.3-flash:cloud"
 	case "openai":
 		return "gpt-5.1"
 	}
@@ -179,9 +181,9 @@ func promptProviderAnswers(opts SetupOptions, provider, model string) (string, s
 	if opts.Provider == "" {
 		for {
 			if provider != "" {
-				fmt.Fprintf(setupPromptOut, "provider [%s] (anthropic | openai): ", provider)
+				fmt.Fprintf(setupPromptOut, "provider [%s] (anthropic | ollama | openai): ", provider)
 			} else {
-				fmt.Fprint(setupPromptOut, "provider (anthropic | openai, Enter to skip): ")
+				fmt.Fprint(setupPromptOut, "provider (anthropic | ollama | openai, Enter to skip): ")
 			}
 			answer, err := readPromptLine(setupStdin)
 			if err != nil {
@@ -195,7 +197,7 @@ func promptProviderAnswers(opts SetupOptions, provider, model string) (string, s
 				provider = answer
 				break
 			}
-			fmt.Fprintln(setupPromptOut, "  provider takes anthropic or openai")
+			fmt.Fprintln(setupPromptOut, "  provider takes anthropic, ollama or openai")
 		}
 	}
 	if provider == "" {
@@ -285,6 +287,10 @@ func providerSetupReport(root string, check bool, provider, model, typedKey stri
 	case keyPresent && (knobsChanged || keyStored):
 		step = setupStep{"provider", setupCreated, ""}
 	case keyPresent:
+		step = setupStep{"provider", setupVerified, ""}
+	// ollama without a key is a local-server setup (#859): no fix is
+	// owed — only a `:cloud` model keeps the absent-key row below.
+	case provider == "ollama" && !strings.HasSuffix(strings.TrimSpace(model), ":cloud"):
 		step = setupStep{"provider", setupVerified, ""}
 	default:
 		step = setupStep{"provider", setupActionRequired, fix}
