@@ -711,8 +711,8 @@
 # flags: --repo owner/repo --dir path — point at another repo or
 #   checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR
 #   overrides)
-# env: QUEUE_MAX_PARALLEL, QUEUE_MODEL, QUEUE_SIGNALS,
-#   QUEUE_CONFLICT_MAX_ATTEMPTS, QUEUE_TIMEOUT_SECONDS,
+# env: QUEUE_MAX_PARALLEL, QUEUE_MODEL, QUEUE_PROVIDER,
+#   QUEUE_SIGNALS, QUEUE_CONFLICT_MAX_ATTEMPTS, QUEUE_TIMEOUT_SECONDS,
 #   QUEUE_EGRESS_ALLOW_HOSTS, QUEUE_DOCKER_IMAGE,
 #   QUEUE_TIMER_INTERVAL — each overrides its file key
 # example: factory config
@@ -731,7 +731,13 @@
 # when anything failed. From a shell the QUEUE_SANDBOX and
 # QUEUE_DOCKER_* knobs are backfilled from the installed
 # EnvironmentFile, so the check tests what the next drain pass runs
-# under.
+# under. A set QUEUE_PROVIDER adds the #860 rows: the provider's key
+# resolution (a missing or shaped-out key FAILs with the exact fix,
+# ollama on a non-:cloud model excepted) and — fence mode — the
+# provider's API host joining the egress allow-list; an unset
+# provider prints no provider row. The rows mirror exactly what the
+# launch will carve, so the preflight cannot pass where the session
+# would fail.
 # --live goes one step further and probes the real fence end to end:
 # a temp --internal network, an egress proxy bound to its gateway and
 # a trivial container whose curls must show example.com blocked at

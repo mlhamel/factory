@@ -470,7 +470,11 @@ it with its own slot, so a full drain pool cannot block signals
 and vice versa), labels each `agent-working` with the
 pickup comment, and launches one headless `opencode run` session per
 slot in its own detached git worktree — the main checkout never
-leaves `master` — with a 1-hour timeout per session. The session
+leaves `master` — with a 1-hour timeout per session. The session's
+model comes from `factory.toml`'s `model` knob, with the optional
+`provider` knob directing which backend serves it (keys resolve from
+the home key store — providers, models and keys are documented in
+`docs/queue-drainer.md`). The session
 pushes its branch, checks off each acceptance criterion in the issue
 body as it implements and verifies it (see "Pickup" above), opens the
 PR with `Closes #N`, and comments the PR URL plus a short summary of
