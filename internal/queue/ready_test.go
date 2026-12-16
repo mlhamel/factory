@@ -156,6 +156,45 @@ func TestReadyWorkingPlusArmedIsNoOp(t *testing.T) {
 	}
 }
 
+// TestReadyBlockedListedIsNoOp: an issue the drainer parked on
+// agent-blocked (#862) defers — exit-0 no-op with nothing mutated,
+// never a manual arm onto the hold shelf while its blocker stands
+// (same courtesy as the already-ready no-op above; the drainer owns
+// the unblock, so `factory ready` must not fight it).
+func TestReadyBlockedListedIsNoOp(t *testing.T) {
+	bin := stubPath(t)
+	tokenPath := stubToken(t, bin)
+	data := stubGhData(t)
+	stubGh(t, bin)
+	logDir := t.TempDir()
+	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
+	writeStubData(t, data, "state-95",
+		readyState("OPEN", `{"name":"agent-blocked"}`))
+	writeStubData(t, data, "labels-95",
+		`{"labels":[{"name":"agent-blocked"}]}`)
+
+	env := &Env{Repo: "mlhamel/factory", LogDir: logDir, TokenBin: tokenPath, Labels: defaultLabels}
+	out, err := Ready(env, []string{"95"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "queue: issue #95: already agent-blocked — held until the blocker lands — nothing to change"
+	if !containsWholeLine(out, want) {
+		t.Fatalf("output missing %q:\n%s", want, out)
+	}
+
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(ghLog, "gh issue edit") != 0 {
+		t.Fatalf("blocked-listed ready must not edit anything:\n%s", ghLog)
+	}
+	if entries, err := os.ReadDir(logDir); err != nil || len(entries) != 0 {
+		t.Fatalf("blocked-listed ready must not touch the log dir: %v %v", entries, err)
+	}
+}
+
 // The queue-state labels come from the env (QUEUE_LABEL_*, read by
 // labelsFromEnv), never hardcoded defaults — the rest of the suite
 // runs on defaultLabels, so pin a full armed run under overridden
@@ -172,6 +211,9 @@ func TestReadyUsesEnvOverriddenLabels(t *testing.T) {
 	t.Setenv("QUEUE_LABEL_DONE", "q-done")
 	t.Setenv("QUEUE_LABEL_NEEDS_HUMAN", "q-human")
 	t.Setenv("QUEUE_LABEL_TRIAGE", "zz-triage")
+	// #862: the all-or-nothing env contract extends to Blocked — a
+	// five-knob set without it falls back to the defaults wholesale.
+	t.Setenv("QUEUE_LABEL_BLOCKED", "b-blocked")
 	writeStubData(t, data, "state-95",
 		readyState("OPEN", `{"name":"zz-triage"},{"name":"keep:me"}`))
 	writeStubData(t, data, "labels-95",

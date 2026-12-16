@@ -58,6 +58,8 @@ func TestListFull(t *testing.T) {
 		"agent-ready (1)\n" +
 		"  #45 armed the thing\n" +
 		"    🟢 armed 2026-12-06 22:10 · 0% (0/2 criteria) · log -\n" +
+		"agent-blocked (0)\n" +
+		"  none\n" +
 		"agent-done (1)\n" +
 		"  #42 landed the thing\n" +
 		"    ✅ since unknown · done 2026-11-30 14:30 · 100% (2/2 criteria) · log -\n" +
@@ -253,6 +255,7 @@ func TestListEmpty(t *testing.T) {
 	want := "factory list (mlhamel/factory)\n" +
 		"agent-working (0)\n  none\n" +
 		"agent-ready (0)\n  none\n" +
+		"agent-blocked (0)\n  none\n" +
 		"agent-done (0)\n  none\n" +
 		"needs-human (0)\n  none\n"
 	if out != want {
@@ -316,5 +319,45 @@ func TestRepoSlugOverride(t *testing.T) {
 	}
 	if strings.Contains(repo, "nope") {
 		t.Fatal("remote url must be ignored when Repo is set")
+	}
+}
+
+// The computed hold annotation (#862): ready and blocked rows carry
+// " · blocked by ..." suffixes derived from each row's cited blockers
+// and their batched states. Landed blockers (CLOSED/MERGED) drop out
+// entirely, verified-open ones render bare `#N` under the "open" form,
+// and unresolvable ones render `#N (state unknown)` — the phrase only
+// verifies before it says "open", so a set with no verified-open
+// member keeps the bare "blocked by" form.
+func TestHoldAnnotation(t *testing.T) {
+	cases := []struct {
+		name     string
+		blockers []int
+		states   map[int]string
+		want     string
+	}{
+		{"no blockers cited", nil, map[int]string{}, ""},
+		{"no blockers cited, states unknown", []int{}, nil, ""},
+		{"one open blocker", []int{44}, map[int]string{44: "OPEN"},
+			" · blocked by open #44"},
+		{"landed issue blocker drops out", []int{44}, map[int]string{44: "CLOSED"}, ""},
+		{"landed PR blocker drops out", []int{44}, map[int]string{44: "MERGED"}, ""},
+		{"one unknown blocker", []int{44}, map[int]string{44: ""},
+			" · blocked by #44 (state unknown)"},
+		{"pure unknown set keeps the bare form", []int{44, 45}, nil,
+			" · blocked by #44 (state unknown), #45 (state unknown)"},
+		{"two open blockers comma-joined", []int{44, 45}, map[int]string{44: "OPEN", 45: "OPEN"},
+			" · blocked by open #44, #45"},
+		{"open and unknown mix under the open form", []int{44, 45}, map[int]string{44: "OPEN"},
+			" · blocked by open #44, #45 (state unknown)"},
+		{"landed plus unknown keeps the bare form", []int{44, 45}, map[int]string{44: "CLOSED"},
+			" · blocked by #45 (state unknown)"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := holdAnnotation(c.blockers, c.states); got != c.want {
+				t.Fatalf("holdAnnotation(%v, %v):\nwant: %q\ngot:  %q", c.blockers, c.states, c.want, got)
+			}
+		})
 	}
 }

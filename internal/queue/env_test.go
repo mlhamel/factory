@@ -159,13 +159,14 @@ func TestFromEnvLabelsAllOrNothing(t *testing.T) {
 		t.Errorf("Labels = %+v, want %+v with no label env set", e.Labels, defaultLabels)
 	}
 
-	custom := Labels{Ready: "r", Working: "w", Done: "d", NeedsHuman: "h", Triage: "t"}
+	custom := Labels{Ready: "r", Working: "w", Done: "d", NeedsHuman: "h", Triage: "t", Blocked: "b"}
 	for name, want := range map[string]string{
 		"QUEUE_LABEL_READY":       custom.Ready,
 		"QUEUE_LABEL_WORKING":     custom.Working,
 		"QUEUE_LABEL_DONE":        custom.Done,
 		"QUEUE_LABEL_NEEDS_HUMAN": custom.NeedsHuman,
 		"QUEUE_LABEL_TRIAGE":      custom.Triage,
+		"QUEUE_LABEL_BLOCKED":     custom.Blocked,
 	} {
 		t.Setenv(name, want)
 	}

@@ -579,27 +579,43 @@ func claimNextTask(e *Env, repo string, say func(string), slot *os.File, idx int
 
 // firstReadyIssue returns the number of the next issue the drainer may
 // claim, or "" when there is nothing to claim. One graphql round-trip
-// scans the open agent-ready issues oldest-first with their bodies
-// (CREATED_AT ASC — #615: claim #610 before #597 when all are ready);
-// as long as no candidate body carries a "Blocked by #N" phrase
-// (ParseBlockedBy — the single shared parser) the oldest candidate
-// claims, exactly the pre-#815 behavior. When blockers appear, a second
-// round-trip resolves their states and the walk claims the first
-// candidate whose blockers are all resolved, one say-line per held
-// candidate so the pass log shows why the queue's head stayed behind:
+// scans two open label collections oldest-first with their bodies —
+// agent-ready and, since #862, agent-blocked (both CREATED_AT ASC —
+// #615: claim #610 before #597 when all are ready) — merged into one
+// number-ASC walk; as long as no candidate body carries a "Blocked by
+// #N" phrase (ParseBlockedBy — the single shared parser) the oldest
+// candidate claims, exactly the pre-#815 behavior. When blockers
+// appear, a second round-trip resolves their states and the walk
+// claims the first candidate whose blockers are all resolved, one
+// say-line per held candidate so the pass log shows why the queue's
+// head stayed behind:
 //
 //	queue: issue #42 skipped — blocked by open #44
 //	queue: issue #42 skipped — blocker #44 state unknown — treated as open
 //
+// The walk also maintains the blocked label (#862): a held candidate
+// still on ready parks on agent-blocked —
+//
+//	queue: issue #42 held — relabeled agent-blocked
+//
+// — while a held candidate already on it skips relabel-free, so no
+// pass lines up churn; when a parked candidate's blockers all land it
+// arms back to ready and claims the same pass —
+//
+//	queue: issue #42 unblocked — relabeled agent-ready
+//
 // A blocker that resolves to nothing at all counts as open (fail
 // closed) — every cited issue stays a hard gate until it is verifiably
-// landed. When every candidate is held the scan returns "" and the
-// pass ends in the nothing-left lane, quietly.
+// landed. A failed relabel never fails the scan: a park failure keeps
+// the candidate held, an arm-back failure skips that claim for the
+// pass. When every candidate is held the scan returns "" and the pass
+// ends in the nothing-left lane, quietly.
 func firstReadyIssue(e *Env, repo string, say func(string)) (string, error) {
 	owner, name, _ := strings.Cut(repo, "/")
+	page := `states: [OPEN], first: 100, orderBy: { field: CREATED_AT, direction: ASC }`
 	query := fmt.Sprintf(
-		`{ repository(owner: %s, name: %s) { issues(labels: [%s], states: [OPEN], first: 100, orderBy: { field: CREATED_AT, direction: ASC }) { nodes { number body } } } }`,
-		strconv.Quote(owner), strconv.Quote(name), strconv.Quote(e.Labels.Ready))
+		`{ repository(owner: %s, name: %s) { ready: issues(labels: [%s], %s) { nodes { number body } } blocked: issues(labels: [%s], %s) { nodes { number body } } } }`,
+		strconv.Quote(owner), strconv.Quote(name), strconv.Quote(e.Labels.Ready), page, strconv.Quote(e.Labels.Blocked), page)
 	raw, err := GhApp(e, "api", "graphql", "-f", "query="+query)
 	if err != nil {
 		return "", err
@@ -618,14 +634,32 @@ func firstReadyIssue(e *Env, repo string, say func(string)) (string, error) {
 	if resp.Data.Repository == nil {
 		return "", errors.New("ready-issue scan: graphql response has no repository")
 	}
-	nodes := resp.Data.Repository.Issues.Nodes
+	// Merge the two label collections into one oldest-first walk (#862):
+	// issue numbers are globally monotonic, so number ASC == CREATED_AT
+	// ASC across both. An issue surfaced by both collections (a relabel
+	// failed mid-repair, leaving both labels on it) keeps the ready
+	// origin — the claimable side. Blockers parse once per candidate.
+	merged := make([]readyIssue, 0, len(resp.Data.Repository.Ready.Nodes)+len(resp.Data.Repository.Blocked.Nodes))
+	mergedSeen := map[int]bool{}
+
 	blockers := map[int]bool{}
-	for i, nd := range nodes {
-		nodes[i].Blockers = ParseBlockedBy(nd.Body)
-		for _, b := range nodes[i].Blockers {
-			blockers[b] = true
+	appendCandidates := func(nodes []readyIssue, fromBlocked bool) {
+		for _, nd := range nodes {
+			if mergedSeen[nd.Number] {
+				continue
+			}
+			mergedSeen[nd.Number] = true
+			nd.BlockedOrigin = fromBlocked
+			nd.Blockers = ParseBlockedBy(nd.Body)
+			for _, b := range nd.Blockers {
+				blockers[b] = true
+			}
+			merged = append(merged, nd)
 		}
 	}
+	appendCandidates(resp.Data.Repository.Ready.Nodes, false)
+	appendCandidates(resp.Data.Repository.Blocked.Nodes, true)
+	sort.Slice(merged, func(i, j int) bool { return merged[i].Number < merged[j].Number })
 	states := map[int]string{}
 	if len(blockers) > 0 {
 		nums := make([]int, 0, len(blockers))
@@ -637,7 +671,7 @@ func firstReadyIssue(e *Env, repo string, say func(string)) (string, error) {
 			return "", err
 		}
 	}
-	for _, nd := range nodes {
+	for _, nd := range merged {
 		claimable := true
 		for _, b := range nd.Blockers {
 			if blockerIssueResolved(states[b]) {
@@ -650,35 +684,71 @@ func firstReadyIssue(e *Env, repo string, say func(string)) (string, error) {
 			}
 			claimable = false
 		}
-		if claimable {
-			return strconv.Itoa(nd.Number), nil
+		if !claimable {
+			// Held and still labeled ready — the drainer owns the
+			// wait state: park it on the blocked label so a future
+			// pass (and `factory list`) shows the hold without
+			// re-deriving it. A held issue already on the blocked
+			// label needs no relabel — no per-pass churn. A relabel
+			// failure never fails the scan: the candidate stays
+			// held either way.
+			if nd.BlockedOrigin {
+				continue
+			}
+			if err := RelabelIssue(e, repo, strconv.Itoa(nd.Number), e.Labels.Blocked, e.Labels.Ready); err != nil {
+				say(fmt.Sprintf("queue: WARNING could not relabel issue #%d to %s — the scan continues\n", nd.Number, e.Labels.Blocked))
+				continue
+			}
+			say(fmt.Sprintf("queue: issue #%d held — relabeled %s\n", nd.Number, e.Labels.Blocked))
+			continue
 		}
+		if nd.BlockedOrigin {
+			// Its blockers all landed while it sat label-parked:
+			// arm it back to ready before the claim — the winner
+			// is always ready-labeled, claimIssue unchanged. A
+			// failed relabel skips the claim (never claim onto a
+			// both-souped issue); the next pass retries.
+			if err := RelabelIssue(e, repo, strconv.Itoa(nd.Number), e.Labels.Ready, e.Labels.Blocked); err != nil {
+				say(fmt.Sprintf("queue: WARNING could not relabel issue #%d to %s — skipping it\n", nd.Number, e.Labels.Ready))
+				continue
+			}
+			say(fmt.Sprintf("queue: issue #%d unblocked — relabeled %s\n", nd.Number, e.Labels.Ready))
+		}
+		return strconv.Itoa(nd.Number), nil
 	}
 	return "", nil
 }
 
 // ghReadyResp mirrors ghTreeResp: the ready-issue scan's document
 // wrapper, degraded loudly — errors[] surface (a bad label document is
-// a claim-path error, never a silently empty queue).
+// a claim-path error, never a silently empty queue). The document
+// carries the ready and blocked label collections side by side (#862),
+// each aliased off issues().
 type ghReadyResp struct {
 	Errors []struct {
 		Message string `json:"message"`
 	} `json:"errors"`
 	Data struct {
 		Repository *struct {
-			Issues struct {
-				Nodes []readyIssue `json:"nodes"`
-			} `json:"issues"`
+			Ready   ghCandidates `json:"ready"`
+			Blocked ghCandidates `json:"blocked"`
 		} `json:"repository"`
 	} `json:"data"`
 }
 
-// readyIssue is one open agent-ready candidate from the pickup scan,
-// with the blockers its body cited.
+type ghCandidates struct {
+	Nodes []readyIssue `json:"nodes"`
+}
+
+// readyIssue is one open candidate from the pickup scan — a ready
+// issue or a held, label-parked blocked issue — with two walk
+// annotations: the blockers its body cited and whether it arrived
+// through the blocked collection (which steers the relabel direction).
 type readyIssue struct {
-	Number   int    `json:"number"`
-	Body     string `json:"body"`
-	Blockers []int  `json:"-"`
+	Number        int    `json:"number"`
+	Body          string `json:"body"`
+	BlockedOrigin bool   `json:"-"`
+	Blockers      []int  `json:"-"`
 }
 
 // blockerIssueResolved reports a blocker the drainer may claim past:
