@@ -1,0 +1,183 @@
+#!/usr/bin/env bash
+# gh — demo stand-in for the gh CLI. factory probes `gh --version` on
+# the PATH (checkGhPrereqs, internal/queue/gh.go) and then speaks to
+# GitHub exclusively through its TokenBin, so ../bin/gh-app-token execs
+# this shim with GH_TOKEN + GITHUB_API — the same env shape the real
+# wrapper hands to real gh. It serves exactly the argv shapes setup
+# uses (repo view, label list/create, api contents probe); anything
+# else answers like GitHub's not-found so an unexpected call is loud.
+set -uo pipefail
+
+if [ "${1:-}" = "--version" ]; then
+  printf 'gh version 2.103.0 (2026-01-01)\nhttps://github.com/cli/cli/releases/tag/v2.103.0\n'
+  exit 0
+fi
+
+API_URL=${GH_API:-${GITHUB_API:-${DEMO_API_URL:-}}}
+[ -n "$API_URL" ] || { printf 'gh: GITHUB_API is not set — source demo/env.sh first\n' >&2; exit 1; }
+GH_TOKEN_VALUE=${GH_TOKEN:-${GITHUB_TOKEN:-}}
+[ -n "$GH_TOKEN_VALUE" ] || { printf 'gh: GH_TOKEN is not set\n' >&2; exit 1; }
+
+die() { printf 'gh: %s\n' "$*" >&2; exit 1; }
+
+PY_ROWS='import json, sys
+keep = sys.argv[1].split(",")
+rows = json.load(sys.stdin)
+print(json.dumps([{k: r[k] for k in keep if k in r} for r in rows]))'
+PY_ROW='import json, sys
+keep = sys.argv[1].split(",")
+row = json.load(sys.stdin)
+print(json.dumps({k: row[k] for k in keep if k in row}))'
+PY_LABEL_BODY='import json, sys
+print(json.dumps({
+    "name": sys.argv[1],
+    "color": sys.argv[2],
+    "description": sys.argv[3],
+}))'
+
+# api <method> <path> [json-body] — status-aware curl; 2xx prints the
+# body, everything else prints gh's error shape and exits 1 (the
+# factory keys on the message: ghAPINotFound looks for HTTP 404).
+api() {
+  method=$1
+  path=$2
+  body=${3:-}
+  api_out=$(mktemp "${TMPDIR:-/tmp}/factory-demo-gh.XXXXXX")
+  trap 'rm -f "$api_out"' EXIT
+  api_status=$(curl -sS --max-time 10 -X "$method" \
+    -H "Authorization: token $GH_TOKEN_VALUE" \
+    -H "Accept: application/vnd.github+json" \
+    ${body:+--data "$body"} \
+    -o "$api_out" -w '%{http_code}' "$API_URL$path") || api_status=
+  case "$api_status" in
+    2*) cat "$api_out" ;;
+    404) die "HTTP 404: Not Found ($API_URL$path)" ;;
+    401) die "HTTP 401: Bad credentials (https://github.com/)" ;;
+    *) die "HTTP ${api_status:-000}: request failed ($API_URL$path)" ;;
+  esac
+}
+
+case "${1:-}" in
+  repo)
+    [ "${2:-}" = "view" ] || die "unsupported call: repo ${2:-}"
+    shift 2
+    view_json=
+    view_repo=
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --json)
+          view_json=${2:-}
+          shift 2
+          ;;
+        *)
+          if [ -z "$view_repo" ]; then view_repo=$1; fi
+          shift
+          ;;
+      esac
+    done
+    view_repo=${view_repo:-mlhamel/factory-e2e}
+    view_out=$(api GET "/repos/$view_repo")
+    if [ -n "$view_json" ]; then
+      printf '%s' "$view_out" | python3 -c "$PY_ROW" "$view_json"
+    else
+      printf '%s' "$view_out" | python3 -c "$PY_ROW" nameWithOwner
+    fi
+    ;;
+  label)
+    case "${2:-}" in
+      list)
+        shift 2
+        list_json=
+        list_repo=
+        while [ "$#" -gt 0 ]; do
+          case "$1" in
+            --json)
+              list_json=${2:-}
+              shift 2
+              ;;
+            --repo)
+              list_repo=${2:-}
+              shift 2
+              ;;
+            --limit)
+              shift 2
+              ;;
+            --paginate | --slurp)
+              shift
+              ;;
+            *)
+              shift
+              ;;
+          esac
+        done
+        list_repo=${list_repo:-mlhamel/factory-e2e}
+        list_out=$(api GET "/repos/$list_repo/labels")
+        if [ -n "$list_json" ]; then
+          printf '%s' "$list_out" | python3 -c "$PY_ROWS" "$list_json"
+        else
+          printf '%s' "$list_out" | python3 -c "$PY_ROWS" name
+        fi
+        ;;
+      create)
+        [ -n "${3:-}" ] || die "label create needs a name"
+        create_name=$3
+        shift 3
+        create_repo=
+        create_color=
+        create_desc=
+        while [ "$#" -gt 0 ]; do
+          case "$1" in
+            --repo)
+              create_repo=${2:-}
+              shift 2
+              ;;
+            --color)
+              create_color=${2:-}
+              shift 2
+              ;;
+            --description)
+              create_desc=${2:-}
+              shift 2
+              ;;
+            *)
+              shift
+              ;;
+          esac
+        done
+        create_repo=${create_repo:-mlhamel/factory-e2e}
+        create_body=$(python3 -c "$PY_LABEL_BODY" \
+          "$create_name" "$create_color" "$create_desc")
+        api POST "/repos/$create_repo/labels" "$create_body"
+        ;;
+      *)
+        die "unsupported call: label ${2:-}"
+        ;;
+    esac
+    ;;
+  api)
+    shift
+    api_method=GET
+    api_path=
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        -X | --method)
+          api_method=${2:-GET}
+          shift 2
+          ;;
+        -f | -F | --field | --jq | --template | --paginate | --slurp)
+          shift
+          [ "${1:-}" = "--jq" ] || [ "${1:-}" = "--template" ] && shift
+          ;;
+        *)
+          if [ -z "$api_path" ] && [ "$1" != "api" ]; then api_path=$1; fi
+          shift
+          ;;
+      esac
+    done
+    [ -n "$api_path" ] || die "api needs a path"
+    api "$api_method" "/$api_path"
+    ;;
+  *)
+    die "unsupported call: $* (serves only the shapes factory setup uses)"
+    ;;
+esac

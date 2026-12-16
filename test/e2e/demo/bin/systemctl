@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# systemctl — offline stand-in for the user systemd daemon (issue #869
+# demo). Just as ../api-server.py stands in for GITHUB_API, this stub
+# stands in for the daemon: setup's units stage renders the real unit
+# files into the sandboxed HOME's .config/systemd/user and then asks
+# systemd to reload / enable / probe them, which cannot happen on a
+# headless render. Every call shape the flow makes is answered
+# deterministically (install.go: daemon-reload, enable/disable --now
+# with any number of unit names, stop, is-active, list-units); unit
+# files on disk are real, only the daemon is offline. Anything outside
+# the recognized set fails loudly instead of pretending.
+# shellcheck shell=bash
+set -u
+
+die() { printf 'systemctl: %s: unknown demo stub call\n' "$*" >&2; exit 1; }
+
+[ "${1:-}" = "--user" ] || die "$*"
+verb=${2:-}
+shift 2
+
+case "$verb" in
+  daemon-reload) exit 0 ;;
+  enable | disable | stop)
+    # factory shapes: enable/disable --now <unit>… (stopLegacyUnits
+    # passes TWO legacy names with --now), stop <glob>. Skip the
+    # optional --now, ignore the unit list, answer success.
+    [ "${1:-}" = "--now" ] && shift
+    exit 0
+    ;;
+  list-units)
+    # Respond-loop discovery: no running units on this daemon.
+    exit 0
+    ;;
+  restart) exit 0 ;;
+  is-active)
+    # systemd answers "inactive" with exit 3; setup's probe only
+    # treats a printed "active" as enabled, so this is the honest,
+    # deterministic answer for a daemon that is not running.
+    printf 'inactive\n'
+    exit 3
+    ;;
+  *) die "$verb" ;;
+esac
