@@ -16,6 +16,7 @@ tasks up on its own — is built (the `factory` binary, see
 | --------------- | ------------------------------------------------- | ------------------------ |
 | `agent-ready`   | Triaged, in the queue, ready to be picked up      | human (triage)           |
 | `agent-working` | A session has claimed it (prevents double pickup) | drainer or human         |
+| `agent-blocked` | A cited `Blocked by #N` blocker is still open — the drainer parks the issue here until it lands | drainer |
 | `agent-done`    | Agent finished — PR open, awaiting review/merge   | agent (at PR open)       |
 | `needs-human`   | The agent is blocked — see its report             | drainer, agent, or human |
 
@@ -44,7 +45,17 @@ and needs a manual close (seen with #137/#101). The lifecycle is
 swaps `agent-working` for `agent-done` (never before the PR exists);
 a PR that is closed without merging leaves the issue open labeled
 `agent-done`, and human triage moves it back to `agent-ready` if
-rework is needed. The four labels live in `.github/labels.yml` and
+rework is needed. Off the main line, a wait state: a triaged issue
+whose body cites `Blocked by #N (must land first)` with the blocker
+still open parks on `agent-blocked` — the drainer moves it there, and
+moves it back to `agent-ready` once the blocker lands (either the
+issue closes or the PR merges); the drainer owns both moves, so
+`factory ready` treats the label as a no-op rather than fighting it.
+`factory list` shows parked issues in their own section with the
+hold computed from the cited blockers (` · blocked by open #44`, or
+` · blocked by #44 (state unknown)` when the blocker's state cannot
+be resolved — fail closed). The five labels live in
+`.github/labels.yml` and
 are synced by `.github/workflows/labels.yml`
 (crazy-max/ghaction-github-labeler, `skip-delete: true`) — edit the
 YAML, never the labels by hand in the GitHub UI.
@@ -499,7 +510,7 @@ repo or checkout without `cd` or env exports.
 ## Other repos
 
 The template and the labels copy over as-is: add
-`.github/ISSUE_TEMPLATE/agent-task.md` and the four queue labels to
+`.github/ISSUE_TEMPLATE/agent-task.md` and the five queue labels to
 any repo the App is installed on. The queue is per repo — the work
 stays where the code lives. Images follow the same split: factory CI
 publishes only the shared base, `ghcr.io/mlhamel/factory-base`

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -70,6 +71,7 @@ func List(e *Env) (string, error) {
 	}{
 		{e.Labels.Working, "working", "🔄"},
 		{e.Labels.Ready, "ready", "🟢"},
+		{e.Labels.Blocked, "blocked", "🟢"},
 		{e.Labels.Done, "done", "✅"},
 		{e.Labels.NeedsHuman, "human", "❌"},
 	}
@@ -108,7 +110,7 @@ func List(e *Env) (string, error) {
 	seenDone := map[int]bool{}
 	for _, j := range jobs {
 		switch sections[j.section].role {
-		case "human", "ready":
+		case "human", "ready", "blocked":
 			if !seenLabeled[j.issue.Number] {
 				seenLabeled[j.issue.Number] = true
 				labeled = append(labeled, j.issue.Number)
@@ -121,12 +123,40 @@ func List(e *Env) (string, error) {
 		}
 	}
 	timelines, prs := listTimelines(e, repo, labeled, done)
+	// #862: one batched blocker-state lookup feeds every hold
+	// annotation the ready and blocked rows render — the annotation is
+	// a computed view of the same facts the pickup walk gates on,
+	// never a per-row gh call. A failed batch degrades to empty
+	// states: the tokens fall back to the state-unknown form, fail
+	// closed, and the hold never disappears for want of evidence.
+	holdBlockers := map[int]bool{}
+	for si, sr := range sectionRows {
+		switch sections[si].role {
+		case "ready", "blocked":
+			for _, issue := range sr {
+				for _, b := range ParseBlockedBy(issue.Body) {
+					holdBlockers[b] = true
+				}
+			}
+		}
+	}
+	holdStates := map[int]string{}
+	if len(holdBlockers) > 0 {
+		nums := make([]int, 0, len(holdBlockers))
+		for n := range holdBlockers {
+			nums = append(nums, n)
+		}
+		sort.Ints(nums)
+		if states, err := blockerIssueStates(e, repo, nums); err == nil {
+			holdStates = states
+		}
+	}
 	sp.Stop()
 	g := new(errgroup.Group)
 	g.SetLimit(listGHConcurrency)
 	for _, j := range jobs {
 		g.Go(func() error {
-			rows[j.section][j.row] = listRow(e, sections[j.section].role, sections[j.section].emoji, j.issue, timelines, prs)
+			rows[j.section][j.row] = listRow(e, sections[j.section].role, sections[j.section].emoji, j.issue, timelines, prs, holdStates)
 			return nil
 		})
 	}
@@ -156,13 +186,14 @@ func List(e *Env) (string, error) {
 
 // roleColor picks a section label's color off the role: working wears
 // the accent (status.go counts working in Accent too), ready the gold,
+// blocked the same gold — a parked hold is still a queued row (#862) —
 // done the polished laiton, human the brique alarm — the palette's own
 // roles, zero palette stays plain.
 func roleColor(p theme.Palette, role string) string {
 	switch role {
 	case "working":
 		return p.Accent
-	case "ready":
+	case "ready", "blocked":
 		return p.Or
 	case "done":
 		return p.Laiton
@@ -172,9 +203,42 @@ func roleColor(p theme.Palette, role string) string {
 	return ""
 }
 
+// holdAnnotation renders a ready or blocked row's hold suffix from the
+// cited blockers and their batched states (#862): landed blockers
+// (CLOSED/MERGED) drop out entirely, verified-open ones render `#N`
+// and unresolvable ones `#N (state unknown)`, all in the ascending
+// order ParseBlockedBy returns; the phrase verifies before it says
+// "open" — a pure-unknown set keeps the bare "blocked by" form — and
+// no cited blocker renders no annotation, byte-identical to the
+// pre-#862 row.
+func holdAnnotation(blockers []int, states map[int]string) string {
+	tokens := make([]string, 0, len(blockers))
+	verifiedOpen := false
+	for _, b := range blockers {
+		if blockerIssueResolved(states[b]) {
+			continue
+		}
+		if states[b] == "" {
+			tokens = append(tokens, fmt.Sprintf("#%d (state unknown)", b))
+		} else {
+			tokens = append(tokens, fmt.Sprintf("#%d", b))
+			verifiedOpen = true
+		}
+	}
+	if len(tokens) == 0 {
+		return ""
+	}
+	if verifiedOpen {
+		return fmt.Sprintf(" · blocked by open %s", strings.Join(tokens, ", "))
+	}
+	return fmt.Sprintf(" · blocked by %s", strings.Join(tokens, ", "))
+}
+
 // listRow renders one row off the two prefetched batch indexes:
-// timelines feeds the human/ready dates, prs the done date.
-func listRow(e *Env, role, emoji string, issue ghIssue, timelines labeledSinceIndex, prs prLinkIndex) string {
+// timelines feeds the human/ready/blocked dates, prs the done date;
+// ready and blocked rows append the computed hold annotation (#862)
+// after the log segment.
+func listRow(e *Env, role, emoji string, issue ghIssue, timelines labeledSinceIndex, prs prLinkIndex, holdStates map[int]string) string {
 	n := strconv.Itoa(issue.Number)
 	logFile := newestLogInDir(e, n)
 	since := workingSince(e, n)
@@ -196,10 +260,15 @@ func listRow(e *Env, role, emoji string, issue ghIssue, timelines labeledSinceIn
 		fmt.Fprintf(&b, "    %s since %s%s%s · broken %s%s%s · %s%s%s · log %s%s%s\n",
 			emoji, p.Bronze, since, p.Reset, p.Bronze, listBrokenSince(e, timelines, n), p.Reset,
 			p.Fer, prog, p.Reset, p.Fer, logText, p.Reset)
-	case "ready":
-		fmt.Fprintf(&b, "    %s armed %s%s%s · %s%s%s · log %s%s%s\n",
-			emoji, p.Bronze, listReadySince(timelines, n, e.Labels.Ready), p.Reset,
-			p.Fer, prog, p.Reset, p.Fer, logText, p.Reset)
+	case "ready", "blocked":
+		armLabel := e.Labels.Ready
+		if role == "blocked" {
+			armLabel = e.Labels.Blocked
+		}
+		hold := holdAnnotation(ParseBlockedBy(issue.Body), holdStates)
+		fmt.Fprintf(&b, "    %s armed %s%s%s · %s%s%s · log %s%s%s%s\n",
+			emoji, p.Bronze, listReadySince(timelines, n, armLabel), p.Reset,
+			p.Fer, prog, p.Reset, p.Fer, logText, p.Reset, hold)
 	}
 	return b.String()
 }

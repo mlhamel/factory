@@ -92,17 +92,24 @@ func Ready(e *Env, args []string) (string, error) {
 	if hasLabel(e.Labels.Working) {
 		return "", DieError{msg: fmt.Sprintf("ready: issue #%s is labeled %s — a live child is working it, do not make it ready", n, e.Labels.Working)}
 	}
+	if hasLabel(e.Labels.Blocked) {
+		// #862: the drainer parked it — blocked is the drainer's own
+		// hold state, armed by the pickup scan. Ready defers: exit-0
+		// no-op until the blocker lands and the drainer re-arms the
+		// issue (same courtesy as the already-ready no-op above).
+		return fmt.Sprintf("queue: issue #%s: already %s — held until the blocker lands — nothing to change\n", n, e.Labels.Blocked), nil
+	}
 
 	var b strings.Builder
 	// Mirror resume's stamp: the verb's own log artifact pairs with it.
 	stamp := time.Now().Format("20060102-150405")
 	if err := RelabelIssue(e, repo, n, e.Labels.Ready,
-		e.Labels.Triage, e.Labels.NeedsHuman, e.Labels.Done, e.Labels.Working); err != nil {
+		e.Labels.Triage, e.Labels.NeedsHuman, e.Labels.Done, e.Labels.Working, e.Labels.Blocked); err != nil {
 		return "", err
 	}
 
 	var removed []string
-	for _, l := range []string{e.Labels.Triage, e.Labels.NeedsHuman, e.Labels.Done, e.Labels.Working} {
+	for _, l := range []string{e.Labels.Triage, e.Labels.NeedsHuman, e.Labels.Done, e.Labels.Working, e.Labels.Blocked} {
 		if l != "" && hasLabel(l) {
 			removed = append(removed, l)
 		}

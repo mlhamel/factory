@@ -113,10 +113,10 @@ order:
    `/run/openhands-github-app.pem`, else
    `~/.config/openhands/github-app.pem`) with mode 600; the key bytes
    are never read, only the file's metadata is.
-2. The five queue labels — `agent-ready`, `agent-working`,
-   `agent-done`, `needs-human`, `needs-triage` — created with the
-   colors/descriptions kept in sync with `.github/labels.yml`;
-   labels that already exist are left alone.
+2. The six queue labels — `agent-ready`, `agent-working`,
+   `agent-blocked`, `agent-done`, `needs-human`, `needs-triage` —
+   created with the colors/descriptions kept in sync with
+   `.github/labels.yml`; labels that already exist are left alone.
 3. A `## Tooling boundary` section in the repo's `AGENTS.md` —
    appended when the file exists, created otherwise, never
    rewritten; it tells agents where this factory checkout lives and
@@ -360,17 +360,30 @@ configured nothing invents a cost figure.
    disjoint from the numbered drain slots (issue #557) — so the
    total concurrent sessions are `QUEUE_MAX_PARALLEL` drain workers
    plus the one responder.
-9. Pickup + claim per slot: the oldest `agent-ready` issue that is
-   not dependency-blocked (by `createdAt`, capped at the 100 most
+9. Pickup + claim per slot: the oldest claimable issue (by
+   `createdAt`, capped at the 100 most
    recent — a longer queue is a triage problem) is claimed for each
-   free slot, oldest first. Dependency-aware: a candidate whose body
+   free slot, oldest first. The scan walks two label collections in
+   one graphql round-trip — `agent-ready` and `agent-blocked` —
+   merged back into one oldest-first order. Dependency-aware: a
+   candidate whose body
    cites `Blocked by #N` (`ParseBlockedBy`, the single shared parser —
    only that phrasing, the #618 tree's parser too) with the target
    still open is skipped, each hold logged
    (`issue #N skipped — blocked by open #M`, or
    "state unknown — treated as open" when the blocker's state cannot
    be resolved — fail closed); a landed blocker is claimed past
-   (a closed issue, a merged PR); every candidate held, the pass ends
+   (a closed issue, a merged PR). The drainer owns the wait state:
+   a held candidate still labeled `agent-ready` is parked on
+   `agent-blocked` in the same pass (one transactional relabel,
+   logged `issue #N held — relabeled agent-blocked`), a held
+   candidate already parked skips relabel-free, and a parked
+   candidate whose blockers all landed is armed back to
+   `agent-ready` and claimed in the same pass
+   (`issue #N unblocked — relabeled agent-ready`), so parked issues
+   claim before newer ready ones. A failed relabel never fails the
+   scan: one WARNING line, the candidate stays unclaimed, the walk
+   continues; every candidate held, the pass ends
    quietly. The claim: remove `agent-ready`, add `agent-working`,
    comment that the drainer picked it up — the claim comment keeps
    the reaper prefix
@@ -1093,11 +1106,17 @@ factory show 12 --tree  # one issue's sub-issue tree: state, blockers
 factory show 12 --raw   # the report, the log tail as original lines
 ```
 
-`list` groups the issue board into the three drainer states —
+`list` groups the issue board into the drainer states —
 `agent-working` (🔄, running since the newest session log was started),
+`agent-ready` (🟢) and `agent-blocked` (🟢, same gold — a parked hold is
+still a queued row; its `since` is when the issue was parked on
+`agent-blocked`),
 `agent-done` (✅, done since the PR that links the issue was created)
 and `needs-human` (❌, broken since the label was applied, falling back
-to the newest log's mtime). `show <N>` prints what the drainer knows
+to the newest log's mtime). A ready or blocked row whose body cites
+`Blocked by #N` appends the computed hold — open blockers comma-joined
+(`· blocked by open #44, #45`), or the fail-closed per-blocker form
+when a state cannot be resolved (`· blocked by #44 (state unknown)`). `show <N>` prints what the drainer knows
 about one issue: the current labels, the linked PR with its state, the
 newest log's tail rendered as its last 15 events, and those same
 timestamps.
@@ -1736,7 +1755,7 @@ wins. Machine paths, repo identity and tokens never move to the file.
 | `QUEUE_STALL_SECONDS`                               | `900`                                                                   | stall watchdog window (seconds of session-log silence; unset, invalid or under 1 = 900)                                                                   |
 | `QUEUE_STALL_MAX_ATTEMPTS`                          | `3`                                                                     | stall requeue budget per issue (unset, invalid or under 1 = 3); over the cap → `needs-human`; the next non-stall exit clears the count                    |
 | `QUEUE_MODEL`                                       | (opencode default)                                                      | `-m` passed to `opencode run`; cloud pinning when `OLLAMA_API_KEY` is set (see below)                                                                     |
-| `QUEUE_LABEL_READY/WORKING/DONE/NEEDS_HUMAN/TRIAGE` | `agent-ready`/`agent-working`/`agent-done`/`needs-human`/`needs-triage` | queue labels; the first four all-or-nothing (a partial set falls back to the defaults), TRIAGE optional and independent                                   |
+| `QUEUE_LABEL_READY/WORKING/DONE/BLOCKED/NEEDS_HUMAN/TRIAGE` | `agent-ready`/`agent-working`/`agent-done`/`agent-blocked`/`needs-human`/`needs-triage` | queue labels; the first five all-or-nothing (a partial set falls back to the defaults), TRIAGE optional and independent                                   |
 | `QUEUE_LOCK_FILE`                                   | `<state root>/queue.lock`                                               | the one-at-a-time pass lock                                                                                                                               |
 | `QUEUE_MAX_PARALLEL`                                | `2`                                                                     | max sessions per pass (`1` = the old serial behavior; invalid values fall back to 2)                                                                      |
 | `QUEUE_WORKTREE_DIR`                                | `<state root>/worktrees`                                                | detached per-slot worktrees the sessions run in (`slot-<n>/`)                                                                                             |

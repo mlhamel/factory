@@ -41,10 +41,11 @@ type Labels struct {
 	Done       string
 	NeedsHuman string
 	Triage     string
+	Blocked    string
 }
 
 func (l Labels) ok() bool {
-	return l.Ready != "" && l.Working != "" && l.Done != "" && l.NeedsHuman != ""
+	return l.Ready != "" && l.Working != "" && l.Done != "" && l.NeedsHuman != "" && l.Blocked != ""
 }
 
 type Env struct {
@@ -268,6 +269,7 @@ var defaultLabels = Labels{
 	Done:       "agent-done",
 	NeedsHuman: "needs-human",
 	Triage:     "needs-triage",
+	Blocked:    "agent-blocked",
 }
 
 func labelsFromEnv() Labels {
@@ -277,6 +279,7 @@ func labelsFromEnv() Labels {
 		Done:       os.Getenv("QUEUE_LABEL_DONE"),
 		NeedsHuman: os.Getenv("QUEUE_LABEL_NEEDS_HUMAN"),
 		Triage:     os.Getenv("QUEUE_LABEL_TRIAGE"),
+		Blocked:    os.Getenv("QUEUE_LABEL_BLOCKED"),
 	}
 	if !labels.ok() {
 		return defaultLabels

@@ -3,6 +3,8 @@ package queue
 import (
 	"strings"
 	"testing"
+
+	"github.com/mlhamel/factory/internal/testgh"
 )
 
 // The #815 dependency-aware pickup tests: the claim walk holds back
@@ -279,5 +281,294 @@ func TestBlockerIssueStatesFailsLoudWithoutPartialDocument(t *testing.T) {
 	states, err := blockerIssueStates(e, "mlhamel/factory", []int{44})
 	if err == nil {
 		t.Fatalf("gh exit with no readable document must fail the scan, got %v", states)
+	}
+}
+
+// The #862 walk-transition tests: the drainer itself manages the
+// blocked wait state. A held candidate still on agent-ready parks on
+// the blocked label, one already on it skips relabel-free, a parked
+// candidate whose blockers all landed arms back to ready and claims
+// the same pass, and a failed relabel warns without derailing the
+// scan. Fixture extras: rows-agent-blocked feeds the second label
+// collection, labels-<n> seeds the transactional relabel — the stub's
+// issue edit exits 1 when the file lacks the remove-target label,
+// which is the sanctioned relabel-failure (WARNING) knob here.
+
+// A held candidate still labeled agent-ready is parked onto
+// agent-blocked by the walk itself — pick up where the #815 skip left
+// the issue: not just skipped, moved to the hold shelf, transactional
+// (agent-ready comes off in the same edit).
+func TestRunParksHeldReadyCandidateOnBlockedLabel(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	writeStubData(t, data, "rows-agent-ready", "42\n43\n")
+	writeStubData(t, data, "body-42", `{"body":"Blocked by #44 (must land first)."}`)
+	writeStubData(t, data, "body-43", `{"body":"Do the other thing."}`)
+	writeStubData(t, data, "state-44", "OPEN")
+	writeStubData(t, data, "labels-42",
+		`{"labels":[{"name":"agent-ready"},{"name":"priority:high"}]}`)
+	t.Setenv("QUEUE_MAX_PARALLEL", "1")
+	e := drainEnv(t, pathDir)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !containsWholeLine(out, "queue: issue #42 skipped — blocked by open #44") {
+		t.Fatalf("want #42 held back with the open-blocker skip line, got:\n%s", out)
+	}
+	if !containsWholeLine(out, "queue: issue #42 held — relabeled agent-blocked") {
+		t.Fatalf("want the hold shelf relabel line, got:\n%s", out)
+	}
+	if !containsWholeLine(out, "queue: draining issue #43") {
+		t.Fatalf("want the walk to continue past the hold onto #43, got:\n%s", out)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ghLog, "gh issue edit 42 --repo mlhamel/factory --remove-label agent-ready --add-label agent-blocked") {
+		t.Fatalf("want the park edit to add agent-blocked and drop agent-ready in one transaction:\n%s", ghLog)
+	}
+	claimed, err := envLog(t, "GH_STUB_CLAIMED")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claimed != "43\n" {
+		t.Fatalf("want the held #42 left unclaimed, only #43 claimed, got %q", claimed)
+	}
+}
+
+// A candidate already parked on agent-blocked still held: the skip is
+// relabel-free — no edit at all, so back-to-back passes leave no label
+// churn — and the pass proceeds to the claimable candidate.
+func TestRunHeldBlockedCandidateSkipsRelabelFree(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	writeStubData(t, data, "rows-agent-ready", "43\n")
+	writeStubData(t, data, "rows-agent-blocked", "42\n")
+	writeStubData(t, data, "body-42", `{"body":"Blocked by #44 (must land first)."}`)
+	writeStubData(t, data, "body-43", `{"body":"Do the other thing."}`)
+	writeStubData(t, data, "state-44", "OPEN")
+	writeStubData(t, data, "labels-42", `{"labels":[{"name":"agent-blocked"}]}`)
+	t.Setenv("QUEUE_MAX_PARALLEL", "1")
+	e := drainEnv(t, pathDir)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !containsWholeLine(out, "queue: issue #42 skipped — blocked by open #44") {
+		t.Fatalf("want the held #42 skipped again, got:\n%s", out)
+	}
+	if containsWholeLine(out, "queue: issue #42 held — relabeled agent-blocked") {
+		t.Fatalf("a held issue already parked must not relabel again, got:\n%s", out)
+	}
+	if strings.Contains(out, "WARNING could not relabel") {
+		t.Fatalf("the relabel-free skip must not warn, got:\n%s", out)
+	}
+	if !containsWholeLine(out, "queue: draining issue #43") {
+		t.Fatalf("want the pass to proceed onto the claimable #43, got:\n%s", out)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(ghLog, "issue edit 42 ") || strings.Contains(ghLog, "issue view 42 ") {
+		t.Fatalf("the parked candidate must be skipped without touching it:\n%s", ghLog)
+	}
+	claimed, err := envLog(t, "GH_STUB_CLAIMED")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claimed != "43\n" {
+		t.Fatalf("want only #43 claimed, got %q", claimed)
+	}
+}
+
+// The parked candidate's only blocker (a PR here) lands: the walk arms
+// it back to agent-ready — the claim winner is always ready-labeled —
+// and claims it in the same pass, before any fresh candidate behind it.
+func TestRunArmsBackParkedCandidateAndClaimsSamePass(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	writeStubData(t, data, "rows-agent-ready", "")
+	writeStubData(t, data, "rows-agent-blocked", "42\n")
+	writeStubData(t, data, "body-42", `{"body":"Blocked by #44 (the PR must land first)."}`)
+	writeStubData(t, data, "state-44", "MERGED")
+	writeStubData(t, data, "labels-42", `{"labels":[{"name":"agent-blocked"}]}`)
+	e := drainEnv(t, pathDir)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !containsWholeLine(out, "queue: issue #42 unblocked — relabeled agent-ready") {
+		t.Fatalf("want the arm-back relabel line once the blocker landed, got:\n%s", out)
+	}
+	if !containsWholeLine(out, "queue: draining issue #42") {
+		t.Fatalf("want the armed-back candidate claimed the same pass, got:\n%s", out)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ghLog, "gh issue edit 42 --repo mlhamel/factory --remove-label agent-blocked --add-label agent-ready") {
+		t.Fatalf("want the arm-back edit to add agent-ready and drop agent-blocked in one transaction:\n%s", ghLog)
+	}
+	claimed, err := envLog(t, "GH_STUB_CLAIMED")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claimed != "42\n" {
+		t.Fatalf("want #42 the only claim, got %q", claimed)
+	}
+}
+
+// The two label collections merge into one oldest-first walk: a parked
+// #42 whose blockers all cleared is claimable ahead of a ready #44
+// filed later, even though it came from the blocked collection.
+func TestRunOldestFirstAcrossBothCollections(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	writeStubData(t, data, "rows-agent-ready", "44\n")
+	writeStubData(t, data, "rows-agent-blocked", "42\n")
+	writeStubData(t, data, "body-42", `{"body":"Do the parked thing."}`)
+	writeStubData(t, data, "body-44", `{"body":"Do the newer thing."}`)
+	t.Setenv("QUEUE_MAX_PARALLEL", "1")
+	e := drainEnv(t, pathDir)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !containsWholeLine(out, "queue: issue #42 unblocked — relabeled agent-ready") {
+		t.Fatalf("want the parked #42 (no blockers cited) armed back, got:\n%s", out)
+	}
+	if !containsWholeLine(out, "queue: draining issue #42") {
+		t.Fatalf("want the parked #42 to claim ahead of ready #44, got:\n%s", out)
+	}
+	claimed, err := envLog(t, "GH_STUB_CLAIMED")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// #42 on the pickup walk; the freed slot's refill then claims the
+	// remaining ready candidate, #44 (the case-6 refill contract).
+	if claimed != "42\n44\n" {
+		t.Fatalf("want 42 then the refill's 44 claimed, got %q", claimed)
+	}
+}
+
+// A blocker that resolves to nothing counts as open (fail closed):
+// the candidate skips with the pre-#862 unknown line and parks on the
+// blocked label exactly like the verified-open case — the hold never
+// depends on being able to verify the blocker.
+func TestRunParksCandidateWithUnresolvableBlocker(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	writeStubData(t, data, "rows-agent-ready", "42\n43\n")
+	writeStubData(t, data, "body-42", `{"body":"Blocked by #44 (landing status unreadable)."}`)
+	writeStubData(t, data, "body-43", `{"body":"Do the other thing."}`)
+	t.Setenv("QUEUE_MAX_PARALLEL", "1")
+	e := drainEnv(t, pathDir)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !containsWholeLine(out, "queue: issue #42 skipped — blocker #44 state unknown — treated as open") {
+		t.Fatalf("want the fail-closed unknown-blocker skip line, got:\n%s", out)
+	}
+	if !containsWholeLine(out, "queue: issue #42 held — relabeled agent-blocked") {
+		t.Fatalf("want the unknown blocker to park the candidate too, got:\n%s", out)
+	}
+	if !containsWholeLine(out, "queue: draining issue #43") {
+		t.Fatalf("want the walk to continue onto #43, got:\n%s", out)
+	}
+	claimed, err := envLog(t, "GH_STUB_CLAIMED")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claimed != "43\n" {
+		t.Fatalf("want the held #42 left unclaimed, only #43 claimed, got %q", claimed)
+	}
+}
+
+// A park relabel that fails (the stub's issue edit exits 1 off a
+// malformed labels-42 fixture) never fails the scan: one WARNING, the
+// candidate stays unclaimed, and the walk continues onto #43.
+func TestRunParkRelabelFailureKeepsScanning(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	writeStubData(t, data, "rows-agent-ready", "42\n43\n")
+	writeStubData(t, data, "body-42", `{"body":"Blocked by #44 (must land first)."}`)
+	writeStubData(t, data, "body-43", `{"body":"Do the other thing."}`)
+	writeStubData(t, data, "state-44", "OPEN")
+	// The WARNING knob: a bespoke gh stub whose `issue edit` on #42
+	// exits 1 — the clean_test.go reap stubs follow the same override —
+	// so the park relabel fails while everything around it behaves.
+	// Scoping to #42 keeps the claim's add agent-working edits alive.
+	stubBin(t, pathDir, "gh",
+		"if [ \"$1 $2 $3\" = \"issue edit 42\" ]; then\n\texit 1\nfi\n"+testgh.GhStubBody)
+	writeStubData(t, data, "labels-42",
+		`{"labels":[{"name":"agent-ready"},{"name":"priority:high"}]}`)
+	t.Setenv("QUEUE_MAX_PARALLEL", "1")
+	e := drainEnv(t, pathDir)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !containsWholeLine(out, "queue: WARNING could not relabel issue #42 to agent-blocked — the scan continues") {
+		t.Fatalf("want the park-failure warning, got:\n%s", out)
+	}
+	if strings.Contains(out, "queue: issue #42 held") {
+		t.Fatalf("a failed park must not claim the relabel happened, got:\n%s", out)
+	}
+	if !containsWholeLine(out, "queue: draining issue #43") {
+		t.Fatalf("want the scan to continue onto #43, got:\n%s", out)
+	}
+	claimed, err := envLog(t, "GH_STUB_CLAIMED")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claimed != "43\n" {
+		t.Fatalf("want the failed park #42 left unclaimed, only #43 claimed, got %q", claimed)
+	}
+}
+
+// An arm-back relabel that fails skips exactly that claim for the pass
+// — no ready winner onto a both-souped issue — and the walk goes on to
+// the next candidate, which claims normally.
+func TestRunArmBackRelabelFailureSkipsOneClaim(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	writeStubData(t, data, "rows-agent-ready", "43\n")
+	writeStubData(t, data, "rows-agent-blocked", "42\n")
+	writeStubData(t, data, "body-42", `{"body":"Blocked by #44 (the PR must land first)."}`)
+	writeStubData(t, data, "body-43", `{"body":"Do the other thing."}`)
+	writeStubData(t, data, "state-44", "CLOSED")
+	// The WARNING knob, arm-back side: the same bespoke gh stub as the
+	// park-failure test — `issue edit 42` exits 1 — so the arm-back
+	// relabel fails and the claim skips for the pass.
+	stubBin(t, pathDir, "gh",
+		"if [ \"$1 $2 $3\" = \"issue edit 42\" ]; then\n\texit 1\nfi\n"+testgh.GhStubBody)
+	writeStubData(t, data, "labels-42",
+		`{"labels":[{"name":"agent-blocked"}]}`)
+	t.Setenv("QUEUE_MAX_PARALLEL", "1")
+	e := drainEnv(t, pathDir)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !containsWholeLine(out, "queue: WARNING could not relabel issue #42 to agent-ready — skipping it") {
+		t.Fatalf("want the arm-back-failure warning, got:\n%s", out)
+	}
+	if strings.Contains(out, "queue: draining issue #42") {
+		t.Fatalf("a failed arm-back must not claim onto a still-blocked-labeled issue, got:\n%s", out)
+	}
+	if !containsWholeLine(out, "queue: draining issue #43") {
+		t.Fatalf("want the walk to continue onto the fresh candidate #43, got:\n%s", out)
+	}
+	claimed, err := envLog(t, "GH_STUB_CLAIMED")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claimed != "43\n" {
+		t.Fatalf("want the failed arm-back #42 left unclaimed, only #43 claimed, got %q", claimed)
 	}
 }

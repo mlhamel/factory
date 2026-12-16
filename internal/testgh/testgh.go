@@ -496,6 +496,65 @@ if [ "$1" = "api" ]; then
           '{data:{repository:{pullRequest:{reviews:{nodes:$rv},reviewThreads:{nodes:($rc | map({comments:{nodes:[.]}}))},comments:{nodes:$cv}}}}}'
         exit 0
       fi
+      # #862: the drain pass's pickup scan fetches agent-ready and
+      # agent-blocked rows in one graphql call under ready:/blocked:
+      # aliases — two issues( fields in one document. Both collections
+      # synthesize from the rows-* fixtures with the claimed filter and
+      # body-<n> folding the single-collection path below applies; a
+      # missing rows file is an empty collection. The status query
+      # leaves on its pullRequests( gate above and the blocker-state
+      # scan matches issue(number: like the fold, so only the pickup
+      # query gets here — gated on the field count (grep -o), since a
+      # single-line document makes grep -c count lines, not fields.
+      # The counter is a second grep -c, not grep | wc -l: the harness
+      # PATH (stubPath) carries no wc, and a failed command substitution
+      # would silently drop the branch into the single-collection tail
+      # below (the sort-absence lesson from the blocker scan, one tool
+      # over).
+      if [ "$(printf '%s' "$q" | grep -o 'issues(' | grep -c .)" -ge 2 ]; then
+        out='{"data":{"repository":{'
+        sep=""
+        coll="ready"
+        for rowf in rows-agent-ready rows-agent-blocked; do
+          src="${GH_STUB_DATA:?}/$rowf"
+          nodes=""
+          if [ -f "$src" ]; then
+            if [ -n "${GH_STUB_CLAIMED:-}" ] && [ -f "$GH_STUB_CLAIMED" ]; then
+              grep -Fxv -f "$GH_STUB_CLAIMED" "$src" > "$src.gql" 2>/dev/null || true
+              src="$src.gql"
+            fi
+            sep2=""
+            while IFS= read -r num; do
+              [ -n "$num" ] || continue
+              node="{\"number\":$num}"
+              bfile="${GH_STUB_DATA:?}/body-$num"
+              if [ -f "$bfile" ]; then
+                obj="$(jq -c --arg num "$num" 'if (type == "object") and (.body? | type == "string") then {number: ($num|tonumber), body: .body} else empty end' "$bfile" 2>/dev/null)"
+                if [ -z "$obj" ]; then
+                  obj="$(jq -Rs -c --arg num "$num" '{number: ($num|tonumber), body: .}' "$bfile" 2>/dev/null)"
+                fi
+                [ -n "$obj" ] && node="$obj"
+              fi
+              nodes="$nodes$sep2$node"
+              sep2=","
+            done < "$src"
+          fi
+          out="$out$sep\"$coll\":{\"nodes\":[$nodes]}"
+          sep=","
+          coll="blocked"
+        done
+        out="$out}}}"
+        prog=""
+        prev=""
+        for a in "$@"; do
+          case "$prev" in
+            --jq) prog="$a" ;;
+          esac
+          prev="$a"
+        done
+        printf '%s' "$out" | jq "${prog:-.}" 2>/dev/null || true
+        exit 0
+      fi
       src="${GH_STUB_DATA:?}/rows-agent-ready"
       if [ -n "${GH_STUB_CLAIMED:-}" ] && [ -f "$GH_STUB_CLAIMED" ]; then
         grep -Fxv -f "$GH_STUB_CLAIMED" "$src" > "$src.gql" 2>/dev/null || true
