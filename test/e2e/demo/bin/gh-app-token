@@ -1,0 +1,184 @@
+#!/usr/bin/env bash
+# gh-app-token — demo stand-in for openhands/bin/gh-app-token, the
+# GitHub App helper factory drives through its TokenBin
+# (internal/queue/gh.go GhApp -> `gh <args…>`; setup.go appInstallationLine
+# -> `token --repo <repo>`). It implements the two modes the factory
+# path touches, with a real openssl RS256 mint against the demo API
+# stub (../api-server.py) — the same shape the harness wrapper
+# implements in test/e2e/lib.sh. With DEMO_VERBOSE=1 every step prints
+# an annotated replay, which is scene 1 of ../demo.tape.
+#
+#   token --repo <repo> [--app-id <id>] [--installation-id <id>]
+#   gh <args…>          — mint, then exec the ../bin/gh shim with the
+#                         token the way the real wrapper does
+#
+# Configuration matches the real wrapper's env contract:
+#   GITHUB_API / DEMO_API_URL   demo API base (env.sh exports both)
+#   GITHUB_APP_ID               default 771
+#   GITHUB_APP_KEY_FILE         required — the sandbox'd demo key
+# Tokens cache 30 min under the sandbox, keyed by app id (and repo for
+# `token`), exactly like the harness; env.sh wipes the cache per render
+# so a bogus GITHUB_APP_ID can never reach a cached good token.
+set -uo pipefail
+
+die() { printf 'gh-app-token: ERROR: %s\n' "$*" >&2; exit 1; }
+note() {
+  # stderr keeps stdout clean: factory's GhApp/appInstallationLine parse
+  # the helper's stdout, so verbose ceremony may never touch it.
+  if [ "${DEMO_VERBOSE:-0}" = "1" ]; then printf 'gh-app-token: %s\n' "$*" >&2; fi
+}
+
+mode=${1:-}
+[ -n "$mode" ] || die "no mode — usage: gh-app-token token --repo <repo> | gh <args…>"
+shift
+
+API_URL=${DEMO_API_URL:-${GITHUB_API:-}}
+[ -n "$API_URL" ] || die "no DEMO_API_URL/GITHUB_API — source test/e2e/demo/env.sh first"
+
+[ -n "${GITHUB_APP_KEY_FILE:-}" ] || die "GITHUB_APP_KEY_FILE is not set"
+[ -r "$GITHUB_APP_KEY_FILE" ] ||
+  die "cannot read App key file $GITHUB_APP_KEY_FILE"
+
+APP_ID=${GITHUB_APP_ID:-771}
+INSTALLATION_ID=${GITHUB_INSTALLATION_ID:-}
+REPO=
+# Only token mode takes helper flags, and only in token mode are they
+# parsed: gh mode's argv belongs to gh untouched (`gh repo view …`),
+# which is exactly the shape factory drives through TokenBin.
+if [ "$mode" = token ]; then
+  while [ "$#" -gt 0 ]; do
+    case "${1:-}" in
+      --repo)
+        REPO=${2:-}
+        shift 2
+        ;;
+      --app-id)
+        APP_ID=${2:-}
+        shift 2
+        ;;
+      --installation-id)
+        INSTALLATION_ID=${2:-}
+        shift 2
+        ;;
+      *)
+        die "unknown argument: $1"
+        ;;
+    esac
+  done
+  [ -n "$REPO" ] || die "token mode needs --repo <repo>"
+fi
+
+case "$APP_ID" in
+  '' | *[!0-9]*) die "GITHUB_APP_ID must be numeric (got '$APP_ID')" ;;
+esac
+case "$INSTALLATION_ID" in
+  '' | *[!0-9]*) INSTALLATION_ID= ;;
+esac
+
+CACHE_DIR=${DEMO_TOKEN_CACHE:-${DEMO_SANDBOX:-/tmp/factory-demo}/token-cache}
+mkdir -p "$CACHE_DIR"
+
+PY_FIELD='import json, sys
+print(json.load(sys.stdin)[sys.argv[1]])'
+PY_GET_INST_ID='
+import json, sys
+owner = sys.argv[1].split("/")[0].lower()
+rows = json.load(sys.stdin)
+for row in rows:
+    login = str((row.get("account") or {}).get("login") or "").lower()
+    if login == owner:
+        print(row.get("id", ""))
+        raise SystemExit(0)
+raise SystemExit(3)
+'
+
+# mint <app> <repo|''> — the real ceremony: sign an RS256 JWT with
+# openssl, list installations, mint, then prove the token can reach the
+# repo before anyone gets to use it.
+mint() {
+  app_id=$1
+  demo_repo=$2
+  cache_file=$CACHE_DIR/$app_id-gh.token
+  if [ -n "$demo_repo" ]; then
+    cache_file=$CACHE_DIR/$app_id-$(printf '%s' "$demo_repo" | tr '/' '-').token
+  fi
+  if [ -r "$cache_file" ]; then
+    cache_age=$(( $(date +%s) - $(stat -c %Y "$cache_file") ))
+    if [ "$cache_age" -lt 1800 ]; then
+      note "cache hit (age ${cache_age}s of 1800s limit)"
+      tail -n 1 "$cache_file"
+      return 0
+    fi
+  fi
+
+  mint_now=$(date +%s)
+  header_b64=$(printf '{"alg":"RS256","typ":"JWT"}' |
+    openssl base64 -A | tr '+/' '-_' | tr -d '=\n')
+  payload_b64=$(printf '{"iat":%s,"exp":%s,"iss":"%s"}' \
+    $((mint_now - 60)) $((mint_now + 540)) "$app_id" |
+    openssl base64 -A | tr '+/' '-_' | tr -d '=\n')
+  signing_payload=$header_b64.$payload_b64
+  signature_b64=$(printf '%s' "$signing_payload" |
+    openssl dgst -sha256 -sign "$GITHUB_APP_KEY_FILE" -binary |
+    openssl base64 -A | tr '+/' '-_' | tr -d '=\n') ||
+    die "openssl signing failed — is $GITHUB_APP_KEY_FILE an RSA key?"
+  jwt=$signing_payload.$signature_b64
+  note "RS256 App JWT signed with openssl (key 0600, App $app_id)"
+  note "  jwt $header_b64.$payload_b64.${signature_b64:0:10}… (signature elided)"
+
+  note "curl -H 'Authorization: Bearer <jwt>' $API_URL/app/installations"
+  install_json=$(curl -fsS --max-time 10 \
+    -H "Authorization: Bearer $jwt" "$API_URL/app/installations") ||
+    die "cannot list App installations — the API rejected the App JWT ($app_id)"
+
+  if [ -z "$INSTALLATION_ID" ]; then
+    installation_id=$(printf '%s' "$install_json" |
+      python3 -c "$PY_GET_INST_ID" "${demo_repo:-$API_URL}") ||
+      die "App is not installed for '${demo_repo%%/*}'"
+  else
+    installation_id=$INSTALLATION_ID
+  fi
+  note "→ installation $installation_id (App $app_id installed for ${demo_repo%%/*})"
+
+  note "curl -X POST -H 'Authorization: Bearer <jwt>' \
+$API_URL/app/installations/$installation_id/access_tokens"
+  token_json=$(curl -fsS --max-time 10 \
+    -H "Authorization: Bearer $jwt" \
+    -H "Accept: application/vnd.github+json" \
+    -X POST "$API_URL/app/installations/$installation_id/access_tokens") ||
+    die "cannot mint an installation token (App $app_id, installation $installation_id)"
+  mint_token=$(printf '%s' "$token_json" | python3 -c "$PY_FIELD" token) ||
+    die "installation-token response had no token field"
+  note "→ token ${mint_token:0:24}… (demo constant — not a credential)"
+
+  if [ -n "$demo_repo" ]; then
+    note "curl -H 'Authorization: Bearer <token>' $API_URL/repos/$demo_repo"
+    curl -fsS --max-time 10 -H "Authorization: Bearer $mint_token" \
+      "$API_URL/repos/$demo_repo" >/dev/null ||
+      die "token cannot reach $demo_repo"
+    note "→ reachable — token cached for 30 min"
+  fi
+
+  ( umask 077 && printf '%s\n' "$mint_token" >"$cache_file.tmp" &&
+      mv "$cache_file.tmp" "$cache_file" )
+  printf '%s\n' "$mint_token"
+}
+
+case "$mode" in
+  token)
+    mint "$APP_ID" "$REPO"
+    ;;
+  gh)
+    # Mirrors the real harness wrapper (test/e2e/lib.sh e2e_wrap_gh):
+    # gh mode mints for the wrapper's one known repo and forwards the
+    # API endpoint as GH_API so gh and the mint speak the same base.
+    command -v gh >/dev/null 2>&1 ||
+      die "gh not found on PATH — the GitHub CLI (>= 2.103.0) is a factory prerequisite"
+    gh_token=$(mint "$APP_ID" "${REPO:-${DEMO_REPO:-mlhamel/factory-e2e}}") ||
+      die "token mint failed for the gh bridge"
+    exec env GH_TOKEN=$gh_token GH_API=$API_URL gh "$@"
+    ;;
+  *)
+    die "unknown mode '$mode' — usage: gh-app-token token --repo <repo> | gh <args…>"
+    ;;
+esac

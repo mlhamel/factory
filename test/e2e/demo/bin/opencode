@@ -1,0 +1,15 @@
+#!/bin/sh
+# Demo stand-in for `opencode` (issue #869).
+#
+# factory's queue prereq check (`internal/queue/gh.go: checkPrereqs`)
+# merely LookPath's `opencode` before running a setup leg — the demo
+# must satisfy that probe without depending on the render box (the
+# harness box has the real CLI installed; the recording PATH is
+# stripped). PATH finds this file via demo/env.sh.
+#
+# The setup legs never invoke the CLI (only the queue drain runner
+# does, `internal/queue/run.go:1514`), so a real opencode is never
+# needed. If something *does* try to run it, fail loudly on stderr so
+# the recording shows the misuse instead of silently misbehaving.
+echo "opencode: demo stub — not a real opencode (LookPath satisfied only)" >&2
+exit 127

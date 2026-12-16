@@ -37,6 +37,46 @@ Run the offline guard alone (no credentials needed):
 test/e2e/offline.sh
 ```
 
+## The rendered demo (#869)
+
+![demo](demo.gif)
+
+`demo.gif` is generated from `demo.tape`: one recording, three scenes,
+the same legs the harness asserts on, replayed against a fully local
+stand-in stack (`demo/`) — no real credentials, no network, and no
+disposable real repo:
+
+- **scene 1** — the GitHub App credential-mint ceremony, run verbosely
+  (`DEMO_VERBOSE=1`): App JWT minted, installation resolved, token
+  cached.
+- **scene 2** — a fresh `factory setup` (exit 2, one action: push),
+  `setup --check` proving the unpushed state is caught, `push-seeds`,
+  the idempotent re-run (setup ready), and the negative leg: a bogus
+  App id fails cleanly with `cannot reach …`, nothing mutated.
+- **scene 3** — the interactive provider selection: provider, model
+  (Enter accepts the default) and the masked api key prompt.
+
+`demo/` is the stand-in stack the tape sources (`demo/env.sh`): a bare
+`origin.git` plus a clone standing in for `mlhamel/factory-e2e`, a tiny
+HTTP API stub, and `bin/` shims (`gh-app-token`, `gh`, `push-seeds`,
+`systemctl`) that answer with pinned demo constants under the real
+factory binary. Every render rebuilds the sandbox from scratch, so
+re-runs are idempotent and the recording is deterministic (pinned git
+identities/dates; the only on-screen variance is the API stub's
+ephemeral port/pid).
+
+To re-render (vhs does not chdir to the tape's directory):
+
+```sh
+cd test/e2e && vhs demo.tape
+```
+
+Pins used to render: [vhs](https://github.com/charmbracelet/vhs)
+0.11.0, ttyd 1.7.7 (~+ the bridge), ffmpeg 4.1.0, Chromium ~158,
+DejaVu Sans Mono. The Waits are content-based — each leg releases when
+its recorded outcome literal lands on screen, so a broken leg fails
+the render instead of producing an out-of-sync GIF.
+
 ## Requirements
 
 - bash, GNU coreutils, git, the GitHub CLI (`gh` >= 2.103.0).

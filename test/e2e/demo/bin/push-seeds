@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# push-seeds — demo replay of test/e2e/run.sh's 'push-seeds' leg: the
+# five files `factory setup` wrote locally are committed and pushed to
+# origin, flipping ../api-server.py's contents probe from 404 to 200 —
+# the same thing the harness's real push does against the real repo
+# (GH006). The transport is the local bare origin rewritten by
+# env.sh's url.insteadOf; identity and dates are pinned so the seed
+# commit lands at the same SHA every render.
+set -uo pipefail
+
+die() { printf 'push-seeds: ERROR: %s\n' "$*" >&2; exit 1; }
+
+CLONE=${DEMO_CLONE:-/tmp/factory-demo/repo}
+BRANCH=${DEMO_BRANCH:-main}
+# The five files factory setup seeds in a repo checkout — the same list
+# test/e2e/lib.sh FACTORY_E2E_SEEDED_FILES pins, and the same list
+# run.sh pushes:
+# shellcheck disable=SC2034
+SEEDED="AGENTS.md factory.toml .github/ISSUE_TEMPLATE/agent-task.md .github/workflows/label-state.yml opencode/bin/enforce-label-state"
+
+[ -d "$CLONE/.git" ] ||
+  die "$CLONE is not a git checkout — source demo/env.sh first"
+
+# shellcheck disable=SC2086  # deliberate word split over the seeded list
+for f in $SEEDED; do
+  [ -s "$CLONE/$f" ] || die "seed file missing/empty in the clone: $f"
+done
+
+printf 'push-seeds: committing and pushing the five seed files to %s@%s\n' \
+  "${DEMO_REPO:-mlhamel/factory-e2e}" "$BRANCH"
+printf 'push-seeds: this push lands on the demo origin at %s\n' \
+  "${DEMO_ORIGIN:-/tmp/factory-demo/origin.git}"
+
+demo_stamp=2026-02-01T00:00:00+00:00 # pinned — deterministic SHAs per render
+git -C "$CLONE" add -A
+GIT_AUTHOR_DATE=$demo_stamp GIT_COMMITTER_DATE=$demo_stamp \
+  git -C "$CLONE" \
+  -c user.name='factory-e2e-harness' -c user.email='e2e@factory.invalid' \
+  -c commit.gpgsign=false \
+  commit -m 'factory setup: seed the e2e baseline' ||
+  die "seed commit failed"
+
+git -C "$CLONE" push origin "$BRANCH" ||
+  die "push to the demo origin failed"
+
+printf 'push-seeds: five seed files pushed to %s\n' "$BRANCH"
