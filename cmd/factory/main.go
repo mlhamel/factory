@@ -87,6 +87,10 @@ var foldRun = func() (changelog.Result, error) {
 	return changelog.Fold(changelog.ExecGit{}, changelog.ExecPrettier{})
 }
 
+var pendingRun = func() (changelog.Result, error) {
+	return changelog.Pending(changelog.ExecGit{})
+}
+
 func runSetup(e *queue.Env, args []string) (string, string, int) {
 	opts := queue.SetupOptions{}
 	check := false
@@ -209,7 +213,7 @@ func runTriage(e *queue.Env, args []string, self string) (string, string, int) {
 }
 
 func changelogUsage(label string) string {
-	return fmt.Sprintf("usage: %s fold|aggregate\n", label)
+	return fmt.Sprintf("usage: %s fold|aggregate|pending\n", label)
 }
 
 func runChangelog(e *queue.Env, args []string, self string) (string, string, int) {
@@ -221,14 +225,18 @@ func runChangelog(e *queue.Env, args []string, self string) (string, string, int
 	if verb == "" || verb == "-h" || verb == "--help" {
 		return changelogUsage(label), "", 0
 	}
-	if verb != "fold" && verb != "aggregate" {
+	if verb != "fold" && verb != "aggregate" && verb != "pending" {
 		return "", changelogUsage(label) + theme.Alarm(e.HUD,
 			"changelog: unknown subcommand: "+verb+" (try '"+label+" fold')") + "\n", 2
 	}
 	if len(args) > 1 {
 		return "", theme.Alarm(e.HUD, "changelog: "+verb+" takes no arguments") + "\n" + changelogUsage(label), 1
 	}
-	res, err := foldRun()
+	runner := foldRun
+	if verb == "pending" {
+		runner = pendingRun
+	}
+	res, err := runner()
 	out := ""
 	if res.Stdout != "" {
 		out = "changelog: " + theme.Done(e.HUD, res.Stdout)
