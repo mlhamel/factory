@@ -209,7 +209,7 @@ func runTriage(e *queue.Env, args []string, self string) (string, string, int) {
 }
 
 func changelogUsage(label string) string {
-	return fmt.Sprintf("usage: %s aggregate\n", label)
+	return fmt.Sprintf("usage: %s fold|aggregate\n", label)
 }
 
 func runChangelog(e *queue.Env, args []string, self string) (string, string, int) {
@@ -221,12 +221,12 @@ func runChangelog(e *queue.Env, args []string, self string) (string, string, int
 	if verb == "" || verb == "-h" || verb == "--help" {
 		return changelogUsage(label), "", 0
 	}
-	if verb != "aggregate" {
+	if verb != "fold" && verb != "aggregate" {
 		return "", changelogUsage(label) + theme.Alarm(e.HUD,
-			"changelog: unknown subcommand: "+verb+" (try '"+label+" aggregate')") + "\n", 2
+			"changelog: unknown subcommand: "+verb+" (try '"+label+" fold')") + "\n", 2
 	}
 	if len(args) > 1 {
-		return "", theme.Alarm(e.HUD, "changelog: aggregate takes no arguments") + "\n" + changelogUsage(label), 1
+		return "", theme.Alarm(e.HUD, "changelog: "+verb+" takes no arguments") + "\n" + changelogUsage(label), 1
 	}
 	res, err := foldRun()
 	out := ""
