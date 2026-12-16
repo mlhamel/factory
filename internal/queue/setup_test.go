@@ -82,6 +82,11 @@ exit 1
 
 func setupEnv(t *testing.T, repo string) (*Env, string, string, string, string) {
 	t.Helper()
+	// #858: the provider stage prompts only with a terminal on stdin —
+	// not under `go test`, whatever the invoking shell carries. Pin the
+	// probe non-TTY for every Setup call in the shared fixture; the
+	// prompt tests re-pin it themselves via pinSetupHooks.
+	pinSetupIsTTY(t, false)
 	// The restart guard a write-mode pass runs (alignRespondUnit →
 	// guardRespondQueue) derives its lock paths from the process HOME —
 	// stateQueueBase, not Env.LockFile. Pin the fixture home so those
@@ -912,7 +917,7 @@ func TestSetupHelpSection(t *testing.T) {
 	if help == "" {
 		t.Fatal("no @cmd:setup section in help-cmds.txt")
 	}
-	if !strings.HasPrefix(help, "usage: factory setup [--tooling-repo owner/repo] [--no-install] [--check]") {
+	if !strings.HasPrefix(help, "usage: factory setup [--tooling-repo owner/repo] [--provider anthropic|openai] [--model name] [--no-install] [--check]") {
 		t.Fatalf("usage line:\n%s", help)
 	}
 	for _, frag := range []string{"arguments:", "env:", "example:"} {
@@ -936,7 +941,7 @@ func TestSetupHelpSection(t *testing.T) {
 			t.Fatalf("help missing %q:\n%s", frag, help)
 		}
 	}
-	if got := CommandUsage("setup"); got != "usage: factory setup [--tooling-repo owner/repo] [--no-install] [--check]" {
+	if got := CommandUsage("setup"); got != "usage: factory setup [--tooling-repo owner/repo] [--provider anthropic|openai] [--model name] [--no-install] [--check]" {
 		t.Fatalf("usage: %q", got)
 	}
 }

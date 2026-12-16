@@ -128,6 +128,34 @@ func runSetup(e *queue.Env, args []string) (string, string, int) {
 			opts.ToolingRepo = v
 			continue
 		}
+		// #858: --provider/--model pre-answer setup's prompts — a
+		// supplied value skips its prompt in a TTY run and is the only
+		// answer in a non-interactive one. The key deliberately rides no
+		// flag: a secret on a command line leaks into shell history.
+		if a == "--provider" {
+			if i+1 >= len(args) {
+				return "", dieStderr(queue.ArgError("setup", "setup: --provider requires a value")), 1
+			}
+			opts.Provider = args[i+1]
+			i++
+			continue
+		}
+		if v, ok := strings.CutPrefix(a, "--provider="); ok {
+			opts.Provider = v
+			continue
+		}
+		if a == "--model" {
+			if i+1 >= len(args) {
+				return "", dieStderr(queue.ArgError("setup", "setup: --model requires a value")), 1
+			}
+			opts.Model = args[i+1]
+			i++
+			continue
+		}
+		if v, ok := strings.CutPrefix(a, "--model="); ok {
+			opts.Model = v
+			continue
+		}
 		return "", dieStderr(queue.ArgError("setup", fmt.Sprintf("setup: unknown argument %q", a))), 1
 	}
 	// --check verifies without installing, so an install skip flag next
