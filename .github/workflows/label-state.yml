@@ -52,7 +52,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           LS_EVENT_ACTION: ${{ github.event.action }}
           LS_LABEL: ${{ github.event.label.name }}
-          LS_NUMBER: ${{ github.event.number }}
+          LS_NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
           # The event's object state: issues carry issue.state, PRs
           # pull_request.state, and one `||` covers both triggers. A merged
           # PR reports closed, and closed/reopened payloads reflect the
