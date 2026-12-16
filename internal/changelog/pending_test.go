@@ -163,3 +163,53 @@ func TestChangelogPendingWarnsOnBadContent(t *testing.T) {
 		t.Fatalf("bad fragments must not hide the valid entries:\nstdout:\n%s", res.Stdout)
 	}
 }
+
+func TestChangelogPendingSkipsDotfilesAndNonRegular(t *testing.T) {
+	r := newRepo(t, pendingOldChangelog)
+	r.commit("0000001", 300)
+	r.frag(t, "2026-12-15-0000001.md", "- `0000001` — real feature.")
+	r.frag(t, ".draft.md", "half-written note.")
+	if err := os.Mkdir(filepath.Join(r.dir, "changelog.d", "2026-12-15-dead100.md"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := Pending(r.git)
+	noErr(t, err)
+	want := `2026-12-15-0000001.md (2026-12-15, commit 0000001) — real feature.
+1 fragment(s) pending in changelog.d/ — fold them with 'factory changelog fold'
+`
+	if res.Stdout != want {
+		t.Fatalf("dotfiles and non-regular entries must not surface:\nwant:\n%s\ngot:\n%s", want, res.Stdout)
+	}
+	if len(res.Warnings) != 0 {
+		t.Fatalf("warnings %v: want none", res.Warnings)
+	}
+}
+
+func TestChangelogPendingSortsMissingTimestampLast(t *testing.T) {
+	r := newRepo(t, pendingOldChangelog)
+	r.commit("0000001", 300)
+	// Verify-able but never timed: CommitTime misses, so the fragment
+	// carries the sentinel timestamp and must sort last within its date,
+	// the same fallback fold's ordering applies.
+	r.git.known["0000002"] = true
+	r.git.ancestors[[2]string{"0000002", "HEAD"}] = true
+	r.frag(t, "2026-12-15-0000002.md", "- `0000002` — untimed feature.")
+	r.frag(t, "2026-12-15-0000001.md", "- `0000001` — timed feature.")
+
+	res, err := Pending(r.git)
+	noErr(t, err)
+	want := []string{
+		"2026-12-15-0000001.md (2026-12-15, commit 0000001) — timed feature.",
+		"2026-12-15-0000002.md (2026-12-15, commit 0000002) — untimed feature.",
+	}
+	got := strings.Split(strings.TrimSuffix(res.Stdout, "\n"), "\n")
+	if len(got) != len(want)+1 {
+		t.Fatalf("unexpected stdout shape:\n%s", res.Stdout)
+	}
+	for i, w := range want {
+		if got[i] != w {
+			t.Fatalf("order mismatch at %d:\nwant: %q\ngot:  %q", i, w, got[i])
+		}
+	}
+}
