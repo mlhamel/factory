@@ -19,7 +19,7 @@ func pinKnobEnv(t *testing.T) string {
 		"QUEUE_MAX_PARALLEL", "QUEUE_MODEL", "QUEUE_SIGNALS",
 		"QUEUE_CONFLICT_MAX_ATTEMPTS", "QUEUE_TIMEOUT_SECONDS",
 		"QUEUE_EGRESS_ALLOW_HOSTS", "QUEUE_DOCKER_IMAGE",
-		"QUEUE_DOCKER_SCRIPT", "QUEUE_TIMER_INTERVAL", "OPENCODE_VERSION",
+		"QUEUE_DOCKER_SCRIPT", "QUEUE_TIMER_INTERVAL", "QUEUE_PROVIDER", "OPENCODE_VERSION",
 	} {
 		t.Setenv(k, "")
 	}
@@ -43,6 +43,7 @@ func TestParseRepoConfigValidAllKeys(t *testing.T) {
 		"stall_max_attempts=2\n" +
 		"timeout_seconds = 7200\n" +
 		"egress_allow_hosts = ' host.docker.internal , registry.example.org '\n" +
+		"provider = \"Anthropic\"\n" +
 		"image = \"ghcr.io/mlhamel/second-velocity-session:1.0.0\"\n" +
 		"timer_interval = 15\n"
 	path := filepath.Join(t.TempDir(), configTestToml)
@@ -62,6 +63,7 @@ func TestParseRepoConfigValidAllKeys(t *testing.T) {
 		"stall_max_attempts":    "2",
 		"timeout_seconds":       "7200",
 		"egress_allow_hosts":    "host.docker.internal,registry.example.org",
+		"provider":              "anthropic",
 		"image":                 "ghcr.io/mlhamel/second-velocity-session:1.0.0",
 		"timer_interval":        "15",
 	}
@@ -72,6 +74,35 @@ func TestParseRepoConfigValidAllKeys(t *testing.T) {
 		if cfg.values[key] != wantValue {
 			t.Errorf("%s = %q, want %q", key, cfg.values[key], wantValue)
 		}
+	}
+}
+
+// provider and backend are one knob under two file keys, so agreeing
+// duplicates must parse on either spelling — the generic duplicate-key
+// guard skips this pair and the provider case's agree/disagree check
+// takes over.
+func TestParseRepoConfigProviderAliasDuplicates(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		body string
+		want string
+	}{
+		{"provider twice agreeing", "provider = \"anthropic\"\nprovider = \"Anthropic\"\n", "anthropic"},
+		{"backend then provider agreeing", "backend = \"openai\"\nprovider = \"openai\"\n", "openai"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), configTestToml)
+			if err := os.WriteFile(path, []byte(c.body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := parseRepoConfig(path)
+			if err != nil {
+				t.Fatalf("agreeing provider/backend duplicates must parse, got: %v", err)
+			}
+			if !cfg.set["provider"] || cfg.values["provider"] != c.want {
+				t.Errorf("provider = %q (set=%v), want %q", cfg.values["provider"], cfg.set["provider"], c.want)
+			}
+		})
 	}
 }
 
@@ -88,6 +119,13 @@ func TestParseRepoConfigErrors(t *testing.T) {
 		{"below one", "timeout_seconds = 0\n", 1, "must be >= 1"},
 		{"bare model", "model = gpt-5\n", 1, "takes a quoted string"},
 		{"empty model", "model = \"\"\n", 1, "model is empty"},
+		{"bare provider", "provider = anthropic\n", 1, "takes a quoted string"},
+		{"empty provider", "provider = \"\"\n", 1, "provider is empty"},
+		{"whitespace provider", "provider = \"   \"\n", 1, "provider is empty"},
+		{"unknown provider", "provider = \"mistral\"\n", 1, "unknown provider"},
+		{"backend unknown provider", "backend = \"palm\"\n", 1, "unknown provider"},
+		{"provider and backend disagree", "provider = \"anthropic\"\nbackend = \"openai\"\n", 2, "provider and backend disagree"},
+		{"backend then provider disagree", "backend = \"anthropic\"\nprovider = \"openai\"\n", 2, "provider and backend disagree"},
 		{"unknown signal", "signals = \"conflicts,deploy\"\n", 1, "unknown signal"},
 		{"signals all empty", "signals = \",,\"\n", 1, "no signal survives"},
 		{"egress all empty", "egress_allow_hosts = ' , '\n", 1, "no host survives"},
@@ -129,16 +167,18 @@ func TestParseRepoConfigErrors(t *testing.T) {
 }
 
 func TestApplyRepoConfigPrecedence(t *testing.T) {
-	e := &Env{MaxParallel: "8", DockerImage: "registry.example/env:1"}
+	e := &Env{MaxParallel: "8", DockerImage: "registry.example/env:1", Provider: "env/provider"}
 	cfg := &repoConfig{
 		values: map[string]string{
 			"max_parallel": "4",
 			"model":        "p/m",
+			"provider":     "anthropic",
 			"image":        "ghcr.io/file:2",
 		},
 		set: map[string]bool{
 			"max_parallel": true,
 			"model":        true,
+			"provider":     true,
 			"image":        true,
 		},
 	}
@@ -149,11 +189,17 @@ func TestApplyRepoConfigPrecedence(t *testing.T) {
 	if e.Model != "p/m" {
 		t.Errorf("the file fills the env gap: Model = %q, want p/m", e.Model)
 	}
+	if e.Provider != "env/provider" {
+		t.Errorf("env must beat the file: Provider = %q, want env/provider", e.Provider)
+	}
 	if e.DockerImage != "registry.example/env:1" {
 		t.Errorf("env must beat the file: DockerImage = %q, want registry.example/env:1", e.DockerImage)
 	}
 	if sources["max_parallel"] != "env" || sources["model"] != "file" || sources["image"] != "env" {
 		t.Errorf("sources: max_parallel %q, model %q, image %q — want env, file, env", sources["max_parallel"], sources["model"], sources["image"])
+	}
+	if sources["provider"] != "env" {
+		t.Errorf("sources: provider %q, want env — the env var must beat the file", sources["provider"])
 	}
 	for _, key := range []string{"signals", "conflict_max_attempts", "stall_seconds", "stall_max_attempts", "timeout_seconds"} {
 		if sources[key] != "default" {
@@ -212,6 +258,7 @@ func TestRepoConfigScaffoldParsesAllDefaults(t *testing.T) {
 	t.Setenv("QUEUE_LOG_DIR", "")
 	t.Setenv("QUEUE_BOT_USER", "")
 	t.Setenv("QUEUE_REVIEW_STATE_FILE", "")
+	t.Setenv("QUEUE_PROVIDER", "")
 	if err := os.WriteFile(filepath.Join(dir, configTestToml), []byte(repoConfigScaffold), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -325,6 +372,7 @@ func TestLoadRepoConfigFoldsFileUnderEnv(t *testing.T) {
 			t.Setenv("QUEUE_LOG_DIR", "")
 			t.Setenv("QUEUE_BOT_USER", "")
 			t.Setenv("QUEUE_REVIEW_STATE_FILE", "")
+			t.Setenv("QUEUE_PROVIDER", "")
 			if c.envKey != "" {
 				t.Setenv(c.envKey, c.envValue)
 			}
@@ -362,6 +410,7 @@ func TestLoadRepoConfigBrokenFileIsConfigErr(t *testing.T) {
 	t.Setenv("QUEUE_LOG_DIR", "")
 	t.Setenv("QUEUE_BOT_USER", "")
 	t.Setenv("QUEUE_REVIEW_STATE_FILE", "")
+	t.Setenv("QUEUE_PROVIDER", "")
 	if err := os.WriteFile(filepath.Join(dir, configTestToml), []byte("max_parallel = 2\nmax_parallel = 3\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -392,6 +441,7 @@ func TestQueueConfigAbsentFile(t *testing.T) {
 	for knob, row := range map[string]string{
 		"max_parallel":          "2 default",
 		"model":                 "(opencode default) default",
+		"provider":              "(none) default",
 		"signals":               "conflicts,ci,reviews default",
 		"conflict_max_attempts": "3 default",
 		"stall_seconds":         "900 default",
@@ -408,7 +458,7 @@ func TestQueueConfigAbsentFile(t *testing.T) {
 func TestQueueConfigWithFileAndEnv(t *testing.T) {
 	dir := pinKnobEnv(t)
 	if err := os.WriteFile(filepath.Join(dir, configTestToml), []byte(
-		"max_parallel = 4\nmodel = \"p/m\"\n"), 0o644); err != nil {
+		"max_parallel = 4\nmodel = \"p/m\"\nprovider = \"Anthropic\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	e := &Env{RepoDir: dir, Model: "env/model", TimeoutSeconds: "1800"}
@@ -424,6 +474,7 @@ func TestQueueConfigWithFileAndEnv(t *testing.T) {
 	for knob, row := range map[string]string{
 		"max_parallel":          "4 file",
 		"model":                 "env/model env",
+		"provider":              "anthropic file",
 		"signals":               "conflicts,ci,reviews default",
 		"conflict_max_attempts": "3 default",
 		"stall_seconds":         "900 default",

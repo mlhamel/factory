@@ -69,6 +69,30 @@ func TestFromEnvReviewOverrides(t *testing.T) {
 	}
 }
 
+// QUEUE_PROVIDER beats the same knob scaffolded in factory.toml: the
+// env var wins in loadRepoConfig, so a file cannot override what the
+// drainer was explicitly launched with.
+func TestFromEnvProviderOverridesFile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("QUEUE_REPO", "mlhamel/factory")
+	t.Setenv("QUEUE_REPO_DIR", home)
+	t.Setenv("QUEUE_LOG_DIR", "")
+	t.Setenv("QUEUE_BOT_USER", "")
+	t.Setenv("QUEUE_REVIEW_STATE_FILE", "")
+	if err := os.WriteFile(filepath.Join(home, "factory.toml"), []byte("provider = \"anthropic\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("QUEUE_PROVIDER", "openai")
+	e := FromEnv()
+	if e.ConfigErr != nil {
+		t.Fatalf("loadRepoConfig: %v", e.ConfigErr)
+	}
+	if e.Provider != "openai" {
+		t.Errorf("Provider = %q, want openai — QUEUE_PROVIDER must beat the file", e.Provider)
+	}
+}
+
 func TestFromEnvReviewStateFileExplicit(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
