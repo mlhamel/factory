@@ -44,6 +44,12 @@ type SetupOptions struct {
 	ToolingRepo string
 	NoInstall   bool
 	Check       bool
+	// Provider and Model pre-answer the #858 prompts: a set value skips
+	// its prompt in an interactive run and is the sole answer source in
+	// a non-interactive one (the file's current value fills the gap).
+	// --check ignores both — nothing is writable in a check.
+	Provider string
+	Model    string
 }
 
 // setupLabels mirrors .github/labels.yml in the factory checkout; gh
@@ -331,6 +337,15 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 	}
 	configStep := seedReportStep("config", configLine)
 
+	// #858: the provider/model/key stage runs after the config seed so
+	// factory.toml exists for the knob write. Its line prints right
+	// after the config one and its row slots in right after config's
+	// in the step list, in every branch.
+	providerLine, providerStep, err := providerSetupStage(opts, root, sp)
+	if err != nil {
+		return "", "", err
+	}
+
 	// #803: the WSL2 environment checks run inside setup's pass so a
 	// WSL2 host surfaces its gaps here instead of at the first broken
 	// drain. Gated on the host: a native Linux/macOS pass prints none
@@ -352,6 +367,7 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 	}
 	fmt.Fprintln(out, pushLine)
 	fmt.Fprintln(out, configLine)
+	fmt.Fprintln(out, providerLine)
 	if opts.Check {
 		unitsLine, unitsStep := checkUnits(e)
 		fmt.Fprintln(out, unitsLine)
@@ -359,7 +375,7 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 		out.WriteString(sandboxReport)
 		out.WriteString(wsl2Report)
 		return finishSetupReport(out, append(setupStepList(appStep, keyStep, labelStep, agentsStep,
-			templateStep, labelStateStep, pushStep, configStep, unitsStep, sandboxStep),
+			templateStep, labelStateStep, pushStep, configStep, providerStep, unitsStep, sandboxStep),
 			wsl2Steps...), "")
 	}
 	if opts.NoInstall {
@@ -368,7 +384,7 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 		out.WriteString(sandboxReport)
 		out.WriteString(wsl2Report)
 		return finishSetupReport(out, append(setupStepList(appStep, keyStep, labelStep, agentsStep,
-			templateStep, labelStateStep, pushStep, configStep,
+			templateStep, labelStateStep, pushStep, configStep, providerStep,
 			setupStep{"units", setupSkipped, ""}, sandboxStep),
 			wsl2Steps...),
 			"add the drainer later with: factory install\n")
@@ -387,19 +403,19 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 	out.WriteString(sandboxReport)
 	out.WriteString(wsl2Report)
 	return finishSetupReport(out, append(setupStepList(appStep, keyStep, labelStep, agentsStep,
-		templateStep, labelStateStep, pushStep, configStep, unitsStep, sandboxStep),
+		templateStep, labelStateStep, pushStep, configStep, providerStep, unitsStep, sandboxStep),
 		wsl2Steps...),
 		installHint)
 }
 
 // setupStepList collects a pass's report rows in the order their detail
 // lines print — the app and key preflight findings, then labels,
-// agents, template, label-state, push, config, units and sandbox. The
-// #803 WSL2 environment rows (wsl2, paths, clock) print when the host
-// is WSL2; the caller appends them after sandbox so the list keeps
-// tracking the detail lines' print order.
-func setupStepList(app, key, labels, agents, template, labelState, push, config, units, sandbox setupStep) []setupStep {
-	return []setupStep{app, key, labels, agents, template, labelState, push, config, units, sandbox}
+// agents, template, label-state, push, config, provider, units and
+// sandbox. The #803 WSL2 environment rows (wsl2, paths, clock) print
+// when the host is WSL2; the caller appends them after sandbox so the
+// list keeps tracking the detail lines' print order.
+func setupStepList(app, key, labels, agents, template, labelState, push, config, provider, units, sandbox setupStep) []setupStep {
+	return []setupStep{app, key, labels, agents, template, labelState, push, config, provider, units, sandbox}
 }
 
 // sandboxSetupPreflight runs the #646 sandbox preflight inside setup's

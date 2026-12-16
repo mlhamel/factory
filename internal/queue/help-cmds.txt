@@ -9,7 +9,7 @@
 # uninstall, respond install, respond uninstall).
 
 # @cmd:setup-begin
-# usage: factory setup [--tooling-repo owner/repo] [--no-install] [--check]
+# usage: factory setup [--tooling-repo owner/repo] [--provider anthropic|openai] [--model name] [--no-install] [--check]
 #
 # Seed a workspace repo with the full agent task queue tooling, in one
 # idempotent pass — every step reports created / already present /
@@ -27,7 +27,24 @@
 # (#521's shape — the numeric knobs at their built-in defaults, the
 # rest illustrative examples), so the file alone changes nothing
 # until a knob is uncommented; one already present is left byte-for-byte
-# untouched, never overwritten. Before the steps, two report-only
+# untouched, never overwritten. The pass also settles the provider
+# knobs (#858): it asks which model provider the queue drains with
+# (anthropic or openai) and which model to run (a per-provider default
+# is suggested), persists both to factory.toml — provider and model,
+# never a key — and offers to store the provider API key in the home
+# key store, asked with masked input (the characters never echo, and
+# the key never lands in factory.toml, the report or any log). An
+# empty answer keeps what is already configured, a --provider or
+# --model value pre-answers its prompt, and a run with no terminal on
+# stdin prompts nothing: the flags (else the file's current knobs)
+# are the answers, and the key comes only from the provider's standard
+# environment variable, seeded into the store when the store is still
+# empty. A --check pass reports the configured provider and model plus
+# whether a key resolves — printed only as configured/absent, never
+# the key — and writes nothing; a provider with no key anywhere
+# reports action required (exit 2), naming re-running setup or
+# exporting the provider's variable as the fix. Before the steps, two
+# report-only
 # credential preflight checks (#744) are printed under the header and
 # never abort the run: whether the GitHub App is installed on this
 # repo — a miss reports the exact installation URL, derived from the
@@ -68,7 +85,13 @@
 # skip).
 # arguments: rejected — no positional arguments; --tooling-repo
 #   owner/repo — tooling repo named in the boundary text (default
-#   mlhamel/factory); --no-install — skip the drainer units, add them
+#   mlhamel/factory); --provider anthropic|openai — pre-answer the
+#   provider prompt (skipping it in a TTY run, the only answer in a
+#   non-interactive one); --model name — pre-answer the model prompt;
+#   the API key deliberately takes no flag (a secret on a command line
+#   leaks into shell history); FACTORY_SETUP_NO_PROMPTS set — silence
+#   the prompts even with a terminal on stdin; --no-install — skip
+#   the drainer units, add them
 #   later with `factory install`; --check — verify every step with
 #   zero writes and report, exit 2 when an action remains
 # verbose: --verbose — print the target paths (workspace root, log

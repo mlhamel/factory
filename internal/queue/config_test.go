@@ -246,6 +246,200 @@ func TestSeedRepoConfigFreshAndExisting(t *testing.T) {
 	}
 }
 
+// applyKnobsTestFile writes a factory.toml with the given body into a
+// fresh temp dir and returns the dir and the file's path.
+func applyKnobsTestFile(t *testing.T, body string) (string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	path := filepath.Join(dir, configTestToml)
+	if body != "" {
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir, path
+}
+
+// #858 — the setup knob writer: a scaffold's commented examples flip
+// to real assignments, an existing assignment rewrites in place, a
+// key-less file gains appended lines, an exact match is a no-op (the
+// re-run stays byte-identical) and an unknown provider is refused
+// without echoing the value.
+func TestApplyRepoConfigKnobs(t *testing.T) {
+	t.Run("flips the scaffold examples", func(t *testing.T) {
+		dir, path := applyKnobsTestFile(t, repoConfigScaffold)
+		changed, err := applyRepoConfigKnobs(dir, "anthropic", "claude-sonnet-4-5")
+		if err != nil {
+			t.Fatalf("apply: %v", err)
+		}
+		if !changed {
+			t.Fatal("changed = false, want true for a scaffold flip")
+		}
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(body), `provider = "anthropic"`+"\n") {
+			t.Errorf("provider line not flipped:\n%s", body)
+		}
+		if !strings.Contains(string(body), `model = "claude-sonnet-4-5"`+"\n") {
+			t.Errorf("model line not flipped:\n%s", body)
+		}
+		if strings.Contains(string(body), `# provider =`) || strings.Contains(string(body), `# model =`) {
+			t.Errorf("commented examples must be gone:\n%s", body)
+		}
+		// The untouched knobs stay commented where they were.
+		if !strings.Contains(string(body), "# max_parallel = 2\n") {
+			t.Errorf("unrelated commented knobs must stay:\n%s", body)
+		}
+		cfg, err := parseRepoConfig(path)
+		if err != nil {
+			t.Fatalf("rewritten file does not parse: %v", err)
+		}
+		if cfg.values["provider"] != "anthropic" || cfg.values["model"] != "claude-sonnet-4-5" {
+			t.Errorf("parsed provider/model = %q/%q, want the written ones", cfg.values["provider"], cfg.values["model"])
+		}
+	})
+
+	t.Run("rewrites an existing assignment", func(t *testing.T) {
+		body := `# mine
+provider = "openai"
+`
+		dir, path := applyKnobsTestFile(t, body)
+		if _, err := applyRepoConfigKnobs(dir, "anthropic", ""); err != nil {
+			t.Fatalf("apply: %v", err)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := `# mine
+provider = "anthropic"
+`
+		if string(got) != want {
+			t.Errorf("rewrite:\ngot:  %s\nwant: %s", got, want)
+		}
+	})
+
+	t.Run("appends to a key-less file", func(t *testing.T) {
+		dir, path := applyKnobsTestFile(t, "# mine\n")
+		if _, err := applyRepoConfigKnobs(dir, "openai", "gpt-5.1"); err != nil {
+			t.Fatalf("apply: %v", err)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "# mine\nprovider = \"openai\"\nmodel = \"gpt-5.1\"\n"
+		if string(got) != want {
+			t.Errorf("append:\ngot:  %s\nwant: %s", got, want)
+		}
+	})
+
+	t.Run("second run is byte-identical", func(t *testing.T) {
+		dir, path := applyKnobsTestFile(t, repoConfigScaffold)
+		if _, err := applyRepoConfigKnobs(dir, "anthropic", "claude-sonnet-4-5"); err != nil {
+			t.Fatalf("first apply: %v", err)
+		}
+		before, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		changed, err := applyRepoConfigKnobs(dir, "anthropic", "claude-sonnet-4-5")
+		if err != nil {
+			t.Fatalf("second apply: %v", err)
+		}
+		if changed {
+			t.Error("second apply changed = true, want false")
+		}
+		after, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(before) != string(after) {
+			t.Errorf("idempotent re-run changed bytes:\nbefore: %s\nafter:  %s", before, after)
+		}
+	})
+
+	t.Run("empty values write nothing", func(t *testing.T) {
+		body := "# mine\n"
+		dir, path := applyKnobsTestFile(t, body)
+		changed, err := applyRepoConfigKnobs(dir, "", "")
+		if err != nil {
+			t.Fatalf("apply: %v", err)
+		}
+		if changed {
+			t.Error("changed = true, want false for empty values")
+		}
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != body {
+			t.Errorf("file must be untouched, got:\n%s", got)
+		}
+	})
+
+	t.Run("one knob alone", func(t *testing.T) {
+		body := `provider = "anthropic"
+`
+		dir, path := applyKnobsTestFile(t, body)
+		if _, err := applyRepoConfigKnobs(dir, "anthropic", "mymodel"); err != nil {
+			t.Fatalf("apply: %v", err)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := `provider = "anthropic"
+model = "mymodel"
+`
+		if string(got) != want {
+			t.Errorf("provider line must stay untouched:\ngot:  %s\nwant: %s", got, want)
+		}
+	})
+
+	t.Run("unknown provider refuses without echoing", func(t *testing.T) {
+		body := "# mine\n"
+		dir, path := applyKnobsTestFile(t, body)
+		changed, err := applyRepoConfigKnobs(dir, "sk-ant-secretvalue", "")
+		if err == nil {
+			t.Fatal("apply must refuse an unknown provider")
+		}
+		if changed {
+			t.Error("a refused apply must not report changed")
+		}
+		if strings.Contains(err.Error(), "secretvalue") {
+			t.Errorf("error must not echo the value: %v", err)
+		}
+		got, err2 := os.ReadFile(path)
+		if err2 != nil {
+			t.Fatal(err2)
+		}
+		if string(got) != body {
+			t.Errorf("file must be untouched by a refusal, got:\n%s", got)
+		}
+	})
+
+	t.Run("absent file scaffolds with the knobs", func(t *testing.T) {
+		dir, path := applyKnobsTestFile(t, "")
+		changed, err := applyRepoConfigKnobs(dir, "openai", "gpt-5.1")
+		if err != nil {
+			t.Fatalf("apply: %v", err)
+		}
+		if !changed {
+			t.Fatal("changed = false, want true for the belt-and-braces scaffold")
+		}
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(got), `provider = "openai"`+"\n") {
+			t.Errorf("provider knob missing:\n%s", got)
+		}
+	})
+}
+
 // #743 — the scaffold itself must stay valid TOML in the #521 shape
 // and change nothing on its own: every documented key sits commented
 // out — the numeric knobs at their built-in defaults, the rest

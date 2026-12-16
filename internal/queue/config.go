@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -471,6 +472,100 @@ func seedRepoConfigCheck(root string) (string, error) {
 		return "", err
 	}
 	return "config: absent (factory.toml) — factory setup would scaffold it (--check)", nil
+}
+
+// configKnobPatterns pairs the two assignment regexes the setup #858
+// writer needs per knob: an existing real assignment and the scaffold's
+// commented example. The key anchors the pattern at the line start, so
+// comments (`# provider = ...`) never read as assignments.
+var configKnobPatterns = map[string]struct {
+	assign, comment *regexp.Regexp
+}{
+	"provider": {
+		regexp.MustCompile(`(?m)^provider\s*=.*$`),
+		regexp.MustCompile(`(?m)^# provider\s*=.*$`),
+	},
+	"model": {
+		regexp.MustCompile(`(?m)^model\s*=.*$`),
+		regexp.MustCompile(`(?m)^# model\s*=.*$`),
+	},
+}
+
+// configKnobOrder fixes the write order of the two #858 knobs; the
+// scaffold carries the same order.
+var configKnobOrder = []string{"provider", "model"}
+
+// applyRepoConfigKnobs persists the provider and model knobs (#858)
+// into the per-repo factory.toml at the checkout root. A scaffold's
+// commented example flips to a real assignment, an existing assignment
+// rewrites in place, a file carrying neither gains an appended one;
+// a knob already holding exactly the wanted value makes no change, so
+// idempotent re-runs stay byte-identical. An absent file starts from
+// the scaffold — the setup pass always runs configStep first, so this
+// is the belt-and-braces path, not the usual one.
+//
+// An empty value writes nothing: a knob can never be un-set by a
+// rewrite, only by hand-editing the file back to the commented
+// example. An unknown provider is refused here the way the parser
+// refuses it at drain time — and like the parser, the offending value
+// is never echoed: a key mis-pasted into `provider =` must not
+// surface in error output. The bool reports whether the file's bytes
+// changed.
+func applyRepoConfigKnobs(root, provider, model string) (bool, error) {
+	provider = strings.TrimSpace(provider)
+	model = strings.TrimSpace(model)
+	if provider != "" && !slicesContains(providerNames, provider) {
+		return false, fmt.Errorf("unknown provider — provider takes anthropic or openai")
+	}
+	path := filepath.Join(root, factoryTomlName)
+	base, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return false, err
+	}
+	if os.IsNotExist(err) {
+		base = []byte(repoConfigScaffold)
+	}
+	text := string(base)
+	changed := false
+	for _, key := range configKnobOrder {
+		wanted := ""
+		switch key {
+		case "provider":
+			wanted = provider
+		case "model":
+			wanted = model
+		}
+		if wanted == "" {
+			continue
+		}
+		line := key + ` = ` + strconv.Quote(wanted)
+		p := configKnobPatterns[key]
+		if got := p.assign.FindString(text); got == line {
+			continue // exactly as wanted — nothing to write
+		} else if got != "" {
+			text = p.assign.ReplaceAllString(text, line)
+			changed = true
+			continue
+		}
+		// No assignment yet: flip the scaffold's commented example,
+		// appending when the file carries neither form.
+		if p.comment.MatchString(text) {
+			text = p.comment.ReplaceAllString(text, line)
+		} else {
+			if !strings.HasSuffix(text, "\n") {
+				text += "\n"
+			}
+			text += line + "\n"
+		}
+		changed = true
+	}
+	if !changed {
+		return false, nil
+	}
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // loadRepoConfig probes the per-repo factory.toml under RepoDir,
