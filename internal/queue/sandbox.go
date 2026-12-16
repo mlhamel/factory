@@ -307,6 +307,40 @@ func sandboxCheck(e *Env, live, pullMissing bool) (string, error) {
 		r.ok("python3 on the host (" + p + ")")
 	}
 
+	// #860 — provider-scoped fencing, rendered only when a provider is
+	// selected (an unset provider keeps the pre-#860 behavior: no row,
+	// nothing carved). The launcher's resolveProviderKey gates the key
+	// exactly as the launch will — unknown provider, shaped-out key or
+	// missing key fail closed here too, just earlier; ollama on a local
+	// model genuinely needs no key. Container sessions additionally get
+	// the carve rows; host-mode sessions inherit the host env, so the
+	// -e carve and the fence host have nothing to check there.
+	if prov := strings.ToLower(strings.TrimSpace(e.Provider)); prov != "" {
+		res, keyErr := resolveProviderKey(prov, e.Model)
+		switch {
+		case keyErr != nil:
+			r.fail("provider fence carve ("+prov+")", keyErr.Error(),
+				"set QUEUE_PROVIDER to "+strings.Join(providerNames, ", ")+
+					"; supply the key via its env var or the factory key store (factory setup)")
+		case k.sandbox == "":
+			r.ok("provider fence carve not needed (host mode: " + prov +
+				" sessions inherit the host env — no -e carve or fence host applies)")
+		default:
+			keyDesc := "the " + res.EnvVar + " env var carries the key"
+			if res.Source == "file" {
+				keyDesc = "the key store at " + res.KeyPath + " holds the key"
+			} else if res.Source == "" {
+				keyDesc = "no key to carve (ollama local model — the session needs none)"
+			}
+			if host := providerEgressHost(prov); host == "" {
+				r.ok("provider fence carve: no extra fence host (" + prov +
+					"'s API is the local gateway — direct via NO_PROXY, never through the allow-list); " + keyDesc)
+			} else {
+				r.ok("provider fence carve: " + host + " rides the fence allow-list; " + keyDesc)
+			}
+		}
+	}
+
 	if live {
 		// The fence stands around docker sessions; host mode has no
 		// fence to probe (#720).

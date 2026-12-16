@@ -178,7 +178,7 @@ new_case() {
   # from a clean drainer environment.
   unset BASH_ENV QUEUE_GH_APP_TOKEN QUEUE_LOCK_FILE \
     QUEUE_LOG_DIR QUEUE_MODEL QUEUE_REPO \
-    QUEUE_REPO_DIR QUEUE_SANDBOX QUEUE_TIMEOUT_SECONDS DIRECTOR_CLEANUP_LEGACY TITLE
+    QUEUE_REPO_DIR QUEUE_PROVIDER QUEUE_SANDBOX QUEUE_TIMEOUT_SECONDS DIRECTOR_CLEANUP_LEGACY TITLE
   CASE_HOME="$(mktemp -d "${TMPDIR:-/tmp}/factory-test-home.XXXXXX")"
   CASE_BIN="$(mktemp -d "${TMPDIR:-/tmp}/factory-test-bin.XXXXXX")"
   STUB_LOG="${CASE_HOME}/stub.log"
@@ -1156,6 +1156,7 @@ source "${CASES_DIR}/41-opencode-bin-lint-hooks-prek-hooks-lint-issue-780.sh"
 source "${CASES_DIR}/42-label-state-issue-678-queue-label-state-machine.sh"
 source "${CASES_DIR}/43-scripts-release-build.sh"
 source "${CASES_DIR}/44-install.sh"
+source "${CASES_DIR}/45-docker-provider-fence-issue-860.sh"
 
 echo "shell tests: ${PASS_COUNT} passed, ${FAIL_COUNT} failed, ${SKIP_COUNT} skipped"
 if [ "${FAIL_COUNT}" -gt 0 ]; then

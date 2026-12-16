@@ -675,7 +675,7 @@ func TestQueueConfigWithFileAndEnv(t *testing.T) {
 		"stall_max_attempts":    "3 default",
 		"timeout_seconds":       "1800 env",
 		"egress_allow_hosts":    "(none) default",
-		"egress_allow_list":     "(docker/egress-allow-hosts.txt not found) default",
+		"egress_allow_list":     "(docker/egress-allow-hosts.txt not found),api.anthropic.com default + provider",
 		"image":                 "(base image) default",
 	} {
 		assertConfigRow(t, out, knob+" "+row)
@@ -897,4 +897,54 @@ func assertConfigRow(t *testing.T, out, want string) {
 		}
 	}
 	t.Errorf("output missing config row %q:\n%s", want, out)
+}
+
+// TestQueueConfigEgressListProviderRow pins the #860 provider row:
+// the effective allow-list appends exactly the selected provider's API
+// host — anthropic's or openai's — and the source tag grows a
+// "+ provider" suffix so the row never reports a host it did not add;
+// ollama adds no host (its gateway is NO_PROXY-exempt) and no provider
+// keeps today's list byte-for-byte.
+func TestQueueConfigEgressListProviderRow(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		provider string
+		listRow  string
+	}{
+		{
+			name:     "no provider keeps the exact default list",
+			provider: "",
+			listRow:  "egress_allow_list " + wantDefaultEgress + " default",
+		},
+		{
+			name:     "anthropic appends api.anthropic.com",
+			provider: "anthropic",
+			listRow:  "egress_allow_list " + wantDefaultEgress + ",api.anthropic.com default + provider",
+		},
+		{
+			name:     "openai appends api.openai.com",
+			provider: "openai",
+			listRow:  "egress_allow_list " + wantDefaultEgress + ",api.openai.com default + provider",
+		},
+		{
+			name:     "ollama appends no host",
+			provider: "ollama",
+			listRow:  "egress_allow_list " + wantDefaultEgress + " default",
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := pinKnobEnv(t)
+			writeDockerEgressFixture(t, dir)
+			e := &Env{RepoDir: dir, Provider: c.provider}
+			e.loadRepoConfig()
+			out, err := QueueConfig(e)
+			if err != nil {
+				t.Fatalf("QueueConfig: %v", err)
+			}
+			if c.provider != "" {
+				assertConfigRow(t, out, "provider "+c.provider+" env")
+			}
+			assertConfigRow(t, out, c.listRow)
+		})
+	}
 }

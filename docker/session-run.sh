@@ -87,6 +87,42 @@ case "$netmode" in
     echo "queue-docker: WARN network=$netmode override: session container is UNFENCED (full egress, no allow-list; fence is the default)" >&2 ;;
 esac
 
+# Provider-scoped sandbox fencing (#860): a selected provider routes its
+# API key into the container and — fence mode only — opens exactly that
+# provider's API host in the egress allow-list. The mapping here mirrors
+# providerEnvKeys/providerEgressHosts in internal/queue/keys.go, kept in
+# lockstep by the Go test TestProviderSandboxMappingLockstep. Ollama
+# adds no host: its API is the local model gateway (host.docker.internal),
+# which is exempt from the proxy (NO_PROXY) — its traffic never consults
+# the allow-list, so no fence host exists for it. Unknown values abort
+# (fail-closed) — resolveProviderKey rejects them upstream, so this
+# guards the manual path. An unset provider keeps the pre-#860 behavior:
+# no key carve, no extra host.
+provider_key_var=""
+provider_egress_host=""
+provider=""
+if [ -n "${QUEUE_PROVIDER:-}" ]; then
+  provider="${QUEUE_PROVIDER,,}"
+  case "$provider" in
+    anthropic)
+      provider_key_var="ANTHROPIC_API_KEY"
+      provider_egress_host="api.anthropic.com"
+      ;;
+    openai)
+      provider_key_var="OPENAI_API_KEY"
+      provider_egress_host="api.openai.com"
+      ;;
+    ollama)
+      provider_key_var="OLLAMA_API_KEY"
+      provider_egress_host=""
+      ;;
+    *)
+      echo "queue-docker: unknown provider '$QUEUE_PROVIDER'; aborting (fail-closed)" >&2
+      exit 3
+      ;;
+  esac
+fi
+
 # Egress fence allow-list (#612, #649): defaults live in the data file
 # beside this script — one exact hostname per line, '#' comments and
 # blank lines ignored — so the shared list is config, not code;
@@ -126,6 +162,12 @@ if [ "$netmode" = "fence" ]; then
         fi
       done
     fi
+  fi
+  # #860: the selected provider's API host joins the effective
+  # allow-list — additive, after the defaults and extras, so the
+  # fence line reads defaults, extras, provider host.
+  if [ -n "$provider_egress_host" ]; then
+    EGRESS_ALLOW_HOSTS+=("$provider_egress_host")
   fi
 fi
 run_network="$netmode"
@@ -340,6 +382,37 @@ if [ -n "$runtime" ]; then
   docker_args+=(--runtime "$runtime")
 fi
 
+# #860: the provider key rides into the container under its standard env
+# var, name-only — docker resolves the value from this script's env (the
+# launcher sets it after resolveProviderKey), so the value never lands
+# in argv, the dry-run echo or a log. Exactly the selected provider: the
+# container env stays this fixed whitelist and no other provider's key
+# is carved. A keyless optional carrier (ollama on a local model) carves
+# nothing.
+if [ -n "$provider_key_var" ]; then
+  provider_key_val="${!provider_key_var-}"
+  if [ -n "$provider_key_val" ]; then
+    docker_args+=(-e "$provider_key_var")
+  else
+    # Belt-and-braces for the manual path: the launcher's
+    # resolveProviderKey already fails closed before this script runs,
+    # so a missing key here is a drifted invocation. Ollama mirrors
+    # resolveProviderKey's carve-out — its key is optional for
+    # non-:cloud models (local server), required for :cloud ones.
+    case "$provider_key_var:$model" in
+      OLLAMA_API_KEY:*:cloud)
+        echo "queue-docker: ollama model '$model' needs OLLAMA_API_KEY in the environment; aborting (fail-closed)" >&2
+        exit 3
+        ;;
+      OLLAMA_API_KEY:*) ;;
+      *)
+        echo "queue-docker: provider '$provider' has no $provider_key_var in the environment; aborting (fail-closed)" >&2
+        exit 3
+        ;;
+    esac
+  fi
+fi
+
 echo "queue-docker: container factory-queue-$issue-$stamp ($cpus cpus, $memory, net=$run_network)"
 echo "queue-docker: log $logfile"
 
@@ -353,6 +426,10 @@ if [ "$dry_run" = 1 ]; then
     case "$a" in
       GITHUB_APP_ID=*) a="GITHUB_APP_ID=<redacted>" ;;
       PROMPT=*) a="PROMPT=<redacted len=${#prompt}>" ;;
+      # Belt-and-braces: the #860 carve is name-only, so no provider key
+      # value can reach argv; this keeps a future value-form off the
+      # dry-run output too.
+      *_API_KEY=*) a="${a%%=*}=<redacted>" ;;
     esac
     printf ' %q' "$a"
   done

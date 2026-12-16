@@ -904,3 +904,142 @@ func TestClaimDrainTasksPreflightAbortsClaiming(t *testing.T) {
 		t.Errorf("the drain pass preflights without --live, got:\n%s", out)
 	}
 }
+
+// TestSandboxCheckProviderRows pins the #860 provider rows: a selected
+// provider renders exactly one carve row — the resolved key layer
+// (env var vs key store) and the fence host (or ollama's NoProxy
+// exemption); a missing or shaped-out key fails closed before the
+// launch would; an unset provider keeps the pre-#860 report row-free.
+func TestSandboxCheckProviderRows(t *testing.T) {
+	t.Run("anthropic env key reports the env layer and the fence host", func(t *testing.T) {
+		e := sandboxEnv(t)
+		script := sandboxStageScript(t, e, "9.9.9")
+		t.Setenv("QUEUE_SANDBOX", "docker")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", script)
+		t.Setenv("ANTHROPIC_API_KEY", "sk-ant-sbx")
+		e.Provider = "anthropic"
+
+		report, err := SandboxCheck(e, false)
+		if err != nil {
+			t.Fatalf("a resolvable provider key must pass, got: %v\n%s", err, report)
+		}
+		sandboxWant(t, report,
+			"ok:   provider fence carve: api.anthropic.com rides the fence allow-list; the ANTHROPIC_API_KEY env var carries the key",
+		)
+		if strings.Contains(report, "sk-ant-sbx") {
+			t.Errorf("the report must never echo the key value:\n%s", report)
+		}
+	})
+
+	t.Run("openai stored key reports the key-store layer", func(t *testing.T) {
+		pinKeyEnv(t)
+		path := mustStoreKey(t, "openai", "sk-oai-sbx-store")
+		e := sandboxEnv(t)
+		script := sandboxStageScript(t, e, "9.9.9")
+		t.Setenv("QUEUE_SANDBOX", "docker")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", script)
+		e.Provider = "openai"
+
+		report, err := SandboxCheck(e, false)
+		if err != nil {
+			t.Fatalf("a stored provider key must pass, got: %v\n%s", err, report)
+		}
+		sandboxWant(t, report,
+			"ok:   provider fence carve: api.openai.com rides the fence allow-list; the key store at "+path+" holds the key",
+		)
+		if strings.Contains(report, "sk-oai-sbx-store") {
+			t.Errorf("the report must never echo the stored key value:\n%s", report)
+		}
+	})
+
+	t.Run("missing anthropic key fails closed", func(t *testing.T) {
+		pinKeyEnv(t)
+		e := sandboxEnv(t)
+		script := sandboxStageScript(t, e, "9.9.9")
+		t.Setenv("QUEUE_SANDBOX", "docker")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", script)
+		e.Provider = "anthropic"
+
+		report, err := SandboxCheck(e, false)
+		if err == nil {
+			t.Fatalf("a missing provider key must fail the check:\n%s", report)
+		}
+		if err.Error() != "sandbox preflight failed: 1 of 8 checks failed" {
+			t.Errorf("want the provider row counted in the summary, got: %v\n%s", err, report)
+		}
+		sandboxWant(t, report,
+			"FAIL: provider fence carve (anthropic): ",
+			"      fix: set QUEUE_PROVIDER to anthropic, ollama, openai;",
+		)
+	})
+
+	t.Run("ollama local model needs no key and no fence host", func(t *testing.T) {
+		pinKeyEnv(t)
+		e := sandboxEnv(t)
+		script := sandboxStageScript(t, e, "9.9.9")
+		t.Setenv("QUEUE_SANDBOX", "docker")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", script)
+		e.Provider = "ollama"
+		e.Model = "ollama/glm-5.3-flash:local"
+
+		report, err := SandboxCheck(e, false)
+		if err != nil {
+			t.Fatalf("a keyless local ollama model must pass, got: %v\n%s", err, report)
+		}
+		sandboxWant(t, report,
+			"ok:   provider fence carve: no extra fence host (ollama's API is the local gateway — direct via NO_PROXY, never through the allow-list); no key to carve (ollama local model — the session needs none)",
+		)
+	})
+
+	t.Run("ollama :cloud model without a key fails closed", func(t *testing.T) {
+		pinKeyEnv(t)
+		e := sandboxEnv(t)
+		script := sandboxStageScript(t, e, "9.9.9")
+		t.Setenv("QUEUE_SANDBOX", "docker")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", script)
+		e.Provider = "ollama"
+		e.Model = "ollama/glm-5.3-flash:cloud"
+
+		report, err := SandboxCheck(e, false)
+		if err == nil {
+			t.Fatalf("a :cloud ollama model without OLLAMA_API_KEY must fail the check:\n%s", report)
+		}
+		sandboxWant(t, report,
+			"FAIL: provider fence carve (ollama): ",
+			"OLLAMA_API_KEY",
+		)
+	})
+
+	t.Run("host mode carves nothing", func(t *testing.T) {
+		pinKeyEnv(t)
+		e := sandboxEnv(t)
+		t.Setenv("QUEUE_SANDBOX", "")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", filepath.Join(e.RepoDir, "nowhere", "session-run.sh"))
+		t.Setenv("ANTHROPIC_API_KEY", "sk-ant-sbx")
+		e.Provider = "anthropic"
+
+		report, err := SandboxCheck(e, false)
+		if err != nil {
+			t.Fatalf("host mode with a provider key must pass, got: %v\n%s", err, report)
+		}
+		sandboxWant(t, report,
+			"ok:   provider fence carve not needed (host mode: anthropic sessions inherit the host env — no -e carve or fence host applies)",
+		)
+	})
+
+	t.Run("unset provider renders no row (pre-#860 report)", func(t *testing.T) {
+		pinKeyEnv(t)
+		e := sandboxEnv(t)
+		script := sandboxStageScript(t, e, "9.9.9")
+		t.Setenv("QUEUE_SANDBOX", "docker")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", script)
+
+		report, err := SandboxCheck(e, false)
+		if err != nil {
+			t.Fatalf("healthy sandbox without a provider must pass, got: %v\n%s", err, report)
+		}
+		if strings.Contains(report, "provider fence carve") {
+			t.Errorf("an unset provider must keep the pre-#860 report row-free:\n%s", report)
+		}
+	})
+}

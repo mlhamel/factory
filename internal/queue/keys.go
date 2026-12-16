@@ -27,6 +27,34 @@ func providerEnvKeyNames() string {
 	return strings.Join(names, ", ")
 }
 
+// egressAllowHostsDefaultsPath is the fence data file beside
+// docker/session-run.sh: the provider hosts the fence opens must come
+// from the selected provider, never pre-baked into the defaults, so
+// the lockstep test can pin that separation.
+const egressAllowHostsDefaultsPath = "docker/egress-allow-hosts.txt"
+
+// providerEgressHosts maps each supported provider to the API host its
+// sessions must reach through the egress fence (#860): the fence opens
+// exactly the selected provider's host, never another provider's.
+// Ollama is deliberately absent — its API is the local model gateway
+// (host.docker.internal), which is exempt from the proxy (NO_PROXY),
+// so its traffic never consults the allow-list and no host entry
+// exists for it.
+var providerEgressHosts = map[string]string{
+	"anthropic": "api.anthropic.com",
+	"openai":    "api.openai.com",
+}
+
+// providerEgressHost returns the API host provider's sessions need
+// through the fence, or "" when the provider adds no host (unset,
+// ollama). An unknown value renders empty here — the config layer only
+// ever reports, never blocks — while the fence-side shell script fail-
+// closes on it and resolveProviderKey names it as an error.
+func providerEgressHost(provider string) string {
+	provider = strings.ToLower(strings.TrimSpace(provider))
+	return providerEgressHosts[provider]
+}
+
 // providerKeysDir is the key store root: <home>/.config/factory/keys.
 // It always resolves under Home() — never inside a repo or a
 // worktree — so tests control it by pinning HOME to a scratch dir.

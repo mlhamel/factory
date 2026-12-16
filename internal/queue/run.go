@@ -1288,9 +1288,10 @@ func sessionRunDocker(e *Env, dir, logFile, title, prompt string, secs int, stre
 	// The provider branch (#859) resolves the key and composes the -m
 	// model BEFORE the prompt temp file exists, so a missing or invalid
 	// key stops the launch with zero side effects. The key then travels
-	// in the launcher subprocess env under its standard var name — the
-	// container -e carve is #860's job — and QUEUE_MODEL carries the
-	// composed model the script already forwards as -m.
+	// in the launcher subprocess env under its standard var name —
+	// session-run.sh carves it into the container name-only (docker
+	// resolves the value from the script env; #860) — and QUEUE_MODEL
+	// carries the composed model the script already forwards as -m.
 	provider := strings.ToLower(strings.TrimSpace(e.Provider))
 	var launchModel string
 	var keyRes providerKeyResolution

@@ -668,16 +668,21 @@ func baseImageDisplay(e *Env) string {
 	return "factory-queue-factory:" + pin
 }
 
-// egressListSource names where the extras above the default list come
-// from, mirroring the knob row's source vocabulary.
+// egressListSource names where the entries above the default list come
+// from, mirroring the knob row's source vocabulary — per-repo extras
+// as "file"/"env", the provider's API host (#860) as "provider".
 func egressListSource(e *Env) string {
+	source := "default"
 	switch e.ConfigSources["egress_allow_hosts"] {
 	case "file":
-		return "default + file"
+		source = "default + file"
 	case "env":
-		return "default + env"
+		source = "default + env"
 	}
-	return "default"
+	if providerEgressHost(e.Provider) != "" {
+		source += " + provider"
+	}
+	return source
 }
 
 // egressDefaultHosts reads the runner's defaults data file beside the
@@ -710,7 +715,9 @@ func egressDefaultHosts(e *Env) []string {
 }
 
 // effectiveEgressList renders the allow-list the fence enforces: the
-// shared defaults plus the per-repo extras, additive only. When the
+// shared defaults plus the per-repo extras, additive only, plus the
+// selected provider's API host (#860) last — the same order
+// session-run.sh assembles: defaults, extras, provider host. When the
 // defaults file cannot be read the row leads with the not-found note
 // and still keeps whatever extras the env or the file contribute, so
 // the value and its source cannot disagree — the renderer reports,
@@ -728,6 +735,9 @@ func effectiveEgressList(e *Env) string {
 				hosts = append(hosts, tok)
 			}
 		}
+	}
+	if host := providerEgressHost(e.Provider); host != "" {
+		hosts = append(hosts, host)
 	}
 	return strings.Join(hosts, ",")
 }
