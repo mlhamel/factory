@@ -12,13 +12,13 @@ tasks up on its own — is built (the `factory` binary, see
 
 ## Labels
 
-| Label           | Meaning                                           | Moved by                 |
-| --------------- | ------------------------------------------------- | ------------------------ |
-| `agent-ready`   | Triaged, in the queue, ready to be picked up      | human (triage)           |
-| `agent-working` | A session has claimed it (prevents double pickup) | drainer or human         |
-| `agent-blocked` | A cited `Blocked by #N` blocker is still open — the drainer parks the issue here until it lands | drainer |
-| `agent-done`    | Agent finished — PR open, awaiting review/merge   | agent (at PR open)       |
-| `needs-human`   | The agent is blocked — see its report             | drainer, agent, or human |
+| Label           | Meaning                                                                                         | Moved by                 |
+| --------------- | ----------------------------------------------------------------------------------------------- | ------------------------ |
+| `agent-ready`   | Triaged, in the queue, ready to be picked up                                                    | human (triage)           |
+| `agent-working` | A session has claimed it (prevents double pickup)                                               | drainer or human         |
+| `agent-blocked` | A cited `Blocked by #N` blocker is still open — the drainer parks the issue here until it lands | drainer                  |
+| `agent-done`    | Agent finished — PR open, awaiting review/merge                                                 | agent (at PR open)       |
+| `needs-human`   | The agent is blocked — see its report                                                           | drainer, agent, or human |
 
 Labels are the queue's state. No other tracker: no TODOs.md entry per
 task, no side list. The PR body says `Closes #N`, so the issue closes
@@ -52,8 +52,8 @@ moves it back to `agent-ready` once the blocker lands (either the
 issue closes or the PR merges); the drainer owns both moves, so
 `factory ready` treats the label as a no-op rather than fighting it.
 `factory list` shows parked issues in their own section with the
-hold computed from the cited blockers (` · blocked by open #44`, or
-` · blocked by #44 (state unknown)` when the blocker's state cannot
+hold computed from the cited blockers (`· blocked by open #44`, or
+`· blocked by #44 (state unknown)` when the blocker's state cannot
 be resolved — fail closed). The five labels live in
 `.github/labels.yml` and
 are synced by `.github/workflows/labels.yml`
