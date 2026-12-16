@@ -3,6 +3,7 @@ package queue
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -408,6 +409,73 @@ func TestStoreAndResolveRejectUnknownProvider(t *testing.T) {
 		}
 		if _, err := resolveProviderKey(provider, ""); err == nil || strings.Contains(err.Error(), provider) || !strings.Contains(err.Error(), "anthropic, ollama, openai") {
 			t.Errorf("resolveProviderKey(%q) must refuse with the supported set and must not echo the value, got %v", provider, err)
+		}
+	}
+}
+
+// TestProviderSandboxMappingLockstep is the #860 lockstep pin: the
+// provider switch in docker/session-run.sh must map every provider to
+// exactly the env var and egress host the Go layer carries, so the
+// fence carves exactly the selected provider's key and opens exactly
+// its host — never another provider's. It also pins the two arms the
+// map cannot express: an unknown provider fails closed, and ollama's
+// local gateway rides the shipped default allow-list (which itself
+// names host.docker.internal and names no other provider's host).
+func TestProviderSandboxMappingLockstep(t *testing.T) {
+	text, err := os.ReadFile(filepath.Join("..", "..", "docker", "session-run.sh"))
+	if err != nil {
+		t.Fatalf("read session-run.sh: %v", err)
+	}
+	arm := regexp.MustCompile(`(?m)^ *([a-z*]+)\)\n *provider_key_var="([^"]*)"\n *provider_egress_host="([^"]*)"`)
+	found := map[string][2]string{}
+	for _, m := range arm.FindAllStringSubmatch(string(text), -1) {
+		p, mapping := m[1], [2]string{m[2], m[3]}
+		if _, dup := found[p]; dup {
+			t.Errorf("provider %q has a duplicate case arm in session-run.sh", p)
+		}
+		found[p] = mapping
+	}
+	for _, p := range providerNames {
+		wantKey, wantHost := providerEnvKeys[p], providerEgressHost(p)
+		got, ok := found[p]
+		if !ok {
+			t.Errorf("session-run.sh has no case arm for provider %q; the fence map drifted from %v", p, found)
+			continue
+		}
+		if got[0] != wantKey || got[1] != wantHost {
+			t.Errorf("provider %q maps to (key %q, host %q) in Go but (key %q, host %q) in session-run.sh", p, wantKey, wantHost, got[0], got[1])
+		}
+	}
+	bullet := strings.Index(string(text), "provider_key_var=\"\"")
+	if bullet < 0 || len(found) == 0 {
+		t.Fatal("the provider switch block in session-run.sh went missing")
+	}
+	tail := string(text)[bullet:]
+	end := strings.Index(tail, "\nfi\n")
+	if end < 0 {
+		t.Fatal("the provider switch block never closes in session-run.sh")
+	}
+	block := tail[:end]
+	starIdx := strings.Index(block, "*)\n")
+	if starIdx < 0 || !strings.Contains(block[starIdx:], "exit 3") {
+		t.Errorf("an unknown provider must fail closed in session-run.sh (case * leading to exit 3):\n%s", block)
+	}
+	if _, ok := found["mistral"]; ok {
+		t.Errorf("session-run.sh must only armor the providers the Go layer resolves, not extra ones:\n%v", found)
+	}
+
+	defaults, err := os.ReadFile(filepath.Join("..", "..", egressAllowHostsDefaultsPath))
+	if err != nil {
+		t.Fatalf("read %s: %v", egressAllowHostsDefaultsPath, err)
+	}
+	// Ollama's exemption is NO_PROXY (direct gateway traffic, never
+	// through the proxy), not an allow-list entry — and no provider's
+	// API host may be pre-baked into the shared defaults: the fence
+	// opens exactly the selected session's provider host, additively.
+	defaultsText := string(defaults)
+	for _, p := range providerNames {
+		if host := providerEgressHost(p); host != "" && strings.Contains(defaultsText, host) {
+			t.Errorf("%s hard-codes provider host %s for %s — the provider appends its own host additively, the defaults must not pre-bake it", egressAllowHostsDefaultsPath, host, p)
 		}
 	}
 }
