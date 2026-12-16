@@ -16,6 +16,12 @@
 # with distinct fake sums so name-based line selection is observable.
 # uname is stubbed per run; TMPDIR is pinned at CASE_HOME so the
 # installer's mktemp scratch stays inside the case sandbox.
+#
+# The issue #875 cases pin the WSL2 half of the one-liner: inside a WSL2
+# distro the installer chains — with execution — into setup-wsl2.sh from
+# a factory checkout. The tty seam is FACTORY_WSL_TTY (the pipe under
+# `curl | sh` is never read), the git/checkout preflight runs before the
+# chain, and every unreachable step hands its exact command back.
 
 install_stub_factory() {
   # stub factory — the release asset's binary surface: --version prints
@@ -62,13 +68,17 @@ EOF
 }
 
 install_stub_uname() {
-  # stub uname — pins uname -s/-m to the pair a run wants.
-  local kernel="$1" machine="$2"
+  # stub uname — pins uname -s/-m to the pair a run wants, plus the
+  # optional -r release the #875 WSL probe greps for microsoft|wsl.
+  # The default release matches neither, which keeps the pre-#875
+  # cases on their non-WSL route.
+  local kernel="$1" machine="$2" release="${3:-5.15.167-generic}"
   cat > "${CASE_BIN}/uname" <<EOF
 #!/bin/sh
 case "\$1" in
   -s) printf '%s\n' '${kernel}' ;;
   -m) printf '%s\n' '${machine}' ;;
+  -r) printf '%s\n' '${release}' ;;
   *) printf 'stub-uname\n' ;;
 esac
 EOF
@@ -163,6 +173,100 @@ install_sh_run() {
   touch "${STUB_LOG}"
   env TMPDIR="${CASE_HOME}" "$@" /bin/sh "${ROOT}/install.sh" \
     > "${out}" 2>&1
+}
+
+# --- issue #875 fixtures: the WSL2 chain's environment ----------------------
+
+install_fake_checkout() {
+  # install_fake_checkout <dir> — a post-clone factory checkout: the
+  # .git marker the chain's `! -d "${repo_dir}/.git"` test looks for,
+  # and a setup-wsl2.sh that records its run and the stdin it was
+  # handed (the chain feeds it the WSL2 tty) then exits with
+  # FAKE_WSL_RC — 0 finishes the chain, 2 is its manual-step pause word,
+  # anything else is a mid-script failure the chain only reports.
+  local dir="$1"
+  mkdir -p "${dir}/.git"
+  cat > "${dir}/setup-wsl2.sh" <<'WSLEOF'
+#!/bin/sh
+printf 'setup-wsl2 ran\n' >> "${STUB_LOG:?}"
+printf 'setup-wsl2 stdin:\n' >> "${STUB_LOG:?}"
+cat >> "${STUB_LOG:?}"
+exit "${FAKE_WSL_RC:-0}"
+WSLEOF
+  chmod +x "${dir}/setup-wsl2.sh"
+}
+
+install_stub_git() {
+  # install_stub_git <path> — a git stub that logs its argv and answers
+  # `clone URL DIR` the way a real one does: it creates DIR's leading
+  # dirs (verified on this host: git clone makes them itself) and
+  # materializes the FAKE_GIT_TEMPLATE checkout there, so the chain's
+  # post-clone path finds a checkout and the network is never touched
+  # mid-case.
+  local dest="$1"
+  mkdir -p "$(dirname "${dest}")"
+  cat > "${dest}" <<'GITSTUB'
+#!/bin/sh
+printf 'git: %s\n' "$*" >> "${STUB_LOG:?}"
+if [ "${1:-}" = clone ]; then
+  mkdir -p "$(dirname "${3:-}")" 2>/dev/null || :
+  cp -a "${FAKE_GIT_TEMPLATE:?}" "${3:-}" || exit 128
+  exit "${FAKE_GIT_RC:-0}"
+fi
+exit 0
+GITSTUB
+  chmod +x "${dest}"
+}
+
+install_stub_sudo_apt() {
+  # install_stub_sudo_apt <dir> — sudo + apt-get stubs for the chain's
+  # git preflight: sudo logs its argv and execs the command the way root
+  # sudo runs; apt-get logs its argv, answers `update` with
+  # FAKE_APT_UPDATE_RC, and answers `install -y git` by dropping the
+  # staged git stub (FAKE_APT_GIT_SRC) into the PATH-searched
+  # FAKE_APT_GIT_DIR — the way a real install puts git on the PATH.
+  local dir="$1"
+  mkdir -p "${dir}"
+  cat > "${dir}/sudo" <<'SUDOSTUB'
+#!/bin/sh
+printf 'sudo: %s\n' "$*" >> "${STUB_LOG:?}"
+exec "$@"
+SUDOSTUB
+  chmod +x "${dir}/sudo"
+  cat > "${dir}/apt-get" <<'APTSTUB'
+#!/bin/sh
+printf 'apt-get: %s\n' "$*" >> "${STUB_LOG:?}"
+case "${1:-}" in
+  update) exit "${FAKE_APT_UPDATE_RC:-0}" ;;
+  install)
+    if [ -n "${FAKE_APT_GIT_SRC:-}" ] && [ -n "${FAKE_APT_GIT_DIR:-}" ]; then
+      cp "${FAKE_APT_GIT_SRC}" "${FAKE_APT_GIT_DIR}/git"
+    fi
+    ;;
+esac
+exit 0
+APTSTUB
+  chmod +x "${dir}/apt-get"
+}
+
+install_overlay_bin_without() {
+  # install_overlay_bin_without <dir> TOOL... — symlink-overlay of
+  # /usr/bin minus the named tools, so PATH surgery can hide
+  # git/sudo/apt-get mid-case without losing tar/sha256sum/awk — the
+  # case-15 overlay idiom. Anything built from it must sit AFTER
+  # CASE_BIN in the PATH it lands in: it mirrors the real curl/uname
+  # the installer must never see.
+  local dir="$1"
+  shift
+  mkdir -p "${dir}"
+  local entry tool skip
+  for entry in /usr/bin/*; do
+    skip=""
+    for tool in "$@"; do
+      [ "${entry##*/}" = "${tool}" ] && skip=1
+    done
+    [ -n "${skip}" ] || ln -s "${entry}" "${dir}/"
+  done
 }
 
 case_install_sh_os_arch_mapping() {
@@ -514,7 +618,320 @@ case_install_sh_upgrade_re_render() {
   finish_case
 }
 
+# --- issue #875: the WSL2 chain ---------------------------------------------
+#
+# Shared shape: every case stubs uname -r with a WSL2 kernel release so
+# is_wsl2 fires, and the sub-runs swap the only run-varying knobs by
+# env: the tty device (FACTORY_WSL_TTY), the checkout to look at
+# (FACTORY_DIR), and the scripted exits (FAKE_WSL_RC, FAKE_GIT_RC,
+# FAKE_APT_*). The sub-run PATHS are fully explicit so the host's real
+# git/sudo/apt-get never leak into a case: a dedicated dir holds the
+# stub of each tool the chain may use, and the /usr/bin overlay (minus
+# git/sudo/apt-get) keeps tar/sha256sum/awk — the case-15 idiom.
+
+case_install_sh_wsl2_launch() {
+  new_case
+  local tag="v9.9.9"
+  local asset="factory-${tag}-linux-amd64.tar.gz"
+  local repo_dir="${CASE_HOME}/src/github.com/mlhamel/factory"
+  local tty_file="${CASE_HOME}/wsl-tty"
+  install_stub_uname Linux x86_64 6.6.87-microsoft-standard-WSL2
+  install_stub_curl "${tag}" "${asset}" good
+  install_fake_checkout "${repo_dir}"
+  install_stub_git "${CASE_HOME}/bin-git/git"
+  install_overlay_bin_without "${CASE_HOME}/bin-overlay" git sudo apt-get
+  printf 'wsl2-tty-stream\n' > "${tty_file}"
+  local chain_path="${CASE_BIN}:${CASE_HOME}/bin-git:${CASE_HOME}/bin-overlay"
+
+  # A checkout is already in place: the chain runs its setup-wsl2.sh
+  # with the tty as stdin. Three runs differ only in that script's
+  # exit — 0 finishes the bootstrap, 2 is the manual-step pause word,
+  # anything else is a mid-script failure the chain only reports.
+  install_sh_run "${CASE_HOME}/stub1.log" "${CASE_HOME}/out1.log" \
+    PATH="${chain_path}" FACTORY_WSL_TTY="${tty_file}" FAKE_WSL_RC=0
+  local rc=$?
+  check_rc 0 "${rc}" "the WSL2 launch chain exits 0"
+  check_contains "${CASE_HOME}/out1.log" \
+    "WSL2 distro detected (uname -r '6.6.87-microsoft-standard-WSL2') — this install chains into the WSL2 bootstrap (issue #875)" \
+    "the WSL2 detection names the kernel release"
+  check_not_contains "${CASE_HOME}/out1.log" "no terminal is reachable" \
+    "the tty fixture is reachable, so the no-terminal branch stays out"
+  check_contains "${CASE_HOME}/out1.log" "using the factory checkout at ${repo_dir}" \
+    "the existing checkout is used, not re-cloned"
+  check_contains "${CASE_HOME}/out1.log" \
+    "chaining into ${repo_dir}/setup-wsl2.sh — the full WSL2 bootstrap (it ends in: factory setup)" \
+    "the chain names the script it hands the tty to"
+  check_contains "${CASE_HOME}/stub1.log" "setup-wsl2 ran" \
+    "the chain ran the checkout's setup-wsl2.sh"
+  check_contains "${CASE_HOME}/stub1.log" "wsl2-tty-stream" \
+    "setup-wsl2.sh read the chain's tty as its stdin"
+  check_contains "${CASE_HOME}/out1.log" \
+    "WSL2 bootstrap finished — verify with: factory --version" \
+    "a 0 chain exit closes with the verification note"
+  check_line_order "${CASE_HOME}/out1.log" "chaining into" \
+    "WSL2 bootstrap finished" "the bootstrap runs after the chain hands over"
+  check_not_contains "${CASE_HOME}/out1.log" \
+    "factory's queue clones repos with git" \
+    "the guided next-steps route never runs in WSL2"
+
+  install_sh_run "${CASE_HOME}/stub2.log" "${CASE_HOME}/out2.log" \
+    PATH="${chain_path}" FACTORY_WSL_TTY="${tty_file}" FAKE_WSL_RC=2
+  rc=$?
+  check_rc 0 "${rc}" "the manual-step pause still exits 0"
+  check_contains "${CASE_HOME}/stub2.log" "setup-wsl2 ran" \
+    "the pause run chains the same way"
+  check_contains "${CASE_HOME}/out2.log" \
+    "setup-wsl2.sh paused at its manual step (its output is all above) — resume after the restart with: bash \"${repo_dir}/setup-wsl2.sh\" (or this installer again)" \
+    "the pause is worded as a resumable manual step"
+  check_not_contains "${CASE_HOME}/out2.log" \
+    "factory's queue clones repos with git" \
+    "the pause never falls through to next steps"
+
+  install_sh_run "${CASE_HOME}/stub3.log" "${CASE_HOME}/out3.log" \
+    PATH="${chain_path}" FACTORY_WSL_TTY="${tty_file}" FAKE_WSL_RC=7
+  rc=$?
+  check_rc 0 "${rc}" "a mid-bootstrap failure still exits 0"
+  check_contains "${CASE_HOME}/out3.log" \
+    "setup-wsl2.sh exited 7 — its output is above; fix it, then re-run this installer to resume the bootstrap" \
+    "an unknown chain exit is reported as resumable"
+
+  finish_case
+}
+
+case_install_sh_wsl2_clone() {
+  new_case
+  local tag="v9.9.9"
+  local asset="factory-${tag}-linux-amd64.tar.gz"
+  local repo_dir="${CASE_HOME}/src/github.com/mlhamel/factory"
+  local failed_dir="${CASE_HOME}/fresh-clone"
+  local tty_file="${CASE_HOME}/wsl-tty"
+  install_stub_uname Linux x86_64 6.6.87-microsoft-standard-WSL2
+  install_stub_curl "${tag}" "${asset}" good
+  # The template a clone lands as: .git marker plus the script, so the
+  # chain's post-clone probe finds a full checkout to hand the tty to.
+  install_fake_checkout "${CASE_HOME}/git-template"
+  install_stub_git "${CASE_HOME}/bin-git/git"
+  install_overlay_bin_without "${CASE_HOME}/bin-overlay" git sudo apt-get
+  printf 'wsl2-tty-stream\n' > "${tty_file}"
+  local chain_path="${CASE_BIN}:${CASE_HOME}/bin-git:${CASE_HOME}/bin-overlay"
+
+  # A bare distro: no checkout and no FACTORY_DIR — the chain clones
+  # into the default checkout path, then runs the clone's script.
+  install_sh_run "${CASE_HOME}/stub1.log" "${CASE_HOME}/out1.log" \
+    PATH="${chain_path}" FACTORY_WSL_TTY="${tty_file}" \
+    FAKE_GIT_TEMPLATE="${CASE_HOME}/git-template"
+  local rc=$?
+  check_rc 0 "${rc}" "the clone-and-chain run exits 0"
+  check_contains "${CASE_HOME}/stub1.log" \
+    "git: clone https://github.com/mlhamel/factory.git ${repo_dir}" \
+    "the clone targets the default checkout path"
+  check_contains "${CASE_HOME}/out1.log" \
+    "no factory checkout at ${repo_dir} — cloning it (setup-wsl2.sh runs from the repo)" \
+    "the absent checkout is announced before cloning"
+  check_contains "${CASE_HOME}/stub1.log" "setup-wsl2 ran" \
+    "the freshly cloned checkout drives the chain"
+  check_contains "${CASE_HOME}/stub1.log" "wsl2-tty-stream" \
+    "the chain's tty is the clone's script stdin"
+  check_contains "${CASE_HOME}/out1.log" \
+    "WSL2 bootstrap finished — verify with: factory --version" \
+    "the post-clone bootstrap closes normally"
+  check_not_contains "${CASE_HOME}/stub1.log" "sudo" \
+    "sudo is never touched when git is present"
+
+  # A failed clone: the chain hands the exact command back and returns,
+  # with no bootstrap to finish.
+  install_sh_run "${CASE_HOME}/stub2.log" "${CASE_HOME}/out2.log" \
+    PATH="${chain_path}" FACTORY_WSL_TTY="${tty_file}" \
+    FACTORY_DIR="${failed_dir}" FAKE_GIT_RC=128 \
+    FAKE_GIT_TEMPLATE="${CASE_HOME}/git-template"
+  rc=$?
+  check_rc 0 "${rc}" "a failed clone still exits 0"
+  check_contains "${CASE_HOME}/stub2.log" \
+    "git: clone https://github.com/mlhamel/factory.git ${failed_dir}" \
+    "the retry clone targets the run's FACTORY_DIR"
+  check_contains "${CASE_HOME}/out2.log" \
+    "git clone failed — clone it by hand, then re-run this installer" \
+    "a failed clone hands the command back"
+  check_not_contains "${CASE_HOME}/stub2.log" "setup-wsl2 ran" \
+    "no bootstrap runs on a failed clone's checkout"
+  check_not_contains "${CASE_HOME}/out2.log" "WSL2 bootstrap finished" \
+    "a failed clone never reports a finished bootstrap"
+
+  finish_case
+}
+
+case_install_sh_wsl2_no_tty() {
+  new_case
+  local tag="v9.9.9"
+  local asset="factory-${tag}-linux-amd64.tar.gz"
+  local repo_dir="${CASE_HOME}/src/github.com/mlhamel/factory"
+  local other_dir="${CASE_HOME}/nowhere/src/github.com/mlhamel/factory"
+  local tty_file="${CASE_HOME}/wsl-tty-that-does-not-exist"
+  install_stub_uname Linux x86_64 6.6.87-microsoft-standard-WSL2
+  install_stub_curl "${tag}" "${asset}" good
+  install_fake_checkout "${repo_dir}"
+  install_stub_git "${CASE_HOME}/bin-git/git"
+  install_overlay_bin_without "${CASE_HOME}/bin-overlay" git sudo apt-get
+  local git_path="${CASE_BIN}:${CASE_HOME}/bin-git:${CASE_HOME}/bin-overlay"
+  local nogit_path="${CASE_BIN}:${CASE_HOME}/bin-overlay"
+
+  # The no-terminal route hands exact numbered commands and returns —
+  # and never touches its own stdin: the sentinel rides the run's
+  # stdin and must survive it bytewise, the `curl | sh` contract.
+  printf 'pipe-sentinel\n' > "${CASE_HOME}/stdin-sentinel"
+  cp "${CASE_HOME}/stdin-sentinel" "${CASE_HOME}/stdin-sentinel.orig"
+  install_sh_run "${CASE_HOME}/stub1.log" "${CASE_HOME}/out1.log" \
+    PATH="${git_path}" FACTORY_WSL_TTY="${tty_file}" \
+    FACTORY_DIR="${other_dir}" < "${CASE_HOME}/stdin-sentinel"
+  local rc=$?
+  check_rc 0 "${rc}" "the no-terminal chain exits 0"
+  check_contains "${CASE_HOME}/out1.log" \
+    "WSL2: no terminal is reachable to hand the bootstrap (sudo and setup-wsl2.sh prompt on it; this installer never reads its own stdin)" \
+    "the unreachable tty is announced with the pipe contract"
+  check_contains "${CASE_HOME}/out1.log" "finish the WSL2 bootstrap by hand:" \
+    "the hand route is announced"
+  check_contains "${CASE_HOME}/out1.log" \
+    "  1. git clone https://github.com/mlhamel/factory.git \"${other_dir}\"" \
+    "the two-step route clones the run's FACTORY_DIR first"
+  check_contains "${CASE_HOME}/out1.log" \
+    "  2. bash \"${other_dir}/setup-wsl2.sh\"" \
+    "the two-step route runs the setup after the clone"
+  check_not_contains "${CASE_HOME}/out1.log" "  1. sudo apt-get install -y git" \
+    "git is on PATH, so the numbered sudo step stays out"
+  check_not_contains "${CASE_HOME}/stub1.log" "setup-wsl2 ran" \
+    "no bootstrap runs when no terminal is reachable"
+  check_not_contains "${CASE_HOME}/stub1.log" "git:" \
+    "the hand route executes nothing"
+  if cmp -s "${CASE_HOME}/stdin-sentinel" "${CASE_HOME}/stdin-sentinel.orig"; then
+    : "the installer never read its own stdin"
+  else
+    echo "  FAIL: install.sh must not read its own stdin under curl | sh" >&2
+    CASE_FAILED=1
+  fi
+
+  # git itself missing: three steps, starting from the sudo install.
+  install_sh_run "${CASE_HOME}/stub2.log" "${CASE_HOME}/out2.log" \
+    PATH="${nogit_path}" FACTORY_WSL_TTY="${tty_file}" \
+    FACTORY_DIR="${other_dir}"
+  rc=$?
+  check_rc 0 "${rc}" "the git-absent no-terminal run exits 0"
+  check_contains "${CASE_HOME}/out2.log" "  1. sudo apt-get install -y git" \
+    "the three-step route installs git first"
+  check_contains "${CASE_HOME}/out2.log" \
+    "  2. git clone https://github.com/mlhamel/factory.git \"${other_dir}\"" \
+    "the three-step route clones after the install"
+  check_contains "${CASE_HOME}/out2.log" \
+    "  3. bash \"${other_dir}/setup-wsl2.sh\"" \
+    "the three-step route runs the setup last"
+  check_not_contains "${CASE_HOME}/stub2.log" "git:" \
+    "the git-absent hand route executes nothing"
+
+  # A checkout but no FACTORY_DIR: the single command shrinks the list.
+  install_sh_run "${CASE_HOME}/stub3.log" "${CASE_HOME}/out3.log" \
+    PATH="${git_path}" FACTORY_WSL_TTY="${tty_file}"
+  rc=$?
+  check_rc 0 "${rc}" "the one-command no-terminal run exits 0"
+  check_contains "${CASE_HOME}/out3.log" \
+    "  bash \"${repo_dir}/setup-wsl2.sh\"" \
+    "the one-command route runs the existing checkout's script"
+  check_not_contains "${CASE_HOME}/out3.log" "  1." \
+    "the one-command route prints no numbered steps"
+
+  finish_case
+}
+
+case_install_sh_wsl2_git_preflight() {
+  new_case
+  local tag="v9.9.9"
+  local asset="factory-${tag}-linux-amd64.tar.gz"
+  local repo_dir="${CASE_HOME}/src/github.com/mlhamel/factory"
+  local tty_file="${CASE_HOME}/wsl-tty"
+  install_stub_uname Linux x86_64 6.6.87-microsoft-standard-WSL2
+  install_stub_curl "${tag}" "${asset}" good
+  install_fake_checkout "${CASE_HOME}/git-template"
+  install_stub_sudo_apt "${CASE_HOME}/bin-apt"
+  install_stub_git "${CASE_HOME}/staged-git"
+  install_overlay_bin_without "${CASE_HOME}/bin-overlay" git sudo apt-get
+  printf 'wsl2-tty-stream\n' > "${tty_file}"
+  local apt_path="${CASE_BIN}:${CASE_HOME}/bin-apt:${CASE_HOME}/apt-git-bin:${CASE_HOME}/bin-overlay"
+
+  # Neither git nor its package path: the chain cannot proceed and
+  # hands the exact clone + run commands back.
+  install_sh_run "${CASE_HOME}/stub1.log" "${CASE_HOME}/out1.log" \
+    PATH="${CASE_BIN}:${CASE_HOME}/bin-overlay" FACTORY_WSL_TTY="${tty_file}"
+  local rc=$?
+  check_rc 0 "${rc}" "git and sudo apt-get both absent still exits 0"
+  check_contains "${CASE_HOME}/out1.log" \
+    "git is missing and with it sudo/apt-get — setup-wsl2.sh runs from a checkout, so the clone needs git; install git by hand, then re-run this installer" \
+    "the double-absence warn names the checkout dependency"
+  check_contains "${CASE_HOME}/out1.log" \
+    "  git clone https://github.com/mlhamel/factory.git \"${repo_dir}\"" \
+    "the hand command clones into the default checkout path"
+  check_contains "${CASE_HOME}/out1.log" \
+    "  bash \"${repo_dir}/setup-wsl2.sh\"" \
+    "the hand command runs the checkout's script"
+  check_not_contains "${CASE_HOME}/stub1.log" "sudo" \
+    "nothing runs when git and sudo are both absent"
+  check_not_contains "${CASE_HOME}/stub1.log" "git:" \
+    "the hand-over route installs nothing itself"
+  check_not_contains "${CASE_HOME}/out1.log" \
+    "factory's queue clones repos with git" \
+    "the guided next-steps route never runs in WSL2"
+
+  # apt-get present but update failing: the preflight stops before the
+  # install and hands over.
+  install_sh_run "${CASE_HOME}/stub2.log" "${CASE_HOME}/out2.log" \
+    PATH="${apt_path}" FACTORY_WSL_TTY="${tty_file}" \
+    FACTORY_DIR="${CASE_HOME}/update-fail" FAKE_APT_UPDATE_RC=1
+  rc=$?
+  check_rc 0 "${rc}" "a failing apt-get update still exits 0"
+  check_contains "${CASE_HOME}/out2.log" \
+    "git is missing — apt-get installs it (the clone step needs it)" \
+    "with apt-get present the chain installs git first"
+  check_contains "${CASE_HOME}/stub2.log" "sudo: apt-get update" \
+    "the update rode through sudo"
+  check_contains "${CASE_HOME}/stub2.log" "apt-get: update" \
+    "the update ran through the package path"
+  check_not_contains "${CASE_HOME}/stub2.log" "apt-get: install" \
+    "a failed update stops before the install"
+  check_contains "${CASE_HOME}/out2.log" \
+    "apt-get update failed — install git by hand, then re-run this installer" \
+    "the failed update hands back"
+  check_not_contains "${CASE_HOME}/stub2.log" "git:" \
+    "the failed update never proceeds to clone"
+
+  # The success path: apt-get installs the staged git onto the PATH,
+  # the chain clones the default path and finishes the bootstrap.
+  mkdir -p "${CASE_HOME}/apt-git-bin"
+  install_sh_run "${CASE_HOME}/stub3.log" "${CASE_HOME}/out3.log" \
+    PATH="${apt_path}" FACTORY_WSL_TTY="${tty_file}" \
+    FAKE_APT_GIT_SRC="${CASE_HOME}/staged-git" \
+    FAKE_APT_GIT_DIR="${CASE_HOME}/apt-git-bin" \
+    FAKE_GIT_TEMPLATE="${CASE_HOME}/git-template"
+  rc=$?
+  check_rc 0 "${rc}" "the preflight installs git and chains, exits 0"
+  check_contains "${CASE_HOME}/stub3.log" "apt-get: install -y git" \
+    "the success path installs git before anything else"
+  check_contains "${CASE_HOME}/stub3.log" \
+    "git: clone https://github.com/mlhamel/factory.git ${repo_dir}" \
+    "the freshly installed git performs the clone"
+  check_contains "${CASE_HOME}/stub3.log" "setup-wsl2 ran" \
+    "the chain reaches the bootstrap script"
+  check_contains "${CASE_HOME}/out3.log" \
+    "chaining into ${repo_dir}/setup-wsl2.sh — the full WSL2 bootstrap (it ends in: factory setup)" \
+    "the chain runs after the preflight"
+  check_contains "${CASE_HOME}/out3.log" \
+    "WSL2 bootstrap finished — verify with: factory --version" \
+    "the preflight success closes with the verification note"
+
+  finish_case
+}
+
 run_case "install-sh-os-arch-mapping" case_install_sh_os_arch_mapping
 run_case "install-sh-checksum-pass" case_install_sh_checksum_pass
 run_case "install-sh-checksum-mismatch-abort" case_install_sh_checksum_mismatch_abort
 run_case "install-sh-upgrade-re-render" case_install_sh_upgrade_re_render
+run_case "install-sh-wsl2-launch" case_install_sh_wsl2_launch
+run_case "install-sh-wsl2-clone" case_install_sh_wsl2_clone
+run_case "install-sh-wsl2-no-tty" case_install_sh_wsl2_no_tty
+run_case "install-sh-wsl2-git-preflight" case_install_sh_wsl2_git_preflight
