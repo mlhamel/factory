@@ -19,7 +19,7 @@ func pinKeyEnv(t *testing.T) string {
 	for _, k := range []string{"QUEUE_PROVIDER", "QUEUE_MODEL"} {
 		t.Setenv(k, "")
 	}
-	for _, k := range []string{"ANTHROPIC_API_KEY", "OPENAI_API_KEY"} {
+	for _, k := range []string{"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OLLAMA_API_KEY"} {
 		old, wasSet := os.LookupEnv(k)
 		if err := os.Unsetenv(k); err != nil {
 			t.Fatal(err)
@@ -68,6 +68,45 @@ func TestResolveProviderKeyUnsetProvider(t *testing.T) {
 	res, err = resolveProviderKey("  ", "any/model")
 	if err != nil || res != (providerKeyResolution{}) {
 		t.Errorf("blank provider must also be the zero resolution: (%+v, %v)", res, err)
+	}
+}
+
+// TestResolveProviderKeyOllamaOptionalKey is ollama's optional-key
+// rule (#859): with no store entry and no env var a non-`:cloud`
+// model resolves clean (the local-server setup), a `:cloud` model
+// still requires a key — env or store — and a present-but-blank env
+// var errors as for every provider.
+func TestResolveProviderKeyOllamaOptionalKey(t *testing.T) {
+	pinKeyEnv(t)
+	res, err := resolveProviderKey("ollama", "llama3")
+	if err != nil {
+		t.Fatalf("ollama local zero-key must resolve clean, got: %v", err)
+	}
+	if res.Provider != "ollama" || res.Model != "llama3" || res.Key != "" || res.Source != "" {
+		t.Errorf("zero-key local resolution carries no key: %+v", res)
+	}
+	if res.EnvVar != "OLLAMA_API_KEY" || res.KeyPath == "" {
+		t.Errorf("zero-key local resolution still names env and store: %+v", res)
+	}
+	if _, err = resolveProviderKey("ollama", ""); err != nil {
+		t.Errorf("empty model is the local default, got: %v", err)
+	}
+	if _, err = resolveProviderKey("ollama", "glm-5.3-flash:cloud"); err == nil {
+		t.Fatal("`:cloud` without any key must error")
+	} else if !strings.Contains(err.Error(), "no ollama key found") {
+		t.Errorf("`:cloud` error must name the fix, got %v", err)
+	}
+	t.Setenv("OLLAMA_API_KEY", "ollama-test-key-0001")
+	res, err = resolveProviderKey("ollama", "glm-5.3-flash:cloud")
+	if err != nil {
+		t.Fatalf("`:cloud` with an env key: %v", err)
+	}
+	if res.Key != "ollama-test-key-0001" || res.Source != "env" {
+		t.Errorf("`:cloud` env key resolution: %+v", res)
+	}
+	t.Setenv("OLLAMA_API_KEY", "")
+	if _, err = resolveProviderKey("ollama", "llama3"); err == nil {
+		t.Error("a set-but-blank OLLAMA_API_KEY must error, local model or not")
 	}
 }
 
@@ -364,10 +403,10 @@ func TestStoredKeyLoosePermsIsError(t *testing.T) {
 func TestStoreAndResolveRejectUnknownProvider(t *testing.T) {
 	pinKeyEnv(t)
 	for _, provider := range []string{"mistral", "palm", "azure", "open ai"} {
-		if _, err := storeProviderKey(provider, "secret"); err == nil || !strings.Contains(err.Error(), "anthropic, openai") {
+		if _, err := storeProviderKey(provider, "secret"); err == nil || !strings.Contains(err.Error(), "anthropic, ollama, openai") {
 			t.Errorf("storeProviderKey(%q) must refuse with the supported set, got %v", provider, err)
 		}
-		if _, err := resolveProviderKey(provider, ""); err == nil || strings.Contains(err.Error(), provider) || !strings.Contains(err.Error(), "anthropic, openai") {
+		if _, err := resolveProviderKey(provider, ""); err == nil || strings.Contains(err.Error(), provider) || !strings.Contains(err.Error(), "anthropic, ollama, openai") {
 			t.Errorf("resolveProviderKey(%q) must refuse with the supported set and must not echo the value, got %v", provider, err)
 		}
 	}

@@ -117,12 +117,12 @@ func storedKey(t *testing.T, provider string) string {
 	return string(body)
 }
 
-// pinProviderEnv pins both providers' env vars empty so the ambient
+// pinProviderEnv pins all providers' env vars empty so the ambient
 // environment of whatever box runs the suite cannot leak a key into
 // the stage's resolution — each test then sets the one it wants.
 func pinProviderEnv(t *testing.T) {
 	t.Helper()
-	for _, envVar := range []string{"ANTHROPIC_API_KEY", "OPENAI_API_KEY"} {
+	for _, envVar := range []string{"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OLLAMA_API_KEY"} {
 		t.Setenv(envVar, "")
 	}
 }
@@ -135,7 +135,7 @@ func providerStageSetup(t *testing.T) (root string) {
 }
 
 func TestProviderModelDefault(t *testing.T) {
-	cases := map[string]string{"anthropic": "claude-sonnet-4-5", "openai": "gpt-5.1"}
+	cases := map[string]string{"anthropic": "claude-sonnet-4-5", "ollama": "ollama/glm-5.3-flash:cloud", "openai": "gpt-5.1"}
 	for provider, want := range cases {
 		if got := providerModelDefault(provider); got != want {
 			t.Errorf("providerModelDefault(%q) = %q, want %q", provider, got, want)
@@ -165,6 +165,86 @@ func TestProviderStageCheckReadOnly(t *testing.T) {
 	}
 	if got := storedKey(t, "anthropic"); got != "sk-ant-store" {
 		t.Errorf("stored key changed: %q", got)
+	}
+}
+
+// TestProviderStageCheckOllamaLocalVerified is ollama's check-time
+// zero-key row (#859): provider and model resolve, no key resolves
+// anywhere, and the row is still verified — the local-server setup
+// owes no fix.
+func TestProviderStageCheckOllamaLocalVerified(t *testing.T) {
+	root := providerStageSetup(t)
+	writeSetupKnobFile(t, root, "provider = \"ollama\"\nmodel = \"llama3\"\n")
+
+	line, step, err := stageRun(SetupOptions{Check: true}, root)
+	if err != nil {
+		t.Fatalf("check stage: %v", err)
+	}
+	if line != "provider: ollama · model: llama3 · key: absent" {
+		t.Errorf("check line: %q", line)
+	}
+	if step.state != setupVerified || step.fix != "" {
+		t.Errorf("check step: %+v", step)
+	}
+}
+
+// TestProviderStageCheckOllamaCloudKeyRequired keeps the one ollama
+// exception honest: a `:cloud` model needs a key the local setup does
+// not, so the --check row turns action-required with the standard fix.
+func TestProviderStageCheckOllamaCloudKeyRequired(t *testing.T) {
+	root := providerStageSetup(t)
+	writeSetupKnobFile(t, root, "provider = \"ollama\"\nmodel = \"glm-5.3-flash:cloud\"\n")
+	before := setupKnobFile(t, root)
+
+	line, step, err := stageRun(SetupOptions{Check: true}, root)
+	if err != nil {
+		t.Fatalf("check stage: %v", err)
+	}
+	if line != "provider: ollama · model: glm-5.3-flash:cloud · key: absent" {
+		t.Errorf("check line: %q", line)
+	}
+	if step.state != setupActionRequired || !strings.Contains(step.fix, "export OLLAMA_API_KEY") {
+		t.Errorf("check step: %+v", step)
+	}
+	// A check never writes.
+	if after := setupKnobFile(t, root); after != before {
+		t.Errorf("--check rewrote factory.toml:\nbefore: %q\nafter:  %q", before, after)
+	}
+}
+
+// TestProviderStageOllamaLocalNeedsNoKey is the non-interactive
+// ollama path (#859): the knobs rewrite lands (knobsChanged true) and
+// no key resolves anywhere, yet the stage stays verified and creates
+// no store file — ollama's key is optional off `:cloud`.
+func TestProviderStageOllamaLocalNeedsNoKey(t *testing.T) {
+	root := providerStageSetup(t)
+	writeSetupKnobFile(t, root, "provider = \"openai\"\nmodel = \"gpt-4o\"\n")
+	promptOut := &bytes.Buffer{}
+	pinSetupHooks(t, nil, promptOut, false)
+
+	line, step, err := stageRun(SetupOptions{Provider: "ollama", Model: "llama3"}, root)
+	if err != nil {
+		t.Fatalf("stage: %v", err)
+	}
+	if got := promptOut.String(); got != "" {
+		t.Errorf("non-interactive run must not prompt: %q", got)
+	}
+	if step.state != setupVerified || step.fix != "" {
+		t.Errorf("step: %+v", step)
+	}
+	if line != "provider: ollama · model: llama3 · key: absent" {
+		t.Errorf("line: %q", line)
+	}
+	knobs := setupKnobFile(t, root)
+	if !strings.Contains(knobs, "provider = \"ollama\"") || !strings.Contains(knobs, "model = \"llama3\"") {
+		t.Errorf("knobs missing the ollama pair:\n%s", knobs)
+	}
+	path, err := providerKeyPath("ollama")
+	if err != nil {
+		t.Fatalf("key path: %v", err)
+	}
+	if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
+		t.Errorf("local setup must not create a store file, stat: %v", statErr)
 	}
 }
 

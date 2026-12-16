@@ -917,7 +917,7 @@ func TestSetupHelpSection(t *testing.T) {
 	if help == "" {
 		t.Fatal("no @cmd:setup section in help-cmds.txt")
 	}
-	if !strings.HasPrefix(help, "usage: factory setup [--tooling-repo owner/repo] [--provider anthropic|openai] [--model name] [--no-install] [--check]") {
+	if !strings.HasPrefix(help, "usage: factory setup [--tooling-repo owner/repo] [--provider anthropic|ollama|openai] [--model name] [--no-install] [--check]") {
 		t.Fatalf("usage line:\n%s", help)
 	}
 	for _, frag := range []string{"arguments:", "env:", "example:"} {
@@ -941,7 +941,7 @@ func TestSetupHelpSection(t *testing.T) {
 			t.Fatalf("help missing %q:\n%s", frag, help)
 		}
 	}
-	if got := CommandUsage("setup"); got != "usage: factory setup [--tooling-repo owner/repo] [--provider anthropic|openai] [--model name] [--no-install] [--check]" {
+	if got := CommandUsage("setup"); got != "usage: factory setup [--tooling-repo owner/repo] [--provider anthropic|ollama|openai] [--model name] [--no-install] [--check]" {
 		t.Fatalf("usage: %q", got)
 	}
 }

@@ -67,7 +67,7 @@ var repoConfigSignalTokens = []string{"conflicts", "ci", "reviews"}
 // providers the drainer reaches today (#854's split — later children
 // wire setup, sessions and sandbox onto this). backend is an accepted
 // alias writing the same knob.
-var providerNames = []string{"anthropic", "openai"}
+var providerNames = []string{"anthropic", "ollama", "openai"}
 
 // repoConfig holds the values one factory.toml sets. values carries
 // the canonical string form (signals normalized to its csv), set
@@ -163,7 +163,7 @@ func parseRepoConfigLine(path string, lineno int, line string, cfg *repoConfig) 
 		if !slicesContains(providerNames, value) {
 			// The value is not echoed: a key mis-pasted into `provider =`
 			// must never surface in config-error output.
-			return where("unknown provider — provider takes anthropic or openai")
+			return where("unknown provider — provider takes " + strings.Join(providerNames, ", "))
 		}
 		if cfg.set["provider"] && cfg.values["provider"] != value {
 			return where(fmt.Sprintf("provider and backend disagree (%q vs %q) — they are the same knob, keep one", cfg.values["provider"], value))
@@ -405,8 +405,8 @@ const repoConfigScaffold = `# factory.toml — per-repo queue drainer config (v1
 # Model passed to headless opencode sessions (unset: opencode default).
 # model = "provider/model"
 
-# Cloud provider the sessions run on via OpenCode: anthropic or
-# openai. Unset stays on whatever opencode defaults to. Set together
+# Cloud provider the sessions run on via OpenCode: anthropic, ollama
+# or openai. Unset stays on whatever opencode defaults to. Set together
 # with a stored API key (see the key store) and model ids the provider
 # understands. backend = "..." is accepted as an alias — same knob.
 # provider = "anthropic"
@@ -515,7 +515,7 @@ func applyRepoConfigKnobs(root, provider, model string) (bool, error) {
 	provider = strings.TrimSpace(provider)
 	model = strings.TrimSpace(model)
 	if provider != "" && !slicesContains(providerNames, provider) {
-		return false, fmt.Errorf("unknown provider — provider takes anthropic or openai")
+		return false, fmt.Errorf("unknown provider — provider takes %s", strings.Join(providerNames, ", "))
 	}
 	path := filepath.Join(root, factoryTomlName)
 	base, err := os.ReadFile(path)
