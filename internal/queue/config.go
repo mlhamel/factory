@@ -23,6 +23,7 @@ var configKnobs = []struct {
 }{
 	{"max_parallel"},
 	{"model"},
+	{"provider"},
 	{"signals"},
 	{"conflict_max_attempts"},
 	{"stall_seconds"},
@@ -60,6 +61,12 @@ func timerIntervalNames() string {
 // repoConfigSignalTokens is the csv vocabulary of the signals knob,
 // mirroring Env.signals().
 var repoConfigSignalTokens = []string{"conflicts", "ci", "reviews"}
+
+// providerNames is the vocabulary of the provider knob: the OpenCode
+// providers the drainer reaches today (#854's split — later children
+// wire setup, sessions and sandbox onto this). backend is an accepted
+// alias writing the same knob.
+var providerNames = []string{"anthropic", "openai"}
 
 // repoConfig holds the values one factory.toml sets. values carries
 // the canonical string form (signals normalized to its csv), set
@@ -110,7 +117,7 @@ func parseRepoConfigLine(path string, lineno int, line string, cfg *repoConfig) 
 	if !validConfigKey(key) {
 		return where(fmt.Sprintf("%q is not a bare lowercase key (a-z, 0-9, _)", key))
 	}
-	if cfg.set[key] {
+	if cfg.set[key] && key != "provider" && key != "backend" {
 		return where(fmt.Sprintf("duplicate key %q — one entry per key", key))
 	}
 	raw := strings.TrimSpace(text[eq+1:])
@@ -139,6 +146,29 @@ func parseRepoConfigLine(path string, lineno int, line string, cfg *repoConfig) 
 		}
 		cfg.values[key] = value
 		cfg.set[key] = true
+		return nil
+	case "provider", "backend":
+		// backend is an alias for provider: one knob, two file keys.
+		// Both normalize into values["provider"]; a disagreement is a
+		// parse error because one knob cannot carry two values.
+		value, err := unquoteConfigValue(path, lineno, raw)
+		if err != nil {
+			return err
+		}
+		value = strings.ToLower(strings.TrimSpace(value))
+		if value == "" {
+			return where("provider is empty — comment the key out to stay on the opencode default")
+		}
+		if !slicesContains(providerNames, value) {
+			// The value is not echoed: a key mis-pasted into `provider =`
+			// must never surface in config-error output.
+			return where("unknown provider — provider takes anthropic or openai")
+		}
+		if cfg.set["provider"] && cfg.values["provider"] != value {
+			return where(fmt.Sprintf("provider and backend disagree (%q vs %q) — they are the same knob, keep one", cfg.values["provider"], value))
+		}
+		cfg.values["provider"] = value
+		cfg.set["provider"] = true
 		return nil
 	case "signals":
 		value, err := unquoteConfigValue(path, lineno, raw)
@@ -306,6 +336,7 @@ func applyRepoConfig(e *Env, cfg *repoConfig) map[string]string {
 	raw := map[string]string{
 		"max_parallel":          e.MaxParallel,
 		"model":                 e.Model,
+		"provider":              e.Provider,
 		"signals":               e.Signals,
 		"conflict_max_attempts": e.ConflictMaxAttempts,
 		"stall_seconds":         e.StallSeconds,
@@ -328,6 +359,8 @@ func applyRepoConfig(e *Env, cfg *repoConfig) map[string]string {
 				e.MaxParallel = val
 			case "model":
 				e.Model = val
+			case "provider":
+				e.Provider = val
 			case "signals":
 				e.Signals = val
 			case "conflict_max_attempts":
@@ -370,6 +403,12 @@ const repoConfigScaffold = `# factory.toml — per-repo queue drainer config (v1
 
 # Model passed to headless opencode sessions (unset: opencode default).
 # model = "provider/model"
+
+# Cloud provider the sessions run on via OpenCode: anthropic or
+# openai. Unset stays on whatever opencode defaults to. Set together
+# with a stored API key (see the key store) and model ids the provider
+# understands. backend = "..." is accepted as an alias — same knob.
+# provider = "anthropic"
 
 # Respond tick order, csv of conflicts, ci, reviews.
 # signals = "conflicts,ci,reviews"
@@ -481,6 +520,11 @@ func configValue(e *Env, key string) string {
 			return "(opencode default)"
 		}
 		return e.Model
+	case "provider":
+		if strings.TrimSpace(e.Provider) == "" {
+			return "(none)"
+		}
+		return e.Provider
 	case "signals":
 		if strings.TrimSpace(e.Signals) == "" {
 			return "conflicts,ci,reviews"

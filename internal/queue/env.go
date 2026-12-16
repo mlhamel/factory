@@ -72,6 +72,7 @@ type Env struct {
 	DockerImage         string
 	Signals             string
 	Model               string
+	Provider            string
 	BotUser             string
 	ReviewStateFile     string
 	CIStateFile         string
@@ -437,14 +438,18 @@ func newEnv(repo, repoDir string) *Env {
 		EgressAllowHosts:    strings.TrimSpace(os.Getenv("QUEUE_EGRESS_ALLOW_HOSTS")),
 		DockerImage:         strings.TrimSpace(os.Getenv("QUEUE_DOCKER_IMAGE")),
 		Model:               os.Getenv("QUEUE_MODEL"),
-		BotUser:             botUser,
-		ReviewStateFile:     pathMaybeHome(os.Getenv("QUEUE_REVIEW_STATE_FILE"), filepath.Join(root, "review-state.json")),
-		CIStateFile:         pathMaybeHome(os.Getenv("QUEUE_CI_STATE_FILE"), filepath.Join(root, "ci-state.json")),
-		ConflictsStateFile:  pathMaybeHome(os.Getenv("QUEUE_CONFLICTS_STATE_FILE"), filepath.Join(root, "conflicts-state.json")),
-		LintStateFile:       pathMaybeHome(os.Getenv("QUEUE_LINT_STATE_FILE"), filepath.Join(root, "lint-state.json")),
-		CostFile:            pathMaybeHome(os.Getenv("QUEUE_COST_FILE"), filepath.Join(root, "costs.jsonl")),
-		DefaultBranch:       strings.TrimSpace(os.Getenv("QUEUE_DEFAULT_BRANCH")),
-		Labels:              labelsFromEnv(),
+		// Normalized like the file layer's provider knob: trimmed and
+		// lowercased, so Anthropic/ANTHROPIC and anthropic are one
+		// value.
+		Provider:           strings.ToLower(strings.TrimSpace(os.Getenv("QUEUE_PROVIDER"))),
+		BotUser:            botUser,
+		ReviewStateFile:    pathMaybeHome(os.Getenv("QUEUE_REVIEW_STATE_FILE"), filepath.Join(root, "review-state.json")),
+		CIStateFile:        pathMaybeHome(os.Getenv("QUEUE_CI_STATE_FILE"), filepath.Join(root, "ci-state.json")),
+		ConflictsStateFile: pathMaybeHome(os.Getenv("QUEUE_CONFLICTS_STATE_FILE"), filepath.Join(root, "conflicts-state.json")),
+		LintStateFile:      pathMaybeHome(os.Getenv("QUEUE_LINT_STATE_FILE"), filepath.Join(root, "lint-state.json")),
+		CostFile:           pathMaybeHome(os.Getenv("QUEUE_COST_FILE"), filepath.Join(root, "costs.jsonl")),
+		DefaultBranch:      strings.TrimSpace(os.Getenv("QUEUE_DEFAULT_BRANCH")),
+		Labels:             labelsFromEnv(),
 	}
 	e.loadRepoConfig()
 	return e
