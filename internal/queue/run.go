@@ -1285,6 +1285,26 @@ func sessionRunDocker(e *Env, dir, logFile, title, prompt string, secs int, stre
 	if err != nil {
 		return 0, sessionUsage{}, err
 	}
+	// The provider branch (#859) resolves the key and composes the -m
+	// model BEFORE the prompt temp file exists, so a missing or invalid
+	// key stops the launch with zero side effects. The key then travels
+	// in the launcher subprocess env under its standard var name — the
+	// container -e carve is #860's job — and QUEUE_MODEL carries the
+	// composed model the script already forwards as -m.
+	provider := strings.ToLower(strings.TrimSpace(e.Provider))
+	var launchModel string
+	var keyRes providerKeyResolution
+	if provider != "" {
+		var err error
+		keyRes, err = resolveProviderKey(provider, e.Model)
+		if err != nil {
+			return 0, sessionUsage{}, DieError{msg: err.Error()}
+		}
+		launchModel, err = providerLaunchModel(provider, keyRes.Model)
+		if err != nil {
+			return 0, sessionUsage{}, DieError{msg: err.Error()}
+		}
+	}
 	promptFile, err := os.CreateTemp("", "queue-prompt-*.md")
 	if err != nil {
 		return 0, sessionUsage{}, DieError{msg: err.Error()}
@@ -1322,16 +1342,27 @@ func sessionRunDocker(e *Env, dir, logFile, title, prompt string, secs int, stre
 			cmdEnv = overrideEnv(cmdEnv, "QUEUE_DOCKER_RUNTIME", "runsc")
 		}
 	}
-	// Same model-name resolution the host path applies before "-m":
-	// the cloud config-content env does NOT propagate — the container
-	// never sees OPENCODE_CONFIG_CONTENT (it would leak the provider
-	// settings into docker inspect, against the secrets contract).
-	model := e.Model
-	if model != "" && os.Getenv("OLLAMA_API_KEY") != "" && strings.HasPrefix(model, "ollama/") {
-		model = resolveCloudModel(model)
-	}
-	if model != "" {
-		cmdEnv = overrideEnv(cmdEnv, "QUEUE_MODEL", model)
+	if provider != "" {
+		// The composed model rides QUEUE_MODEL (the script forwards it
+		// as -m unchanged), the provider name is an explicit contract
+		// for the sandbox layer (#860), and the API key rides the
+		// launcher env under its standard var — never argv, prompt or
+		// transcript.
+		cmdEnv = overrideEnv(cmdEnv, "QUEUE_MODEL", launchModel)
+		cmdEnv = overrideEnv(cmdEnv, "QUEUE_PROVIDER", provider)
+		cmdEnv = overrideEnv(cmdEnv, keyRes.EnvVar, keyRes.Key)
+	} else {
+		// Same model-name resolution the host path applies before "-m":
+		// the cloud config-content env does NOT propagate — the container
+		// never sees OPENCODE_CONFIG_CONTENT (it would leak the provider
+		// settings into docker inspect, against the secrets contract).
+		model := e.Model
+		if model != "" && os.Getenv("OLLAMA_API_KEY") != "" && strings.HasPrefix(model, "ollama/") {
+			model = resolveCloudModel(model)
+		}
+		if model != "" {
+			cmdEnv = overrideEnv(cmdEnv, "QUEUE_MODEL", model)
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(secs)*time.Second)
 	defer cancel()
@@ -1381,6 +1412,32 @@ func sessionRunDocker(e *Env, dir, logFile, title, prompt string, secs int, stre
 	return exitCodeOf(runErr), usage, nil
 }
 
+// providerLaunchModel composes the -m argument for a provider-backed
+// session launch (#859): a bare model rides as provider/<model>, a
+// <provider>/-prefixed model rides as-is (no double prefix) and a
+// foreign prefix (e.g. ollama/ under provider=anthropic) is a
+// configuration misalignment that errors instead of silently launching
+// another provider's model. An empty model errors naming the provider
+// with the setup default suggested — never an implicit fallback.
+func providerLaunchModel(provider, model string) (string, error) {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		if suggest := providerModelDefault(provider); suggest != "" {
+			return "", fmt.Errorf("%s is configured as the provider but no model is set — set model = %q in factory.toml (factory setup)", provider, suggest)
+		}
+		return "", fmt.Errorf("%s is configured as the provider but no model is set — set model = <model> in factory.toml (factory setup)", provider)
+	}
+	if strings.HasPrefix(model, provider+"/") {
+		return model, nil
+	}
+	if slash := strings.Index(model, "/"); slash < 0 {
+		return provider + "/" + model, nil
+	} else if slash == 0 {
+		return provider + model, nil
+	}
+	return "", fmt.Errorf("model %q is prefixed with a different provider than the configured one (%s) — align the two or drop the prefix", model, provider)
+}
+
 // SessionRun launches one agent session with `opencode run` and waits
 // for it under the pass timeout. The session transcript (stdout+stderr)
 // always goes to logFile as --format-json events (one JSON object per
@@ -1395,6 +1452,24 @@ func SessionRun(e *Env, dir, logFile, title, prompt string, secs int, stream io.
 	if e.Sandbox == "docker" || e.Sandbox == "gvisor" {
 		return sessionRunDocker(e, dir, logFile, title, prompt, secs, stream)
 	}
+	// The provider branch (#859) resolves the key and composes the -m
+	// model BEFORE anything touches disk: a missing or invalid key must
+	// stop the launch with zero side effects. Without a provider
+	// configured, args and env stay exactly as before.
+	provider := strings.ToLower(strings.TrimSpace(e.Provider))
+	var launchModel string
+	var keyRes providerKeyResolution
+	if provider != "" {
+		var err error
+		keyRes, err = resolveProviderKey(provider, e.Model)
+		if err != nil {
+			return 0, sessionUsage{}, DieError{msg: err.Error()}
+		}
+		launchModel, err = providerLaunchModel(provider, keyRes.Model)
+		if err != nil {
+			return 0, sessionUsage{}, DieError{msg: err.Error()}
+		}
+	}
 	if err := ensureOpenCodeDirs(e); err != nil {
 		return 0, sessionUsage{}, DieError{msg: err.Error()}
 	}
@@ -1403,7 +1478,14 @@ func SessionRun(e *Env, dir, logFile, title, prompt string, secs int, stream io.
 		args = append(args, "--title", title)
 	}
 	var cmdEnv []string
-	if e.Model != "" {
+	if provider != "" {
+		// The key travels on the session environment under the
+		// provider's standard env var — never argv, prompt or
+		// transcript. A store-sourced key is an injection here; an
+		// env-sourced key is a same-value override.
+		args = append(args, "-m", launchModel)
+		cmdEnv = overrideEnv(os.Environ(), keyRes.EnvVar, keyRes.Key)
+	} else if e.Model != "" {
 		if os.Getenv("OLLAMA_API_KEY") != "" && strings.HasPrefix(e.Model, "ollama/") {
 			model := resolveCloudModel(e.Model)
 			content, err := cloudConfigJSON(model)
