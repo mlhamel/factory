@@ -33,6 +33,7 @@ var headingRE = regexp.MustCompile(`^## ([0-9]{4}-[0-9]{2}-[0-9]{2})$`)
 var tsRE = regexp.MustCompile(`^[0-9]+$`)
 
 const noFragmentMsg = "no fragments in changelog.d/ — nothing to fold\n"
+const noPendingMsg = "no pending fragments in changelog.d/ — everything is folded\n"
 const sentinelTS = int64(-1)
 
 type frag struct {
@@ -128,6 +129,120 @@ func Fold(git Git, pw Prettier) (Result, error) {
 	return f.res, nil
 }
 
+// Pending lists the changelog.d/ fragments that have not been folded into
+// CHANGELOG.md yet. It is read-only: it changes no files. Folding deletes a
+// fragment once it is folded, so everything still sitting in changelog.d/
+// is pending by definition.
+//
+// Fragments print in fold order — dates descending, newest commit first,
+// basename as the tiebreak — so the list doubles as a preview of the next
+// fold. Where fold hard-fails on a malformed fragment, pending reports the
+// problem as a warning and lists the fragment anyway, so no entry is
+// hidden.
+func Pending(git Git) (Result, error) {
+	root, ok := git.Toplevel()
+	if !ok {
+		root, _ = os.Getwd()
+	}
+	names, err := os.ReadDir(filepath.Join(root, "changelog.d"))
+	if err != nil {
+		return Result{Stdout: noPendingMsg}, nil
+	}
+
+	type item struct {
+		frag frag
+		ts   int64
+		text string
+	}
+	items := []item{}
+	count := 0
+	res := Result{}
+	targets := staleTargets(git, root)
+
+	for _, e := range names {
+		if strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		path := filepath.Join(root, "changelog.d", e.Name())
+		info, statErr := os.Stat(path)
+		if statErr != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		base := e.Name()
+		it := item{frag: frag{path: path, base: base}, ts: sentinelTS}
+		if m := fragNameRE.FindStringSubmatch(base); m != nil {
+			it.frag.date, it.frag.hash = m[1], m[2]
+			if s, ok := git.CommitTime(root, it.frag.hash); ok {
+				if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+					it.ts = n
+				}
+			}
+			if len(targets) > 0 && staleFrag(git, root, it.frag.hash, targets) {
+				res.Warnings = append(res.Warnings, fmt.Sprintf(
+					"warning: fragment %s references %s, which is not reachable from %s — a rebase or amend after the fragment was minted? re-mint the fragment (new filename and lead) and amend the branch tip",
+					base, it.frag.hash, strings.Join(targets, " ")))
+			}
+		} else {
+			res.Warnings = append(res.Warnings, fmt.Sprintf(
+				"warning: malformed fragment name: %s (want YYYY-MM-DD-<commithash>.md)", base))
+		}
+
+		data, readErr := os.ReadFile(path)
+		if readErr != nil {
+			data = nil
+		}
+		body, _ := splitLines(data)
+		for len(body) > 0 && body[0] == "" {
+			body = body[1:]
+		}
+		for len(body) > 0 && body[len(body)-1] == "" {
+			body = body[:len(body)-1]
+		}
+		switch {
+		case len(body) == 0:
+			res.Warnings = append(res.Warnings, "warning: empty fragment: "+base)
+			it.text = "(empty fragment)"
+		case it.frag.hash != "" && strings.HasPrefix(body[0], "- `"+it.frag.hash+"` — "):
+			it.text = strings.TrimPrefix(body[0], "- `"+it.frag.hash+"` — ")
+		case it.frag.hash != "":
+			res.Warnings = append(res.Warnings, fmt.Sprintf(
+				"warning: fragment %s must start with '- `%s` — '", base, it.frag.hash))
+			it.text = body[0]
+		default:
+			it.text = body[0]
+		}
+		items = append(items, it)
+		count++
+	}
+	if count == 0 {
+		return Result{Stdout: noPendingMsg}, nil
+	}
+	sort.Slice(items, func(i, j int) bool {
+		a, b := items[i], items[j]
+		if a.frag.date != b.frag.date {
+			return a.frag.date > b.frag.date
+		}
+		if a.ts != b.ts {
+			return a.ts > b.ts
+		}
+		return a.frag.base < b.frag.base
+	})
+	lines := make([]string, 0, len(items))
+	for _, it := range items {
+		date, commit := it.frag.date, "no commit"
+		if date == "" {
+			date = "no date"
+		}
+		if it.frag.hash != "" {
+			commit = "commit " + it.frag.hash
+		}
+		lines = append(lines, fmt.Sprintf("%s (%s, %s) — %s", it.frag.base, date, commit, it.text))
+	}
+	res.Stdout = strings.Join(lines, "\n") + "\n" +
+		fmt.Sprintf("%d fragment(s) pending in changelog.d/ — fold them with 'factory changelog fold'\n", count)
+	return res, nil
+}
+
 type folder struct {
 	git  Git
 	pw   Prettier
@@ -159,13 +274,36 @@ func splitLines(data []byte) ([]string, bool) {
 	return strings.Split(string(data), "\n"), hadNL
 }
 
-func (f *folder) warnStale() error {
+// staleTargets names the refs a fragment's commit must be reachable from
+// for the fragment to be foldable: origin/master and HEAD, whichever the
+// repo actually has.
+func staleTargets(git Git, root string) []string {
 	var targets []string
 	for _, ref := range []string{"origin/master", "HEAD"} {
-		if f.git.Verify(f.root, ref+"^{commit}") {
+		if git.Verify(root, ref+"^{commit}") {
 			targets = append(targets, ref)
 		}
 	}
+	return targets
+}
+
+// staleFrag reports whether a fragment's commit is unreachable from every
+// stale target — the hash no longer describes the real history, so folding
+// it would mint a broken entry.
+func staleFrag(git Git, root, hash string, targets []string) bool {
+	if !git.Verify(root, hash+"^{commit}") {
+		return true
+	}
+	for _, t := range targets {
+		if git.Ancestor(root, hash+"^{commit}", t) {
+			return false
+		}
+	}
+	return true
+}
+
+func (f *folder) warnStale() error {
+	targets := staleTargets(f.git, f.root)
 	if len(targets) == 0 {
 		return nil
 	}
@@ -180,16 +318,7 @@ func (f *folder) warnStale() error {
 		}
 		base := e.Name()
 		hash := strings.TrimSuffix(base[11:], ".md")
-		ok := false
-		if f.git.Verify(f.root, hash+"^{commit}") {
-			for _, t := range targets {
-				if f.git.Ancestor(f.root, hash+"^{commit}", t) {
-					ok = true
-					break
-				}
-			}
-		}
-		if !ok {
+		if staleFrag(f.git, f.root, hash, targets) {
 			f.res.Warnings = append(f.res.Warnings, fmt.Sprintf(
 				"warning: fragment %s references %s, which is not reachable from %s — a rebase or amend after the fragment was minted? re-mint the fragment (new filename and lead) and amend the branch tip",
 				base, hash, strings.Join(targets, " ")))
