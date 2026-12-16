@@ -1865,6 +1865,247 @@ func TestSessionRunNonOllamaModelIgnoresKey(t *testing.T) {
 	assertStubLog(t, capture, "NO-CONFIG", "")
 }
 
+// ocProviderCapture records the argv line plus the provider-key env
+// vars the launched opencode actually sees, so a provider test can
+// assert the key rides the environment — and only the environment
+// (#859). Key values on the ENV lines are throwaway test fakes.
+const ocProviderCapture = `if [ -n "$OC_RUN_STUB_LOG" ]; then
+printf 'ARGS %s\n' "$*" >> "$OC_RUN_STUB_LOG"
+printf 'ENV ANTHROPIC_API_KEY=%s\n' "$ANTHROPIC_API_KEY" >> "$OC_RUN_STUB_LOG"
+printf 'ENV OPENAI_API_KEY=%s\n' "$OPENAI_API_KEY" >> "$OC_RUN_STUB_LOG"
+fi
+exit 0`
+
+// stubLine returns the exact stub-log line with the given prefix —
+// per-line assertions keep env-only content (the fake key) out of
+// argv/prompt checks.
+func stubLine(t *testing.T, log, prefix string) string {
+	t.Helper()
+	for _, line := range strings.Split(log, "\n") {
+		if strings.HasPrefix(line, prefix) {
+			return line
+		}
+	}
+	t.Fatalf("stub log has no %q line:\n%s", prefix, log)
+	return ""
+}
+
+func TestSessionRunProviderInjectsKeyViaEnv(t *testing.T) {
+	home := pinKeyEnv(t)
+	pathDir := stubPath(t)
+	stubBin(t, pathDir, "opencode", ocProviderCapture)
+	capture := filepath.Join(home, "stub.log")
+	t.Setenv("OC_RUN_STUB_LOG", capture)
+	mustStoreKey(t, "anthropic", "sk-ant-stored-1")
+
+	code, _, err := SessionRun(&Env{Provider: "anthropic", Model: "claude-x"}, home,
+		filepath.Join(home, "session.log"), "", "make it so", 60, nil)
+	if err != nil || code != 0 {
+		t.Fatalf("SessionRun = (%d, %v)", code, err)
+	}
+	log, err := envLog(t, "OC_RUN_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := stubLine(t, log, "ARGS ")
+	if !strings.Contains(args, "-m anthropic/claude-x -- make it so") {
+		t.Fatalf("the provider-backed launch must run -m anthropic/claude-x, got: %q", args)
+	}
+	if strings.Contains(args, "sk-ant-stored-1") {
+		t.Fatalf("the key must never ride argv: %q", args)
+	}
+	if got := stubLine(t, log, "ENV ANTHROPIC_API_KEY="); got != "ENV ANTHROPIC_API_KEY=sk-ant-stored-1" {
+		t.Fatalf("the store key must reach the session env under its standard var, got: %q", got)
+	}
+	if got := stubLine(t, log, "ENV OPENAI_API_KEY="); got != "ENV OPENAI_API_KEY=" {
+		t.Fatalf("the other provider's env var must stay untouched, got: %q", got)
+	}
+}
+
+func TestSessionRunProviderEnvOverridesStoredKey(t *testing.T) {
+	home := pinKeyEnv(t)
+	pathDir := stubPath(t)
+	stubBin(t, pathDir, "opencode", ocProviderCapture)
+	capture := filepath.Join(home, "stub.log")
+	t.Setenv("OC_RUN_STUB_LOG", capture)
+	mustStoreKey(t, "anthropic", "sk-ant-stored-1")
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-env-2")
+
+	code, _, err := SessionRun(&Env{Provider: "anthropic", Model: "claude-x"}, home,
+		filepath.Join(home, "session.log"), "", "make it so", 60, nil)
+	if err != nil || code != 0 {
+		t.Fatalf("SessionRun = (%d, %v)", code, err)
+	}
+	assertStubLog(t, capture, "ENV ANTHROPIC_API_KEY=sk-ant-env-2", "sk-ant-stored-1")
+}
+
+func TestSessionRunProviderMissingKeyDiesBeforeFork(t *testing.T) {
+	home := pinKeyEnv(t)
+	stubPath(t)
+	capture := filepath.Join(home, "stub.log")
+
+	code, _, err := SessionRun(&Env{Provider: "anthropic", Model: "claude-x"}, home,
+		filepath.Join(home, "session.log"), "", "make it so", 60, nil)
+	if code != 0 || err == nil {
+		t.Fatalf("a missing key must stop the launch, got (%d, %v)", code, err)
+	}
+	var de DieError
+	if !errors.As(err, &de) {
+		t.Fatalf("want a DieError, got: %v", err)
+	}
+	for _, want := range []string{"no anthropic key found", "ANTHROPIC_API_KEY", "factory setup"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error %q must name the provider and the remedy, missing %q", err.Error(), want)
+		}
+	}
+	if _, statErr := os.Stat(capture); !os.IsNotExist(statErr) {
+		t.Fatalf("nothing may fork on a missing key: %v", statErr)
+	}
+}
+
+func TestSessionRunProviderInvalidKeyDiesBeforeFork(t *testing.T) {
+	t.Run("set-but-blank env var", func(t *testing.T) {
+		home := pinKeyEnv(t)
+		stubPath(t)
+		capture := filepath.Join(home, "stub.log")
+		t.Setenv("ANTHROPIC_API_KEY", "   ")
+		code, _, err := SessionRun(&Env{Provider: "anthropic", Model: "claude-x"}, home,
+			filepath.Join(home, "session.log"), "", "make it so", 60, nil)
+		if code != 0 || err == nil {
+			t.Fatalf("a set-but-blank key must stop the launch, got (%d, %v)", code, err)
+		}
+		if !strings.Contains(err.Error(), "ANTHROPIC_API_KEY is set but not a usable anthropic key") {
+			t.Fatalf("want the provider-naming die, got: %v", err)
+		}
+		if _, statErr := os.Stat(capture); !os.IsNotExist(statErr) {
+			t.Fatalf("nothing may fork on an invalid key: %v", statErr)
+		}
+	})
+	t.Run("malformed stored key", func(t *testing.T) {
+		home := pinKeyEnv(t)
+		stubPath(t)
+		capture := filepath.Join(home, "stub.log")
+		if err := os.MkdirAll(keysDir(t), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(keysDir(t), "anthropic"), []byte("sk-one two"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		code, _, err := SessionRun(&Env{Provider: "anthropic", Model: "claude-x"}, home,
+			filepath.Join(home, "session.log"), "", "make it so", 60, nil)
+		if code != 0 || err == nil {
+			t.Fatalf("an invalid stored key must stop the launch, got (%d, %v)", code, err)
+		}
+		errText := err.Error()
+		if !strings.Contains(errText, "not usable") || !strings.Contains(errText, "anthropic") {
+			t.Fatalf("the die must name the provider, got: %v", err)
+		}
+		if strings.Contains(errText, "sk-one") {
+			t.Fatalf("the die must never quote the key material, got: %v", err)
+		}
+		if _, statErr := os.Stat(capture); !os.IsNotExist(statErr) {
+			t.Fatalf("nothing may fork on an invalid key: %v", statErr)
+		}
+	})
+}
+
+func TestSessionRunProviderModelVariants(t *testing.T) {
+	cases := []struct {
+		name    string
+		model   string
+		wantArg string
+		wantErr []string
+	}{
+		{"bare model composes", "claude-x", "-m anthropic/claude-x --", nil},
+		{"same prefix rides as-is", "anthropic/claude-x", "-m anthropic/claude-x --", nil},
+		{"foreign prefix dies", "ollama/glm-5.3-flash:cloud", "", []string{"ollama/glm-5.3-flash:cloud", "anthropic", "different provider"}},
+		{"empty model dies with the setup default suggested", "", "", []string{"anthropic is configured as the provider but no model", "claude-sonnet-4-5"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			home := pinKeyEnv(t)
+			pathDir := stubPath(t)
+			stubBin(t, pathDir, "opencode", ocProviderCapture)
+			capture := filepath.Join(home, "stub.log")
+			t.Setenv("OC_RUN_STUB_LOG", capture)
+			mustStoreKey(t, "anthropic", "sk-ant-stored-1")
+
+			code, _, err := SessionRun(&Env{Provider: "anthropic", Model: c.model}, home,
+				filepath.Join(home, "session.log"), "", "make it so", 60, nil)
+			if c.wantErr == nil {
+				if err != nil || code != 0 {
+					t.Fatalf("SessionRun = (%d, %v)", code, err)
+				}
+				assertStubLog(t, capture, c.wantArg, "")
+				return
+			}
+			if code != 0 || err == nil {
+				t.Fatalf("model %q must stop the launch, got (%d, %v)", c.model, code, err)
+			}
+			for _, want := range c.wantErr {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("error %q must contain %q", err.Error(), want)
+				}
+			}
+			if _, statErr := os.Stat(capture); !os.IsNotExist(statErr) {
+				t.Fatalf("nothing may fork on a misaligned model: %v", statErr)
+			}
+		})
+	}
+}
+
+func TestSessionRunProviderOpenaiComposesAndInjects(t *testing.T) {
+	home := pinKeyEnv(t)
+	pathDir := stubPath(t)
+	stubBin(t, pathDir, "opencode", ocProviderCapture)
+	capture := filepath.Join(home, "stub.log")
+	t.Setenv("OC_RUN_STUB_LOG", capture)
+	mustStoreKey(t, "openai", "sk-openai-stored-9")
+
+	code, _, err := SessionRun(&Env{Provider: "openai", Model: "gpt-5"}, home,
+		filepath.Join(home, "session.log"), "", "make it so", 60, nil)
+	if err != nil || code != 0 {
+		t.Fatalf("SessionRun = (%d, %v)", code, err)
+	}
+	log, err := envLog(t, "OC_RUN_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if args := stubLine(t, log, "ARGS "); !strings.Contains(args, "-m openai/gpt-5 --") {
+		t.Fatalf("want -m openai/gpt-5, got: %q", args)
+	}
+	if got := stubLine(t, log, "ENV OPENAI_API_KEY="); got != "ENV OPENAI_API_KEY=sk-openai-stored-9" {
+		t.Fatalf("the openai key must ride OPENAI_API_KEY, got: %q", got)
+	}
+	if got := stubLine(t, log, "ENV ANTHROPIC_API_KEY="); got != "ENV ANTHROPIC_API_KEY=" {
+		t.Fatalf("the other provider's env var must stay untouched, got: %q", got)
+	}
+}
+
+func TestSessionRunNoProviderKeepsEnvUntouched(t *testing.T) {
+	home := pinKeyEnv(t)
+	pathDir := stubPath(t)
+	stubBin(t, pathDir, "opencode", ocProviderCapture)
+	capture := filepath.Join(home, "stub.log")
+	t.Setenv("OC_RUN_STUB_LOG", capture)
+	// a key in the parent env must reach opencode only through plain
+	// inheritance — the launch itself injects nothing
+	t.Setenv("ANTHROPIC_API_KEY", "sk-parent-inherited")
+
+	code, _, err := SessionRun(&Env{Model: "anthropic/claude-x"}, home,
+		filepath.Join(home, "session.log"), "", "make it so", 60, nil)
+	if err != nil || code != 0 {
+		t.Fatalf("SessionRun = (%d, %v)", code, err)
+	}
+	log, err := envLog(t, "OC_RUN_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := stubLine(t, log, "ENV ANTHROPIC_API_KEY="); got != "ENV ANTHROPIC_API_KEY=sk-parent-inherited" {
+		t.Fatalf("no-provider launch must leave the env to plain inheritance, got: %q", got)
+	}
+}
+
 func TestSessionStreamTargets(t *testing.T) {
 	var progress bytes.Buffer
 	if sessionStream(&Env{}, 1) != nil {
@@ -2164,6 +2405,8 @@ echo "env repo=${QUEUE_REPO-}"
 echo "env repodir=${QUEUE_REPO_DIR-}"
 echo "env secs=${QUEUE_TIMEOUT_SECONDS-}"
 echo "env model=${QUEUE_MODEL-}"
+echo "env provider=${QUEUE_PROVIDER-}"
+echo "env key=${ANTHROPIC_API_KEY-}/${OPENAI_API_KEY-}"
 echo "env runtime=${QUEUE_DOCKER_RUNTIME-}"
 } >> "$STUB_DOCKER_SESSION_LOG"
 sleep "${STUB_DOCKER_SLEEP:-0}"
@@ -2329,6 +2572,86 @@ func TestSessionRunDockerModelKnobRawAndResolved(t *testing.T) {
 				t.Fatalf("want %q on QUEUE_MODEL, got:\n%s", want, log)
 			}
 		})
+	}
+}
+
+func TestSessionRunDockerProviderPassesContractToLauncher(t *testing.T) {
+	cases := []struct {
+		name     string
+		envKey   string
+		storeKey string
+		wantKey  string
+		wantMiss string
+	}{
+		{"stored key rides the launcher env", "", "sk-ant-launch-1", "sk-ant-launch-1", ""},
+		{"env override wins", "sk-ant-launch-env-2", "sk-ant-launch-1", "sk-ant-launch-env-2", "sk-ant-launch-1"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			home := pinKeyEnv(t)
+			stubPath(t)
+			capture := filepath.Join(home, "stub.log")
+			t.Setenv("STUB_DOCKER_SESSION_LOG", capture)
+			t.Setenv("QUEUE_DOCKER_SCRIPT", dockerStubScript(t, home))
+			mustStoreKey(t, "anthropic", c.storeKey)
+			if c.envKey != "" {
+				t.Setenv("ANTHROPIC_API_KEY", c.envKey)
+			}
+
+			e := dockerEnv(t, home)
+			e.Provider = "anthropic"
+			e.Model = "claude-x"
+			code, _, err := SessionRun(e, home,
+				filepath.Join(home, "issue-42-20261210-114905.log"), "", "make it so", 61, nil)
+			if err != nil || code != 0 {
+				t.Fatalf("SessionRun = (%d, %v)", code, err)
+			}
+			log, err := envLog(t, "STUB_DOCKER_SESSION_LOG")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := stubLine(t, log, "env model="); got != "env model=anthropic/claude-x" {
+				t.Fatalf("the launcher must receive the composed model on QUEUE_MODEL, got: %q", got)
+			}
+			if got := stubLine(t, log, "env provider="); got != "env provider=anthropic" {
+				t.Fatalf("the launcher must receive the provider name, got: %q", got)
+			}
+			if got := stubLine(t, log, "env key="); got != "env key="+c.wantKey+"/" {
+				t.Fatalf("the launcher env must carry the key under its standard var, got: %q", got)
+			}
+			for _, line := range strings.Split(log, "\n") {
+				if (strings.HasPrefix(line, "argv ") || strings.HasPrefix(line, "prompt ")) &&
+					strings.Contains(line, "sk-ant-launch") {
+					t.Fatalf("the key must ride the launcher env only, never argv or prompt: %q", line)
+				}
+			}
+			if c.wantMiss != "" && strings.Contains(log, c.wantMiss) {
+				t.Fatalf("the losing key layer must not leak anywhere:\n%s", log)
+			}
+		})
+	}
+}
+
+func TestSessionRunDockerProviderMissingKeyDiesBeforeFork(t *testing.T) {
+	home := pinKeyEnv(t)
+	stubPath(t)
+	capture := filepath.Join(home, "stub.log")
+	t.Setenv("STUB_DOCKER_SESSION_LOG", capture)
+	t.Setenv("QUEUE_DOCKER_SCRIPT", dockerStubScript(t, home))
+
+	e := dockerEnv(t, home)
+	e.Provider = "anthropic"
+	e.Model = "claude-x"
+	code, _, err := SessionRun(e, home,
+		filepath.Join(home, "issue-42-20261210-114905.log"), "", "make it so", 61, nil)
+	if code != 0 || err == nil {
+		t.Fatalf("a missing key must stop the launch, got (%d, %v)", code, err)
+	}
+	if !strings.Contains(err.Error(), "no anthropic key found") || !strings.Contains(err.Error(), "ANTHROPIC_API_KEY") {
+		t.Fatalf("the die must name the provider and the remedy, got: %v", err)
+	}
+	if _, statErr := os.Stat(capture); !os.IsNotExist(statErr) {
+		t.Fatalf("nothing may fork on a missing key: %v", statErr)
 	}
 }
 
