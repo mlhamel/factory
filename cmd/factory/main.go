@@ -11,6 +11,7 @@ import (
 
 	"github.com/mlhamel/factory/internal/banner"
 	"github.com/mlhamel/factory/internal/changelog"
+	"github.com/mlhamel/factory/internal/ghapp"
 	"github.com/mlhamel/factory/internal/queue"
 	"github.com/mlhamel/factory/internal/theme"
 	"github.com/mlhamel/factory/internal/triage"
@@ -246,6 +247,16 @@ func runTriage(e *queue.Env, args []string, self string) (string, string, int) {
 
 func changelogUsage(label string) string {
 	return fmt.Sprintf("usage: %s list|fold|aggregate|pending\n", label)
+}
+
+// runGhapp dispatches the GitHub App token helper (issue #889): the
+// four openhands/bin/gh-app-token modes — jwt, token, credential, gh —
+// ported into internal/ghapp. The queue env plays no part (minting
+// reads the App config, not the queue), usage lines carry the invoked
+// name like the changelog verb, and the package answers its own
+// usage/help so the verb stays off help-cmds.txt.
+func runGhapp(args []string, self string) (string, string, int) {
+	return ghapp.Run(args, ghapp.Options{Prog: self + " ghapp"})
 }
 
 func runChangelog(e *queue.Env, args []string, self string) (string, string, int) {
@@ -819,6 +830,8 @@ func Run(argv []string, self string, e *queue.Env) (string, string, int) {
 		return runQueue(e, argv, self)
 	case "changelog":
 		return runChangelog(e, argv[1:], self)
+	case "ghapp":
+		return runGhapp(argv[1:], self)
 	case "--version":
 		// One plain line, no theme, no arguments honored past the
 		// flag — same posture as the -h/--help case below.
