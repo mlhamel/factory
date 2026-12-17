@@ -26,8 +26,10 @@ func stubTools(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// #881's mint-first contract: the helper's token mode must print a
+	// token before any gh spawn, mirroring main_test.go's fixture.
 	token := filepath.Join(bin, "gh-app-token")
-	if err := os.WriteFile(token, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+	if err := os.WriteFile(token, []byte("#!/bin/sh\nif [ \"$1\" = token ]; then printf 'v1.stub-installation-token\\n'; exit 0; fi\nif [ \"$1\" = gh ]; then shift; exec gh \"$@\"; fi\nexit 9\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("QUEUE_GH_APP_TOKEN", token)

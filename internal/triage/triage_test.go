@@ -15,7 +15,11 @@ import (
 	"github.com/mlhamel/factory/internal/testgh"
 )
 
-const tokenStubBody = `if [ "$1" != "gh" ]; then
+const tokenStubBody = `if [ "$1" = token ]; then
+  printf 'v1.stub-installation-token\n'
+  exit 0
+fi
+if [ "$1" != "gh" ]; then
   echo "stub: expected first arg gh, got: $*" >&2
   exit 9
 fi
