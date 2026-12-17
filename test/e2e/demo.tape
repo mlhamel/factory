@@ -93,11 +93,11 @@ Sleep 2s
 Type "clear"
 Enter
 
-# negative leg: a bogus App id never mints — factory fails cleanly,
-# the sandbox is untouched
+# negative leg: a bogus App id is a pair that cannot mint — factory
+# stops classified (exit 2), the sandbox is untouched
 Type "env GITHUB_APP_ID=999999999 $FACTORY_BIN setup"
 Enter
-Wait+Screen@15s /cannot reach/
+Wait+Screen@15s /the recorded pair does not mint/
 
 Sleep 2s
 Type "clear"
