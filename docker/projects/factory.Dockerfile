@@ -17,8 +17,16 @@
 # so image and host pins never drift. Other projects keep their own thin layer
 # (docker/projects/<name>.Dockerfile) built FROM the same base.
 
-ARG BASE_IMAGE_TAG
-FROM factory-queue-base:${BASE_IMAGE_TAG}
+# BASE_IMAGE names the parent. The local build leaves the default (the
+# factory-queue-base:<pin> tag make docker-build produces first), while
+# the CI session job points it at ghcr.io/mlhamel/factory-base so the
+# published layer (ghcr.io/mlhamel/factory-session) builds against the
+# published parent.
+ARG BASE_IMAGE=factory-queue-base
+# The default tag is a lint placeholder (buildx InvalidDefaultArgInFrom):
+# both real callers pass BASE_IMAGE_TAG as a build-arg, so it never builds.
+ARG BASE_IMAGE_TAG=latest
+FROM ${BASE_IMAGE}:${BASE_IMAGE_TAG}
 
 # the toolchain RUN pipes `go version` into grep; pipefail makes a silent
 # miss fail the build.

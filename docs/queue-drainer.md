@@ -1522,8 +1522,16 @@ which one:
   the Dockerfile lives in the repo that names it —
   `FROM ghcr.io/mlhamel/factory-base:<pin>` plus whatever the repo
   adds — and that repo's own CI builds and publishes it to its own
-  GHCR namespace. Factory carries no project-specific image
-  definitions.
+  GHCR namespace. Factory itself follows that recipe as the reference
+  consumer: its layer is `ghcr.io/mlhamel/factory-session:<pin>`
+  (`docker/projects/factory.Dockerfile`), built by the `session` job
+  in factory CI (`.github/workflows/base-image.yml`, against the
+  parent the `publish` job pushed just before) and named by factory's
+  own `factory.toml` `image` key — the drainer pulls the published
+  ref instead of gating on a local build. Offline, clear the image
+  key and `make docker-build`: the checks gate again on the local
+  `factory-queue-factory:<pin>` / `factory-queue-base:<pin>` pair it
+  builds.
 
 **Pinning.** Tag for convenience, digest for reproducibility. The
 documented default is the tag: `:1.2.3` says what a run rides, stays

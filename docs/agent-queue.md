@@ -517,13 +517,16 @@ The template and the labels copy over as-is: add
 `.github/ISSUE_TEMPLATE/agent-task.md` and the five queue labels to
 any repo the App is installed on. The queue is per repo — the work
 stays where the code lives. Images follow the same split: factory CI
-publishes only the shared base, `ghcr.io/mlhamel/factory-base`
-(tagged by the opencode pin, public), and `make docker-build`
-remains factory's dev fallback. A repo that names a session image
-under `factory.toml`'s `image` key owns that image — the Dockerfile
-lives, and CI publishes, in the naming repo's GHCR namespace, on top
-of `FROM ghcr.io/mlhamel/factory-base:<pin>`. When factory's base
-republishes, the consumer repo's Renovate bumps the base reference,
-its CI republishes the session image, and its `image` key is bumped
-to match — tag for convenience, digest for reproducibility. The
-recipe lives in `docs/queue-drainer.md`, "The session-image model".
+publishes the shared base, `ghcr.io/mlhamel/factory-base` (tagged by
+the opencode pin, public), plus factory's own session layer,
+`ghcr.io/mlhamel/factory-session` (same pin, layered on the base);
+`make docker-build` remains factory's dev fallback (clear the image
+key and the checks gate on the local tags it builds). A repo that
+names a session image under `factory.toml`'s `image` key owns that
+image — the Dockerfile lives, and CI publishes, in the naming repo's
+GHCR namespace, on top of `FROM ghcr.io/mlhamel/factory-base:<pin>`.
+When factory's base republishes, the consumer repo's Renovate bumps
+the base reference, its CI republishes the session image, and its
+`image` key is bumped to match — tag for convenience, digest for
+reproducibility. The recipe lives in `docs/queue-drainer.md`, "The
+session-image model".

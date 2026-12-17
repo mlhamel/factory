@@ -2,9 +2,11 @@ package queue
 
 // Sandbox preflight (#646): `factory sandbox check` verifies the
 // docker/gvisor sandbox prerequisites before any sandboxed session runs —
-// daemon reachability, the session-run script, the session and base images
-// at the versions.env OPENCODE_VERSION pin, the QUEUE_SANDBOX knob value,
-// the runtime registration (runsc under gvisor) and python3 for the fence
+// daemon reachability, the session-run script, the session image
+// (together with its base image unless a configured registry ref replaces
+// the local tag pair) at the versions.env OPENCODE_VERSION pin, the
+// QUEUE_SANDBOX knob value, the runtime registration (runsc under gvisor)
+// and python3 for the fence
 // egress proxy. A drain pass with QUEUE_SANDBOX set runs the same checks
 // before claiming, so a broken sandbox aborts the pass with the report
 // logged instead of claiming into sessions that die seconds into docker
@@ -387,17 +389,22 @@ func sandboxPullImage(tag string) (string, bool) {
 	return fmt.Sprintf("absent locally; docker pull %s failed: %s", tag, detail), false
 }
 
-// sandboxCheckImages verifies the session image and the base image the
-// run will use, at the versions.env pin: QUEUE_DOCKER_IMAGE (or the
-// factory.toml image key, #722) overrides the session tag (the same
-// precedence session-run.sh applies), the default is the literal
-// factory-queue-factory:<pin> layer the script names, and
+// sandboxCheckImages verifies the session image (plus the base image for
+// the default tag) the run will use, at the versions.env pin:
+// QUEUE_DOCKER_IMAGE (or the factory.toml image key, #722) overrides the
+// session tag (the same precedence session-run.sh applies), the default
+// is the literal factory-queue-factory:<pin> layer the script names, and
 // factory-queue-base:<pin> is its FROM. A missing image is pulled on the
 // host before the pass claims (#723); only an image that stays absent
 // fails the #646 check. The local layer tags (#639) keep their
 // make docker-build fix — no registry carries them, so their pull
 // attempt merely proves it — while a configured registry ref names the
 // publish-or-fix-key outcome a claim would otherwise hit mid-session.
+// A configured ref is self-contained: its FROM parent was baked in at
+// publish time (the <repo>-session layer on ghcr, the recipe
+// docs/queue-drainer.md documents), so the local base tag — the
+// build-time ancestor of the make docker-build chain — drops out of the
+// checks and never gates the claim.
 func sandboxCheckImages(e *Env, k sandboxKnobs, scriptPath string, dockerOK bool, ctx context.Context, r *sandboxReport, pullMissing bool) {
 	pin, pinErr := sandboxImagePin(scriptPath)
 	if pinErr != nil {
@@ -411,12 +418,23 @@ func sandboxCheckImages(e *Env, k sandboxKnobs, scriptPath string, dockerOK bool
 	if k.image != "" {
 		sessionTag = k.image
 	}
-	baseTag := "factory-queue-base:" + pin
 	localFix := "run make docker-build in " + e.RepoDir + " — the local layer tag is not in any registry"
-	for _, check := range []struct{ name, tag, fix string }{
+	checks := []struct{ name, tag, fix string }{
 		{"session image " + sessionTag, sessionTag, localFix},
-		{"base image " + baseTag, baseTag, localFix},
-	} {
+	}
+	// The base image gate belongs to the default local tag pair only: a
+	// configured registry ref carries its own FROM parent, baked in at
+	// publish time, so the local base tag neither gates the claim nor
+	// gets pulled.
+	if k.image == "" {
+		baseTag := "factory-queue-base:" + pin
+		checks = append(checks, struct{ name, tag, fix string }{
+			name: "base image " + baseTag,
+			tag:  baseTag,
+			fix:  localFix,
+		})
+	}
+	for _, check := range checks {
 		if !dockerOK {
 			r.fail(check.name, "docker daemon unreachable — cannot verify", "")
 			continue
