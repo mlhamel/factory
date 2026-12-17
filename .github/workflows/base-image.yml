@@ -142,6 +142,15 @@ jobs:
           platforms: linux/arm64
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # network=host shares the runner's loopback with the buildkit
+          # container so the builder can reach the localhost:5000 parent
+          # handoff registry; buildkitd needs the plaintext registry
+          # whitelisted or every fetch to it dies as a TLS error.
+          driver-opts: network=host
+          buildkitd-config-inline: |
+            [registry."localhost:5000"]
+              http = true
 
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         # The push runs only on non-PR events; on pull_request the build
@@ -153,7 +162,13 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
 
-      - name: build the base parent locally (pull_request — publish is build-only, the registry cannot carry a yet-unpublished pin)
+      - name: run the parent handoff registry (pull_request — the buildkit container cannot see the docker store a load fills)
+        # registry:2 speaks plaintext on 5000, whitelisted above. Only the
+        # PR path uses it; publish runs resolve the parent from ghcr.
+        if: github.event_name == 'pull_request'
+        run: docker run -d -p 5000:5000 --name parent-handoff registry:2
+
+      - name: build the base parent into the handoff registry (pull_request — publish is build-only, the registry cannot carry a yet-unpublished pin)
         if: github.event_name == 'pull_request'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -162,10 +177,14 @@ jobs:
           # amd64 only — the layer's PR gate is that it still builds against
           # its parent; the arm64 leg ships on the merge-driven run.
           platforms: linux/amd64
-          tags: factory-queue-base:${{ env.IMAGE_TAG }}
+          # push into the handoff registry instead of `load:` — a buildx
+          # docker-container builder cannot see the docker store `load`
+          # fills, so a FROM there falls back to a Docker Hub pull that
+          # 401s (insufficient_scope: authorization failed).
+          tags: localhost:5000/factory-queue-base:${{ env.IMAGE_TAG }}
+          push: true
           # the gha cache makes this a near-instant replay of the publish
           # job's build just above
-          load: true
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -174,11 +193,12 @@ jobs:
         with:
           context: .
           file: docker/projects/factory.Dockerfile
-          # pull_request: parent is the local amd64 build loaded above;
-          # publish runs: parent is the ghcr ref, resolved per-arch so both
-          # legs bake in their parent manifest.
+          # pull_request: parent is the handoff-registry amd64 build pushed
+          # a step above, resolved at localhost:5000 (buildkit cannot see
+          # the docker store); publish runs: parent is the ghcr ref,
+          # resolved per-arch so both legs bake in their parent manifest.
           build-args: |
-            BASE_IMAGE=${{ github.event_name == 'pull_request' && 'factory-queue-base' || 'ghcr.io/mlhamel/factory-base' }}
+            BASE_IMAGE=${{ github.event_name == 'pull_request' && 'localhost:5000/factory-queue-base' || 'ghcr.io/mlhamel/factory-base' }}
             BASE_IMAGE_TAG=${{ env.IMAGE_TAG }}
           platforms: ${{ github.event_name == 'pull_request' && 'linux/amd64' || 'linux/amd64,linux/arm64' }}
           push: ${{ github.event_name != 'pull_request' }}
