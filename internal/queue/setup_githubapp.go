@@ -98,6 +98,15 @@ func githubAppSetupStage(e *Env, repo string, opts SetupOptions, sp *spinner.Spi
 		// so a key problem the helper cannot sign around dies with a
 		// classified fix row instead of a silent drop-through).
 		return appVerifyStage(e, repo, opts, sp, id, keyPath)
+	case (haveKey || appKeyArtifact(keyPath)) && (opts.Check || !setupPromptsAllowed()):
+		// A resolvable pair arbitrates the same way whenever prompting
+		// is off (--check, agents, CI): the helper signs from the key
+		// alone, and the key finding stays a report row. A present but
+		// unreadable key path (a directory, bad mode) joins it — the
+		// helper arbitrates, the finding is the preflight's report row,
+		// and the pass reaches its final say. An absent key path stays
+		// the missing shape below: nothing exists to arbitrate or fix.
+		return appVerifyStage(e, repo, opts, sp, "", keyPath)
 	case opts.Check || !setupPromptsAllowed():
 		// Read-only shapes: report the gap with the manual
 		// instructions and stop the pass — no prompt, no listener, no
@@ -134,6 +143,18 @@ func appCredentialsResolve() (id, keyPath string, haveKey bool) {
 		return id, keyPath, false
 	}
 	return id, keyPath, true
+}
+
+// appKeyArtifact reports whether the key path exists on disk as any
+// artifact — a directory, a socket, whatever Stat finds (stat only,
+// never opening the key). The stage's missing shape needs the path
+// absent, not merely non-regular: a present but unreadable path joins
+// the same helper arbitration as a resolvable key, its finding is the
+// preflight's report row, and the pass reaches its final say instead
+// of stopping mid-flight.
+func appKeyArtifact(keyPath string) bool {
+	_, err := os.Stat(keyPath)
+	return err == nil
 }
 
 // appConfPath is queue's copy of the token helper's conf resolution
@@ -204,11 +225,11 @@ func appVerifyStage(e *Env, repo string, opts SetupOptions, sp *spinner.Spinner,
 				setupStep{"github-app", setupVerified, ""})
 		}
 		return fmt.Sprintf("github-app: the App is not installed on %s — open %s and install the App for this repo", repo, appInstallURL(e)),
-			setupStep{"github-app", setupActionRequired, "check the installation for this repo, then re-run factory setup"}, true, nil
+			setupStep{"github-app", setupActionRequired, "check the installation for this repo, then re-run factory setup"}, id != "", nil
 	}
 	return fmt.Sprintf("github-app: the recorded pair does not mint — %s", msg),
 		setupStep{"github-app", setupActionRequired,
-			fmt.Sprintf("fix the App id in %s and the private key at %s, then re-run factory setup", appConfPath(), appKeyPath())}, true, nil
+			fmt.Sprintf("fix the App id in %s and the private key at %s, then re-run factory setup", appConfPath(), appKeyPath())}, id != "", nil
 }
 
 // appInstallWait is the bounded "install it, then press Enter" loop:
@@ -645,9 +666,10 @@ func appManifestFlow() (string, []byte, error) {
 	defer srv.Close()
 	_ = setupOpenBrowser(root)
 
+	stdin := setupStdin
 	pasted := make(chan string, 1)
 	go func() {
-		line, err := readPromptLine(setupStdin)
+		line, err := readPromptLine(stdin)
 		if err == nil && strings.TrimSpace(line) != "" {
 			pasted <- line
 		}
