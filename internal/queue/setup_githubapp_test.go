@@ -291,9 +291,12 @@ func TestGitHubAppCheckMissingIsInstructions(t *testing.T) {
 // TestGitHubAppNonInteractiveInstructions runs the write shape with the
 // scripted-run escape: the missing pair prints the same instructions
 // and stops — a non-interactive pass must never prompt or listen; a
-// half pair (id without key) gets the key-focused variant.
+// half pair (id without key) still goes mint-first: the helper
+// arbitrates the pair, and a key file the local check cannot read does
+// not stop the pass while the helper signs (#746's report-and-continue
+// mirrored at stage level).
 func TestGitHubAppNonInteractiveInstructions(t *testing.T) {
-	e, conf, key := appStageSetup(t)
+	e, conf, _ := appStageSetup(t)
 	t.Setenv("FACTORY_SETUP_NO_PROMPTS", "1")
 	buf := new(bytes.Buffer)
 	pinSetupHooks(t, nil, buf, false)
@@ -308,18 +311,20 @@ func TestGitHubAppNonInteractiveInstructions(t *testing.T) {
 	mustContain(t, line, "no credentials yet — create the App manually")
 	mustContain(t, line, "3. install the App for this repo")
 
-	// Half pair: the id is on record, the key is not — the
-	// instructions focus on the key, never a second App.
+	// Half pair, mint-first (#746's continuation): the id is on
+	// record and the helper still signs without the local key file —
+	// the probe runs, the pair verifies, and the key finding stops
+	// nothing. The helper arbitrates; the key-focused instruction
+	// text stays the fallback for a helper that cannot sign.
 	t.Setenv("GITHUB_APP_ID", "888888")
 	line, _, stop, err = appStageRun(e, "octo-org/repo", SetupOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !stop {
-		t.Fatal("the half pair must stop too")
+	if stop {
+		t.Fatal("a minting helper arbitrates the pair — a missing key file must not stop the pass")
 	}
-	mustContain(t, line, "the App id is on record but the private key is missing")
-	mustContain(t, line, "install -m 600 /dev/null "+key)
+	mustContain(t, line, "github-app: credentials verified (repo-scoped token minted for octo-org/repo)")
 	mustNotExist(t, conf, "the conf file")
 }
 

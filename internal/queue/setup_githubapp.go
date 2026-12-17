@@ -88,9 +88,15 @@ var appMissingStep = setupStep{"github-app", setupActionRequired,
 func githubAppSetupStage(e *Env, repo string, opts SetupOptions, sp *spinner.Spinner) (string, setupStep, bool, error) {
 	id, keyPath, haveKey := appCredentialsResolve()
 	switch {
-	case haveKey && id != "":
-		// Idempotency first: the pair resolves — verify by minting,
-		// never prompt for or create a second app.
+	case id != "":
+		// Idempotency first: the App id is on record — verify by
+		// minting, never prompt for or create a second app. Minting
+		// is mint-first, before any local key judgement: the helper
+		// arbitrates the pair, and #746's key findings are report
+		// rows — a missing or unreadable key file must not stop the
+		// pass while the helper still signs (keyPath feeds the probe,
+		// so a key problem the helper cannot sign around dies with a
+		// classified fix row instead of a silent drop-through).
 		return appVerifyStage(e, repo, opts, sp, id, keyPath)
 	case opts.Check || !setupPromptsAllowed():
 		// Read-only shapes: report the gap with the manual
