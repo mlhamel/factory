@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/mlhamel/factory/internal/theme"
 )
@@ -116,6 +117,15 @@ type Env struct {
 	// newestLogInDir callers can't race the lazy init.
 	logIdxOnce sync.Once
 	logIdx     *logIndex
+
+	// ghToken is the Env's cached GitHub App installation token:
+	// minted once through the token helper — re-minted past
+	// ghTokenTTL or when gh rejects the cached token — instead of on
+	// every gh call (#881). ghTokenMu guards both fields; a failed
+	// mint is never cached.
+	ghTokenMu sync.Mutex
+	ghToken   string
+	ghTokenAt time.Time
 }
 
 // VerboseTargets returns the one-line verbose detail for setup: the

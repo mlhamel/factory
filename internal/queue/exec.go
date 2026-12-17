@@ -34,6 +34,17 @@ func runCombined(name string, args ...string) (string, error) {
 	return strings.TrimRight(string(out), "\n"), err
 }
 
+// runCombinedEnv is runCombined with the command's env replaced —
+// the gh dispatcher's combined spawns (issue artifacts, label sync)
+// need the minted token riding in the env, not the ambient one
+// (#881).
+func runCombinedEnv(env []string, name string, args ...string) (string, error) {
+	cmd := exec.Command(name, args...)
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	return strings.TrimRight(string(out), "\n"), err
+}
+
 // runCombinedDir is runCombined with the command running in dir — the
 // lint gate reads `make lint` out of its detached scratch worktree this
 // way.

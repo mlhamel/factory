@@ -190,6 +190,11 @@ func labelsReportStep(line string) setupStep {
 		return setupStep{"labels", setupPresent, ""}
 	case strings.HasPrefix(line, "labels: absent"):
 		return setupStep{"labels", setupAbsent, "run: factory setup"}
+	case strings.HasPrefix(line, "labels: could not verify"):
+		// The credential problem is the app row's finding (#779);
+		// like #742's push degrade, this row stays ✓ with the reason
+		// on the detail line above.
+		return setupStep{"labels", setupVerified, ""}
 	default:
 		return setupStep{"labels", setupCreated, ""}
 	}
@@ -284,7 +289,15 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 	// label create is the only other network call and a dead token
 	// would otherwise surface mid-setup.
 	if _, err := GhApp(e, "repo", "view", repo, "--json", "nameWithOwner"); err != nil {
-		return "", "", fmt.Errorf("cannot reach %s with the GitHub App token — check the installation for this repo (%v)", repo, err)
+		// A mint the helper refuses (#881) is credentialPreflight's
+		// finding, not this probe's: appInstallationLine classifies the
+		// helper's die texts (not-installed action, could-not-verify —
+		// #779/#746) and the pass must reach that report. Fall through
+		// on mint-class errors; keep the hard abort for gh-level ones.
+		var mint *ghMintError
+		if !errors.As(err, &mint) {
+			return "", "", fmt.Errorf("cannot reach %s with the GitHub App token — check the installation for this repo (%v)", repo, err)
+		}
 	}
 
 	// #744: report-only credential preflight — two findings that never
@@ -903,7 +916,7 @@ func appKeyPath() string {
 func missingQueueLabels(e *Env, repo string) ([]string, error) {
 	listed, err := GhApp(e, "label", "list", "--repo", repo, "--json", "name", "--limit", "1000")
 	if err != nil {
-		return nil, fmt.Errorf("gh label list failed for %s — %v", repo, err)
+		return nil, fmt.Errorf("gh label list failed for %s — %w", repo, err)
 	}
 	var rows []struct {
 		Name string `json:"name"`
@@ -930,6 +943,15 @@ func missingQueueLabels(e *Env, repo string) ([]string, error) {
 func createMissingLabels(e *Env, repo string, check bool) (string, error) {
 	missing, err := missingQueueLabels(e, repo)
 	if err != nil {
+		// A mint the helper refuses (#881) is already the preflight's
+		// finding above (#779): degrade this step to the report-only
+		// could-not-verify row and let the pass finish — the push row's
+		// #742 precedent, which never aborts on an unverifiable answer.
+		// gh-level list failures stay fatal.
+		var mint *ghMintError
+		if errors.As(err, &mint) {
+			return fmt.Sprintf("labels: could not verify — %v", err), nil
+		}
 		return "", err
 	}
 	if len(missing) == 0 {

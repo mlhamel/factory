@@ -273,6 +273,11 @@ func TestSetupReportsAppNotInstalledWithInstallURL(t *testing.T) {
 	if !strings.Contains(out, want) {
 		t.Fatalf("stdout missing %q:\n%s", want, out)
 	}
+	// #881: with the mint refused, the label step degrades to the
+	// report-only could-not-verify row instead of aborting the pass.
+	if !strings.Contains(out, "labels: could not verify") {
+		t.Fatalf("labels step must degrade to the could-not-verify row:\n%s", out)
+	}
 	if !strings.Contains(out, "template: created") {
 		t.Fatalf("setup did not continue past the missing App:\n%s", out)
 	}
