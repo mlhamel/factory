@@ -20,14 +20,9 @@ func jqBrokenAt(label string) string {
 
 func GhApp(e *Env, args ...string) (string, error) {
 	started := time.Now()
-	out, err := runOut(e.TokenBin, append([]string{"gh"}, args...)...)
-	if err != nil {
-		err = withStderr(err)
-		e.trace.ghLog(args, started, err)
-		return out, err
-	}
-	e.trace.ghLog(args, started, nil)
-	return out, nil
+	out, err := ghRun(e, false, args...)
+	e.trace.ghLog(args, started, err)
+	return out, err
 }
 
 func GhQuery(e *Env, args ...string) string {
@@ -37,10 +32,163 @@ func GhQuery(e *Env, args ...string) string {
 
 func ghAppCombined(e *Env, args ...string) (string, error) {
 	started := time.Now()
-	out, err := runCombined(e.TokenBin, append([]string{"gh"}, args...)...)
+	out, err := ghRun(e, true, args...)
 	e.trace.ghLog(args, started, err)
 	return out, err
 }
+
+// ghTokenTTL is how long a minted GitHub App installation token is
+// trusted before the next gh call mints a fresh one: upstream
+// installation tokens live an hour, and --watch reuses one Env
+// across renders, so the refresh lands well inside that hour (#881).
+const ghTokenTTL = 55 * time.Minute
+
+// ghRun is the gh dispatcher behind GhApp and ghAppCombined: it
+// serves the call from the Env's cached installation token instead
+// of re-minting through gh-app-token on every invocation (#881). A
+// failed mint comes back before any gh spawn — a call can never run
+// on ambient or empty credentials. A 401-class rejection voids the
+// cached token: one forced re-mint, then the call retries once.
+func ghRun(e *Env, combined bool, args ...string) (string, error) {
+	token, err := e.ghAccessToken()
+	if err != nil {
+		return "", err
+	}
+	out, err := ghSpawn(combined, token, args...)
+	if err != nil && ghAuthFailure(combined, out, err) {
+		token, err = e.ghRefreshToken()
+		if err != nil {
+			return "", err
+		}
+		out, err = ghSpawn(combined, token, args...)
+	}
+	return out, err
+}
+
+// ghSpawn runs gh once with the minted token in GH_TOKEN. The plain
+// stream attaches gh's stderr to the error (withStderr — the GhApp
+// contract); the combined stream already carries it in out.
+func ghSpawn(combined bool, token string, args ...string) (string, error) {
+	env := ghChildEnv(token)
+	if combined {
+		return runCombinedEnv(env, "gh", args...)
+	}
+	out, err := runOutEnv(env, "gh", args...)
+	if err != nil {
+		err = withStderr(err)
+	}
+	return out, err
+}
+
+// ghChildEnv builds gh's spawn env: the ambient env minus its own
+// token variables (an inherited GH_TOKEN would answer gh's
+// credential lookup first — the ambient fallback the mint exists to
+// replace) plus GH_TOKEN pointing at the minted token.
+func ghChildEnv(token string) []string {
+	env := make([]string, 0, len(os.Environ())+1)
+	for _, kv := range os.Environ() {
+		name := kv
+		if i := strings.IndexByte(kv, '='); i >= 0 {
+			name = kv[:i]
+		}
+		switch name {
+		case "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN":
+			continue
+		}
+		env = append(env, kv)
+	}
+	return append(env, "GH_TOKEN="+token)
+}
+
+// ghAuthFailure reports whether a failed gh call rejected the token
+// itself — the 401 class, where re-minting can help. Missing
+// permissions and rate limits answer 403: a re-mint does not change
+// them, and retrying a rejected call would hammer the API. The
+// combined stream lands gh's message in out; the plain stream has it
+// folded into err by withStderr.
+func ghAuthFailure(combined bool, out string, err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	if combined {
+		msg += "\n" + out
+	}
+	return strings.Contains(msg, "Bad credentials") || strings.Contains(msg, "HTTP 401")
+}
+
+// ghAccessToken returns the Env's cached installation token, minting
+// one through the token helper on first use and again once
+// ghTokenTTL lapses. The fill runs under ghTokenMu so the concurrent
+// gh callers (the list row pool) share one mint instead of racing
+// their own.
+func (e *Env) ghAccessToken() (string, error) {
+	e.ghTokenMu.Lock()
+	defer e.ghTokenMu.Unlock()
+	if e.ghToken != "" && time.Since(e.ghTokenAt) < ghTokenTTL {
+		return e.ghToken, nil
+	}
+	return e.ghMintTokenLocked()
+}
+
+// ghRefreshToken discards the cached token and mints a fresh one:
+// ghRun's forced refresh when gh rejects the cached token as bad.
+func (e *Env) ghRefreshToken() (string, error) {
+	e.ghTokenMu.Lock()
+	defer e.ghTokenMu.Unlock()
+	e.ghToken = ""
+	return e.ghMintTokenLocked()
+}
+
+// ghMintTokenLocked runs the token helper once; the caller holds
+// ghTokenMu. The mint is repo-scoped whenever a slug is resolvable
+// (the configured Repo, then the repo dir's origin remote), plain
+// token when none is. The helper's stdout is the token: it is
+// trimmed and stored, never logged, traced, or printed; a mint that
+// printed nothing is an error (an empty credential would silently
+// push gh onto ambient auth), and a failed mint is never cached. A
+// failed mint is wrapped in ghMintError so Setup's call sites can tell
+// the mint apart from gh errors raised by the same call.
+func (e *Env) ghMintTokenLocked() (string, error) {
+	mintArgs := []string{"token"}
+	if e.Repo != "" || e.RepoDir != "" {
+		if slug, ok := RepoSlug(e); ok {
+			mintArgs = append(mintArgs, "--repo", slug)
+		}
+	}
+	started := time.Now()
+	out, err := runOut(e.TokenBin, mintArgs...)
+	token := ""
+	if err == nil {
+		if token = strings.TrimSpace(out); token == "" {
+			err = fmt.Errorf("no token printed by %s", e.TokenBin)
+		}
+	}
+	if err != nil {
+		err = &ghMintError{err: withStderr(err)}
+	}
+	e.trace.tokenMint(mintArgs, started, err)
+	if err != nil {
+		return "", err
+	}
+	e.ghToken = token
+	e.ghTokenAt = time.Now()
+	return e.ghToken, nil
+}
+
+// ghMintError marks a failure from the GitHub App token mint itself —
+// the helper died or printed nothing — as distinct from errors raised
+// by the gh call behind the same GhApp result. Setup's probe and label
+// step key on it (#881): a helper refusal belongs to
+// credentialPreflight's classification (#779/#746), never to that
+// stage's own hard abort. Detection is errors.As, never matching on
+// the helper's die text; Error() delegates byte-identical to the
+// wrapped error, so classification keyed on the withStderr'd message
+// keeps working.
+type ghMintError struct{ err error }
+
+func (e *ghMintError) Error() string { return e.err.Error() }
+func (e *ghMintError) Unwrap() error { return e.err }
 
 func checkPrereqs(e *Env) error {
 	if !lookPath("opencode") {
@@ -94,8 +242,9 @@ func ghVersion() string {
 // needs no gh state (unwritable or missing probe state changes
 // nothing on stdout), so HOME and the XDG homes all point at one
 // throwaway dir under os.TempDir(); gh creates whatever tree it
-// wants there. Other gh spawns (GhApp) keep the inherited env —
-// they read real gh config and auth.
+// wants there. Other gh spawns (ghRun's child) keep the inherited
+// env minus its own token variables — the minted token rides in on
+// GH_TOKEN.
 func ghProbeEnv() []string {
 	probe := filepath.Join(os.TempDir(), "factory-gh-probe")
 	_ = os.MkdirAll(probe, 0o700)

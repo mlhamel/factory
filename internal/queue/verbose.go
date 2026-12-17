@@ -68,6 +68,24 @@ func (t *vtrace) ghLog(args []string, started time.Time, err error) {
 		t.verb, strings.Join(args, " "), outcome, elapsedText(time.Since(started)))
 }
 
+// tokenMint logs one token-helper mint: the helper args, outcome,
+// duration. A mint is not a gh call — it never enters the summary's
+// gh-call tally — but --verbose still shows it, so a run's trace
+// tells the mints apart from the gh invocations they feed (#881).
+func (t *vtrace) tokenMint(args []string, started time.Time, err error) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	outcome := "ok"
+	if err != nil {
+		outcome = "error"
+	}
+	fmt.Fprintf(t.w, "queue: %s: mint %s — %s in %s\n",
+		t.verb, strings.Join(args, " "), outcome, elapsedText(time.Since(started)))
+}
+
 // disk logs one disk read or write; grouped readers pass the count
 // in the detail text, e.g. "3 session logs in /logs".
 func (t *vtrace) disk(detail string) {

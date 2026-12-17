@@ -48,7 +48,9 @@ func TestGhAppSilentFailureKeepsThePlainMessage(t *testing.T) {
 
 func TestGhAppSuccessUnchanged(t *testing.T) {
 	dir := t.TempDir()
-	e := &Env{TokenBin: stubTokenBody(t, dir, "printf gh-ok")}
+	bin := stubPath(t)
+	stubBin(t, bin, "gh", "printf gh-ok")
+	e := &Env{TokenBin: stubTokenBody(t, dir, "printf tok")}
 
 	out, err := GhApp(e, "issue", "view", "295")
 	if err != nil || out != "gh-ok" {
