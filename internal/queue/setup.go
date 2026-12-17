@@ -280,6 +280,30 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 	}
 	root := absRepoRoot(e)
 
+	// #880: the GitHub App credentials stage runs before the reach
+	// fail-fast below — with resolving credentials it verifies by
+	// minting (never a second app), and every shape it cannot verify
+	// reports the manual instructions and stops the pass; the reach
+	// check must not run before a pair even exists. A stopped pass
+	// leaves the stage's classified fix in an early minimal report
+	// built from the same preflight the full pass would print.
+	appStageLine, appStageStep, appStop, stageErr := githubAppSetupStage(e, repo, opts, sp)
+	if stageErr != nil {
+		return "", "", stageErr
+	}
+	if appStop {
+		sp.Stop()
+		preflightApp, preflightKey := credentialPreflight(e, repo)
+		early := &strings.Builder{}
+		fmt.Fprintf(early, "queue: setup for %s\n", repo)
+		fmt.Fprintln(early, preflightApp)
+		fmt.Fprintln(early, preflightKey)
+		fmt.Fprintln(early, appStageLine)
+		return finishSetupReport(early, []setupStep{
+			appReportStep(preflightApp), keyReportStep(preflightKey), appStageStep,
+		}, "")
+	}
+
 	// Fail fast on the GitHub App token before touching the checkout:
 	// label create is the only other network call and a dead token
 	// would otherwise surface mid-setup.
@@ -368,6 +392,7 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 	fmt.Fprintln(out, pushLine)
 	fmt.Fprintln(out, configLine)
 	fmt.Fprintln(out, providerLine)
+	fmt.Fprintln(out, appStageLine)
 	if opts.Check {
 		unitsLine, unitsStep := checkUnits(e)
 		fmt.Fprintln(out, unitsLine)
@@ -375,7 +400,7 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 		out.WriteString(sandboxReport)
 		out.WriteString(wsl2Report)
 		return finishSetupReport(out, append(setupStepList(appStep, keyStep, labelStep, agentsStep,
-			templateStep, labelStateStep, pushStep, configStep, providerStep, unitsStep, sandboxStep),
+			templateStep, labelStateStep, pushStep, configStep, providerStep, appStageStep, unitsStep, sandboxStep),
 			wsl2Steps...), "")
 	}
 	if opts.NoInstall {
@@ -384,7 +409,7 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 		out.WriteString(sandboxReport)
 		out.WriteString(wsl2Report)
 		return finishSetupReport(out, append(setupStepList(appStep, keyStep, labelStep, agentsStep,
-			templateStep, labelStateStep, pushStep, configStep, providerStep,
+			templateStep, labelStateStep, pushStep, configStep, providerStep, appStageStep,
 			setupStep{"units", setupSkipped, ""}, sandboxStep),
 			wsl2Steps...),
 			"add the drainer later with: factory install\n")
@@ -403,19 +428,20 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 	out.WriteString(sandboxReport)
 	out.WriteString(wsl2Report)
 	return finishSetupReport(out, append(setupStepList(appStep, keyStep, labelStep, agentsStep,
-		templateStep, labelStateStep, pushStep, configStep, providerStep, unitsStep, sandboxStep),
+		templateStep, labelStateStep, pushStep, configStep, providerStep, appStageStep, unitsStep, sandboxStep),
 		wsl2Steps...),
 		installHint)
 }
 
 // setupStepList collects a pass's report rows in the order their detail
 // lines print — the app and key preflight findings, then labels,
-// agents, template, label-state, push, config, provider, units and
-// sandbox. The #803 WSL2 environment rows (wsl2, paths, clock) print
-// when the host is WSL2; the caller appends them after sandbox so the
-// list keeps tracking the detail lines' print order.
-func setupStepList(app, key, labels, agents, template, labelState, push, config, provider, units, sandbox setupStep) []setupStep {
-	return []setupStep{app, key, labels, agents, template, labelState, push, config, provider, units, sandbox}
+// agents, template, label-state, push, config, provider, the #880
+// github-app stage, units and sandbox. The #803 WSL2 environment rows
+// (wsl2, paths, clock) print when the host is WSL2; the caller appends
+// them after sandbox so the list keeps tracking the detail lines' print
+// order.
+func setupStepList(app, key, labels, agents, template, labelState, push, config, provider, githubApp, units, sandbox setupStep) []setupStep {
+	return []setupStep{app, key, labels, agents, template, labelState, push, config, provider, githubApp, units, sandbox}
 }
 
 // sandboxSetupPreflight runs the #646 sandbox preflight inside setup's
