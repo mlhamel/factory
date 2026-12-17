@@ -105,9 +105,13 @@ e2e_stage_key() {
 # Implements the gh-app-token command surface the queue expects:
 #   <bin> token         print an installation access token (cached)
 #   <bin> gh <args…>    run gh with that token exported as GH_TOKEN
-# Credential material comes ONLY from FACTORY_E2E_* env, which the
-# wrapper translates into explicit gh-app-token env — its host-config
-# fallback can never trigger. Fallback mint: openssl RS256 JWT + curl.
+# Credential material comes from FACTORY_E2E_* env and, in alias
+# mode, from the bare gh-app-token pair (GITHUB_APP_ID +
+# GITHUB_APP_KEY_FILE) — factory's scrubbed setup probes pass only
+# that pair, so the alias wins when the spellings disagree. Fallback
+# mint: openssl RS256 JWT + curl. The cache is optional in alias
+# mode: with FACTORY_E2E_TOKEN_CACHE unset it mints fresh per call
+# and touches no cache file.
 e2e_write_wrapper() { # $1 = wrapper path
   cat >"$1" <<'E2E_WRAPPER'
 #!/usr/bin/env bash
@@ -115,17 +119,24 @@ e2e_write_wrapper() { # $1 = wrapper path
 # command surface the factory queue expects from QUEUE_GH_APP_TOKEN:
 #   <bin> token            print an installation access token
 #   <bin> gh <args…>       run gh with that token exported as GH_TOKEN
-# The token is minted from the FACTORY_E2E_* test credentials and
-# cached (0600, ≤30 min) so factory and harness traffic carries one
-# identity. Ambient GITHUB_* env is ignored: mint-time values are set
-# explicitly, so gh-app-token's ~/.config/openhands host fallback can
-# never fire and no production key is ever read.
+# The token is minted from the test credentials — the bare
+# gh-app-token pair when present, the FACTORY_E2E_* harness identity
+# otherwise — and cached (0600, ≤30 min) while a cache path is
+# configured, so factory and harness traffic carries one identity.
+# Ambient GITHUB_* beyond the bare pair is ignored: mint-time values
+# are set explicitly, so gh-app-token's ~/.config/openhands host
+# fallback can never fire and no production key is ever read.
 set -euo pipefail
 
 E2E_REPO="mlhamel/factory-e2e"
 E2E_API="${FACTORY_E2E_API:-https://api.github.com}"
-E2E_APP_ID="${FACTORY_E2E_APP_ID:-}"
-E2E_KEY_FILE="${FACTORY_E2E_APP_KEY_FILE:-}"
+# gh-app-token env contract: the bare pair wins, the FACTORY_E2E_*
+# harness identity is the fallback — the same precedence gh-app-token
+# itself applies (an explicit env id beats its conf fallback), and
+# required for factory's scrubbed setup probes, which pass only
+# PATH/HOME plus GITHUB_APP_ID and GITHUB_APP_KEY_FILE.
+E2E_APP_ID="${GITHUB_APP_ID:-${FACTORY_E2E_APP_ID:-}}"
+E2E_KEY_FILE="${GITHUB_APP_KEY_FILE:-${FACTORY_E2E_APP_KEY_FILE:-}}"
 E2E_INSTALLATION_ID="${FACTORY_E2E_APP_INSTALLATION_ID:-}"
 E2E_TOKEN_CACHE="${FACTORY_E2E_TOKEN_CACHE:-}"
 E2E_GH_APP_TOKEN_HELPER="${FACTORY_E2E_GH_APP_TOKEN_HELPER:-}"
@@ -135,11 +146,11 @@ e2e_wrap_die() {
   exit 1
 }
 
-[ -n "$E2E_TOKEN_CACHE" ] || e2e_wrap_die "FACTORY_E2E_TOKEN_CACHE is required"
-[ -n "$E2E_APP_ID" ] || e2e_wrap_die "FACTORY_E2E_APP_ID is required"
-[ -n "$E2E_KEY_FILE" ] || e2e_wrap_die "FACTORY_E2E_APP_KEY_FILE is required"
+[ -n "$E2E_APP_ID" ] || e2e_wrap_die "no App id (GITHUB_APP_ID or FACTORY_E2E_APP_ID is required)"
+[ -n "$E2E_KEY_FILE" ] || e2e_wrap_die "no App key file (GITHUB_APP_KEY_FILE or FACTORY_E2E_APP_KEY_FILE is required)"
 
 e2e_wrap_cached() {
+  [ -n "$E2E_TOKEN_CACHE" ] || return 1
   [ -s "$E2E_TOKEN_CACHE" ] || return 1
   local age now
   now=$(date +%s)
@@ -213,9 +224,11 @@ e2e_wrap_token() {
   if ! token=$(e2e_wrap_mint_fresh); then
     e2e_wrap_die "token mint failed (see stderr above)"
   fi
-  umask 077
-  printf '%s' "$token" >"$E2E_TOKEN_CACHE.tmp.$$"
-  mv -f "$E2E_TOKEN_CACHE.tmp.$$" "$E2E_TOKEN_CACHE"
+  if [ -n "$E2E_TOKEN_CACHE" ]; then
+    umask 077
+    printf '%s' "$token" >"$E2E_TOKEN_CACHE.tmp.$$"
+    mv -f "$E2E_TOKEN_CACHE.tmp.$$" "$E2E_TOKEN_CACHE"
+  fi
   printf '%s\n' "$token"
 }
 

@@ -12,19 +12,19 @@ test/e2e/run.sh
 
 Resets the repo to its baseline and runs every leg in order:
 
-| Leg | Name              | Proves                                                                                                                             |
-| --- | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| 1   | `offline-guard`   | `reset.sh`'s name guard and delete passes, via a stubbed `gh` — no network, no credentials                                         |
-| 2   | `credentials`     | the test-App gate: one installation token is minted, cached 0600, reused for the whole run                                         |
-| 3   | `build`           | factory binary resolve (`make build`, or `FACTORY_E2E_FACTORY_BIN`)                                                                |
-| 4   | `reset`           | real `reset.sh` wipes the repo to baseline (default-only labels, seeded files deleted)                                             |
-| 5   | `clone`           | harness clones through a throwaway credential helper                                                                               |
-| 6   | `fac-fresh`       | **leg 1**: fresh setup exits **2**, one action row (push), the 5 seeded files written locally                                      |
-| 7   | `fac-check-stale` | **negative (b)**: `setup --check` with the workflow unpushed exits **2** and flags the stale artifact                              |
-| 8   | `push-seeds`      | the harness pushes the 5 seed files (setup never pushes workflow files — GH006)                                                    |
-| 9   | `fac-rerun`       | **leg 2**: idempotent re-run exits **0**, `queue: setup ready`                                                                     |
-| 10  | `fac-check-clean` | **leg 3**: `setup --check` exits **0**, clean report, checkout untouched                                                           |
-| 11  | `neg-app-id`      | **negative (a)**: a bogus App id makes setup die (`cannot reach mlhamel/factory-e2e with the GitHub App token`) and change nothing |
+| Leg | Name              | Proves                                                                                                                          |
+| --- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | `offline-guard`   | `reset.sh`'s name guard and delete passes, via a stubbed `gh` — no network, no credentials                                      |
+| 2   | `credentials`     | the test-App gate: one installation token is minted, cached 0600, reused for the whole run                                      |
+| 3   | `build`           | factory binary resolve (`make build`, or `FACTORY_E2E_FACTORY_BIN`)                                                             |
+| 4   | `reset`           | real `reset.sh` wipes the repo to baseline (default-only labels, seeded files deleted)                                          |
+| 5   | `clone`           | harness clones through a throwaway credential helper                                                                            |
+| 6   | `fac-fresh`       | **leg 1**: fresh setup exits **2**, one action row (push), the 5 seeded files written locally                                   |
+| 7   | `fac-check-stale` | **negative (b)**: `setup --check` with the workflow unpushed exits **2** and flags the stale artifact                           |
+| 8   | `push-seeds`      | the harness pushes the 5 seed files (setup never pushes workflow files — GH006)                                                 |
+| 9   | `fac-rerun`       | **leg 2**: idempotent re-run exits **0**, `queue: setup ready`                                                                  |
+| 10  | `fac-check-clean` | **leg 3**: `setup --check` exits **0**, clean report, checkout untouched                                                        |
+| 11  | `neg-app-id`      | **negative (a)**: a bogus App id makes setup stop classified (exit **2**, `the recorded pair does not mint`) and change nothing |
 
 Exit semantics of the harness itself: non-zero on the first failing
 leg; the last line is always `e2e: run: <pass>/<total> legs passed`.
@@ -52,7 +52,8 @@ disposable real repo:
 - **scene 2** — a fresh `factory setup` (exit 2, one action: push),
   `setup --check` proving the unpushed state is caught, `push-seeds`,
   the idempotent re-run (setup ready), and the negative leg: a bogus
-  App id fails cleanly with `cannot reach …`, nothing mutated.
+  App id stops classified at `the recorded pair does not mint`
+  (exit 2), nothing mutated.
 - **scene 3** — the interactive provider selection: provider, model
   (Enter accepts the default) and the masked api key prompt.
 
@@ -406,13 +407,15 @@ It refuses to run unless the API reports the repo's `full_name` as
 literally `mlhamel/factory-e2e` (and validates every delete target
 before deleting anything). There is no danger-override flag.
 
-## Known divergence (filed, not smuggled)
+## Former divergence (resolved upstream)
 
-The issue expected the credential-less negative leg to exit 2; the
-actual `factory setup` behavior is a die with exit **1** and the
-literal `cannot reach mlhamel/factory-e2e with the GitHub App token`.
-The harness asserts the actual behavior; the divergence is tracked in
-mlhamel/factory#776, per this repo's no-Go-side-changes-here rule.
+The issue expected the negative leg to exit 2; the harness originally
+pinned the actual behavior: a hard die with exit **1** and the
+literal `cannot reach mlhamel/factory-e2e with the GitHub App token`
+(tracked in mlhamel/factory#776). #880 classified the github-app
+stage instead: a bogus pair now stops with exit **2** and the row
+`github-app: the recorded pair does not mint …`, which leg 11 pins.
+The exit-1 reach stop is dead; no divergence remains.
 
 ## Out of scope
 
