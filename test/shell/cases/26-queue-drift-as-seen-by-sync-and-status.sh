@@ -169,6 +169,115 @@ case_sync_queue_heals_borked_respond() {
   finish_case
 }
 
+case_sync_queue_timer_interval_default_heals() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  seed_image_stamps
+  stub_systemctl
+  install_queue_units
+  # What the pre-render sync used to write for the drain timer: the
+  # cadence placeholder left raw in
+  # all three of its template sites — systemd keeps such a unit
+  # refused (Timer unit lacks value setting), so the drainer never
+  # fires. With neither env nor file knob set the heal must resolve
+  # to the built-in 5.
+  local timer="${CASE_HOME}/.config/systemd/user/opencode-queue@${QUEUE_SLUG}.timer"
+  cp "${ROOT}/internal/queue/templates/opencode-queue@.timer" "${timer}"
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "sync heals the raw-cadence timer"
+  check_contains "${CASE_HOME}/out.log" "[queue] drift: opencode-queue@${QUEUE_SLUG}.timer differs from the repo template" "the raw-cadence timer is reported in fix mode"
+  check_contains "${timer}" "OnCalendar=*:0/5" "the default cadence lands in OnCalendar"
+  check_contains "${timer}" "OnBootSec=5min" "the default cadence lands in OnBootSec"
+  check_not_contains "${timer}" "@INTERVAL_MIN@" "no raw cadence placeholder survives the heal"
+  bash "${ROOT}/sync.sh" --check > "${CASE_HOME}/out2.log" 2>&1
+  local rc2=$?
+  check_rc 0 "${rc2}" "the healed default-cadence timer reaches a stable fixpoint"
+  check_not_contains "${CASE_HOME}/out2.log" "differs from the repo template" "the next pass does not flag the healed timer again"
+  finish_case
+}
+
+case_sync_queue_timer_interval_env_heals() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  seed_image_stamps
+  stub_systemctl
+  install_queue_units
+  local timer="${CASE_HOME}/.config/systemd/user/opencode-queue@${QUEUE_SLUG}.timer"
+  cp "${ROOT}/internal/queue/templates/opencode-queue@.timer" "${timer}"
+  # The instance env file is where an operator sets the cadence: the
+  # heal must read the same knob the installer reads and render 15.
+  printf 'QUEUE_TIMER_INTERVAL=15\n' >> "${CASE_HOME}/.config/systemd/user/opencode-queue@${QUEUE_SLUG}.env"
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "sync heals the raw-cadence timer to the env cadence"
+  check_contains "${timer}" "OnCalendar=*:0/15" "the env cadence lands in OnCalendar"
+  check_contains "${timer}" "OnBootSec=15min" "the env cadence lands in OnBootSec"
+  check_not_contains "${timer}" "@INTERVAL_MIN@" "no raw cadence placeholder survives the heal"
+  bash "${ROOT}/sync.sh" --check > "${CASE_HOME}/out2.log" 2>&1
+  local rc2=$?
+  check_rc 0 "${rc2}" "the healed env-cadence timer reaches a stable fixpoint"
+  check_not_contains "${CASE_HOME}/out2.log" "differs from the repo template" "the next pass does not flag the healed timer again"
+  finish_case
+}
+
+case_sync_queue_timer_interval_env_aligned() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  seed_image_stamps
+  stub_systemctl
+  # An operator set the cadence on the instance env file and re-ran
+  # `factory install`: the timer is staged with 15 the way the
+  # installer rendered it. The check must resolve the same knob —
+  # reading only the default flagged exactly this aligned unit as
+  # drift and fix-mode rewrote it back to *:0/5.
+  install_queue_units "${HOME}/.local/bin/factory" 15
+  printf 'QUEUE_TIMER_INTERVAL=15\n' >> "${CASE_HOME}/.config/systemd/user/opencode-queue@${QUEUE_SLUG}.env"
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  bash "${ROOT}/sync.sh" --check > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "an env-cadence install is aligned"
+  check_not_contains "${CASE_HOME}/out.log" "differs from the repo template" "the aligned env-cadence timer is not reported as drift"
+  check_contains "${CASE_HOME}/out.log" "[queue] aligned: timer active" "the drainer reports aligned"
+  finish_case
+}
+
+case_sync_queue_timer_interval_invalid_env_falls_back() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  seed_image_stamps
+  stub_systemctl
+  install_queue_units
+  local timer="${CASE_HOME}/.config/systemd/user/opencode-queue@${QUEUE_SLUG}.timer"
+  cp "${ROOT}/internal/queue/templates/opencode-queue@.timer" "${timer}"
+  # 7 is a whole minute the 60-minute grid never reaches: the Go
+  # installer folds it to the default, never a fatal — so must the
+  # heal, or a garbage knob could brick the timer all over again.
+  printf 'QUEUE_TIMER_INTERVAL=7\n' >> "${CASE_HOME}/.config/systemd/user/opencode-queue@${QUEUE_SLUG}.env"
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "sync heals the raw-cadence timer despite a bad env knob"
+  check_contains "${timer}" "OnCalendar=*:0/5" "the bad knob folds to the built-in 5"
+  check_not_contains "${timer}" "*:0/7" "the invalid cadence never lands in the unit"
+  check_not_contains "${timer}" "@INTERVAL_MIN@" "no raw cadence placeholder survives the heal"
+  bash "${ROOT}/sync.sh" --check > "${CASE_HOME}/out2.log" 2>&1
+  local rc2=$?
+  check_rc 0 "${rc2}" "the folded timer reaches a stable fixpoint"
+  check_not_contains "${CASE_HOME}/out2.log" "differs from the repo template" "the next pass does not flag the folded timer again"
+  finish_case
+}
+
 case_sync_queue_rollup_down() {
   new_case
   stub_opencode

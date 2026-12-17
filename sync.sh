@@ -238,19 +238,22 @@ fix_web() {
   systemctl --user restart opencode-web.service
 }
 
-# render_queue_unit prints one queue unit template with ALL THREE
+# render_queue_unit prints one queue unit template with ALL FOUR
 # substitutions `factory install` applies (install.go renderUnit):
 # @FACTORY_ROOT@ → the repo root, @SELF_BIN@ → the factory binary the
 # unit runs, @STATE_ROOT@ → the per-repo state root (the rollup units'
 # appended log path; the drain and respond templates carry no
-# @STATE_ROOT@, so the third substitution is a no-op for them). A
-# partial substitution re-breaks the drainer (issue #350: raw
-# @SELF_BIN@ in ExecStart → status=203/EXEC), so every compare and
-# write of these units goes through here.
+# @STATE_ROOT@, so that substitution is a no-op for them),
+# @INTERVAL_MIN@ → the instance's drain-pass cadence in minutes (only
+# the drain timer template carries it, the OnCalendar=*:0/<interval>
+# line — the other three templates render unchanged). A partial
+# substitution re-breaks the drainer (issue #350: raw @SELF_BIN@ in
+# ExecStart → status=203/EXEC), so every compare and write of these
+# units goes through here.
 # https://github.com/mlhamel/factory/issues/350
 render_queue_unit() {
-  local template="$1" root="$2" self="$3" state="${4:-}"
-  sed -e "s|@FACTORY_ROOT@|${root//&/\\&}|g" -e "s|@SELF_BIN@|${self//&/\\&}|g" -e "s|@STATE_ROOT@|${state//&/\\&}|g" "${template}"
+  local template="$1" root="$2" self="$3" state="${4:-}" interval="${5:-5}"
+  sed -e "s|@FACTORY_ROOT@|${root//&/\\&}|g" -e "s|@SELF_BIN@|${self//&/\\&}|g" -e "s|@STATE_ROOT@|${state//&/\\&}|g" -e "s|@INTERVAL_MIN@|${interval//&/\\&}|g" "${template}"
 }
 
 # queue_self_bin prints the factory binary one installed unit actually
@@ -272,19 +275,20 @@ queue_self_bin() {
 }
 
 # refresh_drain_unit overwrites one installed queue unit file from
-# its repo template when it differs (all three substitutions, rendered
+# its repo template when it differs (all four substitutions, rendered
 # the same way `factory install` renders it — see
 # render_queue_unit; `self` is the binary the installed unit itself
 # runs, the optional `state` is the @STATE_ROOT@ value, empty for the
-# no-op drain and respond templates). Prints 1 when it changed the
-# file, 0 when the file already matched.
+# no-op drain and respond templates, the optional `interval` the
+# @INTERVAL_MIN@ value, the built-in 5 when omitted). Prints 1 when
+# it changed the file, 0 when the file already matched.
 refresh_drain_unit() {
-  local template="$1" installed="$2" root="$3" self="$4" state="${5:-}"
-  if diff -q <(render_queue_unit "${template}" "${root}" "${self}" "${state}") "${installed}" >/dev/null 2>&1; then
+  local template="$1" installed="$2" root="$3" self="$4" state="${5:-}" interval="${6:-5}"
+  if diff -q <(render_queue_unit "${template}" "${root}" "${self}" "${state}" "${interval}") "${installed}" >/dev/null 2>&1; then
     printf '0\n'
     return 0
   fi
-  render_queue_unit "${template}" "${root}" "${self}" "${state}" > "${installed}"
+  render_queue_unit "${template}" "${root}" "${self}" "${state}" "${interval}" > "${installed}"
   printf '1\n'
 }
 
@@ -312,6 +316,45 @@ queue_instance_state_root() {
   printf '%s\n' "${HOME}/.local/share/factory/queue/${slug}"
 }
 
+# queue_interval_minutes prints the effective drain-pass cadence in
+# minutes for one instance — the minutes `factory install` must
+# substitute for @INTERVAL_MIN@ in the drain timer's OnCalendar: the
+# QUEUE_TIMER_INTERVAL override in the instance env file, else the
+# timer_interval key of the repo's factory.toml (the same
+# env-beats-file order as Go's timerIntervalMinutes), else the
+# built-in 5. A value that is not a whole legal minute — an integer
+# from 1 to 30 that divides 60 evenly (config.go validTimerInterval)
+# — falls back to the default instead of dying, so garbage can never
+# break the render.
+queue_interval_minutes() {
+  local slug="$1" root="$2" raw=""
+  local env_file="${HOME}/.config/systemd/user/opencode-queue@${slug}.env"
+  if [ -f "${env_file}" ]; then
+    raw="$(grep -m1 '^QUEUE_TIMER_INTERVAL=' "${env_file}" 2>/dev/null || true)"
+    raw="${raw#QUEUE_TIMER_INTERVAL=}"
+    # Edge-trimmed like Go's strconv.Atoi(strings.TrimSpace(...)).
+    raw="${raw#"${raw%%[![:space:]]*}"}"
+    raw="${raw%"${raw##*[![:space:]]}"}"
+  fi
+  if [ -z "${raw}" ]; then
+    raw="$(grep -m1 -E '^timer_interval[[:space:]]*=[[:space:]]*"?[0-9]+' "${root}/factory.toml" 2>/dev/null | sed -E 's|^timer_interval[[:space:]]*=[[:space:]]*"?([0-9]+)"?.*$|\1|' || true)"
+  fi
+  case "${raw}" in
+    ''|*[!0-9]*)
+      raw="5"
+      ;;
+    *)
+      # Force base 10 so an 08-style leading zero is minutes, not octal.
+      raw=$((10#${raw}))
+      ;;
+  esac
+  if [ "${raw}" -ge 1 ] && [ "${raw}" -le 30 ] && [ $((60 % raw)) -eq 0 ]; then
+    printf '%s\n' "${raw}"
+    return 0
+  fi
+  printf '5\n'
+}
+
 check_queue() {
   DRIFT_QUEUE=0
   if [ "${SKIP_QUEUE:-0}" = "1" ]; then
@@ -323,12 +366,14 @@ check_queue() {
     return 0
   fi
   # One instance per repo: opencode-queue@<slug>.{service,timer}.
-  # Every installed instance must match its repo template with both
-  # placeholders substituted the way `factory install` renders
+  # Every installed instance must match its repo template with all
+  # four placeholders substituted the way `factory install` renders
   # it: @FACTORY_ROOT@ → that instance's own repo root (sourced from
   # the QUEUE_REPO_DIR knob in its env file), @SELF_BIN@ → the binary
-  # the installed unit itself runs (its own ExecStart=).
-  local unit="" slug="" root="" self="" kind="" found=0
+  # the installed unit itself runs (its own ExecStart=),
+  # @INTERVAL_MIN@ → its drain-pass cadence (the env file's
+  # QUEUE_TIMER_INTERVAL, else its repo's factory.toml, else 5).
+  local unit="" slug="" root="" self="" kind="" interval="" found=0
   for unit in "${HOME}"/.config/systemd/user/opencode-queue@*.timer; do
     [ -f "${unit}" ] || continue
     found=1
@@ -342,8 +387,9 @@ check_queue() {
       continue
     fi
     self="$(queue_self_bin "${HOME}/.config/systemd/user/opencode-queue@${slug}.service")"
+    interval="$(queue_interval_minutes "${slug}" "${root}")"
     for kind in service timer; do
-      if ! diff -q <(render_queue_unit "${QUEUE_TEMPLATES}/opencode-queue@.${kind}" "${root}" "${self}") "${HOME}/.config/systemd/user/opencode-queue@${slug}.${kind}" >/dev/null 2>&1; then
+      if ! diff -q <(render_queue_unit "${QUEUE_TEMPLATES}/opencode-queue@.${kind}" "${root}" "${self}" "" "${interval}") "${HOME}/.config/systemd/user/opencode-queue@${slug}.${kind}" >/dev/null 2>&1; then
         echo "[queue] drift: opencode-queue@${slug}.${kind} differs from the repo template"
         DRIFT_QUEUE=1
       fi
@@ -358,9 +404,12 @@ check_queue() {
     return 0
   fi
   # The weekly rollup units (issue #385) share the instance's slug:
-  # compare them against their repo templates with the three
+  # compare them against their repo templates with the four
   # substitutions the installer applies — the state root comes from
-  # the slug itself. Sync stays refresh-only: an install predating
+  # the slug itself, and the rollup templates carry no @INTERVAL_MIN@
+  # (their OnCalendar is a fixed weekly tick; the cadence is passed
+  # anyway, so a template gaining it later renders correctly). Sync
+  # stays refresh-only: an install predating
   # the rollup has no units to align, and absence is not drift —
   # only a re-run of `factory install` lays them down.
   local rollup_found=0
@@ -377,8 +426,9 @@ check_queue() {
       continue
     fi
     self="$(queue_self_bin "${HOME}/.config/systemd/user/opencode-queue-rollup@${slug}.service")"
+    interval="$(queue_interval_minutes "${slug}" "${root}")"
     for kind in service timer; do
-      if ! diff -q <(render_queue_unit "${QUEUE_TEMPLATES}/opencode-queue-rollup@.${kind}" "${root}" "${self}" "$(queue_instance_state_root "${slug}")") "${HOME}/.config/systemd/user/opencode-queue-rollup@${slug}.${kind}" >/dev/null 2>&1; then
+      if ! diff -q <(render_queue_unit "${QUEUE_TEMPLATES}/opencode-queue-rollup@.${kind}" "${root}" "${self}" "$(queue_instance_state_root "${slug}")" "${interval}") "${HOME}/.config/systemd/user/opencode-queue-rollup@${slug}.${kind}" >/dev/null 2>&1; then
         echo "[queue] drift: opencode-queue-rollup@${slug}.${kind} differs from the repo template"
         DRIFT_QUEUE=1
       fi
@@ -422,7 +472,7 @@ check_queue_respond() {
     echo "[queue-respond] SKIP systemctl not available — skipping (a broken sync never breaks a session)"
     return 0
   fi
-  local unit="" slug="" root="" self="" found=0
+  local unit="" slug="" root="" self="" interval="" found=0
   for unit in "${HOME}"/.config/systemd/user/opencode-queue-respond@*.service; do
     [ -f "${unit}" ] || continue
     found=1
@@ -436,7 +486,8 @@ check_queue_respond() {
       DRIFT_QUEUE_RESPOND=1
       continue
     fi
-    if ! diff -q <(render_queue_unit "${QUEUE_RESPOND_TEMPLATE}" "${root}" "${self}") "${unit}" >/dev/null 2>&1; then
+    interval="$(queue_interval_minutes "${slug}" "${root}")"
+    if ! diff -q <(render_queue_unit "${QUEUE_RESPOND_TEMPLATE}" "${root}" "${self}" "" "${interval}") "${unit}" >/dev/null 2>&1; then
       echo "[queue-respond] drift: $(basename "${unit}") differs from the repo template"
       DRIFT_QUEUE_RESPOND=1
     fi
@@ -460,7 +511,7 @@ check_queue_respond() {
 # or knob-less env file cannot be rendered; only a re-run of
 # `factory install` heals that one.
 fix_queue() {
-  local unit="" slug="" root="" self="" kind="" changed=0
+  local unit="" slug="" root="" self="" kind="" interval="" changed=0
   for unit in "${HOME}"/.config/systemd/user/opencode-queue@*.timer; do
     [ -f "${unit}" ] || continue
     slug="$(basename "${unit}")"
@@ -472,8 +523,9 @@ fix_queue() {
       continue
     fi
     self="$(queue_self_bin "${HOME}/.config/systemd/user/opencode-queue@${slug}.service")"
+    interval="$(queue_interval_minutes "${slug}" "${root}")"
     for kind in service timer; do
-      if [ "$(refresh_drain_unit "${QUEUE_TEMPLATES}/opencode-queue@.${kind}" "${HOME}/.config/systemd/user/opencode-queue@${slug}.${kind}" "${root}" "${self}")" = "1" ]; then
+      if [ "$(refresh_drain_unit "${QUEUE_TEMPLATES}/opencode-queue@.${kind}" "${HOME}/.config/systemd/user/opencode-queue@${slug}.${kind}" "${root}" "${self}" "" "${interval}")" = "1" ]; then
         echo "[queue] aligning: refreshing opencode-queue@${slug}.${kind} from the repo template..."
         changed=1
       fi
@@ -494,8 +546,9 @@ fix_queue() {
       continue
     fi
     self="$(queue_self_bin "${HOME}/.config/systemd/user/opencode-queue-rollup@${slug}.service")"
+    interval="$(queue_interval_minutes "${slug}" "${root}")"
     for kind in service timer; do
-      if [ "$(refresh_drain_unit "${QUEUE_TEMPLATES}/opencode-queue-rollup@.${kind}" "${HOME}/.config/systemd/user/opencode-queue-rollup@${slug}.${kind}" "${root}" "${self}" "$(queue_instance_state_root "${slug}")")" = "1" ]; then
+      if [ "$(refresh_drain_unit "${QUEUE_TEMPLATES}/opencode-queue-rollup@.${kind}" "${HOME}/.config/systemd/user/opencode-queue-rollup@${slug}.${kind}" "${root}" "${self}" "$(queue_instance_state_root "${slug}")" "${interval}")" = "1" ]; then
         echo "[queue] aligning: refreshing opencode-queue-rollup@${slug}.${kind} from the repo template..."
         changed=1
       fi
@@ -533,7 +586,7 @@ fix_queue() {
 # restart touches only instances systemd actively runs (a stopped one
 # picks the new unit up on its next start).
 fix_queue_respond() {
-  local unit="" slug="" root="" self="" changed=0
+  local unit="" slug="" root="" self="" interval="" changed=0
   for unit in "${HOME}"/.config/systemd/user/opencode-queue-respond@*.service; do
     [ -f "${unit}" ] || continue
     slug="$(basename "${unit}")"
@@ -545,7 +598,8 @@ fix_queue_respond() {
       echo "[queue-respond] warn: opencode-queue@${slug}.env has no QUEUE_REPO_DIR — cannot refresh the unit (re-run: factory respond install)"
       continue
     fi
-    if [ "$(refresh_drain_unit "${QUEUE_RESPOND_TEMPLATE}" "${unit}" "${root}" "${self}")" = "1" ]; then
+    interval="$(queue_interval_minutes "${slug}" "${root}")"
+    if [ "$(refresh_drain_unit "${QUEUE_RESPOND_TEMPLATE}" "${unit}" "${root}" "${self}" "" "${interval}")" = "1" ]; then
       echo "[queue-respond] aligning: refreshing $(basename "${unit}") from the repo template..."
       changed=1
     fi
