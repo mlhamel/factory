@@ -1,0 +1,853 @@
+// The #880 GitHub-App-credentials-stage tests: the read-only --check
+// shapes, the non-interactive instruction rows, the idempotent verify,
+// the install-wait give-up, the manual leg's pre-write pair rejection,
+// and the browser manifest flow driven end to end against an httptest
+// conversions stand-in — with the interactive surface hung on the same
+// package hooks (setupStdin, setupIsTTY, setupPromptOut) the provider
+// stage's tests use, the conversions API root on setupAPIBase, the
+// browser on setupOpenBrowser and the token helper on a stub binary
+// whose behavior keys off the App id the stage passes it.
+package queue
+
+import (
+	"bytes"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/subtle"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"html"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/mlhamel/factory/internal/spinner"
+)
+
+// appTokenStubScript stands in for the gh-app-token helper: `token`
+// mints unless the id is one of the failure ids, `jwt` signs unless the
+// id is the wrong-pair id — keying behavior off the env the probe
+// passes (runOutEnv replaces the child env, so the id is the test's
+// only lever). No secret is minted or signed for real.
+const appTokenStubScript = `#!/bin/sh
+case "$1" in
+  token)
+    case "$GITHUB_APP_ID" in
+      111111)
+        echo "gh-app-token: ERROR: App is not installed for 'octo-org'" >&2
+        exit 1;;
+      222222)
+        echo "gh-app-token: ERROR: token cannot reach octo-org/repo" >&2
+        exit 1;;
+      333333)
+        echo "gh-app-token: ERROR: cannot read the key file" >&2
+        exit 1;;
+      555555)
+        echo "gh-app-token: ERROR: stub token failure" >&2
+        exit 1;;
+    esac
+    printf 'v1.stub-installation-token\n'
+    exit 0;;
+  jwt)
+    if [ "$GITHUB_APP_ID" = 999999 ]; then
+      echo "gh-app-token: ERROR: the id does not sign with this key" >&2
+      exit 1
+    fi
+    printf 'eyJhbGciOiJSUzI1NiJ9.e30.sig\n'
+    exit 0;;
+esac
+echo "stub: expected first arg token or jwt, got: $*" >&2
+exit 9`
+
+var (
+	appStubOnce  sync.Once
+	appStubPath  string
+	appStubError error
+)
+
+// appStubBin writes the token-helper stub once per test binary and
+// returns its path (0700, executable as the helper would be).
+func appStubBin(t *testing.T) string {
+	t.Helper()
+	appStubOnce.Do(func() {
+		path := filepath.Join(os.TempDir(), "factory-app-token-stub")
+		if err := os.WriteFile(path, []byte(appTokenStubScript), 0o700); err != nil {
+			appStubError = err
+			return
+		}
+		appStubPath = path
+	})
+	if appStubError != nil {
+		t.Skipf("writing the token stub failed: %v", appStubError)
+	}
+	return appStubPath
+}
+
+var (
+	appPEMOnce  sync.Once
+	appPEMBytes []byte
+	appPEMError error
+)
+
+// appTestPEM generates one real RSA private key PEM for the whole test
+// binary — generating is the slow step in these tests, so a 2048-bit
+// key is minted once and shared (public data, no secrecy needed).
+func appTestPEM(t *testing.T) []byte {
+	t.Helper()
+	appPEMOnce.Do(func() {
+		key, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			appPEMError = err
+			return
+		}
+		appPEMBytes = pem.EncodeToMemory(&pem.Block{
+			Type:  "RSA PRIVATE KEY",
+			Bytes: x509.MarshalPKCS1PrivateKey(key),
+		})
+	})
+	if appPEMError != nil {
+		t.Fatalf("generating the test key failed: %v", appPEMError)
+	}
+	return appPEMBytes
+}
+
+// appStageSetup pins the credential paths (conf, key) into a temp dir,
+// clears the ambient pair and returns an Env whose token helper is the
+// stub. Each call mints its own paths, so tests never share files.
+func appStageSetup(t *testing.T) (e *Env, conf, key string) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("GITHUB_APP_ID", "")
+	t.Setenv("FACTORY_SETUP_NO_PROMPTS", "")
+	dir := t.TempDir()
+	conf = filepath.Join(dir, "conf", "github-app.conf")
+	key = filepath.Join(dir, "keys", "github-app.pem")
+	t.Setenv("GITHUB_APP_CONF", conf)
+	t.Setenv("GITHUB_APP_KEY_FILE", key)
+	return &Env{TokenBin: appStubBin(t)}, conf, key
+}
+
+// pinAppAPI swaps the conversions API root for the duration of the
+// test — the flow's only direct HTTP call.
+func pinAppAPI(t *testing.T, base string) {
+	t.Helper()
+	orig := setupAPIBase
+	setupAPIBase = base
+	t.Cleanup(func() { setupAPIBase = orig })
+}
+
+// pinAppBrowser swaps the opener and reports whether the stage ever
+// opened the manifest page: the hook records each call on flag.
+func pinAppBrowser(t *testing.T) *bool {
+	t.Helper()
+	opened := new(bool)
+	orig := setupOpenBrowser
+	setupOpenBrowser = func(string) error {
+		*opened = true
+		return nil
+	}
+	t.Cleanup(func() { setupOpenBrowser = orig })
+	return opened
+}
+
+// appWriteFile writes a fixture file, creating the parent dir first —
+// the temp homes start empty.
+func appWriteFile(t *testing.T, path string, body []byte, mode os.FileMode) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, body, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// appStageRun drives the stage the way Setup does, with a spinner that
+// prints nothing under go test's non-terminal stderr.
+func appStageRun(e *Env, repo string, opts SetupOptions) (string, setupStep, bool, error) {
+	sp := spinner.Start("setting up the queue")
+	defer sp.Stop()
+	return githubAppSetupStage(e, repo, opts, sp)
+}
+
+// mustContain fails when the haystack lacks the needle.
+func mustContain(t *testing.T, haystack, needle string) {
+	t.Helper()
+	if !strings.Contains(haystack, needle) {
+		t.Fatalf("output is missing %q:\n%s", needle, haystack)
+	}
+}
+
+// mustNotExist fails when a file exists — the read-only shapes must
+// never leave one behind.
+func mustNotExist(t *testing.T, path string, label string) {
+	t.Helper()
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("%s must not exist after a read-only pass, stat says: %v", label, err)
+	}
+}
+
+// TestGitHubAppCheckVerifiedReadOnly pins a resolving pair and runs
+// --check: verified by minting, no step row fix, no prompt, no browser,
+// and — the read-only contract — no conf or key file left behind.
+func TestGitHubAppCheckVerifiedReadOnly(t *testing.T) {
+	e, conf, key := appStageSetup(t)
+	appWriteFile(t, key, appTestPEM(t), 0o600)
+	t.Setenv("GITHUB_APP_ID", "888888") // the stub mints for this id
+	buf := new(bytes.Buffer)
+	pinSetupHooks(t, nil, buf, false)
+	opened := pinAppBrowser(t)
+
+	line, step, stop, err := appStageRun(e, "octo-org/repo", SetupOptions{Check: true})
+	if err != nil {
+		t.Fatalf("check with a resolving pair failed: %v", err)
+	}
+	if stop {
+		t.Fatalf("a verified read-only pass must not stop the setup")
+	}
+	mustContain(t, line, "credentials verified")
+	mustContain(t, line, "octo-org/repo")
+	if step != (setupStep{"github-app", setupVerified, ""}) {
+		t.Fatalf("unexpected step row: %+v", step)
+	}
+	if *opened {
+		t.Fatal("a check pass must never open a browser")
+	}
+	mustNotExist(t, conf, "the conf file")
+	mustNotExist(t, key+".factory-setup-copy", "the key file")
+	if strings.Contains(buf.String(), "github-app: open") {
+		t.Fatalf("a check pass must not prompt:\n%s", buf.String())
+	}
+}
+
+// TestGitHubAppCheckUnresolvedDropsThrough pins a resolving pair whose
+// mint probe fails with an unclassified error: --check keeps today's
+// drop-through — the row renders as unresolved and the pass flows on
+// into the reach fail-fast (stop false here, the stage's verdict only).
+func TestGitHubAppCheckUnresolvedDropsThrough(t *testing.T) {
+	e, conf, key := appStageSetup(t)
+	appWriteFile(t, key, appTestPEM(t), 0o600)
+	t.Setenv("GITHUB_APP_ID", "555555") // the stub fails this id generically
+	buf := new(bytes.Buffer)
+	pinSetupHooks(t, nil, buf, false)
+
+	line, _, stop, err := appStageRun(e, "octo-org/repo", SetupOptions{Check: true})
+	if err != nil {
+		t.Fatalf("unresolved check failed: %v", err)
+	}
+	if stop {
+		t.Fatalf("a broken pair under --check preserves the drop-through and must not stop")
+	}
+	mustContain(t, line, "unresolved — mint probe failed")
+	mustNotExist(t, conf, "the conf file")
+}
+
+// TestGitHubAppCheckMissingIsInstructions runs --check with no
+// credentials anywhere: the manual instructions are the whole shape —
+// the manifest URL, the install URL, the conf line and the re-run
+// advice — and nothing is written or prompting anywhere.
+func TestGitHubAppCheckMissingIsInstructions(t *testing.T) {
+	e, conf, key := appStageSetup(t)
+	buf := new(bytes.Buffer)
+	pinSetupHooks(t, nil, buf, false)
+	opened := pinAppBrowser(t)
+
+	line, step, stop, err := appStageRun(e, "octo-org/repo", SetupOptions{Check: true})
+	if err != nil {
+		t.Fatalf("missing-credential check failed: %v", err)
+	}
+	if !stop {
+		t.Fatalf("a missing pair must stop the pass with the instructions")
+	}
+	for _, want := range []string{
+		"no credentials yet — create the App manually",
+		appManifestURL,
+		appInstallURL(e),
+		"GITHUB_APP_ID=<app id>",
+		"re-run factory setup, which verifies the pair by minting",
+	} {
+		mustContain(t, line, want)
+	}
+	if step != appMissingStep {
+		t.Fatalf("unexpected step row: %+v", step)
+	}
+	if *opened {
+		t.Fatal("a check pass must never open a browser")
+	}
+	mustNotExist(t, conf, "the conf file")
+	mustNotExist(t, key, "the key file")
+}
+
+// TestGitHubAppNonInteractiveInstructions runs the write shape with the
+// scripted-run escape: the missing pair prints the same instructions
+// and stops — a non-interactive pass must never prompt or listen; a
+// half pair (id without key) gets the key-focused variant.
+func TestGitHubAppNonInteractiveInstructions(t *testing.T) {
+	e, conf, key := appStageSetup(t)
+	t.Setenv("FACTORY_SETUP_NO_PROMPTS", "1")
+	buf := new(bytes.Buffer)
+	pinSetupHooks(t, nil, buf, false)
+
+	line, _, stop, err := appStageRun(e, "octo-org/repo", SetupOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !stop {
+		t.Fatal("the non-interactive missing shape must stop")
+	}
+	mustContain(t, line, "no credentials yet — create the App manually")
+	mustContain(t, line, "3. install the App for this repo")
+
+	// Half pair: the id is on record, the key is not — the
+	// instructions focus on the key, never a second App.
+	t.Setenv("GITHUB_APP_ID", "888888")
+	line, _, stop, err = appStageRun(e, "octo-org/repo", SetupOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !stop {
+		t.Fatal("the half pair must stop too")
+	}
+	mustContain(t, line, "the App id is on record but the private key is missing")
+	mustContain(t, line, "install -m 600 /dev/null "+key)
+	mustNotExist(t, conf, "the conf file")
+}
+
+// TestGitHubAppNonInteractiveUninstalledLiteral pins a resolving pair
+// whose mint probe dies with the reach classification, under the
+// scripted-run escape: the action row must preserve the triage literal
+// and stop the pass — a scripted run never waits for an install.
+func TestGitHubAppNonInteractiveUninstalledLiteral(t *testing.T) {
+	e, _, key := appStageSetup(t)
+	t.Setenv("FACTORY_SETUP_NO_PROMPTS", "1")
+	appWriteFile(t, key, appTestPEM(t), 0o600)
+	t.Setenv("GITHUB_APP_ID", "222222")
+	buf := new(bytes.Buffer)
+	pinSetupHooks(t, nil, buf, false)
+
+	line, step, stop, err := appStageRun(e, "octo-org/repo", SetupOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !stop {
+		t.Fatal("the not-installed non-interactive shape must stop")
+	}
+	mustContain(t, line, "the App is not installed on octo-org/repo")
+	mustContain(t, line, appInstallURL(e))
+	mustContain(t, step.fix, "check the installation for this repo, then re-run factory setup")
+}
+
+// TestGitHubAppInteractiveNotInstalledWaitsThenGivesUp pins a
+// resolving pair under the reach classification, interactive: the
+// bounded install-wait loop reads Enters, re-mints, and gives up with
+// the tries count and the install URL — the "install it, then press
+// Enter" shape, never a second app.
+func TestGitHubAppInteractiveNotInstalledWaitsThenGivesUp(t *testing.T) {
+	e, _, key := appStageSetup(t)
+	appWriteFile(t, key, appTestPEM(t), 0o600)
+	t.Setenv("GITHUB_APP_ID", "111111")
+	answers := promptAnswersFile(t, "\n\n\n\n\n\n\n")
+	buf := new(bytes.Buffer)
+	pinSetupHooks(t, answers, buf, true)
+	opened := pinAppBrowser(t)
+
+	line, step, stop, err := appStageRun(e, "octo-org/repo", SetupOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !stop {
+		t.Fatal("giving up on the installation must stop the pass")
+	}
+	mustContain(t, line, fmt.Sprintf("still not installed after %d tries", appVerifyAttempts))
+	mustContain(t, line, appInstallURL(e))
+	if step.fix != "install the App for this repo, then re-run factory setup" {
+		t.Fatalf("unexpected fix: %q", step.fix)
+	}
+	if *opened {
+		t.Fatal("the wait loop must never open a browser — only the manifest flow does")
+	}
+	if strings.Contains(buf.String(), "manifest") {
+		t.Fatalf("the manifest flow must not run when the pair already resolves:\n%s", buf.String())
+	}
+}
+
+// TestGitHubAppManualLegRejectsWrongPairBeforeWrite runs the half-pair
+// dispatcher (key on record, id missing) through the manual leg with a
+// wrong id first: the pair is rejected before any write, the loop
+// continues, the right id lands and the recorded files carry it —
+// 0600 files in 0700 dirs, tightened even over incumbent loose files,
+// and no key material echoed anywhere in the captured prompts.
+func TestGitHubAppManualLegRejectsWrongPairBeforeWrite(t *testing.T) {
+	e, conf, key := appStageSetup(t)
+	if err := os.MkdirAll(filepath.Dir(conf), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(conf, []byte("loose incumbent\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(key), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(key, appTestPEM(t), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Wrong id first: the stub's jwt leg refuses 999999 with this key,
+	// the loop re-prompts both id and path, then the id that signs.
+	answers := promptAnswersFile(t, "999999\n"+key+"\n888888\n"+key+"\n")
+	buf := new(bytes.Buffer)
+	pinSetupHooks(t, answers, buf, true)
+
+	line, step, stop, err := appStageRun(e, "octo-org/repo", SetupOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stop {
+		t.Fatalf("the accepted pair must not stop the pass: %s", line)
+	}
+	mustContain(t, buf.String(), "rejected before any write")
+	mustContain(t, line, "pair recorded")
+	mustContain(t, line, "verified (repo-scoped token minted for octo-org/repo)")
+	if step.state != setupCreated {
+		t.Fatalf("unexpected step state: %+v", step)
+	}
+
+	body, err := os.ReadFile(conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(body) != "GITHUB_APP_ID=888888\n" {
+		t.Fatalf("conf content: %q", body)
+	}
+	keyBody, err := os.ReadFile(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(keyBody, appTestPEM(t)) {
+		t.Fatal("the key file no longer carries the recorded key")
+	}
+	for _, path := range []string{conf, key, filepath.Dir(conf), filepath.Dir(key)} {
+		st, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := os.FileMode(0o600)
+		if info, err := os.Stat(path); err == nil && info.IsDir() {
+			want = 0o700
+		}
+		if got := st.Mode().Perm(); got != want {
+			t.Fatalf("%s mode is %o, want %o", path, got, want)
+		}
+	}
+	if strings.Contains(buf.String(), "PRIVATE KEY") {
+		t.Fatalf("the key material leaked into the prompts:\n%s", buf.String())
+	}
+}
+
+// TestGitHubAppManualLegAbortsOnEmpties runs the half-pair dispatcher
+// with only empty answers (EOF stdin): three empties abort the leg, the
+// pass reports the action row and stops, nothing is written.
+func TestGitHubAppManualLegAbortsOnEmpties(t *testing.T) {
+	e, conf, key := appStageSetup(t)
+	appWriteFile(t, key, appTestPEM(t), 0o600)
+	answers := promptAnswersFile(t, "")
+	buf := new(bytes.Buffer)
+	pinSetupHooks(t, answers, buf, true)
+
+	line, step, stop, err := appStageRun(e, "octo-org/repo", SetupOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !stop {
+		t.Fatal("an aborted leg must stop the pass")
+	}
+	mustContain(t, line, "no App id given after three empty prompts")
+	if step.state != setupActionRequired {
+		t.Fatalf("unexpected step state: %+v", step)
+	}
+	mustNotExist(t, conf, "the conf file")
+}
+
+// appConversionCase is the conversions stand-in's scripted response.
+type appConversionCase struct {
+	status int
+	body   string
+}
+
+// startConversions serves the conversions endpoint from base and hands
+// each received request to the test on a channel.
+func startConversions(t *testing.T, resp appConversionCase) (base string, got chan *http.Request) {
+	t.Helper()
+	got = make(chan *http.Request, 4)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case got <- r:
+		default: // never block the flow on a slow test reader
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(resp.status)
+		_, _ = w.Write([]byte(resp.body))
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL, got
+}
+
+// waitRequest drains a request channel with a short timeout.
+func waitRequest(t *testing.T, got chan *http.Request) *http.Request {
+	t.Helper()
+	select {
+	case r := <-got:
+		return r
+	case <-time.After(5 * time.Second):
+		t.Fatal("the conversions call never arrived")
+		return nil
+	}
+}
+
+// TestGitHubAppManifestFlowPasteCode runs the fresh-credentials
+// dispatcher interactively with the code pre-pasted on stdin: the flow
+// converts it in exactly one unauthenticated POST (raw PEM, numeric id
+// on the wire), sanity-parses the key, records conf + PEM 0600 and
+// verifies by minting — the whole browser-free happy path the paste
+// fallback exists for.
+func TestGitHubAppManifestFlowPasteCode(t *testing.T) {
+	e, conf, key := appStageSetup(t)
+	opened := pinAppBrowser(t)
+	body, err := json.Marshal(map[string]any{"id": 123456, "pem": string(appTestPEM(t))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, got := startConversions(t, appConversionCase{status: http.StatusCreated, body: string(body)})
+	pinAppAPI(t, base)
+	answers := promptAnswersFile(t, "reg-code-123\n")
+	buf := new(bytes.Buffer)
+	pinSetupHooks(t, answers, buf, true)
+
+	line, step, stop, err := appStageRun(e, "octo-org/repo", SetupOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stop || err != nil {
+		t.Fatalf("the paste fallback must complete the pair: %v / %s", err, line)
+	}
+	r := waitRequest(t, got)
+	if r.Method != http.MethodPost {
+		t.Fatalf("conversions method: %s", r.Method)
+	}
+	if r.URL.Path != "/app-manifests/reg-code-123/conversions" {
+		t.Fatalf("conversions path: %s", r.URL.Path)
+	}
+	if r.Header.Get("Authorization") != "" {
+		t.Fatal("the conversions POST must be unauthenticated")
+	}
+	if len(got) != 0 {
+		t.Fatalf("exactly one conversion is allowed, %d more arrived", len(got)+1)
+	}
+	mustContain(t, line, "pair recorded")
+	mustContain(t, line, "verified (repo-scoped token minted for octo-org/repo)")
+	if step.state != setupCreated {
+		t.Fatalf("unexpected step state: %+v", step)
+	}
+	confBody, err := os.ReadFile(conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(confBody) != "GITHUB_APP_ID=123456\n" {
+		t.Fatalf("conf content: %q", confBody)
+	}
+	if st, err := os.Stat(key); err == nil && st.Mode().Perm() != 0o600 {
+		t.Fatalf("key mode is %o", st.Mode().Perm())
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	if !*opened {
+		t.Fatal("the manifest flow opens the page even when a paste wins")
+	}
+}
+
+// TestGitHubAppManifestFlowListenerCallback runs the full listener leg:
+// the test plays the browser — it fetches the auto-submit page, checks
+// the form (target carries ?state=, the manifest is the hidden field
+// with the inactive webhook and the four permissions), then hits the
+// callback with a matching nonce — and the flow converts the callback
+// code (base64 PEM, string id on the wire) into a verified pair.
+func TestGitHubAppManifestFlowListenerCallback(t *testing.T) {
+	e, conf, _ := appStageSetup(t)
+
+	type stageResult struct {
+		line string
+		step setupStep
+		stop bool
+		err  error
+	}
+	resCh := make(chan stageResult, 1)
+	browserCh := make(chan string, 1)
+	origBrowser := setupOpenBrowser
+	setupOpenBrowser = func(page string) error {
+		select {
+		case browserCh <- page:
+		default:
+		}
+		return nil
+	}
+	t.Cleanup(func() { setupOpenBrowser = origBrowser })
+
+	pem64 := base64.StdEncoding.EncodeToString(appTestPEM(t))
+	respBody, err := json.Marshal(map[string]any{"id": "123456", "pem": pem64})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, got := startConversions(t, appConversionCase{status: http.StatusCreated, body: string(respBody)})
+	pinAppAPI(t, base)
+	// Empty stdin: the paste goroutine reads EOF, the browser leg wins.
+	answers := promptAnswersFile(t, "")
+	pinSetupHooks(t, answers, new(bytes.Buffer), true)
+
+	go func() {
+		line, step, stop, err := appStageRun(e, "octo-org/repo", SetupOptions{})
+		resCh <- stageResult{line, step, stop, err}
+	}()
+
+	var root string
+	select {
+	case root = <-browserCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stage never opened the manifest page")
+	}
+
+	get := func(u string) string {
+		resp, err := http.Get(u)
+		if err != nil {
+			t.Fatalf("GET %s: %v", u, err)
+		}
+		defer resp.Body.Close()
+		b := new(bytes.Buffer)
+		if _, err := b.ReadFrom(resp.Body); err != nil {
+			t.Fatal(err)
+		}
+		return b.String()
+	}
+
+	page := get(root)
+	forms := regexp.MustCompile(`action="([^"]+)"`).FindStringSubmatch(page)
+	if forms == nil {
+		t.Fatalf("the root page carries no auto-submit form:\n%s", page)
+	}
+	target := html.UnescapeString(forms[1])
+	u, err := url.Parse(target)
+	if err != nil {
+		t.Fatalf("the form target does not parse: %v", err)
+	}
+	if u.Scheme+"://"+u.Host+u.Path != appManifestURL {
+		t.Fatalf("form target %q is not the manifest URL with a state", target)
+	}
+	state := u.Query().Get("state")
+	if state == "" {
+		t.Fatal("the form target carries no state")
+	}
+	fields := regexp.MustCompile(`name="manifest" value="([^"]+)"`).FindStringSubmatch(page)
+	if fields == nil {
+		t.Fatalf("the form carries no manifest field:\n%s", page)
+	}
+	var manifest struct {
+		Name        string `json:"name"`
+		Public      bool   `json:"public"`
+		RedirectURL string `json:"redirect_url"`
+		Hook        struct {
+			Active bool `json:"active"`
+		} `json:"hook_attributes"`
+		Perms map[string]string `json:"default_permissions"`
+	}
+	if err := json.Unmarshal([]byte(html.UnescapeString(fields[1])), &manifest); err != nil {
+		t.Fatalf("the manifest does not decode: %v", err)
+	}
+	if manifest.Name != strings.TrimSuffix(defaultBotUser, "[bot]") {
+		t.Fatalf("manifest name: %q", manifest.Name)
+	}
+	if manifest.Public {
+		t.Fatal("the manifest must register a private app")
+	}
+	if manifest.Hook.Active {
+		t.Fatal("the manifest webhook must be inactive")
+	}
+	if !strings.HasSuffix(manifest.RedirectURL, "/app-manifest") {
+		t.Fatalf("redirect_url: %q", manifest.RedirectURL)
+	}
+	for perm, mode := range map[string]string{
+		"contents": "write", "pull_requests": "write", "checks": "read", "commit_statuses": "read",
+	} {
+		if manifest.Perms[perm] != mode {
+			t.Fatalf("permission %s: %q, want %q", perm, manifest.Perms[perm], mode)
+		}
+	}
+
+	get(manifest.RedirectURL + "?code=cb-code-9&state=" + url.QueryEscape(state))
+
+	r := waitRequest(t, got)
+	if r.URL.Path != "/app-manifests/cb-code-9/conversions" {
+		t.Fatalf("conversions path: %s", r.URL.Path)
+	}
+	res := <-resCh
+	if res.err != nil {
+		t.Fatalf("the callback flow failed: %v", res.err)
+	}
+	if res.stop {
+		t.Fatalf("the callback flow must complete the pair: %s", res.line)
+	}
+	mustContain(t, res.line, "verified (repo-scoped token minted for octo-org/repo)")
+	confBody, err := os.ReadFile(conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(confBody) != "GITHUB_APP_ID=123456\n" {
+		t.Fatalf("conf content: %q", confBody)
+	}
+}
+
+// TestGitHubAppManifestFlowConversionsNon201IsLoud replaces the
+// conversions stand-in's 201 with a 422: the failure is loud (status
+// and body snippet in the prompts), nothing is recorded, the manual
+// leg takes over and aborts on the empty stdin, and the pass stops
+// with the action row.
+func TestGitHubAppManifestFlowConversionsNon201IsLoud(t *testing.T) {
+	e, conf, _ := appStageSetup(t)
+	base, got := startConversions(t, appConversionCase{
+		status: http.StatusUnprocessableEntity,
+		body:   `{"message":"Invalid code"}`,
+	})
+	pinAppAPI(t, base)
+	answers := promptAnswersFile(t, "bad-code\n\n\n")
+	buf := new(bytes.Buffer)
+	pinSetupHooks(t, answers, buf, true)
+
+	line, step, stop, err := appStageRun(e, "octo-org/repo", SetupOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := waitRequest(t, got)
+	if r.URL.Path != "/app-manifests/bad-code/conversions" {
+		t.Fatalf("conversions path: %s", r.URL.Path)
+	}
+	if len(got) != 0 {
+		t.Fatalf("exactly one conversion is allowed, %d more arrived", len(got)+1)
+	}
+	if !stop {
+		t.Fatal("a refused conversion must stop the pass")
+	}
+	mustContain(t, buf.String(), "conversions returned 422")
+	mustContain(t, buf.String(), "Invalid code")
+	mustContain(t, line, "no pair recorded")
+	if step.fix != "create the App and record the pair by hand, then re-run factory setup" {
+		t.Fatalf("unexpected fix: %q", step.fix)
+	}
+	mustNotExist(t, conf, "the conf file")
+}
+
+// TestGitHubAppManifestFlowStateMismatchPaste pastes a full callback
+// URL whose state cannot be this run's nonce: the flow refuses it
+// before any conversion — no POST happens, the manual leg aborts, the
+// pass stops.
+func TestGitHubAppManifestFlowStateMismatchPaste(t *testing.T) {
+	e, conf, _ := appStageSetup(t)
+	base, got := startConversions(t, appConversionCase{status: http.StatusCreated, body: "{}"})
+	pinAppAPI(t, base)
+	answers := promptAnswersFile(t,
+		"http://127.0.0.1:1/app-manifest?code=stolen-code&state=deadbeef\n\n\n")
+	buf := new(bytes.Buffer)
+	pinSetupHooks(t, answers, buf, true)
+
+	_, _, stop, err := appStageRun(e, "octo-org/repo", SetupOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !stop {
+		t.Fatal("a state mismatch must stop the pass")
+	}
+	mustContain(t, buf.String(), "the pasted callback's state does not match this run's registration")
+	if len(got) != 0 {
+		t.Fatal("a refused callback must never reach the conversions endpoint")
+	}
+	mustNotExist(t, conf, "the conf file")
+}
+
+// TestAppCallbackParts covers the paste parser: a callback URL yields
+// code and state, a bare code yields itself with no state, an empty
+// line is not ok.
+func TestAppCallbackParts(t *testing.T) {
+	code, state, ok := appCallbackParts(" http://127.0.0.1:1/app-manifest?code=c1&state=s1 ")
+	if !ok || code != "c1" || state != "s1" {
+		t.Fatalf("URL paste: %q %q %v", code, state, ok)
+	}
+	code, state, ok = appCallbackParts("c2")
+	if !ok || code != "c2" || state != "" {
+		t.Fatalf("bare code: %q %q %v", code, state, ok)
+	}
+	if _, _, ok = appCallbackParts(""); ok {
+		t.Fatal("an empty paste must not count")
+	}
+}
+
+// TestAppPEMFromWire covers the two wire shapes: base64 wrapping
+// decodes to the PEM, a raw body stays as is — both land as the same
+// bytes.
+func TestAppPEMFromWire(t *testing.T) {
+	raw := "-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----\n"
+	if got := appPEMFromWire(base64.StdEncoding.EncodeToString([]byte(raw))); string(got) != raw {
+		t.Fatalf("base64 wire: %q", got)
+	}
+	if got := appPEMFromWire(raw); string(got) != raw {
+		t.Fatalf("raw wire: %q", got)
+	}
+}
+
+// TestGitHubAppPairValidationShapes checks the offline half of the
+// pair validation directly: a garbage PEM is refused before any child
+// process, a real one passes the sanity gate, and the wrong-pair id is
+// refused by the stub's jwt leg through the same path the manual leg
+// uses.
+func TestGitHubAppPairValidationShapes(t *testing.T) {
+	if err := appKeySanity([]byte("not a pem")); err == nil {
+		t.Fatal("garbage must not parse")
+	}
+	if err := appKeySanity(appTestPEM(t)); err != nil {
+		t.Fatalf("a sound key must pass sanity: %v", err)
+	}
+	// The wrong-pair id is refused by the stub's jwt leg through the
+	// same path the manual leg uses.
+	if err := appValidatePair("999999", appTestPEM(t), appStubBin(t)); err == nil {
+		t.Fatal("the wrong pair must not validate")
+	}
+}
+
+// TestAppNonceShapes checks the state nonce: hex, 32 chars, unique
+// across draws — the shape the callback comparison relies on.
+func TestAppNonceShapes(t *testing.T) {
+	a, err := appNonce()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := appNonce()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(a) != 32 || len(b) != 32 {
+		t.Fatalf("nonce length: %d %d", len(a), len(b))
+	}
+	for _, n := range []byte(a + b) {
+		if !strings.ContainsRune("0123456789abcdef", rune(n)) {
+			t.Fatalf("nonce is not hex: %s", a+b)
+		}
+	}
+	if subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1 {
+		t.Fatal("two draws must differ")
+	}
+}
