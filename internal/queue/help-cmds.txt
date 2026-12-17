@@ -53,6 +53,18 @@
 # (GITHUB_APP_KEY_FILE, else /run/openhands-github-app.pem, else
 # ~/.config/openhands/github-app.pem) with mode 600. The key file is
 # only stat'd; its bytes are never read, created, copied, or printed.
+# The first stage of the pass itself is the GitHub App credentials
+# stage (#880), and it can stop the pass early: with a resolving pair
+# (App id + private key on record) it verifies the pair by minting a
+# repo-scoped token — idempotent, never a second App, never a prompt;
+# with nothing on record a scripted run (FACTORY_SETUP_NO_PROMPTS)
+# prints the create-App instructions and stops with exit 2, a --check
+# pass reports the missing pair read-only (no prompt, no listener, no
+# browser, no file writes), and an interactive run registers the App
+# through the browser manifest form (one unauthenticated conversions
+# call per code, the App id and PEM written without ever echoing
+# either) with a hand-recording fallback leg that answers the pair
+# prompts again (a wrong pair is rejected before any write).
 # After the steps, a report-only push check (#742) queries the GitHub
 # API for the repo's default branch and reports whether the two
 # label-state files are already pushed there: a miss is one "written
