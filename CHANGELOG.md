@@ -7,7 +7,85 @@ entry block exactly as it appears below, and `make changelog`
 Sections are `## YYYY-MM-DD` (local commit date), newest first; entries
 reference the committing hash, newest commit first within a section.
 
+## 2026-12-17
+
+- `d9c6704` — cache the queue's GitHub App installation token (#881): the
+  drainer mints one token per process instead of one per gh call — a
+  mutex-guarded lazy cache on `internal/queue` `Env` with a ~55-min TTL refresh
+  (covering `--watch` renders), feeding every gh spawn a child env stripped of
+  ambient token vars and set only to the minted GH_TOKEN. The mint (and its
+  trace entry) is visible once in `factory list --verbose`, the token never
+  reaches stdout, stderr, trace, or logs, and a failed or empty mint aborts the
+  gh call it serves. A gh-level 401-class rejection forces one re-mint and a
+  single retry; other gh failures do not. A helper-refused mint is a
+  `ghMintError`: setup's reach probe falls through to the #779 preflight
+  classification and the label step degrades to a report-only could-not-verify
+  row (#746) instead of aborting the pass.
+
+- `c6d1108` — `factory setup` gains the GitHub App credentials stage: a recorded
+  pair is verified by minting a repo-scoped token, a scripted or `--check` pass
+  with nothing on record prints the create-App instructions and stops with exit
+  2, an interactive pass registers the App through the browser, and a pair that
+  fails to mint surfaces the conf/key fix row (#880).
+
+- `c6d1108` (follow-up) — the App stage verifies mint-first: an App id on record
+  hands the pair to the token helper even when the local key-file readability
+  check fails, so a minting helper completes the pass (#746: key findings are
+  report rows) and only a helper that cannot sign stops it with the conf/key fix
+  row (#880).
+
 ## 2026-12-16
+
+- `d6b7f41` — the GitHub App stage's no-prompt shapes (--check, agents, CI)
+  arbitrate a resolvable pair by minting instead of stopping with the
+  missing-pair instructions: a present but unreadable key path joins the same
+  helper arbitration and the pass reaches its final preflight, an absent path
+  keeps the missing shape, and failure rows stop only for a pair on record;
+  appManifestFlow's goroutine reads a captured local instead of the setupStdin
+  global (#883).
+
+- `afc0eab` — the README's `## Demo` blurb now scopes the demo gif: the
+  recording is shot after an install and covers the `factory setup` legs, not
+  the `curl | sh` install path (#878).
+
+- `af9319c` — the main README embeds the rendered e2e demo gif in a new
+  `## Demo` section under the intro (`![demo](test/e2e/demo.gif)`), with a
+  three-scene summary and pointers to `test/e2e/demo.tape` and the
+  scene-by-scene breakdown in `test/e2e/README.md` (#877).
+
+- `126f305` — under WSL2, install.sh chains into setup-wsl2.sh instead of
+  printing guided next steps: after the binary install it provisions git,
+  ensures a factory checkout under `FACTORY_DIR` and re-enters the repo's
+  `setup-wsl2.sh` with the terminal as stdin (the `curl | sh` pipe is never
+  read, seam: `FACTORY_WSL_TTY`); an unreachable step — no terminal, no
+  sudo/apt-get, a failed clone — hands its exact command back, and outside WSL2
+  the guided route is unchanged.
+
+- `6af1849` — provider-scoped sandbox fence for docker sessions (#860):
+  `QUEUE_PROVIDER` picks exactly one API host for the fence (`api.anthropic.com`
+  / `api.openai.com`; ollama adds none — its local gateway is reached via
+  `NO_PROXY`, not the allow-list) and exactly one key env var carved name-only
+  into the container, with unknown providers and missing keys failing closed;
+  `factory config` and `SandboxCheck` render the provider host row with a
+  `+ provider` source suffix, and an unset provider keeps the pre-#860 behavior
+  untouched.
+
+- `25dd61c` — add ollama to `factory setup`'s provider vocabulary (#859):
+  prompts and `--provider` accept it, the suggested model is
+  `ollama/glm-5.3-flash:cloud`, unknown-provider errors render from the slice,
+  and ollama is the one key-optional provider — no stored key and no env var
+  resolves clean for non-`:cloud` models (the local-server setup, an absent-key
+  row with no fix owed) while a `:cloud` model keeps the missing-key error.
+
+- `949525f` — extend `factory setup` with the provider stage (#858): prompts for
+  provider (anthropic|openai) and model (per-provider defaults, free-form),
+  persisted to `factory.toml` as `provider` / `model` knobs; the API key is
+  typed masked and reaches only the home key store — never the toml, reports,
+  logs, or command line (no key flag on purpose). Non-TTY runs prompt nothing
+  and seed the key from the provider's standard env var (shape-gated, never
+  clobbering a stored key); provider set without a key stays an action-required
+  row, `--check` stays read-only, re-runs show `configured`/`absent` rather than
+  the key, and `FACTORY_SETUP_NO_PROMPTS` is the scripted-escape knob.
 
 - `3b937cc` — drainer-managed `agent-blocked` holds: `factory list` appends a
   computed hold to ready/blocked rows whose body cites `Blocked by #N`
@@ -22,6 +100,14 @@ reference the committing hash, newest commit first within a section.
   exit-0 no-op (#862).
 
 ## 2026-12-15
+
+- `643129e` — fix the label-state workflow env mapping so `issues` events
+  resolve `LS_NUMBER` (`github.event.issue.number` with a `pull_request.number`
+  fallback): the bare `github.event.number` only exists on pull_request
+  payloads, so every issues-trigger run died on the script's required-number
+  guard before any write (41/41 failed workflow runs, zero enforcement on issues
+  since the machine landed). The setup template ships the same fix and the shell
+  case now pins both copies' byte parity.
 
 - `8db80b6` — split the 10 105-line `test/shell/run.sh` monolith into a 1
   165-line runner plus 44 `test/shell/cases/*.sh` files generated by
