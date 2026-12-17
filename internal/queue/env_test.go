@@ -115,7 +115,10 @@ func TestFromEnvReviewStateFileNoHome(t *testing.T) {
 	t.Setenv("QUEUE_REVIEW_STATE_FILE", "")
 	if had {
 		os.Unsetenv("HOME")
-		defer t.Setenv("HOME", home)
+		// t.Setenv would UNSET HOME on cleanup: it snapshots at call
+		// time, HOME is already gone here, so the restore must be
+		// explicit or every later test runs without HOME (#883).
+		t.Cleanup(func() { os.Setenv("HOME", home) })
 	}
 	e := FromEnv()
 	want := filepath.Join(".local", "share", "factory", "queue", "mlhamel--factory", "review-state.json")
@@ -488,7 +491,8 @@ func TestEnsureOpenCodeDirsNoHome(t *testing.T) {
 	home := os.Getenv("HOME")
 	if home != "" {
 		os.Unsetenv("HOME")
-		defer t.Setenv("HOME", home)
+		// Same snapshot trap: a deferred t.Setenv would unset HOME.
+		t.Cleanup(func() { os.Setenv("HOME", home) })
 	}
 
 	if err := ensureOpenCodeDirs(nil); err != nil {
