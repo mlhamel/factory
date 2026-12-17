@@ -928,7 +928,13 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 
 	prURL, err := ghFatal(e, "pr", "list", "--repo", repo, "--state", "open",
 		"--limit", "20", "--json", "body,url",
-		"--jq", fmt.Sprintf(`.[] | select((.body // "") | contains("Closes #%s")) | .url`, t.n))
+		// #884: accept every close-keyword alias GitHub's own scanner
+		// honors (closes/fixes/resolves, case-insensitive, \b-anchored
+		// both ends — the reClosingRef inventory in closeref.go:21), not
+		// just the literal "Closes #N"; a mention like "see #N" still
+		// selects nothing. The \\b pair in this raw string is the jq
+		// string escape that decodes into the regex word boundary.
+		"--jq", fmt.Sprintf(`.[] | select((.body // "") | test("\\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?) #%s\\b"; "i")) | .url`, t.n))
 	if err != nil {
 		return false, err
 	}

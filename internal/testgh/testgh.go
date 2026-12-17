@@ -206,6 +206,15 @@ if [ "$1" = "pr" ]; then
   done
   case "${fields:-}" in
     body,url)
+      # #884: the drain's post-run body,url lookup can be exercised
+      # through its real --jq program: GH_STUB_QUEUE_PR_BODYROWS carries
+      # newline-separated {"body":…,"url":…} objects and -s rebuilds the
+      # array shape of a gh pr list emit. Opt-in — unset keeps the
+      # GH_STUB_PR_URL shortcut carrying every existing fixture.
+      if [ -n "${GH_STUB_QUEUE_PR_BODYROWS:-}" ] && [ -n "$prog" ]; then
+        printf '%s\n' "$GH_STUB_QUEUE_PR_BODYROWS" | jq -rs "$prog" 2>/dev/null || printf '0\n'
+        exit 0
+      fi
       printf '%s\n' "${GH_STUB_PR_URL:-}"
       exit 0
       ;;
