@@ -66,7 +66,9 @@ func TestGhVersionProbeLeavesNoGhStateInTestCwd(t *testing.T) {
 	home, had := os.LookupEnv("HOME")
 	if had {
 		os.Unsetenv("HOME")
-		defer t.Setenv("HOME", home)
+		// A deferred t.Setenv would unset HOME on cleanup: it
+		// snapshots at call time, when HOME is already gone.
+		t.Cleanup(func() { os.Setenv("HOME", home) })
 	}
 	t.Setenv("XDG_STATE_HOME", "")
 	t.Chdir(t.TempDir())

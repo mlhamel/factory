@@ -499,6 +499,11 @@ func TestRunSetupNoInstallRunsExit0(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("GITHUB_APP_KEY_FILE", keyPath)
+	// #883: same hermeticity as the key — appCredentialsResolve reads
+	// the App id from the ambient env before any conf fallback, so pin
+	// it or the pass only reads clean where the invoking shell leaks
+	// one in (CI runners: "the App id is not on record", exit 2).
+	t.Setenv("GITHUB_APP_ID", "999999")
 	repoDir := t.TempDir()
 	e := &queue.Env{Repo: "x/y", RepoDir: repoDir, TokenBin: tokenPath}
 	out, errMsg, code := Run([]string{"setup", "--no-install"}, "factory", e)
@@ -592,6 +597,11 @@ func TestRunSetupCheckFreshRepoExits2WithReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("GITHUB_APP_KEY_FILE", keyPath)
+	// #883: same hermeticity as the key — appCredentialsResolve reads
+	// the App id from the ambient env before any conf fallback, so pin
+	// it or the pass only reads clean where the invoking shell leaks
+	// one in (CI runners: "the App id is not on record", exit 2).
+	t.Setenv("GITHUB_APP_ID", "999999")
 	e := &queue.Env{
 		Repo:     "x/y",
 		RepoDir:  t.TempDir(),

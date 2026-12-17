@@ -114,6 +114,12 @@ func setupEnv(t *testing.T, repo string) (*Env, string, string, string, string) 
 		t.Fatal(err)
 	}
 	t.Setenv("GITHUB_APP_KEY_FILE", key)
+	// #883: appCredentialsResolve reads the App id from the ambient env
+	// before the conf fallback, and nothing here seeds the conf — pin
+	// the id or the fixture only stays hermetic where the invoking
+	// shell leaks one in: the mint probe passed but every report read
+	// "the App id is not on record" on a clean CI runner.
+	t.Setenv("GITHUB_APP_ID", "999999")
 	listFile := filepath.Join(t.TempDir(), "labels.json")
 	t.Setenv("GH_LABEL_LIST_FILE", listFile)
 	logFile := filepath.Join(t.TempDir(), "labels-created.log")
