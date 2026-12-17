@@ -798,6 +798,72 @@ func TestRunNoPR(t *testing.T) {
 	}
 }
 
+func TestRunPRClosingAlias(t *testing.T) {
+	// #884: the post-run lookup must honor GitHub's close-keyword
+	// aliases — case-insensitive close/fix/resolve forms — not just the
+	// literal "Closes #N" (PR #883 led with "Resolves #880" and the
+	// literal match wrongly parked the issue needs-human). Both rows are
+	// alias bodies (the second with trailing punctuation); the done line
+	// names the first row's URL, so the drain picked the first matching
+	// row rather than passing rows through. Mention-only discrimination
+	// lives in TestRunPRMentionOnly below.
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, "")
+	t.Setenv("GH_STUB_QUEUE_PR_BODYROWS", `{"body":"Fixes #42","url":"https://github.com/mlhamel/factory/pull/9"}
+{"body":"Resolves #42.","url":"`+drainPRURL+`"}`)
+	e := drainEnv(t, pathDir)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !containsWholeLine(out, "queue: issue #42 done: https://github.com/mlhamel/factory/pull/9") {
+		t.Fatalf("want the alias-PR done line, got:\n%s", out)
+	}
+	if strings.Contains(out, "the agent session finished but no open PR") {
+		t.Fatalf("did not want the needs-human block, got:\n%s", out)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ghLog, "issue comment 42") {
+		t.Fatalf("want issue #42 marked done, gh log:\n%s", ghLog)
+	}
+	// The done path comments but never relabels — blockIssue's
+	// RelabelIssue would show as an --add-label needs-human edit; the
+	// plain "issue edit 42" rows here are the body-file flows.
+	if strings.Contains(ghLog, "--add-label needs-human") {
+		t.Fatalf("did not want a needs-human relabel, gh log:\n%s", ghLog)
+	}
+}
+
+func TestRunPRMentionOnly(t *testing.T) {
+	// #884's guard: a body that merely mentions the issue number — "see
+	// #42" — carries no close keyword, so the widened selector must
+	// still select nothing and the no-PR block flow stays intact.
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, "")
+	t.Setenv("GH_STUB_QUEUE_PR_BODYROWS", `{"body":"see #42 for context","url":"`+drainPRURL+`"}`)
+	e := drainEnv(t, pathDir)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !containsFragment(out, "queue: issue #42: the agent session finished but no open PR with Closes #42 was found") {
+		t.Fatalf("want the no-PR-line fragment, got:\n%s", out)
+	}
+	if strings.Contains(out, "queue: issue #42 done") {
+		t.Fatalf("did not want a done line, got:\n%s", out)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ghLog, "issue edit 42") {
+		t.Fatalf("want issue #42 blocked, gh log:\n%s", ghLog)
+	}
+}
+
 func TestRunSalvageOnFail(t *testing.T) {
 	pathDir, data := drainSetup(t)
 	stubTail(t, pathDir)

@@ -236,6 +236,38 @@ func TestBuildPromptPRBodyPatch(t *testing.T) {
 	}
 }
 
+func TestBuildPromptClosesBelt(t *testing.T) {
+	env := &Env{Labels: defaultLabels}
+	got := buildPrompt(env, "acme/widgets", "7", "the issue body", "20260102-031204")
+	for _, phrase := range []string{
+		// The #884 belt: right after gh pr create the session re-views
+		// the fresh body and requires the verbatim closing line, because
+		// the drainer's post-run delivery check keys on the PR body.
+		"Belt right after gh pr create",
+		"the body carries Closes #7 verbatim, verified from the live PR",
+		"The drainer's post-run delivery check keys on the PR body",
+		"gh-app-token gh pr view <n> --repo acme/widgets --json body -q .body",
+		"stripping the one jq terminator byte (head -c -1)",
+		"require the exact Closes #7 line (grep -F) in it",
+		// A missing line is patched through the REST PATCH bullet, never
+		// gh pr edit, and the round-trip is re-verified first.
+		"patch it in at once via the REST PATCH discipline of the next bullet — never gh pr edit",
+		"re-verify the round-trip before posting the PR URL on the issue (#884)",
+		"GitHub's own closing-reference evaluation needs the same line at merge time",
+	} {
+		if !strings.Contains(got, phrase) {
+			t.Errorf("prompt missing %q", phrase)
+		}
+	}
+	// The belt points at "the next bullet" — it must sit before the
+	// REST PATCH editing bullet in the rendered prompt.
+	belt := strings.Index(got, "Belt right after gh pr create")
+	patch := strings.Index(got, "Editing a pull request's body after creation")
+	if belt < 0 || patch < 0 || belt > patch {
+		t.Errorf("belt bullet out of order relative to the REST PATCH bullet (belt: %d, patch: %d)", belt, patch)
+	}
+}
+
 func TestBuildPromptReflection(t *testing.T) {
 	env := &Env{Labels: Labels{Ready: "r-ready", Working: "q-working", Done: "q-done", NeedsHuman: "q-human", Triage: "zz-triage"}}
 	got := buildPrompt(env, "acme/widgets", "7", "the issue body", "20260102-150000")
