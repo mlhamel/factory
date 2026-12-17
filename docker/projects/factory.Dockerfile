@@ -49,6 +49,8 @@ RUN set -eu \
     && go version | grep -q "go${go_expected}" \
     && go version
 
+RUN chown -R agent:agent /home/agent
+
 # DL3066: the runner launches with --user <host-uid>:<gid>; resolvability
 # of that numeric id is what matters, the named agent account only anchors
 # the interactive-shell identity.

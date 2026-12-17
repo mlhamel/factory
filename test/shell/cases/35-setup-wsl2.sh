@@ -544,6 +544,10 @@ run_case "sync-queue-skips" case_sync_queue_skips
 run_case "sync-queue-unit-aligned" case_sync_queue_unit_aligned
 run_case "sync-queue-heals-borked" case_sync_queue_heals_borked
 run_case "sync-queue-heals-borked-respond" case_sync_queue_heals_borked_respond
+run_case "sync-queue-timer-interval-default-heals" case_sync_queue_timer_interval_default_heals
+run_case "sync-queue-timer-interval-env-heals" case_sync_queue_timer_interval_env_heals
+run_case "sync-queue-timer-interval-env-aligned" case_sync_queue_timer_interval_env_aligned
+run_case "sync-queue-timer-interval-invalid-env-falls-back" case_sync_queue_timer_interval_invalid_env_falls_back
 run_case "sync-queue-rollup-down" case_sync_queue_rollup_down
 run_case "sync-queue-rollup-diverged" case_sync_queue_rollup_diverged
 run_case "sync-queue-rollup-absent" case_sync_queue_rollup_absent
