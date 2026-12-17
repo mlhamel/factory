@@ -279,6 +279,37 @@ func TestSandboxCheckImagePull(t *testing.T) {
 			"      fix: publish the image or fix the image key (QUEUE_DOCKER_IMAGE / factory.toml image, #722) — the #646 preflight refuses to claim while the session image is missing",
 		)
 	})
+	t.Run("a configured ref drops the local base check", func(t *testing.T) {
+		e := sandboxEnv(t)
+		script := sandboxStageScript(t, e, "9.9.9")
+		t.Setenv("QUEUE_SANDBOX", "docker")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", script)
+		e.DockerImage = "ghcr.io/mlhamel/second-velocity-session:1.0.0"
+		// rig the stub for the base tag's absence: had the check still
+		// run, this pin-absent base image would be inspected, pulled and
+		// added to the report — proving the drop-out with a negative
+		t.Setenv("STUB_SANDBOX_NO_IMAGE", "factory-queue-base:9.9.9")
+		t.Setenv("STUB_SANDBOX_LOG", filepath.Join(e.RepoDir, "sandbox-docker.log"))
+
+		report, err := SandboxCheck(e, false)
+		if err != nil {
+			t.Fatalf("a configured ref must not gate on the local base tag, got: %v\n%s", err, report)
+		}
+		sandboxWant(t, report,
+			"ok:   session image ghcr.io/mlhamel/second-velocity-session:1.0.0 present",
+		)
+		if strings.Contains(report, "base image") {
+			t.Errorf("the local base tag must drop out of the checks entirely:\n%s", report)
+		}
+		stubbed, err := os.ReadFile(filepath.Join(e.RepoDir, "sandbox-docker.log"))
+		if err != nil {
+			t.Fatalf("the docker stub must have served the inspect: %v", err)
+		}
+		log := string(stubbed)
+		if strings.Contains(log, "factory-queue-base:9.9.9") {
+			t.Errorf("the base tag must never be inspected or pulled for a configured ref:\n%s", log)
+		}
+	})
 	t.Run("present images never trigger a pull", func(t *testing.T) {
 		e := sandboxEnv(t)
 		script := sandboxStageScript(t, e, "9.9.9")
@@ -576,8 +607,14 @@ func TestSandboxCheckImageKnobFold(t *testing.T) {
 		}
 		sandboxWant(t, report,
 			"ok:   session image registry.example/file-pinned:7.7 present",
-			"ok:   base image factory-queue-base:9.9.9 present",
 		)
+		// a configured ref is self-contained — its parent was baked in
+		// at publish time — so the local base tag drops out of the
+		// checks entirely (see "a configured ref drops the local base
+		// check" in TestSandboxCheckImagePull)
+		if strings.Contains(report, "base image") {
+			t.Errorf("the configured ref must drop the local base check:\n%s", report)
+		}
 	})
 	t.Run("process env ranks above the file pin", func(t *testing.T) {
 		e := sandboxEnv(t)
