@@ -23,7 +23,9 @@
 # published layer (ghcr.io/mlhamel/factory-session) builds against the
 # published parent.
 ARG BASE_IMAGE=factory-queue-base
-ARG BASE_IMAGE_TAG
+# The default tag is a lint placeholder (buildx InvalidDefaultArgInFrom):
+# both real callers pass BASE_IMAGE_TAG as a build-arg, so it never builds.
+ARG BASE_IMAGE_TAG=latest
 FROM ${BASE_IMAGE}:${BASE_IMAGE_TAG}
 
 # the toolchain RUN pipes `go version` into grep; pipefail makes a silent
