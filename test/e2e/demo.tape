@@ -3,10 +3,11 @@
 # One tape, three scenes, same legs the harness asserts on, replayed
 # against a fully local stand-in stack:
 #   - scene 1: the GitHub App credential-mint ceremony (DEMO_VERBOSE=1)
-#   - scene 2: fresh setup (one action: push), `--check` catching the
-#     unpushed state, push-seeds, the idempotent re-run (ready), and the
-#     negative leg (bogus App id dies with the reach literal, nothing
-#     mutated)
+#   - scene 2: bare-clone `--check` (exit 2, the scaffolds' absent
+#     rows), fresh setup (exit 0, `setup ready`), the idempotent
+#     re-run (ready), and the negative leg (bogus App id dies with the
+#     mint literal, nothing mutated). No push step exists any more
+#     (#908): setup writes the scaffolds locally and pushes nothing
 #   - scene 3: the interactive provider selection (#857) — provider,
 #     model and the masked api key prompt
 #
@@ -56,29 +57,23 @@ Sleep 2s
 Type "clear"
 Enter
 
-# fresh setup — exit 2, exactly one action row (push)
-Type "$FACTORY_BIN setup"
-Enter
-Wait+Screen@15s /action required \(1\)/
-
-Sleep 2s
-Type "clear"
-Enter
-
-# the harness proves the gap: --check fails while the workflow is
-# written locally but still unseen on origin (also flags the uninstalled
-# units leg, hence (2))
+# bare-clone --check first — the same fac-check-fresh leg: the repo
+# carries none of the scaffolds, so the check demands the full setup
+# run. The action count is not pinned (host home state varies); the
+# absent rows on screen are the proof.
 Type "$FACTORY_BIN setup --check"
 Enter
-Wait+Screen@15s /action required \(2\)/
+Wait+Screen@15s /action required/
 
 Sleep 2s
 Type "clear"
 Enter
 
-Type "$DEMO_ROOT/bin/push-seeds"
+# fresh setup — everything it does is local scaffolding + remote label
+# creates, so the pass ends ready, exit 0
+Type "$FACTORY_BIN setup"
 Enter
-Wait+Screen@15s /five seed files pushed/
+Wait+Screen@15s /setup ready/
 
 Sleep 2s
 Type "clear"

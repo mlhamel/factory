@@ -17,8 +17,10 @@ canned answers. The server serves:
 
 State lives in files inside the demo sandbox (gh-state/labels.tsv);
 repository contents come from the sandbox's bare origin at the
-requested ref, so a real `git push` is what flips a contents 404 to a
-200. The server self-exits after DEMO_API_LIFETIME seconds so a render
+requested ref, so a real `git push` to that origin is what flips a
+contents 404 to a 200 (the #908 tape pushes only its empty baseline —
+nothing re-pushes the scaffolds, so those GETs stay 404 on the tape).
+The server self-exits after DEMO_API_LIFETIME seconds so a render
 leaves nothing running behind it.
 """
 

@@ -77,10 +77,13 @@ func parseHandoffMarkers(body string) []handoffItem {
 // PR without a marker, so a human who added needs-human by hand keeps
 // full ownership of it.
 //
-// Consistency with the #678 label state machine is structural: the add
-// fires `pull_request: labeled` (needs-human keeps agent-working —
-// decision 1) and the removal fires `pull_request: unlabeled`, an event
-// the label-state workflow deliberately ignores.
+// Consistency with the queue's label state machine is structural: the
+// add fires `pull_request: labeled` (needs-human keeps agent-working —
+// decision 1) and the removal fires `pull_request: unlabeled`. Since
+// #908 there is no per-repo workflow subscribed to those events — the
+// #907 Go reconciler re-derives consistency from the state listings on
+// the next pass, which is exactly why the sweep may leave a stray
+// unlabeled event behind it.
 func ensurePrHandoffLabels(e *Env, repo string) string {
 	var b strings.Builder
 	if e.RepoDir == "" {
@@ -174,8 +177,9 @@ func handoffOutstanding(e *Env, ref string, items []handoffItem, num string, b *
 			// outstanding. A probe failure also reads as absence:
 			// a transient `git` error could clear the label one
 			// pass early, but the next pass re-adds it and the
-			// stray unlabeled event is one the label-state
-			// workflow deliberately ignores.
+			// stray unlabeled event finds no listener anyway —
+			// the #907 Go reconciler re-derives the label set
+			// from the next state listing.
 			if err == nil && strings.TrimSpace(out) != "" {
 				b.WriteString(fmt.Sprintf("queue: pr handoff: PR #%s handoff %s is still on origin (the removal has not landed)\n", num, item.path))
 				return item.path

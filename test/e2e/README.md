@@ -19,12 +19,11 @@ Resets the repo to its baseline and runs every leg in order:
 | 3   | `build`           | factory binary resolve (`make build`, or `FACTORY_E2E_FACTORY_BIN`)                                                             |
 | 4   | `reset`           | real `reset.sh` wipes the repo to baseline (default-only labels, seeded files deleted)                                          |
 | 5   | `clone`           | harness clones through a throwaway credential helper                                                                            |
-| 6   | `fac-fresh`       | **leg 1**: fresh setup exits **2**, one action row (push), the 5 seeded files written locally                                   |
-| 7   | `fac-check-stale` | **negative (b)**: `setup --check` with the workflow unpushed exits **2** and flags the stale artifact                           |
-| 8   | `push-seeds`      | the harness pushes the 5 seed files (setup never pushes workflow files — GH006)                                                 |
-| 9   | `fac-rerun`       | **leg 2**: idempotent re-run exits **0**, `queue: setup ready`                                                                  |
-| 10  | `fac-check-clean` | **leg 3**: `setup --check` exits **0**, clean report, checkout untouched                                                        |
-| 11  | `neg-app-id`      | **negative (a)**: a bogus App id makes setup stop classified (exit **2**, `the recorded pair does not mint`) and change nothing |
+| 6   | `fac-check-fresh` | **leg 1**: `setup --check` on the bare clone exits **2**, lists the scaffolds' absent rows + the reconciler line, writes nothing                |
+| 7   | `fac-fresh`       | **leg 2**: fresh setup exits **0** (`setup ready`), the 3 scaffolds written locally, labels created remotely (#908: no push step)               |
+| 8   | `fac-rerun`       | **leg 3**: idempotent re-run exits **0**, `queue: setup ready`                                                                                  |
+| 9   | `fac-check-clean` | **leg 4**: `setup --check` exits **0**, clean report, checkout untouched (scaffolds stay local dirt)                                            |
+| 10  | `neg-app-id`      | **negative (a)**: a bogus App id makes setup stop classified (exit **2**, `the recorded pair does not mint`) and change nothing                 |
 
 Exit semantics of the harness itself: non-zero on the first failing
 leg; the last line is always `e2e: run: <pass>/<total> legs passed`.
@@ -49,17 +48,17 @@ disposable real repo:
 - **scene 1** — the GitHub App credential-mint ceremony, run verbosely
   (`DEMO_VERBOSE=1`): App JWT minted, installation resolved, token
   cached.
-- **scene 2** — a fresh `factory setup` (exit 2, one action: push),
-  `setup --check` proving the unpushed state is caught, `push-seeds`,
-  the idempotent re-run (setup ready), and the negative leg: a bogus
-  App id stops classified at `the recorded pair does not mint`
+- **scene 2** — a bare-clone `setup --check` (exit 2, the scaffolds'
+  absent rows, no push step to ask for — #908), the fresh setup (exit
+  0, `setup ready`), the idempotent re-run, and the negative leg: a
+  bogus App id stops classified at `the recorded pair does not mint`
   (exit 2), nothing mutated.
 - **scene 3** — the interactive provider selection: provider, model
   (Enter accepts the default) and the masked api key prompt.
 
 `demo/` is the stand-in stack the tape sources (`demo/env.sh`): a bare
 `origin.git` plus a clone standing in for `mlhamel/factory-e2e`, a tiny
-HTTP API stub, and `bin/` shims (`gh-app-token`, `gh`, `push-seeds`,
+HTTP API stub, and `bin/` shims (`gh-app-token`, `gh`,
 `systemctl`) that answer with pinned demo constants under the real
 factory binary. Every render rebuilds the sandbox from scratch, so
 re-runs are idempotent and the recording is deterministic (pinned git
@@ -84,12 +83,13 @@ the render instead of producing an out-of-sync GIF.
 - `gh-app-token` on PATH is preferred for token minting; without it
   the harness's wrapper falls back to an `openssl` + `curl` JWT mint.
 - A **test GitHub App** installed on `mlhamel/factory-e2e` — never the
-  production App (below).
-  Its installation must grant the `workflows` repository permission:
-  leg 8 (`push-seeds`) pushes `.github/workflows/label-state.yml` with
-  the installation token, and GitHub rejects App-token writes of
-  workflow files without it (GH006) — the same constraint that stops
-  `setup` itself from pushing.
+  production App (below). It needs no `workflows` repository
+  permission (#908): the harness has no push leg any more — `setup`
+  writes the per-repo scaffolds locally and pushes nothing, and the
+  label/config traffic the legs make is plain REST. (The App-token
+  refusal to write workflow files, GH006, is the exact constraint that
+  made the old harness a push step; with the seed contract gone the
+  constraint is simply out of this harness's way.)
 
 ## Where the legs can run
 
@@ -395,11 +395,12 @@ at 30 minutes); rerun `test/e2e/run.sh` to prove the new key.
 - deletes every label that is not one of GitHub's defaults
   (`bug`, `documentation`, `duplicate`, `enhancement`,
   `good first issue`, `help wanted`, `invalid`, `question`, `wontfix`);
-- deletes the five seeded files from the default branch
+- deletes the three seeded files from the default branch
   (`AGENTS.md`, `factory.toml`,
-  `.github/ISSUE_TEMPLATE/agent-task.md`,
-  `.github/workflows/label-state.yml`,
-  `opencode/bin/enforce-label-state`);
+  `.github/ISSUE_TEMPLATE/agent-task.md`) — the setup scaffolds
+  (#908: setup distributes no per-repo label-state files, so the two
+  old workflow/tool files are not part of the baseline; their
+  removal from the live repo is the sibling cleanup);
 - verifies the baseline: default labels only and none of the seeded
   paths present (the default-branch ref is never touched).
 

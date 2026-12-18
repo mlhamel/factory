@@ -1,7 +1,6 @@
 package queue
 
 import (
-	"bytes"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -19,12 +18,6 @@ import (
 
 //go:embed templates/agent-task.md
 var agentTaskTemplate []byte
-
-//go:embed templates/label-state.yml
-var labelStateWorkflow []byte
-
-//go:embed templates/enforce-label-state
-var enforceLabelStateScript []byte
 
 // defaultToolingRepo is where defects of the factory tooling itself
 // are filed; --tooling-repo overrides it in the AGENTS.md boundary
@@ -192,8 +185,8 @@ func labelsReportStep(line string) setupStep {
 		return setupStep{"labels", setupAbsent, "run: factory setup"}
 	case strings.HasPrefix(line, "labels: could not verify"):
 		// The credential problem is the app row's finding (#779);
-		// like #742's push degrade, this row stays ✓ with the reason
-		// on the detail line above.
+		// like #742's degrade-to-report-only rule, this row stays ✓
+		// with the reason on the detail line above.
 		return setupStep{"labels", setupVerified, ""}
 	default:
 		return setupStep{"labels", setupCreated, ""}
@@ -214,34 +207,13 @@ func seedReportStep(name, line string) setupStep {
 	}
 }
 
-// labelStateReportStep derives the label-state artifact row from the
-// seed pass's lines: any --check absent/stale finding means setup
-// would fix the artifact, any write (created or refreshed) counts as
-// created, and the leave-alone cases (already present, local
-// modifications or untracked files) are present — never clobbered.
-func labelStateReportStep(lines []string) setupStep {
-	step := setupStep{"label-state", setupPresent, ""}
-	for _, line := range lines {
-		rest := strings.TrimPrefix(line, "label-state: ")
-		switch {
-		case strings.HasPrefix(rest, "absent") || strings.HasPrefix(rest, "stale"):
-			return setupStep{"label-state", setupAbsent, "run: factory setup"}
-		case strings.HasPrefix(rest, "created") || strings.HasPrefix(rest, "refreshed"):
-			step = setupStep{"label-state", setupCreated, ""}
-		}
-	}
-	return step
-}
-
-// pushReportStep derives the #742 push row: files written to the
-// checkout but not yet on the default branch are the owner's commit +
-// push action; pushed files count ✓, and a degraded unable-to-verify
-// answer stays ✓ too — #742 never aborts the pass.
-func pushReportStep(line string) setupStep {
-	if strings.HasPrefix(line, "label-state: written locally, not yet pushed") {
-		return setupStep{"push", setupActionRequired, strings.TrimPrefix(line, "label-state: ")}
-	}
-	return setupStep{"push", setupVerified, ""}
+// labelStateReportStep derives the label-state row (#908): the label
+// state machine is the drainer's own Go reconciler — internal/labelstate,
+// wired into every run pass (#907) — so setup distributes no per-repo
+// files and has nothing to seed or verify on the repo. The row is
+// constant ✓: the surface it reports is compiled into the binary.
+func labelStateReportStep() setupStep {
+	return setupStep{"label-state", setupVerified, ""}
 }
 
 // unitsReportStep derives the units row before Install touches
@@ -350,18 +322,12 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 	}
 	templateStep := seedReportStep("template", templateLine)
 
-	stateLines, err := seedLabelStateMechanism(root, opts.Check)
-	if err != nil {
-		return "", "", err
-	}
-	labelStateStep := labelStateReportStep(stateLines)
-
-	// #742: report whether the two label-state files are on the repo's
-	// default branch yet — setup writes but never commits or pushes,
-	// so a locally seeded file set still absent from the remote is an
-	// action item for the repo owner, like the preflight findings.
-	pushLine := verifyLabelStatePushed(e, repo)
-	pushStep := pushReportStep(pushLine)
+	// #908: the label-state mechanism lives in the drainer — the run
+	// pass reconciles the repo's issues and pull requests every pass
+	// (#907, internal/labelstate) — so setup seeds no per-repo files,
+	// verifies nothing on the remote and reports the reconciler
+	// surface instead.
+	labelStateStep := labelStateReportStep()
 
 	var configLine string
 	if opts.Check {
@@ -399,10 +365,10 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 	fmt.Fprintln(out, labelLine)
 	fmt.Fprintln(out, agentsLine)
 	fmt.Fprintln(out, templateLine)
-	for _, line := range stateLines {
-		fmt.Fprintln(out, line)
-	}
-	fmt.Fprintln(out, pushLine)
+	// #908: the label-state detail line is the reconciler surface —
+	// the #907 run pass applies the internal/labelstate machine, so no
+	// per-repo files are distributed and nothing is verified remotely.
+	fmt.Fprintf(out, "label-state: reconciled by the drainer pass on %s — no per-repo files required\n", repo)
 	fmt.Fprintln(out, configLine)
 	fmt.Fprintln(out, providerLine)
 	fmt.Fprintln(out, appStageLine)
@@ -413,7 +379,7 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 		out.WriteString(sandboxReport)
 		out.WriteString(wsl2Report)
 		return finishSetupReport(out, append(setupStepList(appStep, keyStep, labelStep, agentsStep,
-			templateStep, labelStateStep, pushStep, configStep, providerStep, appStageStep, unitsStep, sandboxStep),
+			templateStep, labelStateStep, configStep, providerStep, appStageStep, unitsStep, sandboxStep),
 			wsl2Steps...), "")
 	}
 	if opts.NoInstall {
@@ -422,7 +388,7 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 		out.WriteString(sandboxReport)
 		out.WriteString(wsl2Report)
 		return finishSetupReport(out, append(setupStepList(appStep, keyStep, labelStep, agentsStep,
-			templateStep, labelStateStep, pushStep, configStep, providerStep, appStageStep,
+			templateStep, labelStateStep, configStep, providerStep, appStageStep,
 			setupStep{"units", setupSkipped, ""}, sandboxStep),
 			wsl2Steps...),
 			"add the drainer later with: factory install\n")
@@ -441,20 +407,21 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 	out.WriteString(sandboxReport)
 	out.WriteString(wsl2Report)
 	return finishSetupReport(out, append(setupStepList(appStep, keyStep, labelStep, agentsStep,
-		templateStep, labelStateStep, pushStep, configStep, providerStep, appStageStep, unitsStep, sandboxStep),
+		templateStep, labelStateStep, configStep, providerStep, appStageStep, unitsStep, sandboxStep),
 		wsl2Steps...),
 		installHint)
 }
 
 // setupStepList collects a pass's report rows in the order their detail
 // lines print — the app and key preflight findings, then labels,
-// agents, template, label-state, push, config, provider, the #880
-// github-app stage, units and sandbox. The #803 WSL2 environment rows
+// agents, template, label-state (#908: the drainer-side reconciler
+// surface, no per-repo rows), config, provider, the #880 github-app
+// stage, units and sandbox. The #803 WSL2 environment rows
 // (wsl2, paths, clock) print when the host is WSL2; the caller appends
 // them after sandbox so the list keeps tracking the detail lines' print
 // order.
-func setupStepList(app, key, labels, agents, template, labelState, push, config, provider, githubApp, units, sandbox setupStep) []setupStep {
-	return []setupStep{app, key, labels, agents, template, labelState, push, config, provider, githubApp, units, sandbox}
+func setupStepList(app, key, labels, agents, template, labelState, config, provider, githubApp, units, sandbox setupStep) []setupStep {
+	return []setupStep{app, key, labels, agents, template, labelState, config, provider, githubApp, units, sandbox}
 }
 
 // sandboxSetupPreflight runs the #646 sandbox preflight inside setup's
@@ -971,9 +938,9 @@ func createMissingLabels(e *Env, repo string, check bool) (string, error) {
 	if err != nil {
 		// A mint the helper refuses (#881) is already the preflight's
 		// finding above (#779): degrade this step to the report-only
-		// could-not-verify row and let the pass finish — the push row's
-		// #742 precedent, which never aborts on an unverifiable answer.
-		// gh-level list failures stay fatal.
+		// could-not-verify row and let the pass finish — #742's
+		// report-only precedent, which never aborts on an unverifiable
+		// answer. gh-level list failures stay fatal.
 		var mint *ghMintError
 		if errors.As(err, &mint) {
 			return fmt.Sprintf("labels: could not verify — %v", err), nil
@@ -1091,193 +1058,4 @@ func seedAgentTaskTemplate(root string, check bool) (string, error) {
 		return "", err
 	}
 	return "template: created .github/ISSUE_TEMPLATE/agent-task.md", nil
-}
-
-// labelStateWorkflowRel and labelStateScriptRel are the label state
-// machine's paths in the target checkout — the workflow the state
-// script needs is the one the script itself runs at.
-const (
-	labelStateWorkflowRel = ".github/workflows/label-state.yml"
-	labelStateScriptRel   = "opencode/bin/enforce-label-state"
-)
-
-// labelStateAssets are the two embedded copies of the factory
-// checkout's `.github/workflows/label-state.yml` and
-// `opencode/bin/enforce-label-state` (pinned byte-identical by tests,
-// like agent-task.md). Modes are the sources' bits: the distributed
-// script stays executable (invocable directly by path; the workflow
-// runs it through `bash`, so nothing breaks either way). The refresh
-// re-pins the mode; an `already present` file whose bits were dropped
-// is left as-is, matching the byte-identical-untouched policy.
-var labelStateAssets = []struct {
-	rel  string
-	body []byte
-	mode os.FileMode
-}{
-	{labelStateWorkflowRel, labelStateWorkflow, 0o644},
-	{labelStateScriptRel, enforceLabelStateScript, 0o755},
-}
-
-// seedLabelStateMechanism installs the queue label state machine —
-// .github/workflows/label-state.yml plus opencode/bin/enforce-label-state —
-// into the target checkout. It never touches GitHub: the files arrive as
-// repo content and the repo owner reviews, commits and pushes them
-// themselves (setup never pushes; the GitHub App token cannot write
-// workflow files, GH006). One asset at a time:
-//   - missing → created (check: absent, reported);
-//   - byte-identical to the factory copy → already present, untouched;
-//   - different but git-restorable (the working-tree bytes equal the
-//     index or the HEAD copy) → refreshed to the factory copy, reported
-//     for the owner's commit (check: stale, reported);
-//   - different and not restorable (a tracked local modification, or an
-//     untracked file) → left untouched: content that exists nowhere in
-//     git is never clobbered.
-//
-// With check (#746) nothing is written: the absent and stale findings
-// become report lines only. gitRestorable is read-only, so the stale
-// classification is still computed.
-func seedLabelStateMechanism(root string, check bool) ([]string, error) {
-	lines := make([]string, 0, len(labelStateAssets))
-	for _, asset := range labelStateAssets {
-		line, err := seedLabelStateAsset(root, asset.rel, asset.body, asset.mode, check)
-		if err != nil {
-			return nil, err
-		}
-		lines = append(lines, line)
-	}
-	return lines, nil
-}
-
-// seedLabelStateAsset applies the distribution policy to one file and
-// reports its outcome as a `label-state:` line — check (#746) maps
-// would-write findings to report lines without writing.
-func seedLabelStateAsset(root, rel string, body []byte, mode os.FileMode, check bool) (string, error) {
-	path := filepath.Join(root, filepath.FromSlash(rel))
-	current, err := os.ReadFile(path)
-	switch {
-	case os.IsNotExist(err):
-		if check {
-			return "label-state: absent " + rel + " — factory setup would create it (--check)", nil
-		}
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			return "", err
-		}
-		if err := writeFileMode(path, body, mode); err != nil {
-			return "", err
-		}
-		return "label-state: created " + rel, nil
-	case err != nil:
-		return "", err
-	case bytes.Equal(current, body):
-		return "label-state: already present (" + rel + ")", nil
-	}
-	if gitRestorable(root, rel, current) {
-		if check {
-			return "label-state: stale " + rel + " — factory setup would refresh it (--check)", nil
-		}
-		if err := writeFileMode(path, body, mode); err != nil {
-			return "", err
-		}
-		return "label-state: refreshed stale " + rel + " (git-restorable — commit to apply)", nil
-	}
-	if gitTracked(root, rel) {
-		return "label-state: left locally modified " + rel + " untouched — never clobbered", nil
-	}
-	return "label-state: left untracked " + rel + " untouched — never clobbered", nil
-}
-
-// writeFileMode writes body and pins the mode: os.WriteFile applies
-// mode only at creation, so a refreshed file would otherwise keep the
-// stale copy's bits.
-func writeFileMode(path string, body []byte, mode os.FileMode) error {
-	if err := os.WriteFile(path, body, mode); err != nil {
-		return err
-	}
-	return os.Chmod(path, mode)
-}
-
-// gitRestorable reports whether the file's current bytes can still be
-// recovered from the target checkout's git state — equal to the staged
-// (index) copy or the HEAD copy — so replacing it with the factory copy
-// loses nothing. Any git failure (not a repo, unborn HEAD, path absent
-// from it) answers false: the file is then never rewritten.
-func gitRestorable(root, rel string, current []byte) bool {
-	for _, spec := range []string{":" + rel, "HEAD:" + rel} {
-		if have, ok := gitBlob(root, spec); ok && bytes.Equal(have, current) {
-			return true
-		}
-	}
-	return false
-}
-
-// gitBlob reads one blob through `git show` byte-exactly (runOutRaw —
-// runOut trims the terminating newline these files carry).
-func gitBlob(root, spec string) ([]byte, bool) {
-	out, err := runOutRaw("git", "-C", root, "show", spec)
-	if err != nil {
-		return nil, false
-	}
-	return out, true
-}
-
-// gitTracked reports whether the path has an entry in the checkout's
-// index; a failed ls-files (no git repo) answers false.
-func gitTracked(root, rel string) bool {
-	out, err := runOut("git", "-C", root, "ls-files", "--", rel)
-	return err == nil && out != ""
-}
-
-// verifyLabelStatePushed reports (#742) whether the two label-state
-// files the seed step just dealt with are on the repo's default branch
-// yet: setup writes them to the checkout but never commits or pushes
-// (GH006 — the App token cannot write workflow files), so files that
-// exist locally but not on the remote are an action item for the repo
-// owner, reported like the credential preflight lines — never a
-// failure. A 404 from the contents API means "not on the branch"; any
-// other API error degrades the whole step to one "unable to verify"
-// line so a dead token or network loss cannot abort setup or fake a
-// present answer.
-func verifyLabelStatePushed(e *Env, repo string) string {
-	body, err := GhApp(e, "api", "repos/"+repo)
-	if err != nil {
-		return labelStateUnverified(repo, "", err)
-	}
-	var meta struct {
-		DefaultBranch string `json:"default_branch"`
-	}
-	if jsonErr := json.Unmarshal([]byte(strings.TrimSpace(body)), &meta); jsonErr != nil || meta.DefaultBranch == "" {
-		return fmt.Sprintf("label-state: unable to verify on %s — unexpected gh output %q", repo, strings.TrimSpace(body))
-	}
-	branch := meta.DefaultBranch
-	var missing []string
-	for _, rel := range []string{labelStateWorkflowRel, labelStateScriptRel} {
-		if _, err := GhApp(e, "api", "repos/"+repo+"/contents/"+rel+"?ref="+branch); err != nil {
-			if ghAPINotFound(err) {
-				missing = append(missing, rel)
-				continue
-			}
-			return labelStateUnverified(repo, branch, err)
-		}
-	}
-	at := repo + "@" + branch
-	if len(missing) == 0 {
-		return fmt.Sprintf("label-state: already pushed to %s (%s, %s)", at, labelStateWorkflowRel, labelStateScriptRel)
-	}
-	return "label-state: written locally, not yet pushed to " + at + " (" + strings.Join(missing, ", ") + ")"
-}
-
-func ghAPINotFound(err error) bool {
-	msg := err.Error()
-	return strings.Contains(msg, " 404 Not Found") || strings.Contains(msg, "HTTP 404")
-}
-
-// labelStateUnverified flattens a gh failure into the #742 report
-// line: multi-line stderr becomes one line, and the branch is named
-// only when it was resolved before the failure.
-func labelStateUnverified(repo, branch string, cause error) string {
-	at := repo
-	if branch != "" {
-		at += "@" + branch
-	}
-	return fmt.Sprintf("label-state: unable to verify on %s (%s)", at, strings.ReplaceAll(cause.Error(), "\n", " "))
 }

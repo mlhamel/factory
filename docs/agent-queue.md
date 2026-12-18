@@ -23,8 +23,7 @@ tasks up on its own — is built (the `factory` binary, see
 Labels are the queue's state. No other tracker: no TODOs.md entry per
 task, no side list. The six labels are mutually exclusive queue
 states: `opencode/bin/enforce-label-state` (run by
-`.github/workflows/label-state.yml`, distributed by `factory setup`)
-strips every other state label each time one is set — the last one
+`.github/workflows/label-state.yml`) strips every other state label each time one is set — the last one
 set wins; closing keeps only `agent-done` as provenance; reopening
 returns to `needs-triage`; `needs-human` may sit beside
 `agent-working`. The PR body says `Closes #N`, so the issue closes

@@ -46,32 +46,11 @@ if [ "$1" = "api" ]; then
     exit 1
     ;;
   repos/*/contents/*)
-    for miss in ${GH_STUB_CONTENTS_404:-}; do
-      case "$2" in
-      *"$miss"*)
-        echo "${GH_STUB_CONTENTS_404_MSG:-gh api: GET $2: 404 Not Found}" >&2
-        exit 1
-        ;;
-      esac
-    done
-    rc="${GH_STUB_CONTENTS_RC:-0}"
-    if [ "$rc" != "0" ]; then
-      echo "gh api: GET $2: simulated api failure" >&2
-      echo "second-diagnostic line from the network layer" >&2
-      exit "$rc"
-    fi
     printf '{"name":"stub"}\n'
     exit 0
     ;;
   repos/*)
-    rc="${GH_STUB_BRANCH_RC:-0}"
-    if [ "$rc" != "0" ]; then
-      echo "gh api: GET $2: simulated api failure" >&2
-      exit "$rc"
-    fi
-    body='{"default_branch":"main"}'
-    if [ -n "$GH_STUB_BRANCH" ]; then body="$GH_STUB_BRANCH"; fi
-    printf '%s\n' "$body"
+    printf '{"default_branch":"main"}\n'
     exit 0
     ;;
   esac
@@ -181,9 +160,9 @@ func TestSetupFreshInstallFull(t *testing.T) {
 		"labels: created agent-ready, agent-working, agent-done, agent-blocked, needs-human, needs-triage",
 		"agents: created AGENTS.md with the tooling boundary",
 		"template: created .github/ISSUE_TEMPLATE/agent-task.md",
-		"label-state: created .github/workflows/label-state.yml",
-		"label-state: created opencode/bin/enforce-label-state",
-		"label-state: already pushed to mlhamel/second-velocity@main (.github/workflows/label-state.yml, opencode/bin/enforce-label-state)",
+		// #908: the label-state line reports the drainer-side
+		// reconciler surface, not seeded files.
+		"label-state: reconciled by the drainer pass on mlhamel/second-velocity — no per-repo files required",
 		"config: scaffolded factory.toml — every key commented out; uncomment to set",
 		"queue: installed — the timer dispatches a pass every 5 minutes, each pass its own systemd-run unit",
 		// #746: the consolidated report block closes the pass — one row
@@ -194,8 +173,7 @@ func TestSetupFreshInstallFull(t *testing.T) {
 		"  labels: created",
 		"  agents: created",
 		"  template: created",
-		"  label-state: created",
-		"  push: ✓",
+		"  label-state: ✓",
 		"  config: created",
 		"  units: created",
 		"  sandbox: ✓",
@@ -224,6 +202,17 @@ func TestSetupFreshInstallFull(t *testing.T) {
 	cfgBody := readOrEmpty(t, filepath.Join(e.RepoDir, "factory.toml"))
 	if cfgBody != repoConfigScaffold {
 		t.Fatal("scaffolded factory.toml differs from the embedded repoConfigScaffold")
+	}
+	// #908: the label-state machine is the drainer-side Go reconciler —
+	// setup distributes no per-repo files, so neither seeded artifact
+	// may appear in a fresh repo.
+	for _, rel := range []string{
+		filepath.Join(".github", "workflows", "label-state.yml"),
+		filepath.Join("opencode", "bin", "enforce-label-state"),
+	} {
+		if _, err := os.Stat(filepath.Join(e.RepoDir, rel)); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("%s must not exist after a fresh setup (stat: %v)", rel, err)
+		}
 	}
 	sysBody := readOrEmpty(t, sysLog)
 	if !strings.Contains(sysBody, "--user daemon-reload") ||
@@ -461,8 +450,12 @@ func TestSetupAppCheckMintsAndNeverQueriesInstallationEndpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertTokenMinted(t, tokenLog, "mlhamel/second-velocity")
-	if calls := readFileOrFatal(t, apiLog); strings.Contains(calls, "/installation") {
-		t.Fatalf("installation endpoint queried with helper auth (must be mint-only):\n%s", calls)
+	// #908: the #742 push verification is gone, so this pass drives no
+	// gh api call at all — when the log never materializes that is the
+	// strongest never-queried proof; when it does (stub reuse), any
+	// /installation hit is still a hard failure.
+	if raw, readErr := os.ReadFile(apiLog); readErr == nil && strings.Contains(string(raw), "/installation") {
+		t.Fatalf("installation endpoint queried with helper auth (must be mint-only):\n%s", raw)
 	}
 	if !strings.Contains(out, "app: installed on mlhamel/second-velocity (installation token minted)") {
 		t.Fatalf("stdout missing installed line:\n%s", out)
@@ -487,175 +480,6 @@ func readFileOrFatal(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return string(raw)
-}
-
-// #742 push verification — the default stub answers the repo-root and
-// contents API calls, so each case pins the failure it simulates with
-// GH_STUB_* env vars and asserts one of the three report shapes:
-// already pushed, written locally not yet pushed, or unable to verify;
-// every case also proves setup continues after the line.
-
-func TestSetupReportsLabelStateNotPushed(t *testing.T) {
-	e, bin, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
-	writeLabelList(t, listFile)
-	stubBin(t, bin, "loginctl", "echo Linger=no")
-	t.Setenv("GH_STUB_CONTENTS_404", "label-state.yml enforce-label-state")
-
-	out, _, err := Setup(e, SetupOptions{NoInstall: true})
-	// #746: unpushed label-state assets are an action item.
-	if !errors.Is(err, ErrSetupAction) {
-		t.Fatalf("label-state finding must come back action-required: %v", err)
-	}
-	want := "label-state: written locally, not yet pushed to mlhamel/second-velocity@main (.github/workflows/label-state.yml, opencode/bin/enforce-label-state)"
-	if !strings.Contains(out, want) {
-		t.Fatalf("stdout missing %q:\n%s", want, out)
-	}
-	if !strings.Contains(out, "template: created") {
-		t.Fatalf("setup did not continue past the unpushed files:\n%s", out)
-	}
-}
-
-func TestSetupReportsLabelStateNotPushedOnRealGh404(t *testing.T) {
-	e, bin, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
-	writeLabelList(t, listFile)
-	stubBin(t, bin, "loginctl", "echo Linger=no")
-	t.Setenv("GH_STUB_CONTENTS_404", "label-state.yml enforce-label-state")
-	t.Setenv("GH_STUB_CONTENTS_404_MSG", "gh: This repository is empty. (HTTP 404)")
-
-	out, _, err := Setup(e, SetupOptions{NoInstall: true})
-	if !errors.Is(err, ErrSetupAction) {
-		t.Fatalf("real-gh 404 form must come back action-required: %v\n%s", err, out)
-	}
-	want := "label-state: written locally, not yet pushed to mlhamel/second-velocity@main (.github/workflows/label-state.yml, opencode/bin/enforce-label-state)"
-	if !strings.Contains(out, want) {
-		t.Fatalf("stdout missing %q:\n%s", want, out)
-	}
-	if strings.Contains(out, "unable to verify") {
-		t.Fatalf("real-gh 404 form degraded to unable-to-verify:\n%s", out)
-	}
-}
-
-func TestSetupReportsLabelStateWorkflowMissingOnly(t *testing.T) {
-	e, bin, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
-	writeLabelList(t, listFile)
-	stubBin(t, bin, "loginctl", "echo Linger=no")
-	t.Setenv("GH_STUB_CONTENTS_404", "label-state.yml")
-
-	out, _, err := Setup(e, SetupOptions{NoInstall: true})
-	// #746: an unpushed label-state asset is an action item.
-	if !errors.Is(err, ErrSetupAction) {
-		t.Fatalf("label-state finding must come back action-required: %v", err)
-	}
-	want := "label-state: written locally, not yet pushed to mlhamel/second-velocity@main (.github/workflows/label-state.yml)"
-	if !strings.Contains(out, want) {
-		t.Fatalf("stdout missing %q:\n%s", want, out)
-	}
-	if strings.Contains(out, "already pushed") {
-		t.Fatalf("workflow-only miss must not read as pushed:\n%s", out)
-	}
-}
-
-func TestSetupReportsLabelStateScriptMissingOnly(t *testing.T) {
-	e, bin, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
-	writeLabelList(t, listFile)
-	stubBin(t, bin, "loginctl", "echo Linger=no")
-	t.Setenv("GH_STUB_CONTENTS_404", "enforce-label-state")
-
-	out, _, err := Setup(e, SetupOptions{NoInstall: true})
-	// #746: an unpushed label-state asset is an action item.
-	if !errors.Is(err, ErrSetupAction) {
-		t.Fatalf("label-state finding must come back action-required: %v", err)
-	}
-	want := "label-state: written locally, not yet pushed to mlhamel/second-velocity@main (opencode/bin/enforce-label-state)"
-	if !strings.Contains(out, want) {
-		t.Fatalf("stdout missing %q:\n%s", want, out)
-	}
-	if strings.Contains(out, "already pushed") {
-		t.Fatalf("script-only miss must not read as pushed:\n%s", out)
-	}
-}
-
-func TestSetupReportsLabelStateUnverifiedOnContentsError(t *testing.T) {
-	e, bin, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
-	writeLabelList(t, listFile)
-	stubBin(t, bin, "loginctl", "echo Linger=no")
-	t.Setenv("GH_STUB_CONTENTS_RC", "7")
-
-	out, _, err := Setup(e, SetupOptions{NoInstall: true})
-	if err != nil {
-		t.Fatalf("an api failure must degrade to a line, not abort: %v\n%s", err, out)
-	}
-	want := "label-state: unable to verify on mlhamel/second-velocity@main ("
-	if !strings.Contains(out, want) {
-		t.Fatalf("stdout missing %q:\n%s", want, out)
-	}
-	// gh stderr arrived as two lines; the report must stay one.
-	line := out[strings.Index(out, "label-state: unable to verify"):]
-	if !strings.Contains(line[:strings.Index(line, "\n")], "second-diagnostic") {
-		t.Fatalf("multi-line stderr not flattened to one report line:\n%s", out)
-	}
-	if !strings.Contains(out, "template: created") {
-		t.Fatalf("setup did not continue past the api failure:\n%s", out)
-	}
-}
-
-func TestSetupReportsLabelStateUnverifiedOnBranchError(t *testing.T) {
-	e, bin, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
-	writeLabelList(t, listFile)
-	stubBin(t, bin, "loginctl", "echo Linger=no")
-	t.Setenv("GH_STUB_BRANCH_RC", "7")
-
-	out, _, err := Setup(e, SetupOptions{NoInstall: true})
-	if err != nil {
-		t.Fatalf("an api failure must degrade to a line, not abort: %v\n%s", err, out)
-	}
-	want := "label-state: unable to verify on mlhamel/second-velocity ("
-	if !strings.Contains(out, want) {
-		t.Fatalf("stdout missing %q:\n%s", want, out)
-	}
-}
-
-func TestSetupReportsLabelStateUnverifiedOnBadBranchBody(t *testing.T) {
-	e, bin, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
-	writeLabelList(t, listFile)
-	stubBin(t, bin, "loginctl", "echo Linger=no")
-	t.Setenv("GH_STUB_BRANCH", `{"id":831}`)
-
-	out, _, err := Setup(e, SetupOptions{NoInstall: true})
-	if err != nil {
-		t.Fatalf("an unparsable body must degrade to a line, not abort: %v\n%s", err, out)
-	}
-	want := `label-state: unable to verify on mlhamel/second-velocity — unexpected gh output "{\"id\":831}"`
-	if !strings.Contains(out, want) {
-		t.Fatalf("stdout missing %q:\n%s", want, out)
-	}
-}
-
-// #742/GH006: the push check reports but never commits — after setup,
-// the freshly written files are still uncommitted in the repo.
-func TestSetupLabelStatePushCheckLeavesFilesUncommitted(t *testing.T) {
-	e, _, _ := setupEnvGitRepo(t, "mlhamel/second-velocity")
-	t.Setenv("GH_STUB_CONTENTS_404", "label-state.yml enforce-label-state")
-
-	out, _, err := Setup(e, SetupOptions{NoInstall: true})
-	// #746: the unpushed assets are an action item; the still-uncommitted
-	// state below is exactly what the fix must finish.
-	if !errors.Is(err, ErrSetupAction) {
-		t.Fatalf("label-state finding must come back action-required: %v", err)
-	}
-	want := "label-state: written locally, not yet pushed to mlhamel/second-velocity@main (.github/workflows/label-state.yml, opencode/bin/enforce-label-state)"
-	if !strings.Contains(out, want) {
-		t.Fatalf("stdout missing %q:\n%s", want, out)
-	}
-	status, _ := runOut("git", "-C", e.RepoDir, "status", "--porcelain", "-uall")
-	for _, frag := range []string{
-		"?? .github/workflows/label-state.yml",
-		"?? opencode/bin/enforce-label-state",
-	} {
-		if !strings.Contains(status, frag) {
-			t.Fatalf("git status missing %q (committed?):\n%s", frag, status)
-		}
-	}
 }
 
 func TestSetupIdempotentSecondRun(t *testing.T) {
@@ -981,34 +805,8 @@ func equalLines(got, want []string) bool {
 	return true
 }
 
-// labelStateFixtures pin the two distributed files byte-for-byte to
-// their factory sources, the same contract as the issue template
-// above: the embedded copies drift and a test goes red, never the
-// target repo.
-func TestSetupEmbeddedLabelStateMirrorsWorkflow(t *testing.T) {
-	want := readOrEmpty(t, filepath.Join("..", "..", ".github", "workflows", "label-state.yml"))
-	if want == "" {
-		t.Fatal("cannot read ../../.github/workflows/label-state.yml")
-	}
-	if string(labelStateWorkflow) != want {
-		t.Fatal("internal/queue/templates/label-state.yml drifted from .github/workflows/label-state.yml")
-	}
-}
-
-func TestSetupEmbeddedLabelStateMirrorsScript(t *testing.T) {
-	want := readOrEmpty(t, filepath.Join("..", "..", "opencode", "bin", "enforce-label-state"))
-	if want == "" {
-		t.Fatal("cannot read ../../opencode/bin/enforce-label-state")
-	}
-	if string(enforceLabelStateScript) != want {
-		t.Fatal("internal/queue/templates/enforce-label-state drifted from opencode/bin/enforce-label-state")
-	}
-}
-
 // initGitRepo turns a setupEnv RepoDir into a real checkout: fixture
-// commits run with the repo-local identity, nothing user-global. The
-// label-state policy needs genuine git state — index and HEAD blobs —
-// to tell the stale-refreshable case from the keep-your-hands-off one.
+// commits run with the repo-local identity, nothing user-global.
 func initGitRepo(t *testing.T, dir string) {
 	t.Helper()
 	for _, args := range [][]string{
@@ -1020,255 +818,6 @@ func initGitRepo(t *testing.T, dir string) {
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
-	}
-}
-
-func gitCommitAll(t *testing.T, dir, msg string) {
-	t.Helper()
-	for _, args := range [][]string{
-		{"add", "-A"},
-		{"commit", "-qm", msg},
-	} {
-		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-	}
-}
-
-// setupEnvGitRepo is setupEnv with a real git on the stub PATH and the
-// RepoDir turned into a committed-empty checkout: the label-state
-// policy probes index/HEAD blobs both from the test's fixtures and
-// from the production exec inside Setup, so the stub dir needs the
-// real binary (e2eSetup's LookPath-before-stubPath trick — stubPath
-// rewrites PATH, so capture the probe first).
-func setupEnvGitRepo(t *testing.T, repo string) (*Env, string, string) {
-	t.Helper()
-	realGit, err := exec.LookPath("git")
-	if err != nil {
-		t.Fatal(err)
-	}
-	e, bin, listFile, _, _ := setupEnv(t, repo)
-	writeLabelList(t, listFile)
-	if err := os.Symlink(realGit, filepath.Join(bin, "git")); err != nil {
-		t.Fatal(err)
-	}
-	initGitRepo(t, e.RepoDir)
-	return e, bin, listFile
-}
-
-func TestSetupLabelStateFreshFiles(t *testing.T) {
-	e, _, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
-	writeLabelList(t, listFile)
-
-	out, _, err := Setup(e, SetupOptions{NoInstall: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, rel := range []string{labelStateWorkflowRel, labelStateScriptRel} {
-		want := "label-state: created " + rel
-		if !strings.Contains(out, want) {
-			t.Fatalf("out missing %q:\n%s", want, out)
-		}
-	}
-	wantBytes := map[string][]byte{
-		labelStateWorkflowRel: labelStateWorkflow,
-		labelStateScriptRel:   enforceLabelStateScript,
-	}
-	for rel, want := range wantBytes {
-		path := filepath.Join(e.RepoDir, filepath.FromSlash(rel))
-		if got := readOrEmpty(t, path); string(got) != string(want) {
-			t.Fatalf("%s: %d bytes, want factory copy (%d)", rel, len(got), len(want))
-		}
-	}
-}
-
-func TestSetupLabelStateModes(t *testing.T) {
-	e, _, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
-	writeLabelList(t, listFile)
-
-	if _, _, err := Setup(e, SetupOptions{NoInstall: true}); err != nil {
-		t.Fatal(err)
-	}
-	for rel, mode := range map[string]os.FileMode{
-		labelStateWorkflowRel: 0o644,
-		labelStateScriptRel:   0o755,
-	} {
-		info, err := os.Stat(filepath.Join(e.RepoDir, filepath.FromSlash(rel)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := info.Mode().Perm(); got != mode {
-			t.Fatalf("%s: mode %o, want %o", rel, got, mode)
-		}
-	}
-}
-
-func TestSetupLabelStateIdempotent(t *testing.T) {
-	e, _, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
-	writeLabelList(t, listFile)
-
-	if _, _, err := Setup(e, SetupOptions{NoInstall: true}); err != nil {
-		t.Fatal(err)
-	}
-	out, _, err := Setup(e, SetupOptions{NoInstall: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, rel := range []string{labelStateWorkflowRel, labelStateScriptRel} {
-		if want := "label-state: already present (" + rel + ")"; !strings.Contains(out, want) {
-			t.Fatalf("second run missing %q:\n%s", want, out)
-		}
-	}
-}
-
-func TestSetupLabelStateStaleRefreshed(t *testing.T) {
-	e, _, _ := setupEnvGitRepo(t, "mlhamel/second-velocity")
-	root := e.RepoDir
-	// The target carries an old, committed version of both files.
-	staleWorkflow := "name: label-state\non:\n  issues:\n    types: [opened]\n"
-	staleScript := "#!/usr/bin/env bash\nset -euo pipefail\necho stale\n"
-	writeLabelStateFixture(t, root, labelStateWorkflowRel, staleWorkflow, 0o644)
-	writeLabelStateFixture(t, root, labelStateScriptRel, staleScript, 0o755)
-	gitCommitAll(t, root, "seed stale label-state")
-
-	out, _, err := Setup(e, SetupOptions{NoInstall: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, rel := range []string{labelStateWorkflowRel, labelStateScriptRel} {
-		want := "label-state: refreshed stale " + rel + " (git-restorable — commit to apply)"
-		if !strings.Contains(out, want) {
-			t.Fatalf("out missing %q:\n%s", want, out)
-		}
-	}
-	if got := readOrEmpty(t, filepath.Join(root, filepath.FromSlash(labelStateWorkflowRel))); got != string(labelStateWorkflow) {
-		t.Fatalf("workflow not refreshed to the factory copy: %d bytes", len(got))
-	}
-	if got := readOrEmpty(t, filepath.Join(root, filepath.FromSlash(labelStateScriptRel))); got != string(enforceLabelStateScript) {
-		t.Fatalf("script not refreshed to the factory copy: %d bytes", len(got))
-	}
-	// The refresh also restores the exec bit the stale copy dropped.
-	info, err := os.Stat(filepath.Join(root, filepath.FromSlash(labelStateScriptRel)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0o755 {
-		t.Fatalf("script mode after refresh: %o, want 755", info.Mode().Perm())
-	}
-}
-
-// TestSetupLabelStateStagedStaleRefreshed pins the policy edge where
-// the stale bytes live only in the index (staged, not yet committed):
-// still fully git-restorable, so setup refreshes.
-func TestSetupLabelStateStagedStaleRefreshed(t *testing.T) {
-	e, _, _ := setupEnvGitRepo(t, "mlhamel/second-velocity")
-	root := e.RepoDir
-	staleWorkflow := "name: label-state\non:\n  issues:\n    types: [opened]\n"
-	writeLabelStateFixture(t, root, labelStateWorkflowRel, staleWorkflow, 0o644)
-	// Staged copy: identical bytes to the working tree, but sitting in
-	// the index through `add`, not through a commit.
-	cmd := exec.Command("git", "-C", root, "add", "-A")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("git add: %v\n%s", err, out)
-	}
-
-	out, _, err := Setup(e, SetupOptions{NoInstall: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := "label-state: refreshed stale " + labelStateWorkflowRel + " (git-restorable — commit to apply)"
-	if !strings.Contains(out, want) {
-		t.Fatalf("out missing %q:\n%s", want, out)
-	}
-	if got := readOrEmpty(t, filepath.Join(root, filepath.FromSlash(labelStateWorkflowRel))); got != string(labelStateWorkflow) {
-		t.Fatalf("workflow not refreshed to the factory copy: %d bytes", len(got))
-	}
-}
-
-func TestSetupLabelStateLocallyModifiedUntouched(t *testing.T) {
-	e, _, _ := setupEnvGitRepo(t, "mlhamel/second-velocity")
-	root := e.RepoDir
-	// Committed copy C1, then an unstaged local edit C2: bytes exist in
-	// no git object setup can reach — hands off.
-	writeLabelStateFixture(t, root, labelStateWorkflowRel, "name: label-state\non: push\n", 0o644)
-	gitCommitAll(t, root, "seed workflow")
-	modified := "name: label-state\non:\n  push:\n  workflow_dispatch:\n"
-	if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(labelStateWorkflowRel)), []byte(modified), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	out, _, err := Setup(e, SetupOptions{NoInstall: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := "label-state: left locally modified " + labelStateWorkflowRel + " untouched — never clobbered"
-	if !strings.Contains(out, want) {
-		t.Fatalf("out missing %q:\n%s", want, out)
-	}
-	if got := readOrEmpty(t, filepath.Join(root, filepath.FromSlash(labelStateWorkflowRel))); got != modified {
-		t.Fatal("locally modified workflow was clobbered")
-	}
-}
-
-func TestSetupLabelStateUntrackedUntouched(t *testing.T) {
-	e, _, _ := setupEnvGitRepo(t, "mlhamel/second-velocity")
-	root := e.RepoDir
-	// An untracked file at the target path: setup never overwrites
-	// content that exists nowhere in git.
-	untracked := "#!/usr/bin/env bash\necho hand-written, keep me\n"
-	writeLabelStateFixture(t, root, labelStateScriptRel, untracked, 0o755)
-
-	out, _, err := Setup(e, SetupOptions{NoInstall: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := "label-state: left untracked " + labelStateScriptRel + " untouched — never clobbered"
-	if !strings.Contains(out, want) {
-		t.Fatalf("out missing %q:\n%s", want, out)
-	}
-	if got := readOrEmpty(t, filepath.Join(root, filepath.FromSlash(labelStateScriptRel))); got != untracked {
-		t.Fatal("untracked script was clobbered")
-	}
-}
-
-// TestSetupLabelStateNonGitUntouched pins the degradation: a target
-// whose git state cannot answer (here: no repo at all) never gets its
-// differing files rewritten.
-func TestSetupLabelStateNonGitUntouched(t *testing.T) {
-	e, _, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
-	writeLabelList(t, listFile)
-	root := e.RepoDir
-	// setupEnv does not git init; leave it that way.
-	foreign := "name: label-state\non: pull_request\n"
-	writeLabelStateFixture(t, root, labelStateWorkflowRel, foreign, 0o644)
-
-	out, _, err := Setup(e, SetupOptions{NoInstall: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := "label-state: left untracked " + labelStateWorkflowRel + " untouched — never clobbered"
-	if !strings.Contains(out, want) {
-		t.Fatalf("out missing %q:\n%s", want, out)
-	}
-	if got := readOrEmpty(t, filepath.Join(root, filepath.FromSlash(labelStateWorkflowRel))); got != foreign {
-		t.Fatal("non-git-dir workflow was clobbered")
-	}
-}
-
-// writeLabelStateFixture stages one target file with explicit bytes,
-// MkdirAll included, so each policy test arranges only what it proves.
-func writeLabelStateFixture(t *testing.T, root, rel, body string, mode os.FileMode) {
-	t.Helper()
-	path := filepath.Join(root, filepath.FromSlash(rel))
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(body), mode); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(path, mode); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -1424,18 +973,8 @@ func TestSetupSandboxPreflightDaemonDownReportsFixNonFatal(t *testing.T) {
 // (#723), and the docker stub's argv log must prove no `docker pull`
 // ever fired.
 func TestSetupCheckSandboxMissingImagePullsNothing(t *testing.T) {
-	// The label-state seeder probes blobs through the real git binary,
-	// symlinked beside the stubs like the fresh-repo --check test.
-	realGit, err := exec.LookPath("git")
-	if err != nil {
-		t.Fatal(err)
-	}
 	e, bin, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
 	writeLabelList(t, listFile)
-	if err := os.Symlink(realGit, filepath.Join(bin, "git")); err != nil {
-		t.Fatal(err)
-	}
-	initGitRepo(t, e.RepoDir)
 	stubBin(t, bin, "loginctl", "echo Linger=no")
 	sandboxStageScript(t, e, "1.2.3")
 	// The knob comes from the rendered drainer env file, as a real
@@ -1528,8 +1067,9 @@ func repoTreeSnapshot(t *testing.T, root string) []string {
 // the hint, and not a single byte moves in the checkout — no scaffold,
 // no unit render, no label create against the API.
 func TestSetupCheckFreshRepoZeroWritesReportsAbsent(t *testing.T) {
-	// The label-state seeder probes blobs through the real git binary,
-	// symlinked beside the stubs like setupEnvGitRepo.
+	// A real empty checkout: the snapshot and the trailing clean-status
+	// check both run the real git binary, and the stub PATH is the
+	// whole PATH, so it is symlinked beside the stubs.
 	realGit, err := exec.LookPath("git")
 	if err != nil {
 		t.Fatal(err)
@@ -1575,12 +1115,11 @@ func TestSetupCheckFreshRepoZeroWritesReportsAbsent(t *testing.T) {
 		"  labels: absent — run: factory setup",
 		"  agents: absent — run: factory setup",
 		"  template: absent — run: factory setup",
-		"  label-state: absent — run: factory setup",
-		"  push: ✓",
+		"  label-state: ✓",
 		"  config: absent — run: factory setup",
 		"  units: absent — run: factory install",
 		"  sandbox: skipped",
-		"queue: setup action required (6)",
+		"queue: setup action required (5)",
 	} {
 		if !strings.Contains(out, frag) {
 			t.Fatalf("report missing %q:\n%s", frag, out)
@@ -1622,14 +1161,13 @@ func TestSetupCheckAfterSetupReportsReady(t *testing.T) {
 		"labels: all 6 already present",
 		"agents: tooling boundary already present",
 		"template: already present (.github/ISSUE_TEMPLATE/agent-task.md)",
-		"label-state: already present",
+		"label-state: reconciled by the drainer pass on mlhamel/second-velocity — no per-repo files required",
 		"units: all 6 present",
 		"queue: setup report",
 		"  labels: present",
 		"  agents: present",
 		"  template: present",
-		"  label-state: present",
-		"  push: ✓",
+		"  label-state: ✓",
 		"  config: present",
 		"  units: ✓",
 		"  sandbox: ✓",
@@ -1672,8 +1210,7 @@ func TestSetupSecondRunReportAllPresent(t *testing.T) {
 		"  labels: present",
 		"  agents: present",
 		"  template: present",
-		"  label-state: present",
-		"  push: ✓",
+		"  label-state: ✓",
 		"  config: present",
 		"  units: present",
 		"  sandbox: ✓",

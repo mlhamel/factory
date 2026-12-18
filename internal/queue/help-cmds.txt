@@ -16,11 +16,10 @@
 # skipped: the five queue labels (agent-ready, agent-working,
 # agent-done, needs-human, needs-triage), the agent-task issue
 # template (.github/ISSUE_TEMPLATE/agent-task.md — an existing one is
-# never overwritten), the label state machine
-# (.github/workflows/label-state.yml + opencode/bin/enforce-label-state
-# — stale copies that git can restore are refreshed, locally modified
-# or untracked ones are left untouched; setup never commits or pushes,
-# the repo owner does), the `## Tooling boundary` section in AGENTS.md
+# never overwritten), the Go label-state reconciler (no per-repo
+# workflow or helper files are seeded — the drainer pass re-derives
+# label consistency on every run, #908), the `## Tooling boundary`
+# section in AGENTS.md
 # (project defects go here as agent tasks; factory tooling defects go
 # to the tooling repo) and the per-repo config factory.toml —
 # scaffolded only when absent, every documented key commented out
@@ -65,25 +64,17 @@
 # call per code, the App id and PEM written without ever echoing
 # either) with a hand-recording fallback leg that answers the pair
 # prompts again (a wrong pair is rejected before any write).
-# After the steps, a report-only push check (#742) queries the GitHub
-# API for the repo's default branch and reports whether the two
-# label-state files are already pushed there: a miss is one "written
-# locally, not yet pushed" line naming the absent files as the repo
-# owner's action item, a hit confirms "already pushed", and an API
-# failure (a mid-check network or rate-limit failure) degrades to one
-# "unable to verify" line — the check never aborts the run and never
-# commits or pushes.
 # Unless --no-install, it then wires
 # the drainer units exactly like `factory install`.
 # The pass closes with a consolidated report (#746): one line per step —
-# the two credential preflights, the five artifact steps, the push
-# check, the config, the drainer units and the sandbox preflight — each
+# the two credential preflights, the four artifact steps, the
+# config, the drainer units and the sandbox preflight — each
 # carrying its state (✓ verified, created, present, skipped, absent, or
 # action required with the exact fix), a per-step detail line above it,
 # and an explicit remaining-manual-actions list: "none" when a human has
 # nothing left to do, otherwise every open item named with its fix
-# (adding a missing App key, installing the App, pushing the label-state
-# files, enabling the drainer units) — setup prints what it needs, it
+# (adding a missing App key, installing the App, enabling the drainer
+# units) — setup prints what it needs, it
 # never commits, pushes, or installs the App itself. Exit codes:
 # 0 — everything is ready; 2 — the pass completed, but at least one
 # manual action remains (the report on stdout is the product, the

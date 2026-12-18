@@ -27,14 +27,17 @@ factory_e2e_default_labels() {
   printf 'bug\ndocumentation\nduplicate\nenhancement\ngood first issue\nhelp wanted\ninvalid\nquestion\nwontfix\n'
 }
 
-# The five files `factory setup` seeds in a repo checkout — mirror of
-# the source constants (internal/queue/setup.go: AGENTS.md, issue-task
-# template, label-state workflow + script; internal/queue/config.go:
-# factory.toml). reset.sh removes exactly these, run.sh pushes exactly
-# these. Both consume the variable after sourcing lib.sh; the hooks also
-# analyze lib.sh standalone, where those uses are invisible:
+# The three files `factory setup` seeds in a repo checkout — mirror of
+# the source constants (internal/queue/setup.go: AGENTS.md, the
+# agent-task issue template; internal/queue/config.go: factory.toml;
+# #908: the label-state pair is no longer seeded — the label-state
+# machine is the drainer's Go reconciler). reset.sh removes exactly
+# these; setup writes them into the clone and never commits or pushes
+# (nothing needs pushing any more — no label-state files exist to
+# push). Both consume the variable after sourcing lib.sh; the hooks
+# also analyze lib.sh standalone, where those uses are invisible:
 # shellcheck disable=SC2034
-FACTORY_E2E_SEEDED_FILES="AGENTS.md factory.toml .github/ISSUE_TEMPLATE/agent-task.md .github/workflows/label-state.yml opencode/bin/enforce-label-state"
+FACTORY_E2E_SEEDED_FILES="AGENTS.md factory.toml .github/ISSUE_TEMPLATE/agent-task.md"
 
 e2e_die() {
   printf 'e2e: ERROR: %s\n' "$*" >&2

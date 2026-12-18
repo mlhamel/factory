@@ -125,37 +125,21 @@ order:
    in the binary (`internal/queue/templates/agent-task.md`, kept in
    sync with `.github/ISSUE_TEMPLATE/agent-task.md`); a template
    that already exists is never clobbered.
-5. The label state machine — `.github/workflows/label-state.yml`
-   and `opencode/bin/enforce-label-state`, copied from the same
-   embedded template home; it keeps the six queue labels mutually
-   exclusive (the invariant is documented in `docs/agent-queue.md`).
-   The files are repo content: setup never
-   pushes (the GitHub App token cannot write workflow files
-   anyway), the repo owner commits and pushes what setup staged.
-   The policy per file: missing → created; byte-identical to the
-   factory copy → `already present`; different but git-restorable
-   (the working-tree bytes match the index or the HEAD copy, so
-   nothing is lost) → refreshed, reported as
-   `refreshed stale … commit to apply`; different and not
-   restorable (a locally modified tracked file, an untracked
-   file, or a target whose git state cannot answer) → reported
-   as `left locally modified` / `left untracked`, left untouched.
-6. A report-only push check (#742) — `gh api` asks the repo's default
-   branch whether the two label-state files are already there: a hit
-   reports `already pushed to <repo>@<branch>` naming the two files, a
-   miss reports `written locally, not yet pushed to <repo>@<branch>`
-   naming the absent files as the repo owner's action item, and an API
-   failure (a mid-check network or rate-limit failure) degrades to one
-   `unable to verify` line. The check never aborts the run and never
-   commits or pushes.
-7. The per-repo config `factory.toml` at the repo root —
+5. The label state machine — not seeded at all (#908): the Go
+   reconciler (`internal/labelstate`, wired into the `factory run`
+   pass by #907) re-derives the label invariant on every drain from
+   the workflow's decision table, so no per-repo copies of
+   `.github/workflows/label-state.yml` or
+   `opencode/bin/enforce-label-state` are required. Setup's report
+   says so on the constant `label-state: ✓` row.
+6. The per-repo config `factory.toml` at the repo root —
    scaffolded only when the file is absent, every documented key
    commented out — the numeric knobs at their built-in defaults and
    the rest illustrative examples (the #521 shape), so the scaffold
    alone changes nothing; a file that already exists is left
    byte-for-byte untouched, never overwritten. Key list, defaults
    and the precedence order live under _Per-repo config_ below.
-8. The provider knobs (#858) — the pass asks which provider the
+7. The provider knobs (#858) — the pass asks which provider the
    queue drains with (`anthropic`, `ollama` or `openai`) and which
    model to run (a per-provider default is suggested), then offers
    to store that provider's API key in the home key store
@@ -172,16 +156,11 @@ order:
    the key seeds itself from the provider's standard environment
    variable only when no key is stored yet. Full story under
    _Providers, models and keys_ below.
-9. The drainer install — the exact same path as
+8. The drainer install — the exact same path as
    `factory install`, unless `--no-install`.
 
 Each step reports `created`, `already present` or `skipped`, so a
-second run changes nothing; the label state machine step instead
-reports its policy outcome (`refreshed stale`,
-`left locally modified`, `left untracked`). A repo seeded before
-the label state machine was distributed migrates by re-running
-`factory setup` — the stale tracked copies are then refreshed,
-still without anything being pushed. Flags: `--tooling-repo
+second run changes nothing. Flags: `--tooling-repo
 owner/repo` (selects which repo the `AGENTS.md` boundary text names;
 default `mlhamel/factory`), `--provider anthropic|ollama|openai` and
 `--model name` (pre-answer their prompts), `--check` (the pass
@@ -1854,7 +1833,7 @@ setup`).
 
 ### What setup writes and where
 
-`factory setup` (step 8 of the setup list above) settles the three answers:
+`factory setup` (step 7 of the setup list above) settles the three answers:
 
 - the **provider** — `anthropic | ollama | openai`; an unknown value
   is refused with the vocabulary named (the mis-pasted value itself

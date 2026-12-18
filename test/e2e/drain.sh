@@ -112,8 +112,8 @@ branch=$(e2e_default_branch)
 e2e_info "clone ready (default branch: $branch)"
 
 # The scaffold the session needs at QUEUE_REPO_DIR (untracked in the clone —
-# never pushed; the #771 setup legs assert the seed-file count, so the drain
-# keeps its additions out of git status):
+# never pushed; since #908 the #771 setup legs assert a three-file local
+# dirt count, so the drain keeps its additions out of git status):
 #   docker/session-run.sh + egress-proxy.py + egress-allow-hosts.txt — the
 #     session script and its fence (fence is the default network mode)
 #   versions.env — sandboxImagePin reads the versions.env beside the script

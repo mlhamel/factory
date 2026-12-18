@@ -2,8 +2,8 @@
 // transition machine as pure functions: the rule that keeps the six queue
 // state labels — needs-triage, agent-ready, agent-working, agent-blocked,
 // agent-done and needs-human — mutually consistent. It is a pure port of
-// the seeded enforce-label-state script
-// (internal/queue/templates/enforce-label-state, decisions from #678,
+// the enforce-label-state script (opencode/bin/enforce-label-state,
+// decisions from #678,
 // #764 and #899, reconciliation contract from #902): no gh, no
 // filesystem, no environment. State in, target out, everything
 // deterministic.
