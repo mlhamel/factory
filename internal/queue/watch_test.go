@@ -6,6 +6,9 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"strconv"
+	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -261,8 +264,11 @@ func TestWatchRenderErrorPropagates(t *testing.T) {
 	if !errors.Is(err, boom) {
 		t.Fatalf("err: want boom, got %v", err)
 	}
-	if want := "frame\n" + watchClear; buf.String() != want {
-		t.Fatalf("output: want last good frame then clear, got %q", buf.String())
+	// The erase clears in place before the next paint, so a render
+	// error exits with the last good frame left standing — no clear
+	// runs on the error path.
+	if want := "frame\n"; buf.String() != want {
+		t.Fatalf("output: want last good frame standing, got %q", buf.String())
 	}
 }
 
@@ -326,5 +332,199 @@ func TestWatchSignalDuringRenderQuitsQuietly(t *testing.T) {
 	}
 	if buf.String() != "" {
 		t.Fatalf("output: want empty on interrupted first render, got %q", buf.String())
+	}
+}
+
+func TestWatchEraseBuilds(t *testing.T) {
+	cases := []struct {
+		name string
+		prev string
+		row  int
+		col  int
+		dial bool
+		want string
+	}{
+		{"nothing painted yet", "", 24, 80, false, ""},
+		{"one-line frame", "tick\n", 24, 80, false, "\r\x1b[K" + strings.Repeat("\x1b[1A\x1b[K", 1)},
+		{"two-line frame", "a\nb\n", 24, 80, false, "\r\x1b[K" + strings.Repeat("\x1b[1A\x1b[K", 2)},
+		{"the dial row reserves a screen row", "a\nb\n", 2, 80, true, watchClear},
+		{"frame and dial row exactly fit", "a\n", 2, 80, true, "\r\x1b[K" + strings.Repeat("\x1b[1A\x1b[K", 1)},
+		{"taller than the screen", "a\nb\nc\n", 2, 80, false, watchClear},
+		{"exactly the screen height", "a\nb\nc\n", 3, 80, false, "\r\x1b[K" + strings.Repeat("\x1b[1A\x1b[K", 3)},
+		{"wider than the screen wraps", "abcdef\n", 24, 4, false, watchClear},
+		{"full-width line does not wrap", "abcdef\n", 24, 6, false, "\r\x1b[K" + strings.Repeat("\x1b[1A\x1b[K", 1)},
+		{"not newline-terminated", "half", 24, 80, false, watchClear},
+		{"unknown height", "a\n", 0, 80, false, watchClear},
+		{"unknown width", "a\n", 24, 0, false, watchClear},
+		{"runes not bytes", "é\n", 24, 1, false, "\r\x1b[K" + strings.Repeat("\x1b[1A\x1b[K", 1)},
+	}
+	for _, c := range cases {
+		if got := watchErase(c.prev, c.row, c.col, c.dial); got != c.want {
+			t.Fatalf("%s: want %q, got %q", c.name, c.want, got)
+		}
+	}
+}
+
+func TestWatchRepaintsInPlace(t *testing.T) {
+	var buf bytes.Buffer
+	frames := []string{"one\ntwo\n", "three\n", "four\nfive\nsix\n"}
+	next := 0
+	spec := WatchSpec{
+		Interval: 3 * time.Second,
+		Stdout:   &buf,
+		Limit:    3,
+		IsTTY:    func() bool { return true },
+		Height:   func() int { return 24 },
+		Width:    func() int { return 80 },
+		Wait:     func(time.Duration) bool { return true },
+		Render: func() (string, int, error) {
+			frame := frames[next]
+			next++
+			return frame, 0, nil
+		},
+	}
+	code, err := Watch(spec)
+	if err != nil {
+		t.Fatalf("err: %v", err)
+	}
+	if code != 0 {
+		t.Fatalf("code: want 0, got %d", code)
+	}
+	want := "one\ntwo\n" +
+		// the frame shrinks: both lines erased, next paint climbs back
+		"\r\x1b[K" + strings.Repeat("\x1b[1A\x1b[K", 2) + "three\n" +
+		// and grows again
+		"\r\x1b[K" + strings.Repeat("\x1b[1A\x1b[K", 1) + "four\nfive\nsix\n"
+	if buf.String() != want {
+		t.Fatalf("output:\nwant: %q\ngot:  %q", want, buf.String())
+	}
+}
+
+func TestWatchFallsBackWhenFrameOutgrowsScreen(t *testing.T) {
+	cases := []struct {
+		name   string
+		height int
+		width  int
+		frame  string
+	}{
+		{"taller than the screen", 2, 80, "a\nb\nc\n"},
+		{"wider than the screen", 24, 4, "abcdef\n"},
+		{"not newline-terminated", 24, 80, "half"},
+	}
+	for _, c := range cases {
+		var buf bytes.Buffer
+		spec := WatchSpec{
+			Interval: 3 * time.Second,
+			Stdout:   &buf,
+			Limit:    2,
+			IsTTY:    func() bool { return true },
+			Height:   func() int { return c.height },
+			Width:    func() int { return c.width },
+			Wait:     func(time.Duration) bool { return true },
+			Render: func() (string, int, error) {
+				return c.frame, 0, nil
+			},
+		}
+		if _, err := Watch(spec); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		want := c.frame + watchClear + c.frame
+		if buf.String() != want {
+			t.Fatalf("%s:\nwant: %q\ngot:  %q", c.name, want, buf.String())
+		}
+	}
+}
+
+func TestWatchDialSweepsBelowFrame(t *testing.T) {
+	var buf bytes.Buffer
+	var dial sync.Mutex
+	steps := 0
+	spec := WatchSpec{
+		Interval: 3 * time.Second,
+		Stdout:   &buf,
+		IsTTY:    func() bool { return true },
+		DialTick: 15 * time.Millisecond,
+		DialFace: func(step int) string {
+			dial.Lock()
+			steps++
+			dial.Unlock()
+			return "d" + strconv.Itoa(step)
+		},
+		Wait: func(time.Duration) bool {
+			// hold the watch open until the dial has swept at least
+			// twice past the frame, then stop
+			deadline := time.Now().Add(2 * time.Second)
+			for time.Now().Before(deadline) {
+				dial.Lock()
+				n := steps
+				dial.Unlock()
+				if n >= 2 {
+					return false
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			return false
+		},
+		Render: func() (string, int, error) { return "frame\n", 0, nil },
+	}
+	code, err := Watch(spec)
+	if err != nil {
+		t.Fatalf("err: %v", err)
+	}
+	if code != 0 {
+		t.Fatalf("code: want 0, got %d", code)
+	}
+	out := buf.String()
+	if !strings.HasPrefix(out, "frame\n") {
+		t.Fatalf("dial must live below the frame, got %q", out)
+	}
+	if !strings.Contains(out, "\r\x1b[Kd0") {
+		t.Fatalf("first dial sweep missing, got %q", out)
+	}
+	if !strings.Contains(out, "\r\x1b[Kd1") {
+		t.Fatalf("dial never advanced its sweep, got %q", out)
+	}
+	if !strings.HasSuffix(out, "\r\x1b[K") {
+		t.Fatalf("exit must wipe the dial line, ends with %q", out)
+	}
+}
+
+func TestWatchDialInert(t *testing.T) {
+	// a nil face stays dial-free even on a TTY (the CLI's palette-off
+	// gate installs no face at all)
+	var buf bytes.Buffer
+	spec := WatchSpec{
+		Interval: 3 * time.Second,
+		Stdout:   &buf,
+		Limit:    2,
+		IsTTY:    func() bool { return true },
+		Height:   func() int { return 24 },
+		Width:    func() int { return 80 },
+		Wait:     func(time.Duration) bool { return true },
+		Render:   func() (string, int, error) { return "tick\n", 0, nil },
+	}
+	if _, err := Watch(spec); err != nil {
+		t.Fatal(err)
+	}
+	want := "tick\n" + "\r\x1b[K\x1b[1A\x1b[K" + "tick\n"
+	if buf.String() != want {
+		t.Fatalf("nil face:\nwant: %q\ngot:  %q", want, buf.String())
+	}
+
+	// a non-TTY sink never draws the dial — and stops after the first
+	// tick, face or no face
+	silent := WatchSpec{
+		Interval: 3 * time.Second,
+		Stdout:   &buf,
+		IsTTY:    func() bool { return false },
+		DialFace: func(int) string { return "D" },
+		Render:   func() (string, int, error) { return "tick\n", 0, nil },
+	}
+	buf.Reset()
+	if _, err := Watch(silent); err != nil {
+		t.Fatal(err)
+	}
+	if want := "tick\n"; buf.String() != want {
+		t.Fatalf("non-tty face:\nwant: %q\ngot:  %q", want, buf.String())
 	}
 }

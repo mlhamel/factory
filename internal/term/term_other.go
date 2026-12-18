@@ -8,3 +8,13 @@ import "io"
 func IsTerminal(w io.Writer) bool {
 	return false
 }
+
+// Height reports 0 on platforms without the TIOCGWINSZ probe.
+func Height(w io.Writer) int {
+	return 0
+}
+
+// Width reports 0 on platforms without the TIOCGWINSZ probe.
+func Width(w io.Writer) int {
+	return 0
+}

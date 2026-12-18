@@ -82,6 +82,43 @@ var watchRun = func(spec queue.WatchSpec) (string, string, int) {
 	return "", "", code
 }
 
+// watchDial installs the brass manometer as the spec's dial face when
+// the HUD palette is on; the zero palette (colors off — pipe,
+// NO_COLOR) gets no dial, so watched output stays byte-identical when
+// not drawn to a live screen.
+func watchDial(spec queue.WatchSpec, hud theme.Palette) queue.WatchSpec {
+	if hud.Reset == "" {
+		return spec
+	}
+	spec.DialFace = dialFace(hud)
+	return spec
+}
+
+// dialFace builds the gauge face: a one-line brass manometer whose
+// needle sweeps left to right and back — ping-pong over the raw step
+// watch passes in — along an iron track studded with brass rivets.
+func dialFace(p theme.Palette) func(int) string {
+	const ticks = 16
+	return func(step int) string {
+		pos := step % (2*ticks - 2)
+		if pos > ticks-1 {
+			pos = 2*ticks - 2 - pos
+		}
+		track := p.Fer
+		for i := 0; i < ticks; i++ {
+			switch {
+			case i == pos:
+				track += p.Or + "◆" + p.Fer
+			case i%4 == 0 && i != 0 && i != ticks-1:
+				track += p.Laiton + "╸" + p.Fer
+			default:
+				track += "─"
+			}
+		}
+		return p.Laiton + "⟨" + track + p.Laiton + "⟩" + p.Reset
+	}
+}
+
 var showSign = banner.Sign
 
 var foldRun = func() (changelog.Result, error) {
@@ -613,11 +650,11 @@ func runReport(e *queue.Env, cmd string, args []string, tag string) (string, str
 			return watchRun(live)
 		}
 	}
-	spec := queue.WatchSpec{
+	spec := watchDial(queue.WatchSpec{
 		Interval: interval,
 		Stdout:   os.Stdout,
 		Render:   reportRender(e, cmd, rest, tag, flags.jsonOut),
-	}
+	}, e.HUD)
 	return watchRun(spec)
 }
 
@@ -670,7 +707,7 @@ func runStatsCmd(e *queue.Env, cmd string, args []string, tag string, explicit b
 	if err != nil {
 		return tag, dieStderr(err), 1
 	}
-	return watchRun(spec)
+	return watchRun(watchDial(spec, e.HUD))
 }
 
 func reportRender(e *queue.Env, cmd string, rest []string, tag string, jsonOut bool) func() (string, int, error) {
