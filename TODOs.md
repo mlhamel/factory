@@ -379,10 +379,11 @@ the harness from the laptop over Tailscale.
       `status` / `uninstall`), host fallbacks in `openhands/bin/gh-app-token`,
       the proactive PR suggestion in `opencode/AGENTS.md`, the `github app`
       row in `make status`, and `docs/github-app-opencode.md`. Machine side
-      still to do: run `make gh-app-install` on the PC (after creating the
-      App in the GitHub UI if that is not done yet), verify `gh-app-token
-token --repo <owner>/<repo>` mints a token, then let an agent session
-      push a branch and open a PR itself.
+      still to do: pair the App credentials on the PC (`factory setup` —
+      it walks App creation through the manifest flow; no checkout, no
+      creating the App in the GitHub UI by hand unless headless), verify
+      `factory ghapp token --repo <owner>/<repo>` mints a token, then let
+      an agent session push a branch and open a PR itself.
 
 ## Agent task queue
 
@@ -404,7 +405,8 @@ token --repo <owner>/<repo>` mints a token, then let an agent session
       systemd service + timer (a pass every 15 min on the PC), the
       `make queue-drain*` targets, `make sync` + `make status`
       coverage, 24 shell cases. Machine side still to do: run
-      `make queue-drain-install` on the PC (after `make gh-app-install`),
+      `make queue-drain-install` on the PC (after the GitHub App
+      credentials are paired — `factory setup`, no checkout needed),
       then watch the first automatic pass drain a real `agent-ready` issue.
 
 ## Setup / portability
