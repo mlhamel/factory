@@ -1498,6 +1498,211 @@ func TestFetchClockSkewReadsTheDateHeader(t *testing.T) {
 	}
 }
 
+// #909 label-state migration — setup identifies the factory-managed
+// stale copies of the once-seeded label-state pair against the last
+// shipped bytes, removes them itself in write mode and reports what to
+// commit; locally modified copies are named by exact path and never
+// touched, and a checkout without the pair stays silent.
+
+// migrateLabelStatePair seeds the once-seeded checkout paths with the
+// embedded goldens; an entry in tails is appended to that one file to
+// make it locally modified.
+func migrateLabelStatePair(t *testing.T, root string, tails map[string][]byte) {
+	t.Helper()
+	for _, target := range labelStateMigrationTargets {
+		path := filepath.Join(root, target.rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		body := append([]byte(nil), target.golden...)
+		if tail := tails[target.rel]; len(tail) > 0 {
+			body = append(body, tail...)
+		}
+		if err := os.WriteFile(path, body, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestSetupRemovesLabelStateStaleCopies(t *testing.T) {
+	e, _, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
+	writeLabelList(t, listFile)
+	migrateLabelStatePair(t, e.RepoDir, nil)
+
+	out, _, err := Setup(e, SetupOptions{NoInstall: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, frag := range []string{
+		"label-state migration: removed opencode/bin/enforce-label-state — safe to commit: removal",
+		"label-state migration: removed .github/workflows/label-state.yml — safe to commit: removal",
+		"  label-state migration: removed",
+	} {
+		if !strings.Contains(out, frag) {
+			t.Fatalf("out missing %q:\n%s", frag, out)
+		}
+	}
+	for _, rel := range []string{
+		filepath.Join(".github", "workflows", "label-state.yml"),
+		filepath.Join("opencode", "bin", "enforce-label-state"),
+	} {
+		if _, statErr := os.Stat(filepath.Join(e.RepoDir, rel)); !errors.Is(statErr, fs.ErrNotExist) {
+			t.Fatalf("%s must be gone after a write pass (stat: %v)", rel, statErr)
+		}
+	}
+	// The migration row tracks the detail lines' print order: it lands
+	// between the constant label-state row and config's.
+	lblState, migr, config := strings.Index(out, "  label-state: ✓"),
+		strings.Index(out, "  label-state migration: removed"), strings.Index(out, "  config: ")
+	if lblState < 0 || migr < 0 || config < 0 || !(lblState < migr && migr < config) {
+		t.Fatalf("migration row out of order in:\n%s", out)
+	}
+}
+
+func TestSetupCheckWouldRemoveLabelStateStaleCopies(t *testing.T) {
+	e, _, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
+	writeLabelList(t, listFile)
+	migrateLabelStatePair(t, e.RepoDir, nil)
+
+	out, _, err := Setup(e, SetupOptions{Check: true})
+	if !errors.Is(err, ErrSetupAction) {
+		t.Fatalf("a --check over stale copies must leave the removal open (err: %v)", err)
+	}
+	for _, frag := range []string{
+		"label-state migration: would remove opencode/bin/enforce-label-state — safe to commit: removal (--check)",
+		"label-state migration: would remove .github/workflows/label-state.yml — safe to commit: removal (--check)",
+		"  label-state migration: action required — run: factory setup (removes the factory-managed copies)",
+	} {
+		if !strings.Contains(out, frag) {
+			t.Fatalf("out missing %q:\n%s", frag, out)
+		}
+	}
+	if strings.Contains(out, "migration: removed") {
+		t.Fatalf("--check must not remove anything:\n%s", out)
+	}
+	// A check pass is read-only: both copies survive byte-identical.
+	for _, target := range labelStateMigrationTargets {
+		if got := readOrEmpty(t, filepath.Join(e.RepoDir, target.rel)); got != string(target.golden) {
+			t.Fatalf("--check rewrote %s (%d bytes)", target.rel, len(got))
+		}
+	}
+}
+
+func TestSetupRemovesOnlyByteIdenticalLabelStateCopies(t *testing.T) {
+	e, _, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
+	writeLabelList(t, listFile)
+	tails := map[string][]byte{
+		filepath.Join("opencode", "bin", "enforce-label-state"): []byte("\n# local edit — not factory-managed\n"),
+	}
+	migrateLabelStatePair(t, e.RepoDir, tails)
+
+	out, _, err := Setup(e, SetupOptions{NoInstall: true})
+	if !errors.Is(err, ErrSetupAction) {
+		t.Fatalf("a locally modified copy must stay an open action (err: %v)", err)
+	}
+	for _, frag := range []string{
+		// The factory-managed copy is removed by setup itself...
+		"label-state migration: removed .github/workflows/label-state.yml — safe to commit: removal",
+		// ...while the modified one is named by exact path and kept.
+		"label-state migration: locally modified opencode/bin/enforce-label-state — not factory-managed; review and remove by hand",
+		"  label-state migration: action required — review and remove by hand: opencode/bin/enforce-label-state",
+	} {
+		if !strings.Contains(out, frag) {
+			t.Fatalf("out missing %q:\n%s", frag, out)
+		}
+	}
+	scriptPath := filepath.Join(e.RepoDir, "opencode", "bin", "enforce-label-state")
+	if got := readOrEmpty(t, scriptPath); got != string(enforceLabelStateGolden)+"\n# local edit — not factory-managed\n" {
+		t.Fatalf("a locally modified copy must not be touched by setup:\n%q", got)
+	}
+	if _, statErr := os.Stat(filepath.Join(e.RepoDir, ".github", "workflows", "label-state.yml")); !errors.Is(statErr, fs.ErrNotExist) {
+		t.Fatalf("the byte-identical copy must be removed (stat: %v)", statErr)
+	}
+}
+
+func TestSetupCheckNeverDeletesModifiedLabelStateCopies(t *testing.T) {
+	e, _, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
+	writeLabelList(t, listFile)
+	migrateLabelStatePair(t, e.RepoDir, map[string][]byte{
+		filepath.Join("opencode", "bin", "enforce-label-state"):  []byte("\n# local edit\n"),
+		filepath.Join(".github", "workflows", "label-state.yml"): []byte("# local edit\n"),
+	})
+
+	out, _, err := Setup(e, SetupOptions{Check: true})
+	if !errors.Is(err, ErrSetupAction) {
+		t.Fatalf("a --check over modified copies must leave the review open (err: %v)", err)
+	}
+	for _, frag := range []string{
+		"label-state migration: locally modified opencode/bin/enforce-label-state — not factory-managed; review and remove by hand",
+		"label-state migration: locally modified .github/workflows/label-state.yml — not factory-managed; review and remove by hand",
+		"  label-state migration: action required — review and remove by hand: opencode/bin/enforce-label-state, .github/workflows/label-state.yml",
+	} {
+		if !strings.Contains(out, frag) {
+			t.Fatalf("out missing %q:\n%s", frag, out)
+		}
+	}
+	// A check pass is read-only: the modified bytes survive untouched.
+	edited := map[string]string{
+		filepath.Join("opencode", "bin", "enforce-label-state"):  string(enforceLabelStateGolden) + "\n# local edit\n",
+		filepath.Join(".github", "workflows", "label-state.yml"): string(labelStateYmlGolden) + "# local edit\n",
+	}
+	for rel, want := range edited {
+		if got := readOrEmpty(t, filepath.Join(e.RepoDir, rel)); got != want {
+			t.Fatalf("--check rewrote the modified %s:\n%s", rel, got)
+		}
+	}
+}
+
+func TestSetupLabelStateMigrationIdempotent(t *testing.T) {
+	e, _, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
+	writeLabelList(t, listFile)
+
+	// A checkout that never carried the pair reports nothing.
+	out, _, err := Setup(e, SetupOptions{NoInstall: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "label-state migration") || strings.Contains(out, "safe to commit") {
+		t.Fatalf("a clean checkout must carry no migration lines:\n%s", out)
+	}
+
+	// A pair seeded after that pass is gone by the next one.
+	migrateLabelStatePair(t, e.RepoDir, nil)
+	out, _, err = Setup(e, SetupOptions{NoInstall: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "label-state migration: removed opencode/bin/enforce-label-state") {
+		t.Fatalf("out missing the removal lines:\n%s", out)
+	}
+
+	// After the removal a further pass is silent again (#909).
+	out, _, err = Setup(e, SetupOptions{NoInstall: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "label-state migration") || strings.Contains(out, "safe to commit") {
+		t.Fatalf("the pass after removal must report nothing:\n%s", out)
+	}
+}
+
+// TestLabelStateMigrationGoldensPinLastShippedBytes pins the embedded
+// goldens to the exact bytes factory setup shipped for the pair: any
+// change to them changes what migration calls factory-managed, so a
+// drift is loud (and the #899 agent-blocked STATE_LABELS entry stays
+// part of the script bytes).
+func TestLabelStateMigrationGoldensPinLastShippedBytes(t *testing.T) {
+	if len(enforceLabelStateGolden) != 8502 {
+		t.Fatalf("enforce-label-state golden is %d bytes — want the 8502 shipped through e51b939^", len(enforceLabelStateGolden))
+	}
+	if !strings.Contains(string(enforceLabelStateGolden), "agent-blocked") {
+		t.Fatal("enforce-label-state golden lost the #899 agent-blocked STATE_LABELS entry")
+	}
+	if len(labelStateYmlGolden) != 2764 {
+		t.Fatalf("label-state.yml golden is %d bytes — want the 2764 shipped through e51b939^", len(labelStateYmlGolden))
+	}
+}
+
 // --- helpers ---
 
 func setupEnvOrDie(t *testing.T) *Env {
