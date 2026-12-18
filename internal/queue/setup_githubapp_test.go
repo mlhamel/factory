@@ -203,7 +203,11 @@ func mustNotExist(t *testing.T, path string, label string) {
 func TestGitHubAppCheckVerifiedReadOnly(t *testing.T) {
 	e, conf, key := appStageSetup(t)
 	appWriteFile(t, key, appTestPEM(t), 0o600)
-	t.Setenv("GITHUB_APP_ID", "888888") // the stub mints for this id
+	t.Setenv("GITHUB_APP_ID", "888888")
+	// The verify leg mints in process: stand in the API the mint
+	// walks — an installation owned by the repo's owner — and the
+	// probe resolves, grants and mints green.
+	appMintStub(t, `[{"id":301,"account":{"login":"octo-org"}}]`)
 	buf := new(bytes.Buffer)
 	pinSetupHooks(t, nil, buf, false)
 	opened := pinAppBrowser(t)
@@ -237,7 +241,12 @@ func TestGitHubAppCheckVerifiedReadOnly(t *testing.T) {
 func TestGitHubAppCheckUnresolvedDropsThrough(t *testing.T) {
 	e, conf, key := appStageSetup(t)
 	appWriteFile(t, key, appTestPEM(t), 0o600)
-	t.Setenv("GITHUB_APP_ID", "555555") // the stub fails this id generically
+	t.Setenv("GITHUB_APP_ID", "555555")
+	// The built-in leg mints in process: the stub API reports the App
+	// installed for another owner only, so the probe dies — and under
+	// --check any die keeps today's drop-through, the row renders as
+	// unresolved and the pass flows on.
+	appMintStub(t, `[{"id":201,"account":{"login":"acme"}}]`)
 	buf := new(bytes.Buffer)
 	pinSetupHooks(t, nil, buf, false)
 
@@ -291,12 +300,11 @@ func TestGitHubAppCheckMissingIsInstructions(t *testing.T) {
 // TestGitHubAppNonInteractiveInstructions runs the write shape with the
 // scripted-run escape: the missing pair prints the same instructions
 // and stops — a non-interactive pass must never prompt or listen; a
-// half pair (id without key) still goes mint-first: the helper
-// arbitrates the pair, and a key file the local check cannot read does
-// not stop the pass while the helper signs (#746's report-and-continue
-// mirrored at stage level).
+// half pair (id without key) dies mint-first: the built-in helper signs
+// the mint itself, so without a readable key the pair cannot mint and
+// the failure classifies as the pair-fix row that stops the pass.
 func TestGitHubAppNonInteractiveInstructions(t *testing.T) {
-	e, conf, _ := appStageSetup(t)
+	e, conf, key := appStageSetup(t)
 	t.Setenv("FACTORY_SETUP_NO_PROMPTS", "1")
 	buf := new(bytes.Buffer)
 	pinSetupHooks(t, nil, buf, false)
@@ -311,20 +319,23 @@ func TestGitHubAppNonInteractiveInstructions(t *testing.T) {
 	mustContain(t, line, "no credentials yet — create the App manually")
 	mustContain(t, line, "3. install the App for this repo")
 
-	// Half pair, mint-first (#746's continuation): the id is on
-	// record and the helper still signs without the local key file —
-	// the probe runs, the pair verifies, and the key finding stops
-	// nothing. The helper arbitrates; the key-focused instruction
-	// text stays the fallback for a helper that cannot sign.
+	// Half pair: the id is on record but the built-in leg signs the
+	// mint itself — with no key file to read the pair cannot mint,
+	// the mint dies with the key-focused message before any API
+	// call, and the classification stops the pass on the pair-fix
+	// row.
 	t.Setenv("GITHUB_APP_ID", "888888")
 	line, _, stop, err = appStageRun(e, "octo-org/repo", SetupOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stop {
-		t.Fatal("a minting helper arbitrates the pair — a missing key file must not stop the pass")
+	if !stop {
+		t.Fatal("a half pair cannot mint without a readable key — it must stop the pass")
 	}
-	mustContain(t, line, "github-app: credentials verified (repo-scoped token minted for octo-org/repo)")
+	// the mint die rides through the flattening verbatim: "ghapp: " +
+	// "ERROR: " prefix and container/host halves intact.
+	mustContain(t, line, "the recorded pair does not mint — ghapp: ERROR: private key not readable: "+key)
+	mustContain(t, line, "host: is ~/.config/openhands/github-app.pem present with mode 600?")
 	mustNotExist(t, conf, "the conf file")
 }
 
@@ -337,6 +348,11 @@ func TestGitHubAppNonInteractiveUninstalledLiteral(t *testing.T) {
 	t.Setenv("FACTORY_SETUP_NO_PROMPTS", "1")
 	appWriteFile(t, key, appTestPEM(t), 0o600)
 	t.Setenv("GITHUB_APP_ID", "222222")
+	// The probe mints in process: the pair is fine but the stub API
+	// only knows an installation for another owner — the reach
+	// classification fires, and the scripted run takes the action row
+	// without ever waiting for an install.
+	appMintStub(t, `[{"id":201,"account":{"login":"acme"}}]`)
 	buf := new(bytes.Buffer)
 	pinSetupHooks(t, nil, buf, false)
 
@@ -361,6 +377,10 @@ func TestGitHubAppInteractiveNotInstalledWaitsThenGivesUp(t *testing.T) {
 	e, _, key := appStageSetup(t)
 	appWriteFile(t, key, appTestPEM(t), 0o600)
 	t.Setenv("GITHUB_APP_ID", "111111")
+	// Every re-mint hits the stub API, which only knows an
+	// installation for another owner: the pair resolves, the
+	// installation never appears, and the wait loop burns its tries.
+	appMintStub(t, `[{"id":201,"account":{"login":"acme"}}]`)
 	answers := promptAnswersFile(t, "\n\n\n\n\n\n\n")
 	buf := new(bytes.Buffer)
 	pinSetupHooks(t, answers, buf, true)
@@ -388,8 +408,8 @@ func TestGitHubAppInteractiveNotInstalledWaitsThenGivesUp(t *testing.T) {
 
 // TestGitHubAppManualLegRejectsWrongPairBeforeWrite runs the half-pair
 // dispatcher (key on record, id missing) through the manual leg with a
-// wrong id first: the pair is rejected before any write, the loop
-// continues, the right id lands and the recorded files carry it —
+// garbage key first: the pair is rejected before any write, the loop
+// continues, the real pair lands and the recorded files carry it —
 // 0600 files in 0700 dirs, tightened even over incumbent loose files,
 // and no key material echoed anywhere in the captured prompts.
 func TestGitHubAppManualLegRejectsWrongPairBeforeWrite(t *testing.T) {
@@ -406,9 +426,18 @@ func TestGitHubAppManualLegRejectsWrongPairBeforeWrite(t *testing.T) {
 	if err := os.WriteFile(key, appTestPEM(t), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// Wrong id first: the stub's jwt leg refuses 999999 with this key,
-	// the loop re-prompts both id and path, then the id that signs.
-	answers := promptAnswersFile(t, "999999\n"+key+"\n888888\n"+key+"\n")
+	// The accepted pair must mint green: the stub API knows an
+	// installation for the repo's owner.
+	appMintStub(t, `[{"id":301,"account":{"login":"octo-org"}}]`)
+	// A garbage .pem signs nothing: validation (PEM sanity, then the
+	// offline jwt sign) rejects the first attempt before any write,
+	// the loop re-prompts both id and path, then the pair that signs
+	// and mints lands.
+	bad := filepath.Join(filepath.Dir(key), "garbage.pem")
+	if err := os.WriteFile(bad, []byte("definitely not a PEM body\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	answers := promptAnswersFile(t, "999999\n"+bad+"\n888888\n"+key+"\n")
 	buf := new(bytes.Buffer)
 	pinSetupHooks(t, answers, buf, true)
 
@@ -533,6 +562,9 @@ func TestGitHubAppManifestFlowPasteCode(t *testing.T) {
 	}
 	base, got := startConversions(t, appConversionCase{status: http.StatusCreated, body: string(body)})
 	pinAppAPI(t, base)
+	// The recorded pair must mint green: the stub API knows an
+	// installation for the repo's owner.
+	appMintStub(t, `[{"id":401,"account":{"login":"octo-org"}}]`)
 	answers := promptAnswersFile(t, "reg-code-123\n")
 	buf := new(bytes.Buffer)
 	pinSetupHooks(t, answers, buf, true)
@@ -613,6 +645,9 @@ func TestGitHubAppManifestFlowListenerCallback(t *testing.T) {
 	}
 	base, got := startConversions(t, appConversionCase{status: http.StatusCreated, body: string(respBody)})
 	pinAppAPI(t, base)
+	// The recorded pair must mint green: the stub API knows an
+	// installation for the repo's owner.
+	appMintStub(t, `[{"id":401,"account":{"login":"octo-org"}}]`)
 	// Empty stdin: the paste goroutine reads EOF, the browser leg wins.
 	answers := promptAnswersFile(t, "")
 	pinSetupHooks(t, answers, new(bytes.Buffer), true)
@@ -814,11 +849,12 @@ func TestAppPEMFromWire(t *testing.T) {
 	}
 }
 
-// TestGitHubAppPairValidationShapes checks the offline half of the
-// pair validation directly: a garbage PEM is refused before any child
-// process, a real one passes the sanity gate, and the wrong-pair id is
-// refused by the stub's jwt leg through the same path the manual leg
-// uses.
+// TestGitHubAppPairValidationShapes checks the offline pair gate
+// directly: a garbage PEM is refused before any child process, a sound
+// one passes sanity, and the built-in jwt leg dies on a non-numeric id
+// while signing any numeric one with a sound key — a wrong pairing
+// (an id this key does not belong to) only shows at the token mint,
+// where the installation resolution runs, never offline.
 func TestGitHubAppPairValidationShapes(t *testing.T) {
 	if err := appKeySanity([]byte("not a pem")); err == nil {
 		t.Fatal("garbage must not parse")
@@ -826,10 +862,14 @@ func TestGitHubAppPairValidationShapes(t *testing.T) {
 	if err := appKeySanity(appTestPEM(t)); err != nil {
 		t.Fatalf("a sound key must pass sanity: %v", err)
 	}
-	// The wrong-pair id is refused by the stub's jwt leg through the
-	// same path the manual leg uses.
-	if err := appValidatePair("999999", appTestPEM(t), appStubBin(t)); err == nil {
-		t.Fatal("the wrong pair must not validate")
+	if err := appValidatePair("not-a-number", appTestPEM(t)); err == nil {
+		t.Fatal("a non-numeric id must not validate")
+	}
+	if err := appValidatePair("999999", []byte("-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----\n")); err == nil {
+		t.Fatal("an un-signable key must not validate")
+	}
+	if err := appValidatePair("999999", appTestPEM(t)); err != nil {
+		t.Fatalf("a numeric id with a sound key must pass the offline gate: %v", err)
 	}
 }
 

@@ -1,7 +1,14 @@
 package main
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
+	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -481,6 +488,46 @@ if [ "$1 $2" = "label create" ]; then exit 0; fi
 exit 1
 `
 
+// runSetupWriteKey returns a real 2048-bit RSA PEM written at 0600
+// (never the old FAKE-PEM-KEY-NOT-REAL fixture): since #890 the setup
+// stage signs its one-mint-walks-the-chain JWT in process, so a key
+// that never parses dies the mint before the stage renders.
+func runSetupWriteKey(t *testing.T) string {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "app-key.pem")
+	pemRaw := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY",
+		Bytes: x509.MarshalPKCS1PrivateKey(key)})
+	if err := os.WriteFile(path, pemRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// runSetupMintStub is the cmd-side stand-in for api.github.com (the
+// GITHUB_API root the in-process mint resolves): a one-installation
+// list matching the x/y owner, a counted-access_tokens-free token
+// grant, and a permissive default for the minted token's repo check.
+func runSetupMintStub(t *testing.T) {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/app/installations", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `[{"id":301,"account":{"login":"x"}}]`)
+	})
+	mux.HandleFunc("/app/installations/301/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"token":"tok-301"}`)
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"name":"stub"}`)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	t.Setenv("GITHUB_API", srv.URL)
+}
+
 func TestRunSetupNoInstallRunsExit0(t *testing.T) {
 	bin := t.TempDir()
 	t.Setenv("PATH", bin)
@@ -494,17 +541,19 @@ func TestRunSetupNoInstallRunsExit0(t *testing.T) {
 	}
 	// #746: an absent App key is an action item that flips setup to
 	// exit 2, so the fixture presents its own 0600 key instead of
-	// leaning on the runner's ambient GITHUB_APP_KEY_FILE.
-	keyPath := filepath.Join(t.TempDir(), "app-key.pem")
-	if err := os.WriteFile(keyPath, []byte("FAKE-PEM-KEY-NOT-REAL\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	// leaning on the runner's ambient GITHUB_APP_KEY_FILE. It must be
+	// a parseable PEM: the #890 setup stage mints in process (the
+	// pair's JWT is signed here, not through the TokenBin stub).
+	keyPath := runSetupWriteKey(t)
 	t.Setenv("GITHUB_APP_KEY_FILE", keyPath)
 	// #883: same hermeticity as the key — appCredentialsResolve reads
 	// the App id from the ambient env before any conf fallback, so pin
 	// it or the pass only reads clean where the invoking shell leaks
 	// one in (CI runners: "the App id is not on record", exit 2).
 	t.Setenv("GITHUB_APP_ID", "999999")
+	// #890: the pair's mint resolves /app/installations against a
+	// local API stand-in, never the real api.github.com.
+	runSetupMintStub(t)
 	repoDir := t.TempDir()
 	e := &queue.Env{Repo: "x/y", RepoDir: repoDir, TokenBin: tokenPath}
 	out, errMsg, code := Run([]string{"setup", "--no-install"}, "factory", e)
@@ -593,16 +642,16 @@ func TestRunSetupCheckFreshRepoExits2WithReport(t *testing.T) {
 	if err := os.WriteFile(tokenPath, []byte("#!/bin/sh\nif [ \"$1\" = token ]; then printf 'v1.stub-installation-token\\n'; exit 0; fi\nif [ \"$1\" = gh ]; then shift; exec gh \"$@\"; fi\nexit 9\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	keyPath := filepath.Join(t.TempDir(), "app-key.pem")
-	if err := os.WriteFile(keyPath, []byte("FAKE-PEM-KEY-NOT-REAL\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	// Parseable: the #890 --check pins the github-app row through the
+	// in-process pair mint, so a non-PEM die would flip it unresolved.
+	keyPath := runSetupWriteKey(t)
 	t.Setenv("GITHUB_APP_KEY_FILE", keyPath)
 	// #883: same hermeticity as the key — appCredentialsResolve reads
 	// the App id from the ambient env before any conf fallback, so pin
 	// it or the pass only reads clean where the invoking shell leaks
 	// one in (CI runners: "the App id is not on record", exit 2).
 	t.Setenv("GITHUB_APP_ID", "999999")
+	runSetupMintStub(t)
 	e := &queue.Env{
 		Repo:     "x/y",
 		RepoDir:  t.TempDir(),
