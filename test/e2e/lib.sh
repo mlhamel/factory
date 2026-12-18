@@ -93,9 +93,16 @@ e2e_stage_key() {
   E2E_KEY_FILE=$E2E_WORK/key.pem
   if [ "$E2E_KEY_SOURCE" = "env:FACTORY_E2E_APP_PRIVATE_KEY" ]; then
     printf '%s\n' "$FACTORY_E2E_APP_PRIVATE_KEY" >"$E2E_KEY_FILE"
-  else
+  elif [ "$E2E_KEY_SOURCE" != "$E2E_KEY_FILE" ]; then
     cat "$E2E_KEY_SOURCE" >"$E2E_KEY_FILE"
   fi
+  # Staging can run twice: the export above makes every later stage
+  # (reset.sh re-stages as its own process) see the staged file itself
+  # as $E2E_KEY_SOURCE, and a blind cat file>file truncates at open —
+  # a 0-byte key.pem the wrapper's dgst cannot sign. Re-staging the
+  # already-staged file is a no-op; an empty result dies here instead
+  # of failing the fac-fresh leg six legs later.
+  [ -s "$E2E_KEY_FILE" ] || e2e_die "staged test-App key $E2E_KEY_FILE is empty — no PEM bytes landed"
   chmod 600 "$E2E_KEY_FILE"
   export FACTORY_E2E_APP_KEY_FILE="$E2E_KEY_FILE"
   unset FACTORY_E2E_APP_PRIVATE_KEY || true
