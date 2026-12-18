@@ -87,6 +87,10 @@ const (
 	setupSkipped        setupState = "skipped"
 	setupAbsent         setupState = "absent"
 	setupActionRequired setupState = "action required"
+	// removed is a settled write-pass finding (#909): the pass deleted
+	// the artifact itself — no manual action, the detail line says what
+	// to commit.
+	setupRemoved setupState = "removed"
 )
 
 // setupStep couples a step's verdict with the manual fix it needs —
@@ -329,6 +333,15 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 	// surface instead.
 	labelStateStep := labelStateReportStep()
 
+	// #909: repos seeded before #908 stopped distributing the
+	// label-state pair still carry it — the migration pins each
+	// factory-managed stale copy against the last shipped bytes and
+	// reports what to commit; a write pass also removes them itself.
+	migrationLines, migrationSteps, err := labelStateMigrationStage(root, opts.Check)
+	if err != nil {
+		return "", "", err
+	}
+
 	var configLine string
 	if opts.Check {
 		configLine, err = seedRepoConfigCheck(root)
@@ -369,6 +382,11 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 	// the #907 run pass applies the internal/labelstate machine, so no
 	// per-repo files are distributed and nothing is verified remotely.
 	fmt.Fprintf(out, "label-state: reconciled by the drainer pass on %s — no per-repo files required\n", repo)
+	// #909: the migration findings follow it — at most one line per
+	// once-seeded path, absent from a clean checkout entirely.
+	for _, line := range migrationLines {
+		fmt.Fprintln(out, line)
+	}
 	fmt.Fprintln(out, configLine)
 	fmt.Fprintln(out, providerLine)
 	fmt.Fprintln(out, appStageLine)
@@ -379,7 +397,8 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 		out.WriteString(sandboxReport)
 		out.WriteString(wsl2Report)
 		return finishSetupReport(out, append(setupStepList(appStep, keyStep, labelStep, agentsStep,
-			templateStep, labelStateStep, configStep, providerStep, appStageStep, unitsStep, sandboxStep),
+			templateStep, labelStateStep, configStep, providerStep, appStageStep, unitsStep, sandboxStep,
+			migrationSteps),
 			wsl2Steps...), "")
 	}
 	if opts.NoInstall {
@@ -389,7 +408,7 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 		out.WriteString(wsl2Report)
 		return finishSetupReport(out, append(setupStepList(appStep, keyStep, labelStep, agentsStep,
 			templateStep, labelStateStep, configStep, providerStep, appStageStep,
-			setupStep{"units", setupSkipped, ""}, sandboxStep),
+			setupStep{"units", setupSkipped, ""}, sandboxStep, migrationSteps),
 			wsl2Steps...),
 			"add the drainer later with: factory install\n")
 	}
@@ -407,7 +426,8 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 	out.WriteString(sandboxReport)
 	out.WriteString(wsl2Report)
 	return finishSetupReport(out, append(setupStepList(appStep, keyStep, labelStep, agentsStep,
-		templateStep, labelStateStep, configStep, providerStep, appStageStep, unitsStep, sandboxStep),
+		templateStep, labelStateStep, configStep, providerStep, appStageStep, unitsStep, sandboxStep,
+		migrationSteps),
 		wsl2Steps...),
 		installHint)
 }
@@ -415,13 +435,15 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 // setupStepList collects a pass's report rows in the order their detail
 // lines print — the app and key preflight findings, then labels,
 // agents, template, label-state (#908: the drainer-side reconciler
-// surface, no per-repo rows), config, provider, the #880 github-app
-// stage, units and sandbox. The #803 WSL2 environment rows
-// (wsl2, paths, clock) print when the host is WSL2; the caller appends
-// them after sandbox so the list keeps tracking the detail lines' print
-// order.
-func setupStepList(app, key, labels, agents, template, labelState, config, provider, githubApp, units, sandbox setupStep) []setupStep {
-	return []setupStep{app, key, labels, agents, template, labelState, config, provider, githubApp, units, sandbox}
+// surface, no per-repo rows), the #909 migration rows (only when the
+// checkout carries once-seeded label-state files), config, provider,
+// the #880 github-app stage, units and sandbox. The #803 WSL2
+// environment rows (wsl2, paths, clock) print when the host is WSL2;
+// the caller appends them after sandbox so the list keeps tracking the
+// detail lines' print order.
+func setupStepList(app, key, labels, agents, template, labelState, config, provider, githubApp, units, sandbox setupStep, migration []setupStep) []setupStep {
+	list := []setupStep{app, key, labels, agents, template, labelState}
+	return append(append(list, migration...), config, provider, githubApp, units, sandbox)
 }
 
 // sandboxSetupPreflight runs the #646 sandbox preflight inside setup's
