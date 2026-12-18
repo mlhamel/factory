@@ -78,13 +78,16 @@ case_docker_session_run_dryrun_no_token() {
     "the key file mounts read-only into /secrets"
   check_contains "${CASE_HOME}/dry.out" "-e REPO_SLUG=mlhamel/factory" \
     "the container mints against the repo slug"
+  # shellcheck disable=SC2016  # the needle matches the literal emitted mint snippet, ${...} must not expand here
   check_contains "${CASE_HOME}/dry.out" \
     'bash -c: $'"'"'if token="$(/usr/local/bin/gh-app-token token --repo "${REPO_SLUG}"' \
     "the container mints via the image's baked helper"
+  # shellcheck disable=SC2016  # the needle matches the literal emitted mint snippet, ${...} must not expand here
   check_contains "${CASE_HOME}/dry.out" 'then\n  export GH_TOKEN="$token"' \
     "the mint exports GH_TOKEN inside the container shell"
   check_contains "${CASE_HOME}/dry.out" "WARN gh token mint failed" \
     "a failed mint degrades to an unauthenticated gh CLI"
+  # shellcheck disable=SC2016  # the needle matches the literal emitted run command, ${...} must not expand here
   check_contains "${CASE_HOME}/dry.out" \
     'exec timeout "${SESSION_TIMEOUT}s" opencode run --standalone --auto --archived --format json' \
     "the container still runs the session under timeout"
@@ -124,9 +127,11 @@ case_docker_session_run_real_mints_token() {
     "the key file mounts read-only into /secrets"
   check_contains "${STUB_LOG}" "-e REPO_SLUG=mlhamel/factory" \
     "the container mints against the repo slug"
+  # shellcheck disable=SC2016  # the needle matches the literal emitted mint snippet, ${...} must not expand here
   check_contains "${STUB_LOG}" \
     '/usr/local/bin/gh-app-token token --repo "${REPO_SLUG}"' \
     "the container mints via the image's baked helper"
+  # shellcheck disable=SC2016  # the needle matches the literal emitted run command, ${...} must not expand here
   check_contains "${STUB_LOG}" \
     'exec timeout "${SESSION_TIMEOUT}s" opencode run --standalone --auto --archived --format json' \
     "the container still runs the session under timeout"

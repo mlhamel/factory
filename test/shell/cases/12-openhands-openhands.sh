@@ -251,6 +251,11 @@ case_openhands_gh_app_real_acl() {
   chmod 600 "$key"
   setfacl -m u:10001:r-- "$key"
   printf 'GITHUB_APP_ID=123456\n' > "${key%.pem}.conf"
+  # #891: the helper is resolved from the standard host locations, not the
+  # repo checkout — stage it at the `make gh-app-install` target first, or
+  # ensure_github_app short-circuits and never repairs the key's ACL.
+  mkdir -p "${CASE_HOME}/.local/bin"
+  cp "${ROOT}/openhands/bin/gh-app-token" "${CASE_HOME}/.local/bin/gh-app-token"
   bash -c 'source "$1"; ensure_github_app; ensure_github_app' _ \
     "${ROOT}/openhands/openhands.sh" > "${CASE_HOME}/out.log" 2>&1
   check_rc 0 "$?" "GitHub App setup succeeds twice with real ACL changes"

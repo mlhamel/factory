@@ -52,6 +52,7 @@ case_docker_session_run_prompt_file_real() {
     "the script relays the container exit code"
   check_not_contains "${STUB_LOG}" "checkout-helper" \
     "the host never calls the checkout's gh-app-token (baked helper mints)"
+  # shellcheck disable=SC2016  # the needle matches the literal emitted mint snippet, ${...} must not expand here
   check_contains "${STUB_LOG}" \
     '/usr/local/bin/gh-app-token token --repo "${REPO_SLUG}"' \
     "the container's baked helper mints the token"
