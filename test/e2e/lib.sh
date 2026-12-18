@@ -93,9 +93,16 @@ e2e_stage_key() {
   E2E_KEY_FILE=$E2E_WORK/key.pem
   if [ "$E2E_KEY_SOURCE" = "env:FACTORY_E2E_APP_PRIVATE_KEY" ]; then
     printf '%s\n' "$FACTORY_E2E_APP_PRIVATE_KEY" >"$E2E_KEY_FILE"
-  else
+  elif [ "$E2E_KEY_SOURCE" != "$E2E_KEY_FILE" ]; then
     cat "$E2E_KEY_SOURCE" >"$E2E_KEY_FILE"
   fi
+  # Staging can run twice: the export above makes every later stage
+  # (reset.sh re-stages as its own process) see the staged file itself
+  # as $E2E_KEY_SOURCE, and a blind cat file>file truncates at open —
+  # a 0-byte key.pem the wrapper's dgst cannot sign. Re-staging the
+  # already-staged file is a no-op; an empty result dies here instead
+  # of failing the fac-fresh leg six legs later.
+  [ -s "$E2E_KEY_FILE" ] || e2e_die "staged test-App key $E2E_KEY_FILE is empty — no PEM bytes landed"
   chmod 600 "$E2E_KEY_FILE"
   export FACTORY_E2E_APP_KEY_FILE="$E2E_KEY_FILE"
   unset FACTORY_E2E_APP_PRIVATE_KEY || true
@@ -442,7 +449,17 @@ e2e_assert_string_nonempty() { # $1 label, $2 string
   [ -n "$2" ] || e2e_fail "assert $1: string is empty"
 }
 e2e_assert_file_contains() { # $1 label, $2 file, $3 needle
-  grep -qF -- "$3" "$2" || e2e_fail "assert $1: $2 does not contain '$3'"
+  if grep -qF -- "$3" "$2"; then
+    return 0
+  fi
+  if [ -f "$2" ]; then
+    printf -- '--- leg log: %s (assert failure dump) ---\n' "$2" >&2
+    cat "$2" >&2
+    printf -- '--- end leg log ---\n' >&2
+  else
+    printf -- '--- leg log missing on assert failure: %s ---\n' "$2" >&2
+  fi
+  e2e_fail "assert $1: $2 does not contain '$3'"
 }
 e2e_assert_no_file_contains() { # $1 label, $2 file, $3 needle
   ! grep -qF -- "$3" "$2" || e2e_fail "assert $1: $2 unexpectedly contains '$3'"
