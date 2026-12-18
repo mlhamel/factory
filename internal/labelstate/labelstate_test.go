@@ -146,6 +146,85 @@ func TestSeededTransitions(t *testing.T) {
 			present: NewSet(LabelAgentWorking, LabelAgentDone),
 			want:    Target{Keep: NewSet(LabelAgentWorking), Remove: NewSet(LabelAgentDone)},
 		},
+		// #922 parent completion: the mint lane and the demotion lane,
+		// both driven by sub-issue evidence.
+		{
+			name:    "a parent whose last sub-issue closed mints agent-done over triage",
+			state:   StateOpen,
+			present: NewSet(LabelNeedsTriage),
+			ev:      Evidence{HasChildren: true},
+			want:    Target{Add: NewSet(LabelAgentDone), Remove: NewSet(LabelNeedsTriage)},
+		},
+		{
+			name:    "the completion mint folds ready, a hold and a stale escalation into agent-done",
+			state:   StateOpen,
+			present: NewSet(LabelAgentReady, LabelAgentBlocked, LabelNeedsHuman),
+			ev:      Evidence{HasChildren: true},
+			want:    Target{Add: NewSet(LabelAgentDone), Remove: NewSet(LabelAgentReady, LabelAgentBlocked, LabelNeedsHuman)},
+		},
+		{
+			name:    "the completion mint keeps the done mark and drops the residue beside it",
+			state:   StateOpen,
+			present: NewSet(LabelNeedsTriage, LabelAgentDone),
+			ev:      Evidence{HasChildren: true},
+			want:    Target{Keep: NewSet(LabelAgentDone), Remove: NewSet(LabelNeedsTriage)},
+		},
+		{
+			name:    "an already-correct completed parent asks for no change",
+			state:   StateOpen,
+			present: NewSet(LabelAgentDone),
+			ev:      Evidence{HasChildren: true},
+			want:    Target{Keep: NewSet(LabelAgentDone)},
+		},
+		{
+			name:    "a live claim outranks the parent-completion mint",
+			state:   StateOpen,
+			present: NewSet(LabelAgentWorking, LabelNeedsTriage),
+			ev:      Evidence{HasChildren: true},
+			want:    Target{Keep: NewSet(LabelAgentWorking), Remove: NewSet(LabelNeedsTriage)},
+		},
+		{
+			name:    "the completion mint outranks a hold its closed children supersede",
+			state:   StateOpen,
+			present: NewSet(LabelAgentBlocked),
+			ev:      Evidence{HasChildren: true},
+			want:    Target{Add: NewSet(LabelAgentDone), Remove: NewSet(LabelAgentBlocked)},
+		},
+		{
+			name:    "a fully closed sub-issue set mints nothing on an unlabeled object",
+			state:   StateOpen,
+			present: NewSet(),
+			ev:      Evidence{HasChildren: true},
+			want:    Target{Keep: NewSet(), Add: NewSet(), Remove: NewSet()},
+		},
+		{
+			name:    "a reopened child un-completes the parent into needs-human",
+			state:   StateOpen,
+			present: NewSet(LabelAgentDone),
+			ev:      Evidence{HasChildren: true, OpenChildren: 1},
+			want:    Target{Add: NewSet(LabelNeedsHuman), Remove: NewSet(LabelAgentDone)},
+		},
+		{
+			name:    "the demotion keeps an existing needs-human flag",
+			state:   StateOpen,
+			present: NewSet(LabelAgentDone, LabelNeedsHuman),
+			ev:      Evidence{HasChildren: true, OpenChildren: 1},
+			want:    Target{Keep: NewSet(LabelNeedsHuman), Remove: NewSet(LabelAgentDone)},
+		},
+		{
+			name:    "an undecided triage flag outranks the done residue of an open child",
+			state:   StateOpen,
+			present: NewSet(LabelNeedsTriage, LabelAgentDone),
+			ev:      Evidence{HasChildren: true, OpenChildren: 1},
+			want:    Target{Keep: NewSet(LabelNeedsTriage), Remove: NewSet(LabelAgentDone)},
+		},
+		{
+			name:    "closed keeps skipping the parent lanes",
+			state:   StateClosed,
+			present: NewSet(LabelNeedsTriage, LabelAgentDone),
+			ev:      Evidence{HasChildren: true},
+			want:    Target{Keep: NewSet(LabelAgentDone), Remove: NewSet(LabelNeedsTriage)},
+		},
 		// needs-human and decision 1's pairing.
 		{
 			name:    "needs-human alone parks without minting the claim",
@@ -251,7 +330,8 @@ func TestSeededTransitions(t *testing.T) {
 }
 
 // TestExhaustiveCombos drives Resolve over every subset of the six labels
-// crossed with the object states and both evidence values: the precedence
+// crossed with the object states and a spread of evidence values covering
+// the seeded blocker lane and the #922 parent lanes: the precedence
 // ladder is a total order, so every multi-active combination must resolve
 // deterministically under the machine's invariants.
 func TestExhaustiveCombos(t *testing.T) {
@@ -268,7 +348,13 @@ func TestExhaustiveCombos(t *testing.T) {
 		}
 		t.Run(fmt.Sprintf("present=%v", present.Names()), func(t *testing.T) {
 			for _, state := range []State{StateOpen, StateClosed, "merged", ""} {
-				for _, ev := range []Evidence{{OpenBlocker: false}, {OpenBlocker: true}} {
+				for _, ev := range []Evidence{
+					{},
+					{OpenBlocker: true},
+					{HasChildren: true},
+					{HasChildren: true, OpenChildren: 1},
+					{OpenBlocker: true, HasChildren: true, OpenChildren: 2},
+				} {
 					got := Resolve(state, present, ev)
 					if again := Resolve(state, present, ev); !sameTarget(got, again) {
 						t.Errorf("state=%q ev=%+v: not deterministic: %s vs %s",
@@ -349,9 +435,23 @@ func checkTargetInvariants(t *testing.T, state State, present Set, ev Evidence, 
 			t.Errorf("%s: open survivor must be a singleton or the sanctioned pair, got %v", ctx, survivor)
 		}
 	}
-	// The machine only ever mints needs-triage or agent-ready.
+	// The machine mints needs-triage and agent-ready on the seeded open
+	// lanes; #922 adds agent-done (a completed parent whose sub-issues
+	// all closed) and needs-human (a completed parent an open child
+	// un-completed) under parent evidence, nothing else.
 	for l := range got.Add {
-		if l != LabelNeedsTriage && l != LabelAgentReady {
+		switch l {
+		case LabelNeedsTriage, LabelAgentReady:
+			// The seeded open-lane mints stand unchanged.
+		case LabelAgentDone:
+			if state == StateClosed || !ev.HasChildren || ev.OpenChildren != 0 {
+				t.Errorf("%s: machine must not mint %s without a fully closed sub-issue set, got add=%v", ctx, l, got.Add.Names())
+			}
+		case LabelNeedsHuman:
+			if state == StateClosed || ev.OpenChildren == 0 {
+				t.Errorf("%s: machine must not mint %s without an open sub-issue, got add=%v", ctx, l, got.Add.Names())
+			}
+		default:
 			t.Errorf("%s: machine must not mint %s, got add=%v", ctx, l, got.Add.Names())
 		}
 	}
