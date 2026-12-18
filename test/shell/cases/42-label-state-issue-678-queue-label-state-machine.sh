@@ -480,16 +480,15 @@ case_label_state_noop_and_bad_input() {
 case_label_state_workflow_number_mapping() {
   new_case
   local wf
-  for wf in "${ROOT}/.github/workflows/label-state.yml"; do
-    # shellcheck disable=SC2016  # GitHub expression literal, ${...} must not expand here
-    check_contains "${wf}" \
-      'LS_NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}' \
-      "${wf##*/}: LS_NUMBER reads the number from both payload shapes"
-    # shellcheck disable=SC2016  # GitHub expression literal, ${...} must not expand here
-    check_not_contains "${wf}" \
-      'LS_NUMBER: ${{ github.event.number }}' \
-      "${wf##*/}: the bare github.event.number mapping is gone"
-  done
+  wf="${ROOT}/.github/workflows/label-state.yml"
+  # shellcheck disable=SC2016  # GitHub expression literal, ${...} must not expand here
+  check_contains "${wf}" \
+    'LS_NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}' \
+    "${wf##*/}: LS_NUMBER reads the number from both payload shapes"
+  # shellcheck disable=SC2016  # GitHub expression literal, ${...} must not expand here
+  check_not_contains "${wf}" \
+    'LS_NUMBER: ${{ github.event.number }}' \
+    "${wf##*/}: the bare github.event.number mapping is gone"
   finish_case
 }
 
