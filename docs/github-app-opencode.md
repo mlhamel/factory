@@ -38,13 +38,21 @@ first — Debian: `sudo apt install gh` — then re-run the setup stage.
 
 The clone-and-make manager stays for the dev route: `make
 gh-app-install` (drives `opencode/gh-app.sh`) validates the key (mode
-600, no extra ACL entries) and the App ID, links the `gh-app-token`
-helper into `~/.local/bin`, and pins it as the global git credential
-helper for github.com (a previous helper is recorded in
-`~/.config/factory/gh-app.prev-helper` so uninstall can restore it).
-Machines wired that way keep working unchanged — the helper keeps
-first claim; migration residue (rotation, uninstall restore) is
-tracked in [#916](https://github.com/mlhamel/factory/issues/916).
+600, no extra ACL entries) and the App ID, needs a resolvable factory
+binary (`FACTORY_BIN`, `factory` on PATH, or the checked-out
+`build/factory` — build with `make build` first), and stages the
+`gh-app-token` helper at `~/.local/bin` as a self-contained shim: it
+routes every call through the built-in `factory ghapp` helper (probe
+order mirrors the drainer's — `FACTORY_BIN`, then `factory` on PATH,
+then the path baked in at install time), with the legacy helper body
+embedded as a fallback for hosts that miss all three. It pins the
+helper as the global git credential helper for github.com (a previous
+helper is recorded in `~/.config/factory/gh-app.prev-helper` so
+uninstall can restore it). An existing legacy helper — the pre-shim
+link or copy — is migrated in place by the next install; a helper that
+is neither (a foreign file at the path) is refused with an inspect
+hint, and a foreign helper is never touched. `make gh-app-status`
+mirrors the classification, as does `./status.sh`'s `github app` row.
 
 `factory setup` in a target repo reports the credentials state
 (report-only, never fatal): whether the App is installed on that repo
@@ -173,9 +181,9 @@ has the minimum permissions — repository `contents: write` and
   Settings → Branches before relying on the App.
 - **Rotation** — regenerate the key in the App's GitHub settings (the old
   one dies immediately), replace the host file (mode 600), then verify
-  with `factory setup --check`. A previously installed `gh-app-token`
-  helper keeps working; on the dev route `make gh-app-install` re-links
-  it.
+  with `factory setup --check`. An installed `gh-app-token` helper keeps
+  working (the key is read by the same path either way); on the dev
+  route `make gh-app-install` re-stages the shim.
 - **Revocation** — uninstall the App from a repo to cut it off
   immediately; suspending or deleting the App cuts everything.
 - **Residual risk (v1, accepted)** — on the host the agent runs as the
@@ -204,14 +212,17 @@ has the minimum permissions — repository `contents: write` and
   Read-only (see "CI reads" above).
 - `git push` prompts for a username — the credential helper is not wired.
   The queue itself mints tokens in-process and never needs the helper; a
-  host session that pushes does. On the dev route re-run
-  `make gh-app-install` (or check `make status`, `github app` row); on a
-  release-only host, point git at the binary's helper mode:
+  host session that pushes does. On the dev route build the CLI and
+  re-run `make gh-app-install` (install needs a resolvable factory
+  binary; check `make status`, `github app` row); on a release-only
+  host, point git at the binary's helper mode:
   `git config --global credential.helper '!factory ghapp credential'`.
 
 ## Uninstall
 
-`make gh-app-uninstall` (dev route) removes the helper link and restores
+`make gh-app-uninstall` (dev route) removes the helper shim — or a
+legacy helper still sitting at the path (link or copy) — and restores
 the previous git credential helper when one was recorded (or removes it
-when none was). The key and the conf are kept — re-run install to
-re-wire, or pair them again with `factory setup`.
+when none was). A foreign helper (something else at the path) is left
+untouched. The key and the conf are kept — re-run install to re-wire,
+or pair them again with `factory setup`.
