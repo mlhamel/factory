@@ -122,13 +122,20 @@ HOST_SKILLS="$REPO_ROOT/opencode/skills"
 # (~/.config/openhands/github-app.pem) and the App ID (github-app.conf
 # next to it), the Canvas agent authenticates as that App's ephemeral
 # installation — the key is bind-mounted read-only and the gh-app-token
-# helper (bin/gh-app-token, next to this script) is wired as the git
-# credential helper inside the container.
+# helper is wired as the git credential helper inside the container.
+# #891: the helper is the installed one on the standard host locations
+# (~/.local/bin — `make gh-app-install`'s target — then /usr/local/bin),
+# never a repo checkout.
 GH_APP_CONF_DIR="${HOME}/.config/openhands"
 GH_APP_KEY_FILE="${GH_APP_CONF_DIR}/github-app.pem"
 GH_APP_CONF_FILE="${GH_APP_CONF_DIR}/github-app.conf"
 GH_APP_KEY_MOUNT="/run/openhands-github-app.pem"
-GH_APP_HELPER_HOST="${SCRIPT_DIR}/bin/gh-app-token"
+GH_APP_HELPER_HOST=""
+if [ -x "${HOME}/.local/bin/gh-app-token" ]; then
+  GH_APP_HELPER_HOST="${HOME}/.local/bin/gh-app-token"
+elif [ -x "/usr/local/bin/gh-app-token" ]; then
+  GH_APP_HELPER_HOST="/usr/local/bin/gh-app-token"
+fi
 GH_APP_HELPER_TARGET="/home/openhands/.opencode/bin/gh-app-token"
 GH_APP_ENABLED=0
 GH_APP_ID=""
@@ -315,8 +322,8 @@ ensure_github_app() {
     warn "GitHub App: key missing ($GH_APP_KEY_FILE) — not wired (optional, see openhands/README.md)"
     return 0
   fi
-  if [ ! -f "$GH_APP_HELPER_HOST" ]; then
-    warn "Warning: GitHub App helper not found ($GH_APP_HELPER_HOST) — not wired (non-blocking)"
+  if [ -z "$GH_APP_HELPER_HOST" ]; then
+    warn "Warning: GitHub App helper not found (~/.local/bin or /usr/local/bin) — not wired (non-blocking, see: make gh-app-install)"
     return 0
   fi
   validate_github_app_key

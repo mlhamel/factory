@@ -1431,7 +1431,12 @@ func TestPrStatusLine(t *testing.T) {
 
 	t.Run("unknown on token failure", func(t *testing.T) {
 		e, _ := reviewQueryEnv(t)
-		e.TokenBin = filepath.Join(e.RepoDir, "missing-token")
+		// A TokenBin naming a missing file no longer fails the mint —
+		// #891 falls through to the in-process leg — so the
+		// deterministic failure mode here is a rejecting helper: the
+		// mint dies before gh runs, and the PR line degrades to "?".
+		e.TokenBin = stubTokenBody(t, filepath.Join(e.RepoDir, "stubs"),
+			"printf 'boom: not accessible' >&2\nexit 3")
 		want := "queue: PR #7 — ?"
 		if got := prStatusLine(e, "mlhamel/factory", 7); got != want {
 			t.Fatalf("\n got %q\nwant %q", got, want)

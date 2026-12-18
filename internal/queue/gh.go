@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/mlhamel/factory/internal/ghapp"
 )
 
 const ghArtifactMin = "2.103.0"
@@ -140,15 +142,24 @@ func (e *Env) ghRefreshToken() (string, error) {
 	return e.ghMintTokenLocked()
 }
 
-// ghMintTokenLocked runs the token helper once; the caller holds
+// ghMintTokenLocked mints one installation token; the caller holds
 // ghTokenMu. The mint is repo-scoped whenever a slug is resolvable
 // (the configured Repo, then the repo dir's origin remote), plain
-// token when none is. The helper's stdout is the token: it is
+// token when none is. The mint's stdout is the token: it is
 // trimmed and stored, never logged, traced, or printed; a mint that
 // printed nothing is an error (an empty credential would silently
 // push gh onto ambient auth), and a failed mint is never cached. A
 // failed mint is wrapped in ghMintError so Setup's call sites can tell
 // the mint apart from gh errors raised by the same call.
+//
+// #891: the mint has two legs, exactly one per call. A TokenBin that
+// names an executable helper (standard location or explicit override)
+// runs that helper. Anything else — the resolver's no-helper result,
+// with no repo checkout consulted — mints through the built-in ghapp
+// implementation in process: no helper binary, no token crossing a
+// pipe; a failed ambient mint flattens to one single-line error
+// keeping the verbatim "ghapp: ERROR: " text (appMintInProc's
+// contract).
 func (e *Env) ghMintTokenLocked() (string, error) {
 	mintArgs := []string{"token"}
 	if e.Repo != "" || e.RepoDir != "" {
@@ -157,7 +168,18 @@ func (e *Env) ghMintTokenLocked() (string, error) {
 		}
 	}
 	started := time.Now()
-	out, err := runOut(e.TokenBin, mintArgs...)
+	var out string
+	var err error
+	if executable(e.TokenBin) {
+		out, err = runOut(e.TokenBin, mintArgs...)
+	} else {
+		stdout, stderr, code := ghapp.Run(mintArgs, ghapp.Options{})
+		if code != 0 {
+			err = fmt.Errorf("%s", strings.TrimRight(strings.ReplaceAll(stderr, "\n", " "), " "))
+		} else {
+			out = strings.TrimRight(stdout, "\n")
+		}
+	}
 	token := ""
 	if err == nil {
 		if token = strings.TrimSpace(out); token == "" {
@@ -199,6 +221,11 @@ func checkPrereqs(e *Env) error {
 
 // checkGhPrereqs is the GitHub-side half of checkPrereqs: what the
 // verbs that only talk to GitHub (resume) need, no opencode required.
+// #891: an empty TokenBin is the resolver's honest answer (no helper
+// anywhere standard, no override) — those hosts mint in process, so
+// the check passes; an explicit override naming a helper that is not
+// there is a stale value and still dies loudly (clean's contract:
+// never quietly mint in process when the operator pinned a helper).
 func checkGhPrereqs(e *Env, what string) error {
 	if !lookPath("gh") {
 		return errors.New("gh not installed — install it, then re-run: make gh-app-install")
@@ -211,7 +238,7 @@ func checkGhPrereqs(e *Env, what string) error {
 		}
 		return fmt.Errorf("gh %s is too old — %s gh >= %s; upgrade gh, then re-run: make gh-app-install", shown, what, ghArtifactMin)
 	}
-	if !executable(e.TokenBin) {
+	if e.TokenBin != "" && !executable(e.TokenBin) {
 		return fmt.Errorf("GitHub App helper not found (%s) — re-run: make gh-app-install", e.TokenBin)
 	}
 	return nil

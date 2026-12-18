@@ -170,6 +170,10 @@ case_openhands_gh_app_up() {
   printf 'FAKE-PEM-KEY-NOT-REAL\n' > "${CASE_HOME}/.config/openhands/github-app.pem"
   chmod 600 "${CASE_HOME}/.config/openhands/github-app.pem"
   printf 'GITHUB_APP_ID=123456\n' > "${CASE_HOME}/.config/openhands/github-app.conf"
+  # #891: the helper is resolved from the standard host locations, not the
+  # repo checkout — stage it at the `make gh-app-install` target first.
+  mkdir -p "${CASE_HOME}/.local/bin"
+  cp "${ROOT}/openhands/bin/gh-app-token" "${CASE_HOME}/.local/bin/gh-app-token"
   bash "${ROOT}/openhands/openhands.sh" up > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "up with a GitHub App key exits 0"

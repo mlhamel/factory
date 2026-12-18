@@ -1198,3 +1198,75 @@ func TestShippedOpenCodeConfigExposesTodo(t *testing.T) {
 		t.Fatal("shipped opencode/opencode.json no longer sets experimental.todo: the queue prompt requires the tracker tool exposed (#337); restore the flag unless the tracker contract itself is reworked (internal/queue/prompt.go)")
 	}
 }
+
+// TestResolveTokenBinOverrideWinsVerbatim (#891 acceptance 3):
+// QUEUE_GH_APP_TOKEN bypasses the standard probes entirely — an
+// absolute path survives untouched and an inline ~ is expanded against
+// the caller's home, and both win even when nothing exists at the
+// named location (a stale override stays loud in checkGhPrereqs — it
+// never silently falls back to the probes or to the in-process mint).
+func TestResolveTokenBinOverrideWinsVerbatim(t *testing.T) {
+	cases := []struct{ name, override, want string }{
+		{"absolute", "/opt/gh-app-token/gh-app-token", "/opt/gh-app-token/gh-app-token"},
+		{"tilde", "~/tools/bin/gh-app-token", filepath.Join(Home(), "tools", "bin", "gh-app-token")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := resolveTokenBin(tc.override); got != tc.want {
+				t.Fatalf("resolveTokenBin(%q) = %q — want %q (the override wins verbatim, nothing probed)", tc.override, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestResolveTokenBinProbesTheStandardLocations (#891 acceptance 1):
+// without an override the resolver honours the standard install
+// locations — the first executable helper wins, ordered most specific
+// first — with no repo checkout path anywhere in the candidate list.
+func TestResolveTokenBinProbesTheStandardLocations(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("QUEUE_GH_APP_TOKEN", "")
+	// Trim the probes to the home-relative candidate only: the invoking
+	// box may ship /usr/local/bin/gh-app-token and the trim keeps the
+	// answer deterministic (the package-level probes are the test knob).
+	orig := tokenBinProbePaths
+	tokenBinProbePaths = []string{"~/.local/bin/gh-app-token"}
+	t.Cleanup(func() { tokenBinProbePaths = orig })
+
+	missing := resolveTokenBin("")
+	if missing != "" {
+		t.Fatalf("resolveTokenBin(\"\") = %q — want \"\" before any helper exists", missing)
+	}
+	binDir := filepath.Join(home, ".local", "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	want := stubTokenBody(t, binDir, "# resolver stub\nexit 0")
+	if got := resolveTokenBin(""); got != want {
+		t.Fatalf("resolveTokenBin(\"\") = %q — want the stub at the standard location %q", got, want)
+	}
+}
+
+// TestFromEnvTokenBinSkipsTheRepoCheckout (#891 acceptance 1):
+// FromEnv's TokenBin is the resolver's answer alone. With neither
+// override nor helper at the probed locations, TokenBin is the empty
+// steering value for the in-process mint — the env-resolution test
+// that must find no checkout: the value is "", and the candidate list
+// carries no repo-dir path.
+func TestFromEnvTokenBinSkipsTheRepoCheckout(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("QUEUE_REPO", "mlhamel/factory")
+	t.Setenv("QUEUE_REPO_DIR", "")
+	t.Setenv("QUEUE_GH_APP_TOKEN", "")
+	t.Setenv("QUEUE_ROOT", "")
+	orig := tokenBinProbePaths
+	tokenBinProbePaths = nil
+	t.Cleanup(func() { tokenBinProbePaths = orig })
+
+	e := FromEnv()
+	if e.TokenBin != "" {
+		t.Fatalf("TokenBin = %q — want \"\" (no override, no standard helper: the mint goes in process, never to a checkout)", e.TokenBin)
+	}
+}
