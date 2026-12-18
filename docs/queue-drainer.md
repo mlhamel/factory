@@ -127,11 +127,15 @@ order:
    that already exists is never clobbered.
 5. The label state machine — not seeded at all (#908): the Go
    reconciler (`internal/labelstate`, wired into the `factory run`
-   pass by #907) re-derives the label invariant on every drain from
-   the workflow's decision table, so no per-repo copies of
-   `.github/workflows/label-state.yml` or
-   `opencode/bin/enforce-label-state` are required. Setup's report
-   says so on the constant `label-state: ✓` row.
+   pass by #907) re-derives the label invariant on every drain pass
+   from the package's own decision table — the conflict precedence is
+   the `internal/labelstate` package doc's, not a per-repo workflow's
+   — so no per-repo copies of `.github/workflows/label-state.yml` or
+   `opencode/bin/enforce-label-state` are required. Enforcement is
+   eventual: a drifted label set is corrected on the next drain pass,
+   not the moment it is set. Setup's report says so on the
+   `label-state: reconciled by the drainer pass on <owner>/<repo> —
+   no per-repo files required` row.
 6. The per-repo config `factory.toml` at the repo root —
    scaffolded only when the file is absent, every documented key
    commented out — the numeric knobs at their built-in defaults and
@@ -279,8 +283,8 @@ configured nothing invents a cost figure.
 1. Pass lock (`flock`,
    `~/.local/share/factory/queue/<owner--repo>/queue.lock`),
    held for the housekeeping and claim phase and released before the
-   sessions start (step 10) — session parallelism is governed by the
-   slot locks (step 8), not by this lock. A pass that finds the lock
+   sessions start (step 11) — session parallelism is governed by the
+   slot locks (step 9), not by this lock. A pass that finds the lock
    held exits quietly — the next tick retries.
 2. Fetch: `git fetch origin` runs unconditionally; a missing origin
    remote or a failed fetch is the only checkout-driven skip (the next
@@ -332,12 +336,21 @@ configured nothing invents a cost figure.
    marker is never relabelled — a human who applied `needs-human` by
    hand keeps it (and hands back removal). The sweep only warns and
    never fails the pass.
-6. Reap sweep: every `agent-working` issue is checked for signs of
+6. Label reconcile: the `internal/labelstate` reconciler re-derives
+   the queue state machine for its configured repo — its issues and
+   pull requests — and corrects any object whose labels have drifted
+   (#907). The conflict precedence is the package doc's decision
+   record, not re-decided here. The reconcile runs every pass, after
+   the handoff sweep and before the reap sweep; a quiet pass (every
+   state-labelled object already valid) writes nothing. Labels are
+   written only inside the drain pass: the pass lock is what keeps
+   the responder off the label write path.
+7. Reap sweep: every `agent-working` issue is checked for signs of
    life — a session process running for it, or a session log touched
    inside the stale threshold. A claim with neither is relabeled
    `needs-human` with a comment naming the evidence (see below). The
    sweep only warns and never fails the pass.
-7. Review loop: every open queue PR (a PR authored by the bot that
+8. Review loop: every open queue PR (a PR authored by the bot that
    closes an issue) is checked for **new human review input** — review
    bodies, review thread comments, and PR conversation comments;
    anything not authored by the bot counts. Comments past the per-PR
@@ -346,8 +359,8 @@ configured nothing invents a cost figure.
    launch a review session; the watermark advances the moment the
    session starts, so a started session is consumed even if it fails
    and a launch that fails before that retries next pass.
-   Already-seen comments never re-run. Empty: continue to step 8.
-8. Slots: a pass runs up to `QUEUE_MAX_PARALLEL` sessions at
+   Already-seen comments never re-run. Empty: continue to step 9.
+9. Slots: a pass runs up to `QUEUE_MAX_PARALLEL` sessions at
    once — default 2, `1` being the old serial behavior. Each slot is
    a flock file (`queue-slot-<n>.lock`, next to the pass lock)
    plus the dedicated worktree its session runs in; a slot is held
@@ -361,44 +374,44 @@ configured nothing invents a cost figure.
    disjoint from the numbered drain slots (issue #557) — so the
    total concurrent sessions are `QUEUE_MAX_PARALLEL` drain workers
    plus the one responder.
-9. Pickup + claim per slot: the oldest claimable issue (by
-   `createdAt`, capped at the 100 most
-   recent — a longer queue is a triage problem) is claimed for each
-   free slot, oldest first. The scan walks two label collections in
-   one graphql round-trip — `agent-ready` and `agent-blocked` —
-   merged back into one oldest-first order. Dependency-aware: a
-   candidate whose body
-   cites `Blocked by #N` (`ParseBlockedBy`, the single shared parser —
-   only that phrasing, the #618 tree's parser too) with the target
-   still open is skipped, each hold logged
-   (`issue #N skipped — blocked by open #M`, or
-   "state unknown — treated as open" when the blocker's state cannot
-   be resolved — fail closed); a landed blocker is claimed past
-   (a closed issue, a merged PR). The drainer owns the wait state:
-   a held candidate still labeled `agent-ready` is parked on
-   `agent-blocked` in the same pass (one transactional relabel,
-   logged `issue #N held — relabeled agent-blocked`), a held
-   candidate already parked skips relabel-free, and a parked
-   candidate whose blockers all landed is armed back to
-   `agent-ready` and claimed in the same pass
-   (`issue #N unblocked — relabeled agent-ready`), so parked issues
-   claim before newer ready ones. A failed relabel never fails the
-   scan: one WARNING line, the candidate stays unclaimed, the walk
-   continues; every candidate held, the pass ends
-   quietly. The claim: remove `agent-ready`, add `agent-working`,
-   comment that the drainer picked it up — the claim comment keeps
-   the reaper prefix
-   and carries the claim context (slot and worktree path, base
-   branch or sha resolved at pickup, the session's logbook path),
-   then create the worktree. Empty queue: the
-   pass ends. Issues left but no free slot: the pass says so and the
-   next tick reclaims. A worktree that fails to set up blocks the
-   issue for a human instead of losing the claim. The claim is
-   advisory, not a fence: the session's contract carries a claim
-   re-check that re-fetches the issue at claim and immediately
-   before its first commit, skipping or stripping duplicate work
-   (see `docs/agent-queue.md`, "Claim re-check").
-10. The agent sessions: one `opencode run --standalone --auto --archived`
+10. Pickup + claim per slot: the oldest claimable issue (by
+    `createdAt`, capped at the 100 most
+    recent — a longer queue is a triage problem) is claimed for each
+    free slot, oldest first. The scan walks two label collections in
+    one graphql round-trip — `agent-ready` and `agent-blocked` —
+    merged back into one oldest-first order. Dependency-aware: a
+    candidate whose body
+    cites `Blocked by #N` (`ParseBlockedBy`, the single shared parser —
+    only that phrasing, the #618 tree's parser too) with the target
+    still open is skipped, each hold logged
+    (`issue #N skipped — blocked by open #M`, or
+    "state unknown — treated as open" when the blocker's state cannot
+    be resolved — fail closed); a landed blocker is claimed past
+    (a closed issue, a merged PR). The drainer owns the wait state:
+    a held candidate still labeled `agent-ready` is parked on
+    `agent-blocked` in the same pass (one transactional relabel,
+    logged `issue #N held — relabeled agent-blocked`), a held
+    candidate already parked skips relabel-free, and a parked
+    candidate whose blockers all landed is armed back to
+    `agent-ready` and claimed in the same pass
+    (`issue #N unblocked — relabeled agent-ready`), so parked issues
+    claim before newer ready ones. A failed relabel never fails the
+    scan: one WARNING line, the candidate stays unclaimed, the walk
+    continues; every candidate held, the pass ends
+    quietly. The claim: remove `agent-ready`, add `agent-working`,
+    comment that the drainer picked it up — the claim comment keeps
+    the reaper prefix
+    and carries the claim context (slot and worktree path, base
+    branch or sha resolved at pickup, the session's logbook path),
+    then create the worktree. Empty queue: the
+    pass ends. Issues left but no free slot: the pass says so and the
+    next tick reclaims. A worktree that fails to set up blocks the
+    issue for a human instead of losing the claim. The claim is
+    advisory, not a fence: the session's contract carries a claim
+    re-check that re-fetches the issue at claim and immediately
+    before its first commit, skipping or stripping duplicate work
+    (see `docs/agent-queue.md`, "Claim re-check").
+11. The agent sessions: one `opencode run --standalone --auto --archived`
     per claimed issue, run concurrently, each with its own
     detached worktree of the base branch as the working directory
     (`QUEUE_WORKTREE_DIR`, default
@@ -484,7 +497,7 @@ configured nothing invents a cost figure.
     the session ends the log is attached to the issue as an artifact
     named `Agent session log <timestamp>` — the same timestamp as the
     log file's name (see below).
-11. Teardown + verify, per task while its slot lock is still held. The
+12. Teardown + verify, per task while its slot lock is still held. The
     open-PR check (`gh pr list`) runs first — its verdict decides the
     task's outcome; if that check itself fails (a GitHub API error), the
     task aborts for the pass — the worktree stays until the next pass's
@@ -517,7 +530,7 @@ git apply --binary wip.patch`). Every
     after teardown. Otherwise the issue carries
     `agent-done` (the session swapped it in when the PR opened) and
     closes at merge. Either way the session's log was already attached
-    as an artifact (step 10); a failed artifact upload only warns on the
+    as an artifact (step 11); a failed artifact upload only warns on the
     journal and never changes the outcome. Success leaves no salvage
     artifact behind — the clean slot's worktree exit is byte-for-byte
     unchanged, and the issue gains only the done comment's exit note.
@@ -584,7 +597,7 @@ Salvage rides every non-success ending, stalls first: the killed
 slot's uncommitted work is committed as `WIP snapshot <stamp>` on a
 `queue/wip/issue-<N>-<stamp>` branch and pushed to origin before the
 worktree is removed; when the commit or the push fails the 4 MiB
-patch artifact of step 11 takes over (details and exact restore
+patch artifact of step 12 takes over (details and exact restore
 commands there). Per-issue stall counts live beside the other
 watermarks in the conflicts-state file (`stall:<issue>` keys).
 
@@ -608,7 +621,7 @@ directory `slot-<n>/`). The session runs with that worktree as its working
 directory, so the base branch and the checkout stay pristine while several
 sessions are live. The worktree is removed (`--force`, then pruned)
 the moment the session ends — success or failure, after any WIP
-salvage the teardown decides on (step 11) — and every pass
+salvage the teardown decides on (step 12) — and every pass
 recovers any stale slot worktree before claiming: a crashed
 session cannot wedge a slot. Uncommitted work is never wiped — a
 dirty slot is kept for a human, in the sweep as at claim time
@@ -1263,7 +1276,7 @@ is still the way to watch those.
 
 - **Issue sits in `agent-working` with no PR.** Read the drainer's
   log file for that issue: a session that exited 0 without opening a
-  PR is blocked by the drainer itself (see step 11). If the log shows
+  PR is blocked by the drainer itself (see step 12). If the log shows
   the session died another way, the issue carries the reason in its
   comments.
 - **Issue seems done but still says `agent-working` for hours.** The
@@ -1308,7 +1321,7 @@ without touching the worktree. Anything ambiguous — no evidence, no
 resolvable claim age, `pgrep` missing — is left alone with a warning:
 the drainer never reaps blind and never signals a process.
 
-Every pass sweeps before claiming (the reap sweep, step 6 above): a
+Every pass sweeps before claiming (the reap sweep, step 7 above): a
 stuck claim is
 relabeled `needs-human` and comments what was observed — "Queue
 drainer reap: session gone, log quiet since <timestamp> — relabel

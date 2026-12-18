@@ -14,6 +14,7 @@ tasks up on its own — is built (the `factory` binary, see
 
 | Label           | Meaning                                                                                         | Moved by                 |
 | --------------- | ----------------------------------------------------------------------------------------------- | ------------------------ |
+| `needs-triage`  | Filed, not yet triaged — the drainer never picks it up                                          | human (triage)           |
 | `agent-ready`   | Triaged, in the queue, ready to be picked up                                                    | human (triage)           |
 | `agent-working` | A session has claimed it (prevents double pickup)                                               | drainer or human         |
 | `agent-blocked` | A cited `Blocked by #N` blocker is still open — the drainer parks the issue here until it lands | drainer                  |
@@ -22,11 +23,19 @@ tasks up on its own — is built (the `factory` binary, see
 
 Labels are the queue's state. No other tracker: no TODOs.md entry per
 task, no side list. The six labels are mutually exclusive queue
-states: `opencode/bin/enforce-label-state` (run by
-`.github/workflows/label-state.yml`) strips every other state label each time one is set — the last one
-set wins; closing keeps only `agent-done` as provenance; reopening
-returns to `needs-triage`; `needs-human` may sit beside
-`agent-working`. The PR body says `Closes #N`, so the issue closes
+states, enforced eventually rather than instantly: every drain pass
+runs the Go label reconciler (`internal/labelstate`) over the repo's
+issues and pull requests, and an object whose labels have drifted is
+corrected on the next pass — not at the moment it is set. The exact
+conflict precedence is the `internal/labelstate` package doc's
+decision record; this doc deliberately does not keep a second inline
+copy of the ladder. The package doc also owns the closed-object rule:
+closing strips everything but `agent-done` (kept as provenance), and
+reopening returns to `needs-triage`. The route to instant
+enforcement — a hosted GitHub App webhook service reacting to label
+events the moment they fire — is separate infrastructure the drainer
+does not deploy, and deliberately out of scope. The PR body says
+`Closes #N`, so the issue closes
 at merge. GitHub evaluates closing references only at merge time, so
 any later PR body edit must read the current body first and re-inject
 the closing line verbatim. Repairs go through the REST PATCH —
