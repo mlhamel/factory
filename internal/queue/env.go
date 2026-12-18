@@ -50,38 +50,39 @@ func (l Labels) ok() bool {
 }
 
 type Env struct {
-	Repo                string
-	RepoDir             string
-	Slug                string
-	Root                string
-	LogDir              string
-	TokenBin            string
-	UnitDir             string
-	LockFile            string
-	WorktreeDir         string
-	MaxParallel         string
-	TimerInterval       string
-	Pgrep               string
-	StaleMinutes        string
-	TimeoutSeconds      string
-	WatchSeconds        string
-	ConflictMaxAttempts string
-	StallSeconds        string
-	StallMaxAttempts    string
-	Sandbox             string
-	EgressAllowHosts    string
-	DockerImage         string
-	Signals             string
-	Model               string
-	Provider            string
-	BotUser             string
-	ReviewStateFile     string
-	CIStateFile         string
-	ConflictsStateFile  string
-	LintStateFile       string
-	CostFile            string
-	DefaultBranch       string
-	Labels              Labels
+	Repo                  string
+	RepoDir               string
+	Slug                  string
+	Root                  string
+	LogDir                string
+	TokenBin              string
+	UnitDir               string
+	LockFile              string
+	WorktreeDir           string
+	MaxParallel           string
+	TimerInterval         string
+	Pgrep                 string
+	StaleMinutes          string
+	TimeoutSeconds        string
+	WatchSeconds          string
+	ConflictMaxAttempts   string
+	StallSeconds          string
+	StallMaxAttempts      string
+	Sandbox               string
+	EgressAllowHosts      string
+	DockerImage           string
+	Signals               string
+	Model                 string
+	Provider              string
+	BotUser               string
+	ReviewStateFile       string
+	CIStateFile           string
+	ConflictsStateFile    string
+	LintStateFile         string
+	UnproductiveStateFile string
+	CostFile              string
+	DefaultBranch         string
+	Labels                Labels
 	// Per-repo queue config (factory.toml at the checkout root,
 	// #521): ConfigPath names the probed file, ConfigPresent whether
 	// it exists, ConfigErr its parse error — checked at dispatch so
@@ -483,15 +484,16 @@ func newEnv(repo, repoDir string) *Env {
 		// Normalized like the file layer's provider knob: trimmed and
 		// lowercased, so Anthropic/ANTHROPIC and anthropic are one
 		// value.
-		Provider:           strings.ToLower(strings.TrimSpace(os.Getenv("QUEUE_PROVIDER"))),
-		BotUser:            botUser,
-		ReviewStateFile:    pathMaybeHome(os.Getenv("QUEUE_REVIEW_STATE_FILE"), filepath.Join(root, "review-state.json")),
-		CIStateFile:        pathMaybeHome(os.Getenv("QUEUE_CI_STATE_FILE"), filepath.Join(root, "ci-state.json")),
-		ConflictsStateFile: pathMaybeHome(os.Getenv("QUEUE_CONFLICTS_STATE_FILE"), filepath.Join(root, "conflicts-state.json")),
-		LintStateFile:      pathMaybeHome(os.Getenv("QUEUE_LINT_STATE_FILE"), filepath.Join(root, "lint-state.json")),
-		CostFile:           pathMaybeHome(os.Getenv("QUEUE_COST_FILE"), filepath.Join(root, "costs.jsonl")),
-		DefaultBranch:      strings.TrimSpace(os.Getenv("QUEUE_DEFAULT_BRANCH")),
-		Labels:             labelsFromEnv(),
+		Provider:              strings.ToLower(strings.TrimSpace(os.Getenv("QUEUE_PROVIDER"))),
+		BotUser:               botUser,
+		ReviewStateFile:       pathMaybeHome(os.Getenv("QUEUE_REVIEW_STATE_FILE"), filepath.Join(root, "review-state.json")),
+		CIStateFile:           pathMaybeHome(os.Getenv("QUEUE_CI_STATE_FILE"), filepath.Join(root, "ci-state.json")),
+		ConflictsStateFile:    pathMaybeHome(os.Getenv("QUEUE_CONFLICTS_STATE_FILE"), filepath.Join(root, "conflicts-state.json")),
+		LintStateFile:         pathMaybeHome(os.Getenv("QUEUE_LINT_STATE_FILE"), filepath.Join(root, "lint-state.json")),
+		UnproductiveStateFile: pathMaybeHome(os.Getenv("QUEUE_UNPRODUCTIVE_STATE_FILE"), filepath.Join(root, "unproductive-state.json")),
+		CostFile:              pathMaybeHome(os.Getenv("QUEUE_COST_FILE"), filepath.Join(root, "costs.jsonl")),
+		DefaultBranch:         strings.TrimSpace(os.Getenv("QUEUE_DEFAULT_BRANCH")),
+		Labels:                labelsFromEnv(),
 	}
 	e.loadRepoConfig()
 	return e

@@ -1,0 +1,361 @@
+package queue
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// The #919 unproductive-pass tracker: a pass is unproductive when the
+// agent session ends in an exit or a timeout and leaves no open pull
+// request. Two such passes in a row park the issue for a human — one
+// diagnosis comment, relabeled needs-human — where two is
+// unproductiveMaxAttempts below. The tally lives in its own queue-root
+// state file (Env.UnproductiveStateFile, the same family as
+// conflicts-state.json), so it survives drainer restarts, and a
+// productive pass (any open PR) or an explicit re-arm drops it.
+
+// unproductiveMaxAttempts is how many unproductive passes one issue
+// may burn through before the claim flow parks it needs-human. A bare
+// constant, not a config knob: the threshold is policy, like the
+// stall/lint defaults, and no queue flag or env override exists in V1.
+const unproductiveMaxAttempts = 2
+
+// unproductiveCommentPrefix opens the first line of every park
+// comment. The comment dedup matches on the first line only (see
+// commentPosted), and the line carries the pass count and the latest
+// session stamp — a fresh tally after a re-arm produces a new stamp,
+// so a new episode always posts anew while retries inside one episode
+// never re-comment.
+const unproductiveCommentPrefix = "Queue drainer: unproductive — auto-paused — "
+
+// unproductivePass is one run's evidence, captured when the pass ends:
+// where the log lives, which worktree it ran in, how the session
+// ended, and what the salvage sweep rescued before the worktree was
+// removed. Files holds at most unproductiveMaxFiles dirty-file names.
+type unproductivePass struct {
+	Stamp    string   `json:"stamp"`
+	Verdict  string   `json:"verdict,omitempty"`
+	LogFile  string   `json:"log_file,omitempty"`
+	Worktree string   `json:"worktree,omitempty"`
+	Branch   string   `json:"branch,omitempty"`
+	Artifact string   `json:"artifact,omitempty"`
+	Files    []string `json:"files,omitempty"`
+}
+
+// unproductiveRecord is one issue's tally inside the state file.
+// Parked marks a tally that already parked the issue: it flips on
+// after the park relabel lands, and a later read of (tallied, parked)
+// against an agent-ready issue reads as the human's approval — the
+// relabel back to agent-ready drops the tally and the claim proceeds.
+type unproductiveRecord struct {
+	Count  int                `json:"count"`
+	Parked bool               `json:"parked,omitempty"`
+	Passes []unproductivePass `json:"passes,omitempty"`
+}
+
+// unproductiveState is the state-file shape: issue number → record.
+// encoding/json writes map keys sorted, so the file diffs cleanly.
+type unproductiveState map[string]*unproductiveRecord
+
+// unproductiveMaxFiles caps the dirty-file names carried per pass
+// record — the diagnosis names a taste of the salvage, not a listing.
+const unproductiveMaxFiles = 5
+
+// unproductivePassesKept caps the per-issue pass history at the newest
+// three records — the diagnosis names the tail; older evidence is
+// already visible in the issue thread.
+const unproductivePassesKept = 3
+
+// unproductiveEnabled reports whether the tracker runs at all: the
+// empty UnproductiveStateFile (the zero Env every Run fixture uses
+// unless a test opts in) keeps it off by construction, exactly like
+// the lint sensor.
+func unproductiveEnabled(e *Env) bool {
+	return e != nil && e.UnproductiveStateFile != ""
+}
+
+// readUnproductive loads the state file. A missing, unreadable or
+// unparseable file counts as an empty tally — the cap then simply
+// starts over, never blocks a first pass, mirroring the stall
+// counter's fail-open read.
+//
+// The tally is a read-modify-write over the whole map with no lock on
+// either side: drain-pass advances (one goroutine per slot) and a
+// factory resume drop (run outside the drain lock) can interleave and
+// lose an update — an extra requeue before a park, or a resurrected
+// tally the human just cleared. The blast radius is one-pass scale and
+// the shipped stall counter carries the same exposure, so V1 accepts
+// the race; a state-file mutex is the noted follow-up.
+func readUnproductive(e *Env) unproductiveState {
+	st := unproductiveState{}
+	data, err := os.ReadFile(e.UnproductiveStateFile)
+	if err != nil || json.Unmarshal(data, &st) != nil {
+		return unproductiveState{}
+	}
+	return st
+}
+
+// writeUnproductive persists the tally tmp+rename (the lint-state
+// model) so a reader never sees a torn file: marshal, write to a
+// sibling temp file, fsync-free rename over the real path.
+func writeUnproductive(e *Env, st unproductiveState) error {
+	if err := os.MkdirAll(filepath.Dir(e.UnproductiveStateFile), 0o755); err != nil {
+		return fmt.Errorf("unproductive state: %w", err)
+	}
+	data, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return fmt.Errorf("unproductive state: %w", err)
+	}
+	data = append(data, '\n')
+	tmp, err := os.CreateTemp(filepath.Dir(e.UnproductiveStateFile), ".unproductive-state-*")
+	if err != nil {
+		return fmt.Errorf("unproductive state: %w", err)
+	}
+	name := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		os.Remove(name)
+		return fmt.Errorf("unproductive state: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(name)
+		return fmt.Errorf("unproductive state: %w", err)
+	}
+	if err := os.Rename(name, e.UnproductiveStateFile); err != nil {
+		os.Remove(name)
+		return fmt.Errorf("unproductive state: %w", err)
+	}
+	return nil
+}
+
+// unproductiveAdvance bumps the issue's unproductive-pass count and
+// appends the pass's evidence, keeping only the newest
+// unproductivePassesKept records. count is the new tally and ok is
+// true only when the state file was actually written: disabled (zero
+// Env) and unwritable both return ok=false, and the caller fails
+// closed to the plain block path — an untrackable pass must not
+// requeue forever.
+func unproductiveAdvance(e *Env, n string, pass unproductivePass) (count int, ok bool) {
+	if !unproductiveEnabled(e) {
+		return 0, false
+	}
+	st := readUnproductive(e)
+	rec := st[n]
+	if rec == nil {
+		rec = &unproductiveRecord{}
+		st[n] = rec
+	}
+	rec.Count++
+	rec.Passes = append(rec.Passes, pass)
+	if len(rec.Passes) > unproductivePassesKept {
+		rec.Passes = rec.Passes[len(rec.Passes)-unproductivePassesKept:]
+	}
+	if err := writeUnproductive(e, st); err != nil {
+		return 0, false
+	}
+	return rec.Count, true
+}
+
+// unproductiveDrop clears the issue's tally — a productive pass (an
+// open PR landed) and an explicit re-arm both count as production,
+// and the next unproductive pass starts from zero. Best effort, like
+// the stall drop: a failed reset must not fail the caller's pass.
+func unproductiveDrop(e *Env, n string) {
+	if !unproductiveEnabled(e) {
+		return
+	}
+	st := readUnproductive(e)
+	if _, ok := st[n]; !ok {
+		return
+	}
+	delete(st, n)
+	_ = writeUnproductive(e, st)
+}
+
+// unproductiveSetParked flips the parked flag on the issue's record,
+// after the park relabel lands. ok is false when the tally is missing
+// or the write fails; a lost flag reads as lost parking history — the
+// tally survives, so a later UI re-arm would re-park from the same
+// evidence, and the `factory resume` re-arm never depends on the flag
+// at all.
+func unproductiveSetParked(e *Env, n string, parked bool) bool {
+	if !unproductiveEnabled(e) {
+		return false
+	}
+	st := readUnproductive(e)
+	rec := st[n]
+	if rec == nil {
+		return false
+	}
+	rec.Parked = parked
+	return writeUnproductive(e, st) == nil
+}
+
+// unproductiveReached reports whether the issue has burned
+// unproductiveMaxAttempts unproductive passes.
+func unproductiveReached(e *Env, n string) bool {
+	if !unproductiveEnabled(e) {
+		return false
+	}
+	rec := readUnproductive(e)[n]
+	return rec != nil && rec.Count >= unproductiveMaxAttempts
+}
+
+// unproductiveGate is the claim-time checkpoint (#919): the tally
+// parks the issue on the claim attempt, never at pass end, so an
+// under-threshold issue stays claimable while a tallied one is
+// handled before any slot prep runs. Returns parked=true when the
+// caller must yield its claim round — the parking (comment, relabel)
+// already ran — and err when a park write failed and the pass should
+// surface it.
+//
+// Three outcomes:
+//   - under threshold (or tracker off): claim proceeds untouched.
+//   - tallied and not yet parked: the park flow runs — guarded comment
+//     first, then the relabel to needs-human, then Parked=true — and
+//     the claim yields. Every step re-tries on the next claim attempt
+//     if it fails, and the comment's first-line dedup keeps the
+//     retries at exactly one comment per episode.
+//   - tallied and parked: the issue is agent-ready again, which can
+//     only mean a human relabeled it back — that reads as approval.
+//     The tally drops and the claim proceeds fresh.
+func unproductiveGate(e *Env, repo, n, body string, say func(string)) (parked bool, err error) {
+	if !unproductiveEnabled(e) {
+		return false, nil
+	}
+	rec := readUnproductive(e)[n]
+	if rec == nil || rec.Count < unproductiveMaxAttempts {
+		return false, nil
+	}
+	if rec.Parked {
+		unproductiveDrop(e, n)
+		say(fmt.Sprintf("queue: issue #%s: parked unproductive tally lifted after the relabel back — claiming fresh\n", n))
+		return false, nil
+	}
+	return unproductivePark(e, repo, n, rec, body, say)
+}
+
+// unproductivePark carries out the parking: the diagnosis comment
+// posts first (guarded, so a failed relabel re-tries it without ever
+// re-posting), then the relabel, then the parked flag. Ordering
+// matters: every failure leaves the issue agent-ready with the tally
+// standing, so the next claim attempt re-runs the park from the exact
+// step that failed instead of wedging the issue half-parked.
+func unproductivePark(e *Env, repo, n string, rec *unproductiveRecord, body string, say func(string)) (bool, error) {
+	say(fmt.Sprintf("queue: issue #%s: %d unproductive passes with no open PR — parking it for a human\n", n, rec.Count))
+	first, bodyText := unproductiveDiagnosis(e, n, rec, body)
+	if !commentPosted(e, repo, n, first) {
+		if _, err := ghFatal(e, "issue", "comment", n, "--repo", repo, "--body", bodyText); err != nil {
+			return false, err
+		}
+	}
+	if err := RelabelIssue(e, repo, n, e.Labels.NeedsHuman, e.Labels.Ready, e.Labels.Working); err != nil {
+		return false, err
+	}
+	unproductiveSetParked(e, n, true)
+	return true, nil
+}
+
+// unproductiveDiagnosis builds the park comment: the count-plus-stamp
+// first line the dedup keys on, then the per-pass evidence (log,
+// worktree, verdict, whatever the salvage sweep rescued), then the
+// split proposal parsed from the issue body, then the re-arm line.
+func unproductiveDiagnosis(e *Env, n string, rec *unproductiveRecord, body string) (first, text string) {
+	first = unproductiveCommentPrefix + fmt.Sprintf("%d unproductive passes with no open PR (latest session %s)",
+		rec.Count, unproductiveLatestStamp(rec))
+	b := &strings.Builder{}
+	b.WriteString(first + "\n\n")
+	fmt.Fprintf(b, "The drain parked this issue after %d passes that ended in an exit or a timeout and produced no pull request:\n", rec.Count)
+	for _, p := range rec.Passes {
+		line := fmt.Sprintf("- pass %s: %s — log %s, worktree %s", p.Stamp, p.Verdict, p.LogFile, p.Worktree)
+		if p.Branch != "" {
+			line += fmt.Sprintf(", WIP saved as branch `%s`", p.Branch)
+		}
+		if p.Artifact != "" {
+			line += fmt.Sprintf(", WIP saved as issue artifact `%s`", p.Artifact)
+		}
+		if len(p.Files) > 0 {
+			line += fmt.Sprintf(" (dirty: %s)", strings.Join(p.Files, ", "))
+		}
+		b.WriteString(line + "\n")
+	}
+	parts := unproductiveSplitProposal(body)
+	if len(parts) == 0 {
+		b.WriteString("\nNo parseable part list in the issue body — scope-split it manually before re-arming.\n")
+	} else {
+		b.WriteString("\nIf this looks oversized, split it — the body names these parts:\n")
+		for i, p := range parts {
+			fmt.Fprintf(b, "%d. %s\n", i+1, p)
+		}
+	}
+	fmt.Fprintf(b, "\nRe-arm with `factory resume --issue %s` or by relabeling %s → %s — that drops the tally and the next pass claims fresh.\n",
+		n, e.Labels.NeedsHuman, e.Labels.Ready)
+	return first, strings.TrimRight(b.String(), "\n")
+}
+
+// unproductiveLatestStamp names the newest recorded session for the
+// first line; an empty history (an externally hand-edited tally)
+// falls back to a placeholder so the dedup line stays stable.
+func unproductiveLatestStamp(rec *unproductiveRecord) string {
+	if len(rec.Passes) == 0 || rec.Passes[len(rec.Passes)-1].Stamp == "" {
+		return "unknown"
+	}
+	return rec.Passes[len(rec.Passes)-1].Stamp
+}
+
+// unproductiveSplitProposal pulls the split candidate list out of the
+// issue body: `- [ ]`/`- [x]` checklist items and `##` headings, in
+// order, capped at four. A body that names none reads as no
+// parseable parts — the comment says so instead of inventing a split.
+func unproductiveSplitProposal(body string) []string {
+	var parts []string
+	for _, line := range strings.Split(body, "\n") {
+		trim := strings.TrimSpace(line)
+		var item string
+		switch {
+		case strings.HasPrefix(trim, "- [ ] "), strings.HasPrefix(trim, "- [x] "), strings.HasPrefix(trim, "- [X] "):
+			item = strings.TrimSpace(trim[strings.IndexByte(trim, ']')+1:])
+		case strings.HasPrefix(trim, "## "):
+			item = strings.TrimSpace(strings.TrimPrefix(trim, "## "))
+		}
+		if item != "" {
+			parts = append(parts, item)
+		}
+		if len(parts) >= 4 {
+			break
+		}
+	}
+	return parts
+}
+
+// unproductiveDirtyNames pulls at most unproductiveMaxFiles file names
+// out of a `git status --porcelain` dump for the pass record. Porcelain
+// lines read "XY path", with renames spelled "XY old -> new" — the path
+// after the arrow is the one that survives. Quoted paths (spaces,
+// non-ASCII) lose their quotes. The cap keeps one runaway `git add -A`
+// from burying the diagnosis comment under a file list.
+func unproductiveDirtyNames(status string) []string {
+	var names []string
+	for _, line := range strings.Split(status, "\n") {
+		line = strings.TrimSpace(line)
+		if len(line) <= 3 {
+			continue
+		}
+		path := line[3:]
+		if i := strings.LastIndex(path, " -> "); i >= 0 {
+			path = path[i+len(" -> "):]
+		}
+		path = strings.Trim(path, `"`)
+		if path == "" {
+			continue
+		}
+		names = append(names, path)
+		if len(names) == unproductiveMaxFiles {
+			break
+		}
+	}
+	return names
+}
