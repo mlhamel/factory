@@ -431,6 +431,7 @@ case_status_queue_active() {
   stub_tailscale
   stub_systemctl
   stub_gh
+  stub_factory
   install_host_app_files
   bash "${ROOT}/opencode/gh-app.sh" install > /dev/null 2>&1
   install_queue_units
@@ -454,6 +455,7 @@ case_status_queue_absent() {
   stub_tailscale
   stub_systemctl
   stub_gh
+  stub_factory
   install_host_app_files
   bash "${ROOT}/opencode/gh-app.sh" install > /dev/null 2>&1
   export STUB_DOCKER_PS="openhands-canvas"
@@ -475,6 +477,7 @@ case_status_queue_skips() {
   stub_tailscale
   stub_systemctl
   stub_gh
+  stub_factory
   install_host_app_files
   bash "${ROOT}/opencode/gh-app.sh" install > /dev/null 2>&1
   export STUB_DOCKER_PS="openhands-canvas"

@@ -25,6 +25,7 @@ case_status_wsl2_docker_sandbox() {
   stub_tailscale
   stub_systemctl
   stub_gh
+  stub_factory
   install_host_app_files
   bash "${ROOT}/opencode/gh-app.sh" install > /dev/null 2>&1
   install_queue_units
@@ -51,6 +52,7 @@ case_status_wsl2_docker_daemon_down() {
   stub_tailscale
   stub_systemctl
   stub_gh
+  stub_factory
   install_host_app_files
   bash "${ROOT}/opencode/gh-app.sh" install > /dev/null 2>&1
   install_queue_units
@@ -75,6 +77,7 @@ case_status_wsl2_gvisor_unproven() {
   stub_tailscale
   stub_systemctl
   stub_gh
+  stub_factory
   install_host_app_files
   bash "${ROOT}/opencode/gh-app.sh" install > /dev/null 2>&1
   install_queue_units
@@ -101,6 +104,7 @@ case_status_wsl2_host_mode() {
   stub_tailscale
   stub_systemctl
   stub_gh
+  stub_factory
   install_host_app_files
   bash "${ROOT}/opencode/gh-app.sh" install > /dev/null 2>&1
   install_queue_units
@@ -129,6 +133,7 @@ case_status_wsl2_envfile_knob_backfills() {
   stub_tailscale
   stub_systemctl
   stub_gh
+  stub_factory
   install_host_app_files
   bash "${ROOT}/opencode/gh-app.sh" install > /dev/null 2>&1
   install_queue_units
