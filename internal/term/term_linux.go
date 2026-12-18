@@ -1,8 +1,9 @@
 //go:build linux
 
-// Package term holds the std-only terminal probe shared by internal
-// consumers (queue, banner): "is this writer a real TTY?" — one copy of
-// the TCGETS syscall instead of one per package.
+// Package term holds the std-only terminal probes shared by internal
+// consumers (queue, banner): "is this writer a real TTY?" and "how
+// many rows does its screen have?" — one copy of the TCGETS and
+// TIOCGWINSZ ioctls instead of one per package.
 package term
 
 import (
@@ -28,4 +29,50 @@ func IsTerminal(w io.Writer) bool {
 		uintptr(unsafe.Pointer(&termios)),
 	)
 	return errno == 0
+}
+
+type winsize struct {
+	Row, Col, X, Y uint16
+}
+
+// Height asks the kernel for the screen's row count with a raw
+// TIOCGWINSZ ioctl; 0 when the writer is not a terminal, where a
+// caller treats the answer as "no usable screen height".
+func Height(w io.Writer) int {
+	f, ok := w.(*os.File)
+	if !ok {
+		return 0
+	}
+	var ws winsize
+	_, _, errno := syscall.Syscall(
+		syscall.SYS_IOCTL,
+		f.Fd(),
+		uintptr(syscall.TIOCGWINSZ),
+		uintptr(unsafe.Pointer(&ws)),
+	)
+	if errno != 0 {
+		return 0
+	}
+	return int(ws.Row)
+}
+
+// Width asks the kernel for the screen's column count with the same
+// TIOCGWINSZ round trip; 0 when the writer is not a terminal or the
+// ioctl fails, where a caller treats the answer as "unknown width".
+func Width(w io.Writer) int {
+	f, ok := w.(*os.File)
+	if !ok {
+		return 0
+	}
+	var ws winsize
+	_, _, errno := syscall.Syscall(
+		syscall.SYS_IOCTL,
+		f.Fd(),
+		uintptr(syscall.TIOCGWINSZ),
+		uintptr(unsafe.Pointer(&ws)),
+	)
+	if errno != 0 {
+		return 0
+	}
+	return int(ws.Col)
 }

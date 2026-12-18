@@ -7,8 +7,11 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
+	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/mlhamel/factory/internal/term"
 )
@@ -19,6 +22,10 @@ const (
 )
 
 const watchClear = "\x1b[2J\x1b[H"
+
+// dialTick is the manometer's redraw tempo: fast enough to read as a
+// sweep, slow enough to stay invisible next to a 60fps terminal.
+const dialTick = 150 * time.Millisecond
 
 type WatchSpec struct {
 	Interval time.Duration
@@ -35,6 +42,24 @@ type WatchSpec struct {
 	// cleanly" instead of an error exit: Watch prints that frame and
 	// returns 0. Zero keeps code passthrough exactly as today.
 	StopCode int
+	// DialFace draws the manometer line below the frame, one call per
+	// dial tick, numbered from zero. Zero value (nil) keeps the watch
+	// dial-free; watch.go stays theme-free and the CLI installs the
+	// HUD palette's faces only on a color-enabled TTY sink.
+	DialFace func(step int) string
+	// DialTick paces the dial redraw (zero: 150ms); tests stub it to
+	// make the dial's byte stream deterministic.
+	DialTick time.Duration
+	// Height returns the screen's row count for the in-place erase:
+	// zero height (unknown) or a previous frame taller than the
+	// screen repaints the full screen instead. nil probes
+	// term.Height fresh on every repaint.
+	Height func() int
+	// Width returns the screen's column count; zero (unknown) or a
+	// previous frame wider than the screen (its lines would wrap and
+	// walk the cursor off the logical rows) repaints the full screen.
+	// nil probes term.Width fresh on every repaint.
+	Width func() int
 }
 
 func WatchInterval(s string) (time.Duration, error) {
@@ -104,6 +129,48 @@ func Watch(spec WatchSpec) (int, error) {
 		}
 		interrupted = probe
 	}
+	mu := sync.Mutex{}
+	var (
+		dialStarted bool
+		dialOff     chan struct{}
+		dialDone    chan struct{}
+	)
+	startDial := func() {
+		tick := spec.DialTick
+		if tick <= 0 {
+			tick = dialTick
+		}
+		dialOff, dialDone = make(chan struct{}), make(chan struct{})
+		dialStarted = true
+		step := 0
+		go func() {
+			defer close(dialDone)
+			for {
+				select {
+				case <-dialOff:
+					return
+				case <-time.After(tick):
+				}
+				mu.Lock()
+				fmt.Fprint(out, "\r\x1b[K"+spec.DialFace(step))
+				mu.Unlock()
+				step++
+			}
+		}()
+	}
+	stopDial := func() {
+		if !dialStarted {
+			return
+		}
+		dialStarted = false
+		close(dialOff)
+		<-dialDone
+		mu.Lock()
+		fmt.Fprint(out, "\r\x1b[K")
+		mu.Unlock()
+	}
+	defer stopDial()
+	prev := ""
 	for renders := 1; ; renders++ {
 		frame, code, err := spec.Render()
 		if err != nil {
@@ -112,7 +179,20 @@ func Watch(spec WatchSpec) (int, error) {
 			}
 			return 0, err
 		}
+		var row, col int
+		if renders > 1 {
+			row, col = watchScreen(out, spec.Height, spec.Width)
+		}
+		mu.Lock()
+		if erase := watchErase(prev, row, col, dialStarted); erase != "" {
+			fmt.Fprint(out, erase)
+		}
 		fmt.Fprint(out, frame)
+		mu.Unlock()
+		prev = frame
+		if renders == 1 && spec.DialFace != nil && isTTY() {
+			startDial()
+		}
 		if spec.StopCode != 0 && code == spec.StopCode {
 			return 0, nil
 		}
@@ -128,8 +208,60 @@ func Watch(spec WatchSpec) (int, error) {
 		if !wait(interval) {
 			return 0, nil
 		}
-		fmt.Fprint(out, watchClear)
 	}
+}
+
+// watchScreen resolves the screen's row and column counts for erase
+// planning: 0 means unknown (buffers and pipes have none, so does a
+// terminal that refuses TIOCGWINSZ), which sends the erase to the
+// full-screen clear.
+func watchScreen(out io.Writer, height, width func() int) (int, int) {
+	if height == nil {
+		height = func() int { return term.Height(out) }
+	}
+	if width == nil {
+		width = func() int { return term.Width(out) }
+	}
+	return height(), width()
+}
+
+// watchErase builds the bytes that clear the previous frame in place:
+// the dial's line below the frame, then one up-and-clear per frame
+// line, leaving the cursor at the frame's top row with a blank line
+// under it for the next paint. Frames that a terminal cannot repaint
+// in place fall back to the full-screen clear: unknown screen size,
+// not newline-terminated (the cursor row is unknowable), more lines
+// than screen rows (the terminal scrolls), or any line wider than the
+// screen (the terminal wraps and one cursor-up lands a row low).
+func watchErase(prev string, row, col int, dial bool) string {
+	if prev == "" {
+		return ""
+	}
+	if !strings.HasSuffix(prev, "\n") {
+		return watchClear
+	}
+	lines := strings.Count(prev, "\n")
+	if dial {
+		lines++
+	}
+	if row == 0 || col == 0 || lines > row || watchWidest(prev) > col {
+		return watchClear
+	}
+	body := strings.Count(prev, "\n")
+	return "\r\x1b[K" + strings.Repeat("\x1b[1A\x1b[K", body)
+}
+
+// watchWidest returns the widest line's rune count; runes, not bytes,
+// because the cursor wraps per display column (box drawing and accents
+// stay one column) and the frames are table text.
+func watchWidest(frame string) int {
+	widest := 0
+	for _, line := range strings.Split(frame, "\n") {
+		if n := utf8.RuneCountInString(line); n > widest {
+			widest = n
+		}
+	}
+	return widest
 }
 
 // ---- per-job stats watch ---------------------------------------------

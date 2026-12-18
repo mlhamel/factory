@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/mlhamel/factory/internal/queue"
+	"github.com/mlhamel/factory/internal/theme"
 )
 
 // ctxLine is the command's context line for a test Env with no dir:
@@ -687,5 +688,57 @@ func TestRunStatsWatchIntervalRouting(t *testing.T) {
 		if calls != 1 || got.Interval != c.want {
 			t.Fatalf("%v: calls %d interval %v, want 1/%v", c.argv, calls, got.Interval, c.want)
 		}
+	}
+}
+
+func TestRunWatchBrassDialWiring(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	orig := watchRun
+	defer func() { watchRun = orig }()
+	var got queue.WatchSpec
+	watchRun = func(spec queue.WatchSpec) (string, string, int) {
+		got = spec
+		return "", "", 0
+	}
+	// os.Stdout is not a TTY in tests, so the palette Run probes is
+	// the zero one: no dial installs, watched pipes stay untouched.
+	env := &queue.Env{UnitDir: t.TempDir()}
+	Run([]string{"status", "--watch"}, "factory", env)
+	if got.DialFace != nil {
+		t.Fatalf("palette off must ship no dial face, got %p", got.DialFace)
+	}
+
+	// palette on: the brass face rides under the frame, sweeping
+	// ping-pong on the raw step.
+	origProbe := theme.Probe
+	defer func() { theme.Probe = origProbe }()
+	theme.Probe = func(io.Writer) bool { return true }
+	Run([]string{"status", "--watch"}, "factory", env)
+	if got.DialFace == nil {
+		t.Fatalf("palette on wants the brass dial installed on the report spec")
+	}
+	face := got.DialFace(0)
+	if !strings.Contains(face, "⟨") || !strings.Contains(face, "◆") ||
+		!strings.Contains(face, string(rune(0x1b))) {
+		t.Fatalf("face(0) wants a colored manometer, got %q", face)
+	}
+	if got.DialFace(14) != got.DialFace(16) {
+		t.Fatalf("want mirrored ping-pong: face(14) != face(16)")
+	}
+	if got.DialFace(0) != got.DialFace(30) {
+		t.Fatalf("want a closed period: face(0) != face(30)")
+	}
+
+	// the same face installs on the stats watch too
+	env = &queue.Env{UnitDir: t.TempDir(), Repo: "mlhamel/factory", Root: t.TempDir(), LogDir: t.TempDir()}
+	t.Setenv("QUEUE_COST_FILE", "")
+	t.Setenv("HOME", t.TempDir())
+	Run([]string{"stats", "810", "--watch"}, "factory", env)
+	if got.DialFace == nil {
+		t.Fatalf("palette on wants the brass dial installed on the stats spec")
+	}
+	sweep := got.DialFace(3)
+	if sweep == got.DialFace(4) {
+		t.Fatalf("the needle must move as the step advances")
 	}
 }
