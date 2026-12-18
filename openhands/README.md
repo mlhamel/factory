@@ -247,10 +247,13 @@ rule above.
 ### Same App for opencode (direct)
 
 The same App, key and conf serve opencode running directly on the host
-(TUI or web UI) — no second App, no second key. `make gh-app-install`
-wires it (`opencode/gh-app.sh`): the helper lands in `~/.local/bin` and
-is pinned as the global git credential helper, so the agent pushes and
-opens PRs itself. See `docs/github-app-opencode.md`.
+(TUI or web UI) — no second App, no second key. `factory setup` (no
+factory checkout needed) records and verifies the pair; host-side
+`git push` additionally needs a `gh-app-token` credential helper — the
+dev-route manager (`make gh-app-install`, driving `opencode/gh-app.sh`):
+the helper lands in `~/.local/bin` and is pinned as the global git
+credential helper, so the agent pushes and opens PRs itself. See
+`docs/github-app-opencode.md`.
 
 ## The ACP setting automatically pinned (persistent)
 

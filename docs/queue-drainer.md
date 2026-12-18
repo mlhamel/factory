@@ -24,12 +24,17 @@ itself always runs the Go binary.
 
 ## Install (on the PC)
 
-Prerequisites, in order: the PC checkout is the repo
-(`~/src/github.com/mlhamel/factory`), opencode is installed (`make
-opencode-install`), the GitHub App is wired (`make
-gh-app-install` — the drainer calls `gh` only through
-`gh-app-token`, never with a personal token), and `gh` is 2.103.0 or
-newer — the version that introduced `gh issue artifact` (issue
+Prerequisites, in order: `git` (the queue clones and runs sessions in
+detached worktrees), opencode installed (the bootstrap scripts put the
+`versions.env`-pinned binary on PATH; `make opencode-install` is the
+clone route), the GitHub App credentials paired — `factory setup` in a
+target repo walks App creation + key pairing, or verifies an existing
+pair with `factory setup --check`; every `gh` call authenticates as the
+App (a fresh 1-hour installation token at a time — an explicitly
+configured `QUEUE_GH_APP_TOKEN`, an installed `gh-app-token` helper at
+`~/.local/bin` or `/usr/local/bin`, or the drainer's built-in mint —
+never a personal token, never a persisted token file), and `gh` is
+2.103.0 or newer — the version that introduced `gh issue artifact` (issue
 artifacts, Nov 2026). The drainer refuses to start on an older `gh`
 with an upgrade hint; the check lives in `check_prereqs` in the Go
 drainer (`internal/queue/gh.go`).

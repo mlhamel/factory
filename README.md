@@ -121,13 +121,19 @@ the installer prints the next steps, the exact commands below
 checkout — the clone command comes first:
 
 1. `git` — the queue clones repos with it (`git --version` to check).
-2. `opencode`, version-pinned by `versions.env` — clone the repo, then run
+2. `gh` 2.103.0 or newer — the drainer runs every GitHub call as the
+   App token it mints through `gh`/`gh-app-token` (`gh --version` to
+   check).
+3. `opencode`, version-pinned by `versions.env` — clone the repo, then run
    `opencode/install.sh` from the checkout
    (`git clone https://github.com/mlhamel/factory && cd factory`).
-3. Docker, plus runsc for the sandboxed modes — from the same checkout:
+4. Docker, plus runsc for the sandboxed modes — from the same checkout:
    `make gvisor-install` (asks for sudo, Linux only).
-4. The GitHub App credential helper the queue authenticates with — from the
-   same checkout: `make gh-app-install`.
+
+The GitHub App authentication itself needs no checkout: `factory setup`
+in a target repo pairs the App credentials (`factory setup --check`
+verifies an existing pair read-only) and sessions mint fresh tokens on
+demand.
 
 Wire a repo into the press:
 

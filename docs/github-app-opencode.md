@@ -21,18 +21,30 @@ the install below.
 
 ## Install (on the PC)
 
-```bash
-make gh-app-install
-```
-
-That validates the key (mode 600, no extra ACL entries) and the App ID,
-checks `gh` is installed, links the `gh-app-token` helper into
-`~/.local/bin`, and pins it as the global git credential helper for
-github.com. A previous credential helper, if any, is recorded in
-`~/.config/factory/gh-app.prev-helper` so uninstall can restore it.
+Auth wiring ships in `factory setup` — no factory checkout needed. The
+GitHub App credentials stage pairs the App in place: interactive, it
+skips straight to verification when the conf + PEM pair already
+resolves (no second App), else walks GitHub's manifest flow — a
+one-shot localhost page whose form auto-POSTs the manifest to
+github.com, catching the `?code=&state=` callback (or a manually
+pasted code), converting it once, and writing `github-app.conf` + the
+PEM key (mode 600) where the readers below pick them up; a wrong
+manual pair is rejected before any file is written. Headless runs
+print the manual instructions instead of prompting.
+`factory setup --check` is the read-only state report.
 
 `gh` is required (for `gh pr create`). If it is missing, install it
-first — Debian: `sudo apt install gh` — then re-run the install.
+first — Debian: `sudo apt install gh` — then re-run the setup stage.
+
+The clone-and-make manager stays for the dev route: `make
+gh-app-install` (drives `opencode/gh-app.sh`) validates the key (mode
+600, no extra ACL entries) and the App ID, links the `gh-app-token`
+helper into `~/.local/bin`, and pins it as the global git credential
+helper for github.com (a previous helper is recorded in
+`~/.config/factory/gh-app.prev-helper` so uninstall can restore it).
+Machines wired that way keep working unchanged — the helper keeps
+first claim; migration residue (rotation, uninstall restore) is
+tracked in [#916](https://github.com/mlhamel/factory/issues/916).
 
 `factory setup` in a target repo reports the credentials state
 (report-only, never fatal): whether the App is installed on that repo
@@ -160,8 +172,10 @@ has the minimum permissions — repository `contents: write` and
   push, no deletion). The scripts do not verify it — enable it in GitHub
   Settings → Branches before relying on the App.
 - **Rotation** — regenerate the key in the App's GitHub settings (the old
-  one dies immediately), replace the host file (mode 600), re-run
-  `make gh-app-install`.
+  one dies immediately), replace the host file (mode 600), then verify
+  with `factory setup --check`. A previously installed `gh-app-token`
+  helper keeps working; on the dev route `make gh-app-install` re-links
+  it.
 - **Revocation** — uninstall the App from a repo to cut it off
   immediately; suspending or deleting the App cuts everything.
 - **Residual risk (v1, accepted)** — on the host the agent runs as the
@@ -171,28 +185,33 @@ has the minimum permissions — repository `contents: write` and
 
 ## Troubleshooting
 
-- `key missing` — the App is not set up yet; do the human steps in
-  `openhands/README.md` first.
+- `key missing` — the App is not set up yet; run `factory setup` in a
+  target repo (it walks App creation and records the pair, or prints
+  the manual steps). The Canvas path's human steps live in
+  `openhands/README.md`.
 - `key … must be private (mode 600)` — run the `chmod 600` line the error
   prints; extra ACL entries: `setfacl -b <key> && chmod 600 <key>`.
 - `integer GITHUB_APP_ID not found` — the conf file is missing or malformed;
-  write `GITHUB_APP_ID=<integer>` into `~/.config/openhands/github-app.conf`.
-- `gh is not installed` — install it, then re-run `make gh-app-install`.
+  write `GITHUB_APP_ID=<integer>` into `~/.config/openhands/github-app.conf`
+  (a fresh pair: `factory setup` does this for you).
+- `gh is not installed` — install it first (Debian:
+  `sudo apt install gh`), then re-run `factory setup`.
 - `token cannot reach <owner>/<repo>` — the App is not installed on that
   repo; install it on selected repos in the App's GitHub settings.
 - `gh pr checks` or commit-status reads return 403 "Resource not
   accessible by integration" — the App instance lacks the CI-read
   permissions; the owner grants Checks: Read-only and Commit statuses:
   Read-only (see "CI reads" above).
-- `git push` prompts for a username — the credential helper is not wired;
-  re-run `make gh-app-install` (or check `./status.sh`, `github app` row).
+- `git push` prompts for a username — the credential helper is not wired.
+  The queue itself mints tokens in-process and never needs the helper; a
+  host session that pushes does. On the dev route re-run
+  `make gh-app-install` (or check `make status`, `github app` row); on a
+  release-only host, point git at the binary's helper mode:
+  `git config --global credential.helper '!factory ghapp credential'`.
 
 ## Uninstall
 
-```bash
-make gh-app-uninstall
-```
-
-Removes the helper link and restores the previous git credential helper
-when one was recorded (or removes it when none was). The key and the conf
-are kept — re-run install to re-wire.
+`make gh-app-uninstall` (dev route) removes the helper link and restores
+the previous git credential helper when one was recorded (or removes it
+when none was). The key and the conf are kept — re-run install to
+re-wire, or pair them again with `factory setup`.

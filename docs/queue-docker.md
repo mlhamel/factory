@@ -65,13 +65,12 @@ indistinguishable from a native one downstream:
   the drainer's stamp regex expects — bind-mounted read-only-into-root at
   `/logs/session.log`, and the container's `opencode run` stdout+stderr
   redirects there, so the collected log matches the drainer's format;
-  the runner pre-mints the GitHub App token to a `mktemp`-created
-  `0600` file (under `XDG_RUNTIME_DIR`, falling back to `/tmp` with a
-  warning), mounts it at `/secrets/gh-token:ro`, and exports
-  `GH_TOKEN` inside the container shell — **no secret ever travels in
-  `docker -e`** (the first draft put the token into env and the dry-run
-  printed it; that design was scrapped — details in
-  [Security posture](#security-posture));
+  the container mints its own GitHub App token: the App id rides in as
+  `GITHUB_APP_ID`, the key is ro-mounted at the fixed `/secrets/github-app.pem`
+  path (`GITHUB_APP_KEY_FILE` points there), and the in-image
+  `gh-app-token` helper mints a fresh 1-hour token inside the session —
+  **no minted token file exists on the host, so no secret ever travels in
+  `docker -e` and nothing has to be unlinked after the run**;
 - generates a per-session `XDG_CONFIG_HOME` (`.oc-xdg/opencode/`) from
   the repo's `opencode/opencode.json`, rewriting the Ollama gateway host
   (`localhost`/`127.0.0.1` → `host.docker.internal`, port 11434, under
@@ -191,11 +190,12 @@ through its `host.docker.internal` gateway pin and `NO_PROXY` exemption.
   `--network host` stays a debugging-only manual choice. Bind mounts
   into the container: the session clone (rw), the log file (stdout+
   stderr redirected into it, truncating the pre-created copy), the App
-  key (ro), the minted token file (ro, `mktemp`-created `0600`).
-- Secrets: the App private key and the 1h GitHub App token never enter
-  env vars visible to `docker inspect`; the token lives in a `0600`
-  file outside the repo and the runner unlinks it on exit. The key file
-  is mounted read-only at a fixed `/secrets` path.
+  key (ro, fixed `/secrets/github-app.pem` path).
+- Secrets: the App private key never enters an env var visible to
+  `docker inspect` (it is the ro key mount at the fixed `/secrets`
+  path); the 1-hour installation token never exists on the host at all
+  — the container mints its own through the in-image helper, so there
+  is no token file to protect or unlink.
 - The session clone directory is kept on failure (the runner prints its
   path for salvage) — but everything the session could mutate is inside
   that directory or its tmpfs; the host home directory is not mounted.
@@ -582,15 +582,15 @@ command set completed at ~100ms, and the full VMM lifetime was
 The runner contracts are host-filesystem and egress shaped; Firecracker
 exposes neither. Every row was checked against the running prototype:
 
-| Contract                                    | docker mode                                   | microVM (Firecracker)                                                                                                                                                      |
-| ------------------------------------------- | --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| transcript at `issue-<n>-<stamp>.log`       | runner writes the container transcript there  | maps: the VMM's stdout file carries the guest console under the same host-side name                                                                                        |
-| exit 124 on timeout                         | runner enforces it                            | maps: `timeout(1)` wraps the VMM with the same signal semantics                                                                                                            |
-| session exit status                         | container exit code passthrough               | does not map: the VMM exits with its own code (0 on guest reboot); session status must be recovered from console markers or a custom guest agent                           |
-| `0600` token file                           | bind mount `/secrets/gh-token:ro`             | no bind mounts — token baked into the per-session initramfs; mode survives the cpio build (verified `-rw-------` in-guest)                                                 |
-| read-only App key mount                     | bind mount                                    | no bind mounts — same baking required, and the baked copy is no longer host-read-only by construction                                                                      |
-| worktree in and out                         | bind mounts; guest writes land on the host fs | does not map: no fs passthrough — the repo must be baked into the image or fetched by the guest, and guest-side writes never land back on the host filesystem              |
-| egress fence (`--internal` + CONNECT proxy) | userspace proxy on a fenced network           | no NIC configured = zero egress (a total fence, useless for a queue session); GitHub access needs tap/bridge/iptables (root) or a vsock proxy with a custom in-guest agent |
+| Contract                                    | docker mode                                                                                                         | microVM (Firecracker)                                                                                                                                                      |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| transcript at `issue-<n>-<stamp>.log`       | runner writes the container transcript there                                                                        | maps: the VMM's stdout file carries the guest console under the same host-side name                                                                                        |
+| exit 124 on timeout                         | runner enforces it                                                                                                  | maps: `timeout(1)` wraps the VMM with the same signal semantics                                                                                                            |
+| session exit status                         | container exit code passthrough                                                                                     | does not map: the VMM exits with its own code (0 on guest reboot); session status must be recovered from console markers or a custom guest agent                           |
+| `0600` token file                           | none: token minted inside the container by the in-image helper — no token bind mount, nothing to unlink on the host | no bind mounts — token baked into the per-session initramfs; mode survives the cpio build (verified `-rw-------` in-guest)                                                 |
+| read-only App key mount                     | bind mount                                                                                                          | no bind mounts — same baking required, and the baked copy is no longer host-read-only by construction                                                                      |
+| worktree in and out                         | bind mounts; guest writes land on the host fs                                                                       | does not map: no fs passthrough — the repo must be baked into the image or fetched by the guest, and guest-side writes never land back on the host filesystem              |
+| egress fence (`--internal` + CONNECT proxy) | userspace proxy on a fenced network                                                                                 | no NIC configured = zero egress (a total fence, useless for a queue session); GitHub access needs tap/bridge/iptables (root) or a vsock proxy with a custom in-guest agent |
 
 ### Measured (method: one variable per probe, host wall time)
 
@@ -743,10 +743,12 @@ Conditions captured from the prototype, for the integration PR:
 - No `opencode serve`/web-UI probe (the drainer never serves; bridge
   networking reachability of a host service was proven via the Ollama
   gateway).
-- The `gh` CLI inside the container uses the pre-minted token; if
-  minting fails pre-flight the session still runs (git push mints its
-  own token via the credential helper) but `gh` calls go
-  unauthenticated — the runner warns on stderr.
+- The `gh` CLI inside the container uses a token the container mints
+  itself at startup, `gh-app-token token --repo "$REPO_SLUG"` (the
+  image bakes the helper under `/usr/local/bin`); if that mint fails
+  the session still runs (git push mints per-call via the credential
+  helper) but `gh` calls go unauthenticated — the runner warns on
+  stderr.
 - Session containers are removed on exit (`--rm`); only the clone
   directory and the log file persist, matching the drainer's salvage
   model but adding one more directory convention

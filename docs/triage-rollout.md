@@ -61,11 +61,18 @@ run.
 
 Prerequisites:
 
-- the GitHub App is installed on the target repo — the preflight
+- the GitHub App credentials are paired and the App is installed on
+  the target repo — the preflight
   `gh repo view owner/name` only succeeds then (the message points
-  at the app installation when it does not);
-- on the box you run from: `gh >= 2.103` and the `gh-app-token`
-  helper (`make gh-app-install` sets both up);
+  at the app installation when it does not); pair the credentials
+  with `factory setup` (`--check` verifies) and confirm with
+  `gh-app-token gh api repos/OWNER/NAME` on an App token;
+- on the box you run from: `gh >= 2.103` (`sudo apt install gh` on
+  Debian); mint-tokens-through-`gh` needs no factory checkout — a
+  helper installed at `~/.local/bin` (or `/usr/local/bin` under the
+  release image) is used when present, otherwise
+  the release binary mints in process directly
+  (`factory ghapp token --repo OWNER/NAME`);
 - to seed `QUEUE_MODEL`: `QUEUE_MODEL` exported on the host, the same
   value the queue env resolution produces. Without it the install
   prints a `skipped` line and the reusable falls back to the

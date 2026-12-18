@@ -60,9 +60,14 @@ key is mounted read-only); on the host the helper reads them from
 are unset. The private key is the only long-lived credential; tokens are
 1-hour, installation-scoped.
 
-- The helper is `~/.local/bin/gh-app-token` on the host and
-  `/home/openhands/.opencode/bin/gh-app-token` in the container (same
-  script). `gh-app-token gh pr create …` runs `gh` with a fresh token;
+- The helper is `~/.local/bin/gh-app-token` on the host (fallback
+  `/usr/local/bin`; the checkout path is never needed) and
+  `/home/openhands/.opencode/bin/gh-app-token` in the Canvas container
+  / `/usr/local/bin/gh-app-token` in a queue docker session (same
+  script, baked by the image). No helper installed at all: the queue
+  mints in process — the release binary's helper modes live under
+  `factory ghapp` (jwt|token|credential|gh).
+  `gh-app-token gh pr create …` runs `gh` with a fresh token;
   drop the `gh` to print one (`token --repo OWNER/NAME`).
 - `git push` works out of the box: the helper is wired as the global git
   credential helper. If it prompts for a username, the helper is missing —

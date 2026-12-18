@@ -56,9 +56,19 @@ directory to `PATH` whenever the resolved `go` does not satisfy `go.mod`.
 
 ## GitHub App
 
-`make gh-app-install` (or `opencode/gh-app.sh install`) installs the
-credential helper; `opencode/gh-app.sh status` and `uninstall` manage it.
-Details: [github-app-opencode.md](github-app-opencode.md).
+`factory setup` pairs the credentials — no factory checkout needed:
+interactive, it walks App creation through GitHub's manifest flow and
+writes the conf + key (`0600`) where the readers pick them up;
+`--check` verifies an existing pair read-only; headless runs print the
+manual steps. A machine wired the old way (mode-`0600` key + App ID
+conf at `~/.config/openhands/`, a `gh-app-token` helper installed at
+`~/.local/bin`) needs no re-wire. The clone-and-make manager
+(`make gh-app-install` / `opencode/gh-app.sh install`/`status`/
+`uninstall`) stays for the dev route; the helper's rotation and
+uninstall residue is tracked in
+[#916](https://github.com/mlhamel/factory/issues/916). `gh` itself is
+an external prerequisite (Debian: `sudo apt install gh`). Details:
+[github-app-opencode.md](github-app-opencode.md).
 
 ## Sandbox runtime
 
