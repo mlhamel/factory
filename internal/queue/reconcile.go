@@ -15,12 +15,14 @@ import (
 // pull request in the repo carrying at least one of the six queue state
 // labels, repairing invalid combinations through the App credentials.
 // Closed objects keep agent-done alone among the state labels — the
-// machine never mints done, so stripping actives is the only closed
-// lane — and an open object carrying agent-done returns to
-// needs-triage. A valid object is read and left alone: the Resolve
-// verdict is computed first, and only an actual combo change reaches
-// the label API, so already-valid labels cost the pass nothing but the
-// listing.
+// closed lane strips the actives and never mints — and open objects run
+// the ladder: reopen residue returns to needs-triage, and an open
+// parent whose every real sub-issue link reports closed earns the #922
+// completion mint, agent-done as the sole state label plus the one
+// explanatory comment naming the finished children. A valid object is
+// read and left alone: the Resolve verdict is computed first, and only
+// an actual combo change reaches the label API, so already-valid labels
+// cost the pass nothing but the listing.
 
 const (
 	reconIssueLimit = 1000
@@ -31,13 +33,18 @@ const (
 // the state the machine resolves on (ghIssue predates the machine, and
 // the open-only listings never needed it). Issues and pull requests
 // share the number space, so the merged walk sorts the two listings
-// together without collisions.
+// together without collisions. isIssue is stamped on the issue rows
+// after the listing parse — unexported, so it survives no JSON round
+// trip and lives only inside the walk — because the #922 sub-issue read
+// is an issue exclusive: a pull request never carries sub-issue links.
 type reconObject struct {
 	Number int       `json:"number"`
 	State  string    `json:"state"`
 	Title  string    `json:"title"`
 	Labels []ghLabel `json:"labels"`
 	Body   string    `json:"body"`
+
+	isIssue bool
 }
 
 // reconcileLabelState walks the repo's state-all listings, hands every
@@ -54,6 +61,9 @@ func reconcileLabelState(e *Env, repo string) string {
 	prs, err := reconList(e, "pr", repo, reconPRLimit)
 	if err != nil {
 		return reconListingNote("pull requests", err)
+	}
+	for i := range issues {
+		issues[i].isIssue = true
 	}
 	rows := make([]reconObject, 0, len(issues)+len(prs))
 	rows = append(rows, issues...)
@@ -109,13 +119,15 @@ func reconListingNote(kind string, err error) string {
 
 // reconRepair drives one state-labelled object through the machine and
 // reports whether a label change was applied, plus whether the pass
-// must stop before further objects (the rate-limit lane). The evidence
-// is computed only for an open agent-blocked row — the only rule whose
-// verdict consults it — from the body's `blocked by #N` citations, one
-// batched GraphQL read.
+// must stop before further objects (the rate-limit lane). Two evidence
+// reads serve the rules that consult them: an open agent-blocked row
+// fetches the states of its body's `blocked by #N` citations in one
+// batched GraphQL read, and an open row that is not agent-working
+// fetches its direct sub-issue links (#922) in one REST read.
 func reconRepair(e *Env, repo string, row reconObject, listed labelstate.Set, b *strings.Builder) (repaired, stop bool) {
 	state := reconState(row.State)
 	ev := labelstate.Evidence{}
+	closed := []int(nil)
 	if state == labelstate.StateOpen && listed.Has(labelstate.LabelAgentBlocked) {
 		open, err := reconOpenBlocker(e, repo, ParseBlockedBy(row.Body))
 		if err != nil {
@@ -124,8 +136,36 @@ func reconRepair(e *Env, repo string, row reconObject, listed labelstate.Set, b 
 		}
 		ev.OpenBlocker = open
 	}
+	// #922 parent evidence: an open issue whose labels permit a parent
+	// verdict — the working case outranks both parent lanes, so its
+	// evidence is never consulted — reports its direct sub-issues
+	// through the real sub_issues listing, one REST read. A body
+	// mention of #N is not a link and never counts; only the API list
+	// does. A failed read touches no labels: no evidence, no mint, and
+	// the pass moves on (a rate limit stops it cleanly — every later
+	// row would only deepen the throttle).
+	if state == labelstate.StateOpen && row.isIssue && !listed.Has(labelstate.LabelAgentWorking) {
+		subs, err := reconSubIssues(e, repo, row.Number)
+		if err != nil {
+			if reconRateLimited(err) {
+				b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING sub-issue listing rate limited — stopping the pass, resuming on the next one\n", repo, row.Number))
+				return false, true
+			}
+			b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING sub-issue lookup failed — labels untouched, the pass continues (%v)\n", repo, row.Number, err))
+			return false, false
+		}
+		ev.HasChildren = len(subs) > 0
+		for _, sub := range subs {
+			if sub.State != "closed" {
+				ev.OpenChildren++
+				continue
+			}
+			closed = append(closed, sub.Number)
+		}
+	}
 	target := labelstate.Resolve(state, listed, ev)
 	if len(target.Add) == 0 && len(target.Remove) == 0 {
+		reconCompletedEpisode(e, repo, row.Number, ev, closed, b)
 		return false, false
 	}
 	// The verdict demands a change, but the listing can lag the live
@@ -142,6 +182,7 @@ func reconRepair(e *Env, repo string, row reconObject, listed labelstate.Set, b 
 	presentSet := labelstate.SetOf(labelNames(present))
 	target = labelstate.Resolve(state, presentSet, ev)
 	if len(target.Add) == 0 && len(target.Remove) == 0 {
+		reconCompletedEpisode(e, repo, row.Number, ev, closed, b)
 		return false, false
 	}
 	// The repair record covers the full label set — non-state labels
@@ -174,6 +215,12 @@ func reconRepair(e *Env, repo string, row reconObject, listed labelstate.Set, b 
 	}
 	b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: %s -> %s (%s)\n",
 		repo, row.Number, strings.Join(before, ", "), strings.Join(after, ", "), string(state)))
+	if target.Add.Has(labelstate.LabelAgentDone) {
+		// The completion mint went through: one explanatory comment
+		// per episode, naming the finished sub-issues. A demotion
+		// posts nothing — the reopened child told its story already.
+		reconCompletedComment(e, repo, row.Number, closed, b)
+	}
 	return true, false
 }
 
@@ -196,6 +243,106 @@ func reconOpenBlocker(e *Env, repo string, cites []int) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// reconSubIssue is one row of the sub_issues listing: the child's
+// number and the state GitHub reports it in.
+type reconSubIssue struct {
+	Number int    `json:"number"`
+	State  string `json:"state"`
+}
+
+// reconSubIssues reads a parent's real sub-issue links — the same REST
+// listing respondFlip flips the body checkboxes with — and reports every
+// direct child. Body text never counts: `blocked by #N`-style mentions
+// are not links, and the sub_issues listing is the sole truth source for
+// the #922 parent evidence.
+func reconSubIssues(e *Env, repo string, number int) ([]reconSubIssue, error) {
+	out, err := GhApp(e, "api", fmt.Sprintf("repos/%s/issues/%d/sub_issues?per_page=100", repo, number))
+	if err != nil {
+		return nil, err
+	}
+	var subs []reconSubIssue
+	if out := strings.TrimSpace(out); out != "" {
+		if err := json.Unmarshal([]byte(out), &subs); err != nil {
+			return nil, fmt.Errorf("could not parse the sub-issue listing: %w", err)
+		}
+	}
+	return subs, nil
+}
+
+// reconCompletedComment posts the one explanatory comment of a
+// completion episode (#922): a "Queue drainer" opener naming the
+// finished sub-issues that earned the mint. The sentinel line inside
+// names the exact closed set, so an existing comment naming that same
+// set keeps the pass silent while a changed set reads as a new episode
+// and posts anew. The comment serves the labels, never the reverse: a
+// failed read or post logs a warning and leaves the applied agent-done
+// standing.
+func reconCompletedComment(e *Env, repo string, number int, closed []int, b *strings.Builder) {
+	if len(closed) == 0 {
+		return
+	}
+	out, err := ghFatal(e, "api", fmt.Sprintf("repos/%s/issues/%d/comments", repo, number), "--jq", ".")
+	if err != nil {
+		b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING completion-comment check failed — the comment is skipped this pass (%v)\n", repo, number, err))
+		return
+	}
+	var comments []struct {
+		Body string `json:"body"`
+	}
+	if out := strings.TrimSpace(out); out != "" {
+		if err := json.Unmarshal([]byte(out), &comments); err != nil {
+			b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING completion comment list is unreadable — the comment is skipped this pass (%v)\n", repo, number, err))
+			return
+		}
+	}
+	sentinel := fmt.Sprintf("<!-- queue-drainer:subissues-done %s -->", reconSubIssueKey(closed))
+	for _, c := range comments {
+		if strings.Contains(c.Body, sentinel) {
+			return
+		}
+	}
+	names := make([]string, 0, len(closed))
+	for _, n := range closed {
+		names = append(names, fmt.Sprintf("#%d", n))
+	}
+	body := fmt.Sprintf("Queue drainer: this parent's sub-issues %s are closed, so the parent is marked agent-done. Reopening or adding a child hands it back.\n\n%s",
+		strings.Join(names, ", "), sentinel)
+	if _, err := ghFatal(e, "issue", "comment", strconv.Itoa(number), "--repo", repo, "--body", body); err != nil {
+		b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING completion comment failed — the labels stand, the pass continues (%v)\n", repo, number, err))
+		return
+	}
+	b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: completion comment naming the finished sub-issues posted\n", repo, number))
+}
+
+// reconCompletedEpisode runs the #922 episode check for a quiet parent:
+// an open parent whose verdict was a no-op has rested at a standing
+// agent-done, and children can still have changed under it — one
+// closed, or arrived already closed, without a demotion in between.
+// The gate is the mint lane's own (at least one direct sub-issue, none
+// open), so childless rows, open children, closed rows and working
+// rows keep the no-comment economics of a quiet pass; the check itself
+// recognizes the standing set and only speaks on a newly completed
+// one.
+func reconCompletedEpisode(e *Env, repo string, number int, ev labelstate.Evidence, closed []int, b *strings.Builder) {
+	if !ev.HasChildren || ev.OpenChildren != 0 {
+		return
+	}
+	reconCompletedComment(e, repo, number, closed, b)
+}
+
+// reconSubIssueKey renders a sub-issue set as its completion-comment
+// signature: the numbers ascending, comma-joined. Sentinels match when,
+// and only when, the two sets are equal.
+func reconSubIssueKey(closed []int) string {
+	nums := append([]int(nil), closed...)
+	sort.Ints(nums)
+	parts := make([]string, 0, len(nums))
+	for _, n := range nums {
+		parts = append(parts, strconv.Itoa(n))
+	}
+	return strings.Join(parts, ",")
 }
 
 // reconState folds gh's state spelling onto the machine's two States;

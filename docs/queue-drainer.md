@@ -350,6 +350,23 @@ configured nothing invents a cost figure.
    state-labelled object already valid) writes nothing. Labels are
    written only inside the drain pass: the pass lock is what keeps
    the responder off the label write path.
+   The parent lane (#922): an open issue that is not `agent-working`
+   is also read once per pass for its direct `sub_issues` — the real
+   REST listing, body mentions never count as links. A parent with at
+   least one direct sub-issue and none of them open is minted
+   `agent-done` as the sole state label, the parent itself left open,
+   and gets one comment per completion episode naming the finished
+   sub-issues (the sentinel comment on a previous pass names the exact
+   closed set, so the same set stays quiet and a changed set reads as
+   a new episode); any open direct sub-issue leaves other labels
+   alone and hands an already-`agent-done` parent back to
+   `needs-human`, saying nothing. Nested chains complete bottom-up: a
+   child parent only counts for its grandparent's mint once the child
+   issue itself closes in state, a labeled-but-open child parent keeps
+   the grandparent waiting. A failed sub_issues read skips the parent
+   untouched for this pass (WARNING, the pass continues); a
+   rate-limited read stops the pass outright, resuming on the next
+   one.
 7. Reap sweep: every `agent-working` issue is checked for signs of
    life — a session process running for it, or a session log touched
    inside the stale threshold. A claim with neither is relabeled

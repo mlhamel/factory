@@ -28,13 +28,21 @@
 //   - needs-human keeps agent-working beside it (the script's decision
 //     1): the blocked-session flag must not hide a still-running claim.
 //   - A closed object keeps only agent-done among the state labels, as
-//     provenance. Removals only: the machine never mints agent-done. In
-//     fact the only labels Resolve can ever add are needs-triage (reopen
-//     residue and undecided resets) and agent-ready (a released hold);
-//     it never mints agent-working, agent-blocked or needs-human.
-//   - agent-done on an open object is reopen residue: the close row
-//     stamped it as provenance and the reopen row answered with
-//     needs-triage, so Resolve normalizes it to needs-triage.
+//     provenance. Removals stay blind; the machine mints agent-done in
+//     exactly one place (#922): an open parent whose direct sub-issues
+//     have all closed, evidenced by parent completion evidence. The
+//     open-lane mints are needs-triage (reopen residue and undecided
+//     resets), agent-ready (a released hold) and that one agent-done
+//     lane; the machine never mints agent-working, agent-blocked, and
+//     needs-human only as a demotion of a completed parent that an open
+//     sub-issue un-completes.
+//   - agent-done on an open object is reopen residue when the object
+//     carries no open sub-issue: the close row stamped it as provenance
+//     and the reopen row answered with needs-triage, so Resolve
+//     normalizes it to needs-triage. With an open sub-issue the
+//     completed parent is un-completed and demotes to needs-human
+//     (#922); with its sub-issues all closed the completion mint in the
+//     ladder re-affirms agent-done as the sole state label.
 //   - Removals stay blind like the script's DELETE loop: the machine
 //     never treats an absent label as an error. Target.Remove lists
 //     exactly the state labels the observed set carries that must not
@@ -51,15 +59,32 @@
 //     bookkeeping: needs-triage beside it is stale (the session's own
 //     handoff sets the next state), agent-ready and agent-blocked were
 //     superseded by the claim, agent-done beside the claim is residue.
-//  2. needs-triage or agent-done present: undecided, or reopen residue.
-//     Survivor: needs-triage, added when absent. A triage flag is a
-//     human-facing reset that outranks the machine-internal
-//     agent-ready and agent-blocked states and a stale needs-human flag
-//     (the reopen row evicts needs-human with the rest, and the seed's
-//     reopen decision 2 makes needs-triage win over everything). An
-//     evidence-justified hold is not lost by the reset: once the human
-//     triages, the caller's blocked-by evidence re-derives the hold.
-//  3. agent-blocked present: a hold, resolved by blocked-by evidence.
+//  2. Parent completion evidence (#922): the object has at least one
+//     direct sub-issue and none of them is open. Survivor: agent-done,
+//     minted as the sole state label when the observed set is not empty
+//     — an object without labels keeps the empty lane's no-op. A
+//     completed parent outranks the bookkeeping it may still carry:
+//     needs-triage, agent-ready, agent-blocked, stale needs-human and
+//     done residue all fold into the one survivor. Rule 1 still outranks
+//     it: a live claim never ends because its children did. A caller
+//     that cannot harvest sub-issue links reports no evidence and this
+//     rule never fires.
+//  3. needs-triage present: undecided. Survivor: needs-triage, added
+//     when absent. A triage flag is a human-facing reset that outranks
+//     the machine-internal agent-ready and agent-blocked states and a
+//     stale needs-human flag. An evidence-justified hold is not lost by
+//     the reset: once the human triages, the caller's blocked-by
+//     evidence re-derives the hold.
+//  4. agent-done present: done residue on an open object, read through
+//     the sub-issue lens of #922. With an open direct sub-issue the
+//     completed parent is no longer complete — survivor: needs-human,
+//     because a human must decide the reopened work's next move.
+//     Without one it stays reopen residue — the close row stamped the
+//     provenance and the reopen row answered with needs-triage — so
+//     survivor: needs-triage, added when absent (#764). A fully closed
+//     sub-issue set never reaches this rule: rule 2 already minted the
+//     done mark back.
+//  5. agent-blocked present: a hold, resolved by blocked-by evidence.
 //     With an open cited blocker the hold is justified — survivor:
 //     agent-blocked, and agent-ready beside it is removed (the #902
 //     rule: an open cited blocker keeps agent-blocked and removes
@@ -67,12 +92,12 @@
 //     stale — survivor: agent-ready, added when absent, so the released
 //     item re-enters the queue. A needs-human flag beside the hold is
 //     stale escalation bookkeeping and goes with the rest.
-//  4. needs-human present: escalation stands — survivor: needs-human
+//  6. needs-human present: escalation stands — survivor: needs-human
 //     alone. Beside agent-ready it outranks the queue flag: an escalated
 //     item parks for a human, and requeueing it would silently undo the
 //     escalation.
-//  5. agent-ready present: queued — survivor: agent-ready alone.
-//  6. No state label present: no-op — an all-empty target.
+//  7. agent-ready present: queued — survivor: agent-ready alone.
+//  8. No state label present: no-op — an all-empty target.
 //
 // A closed object skips the ladder: the survivor is agent-done when
 // present, otherwise nothing — removals only, never a mint, and
@@ -128,11 +153,19 @@ const (
 	StateClosed State = "closed"
 )
 
-// Evidence carries the blocked-by facts the caller computed from the
-// object body: OpenBlocker is true when an issue cited as blocking the
-// object is itself open.
+// Evidence carries the facts the caller harvested for one object:
+// OpenBlocker records the blocked-by evidence computed from the object
+// body — true when an issue cited as blocking the object is itself open
+// — and HasChildren/OpenChildren carry the parent-completion evidence of
+// #922, computed from the object's real sub-issue links: HasChildren is
+// true when the object has at least one direct sub-issue, OpenChildren
+// counts the open ones. A caller that never harvests sub-issues leaves
+// both at their zero values, which keeps the parent lanes out of the
+// machine's decisions.
 type Evidence struct {
-	OpenBlocker bool
+	OpenBlocker  bool
+	HasChildren  bool
+	OpenChildren int
 }
 
 // Set is a set of state labels.
@@ -211,8 +244,34 @@ func Resolve(state State, present Set, ev Evidence) Target {
 			if live.Has(LabelNeedsHuman) {
 				survivor.add(LabelNeedsHuman)
 			}
-		case live.Has(LabelNeedsTriage), live.Has(LabelAgentDone):
+		case ev.HasChildren && ev.OpenChildren == 0:
+			// #922 parent completion: the object has direct sub-issues
+			// and none of them is open, so its work is done. Survivor:
+			// agent-done as the sole state label — needs-triage,
+			// agent-ready, agent-blocked, stale needs-human and done
+			// residue all fold into it. The mint only applies to an
+			// observed, labeled object: an unlabeled one keeps the
+			// empty lane's no-op so a caller's blank evidence cannot
+			// conjure labels out of nothing.
+			if len(live) > 0 {
+				survivor.add(LabelAgentDone)
+			}
+		case live.Has(LabelNeedsTriage):
+			// Undecided reset: a human-facing flag that outranks the
+			// machine-internal actives below it.
 			survivor.add(LabelNeedsTriage)
+		case live.Has(LabelAgentDone):
+			// agent-done on an open object. With an open sub-issue the
+			// completed parent is no longer complete (#922): a human
+			// must decide the reopen's next move, so the demotion
+			// survivor is needs-human. Without one it stays the reopen
+			// residue of #764: the close row stamped the provenance and
+			// the reopen row answered with needs-triage.
+			if ev.OpenChildren > 0 {
+				survivor.add(LabelNeedsHuman)
+			} else {
+				survivor.add(LabelNeedsTriage)
+			}
 		case live.Has(LabelAgentBlocked):
 			if ev.OpenBlocker {
 				survivor.add(LabelAgentBlocked)
