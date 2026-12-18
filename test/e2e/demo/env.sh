@@ -9,8 +9,8 @@
 #     /tmp/opencode/trash/, never rm'd
 #   - a bare local origin plus a clean clone that still shows the real
 #     repo URL; git's url.insteadOf rewrites the transport to the bare
-#     origin, so `git push` in ../demo/bin/push-seeds is a real push
-#     that never leaves the machine
+#     origin, so the sandbox's baseline push is a real push that never
+#     leaves the machine
 #   - a fresh demo GitHub App key pair (openssl, 0600) for genuine
 #     RS256 JWT minting in ../demo/bin/gh-app-token; the key and every
 #     cached token die with the sandbox, nothing here is a credential
@@ -123,8 +123,7 @@ openssl rsa -in "$DEMO_APP_KEY" -pubout -out "$DEMO_APP_PUB" >>"$DEMO_LOG" 2>&1 
   { demo_die "openssl pubout failed (see $DEMO_LOG)"; return 1; }
 
 # Bare origin + clean clone. The baseline commit is empty and dated, so
-# the seed commit pushed later by ../demo/bin/push-seeds lands at the
-# same SHA on every render.
+# the push lands at the same SHA on every render.
 git init --bare --initial-branch=main "$DEMO_ORIGIN" >>"$DEMO_LOG" 2>&1 ||
   { demo_die "git init --bare failed (see $DEMO_LOG)"; return 1; }
 git clone --quiet "$DEMO_REPO_URL" "$DEMO_CLONE" >>"$DEMO_LOG" 2>&1 ||
@@ -187,8 +186,7 @@ export PATH=$DEMO_ROOT/bin:$DEMO_CHECKOUT/build:$PATH
 
 # Checkout-executable bits, in case the working tree was written fresh.
 chmod 0755 "$DEMO_ROOT/bin/gh-app-token" "$DEMO_ROOT/bin/gh" \
-  "$DEMO_ROOT/bin/push-seeds" "$DEMO_ROOT/bin/opencode" \
-  "$DEMO_ROOT/bin/systemctl" 2>/dev/null || true
+  "$DEMO_ROOT/bin/opencode" "$DEMO_ROOT/bin/systemctl" 2>/dev/null || true
 
 demo_banner "sandbox rebuilt at $DEMO_SANDBOX"
 demo_banner "origin + clone ready (transport local via url.insteadOf)"

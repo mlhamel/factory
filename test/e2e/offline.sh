@@ -9,9 +9,9 @@
 #   1. wrong full_name      — guard refuses, nothing destructive runs
 #   2. empty full_name      — ditto (malformed identity)
 #   3. happy path           — deletes exactly 1 non-default label and
-#                             all 5 seeded files, keeps 2 defaults
-#                             (incl. the multi-word "good first issue"),
-#                             verifies, exits 0
+#                             all 3 seeded files (the setup scaffolds),
+#                             keeps 2 defaults (incl. the multi-word
+#                             "good first issue"), verifies, exits 0
 #   4. unsafe label name    — a label with a space aborts BEFORE any
 #                             delete pass (validate-all-then-delete)
 #
@@ -137,7 +137,8 @@ case_guard_empty() {
 case_reset_happy() {
   begin_case 'reset-happy'
   # Two defaults (one multi-word — the exact-match trap) plus the one
-  # seeded label; all five seeded files present.
+  # seeded label; all three seeded files (#908: the setup scaffolds —
+  # no per-repo label-state files) present.
   stub_state "$OFFLINE_CASE" mlhamel/factory-e2e main \
     'bug
 good first issue
@@ -146,19 +147,17 @@ agent-ready
     'AGENTS.md sha-agents-1
 factory.toml sha-toml-1
 .github/ISSUE_TEMPLATE/agent-task.md sha-template-1
-.github/workflows/label-state.yml sha-workflow-1
-opencode/bin/enforce-label-state sha-enforce-1
 '
   status=$(reset_status)
   e2e_assert_eq "reset.sh exits 0 on a clean reset" "$status" 0
-  e2e_assert_eq "1 label DELETE + 5 contents DELETEs" "$(destructive_calls)" 6
+  e2e_assert_eq "1 label DELETE + 3 contents DELETEs" "$(destructive_calls)" 4
   e2e_assert_eq "only one label DELETE" "$(grep -c 'repos/mlhamel/factory-e2e/labels/' "$STUB_DIR/dlog" || true)" 1
   grep -qF 'labels/agent-ready' "$STUB_DIR/dlog" || e2e_fail "the label DELETE is not agent-ready"
   if grep -qE 'labels/(bug|good first issue)$' "$STUB_DIR/dlog"; then
     e2e_fail "a default label was deleted: $(cat "$STUB_DIR/dlog")"
   fi
-  e2e_assert_eq "all five seeded files deleted" "$(grep -c 'contents/' "$STUB_DIR/dlog" || true)" 5
-  if [ "$(grep -c 'branch=main' "$STUB_DIR/dlog" || true)" -lt 5 ]; then
+  e2e_assert_eq "all three seeded files deleted" "$(grep -c 'contents/' "$STUB_DIR/dlog" || true)" 3
+  if [ "$(grep -c 'branch=main' "$STUB_DIR/dlog" || true)" -lt 3 ]; then
     e2e_fail "contents DELETEs must carry the default branch: $(cat "$STUB_DIR/dlog")"
   fi
   e2e_assert_eq "defaults survive, seeded label gone" "$(cat "$STUB_DIR/labels")" "$(printf 'bug\ngood first issue\n')"

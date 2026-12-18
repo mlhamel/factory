@@ -14,15 +14,16 @@
 #   clone            harness clones the repo through a throwaway
 #                    credential helper — the token never lands in a
 #                    URL, argv or git config
-#   fac-fresh        leg 1 — fresh setup: exit 2, exactly one action
-#                    row (push), the 5 seeded files written locally
-#   fac-check-stale  negative leg (b) — `setup --check` while the
-#                    workflows are unpushed: exit 2, stale finding
-#   push-seeds       harness commits + pushes the 5 seeded files
-#                    (setup never pushes workflow files — GH006)
-#   fac-rerun        leg 2 — idempotent re-run: exit 0, `setup ready`
-#   fac-check-clean  leg 3 — `setup --check`: exit 0, clean report,
-#                    checkout untouched
+#   fac-check-fresh  leg 1 — `setup --check` on the bare clone: exit 2,
+#                    the scaffolds' absent rows + the #908 reconciler
+#                    line, checkout untouched
+#   fac-fresh        leg 2 — fresh setup: exit 0, `setup ready`, the 3
+#                    scaffolds written locally, labels created remotely
+#                    (#908: no push step exists any more)
+#   fac-rerun        leg 3 — idempotent re-run: exit 0, `setup ready`
+#   fac-check-clean  leg 4 — `setup --check`: exit 0, clean report,
+#                    checkout untouched (scaffolds stay local dirt —
+#                    #908: there is no push step to hand the files to)
 #   neg-app-id       negative leg (a) — a bogus App id is a pair that
 #                    cannot mint: setup stops classified (exit 2, "the
 #                    recorded pair does not mint") and changes nothing
@@ -165,74 +166,81 @@ run_factory() { # $@ = factory setup arguments
 
 # ---------------------------------------------------------- real legs
 
-# 6. leg 1 — fresh setup: exit 2, exactly one action row (push),
-# files written locally, nothing pushed.
+# 6. leg 1 — --check on the bare clone. The repo carries none of the
+# scaffolds (#908: and no label-state files — setup distributes no
+# per-repo label-state files at all), so the check must demand the full
+# setup run, not claim readiness. The units row's state follows the
+# host's UnitDir, so the action count is not pinned — the individually
+# absent rows are this leg's proof.
+begin_leg 'fac-check-fresh'
+run_factory --check
+e2e_assert_rc "check exit on a bare clone (2 = action required)" "$FACTORY_RC" 2
+e2e_assert_file_contains "report header present" "$E2E_LOG" 'queue: setup report'
+e2e_assert_file_contains "the github-app stage verified the pair" "$E2E_LOG" \
+  'github-app: credentials verified'
+e2e_assert_file_contains "labels reported absent (--check)" "$E2E_LOG" \
+  'factory setup would create them (--check)'
+e2e_assert_file_contains "tooling boundary reported absent (--check)" "$E2E_LOG" \
+  'agents: absent — factory setup would add the tooling boundary to AGENTS.md (--check)'
+e2e_assert_file_contains "issue template reported absent (--check)" "$E2E_LOG" \
+  'template: absent — factory setup would create .github/ISSUE_TEMPLATE/agent-task.md (--check)'
+e2e_assert_file_contains "config reported absent (--check)" "$E2E_LOG" \
+  'config: absent (factory.toml) — factory setup would scaffold it (--check)'
+e2e_assert_file_contains "the row is the #908 reconciler surface" "$E2E_LOG" \
+  "label-state: reconciled by the drainer pass on $FACTORY_E2E_REPO — no per-repo files required"
+e2e_assert_no_file_contains "no push step exists any more (#908)" "$E2E_LOG" 'push:'
+e2e_assert_eq "check wrote nothing to the clone" \
+  "$(git -C "$E2E_CLONE" status --porcelain -uall | wc -l)" 0
+e2e_info "fac-check-fresh: bare clone --check lists the absent rows, exit 2, checkout untouched"
+PASS=$((PASS + 1))
+
+# 7. leg 2 — fresh setup: the full pass, no push step any more (#908).
+# Everything it does is local scaffolding + remote label creates, so the
+# pass has nothing left to hand off and ends ready.
 begin_leg 'fac-fresh'
 run_factory
-e2e_assert_rc "fresh setup exit (2 = action required)" "$FACTORY_RC" 2
+e2e_assert_rc "fresh setup exit (0 = nothing left to do)" "$FACTORY_RC" 0
 e2e_assert_file_contains "report header present" "$E2E_LOG" 'queue: setup report'
 e2e_assert_file_contains "the github-app stage verified the pair" "$E2E_LOG" \
   'github-app: credentials verified'
 e2e_assert_file_contains "labels were created" "$E2E_LOG" '  labels: created'
-e2e_assert_file_contains "push row is the one action" "$E2E_LOG" \
-  "  push: action required — written locally, not yet pushed to $FACTORY_E2E_REPO@$branch (.github/workflows/label-state.yml, opencode/bin/enforce-label-state)"
-e2e_assert_file_contains "action tail lists the push fix" "$E2E_LOG" '  - push: '
-e2e_assert_file_contains "action tail counts one" "$E2E_LOG" 'queue: setup action required (1)'
-e2e_assert_eq "clone is dirty with exactly the five seed files" \
-  "$(git -C "$E2E_CLONE" status --porcelain -uall | wc -l)" 5
-e2e_info "fresh setup: exit 2 with the single push action, files written locally"
+e2e_assert_file_contains "the row is the #908 reconciler surface" "$E2E_LOG" \
+  "label-state: reconciled by the drainer pass on $FACTORY_E2E_REPO — no per-repo files required"
+e2e_assert_file_contains "no open actions — setup ready" "$E2E_LOG" 'queue: setup ready'
+e2e_assert_no_file_contains "no push step exists any more (#908)" "$E2E_LOG" 'push:'
+e2e_assert_eq "clone is dirty with exactly the three scaffolds" \
+  "$(git -C "$E2E_CLONE" status --porcelain -uall | wc -l)" 3
+e2e_info "fac-fresh: exit 0 ready, scaffolds written locally, labels created remotely"
 PASS=$((PASS + 1))
 
-# 7. negative leg (b) — --check while the workflows are still unpushed:
-# the report must flag the stale artifact, not claim readiness.
-begin_leg 'fac-check-stale'
-run_factory --check
-e2e_assert_rc "check exit while the workflow is unpushed" "$FACTORY_RC" 2
-e2e_assert_file_contains "check names the unpushed state" "$E2E_LOG" \
-  "written locally, not yet pushed to $FACTORY_E2E_REPO@$branch"
-e2e_info "negative leg (b): --check flags the stale workflow, exit 2"
-PASS=$((PASS + 1))
-
-# 8. the harness pushes what setup only writes (GH006).
-begin_leg 'push-seeds'
-# shellcheck disable=SC2086  # deliberate word split over the seeded-file list
-for f in $FACTORY_E2E_SEEDED_FILES; do
-  [ -s "$E2E_CLONE/$f" ] || e2e_fail "seed file missing/empty in the clone: $f"
-done
-git -C "$E2E_CLONE" add -A
-git -C "$E2E_CLONE" -c user.name='factory-e2e-harness' -c user.email='e2e@factory.invalid' \
-  commit -m 'factory setup: seed the e2e baseline' \
-  >"$E2E_WORK/legs/push-seeds.out" 2>&1
-git -C "$E2E_CLONE" -c credential.helper= -c credential.helper="$E2E_CRED_HELPER" \
-  push origin "$branch" >>"$E2E_WORK/legs/push-seeds.out" 2>&1
-e2e_assert_eq "remote $branch sha matches the pushed clone" \
-  "$(e2e_branch_sha "$branch")" "$(git -C "$E2E_CLONE" rev-parse HEAD)"
-e2e_info "five seed files pushed to $branch"
-PASS=$((PASS + 1))
-
-# 9. leg 2 — idempotent re-run: same input, exit 0, nothing to do.
+# 8. leg 3 — idempotent re-run: same input, everything in place, exit 0.
 begin_leg 'fac-rerun'
 run_factory
 e2e_assert_rc "re-run setup exit" "$FACTORY_RC" 0
 e2e_assert_file_contains "re-run reports ready" "$E2E_LOG" 'queue: setup ready'
-e2e_assert_file_contains "push row is verified on the re-run" "$E2E_LOG" '  push: ✓'
-e2e_info "idempotent re-run: exit 0, setup ready"
+e2e_assert_file_contains "the full label set is already present" "$E2E_LOG" \
+  'labels: all 6 already present'
+e2e_assert_file_contains "the row is the #908 reconciler surface" "$E2E_LOG" \
+  "label-state: reconciled by the drainer pass on $FACTORY_E2E_REPO — no per-repo files required"
+e2e_assert_no_file_contains "no push step exists any more (#908)" "$E2E_LOG" 'push:'
+e2e_info "fac-rerun: idempotent re-run, exit 0, setup ready"
 PASS=$((PASS + 1))
 
-# 10. leg 3 — --check on a settled repo: exit 0, clean report, and the
-# checkout exactly untouched.
+# 9. leg 4 — --check on a settled repo: exit 0, clean report, and the
+# checkout exactly untouched — the scaffolds from leg 2 stay uncommitted
+# local dirt, because there is no push step to hand them to (#908).
 begin_leg 'fac-check-clean'
 run_factory --check
 e2e_assert_rc "clean check exit" "$FACTORY_RC" 0
 e2e_assert_file_contains "clean check reports ready" "$E2E_LOG" 'queue: setup ready'
 e2e_assert_file_contains "no remaining manual actions" "$E2E_LOG" 'queue: remaining manual actions: none'
-e2e_assert_file_contains "push row is verified in --check" "$E2E_LOG" '  push: ✓'
-e2e_assert_eq "check leaves the checkout untouched" \
-  "$(git -C "$E2E_CLONE" status --porcelain | wc -l)" 0
+e2e_assert_no_file_contains "no push step exists any more (#908)" "$E2E_LOG" 'push:'
+e2e_assert_eq "check leaves the checkout untouched (scaffolds still local dirt)" \
+  "$(git -C "$E2E_CLONE" status --porcelain | wc -l)" 3
 e2e_info "--check on a settled repo: exit 0, clean report, checkout untouched"
 PASS=$((PASS + 1))
 
-# 11. negative leg (a) — a bogus App id. The leg hands setup exactly
+# 10. negative leg (a) — a bogus App id. The leg hands setup exactly
 # the pair factory's github-app stage resolves (GITHUB_APP_ID + the
 # staged key; the stage's wrapper probes see only that pair), and
 # every wrapper mint goes through a fresh empty token-cache path, so

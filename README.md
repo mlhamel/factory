@@ -11,13 +11,13 @@ sessions — the model behind them is your choice.
 
 ![demo](test/e2e/demo.gif)
 
-A ~29 s recording of the harness loop: the GitHub App credential mint, a
-fresh `factory setup` (the `--check` catch on the unpushed state, the
-`push-seeds` leg and the idempotent re-run) and the interactive provider
-selection, replayed against a fully local stand-in stack — no real
-credentials, no network. Shot after an install, it covers the
-`factory setup` legs — the `curl | sh` install path itself is not
-part of the recording. It is rendered from
+A ~29 s recording of the harness loop: the GitHub App credential mint, the
+`factory setup` legs (`--check` on the bare clone, the fresh pass that
+lands on `factory setup ready`, the idempotent re-run) and the
+interactive provider selection, replayed against a fully local stand-in
+stack — no real credentials, no network. Shot after an install, it
+covers the `factory setup` legs — the `curl | sh` install path itself
+is not part of the recording. It is rendered from
 [`test/e2e/demo.tape`](test/e2e/demo.tape); the scene-by-scene breakdown
 lives in [test/e2e/README.md](test/e2e/README.md).
 

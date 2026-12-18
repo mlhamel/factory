@@ -515,7 +515,7 @@ func TestRunSetupNoInstallRunsExit0(t *testing.T) {
 		"queue: setup for x/y",
 		"app: installed on x/y (installation token minted)",
 		"template: created .github/ISSUE_TEMPLATE/agent-task.md",
-		"label-state: already pushed to x/y@main (.github/workflows/label-state.yml, opencode/bin/enforce-label-state)",
+		"label-state: reconciled by the drainer pass on x/y — no per-repo files required",
 		"units: skipped (--no-install)",
 	} {
 		if !strings.Contains(out, frag) {
@@ -623,11 +623,10 @@ func TestRunSetupCheckFreshRepoExits2WithReport(t *testing.T) {
 		"  labels: absent — run: factory setup",
 		"  agents: absent — run: factory setup",
 		"  template: absent — run: factory setup",
-		"  label-state: absent — run: factory setup",
-		"  push: ✓",
+		"  label-state: ✓",
 		"  config: absent — run: factory setup",
 		"  units: absent — run: factory install",
-		"queue: setup action required (6)",
+		"queue: setup action required (5)",
 	} {
 		if !strings.Contains(out, frag) {
 			t.Fatalf("--check report missing %q:\n%s", frag, out)
