@@ -442,7 +442,17 @@ e2e_assert_string_nonempty() { # $1 label, $2 string
   [ -n "$2" ] || e2e_fail "assert $1: string is empty"
 }
 e2e_assert_file_contains() { # $1 label, $2 file, $3 needle
-  grep -qF -- "$3" "$2" || e2e_fail "assert $1: $2 does not contain '$3'"
+  if grep -qF -- "$3" "$2"; then
+    return 0
+  fi
+  if [ -f "$2" ]; then
+    printf -- '--- leg log: %s (assert failure dump) ---\n' "$2" >&2
+    cat "$2" >&2
+    printf -- '--- end leg log ---\n' >&2
+  else
+    printf -- '--- leg log missing on assert failure: %s ---\n' "$2" >&2
+  fi
+  e2e_fail "assert $1: $2 does not contain '$3'"
 }
 e2e_assert_no_file_contains() { # $1 label, $2 file, $3 needle
   ! grep -qF -- "$3" "$2" || e2e_fail "assert $1: $2 unexpectedly contains '$3'"
