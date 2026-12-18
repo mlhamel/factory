@@ -88,11 +88,16 @@ func setupEnv(t *testing.T, repo string) (*Env, string, string, string, string) 
 	// #746: the key preflight finding is an action item, so the shared
 	// fixture presents a real 0600 key — the tests that exercise key
 	// findings point GITHUB_APP_KEY_FILE elsewhere themselves.
+	// #890: the pair verifier mints in process now, so the fixture key
+	// must parse as a real PEM and the ambient GITHUB_API must serve
+	// the mint chain — the appMintStub stands in for it; tests that
+	// need their own shapes re-pin the env vars (t.Setenv last-wins).
 	key := filepath.Join(t.TempDir(), "app-key.pem")
-	if err := os.WriteFile(key, []byte("stub-key"), 0o600); err != nil {
+	if err := os.WriteFile(key, appTestPEM(t), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("GITHUB_APP_KEY_FILE", key)
+	appMintStub(t, `[{"id":301,"account":{"login":"mlhamel"}}]`)
 	// #883: appCredentialsResolve reads the App id from the ambient env
 	// before the conf fallback, and nothing here seeds the conf — pin
 	// the id or the fixture only stays hermetic where the invoking
@@ -325,8 +330,11 @@ func TestSetupReportsKeyPresentAtMode600(t *testing.T) {
 	e, bin, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
 	writeLabelList(t, listFile)
 	stubBin(t, bin, "loginctl", "echo Linger=no")
+	// #890: the pair verifier mints in process, so the recorded key
+	// must parse — the fixture presents a real PEM; the test still
+	// pins its own 0600 file to keep the row's path literal.
 	key := filepath.Join(t.TempDir(), "github-app.pem")
-	if err := os.WriteFile(key, []byte("TOPSECRET-744-KEY"), 0o600); err != nil {
+	if err := os.WriteFile(key, appTestPEM(t), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("GITHUB_APP_KEY_FILE", key)
@@ -339,7 +347,9 @@ func TestSetupReportsKeyPresentAtMode600(t *testing.T) {
 	if !strings.Contains(out, want) {
 		t.Fatalf("stdout missing %q:\n%s", want, out)
 	}
-	if strings.Contains(out, "TOPSECRET-744-KEY") {
+	// the key bytes must never print — the PEM payload marker is the
+	// discriminating probe
+	if strings.Contains(out, "PRIVATE KEY") {
 		t.Fatalf("key bytes leaked into the report:\n%s", out)
 	}
 }
@@ -404,9 +414,9 @@ func TestSetupReportsKeyNotRegularFile(t *testing.T) {
 	if !strings.Contains(out, want) {
 		t.Fatalf("stdout missing %q:\n%s", want, out)
 	}
-	if !strings.Contains(out, "template: created") {
-		t.Fatalf("setup did not continue past the bad key path:\n%s", out)
-	}
+	// #890: on a pair the verifier cannot mint the stage stops the pass
+	// and the early minimal report renders these hygiene rows; the
+	// template step never runs in that path.
 }
 
 func TestSetupReportsGrantExcludedRepoAsNotInstalled(t *testing.T) {
@@ -460,6 +470,32 @@ func TestSetupAppCheckMintsAndNeverQueriesInstallationEndpoint(t *testing.T) {
 	if !strings.Contains(out, "app: installed on mlhamel/second-velocity (installation token minted)") {
 		t.Fatalf("stdout missing installed line:\n%s", out)
 	}
+}
+
+// appMintStub is the compact api.github.com stand-in for the in-process
+// mint leg: the installations list and the access_tokens POST. It
+// mirrors internal/ghapp's stubAPI in ghapp_test.go — keep the two in
+// step. JWT signing and parsing stay covered there; here only the
+// wiring matters, and the ambient resolution is driven entirely by env
+// — GITHUB_API points at the stub, GITHUB_APP_ID and GITHUB_APP_KEY_FILE
+// come from setupEnv.
+func appMintStub(t *testing.T, insts string) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/app/installations":
+			fmt.Fprint(w, insts)
+		case r.Method == "POST" && strings.HasPrefix(r.URL.Path, "/app/installations/") &&
+			strings.HasSuffix(r.URL.Path, "/access_tokens"):
+			fmt.Fprintf(w, `{"token":"tok-%s"}`,
+				strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/app/installations/"), "/access_tokens"))
+		default:
+			fmt.Fprint(w, `{"name":"stub"}`)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("GITHUB_API", srv.URL)
 }
 
 // assertTokenMinted checks the token-helper stub's invocation log: the
