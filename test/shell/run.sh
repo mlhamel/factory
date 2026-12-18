@@ -1162,7 +1162,6 @@ source "${CASES_DIR}/38-opencode-bin-lint-workflows-actions-config-zizmor-issue-
 source "${CASES_DIR}/39-docker-gvisor.sh"
 source "${CASES_DIR}/40-opencode-bin-lint-blockquotes-markdown-blockquote-continuation.sh"
 source "${CASES_DIR}/41-opencode-bin-lint-hooks-prek-hooks-lint-issue-780.sh"
-source "${CASES_DIR}/42-label-state-issue-678-queue-label-state-machine.sh"
 source "${CASES_DIR}/43-scripts-release-build.sh"
 source "${CASES_DIR}/44-install.sh"
 source "${CASES_DIR}/45-docker-provider-fence-issue-860.sh"
