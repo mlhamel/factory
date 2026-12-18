@@ -2,12 +2,16 @@
 # shellcheck disable=SC2329  # case functions are invoked indirectly via run_case
 # shellcheck disable=SC2034
 
-# --- docker/session-run.sh: dry-run mints no real token (#246) ---------------
+# --- docker/session-run.sh: no session-side gh-app-token resolution (#891) ---
 
 # session_run_fix_repo DIR — minimal repo checkout that satisfies
 # session-run.sh's prerequisites: a .git with one commit, git identity, and
 # an executable openhands/bin/gh-app-token stub that records invocations in
-# STUB_LOG and prints a fake token.
+# STUB_LOG and prints a fake token. It is a canary since #891: the script
+# must not resolve gh-app-token from the checkout, so this stub must stay
+# uninvoked. Its `checkout-helper` log prefix keeps the records
+# unambiguous — the baked helper's own command text rides the container's
+# `bash -c` argv verbatim in the docker-stub log.
 session_run_fix_repo() {
   local repo="$1"
   git init -q "${repo}"
@@ -17,7 +21,7 @@ session_run_fix_repo() {
   mkdir -p "${repo}/openhands/bin"
   cat > "${repo}/openhands/bin/gh-app-token" <<'TOKEN_EOF'
 #!/bin/sh
-echo "gh-app-token $*" >> "${STUB_LOG}"
+echo "checkout-helper $*" >> "${STUB_LOG}"
 printf '%s' "ghs_faketoken0000000000000000000000000000"
 TOKEN_EOF
   chmod +x "${repo}/openhands/bin/gh-app-token"
@@ -36,18 +40,10 @@ session_run_env() {
   : > "${GITHUB_APP_KEY_FILE}"
 }
 
-# session_run_mount_path FILE — the /secrets/gh-token ro-mount's host source
-# as printed in the docker run line, or empty when the mount is absent.
-session_run_mount_path() {
-  local file="$1"
-  grep -o -- '-v [^ ]*:/secrets/gh-token:ro' "${file}" | head -n 1 \
-    | sed -e 's/^-v //' -e 's#:/secrets/gh-token:ro$##'
-}
-
 case_docker_session_run_dryrun_no_token() {
   require_python3 || return 0
   new_case
-  local repo rc mnt
+  local repo rc
   stub_docker
   repo="${CASE_HOME}/repo"
   session_run_fix_repo "${repo}"
@@ -56,34 +52,55 @@ case_docker_session_run_dryrun_no_token() {
   bash -x "${ROOT}/docker/session-run.sh" 246 --prompt "hello" --dry-run \
     > "${CASE_HOME}/dry.out" 2> "${CASE_HOME}/dry.err" || rc=$?
   check_rc 0 "${rc}" "dry-run exits 0"
+  # #891: no session-side gh-app-token resolution and no host pre-mint —
+  # the checkout helper is a canary that must stay uninvoked, and the
+  # mint belongs to the container's baked helper.
+  check_not_contains "${STUB_LOG}" "checkout-helper" \
+    "dry-run never calls the checkout's gh-app-token"
   check_not_contains "${STUB_LOG}" "gh-app-token token" \
-    "dry-run never calls gh-app-token"
-  mnt="$(session_run_mount_path "${CASE_HOME}/dry.out")"
-  case "${mnt}" in
-    */factory-gh-token-dryrun.[A-Za-z0-9]*) : ;;
-    *) echo "  FAIL: printed mount source is not a dry-run placeholder (got '${mnt:-none}')" >&2
-       CASE_FAILED=1 ;;
-  esac
-  case "${mnt}" in
-    "${CASE_HOME}/xdgrt"/*) : ;;
-    *) echo "  FAIL: placeholder is not in XDG_RUNTIME_DIR (got '${mnt:-none}')" >&2
-       CASE_FAILED=1 ;;
-  esac
+    "dry-run mints no host-side token"
+  check_not_contains "${CASE_HOME}/dry.out" "/secrets/gh-token" \
+    "no token file is mounted or staged"
+  # the app id and prompt ride the docker env redacted on the echo, while
+  # the key file and repo slug pin the baked-helper contract verbatim
+  check_contains "${CASE_HOME}/dry.out" 'GITHUB_APP_ID=\<redacted\>' \
+    "the app id is redacted on the dry-run echo"
+  check_not_contains "${CASE_HOME}/dry.out" "999998" \
+    "the raw app id never reaches the dry-run echo"
+  check_not_contains "${CASE_HOME}/dry.out" "hello" \
+    "the prompt is not echoed raw"
+  check_contains "${CASE_HOME}/dry.out" 'PROMPT=\<redacted\ len=5\>' \
+    "the prompt is redacted with its byte length"
+  check_contains "${CASE_HOME}/dry.out" \
+    "-e GITHUB_APP_KEY_FILE=/secrets/github-app.pem" \
+    "the key file rides the container env"
+  check_contains "${CASE_HOME}/dry.out" "/secrets/github-app.pem:ro" \
+    "the key file mounts read-only into /secrets"
+  check_contains "${CASE_HOME}/dry.out" "-e REPO_SLUG=mlhamel/factory" \
+    "the container mints against the repo slug"
+  # shellcheck disable=SC2016  # the needle matches the literal emitted mint snippet, ${...} must not expand here
+  check_contains "${CASE_HOME}/dry.out" \
+    'bash -c: $'"'"'if token="$(/usr/local/bin/gh-app-token token --repo "${REPO_SLUG}"' \
+    "the container mints via the image's baked helper"
+  # shellcheck disable=SC2016  # the needle matches the literal emitted mint snippet, ${...} must not expand here
+  check_contains "${CASE_HOME}/dry.out" 'then\n  export GH_TOKEN="$token"' \
+    "the mint exports GH_TOKEN inside the container shell"
+  check_contains "${CASE_HOME}/dry.out" "WARN gh token mint failed" \
+    "a failed mint degrades to an unauthenticated gh CLI"
+  # shellcheck disable=SC2016  # the needle matches the literal emitted run command, ${...} must not expand here
+  check_contains "${CASE_HOME}/dry.out" \
+    'exec timeout "${SESSION_TIMEOUT}s" opencode run --standalone --auto --archived --format json' \
+    "the container still runs the session under timeout"
   ls -A "${CASE_HOME}/xdgrt" > "${CASE_HOME}/xdgrt.listing" 2>/dev/null
   check_empty "${CASE_HOME}/xdgrt.listing" \
-    "EXIT trap cleared the dry-run placeholder file"
-  check_contains "${CASE_HOME}/dry.err" \
-    "<dry-run placeholder: not a real GitHub App token>" \
-    "placeholder file carries the canary content"
-  check_contains "${CASE_HOME}/dry.err" "chmod 600 " \
-    "placeholder file is chmod 600"
+    "no token file is staged in XDG_RUNTIME_DIR"
   finish_case
 }
 
 case_docker_session_run_real_mints_token() {
   require_python3 || return 0
   new_case
-  local repo rc mnt
+  local repo rc
   stub_docker
   repo="${CASE_HOME}/repo"
   session_run_fix_repo "${repo}"
@@ -92,16 +109,34 @@ case_docker_session_run_real_mints_token() {
   bash -x "${ROOT}/docker/session-run.sh" 246 --prompt "hello" \
     > "${CASE_HOME}/real.out" 2> "${CASE_HOME}/real.err" || rc=$?
   check_rc 0 "${rc}" "real run exits 0 against the docker stub"
-  check_contains "${STUB_LOG}" "gh-app-token token --repo mlhamel/factory" \
-    "real run still mints the token"
-  mnt="$(session_run_mount_path "${STUB_LOG}")"
-  case "${mnt}" in
-    "${CASE_HOME}/xdgrt"/factory-gh-token.[A-Za-z0-9]*) : ;;
-    *) echo "  FAIL: docker run did not mount a real token file (got '${mnt:-none}')" >&2
-       CASE_FAILED=1 ;;
-  esac
+  # #891: the host never mints and never stages a token file — the mint
+  # belongs to the container's baked helper, so the checkout's helper stub
+  # must stay uninvoked even though it sits in the fixture repo.
+  check_not_contains "${STUB_LOG}" "checkout-helper" \
+    "the host never calls the checkout's gh-app-token"
+  check_not_contains "${STUB_LOG}" "/secrets/gh-token" \
+    "no token file is mounted for the container"
+  check_contains "${STUB_LOG}" "--name factory-queue-246-" \
+    "the container runs under the drainer stamp name"
+  check_contains "${STUB_LOG}" "-e GITHUB_APP_ID=999998" \
+    "the app id rides the container env raw on a real run"
+  check_contains "${STUB_LOG}" \
+    "-e GITHUB_APP_KEY_FILE=/secrets/github-app.pem" \
+    "the key file rides the container env"
+  check_contains "${STUB_LOG}" "/secrets/github-app.pem:ro" \
+    "the key file mounts read-only into /secrets"
+  check_contains "${STUB_LOG}" "-e REPO_SLUG=mlhamel/factory" \
+    "the container mints against the repo slug"
+  # shellcheck disable=SC2016  # the needle matches the literal emitted mint snippet, ${...} must not expand here
+  check_contains "${STUB_LOG}" \
+    '/usr/local/bin/gh-app-token token --repo "${REPO_SLUG}"' \
+    "the container mints via the image's baked helper"
+  # shellcheck disable=SC2016  # the needle matches the literal emitted run command, ${...} must not expand here
+  check_contains "${STUB_LOG}" \
+    'exec timeout "${SESSION_TIMEOUT}s" opencode run --standalone --auto --archived --format json' \
+    "the container still runs the session under timeout"
   ls -A "${CASE_HOME}/xdgrt" > "${CASE_HOME}/xdgrt.listing" 2>/dev/null
   check_empty "${CASE_HOME}/xdgrt.listing" \
-    "EXIT trap cleared the real token file"
+    "no token file is staged in XDG_RUNTIME_DIR"
   finish_case
 }

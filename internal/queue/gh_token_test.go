@@ -3,6 +3,7 @@ package queue
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -269,6 +270,113 @@ func TestGhAppEmptyMintIsAnError(t *testing.T) {
 	e.TokenBin = good
 	if out, err = GhApp(e, "issue", "view", "295"); err != nil || out != "gh-ok" {
 		t.Fatalf("after swapping in a working helper: out = %q, err = %v", out, err)
+	}
+}
+
+// TestGhAppMintsInProcessWhenNoHelperExists (#891 acceptance 1): an
+// empty TokenBin — the resolver's honest no-helper answer, no checkout
+// consulted — steers the mint to the built-in ghapp implementation run
+// in process: the ambient GITHUB_API/GITHUB_APP_ID/GITHUB_APP_KEY_FILE
+// trio drives the whole mint chain (the appMintStub stands in for
+// api.github.com) and the minted token still reaches the gh spawn as
+// GH_TOKEN. A helper-less host needs nothing on disk: no gh-app-token
+// binary, no repo checkout.
+func TestGhAppMintsInProcessWhenNoHelperExists(t *testing.T) {
+	dir := t.TempDir()
+	bin := stubPath(t)
+	stubBin(t, bin, "gh", ghCountingStubBody)
+	tokenSeen := filepath.Join(dir, "gh-token-seen")
+	ghLog := filepath.Join(dir, "gh-log")
+	t.Setenv("GH_STUB_TOKEN_SEEN", tokenSeen)
+	t.Setenv("GH_STUB_GH_LOG", ghLog)
+	key := filepath.Join(dir, "app-key.pem")
+	if err := os.WriteFile(key, appTestPEM(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GITHUB_APP_KEY_FILE", key)
+	t.Setenv("GITHUB_APP_ID", "123")
+	appMintStub(t, `[{"id":301,"account":{"login":"mlhamel"}}]`)
+
+	e := &Env{Repo: "mlhamel/factory"}
+	out, err := GhApp(e, "issue", "view", "295")
+	if err != nil {
+		t.Fatalf("GhApp: %v", err)
+	}
+	if out != "gh-ok" {
+		t.Fatalf("out = %q — want the gh stub's stdout", out)
+	}
+	if e.ghToken != "tok-301" {
+		t.Fatalf("cached token = %q — want tok-301 (minted in process)", e.ghToken)
+	}
+	if got := strings.Join(stubLines(t, tokenSeen), " "); got != "tok-301" {
+		t.Fatalf("GH_TOKEN seen by gh = %q — want the single spawn carrying the minted token", got)
+	}
+}
+
+// TestGhAppInProcessMintErrorIsASingleLoudLine (#891): a failed ambient
+// mint — no app id anywhere, no conf file — flattens to one single-line
+// error keeping the verbatim "ghapp: ERROR: " text (appMintInProc's
+// contract), is not an *exec.ExitError (nothing was spawned), never
+// runs gh and caches nothing.
+func TestGhAppInProcessMintErrorIsASingleLoudLine(t *testing.T) {
+	t.Setenv("HOME", t.TempDir()) // no ~/.config/openhands/github-app.conf
+	t.Setenv("GITHUB_APP_ID", "") // resolved empty: the ambient leg dies
+	key := filepath.Join(t.TempDir(), "app-key.pem")
+	if err := os.WriteFile(key, appTestPEM(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GITHUB_APP_KEY_FILE", key)
+	appMintStub(t, `[{"id":301,"account":{"login":"mlhamel"}}]`)
+
+	dir := t.TempDir()
+	bin := stubPath(t)
+	stubBin(t, bin, "gh", ghCountingStubBody)
+	ghLog := filepath.Join(dir, "gh-log")
+	t.Setenv("GH_STUB_GH_LOG", ghLog)
+
+	e := &Env{Repo: "mlhamel/factory"}
+	out, err := GhApp(e, "issue", "view", "295")
+	if err == nil {
+		t.Fatal("the failed ambient mint must fail")
+	}
+	if out != "" {
+		t.Fatalf("out = %q", out)
+	}
+	if strings.Contains(err.Error(), "\n") {
+		t.Fatalf("err = %q — the mint error must stay one line", err.Error())
+	}
+	if !strings.Contains(err.Error(), "ghapp: ERROR: ") {
+		t.Fatalf("err = %q — want the verbatim ghapp error text", err.Error())
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		t.Fatal("an in-process mint failure is not an *exec.ExitError")
+	}
+	if _, statErr := os.Stat(ghLog); !os.IsNotExist(statErr) {
+		t.Fatalf("gh ran on a failed mint — %q exists", ghLog)
+	}
+	if e.ghToken != "" {
+		t.Fatalf("cached token %q — a failed mint caches nothing", e.ghToken)
+	}
+}
+
+// TestCheckGhPrereqHelperGate (#891): an empty TokenBin is the
+// built-in-mint steering value — the GitHub verbs must not die for it —
+// while an explicit override naming a helper that is not there is a
+// stale value that still dies loudly (clean's strict contract).
+func TestCheckGhPrereqHelperGate(t *testing.T) {
+	bin := stubPath(t)
+	stubGh(t, bin)
+
+	empty := &Env{Repo: "mlhamel/factory"}
+	if err := checkGhPrereqs(empty, "issue artifacts need"); err != nil {
+		t.Fatalf("empty TokenBin: %v — the in-process mint needs no helper, the check passes", err)
+	}
+
+	stale := &Env{Repo: "mlhamel/factory", TokenBin: filepath.Join(t.TempDir(), "gh-app-token")}
+	err := checkGhPrereqs(stale, "issue artifacts need")
+	if err == nil || err.Error() != fmt.Sprintf("GitHub App helper not found (%s) — re-run: make gh-app-install", stale.TokenBin) {
+		t.Fatalf("stale override: want the loud die, got err %v", err)
 	}
 }
 

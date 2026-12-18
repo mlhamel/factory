@@ -34,7 +34,7 @@ case_docker_session_run_drainer_knobs_dryrun() {
     "the redacted prompt length mirrors the --prompt-file content"
   check_not_contains "${CASE_HOME}/dry.out" "canary-613-prompt" \
     "the prompt text is redacted in the dry-run line"
-  check_contains "${CASE_HOME}/dry.out" '--format\ json' \
+  check_contains "${CASE_HOME}/dry.out" '--format json' \
     "the dry-run inner command carries --format json"
   check_not_contains "${STUB_LOG}" "docker run " \
     "dry-run never runs a container (fence bootstrap may touch docker)"

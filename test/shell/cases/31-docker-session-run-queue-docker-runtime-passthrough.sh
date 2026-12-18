@@ -50,8 +50,12 @@ case_docker_session_run_prompt_file_real() {
   check_rc 0 "${rc}" "a --prompt-file real run exits 0 against the docker stub"
   check_contains "${CASE_HOME}/real.out" "session exited rc=0" \
     "the script relays the container exit code"
-  check_contains "${STUB_LOG}" "gh-app-token token --repo mlhamel/factory" \
-    "the real run still mints the token"
+  check_not_contains "${STUB_LOG}" "checkout-helper" \
+    "the host never calls the checkout's gh-app-token (baked helper mints)"
+  # shellcheck disable=SC2016  # the needle matches the literal emitted mint snippet, ${...} must not expand here
+  check_contains "${STUB_LOG}" \
+    '/usr/local/bin/gh-app-token token --repo "${REPO_SLUG}"' \
+    "the container's baked helper mints the token"
   check_contains "${STUB_LOG}" "-e PROMPT=canary-613-prompt" \
     "--prompt-file content arrives as the container's PROMPT env"
   check_not_contains "${STUB_LOG}" "canary-613-promptcanary" \

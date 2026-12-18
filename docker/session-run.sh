@@ -182,27 +182,21 @@ for tool in docker git; do
   command -v "$tool" >/dev/null || { echo "missing tool: $tool" >&2; exit 3; }
 done
 [ -d "$repo_dir/.git" ] || { echo "repo checkout missing: $repo_dir" >&2; exit 3; }
-[ -x "$repo_dir/openhands/bin/gh-app-token" ] || { echo "gh-app-token missing in $repo_dir" >&2; exit 3; }
 
 stamp="${QUEUE_DOCKER_STAMP:-$(date +%Y%m%d%H%M%S)}"
 dir="$worktree_dir/docker-$issue-$stamp"
 title="queue #$issue (docker proto)"
 
-# One EXIT trap for the whole session: clear the minted token file if one
-# exists, tear down the egress fence if one was provisioned, then always
-# point at the clone kept for salvage. Installed before any token is minted
-# so there is no window where a 0600 token file outlives the session.
-gh_token_file=""
+# One EXIT trap for the whole session: tear down the egress fence if one
+# was provisioned, then always point at the clone kept for salvage.
+# #891: no minted token file here — the token never exists on the host;
+# the container mints its own inside the session (see inner_cmd).
 fence_net=""
 fence_proxy_pid=""
 fence_port_file=""
 fence_pid_file=""
 # shellcheck disable=SC2329  # invoked via the EXIT trap; shellcheck misses the link when the script ends with exit
 cleanup() {
-  if [ -n "$gh_token_file" ] && [ -f "$gh_token_file" ]; then
-    : > "$gh_token_file"
-    rm -f "$gh_token_file"
-  fi
   if [ -n "$fence_proxy_pid" ]; then
     kill "$fence_proxy_pid" 2>/dev/null || true
     wait "$fence_proxy_pid" 2>/dev/null || true
@@ -265,29 +259,11 @@ fi
 key_file="${GITHUB_APP_KEY_FILE:-$HOME/.config/openhands/github-app.pem}"
 [ -f "$key_file" ] || { echo "GitHub App key missing: $key_file" >&2; exit 3; }
 
-if [ "$dry_run" = 1 ]; then
-  # Dry run mints no real token (#246): the placeholder keeps the printed
-  # /secrets/gh-token ro-mount identical without burning a token mint.
-  token_dir="${XDG_RUNTIME_DIR:-/tmp}"
-  gh_token_file="$(umask 077 && mktemp "$token_dir/factory-gh-token-dryrun.XXXXXXXX")"
-  printf '%s' '<dry-run placeholder: not a real GitHub App token>' > "$gh_token_file"
-  chmod 600 "$gh_token_file"
-  echo "queue-docker: dry-run — gh token NOT minted; placeholder $gh_token_file"
-else
-  if token="$("$repo_dir/openhands/bin/gh-app-token" token --repo "$repo" 2>/dev/null)"; then
-    echo "queue-docker: gh token minted ok (${#token} chars)"
-    token_dir="${XDG_RUNTIME_DIR:-/tmp}"
-    if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
-      echo "queue-docker: WARN XDG_RUNTIME_DIR unset; token file falls back to $token_dir (still mode 0600)" >&2
-    fi
-    gh_token_file="$(umask 077 && mktemp "$token_dir/factory-gh-token.XXXXXXXX")"
-    printf '%s' "$token" > "$gh_token_file"
-    chmod 600 "$gh_token_file"
-    unset token
-  else
-    echo "queue-docker: WARN gh token mint failed; gh CLI will be unauthenticated (git push still mints via credential helper)" >&2
-  fi
-fi
+# #891: the host mints no token any more. The key rides in ro-mounted at
+# /secrets/github-app.pem, the app id via env, and the container mints its
+# own session token with the image's baked helper — see inner_cmd. No
+# token file is created, mounted or trapped on the host; dry run and real
+# runs now differ only in whether the container actually starts.
 
 # Egress fence (#612): fence mode provisions a per-session
 # `docker network create --internal` bridge — dockerd drops everything the
@@ -361,14 +337,12 @@ docker_args=(
   -e XDG_CONFIG_HOME=/workspace/.oc-xdg
   -e GITHUB_APP_ID="$app_id"
   -e GITHUB_APP_KEY_FILE=/secrets/github-app.pem
+  -e REPO_SLUG="$repo"
   -e TITLE="$title"
   -e MODEL="$model"
   -e PROMPT="$prompt"
   -e SESSION_TIMEOUT="$secs"
 )
-if [ -n "$gh_token_file" ]; then
-  docker_args+=(-v "$gh_token_file:/secrets/gh-token:ro")
-fi
 if [ "$netmode" = fence ]; then
   docker_args+=(--add-host "host.docker.internal:$fence_gw")
   docker_args+=(-e "HTTPS_PROXY=http://host.docker.internal:$fence_port")
@@ -418,7 +392,18 @@ echo "queue-docker: log $logfile"
 
 # single-quoted on purpose: the variables expand inside the container shell, not here
 # shellcheck disable=SC2016
-inner_cmd='export GH_TOKEN="$(cat /secrets/gh-token 2>/dev/null || true)"; exec timeout "${SESSION_TIMEOUT}s" opencode run --standalone --auto --archived --format json --title "${TITLE}" -m "${MODEL}" -- "${PROMPT}" > /logs/session.log 2>&1'
+# #891: the container mints its own session token with the image's baked
+# helper — the key arrives ro-mounted at /secrets/github-app.pem and the
+# app id via env, so no host pre-mint and no /secrets/gh-token file exists.
+# A failed mint leaves GH_TOKEN unset (gh CLI unauthenticated; git push
+# still mints via the baked credential helper) — same fallback as before.
+inner_cmd='if token="$(/usr/local/bin/gh-app-token token --repo "${REPO_SLUG}" 2>/dev/null)" && [ -n "$token" ]; then
+  export GH_TOKEN="$token"
+else
+  echo "queue-docker: WARN gh token mint failed; gh CLI will be unauthenticated (git push still mints via credential helper)" >&2
+fi
+unset token
+exec timeout "${SESSION_TIMEOUT}s" opencode run --standalone --auto --archived --format json --title "${TITLE}" -m "${MODEL}" -- "${PROMPT}" > /logs/session.log 2>&1'
 
 if [ "$dry_run" = 1 ]; then
   printf 'docker run'

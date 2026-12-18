@@ -2876,9 +2876,11 @@ func TestPrepareLaunchDiesOnUnsupportedSandbox(t *testing.T) {
 // working-tree copy, reachable via the package dir the test binary runs
 // in) against a recording docker stub — the fork-level contract without
 // a Docker daemon. The fixture repo satisfies the script's prereqs: a
-// .git checkout, an executable gh-app-token stub that mints and
-// records, and a 0600 key file passed as GITHUB_APP_KEY_FILE. The
-// staged layout mirrors production (#644): the script under <base>/docker/,
+// .git checkout, a 0600 key file passed as GITHUB_APP_KEY_FILE, and an
+// executable gh-app-token stub that sits in the checkout only to prove
+// the script ignores it (#891 — the container bakes its own helper;
+// the run tests assert the stub stays uninvoked). The staged layout
+// mirrors production (#644): the script under <base>/docker/,
 // versions.env at the fixture repo root, so the script's derived default
 // image tag resolves the same relative pin.
 func dockerRealSetup(t *testing.T) (*Env, string, string, string) {
@@ -3009,13 +3011,14 @@ func TestSessionRunDockerRealScriptDryRun(t *testing.T) {
 	}
 	got := out.String()
 	for _, want := range []string{
-		"queue-docker: dry-run — gh token NOT minted",
-		"bash -c: ",
-		// the inner command prints bash %q-quoted, where whitespace
-		// comes back as backslash-escaped sequences — match the
-		// escaped runs, never a raw spaced phrase
-		"opencode\\ run\\ --standalone\\ --auto\\ --archived\\ --format\\ json",
+		// the inner command prints bash %q-quoted in the $'...'
+		// ANSI-C form: control characters escape (newline → \n),
+		// plain bytes stay raw, so spaced phrases match verbatim
+		"bash -c: $'if token=\"$(/usr/local/bin/gh-app-token token --repo \"${REPO_SLUG}\"",
+		"then\\n  export GH_TOKEN=\"$token\"",
+		"exec timeout \"${SESSION_TIMEOUT}s\" opencode run --standalone --auto --archived --format json",
 		"GITHUB_APP_ID=\\<redacted\\>",
+		"REPO_SLUG=mlhamel/factory",
 		"-e SESSION_TIMEOUT=61",
 	} {
 		if !strings.Contains(got, want) {
@@ -3047,9 +3050,11 @@ func TestSessionRunDockerRealScriptDryRun(t *testing.T) {
 	if readErr != nil || len(data) != 0 {
 		t.Fatalf("the transcript must be pre-created empty (read: %v): %q", readErr, data)
 	}
+	// #891: nothing hosts-side mints or stages a token — the runtime
+	// dir must stay untouched after the dry-run echo
 	ents, _ := os.ReadDir(runDir)
 	if len(ents) != 0 {
-		t.Fatalf("the EXIT trap must clear the dry-run placeholder, xdg-run holds %v", ents)
+		t.Fatalf("a dry run must not touch xdg-run, holds %v", ents)
 	}
 }
 
@@ -3069,8 +3074,13 @@ func TestSessionRunDockerRealScriptRealRun(t *testing.T) {
 		t.Fatalf("the script must report the container exit, got:\n%s", out.String())
 	}
 	log := dockerStubLog(t)
+	// #891: the host never mints — the fixture checkout's gh-app-token
+	// stub must stay UNINVOKED even though it is on disk; the mint
+	// belongs to the container's baked helper
+	if strings.Contains(log, "ghapp ") {
+		t.Fatalf("the host gh-app-token stub minted — the container bakes the helper now:\n%s", log)
+	}
 	for _, want := range []string{
-		"ghapp token --repo mlhamel/factory",
 		"--rm",
 		"--name factory-queue-42-20261210-114905",
 		"--network bridge",
@@ -3082,6 +3092,7 @@ func TestSessionRunDockerRealScriptRealRun(t *testing.T) {
 		"-v " + keyFile + ":/secrets/github-app.pem:ro",
 		"-e GITHUB_APP_ID=fixture-app-id-613",
 		"-e GITHUB_APP_KEY_FILE=/secrets/github-app.pem",
+		"-e REPO_SLUG=mlhamel/factory",
 		"-e TITLE=queue #42 (docker proto)",
 		"-e MODEL=ollama/glm-5.3-flash:cloud",
 		"-e SESSION_TIMEOUT=61",
@@ -3090,6 +3101,16 @@ func TestSessionRunDockerRealScriptRealRun(t *testing.T) {
 	} {
 		if !strings.Contains(log, want) {
 			t.Fatalf("missing %q in the docker argv:\n%s", want, log)
+		}
+	}
+	// the mint rides the bash -c element: one raw multi-line argv
+	// entry carrying the baked helper (the log keeps its newlines)
+	for _, want := range []string{
+		"/usr/local/bin/gh-app-token token --repo \"${REPO_SLUG}\"",
+		"exec timeout \"${SESSION_TIMEOUT}s\" opencode run --standalone --auto --archived --format json",
+	} {
+		if !strings.Contains(log, want) {
+			t.Fatalf("missing %q in the docker argv (the bash -c element):\n%s", want, log)
 		}
 	}
 	tokenList := dockerTokens(t)
@@ -3107,11 +3128,12 @@ func TestSessionRunDockerRealScriptRealRun(t *testing.T) {
 	if !strings.Contains(log, "factory-queue-factory:9.9.9") {
 		t.Fatalf("the default image must derive from the staged versions.env pin (#644):\n%s", log)
 	}
-	// the minted token file and the salvage clone's leftovers: the EXIT
-	// trap must have cleared the token file, the session dir is kept
+	// #891: no host token file ever exists — the runtime dir stays
+	// untouched (the container mints into its own env); the session
+	// clone stays behind for salvage
 	ents, _ := os.ReadDir(runDir)
 	if len(ents) != 0 {
-		t.Fatalf("the EXIT trap must clear the minted token file, xdg-run holds %v", ents)
+		t.Fatalf("the run must not touch xdg-run, holds %v", ents)
 	}
 	if _, statErr := os.Stat(filepath.Join(base, "worktrees", "docker-42-20261210-114905")); statErr != nil {
 		t.Fatalf("the session clone stays behind for salvage: %v", statErr)

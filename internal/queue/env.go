@@ -416,6 +416,38 @@ func botUserMatches(login, botUser string) bool {
 // app slug is recoverable from the login itself.
 const defaultBotUser = "mlhamel-factory-agent[bot]"
 
+// tokenBinProbePaths lists the standard locations the session-side
+// gh-app-token helper lives at, most specific first. The ~ prefix
+// expands against the caller's home at resolve time. Package-level so
+// tests can trim the list — the release image and many dev boxes ship
+// /usr/local/bin/gh-app-token, and a hermetic in-process-mint test
+// needs a resolver that finds nothing (#891).
+var tokenBinProbePaths = []string{
+	"~/.local/bin/gh-app-token",
+	"/usr/local/bin/gh-app-token",
+}
+
+// resolveTokenBin locates the session-side gh-app-token helper without
+// consulting any repo checkout (#891). An explicit QUEUE_GH_APP_TOKEN
+// override wins verbatim — with an inline ~ expanded — even when it
+// names a file that is not there: a stale override stays loud in
+// checkGhPrereqs instead of silently falling back. Otherwise the
+// standard locations are probed and the first executable helper wins;
+// when none holds one the result is the empty TokenBin that steers
+// every mint through the built-in ghapp implementation in process —
+// no helper binary on PATH, no checkout walk.
+func resolveTokenBin(override string) string {
+	if resolved := pathMaybeHome(override, ""); resolved != "" {
+		return resolved
+	}
+	for _, probe := range tokenBinProbePaths {
+		if path := pathMaybeHome(probe, ""); executable(path) {
+			return path
+		}
+	}
+	return ""
+}
+
 func newEnv(repo, repoDir string) *Env {
 	home := Home()
 	root, slug := newStateRoot(repo, repoDir)
@@ -430,7 +462,7 @@ func newEnv(repo, repoDir string) *Env {
 		Slug:                slug,
 		Root:                root,
 		LogDir:              logDir,
-		TokenBin:            pathMaybeHome(os.Getenv("QUEUE_GH_APP_TOKEN"), filepath.Join(home, ".local", "bin", "gh-app-token")),
+		TokenBin:            resolveTokenBin(os.Getenv("QUEUE_GH_APP_TOKEN")),
 		UnitDir:             filepath.Join(home, ".config", "systemd", "user"),
 		LockFile:            pathMaybeHome(os.Getenv("QUEUE_LOCK_FILE"), filepath.Join(root, "queue.lock")),
 		WorktreeDir:         pathMaybeHome(os.Getenv("QUEUE_WORKTREE_DIR"), filepath.Join(root, "worktrees")),
