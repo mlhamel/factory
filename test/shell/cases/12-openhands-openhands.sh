@@ -215,6 +215,11 @@ case_openhands_gh_app_bad_mode() {
   mkdir -p "${CASE_HOME}/src/github.com/mlhamel" "${CASE_HOME}/.config/openhands"
   printf 'FAKE-PEM-KEY-NOT-REAL\n' > "${CASE_HOME}/.config/openhands/github-app.pem"
   printf 'GITHUB_APP_ID=123456\n' > "${CASE_HOME}/.config/openhands/github-app.conf"
+  # #891: the helper is resolved from the standard host locations, not the
+  # repo checkout — stage it at the `make gh-app-install` target first, or
+  # ensure_github_app short-circuits before the key-mode check fires.
+  mkdir -p "${CASE_HOME}/.local/bin"
+  cp "${ROOT}/openhands/bin/gh-app-token" "${CASE_HOME}/.local/bin/gh-app-token"
   bash "${ROOT}/openhands/openhands.sh" up > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc_nonzero "${rc}" "up with a key wider than 600 exits non-zero"
@@ -234,6 +239,10 @@ case_openhands_gh_app_missing_id() {
   printf 'FAKE-PEM-KEY-NOT-REAL\n' > "${CASE_HOME}/.config/openhands/github-app.pem"
   chmod 600 "${CASE_HOME}/.config/openhands/github-app.pem"
   printf 'GITHUB_APP_ID=pasunid\n' > "${CASE_HOME}/.config/openhands/github-app.conf"
+  # #891: stage the helper or ensure_github_app short-circuits before the
+  # App ID validation fires.
+  mkdir -p "${CASE_HOME}/.local/bin"
+  cp "${ROOT}/openhands/bin/gh-app-token" "${CASE_HOME}/.local/bin/gh-app-token"
   bash "${ROOT}/openhands/openhands.sh" up > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc_nonzero "${rc}" "up with a non-integer App ID exits non-zero"
@@ -394,6 +403,10 @@ case_openhands_gh_app_existing_mount() {
   printf 'FAKE-PEM-KEY-NOT-REAL\n' > "$key"
   chmod 600 "$key"
   printf 'GITHUB_APP_ID=123456\n' > "${key%.pem}.conf"
+  # #891: stage the helper or ensure_github_app short-circuits and the
+  # mount-mismatch guard is never reached.
+  mkdir -p "${CASE_HOME}/.local/bin"
+  cp "${ROOT}/openhands/bin/gh-app-token" "${CASE_HOME}/.local/bin/gh-app-token"
   STUB_DOCKER_PS_A=openhands-canvas bash "${ROOT}/openhands/openhands.sh" up > "${CASE_HOME}/out.log" 2>&1
   check_rc_nonzero "$?" "existing container with old or missing key mount is rejected"
   check_contains "${CASE_HOME}/out.log" "restart" "mount migration explains how to recreate safely"
