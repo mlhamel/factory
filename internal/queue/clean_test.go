@@ -275,6 +275,13 @@ func TestCleanApplyLockContention(t *testing.T) {
 }
 
 func TestCleanPrereqDies(t *testing.T) {
+	// (#889) the ready gate also credits the built-in ghapp pair —
+	// resolved from the process env and home. Pin both hermetic or the
+	// gate reads the invoking shell's pair and the die never fires.
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), "xdg"))
+	t.Setenv("GITHUB_APP_ID", "")
+	t.Setenv("GITHUB_APP_KEY_FILE", filepath.Join(t.TempDir(), "gone.pem"))
 	bin := stubPath(t)
 	_, err := Clean(&Env{Repo: "mlhamel/factory"}, nil)
 	if err == nil || err.Error() != "gh not installed — install it, then re-run: make gh-app-install" {
@@ -282,7 +289,7 @@ func TestCleanPrereqDies(t *testing.T) {
 	}
 	stubGh(t, bin)
 	_, err = Clean(&Env{Repo: "mlhamel/factory"}, nil)
-	if err == nil || err.Error() != "GitHub App helper not found () — re-run: make gh-app-install" {
+	if err == nil || err.Error() != "GitHub App helper not found — re-run: make gh-app-install" {
 		t.Fatalf("token: want die, got err %v", err)
 	}
 	tokenPath := stubToken(t, bin)

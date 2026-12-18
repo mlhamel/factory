@@ -99,7 +99,7 @@ func Status(e *Env) (string, int) {
 	}
 	var repo string
 	var snap *statusSnapshot
-	if executable(e.TokenBin) && lookPath("gh") {
+	if e.appHelperReady() && lookPath("gh") {
 		repo, _ = RepoSlug(e)
 		if repo != "" && statusLabelsUsable(e.Labels) {
 			snap = fetchStatusSnapshot(e, repo, e.Labels)
@@ -241,7 +241,7 @@ func statusVerbose(b *strings.Builder, e *Env, timer, service string, t *vtrace)
 }
 
 func countsLine(b *strings.Builder, e *Env, repo string, snap *statusSnapshot) {
-	if !executable(e.TokenBin) || !lookPath("gh") {
+	if !e.appHelperReady() || !lookPath("gh") {
 		return
 	}
 	if repo == "" {
@@ -605,7 +605,7 @@ func passClock(now, t time.Time) string {
 }
 
 func writePrLines(b *strings.Builder, e *Env, repo string, snap *statusSnapshot) {
-	if !executable(e.TokenBin) || !lookPath("gh") || e.BotUser == "" {
+	if !e.appHelperReady() || !lookPath("gh") || e.BotUser == "" {
 		return
 	}
 	if repo == "" {
@@ -645,7 +645,7 @@ func writePrLines(b *strings.Builder, e *Env, repo string, snap *statusSnapshot)
 // does not, n/a otherwise. Same gh gating as the counts: no helper or
 // repo, no lines.
 func workingTaskLines(b *strings.Builder, e *Env, repo string, snap *statusSnapshot) {
-	if !executable(e.TokenBin) || !lookPath("gh") {
+	if !e.appHelperReady() || !lookPath("gh") {
 		return
 	}
 	if repo == "" {

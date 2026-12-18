@@ -32,8 +32,8 @@ func Clean(e *Env, args []string) (string, error) {
 	if !lookPath("gh") {
 		return "", DieError{msg: "gh not installed — install it, then re-run: make gh-app-install"}
 	}
-	if !executable(e.TokenBin) {
-		return "", DieError{msg: fmt.Sprintf("GitHub App helper not found (%s) — re-run: make gh-app-install", e.TokenBin)}
+	if !e.appHelperReady() {
+		return "", DieError{msg: "GitHub App helper not found — re-run: make gh-app-install"}
 	}
 	repo, ok := RepoSlug(e)
 	if !ok {

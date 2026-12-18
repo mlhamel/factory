@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/mlhamel/factory/internal/ghapp"
 )
 
 const ghArtifactMin = "2.103.0"
@@ -157,15 +159,9 @@ func (e *Env) ghMintTokenLocked() (string, error) {
 		}
 	}
 	started := time.Now()
-	out, err := runOut(e.TokenBin, mintArgs...)
-	token := ""
-	if err == nil {
-		if token = strings.TrimSpace(out); token == "" {
-			err = fmt.Errorf("no token printed by %s", e.TokenBin)
-		}
-	}
+	token, err := e.ghMintRun(mintArgs)
 	if err != nil {
-		err = &ghMintError{err: withStderr(err)}
+		err = &ghMintError{err: err}
 	}
 	e.trace.tokenMint(mintArgs, started, err)
 	if err != nil {
@@ -174,6 +170,48 @@ func (e *Env) ghMintTokenLocked() (string, error) {
 	e.ghToken = token
 	e.ghTokenAt = time.Now()
 	return e.ghToken, nil
+}
+
+// ghMintRun is the single mint under ghMintTokenLocked's caching and
+// tracing: the external helper when one is installed (foreign helpers
+// included — they mint, factory never overrides them), else the
+// built-in ghapp implementation at the ambient resolution (#890 — a
+// release binary with no checkout keeps minting, no symlink needed).
+// A helper that exists but fails is never silently retried through the
+// built-in helper: one leg, one error. The token rides the return, is
+// never logged, and an empty-but-successful mint is an error in both
+// legs (an empty credential would silently push gh onto ambient auth).
+func (e *Env) ghMintRun(mintArgs []string) (string, error) {
+	if executable(e.TokenBin) {
+		out, err := runOut(e.TokenBin, mintArgs...)
+		if err != nil {
+			return "", withStderr(err)
+		}
+		token := strings.TrimSpace(out)
+		if token == "" {
+			return "", fmt.Errorf("no token printed by %s", e.TokenBin)
+		}
+		return token, nil
+	}
+	stdout, stderr, code := ghapp.Run(mintArgs, ghapp.Options{})
+	if code != 0 {
+		return "", fmt.Errorf("%s", strings.TrimRight(strings.ReplaceAll(stderr, "\n", " "), " "))
+	}
+	token := strings.TrimSpace(stdout)
+	if token == "" {
+		return "", fmt.Errorf("no token printed by the built-in gh-app helper")
+	}
+	return token, nil
+}
+
+// appHelperReady reports whether the GitHub App mint has a working
+// leg: the external helper binary (~/.local/bin/gh-app-token, foreign
+// installs included) or the built-in ghapp implementation resolving
+// the env-or-conf pair (#890). The prerequisite gates — checkGhPrereqs,
+// the status rows, clean's gh checks and setup's preflight — key on
+// this pair verdict instead of the symlink's existence alone.
+func (e *Env) appHelperReady() bool {
+	return executable(e.TokenBin) || ghapp.BuiltInReady()
 }
 
 // ghMintError marks a failure from the GitHub App token mint itself —
@@ -211,8 +249,8 @@ func checkGhPrereqs(e *Env, what string) error {
 		}
 		return fmt.Errorf("gh %s is too old — %s gh >= %s; upgrade gh, then re-run: make gh-app-install", shown, what, ghArtifactMin)
 	}
-	if !executable(e.TokenBin) {
-		return fmt.Errorf("GitHub App helper not found (%s) — re-run: make gh-app-install", e.TokenBin)
+	if !e.appHelperReady() {
+		return fmt.Errorf("GitHub App helper not found — re-run: make gh-app-install")
 	}
 	return nil
 }

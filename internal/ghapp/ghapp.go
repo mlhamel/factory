@@ -146,6 +146,17 @@ func Run(args []string, o Options) (string, string, int) {
 	panic("unreachable")
 }
 
+// BuiltInReady reports whether the built-in helper can resolve a
+// GitHub App pair right now — env or conf-file id plus a readable key
+// — without minting anything. The queue's helper gates (setup, status,
+// clean, gh prereqs) use it so a release binary without the checkout
+// symlink counts as ready: the same resolution token mode itself goes
+// through. Zero Options defers to the process environment and home.
+func BuiltInReady() bool {
+	_, err := Options{}.resolveConfig("", false)
+	return err == nil
+}
+
 // app holds one command run: resolved config plus the options it was
 // born with.
 type app struct {

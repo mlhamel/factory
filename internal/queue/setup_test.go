@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -94,7 +95,22 @@ func setupEnv(t *testing.T, repo string) (*Env, string, string, string, string) 
 	// home or, with an empty ambient HOME, the package dir (#746
 	// review: the untracked internal/queue/.local leak).
 	t.Setenv("HOME", t.TempDir())
+	// (#890) appPrevHelperPath reads XDG_CONFIG_HOME before HOME —
+	// unpinned, the recorded-previous-helper file lands in the
+	// invoking shell's XDG dir instead of the fixture.
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), "xdg"))
+	// (#890) The GitHub App wiring drives git config --global; the
+	// stub dir is PATH-exhaustive, so the real binary joins it first
+	// (setupEnvGitRepo's pattern) and the wiring writes land in the
+	// fixture home's .gitconfig. Resolve before stubPath pins PATH.
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
 	bin := stubPath(t)
+	if err := os.Symlink(realGit, filepath.Join(bin, "git")); err != nil {
+		t.Fatal(err)
+	}
 	stubBin(t, bin, "gh", setupGhStubBody)
 	stubBin(t, bin, "opencode", "exit 0")
 	tokenPath := stubToken(t, bin)
@@ -243,8 +259,12 @@ func TestSetupReportsAppInstalled(t *testing.T) {
 	e, bin, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
 	writeLabelList(t, listFile)
 	stubBin(t, bin, "loginctl", "echo Linger=no")
-	tokenLog := filepath.Join(t.TempDir(), "token-mint.log")
-	t.Setenv("GH_STUB_TOKEN_LOG", tokenLog)
+	// #890: the app preflight mints through the built-in ghapp in
+	// process — the API stub counts the mint, the external token
+	// helper is out of the picture entirely.
+	e.TokenBin = ""
+	appMintKey(t)
+	stub := newAppMintStub(t, `[{"id":301,"account":{"login":"mlhamel"}}]`, nil)
 
 	out, _, err := Setup(e, SetupOptions{NoInstall: true})
 	if err != nil {
@@ -256,7 +276,9 @@ func TestSetupReportsAppInstalled(t *testing.T) {
 	if !strings.Contains(out, want) {
 		t.Fatalf("stdout missing %q:\n%s", want, out)
 	}
-	assertTokenMinted(t, tokenLog, "mlhamel/second-velocity")
+	if stub.mints() == 0 {
+		t.Fatalf("the app preflight never minted the installation token")
+	}
 }
 
 func TestSetupReportsAppNotInstalledWithInstallURL(t *testing.T) {
@@ -265,8 +287,12 @@ func TestSetupReportsAppNotInstalledWithInstallURL(t *testing.T) {
 	stubBin(t, bin, "loginctl", "echo Linger=no")
 	// #779: the helper's die for "no installation matches this repo",
 	// verbatim.
-	t.Setenv("GH_STUB_TOKEN_RC", "1")
-	t.Setenv("GH_STUB_TOKEN_ERR", "App is not installed for 'mlhamel' (installed for: acme other-org)")
+	// #779: the built-in helper's die for "no installation matches this
+	// repo", verbatim — the API stub installs the App for acme and
+	// other-org only.
+	e.TokenBin = ""
+	appMintKey(t)
+	newAppMintStub(t, `[{"id":201,"account":{"login":"acme"}},{"id":202,"account":{"login":"other-org"}}]`, nil)
 	e.BotUser = "acme-cicd[bot]"
 
 	out, _, err := Setup(e, SetupOptions{NoInstall: true})
@@ -293,10 +319,12 @@ func TestSetupAppInstallURLFollowsDefaultBot(t *testing.T) {
 	e, bin, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
 	writeLabelList(t, listFile)
 	stubBin(t, bin, "loginctl", "echo Linger=no")
-	// #779: the helper's die for "no installation matches this repo",
-	// verbatim.
-	t.Setenv("GH_STUB_TOKEN_RC", "1")
-	t.Setenv("GH_STUB_TOKEN_ERR", "App is not installed for 'mlhamel' (installed for: acme other-org)")
+	// #779: the built-in helper's die for "no installation matches this
+	// repo", verbatim — the API stub installs the App for acme and
+	// other-org only.
+	e.TokenBin = ""
+	appMintKey(t)
+	newAppMintStub(t, `[{"id":201,"account":{"login":"acme"}},{"id":202,"account":{"login":"other-org"}}]`, nil)
 
 	out, _, err := Setup(e, SetupOptions{NoInstall: true})
 	// #746: same action-item semantics for the default-bot install URL.
@@ -315,9 +343,10 @@ func TestSetupReportsAppInstallationUnknown(t *testing.T) {
 	stubBin(t, bin, "loginctl", "echo Linger=no")
 	// #779: a mint that fails outside the two not-installed dies — a
 	// key the helper cannot read, a network error — stays in the
-	// could-not-verify class.
-	t.Setenv("GH_STUB_TOKEN_RC", "7")
-	t.Setenv("GH_STUB_TOKEN_ERR", "failed to sign JWT with /run/openhands-github-app.pem")
+	// could-not-verify class. #890: the mint runs in process now, so
+	// the invalid stub key from setupEnv fails at JWT signing, before
+	// any byte leaves for the API — no API stub involved.
+	e.TokenBin = ""
 
 	out, _, err := Setup(e, SetupOptions{NoInstall: true})
 	// #746: an unknown installation is an action item, not a hard error.
@@ -427,8 +456,9 @@ func TestSetupReportsGrantExcludedRepoAsNotInstalled(t *testing.T) {
 	// #779: the helper's die for "installed, but the repo is outside the
 	// grant" — mint succeeds, then the repo check refuses. Same action
 	// as a missing installation: install / grant the App on this repo.
-	t.Setenv("GH_STUB_TOKEN_RC", "1")
-	t.Setenv("GH_STUB_TOKEN_ERR", "token cannot reach mlhamel/second-velocity (grant repository access to the App, or check OWNER/NAME)")
+	e.TokenBin = ""
+	appMintKey(t)
+	newAppMintStub(t, `[{"id":301,"account":{"login":"mlhamel"}}]`, map[string]int{"/repos/mlhamel/second-velocity": 404})
 	e.BotUser = "acme-cicd[bot]"
 
 	out, _, err := Setup(e, SetupOptions{NoInstall: true})
@@ -441,26 +471,30 @@ func TestSetupReportsGrantExcludedRepoAsNotInstalled(t *testing.T) {
 	}
 }
 
-// #779 regression pin, from both sides: the app preflight mints through
-// the token helper (logged in GH_STUB_TOKEN_LOG), and the gh stub —
-// which refuses the JWT-only installation endpoint outright — was never
-// asked for it. A regression that re-asks "is the App installed" with
+// #779 regression pin, from both sides: the app preflight proves the
+// installation by minting a repo-scoped token — in process through the
+// built-in helper since #890 — and the gh stub, which refuses the
+// JWT-only installation endpoint outright, is never asked anything. A
+// regression that re-asks "is the App installed" with
 // gh+installation-token auth dies in the stub with the real-world 401
 // and turns the run into an installation-unknown action.
 func TestSetupAppCheckMintsAndNeverQueriesInstallationEndpoint(t *testing.T) {
 	e, bin, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
 	writeLabelList(t, listFile)
 	stubBin(t, bin, "loginctl", "echo Linger=no")
-	tokenLog := filepath.Join(t.TempDir(), "token-mint.log")
 	apiLog := filepath.Join(t.TempDir(), "gh-api.log")
-	t.Setenv("GH_STUB_TOKEN_LOG", tokenLog)
 	t.Setenv("GH_STUB_API_LOG", apiLog)
+	e.TokenBin = ""
+	appMintKey(t)
+	stub := newAppMintStub(t, `[{"id":301,"account":{"login":"mlhamel"}}]`, nil)
 
 	out, _, err := Setup(e, SetupOptions{NoInstall: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertTokenMinted(t, tokenLog, "mlhamel/second-velocity")
+	if stub.mints() == 0 {
+		t.Fatalf("the app preflight never minted the installation token")
+	}
 	if calls := readFileOrFatal(t, apiLog); strings.Contains(calls, "/installation") {
 		t.Fatalf("installation endpoint queried with helper auth (must be mint-only):\n%s", calls)
 	}
@@ -469,15 +503,69 @@ func TestSetupAppCheckMintsAndNeverQueriesInstallationEndpoint(t *testing.T) {
 	}
 }
 
-// assertTokenMinted checks the token-helper stub's invocation log: the
-// app preflight must have driven the token mode with --repo set to the
-// target repo (the mint that proves the installation).
-func assertTokenMinted(t *testing.T, tokenLog, repo string) {
+// appMintStub is the compact api.github.com stand-in for the built-in
+// (ambient) mint leg: the installations list, counted access_tokens
+// mints and a per-path status override for the repo-reachability
+// check. It mirrors internal/ghapp's stubAPI in ghapp_test.go — keep
+// the two in step. JWT signing and parsing stay covered there; here
+// only the wiring matters, and the ambient resolution is driven
+// entirely by env — GITHUB_API points at the stub, GITHUB_APP_ID /
+// GITHUB_APP_KEY_FILE come from setupEnv (and appMintKey).
+type appMintStub struct {
+	srv    *httptest.Server
+	mu     sync.Mutex
+	minted int
+	insts  string
+	status map[string]int
+}
+
+// newAppMintStub starts the stub, registers its shutdown and points
+// the ambient resolution (a plain GITHUB_API) at it.
+func newAppMintStub(t *testing.T, insts string, status map[string]int) *appMintStub {
 	t.Helper()
-	log := readFileOrFatal(t, tokenLog)
-	if !strings.Contains(log, "token --repo "+repo) {
-		t.Fatalf("token helper log missing the repo-scoped mint (token --repo %s):\n%s", repo, log)
+	s := &appMintStub{insts: insts, status: status}
+	s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/app/installations":
+			fmt.Fprint(w, s.insts)
+		case r.Method == "POST" && strings.HasPrefix(r.URL.Path, "/app/installations/") &&
+			strings.HasSuffix(r.URL.Path, "/access_tokens"):
+			s.minted++
+			fmt.Fprintf(w, `{"token":"tok-%s"}`,
+				strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/app/installations/"), "/access_tokens"))
+		case s.status != nil && s.status[r.URL.Path] != 0:
+			w.WriteHeader(s.status[r.URL.Path])
+			fmt.Fprint(w, `{"message":"stub refusal"}`)
+		default:
+			fmt.Fprint(w, `{"name":"stub"}`)
+		}
+	}))
+	t.Cleanup(s.srv.Close)
+	t.Setenv("GITHUB_API", s.srv.URL)
+	return s
+}
+
+// mints is the counted access_tokens POSTs — the proof the app
+// preflight's probe mint ran (the mint that proves the installation).
+func (s *appMintStub) mints() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.minted
+}
+
+// appMintKey writes the shared real test PEM over setupEnv's invalid
+// stub key and re-pins the path: the ambient mint leg signs a real JWT
+// in process, so the key file must parse.
+func appMintKey(t *testing.T) {
+	t.Helper()
+	key := filepath.Join(t.TempDir(), "github-app.pem")
+	if err := os.WriteFile(key, appTestPEM(t), 0o600); err != nil {
+		t.Fatal(err)
 	}
+	t.Setenv("GITHUB_APP_KEY_FILE", key)
 }
 
 func readFileOrFatal(t *testing.T, path string) string {
@@ -1044,15 +1132,10 @@ func gitCommitAll(t *testing.T, dir, msg string) {
 // rewrites PATH, so capture the probe first).
 func setupEnvGitRepo(t *testing.T, repo string) (*Env, string, string) {
 	t.Helper()
-	realGit, err := exec.LookPath("git")
-	if err != nil {
-		t.Fatal(err)
-	}
+	// (#890) setupEnv already symlinks the real git into the stub dir
+	// for the wiring — a work-tree repo is all that's left to add.
 	e, bin, listFile, _, _ := setupEnv(t, repo)
 	writeLabelList(t, listFile)
-	if err := os.Symlink(realGit, filepath.Join(bin, "git")); err != nil {
-		t.Fatal(err)
-	}
 	initGitRepo(t, e.RepoDir)
 	return e, bin, listFile
 }

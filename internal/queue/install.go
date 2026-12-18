@@ -461,6 +461,14 @@ func Uninstall(e *Env) (string, error) {
 		_ = exec.Command("systemctl", "--user", "daemon-reload").Run()
 	}
 	_ = os.Remove(filepath.Join(e.UnitDir, instanceEnvName(e)))
+	// Issue #890: undo the setup-time git credential helper wiring —
+	// restore the helper recorded when setup rewired it, keep the
+	// user's helper untouched when the wiring never landed here.
+	if unwired, err := appUnwireCredentials(); err != nil {
+		return "", err
+	} else if unwired != "" {
+		return fmt.Sprintf("queue: removed (logs kept: %s)\n%s\n", e.LogDir, unwired), nil
+	}
 	return fmt.Sprintf("queue: removed (logs kept: %s)\n", e.LogDir), nil
 }
 

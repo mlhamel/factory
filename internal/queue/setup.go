@@ -880,10 +880,12 @@ func skewFromDateHeader(header string, now time.Time) *time.Duration {
 // proof, not a result: it is dropped immediately — never logged,
 // printed, or stored.
 func appInstallationLine(e *Env, repo string) string {
-	_, err := runOut(e.TokenBin, "token", "--repo", repo)
+	_, err := e.appProbeMint("token", "--repo", repo)
 	if err != nil {
 		// withStderr appends the helper's die text (the classification
-		// keys on those messages — a bare "exit status 1" is useless).
+		// keys on those messages — a bare "exit status 1" is useless);
+		// the built-in leg's error is already the flattened die text
+		// and passes through unchanged.
 		msg := strings.ReplaceAll(withStderr(err).Error(), "\n", " ")
 		if strings.Contains(msg, "App is not installed for") || strings.Contains(msg, "token cannot reach") {
 			return fmt.Sprintf("app: not installed on %s — open %s and install the App for this repo", repo, appInstallURL(e))

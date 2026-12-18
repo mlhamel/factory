@@ -11,7 +11,7 @@
 // instead of prompting, never hanging on the listener. The App ID and
 // the PEM body never ride a report line, and a wrong manual pair is
 // rejected before any file is written (JWT round trip through the
-// token helper, shape check as the fallback).
+// built-in ghapp implementation, shape check as the fallback).
 package queue
 
 import (
@@ -37,6 +37,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mlhamel/factory/internal/ghapp"
 	"github.com/mlhamel/factory/internal/spinner"
 )
 
@@ -90,22 +91,23 @@ func githubAppSetupStage(e *Env, repo string, opts SetupOptions, sp *spinner.Spi
 	switch {
 	case id != "":
 		// Idempotency first: the App id is on record — verify by
-		// minting, never prompt for or create a second app. Minting
-		// is mint-first, before any local key judgement: the helper
-		// arbitrates the pair, and #746's key findings are report
-		// rows — a missing or unreadable key file must not stop the
-		// pass while the helper still signs (keyPath feeds the probe,
-		// so a key problem the helper cannot sign around dies with a
-		// classified fix row instead of a silent drop-through).
+		// minting, never prompt for or create a second app. The
+		// built-in leg signs the mint itself, so the key file is
+		// the mint's own input: a missing or unreadable key cannot
+		// mint, and the die classifies below — in write mode the
+		// pair-fix row stops the pass (the id is on record, no
+		// downstream shape can rescue it); --check keeps today's
+		// unresolved drop-through.
 		return appVerifyStage(e, repo, opts, sp, id, keyPath)
 	case (haveKey || appKeyArtifact(keyPath)) && (opts.Check || !setupPromptsAllowed()):
-		// A resolvable pair arbitrates the same way whenever prompting
-		// is off (--check, agents, CI): the helper signs from the key
-		// alone, and the key finding stays a report row. A present but
-		// unreadable key path (a directory, bad mode) joins it — the
-		// helper arbitrates, the finding is the preflight's report row,
-		// and the pass reaches its final say. An absent key path stays
-		// the missing shape below: nothing exists to arbitrate or fix.
+		// A key with no id the queue can resolve still probes: the
+		// mint runs with just the key pinned and dies before any
+		// API call (an unreadable path — a directory, a socket —
+		// dies the same way). Under --check the row degrades to
+		// the unresolved drop-through; in a non-interactive run it
+		// renders as the pair-fix report row and, the id being
+		// unknown, stop stays false — the pass reaches its final
+		// say. An absent key path stays the missing shape below.
 		return appVerifyStage(e, repo, opts, sp, "", keyPath)
 	case opts.Check || !setupPromptsAllowed():
 		// Read-only shapes: report the gap with the manual
@@ -149,9 +151,10 @@ func appCredentialsResolve() (id, keyPath string, haveKey bool) {
 // artifact — a directory, a socket, whatever Stat finds (stat only,
 // never opening the key). The stage's missing shape needs the path
 // absent, not merely non-regular: a present but unreadable path joins
-// the same helper arbitration as a resolvable key, its finding is the
-// preflight's report row, and the pass reaches its final say instead
-// of stopping mid-flight.
+// the resolvable-key leg, the built-in mint dies reading it before
+// any API call, and the finding renders as a report row — the id
+// being unknown, the pass reaches its final say instead of stopping
+// mid-flight.
 func appKeyArtifact(keyPath string) bool {
 	_, err := os.Stat(keyPath)
 	return err == nil
@@ -182,18 +185,325 @@ func appConfID(path string) string {
 	return ""
 }
 
-// appTokenEnv is the probe's environment: runOutEnv replaces the child
-// env wholesale, so the helper's PATH lookups (openssl, curl, jq,
-// python3) need PATH back explicitly, plus the exact pair being probed
-// — never the ambient resolution — so the probe judges the pair the
-// stage is about to trust.
-func appTokenEnv(id, keyPath string) []string {
-	return []string{
-		"PATH=" + os.Getenv("PATH"),
-		"HOME=" + Home(),
-		"GITHUB_APP_ID=" + id,
-		"GITHUB_APP_KEY_FILE=" + keyPath,
+// appMintInProc mints through the built-in ghapp implementation (the
+// core port of the four openhands helper modes), in process: no
+// checkout, no symlinked helper, no token crossing a pipe. The closure
+// pins the exact pair being probed — never the ambient resolution,
+// appTokenEnv's old contract — while every other variable (the
+// GITHUB_API root included) falls through to the ambient environment,
+// so tests redirect the API with a plain env var. A failed mint
+// flattens the helper's die lines into one single-line error keeping
+// the verbatim "ghapp: ERROR: " text — the classification sites
+// contains-grep those messages.
+func appMintInProc(id, keyPath string, args ...string) (string, error) {
+	stdout, stderr, code := ghapp.Run(args, ghapp.Options{
+		Environ: func(name string) (string, bool) {
+			switch name {
+			case "GITHUB_APP_ID":
+				return id, true
+			case "GITHUB_APP_KEY_FILE":
+				return keyPath, true
+			}
+			return os.LookupEnv(name)
+		},
+	})
+	if code != 0 {
+		return "", fmt.Errorf("%s", strings.TrimRight(strings.ReplaceAll(stderr, "\n", " "), " "))
 	}
+	return strings.TrimRight(stdout, "\n"), nil
+}
+
+// appMintAmbient is appMintInProc with no pair to pin: the built-in
+// mint runs on the ambient resolution — environment variables, else
+// the conf/key fallback files read from disk — the fallback shape of
+// appProbeMint when no executable external helper is on record.
+func appMintAmbient(args ...string) (string, error) {
+	stdout, stderr, code := ghapp.Run(args, ghapp.Options{})
+	if code != 0 {
+		return "", fmt.Errorf("%s", strings.TrimRight(strings.ReplaceAll(stderr, "\n", " "), " "))
+	}
+	return strings.TrimRight(stdout, "\n"), nil
+}
+
+// appProbeMint is appInstallationLine's one mint: the external helper
+// when one is installed, else the built-in implementation (#890 — a
+// release binary with no checkout must still probe and report the
+// installation state). One leg per call, same as the runtime mint.
+func (e *Env) appProbeMint(args ...string) (string, error) {
+	if executable(e.TokenBin) {
+		return runOut(e.TokenBin, args...)
+	}
+	return appMintAmbient(args...)
+}
+
+// appWireSuffix is the write phase a verified stage tail carries
+// (#890): migrate the legacy gh-app.sh install out of the way and
+// wire the bare-global git credential helper — the same key the old
+// contract used — to the factory binary's own ghapp credential mode.
+// A --check pass mutates nothing, an already-wired re-run appends
+// nothing, and a failed wiring propagates — the shell contract died
+// on a failed `git config`, and the stage must not report a complete
+// setup while git has no working helper.
+func appWireSuffix(check bool) (string, error) {
+	if check {
+		return "", nil
+	}
+	removed, err := appMigrateLegacyLink()
+	if err != nil {
+		return "", fmt.Errorf("git credential helper wiring failed: %w", err)
+	}
+	wired, err := appWireCredentials()
+	if err != nil {
+		return "", fmt.Errorf("git credential helper wiring failed: %w", err)
+	}
+	if !removed && !wired {
+		return "", nil
+	}
+	var parts []string
+	if removed {
+		parts = append(parts, fmt.Sprintf("legacy helper link removed (%s)", appLegacyHelperLink()))
+	}
+	if wired {
+		parts = append(parts, fmt.Sprintf("git credential helper: %s", appCredentialHelperValue()))
+	}
+	return fmt.Sprintf(" (%s)", strings.Join(parts, "; ")), nil
+}
+
+// appLegacyHelperLink is the checkout symlink the gh-app.sh contract
+// created (~/.local/bin/gh-app-token); an empty home means there is
+// nothing to look at.
+func appLegacyHelperLink() string {
+	home := Home()
+	if home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".local", "bin", "gh-app-token")
+}
+
+// appLegacyHelperValue is the bare credential.helper value the old
+// install wired ("<link> credential", no shell form) — the value the
+// wiring displaces and never records as the previous helper, since
+// restoring it would resurrect the link the migration removed.
+func appLegacyHelperValue() string {
+	link := appLegacyHelperLink()
+	if link == "" {
+		return ""
+	}
+	return link + " credential"
+}
+
+// appMigrateLegacyLink removes the legacy helper link only when it is
+// a symlink whose target sits inside a checkout — some parent
+// directory carries a .git marker (a worktree checkout carries a .git
+// stub file, Stat sees it either way). Links pointing elsewhere and
+// non-symlink files are foreign and stay untouched.
+func appMigrateLegacyLink() (bool, error) {
+	link := appLegacyHelperLink()
+	if link == "" {
+		return false, nil
+	}
+	fi, err := os.Lstat(link)
+	if err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		return false, nil
+	}
+	if !appLinkIntoCheckout(link) {
+		return false, nil
+	}
+	if err := os.Remove(link); err != nil {
+		return false, fmt.Errorf("cannot remove the legacy helper link %s: %w", link, err)
+	}
+	return true, nil
+}
+
+// appLinkIntoCheckout resolves the link target textually — a relative
+// target walks its .. up from the link's directory, which works even
+// when the target is dangling — and reports whether some parent
+// directory carries a .git marker.
+func appLinkIntoCheckout(link string) bool {
+	target, err := os.Readlink(link)
+	if err != nil {
+		return false
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(filepath.Dir(link), target)
+	}
+	for dir := target; ; dir = filepath.Dir(dir) {
+		if appIsCheckout(dir) {
+			return true
+		}
+		if dir == filepath.Dir(dir) {
+			return false
+		}
+	}
+}
+
+func appIsCheckout(dir string) bool {
+	_, err := os.Stat(filepath.Join(dir, ".git"))
+	return err == nil
+}
+
+// appCredentialHelperValue is the credential.helper value setup
+// writes: the running factory binary in its ghapp credential mode,
+// shell form (git sh-runs the remainder after '!'). The path is
+// quoted only when it carries shell characters.
+func appCredentialHelperValue() string {
+	bin, err := selfBinary()
+	if err != nil {
+		return "!factory ghapp credential"
+	}
+	return "!" + appShellMaybeQuote(bin) + " ghapp credential"
+}
+
+func appShellMaybeQuote(v string) string {
+	if strings.ContainsAny(v, " \t\n\"'\\") {
+		return "'" + strings.ReplaceAll(v, "'", "'\\''") + "'"
+	}
+	return v
+}
+
+// appGitHelperValues reads the bare-global credential.helper values;
+// any failure reads as none, the old contract's `|| true`.
+func appGitHelperValues() []string {
+	out, err := runOut("git", "config", "--global", "--get-all", "credential.helper")
+	if err != nil {
+		return nil
+	}
+	var values []string
+	for _, line := range strings.Split(out, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			values = append(values, line)
+		}
+	}
+	return values
+}
+
+func appHasValue(values []string, want string) bool {
+	for _, v := range values {
+		if v == want {
+			return true
+		}
+	}
+	return false
+}
+
+// appPrevHelperPath is the recorded-previous-helper file, XDG-aware
+// like the config paths around it — uninstall restores its lines
+// verbatim.
+func appPrevHelperPath() string {
+	base := os.Getenv("XDG_CONFIG_HOME")
+	if base == "" {
+		base = filepath.Join(Home(), ".config")
+	}
+	return filepath.Join(base, "factory", "gh-app.prev-helper")
+}
+
+// appWireCredentials records the helper values this pass is about to
+// displace and sets the factory helper as the only value
+// (--replace-all: a user state carrying several values cannot be
+// overwritten with a plain set, and the target state is a single
+// helper). An already-wired re-run is a no-op.
+func appWireCredentials() (bool, error) {
+	ours := appCredentialHelperValue()
+	values := appGitHelperValues()
+	if appHasValue(values, ours) {
+		return false, nil
+	}
+	if err := appRecordPrevHelper(values); err != nil {
+		return false, fmt.Errorf("cannot record the previous credential helper: %w", err)
+	}
+	if out, err := runCombined("git", "config", "--global", "--replace-all", "credential.helper", ours); err != nil {
+		return false, fmt.Errorf("cannot set credential.helper: %s (%v)", strings.TrimSpace(out), err)
+	}
+	return true, nil
+}
+
+// appRecordPrevHelper writes the values the wiring is about to
+// displace, one per line; the legacy factory value is skipped — it
+// dies in the migration, and any existing record from the old
+// contract is left standing to keep its restoration possible.
+func appRecordPrevHelper(values []string) error {
+	legacy := appLegacyHelperValue()
+	var keep []string
+	for _, v := range values {
+		if v != legacy {
+			keep = append(keep, v)
+		}
+	}
+	if len(keep) == 0 {
+		return nil
+	}
+	path := appPrevHelperPath()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(strings.Join(keep, "\n")+"\n"), 0o644)
+}
+
+// appUnwireCredentials undoes the setup wiring on uninstall: while
+// the factory helper is still wired or a prev record exists, the
+// credential.helper values are unset and the recorded ones restored
+// (the first plain, the rest --add), the record removed. Neither
+// artifact present means the wiring never reached this machine — the
+// user's helper stays untouched.
+func appUnwireCredentials() (string, error) {
+	lines := appPrevHelperLines()
+	if !appHasValue(appGitHelperValues(), appCredentialHelperValue()) && len(lines) == 0 && !appPrevHelperExists() {
+		return "", nil
+	}
+	_, _ = runCombined("git", "config", "--global", "--unset-all", "credential.helper")
+	if err := appRestorePrevHelper(lines); err != nil {
+		return "", err
+	}
+	_ = os.Remove(appPrevHelperPath())
+	if len(lines) > 0 {
+		return "github-app: git credential helper unwired, previous helper restored", nil
+	}
+	return "github-app: git credential helper unwired (no previous helper recorded)", nil
+}
+
+// appPrevHelperLines reads the recorded values, trimming empties; a
+// missing record reads as none, like an empty one.
+func appPrevHelperLines() []string {
+	data, err := os.ReadFile(appPrevHelperPath())
+	if err != nil {
+		return nil
+	}
+	var lines []string
+	for _, line := range strings.Split(string(data), "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+func appPrevHelperExists() bool {
+	_, err := os.Stat(appPrevHelperPath())
+	return err == nil
+}
+
+func appRestorePrevHelper(lines []string) error {
+	if len(lines) == 0 {
+		return nil
+	}
+	out, err := runCombined("git", "config", "--global", "credential.helper", lines[0])
+	if err != nil {
+		return appRestoreGitError(err, out)
+	}
+	for _, line := range lines[1:] {
+		out, err = runCombined("git", "config", "--global", "--add", "credential.helper", line)
+		if err != nil {
+			return appRestoreGitError(err, out)
+		}
+	}
+	return nil
+}
+
+func appRestoreGitError(err error, out string) error {
+	if msg := strings.TrimSpace(out); msg != "" {
+		return fmt.Errorf("cannot restore credential.helper: %s", msg)
+	}
+	return fmt.Errorf("cannot restore credential.helper: %w", err)
 }
 
 // appVerifyStage proves a resolving pair by minting a repo-scoped
@@ -206,12 +516,16 @@ func appTokenEnv(id, keyPath string) []string {
 // into the reach fail-fast and its literal, write mode stops the pass
 // early with the classified fix instead.
 func appVerifyStage(e *Env, repo string, opts SetupOptions, sp *spinner.Spinner, id, keyPath string) (string, setupStep, bool, error) {
-	_, err := runOutEnv(appTokenEnv(id, keyPath), e.TokenBin, "token", "--repo", repo)
+	_, err := appMintInProc(id, keyPath, "token", "--repo", repo)
 	if err == nil {
-		return fmt.Sprintf("github-app: credentials verified (repo-scoped token minted for %s)", repo),
+		suffix, wireErr := appWireSuffix(opts.Check)
+		if wireErr != nil {
+			return "", setupStep{}, false, wireErr
+		}
+		return fmt.Sprintf("github-app: credentials verified (repo-scoped token minted for %s)%s", repo, suffix),
 			setupStep{"github-app", setupVerified, ""}, false, nil
 	}
-	msg := strings.ReplaceAll(withStderr(err).Error(), "\n", " ")
+	msg := err.Error()
 	if opts.Check {
 		// Today's literal drop-through: the fail-fast below surfaces
 		// the reach failure with its message, this row never renders.
@@ -246,9 +560,16 @@ func appInstallWait(e *Env, repo, id, keyPath string, sp *spinner.Spinner, okLin
 			appInstallURL(e), repo, appVerifyAttempts+1-n, appVerifyAttempts)
 		_, _ = readPromptLine(setupStdin)
 		sp.Resume()
-		_, err := runOutEnv(appTokenEnv(id, keyPath), e.TokenBin, "token", "--repo", repo)
+		_, err := appMintInProc(id, keyPath, "token", "--repo", repo)
 		if err == nil {
-			return okLine, okStep, false, nil
+			// appInstallWait is only reachable from the write shapes
+			// (a --check pass never prompts), so the wiring suffix is
+			// always live here.
+			suffix, wireErr := appWireSuffix(false)
+			if wireErr != nil {
+				return "", setupStep{}, false, wireErr
+			}
+			return okLine + suffix, okStep, false, nil
 		}
 		if n >= appVerifyAttempts {
 			break
@@ -300,7 +621,7 @@ func appInteractiveStage(e *Env, repo string, sp *spinner.Spinner) (string, setu
 		// conversion, no callback at all. Nothing was recorded: the
 		// manual leg completes the pass from the App's settings page.
 		manualID, manualPEM, legErr := appManualLeg(
-			fmt.Sprintf("github-app: the browser flow did not land (%v) — finish the pair manually:", err), e.TokenBin)
+			fmt.Sprintf("github-app: the browser flow did not land (%v) — finish the pair manually:", err))
 		if legErr != nil {
 			return fmt.Sprintf("github-app: no pair recorded — %v", legErr),
 				setupStep{"github-app", setupActionRequired, "create the App and record the pair by hand, then re-run factory setup"}, true, nil
@@ -315,7 +636,7 @@ func appInteractiveStage(e *Env, repo string, sp *spinner.Spinner) (string, setu
 func appManualPairStage(e *Env, repo string, sp *spinner.Spinner, preamble string) (string, setupStep, bool, error) {
 	sp.Pause()
 	defer sp.Resume()
-	id, keyPEM, err := appManualLeg(preamble, e.TokenBin)
+	id, keyPEM, err := appManualLeg(preamble)
 	if err != nil {
 		return fmt.Sprintf("github-app: no pair recorded — %v", err),
 			setupStep{"github-app", setupActionRequired, "record the App id and private key by hand, then re-run factory setup"}, true, nil
@@ -334,12 +655,16 @@ func appFinishFresh(e *Env, repo, id string, keyPEM []byte, sp *spinner.Spinner)
 	}
 	keyPath := appKeyPath()
 	base := fmt.Sprintf("github-app: pair recorded (App id in %s, private key at %s)", appConfPath(), keyPath)
-	_, err := runOutEnv(appTokenEnv(id, keyPath), e.TokenBin, "token", "--repo", repo)
+	_, err := appMintInProc(id, keyPath, "token", "--repo", repo)
 	if err == nil {
-		return fmt.Sprintf("%s, verified (repo-scoped token minted for %s)", base, repo),
+		suffix, wireErr := appWireSuffix(false)
+		if wireErr != nil {
+			return "", setupStep{}, false, wireErr
+		}
+		return fmt.Sprintf("%s, verified (repo-scoped token minted for %s)%s", base, repo, suffix),
 			setupStep{"github-app", setupCreated, ""}, false, nil
 	}
-	msg := strings.ReplaceAll(withStderr(err).Error(), "\n", " ")
+	msg := err.Error()
 	if strings.Contains(msg, "App is not installed for") || strings.Contains(msg, "token cannot reach") {
 		// A brand-new App has no installation yet: the interactive
 		// pass waits for the user to install it, a scripted one takes
@@ -365,7 +690,7 @@ func appFinishFresh(e *Env, repo, id string, keyPEM []byte, sp *spinner.Spinner)
 // abort the leg (piped stdin at EOF degrades to empty lines instead of
 // blocking the pass). The multi-line paste echoes by construction and
 // is never printed back or logged.
-func appManualLeg(preamble, tokenBin string) (string, []byte, error) {
+func appManualLeg(preamble string) (string, []byte, error) {
 	if preamble != "" {
 		fmt.Fprintln(setupPromptOut, preamble)
 	}
@@ -411,7 +736,7 @@ func appManualLeg(preamble, tokenBin string) (string, []byte, error) {
 			fmt.Fprintf(setupPromptOut, "github-app: %v — try again\n", err)
 			continue
 		}
-		if err := appValidatePair(id, keyPEM, tokenBin); err != nil {
+		if err := appValidatePair(id, keyPEM); err != nil {
 			fmt.Fprintf(setupPromptOut, "github-app: rejected before any write — %v — try again\n", err)
 			continue
 		}
@@ -452,11 +777,11 @@ func appPastePEM(first string) ([]byte, error) {
 
 // appValidatePair rejects a wrong pair before any write: the in-shape
 // check first (a PEM that decodes to a parseable RSA key), then the
-// helper's jwt round trip — the offline RS256 sign through the same
-// binary the runtime mints with — which dies on a non-numeric id and
-// on an unreadable or un-signable key file. Nothing below this line
-// runs until both pass.
-func appValidatePair(id string, keyPEM []byte, tokenBin string) error {
+// built-in jwt round trip — the offline RS256 sign through the same
+// implementation the runtime mints with — which dies on a non-numeric
+// id and on an unreadable or un-signable key file. Nothing below this
+// line runs until both pass.
+func appValidatePair(id string, keyPEM []byte) error {
 	if err := appKeySanity(keyPEM); err != nil {
 		return err
 	}
@@ -469,8 +794,8 @@ func appValidatePair(id string, keyPEM []byte, tokenBin string) error {
 	if err := os.WriteFile(probe, keyPEM, 0o600); err != nil {
 		return err
 	}
-	if _, err := runOutEnv(appTokenEnv(id, probe), tokenBin, "jwt"); err != nil {
-		return withStderr(err)
+	if _, err := appMintInProc(id, probe, "jwt"); err != nil {
+		return err
 	}
 	return nil
 }
