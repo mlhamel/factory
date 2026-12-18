@@ -209,6 +209,70 @@ cleanup() {
   echo "session dir kept for salvage: $dir (delete when done)" >&2
 }
 
+# salvage_wip DIR — teardown salvage (#918). A session that dies on its
+# timeout or exits non-zero can leave uncommitted work in the mounted
+# clone. Best-effort on the way out: a dirty tree becomes one WIP commit
+# on agent/wip-salvage-<issue>-<stamp> — the clone's user config already
+# carries the bot identity — pushed with the image's one-shot credential
+# helper (a fresh App token mint per salvage, no staged token file); a
+# clean tree with unpushed commits gets its current branch pushed as-is,
+# never re-committed and never force-pushed. A clean, fully pushed clone
+# is a no-op. Every step is guarded so the salvage never masks the
+# session's own exit code: failures are WARNs and the caller's rc stands.
+salvage_wip() {
+  local clone="$1"
+  local branch="agent/wip-salvage-$issue-$stamp"
+  local status unpushed head_branch
+  if [ ! -d "$clone/.git" ]; then
+    echo "queue-docker: WARN WIP salvage: no clone at $clone" >&2
+    return 0
+  fi
+  status="$(git -C "$clone" status --porcelain 2>/dev/null)" || status=""
+  if [ -n "$status" ]; then
+    if git -C "$clone" checkout -b "$branch" || git -C "$clone" checkout "$branch"; then
+      if git -C "$clone" add -A && git -C "$clone" commit -m "WIP: salvage for issue $issue ($stamp)"; then
+        if salvage_push "$clone" "$branch"; then
+          echo "queue-docker: WIP salvage pushed $branch"
+        else
+          echo "queue-docker: WARN WIP salvage: push $branch failed" >&2
+        fi
+      else
+        echo "queue-docker: WARN WIP salvage: commit failed" >&2
+      fi
+    else
+      echo "queue-docker: WARN WIP salvage: could not check out $branch" >&2
+    fi
+    return 0
+  fi
+  unpushed="$(git -C "$clone" rev-list --count HEAD --not --remotes 2>/dev/null)" || unpushed=0
+  case "$unpushed" in ''|*[!0-9]*) unpushed=0 ;; esac
+  if [ "$unpushed" -gt 0 ]; then
+    head_branch="$(git -C "$clone" rev-parse --abbrev-ref HEAD 2>/dev/null)" || head_branch=""
+    if [ -z "$head_branch" ] || [ "$head_branch" = "HEAD" ]; then
+      head_branch="$branch"
+    fi
+    if salvage_push "$clone" "$head_branch"; then
+      echo "queue-docker: WIP salvage pushed $head_branch"
+    else
+      echo "queue-docker: WARN WIP salvage: push $head_branch failed" >&2
+    fi
+  else
+    echo "queue-docker: WIP salvage: clean clone, nothing to salvage"
+  fi
+}
+
+# salvage_push CLONE BRANCH — one-shot push through the App credential
+# helper chain (a cleared default helper first, then the repo's
+# gh-app-token credential mode — the same contract the container's baked
+# helper serves). App id and key ride the env; nothing is tokenized here.
+salvage_push() {
+  GITHUB_APP_ID="$app_id" GITHUB_APP_KEY_FILE="$key_file" \
+    git -C "$1" \
+      -c "credential.helper=" \
+      -c "credential.helper=$script_dir/../openhands/bin/gh-app-token credential" \
+      push origin "HEAD:refs/heads/$2"
+}
+
 echo "queue-docker: session dir $dir"
 git clone --quiet "$repo_dir" "$dir"
 trap cleanup EXIT
@@ -429,4 +493,5 @@ docker run "${docker_args[@]}" "$image" bash -c "$inner_cmd" || rc=$?
 elapsed=$(( SECONDS - start ))
 
 echo "queue-docker: session exited rc=$rc after ${elapsed}s — log: $logfile"
+salvage_wip "$dir"
 exit "$rc"

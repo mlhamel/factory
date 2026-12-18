@@ -1166,6 +1166,7 @@ source "${CASES_DIR}/43-scripts-release-build.sh"
 source "${CASES_DIR}/44-install.sh"
 source "${CASES_DIR}/45-docker-provider-fence-issue-860.sh"
 source "${CASES_DIR}/46-github-app-stage.sh"
+source "${CASES_DIR}/47-docker-session-run-wip-salvage-teardown-issue-918.sh"
 
 echo "shell tests: ${PASS_COUNT} passed, ${FAIL_COUNT} failed, ${SKIP_COUNT} skipped"
 if [ "${FAIL_COUNT}" -gt 0 ]; then
