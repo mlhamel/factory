@@ -205,6 +205,17 @@ if [ "$1" = "pr" ]; then
     prev="$a"
   done
   case "${fields:-}" in
+    number,state*)
+      # #907 label reconcile: the state-all PR listing — the same
+      # contract as the issue arm above; no existing pr-list consumer
+      # reads the state field, so an unset var ([]) breaks nothing.
+      if [ "${GH_STUB_RECON_PRS_RC:-0}" != "0" ]; then
+        printf 'gh: API rate limit exceeded for installation\n' >&2
+        exit "$GH_STUB_RECON_PRS_RC"
+      fi
+      printf '%s\n' "${GH_STUB_RECON_PRS:-[]}"
+      exit 0
+      ;;
     body,url)
       # #884: the drain's post-run body,url lookup can be exercised
       # through its real --jq program: GH_STUB_QUEUE_PR_BODYROWS carries
@@ -755,6 +766,18 @@ if [ "$1" = "issue" ] && [ "${2:-}" = "view" ]; then
 fi
 if [ "$1" = "issue" ] && [ "${2:-}" = "edit" ]; then
   n="${3:-}"
+  # #907 label reconcile: the relabel-failure lever, opt-in via the RC
+  # var — unset keeps every existing edit behavior. RC 403 speaks gh's
+  # rate-limit phrasing (the reconciler's stop-cleanly lane); any other
+  # nonzero value a generic failure (the skip-and-continue lane).
+  if [ "${GH_STUB_RECON_EDIT_RC:-0}" != "0" ]; then
+    if [ "$GH_STUB_RECON_EDIT_RC" = "403" ]; then
+      printf 'gh: API rate limit exceeded for issue %s\n' "$n" >&2
+    else
+      printf 'gh: the label edit for issue %s failed\n' "$n" >&2
+    fi
+    exit "$GH_STUB_RECON_EDIT_RC"
+  fi
   if [ -n "${GH_STUB_CLAIMED:-}" ]; then
     prev=""
     for a in "$@"; do
@@ -835,6 +858,19 @@ if [ "$1" = "issue" ] && [ "$2" = "create" ]; then
 fi
 if [ "$1" = "issue" ] && [ "$2" = "list" ]; then
   case "$*" in
+    *number,state,title,labels,body*)
+      # #907 label reconcile: the state-all issue listing. Literal JSON
+      # array in the var, verbatim; unset is an empty repo — the legacy
+      # arms below serve their own field sets, so [] cannot shadow an
+      # existing consumer. The RC knob is the rate-limit lever, with
+      # gh's own phrasing, so the caller's rate-limit lane is exercised.
+      if [ "${GH_STUB_RECON_ISSUES_RC:-0}" != "0" ]; then
+        printf 'gh: API rate limit exceeded for installation\n' >&2
+        exit "$GH_STUB_RECON_ISSUES_RC"
+      fi
+      printf '%s\n' "${GH_STUB_RECON_ISSUES:-[]}"
+      exit 0
+      ;;
     *--search*)
       printf '%s\n' "${GH_STUB_TRIAGE_DIGEST:-}"
       exit 0
