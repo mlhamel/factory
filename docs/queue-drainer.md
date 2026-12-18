@@ -127,7 +127,9 @@ order:
    that already exists is never clobbered.
 5. The label state machine — `.github/workflows/label-state.yml`
    and `opencode/bin/enforce-label-state`, copied from the same
-   embedded template home. The files are repo content: setup never
+   embedded template home; it keeps the six queue labels mutually
+   exclusive (the invariant is documented in `docs/agent-queue.md`).
+   The files are repo content: setup never
    pushes (the GitHub App token cannot write workflow files
    anyway), the repo owner commits and pushes what setup staged.
    The policy per file: missing → created; byte-identical to the

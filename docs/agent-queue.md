@@ -21,7 +21,13 @@ tasks up on its own — is built (the `factory` binary, see
 | `needs-human`   | The agent is blocked — see its report                                                           | drainer, agent, or human |
 
 Labels are the queue's state. No other tracker: no TODOs.md entry per
-task, no side list. The PR body says `Closes #N`, so the issue closes
+task, no side list. The six labels are mutually exclusive queue
+states: `opencode/bin/enforce-label-state` (run by
+`.github/workflows/label-state.yml`, distributed by `factory setup`)
+strips every other state label each time one is set — the last one
+set wins; closing keeps only `agent-done` as provenance; reopening
+returns to `needs-triage`; `needs-human` may sit beside
+`agent-working`. The PR body says `Closes #N`, so the issue closes
 at merge. GitHub evaluates closing references only at merge time, so
 any later PR body edit must read the current body first and re-inject
 the closing line verbatim. Repairs go through the REST PATCH —
@@ -54,7 +60,7 @@ issue closes or the PR merges); the drainer owns both moves, so
 `factory list` shows parked issues in their own section with the
 hold computed from the cited blockers (`· blocked by open #44`, or
 `· blocked by #44 (state unknown)` when the blocker's state cannot
-be resolved — fail closed). The five labels live in
+be resolved — fail closed). The six labels live in
 `.github/labels.yml` and
 are synced by `.github/workflows/labels.yml`
 (crazy-max/ghaction-github-labeler, `skip-delete: true`) — edit the

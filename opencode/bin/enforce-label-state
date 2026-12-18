@@ -4,11 +4,11 @@ set -euo pipefail
 # enforce-label-state — apply the queue label state machine to one event
 # (issue #678). Invoked by the handoff workflow .github/workflows/label-state.yml
 # on every label change, close and reopen of an issue or PR: at most one queue
-# state label (needs-triage, agent-ready, agent-working, agent-done,
-# needs-human) at a time, the last one set wins; closed keeps agent-done as
-# provenance; reopened goes back to needs-triage. The machine is state-aware
-# (issue #764): a labeled event landing on an already-closed issue or merged
-# PR enforces the closed-state rule instead of the live one.
+# state label (needs-triage, agent-ready, agent-working, agent-blocked,
+# agent-done, needs-human) at a time, the last one set wins; closed keeps
+# agent-done as provenance; reopened goes back to needs-triage. The machine
+# is state-aware (issue #764): a labeled event landing on an already-closed
+# issue or merged PR enforces the closed-state rule instead of the live one.
 #
 # The factory App token cannot push workflow files (GH006 — see #575 and the
 # #536 changelog handoff), so this script is the pushable half of the change;
@@ -31,7 +31,7 @@ set -euo pipefail
 # fail on a label that is already gone, and one run fetches nothing and
 # applies every removal at once — no event chaining. Rule recap (issue #678,
 # decisions 1–3):
-#   - setting a state label removes the other four (last set wins);
+#   - setting a state label removes the other five (last set wins);
 #   - needs-human keeps agent-working (decision 1): the blocked-session flag
 #     must not hide the still-running claim (#636's drainer clears it);
 #   - closed: strip the active states, keep agent-done;
@@ -98,7 +98,7 @@ case "$state" in
     ;;
 esac
 
-STATE_LABELS=(needs-triage agent-ready agent-working agent-done needs-human)
+STATE_LABELS=(needs-triage agent-ready agent-working agent-blocked agent-done needs-human)
 
 # keep = state labels this event must leave alone; add = state labels to set.
 # The removal list is STATE_LABELS minus keep, computed below.
@@ -107,7 +107,7 @@ add=()
 case "$action" in
   labeled)
     case "$label" in
-      needs-triage | agent-ready | agent-working | agent-done)
+      needs-triage | agent-ready | agent-working | agent-blocked | agent-done)
         keep=("$label")
         ;;
       needs-human)

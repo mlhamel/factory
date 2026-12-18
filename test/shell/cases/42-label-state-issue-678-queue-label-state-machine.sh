@@ -65,7 +65,7 @@ case_label_state_labeled_last_set_wins() {
   local rc=$?
   check_rc 0 "${rc}" "labeled agent-ready exits 0"
   local l
-  for l in needs-triage agent-working agent-done needs-human; do
+  for l in needs-triage agent-working agent-blocked agent-done needs-human; do
     check_contains "${CASE_HOME}/stub.log" \
       "-X DELETE repos/mlhamel/factory/issues/664/labels/${l}" \
       "agent-ready removes ${l}"
@@ -85,7 +85,7 @@ case_label_state_labeled_needs_human() {
   local rc=$?
   check_rc 0 "${rc}" "labeled needs-human exits 0"
   local l
-  for l in needs-triage agent-ready agent-done; do
+  for l in needs-triage agent-ready agent-blocked agent-done; do
     check_contains "${CASE_HOME}/stub.log" "labels/${l}" \
       "needs-human removes ${l}"
   done
@@ -93,6 +93,38 @@ case_label_state_labeled_needs_human() {
     "decision 1: agent-working stays beside needs-human"
   check_not_contains "${CASE_HOME}/stub.log" "labels/needs-human" \
     "needs-human itself stays"
+  finish_case
+}
+
+# agent-blocked joins the machine (#899): setting it evicts every other
+# state label — the park is mutually exclusive with agent-ready and the
+# rest, last set wins.
+case_label_state_labeled_agent_blocked() {
+  new_case
+  stub_gh_label_state
+  run_enforce out.log err.log labeled agent-blocked 664
+  local rc=$?
+  check_rc 0 "${rc}" "labeled agent-blocked exits 0"
+  local l
+  for l in needs-triage agent-ready agent-working agent-done needs-human; do
+    check_contains "${CASE_HOME}/stub.log" \
+      "-X DELETE repos/mlhamel/factory/issues/664/labels/${l}" \
+      "agent-blocked removes ${l}"
+  done
+  local n
+  n="$(grep -c -- '-X DELETE' "${CASE_HOME}/stub.log")"
+  if [ "${n}" -eq 5 ]; then
+    :
+  else
+    echo "  FAIL: expected the 5 other state labels removed, got ${n} DELETEs" >&2
+    CASE_FAILED=1
+  fi
+  check_not_contains "${CASE_HOME}/stub.log" "labels/agent-blocked" \
+    "agent-blocked itself stays"
+  check_not_contains "${CASE_HOME}/stub.log" "-f labels[]=" \
+    "no label is added"
+  check_contains "${CASE_HOME}/out.log" "removed agent-ready" \
+    "each removal is reported"
   finish_case
 }
 
@@ -117,14 +149,14 @@ case_label_state_removal_404_idempotent() {
   check_rc 0 "${rc}" "removing an absent label does not fail the run"
   local n
   n="$(grep -c -- '-X DELETE' "${CASE_HOME}/stub.log")"
-  if [ "${n}" -eq 4 ]; then
+  if [ "${n}" -eq 5 ]; then
     :
   else
-    echo "  FAIL: expected 4 blind DELETEs, got ${n}" >&2
+    echo "  FAIL: expected 5 blind DELETEs, got ${n}" >&2
     CASE_FAILED=1
   fi
   local l
-  for l in needs-triage agent-ready agent-done needs-human; do
+  for l in needs-triage agent-ready agent-blocked agent-done needs-human; do
     check_contains "${CASE_HOME}/out.log" "not set: ${l} (nothing to remove)" \
       "absent ${l} is reported, not an error"
   done
@@ -160,7 +192,7 @@ case_label_state_closed_keeps_done() {
   local rc=$?
   check_rc 0 "${rc}" "closed exits 0"
   local l
-  for l in needs-triage agent-ready agent-working needs-human; do
+  for l in needs-triage agent-ready agent-working agent-blocked needs-human; do
     check_contains "${CASE_HOME}/stub.log" "labels/${l}" \
       "closed strips ${l}"
   done
@@ -186,17 +218,17 @@ case_label_state_closed_labeled_active() {
   rc=$?
   check_rc 0 "${rc}" "a labeled active state on a closed object exits 0"
   local l
-  for l in needs-triage agent-ready agent-working needs-human; do
+  for l in needs-triage agent-ready agent-working agent-blocked needs-human; do
     check_contains "${CASE_HOME}/stub.log" \
       "-X DELETE repos/mlhamel/factory/issues/664/labels/${l}" \
       "closed strips ${l} — the just-set label goes out with the actives"
   done
   local n
   n="$(grep -c -- '-X DELETE' "${CASE_HOME}/stub.log")"
-  if [ "${n}" -eq 4 ]; then
+  if [ "${n}" -eq 5 ]; then
     :
   else
-    echo "  FAIL: expected the 4 non-kept labels removed, got ${n} DELETEs" >&2
+    echo "  FAIL: expected the 5 non-kept labels removed, got ${n} DELETEs" >&2
     CASE_FAILED=1
   fi
   check_not_contains "${CASE_HOME}/stub.log" "-f labels[]=" \
@@ -205,7 +237,7 @@ case_label_state_closed_labeled_active() {
 }
 
 # Labeled agent-done on a closed object: the label just set is the one the
-# closed rule keeps, so only the four others go; removals only, nothing added.
+# closed rule keeps, so only the five others go; removals only, nothing added.
 case_label_state_closed_labeled_agent_done() {
   new_case
   stub_gh_label_state
@@ -213,7 +245,7 @@ case_label_state_closed_labeled_agent_done() {
   local rc=$?
   check_rc 0 "${rc}" "labeled agent-done on a closed object exits 0"
   local l
-  for l in needs-triage agent-ready agent-working needs-human; do
+  for l in needs-triage agent-ready agent-working agent-blocked needs-human; do
     check_contains "${CASE_HOME}/stub.log" \
       "-X DELETE repos/mlhamel/factory/issues/664/labels/${l}" \
       "closed strips ${l}"
@@ -224,10 +256,10 @@ case_label_state_closed_labeled_agent_done() {
     "removals only: closed adds nothing"
   local n
   n="$(grep -c -- '-X DELETE' "${CASE_HOME}/stub.log")"
-  if [ "${n}" -eq 4 ]; then
+  if [ "${n}" -eq 5 ]; then
     :
   else
-    echo "  FAIL: expected exactly 4 DELETEs, got ${n}" >&2
+    echo "  FAIL: expected exactly 5 DELETEs, got ${n}" >&2
     CASE_FAILED=1
   fi
   finish_case
@@ -240,7 +272,7 @@ case_label_state_closed_labeled_needs_human() {
   local rc=$?
   check_rc 0 "${rc}" "a labeled needs-human on a closed object exits 0"
   local l
-  for l in needs-triage agent-ready agent-working needs-human; do
+  for l in needs-triage agent-ready agent-working agent-blocked needs-human; do
     check_contains "${CASE_HOME}/stub.log" "labels/${l}" \
       "closed strips ${l}"
   done
@@ -261,17 +293,17 @@ case_label_state_closed_labeled_agent_ready() {
   local rc=$?
   check_rc 0 "${rc}" "labeled agent-ready on a closed object exits 0"
   local l
-  for l in needs-triage agent-ready agent-working needs-human; do
+  for l in needs-triage agent-ready agent-working agent-blocked needs-human; do
     check_contains "${CASE_HOME}/stub.log" \
       "-X DELETE repos/mlhamel/factory/issues/664/labels/${l}" \
       "closed strips ${l} — the just-set label goes out with the actives"
   done
   local n
   n="$(grep -c -- '-X DELETE' "${CASE_HOME}/stub.log")"
-  if [ "${n}" -eq 4 ]; then
+  if [ "${n}" -eq 5 ]; then
     :
   else
-    echo "  FAIL: expected the 4 non-kept labels removed, got ${n} DELETEs" >&2
+    echo "  FAIL: expected the 5 non-kept labels removed, got ${n} DELETEs" >&2
     CASE_FAILED=1
   fi
   check_not_contains "${CASE_HOME}/stub.log" "-f labels[]=" \
@@ -286,17 +318,17 @@ case_label_state_closed_labeled_needs_triage() {
   local rc=$?
   check_rc 0 "${rc}" "labeled needs-triage on a closed object exits 0"
   local l
-  for l in needs-triage agent-ready agent-working needs-human; do
+  for l in needs-triage agent-ready agent-working agent-blocked needs-human; do
     check_contains "${CASE_HOME}/stub.log" \
       "-X DELETE repos/mlhamel/factory/issues/664/labels/${l}" \
       "closed strips ${l} — needs-triage is an active like the others"
   done
   local n
   n="$(grep -c -- '-X DELETE' "${CASE_HOME}/stub.log")"
-  if [ "${n}" -eq 4 ]; then
+  if [ "${n}" -eq 5 ]; then
     :
   else
-    echo "  FAIL: expected the 4 non-kept labels removed, got ${n} DELETEs" >&2
+    echo "  FAIL: expected the 5 non-kept labels removed, got ${n} DELETEs" >&2
     CASE_FAILED=1
   fi
   check_not_contains "${CASE_HOME}/stub.log" "-f labels[]=" \
@@ -333,17 +365,17 @@ case_label_state_reopened_needs_triage() {
   local rc=$?
   check_rc 0 "${rc}" "reopened exits 0"
   local l
-  for l in agent-ready agent-working agent-done needs-human; do
+  for l in agent-ready agent-working agent-blocked agent-done needs-human; do
     check_contains "${CASE_HOME}/stub.log" \
       "-X DELETE repos/mlhamel/factory/issues/664/labels/${l}" \
       "reopened removes ${l}"
   done
   local n
   n="$(grep -c -- '-X DELETE' "${CASE_HOME}/stub.log")"
-  if [ "${n}" -eq 4 ]; then
+  if [ "${n}" -eq 5 ]; then
     :
   else
-    echo "  FAIL: reopen evicts the other four state labels, got ${n} DELETEs" >&2
+    echo "  FAIL: reopen evicts the other five state labels, got ${n} DELETEs" >&2
     CASE_FAILED=1
   fi
   check_contains "${CASE_HOME}/stub.log" "-f labels[]=needs-triage" \
@@ -363,7 +395,7 @@ case_label_state_closed_action_state_set() {
   local rc=$?
   check_rc 0 "${rc}" "closed with LS_STATE=closed runs the closed rule"
   local l
-  for l in needs-triage agent-ready agent-working needs-human; do
+  for l in needs-triage agent-ready agent-working agent-blocked needs-human; do
     check_contains "${CASE_HOME}/stub.log" "labels/${l}" \
       "closed strips ${l} with the state set too"
   done
@@ -381,17 +413,17 @@ case_label_state_reopened_state_set() {
   local rc=$?
   check_rc 0 "${rc}" "reopened with LS_STATE=open exits 0"
   local l
-  for l in agent-ready agent-working agent-done needs-human; do
+  for l in agent-ready agent-working agent-blocked agent-done needs-human; do
     check_contains "${CASE_HOME}/stub.log" \
       "-X DELETE repos/mlhamel/factory/issues/664/labels/${l}" \
       "reopened removes ${l} with the state set too"
   done
   local n
   n="$(grep -c -- '-X DELETE' "${CASE_HOME}/stub.log")"
-  if [ "${n}" -eq 4 ]; then
+  if [ "${n}" -eq 5 ]; then
     :
   else
-    echo "  FAIL: reopen evicts the other four state labels, got ${n} DELETEs" >&2
+    echo "  FAIL: reopen evicts the other five state labels, got ${n} DELETEs" >&2
     CASE_FAILED=1
   fi
   check_contains "${CASE_HOME}/stub.log" "-f labels[]=needs-triage" \
@@ -469,6 +501,7 @@ case_label_state_workflow_number_mapping() {
 
 run_case "label-state-labeled-last-set-wins" case_label_state_labeled_last_set_wins
 run_case "label-state-labeled-needs-human" case_label_state_labeled_needs_human
+run_case "label-state-labeled-agent-blocked" case_label_state_labeled_agent_blocked
 run_case "label-state-labeled-non-state" case_label_state_labeled_non_state
 run_case "label-state-removal-404" case_label_state_removal_404_idempotent
 run_case "label-state-removal-api-fail" case_label_state_removal_api_fail
