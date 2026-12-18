@@ -135,7 +135,7 @@ order:
    eventual: a drifted label set is corrected on the next drain pass,
    not the moment it is set. Setup's report says so on the
    `label-state: reconciled by the drainer pass on <owner>/<repo> —
-   no per-repo files required` row.
+no per-repo files required` row.
 6. The per-repo config `factory.toml` at the repo root —
    scaffolded only when the file is absent, every documented key
    commented out — the numeric knobs at their built-in defaults and
