@@ -1,0 +1,527 @@
+package labelstate
+
+import (
+	"fmt"
+	"reflect"
+	"sort"
+	"testing"
+)
+
+// setOf builds a set from raw label names, state labels or not, for tests
+// that exercise sets carrying non-state labels.
+func setOf(names ...string) Set {
+	s := make(Set, len(names))
+	for _, n := range names {
+		s.add(Label(n))
+	}
+	return s
+}
+
+func sameSet(a, b Set) bool {
+	return reflect.DeepEqual(a.Names(), b.Names())
+}
+
+func sameTarget(a, b Target) bool {
+	return sameSet(a.Keep, b.Keep) && sameSet(a.Add, b.Add) && sameSet(a.Remove, b.Remove)
+}
+
+func targetNames(t Target) string {
+	return fmt.Sprintf("keep=%v add=%v remove=%v", t.Keep.Names(), t.Add.Names(), t.Remove.Names())
+}
+
+// TestSeededTransitions walks the seeded script's transitions as snapshots:
+// each case is one observable state a reconciler can see, named after the
+// transition it carries forward.
+func TestSeededTransitions(t *testing.T) {
+	tests := []struct {
+		name    string
+		state   State
+		present Set
+		ev      Evidence
+		want    Target
+	}{
+		// The empty label set is a no-op.
+		{
+			name:    "empty set on an open object is a no-op",
+			state:   StateOpen,
+			present: NewSet(),
+			want:    Target{Keep: NewSet(), Add: NewSet(), Remove: NewSet()},
+		},
+		// Labeled events on the four live actives: the flag just set is the
+		// single active and survives as-is.
+		{
+			name:    "labeled agent-ready keeps the queued flag",
+			state:   StateOpen,
+			present: NewSet(LabelAgentReady),
+			want:    Target{Keep: NewSet(LabelAgentReady)},
+		},
+		{
+			name:    "labeled agent-working keeps the live claim",
+			state:   StateOpen,
+			present: NewSet(LabelAgentWorking),
+			want:    Target{Keep: NewSet(LabelAgentWorking)},
+		},
+		// agent-ready vs agent-blocked from blocked-by evidence.
+		{
+			name:    "hold with a landed blocker returns to agent-ready",
+			state:   StateOpen,
+			present: NewSet(LabelAgentBlocked),
+			want:    Target{Add: NewSet(LabelAgentReady), Remove: NewSet(LabelAgentBlocked)},
+		},
+		{
+			name:    "hold with an open cited blocker stays agent-blocked",
+			state:   StateOpen,
+			present: NewSet(LabelAgentBlocked),
+			ev:      Evidence{OpenBlocker: true},
+			want:    Target{Keep: NewSet(LabelAgentBlocked)},
+		},
+		{
+			name:    "open blocker over drifted hold+ready: hold wins, ready goes",
+			state:   StateOpen,
+			present: NewSet(LabelAgentReady, LabelAgentBlocked),
+			ev:      Evidence{OpenBlocker: true},
+			want:    Target{Keep: NewSet(LabelAgentBlocked), Remove: NewSet(LabelAgentReady)},
+		},
+		{
+			name:    "landed blocker over drifted hold+ready: ready is the only survivor",
+			state:   StateOpen,
+			present: NewSet(LabelAgentReady, LabelAgentBlocked),
+			want:    Target{Keep: NewSet(LabelAgentReady), Remove: NewSet(LabelAgentBlocked)},
+		},
+		{
+			name:    "open blocker without a hold flag never mints one",
+			state:   StateOpen,
+			present: NewSet(LabelAgentReady),
+			ev:      Evidence{OpenBlocker: true},
+			want:    Target{Keep: NewSet(LabelAgentReady)},
+		},
+		// Triage flags.
+		{
+			name:    "labeled needs-triage keeps the undecided flag",
+			state:   StateOpen,
+			present: NewSet(LabelNeedsTriage),
+			want:    Target{Keep: NewSet(LabelNeedsTriage)},
+		},
+		{
+			name:    "triage reset outranks a stale ready flag",
+			state:   StateOpen,
+			present: NewSet(LabelNeedsTriage, LabelAgentReady),
+			want:    Target{Keep: NewSet(LabelNeedsTriage), Remove: NewSet(LabelAgentReady)},
+		},
+		{
+			name:    "triage reset outranks a hold, even an evidence-justified one",
+			state:   StateOpen,
+			present: NewSet(LabelNeedsTriage, LabelAgentBlocked),
+			ev:      Evidence{OpenBlocker: true},
+			want:    Target{Keep: NewSet(LabelNeedsTriage), Remove: NewSet(LabelAgentBlocked)},
+		},
+		{
+			name:    "stale triage beside a live claim goes with the rest",
+			state:   StateOpen,
+			present: NewSet(LabelNeedsTriage, LabelAgentWorking),
+			want:    Target{Keep: NewSet(LabelAgentWorking), Remove: NewSet(LabelNeedsTriage)},
+		},
+		// Reopen residue: agent-done on an open object.
+		{
+			name:    "agent-done on an open object is reopen residue going back to needs-triage",
+			state:   StateOpen,
+			present: NewSet(LabelAgentDone),
+			want:    Target{Add: NewSet(LabelNeedsTriage), Remove: NewSet(LabelAgentDone)},
+		},
+		{
+			name:    "reopen residue beside stale ready and held flags: needs-triage evicts all",
+			state:   StateOpen,
+			present: NewSet(LabelAgentDone, LabelAgentReady, LabelAgentBlocked),
+			want:    Target{Add: NewSet(LabelNeedsTriage), Remove: NewSet(LabelAgentDone, LabelAgentReady, LabelAgentBlocked)},
+		},
+		{
+			name:    "reopen residue outranks a stale escalation flag",
+			state:   StateOpen,
+			present: NewSet(LabelAgentDone, LabelNeedsHuman),
+			want:    Target{Add: NewSet(LabelNeedsTriage), Remove: NewSet(LabelAgentDone, LabelNeedsHuman)},
+		},
+		{
+			name:    "agent-done residue beside a live claim stays residue",
+			state:   StateOpen,
+			present: NewSet(LabelAgentWorking, LabelAgentDone),
+			want:    Target{Keep: NewSet(LabelAgentWorking), Remove: NewSet(LabelAgentDone)},
+		},
+		// needs-human and decision 1's pairing.
+		{
+			name:    "needs-human alone parks without minting the claim",
+			state:   StateOpen,
+			present: NewSet(LabelNeedsHuman),
+			want:    Target{Keep: NewSet(LabelNeedsHuman)},
+		},
+		{
+			name:    "needs-human keeps the running claim beside it",
+			state:   StateOpen,
+			present: NewSet(LabelNeedsHuman, LabelAgentWorking),
+			want:    Target{Keep: NewSet(LabelNeedsHuman, LabelAgentWorking)},
+		},
+		{
+			name:    "needs-human outranks the ready flag",
+			state:   StateOpen,
+			present: NewSet(LabelNeedsHuman, LabelAgentReady),
+			want:    Target{Keep: NewSet(LabelNeedsHuman), Remove: NewSet(LabelAgentReady)},
+		},
+		{
+			name:    "needs-human beside an evidence-justified hold is stale bookkeeping",
+			state:   StateOpen,
+			present: NewSet(LabelNeedsHuman, LabelAgentBlocked),
+			ev:      Evidence{OpenBlocker: true},
+			want:    Target{Keep: NewSet(LabelAgentBlocked), Remove: NewSet(LabelNeedsHuman)},
+		},
+		{
+			name:    "needs-human beside a landed hold releases to agent-ready",
+			state:   StateOpen,
+			present: NewSet(LabelNeedsHuman, LabelAgentBlocked),
+			want:    Target{Add: NewSet(LabelAgentReady), Remove: NewSet(LabelNeedsHuman, LabelAgentBlocked)},
+		},
+		{
+			name:    "pairing survives triage and hold drift",
+			state:   StateOpen,
+			present: NewSet(LabelNeedsHuman, LabelAgentWorking, LabelNeedsTriage, LabelAgentBlocked),
+			ev:      Evidence{OpenBlocker: true},
+			want:    Target{Keep: NewSet(LabelNeedsHuman, LabelAgentWorking), Remove: NewSet(LabelNeedsTriage, LabelAgentBlocked)},
+		},
+		// Closed objects: agent-done as provenance, removals only.
+		{
+			name:    "closed keeps agent-done as provenance",
+			state:   StateClosed,
+			present: NewSet(LabelAgentDone),
+			want:    Target{Keep: NewSet(LabelAgentDone)},
+		},
+		{
+			name:    "closed never mints agent-done",
+			state:   StateClosed,
+			present: NewSet(),
+			want:    Target{Keep: NewSet(), Add: NewSet(), Remove: NewSet()},
+		},
+		{
+			name:    "closed evicts the actives and the flag the drift carried (#664)",
+			state:   StateClosed,
+			present: NewSet(LabelNeedsHuman, LabelAgentDone),
+			want:    Target{Keep: NewSet(LabelAgentDone), Remove: NewSet(LabelNeedsHuman)},
+		},
+		{
+			name:    "closed evicts the live claim with its flag",
+			state:   StateClosed,
+			present: NewSet(LabelAgentWorking, LabelNeedsHuman),
+			want:    Target{Remove: NewSet(LabelAgentWorking, LabelNeedsHuman)},
+		},
+		{
+			name:    "closed skips the evidence ladder",
+			state:   StateClosed,
+			present: NewSet(LabelAgentReady, LabelAgentBlocked),
+			ev:      Evidence{OpenBlocker: true},
+			want:    Target{Remove: NewSet(LabelAgentReady, LabelAgentBlocked)},
+		},
+		{
+			name:    "closed evicts an undecided triage flag",
+			state:   StateClosed,
+			present: NewSet(LabelNeedsTriage),
+			want:    Target{Remove: NewSet(LabelNeedsTriage)},
+		},
+		// Unknown or empty state values run the open rules (the script's
+		// state-blind fallback).
+		{
+			name:    "unknown state runs the open rules",
+			state:   State("merged"),
+			present: NewSet(LabelAgentReady),
+			want:    Target{Keep: NewSet(LabelAgentReady)},
+		},
+		{
+			name:    "empty state runs the open rules",
+			state:   "",
+			present: NewSet(LabelAgentBlocked),
+			ev:      Evidence{OpenBlocker: true},
+			want:    Target{Keep: NewSet(LabelAgentBlocked)},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := Resolve(tt.state, tt.present, tt.ev)
+			if !sameTarget(got, tt.want) {
+				t.Errorf("Resolve(%q, %v, %+v) = %s, want %s",
+					tt.state, tt.present.Names(), tt.ev, targetNames(got), targetNames(tt.want))
+			}
+		})
+	}
+}
+
+// TestExhaustiveCombos drives Resolve over every subset of the six labels
+// crossed with the object states and both evidence values: the precedence
+// ladder is a total order, so every multi-active combination must resolve
+// deterministically under the machine's invariants.
+func TestExhaustiveCombos(t *testing.T) {
+	wireLabels := []string{
+		"needs-triage", "agent-ready", "agent-working",
+		"agent-blocked", "agent-done", "needs-human",
+	}
+	for mask := 0; mask < 1<<len(StateLabels); mask++ {
+		present := NewSet()
+		for i, l := range StateLabels {
+			if mask&(1<<i) != 0 {
+				present.add(l)
+			}
+		}
+		t.Run(fmt.Sprintf("present=%v", present.Names()), func(t *testing.T) {
+			for _, state := range []State{StateOpen, StateClosed, "merged", ""} {
+				for _, ev := range []Evidence{{OpenBlocker: false}, {OpenBlocker: true}} {
+					got := Resolve(state, present, ev)
+					if again := Resolve(state, present, ev); !sameTarget(got, again) {
+						t.Errorf("state=%q ev=%+v: not deterministic: %s vs %s",
+							state, ev, targetNames(got), targetNames(again))
+					}
+					checkTargetInvariants(t, state, present, ev, got, wireLabels)
+
+					// Non-state labels never enter the machine.
+					noisy := make(Set, len(present)+2)
+					for l := range present {
+						noisy.add(l)
+					}
+					noisy.add("bug")
+					noisy.add("priority:high")
+					if withJunk := Resolve(state, noisy, ev); !sameTarget(withJunk, got) {
+						t.Errorf("state=%q ev=%+v: junk labels changed the verdict: %s vs %s",
+							state, ev, targetNames(withJunk), targetNames(got))
+					}
+
+					// The empty state set is a no-op.
+					if mask == 0 && !sameTarget(got, Target{Keep: NewSet(), Add: NewSet(), Remove: NewSet()}) {
+						t.Errorf("state=%q ev=%+v: empty set must be a no-op, got %s",
+							state, ev, targetNames(got))
+					}
+				}
+			}
+		})
+	}
+}
+
+func checkTargetInvariants(t *testing.T, state State, present Set, ev Evidence, got Target, wireLabels []string) {
+	t.Helper()
+	ctx := fmt.Sprintf("state=%q ev=%+v present=%v", state, ev, present.Names())
+	// Keep∪Add∪Remove partition the observed set: Keep and Remove track
+	// exactly what was observed, Add exactly what was not.
+	for _, wire := range wireLabels {
+		l := Label(wire)
+		hits := 0
+		for _, has := range []bool{got.Keep.Has(l), got.Add.Has(l), got.Remove.Has(l)} {
+			if has {
+				hits++
+			}
+		}
+		if hits > 1 {
+			t.Errorf("%s: %s named in more than one field of %s", ctx, wire, targetNames(got))
+		}
+		observed := present.Has(l)
+		if !observed && (got.Keep.Has(l) || got.Remove.Has(l)) {
+			t.Errorf("%s: %s not observed but named in %s", ctx, wire, targetNames(got))
+		}
+		if observed && hits == 0 {
+			t.Errorf("%s: observed %s dropped from %s", ctx, wire, targetNames(got))
+		}
+	}
+	// The survivor set (Keep∪Add) is empty, a singleton, or the one
+	// sanctioned needs-human+agent-working pairing.
+	var survivor []Label
+	for _, l := range StateLabels {
+		if got.Keep.Has(l) || got.Add.Has(l) {
+			survivor = append(survivor, l)
+		}
+	}
+	switch {
+	case state == StateClosed:
+		if len(survivor) > 1 {
+			t.Errorf("%s: closed survivor must be empty or {agent-done}, got %v", ctx, survivor)
+		}
+		for _, l := range survivor {
+			if l != LabelAgentDone {
+				t.Errorf("%s: closed survivor may only be agent-done, got %v", ctx, survivor)
+			}
+		}
+		if len(got.Add) > 0 {
+			t.Errorf("%s: closed never mints a label, got add=%v", ctx, got.Add.Names())
+		}
+	case len(survivor) > 1:
+		if len(survivor) != 2 || !sameSet(NewSet(survivor...), NewSet(LabelNeedsHuman, LabelAgentWorking)) {
+			t.Errorf("%s: open survivor must be a singleton or the sanctioned pair, got %v", ctx, survivor)
+		}
+	}
+	// The machine only ever mints needs-triage or agent-ready.
+	for l := range got.Add {
+		if l != LabelNeedsTriage && l != LabelAgentReady {
+			t.Errorf("%s: machine must not mint %s, got add=%v", ctx, l, got.Add.Names())
+		}
+	}
+}
+
+// TestApply pins the machine's pure statement of the script's removal
+// semantics: blind removals, absent labels are no-ops, non-state labels
+// untouched.
+func TestApply(t *testing.T) {
+	tests := []struct {
+		name   string
+		all    Set
+		target Target
+		want   Set
+	}{
+		{
+			name:   "removing an absent label is a silent no-op, not an error",
+			all:    setOf("bug"),
+			target: Target{Remove: NewSet(LabelAgentReady)},
+			want:   setOf("bug"),
+		},
+		{
+			name:   "removing a present label drops it",
+			all:    setOf("bug", "agent-ready", "needs-triage"),
+			target: Target{Remove: NewSet(LabelNeedsTriage)},
+			want:   setOf("bug", "agent-ready"),
+		},
+		{
+			name:   "adding an absent label sets it",
+			all:    setOf("agent-ready"),
+			target: Target{Add: NewSet(LabelNeedsTriage)},
+			want:   setOf("agent-ready", "needs-triage"),
+		},
+		{
+			name:   "adding a present label is idempotent",
+			all:    setOf("needs-triage"),
+			target: Target{Add: NewSet(LabelNeedsTriage)},
+			want:   setOf("needs-triage"),
+		},
+		{
+			name:   "keeping a present label leaves it in place",
+			all:    setOf("agent-working", "needs-human"),
+			target: Target{Keep: NewSet(LabelAgentWorking, LabelNeedsHuman)},
+			want:   setOf("agent-working", "needs-human"),
+		},
+		{
+			name:   "non-state labels pass through untouched",
+			all:    setOf("bug", "priority:high", "needs-triage"),
+			target: Target{Remove: NewSet(LabelNeedsTriage), Add: NewSet(LabelAgentReady)},
+			want:   setOf("bug", "priority:high", "agent-ready"),
+		},
+		{
+			name:   "zero target is a copy",
+			all:    setOf("bug", "agent-ready"),
+			target: Target{},
+			want:   setOf("bug", "agent-ready"),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := Apply(tt.all, tt.target)
+			if !sameSet(got, tt.want) {
+				t.Errorf("Apply(%v, %+v) = %v, want %v",
+					tt.all.Names(), tt.target, got.Names(), tt.want.Names())
+			}
+		})
+	}
+}
+
+// TestResolveThenApply composes the machine end to end on one drifted
+// object, the way a reconciler would.
+func TestResolveThenApply(t *testing.T) {
+	all := setOf("bug", "agent-ready", "agent-blocked")
+	target := Resolve(StateOpen, SetOf(all.Names()), Evidence{})
+	got := Apply(all, target)
+	want := setOf("bug", "agent-ready")
+	if !sameSet(got, want) {
+		t.Errorf("Resolve{%s} applied to %v = %v, want %v",
+			targetNames(target), all.Names(), got.Names(), want.Names())
+	}
+}
+
+func TestSetOf(t *testing.T) {
+	tests := []struct {
+		name  string
+		names []string
+		want  Set
+	}{
+		{name: "filters non-state labels out", names: []string{"bug", "agent-ready", "priority:high", "needs-triage"}, want: NewSet(LabelAgentReady, LabelNeedsTriage)},
+		{name: "empty list gives an empty set", names: []string{}, want: NewSet()},
+		{name: "nil list gives an empty set", names: nil, want: NewSet()},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := SetOf(tt.names)
+			if !sameSet(got, tt.want) {
+				t.Errorf("SetOf(%q) = %v, want %v", tt.names, got.Names(), tt.want.Names())
+			}
+		})
+	}
+}
+
+// TestWireNames pins the exact spellings the machine shares with GitHub's
+// REST labels and the seeded script's STATE_LABELS list.
+func TestWireNames(t *testing.T) {
+	want := []string{
+		"needs-triage", "agent-ready", "agent-working",
+		"agent-blocked", "agent-done", "needs-human",
+	}
+	var got []string
+	for _, l := range StateLabels {
+		got = append(got, string(l))
+	}
+	sort.Strings(got)
+	sort.Strings(want)
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("StateLabels = %v, want %v", got, want)
+	}
+	if StateOpen != State("open") || StateClosed != State("closed") {
+		t.Errorf("state constants drifted: %q %q", StateOpen, StateClosed)
+	}
+}
+
+// TestResolveDoesNotMutateInput guards the machine's purity: Resolve
+// never touches the set it is given.
+func TestResolveDoesNotMutateInput(t *testing.T) {
+	inputs := []struct {
+		name    string
+		present Set
+	}{
+		{
+			name:    "ladder survivor",
+			present: NewSet(LabelAgentWorking, LabelNeedsHuman),
+		},
+		{
+			name:    "evidence hold",
+			present: NewSet(LabelAgentBlocked, LabelNeedsTriage, LabelNeedsHuman),
+		},
+	}
+	for _, tt := range inputs {
+		t.Run(tt.name, func(t *testing.T) {
+			before := tt.present.Names()
+			Resolve(StateOpen, tt.present, Evidence{OpenBlocker: true})
+			if after := tt.present.Names(); !reflect.DeepEqual(before, after) {
+				t.Errorf("Resolve mutated its input: %v -> %v", before, after)
+			}
+		})
+	}
+}
+
+// TestApplyDoesNotMutateInput guards Apply's copy semantics: the input
+// set and the target keep their exact contents, and mutating the result
+// never leaks into the input.
+func TestApplyDoesNotMutateInput(t *testing.T) {
+	all := setOf("bug", "agent-ready", "agent-blocked")
+	target := Target{
+		Remove: NewSet(LabelAgentBlocked),
+		Add:    NewSet(LabelNeedsTriage),
+	}
+	allBefore := all.Names()
+	targetBefore := targetNames(target)
+	got := Apply(all, target)
+	if after := all.Names(); !reflect.DeepEqual(allBefore, after) {
+		t.Errorf("Apply mutated its input set: %v -> %v", allBefore, after)
+	}
+	if after := targetNames(target); !reflect.DeepEqual(targetBefore, after) {
+		t.Errorf("Apply mutated its target: %s -> %s", targetBefore, after)
+	}
+	got.add(LabelNeedsHuman) // results are copies, never the input
+	if after := all.Names(); !reflect.DeepEqual(allBefore, after) {
+		t.Errorf("Apply returned an aliased set: result mutation changed %v -> %v", allBefore, after)
+	}
+}
