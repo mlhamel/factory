@@ -98,6 +98,13 @@ func Run(e *Env) (string, error) {
 	}
 	say(ensurePrHandoffLabels(e, repo))
 	if e.Verbose {
+		say("queue: run pass: housekeeping — reconcile the queue state labels on the repo's issues and pull requests\n")
+	}
+	// #907: the label reconcile runs every pass — the drain lock keeps
+	// the respond watcher out of the label write path, and a quiet pass
+	// (every state-labelled object already valid) writes nothing.
+	say(reconcileLabelState(e, repo))
+	if e.Verbose {
 		say("queue: run pass: housekeeping — gc the conflicts ledger\n")
 	}
 	say(gcConflictsClaims(e, repo))

@@ -1,0 +1,240 @@
+package queue
+
+import (
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/mlhamel/factory/internal/labelstate"
+)
+
+// #907 label reconcile: the drain pass's housekeeping arm that applies
+// the #902 label-state machine (internal/labelstate) to every issue and
+// pull request in the repo carrying at least one of the six queue state
+// labels, repairing invalid combinations through the App credentials.
+// Closed objects keep agent-done alone among the state labels — the
+// machine never mints done, so stripping actives is the only closed
+// lane — and an open object carrying agent-done returns to
+// needs-triage. A valid object is read and left alone: the Resolve
+// verdict is computed first, and only an actual combo change reaches
+// the label API, so already-valid labels cost the pass nothing but the
+// listing.
+
+const (
+	reconIssueLimit = 1000
+	reconPRLimit    = 200
+)
+
+// reconObject is one row of a state-all listing: the ghIssue shape plus
+// the state the machine resolves on (ghIssue predates the machine, and
+// the open-only listings never needed it). Issues and pull requests
+// share the number space, so the merged walk sorts the two listings
+// together without collisions.
+type reconObject struct {
+	Number int       `json:"number"`
+	State  string    `json:"state"`
+	Title  string    `json:"title"`
+	Labels []ghLabel `json:"labels"`
+	Body   string    `json:"body"`
+}
+
+// reconcileLabelState walks the repo's state-all listings, hands every
+// state-labelled object to the machine and applies the verdict. Errors
+// are handled inline — a failed repair skips its object and continues,
+// a rate-limited call stops the pass cleanly (resumed on the next
+// drain) — because the reconcile pass must never fail the drain pass
+// it runs inside.
+func reconcileLabelState(e *Env, repo string) string {
+	issues, err := reconList(e, "issue", repo, reconIssueLimit)
+	if err != nil {
+		return reconListingNote("issues", err)
+	}
+	prs, err := reconList(e, "pr", repo, reconPRLimit)
+	if err != nil {
+		return reconListingNote("pull requests", err)
+	}
+	rows := make([]reconObject, 0, len(issues)+len(prs))
+	rows = append(rows, issues...)
+	rows = append(rows, prs...)
+	sort.Slice(rows, func(i, j int) bool { return rows[i].Number < rows[j].Number })
+	var b strings.Builder
+	scanned, repaired := 0, 0
+	for _, row := range rows {
+		present := labelstate.SetOf(reconNames(row.Labels))
+		if len(present) == 0 {
+			continue
+		}
+		scanned++
+		r, stop := reconRepair(e, repo, row, present, &b)
+		if r {
+			repaired++
+		}
+		if stop {
+			break
+		}
+	}
+	if repaired == 0 {
+		// A clean pass is silent — the housekeeping convention: the
+		// summary line rides only with repairs or with the notes above.
+		return b.String()
+	}
+	b.WriteString(fmt.Sprintf("queue: label reconcile: %s: scanned %d, repaired %d\n", repo, scanned, repaired))
+	return b.String()
+}
+
+// reconList reads one state-all listing wholesale and parses it; the
+// local filter (≥1 state label) happens in the walk, not in a search
+// query — the six labels must be found wherever they are.
+func reconList(e *Env, kind, repo string, limit int) ([]reconObject, error) {
+	out, err := ghFatal(e, kind, "list", "--repo", repo, "--state", "all",
+		"--limit", strconv.Itoa(limit), "--json", "number,state,title,labels,body")
+	if err != nil {
+		return nil, err
+	}
+	var rows []reconObject
+	if err := json.Unmarshal([]byte(out), &rows); err != nil {
+		return nil, fmt.Errorf("could not parse the %s listing: %w", kind, err)
+	}
+	return rows, nil
+}
+
+func reconListingNote(kind string, err error) string {
+	if reconRateLimited(err) {
+		return fmt.Sprintf("queue: label reconcile: WARNING %s listing rate limited — stopping the pass, resuming on the next one\n", kind)
+	}
+	return fmt.Sprintf("queue: label reconcile: WARNING could not list %s — the pass is skipped this pass (%v)\n", kind, err)
+}
+
+// reconRepair drives one state-labelled object through the machine and
+// reports whether a label change was applied, plus whether the pass
+// must stop before further objects (the rate-limit lane). The evidence
+// is computed only for an open agent-blocked row — the only rule whose
+// verdict consults it — from the body's `blocked by #N` citations, one
+// batched GraphQL read.
+func reconRepair(e *Env, repo string, row reconObject, listed labelstate.Set, b *strings.Builder) (repaired, stop bool) {
+	state := reconState(row.State)
+	ev := labelstate.Evidence{}
+	if state == labelstate.StateOpen && listed.Has(labelstate.LabelAgentBlocked) {
+		open, err := reconOpenBlocker(e, repo, ParseBlockedBy(row.Body))
+		if err != nil {
+			b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING blocker lookup failed — labels untouched, the pass continues (%v)\n", repo, row.Number, err))
+			return false, false
+		}
+		ev.OpenBlocker = open
+	}
+	target := labelstate.Resolve(state, listed, ev)
+	if len(target.Add) == 0 && len(target.Remove) == 0 {
+		return false, false
+	}
+	// The verdict demands a change, but the listing can lag the live
+	// labels (a concurrent pass may have moved them): resolve once more
+	// against a fresh read, the same truth source RelabelIssue itself
+	// consults before writing. The state is not re-read — its drift
+	// window is the listing round trip, and a label verdict computed
+	// one state late is corrected on the next pass.
+	present, ok := issueLabels(e, repo, strconv.Itoa(row.Number))
+	if !ok {
+		b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING labels are unreadable — the pass continues\n", repo, row.Number))
+		return false, false
+	}
+	presentSet := labelstate.SetOf(labelNames(present))
+	target = labelstate.Resolve(state, presentSet, ev)
+	if len(target.Add) == 0 && len(target.Remove) == 0 {
+		return false, false
+	}
+	// The repair record covers the full label set — non-state labels
+	// pass the machine untouched, and the log says so.
+	before := make([]string, 0, len(present))
+	for name := range present {
+		before = append(before, name)
+	}
+	sort.Strings(before)
+	after := make([]string, 0, len(present)+1)
+	for name := range present {
+		if !target.Remove.Has(labelstate.Label(name)) {
+			after = append(after, name)
+		}
+	}
+	after = append(after, target.Add.Names()...)
+	sort.Strings(after)
+	add := ""
+	if adds := target.Add.Names(); len(adds) > 0 {
+		add = adds[0] // Resolve adds at most one state label
+	}
+	err := RelabelIssue(e, repo, strconv.Itoa(row.Number), add, target.Remove.Names()...)
+	if err != nil && reconRateLimited(err) {
+		b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING relabel rate limited — stopping the pass, resuming on the next one\n", repo, row.Number))
+		return false, true
+	}
+	if err != nil {
+		b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING relabel failed — the pass continues (%v)\n", repo, row.Number, err))
+		return false, false
+	}
+	b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: %s -> %s (%s)\n",
+		repo, row.Number, strings.Join(before, ", "), strings.Join(after, ", "), string(state)))
+	return true, false
+}
+
+// reconOpenBlocker computes the machine's blocked evidence: a cited
+// blocker that is open keeps the hold, and so does one whose state
+// could not be resolved at all — the missing answer reads as the same
+// fail-closed "" blockerIssueStates returns, and open is the safe side
+// of an unfinished blocker.
+func reconOpenBlocker(e *Env, repo string, cites []int) (bool, error) {
+	if len(cites) == 0 {
+		return false, nil
+	}
+	states, err := blockerIssueStates(e, repo, cites)
+	if err != nil {
+		return false, err
+	}
+	for _, n := range cites {
+		if !blockerIssueResolved(states[n]) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// reconState folds gh's state spelling onto the machine's two States;
+// real gh exports OPEN/CLOSED and reports a MERGED pull request as
+// landed code, closed. Anything unresolvable runs the open rules —
+// Resolve's documented fallback.
+func reconState(raw string) labelstate.State {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case "CLOSED", "MERGED":
+		return labelstate.StateClosed
+	default:
+		return labelstate.StateOpen
+	}
+}
+
+// reconRateLimited reports whether a failed gh call hit the rate
+// limits — gh's own message spelling (missing permissions answer the
+// same 403 code but phrase themselves differently). A rate-limited
+// pass stops cleanly: retrying the listing or the relabel inside the
+// same pass would only deepen the throttle.
+func reconRateLimited(err error) bool {
+	if err == nil {
+		return false
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "rate limit")
+}
+
+func reconNames(labels []ghLabel) []string {
+	names := make([]string, 0, len(labels))
+	for _, l := range labels {
+		names = append(names, l.Name)
+	}
+	return names
+}
+
+func labelNames(present map[string]bool) []string {
+	names := make([]string, 0, len(present))
+	for name := range present {
+		names = append(names, name)
+	}
+	return names
+}
