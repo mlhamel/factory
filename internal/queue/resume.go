@@ -144,6 +144,12 @@ func Resume(e *Env, args []string) (string, error) {
 	if err := RelabelIssue(e, repo, n, e.Labels.Ready, e.Labels.NeedsHuman); err != nil {
 		return "", err
 	}
+	// #919: the explicit re-arm clears the unproductive tally — the
+	// next pass claims the issue with a fresh count. The drop shares
+	// the state file's unlocked read-modify-write (see
+	// readUnproductive in unproductive.go): a tally interleaved with a
+	// live drain pass can be lost — accepted at one-pass scale for V1.
+	unproductiveDrop(e, n)
 	b.WriteString(fmt.Sprintf("queue: issue #%s: relabeled %s → %s\n", n, e.Labels.NeedsHuman, e.Labels.Ready))
 
 	newBody := body

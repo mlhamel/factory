@@ -478,11 +478,12 @@ func claimDrainTasks(e *Env, repo string, say func(string)) ([]*drainTask, error
 //   - (nil, true, nil) — this slot yields its round while the pool
 //     keeps pickup going: the issue was claim-phase blocked for a
 //     human (empty body, dirty worktree or worktree-setup failure —
-//     the say + blockIssue already ran), or its worktree could not be
+//     the say + blockIssue already ran), its worktree could not be
 //     rescued before the claim (nothing was claimed; the issue stays
-//     agent-ready).
-//   - (nil, true, err) — that claim-phase blockIssue write itself
-//     failed.
+//     agent-ready), or the unproductive gate parked it for a human
+//     (the guarded diagnosis comment + relabel already ran, #919).
+//   - (nil, true, err) — that claim-phase blockIssue write or the
+//     unproductive park write itself failed.
 func claimNextTask(e *Env, repo string, say func(string), slot *os.File, idx int) (task *drainTask, blocked bool, err error) {
 	n, err := firstReadyIssue(e, repo, say)
 	if err != nil {
@@ -507,6 +508,19 @@ func claimNextTask(e *Env, repo string, say func(string), slot *os.File, idx int
 		if err := blockIssue(e, repo, n, "the issue body is empty — fill in the template, then label it "+e.Labels.Ready+" again.", ""); err != nil {
 			return nil, true, err
 		}
+		return nil, true, nil
+	}
+	// #919: before any slot prep, the unproductive gate decides
+	// whether this claim round proceeds at all. A tallied issue
+	// parks here — one guarded diagnosis comment, then the relabel
+	// to needs-human — and an already-parked issue found agent-ready
+	// again reads as the human's re-arm: the tally drops and the
+	// claim runs fresh.
+	parked, gerr := unproductiveGate(e, repo, n, body, say)
+	if gerr != nil {
+		return nil, true, gerr
+	}
+	if parked {
 		return nil, true, nil
 	}
 	dir := e.slotWorktreePath(idx)
@@ -981,11 +995,20 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 		// not a lifetime tally (#760).
 		stallAttemptsDrop(e, t.n)
 	}
+	if first != "" {
+		// #919: a pass that leaves an open PR is production — the
+		// unproductive tally resets whatever else went sideways,
+		// including a session that crashed after opening its PR.
+		unproductiveDrop(e, t.n)
+	}
 
 	stateNote := claimStateNote(t)
 	var note string
+	var salvage salvageInfo
 	if rc != 0 || first == "" {
-		note = joinNotes(stateNote, salvageSlot(e, repo, t.n, t.dir, t.stamp, t.logFile, say))
+		found, info := salvageSlot(e, repo, t.n, t.dir, t.stamp, t.logFile, say)
+		note = joinNotes(stateNote, found)
+		salvage = info
 	}
 	if err := removeWorktreeForTask(e, t.dir); err != nil {
 		say(fmt.Sprintf("queue: worktrees: WARNING could not remove %s (%s) — the next pass will prune it\n", t.dir, err))
@@ -1029,6 +1052,50 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 		say(fmt.Sprintf("queue: issue #%s failed: %s\n", t.n, reason))
 		if tail := query("tail", "-n", "20", t.logFile); tail != "" {
 			say(colorizeLogText(tail, e.HUD) + "\n")
+		}
+		// #919: an exit or a timeout with no open PR is an
+		// unproductive pass. The tally decides between one more
+		// requeue and parking the issue on the next claim attempt;
+		// a failed tally write falls through to the plain block —
+		// an untrackable pass must not requeue forever. A session
+		// that crashed but did open a PR is production, not
+		// unproductive: the drop above already removed the tally and
+		// the advance below is skipped, so nothing is recorded and
+		// the plain block keeps its legacy shape.
+		verdict := fmt.Sprintf("exit %d", rc)
+		if rc == 124 {
+			verdict = "timeout"
+		}
+		count, ok := 0, false
+		if first == "" {
+			count, ok = unproductiveAdvance(e, t.n, unproductivePass{
+				Stamp:    t.stamp,
+				Verdict:  verdict,
+				LogFile:  t.logFile,
+				Worktree: t.dir,
+				Branch:   salvage.Branch,
+				Artifact: salvage.Artifact,
+				Files:    salvage.Files,
+			})
+		}
+		if ok {
+			if count < unproductiveMaxAttempts {
+				say(fmt.Sprintf("queue: issue #%s: unproductive pass %d of %d — requeued for a fresh session\n", t.n, count, unproductiveMaxAttempts))
+				freezeClaimProgress(e, repo, claimFile(t.logFile), "requeued — "+reason)
+				if err := requeueIssue(e, repo, t.n, reason+fmt.Sprintf(" (unproductive pass %d of %d)", count, unproductiveMaxAttempts), note); err != nil {
+					return false, err
+				}
+				return true, nil
+			}
+			say(fmt.Sprintf("queue: issue #%s: unproductive pass %d of %d — requeued; the next claim attempt parks it for a human\n", t.n, count, unproductiveMaxAttempts))
+			freezeClaimProgress(e, repo, claimFile(t.logFile), "requeued — "+reason)
+			if err := requeueIssue(e, repo, t.n, reason+" (the next claim attempt parks it)", note); err != nil {
+				return false, err
+			}
+			return true, nil
+		}
+		if first == "" && unproductiveEnabled(e) {
+			say(fmt.Sprintf("queue: issue #%s: WARNING could not record the unproductive pass — fail-closed to needs-human\n", t.n))
 		}
 		freezeClaimProgress(e, repo, claimFile(t.logFile), "blocked — "+reason)
 		if err := blockIssue(e, repo, t.n, reason, note); err != nil {
@@ -1586,20 +1653,31 @@ func uploadSessionLog(e *Env, repo, n, logFile, stamp string) string {
 
 const salvageMaxPatch = 4 << 20
 
-func salvageSlot(e *Env, repo, n, dir, stamp, logFile string, say func(string)) string {
+// salvageInfo is what a salvage sweep rescued from a failed session's
+// slot — the pushed WIP branch, the artifact fallback, and a taste of
+// the dirty paths it covered. The #919 unproductive diagnosis cites it
+// per pass; an empty salvage note always rides with zero info.
+type salvageInfo struct {
+	Branch   string
+	Artifact string
+	Files    []string
+}
+
+func salvageSlot(e *Env, repo, n, dir, stamp, logFile string, say func(string)) (string, salvageInfo) {
 	status, _ := runOut("git", "-C", dir, "status", "--porcelain")
 	if strings.TrimSpace(status) == "" {
-		return ""
+		return "", salvageInfo{}
 	}
+	dirty := unproductiveDirtyNames(status)
 	say(fmt.Sprintf("queue: issue #%s: uncommitted work found in %s — salvaging before the worktree is removed\n", n, dir))
 	if _, err := runOut("git", "-C", dir, "add", "-A"); err != nil {
 		say(fmt.Sprintf("queue: issue #%s: WARNING could not salvage uncommitted work — git add failed (%s) — the drain continues\n", n, stderrOf(err)))
-		return ""
+		return "", salvageInfo{}
 	}
 	patch, err := runOut("git", "-C", dir, "diff", "--cached", "--binary", "--full-index")
 	if err != nil {
 		say(fmt.Sprintf("queue: issue #%s: WARNING could not salvage uncommitted work — git diff failed (%s) — the drain continues\n", n, stderrOf(err)))
-		return ""
+		return "", salvageInfo{}
 	}
 	// Preferred salvage (#760): commit the staged tree and push it
 	// as its own session branch — git survives binaries and any
@@ -1608,29 +1686,31 @@ func salvageSlot(e *Env, repo, n, dir, stamp, logFile string, say func(string)) 
 	// possible (no push creds, an egress-blocked slot); it is read
 	// before the commit so a failed push still has real content.
 	if branch := salvageWipPush(e, repo, n, dir, stamp, say); branch != "" {
-		return fmt.Sprintf("uncommitted work was salvaged as the pushed branch '%s' — restore it with: git fetch origin && git checkout %s", branch, branch)
+		return fmt.Sprintf("uncommitted work was salvaged as the pushed branch '%s' — restore it with: git fetch origin && git checkout %s", branch, branch),
+			salvageInfo{Branch: branch, Files: dirty}
 	}
 	body := fmt.Sprintf("WIP snapshot %s — uncommitted work the queue drainer salvaged from the slot for issue #%s before the worktree was removed.\n\nRestore with: gh issue artifact download %s <artifact-number> -O wip.patch && git apply --binary wip.patch\n\n", stamp, n, n)
 	if len(body)+len(patch) > salvageMaxPatch {
 		say(fmt.Sprintf("queue: issue #%s: WARNING could not salvage uncommitted work — the snapshot is %d bytes, over the %d-byte limit — the worktree will be removed as-is\n", n, len(body)+len(patch), salvageMaxPatch))
-		return ""
+		return "", salvageInfo{}
 	}
 	wipFile := logFile + ".wip.md"
 	if err := os.WriteFile(wipFile, []byte(body+patch), 0o644); err != nil {
 		say(fmt.Sprintf("queue: issue #%s: WARNING could not salvage uncommitted work (%s) — the drain continues\n", n, err))
-		return ""
+		return "", salvageInfo{}
 	}
 	out, err := ghAppCombined(e, "issue", "artifact", "create", n, "--repo", repo,
 		"--body-file", wipFile, "--name", "WIP snapshot "+stamp)
 	if err != nil {
 		say(fmt.Sprintf("queue: issue #%s: WARNING could not attach the WIP snapshot as an issue artifact (%s) — the drain continues\n", n, out))
-		return ""
+		return "", salvageInfo{}
 	}
 	say(fmt.Sprintf("queue: issue #%s: WIP snapshot attached as artifact 'WIP snapshot %s'\n", n, stamp))
+	recovered := salvageInfo{Artifact: "WIP snapshot " + stamp, Files: dirty}
 	if num := artifactNumber(out); num != "" {
-		return fmt.Sprintf("uncommitted work was salvaged as issue artifact 'WIP snapshot %s' — restore it with: `gh issue artifact download %s %s -O wip.patch && git apply --binary wip.patch`", stamp, n, num)
+		return fmt.Sprintf("uncommitted work was salvaged as issue artifact 'WIP snapshot %s' — restore it with: `gh issue artifact download %s %s -O wip.patch && git apply --binary wip.patch`", stamp, n, num), recovered
 	}
-	return fmt.Sprintf("uncommitted work was salvaged as issue artifact 'WIP snapshot %s' — restore it with: `gh issue artifact download %s -O .` then `git apply --binary <wip.patch>`", stamp, n)
+	return fmt.Sprintf("uncommitted work was salvaged as issue artifact 'WIP snapshot %s' — restore it with: `gh issue artifact download %s -O .` then `git apply --binary <wip.patch>`", stamp, n), recovered
 }
 
 func artifactNumber(out string) string {
@@ -1717,9 +1797,22 @@ const blockCommentPrefix = "Queue drainer: blocked — "
 // kept re-picking, 22 identical comments in 45 minutes), and the dirty
 // note carries a stamp-varying snapshot path, so the match is on the
 // first line only — "queue drainer: blocked — " + reason — never the
-// full body. The thread read fails open: an unreadable thread re-comments
-// rather than silently dropping the reason.
+// full body. The thread read fails open (commentPosted's contract): an
+// unreadable thread re-comments rather than silently dropping the
+// reason.
 func blockCommentPosted(e *Env, repo, n, reason string) bool {
+	return commentPosted(e, repo, n, blockCommentPrefix+reason)
+}
+
+// commentPosted is the first-line comment matcher every drainer flow
+// that owns exactly one comment per episode shares. The #919 park
+// diagnosis keys its first line on the pass count and the latest
+// session stamp, and its own flow retries the relabel after a failed
+// comment post — the matcher is what keeps those retries at one
+// comment, never a re-post. The thread read fails open: an unreadable
+// thread returns false and the caller re-comments rather than silently
+// dropping the reason.
+func commentPosted(e *Env, repo, n, want string) bool {
 	out, err := GhApp(e, "issue", "view", n, "--repo", repo,
 		"--json", "comments", "--jq", "[.comments[].body]")
 	if err != nil {
@@ -1729,7 +1822,6 @@ func blockCommentPosted(e *Env, repo, n, reason string) bool {
 	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &bodies); err != nil {
 		return false
 	}
-	want := blockCommentPrefix + reason
 	for _, body := range bodies {
 		if line, _, _ := strings.Cut(body, "\n"); strings.TrimSpace(line) == want {
 			return true
