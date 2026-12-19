@@ -362,6 +362,16 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 		return "", "", err
 	}
 
+	// #933: the opencode config-home stage materializes the embedded
+	// payload into the host's config dir — fresh write, symlink
+	// migration, user-directory backup — whether a checkout exists or
+	// not. Its lines print after the provider one and its single row
+	// slots in after provider's, in every branch.
+	ocConfigLines, ocConfigStep, err := opencodeConfigStage(opts.Check)
+	if err != nil {
+		return "", "", err
+	}
+
 	// #803: the WSL2 environment checks run inside setup's pass so a
 	// WSL2 host surfaces its gaps here instead of at the first broken
 	// drain. Gated on the host: a native Linux/macOS pass prints none
@@ -389,6 +399,10 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 	}
 	fmt.Fprintln(out, configLine)
 	fmt.Fprintln(out, providerLine)
+	// #933: the config-home report follows the provider one.
+	for _, line := range ocConfigLines {
+		fmt.Fprintln(out, line)
+	}
 	fmt.Fprintln(out, appStageLine)
 	if opts.Check {
 		unitsLine, unitsStep := checkUnits(e)
@@ -397,7 +411,7 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 		out.WriteString(sandboxReport)
 		out.WriteString(wsl2Report)
 		return finishSetupReport(out, append(setupStepList(appStep, keyStep, labelStep, agentsStep,
-			templateStep, labelStateStep, configStep, providerStep, appStageStep, unitsStep, sandboxStep,
+			templateStep, labelStateStep, configStep, providerStep, ocConfigStep, appStageStep, unitsStep, sandboxStep,
 			migrationSteps),
 			wsl2Steps...), "")
 	}
@@ -407,7 +421,7 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 		out.WriteString(sandboxReport)
 		out.WriteString(wsl2Report)
 		return finishSetupReport(out, append(setupStepList(appStep, keyStep, labelStep, agentsStep,
-			templateStep, labelStateStep, configStep, providerStep, appStageStep,
+			templateStep, labelStateStep, configStep, providerStep, ocConfigStep, appStageStep,
 			setupStep{"units", setupSkipped, ""}, sandboxStep, migrationSteps),
 			wsl2Steps...),
 			"add the drainer later with: factory install\n")
@@ -426,7 +440,7 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 	out.WriteString(sandboxReport)
 	out.WriteString(wsl2Report)
 	return finishSetupReport(out, append(setupStepList(appStep, keyStep, labelStep, agentsStep,
-		templateStep, labelStateStep, configStep, providerStep, appStageStep, unitsStep, sandboxStep,
+		templateStep, labelStateStep, configStep, providerStep, ocConfigStep, appStageStep, unitsStep, sandboxStep,
 		migrationSteps),
 		wsl2Steps...),
 		installHint)
@@ -437,13 +451,14 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 // agents, template, label-state (#908: the drainer-side reconciler
 // surface, no per-repo rows), the #909 migration rows (only when the
 // checkout carries once-seeded label-state files), config, provider,
-// the #880 github-app stage, units and sandbox. The #803 WSL2
+// the #933 opencode config-home stage, the #880 github-app stage, units
+// and sandbox. The #803 WSL2
 // environment rows (wsl2, paths, clock) print when the host is WSL2;
 // the caller appends them after sandbox so the list keeps tracking the
 // detail lines' print order.
-func setupStepList(app, key, labels, agents, template, labelState, config, provider, githubApp, units, sandbox setupStep, migration []setupStep) []setupStep {
+func setupStepList(app, key, labels, agents, template, labelState, config, provider, opencode, githubApp, units, sandbox setupStep, migration []setupStep) []setupStep {
 	list := []setupStep{app, key, labels, agents, template, labelState}
-	return append(append(list, migration...), config, provider, githubApp, units, sandbox)
+	return append(append(list, migration...), config, provider, opencode, githubApp, units, sandbox)
 }
 
 // sandboxSetupPreflight runs the #646 sandbox preflight inside setup's

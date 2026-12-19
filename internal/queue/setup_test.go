@@ -73,6 +73,12 @@ func setupEnv(t *testing.T, repo string) (*Env, string, string, string, string) 
 	// home or, with an empty ambient HOME, the package dir (#746
 	// review: the untracked internal/queue/.local leak).
 	t.Setenv("HOME", t.TempDir())
+	// #933: the opencode config-home stage acts on $XDG_CONFIG_HOME/opencode
+	// when the override is set (env.go's xdg closure). Scrub it exactly like
+	// the runner env intends (#248) or the stage acts on the invoking
+	// shell's live config home instead of the fixture — under the temp
+	// fixture home every Setup test resolves HOME/.config/opencode.
+	t.Setenv("XDG_CONFIG_HOME", "")
 	bin := stubPath(t)
 	stubBin(t, bin, "gh", setupGhStubBody)
 	stubBin(t, bin, "opencode", "exit 0")
@@ -1153,9 +1159,13 @@ func TestSetupCheckFreshRepoZeroWritesReportsAbsent(t *testing.T) {
 		"  template: absent — run: factory setup",
 		"  label-state: ✓",
 		"  config: absent — run: factory setup",
+		// #933: the opencode payload stage joins the report; with the
+		// fixture XDG scrubbed the config home reads HOME/.config/opencode.
+		"  opencode-config: absent — run: factory setup",
+		"opencode-config: ~/.config/opencode is missing — factory setup would write the 19 payload paths",
 		"  units: absent — run: factory install",
 		"  sandbox: skipped",
-		"queue: setup action required (5)",
+		"queue: setup action required (6)",
 	} {
 		if !strings.Contains(out, frag) {
 			t.Fatalf("report missing %q:\n%s", frag, out)
