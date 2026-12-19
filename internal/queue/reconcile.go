@@ -256,19 +256,34 @@ type reconSubIssue struct {
 // listing respondFlip flips the body checkboxes with — and reports every
 // direct child. Body text never counts: `blocked by #N`-style mentions
 // are not links, and the sub_issues listing is the sole truth source for
-// the #922 parent evidence.
+// the #922 parent evidence. The listing pages at a hundred children, so
+// the reads walk page numbers until a short page closes the walk — a
+// single hundred-row page is a mid-listing page, not the end.
 func reconSubIssues(e *Env, repo string, number int) ([]reconSubIssue, error) {
-	out, err := GhApp(e, "api", fmt.Sprintf("repos/%s/issues/%d/sub_issues?per_page=100", repo, number))
-	if err != nil {
-		return nil, err
-	}
 	var subs []reconSubIssue
-	if out := strings.TrimSpace(out); out != "" {
-		if err := json.Unmarshal([]byte(out), &subs); err != nil {
-			return nil, fmt.Errorf("could not parse the sub-issue listing: %w", err)
+	for page := 1; ; page++ {
+		out, err := GhApp(e, "api", fmt.Sprintf("repos/%s/issues/%d/sub_issues?per_page=100&page=%d", repo, number, page))
+		if err != nil {
+			return nil, err
+		}
+		var rows []reconSubIssue
+		if out := strings.TrimSpace(out); out != "" {
+			if err := json.Unmarshal([]byte(out), &rows); err != nil {
+				return nil, fmt.Errorf("could not parse the sub-issue listing: %w", err)
+			}
+		}
+		subs = append(subs, rows...)
+		if len(rows) < 100 {
+			break
 		}
 	}
 	return subs, nil
+}
+
+// reconComment is one row of an issue-comment listing; only the body
+// matters — the sentinel scan runs on bodies alone.
+type reconComment struct {
+	Body string `json:"body"`
 }
 
 // reconCompletedComment posts the one explanatory comment of a
@@ -283,24 +298,32 @@ func reconCompletedComment(e *Env, repo string, number int, closed []int, b *str
 	if len(closed) == 0 {
 		return
 	}
-	out, err := ghFatal(e, "api", fmt.Sprintf("repos/%s/issues/%d/comments", repo, number), "--jq", ".")
-	if err != nil {
-		b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING completion-comment check failed — the comment is skipped this pass (%v)\n", repo, number, err))
-		return
-	}
-	var comments []struct {
-		Body string `json:"body"`
-	}
-	if out := strings.TrimSpace(out); out != "" {
-		if err := json.Unmarshal([]byte(out), &comments); err != nil {
-			b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING completion comment list is unreadable — the comment is skipped this pass (%v)\n", repo, number, err))
+	// The listing pages at a hundred comments, oldest first — a parent
+	// past its first episode keeps the ledger of its own completion
+	// comment, and a read that stops at page 1 cannot see it, so every
+	// pass re-posts. The check walks until the matching sentinel shows
+	// up or a short page closes the walk.
+	sentinel := fmt.Sprintf("<!-- queue-drainer:subissues-done %s -->", reconSubIssueKey(closed))
+	for page := 1; ; page++ {
+		out, err := ghFatal(e, "api", fmt.Sprintf("repos/%s/issues/%d/comments?per_page=100&page=%d", repo, number, page), "--jq", ".")
+		if err != nil {
+			b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING completion-comment check failed — the comment is skipped this pass (%v)\n", repo, number, err))
 			return
 		}
-	}
-	sentinel := fmt.Sprintf("<!-- queue-drainer:subissues-done %s -->", reconSubIssueKey(closed))
-	for _, c := range comments {
-		if strings.Contains(c.Body, sentinel) {
-			return
+		var comments []reconComment
+		if out := strings.TrimSpace(out); out != "" {
+			if err := json.Unmarshal([]byte(out), &comments); err != nil {
+				b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING completion comment list is unreadable — the comment is skipped this pass (%v)\n", repo, number, err))
+				return
+			}
+		}
+		for _, c := range comments {
+			if strings.Contains(c.Body, sentinel) {
+				return
+			}
+		}
+		if len(comments) < 100 {
+			break
 		}
 	}
 	names := make([]string, 0, len(closed))

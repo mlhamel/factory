@@ -629,8 +629,31 @@ if [ "$1" = "api" ]; then
       printf '%s\n' "${GH_STUB_CHECK_RUNS:-}"
       exit 0
       ;;
-    */pulls/*/reviews | */pulls/*/comments | */issues/*/comments)
-      n="$(printf '%s\n' "$2" | sed -E 's#.*/pulls/([0-9]+)/reviews#reviews-\1#; s#.*/pulls/([0-9]+)/comments#prcomments-\1#; s#.*/issues/([0-9]+)/comments#issuecomments-\1#')"
+    */pulls/*/reviews | */pulls/*/comments | */issues/*/comments | */issues/*/comments?*)
+      # Pagination rides the query: page 1 keeps the base fixture the
+      # single-page readers seeded; a later page serves
+      # <name>-page<N> when one is seeded and [] when not — the
+      # multi-page read's stop lane. The last alternative's ? is a
+      # glob one-any-char (dash reads \? as the same thing, not a
+      # literal ?): it bites only when a query rides the URL; the
+      # bare listing stays on the arm above.
+      n="$(printf '%s\n' "$2" | sed -E 's#.*/pulls/([0-9]+)/reviews#reviews-\1#; s#.*/pulls/([0-9]+)/comments#prcomments-\1#; s#.*/issues/([0-9]+)/comments.*#issuecomments-\1#')"
+      # The page rides the query, extracted in sed: dash's parser
+      # chokes on an unmatched & inside a case pattern, so the [?&]
+      # guard lives only in this sed program (per_page=100 alone
+      # stays unmatched — the guard wants ? or & right before
+      # page=) and an empty result means page 1.
+      page="$(printf '%s\n' "$2" | sed -En 's#.*[?&]page=([0-9]+).*#\1#p')"
+      case "$page" in '') page=1 ;; esac
+      f="${GH_STUB_DATA:?}/${n}"
+      if [ "$page" -gt 1 ]; then
+        if [ -f "${GH_STUB_DATA:?}/${n}-page$page" ]; then
+          f="${GH_STUB_DATA:?}/${n}-page$page"
+        else
+          printf '[]\n'
+          exit 0
+        fi
+      fi
       prog=""
       prev=""
       for a in "$@"; do
@@ -639,7 +662,7 @@ if [ "$1" = "api" ]; then
         esac
         prev="$a"
       done
-      jq -r "${prog}" "${GH_STUB_DATA:?}/${n}" 2>/dev/null || true
+      jq -r "${prog}" "$f" 2>/dev/null || true
       exit 0
       ;;
   esac
@@ -672,8 +695,18 @@ if [ "$1" = "api" ]; then
         printf 'gh: API rate limit exceeded for installation\n' >&2
         exit "$GH_STUB_SUBISSUES_RC"
       fi
-      if [ -f "${GH_STUB_DATA:?}/subissues-$n" ]; then
-        cat "${GH_STUB_DATA:?}/subissues-$n"
+      # Pagination rides the query: page 1 keeps the base fixture, a
+      # later page serves subissues-<n>-page<N> when one is seeded
+      # and [] when not — the multi-page read's stop lane.
+      page="$(printf '%s\n' "$2" | sed -En 's#.*[?&]page=([0-9]+).*#\1#p')"
+      case "$page" in '') page=1 ;; esac
+      if [ "$page" -gt 1 ]; then
+        f="${GH_STUB_DATA:?}/subissues-$n-page$page"
+      else
+        f="${GH_STUB_DATA:?}/subissues-$n"
+      fi
+      if [ -f "$f" ]; then
+        cat "$f"
       else
         printf '[]\n'
       fi
