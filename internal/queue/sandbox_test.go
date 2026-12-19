@@ -124,7 +124,10 @@ func sandboxStageScript(t *testing.T, e *Env, pin string) string {
 	if err := os.WriteFile(script, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	versions := `OPENCODE_VERSION="${OPENCODE_VERSION:-` + pin + `}"` + "\n"
+	versions := `OPENCODE_VERSION="${OPENCODE_VERSION:-` + pin + `}"
+RUNSC_VERSION="${RUNSC_VERSION:-20261207.3}"
+RUNSC_SHA512="${RUNSC_SHA512:-6cad8708a0adcbf4e197749c8e32247f0ece8f9c9871182a96a09f32688aded71b5511fae22e7091d99153d478de6037518b4fffac47f4bd28fa35388914f6b9}"
+`
 	if err := os.WriteFile(filepath.Join(e.RepoDir, "versions.env"), []byte(versions), 0o644); err != nil {
 		t.Fatal(err)
 	}
