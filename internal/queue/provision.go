@@ -33,9 +33,9 @@ import (
 // here — the sync test fails the next `go test ./internal/queue` until
 // both move.
 const (
-	pinsOpencodeVersion   = "2.6.4"
-	pinsOpencodeSha256X64 = "df2551f1e95cb7f2a2582643303693faf09d0cda16689d5f9f7b1ff380bdd170"
-	pinsOpencodeSha256Arm = "14416c34a8b777a9f4f1631eb17b6c4d075c0c7b9a715d45eb7782217437af19"
+	pinsOpencodeVersion   = "2.6.5"
+	pinsOpencodeSha256X64 = "cf5c94301005eb2691aa526a1fb5f2295ad87cea960b8c10af1efa3e0857c668"
+	pinsOpencodeSha256Arm = "4e0eff937a94ea45a354ad91b8de361893e339b6dd8ee75551f2f4ced71bcb00"
 	pinsGhVersion         = "2.108.0"
 	pinsGhSha256Amd64     = "09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e"
 	pinsGhSha256Arm64     = "46bb1b078dc84ce817b6a14dc1eeb3e1d7c7e6c16f61a84b73ed8a2f4466df02"
