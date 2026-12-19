@@ -170,7 +170,7 @@ The units are systemd **user** units. Without an open session they do not run
 sudo loginctl enable-linger $USER
 ```
 
-Without it, the 5-minute timer and the responder stop the moment you close
+Without it, the 1-minute timer and the responder stop the moment you close
 your SSH session. This is the number-one trap of this installation.
 
 ## 9. Bring-up and verification
@@ -183,7 +183,7 @@ factory status           # timer active, next pass shown
 Then the end-to-end test:
 
 1. Label a trivial issue `agent-ready` in the target repo.
-2. Wait for the tick (≤ 5 minutes) or run `factory run`.
+2. Wait for the tick (≤ 1 minute) or run `factory run`.
 3. Confirm the session runs under gVisor and the egress fence holds (a request
    outside the allow-list, e.g. `example.com`, must be refused).
 4. Confirm the PR opens with `Closes #N`.
@@ -210,6 +210,6 @@ If both pass, the installation is done for good.
   sessions get killed.
 - **WSL2 instead of a VM**: systemd is supported inside WSL2 and Docker Engine
   can run there, but the distro stops when nothing holds it awake, while the
-  5-minute timer and the responder need an always-on host. Keeping it alive is
+  1-minute timer and the responder need an always-on host. Keeping it alive is
   exactly the kind of magic this setup avoids; the Hyper-V VM is the
   predictable route.

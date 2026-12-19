@@ -97,9 +97,9 @@ with `factory review N` (see `docs/queue-drainer.md`,
 "Review loop"); an opt-in signal responder
 (`factory respond install`, ~60s loop on the PC) reuses the
 same check and watermarks to pick review input up in about a minute
-instead of five, and reacts to merge conflicts and failing CI checks
-on the open queue PRs the same way (see `docs/queue-drainer.md`,
-"Signal responder");
+— the drain pass's default interval — and reacts to merge conflicts
+and failing CI checks on the open queue PRs the same way
+(see `docs/queue-drainer.md`, "Signal responder");
 install it with `factory install`, observe it with
 `factory status / list / logs / show` (see
 `docs/queue-drainer.md`); hand a human-blocked

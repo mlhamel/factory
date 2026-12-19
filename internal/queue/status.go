@@ -567,19 +567,28 @@ func maxParallelSource(e *Env) string {
 	return "default"
 }
 
+// cadencePhrase formats the cadence half of the running and install
+// lines — plural minutes, singular at the 1-minute default.
+func cadencePhrase(n int) string {
+	if n == 1 {
+		return "a pass every 1 minute"
+	}
+	return fmt.Sprintf("a pass every %d minutes", n)
+}
+
 // runningCadenceLine phrases the cadence half of the running line from
 // the installed timer's OnCalendar (#679): `*:0/N` reads back as "a
 // pass every N minutes", so an install at an interval other than the
 // default reports what the unit actually fires. Anything this read
 // cannot reduce — unit absent, no OnCalendar, a form outside *:0/N —
-// falls back to the built-in 5-minute constant.
+// falls back to the built-in 1-minute constant.
 var onCalendarIntervalRe = regexp.MustCompile(`\*:0/(\d+)`)
 
 func runningCadenceLine(e *Env) string {
 	unit := filepath.Join(e.UnitDir, instanceTimerName(e))
 	if m := onCalendarIntervalRe.FindStringSubmatch(onCalendarIn(unit)); m != nil {
 		if n, err := strconv.Atoi(m[1]); err == nil {
-			return fmt.Sprintf("queue: running (a pass every %d minutes)", n)
+			return "queue: running (" + cadencePhrase(n) + ")"
 		}
 	}
 	return runningLine

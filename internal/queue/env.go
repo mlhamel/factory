@@ -26,7 +26,7 @@ const (
 const (
 	notInstalledLine = "queue: not installed — re-run: factory install"
 	notRunningLine   = "queue: not running — re-run: factory install"
-	runningLine      = "queue: running (a pass every 5 minutes)"
+	runningLine      = "queue: running (a pass every 1 minute)"
 
 	legacyRunningLine    = "queue: running (legacy single-repo layout) — re-run: factory install to migrate to per-repo units"
 	legacyNotRunningLine = "queue: not running (legacy single-repo layout) — re-run: factory install to migrate to per-repo units"

@@ -196,7 +196,7 @@ func TestStatusFull(t *testing.T) {
 		respondLineWant +
 		"queue: 3 ready, 1 working, 2 blocked\n" +
 		"queue: #77 — 60% (3/5 criteria)\n" +
-		"queue: running (a pass every 5 minutes)\n"
+		"queue: running (a pass every 1 minute)\n"
 	if out != want {
 		t.Fatalf("output mismatch:\nwant: %q\ngot:  %q", want, out)
 	}
@@ -284,7 +284,7 @@ const statusGraphqlWant = "queue: timer active, last run success\n" +
 	"queue: #77 — 60% (3/5 criteria)\n" +
 	"queue: PR #7 — 3 new human comments, handled at the next pass · 75% (3/4 criteria)\n" +
 	"queue: PR #8 — caught up · 75% (3/4 criteria)\n" +
-	"queue: running (a pass every 5 minutes)\n"
+	"queue: running (a pass every 1 minute)\n"
 
 // stampedEnvFixture writes the instance env file with a stamp of
 // fakeBin's current stat — the act of writeEnvFile frozen at a point,
@@ -569,7 +569,7 @@ func TestStatusCustomLabels(t *testing.T) {
 		workersLineWant +
 		respondLineWant +
 		"queue: 5 ready, 2 working, 1 blocked\n" +
-		"queue: running (a pass every 5 minutes)\n"
+		"queue: running (a pass every 1 minute)\n"
 	if out != want {
 		t.Fatalf("output mismatch:\nwant: %q\ngot:  %q", want, out)
 	}
@@ -607,12 +607,13 @@ func writeNextPassTimer(t *testing.T, e *Env, calendar string) {
 // installed timer's OnCalendar reads back as the running line, so an
 // install at interval 15 reports 15 — while anything unreadable (unit
 // missing, calendar absent or outside the *:0/N form) falls back to
-// the built-in 5-minute constant the legacy goldens expect.
+// the built-in 1-minute constant.
 func TestRunningCadenceLine(t *testing.T) {
 	for _, c := range []struct{ calendar, want string }{
 		{"*:0/15", "queue: running (a pass every 15 minutes)"},
 		{"*:0/20", "queue: running (a pass every 20 minutes)"},
-		{"*:0/5", runningLine},
+		{"*:0/5", "queue: running (a pass every 5 minutes)"},
+		{"*:0/1", runningLine},
 		{"banana split", runningLine},
 	} {
 		t.Run(c.calendar, func(t *testing.T) {
@@ -1624,7 +1625,7 @@ func TestStatusConflictClaims(t *testing.T) {
 		"queue: conflicts — PR #13 head beef456 · clean (2 settles recorded — relaunchable below the 3-attempt cap)\n" +
 		"queue: conflicts — PR #14 head daad111 · failed (hard failure on attempt 2 of 3 — flagged needs-human)\n" +
 		"queue: conflicts — PR #15 head eedd222 · needs-human (3/3 settle attempts exhausted — a human needs to rebase with master)\n" +
-		"queue: running (a pass every 5 minutes)\n"
+		"queue: running (a pass every 1 minute)\n"
 	if out != want {
 		t.Fatalf("output mismatch:\nwant:\n%s\ngot:\n%s", want, out)
 	}
@@ -1652,7 +1653,7 @@ func TestStatusConflictRunningSessions(t *testing.T) {
 		"queue: conflicts — PR #99 head cafe777 · running (attempt 1/3) — session \"mlhamel--factory #99: rebase conflict pass\"\n" +
 		"queue: conflicts — PR #97 · running (no watermark claim) — session \"mlhamel--factory #97: rebase conflict pass\"\n" +
 		"queue: conflicts — PR #99 · running (no watermark claim) — session \"mlhamel--factory #99: newer head pass\"\n" +
-		"queue: running (a pass every 5 minutes)\n"
+		"queue: running (a pass every 1 minute)\n"
 	if out != want {
 		t.Fatalf("output mismatch:\nwant:\n%s\ngot:\n%s", want, out)
 	}

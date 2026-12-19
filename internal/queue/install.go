@@ -289,8 +289,7 @@ func Install(e *Env) (string, string, error) {
 		}
 		// Only the timer template carries @INTERVAL_MIN@ (#679); the
 		// other four render unchanged. Unset, the effective cadence is
-		// the built-in 5: the rendered bytes match the pre-#679 units
-		// exactly, the timer comment line included.
+		// the built-in 1.
 		data = bytes.ReplaceAll(data, []byte("@INTERVAL_MIN@"), []byte(strconv.Itoa(e.timerIntervalMinutes())))
 		if err := renderUnit(data, root, self, e.Root, filepath.Join(e.UnitDir, unit.installed)); err != nil {
 			return "", "", err
@@ -326,11 +325,11 @@ func Install(e *Env) (string, string, error) {
 			legacyStateRoot(), e.Root)
 	}
 	out += fmt.Sprintf(
-		"queue: installed — the timer dispatches a pass every %d minutes, each pass its own systemd-run unit\n"+
+		"queue: installed — the timer dispatches %s, each pass its own systemd-run unit\n"+
 			"queue: repo %s, checkout %s, instance %s\n"+
 			"queue: watch it: journalctl --user -u '%s' -f\n"+
 			"queue: run one pass now: factory run\n"+
-			"queue: weekly rollup: %s appends the spend report to %s\n", e.timerIntervalMinutes(), repo, root, e.Slug, passUnitPrefix(e.Slug)+"*.service", instanceRollupTimerName(e), filepath.Join(e.Root, "rollup.log"))
+			"queue: weekly rollup: %s appends the spend report to %s\n", cadencePhrase(e.timerIntervalMinutes()), repo, root, e.Slug, passUnitPrefix(e.Slug)+"*.service", instanceRollupTimerName(e), filepath.Join(e.Root, "rollup.log"))
 	if wasActive {
 		out += alignRespondUnit(e, respond)
 	}

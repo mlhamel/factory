@@ -473,7 +473,7 @@ runs on more than this repo.
 ## Stage 2: the drainer
 
 Built (PR `feat/queue drainer-2026-11-30`): a systemd timer on the PC
-dispatches `factory run` every 5 minutes — the cadence is the
+dispatches `factory run` every minute — the cadence is the
 `timer_interval` knob in `factory.toml`, read at install time (re-run
 `factory install` to apply). Each pass claims the
 oldest `agent-ready` issues into free slots (up to

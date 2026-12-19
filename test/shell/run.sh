@@ -927,7 +927,7 @@ GO_EOF
 # target, and @INTERVAL_MIN@ by the instance's drain-pass cadence —
 # the drain timer template carries it three times (a comment, its
 # OnBootSec and its OnCalendar lines); the second argument sets it,
-# defaulting to the built-in 5 that an install without the cadence
+# defaulting to the built-in 1 that an install without the cadence
 # knobs resolves to — and the instance env file carries the
 # QUEUE_REPO_DIR knob that the root came from. The slug is
 # arbitrary — sync and status derive it from the staged unit's own
@@ -937,7 +937,7 @@ QUEUE_SLUG="mlhamel--factory"
 
 install_queue_units() {
   local self="${1:-${HOME}/.local/bin/factory}"
-  local interval="${2:-5}"
+  local interval="${2:-1}"
   local dir="${CASE_HOME}/.config/systemd/user"
   mkdir -p "${dir}"
   sed -e "s|@FACTORY_ROOT@|${ROOT//&/\\&}|g" -e "s|@SELF_BIN@|${self//&/\\&}|g" "${ROOT}/internal/queue/templates/opencode-queue@.service" > "${dir}/opencode-queue@${QUEUE_SLUG}.service"

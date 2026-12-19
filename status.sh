@@ -340,7 +340,7 @@ check_queue() {
     result="$(systemctl --user show "opencode-queue@${slug}.service" -p Result --value 2>/dev/null || true)"
     result="${result:-never ran}"
     if [ "${timer_state}" = "active" ]; then
-      row ok "queue" "opencode-queue@${slug}.timer active (a pass every 5 min) · last run ${result}"
+      row ok "queue" "opencode-queue@${slug}.timer active (a pass every 1 min) · last run ${result}"
     else
       row warn "queue" "opencode-queue@${slug}.timer ${timer_state} · last run ${result} — re-run: factory install"
     fi

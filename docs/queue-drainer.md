@@ -197,8 +197,8 @@ never re-migrates between repos);
 locks and worktrees are never moved (a live session may still be
 running in a legacy worktree).
 
-The timer dispatches a pass every 5 minutes by default
-(`OnCalendar=*:0/5`); the cadence is the `timer_interval` knob in
+The timer dispatches a pass every minute by default
+(`OnCalendar=*:0/1`); the cadence is the `timer_interval` knob in
 `factory.toml`, read at install time — re-run `factory install`
 to apply. There is also one catch-up pass when the timer is enabled
 (`Persistent=true`). Each
@@ -913,15 +913,15 @@ on #366.
 
 ## Signal responder
 
-The drain timer fires on its configured cadence — every five minutes
-by default — so a fresh review comment can sit unanswered for up to
-a full interval. The signal responder is an
+The drain timer fires on its configured cadence — every minute by
+default — so a fresh review comment can sit unanswered for up to a
+full interval. The signal responder is an
 opt-in systemd service that reacts in roughly a minute: a
 `factory respond` loop that checks the open queue PRs for three
 signals and launches the matching session the moment one lands:
 
 - **reviews** — new human review input; the same review session the
-  five-minute pass launches (watermark, human filter, prompt);
+  drain pass launches (watermark, human filter, prompt);
 - **conflicts** — the PR's merge state reads DIRTY/BEHIND (UNKNOWN is
   observed, not launched — see below): merge master into the PR head,
   resolve, push, one PR comment (`queue: conflict: …`);
@@ -937,7 +937,7 @@ advance); the other finds nothing to do. Concretely:
 - a tick holds the per-repo drain lock only long enough to claim the
   signal (sync and watermark/state-file advance included), then
   releases it and runs the session lock-free — a session in flight
-  never blocks the five-minute passes;
+  never blocks the 1-minute drain passes;
 - while a drain pass or a session holds the lock, the tick is a no-op
   and the signals it saw are picked up on the next tick or the next
   pass — there are never two concurrent sessions for one signal;

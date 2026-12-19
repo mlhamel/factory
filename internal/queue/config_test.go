@@ -764,7 +764,7 @@ func TestQueueConfigEgressListSources(t *testing.T) {
 
 // TestQueueConfigTimerIntervalRow pins the effective-cadence row
 // (#679): the knob shows the minutes the timer will actually render —
-// 5 when nothing sets it, the file or env value when one does — with
+// 1 when nothing sets it, the file or env value when one does — with
 // the same source suffix the other knobs carry.
 func TestQueueConfigTimerIntervalRow(t *testing.T) {
 	for _, c := range []struct {
@@ -774,10 +774,10 @@ func TestQueueConfigTimerIntervalRow(t *testing.T) {
 		wantRow   string
 		wantField string
 	}{
-		{"nothing set shows the built-in 5", "", "", "timer_interval 5 default", ""},
+		{"nothing set shows the built-in 1", "", "", "timer_interval 1 default", ""},
 		{"file value folds in", "timer_interval = 15\n", "", "timer_interval 15 file", "15"},
 		{"env rides over file", "timer_interval = 20\n", "30", "timer_interval 30 env", "30"},
-		{"garbage env falls back", "", "banana", "timer_interval 5 env", ""},
+		{"garbage env falls back", "", "banana", "timer_interval 1 env", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dir := pinKnobEnv(t)

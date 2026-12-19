@@ -252,7 +252,7 @@ fix_web() {
 # units goes through here.
 # https://github.com/mlhamel/factory/issues/350
 render_queue_unit() {
-  local template="$1" root="$2" self="$3" state="${4:-}" interval="${5:-5}"
+  local template="$1" root="$2" self="$3" state="${4:-}" interval="${5:-1}"
   sed -e "s|@FACTORY_ROOT@|${root//&/\\&}|g" -e "s|@SELF_BIN@|${self//&/\\&}|g" -e "s|@STATE_ROOT@|${state//&/\\&}|g" -e "s|@INTERVAL_MIN@|${interval//&/\\&}|g" "${template}"
 }
 
@@ -280,10 +280,10 @@ queue_self_bin() {
 # render_queue_unit; `self` is the binary the installed unit itself
 # runs, the optional `state` is the @STATE_ROOT@ value, empty for the
 # no-op drain and respond templates, the optional `interval` the
-# @INTERVAL_MIN@ value, the built-in 5 when omitted). Prints 1 when
+# @INTERVAL_MIN@ value, the built-in 1 when omitted). Prints 1 when
 # it changed the file, 0 when the file already matched.
 refresh_drain_unit() {
-  local template="$1" installed="$2" root="$3" self="$4" state="${5:-}" interval="${6:-5}"
+  local template="$1" installed="$2" root="$3" self="$4" state="${5:-}" interval="${6:-1}"
   if diff -q <(render_queue_unit "${template}" "${root}" "${self}" "${state}" "${interval}") "${installed}" >/dev/null 2>&1; then
     printf '0\n'
     return 0
@@ -341,7 +341,7 @@ queue_interval_minutes() {
   fi
   case "${raw}" in
     ''|*[!0-9]*)
-      raw="5"
+      raw="1"
       ;;
     *)
       # Force base 10 so an 08-style leading zero is minutes, not octal.
@@ -352,7 +352,7 @@ queue_interval_minutes() {
     printf '%s\n' "${raw}"
     return 0
   fi
-  printf '5\n'
+  printf '1\n'
 }
 
 check_queue() {
@@ -372,7 +372,7 @@ check_queue() {
   # the QUEUE_REPO_DIR knob in its env file), @SELF_BIN@ → the binary
   # the installed unit itself runs (its own ExecStart=),
   # @INTERVAL_MIN@ → its drain-pass cadence (the env file's
-  # QUEUE_TIMER_INTERVAL, else its repo's factory.toml, else 5).
+  # QUEUE_TIMER_INTERVAL, else its repo's factory.toml, else 1).
   local unit="" slug="" root="" self="" kind="" interval="" found=0
   for unit in "${HOME}"/.config/systemd/user/opencode-queue@*.timer; do
     [ -f "${unit}" ] || continue

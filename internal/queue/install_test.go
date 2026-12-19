@@ -132,7 +132,7 @@ func TestInstallRendersUnitsGoldenVsSed(t *testing.T) {
 		t.Fatalf("state root: want %q, got %q", wantRoot, e.Root)
 	}
 	want := fmt.Sprintf(
-		"queue: installed — the timer dispatches a pass every 5 minutes, each pass its own systemd-run unit\n"+
+		"queue: installed — the timer dispatches a pass every 1 minute, each pass its own systemd-run unit\n"+
 			"queue: repo mlhamel/factory, checkout %s, instance %s\n"+
 			"queue: watch it: journalctl --user -u '%s' -f\n"+
 			"queue: run one pass now: factory run\n"+
@@ -211,7 +211,7 @@ func TestInstallRerendersStaleRespondUnitAndAligns(t *testing.T) {
 	align := "queue respond: aligning " + instanceRespondServiceName(e) +
 		" — the queue is idle, restarting the service on the new binary (issue #511)\n"
 	want := fmt.Sprintf(
-		"queue: installed — the timer dispatches a pass every 5 minutes, each pass its own systemd-run unit\n"+
+		"queue: installed — the timer dispatches a pass every 1 minute, each pass its own systemd-run unit\n"+
 			"queue: repo mlhamel/factory, checkout %s, instance %s\n"+
 			"queue: watch it: journalctl --user -u '%s' -f\n"+
 			"queue: run one pass now: factory run\n"+
@@ -336,7 +336,7 @@ func TestInstallRespondSkipsRestartWhileSessionInFlight(t *testing.T) {
 // cadence (#679): timer_interval = 15 folds into the env through
 // loadRepoConfig and renders the timer at *:0/15 — with the install
 // phrase and the sed golden tracking the same 15 — while the default
-// env keeps shipping the byte-identical 5-minute unit.
+// env keeps shipping the built-in 1-minute unit.
 func TestInstallRendersConfiguredInterval(t *testing.T) {
 	bin := stubPath(t)
 	stubGh(t, bin)

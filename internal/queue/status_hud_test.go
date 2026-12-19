@@ -108,7 +108,7 @@ func TestStatusHUDColored(t *testing.T) {
 		p.Accent + "1" + p.Reset + " working, " +
 		p.Cuivre + "2" + p.Reset + " blocked\n" +
 		p.Fer + "queue: #77 — 60% (3/5 criteria)" + p.Reset + "\n" +
-		"queue: running (a pass every 5 minutes)\n"
+		"queue: running (a pass every 1 minute)\n"
 	if out != want {
 		t.Fatalf("output mismatch:\nwant: %q\ngot:  %q", want, out)
 	}

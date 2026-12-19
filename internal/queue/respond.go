@@ -28,7 +28,7 @@ import (
 // tick holds the drain lock only long enough to claim the signal
 // (watermark advance included) and runs the session lock-free,
 // mirroring Run — so
-// the 5-minute drain passes are never blocked by a session in flight,
+// the 1-minute drain passes are never blocked by a session in flight,
 // and a drain in flight makes the tick a no-op (the signals retry next
 // tick).
 func Respond(e *Env, args []string) (string, error) {
@@ -91,7 +91,7 @@ func Respond(e *Env, args []string) (string, error) {
 // the checkout and claims the first actionable signal in tick order —
 // conflicts, ci, reviews — advancing its watermark, then releases the
 // lock and runs the session, exactly how Run composes its review pass,
-// so a session in flight never blocks the 5-minute drain passes.
+// so a session in flight never blocks the 1-minute drain passes.
 func respondTick(e *Env, sp *spinner.Spinner, repo string, signals []string, secs int) (string, error) {
 	var b strings.Builder
 	say := func(s string) {
