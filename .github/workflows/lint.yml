@@ -52,7 +52,15 @@ jobs:
       - run: opencode/bin/lint-renames .
       - run: opencode/bin/lint-stubs .
       - run: opencode/bin/lint-blockquotes .
-      - run: go test ./...
+      - run: |
+          set +e
+          go test -v ./... 2>&1 | tee /tmp/gotest.log
+          code=${PIPESTATUS[0]}
+          set -e
+          grep -A3 -E '^--- FAIL' /tmp/gotest.log | head -80 | while IFS= read -r line; do
+            if [ -n "$line" ] && [ "$line" != "--" ]; then echo "::error ::$line"; fi
+          done
+          exit $code
 
   # Race-detector gate (issue #490): the full `go test -race ./...` as its
   # own job, so a red race fails the go-race check by name while the plain
