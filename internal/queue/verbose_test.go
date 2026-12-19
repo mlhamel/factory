@@ -237,7 +237,13 @@ func TestListTraceStableStdout(t *testing.T) {
 	}
 }
 
+// Hermetic PATH: the test asserts List fails on unsatisfied prereqs, so
+// on a host where both CLIs resolve (a CI runner keeps opencode plus a
+// fresh gh on PATH — sometimes via ~/.local/bin leaking in from other
+// tests) List succeeds and the assertion inverts. Pin PATH to an empty
+// temp dir, same idiom as TestReadyArgErrorsBeforePrereqs.
 func TestListTracePrereqFailureStillSummarizes(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
 	trace := &bytes.Buffer{}
 	e := &Env{
 		Repo:   "mlhamel/factory",
