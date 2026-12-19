@@ -169,7 +169,7 @@ func TestSetupFreshInstallFull(t *testing.T) {
 		// reconciler surface, not seeded files.
 		"label-state: reconciled by the drainer pass on mlhamel/second-velocity — no per-repo files required",
 		"config: scaffolded factory.toml — every key commented out; uncomment to set",
-		"queue: installed — the timer dispatches a pass every 5 minutes, each pass its own systemd-run unit",
+		"queue: installed — the timer dispatches a pass every 1 minute, each pass its own systemd-run unit",
 		// #746: the consolidated report block closes the pass — one row
 		// per step and no manual actions left on a fresh install.
 		"queue: setup report",

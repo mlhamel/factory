@@ -11,7 +11,7 @@ permissions live in `opencode/opencode.json`; the three policy layers
 
 The factory sets up a machine with the opencode agent toolkit and runs
 the agent task queue — the press that turns filed, `agent-ready` issues
-into reviewed pull requests, one drain pass every five minutes.
+into reviewed pull requests, one drain pass every minute.
 
 ## Go toolchain
 

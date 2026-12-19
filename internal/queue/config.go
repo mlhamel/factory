@@ -37,7 +37,7 @@ var configKnobs = []struct {
 
 // timerIntervalDefault is the drain-pass cadence the timer ships with
 // when nothing overrides it — the cadence every doc and golden expects.
-const timerIntervalDefault = 5
+const timerIntervalDefault = 1
 
 // validTimerInterval reports whether n minutes is a legal drain-pass
 // cadence: a whole number from 1 to 30 that divides 60 evenly. The
@@ -442,7 +442,7 @@ const repoConfigScaffold = `# factory.toml — per-repo queue drainer config (v1
 # divides 60 evenly (1, 2, 3, 4, 5, 6, 10, 12, 15, 20 or 30). Applied
 # only by the factory install command — changing it means
 # re-running the install so the timer unit is re-rendered.
-# timer_interval = 5
+# timer_interval = 1
 `
 
 // seedRepoConfig scaffolds the per-repo factory.toml at the checkout

@@ -82,9 +82,10 @@ func rebaseOpenPrs(e *Env, repo string) string {
 			// #469: the issue stays agent-done so the next pass claims
 			// the conflicted PR and hands it to the conflict session —
 			// only exhausted conflict attempts park an issue on a human.
-			// The sweep runs every five minutes, so the second sighting
-			// of the same conflict (the PR notice is still the newest PR
-			// comment) says nothing new and stays silent.
+			// The sweep repeats each drain pass (1 minute by default),
+			// so the second sighting of the same conflict (the PR
+			// notice is still the newest PR comment) says nothing new
+			// and stays silent.
 			prNotice := fmt.Sprintf("The drainer's rebase onto the latest %s hit conflicts in: %s. The conflict session will resolve them and push this branch.", e.EffectiveDefaultBranch(), conflicts)
 			if last := strings.TrimSpace(GhQuery(e, "pr", "view", num, "--repo", repo, "--json", "comments", "--jq", `.comments[-1].body // ""`)); last == prNotice {
 				b.WriteString(fmt.Sprintf("queue: pr rebase: conflicts rebasing PR #%s (%s) — the PR already carries the conflict notice — skipping the repeat\n", num, branch))

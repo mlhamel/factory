@@ -182,7 +182,7 @@ case_sync_queue_timer_interval_default_heals() {
   # all three of its template sites — systemd keeps such a unit
   # refused (Timer unit lacks value setting), so the drainer never
   # fires. With neither env nor file knob set the heal must resolve
-  # to the built-in 5.
+  # to the built-in 1.
   local timer="${CASE_HOME}/.config/systemd/user/opencode-queue@${QUEUE_SLUG}.timer"
   cp "${ROOT}/internal/queue/templates/opencode-queue@.timer" "${timer}"
   export STUB_DOCKER_PS_A="openhands-canvas"
@@ -190,8 +190,8 @@ case_sync_queue_timer_interval_default_heals() {
   local rc=$?
   check_rc 0 "${rc}" "sync heals the raw-cadence timer"
   check_contains "${CASE_HOME}/out.log" "[queue] drift: opencode-queue@${QUEUE_SLUG}.timer differs from the repo template" "the raw-cadence timer is reported in fix mode"
-  check_contains "${timer}" "OnCalendar=*:0/5" "the default cadence lands in OnCalendar"
-  check_contains "${timer}" "OnBootSec=5min" "the default cadence lands in OnBootSec"
+  check_contains "${timer}" "OnCalendar=*:0/1" "the default cadence lands in OnCalendar"
+  check_contains "${timer}" "OnBootSec=1min" "the default cadence lands in OnBootSec"
   check_not_contains "${timer}" "@INTERVAL_MIN@" "no raw cadence placeholder survives the heal"
   bash "${ROOT}/sync.sh" --check > "${CASE_HOME}/out2.log" 2>&1
   local rc2=$?
@@ -238,7 +238,7 @@ case_sync_queue_timer_interval_env_aligned() {
   # `factory install`: the timer is staged with 15 the way the
   # installer rendered it. The check must resolve the same knob —
   # reading only the default flagged exactly this aligned unit as
-  # drift and fix-mode rewrote it back to *:0/5.
+  # drift and fix-mode rewrote it back to *:0/1.
   install_queue_units "${HOME}/.local/bin/factory" 15
   printf 'QUEUE_TIMER_INTERVAL=15\n' >> "${CASE_HOME}/.config/systemd/user/opencode-queue@${QUEUE_SLUG}.env"
   export STUB_DOCKER_PS_A="openhands-canvas"
@@ -268,7 +268,7 @@ case_sync_queue_timer_interval_invalid_env_falls_back() {
   bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "sync heals the raw-cadence timer despite a bad env knob"
-  check_contains "${timer}" "OnCalendar=*:0/5" "the bad knob folds to the built-in 5"
+  check_contains "${timer}" "OnCalendar=*:0/1" "the bad knob folds to the built-in 1"
   check_not_contains "${timer}" "*:0/7" "the invalid cadence never lands in the unit"
   check_not_contains "${timer}" "@INTERVAL_MIN@" "no raw cadence placeholder survives the heal"
   bash "${ROOT}/sync.sh" --check > "${CASE_HOME}/out2.log" 2>&1

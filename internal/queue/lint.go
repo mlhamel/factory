@@ -134,7 +134,7 @@ func lintRecordFresh(rec lintRecord) bool {
 // lintProbe is the pass housekeeping step: resolve the origin master
 // head (the fetch already happened in syncCheckout) and lint it, but
 // only when the recorded verdict is missing, stale or for another sha
-// — five-minute passes on an unchanged master only read state. It
+// — 1-minute passes on an unchanged master only read state. It
 // returns the emitted lines together with the resolved head ("" when
 // none could be resolved) so the claim gate can pin its freeze to the
 // same sha. The lint gate runs in a fresh detached scratch worktree of
