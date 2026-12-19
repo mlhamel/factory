@@ -666,6 +666,12 @@ if [ "$1" = "api" ]; then
       ;;
     *sub_issues*)
       n="$(printf '%s\n' "$2" | sed -E 's#.*/issues/([0-9]+).*#\1#')"
+      # GH_STUB_SUBISSUES_RC is the rate-limit lever, with gh's own
+      # phrasing, so the reconcile read's stop lane is exercised.
+      if [ "${GH_STUB_SUBISSUES_RC:-0}" != "0" ]; then
+        printf 'gh: API rate limit exceeded for installation\n' >&2
+        exit "$GH_STUB_SUBISSUES_RC"
+      fi
       if [ -f "${GH_STUB_DATA:?}/subissues-$n" ]; then
         cat "${GH_STUB_DATA:?}/subissues-$n"
       else
