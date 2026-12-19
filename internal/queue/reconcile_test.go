@@ -165,6 +165,62 @@ func TestReconcileOpenAgentDoneReturnsToNeedsTriage(t *testing.T) {
 	}
 }
 
+// The #929 parked-review lane: an open issue labeled agent-done whose
+// closing PR is open in state stays parked — the pass reads it valid,
+// costs the two listings plus each parked issue's own sub-issue read,
+// and never touches the labels. A body closing several issues parks
+// every one of them; only a genuinely open PR parks.
+func TestReconcileOpenAgentDoneParkedByOpenClosingPR(t *testing.T) {
+	e, data := relabelEnv(t)
+	// Both issues the PR closes ride the same open PR; both stay parked.
+	reconSeed(t, "GH_STUB_RECON_ISSUES", reconRow(42, "OPEN", "", "agent-done"), reconRow(43, "OPEN", "", "agent-done"))
+	reconSeed(t, "GH_STUB_RECON_PRS", reconRow(7, "OPEN", "Closes #42, closes #43."))
+	seedLabels(t, data, "42", "agent-done")
+	seedLabels(t, data, "43", "agent-done")
+
+	if out := reconcileLabelState(e, "mlhamel/factory"); out != "" {
+		t.Fatalf("parked issues are valid objects: the clean pass is silent, got:\n%s", out)
+	}
+	gh, _ := reconGh(t)
+	for _, n := range []int{42, 43} {
+		want := fmt.Sprintf("gh issue edit %d --repo mlhamel/factory --remove-label agent-done --add-label needs-triage", n)
+		if containsWholeLine(gh, want) {
+			t.Fatalf("a parked issue must not be rewound (%d):\n%s", n, gh)
+		}
+	}
+	assertPassCalls(t, gh, []int{42, 43}, nil)
+}
+
+func TestReconcileOpenAgentDoneNeedsTrulyOpenBackingPR(t *testing.T) {
+	cases := []struct {
+		name    string
+		prState string
+		prBody  string
+	}{
+		{"an open PR closing another issue does not park #42", "OPEN", "Closes #43."},
+		{"a closed PR closing #42 stopped backing", "CLOSED", "Closes #42."},
+		{"a merged PR closing #42 stopped backing", "MERGED", "Fixes #42."},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e, data := relabelEnv(t)
+			reconSeed(t, "GH_STUB_RECON_ISSUES", reconRow(42, "OPEN", "", "agent-done"))
+			reconSeed(t, "GH_STUB_RECON_PRS", reconRow(7, tc.prState, tc.prBody))
+			seedLabels(t, data, "42", "agent-done")
+
+			out := reconcileLabelState(e, "mlhamel/factory")
+			want := "queue: label reconcile: mlhamel/factory#42: agent-done -> needs-triage (open)"
+			if !containsWholeLine(out, want) {
+				t.Fatalf("want the needs-triage return %q, got:\n%s", want, out)
+			}
+			gh, _ := reconGh(t)
+			if !containsWholeLine(gh, "gh issue edit 42 --repo mlhamel/factory --remove-label agent-done --add-label needs-triage") {
+				t.Fatalf("gh log missing the return edit:\n%s", gh)
+			}
+		})
+	}
+}
+
 func TestReconcileOpenBlockedKeptWhileCitedBlockerOpen(t *testing.T) {
 	e, data := relabelEnv(t)
 	writeStubData(t, data, "state-44", "OPEN")

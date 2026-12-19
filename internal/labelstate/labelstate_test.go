@@ -129,6 +129,27 @@ func TestSeededTransitions(t *testing.T) {
 			want:    Target{Add: NewSet(LabelNeedsTriage), Remove: NewSet(LabelAgentDone)},
 		},
 		{
+			name:    "parked review: a backing open PR keeps the done mark standing",
+			state:   StateOpen,
+			present: NewSet(LabelAgentDone),
+			ev:      Evidence{ParkedReview: true},
+			want:    Target{Keep: NewSet(LabelAgentDone)},
+		},
+		{
+			name:    "an open sub-issue outranks the parked backing: hands to needs-human",
+			state:   StateOpen,
+			present: NewSet(LabelAgentDone),
+			ev:      Evidence{ParkedReview: true, HasChildren: true, OpenChildren: 1},
+			want:    Target{Add: NewSet(LabelNeedsHuman), Remove: NewSet(LabelAgentDone)},
+		},
+		{
+			name:    "triage reset outranks the parked backing: a human call wins",
+			state:   StateOpen,
+			present: NewSet(LabelNeedsTriage, LabelAgentDone),
+			ev:      Evidence{ParkedReview: true},
+			want:    Target{Keep: NewSet(LabelNeedsTriage), Remove: NewSet(LabelAgentDone)},
+		},
+		{
 			name:    "reopen residue beside stale ready and held flags: needs-triage evicts all",
 			state:   StateOpen,
 			present: NewSet(LabelAgentDone, LabelAgentReady, LabelAgentBlocked),
