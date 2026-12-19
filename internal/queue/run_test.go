@@ -1309,7 +1309,7 @@ func TestRunPrereqsTooOld(t *testing.T) {
 	if err == nil {
 		t.Fatalf("want an error, got:\n%s", out)
 	}
-	want := "gh 2.85.0 is too old — issue artifacts need gh >= 2.103.0; upgrade gh, then re-run: make gh-app-install"
+	want := "gh 2.85.0 is too old — issue artifacts need gh >= 2.103.0; run: factory setup to upgrade gh to the pinned version"
 	if err.Error() != want {
 		t.Fatalf("want %q, got: %q", want, err.Error())
 	}

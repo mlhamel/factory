@@ -249,9 +249,7 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 	}
 	sp := spinner.Start("setting up the queue")
 	defer sp.Stop()
-	if err := checkGhPrereqs(e, "issue artifacts need"); err != nil {
-		return "", "", err
-	}
+
 	repo, ok := RepoSlug(e)
 	if !ok {
 		return "", "", fmt.Errorf("cannot determine the repo — set QUEUE_REPO=owner/repo")
@@ -260,6 +258,27 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 		e.Slug = StateSlug(repo)
 	}
 	root := absRepoRoot(e)
+
+	// #934: the host-CLI provisioning stage runs before every later
+	// stage — on a fresh host there is no gh yet, so the gh prereq
+	// check and the GitHub App stage would die before this pass could
+	// install it. Each CLI gets one detail line and one report row;
+	// stop marks a pass that must not continue past the CLIs (a hard
+	// gh install failure, a refused unmanaged copy, or — in --check,
+	// which never downloads — a gh this pass cannot use). opencode
+	// findings alone never stop: nothing later needs it until the
+	// first drain.
+	cliLine, cliSteps, cliStop := provisionCLIStage(provisionTargets(), opts.Check, nil)
+	if cliStop {
+		sp.Stop()
+		early := &strings.Builder{}
+		fmt.Fprintf(early, "queue: setup for %s\n", repo)
+		fmt.Fprintln(early, cliLine)
+		return finishSetupReport(early, cliSteps, "")
+	}
+	if err := checkGhPrereqs(e, "issue artifacts need"); err != nil {
+		return "", "", err
+	}
 
 	// #880: the GitHub App credentials stage runs before the reach
 	// fail-fast below — with resolving credentials it verifies by

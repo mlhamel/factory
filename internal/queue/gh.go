@@ -214,7 +214,7 @@ func (e *ghMintError) Unwrap() error { return e.err }
 
 func checkPrereqs(e *Env) error {
 	if !lookPath("opencode") {
-		return errors.New("opencode not installed — re-run: opencode/install.sh")
+		return errors.New("opencode not installed — run: factory setup")
 	}
 	return checkGhPrereqs(e, "issue artifacts need")
 }
@@ -228,7 +228,7 @@ func checkPrereqs(e *Env) error {
 // never quietly mint in process when the operator pinned a helper).
 func checkGhPrereqs(e *Env, what string) error {
 	if !lookPath("gh") {
-		return errors.New("gh not installed — install it, then re-run: make gh-app-install")
+		return errors.New("gh not installed — run: factory setup to install the pinned gh")
 	}
 	ghVer := ghVersion()
 	if versionBefore(ghVer, ghArtifactMin) {
@@ -236,7 +236,7 @@ func checkGhPrereqs(e *Env, what string) error {
 		if shown == "" {
 			shown = "unknown"
 		}
-		return fmt.Errorf("gh %s is too old — %s gh >= %s; upgrade gh, then re-run: make gh-app-install", shown, what, ghArtifactMin)
+		return fmt.Errorf("gh %s is too old — %s gh >= %s; run: factory setup to upgrade gh to the pinned version", shown, what, ghArtifactMin)
 	}
 	if e.TokenBin != "" && !executable(e.TokenBin) {
 		return fmt.Errorf("GitHub App helper not found (%s) — re-run: make gh-app-install", e.TokenBin)
