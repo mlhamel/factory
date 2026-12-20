@@ -294,7 +294,11 @@ func sandboxCheck(e *Env, live, pullMissing bool) (string, error) {
 	// Host mode never sits a session container down, so the runtime
 	// registry is beside the point (#720).
 	if k.sandbox != "" {
-		sandboxCheckRuntime(effectiveRuntime, runtimes, dockerOK, r)
+		runscFix := ""
+		if effectiveRuntime == "runsc" {
+			runscFix = sandboxRunscFixText(e, k)
+		}
+		sandboxCheckRuntime(effectiveRuntime, runtimes, dockerOK, runscFix, r)
 	}
 
 	// #805 — on a WSL2 host the posture must be loud: docker sandbox is
@@ -463,18 +467,37 @@ func sandboxCheckImages(e *Env, k sandboxKnobs, scriptPath string, dockerOK bool
 	}
 }
 
-// sandboxRunscFix is the manual root-side recipe quoted from
-// docs/queue-docker.md, "Prereq: the daemon must know the runtime".
-const sandboxRunscFix = `needs root on the docker host:
-curl -L -o /tmp/gvisor.tar.bz2 https://storage.googleapis.com/gvisor/releases/release/20261207.3/x86_64/gvisor.tar.bz2
+// runscPinMissing is the recipe placeholder for an unresolved pin —
+// the install preflight has no versions.env in scope — never a version
+// literal that could go stale next to versions.env (#935).
+const runscPinMissing = "<RUNSC_VERSION-pin-from-versions.env>"
+
+// sandboxRunscFix renders the manual root-side recipe quoted from
+// docs/queue-docker.md, "Prereq: the daemon must know the runtime", with
+// the release pin interpolated: versions.env is the single source of the
+// runsc pins, so this text carries no version of its own (#935).
+func sandboxRunscFix(pin string) string {
+	return `needs root on the docker host:
+curl -L -o /tmp/gvisor.tar.bz2 ` + runscReleaseURL(pin) + `
 tar -xjf /tmp/gvisor.tar.bz2 -C /tmp/gvisor/
 mv /tmp/gvisor/runsc /tmp/gvisor/containerd-shim-runsc-v1 /usr/local/bin/
 # /etc/docker/daemon.json (create or merge):
 { "runtimes": { "runsc": { "path": "/usr/local/bin/runsc" } } }
 systemctl restart docker — drain first: production containers run on this daemon
 see docs/queue-docker.md, "Prereq: the daemon must know the runtime"`
+}
 
-func sandboxCheckRuntime(effectiveRuntime string, runtimes []string, dockerOK bool, r *sandboxReport) {
+// sandboxRunscFixText renders the recipe for the sandbox check: the pin
+// versions.env beside the session-run script resolves to, or the
+// placeholder when it doesn't carry the pair.
+func sandboxRunscFixText(e *Env, k sandboxKnobs) string {
+	if pins, err := sandboxRunscPins(e, k); err == nil {
+		return sandboxRunscFix(pins.version)
+	}
+	return sandboxRunscFix(runscPinMissing)
+}
+
+func sandboxCheckRuntime(effectiveRuntime string, runtimes []string, dockerOK bool, runscFix string, r *sandboxReport) {
 	switch {
 	case effectiveRuntime == "":
 		// Daemon-default runtime: nothing to verify.
@@ -487,7 +510,7 @@ func sandboxCheckRuntime(effectiveRuntime string, runtimes []string, dockerOK bo
 		fix := "install and register the " + effectiveRuntime + " runtime in /etc/docker/daemon.json, then systemctl restart docker (drain first: production containers run on this daemon)"
 		if effectiveRuntime == "runsc" {
 			detail += " (no runsc)"
-			fix = sandboxRunscFix
+			fix = runscFix
 		}
 		r.fail("runtime "+effectiveRuntime+" registered", detail, fix)
 	}

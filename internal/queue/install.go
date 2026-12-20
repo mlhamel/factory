@@ -125,7 +125,7 @@ func sandboxInstallPreflight(sandbox string) error {
 	if effective == "runsc" {
 		return fmt.Errorf(
 			"queue: the gvisor mode (the install default, or explicit QUEUE_SANDBOX=gvisor) needs the runsc runtime registered in the docker daemon (found: %s):\nqueue: %s\nqueue: \nqueue: re-run: factory install once the daemon runs runsc — or export QUEUE_SANDBOX= (host, no sandbox) or QUEUE_SANDBOX=docker, then re-run: factory install\n",
-			strings.Join(runtimes, ", "), sandboxRunscFix)
+			strings.Join(runtimes, ", "), sandboxRunscFix(runscPinMissing))
 	}
 	return fmt.Errorf(
 		"queue: QUEUE_SANDBOX=gvisor with QUEUE_DOCKER_RUNTIME=%s needs that runtime registered in the docker daemon (found: %s):\nqueue: install and register it in /etc/docker/daemon.json, then systemctl restart docker (drain first: production containers run on this daemon)\nqueue: \nqueue: re-run: factory install once it is registered — or export QUEUE_SANDBOX= (host, no sandbox) or QUEUE_SANDBOX=docker, then re-run: factory install\n",

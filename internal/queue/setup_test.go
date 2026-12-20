@@ -88,6 +88,24 @@ func setupEnv(t *testing.T, repo string) (*Env, string, string, string, string) 
 	// the shared fixture runs a docker daemon with runsc registered.
 	stubBin(t, bin, "docker", sandboxDockerStubBody)
 	t.Setenv("STUB_SANDBOX_INFO", infoWithRunsc)
+	// #935: the write pass runs the gvisor setup stage once the install
+	// leg has rendered QUEUE_SANDBOX=gvisor into the unit env — keep the
+	// shared fixture a gvisor host aligned to the pin so a plain install
+	// stays clean: pins by env (the outer checkout's versions.env must
+	// not leak in), the pinned stub runsc plus its exact-line install
+	// marker under GVISOR_BIN_DIR, and the daemon config redirect away
+	// from /etc/docker. The registration leg reads the docker stub's
+	// info above.
+	gvisorBin := t.TempDir()
+	t.Setenv("GVISOR_BIN_DIR", gvisorBin)
+	t.Setenv("GVISOR_DAEMON_JSON", filepath.Join(t.TempDir(), "daemon.json"))
+	const fixtureRunscPin = "20260311.0"
+	t.Setenv("RUNSC_VERSION", fixtureRunscPin)
+	t.Setenv("RUNSC_SHA512", "b013e6a67a2ae0bfa4f65fdd6f0093d2c9ef1ecf0f3c2d0f6f5c46b4f449c8ca4052b3d2a5a0922af1e0d4de0e355f9e6dcf8c4b7ed8a2e6fd63cc5f4e9cf914")
+	if err := os.WriteFile(runscMarkerPath(gvisorBin), []byte("release-"+fixtureRunscPin+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stubBin(t, gvisorBin, "runsc", `echo "runsc version release-${RUNSC_VERSION:-none}"`)
 	// #745: the sandbox preflight setup embeds checks python3 with a bare
 	// LookPath — stub the boundary so the report is deterministic here.
 	stubBin(t, bin, "python3", "exit 0")

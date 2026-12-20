@@ -428,20 +428,28 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 		fmt.Fprintln(out, unitsLine)
 		sandboxReport, sandboxStep := sandboxSetupPreflight(e, opts.Check)
 		out.WriteString(sandboxReport)
+		gvisorLines, gvisorStep := gvisorSetupStage(e, opts.Check)
+		for _, line := range gvisorLines {
+			fmt.Fprintln(out, line)
+		}
 		out.WriteString(wsl2Report)
 		return finishSetupReport(out, append(setupStepList(appStep, keyStep, labelStep, agentsStep,
 			templateStep, labelStateStep, configStep, providerStep, ocConfigStep, appStageStep, unitsStep, sandboxStep,
-			migrationSteps),
+			gvisorStep, migrationSteps),
 			wsl2Steps...), "")
 	}
 	if opts.NoInstall {
 		fmt.Fprintln(out, "units: skipped (--no-install)")
 		sandboxReport, sandboxStep := sandboxSetupPreflight(e, false)
 		out.WriteString(sandboxReport)
+		gvisorLines, gvisorStep := gvisorSetupStage(e, false)
+		for _, line := range gvisorLines {
+			fmt.Fprintln(out, line)
+		}
 		out.WriteString(wsl2Report)
 		return finishSetupReport(out, append(setupStepList(appStep, keyStep, labelStep, agentsStep,
 			templateStep, labelStateStep, configStep, providerStep, ocConfigStep, appStageStep,
-			setupStep{"units", setupSkipped, ""}, sandboxStep, migrationSteps),
+			setupStep{"units", setupSkipped, ""}, sandboxStep, gvisorStep, migrationSteps),
 			wsl2Steps...),
 			"add the drainer later with: factory install\n")
 	}
@@ -457,10 +465,14 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 	out.WriteString(installOut)
 	sandboxReport, sandboxStep := sandboxSetupPreflight(e, false)
 	out.WriteString(sandboxReport)
+	gvisorLines, gvisorStep := gvisorSetupStage(e, false)
+	for _, line := range gvisorLines {
+		fmt.Fprintln(out, line)
+	}
 	out.WriteString(wsl2Report)
 	return finishSetupReport(out, append(setupStepList(appStep, keyStep, labelStep, agentsStep,
 		templateStep, labelStateStep, configStep, providerStep, ocConfigStep, appStageStep, unitsStep, sandboxStep,
-		migrationSteps),
+		gvisorStep, migrationSteps),
 		wsl2Steps...),
 		installHint)
 }
@@ -470,14 +482,15 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 // agents, template, label-state (#908: the drainer-side reconciler
 // surface, no per-repo rows), the #909 migration rows (only when the
 // checkout carries once-seeded label-state files), config, provider,
-// the #933 opencode config-home stage, the #880 github-app stage, units
-// and sandbox. The #803 WSL2
+// the #933 opencode config-home stage, the #880 github-app stage, units,
+// sandbox and the #935 gvisor stage (the second sandbox-runtime stage,
+// directly after its sibling). The #803 WSL2
 // environment rows (wsl2, paths, clock) print when the host is WSL2;
 // the caller appends them after sandbox so the list keeps tracking the
 // detail lines' print order.
-func setupStepList(app, key, labels, agents, template, labelState, config, provider, opencode, githubApp, units, sandbox setupStep, migration []setupStep) []setupStep {
+func setupStepList(app, key, labels, agents, template, labelState, config, provider, opencode, githubApp, units, sandbox, gvisor setupStep, migration []setupStep) []setupStep {
 	list := []setupStep{app, key, labels, agents, template, labelState}
-	return append(append(list, migration...), config, provider, opencode, githubApp, units, sandbox)
+	return append(append(list, migration...), config, provider, opencode, githubApp, units, sandbox, gvisor)
 }
 
 // sandboxSetupPreflight runs the #646 sandbox preflight inside setup's

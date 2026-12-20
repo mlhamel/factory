@@ -64,7 +64,7 @@ daemon_offers_runsc() {
 }
 
 # A pinned runsc reporting its version is not proof of a complete
-# install: since release-20261207.3 the tarball also carries a
+# install: recent released tarballs also carry a
 # gvisor-bin/ directory of companion binaries that runsc requires next
 # to itself (gvisor_sentry first). Without them every container start
 # dies with "sidecar gvisor_sentry not usable" — the docker CLI exits
