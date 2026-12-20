@@ -749,7 +749,7 @@ func TestGitHubAppManifestFlowListenerCallback(t *testing.T) {
 		t.Fatalf("redirect_url: %q", manifest.RedirectURL)
 	}
 	for perm, mode := range map[string]string{
-		"contents": "write", "pull_requests": "write", "checks": "read", "commit_statuses": "read",
+		"contents": "write", "pull_requests": "write", "checks": "read", "statuses": "read",
 	} {
 		if manifest.Perms[perm] != mode {
 			t.Fatalf("permission %s: %q, want %q", perm, manifest.Perms[perm], mode)

@@ -436,7 +436,7 @@ func appManualInstructions(e *Env, id string, haveKey bool) string {
   3. re-run factory setup, which verifies the pair by minting`, conf, conf)
 	default:
 		return fmt.Sprintf(`github-app: no credentials yet — create the App manually:
-  1. register the App at %s (repository permissions: contents write, pull requests write, checks read, commit_statuses read; webhook: this repo's URL, uncheck Active — the App polls)
+  1. register the App at %s (repository permissions: contents write, pull requests write, checks read, statuses read; webhook: this repo's URL, uncheck Active — the App polls)
   2. on the App's settings page press Generate a private key and note the App id
   3. install the App for this repo: open %s
      - choose this account or organization, then Repository access → only select repositories (never All repositories) and select this repo
@@ -808,7 +808,10 @@ func appDeriveName(repo string) string {
 // webhook events are delivered — redirect back to the one-shot
 // listener, not a public app, and exactly the default permissions
 // docs/github-app-opencode.md asks for — contents write, pull requests
-// write, checks read, commit_statuses read. The App's name derives
+// write, checks read, statuses read (GitHub rejects the dead
+// `commit_statuses` manifest key pre-creation with `Default permission
+// records resource is not included in the list`, Leg B reruns). The
+// App's name derives
 // from the repo's owner (<owner>-factory-agent, capped to
 // appMaxAppName) — an App outlives any single repo, so the name stays
 // generic to the owner; it is editable on the registration page, and
@@ -827,10 +830,10 @@ func appManifestJSON(repo, redirect string) ([]byte, error) {
 			"active": false,
 		},
 		"default_permissions": map[string]any{
-			"contents":        "write",
-			"pull_requests":   "write",
-			"checks":          "read",
-			"commit_statuses": "read",
+			"contents":      "write",
+			"pull_requests": "write",
+			"checks":        "read",
+			"statuses":      "read",
 		},
 	})
 }
