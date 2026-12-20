@@ -379,24 +379,32 @@
 # @cmd:list-end
 
 # @cmd:logs-begin
-# usage: factory logs [issue-number] [--raw]
+# usage: factory logs [--session] [issue-number] [--raw]
 #
-# tail -f the newest agent session log, or the newest log for one
-# issue, piped through the shared colorizer: JSON producer lines
+# tail -F the drain log live — every line the queue says while it
+# drains, piped through the shared colorizer: JSON producer lines
 # render readable — `HH:MM:SS LEVEL message (key=value …)` — while
-# non-event lines pass through unchanged; Ctrl-C to stop. `--raw`
-# shows the original JSON lines instead.
-# arguments: rejected — one [issue-number] at most; anything else is refused
+# non-event lines pass through unchanged. The drain log rotates to
+# drain.log.1 at 1 MiB and -F follows the rotation. With no drain
+# log yet the command points there; --session brings back the old
+# newest-session-log reflex and one issue number tails that issue's
+# newest log, each through the same colorizer; Ctrl-C to stop.
+# `--raw` shows the original JSON lines instead.
+# arguments: rejected — one [issue-number] at most, never combined
+#   with --session; anything else is refused
 # options: --raw — show the original JSON producer lines instead of
 #   the rendered view
+#   --session — tail the newest agent session log instead of the
+#   drain log (the reflex before the drain tee)
 # flags: --repo owner/repo --dir path — point at another repo or
 #   checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR
 #   overrides)
 # verbose: --verbose — add detail lines (paths, checks, counts)
 #   tracing what this command did; plain output is unchanged without
 #   it
-# env: QUEUE_LOG_DIR
+# env: QUEUE_LOG_DIR, QUEUE_RUN_LOG
 # example: factory logs 42
+# example: factory logs --session
 # @cmd:logs-end
 
 # @cmd:show-begin

@@ -1051,6 +1051,7 @@ verb just notes it and exits 0.
 factory status  # timer state, next pass, workers, queue counts + per-PR review lines
 journalctl --user -u 'opencode-queue@*.service' -f   # the drainer's own lines
 journalctl --user -u 'opencode-queue@*.service' -n 50 --no-pager
+tail -f ~/.local/share/factory/queue/mlhamel--factory/drain.log  # every pass's say-lines (deep history: journalctl above)
 ls ~/.local/share/factory/queue/mlhamel--factory/logs/   # one log file per drained issue
 gh issue list --label agent-working     # in progress
 gh issue list --label agent-done        # PR open — awaiting review/merge
@@ -1134,7 +1135,8 @@ you can see where every issue stands without leaving the terminal:
 
 ```bash
 factory list            # one row per issue: working, done, broken
-factory logs            # tail -f the newest session log, rendered
+factory logs            # tail -F the drain log live, rendered
+factory logs --session  # instead: newest agent session log, rendered
 factory logs 12         # tail -f the newest log of one issue
 factory logs 12 --raw   # the same stream, original JSON lines
 factory show 12         # one issue: labels, PR, log tail, timestamps
@@ -1179,8 +1181,9 @@ session log it pairs with was written in the last 15 minutes, so
 estimates from finished or quiet sessions never render; without a
 live estimate the ladder falls back exactly as before (verified
 checkbox percent, else "session for X min"), PR lines never carry
-one, and `factory logs`/`show` gain the same estimate in the tailing
-header, `· ~40% (estimate) · <step> · updated 5m ago`.
+one, and `factory logs --session`/`show` gain the same estimate in
+the tailing header, `· ~40% (estimate) · <step> · updated 5m ago`
+(the drain-log header stays plain).
 
 The log display paths share one colorizer. `logs` streams and `show`
 reprints its last 15 events through the same rules — `show --raw`
@@ -1292,7 +1295,7 @@ printed before the flag existed; `--verbose` only adds detail lines:
 Streaming belongs to a manually invoked `run --verbose` pass that
 launches a single session. Explicit `review N` or `respond`-launched
 sessions and the timer-driven passes never stream — `factory logs`
-is still the way to watch those.
+follows the drain log that every pass writes instead.
 
 ## When something is stuck
 
