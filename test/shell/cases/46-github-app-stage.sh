@@ -141,7 +141,10 @@ case_github_app_no_prompts_instructions() {
 
 # Scripted write pass with a recorded but broken pair: the mint probe's
 # unclassified die surfaces as the pair problem — the conf/key fix row,
-# never an install-wait prompt.
+# never an install-wait prompt. The recorded pair names no bot user and
+# the slug backfill cannot recover one from the fixture key, so the
+# pass also prints the hand-fix hint on the prompt stream (stderr) —
+# a hint, never a stop, per the pair problem ruling the shape.
 case_github_app_pair_does_not_mint() {
   app_require_gobuild || return $?
   new_case
@@ -171,7 +174,13 @@ case_github_app_pair_does_not_mint() {
   check_contains "${CASE_HOME}/pair.out" "key: present at" "the preflight row reports the present key"
   check_contains "${CASE_HOME}/pair.out" "app: installation unknown for octo-org/repo" "the preflight row keeps the unclassified die report-only"
   check_not_contains "${CASE_HOME}/pair.out" "press Enter" "an unclassified pair failure never opens the install-wait"
-  check_empty "${CASE_HOME}/pair.err" "stderr stays clean"
+  check_contains "${CASE_HOME}/pair.err" "github-app: could not recover the App slug" "the slug refusal surfaces the hand-fix hint"
+  check_contains "${CASE_HOME}/pair.err" "set QUEUE_BOT_USER=<app slug>[bot] by hand" "the hint names the bot-user fix"
+  count="$(wc -l < "${CASE_HOME}/pair.err")"
+  if [ "${count}" -ne 1 ]; then
+    echo "  FAIL: the hint is the only stderr line the pass may print (want 1, got ${count})" >&2
+    CASE_FAILED=1
+  fi
   finish_case
 }
 
