@@ -247,6 +247,77 @@ func TestUnproductiveE2EFirstPassRequeues(t *testing.T) {
 	}
 }
 
+// #952: the first unproductive pass reads its own transcript and, when
+// the log carries an opencode error event, blocks needs-human on the
+// event's verdict instead of requeueing to hit the same wall again.
+func TestUnproductiveE2EFirstPassDiagnosesLogError(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, "")
+	t.Setenv("STUB_OPENCODE_ECHO", `{"type":"error","error":{"type":"provider.no-route","message":"Model unavailable: no route to model"}}`)
+	t.Setenv("STUB_OPENCODE_RC", "1")
+	e := unprodE2EEnv(t, pathDir)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !containsFragment(out, "queue: issue #42: unproductive pass 1 of 2 — the session log reports provider.no-route: Model unavailable: no route to model") {
+		t.Fatalf("want the diagnosis line, got:\n%s", out)
+	}
+	if strings.Contains(out, "requeued for a fresh session") {
+		t.Fatalf("a diagnosed pass must not requeue, got:\n%s", out)
+	}
+	// The tally stands at the diagnosis count: a human re-approval
+	// re-enters the episode with one unproductive pass still recorded.
+	rec := readUnproductive(e)["42"]
+	if rec == nil || rec.Count != 1 || rec.Parked || len(rec.Passes) != 1 {
+		t.Fatalf("a count-1 diagnosis must leave the tally standing: %+v", rec)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ghLog, blockCommentPrefix+"exit 1: provider.no-route: Model unavailable: no route to model — see "+rec.Passes[0].LogFile) {
+		t.Fatalf("want the diagnosed block comment naming the log, gh log:\n%s", ghLog)
+	}
+	if n := strings.Count(ghLog, blockCommentPrefix); n != 1 {
+		t.Errorf("diagnosis comments: %d, want exactly 1, gh log:\n%s", n, ghLog)
+	}
+	if n := strings.Count(ghLog, requeueCommentPrefix); n != 0 {
+		t.Errorf("a diagnosed pass must not requeue, got %d requeue comments, gh log:\n%s", n, ghLog)
+	}
+	if !strings.Contains(ghLog, "--add-label needs-human") {
+		t.Fatalf("want the relabel to needs-human, gh log:\n%s", ghLog)
+	}
+}
+
+// #952 best effort: an error-typed line whose error object refuses to
+// parse is not a diagnosis — the pass keeps the plain requeue.
+func TestUnproductiveE2EUnrecognizedLogErrorRequeues(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	e := unprodE2EFirstPass(t, pathDir, data)
+	t.Setenv("STUB_OPENCODE_ECHO", `{"type":"error"}`)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !containsFragment(out, "queue: issue #42: unproductive pass 1 of 2 — requeued for a fresh session") {
+		t.Fatalf("want the requeue line, got:\n%s", out)
+	}
+	if strings.Contains(out, "the session log reports") {
+		t.Fatalf("an unparseable error line must not diagnose, got:\n%s", out)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ghLog, "the agent session exited 1") || !strings.Contains(ghLog, "(unproductive pass 1 of 2)") {
+		t.Fatalf("want the tally named on the requeue comment, gh log:\n%s", ghLog)
+	}
+	if n := strings.Count(ghLog, blockCommentPrefix); n != 0 {
+		t.Errorf("an undiagnosed pass must not block, got %d block comments, gh log:\n%s", n, ghLog)
+	}
+}
+
 func TestUnproductiveE2EThresholdQueuesPark(t *testing.T) {
 	pathDir, data := drainSetup(t)
 	e := unprodE2EFirstPass(t, pathDir, data)
@@ -279,6 +350,46 @@ func TestUnproductiveE2EThresholdQueuesPark(t *testing.T) {
 	}
 	if !strings.Contains(ghLog, "the agent session timed out after 1s") || !strings.Contains(ghLog, "(the next claim attempt parks it)") {
 		t.Fatalf("want the park-warning named on the requeue comment, gh log:\n%s", ghLog)
+	}
+	if strings.Contains(ghLog, "--add-label needs-human") {
+		t.Fatalf("the threshold pass itself only requeues, gh log:\n%s", ghLog)
+	}
+}
+
+// #952: the diagnosis is first-pass only — a recognizable opencode
+// error at the cap pass keeps the legacy requeue with its
+// deferred-park warning, no block comment on top.
+func TestUnproductiveE2ECapPassDiagnosisStaysRequeue(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	e := unprodE2EFirstPass(t, pathDir, data)
+	if out, err := Run(e); err != nil {
+		t.Fatalf("pass one Run: %v\n%s", err, out)
+	}
+	unprodReclaim(t, data)
+	t.Setenv("STUB_OPENCODE_ECHO", `{"type":"error","error":{"type":"provider.no-route","message":"Model unavailable: no route to model"}}`)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("pass two Run: %v\n%s", err, out)
+	}
+	if !containsFragment(out, "queue: issue #42: unproductive pass 2 of 2 — requeued; the next claim attempt parks it for a human") {
+		t.Fatalf("want the unchanged threshold requeue, got:\n%s", out)
+	}
+	if strings.Contains(out, "the session log reports") {
+		t.Fatalf("the cap pass must not diagnose, got:\n%s", out)
+	}
+	rec := readUnproductive(e)["42"]
+	if rec == nil || rec.Count != 2 || rec.Parked {
+		t.Fatalf("state after pass two: %+v, want count 2 unparked", rec)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ghLog, "(the next claim attempt parks it)") {
+		t.Fatalf("want the park-warning named on the requeue comment, gh log:\n%s", ghLog)
+	}
+	if n := strings.Count(ghLog, blockCommentPrefix); n != 0 {
+		t.Errorf("the cap pass must not block, got %d block comments, gh log:\n%s", n, ghLog)
 	}
 	if strings.Contains(ghLog, "--add-label needs-human") {
 		t.Fatalf("the threshold pass itself only requeues, gh log:\n%s", ghLog)
