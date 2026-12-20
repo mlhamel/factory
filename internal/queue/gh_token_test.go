@@ -375,7 +375,7 @@ func TestCheckGhPrereqHelperGate(t *testing.T) {
 
 	stale := &Env{Repo: "mlhamel/factory", TokenBin: filepath.Join(t.TempDir(), "gh-app-token")}
 	err := checkGhPrereqs(stale, "issue artifacts need")
-	if err == nil || err.Error() != fmt.Sprintf("GitHub App helper not found (%s) — re-run: make gh-app-install", stale.TokenBin) {
+	if err == nil || err.Error() != fmt.Sprintf("GitHub App helper not found (%s) — run: factory setup to install the gh-app-token helper", stale.TokenBin) {
 		t.Fatalf("stale override: want the loud die, got err %v", err)
 	}
 }
