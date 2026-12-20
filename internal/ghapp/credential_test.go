@@ -321,7 +321,7 @@ func TestCredentialGateFirst(t *testing.T) {
 			if code != 1 || out != "" {
 				t.Fatalf("gated credential: code %d, stdout %q", code, out)
 			}
-			want := "ghapp: ERROR: GITHUB_APP_ID is not set (and no --app-id given, and no ~/.config/openhands/github-app.conf to read it from)\n"
+			want := "ghapp: ERROR: GITHUB_APP_ID is not set (and no --app-id given, and neither GITHUB_APP_CONF nor ~/.config/openhands/github-app.conf supplies it)\n"
 			if errMsg != want {
 				t.Fatalf("stderr:\nwant: %q\ngot:  %q", want, errMsg)
 			}

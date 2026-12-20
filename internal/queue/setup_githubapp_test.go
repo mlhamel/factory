@@ -37,13 +37,28 @@ import (
 
 // appTokenStubScript stands in for the gh-app-token helper: `token`
 // mints unless the id is one of the failure ids, `jwt` signs unless the
-// id is the wrong-pair id — keying behavior off the env the probe
-// passes (runOutEnv replaces the child env, so the id is the test's
-// only lever). No secret is minted or signed for real.
+// id is the wrong-pair id — keying behavior off the id the probe
+// supplies, either the --app-id argv (the setup pin) or, absent that,
+// the ambient GITHUB_APP_ID (runOut and runOutEnv both hand the child
+// an id to read). No secret is minted or signed for real.
 const appTokenStubScript = `#!/bin/sh
 case "$1" in
   token)
-    case "$GITHUB_APP_ID" in
+    # The pin (if any) rides as --app-id <id> in the argv, not at a
+    # pinned position; absent the flag, the ambient GITHUB_APP_ID is
+    # the lever.
+    APP_ID=""
+    have_pin=""
+    prev=""
+    for arg; do
+      if [ "$prev" = "--app-id" ]; then
+        APP_ID="$arg"
+        have_pin=1
+      fi
+      prev="$arg"
+    done
+    [ -n "$have_pin" ] || APP_ID="$GITHUB_APP_ID"
+    case "$APP_ID" in
       111111)
         echo "gh-app-token: ERROR: App is not installed for 'octo-org'" >&2
         exit 1;;
@@ -1197,5 +1212,35 @@ func TestGitHubAppDeriveName(t *testing.T) {
 		if got := appDeriveName(tc.repo); len(got) > appMaxAppName || strings.HasSuffix(got, "-") {
 			t.Fatalf("appDeriveName(%q) = %q exceeds the shape guarantees", tc.repo, got)
 		}
+	}
+}
+
+// TestAppInstallationLinePinsConfID pins the setup probe's conf pin
+// (#970): with the ambient GITHUB_APP_ID unset, the mint argv carries
+// --app-id read back from the recorded conf, so a helper predating the
+// GITHUB_APP_CONF ring still signs with the recorded pair. The stub
+// keys on the argv id and reports the not-installed die — without the
+// pin the stub would only see an empty env and mint successfully.
+func TestAppInstallationLinePinsConfID(t *testing.T) {
+	e, conf, _ := appStageSetup(t)
+	appWriteFile(t, conf, []byte("GITHUB_APP_ID=222222\n"), 0o644)
+	line := appInstallationLine(e, "octo-org/repo")
+	if !strings.Contains(line, "app: not installed on octo-org/repo") {
+		t.Fatalf("the conf id never reached the stub (env-only argv would mint):\n%s", line)
+	}
+}
+
+// TestAppInstallationLineEnvIDShunsConfPin mirrors the helper's own
+// precedence: an ambient GITHUB_APP_ID keeps the pin out of the argv
+// (the conf id is only a fallback), so the stub mints from the env and
+// never hears about the conf.
+func TestAppInstallationLineEnvIDShunsConfPin(t *testing.T) {
+	e, conf, _ := appStageSetup(t)
+	t.Setenv("GITHUB_APP_ID", "987654")
+	appWriteFile(t, conf, []byte("GITHUB_APP_ID=222222\n"), 0o644)
+	line := appInstallationLine(e, "octo-org/repo")
+	want := "app: installed on octo-org/repo (installation token minted)"
+	if line != want {
+		t.Fatalf("the env id must suppress the conf pin:\nwant: %s\ngot:  %s", want, line)
 	}
 }

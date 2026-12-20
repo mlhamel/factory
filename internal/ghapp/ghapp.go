@@ -189,7 +189,8 @@ type config struct {
 
 // resolveConfig mirrors the bash preamble: env GITHUB_API (default
 // https://api.github.com), the app id from GITHUB_APP_ID (a token-mode
-// --app-id overriding it) or ~/.config/openhands/github-app.conf, and
+// --app-id overriding it), then the conf file GITHUB_APP_CONF names,
+// then ~/.config/openhands/github-app.conf, and
 // the key file from GITHUB_APP_KEY_FILE (default
 // /run/openhands-github-app.pem) falling back to
 // ~/.config/openhands/github-app.pem when the default is not readable.
@@ -208,6 +209,18 @@ func (o Options) resolveConfig(flagAppID string, flagAppIDSeen bool) (config, er
 	if flagAppIDSeen || flagAppID != "" {
 		cfg.appID = flagAppID
 	}
+	// GITHUB_APP_CONF ring: the conf file the manifest-flow setup pass
+	// records (its GITHUB_APP_ID line). It beats the host-conf fallback
+	// below but loses to the env and the flag above; the e2e leg masks
+	// the prod pair by pointing this var at a disposable App's conf
+	// with GITHUB_APP_ID unset (the id/key mismatch behind JWT 401).
+	if cfg.appID == "" {
+		if conf := o.environ().get("GITHUB_APP_CONF", ""); conf != "" {
+			if id, ok := readConfAppID(conf); ok {
+				cfg.appID = id
+			}
+		}
+	}
 	home := o.homeDir()
 	if cfg.appID == "" && home != "" {
 		conf := home + "/.config/openhands/github-app.conf"
@@ -220,7 +233,7 @@ func (o Options) resolveConfig(flagAppID string, flagAppIDSeen bool) (config, er
 		cfg.keyFile = homePEM
 	}
 	if cfg.appID == "" {
-		return cfg, errors.New("GITHUB_APP_ID is not set (and no --app-id given, and no ~/.config/openhands/github-app.conf to read it from)")
+		return cfg, errors.New("GITHUB_APP_ID is not set (and no --app-id given, and neither GITHUB_APP_CONF nor ~/.config/openhands/github-app.conf supplies it)")
 	}
 	if strings.Trim(cfg.appID, "0123456789") != "" {
 		return cfg, errors.New("GITHUB_APP_ID must be numeric")

@@ -25,8 +25,11 @@
 # Host fallback: when the env vars are unset — opencode running directly
 # on the host, not in the Canvas container — they resolve from the shared
 # host files under ~/.config/openhands/, the same App, key and conf the
-# OpenHands wiring uses (see docs/github-app-opencode.md). The conf is
-# parsed, never sourced. In the container the env vars are always set by
+# OpenHands wiring uses (see docs/github-app-opencode.md). The App id
+# also rings from the conf file $GITHUB_APP_CONF names — the conf a
+# setup pass records — before that user config path; GITHUB_APP_ID and
+# --app-id still win over it. The conf is parsed, never sourced. In the
+# container the env vars are always set by
 # the docker run flags, so this fallback never triggers there.
 #
 # The JWT carries iat = now-60 and exp = now+540 (60s under GitHub's
@@ -68,13 +71,16 @@ case "$MODE" in
 esac
 
 if [ "$MODE" != "help" ] && [ "$MODE" != "-h" ] && [ "$MODE" != "--help" ] && [ "$MODE" != "usage" ]; then
+  if [ -z "$APP_ID" ] && [ -n "${GITHUB_APP_CONF:-}" ] && [ -f "$GITHUB_APP_CONF" ]; then
+    APP_ID="$(sed -n 's/^GITHUB_APP_ID=//p' "$GITHUB_APP_CONF" | head -n1 | tr -d "\"'[:space:]")"
+  fi
   if [ -z "$APP_ID" ] && [ -f "${HOME}/.config/openhands/github-app.conf" ]; then
     APP_ID="$(sed -n 's/^GITHUB_APP_ID=//p' "${HOME}/.config/openhands/github-app.conf" | head -n1 | tr -d "\"'[:space:]")"
   fi
   if [ ! -r "$KEY_FILE" ] && [ -r "${HOME}/.config/openhands/github-app.pem" ]; then
     KEY_FILE="${HOME}/.config/openhands/github-app.pem"
   fi
-  [ -n "$APP_ID" ] || die "GITHUB_APP_ID is not set (and no --app-id given, and no ~/.config/openhands/github-app.conf to read it from)"
+  [ -n "$APP_ID" ] || die "GITHUB_APP_ID is not set (and no --app-id given, and neither GITHUB_APP_CONF nor ~/.config/openhands/github-app.conf supplies it)"
   case "$APP_ID" in
     *[!0-9]*) die "GITHUB_APP_ID must be numeric" ;;
   esac
