@@ -68,10 +68,10 @@ func assertPassCalls(t *testing.T, gh string, subParents, commentParents []int) 
 		"gh pr list --repo mlhamel/factory --state all --limit 200 --json number,state,title,labels,body",
 	}
 	for _, n := range subParents {
-		want = append(want, fmt.Sprintf("gh api repos/mlhamel/factory/issues/%d/sub_issues?per_page=100", n))
+		want = append(want, fmt.Sprintf("gh api repos/mlhamel/factory/issues/%d/sub_issues?per_page=100&page=1", n))
 	}
 	for _, n := range commentParents {
-		want = append(want, fmt.Sprintf("gh api repos/mlhamel/factory/issues/%d/comments --jq .", n))
+		want = append(want, fmt.Sprintf("gh api repos/mlhamel/factory/issues/%d/comments?per_page=100&page=1 --jq .", n))
 	}
 	if lines := strings.Split(strings.TrimRight(gh, "\n"), "\n"); len(lines) != len(want) {
 		t.Fatalf("want exactly %d gh calls:\n%s", len(want), gh)
@@ -548,13 +548,13 @@ func TestReconcileLastSubIssueClosedMintsAgentDone(t *testing.T) {
 		t.Fatalf("want the pass summary:\n%s", out)
 	}
 	gh, _ := reconGh(t)
-	if !containsWholeLine(gh, "gh api repos/mlhamel/factory/issues/402/sub_issues?per_page=100") {
+	if !containsWholeLine(gh, "gh api repos/mlhamel/factory/issues/402/sub_issues?per_page=100&page=1") {
 		t.Fatalf("the parent's sub-issues must be read through the real listing:\n%s", gh)
 	}
 	if !containsWholeLine(gh, "gh issue edit 402 --repo mlhamel/factory --remove-label needs-triage --add-label agent-done") {
 		t.Fatalf("gh log missing the mint edit:\n%s", gh)
 	}
-	if !containsWholeLine(gh, "gh api repos/mlhamel/factory/issues/402/comments --jq .") {
+	if !containsWholeLine(gh, "gh api repos/mlhamel/factory/issues/402/comments?per_page=100&page=1 --jq .") {
 		t.Fatalf("gh log missing the comment check:\n%s", gh)
 	}
 	if !containsFragment(gh, "gh issue comment 402 --repo mlhamel/factory --body Queue drainer: this parent's sub-issues #407 are closed, so the parent is marked agent-done. Reopening or adding a child hands it back.") {
@@ -638,7 +638,7 @@ func TestReconcileGrandparentMintsAfterChildParentCloses(t *testing.T) {
 		t.Fatalf("want the grandparent's mint record, got:\n%s", out)
 	}
 	gh, _ := reconGh(t)
-	if !containsWholeLine(gh, "gh api repos/mlhamel/factory/issues/100/sub_issues?per_page=100") {
+	if !containsWholeLine(gh, "gh api repos/mlhamel/factory/issues/100/sub_issues?per_page=100&page=1") {
 		t.Fatalf("gh log missing the grandparent's read:\n%s", gh)
 	}
 	if !containsWholeLine(gh, "gh issue edit 100 --repo mlhamel/factory --remove-label needs-triage --add-label agent-done") {
@@ -736,10 +736,10 @@ func TestReconcileChangedClosedSetBeginsNewEpisode(t *testing.T) {
 		t.Fatalf("the standing label needs no touching, got:\n%s", out)
 	}
 	gh, _ := reconGh(t)
-	if !containsWholeLine(gh, "gh api repos/mlhamel/factory/issues/402/sub_issues?per_page=100") {
+	if !containsWholeLine(gh, "gh api repos/mlhamel/factory/issues/402/sub_issues?per_page=100&page=1") {
 		t.Fatalf("the parent's sub-issues must be read through the real listing:\n%s", gh)
 	}
-	if !containsWholeLine(gh, "gh api repos/mlhamel/factory/issues/402/comments --jq .") {
+	if !containsWholeLine(gh, "gh api repos/mlhamel/factory/issues/402/comments?per_page=100&page=1 --jq .") {
 		t.Fatalf("the episode ledger must be read before posting:\n%s", gh)
 	}
 	if !containsFragment(gh, "gh issue comment 402 --repo mlhamel/factory --body Queue drainer: this parent's sub-issues #407, #409 are closed, so the parent is marked agent-done. Reopening or adding a child hands it back.") {
@@ -805,10 +805,85 @@ func TestReconcileSubIssueListingRateLimitedStopsThePass(t *testing.T) {
 		t.Fatalf("a throttled pass must stop before the remaining objects:\n%s", out)
 	}
 	gh, _ := reconGh(t)
-	if !containsWholeLine(gh, "gh api repos/mlhamel/factory/issues/402/sub_issues?per_page=100") {
+	if !containsWholeLine(gh, "gh api repos/mlhamel/factory/issues/402/sub_issues?per_page=100&page=1") {
 		t.Fatalf("gh log must show the read that hit the wall:\n%s", gh)
 	}
 	if strings.Contains(gh, "issues/403") || strings.Contains(gh, "issue edit") {
 		t.Fatalf("a throttled pass must leave the remaining objects to the next one:\n%s", gh)
+	}
+}
+
+func TestReconcileSubIssueListingPaginatesBeforeTheMint(t *testing.T) {
+	e, data := relabelEnv(t)
+	// 120 direct children close in two hundred-row listings: page 1 is
+	// full, page 2 carries the rest. A single-page read stops mid-
+	// listing — the walk must land on the short second page before the
+	// mint counts the set, and the comment must name the later children.
+	reconSeed(t, "GH_STUB_RECON_ISSUES", reconRow(402, "OPEN", "", "needs-triage"))
+	seedLabels(t, data, "402", "needs-triage")
+	page1 := make([]string, 0, 100)
+	page2 := make([]string, 0, 20)
+	for n := 1; n <= 120; n++ {
+		if n <= 100 {
+			page1 = append(page1, reconSub(n, "closed"))
+		} else {
+			page2 = append(page2, reconSub(n, "closed"))
+		}
+	}
+	writeStubData(t, data, "subissues-402", "["+strings.Join(page1, ",")+"]")
+	writeStubData(t, data, "subissues-402-page2", "["+strings.Join(page2, ",")+"]")
+
+	out := reconcileLabelState(e, "mlhamel/factory")
+	if !containsFragment(out, "completion comment naming the finished sub-issues posted") {
+		t.Fatalf("want the completion-comment record, got:\n%s", out)
+	}
+	gh, _ := reconGh(t)
+	if !containsWholeLine(gh, "gh api repos/mlhamel/factory/issues/402/sub_issues?per_page=100&page=1") {
+		t.Fatalf("gh log missing the full first-page read:\n%s", gh)
+	}
+	if !containsWholeLine(gh, "gh api repos/mlhamel/factory/issues/402/sub_issues?per_page=100&page=2") {
+		t.Fatalf("a full hundred-child page is mid-listing, the read must continue:\n%s", gh)
+	}
+	if strings.Contains(gh, "page=3") {
+		t.Fatalf("a short page closes the walk, no page 3:\n%s", gh)
+	}
+	if !containsFragment(gh, "#99, #100") {
+		t.Fatalf("the posted comment must name the page-1 children across the boundary:\n%s", gh)
+	}
+	if !containsFragment(gh, "#119, #120") {
+		t.Fatalf("the posted comment must name the page-2 children:\n%s", gh)
+	}
+}
+
+func TestReconcileCommentCheckReadsPastTheHundredthComment(t *testing.T) {
+	e, data := relabelEnv(t)
+	// A full hundred older comments push the standing sentinel onto the
+	// second page: the single-page read saw none and re-posted the
+	// completion comment on every pass. The paginated check walks to
+	// page 2, finds the episode's own comment, and keeps the pass
+	// silent — the mint stands, nothing is said again.
+	reconSeed(t, "GH_STUB_RECON_ISSUES", reconRow(402, "OPEN", "", "needs-triage"))
+	seedLabels(t, data, "402", "needs-triage")
+	page1 := make([]string, 0, 100)
+	for n := 0; n < 100; n++ {
+		page1 = append(page1, fmt.Sprintf(`{"body":"pass chatter %d"}`, n))
+	}
+	writeStubData(t, data, "issuecomments-402", "["+strings.Join(page1, ",")+"]")
+	reconSeedComments(t, data, "402-page2", reconCompletedBody("407"))
+	reconSeedSubs(t, data, "402", reconSub(407, "closed"))
+
+	out := reconcileLabelState(e, "mlhamel/factory")
+	if !containsFragment(out, "needs-triage -> agent-done (open)") {
+		t.Fatalf("want the mint, got:\n%s", out)
+	}
+	if strings.Contains(out, "completion comment naming the finished sub-issues posted") {
+		t.Fatalf("the standing sentinel must keep the pass silent, got:\n%s", out)
+	}
+	gh, _ := reconGh(t)
+	if !containsWholeLine(gh, "gh api repos/mlhamel/factory/issues/402/comments?per_page=100&page=2 --jq .") {
+		t.Fatalf("a full hundred-comment page is mid-listing, the check must continue:\n%s", gh)
+	}
+	if strings.Contains(gh, "gh issue comment 402 ") {
+		t.Fatalf("no episode comment may be re-posted:\n%s", gh)
 	}
 }
