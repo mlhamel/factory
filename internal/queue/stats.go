@@ -43,6 +43,9 @@ type statsEntry struct {
 	TokensOut *json.Number    `json:"tokens_out"`
 	DurationS *json.Number    `json:"duration_s"`
 	Outcome   string          `json:"outcome"`
+	// Reason is read only by the drain-sentinel accounting (#942);
+	// session records carry one but no stats surface renders it.
+	Reason string `json:"reason"`
 }
 
 // statsSource is one costs.jsonl to read: dir names the state-root
@@ -536,6 +539,13 @@ type statsData struct {
 	logStart time.Time
 	tokAnyN  int
 
+	// drain wedge accounting (#942): sentinel records (kind "drain")
+	// never enter groups or d.kept — the grouped view counts them for
+	// the foot and the JSON doc, the --issue view never matches them.
+	drainFails int
+	lastDrain  *statsEntry
+	lastDrainT time.Time
+
 	// trend: week cells oldest first — the statsTrendBase baseline then
 	// the statsTrendCells curve — ending at until's Monday; a zero
 	// anchor (the --issue view) turns the curve off.
@@ -662,6 +672,22 @@ func statsKeyLess(a, b string) bool {
 }
 
 func (d *statsData) keep(en *statsEntry, t time.Time) {
+	// #942: a drain sentinel is a wedge marker, not a session — no
+	// session/pass/outcome/token accrual and nothing in d.kept (the
+	// foot's len(d.kept) stays session-only). It only counts the
+	// foot/JSON surface, and only in the grouped view: the --issue
+	// view never matches sentinels.
+	if strings.EqualFold(strings.TrimSpace(en.Kind), drainKind) {
+		if d.opts.issue == "" {
+			if d.lastDrain == nil || t.After(d.lastDrainT) {
+				cp := *en
+				d.lastDrain = &cp
+				d.lastDrainT = t
+			}
+			d.drainFails++
+		}
+		return
+	}
 	key := d.opts.issue
 	if key == "" {
 		if statsIsTemporal(d.opts.group) {
@@ -730,6 +756,11 @@ func (d *statsData) trendInit() {
 // the span fall through.
 func (d *statsData) trendKeep(en *statsEntry, t time.Time) {
 	if d.trendAnchor.IsZero() {
+		return
+	}
+	// #942: sentinels carry no session shape — a wedge week adds
+	// nothing to the curve.
+	if strings.EqualFold(strings.TrimSpace(en.Kind), drainKind) {
 		return
 	}
 	monday := t.Local()
@@ -850,7 +881,13 @@ func statsNoWindowMsg(d *statsData) string {
 	if d.undated > 0 {
 		msg += fmt.Sprintf(", %d undated skipped", d.undated)
 	}
-	return msg + ")\n"
+	msg += ")"
+	// #942: a wedge-only log keeps groups empty — the sentinel note
+	// alone carries the failed pass on this path.
+	if note := statsDrainNote(d); note != "" {
+		msg += "\n" + note
+	}
+	return msg + "\n"
 }
 
 // ---- text rendering -------------------------------------------------
@@ -1189,6 +1226,22 @@ func statsSourcesLabel(d *statsData) string {
 	return strings.Join(paths, ", ")
 }
 
+// statsDrainNote renders the wedge line ("drain failures: N · newest
+// <stamp> — <reason>") shared by the foot and the no-window message,
+// which is the path a wedge-only log actually reaches: groups stay
+// empty when no session ran (#942).
+func statsDrainNote(d *statsData) string {
+	if d.drainFails == 0 || d.lastDrain == nil {
+		return ""
+	}
+	note := fmt.Sprintf("drain failures: %d · newest %s",
+		d.drainFails, d.lastDrainT.Local().Format("2006-01-02 15:04"))
+	if d.lastDrain.Reason != "" {
+		note += " — " + d.lastDrain.Reason
+	}
+	return note
+}
+
 // statsFoot writes the honesty foot footer: where the data came from,
 // how many lines were read and skipped, token coverage, and the
 // log-start note when the window reaches back further than the log
@@ -1203,6 +1256,9 @@ func statsFoot(b *strings.Builder, d *statsData) {
 	}
 	if len(d.kept) > 0 {
 		fmt.Fprintf(b, " · tokens known for %d of %d session(s)", d.tokAnyN, len(d.kept))
+	}
+	if note := statsDrainNote(d); note != "" {
+		fmt.Fprintf(b, " · %s", note)
 	}
 	if !d.logStart.IsZero() && d.opts.since.Before(d.logStart) {
 		fmt.Fprintf(b, "\nlog starts %s — the window reaches earlier",
@@ -1751,6 +1807,13 @@ type statsJSONTokens struct {
 	Known int    `json:"known"`
 }
 
+// statsJSONDrain is the newest drain sentinel in the window: null
+// until a wedge is on record (#942).
+type statsJSONDrain struct {
+	Time   string `json:"time"`
+	Reason string `json:"reason"`
+}
+
 type statsJSONGroup struct {
 	Key      string   `json:"key"`
 	Sessions int      `json:"sessions"`
@@ -1910,16 +1973,18 @@ func statsJSONSessionOf(en *statsEntry) statsJSONSession {
 
 func statsGroupsJSON(d *statsData) (string, error) {
 	doc := struct {
-		Window    statsJSONWindow  `json:"window"`
-		By        string           `json:"by"`
-		Sources   []string         `json:"sources"`
-		LinesRead int              `json:"lines_read"`
-		Malformed int              `json:"malformed_skipped"`
-		Undated   int              `json:"undated_skipped"`
-		TokKnown  *statsJSONTokens `json:"tokens_known"`
-		LogStart  *string          `json:"log_start"`
-		Groups    []statsJSONGroup `json:"groups"`
-		Trend     *statsJSONTrend  `json:"trend"`
+		Window     statsJSONWindow  `json:"window"`
+		By         string           `json:"by"`
+		Sources    []string         `json:"sources"`
+		LinesRead  int              `json:"lines_read"`
+		Malformed  int              `json:"malformed_skipped"`
+		Undated    int              `json:"undated_skipped"`
+		TokKnown   *statsJSONTokens `json:"tokens_known"`
+		DrainFails int              `json:"drain_failures"`
+		LastDrain  *statsJSONDrain  `json:"last_drain"`
+		LogStart   *string          `json:"log_start"`
+		Groups     []statsJSONGroup `json:"groups"`
+		Trend      *statsJSONTrend  `json:"trend"`
 	}{
 		Window: statsJSONWindow{
 			Since: d.opts.since.Local().Format(time.RFC3339),
@@ -1934,6 +1999,13 @@ func statsGroupsJSON(d *statsData) (string, error) {
 	}
 	if len(d.kept) > 0 {
 		doc.TokKnown = &statsJSONTokens{Total: statsI64(int64(len(d.kept))), Known: d.tokAnyN}
+	}
+	doc.DrainFails = d.drainFails
+	if d.lastDrain != nil {
+		doc.LastDrain = &statsJSONDrain{
+			Time:   d.lastDrainT.Local().Format(time.RFC3339),
+			Reason: d.lastDrain.Reason,
+		}
 	}
 	if !d.logStart.IsZero() {
 		s := d.logStart.Local().Format(time.RFC3339)

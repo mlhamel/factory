@@ -290,6 +290,9 @@ func passProgressLine(e *Env, timerState, service string) string {
 	case timerState != "unknown":
 		segs = append(segs, "no next pass (timer inactive)")
 	}
+	if seg := drainFailSeg(e, now); seg != "" {
+		segs = append(segs, seg)
+	}
 	if seg := passStateSeg(e); seg != "" {
 		segs = append(segs, seg)
 	}
