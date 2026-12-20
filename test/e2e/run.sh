@@ -188,6 +188,10 @@ e2e_assert_file_contains "config reported absent (--check)" "$E2E_LOG" \
   'config: absent (factory.toml) — factory setup would scaffold it (--check)'
 e2e_assert_file_contains "the row is the #908 reconciler surface" "$E2E_LOG" \
   "label-state: reconciled by the drainer pass on $FACTORY_E2E_REPO — no per-repo files required"
+e2e_assert_file_contains "migration would clear the stale workflow (#909)" "$E2E_LOG" \
+  'label-state migration: would remove .github/workflows/label-state.yml — safe to commit: removal (--check)'
+e2e_assert_file_contains "migration would clear the stale script (#909)" "$E2E_LOG" \
+  'label-state migration: would remove opencode/bin/enforce-label-state — safe to commit: removal (--check)'
 e2e_assert_no_file_contains "no push step exists any more (#908)" "$E2E_LOG" 'push:'
 e2e_assert_eq "check wrote nothing to the clone" \
   "$(git -C "$E2E_CLONE" status --porcelain -uall | wc -l)" 0
@@ -195,8 +199,9 @@ e2e_info "fac-check-fresh: bare clone --check lists the absent rows, exit 2, che
 PASS=$((PASS + 1))
 
 # 7. leg 2 — fresh setup: the full pass, no push step any more (#908).
-# Everything it does is local scaffolding + remote label creates, so the
-# pass has nothing left to hand off and ends ready.
+# Everything it does is local scaffolding, remote label creates and the
+# #909 label-state migration deleting the repo's stale tracked pair, so
+# the pass has nothing left to hand off and ends ready.
 begin_leg 'fac-fresh'
 run_factory
 e2e_assert_rc "fresh setup exit (0 = nothing left to do)" "$FACTORY_RC" 0
@@ -208,8 +213,12 @@ e2e_assert_file_contains "the row is the #908 reconciler surface" "$E2E_LOG" \
   "label-state: reconciled by the drainer pass on $FACTORY_E2E_REPO — no per-repo files required"
 e2e_assert_file_contains "no open actions — setup ready" "$E2E_LOG" 'queue: setup ready'
 e2e_assert_no_file_contains "no push step exists any more (#908)" "$E2E_LOG" 'push:'
-e2e_assert_eq "clone is dirty with exactly the three scaffolds" \
-  "$(git -C "$E2E_CLONE" status --porcelain -uall | wc -l)" 3
+e2e_assert_file_contains "migration cleared the stale workflow (#909)" "$E2E_LOG" \
+  'label-state migration: removed .github/workflows/label-state.yml — safe to commit: removal'
+e2e_assert_file_contains "migration cleared the stale script (#909)" "$E2E_LOG" \
+  'label-state migration: removed opencode/bin/enforce-label-state — safe to commit: removal'
+e2e_assert_eq "clone dirt is the 3 scaffolds plus the 2 migrated deletions (#909)" \
+  "$(git -C "$E2E_CLONE" status --porcelain -uall | wc -l)" 5
 e2e_info "fac-fresh: exit 0 ready, scaffolds written locally, labels created remotely"
 PASS=$((PASS + 1))
 
@@ -223,20 +232,27 @@ e2e_assert_file_contains "the full label set is already present" "$E2E_LOG" \
 e2e_assert_file_contains "the row is the #908 reconciler surface" "$E2E_LOG" \
   "label-state: reconciled by the drainer pass on $FACTORY_E2E_REPO — no per-repo files required"
 e2e_assert_no_file_contains "no push step exists any more (#908)" "$E2E_LOG" 'push:'
+e2e_assert_no_file_contains "rerun: migration stays silent (idempotent #909)" "$E2E_LOG" \
+  'label-state migration:'
 e2e_info "fac-rerun: idempotent re-run, exit 0, setup ready"
 PASS=$((PASS + 1))
 
 # 9. leg 4 — --check on a settled repo: exit 0, clean report, and the
 # checkout exactly untouched — the scaffolds from leg 2 stay uncommitted
-# local dirt, because there is no push step to hand them to (#908).
+# local dirt because there is no push step to hand them to (#908), and
+# the 2 label-state deletions from leg 2's migration (#909) stay
+# unstaged: check removes nothing, and both paths are already absent, so
+# the migration stage stays silent (idempotent).
 begin_leg 'fac-check-clean'
 run_factory --check
 e2e_assert_rc "clean check exit" "$FACTORY_RC" 0
 e2e_assert_file_contains "clean check reports ready" "$E2E_LOG" 'queue: setup ready'
 e2e_assert_file_contains "no remaining manual actions" "$E2E_LOG" 'queue: remaining manual actions: none'
 e2e_assert_no_file_contains "no push step exists any more (#908)" "$E2E_LOG" 'push:'
-e2e_assert_eq "check leaves the checkout untouched (scaffolds still local dirt)" \
-  "$(git -C "$E2E_CLONE" status --porcelain | wc -l)" 3
+e2e_assert_no_file_contains "check-clean: migration stays silent (idempotent #909)" "$E2E_LOG" \
+  'label-state migration:'
+e2e_assert_eq "check leaves the checkout untouched (3 scaffolds + 2 deletions stay dirt)" \
+  "$(git -C "$E2E_CLONE" status --porcelain | wc -l)" 5
 e2e_info "--check on a settled repo: exit 0, clean report, checkout untouched"
 PASS=$((PASS + 1))
 
