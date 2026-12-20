@@ -85,6 +85,27 @@ func TestRunQueueEmpty(t *testing.T) {
 	}
 }
 
+func TestRunTeesDrainLog(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	e := drainEnv(t, pathDir)
+	e.DrainFile = filepath.Join(filepath.Dir(pathDir), "drain.log")
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	drained, err := os.ReadFile(e.DrainFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(drained), "queue: draining issue #42\n") {
+		t.Fatalf("drain log wants the drain line, got:\n%s", drained)
+	}
+	if !strings.Contains(string(drained), "queue: issue #42 done: "+drainPRURL+"\n") {
+		t.Fatalf("drain log wants the done line, got:\n%s", drained)
+	}
+}
+
 func TestRunWarnsWhenModelUnset(t *testing.T) {
 	pathDir, _ := drainSetup(t)
 	e := drainEnv(t, pathDir)

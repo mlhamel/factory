@@ -18,10 +18,15 @@ const tailingLineFormat = "queue: tailing %s (Ctrl-C to stop)\n"
 
 func Logs(e *Env, args []string) (string, string, string, error) {
 	raw := ""
+	session := false
 	rest := make([]string, 0, len(args))
 	for _, a := range args {
-		if a == "--raw" {
+		switch a {
+		case "--raw":
 			raw = "--raw"
+			continue
+		case "--session":
+			session = true
 			continue
 		}
 		rest = append(rest, a)
@@ -34,23 +39,34 @@ func Logs(e *Env, args []string) (string, string, string, error) {
 	if len(args) == 1 {
 		n = args[0]
 	}
+	if session && n != "" {
+		return "", "", "", ArgError("logs", "--session and an issue number are mutually exclusive")
+	}
 	switch {
 	case n == "":
 	case isAllDigits(n):
 	default:
 		return "", "", "", ArgError("logs", fmt.Sprintf("issue number must be numeric (got %s)", n))
 	}
-	file := newestLogAny(e)
-	if n != "" {
-		file = newestLogInDir(e, n)
-	}
-	if file == "" {
-		if n != "" {
+	switch {
+	case session:
+		file := newestLogAny(e)
+		if file == "" {
+			return "", "", "", DieError{msg: fmt.Sprintf("no session logs yet in %s", e.LogDir)}
+		}
+		return tailingHeader(e, file, raw, statusNow()), file, raw, nil
+	case n != "":
+		file := newestLogInDir(e, n)
+		if file == "" {
 			return "", "", "", DieError{msg: fmt.Sprintf("no log file for issue #%s", n)}
 		}
-		return "", "", "", DieError{msg: fmt.Sprintf("no session logs yet in %s", e.LogDir)}
+		return tailingHeader(e, file, raw, statusNow()), file, raw, nil
 	}
-	return tailingHeader(e, file, raw, statusNow()), file, raw, nil
+	file := drainLogFile(e)
+	if _, err := os.Stat(file); err != nil {
+		return "", "", "", DieError{msg: fmt.Sprintf("no drain log yet at %s (use 'logs --session' for session logs)", file)}
+	}
+	return fmt.Sprintf(tailingLineFormat, file), file, raw, nil
 }
 
 func tailingHeader(e *Env, file, raw string, now time.Time) string {
@@ -68,6 +84,13 @@ func tailingHeader(e *Env, file, raw string, now time.Time) string {
 func newestLogAny(e *Env) string {
 	matches, _ := filepath.Glob(filepath.Join(e.LogDir, "issue-*.log"))
 	return pickNewestLog(matches)
+}
+
+func drainLogFile(e *Env) string {
+	if e.DrainFile != "" {
+		return e.DrainFile
+	}
+	return filepath.Join(e.Root, "drain.log")
 }
 
 var passLogName = regexp.MustCompile(`^issue-[0-9]+-[0-9]{8}-[0-9]{6}\.log$`)
@@ -88,7 +111,7 @@ func FollowOut(stdout, stderr io.Writer, file string, raw bool) int {
 	if err != nil {
 		return 127
 	}
-	cmd := exec.Command(bin, "-f", file)
+	cmd := exec.Command(bin, "-F", file)
 	sink := colorizedLogSink(stdout, !raw)
 	cmd.Stdout = sink
 	cmd.Stderr = stderr

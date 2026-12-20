@@ -65,6 +65,7 @@ func Run(e *Env) (string, error) {
 		if e.Progress != nil {
 			_, _ = io.WriteString(e.Progress, s)
 		}
+		teeDrainLog(e, s)
 	}
 
 	lock, err := acquireDrainLock(e)

@@ -35,7 +35,7 @@ func TestLogsNewestByStampTieKeepsFirst(t *testing.T) {
 	writeLogFile(t, logDir, "issue-40-20261129-090000.log", time.Now())
 	writeLogFile(t, logDir, "issue-41-20261130-101500.log", time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC))
 	writeLogFile(t, logDir, "issue-42-20261130-101500.log", time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC))
-	line, file, _, err := Logs(&Env{LogDir: logDir}, nil)
+	line, file, _, err := Logs(&Env{LogDir: logDir}, []string{"--session"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,13 +97,82 @@ func TestLogsTailingHeaderWithoutEstimate(t *testing.T) {
 	}
 }
 
+func TestLogsDrainFollow(t *testing.T) {
+	logDir := t.TempDir()
+	drain := filepath.Join(logDir, "drain.log")
+	if err := os.WriteFile(drain, []byte("one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e := &Env{LogDir: logDir, DrainFile: drain}
+
+	line, file, raw, err := Logs(e, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if file != drain || raw != "" {
+		t.Fatalf("file: want %q, got %q; raw: want %q, got %q", drain, file, "", raw)
+	}
+	want := "queue: tailing " + drain + " (Ctrl-C to stop)\n"
+	if line != want {
+		t.Fatalf("plain header:\nwant: %q\ngot:  %q", want, line)
+	}
+
+	line, _, _, err = Logs(e, []string{"--raw"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if line != want {
+		t.Fatalf("--raw keeps the plain header:\nwant: %q\ngot:  %q", want, line)
+	}
+}
+
+func TestLogsDrainMissing(t *testing.T) {
+	empty := t.TempDir()
+	drain := filepath.Join(empty, "drain.log")
+	_, _, _, err := Logs(&Env{LogDir: empty, DrainFile: drain}, nil)
+	if err == nil || err.Error() != "no drain log yet at "+drain+" (use 'logs --session' for session logs)" {
+		t.Fatalf("want the missing-drain die, got err %v", err)
+	}
+}
+
+func TestLogsSessionReflex(t *testing.T) {
+	logDir := t.TempDir()
+	writeLogFile(t, logDir, "issue-41-20261130-101500.log", time.Now())
+	e := &Env{LogDir: logDir, DrainFile: filepath.Join(logDir, "drain.log")}
+	line, file, _, err := Logs(e, []string{"--session"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(logDir, "issue-41-20261130-101500.log")
+	if file != path {
+		t.Fatalf("file: want %q, got %q", path, file)
+	}
+	want := "queue: tailing " + path + " (Ctrl-C to stop)\n"
+	if line != want {
+		t.Fatalf("header:\nwant: %q\ngot:  %q", want, line)
+	}
+}
+
+func TestLogsSessionWithIssueDies(t *testing.T) {
+	for _, arg := range []string{"41", "abc"} {
+		line, file, raw, err := Logs(&Env{LogDir: t.TempDir()}, []string{"--session", arg})
+		if line != "" || file != "" || raw != "" || err == nil {
+			t.Fatalf("%q: want die, got (%q, %q, %q, %v)", arg, line, file, raw, err)
+		}
+		want := "--session and an issue number are mutually exclusive\nusage: factory logs [--session] [issue-number] [--raw]"
+		if err.Error() != want {
+			t.Fatalf("%q: error:\nwant: %q\ngot:  %q", arg, want, err.Error())
+		}
+	}
+}
+
 func TestLogsNonNumericDies(t *testing.T) {
 	for _, arg := range []string{"12a", "-1"} {
 		line, file, raw, err := Logs(&Env{LogDir: t.TempDir()}, []string{arg})
 		if line != "" || file != "" || raw != "" || err == nil {
 			t.Fatalf("%q: want die, got (%q, %q, %q, %v)", arg, line, file, raw, err)
 		}
-		want := fmt.Sprintf("issue number must be numeric (got %s)\nusage: factory logs [issue-number] [--raw]", arg)
+		want := fmt.Sprintf("issue number must be numeric (got %s)\nusage: factory logs [--session] [issue-number] [--raw]", arg)
 		if err.Error() != want {
 			t.Fatalf("%q: error:\nwant: %q\ngot:  %q", arg, want, err.Error())
 		}
@@ -116,7 +185,7 @@ func TestLogsMissingDie(t *testing.T) {
 	if err == nil || err.Error() != "no log file for issue #41" {
 		t.Fatalf("per-issue: want die, got err %v", err)
 	}
-	_, _, _, err = Logs(&Env{LogDir: empty}, nil)
+	_, _, _, err = Logs(&Env{LogDir: empty}, []string{"--session"})
 	if err == nil || err.Error() != "no session logs yet in "+empty {
 		t.Fatalf("overall: want die, got err %v", err)
 	}

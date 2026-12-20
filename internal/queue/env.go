@@ -81,6 +81,7 @@ type Env struct {
 	LintStateFile         string
 	UnproductiveStateFile string
 	CostFile              string
+	DrainFile             string
 	DefaultBranch         string
 	Labels                Labels
 	// Per-repo queue config (factory.toml at the checkout root,
@@ -492,6 +493,7 @@ func newEnv(repo, repoDir string) *Env {
 		LintStateFile:         pathMaybeHome(os.Getenv("QUEUE_LINT_STATE_FILE"), filepath.Join(root, "lint-state.json")),
 		UnproductiveStateFile: pathMaybeHome(os.Getenv("QUEUE_UNPRODUCTIVE_STATE_FILE"), filepath.Join(root, "unproductive-state.json")),
 		CostFile:              pathMaybeHome(os.Getenv("QUEUE_COST_FILE"), filepath.Join(root, "costs.jsonl")),
+		DrainFile:             pathMaybeHome(os.Getenv("QUEUE_RUN_LOG"), filepath.Join(root, "drain.log")),
 		DefaultBranch:         strings.TrimSpace(os.Getenv("QUEUE_DEFAULT_BRANCH")),
 		Labels:                labelsFromEnv(),
 	}
