@@ -10,13 +10,19 @@ import (
 
 // pinKeyEnv is the key-store test pin: HOME at a scratch dir (the
 // key store resolves under it, never at the real home), the factory
-// QUEUE_* surface scrubbed where the config read touches it, and the
-// provider key env vars truly absent — t.Setenv(k, "") is set-but-
-// blank, which resolveProviderKey errors on, not absence.
+// QUEUE_* surface scrubbed where the config read touches it, the
+// ambient XDG_* surface scrubbed so a session's launch stage resolves
+// its startup dirs under the pin home — with a hostile ambient
+// override (a read-only config home) ensureOpenCodeDirs dies before
+// the stub does anything (#939: same pin the passing SessionRun
+// fixtures take) — and the provider key env vars truly absent —
+// t.Setenv(k, "") is set-but-blank, which resolveProviderKey errors
+// on, not absence.
 func pinKeyEnv(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
+	pinXdgEmpty(t)
 	for _, k := range []string{"QUEUE_PROVIDER", "QUEUE_MODEL"} {
 		t.Setenv(k, "")
 	}
