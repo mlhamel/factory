@@ -12,6 +12,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // statusRecord is the one costs.jsonl line probe for the wedge gate:
@@ -116,8 +117,20 @@ func drainFailSeg(e *Env, now time.Time) string {
 	}
 	p := e.HUD
 	reason := strings.TrimSpace(drain.Reason)
-	if len(reason) > drainSegmentReasonCap {
-		reason = reason[:drainSegmentReasonCap] + "…"
+	// Cut the reason on runes, not bytes: reasons carry raw error
+	// text (paths, quotes, non-ASCII), and a byte cut can tear a
+	// multibyte rune and leave an invalid UTF-8 sequence on the HUD
+	// line (#959). The cap counts runes; the walk is allocation-free.
+	if utf8.RuneCountInString(reason) > drainSegmentReasonCap {
+		count, cut := 0, len(reason)
+		for i := range reason { // i is the byte offset of the rune with index count
+			if count == drainSegmentReasonCap {
+				cut = i
+				break
+			}
+			count++
+		}
+		reason = reason[:cut] + "…"
 	}
 	return fmt.Sprintf("last %spass%s failed %s%s%s: %s",
 		p.Bronze, p.Reset,
