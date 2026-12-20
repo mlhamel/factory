@@ -260,7 +260,7 @@ func stubOcTokens(t *testing.T, e *Env) {
 
 func stubTail(t *testing.T, dir string) {
 	t.Helper()
-	stubBin(t, dir, "tail", "if [ \"$1\" = \"-f\" ]; then shift; fi\ncat \"$@\"")
+	stubBin(t, dir, "tail", "if [ \"$1\" = \"-f\" ] || [ \"$1\" = \"-F\" ]; then shift; fi\ncat \"$@\"")
 }
 
 func stubTailExit(t *testing.T, dir string, code string) {
@@ -275,7 +275,7 @@ func stubTailSignal(t *testing.T, dir string) {
 
 func stubTailSleep(t *testing.T, dir string, flag string) {
 	t.Helper()
-	stubBin(t, dir, "tail", "if [ \"$1\" = \"-f\" ]; then shift; fi\ncat \"$@\"\necho ready > \""+flag+"\"\nsleep 1")
+	stubBin(t, dir, "tail", "if [ \"$1\" = \"-f\" ] || [ \"$1\" = \"-F\" ]; then shift; fi\ncat \"$@\"\necho ready > \""+flag+"\"\nsleep 1")
 }
 
 func stubPgrep(t *testing.T, dir string) {

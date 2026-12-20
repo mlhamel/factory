@@ -169,17 +169,17 @@ incantation is in [Development](#development).
 Key commands — everything else is `factory <command> --help` plus
 [docs/queue-drainer.md](docs/queue-drainer.md):
 
-| Command                      | What it does                             |
-| ---------------------------- | ---------------------------------------- |
-| `factory status`             | queue and service overview               |
-| `factory list`               | recent jobs in the queue                 |
-| `factory show <n> [--watch]` | job report, live with `--watch`          |
-| `factory show <n> --tree`    | sub-issue dependency tree                |
-| `factory logs [n]`           | session log, one rendered event per line |
-| `factory run [n]`            | drain one job right now                  |
-| `factory stats`              | cost history over `costs.jsonl`          |
-| `factory clean [--apply]`    | reap stale worktrees and session logs    |
-| `factory setup [--check]`    | wire this repo into the press            |
+| Command                      | What it does                           |
+| ---------------------------- | -------------------------------------- |
+| `factory status`             | queue and service overview             |
+| `factory list`               | recent jobs in the queue               |
+| `factory show <n> [--watch]` | job report, live with `--watch`        |
+| `factory show <n> --tree`    | sub-issue dependency tree              |
+| `factory logs`               | drain log, one rendered event per line |
+| `factory run [n]`            | drain one job right now                |
+| `factory stats`              | cost history over `costs.jsonl`        |
+| `factory clean [--apply]`    | reap stale worktrees and session logs  |
+| `factory setup [--check]`    | wire this repo into the press          |
 
 ## Configuration
 
