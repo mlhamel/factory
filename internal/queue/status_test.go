@@ -216,6 +216,117 @@ func TestStatusFull(t *testing.T) {
 	}
 }
 
+// TestStatusFallbackConflictNotDrainable drives the REST fallback
+// counts line: each ready+evictor pair — the ladder's AND pairs —
+// feeds one "N not drainable" segment, positive counts only, and an
+// unparseable pair count never renders a partial or wrong number.
+func TestStatusFallbackConflictNotDrainable(t *testing.T) {
+	seed := func(t *testing.T, pairs map[string]string) *Env {
+		t.Helper()
+		bin := stubPath(t)
+		stubGh(t, bin)
+		tokenPath := stubToken(t, bin)
+		stubBin(t, bin, "systemctl", systemctlStubBody)
+		t.Setenv("SYSTEMCTL_ACTIVE", "active")
+		t.Setenv("SYSTEMCTL_RESULT", "success")
+		data := stubGhData(t)
+		writeStubData(t, data, "count-agent-ready", "3\n")
+		writeStubData(t, data, "count-agent-working", "1\n")
+		writeStubData(t, data, "count-needs-human", "2\n")
+		writeStubData(t, data, "numbers-agent-working", "77\n")
+		writeStubData(t, data, "body-77", "- [x] one\n- [x] two\n- [x] three\n- [ ] four\n- [ ] five\n")
+		for name, want := range pairs {
+			writeStubData(t, data, name, want)
+		}
+		t.Setenv("GH_STUB_LOG", t.TempDir()+"/invocations.log")
+		e := &Env{
+			Repo:     "mlhamel/factory",
+			Slug:     "mlhamel--factory",
+			LogDir:   t.TempDir(),
+			TokenBin: tokenPath,
+			UnitDir:  filepath.Join(t.TempDir(), "units"),
+			Labels:   defaultLabels,
+		}
+		touchTimerFile(t, e.UnitDir, instanceTimerName(e))
+		return e
+	}
+
+	t.Run("positive total renders the segment", func(t *testing.T) {
+		e := seed(t, map[string]string{
+			"count-agent-ready+needs-triage":  "1\n",
+			"count-agent-ready+needs-human":   "2\n",
+			"count-agent-ready+agent-blocked": "0\n",
+		})
+		out, code := Status(e)
+		want := "queue: timer active, last run success\n" +
+			workersLineWant +
+			respondLineWant +
+			"queue: 3 ready, 3 not drainable, 1 working, 2 blocked\n" +
+			"queue: #77 — 60% (3/5 criteria)\n" +
+			"queue: running (a pass every 1 minute)\n"
+		if out != want {
+			t.Fatalf("output mismatch:\nwant: %q\ngot:  %q", want, out)
+		}
+		if code != 0 {
+			t.Fatalf("exit code: want 0, got %d", code)
+		}
+		log, err := os.ReadFile(os.Getenv("GH_STUB_LOG"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, pair := range [][2]string{
+			{"agent-ready", "needs-triage"},
+			{"agent-ready", "needs-human"},
+			{"agent-ready", "agent-blocked"},
+		} {
+			wantLine := fmt.Sprintf("gh issue list --repo mlhamel/factory --label %s --label %s --limit 100 --json number --jq length", pair[0], pair[1])
+			if !containsWholeLine(string(log), wantLine) {
+				t.Fatalf("gh invocation log missing the AND pair %q; log:\n%s", wantLine, log)
+			}
+		}
+	})
+
+	t.Run("all pairs zero render no segment", func(t *testing.T) {
+		e := seed(t, map[string]string{
+			"count-agent-ready+needs-triage":  "0\n",
+			"count-agent-ready+needs-human":   "0\n",
+			"count-agent-ready+agent-blocked": "0\n",
+		})
+		out, code := Status(e)
+		want := "queue: timer active, last run success\n" +
+			workersLineWant +
+			respondLineWant +
+			"queue: 3 ready, 1 working, 2 blocked\n" +
+			"queue: #77 — 60% (3/5 criteria)\n" +
+			"queue: running (a pass every 1 minute)\n"
+		if out != want {
+			t.Fatalf("output mismatch:\nwant: %q\ngot:  %q", want, out)
+		}
+		if code != 0 {
+			t.Fatalf("exit code: want 0, got %d", code)
+		}
+	})
+
+	t.Run("unparseable pair counts render no segment at all", func(t *testing.T) {
+		e := seed(t, map[string]string{
+			"count-agent-ready+needs-triage": "1\n",
+		})
+		out, code := Status(e)
+		want := "queue: timer active, last run success\n" +
+			workersLineWant +
+			respondLineWant +
+			"queue: 3 ready, 1 working, 2 blocked\n" +
+			"queue: #77 — 60% (3/5 criteria)\n" +
+			"queue: running (a pass every 1 minute)\n"
+		if out != want {
+			t.Fatalf("a missing pair fixture must not render a partial number:\nwant: %q\ngot:  %q", want, out)
+		}
+		if code != 0 {
+			t.Fatalf("exit code: want 0, got %d", code)
+		}
+	})
+}
+
 // statusGraphqlFixtures seeds the REST-side fixtures shared by every
 // run of the status graphql equivalence test.
 func statusGraphqlFixtures(t *testing.T, data string) {
@@ -490,6 +601,32 @@ func TestStatusGraphql(t *testing.T) {
 		}
 	})
 
+	t.Run("snapshot conflict totals render the not-drainable segment", func(t *testing.T) {
+		e, data := statusGraphqlEnv(t)
+		conflictFixture := strings.Replace(statusGraphqlFixture,
+			`"ready":{"totalCount":3},"blocked":{"totalCount":2},`,
+			`"ready":{"totalCount":3},"blocked":{"totalCount":2},`+
+				`"conflictTriage":{"totalCount":1},"conflictHuman":{"totalCount":2},"conflictBlocked":{"totalCount":0},`,
+			1)
+		if conflictFixture == statusGraphqlFixture {
+			t.Fatal("conflict injection anchor not found in the fixture")
+		}
+		writeStubData(t, data, "status-gql.json", conflictFixture)
+		snap := fetchStatusSnapshot(e, "mlhamel/factory", defaultLabels)
+		if snap == nil {
+			t.Fatal("snapshot fetch failed; fixture:\n" + conflictFixture)
+		}
+		if snap.conflict != 3 {
+			t.Fatalf("snapshot conflict total = %d, want 3 (1+2+0)", snap.conflict)
+		}
+		var b strings.Builder
+		countsLine(&b, e, "mlhamel/factory", snap)
+		want := "queue: 3 ready, 3 not drainable, 1 working, 2 blocked\n"
+		if b.String() != want {
+			t.Fatalf("counts line mismatch:\nwant: %q\ngot:  %q", want, b.String())
+		}
+	})
+
 	t.Run("snapshot parse failure falls back to the REST path", func(t *testing.T) {
 		e, data := statusGraphqlEnv(t)
 		writeStubData(t, data, "status-gql.json", "<not json>")
@@ -529,6 +666,26 @@ func TestStatusOverviewQueryBalanced(t *testing.T) {
 	}
 	if c := strings.Count(q, "(") - strings.Count(q, ")"); c != 0 {
 		t.Fatalf("unbalanced parens (%+d): %s", c, q)
+	}
+}
+
+func TestStatusOverviewQueryConflictAliases(t *testing.T) {
+	q := statusOverviewQuery("mlhamel/factory", defaultLabels)
+	for _, want := range []string{
+		`conflictTriage: issues(labels: ["agent-ready", "needs-triage"], states: [OPEN]) { totalCount }`,
+		`conflictHuman: issues(labels: ["agent-ready", "needs-human"], states: [OPEN]) { totalCount }`,
+		`conflictBlocked: issues(labels: ["agent-ready", "agent-blocked"], states: [OPEN]) { totalCount }`,
+	} {
+		if !strings.Contains(q, want) {
+			t.Fatalf("overview query missing the conflict alias %q; query:\n%s", want, q)
+		}
+	}
+	if c := strings.Count(q, "{") - strings.Count(q, "}"); c != 0 {
+		t.Fatalf("unbalanced braces (%+d): %s", c, q)
+	}
+	empty := statusOverviewQuery("mlhamel/factory", Labels{})
+	if strings.Contains(empty, "conflict") {
+		t.Fatalf("empty labels must not emit conflict aliases; query:\n%s", empty)
 	}
 }
 

@@ -953,7 +953,10 @@ fi
 label=""; jq=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --label) label="$2"; shift 2 ;;
+    --label)
+      if [ -n "$label" ]; then label="$label+$2"; else label="$2"; fi
+      shift 2
+      ;;
     --jq) jq="$2"; shift 2 ;;
     *) shift ;;
   esac

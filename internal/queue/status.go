@@ -249,8 +249,13 @@ func countsLine(b *strings.Builder, e *Env, repo string, snap *statusSnapshot) {
 	}
 	p := e.HUD
 	if snap != nil {
-		fmt.Fprintf(b, "queue: %s%d%s ready, %s%d%s working, %s%d%s blocked\n",
+		drainable := ""
+		if snap.conflict > 0 {
+			drainable = fmt.Sprintf(", %s%d%s not drainable", p.Brique, snap.conflict, p.Reset)
+		}
+		fmt.Fprintf(b, "queue: %s%d%s ready%s, %s%d%s working, %s%d%s blocked\n",
 			p.Or, snap.ready, p.Reset,
+			drainable,
 			p.Accent, snap.working, p.Reset,
 			p.Cuivre, snap.blocked, p.Reset)
 		return
@@ -258,8 +263,13 @@ func countsLine(b *strings.Builder, e *Env, repo string, snap *statusSnapshot) {
 	ready := ghCount(e, repo, e.Labels.Ready)
 	working := ghCount(e, repo, e.Labels.Working)
 	blocked := ghCount(e, repo, e.Labels.NeedsHuman)
-	fmt.Fprintf(b, "queue: %s%s%s ready, %s%s%s working, %s%s%s blocked\n",
+	var drainable string
+	if n, ok := ghConflictCount(e, repo); ok && n > 0 {
+		drainable = fmt.Sprintf(", %s%d%s not drainable", p.Brique, n, p.Reset)
+	}
+	fmt.Fprintf(b, "queue: %s%s%s ready%s, %s%s%s working, %s%s%s blocked\n",
 		p.Or, orEmpty(ready, "?"), p.Reset,
+		drainable,
 		p.Accent, orEmpty(working, "?"), p.Reset,
 		p.Cuivre, orEmpty(blocked, "?"), p.Reset)
 }
@@ -1004,6 +1014,39 @@ func ghCount(e *Env, repo, label string) string {
 	return GhQuery(e, "issue", "list",
 		"--repo", repo, "--label", label, "--limit", "100",
 		"--json", "number", "--jq", "length")
+}
+
+func ghCountPair(e *Env, repo, label, other string) string {
+	return GhQuery(e, "issue", "list",
+		"--repo", repo, "--label", label, "--label", other, "--limit", "100",
+		"--json", "number", "--jq", "length")
+}
+
+// ghConflictCount totals the ready+evictor pair counts backing the
+// fallback "not drainable" segment. A pair whose count cannot be
+// parsed — a broken gh, a missing stub fixture — aborts the whole
+// segment: a partial or "?"-serving number must not read as a clean 0.
+// The pair queries cap at --limit 100 like ghCount's single-label
+// counts; the graphql alias path tallies unbounded totalCounts, so for
+// repos past 100 the two paths can disagree on the segment.
+func ghConflictCount(e *Env, repo string) (int, bool) {
+	pairs := [][2]string{
+		{e.Labels.Ready, e.Labels.Triage},
+		{e.Labels.Ready, e.Labels.NeedsHuman},
+		{e.Labels.Ready, e.Labels.Blocked},
+	}
+	sum := 0
+	for _, p := range pairs {
+		if p[0] == "" || p[1] == "" {
+			continue
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(ghCountPair(e, repo, p[0], p[1])))
+		if err != nil {
+			return 0, false
+		}
+		sum += n
+	}
+	return sum, true
 }
 
 // RespondStatus reports the respond service state: the unit file
