@@ -108,4 +108,3 @@ case_docker_session_run_non_dot_config_wins() {
 run_case "docker-session-run-no-config-fails-closed-945" case_docker_session_run_no_config_fails_closed
 run_case "docker-session-run-dot-dir-config-fallback-945" case_docker_session_run_dot_dir_config_fallback
 run_case "docker-session-run-non-dot-config-wins-945" case_docker_session_run_non_dot_config_wins
-
