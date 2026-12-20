@@ -802,15 +802,17 @@ func appDeriveName(repo string) string {
 // carries: the webhook stays registered but inert — hook_attributes
 // points at the repo's own homepage with active:false — because
 // GitHub's live manifest validation requires a webhook URL whether or
-// not hook_attributes appears (Leg B reruns fail pre-creation with
-// `Error "url" wasn't supplied.` both with the key omitted and without
-// a nested url), and inactive means the App stays polling-only: no
+// not hook_attributes appears (observed in live e2e reruns:
+// pre-creation fails with `Error "url" wasn't supplied.` both with
+// the key omitted and without a nested url), and inactive means the
+// App stays polling-only: no
 // webhook events are delivered — redirect back to the one-shot
 // listener, not a public app, and exactly the default permissions
 // docs/github-app-opencode.md asks for — contents write, pull requests
 // write, checks read, statuses read (GitHub rejects the dead
-// `commit_statuses` manifest key pre-creation with `Default permission
-// records resource is not included in the list`, Leg B reruns). The
+// `commit_statuses` manifest key pre-creation with
+// `Default permission records resource is not included in the list`,
+// as observed in live e2e reruns). The
 // App's name derives
 // from the repo's owner (<owner>-factory-agent, capped to
 // appMaxAppName) — an App outlives any single repo, so the name stays

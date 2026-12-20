@@ -770,6 +770,9 @@ func TestGitHubAppManifestFlowListenerCallback(t *testing.T) {
 			t.Fatalf("permission %s: %q, want %q", perm, manifest.Perms[perm], mode)
 		}
 	}
+	if len(manifest.Perms) != 4 {
+		t.Fatalf("the manifest carries %d default_permissions entries, want exactly the four names above — a dead key like commit_statuses is rejected pre-creation with Default permission records resource is not included in the list: %v", len(manifest.Perms), manifest.Perms)
+	}
 
 	get(manifest.RedirectURL + "?code=cb-code-9&state=" + url.QueryEscape(state))
 
