@@ -88,6 +88,10 @@ func setupEnv(t *testing.T, repo string) (*Env, string, string, string, string) 
 	// the shared fixture runs a docker daemon with runsc registered.
 	stubBin(t, bin, "docker", sandboxDockerStubBody)
 	t.Setenv("STUB_SANDBOX_INFO", infoWithRunsc)
+	// #936: the git prereq is LookPath only and the shared fixture keeps
+	// PATH the stub dir — a present git keeps every Setup test past the
+	// new earliest stage.
+	stubBin(t, bin, "git", "exit 0")
 	// #935: the write pass runs the gvisor setup stage once the install
 	// leg has rendered QUEUE_SANDBOX=gvisor into the unit env — keep the
 	// shared fixture a gvisor host aligned to the pin so a plain install
@@ -995,7 +999,9 @@ func TestSetupSandboxPreflightMissingImageReportsFixNonFatal(t *testing.T) {
 // A down daemon names its fix under the failure and the pass completes:
 // #646 keeps the preflight from aborting setup mid-way, and #746 turns
 // the same check into an action item — setup exits 2, the drain pass
-// alone aborts on the report.
+// alone aborts on the report. #936's prereq stage adds its own row for
+// the same condition from the earliest stage — as an action item, still
+// without stopping: only a missing binary stops.
 func TestSetupSandboxPreflightDaemonDownReportsFixNonFatal(t *testing.T) {
 	e, _, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
 	writeLabelList(t, listFile)
@@ -1016,6 +1022,12 @@ func TestSetupSandboxPreflightDaemonDownReportsFixNonFatal(t *testing.T) {
 		t.Fatalf("down daemon must come back action-required: %v\nout:\n%s", err, out)
 	}
 	for _, frag := range []string{
+		// #936: the earliest stage's action-required row, from the
+		// same down probe the preflight runs.
+		"prereqs: git ok; docker: not reachable (Cannot connect to the Docker daemon at unix:///var/run/docker.sock) — start the docker daemon (sudo systemctl start docker) or check DOCKER_HOST",
+		"docker: action required — start the docker daemon (sudo systemctl start docker) or check DOCKER_HOST",
+		// #646/#746: the preflight still runs behind the prereq row —
+		// an unreachable daemon never aborts the pass.
 		"FAIL: docker daemon reachable: Cannot connect to the Docker daemon",
 		"fix: start the docker daemon (sudo systemctl start docker) or check DOCKER_HOST",
 		"FAIL: base image factory-queue-base:1.2.3: docker daemon unreachable — cannot verify",
@@ -1136,6 +1148,12 @@ func TestSetupCheckFreshRepoZeroWritesReportsAbsent(t *testing.T) {
 	}
 	e, bin, listFile, logFile, _ := setupEnv(t, "mlhamel/second-velocity")
 	writeLabelList(t, listFile)
+	// setupEnv's #936 git stub holds LookPath down for this test too,
+	// but the snapshot and the trailing clean-status check need the
+	// real binary: drop the stub and symlink the real git in its place.
+	if err := os.Remove(filepath.Join(bin, "git")); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Symlink(realGit, filepath.Join(bin, "git")); err != nil {
 		t.Fatal(err)
 	}
