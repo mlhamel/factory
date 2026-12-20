@@ -109,7 +109,19 @@ func setupEnv(t *testing.T, repo string) (*Env, string, string, string, string) 
 	if err := os.WriteFile(runscMarkerPath(gvisorBin), []byte("release-"+fixtureRunscPin+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	stubBin(t, gvisorBin, "runsc", `echo "runsc version release-${RUNSC_VERSION:-none}"`)
+	// #973: the runsc stub keeps the real binary's argv contract — only
+	// the --version flag reports the release (the real binary appends a
+	// spec line), every other argument — the positional `version`
+	// included — is not a subcommand: usage on stderr, empty stdout,
+	// exit 128. An argv-blind stub echoed the pin for either spelling
+	// and masked the positional/flag divergence the real host showed.
+	stubBin(t, gvisorBin, "runsc", `if [ "$1" = "--version" ]; then
+		echo "runsc version release-${RUNSC_VERSION:-none}"
+		echo "spec: 1.2.1"
+		exit 0
+fi
+echo "usage: runsc [flags]" >&2
+exit 128`)
 	// #745: the sandbox preflight setup embeds checks python3 with a bare
 	// LookPath — stub the boundary so the report is deterministic here.
 	stubBin(t, bin, "python3", "exit 0")

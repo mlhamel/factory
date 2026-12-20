@@ -55,7 +55,7 @@ runsc_reports_pinned() {
   # reporting binary as "pinned" to an empty pin.
   [ -n "${RUNSC_VERSION:-}" ] || return 1
   local out
-  out="$("${RUNSC_BIN}" version 2>/dev/null || true)"
+  out="$("${RUNSC_BIN}" --version 2>/dev/null || true)"
   printf '%s' "${out}" | grep -q "release-${RUNSC_VERSION}"
 }
 
@@ -68,7 +68,7 @@ daemon_offers_runsc() {
 # gvisor-bin/ directory of companion binaries that runsc requires next
 # to itself (gvisor_sentry first). Without them every container start
 # dies with "sidecar gvisor_sentry not usable" — the docker CLI exits
-# 127 — while `runsc version` keeps reporting the pin. The install
+# 127 — while `runsc --version` keeps reporting the pin. The install
 # marker below is written only after everything is in place, so a
 # half-install (binaries landed, companions missing, exactly the state
 # the run of 2026-12-10 left on the queue machine) is never aligned.
@@ -141,7 +141,7 @@ gvisor_status() {
   # some other release is drift, not aligned.
   local ver path_hit
   if [ -x "${RUNSC_BIN}" ]; then
-    ver="$("${RUNSC_BIN}" version 2>/dev/null | head -n 1 || true)"
+    ver="$("${RUNSC_BIN}" --version 2>/dev/null | head -n 1 || true)"
     if runsc_reports_pinned; then
       status_line aligned "host: installed runsc ${ver:-reports nothing} (${RUNSC_BIN})"
     else
