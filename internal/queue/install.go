@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -149,7 +150,37 @@ func formatBinaryStamp(s binaryStamp) string {
 	return fmt.Sprintf("%s %d %d %d %d", s.path, s.inode, s.size, sec, nsec)
 }
 
-func writeEnvFile(e *Env, path, repo, repoDir, self string) error {
+func previousEnvFileKnobs(path string) map[string]string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	allowed := make(map[string]bool, len(envFileKnobs))
+	for _, key := range envFileKnobs {
+		allowed[key] = true
+	}
+	out := make(map[string]string)
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		key = strings.TrimSpace(key)
+		value = strings.TrimSpace(value)
+		if key == "" || value == "" || !allowed[key] {
+			continue
+		}
+		out[key] = value
+	}
+	return out
+}
+
+func writeEnvFile(e *Env, path, repo, repoDir, self string) (keptLines []string, err error) {
+	preserved := previousEnvFileKnobs(path)
 	env, set := os.LookupEnv("QUEUE_SANDBOX")
 	env = strings.TrimSpace(env)
 	// #699: an unset QUEUE_SANDBOX adopts gvisor as the install-time
@@ -161,10 +192,13 @@ func writeEnvFile(e *Env, path, repo, repoDir, self string) error {
 	// neither arm nor re-arm a gvisor env file the daemon cannot run.
 	render := env
 	if !set {
-		render = "gvisor"
+		render = preserved["QUEUE_SANDBOX"]
+		if render == "" {
+			render = "gvisor"
+		}
 	}
 	if err := sandboxInstallPreflight(render); err != nil {
-		return err
+		return nil, err
 	}
 	lines := []string{
 		"# EnvironmentFile for systemd unit opencode-queue@" + e.Slug,
@@ -175,11 +209,24 @@ func writeEnvFile(e *Env, path, repo, repoDir, self string) error {
 	for _, key := range envFileKnobs {
 		if key == "QUEUE_SANDBOX" {
 			if render != "" {
+				if !set && preserved["QUEUE_SANDBOX"] != "" {
+					keptLines = append(keptLines, key+"="+render)
+				}
 				lines = append(lines, key+"="+render)
 			}
 			continue
 		}
-		if value := strings.TrimSpace(os.Getenv(key)); value != "" {
+		value, knobSet := os.LookupEnv(key)
+		value = strings.TrimSpace(value)
+		if knobSet && value != "" {
+			lines = append(lines, key+"="+value)
+			continue
+		}
+		if knobSet {
+			continue
+		}
+		if value, ok := preserved[key]; ok {
+			keptLines = append(keptLines, key+"="+value)
 			lines = append(lines, key+"="+value)
 		}
 	}
@@ -191,7 +238,15 @@ func writeEnvFile(e *Env, path, repo, repoDir, self string) error {
 			lines = append(lines, envBinStampKey+"="+formatBinaryStamp(stamp))
 		}
 	}
-	return os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
+	return keptLines, os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
+}
+
+func keptKnobsNote(kept []string) string {
+	if len(kept) == 0 {
+		return ""
+	}
+	sort.Strings(kept)
+	return "queue: kept from the previous env file: " + strings.Join(kept, ", ") + "\n"
 }
 
 func renderUnit(src []byte, root, self, stateRoot, dst string) error {
@@ -295,7 +350,8 @@ func Install(e *Env) (string, string, error) {
 			return "", "", err
 		}
 	}
-	if err := writeEnvFile(e, filepath.Join(e.UnitDir, instanceEnvName(e)), repo, root, self); err != nil {
+	kept, err := writeEnvFile(e, filepath.Join(e.UnitDir, instanceEnvName(e)), repo, root, self)
+	if err != nil {
 		return "", "", err
 	}
 	timer := instanceTimerName(e)
@@ -330,6 +386,7 @@ func Install(e *Env) (string, string, error) {
 			"queue: watch it: journalctl --user -u '%s' -f\n"+
 			"queue: run one pass now: factory run\n"+
 			"queue: weekly rollup: %s appends the spend report to %s\n", cadencePhrase(e.timerIntervalMinutes()), repo, root, e.Slug, passUnitPrefix(e.Slug)+"*.service", instanceRollupTimerName(e), filepath.Join(e.Root, "rollup.log"))
+	out += keptKnobsNote(kept)
 	if wasActive {
 		out += alignRespondUnit(e, respond)
 	}
@@ -503,7 +560,8 @@ func RespondInstall(e *Env) (string, string, error) {
 	if err := renderUnit(data, root, self, e.Root, filepath.Join(e.UnitDir, instanceRespondServiceName(e))); err != nil {
 		return "", "", err
 	}
-	if err := writeEnvFile(e, filepath.Join(e.UnitDir, instanceEnvName(e)), repo, root, self); err != nil {
+	kept, err := writeEnvFile(e, filepath.Join(e.UnitDir, instanceEnvName(e)), repo, root, self)
+	if err != nil {
 		return "", "", err
 	}
 	if err := exec.Command("systemctl", "--user", "daemon-reload").Run(); err != nil {
@@ -518,6 +576,7 @@ func RespondInstall(e *Env) (string, string, error) {
 		"queue respond: installed — one listen pass every %d seconds\n"+
 			"queue respond: repo %s, checkout %s, instance %s\n"+
 			"queue respond: watch it: journalctl --user -u %s -f\n", e.watchSeconds(), repo, root, e.Slug, respond)
+	out += keptKnobsNote(kept)
 	if wasActive {
 		out += alignRespondUnit(e, respond)
 	}

@@ -73,18 +73,21 @@ EnvironmentFile. It always pins `QUEUE_REPO` (same resolution as
 in the install's environment: `QUEUE_DEFAULT_BRANCH`, the
 `QUEUE_LABEL_*` set (`TRIAGE` optional, default
 `needs-triage`), and the sandbox knobs (`QUEUE_SANDBOX` plus the
-`QUEUE_DOCKER_*` set). Seeding is from the install environment
-only: a knob absent from it is not written, and the next
-`factory install` regenerates the file without it — the one
-exception is the #699 install default: an unset `QUEUE_SANDBOX`
-still renders `QUEUE_SANDBOX=gvisor` (a set-but-empty value is the
-host opt-out and renders no line), and the install refuses to write
-the gvisor line when the daemon cannot run it ("Docker sandbox
-mode" below) —
-hand-edits to the env file do not survive regeneration, so set
-sandbox knobs in the environment that runs `install`
-(re-run `install` with `QUEUE_SANDBOX=…` exported or re-export
-it in the profile that runs `install`). `WorkingDirectory=` stays
+`QUEUE_DOCKER_*` set). Regenerating the file resolves each knob by
+who speaks to it (#956): an exported knob wins and re-renders from
+the install environment; a knob exported set-but-empty is the
+explicit host opt-out and drops its line; a knob the environment is
+silent on keeps the value the previous env file rendered — hand
+patches and earlier seeds survive a bare `factory install`. From a
+file without a line for that knob the render falls back to the
+install defaults: the line stays absent for the rest, and for
+`QUEUE_SANDBOX` the #699 install default `gvisor` renders (the
+install refuses to write the gvisor line when the daemon cannot run
+it, "Docker sandbox mode" below). Removing a knob is explicit: export
+it set-but-empty for the reinstall, or delete its env-file line
+first. Nothing moves silently either way — the install prints
+`queue: kept from the previous env file: …` naming every value it
+carried forward. `WorkingDirectory=` stays
 the factory checkout the install ran from; the env file points the
 pass at the repo it manages, and `status`/`uninstall` operate on
 that same instance. The shell script's `install`/`uninstall` print
@@ -1494,8 +1497,11 @@ unset knob, and the same install preflights the daemon exactly like
 and the effective runtime (`QUEUE_DOCKER_RUNTIME` trimmed, else
 `runsc`) in the daemon's runtime table — aborting with the exact
 manual steps and the opt-outs when any of the three fails, before a
-single unit is enabled. Existing installs seeded before #699 keep
-their env-file value until the next install regenerates the file.
+single unit is enabled. An install from an env file without a
+`QUEUE_SANDBOX` line renders that fresh default (#699); a file that
+already rendered a sandbox value keeps it across regenerations
+(#956) until an exported value wins or the set-but-empty host
+opt-out drops the line.
 
 Sandbox sessions need Docker, `python3` on the host (the egress proxy
 below) and the session image built first (`docs/queue-docker.md`,
@@ -1513,7 +1519,7 @@ file, as with every knob.
 
 | Variable                   | Default                                                                    | Meaning                                                                                                                                                               |
 | -------------------------- | -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `QUEUE_SANDBOX`            | unset (install seeds `gvisor`, #699)                                       | `docker`/`gvisor` = container, unset = host; anything else dies early; set-but-empty renders no env line (host opt-out)                                               |
+| `QUEUE_SANDBOX`            | unset (install seeds `gvisor`, #699; #956 keeps an env-file value)         | `docker`/`gvisor` = container, unset = host; anything else dies early; set-but-empty renders no env line (host opt-out)                                               |
 | `QUEUE_DOCKER_SCRIPT`      | `<QUEUE_REPO_DIR>/docker/session-run.sh`                                   | runner-script override; must be executable                                                                                                                            |
 | `QUEUE_DOCKER_CPUS`        | `4`                                                                        | container `--cpus`                                                                                                                                                    |
 | `QUEUE_DOCKER_MEMORY`      | `8g`                                                                       | container `--memory`                                                                                                                                                  |

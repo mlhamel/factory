@@ -498,39 +498,55 @@ func TestInstallSeedsSandboxKnobs(t *testing.T) {
 		}
 		return string(data)
 	}
-
-	t.Setenv("QUEUE_SANDBOX", "docker")
-	t.Setenv("QUEUE_DOCKER_MEMORY", "4g")
-	if _, _, err := Install(e); err != nil {
-		t.Fatal(err)
+	install := func() {
+		t.Helper()
+		if _, _, err := Install(e); err != nil {
+			t.Fatal(err)
+		}
 	}
-	for _, want := range []string{"QUEUE_SANDBOX=docker\n", "QUEUE_DOCKER_MEMORY=4g\n"} {
-		if !strings.Contains(readEnv(), want) {
-			t.Fatalf("env file missing %q:\n%s", want, readEnv())
+	have := func(want ...string) {
+		t.Helper()
+		got := readEnv()
+		for _, line := range want {
+			if !strings.Contains(got, line) {
+				t.Fatalf("env file missing %q:\n%s", line, got)
+			}
+		}
+	}
+	miss := func(not ...string) {
+		t.Helper()
+		got := readEnv()
+		for _, line := range not {
+			if strings.Contains(got, line) {
+				t.Fatalf("env file unexpectedly has %q:\n%s", line, got)
+			}
 		}
 	}
 
+	t.Setenv("QUEUE_SANDBOX", "docker")
+	t.Setenv("QUEUE_DOCKER_MEMORY", "4g")
+	install()
+	have("QUEUE_SANDBOX=docker\n", "QUEUE_DOCKER_MEMORY=4g\n")
+
 	os.Unsetenv("QUEUE_DOCKER_MEMORY")
-	t.Setenv("QUEUE_SANDBOX", "gvisor")
-	if _, _, err := Install(e); err != nil {
+	os.Unsetenv("QUEUE_SANDBOX")
+	out, _, err := Install(e)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if got := readEnv(); !strings.Contains(got, "QUEUE_SANDBOX=gvisor\n") {
-		t.Fatalf("gvisor seed missing:\n%s", got)
-	}
-	if got := readEnv(); strings.Contains(got, "QUEUE_DOCKER_MEMORY=") {
-		t.Fatalf("a second install without QUEUE_DOCKER_MEMORY kept the knob:\n%s", got)
+	have("QUEUE_SANDBOX=docker\n", "QUEUE_DOCKER_MEMORY=4g\n")
+	if want := "queue: kept from the previous env file: QUEUE_DOCKER_MEMORY=4g, QUEUE_SANDBOX=docker\n"; !strings.Contains(out, want) {
+		t.Fatalf("the kept-knobs note misses the preserved values, want %q:\n%s", want, out)
 	}
 
+	t.Setenv("QUEUE_SANDBOX", "gvisor")
+	install()
+	have("QUEUE_SANDBOX=gvisor\n", "QUEUE_DOCKER_MEMORY=4g\n")
+	miss("QUEUE_SANDBOX=docker\n")
+
 	os.Unsetenv("QUEUE_SANDBOX")
-	if _, _, err := Install(e); err != nil {
-		t.Fatal(err)
-	}
-	// #699: unset now adopts the gvisor install default — the old
-	// host no-op is an explicit set-but-empty QUEUE_SANDBOX=.
-	if got := readEnv(); !strings.Contains(got, "QUEUE_SANDBOX=gvisor\n") {
-		t.Fatalf("an unset knob must adopt the gvisor install default:\n%s", got)
-	}
+	install()
+	have("QUEUE_SANDBOX=gvisor\n", "QUEUE_DOCKER_MEMORY=4g\n")
 
 	// The host opt-out: a set-but-empty QUEUE_SANDBOX renders no
 	// QUEUE_SANDBOX line and skips the gvisor preflight entirely —
@@ -539,11 +555,77 @@ func TestInstallSeedsSandboxKnobs(t *testing.T) {
 	if err := os.Remove(filepath.Join(bin, "docker")); err != nil {
 		t.Fatal(err)
 	}
+	install()
+	miss("QUEUE_SANDBOX=")
+	have("QUEUE_DOCKER_MEMORY=4g\n")
+
+	// #699: unset now adopts the gvisor install default — the old
+	// host no-op is an explicit set-but-empty QUEUE_SANDBOX=.
+	stubBin(t, bin, "docker", sandboxDockerStubBody)
+	os.Unsetenv("QUEUE_SANDBOX")
+	install()
+	have("QUEUE_SANDBOX=gvisor\n", "QUEUE_DOCKER_MEMORY=4g\n")
+}
+
+func TestInstallKeepsHandPatchedKnobs(t *testing.T) {
+	bin := stubPath(t)
+	stubGh(t, bin)
+	tokenPath := stubToken(t, bin)
+	stubSystemctl(t, bin)
+	stubBin(t, bin, "loginctl", "echo Linger=yes")
+	stubSandboxRunsc(t, bin)
+	root := t.TempDir()
+	e, units, _ := systemdUnitEnv(t, root, tokenPath)
+
 	if _, _, err := Install(e); err != nil {
 		t.Fatal(err)
 	}
-	if got := readEnv(); strings.Contains(got, "QUEUE_SANDBOX=") {
-		t.Fatalf("the set-but-empty host opt-out must render no sandbox line:\n%s", got)
+	envPath := filepath.Join(units, instanceEnvName(e))
+	data, err := os.ReadFile(envPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	patched := strings.TrimRight(string(data), "\n") +
+		"\nQUEUE_DOCKER_SCRIPT=" + root + "/docker/session-run.sh\n" +
+		"QUEUE_DOCKER_MEMORY=4g\n" +
+		"QUEUE_LABEL_TRIAGE=agent-ready\n" +
+		"QUEUE_TOKEN_SECRET=hush\n"
+	if err := os.WriteFile(envPath, []byte(patched), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out, _, err := Install(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err = os.ReadFile(envPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"QUEUE_DOCKER_SCRIPT=" + root + "/docker/session-run.sh\n",
+		"QUEUE_DOCKER_MEMORY=4g\n",
+		"QUEUE_LABEL_TRIAGE=agent-ready\n",
+		"QUEUE_SANDBOX=gvisor\n",
+		envBinStampKey + "=",
+	} {
+		if !strings.Contains(string(data), want) {
+			t.Fatalf("the hand patch did not survive the reinstall, missing %q:\n%s", want, data)
+		}
+	}
+	if got := string(data); strings.Contains(got, "QUEUE_TOKEN_SECRET=") {
+		t.Fatalf("a key outside envFileKnobs carried forward:\n%s", got)
+	}
+	if !strings.Contains(out, "queue: kept from the previous env file: ") {
+		t.Fatalf("the install output does not name the kept knobs:\n%s", out)
+	}
+	for _, want := range []string{"QUEUE_DOCKER_SCRIPT=", "QUEUE_DOCKER_MEMORY=4g", "QUEUE_LABEL_TRIAGE=agent-ready"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("the kept-knobs note misses %q:\n%s", want, out)
+		}
+	}
+	if got := out; strings.Contains(got, "QUEUE_TOKEN_SECRET=") {
+		t.Fatalf("a key outside envFileKnobs reached the kept-knobs note:\n%s", got)
 	}
 }
 
