@@ -29,7 +29,16 @@ one-shot localhost page whose form auto-POSTs the manifest to
 github.com, catching the `?code=&state=` callback (or a manually
 pasted code), converting it once, and writing `github-app.conf` + the
 PEM key (mode 600) where the readers below pick them up; a wrong
-manual pair is rejected before any file is written. Headless runs
+manual pair is rejected before any file is written. The manifest page
+pre-fills the App name derived from the repo
+(`<owner>-<repo>-factory-agent`, capped at the 34 characters GitHub
+allows, editable there), and the wait for a missing installation
+prints the numbered four-step guidance with the installation URL.
+When the conversion response carries the App's slug, `github-app.conf`
+gains a `QUEUE_BOT_USER=<slug>[bot]` line next to the App id, and the
+running pass is readdressed to that bot user in place — the recorded
+login is what a generic install leaves behind for the drainer's bot
+match. Headless runs
 print the manual instructions instead of prompting.
 `factory setup --check` is the read-only state report.
 

@@ -47,7 +47,8 @@
 # credential preflight checks (#744) are printed under the header and
 # never abort the run: whether the GitHub App is installed on this
 # repo — a miss reports the exact installation URL, derived from the
-# configured bot login (QUEUE_BOT_USER), never a guessed address — and
+# configured bot login (QUEUE_BOT_USER, else a generic install's
+# recorded conf line), never a guessed address — and
 # whether the App private key sits at the path the token helper reads
 # (GITHUB_APP_KEY_FILE, else /run/openhands-github-app.pem, else
 # ~/.config/openhands/github-app.pem) with mode 600. The key file is
@@ -60,10 +61,13 @@
 # prints the create-App instructions and stops with exit 2, a --check
 # pass reports the missing pair read-only (no prompt, no listener, no
 # browser, no file writes), and an interactive run registers the App
-# through the browser manifest form (one unauthenticated conversions
-# call per code, the App id and PEM written without ever echoing
-# either) with a hand-recording fallback leg that answers the pair
-# prompts again (a wrong pair is rejected before any write).
+# through the browser manifest form (the page pre-fills the App name
+# derived from the repo, capped at the 34 characters GitHub allows;
+# when the conversion carries the App slug, the conf records
+# QUEUE_BOT_USER=<slug>[bot] beside the App id; one unauthenticated
+# conversions call per code; the App id and PEM written without ever
+# echoing either) with a hand-recording fallback leg that answers the
+# pair prompts again (a wrong pair is rejected before any write).
 # Unless --no-install, it then wires
 # the drainer units exactly like `factory install`.
 # The pass closes with a consolidated report (#746): one line per step —

@@ -398,6 +398,8 @@ func TestGitHubAppInteractiveNotInstalledWaitsThenGivesUp(t *testing.T) {
 	if step.fix != "install the App for this repo, then re-run factory setup" {
 		t.Fatalf("unexpected fix: %q", step.fix)
 	}
+	mustContain(t, buf.String(), "1. open "+appInstallURL(e))
+	mustContain(t, buf.String(), "4. come back here and press Enter")
 	if *opened {
 		t.Fatal("the wait loop must never open a browser — only the manifest flow does")
 	}
@@ -700,6 +702,7 @@ func TestGitHubAppManifestFlowListenerCallback(t *testing.T) {
 	}
 	var manifest struct {
 		Name        string `json:"name"`
+		URL         string `json:"url"`
 		Public      bool   `json:"public"`
 		RedirectURL string `json:"redirect_url"`
 		Hook        struct {
@@ -710,8 +713,11 @@ func TestGitHubAppManifestFlowListenerCallback(t *testing.T) {
 	if err := json.Unmarshal([]byte(html.UnescapeString(fields[1])), &manifest); err != nil {
 		t.Fatalf("the manifest does not decode: %v", err)
 	}
-	if manifest.Name != strings.TrimSuffix(defaultBotUser, "[bot]") {
+	if manifest.Name != appDeriveName("octo-org/repo") {
 		t.Fatalf("manifest name: %q", manifest.Name)
+	}
+	if manifest.URL != "https://github.com/octo-org/repo" {
+		t.Fatalf("manifest url: %q", manifest.URL)
 	}
 	if manifest.Public {
 		t.Fatal("the manifest must register a private app")
@@ -750,6 +756,102 @@ func TestGitHubAppManifestFlowListenerCallback(t *testing.T) {
 	}
 	if string(confBody) != "GITHUB_APP_ID=123456\n" {
 		t.Fatalf("conf content: %q", confBody)
+	}
+}
+
+// TestGitHubAppManifestFlowListenerSlugCarried pins the slug shape: a
+// 201 conversion response that carries the App's slug writes the
+// two-line conf (id + QUEUE_BOT_USER) and re-addresses the run's Env
+// in-run — the recorded bot user is the one the rest of the pass uses
+// before any restart.
+func TestGitHubAppManifestFlowListenerSlugCarried(t *testing.T) {
+	e, conf, _ := appStageSetup(t)
+
+	type stageResult struct {
+		line string
+		step setupStep
+		stop bool
+		err  error
+	}
+	resCh := make(chan stageResult, 1)
+	browserCh := make(chan string, 1)
+	origBrowser := setupOpenBrowser
+	setupOpenBrowser = func(page string) error {
+		select {
+		case browserCh <- page:
+		default:
+		}
+		return nil
+	}
+	t.Cleanup(func() { setupOpenBrowser = origBrowser })
+
+	pem64 := base64.StdEncoding.EncodeToString(appTestPEM(t))
+	respBody, err := json.Marshal(map[string]any{"id": "123456", "pem": pem64, "slug": "acme-widgets-factory"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, _ := startConversions(t, appConversionCase{status: http.StatusCreated, body: string(respBody)})
+	pinAppAPI(t, base)
+	appMintStub(t, `[{"id":401,"account":{"login":"octo-org"}}]`)
+	answers := promptAnswersFile(t, "")
+	pinSetupHooks(t, answers, new(bytes.Buffer), true)
+
+	go func() {
+		line, step, stop, err := appStageRun(e, "octo-org/repo", SetupOptions{})
+		resCh <- stageResult{line, step, stop, err}
+	}()
+
+	select {
+	case root := <-browserCh:
+		resp, err := http.Get(root)
+		if err != nil {
+			t.Fatalf("root GET: %v", err)
+		}
+		page := new(bytes.Buffer)
+		_, err = page.ReadFrom(resp.Body)
+		resp.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		fields := regexp.MustCompile(`action="([^"]+)"`).FindStringSubmatch(page.String())
+		if fields == nil {
+			t.Fatalf("the root page carries no auto-submit form:\n%s", page.String())
+		}
+		u, err := url.Parse(html.UnescapeString(fields[1]))
+		if err != nil {
+			t.Fatalf("the form target does not parse: %v", err)
+		}
+		state := u.Query().Get("state")
+		if state == "" {
+			t.Fatal("the form target carries no state")
+		}
+		callback := strings.TrimSuffix(root, "/") + "/app-manifest?code=cb-code-10&state=" + url.QueryEscape(state)
+		resp, err = http.Get(callback)
+		if err != nil {
+			t.Fatalf("callback GET: %v", err)
+		}
+		resp.Body.Close()
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stage never opened the manifest page")
+	}
+
+	res := <-resCh
+	if res.err != nil {
+		t.Fatalf("the callback flow failed: %v", res.err)
+	}
+	if res.stop {
+		t.Fatalf("the callback flow must complete the pair: %s", res.line)
+	}
+	mustContain(t, res.line, "verified (repo-scoped token minted for octo-org/repo)")
+	confBody, err := os.ReadFile(conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(confBody) != "GITHUB_APP_ID=123456\nQUEUE_BOT_USER=acme-widgets-factory[bot]\n" {
+		t.Fatalf("conf content: %q", confBody)
+	}
+	if e.BotUser != "acme-widgets-factory[bot]" {
+		t.Fatalf("BotUser after the run = %q, want the recorded slug", e.BotUser)
 	}
 }
 
@@ -894,5 +996,29 @@ func TestAppNonceShapes(t *testing.T) {
 	}
 	if subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1 {
 		t.Fatal("two draws must differ")
+	}
+}
+
+// TestGitHubAppDeriveName pins the name derivation: the derived shape
+// (<owner>-<repo>-factory-agent), the documented 34-character cap with
+// a trailing-hyphen strip, collapsing repeats, and the fallback when
+// nothing legible survives.
+func TestGitHubAppDeriveName(t *testing.T) {
+	for _, tc := range []struct {
+		repo, want string
+	}{
+		{"octo-org/repo", "octo-org-repo-factory-agent"},
+		{"acme/industrial-widget-systems", "acme-industrial-widget-systems-fac"},
+		{"zz/aaaaaaaaaa-bbbbbbbbbb-cccccccc-d", "zz-aaaaaaaaaa-bbbbbbbbbb-cccccccc"},
+		{"acme//my--repo  name", "acme-my-repo-name-factory-agent"},
+		{"", "factory-agent"},
+		{"///", "factory-agent"},
+	} {
+		if got := appDeriveName(tc.repo); got != tc.want {
+			t.Fatalf("appDeriveName(%q) = %q, want %q", tc.repo, got, tc.want)
+		}
+		if got := appDeriveName(tc.repo); len(got) > appMaxAppName || strings.HasSuffix(got, "-") {
+			t.Fatalf("appDeriveName(%q) = %q exceeds the shape guarantees", tc.repo, got)
+		}
 	}
 }
