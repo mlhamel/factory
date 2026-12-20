@@ -528,9 +528,28 @@ func runSetupMintStub(t *testing.T) {
 	t.Setenv("GITHUB_API", srv.URL)
 }
 
+// runSetupPrereqStubs drops a git and an always-healthy docker stub
+// onto a fixture PATH: the #936 prereq stage runs first in every setup
+// pass, so a PATH without both stops the pass at the prereqs. The
+// docker stub answers the info probe with a healthy daemon line and
+// exits 0 for everything else, keeping the sandbox preflight's image
+// look-ups present.
+func runSetupPrereqStubs(t *testing.T, bin string) {
+	t.Helper()
+	for _, stub := range [][2]string{
+		{"git", "#!/bin/sh\nexit 0\n"},
+		{"docker", "#!/bin/sh\ncase $1 in info) echo 'version=29.10.1';; esac\nexit 0\n"},
+	} {
+		if err := os.WriteFile(filepath.Join(bin, stub[0]), []byte(stub[1]), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestRunSetupNoInstallRunsExit0(t *testing.T) {
 	bin := t.TempDir()
 	t.Setenv("PATH", bin)
+	runSetupPrereqStubs(t, bin)
 	if err := os.WriteFile(filepath.Join(bin, "gh"),
 		[]byte("#!/bin/sh\n"+runSetupGhStubBody), 0o755); err != nil {
 		t.Fatal(err)
@@ -634,6 +653,7 @@ func TestRunSetupCheckAndNoInstallMutuallyExclusive(t *testing.T) {
 func TestRunSetupCheckFreshRepoExits2WithReport(t *testing.T) {
 	bin := t.TempDir()
 	t.Setenv("PATH", bin)
+	runSetupPrereqStubs(t, bin)
 	if err := os.WriteFile(filepath.Join(bin, "gh"),
 		[]byte("#!/bin/sh\n"+runSetupGhStubBody), 0o755); err != nil {
 		t.Fatal(err)

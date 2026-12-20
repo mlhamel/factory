@@ -259,6 +259,22 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 	}
 	root := absRepoRoot(e)
 
+	// #936: the prereq stage runs before every credential- or machine-
+	// touching step — git and docker are the two binaries every later
+	// stage silently leans on, so a missing or unreachable one stops
+	// the pass early (write and --check alike) with its single
+	// remediation instead of a storm of downstream failures. Healthy
+	// prereqs change nothing on a full pass: the stage says nothing and
+	// adds no rows; --check keeps reporting both of them read-only.
+	prereqLine, prereqSteps, prereqStop := prereqSetupStage(opts.Check)
+	if prereqStop {
+		sp.Stop()
+		early := &strings.Builder{}
+		fmt.Fprintf(early, "queue: setup for %s\n", repo)
+		fmt.Fprintln(early, prereqLine)
+		return finishSetupReport(early, prereqSteps, "")
+	}
+
 	// #934: the host-CLI provisioning stage runs before every later
 	// stage — on a fresh host there is no gh yet, so the gh prereq
 	// check and the GitHub App stage would die before this pass could
@@ -399,6 +415,11 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 
 	out := &strings.Builder{}
 	fmt.Fprintf(out, "queue: setup for %s\n", repo)
+	// #936: the prereqs detail line leads a --check pass; a full pass
+	// with healthy prereqs prints nothing here — the stage adds no row.
+	if prereqLine != "" {
+		fmt.Fprintln(out, prereqLine)
+	}
 	fmt.Fprintln(out, appLine)
 	fmt.Fprintln(out, keyLine)
 	if e.Verbose {
@@ -433,10 +454,9 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 			fmt.Fprintln(out, line)
 		}
 		out.WriteString(wsl2Report)
-		return finishSetupReport(out, append(setupStepList(appStep, keyStep, labelStep, agentsStep,
+		return finishSetupReport(out, append(append(prereqSteps, setupStepList(appStep, keyStep, labelStep, agentsStep,
 			templateStep, labelStateStep, configStep, providerStep, ocConfigStep, appStageStep, unitsStep, sandboxStep,
-			gvisorStep, migrationSteps),
-			wsl2Steps...), "")
+			gvisorStep, migrationSteps)...), wsl2Steps...), "")
 	}
 	if opts.NoInstall {
 		fmt.Fprintln(out, "units: skipped (--no-install)")
@@ -447,9 +467,9 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 			fmt.Fprintln(out, line)
 		}
 		out.WriteString(wsl2Report)
-		return finishSetupReport(out, append(setupStepList(appStep, keyStep, labelStep, agentsStep,
+		return finishSetupReport(out, append(append(prereqSteps, setupStepList(appStep, keyStep, labelStep, agentsStep,
 			templateStep, labelStateStep, configStep, providerStep, ocConfigStep, appStageStep,
-			setupStep{"units", setupSkipped, ""}, sandboxStep, gvisorStep, migrationSteps),
+			setupStep{"units", setupSkipped, ""}, sandboxStep, gvisorStep, migrationSteps)...),
 			wsl2Steps...),
 			"add the drainer later with: factory install\n")
 	}
@@ -470,9 +490,9 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 		fmt.Fprintln(out, line)
 	}
 	out.WriteString(wsl2Report)
-	return finishSetupReport(out, append(setupStepList(appStep, keyStep, labelStep, agentsStep,
+	return finishSetupReport(out, append(append(prereqSteps, setupStepList(appStep, keyStep, labelStep, agentsStep,
 		templateStep, labelStateStep, configStep, providerStep, ocConfigStep, appStageStep, unitsStep, sandboxStep,
-		gvisorStep, migrationSteps),
+		gvisorStep, migrationSteps)...),
 		wsl2Steps...),
 		installHint)
 }
@@ -487,7 +507,13 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 // directly after its sibling). The #803 WSL2
 // environment rows (wsl2, paths, clock) print when the host is WSL2;
 // the caller appends them after sandbox so the list keeps tracking the
-// detail lines' print order.
+// detail lines' print order. The #936 prereq rows (git, docker) lead
+// any report that carries them — their detail line leads the pass —
+// so every caller prepends the stage's steps: --check always
+// (read-only verified rows included), a full pass only when the stage
+// surfaced them (a missing binary, or a down daemon as an action
+// item); with healthy prereqs a full pass neither prints the line nor
+// adds the rows.
 func setupStepList(app, key, labels, agents, template, labelState, config, provider, opencode, githubApp, units, sandbox, gvisor setupStep, migration []setupStep) []setupStep {
 	list := []setupStep{app, key, labels, agents, template, labelState}
 	return append(append(list, migration...), config, provider, opencode, githubApp, units, sandbox, gvisor)
