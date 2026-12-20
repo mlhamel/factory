@@ -174,6 +174,40 @@ func TestClaimIssueLandsWorkingWithoutReady(t *testing.T) {
 	}
 }
 
+// #952: the claim's one edit mops up the residual state labels a hand
+// agent-ready relabel can ride in with — issue #952 claimed with
+// needs-triage still on it (owner added agent-ready in the UI without
+// removing it) and the residue survived until a later reconcile pass.
+// needs-human is not part of the mop: it legitimately persists beside
+// agent-working. The whole want line pins the call-site order too —
+// removals fire in the passed order (ready, triage, done, blocked)
+// ahead of the add — so an argument reorder surfaces here.
+func TestClaimIssueMopsResidualStateLabels(t *testing.T) {
+	e, data := relabelEnv(t)
+	seedLabels(t, data, "42", "agent-ready", "needs-triage",
+		"agent-done", "agent-blocked", "needs-human")
+	claimed := filepath.Join(t.TempDir(), "claimed")
+	t.Setenv("GH_STUB_CLAIMED", claimed)
+
+	ctx := claimContext("42", 3, "/tmp/slot-3",
+		"master", "abc123", "origin/master",
+		"/tmp/slot-3/.opencode/STATE-42-stamp.md")
+	if err := claimIssue(e, "mlhamel/factory", "42", "20261220-120000", ctx); err != nil {
+		t.Fatal(err)
+	}
+	gh, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "gh issue edit 42 --repo mlhamel/factory --remove-label agent-ready --remove-label needs-triage --remove-label agent-done --remove-label agent-blocked --add-label agent-working"
+	if !containsWholeLine(gh, want) {
+		t.Fatalf("gh log missing %q:\n%s", want, gh)
+	}
+	if strings.Contains(gh, "--remove-label needs-human") {
+		t.Fatalf("needs-human sits beside agent-working by design, gh log:\n%s", gh)
+	}
+}
+
 // Same crux on the block path: agent-working is gone and needs-human,
 // the lifecycle invariant, still lands — in one emitted edit, with the
 // best-effort removal dropped instead of aborting the whole edit.

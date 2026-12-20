@@ -1853,7 +1853,8 @@ func claimIssue(e *Env, repo, n, stamp, ctx string) error {
 		return err
 	}
 	captureClaimCommentID(e, n, stamp, out)
-	return RelabelIssue(e, repo, n, e.Labels.Working, e.Labels.Ready)
+	return RelabelIssue(e, repo, n, e.Labels.Working, e.Labels.Ready,
+		e.Labels.Triage, e.Labels.Done, e.Labels.Blocked)
 }
 
 // blockCommentPrefix opens the first line of every blockIssue note.

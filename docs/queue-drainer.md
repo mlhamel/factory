@@ -421,7 +421,15 @@ configured nothing invents a cost figure.
     scan: one WARNING line, the candidate stays unclaimed, the walk
     continues; every candidate held, the pass ends
     quietly. The claim: remove `agent-ready`, add `agent-working`,
-    comment that the drainer picked it up — the claim comment keeps
+    comment that the drainer picked it up — the same edit mops up
+    residual state labels a hand relabel can leave beside
+    `agent-ready` (`needs-triage`, `agent-done`, `agent-blocked`;
+    #952: an owner-added `agent-ready` used to leave `needs-triage`
+    riding along until a later reconcile pass) while `needs-human`
+    legitimately persists beside `agent-working`; a removal only
+    fires for a label the issue actually carries (the #325
+    read-then-edit), so the mop costs nothing on a clean issue. The
+    claim comment keeps
     the reaper prefix
     and carries the claim context (slot and worktree path, base
     branch or sha resolved at pickup, the session's logbook path),
