@@ -7,7 +7,245 @@ entry block exactly as it appears below, and `make changelog`
 Sections are `## YYYY-MM-DD` (local commit date), newest first; entries
 reference the committing hash, newest commit first within a section.
 
+## 2026-12-20
+
+- `d097008` — every drain pass now tees its rendered say-lines into a drain log:
+  one O_APPEND write per line into `<root>/drain.log` (path overridable with
+  `QUEUE_RUN_LOG`), rotating the file to `drain.log.1` once it passes 1 MiB.
+  `factory logs` with no argument follows the drain log that every pass writes
+  (`-F`, rotation-safe), `logs --session` keeps the newest session log and
+  `logs <n>` stays as-is; documented in README and docs/queue-drainer.md,
+  covered by queue and help tests.
+
+- `e05daf4` — the two remaining `make gh-app-install` remediation strings (the
+  gh-token prereq check in `internal/queue/gh.go` and the session-clean die in
+  `internal/queue/clean.go`) teach the shipped route:
+  `run: factory setup to install the gh-app-token helper`, matching the sibling
+  prereq-error shape (`run: factory setup to install the pinned gh`); a
+  binary-only machine without the factory checkout can actually follow the
+  remedy it prints. The exact-string tests in `clean_test.go` and
+  `gh_token_test.go` are synced.
+
+- `ba06d13` — `factory setup` gains its earliest stage (#936): before any
+  credential- or machine-touching step it verifies `git` and docker presence
+  plus daemon reachability — the same read-only `docker info` the sandbox
+  preflight runs, 30s cap. A missing binary stops the pass with the #936 minimal
+  report: one row and one remediation per missing prereq, the distro-exact
+  install command (apt / dnf / yum / apk / pacman, by probe order) or the plain
+  docs pointer when no family resolves (docs.docker.com/engine/install/,
+  git-scm.com). Docker present but daemon-down stays distinct — start and enable
+  wording, OpenRC recipe on the apk family — as an action row in both modes
+  without stopping the pass: the sandbox preflight remains the non-fatal
+  authority for a down daemon (#646, #746). `factory setup --check` reports both
+  prereqs read-only, verified rows when healthy; a present-and-healthy host
+  proceeds exactly as before.
+
+- `7557712` — hermeticize the queue's tests against a hostile ambient
+  XDG*CONFIG_HOME (#939): pinKeyEnv and the ensureOpenCodeDirs
+  idempotency/concurrency fixture now take the shared pinXdgEmpty pin their
+  passing siblings already use, so the six SessionRun/startup-dir tests that
+  died on ensureOpenCodeDirs' mkdirs inside a read-only override pass on a bare
+  `go test`, and the Makefile runner environment unsets XDG*\* instead of
+  defaulting them when unset — the default preserved the override whenever the
+  variable was already set, while unset's fallback chain resolves to the same
+  HOME-relative paths.
+
+- `414412e` — stamp failed drain passes into costs.jsonl: a pass unit that dies
+  before its session runs (or before its normal outcome record) leaves a durable
+  sentinel (kind `drain`, outcome `error`, the failure text as reason, no token
+  payload; repo/issue when known), `factory status` renders
+  `last pass failed <clock>: <reason>` while it is the newest session-family
+  record and self-hides once a later record proves recovery, and stats counts
+  the wedges on the foot and `--json` (`drain_failures`, `last_drain`) without
+  ever accruing them as sessions.
+
+- `707e95a` — drain: cut the failed-pass reason on runes so a multibyte error
+  string never tears into an invalid UTF-8 sequence on the HUD line (#959)
+
+## 2026-12-19
+
+- `872323f` — surface agent-ready label conflicts as a not drainable segment:
+  when open issues carry `agent-ready` together with an evictor label
+  (needs-triage, needs-human, agent-blocked), the `factory status` counts line
+  renders `N not drainable`, measured by conflict aliases in the graphql
+  overview query with a REST pair-count fallback, omitted when a pair count
+  fails to parse.
+
+- `ead5908` — bump the opencode pin 2.6.4 → 2.6.5 after the versions.yml
+  drift-check caught npm @opencode/cli ahead of it; refresh the OPENCODE_SHA256
+  per-arch digests from the v2.6.5 release's GitHub-computed asset digest fields
+  and mirror all three pins into the provisioner's Go consts
+  (TestProvisionPinsMatchVersionsEnv).
+
+- `44e22a7` — queue: the setup stage provisions runsc (gvisor): a new gvisor
+  stage ports docker/gvisor.sh into `factory setup` — consent gate (explicit
+  sudo, loud refusal/no-TTY stop, nothing written without it), sha512-verified
+  fetch of the versions.env-pinned release, install into the staging bin dir,
+  runsc runtime merged into daemon.json with existing keys preserved, marker +
+  docker restart; `--check` reports alignment read-only. Pins single-sourced
+  from versions.env; drift-scan test keeps it that way.
+
+- `210deb9` — paginate the two reconcile listing reads: `reconSubIssues` walks
+  `sub_issues?per_page=100&page=N` until a short page before computing
+  HasChildren/OpenChildren/closed, and `reconCompletedComment` walks
+  `comments?per_page=100&page=N --jq .` scanning every page for the
+  `<!-- queue-drainer:subissues-done <key> -->` sentinel, so parents with more
+  than 100 closed children reconcile over their full set and a sentinel past
+  page 1 no longer mints a duplicate completion comment every pass; the gh stub
+  is page-aware with sed-only page extraction (dash lexes an unquoted `&` in a
+  case-pattern bracket expression as a control operator) (#930).
+
+- `fb4e753` — the reconciler keeps an open issue's `agent-done` parked while an
+  open pull request closes it (#929): the parked-review backing is derived from
+  the PR listing the pass already fetches, so the done mark struck by every past
+  drain now stands for review and returns to `needs-triage` only without it;
+  documented in `docs/agent-queue.md` and covered by machine + reconcile tests.
+
+- `e83f5d6` — teach `factory setup` to write the opencode config home
+  (`$XDG_CONFIG_HOME/opencode`): embed the 19 drain-relevant paths
+  (`opencode.json`, 8 agents, 9 commands, `agent_sssm_instructions.md`) and
+  route them from the setup report — fresh write, symlink-into- checkout
+  migration, real-dir backup to `<dir>.backup.<stamp>`, in-place upgrade,
+  `--check` state reporting (#933).
+
+- `6755f34` — default the drainer cadence to 1 minute: flip the shipped
+  `timer_interval` default (config + go/shell goldens literal at the default,
+  explicit `*:0/5` fixtures untouched) and sweep the hardcoded 5-minute phrasing
+  through sync.sh, the status HUD, SKILL, AGENTS.md, and the queue docs.
+
+- `282db0b` — add `factory setup`: provisions opencode (2.6.4) and gh (2.108.0,
+  floor 2.103.0) from the versions.env pins, sha256-verified per arch into
+  ~/.local/bin (no sudo), with a write-free `--check` mode, the pins mirrored as
+  Go consts under a sync test, and the queue prereq hints rewritten to point at
+  the new stage.
+
+## 2026-12-18
+
+- `1ccc22f` — the queue drainer mints `agent-done` on a parent whose direct
+  sub-issues are all closed (`labelstate.Resolve` gains the completion lane,
+  reconciled bottom-up: a grandparent only completes once the child parent issue
+  is closed in state), removing the other five state labels while leaving the
+  parent itself open; a reopened or newly added open child demotes the parent
+  back to `needs-human`, and each distinct closed set posts at most one
+  explanatory comment, idempotent by sentinel.
+
+- `0254a48` — queue: per-issue unproductive-pass counter that parks an issue for
+  a human after two exit-or-timeout passes with no open PR (one diagnosis
+  comment, relabel to `needs-human`)
+
+- `eef031f` — migrate the legacy `gh-app-token` host helper onto the built-in
+  `factory ghapp` helper: `opencode/gh-app.sh` install now requires a resolvable
+  `factory` binary, stages a self-contained shim recording the previous helper
+  for restore (removes the helper when none was recorded), `status.sh` mirrors
+  the shim/legacy/ foreign/missing classification in its github-app row, and
+  docs walk the migration path (#916).
+
+- `f747f7e` — drop the factory-tracked label-state seeds
+  (`opencode/bin/enforce-label-state`, `.github/workflows/label-state.yml`) and
+  the shell case that drove them; the Go `internal/labelstate` machine plus the
+  per-pass reconciler carry the rules alone (#902).
+
+- `f2b1217` — `factory setup` (and `--check`) migrates the stale per-repo
+  label-state pair (#909): a checkout path whose bytes match the go:embed'ed
+  last-shipped goldens (captured from e51b939^) is factory-managed and, in write
+  mode, removed by setup itself with a per-path "safe to commit: removal" line;
+  `--check` reports a would-remove line and deletes nothing; a modified or
+  unreadable copy is named by exact path and left for a human to review and
+  remove by hand; a checkout without the pair reports nothing, so the pass is
+  idempotent. The goldens live under
+  `internal/queue/testdata/label-state-migration/` — the stage and the tests pin
+  the one source of truth — and a `removed` row joins the consolidated report
+  between label-state and config.
+
+- `c739616` — `factory setup` stops seeding the per-repo label-state pair: the
+  go:embed'ed `templates/label-state.yml` and `templates/enforce-label-state`
+  are deleted, the setup report's label-state row becomes a constant ✓ pointing
+  at the #907 Go reconciler ("reconciled by the drainer pass on <repo>") in both
+  `--check` and write modes, and the report-only push check (#742's
+  already-pushed/not-pushed/unverified rows plus their GH app default-branch
+  query) is gone, dropping the manual-actions count from 6 to 5. The factory
+  repo's own `.github/workflows/label-state.yml` and
+  `opencode/bin/enforce-label-state` stay. The number-mapping shell case, the
+  e2e legs (push-seeds shim deleted), the demo kit, README and
+  `docs/queue-drainer.md` follow (#908).
+
+- `1eb737b` — `factory status/list/stats --watch` repaints in place: the fixed
+  screen used to flash through a full clear between ticks; watch now erases the
+  previous frame row by row above the next paint (full-screen clear only as
+  fallback for unknown size or frames that outgrow the screen) and, on a color
+  TTY, sweeps a one-line brass manometer under the frame at 150 ms — the
+  pressure gauge needle ping-pongs between ticks while the numbers refresh.
+
+- `c34838b` — the queue's label-state ladder moves out of the seeded
+  enforce-label-state script into a stdlib-only `internal/labelstate` package:
+  `Resolve` computes the single authoritative Target (keep/add/remove) from
+  object state, present labels and caller-computed blocked-by evidence,
+  table-driven tests pin every seeded transition and the
+  `agent-ready`/`agent-blocked` split; no queue or factory wiring yet (#906).
+
+- `cd7499b` — the e2e harness no longer truncates its own staged test-App key:
+  `e2e_stage_key` exported the staged path as `FACTORY_E2E_APP_KEY_FILE`, so
+  each leg's re-stage ran `cat key.pem >key.pem` and opening the destination
+  truncated the file to 0 bytes before any copy — the reset leg survived on the
+  inherited token cache while the fac-fresh probe minted fresh from an empty PEM
+  ("Could not find private key", curl 401, "the recorded pair does not mint");
+  re-staging now skips the self-copy and an empty staged key dies at staging
+  time.
+
+- `cf8e109` — the e2e harness prints a failing leg's log into the main CI log:
+  `e2e_assert_file_contains` used to drop straight to `e2e_fail`, so a leg's
+  `factory` subprocess stderr lived in a leg file CI never uploads and the job
+  showed only the assert line; the dump made the red fac-fresh run
+  self-documenting and diagnosable.
+
+- `c9fc9dd` — `agent-blocked` joins `enforce-label-state` as the sixth mutually
+  exclusive queue state label (#899): the machine now strips the other five
+  state labels when it is set, strips it when any other state is set, on close,
+  and on reopen returns the issue to `needs-triage` (needs-human keeps sitting
+  beside agent-working); the repo script and the `internal/queue/templates/`
+  copy stay byte-identical so `factory setup` refreshes stale target repos, the
+  shell machine tests add a ready→blocked case with the counts lifted 4→5, and
+  `docs/agent-queue.md` states the invariant. The drainer's transactional
+  park/unblock moves were already correct (#862).
+
 ## 2026-12-17
+
+- `87a90ac` — the e2e harness mints github-app tokens from the bare test-App
+  pair, healing the `e2e-setup` CI job red since #883: #880 runs the github-app
+  stage first, whose scrubbed mint probes pass only `PATH`/`HOME` plus
+  `GITHUB_APP_ID`/`GITHUB_APP_KEY_FILE`, so the token wrapper's required
+  `FACTORY_E2E_TOKEN_CACHE` died and every fac leg stopped with 2 action rows,
+  breaking fac-fresh's `(1)` assert. The wrapper now resolves `GITHUB_*` first
+  (`FACTORY_E2E_*` fallback, the same env-beats-conf precedence `gh-app-token`
+  itself applies) with the token cache optional in alias mode, `run_factory`
+  exports `GITHUB_APP_ID` so the stage verifies the real pair, and leg 11
+  (`neg-app-id`) re-pins to the classified exit-2 stop
+  (`the recorded pair does not mint`) with the demo tape and README following
+  off the stale exit-1 literals.
+
+- `1361fd5` — `make sync` re-renders the queue drain timer with the
+  `@INTERVAL_MIN@` cadence actually substituted: `render_queue_unit` gains a 5th
+  interval parameter and `refresh_drain_unit` a 6th, fed by a new
+  `queue_interval_minutes` that resolves the cadence the way the Go installer
+  does (env `QUEUE_TIMER_INTERVAL`, then the repo's factory.toml
+  `timer_interval`, then 5; garbage folds to the default), un-sticking the host
+  drain timers systemd refused with "Timer unit lacks value setting". The shell
+  test helper and 4 new cases cover default, env-cadence, aligned and
+  invalid-knob heals. Both project Dockerfiles also
+  `chown -R agent:agent /home/agent` before `USER agent`, so the root RUN steps
+  can no longer leave root-owned dirs under the agent HOME that EACCES-killed
+  the published image smoke.
+
+- `64cdc8e` — `docker/projects/factory.Dockerfile` gives BASE_IMAGE_TAG a
+  syntactically valid lint placeholder default ("latest"), silencing the buildx
+  InvalidDefaultArgInFrom warning the bare ARG raised on every session-image job
+  run; the actual builds always pass the pin as a build-arg.
+
+- `595b61c` — the drainer pulls the published ghcr session image
+  (`ghcr.io/mlhamel/factory-session:<pin>`) named by `factory.toml`'s image key;
+  sandboxCheckImages gates on the local base tag pair only when no ref is
+  configured, and CI publishes the layer multi-arch on every versions.env pin
+  bump.
 
 - `d9c6704` — cache the queue's GitHub App installation token (#881): the
   drainer mints one token per process instead of one per gh call — a
