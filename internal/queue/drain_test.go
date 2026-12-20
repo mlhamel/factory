@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // drainReadLines reads the raw cost-log lines back (costLines decodes
@@ -144,6 +145,10 @@ func drainStatusEnv(t *testing.T, lines ...string) *Env {
 func TestDrainFailSeg(t *testing.T) {
 	now := time.Date(2026, 12, 3, 10, 23, 50, 0, time.UTC)
 	long := strings.Repeat("x", 150)
+	// 121 three-byte runes: a byte cut would tear the 121st rune in
+	// half and leave an invalid UTF-8 sequence, a rune cut keeps the
+	// segment valid (#959).
+	cjk := strings.Repeat("锁", 121)
 
 	cases := []struct {
 		name  string
@@ -178,6 +183,9 @@ func TestDrainFailSeg(t *testing.T) {
 		{"reason truncated at 120",
 			[]string{drainSentinelLine("2026-12-03T10:20:00Z", "o/r", `"42"`, "", long)},
 			"last pass failed 10:20: " + long[:120] + "…"},
+		{"CJK reason truncated at 120 runes",
+			[]string{drainSentinelLine("2026-12-03T10:20:00Z", "o/r", `"42"`, "", cjk)},
+			"last pass failed 10:20: " + string([]rune(cjk)[:120]) + "…"},
 		{"unparseable sentinel time hides",
 			[]string{drainSentinelLine("not-a-stamp", "o/r", `"42"`, "", "systemd-run died")},
 			""},
@@ -185,7 +193,11 @@ func TestDrainFailSeg(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			e := drainStatusEnv(t, c.lines...)
-			if got := drainFailSeg(e, now); got != c.want {
+			got := drainFailSeg(e, now)
+			if !utf8.ValidString(got) {
+				t.Fatalf("drainFailSeg = %q, not valid UTF-8", got)
+			}
+			if got != c.want {
 				t.Fatalf("\n got %q\nwant %q", got, c.want)
 			}
 		})
