@@ -239,7 +239,7 @@ func checkGhPrereqs(e *Env, what string) error {
 		return fmt.Errorf("gh %s is too old — %s gh >= %s; run: factory setup to upgrade gh to the pinned version", shown, what, ghArtifactMin)
 	}
 	if e.TokenBin != "" && !executable(e.TokenBin) {
-		return fmt.Errorf("GitHub App helper not found (%s) — re-run: make gh-app-install", e.TokenBin)
+		return fmt.Errorf("GitHub App helper not found (%s) — run: factory setup to install the gh-app-token helper", e.TokenBin)
 	}
 	return nil
 }

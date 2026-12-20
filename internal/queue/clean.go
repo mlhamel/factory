@@ -33,7 +33,7 @@ func Clean(e *Env, args []string) (string, error) {
 		return "", DieError{msg: "gh not installed — run: factory setup to install the pinned gh"}
 	}
 	if !executable(e.TokenBin) {
-		return "", DieError{msg: fmt.Sprintf("GitHub App helper not found (%s) — re-run: make gh-app-install", e.TokenBin)}
+		return "", DieError{msg: fmt.Sprintf("GitHub App helper not found (%s) — run: factory setup to install the gh-app-token helper", e.TokenBin)}
 	}
 	repo, ok := RepoSlug(e)
 	if !ok {

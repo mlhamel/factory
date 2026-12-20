@@ -282,7 +282,7 @@ func TestCleanPrereqDies(t *testing.T) {
 	}
 	stubGh(t, bin)
 	_, err = Clean(&Env{Repo: "mlhamel/factory"}, nil)
-	if err == nil || err.Error() != "GitHub App helper not found () — re-run: make gh-app-install" {
+	if err == nil || err.Error() != "GitHub App helper not found () — run: factory setup to install the gh-app-token helper" {
 		t.Fatalf("token: want die, got err %v", err)
 	}
 	tokenPath := stubToken(t, bin)
