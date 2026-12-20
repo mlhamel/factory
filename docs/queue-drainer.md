@@ -182,6 +182,21 @@ signal responder is
 deliberately out of scope: it stays an opt-in via
 `factory respond install`.
 
+On an interactive TTY with `NO_COLOR` unset the pass renders through
+`internal/theme` (#976) — the same palette status/list uses: the
+`queue: setup for …` header and `queue: setup report` run the heading
+color, settled rows (`created`, `present`, `✓`, `setup ready`) read as
+done, absent/action-required rows surface as blocked with their fix
+command left plain outside the color frame, skips and the
+`remaining manual actions:` list recede to dim and the
+`setup action required (n)` verdict raises in the alarm color. The
+prompts ride the same palette on the stderr channel: question heads
+hot, notices dim, re-asks loud — with every command, path, URL and the
+key input itself left plain. Piped, `--check`-in-a-script and
+`NO_COLOR` output stays byte-identical to the plain form; the
+embedded install-core report passes through undressed. The role
+mapping lives in _Theme style guide → The setup surface_.
+
 ## Per-repo state
 
 Drain state is scoped to the repo — everything lives under

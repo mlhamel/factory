@@ -71,3 +71,35 @@ same code everywhere it appears.
   and JSON output stays byte-identical with colors on.
 - Never emit a role code without its `Reset` after the span; a helper
   adds it, a hand-rolled line must too.
+
+## The setup surface (#976)
+
+`factory setup` and `factory setup --check` render through
+`internal/theme` — the same palette and roles as status/list, one
+palette per process, no second gate.
+
+- **Provenance** — `Setup` seeds the package carrier `setupHUD` from
+  `e.HUD` (defer-restore); production plants `theme.For(os.Stdout)`
+  on it, so colors ride only an interactive TTY with `NO_COLOR`
+  unset. A zero palette turns every dressing site into a plain
+  no-op — piped and `NO_COLOR` bytes are pinned by
+  `setup_test.go`/`setup_hud_test.go`.
+- **Report** — the `queue: setup for …` header and
+  `queue: setup report` run Heading; row tags (`app:`, `labels:` …)
+  run Done for settled states, Blocked for absent/action-required,
+  Dim for skipped and meta; `remaining manual actions:` recedes to
+  Dim; the verdict runs Done (`setup ready`) or Alarm
+  (`setup action required (n)`).
+- **Row dressing** — a report row is a tag-shaped line: a helper
+  cuts at the first `": "`, dresses `tag:` only and re-appends the
+  space plus the rest outside the frame — fix commands, paths and
+  prose stay plain. Question-shaped lines (only a `": "` at the end)
+  must never take that cut; they dress their head token instead.
+- **Prompts** (stderr channel) — provider/model/api-key heads dress
+  the head word alone (Working); notices (`no key found`, `already
+  configured`) recede (Dim); re-ask failures raise (Alarm). Choices,
+  suggestions, hint text and the trailing space stay plain.
+- **Passed through plain** — the embedded install-core report lines
+  (units render, timer verdict) are not dressed: the install core is
+  a separate surface.
+

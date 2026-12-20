@@ -14,6 +14,7 @@ import (
 
 	"github.com/mlhamel/factory/internal/spinner"
 	"github.com/mlhamel/factory/internal/term"
+	"github.com/mlhamel/factory/internal/theme"
 )
 
 // The interactive surface hangs on three package vars so in-package
@@ -180,10 +181,16 @@ func providerSetupStage(opts SetupOptions, root string, sp *spinner.Spinner) (st
 func promptProviderAnswers(opts SetupOptions, provider, model string) (string, string, string, error) {
 	if opts.Provider == "" {
 		for {
+			// Questions are not tag: body rows — a dressSetupLine cut
+			// would hit the terminal ": " and swallow the trailing
+			// space, so the head word dresses alone (#976) and the
+			// choices, hint text and trailing space stay plain.
 			if provider != "" {
-				fmt.Fprintf(setupPromptOut, "provider [%s] (anthropic | ollama | openai): ", provider)
+				fmt.Fprint(setupPromptOut, setupPromptAsk("provider")+
+					fmt.Sprintf(" [%s] (anthropic | ollama | openai): ", provider))
 			} else {
-				fmt.Fprint(setupPromptOut, "provider (anthropic | ollama | openai, Enter to skip): ")
+				fmt.Fprint(setupPromptOut, setupPromptAsk("provider")+
+					" (anthropic | ollama | openai, Enter to skip): ")
 			}
 			answer, err := readPromptLine(setupStdin)
 			if err != nil {
@@ -197,7 +204,8 @@ func promptProviderAnswers(opts SetupOptions, provider, model string) (string, s
 				provider = answer
 				break
 			}
-			fmt.Fprintln(setupPromptOut, "  provider takes anthropic, ollama or openai")
+			fmt.Fprintln(setupPromptOut, theme.Alarm(setupHUD,
+				"  provider takes anthropic, ollama or openai"))
 		}
 	}
 	if provider == "" {
@@ -208,7 +216,8 @@ func promptProviderAnswers(opts SetupOptions, provider, model string) (string, s
 		if suggest == "" {
 			suggest = providerModelDefault(provider)
 		}
-		fmt.Fprintf(setupPromptOut, "model [%s]: ", suggest)
+		fmt.Fprint(setupPromptOut, setupPromptAsk("model")+
+			fmt.Sprintf(" [%s]: ", suggest))
 		answer, err := readPromptLine(setupStdin)
 		if err != nil {
 			return "", "", "", err
@@ -220,11 +229,14 @@ func promptProviderAnswers(opts SetupOptions, provider, model string) (string, s
 	}
 	for {
 		if providerKeyUsable(provider) {
-			fmt.Fprintf(setupPromptOut, "  %s key already configured — press Enter to keep it stoked\n", provider)
+			fmt.Fprintln(setupPromptOut, theme.Dim(setupHUD, fmt.Sprintf(
+				"  %s key already configured — press Enter to keep it stoked", provider)))
 		} else {
-			fmt.Fprintf(setupPromptOut, "  no %s key found — press Enter to bank the fire and decide later\n", provider)
+			fmt.Fprintln(setupPromptOut, theme.Dim(setupHUD, fmt.Sprintf(
+				"  no %s key found — press Enter to bank the fire and decide later", provider)))
 		}
-		fmt.Fprint(setupPromptOut, "api key (input hidden): ")
+		fmt.Fprint(setupPromptOut, setupPromptAsk("api key")+
+			" (input hidden): ")
 		line, err := term.ReadMasked(setupStdin)
 		if err != nil {
 			return "", "", "", err
@@ -234,7 +246,7 @@ func promptProviderAnswers(opts SetupOptions, provider, model string) (string, s
 			return provider, model, "", nil // keep whatever resolves today
 		}
 		if err := validateProviderKeyShape(provider, key); err != nil {
-			fmt.Fprintf(setupPromptOut, "  %v — try again\n", err)
+			fmt.Fprintln(setupPromptOut, theme.Alarm(setupHUD, fmt.Sprintf("  %v — try again", err)))
 			continue
 		}
 		return provider, model, key, nil
