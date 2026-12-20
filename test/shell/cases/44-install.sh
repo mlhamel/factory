@@ -302,8 +302,13 @@ case_install_sh_os_arch_mapping() {
     "no seeded repos — nothing to re-render (factory install seeds the first one); verify the install with: factory status" \
     "an empty seed root hits the make-parity seeds==0 line"
   check_contains "${CASE_HOME}/out1.log" \
-    "2. opencode: git clone https://github.com/mlhamel/factory, then run opencode/install.sh from the checkout — the pinned opencode version lives in versions.env" \
-    "next steps guide opencode through the checkout pin"
+    "2. docker: the press runs jobs in containers (docker version to check — the daemon must be running)" \
+    "next steps route docker, not a clone"
+  check_contains "${CASE_HOME}/out1.log" \
+    "3. setup: run factory setup in the repo you want wired in — provisions the pinned opencode and gh into ~/.local/bin, deploys the opencode config home (~/.config/opencode), pairs the GitHub App, and installs the pinned runsc (asks for explicit sudo consent, linux only)" \
+    "next steps route opencode through the binary's own setup (#937)"
+  check_not_contains "${CASE_HOME}/out1.log" "git clone" \
+    "next steps never ask for a factory checkout"
 
   # linux/arm64 — the second supported arch on the supported OS.
   install_stub_uname Linux aarch64

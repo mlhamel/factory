@@ -114,26 +114,38 @@ first when none exists — so the WSL2 bootstrap ends in the script's own
 reachable from the pipe, the installer prints the exact commands to run
 by hand and returns.
 
-On a native Linux host, prerequisites are guided, never auto-installed:
+On a native Linux host the binary is the whole install path — no factory
+checkout anywhere in it. Prerequisites are guided, never auto-installed:
 the installer prints the next steps, the exact commands below
 (machine-level detail lives in
-[docs/bootstrap.md](docs/bootstrap.md)). The in-repo steps need a factory
-checkout — the clone command comes first:
+[docs/bootstrap.md](docs/bootstrap.md)), and two host tools are yours to
+bring:
 
 1. `git` — the queue clones repos with it (`git --version` to check).
-2. `gh` 2.103.0 or newer — the drainer runs every GitHub call as the
-   App token it mints through `gh`/`gh-app-token` (`gh --version` to
-   check).
-3. `opencode`, version-pinned by `versions.env` — clone the repo, then run
-   `opencode/install.sh` from the checkout
-   (`git clone https://github.com/mlhamel/factory && cd factory`).
-4. Docker, plus runsc for the sandboxed modes — from the same checkout:
-   `make gvisor-install` (asks for sudo, Linux only).
+2. Docker, with its daemon running (`docker version` to check).
 
-The GitHub App authentication itself needs no checkout: `factory setup`
-in a target repo pairs the App credentials (`factory setup --check`
-verifies an existing pair read-only) and sessions mint fresh tokens on
-demand.
+Everything else is the binary's own `factory setup`, run in the repo you
+want wired in — no checkout involved
+([#937](https://github.com/mlhamel/factory/issues/937)):
+
+- provisions the version-pinned `opencode` and `gh` — checksum-verified
+  downloads into `~/.local/bin` (`versions.env` holds the pins; a
+  factory-owned `gh` below the pin is upgraded to it, a `gh` outside
+  `~/.local/bin` at 2.103.0 or newer is left as is, and a `gh` below
+  that floor is never overwritten — the pass stops and prints the
+  remediation);
+- deploys the opencode config home (`~/.config/opencode`) — idempotent,
+  and an existing payload is backed up before a fresh write;
+- pairs the GitHub App credentials and verifies them by minting —
+  sessions then run every GitHub call as the App token they mint on
+  demand through `gh`/`gh-app-token`;
+- installs the pinned runsc and registers it with the Docker daemon for
+  the sandboxed modes — granted once as an explicit sudo consent; a
+  refused or sudo-less pass writes nothing privileged and prints the
+  manual recipe (Linux only).
+
+`factory setup --check` verifies the same pass fully read-only — no
+prompts, no writes.
 
 Wire a repo into the press:
 

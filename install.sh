@@ -432,16 +432,20 @@ main() {
 }
 
 # print_next_steps — prerequisites are guided, never installed. Every
-# command below is the exact one to run by hand; the in-repo targets need
-# a factory checkout, so the clone command comes first. The WSL2 route
-# returns before reaching this message: its contract is the setup-wsl2.sh
-# chain (issue #875), which installs those prerequisites itself.
+# command below is the exact one to run by hand, and none of them needs a
+# factory checkout: git and docker stay host prerequisites, and from here
+# the binary does the work — `factory setup` provisions the pinned
+# opencode and gh, deploys the opencode config home, pairs the GitHub App
+# and installs the pinned runsc under an explicit sudo consent (issue
+# #937 drops the checkout from the install path). The WSL2 route returns
+# before reaching this message: its contract is the setup-wsl2.sh chain
+# (issue #875), which installs those prerequisites itself.
 print_next_steps() {
   log "next steps — prerequisites are guided, not auto-installed:"
   log "  1. git: factory's queue clones repos with git (git --version to check)"
-  log "  2. opencode: git clone ${GH_REPO}, then run opencode/install.sh from the checkout — the pinned opencode version lives in versions.env"
-  log "  3. sandbox: for sandboxed agent sessions, from the checkout run: make gvisor-install (Docker + runsc, asks for sudo, linux only)"
-  log "  4. github app: from the checkout run: make gh-app-install (the GitHub App credential helper the queue authenticates with)"
+  log "  2. docker: the press runs jobs in containers (docker version to check — the daemon must be running)"
+  log "  3. setup: run factory setup in the repo you want wired in — provisions the pinned opencode and gh into ~/.local/bin, deploys the opencode config home (~/.config/opencode), pairs the GitHub App, and installs the pinned runsc (asks for explicit sudo consent, linux only)"
+  log "  4. verify: factory setup --check (the same pass fully read-only)"
 }
 
 main
