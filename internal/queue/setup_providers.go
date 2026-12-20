@@ -220,9 +220,9 @@ func promptProviderAnswers(opts SetupOptions, provider, model string) (string, s
 	}
 	for {
 		if providerKeyUsable(provider) {
-			fmt.Fprintf(setupPromptOut, "  %s key already configured — press Enter to keep it\n", provider)
+			fmt.Fprintf(setupPromptOut, "  %s key already configured — press Enter to keep it stoked\n", provider)
 		} else {
-			fmt.Fprintf(setupPromptOut, "  no %s key found — press Enter to decide later\n", provider)
+			fmt.Fprintf(setupPromptOut, "  no %s key found — press Enter to bank the fire and decide later\n", provider)
 		}
 		fmt.Fprint(setupPromptOut, "api key (input hidden): ")
 		line, err := term.ReadMasked(setupStdin)
