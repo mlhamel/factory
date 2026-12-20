@@ -15,6 +15,8 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+
+	pins "github.com/mlhamel/factory"
 )
 
 // Host-CLI provisioning stage (#934): `factory setup` provisions the two
@@ -24,22 +26,13 @@ import (
 // extracted, and nothing is installed with elevated rights (the target
 // is ~/.local/bin).
 //
-// The pins below mirror versions.env (that file comments the provenance
-// of every sha256, sourced from the releases' GitHub-computed digest
-// fields). They are duplicated in Go on purpose: a binary-only host
-// never reads versions.env from disk, so these constants are the only
-// guarantee the provisioner has; TestProvisionPinsMatchVersionsEnv pins
-// the two copies together. Bump the pins in versions.env first, then
-// here — the sync test fails the next `go test ./internal/queue` until
-// both move.
+// The pins come from versions.env, embedded into the binary by the pins
+// package (pins.go, //go:embed): the file is the single source
+// operators bump — renovate edits it, a rebuild compiles the pins in —
+// and a binary-only host never reads the file from disk. (That file
+// comments the provenance of every sha256, sourced from the releases'
+// GitHub-computed digest fields.)
 const (
-	pinsOpencodeVersion   = "2.6.6"
-	pinsOpencodeSha256X64 = "66c939505a2f03124afbe472501be419ab12c41458563ae09932c8bc6aa5072e"
-	pinsOpencodeSha256Arm = "503b9673ef2d38ff0ac9253388b9eb51a239d7d11af2fc8388d9872e0a67bba2"
-	pinsGhVersion         = "2.108.0"
-	pinsGhSha256Amd64     = "09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e"
-	pinsGhSha256Arm64     = "46bb1b078dc84ce817b6a14dc1eeb3e1d7c7e6c16f61a84b73ed8a2f4466df02"
-
 	pinsOpencodeReleases = "https://github.com/anomalyco/opencode/releases"
 	pinsGhReleases       = "https://github.com/cli/cli/releases"
 	pinsOpencodeTarball  = "https://github.com/anomalyco/opencode/releases/download/v%s/%s"
@@ -84,11 +77,11 @@ func provisionTargets() []cliTarget {
 	return []cliTarget{
 		{
 			name:    "opencode",
-			version: pinsOpencodeVersion,
-			floor:   pinsOpencodeVersion,
+			version: pins.OpencodeVersion,
+			floor:   pins.OpencodeVersion,
 			assets: map[string]cliAsset{
-				"amd64": {tarGz: "opencode-linux-x64.tar.gz", sha: pinsOpencodeSha256X64},
-				"arm64": {tarGz: "opencode-linux-arm64.tar.gz", sha: pinsOpencodeSha256Arm},
+				"amd64": {tarGz: "opencode-linux-x64.tar.gz", sha: pins.OpencodeSha256X64},
+				"arm64": {tarGz: "opencode-linux-arm64.tar.gz", sha: pins.OpencodeSha256Arm},
 			},
 			tarball:  pinsOpencodeTarball,
 			releases: pinsOpencodeReleases,
@@ -96,11 +89,11 @@ func provisionTargets() []cliTarget {
 		},
 		{
 			name:    "gh",
-			version: pinsGhVersion,
+			version: pins.GhVersion,
 			floor:   ghArtifactMin,
 			assets: map[string]cliAsset{
-				"amd64": {tarGz: "gh_" + pinsGhVersion + "_linux_amd64.tar.gz", sha: pinsGhSha256Amd64},
-				"arm64": {tarGz: "gh_" + pinsGhVersion + "_linux_arm64.tar.gz", sha: pinsGhSha256Arm64},
+				"amd64": {tarGz: "gh_" + pins.GhVersion + "_linux_amd64.tar.gz", sha: pins.GhSha256Amd64},
+				"arm64": {tarGz: "gh_" + pins.GhVersion + "_linux_arm64.tar.gz", sha: pins.GhSha256Arm64},
 			},
 			tarball:  pinsGhTarball,
 			releases: pinsGhReleases,
