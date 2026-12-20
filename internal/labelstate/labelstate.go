@@ -37,9 +37,12 @@
 //     needs-human only as a demotion of a completed parent that an open
 //     sub-issue un-completes.
 //   - agent-done on an open object is reopen residue when the object
-//     carries no open sub-issue: the close row stamped it as provenance
-//     and the reopen row answered with needs-triage, so Resolve
-//     normalizes it to needs-triage. With an open sub-issue the
+//     carries no open sub-issue and no parked-review backing (#929):
+//     the close row stamped it as provenance and the reopen row
+//     answered with needs-triage, so Resolve normalizes it to
+//     needs-triage. Parked-review backing — an open PR carrying a
+//     closing reference — keeps the done mark standing while the
+//     review runs. With an open sub-issue the
 //     completed parent is un-completed and demotes to needs-human
 //     (#922); with its sub-issues all closed the completion mint in the
 //     ladder re-affirms agent-done as the sole state label.
@@ -79,7 +82,10 @@
 //     the sub-issue lens of #922. With an open direct sub-issue the
 //     completed parent is no longer complete — survivor: needs-human,
 //     because a human must decide the reopened work's next move.
-//     Without one it stays reopen residue — the close row stamped the
+//     Without one, parked-review evidence (#929) keeps the done mark
+//     standing: an open PR closing the object means the review is in
+//     flight and its merge does the closing for real. Without backing
+//     it stays reopen residue — the close row stamped the
 //     provenance and the reopen row answered with needs-triage — so
 //     survivor: needs-triage, added when absent (#764). A fully closed
 //     sub-issue set never reaches this rule: rule 2 already minted the
@@ -166,6 +172,12 @@ type Evidence struct {
 	OpenBlocker  bool
 	HasChildren  bool
 	OpenChildren int
+	// ParkedReview (#929): an open issue backed by an open pull
+	// request whose body carries a closing reference to it — the
+	// parked lane keeps the done mark standing while the review
+	// runs. The caller derives it from the PR listing it already
+	// holds; the machine only arbitrates.
+	ParkedReview bool
 }
 
 // Set is a set of state labels.
@@ -264,11 +276,17 @@ func Resolve(state State, present Set, ev Evidence) Target {
 			// agent-done on an open object. With an open sub-issue the
 			// completed parent is no longer complete (#922): a human
 			// must decide the reopen's next move, so the demotion
-			// survivor is needs-human. Without one it stays the reopen
-			// residue of #764: the close row stamped the provenance and
-			// the reopen row answered with needs-triage.
+			// survivor is needs-human. Without one, parked-review
+			// evidence (#929) keeps the done mark standing — an open
+			// pull request closing the object has its merge in flight,
+			// and the merge does the closing for the closed lane to
+			// stamp the provenance for real. Without backing it stays
+			// the reopen residue of #764: the close row stamped the
+			// provenance and the reopen row answered with needs-triage.
 			if ev.OpenChildren > 0 {
 				survivor.add(LabelNeedsHuman)
+			} else if ev.ParkedReview {
+				survivor.add(LabelAgentDone)
 			} else {
 				survivor.add(LabelNeedsTriage)
 			}

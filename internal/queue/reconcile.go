@@ -16,7 +16,10 @@ import (
 // labels, repairing invalid combinations through the App credentials.
 // Closed objects keep agent-done alone among the state labels — the
 // closed lane strips the actives and never mints — and open objects run
-// the ladder: reopen residue returns to needs-triage, and an open
+// the ladder: reopen residue returns to needs-triage unless the #929
+// parked-review backing holds — an open pull request whose body carries
+// a closing reference to the object, derived from the in-hand PR
+// listing — in which case agent-done stands for review; and an open
 // parent whose every real sub-issue link reports closed earns the #922
 // completion mint, agent-done as the sole state label plus the one
 // explanatory comment naming the finished children. A valid object is
@@ -62,6 +65,26 @@ func reconcileLabelState(e *Env, repo string) string {
 	if err != nil {
 		return reconListingNote("pull requests", err)
 	}
+	// #929 parked-review backing, computed from the in-hand PR
+	// listing before the walk: the issue numbers that at least one
+	// genuinely open pull request closes in its body. A closed or
+	// merged PR stops backing — its lane already answered — and a
+	// body closing several issues parks every one of them. No
+	// further gh call: the scan rides the listing the pass fetches
+	// anyway. reconState folds an unresolvable PR state to open —
+	// the machine's own lenient-but-self-correcting fallback, and a
+	// fail-open here costs no edit and re-reads on the next pass.
+	openCloses := make(map[int]bool, len(prs))
+	for _, pr := range prs {
+		if reconState(pr.State) != labelstate.StateOpen {
+			continue
+		}
+		for _, m := range closesIssueRe.FindAllStringSubmatch(pr.Body, -1) {
+			if n, err := strconv.Atoi(m[1]); err == nil {
+				openCloses[n] = true
+			}
+		}
+	}
 	for i := range issues {
 		issues[i].isIssue = true
 	}
@@ -77,7 +100,7 @@ func reconcileLabelState(e *Env, repo string) string {
 			continue
 		}
 		scanned++
-		r, stop := reconRepair(e, repo, row, present, &b)
+		r, stop := reconRepair(e, repo, row, present, openCloses, &b)
 		if r {
 			repaired++
 		}
@@ -123,11 +146,21 @@ func reconListingNote(kind string, err error) string {
 // reads serve the rules that consult them: an open agent-blocked row
 // fetches the states of its body's `blocked by #N` citations in one
 // batched GraphQL read, and an open row that is not agent-working
-// fetches its direct sub-issue links (#922) in one REST read.
-func reconRepair(e *Env, repo string, row reconObject, listed labelstate.Set, b *strings.Builder) (repaired, stop bool) {
+// fetches its direct sub-issue links (#922) in one REST read. The #929
+// parked-review backing is no read at all — parked was computed from
+// the PR listing before the walk.
+func reconRepair(e *Env, repo string, row reconObject, listed labelstate.Set, parked map[int]bool, b *strings.Builder) (repaired, stop bool) {
 	state := reconState(row.State)
 	ev := labelstate.Evidence{}
 	closed := []int(nil)
+	// #929 parked-review evidence: an open issue whose number some
+	// open PR closes in its body stays parked for review. The
+	// machine still arbitrates — a live claim or an un-completed
+	// parent outranks the park — so the flag rides along as plain
+	// evidence.
+	if state == labelstate.StateOpen && row.isIssue && parked[row.Number] {
+		ev.ParkedReview = true
+	}
 	if state == labelstate.StateOpen && listed.Has(labelstate.LabelAgentBlocked) {
 		open, err := reconOpenBlocker(e, repo, ParseBlockedBy(row.Body))
 		if err != nil {

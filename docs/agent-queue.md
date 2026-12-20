@@ -31,7 +31,9 @@ conflict precedence is the `internal/labelstate` package doc's
 decision record; this doc deliberately does not keep a second inline
 copy of the ladder. The package doc also owns the closed-object rule:
 closing strips everything but `agent-done` (kept as provenance), and
-reopening returns to `needs-triage`. The route to instant
+reopening returns to `needs-triage` — unless an open pull request
+already closes the reopened issue, in which case the done mark stands
+as parked review (#929). The route to instant
 enforcement — a hosted GitHub App webhook service reacting to label
 events the moment they fire — is separate infrastructure the drainer
 does not deploy, and deliberately out of scope. The PR body says
