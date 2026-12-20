@@ -3,7 +3,7 @@
 // interactive run skips to verification when the pair already resolves
 // (no second app), else walks the manifest flow — a one-shot localhost
 // listener on a random port serves the auto-submit page whose form
-// POSTs the manifest to github.com (webhook inactive, redirect to the
+// POSTs the manifest to github.com (no webhook, redirect to the
 // listener), catches the ?code=&state= callback or a manually pasted
 // code, converts once (one POST per code, loud non-201), and writes
 // conf + PEM 0600 where the existing readers pick them up unchanged.
@@ -799,7 +799,10 @@ func appDeriveName(repo string) string {
 }
 
 // appManifestJSON encodes the registration manifest the auto-sub form
-// carries: webhook inactive, redirect back to the one-shot listener,
+// carries: no webhook — hook_attributes stays out entirely, because
+// GitHub rejects a manifest whose hook_attributes lack a nested url
+// ("Error \"url\" wasn't supplied.") and this App polls instead of
+// receiving events — redirect back to the one-shot listener,
 // not a public app, and exactly the default permissions
 // docs/github-app-opencode.md asks for — contents write, pull requests
 // write, checks read, commit_statuses read. The App's name derives
@@ -815,9 +818,6 @@ func appManifestJSON(repo, redirect string) ([]byte, error) {
 		"description":  "factory task-queue drainer (created by factory setup)",
 		"public":       false,
 		"redirect_url": redirect,
-		"hook_attributes": map[string]any{
-			"active": false,
-		},
 		"default_permissions": map[string]any{
 			"contents":        "write",
 			"pull_requests":   "write",
