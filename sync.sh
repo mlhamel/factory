@@ -664,7 +664,7 @@ check_gvisor() {
   local pin="release-${RUNSC_VERSION}"
   local reports=""
   if [ -x "${bin_dir}/runsc" ]; then
-    reports="$("${bin_dir}/runsc" version 2>/dev/null || true)"
+    reports="$("${bin_dir}/runsc" --version 2>/dev/null || true)"
   fi
   if [ ! -x "${bin_dir}/runsc" ]; then
     echo "[gvisor] drift: no runsc binary in ${bin_dir} (pinned ${pin})"

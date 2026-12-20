@@ -1037,8 +1037,10 @@ require_jq() {
 # "downloads", and surface the pins as GV_TEST_VER / GV_TEST_SHA for the
 # case to pass inline to the script (`RUNSC_VERSION=… RUNSC_SHA512=…`);
 # versions.env keeps any pre-set assignment, so the inline env wins there.
-# The payload runsc answers like the real binary (`runsc version
-# release-<ver>`); the shim is a token file. Bail out as skipped when the
+# The payload runsc answers like the real binary on the --version flag
+# (`runsc version release-<ver>` plus a spec line; any other argv —
+# the positional `version` included — exits 128 with empty stdout,
+# per #973); the shim is a token file. Bail out as skipped when the
 # host tar cannot emit bzip2.
 gvisor_fixture() {
   local ver="${1:-20261207.3}"
@@ -1047,14 +1049,23 @@ gvisor_fixture() {
   mkdir -p "${payload}"
   cat > "${payload}/runsc" <<GVRUNSC
 #!/bin/sh
-echo "runsc version release-${ver}"
+# #973: the fixture runsc keeps the real binary's argv contract —
+# --version reports the release lines, every other argument — the
+# positional \`version\` included — exits 128 with empty stdout.
+if [ "\$1" = "--version" ]; then
+  echo "runsc version release-${ver}"
+  echo "spec: 1.2.1"
+  exit 0
+fi
+echo "usage: runsc [flags]" >&2
+exit 128
 GVRUNSC
   chmod 0755 "${payload}/runsc"
   printf 'runsc-shim-token\n' > "${payload}/containerd-shim-runsc-v1"
   # The pinned release also ships a gvisor-bin/ directory of companion
   # binaries next to runsc; runsc cannot start containers without it
   # (the 2026-12-10 incident: an installer that dropped the dir left
-  # `runsc version` healthy while every sandboxed container 127'd). The
+  # `runsc --version` healthy while every sandboxed container 127'd). The
   # fixture mirrors the tarball layout.
   mkdir -p "${payload}/gvisor-bin"
   cat > "${payload}/gvisor-bin/gvisor_sentry" <<GVSENTRY

@@ -144,7 +144,7 @@ func runscMarkerPath(binDir string) string {
 // greps its release tag against the pin — gvisor.sh's
 // runsc_reports_pinned. An absent or broken binary is not pinned.
 func runscReportsPinned(ctx context.Context, binDir, pin string) (string, bool) {
-	out, err := exec.CommandContext(ctx, runscBinPath(binDir), "version").Output()
+	out, err := exec.CommandContext(ctx, runscBinPath(binDir), "--version").Output()
 	if err != nil {
 		return "", false
 	}

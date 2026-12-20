@@ -17,7 +17,7 @@
 # registered daemon.json on top — the exact on-disk state gvisor.sh's
 # fast path accepts. sync_gvisor_seed_half_install keeps only the
 # binaries and the registration: the state the pre-sidecar installer of
-# 2026-12-10 left behind (pinned `runsc version`, registered runtime,
+# 2026-12-10 left behind (pinned `runsc --version`, registered runtime,
 # unusable sandbox). All need gvisor_fixture run first.
 sync_gvisor_seed_binaries() {
   local gv_bin="${CASE_HOME}/bin"
@@ -248,7 +248,7 @@ case_sync_gvisor_half_install_heals() {
   export STUB_DOCKER_PS_A="openhands-canvas" STUB_DOCKER_INFO=" Runtimes: runsc runc"
   # The 2026-12-10 incident state: binaries at the pin, runtime
   # registered, daemon live — but the install marker and the gvisor-bin/
-  # companions missing, so `runsc version` keeps reporting healthy while
+  # companions missing, so `runsc --version` keeps reporting healthy while
   # every `--runtime runsc` container 127s. The marker layer must flag
   # the drift and the fix must land the companions without touching the
   # registered, live daemon.
