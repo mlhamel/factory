@@ -187,6 +187,31 @@ func (a *app) mintToken(repo string) (string, error) {
 	return parsed.Token, nil
 }
 
+// AppSlug reads the App's slug (the URL part of its settings page and
+// the name of the <slug>[bot] login) straight from GET /app with an
+// App JWT minted from the id + key pair — no installation and no user
+// token needed. Setup uses it to record the actual QUEUE_BOT_USER of
+// an App created or owned elsewhere, so the runtime never falls back
+// to the proposed-name default when the real name differs.
+func AppSlug(appID, keyFile, apiBase string) (string, error) {
+	a := &app{cfg: config{appID: appID, keyFile: keyFile, api: strings.TrimSuffix(apiBase, "/")}}
+	jwt, err := a.appJWT()
+	if err != nil {
+		return "", err
+	}
+	body, err := a.api("GET", strings.TrimSuffix(apiBase, "/")+"/app", jwt, "")
+	if err != nil {
+		return "", err
+	}
+	var parsed struct {
+		Slug string `json:"slug"`
+	}
+	if json.Unmarshal(body, &parsed) != nil || strings.TrimSpace(parsed.Slug) == "" {
+		return "", errors.New("the /app response carries no slug")
+	}
+	return strings.TrimSpace(parsed.Slug), nil
+}
+
 // lookGH finds the gh binary before anything expensive happens — the
 // script checks `command -v gh` before minting.
 func lookGH() (string, error) {

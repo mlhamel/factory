@@ -456,6 +456,12 @@ func newEnv(repo, repoDir string) *Env {
 	logDir := pathMaybeHome(os.Getenv("QUEUE_LOG_DIR"), filepath.Join(root, "logs"))
 	botUser := os.Getenv("QUEUE_BOT_USER")
 	if botUser == "" {
+		// A generic install records the bot user next to the App id
+		// when the conversion carried the slug — the conf is the
+		// fallback between the environment and the factory default.
+		botUser = appConfBotUser(appConfPath())
+	}
+	if botUser == "" {
 		botUser = defaultBotUser
 	}
 	e := &Env{

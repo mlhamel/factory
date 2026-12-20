@@ -29,8 +29,31 @@ one-shot localhost page whose form auto-POSTs the manifest to
 github.com, catching the `?code=&state=` callback (or a manually
 pasted code), converting it once, and writing `github-app.conf` + the
 PEM key (mode 600) where the readers below pick them up; a wrong
-manual pair is rejected before any file is written. Headless runs
-print the manual instructions instead of prompting.
+manual pair is rejected before any file is written. The manifest page
+pre-fills the App name derived from the repo's owner
+(`<owner>-factory-agent`, capped at the 34 characters GitHub allows,
+editable there) — the owner-generic shape, so an App that outlives the
+repo it happened to be created from never needs recreating; and the
+wait for a missing installation prints the numbered five-step
+guidance with the installation URL: open the URL, choose the owner,
+then Repository access → **Only select repositories** and select
+exactly the repo in play — never **All repositories** (an install
+covers what it serves, nothing more). On an org repo the request may
+sit until an org owner approves it; the setup stage is resumable:
+re-run it after the approval lands and verification proceeds against
+the now-active install.
+When the conversion response carries the App's slug, `github-app.conf`
+gains a `QUEUE_BOT_USER=<slug>[bot]` line next to the App id, and the
+running pass is readdressed to that bot user in place. A pair wired by
+hand, or a conversion response without a slug, recovers the same line:
+setup reads the App's real slug off `GET /app` with the recorded key
+and records `QUEUE_BOT_USER=<slug>[bot]`; when the slug is not
+recoverable it says so (the run stays green), no line is recorded, and
+the documented fallback bot user `mlhamel-factory-agent[bot]` still
+matches the drainer — the recorded login is what a generic install
+leaves behind for the drainer's bot match. Headless runs
+print the manual instructions (same least-privilege bullets) instead
+of prompting.
 `factory setup --check` is the read-only state report.
 
 `gh` is required (for `gh pr create`). If it is missing, install it

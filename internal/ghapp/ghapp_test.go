@@ -621,6 +621,59 @@ func TestConfValueStripsAnywhere(t *testing.T) {
 	}
 }
 
+// TestConfRingPrecedence pins the GITHUB_APP_CONF ring (#970): when the
+// ambient GITHUB_APP_ID is unset, the conf the run names feeds the
+// token mint ahead of the host conf under Home; a non-empty ambient
+// id keeps the conf out of the picture; and the token-mode --app-id
+// flag wins even then — mirroring the bash helper's ring.
+func TestConfRingPrecedence(t *testing.T) {
+	s := newStubAPI(t, `[{"id":9,"account":{"login":"solo"}}]`)
+	ringConf := func(id string) string {
+		path := filepath.Join(t.TempDir(), "e2e-app.conf")
+		os.WriteFile(path, []byte("GITHUB_APP_ID="+id+"\n"), 0o644)
+		return path
+	}
+
+	t.Run("ring conf beats host conf", func(t *testing.T) {
+		home := t.TempDir()
+		oh := filepath.Join(home, ".config", "openhands")
+		os.MkdirAll(oh, 0o755)
+		os.WriteFile(filepath.Join(oh, "github-app.conf"), []byte("GITHUB_APP_ID=5678\n"), 0o644)
+		os.WriteFile(filepath.Join(oh, "github-app.pem"), testPEM, 0o600)
+		out, errMsg, code := Run([]string{"token"}, Options{Environ: envWith(map[string]string{
+			"GITHUB_API":          s.srv.URL,
+			"GITHUB_APP_KEY_FILE": useKey(t),
+			"GITHUB_APP_CONF":     ringConf("222222"),
+		}), Home: home})
+		if code != 0 || errMsg != "" || out != "tok-1\n" {
+			t.Fatalf("token run: code %d, stderr %q, stdout %q", code, errMsg, out)
+		}
+		if s.lastIss != "222222" {
+			t.Fatalf("mint JWT iss: want 222222 (ring conf), got %q", s.lastIss)
+		}
+	})
+
+	t.Run("env beats ring conf", func(t *testing.T) {
+		_, errMsg, code := Run([]string{"token"}, appOpts(t, s, map[string]string{"GITHUB_APP_CONF": ringConf("222222")}))
+		if code != 0 || errMsg != "" {
+			t.Fatalf("token run: code %d, stderr %q", code, errMsg)
+		}
+		if s.lastIss != "1234" {
+			t.Fatalf("mint JWT iss: want 1234 (ambient env), got %q", s.lastIss)
+		}
+	})
+
+	t.Run("flag beats env and ring conf", func(t *testing.T) {
+		_, errMsg, code := Run([]string{"token", "--app-id", "777", "--installation-id", "1"}, appOpts(t, s, map[string]string{"GITHUB_APP_CONF": ringConf("222222")}))
+		if code != 0 || errMsg != "" {
+			t.Fatalf("token run: code %d, stderr %q", code, errMsg)
+		}
+		if s.lastIss != "777" {
+			t.Fatalf("mint JWT iss: want 777 (flag), got %q", s.lastIss)
+		}
+	})
+}
+
 func TestConfigGateErrors(t *testing.T) {
 	unreadable := "private key not readable: %s (container: is it mounted read-only? host: is ~/.config/openhands/github-app.pem present with mode 600? see docs/github-app-opencode.md)"
 	for _, tc := range []struct {
@@ -630,7 +683,7 @@ func TestConfigGateErrors(t *testing.T) {
 	}{{
 		name: "no app id anywhere",
 		env:  nil,
-		want: "GITHUB_APP_ID is not set (and no --app-id given, and no ~/.config/openhands/github-app.conf to read it from)",
+		want: "GITHUB_APP_ID is not set (and no --app-id given, and neither GITHUB_APP_CONF nor ~/.config/openhands/github-app.conf supplies it)",
 	}, {
 		name: "non-numeric app id",
 		env:  map[string]string{"GITHUB_APP_ID": "12a4"},

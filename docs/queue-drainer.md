@@ -870,7 +870,9 @@ pass looks at the open queue PRs (open PRs authored by the bot) for
 Anything authored by the bot itself — any rendering of
 `QUEUE_BOT_USER` (default `mlhamel-factory-agent[bot]`): `app/…`,
 bare, or `[bot]`-suffixed — is the agent's own chatter and
-never triggers a run. A per-PR watermark — the timestamp of the newest
+never triggers a run. A generic `factory setup` install records
+`QUEUE_BOT_USER=<slug>[bot]` in the App conf; the drainer falls back
+to it between the env var and the default. A per-PR watermark — the timestamp of the newest
 processed comment, stored in
 `~/.local/share/factory/queue/<owner--repo>/review-state.json`
 (`QUEUE_REVIEW_STATE_FILE`) — makes each comment a session

@@ -942,7 +942,19 @@ func skewFromDateHeader(header string, now time.Time) *time.Duration {
 // proof, not a result: it is dropped immediately — never logged,
 // printed, or stored.
 func appInstallationLine(e *Env, repo string) string {
-	_, err := e.appProbeMint("token", "--repo", repo)
+	args := []string{"token", "--repo", repo}
+	// The ambient env never re-reads the conf the manual pass recorded:
+	// when GITHUB_APP_ID is unset (the e2e leg masks the prod pair)
+	// pin the conf's id so a helper predating the GITHUB_APP_CONF ring
+	// still signs with the recorded pair — env wins when it is set,
+	// matching the helper's own precedence, and no id -> no pin, so
+	// the unset-id die stays truthful ("no --app-id given").
+	if os.Getenv("GITHUB_APP_ID") == "" {
+		if id := appConfID(appConfPath()); id != "" {
+			args = append(args, "--app-id", id)
+		}
+	}
+	_, err := e.appProbeMint(args...)
 	if err != nil {
 		// withStderr appends the helper's die text (the classification
 		// keys on those messages — a bare "exit status 1" is useless);

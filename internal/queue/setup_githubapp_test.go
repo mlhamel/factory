@@ -25,6 +25,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"sync"
@@ -36,13 +37,28 @@ import (
 
 // appTokenStubScript stands in for the gh-app-token helper: `token`
 // mints unless the id is one of the failure ids, `jwt` signs unless the
-// id is the wrong-pair id — keying behavior off the env the probe
-// passes (runOutEnv replaces the child env, so the id is the test's
-// only lever). No secret is minted or signed for real.
+// id is the wrong-pair id — keying behavior off the id the probe
+// supplies, either the --app-id argv (the setup pin) or, absent that,
+// the ambient GITHUB_APP_ID (runOut and runOutEnv both hand the child
+// an id to read). No secret is minted or signed for real.
 const appTokenStubScript = `#!/bin/sh
 case "$1" in
   token)
-    case "$GITHUB_APP_ID" in
+    # The pin (if any) rides as --app-id <id> in the argv, not at a
+    # pinned position; absent the flag, the ambient GITHUB_APP_ID is
+    # the lever.
+    APP_ID=""
+    have_pin=""
+    prev=""
+    for arg; do
+      if [ "$prev" = "--app-id" ]; then
+        APP_ID="$arg"
+        have_pin=1
+      fi
+      prev="$arg"
+    done
+    [ -n "$have_pin" ] || APP_ID="$GITHUB_APP_ID"
+    case "$APP_ID" in
       111111)
         echo "gh-app-token: ERROR: App is not installed for 'octo-org'" >&2
         exit 1;;
@@ -398,6 +414,10 @@ func TestGitHubAppInteractiveNotInstalledWaitsThenGivesUp(t *testing.T) {
 	if step.fix != "install the App for this repo, then re-run factory setup" {
 		t.Fatalf("unexpected fix: %q", step.fix)
 	}
+	mustContain(t, buf.String(), "1. open "+appInstallURL(e))
+	mustContain(t, buf.String(), "choose octo-org")
+	mustContain(t, buf.String(), "only select repositories (never All repositories)")
+	mustContain(t, buf.String(), "5. come back here and press Enter")
 	if *opened {
 		t.Fatal("the wait loop must never open a browser — only the manifest flow does")
 	}
@@ -614,7 +634,7 @@ func TestGitHubAppManifestFlowPasteCode(t *testing.T) {
 // TestGitHubAppManifestFlowListenerCallback runs the full listener leg:
 // the test plays the browser — it fetches the auto-submit page, checks
 // the form (target carries ?state=, the manifest is the hidden field
-// with the inactive webhook and the four permissions), then hits the
+// with the inert webhook on the repo homepage and the four permissions), then hits the
 // callback with a matching nonce — and the flow converts the callback
 // code (base64 PEM, string id on the wire) into a verified pair.
 func TestGitHubAppManifestFlowListenerCallback(t *testing.T) {
@@ -699,35 +719,59 @@ func TestGitHubAppManifestFlowListenerCallback(t *testing.T) {
 		t.Fatalf("the form carries no manifest field:\n%s", page)
 	}
 	var manifest struct {
-		Name        string `json:"name"`
-		Public      bool   `json:"public"`
-		RedirectURL string `json:"redirect_url"`
-		Hook        struct {
-			Active bool `json:"active"`
-		} `json:"hook_attributes"`
-		Perms map[string]string `json:"default_permissions"`
+		Name        string            `json:"name"`
+		URL         string            `json:"url"`
+		Public      bool              `json:"public"`
+		RedirectURL string            `json:"redirect_url"`
+		Hook        map[string]any    `json:"hook_attributes"`
+		Perms       map[string]string `json:"default_permissions"`
 	}
 	if err := json.Unmarshal([]byte(html.UnescapeString(fields[1])), &manifest); err != nil {
 		t.Fatalf("the manifest does not decode: %v", err)
 	}
-	if manifest.Name != strings.TrimSuffix(defaultBotUser, "[bot]") {
+	if manifest.Name != appDeriveName("octo-org/repo") {
 		t.Fatalf("manifest name: %q", manifest.Name)
+	}
+	if manifest.URL != "https://github.com/octo-org/repo" {
+		t.Fatalf("manifest url: %q", manifest.URL)
 	}
 	if manifest.Public {
 		t.Fatal("the manifest must register a private app")
 	}
-	if manifest.Hook.Active {
-		t.Fatal("the manifest webhook must be inactive")
+	// Pin the exact accepted manifest shape: the seven top-level keys
+	// and nothing else, hook_attributes the inert webhook on the same
+	// repository URL as the top-level url (GitHub's live manifest
+	// validation demands a webhook url even for a polling-only App;
+	// both the keyless variant and a keyless hook_attributes were
+	// rejected with `Error "url" wasn't supplied.`) — never the
+	// localhost redirect.
+	shape := map[string]any{}
+	if err := json.Unmarshal([]byte(html.UnescapeString(fields[1])), &shape); err != nil {
+		t.Fatalf("the manifest does not decode as a flat map: %v", err)
+	}
+	if len(shape) != 7 {
+		t.Fatalf("the manifest carries %d top-level keys, want exactly name, url, description, public, redirect_url, hook_attributes, default_permissions: %v", len(shape), shape)
+	}
+	for _, key := range []string{"name", "url", "description", "public", "redirect_url", "hook_attributes", "default_permissions"} {
+		if _, ok := shape[key]; !ok {
+			t.Fatalf("the manifest is missing top-level key %s: %v", key, shape)
+		}
+	}
+	if !reflect.DeepEqual(manifest.Hook, map[string]any{"url": "https://github.com/octo-org/repo", "active": false}) {
+		t.Fatalf("hook_attributes must pin the inert webhook on the repo homepage {url, active:false} — got %v", manifest.Hook)
 	}
 	if !strings.HasSuffix(manifest.RedirectURL, "/app-manifest") {
 		t.Fatalf("redirect_url: %q", manifest.RedirectURL)
 	}
 	for perm, mode := range map[string]string{
-		"contents": "write", "pull_requests": "write", "checks": "read", "commit_statuses": "read",
+		"contents": "write", "pull_requests": "write", "checks": "read", "statuses": "read",
 	} {
 		if manifest.Perms[perm] != mode {
 			t.Fatalf("permission %s: %q, want %q", perm, manifest.Perms[perm], mode)
 		}
+	}
+	if len(manifest.Perms) != 4 {
+		t.Fatalf("the manifest carries %d default_permissions entries, want exactly the four names above — a dead key like commit_statuses is rejected pre-creation with Default permission records resource is not included in the list: %v", len(manifest.Perms), manifest.Perms)
 	}
 
 	get(manifest.RedirectURL + "?code=cb-code-9&state=" + url.QueryEscape(state))
@@ -750,6 +794,258 @@ func TestGitHubAppManifestFlowListenerCallback(t *testing.T) {
 	}
 	if string(confBody) != "GITHUB_APP_ID=123456\n" {
 		t.Fatalf("conf content: %q", confBody)
+	}
+}
+
+// TestGitHubAppManifestFlowListenerSlugCarried pins the slug shape: a
+// 201 conversion response that carries the App's slug writes the
+// two-line conf (id + QUEUE_BOT_USER) and re-addresses the run's Env
+// in-run — the recorded bot user is the one the rest of the pass uses
+// before any restart.
+func TestGitHubAppManifestFlowListenerSlugCarried(t *testing.T) {
+	e, conf, _ := appStageSetup(t)
+
+	type stageResult struct {
+		line string
+		step setupStep
+		stop bool
+		err  error
+	}
+	resCh := make(chan stageResult, 1)
+	browserCh := make(chan string, 1)
+	origBrowser := setupOpenBrowser
+	setupOpenBrowser = func(page string) error {
+		select {
+		case browserCh <- page:
+		default:
+		}
+		return nil
+	}
+	t.Cleanup(func() { setupOpenBrowser = origBrowser })
+
+	pem64 := base64.StdEncoding.EncodeToString(appTestPEM(t))
+	respBody, err := json.Marshal(map[string]any{"id": "123456", "pem": pem64, "slug": "acme-widgets-factory"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, _ := startConversions(t, appConversionCase{status: http.StatusCreated, body: string(respBody)})
+	pinAppAPI(t, base)
+	appMintStub(t, `[{"id":401,"account":{"login":"octo-org"}}]`)
+	answers := promptAnswersFile(t, "")
+	pinSetupHooks(t, answers, new(bytes.Buffer), true)
+
+	go func() {
+		line, step, stop, err := appStageRun(e, "octo-org/repo", SetupOptions{})
+		resCh <- stageResult{line, step, stop, err}
+	}()
+
+	select {
+	case root := <-browserCh:
+		resp, err := http.Get(root)
+		if err != nil {
+			t.Fatalf("root GET: %v", err)
+		}
+		page := new(bytes.Buffer)
+		_, err = page.ReadFrom(resp.Body)
+		resp.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		fields := regexp.MustCompile(`action="([^"]+)"`).FindStringSubmatch(page.String())
+		if fields == nil {
+			t.Fatalf("the root page carries no auto-submit form:\n%s", page.String())
+		}
+		u, err := url.Parse(html.UnescapeString(fields[1]))
+		if err != nil {
+			t.Fatalf("the form target does not parse: %v", err)
+		}
+		state := u.Query().Get("state")
+		if state == "" {
+			t.Fatal("the form target carries no state")
+		}
+		callback := strings.TrimSuffix(root, "/") + "/app-manifest?code=cb-code-10&state=" + url.QueryEscape(state)
+		resp, err = http.Get(callback)
+		if err != nil {
+			t.Fatalf("callback GET: %v", err)
+		}
+		resp.Body.Close()
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stage never opened the manifest page")
+	}
+
+	res := <-resCh
+	if res.err != nil {
+		t.Fatalf("the callback flow failed: %v", res.err)
+	}
+	if res.stop {
+		t.Fatalf("the callback flow must complete the pair: %s", res.line)
+	}
+	mustContain(t, res.line, "verified (repo-scoped token minted for octo-org/repo)")
+	confBody, err := os.ReadFile(conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(confBody) != "GITHUB_APP_ID=123456\nQUEUE_BOT_USER=acme-widgets-factory[bot]\n" {
+		t.Fatalf("conf content: %q", confBody)
+	}
+	if e.BotUser != "acme-widgets-factory[bot]" {
+		t.Fatalf("BotUser after the run = %q, want the recorded slug", e.BotUser)
+	}
+}
+
+// appRecoveryAPI serves GET /app with the given slug plus the mint
+// routes: the stand-in for the /app-reading legs (slug backfill, fresh
+// pair recovery — both sign an App JWT) and for the verification mint
+// that follows them.
+func appRecoveryAPI(t *testing.T, slug string) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/app":
+			fmt.Fprintf(w, `{"id":123456,"slug":%q}`, slug)
+		case r.Method == "GET" && r.URL.Path == "/app/installations":
+			fmt.Fprint(w, `[{"id":401,"account":{"login":"octo-org"}}]`)
+		case r.Method == "POST" && strings.HasPrefix(r.URL.Path, "/app/installations/") &&
+			strings.HasSuffix(r.URL.Path, "/access_tokens"):
+			fmt.Fprint(w, `{"token":"tok-401"}`)
+		default:
+			fmt.Fprint(w, `{"name":"stub"}`)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("GITHUB_API", srv.URL)
+}
+
+// TestGitHubAppVerifyBackfillsBotUser pins the verify-stage backfill:
+// a pair recorded by hand (the conf names no bot user) gains the
+// QUEUE_BOT_USER line from the App's real slug before the mint probe,
+// the run's Env is re-addressed in-run, and the line stays in the conf
+// after the pass.
+func TestGitHubAppVerifyBackfillsBotUser(t *testing.T) {
+	e, conf, key := appStageSetup(t)
+	appWriteFile(t, conf, []byte("GITHUB_APP_ID=123456\n"), 0o600)
+	appWriteFile(t, key, appTestPEM(t), 0o600)
+	appRecoveryAPI(t, "acme-factory-agent")
+	buf := new(bytes.Buffer)
+	pinSetupHooks(t, nil, buf, false)
+
+	sp := spinner.Start("setting up the queue")
+	defer sp.Stop()
+	line, _, stop, err := githubAppSetupStage(e, "octo-org/repo", SetupOptions{}, sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stop {
+		t.Fatalf("the verified pass must not stop:\n%s", line)
+	}
+	mustContain(t, line, "credentials verified")
+	if e.BotUser != "acme-factory-agent[bot]" {
+		t.Fatalf("bot user after the run = %q, want the recovered slug's", e.BotUser)
+	}
+	body, err := os.ReadFile(conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(body) != "GITHUB_APP_ID=123456\nQUEUE_BOT_USER=acme-factory-agent[bot]\n" {
+		t.Fatalf("conf content: %q", body)
+	}
+}
+
+// TestGitHubAppVerifyBackfillCheckReadOnly pins the --check gate: a
+// check run never recovers a slug and never writes a conf line, even
+// with a perfectly recoverable one on offer — read-only stays
+// read-only.
+func TestGitHubAppVerifyBackfillCheckReadOnly(t *testing.T) {
+	e, conf, key := appStageSetup(t)
+	appWriteFile(t, conf, []byte("GITHUB_APP_ID=123456\n"), 0o600)
+	appWriteFile(t, key, appTestPEM(t), 0o600)
+	appRecoveryAPI(t, "acme-factory-agent")
+	buf := new(bytes.Buffer)
+	pinSetupHooks(t, nil, buf, false)
+
+	line, _, _, err := appStageRun(e, "octo-org/repo", SetupOptions{Check: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustContain(t, line, "credentials verified")
+	if strings.Contains(buf.String(), "QUEUE_BOT_USER") {
+		t.Fatalf("a check run must not record the bot line:\n%s", buf.String())
+	}
+	body, err := os.ReadFile(conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(body) != "GITHUB_APP_ID=123456\n" {
+		t.Fatalf("check run mutated the conf: %q", body)
+	}
+}
+
+// TestGitHubAppFreshPairRecoversSlug pins the fresh-pair recovery: a
+// conversion response without a slug writes the key first, reads the
+// slug off GET /app with the just-written key, records the two-line
+// conf and re-addresses the run's bot user in-run.
+func TestGitHubAppFreshPairRecoversSlug(t *testing.T) {
+	e, conf, key := appStageSetup(t)
+	appRecoveryAPI(t, "acme-factory-agent")
+	buf := new(bytes.Buffer)
+	pinSetupHooks(t, nil, buf, false)
+
+	sp := spinner.Start("setting up the queue")
+	defer sp.Stop()
+	line, _, stop, err := appFinishFresh(e, "octo-org/repo", "123456", "", appTestPEM(t), sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stop {
+		t.Fatalf("the recorded pair must verify:\n%s", line)
+	}
+	mustContain(t, line, "pair recorded")
+	mustContain(t, line, "verified (repo-scoped token minted for octo-org/repo)")
+	if e.BotUser != "acme-factory-agent[bot]" {
+		t.Fatalf("bot user after the run = %q, want the recovered slug's", e.BotUser)
+	}
+	body, err := os.ReadFile(conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(body) != "GITHUB_APP_ID=123456\nQUEUE_BOT_USER=acme-factory-agent[bot]\n" {
+		t.Fatalf("conf content: %q", body)
+	}
+	keyBody, err := os.ReadFile(key)
+	if err != nil || !bytes.Equal(keyBody, appTestPEM(t)) {
+		t.Fatalf("the key file must carry the recorded key: %v", err)
+	}
+}
+
+// TestGitHubAppFreshPairSlugRefusalHints pins the refusal: the API
+// carries no slug — the pair still records resumably (conf one-line),
+// the bot user stays the documented fallback, and the hint names the
+// hand fix; the pass never fails over a missing slug.
+func TestGitHubAppFreshPairSlugRefusalHints(t *testing.T) {
+	e, conf, _ := appStageSetup(t)
+	appMintStub(t, `[{"id":401,"account":{"login":"octo-org"}}]`)
+	buf := new(bytes.Buffer)
+	pinSetupHooks(t, nil, buf, false)
+
+	sp := spinner.Start("setting up the queue")
+	defer sp.Stop()
+	line, _, stop, err := appFinishFresh(e, "octo-org/repo", "123456", "", appTestPEM(t), sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stop {
+		t.Fatalf("a slug refusal is a hint, never a stop:\n%s", line)
+	}
+	mustContain(t, line, "pair recorded")
+	mustContain(t, buf.String(), "could not recover the App slug")
+	mustContain(t, buf.String(), "set QUEUE_BOT_USER=<app slug>[bot] by hand")
+	body, err := os.ReadFile(conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(body) != "GITHUB_APP_ID=123456\n" {
+		t.Fatalf("conf content: %q", body)
 	}
 }
 
@@ -894,5 +1190,60 @@ func TestAppNonceShapes(t *testing.T) {
 	}
 	if subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1 {
 		t.Fatal("two draws must differ")
+	}
+}
+
+// TestGitHubAppDeriveName pins the name derivation: the owner-generic
+// shape (<owner>-factory-agent — the repo part never leaks in, an App
+// outlives the repo it happened to be created from), the documented
+// 34-character cap with a trailing-hyphen strip, collapsing repeats,
+// and the fallback when nothing legible survives.
+func TestGitHubAppDeriveName(t *testing.T) {
+	for _, tc := range []struct {
+		repo, want string
+	}{
+		{"octo-org/repo", "octo-org-factory-agent"},
+		{"acme/industrial-widget-systems", "acme-factory-agent"},
+		{"aaaaaaaaaaaaaaaaaaaaaaaa-cccccccc/whatever", "aaaaaaaaaaaaaaaaaaaaaaaa-cccccccc"},
+		{"acme//my--repo  name", "acme-factory-agent"},
+		{"", "factory-agent"},
+		{"///", "factory-agent"},
+	} {
+		if got := appDeriveName(tc.repo); got != tc.want {
+			t.Fatalf("appDeriveName(%q) = %q, want %q", tc.repo, got, tc.want)
+		}
+		if got := appDeriveName(tc.repo); len(got) > appMaxAppName || strings.HasSuffix(got, "-") {
+			t.Fatalf("appDeriveName(%q) = %q exceeds the shape guarantees", tc.repo, got)
+		}
+	}
+}
+
+// TestAppInstallationLinePinsConfID pins the setup probe's conf pin
+// (#970): with the ambient GITHUB_APP_ID unset, the mint argv carries
+// --app-id read back from the recorded conf, so a helper predating the
+// GITHUB_APP_CONF ring still signs with the recorded pair. The stub
+// keys on the argv id and reports the not-installed die — without the
+// pin the stub would only see an empty env and mint successfully.
+func TestAppInstallationLinePinsConfID(t *testing.T) {
+	e, conf, _ := appStageSetup(t)
+	appWriteFile(t, conf, []byte("GITHUB_APP_ID=222222\n"), 0o644)
+	line := appInstallationLine(e, "octo-org/repo")
+	if !strings.Contains(line, "app: not installed on octo-org/repo") {
+		t.Fatalf("the conf id never reached the stub (env-only argv would mint):\n%s", line)
+	}
+}
+
+// TestAppInstallationLineEnvIDShunsConfPin mirrors the helper's own
+// precedence: an ambient GITHUB_APP_ID keeps the pin out of the argv
+// (the conf id is only a fallback), so the stub mints from the env and
+// never hears about the conf.
+func TestAppInstallationLineEnvIDShunsConfPin(t *testing.T) {
+	e, conf, _ := appStageSetup(t)
+	t.Setenv("GITHUB_APP_ID", "987654")
+	appWriteFile(t, conf, []byte("GITHUB_APP_ID=222222\n"), 0o644)
+	line := appInstallationLine(e, "octo-org/repo")
+	want := "app: installed on octo-org/repo (installation token minted)"
+	if line != want {
+		t.Fatalf("the env id must suppress the conf pin:\nwant: %s\ngot:  %s", want, line)
 	}
 }

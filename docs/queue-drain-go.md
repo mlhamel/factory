@@ -129,7 +129,10 @@ immediately. Native JSON parsing is a later cleanup (see cutover).
   and before the review session launches; any failure before the
   session returns without advancing it, writes are temp file + rename,
   and a corrupted file heals to fresh.
-- `QUEUE_BOT_USER` (default `mlhamel-factory-agent[bot]`) keeps
+- `QUEUE_BOT_USER` (default `mlhamel-factory-agent[bot]`; a generic
+  `factory setup` App install records the conf line
+  `QUEUE_BOT_USER=<slug>[bot]` that `newEnv` falls back to between
+  the env var and the default) keeps
   the drainer's own comments out of the human input — the match folds
   the `app/` prefix and the `[bot]` suffix (and case), so any
   rendering of the login counts; entries need a

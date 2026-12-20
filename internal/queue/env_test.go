@@ -16,6 +16,7 @@ func TestFromEnvReviewDefaults(t *testing.T) {
 	t.Setenv("QUEUE_REPO_DIR", "")
 	t.Setenv("QUEUE_LOG_DIR", "")
 	t.Setenv("QUEUE_BOT_USER", "")
+	t.Setenv("GITHUB_APP_CONF", "")
 	t.Setenv("QUEUE_REVIEW_STATE_FILE", "")
 
 	e := FromEnv()
@@ -66,6 +67,56 @@ func TestFromEnvReviewOverrides(t *testing.T) {
 	}
 	if e.ReviewStateFile != filepath.Join(wantRoot, "review-state.json") {
 		t.Errorf("ReviewStateFile = %q, want <root>/review-state.json (the explicit override keeps that name in TestFromEnvReviewStateFileExplicit)", e.ReviewStateFile)
+	}
+}
+
+// TestFromEnvBotUserConfFallback pins the bot-user ladder newEnv
+// walks: the environment first, then a generic install's conf line —
+// the QUEUE_BOT_USER a setup pass recorded next to the App id when the
+// conversion carried the slug — then the factory default, with no
+// env write involved.
+func TestFromEnvBotUserConfFallback(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("QUEUE_REPO", "octo-org/repo")
+	t.Setenv("QUEUE_REPO_DIR", "")
+	t.Setenv("QUEUE_LOG_DIR", "")
+	t.Setenv("QUEUE_BOT_USER", "")
+	t.Setenv("GITHUB_APP_CONF", "")
+	t.Setenv("QUEUE_REVIEW_STATE_FILE", "")
+	confPath := filepath.Join(home, ".config", "openhands", "github-app.conf")
+	if err := os.MkdirAll(filepath.Dir(confPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeConf := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(confPath, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	e := FromEnv()
+	if e.BotUser != defaultBotUser {
+		t.Errorf("no conf, no env: BotUser = %q, want the default %q", e.BotUser, defaultBotUser)
+	}
+
+	writeConf("GITHUB_APP_ID=123456\nQUEUE_BOT_USER=acme-widgets-factory[bot]\n")
+	e = FromEnv()
+	if e.BotUser != "acme-widgets-factory[bot]" {
+		t.Errorf("conf line: BotUser = %q, want acme-widgets-factory[bot]", e.BotUser)
+	}
+
+	t.Setenv("QUEUE_BOT_USER", "env-agent[bot]")
+	e = FromEnv()
+	if e.BotUser != "env-agent[bot]" {
+		t.Errorf("env beat conf: BotUser = %q, want env-agent[bot]", e.BotUser)
+	}
+	t.Setenv("QUEUE_BOT_USER", "")
+
+	writeConf("GITHUB_APP_ID=123456\n")
+	e = FromEnv()
+	if e.BotUser != defaultBotUser {
+		t.Errorf("conf without a bot line: BotUser = %q, want the default %q", e.BotUser, defaultBotUser)
 	}
 }
 

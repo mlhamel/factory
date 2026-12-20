@@ -154,7 +154,7 @@ or falls back to the GitHub API with `curl` + `gh-app-token token`.
    inactive (no useful events).
 2. **Permissions** — repository only, the minimum: `contents: write` (push
    branches), `pull_requests: write` (open PRs), and the CI reads
-   `checks: read` + `commit_statuses: read` (observe PR checks from
+   `checks: read` + `statuses: read` (observe PR checks from
    agent sessions, issue #344); `metadata: read` is implicit. No other
    repository permission, no organization/user permission.
 3. **Private key** — "Generate a private key" (PEM), to download once.
