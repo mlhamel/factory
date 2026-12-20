@@ -3,7 +3,7 @@
 // interactive run skips to verification when the pair already resolves
 // (no second app), else walks the manifest flow — a one-shot localhost
 // listener on a random port serves the auto-submit page whose form
-// POSTs the manifest to github.com (no webhook, redirect to the
+// POSTs the manifest to github.com (webhook registered but inert, redirect to the
 // listener), catches the ?code=&state= callback or a manually pasted
 // code, converts once (one POST per code, loud non-201), and writes
 // conf + PEM 0600 where the existing readers pick them up unchanged.
@@ -436,7 +436,7 @@ func appManualInstructions(e *Env, id string, haveKey bool) string {
   3. re-run factory setup, which verifies the pair by minting`, conf, conf)
 	default:
 		return fmt.Sprintf(`github-app: no credentials yet — create the App manually:
-  1. register the App at %s (repository permissions: contents write, pull requests write, checks read, commit_statuses read; no webhook)
+  1. register the App at %s (repository permissions: contents write, pull requests write, checks read, commit_statuses read; webhook: this repo's URL, uncheck Active — the App polls)
   2. on the App's settings page press Generate a private key and note the App id
   3. install the App for this repo: open %s
      - choose this account or organization, then Repository access → only select repositories (never All repositories) and select this repo
@@ -799,11 +799,14 @@ func appDeriveName(repo string) string {
 }
 
 // appManifestJSON encodes the registration manifest the auto-sub form
-// carries: no webhook — hook_attributes stays out entirely, because
-// GitHub rejects a manifest whose hook_attributes lack a nested url
-// ("Error \"url\" wasn't supplied.") and this App polls instead of
-// receiving events — redirect back to the one-shot listener,
-// not a public app, and exactly the default permissions
+// carries: the webhook stays registered but inert — hook_attributes
+// points at the repo's own homepage with active:false — because
+// GitHub's live manifest validation requires a webhook URL whether or
+// not hook_attributes appears (Leg B reruns fail pre-creation with
+// `Error "url" wasn't supplied.` both with the key omitted and without
+// a nested url), and inactive means the App stays polling-only: no
+// webhook events are delivered — redirect back to the one-shot
+// listener, not a public app, and exactly the default permissions
 // docs/github-app-opencode.md asks for — contents write, pull requests
 // write, checks read, commit_statuses read. The App's name derives
 // from the repo's owner (<owner>-factory-agent, capped to
@@ -812,12 +815,17 @@ func appDeriveName(repo string) string {
 // the slug the runtime actually addresses comes back from the
 // conversion.
 func appManifestJSON(repo, redirect string) ([]byte, error) {
+	homepage := "https://github.com/" + repo
 	return json.Marshal(map[string]any{
 		"name":         appDeriveName(repo),
-		"url":          "https://github.com/" + repo,
+		"url":          homepage,
 		"description":  "factory task-queue drainer (created by factory setup)",
 		"public":       false,
 		"redirect_url": redirect,
+		"hook_attributes": map[string]any{
+			"url":    homepage,
+			"active": false,
+		},
 		"default_permissions": map[string]any{
 			"contents":        "write",
 			"pull_requests":   "write",

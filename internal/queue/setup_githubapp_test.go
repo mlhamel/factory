@@ -25,6 +25,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"sync"
@@ -618,7 +619,7 @@ func TestGitHubAppManifestFlowPasteCode(t *testing.T) {
 // TestGitHubAppManifestFlowListenerCallback runs the full listener leg:
 // the test plays the browser — it fetches the auto-submit page, checks
 // the form (target carries ?state=, the manifest is the hidden field
-// with no hook_attributes at all and the four permissions), then hits the
+// with the inert webhook on the repo homepage and the four permissions), then hits the
 // callback with a matching nonce — and the flow converts the callback
 // code (base64 PEM, string id on the wire) into a verified pair.
 func TestGitHubAppManifestFlowListenerCallback(t *testing.T) {
@@ -722,8 +723,27 @@ func TestGitHubAppManifestFlowListenerCallback(t *testing.T) {
 	if manifest.Public {
 		t.Fatal("the manifest must register a private app")
 	}
-	if manifest.Hook != nil {
-		t.Fatalf("the manifest must leave hook_attributes out — GitHub requires hook_attributes.url whenever the key is present; got %v", manifest.Hook)
+	// Pin the exact accepted manifest shape: the seven top-level keys
+	// and nothing else, hook_attributes the inert webhook on the same
+	// repository URL as the top-level url (GitHub's live manifest
+	// validation demands a webhook url even for a polling-only App;
+	// both the keyless variant and a keyless hook_attributes were
+	// rejected with `Error "url" wasn't supplied.`) — never the
+	// localhost redirect.
+	shape := map[string]any{}
+	if err := json.Unmarshal([]byte(html.UnescapeString(fields[1])), &shape); err != nil {
+		t.Fatalf("the manifest does not decode as a flat map: %v", err)
+	}
+	if len(shape) != 7 {
+		t.Fatalf("the manifest carries %d top-level keys, want exactly name, url, description, public, redirect_url, hook_attributes, default_permissions: %v", len(shape), shape)
+	}
+	for _, key := range []string{"name", "url", "description", "public", "redirect_url", "hook_attributes", "default_permissions"} {
+		if _, ok := shape[key]; !ok {
+			t.Fatalf("the manifest is missing top-level key %s: %v", key, shape)
+		}
+	}
+	if !reflect.DeepEqual(manifest.Hook, map[string]any{"url": "https://github.com/octo-org/repo", "active": false}) {
+		t.Fatalf("hook_attributes must pin the inert webhook on the repo homepage {url, active:false} — got %v", manifest.Hook)
 	}
 	if !strings.HasSuffix(manifest.RedirectURL, "/app-manifest") {
 		t.Fatalf("redirect_url: %q", manifest.RedirectURL)
