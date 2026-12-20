@@ -618,7 +618,7 @@ func TestGitHubAppManifestFlowPasteCode(t *testing.T) {
 // TestGitHubAppManifestFlowListenerCallback runs the full listener leg:
 // the test plays the browser — it fetches the auto-submit page, checks
 // the form (target carries ?state=, the manifest is the hidden field
-// with the inactive webhook and the four permissions), then hits the
+// with no hook_attributes and the four permissions), then hits the
 // callback with a matching nonce — and the flow converts the callback
 // code (base64 PEM, string id on the wire) into a verified pair.
 func TestGitHubAppManifestFlowListenerCallback(t *testing.T) {
@@ -703,16 +703,17 @@ func TestGitHubAppManifestFlowListenerCallback(t *testing.T) {
 		t.Fatalf("the form carries no manifest field:\n%s", page)
 	}
 	var manifest struct {
-		Name        string `json:"name"`
-		URL         string `json:"url"`
-		Public      bool   `json:"public"`
-		RedirectURL string `json:"redirect_url"`
-		Hook        struct {
-			Active bool `json:"active"`
-		} `json:"hook_attributes"`
-		Perms map[string]string `json:"default_permissions"`
+		Name        string            `json:"name"`
+		URL         string            `json:"url"`
+		Public      bool              `json:"public"`
+		RedirectURL string            `json:"redirect_url"`
+		Perms       map[string]string `json:"default_permissions"`
 	}
-	if err := json.Unmarshal([]byte(html.UnescapeString(fields[1])), &manifest); err != nil {
+	raw := html.UnescapeString(fields[1])
+	if strings.Contains(raw, "hook_attributes") {
+		t.Fatal("the manifest must carry no hook_attributes: the App gets no webhook, and a hook without a nested url fails registration with \"url wasn't supplied\"")
+	}
+	if err := json.Unmarshal([]byte(raw), &manifest); err != nil {
 		t.Fatalf("the manifest does not decode: %v", err)
 	}
 	if manifest.Name != appDeriveName("octo-org/repo") {
@@ -723,9 +724,6 @@ func TestGitHubAppManifestFlowListenerCallback(t *testing.T) {
 	}
 	if manifest.Public {
 		t.Fatal("the manifest must register a private app")
-	}
-	if manifest.Hook.Active {
-		t.Fatal("the manifest webhook must be inactive")
 	}
 	if !strings.HasSuffix(manifest.RedirectURL, "/app-manifest") {
 		t.Fatalf("redirect_url: %q", manifest.RedirectURL)
@@ -1179,5 +1177,28 @@ func TestGitHubAppDeriveName(t *testing.T) {
 		if got := appDeriveName(tc.repo); len(got) > appMaxAppName || strings.HasSuffix(got, "-") {
 			t.Fatalf("appDeriveName(%q) = %q exceeds the shape guarantees", tc.repo, got)
 		}
+	}
+}
+
+// TestGitHubAppManifestJSONPinned pins the exact manifest JSON the
+// registration form submits — the shape GitHub accepts when leg B
+// registers against live github.com: no hook_attributes at all (a hook
+// without a nested url fails registration with "url wasn't supplied",
+// and this App has no webhook endpoint to point one at anyway), the
+// derived owner-generic name, a private app, the one-shot redirect and
+// the four default permissions, byte for byte.
+func TestGitHubAppManifestJSONPinned(t *testing.T) {
+	manifest, err := appManifestJSON("octo-org/repo", "http://127.0.0.1:4242/app-manifest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"default_permissions":{"checks":"read","commit_statuses":"read","contents":"write","pull_requests":"write"}` +
+		`,"description":"factory task-queue drainer (created by factory setup)","name":"octo-org-factory-agent"` +
+		`,"public":false,"redirect_url":"http://127.0.0.1:4242/app-manifest","url":"https://github.com/octo-org/repo"}`
+	if string(manifest) != want {
+		t.Fatalf("the manifest drifted off the accepted shape:\ngot  %s\nwant %s", manifest, want)
+	}
+	if strings.Contains(string(manifest), "hook_attributes") {
+		t.Fatal("the manifest must carry no hook_attributes (polling/no-webhook App)")
 	}
 }
