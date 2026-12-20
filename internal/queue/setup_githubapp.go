@@ -203,6 +203,46 @@ func appConfBotUser(path string) string {
 	return ""
 }
 
+// appConfRecordLine appends one KEY=VALUE line to the conf file unless
+// an identical line is already on record (per-line trimmed compare).
+// It never rewrites or drops the other lines, and keeps the file
+// readable with the writeTightened 0700/0600 bar.
+func appConfRecordLine(path, line string) error {
+	data, err := os.ReadFile(path)
+	exists := err == nil
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("cannot read %s: %v", path, err)
+	}
+	if exists {
+		for _, have := range strings.Split(string(data), "\n") {
+			if strings.TrimSpace(have) == line {
+				return nil
+			}
+		}
+	}
+	var out []byte
+	if exists {
+		out = []byte(string(data) + line + "\n")
+	} else {
+		out = []byte(line + "\n")
+	}
+	return writeTightened(path, out)
+}
+
+// appRecoverSlug reads the App's real slug straight off GET /app with
+// an App JWT minted from the pair — the identity the conversion
+// response would have carried had the App been created through the
+// manifest flow. The API root follows the mint probe's resolution (env
+// GITHUB_API, else the setup base), so the stub tests redirect both
+// legs with the one server.
+func appRecoverSlug(id, keyPath string) (string, error) {
+	base := os.Getenv("GITHUB_API")
+	if base == "" {
+		base = setupAPIBase
+	}
+	return ghapp.AppSlug(id, keyPath, base)
+}
+
 // appMintInProc mints through the built-in ghapp implementation (the
 // core port of the four openhands helper modes), in process: no
 // checkout, no symlinked helper, no token crossing a pipe. The closure
@@ -254,6 +294,46 @@ func (e *Env) appProbeMint(args ...string) (string, error) {
 	return appMintAmbient(args...)
 }
 
+// appSlugBackfill reconciles the bot identity the queue addresses the
+// App with against the App's real slug: a pair recorded by hand (or
+// created under someone else's account) carries no QUEUE_BOT_USER
+// conf line, and without one the runtime falls back to the
+// proposed-name default — wrong the moment the actual App name (hence
+// the <slug>[bot] login) differs. The slug is read straight from GET
+// /app with an App JWT (no installation needed) and recorded as a
+// conf line; the returned slug re-addresses e.BotUser for the rest of
+// the run. Skips: --check (read-only must mean read-only), a leg with
+// no id or key, an explicit QUEUE_BOT_USER environment (the operator's
+// say outweighs a derived one), and a conf that already names a bot
+// user. Refusals are hints, never failures — the pair's own
+// verification decides the pass.
+func appSlugBackfill(opts SetupOptions, sp *spinner.Spinner, id, keyPath string) string {
+	if opts.Check || id == "" || keyPath == "" {
+		return ""
+	}
+	if v, ok := os.LookupEnv("QUEUE_BOT_USER"); ok && v != "" {
+		return ""
+	}
+	if appConfBotUser(appConfPath()) != "" {
+		return ""
+	}
+	slug, err := appRecoverSlug(id, keyPath)
+	if err != nil {
+		sp.Pause()
+		fmt.Fprintf(setupPromptOut, "github-app: could not recover the App slug (%v) — if this App's bot login is not %s, set QUEUE_BOT_USER=<app slug>[bot] by hand\n", err, defaultBotUser)
+		sp.Resume()
+		return ""
+	}
+	line := "QUEUE_BOT_USER=" + slug + "[bot]"
+	if err := appConfRecordLine(appConfPath(), line); err != nil {
+		sp.Pause()
+		fmt.Fprintf(setupPromptOut, "github-app: could not record %s in %s (%v) — set QUEUE_BOT_USER=<app slug>[bot] by hand\n", line, appConfPath(), err)
+		sp.Resume()
+		return ""
+	}
+	return slug
+}
+
 // appVerifyStage proves a resolving pair by minting a repo-scoped
 // installation token (the same one-mint-walks-the-chain probe the
 // preflight uses): success is the verified row, the not-installed dies
@@ -262,8 +342,14 @@ func (e *Env) appProbeMint(args ...string) (string, error) {
 // non-numeric id, network) is a pair problem the waiting cannot fix.
 // --check preserves today's drop-through: a broken pair keeps flowing
 // into the reach fail-fast and its literal, write mode stops the pass
-// early with the classified fix instead.
+// early with the classified fix instead. Before the probe the stage
+// backfills a missing bot-identity conf line from the App's real slug
+// (appSlugBackfill — itself --check-gated, so a check run still writes
+// nothing).
 func appVerifyStage(e *Env, repo string, opts SetupOptions, sp *spinner.Spinner, id, keyPath string) (string, setupStep, bool, error) {
+	if slug := appSlugBackfill(opts, sp, id, keyPath); slug != "" {
+		e.BotUser = slug + "[bot]"
+	}
 	_, err := appMintInProc(id, keyPath, "token", "--repo", repo)
 	if err == nil {
 		return fmt.Sprintf("github-app: credentials verified (repo-scoped token minted for %s)", repo),
@@ -292,20 +378,29 @@ func appVerifyStage(e *Env, repo string, opts SetupOptions, sp *spinner.Spinner,
 
 // appInstallWait is the bounded "install it, then press Enter" loop:
 // the pair is fine, the installation is not, and reinstalling is the
-// user's action. Each round prints the installation URL (the App slug
-// follows from configuration), waits for an Enter, and re-mints. The
+// user's action. Each round prints the installation URL, the
+// least-privilege install steps (only this repository — never All
+// repositories), waits for an Enter, and re-mints. An installation
+// awaiting the organization-owner's approval stays resumable: nothing
+// recorded expires, so approving on the App's page and pressing Enter
+// (or re-running setup) continues the pass. The
 // attempts knob bounds the loop — a --check run never reaches it (no
 // prompts in a check) and a non-interactive pass takes the action
 // row instead. The minted token is dropped unprinted, as everywhere.
 func appInstallWait(e *Env, repo, id, keyPath string, sp *spinner.Spinner, okLine string, okStep setupStep) (string, setupStep, bool, error) {
+	owner := repo
+	if i := strings.Index(owner, "/"); i > 0 {
+		owner = owner[:i]
+	}
 	for n := 2; ; n++ {
 		sp.Pause()
 		fmt.Fprintf(setupPromptOut, `github-app: the App is not installed yet — install it for %s, then press Enter to re-check (%d of %d tries left):
   1. open %s
-  2. pick this repo (or All repositories) under Repository access
-  3. press Install
-  4. come back here and press Enter
-`, repo, appVerifyAttempts+1-n, appVerifyAttempts, appInstallURL(e))
+  2. when the page asks which account or organization, choose %s
+  3. Repository access → only select repositories (never All repositories)
+  4. Select repositories → %s, then press Install/Configure
+  5. come back here and press Enter
+`, repo, appVerifyAttempts+1-n, appVerifyAttempts, appInstallURL(e), owner, repo)
 		_, _ = readPromptLine(setupStdin)
 		sp.Resume()
 		_, err := appMintInProc(id, keyPath, "token", "--repo", repo)
@@ -344,6 +439,8 @@ func appManualInstructions(e *Env, id string, haveKey bool) string {
   1. register the App at %s (repository permissions: contents write, pull requests write, checks read, commit_statuses read; no webhook)
   2. on the App's settings page press Generate a private key and note the App id
   3. install the App for this repo: open %s
+     - choose this account or organization, then Repository access → only select repositories (never All repositories) and select this repo
+     - on an organization-owned repo, an owner may have to approve the request on the App's settings page — installation access does not expire, so approve and re-run
   4. printf 'GITHUB_APP_ID=<app id>\n' > %s && chmod 600 %s
      install -m 600 /dev/null %s   # then copy or paste the downloaded .pem into it
   5. re-run factory setup, which verifies the pair by minting`,
@@ -387,21 +484,38 @@ func appManualPairStage(e *Env, repo string, sp *spinner.Spinner, preamble strin
 }
 
 // appFinishFresh records a validated pair and takes it through the
-// same verification as the incumbent path: write conf + PEM 0600, then
+// same verification as the incumbent path: write PEM + conf 0600, then
 // mint repo-scoped. The write only happens after the pair passed
 // validation (the manifest leg's PEM comes from the conversion
-// response — it is parsed before being persisted, same bar). A slug
-// from the conversion response lands on the conf line and re-addresses
-// e.BotUser in-run — the bot user this run's lines carry must be the
-// one the just-recorded conf names even before a restart.
+// response — it is parsed before being persisted, same bar). The key
+// goes down first: without a slug from the conversion (the pair was
+// recorded by hand, or the App lives under another account) the slug
+// is recovered straight off GET /app with an App JWT — which signs
+// with the key at appKeyPath, so the file must exist first. The slug —
+// recovered or from the conversion — lands on the conf line;
+// a refusal records the pair without the bot line and prints a hint
+// (never fails the pass). A known slug re-addresses e.BotUser in-run —
+// the bot user this run's lines carry must be the one the
+// just-recorded conf names even before a restart.
 func appFinishFresh(e *Env, repo, id, slug string, keyPEM []byte, sp *spinner.Spinner) (string, setupStep, bool, error) {
-	if err := appWriteCredentials(id, slug, keyPEM); err != nil {
+	keyPath := appKeyPath()
+	if err := appWriteKey(keyPEM); err != nil {
+		return "", setupStep{}, true, fmt.Errorf("github-app: cannot record the pair — %v", err)
+	}
+	if slug == "" {
+		recovered, err := appRecoverSlug(id, keyPath)
+		if err != nil {
+			fmt.Fprintf(setupPromptOut, "github-app: could not recover the App slug (%v) — if this App's bot login is not %s, set QUEUE_BOT_USER=<app slug>[bot] by hand\n", err, defaultBotUser)
+		} else {
+			slug = recovered
+		}
+	}
+	if err := appWriteConf(id, slug); err != nil {
 		return "", setupStep{}, true, fmt.Errorf("github-app: cannot record the pair — %v", err)
 	}
 	if slug != "" {
 		e.BotUser = slug + "[bot]"
 	}
-	keyPath := appKeyPath()
 	base := fmt.Sprintf("github-app: pair recorded (App id in %s, private key at %s)", appConfPath(), keyPath)
 	_, err := appMintInProc(id, keyPath, "token", "--repo", repo)
 	if err == nil {
@@ -575,20 +689,33 @@ func appKeySanity(keyPEM []byte) error {
 // user this repo's queue addresses the App with, newEnv's conf
 // fallback): every reader tolerates extra lines, and the mint's
 // in-process pinning keeps the helper unaffected.
+// appWriteCredentials records the whole pair: conf line(s) first, then
+// the private key — the shape every caller that writes both at once
+// (and the tests) use.
 func appWriteCredentials(id, slug string, keyPEM []byte) error {
-	conf := appConfPath()
+	if err := appWriteConf(id, slug); err != nil {
+		return err
+	}
+	return appWriteKey(keyPEM)
+}
+
+// appWriteConf writes the conf file: the App id line, plus the bot
+// identity line when the slug is known.
+func appWriteConf(id, slug string) error {
 	confData := "GITHUB_APP_ID=" + id + "\n"
 	if slug != "" {
 		confData += "QUEUE_BOT_USER=" + slug + "[bot]\n"
 	}
-	if err := writeTightened(conf, []byte(confData)); err != nil {
-		return err
-	}
-	key := appKeyPath()
+	return writeTightened(appConfPath(), []byte(confData))
+}
+
+// appWriteKey writes the private key file as 0600 inside a 0700
+// directory, a trailing newline normalized on.
+func appWriteKey(keyPEM []byte) error {
 	if !bytes.HasSuffix(keyPEM, []byte("\n")) {
 		keyPEM = append(keyPEM, '\n')
 	}
-	return writeTightened(key, keyPEM)
+	return writeTightened(appKeyPath(), keyPEM)
 }
 
 // writeTightened creates file as 0600 inside a 0700 directory and
@@ -644,14 +771,21 @@ const appMaxAppName = 34
 // name falls back to.
 const appDefaultAppName = "factory-agent"
 
-// appDeriveName derives the App's name from the repo being set up —
-// <owner>-<repo>-factory-agent, slugged to the documented cap: only
-// alphanumerics and hyphens survive (repeated separators collapse, the
-// truncation to 34 is followed by a trailing-hyphen strip), and the
-// fallback name when nothing legible is left. GitHub enforces the
-// uniqueness of the name at registration.
+// appDeriveName derives the App's registration name from the repo's
+// owner — <owner>-factory-agent, never repo-specific: an App is
+// reusable across every repo the owner installs it on, so its name
+// must not embed the first repo it happened to be created from. The
+// name is slugged to the documented cap: only alphanumerics and
+// hyphens survive (repeated separators collapse, the truncation to 34
+// is followed by a trailing-hyphen strip), and the fallback name when
+// nothing legible is left. GitHub enforces the uniqueness of the name
+// at registration.
 func appDeriveName(repo string) string {
-	parts := strings.FieldsFunc(repo+"-"+appDefaultAppName, func(r rune) bool {
+	owner := repo
+	if i := strings.Index(owner, "/"); i > 0 {
+		owner = owner[:i]
+	}
+	parts := strings.FieldsFunc(owner+"-"+appDefaultAppName, func(r rune) bool {
 		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9')
 	})
 	name := strings.Join(parts, "-")
@@ -669,9 +803,11 @@ func appDeriveName(repo string) string {
 // not a public app, and exactly the default permissions
 // docs/github-app-opencode.md asks for — contents write, pull requests
 // write, checks read, commit_statuses read. The App's name derives
-// from the repo being set up (<owner>-<repo>-factory-agent, capped to
-// appMaxAppName) — it is editable on the registration page, and the
-// slug the runtime actually addresses comes back from the conversion.
+// from the repo's owner (<owner>-factory-agent, capped to
+// appMaxAppName) — an App outlives any single repo, so the name stays
+// generic to the owner; it is editable on the registration page, and
+// the slug the runtime actually addresses comes back from the
+// conversion.
 func appManifestJSON(repo, redirect string) ([]byte, error) {
 	return json.Marshal(map[string]any{
 		"name":         appDeriveName(repo),

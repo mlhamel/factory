@@ -399,7 +399,9 @@ func TestGitHubAppInteractiveNotInstalledWaitsThenGivesUp(t *testing.T) {
 		t.Fatalf("unexpected fix: %q", step.fix)
 	}
 	mustContain(t, buf.String(), "1. open "+appInstallURL(e))
-	mustContain(t, buf.String(), "4. come back here and press Enter")
+	mustContain(t, buf.String(), "choose octo-org")
+	mustContain(t, buf.String(), "only select repositories (never All repositories)")
+	mustContain(t, buf.String(), "5. come back here and press Enter")
 	if *opened {
 		t.Fatal("the wait loop must never open a browser — only the manifest flow does")
 	}
@@ -855,6 +857,162 @@ func TestGitHubAppManifestFlowListenerSlugCarried(t *testing.T) {
 	}
 }
 
+// appRecoveryAPI serves GET /app with the given slug plus the mint
+// routes: the stand-in for the /app-reading legs (slug backfill, fresh
+// pair recovery — both sign an App JWT) and for the verification mint
+// that follows them.
+func appRecoveryAPI(t *testing.T, slug string) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/app":
+			fmt.Fprintf(w, `{"id":123456,"slug":%q}`, slug)
+		case r.Method == "GET" && r.URL.Path == "/app/installations":
+			fmt.Fprint(w, `[{"id":401,"account":{"login":"octo-org"}}]`)
+		case r.Method == "POST" && strings.HasPrefix(r.URL.Path, "/app/installations/") &&
+			strings.HasSuffix(r.URL.Path, "/access_tokens"):
+			fmt.Fprint(w, `{"token":"tok-401"}`)
+		default:
+			fmt.Fprint(w, `{"name":"stub"}`)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("GITHUB_API", srv.URL)
+}
+
+// TestGitHubAppVerifyBackfillsBotUser pins the verify-stage backfill:
+// a pair recorded by hand (the conf names no bot user) gains the
+// QUEUE_BOT_USER line from the App's real slug before the mint probe,
+// the run's Env is re-addressed in-run, and the line stays in the conf
+// after the pass.
+func TestGitHubAppVerifyBackfillsBotUser(t *testing.T) {
+	e, conf, key := appStageSetup(t)
+	appWriteFile(t, conf, []byte("GITHUB_APP_ID=123456\n"), 0o600)
+	appWriteFile(t, key, appTestPEM(t), 0o600)
+	appRecoveryAPI(t, "acme-factory-agent")
+	buf := new(bytes.Buffer)
+	pinSetupHooks(t, nil, buf, false)
+
+	sp := spinner.Start("setting up the queue")
+	defer sp.Stop()
+	line, _, stop, err := githubAppSetupStage(e, "octo-org/repo", SetupOptions{}, sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stop {
+		t.Fatalf("the verified pass must not stop:\n%s", line)
+	}
+	mustContain(t, line, "credentials verified")
+	if e.BotUser != "acme-factory-agent[bot]" {
+		t.Fatalf("bot user after the run = %q, want the recovered slug's", e.BotUser)
+	}
+	body, err := os.ReadFile(conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(body) != "GITHUB_APP_ID=123456\nQUEUE_BOT_USER=acme-factory-agent[bot]\n" {
+		t.Fatalf("conf content: %q", body)
+	}
+}
+
+// TestGitHubAppVerifyBackfillCheckReadOnly pins the --check gate: a
+// check run never recovers a slug and never writes a conf line, even
+// with a perfectly recoverable one on offer — read-only stays
+// read-only.
+func TestGitHubAppVerifyBackfillCheckReadOnly(t *testing.T) {
+	e, conf, key := appStageSetup(t)
+	appWriteFile(t, conf, []byte("GITHUB_APP_ID=123456\n"), 0o600)
+	appWriteFile(t, key, appTestPEM(t), 0o600)
+	appRecoveryAPI(t, "acme-factory-agent")
+	buf := new(bytes.Buffer)
+	pinSetupHooks(t, nil, buf, false)
+
+	line, _, _, err := appStageRun(e, "octo-org/repo", SetupOptions{Check: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustContain(t, line, "credentials verified")
+	if strings.Contains(buf.String(), "QUEUE_BOT_USER") {
+		t.Fatalf("a check run must not record the bot line:\n%s", buf.String())
+	}
+	body, err := os.ReadFile(conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(body) != "GITHUB_APP_ID=123456\n" {
+		t.Fatalf("check run mutated the conf: %q", body)
+	}
+}
+
+// TestGitHubAppFreshPairRecoversSlug pins the fresh-pair recovery: a
+// conversion response without a slug writes the key first, reads the
+// slug off GET /app with the just-written key, records the two-line
+// conf and re-addresses the run's bot user in-run.
+func TestGitHubAppFreshPairRecoversSlug(t *testing.T) {
+	e, conf, key := appStageSetup(t)
+	appRecoveryAPI(t, "acme-factory-agent")
+	buf := new(bytes.Buffer)
+	pinSetupHooks(t, nil, buf, false)
+
+	sp := spinner.Start("setting up the queue")
+	defer sp.Stop()
+	line, _, stop, err := appFinishFresh(e, "octo-org/repo", "123456", "", appTestPEM(t), sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stop {
+		t.Fatalf("the recorded pair must verify:\n%s", line)
+	}
+	mustContain(t, line, "pair recorded")
+	mustContain(t, line, "verified (repo-scoped token minted for octo-org/repo)")
+	if e.BotUser != "acme-factory-agent[bot]" {
+		t.Fatalf("bot user after the run = %q, want the recovered slug's", e.BotUser)
+	}
+	body, err := os.ReadFile(conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(body) != "GITHUB_APP_ID=123456\nQUEUE_BOT_USER=acme-factory-agent[bot]\n" {
+		t.Fatalf("conf content: %q", body)
+	}
+	keyBody, err := os.ReadFile(key)
+	if err != nil || !bytes.Equal(keyBody, appTestPEM(t)) {
+		t.Fatalf("the key file must carry the recorded key: %v", err)
+	}
+}
+
+// TestGitHubAppFreshPairSlugRefusalHints pins the refusal: the API
+// carries no slug — the pair still records resumably (conf one-line),
+// the bot user stays the documented fallback, and the hint names the
+// hand fix; the pass never fails over a missing slug.
+func TestGitHubAppFreshPairSlugRefusalHints(t *testing.T) {
+	e, conf, _ := appStageSetup(t)
+	appMintStub(t, `[{"id":401,"account":{"login":"octo-org"}}]`)
+	buf := new(bytes.Buffer)
+	pinSetupHooks(t, nil, buf, false)
+
+	sp := spinner.Start("setting up the queue")
+	defer sp.Stop()
+	line, _, stop, err := appFinishFresh(e, "octo-org/repo", "123456", "", appTestPEM(t), sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stop {
+		t.Fatalf("a slug refusal is a hint, never a stop:\n%s", line)
+	}
+	mustContain(t, line, "pair recorded")
+	mustContain(t, buf.String(), "could not recover the App slug")
+	mustContain(t, buf.String(), "set QUEUE_BOT_USER=<app slug>[bot] by hand")
+	body, err := os.ReadFile(conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(body) != "GITHUB_APP_ID=123456\n" {
+		t.Fatalf("conf content: %q", body)
+	}
+}
+
 // TestGitHubAppManifestFlowConversionsNon201IsLoud replaces the
 // conversions stand-in's 201 with a 422: the failure is loud (status
 // and body snippet in the prompts), nothing is recorded, the manual
@@ -999,18 +1157,19 @@ func TestAppNonceShapes(t *testing.T) {
 	}
 }
 
-// TestGitHubAppDeriveName pins the name derivation: the derived shape
-// (<owner>-<repo>-factory-agent), the documented 34-character cap with
-// a trailing-hyphen strip, collapsing repeats, and the fallback when
-// nothing legible survives.
+// TestGitHubAppDeriveName pins the name derivation: the owner-generic
+// shape (<owner>-factory-agent — the repo part never leaks in, an App
+// outlives the repo it happened to be created from), the documented
+// 34-character cap with a trailing-hyphen strip, collapsing repeats,
+// and the fallback when nothing legible survives.
 func TestGitHubAppDeriveName(t *testing.T) {
 	for _, tc := range []struct {
 		repo, want string
 	}{
-		{"octo-org/repo", "octo-org-repo-factory-agent"},
-		{"acme/industrial-widget-systems", "acme-industrial-widget-systems-fac"},
-		{"zz/aaaaaaaaaa-bbbbbbbbbb-cccccccc-d", "zz-aaaaaaaaaa-bbbbbbbbbb-cccccccc"},
-		{"acme//my--repo  name", "acme-my-repo-name-factory-agent"},
+		{"octo-org/repo", "octo-org-factory-agent"},
+		{"acme/industrial-widget-systems", "acme-factory-agent"},
+		{"aaaaaaaaaaaaaaaaaaaaaaaa-cccccccc/whatever", "aaaaaaaaaaaaaaaaaaaaaaaa-cccccccc"},
+		{"acme//my--repo  name", "acme-factory-agent"},
 		{"", "factory-agent"},
 		{"///", "factory-agent"},
 	} {
