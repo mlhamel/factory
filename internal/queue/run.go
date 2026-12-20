@@ -42,12 +42,15 @@ func warnModelUnset(e *Env, b *strings.Builder) {
 
 func Run(e *Env) (string, error) {
 	if err := checkPrereqs(e); err != nil {
-		return "", err
+		// #942: the pass died before anything ran — stamp the sentinel
+		// so the failed pass is visible beyond the timer's success.
+		return "", runStamp(e, "", err, nil)
 	}
 	MigrateLegacy(e)
 	repo, ok := RepoSlug(e)
 	if !ok {
-		return "", DieError{msg: "cannot determine the repo — set QUEUE_REPO=owner/repo"}
+		dieErr := DieError{msg: "cannot determine the repo — set QUEUE_REPO=owner/repo"}
+		return "", runStamp(e, "", dieErr, nil)
 	}
 
 	var b strings.Builder
@@ -66,7 +69,7 @@ func Run(e *Env) (string, error) {
 
 	lock, err := acquireDrainLock(e)
 	if err != nil {
-		return "", err
+		return "", runStamp(e, repo, err, say)
 	}
 	if lock == nil {
 		say("queue: another drain is running — skipping this pass\n")
@@ -132,7 +135,7 @@ func Run(e *Env) (string, error) {
 	reviewTask, reviewOut, err := reviewPrepare(e, repo)
 	say(reviewOut)
 	if err != nil {
-		return b.String(), err
+		return b.String(), runStamp(e, repo, err, say)
 	}
 	var tasks []*drainTask
 	frozen := false
@@ -149,7 +152,7 @@ func Run(e *Env) (string, error) {
 		if !frozen {
 			tasks, err = claimDrainTasks(e, repo, say)
 			if err != nil {
-				return b.String(), err
+				return b.String(), runStamp(e, repo, err, say)
 			}
 		}
 	}
@@ -173,7 +176,9 @@ func Run(e *Env) (string, error) {
 		return b.String(), nil
 	}
 	if err := runDrainTasks(e, repo, tasks, EffectiveTimeout(e), say, sessionStream(e, len(tasks))); err != nil {
-		return b.String(), err
+		// A per-task site already stamped its sentinel; unstamped
+		// task-origin errors (refill failures) stamp here, once.
+		return b.String(), runStamp(e, repo, err, say)
 	}
 	return b.String(), nil
 }
@@ -896,6 +901,61 @@ func claimRefillTask(e *Env, repo string, say func(string), slot *os.File, idx i
 	return task, err
 }
 
+// drainKind names the costs.jsonl sentinel recorded for a drain
+// failure: a pass that died before its session could run (spawn
+// failure) or a pass killed before it reached the normal outcome
+// record — the wedge the timer chain reports as success (#942).
+const drainKind = "drain"
+
+// drainStamp records that sentinel. Best-effort like every cost
+// record: a missing or unset cost file silently no-ops, so a wedge
+// never grows teeth of its own.
+func drainStamp(e *Env, repo, issue, reason string, say func(string)) {
+	recordCost(e, costRecord{
+		Time:    time.Now().UTC().Format(time.RFC3339),
+		Repo:    repo,
+		Issue:   issue,
+		Kind:    drainKind,
+		Outcome: "error",
+		Reason:  reason,
+	}, say)
+}
+
+// drainStampedError marks an error whose costs.jsonl sentinel is
+// already durable (its site called drainStamp), so the aggregate
+// return up through Run never re-stamps the same failure.
+type drainStampedError struct{ err error }
+
+func (e drainStampedError) Error() string { return e.err.Error() }
+func (e drainStampedError) Unwrap() error { return e.err }
+
+func wrapDrainStamped(err error) error {
+	if err == nil {
+		return nil
+	}
+	return drainStampedError{err: err}
+}
+
+// isDrainStamped reports whether the error's sentinel is already
+// recorded.
+func isDrainStamped(err error) bool {
+	var se drainStampedError
+	return errors.As(err, &se)
+}
+
+// runStamp records the run-level sentinel for an error that aborts a
+// pass before (or across) its tasks — preflight deaths, claim
+// failures, the aggregate of unstamped task errors. An error the
+// per-task sites already stamped passes through unchanged, so one
+// failure yields one sentinel.
+func runStamp(e *Env, repo string, err error, say func(string)) error {
+	if err == nil || isDrainStamped(err) {
+		return err
+	}
+	drainStamp(e, repo, "", err.Error(), say)
+	return err
+}
+
 func runDrainTasks(e *Env, repo string, tasks []*drainTask, secs int, say func(string), stream io.Writer) error {
 	// Parallel sessions never stream: their raw transcripts would
 	// interleave into unreadable noise on one terminal.
@@ -943,7 +1003,11 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 		if berr := blockIssue(e, repo, t.n, reason, note); berr != nil {
 			say(fmt.Sprintf("queue: issue #%s: exit note also failed to post: %v\n", t.n, berr))
 		}
-		return false, err
+		// #942: the session never ran, so no outcome record is coming —
+		// stamp the wedge sentinel so status/stats can surface the
+		// failed pass instead of the timer chain reporting success.
+		drainStamp(e, repo, t.n, reason, say)
+		return false, wrapDrainStamped(err)
 	}
 	say(uploadSessionLog(e, repo, t.n, t.logFile, t.stamp))
 
@@ -957,7 +1021,10 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 		// string escape that decodes into the regex word boundary.
 		"--jq", fmt.Sprintf(`.[] | select((.body // "") | test("\\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?) #%s\\b"; "i")) | .url`, t.n))
 	if err != nil {
-		return false, err
+		// #942: the scan died after the session but before the normal
+		// outcome record — the pass outcome is lost without a sentinel.
+		drainStamp(e, repo, t.n, fmt.Sprintf("the open-PR scan failed before the outcome record — %v", err), say)
+		return false, wrapDrainStamped(err)
 	}
 	first, _, _ := strings.Cut(prURL, "\n")
 
