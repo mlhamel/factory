@@ -23,13 +23,42 @@ const (
 func statusOverviewQuery(repo string, labels Labels) string {
 	owner, name, _ := strings.Cut(repo, "/")
 	return fmt.Sprintf(
-		`{ repository(owner: %s, name: %s) { ready: issues(labels: [%s], states: [OPEN]) { totalCount } blocked: issues(labels: [%s], states: [OPEN]) { totalCount } workingTasks: issues(labels: [%s], states: [OPEN], first: %d) { totalCount nodes { number body } } pullRequests(first: %d, states: [OPEN]) { nodes { number body author { login } reviews(last: %d) { nodes { databaseId submittedAt body author { login } comments(last: %d) { nodes { databaseId createdAt body path line originalLine author { login } } } } } comments(last: %d) { nodes { databaseId createdAt body author { login } } } closingIssuesReferences(first: %d) { nodes { number body } } } } } }`,
+		`{ repository(owner: %s, name: %s) { ready: issues(labels: [%s], states: [OPEN]) { totalCount } blocked: issues(labels: [%s], states: [OPEN]) { totalCount } workingTasks: issues(labels: [%s], states: [OPEN], first: %d) { totalCount nodes { number body } } pullRequests(first: %d, states: [OPEN]) { nodes { number body author { login } reviews(last: %d) { nodes { databaseId submittedAt body author { login } comments(last: %d) { nodes { databaseId createdAt body path line originalLine author { login } } } } } comments(last: %d) { nodes { databaseId createdAt body author { login } } } closingIssuesReferences(first: %d) { nodes { number body } } } %s } } }`,
 		strconv.Quote(owner), strconv.Quote(name),
 		strconv.Quote(labels.Ready), strconv.Quote(labels.NeedsHuman),
 		strconv.Quote(labels.Working), statusWorkingWindow,
 		statusPullWindow, statusReviewWindow, statusReviewWindow,
 		statusCommentWindow, statusClosingWindow,
+		statusConflictAliases(labels),
 	)
+}
+
+// statusConflictAliases appends one alias per ready+evictor label pair
+// the reconcile ladder resolves. GitHub's issues(labels: [...]) filter
+// is AND, so each measures ready-flagged open issues a pass never
+// claims: needs-triage evicts ready, needs-human and agent-blocked
+// outrank it. Aliases are emitted only for non-empty labels — a
+// partially customised env keeps a valid document — and a fixture
+// without an absorbed key unmarshals as zero, so absence is silent.
+func statusConflictAliases(labels Labels) string {
+	pairs := []struct {
+		alias string
+		label string
+	}{
+		{"conflictTriage", labels.Triage},
+		{"conflictHuman", labels.NeedsHuman},
+		{"conflictBlocked", labels.Blocked},
+	}
+	var out []string
+	for _, p := range pairs {
+		if labels.Ready == "" || p.label == "" {
+			continue
+		}
+		out = append(out, fmt.Sprintf(
+			"%s: issues(labels: [%s, %s], states: [OPEN]) { totalCount }",
+			p.alias, strconv.Quote(labels.Ready), strconv.Quote(p.label)))
+	}
+	return strings.Join(out, " ")
 }
 
 type statusOverviewResp struct {
@@ -55,6 +84,15 @@ type statusGqlRepository struct {
 			Body   string `json:"body"`
 		} `json:"nodes"`
 	} `json:"workingTasks"`
+	ConflictTriage struct {
+		TotalCount int `json:"totalCount"`
+	} `json:"conflictTriage"`
+	ConflictHuman struct {
+		TotalCount int `json:"totalCount"`
+	} `json:"conflictHuman"`
+	ConflictBlocked struct {
+		TotalCount int `json:"totalCount"`
+	} `json:"conflictBlocked"`
 	PullRequests struct {
 		Nodes []statusGqlPull `json:"nodes"`
 	} `json:"pullRequests"`
@@ -133,6 +171,7 @@ type statusSnapshot struct {
 	ready        int
 	working      int
 	blocked      int
+	conflict     int
 	workingTasks []statusTask
 	prs          []statusPr
 }
@@ -155,9 +194,10 @@ func fetchStatusSnapshot(e *Env, repo string, labels Labels) *statusSnapshot {
 func statusSnapshotFrom(e *Env, resp *statusOverviewResp) *statusSnapshot {
 	repo := resp.Data.Repository
 	snap := &statusSnapshot{
-		ready:   repo.Ready.TotalCount,
-		blocked: repo.Blocked.TotalCount,
-		working: repo.WorkingTasks.TotalCount,
+		ready:    repo.Ready.TotalCount,
+		blocked:  repo.Blocked.TotalCount,
+		working:  repo.WorkingTasks.TotalCount,
+		conflict: repo.ConflictTriage.TotalCount + repo.ConflictHuman.TotalCount + repo.ConflictBlocked.TotalCount,
 	}
 	for _, n := range repo.WorkingTasks.Nodes {
 		snap.workingTasks = append(snap.workingTasks, statusTask{
