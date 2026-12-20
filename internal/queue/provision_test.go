@@ -14,6 +14,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	pins "github.com/mlhamel/factory"
 )
 
 const (
@@ -139,67 +141,20 @@ func provBareHome(t *testing.T) (home, binDir string) {
 	return home, filepath.Join(home, ".local", "bin")
 }
 
-// TestProvisionPinsMatchVersionsEnv pins the Go consts to the
-// shell-side pins: versions.env is the single source operators bump,
-// this package mirrors it, and the test fails the next suite until
-// both copies move together.
-func TestProvisionPinsMatchVersionsEnv(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("..", "..", "versions.env"))
-	if err != nil {
-		t.Fatalf("read versions.env: %v", err)
-	}
-	got := map[string]string{}
-	for _, line := range strings.Split(string(data), "\n") {
-		rest, ok := strings.CutPrefix(line, "export ")
-		if !ok {
-			continue
-		}
-		key, rest, ok := strings.Cut(rest, "=")
-		if !ok {
-			continue
-		}
-		// export KEY="${KEY:-value}"
-		inner, ok := strings.CutPrefix(rest, `"${`)
-		if !ok {
-			continue
-		}
-		inner = strings.TrimSuffix(inner, `}"`)
-		name, val, ok := strings.Cut(inner, ":-")
-		if !ok || name != key {
-			continue
-		}
-		got[key] = val
-	}
-	pairs := map[string]string{
-		"OPENCODE_VERSION":      pinsOpencodeVersion,
-		"OPENCODE_SHA256_X64":   pinsOpencodeSha256X64,
-		"OPENCODE_SHA256_ARM64": pinsOpencodeSha256Arm,
-		"GH_VERSION":            pinsGhVersion,
-		"GH_SHA256_AMD64":       pinsGhSha256Amd64,
-		"GH_SHA256_ARM64":       pinsGhSha256Arm64,
-	}
-	for key, want := range pairs {
-		if got[key] == "" {
-			t.Errorf("versions.env lost the %s pin — re-add it next to the provisioner's consts", key)
-			continue
-		}
-		if got[key] != want {
-			t.Errorf("%s drifted: versions.env has %s, the provisioner pins %s — bump both together", key, got[key], want)
-		}
-	}
-
-	// The stage's targets wire the pins the consts describe: opencode
-	// pinned at its own pin, gh at the gh pin with the artifact floor
-	// the prereq checks accept.
+// TestProvisionTargets wires the embedded versions.env pins into the
+// inventory: the order the pass reports, opencode pinned at its own
+// pin, gh at the artifact-min floor instead of its own pin, and every
+// asset a tarball + 64-hex sha256.
+func TestProvisionTargets(t *testing.T) {
 	targets := provisionTargets()
 	if len(targets) != 2 || targets[0].name != "opencode" || targets[1].name != "gh" {
 		t.Fatalf("provisionTargets = %+v, want [opencode gh]", targets)
 	}
-	if targets[0].version != pinsOpencodeVersion || targets[0].floor != pinsOpencodeVersion {
-		t.Errorf("opencode target pinned %q (floor %q), want %q at both", targets[0].version, targets[0].floor, pinsOpencodeVersion)
+	if targets[0].version != pins.OpencodeVersion || targets[0].floor != targets[0].version {
+		t.Errorf("opencode target pinned %q (floor %q), want the embedded pin %q with the same floor", targets[0].version, targets[0].floor, pins.OpencodeVersion)
 	}
-	if targets[1].version != pinsGhVersion || targets[1].floor != ghArtifactMin {
-		t.Errorf("gh target pinned %q (floor %q), want pin %q / floor %q", targets[1].version, targets[1].floor, pinsGhVersion, ghArtifactMin)
+	if targets[1].version != pins.GhVersion || targets[1].floor != ghArtifactMin {
+		t.Errorf("gh target pinned %q (floor %q), want the embedded pin %q / floor %q", targets[1].version, targets[1].floor, pins.GhVersion, ghArtifactMin)
 	}
 	for _, tg := range targets {
 		for _, arch := range []string{"amd64", "arm64"} {
