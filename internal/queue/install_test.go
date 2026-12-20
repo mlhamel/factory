@@ -76,7 +76,7 @@ func TestInstallPrereqsDie(t *testing.T) {
 	if err == nil {
 		t.Fatal("want die, got nil")
 	}
-	if err.Error() != "opencode not installed — re-run: opencode/install.sh" {
+	if err.Error() != "opencode not installed — run: factory setup" {
 		t.Fatalf("error: %v", err)
 	}
 }

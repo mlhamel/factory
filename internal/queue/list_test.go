@@ -277,7 +277,7 @@ func TestListPrereqDies(t *testing.T) {
 	if err == nil {
 		t.Fatalf("want error, got output %q", out)
 	}
-	if err.Error() != "gh not installed — install it, then re-run: make gh-app-install" {
+	if err.Error() != "gh not installed — run: factory setup to install the pinned gh" {
 		t.Fatalf("error text mismatch: %q", err.Error())
 	}
 }

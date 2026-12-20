@@ -277,7 +277,7 @@ func TestCleanApplyLockContention(t *testing.T) {
 func TestCleanPrereqDies(t *testing.T) {
 	bin := stubPath(t)
 	_, err := Clean(&Env{Repo: "mlhamel/factory"}, nil)
-	if err == nil || err.Error() != "gh not installed — install it, then re-run: make gh-app-install" {
+	if err == nil || err.Error() != "gh not installed — run: factory setup to install the pinned gh" {
 		t.Fatalf("gh: want die, got err %v", err)
 	}
 	stubGh(t, bin)
