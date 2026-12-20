@@ -1124,7 +1124,10 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 		// #919: an exit or a timeout with no open PR is an
 		// unproductive pass. The tally decides between one more
 		// requeue and parking the issue on the next claim attempt;
-		// a failed tally write falls through to the plain block —
+		// on the under-threshold pass the pass first reads its own
+		// transcript and blocks on a named session error instead,
+		// when the log carries one (#952).
+		// A failed tally write falls through to the plain block —
 		// an untrackable pass must not requeue forever. A session
 		// that crashed but did open a PR is production, not
 		// unproductive: the drop above already removed the tally and
@@ -1148,6 +1151,29 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 		}
 		if ok {
 			if count < unproductiveMaxAttempts {
+				// #952: the first unproductive pass diagnoses
+				// itself before the session is recycled: when
+				// the transcript carries an opencode error
+				// event, the pass blocks needs-human on that
+				// named verdict instead of requeueing to hit
+				// the same wall with a fresh session. Best
+				// effort — a missing, unreadable or error-free
+				// log keeps the plain requeue below; the cap
+				// pass above keeps its deferred-park shape, so
+				// the next claim attempt parks the issue
+				// exactly as before. The tally stands at this
+				// count: a human re-approval re-enters the
+				// episode with one unproductive pass still
+				// against its budget.
+				if found := sessionLogError(t.logFile); found != "" {
+					diagnosisReason := fmt.Sprintf("%s: %s — see %s", verdict, found, t.logFile)
+					say(fmt.Sprintf("queue: issue #%s: unproductive pass %d of %d — the session log reports %s; blocked for a human instead of requeued\n", t.n, count, unproductiveMaxAttempts, found))
+					freezeClaimProgress(e, repo, claimFile(t.logFile), "blocked — "+diagnosisReason)
+					if err := blockIssue(e, repo, t.n, diagnosisReason, note); err != nil {
+						return false, err
+					}
+					return true, nil
+				}
 				say(fmt.Sprintf("queue: issue #%s: unproductive pass %d of %d — requeued for a fresh session\n", t.n, count, unproductiveMaxAttempts))
 				freezeClaimProgress(e, repo, claimFile(t.logFile), "requeued — "+reason)
 				if err := requeueIssue(e, repo, t.n, reason+fmt.Sprintf(" (unproductive pass %d of %d)", count, unproductiveMaxAttempts), note); err != nil {
@@ -1344,6 +1370,59 @@ func extractSessionUsage(transcriptPath string) sessionUsage {
 		tokOut = &v
 	}
 	return sessionUsage{tokensIn: tokIn, tokensOut: tokOut}
+}
+
+// ocErrorEvent mirrors the opencode error event an `opencode run
+// --format json` transcript can close on: the session's terminal
+// failure, with its class and the reader's message nested under
+// event.error.
+type ocErrorEvent struct {
+	Type  string        `json:"type"`
+	Error *ocErrorCause `json:"error"`
+}
+
+type ocErrorCause struct {
+	Type    string `json:"type"`
+	Message string `json:"message"`
+}
+
+// sessionLogError extracts the first opencode error event in a session
+// transcript as one quotable string — "<error.type>: <error.message>".
+// #952's first-unproductive-pass diagnosis is best effort: a missing,
+// unreadable or error-free transcript, and every line that parses to
+// something else, all return "" and the caller keeps its regular
+// routing. The transcript may be truncated (timeout: earlier events
+// still count) or interlaced with stderr, so a line that fails to
+// unmarshal is skipped rather than fatal — the same discipline
+// extractSessionUsage applies. A typed but message-less event still
+// counts: the class alone is the quoteable verdict.
+func sessionLogError(transcriptPath string) string {
+	data, err := os.ReadFile(transcriptPath)
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		var ev ocErrorEvent
+		if json.Unmarshal([]byte(strings.TrimSpace(line)), &ev) != nil {
+			continue
+		}
+		if ev.Type != "error" || ev.Error == nil {
+			continue
+		}
+		kind := strings.TrimSpace(ev.Error.Type)
+		msg := strings.TrimSpace(ev.Error.Message)
+		switch {
+		case kind == "" && msg == "":
+			continue
+		case kind == "":
+			return msg
+		case msg == "":
+			return kind
+		default:
+			return kind + ": " + msg
+		}
+	}
+	return ""
 }
 
 // queueLogFileRe matches the transcripts the passes name by

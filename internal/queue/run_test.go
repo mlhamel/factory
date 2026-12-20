@@ -1803,6 +1803,75 @@ func TestExtractSessionUsageMissingFile(t *testing.T) {
 	}
 }
 
+// #952: the first unproductive pass quotes the transcript's first
+// opencode error event; anything else keeps the plain routing.
+func TestSessionLogError(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{
+			name:    "full error event",
+			content: `{"type":"error","error":{"type":"provider.no-route","message":"Model unavailable: no route to model"}}`,
+			want:    "provider.no-route: Model unavailable: no route to model",
+		},
+		{
+			name:    "first error wins over later ones",
+			content: `{"type":"step_start"}` + "\nopencode: banner\n" + `{"type":"error","error":{"type":"a","message":"first"}}` + "\n" + `{"type":"error","error":{"type":"b","message":"second"}}`,
+			want:    "a: first",
+		},
+		{
+			name:    "typed without message",
+			content: `{"type":"error","error":{"type":"provider.no-route"}}`,
+			want:    "provider.no-route",
+		},
+		{
+			name:    "message without type",
+			content: `{"type":"error","error":{"message":"Model unavailable: no route to model"}}`,
+			want:    "Model unavailable: no route to model",
+		},
+		{
+			name:    "typed without error object",
+			content: `{"type":"error"}`,
+			want:    "",
+		},
+		{
+			name:    "error object with empty fields",
+			content: `{"type":"error","error":{"type":"  ","message":""}}`,
+			want:    "",
+		},
+		{
+			name:    "non-error event with an error object is not a diagnosis",
+			content: `{"type":"step_finish","error":{"type":"provider.no-route","message":"no route"}}`,
+			want:    "",
+		},
+		{
+			name:    "junk and empty lines ignored",
+			content: "opencode: banner\n\n   \n{\"truncated",
+			want:    "",
+		},
+		{"empty file", "", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "transcript.jsonl")
+			if err := os.WriteFile(path, []byte(tt.content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if got := sessionLogError(path); got != tt.want {
+				t.Errorf("sessionLogError = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestSessionLogErrorMissingFile(t *testing.T) {
+	if got := sessionLogError(filepath.Join(t.TempDir(), "absent.jsonl")); got != "" {
+		t.Errorf("missing transcript must stay silent, got %q", got)
+	}
+}
+
 func TestSessionRunCapturesUsageAndRequestsJSON(t *testing.T) {
 	pathDir := stubPath(t)
 	argsLog := filepath.Join(t.TempDir(), "args.log")
