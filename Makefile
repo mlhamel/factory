@@ -29,8 +29,11 @@ endif
 
 # The runner-shaped env for every go test make target: PATH with the
 # home-local bin dirs scrubbed and $(GO_PREFIX)/bin guaranteed at the
-# head, XDG_* defaulted to the HOME-relative paths, and QUEUE_* unset
-# — a drainer session exports QUEUE_REPO and QUEUE_REPO_DIR, and
+# head, XDG_* unset — not defaulted to the HOME-relative paths: the
+# old default preserved a hostile override whenever the variable was
+# already set, while unset's fallback chain resolves exactly where the
+# default pointed, so the override is simply gone (#939) — and QUEUE_*
+# unset — a drainer session exports QUEUE_REPO and QUEUE_REPO_DIR, and
 # unpinned repo/dir resolution in tests must not see them (#248,
 # #251, #264). Each consumer expands it at the head of its recipe so
 # the whole set-up runs in the same shell as its go test: ci-go-test
@@ -38,10 +41,7 @@ endif
 define GO_RUNNER_ENV
 scrub=$(GO_PREFIX)/bin:$$(printf '%s\n' "$$PATH" | tr ':' '\n' | grep -v "^$${HOME:-/nonexistent}/" | paste -sd:); \
 export PATH="$$scrub"; \
-export XDG_CONFIG_HOME="$${XDG_CONFIG_HOME:-$$HOME/.config}"; \
-export XDG_CACHE_HOME="$${XDG_CACHE_HOME:-$$HOME/.cache}"; \
-export XDG_DATA_HOME="$${XDG_DATA_HOME:-$$HOME/.local/share}"; \
-export XDG_STATE_HOME="$${XDG_STATE_HOME:-$$HOME/.local/state}"; \
+unset XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME; \
 for v in $$(printenv | sed -n 's/^\(QUEUE_[A-Za-z0-9_]*\)=.*/\1/p'); do unset $$v; done;
 endef
 
@@ -95,7 +95,7 @@ test-full: ## full suite without the PKG routing: node tests (agents, plugins, e
 
 # The queue-session Go-subset incantation (#358, #264): the runner env
 # ci-go-test applies — pinned toolchain, home bins scrubbed from PATH,
-# XDG defaults, QUEUE_* unset — over an explicit package list instead
+# XDG_* unset, QUEUE_* unset — over an explicit package list instead
 # of ./... Bare `go test ./pkg …` in a drainer worktree skips the scrub
 # that keeps repo/dir-targeting tests resolving "." — use this target.
 # PKG is required.

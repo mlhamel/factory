@@ -465,6 +465,11 @@ func TestEnsureOpenCodeDirsHonorsXDG(t *testing.T) {
 func TestEnsureOpenCodeDirsIdempotentAndConcurrent(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	// #939: the stage acts on $XDG_CONFIG_HOME/opencode when the override
+	// is set (env.go's xdg closure) — under a hostile ambient override the
+	// mkdirs die before the idempotency/concurrency claims below get
+	// exercised. Pin the XDG surface like every other home-driven fixture.
+	pinXdgEmpty(t)
 
 	if err := ensureOpenCodeDirs(nil); err != nil {
 		t.Fatalf("first ensureOpenCodeDirs: %v", err)

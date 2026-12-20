@@ -38,7 +38,7 @@ the `/usr/local` defaults for sudo-less installs).
 
 - `make test` — full suite: node tests (plugins, eval, profiles), shell
   suite and Go tests. Its Go phase runs under the CI runner env
-  (`ci-go-test`: the `XDG_*` vars set, home-local bins scrubbed from
+  (`ci-go-test`: the `XDG_*` vars unset, home-local bins scrubbed from
   `PATH`) so a suite that only passes on the dev box — a binary leaked
   from `~/.local/bin`, an XDG-redirected state dir — goes red locally,
   not in the PR's CI (#248, #251).
@@ -63,7 +63,7 @@ the `/usr/local` defaults for sudo-less installs).
 - `make test-go PKG="./internal/queue ./cmd/factory"` (or
   `make test PKG=...`) runs a Go-test subset under the make-level
   runner env — pinned toolchain first on PATH, home bins scrubbed,
-  XDG defaults, `QUEUE_REPO`/`QUEUE_REPO_DIR` and every other `QUEUE_*`
+  `XDG_*` and `QUEUE_REPO`/`QUEUE_REPO_DIR` plus every other `QUEUE_*`
   var unset — so a drainer session needs no hand-pinned env (#264),
   and it is the target to reach for instead of the bare incantation
   (#358). Direct `go test ./pkg …` still skips all of that and must
