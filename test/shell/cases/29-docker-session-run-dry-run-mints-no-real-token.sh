@@ -25,6 +25,26 @@ echo "checkout-helper $*" >> "${STUB_LOG}"
 printf '%s' "ghs_faketoken0000000000000000000000000000"
 TOKEN_EOF
   chmod +x "${repo}/openhands/bin/gh-app-token"
+  # #945: session-run fails closed without a vendored opencode config, so
+  # every fixture repo needs one at the non-dot path. The ollama baseURL
+  # intentionally carries localhost:11434 — fence/bridge derivation sed
+  # must rewrite it to host.docker.internal, which keeps the fixture real
+  # for any case that inspects the derived container config.
+  mkdir -p "${repo}/opencode"
+  cat > "${repo}/opencode/opencode.json" <<'CFG_EOF'
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "ollama/glm-5.3-flash:cloud",
+  "provider": {
+    "ollama": {
+      "npm": "@ai-sdk/openai-compatible",
+      "options": {
+        "baseURL": "http://localhost:11434/v1"
+      }
+    }
+  }
+}
+CFG_EOF
 }
 
 # session_run_env REPO — export the env a sandboxed session-run.sh call needs.

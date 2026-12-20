@@ -299,19 +299,41 @@ chmod 644 "$logfile"
 
 cfg="$dir/.oc-xdg/opencode"
 mkdir -p "$cfg"
+# #945: what reaches the session config is only what is committed on the
+# queue's default branch — the drainer carves slot worktrees from
+# refs/remotes/origin/<default> (internal/queue/run.go, addWorktreeForClaim)
+# — so an uncommitted or unmerged config remedy never lands in the
+# container; land it on the default branch first.
 base_cfg="$repo_dir/opencode/opencode.json"
+dot_cfg="$repo_dir/.opencode/opencode.json"
+# #945 (fail-closed derivation): dot-dir repos (e.g. mlhamel/second-velocity)
+# keep their opencode config under .opencode/; the pre-#945 derivation
+# probed only the non-dot path and failed open — a configless repo launched
+# with no provider mapping at all, and models.dev has no ollama entry, so
+# opencode run died in provider.no-route within seconds. Neither path
+# present aborts before the fence or any container starts, naming both
+# probed paths; the non-dot dir wins when both exist.
 if [ -f "$base_cfg" ]; then
-  case "$netmode" in
-    host) cp "$base_cfg" "$cfg/opencode.json" ;;
-    fence|bridge) sed -e "s/localhost:11434/host.docker.internal:11434/g" \
-                  -e "s/127\.0\.0\.1:11434/host.docker.internal:11434/g" \
-                                                                "$base_cfg" > "$cfg/opencode.json" ;;
-  esac
-  instr="$repo_dir/opencode/agent_sssm_instructions.md"
-  if [ -f "$instr" ]; then
-    cp "$instr" "$cfg/agent_sssm_instructions.md"
-    sed -i "s#~/.config/opencode/agent_sssm_instructions.md#/workspace/.oc-xdg/opencode/agent_sssm_instructions.md#g" "$cfg/opencode.json"
-  fi
+  repo_cfg="$base_cfg"
+elif [ -f "$dot_cfg" ]; then
+  repo_cfg="$dot_cfg"
+else
+  echo "queue-docker: no vendored opencode config in $repo_dir (probed opencode/opencode.json, .opencode/opencode.json); refusing a session without a provider mapping (fail-closed, #945)" >&2
+  exit 3
+fi
+case "$netmode" in
+  host) cp "$repo_cfg" "$cfg/opencode.json" ;;
+  fence|bridge) sed -e "s/localhost:11434/host.docker.internal:11434/g" \
+                -e "s/127\.0\.0\.1:11434/host.docker.internal:11434/g" \
+                                                              "$repo_cfg" > "$cfg/opencode.json" ;;
+esac
+instr="$repo_dir/opencode/agent_sssm_instructions.md"
+if [ ! -f "$instr" ] && [ -f "$repo_dir/.opencode/agent_sssm_instructions.md" ]; then
+  instr="$repo_dir/.opencode/agent_sssm_instructions.md"
+fi
+if [ -f "$instr" ]; then
+  cp "$instr" "$cfg/agent_sssm_instructions.md"
+  sed -i "s#~/.config/opencode/agent_sssm_instructions.md#/workspace/.oc-xdg/opencode/agent_sssm_instructions.md#g" "$cfg/opencode.json"
 fi
 
 conf="${GITHUB_APP_CONF:-$HOME/.config/openhands/github-app.conf}"

@@ -2921,6 +2921,30 @@ func dockerRealSetup(t *testing.T) (*Env, string, string, string) {
 	if err := os.WriteFile(filepath.Join(base, "versions.env"), []byte(pin), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// #945: the real script fails closed (exit 3) when the staged repo
+	// vendors no opencode config, so this fixture ships one at the non-dot
+	// path — same content as the shell suite's session_run_fix_repo
+	// (test/shell/cases/29-docker-session-run-dry-run-mints-no-real-token.sh),
+	// ollama localhost:11434 baseURL included, which the bridge derivation
+	// must sed-rewrite to host.docker.internal.
+	cfgJSON := `{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "ollama/glm-5.3-flash:cloud",
+  "provider": {
+    "ollama": {
+      "npm": "@ai-sdk/openai-compatible",
+      "options": {
+        "baseURL": "http://localhost:11434/v1"
+      }
+    }
+  }
+}` + "\n"
+	if err := os.MkdirAll(filepath.Join(base, "opencode"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "opencode", "opencode.json"), []byte(cfgJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("QUEUE_DOCKER_SCRIPT", script)
 	// These cases stage the bridge contract of the real script (--network
 	// bridge); the fence default needs a docker stub that answers network
