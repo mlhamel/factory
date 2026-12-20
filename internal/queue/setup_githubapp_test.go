@@ -387,8 +387,8 @@ func TestGitHubAppNonInteractiveUninstalledLiteral(t *testing.T) {
 // TestGitHubAppInteractiveNotInstalledWaitsThenGivesUp pins a
 // resolving pair under the reach classification, interactive: the
 // bounded install-wait loop reads Enters, re-mints, and gives up with
-// the tries count and the install URL — the "install it, then press
-// Enter" shape, never a second app.
+// the tries count and the install URL — the "Fit it, then press
+// Enter to re-pressurize" shape, never a second app.
 func TestGitHubAppInteractiveNotInstalledWaitsThenGivesUp(t *testing.T) {
 	e, _, key := appStageSetup(t)
 	appWriteFile(t, key, appTestPEM(t), 0o600)
@@ -417,7 +417,7 @@ func TestGitHubAppInteractiveNotInstalledWaitsThenGivesUp(t *testing.T) {
 	mustContain(t, buf.String(), "1. open "+appInstallURL(e))
 	mustContain(t, buf.String(), "choose octo-org")
 	mustContain(t, buf.String(), "only select repositories (never All repositories)")
-	mustContain(t, buf.String(), "5. come back here and press Enter")
+	mustContain(t, buf.String(), "5. return to the forge and press Enter")
 	if *opened {
 		t.Fatal("the wait loop must never open a browser — only the manifest flow does")
 	}

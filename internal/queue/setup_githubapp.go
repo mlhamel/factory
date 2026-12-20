@@ -394,12 +394,12 @@ func appInstallWait(e *Env, repo, id, keyPath string, sp *spinner.Spinner, okLin
 	}
 	for n := 2; ; n++ {
 		sp.Pause()
-		fmt.Fprintf(setupPromptOut, `github-app: the App is not installed yet — install it for %s, then press Enter to re-check (%d of %d tries left):
+		fmt.Fprintf(setupPromptOut, `github-app: the boiler is cold — the App is not installed for %s yet. Fit it, then press Enter to re-pressurize (%d of %d tries left):
   1. open %s
   2. when the page asks which account or organization, choose %s
   3. Repository access → only select repositories (never All repositories)
   4. Select repositories → %s, then press Install/Configure
-  5. come back here and press Enter
+  5. return to the forge and press Enter
 `, repo, appVerifyAttempts+1-n, appVerifyAttempts, appInstallURL(e), owner, repo)
 		_, _ = readPromptLine(setupStdin)
 		sp.Resume()
@@ -887,7 +887,7 @@ func appManifestFlow(repo string) (string, string, []byte, error) {
 	target := fmt.Sprintf("%s?state=%s", appManifestURL, want)
 
 	fmt.Fprintf(setupPromptOut, "github-app: opening %s — the page posts the registration manifest to %s\n", root, appManifestURL)
-	fmt.Fprintf(setupPromptOut, "github-app: if no browser opens here, run this on any host that reaches github.com, then bring the redirect back:\n  curl -sS --data-urlencode 'manifest=%s' '%s'\n", string(manifest), target)
+	fmt.Fprintf(setupPromptOut, "github-app: if no browser opens here, run this on any host that reaches github.com, then carry the redirect back to the forge:\n  curl -sS --data-urlencode 'manifest=%s' '%s'\n", string(manifest), target)
 
 	mux := http.NewServeMux()
 	codeCh, failCh := make(chan string, 1), make(chan error, 1)
@@ -929,7 +929,7 @@ func appManifestFlow(repo string) (string, string, []byte, error) {
 		}
 	}()
 
-	fmt.Fprint(setupPromptOut, "github-app: or paste the code (or the full callback URL) here — press Enter alone to wait for the browser: ")
+	fmt.Fprint(setupPromptOut, "github-app: or paste the code (or the full callback URL) here — press Enter alone to let the browser fly home: ")
 	var code, gotState string
 	select {
 	case err := <-failCh:

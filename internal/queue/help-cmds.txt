@@ -45,7 +45,8 @@
 # exporting the provider's variable as the fix. Before the steps, two
 # report-only
 # credential preflight checks (#744) are printed under the header and
-# never abort the run: whether the GitHub App is installed on this
+# never abort the run — the gauges are read, never fought: whether the
+# GitHub App is installed on this
 # repo — a miss reports the exact installation URL, derived from the
 # configured bot login (QUEUE_BOT_USER, else a generic install's
 # recorded conf line), never a guessed address — and
@@ -67,7 +68,8 @@
 # QUEUE_BOT_USER=<slug>[bot] beside the App id; one unauthenticated
 # conversions call per code; the App id and PEM written without ever
 # echoing either) with a hand-recording fallback leg that answers the
-# pair prompts again (a wrong pair is rejected before any write).
+# pair prompts again (a wrong pair is rejected before any write — only
+# a pair that signs a token gets past the forge).
 # Unless --no-install, it then wires
 # the drainer units exactly like `factory install`.
 # The pass closes with a consolidated report (#746): one line per step —
