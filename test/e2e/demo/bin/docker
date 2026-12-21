@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# docker — demo stand-in for the docker CLI. factory's prereq stage
+# (internal/queue/setup_prereqs.go, #936) probes the read-only
+# `docker info --format version={{.ServerVersion}}` to classify the
+# daemon, and the demo box must look healthy so the pass reaches the
+# github-app stage — on the harness box there is no docker daemon at
+# all, so this stub answers the exact argv shape setup uses
+# deterministically. Anything else fails loudly, like ../bin/gh: an
+# unexpected call must stop the demo, not pass silently.
+set -eu
+
+if [ "${1:-}" = info ] && [ "${2:-}" = --format ] &&
+   [ "${3:-}" = 'version={{.ServerVersion}}' ]; then
+  # Healthy daemon on the demo box — the same line shape real docker
+  # prints for `info --format version={{.ServerVersion}}`.
+  echo "version=27.3.1"
+  exit 0
+fi
+
+echo "docker stub: unexpected argv: $*" >&2
+exit 1

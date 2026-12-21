@@ -186,7 +186,8 @@ export PATH=$DEMO_ROOT/bin:$DEMO_CHECKOUT/build:$PATH
 
 # Checkout-executable bits, in case the working tree was written fresh.
 chmod 0755 "$DEMO_ROOT/bin/gh-app-token" "$DEMO_ROOT/bin/gh" \
-  "$DEMO_ROOT/bin/opencode" "$DEMO_ROOT/bin/systemctl" 2>/dev/null || true
+  "$DEMO_ROOT/bin/opencode" "$DEMO_ROOT/bin/systemctl" \
+  "$DEMO_ROOT/bin/docker" 2>/dev/null || true
 
 demo_banner "sandbox rebuilt at $DEMO_SANDBOX"
 demo_banner "origin + clone ready (transport local via url.insteadOf)"
