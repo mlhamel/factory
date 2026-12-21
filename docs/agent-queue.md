@@ -29,7 +29,11 @@ issues and pull requests, and an object whose labels have drifted is
 corrected on the next pass — not at the moment it is set. The exact
 conflict precedence is the `internal/labelstate` package doc's
 decision record; this doc deliberately does not keep a second inline
-copy of the ladder. The package doc also owns the closed-object rule:
+copy of the ladder. One precedence is stated here because it is
+visible from the GitHub UI: since #989, `agent-ready` wins over
+`needs-triage` — adding `agent-ready` is the human's release action,
+and the next drain pass removes the stale triage flag instead of
+parking the issue again. The package doc also owns the closed-object rule:
 closing strips everything but `agent-done` (kept as provenance), and
 reopening returns to `needs-triage` — unless an open pull request
 already closes the reopened issue, in which case the done mark stands

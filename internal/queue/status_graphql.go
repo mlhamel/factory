@@ -33,11 +33,14 @@ func statusOverviewQuery(repo string, labels Labels) string {
 	)
 }
 
-// statusConflictAliases appends one alias per ready+evictor label pair
-// the reconcile ladder resolves. GitHub's issues(labels: [...]) filter
-// is AND, so each measures ready-flagged open issues a pass never
-// claims: needs-triage evicts ready, needs-human and agent-blocked
-// outrank it. Aliases are emitted only for non-empty labels — a
+// statusConflictAliases appends one alias per ready+outranker label
+// pair the reconcile ladder resolves. GitHub's issues(labels: [...])
+// filter is AND, so each measures ready-flagged open issues a pass
+// never claims: needs-human and agent-blocked outrank ready.
+// Needs-triage no longer does (#989) — ready outranks the triage reset
+// and the next pass heals the pair to ready — but the alias keeps
+// counting the drift as observed, before the pass heals it. Aliases
+// are emitted only for non-empty labels — a
 // partially customised env keeps a valid document — and a fixture
 // without an absorbed key unmarshals as zero, so absence is silent.
 func statusConflictAliases(labels Labels) string {
