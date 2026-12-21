@@ -413,8 +413,9 @@ func respondConflicts(e *Env, repo string) (*reviewTask, string, error) {
 		return nil, b.String(), nil
 	}
 	for _, n := range strings.Fields(prs) {
-		state, sha := prMergeState(e, repo, n)
-		if sha == "" {
+		state, sha, err := prMergeState(e, repo, n)
+		if err != nil {
+			b.WriteString(fmt.Sprintf("queue: respond: PR #%s could not read the merge state — retrying on the next pass (%v)\n", n, err))
 			continue
 		}
 		key := n + "#:" + sha
@@ -446,7 +447,18 @@ func respondConflicts(e *Env, repo string) (*reviewTask, string, error) {
 				claim = sha
 			} else if val != "" {
 				_, done, exh := parseConflictWatermark(val)
-				if exh || done == 0 || done >= e.conflictMaxAttempts() {
+				if exh || done >= e.conflictMaxAttempts() {
+					b.WriteString(fmt.Sprintf("queue: respond: PR #%s conflict attempts are exhausted for this head — needs a human\n", n))
+					continue
+				}
+				if done == 0 {
+					// A malformed count or the raw in-flight
+					// sha: the first attempt's settled or lost
+					// state, never relaunched (the raw sha also
+					// never resolves itself by staying). This
+					// stays silent: a watermarkless conflict
+					// claim simply means "already handled", the
+					// resting case the seen-PIR test pins.
 					continue
 				}
 				claim = val
@@ -459,6 +471,16 @@ func respondConflicts(e *Env, repo string) (*reviewTask, string, error) {
 				b.WriteString(fmt.Sprintf("queue: respond: PR #%s conflicts with master — launching a conflict session\n", n))
 			}
 		default:
+			// Unsupported merge states (BLOCKED, DRAFT,
+			// HAS_HOOKS, UNSTABLE owned by the CI phase, whatever
+			// GitHub adds): nothing the conflicts responder can
+			// act on — named so a PR idling here is diagnosable
+			// from the tick log alone. CLEAN stays silent: it is
+			// the resting green state between the rebase and
+			// merge phases, not a skip.
+			if state != "CLEAN" {
+				b.WriteString(fmt.Sprintf("queue: respond: PR #%s merge state %s is not actionable for the responder — skipping\n", n, state))
+			}
 			continue
 		}
 		t, out, err := signalLaunch(e, repo, n, "conflicts",
@@ -479,9 +501,15 @@ func respondConflicts(e *Env, repo string) (*reviewTask, string, error) {
 }
 
 // respondCI claims the first queue PR whose head commit has failed
-// check runs (conclusion failure, timed_out or startup_failure),
-// skipping the pairs already handled for that head sha (ci-state.json,
-// keyed "<pr>#:<sha>").
+// check runs — the conclusions ciFailingConclusions covers — skipping
+// the heads already handled (ci-state.json, keyed "<pr>#:<sha>", the
+// conflicts watermark dialect). A bare key records attempt 1 as
+// claimed: a live session keeps the head undisturbed and a dead one
+// earns the single retry, pinned "sha@1"; the "@k" tags count finished
+// attempts, relaunchable while k is below QUEUE_CI_MAX_ATTEMPTS and
+// pinned exhausted past it. Every skip names its reason in the tick
+// log, so a PR with failing checks and no session diagnoses itself
+// from the log alone (issue #1017).
 func respondCI(e *Env, repo string) (*reviewTask, string, error) {
 	var b strings.Builder
 	prs, err := openQueuePrs(e, repo)
@@ -490,23 +518,77 @@ func respondCI(e *Env, repo string) (*reviewTask, string, error) {
 		return nil, b.String(), nil
 	}
 	for _, n := range strings.Fields(prs) {
-		_, sha := prMergeState(e, repo, n)
-		if sha == "" {
+		_, sha, err := prMergeState(e, repo, n)
+		if err != nil {
+			b.WriteString(fmt.Sprintf("queue: respond: PR #%s could not read the merge state — retrying on the next pass (%v)\n", n, err))
 			continue
 		}
-		checks := failingChecks(e, repo, sha)
-		if checks == "" {
+		rows, err := failingChecks(e, repo, sha)
+		if err != nil {
+			b.WriteString(fmt.Sprintf("queue: respond: PR #%s could not list the check runs — retrying on the next pass (%v)\n", n, err))
 			continue
 		}
-		if reviewWatermark(e.CIStateFile, n+"#:"+sha) != "" {
+		failing, unsupported := classifyCIChecks(rows)
+		if len(failing) == 0 {
+			if len(unsupported) > 0 {
+				b.WriteString(fmt.Sprintf("queue: respond: PR #%s has no CI-fixable check conclusions — %s — needs a human\n", n, strings.Join(unsupported, ", ")))
+			}
 			continue
 		}
-		b.WriteString(fmt.Sprintf("queue: respond: PR #%s has failing CI checks — launching a CI-fix session\n", n))
+		key := n + "#:" + sha
+		val := reviewWatermark(e.CIStateFile, key)
+		max := e.ciMaxAttempts()
+		claim := ""
+		if val == "" {
+			b.WriteString(fmt.Sprintf("queue: respond: PR #%s has failing CI checks — launching a CI-fix session\n", n))
+			claim = sha
+		} else {
+			wmSha, done, exh := parseConflictWatermark(val)
+			switch {
+			case exh || done >= max:
+				// Pinned exhausted — or a count that reached
+				// the max without its pin, a settle that died
+				// mid-advance: make the pin idempotent and
+				// name the skip.
+				if !exh {
+					if rerr := reviewAdvance(e.CIStateFile, key, fmt.Sprintf("%s@%d!", wmSha, done)); rerr != nil {
+						b.WriteString(fmt.Sprintf("queue: CI-fix: WARNING could not pin the exhausted watermark for PR #%s — the drain continues\n", n))
+					}
+				}
+				b.WriteString(fmt.Sprintf("queue: respond: PR #%s CI-fix attempts are exhausted for this head — needs a human\n", n))
+				continue
+			case done == 0 && wmSha != sha:
+				b.WriteString(fmt.Sprintf("queue: respond: PR #%s has an unreadable CI watermark %q — needs a human\n", n, val))
+				continue
+			case done == 0:
+				// The bare sha: attempt 1 was claimed. A live
+				// session keeps the head undisturbed; a dead
+				// one (crashed, timed out, or its drain was
+				// killed mid-run) gets the single retry,
+				// pinned "sha@1".
+				if ciSessionRunning(e, repo, n) {
+					b.WriteString(fmt.Sprintf("queue: respond: PR #%s CI-fix session is in flight — the head stays untouched\n", n))
+					continue
+				}
+				if 1 >= max {
+					if rerr := reviewAdvance(e.CIStateFile, key, sha+"@1!"); rerr != nil {
+						b.WriteString(fmt.Sprintf("queue: CI-fix: WARNING could not pin the exhausted watermark for PR #%s — the drain continues\n", n))
+					}
+					b.WriteString(fmt.Sprintf("queue: respond: PR #%s CI-fix attempts are exhausted for this head — needs a human\n", n))
+					continue
+				}
+				b.WriteString(fmt.Sprintf("queue: respond: PR #%s CI-fix session is gone without settling — launching the retry (attempt %d of %d)\n", n, 2, max))
+				claim = sha + "@1"
+			default:
+				b.WriteString(fmt.Sprintf("queue: respond: PR #%s still has failing CI checks — relaunching (attempt %d of %d)\n", n, done+1, max))
+				claim = val
+			}
+		}
 		t, out, err := signalLaunch(e, repo, n, "ci",
 			func(head, closing string) string {
-				return buildCIPrompt(e, repo, n, head, closing, sha, checks)
+				return buildCIPrompt(e, repo, n, head, closing, sha, strings.Join(failing, "\n")+"\n")
 			},
-			&launchWatermark{file: e.CIStateFile, key: n + "#:" + sha, val: sha})
+			&launchWatermark{file: e.CIStateFile, key: key, val: claim})
 		if err != nil {
 			return nil, b.String(), err
 		}
@@ -540,7 +622,7 @@ func signalLaunch(e *Env, repo, n, kind string, prompt func(head, closing string
 		return nil, out, err
 	}
 	t.slot = slot
-	if wm != nil && t.kind == "conflicts" {
+	if wm != nil && (t.kind == "conflicts" || t.kind == "ci") {
 		t.sha, t.attempts, _ = parseConflictWatermark(wm.val)
 	}
 	out += announceLaunch(e, repo, t)
@@ -549,23 +631,100 @@ func signalLaunch(e *Env, repo, n, kind string, prompt func(head, closing string
 
 // prMergeState reads one queue PR's merge-state status and head sha in
 // a single gh call. Both values are "" when the call fails — the
-// respond pass tolerates one bad PR and retries it on the next tick.
-func prMergeState(e *Env, repo, n string) (string, string) {
-	out := strings.TrimSpace(GhQuery(e, "pr", "view", n, "--repo", repo, "--json", "mergeStateStatus,headRefOid", "--jq", "[.mergeStateStatus, .headRefOid] | @tsv"))
-	fields := strings.SplitN(out, "\t", 2)
-	if len(fields) != 2 {
-		return "", ""
+// respond pass tolerates one bad PR and retries it on the next tick,
+// and the error surfaces as a named skip line at every call site, so a
+// PR whose merge state can never be read is diagnosable from the tick
+// log alone instead of sitting silently idle.
+func prMergeState(e *Env, repo, n string) (string, string, error) {
+	out, err := GhApp(e, "pr", "view", n, "--repo", repo, "--json", "mergeStateStatus,headRefOid", "--jq", "[.mergeStateStatus, .headRefOid] | @tsv")
+	if err != nil {
+		return "", "", err
 	}
-	return fields[0], fields[1]
+	fields := strings.SplitN(strings.TrimSpace(out), "\t", 2)
+	if len(fields) != 2 {
+		return "", "", fmt.Errorf("unexpected merge-state output %q", out)
+	}
+	return fields[0], fields[1], nil
 }
 
-const jqFailingChecks = `.check_runs[] | select(.conclusion=="failure" or .conclusion=="timed_out" or .conclusion=="startup_failure") | [(.name // "?"), (.conclusion // "?")] | @tsv`
+const jqFailingChecks = `.check_runs // [] | group_by(.name) | map(sort_by(.id) | last) | map(select(.conclusion and .conclusion != "success" and .conclusion != "neutral" and .conclusion != "skipped")) | map([(.name // "?"), (.conclusion // "?")] | @tsv) | .[]`
 
-// failingChecks lists the failed check runs of one head commit — name
-// and conclusion, one TSV row per check, "" when none failed or the
-// listing failed.
-func failingChecks(e *Env, repo, sha string) string {
-	return strings.TrimSpace(GhQuery(e, "api", "repos/"+repo+"/commits/"+sha+"/check-runs", "--jq", jqFailingChecks))
+// The jq trim keeps, per check name, only the newest run (a re-run
+// that went green must not keep reporting the stale failing run) and
+// drops the rows that are not signals of a broken head: null
+// conclusions (still running) and the green conclusions success,
+// neutral and skipped. What survives is classified in Go.
+
+// ciFailingConclusions is the set of check-run conclusions a CI-fix
+// session can act on: plain failures plus the two the trim carries —
+// cancelled (someone or something killed the run) and action_required
+// (the run says it needs attention). Anything outside the set that
+// survives the jq trim — stale today, whatever GitHub adds tomorrow —
+// is an unsupported conclusion: a named skip, never a launch.
+var ciFailingConclusions = map[string]bool{
+	"failure":         true,
+	"timed_out":       true,
+	"startup_failure": true,
+	"cancelled":       true,
+	"action_required": true,
+}
+
+// failingChecks lists the check runs of one head commit that are
+// neither green nor still running — name and conclusion, newest run
+// per check name, one TSV row per check. The error means the listing
+// call failed and the caller names the skip; the drain retries the
+// read on the next tick.
+func failingChecks(e *Env, repo, sha string) (string, error) {
+	out, err := GhApp(e, "api", "repos/"+repo+"/commits/"+sha+"/check-runs", "--jq", jqFailingChecks)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(out), nil
+}
+
+// classifyCIChecks splits raw check-run rows (post jq, one per line:
+// name TAB conclusion) into the rows a CI-fix session can act on and
+// the unsupported remainder — a row whose conclusion is missing or
+// outside ciFailingConclusions. The unsupported rows are never
+// launched on; they surface as a named skip in the responding phase.
+func classifyCIChecks(rows string) (failing, unsupported []string) {
+	for _, row := range strings.Split(rows, "\n") {
+		row = strings.TrimSpace(row)
+		if row == "" {
+			continue
+		}
+		fields := strings.SplitN(row, "\t", 2)
+		conclusion := ""
+		if len(fields) == 2 {
+			conclusion = fields[1]
+		}
+		if conclusion == "" || !ciFailingConclusions[conclusion] {
+			unsupported = append(unsupported, row)
+			continue
+		}
+		failing = append(failing, row)
+	}
+	return failing, unsupported
+}
+
+// ciSessionRunning probes whether a CI-fix session is still alive for
+// PR n: a live session process carries the prompt's fingerprint line
+// ("running a CI-fix session for pull request #N in <repo>"), so a
+// pgrep match on it means the first attempt is in flight and its
+// bare-sha watermark must not be relaunched over. A pgrep that cannot
+// even be resolved counts as not running — the dead-probe relaunch
+// rule decides on the next tick.
+func ciSessionRunning(e *Env, repo, n string) bool {
+	pgrep := e.Pgrep
+	if pgrep == "" {
+		pgrep = "pgrep"
+	}
+	if !lookPath(pgrep) {
+		return false
+	}
+	pattern := fmt.Sprintf(`running a CI-fix session for pull request #%s in %s`, n, regexp.QuoteMeta(repo))
+	_, err := runOut(pgrep, "-f", pattern)
+	return err == nil
 }
 
 func respondSay(e *Env, sp *spinner.Spinner, s string) {

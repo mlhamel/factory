@@ -68,6 +68,7 @@ type Env struct {
 	TimeoutSeconds        string
 	WatchSeconds          string
 	ConflictMaxAttempts   string
+	CIMaxAttempts         string
 	StallSeconds          string
 	StallMaxAttempts      string
 	Sandbox               string
@@ -180,6 +181,20 @@ func (e *Env) conflictMaxAttempts() int {
 	n, err := strconv.Atoi(strings.TrimSpace(e.ConflictMaxAttempts))
 	if err != nil || n < 1 {
 		return 3
+	}
+	return n
+}
+
+// ciMaxAttempts is how many CI-fix sessions one head sha may get
+// before the signal gives up (the QUEUE_CI_MAX_ATTEMPTS override, else
+// 2): the first launch and, when a settled attempt leaves the checks
+// red or a session dies without settling, the relaunched retries —
+// like conflictMaxAttempts, once the count reaches this number the
+// head is pinned exhausted and flagged needs-human (#1017).
+func (e *Env) ciMaxAttempts() int {
+	n, err := strconv.Atoi(strings.TrimSpace(e.CIMaxAttempts))
+	if err != nil || n < 1 {
+		return 2
 	}
 	return n
 }
@@ -502,6 +517,7 @@ func newEnv(repo, repoDir string) *Env {
 		TimeoutSeconds:      os.Getenv("QUEUE_TIMEOUT_SECONDS"),
 		WatchSeconds:        watchSecondsFromEnv(),
 		ConflictMaxAttempts: os.Getenv("QUEUE_CONFLICT_MAX_ATTEMPTS"),
+		CIMaxAttempts:       os.Getenv("QUEUE_CI_MAX_ATTEMPTS"),
 		StallSeconds:        os.Getenv("QUEUE_STALL_SECONDS"),
 		StallMaxAttempts:    os.Getenv("QUEUE_STALL_MAX_ATTEMPTS"),
 		Signals:             os.Getenv("QUEUE_SIGNALS"),

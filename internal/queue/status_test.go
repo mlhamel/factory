@@ -1819,6 +1819,86 @@ func TestStatusConflictRunningSessions(t *testing.T) {
 	}
 }
 
+// ciSessionLine fakes one `pgrep -a -f` row for a CI-fix session: same
+// shape as conflictSessionLine, the CI-fix prompt noun and the CI
+// prompt's up-to-date rule instead of the rebase one.
+func ciSessionLine(pr, branch, sha, title string) string {
+	line := fmt.Sprintf("1234567 opencode run --standalone --auto --archived --title %s -m ollama/kimi-k2:cloud -- "+
+		"You are the factory's agent running a CI-fix session for pull request #%s in mlhamel--factory.",
+		title, pr)
+	if branch != "" {
+		line += fmt.Sprintf(" The checkout in this session is on the PR head branch (%s, commit %s).", branch, sha)
+	}
+	return line + " Bring it up to date first: git fetch origin && git pull --ff-only origin master."
+}
+
+// ciStatusEnv extends conflictStatusEnv with a throwaway CI ledger;
+// the conflicts ledger stays at its own throwaway path so each test
+// seeds exactly the section it renders.
+func ciStatusEnv(t *testing.T) *Env {
+	t.Helper()
+	e := conflictStatusEnv(t)
+	e.CIStateFile = filepath.Join(t.TempDir(), "ci-state.json")
+	return e
+}
+
+func writeCIState(t *testing.T, e *Env, content string) {
+	t.Helper()
+	if err := os.WriteFile(e.CIStateFile, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestStatusCIRender pins the ci section of Status: the claim lines in
+// the CI dialect (attemptNoun, "look at the checks") under the CI max
+// of 2 — the human mirror of the respond watermark gates.
+func TestStatusCIRender(t *testing.T) {
+	e := ciStatusEnv(t)
+	writeCIState(t, e, `{"__sentinel__": null, "12#:abc1234": "abc1234", "13#:beef456": "beef456@2", "14#:daad111": "daad111@2!"}`)
+	out, code := Status(e)
+	want := "queue: timer active, last run success\n" +
+		workersLineWant +
+		respondLineWant +
+		"queue: 0 ready, 0 working, 0 blocked\n" +
+		"queue: CI-fix — PR #12 head abc1234 · in-flight (attempt 1 of 2 claimed — session not running)\n" +
+		"queue: CI-fix — PR #13 head beef456 · clean (2 attempts recorded — relaunchable below the 2-attempt cap)\n" +
+		"queue: CI-fix — PR #14 head daad111 · needs-human (2/2 CI-fix attempts exhausted — a human needs to look at the checks)\n" +
+		"queue: running (a pass every 1 minute)\n"
+	if out != want {
+		t.Fatalf("output mismatch:\nwant:\n%s\ngot:\n%s", want, out)
+	}
+	if code != 0 {
+		t.Fatalf("exit code: want 0, got %d", code)
+	}
+}
+
+// TestStatusCIRunningSessions pins the probe isolation (#1017): the
+// CI-fix probe must attach the CI-fix session to its claim and leave
+// the conflict-resolution session to the conflicts section — a shared
+// pgrep list must never cross-attach the two signals.
+func TestStatusCIRunningSessions(t *testing.T) {
+	e := ciStatusEnv(t)
+	writeCIState(t, e, `{"__sentinel__": null, "99#:fa11afe": "fa11afe"}`)
+	setPgrepRows(t,
+		ciSessionLine("99", "agent/issue-99-ci", "fa11afe", "mlhamel--factory #99: CI-fix pass"),
+		conflictSessionLine("97", "agent/issue-97-rebase", "dead999", "mlhamel--factory #97: rebase conflict pass"),
+	)
+	out, code := Status(e)
+	want := "queue: timer active, last run success\n" +
+		workersLineWant +
+		respondLineWant +
+		"queue: 0 ready, 0 working, 0 blocked\n" +
+		"queue: conflicts — PR #97 · running (no watermark claim) — session \"mlhamel--factory #97: rebase conflict pass\"\n" +
+		"queue: CI-fix — PR #99 head fa11afe · running (attempt 1/2) — session \"mlhamel--factory #99: CI-fix pass\"\n" +
+		"queue: running (a pass every 1 minute)\n"
+	if out != want {
+		t.Fatalf("output mismatch:\nwant:\n%s\ngot:\n%s", want, out)
+	}
+	if code != 0 {
+		t.Fatalf("exit code: want 0, got %d", code)
+	}
+}
+
 func TestStatusJSONConflicts(t *testing.T) {
 	e := conflictStatusEnv(t)
 	writeConflictsState(t, e, `{"__sentinel__": null, "98#:beef999": "beef999@2!", "99#:cafe123": "cafe123@1", "99#:cafe777": "cafe777"}`)

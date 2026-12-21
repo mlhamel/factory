@@ -306,6 +306,74 @@ func TestGCConflictsClaims(t *testing.T) {
 	}
 }
 
+// TestGCCIFixClaims pins the CI ledger wiring of the shared gcClaims:
+// the CI state file is the one rewritten and the report carries the
+// CI-fix gc noun — same retirement rules as the conflicts ledger.
+func TestGCCIFixClaims(t *testing.T) {
+	live := `[{"number":42,"headRefOid":"aaaa"},{"number":43,"headRefOid":"ffff"}]`
+	seed := "{\n" +
+		"  \"42#:aaaa\": \"aaaa@1\",\n" +
+		"  \"42#:bbbb\": \"bbbb@2!\",\n" +
+		"  \"43#:ffff\": \"ffff\",\n" +
+		"  \"7#:dddd\": \"dddd\",\n" +
+		"  \"__sentinel__\": null\n}\n"
+	tests := []struct {
+		name   string
+		seed   string
+		heads  string
+		report string
+		check  func(t *testing.T, e *Env, base string)
+	}{
+		{
+			name: "drops dead claims, keeps live heads, canonical rewrite",
+			seed: seed, heads: live,
+			report: "queue: CI-fix gc: dropped 2 stale claim key(s) — PRs merged or heads moved on\n",
+			check: func(t *testing.T, e *Env, base string) {
+				got, err := os.ReadFile(e.CIStateFile)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := "{\n" +
+					"  \"42#:aaaa\": \"aaaa@1\",\n" +
+					"  \"43#:ffff\": \"ffff\",\n" +
+					"  \"__sentinel__\": null\n}\n"
+				if string(got) != want {
+					t.Errorf("ledger rewrite:\nwant:\n%s\ngot:\n%s", want, got)
+				}
+			},
+		},
+		{
+			name:  "missing ledger — no-op",
+			heads: live,
+			check: func(t *testing.T, e *Env, base string) {
+				if _, serr := os.Stat(e.CIStateFile); !os.IsNotExist(serr) {
+					t.Errorf("missing ledger was created: %v", serr)
+				}
+				if _, serr := os.Stat(filepath.Join(base, "heads.log")); !os.IsNotExist(serr) {
+					t.Errorf("gh was called on a missing ledger: %v", serr)
+				}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e, base := gcTestEnv(t)
+			e.CIStateFile = filepath.Join(base, "ci-state.json")
+			t.Setenv("GH_STUB_QUEUE_PR_HEADS", tt.heads)
+			t.Setenv("GH_STUB_QUEUE_PR_HEADS_LOG", filepath.Join(base, "heads.log"))
+			if tt.seed != "" {
+				if err := os.WriteFile(e.CIStateFile, []byte(tt.seed), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := gcCIFixClaims(e, e.Repo); got != tt.report {
+				t.Errorf("gcCIFixClaims report = %q, want %q", got, tt.report)
+			}
+			tt.check(t, e, base)
+		})
+	}
+}
+
 func reviewQueryEnv(t *testing.T) (*Env, string) {
 	t.Helper()
 	pathDir := stubPath(t)

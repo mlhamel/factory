@@ -119,6 +119,9 @@ func Status(e *Env) (string, int) {
 	renderConflictStatus(&b, e)
 	t.done("conflicts", step)
 	step = time.Now()
+	renderCIStatus(&b, e)
+	t.done("ci", step)
+	step = time.Now()
 	renderLintStatus(&b, e)
 	t.done("lint", step)
 	if timerState == "active" {
@@ -743,7 +746,9 @@ func lastReviewClock(e *Env, n string) string {
 // (key "<pr>#:<sha>"): a PR head sha the queue tracks between
 // conflict-resolution passes. Settles counts recorded clean settles,
 // Exhausted marks the terminal "!" pin, and Running and SessionTitle
-// come from probing the sessions that run right now.
+// come from probing the sessions that run right now. The same model
+// serves the conflicts ledger and, since #709, the CI-fix one — the
+// "<pr>#:<sha>" dialect and watermark grammar are shared.
 type conflictClaim struct {
 	Pr           string `json:"pr"`
 	Sha          string `json:"sha"`
@@ -755,9 +760,9 @@ type conflictClaim struct {
 	SessionTitle string `json:"sessionTitle"`
 }
 
-// conflictSession is a conflict-resolution session found running right
-// now, whether or not a watermark claim still accounts for it; Matched
-// marks the ones a claim already rendered.
+// conflictSession is a signal session — conflict-resolution or CI-fix
+// — found running right now, whether or not a watermark claim still
+// accounts for it; Matched marks the ones a claim already rendered.
 type conflictSession struct {
 	Pr           string `json:"pr"`
 	Sha          string `json:"sha"`
@@ -795,16 +800,22 @@ func (c *conflictClaim) outcome() string {
 	}
 }
 
-// readConflictsClaims loads every "<pr>#:<sha>" entry from the
-// conflicts state file. The drain's gcConflictsClaims pass retires
-// entries whose PR merged or whose head moved on, so the file holds
+// readSignalClaims loads every "<pr>#:<sha>" entry from one signal's
+// watermark file — the conflicts state file, or the CI-fix one for the
+// ci kind (#709): the same dialect, claim model and UNKNOWN rules. The
+// drain's gcClaims pass retires entries whose PR merged or whose head
+// moved on, so the file holds
 // the recent claim history of open PRs tracked at their live heads —
 // in-flight, relaunch and exhausted values included. UNKNOWN-sighting
 // markers ("unknown:<n>" values, issue #478) are observations, not
 // sessions — they are skipped. A missing or unreadable file yields no
 // claims, like reviewWatermark.
-func readConflictsClaims(e *Env) []conflictClaim {
-	data, err := os.ReadFile(e.ConflictsStateFile)
+func readSignalClaims(e *Env, kind string) []conflictClaim {
+	file, limit := e.ConflictsStateFile, e.conflictMaxAttempts()
+	if kind == "ci" {
+		file, limit = e.CIStateFile, e.ciMaxAttempts()
+	}
+	data, err := os.ReadFile(file)
 	if err != nil {
 		return nil
 	}
@@ -829,7 +840,7 @@ func readConflictsClaims(e *Env) []conflictClaim {
 			Pr:          pr,
 			Sha:         sha,
 			Settles:     settles,
-			SettleLimit: e.conflictMaxAttempts(),
+			SettleLimit: limit,
 			Exhausted:   exhausted,
 		})
 	}
@@ -844,11 +855,17 @@ func readConflictsClaims(e *Env) []conflictClaim {
 	return claims
 }
 
-// conflictSessionsRunning finds the conflict-resolution sessions that
-// run right now by matching their prompt fingerprint in the process
-// list — the same pgrep -f probe reviewRunning uses, listed instead of
-// asked yes/no. A missing pgrep or an empty match yields no sessions.
-func conflictSessionsRunning(e *Env) []conflictSession {
+// signalSessionsRunning finds one signal's sessions that run right now
+// by matching their prompt fingerprint in the process list — the same
+// pgrep -f probe reviewRunning uses, listed instead of asked yes/no,
+// for the conflict-resolution sessions and the CI-fix ones alike (the
+// prompt nouns differ, the shape matches). A missing pgrep or an empty
+// match yields no sessions.
+func signalSessionsRunning(e *Env, kind string) []conflictSession {
+	noun := "conflict-resolution"
+	if kind == "ci" {
+		noun = "CI-fix"
+	}
 	pgrep := e.Pgrep
 	if pgrep == "" {
 		pgrep = "pgrep"
@@ -856,14 +873,23 @@ func conflictSessionsRunning(e *Env) []conflictSession {
 	if !lookPath(pgrep) {
 		return nil
 	}
-	pattern := `running a conflict-resolution session for pull request #[0-9]+ in ` + regexp.QuoteMeta(e.Slug)
+	pattern := `running a ` + noun + ` session for pull request #[0-9]+ in ` + regexp.QuoteMeta(e.Slug)
 	out, err := runOut(pgrep, "-a", "-f", pattern)
 	if err != nil {
 		return nil
 	}
+	// Live pgrep pre-filters with this exact pattern; a stubbed pgrep
+	// ignores its arguments and serves the whole seeded list — so the
+	// filter is repeated here: the ci probe must not pick up the
+	// conflict sessions and the conflicts probe the CI-fix ones
+	// (#1017).
+	re := regexp.MustCompile(pattern)
 	var sessions []conflictSession
 	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
 		if _, cmdline, ok := strings.Cut(line, " "); ok {
+			if !re.MatchString(cmdline) {
+				continue
+			}
 			m := conflictPRRe.FindStringSubmatch(cmdline)
 			if m == nil {
 				continue
@@ -889,7 +915,7 @@ func conflictSessionsRunning(e *Env) []conflictSession {
 	return sessions
 }
 
-// collectConflictData reads the claim file and probes the running
+// collectConflictData reads the conflicts file and probes the running
 // sessions once, then wires the two: a claim matches the session whose
 // prompt pins the same head sha (commit <sha> in the prompt); when the
 // sha is unreadable from the prompt it can still match at PR level if
@@ -897,9 +923,13 @@ func conflictSessionsRunning(e *Env) []conflictSession {
 // sessions a claim rendered are marked Matched so they don't also list
 // standalone.
 func collectConflictData(e *Env) conflictData {
+	return collectSignalData(e, "conflicts")
+}
+
+func collectSignalData(e *Env, kind string) conflictData {
 	data := conflictData{Claims: []conflictClaim{}, Sessions: []conflictSession{}}
-	claims := readConflictsClaims(e)
-	sessions := conflictSessionsRunning(e)
+	claims := readSignalClaims(e, kind)
+	sessions := signalSessionsRunning(e, kind)
 	perPr := map[string]int{}
 	for _, c := range claims {
 		perPr[c.Pr]++
@@ -985,6 +1015,64 @@ func conflictClaimLine(c conflictClaim) string {
 		return prefix + fmt.Sprintf("clean (%s recorded — relaunchable below the %d-attempt cap)", settleNoun(c.Settles), c.SettleLimit)
 	default:
 		return prefix + "in-flight (no settle recorded — session not running)"
+	}
+}
+
+func attemptNoun(n int) string {
+	if n == 1 {
+		return "1 attempt"
+	}
+	return fmt.Sprintf("%d attempts", n)
+}
+
+// renderCIStatus mirrors renderConflictStatus for the CI-fix ledger
+// (ci-state.json, #709): one line per claim — in-flight, retryable,
+// exhausted — plus the running CI-fix sessions no claim accounts for.
+// The wording follows the respond CI dialect: a bare sha is attempt 1
+// claimed (running or dead between retries), a count below
+// QUEUE_CI_MAX_ATTEMPTS is relaunchable and the "!" pin is terminal.
+// Human lines only — StatusJSON keeps rendering the conflicts picture.
+// Silent when the file holds nothing and nothing runs.
+func renderCIStatus(b *strings.Builder, e *Env) {
+	data := collectSignalData(e, "ci")
+	for i := range data.Claims {
+		b.WriteString(ciClaimLine(data.Claims[i]) + "\n")
+	}
+	for i := range data.Sessions {
+		s := data.Sessions[i]
+		if s.Matched {
+			continue
+		}
+		line := fmt.Sprintf("queue: CI-fix — PR #%s · running (no watermark claim)", s.Pr)
+		if s.SessionTitle != "" {
+			line += fmt.Sprintf(" — session \"%s\"", s.SessionTitle)
+		}
+		b.WriteString(line + "\n")
+	}
+}
+
+func ciClaimLine(c conflictClaim) string {
+	prefix := fmt.Sprintf("queue: CI-fix — PR #%s head %s · ", c.Pr, c.Sha)
+	if c.Running {
+		attempt := c.Settles + 1
+		if attempt > c.SettleLimit {
+			attempt = c.SettleLimit
+		}
+		line := fmt.Sprintf("%srunning (attempt %d/%d)", prefix, attempt, c.SettleLimit)
+		if c.SessionTitle != "" {
+			line += fmt.Sprintf(" — session \"%s\"", c.SessionTitle)
+		}
+		return line
+	}
+	switch c.Outcome {
+	case "needs-human":
+		return prefix + fmt.Sprintf("needs-human (%d/%d CI-fix attempts exhausted — a human needs to look at the checks)", c.Settles, c.SettleLimit)
+	case "failed":
+		return prefix + fmt.Sprintf("failed (hard failure on attempt %d of %d — flagged needs-human)", c.Settles, c.SettleLimit)
+	case "clean":
+		return prefix + fmt.Sprintf("clean (%s recorded — relaunchable below the %d-attempt cap)", attemptNoun(c.Settles), c.SettleLimit)
+	default:
+		return prefix + fmt.Sprintf("in-flight (attempt %d of %d claimed — session not running)", c.Settles+1, c.SettleLimit)
 	}
 }
 

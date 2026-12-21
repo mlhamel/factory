@@ -1000,8 +1000,10 @@ signals and launches the matching session the moment one lands:
 - **conflicts** — the PR's merge state reads DIRTY/BEHIND (UNKNOWN is
   observed, not launched — see below): merge master into the PR head,
   resolve, push, one PR comment (`queue: conflict: …`);
-- **ci** — failing check runs on the head SHA: read the failed checks,
-  launch a fix session, comment (`queue: CI-fix: …`).
+- **ci** — failing check runs on the head SHA: read the failing
+  checks and launch a fix session. The launch itself stays PR-silent
+  (see the launch policy below); the PR only hears about CI when the
+  attempt budget is spent.
 
 The responder is not a second review loop — a tick and a drain pass
 are two triggers of the exact same check, reusing the review machinery
@@ -1040,6 +1042,17 @@ one-shot behavior (one session per head sha, no relaunch, no
 needs-human flip). Residual: a drainer crash between the claim and
 the settle leaves the raw `<sha>` watermark, which never relaunches —
 the next push on the branch re-arms it.
+
+The CI signal runs the same bounded cycle with its own cap
+(`QUEUE_CI_MAX_ATTEMPTS`, default 2): a session that settles but
+leaves the checks red is relaunched (attempt k+1 of the cap) until
+the budget is spent, then the watermark pins `<sha>@<cap>!` — that
+sha never launches again — one needs-a-human comment lands on the PR
+and the closing issue flips to needs-human. A session that dies
+before pushing or commenting burns nothing: the count only moves on a
+settle, so the claim stays relaunchable while attempts remain — the
+next pass says so with `CI-fix session is gone without settling —
+launching the retry (attempt 2 of 2)` and goes again.
 
 An UNKNOWN merge-state read — GitHub returning no verdict — is
 observed, not believed (#478): a pass over an unseen head records a
@@ -1119,6 +1132,75 @@ with exit 0 — systemd's `Restart=always` then brings the new binary
 up (a manual, out-of-systemd loop only prints a one-time restart
 note). Without `systemctl`, or with no active responder instance, the
 verb just notes it and exits 0.
+
+### Diagnosing a PR with no repair session (#1017)
+
+A queue PR that needs the responder — red checks on the head, a
+conflict with master, a fresh review — but shows no repair session is
+never a silent skip: every gate a pass refuses to launch through
+prints a named refusal line in the respond log (one line per gate,
+per signal phase), and the same state is what `factory status`
+renders. Nothing has to be inferred from the source. Work from the
+outside in:
+
+1. **Grep the PR in the respond log** (`journalctl --user -u 'opencode-queue-respond@*.service'`): `grep 'PR #99'`. Every tick
+   that refused the PR names the gate it refused through; a tick with
+   nothing to do prints `queue: respond: no actionable signal this tick`,
+   and launch lines are just as explicit
+   (`launching a conflict session`, `launching a CI-fix session`,
+   `relaunching (attempt 2 of 2)`).
+2. **Read the refusal line, verbatim:**
+   - `could not read the merge state — retrying on the next pass (…)`
+     and `could not list the check runs — retrying on the next pass (…)`
+     — a GitHub read failed; the pass retries next round, so the
+     line repeating every pass means the read never recovers.
+   - `has no CI-fixable check conclusions — <runs> — needs a human` —
+     checks are red but none carries a recognized failing conclusion;
+     queued or neutral runs are not failures.
+   - `merge state <STATE> is not actionable for the responder — skipping`
+     — the conflicts phase saw a state it can neither
+     rebase nor observe. A `CLEAN` PR is skipped silently instead:
+     there is nothing to fix, and an `UNKNOWN` state goes through the
+     three-pass observation above.
+   - `the respond slot is busy — PR #99 retries on the next pass` —
+     another signal session is launching; purely transient.
+   - `queue: checkout not ready — skipping this respond pass`,
+     `tick failed (…) — retrying in <n> seconds`,
+     `could not list open queue PRs — skipping the <signal> phase` — pass-level
+     gates, not PR decisions; the next pass retries them all.
+3. **Check the budget gates.**
+   `conflict (or CI-fix) attempts are exhausted for this head — needs a human`
+   and `has an unreadable CI watermark "…" — needs a human` are true refusals
+   that need a decision: a fresh push re-arms every sha-derived gate, or the
+   state file below needs a human hand. Both also render in
+   `factory status` as `needs-human`.
+4. **Cross-check with `factory status`.** The conflicts and CI-fix
+   sections render one line per live claim:
+
+       queue: conflicts — PR #97 · running (no watermark claim) — session "mlhamel--factory #97: rebase conflict pass"
+       queue: CI-fix — PR #99 head fa11afe · running (attempt 1/2) — session "mlhamel--factory #99: CI-fix pass"
+       queue: CI-fix — PR #12 head abc1234 · in-flight (attempt 1 of 2 claimed — session not running)
+       queue: CI-fix — PR #13 head beef456 · clean (2 attempts recorded — relaunchable below the 2-attempt cap)
+       queue: CI-fix — PR #14 head daad111 · needs-human (2/2 CI-fix attempts exhausted — a human needs to look at the checks)
+
+   `running` finds its session by PR number and head sha; a session
+   that matches no claim renders standalone
+   (`running (no watermark claim)`). An `in-flight` claim (launch
+   recorded, no session running) is usually one settle away; the
+   `needs-human` dialect points at the exhaustion comment the settle
+   posted on the PR.
+
+5. **If nothing anywhere names the PR**, the head SHA may still be
+   under a watermark from a previous push: the ledgers are
+   `~/.local/share/factory/queue/<repo>/ci-state.json` and
+   `conflicts-state.json`, keyed `<pr>#:<headSha>` — a bare sha is an
+   unfinished claim, `@<k>` counts settled attempts, `@<k>!` is the
+   exhaustion pin; the next push re-arms fresh. And remember the
+   quiet-thread trap that led here: **a PR with no factory comment
+   does not mean nothing launched** — conflicts and review launches
+   comment (`queue: …: drainer is on it`), CI-fix launches never do
+   until the budget is exhausted; the respond log and
+   `factory status` are the source of truth.
 
 ## Operate
 
@@ -1409,6 +1491,10 @@ follows the drain log that every pass writes instead.
   anyway (commit or stash the stray change, check out the base branch)
   so the interactive work stays sane, and fix the network for the real
   skips.
+- **Queue PR clearly needs a repair session and none launched.** The
+  skip always has a name: grep `PR #<N>` in the respond log and check
+  the status conflicts/CI-fix section — see _Diagnosing a PR with no
+  repair session_ above (#1017).
 - **Timer down.** `factory status`, then
   `make sync` (or `factory install` again) — the
   timer restarts from the repo templates.
@@ -1899,6 +1985,7 @@ under _Docker sandbox mode_):
 | `provider`              | `QUEUE_PROVIDER`              | (opencode default)                                  | provider backing the queue sessions — `anthropic`, `ollama` or `openai` (`backend` is an accepted alias of the same knob, the two never disagree); the setup pass records it with the model — never a key; unset = the opencode default behavior (see _Providers, models and keys_) |
 | `signals`               | `QUEUE_SIGNALS`               | `conflicts,ci,reviews`                              | respond tick order, quoted csv of those tokens, `flip` opt-in (a token may be dropped; unknown tokens are refused)                                                                                                                                                                  |
 | `conflict_max_attempts` | `QUEUE_CONFLICT_MAX_ATTEMPTS` | `3`                                                 | conflict sessions one head sha may get (integer ≥ 1)                                                                                                                                                                                                                                |
+| `ci_max_attempts`       | `QUEUE_CI_MAX_ATTEMPTS`       | `2`                                                 | CI-fix sessions one head sha may get (integer ≥ 1); the exhausted pin is `@<n>!` and the PR parks `needs-human`                                                                                                                                                                     |
 | `timeout_seconds`       | `QUEUE_TIMEOUT_SECONDS`       | `3600`                                              | one drainer session's timeout cap (integer ≥ 1)                                                                                                                                                                                                                                     |
 | `stall_seconds`         | `QUEUE_STALL_SECONDS`         | `900`                                               | stall watchdog window — seconds of session-log silence before the session is killed and the issue requeued (integer ≥ 1)                                                                                                                                                            |
 | `stall_max_attempts`    | `QUEUE_STALL_MAX_ATTEMPTS`    | `3`                                                 | requeue budget for stalls of one issue (integer ≥ 1); the spent budget flips it to `needs-human`                                                                                                                                                                                    |

@@ -113,6 +113,10 @@ func Run(e *Env) (string, error) {
 	}
 	say(gcConflictsClaims(e, repo))
 	if e.Verbose {
+		say("queue: run pass: housekeeping — gc the CI-fix ledger\n")
+	}
+	say(gcCIFixClaims(e, repo))
+	if e.Verbose {
 		say("queue: run pass: housekeeping — reap stale claims\n")
 	}
 	say(reapStaleIssues(e, repo, "apply"))

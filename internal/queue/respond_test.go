@@ -107,6 +107,11 @@ func TestRespondReviewSessionReportsUsageOnSettle(t *testing.T) {
 func TestRespondOnceSeenSkips(t *testing.T) {
 	e, data := respondRunSetup(t)
 	t.Setenv("GH_STUB_PR_NUMBERS", "99")
+	// The signal phases rest on the same tick: a green merge state and
+	// no failing checks keep the conflicts/CI responders silent, so the
+	// seen watermark is the only reason this tick has nothing to say.
+	t.Setenv("GH_STUB_MERGE_STATE", "CLEAN")
+	t.Setenv("GH_STUB_PR_SHA", "cafe123")
 	writeStubData(t, data, "prcomments-99", reviewHumanPRComment99)
 	seed := "{\n  \"99\": \"" + ts42 + "\",\n  \"__sentinel__\": null\n}\n"
 	if err := os.WriteFile(e.ReviewStateFile, []byte(seed), 0o600); err != nil {
@@ -602,7 +607,10 @@ func TestRespondCILaunchesSession(t *testing.T) {
 		t.Fatalf("the tick does not announce the CI-fix session, got:\n%s", out)
 	}
 	reviewSessionRan(t, e)
-	if got := reviewStateOf(t, e.CIStateFile); !strings.Contains(got, `"99#:fa11afe": "fa11afe"`) {
+	// The settle records the finished attempt: done = parsed attempts
+	// (0 for a bare-sha launch) + 1 — the count the relaunch gates read
+	// on the next pass (#1017).
+	if got := reviewStateOf(t, e.CIStateFile); !strings.Contains(got, `"99#:fa11afe": "fa11afe@1"`) {
 		t.Errorf("the ci watermark did not advance to the head sha:\n%s", got)
 	}
 	reviewStateAbsent(t, e.ConflictsStateFile)
@@ -801,26 +809,256 @@ func TestRespondCIEmptyUsageStaysSilent(t *testing.T) {
 	}
 }
 
-func TestRespondCISeenSkips(t *testing.T) {
+// The #1017 skip matrix for the CI phase: read failures retry and name
+// themselves, unsupported conclusions and un-actionable watermarks
+// escalate to a human with the reason spelled out, and nothing in the
+// skip path launches a session or moves the watermark — every reason a
+// PR idles between repair sessions is diagnosable from the tick log
+// alone.
+func TestRespondCIReadFailuresNameTheSkip(t *testing.T) {
+	t.Run("check runs", func(t *testing.T) {
+		e, _ := respondRunSetup(t)
+		t.Setenv("GH_STUB_PR_NUMBERS", "99")
+		t.Setenv("GH_STUB_MERGE_STATE", "CLEAN")
+		t.Setenv("GH_STUB_PR_SHA", "fa11afe")
+		t.Setenv("GH_STUB_CHECK_RUNS_RC", "1")
+		seed := "{\n  \"99#:fa11afe\": \"fa11afe@1\",\n  \"__sentinel__\": null\n}\n"
+		if err := os.WriteFile(e.CIStateFile, []byte(seed), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out, err := Respond(e, []string{"--once"})
+		if err != nil {
+			t.Fatalf("Respond --once: %v\n%s", err, out)
+		}
+		if !containsFragment(out, "queue: respond: PR #99 could not list the check runs — retrying on the next pass (") {
+			t.Fatalf("the failed check-runs read does not name the skip, got:\n%s", out)
+		}
+		reviewNoSession(t, e)
+		if got := reviewStateOf(t, e.CIStateFile); got != seed {
+			t.Fatalf("the ci watermark moved on a failed read:\n got %q\nwant %q", got, seed)
+		}
+	})
+	t.Run("merge state", func(t *testing.T) {
+		e, _ := respondRunSetup(t)
+		t.Setenv("GH_STUB_PR_NUMBERS", "99")
+		t.Setenv("GH_STUB_MERGE_STATE_RC", "1")
+		seed := "{\n  \"99#:fa11afe\": \"fa11afe@1\",\n  \"__sentinel__\": null\n}\n"
+		if err := os.WriteFile(e.CIStateFile, []byte(seed), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out, err := Respond(e, []string{"--once"})
+		if err != nil {
+			t.Fatalf("Respond --once: %v\n%s", err, out)
+		}
+		// Both signal phases hit the same broken read — each must name
+		// its own retry instead of dropping the PR silently.
+		if got := strings.Count(out, "queue: respond: PR #99 could not read the merge state — retrying on the next pass ("); got != 2 {
+			t.Fatalf("both signal phases must name the failed merge-state read, saw %d lines:\n%s", got, out)
+		}
+		if strings.Contains(out, "check runs") {
+			t.Fatalf("a failed merge-state read must stop before the check-runs call, got:\n%s", out)
+		}
+		reviewNoSession(t, e)
+		if got := reviewStateOf(t, e.CIStateFile); got != seed {
+			t.Fatalf("the ci watermark moved on a failed read:\n got %q\nwant %q", got, seed)
+		}
+	})
+}
+
+func TestRespondCISkipsNameThemselves(t *testing.T) {
+	base := func(t *testing.T, checkRuns string) (*Env, string) {
+		t.Helper()
+		e, data := respondRunSetup(t)
+		t.Setenv("GH_STUB_PR_NUMBERS", "99")
+		t.Setenv("GH_STUB_MERGE_STATE", "CLEAN")
+		t.Setenv("GH_STUB_PR_SHA", "fa11afe")
+		if checkRuns != "" {
+			t.Setenv("GH_STUB_CHECK_RUNS", checkRuns)
+		}
+		return e, data
+	}
+	seedWatermark := func(t *testing.T, e *Env, val string) {
+		t.Helper()
+		seed := fmt.Sprintf("{\n  \"99#:fa11afe\": %q,\n  \"__sentinel__\": null\n}\n", val)
+		if err := os.WriteFile(e.CIStateFile, []byte(seed), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runTick := func(t *testing.T, e *Env) string {
+		t.Helper()
+		out, err := Respond(e, []string{"--once"})
+		if err != nil {
+			t.Fatalf("Respond --once: %v\n%s", err, out)
+		}
+		return out
+	}
+	t.Run("unsupported conclusion", func(t *testing.T) {
+		e, _ := base(t, "build\tstale\n")
+		out := runTick(t, e)
+		if !containsWholeLine(out, "queue: respond: PR #99 has no CI-fixable check conclusions — build\tstale — needs a human") {
+			t.Fatalf("an unsupported conclusion does not name the skip, got:\n%s", out)
+		}
+		reviewNoSession(t, e)
+		reviewStateAbsent(t, e.CIStateFile)
+	})
+	t.Run("session in flight", func(t *testing.T) {
+		e, data := base(t, "build\tfailure\n")
+		// The pgrep stub resolves the ciSessionRunning fingerprint:
+		// live-99 flips the probe to "a session is alive for #99".
+		stubPgrep(t, filepath.Join(filepath.Dir(e.ReviewStateFile), "stubs"))
+		writeStubData(t, data, "live-99", "")
+		seedWatermark(t, e, "fa11afe")
+		out := runTick(t, e)
+		if !containsWholeLine(out, "queue: respond: PR #99 CI-fix session is in flight — the head stays untouched") {
+			t.Fatalf("an in-flight CI-fix attempt does not name the skip, got:\n%s", out)
+		}
+		reviewNoSession(t, e)
+		if got := reviewStateOf(t, e.CIStateFile); !strings.Contains(got, `"99#:fa11afe": "fa11afe"`) {
+			t.Fatalf("the head claim moved under a live session:\n%s", got)
+		}
+	})
+	t.Run("unreadable watermark", func(t *testing.T) {
+		e, _ := base(t, "build\tfailure\n")
+		seedWatermark(t, e, "bad-sha")
+		out := runTick(t, e)
+		if !containsWholeLine(out, `queue: respond: PR #99 has an unreadable CI watermark "bad-sha" — needs a human`) {
+			t.Fatalf("an unreadable watermark does not name the skip, got:\n%s", out)
+		}
+		reviewNoSession(t, e)
+		if got := reviewStateOf(t, e.CIStateFile); !strings.Contains(got, `"99#:fa11afe": "bad-sha"`) {
+			t.Fatalf("the ci watermark moved on an unreadable claim:\n%s", got)
+		}
+	})
+	t.Run("exhausted watermark", func(t *testing.T) {
+		e, _ := base(t, "build\tfailure\n")
+		seedWatermark(t, e, "fa11afe@2!")
+		out := runTick(t, e)
+		if !containsWholeLine(out, "queue: respond: PR #99 CI-fix attempts are exhausted for this head — needs a human") {
+			t.Fatalf("an exhausted watermark does not name the skip, got:\n%s", out)
+		}
+		reviewNoSession(t, e)
+		if got := reviewStateOf(t, e.CIStateFile); !strings.Contains(got, `"99#:fa11afe": "fa11afe@2!"`) {
+			t.Fatalf("the exhausted pin moved:\n%s", got)
+		}
+	})
+	t.Run("unpinned max pins idempotently", func(t *testing.T) {
+		e, _ := base(t, "build\tfailure\n")
+		// The max knob is snapped onto the Env at construction
+		// (env.go reads QUEUE_CI_MAX_ATTEMPTS), after the test
+		// setup — set the field directly, the run_test.go way.
+		e.CIMaxAttempts = "1"
+		seedWatermark(t, e, "fa11afe@1")
+		out := runTick(t, e)
+		if !containsWholeLine(out, "queue: respond: PR #99 CI-fix attempts are exhausted for this head — needs a human") {
+			t.Fatalf("a count at the max does not name the skip, got:\n%s", out)
+		}
+		reviewNoSession(t, e)
+		if got := reviewStateOf(t, e.CIStateFile); !strings.Contains(got, `"99#:fa11afe": "fa11afe@1!"`) {
+			t.Fatalf("the max count must leave the exhausted pin behind:\n%s", got)
+		}
+	})
+	t.Run("bare sha at the max", func(t *testing.T) {
+		e, _ := base(t, "build\tfailure\n")
+		e.CIMaxAttempts = "1"
+		// No pgrep on PATH: the probe reads dead — at the max this pins
+		// the head exhausted instead of relaunching forever.
+		seedWatermark(t, e, "fa11afe")
+		out := runTick(t, e)
+		if !containsWholeLine(out, "queue: respond: PR #99 CI-fix attempts are exhausted for this head — needs a human") {
+			t.Fatalf("a dead first attempt at the max does not name the skip, got:\n%s", out)
+		}
+		reviewNoSession(t, e)
+		if got := reviewStateOf(t, e.CIStateFile); !strings.Contains(got, `"99#:fa11afe": "fa11afe@1!"`) {
+			t.Fatalf("the bare first attempt must leave the exhausted pin behind:\n%s", got)
+		}
+	})
+}
+
+// The retry budget (#1017): a failing head gets exactly one CI-fix
+// attempt per settled pass, the last settle pins the head exhausted and
+// flags a human exactly once, and later ticks skip it by name — bounded
+// work, not an endless relaunch. CI launches stay PR-silent (#406):
+// visibility rides the tick log and the closing issue (#42), never a
+// PR comment.
+func TestRespondCIRelaunchIsBounded(t *testing.T) {
 	e, _ := respondRunSetup(t)
 	t.Setenv("GH_STUB_PR_NUMBERS", "99")
 	t.Setenv("GH_STUB_MERGE_STATE", "CLEAN")
 	t.Setenv("GH_STUB_PR_SHA", "fa11afe")
 	t.Setenv("GH_STUB_CHECK_RUNS", "build\tfailure\n")
-	seed := "{\n  \"99#:fa11afe\": \"fa11afe\",\n  \"__sentinel__\": null\n}\n"
-	if err := os.WriteFile(e.CIStateFile, []byte(seed), 0o600); err != nil {
+	t.Setenv("STUB_OC_TOKENS_OUT", "Total: 1 session | input 12000 | output 900 | cache-read 120000")
+	stubOcTokens(t, e)
+	passes := []struct {
+		line string
+		wm   string
+	}{
+		{"queue: respond: PR #99 has failing CI checks — launching a CI-fix session", `"99#:fa11afe": "fa11afe@1"`},
+		{"queue: respond: PR #99 still has failing CI checks — relaunching (attempt 2 of 2)", `"99#:fa11afe": "fa11afe@2!"`},
+		{"queue: respond: PR #99 CI-fix attempts are exhausted for this head — needs a human", `"99#:fa11afe": "fa11afe@2!"`},
+	}
+	for i, p := range passes {
+		out, err := Respond(e, []string{"--once"})
+		if err != nil {
+			t.Fatalf("Respond --once pass %d: %v\n%s", i+1, err, out)
+		}
+		if !containsWholeLine(out, p.line) {
+			t.Fatalf("pass %d misses its named line, want %q, got:\n%s", i+1, p.line, out)
+		}
+		if got := reviewStateOf(t, e.CIStateFile); !strings.Contains(got, p.wm) {
+			t.Fatalf("pass %d must settle on %s, watermark:\n%s", i+1, p.wm, got)
+		}
+	}
+	sessionLog, err := envLog(t, "STUB_OPENCODE_LOG")
+	if err != nil {
 		t.Fatal(err)
 	}
+	if got := strings.Count(sessionLog, "opencode run"); got != 2 {
+		t.Fatalf("the drainer must launch exactly two CI-fix sessions, saw %d, log:\n%s", got, sessionLog)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exhausted := "Queue drainer: CI-fix session for commit fa11afe finished without settling the failing checks — 2 attempts exhausted (QUEUE_CI_MAX_ATTEMPTS=2); a human needs to look at the checks."
+	if got := strings.Count(ghLog, exhausted); got != 1 {
+		t.Fatalf("exhaustion must flag a human exactly once, saw %d, log:\n%s", got, ghLog)
+	}
+	if got := strings.Count(ghLog, "--add-label needs-human"); got != 1 {
+		t.Fatalf("exhaustion must relabel the closing issue exactly once, saw %d, log:\n%s", got, ghLog)
+	}
+	if got := strings.Count(ghLog, "finished clean"); got != 2 {
+		t.Fatalf("the two settled attempts each report clean, saw %d, log:\n%s", got, ghLog)
+	}
+	if strings.Contains(ghLog, "drainer is on it") {
+		t.Fatalf("a CI-fix launch stays PR-silent (#406), log:\n%s", ghLog)
+	}
+}
+
+// The ci settle advance rides a hoisted gate (#1017): even when the
+// closing issue went missing — an empty PR body — the settled attempt
+// must leave the watermark truthful, or the head would relaunch
+// forever.
+func TestRespondCISettleAdvancesWithoutClosingIssue(t *testing.T) {
+	e, _ := respondRunSetup(t)
+	t.Setenv("GH_STUB_PR_NUMBERS", "99")
+	t.Setenv("GH_STUB_MERGE_STATE", "CLEAN")
+	t.Setenv("GH_STUB_PR_SHA", "fa11afe")
+	t.Setenv("GH_STUB_CHECK_RUNS", "build\tfailure\n")
+	t.Setenv("GH_STUB_PR_BODY", "")
 	out, err := Respond(e, []string{"--once"})
 	if err != nil {
 		t.Fatalf("Respond --once: %v\n%s", err, out)
 	}
-	if out != "" {
-		t.Fatalf("a tick over an already-fixed CI run is silent, got:\n%s", out)
+	reviewSessionRan(t, e)
+	if got := reviewStateOf(t, e.CIStateFile); !strings.Contains(got, `"99#:fa11afe": "fa11afe@1"`) {
+		t.Fatalf("a closing-less settle must still record the attempt:\n%s", got)
 	}
-	reviewNoSession(t, e)
-	if got := reviewStateOf(t, e.CIStateFile); got != seed {
-		t.Fatalf("the ci watermark moved on a seen pair:\n got %q\nwant %q", got, seed)
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(ghLog, "gh issue") {
+		t.Fatalf("a launch with no closing issue must touch no issues, log:\n%s", ghLog)
 	}
 }
 
@@ -1224,8 +1462,8 @@ func TestRespondConflictRelaunchIsBounded(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Respond --once pass %d: %v\n%s", i+1, err, out)
 		}
-		if i == 3 && out != "" {
-			t.Fatalf("the pass over an exhausted conflict must be silent, got:\n%s", out)
+		if i == 3 && !containsWholeLine(out, "queue: respond: PR #99 conflict attempts are exhausted for this head — needs a human") {
+			t.Fatalf("the pass over an exhausted conflict must name the skip, got:\n%s", out)
 		}
 		if got := reviewStateOf(t, e.ConflictsStateFile); !strings.Contains(got, want) {
 			t.Fatalf("pass %d must settle on %s, watermark:\n%s", i+1, want, got)

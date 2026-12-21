@@ -17,7 +17,8 @@ func pinKnobEnv(t *testing.T) string {
 	t.Setenv("HOME", dir)
 	for _, k := range []string{
 		"QUEUE_MAX_PARALLEL", "QUEUE_MODEL", "QUEUE_SIGNALS",
-		"QUEUE_CONFLICT_MAX_ATTEMPTS", "QUEUE_TIMEOUT_SECONDS",
+		"QUEUE_CONFLICT_MAX_ATTEMPTS", "QUEUE_CI_MAX_ATTEMPTS",
+		"QUEUE_TIMEOUT_SECONDS",
 		"QUEUE_EGRESS_ALLOW_HOSTS", "QUEUE_DOCKER_IMAGE",
 		"QUEUE_DOCKER_SCRIPT", "QUEUE_TIMER_INTERVAL", "QUEUE_PROVIDER", "OPENCODE_VERSION",
 	} {
@@ -39,6 +40,7 @@ func TestParseRepoConfigValidAllKeys(t *testing.T) {
 		"  model = \"provider/model\" # trailing comment with a # bare\n" +
 		"signals = ' CI, ci , Reviews '\n" +
 		"conflict_max_attempts=7\n" +
+		"ci_max_attempts = 5\n" +
 		"stall_seconds = 600\n" +
 		"stall_max_attempts=2\n" +
 		"timeout_seconds = 7200\n" +
@@ -59,6 +61,7 @@ func TestParseRepoConfigValidAllKeys(t *testing.T) {
 		"model":                 "provider/model",
 		"signals":               "ci,reviews",
 		"conflict_max_attempts": "7",
+		"ci_max_attempts":       "5",
 		"stall_seconds":         "600",
 		"stall_max_attempts":    "2",
 		"timeout_seconds":       "7200",
@@ -201,7 +204,7 @@ func TestApplyRepoConfigPrecedence(t *testing.T) {
 	if sources["provider"] != "env" {
 		t.Errorf("sources: provider %q, want env — the env var must beat the file", sources["provider"])
 	}
-	for _, key := range []string{"signals", "conflict_max_attempts", "stall_seconds", "stall_max_attempts", "timeout_seconds"} {
+	for _, key := range []string{"signals", "conflict_max_attempts", "ci_max_attempts", "stall_seconds", "stall_max_attempts", "timeout_seconds"} {
 		if sources[key] != "default" {
 			t.Errorf("sources[%s] = %q, want default", key, sources[key])
 		}
@@ -486,6 +489,7 @@ func TestRepoConfigScaffoldPinsNumericDefaults(t *testing.T) {
 	defaults := map[string]string{
 		"max_parallel":          strconv.Itoa(env.effectiveMaxParallel()),
 		"conflict_max_attempts": strconv.Itoa(env.conflictMaxAttempts()),
+		"ci_max_attempts":       strconv.Itoa(env.ciMaxAttempts()),
 		"stall_seconds":         strconv.Itoa(env.stallSeconds()),
 		"stall_max_attempts":    strconv.Itoa(env.stallMaxAttempts()),
 		"timeout_seconds":       env.timeoutSeconds(),
@@ -638,6 +642,7 @@ func TestQueueConfigAbsentFile(t *testing.T) {
 		"provider":              "(none) default",
 		"signals":               "conflicts,ci,reviews default",
 		"conflict_max_attempts": "3 default",
+		"ci_max_attempts":       "2 default",
 		"stall_seconds":         "900 default",
 		"stall_max_attempts":    "3 default",
 		"timeout_seconds":       "3600 default",
@@ -671,6 +676,7 @@ func TestQueueConfigWithFileAndEnv(t *testing.T) {
 		"provider":              "anthropic file",
 		"signals":               "conflicts,ci,reviews default",
 		"conflict_max_attempts": "3 default",
+		"ci_max_attempts":       "2 default",
 		"stall_seconds":         "900 default",
 		"stall_max_attempts":    "3 default",
 		"timeout_seconds":       "1800 env",
