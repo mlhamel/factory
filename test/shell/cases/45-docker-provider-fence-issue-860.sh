@@ -33,7 +33,7 @@ case_docker_session_run_provider_fence_anthropic() {
     "docker network create --internal factory-fence-860-" \
     "dry-run provisions the fence network for real"
   check_contains "${CASE_HOME}/dry.err" \
-    "allow=api.github.com,github.com,proxy.golang.org,sum.golang.org,crates.io,index.crates.io,static.crates.io,registry.npmjs.org,models.opencode.ai,api.anthropic.com" \
+    "allow=api.github.com,github.com,proxy.golang.org,sum.golang.org,crates.io,index.crates.io,static.crates.io,static.rust-lang.org,registry.npmjs.org,models.opencode.ai,api.anthropic.com" \
     "the fence echo grows exactly the selected provider host, last"
   check_not_contains "${CASE_HOME}/dry.err" \
     "api.openai.com" \
@@ -65,7 +65,7 @@ case_docker_session_run_provider_fence_openai() {
     > "${CASE_HOME}/dry.out" 2> "${CASE_HOME}/dry.err" || rc=$?
   check_rc 0 "${rc}" "openai fence dry-run exits 0"
   check_contains "${CASE_HOME}/dry.err" \
-    "allow=api.github.com,github.com,proxy.golang.org,sum.golang.org,crates.io,index.crates.io,static.crates.io,registry.npmjs.org,models.opencode.ai,api.openai.com" \
+    "allow=api.github.com,github.com,proxy.golang.org,sum.golang.org,crates.io,index.crates.io,static.crates.io,static.rust-lang.org,registry.npmjs.org,models.opencode.ai,api.openai.com" \
     "the fence echo grows exactly the selected provider host, last"
   check_not_contains "${CASE_HOME}/dry.err" \
     "api.anthropic.com" \
@@ -98,7 +98,7 @@ case_docker_session_run_provider_ollama_local() {
     > "${CASE_HOME}/dry.out" 2> "${CASE_HOME}/dry.err" || rc=$?
   check_rc 0 "${rc}" "a keyless local ollama model exits 0"
   check_contains "${CASE_HOME}/dry.err" \
-    "allow=api.github.com,github.com,proxy.golang.org,sum.golang.org,crates.io,index.crates.io,static.crates.io,registry.npmjs.org,models.opencode.ai" \
+    "allow=api.github.com,github.com,proxy.golang.org,sum.golang.org,crates.io,index.crates.io,static.crates.io,static.rust-lang.org,registry.npmjs.org,models.opencode.ai" \
     "ollama adds no fence host — the list stays exactly the defaults"
   check_not_contains "${CASE_HOME}/dry.out" \
     "OLLAMA_API_KEY" \
@@ -120,7 +120,7 @@ case_docker_session_run_provider_unset_unchanged() {
     > "${CASE_HOME}/dry.out" 2> "${CASE_HOME}/dry.err" || rc=$?
   check_rc 0 "${rc}" "unset provider dry-run exits 0"
   check_contains "${CASE_HOME}/dry.err" \
-    "allow=api.github.com,github.com,proxy.golang.org,sum.golang.org,crates.io,index.crates.io,static.crates.io,registry.npmjs.org,models.opencode.ai" \
+    "allow=api.github.com,github.com,proxy.golang.org,sum.golang.org,crates.io,index.crates.io,static.crates.io,static.rust-lang.org,registry.npmjs.org,models.opencode.ai" \
     "the fence echo is exactly the pre-#860 list"
   check_not_contains "${CASE_HOME}/dry.out" \
     "-e ANTHROPIC_API_KEY" \

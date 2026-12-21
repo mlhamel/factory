@@ -14,5 +14,6 @@ sum.golang.org
 crates.io
 index.crates.io
 static.crates.io
+static.rust-lang.org
 registry.npmjs.org
 models.opencode.ai

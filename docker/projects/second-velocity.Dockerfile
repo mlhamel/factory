@@ -39,10 +39,10 @@ ENV RUSTUP_HOME=/usr/local/rustup \
     CARGO_HOME=/usr/local/cargo
 
 # rustfmt + clippy ride in with the toolchain install (--component), not
-# via a later `rustup component add`: that fetches the component archives
-# from static.rust-lang.org, which the session egress fence (#649) denies,
-# so a missing component is unworkable in-session (#999) — the image must
-# ship the full fmt/clippy gate out of the box, installed at build time.
+# via a later `rustup component add`: RUSTUP_HOME stays root-owned, so
+# sessions can read but never write the toolchain and a missing
+# component is unfixable in-session (#999) — the image must ship the
+# full fmt/clippy gate out of the box, installed at build time.
 # CARGO_HOME is chowned so in-session cargo can write its package cache
 # and .package-cache lock (a root-owned CARGO_HOME broke cargo in
 # sessions, #990 gap 1). The chown's uid is exact by construction: the

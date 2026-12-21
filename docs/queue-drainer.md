@@ -1750,6 +1750,10 @@ editing the data file. The per-host rationale lives in
 - `proxy.golang.org`, `sum.golang.org` — Go modules and checksums;
 - `crates.io`, `index.crates.io`, `static.crates.io` — Rust crates
   registry (index, download CDN, static assets);
+- `static.rust-lang.org` — rustup's dist CDN: toolchain and component
+  archives (a session-side dist fetch 403'd under the fence, #990);
+  rustup installs still need a user-owned RUSTUP_HOME — the baked one
+  stays root-owned (#999) and fmt/clippy ship baked (#1004);
 - `registry.npmjs.org` — npm packages: the documented
   `npx -y prettier@3.1.0 --check` prose gate (#785);
 - `models.opencode.ai` — the opencode client's model catalog
