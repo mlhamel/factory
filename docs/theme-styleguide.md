@@ -97,9 +97,8 @@ palette per process, no second gate.
   must never take that cut; they dress their head token instead.
 - **Prompts** (stderr channel) — provider/model/api-key heads dress
   the head word alone (Working); notices (`no key found`, `already
-  configured`) recede (Dim); re-ask failures raise (Alarm). Choices,
+configured`) recede (Dim); re-ask failures raise (Alarm). Choices,
   suggestions, hint text and the trailing space stay plain.
 - **Passed through plain** — the embedded install-core report lines
   (units render, timer verdict) are not dressed: the install core is
   a separate surface.
-
