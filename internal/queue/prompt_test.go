@@ -791,7 +791,16 @@ func TestBuildPromptClarificationPreflight(t *testing.T) {
 		"re-run the ambiguity check on the folded body",
 		// Asking: #104's format, exact markers, needs-human semantics.
 		"ONE comment starting **Question for the human:**",
-		"options (A/B, with what each implies) where possible",
+		"options as numbered keycap emoji",
+		// Emoji answers: what the human may reply with, and that the
+		// queue parses whatever lands.
+		"the keycap emoji, the plain option number",
+		"Q1: 2️⃣, Q2: 1️⃣",
+		"the queue parses whatever lands",
+		// Fold-back: numbered picks are restated parsed in the body and
+		// the note comment starts with the 📝 receipt.
+		"**Chosen (parsed):**",
+		"starting with 📝",
 		"gh-app-token gh issue edit 7 --remove-label q-working --add-label q-human",
 		"link it instead of re-asking",
 		"No branch, no planning, no PR, no split until the answers land",

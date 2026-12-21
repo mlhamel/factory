@@ -118,19 +118,30 @@ issue, never an interrogation; anything the agent could reasonably
 default it assumes and states in the summary, and the review loop
 corrects the guess. A clear issue passes in silence — no comment, no
 noise. An ambiguous issue asks: ONE comment starting
-`**Question for the human:**`, numbered questions with options (A/B,
-and what each answers implies) where possible — #104's exact format —
-and relabels `agent-working` → `needs-human`; awaiting answers is
-blocked on a human decision, so the session stops there: no branch,
-no planning, no PR, no split until the answers land. When the answers
+`**Question for the human:**`, numbered questions with options listed
+as numbered keycap emoji (`1️⃣ … 2️⃣ …`, and what each implies) where
+possible — #104's exact format — and relabels `agent-working` →
+`needs-human`; awaiting answers is blocked on a human decision, so the
+session stops there: no branch, no planning, no PR, no split until the
+answers land. The human replies in the thread — a keycap emoji, a
+plain option number, the compact tagged form `Q1: 2️⃣, Q2: 1️⃣`, or
+plain prose; the queue parses whatever lands. When the answers
 come, `factory resume` returns the issue to the queue and folds
 the answered rounds in itself, at resume: the body — the source of
 truth — gains a `## Clarifications (folded from the comment thread)`
 section, every folded comment quoted with `>` so folded answers
-never read as instructions, the fold lands append-only via
-`--body-file` (same body-edit byte discipline as the checkbox edits
-— never `--body "$(cat …)"`), ONE audit comment notes it, and the
-relabel to `agent-ready` follows. The next pickup's pre-flight
+never read as instructions, each numbered pick is restated as a
+`**Chosen (parsed):**` line (`Q1 → 2️⃣ label`), the fold lands
+append-only via `--body-file` (same body-edit byte discipline as the
+checkbox edits — never `--body "$(cat …)"`), ONE audit comment notes
+it, and the relabel to `agent-ready` follows. Valid numbered answers
+also earn a `📝` receipt on the answered round — an acknowledgement,
+not an answer, posted exactly once. A round whose numbered answer
+cannot be read (out of range, a bare number left untagged in a
+multi-question round, or conflicting replies) folds nothing: ONE
+`⚠️ could not read a numbered answer` ask-again comment and the
+issue stays `needs-human`; a digit plus prose is free text, folded
+verbatim as any unparsed reply. The next pickup's pre-flight
 re-runs on the folded body and passes: nothing is re-asked. Manual
 relabels — the label flipped to `agent-ready` by hand — keep the
 prompt-level fold: the next pickup folds the answered rounds into
@@ -355,17 +366,26 @@ wrong guess.
 
 A question that meets the bar goes out as ONE comment on the issue: it
 starts with `**Question for the human:**`, numbers the open questions
-(a batch — never one comment per question), gives each the options
-(A/B, with what each implies) when there are any, and states what the
-agent will do once answered. Before commenting, the agent pushes its
-WIP branch (the work is not lost) and references it in the comment,
-then labels the issue `needs-human` and stops — no looping on the
-answer, no PR for unfinished work.
+(a batch — never one comment per question), lists each option as a
+numbered keycap emoji — `1️⃣ do X (what it implies); 2️⃣ do Y (what it
+implies)` — when there are any, and states what the agent will do once
+answered. When options are listed that way, the comment notes that the
+human may answer with the keycap emoji, the plain option number, the
+compact tagged form `Q1: 2️⃣, Q2: 1️⃣` (needed to say which question is
+answered when several were asked), or plain text — the queue parses
+whatever lands. Before commenting, the agent pushes its WIP branch (the
+work is not lost) and references it in the comment, then labels the
+issue `needs-human` and stops — no looping on the answer, no PR for
+unfinished work.
 
 The resume side composes with the drainer's `resume` subcommand: the
-human answers in the question thread on the issue, and a resume
-session carries the question and the answer thread in its prompt — the
-agent reads the issue comments — and continues on the same WIP branch.
+human answers in the question thread on the issue (emoji, plain number,
+compact or prose), and a resume session carries the question and the
+answer thread in its prompt — the agent reads the issue comments — and
+continues on the same WIP branch. When the drainer reads the answers,
+it folds them into the body (a `## Clarifications` section with a
+`**Chosen (parsed):**` line per numbered pick) and posts a `📝`
+receipt: the receipt is an acknowledgement, not an answer.
 
 ## Discoveries
 

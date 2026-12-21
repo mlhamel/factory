@@ -45,8 +45,9 @@ Questions block differently: sessions are headless, so the interactive
 question tool never runs — at the bar (the answer materially changes
 the work and cannot be assumed), ONE `**Question for the human:**`
 comment + WIP branch push + `needs-human` + stop; the human answers in
-the thread and a resume session continues on the same branch
-(`docs/agent-queue.md`, "Questions").
+the thread (keycap emoji `2️⃣`, plain option number, compact
+`Q1: 2️⃣, Q2: 1️⃣` form or prose) and a resume session continues on
+the same branch (`docs/agent-queue.md`, "Questions").
 Out-of-scope discoveries that meet the bar (real bugs, security
 issues, broken invariants, things that will bite later) become new
 GitHub issues in the same repo — search the open issues first, file
@@ -104,9 +105,10 @@ install it with `factory install`, observe it with
 `factory status / list / logs / show` (see
 `docs/queue-drainer.md`); hand a human-blocked
 issue back to the queue with `factory resume N [MESSAGE…]` —
-relabels `needs-human` → `agent-ready`, and with a
-message appends it as a retry note to the end of the issue body
-(`docs/queue-drainer.md`, "Resume a blocked issue"). The App has
+relabels `needs-human` → `agent-ready`, folds answered clarification
+rounds into the body (parsed picks restated, `📝` receipts posted), and,
+with a message, appends it as a retry note to the end of the issue
+body (`docs/queue-drainer.md`, "Resume a blocked issue"). The App has
 `issues: read` + `issues: write`, so an agent session can read, claim,
 and label issues itself (`gh-app-token gh issue ...`).
 
