@@ -22,9 +22,21 @@ const estimateQuietWindow = 15 * time.Minute
 // tails. The agent's sandbox cannot write the queue log dir (the
 // reason the old .estimate.json sidecar went stale), so nothing here
 // asks the agent to write one.
+//
+// Percent is the point estimate (the interval's midpoint). Low/High
+// bound it, Confidence grades how much state backs that midpoint, and
+// EtaLow/EtaHigh (seconds) project the remaining comparable-session
+// time when history can. Signals carries the raw per-signal values
+// behind all of it.
 type stepEstimate struct {
-	Percent int    `json:"percent"`
-	Step    string `json:"step"`
+	Percent    int              `json:"percent"`
+	Step       string           `json:"step"`
+	Low        int              `json:"low"`
+	High       int              `json:"high"`
+	Confidence string           `json:"confidence"`
+	EtaLow     float64          `json:"eta_low"`
+	EtaHigh    float64          `json:"eta_high"`
+	Signals    []estimateSignal `json:"signals,omitempty"`
 }
 
 type trackerTodo struct {
@@ -107,13 +119,19 @@ func eventTime(ev *logEvent) time.Time {
 
 // estimateCacheEntry remembers where tracking stopped on one log so
 // re-deriving the estimate reads only bytes appended since the last
-// check. est/at/found carry the newest milestone across appends that
-// contain none.
+// check. It folds the raw state the model rebuilds from — the newest
+// plan, its stamps, the churn count — rather than a finished estimate,
+// so the point estimate can age (and, deliberately, move down) between
+// appends without a rescan.
 type estimateCacheEntry struct {
-	offset int64
-	est    stepEstimate
-	at     time.Time
-	found  bool
+	offset   int64
+	todos    []trackerTodo
+	at       time.Time // newest plan stamp (the estimate's "as of")
+	stepAt   time.Time // newest plan stamp carrying an in-progress todo
+	started  time.Time // first todowrite stamp — the session anchor
+	churn    int       // todowrites since the done count last advanced
+	prevDone int       // done count of the previously folded plan
+	found    bool
 }
 
 var (
@@ -131,10 +149,13 @@ func resetEstimateCache() {
 
 // readEstimate derives the live estimate for one session log. The
 // freshness gate is the log's mtime — the same quiet-window signal the
-// live watch attaches on; the percent comes from the newest todowrite
-// milestone in the log, parsed incrementally per read. ok is false
-// when the log is quiet, unreadable, or carries no tracker milestone —
-// callers degrade to their checkbox/elapsed blend without noise.
+// live watch attaches on; the state comes from the newest todowrite
+// milestones in the log, parsed incrementally per read, and the
+// estimate itself is rebuilt from that state on every call so an
+// in-progress step ages (and the interval moves) between appends. ok
+// is false when the log is quiet, unreadable, or carries no tracker
+// milestone — callers degrade to their checkbox/elapsed blend without
+// noise.
 func readEstimate(logFile string, now time.Time) (est stepEstimate, at time.Time, ok bool) {
 	info, err := os.Stat(logFile)
 	if err != nil || now.Sub(info.ModTime()) > estimateQuietWindow {
@@ -150,31 +171,43 @@ func readEstimate(logFile string, now time.Time) (est stepEstimate, at time.Time
 		entry = estimateCacheEntry{}
 	}
 	if info.Size() > entry.offset {
-		entry.offset, entry.est, entry.at, entry.found = scanTrackerEvents(
-			logFile, entry.offset, entry.est, entry.at, entry.found)
+		entry = scanTrackerEvents(logFile, entry)
 		estimateMu.Lock()
 		estimateCache[key] = entry
 		estimateMu.Unlock()
 	}
-	return entry.est, entry.at, entry.found
+	// The default read carries no cost history or milestones — those
+	// are wired in by callers that want the sharper model, and the
+	// tracker half is the same.
+	est, ok = estimateFromState(estimateModelInputs{
+		Todos:   entry.todos,
+		Now:     now,
+		StepAt:  entry.stepAt,
+		Started: entry.started,
+		Churn:   entry.churn,
+	})
+	if !ok {
+		return stepEstimate{}, time.Time{}, false
+	}
+	return est, entry.at, true
 }
 
-// scanTrackerEvents reads the log from offset, folding todowrite
-// milestones into the carried estimate, and returns the resume offset.
-// Only complete lines are consumed: a torn tail (writer mid-line)
-// would fail to parse and be lost, so nothing past the last newline
-// counts — the line is re-read whole on the next call, like tail().
-func scanTrackerEvents(logFile string, offset int64, est stepEstimate, at time.Time, found bool) (int64, stepEstimate, time.Time, bool) {
+// scanTrackerEvents reads the log from the entry's offset, folding
+// todowrite plan snapshots into the entry's raw state, and returns the
+// updated entry. Only complete lines are consumed: a torn tail (writer
+// mid-line) would fail to parse and be lost, so nothing past the last
+// newline counts — the line is re-read whole on the next call, like
+// tail().
+func scanTrackerEvents(logFile string, entry estimateCacheEntry) estimateCacheEntry {
 	f, err := os.Open(logFile)
 	if err != nil {
-		return offset, est, at, found
+		return entry
 	}
 	defer f.Close()
-	if _, err := f.Seek(offset, io.SeekStart); err != nil {
-		return offset, est, at, found
+	if _, err := f.Seek(entry.offset, io.SeekStart); err != nil {
+		return entry
 	}
 	reader := bufio.NewReader(f)
-	resume := offset
 	for {
 		line, rerr := reader.ReadBytes('\n')
 		if rerr != nil && rerr != io.EOF {
@@ -187,20 +220,54 @@ func scanTrackerEvents(logFile string, offset int64, est stepEstimate, at time.T
 			// torn tail: not consumed
 			break
 		}
-		resume += int64(len(line))
+		entry.offset += int64(len(line))
 		if ev := parseToolUseLine(line); ev != nil {
+			if ts := eventTime(ev); !ts.IsZero() && entry.started.IsZero() {
+				entry.started = ts // session anchor: first todowrite
+			}
 			if todos := parseTrackerTodos(ev.Part.State.Input); todos != nil {
-				if next, ok := estimateFromTodos(todos); ok {
-					est, at, found = next, eventTime(ev), true
-				} else {
-					// an emptied plan clears the signal; a later
-					// milestone re-establishes it
-					est, at, found = stepEstimate{}, time.Time{}, false
-				}
+				entry = foldTrackerPlan(entry, todos, eventTime(ev))
 			}
 		}
 	}
-	return resume, est, at, found
+	return entry
+}
+
+// foldTrackerPlan applies one plan snapshot to the entry's raw state:
+// the plan, its stamps, and the churn count (todowrites since the done
+// count last advanced — the first tracked plan counts zero; an
+// advancing done count resets it; anything else is rework). An emptied
+// plan clears the signal; a later milestone re-establishes it.
+func foldTrackerPlan(entry estimateCacheEntry, todos []trackerTodo, ts time.Time) estimateCacheEntry {
+	if len(todos) == 0 {
+		entry.todos, entry.at, entry.stepAt, entry.found = nil, time.Time{}, time.Time{}, false
+		entry.churn, entry.prevDone = 0, 0
+		return entry
+	}
+	done := 0
+	for _, td := range todos {
+		if td.Status == "completed" {
+			done++
+		}
+	}
+	switch {
+	case len(entry.todos) == 0:
+		entry.churn = 0
+	case done > entry.prevDone:
+		entry.churn = 0
+	default:
+		entry.churn++
+	}
+	entry.prevDone = done
+	entry.todos = todos
+	entry.at, entry.found = ts, true
+	for _, td := range todos {
+		if td.Status == "in_progress" {
+			entry.stepAt = ts
+			break
+		}
+	}
+	return entry
 }
 
 // parseToolUseLine decodes one log line and matches todowrite tool_use
