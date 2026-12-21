@@ -1143,36 +1143,35 @@ per signal phase), and the same state is what `factory status`
 renders. Nothing has to be inferred from the source. Work from the
 outside in:
 
-1. **Grep the PR in the respond log** (`journalctl --user -u
-   'opencode-queue-respond@*.service'`): `grep 'PR #99'`. Every tick
+1. **Grep the PR in the respond log** (`journalctl --user -u 'opencode-queue-respond@*.service'`): `grep 'PR #99'`. Every tick
    that refused the PR names the gate it refused through; a tick with
-   nothing to do prints `queue: respond: no actionable signal this
-   tick`, and launch lines are just as explicit
+   nothing to do prints `queue: respond: no actionable signal this tick`,
+   and launch lines are just as explicit
    (`launching a conflict session`, `launching a CI-fix session`,
    `relaunching (attempt 2 of 2)`).
 2. **Read the refusal line, verbatim:**
    - `could not read the merge state — retrying on the next pass (…)`
-     and `could not list the check runs — retrying on the next pass
-     (…)` — a GitHub read failed; the pass retries next round, so the
+     and `could not list the check runs — retrying on the next pass (…)`
+     — a GitHub read failed; the pass retries next round, so the
      line repeating every pass means the read never recovers.
    - `has no CI-fixable check conclusions — <runs> — needs a human` —
      checks are red but none carries a recognized failing conclusion;
      queued or neutral runs are not failures.
-   - `merge state <STATE> is not actionable for the responder —
-     skipping` — the conflicts phase saw a state it can neither
+   - `merge state <STATE> is not actionable for the responder — skipping`
+     — the conflicts phase saw a state it can neither
      rebase nor observe. A `CLEAN` PR is skipped silently instead:
      there is nothing to fix, and an `UNKNOWN` state goes through the
      three-pass observation above.
    - `the respond slot is busy — PR #99 retries on the next pass` —
      another signal session is launching; purely transient.
    - `queue: checkout not ready — skipping this respond pass`,
-     `tick failed (…) — retrying in <n> seconds`, `could not list
-     open queue PRs — skipping the <signal> phase` — pass-level
+     `tick failed (…) — retrying in <n> seconds`,
+     `could not list open queue PRs — skipping the <signal> phase` — pass-level
      gates, not PR decisions; the next pass retries them all.
-3. **Check the budget gates.** `conflict (or CI-fix) attempts are
-   exhausted for this head — needs a human` and `has an unreadable CI
-   watermark "…" — needs a human` are true refusals that need a
-   decision: a fresh push re-arms every sha-derived gate, or the
+3. **Check the budget gates.**
+   `conflict (or CI-fix) attempts are exhausted for this head — needs a human`
+   and `has an unreadable CI watermark "…" — needs a human` are true refusals
+   that need a decision: a fresh push re-arms every sha-derived gate, or the
    state file below needs a human hand. Both also render in
    `factory status` as `needs-human`.
 4. **Cross-check with `factory status`.** The conflicts and CI-fix
@@ -1190,6 +1189,7 @@ outside in:
    recorded, no session running) is usually one settle away; the
    `needs-human` dialect points at the exhaustion comment the settle
    posted on the PR.
+
 5. **If nothing anywhere names the PR**, the head SHA may still be
    under a watermark from a previous push: the ledgers are
    `~/.local/share/factory/queue/<repo>/ci-state.json` and
@@ -1985,7 +1985,7 @@ under _Docker sandbox mode_):
 | `provider`              | `QUEUE_PROVIDER`              | (opencode default)                                  | provider backing the queue sessions — `anthropic`, `ollama` or `openai` (`backend` is an accepted alias of the same knob, the two never disagree); the setup pass records it with the model — never a key; unset = the opencode default behavior (see _Providers, models and keys_) |
 | `signals`               | `QUEUE_SIGNALS`               | `conflicts,ci,reviews`                              | respond tick order, quoted csv of those tokens, `flip` opt-in (a token may be dropped; unknown tokens are refused)                                                                                                                                                                  |
 | `conflict_max_attempts` | `QUEUE_CONFLICT_MAX_ATTEMPTS` | `3`                                                 | conflict sessions one head sha may get (integer ≥ 1)                                                                                                                                                                                                                                |
-| `ci_max_attempts`       | `QUEUE_CI_MAX_ATTEMPTS`       | `2`                                                 | CI-fix sessions one head sha may get (integer ≥ 1); the exhausted pin is `@<n>!` and the PR parks `needs-human`                                                                                                                                                                       |
+| `ci_max_attempts`       | `QUEUE_CI_MAX_ATTEMPTS`       | `2`                                                 | CI-fix sessions one head sha may get (integer ≥ 1); the exhausted pin is `@<n>!` and the PR parks `needs-human`                                                                                                                                                                     |
 | `timeout_seconds`       | `QUEUE_TIMEOUT_SECONDS`       | `3600`                                              | one drainer session's timeout cap (integer ≥ 1)                                                                                                                                                                                                                                     |
 | `stall_seconds`         | `QUEUE_STALL_SECONDS`         | `900`                                               | stall watchdog window — seconds of session-log silence before the session is killed and the issue requeued (integer ≥ 1)                                                                                                                                                            |
 | `stall_max_attempts`    | `QUEUE_STALL_MAX_ATTEMPTS`    | `3`                                                 | requeue budget for stalls of one issue (integer ≥ 1); the spent budget flips it to `needs-human`                                                                                                                                                                                    |
