@@ -1,0 +1,47 @@
+# shellcheck shell=bash
+# shellcheck disable=SC2329  # case functions are invoked indirectly via run_case
+# shellcheck disable=SC2034
+
+# --- docker/projects/second-velocity.Dockerfile: runtime CARGO_HOME (#1001) --
+#
+# Sessions launch --read-only with an arbitrary numeric --user
+# (docker/session-run.sh), so the Rust layer's build-time CARGO_HOME
+# (/usr/local/cargo — where the rustup shims land) is unwritable at runtime
+# and every cargo invocation died until the agent exported an override by
+# hand. The image cannot be exercised here (docker is stubbed across the
+# suite; a real build lives behind CI's hadolint/dockerfiles job and a
+# make docker-build probe), so the case pins the ENV contract of the live
+# Dockerfile: build-time cargo home /usr/local/cargo, shims symlinked into
+# /usr/local/bin, and a runtime ENV CARGO_HOME=/home/agent/.cargo — the
+# tmpfs-covered $HOME default — that must be the last CARGO_HOME the file
+# sets (no later reset onto the read-only path).
+
+case_second_velocity_runtime_cargo_home() {
+  new_case
+  local df runtime_ln last_usrl
+  df="${ROOT}/docker/projects/second-velocity.Dockerfile"
+  check_contains "${df}" 'ENV CARGO_HOME=/home/agent/.cargo' \
+    "the Rust layer points the runtime CARGO_HOME at the writable /home/agent"
+  # ...and nothing after it may reset CARGO_HOME onto the read-only
+  # /usr/local/cargo: the runtime ENV must be the last cargo-home value.
+  runtime_ln="$(grep -n 'ENV CARGO_HOME=/home/agent/.cargo' "${df}" | head -1 | cut -d: -f1)"
+  last_usrl="$(grep -n 'CARGO_HOME=/usr/local' "${df}" | tail -1 | cut -d: -f1)"
+  if [ -n "${runtime_ln}" ] && [ -n "${last_usrl}" ] \
+    && [ "${runtime_ln}" -gt "${last_usrl}" ]; then
+    : ;
+  else
+    echo "  FAIL: the runtime ENV CARGO_HOME must follow every build-time /usr/local/cargo occurrence (no later reset onto the read-only path)" >&2
+    CASE_FAILED=1
+  fi
+  # The build-time home stays /usr/local/cargo so the shim install keeps
+  # landing there; the RUN's env prefixes must not inherit a drift.
+  check_contains "${df}" \
+    'env RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo sh' \
+    "the rustup RUN keeps its build-time /usr/local/cargo CARGO_HOME"
+  check_contains "${df}" 'ln -sf "${CARGO_HOME}/bin/"* /usr/local/bin/' \
+    "the rustup shims stay symlinked into /usr/local/bin regardless of the runtime CARGO_HOME"
+  finish_case
+}
+
+run_case "docker-second-velocity-runtime-cargo-home-1001" \
+  case_second_velocity_runtime_cargo_home
