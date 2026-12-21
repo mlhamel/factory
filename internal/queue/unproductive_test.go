@@ -180,6 +180,69 @@ func TestUnproductiveDiagnosis(t *testing.T) {
 	}
 }
 
+// unprodErrorLog writes a one-line opencode error event at a scratch
+// path: the shape #943 died with, quoted by #952 at the first pass
+// and by #964 at the park.
+func unprodErrorLog(t *testing.T, path string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(`{"type":"error","error":{"type":"provider.no-route","message":"Model unavailable: no route to model"}}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// #964: the park comment quotes the newest pass's session-log error —
+// the cap pass is the parking attempt, whose transcript carries the
+// reason the park was deferred — and stays silent, without failing,
+// when the cap pass's log is missing or unparseable.
+func TestUnproductiveDiagnosisQuotesCapPassLogError(t *testing.T) {
+	e := unprodEnv(t)
+	dir := t.TempDir()
+	rec := &unproductiveRecord{Count: 2, Passes: []unproductivePass{
+		{Stamp: "s1", Verdict: "exit 1", LogFile: filepath.Join(dir, "issue-42-s1.log"), Worktree: "wt1"},
+		{Stamp: "s2", Verdict: "timeout", LogFile: filepath.Join(dir, "issue-42-s2.log"), Worktree: "wt2"},
+	}}
+	unprodErrorLog(t, rec.Passes[0].LogFile)
+	unprodErrorLog(t, rec.Passes[1].LogFile)
+	_, text := unproductiveDiagnosis(e, "42", rec, "prose only")
+	var quoted int
+	for _, ln := range strings.Split(text, "\n") {
+		quoteInLine := strings.Contains(ln, "— the session log reports provider.no-route: Model unavailable: no route to model")
+		switch {
+		case strings.HasPrefix(ln, "- pass s2:"):
+			if !quoteInLine {
+				t.Errorf("cap pass line must quote its session error, got:\n%s", ln)
+			}
+			quoted++
+		case strings.HasPrefix(ln, "- pass s1:"):
+			if quoteInLine {
+				t.Errorf("only the cap pass quotes, got on the earlier pass line:\n%s", ln)
+			}
+		}
+	}
+	if quoted != 1 {
+		t.Fatalf("quoted pass lines: %d, want 1, text:\n%s", quoted, text)
+	}
+
+	// A missing cap-pass log quotes nothing and does not fail the
+	// build of the comment.
+	rec.Passes[1].LogFile = filepath.Join(dir, "absent.log")
+	_, text = unproductiveDiagnosis(e, "42", rec, "prose only")
+	if strings.Contains(text, "— the session log reports") {
+		t.Errorf("a missing log must not quote, got:\n%s", text)
+	}
+
+	// An unparseable cap-pass log (stderr interlace, no error event,
+	// truncated file) reads the same: best effort, no quote.
+	rec.Passes[1].LogFile = filepath.Join(dir, "garbage.log")
+	if err := os.WriteFile(rec.Passes[1].LogFile, []byte("interlaced stderr\n{\"type\":\"session\"\n\nboom\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, text = unproductiveDiagnosis(e, "42", rec, "prose only")
+	if strings.Contains(text, "— the session log reports") {
+		t.Errorf("an unparseable log must not quote, got:\n%s", text)
+	}
+}
+
 // unprodE2EEnv mirrors stallE2EEnv for the #919 claim-path tests: the
 // drain harness plus a live unproductive state file — parked tallies
 // must survive restarts, so this file sits in the scratch base beside
@@ -458,8 +521,86 @@ func TestUnproductiveE2EParksWithOneComment(t *testing.T) {
 			t.Errorf("diagnosis comment missing %q, gh log:\n%s", want, ghLog)
 		}
 	}
+	// #964 fail-open: neither pass's transcript carries a recognizable
+	// opencode error event (echoed "boom", then a timeout), so the
+	// park comment quotes nothing.
+	if strings.Contains(ghLog, "— the session log reports") {
+		t.Errorf("error-free caps must park without a quote, gh log:\n%s", ghLog)
+	}
 	if n := strings.Count(ghLog, "- pass "); n != 2 {
 		t.Errorf("per-pass evidence lines: %d, want 2, gh log:\n%s", n, ghLog)
+	}
+}
+
+// #964: the park pass quotes the cap pass's own session-log error in
+// the park comment — a deferred park needs no manual log opening —
+// while the cap pass itself keeps the legacy requeue (#952).
+func TestUnproductiveE2EParkQuotesCapPassLogError(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	e := unprodE2EFirstPass(t, pathDir, data)
+	if out, err := Run(e); err != nil {
+		t.Fatalf("pass one Run: %v\n%s", err, out)
+	}
+	// Pass two is the cap: its transcript carries a recognizable
+	// opencode error event, but the cap pass stays on the legacy
+	// threshold requeue with its deferred-park warning (#952).
+	unprodReclaim(t, data)
+	t.Setenv("STUB_OPENCODE_ECHO", `{"type":"error","error":{"type":"provider.no-route","message":"Model unavailable: no route to model"}}`)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("pass two Run: %v\n%s", err, out)
+	}
+	if !containsFragment(out, "queue: issue #42: unproductive pass 2 of 2 — requeued; the next claim attempt parks it for a human") {
+		t.Fatalf("want the unchanged threshold requeue, got:\n%s", out)
+	}
+	if strings.Contains(out, "the session log reports") {
+		t.Fatalf("the cap pass must not diagnose, got:\n%s", out)
+	}
+	rec := readUnproductive(e)["42"]
+	if rec == nil || rec.Count != 2 || rec.Parked {
+		t.Fatalf("state after pass two: %+v, want count 2 unparked", rec)
+	}
+	// Pass three claims a tallied issue: the gate parks it before any
+	// slot prep. MaxParallel pins the pool at one slot (see
+	// ParksWithOneComment for why).
+	unprodReclaim(t, data)
+	e.MaxParallel = "1"
+	out, err = Run(e)
+	if err != nil {
+		t.Fatalf("park Run: %v\n%s", err, out)
+	}
+	if !containsFragment(out, "queue: issue #42: 2 unproductive passes with no open PR — parking it for a human") {
+		t.Fatalf("want the parking line, got:\n%s", out)
+	}
+	rec = readUnproductive(e)["42"]
+	if rec == nil || rec.Count != 2 || !rec.Parked {
+		t.Fatalf("state after the park: %+v, want count 2 parked", rec)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(ghLog, unproductiveCommentPrefix); n != 1 {
+		t.Fatalf("park comments: %d, want exactly 1, gh log:\n%s", n, ghLog)
+	}
+	if !strings.Contains(ghLog, "--add-label needs-human") {
+		t.Fatalf("want the relabel to needs-human, gh log:\n%s", ghLog)
+	}
+	var passLines []string
+	for _, ln := range strings.Split(ghLog, "\n") {
+		if strings.HasPrefix(ln, "- pass ") {
+			passLines = append(passLines, ln)
+		}
+	}
+	if len(passLines) != 2 {
+		t.Fatalf("per-pass evidence lines: %d, want 2, gh log:\n%s", len(passLines), ghLog)
+	}
+	const quote = "— the session log reports provider.no-route: Model unavailable: no route to model"
+	if !strings.Contains(passLines[1], quote) {
+		t.Errorf("the cap pass line must quote its transcript's error, got:\n%s", passLines[1])
+	}
+	if strings.Contains(passLines[0], quote) {
+		t.Errorf("the error-free earlier pass must not quote, got:\n%s", passLines[0])
 	}
 }
 

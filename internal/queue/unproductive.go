@@ -261,15 +261,17 @@ func unproductivePark(e *Env, repo, n string, rec *unproductiveRecord, body stri
 
 // unproductiveDiagnosis builds the park comment: the count-plus-stamp
 // first line the dedup keys on, then the per-pass evidence (log,
-// worktree, verdict, whatever the salvage sweep rescued), then the
-// split proposal parsed from the issue body, then the re-arm line.
+// worktree, verdict, whatever the salvage sweep rescued, #964: the
+// cap pass's own session-log error when its transcript carries one),
+// then the split proposal parsed from the issue body, then the re-arm
+// line.
 func unproductiveDiagnosis(e *Env, n string, rec *unproductiveRecord, body string) (first, text string) {
 	first = unproductiveCommentPrefix + fmt.Sprintf("%d unproductive passes with no open PR (latest session %s)",
 		rec.Count, unproductiveLatestStamp(rec))
 	b := &strings.Builder{}
 	b.WriteString(first + "\n\n")
 	fmt.Fprintf(b, "The drain parked this issue after %d passes that ended in an exit or a timeout and produced no pull request:\n", rec.Count)
-	for _, p := range rec.Passes {
+	for i, p := range rec.Passes {
 		line := fmt.Sprintf("- pass %s: %s — log %s, worktree %s", p.Stamp, p.Verdict, p.LogFile, p.Worktree)
 		if p.Branch != "" {
 			line += fmt.Sprintf(", WIP saved as branch `%s`", p.Branch)
@@ -279,6 +281,17 @@ func unproductiveDiagnosis(e *Env, n string, rec *unproductiveRecord, body strin
 		}
 		if len(p.Files) > 0 {
 			line += fmt.Sprintf(" (dirty: %s)", strings.Join(p.Files, ", "))
+		}
+		// #964: the cap pass is the parking attempt, so its own
+		// transcript carries the reason the park was deferred — when
+		// the log holds a recognizable opencode error event the pass
+		// line quotes it, the way #952 quotes it at the first
+		// unproductive pass. Best effort: a missing, unreadable or
+		// error-free log adds no quote and never fails the park.
+		if i == len(rec.Passes)-1 {
+			if found := sessionLogError(p.LogFile); found != "" {
+				line += fmt.Sprintf(" — the session log reports %s", found)
+			}
 		}
 		b.WriteString(line + "\n")
 	}
