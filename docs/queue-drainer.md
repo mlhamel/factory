@@ -357,8 +357,15 @@ configured nothing invents a cost figure.
    file still present keeps the label). The sweep strips the label
    only once every declared handoff has landed. A PR body without a
    marker is never relabelled — a human who applied `needs-human` by
-   hand keeps it (and hands back removal). The sweep only warns and
-   never fails the pass.
+   hand keeps it (and hands back removal). Both PR-side flips are
+   gated on the label mirror (#975): an add lands only while every
+   open cited issue wears `agent-working` or the hold itself (the
+   bridge pairs the flip onto the working issue in the same move),
+   a removal only while no open cited issue carries `needs-human`
+   without `agent-working` — a flip the mirror would undo is held
+   this pass with a note naming the offending issue, and a closed
+   citation, the mirror's blind side, keeps the old behavior. The
+   sweep only warns and never fails the pass.
 6. Label reconcile: the `internal/labelstate` reconciler re-derives
    the queue state machine for its configured repo — its issues and
    pull requests — and corrects any object whose labels have drifted
@@ -385,6 +392,33 @@ configured nothing invents a cost figure.
    untouched for this pass (WARNING, the pass continues); a
    rate-limited read stops the pass outright, resuming on the next
    one.
+   The linked-PR mirror lane (#975): within the same walk the
+   reconciler makes a pull request that cites a factory issue in its
+   body (`Closes #N`) carry exactly that issue's queue label set —
+   the issue is authoritative, the linked pull request is its mirror,
+   synchronized every pass. The mirror is the whole of the sync rule:
+   all six queue states move both directions, the issue's final set
+   (settled earlier in the walk) is applied to the PR verbatim —
+   `needs-human` beside `agent-working` mirrors as that pair, an
+   issue with no queue label strips the PR's stale queue labels, and
+   non-queue labels are never touched. A mirrored PR rides no ladder
+   of its own, so the pass never flaps the pair: the PR adopts, it
+   never re-decides. Several open PRs citing one issue all mirror;
+   a PR without a closing reference to a factory issue is not a
+   mirror and keeps the machine's own PR ladder. Closed and merged
+   PRs and closed issues are provenance, none of the mirror's
+   business — labels stay as the closed object left them. Whatever
+   the mirror cannot settle it declines rather than guesses: a pull
+   request citing nothing the walk recorded — every citation closed,
+   or an issue the pass could not record (failed repair, unreadable
+   labels) — skips the mirror and rides the machine's own PR ladder,
+   quietly when it carries no queue labels of its own, and two
+   cited issues recording different final sets stop the row with a
+   WARNING, nothing moving on either side. The lane is idempotent:
+   a PR already standing at the issue's set is left unwritten (the
+   listing already shows the match; a quiet pass stays quiet), and
+   a rate-limited mirror write stops the pass to resume on the next
+   one, like any other relabel.
 7. Reap sweep: every `agent-working` issue is checked for signs of
    life — a session process running for it, or a session log touched
    inside the stale threshold. A claim with neither is relabeled

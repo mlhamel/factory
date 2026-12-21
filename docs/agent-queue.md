@@ -33,7 +33,16 @@ copy of the ladder. The package doc also owns the closed-object rule:
 closing strips everything but `agent-done` (kept as provenance), and
 reopening returns to `needs-triage` — unless an open pull request
 already closes the reopened issue, in which case the done mark stands
-as parked review (#929). The route to instant
+as parked review (#929). The issue is authoritative for its linked
+pull requests: an open pull request whose body cites a factory issue
+(`Closes #N`) mirrors that issue's queue label set after every
+reconcile pass — the issue moves first, the pull request follows it
+exactly, never the reverse. What the mirror cannot settle it
+declines: a pull request whose citations the walk could not record,
+or whose cited issues disagree, keeps its labels and rides the
+ladder, and the handoff sweep holds any flip of its `needs-human`
+label the mirror would undo (#975) — the sweeps converge on the
+issue instead of fighting over the same label. The route to instant
 enforcement — a hosted GitHub App webhook service reacting to label
 events the moment they fire — is separate infrastructure the drainer
 does not deploy, and deliberately out of scope. The PR body says

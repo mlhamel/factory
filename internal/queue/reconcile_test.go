@@ -168,8 +168,11 @@ func TestReconcileOpenAgentDoneReturnsToNeedsTriage(t *testing.T) {
 // The #929 parked-review lane: an open issue labeled agent-done whose
 // closing PR is open in state stays parked — the pass reads it valid,
 // costs the two listings plus each parked issue's own sub-issue read,
-// and never touches the labels. A body closing several issues parks
-// every one of them; only a genuinely open PR parks.
+// and never rewinds the issues. The linked pull request itself, #975,
+// mirrors the parked set the issues record: it takes the agent-done
+// stamp its target issues already stand at, and nothing else moves.
+// A body closing several issues parks every one of them; only a
+// genuinely open PR parks.
 func TestReconcileOpenAgentDoneParkedByOpenClosingPR(t *testing.T) {
 	e, data := relabelEnv(t)
 	// Both issues the PR closes ride the same open PR; both stay parked.
@@ -177,9 +180,11 @@ func TestReconcileOpenAgentDoneParkedByOpenClosingPR(t *testing.T) {
 	reconSeed(t, "GH_STUB_RECON_PRS", reconRow(7, "OPEN", "Closes #42, closes #43."))
 	seedLabels(t, data, "42", "agent-done")
 	seedLabels(t, data, "43", "agent-done")
+	seedLabels(t, data, "7")
 
-	if out := reconcileLabelState(e, "mlhamel/factory"); out != "" {
-		t.Fatalf("parked issues are valid objects: the clean pass is silent, got:\n%s", out)
+	out := reconcileLabelState(e, "mlhamel/factory")
+	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#7: (none) -> agent-done (mirror)") {
+		t.Fatalf("the linked pull request must mirror the parked set, got:\n%s", out)
 	}
 	gh, _ := reconGh(t)
 	for _, n := range []int{42, 43} {
@@ -188,7 +193,14 @@ func TestReconcileOpenAgentDoneParkedByOpenClosingPR(t *testing.T) {
 			t.Fatalf("a parked issue must not be rewound (%d):\n%s", n, gh)
 		}
 	}
-	assertPassCalls(t, gh, []int{42, 43}, nil)
+	// Pricing: the two listings, one sub-issue read per parked issue,
+	// the mirror's two guarded labels reads of the PR and one edit.
+	mirrorExact(t, gh, append(mirrorList(),
+		"gh api repos/mlhamel/factory/issues/42/sub_issues?per_page=100&page=1",
+		"gh api repos/mlhamel/factory/issues/43/sub_issues?per_page=100&page=1",
+		mirrorView(7), mirrorView(7),
+		"gh issue edit 7 --repo mlhamel/factory --add-label agent-done",
+	))
 }
 
 func TestReconcileOpenAgentDoneNeedsTrulyOpenBackingPR(t *testing.T) {
