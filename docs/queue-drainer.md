@@ -770,12 +770,18 @@ every plan milestone the agent records lands in the log as a
 `{"todos": [{"content": …, "status": "pending" | "in_progress" |
 "completed"}, …]}` (a bare `[{"content": …}, …]` array is tolerated
 for older producers). The drainer folds those milestones into the
-estimate at every read: the percent is
-`round(100*(done + 0.5*in_progress)/total)` of the newest milestone
-(`~40%` for 3 done plus 2 started of 10), the step reads
+estimate at every read: the percent is the calibrated fold of the
+newest milestone — completed todos at full weight, the in-progress
+todo an age credit ramping from 0.5 to 1.0 as the step ages, the
+step's phase a weight of its own — rendered not as a fixed
+half-credit point but as a percent range with an ETA window and a
+confidence word, the step itself still reading
 `"<done>/<total> — <first in_progress>"` with values capped at 100
-runes, and the stamp is the milestone event's own timestamp. The
-estimate is advisory display data only — nothing in the drainer
+runes, and the stamp the milestone event's own timestamp. What the
+rendered numbers mean is "Progress estimates" in
+`docs/agent-queue.md`.
+
+The estimate is advisory display data only — nothing in the drainer
 checks a box, flips a label or gates a decision on it — and it is
 fresh only while the log's mtime sits within 15 minutes (the same
 quiet window the live watch attaches on): a finished or quiet
@@ -783,9 +789,8 @@ session reports no estimate at all. An emptied plan (`{"todos":[]}`)
 clears the carried signal until the agent records the next milestone
 (a bare empty `[]` input does not — a plan-less older producer is no
 signal at all, never an erasure), and a log that never carried a
-tracker event simply
-carries no estimate — callers degrade to their checkbox/elapsed
-blend without noise.
+tracker event simply carries no estimate — callers degrade to their
+checkbox/elapsed blend without noise.
 
 Beside the log the claim itself (#656) captures one more
 sidecar, `issue-<N>-<stamp>.claim.json`: at claim time the URL
@@ -1243,17 +1248,20 @@ graphql queries. When the output is piped (or `NO_COLOR` is set) the
 lines are identical to the colored ones.
 
 For a working issue the progress segment on `list` and `status`
-rows prefers a live estimate, rendered as
-`~40% (estimate) · 75% (3/4 criteria)` — the tracker-milestone estimate over
-the verified checkbox percent — or `~40% (estimate)` alone when no
-usable checkbox data exists. The estimate is only live while the
+rows prefers a live estimate, rendered in its calibrated form as
+`~55–75% · ETA 8–18 min · confidence medium · 75% (3/4 criteria)` —
+the estimator core's percent range, ETA window and confidence word
+followed by the verified checkbox percent — or the triplet alone when
+no usable checkbox data exists. The estimate is only live while the
 session log it pairs with was written in the last 15 minutes, so
 estimates from finished or quiet sessions never render; without a
 live estimate the ladder falls back exactly as before (verified
 checkbox percent, else "session for X min"), PR lines never carry
-one, and `factory logs --session`/`show` gain the same estimate in
-the tailing header, `· ~40% (estimate) · <step> · updated 5m ago`
-(the drain-log header stays plain).
+one, and `factory logs` gains the same triplet in its tailing
+header —
+`· ~55–75% · ETA 8–18 min · confidence medium · <step> · updated 5m ago`
+(the drain-log header stays plain; what the triplet means is
+"Progress estimates" in `docs/agent-queue.md`).
 
 The log display paths share one colorizer. `logs` streams and `show`
 reprints its last 15 events through the same rules — `show --raw`
@@ -1300,19 +1308,27 @@ the live session: its current activity as a single line from the
 newest log event, the step phase the log implies (planning for
 read/grep-type work, implementing on edit/write, testing when
 test/build commands run, PR when a `gh pr` command appears — `can't
-tell` when nothing in the recent log is decisive), and a blended
-progress bar fusing three raw signals — the tracker milestones the
-agent checkpoints in the log, the issue's verified acceptance boxes, and
-elapsed time against the issue's historical median duration — into
-one percentage that only ever moves forward and caps at 99% until
-something known (a complete-boxes snapshot) says 100. The raw
+tell` when nothing in the recent log is decisive), a blended
+progress bar fusing three weighted raw signals — the log-derived
+tracker percent (weight 3), the issue's verified acceptance boxes
+(weight 2) and the elapsed run against the historical median
+duration (weight 1), absent signals dropping out with their weight —
+plus a dedicated `calibrated:` line carrying the estimator core's
+own percent range, ETA window and confidence word, an axis apart
+from the display bar. The blend is recomputed per tick from the
+current signals, so it may retreat when a raw signal does — an
+explicit separation, not a ratchet — and caps at 99% until something
+known (a complete-boxes snapshot) says 100. The raw
 signals line up beside the bar honestly: whatever is missing
 renders as `—` with a reason (`est — (no estimate)`, `boxes — (not
 read)`, `median — (no history)`) rather than being guessed, and the
 running count of parsed log events rides along unblended (`events
-N` — it has no honest denominator, so it moves no bar). ETA, token
-tallies (— until the first counted step), model and slot round out
-the frame. Every tick
+N` — it has no honest denominator, so it moves no bar). The `eta:`
+line reads the same cost-record history the blend's median does —
+`~34m left at the 1h2m median`, flipping to `past the 1h2m median`
+once elapsed exceeds it, `— (no passing-run history)` when no
+comparable run exists — while token tallies (— until the first
+counted step), model and slot round out the frame. Every tick
 re-reads the cost file; when the session's end record appears the
 view prints a final end frame — the outcome gloss (`landed a PR`,
 `ended (no outcome recorded)`) with the recorded reason (a timed
