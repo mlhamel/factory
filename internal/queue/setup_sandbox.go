@@ -43,6 +43,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/mlhamel/factory/internal/theme"
 )
 
 // runscReleaseURLTemplate is the gvisor release download location; %s is
@@ -337,8 +339,11 @@ func gvisorAskConsent(pins runscPins, binDir, daemonJSON string) ([]string, gvis
 			fmt.Sprintf("gvisor: sudo consent %s — no TTY (or %s set); nothing written", gvisorConsentSilent, noPromptsEnv),
 		}, gvisorConsentSilent
 	}
-	fmt.Fprintf(setupPromptOut, "install runsc %s into %s and %s via sudo? (y/N): ",
-		pins.version, binDir, daemonJSON)
+	// #976: the question head runs hot; the version and the two paths
+	// stay plain — styling never frames a path.
+	fmt.Fprint(setupPromptOut, theme.Working(setupHUD, "install runsc")+
+		fmt.Sprintf(" %s into %s and %s via sudo? (y/N): ",
+			pins.version, binDir, daemonJSON))
 	askLines := []string{
 		fmt.Sprintf("gvisor: sudo consent %s (install runsc %s)", gvisorConsentAsked, pins.version),
 	}

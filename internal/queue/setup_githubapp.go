@@ -320,14 +320,14 @@ func appSlugBackfill(opts SetupOptions, sp *spinner.Spinner, id, keyPath string)
 	slug, err := appRecoverSlug(id, keyPath)
 	if err != nil {
 		sp.Pause()
-		fmt.Fprintf(setupPromptOut, "github-app: could not recover the App slug (%v) — if this App's bot login is not %s, set QUEUE_BOT_USER=<app slug>[bot] by hand\n", err, defaultBotUser)
+		fmt.Fprint(setupPromptOut, dressSetupLine(fmt.Sprintf("github-app: could not recover the App slug (%v) — if this App's bot login is not %s, set QUEUE_BOT_USER=<app slug>[bot] by hand\n", err, defaultBotUser), setupPromptErr))
 		sp.Resume()
 		return ""
 	}
 	line := "QUEUE_BOT_USER=" + slug + "[bot]"
 	if err := appConfRecordLine(appConfPath(), line); err != nil {
 		sp.Pause()
-		fmt.Fprintf(setupPromptOut, "github-app: could not record %s in %s (%v) — set QUEUE_BOT_USER=<app slug>[bot] by hand\n", line, appConfPath(), err)
+		fmt.Fprint(setupPromptOut, dressSetupLine(fmt.Sprintf("github-app: could not record %s in %s (%v) — set QUEUE_BOT_USER=<app slug>[bot] by hand\n", line, appConfPath(), err), setupPromptErr))
 		sp.Resume()
 		return ""
 	}
@@ -394,13 +394,13 @@ func appInstallWait(e *Env, repo, id, keyPath string, sp *spinner.Spinner, okLin
 	}
 	for n := 2; ; n++ {
 		sp.Pause()
-		fmt.Fprintf(setupPromptOut, `github-app: the boiler is cold — the App is not installed for %s yet. Fit it, then press Enter to re-pressurize (%d of %d tries left):
+		fmt.Fprint(setupPromptOut, dressSetupLine(fmt.Sprintf(`github-app: the boiler is cold — the App is not installed for %s yet. Fit it, then press Enter to re-pressurize (%d of %d tries left):
   1. open %s
   2. when the page asks which account or organization, choose %s
   3. Repository access → only select repositories (never All repositories)
   4. Select repositories → %s, then press Install/Configure
   5. return to the forge and press Enter
-`, repo, appVerifyAttempts+1-n, appVerifyAttempts, appInstallURL(e), owner, repo)
+`, repo, appVerifyAttempts+1-n, appVerifyAttempts, appInstallURL(e), owner, repo), setupPromptAsk))
 		_, _ = readPromptLine(setupStdin)
 		sp.Resume()
 		_, err := appMintInProc(id, keyPath, "token", "--repo", repo)
@@ -505,7 +505,7 @@ func appFinishFresh(e *Env, repo, id, slug string, keyPEM []byte, sp *spinner.Sp
 	if slug == "" {
 		recovered, err := appRecoverSlug(id, keyPath)
 		if err != nil {
-			fmt.Fprintf(setupPromptOut, "github-app: could not recover the App slug (%v) — if this App's bot login is not %s, set QUEUE_BOT_USER=<app slug>[bot] by hand\n", err, defaultBotUser)
+			fmt.Fprint(setupPromptOut, dressSetupLine(fmt.Sprintf("github-app: could not recover the App slug (%v) — if this App's bot login is not %s, set QUEUE_BOT_USER=<app slug>[bot] by hand\n", err, defaultBotUser), setupPromptErr))
 		} else {
 			slug = recovered
 		}
@@ -550,11 +550,11 @@ func appFinishFresh(e *Env, repo, id, slug string, keyPEM []byte, sp *spinner.Sp
 // is never printed back or logged.
 func appManualLeg(preamble string) (string, []byte, error) {
 	if preamble != "" {
-		fmt.Fprintln(setupPromptOut, preamble)
+		fmt.Fprintln(setupPromptOut, dressSetupLine(preamble, setupPromptNote))
 	}
 	blanks := 0
 	for {
-		fmt.Fprint(setupPromptOut, "github-app: App id from github.com/settings/apps (numbers only): ")
+		fmt.Fprint(setupPromptOut, dressSetupLine("github-app: App id from github.com/settings/apps (numbers only): ", setupPromptAsk))
 		id, err := readPromptLine(setupStdin)
 		if err != nil {
 			return "", nil, err
@@ -568,10 +568,10 @@ func appManualLeg(preamble string) (string, []byte, error) {
 			continue
 		}
 		if !appNumericID(id) {
-			fmt.Fprintln(setupPromptOut, "github-app: the App id must be numeric — try again")
+			fmt.Fprintln(setupPromptOut, dressSetupLine("github-app: the App id must be numeric — try again", setupPromptErr))
 			continue
 		}
-		fmt.Fprint(setupPromptOut, "github-app: path to the App's private key .pem, or paste the key lines ending with a lone END: ")
+		fmt.Fprint(setupPromptOut, dressSetupLine("github-app: path to the App's private key .pem, or paste the key lines ending with a lone END: ", setupPromptAsk))
 		first, err := readPromptLine(setupStdin)
 		if err != nil {
 			return "", nil, err
@@ -591,11 +591,11 @@ func appManualLeg(preamble string) (string, []byte, error) {
 			keyPEM, err = os.ReadFile(first)
 		}
 		if err != nil {
-			fmt.Fprintf(setupPromptOut, "github-app: %v — try again\n", err)
+			fmt.Fprint(setupPromptOut, dressSetupLine(fmt.Sprintf("github-app: %v — try again\n", err), setupPromptErr))
 			continue
 		}
 		if err := appValidatePair(id, keyPEM); err != nil {
-			fmt.Fprintf(setupPromptOut, "github-app: rejected before any write — %v — try again\n", err)
+			fmt.Fprint(setupPromptOut, dressSetupLine(fmt.Sprintf("github-app: rejected before any write — %v — try again\n", err), setupPromptErr))
 			continue
 		}
 		return id, keyPEM, nil
@@ -886,8 +886,8 @@ func appManifestFlow(repo string) (string, string, []byte, error) {
 	}
 	target := fmt.Sprintf("%s?state=%s", appManifestURL, want)
 
-	fmt.Fprintf(setupPromptOut, "github-app: opening %s — the page posts the registration manifest to %s\n", root, appManifestURL)
-	fmt.Fprintf(setupPromptOut, "github-app: if no browser opens here, run this on any host that reaches github.com, then carry the redirect back to the forge:\n  curl -sS --data-urlencode 'manifest=%s' '%s'\n", string(manifest), target)
+	fmt.Fprint(setupPromptOut, dressSetupLine(fmt.Sprintf("github-app: opening %s — the page posts the registration manifest to %s\n", root, appManifestURL), setupPromptNote))
+	fmt.Fprint(setupPromptOut, dressSetupLine(fmt.Sprintf("github-app: if no browser opens here, run this on any host that reaches github.com, then carry the redirect back to the forge:\n  curl -sS --data-urlencode 'manifest=%s' '%s'\n", string(manifest), target), setupPromptNote))
 
 	mux := http.NewServeMux()
 	codeCh, failCh := make(chan string, 1), make(chan error, 1)
@@ -929,7 +929,7 @@ func appManifestFlow(repo string) (string, string, []byte, error) {
 		}
 	}()
 
-	fmt.Fprint(setupPromptOut, "github-app: or paste the code (or the full callback URL) here — press Enter alone to let the browser fly home: ")
+	fmt.Fprint(setupPromptOut, dressSetupLine("github-app: or paste the code (or the full callback URL) here — press Enter alone to let the browser fly home: ", setupPromptAsk))
 	var code, gotState string
 	select {
 	case err := <-failCh:

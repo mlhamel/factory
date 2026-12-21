@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/mlhamel/factory/internal/spinner"
+	"github.com/mlhamel/factory/internal/theme"
 )
 
 //go:embed templates/agent-task.md
@@ -93,6 +94,85 @@ const (
 	setupRemoved setupState = "removed"
 )
 
+// setupHUD is the pass's palette carrier (#976): Setup seeds it from
+// the env's HUD at entry — cmd/factory fills e.HUD through theme.For
+// (the TTY and NO_COLOR gate lives there, not here) — and every setup
+// render dresses through it. Its zero value, what tests and direct
+// stage calls see, makes every dressing helper a no-op, keeping
+// rendered text byte-identical to the plain form.
+var setupHUD theme.Palette
+
+// setupRole maps a step's verdict onto the theme role, matching the
+// status/list mapping: settled findings (verified / created / present
+// / removed) print as completed work, skipped recedes, and the
+// actionable verdicts — absent and action required — surface as
+// blocked work. An unknown state renders unchanged.
+func setupRole(state setupState) func(string) string {
+	switch state {
+	case setupVerified, setupCreated, setupPresent, setupRemoved:
+		return func(s string) string { return theme.Done(setupHUD, s) }
+	case setupSkipped:
+		return func(s string) string { return theme.Dim(setupHUD, s) }
+	case setupAbsent, setupActionRequired:
+		return func(s string) string { return theme.Blocked(setupHUD, s) }
+	}
+	return func(s string) string { return s }
+}
+
+// setupStageRole picks a concatenated stage line's role from its
+// steps' worst verdict: the stage prints one line for several rows,
+// and the row the reader must notice decides the tag's color.
+func setupStageRole(steps []setupStep) func(string) string {
+	worst := setupVerified
+	for _, st := range steps {
+		switch st.state {
+		case setupAbsent, setupActionRequired:
+			return setupRole(st.state)
+		}
+		if st.state == setupSkipped && worst == setupVerified {
+			worst = setupSkipped
+		}
+	}
+	return setupRole(worst)
+}
+
+// dressSetupLine colors a detail line's leading tag — everything
+// before the first ": " — with the role fn of the report row derived
+// from that line (#976): the tag carries the verdict color, the body
+// — prose, URLs, commands, paths — stays plain and greppable. Lines
+// without a "tag: " head, and continuations inside a multi-line
+// finding, pass through untouched; on the zero palette the dressing
+// is a no-op.
+func dressSetupLine(line string, dress func(string) string) string {
+	if dress == nil {
+		return line
+	}
+	lines := strings.Split(line, "\n")
+	for i, l := range lines {
+		tag, rest, ok := strings.Cut(l, ": ")
+		if !ok {
+			continue
+		}
+		// The cut consumes the ": " separator whole — the space is
+		// re-appended outside the color frame, so the styled line is
+		// the plain line with one wrap added and no byte moved.
+		lines[i] = dress(tag+":") + " " + rest
+	}
+	return strings.Join(lines, "\n")
+}
+
+// setupPromptAsk/Note/Err pick the prompt-line roles (#976): the
+// question heads run hot (Working), informational notices recede
+// (Dim) and re-ask failures raise (Alarm) — the same palette the
+// report uses, on the stderr-bound prompt channel. Question bodies —
+// URLs, commands, paths — carry no color: tag-shaped questions dress
+// only their leading tag, via dressSetupLine, and tagless bodies pass
+// through untouched; the provider/model/api-key heads dress their
+// head word alone and keep the choices and trailing space plain.
+func setupPromptAsk(s string) string  { return theme.Working(setupHUD, s) }
+func setupPromptNote(s string) string { return theme.Dim(setupHUD, s) }
+func setupPromptErr(s string) string  { return theme.Alarm(setupHUD, s) }
+
 // setupStep couples a step's verdict with the manual fix it needs —
 // fix carries text only on actionable steps. Each row is derived from
 // the step's own detail line: the lines printed above the report stay
@@ -109,10 +189,11 @@ type setupStep struct {
 // item per actionable step with the trailing count.
 func renderSetupReport(steps []setupStep) string {
 	var b strings.Builder
-	b.WriteString("queue: setup report\n")
+	b.WriteString(theme.Heading(setupHUD, "queue: setup report") + "\n")
 	var items []string
 	for _, st := range steps {
-		row := fmt.Sprintf("  %s: %s", st.name, st.state)
+		dress := setupRole(st.state)
+		row := "  " + dress(st.name+": "+string(st.state))
 		if st.fix != "" {
 			row += " — " + st.fix
 		}
@@ -122,14 +203,15 @@ func renderSetupReport(steps []setupStep) string {
 		}
 	}
 	if len(items) == 0 {
-		b.WriteString("queue: remaining manual actions: none\n")
-		b.WriteString("queue: setup ready\n")
+		b.WriteString("queue: " + theme.Dim(setupHUD, "remaining manual actions: none") + "\n")
+		b.WriteString("queue: " + theme.Done(setupHUD, "setup ready") + "\n")
 	} else {
-		b.WriteString("queue: remaining manual actions:\n")
+		b.WriteString("queue: " + theme.Dim(setupHUD, "remaining manual actions:") + "\n")
 		for _, item := range items {
 			b.WriteString(item + "\n")
 		}
-		fmt.Fprintf(&b, "queue: setup action required (%d)\n", len(items))
+		fmt.Fprint(&b, "queue: "+theme.Alarm(setupHUD,
+			fmt.Sprintf("setup action required (%d)", len(items)))+"\n")
 	}
 	return "\n" + b.String()
 }
@@ -247,6 +329,14 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 	if opts.ToolingRepo == "" {
 		opts.ToolingRepo = defaultToolingRepo
 	}
+	// #976: the pass renders through the theme palette the env
+	// carries — cmd/factory fills e.HUD via theme.For, whose TTY and
+	// NO_COLOR gate decide styled vs plain. The carrier is scoped to
+	// this pass: direct stage calls (tests, other commands) keep
+	// dressing as a no-op.
+	origHUD := setupHUD
+	setupHUD = e.HUD
+	defer func() { setupHUD = origHUD }()
 	sp := spinner.Start("setting up the queue")
 	defer sp.Stop()
 
@@ -270,8 +360,8 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 	if prereqStop {
 		sp.Stop()
 		early := &strings.Builder{}
-		fmt.Fprintf(early, "queue: setup for %s\n", repo)
-		fmt.Fprintln(early, prereqLine)
+		fmt.Fprintf(early, "queue: setup for %s\n", theme.Heading(setupHUD, repo))
+		fmt.Fprintln(early, dressSetupLine(prereqLine, setupStageRole(prereqSteps)))
 		return finishSetupReport(early, prereqSteps, "")
 	}
 
@@ -288,8 +378,8 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 	if cliStop {
 		sp.Stop()
 		early := &strings.Builder{}
-		fmt.Fprintf(early, "queue: setup for %s\n", repo)
-		fmt.Fprintln(early, cliLine)
+		fmt.Fprintf(early, "queue: setup for %s\n", theme.Heading(setupHUD, repo))
+		fmt.Fprintln(early, dressSetupLine(cliLine, setupStageRole(cliSteps)))
 		return finishSetupReport(early, cliSteps, "")
 	}
 	if err := checkGhPrereqs(e, "issue artifacts need"); err != nil {
@@ -310,14 +400,16 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 	if appStop {
 		sp.Stop()
 		preflightApp, preflightKey := credentialPreflight(e, repo)
+		// The rows derive from the detail lines before they render:
+		// dedicated step vars so the dressing below cannot outrun the
+		// parse (the lines stay the single source of truth, #976).
+		appStep, keyStep := appReportStep(preflightApp), keyReportStep(preflightKey)
 		early := &strings.Builder{}
-		fmt.Fprintf(early, "queue: setup for %s\n", repo)
-		fmt.Fprintln(early, preflightApp)
-		fmt.Fprintln(early, preflightKey)
-		fmt.Fprintln(early, appStageLine)
-		return finishSetupReport(early, []setupStep{
-			appReportStep(preflightApp), keyReportStep(preflightKey), appStageStep,
-		}, "")
+		fmt.Fprintf(early, "queue: setup for %s\n", theme.Heading(setupHUD, repo))
+		fmt.Fprintln(early, dressSetupLine(preflightApp, setupRole(appStep.state)))
+		fmt.Fprintln(early, dressSetupLine(preflightKey, setupRole(keyStep.state)))
+		fmt.Fprintln(early, dressSetupLine(appStageLine, setupRole(appStageStep.state)))
+		return finishSetupReport(early, []setupStep{appStep, keyStep, appStageStep}, "")
 	}
 
 	// Fail fast on the GitHub App token before touching the checkout:
@@ -414,44 +506,46 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 	wsl2Report, wsl2Steps := wsl2SetupPreflight(e)
 
 	out := &strings.Builder{}
-	fmt.Fprintf(out, "queue: setup for %s\n", repo)
+	fmt.Fprintf(out, "queue: setup for %s\n", theme.Heading(setupHUD, repo))
 	// #936: the prereqs detail line leads a --check pass; a full pass
 	// with healthy prereqs prints nothing here — the stage adds no row.
 	if prereqLine != "" {
-		fmt.Fprintln(out, prereqLine)
+		fmt.Fprintln(out, dressSetupLine(prereqLine, setupStageRole(prereqSteps)))
 	}
-	fmt.Fprintln(out, appLine)
-	fmt.Fprintln(out, keyLine)
+	fmt.Fprintln(out, dressSetupLine(appLine, setupRole(appStep.state)))
+	fmt.Fprintln(out, dressSetupLine(keyLine, setupRole(keyStep.state)))
 	if e.Verbose {
 		fmt.Fprint(out, e.VerboseTargets())
 	}
-	fmt.Fprintln(out, labelLine)
-	fmt.Fprintln(out, agentsLine)
-	fmt.Fprintln(out, templateLine)
+	fmt.Fprintln(out, dressSetupLine(labelLine, setupRole(labelStep.state)))
+	fmt.Fprintln(out, dressSetupLine(agentsLine, setupRole(agentsStep.state)))
+	fmt.Fprintln(out, dressSetupLine(templateLine, setupRole(templateStep.state)))
 	// #908: the label-state detail line is the reconciler surface —
 	// the #907 run pass applies the internal/labelstate machine, so no
 	// per-repo files are distributed and nothing is verified remotely.
-	fmt.Fprintf(out, "label-state: reconciled by the drainer pass on %s — no per-repo files required\n", repo)
+	fmt.Fprintln(out, dressSetupLine(fmt.Sprintf(
+		"label-state: reconciled by the drainer pass on %s — no per-repo files required", repo),
+		setupRole(labelStateStep.state)))
 	// #909: the migration findings follow it — at most one line per
 	// once-seeded path, absent from a clean checkout entirely.
 	for _, line := range migrationLines {
-		fmt.Fprintln(out, line)
+		fmt.Fprintln(out, dressSetupLine(line, setupStageRole(migrationSteps)))
 	}
-	fmt.Fprintln(out, configLine)
-	fmt.Fprintln(out, providerLine)
+	fmt.Fprintln(out, dressSetupLine(configLine, setupRole(configStep.state)))
+	fmt.Fprintln(out, dressSetupLine(providerLine, setupRole(providerStep.state)))
 	// #933: the config-home report follows the provider one.
 	for _, line := range ocConfigLines {
-		fmt.Fprintln(out, line)
+		fmt.Fprintln(out, dressSetupLine(line, setupRole(ocConfigStep.state)))
 	}
-	fmt.Fprintln(out, appStageLine)
+	fmt.Fprintln(out, dressSetupLine(appStageLine, setupRole(appStageStep.state)))
 	if opts.Check {
 		unitsLine, unitsStep := checkUnits(e)
-		fmt.Fprintln(out, unitsLine)
+		fmt.Fprintln(out, dressSetupLine(unitsLine, setupRole(unitsStep.state)))
 		sandboxReport, sandboxStep := sandboxSetupPreflight(e, opts.Check)
 		out.WriteString(sandboxReport)
 		gvisorLines, gvisorStep := gvisorSetupStage(e, opts.Check)
 		for _, line := range gvisorLines {
-			fmt.Fprintln(out, line)
+			fmt.Fprintln(out, dressSetupLine(line, setupRole(gvisorStep.state)))
 		}
 		out.WriteString(wsl2Report)
 		return finishSetupReport(out, append(append(prereqSteps, setupStepList(appStep, keyStep, labelStep, agentsStep,
@@ -459,12 +553,12 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 			gvisorStep, migrationSteps)...), wsl2Steps...), "")
 	}
 	if opts.NoInstall {
-		fmt.Fprintln(out, "units: skipped (--no-install)")
+		fmt.Fprintln(out, dressSetupLine("units: skipped (--no-install)", setupRole(setupSkipped)))
 		sandboxReport, sandboxStep := sandboxSetupPreflight(e, false)
 		out.WriteString(sandboxReport)
 		gvisorLines, gvisorStep := gvisorSetupStage(e, false)
 		for _, line := range gvisorLines {
-			fmt.Fprintln(out, line)
+			fmt.Fprintln(out, dressSetupLine(line, setupRole(gvisorStep.state)))
 		}
 		out.WriteString(wsl2Report)
 		return finishSetupReport(out, append(append(prereqSteps, setupStepList(appStep, keyStep, labelStep, agentsStep,
@@ -487,7 +581,7 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 	out.WriteString(sandboxReport)
 	gvisorLines, gvisorStep := gvisorSetupStage(e, false)
 	for _, line := range gvisorLines {
-		fmt.Fprintln(out, line)
+		fmt.Fprintln(out, dressSetupLine(line, setupRole(gvisorStep.state)))
 	}
 	out.WriteString(wsl2Report)
 	return finishSetupReport(out, append(append(prereqSteps, setupStepList(appStep, keyStep, labelStep, agentsStep,
@@ -736,7 +830,29 @@ func wsl2SetupPreflightFor(e *Env, osrel, version, distro string, systemd bool, 
 		fmt.Fprintf(&b, "keepalive:   %s\n", wsl2KeepaliveSnippet(distro))
 	}
 	report := b.String()
-	return report, wsl2ReportSteps(report)
+	// #976: the parse above ran on the plain bytes — the lines are
+	// wsl2ReportSteps' single source of truth — so the color lands
+	// only now, riding each line's leading tag matched to the row of
+	// the same name. Tag-only: prose, commands, paths and the indented
+	// snippet stay plain and greppable.
+	steps := wsl2ReportSteps(report)
+	roles := make(map[string]func(string) string, len(steps))
+	for _, st := range steps {
+		roles[st.name] = setupRole(st.state)
+	}
+	var dressed strings.Builder
+	for line := range strings.SplitSeq(report, "\n") {
+		if tag, rest, found := strings.Cut(line, ": "); found {
+			if dress, ok := roles[tag]; ok {
+				// As in dressSetupLine: the cut eats the ": " whole,
+				// the space is re-appended outside the frame.
+				dressed.WriteString(dress(tag+":") + " " + rest + "\n")
+				continue
+			}
+		}
+		dressed.WriteString(line + "\n")
+	}
+	return dressed.String(), steps
 }
 
 // wsl2ReportSteps derives the preflight's four consolidated rows from
