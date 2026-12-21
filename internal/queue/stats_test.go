@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1514,5 +1515,81 @@ func TestStatsRunningSectionStaysOffJSONAndIssue(t *testing.T) {
 	}
 	if strings.Contains(issueOut, "running now") {
 		t.Fatalf("--issue must render its own view, not the running list:\n%s", issueOut)
+	}
+}
+
+// ---- quiet gate on the running list (#992) ------------------------------
+
+func TestStatsQuietSeconds(t *testing.T) {
+	if got := (&Env{}).statsQuietSeconds(); got != stallSecondsDefault {
+		t.Fatalf("no knob: %ds, want the stall default %d", got, stallSecondsDefault)
+	}
+	for _, bad := range []string{"garbage", "0", "-5"} {
+		if got := (&Env{StatsQuietMinutes: bad}).statsQuietSeconds(); got != stallSecondsDefault {
+			t.Fatalf("knob %q: %ds, want the stall default %d", bad, got, stallSecondsDefault)
+		}
+	}
+	if got := (&Env{StatsQuietMinutes: "2"}).statsQuietSeconds(); got != 120 {
+		t.Fatalf("knob 2: %ds, want 120", got)
+	}
+	if got := (&Env{StatsQuietMinutes: "9223372036854775807"}).statsQuietSeconds(); got != math.MaxInt64/60*60 {
+		t.Fatalf("knob MaxInt64: %ds, want the overflow clamp %d", got, math.MaxInt64/60*60)
+	}
+}
+
+// A session log that has stopped moving past the quiet window is not
+// "running now" — the pinned clock reads its mtime two hours back, past
+// the 15-minute default, and only the fresh log survives the scan.
+func TestStatsRunningDropsQuietLog(t *testing.T) {
+	e := statsEnv(t)
+	now := time.Date(2026, 12, 14, 10, 6, 30, 0, time.UTC)
+	statsPinJobClock(t, now)
+	fresh := statsRunningLog(t, "mlhamel--factory", "811", "20261214-100000",
+		consumeFrame(`{"input":40,"output":12}`))
+	dead := statsRunningLog(t, "mlhamel--factory", "812", "20261214-100200",
+		consumeFrame(`{"input":7,"output":2}`))
+	if err := os.Chtimes(fresh, now, now); err != nil {
+		t.Fatal(err)
+	}
+	quiet := now.Add(-2 * time.Hour) // past the 15-minute default window
+	if err := os.Chtimes(dead, quiet, quiet); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := Stats(e, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "\n  running now · 1 job\n") {
+		t.Fatalf("the dead session must leave the running list:\n%s", out)
+	}
+	if !strings.Contains(out, "  #811 · in 40 · out 12 · model n/a · running · elapsed 6m\n") {
+		t.Fatalf("the fresh session dropped out of the running list:\n%s", out)
+	}
+	if strings.Contains(out, "#812") {
+		t.Fatalf("the quiet-dead log is still listed as running:\n%s", out)
+	}
+}
+
+// The knob tightens the window: QUEUE_STATS_QUIET_MINUTES=1 drops a log
+// 90 seconds quiet, one the 15-minute default would still call live.
+func TestStatsQuietMinutesKnobTightens(t *testing.T) {
+	e := statsEnv(t)
+	now := time.Date(2026, 12, 14, 10, 6, 30, 0, time.UTC)
+	statsPinJobClock(t, now)
+	e.StatsQuietMinutes = "1"
+	path := statsRunningLog(t, "mlhamel--factory", "812", "20261214-100200",
+		consumeFrame(`{"input":7,"output":2}`))
+	quiet := now.Add(-90 * time.Second)
+	if err := os.Chtimes(path, quiet, quiet); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := Stats(e, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "#812") {
+		t.Fatalf("the 90s-quiet log survived the 1-minute window:\n%s", out)
 	}
 }

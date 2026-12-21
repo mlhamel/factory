@@ -18,7 +18,9 @@ import (
 //
 // Outcomes:
 //
-//   - pass sessions: "pr", "needs-human", "timeout", "error", "stalled"
+//   - pass sessions: "pr", "needs-human", "timeout", "error", "stalled",
+//     "interrupted" (written by the clean reap when it deletes a dead
+//     session log that never recorded anything, #992)
 //   - review-family sessions ("review", "conflicts", "ci"): "done",
 //     "timeout", "error", "stalled"
 type costRecord struct {

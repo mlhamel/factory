@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -63,6 +64,7 @@ type Env struct {
 	TimerInterval         string
 	Pgrep                 string
 	StaleMinutes          string
+	StatsQuietMinutes     string
 	TimeoutSeconds        string
 	WatchSeconds          string
 	ConflictMaxAttempts   string
@@ -193,6 +195,24 @@ func (e *Env) stallSeconds() int {
 		return stallSecondsDefault
 	}
 	return n
+}
+
+// statsQuietSeconds is how long a session log may show no write before
+// `factory stats` stops counting the session as running (the
+// QUEUE_STATS_QUIET_MINUTES override, else the 15-minute stall default
+// — the drain's stall watcher kills a log quiet that long, so stats
+// may call the session dead too, #992). A non-minute, or under a
+// minute, value falls back to the default — a typo never hides live
+// sessions, the same contract stallSeconds holds.
+func (e *Env) statsQuietSeconds() int {
+	n, err := strconv.Atoi(strings.TrimSpace(e.StatsQuietMinutes))
+	if err != nil || n < 1 {
+		return stallSecondsDefault
+	}
+	if n > math.MaxInt64/60 {
+		n = math.MaxInt64 / 60
+	}
+	return n * 60
 }
 
 // stallMaxAttempts is how many stalled sessions one issue may burn
@@ -478,6 +498,7 @@ func newEnv(repo, repoDir string) *Env {
 		TimerInterval:       os.Getenv("QUEUE_TIMER_INTERVAL"),
 		Pgrep:               os.Getenv("QUEUE_PGREP"),
 		StaleMinutes:        os.Getenv("QUEUE_REAP_STALE_MINUTES"),
+		StatsQuietMinutes:   os.Getenv("QUEUE_STATS_QUIET_MINUTES"),
 		TimeoutSeconds:      os.Getenv("QUEUE_TIMEOUT_SECONDS"),
 		WatchSeconds:        watchSecondsFromEnv(),
 		ConflictMaxAttempts: os.Getenv("QUEUE_CONFLICT_MAX_ATTEMPTS"),

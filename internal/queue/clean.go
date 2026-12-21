@@ -58,6 +58,7 @@ func Clean(e *Env, args []string) (string, error) {
 		fmt.Fprintf(&b, "queue: clean: %s mode — stale threshold %s min, worktree dir %s\n", mode, stale, e.WorktreeDir)
 	}
 	out := b.String() + reapStaleIssues(e, repo, mode)
+	out += reapUnrecordedLogs(e, repo, mode)
 	if mode == "apply" {
 		out += pruneOrphanWorktrees(e)
 	} else {
@@ -269,6 +270,127 @@ func reapIssue(e *Env, repo, n, evidence string) bool {
 	}
 	_, err := GhApp(e, "issue", "comment", n, "--repo", repo, "--body", fmt.Sprintf("Queue drainer reap: session gone, %s — retry with factory resume %s (or relabel `%s`)", evidence, n, e.Labels.Ready))
 	return err == nil
+}
+
+// reapUnrecordedLogs is the session-log half of the clean promise
+// (#992): a log whose issue has a costs record stamped at or after the
+// log's start already ended and shows nothing running — but a session
+// that died before recording anything leaves its log behind forever.
+// Once a log has been quiet for the QUEUE_REAP_STALE_MINUTES window
+// (the stuck-claim reap's own threshold, default 120 minutes) its
+// session is dead beyond doubt: list mode prints what --apply would
+// remove, --apply first records an "interrupted" pass — the outcome is
+// not silently lost from the aggregates — then deletes the log. Never
+// reaped: a log whose name does not parse as a session stamp, a log a
+// record already covers, or any log of an issue with a live session
+// (pgrep). No costs file, no session logs, a missing pgrep or a
+// garbage threshold all skip the whole sweep in silence — the
+// stuck-claim reap already reports the belt and knob gaps, and this
+// one never deletes a log it could not honestly record.
+func reapUnrecordedLogs(e *Env, repo, mode string) string {
+	if e.CostFile == "" {
+		return ""
+	}
+	logs := statsSessionLogs(e.LogDir)
+	if len(logs) == 0 {
+		return ""
+	}
+	pgrep := e.Pgrep
+	if pgrep == "" {
+		pgrep = "pgrep"
+	}
+	if !lookPath(pgrep) {
+		return ""
+	}
+	stale := e.StaleMinutes
+	if stale == "" {
+		stale = "120"
+	}
+	if !isAllDigits(stale) {
+		return ""
+	}
+	var b strings.Builder
+	threshold := int64(0)
+	if v, err := strconv.ParseInt(stale, 10, 64); err != nil || v > math.MaxInt64/60 {
+		threshold = math.MaxInt64
+	} else {
+		threshold = v * 60
+	}
+	now := statusNow().Unix()
+	idx := statsCostRecordsIndex([]statsSource{{dir: repo, path: e.CostFile, logs: e.LogDir}})
+	perIssue := map[string][]string{}
+	var issues []string
+	for _, path := range logs {
+		n, ok := logIssueNumber(filepath.Base(path))
+		if !ok {
+			continue // passLogName already guaranteed the issue shape
+		}
+		digits := strconv.Itoa(n)
+		if _, seen := perIssue[digits]; !seen {
+			issues = append(issues, digits)
+		}
+		perIssue[digits] = append(perIssue[digits], path)
+	}
+	for _, digits := range issues {
+		if _, err := runOut(pgrep, "-f", reapPgrepPattern(repo, e.Slug, digits)); err == nil {
+			fmt.Fprintf(&b, "queue: reap: issue #%s has a live session — leaving its log alone\n", digits)
+			continue
+		}
+		for _, path := range perIssue[digits] {
+			base := filepath.Base(path)
+			stamp := logStamp(path)
+			var start time.Time
+			parsed := false
+			if stampPattern.MatchString(stamp) {
+				if t, terr := time.ParseInLocation("20060102-150405", stamp, stampZone); terr == nil {
+					start, parsed = t, true
+				}
+			}
+			if !parsed {
+				fmt.Fprintf(&b, "queue: reap: skipping %s — the name does not parse as a session stamp\n", base)
+				continue
+			}
+			if _, done := statsTerminalRecord(idx.records(repo, digits), start); done {
+				continue // the session's outcome is already on the costs file
+			}
+			info, serr := os.Stat(path)
+			if serr != nil || !info.Mode().IsRegular() {
+				continue // an unreadable log is not judged
+			}
+			mtime := info.ModTime().Unix()
+			if age := now - mtime; age < threshold {
+				fmt.Fprintf(&b, "queue: reap: issue #%s log quiet %ds (under the stale threshold) — leaving it alone\n", digits, age)
+				continue
+			}
+			since := utcMinute(mtime)
+			if mode == "list" {
+				fmt.Fprintf(&b, "queue: reap: removing %s would lose the pass of issue #%s — --apply records an interrupted pass first (quiet since %s)\n", base, digits, since)
+				continue
+			}
+			rec := costRecord{
+				Time:    statusNow().UTC().Format(time.RFC3339),
+				Repo:    repo,
+				Issue:   digits,
+				Kind:    "pass",
+				Outcome: "interrupted",
+				Reason:  fmt.Sprintf("session log %s found dead and unrecorded by factory clean", base),
+			}
+			if aerr := appendCost(e, rec); aerr != nil {
+				fmt.Fprintf(&b, "queue: reap: WARNING could not record the interrupted pass for #%s (%v) — keeping the log\n", digits, aerr)
+				continue
+			}
+			if cur, cerr := os.Stat(path); cerr != nil || cur.ModTime().Unix() != mtime {
+				fmt.Fprintf(&b, "queue: reap: %s changed since the scan — leaving it alone\n", base)
+				continue
+			}
+			if rerr := os.Remove(path); rerr != nil {
+				fmt.Fprintf(&b, "queue: reap: WARNING could not remove %s (%v)\n", path, rerr)
+				continue
+			}
+			fmt.Fprintf(&b, "queue: reap: removed unrecorded log %s (quiet since %s) — recorded an interrupted pass for #%s\n", base, since, digits)
+		}
+	}
+	return b.String()
 }
 
 func acquireDrainLock(e *Env) (*os.File, error) {

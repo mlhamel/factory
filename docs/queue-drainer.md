@@ -295,7 +295,11 @@ per-job view tails), the model when the stream or the job's cost
 records carry it and n/a when neither does — never invented — and
 the time since the session started. Sessions with a terminal record
 are ended and belong to
-the per-job view; rows name their repo when more than one repo's
+the per-job view; so is a session whose session log has gone quiet —
+no write for `QUEUE_STATS_QUIET_MINUTES` (default 15, by the same
+unset/invalid contract as the stall knob), because a session that
+stopped writing minutes ago is not running either. Rows name their
+repo when more than one repo's
 log is in play, ordered repo then job. The list rides the text
 views only — `--json` stays the pure aggregate document — and costs
 money nowhere: tokens are the primary currency, with no rate
@@ -1431,6 +1435,23 @@ factory clean --apply   # relabel + comment for real
 (`QUEUE_LOCK_FILE`), so a `clean --apply` while a pass is
 running skips with a note instead of racing it.
 
+Clean also reaps the odd session that ended without leaving anything
+behind on the ledger. A session log (`issue-<N>-*.log`) with no record
+for that issue at all on `costs.jsonl` — any record stamped at or
+after the log's own start counts, whatever its outcome — quiet past
+`QUEUE_REAP_STALE_MINUTES`, belongs to a session that died
+unrecorded: the list pass names the loss ("would lose the pass of
+issue #N — --apply records an interrupted pass first"), and `--apply`
+appends an `interrupted` pass for that issue to the costs file, then
+removes the log — the session is never heard of again, so the ledger
+says so before the last trace goes. The same belts as the stuck-claim
+reap apply: a live session's log is never touched, a log whose
+interrupted pass cannot be recorded is kept with a WARNING (clean
+never deletes what it could not honestly record), and the removal is
+re-checked against the file's mtime after the record lands, so a log
+the drain started writing in the meantime survives — in that case the
+just-appended record stands and stays on the ledger.
+
 ## Resume a blocked issue
 
 Requeueing a `needs-human` issue after answering its report used to be
@@ -1925,7 +1946,8 @@ wins. Machine paths, repo identity and tokens never move to the file.
 | `QUEUE_WATCH_SECONDS`                                       | `60`                                                                                    | responder pass cadence in seconds; values under 10 fall back to 60 (the retired `QUEUE_REVIEW_WATCH_SECONDS` reads)                                                                                                       |
 | `QUEUE_BOT_USER`                                            | `mlhamel-factory-agent[bot]`                                                            | the login whose renderings are never review input (`app/` prefix, bare or `[bot]` suffix all count; shared default, not per-repo)                                                                                         |
 | `QUEUE_GH_APP_TOKEN`                                        | `~/.local/bin/gh-app-token`                                                             | the App helper                                                                                                                                                                                                            |
-| `QUEUE_REAP_STALE_MINUTES`                                  | `120`                                                                                   | minutes of session-log silence (or claim-comment age) before a claim counts as stuck                                                                                                                                      |
+| `QUEUE_REAP_STALE_MINUTES`                                  | `120`                                                                                   | minutes of session-log silence (or claim-comment age) before a claim counts as stuck; `clean` also uses it as the window before it reaps a dead, unrecorded session log                                                    |
+| `QUEUE_STATS_QUIET_MINUTES`                                 | `15`                                                                                    | minutes a session log may show no write before `factory stats` stops counting the session as running (unset, invalid or under 1 = 15 — the same contract as `QUEUE_STALL_SECONDS`)                                         |
 
 `<state root>` means `~/.local/share/factory/queue/<owner--repo>`,
 e.g. `~/.local/share/factory/queue/mlhamel--factory`.
