@@ -159,8 +159,9 @@ must be granted on the App itself, by the owner (human step, once):
    calls the Checks and Status APIs, so it is not needed and stays out
    under least privilege.
 2. Accept the pending permission change for the installation when
-   GitHub's UI asks, then verify on a PR whose checks are still
-   running or pending:
+   GitHub's UI asks, then verify on a PR in a **private** repository
+   of the installation whose checks are still running or pending
+   (public repositories read green without the grant — see below):
 
 ```bash
 gh-app-token gh pr checks <n> --repo <owner>/<repo>
@@ -176,6 +177,21 @@ new scopes automatically — nothing to reinstall or re-wire.
 Until the grant lands, the flow is owner-only: a queue session leaves
 CI acceptance boxes unticked and says so, and a session that observes
 these 403s points the owner here instead of guessing.
+
+Verify on a **private** repository: on a public one these reads
+succeed even without the grant — only a private repository's reads
+actually fail while the permission is missing — so a public-repo
+check is a false pass. That trap produced issue #1000 (observed
+2026-12-21): `GET /app` and `GET /app/installations/<id>` (readable
+with the App's own JWT, `gh-app-token jwt`) reported no `checks`,
+`statuses` or `actions` permission, yet the same installation's token
+read 200 from `/check-runs`, `/status` and `/actions/runs` on public
+`mlhamel/factory` while identical calls on private
+`mlhamel/second-velocity` returned 403. Green reads on a public repo
+have verified nothing; the grant is evidenced only when a private
+repository in the installation reads green. (The `/actions/runs`
+read was part of the diagnostic sweep, not something `gh pr checks`
+needs — that stays out under least privilege.)
 
 ## Verify
 
