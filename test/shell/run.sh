@@ -1181,6 +1181,7 @@ source "${CASES_DIR}/47-docker-session-run-wip-salvage-teardown-issue-918.sh"
 source "${CASES_DIR}/47-opencode-gh-app-shim-migration.sh"
 source "${CASES_DIR}/48-docker-session-run-config-derivation-issue-945.sh"
 source "${CASES_DIR}/49-docker-second-velocity-runtime-cargo-home-issue-1001.sh"
+source "${CASES_DIR}/49-github-app-manifest-flow.sh"
 
 echo "shell tests: ${PASS_COUNT} passed, ${FAIL_COUNT} failed, ${SKIP_COUNT} skipped"
 if [ "${FAIL_COUNT}" -gt 0 ]; then
