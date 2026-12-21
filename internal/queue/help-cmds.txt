@@ -193,9 +193,16 @@
 # replies the drainer did not author — becomes a
 # `## Clarifications (folded from the comment thread)` section at the
 # END of the body, each comment quoted with `>` so folded answers never
-# read as instructions to the retry session. Unanswered questions stay
-# on the thread (the retry session asks again), and a body that already
-# carries the fold heading is not folded twice. The fold and the note
+# read as instructions to the retry session, and each numbered pick is
+# restated as a `**Chosen (parsed):**` line (`Q1 → 2️⃣ label`). The
+# parser accepts keycap emoji (`2️⃣`), bare option numbers and the
+# compact `Q1: 2️⃣, Q2: 1️⃣` form; valid numbered answers each earn a
+# `📝` receipt on the round (an acknowledgement, not an answer, posted
+# once), an unreadable numbered answer folds nothing and posts ONE
+# ask-again comment (the issue stays `needs-human`). Unanswered
+# questions stay on the thread (the retry session asks again), and a
+# body that already carries the fold heading is not folded twice. The
+# fold and the note
 # go in the body because a drain session is fed the body, not the
 # comments. Append-only: existing body text and checkboxes are kept
 # byte-for-byte. Pure GitHub-side: no working tree needed.

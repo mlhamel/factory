@@ -505,11 +505,15 @@ configured nothing invents a cost figure.
     documented criteria — unclear requirements, missing or vague
     acceptance criteria, contradictory requirements, undefined scope,
     missing blocking context; ask only what blocks the work, as ONE
-    `**Question for the human:**` comment (#104 format) plus an
+    `**Question for the human:**` comment (#104 format — numbered
+    questions, options as numbered keycap emoji `1️⃣/2️⃣` where
+    possible; the human may answer with the emoji, the plain option
+    number, the compact `Q1: 2️⃣, Q2: 1️⃣` form, or plain text) plus an
     `agent-working` → `needs-human` relabel and stop; fold answered
     questions back into the body (source of truth) with ONE resolution
-    comment; clear issues pass in silence; answers revealing distinct
-    parts trigger the split rules. The fold here is the fallback for
+    comment starting 📝 (`Recorded: Q1 → 2️⃣ <label>; …`); clear
+    issues pass in silence; answers revealing distinct parts trigger
+    the split rules. The fold here is the fallback for
     issues relabeled to `agent-ready` by hand; issues returned by
     `factory resume` are folded at resume time (see "Resume a
     blocked issue" below). After the pre-flight: the split
@@ -1453,8 +1457,22 @@ comment plus the replies after it that the drainer did not author —
 becomes a `## Clarifications (folded from the comment thread)`
 section at the END of the issue body, every folded comment quoted
 with `>` so folded answers never read as instructions to the retry
-session. Unanswered questions stay on the thread — the retry session
-asks again — and a body that already carries the fold heading is not
+session, and each pick from a numbered option round is restated as a
+`**Chosen (parsed):**` line in the section (`Q1 → 2️⃣ label`). The
+parser accepts the keycap emoji (`2️⃣`), a bare option number (`2`),
+and the compact tagged form (`Q1: 2️⃣, Q2: 1️⃣` — required when a
+round asked several questions); a digit plus prose is treated as a
+free-text reply and folded verbatim. Valid numbered answers each
+earn a `📝` receipt comment on the round (`Recorded: Q1 → 2️⃣ <label>…`) —
+an acknowledgement, not an answer, posted exactly once per reply; a
+drainer-authored `📝` comment itself is never parsed as an answer.
+A round whose numbered answer cannot be read — out-of-range,
+an option for a different question, or an untagged reply in a
+multi-question round — folds nothing and relabels nothing: ONE
+`⚠️ could not read a numbered answer` ask-again comment (exactly-once
+guarded) and the issue stays `needs-human`. Unanswered questions
+stay on the thread — the retry session asks again — and a body that
+already carries the fold heading is not
 folded twice; if the issue blocks again later, fold any new rounds
 in by hand. A thread that cannot be read does not block the
 resume: the fold is skipped and everything else proceeds.
@@ -1464,13 +1482,16 @@ drain lock, no worktree, no checkout — the flip takes effect when the
 next pass's claim sweep reads the label. Either way it leaves ONE
 audit comment on the issue ("relabeled `needs-human` →
 `agent-ready`; …", where the fold adds "folded the answered
-clarification Q&A into the body" after the relabel clause and a
+clarification Q&A into the body" after the relabel clause — with
+`(acknowledged with 📝)` appended when receipts were posted — and a
 message adds "retry note appended to the body" — without one, "no
 retry note (no message given)") and one
 `issue-<N>-<stamp>-resume.log` next to the session logs.
 `--dry-run` prints the plan — the fold preview (if any), what would
 be relabeled, what note would be appended — and writes nothing, not
-even a log file.
+even a log file; when a round's numbered answer is unreadable, the
+dry-run instead previews the ask-again comment and states the issue
+would stay `needs-human`.
 
 Blocking and resuming are two sides of one label rule. A block
 (`agent-working`/`agent-ready` → `needs-human`) always strips

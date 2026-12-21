@@ -633,3 +633,429 @@ func TestResumeReceiptStampIsLocalTime(t *testing.T) {
 		t.Fatalf("receipt stamp %q is %s away from local now — the UTC stamp leaked into the file name", stamp, skew)
 	}
 }
+
+// #980 fixtures: keycap-emoji question bodies and the exact strings the
+// drainer posts back (the 📝 receipt and the ask-again comment, spelled
+// out so tests can pre-seed them verbatim for the exactly-once cases
+// and match them as gh-log fragments otherwise).
+const clarKeycapTwoQuestions = "**Question for the human:**\n\n1. Auth? 1️⃣ token — simplest; 2️⃣ keychain — safer.\n\n2. Runner? 1️⃣ docker — fast; 2️⃣ podman — rootless.\n"
+
+const clarKeycapOneQuestion = "**Question for the human:**\n\nSandbox? 1️⃣ docker — fast; 2️⃣ podman — rootless.\n"
+
+const clarReplyTwoQuestions = "Q1: 2️⃣, Q2: 1️⃣"
+
+const clarAckTwoQuestions = "📝 Recorded: Q1 → 2️⃣ keychain — safer; Q2 → 1️⃣ docker — fast\n\nThe parsed choices are folded into the issue body. This reply is a receipt, not an answer."
+
+const clarAskFive = "Queue drainer: ⚠️ could not read a numbered answer in the reply above:\n\n- round 1 reply \"5\": option 5️⃣ is not listed for Q1\n\nReply again with a listed option number — `Q1: 1️⃣` — or write a plain-text answer.\nNothing was folded or relabeled; the issue stays `needs-human`."
+
+func TestResumeFoldsParsedKeycapAnswers(t *testing.T) {
+	bin := stubPath(t)
+	tokenPath := stubToken(t, bin)
+	data := stubGhData(t)
+	stubBin(t, bin, "gh",
+		`if [ "$1" = "issue" ] && [ "$2" = "edit" ]; then
+  prev=""
+  for a in "$@"; do
+    if [ "$prev" = "--body-file" ]; then jq -Rs '{body: ., title: "Drain the queue"}' "$a" > "${GH_STUB_DATA:?}/body-95"; fi
+    prev="$a"
+  done
+fi
+`+ghStubBody)
+	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
+	writeStubData(t, data, "state-95", resumeState("open", `{"name":"needs-human"}`))
+	writeStubData(t, data, "comments-95", clarCommentsFixture(fmt.Sprintf(
+		`{"author":{"login":"mlhamel-factory-agent[bot]"},"body":%q,"createdAt":"2026-12-07T22:05:00Z"},
+{"author":{"login":"mlhamel"},"body":%q,"createdAt":"2026-12-07T23:00:00Z"}`, clarKeycapTwoQuestions, clarReplyTwoQuestions)))
+
+	env := &Env{Repo: "mlhamel/factory", LogDir: t.TempDir(), TokenBin: tokenPath, Labels: defaultLabels}
+	out, err := Resume(env, []string{"95"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"queue: issue #95: relabeled needs-human → agent-ready",
+		"queue: issue #95: appended the folded clarification Q&A to the end of the body",
+		"queue: issue #95: 📝 recorded-answers ack posted",
+	} {
+		if !containsWholeLine(out, want) {
+			t.Fatalf("output missing %q:\n%s", want, out)
+		}
+	}
+
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(ghLog, "--body 📝 Recorded:"); n != 1 {
+		t.Fatalf("the 📝 receipt must be posted exactly once, found %d:\n%s", n, ghLog)
+	}
+	if !containsFragment(ghLog, "gh issue comment 95 --repo mlhamel/factory --body 📝 Recorded: Q1 → 2️⃣ keychain — safer; Q2 → 1️⃣ docker — fast") {
+		t.Fatalf("gh log missing the 📝 receipt:\n%s", ghLog)
+	}
+	if !containsWholeLine(ghLog, "gh issue comment 95 --repo mlhamel/factory --body Queue drainer: operator resumed this issue — relabeled needs-human → agent-ready; folded the answered clarification Q&A into the body (acknowledged with 📝).") {
+		t.Fatalf("gh log missing the ack-aware audit comment:\n%s", ghLog)
+	}
+
+	payload, err := ghFatal(env, "issue", "view", "95", "--repo", "mlhamel/factory", "--json", "body,title",
+		"--jq", "\"\\(.body // \"\")\\n\\(.title // \"\")\"")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"## Clarifications (folded from the comment thread)",
+		"**Asked (round 1):**",
+		"> Q1: 2️⃣, Q2: 1️⃣",
+		"**Chosen (parsed):**",
+		"- Q1 → keychain — safer",
+		"- Q2 → docker — fast",
+	} {
+		if !strings.Contains(payload, want) {
+			t.Fatalf("the retry session would miss %q:\n%s", want, payload)
+		}
+	}
+}
+
+func TestResumeParsesBareDigitReply(t *testing.T) {
+	bin := stubPath(t)
+	tokenPath := stubToken(t, bin)
+	data := stubGhData(t)
+	stubGh(t, bin)
+	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
+	writeStubData(t, data, "state-95", resumeState("open", `{"name":"needs-human"}`))
+	writeStubData(t, data, "comments-95", clarCommentsFixture(fmt.Sprintf(
+		`{"author":{"login":"mlhamel-factory-agent[bot]"},"body":%q,"createdAt":"2026-12-07T22:05:00Z"},
+{"author":{"login":"mlhamel"},"body":"2","createdAt":"2026-12-07T23:00:00Z"}`, clarKeycapOneQuestion)))
+
+	env := &Env{Repo: "mlhamel/factory", LogDir: t.TempDir(), TokenBin: tokenPath, Labels: defaultLabels}
+	out, err := Resume(env, []string{"95"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"queue: issue #95: appended the folded clarification Q&A to the end of the body",
+		"queue: issue #95: 📝 recorded-answers ack posted",
+	} {
+		if !containsWholeLine(out, want) {
+			t.Fatalf("output missing %q:\n%s", want, out)
+		}
+	}
+
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsFragment(ghLog, "gh issue comment 95 --repo mlhamel/factory --body 📝 Recorded: Q1 → 2️⃣ podman — rootless") {
+		t.Fatalf("gh log missing the single-pick 📝 receipt:\n%s", ghLog)
+	}
+}
+
+func TestResumeParsesKeycapProseReply(t *testing.T) {
+	bin := stubPath(t)
+	tokenPath := stubToken(t, bin)
+	data := stubGhData(t)
+	stubGh(t, bin)
+	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
+	writeStubData(t, data, "state-95", resumeState("open", `{"name":"needs-human"}`))
+	writeStubData(t, data, "comments-95", clarCommentsFixture(fmt.Sprintf(
+		`{"author":{"login":"mlhamel-factory-agent[bot]"},"body":%q,"createdAt":"2026-12-07T22:05:00Z"},
+{"author":{"login":"mlhamel"},"body":"1️⃣ — go with docker first","createdAt":"2026-12-07T23:00:00Z"}`, clarKeycapOneQuestion)))
+
+	env := &Env{Repo: "mlhamel/factory", LogDir: t.TempDir(), TokenBin: tokenPath, Labels: defaultLabels}
+	out, err := Resume(env, []string{"95"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsWholeLine(out, "queue: issue #95: 📝 recorded-answers ack posted") {
+		t.Fatalf("keycap + prose must parse as a pick:\n%s", out)
+	}
+
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsFragment(ghLog, "gh issue comment 95 --repo mlhamel/factory --body 📝 Recorded: Q1 → 1️⃣ docker — fast") {
+		t.Fatalf("gh log missing the keycap+prose 📝 receipt:\n%s", ghLog)
+	}
+}
+
+func TestResumeFoldsNumberPlusProseAsFreeText(t *testing.T) {
+	bin := stubPath(t)
+	tokenPath := stubToken(t, bin)
+	data := stubGhData(t)
+	stubBin(t, bin, "gh",
+		`if [ "$1" = "issue" ] && [ "$2" = "edit" ]; then
+  prev=""
+  for a in "$@"; do
+    if [ "$prev" = "--body-file" ]; then jq -Rs '{body: ., title: "Drain the queue"}' "$a" > "${GH_STUB_DATA:?}/body-95"; fi
+    prev="$a"
+  done
+fi
+`+ghStubBody)
+	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
+	writeStubData(t, data, "state-95", resumeState("open", `{"name":"needs-human"}`))
+	writeStubData(t, data, "comments-95", clarCommentsFixture(fmt.Sprintf(
+		`{"author":{"login":"mlhamel-factory-agent[bot]"},"body":%q,"createdAt":"2026-12-07T22:05:00Z"},
+{"author":{"login":"mlhamel"},"body":"2 use the token","createdAt":"2026-12-07T23:00:00Z"}`, clarKeycapOneQuestion)))
+
+	env := &Env{Repo: "mlhamel/factory", LogDir: t.TempDir(), TokenBin: tokenPath, Labels: defaultLabels}
+	out, err := Resume(env, []string{"95"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"queue: issue #95: relabeled needs-human → agent-ready",
+		"queue: issue #95: appended the folded clarification Q&A to the end of the body",
+	} {
+		if !containsWholeLine(out, want) {
+			t.Fatalf("output missing %q:\n%s", want, out)
+		}
+	}
+	for _, banned := range []string{
+		"📝 recorded-answers ack posted",
+		"posted the ask-again comment",
+	} {
+		if strings.Contains(out, banned) {
+			t.Fatalf("a digit plus prose is free text, not a numbered answer — must not %q:\n%s", banned, out)
+		}
+	}
+
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, banned := range []string{
+		"--body 📝 Recorded:",
+		"⚠️ could not read a numbered answer",
+		"acknowledged with 📝",
+	} {
+		if strings.Contains(ghLog, banned) {
+			t.Fatalf("a digit plus prose is free text — gh log must not contain %q:\n%s", banned, ghLog)
+		}
+	}
+
+	payload, err := ghFatal(env, "issue", "view", "95", "--repo", "mlhamel/factory", "--json", "body,title",
+		"--jq", "\"\\(.body // \"\")\\n\\(.title // \"\")\"")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"## Clarifications (folded from the comment thread)",
+		"**Asked (round 1):**",
+		"**Reply:**",
+		"> 2 use the token",
+	} {
+		if !strings.Contains(payload, want) {
+			t.Fatalf("the retry session would miss the verbatim free-text fold %q:\n%s", want, payload)
+		}
+	}
+	if strings.Contains(payload, "**Chosen (parsed):**") {
+		t.Fatalf("free text is never restated as a parsed pick:\n%s", payload)
+	}
+}
+
+func TestResumeUnreadableNumberedAnswerAsksAgain(t *testing.T) {
+	bin := stubPath(t)
+	tokenPath := stubToken(t, bin)
+	data := stubGhData(t)
+	stubGh(t, bin)
+	logDir := t.TempDir()
+	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
+	writeStubData(t, data, "state-95", resumeState("open", `{"name":"needs-human"}`))
+	writeStubData(t, data, "comments-95", clarCommentsFixture(fmt.Sprintf(
+		`{"author":{"login":"mlhamel-factory-agent[bot]"},"body":%q,"createdAt":"2026-12-07T22:05:00Z"},
+{"author":{"login":"mlhamel"},"body":"5","createdAt":"2026-12-07T23:00:00Z"}`, clarKeycapOneQuestion)))
+
+	env := &Env{Repo: "mlhamel/factory", LogDir: logDir, TokenBin: tokenPath, Labels: defaultLabels}
+	out, err := Resume(env, []string{"95"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"queue: issue #95: posted the ask-again comment",
+		"queue: issue #95: unreadable numbered answer — nothing folded or relabeled; the issue stays needs-human",
+	} {
+		if !containsWholeLine(out, want) {
+			t.Fatalf("output missing %q:\n%s", want, out)
+		}
+	}
+	for _, banned := range []string{
+		"queue: issue #95: relabeled needs-human → agent-ready",
+		"queue: issue #95: audit comment posted",
+		"appended the folded clarification",
+	} {
+		if strings.Contains(out, banned) {
+			t.Fatalf("an unreadable answer must stop the resume before %q:\n%s", banned, out)
+		}
+	}
+
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsFragment(ghLog, "gh issue comment 95 --repo mlhamel/factory --body Queue drainer: ⚠️ could not read a numbered answer in the reply above:") {
+		t.Fatalf("gh log missing the ask-again opening:\n%s", ghLog)
+	}
+	if !containsFragment(ghLog, "- round 1 reply \"5\": option 5️⃣ is not listed for Q1") {
+		t.Fatalf("gh log missing the problem line:\n%s", ghLog)
+	}
+	if !containsFragment(ghLog, "Nothing was folded or relabeled; the issue stays `needs-human`.") {
+		t.Fatalf("gh log missing the ask-again footer:\n%s", ghLog)
+	}
+	if strings.Contains(ghLog, "--body-file") {
+		t.Fatalf("no fold may be appended for an unreadable answer:\n%s", ghLog)
+	}
+	if strings.Contains(ghLog, "--body Queue drainer: operator resumed") {
+		t.Fatalf("no audit comment may be posted for an unreadable answer:\n%s", ghLog)
+	}
+}
+
+func TestResumeDoesNotRepeatTheAskAgainComment(t *testing.T) {
+	bin := stubPath(t)
+	tokenPath := stubToken(t, bin)
+	data := stubGhData(t)
+	stubGh(t, bin)
+	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
+	writeStubData(t, data, "state-95", resumeState("open", `{"name":"needs-human"}`))
+	writeStubData(t, data, "comments-95", clarCommentsFixture(fmt.Sprintf(
+		`{"author":{"login":"mlhamel-factory-agent[bot]"},"body":%q,"createdAt":"2026-12-07T22:05:00Z"},
+{"author":{"login":"mlhamel"},"body":"5","createdAt":"2026-12-07T23:00:00Z"},
+{"author":{"login":"mlhamel-factory-agent[bot]"},"body":%q,"createdAt":"2026-12-07T23:05:00Z"}`, clarKeycapOneQuestion, clarAskFive)))
+
+	env := &Env{Repo: "mlhamel/factory", LogDir: t.TempDir(), TokenBin: tokenPath, Labels: defaultLabels}
+	out, err := Resume(env, []string{"95"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"queue: issue #95: the ask-again comment is already in the thread — not repeated",
+		"queue: issue #95: unreadable numbered answer — nothing folded or relabeled; the issue stays needs-human",
+	} {
+		if !containsWholeLine(out, want) {
+			t.Fatalf("output missing %q:\n%s", want, out)
+		}
+	}
+
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(ghLog, "--body Queue drainer: ⚠️"); n != 0 {
+		t.Fatalf("the identical ask-again comment is already in the thread — no re-post, found %d:\n%s", n, ghLog)
+	}
+	if strings.Contains(ghLog, "--body-file") {
+		t.Fatalf("no fold may be appended while the thread is asked again:\n%s", ghLog)
+	}
+}
+
+func TestResumeIgnoresARepeatedReceipt(t *testing.T) {
+	bin := stubPath(t)
+	tokenPath := stubToken(t, bin)
+	data := stubGhData(t)
+	stubGh(t, bin)
+	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
+	writeStubData(t, data, "state-95", resumeState("open", `{"name":"needs-human"}`))
+	writeStubData(t, data, "comments-95", clarCommentsFixture(fmt.Sprintf(
+		`{"author":{"login":"mlhamel-factory-agent[bot]"},"body":%q,"createdAt":"2026-12-07T22:05:00Z"},
+{"author":{"login":"mlhamel"},"body":%q,"createdAt":"2026-12-07T23:00:00Z"}`, clarKeycapTwoQuestions, clarAckTwoQuestions)))
+
+	env := &Env{Repo: "mlhamel/factory", LogDir: t.TempDir(), TokenBin: tokenPath, Labels: defaultLabels}
+	out, err := Resume(env, []string{"95"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"queue: issue #95: relabeled needs-human → agent-ready",
+		"queue: issue #95: no message given — the body stays as is",
+	} {
+		if !containsWholeLine(out, want) {
+			t.Fatalf("output missing %q:\n%s", want, out)
+		}
+	}
+
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(ghLog, "--body 📝 Recorded:"); n != 0 {
+		t.Fatalf("a pasted 📝 receipt is a receipt, not an answer — nothing to acknowledge, found %d receipt posts:\n%s", n, ghLog)
+	}
+	if strings.Contains(ghLog, "--body-file") {
+		t.Fatalf("a receipt is not an answer — the body must stay as is:\n%s", ghLog)
+	}
+	if strings.Contains(out, "acknowledged with") {
+		t.Fatalf("nothing was parsed — the audit must not claim an ack:\n%s", out)
+	}
+}
+
+func TestResumeDoesNotRepostTheAck(t *testing.T) {
+	bin := stubPath(t)
+	tokenPath := stubToken(t, bin)
+	data := stubGhData(t)
+	stubGh(t, bin)
+	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
+	writeStubData(t, data, "state-95", resumeState("open", `{"name":"needs-human"}`))
+	writeStubData(t, data, "comments-95", clarCommentsFixture(fmt.Sprintf(
+		`{"author":{"login":"mlhamel-factory-agent[bot]"},"body":%q,"createdAt":"2026-12-07T22:05:00Z"},
+{"author":{"login":"mlhamel-factory-agent[bot]"},"body":%q,"createdAt":"2026-12-07T22:10:00Z"},
+{"author":{"login":"mlhamel"},"body":%q,"createdAt":"2026-12-07T23:00:00Z"}`, clarKeycapTwoQuestions, clarAckTwoQuestions, clarReplyTwoQuestions)))
+
+	env := &Env{Repo: "mlhamel/factory", LogDir: t.TempDir(), TokenBin: tokenPath, Labels: defaultLabels}
+	out, err := Resume(env, []string{"95"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsWholeLine(out, "queue: issue #95: appended the folded clarification Q&A to the end of the body") {
+		t.Fatalf("the answers still fold:\n%s", out)
+	}
+	if strings.Contains(out, "📝 recorded-answers ack posted") {
+		t.Fatalf("the identical receipt is already in the thread:\n%s", out)
+	}
+
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(ghLog, "--body 📝 Recorded:"); n != 0 {
+		t.Fatalf("the receipt must be posted once, ever — found %d posts:\n%s", n, ghLog)
+	}
+	if !containsWholeLine(ghLog, "gh issue comment 95 --repo mlhamel/factory --body Queue drainer: operator resumed this issue — relabeled needs-human → agent-ready; folded the answered clarification Q&A into the body.") {
+		t.Fatalf("the ack-aware audit clause must name only receipts this resume posted:\n%s", ghLog)
+	}
+}
+
+func TestResumeDryRunPreviewsTheAskAgain(t *testing.T) {
+	bin := stubPath(t)
+	tokenPath := stubToken(t, bin)
+	data := stubGhData(t)
+	stubGh(t, bin)
+	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
+	writeStubData(t, data, "state-95", resumeState("open", `{"name":"needs-human"}`))
+	writeStubData(t, data, "comments-95", clarCommentsFixture(fmt.Sprintf(
+		`{"author":{"login":"mlhamel-factory-agent[bot]"},"body":%q,"createdAt":"2026-12-07T22:05:00Z"},
+{"author":{"login":"mlhamel"},"body":"5","createdAt":"2026-12-07T23:00:00Z"}`, clarKeycapOneQuestion)))
+
+	env := &Env{Repo: "mlhamel/factory", LogDir: t.TempDir(), TokenBin: tokenPath, Labels: defaultLabels}
+	out, err := Resume(env, []string{"95", "operator, rerun the e2e", "--dry-run"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"queue: issue #95: unreadable numbered answer — no relabel, no fold, no operator note; would post:",
+		"+- round 1 reply \"5\": option 5️⃣ is not listed for Q1",
+		"+Reply again with a listed option number — `Q1: 1️⃣` — or write a plain-text answer.",
+		"queue: issue #95: the issue would stay needs-human",
+		"queue: dry-run — nothing done",
+	} {
+		if !containsWholeLine(out, want) {
+			t.Fatalf("dry-run output missing %q:\n%s", want, out)
+		}
+	}
+
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(ghLog, "--body") {
+		t.Fatalf("dry-run must not post anything:\n%s", ghLog)
+	}
+}
