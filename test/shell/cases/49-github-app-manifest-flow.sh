@@ -127,6 +127,7 @@ case_demo_app_manifest_flow() {
   DEMO_API_CASE_PID=$!
   # Chain onto new_case's EXIT trap; capture the entering status before
   # the kill so the keep-or-discard decision runs on the case's own rc.
+  # shellcheck disable=SC2154  # st is assigned inside the trap string
   trap 'st=$?; kill "${DEMO_API_CASE_PID}" 2>/dev/null; case_sandbox_cleanup "${st}"' EXIT
 
   # Boot poll: the port file is the server's own "I am listening" mark.
@@ -140,7 +141,8 @@ case_demo_app_manifest_flow() {
     CASE_FAILED=1
     finish_case
   fi
-  local url="http://127.0.0.1:$(cat "${CASE_HOME}/demo-api.port")"
+  local url
+  url="http://127.0.0.1:$(cat "${CASE_HOME}/demo-api.port")"
 
   export GITHUB_API="${url}" DEMO_API_URL="${url}" \
     GITHUB_APP_ID=771 GITHUB_APP_KEY_FILE="${CASE_HOME}/demo-app-key.pem"
