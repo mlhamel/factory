@@ -96,8 +96,8 @@ func TestEstimateAgeCreditRamp(t *testing.T) {
 	// holds while the step is young; credit climbs to a full count
 	// once the step outlives a whole comparable session.
 	cases := []struct {
-		age    time.Duration
-		credit float64
+		age     time.Duration
+		credit  float64
 		percent int
 	}{
 		{0, 0.5, 35},
@@ -293,14 +293,14 @@ func TestEstimateComparableHistoryShapesInterval(t *testing.T) {
 func TestEstimateComparablePoolFilterAndSameIssueCap(t *testing.T) {
 	now := time.Now()
 	rows := []costRecord{
-		costRow("acme/widget", "985", 100),          // own issue: counts once
-		costRow("acme/widget", "985", 200),          // own issue again: capped
-		costRow("acme/widget", "985", 5000),         // own issue never in pool: median stays 200
-		costRow("acme/widget", "900", 300),          // comparable
-		costRow("acme/other", "901", 400),           // wrong repo
-		costRow("acme/widget", "902", 400),          // kind "review"
-		costRow("acme/widget", "903", 400),          // outcome "needs-human"
-		costRow("acme/widget", "904", 0),            // no duration
+		costRow("acme/widget", "985", 100),  // own issue: counts once
+		costRow("acme/widget", "985", 200),  // own issue again: capped
+		costRow("acme/widget", "985", 5000), // own issue never in pool: median stays 200
+		costRow("acme/widget", "900", 300),  // comparable
+		costRow("acme/other", "901", 400),   // wrong repo
+		costRow("acme/widget", "902", 400),  // kind "review"
+		costRow("acme/widget", "903", 400),  // outcome "needs-human"
+		costRow("acme/widget", "904", 0),    // no duration
 	}
 	rows[5].Kind = "review"
 	rows[6].Outcome = "needs-human"

@@ -389,7 +389,7 @@ func estimateHistoryModel(in estimateModelInputs) (stepEstimate, bool) {
 	if elapsed < 0 {
 		elapsed = 0
 	}
-	raw := clamp01(float64(elapsed) / (medianS * float64(time.Second))) * estimateHistoryOnlyCapPct
+	raw := clamp01(float64(elapsed)/(medianS*float64(time.Second))) * estimateHistoryOnlyCapPct
 	percent := int(math.Round(raw))
 	low, high := percent-25, percent+25
 	if low < 0 {
