@@ -65,6 +65,19 @@ RUN curl -sSf https://sh.rustup.rs \
 
 RUN chown -R agent:agent /home/agent
 
+# Sessions run --read-only with an arbitrary numeric --user (#1001), so the
+# build-time CARGO_HOME above — /usr/local/cargo, where the rustup shims
+# landed (symlinked into /usr/local/bin) — is unwritable at runtime and
+# every cargo invocation dies reaching for the registry cache. The runtime
+# CARGO_HOME therefore moves to /home/agent/.cargo: /home/agent is a
+# per-session tmpfs (mode=1777) in docker/session-run.sh, HOME=/home/agent
+# comes from the base image, and $HOME/.cargo is exactly what a
+# default-CARGO_HOME assumption resolves to — registry/config/cache writes
+# succeed and default-assuming tools work. RUSTUP_HOME stays read-only by
+# design: the pinned toolchain under /usr/local/rustup is never updated
+# inside a session.
+ENV CARGO_HOME=/home/agent/.cargo
+
 # DL3066: the runner launches with --user <host-uid>:<gid>; resolvability
 # of that numeric id is what matters, the named agent account only anchors
 # the interactive-shell identity.
