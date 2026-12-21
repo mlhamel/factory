@@ -26,7 +26,7 @@ case_docker_session_run_fence_dryrun_args() {
     "queue-docker: fence factory-fence-612-" \
     "the fence bootstrap is echoed"
   check_contains "${CASE_HOME}/dry.err" \
-    "allow=api.github.com,github.com,proxy.golang.org,sum.golang.org,crates.io,index.crates.io,static.crates.io,registry.npmjs.org,models.opencode.ai" \
+    "allow=api.github.com,github.com,proxy.golang.org,sum.golang.org,crates.io,index.crates.io,static.crates.io,static.rust-lang.org,registry.npmjs.org,models.opencode.ai" \
     "the fence echo renders the full EGRESS_ALLOW_HOSTS list"
   check_contains "${CASE_HOME}/dry.out" \
     "--network factory-fence-612-" \
