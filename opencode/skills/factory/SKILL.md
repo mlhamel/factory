@@ -106,7 +106,8 @@ install it with `factory install`, observe it with
 `docs/queue-drainer.md`); hand a human-blocked
 issue back to the queue with `factory resume N [MESSAGE…]` —
 relabels `needs-human` → `agent-ready`, folds answered clarification
-rounds into the body (parsed picks restated, `📝` receipts posted), and,
+rounds into the body (parsed picks restated, one 👍 reaction per
+answer comment, `📝` receipts posted), and,
 with a message, appends it as a retry note to the end of the issue
 body (`docs/queue-drainer.md`, "Resume a blocked issue"). The App has
 `issues: read` + `issues: write`, so an agent session can read, claim,

@@ -1466,6 +1466,16 @@ free-text reply and folded verbatim. Valid numbered answers each
 earn a `📝` receipt comment on the round (`Recorded: Q1 → 2️⃣ <label>…`) —
 an acknowledgement, not an answer, posted exactly once per reply; a
 drainer-authored `📝` comment itself is never parsed as an answer.
+Each accepted answer comment is also marked with ONE 👍 reaction
+(content `+1`), posted before the receipt — the fastest "the machine
+saw this" signal in the thread, and one reaction per comment however
+many questions it answers (#984). The 👍 is idempotent: a
+list-reactions pre-check skips the write when the drainer's reaction
+is already on the comment, so passes replayed after a crash cannot
+stack duplicates; a free-text reply in an accepted round and every
+rejected answer — the ask-again path — earn no reaction; and a
+failing reaction API is a logged WARNING that changes nothing else:
+the fold, the receipt and the relabel all still land.
 A round whose numbered answer cannot be read — out-of-range,
 an option for a different question, or an untagged reply in a
 multi-question round — folds nothing and relabels nothing: ONE

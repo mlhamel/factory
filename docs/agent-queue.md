@@ -136,7 +136,13 @@ append-only via `--body-file` (same body-edit byte discipline as the
 checkbox edits — never `--body "$(cat …)"`), ONE audit comment notes
 it, and the relabel to `agent-ready` follows. Valid numbered answers
 also earn a `📝` receipt on the answered round — an acknowledgement,
-not an answer, posted exactly once. A round whose numbered answer
+not an answer, posted exactly once; before each receipt the answer
+comment itself picks up ONE 👍 reaction, under the same exactly-once
+discipline — a list-reactions pre-check skips the write when the
+drainer's 👍 is already there, free-text replies and rejected rounds
+earn none, and a failing reaction API is a logged warning that
+leaves the fold, the receipt and the relabel untouched (#984). A
+round whose numbered answer
 cannot be read (out of range, a bare number left untagged in a
 multi-question round, or conflicting replies) folds nothing: ONE
 `⚠️ could not read a numbered answer` ask-again comment and the
@@ -384,8 +390,9 @@ compact or prose), and a resume session carries the question and the
 answer thread in its prompt — the agent reads the issue comments — and
 continues on the same WIP branch. When the drainer reads the answers,
 it folds them into the body (a `## Clarifications` section with a
-`**Chosen (parsed):**` line per numbered pick) and posts a `📝`
-receipt: the receipt is an acknowledgement, not an answer.
+`**Chosen (parsed):**` line per numbered pick), marks each accepted
+answer comment with a 👍 reaction, and posts a `📝` receipt: the
+reaction and the receipt are acknowledgements, not an answer.
 
 ## Discoveries
 
