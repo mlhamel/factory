@@ -247,6 +247,13 @@ if [ "$1" = "pr" ]; then
       exit 0
       ;;
     mergeStateStatus*)
+      if [ "${GH_STUB_MERGE_STATE_RC:-0}" != "0" ]; then
+        # A failing read (#1017): the merge-state view dies loudly —
+        # stderr matches the rate-limit dialect the live gh API
+        # reports — instead of serving a quiet empty body.
+        printf 'gh: API rate limit exceeded for installation\n' >&2
+        exit "$GH_STUB_MERGE_STATE_RC"
+      fi
       head="${GH_STUB_PR_SHA:-}"
       state="${GH_STUB_MERGE_STATE:-}"
       # The seq index file below is per-data-dir shared state: package
@@ -626,6 +633,13 @@ if [ "$1" = "api" ]; then
       exit 0
       ;;
     *commits/*/check-runs)
+      if [ "${GH_STUB_CHECK_RUNS_RC:-0}" != "0" ]; then
+        # A failing read (#1017): the check-runs list dies loudly —
+        # stderr matches the rate-limit dialect the live gh API
+        # reports — instead of serving a quiet empty body.
+        printf 'gh: API rate limit exceeded for installation\n' >&2
+        exit "$GH_STUB_CHECK_RUNS_RC"
+      fi
       printf '%s\n' "${GH_STUB_CHECK_RUNS:-}"
       exit 0
       ;;

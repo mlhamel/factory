@@ -27,6 +27,7 @@ var configKnobs = []struct {
 	{"provider"},
 	{"signals"},
 	{"conflict_max_attempts"},
+	{"ci_max_attempts"},
 	{"stall_seconds"},
 	{"stall_max_attempts"},
 	{"timeout_seconds"},
@@ -126,7 +127,7 @@ func parseRepoConfigLine(path string, lineno int, line string, cfg *repoConfig) 
 		return where(fmt.Sprintf("key %q has no value", key))
 	}
 	switch key {
-	case "max_parallel", "conflict_max_attempts", "stall_seconds", "stall_max_attempts", "timeout_seconds":
+	case "max_parallel", "conflict_max_attempts", "ci_max_attempts", "stall_seconds", "stall_max_attempts", "timeout_seconds":
 		n, err := strconv.Atoi(raw)
 		if err != nil {
 			return where(fmt.Sprintf("%s takes an integer, got %q", key, raw))
@@ -340,6 +341,7 @@ func applyRepoConfig(e *Env, cfg *repoConfig) map[string]string {
 		"provider":              e.Provider,
 		"signals":               e.Signals,
 		"conflict_max_attempts": e.ConflictMaxAttempts,
+		"ci_max_attempts":       e.CIMaxAttempts,
 		"stall_seconds":         e.StallSeconds,
 		"stall_max_attempts":    e.StallMaxAttempts,
 		"timeout_seconds":       e.TimeoutSeconds,
@@ -366,6 +368,8 @@ func applyRepoConfig(e *Env, cfg *repoConfig) map[string]string {
 				e.Signals = val
 			case "conflict_max_attempts":
 				e.ConflictMaxAttempts = val
+			case "ci_max_attempts":
+				e.CIMaxAttempts = val
 			case "stall_seconds":
 				e.StallSeconds = val
 			case "stall_max_attempts":
@@ -416,6 +420,12 @@ const repoConfigScaffold = `# factory.toml — per-repo queue drainer config (v1
 
 # Conflict sessions one head sha may get before pinning needs-human (>= 1).
 # conflict_max_attempts = 3
+
+# CI-fix sessions one head sha may get before pinning needs-human (>= 1):
+# the first launch plus the retries — a session that dies without
+# pushing or commenting earns one retry; a settled-but-still-red head
+# relaunches until the count reaches this number.
+# ci_max_attempts = 2
 
 # Stall window in seconds: a session log showing no meaningful activity
 # this long is killed as provider-hung and the issue is requeued (>= 1).
@@ -627,6 +637,8 @@ func configValue(e *Env, key string) string {
 		return strings.TrimSpace(e.Signals)
 	case "conflict_max_attempts":
 		return strconv.Itoa(e.conflictMaxAttempts())
+	case "ci_max_attempts":
+		return strconv.Itoa(e.ciMaxAttempts())
 	case "stall_seconds":
 		return strconv.Itoa(e.stallSeconds())
 	case "stall_max_attempts":

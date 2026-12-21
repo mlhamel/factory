@@ -138,8 +138,8 @@ func unknownSightings(val string) int {
 // pass refuses to judge any key dead from it.
 const gcHeadsLimit = 1000
 
-// gcConflictsClaims retires dead "<pr>#:<sha>" claims from the
-// conflicts ledger on every drain pass: reviewAdvance only appends,
+// gcClaims retires dead "<pr>#:<sha>" claims from one signal's ledger
+// on every drain pass: reviewAdvance only appends,
 // so merged PRs and moved heads would render in `queue status`
 // forever — the phantom `conflicts —` lines this pass retires. A key
 // survives exactly when its PR is still open AND its live headRefOid
@@ -153,8 +153,7 @@ const gcHeadsLimit = 1000
 // leaving the file byte-identical and nothing reported. A drop
 // rewrites the file atomically (the reviewAdvance tmp+rename shape),
 // kept keys sorted, values verbatim, "__sentinel__": null last.
-func gcConflictsClaims(e *Env, repo string) string {
-	path := e.ConflictsStateFile
+func gcClaims(e *Env, repo, path, gcNoun string) string {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return ""
@@ -239,7 +238,19 @@ func gcConflictsClaims(e *Env, repo string) string {
 		os.Remove(tmp.Name())
 		return ""
 	}
-	return fmt.Sprintf("queue: conflicts gc: dropped %d stale claim key(s) — PRs merged or heads moved on\n", dropped)
+	return fmt.Sprintf("queue: %s: dropped %d stale claim key(s) — PRs merged or heads moved on\n", gcNoun, dropped)
+}
+
+// gcConflictsClaims retires the conflicts ledger's dead claims.
+func gcConflictsClaims(e *Env, repo string) string {
+	return gcClaims(e, repo, e.ConflictsStateFile, "conflicts gc")
+}
+
+// gcCIFixClaims retires the CI-fix ledger's dead claims (ci-state.json,
+// #709) — the same reviewAdvance-append shape, the same retirement, so
+// settled or exhausted CI claims never outlive the head they record.
+func gcCIFixClaims(e *Env, repo string) string {
+	return gcClaims(e, repo, e.CIStateFile, "CI-fix gc")
 }
 
 // Fresh caps for the per-PR review-inputs fetch (#502), superseding the
@@ -735,6 +746,19 @@ func runReviewTask(e *Env, repo string, t *reviewTask, secs int, say func(string
 				say(fmt.Sprintf("queue: conflict: WARNING could not pin the exhausted watermark for PR #%s — the drain continues\n", t.n))
 			}
 		}
+		if t.kind == "ci" && t.attempts > 0 {
+			// Same rule for a relaunched CI-fix attempt (#1017):
+			// failed hard terminal — pin the head exhausted on the
+			// ci watermark, counting this failed attempt. A failed
+			// first attempt stays at the bare sha on purpose: the
+			// dead-session probe grants it the one retry, so a
+			// session dying before it could push or comment never
+			// consumes the whole budget.
+			if err := reviewAdvance(e.CIStateFile, t.n+"#:"+t.sha,
+				fmt.Sprintf("%s@%d!", t.sha, t.attempts+1)); err != nil {
+				say(fmt.Sprintf("queue: CI-fix: WARNING could not pin the exhausted watermark for PR #%s — the drain continues\n", t.n))
+			}
+		}
 		reason := fmt.Sprintf("the %s session exited %d — see %s", label, rc, t.logFile)
 		if rc == 124 {
 			reason = fmt.Sprintf("the %s session timed out after %ds — see %s", label, secs, t.logFile)
@@ -752,8 +776,15 @@ func runReviewTask(e *Env, repo string, t *reviewTask, secs int, say func(string
 			}
 			say(reviewBlocked(e, repo, t.closing, label, reason))
 		}
-	} else if t.closing != "" {
-		say(settleSignalTask(e, repo, t))
+	} else {
+		// The settle rides the closing issue for the usage report,
+		// the labels and the needs-human escalation — but the ci
+		// attempt-advance must never depend on the closing issue:
+		// an advance skipped here leaves the head at a stale
+		// watermark that every later tick relaunches (#1017).
+		if t.kind == "ci" || t.closing != "" {
+			say(settleSignalTask(e, repo, t))
+		}
 	}
 	return nil
 }
@@ -855,8 +886,13 @@ func announceLaunch(e *Env, repo string, t *reviewTask) string {
 // head is pinned exhausted — one needs-human comment, the working
 // label swaps to needs-human and no later tick launches this sha
 // again; otherwise the relaunchable count is recorded and the working
-// label is restored to the done label. Review and CI-fix sessions just
-// restore the working label to the done label when their rework
+// label is restored to the done label. The ci settle (#1017) rides the
+// same cycle on the ci watermark (QUEUE_CI_MAX_ATTEMPTS, the pin at
+// the settling max carrying its own needs-human comment): the attempt
+// advance runs even when the closing issue went missing, since a
+// skipped advance would leave the head at a stale watermark — and the
+// usage report and the labels stay closing-issue work. Review sessions
+// just restore the working label to the done label when their rework
 // concludes (#709 brings the ci kind into the same cycle: the issue
 // goes back to done the moment the session ends, and a still-failing
 // head relaunches on its next sha — the label tracks the session, not
@@ -864,7 +900,42 @@ func announceLaunch(e *Env, repo string, t *reviewTask) string {
 // blocks the other or the drain.
 func settleSignalTask(e *Env, repo string, t *reviewTask) string {
 	var b strings.Builder
-	b.WriteString(postSettledUsage(e, repo, t))
+	if t.closing != "" {
+		b.WriteString(postSettledUsage(e, repo, t))
+	}
+	if t.kind == "ci" {
+		// The ci rework cycle (#709, #1017): like conflicts, a
+		// settled attempt advances the count — done = attempts+1 —
+		// and reaching QUEUE_CI_MAX_ATTEMPTS pins the head
+		// exhausted with one needs-human comment. The advance runs
+		// before the closing gate: a session whose closing issue
+		// went missing must still leave the watermark truthful, or
+		// the head relaunches forever.
+		done := t.attempts + 1
+		max := e.ciMaxAttempts()
+		if done >= max {
+			if err := reviewAdvance(e.CIStateFile, t.n+"#:"+t.sha,
+				fmt.Sprintf("%s@%d!", t.sha, done)); err != nil {
+				b.WriteString(fmt.Sprintf("queue: CI-fix: WARNING could not pin the exhausted watermark for PR #%s — the drain continues\n", t.n))
+			}
+			if t.closing != "" {
+				body := fmt.Sprintf("Queue drainer: CI-fix session for commit %s finished without settling the failing checks — %d attempts exhausted (QUEUE_CI_MAX_ATTEMPTS=%d); a human needs to look at the checks.", t.sha, done, max)
+				if _, err := GhApp(e, "issue", "comment", t.closing, "--repo", repo, "--body", body); err != nil {
+					b.WriteString(fmt.Sprintf("queue: CI-fix: WARNING could not comment on issue #%s — the drain continues\n", t.closing))
+				}
+				b.WriteString(relabelLaunchIssue(e, repo, t.kind, t.closing, e.Labels.NeedsHuman, e.Labels.Working))
+			}
+			return b.String()
+		}
+		if err := reviewAdvance(e.CIStateFile, t.n+"#:"+t.sha,
+			fmt.Sprintf("%s@%d", t.sha, done)); err != nil {
+			b.WriteString(fmt.Sprintf("queue: CI-fix: WARNING could not record the attempt watermark for PR #%s — the drain continues\n", t.n))
+		}
+		if t.closing == "" {
+			return b.String()
+		}
+		return b.String() + relabelLaunchIssue(e, repo, t.kind, t.closing, e.Labels.Done, e.Labels.Working)
+	}
 	if t.closing == "" {
 		return b.String()
 	}
@@ -888,7 +959,7 @@ func settleSignalTask(e *Env, repo string, t *reviewTask) string {
 		}
 		return b.String() + relabelLaunchIssue(e, repo, t.kind, t.closing, e.Labels.Done, e.Labels.Working)
 	}
-	if t.kind == "review" || t.kind == "ci" {
+	if t.kind == "review" {
 		b.WriteString(relabelLaunchIssue(e, repo, t.kind, t.closing, e.Labels.Done, e.Labels.Working))
 	}
 	return b.String()
