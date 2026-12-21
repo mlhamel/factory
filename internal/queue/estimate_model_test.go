@@ -371,13 +371,14 @@ func TestEstimateMilestoneLadderConflictAndCI(t *testing.T) {
 	}
 	noSignal(t, agree, "conflict")
 
-	// Conflict (tracker 35, PROpened+CI 95): widen 8, trim 0.2,
-	// midpoint never shifts.
+	// Conflict (tracker 35, PROpened+CI 95): widen 8 (half 18) and
+	// the midpoint never shifts; confidence loses the conflict's
+	// 0.2 on top of the no-history 0.03: 0.62 -> medium.
 	conflict, _ := estimateFromState(func() estimateModelInputs {
 		in := base(estimateMilestones{PROpened: true, CIState: "passed"})
 		return in
 	}())
-	if conflict.Percent != 35 || conflict.Low != 17 || conflict.High != 53 || conflict.Confidence != "high" {
+	if conflict.Percent != 35 || conflict.Low != 17 || conflict.High != 53 || conflict.Confidence != "medium" {
 		t.Errorf("milestone conflict: %+v", conflict)
 	}
 	if sig := requireSignal(t, conflict, "conflict"); !closeTo(sig.Value, 60) {
@@ -498,15 +499,15 @@ func TestReadEstimateChurnWidensAndAdvanceResets(t *testing.T) {
 	// high... at churn 2: half 12, conf 0.76.
 	appendTodowriteAt(t, logFile, now, plan(3, 1, "implement", 10))
 	appendTodowriteAt(t, logFile, now, plan(3, 1, "implement", 10))
-	est, at, ok = readEstimate(logFile, now)
+	est, estAt, ok := readEstimate(logFile, now)
 	if !ok || est.Percent != 35 || est.Low != 23 || est.High != 47 || est.Confidence != "high" {
-		t.Errorf("churn 2: ok=%v est=%+v at=%v", ok, est, at)
+		t.Errorf("churn 2: ok=%v est=%+v estAt=%v", ok, est, estAt)
 	}
 	if sig := requireSignal(t, est, "churn"); sig.Value != 2 {
 		t.Errorf("churn signal: %v, want 2", sig.Value)
 	}
-	if !at.Equal(now.Truncate(time.Millisecond)) {
-		t.Errorf("newest plan stamp: %v, want %v", at, now)
+	if !estAt.Equal(now.Truncate(time.Millisecond)) {
+		t.Errorf("newest plan stamp: %v, want %v", estAt, now)
 	}
 
 	// The done count advancing resets churn and the interval.
@@ -533,11 +534,12 @@ func TestReadEstimateDownwardMovementAndClears(t *testing.T) {
 	}
 
 	// The plan is restructured down to 2 done: the rebuild may move
-	// the estimate down - no high-water clamp lives in the reader.
-	// The no-advance fold records churn, widening to 24/46.
+	// the estimate down - no high-water clamp lives in the reader
+	// (2 + half-credit doing of 10 -> 25%). The no-advance fold
+	// records churn 1, widening by a tenth: half 11 -> 14/36.
 	appendTodowriteAt(t, logFile, now, plan(2, 1, "refactor", 10))
 	est, _, ok := readEstimate(logFile, now)
-	if !ok || est.Percent != 35 || est.Low != 24 || est.High != 46 {
+	if !ok || est.Percent != 25 || est.Low != 14 || est.High != 36 {
 		t.Errorf("downward rebuild: ok=%v est=%+v", ok, est)
 	}
 

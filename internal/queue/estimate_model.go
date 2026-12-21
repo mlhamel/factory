@@ -118,7 +118,8 @@ func estimateTrackerModel(in estimateModelInputs) stepEstimate {
 	weight := estimatePhaseWeight(label)
 
 	age := in.Now.Sub(in.StepAt)
-	if age < 0 {
+	if in.StepAt.IsZero() || age < 0 {
+		// An unknown step stamp is neutral, not "since the epoch".
 		age = 0
 	}
 	comps := estimateComparableDurations(in.History, in.Repo, in.Issue)
