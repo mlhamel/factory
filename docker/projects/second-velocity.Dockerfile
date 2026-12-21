@@ -78,6 +78,15 @@ RUN chown -R agent:agent /home/agent
 # inside a session.
 ENV CARGO_HOME=/home/agent/.cargo
 
+# The runtime CARGO_HOME is where `cargo install` lands its binaries —
+# $CARGO_HOME/bin, on the same per-session tmpfs. The build-time ln -sf
+# chain above symlinks only the /usr/local/cargo shims, so a freshly
+# installed tool was invocable only as ~/.cargo/bin/<tool> by explicit
+# path (#1007). The runtime bin dir rides PATH too, behind the runtime
+# CARGO_HOME it derives from: a "cargo install foo && foo" workflow
+# resolves by bare name, as the crate docs assume.
+ENV PATH=/home/agent/.cargo/bin:${PATH}
+
 # DL3066: the runner launches with --user <host-uid>:<gid>; resolvability
 # of that numeric id is what matters, the named agent account only anchors
 # the interactive-shell identity.
