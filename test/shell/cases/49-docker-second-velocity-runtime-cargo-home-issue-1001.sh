@@ -38,6 +38,7 @@ case_second_velocity_runtime_cargo_home() {
   check_contains "${df}" \
     'env RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo sh' \
     "the rustup RUN keeps its build-time /usr/local/cargo CARGO_HOME"
+  # shellcheck disable=SC2016  # the needle matches the literal Dockerfile ln line, ${CARGO_HOME} must not expand here
   check_contains "${df}" 'ln -sf "${CARGO_HOME}/bin/"* /usr/local/bin/' \
     "the rustup shims stay symlinked into /usr/local/bin regardless of the runtime CARGO_HOME"
   finish_case
