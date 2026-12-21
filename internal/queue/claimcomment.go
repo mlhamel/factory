@@ -209,13 +209,7 @@ func touchClaimComment(e *Env, repo, issue, sidecar, logPath string, now time.Ti
 	if !claimProgressChanged(st, est) || !claimEditDue(st, now) {
 		return ""
 	}
-	seg := estimateSegment(est)
-	if est.Step != "" {
-		seg += " · " + est.Step
-	}
-	if !at.IsZero() {
-		seg += " · updated " + estimateAgo(now.Sub(at)) + " ago"
-	}
+	seg := estimateCalibratedTailSegment(est, at, now)
 	body, ok := claimCommentBody(e, repo, st.CommentID)
 	if !ok {
 		return ""

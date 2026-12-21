@@ -411,7 +411,12 @@ func appendSessionLog(t *testing.T, logFile, line string) error {
 	return err
 }
 
-func TestLiveBlendWeightsMonotonicAndHonesty(t *testing.T) {
+// TestLiveBlendWeightsAndHonesty: est (3) · boxes (2) · run/median (1),
+// events ride unblended; an unknown signal never invents its number
+// and the percent follows the visible signals back down — no
+// high-water clamp, the blend is a pure function of the now-visible
+// signals, down included.
+func TestLiveBlendWeightsAndHonesty(t *testing.T) {
 	now := time.Date(2026, 12, 12, 10, 5, 0, 0, time.Local)
 	start := now.Add(-time.Minute)
 	mkLog := func(t *testing.T, fresh bool) string {
@@ -451,23 +456,27 @@ func TestLiveBlendWeightsMonotonicAndHonesty(t *testing.T) {
 		if !b.known || b.percent != 47 {
 			t.Fatalf("weighted blend: %+v raw %q", b, b.raw)
 		}
-		if lv.percent != 47 {
-			t.Errorf("high-water mark: %d", lv.percent)
-		}
 	})
 
-	t.Run("monotonic clamp", func(t *testing.T) {
+	t.Run("percent falls with the signals", func(t *testing.T) {
 		logFile := mkLog(t, true)
-		appendTodowriteAt(t, logFile, now, plan(2, 0, "", 5))
 		lv := &liveState{
-			log: logFile, start: now.Add(-60 * time.Second), percent: 47,
+			log: logFile, start: now.Add(-60 * time.Second),
 			boxesOK: true, boxes: 3, boxesTot: 5, boxesAt: now,
 			medianOK: true, median: 600,
 		}
+		appendTodowriteAt(t, logFile, now, plan(3, 0, "", 5))
+		// (3·60 + 2·60 + 100·60/600) / 6 = 51.67 → 52
+		if b := lv.blend(now); b.percent != 52 {
+			t.Fatalf("first blend must render the current signals: %+v raw %q", b, b.raw)
+		}
+		appendTodowriteAt(t, logFile, now, plan(2, 0, "", 5))
 		b := lv.blend(now)
-		// (3·40 + 2·60 + 10) / 6 = 41.67 → 42, below the mark
-		if b.percent != 47 || lv.percent != 47 {
-			t.Fatalf("must never move backward: %+v mark %d", b, lv.percent)
+		// (3·40 + 2·60 + 100·60/600) / 6 = 41.67 → 42, plainly below
+		// the last render: no high-water clamp — the blend is a pure
+		// function of the now-visible signals, down included
+		if b.percent != 42 {
+			t.Fatalf("percent must follow the signals down: %+v raw %q", b, b.raw)
 		}
 	})
 
@@ -492,6 +501,47 @@ func TestLiveBlendWeightsMonotonicAndHonesty(t *testing.T) {
 		b := lv.blend(now)
 		if !b.known || b.percent != 100 {
 			t.Fatalf("complete boxes: %+v", b)
+		}
+	})
+}
+
+// TestLiveFrameShowsCalibratedAxis pins the calibrated line in the
+// watch frame: the estimator core's own range · ETA · confidence read
+// on its axis when a fresh tracker milestone exists, and an explicit
+// "no estimate" there when it does not — thin signal never becomes a
+// precise-looking number. The blended bar above stays a display.
+func TestLiveFrameShowsCalibratedAxis(t *testing.T) {
+	e, _ := liveFixtures(t)
+	now := time.Date(2026, 12, 12, 10, 5, 0, 0, time.Local)
+	liveNow(t, now)
+	start := now.Add(-5 * time.Minute)
+
+	t.Run("fresh tracker milestone", func(t *testing.T) {
+		logFile := filepath.Join(e.LogDir, "issue-717-"+liveRunStamp+".log")
+		writeSessionLog(t, logFile, now.Add(-2*time.Minute))
+		appendTodowriteAt(t, logFile, now.Add(-2*time.Minute), plan(3, 1, "implement", 10))
+		lv := newLiveState(e, e.Repo, "717", logFile, start, &bytes.Buffer{}, readCostRecords(e))
+		frame := lv.frame()
+		// Half-credit for the 2-minute-old start → ~35% inside the
+		// ±10.4 quiet window → ~25–45%, confidence 0.79 → high; no
+		// comparable history backs the ETA read, and the segment says
+		// so instead of borrowing the interval.
+		want := "calibrated: ~25–45% · ETA — (no comparable history) · confidence high"
+		if !strings.Contains(frame, want) {
+			t.Fatalf("frame missing the calibrated axis %q:\n%s", want, frame)
+		}
+	})
+
+	t.Run("no estimate", func(t *testing.T) {
+		logFile := filepath.Join(e.LogDir, "issue-718-"+liveRunStamp+".log")
+		writeSessionLog(t, logFile, now.Add(-2*time.Minute))
+		lv := newLiveState(e, e.Repo, "718", logFile, start, &bytes.Buffer{}, readCostRecords(e))
+		frame := lv.frame()
+		if !strings.Contains(frame, "calibrated: — (no estimate)") {
+			t.Fatalf("frame must keep the calibrated axis honest without a tracker milestone:\n%s", frame)
+		}
+		if strings.Contains(frame, "calibrated: ~") {
+			t.Errorf("a missing estimate must not render a number:\n%s", frame)
 		}
 	})
 }

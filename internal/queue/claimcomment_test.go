@@ -150,7 +150,10 @@ func TestUpdateClaimProgressEditsAndRateGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now()
-	// 6 done + 1 of 20 started: ~33% (estimate) · 6/20 — implement.
+	// 6 done + 1 of 20 started: half-credit for the fresh start →
+	// ~33% in the neutral ±10 window → ~23–43%, confidence 0.82 →
+	// high; the estimate carries no comparable history, so the ETA
+	// read says so outright.
 	appendTodowriteAt(t, logFile, now, plan(6, 1, "implement", 20))
 	saveClaimState(sidecar, claimState{CommentID: "90142", LastPercent: -1})
 	out := updateClaimProgress(e, "mlhamel/factory", now)
@@ -165,7 +168,7 @@ func TestUpdateClaimProgressEditsAndRateGuards(t *testing.T) {
 	if json.Unmarshal(raw, &patched) != nil {
 		t.Fatalf("PATCH did not persist the JSON body: %s", raw)
 	}
-	want := "Queue drainer picked this up — an agent session is working it now.\n\nLive progress: ~33% (estimate) · 6/20 — implement · updated 0m ago"
+	want := "Queue drainer picked this up — an agent session is working it now.\n\nLive progress: ~23–43% · ETA — (no comparable history) · confidence high · 6/20 — implement · updated 0m ago"
 	if patched["body"] != want {
 		t.Errorf("edited body = %q, want %q", patched["body"], want)
 	}

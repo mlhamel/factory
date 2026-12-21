@@ -2,6 +2,7 @@ package queue
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -62,6 +63,66 @@ func issueCompletion(e *Env, repo, n string) (checked, total int, ok bool) {
 	return checked, total, true
 }
 
+// estimateCalibratedSegment renders the estimator core's calibrated
+// output for the three progress surfaces (status rows here, claim
+// comments in claimcomment.go, the `show --watch` header in logs.go
+// and the live frame in live.go): "~55–75% · ETA 8–18 min · confidence
+// medium". Every number comes from the model's own fields — when the
+// read carried no comparable history the ETA segment says so rather
+// than inventing a range, and an interval the model collapsed to one
+// point renders as the single "~N%" it is. The core's unknown
+// degradation (ok=false) never reaches this renderer: every surface
+// falls back through its own ladder instead, so thin signal never
+// becomes a precise-looking number.
+func estimateCalibratedSegment(est stepEstimate) string {
+	seg := estimateRangeSegment(est)
+	if est.EtaLow <= 0 {
+		seg += " · ETA — (no comparable history)"
+	} else {
+		seg += " · ETA " + estimateEtaRange(est.EtaLow, est.EtaHigh)
+	}
+	return seg + " · confidence " + est.Confidence
+}
+
+// estimateRangeSegment is the calibrated interval rendered as
+// "~55–75%"; a collapsed interval drops the dash.
+func estimateRangeSegment(est stepEstimate) string {
+	if est.Low == est.High {
+		return fmt.Sprintf("~%d%%", est.Low)
+	}
+	return fmt.Sprintf("~%d–%d%%", est.Low, est.High)
+}
+
+// estimateEtaRange formats the model's ETA window (seconds) as whole
+// minutes — the low end floors, the high end ceils, so rounding never
+// promises less than the model did — switching to hours once the
+// window tops out past 90 minutes.
+func estimateEtaRange(lowS, highS float64) string {
+	if highS < 90*60 {
+		return fmt.Sprintf("%d–%d min",
+			int(math.Floor(lowS/60)),
+			int(math.Ceil(highS/60)))
+	}
+	return fmt.Sprintf("%d–%d h",
+		int(math.Ceil(lowS/3600)),
+		int(math.Ceil(highS/3600)))
+}
+
+// estimateCalibratedTailSegment composes the calibrated triplet with
+// the estimate's own raw freshness context — the working step and how
+// stale the read is — for the surfaces that splice a sentence rather
+// than a compact segment (claim comments, the tailing header).
+func estimateCalibratedTailSegment(est stepEstimate, at, now time.Time) string {
+	seg := estimateCalibratedSegment(est)
+	if est.Step != "" {
+		seg += " · " + est.Step
+	}
+	if !at.IsZero() {
+		seg += " · updated " + estimateAgo(now.Sub(at)) + " ago"
+	}
+	return seg
+}
+
 // progressSegment renders the completion estimate for one issue:
 // "60% (3/5 criteria)" from the acceptance checkboxes the agent
 // session flips in the issue body as it implements and verifies; a
@@ -77,11 +138,13 @@ func progressSegment(e *Env, repo, n, role string) string {
 // progressText renders the completion segment from checkbox counts
 // already in hand, sharing the fallback ladder with the gh-backed
 // progressSegment. While the claim is working, a live estimate derived
-// from the session log's todowrite milestones prefixes the segment and
-// carries the labeled live signal — the checkbox counts stay visible
-// alongside as the verified signal; with
-// no usable checklist the estimate stands alone; without an estimate
-// the ladder is exactly as before (checkboxes, session runtime, n/a).
+// from the session log's todowrite milestones prefixes the segment in
+// its calibrated form — "~55–75% · ETA 8–18 min · confidence medium";
+// the ETA segment says when the core had no comparable-history basis —
+// and the checkbox counts stay visible alongside as the verified
+// signal; with no usable checklist the estimate stands alone; without
+// an estimate the ladder is exactly as before (checkboxes, session
+// runtime, n/a).
 func progressText(e *Env, n, role string, checked, total int, ok bool) string {
 	now := statusNow()
 	verified := ""
@@ -91,7 +154,7 @@ func progressText(e *Env, n, role string, checked, total int, ok bool) string {
 	if role == "working" {
 		if logFile := newestLogInDir(e, n); logFile != "" {
 			if est, _, live := readEstimate(logFile, now); live {
-				seg := estimateSegment(est)
+				seg := estimateCalibratedSegment(est)
 				if verified != "" {
 					return seg + " · " + verified
 				}

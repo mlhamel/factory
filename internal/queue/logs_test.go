@@ -53,8 +53,11 @@ func TestLogsTailingHeaderEstimate(t *testing.T) {
 	logDir := t.TempDir()
 	now := time.Now()
 	path := writeLogFile(t, logDir, "issue-41-20261208-100000.log", now.Add(-time.Minute))
-	// 3 of 10 done plus 2 started — ~40% (estimate) · 3/10 — implement,
-	// stamped two minutes ago (the event time doubles as the stamp).
+	// 3 of 10 done plus a started implementing step, stamped two
+	// minutes ago (event time doubles as the stamp): half-credit for
+	// the fresh start → ~40% inside a ±10.4 quiet window → ~30–50%,
+	// confidence 0.79 → high, and no comparable history behind the
+	// ETA read — the window says so instead of inventing numbers.
 	appendTodowriteAt(t, path, now.Add(-2*time.Minute), plan(3, 2, "implement", 10))
 	e := &Env{LogDir: logDir}
 
@@ -62,7 +65,7 @@ func TestLogsTailingHeaderEstimate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "queue: tailing " + path + " · ~40% (estimate) · 3/10 — implement · updated 2m ago (Ctrl-C to stop)\n"
+	want := "queue: tailing " + path + " · ~30–50% · ETA — (no comparable history) · confidence high · 3/10 — implement · updated 2m ago (Ctrl-C to stop)\n"
 	if line != want {
 		t.Fatalf("decorated header:\nwant: %q\ngot:  %q", want, line)
 	}
