@@ -72,12 +72,17 @@
 //     it: a live claim never ends because its children did. A caller
 //     that cannot harvest sub-issue links reports no evidence and this
 //     rule never fires.
-//  3. needs-triage present: undecided. Survivor: needs-triage, added
-//     when absent. A triage flag is a human-facing reset that outranks
-//     the machine-internal agent-ready and agent-blocked states and a
-//     stale needs-human flag. An evidence-justified hold is not lost by
-//     the reset: once the human triages, the caller's blocked-by
-//     evidence re-derives the hold.
+//  3. needs-triage present, with neither agent-ready nor needs-human
+//     beside it (#989): undecided. Survivor: needs-triage, added when
+//     absent. A triage flag is a human-facing reset that outranks the
+//     machine-internal agent-blocked hold. The two queue flags outrank
+//     the reset instead: an agent-ready beside it is the human's
+//     explicit release to the queue and resolves to agent-ready alone
+//     (rule 7), and a needs-human beside it stands — an escalation must
+//     not be silently undone merely because needs-triage is also
+//     present (rule 6). An evidence-justified hold is not lost by the
+//     reset: once the human triages, the caller's blocked-by evidence
+//     re-derives the hold.
 //  4. agent-done present: done residue on an open object, read through
 //     the sub-issue lens of #922. With an open direct sub-issue the
 //     completed parent is no longer complete — survivor: needs-human,
@@ -99,10 +104,13 @@
 //     item re-enters the queue. A needs-human flag beside the hold is
 //     stale escalation bookkeeping and goes with the rest.
 //  6. needs-human present: escalation stands — survivor: needs-human
-//     alone. Beside agent-ready it outranks the queue flag: an escalated
-//     item parks for a human, and requeueing it would silently undo the
-//     escalation.
-//  7. agent-ready present: queued — survivor: agent-ready alone.
+//     alone. Beside agent-ready it outranks the queue flag, and beside
+//     needs-triage it outranks the reset for the same reason (#989):
+//     an escalated item parks for a human, and requeueing or resetting
+//     it would silently undo the escalation.
+//  7. agent-ready present: queued — survivor: agent-ready alone,
+//     including beside a needs-triage reset (#989): the human's
+//     explicit release outranks the stale undecided flag.
 //  8. No state label present: no-op — an all-empty target.
 //
 // A closed object skips the ladder: the survivor is agent-done when
@@ -268,9 +276,13 @@ func Resolve(state State, present Set, ev Evidence) Target {
 			if len(live) > 0 {
 				survivor.add(LabelAgentDone)
 			}
-		case live.Has(LabelNeedsTriage):
+		case live.Has(LabelNeedsTriage) && !live.Has(LabelAgentReady) && !live.Has(LabelNeedsHuman):
 			// Undecided reset: a human-facing flag that outranks the
-			// machine-internal actives below it.
+			// machine-internal hold. The two queue flags outrank the
+			// reset (#989): agent-ready beside it is the human's
+			// explicit release and needs-human a standing escalation,
+			// and neither may the reset silently undo — both fall
+			// through to their own ladder lanes instead.
 			survivor.add(LabelNeedsTriage)
 		case live.Has(LabelAgentDone):
 			// agent-done on an open object. With an open sub-issue the

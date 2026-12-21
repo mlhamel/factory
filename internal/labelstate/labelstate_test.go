@@ -103,10 +103,38 @@ func TestSeededTransitions(t *testing.T) {
 			want:    Target{Keep: NewSet(LabelNeedsTriage)},
 		},
 		{
-			name:    "triage reset outranks a stale ready flag",
+			name:    "a ready flag outranks the triage reset (#989)",
 			state:   StateOpen,
 			present: NewSet(LabelNeedsTriage, LabelAgentReady),
-			want:    Target{Keep: NewSet(LabelNeedsTriage), Remove: NewSet(LabelAgentReady)},
+			want:    Target{Keep: NewSet(LabelAgentReady), Remove: NewSet(LabelNeedsTriage)},
+		},
+		// #989: the pair in isolation, and with the higher-precedence
+		// company a reset must not override.
+		{
+			name:    "the pair beside a live claim stays the claim",
+			state:   StateOpen,
+			present: NewSet(LabelNeedsTriage, LabelAgentReady, LabelAgentWorking),
+			want:    Target{Keep: NewSet(LabelAgentWorking), Remove: NewSet(LabelNeedsTriage, LabelAgentReady)},
+		},
+		{
+			name:    "the pair beside completed-parent evidence mints agent-done",
+			state:   StateOpen,
+			present: NewSet(LabelNeedsTriage, LabelAgentReady),
+			ev:      Evidence{HasChildren: true},
+			want:    Target{Add: NewSet(LabelAgentDone), Remove: NewSet(LabelNeedsTriage, LabelAgentReady)},
+		},
+		{
+			name:    "the pair beside an open cited blocker keeps the hold",
+			state:   StateOpen,
+			present: NewSet(LabelNeedsTriage, LabelAgentReady, LabelAgentBlocked),
+			ev:      Evidence{OpenBlocker: true},
+			want:    Target{Keep: NewSet(LabelAgentBlocked), Remove: NewSet(LabelNeedsTriage, LabelAgentReady)},
+		},
+		{
+			name:    "the pair beside an escalation keeps the escalation",
+			state:   StateOpen,
+			present: NewSet(LabelNeedsTriage, LabelAgentReady, LabelNeedsHuman),
+			want:    Target{Keep: NewSet(LabelNeedsHuman), Remove: NewSet(LabelNeedsTriage, LabelAgentReady)},
 		},
 		{
 			name:    "triage reset outranks a hold, even an evidence-justified one",
@@ -264,6 +292,12 @@ func TestSeededTransitions(t *testing.T) {
 			state:   StateOpen,
 			present: NewSet(LabelNeedsHuman, LabelAgentReady),
 			want:    Target{Keep: NewSet(LabelNeedsHuman), Remove: NewSet(LabelAgentReady)},
+		},
+		{
+			name:    "needs-human outranks the triage reset (#989)",
+			state:   StateOpen,
+			present: NewSet(LabelNeedsHuman, LabelNeedsTriage),
+			want:    Target{Keep: NewSet(LabelNeedsHuman), Remove: NewSet(LabelNeedsTriage)},
 		},
 		{
 			name:    "needs-human beside an evidence-justified hold is stale bookkeeping",
