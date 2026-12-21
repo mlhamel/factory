@@ -46,7 +46,7 @@ every project layer reuses it.
 | `.dockerignore` (repo root, context is repo root) | keeps `.git`, `.opencode`, logs, `node_modules` out of the build context                                                                                                                                     |
 | `docker/base.Dockerfile`                          | `debian:13-slim` + git/gh/jq/node/curl/openssl + pinned opencode (`OPENCODE_VERSION` from `versions.env`) + `openhands/bin/gh-app-token` + system credential helper + non-root `agent` (uid 1000 = host uid) |
 | `docker/projects/factory.Dockerfile`              | Go `1.26.0` layer via the repo's `go/install.sh` + `versions.env`                                                                                                                                            |
-| `docker/projects/second-velocity.Dockerfile`      | Rust layer (`ARG RUST_VERSION`, rustup minimal; build `CARGO_HOME=/usr/local/cargo`, runtime `CARGO_HOME=/home/agent/.cargo` (#1001))                                                                        |
+| `docker/projects/second-velocity.Dockerfile`      | Rust layer (`ARG RUST_VERSION`, rustup minimal; build `CARGO_HOME=/usr/local/cargo`, runtime `CARGO_HOME=/home/agent/.cargo`, `PATH=/home/agent/.cargo/bin` (#1001, #1007))                                  |
 | `docker/session-run.sh`                           | the runner — one session per container                                                                                                                                                                       |
 
 The runner (`docker/session-run.sh <ISSUE> --prompt …`) mirrors

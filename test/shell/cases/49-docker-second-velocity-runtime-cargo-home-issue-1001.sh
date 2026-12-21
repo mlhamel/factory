@@ -14,11 +14,16 @@
 # Dockerfile: build-time cargo home /usr/local/cargo, shims symlinked into
 # /usr/local/bin, and a runtime ENV CARGO_HOME=/home/agent/.cargo — the
 # tmpfs-covered $HOME default — that must be the last CARGO_HOME the file
-# sets (no later reset onto the read-only path).
+# sets (no later reset onto the read-only path). #1007 extends the contract
+# to the runtime PATH: `cargo install` writes $CARGO_HOME/bin on the
+# per-session tmpfs — invisible to the build-time symlink chain — so the
+# image must also ENV PATH=/home/agent/.cargo/bin:${PATH} (immediately
+# after the runtime CARGO_HOME it derives from) or an installed tool is
+# invocable only by its explicit ~/.cargo/bin/<tool> path.
 
 case_second_velocity_runtime_cargo_home() {
   new_case
-  local df runtime_ln last_usrl
+  local df runtime_ln last_usrl path_ln
   df="${ROOT}/docker/projects/second-velocity.Dockerfile"
   check_contains "${df}" 'ENV CARGO_HOME=/home/agent/.cargo' \
     "the Rust layer points the runtime CARGO_HOME at the writable /home/agent"
@@ -41,6 +46,24 @@ case_second_velocity_runtime_cargo_home() {
   # shellcheck disable=SC2016  # the needle matches the literal Dockerfile ln line, ${CARGO_HOME} must not expand here
   check_contains "${df}" 'ln -sf "${CARGO_HOME}/bin/"* /usr/local/bin/' \
     "the rustup shims stay symlinked into /usr/local/bin regardless of the runtime CARGO_HOME"
+  # (#1007) the runtime bin dir rides PATH: cargo install lands its
+  # binaries in $CARGO_HOME/bin on the per-session tmpfs, the build-time
+  # symlink chain covers only /usr/local/cargo, and without the ENV an
+  # installed tool resolves only via its explicit ~/.cargo/bin/<tool>
+  # path. Needled literally: ${PATH} must reach the Dockerfile unexpanded.
+  # shellcheck disable=SC2016  # the needle matches the literal Dockerfile ENV line, ${PATH} must not expand here
+  check_contains "${df}" 'ENV PATH=/home/agent/.cargo/bin:${PATH}' \
+    "the Rust layer puts the runtime cargo bin dir on PATH so installed tools resolve by bare name (#1007)"
+  # ...and the PATH ENV must follow the runtime CARGO_HOME ENV: the bin
+  # dir derives from the runtime cargo home, and nothing after may move it.
+  path_ln="$(grep -n 'ENV PATH=/home/agent/.cargo/bin' "${df}" | head -1 | cut -d: -f1)"
+  if [ -n "${runtime_ln}" ] && [ -n "${path_ln}" ] \
+    && [ "${path_ln}" -gt "${runtime_ln}" ]; then
+    : ;
+  else
+    echo "  FAIL: the PATH ENV must follow the runtime ENV CARGO_HOME (the bin dir derives from the runtime cargo home)" >&2
+    CASE_FAILED=1
+  fi
   finish_case
 }
 
