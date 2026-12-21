@@ -22,16 +22,40 @@ ARG RUST_VERSION=1.99.0
 
 USER root
 
+# The C toolchain the workspace links through: binutils (ld/as) plus gcc
+# with the libc dev headers (crt1.o/startfiles) — debian:13-slim ships
+# none, and the base layer carries only userland plumbing (#998).
+# DL3008: the debian:13-slim tag pins the distro; exact .deb versions would
+# churn on every point release and buy nothing over the tag.
+# hadolint ignore=DL3008
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        binutils gcc libc6-dev \
+    && rm -rf /var/lib/apt/lists/*
+
 ENV RUSTUP_HOME=/usr/local/rustup \
     CARGO_HOME=/usr/local/cargo
 
+# rustfmt + clippy are added at build time — component fetches hit
+# static.rust-lang.org, which the session egress fence does not allow
+# (#990) — and CARGO_HOME is chowned so in-session cargo can write its
+# package cache and .package-cache lock (a root-owned CARGO_HOME broke
+# cargo in sessions, #990 gap 1). The chown's uid is exact by
+# construction: the base image's useradd pins agent at uid 1000, and
+# docs/queue-docker.md documents the queue host at that same non-root
+# host uid — the one the runner passes back as --user. RUSTUP_HOME
+# stays root-owned: sessions only read the toolchain.
 RUN curl -sSf https://sh.rustup.rs \
       | env RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo sh -s -- \
           -y --profile minimal --default-toolchain "${RUST_VERSION}" --no-modify-path \
+    && "${CARGO_HOME}/bin/rustup" component add rustfmt clippy \
     && ln -sf "${CARGO_HOME}/bin/"* /usr/local/bin/ \
+    && chown -R agent:agent "${CARGO_HOME}" \
     && rustc --version | grep -q "rustc ${RUST_VERSION}" \
     && cargo --version | grep -q "cargo ${RUST_VERSION}" \
-    && rustc --version && cargo --version
+    && rustfmt --version | grep -qi rustfmt \
+    && cargo clippy --version | grep -qi clippy \
+    && rustc --version && cargo --version && rustfmt --version && cargo clippy --version
 
 RUN chown -R agent:agent /home/agent
 
