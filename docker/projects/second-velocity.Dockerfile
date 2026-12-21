@@ -22,15 +22,17 @@ ARG RUST_VERSION=1.99.0
 
 USER root
 
-# The C link tooling rustc needs on linux-gnu (the cc driver + binutils'
-# GNU ld/as) — absent from the slim base. A session cannot install either
-# itself: the egress fence (#649) denies deb.debian.org, the session user
-# is not root, so the layer bakes them (#999).
+# The C toolchain the workspace links through: binutils (ld/as) plus gcc
+# with the libc dev headers (crt1.o/startfiles) — absent from the slim
+# base, which carries only userland plumbing (#998). A session cannot
+# install either itself: the egress fence (#649) denies deb.debian.org,
+# the session user is not root, so the layer bakes them (#999).
 # DL3008: the layer FROMs the pinned base tag; exact .deb versions would
 # churn on every point release and buy nothing over that pin.
 # hadolint ignore=DL3008
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends binutils gcc \
+    && apt-get install -y --no-install-recommends \
+        binutils gcc libc6-dev \
     && rm -rf /var/lib/apt/lists/*
 
 ENV RUSTUP_HOME=/usr/local/rustup \
@@ -40,12 +42,20 @@ ENV RUSTUP_HOME=/usr/local/rustup \
 # via a later `rustup component add`: that fetches the component archives
 # from static.rust-lang.org, which the session egress fence (#649) denies,
 # so a missing component is unworkable in-session (#999) — the image must
-# ship the full fmt/clippy gate out of the box.
+# ship the full fmt/clippy gate out of the box, installed at build time.
+# CARGO_HOME is chowned so in-session cargo can write its package cache
+# and .package-cache lock (a root-owned CARGO_HOME broke cargo in
+# sessions, #990 gap 1). The chown's uid is exact by construction: the
+# base image's useradd pins agent at uid 1000, and docs/queue-docker.md
+# documents the queue host at that same non-root host uid — the one the
+# runner passes back as --user. RUSTUP_HOME stays root-owned: sessions
+# only read the toolchain.
 RUN curl -sSf https://sh.rustup.rs \
       | env RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo sh -s -- \
           -y --profile minimal --default-toolchain "${RUST_VERSION}" --no-modify-path \
           --component rustfmt --component clippy \
     && ln -sf "${CARGO_HOME}/bin/"* /usr/local/bin/ \
+    && chown -R agent:agent "${CARGO_HOME}" \
     && installed="$(rustup component list --installed)" \
     && printf '%s\n' "${installed}" | grep -q '^rustfmt-' \
     && printf '%s\n' "${installed}" | grep -q '^clippy-' \
