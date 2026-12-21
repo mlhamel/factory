@@ -821,7 +821,7 @@ func runStats(e *Env, o statsOptions, explicit bool) (string, error) {
 	// already carries its own live frame.
 	var running string
 	if o.issue == "" {
-		running = statsRunningSection(d)
+		running = statsRunningSection(d, e)
 	}
 	if d.read == 0 {
 		return statsQuietMsg(e, d, explicit) + running, nil
@@ -1703,10 +1703,13 @@ func statsSessionLogs(dir string) []string {
 // log per (repo, issue) is that job's live candidate, its start gated
 // off the name stamp exactly as the per-job view gates. A candidate
 // with a terminal record on the costs files has already ended — the
-// recorded path of #810 covers it — so the scan drops it and keeps the
-// rest, ordered repo-then-issue, each with a live frame off a fresh
-// usage reader.
-func statsRunningScan(srcs []statsSource, idx statsCostIndex) []statsRunningJob {
+// recorded path of #810 covers it — so the scan drops it. A candidate
+// whose log has not been written for longer than the quiet window
+// (e.statsQuietSeconds) has too — a dead session is not "running
+// now" (#992) — and is dropped before any usage read. The rest,
+// ordered repo-then-issue, each with a live frame off a fresh usage
+// reader.
+func statsRunningScan(srcs []statsSource, idx statsCostIndex, quiet time.Duration) []statsRunningJob {
 	cands := map[string]statsRunningJob{}
 	for _, src := range srcs {
 		for _, path := range statsSessionLogs(src.logs) {
@@ -1733,6 +1736,9 @@ func statsRunningScan(srcs []statsSource, idx statsCostIndex) []statsRunningJob 
 		recs := idx.records(job.repo, job.digits)
 		if _, done := statsTerminalRecord(recs, job.start); done {
 			continue // the session ended — never read as running
+		}
+		if statsLogQuiet(job.logPath, quiet) {
+			continue // the log stopped moving — a dead session is not running
 		}
 		reader := newUsageReader(job.logPath)
 		reader.refresh()
@@ -1786,10 +1792,24 @@ func statsRunningText(jobs []statsRunningJob, multi bool) string {
 // the live rows under their count header, empty when nothing runs.
 // The index re-reads the costs sources — a second pass after
 // statsCollect, deliberate: the aggregate holds entries, not records,
-// and nothing running means one cheap read of a small log.
-func statsRunningSection(d *statsData) string {
-	jobs := statsRunningScan(d.sources, statsCostRecordsIndex(d.sources))
+// and nothing running means one cheap read of a small log. The quiet
+// window rides e so the knob (QUEUE_STATS_QUIET_MINUTES, #992) is one
+// wiring away.
+func statsRunningSection(d *statsData, e *Env) string {
+	jobs := statsRunningScan(d.sources, statsCostRecordsIndex(d.sources), time.Duration(e.statsQuietSeconds())*time.Second)
 	return statsRunningText(jobs, len(d.sources) > 1)
+}
+
+// statsLogQuiet reports whether path's last write is older than quiet
+// behind the pinned clock — a regular file only; an unreadable,
+// missing or directory path is never judged stale (the usage reader
+// still gets its say).
+func statsLogQuiet(path string, quiet time.Duration) bool {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	return statusNow().Sub(info.ModTime()) > quiet
 }
 
 // ---- JSON ------------------------------------------------------------

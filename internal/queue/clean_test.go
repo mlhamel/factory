@@ -600,3 +600,321 @@ func TestCleanVerboseHeader(t *testing.T) {
 		t.Fatalf("plain clean must not print the scan header:\n%s", out)
 	}
 }
+
+// reapFixtures wires the stub belt a reap test needs: PATH stubs, the gh
+// data dir (numbers-agent-working empty so the stuck-claim scan finds
+// nothing), and the gh invocation log. Issue #42's pgrep stub starts
+// dead — writeStubData(t, data, "live-42", ...) flips it live.
+func reapFixtures(t *testing.T) (tokenPath, logDir string) {
+	t.Helper()
+	bin := stubPath(t)
+	stubGh(t, bin)
+	tokenPath = stubToken(t, bin)
+	stubPgrep(t, bin)
+	logDir = t.TempDir()
+	writeStubData(t, stubGhData(t), "numbers-agent-working", "")
+	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
+	return tokenPath, logDir
+}
+
+// The list pass points at the loss before removing anything (#992):
+// a dead, unrecorded session log is announced as "would lose the pass"
+// and the file survives the run.
+func TestCleanListWouldLoseUnrecordedPass(t *testing.T) {
+	tokenPath, logDir := reapFixtures(t)
+	now := time.Now().Unix()
+	writeLogFile(t, logDir, "issue-42-20261204-090000.log", time.Unix(now-7200, 0))
+
+	out, err := Clean(&Env{Repo: "mlhamel/factory", LogDir: logDir, TokenBin: tokenPath, Labels: defaultLabels, CostFile: filepath.Join(t.TempDir(), "costs.jsonl")}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("queue: reap: removing issue-42-20261204-090000.log would lose the pass of issue #42 — --apply records an interrupted pass first (quiet since %s)\n", utcMinute(now-7200))
+	if out != want {
+		t.Fatalf("output:\nwant: %q\ngot:  %q", want, out)
+	}
+	if _, err := os.Stat(filepath.Join(logDir, "issue-42-20261204-090000.log")); err != nil {
+		t.Fatalf("the list pass must leave the log in place: %v", err)
+	}
+}
+
+// The apply pass records the interrupted pass on the costs file before
+// unlinking the dead log, so the drain's ledger notes the lost session
+// instead of silently dropping it.
+func TestCleanApplyReapsUnrecordedLog(t *testing.T) {
+	tokenPath, logDir := reapFixtures(t)
+	costFile := filepath.Join(t.TempDir(), "costs.jsonl")
+	now := time.Now().Unix()
+	logPath := writeLogFile(t, logDir, "issue-42-20261204-090000.log", time.Unix(now-7200, 0))
+
+	env := &Env{Repo: "mlhamel/factory", LogDir: logDir, TokenBin: tokenPath, Labels: defaultLabels, CostFile: costFile, LockFile: filepath.Join(t.TempDir(), "queue.lock")}
+	out, err := Clean(env, []string{"--apply"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("queue: reap: removed unrecorded log issue-42-20261204-090000.log (quiet since %s) — recorded an interrupted pass for #42\n", utcMinute(now-7200))
+	if out != want {
+		t.Fatalf("output:\nwant: %q\ngot:  %q", want, out)
+	}
+	if _, err := os.Stat(logPath); !os.IsNotExist(err) {
+		t.Fatalf("the dead log must be gone, stat err = %v", err)
+	}
+	recs := readCostRecords(env)
+	if len(recs) != 1 {
+		t.Fatalf("costs file carries %d records, want the one interrupted pass", len(recs))
+	}
+	rec := recs[0]
+	if rec.Repo != "mlhamel/factory" || rec.Issue != "42" || rec.Kind != "pass" || rec.Outcome != "interrupted" {
+		t.Fatalf("interrupted pass is %s/%s/%s/%s, want mlhamel/factory/42/pass/interrupted",
+			rec.Repo, rec.Issue, rec.Kind, rec.Outcome)
+	}
+	wantReason := "session log issue-42-20261204-090000.log found dead and unrecorded by factory clean"
+	if rec.Reason != wantReason {
+		t.Fatalf("reason %q, want %q", rec.Reason, wantReason)
+	}
+	if _, err := time.Parse(time.RFC3339, rec.Time); err != nil {
+		t.Fatalf("record time %q is not RFC3339: %v", rec.Time, err)
+	}
+	if rec.TokensIn != nil || rec.TokensOut != nil || rec.DurationS != 0 {
+		t.Fatalf("a never-recorded pass must not invent usage: %+v", rec)
+	}
+}
+
+// A log whose pass already sits on the costs file is not re-announced —
+// the reap stays quiet and the file survives.
+func TestCleanApplyReapLeavesRecordedLog(t *testing.T) {
+	tokenPath, logDir := reapFixtures(t)
+	costFile := filepath.Join(t.TempDir(), "costs.jsonl")
+	writeLogFile(t, logDir, "issue-43-20261204-090000.log", time.Unix(time.Now().Unix()-7200, 0))
+	rec := costRecord{
+		Time:    "2026-12-04T11:00:00Z", // at-or-after the log's 09:00 start, any zone
+		Repo:    "mlhamel/factory",
+		Issue:   "43",
+		Kind:    "pass",
+		Model:   "stub/model",
+		Outcome: "done",
+	}
+	e := &Env{CostFile: costFile}
+	if err := appendCost(e, rec); err != nil {
+		t.Fatal(err)
+	}
+
+	env := &Env{Repo: "mlhamel/factory", LogDir: logDir, TokenBin: tokenPath, Labels: defaultLabels, CostFile: costFile, LockFile: filepath.Join(t.TempDir(), "queue.lock")}
+	out, err := Clean(env, []string{"--apply"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != "" {
+		t.Fatalf("the recorded pass must reap quietly, got:\n%s", out)
+	}
+	if _, err := os.Stat(filepath.Join(logDir, "issue-43-20261204-090000.log")); err != nil {
+		t.Fatalf("a recorded log is never deleted: %v", err)
+	}
+}
+
+// A log still moving counts as fresh: under the stale threshold the reap
+// points at the quiet age and leaves the session alone.
+func TestCleanApplyReapLeavesFreshLog(t *testing.T) {
+	tokenPath, logDir := reapFixtures(t)
+	costFile := filepath.Join(t.TempDir(), "costs.jsonl")
+	writeLogFile(t, logDir, "issue-46-20261204-090000.log", time.Unix(time.Now().Unix()-90, 0))
+
+	env := &Env{Repo: "mlhamel/factory", LogDir: logDir, TokenBin: tokenPath, Labels: defaultLabels, CostFile: costFile, LockFile: filepath.Join(t.TempDir(), "queue.lock")}
+	out, err := Clean(env, []string{"--apply"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsFragment(out, "queue: reap: issue #46 log quiet ") {
+		t.Fatalf("the fresh log must be reported quiet, got:\n%s", out)
+	}
+	if !containsFragment(out, "(under the stale threshold) — leaving it alone") {
+		t.Fatalf("the quiet report must name the keep reason, got:\n%s", out)
+	}
+	if _, err := os.Stat(filepath.Join(logDir, "issue-46-20261204-090000.log")); err != nil {
+		t.Fatalf("an under-threshold log is never deleted: %v", err)
+	}
+}
+
+// The pgrep belt shields a live session: its log is kept even when quiet
+// long past the threshold, and nothing is recorded about it.
+func TestCleanApplyReapLeavesLiveLog(t *testing.T) {
+	tokenPath, logDir := reapFixtures(t)
+	costFile := filepath.Join(t.TempDir(), "costs.jsonl")
+	data := stubGhData(t)
+	writeStubData(t, data, "live-42", "x")
+	now := time.Now().Unix()
+	logPath := writeLogFile(t, logDir, "issue-42-20261204-090000.log", time.Unix(now-7200, 0))
+
+	env := &Env{Repo: "mlhamel/factory", LogDir: logDir, TokenBin: tokenPath, Labels: defaultLabels, CostFile: costFile, LockFile: filepath.Join(t.TempDir(), "queue.lock")}
+	out, err := Clean(env, []string{"--apply"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "queue: reap: issue #42 has a live session — leaving its log alone\n"; out != want {
+		t.Fatalf("output:\nwant: %q\ngot:  %q", want, out)
+	}
+	if _, err := os.Stat(logPath); err != nil {
+		t.Fatalf("a live session's log is never deleted: %v", err)
+	}
+	if recs := readCostRecords(env); len(recs) != 0 {
+		t.Fatalf("a live session must not be recorded: %+v", recs)
+	}
+}
+
+// No costs file on the environment, no honest ledger to write into — the
+// reap stays silent and deletes nothing (#992).
+func TestCleanApplyReapSilentWithoutCostFile(t *testing.T) {
+	tokenPath, logDir := reapFixtures(t)
+	now := time.Now().Unix()
+	logPath := writeLogFile(t, logDir, "issue-42-20261204-090000.log", time.Unix(now-7200, 0))
+
+	env := &Env{Repo: "mlhamel/factory", LogDir: logDir, TokenBin: tokenPath, Labels: defaultLabels, LockFile: filepath.Join(t.TempDir(), "queue.lock")}
+	out, err := Clean(env, []string{"--apply"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != "" {
+		t.Fatalf("without a costs file the reap must stay silent, got:\n%s", out)
+	}
+	if _, err := os.Stat(logPath); err != nil {
+		t.Fatalf("the dead log must survive an unledgered reap: %v", err)
+	}
+}
+
+// When the interrupted pass cannot be recorded the log is worth more
+// than the space it takes: the reap warns and backs off.
+func TestCleanApplyReapWarnsWhenRecordFails(t *testing.T) {
+	tokenPath, logDir := reapFixtures(t)
+	now := time.Now().Unix()
+	logPath := writeLogFile(t, logDir, "issue-42-20261204-090000.log", time.Unix(now-7200, 0))
+
+	// Costs file whose parent is a regular file — appendCost cannot
+	// create its parent dir, so the record write fails.
+	blocker := filepath.Join(t.TempDir(), "blocker")
+	if err := os.WriteFile(blocker, []byte("taken\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	costFile := filepath.Join(blocker, "costs.jsonl")
+
+	env := &Env{Repo: "mlhamel/factory", LogDir: logDir, TokenBin: tokenPath, Labels: defaultLabels, CostFile: costFile, LockFile: filepath.Join(t.TempDir(), "queue.lock")}
+	out, err := Clean(env, []string{"--apply"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsFragment(out, "queue: reap: WARNING could not record the interrupted pass for #42 (") {
+		t.Fatalf("the failed record must warn, got:\n%s", out)
+	}
+	if !containsFragment(out, "— keeping the log") {
+		t.Fatalf("the failed record must keep the log, got:\n%s", out)
+	}
+	if _, err := os.Stat(logPath); err != nil {
+		t.Fatalf("an unrecordable log is never deleted: %v", err)
+	}
+	if _, err := os.Stat(costFile); err == nil {
+		t.Fatalf("no costs file was created under the regular-file blocker, stat err = %v", err)
+	}
+}
+
+// The threshold is inclusive: a log quiet for exactly the stale window
+// (pinned clock, dead mtime exactly now-7200) is old enough to reap —
+// the removal and the interrupted record both land, and the record
+// carries the pinned time.
+func TestCleanApplyReapRemovesAtExactThreshold(t *testing.T) {
+	tokenPath, logDir := reapFixtures(t)
+	costFile := filepath.Join(t.TempDir(), "costs.jsonl")
+	now := time.Now()
+	orig := statusNow
+	t.Cleanup(func() { statusNow = orig })
+	statusNow = func() time.Time { return now }
+	logPath := writeLogFile(t, logDir, "issue-42-20261204-090000.log", now.Add(-7200*time.Second))
+
+	env := &Env{Repo: "mlhamel/factory", LogDir: logDir, TokenBin: tokenPath, Labels: defaultLabels, CostFile: costFile, LockFile: filepath.Join(t.TempDir(), "queue.lock")}
+	out, err := Clean(env, []string{"--apply"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("queue: reap: removed unrecorded log issue-42-20261204-090000.log (quiet since %s) — recorded an interrupted pass for #42\n", utcMinute(now.Add(-7200*time.Second).Unix()))
+	if out != want {
+		t.Fatalf("output:\nwant: %q\ngot:  %q", want, out)
+	}
+	if _, err := os.Stat(logPath); !os.IsNotExist(err) {
+		t.Fatalf("a log at the exact threshold must be reaped, stat err = %v", err)
+	}
+	recs := readCostRecords(env)
+	if len(recs) != 1 || recs[0].Outcome != "interrupted" {
+		t.Fatalf("the boundary reap records one interrupted pass: %+v", recs)
+	}
+	if wantTime := now.UTC().Format(time.RFC3339); recs[0].Time != wantTime {
+		t.Fatalf("record time %q, want the pinned %q", recs[0].Time, wantTime)
+	}
+}
+
+// The removal re-check keeps a log that moved between the scan and the
+// removal. Here the move is the append itself: with the costs path
+// aliased onto the session log, writing the interrupted record touches
+// the very file the reap is about to delete — so the log survives with
+// the record standing on it, and a second pass finds the session
+// recorded and stays silent.
+func TestCleanApplyReapKeepsMovedLogRecordStands(t *testing.T) {
+	tokenPath, logDir := reapFixtures(t)
+	now := time.Now().Unix()
+	logPath := writeLogFile(t, logDir, "issue-42-20261204-090000.log", time.Unix(now-7200, 0))
+
+	env := &Env{Repo: "mlhamel/factory", LogDir: logDir, TokenBin: tokenPath, Labels: defaultLabels, CostFile: logPath, LockFile: filepath.Join(t.TempDir(), "queue.lock")}
+	out, err := Clean(env, []string{"--apply"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "queue: reap: issue-42-20261204-090000.log changed since the scan — leaving it alone\n"
+	if out != want {
+		t.Fatalf("output:\nwant: %q\ngot:  %q", want, out)
+	}
+	if _, err := os.Stat(logPath); err != nil {
+		t.Fatalf("a log that moved under the reap must survive: %v", err)
+	}
+	recs := readCostRecords(env)
+	if len(recs) != 1 || recs[0].Outcome != "interrupted" || recs[0].Issue != "42" {
+		t.Fatalf("the interrupted record must stand on the kept log: %+v", recs)
+	}
+
+	out2, err := Clean(env, []string{"--apply"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out2 != "" {
+		t.Fatalf("a second pass finds the session recorded and stays silent, got:\n%s", out2)
+	}
+}
+
+// When the removal itself fails — a read-only logs dir — the record has
+// already landed, the reap warns, and the log stays put. Root ignores
+// directory write bits, so the EACCES shape cannot be staged there.
+func TestCleanApplyReapWarnsWhenRemoveFails(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory write bits — the read-only removal cannot be staged")
+	}
+	tokenPath, logDir := reapFixtures(t)
+	costFile := filepath.Join(t.TempDir(), "costs.jsonl")
+	now := time.Now().Unix()
+	logPath := writeLogFile(t, logDir, "issue-42-20261204-090000.log", time.Unix(now-7200, 0))
+	if err := os.Chmod(logDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(logDir, 0o755) })
+
+	env := &Env{Repo: "mlhamel/factory", LogDir: logDir, TokenBin: tokenPath, Labels: defaultLabels, CostFile: costFile, LockFile: filepath.Join(t.TempDir(), "queue.lock")}
+	out, err := Clean(env, []string{"--apply"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsFragment(out, fmt.Sprintf("queue: reap: WARNING could not remove %s (", logPath)) {
+		t.Fatalf("the failed removal must warn and name the log, got:\n%s", out)
+	}
+	if _, err := os.Stat(logPath); err != nil {
+		t.Fatalf("a log whose removal fails stays put: %v", err)
+	}
+	recs := readCostRecords(env)
+	if len(recs) != 1 || recs[0].Outcome != "interrupted" {
+		t.Fatalf("the record landed before the failed removal: %+v", recs)
+	}
+}
