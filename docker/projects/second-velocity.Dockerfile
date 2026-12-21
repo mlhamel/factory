@@ -30,8 +30,8 @@ USER root
 #
 # pkg-config + libasound2-dev ride the same layer (#1019): the
 # alsa-sys build script that every sv-client build pulls in (via
-# cpal/kira, voice feature off included) hard-requires
-# `pkg_config::probe("alsa")` and panics without a `pkg-config` binary
+# cpal/kira, voice feature off included) hard-requires a pkg-config
+# probe of `alsa` and panics without a `pkg-config` binary
 # and an `alsa.pc` — neither exists on the slim base. The voice feature
 # itself stays provisioned-session territory: its build-time native-lib
 # downloads (sherpa-onnx, the GitHub release CDN) are unreachable under
