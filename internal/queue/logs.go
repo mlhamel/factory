@@ -74,10 +74,11 @@ func tailingHeader(e *Env, file, raw string, now time.Time) string {
 	if raw != "" {
 		return base
 	}
-	seg := estimateTailSegment(file, now)
-	if seg == "" {
+	est, at, ok := readEstimate(file, now)
+	if !ok {
 		return base
 	}
+	seg := estimateCalibratedTailSegment(est, at, now)
 	return strings.Replace(base, " (Ctrl-C to stop)", " · "+seg+" (Ctrl-C to stop)", 1)
 }
 

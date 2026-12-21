@@ -44,11 +44,13 @@ var liveTestingRe = regexp.MustCompile(`\b(test|build|lint|vet|cargo|pytest|npm|
 
 // LiveShow builds the watch spec for `factory show <n> --watch` when a
 // session for the issue is actually running: the current activity from
-// the session JSONL log, a blended monotonic progress figure beside
-// its raw signals, and an end frame once the session's cost record
-// lands. ok=false means nothing live to show — no fresh session log,
-// or a terminal record already on file — and the caller falls back to
-// today's redraw of the one-shot view.
+// the session JSONL log, a blended progress figure beside its raw
+// signals (the blend is a pure function of the current signals — it
+// moves whichever way they move), the estimator core's calibrated
+// range on its own line, and an end frame once the session's cost
+// record lands. ok=false means nothing live to show — no fresh session
+// log, or a terminal record already on file — and the caller falls
+// back to today's redraw of the one-shot view.
 func LiveShow(e *Env, args []string, interval time.Duration, stdout io.Writer) (WatchSpec, bool) {
 	// `--tree` and argument errors stay one-shot problems: Show
 	// renders them in the classic path, so live declines silently.
@@ -184,9 +186,9 @@ func liveHistory(recs []costRecord, repo, n string) (median float64, ok bool, mo
 }
 
 // liveState carries what the live render reads across ticks: the
-// watched session log, the incremental tail offset, the blended
-// progress high-water mark, token counters, and the one upfront gh
-// snapshot.
+// watched session log, the incremental tail offset, token counters,
+// and the one upfront gh snapshot. Progress is not carried state — the
+// blend is recomputed per tick from the signals, so it may retreat.
 type liveState struct {
 	e     *Env
 	repo  string
@@ -210,8 +212,6 @@ type liveState struct {
 	events int
 
 	tick int // the watch tick, feeding the wave rule and the spinner
-
-	percent int
 
 	// the one upfront gh call: the acceptance-box snapshot, stamped
 	// with its fetch time in the raw line
@@ -406,12 +406,10 @@ func (lv *liveState) blend(now time.Time) blendResult {
 		out.percent, out.known = 100, true
 	default:
 		pct := int(num/float64(den) + 0.5)
-		if pct < lv.percent {
-			pct = lv.percent
-		} else {
-			lv.percent = pct
-		}
 		if pct > 99 {
+			// pre-final cap: done is only knowable from the boxes
+			// snapshot (handled above), so mid-run the blended bar
+			// stops one short — an explicit separation, not a ratchet
 			pct = 99
 		}
 		out.percent, out.known = pct, true
@@ -440,6 +438,7 @@ func (lv *liveState) frame() string {
 	fmt.Fprintf(&w, "%s %s\n", theme.Dim(p, "activity:"), theme.Working(p, lv.activitySegment()))
 	fmt.Fprintf(&w, "%s %s\n", theme.Dim(p, "phase:"), lv.phaseSegment(b))
 	fmt.Fprintf(&w, "%s %s\n", theme.Dim(p, "progress:"), lv.progressSegment(p, b))
+	fmt.Fprintf(&w, "%s %s\n", theme.Dim(p, "calibrated:"), lv.calibratedSegment(p, b))
 	fmt.Fprintf(&w, "%s %s\n", theme.Dim(p, "raw:"), theme.Dim(p, b.raw))
 	fmt.Fprintf(&w, "%s %s\n", theme.Dim(p, "eta:"), lv.etaSegment(p, now))
 	fmt.Fprintf(&w, "%s %s\n", theme.Dim(p, "tokens:"), theme.Dim(p, lv.tokenSegment()))
@@ -474,6 +473,18 @@ func (lv *liveState) progressSegment(p theme.Palette, b blendResult) string {
 	filled := b.percent * liveBarRunes / 100
 	bar := strings.Repeat("█", filled) + strings.Repeat("░", liveBarRunes-filled)
 	return theme.Working(p, fmt.Sprintf("%s %d%%", bar, b.percent))
+}
+
+// calibratedSegment shows what the estimator core itself says about
+// this session — range, ETA window, confidence — on its own line, an
+// axis apart from the blended display bar above it. It is a read of
+// the same estimate the raw line's `est` note came from, not a new
+// one; unknown (no fresh tracker milestone) says so right here.
+func (lv *liveState) calibratedSegment(p theme.Palette, b blendResult) string {
+	if !b.estOK {
+		return theme.Dim(p, "— (no estimate)")
+	}
+	return theme.Working(p, estimateCalibratedSegment(b.est))
 }
 
 func (lv *liveState) etaSegment(p theme.Palette, now time.Time) string {

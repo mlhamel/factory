@@ -83,8 +83,10 @@ func TestProgressTextEstimateLadder(t *testing.T) {
 	defer func() { statusNow = orig }()
 
 	liveLog := writeLogFile(t, logDir, "issue-60-20261204-080000.log", now.Add(-2*time.Minute))
-	// 3 of 10 done plus 2 started — a ~40% (estimate) milestone stamped
-	// three minutes ago.
+	// 3 of 10 done plus 2 started — a ~30% point estimate centered on
+	// the ~40% milestone, stamped three minutes ago. The interval is
+	// the neutral half (10) inflated by the plan stamp's staleness
+	// (3 of the 15 quiet minutes → ·1.06 → 10.6): 40 ± 10.6 → ~29–51%.
 	appendTodowriteAt(t, liveLog, now.Add(-3*time.Minute), plan(3, 2, "ship", 10))
 	writeLogFile(t, logDir, "issue-61-20261204-070000.log", now.Add(-30*time.Minute))
 	_ = writeLogFile(t, logDir, "issue-62-20261204-070000.log", now.Add(-time.Minute))
@@ -98,10 +100,12 @@ func TestProgressTextEstimateLadder(t *testing.T) {
 		return &Env{Repo: "mlhamel/factory", LogDir: logDir, Labels: defaultLabels}
 	}
 
-	if got, want := progressText(env(), "60", "working", 3, 4, true), "~40% (estimate) · 75% (3/4 criteria)"; got != want {
+	if got, want := progressText(env(), "60", "working", 3, 4, true),
+		"~29–51% · ETA — (no comparable history) · confidence high · 75% (3/4 criteria)"; got != want {
 		t.Errorf("live estimate + boxes: want %q, got %q", want, got)
 	}
-	if got, want := progressText(env(), "60", "working", 0, 0, false), "~40% (estimate)"; got != want {
+	if got, want := progressText(env(), "60", "working", 0, 0, false),
+		"~29–51% · ETA — (no comparable history) · confidence high"; got != want {
 		t.Errorf("live estimate beats session runtime: want %q, got %q", want, got)
 	}
 	if got, want := progressText(env(), "60", "done", 3, 4, true), "75% (3/4 criteria)"; got != want {
@@ -118,6 +122,59 @@ func TestProgressTextEstimateLadder(t *testing.T) {
 	}
 	if got, want := progressText(env(), "63", "working", 3, 4, true), "75% (3/4 criteria)"; got != want {
 		t.Errorf("garbage log falls back to boxes: want %q, got %q", want, got)
+	}
+}
+
+func TestEstimateCalibratedRendering(t *testing.T) {
+	// The calibrated triplet: range, ETA window, confidence — the
+	// numbers surface, not a single precise-looking point when the
+	// model carries an interval.
+	if got, want := estimateRangeSegment(stepEstimate{Low: 55, High: 75}), "~55–75%"; got != want {
+		t.Errorf("interval: %q, want %q", got, want)
+	}
+	if got, want := estimateCalibratedSegment(stepEstimate{Low: 55, High: 75, EtaLow: 480, EtaHigh: 1080, Confidence: "medium"}),
+		"~55–75% · ETA 8–18 min · confidence medium"; got != want {
+		t.Errorf("triplet: %q, want %q", got, want)
+	}
+
+	// A collapsed interval is one point; the dash would invent spread.
+	if got, want := estimateRangeSegment(stepEstimate{Low: 40, High: 40}), "~40%"; got != want {
+		t.Errorf("collapsed interval: %q, want %q", got, want)
+	}
+
+	// No comparable history behind the ETA read: the window says so
+	// instead of borrowing the interval's numbers.
+	if got, want := estimateCalibratedSegment(stepEstimate{Low: 55, High: 75, Confidence: "medium"}),
+		"~55–75% · ETA — (no comparable history) · confidence medium"; got != want {
+		t.Errorf("no ETA basis: %q, want %q", got, want)
+	}
+
+	// The ETA range floors the low end and ceils the high end, so
+	// rounding never promises less than the model did; past 90
+	// minutes the window switches to hours.
+	if got, want := estimateEtaRange(480, 1080), "8–18 min"; got != want {
+		t.Errorf("minute window: %q, want %q", got, want)
+	}
+	if got, want := estimateEtaRange(125, 3660), "2–61 min"; got != want {
+		t.Errorf("floor/ceil: %q, want %q", got, want)
+	}
+	if got, want := estimateEtaRange(5401, 7260), "2–3 h"; got != want {
+		t.Errorf("hour window: %q, want %q", got, want)
+	}
+
+	// The tail composer splices the step label and the read's age
+	// after the triplet; a zero stamp carries no updated clause.
+	now := time.Date(2026, 12, 4, 8, 40, 0, 0, time.Local)
+	full := estimateCalibratedTailSegment(stepEstimate{
+		Low: 55, High: 75, EtaLow: 480, EtaHigh: 1080, Confidence: "medium",
+		Step: "6/20 — implement",
+	}, now.Add(-2*time.Minute), now)
+	if want := "~55–75% · ETA 8–18 min · confidence medium · 6/20 — implement · updated 2m ago"; full != want {
+		t.Errorf("tail: %q, want %q", full, want)
+	}
+	if got, want := estimateCalibratedTailSegment(stepEstimate{Low: 30, High: 30, Confidence: "low"}, time.Time{}, now),
+		"~30% · ETA — (no comparable history) · confidence low"; got != want {
+		t.Errorf("collapsed tail, no stamp: %q, want %q", got, want)
 	}
 }
 
