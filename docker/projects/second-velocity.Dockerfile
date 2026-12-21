@@ -22,18 +22,70 @@ ARG RUST_VERSION=1.99.0
 
 USER root
 
+# The C toolchain the workspace links through: binutils (ld/as) plus gcc
+# with the libc dev headers (crt1.o/startfiles) — absent from the slim
+# base, which carries only userland plumbing (#998). A session cannot
+# install either itself: the egress fence (#649) denies deb.debian.org,
+# the session user is not root, so the layer bakes them (#999).
+# DL3008: the layer FROMs the pinned base tag; exact .deb versions would
+# churn on every point release and buy nothing over that pin.
+# hadolint ignore=DL3008
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        binutils gcc libc6-dev \
+    && rm -rf /var/lib/apt/lists/*
+
 ENV RUSTUP_HOME=/usr/local/rustup \
     CARGO_HOME=/usr/local/cargo
 
+# rustfmt + clippy ride in with the toolchain install (--component), not
+# via a later `rustup component add`: RUSTUP_HOME stays root-owned, so
+# sessions can read but never write the toolchain and a missing
+# component is unfixable in-session (#999) — the image must ship the
+# full fmt/clippy gate out of the box, installed at build time.
+# CARGO_HOME is chowned so in-session cargo can write its package cache
+# and .package-cache lock (a root-owned CARGO_HOME broke cargo in
+# sessions, #990 gap 1). The chown's uid is exact by construction: the
+# base image's useradd pins agent at uid 1000, and docs/queue-docker.md
+# documents the queue host at that same non-root host uid — the one the
+# runner passes back as --user. RUSTUP_HOME stays root-owned: sessions
+# only read the toolchain.
 RUN curl -sSf https://sh.rustup.rs \
       | env RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo sh -s -- \
           -y --profile minimal --default-toolchain "${RUST_VERSION}" --no-modify-path \
+          --component rustfmt --component clippy \
     && ln -sf "${CARGO_HOME}/bin/"* /usr/local/bin/ \
+    && chown -R agent:agent "${CARGO_HOME}" \
+    && installed="$(rustup component list --installed)" \
+    && printf '%s\n' "${installed}" | grep -q '^rustfmt-' \
+    && printf '%s\n' "${installed}" | grep -q '^clippy-' \
     && rustc --version | grep -q "rustc ${RUST_VERSION}" \
     && cargo --version | grep -q "cargo ${RUST_VERSION}" \
-    && rustc --version && cargo --version
+    && rustfmt --version && clippy-driver --version && rustc --version && cargo --version
 
 RUN chown -R agent:agent /home/agent
+
+# Sessions run --read-only with an arbitrary numeric --user (#1001), so the
+# build-time CARGO_HOME above — /usr/local/cargo, where the rustup shims
+# landed (symlinked into /usr/local/bin) — is unwritable at runtime and
+# every cargo invocation dies reaching for the registry cache. The runtime
+# CARGO_HOME therefore moves to /home/agent/.cargo: /home/agent is a
+# per-session tmpfs (mode=1777) in docker/session-run.sh, HOME=/home/agent
+# comes from the base image, and $HOME/.cargo is exactly what a
+# default-CARGO_HOME assumption resolves to — registry/config/cache writes
+# succeed and default-assuming tools work. RUSTUP_HOME stays read-only by
+# design: the pinned toolchain under /usr/local/rustup is never updated
+# inside a session.
+ENV CARGO_HOME=/home/agent/.cargo
+
+# The runtime CARGO_HOME is where `cargo install` lands its binaries —
+# $CARGO_HOME/bin, on the same per-session tmpfs. The build-time ln -sf
+# chain above symlinks only the /usr/local/cargo shims, so a freshly
+# installed tool was invocable only as ~/.cargo/bin/<tool> by explicit
+# path (#1007). The runtime bin dir rides PATH too, behind the runtime
+# CARGO_HOME it derives from: a "cargo install foo && foo" workflow
+# resolves by bare name, as the crate docs assume.
+ENV PATH=/home/agent/.cargo/bin:${PATH}
 
 # DL3066: the runner launches with --user <host-uid>:<gid>; resolvability
 # of that numeric id is what matters, the named agent account only anchors

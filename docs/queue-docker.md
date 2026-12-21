@@ -46,7 +46,7 @@ every project layer reuses it.
 | `.dockerignore` (repo root, context is repo root) | keeps `.git`, `.opencode`, logs, `node_modules` out of the build context                                                                                                                                     |
 | `docker/base.Dockerfile`                          | `debian:13-slim` + git/gh/jq/node/curl/openssl + pinned opencode (`OPENCODE_VERSION` from `versions.env`) + `openhands/bin/gh-app-token` + system credential helper + non-root `agent` (uid 1000 = host uid) |
 | `docker/projects/factory.Dockerfile`              | Go `1.26.0` layer via the repo's `go/install.sh` + `versions.env`                                                                                                                                            |
-| `docker/projects/second-velocity.Dockerfile`      | Rust layer (`ARG RUST_VERSION`, rustup minimal, system-wide `CARGO_HOME`)                                                                                                                                    |
+| `docker/projects/second-velocity.Dockerfile`      | Rust layer (`ARG RUST_VERSION`, rustup minimal + rustfmt/clippy; build `CARGO_HOME=/usr/local/cargo`, runtime `CARGO_HOME=/home/agent/.cargo`, `PATH=/home/agent/.cargo/bin` (#1001, #1007))                 |
 | `docker/session-run.sh`                           | the runner — one session per container                                                                                                                                                                       |
 
 The runner (`docker/session-run.sh <ISSUE> --prompt …`) mirrors
@@ -226,7 +226,10 @@ fall through to an open network.
   lines ignored: `api.github.com`, `github.com` (GitHub API and
   git-over-HTTPS), `proxy.golang.org`, `sum.golang.org` (Go
   modules), `crates.io`, `index.crates.io`, `static.crates.io` (Rust
-  crates), `registry.npmjs.org` (npm packages: the documented
+  crates), `static.rust-lang.org` (rustup's dist CDN — toolchain and
+  component archives; session-side dist fetches 403'd under the fence,
+  #990; rustup installs need a user-owned RUSTUP_HOME — the baked one
+  is root-owned, #999), `registry.npmjs.org` (npm packages: the documented
   `npx -y prettier@3.1.0 --check` prose gate, #785),
   `models.opencode.ai` (the opencode client's model-catalog
   sync: the client periodically fetches its

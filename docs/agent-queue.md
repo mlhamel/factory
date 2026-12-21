@@ -545,7 +545,10 @@ declares a workflow-file handoff (the `oh-patch` block's column-0
 `needs-human` until every declared handoff has landed on the base
 branch — a pin until the landed blob matches, a bare path until the
 file is gone — and a declaration-free PR body is never relabelled.
-Install and operate: `docs/queue-drainer.md`.
+Install and operate: `docs/queue-drainer.md`. The progress estimate
+the drainer's surfaces render — list rows, claim comments, the
+`show --watch` live view — is documented in "Progress estimates"
+below.
 
 A session that **splits** a large issue (see "Splitting large issues"
 above and `docs/issue-splitting.md`) opens no PR on the parent and
@@ -566,6 +569,91 @@ discovered via its `origin` remote (`QUEUE_REPO` and `QUEUE_REPO_DIR`
 override). Every verb also takes `--repo owner/repo` and `--dir path`
 as one-off flag overrides, so any command can be pointed at another
 repo or checkout without `cd` or env exports.
+
+## Progress estimates
+
+A working claim carries a live progress estimate, rendered the same
+one-segment way on every surface it touches: a `list` or `status`
+row on a working issue renders
+`~55–75% · ETA 8–18 min · confidence medium · 75% (3/4 criteria)` —
+the calibrated triplet followed by the verified checkbox percent —
+the claim comment's `Live progress:` line and the `logs` tailing
+header splice the triplet with its working step and age
+(`… · confidence medium · <step> · updated 5m ago`), and
+`show --watch` gives it the `calibrated:` frame line beside the
+blended bar. Where the estimate comes from, which surfaces splice it
+in and when it goes quiet is `docs/queue-drainer.md`; this section is
+what the numbers mean.
+
+The percent range (`~55–75%`) is where the work plausibly stands. It
+is computed from the tracker milestones the agent checkpoints in the
+session log (`todowrite` plan snapshots): completed todos carry full
+weight, the in-progress todo an age credit ramping from 0.5 to 1.0 as
+the current step ages against its expected pace (one comparable
+session, a neutral 30 minutes), and the step's phase a weight of its
+own — review 0.95, testing 0.9, exploration 0.85, PR 0.8. The
+interval starts 10 points wide around that fold and widens with
+rework churn (todowrite rewrites with no done-count advance, up to
++40%), a stale plan stamp (up to +30% at the 15-minute quiet window),
+a present-but-thin comparable pool (×1.25), a detected conflict
+between the tracker and the milestone anchors (the
+25/45/65/75/85/95% rungs, +8 points) and a failed CI state (+5
+points). An interval that collapses to one point renders without the
+dash (`~55%`), and the number may move backward: the estimate is a
+pure read of the current signals, recomputed from scratch on every
+read, so a re-plan that puts work back in progress legitimately
+lowers it.
+
+The ETA range (`8–18 min`) is how much longer comparable work took.
+Finished passing runs of the same repo (its own earlier runs counted
+once) form the comparable pool; the midpoint is the median's
+remaining time at the current percent, and the window's relative
+spread grows with how under-populated the pool is (±35% on a solid
+pool, ±65% when comparables are thinnest). Both ends render as whole
+minutes — floored low, ceiled high, so rounding never promises less
+than the model did — and switch to hours once the window passes 90
+minutes. `ETA — (no comparable history)` is the honest branch: the
+pool answered nothing, and no range is invented to fill the space.
+
+The confidence word is the model's own trust in its narrowing, on a
+fixed ladder — `high` at 0.65 or above, `medium` down to 0.4, `low`
+below that. Trust starts at 0.85 and loses to the same forces the
+interval widens on: churn (−0.12 at full), staleness (−0.2), a thin
+or uninformative comparable pool (−0.08), a milestone conflict
+(−0.2), a failed CI state (−0.1) — plus one more, history absent
+altogether (−0.03), the branch the queue's live readers always sit
+in. A `low` read is not an error to fix but the estimate saying its
+basis is thin — the weight to put on the other two numbers.
+
+The estimate degrades by saying less, never by inventing. It stays
+fresh only while the session log sits inside the 15-minute quiet
+window; a finished or quiet session reports none. The model accepts
+more inputs than the log alone can supply — comparable history and
+milestone anchors are wired in by callers that want the sharper read
+while the queue's live readers feed only the tracker fold, the step
+age and churn — so a live render carries the no-history ETA and the
+neutral interval, churn and staleness its only widenings, rather
+than the sharper reads history and anchors would buy. When neither
+a tracker fold nor any history backs a number, the core reports
+unknown and the surfaces fall along their own fallback ladders
+instead (the verified checkbox percent, else the session runtime,
+else "n/a"; the live frame's raw note `est — (no estimate)`), so
+thin signal never becomes a precise-looking number. And nothing in
+the queue consults the estimate: it is advisory display data only —
+it checks no box, flips no label, gates no decision, and the
+drainer's outcome logic is untouched by it.
+
+The calibration is grounded by a backtest harness
+(`internal/queue/estimate_backtest.go`): the queue's session logs are
+paired with their finished-pass cost records, each session's fold
+state is replayed through the live folding code, and samples taken at
+every plan milestone and the 25/50/75% marks of the session span are
+scored against the paired clock truth — point error for the fixed
+half-credit blend, interval coverage, width and ETA error for the
+calibrated model — so a confidence word can be compared with how
+often it was right. The harness is evidence tooling only: it writes
+nothing into the queue state, gates nothing, and stays advisory like
+the estimate itself.
 
 ## Other repos
 

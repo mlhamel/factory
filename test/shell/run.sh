@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2329  # case functions are invoked indirectly via run_case
-# 44 case sources resolve at runtime (cases/ order = execution order,
+# 49 case sources resolve at runtime (cases/ order = execution order,
 # copied into the snapshot; shellcheck cannot follow them).
 # shellcheck disable=SC1091
 # test/shell/run.sh — committed harness for the bootstrap scripts.
@@ -1180,6 +1180,7 @@ source "${CASES_DIR}/46-github-app-stage.sh"
 source "${CASES_DIR}/47-docker-session-run-wip-salvage-teardown-issue-918.sh"
 source "${CASES_DIR}/47-opencode-gh-app-shim-migration.sh"
 source "${CASES_DIR}/48-docker-session-run-config-derivation-issue-945.sh"
+source "${CASES_DIR}/49-docker-second-velocity-runtime-cargo-home-issue-1001.sh"
 source "${CASES_DIR}/49-github-app-manifest-flow.sh"
 
 echo "shell tests: ${PASS_COUNT} passed, ${FAIL_COUNT} failed, ${SKIP_COUNT} skipped"
