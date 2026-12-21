@@ -27,12 +27,26 @@ USER root
 # base, which carries only userland plumbing (#998). A session cannot
 # install either itself: the egress fence (#649) denies deb.debian.org,
 # the session user is not root, so the layer bakes them (#999).
+#
+# pkg-config + libasound2-dev ride the same layer (#1019): the
+# alsa-sys build script that every sv-client build pulls in (via
+# cpal/kira, voice feature off included) hard-requires
+# `pkg_config::probe("alsa")` and panics without a `pkg-config` binary
+# and an `alsa.pc` — neither exists on the slim base. The voice feature
+# itself stays provisioned-session territory: its build-time native-lib
+# downloads (sherpa-onnx, the GitHub release CDN) are unreachable under
+# the fence, so the egress-restricted slot keeps never building it.
 # DL3008: the layer FROMs the pinned base tag; exact .deb versions would
 # churn on every point release and buy nothing over that pin.
 # hadolint ignore=DL3008
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        binutils gcc libc6-dev \
+        binutils gcc libc6-dev pkg-config libasound2-dev \
+    && test -x "$(command -v cc)" \
+    && test -x "$(command -v pkg-config)" \
+    && alsa_version="$(pkg-config --modversion alsa)" \
+    && test -n "${alsa_version}" \
+    && echo "apt layer: $(cc --version | head -n 1); alsa ${alsa_version} probed" \
     && rm -rf /var/lib/apt/lists/*
 
 ENV RUSTUP_HOME=/usr/local/rustup \
