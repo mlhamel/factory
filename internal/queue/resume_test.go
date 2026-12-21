@@ -566,8 +566,8 @@ func TestQuoteForBody(t *testing.T) {
 
 func TestClarificationSectionRendersQuotedRounds(t *testing.T) {
 	rounds := []clarRound{
-		{question: clarQuestion95, answers: []string{"1. A — token."}},
-		{question: "**Question for the human:**\n\n2. X or Y?", answers: []string{"2. Y", "also, Z stays"}},
+		{question: clarQuestion95, answers: []clarReply{{body: "1. A — token."}}},
+		{question: "**Question for the human:**\n\n2. X or Y?", answers: []clarReply{{body: "2. Y"}, {body: "also, Z stays"}}},
 	}
 	want := `## Clarifications (folded from the comment thread)
 
@@ -1057,5 +1057,309 @@ func TestResumeDryRunPreviewsTheAskAgain(t *testing.T) {
 	}
 	if strings.Contains(ghLog, "--body") {
 		t.Fatalf("dry-run must not post anything:\n%s", ghLog)
+	}
+}
+
+// #984 fixtures and tests: the drainer adds one 👍 (REST content=+1)
+// reaction per answer comment whose round was accepted, before the 📝
+// receipt lands — skipped for free-text replies, on the ask-again path,
+// for bot-authored comments, and when the bot's own reaction is
+// already there (GET pre-check). A failing reaction API is a WARNING,
+// never a blocker.
+
+const reactGetPath = "gh api repos/mlhamel/factory/issues/comments/9015/reactions -f content=+1"
+
+const reactPostPath = "gh api repos/mlhamel/factory/issues/comments/9015/reactions --method POST -f content=+1"
+
+// clarReplyOneQuestion is the single-question round's answer: a bare
+// digit as the whole comment (the #980 bare-digit carve-out).
+const clarReplyOneQuestion = "2"
+
+// reactTestEnv shapes the Env with a BotUser so the pre-check's login
+// normalization (bare `mlhamel-factory-agent` vs `[bot]`) is exercised
+// the way production always runs.
+func reactTestEnv(t *testing.T, tokenPath string) *Env {
+	return &Env{Repo: "mlhamel/factory", LogDir: t.TempDir(), TokenBin: tokenPath,
+		Labels: defaultLabels, BotUser: defaultBotUser}
+}
+
+func TestResumeReactsOnParsedAnswer(t *testing.T) {
+	bin := stubPath(t)
+	tokenPath := stubToken(t, bin)
+	data := stubGhData(t)
+	stubGh(t, bin)
+	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
+	writeStubData(t, data, "state-95", resumeState("open", `{"name":"needs-human"}`))
+	writeStubData(t, data, "comments-95", clarCommentsFixture(fmt.Sprintf(
+		`{"author":{"login":"mlhamel-factory-agent[bot]"},"body":%q,"createdAt":"2026-12-07T22:05:00Z"},
+{"id":9015,"author":{"login":"mlhamel"},"body":%q,"createdAt":"2026-12-07T23:00:00Z"}`, clarKeycapOneQuestion, clarReplyOneQuestion)))
+
+	env := reactTestEnv(t, tokenPath)
+	out, err := Resume(env, []string{"95"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(ghLog, reactGetPath); n != 1 {
+		t.Fatalf("want exactly one reaction pre-check GET, found %d:\n%s", n, ghLog)
+	}
+	if n := strings.Count(ghLog, reactPostPath); n != 1 {
+		t.Fatalf("want exactly one reaction POST, found %d:\n%s", n, ghLog)
+	}
+	if !containsWholeLine(out, "queue: issue #95: 👍 answer reaction added on comment 9015") {
+		t.Fatalf("output missing the reaction line:\n%s", out)
+	}
+	// The reaction precedes the 📝 receipt in the flow; the receipt is
+	// still posted, and the fold still lands.
+	if n := strings.Count(ghLog, "--body 📝 Recorded:"); n != 1 {
+		t.Fatalf("the 📝 receipt must still be posted exactly once, found %d:\n%s", n, ghLog)
+	}
+	if !containsWholeLine(out, "queue: issue #95: 📝 recorded-answers ack posted") {
+		t.Fatalf("output missing the ack line:\n%s", out)
+	}
+	if !containsWholeLine(out, "queue: issue #95: appended the folded clarification Q&A to the end of the body") {
+		t.Fatalf("output missing the fold line:\n%s", out)
+	}
+}
+
+func TestResumeReactsOnCompactMultiQuestionAnswer(t *testing.T) {
+	bin := stubPath(t)
+	tokenPath := stubToken(t, bin)
+	data := stubGhData(t)
+	stubGh(t, bin)
+	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
+	writeStubData(t, data, "state-95", resumeState("open", `{"name":"needs-human"}`))
+	writeStubData(t, data, "comments-95", clarCommentsFixture(fmt.Sprintf(
+		`{"author":{"login":"mlhamel-factory-agent[bot]"},"body":%q,"createdAt":"2026-12-07T22:05:00Z"},
+{"id":9015,"author":{"login":"mlhamel"},"body":%q,"createdAt":"2026-12-07T23:00:00Z"}`, clarKeycapTwoQuestions, clarReplyTwoQuestions)))
+
+	env := reactTestEnv(t, tokenPath)
+	if _, err := Resume(env, []string{"95"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// One comment carries both picks — one reaction total.
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(ghLog, reactPostPath); n != 1 {
+		t.Fatalf("the compact multi-question answer earns exactly one reaction, found %d:\n%s", n, ghLog)
+	}
+	if !containsFragment(ghLog, "gh issue comment 95 --repo mlhamel/factory --body 📝 Recorded: Q1 → 2️⃣ keychain — safer; Q2 → 1️⃣ docker — fast") {
+		t.Fatalf("gh log missing the multi-question 📝 receipt:\n%s", ghLog)
+	}
+}
+
+func TestResumeReactsOnEachAlignedReply(t *testing.T) {
+	bin := stubPath(t)
+	tokenPath := stubToken(t, bin)
+	data := stubGhData(t)
+	stubBin(t, bin, "gh", `if [ "$1" = "issue" ] && [ "$2" = "edit" ]; then
+  prev=""
+  for a in "$@"; do
+    if [ "$prev" = "--body-file" ]; then jq -Rs '{body: ., title: "Drain the queue"}' "$a" > "${GH_STUB_DATA:?}/body-95"; fi
+    prev="$a"
+  done
+fi
+`+ghStubBody)
+	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
+	writeStubData(t, data, "state-95", resumeState("open", `{"name":"needs-human"}`))
+	writeStubData(t, data, "comments-95", clarCommentsFixture(fmt.Sprintf(
+		`{"author":{"login":"mlhamel-factory-agent[bot]"},"body":%q,"createdAt":"2026-12-07T22:05:00Z"},
+{"id":9015,"author":{"login":"mlhamel"},"body":"2","createdAt":"2026-12-07T23:00:00Z"},
+{"id":9016,"author":{"login":"mlhamel"},"body":"I confirm — 2️⃣ podman — rootless.","createdAt":"2026-12-07T23:02:00Z"}`, clarKeycapOneQuestion)))
+
+	env := reactTestEnv(t, tokenPath)
+	if _, err := Resume(env, []string{"95"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Two aligned replies in one accepted round: one reaction each —
+	// the bare digit on 9015, the repeating follow-up on 9016.
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{
+		"gh api repos/mlhamel/factory/issues/comments/9015/reactions --method POST -f content=+1",
+		"gh api repos/mlhamel/factory/issues/comments/9016/reactions --method POST -f content=+1",
+	} {
+		if n := strings.Count(ghLog, p); n != 1 {
+			t.Fatalf("want exactly one POST for %q, found %d:\n%s", p, n, ghLog)
+		}
+	}
+	// The "I confirm" reply repeats the same pick, so the round stays
+	// aligned and both replies parse: assert the fold carries both.
+	payload, err := ghFatal(env, "issue", "view", "95", "--repo", "mlhamel/factory", "--json", "body,title",
+		"--jq", "\"\\(.body // \"\")\"")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"> 2", "> I confirm — 2️⃣ podman — rootless."} {
+		if !strings.Contains(payload, want) {
+			t.Fatalf("the fold must carry every reply, missing %q:\n%s", want, payload)
+		}
+	}
+}
+
+func TestResumeSkipsReactionOnUnparsedRound(t *testing.T) {
+	bin := stubPath(t)
+	tokenPath := stubToken(t, bin)
+	data := stubGhData(t)
+	stubGh(t, bin)
+	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
+	writeStubData(t, data, "state-95", resumeState("open", `{"name":"needs-human"}`))
+	writeStubData(t, data, "comments-95", clarCommentsFixture(fmt.Sprintf(
+		`{"author":{"login":"mlhamel-factory-agent[bot]"},"body":%q,"createdAt":"2026-12-07T22:05:00Z"},
+{"id":9015,"author":{"login":"mlhamel"},"body":"5","createdAt":"2026-12-07T23:00:00Z"}`, clarKeycapOneQuestion)))
+
+	env := reactTestEnv(t, tokenPath)
+	out, err := Resume(env, []string{"95"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// #980's ask-again path: no fold, no receipt, and — new in #984 —
+	// no success reaction for an answer the drainer did not accept.
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(ghLog, "api") {
+		t.Fatalf("an unparsed round must never touch the reaction API:\n%s", ghLog)
+	}
+	if strings.Contains(out, "reaction added") {
+		t.Fatalf("an unparsed round must not earn a reaction:\n%s", out)
+	}
+	if !containsWholeLine(out, "queue: issue #95: unreadable numbered answer — nothing folded or relabeled; the issue stays needs-human") {
+		t.Fatalf("output missing the ask-again path:\n%s", out)
+	}
+}
+
+func TestResumeNeverReactsToBotAuthoredAnswer(t *testing.T) {
+	bin := stubPath(t)
+	tokenPath := stubToken(t, bin)
+	data := stubGhData(t)
+	stubGh(t, bin)
+	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
+	writeStubData(t, data, "state-95", resumeState("open", `{"name":"needs-human"}`))
+	writeStubData(t, data, "comments-95", clarCommentsFixture(fmt.Sprintf(
+		`{"author":{"login":"mlhamel-factory-agent[bot]"},"body":%q,"createdAt":"2026-12-07T22:05:00Z"},
+{"id":9016,"author":{"login":"github-actions[bot]"},"body":"2","createdAt":"2026-12-07T23:00:00Z"}`, clarKeycapOneQuestion)))
+
+	env := reactTestEnv(t, tokenPath)
+	out, err := Resume(env, []string{"95"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A bot-authored "2" is not an operator answer (#980): nothing is
+	// answered, so there is no reaction to hand out either.
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(ghLog, "api") {
+		t.Fatalf("a bot-authored comment must never be reacted on:\n%s", ghLog)
+	}
+	if strings.Contains(out, "📝 recorded-answers ack posted") {
+		t.Fatalf("a bot-authored comment must not trigger the receipt:\n%s", out)
+	}
+}
+
+func TestResumeReactionPreCheckSkipsKnownReaction(t *testing.T) {
+	bin := stubPath(t)
+	tokenPath := stubToken(t, bin)
+	data := stubGhData(t)
+	stubGh(t, bin)
+	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
+	writeStubData(t, data, "state-95", resumeState("open", `{"name":"needs-human"}`))
+	writeStubData(t, data, "comments-95", clarCommentsFixture(fmt.Sprintf(
+		`{"author":{"login":"mlhamel-factory-agent[bot]"},"body":%q,"createdAt":"2026-12-07T22:05:00Z"},
+{"id":9015,"author":{"login":"mlhamel"},"body":"2","createdAt":"2026-12-07T23:00:00Z"}`, clarKeycapOneQuestion)))
+	// The pass that crashed after reacting, replayed: the list already
+	// carries the bot's 👍 (bare login, as GitHub serves it live).
+	writeStubData(t, data, "reaction-9015", `[{"user":{"login":"mlhamel-factory-agent"},"content":"+1"}]`)
+
+	env := reactTestEnv(t, tokenPath)
+	out, err := Resume(env, []string{"95"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(ghLog, reactGetPath); n != 1 {
+		t.Fatalf("want exactly one pre-check GET, found %d:\n%s", n, ghLog)
+	}
+	if n := strings.Count(ghLog, reactPostPath); n != 0 {
+		t.Fatalf("a pre-existing 👍 must skip the POST, found %d:\n%s", n, ghLog)
+	}
+	if !containsWholeLine(out, "queue: issue #95: 👍 answer reaction already on comment 9015") {
+		t.Fatalf("output missing the already-reacted line:\n%s", out)
+	}
+	// The receipt is still owed when the pass it was posted on never
+	// ran to completion.
+	if !containsWholeLine(out, "queue: issue #95: 📝 recorded-answers ack posted") {
+		t.Fatalf("output missing the ack line:\n%s", out)
+	}
+}
+
+func TestResumeReactionFailureWarnsAndContinues(t *testing.T) {
+	bin := stubPath(t)
+	tokenPath := stubToken(t, bin)
+	data := stubGhData(t)
+	stubBin(t, bin, "gh", `if [ "$1" = "issue" ] && [ "$2" = "edit" ]; then
+  prev=""
+  for a in "$@"; do
+    if [ "$prev" = "--body-file" ]; then jq -Rs '{body: ., title: "Drain the queue"}' "$a" > "${GH_STUB_DATA:?}/body-95"; fi
+    prev="$a"
+  done
+fi
+`+ghStubBody)
+	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
+	t.Setenv("GH_STUB_REACT_RC", "1")
+	writeStubData(t, data, "state-95", resumeState("open", `{"name":"needs-human"}`))
+	writeStubData(t, data, "comments-95", clarCommentsFixture(fmt.Sprintf(
+		`{"author":{"login":"mlhamel-factory-agent[bot]"},"body":%q,"createdAt":"2026-12-07T22:05:00Z"},
+{"id":9015,"author":{"login":"mlhamel"},"body":"2","createdAt":"2026-12-07T23:00:00Z"}`, clarKeycapOneQuestion)))
+
+	env := reactTestEnv(t, tokenPath)
+	out, err := Resume(env, []string{"95"})
+	if err != nil {
+		t.Fatalf("a failed reaction must not fail the resume: %v\n%s", err, out)
+	}
+
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(ghLog, reactPostPath); n != 1 {
+		t.Fatalf("want exactly one attempted POST, found %d:\n%s", n, ghLog)
+	}
+	if !containsWholeLine(out, "queue: WARNING could not react 👍 on answer comment 9015 (exit status 1: gh: API rate limit exceeded for installation)") {
+		t.Fatalf("output missing the reaction WARNING:\n%s", out)
+	}
+	// The WARNING buys nothing: the receipt, the fold and the relabel
+	// all still land, and the resume is a success.
+	if !containsWholeLine(out, "queue: issue #95: 📝 recorded-answers ack posted") {
+		t.Fatalf("output missing the ack line:\n%s", out)
+	}
+	if !containsWholeLine(out, "queue: issue #95: appended the folded clarification Q&A to the end of the body") {
+		t.Fatalf("output missing the fold line:\n%s", out)
+	}
+	// The answer is recorded in the body regardless of the reaction.
+	payload, perr := ghFatal(env, "issue", "view", "95", "--repo", "mlhamel/factory", "--json", "body,title",
+		"--jq", "\"\\(.body // \"\")\"")
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	if !strings.Contains(payload, `**Chosen (parsed):**\n- Q1 → podman — rootless`) {
+		t.Fatalf("the answer must be recorded despite the failed reaction:\n%s", payload)
 	}
 }

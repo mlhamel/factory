@@ -711,6 +711,37 @@ if [ "$1" = "api" ]; then
         printf '[]\n'
       fi
       ;;
+    */issues/comments/*/reactions*)
+      # #984: the answer-reaction contract — the GET lists the
+      # comment's reactions filtered to content=+1 (fixture
+      # reaction-<id>, [] when none is seeded), the POST (--method
+      # POST -f content=+1) adds one. GH_STUB_REACT_RC is the
+      # failure lever, refusing the POST with gh's own phrasing so
+      # the resume flow's log-and-continue lane is exercised.
+      id="$(printf '%s\n' "$2" | sed -E 's#.*/issues/comments/([0-9]+)/reactions.*#\1#')"
+      prev=""
+      method="GET"
+      for a in "$@"; do
+        case "$prev" in
+          --method) method="$a" ;;
+        esac
+        prev="$a"
+      done
+      if [ "$method" = "POST" ]; then
+        if [ "${GH_STUB_REACT_RC:-0}" != "0" ]; then
+          printf 'gh: API rate limit exceeded for installation\n' >&2
+          exit "$GH_STUB_REACT_RC"
+        fi
+        printf '%s\n' '{"id":991,"user":{"login":"mlhamel-factory-agent"},"content":"+1"}'
+        exit 0
+      fi
+      f="${GH_STUB_DATA:?}/reaction-$id"
+      if [ -f "$f" ]; then
+        cat "$f"
+      else
+        printf '[]\n'
+      fi
+      ;;
     */issues/comments/*)
       # GET reads the fixture's body; --method PATCH -f body=… persists
       # it back — the claim-comment updater's whole REST contract.

@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -26,11 +27,24 @@ const (
 	// the body) and marks the comment as drainer-authored so an ack can
 	// never be folded as an operator answer (see isDrainerComment).
 	ackEmoji = "📝"
+	// #984: reactionAckEmoji is the SUCCESS reaction the drainer adds
+	// once per accepted answer comment (REST content `+1`) before the
+	// 📝 receipt: a 👍 reads as "received and accepted" — the answer is
+	// being recorded — while 👀 would read as "just looking". GitHub's
+	// reaction set caps the choices at 👍 👎 😄 🎉 😕 ❤️ 🚀 👀, so a
+	// numbered option itself can never be a reaction: the keycap answer
+	// and the recognition never collide.
+	reactionAckEmoji = "👍"
 )
 
-// jqClarComments renders every comment as one TSV row (author, body);
-// @tsv escapes newlines and tabs inside the body so rows stay one line.
-const jqClarifications = `[.comments[] | [(.author.login // ""), (.body // "")] | @tsv] | .[]`
+// jqClarifications renders every comment as one TSV row (comment id,
+// author, body); @tsv escapes newlines and tabs inside the body so
+// rows stay one line. The id feeds the #984 reaction ack — a row whose
+// id is empty (old payloads) parses fine but can never be reacted on.
+// The parens around the tostring cast are load-bearing: jq binds `,`
+// tighter than `|`, so the bare cell would pipe `.author` onto the
+// cast's "" output and fail every row.
+const jqClarifications = `[.comments[] | [((.id // "") | tostring), (.author.login // ""), (.body // "")] | @tsv] | .[]`
 
 // Resume relabels an open `needs-human` issue back to `agent-ready` and,
 // with a message, appends a dated operator note to the END of the issue
@@ -222,6 +236,24 @@ func Resume(e *Env, args []string) (string, error) {
 		os.Remove(bodyPath)
 		if cf.fold != "" {
 			b.WriteString(fmt.Sprintf("queue: issue #%s: appended the folded clarification Q&A to the end of the body\n", n))
+			// #984: the 👍 success reactions precede the 📝 receipt —
+			// the fold has landed, so the answers are accepted and
+			// worth recognizing; a reaction that fails is logged and
+			// moves on (never blocks the receipt nor the resume).
+			for _, id := range cf.react {
+				reacted, err := addAnswerReaction(e, repo, id)
+				switch {
+				case err != nil:
+					b.WriteString(fmt.Sprintf("queue: WARNING could not react %s on answer comment %s (%s)\n",
+						reactionAckEmoji, id, err))
+				case reacted:
+					b.WriteString(fmt.Sprintf("queue: issue #%s: %s answer reaction added on comment %s\n",
+						n, reactionAckEmoji, id))
+				default:
+					b.WriteString(fmt.Sprintf("queue: issue #%s: %s answer reaction already on comment %s\n",
+						n, reactionAckEmoji, id))
+				}
+			}
 			// #980: the 📝 receipt follows the body edit it
 			// acknowledges — once (an identical ack already in the
 			// thread would have blanked cf.ack in foldClarifications).
@@ -282,12 +314,20 @@ func appendNoteToBody(body, note string) string {
 	return body + sep + note
 }
 
+// clarReply is one comment row the fold loop can attribute: the id
+// comes along for the #984 reaction ack ("" for payloads old enough to
+// omit it — such answers fold but can never be reacted on).
+type clarReply struct {
+	id   string
+	body string
+}
+
 // clarRound is one question round: the drainer's marker comment plus
 // every reply after it that the drainer did not author. picks is
 // filled only for rounds that are about to be folded.
 type clarRound struct {
 	question string
-	answers  []string
+	answers  []clarReply
 	picks    []clarPick
 }
 
@@ -314,10 +354,13 @@ type roundProblem struct {
 
 // clarFold is what one comment fetch yields for the emoji protocol.
 type clarFold struct {
-	fold  string // "## Clarifications…" section, "" when nothing to fold
-	ack   string // 📝 receipt comment, "" when no new picks to acknowledge
-	ask   string // ask-again comment, non-empty when an answer is unreadable
-	asked bool   // the identical ask-again comment is already in the thread
+	fold  string   // "## Clarifications…" section, "" when nothing to fold
+	ack   string   // 📝 receipt comment, "" when no new picks to acknowledge
+	ask   string   // ask-again comment, non-empty when an answer is unreadable
+	asked bool     // the identical ask-again comment is already in the thread
+	react []string // #984: comment ids to react 👍 on — every reply of an
+	// accepted round that itself parsed to at least one recorded pick,
+	// in thread order; empty on the ask path and for free-text replies
 }
 
 // foldClarifications reads the comment thread once and builds a
@@ -342,7 +385,7 @@ func foldClarifications(e *Env, repo, n, stamp string) (clarFold, error) {
 	var bodies []string
 	for _, line := range strings.Split(strings.TrimRight(payload, "\n"), "\n") {
 		// Trim terminators only: a @tsv row may legitimately start
-		// with a tab (empty author login) or answer text, and
+		// with a tab (empty comment id) or answer text, and
 		// TrimSpace would eat into it.
 		line = strings.Trim(line, "\r\n")
 		if line == "" {
@@ -350,7 +393,7 @@ func foldClarifications(e *Env, repo, n, stamp string) (clarFold, error) {
 		}
 		// Real gh prints the @tsv rows raw; the test stub's plain jq
 		// JSON-encodes each one — strip the quotes, then unescape.
-		author, body, ok := parseCommentRow(line)
+		id, author, body, ok := parseCommentRow(line)
 		if !ok {
 			continue
 		}
@@ -359,16 +402,22 @@ func foldClarifications(e *Env, repo, n, stamp string) (clarFold, error) {
 		case strings.Contains(body, clarificationMarker):
 			rounds = append(rounds, clarRound{question: body})
 		case len(rounds) > 0 && !isDrainerComment(author, body):
-			rounds[len(rounds)-1].answers = append(rounds[len(rounds)-1].answers, body)
+			rounds[len(rounds)-1].answers = append(rounds[len(rounds)-1].answers, clarReply{id: id, body: body})
 		}
 	}
 	var answered []clarRound
 	var problems []string
+	var react []string
 	for _, r := range rounds {
 		if len(r.answers) == 0 {
 			continue
 		}
-		picks, ps := parseRoundAnswers(r.answers, clarQuestions(r.question))
+		qs := clarQuestions(r.question)
+		parsed := make([]string, 0, len(r.answers))
+		for _, a := range r.answers {
+			parsed = append(parsed, a.body)
+		}
+		picks, ps := parseRoundAnswers(parsed, qs)
 		if len(ps) > 0 {
 			for _, p := range ps {
 				problems = append(problems, fmt.Sprintf("- round %d reply %s: %s",
@@ -377,6 +426,23 @@ func foldClarifications(e *Env, repo, n, stamp string) (clarFold, error) {
 			continue
 		}
 		r.picks = picks
+		// #984: an accepted round earns the 👍 reaction on every reply
+		// that itself parsed to at least one recorded pick — the one
+		// numbered reply of a single-question round, the compact
+		// Q1/Q2 list, a per-question follow-up, even a repeated
+		// identical pick. Free-text replies inside the round answer
+		// prose, not numbers, and stay unreacted; a round with any
+		// problem reacts nowhere (the ask replaces it). The parse is
+		// deterministic, so re-parsing each reply against its own
+		// round is a safe way to attribute the picks to comments.
+		for _, a := range r.answers {
+			if a.id == "" || slices.Contains(react, a.id) {
+				continue
+			}
+			if p, reason := parseClarAnswer(a.body, qs); reason == "" && len(p) > 0 {
+				react = append(react, a.id)
+			}
+		}
 		answered = append(answered, r)
 	}
 	var cf clarFold
@@ -388,6 +454,7 @@ func foldClarifications(e *Env, repo, n, stamp string) (clarFold, error) {
 		return clarFold{}, nil
 	default:
 		cf.fold = clarificationSection(stamp, answered)
+		cf.react = react
 		if cf.ack = clarAck(answered); cf.ack != "" && slices.Contains(bodies, cf.ack) {
 			cf.ack = ""
 		}
@@ -395,24 +462,60 @@ func foldClarifications(e *Env, repo, n, stamp string) (clarFold, error) {
 	return cf, nil
 }
 
-// parseCommentRow splits one TSV comment row into author and body.
+// parseCommentRow splits one TSV comment row into id, author and body.
 // Real gh prints the @tsv rows raw; the test stub's plain jq encodes
 // each row as a JSON string — a fully quoted row is decoded first,
 // then tsvUnescape handles the @tsv escapes (newlines, tabs, quotes)
 // either way. GitHub logins never start with a quote, so a leading
 // quote unambiguously marks the stub's JSON form.
-func parseCommentRow(line string) (author, body string, ok bool) {
+func parseCommentRow(line string) (id, author, body string, ok bool) {
 	row := line
 	if strings.HasPrefix(line, "\"") {
 		if u, err := strconv.Unquote(line); err == nil {
 			row = u
 		}
 	}
-	f := strings.SplitN(tsvUnescape(row), "\t", 2)
-	if len(f) < 2 {
-		return "", "", false
+	f := strings.SplitN(tsvUnescape(row), "\t", 3)
+	if len(f) < 3 {
+		return "", "", "", false
 	}
-	return f[0], f[1], true
+	return f[0], f[1], f[2], true
+}
+
+// addAnswerReaction adds the #984 success reaction (👍, REST content
+// `+1`) to one parsed answer comment. Idempotent by construction, two
+// layers deep: the pre-check lists the comment's reactions filtered to
+// +1 and skips the POST when any of them is the drainer's own login
+// (botUserMatches folds the login's renderings together), and GitHub
+// itself refuses a second identical reaction per user — so a pass that
+// crashed right after reacting, or a human-answered round replayed by
+// the watcher, never lands a duplicate. The reacted flag tells the
+// caller which of the two benign outcomes happened; the error return
+// exists to be logged as a WARNING and nothing more — a failed reaction
+// must never block the 📝 receipt recorded right after it, nor the
+// resume flow that follows.
+func addAnswerReaction(e *Env, repo, id string) (reacted bool, err error) {
+	path := fmt.Sprintf("repos/%s/issues/comments/%s/reactions", repo, id)
+	out, err := GhApp(e, "api", path, "-f", "content=+1")
+	if err != nil {
+		return false, err
+	}
+	var rs []struct {
+		User struct {
+			Login string `json:"login"`
+		} `json:"user"`
+	}
+	if jsonErr := json.Unmarshal([]byte(out), &rs); jsonErr == nil {
+		for _, r := range rs {
+			if botUserMatches(r.User.Login, e.BotUser) {
+				return false, nil
+			}
+		}
+	}
+	if _, err := GhApp(e, "api", path, "--method", "POST", "-f", "content=+1"); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // Keycap emoji matching. The variation selector (U+FE0F) is optional —
@@ -735,7 +838,7 @@ func clarificationSection(stamp string, rounds []clarRound) string {
 			if j > 0 {
 				b.WriteString("\n")
 			}
-			b.WriteString(quoteForBody(a))
+			b.WriteString(quoteForBody(a.body))
 		}
 		if r.picks != nil {
 			b.WriteString("\n**Chosen (parsed):**")
