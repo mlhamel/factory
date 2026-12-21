@@ -22,16 +22,36 @@ ARG RUST_VERSION=1.99.0
 
 USER root
 
+# The C link tooling rustc needs on linux-gnu (the cc driver + binutils'
+# GNU ld/as) — absent from the slim base. A session cannot install either
+# itself: the egress fence (#649) denies deb.debian.org, the session user
+# is not root, so the layer bakes them (#999).
+# DL3008: the layer FROMs the pinned base tag; exact .deb versions would
+# churn on every point release and buy nothing over that pin.
+# hadolint ignore=DL3008
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends binutils gcc \
+    && rm -rf /var/lib/apt/lists/*
+
 ENV RUSTUP_HOME=/usr/local/rustup \
     CARGO_HOME=/usr/local/cargo
 
+# rustfmt + clippy ride in with the toolchain install (--component), not
+# via a later `rustup component add`: that fetches the component archives
+# from static.rust-lang.org, which the session egress fence (#649) denies,
+# so a missing component is unworkable in-session (#999) — the image must
+# ship the full fmt/clippy gate out of the box.
 RUN curl -sSf https://sh.rustup.rs \
       | env RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo sh -s -- \
           -y --profile minimal --default-toolchain "${RUST_VERSION}" --no-modify-path \
+          --component rustfmt --component clippy \
     && ln -sf "${CARGO_HOME}/bin/"* /usr/local/bin/ \
+    && installed="$(rustup component list --installed)" \
+    && printf '%s\n' "${installed}" | grep -q '^rustfmt-' \
+    && printf '%s\n' "${installed}" | grep -q '^clippy-' \
     && rustc --version | grep -q "rustc ${RUST_VERSION}" \
     && cargo --version | grep -q "cargo ${RUST_VERSION}" \
-    && rustc --version && cargo --version
+    && rustfmt --version && clippy-driver --version && rustc --version && cargo --version
 
 RUN chown -R agent:agent /home/agent
 
