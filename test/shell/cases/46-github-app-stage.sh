@@ -18,6 +18,13 @@
 # the stub decides its fate off GITHUB_APP_ID exactly like the Go
 # suite's stub does (no id: the classified "App is not installed for"
 # die; an id: an unclassified jwt failure).
+#
+# Every case here stubs docker too (#936 prereq gate): setup's earliest
+# stage probes `docker info --format version={{.ServerVersion}}`, and on
+# a docker-less host that probe dies at LookPath — "docker: absent" and
+# exit 2 before this file's stage is ever reached. stub_docker feeds the
+# probe a healthy answer and nothing else: the fixture replaces the
+# prerequisite only, every assertion below stays the stage's own.
 
 app_require_gobuild() {
   # The cases build ./cmd/factory like the Makefile does (13-cmd-factory
@@ -86,6 +93,7 @@ case_github_app_check_missing_report() {
   unset GITHUB_APP_ID GITHUB_APP_KEY_FILE
   local rc count
   stub_gh
+  stub_docker
   app_token_stub
   app_build_factory "${CASE_BIN}/factory"
   check_rc 0 "$?" "cmd/factory builds"
@@ -124,6 +132,7 @@ case_github_app_no_prompts_instructions() {
   unset GITHUB_APP_ID GITHUB_APP_KEY_FILE
   local rc
   stub_gh
+  stub_docker
   app_token_stub
   app_build_factory "${CASE_BIN}/factory"
   check_rc 0 "$?" "cmd/factory builds"
@@ -153,6 +162,7 @@ case_github_app_pair_does_not_mint() {
   unset GITHUB_APP_ID GITHUB_APP_KEY_FILE
   local rc
   stub_gh
+  stub_docker
   app_token_stub
   app_build_factory "${CASE_BIN}/factory"
   check_rc 0 "$?" "cmd/factory builds"
