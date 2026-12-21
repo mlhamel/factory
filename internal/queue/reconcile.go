@@ -88,24 +88,124 @@ func reconcileLabelState(e *Env, repo string) string {
 	for i := range issues {
 		issues[i].isIssue = true
 	}
+	// #975 The walk is two-phase: the issues first — the machine's own
+	// subjects, and the queue's source of truth — then the pull
+	// requests, once. One merged number-sorted slice keeps both passes
+	// deterministic; each row is visited once per phase, and the kind
+	// stamps decide who it is.
 	rows := make([]reconObject, 0, len(issues)+len(prs))
 	rows = append(rows, issues...)
 	rows = append(rows, prs...)
 	sort.Slice(rows, func(i, j int) bool { return rows[i].Number < rows[j].Number })
 	var b strings.Builder
 	scanned, repaired := 0, 0
+	// Phase one, the issues: every listed topic rides the machine
+	// exactly as before, and each open issue's final queue-label set is
+	// recorded for the mirror. An open topic with no queue label
+	// records the empty set — that is what strips a linked pull
+	// request's stale labels later in the pass. A repair that could
+	// not complete (unreadable labels, failed evidence lookup, a rate
+	// limit) records nothing, and the pull requests citing it skip the
+	// mirror rather than guess. A closed or merged issue keeps its
+	// provenance — the machine's closed strip rides, but nothing is
+	// recorded for the mirror to consult.
+	var (
+		issueFinal  = make(map[int]labelstate.Set, len(issues))
+		walkStopped = false
+	)
 	for _, row := range rows {
+		if !row.isIssue {
+			continue
+		}
 		present := labelstate.SetOf(reconNames(row.Labels))
 		if len(present) == 0 {
+			// The machine skips a queue-label-free row — unless it
+			// is an open issue the mirror records the empty set
+			// for, the instruction that strips the stale labels of
+			// a linked pull request later in the pass.
+			if reconState(row.State) == labelstate.StateOpen {
+				issueFinal[row.Number] = labelstate.Set{}
+			}
 			continue
 		}
 		scanned++
-		r, stop := reconRepair(e, repo, row, present, openCloses, &b)
+		r, stop, final := reconRepair(e, repo, row, present, openCloses, &b)
 		if r {
 			repaired++
 		}
 		if stop {
+			walkStopped = true
 			break
+		}
+		// Only an open issue hands the mirror its final set: a
+		// closed or merged one keeps its provenance outright and
+		// no pull request should ever copy it.
+		if reconState(row.State) == labelstate.StateOpen && final != nil {
+			issueFinal[row.Number] = final
+		}
+	}
+	// Phase two, the pull requests: an open pull request whose body
+	// closes an open, resolvable issue adopts that issue's recorded
+	// set instead of the machine ladder — the issue is authoritative,
+	// and the mirror keeps the two sides identical with no flapping
+	// against the machine's own pull-request ladder. Everything else
+	// — an unlinked pull request, a pull request citing only closed
+	// or unresolvable issues — rides the ladder as before the mirror,
+	// and a closed or merged pull request keeps its provenance
+	// outright.
+	if !walkStopped {
+		for _, row := range rows {
+			if row.isIssue {
+				continue
+			}
+			present := labelstate.SetOf(reconNames(row.Labels))
+			if reconState(row.State) != labelstate.StateOpen {
+				// A closed or merged pull request keeps its
+				// provenance — none of the mirror's business, but
+				// the closed strip still rides the ladder.
+				if len(present) == 0 {
+					continue
+				}
+				scanned++
+				r, stop, _ := reconRepair(e, repo, row, present, openCloses, &b)
+				if r {
+					repaired++
+				}
+				if stop {
+					break
+				}
+				continue
+			}
+			mirror, known, warn := reconMirrorTarget(repo, row.Number, row.Body, issueFinal)
+			if len(present) == 0 && !known {
+				// The machine skips a queue-label-free row: never
+				// stamps one from nothing — the mirror's linked
+				// exception below is the only way such a row moves.
+				// A disputed note rides the !known branch below,
+				// never this silent skip.
+				continue
+			}
+			scanned++
+			if !known {
+				if warn != "" {
+					b.WriteString(warn)
+				}
+				r, stop, _ := reconRepair(e, repo, row, present, openCloses, &b)
+				if r {
+					repaired++
+				}
+				if stop {
+					break
+				}
+				continue
+			}
+			r, stop := reconMirrorApply(e, repo, row.Number, present, mirror, &b)
+			if r {
+				repaired++
+			}
+			if stop {
+				break
+			}
 		}
 	}
 	if repaired == 0 {
@@ -149,7 +249,14 @@ func reconListingNote(kind string, err error) string {
 // fetches its direct sub-issue links (#922) in one REST read. The #929
 // parked-review backing is no read at all — parked was computed from
 // the PR listing before the walk.
-func reconRepair(e *Env, repo string, row reconObject, listed labelstate.Set, parked map[int]bool, b *strings.Builder) (repaired, stop bool) {
+//
+// The third result, #975, is the machine's final queue-label set for
+// the object — what the label run would read as the state labels once
+// the verdict lands, whether or not a write was needed. A nil set
+// means the verdict could not be reached this pass (failed evidence
+// lookup, unreadable labels, rate limit) and the mirror must not use
+// the row as a source of truth.
+func reconRepair(e *Env, repo string, row reconObject, listed labelstate.Set, parked map[int]bool, b *strings.Builder) (repaired, stop bool, final labelstate.Set) {
 	state := reconState(row.State)
 	ev := labelstate.Evidence{}
 	closed := []int(nil)
@@ -165,7 +272,7 @@ func reconRepair(e *Env, repo string, row reconObject, listed labelstate.Set, pa
 		open, err := reconOpenBlocker(e, repo, ParseBlockedBy(row.Body))
 		if err != nil {
 			b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING blocker lookup failed — labels untouched, the pass continues (%v)\n", repo, row.Number, err))
-			return false, false
+			return false, false, nil
 		}
 		ev.OpenBlocker = open
 	}
@@ -182,10 +289,10 @@ func reconRepair(e *Env, repo string, row reconObject, listed labelstate.Set, pa
 		if err != nil {
 			if reconRateLimited(err) {
 				b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING sub-issue listing rate limited — stopping the pass, resuming on the next one\n", repo, row.Number))
-				return false, true
+				return false, true, nil
 			}
 			b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING sub-issue lookup failed — labels untouched, the pass continues (%v)\n", repo, row.Number, err))
-			return false, false
+			return false, false, nil
 		}
 		ev.HasChildren = len(subs) > 0
 		for _, sub := range subs {
@@ -199,7 +306,7 @@ func reconRepair(e *Env, repo string, row reconObject, listed labelstate.Set, pa
 	target := labelstate.Resolve(state, listed, ev)
 	if len(target.Add) == 0 && len(target.Remove) == 0 {
 		reconCompletedEpisode(e, repo, row.Number, ev, closed, b)
-		return false, false
+		return false, false, reconStateOnly(listed)
 	}
 	// The verdict demands a change, but the listing can lag the live
 	// labels (a concurrent pass may have moved them): resolve once more
@@ -210,13 +317,13 @@ func reconRepair(e *Env, repo string, row reconObject, listed labelstate.Set, pa
 	present, ok := issueLabels(e, repo, strconv.Itoa(row.Number))
 	if !ok {
 		b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING labels are unreadable — the pass continues\n", repo, row.Number))
-		return false, false
+		return false, false, nil
 	}
 	presentSet := labelstate.SetOf(labelNames(present))
 	target = labelstate.Resolve(state, presentSet, ev)
 	if len(target.Add) == 0 && len(target.Remove) == 0 {
 		reconCompletedEpisode(e, repo, row.Number, ev, closed, b)
-		return false, false
+		return false, false, reconStateOnly(presentSet)
 	}
 	// The repair record covers the full label set — non-state labels
 	// pass the machine untouched, and the log says so.
@@ -240,11 +347,11 @@ func reconRepair(e *Env, repo string, row reconObject, listed labelstate.Set, pa
 	err := RelabelIssue(e, repo, strconv.Itoa(row.Number), add, target.Remove.Names()...)
 	if err != nil && reconRateLimited(err) {
 		b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING relabel rate limited — stopping the pass, resuming on the next one\n", repo, row.Number))
-		return false, true
+		return false, true, nil
 	}
 	if err != nil {
 		b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING relabel failed — the pass continues (%v)\n", repo, row.Number, err))
-		return false, false
+		return false, false, nil
 	}
 	b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: %s -> %s (%s)\n",
 		repo, row.Number, strings.Join(before, ", "), strings.Join(after, ", "), string(state)))
@@ -254,7 +361,152 @@ func reconRepair(e *Env, repo string, row reconObject, listed labelstate.Set, pa
 		// posts nothing — the reopened child told its story already.
 		reconCompletedComment(e, repo, row.Number, closed, b)
 	}
-	return true, false
+	return true, false, reconStateOnly(labelstate.SetOf(after))
+}
+
+// #975 mirror helpers — the walk's second phase.
+
+// reconStateOnly narrows a full label set to the six queue labels:
+// the mirror compares and moves only those, and every other label is
+// none of its business.
+func reconStateOnly(s labelstate.Set) labelstate.Set {
+	out := make(labelstate.Set, len(labelstate.StateLabels))
+	for _, l := range labelstate.StateLabels {
+		if s.Has(l) {
+			out[l] = struct{}{}
+		}
+	}
+	return out
+}
+
+// reconSameSet reports whether two label sets carry the same names —
+// the mirror's equality, nil and empty alike.
+func reconSameSet(a, c labelstate.Set) bool {
+	if len(a) != len(c) {
+		return false
+	}
+	for l := range a {
+		if !c.Has(l) {
+			return false
+		}
+	}
+	return true
+}
+
+// reconSetDiff names the queue-label movement from the live set to
+// the target set, in StateLabels order — deterministic, so a retry
+// after a partial failure replays the same plan.
+func reconSetDiff(from, to labelstate.Set) (adds, removes []string) {
+	for _, l := range labelstate.StateLabels {
+		switch {
+		case to.Has(l) && !from.Has(l):
+			adds = append(adds, string(l))
+		case !to.Has(l) && from.Has(l):
+			removes = append(removes, string(l))
+		}
+	}
+	return adds, removes
+}
+
+// reconMirrorTarget resolves the mirror input for one open pull
+// request: the recorded machine verdict of every open issue its body
+// closes. One such issue decides; two recording different final sets
+// is an anomaly the robot refuses to guess its way out of — the
+// mirror reports not-known and hands the dispute note back to the
+// caller, which emits the WARNING only past its label-free skip, on
+// a row the pass actually looked at. A pull request whose citations
+// resolve to nothing mirrorable — nothing cited, or every citation
+// closed or beyond this pass's reach — reports not-known and keeps
+// the ladder.
+func reconMirrorTarget(repo string, number int, body string, issueFinal map[int]labelstate.Set) (labelstate.Set, bool, string) {
+	var (
+		target labelstate.Set
+		detail []string
+		seen   = make(map[int]bool)
+	)
+	for _, m := range closesIssueRe.FindAllStringSubmatch(body, -1) {
+		n, err := strconv.Atoi(m[1])
+		if err != nil || seen[n] {
+			continue
+		}
+		seen[n] = true
+		set, ok := issueFinal[n]
+		if !ok {
+			continue
+		}
+		names := strings.Join(set.Names(), ", ")
+		if names == "" {
+			names = "(none)"
+		}
+		detail = append(detail, fmt.Sprintf("#%d: %s", n, names))
+		if target != nil && !reconSameSet(target, set) {
+			return nil, false, fmt.Sprintf("queue: label reconcile: %s#%d: WARNING linked issues disagree on the target labels (%s) — the mirror is skipped this pass\n", repo, number, strings.Join(detail, ", "))
+		}
+		target = set
+	}
+	return target, target != nil, ""
+}
+
+// reconMirrorApply moves one open pull request's queue labels onto
+// the recorded issue set — the write half of the mirror. The listing
+// can lag the live labels (a concurrent pass may have moved them), so
+// the apply resolves once more against a fresh read before writing,
+// the same guard the machine's own repairs use. Non-queue labels pass
+// through untouched, and a pull request already at its issue's set is
+// left completely alone. The machine adds at most one label, but the
+// mirror must reach full equality: one relabel call carries the
+// removals and the first addition, and a further addition rides its
+// own call — a partial pass self-corrects on the next one.
+func reconMirrorApply(e *Env, repo string, number int, listed labelstate.Set, target labelstate.Set, b *strings.Builder) (repaired, stop bool) {
+	own := reconStateOnly(listed)
+	if reconSameSet(own, target) {
+		return false, false
+	}
+	present, ok := issueLabels(e, repo, strconv.Itoa(number))
+	if !ok {
+		b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING labels are unreadable — the pass continues\n", repo, number))
+		return false, false
+	}
+	fresh := reconStateOnly(labelstate.SetOf(labelNames(present)))
+	if reconSameSet(fresh, target) {
+		return false, false
+	}
+	adds, removes := reconSetDiff(fresh, target)
+	before := strings.Join(fresh.Names(), ", ")
+	after := strings.Join(target.Names(), ", ")
+	if before == "" {
+		before = "(none)"
+	}
+	if after == "" {
+		after = "(none)"
+	}
+	add := ""
+	if len(adds) > 0 {
+		add, adds = adds[0], adds[1:]
+	}
+	err := RelabelIssue(e, repo, strconv.Itoa(number), add, removes...)
+	if err != nil && reconRateLimited(err) {
+		b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING relabel rate limited — stopping the pass, resuming on the next one\n", repo, number))
+		return false, true
+	}
+	if err != nil {
+		b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING relabel failed — the pass continues (%v)\n", repo, number, err))
+		return false, false
+	}
+	repaired = true
+	for _, a := range adds {
+		err = RelabelIssue(e, repo, strconv.Itoa(number), a)
+		if err != nil && reconRateLimited(err) {
+			b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING relabel rate limited — stopping the pass, resuming on the next one\n", repo, number))
+			return repaired, true
+		}
+		if err != nil {
+			b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING relabel failed — the pass continues (%v)\n", repo, number, err))
+			return repaired, false
+		}
+	}
+	b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: %s -> %s (mirror)\n", repo, number, before, after))
+	return repaired, false
 }
 
 // reconOpenBlocker computes the machine's blocked evidence: a cited

@@ -312,6 +312,123 @@ func TestEnsurePrHandoffLabelsSkipsUnreadableBody(t *testing.T) {
 	}
 }
 
+// #975 mirror-compatibility gate: the sweep's PR-side needs-human flips
+// land only when the cited issues' mirrored positions tolerate them. A
+// non-working citation holds the add — the mirror would strip the label
+// back every pass — while an agent-working citation pairs it, the bridge
+// taking the hold onto the issue in the same move.
+
+func TestHandoffMirrorGateHoldsAddForNonWorkingCitation(t *testing.T) {
+	e, data := handoffSetup(t)
+	marker := "Needs-human: .github/workflows/ci.yml@" + handoffWorkSha
+	t.Setenv("GH_STUB_QUEUE_PRS", handoffRow(t, "Summary\n\n"+marker+"\n\nCloses #42."))
+	writeStubData(t, data, "labels-91", `{"labels":[{"name":"agent-working"}]}`)
+	writeStubData(t, data, "labels-42", `{"labels":[{"name":"agent-ready"}]}`)
+	writeStubData(t, data, "state-42", "OPEN")
+	// Nothing on origin yet: without the gate the add would be due.
+	t.Setenv("GIT_STUB_ORIGIN_BLOBS", "")
+
+	out := ensurePrHandoffLabels(e, "mlhamel/factory")
+	if !strings.Contains(out, "PR 91 holds the needs-human flip this pass — cited issue #42 stands at agent-ready") {
+		t.Fatalf("want the mirror hold note, got:\n%s", out)
+	}
+	if strings.Contains(out, "added needs-human to PR") ||
+		strings.Contains(out, "to issue #42") || strings.Contains(out, "from issue #42") {
+		t.Fatalf("a held flip moves nothing and pairs nothing:\n%s", out)
+	}
+	if got := handoffLabelsRead(t, data); strings.Contains(got, "needs-human") {
+		t.Fatalf("the PR keeps its pre-flip labels this pass, got: %s", got)
+	}
+}
+
+func TestHandoffMirrorGateAddPairsWithWorkingCitation(t *testing.T) {
+	e, data := handoffSetup(t)
+	marker := "Needs-human: .github/workflows/ci.yml@" + handoffWorkSha
+	t.Setenv("GH_STUB_QUEUE_PRS", handoffRow(t, "Summary\n\n"+marker+"\n\nCloses #42."))
+	writeStubData(t, data, "labels-91", `{"labels":[{"name":"agent-working"}]}`)
+	writeStubData(t, data, "labels-42", `{"labels":[{"name":"agent-working"}]}`)
+	writeStubData(t, data, "state-42", "OPEN")
+	t.Setenv("GIT_STUB_ORIGIN_BLOBS", "")
+
+	out := ensurePrHandoffLabels(e, "mlhamel/factory")
+	if !strings.Contains(out, "added needs-human to PR #91") {
+		t.Fatalf("want the PR-side add, got:\n%s", out)
+	}
+	if !strings.Contains(out, "added needs-human to issue #42") {
+		t.Fatalf("the bridge must pair the flip onto the working issue, got:\n%s", out)
+	}
+	if got := handoffLabelsRead(t, data); !strings.Contains(got, "needs-human") {
+		t.Fatalf("the transactional edit must persist needs-human, got: %s", got)
+	}
+}
+
+func TestHandoffMirrorGateClosedCitationKeepsOldBehavior(t *testing.T) {
+	e, data := handoffSetup(t)
+	marker := "Needs-human: .github/workflows/ci.yml@" + handoffWorkSha
+	t.Setenv("GH_STUB_QUEUE_PRS", handoffRow(t, "Summary\n\n"+marker+"\n\nCloses #42."))
+	writeStubData(t, data, "labels-91", `{"labels":[{"name":"agent-working"}]}`)
+	writeStubData(t, data, "labels-42", `{"labels":[{"name":"agent-ready"}]}`)
+	// A closed citation is the mirror's blind side — the flip keeps the
+	// pre-#975 behavior instead of guessing at its position.
+	writeStubData(t, data, "state-42", "CLOSED")
+	t.Setenv("GIT_STUB_ORIGIN_BLOBS", "")
+
+	out := ensurePrHandoffLabels(e, "mlhamel/factory")
+	if !strings.Contains(out, "added needs-human to PR #91") {
+		t.Fatalf("a closed citation must not gate the flip, got:\n%s", out)
+	}
+	if strings.Contains(out, "holds the needs-human") {
+		t.Fatalf("closed citations emit no hold note, got:\n%s", out)
+	}
+	if got := handoffLabelsRead(t, data); !strings.Contains(got, "needs-human") {
+		t.Fatalf("the transactional edit must persist needs-human, got: %s", got)
+	}
+}
+
+func TestHandoffMirrorGateHoldsRemovalWhileHoldLivesOnIssue(t *testing.T) {
+	e, data := handoffSetup(t)
+	marker := "Needs-human: .github/workflows/ci.yml@" + handoffWorkSha
+	t.Setenv("GH_STUB_QUEUE_PRS", handoffRow(t, "Summary\n\n"+marker+"\n\nCloses #42."))
+	writeStubData(t, data, "labels-91", `{"labels":[{"name":"agent-working"},{"name":"needs-human"}]}`)
+	writeStubData(t, data, "labels-42", `{"labels":[{"name":"needs-human"}]}`)
+	writeStubData(t, data, "state-42", "OPEN")
+	// The pinned blob landed on origin: the removal is otherwise due.
+	t.Setenv("GIT_STUB_ORIGIN_BLOBS", ".github/workflows/ci.yml="+handoffWorkSha)
+
+	out := ensurePrHandoffLabels(e, "mlhamel/factory")
+	if !strings.Contains(out, "PR 91 holds the needs-human removal this pass — cited issue #42 carries needs-human without agent-working") {
+		t.Fatalf("want the mirror hold note, got:\n%s", out)
+	}
+	if strings.Contains(out, "removed needs-human from PR") ||
+		strings.Contains(out, "removed needs-human from issue") {
+		t.Fatalf("a held removal moves nothing on either side:\n%s", out)
+	}
+	if got := handoffLabelsRead(t, data); !strings.Contains(got, "needs-human") {
+		t.Fatalf("the PR keeps the hold this pass, got: %s", got)
+	}
+}
+
+func TestHandoffMirrorGateRemovalPairsWithWorkingHold(t *testing.T) {
+	e, data := handoffSetup(t)
+	marker := "Needs-human: .github/workflows/ci.yml@" + handoffWorkSha
+	t.Setenv("GH_STUB_QUEUE_PRS", handoffRow(t, "Summary\n\n"+marker+"\n\nCloses #42."))
+	writeStubData(t, data, "labels-91", `{"labels":[{"name":"agent-working"},{"name":"needs-human"}]}`)
+	writeStubData(t, data, "labels-42", `{"labels":[{"name":"agent-working"},{"name":"needs-human"}]}`)
+	writeStubData(t, data, "state-42", "OPEN")
+	t.Setenv("GIT_STUB_ORIGIN_BLOBS", ".github/workflows/ci.yml="+handoffWorkSha)
+
+	out := ensurePrHandoffLabels(e, "mlhamel/factory")
+	if !strings.Contains(out, "removed needs-human from PR #91") {
+		t.Fatalf("want the PR-side removal, got:\n%s", out)
+	}
+	if !strings.Contains(out, "removed needs-human from issue #42") {
+		t.Fatalf("the bridge must lift the hold from the working issue, got:\n%s", out)
+	}
+	if got := handoffLabelsRead(t, data); strings.Contains(got, "needs-human") {
+		t.Fatalf("both sides land on the working state, got: %s", got)
+	}
+}
+
 func TestParseHandoffMarkers(t *testing.T) {
 	sha := strings.Repeat("0a1b2c3d", 5)
 	items := parseHandoffMarkers(strings.Join([]string{
