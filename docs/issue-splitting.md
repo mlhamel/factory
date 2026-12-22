@@ -293,12 +293,60 @@ V1 adds no drainer code. Known gaps, as candidate V2 work:
 - **sub-issue shape checks**: validate sub-issues conform to the
   agent-task template before filing.
 
+## The parked relabel-back: enforcement (#1034)
+
+The split check above stays prompt-level, but its verdict is now
+enforced at one seam: the unproductive park. When an issue parks
+unproductive, the #1033 autopsy classifies each pass from host
+evidence; #1034 makes the `oversize` class the one whose relabel
+back to `agent-ready` cannot be a bare requeue. The class has two
+faces: the split check's agent-side signals — multiple independent
+surfaces, several unrelated acceptance criteria, a long render-test
+verification chain, a missing seam, or a prior unproductive
+autopsy — and the one host signal that stamps it, the autopsy's
+saturated dirty-file list. The gate arms on the stamp:
+
+- **Probe**: the drainer reads the sub-issue listing — the same read
+  the #922 parent reconciliation trusts. The split must exist as
+  linked sub-issues, never as prose in the body: a rewritten body
+  does not count.
+
+- **Lift**: sub-issues on the listing drop the parked tally and the
+  queue claims the issue fresh ("parked unproductive tally lifted —
+  N sub-issues carry the split").
+
+- **Hold**: an empty listing, or one the API will not read, keeps
+  the park fail-closed. The drainer relabels the issue back to
+  `needs-human` and posts one comment — a distinct first line, so
+  the comment dedup never folds it into a park episode — naming the
+  pass count and latest session, the probe note, the oversize
+  evidence, and the two ways forward: split first, then relabel
+  `agent-ready`, or `factory resume --issue N` as the recorded
+  override.
+
+The park diagnosis's re-arm line is replaced for oversize records:
+it names the override instead of promising the bare relabel the
+gate will refuse. The pickup split check and its AC4 still stand
+unchanged — a single-surface issue passes with a one-line verdict
+and no ceremony, and the gate never touches records whose passes
+autopsied as anything else. The gate judges nothing: it only
+refuses to lift a parked oversize whose split evidence is not in
+place.
+
 ## Verification
 
 - `go test ./internal/queue` — `TestBuildPromptGolden` (byte-exact
   golden) + `TestBuildPromptSplitFirst` (criteria, ordering, template,
   sub-issue attach, verify, completeness, label, dependency,
   parent-end-state and honesty strings; no unresolved placeholders).
+- The parked-relabel-back gate (#1034):
+  `TestUnproductiveGateOversizeHoldsWithoutSplit` and
+  `TestUnproductiveGateOversizeHoldsWhenListingUnreadable` hold the
+  park (comment + `needs-human` relabel),
+  `TestUnproductiveGateOversizeLiftsOnSubIssues` lifts and drops the
+  tally, and `TestUnproductiveDiagnosisOversizeReArm` swaps the
+  re-arm line to the override wording while the plain record keeps
+  the bare-relabel line.
 - `make test`, `make lint` (gofmt + go vet + the rename-residue lint,
   which fails on stale pre-rename `queue-drain` names — keep issue text
   on the current names), prettier on touched files, shell + node suites.
