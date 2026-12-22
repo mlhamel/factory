@@ -341,7 +341,12 @@ func TestReconcileMirrorKeepsProvenance(t *testing.T) {
 			t.Fatalf("a closed issue's citation is no mirror input, got:\n%s", out)
 		}
 		gh, _ := reconGh(t)
-		mirrorExact(t, gh, mirrorList())
+		// #1040: the closed agent-done issue still pays exactly one
+		// parent-lane call — the reopen gate's sub_issues read — before
+		// the empty listing hands it back closed.
+		mirrorExact(t, gh, append(mirrorList(),
+			"gh api repos/mlhamel/factory/issues/42/sub_issues?per_page=100&page=1",
+		))
 	})
 }
 
