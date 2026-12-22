@@ -730,8 +730,8 @@ in the slot worktree (`internal/queue/checkpoint.go`):
   branched-but-never-pushed reads
   `checkpoint none — 20m, 3 unpushed (grace 15m)`; not-branched reads
   `checkpoint none — branch unknown, 20m since claim (grace 15m)`.
-  Any of the three strictly past the grace budget gains
-  ` — past grace, unhealthy` (at the boundary the line stays clean);
+  Any of the three strictly past the grace budget gains the
+  `— past grace, unhealthy` suffix (at the boundary the line stays clean);
   the edit is skipped when progress and checkpoint are unchanged and
   the edit cadence is not due.
 - **Status rows** — `factory status` working rows carry the compact
