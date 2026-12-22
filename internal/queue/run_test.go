@@ -190,6 +190,9 @@ func TestRunPreCreateFailureDiesBeforeClaim(t *testing.T) {
 func TestRunHappy(t *testing.T) {
 	pathDir, data := drainSetup(t)
 	drainQueue(t, data, drainPRURL)
+	// #1064: the fake session must write something, or the drain
+	// ships the diagnostic bundle instead of the session log.
+	t.Setenv("STUB_OPENCODE_ECHO", "working on #42")
 	e := drainEnv(t, pathDir)
 	out, err := Run(e)
 	if err != nil {
@@ -594,6 +597,7 @@ func TestRunAgentFails(t *testing.T) {
 func TestRunTimeout(t *testing.T) {
 	pathDir, data := drainSetup(t)
 	drainQueue(t, data, drainPRURL)
+	t.Setenv("STUB_OPENCODE_ECHO", `{"type":"mystery"}`)
 	t.Setenv("STUB_OPENCODE_SLEEP", "2")
 	e := drainEnv(t, pathDir)
 	e.TimeoutSeconds = "1"
@@ -610,6 +614,12 @@ func TestRunTimeout(t *testing.T) {
 	}
 	if !strings.Contains(ghLog, "issue edit 42") {
 		t.Fatalf("want issue #42 blocked, gh log:\n%s", ghLog)
+	}
+	if !strings.Contains(ghLog, "issue artifact create 42") || !strings.Contains(ghLog, "--name Agent session log ") || !strings.Contains(ghLog, "(timeout)") {
+		t.Fatalf("#1064: want the timeout pass's session log attached named for its outcome, gh log:\n%s", ghLog)
+	}
+	if !strings.Contains(ghLog, "the session log is attached as issue artifact 'Agent session log") {
+		t.Fatalf("#1064: want the block comment to cite the attached session log, gh log:\n%s", ghLog)
 	}
 }
 
@@ -774,12 +784,114 @@ func TestRunSessionStartFail(t *testing.T) {
 	if !strings.Contains(string(sessionLog), `timeout: failed to run command "opencode"`) {
 		t.Fatalf("want the exec failure in the session log:\n%s", sessionLog)
 	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ghLog, "issue artifact create 42") || !strings.Contains(ghLog, "--name Agent session log ") || !strings.Contains(ghLog, "(error)") {
+		t.Fatalf("#1064: want the exit-127 pass's session log attached named for its error outcome, gh log:\n%s", ghLog)
+	}
+	if !strings.Contains(ghLog, "the session log is attached as issue artifact 'Agent session log") {
+		t.Fatalf("#1064: want the failure block comment to cite the attached session log, gh log:\n%s", ghLog)
+	}
+}
+
+func TestRunStartupFailureBundles(t *testing.T) {
+	// #1064: a SessionRun error that fires before the runner ever
+	// touches disk — here an unknown provider caught pre-spawn — leaves
+	// no session log at all, so the artifact is the bounded diagnostic
+	// bundle: exactly one, named for the outcome, cited by the block
+	// comment, leaving the issue thread autopsiable from GitHub alone.
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	e := drainEnv(t, pathDir)
+	e.Provider = "bogus"
+	out, err := Run(e)
+	if err == nil {
+		t.Fatalf("want the pre-disk startup failure to fail the pass, got:\n%s", out)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(ghLog, "issue artifact create 42"); n != 1 {
+		t.Fatalf("want exactly one diagnostic artifact, got %d:\n%s", n, ghLog)
+	}
+	if !strings.Contains(ghLog, "--name Diagnostic bundle ") || !strings.Contains(ghLog, "(startup-error)") {
+		t.Fatalf("want the pre-disk failure bundled and named for its outcome, gh log:\n%s", ghLog)
+	}
+	bundles, err := filepath.Glob(filepath.Join(filepath.Dir(pathDir), "issue-42-*-diagnostics.txt"))
+	if err != nil || len(bundles) != 1 {
+		t.Fatalf("want one bundle file on disk, glob: %v %v", bundles, err)
+	}
+	body, err := os.ReadFile(bundles[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, frag := range []string{
+		"outcome: startup-error",
+		"exit code: n/a (the session never started)",
+		"error: unknown provider",
+		`runner: provider="bogus"`,
+	} {
+		if !strings.Contains(string(body), frag) {
+			t.Fatalf("want the bundle to carry %q, body:\n%s", frag, body)
+		}
+	}
+	if !strings.Contains(ghLog, "the session log is attached as issue artifact 'Diagnostic bundle") {
+		t.Fatalf("#1064: want the block comment to cite the bundle, gh log:\n%s", ghLog)
+	}
+}
+
+func TestRunEmptyLogBundles(t *testing.T) {
+	// #1064: a session that ran and left an empty log — the stub here
+	// exits 1 without printing anything — must still leave an
+	// autopsiable artifact: the bundle carries the failure's fixed facts
+	// under the error-outcome name and the failure comment cites it.
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	// Deliberately no STUB_OPENCODE_ECHO: nothing reaches the log.
+	t.Setenv("STUB_OPENCODE_RC", "1")
+	e := drainEnv(t, pathDir)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(ghLog, "issue artifact create 42"); n != 1 {
+		t.Fatalf("want exactly one diagnostic artifact, got %d:\n%s", n, ghLog)
+	}
+	if !strings.Contains(ghLog, "--name Diagnostic bundle ") || !strings.Contains(ghLog, "(error)") {
+		t.Fatalf("want the empty-log failure bundled and named for its outcome, gh log:\n%s", ghLog)
+	}
+	bundles, err := filepath.Glob(filepath.Join(filepath.Dir(pathDir), "issue-42-*-diagnostics.txt"))
+	if err != nil || len(bundles) != 1 {
+		t.Fatalf("want one bundle file on disk, glob: %v %v", bundles, err)
+	}
+	body, err := os.ReadFile(bundles[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, frag := range []string{"outcome: error", "exit code: 1"} {
+		if !strings.Contains(string(body), frag) {
+			t.Fatalf("want the bundle to carry %q, body:\n%s", frag, body)
+		}
+	}
+	if !strings.Contains(ghLog, "the session log is attached as issue artifact 'Diagnostic bundle") {
+		t.Fatalf("#1064: want the failure comment to cite the bundle, gh log:\n%s", ghLog)
+	}
 }
 
 func TestRunArtifactFails(t *testing.T) {
 	pathDir, data := drainSetup(t)
 	drainQueue(t, data, drainPRURL)
 	t.Setenv("GH_STUB_ARTIFACT_RC", "1")
+	// The knob keeps the log path exercised (#1064): the done pass's
+	// non-empty session log upload is what fails here.
+	t.Setenv("STUB_OPENCODE_ECHO", `{"type":"mystery"}`)
 	e := drainEnv(t, pathDir)
 	out, err := Run(e)
 	if err != nil {
@@ -796,9 +908,39 @@ func TestRunArtifactFails(t *testing.T) {
 	}
 }
 
+func TestRunArtifactFailCited(t *testing.T) {
+	// #1064: when the artifact upload itself fails, the warning must
+	// still be visible twice — in the drainer output and inside the
+	// posted failure comment — while the pass's labels, retry
+	// accounting and outcome stay untouched.
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	t.Setenv("STUB_OPENCODE_ECHO", `{"type":"mystery"}`)
+	t.Setenv("STUB_OPENCODE_RC", "1")
+	t.Setenv("GH_STUB_ARTIFACT_RC", "1")
+	e := drainEnv(t, pathDir)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "WARNING could not attach the session log as an issue artifact") || !containsFragment(out, "the drain continues") {
+		t.Fatalf("want the upload warning in the drainer output, got:\n%s", out)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ghLog, "could not attach the session log as an issue artifact") || !strings.Contains(ghLog, "the drain continues") {
+		t.Fatalf("#1064: want the upload warning carried into the posted comment, gh log:\n%s", ghLog)
+	}
+}
+
 func TestRunNoPR(t *testing.T) {
 	pathDir, data := drainSetup(t)
 	drainQueue(t, data, "")
+	// The knob keeps the log path exercised (#1064): the no-PR pass's
+	// non-empty session log rides with the block comment as an artifact.
+	t.Setenv("STUB_OPENCODE_ECHO", `{"type":"mystery"}`)
 	e := drainEnv(t, pathDir)
 	out, err := Run(e)
 	if err != nil {
@@ -816,6 +958,12 @@ func TestRunNoPR(t *testing.T) {
 	}
 	if !strings.Contains(ghLog, "issue edit 42") {
 		t.Fatalf("want issue #42 blocked, gh log:\n%s", ghLog)
+	}
+	if !strings.Contains(ghLog, "issue artifact create 42") || !strings.Contains(ghLog, "--name Agent session log ") {
+		t.Fatalf("#1064: want the no-PR pass's plain-named session log attached, gh log:\n%s", ghLog)
+	}
+	if !strings.Contains(ghLog, "the session log is attached as issue artifact 'Agent session log") {
+		t.Fatalf("#1064: want the no-PR block comment to cite the attached session log, gh log:\n%s", ghLog)
 	}
 }
 
@@ -1201,6 +1349,12 @@ func TestRunStallRequeues(t *testing.T) {
 	}
 	if !strings.Contains(ghLog, "Queue drainer: requeued — ") || !strings.Contains(ghLog, "stalled: no session-log activity for 1s (provider transport suspected) (stall attempt 1 of 3) — see ") {
 		t.Fatalf("want the requeue comment with the stall named, gh log:\n%s", ghLog)
+	}
+	if !strings.Contains(ghLog, "issue artifact create 42") || !strings.Contains(ghLog, "--name Agent session log ") || !strings.Contains(ghLog, "(stalled)") {
+		t.Fatalf("#1064: want the stalled pass's session log attached named for its outcome, gh log:\n%s", ghLog)
+	}
+	if !strings.Contains(ghLog, "the session log is attached as issue artifact 'Agent session log") {
+		t.Fatalf("#1064: want the requeue comment to cite the attached session log, gh log:\n%s", ghLog)
 	}
 	if strings.Contains(ghLog, "needs-human") {
 		t.Fatalf("an under-cap stall must not need a human, gh log:\n%s", ghLog)

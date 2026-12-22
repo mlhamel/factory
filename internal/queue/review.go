@@ -726,8 +726,16 @@ func runReviewTask(e *Env, repo string, t *reviewTask, secs int, say func(string
 		Outcome:   outcome,
 		Reason:    reason,
 	}, say)
+	// #1064: the review loop attaches the session log on the closing
+	// issue the same way the drain pass does, and carries the citation
+	// (or the upload warning) into the reviewBlocked failure comment
+	// below, so a failed review session stays autopsiable from
+	// GitHub alone.
+	artifactCite := ""
 	if t.closing != "" {
-		say(uploadSessionLog(e, repo, t.closing, t.logFile, t.stamp))
+		sayLine, cite := uploadSessionLog(e, repo, t.closing, t.logFile, t.stamp, outcome, rc, "")
+		say(sayLine)
+		artifactCite = cite
 	}
 	if err := removeWorktreeForTask(e, t.dir); err != nil {
 		say(fmt.Sprintf("queue: worktrees: WARNING could not remove %s (%s) — the next pass will prune it\n", t.dir, err))
@@ -774,7 +782,7 @@ func runReviewTask(e *Env, repo string, t *reviewTask, secs int, say func(string
 			if t.kind == "conflicts" || t.kind == "review" {
 				say(relabelLaunchIssue(e, repo, t.kind, t.closing, e.Labels.Done, e.Labels.Working))
 			}
-			say(reviewBlocked(e, repo, t.closing, label, reason))
+			say(reviewBlocked(e, repo, t.closing, label, joinNotes(reason, artifactCite)))
 		}
 	} else {
 		// The settle rides the closing issue for the usage report,

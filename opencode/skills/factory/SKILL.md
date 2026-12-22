@@ -88,8 +88,11 @@ min on the PC) claims the oldest `agent-ready` issues into free slots
 (up to `QUEUE_MAX_PARALLEL`, default 2) and runs one headless
 `opencode run` session per slot in its own detached git worktree —
 the main checkout never leaves `master` — then attaches the session
-log to the issue as an artifact (`Agent session log <stamp>`; needs
-gh >= 2.103.0); before claiming, each pass also watches the open queue
+log to the issue as an outcome-named artifact
+(`Agent session log <stamp>` with an `(outcome)` suffix on a
+failure, or a bounded `Diagnostic bundle` when the session left no
+log; needs gh >= 2.103.0); before claiming, each pass also watches
+the open queue
 PRs for new human review input and launches a review session on the
 PR head branch (address, push to the same branch, reply to every
 thread, never merge — one comment processed exactly once via a

@@ -356,6 +356,12 @@ func TestRespondConflictFailureKeepsNeedsHumanPath(t *testing.T) {
 	if !strings.Contains(ghLog, "gh issue comment 42 --repo mlhamel/factory --body Queue drainer: conflict session failed — the conflict session exited 1") {
 		t.Fatalf("the failure does not comment on the closing issue, log:\n%s", ghLog)
 	}
+	// #1064: the review loop attaches the session log beside the failing
+	// pass and names it in the failure comment, warning text included
+	// when the upload failed.
+	if !strings.Contains(ghLog, "the session log is attached as issue artifact '") {
+		t.Fatalf("#1064: want the conflict-failure comment to cite the attached artifact, log:\n%s", ghLog)
+	}
 	if strings.Contains(ghLog, "finished clean") {
 		t.Fatalf("a failed session must not post a settled usage report, log:\n%s", ghLog)
 	}
@@ -420,6 +426,12 @@ func TestRespondReviewFailureKeepsNeedsHumanPath(t *testing.T) {
 	}
 	if !strings.Contains(ghLog, "gh issue comment 42 --repo mlhamel/factory --body Queue drainer: review session failed — the review session exited 1") {
 		t.Fatalf("the failure does not comment on the closing issue, log:\n%s", ghLog)
+	}
+	// #1064: the review loop attaches the session log beside the failing
+	// pass and names it in the failure comment, warning text included
+	// when the upload failed.
+	if !strings.Contains(ghLog, "the session log is attached as issue artifact '") {
+		t.Fatalf("#1064: want the review-failure comment to cite the attached artifact, log:\n%s", ghLog)
 	}
 	if strings.Contains(ghLog, "finished clean") {
 		t.Fatalf("a failed session must not post a settled usage report, log:\n%s", ghLog)

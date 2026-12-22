@@ -1005,7 +1005,12 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 		reason := fmt.Sprintf("the agent session failed before finishing — %v — see %s", err, t.logFile)
 		say(fmt.Sprintf("queue: issue #%s failed: %s\n", t.n, reason))
 		freezeClaimProgress(e, repo, claimFile(t.logFile), "blocked — "+reason)
-		if berr := blockIssue(e, repo, t.n, reason, note); berr != nil {
+		// #1064: the log never came into existence, so the artifact
+		// is the bounded diagnostic bundle — uploaded before the
+		// block note so the note can cite it.
+		artifactLine, cite := uploadSessionLog(e, repo, t.n, t.logFile, t.stamp, "startup-error", -1, err.Error())
+		say(artifactLine)
+		if berr := blockIssue(e, repo, t.n, reason, joinNotes(note, cite)); berr != nil {
 			say(fmt.Sprintf("queue: issue #%s: exit note also failed to post: %v\n", t.n, berr))
 		}
 		// #942: the session never ran, so no outcome record is coming —
@@ -1014,7 +1019,8 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 		drainStamp(e, repo, t.n, reason, say)
 		return false, wrapDrainStamped(err)
 	}
-	say(uploadSessionLog(e, repo, t.n, t.logFile, t.stamp))
+	sayLine, artifactCite := uploadSessionLog(e, repo, t.n, t.logFile, t.stamp, artifactOutcome(rc), rc, "")
+	say(sayLine)
 
 	prURL, err := ghFatal(e, "pr", "list", "--repo", repo, "--state", "open",
 		"--limit", "20", "--json", "body,url",
@@ -1080,6 +1086,11 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 	if rc != 0 || first == "" {
 		found, info := salvageSlot(e, repo, t.n, t.dir, t.stamp, t.logFile, say)
 		note = joinNotes(stateNote, found)
+		// #1064: every failure comment cites what the pass left on
+		// the issue — the session-log artifact, its diagnostic
+		// bundle, or the upload warning itself — so the thread is
+		// autopsiable from GitHub alone.
+		note = joinNotes(note, artifactCite)
 		salvage = info
 	}
 	if err := removeWorktreeForTask(e, t.dir); err != nil {
@@ -1790,16 +1801,114 @@ func exitCodeOf(err error) int {
 	return 127
 }
 
-func uploadSessionLog(e *Env, repo, n, logFile, stamp string) string {
-	if _, err := os.Stat(logFile); err != nil {
-		return ""
+// artifactOutcome names the pass-failure class a failed session's
+// artifact carries in its name (#1064): timeout, stalled or error. A
+// clean exit keeps the artifact name unsuffixed — the pr and done
+// outcomes carry their verdict on the issue instead.
+func artifactOutcome(rc int) string {
+	switch {
+	case rc == 124:
+		return "timeout"
+	case rc == SessionStalledRC:
+		return "stalled"
+	case rc != 0:
+		return "error"
+	}
+	return ""
+}
+
+// artifactName composes an issue-artifact name — the log slot or the
+// diagnostic bundle — with the outcome a failed pass stamps into the
+// name so the failure reads straight off the issue thread (#1064).
+func artifactName(kind, stamp, outcome string) string {
+	switch outcome {
+	case "", "done":
+		return kind + " " + stamp
+	}
+	return fmt.Sprintf("%s %s (%s)", kind, stamp, outcome)
+}
+
+// writeSessionBundle writes the bounded diagnostic bundle a pass with a
+// missing or empty session log leaves on the issue (#1064): the small
+// fixed facts the pass can still state about itself — outcome, exit
+// code or startup error, the runner, the stamp and the local log path —
+// plus what sessionLogError can still read out of the log. No
+// transcript, no log dump: the bundle stays small and free of session
+// content by construction, and it lands as a .txt next to the .log so
+// the queueLogFileRe ($.log$-anchored) rules never mistake it for a
+// session log. It returns the bundle path.
+func writeSessionBundle(e *Env, n, logFile, stamp, outcome string, rc int, errText string) (string, error) {
+	exit := fmt.Sprintf("%d", rc)
+	neverStarted := ""
+	if rc < 0 {
+		exit, neverStarted = "n/a", " (the session never started)"
+	}
+	if outcome == "" {
+		outcome = "unrecorded"
+	}
+	errorLine := "error: (none)"
+	if errText != "" {
+		errorLine = "error: " + errText
+	}
+	autopsy := sessionLogError(logFile)
+	if autopsy == "" {
+		autopsy = "(none)"
+	}
+	body := fmt.Sprintf(`diagnostic bundle for the drain pass on issue #%s
+outcome: %s
+exit code: %s%s
+%s
+runner: provider=%q model=%q
+stamp: %s
+session log: %s (missing or empty)
+log evidence: %s
+written: %s
+`, n, outcome, exit, neverStarted, errorLine,
+		e.Provider, e.Model, stamp, logFile, autopsy,
+		time.Now().UTC().Format(time.RFC3339))
+	path := strings.TrimSuffix(logFile, ".log") + "-diagnostics.txt"
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+// uploadSessionLog attaches the pass's session log to the issue as an
+// artifact (#1064) so any claimed outcome is diagnosable from GitHub
+// alone. A failed pass names the artifact after its outcome — "Agent
+// session log <stamp> (timeout)" — while a done pass keeps the plain
+// name. When the log is missing or empty — a pre-container failure
+// never wrote one, a wedged runner left nothing — the artifact instead
+// carries the bounded diagnostic bundle writeSessionBundle composed, so
+// failing passes still leave something to autopsy. The upload is
+// advisory: a failure never changes the pass's labels or retry
+// accounting, it only reports. On a failed pass the second return is
+// the one-line citation the failure comment should carry — the
+// issue-artifact reference with its number when gh reports one, or the
+// upload warning itself when nothing could be attached.
+func uploadSessionLog(e *Env, repo, n, logFile, stamp, outcome string, rc int, errText string) (string, string) {
+	body := logFile
+	name := artifactName("Agent session log", stamp, outcome)
+	if info, err := os.Stat(logFile); err != nil || info.Size() == 0 {
+		bundle, berr := writeSessionBundle(e, n, logFile, stamp, outcome, rc, errText)
+		if berr != nil {
+			warn := fmt.Sprintf("WARNING could not attach the session log as an issue artifact (%s) — the drain continues", berr)
+			return fmt.Sprintf("queue: issue #%s: %s\n", n, warn), warn
+		}
+		body = bundle
+		name = artifactName("Diagnostic bundle", stamp, outcome)
 	}
 	out, err := ghAppCombined(e, "issue", "artifact", "create", n, "--repo", repo,
-		"--body-file", logFile, "--name", "Agent session log "+stamp)
+		"--body-file", body, "--name", name)
 	if err == nil {
-		return fmt.Sprintf("queue: issue #%s: session log attached as artifact 'Agent session log %s'\n", n, stamp)
+		sayLine := fmt.Sprintf("queue: issue #%s: session log attached as artifact '%s'\n", n, name)
+		if num := artifactNumber(out); num != "" {
+			return sayLine, fmt.Sprintf("the session log is attached as issue artifact '%s' (#%s)", name, num)
+		}
+		return sayLine, fmt.Sprintf("the session log is attached as issue artifact '%s'", name)
 	}
-	return fmt.Sprintf("queue: issue #%s: WARNING could not attach the session log as an issue artifact (%s) — the drain continues\n", n, out)
+	warn := fmt.Sprintf("WARNING could not attach the session log as an issue artifact (%s) — the drain continues", out)
+	return fmt.Sprintf("queue: issue #%s: %s\n", n, warn), warn
 }
 
 const salvageMaxPatch = 4 << 20
