@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -268,7 +269,11 @@ func unproductiveReached(e *Env, n string) bool {
 //     retries at exactly one comment per episode.
 //   - tallied and parked: the issue is agent-ready again, which can
 //     only mean a human relabeled it back — that reads as approval.
-//     The tally drops and the claim proceeds fresh.
+//     The tally drops and the claim proceeds fresh. #1034: when the
+//     parked record carries an oversize autopsy, the bare relabel
+//     back is exactly the bypass that lets an oversized issue re-enter
+//     the drain without ever getting smaller, so the lift requires
+//     split evidence instead — unproductiveSizeGate runs.
 func unproductiveGate(e *Env, repo, n, body string, say func(string)) (parked bool, err error) {
 	if !unproductiveEnabled(e) {
 		return false, nil
@@ -278,11 +283,100 @@ func unproductiveGate(e *Env, repo, n, body string, say func(string)) (parked bo
 		return false, nil
 	}
 	if rec.Parked {
+		if unproductiveOversized(rec) {
+			return unproductiveSizeGate(e, repo, n, rec, say)
+		}
 		unproductiveDrop(e, n)
 		say(fmt.Sprintf("queue: issue #%s: parked unproductive tally lifted after the relabel back — claiming fresh\n", n))
 		return false, nil
 	}
 	return unproductivePark(e, repo, n, rec, body, say)
+}
+
+// unproductiveCommentOversizeHoldPrefix opens the hold comment an
+// oversized relabel-back posts (#1034). It differs from the park
+// comment's prefix on purpose: commentPosted's dedup keys on the first
+// line, and the hold must never fold into — or be folded into by — a
+// park episode's comment.
+const unproductiveCommentOversizeHoldPrefix = "Queue drainer: unproductive — parked — oversize, split required — "
+
+// unproductiveOversizePass names the latest pass the drain autopsied
+// as oversized; ok is false when the record carries no oversize class.
+func unproductiveOversizePass(rec *unproductiveRecord) (unproductivePass, bool) {
+	for i := len(rec.Passes) - 1; i >= 0; i-- {
+		if rec.Passes[i].Class == autopsyClassOversize {
+			return rec.Passes[i], true
+		}
+	}
+	return unproductivePass{}, false
+}
+
+// unproductiveOversized reports whether the issue stands under the
+// #1034 gate: any recorded pass autopsied as oversized. Records without
+// autopsy fields at all — every tally seeded before the classification
+// or by a non-autopsy test — keep the plain approval semantics.
+func unproductiveOversized(rec *unproductiveRecord) bool {
+	_, ok := unproductiveOversizePass(rec)
+	return ok
+}
+
+// unproductiveSizeGate is the parked branch for oversized issues
+// (#1034): the human relabel back lifts the tally only on split
+// evidence, and the sub-issue listing — the same read the #922 parent
+// reconciliation trusts — is the sole truth source; body text never
+// counts. Children exist — the split the oversize ladder pins is under
+// way, the tally drops and the next pass claims fresh. Nothing split —
+// or the listing unreadable — holds the park fail-closed: a distinct
+// hold comment posts, the issue relabels back to needs-human, and the
+// parked flag stays.
+func unproductiveSizeGate(e *Env, repo, n string, rec *unproductiveRecord, say func(string)) (bool, error) {
+	subs, err := func() ([]reconSubIssue, error) {
+		num, conv := strconv.Atoi(n)
+		if conv != nil {
+			return nil, conv
+		}
+		return reconSubIssues(e, repo, num)
+	}()
+	if err == nil && len(subs) > 0 {
+		unproductiveDrop(e, n)
+		say(fmt.Sprintf("queue: issue #%s: parked unproductive tally lifted — %d sub-issues carry the split — claiming fresh\n", n, len(subs)))
+		return false, nil
+	}
+	note := "the sub-issue listing is empty — nothing has been split out of this issue yet"
+	if err != nil {
+		note = fmt.Sprintf("the sub-issue listing could not be read (%s)", autopsyClamp(err.Error()))
+	}
+	say(fmt.Sprintf("queue: issue #%s: parked oversize relabeled back with no split in place — holding the park for a human\n", n))
+	first, text := unproductiveOversizeHold(e, n, rec, note)
+	if !commentPosted(e, repo, n, first) {
+		if _, err := ghFatal(e, "issue", "comment", n, "--repo", repo, "--body", text); err != nil {
+			return false, err
+		}
+	}
+	if err := RelabelIssue(e, repo, n, e.Labels.NeedsHuman, e.Labels.Ready, e.Labels.Working); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// unproductiveOversizeHold builds the hold comment: a first line the
+// dedup keys on — count and latest stamp, stable while the issue stays
+// parked — then the probe note (the empty listing or the read error
+// behind the hold) and the latest oversize autopsy evidence, then the
+// two ways forward: split first, then relabel agent-ready; or
+// `factory resume` as the recorded human override.
+func unproductiveOversizeHold(e *Env, n string, rec *unproductiveRecord, note string) (first, text string) {
+	first = unproductiveCommentOversizeHoldPrefix + fmt.Sprintf("%d unproductive passes (latest session %s) — the oversize park held on relabel back",
+		rec.Count, unproductiveLatestStamp(rec))
+	b := &strings.Builder{}
+	b.WriteString(first + "\n\n")
+	fmt.Fprintf(b, "Oversized issue: %s.\n", note)
+	if p, ok := unproductiveOversizePass(rec); ok && p.Evidence != "" {
+		fmt.Fprintf(b, "The oversize autopsy: %s.\n", autopsyClamp(p.Evidence))
+	}
+	fmt.Fprintf(b, "\nSplit before re-arming: create sub-issues under this issue — the parts the diagnosis comment proposed — then relabel %s → %s; the parked lift reads the sub-issue listing and claims fresh once a split exists. A bare relabel parks the issue again. The human override stays `factory resume --issue %s`.\n",
+		e.Labels.NeedsHuman, e.Labels.Ready, n)
+	return first, strings.TrimRight(b.String(), "\n")
 }
 
 // unproductivePark carries out the parking: the diagnosis comment
@@ -367,8 +461,17 @@ func unproductiveDiagnosis(e *Env, n string, rec *unproductiveRecord, body strin
 			fmt.Fprintf(b, "%d. %s\n", i+1, p)
 		}
 	}
-	fmt.Fprintf(b, "\nRe-arm with `factory resume --issue %s` or by relabeling %s → %s — that drops the tally and the next pass claims fresh.\n",
-		n, e.Labels.NeedsHuman, e.Labels.Ready)
+	if unproductiveOversized(rec) {
+		// #1034: an oversized park is oversize-aware out the gate —
+		// the plain relabel path the line below names no longer lifts
+		// it, so the diagnosis says so instead of promising a lift the
+		// gate will refuse.
+		fmt.Fprintf(b, "\nRe-arm with `factory resume --issue %s` — the recorded human call; it drops the tally and the next pass claims fresh. A bare relabel of an oversized issue back to %s no longer lifts the park: the lift fires only once the sub-issue listing shows the split — sub-issues under this issue (#1034).\n",
+			n, e.Labels.Ready)
+	} else {
+		fmt.Fprintf(b, "\nRe-arm with `factory resume --issue %s` or by relabeling %s → %s — that drops the tally and the next pass claims fresh.\n",
+			n, e.Labels.NeedsHuman, e.Labels.Ready)
+	}
 	return first, strings.TrimRight(b.String(), "\n")
 }
 

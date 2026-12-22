@@ -797,6 +797,27 @@ with #983 the phase line is the structured progress state the
 estimate notes can read instead of guessing the phase from git
 alone.
 
+## Unproductive park release (#1034)
+
+Two unproductive passes park the issue on `needs-human`; #1033's
+autopsy classifies every pass on the record from host evidence.
+Issue #1034 closes the release lane for one class: when any pass
+autopsied as `oversize` — the stamp the autopsy issues from its
+one host signal, the saturated dirty-file list — a relabel back to
+`agent-ready` walks the size gate instead of lifting the park. The
+gate probes the sub-issue listing — the reconcile read, never the
+body prose — and only children lift the parked tally ("parked
+unproductive tally lifted — N sub-issues carry the split —
+claiming fresh"). An empty listing, or one the API will not read,
+holds the park fail-closed: the issue relabels to `needs-human` and
+one hold comment (first line `Queue drainer: unproductive — parked
+— oversize, split required — …`, stable for the dedup) names the
+probe note, the evidence, and the way out — split first, then
+relabel `agent-ready`, or `factory resume --issue N` as the
+recorded override; a bare relabel parks the issue again. Records
+whose passes autopsied as anything else keep the plain approval
+semantics.
+
 ## Parallel sessions and worktrees
 
 Sessions never run in the main checkout. Every claimed issue gets a

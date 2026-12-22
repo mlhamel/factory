@@ -148,6 +148,183 @@ func TestUnproductiveSplitProposal(t *testing.T) {
 	}
 }
 
+// #1034 size gate: a parked record carrying an oversize autopsy lifts
+// only on split evidence — the sub-issue listing — and holds
+// fail-closed otherwise. The gate tests drive unproductiveGate
+// directly on the drain harness's gh stub.
+
+// unprodOversizeRecord is the parked shape the human's relabel back
+// hands the gate: two passes, the newer autopsied as oversized.
+func unprodOversizeRecord() *unproductiveRecord {
+	return &unproductiveRecord{
+		Count:  2,
+		Parked: true,
+		Passes: []unproductivePass{
+			{Stamp: "s1", Verdict: "exit 1", LogFile: "log1", Worktree: "wt1"},
+			{Stamp: "s2", Verdict: "timeout", LogFile: "log2", Worktree: "wt2",
+				Class: autopsyClassOversize, Evidence: "six independently checkable acceptance criteria"},
+		},
+	}
+}
+
+func TestUnproductiveGateOversizeHoldsWithoutSplit(t *testing.T) {
+	// No sub-issues fixture: the listing reads back empty, so the
+	// relabel back to agent-ready holds the park instead of lifting.
+	pathDir, data := drainSetup(t)
+	e := unprodE2EEnv(t, pathDir)
+	// The parked record's relabel back carries the removal of the
+	// agent-ready label the human's relabel left on the issue — the
+	// transactional edit only names removals #325 sees present.
+	seedLabels(t, data, "42", "agent-ready")
+	if err := writeUnproductive(e, map[string]*unproductiveRecord{"42": unprodOversizeRecord()}); err != nil {
+		t.Fatal(err)
+	}
+	var said []string
+	parked, err := unproductiveGate(e, "mlhamel/factory", "42", "body", func(m string) { said = append(said, m) })
+	if err != nil || !parked {
+		t.Fatalf("gate on a parked oversize with no split: parked=%v err=%v, want true/nil", parked, err)
+	}
+	rec := readUnproductive(e)["42"]
+	if rec == nil || !rec.Parked || rec.Count != 2 {
+		t.Fatalf("the hold must leave the parked tally standing, got %+v", rec)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := unproductiveCommentOversizeHoldPrefix + "2 unproductive passes (latest session s2) — the oversize park held on relabel back"
+	if n := strings.Count(ghLog, unproductiveCommentOversizeHoldPrefix); n != 1 {
+		t.Fatalf("want exactly one hold comment, got %d, gh log:\n%s", n, ghLog)
+	}
+	if !strings.Contains(ghLog, first) || !strings.Contains(ghLog, "the sub-issue listing is empty") {
+		t.Fatalf("want the hold comment with the empty-listing note, gh log:\n%s", ghLog)
+	}
+	if !strings.Contains(ghLog, "The oversize autopsy: six independently checkable acceptance criteria") {
+		t.Fatalf("the hold comment must carry the oversize evidence, gh log:\n%s", ghLog)
+	}
+	if !strings.Contains(ghLog, "factory resume --issue 42") {
+		t.Fatalf("the hold comment must name the recorded override, gh log:\n%s", ghLog)
+	}
+	if !containsWholeLine(ghLog, "gh issue edit 42 --repo mlhamel/factory --remove-label agent-ready --add-label needs-human") {
+		t.Fatalf("the hold must relabel back to needs-human, gh log:\n%s", ghLog)
+	}
+	if len(said) != 1 || !strings.Contains(said[0], "no split in place") {
+		t.Fatalf("gate said %v, want one hold line", said)
+	}
+}
+
+func TestUnproductiveGateOversizeAnyPassGates(t *testing.T) {
+	// #1034 any-pass semantics: an oversize pass from an earlier
+	// session still gates behind a newer plain one.
+	pathDir, data := drainSetup(t)
+	e := unprodE2EEnv(t, pathDir)
+	seedLabels(t, data, "42", "agent-ready")
+	rec := unprodOversizeRecord()
+	rec.Passes = []unproductivePass{
+		{Stamp: "s1", Verdict: "timeout", Class: autopsyClassOversize, Evidence: "six independently checkable acceptance criteria"},
+		{Stamp: "s2", Verdict: "exit 1"},
+	}
+	if err := writeUnproductive(e, map[string]*unproductiveRecord{"42": rec}); err != nil {
+		t.Fatal(err)
+	}
+	parked, err := unproductiveGate(e, "mlhamel/factory", "42", "body", func(string) {})
+	if err != nil || !parked {
+		t.Fatalf("an older oversize pass must still gate: parked=%v err=%v, want true/nil", parked, err)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ghLog, unproductiveCommentOversizeHoldPrefix+"2 unproductive passes (latest session s2)") {
+		t.Fatalf("the hold comment must name the count and the latest stamp, gh log:\n%s", ghLog)
+	}
+}
+
+func TestUnproductiveGateOversizeLiftsOnSubIssues(t *testing.T) {
+	// The split evidence the gate probes: sub-issues on the listing —
+	// the same read the #922 parent reconciliation trusts.
+	pathDir, data := drainSetup(t)
+	e := unprodE2EEnv(t, pathDir)
+	reconSeedSubs(t, data, "42", reconSub(101, "open"), reconSub(102, "open"))
+	if err := writeUnproductive(e, map[string]*unproductiveRecord{"42": unprodOversizeRecord()}); err != nil {
+		t.Fatal(err)
+	}
+	var said []string
+	parked, err := unproductiveGate(e, "mlhamel/factory", "42", "body", func(m string) { said = append(said, m) })
+	if err != nil || parked {
+		t.Fatalf("gate with split evidence: parked=%v err=%v, want false/nil", parked, err)
+	}
+	if rec := readUnproductive(e)["42"]; rec != nil {
+		t.Fatalf("the lift drops the tally, got %+v", rec)
+	}
+	if len(said) != 1 || !strings.Contains(said[0], "2 sub-issues carry the split") {
+		t.Fatalf("gate said %v, want one split-evidence lift line", said)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(ghLog, unproductiveCommentOversizeHoldPrefix) || strings.Contains(ghLog, "gh issue edit 42") {
+		t.Fatalf("a lifted relabel posts no comment and relabels nothing, gh log:\n%s", ghLog)
+	}
+}
+
+func TestUnproductiveGateOversizeHoldsWhenListingUnreadable(t *testing.T) {
+	// Fail-closed: an unreadable sub-issue listing cannot lift the
+	// park — the hold comment notes why instead.
+	pathDir, data := drainSetup(t)
+	e := unprodE2EEnv(t, pathDir)
+	seedLabels(t, data, "42", "agent-ready")
+	t.Setenv("GH_STUB_SUBISSUES_RC", "403")
+	if err := writeUnproductive(e, map[string]*unproductiveRecord{"42": unprodOversizeRecord()}); err != nil {
+		t.Fatal(err)
+	}
+	parked, err := unproductiveGate(e, "mlhamel/factory", "42", "body", func(string) {})
+	if err != nil || !parked {
+		t.Fatalf("gate with an unreadable listing: parked=%v err=%v, want true/nil", parked, err)
+	}
+	rec := readUnproductive(e)["42"]
+	if rec == nil || !rec.Parked {
+		t.Fatalf("the failed read must leave the park standing, got %+v", rec)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ghLog, "the sub-issue listing could not be read") {
+		t.Fatalf("the hold comment must note the failed read, gh log:\n%s", ghLog)
+	}
+	if !containsWholeLine(ghLog, "gh issue edit 42 --repo mlhamel/factory --remove-label agent-ready --add-label needs-human") {
+		t.Fatalf("the failed read must relabel back to needs-human, gh log:\n%s", ghLog)
+	}
+}
+
+func TestUnproductiveDiagnosisOversizeReArm(t *testing.T) {
+	// #1034: a park whose record carries an oversize class must not
+	// promise the bare relabel lift the gate will refuse — the
+	// replacing re-arm line names the override instead.
+	e := unprodEnv(t)
+	e.Labels = defaultLabels
+	rec := &unproductiveRecord{Count: 2, Passes: []unproductivePass{
+		{Stamp: "s1", Verdict: "exit 1"},
+		{Stamp: "s2", Verdict: "timeout", Class: autopsyClassOversize},
+	}}
+	_, text := unproductiveDiagnosis(e, "42", rec, "prose only")
+	if strings.Contains(text, "or by relabeling") {
+		t.Fatalf("the oversize re-arm must not offer the bare relabel, got:\n%s", text)
+	}
+	if !strings.Contains(text, "A bare relabel of an oversized issue back to agent-ready no longer lifts the park") ||
+		!strings.Contains(text, "factory resume --issue 42") {
+		t.Errorf("oversize re-arm lacks the override line, got:\n%s", text)
+	}
+	// A record without an oversize class keeps the plain line.
+	plain := &unproductiveRecord{Count: 2, Passes: []unproductivePass{{Stamp: "s1", Verdict: "exit 1"}}}
+	_, text = unproductiveDiagnosis(e, "42", plain, "prose only")
+	if !strings.Contains(text, "or by relabeling needs-human → agent-ready") {
+		t.Errorf("plain re-arm lost the bare relabel line, got:\n%s", text)
+	}
+}
+
 func TestUnproductiveDiagnosis(t *testing.T) {
 	e := unprodEnv(t)
 	rec := &unproductiveRecord{Count: 2, Passes: []unproductivePass{
