@@ -183,11 +183,10 @@ three renderers (`show --tree`, `status`, `list`) print what the
 ladder rules on. Since #1042, an open parent wearing `tracker`
 renders a `tracker` marker — `[tracker]`, `queue: #N — tracker`,
 `🧩 tracker` — wherever a queue-state label would have printed; the
-#1040 completion lane (the #922 mint's default-path successor) runs
-on every pass, gated by its own completion evidence, never by
-`QUEUE_SIGNALS` (see `docs/agent-queue.md`
-for the label contract and `docs/issue-splitting.md` for the parent
-end state).
+completion lane of #1040 (the #922 mint's default-path successor)
+runs on every pass, gated by its own completion evidence, never by
+`QUEUE_SIGNALS` (see `docs/agent-queue.md` for the label contract and
+`docs/issue-splitting.md` for the parent end state).
 
 ## Cutover strategy
 
