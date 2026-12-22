@@ -31,6 +31,13 @@ ARG BASE_IMAGE=factory-queue-base
 ARG BASE_IMAGE_TAG=latest
 FROM ${BASE_IMAGE}:${BASE_IMAGE_TAG}
 
+# In-stage redeclaration of the pre-FROM arg: an ARG declared before FROM is
+# global scope — usable on the FROM line, invisible to every instruction
+# after it — so the marker guard below must redeclare it or ${BASE_IMAGE_TAG}
+# expands to empty in the RUN and the guard fails the build (the #1051 CI
+# session job). An in-stage ARG without a default keeps the passed value.
+ARG BASE_IMAGE_TAG
+
 # The queue-image build marker's inputs (#1051): BASE_IMAGE_TAG (the pin
 # this layer inherits FROM) plus GIT_SHA/BUILD_DATE stamp
 # /etc/queue-image-build-<pin> in the marker layer below. Declared without

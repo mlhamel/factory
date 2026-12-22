@@ -14,6 +14,13 @@
 ARG BASE_IMAGE_TAG
 FROM factory-queue-base:${BASE_IMAGE_TAG}
 
+# In-stage redeclaration of the pre-FROM arg: global-scope ARGs are invisible
+# to instructions after a FROM, so the marker guard below must redeclare it
+# or ${BASE_IMAGE_TAG} expands to empty in the RUN and the guard fails the
+# build (the #1051 CI session job). An in-stage ARG without a default keeps
+# the passed value.
+ARG BASE_IMAGE_TAG
+
 # The queue-image build marker's inputs (#1051): the pin is BASE_IMAGE_TAG
 # (the tag `make docker-build` derives from the versions.env opencode pin),
 # GIT_SHA/BUILD_DATE ride along like the base and factory layers. Declared
