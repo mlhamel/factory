@@ -705,7 +705,7 @@ shared repo.
 The WIP salvage above recovers what sits in the worktree at the
 moment of the kill — but only at teardown: a session that writes for
 50 minutes and dies un-pushed left nothing pushed for 50 minutes. The
-checkpoint contract closes that window *at the source*. A checkpoint
+checkpoint contract closes that window _at the source_. A checkpoint
 is exactly a pushed commit on the dated topic branch plus a current
 logbook — nothing else counts — and the drainer's contract requires
 the session to land its first checkpoint within 10–15 minutes of the
@@ -729,8 +729,8 @@ in the slot worktree (`internal/queue/checkpoint.go`):
   failing push shows up here as age growth plus an unpushed count);
   branched-but-never-pushed reads
   `checkpoint none — 20m, 3 unpushed (grace 15m)`; not-branched reads
-  `checkpoint none — branch unknown, 20m since claim (grace
-  15m)`. Any of the three strictly past the grace budget gains
+  `checkpoint none — branch unknown, 20m since claim (grace 15m)`.
+  Any of the three strictly past the grace budget gains
   ` — past grace, unhealthy` (at the boundary the line stays clean);
   the edit is skipped when progress and checkpoint are unchanged and
   the edit cadence is not due.
@@ -743,9 +743,9 @@ in the slot worktree (`internal/queue/checkpoint.go`):
 - **Exit note** — every claim-state exit note (success and failure
   alike) adds one checkpoint line, when the slot reads back: an
   unavailable slot read leaves the line simply absent, like the
-  status rows. `feat/checkpoint — origin tip 4m
-  ago, 2 unpushed` when a pushed tip exists, `nothing pushed — 12m
-  since claim (grace 15m)` when it does not, so a fresh session
+  status rows. `feat/checkpoint — origin tip 4m ago, 2 unpushed`
+  when a pushed tip exists, `nothing pushed — 12m since claim (grace 15m)`
+  when it does not, so a fresh session
   resuming from the claim comment knows where the work sits before
   touching anything.
 
@@ -755,7 +755,7 @@ it unhealthy — is `QUEUE_CHECKPOINT_GRACE` in minutes, default 15
 (unset, invalid or under 1 = 15). It is env-only, deliberately not in
 the `factory.toml` knob list: it shapes the session contract's
 cadence, not the queue's behavior. The unhealthy mark is meant to be
-seen *before* the timeout kill — a status row flags a no-checkpoint
+seen _before_ the timeout kill — a status row flags a no-checkpoint
 session at ~15 minutes, not at the one-hour kill — and the flag is
 advisory: it never kills, relabels or reorders anything, the pushed
 checkpoint and the logbook are the state, the text just describes
@@ -2116,7 +2116,7 @@ wins. Machine paths, repo identity and tokens never move to the file.
 | `QUEUE_GH_APP_TOKEN`                                        | `~/.local/bin/gh-app-token`                                                             | the App helper                                                                                                                                                                                                            |
 | `QUEUE_REAP_STALE_MINUTES`                                  | `120`                                                                                   | minutes of session-log silence (or claim-comment age) before a claim counts as stuck; `clean` also uses it as the window before it reaps a dead, unrecorded session log                                                   |
 | `QUEUE_STATS_QUIET_MINUTES`                                 | `15`                                                                                    | minutes a session log may show no write before `factory stats` stops counting the session as running (unset, invalid or under 1 = 15 — the same contract as `QUEUE_STALL_SECONDS`)                                        |
-| `QUEUE_CHECKPOINT_GRACE`                                    | `15`                                                                                    | checkpoint contract grace — minutes a session may go without a pushed checkpoint before the host renders it unhealthy (unset, invalid or under 1 = 15; env-only, never `factory.toml`)                                     |
+| `QUEUE_CHECKPOINT_GRACE`                                    | `15`                                                                                    | checkpoint contract grace — minutes a session may go without a pushed checkpoint before the host renders it unhealthy (unset, invalid or under 1 = 15; env-only, never `factory.toml`)                                    |
 
 `<state root>` means `~/.local/share/factory/queue/<owner--repo>`,
 e.g. `~/.local/share/factory/queue/mlhamel--factory`.
