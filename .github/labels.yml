@@ -20,3 +20,6 @@
 - name: "needs-triage"
   color: "#e99695"
   description: "Agent-created issue, awaiting human triage before work starts"
+- name: "tracker"
+  color: "#5319e7"
+  description: "Parent/tracker with open sub-issues — not a queue state"

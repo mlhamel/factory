@@ -20,10 +20,11 @@ tasks up on its own — is built (the `factory` binary, see
 | `agent-blocked` | A cited `Blocked by #N` blocker is still open — the drainer parks the issue here until it lands | drainer                  |
 | `agent-done`    | Agent finished — PR open, awaiting review/merge                                                 | agent (at PR open)       |
 | `needs-human`   | The agent is blocked — see its report                                                           | drainer, agent, or human |
+| `tracker`       | Parent/tracker with open sub-issues — not a queue state                                         | drainer                  |
 
-Labels are the queue's state. No other tracker: no TODOs.md entry per
-task, no side list. The six labels are mutually exclusive queue
-states, enforced eventually rather than instantly: every drain pass
+Labels are the queue's state. No other task ledger: no TODOs.md entry
+per task, no side list. The six queue-state labels are mutually
+exclusive, enforced eventually rather than instantly: every drain pass
 runs the Go label reconciler (`internal/labelstate`) over the repo's
 issues and pull requests, and an object whose labels have drifted is
 corrected on the next pass — not at the moment it is set. The exact
@@ -83,7 +84,7 @@ issue closes or the PR merges); the drainer owns both moves, so
 `factory list` shows parked issues in their own section with the
 hold computed from the cited blockers (`· blocked by open #44`, or
 `· blocked by #44 (state unknown)` when the blocker's state cannot
-be resolved — fail closed). The six labels live in
+be resolved — fail closed). All seven labels live in
 `.github/labels.yml` and
 are synced by `.github/workflows/labels.yml`
 (crazy-max/ghaction-github-labeler, `skip-delete: true`) — edit the

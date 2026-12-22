@@ -228,7 +228,7 @@ run_factory
 e2e_assert_rc "re-run setup exit" "$FACTORY_RC" 0
 e2e_assert_file_contains "re-run reports ready" "$E2E_LOG" 'queue: setup ready'
 e2e_assert_file_contains "the full label set is already present" "$E2E_LOG" \
-  'labels: all 6 already present'
+  'labels: all 7 already present'
 e2e_assert_file_contains "the row is the #908 reconciler surface" "$E2E_LOG" \
   "label-state: reconciled by the drainer pass on $FACTORY_E2E_REPO — no per-repo files required"
 e2e_assert_no_file_contains "no push step exists any more (#908)" "$E2E_LOG" 'push:'
