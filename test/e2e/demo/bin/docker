@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# docker — offline stand-in for the docker CLI (issue #1027 demo
+# re-render). Just as ../api-server.py stands in for GITHUB_API and
+# ../systemctl stands in for the systemd daemon, this stub stands in
+# for the docker binary the #936 prereq stage probes before every
+# setup pass: `docker info --format 'version={{.ServerVersion}}'`
+# (setup_prereqs.go). The re-render box has no docker; the #869 box
+# did, and a healthy prereq prints nothing on a write pass, so an
+# absent prereq line is the deterministic expected answer. setup's
+# gvisor staging shapes (`info`, `ps -q`) are answered too — bare
+# `info` deliberately omits runsc and `ps -q` says no containers,
+# the honest state of a daemon that never ran. Anything outside the
+# recognized set fails loudly instead of pretending.
+# shellcheck shell=bash
+set -u
+
+die() { printf 'docker: unknown demo stub call: %s\n' "$*" >&2; exit 64; }
+
+[ "$#" -ge 1 ] || die "(no arguments)"
+
+case "$1" in
+  info)
+    # prereq stage: the daemon-version line the stage parses —
+    # version={{.ServerVersion}} → the pinned stand-in daemon version.
+    # Bare `info` is gvisor staging's runtime probe (runsc would only
+    # matter under QUEUE_SANDBOX=docker|gvisor, never in the demo);
+    # runsc is deliberately absent from the answer.
+    if [ "$#" -eq 3 ] && [ "$2" = "--format" ] &&
+      [ "$3" = "version={{.ServerVersion}}" ]; then
+      printf 'version=28.3.3\n'
+      exit 0
+    fi
+    [ "$#" -eq 1 ] || die "$*"
+    printf 'Server Version: 28.3.3\nStorage Driver: overlay2\n'
+    exit 0
+    ;;
+  ps)
+    # gvisor restart guard: no running containers on this daemon.
+    [ "$#" -eq 2 ] && [ "$2" = "-q" ] || die "$*"
+    exit 0
+    ;;
+  *) die "$*" ;;
+esac
