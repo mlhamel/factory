@@ -85,6 +85,11 @@ OPENCODE_PIN="$(. "${ROOT}/versions.env" >/dev/null 2>&1; printf '%s' "${OPENCOD
 GO_PIN="$(. "${ROOT}/versions.env" >/dev/null 2>&1; printf '%s' "${GO_VERSION:-unknown}")"
 DIRECTOR_PIN="$(. "${ROOT}/versions.env" >/dev/null 2>&1; printf '%s' "${DIRECTOR_VERSION:-unknown}")"
 CANVAS_PIN="$(. "${ROOT}/versions.env" >/dev/null 2>&1; printf '%s' "${AGENT_CANVAS_VERSION:-unknown}")"
+# The image stamp payload ("<pin> <content-hash>", #1023) is seeded and
+# asserted with the same helper sync.sh and docker/build.sh source —
+# fixtures computed from the implementation cannot drift from it.
+# shellcheck source=docker/image-hash.sh
+. "${ROOT}/docker/image-hash.sh"
 export STUB_CANVAS_PIN="$CANVAS_PIN"
 export STUB_OPENCODE_VERSION="${STUB_OPENCODE_VERSION:-${OPENCODE_PIN}}"
 export STUB_DOCKER_VERSION="${STUB_DOCKER_VERSION:-${OPENCODE_PIN}}"
@@ -710,13 +715,18 @@ DOCKER_EOF
 }
 
 # Pre-write the image stamps for a sync case, so every docker-stubbing sync
-# case starts with images that match the pin and only the component the case
-# deliberately drifts reports drift.
+# case starts with images that match the pin — pin AND content (#1023) —
+# and only the component the case deliberately drifts reports drift.
+image_stamp_line() { # <dockerfile-rel> — the stamp line a layer carries
+                     # when it sits at the pin with current content
+  printf '%s\n' "${OPENCODE_PIN} $(image_input_hash "${ROOT}" "$1")"
+}
+
 seed_image_stamps() {
   local stamp_dir="${HOME}/.local/share/factory/docker"
   mkdir -p "${stamp_dir}"
-  printf '%s\n' "${OPENCODE_PIN}" > "${stamp_dir}/base.stamp"
-  printf '%s\n' "${OPENCODE_PIN}" > "${stamp_dir}/factory.stamp"
+  image_stamp_line docker/base.Dockerfile > "${stamp_dir}/base.stamp"
+  image_stamp_line docker/projects/factory.Dockerfile > "${stamp_dir}/factory.stamp"
 }
 
 stub_setfacl() {

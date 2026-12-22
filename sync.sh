@@ -19,6 +19,20 @@ OPENCODE_VERSION="${OPENCODE_VERSION:?versions.env did not set OPENCODE_VERSION}
 DIRECTOR_VERSION="${DIRECTOR_VERSION:?versions.env did not set DIRECTOR_VERSION}"
 AGENT_CANVAS_VERSION="${AGENT_CANVAS_VERSION:?versions.env did not set AGENT_CANVAS_VERSION}"
 
+# The content hash inside an image stamp comes from the same helper
+# docker/build.sh stamps with — reader and writer only agree when they
+# hash the same inputs the same way (#1023), so the file is sourced,
+# never copied. Sourced guarded: sync also runs from copies that ship
+# without the docker/ tree (the shell suite's director fixtures stage
+# sync.sh alone), and check_images treats a missing helper exactly like
+# a missing hash tool — content falls back to unverified, noted. The
+# writer has no such tier: docker/build.sh still requires the sibling,
+# because a stamp written without the real inputs would be a lie.
+# shellcheck source=docker/image-hash.sh
+if [ -f "${ROOT}/docker/image-hash.sh" ]; then
+  . "${ROOT}/docker/image-hash.sh"
+fi
+
 # The "factory" sign: shared cosmetic header (banner.sh at the repo root).
 if [ -f "${ROOT}/banner.sh" ]; then
   . "${ROOT}/banner.sh"; show_banner
@@ -144,13 +158,28 @@ fix_canvas() {
 # every tag it built under the state root (${HOME}/.local/share/factory/
 # docker — machine-global, like the images themselves; see that file's
 # header), one file per layer: base and this repo's layer (REPO, default
-# factory, the same knob docker/build.sh takes). An image is drifted
-# when its stamp differs from the pin (the pin moved since the last
-# build), when the stamp is missing (never built for this machine), or
-# when the image is gone while its stamp still matches (docker rmi /
-# daemon GC). A stamp at the pin with the image present is a fast
-# no-op: no docker build call anywhere on the unchanged-pin path.
-# Fixing re-runs docker/build.sh, which rebuilds and re-stamps.
+# factory, the same knob docker/build.sh takes). Each stamp line reads
+# "<pin> <content-hash>" (#1023): the hash runs over the layer's own
+# Dockerfile plus docker/build.sh and .dockerignore — docker/image-hash.sh,
+# the same helper the writer sources — so a merged Dockerfile change
+# marks exactly its layer drifted even with the pin untouched (base is
+# keyed on docker/base.Dockerfile, <repo> on its projects/<repo>.Dockerfile).
+# An image is drifted when its stamp's pin differs from the versions.env
+# pin (the pin moved since the last build), when the stamp is missing
+# (never built for this machine), when the stamp sits at the pin but its
+# content hash differs (the layer's content moved, #1023 — pin-only
+# stamps from older builds read as hash-less and drift the same way on
+# a host with a hash tool, one migration rebuild; on the no-hash
+# fallback below they read aligned-unverifiable and stay put until a
+# hash-capable sync runs), or when the image is gone while its
+# stamp still matches (docker rmi / daemon GC). A stamp at the pin and
+# content with the image present is a fast no-op: no docker build call
+# anywhere on the unchanged path. A host with no hash tool cannot verify
+# content and falls back to the pin-only check (noted, never silent:
+# the aligned line says so) — so does a sync.sh copy whose docker/
+# sibling tree is absent (the director fixtures ship sync.sh alone), the
+# missing-helper tier of the same fallback. Fixing re-runs
+# docker/build.sh, which rebuilds and re-stamps.
 check_images() {
   DRIFT_IMAGES=0
   if [ "${SKIP_IMAGES:-0}" = "1" ]; then
@@ -161,24 +190,36 @@ check_images() {
     echo "[images] SKIP docker not available — skipping (a broken sync never breaks a session)"
     return 0
   fi
-  local stamp_dir="${HOME}/.local/share/factory/docker" name="" stamp="" image=""
+  local stamp_dir="${HOME}/.local/share/factory/docker" name="" stamp="" image="" dockerfile="" want_hash="" stamp_pin="" stamp_hash=""
   for name in base "${REPO:-factory}"; do
     if [ "${name}" = "base" ]; then
       image="factory-queue-base:${OPENCODE_VERSION}"
+      dockerfile="docker/base.Dockerfile"
     else
       image="factory-queue-${name}:${OPENCODE_VERSION}"
+      dockerfile="docker/projects/${name}.Dockerfile"
     fi
     stamp="$(cat "${stamp_dir}/${name}.stamp" 2>/dev/null || true)"
-    if [ "${stamp}" != "${OPENCODE_VERSION}" ]; then
-      if [ -z "${stamp}" ]; then
-        echo "[images] drift: no stamp for ${image} — never built for this machine"
-      else
-        echo "[images] drift: ${image} was stamped ${stamp} — the pinned tag is ${OPENCODE_VERSION}"
-      fi
+    want_hash="$(image_input_hash "${ROOT}" "${dockerfile}" 2>/dev/null || true)"
+    stamp_pin="${stamp%% *}"
+    case "${stamp}" in
+      *" "*) stamp_hash="${stamp#* }" ;;
+      *) stamp_hash="" ;;
+    esac
+    if [ -z "${stamp}" ]; then
+      echo "[images] drift: no stamp for ${image} — never built for this machine"
+      DRIFT_IMAGES=1
+    elif [ "${stamp_pin}" != "${OPENCODE_VERSION}" ]; then
+      echo "[images] drift: ${image} was stamped ${stamp} — the pinned tag is ${OPENCODE_VERSION}"
+      DRIFT_IMAGES=1
+    elif [ -n "${want_hash}" ] && [ "${stamp_hash}" != "${want_hash}" ]; then
+      echo "[images] drift: ${image} inputs changed since its build — the pin is unchanged but stamp hash ${stamp_hash:-none} differs from the layer hash (#1023)"
       DRIFT_IMAGES=1
     elif ! docker image inspect -f 'ok' "${image}" >/dev/null 2>&1; then
       echo "[images] drift: image ${image} is gone — its stamp still reads ${stamp} (docker rmi or daemon GC?)"
       DRIFT_IMAGES=1
+    elif [ -z "${want_hash}" ]; then
+      echo "[images] aligned: ${image} — the pin matches, but the content check is unverifiable here (no image-hash helper or no sha256sum/shasum)"
     else
       echo "[images] aligned: ${image}"
     fi
