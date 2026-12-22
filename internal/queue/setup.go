@@ -57,6 +57,7 @@ var setupLabels = []struct {
 	{"agent-blocked", "d4c5f9", "Held — blocked by an open issue a queued session depends on"},
 	{"needs-human", "d93f0b", "Agent blocked — needs a human decision or input"},
 	{"needs-triage", "e99695", "Agent-created issue, awaiting human triage before work starts"},
+	{"tracker", "5319e7", "Parent/tracker with open sub-issues — not a queue state"},
 }
 
 const toolingBoundaryHeading = "## Tooling boundary"

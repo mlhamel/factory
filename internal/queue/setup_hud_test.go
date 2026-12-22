@@ -83,7 +83,7 @@ func TestSetupFullPassStyled(t *testing.T) {
 		// stays plain and the repo rides the heading color.
 		"queue: setup for " + p.Or + "mlhamel/second-velocity" + p.Reset,
 		p.Or + "queue: setup report" + p.Reset,
-		p.Laiton + "labels:" + p.Reset + " created agent-ready, agent-working, agent-done, agent-blocked, needs-human, needs-triage",
+		p.Laiton + "labels:" + p.Reset + " created agent-ready, agent-working, agent-done, agent-blocked, needs-human, needs-triage, tracker",
 		p.Laiton + "agents:" + p.Reset + " created AGENTS.md with the tooling boundary",
 		p.Laiton + "template:" + p.Reset + " created .github/ISSUE_TEMPLATE/agent-task.md",
 		p.Laiton + "label-state:" + p.Reset + " reconciled by the drainer pass on mlhamel/second-velocity",
