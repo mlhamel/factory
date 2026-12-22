@@ -127,6 +127,51 @@ func slotLogbookAt(dir, n, stamp string) time.Time {
 	return time.Time{}
 }
 
+// slotPhase reads the session logbook's phase line — the "phase:
+// explore (7/15m)" heading the phase-budget contract (#1032) requires
+// sessions to keep current in the {{STATE}} logbook. It returns the
+// value as written ("explore (7/15m)") — the host reports what the
+// session declared, it never infers a phase. The last non-empty
+// phase: line wins, so an appended newer line shadows an older one.
+// ok is false when the logbook or a phase line is absent — absence
+// is reported, never guessed.
+func slotPhase(dir, n, stamp string) (string, bool) {
+	if dir == "" || n == "" || stamp == "" {
+		return "", false
+	}
+	data, err := os.ReadFile(logbookPathFor(dir, n, stamp))
+	if err != nil {
+		return "", false
+	}
+	value := ""
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "phase:") {
+			continue
+		}
+		if v := strings.TrimSpace(strings.TrimPrefix(line, "phase:")); v != "" {
+			value = v
+		}
+	}
+	if value == "" {
+		return "", false
+	}
+	return value, true
+}
+
+// phaseTail appends the logbook's phase line to a status tail —
+// " · phase: implement (10/20m)" — or " · phase: none in logbook"
+// when the session has not named one yet. The named-absence keeps the
+// contract's earliest signal visible without grading it unhealthy:
+// the phase budget's enforcement lives in the prompt contract, the
+// host only observes.
+func phaseTail(dir, n, stamp string) string {
+	if v, ok := slotPhase(dir, n, stamp); ok {
+		return " · phase: " + v
+	}
+	return " · phase: none in logbook"
+}
+
 // claimedAtFromStamp parses a session stamp into the moment the claim
 // was taken (session stamps are local wall-clock, same as
 // sessionRuntimeSegment's parse). ok is false for an unknown stamp.
@@ -250,7 +295,7 @@ func workingCheckpointTail(e *Env, n string, now time.Time) string {
 	if !ok {
 		return ""
 	}
-	return checkpointCompactSegment(e, cp, claimedAt, now)
+	return checkpointCompactSegment(e, cp, claimedAt, now) + phaseTail(st.Dir, n, stamp)
 }
 
 // newestCapturedClaim loads the freshest captured claim sidecar for an

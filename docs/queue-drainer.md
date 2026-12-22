@@ -761,6 +761,42 @@ advisory: it never kills, relabels or reorders anything, the pushed
 checkpoint and the logbook are the state, the text just describes
 them.
 
+## Phase budgets (#1032)
+
+The checkpoint contract above guards the whole session; the
+phase-budget contract guards the shape inside it. A session runs in
+named phases — explore, implement, verify — and its logbook states
+the current phase and its consumption on one heading line,
+`phase: explore (7/15m)`, updated at every milestone and phase
+change. Exploration gets about 15 minutes unless the issue's body
+states another budget; implement and verify share the rest of the
+session-wide budget. A spent budget has four visible exits, chosen
+and recorded in the logbook, never a silent run to the timeout:
+commit the checkpointed plan and proceed to the next phase (the
+split check verdict is exactly that plan), run the split check and
+split the issue, ask a human question and stop, or file a bounded
+diagnosis through the filing bar.
+
+Long verification and tool runs declare themselves in the logbook
+before launch — the command, its log path, and the poll cadence —
+and a declared long run is not exploration drift: it is never killed
+or abandoned to enforce the budget (this issue's out-list: no
+hard-killing healthy long tool runs). The green-verdict checkpoint
+still precedes it, and its verdict lands as a checkpointed logbook
+entry when it ends.
+
+The host half stays observational, same read-only local-read shape
+as the checkpoint probes: `slotPhase` reads the logbook's phase line
+and the status rows append it to the compact checkpoint tail —
+`· phase: implement (10/20m)`, or `· phase: none in logbook` before
+the first phase line is written. Absence is reported, never guessed,
+and never graded: _unhealthy_ remains the checkpoint contract's
+word. With #760 the stall watcher stays a log-silence detector —
+budgets are prompt-level discipline, never a kill path — and
+with #983 the phase line is the structured progress state the
+estimate notes can read instead of guessing the phase from git
+alone.
+
 ## Parallel sessions and worktrees
 
 Sessions never run in the main checkout. Every claimed issue gets a
