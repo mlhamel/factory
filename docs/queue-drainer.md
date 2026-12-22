@@ -801,7 +801,7 @@ alone.
 
 Two unproductive passes park the issue on `needs-human`; #1033's
 autopsy classifies every pass on the record from host evidence.
-#1034 closes the release lane for one class: when any pass
+Issue #1034 closes the release lane for one class: when any pass
 autopsied as `oversize` — the stamp the autopsy issues from its
 one host signal, the saturated dirty-file list — a relabel back to
 `agent-ready` walks the size gate instead of lifting the park. The
