@@ -75,7 +75,18 @@ case "${3:-}" in
         # and exit 1 with no output — behaviorally the old exit-0/empty
         # for the stub's query() callers, which discard the exit code
         # and gate on empty output; the manifest answer only matters to
-        # runOut callers, which probe with a colon.
+        # runOut callers, which probe with a colon. A colon-less probe
+        # with GIT_STUB_ORIGIN_REF set answers with that sha and exits
+        # 0 — the checkpoint pushed-tip read (#1031).
+        case "$4" in
+          refs/remotes/origin/*:*) ;;
+          *)
+            if [ -n "$GIT_STUB_ORIGIN_REF" ]; then
+              echo "$GIT_STUB_ORIGIN_REF"
+              exit 0
+            fi
+            ;;
+        esac
         probe="${4#*:}"
         found=""
         while IFS= read -r entry; do
@@ -102,6 +113,31 @@ EOF
     ;;
   log)
     echo "${GIT_STUB_COMMITS:-}"
+    ;;
+  show)
+    # The checkpoint pushed-tip committer date (#1031):
+    # "git -C <dir> show -s --format=%cI <tip>".
+    echo "${GIT_STUB_SHOW_DATE:-}"
+    ;;
+  rev-list)
+    # The checkpoint un-pushed count (#1031):
+    # "git -C <dir> rev-list --count refs/remotes/origin/<b>..HEAD".
+    echo "${GIT_STUB_REVLIST:-0}"
+    ;;
+  symbolic-ref)
+    # The checkpoint base resolution (#1031): a local
+    # "git -C <dir> symbolic-ref --short refs/remotes/origin/HEAD"
+    # read standing in for the ls-remote branch probe, which the
+    # render paths must never fire. Unset exits 1, git's own answer
+    # for a missing origin/HEAD.
+    if [ -z "${5:-}" ] || [ "$5" != "refs/remotes/origin/HEAD" ]; then
+      exit 1
+    fi
+    if [ -n "$GIT_STUB_SYMREF" ]; then
+      echo "$GIT_STUB_SYMREF"
+      exit 0
+    fi
+    exit 1
     ;;
   fetch)
     exit "${GIT_STUB_FETCH_RC:-0}"

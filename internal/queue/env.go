@@ -71,6 +71,7 @@ type Env struct {
 	CIMaxAttempts         string
 	StallSeconds          string
 	StallMaxAttempts      string
+	CheckpointGrace       string
 	Sandbox               string
 	EgressAllowHosts      string
 	DockerImage           string
@@ -239,6 +240,22 @@ func (e *Env) stallMaxAttempts() int {
 	n, err := strconv.Atoi(strings.TrimSpace(e.StallMaxAttempts))
 	if err != nil || n < 1 {
 		return 3
+	}
+	return n
+}
+
+// checkpointGrace is how old a missing checkpoint may get before a
+// claimed session is reported visibly unhealthy (the
+// QUEUE_CHECKPOINT_GRACE override, in minutes, else 15 — the first
+// checkpoint the prompt contract asks for at 10–15 minutes, with the
+// grace a little over that so one slow start never flags). Every
+// resolved checkpoint resets the clock: the flag only ever speaks
+// about the gap since the last push or, when nothing was pushed yet,
+// since the claim.
+func (e *Env) checkpointGrace() int {
+	n, err := strconv.Atoi(strings.TrimSpace(e.CheckpointGrace))
+	if err != nil || n < 1 {
+		return 15
 	}
 	return n
 }
@@ -520,6 +537,7 @@ func newEnv(repo, repoDir string) *Env {
 		CIMaxAttempts:       os.Getenv("QUEUE_CI_MAX_ATTEMPTS"),
 		StallSeconds:        os.Getenv("QUEUE_STALL_SECONDS"),
 		StallMaxAttempts:    os.Getenv("QUEUE_STALL_MAX_ATTEMPTS"),
+		CheckpointGrace:     os.Getenv("QUEUE_CHECKPOINT_GRACE"),
 		Signals:             os.Getenv("QUEUE_SIGNALS"),
 		Sandbox:             strings.TrimSpace(os.Getenv("QUEUE_SANDBOX")),
 		EgressAllowHosts:    strings.TrimSpace(os.Getenv("QUEUE_EGRESS_ALLOW_HOSTS")),

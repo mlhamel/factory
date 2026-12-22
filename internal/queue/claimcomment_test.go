@@ -32,7 +32,7 @@ func TestCaptureClaimCommentIDWritesSidecar(t *testing.T) {
 	dir := t.TempDir()
 	e := &Env{LogDir: dir}
 	captureClaimCommentID(e, "42", "20261211-035900",
-		"https://github.com/mlhamel/factory/issues/42#issuecomment-3632834860")
+		"https://github.com/mlhamel/factory/issues/42#issuecomment-3632834860", 1, "/tmp/slot-1")
 	st, ok := loadClaimState(claimPathFor(e, "42", "20261211-035900"))
 	if !ok {
 		t.Fatalf("sidecar not captured")
@@ -43,13 +43,16 @@ func TestCaptureClaimCommentIDWritesSidecar(t *testing.T) {
 	if st.LastPercent != -1 {
 		t.Errorf("LastPercent = %d, want -1 (never edited)", st.LastPercent)
 	}
+	if st.Slot != 1 || st.Dir != "/tmp/slot-1" {
+		t.Errorf("slot/dir = %d %q, want 1 /tmp/slot-1 (the checkpoint pointer, #1031)", st.Slot, st.Dir)
+	}
 }
 
 func TestCaptureClaimCommentIDSkipsNonCommentURL(t *testing.T) {
 	dir := t.TempDir()
 	e := &Env{LogDir: dir}
 	captureClaimCommentID(e, "42", "20261211-035900",
-		"https://github.com/mlhamel/factory/pull/17")
+		"https://github.com/mlhamel/factory/pull/17", 1, "/tmp/slot-1")
 	for _, f := range []string{"issue-42-20261211-035900.claim.json"} {
 		if _, err := os.Stat(filepath.Join(dir, f)); !os.IsNotExist(err) {
 			t.Errorf("claim capture leaked %s for a non-comment URL", f)
@@ -270,7 +273,7 @@ func TestClaimIssueCapturesCommentID(t *testing.T) {
 	e, data := relabelEnv(t)
 	seedLabels(t, data, "42")
 	if err := claimIssue(e, "mlhamel/factory", "42", "20261211-041000",
-		"Claim context:\n- slot: 1"); err != nil {
+		"Claim context:\n- slot: 1", 1, "/tmp/slot-1"); err != nil {
 		t.Fatal(err)
 	}
 	st, ok := loadClaimState(claimPathFor(e, "42", "20261211-041000"))
