@@ -40,21 +40,37 @@ test/e2e/offline.sh
 
 ![demo](demo.gif)
 
-`demo.gif` is generated from `demo.tape`: one recording, three scenes,
-the same legs the harness asserts on, replayed against a fully local
-stand-in stack (`demo/`) — no real credentials, no network, and no
-disposable real repo:
+`demo.gif` is generated from `demo.tape`: one recording, five scenes,
+~54 s in total — the manifest-first first-run story (#1025), the same
+legs the harness asserts on, replayed against a fully local stand-in
+stack (`demo/`) — no real credentials, no network, and no disposable
+real repo:
 
-- **scene 1** — the GitHub App credential-mint ceremony, run verbosely
-  (`DEMO_VERBOSE=1`): App JWT minted, installation resolved, token
-  cached.
-- **scene 2** — a bare-clone `setup --check` (exit 2, the scaffolds'
-  absent rows, no push step to ask for — #908), the fresh setup (exit
-  0, `setup ready`), the idempotent re-run, and the negative leg: a
-  bogus App id stops classified at `the recorded pair does not mint`
-  (exit 2), nothing mutated.
-- **scene 3** — the interactive provider selection: provider, model
-  (Enter accepts the default) and the masked api key prompt.
+- **scene 1** — fresh state: `source demo/env.sh` rebuilds the sandbox,
+  the scrub repoints the App conf/key at sandbox paths that do not
+  exist yet, and credential-less `factory setup` prints the manual
+  path: register at `github.com/settings/apps/new` with the pinned
+  permissions, install for the exact account or organization with
+  Only select repositories (never All repositories), and the
+  owner-approval caveat.
+- **scene 2** — the surrogate pairing walk, the same GitHub App
+  manifest flow a human completes in a browser, played against the
+  api stub (which answers with pinned demo constants): fetch the
+  creation form, submit the manifest (the request GitHub asks the
+  owner to consent to), convert the single-use code, and record the
+  returned pair — private key + App id conf, both mode 600.
+- **scene 3** — real setup with the recorded pair (credentials
+  verified, `setup ready`), the idempotent re-run (still ready), and
+  `setup --check` piped through `tail -22`: on the demo host the
+  stubbed units never run, so the check lands
+  `queue: setup action required` with the units fix on screen — the
+  report itself is the point.
+- **scene 4** — the negative leg: a bogus App id is a recorded pair
+  that cannot mint — factory stops classified
+  (`the recorded pair does not mint`, exit 2), nothing mutated.
+- **scene 5** — the interactive provider selection (an empty
+  `FACTORY_SETUP_NO_PROMPTS` turns the prompts back on): provider,
+  model (Enter accepts the default) and the masked api key prompt.
 
 `demo/` is the stand-in stack the tape sources (`demo/env.sh`): a bare
 `origin.git` plus a clone standing in for `mlhamel/factory-e2e`, a tiny
@@ -72,10 +88,10 @@ cd test/e2e && vhs demo.tape
 ```
 
 Pins used to render: [vhs](https://github.com/charmbracelet/vhs)
-0.11.0, ttyd 1.7.7 (~+ the bridge), ffmpeg 4.1.0, Chromium ~158,
-DejaVu Sans Mono. The Waits are content-based — each leg releases when
-its recorded outcome literal lands on screen, so a broken leg fails
-the render instead of producing an out-of-sync GIF.
+0.11.0, ttyd 1.7.7, ffmpeg 4.1.0, Chromium 158, DejaVu Sans Mono.
+The Waits are content-based — each leg releases when its recorded
+outcome literal lands on screen, so a broken leg fails the render
+instead of producing an out-of-sync GIF.
 
 ## Requirements
 
@@ -218,7 +234,7 @@ echo shows `FACTORY_E2E_APP_ID` and `FACTORY_E2E_APP_PRIVATE_KEY`
 staged as present (`***` in the echo) while
 `FACTORY_E2E_OLLAMA_API_KEY` reads empty — that secret does not exist
 on the repo, and only a human can add it ("Credentials — the
-FACTORY_E2E_* interface" section below). Consequences, dated:
+`FACTORY_E2E_*` interface" section below). Consequences, dated:
 `wsl --install` never ran, no distro was ever installed on the runner,
 the leg and its four logs never started (the `always()` tail step
 found `WSL_E_DISTRO_NOT_FOUND`), so the leg record keeps its loud
@@ -229,7 +245,7 @@ with the human.
 **Why the manual route did not run.** No physical Windows box was in
 the loop for #824 — the drainer session runs in a Linux container.
 A manual run stays possible on a real distro (enable path 2 above)
-with the FACTORY_E2E_* test-App creds; until someone does it, this
+with the `FACTORY_E2E_*` test-App creds; until someone does it, this
 record has no run link and no result to report.
 
 **The gVisor-on-WSL2 verdict: UNPROVEN.** The one proof mechanism is
@@ -322,7 +338,7 @@ The leg, in order (the exact steps are the script's):
   referencing its own issue number, so previous drains' PRs cannot
   false-positive the match.
 
-## Credentials — the FACTORY_E2E_* interface
+## Credentials — the `FACTORY_E2E_*` interface
 
 These names exist **only** for the e2e test App. Never point them at
 the production App, and never set them in CI for the production repo.
