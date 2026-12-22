@@ -212,6 +212,15 @@ type Evidence struct {
 	// runs. The caller derives it from the PR listing it already
 	// holds; the machine only arbitrates.
 	ParkedReview bool
+	// CompletionBlock (#1040): the caller walked the parent body's
+	// acceptance-criteria boxes against the same sub-issue evidence
+	// and found at least one the completion close lane's grammar does
+	// not let it act on — an unmapped box, a mapped box whose
+	// reference is not closed or unknown, or a box that declares its
+	// own human verification — so the parent is done enough to mint
+	// but not safe to close. Derived by the caller; the machine only
+	// arbitrates.
+	CompletionBlock bool
 }
 
 // Set is a set of state labels.
@@ -312,8 +321,18 @@ func Resolve(state State, present Set, ev Evidence) Target {
 			// observed, labeled object: an unlabeled one keeps the
 			// empty lane's no-op so a caller's blank evidence cannot
 			// conjure labels out of nothing.
+			// #1040's block evidence parks the mint beside itself:
+			// agent-done stays, needs-human joins it, and the call site
+			// tells the story once — the parent is not safe to close
+			// until the next pass sees the block gone and reaches the
+			// clean fork, which relabels needs-human back off.
 			if len(live) > 0 {
-				survivor.add(LabelAgentDone)
+				if ev.CompletionBlock {
+					survivor.add(LabelAgentDone)
+					survivor.add(LabelNeedsHuman)
+				} else {
+					survivor.add(LabelAgentDone)
+				}
 			}
 		case live.Has(LabelNeedsTriage) && !live.Has(LabelAgentReady) && !live.Has(LabelNeedsHuman):
 			// Undecided reset: a human-facing flag that outranks the
