@@ -36,17 +36,33 @@ USER root
 # itself stays provisioned-session territory: its build-time native-lib
 # downloads (sherpa-onnx, the GitHub release CDN) are unreachable under
 # the fence, so the egress-restricted slot keeps never building it.
+#
+# libwayland-dev, libxkbcommon-dev and libudev-dev ride the same apt
+# line (#1024): bevy 0.19 default features route the windowing stack
+# through pkg-config build scripts — wayland-sys probes
+# `wayland-client`, the xkbcommon sys crate probes `xkbcommon`, and
+# default-feature gilrs probes `libudev` — and each aborts with
+# "pkg-config could not be found" or a missing .pc without the
+# matching -dev package. libudev-dev mirrors the host Aptfile
+# provisioning for the same project; the wayland/xkbcommon -devs are
+# baked image-side first. The probes are self-enforcing: a missing .pc
+# makes pkg-config exit nonzero and the SHELL's pipefail (set above)
+# propagates it through the tr pipeline mid-list.
 # DL3008: the layer FROMs the pinned base tag; exact .deb versions would
 # churn on every point release and buy nothing over that pin.
 # hadolint ignore=DL3008
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        binutils gcc libc6-dev pkg-config libasound2-dev \
+        binutils gcc libc6-dev pkg-config \
+        libasound2-dev libwayland-dev libxkbcommon-dev libudev-dev \
     && test -x "$(command -v cc)" \
     && test -x "$(command -v pkg-config)" \
     && alsa_version="$(pkg-config --modversion alsa)" \
-    && test -n "${alsa_version}" \
-    && echo "apt layer: $(cc --version | head -n 1); alsa ${alsa_version} probed" \
+    && windowing_version="$(pkg-config --modversion wayland-client \
+        xkbcommon libudev | tr '\n' ' ')" \
+    && test -n "${alsa_version}" && test -n "${windowing_version}" \
+    && echo "apt layer: $(cc --version | head -n 1); alsa ${alsa_version}" \
+    && echo "windowing probe: ${windowing_version}" \
     && rm -rf /var/lib/apt/lists/*
 
 ENV RUSTUP_HOME=/usr/local/rustup \
