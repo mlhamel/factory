@@ -310,6 +310,34 @@ func TestSeededTransitions(t *testing.T) {
 			want:    Target{Add: NewSet(LabelAgentDone), Remove: NewSet(LabelTracker)},
 		},
 		{
+			name:    "a completed parent with a blocking criterion parks as done beside needs-human (#1040)",
+			state:   StateOpen,
+			present: NewSet(LabelTracker),
+			ev:      Evidence{HasChildren: true, ParkedCompletion: true},
+			want:    Target{Add: NewSet(LabelAgentDone, LabelNeedsHuman), Remove: NewSet(LabelTracker)},
+		},
+		{
+			name:    "a standing parked pair keeps itself — the quiet no-op path (#1040)",
+			state:   StateOpen,
+			present: NewSet(LabelAgentDone, LabelNeedsHuman),
+			ev:      Evidence{HasChildren: true, ParkedCompletion: true},
+			want:    Target{Keep: NewSet(LabelAgentDone, LabelNeedsHuman)},
+		},
+		{
+			name:    "a parked parent keeps a standing done mark and re-mints needs-human (#1040)",
+			state:   StateOpen,
+			present: NewSet(LabelAgentDone),
+			ev:      Evidence{HasChildren: true, ParkedCompletion: true},
+			want:    Target{Keep: NewSet(LabelAgentDone), Add: NewSet(LabelNeedsHuman)},
+		},
+		{
+			name:    "parked evidence with a live claim leaves the claim standing, not the park (#1040)",
+			state:   StateOpen,
+			present: NewSet(LabelAgentWorking),
+			ev:      Evidence{HasChildren: true, ParkedCompletion: true},
+			want:    Target{Keep: NewSet(LabelAgentWorking)},
+		},
+		{
 			name:    "an unknown state value runs the open rules: a merged parent still tracks (#1039)",
 			state:   State("merged"),
 			present: NewSet(LabelAgentReady, LabelTracker),
@@ -465,6 +493,7 @@ func TestExhaustiveCombos(t *testing.T) {
 					{HasChildren: true},
 					{HasChildren: true, OpenChildren: 1},
 					{OpenBlocker: true, HasChildren: true, OpenChildren: 2},
+					{HasChildren: true, ParkedCompletion: true},
 				} {
 					got := Resolve(state, present, ev)
 					if again := Resolve(state, present, ev); !sameTarget(got, again) {
@@ -520,8 +549,9 @@ func checkTargetInvariants(t *testing.T, state State, present Set, ev Evidence, 
 			t.Errorf("%s: observed %s dropped from %s", ctx, wire, targetNames(got))
 		}
 	}
-	// The survivor set (Keep∪Add) is empty, a singleton, or the one
-	// sanctioned needs-human+agent-working pairing.
+	// The survivor set (Keep∪Add) is empty, a singleton, or one of
+	// the sanctioned pairs: needs-human+agent-working and — behind
+	// parked-completion evidence — agent-done+needs-human (#1040).
 	var survivor []Label
 	for _, l := range StateLabels {
 		if got.Keep.Has(l) || got.Add.Has(l) {
@@ -542,15 +572,19 @@ func checkTargetInvariants(t *testing.T, state State, present Set, ev Evidence, 
 			t.Errorf("%s: closed never mints a label, got add=%v", ctx, got.Add.Names())
 		}
 	case len(survivor) > 1:
-		if len(survivor) != 2 || !sameSet(NewSet(survivor...), NewSet(LabelNeedsHuman, LabelAgentWorking)) {
-			t.Errorf("%s: open survivor must be a singleton or the sanctioned pair, got %v", ctx, survivor)
+		parkedPair := ev.ParkedCompletion &&
+			sameSet(NewSet(survivor...), NewSet(LabelAgentDone, LabelNeedsHuman))
+		if !parkedPair && !sameSet(NewSet(survivor...), NewSet(LabelNeedsHuman, LabelAgentWorking)) {
+			t.Errorf("%s: open survivor must be a singleton or a sanctioned pair, got %v", ctx, survivor)
 		}
 	}
 	// The machine mints needs-triage and agent-ready on the seeded open
 	// lanes; #922 adds agent-done (a completed parent whose sub-issues
-	// all closed); #1039 adds tracker (a tracked parent). The needs-human
-	// mint of a reopened completed parent stands only behind the tracker
-	// lane — consistent parent evidence never reaches it.
+	// all closed); #1039 adds tracker (a tracked parent); #1040's
+	// parked mint adds needs-human beside that agent-done. The
+	// needs-human mint of a reopened completed parent stands only
+	// behind the tracker lane — consistent parent evidence never
+	// reaches it.
 	for l := range got.Add {
 		switch l {
 		case LabelNeedsTriage, LabelAgentReady:
@@ -564,8 +598,8 @@ func checkTargetInvariants(t *testing.T, state State, present Set, ev Evidence, 
 				t.Errorf("%s: machine must not mint %s without a fully closed sub-issue set, got add=%v", ctx, l, got.Add.Names())
 			}
 		case LabelNeedsHuman:
-			if state == StateClosed || ev.OpenChildren == 0 {
-				t.Errorf("%s: machine must not mint %s without an open sub-issue, got add=%v", ctx, l, got.Add.Names())
+			if state == StateClosed || (ev.OpenChildren == 0 && !ev.ParkedCompletion) {
+				t.Errorf("%s: machine must not mint %s without an open sub-issue or parked-completion evidence, got add=%v", ctx, l, got.Add.Names())
 			}
 		default:
 			t.Errorf("%s: machine must not mint %s, got add=%v", ctx, l, got.Add.Names())
