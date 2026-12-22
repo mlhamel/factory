@@ -12,6 +12,7 @@ package queue
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,9 +26,14 @@ import (
 // failing with the message in STUB_SANDBOX_PULL_FAIL (and sleeping for
 // STUB_SANDBOX_PULL_SLEEP seconds, the #723 pull-timeout case), the
 // fence network's gateway from STUB_SANDBOX_GW and the probe container's
-// curl report from STUB_SANDBOX_RUN, and the #805 WSL2 gvisor proof —
+// curl report from STUB_SANDBOX_RUN, the #805 WSL2 gvisor proof —
 // `docker run --runtime=<rt> --rm hello-world` — failing with the
-// message in STUB_SANDBOX_HELLO_FAIL. Every argv lands in $STUB_SANDBOX_LOG.
+// message in STUB_SANDBOX_HELLO_FAIL, and the #1053 marker read-out
+// (docker create / docker cp … - / docker rm): create echoes a container
+// id and rm is a recorded no-op, while cp serves the staged marker file
+// named by the probe path out of STUB_SANDBOX_MARKER_DIR through a real
+// tar, a missing file dying with docker cp's own not-found line — the
+// missing-marker case itself. Every argv lands in $STUB_SANDBOX_LOG.
 const sandboxDockerStubBody = `if [ -n "${STUB_SANDBOX_LOG:-}" ]; then
 	echo "$*" >> "$STUB_SANDBOX_LOG"
 fi
@@ -80,6 +86,38 @@ ollama=101 rc=0}"
 		;;
 	esac
 	;;
+create)
+	# the #1053 marker probe: argv is create --name <probe> <tag>
+	echo "stubbed-container-id"
+	;;
+cp)
+	# 'docker cp <probe>:/etc/queue-image-build-<pin> -': serve the
+	# staged marker for exactly the pin the probe asked for, through a
+	# real tar; a missing file dies with docker cp's own not-found line,
+	# the same failure the #1053 gate must act on. The :? guard makes any
+	# present-path preflight that forgot to stage a marker dir die here,
+	# loudly, instead of quietly passing with an empty stream.
+	case $2 in
+	*:*/etc/queue-image-build-*)
+		marker="${2##*/}"
+		if [ -f "${STUB_SANDBOX_MARKER_DIR:?}/$marker" ]; then
+			tar -cf - -C "${STUB_SANDBOX_MARKER_DIR:?}" "$marker" ||
+				{ echo "docker cp stub: tar of $marker failed" >&2; exit 1; }
+			exit 0
+		fi
+		echo "Error: No such container:path: $2" >&2
+		exit 1
+		;;
+	*)
+		echo "Error: cp: unexpected probe path in the #1053 gate: $2" >&2
+		exit 1
+		;;
+	esac
+	;;
+rm)
+	# the marker probe's deferred cleanup; nothing to delete, argv is
+	# the proof no container outlived the check
+	;;
 esac`
 
 const (
@@ -111,10 +149,60 @@ func sandboxEnv(t *testing.T) *Env {
 	}
 }
 
+// sandboxStageMarkerBody writes the marker file the stubbed docker cp
+// serves for pin builds (#1053): sandboxStageMarker stamps the recipe
+// line the image recipes bake, failure cases stamp a mismatched pin or
+// garbage instead. The stub serves the whole docker/ dir by entry name,
+// so markers for every staged pin coexist beside the script — and an
+// entry the probe asks for that nobody staged dies with docker cp's own
+// not-found error, exactly the missing-marker failure the gate acts on.
+// The marker's path — <RepoDir>/docker/queue-image-build-<pin>, named
+// like the in-image recipe — comes back so assertions can point at it.
+func sandboxStageMarkerBody(t *testing.T, e *Env, pin, body string) string {
+	t.Helper()
+	dir := filepath.Join(e.RepoDir, "docker")
+	path := filepath.Join(dir, "queue-image-build-"+pin)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STUB_SANDBOX_MARKER_DIR", dir)
+	return path
+}
+
+// The provenance the staged marker carries — the tests read the same
+// constants the fixture stamps, so an assertion can name the exact
+// provenance line a matching build produces (#1053).
+var (
+	sandboxMarkerSHA  = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"
+	sandboxMarkerDate = "2026-12-21"
+)
+
+// sandboxMarkerOK is the provenance line a matching marker renders:
+// one per image, straight out of the marker, prefixed with the ok row.
+func sandboxMarkerOK(tag, pin string) string {
+	return fmt.Sprintf("ok:   build marker %s: pin=%s sha=%s built=%s", tag, pin, sandboxMarkerSHA, sandboxMarkerDate)
+}
+
+// sandboxStageMarker stamps the parsable recipe line the image recipes
+// bake in — pin=<pin> sha=<sha> built=<YYYY-MM-DD> — and points the
+// stub's cp at it, so every present-path preflight sees a matching
+// marker for the pin it stages.
+func sandboxStageMarker(t *testing.T, e *Env, pin string) string {
+	t.Helper()
+	return sandboxStageMarkerBody(t, e, pin,
+		fmt.Sprintf("pin=%s sha=%s built=%s\n", pin, sandboxMarkerSHA, sandboxMarkerDate))
+}
+
 // sandboxStageScript lays out the mirror-production fixture: an
 // executable session-run script under <RepoDir>/docker/ with the
 // versions.env pin right above it — the same relative layout
-// sandboxImagePin and the real script consume.
+// sandboxImagePin and the real script consume. The build marker for the
+// same pin moves in beside it: a present-path preflight funnels its
+// docker cp into the staged file, so a test that never meant to exercise
+// the #1053 gate keeps passing with matching provenance on both tags.
 func sandboxStageScript(t *testing.T, e *Env, pin string) string {
 	t.Helper()
 	script := filepath.Join(e.RepoDir, "docker", "session-run.sh")
@@ -124,6 +212,7 @@ func sandboxStageScript(t *testing.T, e *Env, pin string) string {
 	if err := os.WriteFile(script, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	sandboxStageMarker(t, e, pin)
 	versions := `OPENCODE_VERSION="${OPENCODE_VERSION:-` + pin + `}"
 RUNSC_VERSION="${RUNSC_VERSION:-20261207.3}"
 RUNSC_SHA512="${RUNSC_SHA512:-6cad8708a0adcbf4e197749c8e32247f0ece8f9c9871182a96a09f32688aded71b5511fae22e7091d99153d478de6037518b4fffac47f4bd28fa35388914f6b9}"
@@ -154,6 +243,9 @@ func TestSandboxCheckAllHealthy(t *testing.T) {
 	e := sandboxEnv(t)
 	script := sandboxStageScript(t, e, "9.9.9")
 	t.Setenv("OPENCODE_VERSION", "8.8.8") // a pre-set pin wins over the file
+	// The resolved pin re-tags both images, so the marker preflight
+	// reads 8.8.8's marker out of each, not the staged 9.9.9 (#1053).
+	sandboxStageMarker(t, e, "8.8.8")
 	t.Setenv("QUEUE_SANDBOX", "docker")
 	t.Setenv("QUEUE_DOCKER_SCRIPT", script)
 
@@ -167,7 +259,9 @@ func TestSandboxCheckAllHealthy(t *testing.T) {
 		"ok:   session-run script available ("+script+")",
 		"ok:   image pin resolvable (OPENCODE_VERSION=8.8.8)",
 		"ok:   session image factory-queue-factory:8.8.8 present",
+		sandboxMarkerOK("factory-queue-factory:8.8.8", "8.8.8"),
 		"ok:   base image factory-queue-base:8.8.8 present",
+		sandboxMarkerOK("factory-queue-base:8.8.8", "8.8.8"),
 		"ok:   QUEUE_SANDBOX knob value: docker",
 		"ok:   python3 on the host (/usr/bin/python3)",
 	)
@@ -288,6 +382,10 @@ func TestSandboxCheckImagePull(t *testing.T) {
 		t.Setenv("QUEUE_SANDBOX", "docker")
 		t.Setenv("QUEUE_DOCKER_SCRIPT", script)
 		e.DockerImage = "ghcr.io/mlhamel/second-velocity-session:1.0.0"
+		// The configured ref is present, so the marker preflight reads
+		// its own pin's marker out of it (#1053); the auto-staged 9.9.9
+		// file is for the script pin, not this tag.
+		sandboxStageMarker(t, e, "1.0.0")
 		// rig the stub for the base tag's absence: had the check still
 		// run, this pin-absent base image would be inspected, pulled and
 		// added to the report — proving the drop-out with a negative
@@ -603,6 +701,8 @@ func TestSandboxCheckImageKnobFold(t *testing.T) {
 		t.Setenv("QUEUE_SANDBOX", "docker")
 		t.Setenv("QUEUE_DOCKER_SCRIPT", script)
 		e.DockerImage = "registry.example/file-pinned:7.7"
+		// The file pin is present, so its marker is read and parsed too (#1053).
+		sandboxStageMarker(t, e, "7.7")
 
 		report, err := SandboxCheck(e, false)
 		if err != nil {
@@ -610,6 +710,7 @@ func TestSandboxCheckImageKnobFold(t *testing.T) {
 		}
 		sandboxWant(t, report,
 			"ok:   session image registry.example/file-pinned:7.7 present",
+			sandboxMarkerOK("registry.example/file-pinned:7.7", "7.7"),
 		)
 		// a configured ref is self-contained — its parent was baked in
 		// at publish time — so the local base tag drops out of the
@@ -626,6 +727,7 @@ func TestSandboxCheckImageKnobFold(t *testing.T) {
 		t.Setenv("QUEUE_DOCKER_SCRIPT", script)
 		t.Setenv("QUEUE_DOCKER_IMAGE", "registry.example/env-pin:8.8")
 		e.DockerImage = "registry.example/file-pinned:7.7"
+		sandboxStageMarker(t, e, "8.8") // the winning env pin's marker
 
 		report, err := SandboxCheck(e, false)
 		if err != nil {
@@ -638,6 +740,200 @@ func TestSandboxCheckImageKnobFold(t *testing.T) {
 			t.Errorf("the factory.toml pin must hide behind the env pin:\n%s", report)
 		}
 	})
+}
+
+// TestSandboxCheckImageMarker covers the #1053 tag gate per image: a
+// matching marker prints its provenance once per image and the probe
+// leaves nothing behind (create/cp/rm in the argv log, never a pull),
+// a missing marker fails the claim at the marker path, a foreign pin
+// fails naming both values, an unparsable marker quotes the raw
+// content, a configured ref reads its own pin's marker, and a digest
+// ref fails before any probe — there is no pin to name the file by.
+func TestSandboxCheckImageMarker(t *testing.T) {
+	t.Run("matching markers print the provenance and leave no probe", func(t *testing.T) {
+		e := sandboxEnv(t)
+		script := sandboxStageScript(t, e, "9.9.9")
+		t.Setenv("QUEUE_SANDBOX", "docker")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", script)
+		t.Setenv("STUB_SANDBOX_LOG", filepath.Join(e.RepoDir, "sandbox-docker.log"))
+
+		report, err := SandboxCheck(e, false)
+		if err != nil {
+			t.Fatalf("markers matching the tag pins must pass, got: %v\n%s", err, report)
+		}
+		sandboxWant(t, report,
+			sandboxMarkerOK("factory-queue-factory:9.9.9", "9.9.9"),
+			sandboxMarkerOK("factory-queue-base:9.9.9", "9.9.9"),
+		)
+		stubbed, err := os.ReadFile(filepath.Join(e.RepoDir, "sandbox-docker.log"))
+		if err != nil {
+			t.Fatalf("the docker stub must have logged the marker probes: %v", err)
+		}
+		log := string(stubbed)
+		// One create → cp → rm round per image, both naming their pin's
+		// marker file; nothing starts, nothing stays, nothing is pulled
+		// out of band (#1053's no-mutation rule).
+		for _, probe := range []struct {
+			stage string
+			want  int
+		}{
+			{"create --name queue-preflight-marker-", 2},
+			{"cp queue-preflight-marker-", 2},
+			{"rm queue-preflight-marker-", 2},
+		} {
+			if got := strings.Count(log, probe.stage); got != probe.want {
+				t.Errorf("want exactly %d %q — one per image, got %d:\n%s", probe.want, probe.stage, got, log)
+			}
+		}
+		if strings.Contains(log, "\npull ") {
+			t.Errorf("a marker check must never reach for the registry:\n%s", log)
+		}
+	})
+	t.Run("a missing marker fails the claim at its path", func(t *testing.T) {
+		e := sandboxEnv(t)
+		script := sandboxStageScript(t, e, "9.9.9")
+		t.Setenv("QUEUE_SANDBOX", "docker")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", script)
+
+		// The recipe is gone from the image: simulate with the marker
+		// file removed — docker cp dies with its own not-found line.
+		if err := os.Remove(sandboxStageMarker(t, e, "9.9.9")); err != nil {
+			t.Fatal(err)
+		}
+
+		report, err := SandboxCheck(e, false)
+		if err == nil {
+			t.Fatalf("an image without its build marker must fail the claim:\n%s", report)
+		}
+		// The probe container's name (pid + nanotime) rides the stderr
+		// verbatim, so the assert pins the stable prefix and suffix.
+		sandboxWant(t, report,
+			"FAIL: build marker factory-queue-factory:9.9.9: /etc/queue-image-build-9.9.9 unreadable or unparsable in factory-queue-factory:9.9.9: docker cp: Error: No such container:path: ",
+			":/etc/queue-image-build-9.9.9 — the marker is absent",
+			"FAIL: build marker factory-queue-base:9.9.9: /etc/queue-image-build-9.9.9 unreadable or unparsable in factory-queue-base:9.9.9: docker cp: Error: No such container:path: ",
+			"      fix: run make docker-build in "+e.RepoDir+" to rebuild the image at the expected pin",
+			"or bump the image key (QUEUE_DOCKER_IMAGE / factory.toml image, #722) to a tag built at its pin",
+			"or refresh the host slot (factory clean --apply, then setup) to re-pull the rebuilt image",
+		)
+		if want := "sandbox preflight failed: 2 of 9 checks failed"; !strings.Contains(err.Error(), want) {
+			t.Errorf("want summary %q, got: %v\n%s", want, err, report)
+		}
+	})
+	t.Run("a foreign pin fails naming both values", func(t *testing.T) {
+		e := sandboxEnv(t)
+		script := sandboxStageScript(t, e, "9.9.9")
+		t.Setenv("QUEUE_SANDBOX", "docker")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", script)
+
+		// The image was rebuilt at 7.7.7 while the slot still points the
+		// script at 9.9.9: the tag's own marker file answers, but the
+		// recipe it carries pins some other build.
+		sandboxStageMarkerBody(t, e, "9.9.9", "pin=7.7.7 sha=cafebabecafebabecafebabecafebabecafebabe built=2026-12-01\n")
+
+		report, err := SandboxCheck(e, false)
+		if err == nil {
+			t.Fatalf("a mismatched marker pin must fail the claim:\n%s", report)
+		}
+		sandboxWant(t, report,
+			"FAIL: build marker factory-queue-factory:9.9.9: /etc/queue-image-build-9.9.9: marker pin=7.7.7 but the tag pins 9.9.9",
+			"FAIL: build marker factory-queue-base:9.9.9: /etc/queue-image-build-9.9.9: marker pin=7.7.7 but the tag pins 9.9.9",
+		)
+		if want := "sandbox preflight failed: 2 of 9 checks failed"; !strings.Contains(err.Error(), want) {
+			t.Errorf("want summary %q, got: %v\n%s", want, err, report)
+		}
+	})
+	t.Run("an unparsable marker quotes the raw content", func(t *testing.T) {
+		e := sandboxEnv(t)
+		script := sandboxStageScript(t, e, "9.9.9")
+		t.Setenv("QUEUE_SANDBOX", "docker")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", script)
+
+		sandboxStageMarkerBody(t, e, "9.9.9", "built by a previous age, no recipe\n")
+
+		report, err := SandboxCheck(e, false)
+		if err == nil {
+			t.Fatalf("an unparsable marker must fail the claim:\n%s", report)
+		}
+		sandboxWant(t, report,
+			"FAIL: build marker factory-queue-factory:9.9.9: /etc/queue-image-build-9.9.9 unreadable or unparsable in factory-queue-factory:9.9.9: no parsable pin= sha= built= line in \"built by a previous age, no recipe\"",
+		)
+	})
+	t.Run("a configured ref reads its own pin's marker", func(t *testing.T) {
+		e := sandboxEnv(t)
+		script := sandboxStageScript(t, e, "9.9.9") // script pin ≠ image pin
+		t.Setenv("QUEUE_SANDBOX", "docker")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", script)
+		t.Setenv("STUB_SANDBOX_LOG", filepath.Join(e.RepoDir, "sandbox-docker.log"))
+		e.DockerImage = "ghcr.io/mlhamel/second-velocity-session:1.0.0"
+		sandboxStageMarker(t, e, "1.0.0")
+
+		report, err := SandboxCheck(e, false)
+		if err != nil {
+			t.Fatalf("a configured ref matching its own marker must pass, got: %v\n%s", err, report)
+		}
+		sandboxWant(t, report,
+			"ok:   session image ghcr.io/mlhamel/second-velocity-session:1.0.0 present",
+			sandboxMarkerOK("ghcr.io/mlhamel/second-velocity-session:1.0.0", "1.0.0"),
+		)
+		stubbed, err := os.ReadFile(filepath.Join(e.RepoDir, "sandbox-docker.log"))
+		if err != nil {
+			t.Fatalf("the docker stub must have logged the marker probe: %v", err)
+		}
+		if strings.Contains(string(stubbed), "/etc/queue-image-build-9.9.9") {
+			t.Errorf("the configured tag must probe its own pin's marker, never the script pin's:\n%s", stubbed)
+		}
+	})
+	t.Run("a digest ref fails before any probe", func(t *testing.T) {
+		e := sandboxEnv(t)
+		script := sandboxStageScript(t, e, "9.9.9")
+		t.Setenv("QUEUE_SANDBOX", "docker")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", script)
+		t.Setenv("STUB_SANDBOX_LOG", filepath.Join(e.RepoDir, "sandbox-docker.log"))
+		e.DockerImage = "ghcr.io/mlhamel/second-velocity-session@sha256:abc123"
+
+		report, err := SandboxCheck(e, false)
+		if err == nil {
+			t.Fatalf("a digest ref has no pin to gate on and must fail:\n%s", report)
+		}
+		sandboxWant(t, report,
+			"FAIL: build marker ghcr.io/mlhamel/second-velocity-session@sha256:abc123: ghcr.io/mlhamel/second-velocity-session@sha256:abc123 is a digest or no-tag ref — no pin derivable, /etc/queue-image-build-<pin> cannot even be named",
+			"      fix: run make docker-build in "+e.RepoDir+" to rebuild the image at the expected pin",
+		)
+		if want := "sandbox preflight failed: 1 of 7 checks failed"; !strings.Contains(err.Error(), want) {
+			t.Errorf("want summary %q, got: %v\n%s", want, err, report)
+		}
+		stubbed, err := os.ReadFile(filepath.Join(e.RepoDir, "sandbox-docker.log"))
+		if err != nil {
+			t.Fatalf("the docker stub must have logged the inspect: %v", err)
+		}
+		if strings.Contains(string(stubbed), "queue-preflight-marker-") {
+			t.Errorf("a digest ref must fail before any create/cp/rm probe fires:\n%s", stubbed)
+		}
+	})
+}
+
+// TestImageRefPin proves the pin-derivation rule: the tag is the text
+// after the last colon — but only when that colon sits behind the last
+// slash, so a registry port (localhost:5000/img:tag) does not count as
+// the tag separator, and digest or no-tag refs derive no pin at all
+// (the marker path cannot even be named, #1053).
+func TestImageRefPin(t *testing.T) {
+	for _, tt := range []struct {
+		ref, pin string
+	}{
+		{"factory-queue-factory:9.9.9", "9.9.9"},
+		{"factory-queue-base:1.2.3", "1.2.3"},
+		{"ghcr.io/mlhamel/second-velocity-session:1.0.0", "1.0.0"},
+		{"localhost:5000/factory-queue-factory:9.9.9", "9.9.9"},
+		{"localhost:5000/factory-queue-factory", ""}, // port, not a tag
+		{"ghcr.io/mlhamel/second-velocity-session", ""},
+		{"ghcr.io/mlhamel/second-velocity-session@sha256:abc123", ""},
+		{"localhost:5000/img@sha256:abc123", ""}, // digest wins over any colon
+	} {
+		if got := sandboxImageRefPin(tt.ref); got != tt.pin {
+			t.Errorf("sandboxImageRefPin(%q) = %q, want %q", tt.ref, got, tt.pin)
+		}
+	}
 }
 
 // sandboxStageProxy copies the repo's egress-proxy.py beside the fixture
@@ -1004,7 +1300,9 @@ func TestSandboxCheckProviderRows(t *testing.T) {
 		if err == nil {
 			t.Fatalf("a missing provider key must fail the check:\n%s", report)
 		}
-		if err.Error() != "sandbox preflight failed: 1 of 8 checks failed" {
+		// The two marker rows join the tally (one per image, both ok),
+		// so the provider failure is 1 of 10 now, not 1 of 8 (#1053).
+		if err.Error() != "sandbox preflight failed: 1 of 10 checks failed" {
 			t.Errorf("want the provider row counted in the summary, got: %v\n%s", err, report)
 		}
 		sandboxWant(t, report,
