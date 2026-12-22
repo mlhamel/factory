@@ -36,6 +36,12 @@ case_docker_build_defaults() {
     echo "  FAIL: exactly two docker builds run (got ${builds})" >&2
     CASE_FAILED=1
   }
+  local stamp_dir
+  stamp_dir="${HOME}/.local/share/factory/docker"
+  check_contains "${stamp_dir}/base.stamp" "$(image_stamp_line docker/base.Dockerfile)" \
+    "the base stamp carries pin + base content hash (#1023)"
+  check_contains "${stamp_dir}/factory.stamp" "$(image_stamp_line docker/projects/factory.Dockerfile)" \
+    "the factory stamp carries pin + factory content hash (#1023)"
   unset OPENCODE_VERSION
   finish_case
 }

@@ -476,7 +476,11 @@ run_case "sync-docker-missing" case_sync_docker_missing
 run_case "sync-still-drifting" case_sync_still_drifting
 run_case "sync-images-noop-when-pin-unchanged" case_sync_images_noop_when_pin_unchanged
 run_case "sync-images-rebuild-when-pin-moves" case_sync_images_rebuild_when_pin_moves
+run_case "sync-images-dockerfile-change-rebuilds-at-pin" case_sync_images_dockerfile_change_rebuilds_at_pin
+run_case "sync-images-base-dockerfile-change-rebuilds-at-pin" case_sync_images_base_dockerfile_change_rebuilds_at_pin
 run_case "sync-images-never-built-converges" case_sync_images_never_built_converges
+run_case "sync-images-legacy-stamp-drifts" case_sync_images_legacy_stamp_drifts
+run_case "sync-images-helper-missing-falls-back" case_sync_images_helper_missing_falls_back
 run_case "sync-images-gc-heals" case_sync_images_gc_heals
 run_case "sync-images-check-reports-drift" case_sync_images_check_reports_drift
 run_case "sync-images-skipped-when-disabled" case_sync_images_skipped_when_disabled

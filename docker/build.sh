@@ -15,11 +15,19 @@
 # queue state base, install.go's stateQueueBase, no XDG override; the
 # images are docker-daemon state and machine-global, so the stamp must
 # be too, not per-checkout). sync.sh's images component reads those
-# stamps to converge the images to the pin without rebuilding (#647):
-# pin moved → rebuild, pin unchanged → fast no-op. The write is
-# best-effort: the images are the deliverable, the stamp is only
-# provenance, and a failed write just leaves sync reporting the layer
-# as never-built (run: make docker-build).
+# stamps to converge the images to the pin without rebuilding (#647).
+# Each stamp line reads
+#
+#   <opencode pin> <content hash>
+#
+# — the pin from versions.env plus the layer's content hash from
+# image-hash.sh: the layer's Dockerfile plus docker/build.sh and
+# .dockerignore (#1023). sync.sh's images component converges: pin moved
+# → rebuild, pin unchanged + hash unchanged → fast no-op, pin unchanged
+# but hash different (a merged Dockerfile change) → rebuild too. The
+# write is best-effort: the images are the deliverable, the stamp is
+# only provenance, and a failed write just leaves sync reporting the
+# layer as never-built (run: make docker-build).
 #
 # REPO picks the layer and defaults to factory; it is validated against
 # the docker/projects/*.Dockerfile files, so an unknown name fails before
@@ -28,6 +36,13 @@ set -euo pipefail
 
 script_dir="$(cd "$(dirname "$0")" && pwd)"
 repo_root="$(cd "${script_dir}/.." && pwd)"
+
+# The stamp's content hash has one definition: this helper is also what
+# sync.sh's check_images sources before reading the stamp back — reader
+# and writer only agree when they hash the same inputs the same way
+# (#1023), so the file is sourced, never copied.
+# shellcheck source=docker/image-hash.sh
+. "${script_dir}/image-hash.sh"
 
 usage() {
   echo "usage: make docker-build REPO=<layer>  (layer = a docker/projects/<name>.Dockerfile; default factory)" >&2
@@ -81,13 +96,24 @@ docker build --build-arg "BASE_IMAGE_TAG=${tag}" \
   -f "docker/projects/${repo}.Dockerfile" -t "${image}" .
 
 # Stamp both tags after both builds succeeded — the stamp means "these
-# images exist for this tag" and is machine-global state-root state
-# (see the header). Home-local per-layer files: base carries the base
-# image, <layer> carries the layer image. sync.sh converges against it.
+# images exist for this pin, built from this content" and is
+# machine-global state-root state (see the header). Home-local per-layer
+# files: base carries the base image, <layer> carries the layer image.
+# Each line is "<pin> <content-hash>" (#1023) — the hash comes from
+# image-hash.sh over that layer's Dockerfile plus docker/build.sh and
+# .dockerignore, so sync detects a merged content change that left the
+# pin untouched. sync.sh converges against it.
 stamp_dir="${HOME}/.local/share/factory/docker"
-if mkdir -p "${stamp_dir}" && printf '%s\n' "${tag}" > "${stamp_dir}/base.stamp" &&
-  printf '%s\n' "${tag}" > "${stamp_dir}/${repo}.stamp"; then
-  :
+if ! base_hash="$(image_input_hash "${repo_root}" "docker/base.Dockerfile")" ||
+  ! layer_hash="$(image_input_hash "${repo_root}" "docker/projects/${repo}.Dockerfile")" ||
+  [ -z "${base_hash}" ] || [ -z "${layer_hash}" ]; then
+  echo "docker-build: could not hash the layer inputs (sha256sum/shasum) — the stamps are not refreshed; sync will report the layers as not built" >&2
 else
-  echo "docker-build: could not write the stamp under ${stamp_dir} — sync will report this layer as never built" >&2
+  if mkdir -p "${stamp_dir}" &&
+    printf '%s\n' "${tag} ${base_hash}" > "${stamp_dir}/base.stamp" &&
+    printf '%s\n' "${tag} ${layer_hash}" > "${stamp_dir}/${repo}.stamp"; then
+    :
+  else
+    echo "docker-build: could not write the stamp under ${stamp_dir} — sync will report this layer as never built" >&2
+  fi
 fi

@@ -230,8 +230,117 @@ case_sync_images_rebuild_when_pin_moves() {
   check_contains "${CASE_HOME}/out.log" "[images] drift: factory-queue-base:${OPENCODE_PIN} was stamped 1.2.3 — the pinned tag is ${OPENCODE_PIN}" "the stale stamp is named"
   check_contains "${CASE_HOME}/out.log" "[images] aligning: building the session images at factory (docker/build.sh)..." "the rebuild is dispatched"
   check_contains "${STUB_LOG}" "docker build" "docker/build.sh ran"
-  check_contains "${HOME}/.local/share/factory/docker/base.stamp" "${OPENCODE_PIN}" "base stamp refreshed to the pin"
-  check_contains "${HOME}/.local/share/factory/docker/factory.stamp" "${OPENCODE_PIN}" "repo stamp refreshed to the pin"
+  check_contains "${HOME}/.local/share/factory/docker/base.stamp" "$(image_stamp_line docker/base.Dockerfile)" "base stamp refreshed to pin + content (#1023)"
+  check_contains "${HOME}/.local/share/factory/docker/factory.stamp" "$(image_stamp_line docker/projects/factory.Dockerfile)" "repo stamp refreshed to pin + content (#1023)"
+  check_contains "${CASE_HOME}/out.log" "sync: all components at the pinned versions" "final line unchanged"
+  finish_case
+}
+
+case_sync_images_dockerfile_change_rebuilds_at_pin() {
+  # #1023: a merged Dockerfile change marks exactly its layer drifted
+  # even though the versions.env pin never moved — the seed writes the
+  # stamp the pre-change content produced, so the layer reads as
+  # pin-matched, hash-mismatched.
+  new_case
+  stub_curl
+  stub_dpkg
+  stub_sudo
+  stub_opencode
+  stub_director
+  stub_docker
+  seed_image_stamps
+  printf '%s\n' "${OPENCODE_PIN} 0000000000000000000000000000000000000000000000000000000000000000" \
+    > "${HOME}/.local/share/factory/docker/factory.stamp"
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "a content change at an unchanged pin rebuilds and re-lands"
+  check_contains "${CASE_HOME}/out.log" "[images] drift: factory-queue-factory:${OPENCODE_PIN} inputs changed since its build" "the content drift is named"
+  check_contains "${CASE_HOME}/out.log" "[images] aligned: factory-queue-base:${OPENCODE_PIN}" "the base layer stays fast: its Dockerfile did not move"
+  check_contains "${CASE_HOME}/out.log" "[images] aligning: building the session images at factory (docker/build.sh)..." "the rebuild is dispatched"
+  check_contains "${STUB_LOG}" "docker build" "docker/build.sh ran"
+  check_contains "${HOME}/.local/share/factory/docker/factory.stamp" "$(image_stamp_line docker/projects/factory.Dockerfile)" "repo stamp refreshed to the new content hash"
+  check_contains "${CASE_HOME}/out.log" "sync: all components at the pinned versions" "final line unchanged"
+  finish_case
+}
+
+case_sync_images_base_dockerfile_change_rebuilds_at_pin() {
+  # #1023: the base layer is keyed on docker/base.Dockerfile content the
+  # same way — a base-image change drifts only the base stamp, and the
+  # repo layer stays a fast no-op.
+  new_case
+  stub_curl
+  stub_dpkg
+  stub_sudo
+  stub_opencode
+  stub_director
+  stub_docker
+  seed_image_stamps
+  printf '%s\n' "${OPENCODE_PIN} 0000000000000000000000000000000000000000000000000000000000000000" \
+    > "${HOME}/.local/share/factory/docker/base.stamp"
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "a base content change at an unchanged pin rebuilds and re-lands"
+  check_contains "${CASE_HOME}/out.log" "[images] drift: factory-queue-base:${OPENCODE_PIN} inputs changed since its build" "the base content drift is named"
+  check_contains "${CASE_HOME}/out.log" "[images] aligned: factory-queue-factory:${OPENCODE_PIN}" "the repo layer stays fast: its Dockerfile did not move"
+  check_contains "${STUB_LOG}" "docker build" "docker/build.sh ran"
+  check_contains "${HOME}/.local/share/factory/docker/base.stamp" "$(image_stamp_line docker/base.Dockerfile)" "base stamp refreshed to the new base content hash"
+  check_contains "${CASE_HOME}/out.log" "sync: all components at the pinned versions" "final line unchanged"
+  finish_case
+}
+
+case_sync_images_legacy_stamp_drifts() {
+  # #1023 migration: stamps written by pre-#1023 build.sh carry the pin
+  # alone, no hash. The reader parses that as hash-less at a matching
+  # pin and drifts the layer, so a host converges through exactly one
+  # rebuild per layer after upgrading — then carries a "<pin> <hash>"
+  # stamp like any other.
+  new_case
+  stub_curl
+  stub_dpkg
+  stub_sudo
+  stub_opencode
+  stub_director
+  stub_docker
+  mkdir -p "${HOME}/.local/share/factory/docker"
+  printf '%s\n' "${OPENCODE_PIN}" > "${HOME}/.local/share/factory/docker/base.stamp"
+  printf '%s\n' "${OPENCODE_PIN}" > "${HOME}/.local/share/factory/docker/factory.stamp"
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "a pin-only legacy stamp rebuilds and re-lands"
+  check_contains "${CASE_HOME}/out.log" "[images] drift: factory-queue-base:${OPENCODE_PIN} inputs changed since its build" "the legacy stamp reads as content-drifted"
+  check_contains "${STUB_LOG}" "docker build" "docker/build.sh ran"
+  check_contains "${HOME}/.local/share/factory/docker/base.stamp" "$(image_stamp_line docker/base.Dockerfile)" "legacy base stamp refreshed to pin + content"
+  check_contains "${HOME}/.local/share/factory/docker/factory.stamp" "$(image_stamp_line docker/projects/factory.Dockerfile)" "legacy repo stamp refreshed to pin + content"
+  check_contains "${CASE_HOME}/out.log" "sync: all components at the pinned versions" "final line unchanged"
+  finish_case
+}
+
+case_sync_images_helper_missing_falls_back() {
+  # sync.sh also runs from copies staged without the docker/ tree (the
+  # director fixtures in the suite ship sync.sh alone): the guard skips
+  # the image-hash source, the hash falls back to unverifiable, and the
+  # pin-only ladder still converges — a partial copy degrades with a
+  # visible note, it does not abort sync under set -e.
+  new_case
+  stub_curl
+  stub_dpkg
+  stub_sudo
+  stub_opencode
+  stub_director
+  stub_docker
+  seed_image_stamps
+  mkdir -p "${CASE_HOME}/partial-repo"
+  cp "${ROOT}/versions.env" "${ROOT}/sync.sh" "${CASE_HOME}/partial-repo/"
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  bash "${CASE_HOME}/partial-repo/sync.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "a sync.sh copy without the docker/ tree still exits 0"
+  check_contains "${CASE_HOME}/out.log" "[images] aligned: factory-queue-base:${OPENCODE_PIN}" "the base layer still converges"
+  check_contains "${CASE_HOME}/out.log" "the content check is unverifiable here (no image-hash helper or no sha256sum/shasum)" "the missing-helper fallback is noted, never silent"
+  check_not_contains "${STUB_LOG}" "docker build" "the fallback path rebuilds nothing"
   check_contains "${CASE_HOME}/out.log" "sync: all components at the pinned versions" "final line unchanged"
   finish_case
 }
@@ -251,8 +360,8 @@ case_sync_images_never_built_converges() {
   check_contains "${CASE_HOME}/out.log" "[images] drift: no stamp for factory-queue-base:${OPENCODE_PIN} — never built for this machine" "the absence is named"
   check_contains "${CASE_HOME}/out.log" "[images] aligning: building the session images at factory (docker/build.sh)..." "the build is dispatched"
   check_contains "${STUB_LOG}" "docker build" "docker/build.sh ran"
-  check_contains "${HOME}/.local/share/factory/docker/base.stamp" "${OPENCODE_PIN}" "base stamp lands after the build"
-  check_contains "${HOME}/.local/share/factory/docker/factory.stamp" "${OPENCODE_PIN}" "repo stamp lands after the build"
+  check_contains "${HOME}/.local/share/factory/docker/base.stamp" "$(image_stamp_line docker/base.Dockerfile)" "base stamp lands in the pin + content format"
+  check_contains "${HOME}/.local/share/factory/docker/factory.stamp" "$(image_stamp_line docker/projects/factory.Dockerfile)" "repo stamp lands in the pin + content format"
   check_contains "${CASE_HOME}/out.log" "sync: all components at the pinned versions" "final line unchanged"
   finish_case
 }
@@ -271,7 +380,7 @@ case_sync_images_gc_heals() {
   bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 1 "${rc}" "an image the rebuild does not restore is still drift"
-  check_contains "${CASE_HOME}/out.log" "[images] drift: image factory-queue-factory:${OPENCODE_PIN} is gone — its stamp still reads ${OPENCODE_PIN} (docker rmi or daemon GC?)" "the vanishing is named"
+  check_contains "${CASE_HOME}/out.log" "[images] drift: image factory-queue-factory:${OPENCODE_PIN} is gone — its stamp still reads $(image_stamp_line docker/projects/factory.Dockerfile) (docker rmi or daemon GC?)" "the vanishing is named"
   check_contains "${CASE_HOME}/out.log" "[images] aligning: building the session images at factory (docker/build.sh)..." "the rebuild is attempted"
   check_contains "${CASE_HOME}/out.log" "sync: components are still drifting after the fixes" "the honest verdict is reported"
   export STUB_DOCKER_MISSING_IMAGES=""

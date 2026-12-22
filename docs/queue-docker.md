@@ -671,11 +671,29 @@ factory sandbox check --live   # + the egress fence probe
 `docker/build.sh` run stamps the tag it built into
 `${HOME}/.local/share/factory/docker/{base,<repo>}.stamp` — HOME-derived
 and machine-global, because the images themselves are docker-daemon
-state, not per-checkout. sync reads those stamps: pin moved or stamp
-missing (never built on this machine) → re-run `docker/build.sh`; stamp
-at the pin and both images present → fast no-op (zero `docker build`
-calls); stamp at the pin but an image gone (`docker rmi` or daemon GC) →
-drift, rebuild attempted. `SKIP_IMAGES=1` opts a host out — a broken
+state, not per-checkout. Each stamp line reads `<pin> <content-hash>`:
+the versions.env pin plus a sha256 over that layer's build inputs — its
+own Dockerfile (`docker/base.Dockerfile` for the base layer,
+`docker/projects/<repo>.Dockerfile` for a repo layer) plus
+`docker/build.sh` and the root `.dockerignore`, computed by
+`docker/image-hash.sh`, the one helper both the stamp writer
+(`docker/build.sh`) and reader (`sync.sh`'s images component) source
+(#1023). Stamps written before #1023 carry no hash: on a host with a
+hash tool they read as content-drifted, so their first post-upgrade
+sync rebuilds each layer once; on the no-hash fallback below, the old
+stamp instead reads aligned-unverifiable and stays until a
+hash-capable sync runs. sync reads those stamps: pin moved or stamp
+missing (never built
+on this machine) → re-run `docker/build.sh`; pin unchanged but the
+content hash differs (a merged Dockerfile change) → rebuild that layer
+too; stamp at the pin with a matching hash and both images present →
+fast no-op (zero `docker build` calls); stamp at the pin but an image
+gone (`docker rmi` or daemon GC) → drift, rebuild attempted. A host
+with neither `sha256sum` nor `shasum` cannot hash and falls back to the
+pin-only check — so does a sync.sh run from a copy staged without the
+`docker/` helper tree (the shell suite's director fixtures ship
+`sync.sh` alone); either tier is noted on the aligned line, never
+silent. `SKIP_IMAGES=1` opts a host out — a broken
 build never breaks a sync — and `REPO=<layer>` selects the per-repo
 image the same way `docker/build.sh` takes it. A rebuild that does not
 restore a vanished image still reports the components as drifting; the
