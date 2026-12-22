@@ -4,9 +4,10 @@
   "customManagers": [
     {
       "customType": "regex",
-      "managerFilePatterns": ["/^versions\\.env$/"],
+      "managerFilePatterns": ["/^versions\\.env$/", "/^factory\\.toml$/"],
       "matchStrings": [
-        "export OPENCODE_VERSION=\"\\$\\{OPENCODE_VERSION:-(?<currentValue>\\d+\\.\\d+\\.\\d+)\\}\""
+        "export OPENCODE_VERSION=\"\\$\\{OPENCODE_VERSION:-(?<currentValue>\\d+\\.\\d+\\.\\d+)\\}\"",
+        "[\\n]image = \"ghcr\\.io/mlhamel/factory-session:(?<currentValue>\\d+\\.\\d+\\.\\d+)\""
       ],
       "depNameTemplate": "@opencode/cli",
       "datasourceTemplate": "npm"

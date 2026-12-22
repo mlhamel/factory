@@ -20,9 +20,11 @@ max_parallel = 3
 # timeout_seconds = 3600
 
 # Session image the drainer pulls before the pass claims (#723): the
-# factory session layer published on ghcr. CI (base-image.yml) rebuilds
-# and republishes it on every versions.env pin bump — bump this tag in
-# the same PR. Offline fallback: clear the image key and make
-# docker-build — the preflight then gates on the local tag pair it
-# builds (factory-queue-factory:<pin> + factory-queue-base:<pin>).
+# factory session layer published on ghcr. CI (base-image.yml) builds
+# and republishes it against the versions.env OPENCODE_VERSION pin, and
+# Renovate keeps this tag in the same bump PR as the pin (#1072); the
+# root-package sync test fails when a hand edit moves only one. Offline
+# fallback: clear the image key and make docker-build — the preflight
+# then gates on the local tag pair it builds (factory-queue-factory:<pin>
+# + factory-queue-base:<pin>).
 image = "ghcr.io/mlhamel/factory-session:2.6.6"
