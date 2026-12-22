@@ -14,6 +14,22 @@
 ARG BASE_IMAGE_TAG
 FROM factory-queue-base:${BASE_IMAGE_TAG}
 
+# In-stage redeclaration of the pre-FROM arg: global-scope ARGs are invisible
+# to instructions after a FROM, so the marker guard below must redeclare it
+# or ${BASE_IMAGE_TAG} expands to empty in the RUN and the guard fails the
+# build (the #1051 CI session job). An in-stage ARG without a default keeps
+# the passed value.
+ARG BASE_IMAGE_TAG
+
+# The queue-image build marker's inputs (#1051): the pin is BASE_IMAGE_TAG
+# (the tag `make docker-build` derives from the versions.env opencode pin),
+# GIT_SHA/BUILD_DATE ride along like the base and factory layers. Declared
+# without defaults: an unset arg substitutes the empty string and the
+# marker layer's guard fails the build, it never stamps the literal
+# "unknown".
+ARG GIT_SHA
+ARG BUILD_DATE
+
 # the rustup install pipes curl through sh; pipefail makes a failed
 # download fail the build.
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
@@ -116,6 +132,19 @@ ENV CARGO_HOME=/home/agent/.cargo
 # CARGO_HOME it derives from: a "cargo install foo && foo" workflow
 # resolves by bare name, as the crate docs assume.
 ENV PATH=/home/agent/.cargo/bin:${PATH}
+
+# The queue-image build marker (#1051): /etc/queue-image-build-<pin>, one
+# line pin=<BASE_IMAGE_TAG> sha=<GIT_SHA> built=<UTC BUILD_DATE> — the pin
+# this layer inherited FROM plus the same marker args the base stamps with.
+# Last root RUN (USER agent follows), so a sha/date change invalidates only
+# this layer; the guards fail the build on an empty arg, they never stamp
+# the literal "unknown".
+RUN set -eu \
+    && : "${BASE_IMAGE_TAG:?queue-image marker: BASE_IMAGE_TAG build-arg empty - pass the versions.env opencode pin}" \
+    && : "${GIT_SHA:?GIT_SHA build-arg empty - pass --build-arg GIT_SHA=git-rev-parse-HEAD}" \
+    && : "${BUILD_DATE:?BUILD_DATE build-arg empty - pass --build-arg BUILD_DATE=date-u-plus-percent-F}" \
+    && printf 'pin=%s sha=%s built=%s\n' "${BASE_IMAGE_TAG}" "${GIT_SHA}" "${BUILD_DATE}" \
+        > "/etc/queue-image-build-${BASE_IMAGE_TAG}"
 
 # DL3066: the runner launches with --user <host-uid>:<gid>; resolvability
 # of that numeric id is what matters, the named agent account only anchors

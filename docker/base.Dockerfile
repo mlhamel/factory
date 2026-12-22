@@ -8,9 +8,14 @@
 #
 #   make docker-build
 #
-# or the base alone, raw (the tag is the versions.env opencode pin):
+# or the base alone, raw (the tag is the versions.env opencode pin; the
+# GIT_SHA/BUILD_DATE build-args are the /etc/queue-image-build-<pin> build
+# marker's inputs, #1051 — the marker layer below fails the build when they
+# come up empty):
 #
-#   docker build -f docker/base.Dockerfile -t factory-queue-base:"$(. versions.env && echo "$OPENCODE_VERSION")" .
+#   docker build --build-arg "GIT_SHA=$(git rev-parse HEAD)" \
+#     --build-arg "BUILD_DATE=$(date -u +%F)" \
+#     -f docker/base.Dockerfile -t factory-queue-base:"$(. versions.env && echo "$OPENCODE_VERSION")" .
 #
 # What belongs here: everything every queue job needs regardless of repo
 # toolchain — git, gh, the gh-app-token helper, the pinned opencode
@@ -19,6 +24,14 @@
 # per-project layers built FROM this image (docker/projects/*.Dockerfile).
 
 FROM debian:13-slim
+
+# The build marker's inputs (#1051): every real caller (docker/build.sh,
+# every build-push step in .github/workflows/base-image.yml) passes both;
+# declared without defaults so an unset arg substitutes the empty string
+# and the marker layer below fails the build instead of stamping the
+# literal "unknown".
+ARG GIT_SHA
+ARG BUILD_DATE
 
 # curl|bash style RUNs need pipefail so a failed download fails the build;
 # bash is an essential package, present in debian:*-slim from the start.
@@ -48,8 +61,7 @@ RUN set -eu \
     && mv /root/.opencode/bin/opencode /usr/local/bin/opencode \
     && chmod 755 /usr/local/bin/opencode \
     && opencode --version | grep -q "${OPENCODE_VERSION}" \
-    && opencode --version \
-    && rm /tmp/versions.env
+    && opencode --version
 
 # gh-app-token — the same script the host drainer and the Canvas wiring
 # use. Sessions resolve GITHUB_APP_ID / GITHUB_APP_KEY_FILE at runtime
@@ -69,6 +81,22 @@ RUN git config --system credential.helper "/usr/local/bin/gh-app-token credentia
 RUN useradd -m -u 1000 -s /bin/bash agent \
     && mkdir -p /workspace \
     && chown agent:agent /workspace
+
+# The queue-image build marker (#1051): /etc/queue-image-build-<pin>, one
+# line pin=<versions.env OPENCODE_VERSION> sha=<GIT_SHA> built=<UTC
+# BUILD_DATE> — the file a session or the CI smoke cats to prove which
+# pin/checkout built the image. Sits after every version-dependent layer
+# (last root RUN), so a sha/date change invalidates only this layer. The
+# /tmp/versions.env removal moved here from the opencode layer: this is
+# its last consumer.
+RUN set -eu \
+    && . /tmp/versions.env \
+    && : "${OPENCODE_VERSION:?queue-image marker: no OPENCODE_VERSION pin in /tmp/versions.env}" \
+    && : "${GIT_SHA:?GIT_SHA build-arg empty - pass --build-arg GIT_SHA=git-rev-parse-HEAD}" \
+    && : "${BUILD_DATE:?BUILD_DATE build-arg empty - pass --build-arg BUILD_DATE=date-u-plus-percent-F}" \
+    && printf 'pin=%s sha=%s built=%s\n' "${OPENCODE_VERSION}" "${GIT_SHA}" "${BUILD_DATE}" \
+        > "/etc/queue-image-build-${OPENCODE_VERSION}" \
+    && rm -f /tmp/versions.env
 # DL3066: the runner launches with --user <host-uid>:<gid>; resolvability
 # of that numeric id is what matters, the named agent account only anchors
 # the interactive-shell identity.

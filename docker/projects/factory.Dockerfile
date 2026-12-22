@@ -7,9 +7,12 @@
 #   make docker-build
 #
 # or raw, passing the base tag the make target derives from the versions.env
-# opencode pin (no version literal lives in this file, #639):
+# opencode pin plus the build-marker args (no version literal lives in this
+# file, #639; the marker layer below fails the build when the args come
+# up empty, #1051):
 #
 #   docker build --build-arg "BASE_IMAGE_TAG=$(. versions.env && echo "$OPENCODE_VERSION")" \
+#     --build-arg "GIT_SHA=$(git rev-parse HEAD)" --build-arg "BUILD_DATE=$(date -u +%F)" \
 #     -f docker/projects/factory.Dockerfile -t factory-queue-factory:<tag> .
 #
 # This layer adds only the toolchain this repo needs — the pinned Go toolchain
@@ -27,6 +30,21 @@ ARG BASE_IMAGE=factory-queue-base
 # both real callers pass BASE_IMAGE_TAG as a build-arg, so it never builds.
 ARG BASE_IMAGE_TAG=latest
 FROM ${BASE_IMAGE}:${BASE_IMAGE_TAG}
+
+# In-stage redeclaration of the pre-FROM arg: an ARG declared before FROM is
+# global scope — usable on the FROM line, invisible to every instruction
+# after it — so the marker guard below must redeclare it or ${BASE_IMAGE_TAG}
+# expands to empty in the RUN and the guard fails the build (the #1051 CI
+# session job). An in-stage ARG without a default keeps the passed value.
+ARG BASE_IMAGE_TAG
+
+# The queue-image build marker's inputs (#1051): BASE_IMAGE_TAG (the pin
+# this layer inherits FROM) plus GIT_SHA/BUILD_DATE stamp
+# /etc/queue-image-build-<pin> in the marker layer below. Declared without
+# defaults: an unset arg substitutes the empty string and the guard there
+# fails the build, it never stamps the literal "unknown".
+ARG GIT_SHA
+ARG BUILD_DATE
 
 # the toolchain RUN pipes `go version` into grep; pipefail makes a silent
 # miss fail the build.
@@ -50,6 +68,19 @@ RUN set -eu \
     && go version
 
 RUN chown -R agent:agent /home/agent
+
+# The queue-image build marker (#1051): /etc/queue-image-build-<pin>, one
+# line pin=<BASE_IMAGE_TAG> sha=<GIT_SHA> built=<UTC BUILD_DATE> — the pin
+# this layer inherited FROM, the arg values docker/build.sh and the CI
+# session job pass. Last root RUN, so a sha/date change invalidates only
+# this layer; the guards fail the build on an empty arg, they never stamp
+# the literal "unknown".
+RUN set -eu \
+    && : "${BASE_IMAGE_TAG:?queue-image marker: BASE_IMAGE_TAG build-arg empty - pass the versions.env opencode pin}" \
+    && : "${GIT_SHA:?GIT_SHA build-arg empty - pass --build-arg GIT_SHA=git-rev-parse-HEAD}" \
+    && : "${BUILD_DATE:?BUILD_DATE build-arg empty - pass --build-arg BUILD_DATE=date-u-plus-percent-F}" \
+    && printf 'pin=%s sha=%s built=%s\n' "${BASE_IMAGE_TAG}" "${GIT_SHA}" "${BUILD_DATE}" \
+        > "/etc/queue-image-build-${BASE_IMAGE_TAG}"
 
 # DL3066: the runner launches with --user <host-uid>:<gid>; resolvability
 # of that numeric id is what matters, the named agent account only anchors
