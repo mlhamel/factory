@@ -35,11 +35,16 @@ var claimCommentIDRe = regexp.MustCompile(`#issuecomment-(\d+)`)
 
 type claimState struct {
 	CommentID   string `json:"comment_id"`
+	Slot        int    `json:"slot,omitempty"`
+	Dir         string `json:"dir,omitempty"`
 	LastPercent int    `json:"last_percent"`
 	LastStep    string `json:"last_step"`
 	LastEditAt  string `json:"last_edit_at"`
-	Done        bool   `json:"done"`
-	DoneNote    string `json:"done_note"`
+	// LastCheckpoint is the checkpoint segment the claim comment last
+	// showed, for the change detection that paces edits.
+	LastCheckpoint string `json:"last_checkpoint,omitempty"`
+	Done           bool   `json:"done"`
+	DoneNote       string `json:"done_note"`
 }
 
 func claimFile(logFile string) string {
@@ -78,14 +83,16 @@ func saveClaimState(path string, st claimState) error {
 // into the sidecar, best effort: a URL without a comment ID or a
 // failed write leaves nothing behind, and the session renders as a
 // never-captured one. The capture must not break the claim itself.
-func captureClaimCommentID(e *Env, issue, stamp, out string) {
+// slot and dir name the slot worktree the session works in — the
+// checkpoint observer's local git read target.
+func captureClaimCommentID(e *Env, issue, stamp, out string, slot int, dir string) {
 	m := claimCommentIDRe.FindStringSubmatch(out)
 	if m == nil {
 		return
 	}
 	path := claimPathFor(e, issue, stamp)
 	_ = os.MkdirAll(filepath.Dir(path), 0o755)
-	_ = saveClaimState(path, claimState{CommentID: m[1], LastPercent: -1})
+	_ = saveClaimState(path, claimState{CommentID: m[1], Slot: slot, Dir: dir, LastPercent: -1})
 }
 
 // spliceClaimProgress replaces the trailing `Live progress:` section
@@ -202,14 +209,35 @@ func touchClaimComment(e *Env, repo, issue, sidecar, logPath string, now time.Ti
 	if !ok || st.Done {
 		return ""
 	}
-	est, at, ok := readEstimate(logPath, now)
-	if !ok {
+	// The checkpoint tail renders even while the session log carries
+	// no estimate yet: the contract's earliest signal is "not pushed
+	// yet", and it must not wait for a todowrite milestone (#1031).
+	est, at, estOK := readEstimate(logPath, now)
+	cpSeg := ""
+	if claimedAt, ok := claimedAtFromLogPath(logPath); ok {
+		if cp, ok := slotCheckpoint(e, st.Dir); ok {
+			cpSeg = checkpointSegment(e, cp, claimedAt, now)
+		}
+	}
+	if !(estOK && claimProgressChanged(st, est)) && cpSeg == st.LastCheckpoint {
 		return ""
 	}
-	if !claimProgressChanged(st, est) || !claimEditDue(st, now) {
+	if !claimEditDue(st, now) {
 		return ""
 	}
-	seg := estimateCalibratedTailSegment(est, at, now)
+	seg := ""
+	if estOK {
+		seg = estimateCalibratedTailSegment(est, at, now)
+	}
+	if cpSeg != "" {
+		if seg != "" {
+			seg += " · "
+		}
+		seg += cpSeg
+	}
+	if seg == "" {
+		return ""
+	}
 	body, ok := claimCommentBody(e, repo, st.CommentID)
 	if !ok {
 		return ""
@@ -217,9 +245,23 @@ func touchClaimComment(e *Env, repo, issue, sidecar, logPath string, now time.Ti
 	if err := claimCommentPatch(e, repo, st.CommentID, spliceClaimProgress(body, seg)); err != nil {
 		return ""
 	}
-	st.LastPercent = est.Percent
-	st.LastStep = est.Step
+	if estOK {
+		st.LastPercent = est.Percent
+		st.LastStep = est.Step
+	}
+	st.LastCheckpoint = cpSeg
 	st.LastEditAt = now.UTC().Format(time.RFC3339)
 	_ = saveClaimState(sidecar, st)
 	return fmt.Sprintf("queue: respond: live progress for #%s — %s\n", issue, seg)
+}
+
+// claimedAtFromLogPath parses the session stamp out of a base session
+// log's filename (`issue-<n>-<stamp>.log`) into the moment the claim
+// was taken — the clock the checkpoint grace measures against.
+func claimedAtFromLogPath(logPath string) (time.Time, bool) {
+	m := claimStateFileRe.FindStringSubmatch(filepath.Base(logPath))
+	if m == nil {
+		return time.Time{}, false
+	}
+	return claimedAtFromStamp(m[2])
 }

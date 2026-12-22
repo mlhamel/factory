@@ -304,7 +304,7 @@ func RunTargeted(e *Env, args []string) (string, error) {
 	if rescue != "" {
 		say(fmt.Sprintf("queue: issue #%s: slot %d dirty worktree rescued before the claim — snapshot %s\n", n, idx, rescue))
 	}
-	if err := claimIssue(e, repo, n, stamp, claimContext(n, idx, dir, branch, baseSha, baseRef, logbook)); err != nil {
+	if err := claimIssue(e, repo, n, stamp, claimContext(n, idx, dir, branch, baseSha, baseRef, logbook), idx, dir); err != nil {
 		slot.Close()
 		return b.String(), err
 	}
@@ -549,7 +549,7 @@ func claimNextTask(e *Env, repo string, say func(string), slot *os.File, idx int
 	if rescue != "" {
 		say(fmt.Sprintf("queue: issue #%s: slot %d dirty worktree rescued before the claim — snapshot %s\n", n, idx, rescue))
 	}
-	if err := claimIssue(e, repo, n, stamp, claimContext(n, idx, dir, branch, baseSha, baseRef, logbook)); err != nil {
+	if err := claimIssue(e, repo, n, stamp, claimContext(n, idx, dir, branch, baseSha, baseRef, logbook), idx, dir); err != nil {
 		return nil, false, err
 	}
 	base := baseSha
@@ -1001,7 +1001,7 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 	start := time.Now()
 	rc, usage, err := SessionRun(e, t.dir, t.logFile, t.title, t.prompt, secs, stream)
 	if err != nil {
-		note := claimStateNote(t)
+		note := claimStateNote(e, t)
 		reason := fmt.Sprintf("the agent session failed before finishing — %v — see %s", err, t.logFile)
 		say(fmt.Sprintf("queue: issue #%s failed: %s\n", t.n, reason))
 		freezeClaimProgress(e, repo, claimFile(t.logFile), "blocked — "+reason)
@@ -1074,7 +1074,7 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 		unproductiveDrop(e, t.n)
 	}
 
-	stateNote := claimStateNote(t)
+	stateNote := claimStateNote(e, t)
 	var note string
 	var salvage salvageInfo
 	if rc != 0 || first == "" {
@@ -1925,7 +1925,7 @@ func dirtyWorkingTreeHint(dir, status string) string {
 	return hint
 }
 
-func claimIssue(e *Env, repo, n, stamp, ctx string) error {
+func claimIssue(e *Env, repo, n, stamp, ctx string, slot int, dir string) error {
 	body := "Queue drainer picked this up — an agent session is working it now."
 	if ctx != "" {
 		body += "\n\n" + ctx
@@ -1935,7 +1935,7 @@ func claimIssue(e *Env, repo, n, stamp, ctx string) error {
 	if err != nil {
 		return err
 	}
-	captureClaimCommentID(e, n, stamp, out)
+	captureClaimCommentID(e, n, stamp, out, slot, dir)
 	return RelabelIssue(e, repo, n, e.Labels.Working, e.Labels.Ready,
 		e.Labels.Triage, e.Labels.Done, e.Labels.Blocked)
 }
@@ -2056,7 +2056,7 @@ func claimContext(n string, slotIdx int, dir, branch, baseSha, baseRef, logbook 
 		slotIdx, dir, branch, base, logbook)
 }
 
-func claimStateNote(t *drainTask) string {
+func claimStateNote(e *Env, t *drainTask) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Claim state at exit (%s) — slot %d, worktree %s:",
 		time.Now().UTC().Format(time.RFC3339), t.slotIdx, t.dir)
@@ -2094,8 +2094,16 @@ func claimStateNote(t *drainTask) string {
 		}
 		fmt.Fprintf(&b, "\n- uncommitted changes (%d total):\n%s", len(dirty), strings.Join(shown, "\n"))
 	}
+	if claimedAt, ok := claimedAtFromStamp(t.stamp); ok {
+		if cp, ok := slotCheckpoint(e, t.dir); ok {
+			fmt.Fprintf(&b, "\n- checkpoint: %s", checkpointExitNoteLine(e, cp, claimedAt, time.Now()))
+		}
+	}
 	if _, err := os.Stat(t.logbook); err == nil {
 		fmt.Fprintf(&b, "\n- logbook: %s — present; resume from it", t.logbook)
+		if at := slotLogbookAt(t.dir, t.n, t.stamp); !at.IsZero() {
+			fmt.Fprintf(&b, " — updated %s ago", estimateAgo(time.Since(at)))
+		}
 	} else {
 		fmt.Fprintf(&b, "\n- logbook: %s — absent; the session never wrote it", t.logbook)
 	}

@@ -681,6 +681,9 @@ func workingTaskLines(b *strings.Builder, e *Env, repo string, snap *statusSnaps
 			checked, total, ok := checkboxCounts(task.body)
 			seg := fmt.Sprintf("queue: #%s — %s", task.number,
 				progressText(e, task.number, "working", checked, total, ok))
+			if tail := workingCheckpointTail(e, task.number, statusNow()); tail != "" {
+				seg += " · " + tail
+			}
 			b.WriteString(e.HUD.Fer + seg + e.HUD.Reset + "\n")
 		}
 		return
@@ -694,6 +697,9 @@ func workingTaskLines(b *strings.Builder, e *Env, repo string, snap *statusSnaps
 			continue
 		}
 		seg := fmt.Sprintf("queue: #%s — %s", line, progressSegment(e, repo, line, "working"))
+		if tail := workingCheckpointTail(e, line, statusNow()); tail != "" {
+			seg += " · " + tail
+		}
 		b.WriteString(e.HUD.Fer + seg + e.HUD.Reset + "\n")
 	}
 }
