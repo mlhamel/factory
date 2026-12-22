@@ -583,10 +583,14 @@ configured nothing invents a cost figure.
     moving is killed sooner by the stall watcher (see _Stall detection
     and WIP salvage_). Output goes to one log file per
     issue under
-    `~/.local/share/factory/queue/<owner--repo>/`, and right after
-    the session ends the log is attached to the issue as an artifact
-    named `Agent session log <timestamp>` — the same timestamp as the
-    log file's name (see below).
+    `~/.local/share/factory/queue/<owner--repo>/`; once the pass's
+    outcome is decided (see step 12), the session's transcript is
+    attached to the issue as an artifact named
+    `Agent session log <timestamp> (<outcome>)` — the same timestamp
+    as the log file's name, the outcome one of the pass endings below;
+    an empty or missing log instead attaches a bounded diagnostic
+    bundle named `Agent session diagnostic <timestamp> (<outcome>)`
+    (issue #1064, see _Session log artifacts_ below).
 12. Teardown + verify, per task while its slot lock is still held. The
     open-PR check (`gh pr list`) runs first — its verdict decides the
     task's outcome; if that check itself fails (a GitHub API error), the
@@ -607,7 +611,10 @@ configured nothing invents a cost figure.
     leaves behind is pruned by the next pass. If the session failed,
     timed out, or stalled past its budget without the `Closes #N` PR,
     the issue goes to `needs-human` with a comment naming the reason and
-    the log file — and, when WIP was salvaged, the salvage pointer plus
+    the log file — citing the attached session artifact first (its name
+    and number with a download command, the local log path the
+    secondary note; issue #1064) — and, when WIP was salvaged, the
+    salvage pointer plus
     the exact restore command: the pushed branch's name to `git
 checkout` when that landed, else the artifact name with
     (`gh issue artifact download <N> <artifact> -O wip.patch &&
@@ -619,9 +626,11 @@ git apply --binary wip.patch`). Every
     state rides a `Queue drainer: done — <PR URL>` comment posted
     after teardown. Otherwise the issue carries
     `agent-done` (the session swapped it in when the PR opened) and
-    closes at merge. Either way the session's log was already attached
-    as an artifact (step 11); a failed artifact upload only warns on the
-    journal and never changes the outcome. Success leaves no salvage
+    closes at merge. Either way the session's transcript was already
+    attached as an artifact (step 11) and both comment flavors cite it
+    — the done comment appends the same artifact note (issue #1064); a
+    failed artifact upload only warns on the journal and never changes
+    the outcome or the labels. Success leaves no salvage
     artifact behind — the clean slot's worktree exit is byte-for-byte
     unchanged, and the issue gains only the done comment's exit note.
 
@@ -868,16 +877,38 @@ dirty slot is kept for a human, in the sweep as at claim time
 
 ## Session log artifacts
 
-Every session that ran — success or failure — gets its log attached
-to the issue as a GitHub **issue artifact** (`gh issue artifact`,
-public preview): name `Agent session log <YYYYMMDD-HHMMSS>`, the same
-stamp as the log file `issue-<N>-<stamp>.log` under
-`LOG_DIR` (the per-repo `logs/` directory), which stays in place. The
-upload happens in `upload_session_log` right after the session, uses
-`gh-app-token` like every other API call, and is best-effort: if it
-fails, the drainer logs a `WARNING` to stdout (the journal) and
-continues — the drain's outcome is already decided and a missing
-artifact must not flip it.
+Every pass that claimed an issue and ran a session leaves its durable
+transcript on the issue as a GitHub **issue artifact** (`gh issue
+artifact`, public preview) — every outcome, not just the failing ones
+(issue #1064): the drain's own endings (`pr`, `error`, `timeout`,
+`stalled`, `needs-human`), a startup failure before the session ever
+ran (`startup-error`), and a drain wedge between the session and the
+outcome record (`scan-error`; say-only, no comment). The artifact name
+carries the outcome: `Agent session log <YYYYMMDD-HHMMSS>
+(<outcome>)`, the same stamp as the log file
+`issue-<N>-<stamp>.log` under `LOG_DIR` (the per-repo `logs/`
+directory), which stays in place. A session whose log is empty or
+missing has no transcript to show, so the artifact is a **diagnostic
+bundle** instead — `Agent session diagnostic <YYYYMMDD-HHMMSS>
+(<outcome>)`, a bounded markdown summary beside the log
+(`issue-<N>-<stamp>.log.diag.md`) naming the issue, the outcome, the
+stamp, the runner trio (provider/model/sandbox), the log's state
+(empty/missing and why), the launcher error and the stall
+classification — never an empty attachment, so the failed pass is
+diagnosable from the issue alone, without SSH or local log
+archaeology.
+
+The upload happens when the outcome is decided (after the open-PR
+scan and salvage, in teardown), uses `gh-app-token` like every other
+API call, and is best-effort: if it fails, the drainer logs a
+`WARNING` to stdout (the journal) and continues — no label moves, no
+retry accounting changes, and the pass's already-decided outcome
+never flips. Failure comments on every blocked ending (drain and
+review passes alike) cite the artifact first —
+`Session transcript attached as issue artifact '<name>'` plus, when
+the create returned an artifact number, a
+`gh issue artifact download` command — with the session's local log
+path the secondary note.
 
 The agent writes no progress sidecar at all: the live estimate is
 derived host-side from the session log itself. With the tracker tool
@@ -1075,8 +1106,15 @@ still-open ones in its summary instead of resolving them. A request
 that is unclear or out of scope gets a reply asking for clarification
 plus a `needs-human` relabel of the closing issue — never a guess,
 never silent scope creep. The session's log lands next to the drain
-logs as `issue-<N>-<stamp>-review.log` and is attached to the PR's
-closing issue as `Agent session log <stamp>`.
+logs as `issue-<N>-<stamp>-review.log` and, once the review pass's
+outcome is decided, its transcript is attached to the PR's closing
+issue under the same #1064 contract the drain passes use:
+`Agent session log <stamp> (<outcome>)` — or the
+`Agent session diagnostic <stamp> (<outcome>)` bundle when the log
+is empty or the launch never got that far (`startup-error`); a
+failed review pass's `needs-human` comment cites the artifact. A
+review task whose PR closes no issue has nothing to attach to — the
+pass's say stream is its record.
 
 To run the review pass by hand:
 

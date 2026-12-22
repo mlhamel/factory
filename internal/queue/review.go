@@ -539,12 +539,18 @@ func prClosingIssue(e *Env, repo, n string) string {
 	return ""
 }
 
-func reviewBlocked(e *Env, repo, n, label, reason string) string {
+func reviewBlocked(e *Env, repo, n, label, reason, note string) string {
 	var b strings.Builder
 	if err := RelabelIssue(e, repo, n, e.Labels.NeedsHuman, e.Labels.Done); err != nil {
 		b.WriteString(fmt.Sprintf("queue: review: WARNING could not relabel issue #%s %s — the drain continues\n", n, e.Labels.NeedsHuman))
 	}
-	GhApp(e, "issue", "comment", n, "--repo", repo, "--body", "Queue drainer: "+label+" session failed — "+reason)
+	body := "Queue drainer: " + label + " session failed — " + reason
+	if note != "" {
+		// #1064: the comment cites the pass's attached artifact when
+		// the attach returned one.
+		body += "\n\n" + note
+	}
+	GhApp(e, "issue", "comment", n, "--repo", repo, "--body", body)
 	return b.String()
 }
 
@@ -695,6 +701,16 @@ func runReviewTask(e *Env, repo string, t *reviewTask, secs int, say func(string
 	start := time.Now()
 	rc, usage, err := SessionRun(e, t.dir, t.logFile, t.title, t.prompt, secs, stream)
 	if err != nil {
+		// #1064: a pass that never ran still leaves its durable
+		// transcript on the closing issue when there is one — the log
+		// when the launcher wrote anything, a bounded diagnostic
+		// bundle when it did not. PR-only tasks have no issue to
+		// attach to; the say line is their record.
+		if t.closing != "" {
+			attachPassArtifact(e, repo, t.closing, t.logFile, "startup-error", t.stamp, passDiag{
+				Exit: err.Error(),
+			}, say)
+		}
 		return err
 	}
 	kind := t.kind
@@ -726,8 +742,16 @@ func runReviewTask(e *Env, repo string, t *reviewTask, secs int, say func(string
 		Outcome:   outcome,
 		Reason:    reason,
 	}, say)
+	var att passArtifact
 	if t.closing != "" {
-		say(uploadSessionLog(e, repo, t.closing, t.logFile, t.stamp))
+		// #1064: the pass's transcript lands on the closing issue
+		// named with its outcome — the session log when the runner
+		// wrote output, a bounded diagnostic bundle when it did not —
+		// and the failure comment cites the artifact. Best-effort: a
+		// refused attach warns and the drain continues.
+		att = attachPassArtifact(e, repo, t.closing, t.logFile, outcome, t.stamp, passDiag{
+			Exit: fmt.Sprintf("exit %d", rc),
+		}, say)
 	}
 	if err := removeWorktreeForTask(e, t.dir); err != nil {
 		say(fmt.Sprintf("queue: worktrees: WARNING could not remove %s (%s) — the next pass will prune it\n", t.dir, err))
@@ -774,7 +798,7 @@ func runReviewTask(e *Env, repo string, t *reviewTask, secs int, say func(string
 			if t.kind == "conflicts" || t.kind == "review" {
 				say(relabelLaunchIssue(e, repo, t.kind, t.closing, e.Labels.Done, e.Labels.Working))
 			}
-			say(reviewBlocked(e, repo, t.closing, label, reason))
+			say(reviewBlocked(e, repo, t.closing, label, reason, artifactNote(att)))
 		}
 	} else {
 		// The settle rides the closing issue for the usage report,

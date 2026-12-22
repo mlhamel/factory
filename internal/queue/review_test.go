@@ -734,6 +734,11 @@ func reviewStateAbsent(t *testing.T, path string) {
 func TestReviewPassOnceLaunchesSession(t *testing.T) {
 	e, data := reviewRunSetup(t)
 	t.Setenv("GH_STUB_PR_NUMBERS", "99")
+	// #1064: keep this test's attach on the log-attachment branch by
+	// making the review session log non-empty (the empty-log diagnostic
+	// branch is exercised by the diagnostic tests), and only here — the
+	// harness itself must leave the default empty stub in place.
+	t.Setenv("STUB_OPENCODE_ECHO", "review session started")
 	writeStubData(t, data, "prcomments-99", reviewHumanPRComment99)
 	writeStubData(t, data, "issuecomments-99",
 		`[{"created_at":"2026-12-01T10:05:00Z","id":222,"user":{"login":"mlhamel-openhands-agent[bot]"},"body":"Thanks for the review!"}]`)
@@ -801,6 +806,165 @@ func TestReviewPassOnceLaunchesSession(t *testing.T) {
 	add, remove := strings.Index(gitLog, "worktree add"), strings.Index(gitLog, "worktree remove")
 	if add < 0 || remove < 0 || remove < add {
 		t.Fatalf("want git to add the head worktree then remove it after the session, got:\n%s", gitLog)
+	}
+}
+
+// #1064: a review session that fails with an empty log leaves the
+// bounded diagnostic bundle on the closing issue (error outcome) and
+// the blocked comment cites it.
+func TestReviewPassFailureDiagnosticBundle(t *testing.T) {
+	e, data := reviewRunSetup(t)
+	t.Setenv("GH_STUB_PR_NUMBERS", "99")
+	// The session fails hard and writes nothing: default stub (no
+	// STUB_OPENCODE_ECHO) plus a non-zero exit.
+	t.Setenv("STUB_OPENCODE_RC", "1")
+	writeStubData(t, data, "prcomments-99", reviewHumanPRComment99)
+	out, launched, err := reviewPassOnce(e, e.Repo, 3600)
+	if err != nil {
+		t.Fatalf("reviewPassOnce: %v\n%s", err, out)
+	}
+	if !launched {
+		t.Fatalf("reviewPassOnce: launched = false, want the session to have run:\n%s", out)
+	}
+	logs, err := filepath.Glob(filepath.Join(e.LogDir, "issue-42-*-review.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stamp := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(logs[0]), "issue-42-"), "-review.log")
+	diag, err := os.ReadFile(logs[0] + ".diag.md")
+	if err != nil {
+		t.Fatalf("the empty review log must leave a diagnostic bundle: %v", err)
+	}
+	if len(diag) == 0 {
+		t.Fatal("the diagnostic bundle must never be a blank attachment")
+	}
+	for _, frag := range []string{
+		"# Agent session diagnostic " + stamp + " (error)",
+		"- issue: #42",
+		"- outcome: error — this attachment holds the pass diagnostics because the session log carried no output",
+		"- session log: " + logs[0] + " — exists but empty (the runner wrote no output)",
+		"- launcher outcome: exit 1",
+	} {
+		if !strings.Contains(string(diag), frag) {
+			t.Fatalf("bundle missing %q:\n%s", frag, diag)
+		}
+	}
+	if !containsFragment(out, "session diagnostic attached as artifact 'Agent session diagnostic ") {
+		t.Fatalf("want the diagnostic attach line, got:\n%s", out)
+	}
+	if !strings.Contains(out, " (error)'") {
+		t.Fatalf("want the error outcome in the artifact name, got:\n%s", out)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ghLog, "--name Agent session diagnostic ") || !strings.Contains(ghLog, " (error)") {
+		t.Fatalf("want the diagnostic attached under the error outcome, gh log:\n%s", ghLog)
+	}
+	if !strings.Contains(ghLog, "Session transcript attached as issue artifact 'Agent session diagnostic ") {
+		t.Fatalf("want the blocked comment to cite the artifact, gh log:\n%s", ghLog)
+	}
+	if !strings.Contains(ghLog, "--add-label needs-human") {
+		t.Fatalf("a failed review session blocks the closing issue, gh log:\n%s", ghLog)
+	}
+}
+
+// #1064: a review session that never started attaches exactly one
+// startup-error diagnostic — it names the launcher error and the
+// missing log — and the launch error surfaces to the pass.
+func TestReviewPassStartupErrorDiagnostic(t *testing.T) {
+	e, data := reviewRunSetup(t)
+	t.Setenv("GH_STUB_PR_NUMBERS", "99")
+	e.Provider = "bogus"
+	writeStubData(t, data, "prcomments-99", reviewHumanPRComment99)
+	out, launched, err := reviewPassOnce(e, e.Repo, 3600)
+	if err == nil {
+		t.Fatalf("want the launch failure to surface:\n%s", out)
+	}
+	if launched {
+		t.Fatalf("a launch failure is not a launched pass:\n%s", out)
+	}
+	if !strings.Contains(err.Error(), "unknown provider") {
+		t.Fatalf("want the provider resolution error, got: %v", err)
+	}
+	logs, err := filepath.Glob(filepath.Join(e.LogDir, "issue-42-*-review.log"))
+	if err != nil || len(logs) != 0 {
+		t.Fatalf("the launcher failed before the runner made a log — want no session log, glob: %v %v", logs, err)
+	}
+	diags, err := filepath.Glob(filepath.Join(e.LogDir, "issue-42-*-review.log.diag.md"))
+	if err != nil || len(diags) != 1 {
+		t.Fatalf("want exactly one diagnostic bundle, glob: %v %v", diags, err)
+	}
+	diag, err := os.ReadFile(diags[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(diag) == 0 {
+		t.Fatal("the diagnostic bundle must never be a blank attachment")
+	}
+	stamp := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(diags[0]), "issue-42-"), "-review.log.diag.md")
+	for _, frag := range []string{
+		"# Agent session diagnostic " + stamp + " (startup-error)",
+		"- issue: #42",
+		"- outcome: startup-error — this attachment holds the pass diagnostics because the session log carried no output",
+		"- session log: " + filepath.Join(e.LogDir, "issue-42-"+stamp+"-review.log") + " — missing (the runner never created it)",
+		"unknown provider",
+	} {
+		if !strings.Contains(string(diag), frag) {
+			t.Fatalf("bundle missing %q:\n%s", frag, diag)
+		}
+	}
+	if strings.Contains(string(diag), "- launcher outcome: none") {
+		t.Fatalf("a startup failure must carry its launcher error, got the none-fallback:\n%s", diag)
+	}
+	if !containsFragment(out, "session diagnostic attached as artifact 'Agent session diagnostic ") {
+		t.Fatalf("want the diagnostic attach line, got:\n%s", out)
+	}
+	if !strings.Contains(out, " (startup-error)'") {
+		t.Fatalf("want the startup-error outcome in the artifact name, got:\n%s", out)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(ghLog, "issue artifact create"); n != 1 {
+		t.Fatalf("a review startup failure attaches exactly one artifact, got %d:\n%s", n, ghLog)
+	}
+	if !strings.Contains(ghLog, "--name Agent session diagnostic "+stamp+" (startup-error)") {
+		t.Fatalf("want the artifact named with the startup-error outcome, gh log:\n%s", ghLog)
+	}
+}
+
+// #1064: a review pass with no closing issue has no issue to attach
+// to — the say stream is its record, the issue queue stays untouched
+// by the artifact machinery.
+func TestReviewPassWithoutClosingIssueAttachesNothing(t *testing.T) {
+	e, data := reviewRunSetup(t)
+	t.Setenv("GH_STUB_PR_NUMBERS", "99")
+	// No `Closes #N` in the PR body: the review task is PR-only.
+	t.Setenv("GH_STUB_PR_BODY", "")
+	t.Setenv("STUB_OPENCODE_RC", "1")
+	writeStubData(t, data, "prcomments-99", reviewHumanPRComment99)
+	out, launched, err := reviewPassOnce(e, e.Repo, 3600)
+	if err != nil {
+		t.Fatalf("reviewPassOnce: %v\n%s", err, out)
+	}
+	if !launched {
+		t.Fatalf("reviewPassOnce: launched = false, want the session to have run:\n%s", out)
+	}
+	if !containsFragment(out, "queue: PR #99 review failed: the review session exited 1") {
+		t.Fatalf("want the failure line, got:\n%s", out)
+	}
+	if strings.Contains(out, "session log attached as artifact") || strings.Contains(out, "session diagnostic attached as artifact") {
+		t.Fatalf("a PR-only pass must not attach anything, got:\n%s", out)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(ghLog, "issue artifact create") {
+		t.Fatalf("a PR-only pass must not create an issue artifact, gh log:\n%s", ghLog)
 	}
 }
 
