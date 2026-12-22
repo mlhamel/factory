@@ -1003,6 +1003,24 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 	if err != nil {
 		note := claimStateNote(e, t)
 		reason := fmt.Sprintf("the agent session failed before finishing — %v — see %s", err, t.logFile)
+		// #1033: a pass that never ran still gets its autopsy —
+		// gathered best-effort from the slot checkpoint and the
+		// logbook (no salvage sweep: this path returns before one
+		// would run), recorded as an observed pass, and folded into
+		// the block reason. The tally is not advanced: this path
+		// blocks instead of requeueing, and it must not shorten the
+		// road to the park threshold (#1021).
+		errAutopsy := autopsyGather(e, t.n, t.dir, t.stamp, 0, "", err.Error(), salvageInfo{}, start)
+		errClass, errEvidence := autopsyClassify(errAutopsy)
+		unproductiveObserve(e, t.n, unproductivePass{
+			Stamp:    t.stamp,
+			Verdict:  errAutopsy.Verdict,
+			LogFile:  t.logFile,
+			Worktree: t.dir,
+			Class:    errClass,
+			Evidence: errEvidence,
+		})
+		reason += autopsyReasonClause(errClass, errEvidence)
 		say(fmt.Sprintf("queue: issue #%s failed: %s\n", t.n, reason))
 		freezeClaimProgress(e, repo, claimFile(t.logFile), "blocked — "+reason)
 		if berr := blockIssue(e, repo, t.n, reason, note); berr != nil {
@@ -1077,10 +1095,19 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 	stateNote := claimStateNote(e, t)
 	var note string
 	var salvage salvageInfo
+	var autopsy autopsyInfo
+	var class, evidence string
 	if rc != 0 || first == "" {
 		found, info := salvageSlot(e, repo, t.n, t.dir, t.stamp, t.logFile, say)
 		note = joinNotes(stateNote, found)
 		salvage = info
+		// #1033: the post-pass autopsy — classified from evidence
+		// that already exists (slot checkpoint, salvage sweep,
+		// logbook phase) while the worktree is still on disk, before
+		// removeWorktreeForTask below destroys it. The success path
+		// below never touches it.
+		autopsy = autopsyGather(e, t.n, t.dir, t.stamp, rc, first, "", salvage, start)
+		class, evidence = autopsyClassify(autopsy)
 	}
 	if err := removeWorktreeForTask(e, t.dir); err != nil {
 		say(fmt.Sprintf("queue: worktrees: WARNING could not remove %s (%s) — the next pass will prune it\n", t.dir, err))
@@ -1090,6 +1117,10 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 		if rc == 124 {
 			reason = fmt.Sprintf("the agent session timed out after %ds — see %s", secs, t.logFile)
 		}
+		// #1033: the classification rides on every verdict below —
+		// the freeze files, the requeue comments and the plain block
+		// reason all name the class and its evidence.
+		reason += autopsyReasonClause(class, evidence)
 		if rc == SessionStalledRC {
 			// A stall is retried, not parked — the drain
 			// requeues the issue until stall_max_attempts
@@ -1151,6 +1182,8 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 				Branch:   salvage.Branch,
 				Artifact: salvage.Artifact,
 				Files:    salvage.Files,
+				Class:    class,
+				Evidence: evidence,
 			})
 		}
 		if ok {
@@ -1170,7 +1203,7 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 				// episode with one unproductive pass still
 				// against its budget.
 				if found := sessionLogError(t.logFile); found != "" {
-					diagnosisReason := fmt.Sprintf("%s: %s — see %s", verdict, found, t.logFile)
+					diagnosisReason := fmt.Sprintf("%s: %s%s — see %s", verdict, found, autopsyReasonClause(class, evidence), t.logFile)
 					say(fmt.Sprintf("queue: issue #%s: unproductive pass %d of %d — the session log reports %s; blocked for a human instead of requeued\n", t.n, count, unproductiveMaxAttempts, found))
 					freezeClaimProgress(e, repo, claimFile(t.logFile), "blocked — "+diagnosisReason)
 					if err := blockIssue(e, repo, t.n, diagnosisReason, note); err != nil {
@@ -1203,6 +1236,22 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 	}
 	if first == "" {
 		reason := fmt.Sprintf("the agent session finished but no open PR with Closes #%s was found — see %s", t.n, t.logFile)
+		// #1033: a no-PR finish is an observed pass — recorded with
+		// its classification, but the tally is neither advanced nor
+		// re-pinned (#1021: this path blocks instead of requeueing
+		// and must not multiply passes toward the park threshold).
+		unproductiveObserve(e, t.n, unproductivePass{
+			Stamp:    t.stamp,
+			Verdict:  autopsy.Verdict,
+			LogFile:  t.logFile,
+			Worktree: t.dir,
+			Branch:   salvage.Branch,
+			Artifact: salvage.Artifact,
+			Files:    salvage.Files,
+			Class:    class,
+			Evidence: evidence,
+		})
+		reason += autopsyReasonClause(class, evidence)
 		say(fmt.Sprintf("queue: issue #%s: %s\n", t.n, reason))
 		freezeClaimProgress(e, repo, claimFile(t.logFile), "blocked — "+reason)
 		if err := blockIssue(e, repo, t.n, reason, note); err != nil {
