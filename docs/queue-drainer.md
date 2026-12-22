@@ -1878,17 +1878,17 @@ the `factory.toml` counterpart `egress_allow_hosts`, and
 below for who builds and pins each); the environment wins over the
 file, as with every knob.
 
-| Variable                   | Default                                                                    | Meaning                                                                                                                                                               |
-| -------------------------- | -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `QUEUE_SANDBOX`            | unset (install seeds `gvisor`, #699; #956 keeps an env-file value)         | `docker`/`gvisor` = container, unset = host; anything else dies early; set-but-empty renders no env line (host opt-out)                                               |
-| `QUEUE_DOCKER_SCRIPT`      | `<QUEUE_REPO_DIR>/docker/session-run.sh`                                   | runner-script override; must be executable                                                                                                                            |
-| `QUEUE_DOCKER_CPUS`        | `4`                                                                        | container `--cpus`                                                                                                                                                    |
-| `QUEUE_DOCKER_MEMORY`      | `8g`                                                                       | container `--memory`                                                                                                                                                  |
-| `QUEUE_DOCKER_PIDS`        | `512`                                                                      | container `--pids-limit`                                                                                                                                              |
-| `QUEUE_DOCKER_IMAGE`       | unset (the runner's `factory-queue-factory:<opencode-pin>` default stands) | session image; `factory.toml` counterpart `image` (the sandbox preflight layers env > drainer env-file > factory.toml > pin); build lineage in `docs/queue-docker.md` |
-| `QUEUE_DOCKER_NETWORK`     | `fence`                                                                    | `fence` = egress allow-list (below); `bridge`/`host` are unfenced overrides                                                                                           |
-| `QUEUE_DOCKER_RUNTIME`     | docker: unset; gvisor: `runsc`                                             | runner appends `--runtime <value>`; docker mode stays flag-free                                                                                                       |
-| `QUEUE_EGRESS_ALLOW_HOSTS` | unset                                                                      | additive host csv appended to the fence allow-list defaults                                                                                                           |
+| Variable                   | Default                                                                    | Meaning                                                                                                                                                                                                                             |
+| -------------------------- | -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `QUEUE_SANDBOX`            | unset (install seeds `gvisor`, #699; #956 keeps an env-file value)         | `docker`/`gvisor` = container, unset = host; anything else dies early; set-but-empty renders no env line (host opt-out)                                                                                                             |
+| `QUEUE_DOCKER_SCRIPT`      | `<QUEUE_REPO_DIR>/docker/session-run.sh`                                   | runner-script override; must be executable                                                                                                                                                                                          |
+| `QUEUE_DOCKER_CPUS`        | `4`                                                                        | container `--cpus`                                                                                                                                                                                                                  |
+| `QUEUE_DOCKER_MEMORY`      | `8g`                                                                       | container `--memory`                                                                                                                                                                                                                |
+| `QUEUE_DOCKER_PIDS`        | `512`                                                                      | container `--pids-limit`                                                                                                                                                                                                            |
+| `QUEUE_DOCKER_IMAGE`       | unset (the runner's `factory-queue-factory:<opencode-pin>` default stands) | session image; `factory.toml` counterpart `image` (the sandbox preflight layers env > drainer env-file > factory.toml > pin; that key is Renovate-synced with the versions.env pin, #1072); build lineage in `docs/queue-docker.md` |
+| `QUEUE_DOCKER_NETWORK`     | `fence`                                                                    | `fence` = egress allow-list (below); `bridge`/`host` are unfenced overrides                                                                                                                                                         |
+| `QUEUE_DOCKER_RUNTIME`     | docker: unset; gvisor: `runsc`                                             | runner appends `--runtime <value>`; docker mode stays flag-free                                                                                                                                                                     |
+| `QUEUE_EGRESS_ALLOW_HOSTS` | unset                                                                      | additive host csv appended to the fence allow-list defaults                                                                                                                                                                         |
 
 The container drops all capabilities (`--cap-drop ALL`), runs as the
 invoking host uid (non-root), and mounts only what the session needs
@@ -1922,7 +1922,12 @@ which one:
   in factory CI (`.github/workflows/base-image.yml`, against the
   parent the `publish` job pushed just before) and named by factory's
   own `factory.toml` `image` key — the drainer pulls the published
-  ref instead of gating on a local build. Offline, clear the image
+  ref instead of gating on a local build. The key is kept on the pin
+  without a hand bump: Renovate's `@opencode/cli` custom manager
+  matches both `versions.env` and the `image` line, so one bump PR
+  moves the two together, and a root-package test
+  (`factory_image_sync_test.go`) fails when a hand edit moves only
+  one (#1072). Offline, clear the image
   key and `make docker-build`: the checks gate again on the local
   `factory-queue-factory:<pin>` / `factory-queue-base:<pin>` pair it
   builds.
