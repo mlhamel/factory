@@ -790,11 +790,12 @@ as the checkpoint probes: `slotPhase` reads the logbook's phase line
 and the status rows append it to the compact checkpoint tail —
 `· phase: implement (10/20m)`, or `· phase: none in logbook` before
 the first phase line is written. Absence is reported, never guessed,
-and never graded: *unhealthy* remains the checkpoint contract's
+and never graded: _unhealthy_ remains the checkpoint contract's
 word. With #760 the stall watcher stays a log-silence detector —
-budgets are prompt-level discipline, never a kill path — and with
-#983 the phase line is the structured progress state the estimate
-notes can read instead of guessing the phase from git alone.
+budgets are prompt-level discipline, never a kill path — and
+with #983 the phase line is the structured progress state the
+estimate notes can read instead of guessing the phase from git
+alone.
 
 ## Parallel sessions and worktrees
 
