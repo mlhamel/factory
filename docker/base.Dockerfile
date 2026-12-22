@@ -18,8 +18,8 @@
 #     -f docker/base.Dockerfile -t factory-queue-base:"$(. versions.env && echo "$OPENCODE_VERSION")" .
 #
 # What belongs here: everything every queue job needs regardless of repo
-# toolchain — git, gh, the gh-app-token helper, the pinned opencode
-# binary, node for the repo's node --test suites and npx prettier,
+# toolchain — git, the pinned gh and opencode binaries, the gh-app-token
+# helper, node for the repo's node --test suites and npx prettier,
 # shell tooling. Project toolchains (Go, Rust, …) go in the thin
 # per-project layers built FROM this image (docker/projects/*.Dockerfile).
 
@@ -44,7 +44,7 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 # hadolint ignore=DL3008
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        bash ca-certificates curl git gh jq make nodejs npm openssl \
+        bash ca-certificates curl git jq make nodejs npm openssl \
         procps ripgrep unzip xz-utils \
     && rm -rf /var/lib/apt/lists/*
 
@@ -54,6 +54,30 @@ RUN apt-get update \
 # host. Sits after the apt layer so a versions.env bump only rebuilds
 # here.
 COPY versions.env /tmp/versions.env
+
+# gh binary, pinned to the versions.env GH_VERSION pin — apt's floating
+# gh drifted past the ecosystem's supported GraphQL surface (issue
+# #1052). Sourced from the file, never a literal in this file, verified
+# against the sha256 release-asset pins before the install so a
+# tampered or re-uploaded tarball fails the build, for both published
+# architectures. dpkg's arch names match the release asset names
+# directly.
+RUN set -eu \
+    && . /tmp/versions.env \
+    && gh_arch="$(dpkg --print-architecture)" \
+    && case "${gh_arch}" in \
+        amd64) gh_sha="${GH_SHA256_AMD64}" ;; \
+        arm64) gh_sha="${GH_SHA256_ARM64}" ;; \
+        *) echo "gh: unsupported architecture: ${gh_arch}" >&2; exit 1 ;; \
+    esac \
+    && curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${gh_arch}.tar.gz" -o /tmp/gh.tar.gz \
+    && echo "${gh_sha}  /tmp/gh.tar.gz" | sha256sum -c - \
+    && tar -xzf /tmp/gh.tar.gz -C /tmp \
+    && mv "/tmp/gh_${GH_VERSION}_linux_${gh_arch}/bin/gh" /usr/local/bin/gh \
+    && chmod 755 /usr/local/bin/gh \
+    && gh --version | grep -q "${GH_VERSION}" \
+    && gh --version \
+    && rm -rf /tmp/gh.tar.gz "/tmp/gh_${GH_VERSION}_linux_${gh_arch}"
 
 RUN set -eu \
     && . /tmp/versions.env \
