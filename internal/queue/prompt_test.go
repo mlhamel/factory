@@ -956,3 +956,24 @@ func TestPromptTemplateHasNoBacktick(t *testing.T) {
 	}
 	t.Fatalf("promptTemplate contains a backtick at byte %d (template line %d, context %q): it is a Go raw string, so one backtick terminates it and leaves prompt.go unparseable — write the {{BT}} placeholder where a rendered backtick is wanted instead (buildPrompt expands it; see internal/queue/promptguard)", idx, line, promptTemplate[start:end])
 }
+
+func TestBuildPromptPhaseBudgets(t *testing.T) {
+	got := buildPrompt(&Env{Labels: defaultLabels}, "github.com/mlhamel/factory", "42", "body", "20261207-150405")
+	for _, want := range []string{
+		"**Phase budgets",
+		"Phases: explore → implement → verify",
+		"phase: explore (7/15m)",
+		"about 15 minutes unless the issue's body states another budget",
+		"choose ONE visible exit",
+		"run the split check and split the issue",
+		"ask a human question and stop",
+		"file a bounded diagnosis through the filing bar",
+		"declares itself in the logbook before launch",
+		"is never killed or abandoned to enforce the budget",
+		"the green-verdict checkpoint still precedes it",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("prompt missing %q", want)
+		}
+	}
+}

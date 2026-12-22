@@ -359,6 +359,38 @@ func TestWorkingCheckpointTail(t *testing.T) {
 	if !strings.Contains(tail2, "checkpoint none") || !strings.Contains(tail2, "(grace 15m)") {
 		t.Fatalf("unpushed tail = %q, want the unpushed phrasing", tail2)
 	}
+	if !strings.Contains(tail, "· phase: none in logbook") || !strings.Contains(tail2, "· phase: none in logbook") {
+		t.Fatalf("tails %q / %q, want the named-absence phase line for a slot with no logbook", tail, tail2)
+	}
+	// A logbook that names the phase surfaces it verbatim on the
+	// status tail (#1032) — the host reports the declared value,
+	// never infers one.
+	dir3 := t.TempDir()
+	e3, base3 := stubCheckpointEnv(t, map[string]string{
+		"GIT_STUB_ORIGIN_REF": "abc123def456",
+		"GIT_STUB_SHOW_DATE":  fresh,
+	})
+	phased := claimState{CommentID: "c3", Dir: dir3}
+	raw, _ = json.Marshal(phased)
+	stamp3 := "20261222-110000"
+	name3 := "issue-46-" + stamp3 + ".claim.json"
+	if err := os.WriteFile(filepath.Join(base3, name3), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(logbookPathFor(dir3, "46", stamp3)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(logbookPathFor(dir3, "46", stamp3),
+		[]byte("phase: verify (30/40m)\n\n## Current Progress\n- mid-verify\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tail3 := workingCheckpointTail(e3, "46", time.Now())
+	if !strings.Contains(tail3, "· phase: verify (30/40m)") {
+		t.Fatalf("tail = %q, want the logbook's phase line verbatim", tail3)
+	}
+	if !strings.Contains(tail3, "checkpoint 4m · feat/checkpoint") {
+		t.Fatalf("tail = %q, want the checkpoint segment to survive the phase append", tail3)
+	}
 }
 
 func claimedAtFor(stamp string) time.Time {
@@ -402,5 +434,37 @@ func TestSlotLogbookAt(t *testing.T) {
 	}
 	if at := slotLogbookAt(dir, "41", "20261222-090000"); at.IsZero() {
 		t.Fatal("expected the written logbook's mtime")
+	}
+}
+
+func TestSlotPhase(t *testing.T) {
+	dir := t.TempDir()
+	stamp := "20261222-090000"
+	if _, ok := slotPhase(dir, "42", stamp); ok {
+		t.Fatal("no logbook: phase must read absent")
+	}
+	path := logbookPathFor(dir, "42", stamp)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("# Session logbook\n\n## Current Progress\n- x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := slotPhase(dir, "42", stamp); ok {
+		t.Fatal("logbook without a phase line: phase must read absent")
+	}
+	if err := os.WriteFile(path, []byte("phase: explore (7/15m)\n\n## Current Progress\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := slotPhase(dir, "42", stamp); !ok || v != "explore (7/15m)" {
+		t.Fatalf("slotPhase = %q, ok %v — want the value as written", v, ok)
+	}
+	// The last non-empty line wins, so an appended newer phase
+	// shadows an older one; a bare "phase:" prefix never clobbers.
+	if err := os.WriteFile(path, []byte("phase: explore (7/15m)\nphase:\nphase: implement (10/20m)\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := slotPhase(dir, "42", stamp); v != "implement (10/20m)" {
+		t.Fatalf("slotPhase = %q — want the last non-empty line", v)
 	}
 }
