@@ -146,6 +146,31 @@ sub-issues carry the verifiable criteria. The open parent is not
 re-picked: `agent-ready` was removed at claim, and pickup requires
 open + `agent-ready`.
 
+The parent's own end state comes later, from the drainer's
+completion lane — never from the splitting session. On completion
+evidence (the parent open, at least one direct sub-issue, none
+open), the pass flips every mapped `(#N)` box whose children have
+closed — the #633 flip half reads the same ref groups — and the
+fate then follows the parent's acceptance checklist: every AC line
+mapped (a trailing `(#N)` group, exactly the format above) and
+checked closes the parent as `completed` with `agent-done` as
+provenance. An unmapped box (no ref group — its text is never
+guessed, never auto-mapped) or a mapped-but-unchecked one parks the
+parent OPEN as `agent-done` + `needs-human`, the completion comment
+naming the unfinished criterion — the visible blocked reason — and
+auto-closes on a later pass once checked. An AC line whose text
+declares human verification is the explicit human-verification
+criterion: even a fully mapped, fully checked parent stays open on
+that one box, the verification named in the comment, and it closes
+only after the box is checked (#1040; its lane does the checking
+itself — the #633 flip tick is the optional twin covering the same
+ref groups). Reopen runs the
+lifecycle backwards: a child reopening — or a new child attaching —
+after the terminal state un-completes the parent back to OPEN,
+`tracker` restored, `agent-done` removed (#1039); nested parents
+settle bottom-up, a grandparent completing only once its child
+parent is itself closed.
+
 **Known V1 limitation (no drainer change).** The stage-2 drainer
 (`internal/queue/run.go`, `runDrainTask`) applies `needs-human` when a
 session finishes without an open PR whose body contains `Closes #N`;

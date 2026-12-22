@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/mlhamel/factory/internal/labelstate"
 	"github.com/mlhamel/factory/internal/spinner"
 )
 
@@ -350,8 +351,16 @@ func treeBlockedBy(blockers []int) string {
 
 // treeQueueLabels keeps the queue labels (the five the queue drives
 // state off) in label order and drops the noise; none present means
-// no bracketed segment.
+// no bracketed segment. A #1042 open tracker parent reads its tracker
+// marker alone — the #1039 parent lane carries no agent state label,
+// and the render mirrors that: whatever mislabels the reconcile pass
+// is still healing stay hidden behind the marker. A closed node keeps
+// the label scan — tracker never survives closed (#1036), so a mark
+// there is residue the closed rendering already handles as before.
 func treeQueueLabels(e *Env, node treeNode) string {
+	if strings.EqualFold(node.State, "OPEN") && treeHasTracker(node) {
+		return string(labelstate.LabelTracker)
+	}
 	want := map[string]bool{
 		e.Labels.Working:    true,
 		e.Labels.Ready:      true,
@@ -366,4 +375,15 @@ func treeQueueLabels(e *Env, node treeNode) string {
 		}
 	}
 	return strings.Join(kept, ", ")
+}
+
+// treeHasTracker reports whether the node carries the #1039 tracker
+// label: an open parent tracking its sub-issues, never queue work.
+func treeHasTracker(node treeNode) bool {
+	for _, label := range node.Labels {
+		if strings.EqualFold(label, string(labelstate.LabelTracker)) {
+			return true
+		}
+	}
+	return false
 }

@@ -335,6 +335,7 @@ func statusGraphqlFixtures(t *testing.T, data string) {
 	writeStubData(t, data, "count-agent-working", "1\n")
 	writeStubData(t, data, "count-needs-human", "2\n")
 	writeStubData(t, data, "numbers-agent-working", "77\n")
+	writeStubData(t, data, "numbers-tracker", "1039\n")
 	writeStubData(t, data, "body-77", "- [x] one\n- [x] two\n- [x] three\n- [ ] four\n- [ ] five\n")
 	writeStubData(t, data, "body-42", "- [x] a\n- [x] b\n- [x] c\n- [ ] d\n")
 	writeStubData(t, data, "reviews-7",
@@ -352,6 +353,7 @@ func statusGraphqlFixtures(t *testing.T, data string) {
 // (including jq @tsv-sensitive bodies), same closing-issue body.
 const statusGraphqlFixture = `{"data":{"repository":{"ready":{"totalCount":3},"blocked":{"totalCount":2},` +
 	`"workingTasks":{"totalCount":1,"nodes":[{"number":77,"body":"- [x] one\n- [x] two\n- [x] three\n- [ ] four\n- [ ] five\n"}]},` +
+	`"trackers":{"totalCount":1,"nodes":[{"number":1039}]},` +
 	`"pullRequests":{"nodes":[` +
 	`{"number":7,"author":{"login":"app/mlhamel-openhands-agent"},"body":"Closes #42.","reviews":{"nodes":[` +
 	`{"databaseId":445,"submittedAt":"2026-12-02T10:00:00Z","author":{"login":"carol"},"body":"please rebase","comments":{"nodes":[` +
@@ -393,6 +395,7 @@ const statusGraphqlWant = "queue: timer active, last run success\n" +
 	respondLineWant +
 	"queue: 3 ready, 1 working, 2 blocked\n" +
 	"queue: #77 — 60% (3/5 criteria)\n" +
+	"queue: #1039 — tracker\n" +
 	"queue: PR #7 — 3 new human comments, handled at the next pass · 75% (3/4 criteria)\n" +
 	"queue: PR #8 — caught up · 75% (3/4 criteria)\n" +
 	"queue: running (a pass every 1 minute)\n"
@@ -693,9 +696,19 @@ func TestStatusOverviewQueryNodeBudget(t *testing.T) {
 	nodes := statusPullWindow*statusReviewWindow*statusReviewWindow +
 		statusPullWindow*statusCommentWindow +
 		statusPullWindow*statusClosingWindow +
-		statusWorkingWindow
+		statusWorkingWindow +
+		statusTrackerWindow
 	if nodes > 500_000 {
 		t.Fatalf("graphql traversal requests up to %d nodes, over GitHub's 500000 cap", nodes)
+	}
+}
+
+// #1042: the batched overview query walks the open tracker parents.
+func TestStatusOverviewQueryTrackersAlias(t *testing.T) {
+	q := statusOverviewQuery("mlhamel/factory", defaultLabels)
+	want := `trackers: issues(labels: ["tracker"], states: [OPEN], first: 10) { totalCount nodes { number } }`
+	if !strings.Contains(q, want) {
+		t.Fatalf("overview query missing the trackers alias %q; query:\n%s", want, q)
 	}
 }
 

@@ -457,7 +457,16 @@ configured nothing invents a cost figure.
     recent — a longer queue is a triage problem) is claimed for each
     free slot, oldest first. The scan walks two label collections in
     one graphql round-trip — `agent-ready` and `agent-blocked` —
-    merged back into one oldest-first order. Dependency-aware: a
+    merged back into one oldest-first order. Tracker parents are
+    never queue work, so never claimable: the scan also reads the
+    `tracker` collection and a candidate wearing the parent's label
+    is skipped before any blocker hold is read —
+    `queue: issue #N skipped — tracker-labeled, not queue work`
+    (#1041) — the residual state label a mid-reconcile heal can
+    still carry opens no pickup window; split parents are triaged
+    `agent-ready` on their sub-issues alone, the parent itself
+    stays `tracker` (`docs/agent-queue.md`, the label contract).
+    Dependency-aware: a
     candidate whose body
     cites `Blocked by #N` (`ParseBlockedBy`, the single shared parser —
     only that phrasing, the #618 tree's parser too) with the target

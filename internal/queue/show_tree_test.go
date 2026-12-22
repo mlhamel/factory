@@ -303,3 +303,50 @@ func TestShowTreeDegrades(t *testing.T) {
 		})
 	}
 }
+
+// #1042: an open parent carrying the tracker label renders the
+// [tracker] marker alone — no agent-state bracket beside it, even when
+// state labels survive on the node.
+func TestShowTreeTracker(t *testing.T) {
+	bin := stubPath(t)
+	stubGh(t, bin)
+	tokenPath := stubToken(t, bin)
+	data := stubGhData(t)
+
+	writeTreeFixture(t, data, treeFixtureIssue(200, "Tracked epic", "OPEN", "Tracks the waves.",
+		[]string{"tracker", "agent-ready"},
+		treeFixtureIssue(201, "Wave A", "OPEN", "", nil),
+	))
+	writeTreeFixture(t, data, treeFixtureIssue(201, "Wave A", "OPEN", "", nil))
+
+	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
+	out, err := Show(treeTestEnv(t, tokenPath), []string{"--tree", "200"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "factory show #200 (mlhamel/factory) sub-issue tree\n" +
+		"#200 Tracked epic (open) [tracker] · children 0/1 closed\n" +
+		"└─ #201 Wave A (open)\n"
+	if out != want {
+		t.Fatalf("tracker tree render:\nwant:\n%s\ngot:\n%s", want, out)
+	}
+	assertShowGraphqlCount(t, treeInvocations(t), 2)
+
+	// AC2 boundary: a CLOSED parent still renders through the ordinary
+	// label scan — its closed rendering is byte-identical to pre-#1042.
+	writeTreeFixture(t, data, treeFixtureIssue(210, "Landed epic", "CLOSED", "", []string{"tracker", "agent-working"},
+		treeFixtureIssue(211, "Wave B", "CLOSED", "", []string{"agent-done"}),
+	))
+	writeTreeFixture(t, data, treeFixtureIssue(211, "Wave B", "CLOSED", "", []string{"agent-done"}))
+	out, err = Show(treeTestEnv(t, tokenPath), []string{"--tree", "210"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = "factory show #210 (mlhamel/factory) sub-issue tree\n" +
+		"#210 Landed epic (closed) [agent-working] · children 1/1 closed · done\n" +
+		"└─ #211 Wave B (closed) [agent-done] · done\n"
+	if out != want {
+		t.Fatalf("closed tracker tree render:\nwant:\n%s\ngot:\n%s", want, out)
+	}
+	assertShowGraphqlCount(t, treeInvocations(t), 4)
+}

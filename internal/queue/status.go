@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mlhamel/factory/internal/labelstate"
 	"github.com/mlhamel/factory/internal/spinner"
 	"github.com/mlhamel/factory/internal/theme"
 )
@@ -112,6 +113,9 @@ func Status(e *Env) (string, int) {
 	step = time.Now()
 	workingTaskLines(&b, e, repo, snap)
 	t.done("tasks", step)
+	step = time.Now()
+	trackerTaskLines(&b, e, repo, snap)
+	t.done("trackers", step)
 	step = time.Now()
 	writePrLines(&b, e, repo, snap)
 	t.done("prs", step)
@@ -700,6 +704,39 @@ func workingTaskLines(b *strings.Builder, e *Env, repo string, snap *statusSnaps
 		if tail := workingCheckpointTail(e, line, statusNow()); tail != "" {
 			seg += " · " + tail
 		}
+		b.WriteString(e.HUD.Fer + seg + e.HUD.Reset + "\n")
+	}
+}
+
+// trackerTaskLines writes one marker line per open #1039 tracker
+// parent: "queue: #N — tracker". Trackers are not queue work — the
+// marker replaces any agent-state label and carries no progress
+// machinery; sub-issue progress surfaces on the tree instead. Same gh
+// gating as the counts: no helper or repo, no lines.
+func trackerTaskLines(b *strings.Builder, e *Env, repo string, snap *statusSnapshot) {
+	if !executable(e.TokenBin) || !lookPath("gh") {
+		return
+	}
+	if repo == "" {
+		return
+	}
+	tracker := string(labelstate.LabelTracker)
+	if snap != nil {
+		for _, task := range snap.trackers {
+			seg := fmt.Sprintf("queue: #%s — %s", task.number, tracker)
+			b.WriteString(e.HUD.Fer + seg + e.HUD.Reset + "\n")
+		}
+		return
+	}
+	out := GhQuery(e, "issue", "list", "--repo", repo,
+		"--label", tracker, "--limit", "10",
+		"--json", "number", "--jq", ".[].number")
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || !isAllDigits(line) {
+			continue
+		}
+		seg := fmt.Sprintf("queue: #%s — %s", line, tracker)
 		b.WriteString(e.HUD.Fer + seg + e.HUD.Reset + "\n")
 	}
 }
