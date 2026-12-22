@@ -244,7 +244,10 @@ func stubPath(t *testing.T) string {
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"sed", "cat", "jq", "sleep", "mkdir", "grep", "awk"} {
+	// #1053: the docker cp stub behind the build-marker gate serves the
+	// marker through a real `tar -cf -` stream, so every PATH-pinned
+	// fixture needs a tar alongside the other real binaries.
+	for _, name := range []string{"sed", "cat", "jq", "sleep", "mkdir", "grep", "awk", "tar"} {
 		src, err := filepath.EvalSymlinks("/usr/bin/" + name)
 		if err != nil {
 			t.Fatal(err)

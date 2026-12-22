@@ -20,6 +20,7 @@ package queue
 // host.docker.internal model gateway still reachable directly.
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"errors"
@@ -393,6 +394,113 @@ func sandboxPullImage(tag string) (string, bool) {
 	return fmt.Sprintf("absent locally; docker pull %s failed: %s", tag, detail), false
 }
 
+// sandboxImageRefPin derives the pin an image ref's tag carries (#1053):
+// the tag is the pin the image was built at — factory-queue-factory:9.9.9
+// pins 9.9.9 — so the marker to expect in the image is
+// /etc/queue-image-build-<tag>. A digest ref (img@sha256:…) carries no
+// tag and a port inside a path (localhost:5000/img) is not one: both
+// return "". A bare name:port has no slash, so its colon segment is read
+// as the tag it is to docker — `docker build -t localhost:5000` is a
+// valid tag ref — and the pin is that port-looking segment.
+func sandboxImageRefPin(ref string) string {
+	if strings.Contains(ref, "@") {
+		return ""
+	}
+	slash := strings.LastIndex(ref, "/")
+	colon := strings.LastIndex(ref, ":")
+	if colon > slash {
+		return ref[colon+1:]
+	}
+	return ""
+}
+
+// sandboxMarkerLineRe matches the one-line recipe the image recipes
+// bake in (docker/base.Dockerfile and the docker/projects ones):
+// printf 'pin=%s sha=%s built=%s\n' OPENCODE_VERSION GIT_SHA BUILD_DATE.
+var sandboxMarkerLineRe = regexp.MustCompile(`^pin=(\S+)\s+sha=(\S+)\s+built=(\S+)\s*$`)
+
+// sandboxReadImageMarker reads /etc/queue-image-build-<pin> out of the
+// local image without running it: docker create (it only creates —
+// nothing starts), docker cp … - streams the file through stdout as a
+// tar, and docker rm runs in defer so no probe container outlives the
+// check (#1053). The caller only asks after `docker image inspect`
+// proved the tag local and the pull step settled, so create can never
+// pull behind the check's back and the no-mutation rule stays intact.
+func sandboxReadImageMarker(ctx context.Context, tag, pin string) (string, error) {
+	name := fmt.Sprintf("queue-preflight-marker-%d-%d", os.Getpid(), time.Now().UnixNano())
+	if _, stderr, err := dockerRun(ctx, "create", "--name", name, tag); err != nil {
+		return "", fmt.Errorf("docker create %s: %s", tag, stderr)
+	}
+	defer dockerRun(ctx, "rm", name)
+	out, stderr, err := dockerRun(ctx, "cp", name+":/etc/queue-image-build-"+pin, "-")
+	if err != nil {
+		return "", fmt.Errorf("docker cp: %s — the marker is absent", stderr)
+	}
+	tr := tar.NewReader(bytes.NewReader([]byte(out)))
+	hdr, err := tr.Next()
+	if err != nil {
+		return "", fmt.Errorf("the docker cp stream carries no marker file: %v", err)
+	}
+	if hdr.Typeflag != tar.TypeReg {
+		return "", fmt.Errorf("the marker entry %s is not a regular file", hdr.Name)
+	}
+	data, err := io.ReadAll(tr)
+	if err != nil {
+		return "", fmt.Errorf("reading the marker out of the docker cp stream: %v", err)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		if m := sandboxMarkerLineRe.FindStringSubmatch(line); m != nil {
+			return line, nil
+		}
+	}
+	return "", fmt.Errorf("no parsable pin= sha= built= line in %q", strings.TrimSpace(string(data)))
+}
+
+// sandboxImageMarkerFix is the one remediation every marker failure
+// names (#1053): rebuild at the expected pin, or move to a tag whose
+// build matches it, or refresh the host slot to pick the rebuild up.
+func sandboxImageMarkerFix(e *Env) string {
+	return "run make docker-build in " + e.RepoDir + " to rebuild the image at the expected pin\n" +
+		"or bump the image key (QUEUE_DOCKER_IMAGE / factory.toml image, #722) to a tag built at its pin\n" +
+		"or refresh the host slot (factory clean --apply, then setup) to re-pull the rebuilt image"
+}
+
+// sandboxCheckImageMarker is the per-image half of the tag gate: after
+// presence settled (present, or pulled in by the #723 host-side pull),
+// the image must carry /etc/queue-image-build-<pin> with a parsable
+// pin=sha=built= recipe line whose pin is the tag's pin — a stale
+// rebuilt-but-not-repulled image aborts the claim here instead of
+// running sessions against mismatched image and script pins (#1053).
+// The provenance prints once per image on pass: pin, sha and built
+// straight out of the marker, nothing compared against the calendar.
+func sandboxCheckImageMarker(e *Env, ctx context.Context, r *sandboxReport, tag string) {
+	fix := sandboxImageMarkerFix(e)
+	pin := sandboxImageRefPin(tag)
+	if pin == "" {
+		r.fail("build marker "+tag,
+			fmt.Sprintf("%s is a digest or no-tag ref — no pin derivable, /etc/queue-image-build-<pin> cannot even be named", tag), fix)
+		return
+	}
+	path := "/etc/queue-image-build-" + pin
+	line, err := sandboxReadImageMarker(ctx, tag, pin)
+	if err != nil {
+		r.fail("build marker "+tag,
+			fmt.Sprintf("%s unreadable or unparsable in %s: %v", path, tag, err), fix)
+		return
+	}
+	m := sandboxMarkerLineRe.FindStringSubmatch(line)
+	if m == nil || m[1] != pin {
+		shown := line
+		if m != nil {
+			shown = "pin=" + m[1]
+		}
+		r.fail("build marker "+tag,
+			fmt.Sprintf("%s: marker %s but the tag pins %s", path, shown, pin), fix)
+		return
+	}
+	r.ok(fmt.Sprintf("build marker %s: %s", tag, line))
+}
+
 // sandboxCheckImages verifies the session image (plus the base image for
 // the default tag) the run will use, at the versions.env pin:
 // QUEUE_DOCKER_IMAGE (or the factory.toml image key, #722) overrides the
@@ -409,6 +517,11 @@ func sandboxPullImage(tag string) (string, bool) {
 // docs/queue-drainer.md documents), so the local base tag — the
 // build-time ancestor of the make docker-build chain — drops out of the
 // checks and never gates the claim.
+// Once an image is confirmed local (#1053), its build marker
+// /etc/queue-image-build-<pin> must exist, parse pin=/sha=/built= and
+// carry the tag's pin — staleness gates the claim with the same
+// make-docker-build remediation, and setup --check still pulls nothing
+// because the marker read only ever touches a local image.
 func sandboxCheckImages(e *Env, k sandboxKnobs, scriptPath string, dockerOK bool, ctx context.Context, r *sandboxReport, pullMissing bool) {
 	pin, pinErr := sandboxImagePin(scriptPath)
 	if pinErr != nil {
@@ -446,6 +559,7 @@ func sandboxCheckImages(e *Env, k sandboxKnobs, scriptPath string, dockerOK bool
 		_, _, err := dockerRun(ctx, "image", "inspect", check.tag)
 		if err == nil {
 			r.ok(check.name + " present")
+			sandboxCheckImageMarker(e, ctx, r, check.tag)
 			continue
 		}
 		detail, pulled := "", false
@@ -453,6 +567,7 @@ func sandboxCheckImages(e *Env, k sandboxKnobs, scriptPath string, dockerOK bool
 			detail, pulled = sandboxPullImage(check.tag)
 			if pulled {
 				r.ok(check.name + " present (pulled — was missing)")
+				sandboxCheckImageMarker(e, ctx, r, check.tag)
 				continue
 			}
 		} else {
