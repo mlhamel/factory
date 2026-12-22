@@ -6,10 +6,13 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/mlhamel/factory/internal/labelstate"
 )
 
 const (
 	statusWorkingWindow = 10
+	statusTrackerWindow = 10
 	statusPullWindow    = 100
 	statusReviewWindow  = 50
 	statusCommentWindow = 50
@@ -17,16 +20,18 @@ const (
 )
 
 // statusOverviewQuery builds one batched graphql document carrying the
-// ready/working/blocked counts, the working-issue bodies and every open
-// pull request with its review threads and conversation — one gh
-// round-trip for the whole status instead of the per-PR REST fan-out.
+// ready/working/blocked counts, the working-issue bodies, the open
+// #1039 tracker parents and every open pull request with its review
+// threads and conversation — one gh round-trip for the whole status
+// instead of the per-PR REST fan-out.
 func statusOverviewQuery(repo string, labels Labels) string {
 	owner, name, _ := strings.Cut(repo, "/")
 	return fmt.Sprintf(
-		`{ repository(owner: %s, name: %s) { ready: issues(labels: [%s], states: [OPEN]) { totalCount } blocked: issues(labels: [%s], states: [OPEN]) { totalCount } workingTasks: issues(labels: [%s], states: [OPEN], first: %d) { totalCount nodes { number body } } pullRequests(first: %d, states: [OPEN]) { nodes { number body author { login } reviews(last: %d) { nodes { databaseId submittedAt body author { login } comments(last: %d) { nodes { databaseId createdAt body path line originalLine author { login } } } } } comments(last: %d) { nodes { databaseId createdAt body author { login } } } closingIssuesReferences(first: %d) { nodes { number body } } } %s } } }`,
+		`{ repository(owner: %s, name: %s) { ready: issues(labels: [%s], states: [OPEN]) { totalCount } blocked: issues(labels: [%s], states: [OPEN]) { totalCount } workingTasks: issues(labels: [%s], states: [OPEN], first: %d) { totalCount nodes { number body } } trackers: issues(labels: [%s], states: [OPEN], first: %d) { totalCount nodes { number } } pullRequests(first: %d, states: [OPEN]) { nodes { number body author { login } reviews(last: %d) { nodes { databaseId submittedAt body author { login } comments(last: %d) { nodes { databaseId createdAt body path line originalLine author { login } } } } } comments(last: %d) { nodes { databaseId createdAt body author { login } } } closingIssuesReferences(first: %d) { nodes { number body } } } %s } } }`,
 		strconv.Quote(owner), strconv.Quote(name),
 		strconv.Quote(labels.Ready), strconv.Quote(labels.NeedsHuman),
 		strconv.Quote(labels.Working), statusWorkingWindow,
+		strconv.Quote(string(labelstate.LabelTracker)), statusTrackerWindow,
 		statusPullWindow, statusReviewWindow, statusReviewWindow,
 		statusCommentWindow, statusClosingWindow,
 		statusConflictAliases(labels),
@@ -87,6 +92,12 @@ type statusGqlRepository struct {
 			Body   string `json:"body"`
 		} `json:"nodes"`
 	} `json:"workingTasks"`
+	Trackers struct {
+		TotalCount int `json:"totalCount"`
+		Nodes      []struct {
+			Number int `json:"number"`
+		} `json:"nodes"`
+	} `json:"trackers"`
 	ConflictTriage struct {
 		TotalCount int `json:"totalCount"`
 	} `json:"conflictTriage"`
@@ -176,6 +187,7 @@ type statusSnapshot struct {
 	blocked      int
 	conflict     int
 	workingTasks []statusTask
+	trackers     []statusTask
 	prs          []statusPr
 }
 
@@ -208,6 +220,11 @@ func statusSnapshotFrom(e *Env, resp *statusOverviewResp) *statusSnapshot {
 			body:   n.Body,
 		})
 	}
+	for _, n := range repo.Trackers.Nodes {
+		snap.trackers = append(snap.trackers, statusTask{
+			number: strconv.Itoa(n.Number),
+		})
+	}
 	for _, pr := range repo.PullRequests.Nodes {
 		if !botUserMatches(pr.Author.Login, e.BotUser) {
 			continue
@@ -236,7 +253,8 @@ func statusClosingFrom(nodes []statusGqlIssueRef) []statusClosing {
 
 // statusLabelsUsable guards the batched fetch: the overview query
 // filters issues by all three queue labels, so an unset label keeps
-// the REST fallback.
+// the REST fallback. The tracker label is the fixed #1039 constant
+// (labelstate.LabelTracker), so it never gates.
 func statusLabelsUsable(labels Labels) bool {
 	return labels.Ready != "" && labels.Working != "" && labels.NeedsHuman != ""
 }

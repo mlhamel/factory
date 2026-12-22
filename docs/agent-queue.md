@@ -43,7 +43,15 @@ reopening returns to `needs-triage` — unless an open pull request
 already closes the reopened issue, in which case the done mark stands
 as parked review (#929). A reopened parent whose children are open
 again returns to `tracker` instead of either (#1039): the children's
-open work un-completes the parent and drops the done mark. The issue
+open work un-completes the parent and drops the done mark. The
+renderers read the same contract: `factory show --tree`, `factory
+status` and `factory list` render an open parent wearing `tracker`
+with a `tracker` marker — `[tracker]` on the tree node,
+`queue: #N — tracker` on a status row, `🧩 tracker` on a list line —
+no queue-state label printed in its place, because the ladder keeps
+`tracker` riding alone (#1042); a parent closed as `completed` keeps
+the ordinary closed rendering. The parent's terminal close conditions
+are the parent end state of `docs/issue-splitting.md`. The issue
 is authoritative for its linked
 pull requests: an open pull request whose body cites a factory issue
 (`Closes #N`) mirrors that issue's queue label set after every

@@ -4,9 +4,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mlhamel/factory/internal/labelstate"
 )
 
 func TestListFull(t *testing.T) {
@@ -20,6 +23,9 @@ func TestListFull(t *testing.T) {
 	writeStubData(t, data, "rows-agent-ready", "#45 armed the thing\n")
 	writeStubData(t, data, "rows-agent-done", "#42 landed the thing\n")
 	writeStubData(t, data, "rows-needs-human", "#43 broken thing\n#44 very broken\n")
+	// #1042: one tracker parent buckets only to the tracker section —
+	// the row above carries no progress machinery, no timeline fetch.
+	writeStubData(t, data, "rows-tracker", "#1039 track the waves\n")
 	// The batched graphql timeline fixtures (#447, #500): per-issue
 	// `label timestamp` pairs the stub folds into the i<N> envelope,
 	// plus one JSON pull-request object per gqlpr-<N> line for the
@@ -67,7 +73,10 @@ func TestListFull(t *testing.T) {
 		"  #43 broken thing\n" +
 		"    ❌ since 2026-11-29 09:30 · broken 2026-11-30 10:20 · 50% (1/2 criteria) · log " + log43 + "\n" +
 		"  #44 very broken\n" +
-		"    ❌ since unknown · broken 2026-11-29 23:05 · n/a · log -\n"
+		"    ❌ since unknown · broken 2026-11-29 23:05 · n/a · log -\n" +
+		"tracker (1)\n" +
+		"  #1039 track the waves\n" +
+		"    🧩 tracker\n"
 	if out != want {
 		t.Fatalf("output mismatch:\nwant:\n%s\ngot:\n%s", want, out)
 	}
@@ -257,7 +266,8 @@ func TestListEmpty(t *testing.T) {
 		"agent-ready (0)\n  none\n" +
 		"agent-blocked (0)\n  none\n" +
 		"agent-done (0)\n  none\n" +
-		"needs-human (0)\n  none\n"
+		"needs-human (0)\n  none\n" +
+		"tracker (0)\n  none\n"
 	if out != want {
 		t.Fatalf("output mismatch:\nwant: %q\ngot:  %q", want, out)
 	}
@@ -359,5 +369,65 @@ func TestHoldAnnotation(t *testing.T) {
 				t.Fatalf("holdAnnotation(%v, %v):\nwant: %q\ngot:  %q", c.blockers, c.states, c.want, got)
 			}
 		})
+	}
+}
+
+// #1042: the bucket rule — a tracker parent matches only the tracker
+// section, state-label residue and all; non-tracker issues keep every
+// label bucket they carry.
+func TestListBucketsOfTrackerOnly(t *testing.T) {
+	sections := []listSection{
+		{defaultLabels.Working, "working", "🔄"},
+		{defaultLabels.Ready, "ready", "🟢"},
+		{defaultLabels.Done, "done", "✅"},
+		{defaultLabels.NeedsHuman, "human", "❌"},
+		{string(labelstate.LabelTracker), "tracker", "🧩"},
+	}
+	labels := func(names ...string) []ghLabel {
+		out := make([]ghLabel, 0, len(names))
+		for _, n := range names {
+			out = append(out, ghLabel{Name: n})
+		}
+		return out
+	}
+	cases := []struct {
+		name  string
+		extra []ghLabel
+		want  []int
+	}{
+		{"residual state labels hide behind the tracker", labels("tracker", "agent-working", "agent-ready"), []int{4}},
+		{"plain issue keeps every bucket", labels("agent-working", "agent-ready"), []int{0, 1}},
+		{"no label, no bucket", nil, nil},
+		{"label repeated matches once", labels("tracker", "Tracker"), []int{4}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			issue := ghIssue{Number: 1039, Title: "track the waves", Labels: c.extra}
+			out := listBucketsOf(sections, issue)
+			if c.want == nil {
+				if out != nil {
+					t.Fatalf("want no bucket, got %v", out)
+				}
+				return
+			}
+			if !slices.Equal(out, c.want) {
+				t.Fatalf("buckets:\nwant: %v\ngot:  %v", c.want, out)
+			}
+		})
+	}
+}
+
+func TestIsTrackerIssueCaseFold(t *testing.T) {
+	for _, name := range []string{"tracker", "Tracker", "TRACKER"} {
+		issue := ghIssue{Labels: []ghLabel{{Name: name}}}
+		if !isTrackerIssue(issue) {
+			t.Fatalf("label %q must read as a tracker parent", name)
+		}
+	}
+	if isTrackerIssue(ghIssue{Labels: []ghLabel{{Name: "agents-tracker"}}}) {
+		t.Fatal("a substring label must not read as a tracker parent")
+	}
+	if isTrackerIssue(ghIssue{}) {
+		t.Fatal("a labelless issue must not read as a tracker parent")
 	}
 }

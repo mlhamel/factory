@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
+	"github.com/mlhamel/factory/internal/labelstate"
 	"github.com/mlhamel/factory/internal/spinner"
 	"github.com/mlhamel/factory/internal/theme"
 )
@@ -66,27 +67,20 @@ func List(e *Env) (string, error) {
 	}
 	t.done("repo", step)
 	e.logIndex().build(e)
-	sections := []struct {
-		label, role, emoji string
-	}{
+	sections := []listSection{
 		{e.Labels.Working, "working", "🔄"},
 		{e.Labels.Ready, "ready", "🟢"},
 		{e.Labels.Blocked, "blocked", "🟢"},
 		{e.Labels.Done, "done", "✅"},
 		{e.Labels.NeedsHuman, "human", "❌"},
+		{string(labelstate.LabelTracker), "tracker", "🧩"},
 	}
 	sp := spinner.Start("querying the queue")
 	issues := issuesWithLabels(e, repo)
 	sectionRows := make([][]ghIssue, len(sections))
 	for _, issue := range issues {
-		matched := map[int]bool{}
-		for _, label := range issue.Labels {
-			for si := range sections {
-				if sections[si].label == label.Name && !matched[si] {
-					matched[si] = true
-					sectionRows[si] = append(sectionRows[si], issue)
-				}
-			}
+		for _, si := range listBucketsOf(sections, issue) {
+			sectionRows[si] = append(sectionRows[si], issue)
 		}
 	}
 	rows := make([][]string, len(sectionRows))
@@ -199,6 +193,8 @@ func roleColor(p theme.Palette, role string) string {
 		return p.Laiton
 	case "human":
 		return p.Brique
+	case "tracker":
+		return p.Cuivre
 	}
 	return ""
 }
@@ -269,8 +265,57 @@ func listRow(e *Env, role, emoji string, issue ghIssue, timelines labeledSinceIn
 		fmt.Fprintf(&b, "    %s armed %s%s%s · %s%s%s · log %s%s%s%s\n",
 			emoji, p.Bronze, listReadySince(timelines, n, armLabel), p.Reset,
 			p.Fer, prog, p.Reset, p.Fer, logText, p.Reset, hold)
+	case "tracker":
+		// #1042: the tracker marker alone — no state label, no progress
+		// machinery (trackers are never claimed, so their progress is
+		// the mapped children's, rendered on the tree).
+		fmt.Fprintf(&b, "    %s tracker%s\n", emoji, p.Reset)
 	}
 	return b.String()
+}
+
+// listSection is one rendered grouping of the list: the gh label the
+// bucket matches (working/ready/… the e.Labels one, tracker the fixed
+// #1039 constant), its row role, and the header emoji.
+type listSection struct {
+	label, role, emoji string
+}
+
+// listBucketsOf maps one fetched issue onto the section indexes it
+// renders under: every section label it carries, each at most once.
+// #1042: a tracker parent matches only the tracker section — reconcile
+// strips its state labels, and while that heal is in flight the
+// residual ready/working arm stays hidden behind the marker (the same
+// conflicting-state rule the reconcile applies).
+func listBucketsOf(sections []listSection, issue ghIssue) []int {
+	matched := map[int]bool{}
+	tracker := isTrackerIssue(issue)
+	var out []int
+	for _, label := range issue.Labels {
+		for si := range sections {
+			if sections[si].label != label.Name || matched[si] {
+				continue
+			}
+			if tracker && sections[si].role != "tracker" {
+				continue
+			}
+			matched[si] = true
+			out = append(out, si)
+		}
+	}
+	return out
+}
+
+// isTrackerIssue reports whether the fetched issue carries the #1039
+// tracker label: an open parent tracking its sub-issues, never queue
+// work — the label match is case-insensitive like the renderers'.
+func isTrackerIssue(issue ghIssue) bool {
+	for _, label := range issue.Labels {
+		if strings.EqualFold(label.Name, string(labelstate.LabelTracker)) {
+			return true
+		}
+	}
+	return false
 }
 
 // issuesWithLabels fetches every open issue once (numbers, titles,
