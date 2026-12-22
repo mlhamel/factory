@@ -59,7 +59,7 @@ disposable real repo:
 `demo/` is the stand-in stack the tape sources (`demo/env.sh`): a bare
 `origin.git` plus a clone standing in for `mlhamel/factory-e2e`, a tiny
 HTTP API stub, and `bin/` shims (`gh-app-token`, `gh`,
-`systemctl`) that answer with pinned demo constants under the real
+`systemctl`, `docker`) that answer with pinned demo constants under the real
 factory binary. Every render rebuilds the sandbox from scratch, so
 re-runs are idempotent and the recording is deterministic (pinned git
 identities/dates; the only on-screen variance is the API stub's
