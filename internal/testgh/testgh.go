@@ -525,24 +525,29 @@ if [ "$1" = "api" ]; then
       fi
       # #862: the drain pass's pickup scan fetches agent-ready and
       # agent-blocked rows in one graphql call under ready:/blocked:
-      # aliases — two issues( fields in one document. Both collections
-      # synthesize from the rows-* fixtures with the claimed filter and
-      # body-<n> folding the single-collection path below applies; a
-      # missing rows file is an empty collection. The status query
-      # leaves on its pullRequests( gate above and the blocker-state
-      # scan matches issue(number: like the fold, so only the pickup
-      # query gets here — gated on the field count (grep -o), since a
-      # single-line document makes grep -c count lines, not fields.
-      # The counter is a second grep -c, not grep | wc -l: the harness
-      # PATH (stubPath) carries no wc, and a failed command substitution
-      # would silently drop the branch into the single-collection tail
-      # below (the sort-absence lesson from the blocker scan, one tool
-      # over).
+      # aliases — two issues( fields in one document; #1041 adds the
+      # tracked: alias (rows-tracker) for the walk-side tracker skip.
+      # Both collections synthesize from the rows-* fixtures with the
+      # claimed filter and body-<n> folding the single-collection path
+      # below applies; a missing rows file is an empty collection. The
+      # status query leaves on its pullRequests( gate above and the
+      # blocker-state scan matches issue(number: like the fold, so only
+      # the pickup query gets here — gated on the field count (grep
+      # -o), since a single-line document makes grep -c count lines,
+      # not fields. The counter is a second grep -c, not grep | wc -l:
+      # the harness PATH (stubPath) carries no wc, and a failed command
+      # substitution would silently drop the branch into the
+      # single-collection tail below (the sort-absence lesson from the
+      # blocker scan, one tool over).
       if [ "$(printf '%s' "$q" | grep -o 'issues(' | grep -c .)" -ge 2 ]; then
         out='{"data":{"repository":{'
         sep=""
-        coll="ready"
-        for rowf in rows-agent-ready rows-agent-blocked; do
+        for rowf in rows-agent-ready rows-agent-blocked rows-tracker; do
+          case "$rowf" in
+            rows-agent-ready) coll="ready" ;;
+            rows-agent-blocked) coll="blocked" ;;
+            rows-tracker) coll="tracked" ;;
+          esac
           src="${GH_STUB_DATA:?}/$rowf"
           nodes=""
           if [ -f "$src" ]; then
@@ -568,7 +573,6 @@ if [ "$1" = "api" ]; then
           fi
           out="$out$sep\"$coll\":{\"nodes\":[$nodes]}"
           sep=","
-          coll="blocked"
         done
         out="$out}}}"
         prog=""

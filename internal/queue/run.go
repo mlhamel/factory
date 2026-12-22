@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/mlhamel/factory/internal/labelstate"
 	"github.com/mlhamel/factory/internal/spinner"
 )
 
@@ -641,12 +642,19 @@ func claimNextTask(e *Env, repo string, say func(string), slot *os.File, idx int
 // the candidate held, an arm-back failure skips that claim for the
 // pass. When every candidate is held the scan returns "" and the pass
 // ends in the nothing-left lane, quietly.
+//
+// #1041: a candidate that transiently carries the tracker label beside
+// its state label is not work — the document's third collection
+// (tracked:) flags those rows and the walk skips them before any
+// blocker evaluation, with one line —
+//
+//	queue: issue #42 skipped — tracker-labeled, not queue work
 func firstReadyIssue(e *Env, repo string, say func(string)) (string, error) {
 	owner, name, _ := strings.Cut(repo, "/")
 	page := `states: [OPEN], first: 100, orderBy: { field: CREATED_AT, direction: ASC }`
 	query := fmt.Sprintf(
-		`{ repository(owner: %s, name: %s) { ready: issues(labels: [%s], %s) { nodes { number body } } blocked: issues(labels: [%s], %s) { nodes { number body } } } }`,
-		strconv.Quote(owner), strconv.Quote(name), strconv.Quote(e.Labels.Ready), page, strconv.Quote(e.Labels.Blocked), page)
+		`{ repository(owner: %s, name: %s) { ready: issues(labels: [%s], %s) { nodes { number body } } blocked: issues(labels: [%s], %s) { nodes { number body } } tracked: issues(labels: [%s], %s) { nodes { number body } } } }`,
+		strconv.Quote(owner), strconv.Quote(name), strconv.Quote(e.Labels.Ready), page, strconv.Quote(e.Labels.Blocked), page, strconv.Quote(string(labelstate.LabelTracker)), page)
 	raw, err := GhApp(e, "api", "graphql", "-f", "query="+query)
 	if err != nil {
 		return "", err
@@ -673,6 +681,16 @@ func firstReadyIssue(e *Env, repo string, say func(string)) (string, error) {
 	merged := make([]readyIssue, 0, len(resp.Data.Repository.Ready.Nodes)+len(resp.Data.Repository.Blocked.Nodes))
 	mergedSeen := map[int]bool{}
 
+	// #1041: the third collection lists every open issue carrying the
+	// tracker label. By #1039 such an issue is not queue work, but one
+	// can sit transiently beside agent-ready or agent-blocked (label
+	// churn mid-reconcile) and surface in a claimable collection — its
+	// numbers flag the walk-side skip below.
+	tracked := map[int]bool{}
+	for _, nd := range resp.Data.Repository.Tracked.Nodes {
+		tracked[nd.Number] = true
+	}
+
 	blockers := map[int]bool{}
 	appendCandidates := func(nodes []readyIssue, fromBlocked bool) {
 		for _, nd := range nodes {
@@ -681,9 +699,15 @@ func firstReadyIssue(e *Env, repo string, say func(string)) (string, error) {
 			}
 			mergedSeen[nd.Number] = true
 			nd.BlockedOrigin = fromBlocked
-			nd.Blockers = ParseBlockedBy(nd.Body)
-			for _, b := range nd.Blockers {
-				blockers[b] = true
+			nd.Tracked = tracked[nd.Number]
+			if !nd.Tracked {
+				// Tracker rows skip before any blocker
+				// evaluation, so their citations never
+				// reach the blocker-state scan.
+				nd.Blockers = ParseBlockedBy(nd.Body)
+				for _, b := range nd.Blockers {
+					blockers[b] = true
+				}
 			}
 			merged = append(merged, nd)
 		}
@@ -703,6 +727,13 @@ func firstReadyIssue(e *Env, repo string, say func(string)) (string, error) {
 		}
 	}
 	for _, nd := range merged {
+		if nd.Tracked {
+			// Not work (#1041): skip before any blocker
+			// evaluation — no park relabel, no arm-back, no
+			// claim, and the walk keeps its number order.
+			say(fmt.Sprintf("queue: issue #%d skipped — tracker-labeled, not queue work\n", nd.Number))
+			continue
+		}
 		claimable := true
 		for _, b := range nd.Blockers {
 			if blockerIssueResolved(states[b]) {
@@ -754,7 +785,8 @@ func firstReadyIssue(e *Env, repo string, say func(string)) (string, error) {
 // wrapper, degraded loudly — errors[] surface (a bad label document is
 // a claim-path error, never a silently empty queue). The document
 // carries the ready and blocked label collections side by side (#862),
-// each aliased off issues().
+// each aliased off issues(), plus the tracker-collection numbers the
+// #1041 walk skips by.
 type ghReadyResp struct {
 	Errors []struct {
 		Message string `json:"message"`
@@ -763,6 +795,7 @@ type ghReadyResp struct {
 		Repository *struct {
 			Ready   ghCandidates `json:"ready"`
 			Blocked ghCandidates `json:"blocked"`
+			Tracked ghCandidates `json:"tracked"`
 		} `json:"repository"`
 	} `json:"data"`
 }
@@ -772,13 +805,17 @@ type ghCandidates struct {
 }
 
 // readyIssue is one open candidate from the pickup scan — a ready
-// issue or a held, label-parked blocked issue — with two walk
-// annotations: the blockers its body cited and whether it arrived
-// through the blocked collection (which steers the relabel direction).
+// issue or a held, label-parked blocked issue — with walk annotations:
+// the blockers its body cited, whether it arrived through the blocked
+// collection (which steers the relabel direction), and whether it also
+// carries the #1039 tracker label — flagged by the document's tracked
+// collection so the walk skips it before any blocker evaluation (#1041):
+// never parked, never armed back, never claimed.
 type readyIssue struct {
 	Number        int    `json:"number"`
 	Body          string `json:"body"`
 	BlockedOrigin bool   `json:"-"`
+	Tracked       bool   `json:"-"`
 	Blockers      []int  `json:"-"`
 }
 
