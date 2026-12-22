@@ -750,6 +750,57 @@ func TestBuildPromptHybridRestructure(t *testing.T) {
 	}
 }
 
+func TestBuildPromptToolchainProbe(t *testing.T) {
+	env := &Env{Labels: defaultLabels}
+	got := buildPrompt(env, "acme/widgets", "7", "the issue body", "20260102-031204")
+	for _, phrase := range []string{
+		// The toolchain probe (#1050): a slot without cc cannot link any
+		// Rust crate with C dependencies, and the failure only surfaced at
+		// the first cargo test. The probe runs up front — right after the
+		// split check verdict, before the branch, the plan, or any build —
+		// and a missing piece is a session-blocker stop, not a filing.
+		"Toolchain probe — verify the slot can build before planning a build.",
+		"Right after the split check verdict, before the dated branch, the plan, or any build attempt",
+		"Rust crates with C dependencies need a C compiler and linker, not only rustc and cargo",
+		"command -v cc gcc ld cargo go pkg-config",
+		"pkg-config --exists alsa libudev wayland-client xkbcommon",
+		"A missing piece is a session blocker found in minutes instead of at the first link",
+		"post ONE comment on issue #7 with the exact probe, the exact missing binary or header, and the failure shape it predicts",
+		"the #1050 shape: `error: linker 'cc' not found`",
+		"libc6-dev absent",
+		"gh-app-token gh issue edit 7 --remove-label agent-working --add-label needs-human",
+		"stop per the cannot-finish rule below",
+		"analysis-only work (reads, reviews, docs) stays possible, builds do not",
+		"Search the open issues first and link any existing toolchain or image issue instead of filing a duplicate",
+		"never file a new one from this stop",
+		"docker/projects/<project>.Dockerfile",
+		"sync.sh converges their drift",
+		"a missing tool means a stale or never-built image on this slot",
+		"Never spend the session on a build that cannot link.",
+	} {
+		if !strings.Contains(got, phrase) {
+			t.Errorf("prompt missing %q", phrase)
+		}
+	}
+	// Ordering anchor: the probe sits after the split/hybrid rules and
+	// before the claim re-check.
+	probe := strings.Index(got, "Toolchain probe — verify the slot can build")
+	hybrid := strings.Index(got, "Hybrid shape — restructure it, never a sequencing question")
+	claim := strings.Index(got, "Claim re-check — re-fetch the issue live")
+	if probe < 0 {
+		t.Fatalf("prompt missing the toolchain probe rule")
+	}
+	if hybrid < 0 || claim < 0 {
+		t.Fatalf("prompt missing the hybrid rule or the claim re-check")
+	}
+	if hybrid > probe || probe > claim {
+		t.Errorf("toolchain probe out of order: hybrid %d, probe %d, claim %d", hybrid, probe, claim)
+	}
+	if strings.Contains(got, "{{") {
+		t.Errorf("prompt still carries an unresolved placeholder: %q", got[strings.Index(got, "{{"):strings.Index(got, "{{")+20])
+	}
+}
+
 func TestBuildPromptClarificationPreflight(t *testing.T) {
 	env := &Env{Labels: Labels{Ready: "r-ready", Working: "q-working", Done: "q-done", NeedsHuman: "q-human", Triage: "zz-triage"}}
 	got := buildPrompt(env, "acme/widgets", "7", "the issue body", "20260102-150000")
