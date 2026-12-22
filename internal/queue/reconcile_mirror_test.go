@@ -89,6 +89,7 @@ func TestReconcileMirrorFollowsTheTransitionNextPass(t *testing.T) {
 		}
 		gh, _ := reconGh(t)
 		mirrorExact(t, gh, append(mirrorList(),
+			"gh api repos/mlhamel/factory/issues/42/sub_issues?per_page=100&page=1",
 			mirrorView(91), mirrorView(91),
 			"gh issue edit 91 --repo mlhamel/factory --add-label agent-working",
 		))
@@ -129,6 +130,7 @@ func TestReconcileMirrorFollowsTheTransitionNextPass(t *testing.T) {
 		}
 		gh, _ := reconGh(t)
 		mirrorExact(t, gh, append(mirrorList(),
+			"gh api repos/mlhamel/factory/issues/42/sub_issues?per_page=100&page=1",
 			mirrorView(91), mirrorView(91),
 			"gh issue edit 91 --repo mlhamel/factory --remove-label agent-ready --add-label agent-working",
 		))
@@ -152,6 +154,7 @@ func TestReconcileMirrorNeedsHumanRidesBesideWorking(t *testing.T) {
 	}
 	gh, _ := reconGh(t)
 	mirrorExact(t, gh, append(mirrorList(),
+		"gh api repos/mlhamel/factory/issues/42/sub_issues?per_page=100&page=1",
 		mirrorView(91), mirrorView(91), mirrorView(91),
 		"gh issue edit 91 --repo mlhamel/factory --add-label agent-working",
 		"gh issue edit 91 --repo mlhamel/factory --add-label needs-human",
@@ -297,6 +300,7 @@ func TestReconcileMirrorSyncsEveryLinkedPR(t *testing.T) {
 	}
 	gh, _ := reconGh(t)
 	mirrorExact(t, gh, append(mirrorList(),
+		"gh api repos/mlhamel/factory/issues/42/sub_issues?per_page=100&page=1",
 		mirrorView(91), mirrorView(91),
 		mirrorView(92), mirrorView(92),
 		"gh issue edit 91 --repo mlhamel/factory --add-label agent-working",
@@ -343,7 +347,10 @@ func TestReconcileMirrorKeepsProvenance(t *testing.T) {
 
 // AC-8: the mirror is loop-safe — a pull request already carrying its
 // issue's set is left completely alone: no relabel, not even a labels
-// read, and the pass prices out at the two listings.
+// read of the pull request. The pass prices out at the two listings
+// plus the open issue's own sub-issue evidence read — the parent lane's
+// standing read every state-labeled row pays (#1039 — working rows
+// included now too).
 func TestReconcileMirrorAlreadyMatchingIsUntouched(t *testing.T) {
 	e, data := relabelEnv(t)
 	reconSeed(t, "GH_STUB_RECON_ISSUES", reconRow(42, "OPEN", "", "agent-working"))
@@ -354,7 +361,9 @@ func TestReconcileMirrorAlreadyMatchingIsUntouched(t *testing.T) {
 		t.Fatalf("an already-matching pull request is a no-op, got:\n%s", out)
 	}
 	gh, _ := reconGh(t)
-	mirrorExact(t, gh, mirrorList())
+	mirrorExact(t, gh, append(mirrorList(),
+		"gh api repos/mlhamel/factory/issues/42/sub_issues?per_page=100&page=1",
+	))
 	if strings.Contains(gh, "issue view 91") || strings.Contains(gh, "issue edit 91") {
 		t.Fatalf("an already-matching pull request must not be rewritten:\n%s", gh)
 	}
@@ -383,6 +392,7 @@ func TestReconcileMirrorSkipsDisagreeingIssues(t *testing.T) {
 	gh, _ := reconGh(t)
 	mirrorExact(t, gh, append(mirrorList(),
 		"gh api repos/mlhamel/factory/issues/42/sub_issues?per_page=100&page=1",
+		"gh api repos/mlhamel/factory/issues/43/sub_issues?per_page=100&page=1",
 	))
 	if strings.Contains(gh, "issue view 91") || strings.Contains(gh, "issue edit 91") {
 		t.Fatalf("a disagreement must not churn the pull request's labels:\n%s", gh)
@@ -404,6 +414,7 @@ func TestReconcileMirrorUnreadableLabelsSkip(t *testing.T) {
 	}
 	gh, _ := reconGh(t)
 	mirrorExact(t, gh, append(mirrorList(),
+		"gh api repos/mlhamel/factory/issues/42/sub_issues?per_page=100&page=1",
 		mirrorView(91),
 	))
 	if strings.Contains(gh, "issue edit 91") {
@@ -430,10 +441,12 @@ func TestReconcileMirrorRateLimitedStopsThePass(t *testing.T) {
 		t.Fatalf("want the mirror rate-limit note, got:\n%s", out)
 	}
 	gh, _ := reconGh(t)
-	// Priced: the two labels reads for #91 (the mirror's guard and
-	// RelabelIssue's own), the refused write itself — and nothing for
-	// #92, left whole to the next pass.
+	// Priced: the open issue's lone sub-issue read, the two labels
+	// reads for #91 (the mirror's guard and RelabelIssue's own), the
+	// refused write itself — and nothing for #92, left whole to the
+	// next pass.
 	mirrorExact(t, gh, append(mirrorList(),
+		"gh api repos/mlhamel/factory/issues/42/sub_issues?per_page=100&page=1",
 		mirrorView(91), mirrorView(91),
 		"gh issue edit 91 --repo mlhamel/factory --add-label agent-working",
 	))

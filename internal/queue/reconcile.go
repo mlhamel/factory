@@ -245,8 +245,9 @@ func reconListingNote(kind string, err error) string {
 // must stop before further objects (the rate-limit lane). Two evidence
 // reads serve the rules that consult them: an open agent-blocked row
 // fetches the states of its body's `blocked by #N` citations in one
-// batched GraphQL read, and an open row that is not agent-working
-// fetches its direct sub-issue links (#922) in one REST read. The #929
+// batched GraphQL read, and an open issue fetches its direct
+// sub-issue links (#922; #1039 widened the read to working rows — a
+// tracked parent must be seen behind a live claim) in one REST read. The #929
 // parked-review backing is no read at all — parked was computed from
 // the PR listing before the walk.
 //
@@ -276,15 +277,17 @@ func reconRepair(e *Env, repo string, row reconObject, listed labelstate.Set, pa
 		}
 		ev.OpenBlocker = open
 	}
-	// #922 parent evidence: an open issue whose labels permit a parent
-	// verdict — the working case outranks both parent lanes, so its
-	// evidence is never consulted — reports its direct sub-issues
-	// through the real sub_issues listing, one REST read. A body
-	// mention of #N is not a link and never counts; only the API list
-	// does. A failed read touches no labels: no evidence, no mint, and
-	// the pass moves on (a rate limit stops it cleanly — every later
-	// row would only deepen the throttle).
-	if state == labelstate.StateOpen && row.isIssue && !listed.Has(labelstate.LabelAgentWorking) {
+	// #922/#1039 parent evidence: an open issue reports its direct
+	// sub-issues through the real sub_issues listing, one REST read —
+	// working rows included. The #1039 tracker lane outranks the
+	// working lane, so a parent behind a live claim must still reach
+	// the machine with evidence: the claim is one of the conflicts the
+	// parent verdict displaces. A body mention of #N is not a link and
+	// never counts; only the API list does. A failed read touches no
+	// labels: no evidence, no mint, and the pass moves on (a rate
+	// limit stops it cleanly — every later row would only deepen the
+	// throttle).
+	if state == labelstate.StateOpen && row.isIssue {
 		subs, err := reconSubIssues(e, repo, row.Number)
 		if err != nil {
 			if reconRateLimited(err) {
@@ -342,7 +345,7 @@ func reconRepair(e *Env, repo string, row reconObject, listed labelstate.Set, pa
 	sort.Strings(after)
 	add := ""
 	if adds := target.Add.Names(); len(adds) > 0 {
-		add = adds[0] // Resolve adds at most one state label
+		add = adds[0] // Resolve adds at most one label: a state mint or the tracker add, never both
 	}
 	err := RelabelIssue(e, repo, strconv.Itoa(row.Number), add, target.Remove.Names()...)
 	if err != nil && reconRateLimited(err) {
@@ -355,6 +358,14 @@ func reconRepair(e *Env, repo string, row reconObject, listed labelstate.Set, pa
 	}
 	b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: %s -> %s (%s)\n",
 		repo, row.Number, strings.Join(before, ", "), strings.Join(after, ", "), string(state)))
+	// #1039 correction line: when the tracked-parent verdict displaces
+	// queue state labels, the log names the correction explicitly —
+	// tracker is the sole state and everything beside it was a
+	// conflict, whatever combination it arrived in.
+	if parentLane := state != labelstate.StateClosed && ev.HasChildren && ev.OpenChildren > 0; parentLane && len(target.Remove) > 0 {
+		b.WriteString(fmt.Sprintf("queue: label reconcile: tracker: %s removed on %s#%d\n",
+			strings.Join(target.Remove.Names(), ", "), repo, row.Number))
+	}
 	if target.Add.Has(labelstate.LabelAgentDone) {
 		// The completion mint went through: one explanatory comment
 		// per episode, naming the finished sub-issues. A demotion

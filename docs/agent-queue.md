@@ -27,7 +27,10 @@ per task, no side list. The six queue-state labels are mutually
 exclusive, enforced eventually rather than instantly: every drain pass
 runs the Go label reconciler (`internal/labelstate`) over the repo's
 issues and pull requests, and an object whose labels have drifted is
-corrected on the next pass — not at the moment it is set. The exact
+corrected on the next pass — not at the moment it is set. A parent
+carrying open sub-issues is tracked, not queue work: it wears
+`tracker` alone and the reconciler removes any queue-state label
+beside it, a live claim included (#1039). The exact
 conflict precedence is the `internal/labelstate` package doc's
 decision record; this doc deliberately does not keep a second inline
 copy of the ladder. One precedence is stated here because it is
@@ -38,7 +41,10 @@ parking the issue again. The package doc also owns the closed-object rule:
 closing strips everything but `agent-done` (kept as provenance), and
 reopening returns to `needs-triage` — unless an open pull request
 already closes the reopened issue, in which case the done mark stands
-as parked review (#929). The issue is authoritative for its linked
+as parked review (#929). A reopened parent whose children are open
+again returns to `tracker` instead of either (#1039): the children's
+open work un-completes the parent and drops the done mark. The issue
+is authoritative for its linked
 pull requests: an open pull request whose body cites a factory issue
 (`Closes #N`) mirrors that issue's queue label set after every
 reconcile pass — the issue moves first, the pull request follows it
