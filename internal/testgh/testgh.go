@@ -222,6 +222,14 @@ if [ "$1" = "pr" ]; then
       # newline-separated {"body":…,"url":…} objects and -s rebuilds the
       # array shape of a gh pr list emit. Opt-in — unset keeps the
       # GH_STUB_PR_URL shortcut carrying every existing fixture.
+      # #1064: an opt-in mid-pass scan failure — the session ran, the
+      # outcome never got decided — exercises the scan-error artifact
+      # attach; the row shortcut stays opt-in too, so the knob sits
+      # ahead of it.
+      if [ "${GH_STUB_PR_SCAN_RC:-0}" != "0" ]; then
+        printf 'gh: API rate limit exceeded for installation\n' >&2
+        exit "$GH_STUB_PR_SCAN_RC"
+      fi
       if [ -n "${GH_STUB_QUEUE_PR_BODYROWS:-}" ] && [ -n "$prog" ]; then
         printf '%s\n' "$GH_STUB_QUEUE_PR_BODYROWS" | jq -rs "$prog" 2>/dev/null || printf '0\n'
         exit 0

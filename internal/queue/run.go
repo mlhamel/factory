@@ -1057,10 +1057,21 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 			Class:    errClass,
 			Evidence: errEvidence,
 		})
+		// #1064: a pass that never ran still leaves its durable
+		// transcript on the issue — the log when the launcher wrote
+		// anything, a bounded diagnostic bundle when it did not —
+		// stamped with the startup-error outcome, and the block
+		// comment cites it. Best-effort: the attach warns and
+		// continues when GitHub refuses it.
+		att := attachPassArtifact(e, repo, t.n, t.logFile, "startup-error", t.stamp, passDiag{
+			Exit:     err.Error(),
+			Class:    errClass,
+			Evidence: errEvidence,
+		}, say)
 		reason += autopsyReasonClause(errClass, errEvidence)
 		say(fmt.Sprintf("queue: issue #%s failed: %s\n", t.n, reason))
 		freezeClaimProgress(e, repo, claimFile(t.logFile), "blocked — "+reason)
-		if berr := blockIssue(e, repo, t.n, reason, note); berr != nil {
+		if berr := blockIssue(e, repo, t.n, reason, joinNotes(note, artifactNote(att))); berr != nil {
 			say(fmt.Sprintf("queue: issue #%s: exit note also failed to post: %v\n", t.n, berr))
 		}
 		// #942: the session never ran, so no outcome record is coming —
@@ -1069,8 +1080,6 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 		drainStamp(e, repo, t.n, reason, say)
 		return false, wrapDrainStamped(err)
 	}
-	say(uploadSessionLog(e, repo, t.n, t.logFile, t.stamp))
-
 	prURL, err := ghFatal(e, "pr", "list", "--repo", repo, "--state", "open",
 		"--limit", "20", "--json", "body,url",
 		// #884: accept every close-keyword alias GitHub's own scanner
@@ -1083,6 +1092,12 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 	if err != nil {
 		// #942: the scan died after the session but before the normal
 		// outcome record — the pass outcome is lost without a sentinel.
+		// #1064: no outcome was decided, but the session ran and its
+		// transcript is still durable — attach it under the scan-error
+		// outcome so the wedge is diagnosable on the issue alone. No
+		// comment rides this path (the stamp records to costs.jsonl);
+		// the attach's say line is the visibility.
+		attachPassArtifact(e, repo, t.n, t.logFile, "scan-error", t.stamp, passDiag{Exit: err.Error()}, say)
 		drainStamp(e, repo, t.n, fmt.Sprintf("the open-PR scan failed before the outcome record — %v", err), say)
 		return false, wrapDrainStamped(err)
 	}
@@ -1145,6 +1160,19 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 		// below never touches it.
 		autopsy = autopsyGather(e, t.n, t.dir, t.stamp, rc, first, "", salvage, start)
 		class, evidence = autopsyClassify(autopsy)
+	}
+	// #1064: every decided pass outcome leaves its durable transcript
+	// on the issue — the session log when the runner wrote output, a
+	// bounded diagnostic bundle when it did not — named with the
+	// outcome, and the pass's comment cites the artifact. Best-effort:
+	// a refused attach warns and the drain continues.
+	att := attachPassArtifact(e, repo, t.n, t.logFile, outcome, t.stamp, passDiag{
+		Exit:     fmt.Sprintf("exit %d", rc),
+		Class:    class,
+		Evidence: evidence,
+	}, say)
+	if att.Name != "" {
+		note = joinNotes(note, artifactNote(att))
 	}
 	if err := removeWorktreeForTask(e, t.dir); err != nil {
 		say(fmt.Sprintf("queue: worktrees: WARNING could not remove %s (%s) — the next pass will prune it\n", t.dir, err))
@@ -1298,7 +1326,7 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 	}
 	say(fmt.Sprintf("queue: issue #%s done: %s\n", t.n, first))
 	freezeClaimProgress(e, repo, claimFile(t.logFile), "finished — "+first)
-	if err := doneIssue(e, repo, t.n, first, stateNote); err != nil {
+	if err := doneIssue(e, repo, t.n, first, joinNotes(stateNote, artifactNote(att))); err != nil {
 		return false, err
 	}
 	return false, nil
@@ -1578,7 +1606,7 @@ func overrideEnv(env []string, key, val string) []string {
 // SessionRun: the session runs through docker/session-run.sh, which binds the
 // container transcript at exactly logFile — the drain stamp and the log basename
 // are handed over via QUEUE_DOCKER_STAMP and QUEUE_DOCKER_LOG_NAME — so
-// the review loop, extractSessionUsage and uploadSessionLog see the same
+// the review loop, extractSessionUsage and attachPassArtifact see the same
 // artifact the host path writes. Under QUEUE_SANDBOX=gvisor the Go side
 // injects QUEUE_DOCKER_RUNTIME=runsc as the default (an explicit
 // QUEUE_DOCKER_RUNTIME wins): docker runs the same hardened profile on the
@@ -1876,16 +1904,118 @@ func exitCodeOf(err error) int {
 	return 127
 }
 
-func uploadSessionLog(e *Env, repo, n, logFile, stamp string) string {
-	if _, err := os.Stat(logFile); err != nil {
-		return ""
+// passArtifact is the durable GitHub artifact a pass leaves on its
+// issue (#1064): the session log when it carries output, else the
+// bounded diagnostic bundle. Name is the artifact name on the issue;
+// Number and Issue feed the download command a citation carries; Local
+// is the pass's local log path, the secondary handle (the slot — and
+// the log with it — is reclaimed by the next pass).
+type passArtifact struct {
+	Name   string
+	Number string
+	Issue  string
+	Local  string
+	Bundle bool // true when the artifact is a diagnostic bundle, not the raw log
+}
+
+// passDiag is the bounded diagnostic content a bundle carries: the
+// launcher outcome (exec error, exit code, runner-limit notice) and the
+// autopsy classification when the pass gathered one. Every field is
+// best-effort — empty when the pass never knew.
+type passDiag struct {
+	Exit     string
+	Class    string
+	Evidence string
+}
+
+func attachPassArtifact(e *Env, repo, n, logFile, outcome, stamp string, diag passDiag, say func(string)) passArtifact {
+	name, src, noun := "Agent session log "+stamp+" ("+outcome+")", logFile, "session log"
+	att := passArtifact{Issue: n, Local: logFile}
+	if stat, err := os.Stat(logFile); err != nil || stat.Size() == 0 {
+		name, noun = "Agent session diagnostic "+stamp+" ("+outcome+")", "session diagnostic"
+		att.Bundle = true
+		src = logFile + ".diag.md"
+		if err := writeSessionDiag(src, n, outcome, stamp, logFile, e, diag); err != nil {
+			say(fmt.Sprintf("queue: issue #%s: WARNING could not write the session diagnostic bundle (%s) — the drain continues\n", n, err))
+			return passArtifact{}
+		}
 	}
 	out, err := ghAppCombined(e, "issue", "artifact", "create", n, "--repo", repo,
-		"--body-file", logFile, "--name", "Agent session log "+stamp)
-	if err == nil {
-		return fmt.Sprintf("queue: issue #%s: session log attached as artifact 'Agent session log %s'\n", n, stamp)
+		"--body-file", src, "--name", name)
+	if err != nil {
+		say(fmt.Sprintf("queue: issue #%s: WARNING could not attach the %s as an issue artifact (%s) — the drain continues\n", n, noun, out))
+		return passArtifact{}
 	}
-	return fmt.Sprintf("queue: issue #%s: WARNING could not attach the session log as an issue artifact (%s) — the drain continues\n", n, out)
+	say(fmt.Sprintf("queue: issue #%s: %s attached as artifact '%s'\n", n, noun, name))
+	att.Name = name
+	att.Number = artifactNumber(out)
+	return att
+}
+
+// artifactNote renders the durable-artifact citation a pass's comment
+// carries (#1064): the artifact is the primary handle — its name, its
+// number and a download command when the attach returned one — and the
+// local log path the secondary, best-effort note.
+func artifactNote(att passArtifact) string {
+	if att.Name == "" {
+		return ""
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Session transcript attached as issue artifact '%s'", att.Name)
+	target := "transcript.log"
+	if att.Bundle {
+		target = "transcript.md"
+	}
+	if att.Number != "" {
+		fmt.Fprintf(&b, " (#%s) — download with `gh issue artifact download %s %s -O %s`", att.Number, att.Issue, att.Number, target)
+	} else {
+		fmt.Fprintf(&b, " — download with `gh issue artifact download %s -O %s`", att.Issue, target)
+	}
+	if att.Local != "" {
+		fmt.Fprintf(&b, "; the session's local log file is %s", att.Local)
+	}
+	return b.String()
+}
+
+// attachMaxDetail caps the bundle's free-form fields so a diagnostic
+// bundle stays a fixed-field summary, never a raw log dump (#1064).
+const attachMaxDetail = 4096
+
+func attachDetail(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	if len(s) > attachMaxDetail {
+		return s[:attachMaxDetail] + "\n… (truncated)"
+	}
+	return s
+}
+
+// writeSessionDiag renders the bounded diagnostic bundle for a pass
+// whose session log is missing or empty (#1064): the outcome and stamp,
+// the runner/model/sandbox trio, the launcher outcome, the local log
+// path and its state (never created, or created but empty), and the
+// autopsy classification when the pass gathered one.
+func writeSessionDiag(path, n, outcome, stamp, logFile string, e *Env, diag passDiag) error {
+	var b strings.Builder
+	fmt.Fprintf(&b, "# Agent session diagnostic %s (%s)\n\n", stamp, outcome)
+	fmt.Fprintf(&b, "- issue: #%s\n- outcome: %s — this attachment holds the pass diagnostics because the session log carried no output\n", n, outcome)
+	fmt.Fprintf(&b, "- stamp: %s\n- runner: provider %s, model %s, sandbox %s\n", stamp, e.Provider, e.Model, e.Sandbox)
+	logState := "exists but empty (the runner wrote no output)"
+	if _, err := os.Stat(logFile); err != nil {
+		logState = "missing (the runner never created it)"
+	}
+	fmt.Fprintf(&b, "- session log: %s — %s\n", logFile, logState)
+	exit := attachDetail(diag.Exit)
+	if exit == "" {
+		exit = "none — the session finished without a launcher error"
+	}
+	fmt.Fprintf(&b, "- launcher outcome: %s\n", exit)
+	if diag.Class != "" {
+		fmt.Fprintf(&b, "- classification: %s — %s\n", diag.Class, attachDetail(diag.Evidence))
+	}
+	return os.WriteFile(path, []byte(b.String()), 0o644)
 }
 
 const salvageMaxPatch = 4 << 20

@@ -190,6 +190,10 @@ func TestRunPreCreateFailureDiesBeforeClaim(t *testing.T) {
 func TestRunHappy(t *testing.T) {
 	pathDir, data := drainSetup(t)
 	drainQueue(t, data, drainPRURL)
+	// #1064: the artifact pins below need a non-empty session log.
+	// Without ECHO the stub leaves the log empty and the drain attaches
+	// a diagnostic bundle instead of the session log itself.
+	t.Setenv("STUB_OPENCODE_ECHO", "agent session progress")
 	e := drainEnv(t, pathDir)
 	out, err := Run(e)
 	if err != nil {
@@ -204,6 +208,9 @@ func TestRunHappy(t *testing.T) {
 	}
 	if !containsFragment(out, "session log attached as artifact 'Agent session log ") {
 		t.Fatalf("want the artifact-line fragment %q, got:\n%s", "session log attached as artifact 'Agent session log ", out)
+	}
+	if !strings.Contains(out, " (pr)'") {
+		t.Fatalf("want the outcome suffix in the artifact name, got:\n%s", out)
 	}
 	if !containsWholeLine(out, "queue: issue #42 done: "+drainPRURL) {
 		t.Fatalf("want the done line, got:\n%s", out)
@@ -579,9 +586,20 @@ func TestRunAgentFails(t *testing.T) {
 	if !strings.Contains(out, "boom") {
 		t.Fatalf("want the log tail echoed, got:\n%s", out)
 	}
+	// #1064: the failure's transcript rides on the issue, named with
+	// the error outcome.
+	if !containsFragment(out, "session log attached as artifact 'Agent session log ") {
+		t.Fatalf("want the attach line, got:\n%s", out)
+	}
+	if !strings.Contains(out, " (error)'") {
+		t.Fatalf("want the error outcome in the artifact name, got:\n%s", out)
+	}
 	ghLog, err := envLog(t, "GH_STUB_LOG")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !strings.Contains(ghLog, "--name Agent session log ") || !strings.Contains(ghLog, " (error)") {
+		t.Fatalf("want the session log attached under the error outcome, gh log:\n%s", ghLog)
 	}
 	if !strings.Contains(ghLog, "issue edit 42") {
 		t.Fatalf("want issue #42 blocked, gh log:\n%s", ghLog)
@@ -604,9 +622,20 @@ func TestRunTimeout(t *testing.T) {
 	if !containsFragment(out, "queue: issue #42 failed: the agent session timed out after 1s") {
 		t.Fatalf("want the timeout-line fragment %q, got:\n%s", "queue: issue #42 failed: the agent session timed out after 1s", out)
 	}
+	// #1064: the stub session wrote no output — the timeout's evidence
+	// is the diagnostic bundle, named with the timeout outcome.
+	if !containsFragment(out, "session diagnostic attached as artifact 'Agent session diagnostic ") {
+		t.Fatalf("want the diagnostic attach line, got:\n%s", out)
+	}
+	if !strings.Contains(out, " (timeout)'") {
+		t.Fatalf("want the timeout outcome in the artifact name, got:\n%s", out)
+	}
 	ghLog, err := envLog(t, "GH_STUB_LOG")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !strings.Contains(ghLog, "--name Agent session diagnostic ") || !strings.Contains(ghLog, " (timeout)") {
+		t.Fatalf("want the diagnostic attached under the timeout outcome, gh log:\n%s", ghLog)
 	}
 	if !strings.Contains(ghLog, "issue edit 42") {
 		t.Fatalf("want issue #42 blocked, gh log:\n%s", ghLog)
@@ -779,6 +808,10 @@ func TestRunSessionStartFail(t *testing.T) {
 func TestRunArtifactFails(t *testing.T) {
 	pathDir, data := drainSetup(t)
 	drainQueue(t, data, drainPRURL)
+	// #1064: keep this test on the log-attachment branch (a non-empty
+	// session log) — the diagnostic-branch upload failure has its own
+	// test — so the "session log" noun in the warning stays pinned.
+	t.Setenv("STUB_OPENCODE_ECHO", "boom")
 	t.Setenv("GH_STUB_ARTIFACT_RC", "1")
 	e := drainEnv(t, pathDir)
 	out, err := Run(e)
@@ -796,6 +829,231 @@ func TestRunArtifactFails(t *testing.T) {
 	}
 }
 
+// #1064: an empty session log carries no evidence of its own — the
+// pass attaches the bounded diagnostic bundle instead (outcome,
+// launcher info, the log's state) and the done comment cites the
+// bundle by its artifact number, the local log path riding second.
+func TestRunDiagnosticBundleWhenLogEmpty(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	// The stub leaves the session log empty (no STUB_OPENCODE_ECHO) and
+	// answers a numbered create so the citation can name #7.
+	t.Setenv("GH_STUB_ARTIFACT_OUT", "created\t7\tagent-session-bundle")
+	e := drainEnv(t, pathDir)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !containsFragment(out, "session diagnostic attached as artifact 'Agent session diagnostic ") {
+		t.Fatalf("want the diagnostic attach line, got:\n%s", out)
+	}
+	if !strings.Contains(out, " (pr)'") {
+		t.Fatalf("want the pr outcome in the artifact name, got:\n%s", out)
+	}
+	logs, err := filepath.Glob(filepath.Join(filepath.Dir(pathDir), "issue-42-*.log"))
+	if err != nil || len(logs) != 1 {
+		t.Fatalf("want one session log, glob: %v %v", logs, err)
+	}
+	stamp := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(logs[0]), "issue-42-"), ".log")
+	diag, err := os.ReadFile(logs[0] + ".diag.md")
+	if err != nil {
+		t.Fatalf("reading the diagnostic bundle: %v", err)
+	}
+	if len(diag) == 0 {
+		t.Fatal("the diagnostic bundle must never be a blank attachment")
+	}
+	for _, frag := range []string{
+		"# Agent session diagnostic " + stamp + " (pr)",
+		"- issue: #42",
+		"- outcome: pr — this attachment holds the pass diagnostics because the session log carried no output",
+		"- stamp: " + stamp,
+		"- session log: " + logs[0] + " — exists but empty (the runner wrote no output)",
+		"- launcher outcome: exit 0",
+	} {
+		if !strings.Contains(string(diag), frag) {
+			t.Fatalf("bundle missing %q:\n%s", frag, diag)
+		}
+	}
+	if strings.Contains(string(diag), "- classification:") {
+		t.Fatalf("a pass whose session finished carries no autopsy classification:\n%s", diag)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ghLog, "--name Agent session diagnostic "+stamp+" (pr)") {
+		t.Fatalf("want the artifact created under its outcome name, gh log:\n%s", ghLog)
+	}
+	cite := "Session transcript attached as issue artifact 'Agent session diagnostic " + stamp + " (pr)' (#7) — download with `gh issue artifact download 42 7 -O transcript.md`"
+	if !strings.Contains(ghLog, cite) {
+		t.Fatalf("want the done comment to cite the bundle by number, gh log:\n%s", ghLog)
+	}
+	if !strings.Contains(ghLog, "; the session's local log file is "+logs[0]) {
+		t.Fatalf("want the local log path riding as the secondary note, gh log:\n%s", ghLog)
+	}
+}
+
+// #1064: a session that never started — the launcher fails before any
+// log file exists — still leaves exactly one durable artifact on the
+// issue: the bundle names the launcher outcome, the missing log and
+// the startup autopsy, and the block comment cites it by number.
+func TestRunStartupErrorDiagnostic(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	e := drainEnv(t, pathDir)
+	e.Provider = "bogus"
+	t.Setenv("GH_STUB_ARTIFACT_OUT", "created\t9\tagent-session-bundle")
+	out, err := Run(e)
+	if err == nil {
+		t.Fatalf("want the startup failure to surface:\n%s", out)
+	}
+	if !containsFragment(out, "queue: issue #42 failed: ") {
+		t.Fatalf("want the startup failure line, got:\n%s", out)
+	}
+	logs, err := filepath.Glob(filepath.Join(filepath.Dir(pathDir), "issue-42-*.log"))
+	if err != nil || len(logs) != 0 {
+		t.Fatalf("the launcher failed before the runner made a log — want no session log, glob: %v %v", logs, err)
+	}
+	diags, err := filepath.Glob(filepath.Join(filepath.Dir(pathDir), "issue-42-*.diag.md"))
+	if err != nil || len(diags) != 1 {
+		t.Fatalf("want exactly one diagnostic bundle, glob: %v %v", diags, err)
+	}
+	diag, err := os.ReadFile(diags[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(diag) == 0 {
+		t.Fatal("the diagnostic bundle must never be a blank attachment")
+	}
+	stamp := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(diags[0]), "issue-42-"), ".log.diag.md")
+	for _, frag := range []string{
+		"# Agent session diagnostic " + stamp + " (startup-error)",
+		"- issue: #42",
+		"- outcome: startup-error — this attachment holds the pass diagnostics because the session log carried no output",
+		"- stamp: " + stamp,
+		"- session log: " + filepath.Join(filepath.Dir(pathDir), "issue-42-"+stamp+".log") + " — missing (the runner never created it)",
+		"unknown provider",
+	} {
+		if !strings.Contains(string(diag), frag) {
+			t.Fatalf("bundle missing %q:\n%s", frag, diag)
+		}
+	}
+	if strings.Contains(string(diag), "- launcher outcome: none — the session finished without a launcher error") {
+		t.Fatalf("a startup failure must carry its launcher error, got the none-fallback:\n%s", diag)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(ghLog, "issue artifact create"); n != 1 {
+		t.Fatalf("a startup failure attaches exactly one artifact, got %d:\n%s", n, ghLog)
+	}
+	if !strings.Contains(ghLog, "--name Agent session diagnostic "+stamp+" (startup-error)") {
+		t.Fatalf("want the artifact named with the startup-error outcome, gh log:\n%s", ghLog)
+	}
+	cite := "Session transcript attached as issue artifact 'Agent session diagnostic " + stamp + " (startup-error)' (#9) — download with `gh issue artifact download 42 9 -O transcript.md`"
+	if !strings.Contains(ghLog, cite) {
+		t.Fatalf("want the block comment to cite the bundle by number, gh log:\n%s", ghLog)
+	}
+	if !strings.Contains(ghLog, "--add-label needs-human") {
+		t.Fatalf("want issue #42 blocked on needs-human, gh log:\n%s", ghLog)
+	}
+}
+
+// #1064: a refused artifact upload is visible and non-fatal — the
+// diagnostic branch's warning names the bundle noun, the pass keeps
+// its decided outcome, no labels move and no citation rides without an
+// attached artifact.
+func TestRunDiagnosticUploadFailsNonFatal(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	// The stub leaves the session log empty (the diagnostic branch) and
+	// the create call fails.
+	t.Setenv("GH_STUB_ARTIFACT_RC", "1")
+	e := drainEnv(t, pathDir)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "could not attach the session diagnostic as an issue artifact") {
+		t.Fatalf("want the diagnostic upload warning, got:\n%s", out)
+	}
+	if !containsFragment(out, "the drain continues") {
+		t.Fatalf("want the non-fatal tail on the warning, got:\n%s", out)
+	}
+	if !containsWholeLine(out, "queue: issue #42 done: "+drainPRURL) {
+		t.Fatalf("the pass keeps its decided done outcome, got:\n%s", out)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(ghLog, "Session transcript attached") {
+		t.Fatalf("no citation without an attached artifact, gh log:\n%s", ghLog)
+	}
+	if strings.Contains(ghLog, "--add-label needs-human") {
+		t.Fatalf("the upload failure must not move the labels, gh log:\n%s", ghLog)
+	}
+}
+
+// #1064: a drain wedge between the session and the outcome record —
+// the post-run open-PR scan fails — is still diagnosable: the ran
+// session's log attaches under the scan-error outcome, say-only, and
+// the scan failure surfaces to the pass.
+func TestRunScanErrorAttachesArtifact(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	// The session ran and wrote its log; the scan after it dies.
+	t.Setenv("STUB_OPENCODE_ECHO", "session output before the scan wedge")
+	t.Setenv("GH_STUB_PR_SCAN_RC", "1")
+	e := drainEnv(t, pathDir)
+	out, err := Run(e)
+	if err == nil {
+		t.Fatalf("want the scan failure to surface, got success:\n%s", out)
+	}
+	if !strings.Contains(err.Error(), "gh: API rate limit exceeded for installation") {
+		t.Fatalf("want the scan stderr in the surfaced error, got: %v", err)
+	}
+	logs, err := filepath.Glob(filepath.Join(filepath.Dir(pathDir), "issue-42-*.log"))
+	if err != nil || len(logs) != 1 {
+		t.Fatalf("the ran session still left its log, glob: %v %v", logs, err)
+	}
+	sessionLog, err := os.ReadFile(logs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(sessionLog), "session output before the scan wedge") {
+		t.Fatalf("want the session output the wedge interrupted, got:\n%s", sessionLog)
+	}
+	if !containsFragment(out, "session log attached as artifact 'Agent session log ") {
+		t.Fatalf("want the attach line, got:\n%s", out)
+	}
+	if !strings.Contains(out, " (scan-error)'") {
+		t.Fatalf("want the scan-error outcome in the artifact name, got:\n%s", out)
+	}
+	diags, err := filepath.Glob(filepath.Join(filepath.Dir(pathDir), "issue-42-*.diag.md"))
+	if err != nil || len(diags) != 0 {
+		t.Fatalf("the log branch must not also write a bundle, glob: %v %v", diags, err)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(ghLog, "issue artifact create"); n != 1 {
+		t.Fatalf("the scan wedge attaches exactly one artifact, got %d:\n%s", n, ghLog)
+	}
+	stamp := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(logs[0]), "issue-42-"), ".log")
+	if !strings.Contains(ghLog, "--name Agent session log "+stamp+" (scan-error)") {
+		t.Fatalf("want the artifact named with the scan-error outcome, gh log:\n%s", ghLog)
+	}
+	if !strings.Contains(ghLog, "--body-file "+logs[0]) {
+		t.Fatalf("the attached artifact is the session log itself, gh log:\n%s", ghLog)
+	}
+	if strings.Contains(ghLog, "Session transcript attached as issue artifact") {
+		t.Fatalf("the scan-error path carries no comment, gh log:\n%s", ghLog)
+	}
+}
+
 func TestRunNoPR(t *testing.T) {
 	pathDir, data := drainSetup(t)
 	drainQueue(t, data, "")
@@ -807,6 +1065,14 @@ func TestRunNoPR(t *testing.T) {
 	if !containsFragment(out, "queue: issue #42: the agent session finished but no open PR with Closes #42 was found") {
 		t.Fatalf("want the no-PR-line fragment %q, got:\n%s", "queue: issue #42: the agent session finished but no open PR with Closes #42 was found", out)
 	}
+	// #1064: the stub session wrote no output — the needs-human pass's
+	// evidence is the diagnostic bundle, named with the outcome.
+	if !containsFragment(out, "session diagnostic attached as artifact 'Agent session diagnostic ") {
+		t.Fatalf("want the diagnostic attach line, got:\n%s", out)
+	}
+	if !strings.Contains(out, " (needs-human)'") {
+		t.Fatalf("want the needs-human outcome in the artifact name, got:\n%s", out)
+	}
 	if strings.Contains(out, "queue: issue #42 done") {
 		t.Fatalf("did not want a done line, got:\n%s", out)
 	}
@@ -816,6 +1082,9 @@ func TestRunNoPR(t *testing.T) {
 	}
 	if !strings.Contains(ghLog, "issue edit 42") {
 		t.Fatalf("want issue #42 blocked, gh log:\n%s", ghLog)
+	}
+	if !strings.Contains(ghLog, "--name Agent session diagnostic ") || !strings.Contains(ghLog, " (needs-human)") {
+		t.Fatalf("want the diagnostic attached under the needs-human outcome, gh log:\n%s", ghLog)
 	}
 }
 
@@ -1188,6 +1457,14 @@ func TestRunStallRequeues(t *testing.T) {
 	if !containsFragment(out, "queue: issue #42 stalls under the cap — requeued for a fresh session") {
 		t.Fatalf("want the under-cap requeue line, got:\n%s", out)
 	}
+	// #1064: the stalled pass's transcript rides on the issue, named
+	// with the stalled outcome, and the requeue comment cites it.
+	if !containsFragment(out, "session log attached as artifact 'Agent session log ") {
+		t.Fatalf("want the attach line, got:\n%s", out)
+	}
+	if !strings.Contains(out, " (stalled)'") {
+		t.Fatalf("want the stalled outcome in the artifact name, got:\n%s", out)
+	}
 	state := readStallState(t, e.ConflictsStateFile)
 	if !strings.Contains(state, `"stall:42": "1"`) {
 		t.Fatalf("want the stall attempt recorded, state:\n%s", state)
@@ -1201,6 +1478,13 @@ func TestRunStallRequeues(t *testing.T) {
 	}
 	if !strings.Contains(ghLog, "Queue drainer: requeued — ") || !strings.Contains(ghLog, "stalled: no session-log activity for 1s (provider transport suspected) (stall attempt 1 of 3) — see ") {
 		t.Fatalf("want the requeue comment with the stall named, gh log:\n%s", ghLog)
+	}
+	// #1064: the requeue comment carries the artifact citation.
+	if !strings.Contains(ghLog, "--name Agent session log ") || !strings.Contains(ghLog, " (stalled)") {
+		t.Fatalf("want the session log attached under the stalled outcome, gh log:\n%s", ghLog)
+	}
+	if !strings.Contains(ghLog, "Session transcript attached as issue artifact 'Agent session log ") {
+		t.Fatalf("want the requeue comment to cite the artifact, gh log:\n%s", ghLog)
 	}
 	if strings.Contains(ghLog, "needs-human") {
 		t.Fatalf("an under-cap stall must not need a human, gh log:\n%s", ghLog)
