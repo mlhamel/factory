@@ -1,0 +1,322 @@
+package queue
+
+import (
+	"fmt"
+	"strings"
+	"time"
+)
+
+// #1033: the post-pass autopsy. Every pass that ends without an open
+// pull request is classified from evidence that already exists on the
+// host — the saved checkpoint, the salvage sweep, the slot's logbook —
+// and never from a guess about the model. The classification rides
+// with the pass into the tally, shows in the park diagnosis, and names
+// the one material change the next attempt is pinned to, so an
+// identical retry is structurally impossible and a parked issue
+// carries a decision the human can act on. Classes are deliberately
+// about the pass (what did or did not materialize), not about the
+// model; #1033's own out-of-scope line rejects blaming the model
+// without evidence.
+
+// The failure classes, in the words the state file and the prompts
+// spell: each names the pass's shape, not its author.
+const (
+	autopsyClassInfrastructure    = "infrastructure"
+	autopsyClassProviderStall     = "provider-stall"
+	autopsyClassMissingCheckpoint = "missing-checkpoint"
+	autopsyClassOversize          = "oversize"
+	autopsyClassSlowVerification  = "slow-verification"
+	autopsyClassImplementation    = "implementation"
+	autopsyClassAmbiguity         = "ambiguity"
+	autopsyClassUnknown           = "unknown"
+	unproductiveMaterialHuman     = "human override"
+)
+
+// autopsyLadders is the material-change ladder per class: the rungs a
+// retry walks in order, ending in a human override (no rung asks a
+// model to retry the same shape a third time). The tally stores one
+// rung at a time — autopsyPickMaterial picks the next untried rung
+// from the latest pass's class, so an identical retry never gets
+// pinned and a class change resets the walk from that ladder's top.
+var autopsyLadders = map[string][]string{
+	autopsyClassInfrastructure:    {"infra fix", unproductiveMaterialHuman},
+	autopsyClassProviderStall:     {"split smaller first milestone", unproductiveMaterialHuman},
+	autopsyClassMissingCheckpoint: {"different verification plan", "narrower scope/split", unproductiveMaterialHuman},
+	autopsyClassOversize:          {"narrower scope/split", unproductiveMaterialHuman},
+	autopsyClassSlowVerification:  {"different verification plan", "narrower scope/split", unproductiveMaterialHuman},
+	autopsyClassImplementation:    {"narrower scope/split", "different verification plan", unproductiveMaterialHuman},
+	autopsyClassAmbiguity:         {"corrected premise", unproductiveMaterialHuman},
+	autopsyClassUnknown:           {"narrower scope/split", "different verification plan", unproductiveMaterialHuman},
+}
+
+// autopsyInfo is the evidence one pass left behind, gathered before
+// the worktree is removed: how the session ended and in which phase,
+// what the checkpoint recorded, and what the salvage sweep rescued.
+type autopsyInfo struct {
+	RunErr        string        // non-empty only when the session errored before finishing
+	Verdict       string        // "exit %d", "timeout", "no pull request" or "session error"
+	Phase         string        // the logbook's last phase: line; empty when none was recorded
+	Logbook       bool          // the slot had a logbook at this session's stamp
+	Branch        string        // the session's own branch from the checkpoint; empty when the slot had none
+	SalvageBranch string        // the WIP branch the salvage sweep pushed, distinct from the session branch
+	Artifact      string        // the issue artifact the salvage sweep filed
+	Files         []string      // dirty paths the salvage sweep listed (capped at unproductiveMaxFiles)
+	Pushed        bool          // the checkpoint saw a pushed tip (PushedAt non-zero)
+	Unpushed      int           // commits on HEAD the pushed tip does not reach
+	Duration      time.Duration // wall time the pass ran, for the timeout lines only
+}
+
+// autopsyGather reads the pass's evidence. Best effort by
+// construction: every source below fails open (checkpoint, logbook
+// mtime, phase line), so a pass that leaves nothing gatherable simply
+// classifies as provider-stall or unknown instead of failing the run.
+func autopsyGather(e *Env, n, dir, stamp string, rc int, first, runErr string, salvage salvageInfo, start time.Time) autopsyInfo {
+	info := autopsyInfo{
+		RunErr:  runErr,
+		Verdict: autopsyVerdict(rc, first, runErr),
+	}
+	if cp, _ := slotCheckpoint(e, dir); !cp.PushedAt.IsZero() || cp.Branch != "" || cp.Unpushed != 0 {
+		info.Branch = cp.Branch
+		info.Pushed = !cp.PushedAt.IsZero()
+		info.Unpushed = cp.Unpushed
+	}
+	info.Phase, _ = slotPhase(dir, n, stamp)
+	info.Logbook = !slotLogbookAt(dir, n, stamp).IsZero()
+	info.SalvageBranch = salvage.Branch
+	info.Artifact = salvage.Artifact
+	info.Files = salvage.Files
+	info.Duration = time.Since(start)
+	return info
+}
+
+// autopsyVerdict names how the session ended. It keeps the exact
+// strings the #919 advance already recorded (exit %d / timeout) and
+// adds the two observe-path verdicts (#1033): a session that errored
+// before finishing, and a session that finished without an open PR.
+func autopsyVerdict(rc int, first, runErr string) string {
+	switch {
+	case runErr != "":
+		return "session error"
+	case rc == 124:
+		return "timeout"
+	case rc == 0 && first == "":
+		return "no pull request"
+	default:
+		return fmt.Sprintf("exit %d", rc)
+	}
+}
+
+// autopsyClassify applies the classifier ladder — the first condition
+// that matches names the class. The order encodes the semantics:
+// an errored session is infrastructure before anything else is
+// diagnosed; an empty work trail (nothing written at all, no logbook)
+// is a provider stall; work that died un-pushed and un-salvaged is a
+// lost checkpoint before oversize or slow verification can claim it;
+// a saturated dirty-file list is oversize; a timeout spent in a
+// verify phase is slow verification; any other work trail is an
+// unshipped implementation; a logbook with no output is a premise
+// that never materialized; the rest is genuinely unknown and says so.
+func autopsyClassify(info autopsyInfo) (class, evidence string) {
+	switch {
+	case info.RunErr != "":
+		return autopsyClassInfrastructure, "session error: " + autopsyClamp(info.RunErr)
+	case !info.Logbook && info.Unpushed == 0 && info.Branch == "" && info.SalvageBranch == "" && info.Artifact == "" && len(info.Files) == 0:
+		return autopsyClassProviderStall, "no logbook and no work trail — the pass wrote nothing at all"
+	case info.Unpushed > 0 && !info.Pushed && info.SalvageBranch == "" && info.Artifact == "" && len(info.Files) == 0:
+		return autopsyClassMissingCheckpoint, fmt.Sprintf("%d unpushed commit(s) on %s were neither pushed nor salvaged",
+			info.Unpushed, autopsyBranchName(info.Branch, false))
+	case len(info.Files) >= unproductiveMaxFiles:
+		return autopsyClassOversize, fmt.Sprintf("at least %d dirty files sat uncommitted at the pass's end — the salvage list itself is capped at %d",
+			unproductiveMaxFiles, unproductiveMaxFiles)
+	case info.Verdict == "timeout" && strings.HasPrefix(info.Phase, "verify"):
+		return autopsyClassSlowVerification, "timed out in the `" + info.Phase + "` phase" + autopsyAfter(info.Duration)
+	case info.Unpushed > 0 || len(info.Files) > 0:
+		return autopsyClassImplementation, "work existed but nothing shipped — " + strings.Join(info.workTrail(), "; ")
+	case info.Logbook:
+		return autopsyClassAmbiguity, "the logbook advanced but left no branch, artifact or dirty files — the work never materialized"
+	default:
+		known := []string{}
+		if info.Phase != "" {
+			known = append(known, "last recorded phase `"+info.Phase+"`")
+		}
+		if info.Logbook {
+			known = append(known, "a logbook existed")
+		} else {
+			known = append(known, "no logbook")
+		}
+		return autopsyClassUnknown, "no recognizable failure signal — " + strings.Join(known, "; ")
+	}
+}
+
+// workTrail lists the concrete work the pass left behind, for the
+// evidence phrases.
+func (i autopsyInfo) workTrail() []string {
+	var parts []string
+	if i.Unpushed > 0 {
+		parts = append(parts, fmt.Sprintf("%d unpushed commit(s)", i.Unpushed))
+	}
+	if i.Pushed {
+		parts = append(parts, "a pushed checkpoint")
+	}
+	if i.Branch != "" {
+		parts = append(parts, "session branch `"+i.Branch+"`")
+	}
+	if i.SalvageBranch != "" {
+		parts = append(parts, "salvaged WIP branch `"+i.SalvageBranch+"`")
+	}
+	if i.Artifact != "" {
+		parts = append(parts, "salvaged issue artifact `"+i.Artifact+"`")
+	}
+	if len(i.Files) > 0 {
+		parts = append(parts, fmt.Sprintf("%d salvaged dirty file(s)", len(i.Files)))
+	}
+	return parts
+}
+
+// autopsyBranchName renders a branch in evidence text; without one,
+// the commits sat on the base branch the claim checked out.
+func autopsyBranchName(branch string, salvage bool) string {
+	if branch != "" {
+		return "`" + branch + "`"
+	}
+	if salvage {
+		return "the salvaged branch"
+	}
+	return "the base branch"
+}
+
+// autopsyAfter is the " after 22m3s" tail on timeout evidence; zero
+// durations (a pass interrupted before any measurable run) add none.
+func autopsyAfter(d time.Duration) string {
+	if d <= 0 {
+		return ""
+	}
+	return " after " + d.Round(time.Second).String()
+}
+
+// autopsyClamp keeps a raw error string from owning a whole comment:
+// evidence is a phrase, not a transcript.
+func autopsyClamp(s string) string {
+	const maxEvidence = 200
+	s = strings.TrimSpace(s)
+	if len(s) > maxEvidence {
+		return s[:maxEvidence] + "..."
+	}
+	return s
+}
+
+// autopsyReasonClause is the tail appended to a block or requeue
+// reason: the pass's class and the evidence phrase behind it, so the
+// issue comment and the claim-progress file name the failure shape
+// alongside the exit line (#1033).
+func autopsyReasonClause(class, evidence string) string {
+	if class == "" {
+		return ""
+	}
+	if evidence == "" {
+		return fmt.Sprintf(" — failed as `%s`", class)
+	}
+	return fmt.Sprintf(" — failed as `%s`: %s", class, evidence)
+}
+
+// autopsyPickMaterial pins the next attempt to the rung after the
+// last-tried one, walking each class's ladder toward the human
+// override rung; a walked-out ladder repeats its final rung — the
+// human override stays pinned with every later pass instead of
+// resurrecting a change the record marks as tried. A fresh tally
+// (empty lastTried) or an off-ladder rung walks from the top: a class
+// change lands there by construction, the old rung not being on the
+// new ladder, which is exactly the restart a class change wants. A
+// class with no ladder at all (a hand-edited state file) never pins
+// anything mechanical — it goes straight to the human.
+func autopsyPickMaterial(class, lastTried string) string {
+	ladder := autopsyLadders[class]
+	if len(ladder) == 0 {
+		return unproductiveMaterialHuman
+	}
+	for i, rung := range ladder {
+		if rung == lastTried {
+			if i+1 < len(ladder) {
+				return ladder[i+1]
+			}
+			return rung
+		}
+	}
+	return ladder[0]
+}
+
+// autopsyRenderPrompt rebuilds the {{AUTOPSY}} prompt bullet: the
+// recorded passes with their verdicts, classes, evidence and the
+// material each tried, plus the one material change this pass is
+// pinned to. Empty whenever the tally has nothing (the tracker is
+// off, or the issue carries no record) — the template line collapses
+// to a blank line and first-attempt prompts go unchanged.
+func autopsyRenderPrompt(e *Env, n string) string {
+	if !unproductiveEnabled(e) {
+		return ""
+	}
+	rec := readUnproductive(e)[n]
+	if rec == nil {
+		return ""
+	}
+	b := &strings.Builder{}
+	b.WriteString("- **Autopsy of your previous passes on this issue** — the drain classified them from recorded evidence alone; never repeat a change the record marks as tried:\n")
+	for _, p := range rec.Passes {
+		fmt.Fprintf(b, "  - pass %s: %s", p.Stamp, p.Verdict)
+		if p.Class != "" {
+			fmt.Fprintf(b, " — failed as `%s`", p.Class)
+		}
+		if p.Evidence != "" {
+			fmt.Fprintf(b, ": %s", p.Evidence)
+		}
+		if p.Material != "" {
+			fmt.Fprintf(b, " — tried `%s`", p.Material)
+		}
+		b.WriteString("\n")
+	}
+	switch {
+	case rec.NextMaterial == "":
+		// No rung pinned yet (the tally carries observed passes
+		// only): the history above is the instruction.
+	case rec.NextMaterial != unproductiveMaterialHuman:
+		fmt.Fprintf(b, "  This pass, try the ONE material change no previous pass tried: `%s` — plan the change in one line before you start working.\n", rec.NextMaterial)
+	default:
+		b.WriteString("  The fix ladder for your last failure class is exhausted — no further automated change remains, and the next pass without an open PR parks this issue for a human. Make your single best attempt and keep the pushed checkpoint current.\n")
+	}
+	if rec.Count+1 >= unproductiveMaxAttempts {
+		b.WriteString("  This is the final automated pass: a finish without an open PR parks the issue for a human.\n")
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// unproductiveAutopsySubline renders one pass's classification under
+// its diagnosis line: failed as <class>, the evidence, and the
+// material that pass declared. Empty when the record carries no
+// autopsy fields (older tallies, a hand-edited state file) so those
+// lines keep exactly the #919 shape.
+func unproductiveAutopsySubline(p unproductivePass) string {
+	var parts []string
+	if p.Class != "" {
+		parts = append(parts, "failed as `"+p.Class+"`")
+	}
+	if p.Evidence != "" {
+		parts = append(parts, p.Evidence)
+	}
+	if p.Material != "" {
+		parts = append(parts, "tried `"+p.Material+"`")
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "  - " + strings.Join(parts, " — ")
+}
+
+// unproductiveAutopsyNextLine is the decision-ready tail of the park
+// comment: the rung the tally computed for the next attempt, so the
+// human resumes with the walk already advanced.
+func unproductiveAutopsyNextLine(rec *unproductiveRecord) string {
+	if rec == nil || rec.NextMaterial == "" {
+		return ""
+	}
+	return fmt.Sprintf("The next attempt is pinned to the one material change not yet tried: `%s` — never repeat a change above marked as tried; a human override is yours to make.", rec.NextMaterial)
+}

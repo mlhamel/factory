@@ -43,6 +43,13 @@ type unproductivePass struct {
 	Branch   string   `json:"branch,omitempty"`
 	Artifact string   `json:"artifact,omitempty"`
 	Files    []string `json:"files,omitempty"`
+	// #1033 autopsy: the class the drain classified the pass into,
+	// the evidence phrase behind it, and the material change the
+	// pass declared it would try (empty on a first pass and on
+	// observed passes — those tried nothing).
+	Class    string `json:"class,omitempty"`
+	Evidence string `json:"evidence,omitempty"`
+	Material string `json:"material,omitempty"`
 }
 
 // unproductiveRecord is one issue's tally inside the state file.
@@ -54,6 +61,11 @@ type unproductiveRecord struct {
 	Count  int                `json:"count"`
 	Parked bool               `json:"parked,omitempty"`
 	Passes []unproductivePass `json:"passes,omitempty"`
+	// NextMaterial is the rung the next attempt is pinned to: the
+	// one material change no recorded pass has tried yet (#1033).
+	// Empty until the first advance computes it; observed passes
+	// never move it.
+	NextMaterial string `json:"next_material,omitempty"`
 }
 
 // unproductiveState is the state-file shape: issue number → record.
@@ -137,7 +149,9 @@ func writeUnproductive(e *Env, st unproductiveState) error {
 // true only when the state file was actually written: disabled (zero
 // Env) and unwritable both return ok=false, and the caller fails
 // closed to the plain block path — an untrackable pass must not
-// requeue forever.
+// requeue forever. Since #1033 the pass also pins the material walk:
+// it carries the rung the previous advance pinned, and the pinned
+// rung moves on to the next untried one for the pass's class.
 func unproductiveAdvance(e *Env, n string, pass unproductivePass) (count int, ok bool) {
 	if !unproductiveEnabled(e) {
 		return 0, false
@@ -148,8 +162,15 @@ func unproductiveAdvance(e *Env, n string, pass unproductivePass) (count int, ok
 		rec = &unproductiveRecord{}
 		st[n] = rec
 	}
+	// #1033: the pass declares the material the previous advance
+	// pinned (empty on a first pass), and the pin moves to the next
+	// untried rung of the pass's class — an identical retry is never
+	// pinned, a class change restarts the walk, an exhausted ladder
+	// repeats its human-override rung.
+	pass.Material = rec.NextMaterial
 	rec.Count++
 	rec.Passes = append(rec.Passes, pass)
+	rec.NextMaterial = autopsyPickMaterial(pass.Class, pass.Material)
 	if len(rec.Passes) > unproductivePassesKept {
 		rec.Passes = rec.Passes[len(rec.Passes)-unproductivePassesKept:]
 	}
@@ -157,6 +178,32 @@ func unproductiveAdvance(e *Env, n string, pass unproductivePass) (count int, ok
 		return 0, false
 	}
 	return rec.Count, true
+}
+
+// unproductiveObserve records a pass's autopsy without advancing the
+// tally (#1021 boundary, #1033): the no-requeue paths — a session
+// that errored before finishing, a session that finished without an
+// open PR — append their pass so its classification and evidence
+// reach the next prompt and the park diagnosis, but Count and
+// NextMaterial stand exactly as the last advance left them, so an
+// observed pass neither shortcuts the park nor skips a ladder rung
+// the agent never worked under. Best effort all the way: a disabled
+// tally or a failed write changes nothing the caller does.
+func unproductiveObserve(e *Env, n string, pass unproductivePass) {
+	if !unproductiveEnabled(e) {
+		return
+	}
+	st := readUnproductive(e)
+	rec := st[n]
+	if rec == nil {
+		rec = &unproductiveRecord{}
+		st[n] = rec
+	}
+	rec.Passes = append(rec.Passes, pass)
+	if len(rec.Passes) > unproductivePassesKept {
+		rec.Passes = rec.Passes[len(rec.Passes)-unproductivePassesKept:]
+	}
+	_ = writeUnproductive(e, st)
 }
 
 // unproductiveDrop clears the issue's tally — a productive pass (an
@@ -294,6 +341,22 @@ func unproductiveDiagnosis(e *Env, n string, rec *unproductiveRecord, body strin
 			}
 		}
 		b.WriteString(line + "\n")
+		// #1033: the classification under the pass line — the class,
+		// the evidence phrase, the material the pass tried. Older
+		// tallies without autopsy fields keep the exact #919 shape.
+		if sub := unproductiveAutopsySubline(p); sub != "" {
+			b.WriteString(sub + "\n")
+		}
+	}
+	// #1033: the autopsy tail — what the last pass walked, and the
+	// one material change pinned for the next attempt, so the human
+	// re-arms with the ladder already advanced. Both lines vanish
+	// when the record carries no autopsy yet.
+	if len(rec.Passes) > 0 && rec.Passes[len(rec.Passes)-1].Material != "" {
+		fmt.Fprintf(b, "\nThe last pass declared it would try `%s`.\n", rec.Passes[len(rec.Passes)-1].Material)
+	}
+	if next := unproductiveAutopsyNextLine(rec); next != "" {
+		fmt.Fprintf(b, "%s\n", next)
 	}
 	parts := unproductiveSplitProposal(body)
 	if len(parts) == 0 {

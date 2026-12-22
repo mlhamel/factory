@@ -339,7 +339,10 @@ func TestUnproductiveE2EFirstPassDiagnosesLogError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(ghLog, blockCommentPrefix+"exit 1: provider.no-route: Model unavailable: no route to model — see "+rec.Passes[0].LogFile) {
+	// #1033: the block reason carries the autopsy clause — class and
+	// evidence exactly as the observe path recorded them.
+	if !strings.Contains(ghLog, blockCommentPrefix+"exit 1: provider.no-route: Model unavailable: no route to model"+
+		autopsyReasonClause(rec.Passes[0].Class, rec.Passes[0].Evidence)+" — see "+rec.Passes[0].LogFile) {
 		t.Fatalf("want the diagnosed block comment naming the log, gh log:\n%s", ghLog)
 	}
 	if n := strings.Count(ghLog, blockCommentPrefix); n != 1 {
