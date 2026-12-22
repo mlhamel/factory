@@ -12,10 +12,11 @@
 // is open or closed, which state labels are present, and blocked-by
 // evidence the caller computed (e.g. an issue cited as "blocked by #N"
 // in the body whose blocker issue is open). Output is the target label
-// set as keeps, adds and removes over the six labels. Labels outside the
-// six are not part of the machine: Resolve ignores them in the input —
-// non-state labels are the caller's property and are never kept, added
-// or removed — and no Target field ever names one.
+// set as keeps, adds and removes over the machine-tracked labels — the
+// six queue states and, since #1039, the tracker parent state. Labels
+// outside that set are not part of the machine: Resolve ignores them in
+// the input — non-state labels are the caller's property and are never
+// kept, added or removed — and no Target field ever names one.
 //
 // Invariants carried forward from the seeded script:
 //
@@ -43,9 +44,11 @@
 //     needs-triage. Parked-review backing — an open PR carrying a
 //     closing reference — keeps the done mark standing while the
 //     review runs. With an open sub-issue the
-//     completed parent is un-completed and demotes to needs-human
-//     (#922); with its sub-issues all closed the completion mint in the
-//     ladder re-affirms agent-done as the sole state label.
+//     completed parent is un-completed and returns to tracking (#1039):
+//     tracker rides alone and the done mark goes with the other queue
+//     state labels. With its sub-issues all closed the completion mint in the
+//     ladder re-affirms agent-done as the sole state label and the
+//     tracker marker drops.
 //   - Removals stay blind like the script's DELETE loop: the machine
 //     never treats an absent label as an error. Target.Remove lists
 //     exactly the state labels the observed set carries that must not
@@ -57,45 +60,58 @@
 // decides — a total order, so every multi-active combination resolves
 // deterministically):
 //
-//  1. agent-working present: a live claim. Survivor: agent-working, plus
+//  1. Tracked parent (#1039): the object is open, has at least one
+//     direct sub-issue and one of them is open. Survivor among the six:
+//     none — tracker rides alone, kept or added by the tracker arm, and
+//     every queue state label present is a conflict to remove, whatever
+//     combination it arrives in. This lane outranks all others: a
+//     tracked parent is not queue work, so a live claim does not
+//     survive it and neither does a stale done mark — a completed
+//     parent with a reopened child returns to tracking instead of the
+//     #922 demotion. A caller that never harvests sub-issue links
+//     reports zero evidence and never reaches this lane.
+//  2. agent-working present: a live claim. Survivor: agent-working, plus
 //     needs-human when present beside it. A running session outranks all
 //     bookkeeping: needs-triage beside it is stale (the session's own
 //     handoff sets the next state), agent-ready and agent-blocked were
 //     superseded by the claim, agent-done beside the claim is residue.
-//  2. Parent completion evidence (#922): the object has at least one
+//  3. Parent completion evidence (#922): the object has at least one
 //     direct sub-issue and none of them is open. Survivor: agent-done,
 //     minted as the sole state label when the observed set is not empty
 //     — an object without labels keeps the empty lane's no-op. A
 //     completed parent outranks the bookkeeping it may still carry:
 //     needs-triage, agent-ready, agent-blocked, stale needs-human and
-//     done residue all fold into the one survivor. Rule 1 still outranks
-//     it: a live claim never ends because its children did. A caller
-//     that cannot harvest sub-issue links reports no evidence and this
-//     rule never fires.
-//  3. needs-triage present, with neither agent-ready nor needs-human
+//     done residue all fold into the one survivor. Rule 2 still outranks
+//     it: a live claim never ends because its children did. Rule 1
+//     overturns it when children open again — the object un-completes
+//     back to tracking (#1039) — and a tracker marker on the completed
+//     parent drops here, the mint re-affirming agent-done while the
+//     tracker arm removes the served marker. A caller that cannot
+//     harvest sub-issue links reports no evidence and this rule never
+//     fires.
+//  4. needs-triage present, with neither agent-ready nor needs-human
 //     beside it (#989): undecided. Survivor: needs-triage, added when
 //     absent. A triage flag is a human-facing reset that outranks the
 //     machine-internal agent-blocked hold. The two queue flags outrank
 //     the reset instead: an agent-ready beside it is the human's
 //     explicit release to the queue and resolves to agent-ready alone
-//     (rule 7), and a needs-human beside it stands — an escalation must
+//     (rule 8), and a needs-human beside it stands — an escalation must
 //     not be silently undone merely because needs-triage is also
-//     present (rule 6). An evidence-justified hold is not lost by the
+//     present (rule 7). An evidence-justified hold is not lost by the
 //     reset: once the human triages, the caller's blocked-by evidence
 //     re-derives the hold.
-//  4. agent-done present: done residue on an open object, read through
-//     the sub-issue lens of #922. With an open direct sub-issue the
-//     completed parent is no longer complete — survivor: needs-human,
-//     because a human must decide the reopened work's next move.
-//     Without one, parked-review evidence (#929) keeps the done mark
-//     standing: an open PR closing the object means the review is in
-//     flight and its merge does the closing for real. Without backing
-//     it stays reopen residue — the close row stamped the
+//  5. agent-done present: done residue on an open object, read through
+//     the sub-issue lens of #922. An open direct sub-issue never
+//     reaches this lane — rule 1 has already returned the object to
+//     tracking (#1039). Parked-review evidence (#929) keeps the done
+//     mark standing: an open PR closing the object means the review is
+//     in flight and its merge does the closing for real. Without
+//     backing it stays reopen residue — the close row stamped the
 //     provenance and the reopen row answered with needs-triage — so
 //     survivor: needs-triage, added when absent (#764). A fully closed
-//     sub-issue set never reaches this rule: rule 2 already minted the
+//     sub-issue set never reaches this rule: rule 3 already minted the
 //     done mark back.
-//  5. agent-blocked present: a hold, resolved by blocked-by evidence.
+//  6. agent-blocked present: a hold, resolved by blocked-by evidence.
 //     With an open cited blocker the hold is justified — survivor:
 //     agent-blocked, and agent-ready beside it is removed (the #902
 //     rule: an open cited blocker keeps agent-blocked and removes
@@ -103,19 +119,21 @@
 //     stale — survivor: agent-ready, added when absent, so the released
 //     item re-enters the queue. A needs-human flag beside the hold is
 //     stale escalation bookkeeping and goes with the rest.
-//  6. needs-human present: escalation stands — survivor: needs-human
+//  7. needs-human present: escalation stands — survivor: needs-human
 //     alone. Beside agent-ready it outranks the queue flag, and beside
 //     needs-triage it outranks the reset for the same reason (#989):
 //     an escalated item parks for a human, and requeueing or resetting
 //     it would silently undo the escalation.
-//  7. agent-ready present: queued — survivor: agent-ready alone,
+//  8. agent-ready present: queued — survivor: agent-ready alone,
 //     including beside a needs-triage reset (#989): the human's
 //     explicit release outranks the stale undecided flag.
-//  8. No state label present: no-op — an all-empty target.
+//  9. No state label present: no-op — an all-empty target.
 //
 // A closed object skips the ladder: the survivor is agent-done when
 // present, otherwise nothing — removals only, never a mint, and
-// needs-human goes with the actives (the closed-state rule of #764). An
+// needs-human goes with the actives (the closed-state rule of #764). A
+// tracker marker rides the removals too: closed provenance is
+// agent-done or nothing (#1039). An
 // unknown or empty state value runs the open rules, mirroring the
 // script's empty-LS_STATE fallback.
 //
@@ -135,6 +153,14 @@ const (
 	LabelAgentDone    Label = "agent-done"
 	LabelNeedsHuman   Label = "needs-human"
 )
+
+// LabelTracker is the #1039 parent state: an open issue with at least
+// one direct sub-issue and an open one among them is a tracker, not
+// queue work. It is deliberately not one of the six queue states — it
+// never enters StateLabels, so the mirror and the claim paths see none
+// of it — but it is machine-tracked: Resolve keeps, adds and removes it
+// through the same Target vocabulary as the six.
+const LabelTracker Label = "tracker"
 
 // StateLabels lists the six machine labels in canonical order.
 var StateLabels = []Label{
@@ -201,13 +227,13 @@ func NewSet(labels ...Label) Set {
 }
 
 // SetOf builds a set from raw label names as observed on an object,
-// keeping only the six state labels: non-state labels are the caller's
-// property and are filtered out here, so the result is a valid Resolve
-// input.
+// keeping only the machine-tracked labels — the six queue states plus
+// #1039's tracker — so the result is a valid Resolve input; every other
+// label is the caller's property and is filtered out here.
 func SetOf(names []string) Set {
 	s := make(Set, len(names))
 	for _, n := range names {
-		if l := Label(n); IsStateLabel(l) {
+		if l := Label(n); IsStateLabel(l) || l == LabelTracker {
 			s.add(l)
 		}
 	}
@@ -239,7 +265,8 @@ func (s Set) Names() []string {
 // Add is disjoint from both, naming only labels absent from the input;
 // the applier keeps the script's 404 tolerance for labels that vanish
 // between Resolve and application. The machine never keeps, adds or
-// removes a label outside the six; only Resolve populates the fields.
+// removes a label outside the machine-tracked set — the six queue states
+// and #1039's tracker; only Resolve populates the fields.
 type Target struct {
 	Keep   Set
 	Add    Set
@@ -247,11 +274,16 @@ type Target struct {
 }
 
 // Resolve applies the machine to one object's observable state and
-// returns the target label set. present is filtered to the six state
-// labels before use and is not mutated; unknown or empty state values
+// returns the target label set. present is filtered to the
+// machine-tracked labels — the six queue states plus tracker — before
+// use and is not mutated; unknown or empty state values
 // run the open rules.
 func Resolve(state State, present Set, ev Evidence) Target {
 	live := normalize(present)
+	// #1039 parent: an open object with at least one direct sub-issue
+	// and an open one among them. Unknown state values run the open
+	// rules, so "open" here is anything but closed.
+	parent := state != StateClosed && ev.HasChildren && ev.OpenChildren > 0
 	survivor := NewSet()
 	if state == StateClosed {
 		if live.Has(LabelAgentDone) {
@@ -259,6 +291,13 @@ func Resolve(state State, present Set, ev Evidence) Target {
 		}
 	} else {
 		switch {
+		case parent:
+			// The #1039 parent lane outranks every other open rule:
+			// children are open, so the object tracks its sub-issues
+			// and none of the six queue states belongs on it. The
+			// six survivor set stays empty whatever combination is
+			// present — a live claim and a stale done mark included
+			// — and the tracker arm below carries the verdict.
 		case live.Has(LabelAgentWorking):
 			survivor.add(LabelAgentWorking)
 			if live.Has(LabelNeedsHuman) {
@@ -286,9 +325,11 @@ func Resolve(state State, present Set, ev Evidence) Target {
 			survivor.add(LabelNeedsTriage)
 		case live.Has(LabelAgentDone):
 			// agent-done on an open object. With an open sub-issue the
-			// completed parent is no longer complete (#922): a human
-			// must decide the reopen's next move, so the demotion
-			// survivor is needs-human. Without one, parked-review
+			// #1039 tracker lane has already decided — consistent
+			// parent evidence never reaches this case — so this
+			// needs-human demotion arm (#922) stands only behind
+			// inconsistent zero-value evidence (open children with
+			// HasChildren unset). Without open children, parked-review
 			// evidence (#929) keeps the done mark standing — an open
 			// pull request closing the object has its merge in flight,
 			// and the merge does the closing for the closed lane to
@@ -325,6 +366,22 @@ func Resolve(state State, present Set, ev Evidence) Target {
 			target.Remove.add(l)
 		}
 	}
+	// #1039 tracker arm: a tracked parent keeps tracker when present
+	// and adds it when the object carries labels — an unlabeled object
+	// keeps the empty lane's no-op, as in the mint lane, and a caller
+	// that skips label-free rows never sees the add. A closed object, or
+	// an open non-parent riding a stale marker (children all closed —
+	// the completion mint has already re-affirmed agent-done), drops it.
+	// The closed lane keeps only agent-done as provenance, so tracker
+	// never survives closed.
+	switch {
+	case parent && live.Has(LabelTracker):
+		target.Keep.add(LabelTracker)
+	case parent && len(live) > 0:
+		target.Add.add(LabelTracker)
+	case live.Has(LabelTracker):
+		target.Remove.add(LabelTracker)
+	}
 	return target
 }
 
@@ -352,7 +409,7 @@ func Apply(all Set, t Target) Set {
 func normalize(present Set) Set {
 	live := NewSet()
 	for l := range present {
-		if IsStateLabel(l) {
+		if IsStateLabel(l) || l == LabelTracker {
 			live.add(l)
 		}
 	}

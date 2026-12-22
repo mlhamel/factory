@@ -164,11 +164,11 @@ func TestSeededTransitions(t *testing.T) {
 			want:    Target{Keep: NewSet(LabelAgentDone)},
 		},
 		{
-			name:    "an open sub-issue outranks the parked backing: hands to needs-human",
+			name:    "an open sub-issue outranks the parked backing: back to tracking (#1039)",
 			state:   StateOpen,
 			present: NewSet(LabelAgentDone),
 			ev:      Evidence{ParkedReview: true, HasChildren: true, OpenChildren: 1},
-			want:    Target{Add: NewSet(LabelNeedsHuman), Remove: NewSet(LabelAgentDone)},
+			want:    Target{Add: NewSet(LabelTracker), Remove: NewSet(LabelAgentDone)},
 		},
 		{
 			name:    "triage reset outranks the parked backing: a human call wins",
@@ -247,25 +247,81 @@ func TestSeededTransitions(t *testing.T) {
 			want:    Target{Keep: NewSet(), Add: NewSet(), Remove: NewSet()},
 		},
 		{
-			name:    "a reopened child un-completes the parent into needs-human",
+			name:    "a reopened child un-completes the parent back to tracking (#1039)",
 			state:   StateOpen,
 			present: NewSet(LabelAgentDone),
 			ev:      Evidence{HasChildren: true, OpenChildren: 1},
-			want:    Target{Add: NewSet(LabelNeedsHuman), Remove: NewSet(LabelAgentDone)},
+			want:    Target{Add: NewSet(LabelTracker), Remove: NewSet(LabelAgentDone)},
 		},
 		{
-			name:    "the demotion keeps an existing needs-human flag",
+			name:    "a reopened parent tracks instead of a needs-human demotion (#1039)",
 			state:   StateOpen,
 			present: NewSet(LabelAgentDone, LabelNeedsHuman),
 			ev:      Evidence{HasChildren: true, OpenChildren: 1},
-			want:    Target{Keep: NewSet(LabelNeedsHuman), Remove: NewSet(LabelAgentDone)},
+			want:    Target{Add: NewSet(LabelTracker), Remove: NewSet(LabelAgentDone, LabelNeedsHuman)},
 		},
 		{
-			name:    "an undecided triage flag outranks the done residue of an open child",
+			name:    "a tracked parent keeps tracker alone: the queued flag is a conflict (#1039)",
+			state:   StateOpen,
+			present: NewSet(LabelTracker, LabelAgentReady),
+			ev:      Evidence{HasChildren: true, OpenChildren: 2},
+			want:    Target{Keep: NewSet(LabelTracker), Remove: NewSet(LabelAgentReady)},
+		},
+		{
+			name:    "a working parent still tracks: the live claim is a conflict (#1039)",
+			state:   StateOpen,
+			present: NewSet(LabelTracker, LabelAgentWorking),
+			ev:      Evidence{HasChildren: true, OpenChildren: 1},
+			want:    Target{Keep: NewSet(LabelTracker), Remove: NewSet(LabelAgentWorking)},
+		},
+		{
+			name:    "a tracked parent wears tracker beside a full queue-state pile (#1039)",
+			state:   StateOpen,
+			present: NewSet(LabelNeedsTriage, LabelAgentWorking, LabelAgentBlocked, LabelAgentDone, LabelNeedsHuman, LabelTracker),
+			ev:      Evidence{OpenBlocker: true, HasChildren: true, OpenChildren: 3},
+			want:    Target{Keep: NewSet(LabelTracker), Remove: NewSet(LabelNeedsTriage, LabelAgentWorking, LabelAgentBlocked, LabelAgentDone, LabelNeedsHuman)},
+		},
+		{
+			name:    "an unlabeled parent keeps the empty lane's no-op",
+			state:   StateOpen,
+			present: NewSet(),
+			ev:      Evidence{HasChildren: true, OpenChildren: 1},
+			want:    Target{Keep: NewSet(), Add: NewSet(), Remove: NewSet()},
+		},
+		{
+			name:    "a closed parent drops tracker onto closed provenance (#1039)",
+			state:   StateClosed,
+			present: NewSet(LabelTracker, LabelAgentDone),
+			ev:      Evidence{HasChildren: true, OpenChildren: 1},
+			want:    Target{Keep: NewSet(LabelAgentDone), Remove: NewSet(LabelTracker)},
+		},
+		{
+			name:    "a closed parent with only a tracker marker removes it (#1039)",
+			state:   StateClosed,
+			present: NewSet(LabelTracker),
+			ev:      Evidence{HasChildren: true, OpenChildren: 1},
+			want:    Target{Remove: NewSet(LabelTracker)},
+		},
+		{
+			name:    "a completed parent swaps its tracker marker for the done mint (#922, #1039)",
+			state:   StateOpen,
+			present: NewSet(LabelTracker),
+			ev:      Evidence{HasChildren: true, OpenChildren: 0},
+			want:    Target{Add: NewSet(LabelAgentDone), Remove: NewSet(LabelTracker)},
+		},
+		{
+			name:    "an unknown state value runs the open rules: a merged parent still tracks (#1039)",
+			state:   State("merged"),
+			present: NewSet(LabelAgentReady, LabelTracker),
+			ev:      Evidence{HasChildren: true, OpenChildren: 1},
+			want:    Target{Keep: NewSet(LabelTracker), Remove: NewSet(LabelAgentReady)},
+		},
+		{
+			name:    "an undecided triage flag on a tracked parent is a conflict to remove (#1039)",
 			state:   StateOpen,
 			present: NewSet(LabelNeedsTriage, LabelAgentDone),
 			ev:      Evidence{HasChildren: true, OpenChildren: 1},
-			want:    Target{Keep: NewSet(LabelNeedsTriage), Remove: NewSet(LabelAgentDone)},
+			want:    Target{Add: NewSet(LabelTracker), Remove: NewSet(LabelNeedsTriage, LabelAgentDone)},
 		},
 		{
 			name:    "closed keeps skipping the parent lanes",
@@ -492,12 +548,17 @@ func checkTargetInvariants(t *testing.T, state State, present Set, ev Evidence, 
 	}
 	// The machine mints needs-triage and agent-ready on the seeded open
 	// lanes; #922 adds agent-done (a completed parent whose sub-issues
-	// all closed) and needs-human (a completed parent an open child
-	// un-completed) under parent evidence, nothing else.
+	// all closed); #1039 adds tracker (a tracked parent). The needs-human
+	// mint of a reopened completed parent stands only behind the tracker
+	// lane — consistent parent evidence never reaches it.
 	for l := range got.Add {
 		switch l {
 		case LabelNeedsTriage, LabelAgentReady:
 			// The seeded open-lane mints stand unchanged.
+		case LabelTracker:
+			if state == StateClosed || !ev.HasChildren || ev.OpenChildren == 0 || len(present) == 0 {
+				t.Errorf("%s: machine must not mint %s outside a tracked parent, got add=%v", ctx, l, got.Add.Names())
+			}
 		case LabelAgentDone:
 			if state == StateClosed || !ev.HasChildren || ev.OpenChildren != 0 {
 				t.Errorf("%s: machine must not mint %s without a fully closed sub-issue set, got add=%v", ctx, l, got.Add.Names())
@@ -508,6 +569,26 @@ func checkTargetInvariants(t *testing.T, state State, present Set, ev Evidence, 
 			}
 		default:
 			t.Errorf("%s: machine must not mint %s, got add=%v", ctx, l, got.Add.Names())
+		}
+	}
+	// #1039 tracker parity: a tracked parent keeps or adds tracker —
+	// exactly one, Keep implying observed and Add implying absent — and
+	// nothing else carries tracker forward; a present tracker outside a
+	// tracked parent (closed object, completed parent, childless object)
+	// is a removal and only that.
+	isParent := state != StateClosed && ev.HasChildren && ev.OpenChildren > 0 && len(present) > 0
+	switch {
+	case isParent && present.Has(LabelTracker):
+		if got.Add.Has(LabelTracker) || got.Remove.Has(LabelTracker) {
+			t.Errorf("%s: tracked parent must keep tracker, got %s", ctx, targetNames(got))
+		}
+	case isParent:
+		if got.Keep.Has(LabelTracker) || got.Remove.Has(LabelTracker) {
+			t.Errorf("%s: tracked parent must add tracker, got %s", ctx, targetNames(got))
+		}
+	case present.Has(LabelTracker):
+		if got.Keep.Has(LabelTracker) || got.Add.Has(LabelTracker) {
+			t.Errorf("%s: tracker outside a tracked parent must be removed, got %s", ctx, targetNames(got))
 		}
 	}
 }

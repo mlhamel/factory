@@ -88,12 +88,12 @@ func TestReconcileValidObjectsWriteNothing(t *testing.T) {
 		name       string
 		rows       []reconObject
 		alive      string // the state labels that must survive
-		parentRead bool   // #922: the open non-working issue's lone sub-issue read
+		parentRead bool   // #922: the open issue's lone sub-issue read — every open issue, working rows included (#1039)
 	}{
 		{"open on agent-ready", []reconObject{reconRow(42, "OPEN", "", "agent-ready")}, "agent-ready", true},
 		{"open needs-triage stays", []reconObject{reconRow(42, "OPEN", "", "needs-triage")}, "needs-triage", true},
-		{"open lone working is the working state", []reconObject{reconRow(42, "OPEN", "", "agent-working")}, "agent-working", false},
-		{"open working keeps needs-human", []reconObject{reconRow(42, "OPEN", "", "agent-working", "needs-human")}, "needs-human", false},
+		{"open lone working is the working state", []reconObject{reconRow(42, "OPEN", "", "agent-working")}, "agent-working", true},
+		{"open working keeps needs-human", []reconObject{reconRow(42, "OPEN", "", "agent-working", "needs-human")}, "needs-human", true},
 		{"closed keeps agent-done", []reconObject{reconRow(42, "CLOSED", "", "agent-done")}, "agent-done", false},
 		{"merged pr keeps agent-done", []reconObject{reconRow(42, "MERGED", "", "agent-done")}, "agent-done", false},
 	} {
@@ -577,19 +577,32 @@ func TestReconcileLastSubIssueClosedMintsAgentDone(t *testing.T) {
 	}
 }
 
-func TestReconcileOpenSubIssueHoldsTheParent(t *testing.T) {
+func TestReconcileOpenChildMakesTheParentATracker(t *testing.T) {
 	e, data := relabelEnv(t)
-	// #407 closed but sibling #408 still open: the parent is not
-	// complete — no mint, no comment, no drift of any kind.
+	// #407 closed but sibling #408 still open — the parent is not
+	// complete, and the open child makes the parent a tracker (#1039):
+	// needs-triage is a conflict beside tracker, so it leaves, and no
+	// mint, no comment, no drift beyond that single verdict. #1039:
+	// the former hold-the-label reading is gone — tracker is the sole
+	// state of an open parent with open children.
 	reconSeed(t, "GH_STUB_RECON_ISSUES", reconRow(402, "OPEN", "", "needs-triage"))
 	seedLabels(t, data, "402", "needs-triage")
 	reconSeedSubs(t, data, "402", reconSub(407, "closed"), reconSub(408, "open"))
 
-	if out := reconcileLabelState(e, "mlhamel/factory"); out != "" {
-		t.Fatalf("an open sibling holds the mint, got:\n%s", out)
+	out := reconcileLabelState(e, "mlhamel/factory")
+	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#402: needs-triage -> tracker (open)") {
+		t.Fatalf("an open child makes the parent a tracker, got:\n%s", out)
+	}
+	if !containsWholeLine(out, "queue: label reconcile: tracker: needs-triage removed on mlhamel/factory#402") {
+		t.Fatalf("want the correction record:\n%s", out)
 	}
 	gh, _ := reconGh(t)
-	assertListingsOnly(t, gh, 402)
+	if !containsWholeLine(gh, "gh issue edit 402 --repo mlhamel/factory --remove-label needs-triage --add-label tracker") {
+		t.Fatalf("gh log missing the tracking verdict:\n%s", gh)
+	}
+	if strings.Contains(gh, "issues/402/comments") || strings.Contains(gh, "issue comment") {
+		t.Fatalf("the tracking verdict tells no story of its own:\n%s", gh)
+	}
 }
 
 func TestReconcileParentWithoutSubIssuesNeverMints(t *testing.T) {
@@ -607,14 +620,16 @@ func TestReconcileParentWithoutSubIssuesNeverMints(t *testing.T) {
 	assertListingsOnly(t, gh, 402)
 }
 
-func TestReconcileGrandparentWaitsForTheChildParentToClose(t *testing.T) {
+func TestReconcileGrandparentTracksWhileTheChildParentIsOpen(t *testing.T) {
 	e, data := relabelEnv(t)
 	// #210 is done-labeled from its own completed episode — but the
 	// issue is still open. The grandparent #100's only direct sub-issue
-	// is that open #210: labeled done is not closed, so the chain does
-	// not complete below it, and #210's own mint (its #407 closed) is
-	// already standing — the pass re-reads that episode ledger and
-	// stays silent, touching no labels.
+	// is that open #210: an open child makes #100 a tracker (#1039),
+	// needs-triage a conflict beside it; #210's own mint (its #407
+	// closed) is already standing and the pass re-reads that episode
+	// ledger silently. The chain's completion still waits for #210 to
+	// close in state — the mint test below — tracking holds the line
+	// meanwhile.
 	reconSeed(t, "GH_STUB_RECON_ISSUES",
 		reconRow(100, "OPEN", "", "needs-triage"),
 		reconRow(210, "OPEN", "", "agent-done"))
@@ -624,11 +639,28 @@ func TestReconcileGrandparentWaitsForTheChildParentToClose(t *testing.T) {
 	reconSeedSubs(t, data, "210", reconSub(407, "closed"))
 	reconSeedComments(t, data, "210", reconCompletedBody("407"))
 
-	if out := reconcileLabelState(e, "mlhamel/factory"); out != "" {
-		t.Fatalf("an open child parent holds the grandparent's mint, got:\n%s", out)
+	out := reconcileLabelState(e, "mlhamel/factory")
+	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#100: needs-triage -> tracker (open)") {
+		t.Fatalf("an open child parent tracks the grandparent, got:\n%s", out)
+	}
+	if !containsWholeLine(out, "queue: label reconcile: tracker: needs-triage removed on mlhamel/factory#100") {
+		t.Fatalf("want the grandparent's correction record:\n%s", out)
+	}
+	if strings.Contains(out, "#210:") {
+		t.Fatalf("the standing done parent must stay quiet:\n%s", out)
 	}
 	gh, _ := reconGh(t)
-	assertPassCalls(t, gh, []int{100, 210}, []int{210})
+	// Pricing: the two listings, both open rows' evidence reads
+	// (#1039 — the agent-done row pays its sub-issue read too), #210's
+	// completed-episode ledger re-read (#922 — quiet, early return),
+	// the grandparent's guard and relabel labels reads and its edit.
+	mirrorExact(t, gh, append(mirrorList(),
+		"gh api repos/mlhamel/factory/issues/100/sub_issues?per_page=100&page=1",
+		"gh api repos/mlhamel/factory/issues/210/sub_issues?per_page=100&page=1",
+		"gh api repos/mlhamel/factory/issues/210/comments?per_page=100&page=1 --jq .",
+		mirrorView(100), mirrorView(100),
+		"gh issue edit 100 --repo mlhamel/factory --remove-label needs-triage --add-label tracker",
+	))
 }
 
 func TestReconcileGrandparentMintsAfterChildParentCloses(t *testing.T) {
@@ -670,13 +702,179 @@ func TestReconcileGrandparentMintsAfterChildParentCloses(t *testing.T) {
 	}
 }
 
-func TestReconcileReopenedOrNewOpenSubIssueDemotesAgentDone(t *testing.T) {
+// The #1039 tracker lanes at the caller's level: the verdict rides the
+// same Target vocabulary as the six, a live claim is one of the
+// conflicts it displaces, a valid tracker costs nothing but its
+// standing evidence read, and the completion ladder still flows out of
+// a tracker.
+
+func TestReconcileWorkingParentIsTracked(t *testing.T) {
+	e, data := relabelEnv(t)
+	// #500 is mid-drain on a live claim, #507 open beside it: the
+	// parent verdict outranks the working lane (#1039) — the claim is
+	// a conflict, not a shield, so tracking takes the label set over.
+	reconSeed(t, "GH_STUB_RECON_ISSUES", reconRow(500, "OPEN", "", "agent-working"))
+	seedLabels(t, data, "500", "agent-working")
+	reconSeedSubs(t, data, "500", reconSub(507, "open"))
+
+	out := reconcileLabelState(e, "mlhamel/factory")
+	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#500: agent-working -> tracker (open)") {
+		t.Fatalf("a claimed parent is tracked, got:\n%s", out)
+	}
+	if !containsWholeLine(out, "queue: label reconcile: tracker: agent-working removed on mlhamel/factory#500") {
+		t.Fatalf("want the correction record:\n%s", out)
+	}
+	gh, _ := reconGh(t)
+	if !containsWholeLine(gh, "gh api repos/mlhamel/factory/issues/500/sub_issues?per_page=100&page=1") {
+		t.Fatalf("working rows must still reach the parent evidence:\n%s", gh)
+	}
+	if !containsWholeLine(gh, "gh issue edit 500 --repo mlhamel/factory --remove-label agent-working --add-label tracker") {
+		t.Fatalf("gh log missing the tracking verdict:\n%s", gh)
+	}
+	if strings.Contains(gh, "issues/500/comments") {
+		t.Fatalf("the tracking verdict tells no story of its own:\n%s", gh)
+	}
+}
+
+func TestReconcileTrackerStripsEveryConflict(t *testing.T) {
+	e, data := relabelEnv(t)
+	// #607 reopened under done-labeled #600 left needs-human standing
+	// from an older demotion: two conflicts at once, one verdict.
+	// The edit names both removals and the correction line names the
+	// full set — whatever combination arrived, tracker is the sole
+	// state.
+	reconSeed(t, "GH_STUB_RECON_ISSUES", reconRow(600, "OPEN", "", "agent-done", "needs-human"))
+	seedLabels(t, data, "600", "agent-done", "needs-human")
+	reconSeedSubs(t, data, "600", reconSub(607, "open"))
+
+	out := reconcileLabelState(e, "mlhamel/factory")
+	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#600: agent-done, needs-human -> tracker (open)") {
+		t.Fatalf("want the multi-conflict repair record, got:\n%s", out)
+	}
+	if !containsWholeLine(out, "queue: label reconcile: tracker: agent-done, needs-human removed on mlhamel/factory#600") {
+		t.Fatalf("want the full-set correction record:\n%s", out)
+	}
+	gh, _ := reconGh(t)
+	if !containsWholeLine(gh, "gh issue edit 600 --repo mlhamel/factory --remove-label agent-done --remove-label needs-human --add-label tracker") {
+		t.Fatalf("gh log missing the multi-removal edit:\n%s", gh)
+	}
+	if strings.Contains(gh, "issues/600/comments") {
+		t.Fatalf("the standing episode ledger is bypassed on reopen:\n%s", gh)
+	}
+}
+
+func TestReconcileValidTrackerParentCostsNoVerdictCalls(t *testing.T) {
+	e, data := relabelEnv(t)
+	// #650 already stands at sole tracker with #657 open: the verdict
+	// is a pure keep, the walk's early return fires, and the pass pays
+	// nothing beyond the standing reads — no fresh label view, no
+	// write, no comment (AC 3; the sub_issues read is the evidence
+	// every open issue pays).
+	reconSeed(t, "GH_STUB_RECON_ISSUES", reconRow(650, "OPEN", "", "tracker"))
+	seedLabels(t, data, "650", "tracker")
+	reconSeedSubs(t, data, "650", reconSub(657, "open"))
+
+	if out := reconcileLabelState(e, "mlhamel/factory"); out != "" {
+		t.Fatalf("a valid tracker parent must stay silent, got:\n%s", out)
+	}
+	gh, _ := reconGh(t)
+	assertListingsOnly(t, gh, 650)
+	if strings.Contains(gh, "issue view 650") || strings.Contains(gh, "issue edit 650") {
+		t.Fatalf("the valid tracker must not be re-read or re-written:\n%s", gh)
+	}
+}
+
+func TestReconcileClosedParentDropsTracker(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		labels  []string
+		before  string
+		after   string
+		editLbl string
+	}{
+		{"tracker beneath a standing done", []string{"tracker", "agent-done"}, "agent-done, tracker", "agent-done", "tracker"},
+		{"tracker beside provenance only", []string{"tracker", "po-review"}, "po-review, tracker", "po-review", "tracker"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, data := relabelEnv(t)
+			// The parent closed: tracking is an open-parent state, so
+			// tracker leaves (#1039) and the closed-provenance lane
+			// stands. A closed row skips the parent evidence entirely —
+			// no sub_issues read, and no correction line, which is the
+			// open-parent verdict's record.
+			reconSeed(t, "GH_STUB_RECON_ISSUES", reconRow(700, "CLOSED", "", tc.labels...))
+			seedLabels(t, data, "700", tc.labels...)
+			reconSeedSubs(t, data, "700", reconSub(800, "open"))
+
+			out := reconcileLabelState(e, "mlhamel/factory")
+			if !containsWholeLine(out, fmt.Sprintf("queue: label reconcile: mlhamel/factory#700: %s -> %s (closed)", tc.before, tc.after)) {
+				t.Fatalf("want the closed drop record %q, got:\n%s", tc.before, out)
+			}
+			if strings.Contains(out, " removed on ") {
+				t.Fatalf("the closed drop is no parent verdict, no correction line:\n%s", out)
+			}
+			gh, _ := reconGh(t)
+			if !containsWholeLine(gh, fmt.Sprintf("gh issue edit 700 --repo mlhamel/factory --remove-label %s", tc.editLbl)) {
+				t.Fatalf("gh log missing the tracker drop:\n%s", gh)
+			}
+			if strings.Contains(gh, "issues/700/sub_issues") {
+				t.Fatalf("a closed parent skips the parent lanes:\n%s", gh)
+			}
+		})
+	}
+}
+
+func TestReconcileTrackerParentCompletesWhenChildrenClose(t *testing.T) {
+	e, data := relabelEnv(t)
+	// #757 closed under tracked #750: the completion ladder flows out
+	// of a tracker too — the last child closing mints agent-done and
+	// tells the story, and the tracker label it displaces is not a
+	// parent-lane correction (no open child any more).
+	reconSeed(t, "GH_STUB_RECON_ISSUES", reconRow(750, "OPEN", "", "tracker"))
+	seedLabels(t, data, "750", "tracker")
+	reconSeedSubs(t, data, "750", reconSub(757, "closed"))
+	reconSeedComments(t, data, "750")
+
+	out := reconcileLabelState(e, "mlhamel/factory")
+	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#750: tracker -> agent-done (open)") {
+		t.Fatalf("want the tracking parent's mint record, got:\n%s", out)
+	}
+	if strings.Contains(out, " removed on ") {
+		t.Fatalf("the mint is no parent verdict, no correction line:\n%s", out)
+	}
+	gh, _ := reconGh(t)
+	if !containsWholeLine(gh, "gh issue edit 750 --repo mlhamel/factory --remove-label tracker --add-label agent-done") {
+		t.Fatalf("gh log missing the mint edit:\n%s", gh)
+	}
+	if !strings.Contains(gh, reconSentinel("757")) {
+		t.Fatalf("the comment must carry the episode sentinel:\n%s", gh)
+	}
+}
+
+func TestReconcileUnlabeledParentStaysOnTheSkipLane(t *testing.T) {
+	e, data := relabelEnv(t)
+	// #760 has open children but no labels at all: the label-free skip
+	// lane predates #1039 and it still holds — the pass pays no
+	// sub-issue read for a row it has no state to judge, and the
+	// machine-level tracker add is not claimed from here.
+	reconSeed(t, "GH_STUB_RECON_ISSUES", reconRow(760, "OPEN", ""))
+	reconSeedSubs(t, data, "760", reconSub(761, "open"))
+
+	if out := reconcileLabelState(e, "mlhamel/factory"); out != "" {
+		t.Fatalf("a label-free row is not the machine's to judge, got:\n%s", out)
+	}
+	gh, _ := reconGh(t)
+	assertListingsOnly(t, gh)
+}
+
+func TestReconcileChildReopenRestoresTracker(t *testing.T) {
 	e, data := relabelEnv(t)
 	// #407 came back open after #402's completion episode — the comment
-	// naming it already stands, but the label must leave: agent-done
-	// hands back to needs-human, and the demotion posts nothing. #409
-	// is a brand-new open submission on already-done #403: the same
-	// demotion.
+	// naming it already stands, but the label must leave: tracking is
+	// restored, agent-done is a conflict to remove, and the restore
+	// posts nothing (#1039 — the #922 needs-human demotion made way
+	// for the parent lane). #409 is a brand-new open submission on
+	// done-labeled #403: the same verdict.
 	reconSeed(t, "GH_STUB_RECON_ISSUES",
 		reconRow(402, "OPEN", "", "agent-done"),
 		reconRow(403, "OPEN", "", "agent-done"))
@@ -687,21 +885,27 @@ func TestReconcileReopenedOrNewOpenSubIssueDemotesAgentDone(t *testing.T) {
 	reconSeedComments(t, data, "402", reconCompletedBody("407"))
 
 	out := reconcileLabelState(e, "mlhamel/factory")
-	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#402: agent-done -> needs-human (open)") {
-		t.Fatalf("want the reopened demotion, got:\n%s", out)
+	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#402: agent-done -> tracker (open)") {
+		t.Fatalf("want the reopened parent's tracking restore, got:\n%s", out)
 	}
-	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#403: agent-done -> needs-human (open)") {
-		t.Fatalf("want the new-child demotion:\n%s", out)
+	if !containsWholeLine(out, "queue: label reconcile: tracker: agent-done removed on mlhamel/factory#402") {
+		t.Fatalf("want the reopened parent's correction record:\n%s", out)
+	}
+	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#403: agent-done -> tracker (open)") {
+		t.Fatalf("want the new child's tracking restore:\n%s", out)
+	}
+	if !containsWholeLine(out, "queue: label reconcile: tracker: agent-done removed on mlhamel/factory#403") {
+		t.Fatalf("want the new child's correction record:\n%s", out)
 	}
 	gh, _ := reconGh(t)
-	if !containsWholeLine(gh, "gh issue edit 402 --repo mlhamel/factory --remove-label agent-done --add-label needs-human") {
-		t.Fatalf("gh log missing the reopened parent's demotion:\n%s", gh)
+	if !containsWholeLine(gh, "gh issue edit 402 --repo mlhamel/factory --remove-label agent-done --add-label tracker") {
+		t.Fatalf("gh log missing the reopened parent's restore:\n%s", gh)
 	}
-	if !containsWholeLine(gh, "gh issue edit 403 --repo mlhamel/factory --remove-label agent-done --add-label needs-human") {
-		t.Fatalf("gh log missing the new child's demotion:\n%s", gh)
+	if !containsWholeLine(gh, "gh issue edit 403 --repo mlhamel/factory --remove-label agent-done --add-label tracker") {
+		t.Fatalf("gh log missing the new child's restore:\n%s", gh)
 	}
 	if strings.Contains(gh, "issue comment") || strings.Contains(gh, "issues/402/comments") {
-		t.Fatalf("a demotion tells no story of its own:\n%s", gh)
+		t.Fatalf("a restore tells no story of its own and bypasses the standing ledger:\n%s", gh)
 	}
 }
 
