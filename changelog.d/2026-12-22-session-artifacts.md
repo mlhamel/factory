@@ -10,11 +10,11 @@
   the log naming the issue, outcome, stamp, runner trio, log state,
   launcher error and stall class) rather than an empty attachment.
   Failure comments — drain passes and review passes alike — cite the
-  artifact first (name, artifact number and a `gh issue artifact
-  download` command when one came back) with the local log path the
-  secondary note, so a failing pass is diagnosable from the issue alone,
-  no SSH or local log archaeology. Review passes attach under the same
-  contract (`startup-error` bundles included); a review task whose PR
-  closes no issue attaches nothing. A failed upload only warns on the
-  journal — labels, retry accounting and the already-decided outcome
-  never move.
+  artifact first (name, artifact number and a
+  `gh issue artifact download` command when one came back) with the
+  local log path the secondary note, so a failing pass is diagnosable
+  from the issue alone, no SSH or local log archaeology. Review passes
+  attach under the same contract (`startup-error` bundles included); a
+  review task whose PR closes no issue attaches nothing. A failed
+  upload only warns on the journal — labels, retry accounting and the
+  already-decided outcome never move.
