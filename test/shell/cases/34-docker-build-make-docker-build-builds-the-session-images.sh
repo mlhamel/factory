@@ -11,21 +11,23 @@
 
 case_docker_build_defaults() {
   new_case
-  local pin rc builds
+  local pin sha build_date rc builds
   stub_docker
   unset OPENCODE_VERSION
   . "${ROOT}/versions.env"
   pin="${OPENCODE_VERSION}"
+  sha="$(git -C "${ROOT}" rev-parse HEAD)"
+  build_date="$(date -u +%F)"
   rc=0
   ( cd "${ROOT}" && make docker-build ) \
     > "${CASE_HOME}/out.log" 2> "${CASE_HOME}/err.log" || rc=$?
   check_rc 0 "${rc}" "make docker-build exits 0"
   check_contains "${STUB_LOG}" \
-    "docker build -f docker/base.Dockerfile -t factory-queue-base:${pin} ." \
-    "base builds with the versions.env pin as tag"
+    "docker build --build-arg GIT_SHA=${sha} --build-arg BUILD_DATE=${build_date} -f docker/base.Dockerfile -t factory-queue-base:${pin} ." \
+    "base builds with the versions.env pin as tag and the #1051 marker args"
   check_contains "${STUB_LOG}" \
-    "-f docker/projects/factory.Dockerfile -t factory-queue-factory:${pin} ." \
-    "REPO defaults to the factory layer"
+    "--build-arg GIT_SHA=${sha} --build-arg BUILD_DATE=${build_date} -f docker/projects/factory.Dockerfile -t factory-queue-factory:${pin} ." \
+    "REPO defaults to the factory layer, stamped with the #1051 marker args"
   check_contains "${STUB_LOG}" "--build-arg BASE_IMAGE_TAG=${pin}" \
     "the layer FROM follows the base tag"
   check_line_order "${STUB_LOG}" \
@@ -48,18 +50,20 @@ case_docker_build_defaults() {
 
 case_docker_build_repo_layer_select() {
   new_case
-  local pin rc
+  local pin sha build_date rc
   stub_docker
   unset OPENCODE_VERSION
   . "${ROOT}/versions.env"
   pin="${OPENCODE_VERSION}"
+  sha="$(git -C "${ROOT}" rev-parse HEAD)"
+  build_date="$(date -u +%F)"
   rc=0
   ( cd "${ROOT}" && make docker-build REPO=second-velocity ) \
     > "${CASE_HOME}/out.log" 2> "${CASE_HOME}/err.log" || rc=$?
   check_rc 0 "${rc}" "REPO=second-velocity exits 0"
   check_contains "${STUB_LOG}" \
-    "-f docker/projects/second-velocity.Dockerfile -t factory-queue-second-velocity:${pin} ." \
-    "REPO=second-velocity builds the second-velocity layer"
+    "--build-arg GIT_SHA=${sha} --build-arg BUILD_DATE=${build_date} -f docker/projects/second-velocity.Dockerfile -t factory-queue-second-velocity:${pin} ." \
+    "REPO=second-velocity builds the second-velocity layer, stamped with the #1051 marker args"
   check_not_contains "${STUB_LOG}" "factory.Dockerfile" \
     "only the requested layer builds"
   unset OPENCODE_VERSION
@@ -85,16 +89,19 @@ case_docker_build_unknown_repo_fails() {
 
 case_docker_build_env_override_wins() {
   new_case
-  local rc
+  local sha build_date rc
   stub_docker
   unset OPENCODE_VERSION
   export OPENCODE_VERSION=9.9.9
+  sha="$(git -C "${ROOT}" rev-parse HEAD)"
+  build_date="$(date -u +%F)"
   rc=0
   ( cd "${ROOT}" && make docker-build ) \
     > "${CASE_HOME}/out.log" 2> "${CASE_HOME}/err.log" || rc=$?
   check_rc 0 "${rc}" "a build with a pre-set pin override exits 0"
-  check_contains "${STUB_LOG}" "factory-queue-base:9.9.9 ." \
-    "the override drives the base tag"
+  check_contains "${STUB_LOG}" \
+    "--build-arg GIT_SHA=${sha} --build-arg BUILD_DATE=${build_date} -f docker/base.Dockerfile -t factory-queue-base:9.9.9 ." \
+    "the override drives the base tag, marker args track the checkout"
   check_contains "${STUB_LOG}" "--build-arg BASE_IMAGE_TAG=9.9.9" \
     "the override feeds the layer FROM"
   unset OPENCODE_VERSION

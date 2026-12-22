@@ -65,6 +65,15 @@ jobs:
             exit 1
           }
           echo "IMAGE_TAG=$tag" >> "$GITHUB_ENV"
+          # the queue-image build marker (#1051): the Dockerfiles stamp
+          # /etc/queue-image-build-<pin> from these build-args
+          git_sha="$(git rev-parse HEAD)"
+          [ -n "$git_sha" ] || {
+            echo "no git sha at the checkout — the queue-image build marker has no GIT_SHA to stamp" >&2
+            exit 1
+          }
+          echo "GIT_SHA=$git_sha" >> "$GITHUB_ENV"
+          echo "BUILD_DATE=$(date -u +%F)" >> "$GITHUB_ENV"
 
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
@@ -93,6 +102,11 @@ jobs:
           push: ${{ github.event_name != 'pull_request' }}
           tags: ghcr.io/mlhamel/factory-base:${{ env.IMAGE_TAG }}
           labels: org.opencontainers.image.source=${{ github.repository_url }}
+          # the queue-image build marker (#1051): base.Dockerfile's marker
+          # layer fails the build when these come up empty
+          build-args: |
+            GIT_SHA=${{ env.GIT_SHA }}
+            BUILD_DATE=${{ env.BUILD_DATE }}
           # arm64-under-QEMU is the slow leg; GHA cache keeps republishes short.
           cache-from: type=gha
           cache-to: type=gha,mode=max
@@ -109,6 +123,14 @@ jobs:
           # publish whose smoke output matched the pin
           grep -q "$IMAGE_TAG" <<<"$out" || {
             echo "published image does not run the versions.env pin $IMAGE_TAG" >&2
+            exit 1
+          }
+          # the queue-image build marker (#1051): the file pins the published
+          # tag to this checkout's sha + the UTC build date
+          marker="$(docker run --rm --platform linux/amd64 "ghcr.io/mlhamel/factory-base:${IMAGE_TAG}" cat "/etc/queue-image-build-${IMAGE_TAG}")"
+          printf '%s\n' "${marker}"
+          grep -q "pin=${IMAGE_TAG} sha=" <<<"${marker}" || {
+            echo "published image carries no queue-image build marker for pin ${IMAGE_TAG}" >&2
             exit 1
           }
           printf 'Published ghcr.io/mlhamel/factory-base:%s (%s)\n' "${IMAGE_TAG}" "$out" >> "$GITHUB_STEP_SUMMARY"
@@ -135,6 +157,15 @@ jobs:
             exit 1
           }
           echo "IMAGE_TAG=$tag" >> "$GITHUB_ENV"
+          # the queue-image build marker (#1051): the Dockerfiles stamp
+          # /etc/queue-image-build-<pin> from these build-args
+          git_sha="$(git rev-parse HEAD)"
+          [ -n "$git_sha" ] || {
+            echo "no git sha at the checkout — the queue-image build marker has no GIT_SHA to stamp" >&2
+            exit 1
+          }
+          echo "GIT_SHA=$git_sha" >> "$GITHUB_ENV"
+          echo "BUILD_DATE=$(date -u +%F)" >> "$GITHUB_ENV"
 
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
@@ -182,6 +213,10 @@ jobs:
           # fills, so a FROM there falls back to a Docker Hub pull that
           # 401s (insufficient_scope: authorization failed).
           tags: localhost:5000/factory-queue-base:${{ env.IMAGE_TAG }}
+          # build marker inputs (#1051) — same guard as the publish build above
+          build-args: |
+            GIT_SHA=${{ env.GIT_SHA }}
+            BUILD_DATE=${{ env.BUILD_DATE }}
           push: true
           # the gha cache makes this a near-instant replay of the publish
           # job's build just above
@@ -200,6 +235,8 @@ jobs:
           build-args: |
             BASE_IMAGE=${{ github.event_name == 'pull_request' && 'localhost:5000/factory-queue-base' || 'ghcr.io/mlhamel/factory-base' }}
             BASE_IMAGE_TAG=${{ env.IMAGE_TAG }}
+            GIT_SHA=${{ env.GIT_SHA }}
+            BUILD_DATE=${{ env.BUILD_DATE }}
           platforms: ${{ github.event_name == 'pull_request' && 'linux/amd64' || 'linux/amd64,linux/arm64' }}
           push: ${{ github.event_name != 'pull_request' }}
           tags: ghcr.io/mlhamel/factory-session:${{ env.IMAGE_TAG }}
@@ -226,6 +263,14 @@ jobs:
           }
           grep -q "^go version go" <<<"$gout" || {
             echo "published image carries no Go toolchain (go version)" >&2
+            exit 1
+          }
+          # the queue-image build marker (#1051): the session stamp mirrors
+          # the base's — the pin the layer inherited via BASE_IMAGE_TAG
+          marker="$(docker run --rm --platform linux/amd64 "ghcr.io/mlhamel/factory-session:${IMAGE_TAG}" cat "/etc/queue-image-build-${IMAGE_TAG}")"
+          printf '%s\n' "${marker}"
+          grep -q "pin=${IMAGE_TAG} sha=" <<<"${marker}" || {
+            echo "published image carries no queue-image build marker for pin ${IMAGE_TAG}" >&2
             exit 1
           }
           printf 'Published ghcr.io/mlhamel/factory-session:%s\n' "${IMAGE_TAG}" >> "$GITHUB_STEP_SUMMARY"

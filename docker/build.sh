@@ -61,6 +61,17 @@ if [ -z "${tag}" ]; then
   exit 1
 fi
 
+# The queue-image build marker (#1051): both Dockerfiles stamp
+# /etc/queue-image-build-<pin> in their final layer with this checkout's
+# sha and the UTC build date, passed as build-args below. The Dockerfiles
+# declare the args without defaults and fail the build on an empty value,
+# so a caller that skips them never stamps "unknown".
+git_sha="$(git -C "${repo_root}" rev-parse HEAD 2>/dev/null)" || {
+  echo "docker-build: not a git checkout — the queue-image build marker has no GIT_SHA to stamp" >&2
+  exit 1
+}
+build_date="$(date -u +%F)"
+
 repo="${REPO:-factory}"
 
 # Available layers come from the filesystem, so a new
@@ -91,8 +102,10 @@ base_image="factory-queue-base:${tag}"
 image="factory-queue-${repo}:${tag}"
 
 cd "${repo_root}"
-docker build -f docker/base.Dockerfile -t "${base_image}" .
+docker build --build-arg "GIT_SHA=${git_sha}" --build-arg "BUILD_DATE=${build_date}" \
+  -f docker/base.Dockerfile -t "${base_image}" .
 docker build --build-arg "BASE_IMAGE_TAG=${tag}" \
+  --build-arg "GIT_SHA=${git_sha}" --build-arg "BUILD_DATE=${build_date}" \
   -f "docker/projects/${repo}.Dockerfile" -t "${image}" .
 
 # Stamp both tags after both builds succeeded — the stamp means "these
