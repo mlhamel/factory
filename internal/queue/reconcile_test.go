@@ -3,6 +3,7 @@ package queue
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 )
@@ -88,18 +89,23 @@ func TestReconcileValidObjectsWriteNothing(t *testing.T) {
 		name       string
 		rows       []reconObject
 		alive      string // the state labels that must survive
-		parentRead bool   // #922: the open issue's lone sub-issue read — every open issue, working rows included (#1039)
+		parentRead bool   // the lone sub_issues GET: #922 for open rows, #1040's reopen gate for a closed agent-done issue
+		prs        bool   // a pull request rides the pr listing — never an issue, never the parent lanes
 	}{
-		{"open on agent-ready", []reconObject{reconRow(42, "OPEN", "", "agent-ready")}, "agent-ready", true},
-		{"open needs-triage stays", []reconObject{reconRow(42, "OPEN", "", "needs-triage")}, "needs-triage", true},
-		{"open lone working is the working state", []reconObject{reconRow(42, "OPEN", "", "agent-working")}, "agent-working", true},
-		{"open working keeps needs-human", []reconObject{reconRow(42, "OPEN", "", "agent-working", "needs-human")}, "needs-human", true},
-		{"closed keeps agent-done", []reconObject{reconRow(42, "CLOSED", "", "agent-done")}, "agent-done", false},
-		{"merged pr keeps agent-done", []reconObject{reconRow(42, "MERGED", "", "agent-done")}, "agent-done", false},
+		{"open on agent-ready", []reconObject{reconRow(42, "OPEN", "", "agent-ready")}, "agent-ready", true, false},
+		{"open needs-triage stays", []reconObject{reconRow(42, "OPEN", "", "needs-triage")}, "needs-triage", true, false},
+		{"open lone working is the working state", []reconObject{reconRow(42, "OPEN", "", "agent-working")}, "agent-working", true, false},
+		{"open working keeps needs-human", []reconObject{reconRow(42, "OPEN", "", "agent-working", "needs-human")}, "needs-human", true, false},
+		{"closed keeps agent-done", []reconObject{reconRow(42, "CLOSED", "", "agent-done")}, "agent-done", true, false},
+		{"merged pr keeps agent-done", []reconObject{reconRow(42, "MERGED", "", "agent-done")}, "agent-done", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e, data := relabelEnv(t)
-			reconSeed(t, "GH_STUB_RECON_ISSUES", tc.rows...)
+			if tc.prs {
+				reconSeed(t, "GH_STUB_RECON_PRS", tc.rows...)
+			} else {
+				reconSeed(t, "GH_STUB_RECON_ISSUES", tc.rows...)
+			}
 			seedLabels(t, data, "42", tc.alive)
 
 			if out := reconcileLabelState(e, "mlhamel/factory"); out != "" {
@@ -509,6 +515,14 @@ func reconSeedSubs(t *testing.T, data, n string, subs ...string) {
 	writeStubData(t, data, "subissues-"+n, "["+strings.Join(subs, ",")+"]")
 }
 
+// reconSeedView writes the parent's body as the `gh issue view --json
+// body` read sees it: the raw JSON object the #1040 acceptance gate
+// unmarshals.
+func reconSeedView(t *testing.T, data, n, body string) {
+	t.Helper()
+	writeStubData(t, data, "view-"+n, fmt.Sprintf(`{"body":%q}`, body))
+}
+
 // reconSeedComments writes the issue-comment listing the completed-
 // comment check reads: raw {"body":…} objects.
 func reconSeedComments(t *testing.T, data, n string, bodies ...string) {
@@ -548,6 +562,10 @@ func TestReconcileLastSubIssueClosedMintsAgentDone(t *testing.T) {
 	seedLabels(t, data, "402", "needs-triage")
 	reconSeedSubs(t, data, "402", reconSub(407, "closed"))
 	reconSeedComments(t, data, "402")
+	// #1040: the acceptance gate rides the mint — a boxless body
+	// carries no criteria and nothing to park on, so the completion
+	// comment closes the parent behind it.
+	reconSeedView(t, data, "402", "Done when every child is closed.")
 
 	out := reconcileLabelState(e, "mlhamel/factory")
 	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#402: needs-triage -> agent-done (open)") {
@@ -556,12 +574,18 @@ func TestReconcileLastSubIssueClosedMintsAgentDone(t *testing.T) {
 	if !containsFragment(out, "completion comment naming the finished sub-issues posted") {
 		t.Fatalf("want the comment record:\n%s", out)
 	}
+	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#402: parent closed as completed — every sub-issue and every acceptance criterion confirmed done") {
+		t.Fatalf("want the close record:\n%s", out)
+	}
 	if !strings.Contains(out, "scanned 1, repaired 1") {
 		t.Fatalf("want the pass summary:\n%s", out)
 	}
 	gh, _ := reconGh(t)
 	if !containsWholeLine(gh, "gh api repos/mlhamel/factory/issues/402/sub_issues?per_page=100&page=1") {
 		t.Fatalf("the parent's sub-issues must be read through the real listing:\n%s", gh)
+	}
+	if !containsWholeLine(gh, "gh issue view 402 --repo mlhamel/factory --json body") {
+		t.Fatalf("gh log missing the body read:\n%s", gh)
 	}
 	if !containsWholeLine(gh, "gh issue edit 402 --repo mlhamel/factory --remove-label needs-triage --add-label agent-done") {
 		t.Fatalf("gh log missing the mint edit:\n%s", gh)
@@ -574,6 +598,9 @@ func TestReconcileLastSubIssueClosedMintsAgentDone(t *testing.T) {
 	}
 	if !strings.Contains(gh, reconSentinel("407")) {
 		t.Fatalf("the comment must carry the episode sentinel:\n%s", gh)
+	}
+	if !containsWholeLine(gh, "gh issue close 402 --repo mlhamel/factory --reason completed") {
+		t.Fatalf("gh log missing the completed close:\n%s", gh)
 	}
 }
 
@@ -638,6 +665,11 @@ func TestReconcileGrandparentTracksWhileTheChildParentIsOpen(t *testing.T) {
 	reconSeedSubs(t, data, "100", reconSub(210, "open"))
 	reconSeedSubs(t, data, "210", reconSub(407, "closed"))
 	reconSeedComments(t, data, "210", reconCompletedBody("407"))
+	// #1040: #210's own episode settles — the standing agent-done
+	// parent is still open with every child closed, so the pass
+	// closes it bottom-up, and #100's tracker verdict (from the
+	// listing) stands in the same pass.
+	reconSeedView(t, data, "210", "")
 
 	out := reconcileLabelState(e, "mlhamel/factory")
 	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#100: needs-triage -> tracker (open)") {
@@ -646,20 +678,25 @@ func TestReconcileGrandparentTracksWhileTheChildParentIsOpen(t *testing.T) {
 	if !containsWholeLine(out, "queue: label reconcile: tracker: needs-triage removed on mlhamel/factory#100") {
 		t.Fatalf("want the grandparent's correction record:\n%s", out)
 	}
-	if strings.Contains(out, "#210:") {
-		t.Fatalf("the standing done parent must stay quiet:\n%s", out)
+	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#210: parent closed as completed — every sub-issue and every acceptance criterion confirmed done") {
+		t.Fatalf("the standing done parent settles closed this pass:\n%s", out)
 	}
 	gh, _ := reconGh(t)
 	// Pricing: the two listings, both open rows' evidence reads
 	// (#1039 — the agent-done row pays its sub-issue read too), #210's
-	// completed-episode ledger re-read (#922 — quiet, early return),
-	// the grandparent's guard and relabel labels reads and its edit.
+	// completed-episode ledger re-read (#922 — spoken, so no POST of
+	// its own) with the #1040 acceptance read and completed close, the
+	// grandparent's guard and relabel labels reads and its edit. The
+	// standing done lane pays no labels read at all: its verdict is
+	// already standing and the listing carries the names.
 	mirrorExact(t, gh, append(mirrorList(),
 		"gh api repos/mlhamel/factory/issues/100/sub_issues?per_page=100&page=1",
 		"gh api repos/mlhamel/factory/issues/210/sub_issues?per_page=100&page=1",
 		"gh api repos/mlhamel/factory/issues/210/comments?per_page=100&page=1 --jq .",
+		"gh issue view 210 --repo mlhamel/factory --json body",
 		mirrorView(100), mirrorView(100),
 		"gh issue edit 100 --repo mlhamel/factory --remove-label needs-triage --add-label tracker",
+		"gh issue close 210 --repo mlhamel/factory --reason completed",
 	))
 }
 
@@ -676,10 +713,16 @@ func TestReconcileGrandparentMintsAfterChildParentCloses(t *testing.T) {
 	seedLabels(t, data, "210", "agent-done")
 	reconSeedSubs(t, data, "100", reconSub(210, "closed"))
 	reconSeedComments(t, data, "100")
+	// #1040: the grandparent's own acceptance read rides the mint,
+	// and its completion comment closes it.
+	reconSeedView(t, data, "100", "")
 
 	out := reconcileLabelState(e, "mlhamel/factory")
 	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#100: needs-triage -> agent-done (open)") {
 		t.Fatalf("want the grandparent's mint record, got:\n%s", out)
+	}
+	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#100: parent closed as completed — every sub-issue and every acceptance criterion confirmed done") {
+		t.Fatalf("want the grandparent's close record:\n%s", out)
 	}
 	gh, _ := reconGh(t)
 	if !containsWholeLine(gh, "gh api repos/mlhamel/factory/issues/100/sub_issues?per_page=100&page=1") {
@@ -691,11 +734,23 @@ func TestReconcileGrandparentMintsAfterChildParentCloses(t *testing.T) {
 	if !containsFragment(gh, "gh issue comment 100 --repo mlhamel/factory --body Queue drainer: this parent's sub-issues #210 are closed, so the parent is marked agent-done. Reopening or adding a child hands it back.") {
 		t.Fatalf("gh log missing the completion comment:\n%s", gh)
 	}
+	if !containsWholeLine(gh, "gh issue close 100 --repo mlhamel/factory --reason completed") {
+		t.Fatalf("gh log missing the grandparent's completed close:\n%s", gh)
+	}
 	if !containsFragment(out, "#100: completion comment naming the finished sub-issues posted") {
 		t.Fatalf("want the comment record:\n%s", out)
 	}
-	if strings.Contains(gh, "issues/210/sub_issues") || strings.Contains(gh, "issues/210/comments") {
-		t.Fatalf("the closed child parent must skip the parent lanes:\n%s", gh)
+	// #1040: a closed agent-done issue pays exactly one parent-lane
+	// call — the reopen gate's sub_issues read — and with no child
+	// returned, nothing else touches it: no comments walk, no edit.
+	if !containsWholeLine(gh, "gh api repos/mlhamel/factory/issues/210/sub_issues?per_page=100&page=1") {
+		t.Fatalf("gh log missing the closed child's reopen-gate read:\n%s", gh)
+	}
+	if strings.Contains(gh, "issues/210/comments") {
+		t.Fatalf("the closed child parent must stay out of the comment lanes:\n%s", gh)
+	}
+	if containsWholeLine(gh, "gh issue reopen 210 --repo mlhamel/factory") {
+		t.Fatalf("no child came back, the closed parent stays closed:\n%s", gh)
 	}
 	if strings.Contains(gh, "issue edit 210") {
 		t.Fatalf("the closed child parent's done label must stand:\n%s", gh)
@@ -791,34 +846,45 @@ func TestReconcileClosedParentDropsTracker(t *testing.T) {
 		before  string
 		after   string
 		editLbl string
+		// gateRead: the #1040 reopen gate rides a closed parent that
+		// carries agent-done — its sub_issues read is part of the
+		// price; any other closed provenance skips the parent lanes.
+		gateRead bool
 	}{
-		{"tracker beneath a standing done", []string{"tracker", "agent-done"}, "agent-done, tracker", "agent-done", "tracker"},
-		{"tracker beside provenance only", []string{"tracker", "po-review"}, "po-review, tracker", "po-review", "tracker"},
+		{"tracker beneath a standing done", []string{"tracker", "agent-done"}, "agent-done, tracker", "agent-done", "tracker", true},
+		{"tracker beside provenance only", []string{"tracker", "po-review"}, "po-review, tracker", "po-review", "tracker", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e, data := relabelEnv(t)
 			// The parent closed: tracking is an open-parent state, so
 			// tracker leaves (#1039) and the closed-provenance lane
-			// stands. A closed row skips the parent evidence entirely —
-			// no sub_issues read, and no correction line, which is the
-			// open-parent verdict's record.
+			// stands. #1040 adds one closed-parent exception: an
+			// agent-done issue pays a sub_issues read — the reopen
+			// gate — but a closed child list keeps the row closed,
+			// no reopen, no correction line.
 			reconSeed(t, "GH_STUB_RECON_ISSUES", reconRow(700, "CLOSED", "", tc.labels...))
 			seedLabels(t, data, "700", tc.labels...)
-			reconSeedSubs(t, data, "700", reconSub(800, "open"))
+			reconSeedSubs(t, data, "700", reconSub(800, "closed"))
 
 			out := reconcileLabelState(e, "mlhamel/factory")
 			if !containsWholeLine(out, fmt.Sprintf("queue: label reconcile: mlhamel/factory#700: %s -> %s (closed)", tc.before, tc.after)) {
 				t.Fatalf("want the closed drop record %q, got:\n%s", tc.before, out)
 			}
-			if strings.Contains(out, " removed on ") {
-				t.Fatalf("the closed drop is no parent verdict, no correction line:\n%s", out)
+			if strings.Contains(out, " reopened ") || strings.Contains(out, " removed on ") {
+				t.Fatalf("the closed drop is no parent verdict, no reopen, no correction line:\n%s", out)
 			}
 			gh, _ := reconGh(t)
 			if !containsWholeLine(gh, fmt.Sprintf("gh issue edit 700 --repo mlhamel/factory --remove-label %s", tc.editLbl)) {
 				t.Fatalf("gh log missing the tracker drop:\n%s", gh)
 			}
-			if strings.Contains(gh, "issues/700/sub_issues") {
-				t.Fatalf("a closed parent skips the parent lanes:\n%s", gh)
+			if containsWholeLine(gh, "gh issue reopen 700 --repo mlhamel/factory") {
+				t.Fatalf("every child is closed, the parent stays closed:\n%s", gh)
+			}
+			// The reopen gate rides the agent-done strip: the
+			// standing-done case pays the read, the po-review one does
+			// not (its closed provenance is not agent-done).
+			if got := strings.Contains(gh, "issues/700/sub_issues?per_page=100&page=1"); got != tc.gateRead {
+				t.Fatalf("reopen-gate sub_issues read = %v, want %v:\n%s", got, tc.gateRead, gh)
 			}
 		})
 	}
@@ -834,6 +900,9 @@ func TestReconcileTrackerParentCompletesWhenChildrenClose(t *testing.T) {
 	seedLabels(t, data, "750", "tracker")
 	reconSeedSubs(t, data, "750", reconSub(757, "closed"))
 	reconSeedComments(t, data, "750")
+	// #1040: the acceptance read rides the mint — a boxless body
+	// carries no criteria, so the completion story closes #750.
+	reconSeedView(t, data, "750", "Done when every child is closed.")
 
 	out := reconcileLabelState(e, "mlhamel/factory")
 	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#750: tracker -> agent-done (open)") {
@@ -842,12 +911,21 @@ func TestReconcileTrackerParentCompletesWhenChildrenClose(t *testing.T) {
 	if strings.Contains(out, " removed on ") {
 		t.Fatalf("the mint is no parent verdict, no correction line:\n%s", out)
 	}
+	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#750: parent closed as completed — every sub-issue and every acceptance criterion confirmed done") {
+		t.Fatalf("want the parent's close record:\n%s", out)
+	}
 	gh, _ := reconGh(t)
+	if !containsWholeLine(gh, "gh issue view 750 --repo mlhamel/factory --json body") {
+		t.Fatalf("gh log missing the body read:\n%s", gh)
+	}
 	if !containsWholeLine(gh, "gh issue edit 750 --repo mlhamel/factory --remove-label tracker --add-label agent-done") {
 		t.Fatalf("gh log missing the mint edit:\n%s", gh)
 	}
 	if !strings.Contains(gh, reconSentinel("757")) {
 		t.Fatalf("the comment must carry the episode sentinel:\n%s", gh)
+	}
+	if !containsWholeLine(gh, "gh issue close 750 --repo mlhamel/factory --reason completed") {
+		t.Fatalf("gh log missing the completed close:\n%s", gh)
 	}
 }
 
@@ -909,26 +987,33 @@ func TestReconcileChildReopenRestoresTracker(t *testing.T) {
 	}
 }
 
-func TestReconcileAlreadyDoneParentStaysQuiet(t *testing.T) {
+func TestReconcileAlreadyDoneParentClosesBehindItsStory(t *testing.T) {
 	e, data := relabelEnv(t)
 	// The mint already landed on an earlier pass: #402 still open, still
 	// agent-done, the sentinel comment naming #407 standing. The walk
-	// re-reads the episode ledger and recognizes the same set — no
-	// re-edit, no re-comment; the idempotence the pass-riding relabels
-	// live on.
+	// re-reads the episode ledger, recognizes the same set — no re-edit,
+	// no re-comment — and #1040 lets the close ride behind the standing
+	// story: a boxless body carries no criteria to park on.
 	reconSeed(t, "GH_STUB_RECON_ISSUES", reconRow(402, "OPEN", "", "agent-done"))
 	seedLabels(t, data, "402", "agent-done")
 	reconSeedSubs(t, data, "402", reconSub(407, "closed"))
 	reconSeedComments(t, data, "402", reconCompletedBody("407"))
+	reconSeedView(t, data, "402", "")
 
-	if out := reconcileLabelState(e, "mlhamel/factory"); out != "" {
-		t.Fatalf("an already-done parent must write nothing, got:\n%s", out)
+	out := reconcileLabelState(e, "mlhamel/factory")
+	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#402: parent closed as completed — every sub-issue and every acceptance criterion confirmed done") {
+		t.Fatalf("want the standing parent's close record, got:\n%s", out)
+	}
+	if strings.Contains(out, " -> ") || strings.Contains(out, "comment naming") {
+		t.Fatalf("no re-edit, no re-comment — only the close rides, got:\n%s", out)
 	}
 	gh, _ := reconGh(t)
-	// The quiet pass still re-reads the episode ledger — one comment
-	// GET on top of the listings and the sub_issues read, and no write
-	// of any kind.
-	assertPassCalls(t, gh, []int{402}, []int{402})
+	mirrorExact(t, gh, append(mirrorList(),
+		"gh api repos/mlhamel/factory/issues/402/sub_issues?per_page=100&page=1",
+		"gh api repos/mlhamel/factory/issues/402/comments?per_page=100&page=1 --jq .",
+		"gh issue view 402 --repo mlhamel/factory --json body",
+		"gh issue close 402 --repo mlhamel/factory --reason completed",
+	))
 }
 
 func TestReconcileChangedClosedSetBeginsNewEpisode(t *testing.T) {
@@ -943,6 +1028,7 @@ func TestReconcileChangedClosedSetBeginsNewEpisode(t *testing.T) {
 	seedLabels(t, data, "402", "agent-done")
 	reconSeedSubs(t, data, "402", reconSub(407, "closed"), reconSub(409, "closed"))
 	reconSeedComments(t, data, "402", reconCompletedBody("407"))
+	reconSeedView(t, data, "402", "")
 
 	out := reconcileLabelState(e, "mlhamel/factory")
 	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#402: completion comment naming the finished sub-issues posted") {
@@ -967,6 +1053,13 @@ func TestReconcileChangedClosedSetBeginsNewEpisode(t *testing.T) {
 	if strings.Contains(gh, "issue edit 402") {
 		t.Fatalf("a comment-only episode must not touch the standing label:\n%s", gh)
 	}
+	// #1040: the fresh comment is the story the completed close rides.
+	if !containsWholeLine(gh, "gh issue close 402 --repo mlhamel/factory --reason completed") {
+		t.Fatalf("gh log missing the completed close:\n%s", gh)
+	}
+	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#402: parent closed as completed — every sub-issue and every acceptance criterion confirmed done") {
+		t.Fatalf("want the completed close record:\n%s", out)
+	}
 }
 
 func TestReconcileSubIssueLookupFailureSkipsAndContinues(t *testing.T) {
@@ -982,6 +1075,7 @@ func TestReconcileSubIssueLookupFailureSkipsAndContinues(t *testing.T) {
 	writeStubData(t, data, "subissues-402", "not-json")
 	reconSeedSubs(t, data, "403", reconSub(409, "closed"))
 	reconSeedComments(t, data, "403")
+	reconSeedView(t, data, "403", "")
 
 	out := reconcileLabelState(e, "mlhamel/factory")
 	if !containsFragment(out, "queue: label reconcile: mlhamel/factory#402: WARNING sub-issue lookup failed — labels untouched, the pass continues") {
@@ -999,6 +1093,9 @@ func TestReconcileSubIssueLookupFailureSkipsAndContinues(t *testing.T) {
 	}
 	if !strings.Contains(gh, "gh issue comment 403 ") {
 		t.Fatalf("the continued parent's comment must be told:\n%s", gh)
+	}
+	if !containsWholeLine(gh, "gh issue close 403 --repo mlhamel/factory --reason completed") {
+		t.Fatalf("gh log missing the continued parent's completed close:\n%s", gh)
 	}
 }
 
@@ -1048,6 +1145,8 @@ func TestReconcileSubIssueListingPaginatesBeforeTheMint(t *testing.T) {
 	}
 	writeStubData(t, data, "subissues-402", "["+strings.Join(page1, ",")+"]")
 	writeStubData(t, data, "subissues-402-page2", "["+strings.Join(page2, ",")+"]")
+	reconSeedComments(t, data, "402")
+	reconSeedView(t, data, "402", "")
 
 	out := reconcileLabelState(e, "mlhamel/factory")
 	if !containsFragment(out, "completion comment naming the finished sub-issues posted") {
@@ -1087,6 +1186,7 @@ func TestReconcileCommentCheckReadsPastTheHundredthComment(t *testing.T) {
 	writeStubData(t, data, "issuecomments-402", "["+strings.Join(page1, ",")+"]")
 	reconSeedComments(t, data, "402-page2", reconCompletedBody("407"))
 	reconSeedSubs(t, data, "402", reconSub(407, "closed"))
+	reconSeedView(t, data, "402", "")
 
 	out := reconcileLabelState(e, "mlhamel/factory")
 	if !containsFragment(out, "needs-triage -> agent-done (open)") {
@@ -1101,5 +1201,290 @@ func TestReconcileCommentCheckReadsPastTheHundredthComment(t *testing.T) {
 	}
 	if strings.Contains(gh, "gh issue comment 402 ") {
 		t.Fatalf("no episode comment may be re-posted:\n%s", gh)
+	}
+	// #1040: the standing sentinel is the story, and the boxless body
+	// carries nothing to park on — the completed close rides it.
+	if !containsWholeLine(gh, "gh issue close 402 --repo mlhamel/factory --reason completed") {
+		t.Fatalf("gh log missing the completed close:\n%s", gh)
+	}
+	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#402: parent closed as completed — every sub-issue and every acceptance criterion confirmed done") {
+		t.Fatalf("want the completed close record:\n%s", out)
+	}
+}
+
+// reconGhCalls prices a pass exactly: the stub logs each gh call as a
+// "gh …" line and a comment's body as continuation lines beneath its
+// POST — only the "gh " prefixes are calls, so the count ignores the
+// bodies. The acceptance lanes price every call: an extra read is a
+// regression.
+func reconGhCalls(t *testing.T, gh string, want int) {
+	t.Helper()
+	n := 0
+	for _, line := range strings.Split(gh, "\n") {
+		if strings.HasPrefix(line, "gh ") {
+			n++
+		}
+	}
+	if n != want {
+		t.Fatalf("want exactly %d gh calls, got %d:\n%s", want, n, gh)
+	}
+}
+
+// The #1040 acceptance tests: the completion lane's gate. A parent with
+// every checkbox confirmed done closes behind its one completion
+// comment (AC1); a mapped box whose sub-issue the listing does not
+// close holds the close and parks the parent (AC2); an unmapped
+// criterion is quoted verbatim, never guessed at (AC3); a box that
+// demands human verification is the human's alone (AC4); and a close
+// that fails mid-lane leaves no partial state — the episode stands,
+// the next pass closes quietly (AC8).
+
+func TestReconcileParentClosesWhenEveryMappedBoxConfirms(t *testing.T) {
+	e, data := relabelEnv(t)
+	// AC1: both mapped boxes' sub-issues report closed — the pass flips
+	// the boxes in one body edit, posts the ONE completion comment and
+	// closes the parent as completed behind it. Nothing parks.
+	reconSeed(t, "GH_STUB_RECON_ISSUES", reconRow(402, "OPEN", "", "needs-triage"))
+	seedLabels(t, data, "402", "needs-triage")
+	reconSeedSubs(t, data, "402", reconSub(507, "closed"), reconSub(508, "closed"))
+	reconSeedComments(t, data, "402")
+	reconSeedView(t, data, "402", "## Acceptance criteria\n\n- [ ] criterion A (#507)\n- [ ] criterion B (#508)\n")
+	// The flip must persist the body like the real gh, so the pass
+	// after this one reads the boxes checked and never re-flips.
+	t.Setenv("GH_STUB_BODY_PERSIST", "1")
+
+	out := reconcileLabelState(e, "mlhamel/factory")
+	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#402: flipped 2 mapped AC box(es) — #507, #508 confirmed done by closed sub-issues") {
+		t.Fatalf("want the box-flip record, got:\n%s", out)
+	}
+	if !containsFragment(out, "completion comment naming the finished sub-issues posted") {
+		t.Fatalf("want the comment record:\n%s", out)
+	}
+	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#402: parent closed as completed — every sub-issue and every acceptance criterion confirmed done") {
+		t.Fatalf("want the close record:\n%s", out)
+	}
+	if strings.Contains(out, "acceptance criteria are not confirmed done") {
+		t.Fatalf("no criterion blocks a fully confirmed parent, got:\n%s", out)
+	}
+	// The flip landed: the persisted body reads both boxes checked.
+	persisted, err := os.ReadFile(data + "/view-402")
+	if err != nil {
+		t.Fatalf("read back the persisted body: %v", err)
+	}
+	if !strings.Contains(string(persisted), "[x] criterion A (#507)") ||
+		!strings.Contains(string(persisted), "[x] criterion B (#508)") {
+		t.Fatalf("want both boxes flipped in the persisted body:\n%s", string(persisted))
+	}
+	gh, _ := reconGh(t)
+	reconGhCalls(t, gh, 11)
+	for _, want := range []string{
+		"gh issue list --repo mlhamel/factory --state all --limit 1000 --json number,state,title,labels,body",
+		"gh pr list --repo mlhamel/factory --state all --limit 200 --json number,state,title,labels,body",
+		"gh api repos/mlhamel/factory/issues/402/sub_issues?per_page=100&page=1",
+		"gh issue view 402 --repo mlhamel/factory --json body",
+		"gh issue view 402 --repo mlhamel/factory --json labels --jq [.labels[].name]",
+		"gh issue edit 402 --repo mlhamel/factory --remove-label needs-triage --add-label agent-done",
+		"gh api repos/mlhamel/factory/issues/402/comments?per_page=100&page=1 --jq .",
+		"gh issue close 402 --repo mlhamel/factory --reason completed",
+	} {
+		if !containsWholeLine(gh, want) {
+			t.Fatalf("gh log missing %q:\n%s", want, gh)
+		}
+	}
+	if !containsFragment(gh, "gh issue edit 402 --repo mlhamel/factory --body-file") {
+		t.Fatalf("gh log missing the box-flip edit:\n%s", gh)
+	}
+	if !containsFragment(gh, "gh issue comment 402 --repo mlhamel/factory --body Queue drainer: this parent's sub-issues #507, #508 are closed, so the parent is marked agent-done. Reopening or adding a child hands it back.") {
+		t.Fatalf("gh log missing the completion comment:\n%s", gh)
+	}
+	if !strings.Contains(gh, reconSentinel("507,508")) {
+		t.Fatalf("the completion comment must carry the episode sentinel:\n%s", gh)
+	}
+	if strings.Contains(gh, "agent-blocked") {
+		t.Fatalf("no park comment rides a fully confirmed parent:\n%s", gh)
+	}
+}
+
+func TestReconcileMappedBoxWithUnclosedChildHoldsTheClose(t *testing.T) {
+	e, data := relabelEnv(t)
+	// AC2: criterion A's sub-issue #507 is closed and its box flips;
+	// criterion B maps to #509, a number the sub-issue listing never
+	// names — the listing is the whole truth — so that box is NOT
+	// flipped and the close holds: the parent parks open, the blocking
+	// line quoted verbatim, agent-done and needs-human minted in the
+	// same single edit, and no close call at all.
+	reconSeed(t, "GH_STUB_RECON_ISSUES", reconRow(402, "OPEN", "", "needs-triage"))
+	seedLabels(t, data, "402", "needs-triage")
+	reconSeedSubs(t, data, "402", reconSub(507, "closed"), reconSub(508, "closed"))
+	reconSeedComments(t, data, "402")
+	reconSeedView(t, data, "402", "## Acceptance criteria\n\n- [ ] criterion A (#507)\n- [ ] criterion B (#509)\n")
+
+	out := reconcileLabelState(e, "mlhamel/factory")
+	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#402: flipped 1 mapped AC box(es) — #507 confirmed done by closed sub-issues") {
+		t.Fatalf("want the confirmed box's flip record, got:\n%s", out)
+	}
+	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#402: needs-triage -> agent-done, needs-human (open)") {
+		t.Fatalf("want the parked parent's mint:\n%s", out)
+	}
+	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#402: blocked-criteria comment naming the unconfirmed criteria posted") {
+		t.Fatalf("want the park record:\n%s", out)
+	}
+	if strings.Contains(out, "parent closed as completed") || strings.Contains(out, "flipped 2") {
+		t.Fatalf("an unclosed mapped criterion must hold the close, got:\n%s", out)
+	}
+	gh, _ := reconGh(t)
+	reconGhCalls(t, gh, 10)
+	if !containsWholeLine(gh, "gh issue edit 402 --repo mlhamel/factory --remove-label needs-triage --add-label agent-done --add-label needs-human") {
+		t.Fatalf("the park mints both labels in one edit:\n%s", gh)
+	}
+	if !containsFragment(gh, "gh issue comment 402 --repo mlhamel/factory --body Queue drainer: this parent stays open — 1 acceptance criteria are not confirmed done:") {
+		t.Fatalf("gh log missing the park comment:\n%s", gh)
+	}
+	if !containsFragment(gh, "- `- [ ] criterion B (#509)` — the criterion's sub-issues are not all closed yet: #509") {
+		t.Fatalf("the park must quote the blocking criterion verbatim:\n%s", gh)
+	}
+	if !strings.Contains(gh, "queue-drainer:agent-blocked") {
+		t.Fatalf("the park comment must carry its sentinel:\n%s", gh)
+	}
+	if strings.Contains(gh, "gh issue close") {
+		t.Fatalf("a parked parent may not close:\n%s", gh)
+	}
+}
+
+func TestReconcileUnmappedCriterionIsQuotedVerbatim(t *testing.T) {
+	e, data := relabelEnv(t)
+	// AC3: a criterion with no (#N) mapping — and a degraded one whose
+	// #508 rides mid-line instead of trailing — are blockers the pass
+	// names by quoting their lines verbatim: a mapping is never guessed
+	// at. One mapped, closed box's flip goes through; the parked parent
+	// opens with both quotes and stays open.
+	reconSeed(t, "GH_STUB_RECON_ISSUES", reconRow(402, "OPEN", "", "needs-triage"))
+	seedLabels(t, data, "402", "needs-triage")
+	reconSeedSubs(t, data, "402", reconSub(507, "closed"), reconSub(508, "closed"))
+	reconSeedComments(t, data, "402")
+	reconSeedView(t, data, "402", "## Acceptance criteria\n\n- [x] criterion A (#507)\n- [ ] criterion C without any issue reference\n- [ ] verify #508 end to end\n")
+
+	out := reconcileLabelState(e, "mlhamel/factory")
+	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#402: blocked-criteria comment naming the unconfirmed criteria posted") {
+		t.Fatalf("want the park record, got:\n%s", out)
+	}
+	if strings.Contains(out, "flipped") || strings.Contains(out, "parent closed as completed") {
+		t.Fatalf("unmapped criteria are not machine's to flip or close, got:\n%s", out)
+	}
+	gh, _ := reconGh(t)
+	reconGhCalls(t, gh, 9)
+	for _, want := range []string{
+		"gh api repos/mlhamel/factory/issues/402/sub_issues?per_page=100&page=1",
+		"gh issue view 402 --repo mlhamel/factory --json body",
+		"gh issue view 402 --repo mlhamel/factory --json labels --jq [.labels[].name]",
+		"gh issue edit 402 --repo mlhamel/factory --remove-label needs-triage --add-label agent-done --add-label needs-human",
+	} {
+		if !containsWholeLine(gh, want) {
+			t.Fatalf("gh log missing %q:\n%s", want, gh)
+		}
+	}
+	for _, want := range []string{
+		"- `- [ ] criterion C without any issue reference` — no compliant `(#N)` sub-issue mapping — the criterion is never guessed at",
+		"- `- [ ] verify #508 end to end` — no compliant `(#N)` sub-issue mapping — the criterion is never guessed at",
+	} {
+		if !containsFragment(gh, want) {
+			t.Fatalf("the park must quote the unmapped criterion verbatim:\n%s", gh)
+		}
+	}
+	if strings.Contains(gh, "--body-file") || strings.Contains(gh, "gh issue close") {
+		t.Fatalf("an unmapped criterion neither flips a box nor closes the parent:\n%s", gh)
+	}
+}
+
+func TestReconcileHumanVerificationCriterionStaysWithTheHuman(t *testing.T) {
+	e, data := relabelEnv(t)
+	// AC4: the criterion is perfectly mapped to a closed sub-issue —
+	// still it demands human verification, the box never flips and the
+	// close holds: the parent parks open and the machine's note says
+	// the box flips only when a human checks it.
+	reconSeed(t, "GH_STUB_RECON_ISSUES", reconRow(402, "OPEN", "", "needs-triage"))
+	seedLabels(t, data, "402", "needs-triage")
+	reconSeedSubs(t, data, "402", reconSub(508, "closed"))
+	reconSeedComments(t, data, "402")
+	reconSeedView(t, data, "402", "## Acceptance criteria\n\n- [ ] human verification needed: criterion D (#508)\n")
+
+	out := reconcileLabelState(e, "mlhamel/factory")
+	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#402: needs-triage -> agent-done, needs-human (open)") {
+		t.Fatalf("want the parked parent's mint, got:\n%s", out)
+	}
+	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#402: blocked-criteria comment naming the unconfirmed criteria posted") {
+		t.Fatalf("want the park record:\n%s", out)
+	}
+	if strings.Contains(out, "flipped") || strings.Contains(out, "parent closed as completed") {
+		t.Fatalf("a human-verification box is never flipped by the machine, got:\n%s", out)
+	}
+	gh, _ := reconGh(t)
+	reconGhCalls(t, gh, 9)
+	if !containsFragment(gh, "- `- [ ] human verification needed: criterion D (#508)` — human verification is required — the box flips only when a human checks it") {
+		t.Fatalf("the park must quote the human-verification line verbatim:\n%s", gh)
+	}
+	if strings.Contains(gh, "--body-file") || strings.Contains(gh, "gh issue close") {
+		t.Fatalf("a human-verification box neither flips nor closes:\n%s", gh)
+	}
+}
+
+func TestReconcileParentCloseFailureRetriesOnTheNextPass(t *testing.T) {
+	e, data := relabelEnv(t)
+	// AC8: a close that fails mid-lane fakes nothing — the mint and the
+	// ONE completion comment stand, the failure records its warning and
+	// the marker stays unwritten; the next pass recognizes the standing
+	// sentinel, re-speaks nothing and closes quietly.
+	reconSeed(t, "GH_STUB_RECON_ISSUES", reconRow(402, "OPEN", "", "needs-triage"))
+	seedLabels(t, data, "402", "needs-triage")
+	reconSeedSubs(t, data, "402", reconSub(407, "closed"))
+	reconSeedComments(t, data, "402")
+	reconSeedView(t, data, "402", "Done when the children close.")
+	t.Setenv("GH_STUB_ISSUE_CLOSE_RC", "1")
+
+	out := reconcileLabelState(e, "mlhamel/factory")
+	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#402: needs-triage -> agent-done (open)") {
+		t.Fatalf("want the standing mint, got:\n%s", out)
+	}
+	if !containsFragment(out, "completion comment naming the finished sub-issues posted") {
+		t.Fatalf("the episode speaks before the close rides:\n%s", out)
+	}
+	if !containsFragment(out, "WARNING parent close failed — it retries on the next pass") {
+		t.Fatalf("want the close-failure warning:\n%s", out)
+	}
+	if strings.Contains(out, "parent closed as completed") {
+		t.Fatalf("a failed close must not claim the parent closed, got:\n%s", out)
+	}
+	gh1, _ := reconGh(t)
+	reconGhCalls(t, gh1, 10)
+	if !containsWholeLine(gh1, "gh issue close 402 --repo mlhamel/factory --reason completed") {
+		t.Fatalf("the failed close must still name its call:\n%s", gh1)
+	}
+	if marker, err := os.ReadFile(data + "/issue-closes"); err == nil && strings.TrimSpace(string(marker)) != "" {
+		t.Fatalf("a failed close must not mark the parent closed, got marker:\n%s", string(marker))
+	}
+
+	// Second pass: the mint stands, the sentinel tells the story, the
+	// close rides behind it and marks the parent.
+	reconSeed(t, "GH_STUB_RECON_ISSUES", reconRow(402, "OPEN", "", "agent-done"))
+	seedLabels(t, data, "402", "agent-done")
+	reconSeedComments(t, data, "402", reconCompletedBody("407"))
+	t.Setenv("GH_STUB_ISSUE_CLOSE_RC", "")
+
+	out2 := reconcileLabelState(e, "mlhamel/factory")
+	if !containsWholeLine(out2, "queue: label reconcile: mlhamel/factory#402: parent closed as completed — every sub-issue and every acceptance criterion confirmed done") {
+		t.Fatalf("want the retry's close record, got:\n%s", out2)
+	}
+	if strings.Contains(out2, " -> ") || strings.Contains(out2, "comment naming") || strings.Contains(out2, "WARNING") {
+		t.Fatalf("the retry re-speaks nothing, got:\n%s", out2)
+	}
+	gh2, _ := reconGh(t)
+	reconGhCalls(t, gh2, 16)
+	if n := strings.Count(gh2, "gh issue comment 402 --repo mlhamel/factory --body"); n != 1 {
+		t.Fatalf("the retry must not re-speak the episode, %d comment posts:\n%s", n, gh2)
+	}
+	if marker, err := os.ReadFile(data + "/issue-closes"); err != nil {
+		t.Fatalf("read back the close marker: %v", err)
+	} else if !strings.Contains(string(marker), "402") {
+		t.Fatalf("want the completed close marked, got:\n%s", string(marker))
 	}
 }

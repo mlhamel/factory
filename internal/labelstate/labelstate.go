@@ -212,6 +212,16 @@ type Evidence struct {
 	// runs. The caller derives it from the PR listing it already
 	// holds; the machine only arbitrates.
 	ParkedReview bool
+	// ACBlocked (#1040): the completion lane's acceptance gate could
+	// not confirm the parent's criteria — an unchecked box with no
+	// compliant (#N) mapping or a degraded one blocks the auto-close,
+	// a mapped box whose children are not all confirmed closed does,
+	// and a line demanding human verification parks until a human
+	// checks it. The caller derives it from a body scan before
+	// Resolve; the mint arm turns it into the park pair — agent-done
+	// as the completed-evidence mark beside needs-human as the human
+	// hold — instead of a bare mint, and the close stays off.
+	ACBlocked bool
 }
 
 // Set is a set of state labels.
@@ -312,8 +322,18 @@ func Resolve(state State, present Set, ev Evidence) Target {
 			// observed, labeled object: an unlabeled one keeps the
 			// empty lane's no-op so a caller's blank evidence cannot
 			// conjure labels out of nothing.
+			//
+			// #1040 park: when the acceptance gate cannot confirm the
+			// criteria, the mint grows the human-facing hold —
+			// agent-done beside needs-human. A later pass whose boxes
+			// read clean drops the hold and resumes the mint; a
+			// reopened child returns through #1039's tracker lane,
+			// which outranks this arm entirely.
 			if len(live) > 0 {
 				survivor.add(LabelAgentDone)
+				if ev.ACBlocked {
+					survivor.add(LabelNeedsHuman)
+				}
 			}
 		case live.Has(LabelNeedsTriage) && !live.Has(LabelAgentReady) && !live.Has(LabelNeedsHuman):
 			// Undecided reset: a human-facing flag that outranks the

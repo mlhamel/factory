@@ -823,6 +823,13 @@ if [ "$1" = "issue" ] && [ "${2:-}" = "comment" ]; then
   # time; the default carries a deterministic comment ID so tests can
   # seed claimcomment-<id> fixtures to match.
   n="${3:-}"
+  # #1040: the comment-failure lever on the reconcile speech — unset
+  # keeps every existing comment behavior, a nonzero value speaks gh's
+  # generic failure and the caller's failure lane exercises.
+  if [ "${GH_STUB_COMMENT_RC:-0}" != "0" ]; then
+    printf 'gh: comment failed for issue %s\n' "$n" >&2
+    exit "$GH_STUB_COMMENT_RC"
+  fi
   if [ -n "${GH_STUB_COMMENT_URL:-}" ]; then
     printf '%s\n' "$GH_STUB_COMMENT_URL"
   else
@@ -938,6 +945,44 @@ if [ "$1" = "issue" ] && [ "${2:-}" = "edit" ]; then
     done
     printf '{"labels":[%s]}' "$items" > "$file"
   fi
+  # #1040 parent completion: the staged body-file edit persists like the
+  # real gh — raw into body-<n>, jq-encoded into view-<n> — so a later
+  # reconcile pass reads the flipped boxes and the flip counts as the
+  # body's fresh state. Opt-in via the persist lever: default off keeps
+  # every existing edit behavior — the flip and resume tests own their
+  # body-<n> fixtures, and an unconditional write would clobber them.
+  if [ "${GH_STUB_BODY_PERSIST:-0}" = "1" ]; then
+    prev=""
+    for a in "$@"; do
+      if [ "$prev" = "--body-file" ]; then
+        cat "$a" > "${GH_STUB_DATA:?}/body-$n"
+        jq -Rs '{body: .}' "$a" > "${GH_STUB_DATA:?}/view-$n"
+      fi
+      prev="$a"
+    done
+  fi
+  exit 0
+fi
+# #1040 parent lifecycle: the close and reopen arms record their effect —
+# the static RECON_ISSUES listing never folds a mutation in, so tests
+# assert through the marker files. The RC lever is the close-failure
+# lane (403 speaks gh's rate-limit phrasing, like the edit arm above).
+if [ "$1" = "issue" ] && [ "${2:-}" = "close" ]; then
+  n="${3:-}"
+  if [ "${GH_STUB_ISSUE_CLOSE_RC:-0}" != "0" ]; then
+    if [ "$GH_STUB_ISSUE_CLOSE_RC" = "403" ]; then
+      printf 'gh: API rate limit exceeded for issue %s\n' "$n" >&2
+    else
+      printf 'gh: the issue close for issue %s failed\n' "$n" >&2
+    fi
+    exit "$GH_STUB_ISSUE_CLOSE_RC"
+  fi
+  printf '%s\n' "$n" >> "${GH_STUB_DATA:?}/issue-closes"
+  exit 0
+fi
+if [ "$1" = "issue" ] && [ "${2:-}" = "reopen" ]; then
+  n="${3:-}"
+  printf '%s\n' "$n" >> "${GH_STUB_DATA:?}/issue-reopens"
   exit 0
 fi
 if [ "$1" = "search" ] && [ "$2" = "issues" ]; then

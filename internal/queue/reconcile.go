@@ -3,6 +3,8 @@ package queue
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -261,6 +263,36 @@ func reconRepair(e *Env, repo string, row reconObject, listed labelstate.Set, pa
 	state := reconState(row.State)
 	ev := labelstate.Evidence{}
 	closed := []int(nil)
+	// #1040 reopen lane: a parent the machine closed with agent-done
+	// as its provenance whose child came back — a reopened one, or a
+	// new one linked after the close — hands the parent back to its
+	// children. The gate is the closed strip's own provenance mark
+	// (the closed lane keeps agent-done and nothing else), so a
+	// parent closed by an ordinary merge stays closed. After a
+	// reopen the row is open in every way but row.State, and the
+	// open lanes below take over: parent evidence, tracker, the lot.
+	if state == labelstate.StateClosed && row.isIssue && listed.Has(labelstate.LabelAgentDone) {
+		subs, err := reconSubIssues(e, repo, row.Number)
+		if err != nil {
+			if reconRateLimited(err) {
+				b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING sub-issue listing rate limited — stopping the pass, resuming on the next one\n", repo, row.Number))
+				return false, true, nil
+			}
+			b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING sub-issue lookup failed on the closed parent — labels untouched, the pass continues (%v)\n", repo, row.Number, err))
+			return false, false, nil
+		}
+		for _, sub := range subs {
+			if sub.State != "closed" {
+				if _, err := ghFatal(e, "issue", "reopen", strconv.Itoa(row.Number), "--repo", repo); err != nil {
+					b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING parent reopen failed — the parent stays closed, the pass continues (%v)\n", repo, row.Number, err))
+					return false, false, nil
+				}
+				b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: parent reopened — a sub-issue came back after the completion close\n", repo, row.Number))
+				state = labelstate.StateOpen
+				break
+			}
+		}
+	}
 	// #929 parked-review evidence: an open issue whose number some
 	// open PR closes in its body stays parked for review. The
 	// machine still arbitrates — a live claim or an un-completed
@@ -306,9 +338,25 @@ func reconRepair(e *Env, repo string, row reconObject, listed labelstate.Set, pa
 			closed = append(closed, sub.Number)
 		}
 	}
+	// #1040 acceptance gate: the completion speech speaks only through
+	// Resolve's mint arm (an open parent whose every direct sub-issue
+	// link reports closed, no live claim — the working arm outranks the
+	// mint), so the same condition gates the body read and the flip: a
+	// working row keeps its claim — its boxes are nobody's to flip
+	// yet — and the gate opens on a later, rested pass.
+	mintLane := state != labelstate.StateClosed && ev.HasChildren && ev.OpenChildren == 0 && !listed.Has(labelstate.LabelAgentWorking)
+	acNotes := []reconACNote(nil)
+	if mintLane {
+		var ok bool
+		acNotes, ok = reconParentAcceptance(e, repo, row.Number, closed, b)
+		if !ok {
+			return false, false, nil
+		}
+		ev.ACBlocked = len(acNotes) > 0
+	}
 	target := labelstate.Resolve(state, listed, ev)
 	if len(target.Add) == 0 && len(target.Remove) == 0 {
-		reconCompletedEpisode(e, repo, row.Number, ev, closed, b)
+		reconCompletedEpisode(e, repo, row.Number, ev, mintLane, closed, parked[row.Number], acNotes, b)
 		return false, false, reconStateOnly(listed)
 	}
 	// The verdict demands a change, but the listing can lag the live
@@ -323,9 +371,14 @@ func reconRepair(e *Env, repo string, row reconObject, listed labelstate.Set, pa
 		return false, false, nil
 	}
 	presentSet := labelstate.SetOf(labelNames(present))
+	// #1040: the speech rides only where the gate actually spoke — a
+	// claim that lands between the listing and the fresh label read
+	// must not close an ungated parent; the next pass's listing opens
+	// the lane and the standing done mark waits one pass.
+	mintGateFresh := mintLane && !presentSet.Has(labelstate.LabelAgentWorking)
 	target = labelstate.Resolve(state, presentSet, ev)
 	if len(target.Add) == 0 && len(target.Remove) == 0 {
-		reconCompletedEpisode(e, repo, row.Number, ev, closed, b)
+		reconCompletedEpisode(e, repo, row.Number, ev, mintGateFresh, closed, parked[row.Number], acNotes, b)
 		return false, false, reconStateOnly(presentSet)
 	}
 	// The repair record covers the full label set — non-state labels
@@ -343,11 +396,7 @@ func reconRepair(e *Env, repo string, row reconObject, listed labelstate.Set, pa
 	}
 	after = append(after, target.Add.Names()...)
 	sort.Strings(after)
-	add := ""
-	if adds := target.Add.Names(); len(adds) > 0 {
-		add = adds[0] // Resolve adds at most one label: a state mint or the tracker add, never both
-	}
-	err := RelabelIssue(e, repo, strconv.Itoa(row.Number), add, target.Remove.Names()...)
+	err := RelabelIssueAdds(e, repo, strconv.Itoa(row.Number), target.Add.Names(), target.Remove.Names()...)
 	if err != nil && reconRateLimited(err) {
 		b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING relabel rate limited — stopping the pass, resuming on the next one\n", repo, row.Number))
 		return false, true, nil
@@ -366,11 +415,15 @@ func reconRepair(e *Env, repo string, row reconObject, listed labelstate.Set, pa
 		b.WriteString(fmt.Sprintf("queue: label reconcile: tracker: %s removed on %s#%d\n",
 			strings.Join(target.Remove.Names(), ", "), repo, row.Number))
 	}
-	if target.Add.Has(labelstate.LabelAgentDone) {
-		// The completion mint went through: one explanatory comment
-		// per episode, naming the finished sub-issues. A demotion
-		// posts nothing — the reopened child told its story already.
-		reconCompletedComment(e, repo, row.Number, closed, b)
+	if mintGateFresh {
+		// #1040: the verdict rode the completion lane — the mint, the
+		// park pair or the hold's release. The speech runs through the
+		// episode helper: the parked gate gets the idempotent blocker
+		// comment, a clean gate gets the completion comment and the
+		// close behind it, so the parent can never close without its
+		// story, and a failed close retries on the next pass's quiet
+		// episode.
+		reconCompletedEpisode(e, repo, row.Number, ev, mintGateFresh, closed, parked[row.Number], acNotes, b)
 	}
 	return true, false, reconStateOnly(labelstate.SetOf(after))
 }
@@ -587,40 +640,24 @@ type reconComment struct {
 // finished sub-issues that earned the mint. The sentinel line inside
 // names the exact closed set, so an existing comment naming that same
 // set keeps the pass silent while a changed set reads as a new episode
-// and posts anew. The comment serves the labels, never the reverse: a
-// failed read or post logs a warning and leaves the applied agent-done
-// standing.
-func reconCompletedComment(e *Env, repo string, number int, closed []int, b *strings.Builder) {
+// and posts anew. The bool is #1040's close gate: false — the comment
+// could not be confirmed present, or could not be posted — and the
+// close behind it is skipped this pass, the parent closing only with
+// its story told, never commentless. The comment serves the labels,
+// never the reverse: a failed read or post logs a warning and leaves
+// the applied agent-done standing.
+func reconCompletedComment(e *Env, repo string, number int, closed []int, b *strings.Builder) bool {
 	if len(closed) == 0 {
-		return
+		return true
 	}
-	// The listing pages at a hundred comments, oldest first — a parent
-	// past its first episode keeps the ledger of its own completion
-	// comment, and a read that stops at page 1 cannot see it, so every
-	// pass re-posts. The check walks until the matching sentinel shows
-	// up or a short page closes the walk.
 	sentinel := fmt.Sprintf("<!-- queue-drainer:subissues-done %s -->", reconSubIssueKey(closed))
-	for page := 1; ; page++ {
-		out, err := ghFatal(e, "api", fmt.Sprintf("repos/%s/issues/%d/comments?per_page=100&page=%d", repo, number, page), "--jq", ".")
-		if err != nil {
-			b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING completion-comment check failed — the comment is skipped this pass (%v)\n", repo, number, err))
-			return
-		}
-		var comments []reconComment
-		if out := strings.TrimSpace(out); out != "" {
-			if err := json.Unmarshal([]byte(out), &comments); err != nil {
-				b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING completion comment list is unreadable — the comment is skipped this pass (%v)\n", repo, number, err))
-				return
-			}
-		}
-		for _, c := range comments {
-			if strings.Contains(c.Body, sentinel) {
-				return
-			}
-		}
-		if len(comments) < 100 {
-			break
-		}
+	spoken, ok := reconSentinelPosted(e, repo, number, sentinel, b)
+	if !ok {
+		b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING completion-comment check failed — the close is skipped this pass\n", repo, number))
+		return false
+	}
+	if spoken {
+		return true
 	}
 	names := make([]string, 0, len(closed))
 	for _, n := range closed {
@@ -629,26 +666,292 @@ func reconCompletedComment(e *Env, repo string, number int, closed []int, b *str
 	body := fmt.Sprintf("Queue drainer: this parent's sub-issues %s are closed, so the parent is marked agent-done. Reopening or adding a child hands it back.\n\n%s",
 		strings.Join(names, ", "), sentinel)
 	if _, err := ghFatal(e, "issue", "comment", strconv.Itoa(number), "--repo", repo, "--body", body); err != nil {
-		b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING completion comment failed — the labels stand, the pass continues (%v)\n", repo, number, err))
-		return
+		b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING completion comment failed — the labels stand, the close is skipped this pass (%v)\n", repo, number, err))
+		return false
 	}
 	b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: completion comment naming the finished sub-issues posted\n", repo, number))
+	return true
 }
 
-// reconCompletedEpisode runs the #922 episode check for a quiet parent:
-// an open parent whose verdict was a no-op has rested at a standing
-// agent-done, and children can still have changed under it — one
-// closed, or arrived already closed, without a demotion in between.
-// The gate is the mint lane's own (at least one direct sub-issue, none
-// open), so childless rows, open children, closed rows and working
-// rows keep the no-comment economics of a quiet pass; the check itself
-// recognizes the standing set and only speaks on a newly completed
-// one.
-func reconCompletedEpisode(e *Env, repo string, number int, ev labelstate.Evidence, closed []int, b *strings.Builder) {
-	if !ev.HasChildren || ev.OpenChildren != 0 {
+// reconSentinelPosted walks an issue's comment pages for one
+// queue-drainer sentinel, reporting (posted, ok): ok false means the
+// walk failed — the caller skips its comment this pass rather than
+// duplicate a story it cannot see. The listing pages at a hundred
+// comments, oldest first — a parent past its first episode keeps the
+// ledger of its own comments, and a read that stops at page 1 cannot
+// see it, so the walk runs until the sentinel shows up or a short
+// page closes it.
+func reconSentinelPosted(e *Env, repo string, number int, sentinel string, b *strings.Builder) (bool, bool) {
+	for page := 1; ; page++ {
+		out, err := ghFatal(e, "api", fmt.Sprintf("repos/%s/issues/%d/comments?per_page=100&page=%d", repo, number, page), "--jq", ".")
+		if err != nil {
+			b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING comment check failed — the comment is skipped this pass (%v)\n", repo, number, err))
+			return false, false
+		}
+		var comments []reconComment
+		if trimmed := strings.TrimSpace(out); trimmed != "" {
+			if jerr := json.Unmarshal([]byte(trimmed), &comments); jerr != nil {
+				b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING comment list is unreadable — the comment is skipped this pass (%v)\n", repo, number, jerr))
+				return false, false
+			}
+		}
+		for _, c := range comments {
+			if strings.Contains(c.Body, sentinel) {
+				return true, true
+			}
+		}
+		if len(comments) < 100 {
+			return false, true
+		}
+	}
+}
+
+// reconCompletedEpisode is the completion lane's single speech, run
+// from both of its entries — the fresh-label hook of a relabeled pass
+// and the no-change exits of every pass after it, which is how a close
+// that failed once still lands. The gate is passed in, the mint lane
+// widened by the fresh-label re-read on relabel paths (#1040: a claim
+// landing between the listing and the fresh label read must never
+// close an ungated parent), so working rows, childless rows and rows
+// with open children keep the silence of a quiet pass. Behind the gate
+// the speech decides on the criterion notes alone: blocked criteria
+// post the park comment and nothing closes; a clean parent posts the
+// completion comment and — unless a #929 review parks it open, its
+// closing pull request doing the closing — closes the parent as
+// completed behind that comment. Every rerun is idempotent on the
+// comment sentinels: one speech per episode shape.
+func reconCompletedEpisode(e *Env, repo string, number int, ev labelstate.Evidence, gate bool, closed []int, parked bool, acNotes []reconACNote, b *strings.Builder) {
+	if !gate {
 		return
 	}
-	reconCompletedComment(e, repo, number, closed, b)
+	if len(acNotes) > 0 {
+		reconParentParkedComment(e, repo, number, acNotes, b)
+		return
+	}
+	if !reconCompletedComment(e, repo, number, closed, b) {
+		return
+	}
+	if parked {
+		b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: parked review — the open pull request that closes this issue does the closing\n", repo, number))
+		return
+	}
+	reconParentClose(e, repo, number, b)
+}
+
+// reconACNote is one #1040 blocker: an acceptance-criterion line the
+// pass could not confirm done, quoted verbatim beside the reason it
+// holds the close open. The note rides the line's own text — the
+// criterion is named, never guessed at.
+type reconACNote struct {
+	Line string
+	Why  string
+}
+
+// reconParentAcceptance is #1040's gatekeeper for the completion lane:
+// one read of the parent's body, a flip of every mapped box whose
+// sub-issues all report closed — the same grammar and byte-splice the
+// #633 flip keeps, a checked box a no-op — then a classification of
+// what still stands between the parent and its close. The body edit is
+// staged through a temp file exactly like the flip's, and its failure
+// parks instead of half-flipping: the boxes stay unchecked in the
+// unchanged body, and they join the note list as blockers, retried on
+// a later pass. The bool reports the evidence read: false means the
+// pass could not see the body at all and no verdict rode on it.
+func reconParentAcceptance(e *Env, repo string, number int, closed []int, b *strings.Builder) ([]reconACNote, bool) {
+	out, err := ghFatal(e, "issue", "view", strconv.Itoa(number), "--repo", repo, "--json", "body")
+	if err != nil {
+		b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING parent body lookup failed — the verdict is skipped this pass (%v)\n", repo, number, err))
+		return nil, false
+	}
+	var spec struct {
+		Body string `json:"body"`
+	}
+	if uerr := json.Unmarshal([]byte(out), &spec); uerr != nil {
+		b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING parent body is unreadable — the verdict is skipped this pass (%v)\n", repo, number, uerr))
+		return nil, false
+	}
+	if strings.TrimSpace(spec.Body) == "" {
+		// An empty body carries no criteria and nothing to park on:
+		// the close rides the sub-issue evidence alone.
+		return nil, true
+	}
+	closedSet := make(map[int]bool, len(closed))
+	for _, n := range closed {
+		closedSet[n] = true
+	}
+	lines := strings.Split(spec.Body, "\n")
+	flips := make(map[int]bool)
+	refNames := make([]string, 0)
+	for i, line := range lines {
+		state, refs := flipBoxState(line)
+		if state != "mapped" || reconHumanVerify(line) || !reconRefsClosed(refs, closedSet) {
+			continue
+		}
+		flips[i] = true
+		for _, r := range refs {
+			names := fmt.Sprintf("#%d", r)
+			if !slices.Contains(refNames, names) {
+				refNames = append(refNames, names)
+			}
+		}
+	}
+	edited := lines
+	if len(flips) > 0 {
+		candidate := append([]string(nil), lines...)
+		for i := range candidate {
+			if flips[i] {
+				candidate[i] = flipChecked(candidate[i])
+			}
+		}
+		ok := reconSaveFlip(e, repo, number, candidate, refNames, b)
+		if !ok {
+			// The flip never landed: the body is unchanged, so the
+			// confirmable boxes count as blockers and every later
+			// classification runs over the lines as they stand.
+			return reconACNotes(lines, closedSet, flips), true
+		}
+		edited = candidate
+	}
+	return reconACNotes(edited, closedSet, nil), true
+}
+
+// reconSaveFlip stages one parent body flip through a temp file and
+// lands it in one exactly-one-edit call, the #633 discipline. ok false
+// means the flip must be parked this pass and the failure is logged.
+func reconSaveFlip(e *Env, repo string, number int, lines []string, refNames []string, b *strings.Builder) bool {
+	tmp, err := os.CreateTemp("", "factory-flip-*.md")
+	if err != nil {
+		b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING could not stage the body flip — the flip is parked this pass\n", repo, number))
+		return false
+	}
+	bodyPath := tmp.Name()
+	_, werr := tmp.WriteString(strings.Join(lines, "\n"))
+	if cerr := tmp.Close(); cerr != nil && werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		os.Remove(bodyPath)
+		b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING could not stage the body flip — the flip is parked this pass\n", repo, number))
+		return false
+	}
+	if _, err := ghFatal(e, "issue", "edit", strconv.Itoa(number), "--repo", repo, "--body-file", bodyPath); err != nil {
+		os.Remove(bodyPath)
+		b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING body flip failed — the boxes stay unchecked, the parent stays open this pass (%v)\n", repo, number, err))
+		return false
+	}
+	os.Remove(bodyPath)
+	slices.Sort(refNames)
+	b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: flipped %d mapped AC box(es) — %s confirmed done by closed sub-issues\n",
+		repo, number, len(refNames), strings.Join(refNames, ", ")))
+	return true
+}
+
+// reconHumanVerify reports whether a criterion line demands human
+// verification — a verification line is never flipped by the machine,
+// however well mapped it is (#1040: the parent stays open until a
+// human checks the box). The phrasing rides the AC verbatim, so the
+// hyphenated spell counts too and the match is case-flattened.
+func reconHumanVerify(line string) bool {
+	flat := strings.ToLower(strings.ReplaceAll(line, "-", " "))
+	return strings.Contains(flat, "human verification")
+}
+
+// reconRefsClosed reports whether a mapped criterion's every ref
+// shows in the closed sub-issue set. A ref the listing does not name
+// counts as not closed — the listing is the whole truth, a body
+// mention is never a link (the same discipline the #633 flip keeps).
+func reconRefsClosed(refs []int, closedSet map[int]bool) bool {
+	for _, r := range refs {
+		if !closedSet[r] {
+			return false
+		}
+	}
+	return true
+}
+
+// reconACNotes classifies one body's criterion lines into the #1040
+// notes. A checked box is done and says nothing. An unchecked, mapped
+// box whose flip failed this pass is a blocker — the close waits for
+// the flip to land; otherwise the line is read as it stands after the
+// flip and either names an unclosed sub-issue (the box is never
+// flipped on an open child) or demands human verification. An
+// unchecked box with no compliant (#N) mapping is a blocker either
+// way, degraded mentions included — a mapping is never guessed at.
+func reconACNotes(lines []string, closedSet map[int]bool, failed map[int]bool) []reconACNote {
+	notes := []reconACNote(nil)
+	for i, line := range lines {
+		state, refs := flipBoxState(line)
+		switch state {
+		case "", "checked":
+			continue
+		case "mapped":
+			text := strings.TrimSpace(line)
+			if failed[i] {
+				notes = append(notes, reconACNote{Line: text, Why: "its sub-issues are closed, but the checkbox flip edit did not land this pass — the flip retries on the next one"})
+				continue
+			}
+			if reconHumanVerify(line) {
+				notes = append(notes, reconACNote{Line: text, Why: "human verification is required — the box flips only when a human checks it"})
+				continue
+			}
+			if !reconRefsClosed(refs, closedSet) {
+				open := make([]string, 0, len(refs))
+				for _, r := range refs {
+					if !closedSet[r] {
+						open = append(open, fmt.Sprintf("#%d", r))
+					}
+				}
+				notes = append(notes, reconACNote{Line: text, Why: fmt.Sprintf("the criterion's sub-issues are not all closed yet: %s", strings.Join(open, ", "))})
+			}
+		default:
+			// "ignored", "degraded" — the box keeps no mapped, closed
+			// trail to the sub-issue listing.
+			notes = append(notes, reconACNote{Line: strings.TrimSpace(line), Why: "no compliant `(#N)` sub-issue mapping — the criterion is never guessed at"})
+		}
+	}
+	return notes
+}
+
+// reconParentParkedComment posts the #1040 park: one idempotent
+// comment quoting the blocked criteria verbatim beside the reason each
+// blocks, so a human reading the parent sees exactly what stands
+// between it and the close. The sentinel names the blocker set — an
+// unchanged one stays silent across passes, a changed one speaks
+// anew. The comment serves the labels: a failed read or post logs a
+// warning and the ride continues untouched.
+func reconParentParkedComment(e *Env, repo string, number int, notes []reconACNote, b *strings.Builder) {
+	key := make([]string, 0, len(notes))
+	items := make([]string, 0, len(notes))
+	for _, n := range notes {
+		key = append(key, n.Why+" "+n.Line)
+		items = append(items, fmt.Sprintf("- `%s` — %s", n.Line, n.Why))
+	}
+	sentinel := fmt.Sprintf("<!-- queue-drainer:agent-blocked %s -->", strings.Join(key, " | "))
+	spoken, ok := reconSentinelPosted(e, repo, number, sentinel, b)
+	if !ok || spoken {
+		return
+	}
+	body := fmt.Sprintf("Queue drainer: this parent stays open — %d acceptance criteria are not confirmed done:\n\n%s\n\nWhen the remaining criteria are done the next reconcile pass closes the parent.\n\n%s",
+		len(notes), strings.Join(items, "\n"), sentinel)
+	if _, err := ghFatal(e, "issue", "comment", strconv.Itoa(number), "--repo", repo, "--body", body); err != nil {
+		b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING blocked-criteria comment failed — the labels stand, the pass continues (%v)\n", repo, number, err))
+		return
+	}
+	b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: blocked-criteria comment naming the unconfirmed criteria posted\n", repo, number))
+}
+
+// reconParentClose closes a completion-lane parent as completed. The
+// close lands only here — behind the completion comment, never on a
+// parked review — and keeps the machine's provenance: the closed lane
+// preserves agent-done, so the mark rides into the closed state. A
+// failure logs a warning and waits for a later pass's quiet episode:
+// the labels already stand, so a redone close just walks back in.
+func reconParentClose(e *Env, repo string, number int, b *strings.Builder) {
+	if _, err := ghFatal(e, "issue", "close", strconv.Itoa(number), "--repo", repo, "--reason", "completed"); err != nil {
+		b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING parent close failed — it retries on the next pass (%v)\n", repo, number, err))
+		return
+	}
+	b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: parent closed as completed — every sub-issue and every acceptance criterion confirmed done\n", repo, number))
 }
 
 // reconSubIssueKey renders a sub-issue set as its completion-comment

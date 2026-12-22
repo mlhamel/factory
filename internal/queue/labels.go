@@ -43,19 +43,43 @@ import (
 // seven direct invocations — the count drift is consolidation, not a
 // lost site.
 
+// RelabelIssue edits one object's state labels: the add goes on, the
+// removes that are actually present come off, and an edit with nothing
+// to change writes nothing. One add at a time is the lane shape —
+// Resolve adds at most one lane's worth; see RelabelIssueAdds for the
+// multi-add apply.
 func RelabelIssue(e *Env, repo, n, add string, removes ...string) error {
+	return RelabelIssueAdds(e, repo, n, []string{add}, removes...)
+}
+
+// RelabelIssueAdds is the multi-add apply: every add goes on in the one
+// edit — Resolve's #1040 park mints agent-done beside needs-human in a
+// single verdict, and splitting it into two calls would let the first
+// land and the second fail, exactly the half-applied state the machine
+// exists to avoid. The removes that are actually present come off and
+// an edit with nothing to change writes nothing.
+func RelabelIssueAdds(e *Env, repo, n string, adds []string, removes ...string) error {
 	present, ok := issueLabels(e, repo, n)
 	base := []string{"issue", "edit", n, "--repo", repo}
 	args := append([]string(nil), base...)
 	if ok {
 		for _, r := range removes {
-			if r != "" && r != add && present[r] {
+			live := false
+			for _, a := range adds {
+				if r == a {
+					live = true
+					break
+				}
+			}
+			if r != "" && !live && present[r] {
 				args = append(args, "--remove-label", r)
 			}
 		}
 	}
-	if add != "" {
-		args = append(args, "--add-label", add)
+	for _, a := range adds {
+		if a != "" {
+			args = append(args, "--add-label", a)
+		}
 	}
 	if len(args) == len(base) {
 		return nil
