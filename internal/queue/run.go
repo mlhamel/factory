@@ -1119,6 +1119,10 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 		outcome = "needs-human"
 		reason = fmt.Sprintf("no open PR with Closes #%s — see %s", t.n, t.logFile)
 	}
+	// #1066: one wall-clock figure feeds both the cost record and the
+	// provenance block row — the PR body's duration always agrees
+	// with costs.jsonl.
+	duration := costSeconds(time.Since(start).Seconds())
 	recordCost(e, costRecord{
 		Time:      time.Now().UTC().Format(time.RFC3339),
 		Repo:      repo,
@@ -1127,7 +1131,7 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 		Model:     e.Model,
 		TokensIn:  usage.tokensIn,
 		TokensOut: usage.tokensOut,
-		DurationS: costSeconds(time.Since(start).Seconds()),
+		DurationS: duration,
 		Outcome:   outcome,
 		Reason:    reason,
 	}, say)
@@ -1142,6 +1146,20 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 		// unproductive tally resets whatever else went sideways,
 		// including a session that crashed after opening its PR.
 		unproductiveDrop(e, t.n)
+		// #1066: the session stamps its provenance on the PR it
+		// left — the agent/model label pair and the body's session
+		// block row (what ran, how long, what it billed). Best-
+		// effort: any refusal warns and the drain continues with
+		// its outcome unchanged.
+		if n := prNumberOfURL(first); n > 0 {
+			tagSessionProvenance(e, repo, n, provenanceSession{
+				session:  t.stamp,
+				model:    e.Model,
+				provider: provenanceProvider(e, e.Model),
+				duration: duration,
+				usage:    usage,
+			}, say)
+		}
 	}
 
 	stateNote := claimStateNote(e, t)

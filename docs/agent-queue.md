@@ -104,6 +104,57 @@ are synced by `.github/workflows/labels.yml`
 (crazy-max/ghaction-github-labeler, `skip-delete: true`) — edit the
 YAML, never the labels by hand in the GitHub UI.
 
+## Session provenance
+
+Every session the drainer finishes — a produce pass that left an open PR,
+and each review-family pass (respond, conflicts, ci, review) — stamps its
+provenance on the pull request it worked (#1066). Two artifacts, tagged
+after `SessionRun` returns and both best-effort: a labeling step lands the
+`agent:<runner>` and `model:<canonical>` labels through the minting engine
+(#1065), then a body step appends one table row per session to the PR's
+provenance block. A failure in either step prints a visible `WARNING could
+not tag PR #N` line and the drain carries on — the step refuses to
+re-decide the session's outcome, the issue's queue-state labels, or the
+exit.
+
+The block's shape is fixed markdown, delimited by
+`<!-- queue-provenance:begin -->` and `<!-- queue-provenance:end -->`
+comments so no other body text can collide with it:
+
+```markdown
+<!-- queue-provenance:begin -->
+
+## Session provenance
+
+| Session         | Runner   | Model                      | Provider | Tokens            | Duration |
+| --------------- | -------- | -------------------------- | -------- | ----------------- | -------- |
+| 20261222-221747 | opencode | ollama/glm-5.3-flash:cloud | ollama   | 1200 in / 340 out | 41.5s    |
+
+<!-- queue-provenance:end -->
+```
+
+Column semantics — a cell the session could not know renders `unknown`,
+never a guess, and the block carries no tokens, keys or auth material:
+
+- **Session** — the queue-minted stamp the session log is named with
+  (`issue-<issue>-<ts>.log`), the cross-reference into the PR's artifacts.
+- **Runner** — the runner binary, `opencode` for every queue session.
+- **Model** — the exact configured model reference, provider prefix and
+  tag included; the canonical form lives in the `model:` label, not here.
+- **Provider** — the configured provider, falling back to the model
+  reference's slash prefix, else `unknown`.
+- **Tokens** — `<in> in / <out> out` when the runner reported usage, else
+  `unknown`.
+- **Duration** — wall-clock seconds, the same figure the cost record
+  carries.
+
+Re-running the same stamp replaces that session's row in place; prior
+sessions' rows survive verbatim, and everything outside the block —
+including the `Closes #N` closing reference — is left byte-for-byte
+untouched. The body is fetched plain and written back through the REST
+PATCH (`gh api -X PATCH … --input payload.json` around a staged body,
+never `gh pr edit` — see above).
+
 ## Triage — what makes a good agent task
 
 Good: small, well-specified, verifiable. One repo, one concern.

@@ -730,6 +730,10 @@ func runReviewTask(e *Env, repo string, t *reviewTask, secs int, say func(string
 		outcome = "error"
 		reason = fmt.Sprintf("session exited %d — see %s", rc, t.logFile)
 	}
+	// #1066: one wall-clock figure feeds both the cost record and the
+	// provenance block row — the PR body's duration always agrees
+	// with costs.jsonl.
+	duration := costSeconds(time.Since(start).Seconds())
 	recordCost(e, costRecord{
 		Time:      time.Now().UTC().Format(time.RFC3339),
 		Repo:      repo,
@@ -738,10 +742,24 @@ func runReviewTask(e *Env, repo string, t *reviewTask, secs int, say func(string
 		Model:     e.Model,
 		TokensIn:  usage.tokensIn,
 		TokensOut: usage.tokensOut,
-		DurationS: costSeconds(time.Since(start).Seconds()),
+		DurationS: duration,
 		Outcome:   outcome,
 		Reason:    reason,
 	}, say)
+	// #1066: every review-family session (respond, conflicts, ci,
+	// cmd_review, review) stamps its provenance on the PR it worked:
+	// the label pair and the body's session row. Best-effort — a
+	// refusal warns and the drain continues; the outcome above is
+	// already recorded and never re-decided here.
+	if n, err := strconv.Atoi(t.n); err == nil && n > 0 {
+		tagSessionProvenance(e, repo, n, provenanceSession{
+			session:  t.stamp,
+			model:    e.Model,
+			provider: provenanceProvider(e, e.Model),
+			duration: duration,
+			usage:    usage,
+		}, say)
+	}
 	var att passArtifact
 	if t.closing != "" {
 		// #1064: the pass's transcript lands on the closing issue

@@ -1057,8 +1057,15 @@ func TestRespondCISettleAdvancesWithoutClosingIssue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(ghLog, "gh issue") {
-		t.Fatalf("a launch with no closing issue must touch no issues, log:\n%s", ghLog)
+	if strings.Contains(ghLog, "gh issue comment") || strings.Contains(ghLog, "--remove-label") || strings.Contains(ghLog, "needs-human") {
+		t.Fatalf("a launch with no closing issue must leave no closing-issue artifacts (comments, relabels), log:\n%s", ghLog)
+	}
+	// #1066: the provenance rim labels the PR the session worked by
+	// design (gh issue edit 99 --add-label agent:… on t.n itself) —
+	// the lost-closing-issue lane above only bars comments and
+	// relabel churn, not the task PR's own label pair.
+	if !strings.Contains(ghLog, "gh issue edit 99 --repo mlhamel/factory --add-label agent:opencode") {
+		t.Fatalf("the session must still stamp the provenance label on the PR, log:\n%s", ghLog)
 	}
 }
 
