@@ -15,13 +15,17 @@ import (
 )
 
 // fenceNetRe matches the per-session egress fence networks
-// docker/session-run.sh mints: factory-fence-<issue>-<stamp>, stamped
-// with its continuous date +%Y%m%d%H%M%S format. The runner mints one
-// stamp per session and uses it for the network name AND the session
-// log (and so the `<log>.fence.pid` proxy pidfile), which is what makes
-// the pidfile path derivable from the network name. Anything else is
-// not ours to sweep.
-var fenceNetRe = regexp.MustCompile(`^factory-fence-(\d+)-(\d{14})$`)
+// docker/session-run.sh mints: factory-fence-<issue>-<stamp>. The stamp
+// comes in two shapes — the script's own date +%Y%m%d%H%M%S default
+// (14 continuous digits) and the dashed YYYYMMDD-HHMMSS form the
+// runner passes through QUEUE_DOCKER_STAMP — and both must parse: a
+// fence that slips the regex is skipped silently by the sweep and the
+// manual prune, leaking networks until docker's pool runs dry. The
+// runner mints one stamp per session and uses it for the network name
+// AND the session log (and so the `<log>.fence.pid` proxy pidfile),
+// which is what makes the pidfile path derivable from the network
+// name. Anything else is not ours to sweep.
+var fenceNetRe = regexp.MustCompile(`^factory-fence-(\d+)-(\d{8}-\d{6}|\d{14})$`)
 
 // fenceMinAge is the launch floor: a session's fence predates the
 // container attachment by a beat, so a newly created network without

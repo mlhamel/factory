@@ -592,3 +592,124 @@ func TestPruneFencesIdempotent(t *testing.T) {
 		t.Fatalf("the network must be removed exactly once, got %d", n)
 	}
 }
+
+// The runner passes the dashed YYYYMMDD-HHMMSS stamp through
+// QUEUE_DOCKER_STAMP; real deployments carry dashed fence names, so
+// they must sweep and age exactly like the continuous
+// date +%Y%m%d%H%M%S default (#1082).
+
+func TestPruneFencesDashedStampOrphanRemoved(t *testing.T) {
+	e := fenceTestEnv(t)
+	name := "factory-fence-165-20261221-143617"
+	seedFence(t, e, name, time.Now().Add(-10*time.Minute), 0)
+	pid := launchProxy(t, e, fenceGateway)
+	pidfile := fencePidPath(e, fenceNetwork{issue: "165", stamp: "20261221-143617"})
+	if err := os.WriteFile(pidfile, []byte(strconv.Itoa(pid)+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := PruneSandboxFences(e, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "removed "+name) {
+		t.Fatalf("a dashed-stamp orphan must be removed, got:\n%s", out)
+	}
+	if !strings.Contains(rmLog(e), "network rm "+name) {
+		t.Fatalf("the docker stub must show the removal, got:\n%s", rmLog(e))
+	}
+	if _, err := os.Stat(pidfile); !os.IsNotExist(err) {
+		t.Fatalf("the dashed-stamp pidfile must be cleared: %v", err)
+	}
+	waitProxyGone(t, pid)
+}
+
+func TestPruneFencesDashedStampKeptByAgeFloor(t *testing.T) {
+	e := fenceTestEnv(t)
+	name := "factory-fence-165-20261221-143617"
+	seedFence(t, e, name, time.Now().Add(-time.Minute), 0)
+	out, err := PruneSandboxFences(e, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "kept "+name) || !strings.Contains(out, "launch floor") {
+		t.Fatalf("a just-created dashed-stamp fence must be kept, got:\n%s", out)
+	}
+	if rmLog(e) != "" {
+		t.Fatalf("nothing may be removed under the age floor, got:\n%s", rmLog(e))
+	}
+}
+
+func TestPruneFencesDashedStampKeptByLiveLauncher(t *testing.T) {
+	e := fenceTestEnv(t)
+	name := "factory-fence-165-20261221-143617"
+	seedFence(t, e, name, time.Now().Add(-10*time.Minute), 0)
+	t.Setenv("PGREP_STUB_LAUNCHER_PIDS", "99999")
+	out, err := PruneSandboxFences(e, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "kept "+name) || !strings.Contains(out, "launcher is still alive") {
+		t.Fatalf("a dashed-stamp fence with a live launcher must be kept, got:\n%s", out)
+	}
+	if rmLog(e) != "" {
+		t.Fatalf("nothing may be removed while the launcher lives, got:\n%s", rmLog(e))
+	}
+}
+
+func TestPruneFencesDashedStampKeptByHeldSlotLock(t *testing.T) {
+	e := fenceTestEnv(t)
+	e.MaxParallel = "2"
+	name := "factory-fence-165-20261221-143617"
+	seedFence(t, e, name, time.Now().Add(-10*time.Minute), 0)
+	lock, err := os.OpenFile(e.slotLockPath(0), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if _, err := lock.WriteString("#165 egress fence study"); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatalf("the test must hold the slot lock: %v", err)
+	}
+	out, err := PruneSandboxFences(e, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "kept "+name) || !strings.Contains(out, "slot 0 lock is held by issue #165") {
+		t.Fatalf("a dashed-stamp fence whose slot lock is held must be kept, got:\n%s", out)
+	}
+	if rmLog(e) != "" {
+		t.Fatalf("nothing may be removed under a held slot lock, got:\n%s", rmLog(e))
+	}
+}
+
+// silence is reserved for "docker is gone" and "no fence matched": a
+// network that is not ours must not trip the sweep into removing
+// anything or inventing a report.
+
+func TestPruneFencesIgnoresNonFenceNetworks(t *testing.T) {
+	e := fenceTestEnv(t)
+	nets := "bridge\nhost\nfactory-queue-165-20261221-143617\n"
+	if err := os.WriteFile(filepath.Join(e.LogDir, "nets"), []byte(nets), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := PruneSandboxFences(e, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != "queue: fences: no orphan egress fences\n" {
+		t.Fatalf("non-fence networks must be ignored silently, got:\n%s", out)
+	}
+	if rmLog(e) != "" {
+		t.Fatalf("nothing may be removed among non-fences, got:\n%s", rmLog(e))
+	}
+}
+
+func TestPruneFencesSilentWithoutDocker(t *testing.T) {
+	e := fenceTestEnv(t)
+	t.Setenv("PATH", "/nonexistent")
+	if got := pruneOrphanFences(e); got != "" {
+		t.Fatalf("pruneOrphanFences must be silent when docker is missing, got:\n%s", got)
+	}
+}
