@@ -41,6 +41,15 @@ Work enters through GitHub issues, not through TODOs.md: one issue =
 one task, template `.github/ISSUE_TEMPLATE/agent-task.md`, lifecycle
 labels `agent-ready` → `agent-working` → `agent-done` → PR (`Closes #N`) plus ONE
 short summary comment on the issue → `needs-human` when blocked.
+Manual human verification is never hidden inside agent work: a
+criterion the agent cannot check (listening, hardware, visual
+validation, or access to a machine or account it lacks) becomes a
+separate verification issue — search first and reuse an existing
+verification issue instead of filing a duplicate — a `needs-human`
+sub-issue of the parent when one exists, blocked by the work issue
+or its PR, carrying a short checklist and the evidence expected —
+and the work issue keeps only what the agent can verify. PR review
+and merge alone are not manual verification.
 Questions block differently: sessions are headless, so the interactive
 question tool never runs — at the bar (the answer materially changes
 the work and cannot be assumed), ONE `**Question for the human:**`

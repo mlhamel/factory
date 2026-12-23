@@ -27,7 +27,13 @@ title: ""
 <!-- The definition of done. Checkboxes the reviewer ticks at the PR.
      When a criterion pins expected CLI output, express positions as relative
      order or ranges ("tagline before usage", "within a few lines") — never
-     absolute line numbers, which drift on render changes. -->
+     absolute line numbers, which drift on render changes. A criterion only
+     a human can verify — listening, hardware, visual checks, or access to
+     a machine or account the agent does not have — does not belong in this
+     list: file it as a separate verification issue (a `needs-human`
+     sub-issue of the parent, blocked by this issue, carrying a short
+     checklist and the evidence expected) and keep only what the agent can
+     verify here. Reviewing and merging the PR is not manual verification. -->
 
 - [ ]
 - [ ]
