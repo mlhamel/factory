@@ -892,6 +892,76 @@ the humans reviewing the contract, alongside the sweep (#1053) and
 the park-release release lane, and larger gaps found by reading it
 file back to the owning slice.
 
+## Infra circuit breaker (#1086)
+
+A claim is not always an agent failure. When the pre-container
+launcher dies — `docker/session-run.sh` fails closed with exit 3
+from its fence checks (image pull, disk, staged repo, missing
+tools) before any agent container starts — the pass collects a
+signature no live agent run ever produces. The breaker watches for
+that signature at every pass tail (`internal/queue/breaker.go`)
+and a single consecutive match opens it: threshold 1, because one
+pre-container death is already a queue-wide outage signal and a
+repeat only burns claimed issues into requeues. The signature, all
+of it on hand at the tail:
+
+- **exit 3** — the sandbox runner's fence exit;
+- **no open PR** for the issue (a pre-container death never
+  produced one);
+- **a near-empty session log** — a missing log counts as empty,
+  anything over 256 bytes is a session that actually ran (the
+  launcher's exec-failure note is a few dozen bytes);
+- **a seconds-long pass** — past 90 seconds means the session died
+  later, not to the launcher.
+
+Opening prints `queue: infra breaker OPEN — tripped by issue #N`
+with the reason line
+(`sandbox runner exited 3 before starting the session: log absent,
+pass 2s` — `log <N>B` when a tiny log did land), records the open
+state, and requeues the issue to `agent-ready` with one comment
+(first line `Queue drainer: requeued — infra failure: …`). The
+tripping pass never parks the issue on
+`needs-human` (a launcher death is nobody's agent failure) and its
+unproductive tally is untouched. Failing to record the open state
+is not fatal — the pass still requeues, the drain log carries a
+WARNING, and the next matching pass re-trips.
+
+The record lives at
+`~/.local/share/factory/queue/<owner--repo>/breaker-state.json`
+(`QUEUE_BREAKER_STATE_FILE` overrides that path; the knob unset
+leaves that default in place) and carries exactly the fields the
+open side needs: `state`, `reason` (the tripping pass's evidence —
+the first tripping pass owns it; a second trip against an open
+record stands as-is) and `since` (the RFC3339 moment the breaker
+opened). `last_probe`/`next_probe` are reserved for the probe
+sibling that will one day close the breaker; this core never
+writes them. The read side is fail-open like every other state
+file — an absent, unreadable, unparseable or stateless record
+reads closed — so a broken disk can never wedge the queue shut;
+the write side is tmp+rename so a reader never sees a torn file.
+
+While the record reads open, every claim holds repo-wide: the
+drain (`queue: infra breaker OPEN — holding all claims (…)`) names
+the recorded reason, the slot refill holds the same way
+(`queue: slot refill held — infra breaker OPEN (…)`), and the
+targeted pickup holds the same way (`queue: infra breaker OPEN —
+targeted run held (…)`). Nothing refills and nothing is
+labeled — the tally, the requeue comments and the `needs-human`
+parking are all downstream of a claim and stop with it — while
+sessions already running are not paused: the hold guards claims,
+not the press's resident work. A held pass still drains the empty
+queue line (`queue empty — nothing to drain`) and exits clean.
+
+This core only ships the open side: there is no timer and no
+auto-close. The close belongs to the probe sibling — the
+preflight/half-open probe that reads the record, checks the infra
+and flips `state` back to `closed` is future work — and until that
+transition lands, a human closes the breaker by restoring the
+record (`state: closed`, or moving the file away) once the fault
+that tripped it is fixed. While closed — or off — the breaker does
+not exist: every existing verdict, requeue and park runs exactly
+as before it shipped.
+
 ## Parallel sessions and worktrees
 
 Sessions never run in the main checkout. Every claimed issue gets a
@@ -2275,6 +2345,7 @@ wins. Machine paths, repo identity and tokens never move to the file.
 | `QUEUE_CONFLICT_MAX_ATTEMPTS`                               | `3`                                                                                     | relaunch budget per conflicted head sha (unset, invalid or under 1 = 3); spent heads flip to needs-human; attempts count only for PRs that close an issue                                                                 |
 | `QUEUE_CI_STATE_FILE`                                       | `<state root>/ci-state.json`                                                            | per-PR+head-SHA watermark so one head gets one CI-fix launch                                                                                                                                                              |
 | `QUEUE_LINT_STATE_FILE`                                     | `<state root>/lint-state.json`                                                          | master-lint verdict record for the lint sensor (probe cache: `make lint` runs on a sha bump or a verdict over 24 h old)                                                                                                   |
+| `QUEUE_BREAKER_STATE_FILE`                                  | `<state root>/breaker-state.json`                                                       | infra-breaker record (`state`/`reason`/`since`); open = every claim holds repo-wide (see _Infra circuit breaker_); absent record reads closed (fail-open)                                                                  |
 | `QUEUE_SIGNALS`                                             | `conflicts,ci,reviews`                                                                  | csv of signals `respond` reacts to, in tick order (unset/empty = the default set; add `flip` to opt in; an unknown token dies at startup)                                                                                 |
 | `QUEUE_WATCH_SECONDS`                                       | `60`                                                                                    | responder pass cadence in seconds; values under 10 fall back to 60 (the retired `QUEUE_REVIEW_WATCH_SECONDS` reads)                                                                                                       |
 | `QUEUE_BOT_USER`                                            | `mlhamel-factory-agent[bot]`                                                            | the login whose renderings are never review input (`app/` prefix, bare or `[bot]` suffix all count; shared default, not per-repo)                                                                                         |

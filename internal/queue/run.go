@@ -234,6 +234,15 @@ func RunTargeted(e *Env, args []string) (string, error) {
 		}
 	}
 
+	// #1086: the targeted pickup is a claim entry like the drain and
+	// the refill, so the open breaker holds it too — a targeted run
+	// during the outage would spend a slot on a session that dies
+	// pre-container. Nothing claimed, nothing labeled, clean exit.
+	if hold, holdReason := breakerOpenNote(e); hold {
+		say(fmt.Sprintf("queue: infra breaker OPEN — targeted run held (%s)\n", holdReason))
+		return b.String(), nil
+	}
+
 	warnModelUnset(e, &b)
 
 	payload, err := ghFatal(e, "issue", "view", n, "--repo", repo,
@@ -409,6 +418,17 @@ type drainTask struct {
 }
 
 func claimDrainTasks(e *Env, repo string, say func(string)) ([]*drainTask, error) {
+	// #1086: the infra breaker holds every claim while open — the
+	// pause is repo-wide (this drain claim, the slot refill and the
+	// targeted pickup each hold at their own gate) and nothing is
+	// labeled: a launcher death pauses the press instead of parking
+	// issues it never ran.
+	// The hold returns the empty shape Run reads as an empty queue,
+	// with the recorded reason for the hold said once here.
+	if hold, holdReason := breakerOpenNote(e); hold {
+		say(fmt.Sprintf("queue: infra breaker OPEN — holding all claims (%s)\n", holdReason))
+		return nil, nil
+	}
 	// Pre-create the opencode startup dirs before any claim (#254): a
 	// pre-create failure must die here, loudly and without claiming, not
 	// orphan a freshly claimed issue with a session log that will never
@@ -496,6 +516,14 @@ func claimDrainTasks(e *Env, repo string, say func(string)) ([]*drainTask, error
 //   - (nil, true, err) — that claim-phase blockIssue write or the
 //     unproductive park write itself failed.
 func claimNextTask(e *Env, repo string, say func(string), slot *os.File, idx int) (task *drainTask, blocked bool, err error) {
+	// #1086: slot refill inherits the breaker hold — claimRefillTask
+	// lands here, so a freed slot refills nothing while the breaker is
+	// open, and the plain (nil, false, nil) shape keeps the
+	// empty-queue contract for the caller.
+	if hold, holdReason := breakerOpenNote(e); hold {
+		say(fmt.Sprintf("queue: slot refill held — infra breaker OPEN (%s)\n", holdReason))
+		return nil, false, nil
+	}
 	n, err := firstReadyIssue(e, repo, say)
 	if err != nil {
 		return nil, false, err
@@ -1213,6 +1241,32 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 		// the freeze files, the requeue comments and the plain block
 		// reason all name the class and its evidence.
 		reason += autopsyReasonClause(class, evidence)
+		// #1086: the infra-breaker trip check precedes every per-issue
+		// verdict: exit 3 with a near-empty log and a seconds-long pass
+		// is a pre-container launcher death, not an agent failure —
+		// the pass requeues to Ready (never needs-human) and opens the
+		// breaker, and the next claim holds repo-wide until the probe
+		// sibling closes the breaker. The tally is skipped with it:
+		// this branch returns before unproductiveAdvance below, so
+		// the tripping pass is the breaker's evidence, not the
+		// issue's resume. The outcome record, artifact attach and
+		// autopsy above already rendered — the trail stays durable.
+		if why := breakerTripVerdict(e, rc, t.logFile, time.Since(start), first != ""); why != "" {
+			infraReason := "infra failure: " + why + autopsyReasonClause(class, evidence)
+			say(fmt.Sprintf("queue: issue #%s failed: %s\n", t.n, infraReason))
+			say(fmt.Sprintf("queue: infra breaker OPEN — tripped by issue #%s\n", t.n))
+			if terr := breakerTrip(e, infraReason); terr != nil {
+				say(fmt.Sprintf("queue: infra breaker: WARNING could not record the open state (%v) — the next matching pass re-trips\n", terr))
+			}
+			if tail := query("tail", "-n", "20", t.logFile); tail != "" {
+				say(colorizeLogText(tail, e.HUD) + "\n")
+			}
+			freezeClaimProgress(e, repo, claimFile(t.logFile), "requeued — "+infraReason)
+			if rerr := requeueIssue(e, repo, t.n, infraReason, note); rerr != nil {
+				return false, rerr
+			}
+			return true, nil
+		}
 		if rc == SessionStalledRC {
 			// A stall is retried, not parked — the drain
 			// requeues the issue until stall_max_attempts
