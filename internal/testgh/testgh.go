@@ -15,6 +15,50 @@ const GhStubBody = `if [ "$1" = "--version" ]; then
 fi
 if [ -n "$GH_STUB_LOG" ]; then echo "gh $*" >> "$GH_STUB_LOG"; fi
 
+if [ "$1" = "label" ]; then
+  # #1066 provenance engine: the repo-level inventory and the mint.
+  # The inventory answers [] unless a test seeds the full list via
+  # GH_STUB_LABEL_LIST_JSON (a JSON array of {"name":…}); minting
+  # succeeds silently — the drainer's engine is add-only, so an
+  # already-minted label is not an error lane here. Unknown label
+  # subcommands fall off this arm and share the generic end.
+  case "${2:-}" in
+    list)   printf '%s' "${GH_STUB_LABEL_LIST_JSON:-[]}" ;;
+    create) : ;;
+  esac
+  exit 0
+fi
+
+# #1066 provenance splices: the drainer reads the single-PR REST body
+# (gh api repos/<repo>/pulls/<n> --jq .body) and writes it back with
+# api … -X PATCH --input <payload>. The GET answers the body-<n> fixture
+# when one is seeded — the same seeding the --json body readers use,
+# since the REST response carries the same "body" key — and an empty
+# body otherwise (an empty body becomes the block alone, never a
+# warning lane); the PATCH persists silently. The URL must END in the
+# number so the listings (/reviews, /comments, and any query) keep
+# their own arms below — grep -Eq anchors the match at the tail.
+if [ "$1" = "api" ] && printf '%s' "${2:-}" | grep -Eq '/pulls/[0-9]+$'; then
+  n="$(printf '%s' "${2:-}" | sed -E 's#.*/pulls/([0-9]+)$#\1#')"
+  if [ "${3:-}" = "-X" ] && [ "${4:-}" = "PATCH" ]; then
+    exit 0
+  fi
+  prog=""
+  prev=""
+  for a in "$@"; do
+    case "$prev" in
+      --jq) prog="$a" ;;
+    esac
+    prev="$a"
+  done
+  if [ -n "${GH_STUB_DATA:-}" ] && [ -f "${GH_STUB_DATA:?}/body-$n" ]; then
+    jq -r "${prog:-.}" "${GH_STUB_DATA:?}/body-$n" 2>/dev/null || true
+  else
+    printf '%s\n' "${GH_STUB_PR_BODY:-}"
+  fi
+  exit 0
+fi
+
 # #504: before replaying canned graphql fixtures the stub parses the
 # document the way GitHub would — brace/paren/bracket balance
 # (string-aware), the {/query parse minimum and a 500000-node traversal

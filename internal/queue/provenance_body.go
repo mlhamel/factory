@@ -1,0 +1,239 @@
+package queue
+
+import (
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+)
+
+// provenanceRunner is the runner-side label stem: SessionRun execs
+// `opencode run`, so every session the queue drives is an opencode
+// session (run.go).
+const provenanceRunner = "opencode"
+
+// provenanceSession is one finished session's provenance — the block
+// row and the label pair describe this, nothing more. No tokens, keys
+// or auth material ride in any field: the block is public by nature
+// (it lands in a PR's body).
+type provenanceSession struct {
+	// session is the queue-minted stamp the session log is named
+	// with (issue-<issue>-<ts>.log) — the identifier the reader can
+	// cross-reference in the artifacts.
+	session string
+	// model is the exact configured model reference, never the
+	// canonicalized tag — the block records what ran, not what it
+	// would alias to (the model: label already carries the tag).
+	model string
+	// provider is the configured provider or the model reference's
+	// prefix; "" renders as unknown and skips nothing the block needs.
+	provider string
+	// duration is the wall-clock billing the cost record carries.
+	duration float64
+	// usage is the runner-reported token accounting; unknown when
+	// the runner exposed none.
+	usage sessionUsage
+}
+
+// provenanceProvider resolves a session's provider column: the Env's
+// configured provider when one is set, else the model reference's
+// slash prefix, else "" (rendered unknown).
+func provenanceProvider(e *Env, model string) string {
+	if e != nil && e.Provider != "" {
+		return e.Provider
+	}
+	if i := strings.Index(model, "/"); i > 0 {
+		return model[:i]
+	}
+	return ""
+}
+
+// provBlock marks the provenance block's extent in a PR body. HTML
+// comments — invisible in the rendered page, greppable in the blob —
+// and specific enough that no other body text can collide with them.
+const (
+	provBlockBegin     = "<!-- queue-provenance:begin -->"
+	provBlockEnd       = "<!-- queue-provenance:end -->"
+	provBlockHeader    = "| Session | Runner | Model | Provider | Tokens | Duration |"
+	provBlockSeparator = "| --- | --- | --- | --- | --- | --- |"
+)
+
+// counts unpacks a sessionUsage into its billing pair; false when the
+// runner exposed no usable accounting (degrade to unknown, never
+// fail a session — the same contract sessionUsage's doc carries).
+func (u sessionUsage) counts() (int64, int64, bool) {
+	if u.tokensIn == nil || u.tokensOut == nil {
+		return 0, 0, false
+	}
+	return *u.tokensIn, *u.tokensOut, true
+}
+
+// provKnown renders the unknown placeholder for a provenance cell the
+// session gave no value for.
+const provUnknown = "unknown"
+
+// provenanceRow renders one session's table row. Columns the session
+// could not know render unknown, never guessed.
+func provenanceRow(ps provenanceSession) string {
+	model := ps.model
+	if model == "" {
+		model = provUnknown
+	}
+	provider := ps.provider
+	if provider == "" {
+		provider = provUnknown
+	}
+	tokens := provUnknown
+	if in, out, ok := ps.usage.counts(); ok {
+		tokens = fmt.Sprintf("%d in / %d out", in, out)
+	}
+	return fmt.Sprintf("| %s | %s | %s | %s | %s | %vs |\n",
+		ps.session, provenanceRunner, model, provider, tokens,
+		strconv.FormatFloat(ps.duration, 'f', -1, 64))
+}
+
+// renderProvBlock builds the block from row lines (each already
+// newline-terminated) — a fresh header every time, so a block written
+// by an older shape reads forward without migration.
+func renderProvBlock(rows []string) string {
+	var b strings.Builder
+	b.WriteString(provBlockBegin + "\n")
+	b.WriteString("## Session provenance\n\n")
+	b.WriteString(provBlockHeader + "\n")
+	b.WriteString(provBlockSeparator + "\n")
+	for _, row := range rows {
+		b.WriteString(row)
+	}
+	b.WriteString(provBlockEnd)
+	return b.String()
+}
+
+// withProvenanceBlock splices a session's row into the PR body's
+// provenance block. Bodies without a block gain one at the end; a row
+// already carrying the session's id is replaced in place (never
+// duplicated), every other row is kept verbatim, and everything
+// outside the block — the title markdown, the issue closing
+// references, whatever else — is byte-for-byte untouched. Blank-body
+// safe: an empty body becomes the block alone.
+func withProvenanceBlock(body string, ps provenanceSession) string {
+	start := strings.Index(body, provBlockBegin)
+	if start >= 0 {
+		tail := body[start+len(provBlockBegin):]
+		end := strings.Index(tail, provBlockEnd)
+		if end >= 0 {
+			// A malformed block that carries no end marker would
+			// consume the rest of the body — only a matched pair
+			// counts as a splice target.
+			return body[:start] + renderProvBlock(provBlockRows(tail[:end], ps)) + tail[end+len(provBlockEnd):]
+		}
+	}
+	block := renderProvBlock([]string{provenanceRow(ps)})
+	if strings.TrimSpace(body) == "" {
+		return block + "\n"
+	}
+	if strings.HasSuffix(body, "\n\n") {
+		return body + block + "\n"
+	}
+	if strings.HasSuffix(body, "\n") {
+		return body + "\n" + block + "\n"
+	}
+	return body + "\n\n" + block + "\n"
+}
+
+// provBlockRows returns a block segment's data rows, kept verbatim:
+// the generated header/separator are dropped, non-table lines are
+// skipped, and the row naming the recorded session is dropped so the
+// caller re-renders it fresh (the refresh path). Everything else —
+// prior sessions' rows — survives untouched.
+func provBlockRows(segment string, ps provenanceSession) []string {
+	var rows []string
+	for _, line := range strings.Split(segment, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "|") || !strings.HasSuffix(line, "|") {
+			continue
+		}
+		cells := strings.Split(line, "|")
+		if len(cells) < 3 {
+			continue
+		}
+		session := strings.TrimSpace(cells[1])
+		if session == "Session" || session == "---" {
+			continue
+		}
+		if session == ps.session {
+			continue
+		}
+		rows = append(rows, line+"\n")
+	}
+	// The caller's session takes the fresh row — rendered after the
+	// kept history, never duplicated by the row it dropped.
+	rows = append(rows, provenanceRow(ps))
+	return rows
+}
+
+// prNumberOfURL pulls the PR number out of the open-PR scan's URL —
+// the scan answers one url per line and `first` carries it. The pull
+// endpoint's number is the URL's trailing path segment; anything
+// unparseable yields 0 (the caller's skip signal), never a guessed
+// number.
+func prNumberOfURL(url string) int {
+	url = strings.TrimSpace(url)
+	url = strings.TrimSuffix(url, "/")
+	i := strings.LastIndex(url, "/")
+	if i < 0 {
+		return 0
+	}
+	n, err := strconv.Atoi(url[i+1:])
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+// tagSessionProvenance records one finished session's provenance on
+// the PR the pull the session closed: the agent/model label pair via
+// the #1065 engine, then the body block row via the REST PATCH
+// endpoint (`gh pr edit` is unusable on this box — see
+// stagePatchPayload). Best-effort by contract (#1066): each step warns
+// and continues on its own failure; the drain's outcome, the issue's
+// queue-state labels and the session's exit are never touched by any
+// failure here.
+func tagSessionProvenance(e *Env, repo string, number int, ps provenanceSession, say func(string)) {
+	if number <= 0 {
+		return
+	}
+	if say == nil {
+		say = func(string) {}
+	}
+	warn := func(err error) {
+		say(fmt.Sprintf("queue: provenance: WARNING could not tag PR #%d (%v) — the drain continues\n", number, err))
+	}
+	if err := EnsureProvenanceLabels(e, repo, number, provenanceRunner, ps.model); err != nil {
+		warn(err)
+	}
+	if err := upsertProvenanceBody(e, repo, number, ps); err != nil {
+		warn(err)
+	}
+}
+
+// upsertProvenanceBody appends/refreshes the session's row in the PR
+// body: the body is fetched plain (jq unquotes `.body`; the trailing
+// newline jq appends is stripped), spliced, and written back with the
+// same REST PATCH shape the close-reference path stages (#1032).
+func upsertProvenanceBody(e *Env, repo string, number int, ps provenanceSession) error {
+	pr := strconv.Itoa(number)
+	body, err := GhApp(e, "api", "repos/"+repo+"/pulls/"+pr, "--jq", ".body")
+	if err != nil {
+		return fmt.Errorf("provenance block fetch for PR #%d failed — %w", number, err)
+	}
+	updated := withProvenanceBlock(strings.TrimSuffix(body, "\n"), ps)
+	payload, err := stagePatchPayload("factory-provenance-*.json", updated)
+	if err != nil {
+		return fmt.Errorf("provenance block payload for PR #%d failed — %w", number, err)
+	}
+	defer os.Remove(payload)
+	if _, err := GhApp(e, "api", "repos/"+repo+"/pulls/"+pr, "-X", "PATCH", "--input", payload); err != nil {
+		return fmt.Errorf("provenance block write for PR #%d failed — %w", number, err)
+	}
+	return nil
+}

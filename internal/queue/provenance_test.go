@@ -17,6 +17,13 @@ const provTokenStubBody = `echo v1.token`
 // PROV_CREATE_RC/PROV_CREATE_MSG and `issue edit` with
 // PROV_EDIT_RC/PROV_EDIT_MSG.
 //
+// The `api` arm serves the #1066 body round-trip: a GET (no --input)
+// answers PROV_API_BODY verbatim; a PATCH answers nothing but copies
+// the --input payload — exactly what the caller staged — into
+// PROV_PATCH_LOG (one JSON line per patch, newline-terminated) so
+// tests assert the body that would have been written; PROV_API_FAIL_RC
+// rejects every api call, exercising the body step's warning lane.
+//
 // The env names carry no "STUB" stem on purpose: these are invocation
 // logs and misfire knobs, not seeded `*_OUT` outputs, so the
 // stubbed-boundary claim list (opencode/stubs.list) stays untouched.
@@ -36,6 +43,30 @@ fi
 if [ "$1" = "issue" ] && [ -n "$PROV_EDIT_RC" ]; then
   printf '%s' "$PROV_EDIT_MSG" >&2
   exit "$PROV_EDIT_RC"
+fi
+if [ "$1" = "api" ]; then
+  if [ "${PROV_API_FAIL_RC:-0}" != "0" ]; then
+    printf '%s\n' "gh: api $2 failed" >&2
+    exit "$PROV_API_FAIL_RC"
+  fi
+  patchfile=""; prev=""
+  for a in "$@"; do
+    case "$prev" in
+      --input) patchfile="$a" ;;
+    esac
+    prev="$a"
+  done
+  if [ -n "$patchfile" ]; then
+    if [ -n "$PROV_PATCH_LOG" ]; then
+      cat "$patchfile" >> "$PROV_PATCH_LOG"
+      echo >> "$PROV_PATCH_LOG"
+    fi
+    exit 0
+  fi
+  if [ -n "$PROV_API_BODY" ]; then
+    printf '%s' "$PROV_API_BODY"
+  fi
+  exit 0
 fi
 exit 0`
 
