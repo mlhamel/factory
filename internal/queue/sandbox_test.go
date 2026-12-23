@@ -811,6 +811,47 @@ func TestSandboxCheckImageMarker(t *testing.T) {
 			"FAIL: build marker factory-queue-factory:9.9.9: /etc/queue-image-build-9.9.9 unreadable or unparsable in factory-queue-factory:9.9.9: docker cp: Error: No such container:path: ",
 			":/etc/queue-image-build-9.9.9 — the marker is absent",
 			"FAIL: build marker factory-queue-base:9.9.9: /etc/queue-image-build-9.9.9 unreadable or unparsable in factory-queue-base:9.9.9: docker cp: Error: No such container:path: ",
+			// The staged repo dir carries versions.env but no
+			// docker/build.sh — half a kitchen, the recipe-less half
+			// of #1098: the rebuild hint names no recipe, the tag-key
+			// lead and the host-slot hint take over.
+			"      fix: bump the image key (QUEUE_DOCKER_IMAGE / factory.toml image, #722) to a tag built at its pin",
+			"or refresh the host slot (factory clean --apply, then setup) to re-pull the rebuilt image",
+		)
+		if strings.Contains(report, "run make docker-build in ") {
+			t.Errorf("a repo dir without the build recipe must not get the make docker-build hint:\n%s", report)
+		}
+		if want := "sandbox preflight failed: 2 of 9 checks failed"; !strings.Contains(err.Error(), want) {
+			t.Errorf("want summary %q, got: %v\n%s", want, err, report)
+		}
+	})
+	t.Run("a missing marker at a repo dir with the factory recipe keeps the rebuild fix", func(t *testing.T) {
+		e := sandboxEnv(t)
+		script := sandboxStageScript(t, e, "9.9.9")
+		t.Setenv("QUEUE_SANDBOX", "docker")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", script)
+
+		// The recipe is gone from the image: simulate with the marker
+		// file removed — docker cp dies with its own not-found line.
+		if err := os.Remove(sandboxStageMarker(t, e, "9.9.9")); err != nil {
+			t.Fatal(err)
+		}
+		// The factory's own recipe shape (#1098): the versions.env
+		// sandboxStageScript already lays down plus docker/build.sh
+		// beside it — with both files the dir implements the
+		// make docker-build recipe, so its rebuild lead must survive
+		// the re-print byte-for-byte.
+		if err := os.WriteFile(filepath.Join(e.RepoDir, "docker", "build.sh"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		report, err := SandboxCheck(e, false)
+		if err == nil {
+			t.Fatalf("an image without its build marker must fail the claim:\n%s", report)
+		}
+		sandboxWant(t, report,
+			"FAIL: build marker factory-queue-factory:9.9.9: /etc/queue-image-build-9.9.9 unreadable or unparsable in factory-queue-factory:9.9.9: docker cp: Error: No such container:path: ",
+			":/etc/queue-image-build-9.9.9 — the marker is absent",
 			"      fix: run make docker-build in "+e.RepoDir+" to rebuild the image at the expected pin",
 			"or bump the image key (QUEUE_DOCKER_IMAGE / factory.toml image, #722) to a tag built at its pin",
 			"or refresh the host slot (factory clean --apply, then setup) to re-pull the rebuilt image",
@@ -897,8 +938,14 @@ func TestSandboxCheckImageMarker(t *testing.T) {
 		}
 		sandboxWant(t, report,
 			"FAIL: build marker ghcr.io/mlhamel/second-velocity-session@sha256:abc123: ghcr.io/mlhamel/second-velocity-session@sha256:abc123 is a digest or no-tag ref — no pin derivable, /etc/queue-image-build-<pin> cannot even be named",
-			"      fix: run make docker-build in "+e.RepoDir+" to rebuild the image at the expected pin",
+			// Recipe-less repo dir again (#1098): the digest FAIL
+			// leads with the tag-key hint — make docker-build names
+			// no recipe here either.
+			"      fix: bump the image key (QUEUE_DOCKER_IMAGE / factory.toml image, #722) to a tag built at its pin",
 		)
+		if strings.Contains(report, "run make docker-build in ") {
+			t.Errorf("a repo dir without the build recipe must not get the make docker-build hint:\n%s", report)
+		}
 		if want := "sandbox preflight failed: 1 of 7 checks failed"; !strings.Contains(err.Error(), want) {
 			t.Errorf("want summary %q, got: %v\n%s", want, err, report)
 		}
