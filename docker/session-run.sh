@@ -55,24 +55,29 @@ repo_dir="${QUEUE_REPO_DIR:-$HOME/src/github.com/mlhamel/factory}"
 root="${FACTORY_QUEUE_ROOT:-$HOME/.local/share/factory/queue/${repo//\//-}}"
 worktree_dir="${QUEUE_WORKTREE_DIR:-$root/worktrees}"
 log_dir="${QUEUE_LOG_DIR:-$root/logs}"
-model="${QUEUE_MODEL:-ollama/glm-5.3-flash:cloud}"
 secs="${QUEUE_TIMEOUT_SECONDS:-3600}"
 cpus="${QUEUE_DOCKER_CPUS:-4}"
 memory="${QUEUE_DOCKER_MEMORY:-8g}"
 pids="${QUEUE_DOCKER_PIDS:-512}"
-# The default image tag follows the versions.env contract (#644): source the
-# file, and a pre-set OPENCODE_VERSION override keeps winning over it — the
-# same derivation docker/build.sh uses, never a literal here (the versions.env
-# OPENCODE_VERSION pin is the single source of truth). --image and
-# QUEUE_DOCKER_IMAGE stay the explicit overrides with the precedence below.
-if ! oc_version="$(. "${script_dir}/../versions.env" >/dev/null 2>&1 && printf '%s' "${OPENCODE_VERSION:-}")"; then
+# versions.env is the single source of truth for the two derivations
+# here (#644, #1097): the default image tag follows OPENCODE_VERSION
+# and — #1097 — the session model follows MODEL_DEFAULT (the Go side
+# embeds the same pin via pins.go, so what a keyless session bills and
+# labels as is one shared truth). --image and QUEUE_DOCKER_IMAGE stay
+# the explicit overrides with the precedence below; QUEUE_MODEL does
+# the same for the model. Sourced in a subshell, so versions.env's
+# exports stay local — nothing pollutes the launcher's environment.
+if ! versions_out="$(. "${script_dir}/../versions.env" >/dev/null 2>&1 && printf '%s\n%s' "${OPENCODE_VERSION:-}" "${MODEL_DEFAULT:-}")"; then
   echo "session-run: could not read versions.env from ${script_dir}/../versions.env" >&2
   exit 1
 fi
-if [ -z "${oc_version}" ]; then
-  echo "session-run: no OPENCODE_VERSION pin in versions.env" >&2
+oc_version="$(printf '%s' "${versions_out}" | sed -n '1p')"
+default_model="$(printf '%s' "${versions_out}" | sed -n '2p')"
+if [ -z "${oc_version}" ] || [ -z "${default_model}" ]; then
+  echo "session-run: missing OPENCODE_VERSION or MODEL_DEFAULT pin in versions.env" >&2
   exit 1
 fi
+model="${QUEUE_MODEL:-${default_model}}"
 image="${image:-${QUEUE_DOCKER_IMAGE:-factory-queue-factory:${oc_version}}}"
 netmode="${netmode:-${QUEUE_DOCKER_NETWORK:-fence}}"
 # QUEUE_DOCKER_RUNTIME (#597): optional docker --runtime passthrough.

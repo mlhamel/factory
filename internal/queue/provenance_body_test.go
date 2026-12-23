@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	pins "github.com/mlhamel/factory"
 )
 
 // provSession is the fixture session: a plausible stamp, a full model
@@ -150,6 +152,59 @@ func provTagHarness(t *testing.T) (*Env, string, string) {
 	t.Setenv("PROV_API_BODY", "Base body.\n\nCloses #42\n")
 	e.Model = "ollama/glm-5.3-flash:cloud"
 	return e, log, patchLog
+}
+
+// TestProvenanceSessionForFallsBackToSessionDefault: #1097 — a session
+// no queue-known model (keyless carrier, older launcher) is billed as
+// the versions.env default. provenanceSessionFor resolves the model
+// where the block is built, so the minted label carries the canonical
+// default tag and the row cell shows the real reference — no unknown,
+// and the provider column follows the resolved model.
+func TestProvenanceSessionForFallsBackToSessionDefault(t *testing.T) {
+	e, log, patchLog := provTagHarness(t)
+	e.Model = ""
+
+	ps := provenanceSessionFor(e, provSession.session, provSession.duration, provSession.usage)
+	if ps.model != pins.ModelDefault {
+		t.Fatalf("model = %q — want the versions.env default %q", ps.model, pins.ModelDefault)
+	}
+	if ps.provider != "ollama" {
+		t.Errorf("provider = %q — want ollama, derived from the resolved model", ps.provider)
+	}
+
+	// A queue-known model keeps winning over the default.
+	e.Model = "other/m:tag"
+	if got := provenanceSessionFor(e, "s", 0, sessionUsage{}).model; got != "other/m:tag" {
+		t.Errorf("known model overridden: %q", got)
+	}
+
+	// End to end: the empty-model session tags its PR with the
+	// default's label and rows the default's reference, not unknown.
+	e.Model = ""
+	var warns []string
+	tagSessionProvenance(e, "mlhamel/factory", 7, ps, func(s string) { warns = append(warns, s) })
+	minted := false
+	for _, line := range stubLines(t, log) {
+		if strings.Contains(line, "label create model:glm-5.3-flash") {
+			minted = true
+		}
+	}
+	if !minted {
+		t.Fatalf("no model:glm-5.3-flash label mint in the gh log:\n%s", strings.Join(stubLines(t, log), "\n"))
+	}
+	payload := stubLines(t, patchLog)
+	if len(payload) != 1 {
+		t.Fatalf("want one patch payload, got %d:\n%s", len(payload), strings.Join(payload, "\n"))
+	}
+	if !strings.Contains(payload[0], "| opencode | ollama/glm-5.3-flash:cloud | ollama |") {
+		t.Fatalf("row must show the resolved model reference:\n%s", payload[0])
+	}
+	if strings.Contains(payload[0], "unknown") {
+		t.Errorf("no unknown cells after the fallback:\n%s", payload[0])
+	}
+	if len(warns) != 0 {
+		t.Fatalf("fallback must stay silent, warnings:\n%s", strings.Join(warns, "\n"))
+	}
 }
 
 func TestTagSessionProvenanceHappyPath(t *testing.T) {

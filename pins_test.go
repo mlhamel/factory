@@ -53,6 +53,7 @@ func TestEmbeddedPins(t *testing.T) {
 		{"GH_VERSION", GhVersion, false},
 		{"GH_SHA256_AMD64", GhSha256Amd64, true},
 		{"GH_SHA256_ARM64", GhSha256Arm64, true},
+		{"MODEL_DEFAULT", ModelDefault, false},
 	} {
 		if tc.value == "" {
 			t.Errorf("%s resolved empty — versions.env lost it or the key was renamed", tc.name)

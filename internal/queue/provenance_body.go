@@ -5,6 +5,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
+
+	pins "github.com/mlhamel/factory"
 )
 
 // provenanceRunner is the runner-side label stem: SessionRun execs
@@ -46,6 +48,29 @@ func provenanceProvider(e *Env, model string) string {
 		return model[:i]
 	}
 	return ""
+}
+
+// provenanceSessionFor builds a finished session's provenanceSession
+// (#1097): the model is what the session was billed as — the queue's
+// e.Model when it knew it, else the versions.env MODEL_DEFAULT pin
+// (embedded via the pins package, the same pin docker/session-run.sh
+// sources for -e MODEL) — so a keyless session labels and rows as the
+// shared default instead of unknown. The provider column derives from
+// the resolved model. The fallback lives here, at the only place a
+// session's model is named: the label/row functions stay total and
+// empty-skipping (#1065, #1066).
+func provenanceSessionFor(e *Env, stamp string, duration float64, usage sessionUsage) provenanceSession {
+	model := e.Model
+	if model == "" {
+		model = pins.ModelDefault
+	}
+	return provenanceSession{
+		session:  stamp,
+		model:    model,
+		provider: provenanceProvider(e, model),
+		duration: duration,
+		usage:    usage,
+	}
 }
 
 // provBlock marks the provenance block's extent in a PR body. HTML

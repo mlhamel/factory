@@ -31,7 +31,7 @@ case_docker_session_run_egress_list_missing() {
   fixture="${CASE_HOME}/fake"
   mkdir -p "${fixture}/docker"
   cp "${ROOT}/docker/session-run.sh" "${fixture}/docker/session-run.sh"
-  printf 'OPENCODE_VERSION=0.0.0-egress-fixture\n' > "${fixture}/versions.env"
+  printf 'OPENCODE_VERSION=0.0.0-egress-fixture\nMODEL_DEFAULT=ollama/glm-5.3-flash:cloud\n' > "${fixture}/versions.env"
   rc=0
   bash "${fixture}/docker/session-run.sh" 649 --prompt "hello" --dry-run \
     > "${CASE_HOME}/dry.out" 2> "${CASE_HOME}/dry.err" || rc=$?
@@ -48,7 +48,7 @@ case_docker_session_run_egress_list_hostless() {
   fixture="${CASE_HOME}/fake"
   mkdir -p "${fixture}/docker"
   cp "${ROOT}/docker/session-run.sh" "${fixture}/docker/session-run.sh"
-  printf 'OPENCODE_VERSION=0.0.0-egress-fixture\n' > "${fixture}/versions.env"
+  printf 'OPENCODE_VERSION=0.0.0-egress-fixture\nMODEL_DEFAULT=ollama/glm-5.3-flash:cloud\n' > "${fixture}/versions.env"
   printf '# comment-only file, no host anywhere\n#\n' \
     > "${fixture}/docker/egress-allow-hosts.txt"
   rc=0
