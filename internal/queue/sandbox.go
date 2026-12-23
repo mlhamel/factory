@@ -459,10 +459,40 @@ func sandboxReadImageMarker(ctx context.Context, tag, pin string) (string, error
 // sandboxImageMarkerFix is the one remediation every marker failure
 // names (#1053): rebuild at the expected pin, or move to a tag whose
 // build matches it, or refresh the host slot to pick the rebuild up.
+// The rebuild lead is repo-aware (#1098): only a repo dir that
+// implements the factory recipe — versions.env at the root AND
+// docker/build.sh, the files make docker-build consumes — keeps the
+// rebuild hint. A CI-published queue image's repo carries neither file,
+// so make docker-build there names a recipe that does not exist, and
+// the FAIL leads with the tag-key / host-slot hints instead: the
+// executable alternatives for an image no repo-side command rebuilds.
 func sandboxImageMarkerFix(e *Env) string {
-	return "run make docker-build in " + e.RepoDir + " to rebuild the image at the expected pin\n" +
-		"or bump the image key (QUEUE_DOCKER_IMAGE / factory.toml image, #722) to a tag built at its pin\n" +
+	if sandboxRepoHasBuildRecipe(e.RepoDir) {
+		return "run make docker-build in " + e.RepoDir + " to rebuild the image at the expected pin\n" +
+			"or bump the image key (QUEUE_DOCKER_IMAGE / factory.toml image, #722) to a tag built at its pin\n" +
+			"or refresh the host slot (factory clean --apply, then setup) to re-pull the rebuilt image"
+	}
+	return "bump the image key (QUEUE_DOCKER_IMAGE / factory.toml image, #722) to a tag built at its pin\n" +
 		"or refresh the host slot (factory clean --apply, then setup) to re-pull the rebuilt image"
+}
+
+// sandboxRepoHasBuildRecipe reports whether the repo dir implements the
+// factory image recipe the make docker-build hint names (#1098):
+// versions.env at the root and docker/build.sh beside it. Two local file
+// stats — no docker call, no network. Both files together are the
+// signal: either alone is half a kitchen, and a false "yes" would print
+// the unexecutable advice again, so a dir missing either gets the
+// tag-key / host-slot remediation.
+func sandboxRepoHasBuildRecipe(repoDir string) bool {
+	if repoDir == "" {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(repoDir, "versions.env"))
+	if err != nil {
+		return false
+	}
+	_, err = os.Stat(filepath.Join(repoDir, "docker", "build.sh"))
+	return err == nil
 }
 
 // sandboxCheckImageMarker is the per-image half of the tag gate: after
