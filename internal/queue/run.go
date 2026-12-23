@@ -1180,13 +1180,7 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 		// effort: any refusal warns and the drain continues with
 		// its outcome unchanged.
 		if n := prNumberOfURL(first); n > 0 {
-			tagSessionProvenance(e, repo, n, provenanceSession{
-				session:  t.stamp,
-				model:    e.Model,
-				provider: provenanceProvider(e, e.Model),
-				duration: duration,
-				usage:    usage,
-			}, say)
+			tagSessionProvenance(e, repo, n, provenanceSessionFor(e, t.stamp, duration, usage), say)
 		}
 	}
 

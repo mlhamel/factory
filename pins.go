@@ -84,6 +84,11 @@ var (
 	GhSha256Arm64     = pin("GH_SHA256_ARM64")
 )
 
+// ModelDefault is the shared session model (issue #1097): what a
+// keyless session is billed as and what the drainer's provenance falls
+// back to — the same pin docker/session-run.sh sources for -e MODEL.
+var ModelDefault = pin("MODEL_DEFAULT")
+
 func pin(key string) string {
 	value, ok := parsed[key]
 	if !ok {

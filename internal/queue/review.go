@@ -752,13 +752,7 @@ func runReviewTask(e *Env, repo string, t *reviewTask, secs int, say func(string
 	// refusal warns and the drain continues; the outcome above is
 	// already recorded and never re-decided here.
 	if n, err := strconv.Atoi(t.n); err == nil && n > 0 {
-		tagSessionProvenance(e, repo, n, provenanceSession{
-			session:  t.stamp,
-			model:    e.Model,
-			provider: provenanceProvider(e, e.Model),
-			duration: duration,
-			usage:    usage,
-		}, say)
+		tagSessionProvenance(e, repo, n, provenanceSessionFor(e, t.stamp, duration, usage), say)
 	}
 	var att passArtifact
 	if t.closing != "" {

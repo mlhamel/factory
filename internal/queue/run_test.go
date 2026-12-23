@@ -3350,11 +3350,12 @@ func dockerRealSetup(t *testing.T) (*Env, string, string, string) {
 	if err != nil {
 		t.Skipf("the repo docker/session-run.sh is not reachable from the test tree: %v", err)
 	}
-	// Mirrored stage (#644): the script under <base>/docker/ with
+	// Mirrored stage (#644, #1097): the script under <base>/docker/ with
 	// versions.env right above it, the same relative layout production
-	// runs. The pin is a fixture sentinel, not the repo's 2.5.1 — a run
-	// line carrying factory-queue-factory:9.9.9 proves the tag was
-	// derived from THIS staged file, never by ambient coincidence.
+	// runs. Both pins are fixture sentinels, not the repo's values — a run
+	// line carrying factory-queue-factory:9.9.9 (image tag) and
+	// -e MODEL=ollama/fixture-model:9.9.9 (model default, #1097) proves
+	// each was derived from THIS staged file, never by ambient coincidence.
 	script := filepath.Join(base, "docker", "real-session-run.sh")
 	if err := os.MkdirAll(filepath.Dir(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -3362,7 +3363,8 @@ func dockerRealSetup(t *testing.T) (*Env, string, string, string) {
 	if err := os.WriteFile(script, data, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	pin := `export OPENCODE_VERSION="9.9.9"` + "\n"
+	pin := `export OPENCODE_VERSION="9.9.9"` + "\n" +
+		`export MODEL_DEFAULT="ollama/fixture-model:9.9.9"` + "\n"
 	if err := os.WriteFile(filepath.Join(base, "versions.env"), []byte(pin), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -3563,7 +3565,7 @@ func TestSessionRunDockerRealScriptRealRun(t *testing.T) {
 		"-e GITHUB_APP_KEY_FILE=/secrets/github-app.pem",
 		"-e REPO_SLUG=mlhamel/factory",
 		"-e TITLE=queue #42 (docker proto)",
-		"-e MODEL=ollama/glm-5.3-flash:cloud",
+		"-e MODEL=ollama/fixture-model:9.9.9",
 		"-e SESSION_TIMEOUT=61",
 		"-w /workspace",
 		"bash",
