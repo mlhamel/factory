@@ -922,7 +922,11 @@ state, and requeues the issue to `agent-ready` with one comment
 (first line `Queue drainer: requeued — infra failure: …`). The
 tripping pass never parks the issue on
 `needs-human` (a launcher death is nobody's agent failure) and its
-unproductive tally is untouched. Failing to record the open state
+unproductive tally is untouched. A claimed sibling of the tripping
+pass can still finish after the open lands: its unproductive tally
+is frozen and it requeues like a plain failed pass — the breaker
+hold never turns a sibling's ordinary failure into a `needs-human`
+park on the misattributed warning. Failing to record the open state
 is not fatal — the pass still requeues, the drain log carries a
 WARNING, and the next matching pass re-trips.
 
@@ -939,6 +943,8 @@ writes them. The read side is fail-open like every other state
 file — an absent, unreadable, unparseable or stateless record
 reads closed — so a broken disk can never wedge the queue shut;
 the write side is tmp+rename so a reader never sees a torn file.
+(The open match is exact: only a lowercase `open` state holds, so
+a hand-written `Open` or `OPEN` reads closed until restated.)
 
 While the record reads open, every claim holds repo-wide: the
 drain (`queue: infra breaker OPEN — holding all claims (…)`) names
@@ -949,8 +955,12 @@ targeted run held (…)`). Nothing refills and nothing is
 labeled — the tally, the requeue comments and the `needs-human`
 parking are all downstream of a claim and stop with it — while
 sessions already running are not paused: the hold guards claims,
-not the press's resident work. A held pass still drains the empty
-queue line (`queue empty — nothing to drain`) and exits clean.
+not the press's resident work. The review loop runs outside the
+hold the same way (review passes keep running while new drain
+claims pause): this core's guard covers the new-issue claims, and
+the review side claims work that is already done. A held pass
+still drains the empty queue line (`queue empty — nothing to
+drain`) and exits clean.
 
 This core only ships the open side: there is no timer and no
 auto-close. The close belongs to the probe sibling — the

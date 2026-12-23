@@ -159,10 +159,12 @@ func unproductiveAdvance(e *Env, n string, pass unproductivePass) (count int, ok
 	}
 	// #1086: breaker open — the tally stands. A launcher death is the
 	// breaker's evidence, not the issue's unproductive resume; nothing
-	// advances and no park rounds closer. In the drain the point is
-	// unreachable (the trip branch returns before this call, and the
-	// claim gates hold everything else); direct callers get the
-	// do-nothing shape the unwritable write shares.
+	// advances and no park rounds closer. The tripping pass returns
+	// before this call, but a claimed sibling can finish after the
+	// trip and reach the guard: it gets this do-nothing shape — the
+	// same one the failed write shares — and the drain tail tells
+	// hold from failed write with its own breakerOpen check,
+	// requeueing on the hold while the failed write still blocks.
 	if breakerOpen(e) {
 		return 0, false
 	}

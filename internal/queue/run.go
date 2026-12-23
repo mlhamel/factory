@@ -1371,6 +1371,24 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 			}
 			return true, nil
 		}
+		// #1086: (0,false) is the breaker's hold, not a failed tally
+		// write — the guard inside unproductiveAdvance returns the
+		// same shape on exactly this gate. The pass that tripped the
+		// breaker returns earlier, but a claimed sibling can finish
+		// unproductive into the open hold: the trip owns the episode
+		// and the tally stands frozen, so the pass requeues for a
+		// fresh session exactly like a plain under-cap pass instead
+		// of parking needs-human on a verdict the breaker never
+		// blamed it for. An unwritable tally does not pass this gate
+		// and keeps the fail-closed block below.
+		if first == "" && unproductiveEnabled(e) && breakerOpen(e) {
+			say(fmt.Sprintf("queue: issue #%s: unproductive tally frozen — infra breaker open; requeued for a fresh session\n", t.n))
+			freezeClaimProgress(e, repo, claimFile(t.logFile), "requeued — "+reason)
+			if err := requeueIssue(e, repo, t.n, reason+" (unproductive tally frozen — infra breaker open)", note); err != nil {
+				return false, err
+			}
+			return true, nil
+		}
 		if first == "" && unproductiveEnabled(e) {
 			say(fmt.Sprintf("queue: issue #%s: WARNING could not record the unproductive pass — fail-closed to needs-human\n", t.n))
 		}

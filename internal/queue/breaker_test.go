@@ -384,6 +384,113 @@ func TestBreakerRunTripsOnExit3(t *testing.T) {
 	}
 }
 
+// #1086: the sibling rule on a mixed pass. Issue #42 dies to the
+// launcher (exit 3, near-empty log: the trip signature) while its
+// claimed sibling #43 fails the ordinary way (exit 1, a fat log)
+// after the open lands. The breaker hold inside unproductiveAdvance
+// freezes the sibling's tally, and the drain tail requeues it for a
+// fresh session instead of parking needs-human on the misattributed
+// WARNING. Deterministic by a double handshake of bounded polls, no
+// fixed sleeps: the sibling's stub spins on the breaker state file,
+// and the tripping stub spins on the sibling's start line — so the
+// claim lands while the breaker is closed and the hold while it is
+// open, both observed, never raced.
+func TestBreakerHoldsSiblingTally(t *testing.T) {
+	t.Setenv("QUEUE_MAX_PARALLEL", "2")
+	pathDir, data := drainSetup(t)
+	stubTail(t, pathDir)
+	drainQueue2(t, data, "")
+	t.Setenv("STUB_MARKERS", filepath.Join(filepath.Dir(pathDir), "markers.log"))
+	stubBin(t, pathDir, "opencode", `for last in "$@"; do :; done
+n="$(printf '%s\n' "$last" | sed -En '/issue #[0-9]+/{s/.*issue #([0-9]+).*/\1/p;q;}')"
+echo "opencode run $n" >> "$STUB_OPENCODE_LOG"
+if [ "$n" = "42" ]; then
+	i=0
+	while { [ ! -f "$STUB_OPENCODE_LOG" ] || ! grep -q "run 43" "$STUB_OPENCODE_LOG"; } && [ "$i" -lt 500 ]; do
+		i=$((i + 1))
+		sleep 0.01 >/dev/null 2>&1
+	done
+	echo boom
+	exit 3
+fi
+echo "$n rides the hold" >> "$STUB_MARKERS"
+i=0
+while [ ! -f "$BREAKER_TRIP_FILE" ] && [ "$i" -lt 500 ]; do
+	i=$((i + 1))
+	sleep 0.01 >/dev/null 2>&1
+done
+echo "$n saw the breaker open after $i polls" >> "$STUB_MARKERS"
+i=0
+while [ "$i" -lt 31 ]; do
+	echo "fat session log: an ordinary failure past the trip's near-empty gate"
+	i=$((i + 1))
+done
+exit 1`)
+	e := breakerEnv(t, pathDir)
+	e.UnproductiveStateFile = filepath.Join(filepath.Dir(pathDir), "unproductive-state.json")
+	t.Setenv("BREAKER_TRIP_FILE", e.BreakerStateFile)
+
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !containsFragment(out, "queue: issue #42 failed: infra failure: sandbox runner exited 3") {
+		t.Fatalf("want #42's infra failure line, got:\n%s", out)
+	}
+	if !containsFragment(out, "queue: infra breaker OPEN — tripped by issue #42") {
+		t.Fatalf("want the trip line, got:\n%s", out)
+	}
+	if !containsFragment(out, "queue: issue #43: unproductive tally frozen — infra breaker open; requeued for a fresh session") {
+		t.Fatalf("want #43's frozen-tally requeue, got:\n%s", out)
+	}
+	if !containsFragment(out, "queue: slot refill held — infra breaker OPEN") {
+		t.Fatalf("want the refill hold while open, got:\n%s", out)
+	}
+	if strings.Contains(out, "WARNING could not record the unproductive pass") || strings.Contains(out, "parks it for a human") {
+		t.Fatalf("the breaker hold must not park the sibling, got:\n%s", out)
+	}
+	rec := readBreaker(e)
+	if rec.State != breakerStateOpen {
+		t.Fatalf("record after the pass = %+v, want open", rec)
+	}
+	if !containsFragment(rec.Reason, "sandbox runner exited 3 before starting the session") {
+		t.Errorf("trip reason lost the evidence: %q", rec.Reason)
+	}
+	if _, err := os.Stat(e.UnproductiveStateFile); !os.IsNotExist(err) {
+		t.Errorf("the sibling's tally must stand frozen (no state file), stat: %v", err)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(ghLog, unproductiveCommentPrefix) {
+		t.Errorf("the breaker hold parked a sibling, gh log:\n%s", ghLog)
+	}
+	if !containsFragment(ghLog, "unproductive tally frozen — infra breaker open") {
+		t.Errorf("#43's requeue comment lost the frozen-tally note, gh log:\n%s", ghLog)
+	}
+	if !containsFragment(ghLog, "requeued — infra failure: sandbox runner exited 3") {
+		t.Errorf("#42's Ready requeue comment missing, gh log:\n%s", ghLog)
+	}
+
+	// The next Run holds: no claim, no refill, no new session —
+	// neither requeue is claimable while the record reads open.
+	sessionsBefore := sessionCount(t)
+	out, err = Run(e)
+	if err != nil {
+		t.Fatalf("held Run: %v\n%s", err, out)
+	}
+	if !containsFragment(out, "queue: infra breaker OPEN — holding all claims") {
+		t.Fatalf("want the hold line on the next pass, got:\n%s", out)
+	}
+	if !containsFragment(out, "queue: queue empty — nothing to drain") {
+		t.Fatalf("want the empty-queue contract on the held claim, got:\n%s", out)
+	}
+	if got := sessionCount(t); got != sessionsBefore {
+		t.Errorf("the held pass launched %d more sessions, want none", got-sessionsBefore)
+	}
+}
+
 // sessionCount reads the opencode stub's launch log: one "opencode
 // run" line per session the drain actually launched.
 func sessionCount(t *testing.T) int {

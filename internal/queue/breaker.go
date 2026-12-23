@@ -196,10 +196,13 @@ func breakerTripVerdict(e *Env, rc int, logFile string, elapsed time.Duration, p
 		breakerRC, seen, int(elapsed.Seconds()))
 }
 
-// breakerTrip records the open state. Idempotent: a record already
-// open stands as-is — the first tripping pass owns State, Reason and
-// Since, and a parallel pass claimed before the hold landed cannot
-// rewind the open moment. The caller treats an error as fail-open:
+// breakerTrip records the open state. Idempotent on a sequential
+// trip order: a record already open stands as-is — the first
+// tripping pass owns State, Reason and Since, and a later matching
+// pass cannot rewind the open moment. Concurrent tripping passes are
+// not serialized: the read-then-write is last-writer-wins on the
+// evidence, the same tolerance as the other state-file writes. The
+// caller treats an error as fail-open:
 // the tripping pass still requeues (never blocks on infra evidence),
 // and the next pass that collects the triple re-trips against the
 // (still unwritable) file.
