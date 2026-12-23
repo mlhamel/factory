@@ -1177,6 +1177,15 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 		// removeWorktreeForTask below destroys it. The success path
 		// below never touches it.
 		autopsy = autopsyGather(e, t.n, t.dir, t.stamp, rc, first, "", t.logFile, salvage, start)
+		if rc == 0 && first == "" {
+			// #1092: a finished pass with no PR may have parked the
+			// issue deliberately — the park comment and the needs-human
+			// label live on the issue, so the GitHub trail, not the
+			// worktree's, is the verdict. Probe before classifying:
+			// the empty-trail provider-stall rung reads a park as a
+			// transport failure otherwise.
+			autopsy.ParkStop = sessionParkStop(e, repo, t.n)
+		}
 		class, evidence = autopsyClassify(autopsy)
 	}
 	// #1064: every decided pass outcome leaves its durable transcript
@@ -1556,6 +1565,60 @@ func sessionLogError(transcriptPath string) string {
 			return kind
 		default:
 			return kind + ": " + msg
+		}
+	}
+	return ""
+}
+
+// sessionParkStop recognizes the deliberate needs-human stop a
+// finished session left on the issue (#1092): the park comment the
+// prompts spell (starting with the clarification marker — #104,
+// #919) or the needs-human label the park's relabel leaves behind.
+// The park's trail lives on GitHub, not in the worktree, so a parked
+// pass otherwise reads as the empty-trail shape the provider-stall
+// rung mislabels. The park comment's evidence is its first content
+// line past the marker line itself — a #1054-style park explains the
+// stop right after the marker — and the label alone still counts,
+// relabel failures at 403 lanes included. Best effort by
+// construction: an unreadable thread or label inventory parks
+// nothing, and the classification falls back to the worktree
+// evidence.
+func sessionParkStop(e *Env, repo, n string) string {
+	out, err := GhApp(e, "issue", "view", n, "--repo", repo,
+		"--json", "comments", "--jq", "[.comments[].body]")
+	if err != nil {
+		return ""
+	}
+	var bodies []string
+	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &bodies); err != nil {
+		return ""
+	}
+	for i := len(bodies) - 1; i >= 0; i-- {
+		if !strings.Contains(bodies[i], clarificationMarker) {
+			continue
+		}
+		for _, raw := range strings.Split(bodies[i], "\n") {
+			line := strings.TrimSpace(raw)
+			if line == clarificationMarker {
+				continue
+			}
+			line = strings.TrimSpace(strings.TrimPrefix(line, clarificationMarker))
+			if line == "" {
+				continue
+			}
+			return autopsyClamp(line)
+		}
+	}
+	labels, err := GhApp(e, "issue", "view", n, "--repo", repo,
+		"--json", "labels", "--jq", "[.labels[].name]")
+	if err == nil {
+		var names []string
+		if json.Unmarshal([]byte(strings.TrimSpace(labels)), &names) == nil {
+			for _, name := range names {
+				if name == e.Labels.NeedsHuman {
+					return "the session relabeled the issue to " + e.Labels.NeedsHuman
+				}
+			}
 		}
 	}
 	return ""
@@ -1966,7 +2029,9 @@ func attachPassArtifact(e *Env, repo, n, logFile, outcome, stamp string, diag pa
 	// #1074: artifact names are dash-case — GitHub rejects the old
 	// space-and-parenthesis spelling on attach, which dropped the
 	// evidence exactly when a pass needed it on record. Prose keeps
-	// its wording; only the --name values are dash-case.
+	// its wording; only the --name values are dash-case. #1092's
+	// paren-free form stays satisfied: dash-case is the stricter
+	// charset of the two empirical claims.
 	name, src, noun := "session-log-"+stamp+"-"+outcome, logFile, "session log"
 	att := passArtifact{Issue: n, Local: logFile}
 	if stat, err := os.Stat(logFile); err != nil || stat.Size() == 0 {

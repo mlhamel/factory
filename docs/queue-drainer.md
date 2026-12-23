@@ -533,7 +533,14 @@ configured nothing invents a cost figure.
     check (see `docs/agent-queue.md`, "Splitting large issues"; a
     hybrid — a work spec in the issue's own body AND a parent of step
     sub-issues — is restructured first instead of asked about, see
-    `docs/issue-splitting.md`), then
+    `docs/issue-splitting.md`; a criterion that at pickup or
+    mid-flight needs manual human verification beyond reviewing or
+    merging the PR — listening, hardware, visual checks, machine or
+    account access the agent lacks — leaves the issue for its own
+    `needs-human` verification issue, a sub-issue of the parent
+    blocked by the work issue or its PR, with a short checklist and
+    the evidence expected; the work issue keeps the agent-verifiable
+    remainder), then
     the dated topic branch, plan first,
     tests + linter, with the change review launched parallel to it and
     the first commit held for its verdict (the drainer prompt,
@@ -595,10 +602,10 @@ configured nothing invents a cost figure.
     `~/.local/share/factory/queue/<owner--repo>/`; once the pass's
     outcome is decided (see step 12), the session's transcript is
     attached to the issue as an artifact named
-    `Agent session log <timestamp> (<outcome>)` — the same timestamp
+    `session-log-<timestamp>-<outcome>` — the same timestamp
     as the log file's name, the outcome one of the pass endings below;
     an empty or missing log instead attaches a bounded diagnostic
-    bundle named `Agent session diagnostic <timestamp> (<outcome>)`
+    bundle named `session-diag-<timestamp>-<outcome>`
     (issue #1064, see _Session log artifacts_ below).
 12. Teardown + verify, per task while its slot lock is still held. The
     open-PR check (`gh pr list`) runs first — its verdict decides the
@@ -612,7 +619,7 @@ configured nothing invents a cost figure.
     (tracked and untracked) is written beside the session log as
     `issue-<N>-<stamp>.log.wip.md` — outside the worktree, so the removal
     cannot lose it — and attached as an artifact named
-    `WIP snapshot <stamp>`. Snapshots are capped at 4 MiB; over the cap
+    `wip-snapshot-<stamp>`. Snapshots are capped at 4 MiB; over the cap
     the snapshot is dropped with a loud warning and the worktree is
     removed as-is. Salvage is best-effort like every upload: a failure
     logs a `WARNING` to the journal and the drain continues. Then the
@@ -836,6 +843,55 @@ recorded override; a bare relabel parks the issue again. Records
 whose passes autopsied as anything else keep the plain approval
 semantics.
 
+## The contract backtest (#1035)
+
+The checkpoint, phase-budget, autopsy and size-gate paragraphs above
+spell a contract; the backtest measures whether it holds. It is a
+test-only harness — `internal/queue/contract_backtest.go`
+(`contractBacktest(input) → contractBacktestReport`, plus a
+deterministic render), the same shape as #987's estimate replay: no
+CLI wiring, invoked from its own test and from any future report
+tool. It reads three corpora the drainer already writes and nothing
+else — `costs.jsonl`, `unproductive-state.json` and the paired
+session logs — and answers #1035's metric sentence:
+
+- **unproductive passes / autopsy classes** — the state file's
+  per-issue tally, every recorded pass's class counted per pass so
+  the repeat shape is visible (provider-stall ×4 on #1035's two
+  park episodes).
+- **repeat failures** — cost records whose outcome shipped nothing
+  (anything but `pr` / `done` / empty), grouped per issue and
+  time-sorted: index 0 is the first failure, the rest are repeats,
+  with mean and worst duration per group.
+- **time to first checkpoint** — per paired session log: the log's
+  first event timestamp to the first `tool_use` line whose input
+  hint is a `git push` (the pushed-commit half of the #1031
+  contract; the logbook half is not session-log data, so the metric
+  names what it measures). Reaped or never-pushed logs stay visible
+  as the paired-count denominator.
+- **split-before-ready rate** — among issues where a recorded pass
+  declared a split rung ("split smaller first milestone",
+  "narrower scope/split"), the share with no shipped `pr` predating
+  the declaration stamp. A tally pinned to a split rung without a
+  recorded declaring pass is reported beside the rate — no stamp to
+  evaluate, never folded in.
+- **recovered WIP rate** — passes carrying salvage evidence (a filed
+  artifact, a salvage file list, or a surviving session branch);
+  branch-only salvage is refused on `missing-checkpoint` and
+  `provider-stall` passes, whose WIP never left the slot.
+- **human override declarations** — passes that declared the
+  human-override rung and tallies pinned to it: the recorded surface
+  of the override path spelled out above.
+
+Determinism contract: every timestamp comes from an input (a cost
+record's time, a log line's stamp, a pass stamp) — the same corpora
+render the same report byte for byte, wall-clock and mtimes carry no
+weight. Advisory contract: the harness writes nothing — no queue
+state mutation, no gate, no relabel; the numbers are evidence for
+the humans reviewing the contract, alongside the sweep (#1053) and
+the park-release release lane, and larger gaps found by reading it
+file back to the owning slice.
+
 ## Parallel sessions and worktrees
 
 Sessions never run in the main checkout. Every claimed issue gets a
@@ -893,13 +949,13 @@ artifact`, public preview) — every outcome, not just the failing ones
 `stalled`, `needs-human`), a startup failure before the session ever
 ran (`startup-error`), and a drain wedge between the session and the
 outcome record (`scan-error`; say-only, no comment). The artifact name
-carries the outcome: `Agent session log <YYYYMMDD-HHMMSS>
-(<outcome>)`, the same stamp as the log file
+carries the outcome: `session-log-<YYYYMMDD-HHMMSS>-<outcome>`, the
+same stamp as the log file
 `issue-<N>-<stamp>.log` under `LOG_DIR` (the per-repo `logs/`
 directory), which stays in place. A session whose log is empty or
 missing has no transcript to show, so the artifact is a **diagnostic
-bundle** instead — `Agent session diagnostic <YYYYMMDD-HHMMSS>
-(<outcome>)`, a bounded markdown summary beside the log
+bundle** instead — `session-diag-<YYYYMMDD-HHMMSS>-<outcome>`, a
+bounded markdown summary beside the log
 (`issue-<N>-<stamp>.log.diag.md`) naming the issue, the outcome, the
 stamp, the runner trio (provider/model/sandbox), the log's state
 (empty/missing and why), the launcher error and the stall
@@ -1041,7 +1097,7 @@ drainer failure reason) keep a trimmed one-line head, and
 lines.
 
 A failed or PR-less session that leaves uncommitted work in its slot
-gets a second artifact: name `WIP snapshot <YYYYMMDD-HHMMSS>` (same
+gets a second artifact: name `wip-snapshot-<YYYYMMDD-HHMMSS>` (same
 stamp as the log file), body = a two-line header (what was salvaged,
 the stamp, the restore command) followed by the full
 `git diff --cached --binary --full-index` of a `git add -A` over the
@@ -1118,8 +1174,8 @@ never silent scope creep. The session's log lands next to the drain
 logs as `issue-<N>-<stamp>-review.log` and, once the review pass's
 outcome is decided, its transcript is attached to the PR's closing
 issue under the same #1064 contract the drain passes use:
-`Agent session log <stamp> (<outcome>)` — or the
-`Agent session diagnostic <stamp> (<outcome>)` bundle when the log
+`session-log-<stamp>-<outcome>` — or the
+`session-diag-<stamp>-<outcome>` bundle when the log
 is empty or the launch never got that far (`startup-error`); a
 failed review pass's `needs-human` comment cites the artifact. A
 review task whose PR closes no issue has nothing to attach to — the

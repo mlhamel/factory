@@ -1086,6 +1086,45 @@ func TestRunNoPR(t *testing.T) {
 	if !strings.Contains(ghLog, "--name session-diag-") || !strings.Contains(ghLog, "-needs-human") {
 		t.Fatalf("want the diagnostic attached under the needs-human outcome, gh log:\n%s", ghLog)
 	}
+	if !strings.Contains(ghLog, "--json comments") {
+		t.Fatalf("want the park probe to scan the thread and fall open when it cannot read it (#1092), gh log:\n%s", ghLog)
+	}
+}
+
+// #1092: a finished pass that parked the issue deliberately — the
+// clarification-marker comment the drain prompt spells — must read as
+// a needs-human stop, not the empty-trail provider-stall the worktree
+// autopsy would call it. The probe reads the GitHub trail and takes
+// the park comment's first content line as its evidence; a comment
+// that beats the label fallback shows in that verbatim evidence line.
+func TestRunNoPRParkedNeedsHuman(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, "")
+	writeStubData(t, data, "comments-42", `{"comments":[{"body":"**Question for the human:**\nthe chosen fix is to pin the retry budget in the drain config\n\n(queue: session 20261223-111235)"}]}`)
+	e := drainEnv(t, pathDir)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "failed as `needs-human stop`: the chosen fix is to pin the retry budget in the drain config") {
+		t.Fatalf("want the parked pass classified from the park comment, got:\n%s", out)
+	}
+	if strings.Contains(out, "provider-stall") {
+		t.Fatalf("the park must outrank the empty-trail provider-stall rung, got:\n%s", out)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ghLog, "issue edit 42") {
+		t.Fatalf("want issue #42 blocked, gh log:\n%s", ghLog)
+	}
+	if !strings.Contains(ghLog, "--json comments") {
+		t.Fatalf("want the park probe to scan the thread, gh log:\n%s", ghLog)
+	}
+	if !strings.Contains(ghLog, "--name session-diag-") || !strings.Contains(ghLog, "-needs-human") {
+		t.Fatalf("want the diagnostic attached under the needs-human outcome, gh log:\n%s", ghLog)
+	}
 }
 
 func TestRunPRClosingAlias(t *testing.T) {

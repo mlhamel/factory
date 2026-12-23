@@ -35,7 +35,11 @@ func TestAutopsyClassify(t *testing.T) {
 		expected string
 		evidence string
 	}{
-		{"run error outranks everything", autopsyInfo{RunErr: "boom", Unpushed: 3, Logbook: true},
+		{"a deliberate park outranks everything", autopsyInfo{ParkStop: "the chosen fix is to pin the retry budget"},
+			autopsyClassNeedsHumanStop, "the chosen fix is to pin the retry budget"},
+		{"a park outranks even a run error", autopsyInfo{ParkStop: "paused for the human", RunErr: "boom"},
+			autopsyClassNeedsHumanStop, "paused for the human"},
+		{"run error outranks the work-trail rungs", autopsyInfo{RunErr: "boom", Unpushed: 3, Logbook: true},
 			autopsyClassInfrastructure, "session error: boom"},
 		{"run error evidence is clamped", autopsyInfo{RunErr: strings.Repeat("x", 300)},
 			autopsyClassInfrastructure, "session error: " + strings.Repeat("x", 200) + "..."},
@@ -107,6 +111,8 @@ func TestAutopsyPickMaterial(t *testing.T) {
 		{autopsyClassImplementation, autospHuman(), autospHuman()},
 		{autopsyClassOversize, "different verification plan", "narrower scope/split"},
 		{autopsyClassUnknown, "narrower scope/split", "different verification plan"},
+		{autopsyClassNeedsHumanStop, "", "the human's chosen fix lands"},
+		{autopsyClassNeedsHumanStop, "the human's chosen fix lands", autospHuman()},
 		{"hand-edited state file", "narrower scope/split", autospHuman()},
 	} {
 		if got := autopsyPickMaterial(tc.class, tc.last); got != tc.next {

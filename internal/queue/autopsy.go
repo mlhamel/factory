@@ -29,6 +29,7 @@ const (
 	autopsyClassSlowVerification  = "slow-verification"
 	autopsyClassImplementation    = "implementation"
 	autopsyClassAmbiguity         = "ambiguity"
+	autopsyClassNeedsHumanStop    = "needs-human stop"
 	autopsyClassUnknown           = "unknown"
 	unproductiveMaterialHuman     = "human override"
 )
@@ -47,6 +48,7 @@ var autopsyLadders = map[string][]string{
 	autopsyClassSlowVerification:  {"different verification plan", "narrower scope/split", unproductiveMaterialHuman},
 	autopsyClassImplementation:    {"narrower scope/split", "different verification plan", unproductiveMaterialHuman},
 	autopsyClassAmbiguity:         {"corrected premise", unproductiveMaterialHuman},
+	autopsyClassNeedsHumanStop:    {"the human's chosen fix lands", unproductiveMaterialHuman},
 	autopsyClassUnknown:           {"narrower scope/split", "different verification plan", unproductiveMaterialHuman},
 }
 
@@ -65,6 +67,7 @@ type autopsyInfo struct {
 	Pushed        bool          // the checkpoint saw a pushed tip (PushedAt non-zero)
 	Unpushed      int           // commits on HEAD the pushed tip does not reach
 	Duration      time.Duration // wall time the pass ran, for the timeout lines only
+	ParkStop      string        // the deliberate park the issue showed (#1092); empty when it did not
 	LogEmpty      bool          // the pass log is missing or zero bytes — no transcript ever landed
 }
 
@@ -116,7 +119,9 @@ func autopsyVerdict(rc int, first, runErr string) string {
 
 // autopsyClassify applies the classifier ladder — the first condition
 // that matches names the class. The order encodes the semantics:
-// an errored session is infrastructure before anything else is
+// a deliberate needs-human park the issue itself showed (the park
+// comment or the relabel — #1092) outranks the worktree's silence; an
+// errored session is infrastructure before anything else is
 // diagnosed; an exit-3 end with an empty log is the launcher dying
 // before docker run wrote a transcript (#1074), also infrastructure;
 // an empty work trail (nothing written at all, no logbook)
@@ -128,6 +133,11 @@ func autopsyVerdict(rc int, first, runErr string) string {
 // that never materialized; the rest is genuinely unknown and says so.
 func autopsyClassify(info autopsyInfo) (class, evidence string) {
 	switch {
+	case info.ParkStop != "":
+		// #1092: a park's trail is on GitHub — the worktree reads
+		// empty (the provider-stall rung below) even when the run was
+		// a deliberate stop, so the probe's evidence names the stop.
+		return autopsyClassNeedsHumanStop, info.ParkStop
 	case info.RunErr != "":
 		return autopsyClassInfrastructure, "session error: " + autopsyClamp(info.RunErr)
 	case info.Verdict == "exit 3" && info.LogEmpty:

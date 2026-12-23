@@ -501,6 +501,28 @@
 # example: factory clean --apply
 # @cmd:clean-end
 
+# @cmd:zombies-begin
+# usage: factory zombies [--apply]
+#
+# Reports zombie issues: every open issue carrying at least one direct
+# sub-issue whose state the next reconcile pass would change — a
+# pending label move, or the completion close. Each row names the
+# machine's planned action and the reason it pends. With --apply it
+# re-runs the reconciler on exactly the reported rows, under the run
+# pass's lock.
+# arguments: rejected — any argument is refused
+# options: --apply — run the pending verdicts; the default only
+#   reports them
+# flags: --repo owner/repo --dir path — point at another repo or
+#   checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR
+#   overrides)
+# verbose: --verbose — add detail lines (mode, counts) tracing what
+#   this command did; plain output is unchanged without it
+# env: QUEUE_REPO, QUEUE_REPO_DIR, QUEUE_LOCK_FILE,
+#   QUEUE_GH_APP_TOKEN
+# example: factory zombies --apply
+# @cmd:zombies-end
+
 # @cmd:respond-begin
 # usage: factory respond [--once|--watch]
 #

@@ -750,6 +750,55 @@ func TestBuildPromptHybridRestructure(t *testing.T) {
 	}
 }
 
+func TestBuildPromptVerificationIssue(t *testing.T) {
+	env := &Env{Labels: Labels{Ready: "r-ready", Working: "q-working", Done: "q-done", NeedsHuman: "q-human", Triage: "zz-triage"}}
+	got := buildPrompt(env, "acme/widgets", "7", "the issue body", "20260102-150000")
+
+	start := strings.Index(got, "Separate verification issue")
+	end := strings.Index(got, "Toolchain probe")
+	if start < 0 || end < 0 || end < start {
+		t.Fatalf("verification-issue rule out of place (start %d, toolchain probe %d)", start, end)
+	}
+	hybrid := strings.Index(got, "Hybrid shape")
+	if hybrid < 0 || hybrid > start {
+		t.Errorf("verification-issue rule sits outside the hybrid→toolchain window (hybrid %d, start %d)", hybrid, start)
+	}
+	rule := got[start:end]
+
+	want := []string{
+		// trigger: manual human verification, beyond reviewing/merging
+		"beyond reviewing/merging the PR",
+		"listening, hardware testing, visual validation",
+		"access to a machine or account the agent does not have",
+		// dedup: search first, reuse an existing verification issue
+		"search the open issues first",
+		"link an existing verification issue instead of filing a duplicate",
+		// shape: sub-issue of the parent, needs-human only, blocked, checklist + evidence
+		"real sub-issue to the parent when one exists",
+		"created with q-human and no other label",
+		"blocked by the work issue or its PR",
+		"blocked by #N (reason)",
+		"a short checklist of what the human must do",
+		"the evidence expected",
+		"(#N)",
+		// the work issue is never the carrier
+		"must not carry the manual criterion",
+		"must not stay q-human for that reason",
+		"rewritten to the agent-verifiable remainder",
+		"never retroactive",
+		// merge-only exception
+		"PR review and merge alone are not manual verification",
+	}
+	for _, w := range want {
+		if !strings.Contains(rule, w) {
+			t.Errorf("verification-issue rule missing %q", w)
+		}
+	}
+	if strings.Contains(rule, "{{") {
+		t.Errorf("verification-issue rule carries an unresolved placeholder: %q", rule[strings.Index(rule, "{{"):strings.Index(rule, "{{")+20])
+	}
+}
+
 func TestBuildPromptToolchainProbe(t *testing.T) {
 	env := &Env{Labels: defaultLabels}
 	got := buildPrompt(env, "acme/widgets", "7", "the issue body", "20260102-031204")

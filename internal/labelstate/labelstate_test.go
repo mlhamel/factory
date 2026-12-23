@@ -677,6 +677,11 @@ func TestSetOf(t *testing.T) {
 		want  Set
 	}{
 		{name: "filters non-state labels out", names: []string{"bug", "agent-ready", "priority:high", "needs-triage"}, want: NewSet(LabelAgentReady, LabelNeedsTriage)},
+		// #1067: provenance labels are the machine's most prominent
+		// non-state passengers — a colon-prefixed spelling that rhymes
+		// with no state name, and SetOf must still not take the bait.
+		{name: "drops provenance labels alone", names: []string{"agent:factory", "model:glm-5.3-flash"}, want: NewSet()},
+		{name: "drops provenance beside state labels", names: []string{"agent:factory", "agent-ready", "model:glm-5.3-flash", "needs-triage"}, want: NewSet(LabelAgentReady, LabelNeedsTriage)},
 		{name: "empty list gives an empty set", names: []string{}, want: NewSet()},
 		{name: "nil list gives an empty set", names: nil, want: NewSet()},
 	}
@@ -687,6 +692,49 @@ func TestSetOf(t *testing.T) {
 				t.Errorf("SetOf(%q) = %v, want %v", tt.names, got.Names(), tt.want.Names())
 			}
 		})
+	}
+}
+
+// TestProvenanceNotStateClassified pins the #1067 provenance seam in
+// the classifier's own package, on the literal wire names a session
+// mints: `agent:<runner>` and `model:<canonical>` are cargo the machine
+// carries, not state it reads — IsStateLabel refuses them, SetOf
+// filters them, Resolve's verdict never names them in any arm, and the
+// apply leaves them exactly where they stood. If a relabel diff ever
+// enumerated the full label set instead of the state diff, the apply
+// below is where the loss would show first.
+func TestProvenanceNotStateClassified(t *testing.T) {
+	prov := []string{"agent:factory", "model:glm-5.3-flash"}
+	for _, name := range prov {
+		if IsStateLabel(Label(name)) {
+			t.Errorf("IsStateLabel(%q) = true, want false — provenance is not state", name)
+		}
+	}
+	if got := SetOf(prov); len(got) != 0 {
+		t.Errorf("SetOf(%q) = %v, want empty", prov, got.Names())
+	}
+
+	live := setOf(append(append(prov, "agent-working"), "bug")...)
+	target := Resolve(StateOpen, live, Evidence{})
+	for arm, names := range map[string][]string{
+		"keep":   target.Keep.Names(),
+		"add":    target.Add.Names(),
+		"remove": target.Remove.Names(),
+	} {
+		for _, name := range names {
+			for _, p := range prov {
+				if name == p {
+					t.Errorf("Resolve's %s arm carries provenance label %q", arm, p)
+				}
+			}
+		}
+	}
+
+	after := Apply(live, target)
+	for _, p := range prov {
+		if !after.Has(Label(p)) {
+			t.Errorf("Apply dropped provenance label %q: %v", p, after.Names())
+		}
 	}
 }
 
