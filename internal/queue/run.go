@@ -427,6 +427,11 @@ func claimDrainTasks(e *Env, repo string, say func(string)) ([]*drainTask, error
 	// with the recorded reason for the hold said once here.
 	if hold, holdReason := breakerOpenNote(e); hold {
 		say(fmt.Sprintf("queue: infra breaker OPEN — holding all claims (%s)\n", holdReason))
+		// #1087: the hold pass still advances the probe schedule —
+		// a due probe asks the substrate once, claims nothing, and
+		// a yes closes the record so the next pass drains without
+		// any relabel. This pass stands held either way.
+		breakerProbeTick(e, say)
 		return nil, nil
 	}
 	// Pre-create the opencode startup dirs before any claim (#254): a
@@ -452,6 +457,15 @@ func claimDrainTasks(e *Env, repo string, say func(string)) ([]*drainTask, error
 		report, err := SandboxCheck(e, false)
 		say(report)
 		if err != nil {
+			return nil, err
+		}
+		// #1087: substrate preflight at claim entry — the #646 report
+		// above proves the sandbox plumbing answers; the canary asks
+		// the one question it cannot: can the daemon still start a
+		// fence network? A refusal fails the pass closed: nothing
+		// claimed, no label moves, and the breaker opens with the
+		// reason so the probe schedule takes over from the hold.
+		if err := breakerPreflight(e, say); err != nil {
 			return nil, err
 		}
 	}
