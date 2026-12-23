@@ -27,4 +27,4 @@ max_parallel = 3
 # fallback: clear the image key and make docker-build — the preflight
 # then gates on the local tag pair it builds (factory-queue-factory:<pin>
 # + factory-queue-base:<pin>).
-image = "ghcr.io/mlhamel/factory-session:2.6.6"
+image = "ghcr.io/mlhamel/factory-session:2.6.7"
