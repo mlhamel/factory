@@ -39,6 +39,10 @@ func TestAutopsyClassify(t *testing.T) {
 			autopsyClassInfrastructure, "session error: boom"},
 		{"run error evidence is clamped", autopsyInfo{RunErr: strings.Repeat("x", 300)},
 			autopsyClassInfrastructure, "session error: " + strings.Repeat("x", 200) + "..."},
+		{"an exit-3 launcher death with no transcript is infrastructure", autopsyInfo{Verdict: "exit 3", LogEmpty: true},
+			autopsyClassInfrastructure, "exit 3 with an empty pass log"},
+		{"an exit-3 end with a transcript keeps the trail's own class", autopsyInfo{Verdict: "exit 3", Logbook: true, Phase: "implement (1/30m)"},
+			autopsyClassAmbiguity, "the logbook advanced but left no branch"},
 		{"empty pass is a stall", autopsyInfo{},
 			autopsyClassProviderStall, "no logbook and no work trail"},
 		{"unpushed un-salvaged work is a lost checkpoint",
@@ -343,10 +347,14 @@ func TestAutopsyGatherReadsSlot(t *testing.T) {
 	if err := os.WriteFile(path, []byte("phase: verify golden (9/30m)\n\n## Current Progress\n- x\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	logPath := filepath.Join(dir, "issue-42-20261222-090000.log")
 	e := &Env{UnproductiveStateFile: filepath.Join(t.TempDir(), "s.json"), DefaultBranch: "main"}
-	info := autopsyGather(e, "42", dir, stamp, 124, "", "", salvageInfo{}, time.Now().Add(-22*time.Minute-3*time.Second))
+	info := autopsyGather(e, "42", dir, stamp, 124, "", "", logPath, salvageInfo{}, time.Now().Add(-22*time.Minute-3*time.Second))
 	if !info.Logbook {
 		t.Fatal("gather missed the written logbook")
+	}
+	if !info.LogEmpty {
+		t.Fatal("gather missed the missing pass log")
 	}
 	if info.Phase != "verify golden (9/30m)" {
 		t.Fatalf("gathered phase = %q", info.Phase)
@@ -358,8 +366,21 @@ func TestAutopsyGatherReadsSlot(t *testing.T) {
 	if class != autopsyClassSlowVerification || !strings.Contains(evidence, "after 22m3s") {
 		t.Fatalf("a bare-slot timeout classifies as %q (%q), want slow-verification", class, evidence)
 	}
-	// The salvage fold rides on the gather.
-	salvaged := autopsyGather(e, "42", dir, stamp, 1, "", "", salvageInfo{Branch: "wb", Artifact: "issues/42.md", Files: []string{"a.go"}}, time.Now())
+	// The salvage fold rides on the gather; a written pass log is not
+	// an empty one, and a zero-byte log still counts as empty.
+	if err := os.WriteFile(logPath, []byte("transcript tail\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	salvaged := autopsyGather(e, "42", dir, stamp, 1, "", "", logPath, salvageInfo{Branch: "wb", Artifact: "issues/42.md", Files: []string{"a.go"}}, time.Now())
+	if salvaged.LogEmpty {
+		t.Fatal("gather read a non-empty pass log as empty")
+	}
+	if err := os.WriteFile(logPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !autopsyGather(e, "42", dir, stamp, 3, "", "", logPath, salvageInfo{}, time.Now()).LogEmpty {
+		t.Fatal("gather read a zero-byte pass log as non-empty")
+	}
 	if salvaged.SalvageBranch != "wb" || salvaged.Artifact != "issues/42.md" || len(salvaged.Files) != 1 {
 		t.Fatalf("salvage fold = %+v", salvaged)
 	}
