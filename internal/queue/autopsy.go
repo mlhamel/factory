@@ -2,6 +2,7 @@ package queue
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"time"
 )
@@ -67,13 +68,14 @@ type autopsyInfo struct {
 	Unpushed      int           // commits on HEAD the pushed tip does not reach
 	Duration      time.Duration // wall time the pass ran, for the timeout lines only
 	ParkStop      string        // the deliberate park the issue showed (#1092); empty when it did not
+	LogEmpty      bool          // the pass log is missing or zero bytes — no transcript ever landed
 }
 
 // autopsyGather reads the pass's evidence. Best effort by
 // construction: every source below fails open (checkpoint, logbook
 // mtime, phase line), so a pass that leaves nothing gatherable simply
 // classifies as provider-stall or unknown instead of failing the run.
-func autopsyGather(e *Env, n, dir, stamp string, rc int, first, runErr string, salvage salvageInfo, start time.Time) autopsyInfo {
+func autopsyGather(e *Env, n, dir, stamp string, rc int, first, runErr, logFile string, salvage salvageInfo, start time.Time) autopsyInfo {
 	info := autopsyInfo{
 		RunErr:  runErr,
 		Verdict: autopsyVerdict(rc, first, runErr),
@@ -89,6 +91,12 @@ func autopsyGather(e *Env, n, dir, stamp string, rc int, first, runErr string, s
 	info.Artifact = salvage.Artifact
 	info.Files = salvage.Files
 	info.Duration = time.Since(start)
+	// #1074: the transcript's emptiness is evidence the launcher died
+	// before docker run could write one — a missing or zero-byte log on
+	// a non-zero exit is a pre-run failure, not a provider stall.
+	if stat, err := os.Stat(logFile); err != nil || stat.Size() == 0 {
+		info.LogEmpty = true
+	}
 	return info
 }
 
@@ -114,7 +122,9 @@ func autopsyVerdict(rc int, first, runErr string) string {
 // a deliberate needs-human park the issue itself showed (the park
 // comment or the relabel — #1092) outranks the worktree's silence; an
 // errored session is infrastructure before anything else is
-// diagnosed; an empty work trail (nothing written at all, no logbook)
+// diagnosed; an exit-3 end with an empty log is the launcher dying
+// before docker run wrote a transcript (#1074), also infrastructure;
+// an empty work trail (nothing written at all, no logbook)
 // is a provider stall; work that died un-pushed and un-salvaged is a
 // lost checkpoint before oversize or slow verification can claim it;
 // a saturated dirty-file list is oversize; a timeout spent in a
@@ -130,6 +140,13 @@ func autopsyClassify(info autopsyInfo) (class, evidence string) {
 		return autopsyClassNeedsHumanStop, info.ParkStop
 	case info.RunErr != "":
 		return autopsyClassInfrastructure, "session error: " + autopsyClamp(info.RunErr)
+	case info.Verdict == "exit 3" && info.LogEmpty:
+		// #1074: session-run.sh dies exit 3 before docker run when the
+		// sandbox setup fails (fence network, gateway, proxy port) and
+		// no transcript ever lands — a runner/pool failure the next
+		// pass should retry with its own preflight sweep, not a
+		// provider stall and not an immediate human.
+		return autopsyClassInfrastructure, "exit 3 with an empty pass log — the launcher died before docker run wrote a transcript; the launcher's own output is in the log's .diag.sh sidecar"
 	case !info.Logbook && info.Unpushed == 0 && info.Branch == "" && info.SalvageBranch == "" && info.Artifact == "" && len(info.Files) == 0:
 		return autopsyClassProviderStall, "no logbook and no work trail — the pass wrote nothing at all"
 	case info.Unpushed > 0 && !info.Pushed && info.SalvageBranch == "" && info.Artifact == "" && len(info.Files) == 0:

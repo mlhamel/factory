@@ -602,10 +602,10 @@ configured nothing invents a cost figure.
     `~/.local/share/factory/queue/<owner--repo>/`; once the pass's
     outcome is decided (see step 12), the session's transcript is
     attached to the issue as an artifact named
-    `Agent session log <timestamp> (<outcome>)` — the same timestamp
+    `session-log-<timestamp>-<outcome>` — the same timestamp
     as the log file's name, the outcome one of the pass endings below;
     an empty or missing log instead attaches a bounded diagnostic
-    bundle named `Agent session diagnostic <timestamp> (<outcome>)`
+    bundle named `session-diag-<timestamp>-<outcome>`
     (issue #1064, see _Session log artifacts_ below).
 12. Teardown + verify, per task while its slot lock is still held. The
     open-PR check (`gh pr list`) runs first — its verdict decides the
@@ -619,7 +619,7 @@ configured nothing invents a cost figure.
     (tracked and untracked) is written beside the session log as
     `issue-<N>-<stamp>.log.wip.md` — outside the worktree, so the removal
     cannot lose it — and attached as an artifact named
-    `WIP snapshot <stamp>`. Snapshots are capped at 4 MiB; over the cap
+    `wip-snapshot-<stamp>`. Snapshots are capped at 4 MiB; over the cap
     the snapshot is dropped with a loud warning and the worktree is
     removed as-is. Salvage is best-effort like every upload: a failure
     logs a `WARNING` to the journal and the drain continues. Then the
@@ -949,13 +949,13 @@ artifact`, public preview) — every outcome, not just the failing ones
 `stalled`, `needs-human`), a startup failure before the session ever
 ran (`startup-error`), and a drain wedge between the session and the
 outcome record (`scan-error`; say-only, no comment). The artifact name
-carries the outcome: `Agent session log <YYYYMMDD-HHMMSS>
-(<outcome>)`, the same stamp as the log file
+carries the outcome: `session-log-<YYYYMMDD-HHMMSS>-<outcome>`, the
+same stamp as the log file
 `issue-<N>-<stamp>.log` under `LOG_DIR` (the per-repo `logs/`
 directory), which stays in place. A session whose log is empty or
 missing has no transcript to show, so the artifact is a **diagnostic
-bundle** instead — `Agent session diagnostic <YYYYMMDD-HHMMSS>
-(<outcome>)`, a bounded markdown summary beside the log
+bundle** instead — `session-diag-<YYYYMMDD-HHMMSS>-<outcome>`, a
+bounded markdown summary beside the log
 (`issue-<N>-<stamp>.log.diag.md`) naming the issue, the outcome, the
 stamp, the runner trio (provider/model/sandbox), the log's state
 (empty/missing and why), the launcher error and the stall
@@ -1097,7 +1097,7 @@ drainer failure reason) keep a trimmed one-line head, and
 lines.
 
 A failed or PR-less session that leaves uncommitted work in its slot
-gets a second artifact: name `WIP snapshot <YYYYMMDD-HHMMSS>` (same
+gets a second artifact: name `wip-snapshot-<YYYYMMDD-HHMMSS>` (same
 stamp as the log file), body = a two-line header (what was salvaged,
 the stamp, the restore command) followed by the full
 `git diff --cached --binary --full-index` of a `git add -A` over the
@@ -1174,8 +1174,8 @@ never silent scope creep. The session's log lands next to the drain
 logs as `issue-<N>-<stamp>-review.log` and, once the review pass's
 outcome is decided, its transcript is attached to the PR's closing
 issue under the same #1064 contract the drain passes use:
-`Agent session log <stamp> (<outcome>)` — or the
-`Agent session diagnostic <stamp> (<outcome>)` bundle when the log
+`session-log-<stamp>-<outcome>` — or the
+`session-diag-<stamp>-<outcome>` bundle when the log
 is empty or the launch never got that far (`startup-error`); a
 failed review pass's `needs-human` comment cites the artifact. A
 review task whose PR closes no issue has nothing to attach to — the

@@ -1047,7 +1047,7 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 		// the block reason. The tally is not advanced: this path
 		// blocks instead of requeueing, and it must not shorten the
 		// road to the park threshold (#1021).
-		errAutopsy := autopsyGather(e, t.n, t.dir, t.stamp, 0, "", err.Error(), salvageInfo{}, start)
+		errAutopsy := autopsyGather(e, t.n, t.dir, t.stamp, 0, "", err.Error(), t.logFile, salvageInfo{}, start)
 		errClass, errEvidence := autopsyClassify(errAutopsy)
 		unproductiveObserve(e, t.n, unproductivePass{
 			Stamp:    t.stamp,
@@ -1176,7 +1176,7 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 		// logbook phase) while the worktree is still on disk, before
 		// removeWorktreeForTask below destroys it. The success path
 		// below never touches it.
-		autopsy = autopsyGather(e, t.n, t.dir, t.stamp, rc, first, "", salvage, start)
+		autopsy = autopsyGather(e, t.n, t.dir, t.stamp, rc, first, "", t.logFile, salvage, start)
 		if rc == 0 && first == "" {
 			// #1092: a finished pass with no PR may have parked the
 			// issue deliberately — the park comment and the needs-human
@@ -1800,6 +1800,22 @@ func sessionRunDocker(e *Env, dir, logFile, title, prompt string, secs int, stre
 	cmd := exec.CommandContext(ctx, script, args...)
 	cmd.Dir = dir
 	cmd.Env = cmdEnv
+	// #1074: the launcher's own stdout/stderr — sandbox setup, fence
+	// network creation, gateway and proxy wiring — must survive even
+	// when the drain runs passes in parallel and no stream is tailing
+	// the child: a launcher that dies before docker run (rc 3, empty
+	// transcript) leaves this sidecar as the only evidence. The
+	// transcript .log stays pure --format json for extractSessionUsage,
+	// so the tee lands on a .diag.sh sidecar next to it.
+	sidecar, serr := os.OpenFile(logFile+".diag.sh", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if serr == nil {
+		defer sidecar.Close()
+		if stream != nil {
+			stream = io.MultiWriter(stream, sidecar)
+		} else {
+			stream = sidecar
+		}
+	}
 	cmd.Stdout = stream
 	cmd.Stderr = stream
 	cmd.Cancel = func() error {
@@ -2010,10 +2026,16 @@ type passDiag struct {
 }
 
 func attachPassArtifact(e *Env, repo, n, logFile, outcome, stamp string, diag passDiag, say func(string)) passArtifact {
-	name, src, noun := "Agent session log "+stamp+" "+outcome, logFile, "session log"
+	// #1074: artifact names are dash-case — GitHub rejects the old
+	// space-and-parenthesis spelling on attach, which dropped the
+	// evidence exactly when a pass needed it on record. Prose keeps
+	// its wording; only the --name values are dash-case. #1092's
+	// paren-free form stays satisfied: dash-case is the stricter
+	// charset of the two empirical claims.
+	name, src, noun := "session-log-"+stamp+"-"+outcome, logFile, "session log"
 	att := passArtifact{Issue: n, Local: logFile}
 	if stat, err := os.Stat(logFile); err != nil || stat.Size() == 0 {
-		name, noun = "Agent session diagnostic "+stamp+" "+outcome, "session diagnostic"
+		name, noun = "session-diag-"+stamp+"-"+outcome, "session diagnostic"
 		att.Bundle = true
 		src = logFile + ".diag.md"
 		if err := writeSessionDiag(src, n, outcome, stamp, logFile, e, diag); err != nil {
@@ -2096,6 +2118,13 @@ func writeSessionDiag(path, n, outcome, stamp, logFile string, e *Env, diag pass
 	if diag.Class != "" {
 		fmt.Fprintf(&b, "- classification: %s — %s\n", diag.Class, attachDetail(diag.Evidence))
 	}
+	// #1074: the launcher's tee'd stdout/stderr — the .diag.sh sidecar
+	// sessionRunDocker writes even when the drain cannot tail a stream
+	// — is the only evidence a pre-docker-run death leaves behind. Its
+	// tail rides in the bundle so the attachment travels off the slot.
+	if raw, rerr := os.ReadFile(logFile + ".diag.sh"); rerr == nil && strings.TrimSpace(string(raw)) != "" {
+		fmt.Fprintf(&b, "\n## launcher output (session-run.sh stdout/stderr)\n\n```\n%s\n```\n", attachDetail(strings.TrimRight(strings.TrimSpace(string(raw)), "\n")))
+	}
 	return os.WriteFile(path, []byte(b.String()), 0o644)
 }
 
@@ -2148,17 +2177,17 @@ func salvageSlot(e *Env, repo, n, dir, stamp, logFile string, say func(string)) 
 		return "", salvageInfo{}
 	}
 	out, err := ghAppCombined(e, "issue", "artifact", "create", n, "--repo", repo,
-		"--body-file", wipFile, "--name", "WIP snapshot "+stamp)
+		"--body-file", wipFile, "--name", "wip-snapshot-"+stamp)
 	if err != nil {
 		say(fmt.Sprintf("queue: issue #%s: WARNING could not attach the WIP snapshot as an issue artifact (%s) — the drain continues\n", n, out))
 		return "", salvageInfo{}
 	}
-	say(fmt.Sprintf("queue: issue #%s: WIP snapshot attached as artifact 'WIP snapshot %s'\n", n, stamp))
-	recovered := salvageInfo{Artifact: "WIP snapshot " + stamp, Files: dirty}
+	say(fmt.Sprintf("queue: issue #%s: WIP snapshot attached as artifact 'wip-snapshot-%s'\n", n, stamp))
+	recovered := salvageInfo{Artifact: "wip-snapshot-" + stamp, Files: dirty}
 	if num := artifactNumber(out); num != "" {
-		return fmt.Sprintf("uncommitted work was salvaged as issue artifact 'WIP snapshot %s' — restore it with: `gh issue artifact download %s %s -O wip.patch && git apply --binary wip.patch`", stamp, n, num), recovered
+		return fmt.Sprintf("uncommitted work was salvaged as issue artifact 'wip-snapshot-%s' — restore it with: `gh issue artifact download %s %s -O wip.patch && git apply --binary wip.patch`", stamp, n, num), recovered
 	}
-	return fmt.Sprintf("uncommitted work was salvaged as issue artifact 'WIP snapshot %s' — restore it with: `gh issue artifact download %s -O .` then `git apply --binary <wip.patch>`", stamp, n), recovered
+	return fmt.Sprintf("uncommitted work was salvaged as issue artifact 'wip-snapshot-%s' — restore it with: `gh issue artifact download %s -O .` then `git apply --binary <wip.patch>`", stamp, n), recovered
 }
 
 func artifactNumber(out string) string {

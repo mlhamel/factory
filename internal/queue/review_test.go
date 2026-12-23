@@ -849,20 +849,20 @@ func TestReviewPassFailureDiagnosticBundle(t *testing.T) {
 			t.Fatalf("bundle missing %q:\n%s", frag, diag)
 		}
 	}
-	if !containsFragment(out, "session diagnostic attached as artifact 'Agent session diagnostic ") {
+	if !containsFragment(out, "session diagnostic attached as artifact 'session-diag-") {
 		t.Fatalf("want the diagnostic attach line, got:\n%s", out)
 	}
-	if !strings.Contains(out, " error'") {
+	if !strings.Contains(out, "-error'") {
 		t.Fatalf("want the error outcome in the artifact name, got:\n%s", out)
 	}
 	ghLog, err := envLog(t, "GH_STUB_LOG")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(ghLog, "--name Agent session diagnostic ") || !strings.Contains(ghLog, " error") {
+	if !strings.Contains(ghLog, "--name session-diag-") || !strings.Contains(ghLog, "-error") {
 		t.Fatalf("want the diagnostic attached under the error outcome, gh log:\n%s", ghLog)
 	}
-	if !strings.Contains(ghLog, "Session transcript attached as issue artifact 'Agent session diagnostic ") {
+	if !strings.Contains(ghLog, "Session transcript attached as issue artifact 'session-diag-") {
 		t.Fatalf("want the blocked comment to cite the artifact, gh log:\n%s", ghLog)
 	}
 	if !strings.Contains(ghLog, "--add-label needs-human") {
@@ -918,10 +918,10 @@ func TestReviewPassStartupErrorDiagnostic(t *testing.T) {
 	if strings.Contains(string(diag), "- launcher outcome: none") {
 		t.Fatalf("a startup failure must carry its launcher error, got the none-fallback:\n%s", diag)
 	}
-	if !containsFragment(out, "session diagnostic attached as artifact 'Agent session diagnostic ") {
+	if !containsFragment(out, "session diagnostic attached as artifact 'session-diag-") {
 		t.Fatalf("want the diagnostic attach line, got:\n%s", out)
 	}
-	if !strings.Contains(out, " startup-error'") {
+	if !strings.Contains(out, "-startup-error'") {
 		t.Fatalf("want the startup-error outcome in the artifact name, got:\n%s", out)
 	}
 	ghLog, err := envLog(t, "GH_STUB_LOG")
@@ -931,7 +931,7 @@ func TestReviewPassStartupErrorDiagnostic(t *testing.T) {
 	if n := strings.Count(ghLog, "issue artifact create"); n != 1 {
 		t.Fatalf("a review startup failure attaches exactly one artifact, got %d:\n%s", n, ghLog)
 	}
-	if !strings.Contains(ghLog, "--name Agent session diagnostic "+stamp+" startup-error") {
+	if !strings.Contains(ghLog, "--name session-diag-"+stamp+"-startup-error") {
 		t.Fatalf("want the artifact named with the startup-error outcome, gh log:\n%s", ghLog)
 	}
 }
