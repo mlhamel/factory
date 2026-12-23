@@ -123,11 +123,13 @@ comments so no other body text can collide with it:
 
 ```markdown
 <!-- queue-provenance:begin -->
+
 ## Session provenance
 
-| Session | Runner | Model | Provider | Tokens | Duration |
-| --- | --- | --- | --- | --- | --- |
-| 20261222-221747 | opencode | ollama/glm-5.3-flash:cloud | ollama | 1200 in / 340 out | 41.5s |
+| Session         | Runner   | Model                      | Provider | Tokens            | Duration |
+| --------------- | -------- | -------------------------- | -------- | ----------------- | -------- |
+| 20261222-221747 | opencode | ollama/glm-5.3-flash:cloud | ollama   | 1200 in / 340 out | 41.5s    |
+
 <!-- queue-provenance:end -->
 ```
 
