@@ -209,7 +209,7 @@ func TestRunHappy(t *testing.T) {
 	if !containsFragment(out, "session log attached as artifact 'Agent session log ") {
 		t.Fatalf("want the artifact-line fragment %q, got:\n%s", "session log attached as artifact 'Agent session log ", out)
 	}
-	if !strings.Contains(out, " (pr)'") {
+	if !strings.Contains(out, " pr'") {
 		t.Fatalf("want the outcome suffix in the artifact name, got:\n%s", out)
 	}
 	if !containsWholeLine(out, "queue: issue #42 done: "+drainPRURL) {
@@ -591,14 +591,14 @@ func TestRunAgentFails(t *testing.T) {
 	if !containsFragment(out, "session log attached as artifact 'Agent session log ") {
 		t.Fatalf("want the attach line, got:\n%s", out)
 	}
-	if !strings.Contains(out, " (error)'") {
+	if !strings.Contains(out, " error'") {
 		t.Fatalf("want the error outcome in the artifact name, got:\n%s", out)
 	}
 	ghLog, err := envLog(t, "GH_STUB_LOG")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(ghLog, "--name Agent session log ") || !strings.Contains(ghLog, " (error)") {
+	if !strings.Contains(ghLog, "--name Agent session log ") || !strings.Contains(ghLog, " error") {
 		t.Fatalf("want the session log attached under the error outcome, gh log:\n%s", ghLog)
 	}
 	if !strings.Contains(ghLog, "issue edit 42") {
@@ -627,14 +627,14 @@ func TestRunTimeout(t *testing.T) {
 	if !containsFragment(out, "session diagnostic attached as artifact 'Agent session diagnostic ") {
 		t.Fatalf("want the diagnostic attach line, got:\n%s", out)
 	}
-	if !strings.Contains(out, " (timeout)'") {
+	if !strings.Contains(out, " timeout'") {
 		t.Fatalf("want the timeout outcome in the artifact name, got:\n%s", out)
 	}
 	ghLog, err := envLog(t, "GH_STUB_LOG")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(ghLog, "--name Agent session diagnostic ") || !strings.Contains(ghLog, " (timeout)") {
+	if !strings.Contains(ghLog, "--name Agent session diagnostic ") || !strings.Contains(ghLog, " timeout") {
 		t.Fatalf("want the diagnostic attached under the timeout outcome, gh log:\n%s", ghLog)
 	}
 	if !strings.Contains(ghLog, "issue edit 42") {
@@ -847,7 +847,7 @@ func TestRunDiagnosticBundleWhenLogEmpty(t *testing.T) {
 	if !containsFragment(out, "session diagnostic attached as artifact 'Agent session diagnostic ") {
 		t.Fatalf("want the diagnostic attach line, got:\n%s", out)
 	}
-	if !strings.Contains(out, " (pr)'") {
+	if !strings.Contains(out, " pr'") {
 		t.Fatalf("want the pr outcome in the artifact name, got:\n%s", out)
 	}
 	logs, err := filepath.Glob(filepath.Join(filepath.Dir(pathDir), "issue-42-*.log"))
@@ -881,10 +881,10 @@ func TestRunDiagnosticBundleWhenLogEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(ghLog, "--name Agent session diagnostic "+stamp+" (pr)") {
+	if !strings.Contains(ghLog, "--name Agent session diagnostic "+stamp+" pr") {
 		t.Fatalf("want the artifact created under its outcome name, gh log:\n%s", ghLog)
 	}
-	cite := "Session transcript attached as issue artifact 'Agent session diagnostic " + stamp + " (pr)' (#7) — download with `gh issue artifact download 42 7 -O transcript.md`"
+	cite := "Session transcript attached as issue artifact 'Agent session diagnostic " + stamp + " pr' (#7) — download with `gh issue artifact download 42 7 -O transcript.md`"
 	if !strings.Contains(ghLog, cite) {
 		t.Fatalf("want the done comment to cite the bundle by number, gh log:\n%s", ghLog)
 	}
@@ -948,10 +948,10 @@ func TestRunStartupErrorDiagnostic(t *testing.T) {
 	if n := strings.Count(ghLog, "issue artifact create"); n != 1 {
 		t.Fatalf("a startup failure attaches exactly one artifact, got %d:\n%s", n, ghLog)
 	}
-	if !strings.Contains(ghLog, "--name Agent session diagnostic "+stamp+" (startup-error)") {
+	if !strings.Contains(ghLog, "--name Agent session diagnostic "+stamp+" startup-error") {
 		t.Fatalf("want the artifact named with the startup-error outcome, gh log:\n%s", ghLog)
 	}
-	cite := "Session transcript attached as issue artifact 'Agent session diagnostic " + stamp + " (startup-error)' (#9) — download with `gh issue artifact download 42 9 -O transcript.md`"
+	cite := "Session transcript attached as issue artifact 'Agent session diagnostic " + stamp + " startup-error' (#9) — download with `gh issue artifact download 42 9 -O transcript.md`"
 	if !strings.Contains(ghLog, cite) {
 		t.Fatalf("want the block comment to cite the bundle by number, gh log:\n%s", ghLog)
 	}
@@ -1028,7 +1028,7 @@ func TestRunScanErrorAttachesArtifact(t *testing.T) {
 	if !containsFragment(out, "session log attached as artifact 'Agent session log ") {
 		t.Fatalf("want the attach line, got:\n%s", out)
 	}
-	if !strings.Contains(out, " (scan-error)'") {
+	if !strings.Contains(out, " scan-error'") {
 		t.Fatalf("want the scan-error outcome in the artifact name, got:\n%s", out)
 	}
 	diags, err := filepath.Glob(filepath.Join(filepath.Dir(pathDir), "issue-42-*.diag.md"))
@@ -1043,7 +1043,7 @@ func TestRunScanErrorAttachesArtifact(t *testing.T) {
 		t.Fatalf("the scan wedge attaches exactly one artifact, got %d:\n%s", n, ghLog)
 	}
 	stamp := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(logs[0]), "issue-42-"), ".log")
-	if !strings.Contains(ghLog, "--name Agent session log "+stamp+" (scan-error)") {
+	if !strings.Contains(ghLog, "--name Agent session log "+stamp+" scan-error") {
 		t.Fatalf("want the artifact named with the scan-error outcome, gh log:\n%s", ghLog)
 	}
 	if !strings.Contains(ghLog, "--body-file "+logs[0]) {
@@ -1070,7 +1070,7 @@ func TestRunNoPR(t *testing.T) {
 	if !containsFragment(out, "session diagnostic attached as artifact 'Agent session diagnostic ") {
 		t.Fatalf("want the diagnostic attach line, got:\n%s", out)
 	}
-	if !strings.Contains(out, " (needs-human)'") {
+	if !strings.Contains(out, " needs-human'") {
 		t.Fatalf("want the needs-human outcome in the artifact name, got:\n%s", out)
 	}
 	if strings.Contains(out, "queue: issue #42 done") {
@@ -1083,7 +1083,46 @@ func TestRunNoPR(t *testing.T) {
 	if !strings.Contains(ghLog, "issue edit 42") {
 		t.Fatalf("want issue #42 blocked, gh log:\n%s", ghLog)
 	}
-	if !strings.Contains(ghLog, "--name Agent session diagnostic ") || !strings.Contains(ghLog, " (needs-human)") {
+	if !strings.Contains(ghLog, "--json comments") {
+		t.Fatalf("want the park probe to scan the thread and fall open when it cannot read it (#1092), gh log:\n%s", ghLog)
+	}
+	if !strings.Contains(ghLog, "--name Agent session diagnostic ") || !strings.Contains(ghLog, " needs-human") {
+		t.Fatalf("want the diagnostic attached under the needs-human outcome, gh log:\n%s", ghLog)
+	}
+}
+
+// #1092: a finished pass that parked the issue deliberately — the
+// clarification-marker comment the drain prompt spells — must read as
+// a needs-human stop, not the empty-trail provider-stall the worktree
+// autopsy would call it. The probe reads the GitHub trail and takes
+// the park comment's first content line as its evidence; a comment
+// that beats the label fallback shows in that verbatim evidence line.
+func TestRunNoPRParkedNeedsHuman(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, "")
+	writeStubData(t, data, "comments-42", `{"comments":[{"body":"**Question for the human:**\nthe chosen fix is to pin the retry budget in the drain config\n\n(queue: session 20261223-111235)"}]}`)
+	e := drainEnv(t, pathDir)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "failed as `needs-human stop`: the chosen fix is to pin the retry budget in the drain config") {
+		t.Fatalf("want the parked pass classified from the park comment, got:\n%s", out)
+	}
+	if strings.Contains(out, "provider-stall") {
+		t.Fatalf("the park must outrank the empty-trail provider-stall rung, got:\n%s", out)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ghLog, "issue edit 42") {
+		t.Fatalf("want issue #42 blocked, gh log:\n%s", ghLog)
+	}
+	if !strings.Contains(ghLog, "--json comments") {
+		t.Fatalf("want the park probe to scan the thread, gh log:\n%s", ghLog)
+	}
+	if !strings.Contains(ghLog, "--name Agent session diagnostic ") || !strings.Contains(ghLog, " needs-human") {
 		t.Fatalf("want the diagnostic attached under the needs-human outcome, gh log:\n%s", ghLog)
 	}
 }
@@ -1462,7 +1501,7 @@ func TestRunStallRequeues(t *testing.T) {
 	if !containsFragment(out, "session log attached as artifact 'Agent session log ") {
 		t.Fatalf("want the attach line, got:\n%s", out)
 	}
-	if !strings.Contains(out, " (stalled)'") {
+	if !strings.Contains(out, " stalled'") {
 		t.Fatalf("want the stalled outcome in the artifact name, got:\n%s", out)
 	}
 	state := readStallState(t, e.ConflictsStateFile)
@@ -1480,7 +1519,7 @@ func TestRunStallRequeues(t *testing.T) {
 		t.Fatalf("want the requeue comment with the stall named, gh log:\n%s", ghLog)
 	}
 	// #1064: the requeue comment carries the artifact citation.
-	if !strings.Contains(ghLog, "--name Agent session log ") || !strings.Contains(ghLog, " (stalled)") {
+	if !strings.Contains(ghLog, "--name Agent session log ") || !strings.Contains(ghLog, " stalled") {
 		t.Fatalf("want the session log attached under the stalled outcome, gh log:\n%s", ghLog)
 	}
 	if !strings.Contains(ghLog, "Session transcript attached as issue artifact 'Agent session log ") {
