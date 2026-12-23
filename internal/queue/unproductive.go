@@ -157,6 +157,17 @@ func unproductiveAdvance(e *Env, n string, pass unproductivePass) (count int, ok
 	if !unproductiveEnabled(e) {
 		return 0, false
 	}
+	// #1086: breaker open — the tally stands. A launcher death is the
+	// breaker's evidence, not the issue's unproductive resume; nothing
+	// advances and no park rounds closer. The tripping pass returns
+	// before this call, but a claimed sibling can finish after the
+	// trip and reach the guard: it gets this do-nothing shape — the
+	// same one the failed write shares — and the drain tail tells
+	// hold from failed write with its own breakerOpen check,
+	// requeueing on the hold while the failed write still blocks.
+	if breakerOpen(e) {
+		return 0, false
+	}
 	st := readUnproductive(e)
 	rec := st[n]
 	if rec == nil {
@@ -192,6 +203,11 @@ func unproductiveAdvance(e *Env, n string, pass unproductivePass) (count int, ok
 // tally or a failed write changes nothing the caller does.
 func unproductiveObserve(e *Env, n string, pass unproductivePass) {
 	if !unproductiveEnabled(e) {
+		return
+	}
+	// #1086: breaker open — nothing appended: an infra death never
+	// reaches the park diagnosis as session evidence.
+	if breakerOpen(e) {
 		return
 	}
 	st := readUnproductive(e)
@@ -276,6 +292,14 @@ func unproductiveReached(e *Env, n string) bool {
 //     split evidence instead — unproductiveSizeGate runs.
 func unproductiveGate(e *Env, repo, n, body string, say func(string)) (parked bool, err error) {
 	if !unproductiveEnabled(e) {
+		return false, nil
+	}
+	// #1086: the infra breaker open means the tally is untouched — a
+	// launcher death is not an unproductive resume, so no park fires
+	// and no size-gate decision runs on infra evidence. In the drain
+	// this is reached never (the claim gates hold upstream); the
+	// (false, nil) shape matches the disabled tracker's.
+	if breakerOpen(e) {
 		return false, nil
 	}
 	rec := readUnproductive(e)[n]
