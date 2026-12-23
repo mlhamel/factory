@@ -38,6 +38,7 @@ var knownVerbs = []string{
 	"respond uninstall",
 	"sandbox prune",
 	"sandbox check",
+	"zombies",
 }
 
 func wantUsage(cmd string) string {
