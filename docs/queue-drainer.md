@@ -937,8 +937,8 @@ leaves that default in place) and carries exactly the fields the
 open side needs: `state`, `reason` (the tripping pass's evidence —
 the first tripping pass owns it; a second trip against an open
 record stands as-is) and `since` (the RFC3339 moment the breaker
-opened). `last_probe`/`next_probe` are the probe schedule the
-#1087 sibling maintains while the record is open: `last_probe` is
+opened). `last_probe`/`next_probe` are the probe schedule the #1087
+sibling maintains while the record is open: `last_probe` is
 stamped each time a probe actually runs — every failed probe, and
 the close when the real substrate answers — while `next_probe` is
 the booked next window; a close with no substrate to probe stamps
@@ -987,8 +987,8 @@ holds the pass instead of claiming issues whose sessions would die
 seconds into docker setup. A refusal fails closed for the pass —
 nothing claimed, no label moved, no unproductive tally touched —
 and the breaker opens on the classified reason: `fence-network
-capacity exhausted` when docker names the address pools (the
-#1067 shape, recorded verbatim), `substrate cannot be verified`
+capacity exhausted` when docker names the address pools (the #1067
+shape, recorded verbatim), `substrate cannot be verified`
 otherwise. The pass prints `queue: substrate preflight failed —
 holding this pass, nothing claimed: <reason>` and dies; the die is
 the pass only, the open record is the durable memory, and the next
