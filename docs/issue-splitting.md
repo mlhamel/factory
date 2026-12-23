@@ -228,6 +228,32 @@ parent ends per "Parent end state after a split" above, and the
 session stops only on the real blocker — the step's work itself not
 being done — never on a clarifying question about shape or sequence.
 
+## Manual verification criteria: a separate verification issue
+
+The split bar is agent-verifiability, and a manual criterion does not
+split across a mix of agents and humans: it moves out whole. When an
+acceptance criterion — at pickup or revealed mid-flight — requires
+manual human verification beyond reviewing/merging the PR (listening,
+hardware testing, visual validation, or access to a machine or
+account the agent does not have), it is filed as a separate
+verification issue: search the open issues first and link an existing
+verification issue instead of filing a duplicate. It attaches as a
+real sub-issue to the parent when one exists (referenced from the
+work issue's body alongside its blocker when there is none), it is
+created with `needs-human` and no other label, and it records its
+`blocked by #N` line against the work issue or, once open, the PR,
+plus a short checklist of what the human must do and the evidence
+expected — and, when the parent carries acceptance-criteria boxes, a
+trailing `(#N)` ref to the box it verifies. The work issue must not
+carry the manual criterion and must not stay `needs-human` for that
+reason: a mixed issue is split with its criteria rewritten to the
+agent-verifiable remainder (the manual criterion moves verbatim into
+the verification issue) and the work proceeds on that subset. A
+rewrite is never retroactive — an already-open mixed issue stays as
+it landed. PR review and merge alone are not manual verification:
+reviewing and merging a diff needs no human ears, eyes, or hardware,
+so a diff with only such criteria asks for no verification issue.
+
 ## Coordination
 
 - **#169** (per-issue coordinator): shares the

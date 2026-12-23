@@ -533,7 +533,14 @@ configured nothing invents a cost figure.
     check (see `docs/agent-queue.md`, "Splitting large issues"; a
     hybrid — a work spec in the issue's own body AND a parent of step
     sub-issues — is restructured first instead of asked about, see
-    `docs/issue-splitting.md`), then
+    `docs/issue-splitting.md`; a criterion that at pickup or
+    mid-flight needs manual human verification beyond reviewing or
+    merging the PR — listening, hardware, visual checks, machine or
+    account access the agent lacks — leaves the issue for its own
+    `needs-human` verification issue, a sub-issue of the parent
+    blocked by the work issue or its PR, with a short checklist and
+    the evidence expected; the work issue keeps the agent-verifiable
+    remainder), then
     the dated topic branch, plan first,
     tests + linter, with the change review launched parallel to it and
     the first commit held for its verdict (the drainer prompt,
