@@ -2061,7 +2061,13 @@ which one:
   the Dockerfile lives in the repo that names it —
   `FROM ghcr.io/mlhamel/factory-base:<pin>` plus whatever the repo
   adds — and that repo's own CI builds and publishes it to its own
-  GHCR namespace. Factory itself follows that recipe as the reference
+  GHCR namespace. That versioned, in-tree Dockerfile —
+  `docker/projects/<name>.Dockerfile`, moving with the pin — is the
+  canonical publisher for a per-repo session image, the file the
+  repo's CI builds and publishes from. A publish path that skips it
+  (plain `build-push-action`, no build-args) ships an unstamped
+  image, and the `queue-image-build` check below then fails every
+  drain pass. Factory itself follows that recipe as the reference
   consumer: its layer is `ghcr.io/mlhamel/factory-session:<pin>`
   (`docker/projects/factory.Dockerfile`), built by the `session` job
   in factory CI (`.github/workflows/base-image.yml`, against the
@@ -2076,6 +2082,40 @@ which one:
   key and `make docker-build`: the checks gate again on the local
   `factory-queue-factory:<pin>` / `factory-queue-base:<pin>` pair it
   builds.
+
+**The build marker.** Every published session image — base and
+per-repo alike — stamps `/etc/queue-image-build-<pin>` at build
+time: one parsable file holding a single `pin=<pin> sha=<sha>
+built=<date>` line, the pin the layer inherited `FROM` plus the
+build's provenance, written by the image's final root `RUN` marker
+layer (#1051). The sandbox preflight reads the file out of the image
+with `docker cp` before every claim (_Preflight_ below, #1053): the
+file absent, the line unparsable, or a `pin=` value other than the
+image ref's pin, and the check FAILs before the pass claims
+anything. An unstamped publish — a plain `build-push-action` publish
+with no build-args — therefore fails every drain pass; #1075
+recorded it as 82 aborted passes against an unstamped second-velocity
+image.
+
+Any publish path stamps by building through the versioned
+Dockerfile's three required build-args — the shape factory's own
+`docker/projects/*.Dockerfile` marker layers and
+`.github/workflows/base-image.yml` already pass, and the recipe for
+a new per-repo publisher to copy:
+
+- `GIT_SHA=$(git rev-parse HEAD)` — the full sha of the commit the
+  image is built from;
+- `BUILD_DATE=$(date -u +%F)` — the UTC build date, captured when CI
+  publishes;
+- `BASE_IMAGE_TAG=<pin>` — the `versions.env` `OPENCODE_VERSION`
+  pin: the value the image is tagged with (`<name>-session:<pin>`),
+  the `FROM` tag the layer inherits and the `<pin>` in the marker
+  filename.
+
+The marker guards make the args required, never defaulted: a build
+fails on an empty build-arg instead of stamping the literal
+`unknown`, so a published image always carries a real pin/sha/date
+or never publishes at all.
 
 **Pinning.** Tag for convenience, digest for reproducibility. The
 documented default is the tag: `:1.2.3` says what a run rides, stays
@@ -2192,9 +2232,16 @@ base images exist — a missing image is pulled on the host before the
 check can fail (`docker pull`, #723), and only a still-missing one
 FAILs with the tag-appropriate fix (`run make docker-build` for the
 local layer tags, publish-or-fix-the-`image`-key for a configured
-ref, #722) —
-plus the `QUEUE_SANDBOX` value and, in gvisor mode, the daemon's
-`runsc` registration. Knobs resolve exactly like a drain resolves
+ref, #722). Each resolved image is also checked for its build
+marker (#1053; the marker contract lives in _The session-image
+model_ above): `docker cp` reads `/etc/queue-image-build-<pin>`, and
+an absent or unparsable file — or a marker `pin=` naming a tag other
+than the ref's pin — FAILs with the marker fix (`run make
+docker-build` to rebuild at the expected pin, bump the `image` key
+to a tag built at its pin (#722), or refresh the host slot to re-pull
+the rebuilt image). Whichever check fails, the
+report also carries the `QUEUE_SANDBOX` value and, in gvisor mode,
+the daemon's `runsc` registration. Knobs resolve exactly like a drain resolves
 them: from the process env, backfilled from the installed drainer
 unit file where unset, so the report shows what a pass would see.
 A set `QUEUE_PROVIDER` adds the #860 provider rows — the key
