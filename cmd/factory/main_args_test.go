@@ -48,6 +48,7 @@ var argPin = []struct {
 	{"respond uninstall", false},
 	{"sandbox prune", true},
 	{"sandbox check", true},
+	{"zombies", true},
 }
 
 // probeArgDispatch runs verb with a bogus extra argument through the real

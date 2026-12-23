@@ -37,6 +37,7 @@ var dispatchedVerbs = map[string]bool{
 	"respond uninstall": true,
 	"sandbox prune":     true,
 	"sandbox check":     true,
+	"zombies":           true,
 }
 
 func commandSection(cmd string) []string {

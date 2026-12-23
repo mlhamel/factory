@@ -46,7 +46,7 @@ func topHelp(p theme.Palette) string {
 		"\n" +
 		group("daily", "status", "list", "logs", "show") + "\n" +
 		group("manual", "run", "review", "resume", "ready", "respond", "sandbox", "rollup", "stats") + "\n" +
-		group("admin", "setup", "install", "uninstall", "clean", "config", "spawn", "triage", "changelog") + "\n" +
+		group("admin", "setup", "install", "uninstall", "clean", "config", "spawn", "triage", "changelog", "zombies") + "\n" +
 		"\n" +
 		try + "\n" +
 		docs + "\n"
@@ -409,6 +409,12 @@ func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
 		return runReport(e, cmd, rest, tag)
 	case "clean":
 		out, err := queue.Clean(e, rest)
+		if err != nil {
+			return tag, dieStderr(err), 1
+		}
+		return tag + out, "", 0
+	case "zombies":
+		out, err := queue.Zombies(e, rest)
 		if err != nil {
 			return tag, dieStderr(err), 1
 		}
@@ -828,7 +834,7 @@ var queueVerbs = map[string]bool{
 	"install": true, "status": true, "list": true, "logs": true,
 	"show": true, "uninstall": true, "clean": true, "config": true,
 	"rollup": true, "stats": true, "respond": true, "sandbox": true,
-	"ready": true,
+	"ready": true, "zombies": true,
 }
 
 // version is the release stamp the binary reports. The release
@@ -861,7 +867,7 @@ func Run(argv []string, self string, e *queue.Env) (string, string, int) {
 		return runTriage(e, argv[1:], self)
 	case "run", "spawn", "review", "resume", "ready", "install", "status",
 		"list", "logs", "show", "uninstall", "clean", "config", "rollup",
-		"stats", "respond", "sandbox":
+		"stats", "respond", "sandbox", "zombies":
 		// The verb sits at slot 0 — pass argv through untouched (issue
 		// #698); the `factory queue <verb>` alias was removed (#705).
 		return runQueue(e, argv, self)
