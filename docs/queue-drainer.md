@@ -836,6 +836,55 @@ recorded override; a bare relabel parks the issue again. Records
 whose passes autopsied as anything else keep the plain approval
 semantics.
 
+## The contract backtest (#1035)
+
+The checkpoint, phase-budget, autopsy and size-gate paragraphs above
+spell a contract; the backtest measures whether it holds. It is a
+test-only harness — `internal/queue/contract_backtest.go`
+(`contractBacktest(input) → contractBacktestReport`, plus a
+deterministic render), the same shape as #987's estimate replay: no
+CLI wiring, invoked from its own test and from any future report
+tool. It reads three corpora the drainer already writes and nothing
+else — `costs.jsonl`, `unproductive-state.json` and the paired
+session logs — and answers #1035's metric sentence:
+
+- **unproductive passes / autopsy classes** — the state file's
+  per-issue tally, every recorded pass's class counted per pass so
+  the repeat shape is visible (provider-stall ×4 on #1035's two
+  park episodes).
+- **repeat failures** — cost records whose outcome shipped nothing
+  (anything but `pr` / `done` / empty), grouped per issue and
+  time-sorted: index 0 is the first failure, the rest are repeats,
+  with mean and worst duration per group.
+- **time to first checkpoint** — per paired session log: the log's
+  first event timestamp to the first `tool_use` line whose input
+  hint is a `git push` (the pushed-commit half of the #1031
+  contract; the logbook half is not session-log data, so the metric
+  names what it measures). Reaped or never-pushed logs stay visible
+  as the paired-count denominator.
+- **split-before-ready rate** — among issues where a recorded pass
+  declared a split rung ("split smaller first milestone",
+  "narrower scope/split"), the share with no shipped `pr` predating
+  the declaration stamp. A tally pinned to a split rung without a
+  recorded declaring pass is reported beside the rate — no stamp to
+  evaluate, never folded in.
+- **recovered WIP rate** — passes carrying salvage evidence (a filed
+  artifact, a salvage file list, or a surviving session branch);
+  branch-only salvage is refused on `missing-checkpoint` and
+  `provider-stall` passes, whose WIP never left the slot.
+- **human override declarations** — passes that declared the
+  human-override rung and tallies pinned to it: the recorded surface
+  of the override path spelled out above.
+
+Determinism contract: every timestamp comes from an input (a cost
+record's time, a log line's stamp, a pass stamp) — the same corpora
+render the same report byte for byte, wall-clock and mtimes carry no
+weight. Advisory contract: the harness writes nothing — no queue
+state mutation, no gate, no relabel; the numbers are evidence for
+the humans reviewing the contract, alongside the sweep (#1053) and
+the park-release release lane, and larger gaps found by reading it
+file back to the owning slice.
+
 ## Parallel sessions and worktrees
 
 Sessions never run in the main checkout. Every claimed issue gets a

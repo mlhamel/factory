@@ -56,8 +56,9 @@ import (
 //     pinned; it has no stamp to evaluate and stays out of the rate
 //   - recovered WIP rate: unproductive passes whose record carries
 //     salvage evidence — a filed artifact, a salvage file list, or a
-//     surviving session branch on anything but a missing-checkpoint
-//     pass (that class means unpushed and unsalvaged by definition)
+//     surviving session branch (branch-only salvage is refused on
+//     missing-checkpoint and provider-stall passes: those classes mean
+//     the WIP never left the slot, so it was lost, not recovered)
 //   - human override declarations: passes that declared the human
 //     override rung, and records pinned to it — the recorded surface
 //     of the override path documented in docs/queue-drainer.md
@@ -88,8 +89,8 @@ type contractBacktestIssue struct {
 	Issue       string
 	Passes      int
 	Parked      bool
-	Classes     []string // distinct recorded classes, sorted
-	SplitRung   bool     // a split rung was declared or pinned for this issue
+	Classes     []string  // distinct recorded classes, sorted
+	SplitRung   bool      // a split rung was declared or pinned for this issue
 	Declaration time.Time // the newest split declaration stamp; zero when pinned only
 	Ready       bool      // a `pr` cost record exists
 	ReadyBefore bool      // a `pr` record exists predating the declaration
@@ -287,16 +288,19 @@ func contractDeclaredSplit(material string) bool {
 }
 
 // contractRecoveredPass applies the salvage-evidence definition: a
-// filed artifact, a salvage file list, or a surviving session branch
-// on anything but a missing-checkpoint pass (that class means the
-// branch died unpushed and unsalvaged — lost WIP, not recovered WIP).
-// A provider-stall pass wrote nothing at all, so it can never carry
-// salvage evidence; the recovered branch clause is spelled for it.
+// filed artifact, a salvage file list, or a surviving session branch.
+// A branch alone is not salvage on a missing-checkpoint pass (that
+// class classifies an unpushed log — the branch never left the slot)
+// nor on a provider-stall pass (no work trail at all — #1035's four
+// recorded passes are exactly this shape). Either way the WIP was
+// lost, not recovered. Artifact/files count on any class.
 func contractRecoveredPass(p unproductivePass) bool {
 	if p.Artifact != "" || len(p.Files) > 0 {
 		return true
 	}
-	return p.Branch != "" && p.Class != autopsyClassMissingCheckpoint
+	return p.Branch != "" &&
+		p.Class != autopsyClassMissingCheckpoint &&
+		p.Class != autopsyClassProviderStall
 }
 
 // contractCostBefore orders two failing cost records deterministically:
