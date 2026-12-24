@@ -578,8 +578,10 @@ if [ "$1" = "api" ]; then
       # #862: the drain pass's pickup scan fetches agent-ready and
       # agent-blocked rows in one graphql call under ready:/blocked:
       # aliases — two issues( fields in one document; #1041 adds the
-      # tracked: alias (rows-tracker) for the walk-side tracker skip.
-      # Both collections synthesize from the rows-* fixtures with the
+      # tracked: alias (rows-tracker) for the walk-side tracker skip
+      # and #1106 the gated: alias (rows-gated) for the walk-side
+      # verification-gate skip.
+      # All collections synthesize from the rows-* fixtures with the
       # claimed filter and body-<n> folding the single-collection path
       # below applies; a missing rows file is an empty collection. The
       # status query leaves on its pullRequests( gate above and the
@@ -594,11 +596,12 @@ if [ "$1" = "api" ]; then
       if [ "$(printf '%s' "$q" | grep -o 'issues(' | grep -c .)" -ge 2 ]; then
         out='{"data":{"repository":{'
         sep=""
-        for rowf in rows-agent-ready rows-agent-blocked rows-tracker; do
+        for rowf in rows-agent-ready rows-agent-blocked rows-tracker rows-gated; do
           case "$rowf" in
             rows-agent-ready) coll="ready" ;;
             rows-agent-blocked) coll="blocked" ;;
             rows-tracker) coll="tracked" ;;
+            rows-gated) coll="gated" ;;
           esac
           src="${GH_STUB_DATA:?}/$rowf"
           nodes=""

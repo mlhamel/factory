@@ -105,6 +105,10 @@ func TestResumeRefusals(t *testing.T) {
 			"resume: issue #95 is labeled agent-done — it is done, not blocked"},
 		{"not blocked", "", "open",
 			"resume: issue #95 is not labeled needs-human — nothing to resume"},
+		// #1106: the gate refuses even beside needs-human — the slip
+		// must be corrected, not re-armed.
+		{"a verification gate beside needs-human", `{"name":"needs-human"},{"name":"human-verification"}`, "open",
+			"resume: issue #95 is labeled human-verification — a verification gate is not queue work, never resume it"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

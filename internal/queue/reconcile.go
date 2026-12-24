@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -90,6 +91,16 @@ func reconcileLabelState(e *Env, repo string) string {
 	for i := range issues {
 		issues[i].isIssue = true
 	}
+	// #1106 tracker-parent index, computed from the in-hand listing
+	// before the walk: the issue numbers whose raw labels carry the
+	// tracker mark — the only parents a gate's body citations may
+	// name, and the only ones the attach lane below looks for.
+	tracked := make(map[int]bool, len(issues))
+	for _, is := range issues {
+		if slices.Contains(reconNames(is.Labels), string(labelstate.LabelTracker)) {
+			tracked[is.Number] = true
+		}
+	}
 	// #975 The walk is two-phase: the issues first — the machine's own
 	// subjects, and the queue's source of truth — then the pull
 	// requests, once. One merged number-sorted slice keeps both passes
@@ -118,6 +129,16 @@ func reconcileLabelState(e *Env, repo string) string {
 	for _, row := range rows {
 		if !row.isIssue {
 			continue
+		}
+		// #1106 attach lane: the gate's parent edge is materialized
+		// before the machine's own skip — the skip fires on the
+		// gate's SetOf view, where the gate is invisible, so a
+		// gate-only row would otherwise never be visited at all.
+		if slices.Contains(reconNames(row.Labels), string(labelstate.LabelHumanVerification)) {
+			if reconGateAttach(e, repo, row, tracked, &b) {
+				walkStopped = true
+				break
+			}
 		}
 		present := labelstate.SetOf(reconNames(row.Labels))
 		if len(present) == 0 {
@@ -260,6 +281,16 @@ func reconListingNote(kind string, err error) string {
 // lookup, unreadable labels, rate limit) and the mirror must not use
 // the row as a source of truth.
 func reconRepair(e *Env, repo string, row reconObject, listed labelstate.Set, parked map[int]bool, b *strings.Builder) (repaired, stop bool, final labelstate.Set) {
+	// #1106 gate fast-path: the machine's ladder never sees the gate —
+	// SetOf drops it — so its verdict is made here, keyed on the raw
+	// listing names. A gate outranks the queue labels riding beside it
+	// as a triage slip, and the repair is one strip of the machine's
+	// own labels through a fresh read, the gate kept exactly as
+	// observed. Nothing runs after it for a gate row: no parent
+	// reopen, no blocker lookup, no sub-issue evidence, no mint.
+	if slices.Contains(reconNames(row.Labels), string(labelstate.LabelHumanVerification)) {
+		return reconGateStrip(e, repo, row, b)
+	}
 	state := reconState(row.State)
 	ev := labelstate.Evidence{}
 	closed := []int(nil)
@@ -426,6 +457,127 @@ func reconRepair(e *Env, repo string, row reconObject, listed labelstate.Set, pa
 		reconCompletedEpisode(e, repo, row.Number, ev, mintGateFresh, closed, parked[row.Number], acNotes, b)
 	}
 	return true, false, reconStateOnly(labelstate.SetOf(after))
+}
+
+// reconGateStrip applies the #1106 gate verdict to a gate row the
+// listing shows beside machine labels: a fresh read picks the slip up
+// as the listing can lag, every machine label the fresh read reports —
+// the six plus #1039's tracker, exactly the SetOf view — is removed,
+// and the gate rides on untouched. The machine strips nothing of
+// triage's on a gate row: it never mints, moves or removes the gate,
+// and every non-machine label passes through the same way — the
+// removal list is the fresh machine view alone. The returned set is
+// the SetOf view of the result — empty by construction, the gate
+// invisible to it — and nil means the fresh read failed and the
+// mirror must not trust the row.
+func reconGateStrip(e *Env, repo string, row reconObject, b *strings.Builder) (repaired, stop bool, final labelstate.Set) {
+	present, ok := issueLabels(e, repo, strconv.Itoa(row.Number))
+	if !ok {
+		b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING labels are unreadable — the pass continues\n", repo, row.Number))
+		return false, false, nil
+	}
+	live := labelstate.SetOf(labelNames(present))
+	before := labelNames(present)
+	sort.Strings(before)
+	after := make([]string, 0, len(before))
+	var removes []string
+	for _, name := range before {
+		if live.Has(labelstate.Label(name)) {
+			removes = append(removes, name)
+			continue
+		}
+		after = append(after, name)
+	}
+	if len(removes) == 0 {
+		// Nothing of the machine's rides beside the gate — the
+		// listing lagged on a slip another pass already fixed. No
+		// write, and the row stays a gate-only one.
+		return false, false, labelstate.Set{}
+	}
+	err := RelabelIssueAdds(e, repo, strconv.Itoa(row.Number), nil, removes...)
+	if err != nil && reconRateLimited(err) {
+		b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING relabel rate limited — stopping the pass, resuming on the next one\n", repo, row.Number))
+		return false, true, nil
+	}
+	if err != nil {
+		b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING relabel failed — the pass continues (%v)\n", repo, row.Number, err))
+		return false, false, nil
+	}
+	b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: %s -> %s (gate)\n",
+		repo, row.Number, strings.Join(before, ", "), strings.Join(after, ", ")))
+	// The gate's correction line stands beside the #1039 tracker one:
+	// the strip is not a dispute the machine arbitrated — it is the
+	// queue labels never having belonged on a gate.
+	b.WriteString(fmt.Sprintf("queue: label reconcile: gate: %s removed on %s#%d\n",
+		strings.Join(removes, ", "), repo, row.Number))
+	return true, false, labelstate.Set{}
+}
+
+// gateParentRe finds the exact paren references the split prompt's
+// prose writes a gate's parent with — `(#42)` — in body order. The
+// convention is the prompt template's own (#1080's wording, mirrored
+// in prompt_test): #42's blocker citations are not paren refs.
+var gateParentRe = regexp.MustCompile(`\(#([0-9]+)\)`)
+
+// reconGateAttach materializes a gate row's parent edge: the first
+// tracker-labeled parent among the body's `(#N)` citations becomes the
+// gate's real sub-issue parent, through the same two REST calls the
+// triage split rides — the gate's id read, then the parent's
+// sub_issues attach. The parent's listing answers first, so an
+// existing link stays silent (the pass re-runs every drain), a failed
+// lookup or attach warns and the walk continues, and a rate limit
+// stops the pass — reported to the caller as the stop flag. A gate
+// with no tracker-labeled citation is nobody's subject to correct:
+// the pass says nothing, never minting a parent from prose.
+func reconGateAttach(e *Env, repo string, row reconObject, tracked map[int]bool, b *strings.Builder) bool {
+	if len(tracked) == 0 {
+		return false
+	}
+	parent := 0
+	for _, m := range gateParentRe.FindAllStringSubmatch(row.Body, -1) {
+		if n, err := strconv.Atoi(m[1]); err == nil && tracked[n] {
+			parent = n
+			break
+		}
+	}
+	if parent == 0 {
+		return false
+	}
+	subs, err := reconSubIssues(e, repo, parent)
+	if err != nil {
+		if reconRateLimited(err) {
+			b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING sub-issue listing rate limited — stopping the pass, resuming on the next one\n", repo, parent))
+			return true
+		}
+		b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING sub-issue lookup failed on the gate's parent — attach skipped, the pass continues (%v)\n", repo, row.Number, err))
+		return false
+	}
+	for _, sub := range subs {
+		if sub.Number == row.Number {
+			return false
+		}
+	}
+	id, err := GhApp(e, "api", "repos/"+repo+"/issues/"+strconv.Itoa(row.Number), "--jq", ".id")
+	if err != nil {
+		if reconRateLimited(err) {
+			b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING sub-issue attach rate limited — stopping the pass, resuming on the next one\n", repo, row.Number))
+			return true
+		}
+		b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING sub-issue attach failed — the pass continues (%v)\n", repo, row.Number, err))
+		return false
+	}
+	if _, err := GhApp(e, "api", fmt.Sprintf("repos/%s/issues/%d/sub_issues", repo, parent),
+		"-F", "sub_issue_id="+strings.TrimSpace(id)); err != nil {
+		if reconRateLimited(err) {
+			b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING sub-issue attach rate limited — stopping the pass, resuming on the next one\n", repo, row.Number))
+			return true
+		}
+		b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING sub-issue attach failed — the pass continues (%v)\n", repo, row.Number, err))
+		return false
+	}
+	b.WriteString(fmt.Sprintf("queue: label reconcile: gate: #%d attached to #%d (verification gate)\n",
+		row.Number, parent))
+	return false
 }
 
 // #975 mirror helpers — the walk's second phase.

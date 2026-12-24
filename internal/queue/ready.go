@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/mlhamel/factory/internal/labelstate"
 )
 
 // Ready arms a filed issue for the drainer from the command line (the
@@ -83,6 +85,12 @@ func Ready(e *Env, args []string) (string, error) {
 	// message below would otherwise fire for every open issue.
 	if !strings.EqualFold(state, "open") {
 		return "", DieError{msg: fmt.Sprintf("ready: issue #%s is %s — only an open issue can be made ready", n, state)}
+	}
+	// #1106: a verification gate refuses the verb outright — before the
+	// already-ready courtesy, since a triage slip can leave the gate
+	// beside agent-ready and the slip must be corrected, not no-op'd.
+	if hasLabel(string(labelstate.LabelHumanVerification)) {
+		return "", DieError{msg: fmt.Sprintf("ready: issue #%s is labeled %s — a verification gate is not queue work, never make it ready", n, string(labelstate.LabelHumanVerification))}
 	}
 	if hasLabel(e.Labels.Ready) {
 		// Already armed is the requested end state — succeed without
