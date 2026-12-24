@@ -1050,8 +1050,8 @@ constant first line —
 > Queue drainer: infra outage — the substrate is failing before the
 > agent session starts
 
-— and the variable detail below the fold: `Episode opened by issue
-#N — <reason>`, the hold's reach and the probe schedule, and
+— and the variable detail below the fold: `Episode opened by
+issue #N — <reason>`, the hold's reach and the probe schedule, and
 `Next probe: <stamp>` when the record books a window. Before
 posting, the pass reads the issue thread back and re-posts nothing
 while any comment opens with that first line — so a multi-pass
