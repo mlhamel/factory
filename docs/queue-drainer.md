@@ -843,6 +843,32 @@ recorded override; a bare relabel parks the issue again. Records
 whose passes autopsied as anything else keep the plain approval
 semantics.
 
+## The infra-death wording (#1089)
+
+When a pass autopsied as `infrastructure` — a session error, or an
+exit 3 with an empty pass log: the launcher died before a session
+could run — the record's last pass is a substrate death, not an
+unproductive session, and the strategy wording stops applying. The
+{{AUTOPSY}} bullet renders a dedicated block: per-pass lines name
+"a substrate failure as `infrastructure`" with the launcher evidence
+(the session error, or the empty log with the launcher's `.diag.sh`
+sidecar), no pass renders as "tried" anything, and the rung pin and
+exhausted-ladder lines are replaced by a restore-the-substrate line;
+non-infra passes on a mixed record keep their ordinary lines, and
+the final-pass park line still applies. The park comment ends the
+same way: no declared-try line, no pinned rung, no split proposal,
+no legacy `--issue` re-arm — the tail names the substrate failure
+with the launcher evidence, states that no strategy was tried and
+none is pinned, and re-arms positionally (`factory resume N`). The
+class keys the gate, not the breaker: gather records
+`infrastructure` whether or not the breaker tripped, so the wording
+follows the evidence the tally carries. Golden tests pin the exact
+blocks and grep them for the banned ladder phrases; the legacy
+`factory resume --issue N` re-arm stays untouched for real
+unproductive records, and no mechanics change — the tally still
+advances, the rung walk still pins; only the render gates on the
+class.
+
 ## The contract backtest (#1035)
 
 The checkpoint, phase-budget, autopsy and size-gate paragraphs above

@@ -286,20 +286,27 @@ func autopsyRenderPrompt(e *Env, n string) string {
 	if rec == nil {
 		return ""
 	}
+	// #1089: an infra-death record never renders the strategy bullet —
+	// the last pass died before a session could run, so every claim the
+	// ordinary block makes (a tried rung, the pin, the exhausted ladder)
+	// would be invented. A dedicated block names the substrate failure
+	// and the launcher evidence instead.
+	if unproductiveAutopsyInfraDeath(rec) {
+		return autopsyRenderPromptInfra(rec)
+	}
 	b := &strings.Builder{}
 	b.WriteString("- **Autopsy of your previous passes on this issue** — the drain classified them from recorded evidence alone; never repeat a change the record marks as tried:\n")
 	for _, p := range rec.Passes {
-		fmt.Fprintf(b, "  - pass %s: %s", p.Stamp, p.Verdict)
-		if p.Class != "" {
-			fmt.Fprintf(b, " — failed as `%s`", p.Class)
+		// #1089 (review): the record routes on its LAST pass, but an
+		// older infrastructure pass never ran — its pinned rung would
+		// render "— tried" for a session that never started. The
+		// substrate shape shields it the same way the infra-death
+		// block does.
+		if p.Class == autopsyClassInfrastructure {
+			autopsyRenderPromptInfraPass(b, p)
+			continue
 		}
-		if p.Evidence != "" {
-			fmt.Fprintf(b, ": %s", p.Evidence)
-		}
-		if p.Material != "" {
-			fmt.Fprintf(b, " — tried `%s`", p.Material)
-		}
-		b.WriteString("\n")
+		autopsyRenderPromptPass(b, p)
 	}
 	switch {
 	case rec.NextMaterial == "":
@@ -310,6 +317,80 @@ func autopsyRenderPrompt(e *Env, n string) string {
 	default:
 		b.WriteString("  The fix ladder for your last failure class is exhausted — no further automated change remains, and the next pass without an open PR parks this issue for a human. Make your single best attempt and keep the pushed checkpoint current.\n")
 	}
+	if rec.Count+1 >= unproductiveMaxAttempts {
+		b.WriteString("  This is the final automated pass: a finish without an open PR parks the issue for a human.\n")
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// autopsyRenderPromptPass renders one pass's line in the ordinary
+// {{AUTOPSY}} bullet: verdict, class, evidence and the material the
+// pass declared as tried. Shared with the infra block, which sends
+// only its non-infra passes here — an infrastructure pass renders the
+// substrate shape instead (#1089).
+func autopsyRenderPromptPass(b *strings.Builder, p unproductivePass) {
+	fmt.Fprintf(b, "  - pass %s: %s", p.Stamp, p.Verdict)
+	if p.Class != "" {
+		fmt.Fprintf(b, " — failed as `%s`", p.Class)
+	}
+	if p.Evidence != "" {
+		fmt.Fprintf(b, ": %s", p.Evidence)
+	}
+	if p.Material != "" {
+		fmt.Fprintf(b, " — tried `%s`", p.Material)
+	}
+	b.WriteString("\n")
+}
+
+// autopsyRenderPromptInfraPass renders one infrastructure pass's line —
+// the substrate shape (#1089): the failure named as the substrate's with
+// the launcher evidence, and no "tried" clause, because a session that
+// never started tried no strategy — its pinned rung stays in the tally
+// but never renders. Shared by both prompt loops, so an older infra
+// pass under ordinary routing renders this shape too.
+func autopsyRenderPromptInfraPass(b *strings.Builder, p unproductivePass) {
+	fmt.Fprintf(b, "  - pass %s: %s", p.Stamp, p.Verdict)
+	fmt.Fprintf(b, " — a substrate failure as `%s`", p.Class)
+	if p.Evidence != "" {
+		fmt.Fprintf(b, ": %s", p.Evidence)
+	}
+	b.WriteString("\n")
+}
+
+// unproductiveAutopsyInfraDeath reports whether the record's last pass
+// is infrastructure-classed (#1089): the launcher died before a session
+// could run, so no strategy was tried and the strategy-ladder wording
+// does not apply. Both classifier infra branches are pre-run failures
+// (a session error, or an exit 3 with an empty pass log), and the
+// gather records the class whether or not the breaker tripped, so the
+// class — evidence the tally carries — is the truth the wording keys
+// on.
+func unproductiveAutopsyInfraDeath(rec *unproductiveRecord) bool {
+	if rec == nil || len(rec.Passes) == 0 {
+		return false
+	}
+	return rec.Passes[len(rec.Passes)-1].Class == autopsyClassInfrastructure
+}
+
+// autopsyRenderPromptInfra is the {{AUTOPSY}} bullet for an infra-death
+// record (#1089): the per-pass lines name the substrate failure and the
+// launcher evidence, no pass claims a strategy as tried (an infra pass
+// never ran one), and the pin/exhausted switch is replaced by a line
+// that pins nothing — for a substrate death a strategy rung would be
+// invented. Non-infra passes in a mixed record keep the ordinary
+// per-pass rendering: their verdicts come from real sessions. The
+// final-pass park line is shared wording.
+func autopsyRenderPromptInfra(rec *unproductiveRecord) string {
+	b := &strings.Builder{}
+	b.WriteString("- **Autopsy of your previous passes on this issue** — the drain classified them from recorded evidence alone; the last pass died on the substrate before a session could run, so no strategy was tried and none is pinned; fix the substrate failure first:\n")
+	for _, p := range rec.Passes {
+		if p.Class != autopsyClassInfrastructure {
+			autopsyRenderPromptPass(b, p)
+			continue
+		}
+		autopsyRenderPromptInfraPass(b, p)
+	}
+	b.WriteString("  The last pass was killed by the substrate, not by the work: restore the substrate first, and treat none of the history above as implementation guidance or as a strategy that was tried.\n")
 	if rec.Count+1 >= unproductiveMaxAttempts {
 		b.WriteString("  This is the final automated pass: a finish without an open PR parks the issue for a human.\n")
 	}
@@ -346,4 +427,36 @@ func unproductiveAutopsyNextLine(rec *unproductiveRecord) string {
 		return ""
 	}
 	return fmt.Sprintf("The next attempt is pinned to the one material change not yet tried: `%s` — never repeat a change above marked as tried; a human override is yours to make.", rec.NextMaterial)
+}
+
+// unproductiveAutopsyInfraSubline renders one infrastructure pass's
+// classification under its park-comment line (#1089): a substrate
+// failure with the launcher evidence, and the claim that no strategy
+// was tried — no session ran to try one. The ordinary subline's
+// "tried" clause is exactly what must never appear for a substrate
+// death.
+func unproductiveAutopsyInfraSubline(p unproductivePass) string {
+	parts := []string{"a substrate failure as `" + autopsyClassInfrastructure + "`"}
+	if p.Evidence != "" {
+		parts = append(parts, p.Evidence)
+	}
+	return "  - " + strings.Join(append(parts, "no strategy was tried"), " — ")
+}
+
+// unproductiveAutopsyInfraNextLine replaces the ordinary next-line for
+// an infra-death record (#1089): the substrate failure named with the
+// launcher evidence, no strategy claimed as tried, and the human
+// pointed at the positional `factory resume <n>` re-arm — the legacy
+// non-positional re-arm stays untouched below in the ordinary wording.
+// No rung pin, no strategy-ladder advice: for a substrate death the
+// one material change is the substrate itself.
+func unproductiveAutopsyInfraNextLine(n string, rec *unproductiveRecord) string {
+	evidence := ""
+	if rec != nil && len(rec.Passes) > 0 {
+		evidence = rec.Passes[len(rec.Passes)-1].Evidence
+	}
+	if evidence != "" {
+		evidence = " — launcher evidence: " + evidence
+	}
+	return fmt.Sprintf("The last pass died on the substrate before a session could run%s. No strategy was tried, and none is pinned — restore the substrate, then re-arm with `factory resume %s`, which drops the tally and the next pass claims fresh.", evidence, n)
 }

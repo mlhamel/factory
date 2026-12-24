@@ -462,9 +462,27 @@ func unproductiveDiagnosis(e *Env, n string, rec *unproductiveRecord, body strin
 		// #1033: the classification under the pass line — the class,
 		// the evidence phrase, the material the pass tried. Older
 		// tallies without autopsy fields keep the exact #919 shape.
+		// #1089: an infrastructure pass never ran, so the ordinary
+		// subline's "tried" clause is an invention — the substrate
+		// shape names the failure and the launcher evidence instead.
+		if p.Class == autopsyClassInfrastructure {
+			b.WriteString(unproductiveAutopsyInfraSubline(p) + "\n")
+			continue
+		}
 		if sub := unproductiveAutopsySubline(p); sub != "" {
 			b.WriteString(sub + "\n")
 		}
+	}
+	// #1089: an infra-death record ends the diagnosis here — the
+	// declared-try line, the pinned-run next-line, the split proposal
+	// and the legacy `--issue` re-arm are wording for real
+	// unproductive passes, and for a substrate death they would invent
+	// a strategy no session ran (split advice for a session that never
+	// ran is exactly the park-text bug this closes). The infra tail
+	// names the substrate failure and re-arms positionally.
+	if unproductiveAutopsyInfraDeath(rec) {
+		fmt.Fprintf(b, "\n%s\n", unproductiveAutopsyInfraNextLine(n, rec))
+		return first, strings.TrimRight(b.String(), "\n")
 	}
 	// #1033: the autopsy tail — what the last pass walked, and the
 	// one material change pinned for the next attempt, so the human
