@@ -304,6 +304,37 @@ func TestShowTreeDegrades(t *testing.T) {
 	}
 }
 
+// #1109 state 3 on the tree: an open gate node wears the brique
+// "gate · waiting on owner" segment — the owner's wait — and the
+// human-verification label stays out of the [labels] bracket, which
+// carries agent-state labels only.
+func TestShowTreeGateWaitingOnOwner(t *testing.T) {
+	bin := stubPath(t)
+	stubGh(t, bin)
+	tokenPath := stubToken(t, bin)
+	data := stubGhData(t)
+
+	// A childless gate node: wave one fetches the root and traversal
+	// finds no new issues — a single graphql call.
+	writeTreeFixture(t, data, treeFixtureIssue(300, "Owner gate", "OPEN", "Parked for the owner.",
+		[]string{"human-verification"}))
+
+	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
+	out, err := Show(treeTestEnv(t, tokenPath), []string{"--tree", "300"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "factory show #300 (mlhamel/factory) sub-issue tree\n" +
+		"#300 Owner gate (open) · gate · waiting on owner\n"
+	if out != want {
+		t.Fatalf("gate tree render:\nwant:\n%s\ngot:\n%s", want, out)
+	}
+	if strings.Contains(out, "armed") {
+		t.Fatalf("gate node must never carry the drainable armed machinery; out:\n%s", out)
+	}
+	assertShowGraphqlCount(t, treeInvocations(t), 1)
+}
+
 // #1042: an open parent carrying the tracker label renders the
 // [tracker] marker alone — no agent-state bracket beside it, even when
 // state labels survive on the node.
@@ -325,7 +356,7 @@ func TestShowTreeTracker(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := "factory show #200 (mlhamel/factory) sub-issue tree\n" +
-		"#200 Tracked epic (open) [tracker] · children 0/1 closed\n" +
+		"#200 Tracked epic (open) [tracker] · children 0/1 closed · waiting on children\n" +
 		"└─ #201 Wave A (open)\n"
 	if out != want {
 		t.Fatalf("tracker tree render:\nwant:\n%s\ngot:\n%s", want, out)

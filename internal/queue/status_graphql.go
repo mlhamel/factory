@@ -20,22 +20,50 @@ const (
 )
 
 // statusOverviewQuery builds one batched graphql document carrying the
-// ready/working/blocked counts, the working-issue bodies, the open
+// ready/working/blocked/gates counts (the #1109 aliases), the
+// working-issue bodies, the open
 // #1039 tracker parents and every open pull request with its review
 // threads and conversation — one gh round-trip for the whole status
 // instead of the per-PR REST fan-out.
 func statusOverviewQuery(repo string, labels Labels) string {
 	owner, name, _ := strings.Cut(repo, "/")
 	return fmt.Sprintf(
-		`{ repository(owner: %s, name: %s) { ready: issues(labels: [%s], states: [OPEN]) { totalCount } blocked: issues(labels: [%s], states: [OPEN]) { totalCount } workingTasks: issues(labels: [%s], states: [OPEN], first: %d) { totalCount nodes { number body } } trackers: issues(labels: [%s], states: [OPEN], first: %d) { totalCount nodes { number } } pullRequests(first: %d, states: [OPEN]) { nodes { number body author { login } reviews(last: %d) { nodes { databaseId submittedAt body author { login } comments(last: %d) { nodes { databaseId createdAt body path line originalLine author { login } } } } } comments(last: %d) { nodes { databaseId createdAt body author { login } } } closingIssuesReferences(first: %d) { nodes { number body } } } %s } } }`,
+		`{ repository(owner: %s, name: %s) { ready: issues(labels: [%s], states: [OPEN]) { totalCount } %s workingTasks: issues(labels: [%s], states: [OPEN], first: %d) { totalCount nodes { number body } } trackers: issues(labels: [%s], states: [OPEN], first: %d) { totalCount nodes { number } } pullRequests(first: %d, states: [OPEN]) { nodes { number body author { login } reviews(last: %d) { nodes { databaseId submittedAt body author { login } comments(last: %d) { nodes { databaseId createdAt body path line originalLine author { login } } } } } comments(last: %d) { nodes { databaseId createdAt body author { login } } } closingIssuesReferences(first: %d) { nodes { number body } } } %s } } }`,
 		strconv.Quote(owner), strconv.Quote(name),
-		strconv.Quote(labels.Ready), strconv.Quote(labels.NeedsHuman),
+		strconv.Quote(labels.Ready), statusGateAliases(labels),
 		strconv.Quote(labels.Working), statusWorkingWindow,
 		strconv.Quote(string(labelstate.LabelTracker)), statusTrackerWindow,
 		statusPullWindow, statusReviewWindow, statusReviewWindow,
 		statusCommentWindow, statusClosingWindow,
 		statusConflictAliases(labels),
 	)
+}
+
+// statusGateAliases emits the two count aliases the #1109 state split
+// needs: `blocked:` measures the agent-blocked rows — open blocked-by
+// edges, parked and never claimable — and `gates:` the
+// human-verification rows, the owner's wait. #1109 re-pointed
+// `blocked:`; it measured needs-human, so the parked work and the
+// owner's wait conflated under one number. Each alias is emitted only
+// when its label is set — a partially customised env keeps a valid
+// document, and a fixture without an absorbed key unmarshals as zero,
+// so absence is silent.
+func statusGateAliases(labels Labels) string {
+	var out []string
+	for _, alias := range []struct {
+		alias, label string
+	}{
+		{"blocked", labels.Blocked},
+		{"gates", string(labelstate.LabelHumanVerification)},
+	} {
+		if alias.label == "" {
+			continue
+		}
+		out = append(out, fmt.Sprintf(
+			"%s: issues(labels: [%s], states: [OPEN]) { totalCount }",
+			alias.alias, strconv.Quote(alias.label)))
+	}
+	return strings.Join(out, " ")
 }
 
 // statusConflictAliases appends one alias per ready+outranker label
@@ -85,6 +113,9 @@ type statusGqlRepository struct {
 	Blocked struct {
 		TotalCount int `json:"totalCount"`
 	} `json:"blocked"`
+	Gates struct {
+		TotalCount int `json:"totalCount"`
+	} `json:"gates"`
 	WorkingTasks struct {
 		TotalCount int `json:"totalCount"`
 		Nodes      []struct {
@@ -185,6 +216,7 @@ type statusSnapshot struct {
 	ready        int
 	working      int
 	blocked      int
+	gates        int
 	conflict     int
 	workingTasks []statusTask
 	trackers     []statusTask
@@ -211,6 +243,7 @@ func statusSnapshotFrom(e *Env, resp *statusOverviewResp) *statusSnapshot {
 	snap := &statusSnapshot{
 		ready:    repo.Ready.TotalCount,
 		blocked:  repo.Blocked.TotalCount,
+		gates:    repo.Gates.TotalCount,
 		working:  repo.WorkingTasks.TotalCount,
 		conflict: repo.ConflictTriage.TotalCount + repo.ConflictHuman.TotalCount + repo.ConflictBlocked.TotalCount,
 	}

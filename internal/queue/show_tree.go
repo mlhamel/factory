@@ -308,11 +308,22 @@ func treeLine(e *Env, node treeNode, m treeMeta, branch string) string {
 		head += " " + e.HUD.Brique + "[" + labels + "]" + e.HUD.Reset
 	}
 	segs := []string{head}
+	// #1109: the gate's own lens — an open gate node is the owner's
+	// wait, not the drainer's, and it carries its own brique seg.
+	if strings.EqualFold(node.State, "OPEN") && treeHasGate(node) {
+		segs = append(segs, e.HUD.Brique+"gate · waiting on owner"+e.HUD.Reset)
+	}
 	if len(node.BlockedBy) > 0 {
 		segs = append(segs, e.HUD.Brique+"blocked by "+treeBlockedBy(node.BlockedBy)+e.HUD.Reset)
 	}
 	if m.totalChildren > 0 {
 		segs = append(segs, e.HUD.Fer+fmt.Sprintf("children %d/%d closed", m.closedChildren, m.totalChildren)+e.HUD.Reset)
+	}
+	// #1109: a tracker parent with open children is waiting on its
+	// children agents — the same cuivre wait the list suffices its
+	// marker with; a fully closed page renders the progress alone.
+	if strings.EqualFold(node.State, "OPEN") && treeHasTracker(node) && m.totalChildren > m.closedChildren {
+		segs = append(segs, e.HUD.Cuivre+"waiting on children"+e.HUD.Reset)
 	}
 	if m.closedSubtree {
 		segs = append(segs, e.HUD.Accent+"done"+e.HUD.Reset)
@@ -382,6 +393,18 @@ func treeQueueLabels(e *Env, node treeNode) string {
 func treeHasTracker(node treeNode) bool {
 	for _, label := range node.Labels {
 		if strings.EqualFold(label, string(labelstate.LabelTracker)) {
+			return true
+		}
+	}
+	return false
+}
+
+// treeHasGate reports whether the node carries the #1106 gate label: a
+// verification gate holding the issue for its owner, never drainer
+// work — the match is case-insensitive like the trackers'.
+func treeHasGate(node treeNode) bool {
+	for _, label := range node.Labels {
+		if strings.EqualFold(label, string(labelstate.LabelHumanVerification)) {
 			return true
 		}
 	}

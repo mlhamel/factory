@@ -85,6 +85,7 @@ func TestStatusHUDColored(t *testing.T) {
 	writeStubData(t, data, "count-agent-ready", "3\n")
 	writeStubData(t, data, "count-agent-working", "1\n")
 	writeStubData(t, data, "count-needs-human", "2\n")
+	writeStubData(t, data, "count-agent-blocked", "0\n")
 	writeStubData(t, data, "numbers-agent-working", "77\n")
 	writeStubData(t, data, "body-77", "- [x] one\n- [x] two\n- [x] three\n- [ ] four\n- [ ] five\n")
 	t.Setenv("GH_STUB_LOG", t.TempDir()+"/invocations.log")
@@ -106,7 +107,7 @@ func TestStatusHUDColored(t *testing.T) {
 		"queue: respond worker: free — slot-respond\n" +
 		"queue: " + p.Or + "3" + p.Reset + " ready, " +
 		p.Accent + "1" + p.Reset + " working, " +
-		p.Cuivre + "2" + p.Reset + " blocked\n" +
+		p.Cuivre + "0" + p.Reset + " blocked\n" +
 		p.Fer + "queue: #77 — 60% (3/5 criteria)" + p.Reset + "\n" +
 		"queue: running (a pass every 1 minute)\n"
 	if out != want {

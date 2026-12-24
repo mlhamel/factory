@@ -74,6 +74,8 @@ func TestListFull(t *testing.T) {
 		"    ❌ since 2026-11-29 09:30 · broken 2026-11-30 10:20 · 50% (1/2 criteria) · log " + log43 + "\n" +
 		"  #44 very broken\n" +
 		"    ❌ since unknown · broken 2026-11-29 23:05 · n/a · log -\n" +
+		"human-verification (0)\n" +
+		"  none\n" +
 		"tracker (1)\n" +
 		"  #1039 track the waves\n" +
 		"    🧩 tracker\n"
@@ -86,14 +88,20 @@ func TestListFull(t *testing.T) {
 		t.Fatal(err)
 	}
 	invocations := string(log)
-	// The one batched graphql call (#447, #500): an alias per shown
-	// issue — human/ready windows collected ready rows first, then
-	// human, then the done rows' linked-PR windows — with no per-row
-	// REST timelines or `gh pr list` searches left in the list path.
+	// The batched graphql calls: the timeline batch (#447, #500) — an
+	// alias per shown issue, human/ready windows collected ready rows
+	// first, then human, then the done rows' linked-PR windows — and
+	// the tracker's children scan (#1109), one subIssues alias per
+	// tracker row. No per-row REST timelines or `gh pr list` searches
+	// left in the list path.
 	wantQ := "gh api graphql -f query=" + listTimelineQuery("mlhamel/factory", []int{45, 43, 44}, []int{42})
+	// The children scan builds its document inline (listTrackerChildren,
+	// no builder fn to pin) — the want line below is the literal.
+	wantKidsQ := `gh api graphql -f query={ repository(owner: "mlhamel", name: "factory") { i1039: issue(number: 1039) { subIssues(first: 50) { totalCount nodes { state } } } } }`
 	for _, wantLine := range []string{
 		"gh issue list --repo mlhamel/factory --state open --limit 1000 --json number,title,labels,body",
 		wantQ,
+		wantKidsQ,
 	} {
 		if !containsWholeLine(invocations, wantLine) {
 			t.Fatalf("gh invocation log missing %q; log:\n%s", wantLine, invocations)
@@ -102,14 +110,124 @@ func TestListFull(t *testing.T) {
 	if got := strings.Count(invocations, "gh issue list"); got != 1 {
 		t.Fatalf("want exactly 1 gh issue list invocation, got %d; log:\n%s", got, invocations)
 	}
-	if got := strings.Count(invocations, "gh api graphql"); got != 1 {
-		t.Fatalf("want exactly 1 batched gh api graphql invocation, got %d; log:\n%s", got, invocations)
+	if got := strings.Count(invocations, "gh api graphql"); got != 2 {
+		t.Fatalf("want exactly 2 batched gh api graphql invocations (timeline + tracker children), got %d; log:\n%s", got, invocations)
 	}
 	if strings.Contains(invocations, "/timeline") {
 		t.Fatalf("list path still calls per-row REST timelines; log:\n%s", invocations)
 	}
 	if strings.Contains(invocations, "gh pr list") {
 		t.Fatalf("list path still calls per-row gh pr list searches; log:\n%s", invocations)
+	}
+}
+
+// #1109 state 3: the gate row is the owner's wait — the 🔒 annotation,
+// never the ready machinery: no "armed" wording, no drainable hints,
+// and the row is collected outside the timeline windows (no batched
+// graphql call at all).
+func TestListGateRowWaitingOnOwner(t *testing.T) {
+	bin := stubPath(t)
+	stubGh(t, bin)
+	tokenPath := stubToken(t, bin)
+	data := stubGhData(t)
+
+	writeStubData(t, data, "rows-human-verification", "#1043 await the owner\n")
+
+	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
+	e := &Env{
+		Repo:     "mlhamel/factory",
+		Slug:     "mlhamel--factory",
+		LogDir:   t.TempDir(),
+		TokenBin: tokenPath,
+		Labels:   defaultLabels,
+	}
+	out, err := List(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "factory list (mlhamel/factory)\n" +
+		"agent-working (0)\n  none\n" +
+		"agent-ready (0)\n  none\n" +
+		"agent-blocked (0)\n  none\n" +
+		"agent-done (0)\n  none\n" +
+		"needs-human (0)\n  none\n" +
+		"human-verification (1)\n" +
+		"  #1043 await the owner\n" +
+		"    🔒 gate · waiting on owner\n" +
+		"tracker (0)\n  none\n"
+	if out != want {
+		t.Fatalf("gate row render:\nwant:\n%s\ngot:\n%s", want, out)
+	}
+	if strings.Contains(out, "armed") {
+		t.Fatalf("gate row must never carry the drainable armed machinery; out:\n%s", out)
+	}
+	log, err := os.ReadFile(os.Getenv("GH_STUB_LOG"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	invocations := string(log)
+	if got := strings.Count(invocations, "gh issue list"); got != 1 {
+		t.Fatalf("want exactly 1 gh issue list invocation, got %d; log:\n%s", got, invocations)
+	}
+	if got := strings.Count(invocations, "gh api graphql"); got != 0 {
+		t.Fatalf("gate rows sit outside the timeline windows — want 0 graphql calls, got %d; log:\n%s", got, invocations)
+	}
+}
+
+// #1109 state 2: an open tracker parent waits on its open agent
+// children — one batched subIssues scan over the tracker rows
+// suffices the bare #1042 marker with the closed/total wait.
+func TestListTrackerWaitingOnOpenChildren(t *testing.T) {
+	bin := stubPath(t)
+	stubGh(t, bin)
+	tokenPath := stubToken(t, bin)
+	data := stubGhData(t)
+
+	writeStubData(t, data, "rows-tracker", "#1039 track the waves\n")
+	writeStubData(t, data, "gqltree-1039", `{"subIssues":{"totalCount":2,"nodes":[{"state":"CLOSED"},{"state":"OPEN"}]}}`)
+
+	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations.log"))
+	e := &Env{
+		Repo:     "mlhamel/factory",
+		Slug:     "mlhamel--factory",
+		LogDir:   t.TempDir(),
+		TokenBin: tokenPath,
+		Labels:   defaultLabels,
+	}
+	out, err := List(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "factory list (mlhamel/factory)\n" +
+		"agent-working (0)\n  none\n" +
+		"agent-ready (0)\n  none\n" +
+		"agent-blocked (0)\n  none\n" +
+		"agent-done (0)\n  none\n" +
+		"needs-human (0)\n  none\n" +
+		"human-verification (0)\n  none\n" +
+		"tracker (1)\n" +
+		"  #1039 track the waves\n" +
+		"    🧩 tracker · waiting on open children (1/2 closed)\n"
+	if out != want {
+		t.Fatalf("tracker children render:\nwant:\n%s\ngot:\n%s", want, out)
+	}
+	log, err := os.ReadFile(os.Getenv("GH_STUB_LOG"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	invocations := string(log)
+	// The scan builds its document inline (listTrackerChildren, no
+	// builder fn to pin) — the want line below is the literal, one
+	// subIssues alias per tracker row.
+	wantKidsQ := `gh api graphql -f query={ repository(owner: "mlhamel", name: "factory") { i1039: issue(number: 1039) { subIssues(first: 50) { totalCount nodes { state } } } } }`
+	if !containsWholeLine(invocations, wantKidsQ) {
+		t.Fatalf("children scan missing %q; log:\n%s", wantKidsQ, invocations)
+	}
+	if got := strings.Count(invocations, "gh issue list"); got != 1 {
+		t.Fatalf("want exactly 1 gh issue list invocation, got %d; log:\n%s", got, invocations)
+	}
+	if got := strings.Count(invocations, "gh api graphql"); got != 1 {
+		t.Fatalf("want exactly 1 children scan graphql invocation, got %d; log:\n%s", got, invocations)
 	}
 }
 
@@ -267,6 +385,7 @@ func TestListEmpty(t *testing.T) {
 		"agent-blocked (0)\n  none\n" +
 		"agent-done (0)\n  none\n" +
 		"needs-human (0)\n  none\n" +
+		"human-verification (0)\n  none\n" +
 		"tracker (0)\n  none\n"
 	if out != want {
 		t.Fatalf("output mismatch:\nwant: %q\ngot:  %q", want, out)
