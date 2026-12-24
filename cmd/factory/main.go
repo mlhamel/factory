@@ -45,7 +45,7 @@ func topHelp(p theme.Palette) string {
 		"the press: filed agent-ready issues in, reviewed pull requests out.\n" +
 		"\n" +
 		group("daily", "status", "list", "logs", "show") + "\n" +
-		group("manual", "run", "review", "resume", "ready", "respond", "sandbox", "rollup", "stats") + "\n" +
+		group("manual", "run", "review", "resume", "ready", "respond", "sandbox", "rollup", "stats", "gatecheck") + "\n" +
 		group("admin", "setup", "install", "uninstall", "clean", "config", "spawn", "triage", "changelog", "zombies") + "\n" +
 		"\n" +
 		try + "\n" +
@@ -434,6 +434,15 @@ func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
 			return tag, dieStderr(err), 1
 		}
 		return tag + out, "", 0
+	case "gatecheck":
+		if len(rest) > 0 {
+			return tag, dieStderr(queue.ArgError("gatecheck", "gatecheck takes no arguments")), 1
+		}
+		out, err := queue.GateCheck(e)
+		if err != nil {
+			return tag, dieStderr(err), 1
+		}
+		return tag + out, "", 0
 	case "stats":
 		return runStatsCmd(e, cmd, rest, tag, explicit)
 	case "logs":
@@ -564,7 +573,7 @@ func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
 		}
 		return tag + out, "", 0
 	default:
-		return "", fmt.Sprintf("usage: %s {run|review|resume|ready|install|status|list|logs|show|uninstall|clean|config|rollup|stats|respond|sandbox} [--help]\n", label), 2
+		return "", fmt.Sprintf("usage: %s {run|review|resume|ready|install|status|list|logs|show|uninstall|clean|config|rollup|stats|respond|sandbox|gatecheck} [--help]\n", label), 2
 	}
 }
 
@@ -834,7 +843,7 @@ var queueVerbs = map[string]bool{
 	"install": true, "status": true, "list": true, "logs": true,
 	"show": true, "uninstall": true, "clean": true, "config": true,
 	"rollup": true, "stats": true, "respond": true, "sandbox": true,
-	"ready": true, "zombies": true,
+	"ready": true, "zombies": true, "gatecheck": true,
 }
 
 // version is the release stamp the binary reports. The release
@@ -867,7 +876,7 @@ func Run(argv []string, self string, e *queue.Env) (string, string, int) {
 		return runTriage(e, argv[1:], self)
 	case "run", "spawn", "review", "resume", "ready", "install", "status",
 		"list", "logs", "show", "uninstall", "clean", "config", "rollup",
-		"stats", "respond", "sandbox", "zombies":
+		"stats", "respond", "sandbox", "zombies", "gatecheck":
 		// The verb sits at slot 0 — pass argv through untouched (issue
 		// #698); the `factory queue <verb>` alias was removed (#705).
 		return runQueue(e, argv, self)

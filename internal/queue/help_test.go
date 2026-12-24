@@ -31,6 +31,7 @@ var knownVerbs = []string{
 	"config",
 	"rollup",
 	"stats",
+	"gatecheck",
 	"respond",
 	"respond install",
 	"respond restart",
