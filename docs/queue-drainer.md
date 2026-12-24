@@ -690,6 +690,55 @@ an explicit run proceeds while a timer pass holds the lock, and the
 self-healing housekeeping stays with the next scheduled pass. Only
 the slot pool is binding: with every slot busy it dies with exit 1.
 
+## Human verification gates in the pass (#1081)
+
+A gate never enters the claim path. The pickup scan collects
+`human-verification` rows into their own gated page and skips them
+before the tracker skip and before any blocker evaluation (#1106):
+no park, no arm-back, no claim, whatever else the row carries —
+`factory run` included, since it claims through the same scan. The
+reconciler keeps the gate out of the agent ladder even when a stray
+queue-state label lands beside the marker: it re-reads the row's
+labels fresh, strips the machine slip, and keeps the gate as observed;
+a gate-only row costs the pass nothing.
+
+What the pass does drive is everything around the gate:
+
+- **Citation, not clock**: the gate's citation of its work issue (or
+  the `blocked by` edge to it) is the gate's state input (#1107).
+  While the cited work is open the gate waits silently; after it lands
+  the pass relabels the gate `needs-human` and renders the
+  verification checklist on its body (`gate: verification checklist
+rendered on <repo>#<n>`), and an exact citation to a tracker parent
+  attaches the gate as a real sub-issue once, idempotently
+  (`gate: #<n> attached to #<n> (verification gate)`).
+- **Failure consumed once**: a checklist Outcome recorded FAILED
+  reopens the cited work the gate names, reset to `needs-triage`
+  (`gate: verification failed on <repo>#<gate> — reopened #<work> and
+reset to needs-triage`), then marks the Outcome slot spent
+  (`gate: <repo>#<gate>: failure consumed — sent #<work> back, the
+Outcome slot is marked spent` — bare numbers in the sent list). Only
+  closed blocker issues reopen — a merged PR never does — and the
+  gate's rendered checklist and evidence are never rewritten by the
+  machine. Rate limiting on the reopen path warns
+  (`WARNING reopen rate limited on #<n> — stopping the pass, resuming
+on the next one`).
+- **The parent parks**: an open gate among a tracker parent's direct
+  children parks the parent on `agent-done` + `needs-human` and holds
+  the tracker's auto-close (#1108; the same paired-park decision
+  `Resolve` already makes for an unmet acceptance box). The gate is
+  the human's wait, so it never counts as open agent children; a gate
+  closing with its checklist complete lets the parent's normal
+  #1036/#633 close proceed, and a reopened gate un-completes the
+  parent.
+
+The marker itself is never minted or moved by the machine — a human
+applies `human-verification` at triage. The full lifecycle, the gate's
+body marker phrase and the failure path's shape live in [the agent
+queue doc](agent-queue.md#human-verification-gates); the one-shot
+migration report is `factory gatecheck`
+[below](#the-verification-gate-census-gatecheck).
+
 ## Stall detection and WIP salvage (#760)
 
 A wedged session — the provider transport hung, the harness stuck —
@@ -1775,15 +1824,43 @@ factory show 12 --raw   # the report, the log tail as original lines
 
 `list` groups the issue board into the drainer states —
 `agent-working` (🔄, running since the newest session log was started),
-`agent-ready` (🟢) and `agent-blocked` (🟢, same gold — a parked hold is
-still a queued row; its `since` is when the issue was parked on
+`agent-ready` (🟢),
+`agent-blocked` (🟠, its own color since #1109 — a parked hold is still
+a queued row; its `since` is when the issue was parked on
 `agent-blocked`),
 `agent-done` (✅, done since the PR that links the issue was created)
 and `needs-human` (❌, broken since the label was applied, falling back
 to the newest log's mtime). A ready or blocked row whose body cites
 `Blocked by #N` appends the computed hold — open blockers comma-joined
 (`· blocked by open #44, #45`), or the fail-closed per-blocker form
-when a state cannot be resolved (`· blocked by #44 (state unknown)`). `show <N>` prints what the drainer knows
+when a state cannot be resolved (`· blocked by #44 (state unknown)`).
+
+Five actor states split the wait on the board, each lens saying what
+the wait is and who acts next (#1109):
+
+| State                                    | CLI name / rendered line                                         | Who acts next                                            |
+| ---------------------------------------- | ---------------------------------------------------------------- | -------------------------------------------------------- |
+| Claimable agent work                     | `ready` section, 🟢                                              | the drainer — the next claim takes it                    |
+| Dependency-blocked agent work            | `agent-blocked` section, 🟠, `· blocked by open #N`              | the drainer — parked, resumes once the blocker lands     |
+| A tracker waiting on open agent children | `tracker` section, 🧩, `· waiting on open children (k/N closed)` | the agent — on the children, never the parent            |
+| A human gate waiting on its owner        | `gate` section, 🔒, `gate · waiting on owner`                    | the human — the owner's verification, then close or fail |
+| An infra pause                           | the breaker line in the list/status headers                      | the operator — wait out the outage, or requeue targeted  |
+
+The gate row is the one board row that renders no machinery at all —
+no dates, no armed hint, never a `since` — because the owner's wait
+needs none; its `human-verification` label stays out of the
+agent-state label bracket a tree node carries. The same five states
+re-render as segments: `show <N> --tree` puts a
+`gate · waiting on owner` segment on an open gate node and a
+`waiting on children` one on an open tracker parent, and `factory
+status` counts them so a quiet board still reads as a board —
+
+```text
+queue: 4 ready, 1 working, 2 blocked, 1 gated, 1 tracked
+```
+
+(non-zero-only counts drop off the line; `blocked` measures the
+`agent-blocked` rows). `show <N>` prints what the drainer knows
 about one issue: the current labels, the linked PR with its state, the
 newest log's tail rendered as its last 15 events, and those same
 timestamps.
@@ -1910,6 +1987,39 @@ terminal the group labels and command names wear the theme's heading
 color and the pointer lines dim; piped output (or `NO_COLOR`) renders
 the same text plain. An unknown verb prints that plain text on stderr
 with exit 2.
+
+## The verification-gate census (gatecheck)
+
+`factory gatecheck` is the migration report that answers "which open
+issues does the gate convention apply to that nobody has marked yet?"
+(#1110). It is read-only — no relabel, no edit, no comment, no
+auto-mapping — and takes no arguments: the census reads the repo from
+`QUEUE_REPO` or the invoking checkout's origin remote, so pointing it
+at another queue is the env override, same as everywhere else. The census
+walks the open issues and flags the two shapes the #1106 marker
+convention exists to catch:
+
+- **Mixed issues** — a body with agent work signals (acceptance
+  checkboxes, a state label, issue cross-references) that also carries
+  the owner's verification check: the `human verification` marker or
+  the soft "listening / manual check" phrasings. Suggested mapping:
+  pull the check into its own `human-verification` issue.
+- **Likely gate children** — open children of `tracker`-labeled
+  issues that talk verification without any work signal. Suggested
+  mapping: mark the child a gate of its tracker (add the marker, never
+  drain it).
+
+Each candidate quotes its evidence (three lines max) so the human can
+decide without leaving the terminal; children already wearing the
+marker are only counted, and a failed sub-issue read degrades to a
+warning. The run ends with a counts line so a quiet pass is still
+visible.
+
+The report is input for a reviewed mapping, nothing more: bulk
+relabeling without a human-reviewed mapping stays out of scope of
+#1110 and of the drainer — the migration to apply the markers happens
+by hand (or by explicit, mapped action), never as an unattended
+census side effect.
 
 ## Verbose mode
 

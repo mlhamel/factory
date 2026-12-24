@@ -103,7 +103,71 @@ be resolved — fail closed). All seven labels live in
 `.github/labels.yml` and
 are synced by `.github/workflows/labels.yml`
 (crazy-max/ghaction-github-labeler, `skip-delete: true`) — edit the
-YAML, never the labels by hand in the GitHub UI.
+YAML, never the labels by hand in the GitHub UI. The eighth row above,
+`human-verification`, is the exception: a gate marker the human applies
+at triage, not a machine-tracked state, so it stays out of the labeler
+catalog and out of the reconciler's ladder entirely (#1106).
+
+## Human verification gates
+
+A `human-verification` issue is a verification gate: work whose final
+acceptance is a manual human check the agent cannot perform, parked out
+of the queue until that check is done (#1106). A human can spot one by
+its marker: a body that phrases the wait as
+`human verification` beside its citation of what must land first. The
+drainer's guarantee is one-sided — the gate is never queue work. The
+pickup scan collects gate rows in a separate GraphQL page and skips
+them before the tracker skip and before any blocker evaluation, so a
+gate is never parked, never armed back, never claimed; `factory ready`
+and `factory resume` refuse it outright
+(`ready: issue #N is labeled human-verification — a verification gate
+is not queue work, never make it ready`, and the matching `resume:`
+wording instead); and the label reconciler strips any stray queue-state
+label that lands beside the gate marker while keeping the gate as
+observed (#1106). The gate's own labels are the human's property: the
+machine reads them for evidence and renders its lane, but never moves
+the marker.
+
+The gate's lifecycle rides the work it cites, not its own clock
+(#1107). While the cited work is open — the blocker issue or its PR —
+the gate simply waits, wearing no queue-state label and costing the
+pass nothing; a gate that cites nothing stays blocked the same silent
+way. When the cited work lands (issue closed, or PR merged), the
+reconciler relabels the gate `needs-human` and renders a verification
+checklist on its body — the concrete steps and expected evidence the
+human must check. From there the human owns the outcome:
+
+- **Checklist satisfied** — the human closes the gate. If the gate
+  hangs off a tracker parent's acceptance boxes (#1040), the closed
+  gate is one fewer open verification item; once none remain the
+  parent's normal auto-close mapping (#1036) applies.
+- **Failed** — the human records the failure in the gate's Outcome
+  slot in the checklist. The next pass reopens the cited work it can
+  reopen (a closed blocker issue, reset to `needs-triage`; a merged PR
+  is never reopened) and marks the Outcome slot spent, so the failure
+  is consumed exactly once —
+  `gate: verification failed on <repo>#<gate> — reopened #<work> and
+reset to needs-triage`, then
+  `gate: <repo>#<gate>: failure consumed — sent #<work> back, the
+Outcome slot is marked spent` on the drain log. The re-open sends
+  the work back
+  around the queue; the gate keeps its rendered checklist and evidence,
+  which the machine never rewrites, and waits on the next attempt. If
+  nothing on the gate is reopenable, the pass leaves it alone and the
+  human files the follow-up by hand.
+
+A parent under a tracker is held the same way (#1108): an open gate
+among a parent's direct sub-issues parks the parent on
+`agent-done` + `needs-human` — the same parked-review pair as an
+unmet acceptance box — and holds the tracker's auto-close until the
+gate closes; because an open gate is the human's wait, it never holds
+the tracker lane open as agent work. Reopening a gate un-completes the
+parent, so the wait re-blocks it. The five actor states this threading
+produces are catalogued in the drainer doc's status section (#1109).
+
+`factory gatecheck` (#1110) is the one-shot migration report for
+finding gates that predate the marker: a read-only census over open
+issues, described in [the drainer doc](queue-drainer.md).
 
 ## Session provenance
 
