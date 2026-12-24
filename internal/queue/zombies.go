@@ -201,6 +201,14 @@ scan:
 		ev.HasChildren = len(subs) > 0
 		for _, sub := range subs {
 			if sub.State != "closed" {
+				// #1108: an open gate is the human's work, not the
+				// agent's — it never holds the tracker lane open;
+				// it rides the gate evidence and holds the mint's
+				// close instead.
+				if reconSubGate(sub) {
+					ev.OpenGates++
+					continue
+				}
 				ev.OpenChildren++
 				continue
 			}
@@ -222,7 +230,7 @@ scan:
 		}
 		target := labelstate.Resolve(state, listed, ev)
 		change := len(target.Add) > 0 || len(target.Remove) > 0
-		closePends := mintLane && len(acNotes) == 0 && !ev.ParkedReview
+		closePends := mintLane && len(acNotes) == 0 && !ev.ParkedReview && ev.OpenGates == 0
 		if !change && !closePends {
 			continue
 		}
@@ -310,7 +318,10 @@ func zombiePhrases(ev labelstate.Evidence, mintLane bool, target labelstate.Targ
 	}
 	if mintLane {
 		switch {
-		case ev.ACBlocked:
+		case ev.ACBlocked || ev.OpenGates > 0:
+			// #1108: the gate park shares #1040's phrase — the same
+			// park pair, a different hold. zombieReason tells the
+			// two apart.
 			phrases = append(phrases, "park as `agent-done` +`needs-human`")
 		case ev.ParkedReview:
 			phrases = append(phrases, "relabel to `agent-done` — the close rides the open pull request's review")
@@ -341,10 +352,14 @@ func zombieReason(ev labelstate.Evidence, mintLane bool, closed []int, acNotes [
 	parts := []string(nil)
 	switch {
 	case ev.HasChildren && ev.OpenChildren > 0:
+		// #1108: open gates stay out of the open count but not out
+		// of the family — the denominator keeps them visible.
 		parts = append(parts, fmt.Sprintf("%d of %d direct sub-issue(s) still open — the parent lane outranks every state label, the six fold into `tracker`",
-			ev.OpenChildren, ev.OpenChildren+len(closed)))
+			ev.OpenChildren, ev.OpenChildren+len(closed)+ev.OpenGates))
 	case mintLane && ev.ACBlocked:
 		parts = append(parts, "every sub-issue is closed, but the acceptance gate is blocked — the completion mints the park pair until a human verifies the criteria")
+	case mintLane && ev.OpenGates > 0:
+		parts = append(parts, fmt.Sprintf("%d open human-verification gate(s) hold the close — every agent sub-issue is closed, but the gate is human work: the completion mints the park pair until the gate closes", ev.OpenGates))
 	case mintLane && ev.ParkedReview:
 		parts = append(parts, "every sub-issue is closed and an open pull request already closes this issue — the relabel lands now, the close rides the review")
 	case mintLane:

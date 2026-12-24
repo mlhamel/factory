@@ -508,6 +508,17 @@ func reconSub(n int, state string) string {
 	return fmt.Sprintf(`{"number":%d,"state":%q}`, n, state)
 }
 
+// reconSubLabeled is one labeled row of a parent's sub_issues listing
+// fixture: the REST listing serves each child's labels along, the
+// names the parent reads a #1108 gate through.
+func reconSubLabeled(n int, state string, names ...string) string {
+	labels := make([]string, 0, len(names))
+	for _, name := range names {
+		labels = append(labels, fmt.Sprintf(`{"name":%q}`, name))
+	}
+	return fmt.Sprintf(`{"number":%d,"state":%q,"labels":[%s]}`, n, state, strings.Join(labels, ","))
+}
+
 // reconSeedSubs writes the parent's direct sub-issue listing: the
 // fixture the stub serves for the REST sub_issues read.
 func reconSeedSubs(t *testing.T, data, n string, subs ...string) {
@@ -601,6 +612,65 @@ func TestReconcileLastSubIssueClosedMintsAgentDone(t *testing.T) {
 	}
 	if !containsWholeLine(gh, "gh issue close 402 --repo mlhamel/factory --reason completed") {
 		t.Fatalf("gh log missing the completed close:\n%s", gh)
+	}
+}
+
+func TestReconcileOpenGateHoldsTheParentClose(t *testing.T) {
+	e, data := relabelEnv(t)
+	// #1108: #407 is closed but #408 stands open as a human-verification
+	// gate — the gate is the human's work, so the tracker lane stays
+	// asleep while the mint parks the pair (the agents' part is done)
+	// and the close withholds: one hold line, no comment, no close.
+	reconSeed(t, "GH_STUB_RECON_ISSUES", reconRow(402, "OPEN", "", "needs-triage"))
+	seedLabels(t, data, "402", "needs-triage")
+	reconSeedSubs(t, data, "402", reconSub(407, "closed"),
+		reconSubLabeled(408, "open", "human-verification"))
+	reconSeedComments(t, data, "402")
+	reconSeedView(t, data, "402", "Done when every child is closed.")
+
+	out := reconcileLabelState(e, "mlhamel/factory")
+	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#402: needs-triage -> agent-done, needs-human (open)") {
+		t.Fatalf("want the parked parent's mint, got:\n%s", out)
+	}
+	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#402: 1 open human-verification gate(s) hold the close — the parent stays open until the gate closes") {
+		t.Fatalf("want the gate's hold line:\n%s", out)
+	}
+	if containsFragment(out, "parent closed as completed") {
+		t.Fatalf("an open gate never closes the parent, got:\n%s", out)
+	}
+	gh, _ := reconGh(t)
+	if containsFragment(gh, "gh issue close") || containsFragment(gh, "issues/402/comments") {
+		t.Fatalf("a held close speaks its hold alone:\n%s", gh)
+	}
+}
+
+func TestReconcileGateClosedFinishesTheParent(t *testing.T) {
+	e, data := relabelEnv(t)
+	// #1108: the gate row #407 reports closed — it folds into the
+	// closed set and the episode runs as ever: the mint, the comment
+	// and the completed close, with the park pair nowhere in sight.
+	reconSeed(t, "GH_STUB_RECON_ISSUES", reconRow(402, "OPEN", "", "needs-triage"))
+	seedLabels(t, data, "402", "needs-triage")
+	reconSeedSubs(t, data, "402", reconSubLabeled(407, "closed", "human-verification"))
+	reconSeedComments(t, data, "402")
+	reconSeedView(t, data, "402", "Done when every child is closed.")
+
+	out := reconcileLabelState(e, "mlhamel/factory")
+	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#402: needs-triage -> agent-done (open)") {
+		t.Fatalf("want the plain mint, got:\n%s", out)
+	}
+	if !containsFragment(out, "completion comment naming the finished sub-issues posted") {
+		t.Fatalf("want the comment record:\n%s", out)
+	}
+	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#402: parent closed as completed — every sub-issue and every acceptance criterion confirmed done") {
+		t.Fatalf("want the close record:\n%s", out)
+	}
+	gh, _ := reconGh(t)
+	if !containsWholeLine(gh, "gh issue close 402 --repo mlhamel/factory --reason completed") {
+		t.Fatalf("the closed gate releases the close:\n%s", gh)
+	}
+	if containsFragment(gh, "needs-human") {
+		t.Fatalf("a closed gate never parks the pair:\n%s", gh)
 	}
 }
 

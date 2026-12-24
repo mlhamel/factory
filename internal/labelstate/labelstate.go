@@ -238,6 +238,17 @@ type Evidence struct {
 	// as the completed-evidence mark beside needs-human as the human
 	// hold — instead of a bare mint, and the close stays off.
 	ACBlocked bool
+	// OpenGates (#1108): open human-verification gates among the
+	// object's direct sub-issues. A gate is human work, never agent
+	// work: it does not count as an open child — no #1039 tracker
+	// lane, the parent is not blocked — but an open gate parks the
+	// completion mint like ACBlocked (agent-done beside needs-human)
+	// and holds the auto-close off until the gate closes. #1107's
+	// ResolveGate runs the gate's own lifecycle; this field only makes
+	// the gate legible to the parent's verdict, derived from the
+	// sub-issue listing's row labels. A closed gate row is an
+	// ordinary child and folds into the closed set.
+	OpenGates int
 }
 
 // Set is a set of state labels.
@@ -348,9 +359,16 @@ func Resolve(state State, present Set, ev Evidence) Target {
 			// read clean drops the hold and resumes the mint; a
 			// reopened child returns through #1039's tracker lane,
 			// which outranks this arm entirely.
+			//
+			// #1108 gate hold: an open human-verification gate among
+			// the children parks the same pair. The gate is human
+			// work, not agent work — the agent children reaching
+			// done still mints agent-done, but the parent holds
+			// needs-human until the gate closes, and the gate's own
+			// lifecycle rides ResolveGate, never this arm.
 			if len(live) > 0 {
 				survivor.add(LabelAgentDone)
-				if ev.ACBlocked {
+				if ev.ACBlocked || ev.OpenGates > 0 {
 					survivor.add(LabelNeedsHuman)
 				}
 			}
