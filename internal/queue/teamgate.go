@@ -2,9 +2,12 @@ package queue
 
 import (
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/mlhamel/factory/internal/labelstate"
 	"github.com/mlhamel/factory/internal/teamplan"
 )
 
@@ -198,6 +201,10 @@ func reviewTeamScout(comments []reconComment) teamReview {
 		reason = "team verdict record did not marshal: " + merr.Error()
 		review.eligible = false
 	}
+	// The caller reads the carried field — the fallback say-line and
+	// the cost record interpolate review.reason, not this builder's
+	// local — so the gate's reason lands on the review itself.
+	review.reason = reason
 	decision := teamplan.FallbackDecision{Reason: reason, SingleAgentPath: teamSingleAgentPath}
 	if payload, merr := decision.Marshal(); merr == nil {
 		review.record = payload
@@ -220,4 +227,115 @@ type teamverdictRecord struct {
 // match the teamplan record conventions.
 func (r teamverdictRecord) marshal() ([]byte, error) {
 	return json.Marshal(&r)
+}
+
+// teamComments pages the issue's complete comment ledger, oldest first:
+// both the pickup route and the episode review read every record an
+// issue has accumulated, and a parent past its first episodes keeps the
+// ledger running — a read that stops at page 1 cannot see them, the
+// same completeness rule the reconcile sentinel walk pins. An empty
+// issue returns a nil slice from the first short page.
+func teamComments(e *Env, repo, n string) ([]reconComment, error) {
+	var all []reconComment
+	for page := 1; ; page++ {
+		out, err := ghFatal(e, "api", fmt.Sprintf("repos/%s/issues/%s/comments?per_page=100&page=%d", repo, n, page), "--jq", ".")
+		if err != nil {
+			return nil, err
+		}
+		var pageComments []reconComment
+		if trimmed := strings.TrimSpace(out); trimmed != "" {
+			if jerr := json.Unmarshal([]byte(trimmed), &pageComments); jerr != nil {
+				return nil, jerr
+			}
+		}
+		all = append(all, pageComments...)
+		if len(pageComments) < 100 {
+			return all, nil
+		}
+	}
+}
+
+// teamPostRecord posts the drainer's judgment comment — the fence body
+// the next route read machine-parses.
+func teamPostRecord(e *Env, repo, n, info string, payload []byte) error {
+	_, err := ghFatal(e, "issue", "comment", n, "--repo", repo, "--body", fenceRecord(info, payload))
+	return err
+}
+
+// teamScoutEpisode closes a scout pass (#1132): the drainer re-reads
+// the issue's comment ledger, judges the scout's draft through the gate
+// and records the outcome — a team-verdict record and the parking
+// relabel to tracker for an eligible plan, a team-fallback record and
+// the return to the ready pool otherwise, a needs-human block when the
+// scout posted no plan at all. The record goes up before the relabel:
+// an issue whose label write refused still reads its route off the
+// ledger next pass instead of re-scouting. Fallback does not remove the
+// marker — the recorded decision is what keeps later passes on the
+// single-agent route. The episode never reaches the PR scan, the
+// salvage sweep or the autopsy: no work happened; the #1136 failure
+// machinery is not here.
+func teamScoutEpisode(e *Env, repo string, t *drainTask, usage sessionUsage, duration float64, say func(string)) (bool, error) {
+	comments, err := teamComments(e, repo, t.n)
+	if err != nil {
+		// The ledger read refused: no judgment is recorded and the
+		// issue stays working — the next pass reads the same scout
+		// route and re-runs the episode (#1136 owns failure
+		// bookkeeping; the surfaced error keeps the pass honest).
+		say(fmt.Sprintf("queue: issue #%s: team-mode scout: comment ledger read failed — %v\n", t.n, err))
+		return false, err
+	}
+	review := reviewTeamScout(comments)
+	reason := review.reason
+	switch {
+	case !review.found:
+		say(fmt.Sprintf("queue: issue #%s: team-mode scout posted no plan — parking for a human (log: %s)\n", t.n, t.logFile))
+		reason = "team-mode scout posted no teamplan draft — a human must either decompose the issue or drop the team-mode opt-in"
+		if berr := blockIssue(e, repo, t.n, reason, ""); berr != nil {
+			return true, berr
+		}
+	case review.eligible:
+		say(fmt.Sprintf("queue: issue #%s: team plan eligible — %d genuinely disjoint slice(s) — recording the verdict and parking for the team expansion\n", t.n, len(review.Slices)))
+		if perr := teamPostRecord(e, repo, t.n, teamverdictFence, review.record); perr != nil {
+			return false, perr
+		}
+		if rerr := RelabelIssue(e, repo, t.n, string(labelstate.LabelTracker), e.Labels.Working); rerr != nil {
+			return false, rerr
+		}
+	default:
+		say(fmt.Sprintf("queue: issue #%s: team plan not eligible — recording the fallback decision, the issue drains single-agent: %s\n", t.n, review.reason))
+		if perr := teamPostRecord(e, repo, t.n, teamfallbackFence, review.record); perr != nil {
+			return false, perr
+		}
+		if rerr := RelabelIssue(e, repo, t.n, e.Labels.Ready, e.Labels.Working); rerr != nil {
+			return false, rerr
+		}
+	}
+	recordCost(e, costRecord{
+		Time:      time.Now().UTC().Format(time.RFC3339),
+		Repo:      repo,
+		Issue:     t.n,
+		Kind:      "pass",
+		Model:     e.Model,
+		TokensIn:  usage.tokensIn,
+		TokensOut: usage.tokensOut,
+		DurationS: duration,
+		Outcome:   teamScoutOutcome(review),
+		Reason:    reason,
+	}, say)
+	return !review.found, nil
+}
+
+// teamScoutOutcome names the episode's cost-record outcome. None of the
+// three lands in stats' outcome buckets — the switch knows only the
+// work-pass outcomes — so each rolls up raw, keeping the scout's
+// judgements visible instead of folded into a work bucket.
+func teamScoutOutcome(review teamReview) string {
+	switch {
+	case !review.found:
+		return "scout-empty"
+	case review.eligible:
+		return "scout-eligible"
+	default:
+		return "scout-fallback"
+	}
 }
