@@ -695,8 +695,8 @@ func firstReadyIssue(e *Env, repo string, say func(string)) (string, error) {
 	owner, name, _ := strings.Cut(repo, "/")
 	page := `states: [OPEN], first: 100, orderBy: { field: CREATED_AT, direction: ASC }`
 	query := fmt.Sprintf(
-		`{ repository(owner: %s, name: %s) { ready: issues(labels: [%s], %s) { nodes { number body } } blocked: issues(labels: [%s], %s) { nodes { number body } } tracked: issues(labels: [%s], %s) { nodes { number body } } } }`,
-		strconv.Quote(owner), strconv.Quote(name), strconv.Quote(e.Labels.Ready), page, strconv.Quote(e.Labels.Blocked), page, strconv.Quote(string(labelstate.LabelTracker)), page)
+		`{ repository(owner: %s, name: %s) { ready: issues(labels: [%s], %s) { nodes { number body } } blocked: issues(labels: [%s], %s) { nodes { number body } } tracked: issues(labels: [%s], %s) { nodes { number body } } gated: issues(labels: [%s], %s) { nodes { number body } } } }`,
+		strconv.Quote(owner), strconv.Quote(name), strconv.Quote(e.Labels.Ready), page, strconv.Quote(e.Labels.Blocked), page, strconv.Quote(string(labelstate.LabelTracker)), page, strconv.Quote(string(labelstate.LabelHumanVerification)), page)
 	raw, err := GhApp(e, "api", "graphql", "-f", "query="+query)
 	if err != nil {
 		return "", err
@@ -733,6 +733,16 @@ func firstReadyIssue(e *Env, repo string, say func(string)) (string, error) {
 		tracked[nd.Number] = true
 	}
 
+	// #1106: the fourth collection lists every open issue carrying the
+	// human-verification gate. The gate is not a queue state and the
+	// machine never moves it, but a triage slip can park one beside a
+	// state label, so the scan flags it exactly like tracker and the
+	// walk skips it before any blocker evaluation.
+	gated := map[int]bool{}
+	for _, nd := range resp.Data.Repository.Gated.Nodes {
+		gated[nd.Number] = true
+	}
+
 	blockers := map[int]bool{}
 	appendCandidates := func(nodes []readyIssue, fromBlocked bool) {
 		for _, nd := range nodes {
@@ -742,10 +752,11 @@ func firstReadyIssue(e *Env, repo string, say func(string)) (string, error) {
 			mergedSeen[nd.Number] = true
 			nd.BlockedOrigin = fromBlocked
 			nd.Tracked = tracked[nd.Number]
-			if !nd.Tracked {
-				// Tracker rows skip before any blocker
-				// evaluation, so their citations never
-				// reach the blocker-state scan.
+			nd.Gated = gated[nd.Number]
+			if !nd.Tracked && !nd.Gated {
+				// Tracker and gate rows skip before any
+				// blocker evaluation, so their citations
+				// never reach the blocker-state scan.
 				nd.Blockers = ParseBlockedBy(nd.Body)
 				for _, b := range nd.Blockers {
 					blockers[b] = true
@@ -769,6 +780,15 @@ func firstReadyIssue(e *Env, repo string, say func(string)) (string, error) {
 		}
 	}
 	for _, nd := range merged {
+		if nd.Gated {
+			// Not work (#1106): a gate is a human's manual
+			// verification, never queue work — skip before any
+			// blocker evaluation, even when a triage slip left a
+			// state label beside it. Never parked, never armed
+			// back, never claimed.
+			say(fmt.Sprintf("queue: issue #%d skipped — verification gate, not queue work\n", nd.Number))
+			continue
+		}
 		if nd.Tracked {
 			// Not work (#1041): skip before any blocker
 			// evaluation — no park relabel, no arm-back, no
@@ -828,7 +848,8 @@ func firstReadyIssue(e *Env, repo string, say func(string)) (string, error) {
 // a claim-path error, never a silently empty queue). The document
 // carries the ready and blocked label collections side by side (#862),
 // each aliased off issues(), plus the tracker-collection numbers the
-// #1041 walk skips by.
+// #1041 walk skips by and the gate-collection numbers the walk skips
+// by the same route (#1106).
 type ghReadyResp struct {
 	Errors []struct {
 		Message string `json:"message"`
@@ -838,6 +859,7 @@ type ghReadyResp struct {
 			Ready   ghCandidates `json:"ready"`
 			Blocked ghCandidates `json:"blocked"`
 			Tracked ghCandidates `json:"tracked"`
+			Gated   ghCandidates `json:"gated"`
 		} `json:"repository"`
 	} `json:"data"`
 }
@@ -849,15 +871,19 @@ type ghCandidates struct {
 // readyIssue is one open candidate from the pickup scan — a ready
 // issue or a held, label-parked blocked issue — with walk annotations:
 // the blockers its body cited, whether it arrived through the blocked
-// collection (which steers the relabel direction), and whether it also
+// collection (which steers the relabel direction), whether it also
 // carries the #1039 tracker label — flagged by the document's tracked
 // collection so the walk skips it before any blocker evaluation (#1041):
-// never parked, never armed back, never claimed.
+// never parked, never armed back, never claimed — and whether it
+// carries the #1106 human-verification gate, flagged identically and
+// skipped ahead of the tracker check: the gate is not a state, so not
+// even the tracked-parent machinery applies to it.
 type readyIssue struct {
 	Number        int    `json:"number"`
 	Body          string `json:"body"`
 	BlockedOrigin bool   `json:"-"`
 	Tracked       bool   `json:"-"`
+	Gated         bool   `json:"-"`
 	Blockers      []int  `json:"-"`
 }
 

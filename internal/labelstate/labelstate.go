@@ -162,6 +162,21 @@ const (
 // through the same Target vocabulary as the six.
 const LabelTracker Label = "tracker"
 
+// LabelHumanVerification is the #1106 gate identity: a separate,
+// non-drainable issue that carries a human's manual verification
+// (listening, hardware, an account the agents do not have) is marked
+// with it, and the drainer must never take such an issue for queue
+// work — even when a queue-state label sits beside it through a triage
+// slip. Like LabelTracker it is deliberately not one of the six queue
+// states and never enters StateLabels, so the mirror and the claim
+// paths see none of it; unlike the tracker it is not machine-tracked
+// at all — SetOf filters it out like any caller-owned label, and
+// nothing in this package mints, keeps, moves or removes it. The gate
+// is the queue-side guards' property: their presence test treats it as
+// a hard non-work signal (#1081 slice 2 owns the gate's lifecycle
+// transitions).
+const LabelHumanVerification Label = "human-verification"
+
 // StateLabels lists the six machine labels in canonical order.
 var StateLabels = []Label{
 	LabelNeedsTriage,
@@ -239,7 +254,10 @@ func NewSet(labels ...Label) Set {
 // SetOf builds a set from raw label names as observed on an object,
 // keeping only the machine-tracked labels — the six queue states plus
 // #1039's tracker — so the result is a valid Resolve input; every other
-// label is the caller's property and is filtered out here.
+// label is the caller's property and is filtered out here. #1106's
+// human-verification gate is deliberately among the filtered: a gate
+// is not a state the machine arbitrates, and its presence must reach
+// the queue-side guards exactly as observed, never through Resolve.
 func SetOf(names []string) Set {
 	s := make(Set, len(names))
 	for _, n := range names {

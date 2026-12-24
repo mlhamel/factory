@@ -41,6 +41,13 @@ func TestReadyRefusals(t *testing.T) {
 			"ready: issue #95 is CLOSED — only an open issue can be made ready"},
 		{"a live child owns it", `{"name":"agent-working"}`, "open",
 			"ready: issue #95 is labeled agent-working — a live child is working it, do not make it ready"},
+		// #1106: the gate refuses even beside agent-ready — the slip
+		// must be corrected, not no-op'd, and the refusal must beat the
+		// already-ready courtesy (which would otherwise exit 0).
+		{"a verification gate beside the armed label", `{"name":"agent-ready"},{"name":"human-verification"}`, "open",
+			"ready: issue #95 is labeled human-verification — a verification gate is not queue work, never make it ready"},
+		{"a verification gate alone", `{"name":"human-verification"}`, "open",
+			"ready: issue #95 is labeled human-verification — a verification gate is not queue work, never make it ready"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

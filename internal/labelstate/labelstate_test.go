@@ -695,6 +695,37 @@ func TestSetOf(t *testing.T) {
 	}
 }
 
+// #1106: the human-verification gate is an identity, not a state. It
+// must sit exactly where LabelTracker sits — outside the six
+// StateLabels — but unlike the tracker it is not machine-tracked: no
+// Resolve vocabulary, no mirror participation, SetOf drops it so the
+// presence the queue-side guards test against is the raw observed
+// label.
+func TestLabelHumanVerificationIdentity(t *testing.T) {
+	if LabelHumanVerification == "" {
+		t.Fatal("LabelHumanVerification must carry its label string")
+	}
+	if IsStateLabel(LabelHumanVerification) {
+		t.Errorf("LabelHumanVerification must not be a state label, like LabelTracker")
+	}
+	for _, l := range StateLabels {
+		if l == LabelHumanVerification {
+			t.Errorf("StateLabels must not list the gate marker")
+		}
+	}
+	got := SetOf([]string{"bug", string(LabelHumanVerification), "agent-ready"})
+	want := NewSet(LabelAgentReady)
+	if !sameSet(got, want) {
+		t.Errorf("SetOf with the gate marker = %v, want it filtered out (%v)", got.Names(), want.Names())
+	}
+	// Resolve never trades in the gate: through the machine vocabulary
+	// it is just another non-state label beside the observed states.
+	target := Resolve(StateOpen, NewSet(LabelAgentReady), Evidence{})
+	if target.Add.Has(LabelHumanVerification) || target.Remove.Has(LabelHumanVerification) || target.Keep.Has(LabelHumanVerification) {
+		t.Errorf("Resolve must leave the gate out of its Target entirely (%v)", targetNames(target))
+	}
+}
+
 // TestProvenanceNotStateClassified pins the #1067 provenance seam in
 // the classifier's own package, on the literal wire names a session
 // mints: `agent:<runner>` and `model:<canonical>` are cargo the machine

@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/mlhamel/factory/internal/labelstate"
 )
 
 // Stamp inside the "## Note for the retry" heading: UTC, minute precision.
@@ -117,6 +119,11 @@ func Resume(e *Env, args []string) (string, error) {
 		return "", DieError{msg: fmt.Sprintf("resume: issue #%s is %s — only an open issue labeled %s can be resumed", n, state, e.Labels.NeedsHuman)}
 	}
 	switch {
+	// #1106: a verification gate refuses the verb outright — even when
+	// a triage slip parked it beside needs-human, the re-arm lane must
+	// never fire for it.
+	case hasLabel(string(labelstate.LabelHumanVerification)):
+		return "", DieError{msg: fmt.Sprintf("resume: issue #%s is labeled %s — a verification gate is not queue work, never resume it", n, string(labelstate.LabelHumanVerification))}
 	case hasLabel(e.Labels.Ready):
 		return "", DieError{msg: fmt.Sprintf("resume: issue #%s is already armed (labeled %s) — nothing to resume", n, e.Labels.Ready)}
 	case hasLabel(e.Labels.Working):
