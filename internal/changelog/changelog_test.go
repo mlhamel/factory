@@ -470,6 +470,12 @@ func TestChangelogStaleHashUnresolvable(t *testing.T) {
 	if !strings.Contains(w, "re-mint the fragment") {
 		t.Fatalf("warning %q: want the re-mint advice", w)
 	}
+	if !strings.Contains(w, "amend the branch tip") || !strings.Contains(w, "the push stays a plain fast-forward") {
+		t.Fatalf("warning %q: want the amend-while-unpushed case", w)
+	}
+	if !strings.Contains(w, "fix forward") || !strings.Contains(w, "every force-push flavor is denied") {
+		t.Fatalf("warning %q: want the fix-forward-once-pushed case", w)
+	}
 	if res.Stdout != "folded 1 fragment(s) into CHANGELOG.md\n" {
 		t.Fatalf("stdout %q: the stale-hash fold still folds", res.Stdout)
 	}

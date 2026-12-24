@@ -180,7 +180,7 @@ func Pending(git Git) (Result, error) {
 			}
 			if len(targets) > 0 && staleFrag(git, root, it.frag.hash, targets) {
 				res.Warnings = append(res.Warnings, fmt.Sprintf(
-					"warning: fragment %s references %s, which is not reachable from %s — a rebase or amend after the fragment was minted? re-mint the fragment (new filename and lead) and amend the branch tip",
+					"warning: fragment %s references %s, which is not reachable from %s — a rebase or amend after the fragment was minted? while the fragment commit is unpushed, re-mint the fragment (new filename and lead) and amend the branch tip — the push stays a plain fast-forward; once pushed, the branch is frozen (every force-push flavor is denied), so fix forward: git reset --soft origin/<branch>, git mv the fragment to the new name, sed the lead to the new hash, git add, then commit and push the re-mint as a plain commit",
 					base, it.frag.hash, strings.Join(targets, " ")))
 			}
 		} else {
@@ -321,7 +321,7 @@ func (f *folder) warnStale() error {
 		hash := strings.TrimSuffix(base[11:], ".md")
 		if staleFrag(f.git, f.root, hash, targets) {
 			f.res.Warnings = append(f.res.Warnings, fmt.Sprintf(
-				"warning: fragment %s references %s, which is not reachable from %s — a rebase or amend after the fragment was minted? re-mint the fragment (new filename and lead) and amend the branch tip",
+				"warning: fragment %s references %s, which is not reachable from %s — a rebase or amend after the fragment was minted? while the fragment commit is unpushed, re-mint the fragment (new filename and lead) and amend the branch tip — the push stays a plain fast-forward; once pushed, the branch is frozen (every force-push flavor is denied), so fix forward: git reset --soft origin/<branch>, git mv the fragment to the new name, sed the lead to the new hash, git add, then commit and push the re-mint as a plain commit",
 				base, hash, strings.Join(targets, " ")))
 		}
 	}
