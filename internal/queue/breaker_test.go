@@ -1122,3 +1122,181 @@ func mustProbeStamp(t *testing.T, s string) time.Time {
 	}
 	return ts
 }
+
+// #1088: the co-victim half of the sibling rule. The tripper #42 and
+// the co-victim #43 both die to the launcher within one pass — the
+// trip verdict keys on raw evidence, so both enter the trip branch —
+// but the co-victim enters it with the record already open. The
+// episode stays one comment wide: #42 trips, posts the outage alert
+// and requeues; #43 relabels back to Ready silently, no requeue note,
+// no alert, no tally.
+func TestBreakerRunCoVictimRequeuesSilently(t *testing.T) {
+	t.Setenv("QUEUE_MAX_PARALLEL", "2")
+	pathDir, data := drainSetup(t)
+	stubTail(t, pathDir)
+	drainQueue2(t, data, "")
+	t.Setenv("STUB_MARKERS", filepath.Join(filepath.Dir(pathDir), "markers.log"))
+	stubBin(t, pathDir, "opencode", `for last in "$@"; do :; done
+n="$(printf '%s\n' "$last" | sed -En '/issue #[0-9]+/{s/.*issue #([0-9]+).*/\1/p;q;}')"
+echo "opencode run $n" >> "$STUB_OPENCODE_LOG"
+if [ "$n" = "42" ]; then
+	i=0
+	while { [ ! -f "$STUB_OPENCODE_LOG" ] || ! grep -q "run 43" "$STUB_OPENCODE_LOG"; } && [ "$i" -lt 500 ]; do
+		i=$((i + 1))
+		sleep 0.01 >/dev/null 2>&1
+	done
+	echo boom
+	exit 3
+fi
+i=0
+while [ ! -f "$BREAKER_TRIP_FILE" ] && [ "$i" -lt 500 ]; do
+	i=$((i + 1))
+	sleep 0.01 >/dev/null 2>&1
+done
+echo boom
+exit 3`)
+	e := breakerEnv(t, pathDir)
+	e.UnproductiveStateFile = filepath.Join(filepath.Dir(pathDir), "unproductive-state.json")
+	t.Setenv("BREAKER_TRIP_FILE", e.BreakerStateFile)
+
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !containsFragment(out, "queue: issue #42 failed: infra failure: sandbox runner exited 3") {
+		t.Fatalf("want #42's infra failure line, got:\n%s", out)
+	}
+	if !containsFragment(out, "queue: infra breaker OPEN — tripped by issue #42") {
+		t.Fatalf("want #42's trip line, got:\n%s", out)
+	}
+	if !containsFragment(out, "queue: infra breaker OPEN — issue #43 requeued under the existing hold") {
+		t.Fatalf("want #43's silent co-victim requeue, got:\n%s", out)
+	}
+	if strings.Contains(out, "unproductive tally frozen") {
+		t.Fatalf("the co-victim requeues before any tally, got:\n%s", out)
+	}
+	rec := readBreaker(e)
+	if rec.State != breakerStateOpen {
+		t.Fatalf("record after the pass = %+v, want open", rec)
+	}
+	if !containsFragment(rec.Reason, "sandbox runner exited 3") {
+		t.Errorf("trip reason lost the evidence: %q", rec.Reason)
+	}
+
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(ghLog, infraOutageAlertFirstLine); n != 1 {
+		t.Fatalf("the episode posts %d outage alerts, want exactly 1; gh log:\n%s", n, ghLog)
+	}
+	if n := strings.Count(ghLog, requeueCommentPrefix); n != 1 {
+		t.Fatalf("the episode carries %d requeue comments, want exactly 1 (the tripper's): gh log:\n%s", n, ghLog)
+	}
+	// The one requeue note is the tripper's; the co-victim's thread
+	// carries only its initial claim comment — no requeue note, no
+	// alert, no park diagnosis (AC4's absence half).
+	for _, line := range strings.Split(ghLog, "\n") {
+		if !strings.Contains(line, "issue comment 43") {
+			continue
+		}
+		if !strings.Contains(line, "Queue drainer picked this up") {
+			t.Errorf("the co-victim's thread got a non-claim comment: %s", line)
+		}
+	}
+	if strings.Contains(ghLog, unproductiveCommentPrefix) {
+		t.Errorf("the co-victim pass parked a sibling, gh log:\n%s", ghLog)
+	}
+
+	// The replay while the episode is open: claims hold, no session
+	// starts, and the episode's one comment stays one.
+	sessions := sessionCount(t)
+	out, err = Run(e)
+	if err != nil {
+		t.Fatalf("held Run: %v\n%s", err, out)
+	}
+	if !containsFragment(out, "queue: infra breaker OPEN — holding all claims") {
+		t.Fatalf("want the hold line on the next pass, got:\n%s", out)
+	}
+	if got := sessionCount(t); got != sessions {
+		t.Errorf("the held pass launched %d more sessions, want none", got-sessions)
+	}
+	ghLog, err = envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(ghLog, infraOutageAlertFirstLine); n != 1 {
+		t.Errorf("a replay while the episode is open re-posted the alert; gh log:\n%s", ghLog)
+	}
+}
+
+// TestPostInfraOutageAlertDedupsPerEpisode pins the coalesced alert's
+// own contract (issue #1088 AC3/AC4): a fresh episode posts once on
+// the tripper's thread, a thread that already carries the alert
+// re-posts nothing (the first-line read dedups), and a refused post
+// stays best-effort — one WARNING, never a failure.
+func TestPostInfraOutageAlertDedupsPerEpisode(t *testing.T) {
+	e, data := relabelEnv(t)
+	e.BreakerStateFile = filepath.Join(t.TempDir(), "breaker.json")
+	now := time.Now().UTC()
+	if err := writeBreaker(e, breakerRecord{
+		State:     breakerStateOpen,
+		Reason:    "substrate down",
+		Since:     now.Format(time.RFC3339),
+		NextProbe: now.Add(30 * time.Minute).Format(time.RFC3339),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var said []string
+	say := func(s string) { said = append(said, s) }
+	reason := "infra failure: sandbox runner exited 3 before starting the session"
+	postInfraOutageAlert(e, "mlhamel/factory", "42", reason, say)
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(ghLog, "issue comment 42"); n != 1 {
+		t.Fatalf("fresh episode posted %d comments, want 1; gh log:\n%s", n, ghLog)
+	}
+	if !strings.Contains(ghLog, infraOutageAlertFirstLine) {
+		t.Fatalf("the posted body lost the alert first line; gh log:\n%s", ghLog)
+	}
+	if len(said) != 0 {
+		t.Fatalf("a posted alert says nothing, got %q", said)
+	}
+	// The dedup read: the seeded thread — first line matching, detail
+	// whatever the episode wrote — re-posts nothing.
+	fixture := `{"comments":[{"body":"` + infraOutageAlertFirstLine + `\n\nEpisode opened by issue #42 — ` + reason + `.\n\nNext probe: ` + now.Add(30*time.Minute).Format("2006-01-02 15:04 MST") + `."}]}`
+	if err := os.WriteFile(filepath.Join(data, "comments-42"), []byte(fixture), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	postInfraOutageAlert(e, "mlhamel/factory", "42", reason, say)
+	ghLog, err = envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(ghLog, "issue comment 42"); n != 1 {
+		t.Fatalf("the deduped episode re-posted (%d comments); gh log:\n%s", n, ghLog)
+	}
+	// The unreadable thread fails open — the episode re-comments
+	// rather than silently dropping the alert.
+	if err := os.Remove(filepath.Join(data, "comments-42")); err != nil {
+		t.Fatal(err)
+	}
+	postInfraOutageAlert(e, "mlhamel/factory", "42", reason, say)
+	ghLog, err = envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(ghLog, "issue comment 42"); n != 2 {
+		t.Fatalf("a broken dedup read must fail open to one re-post; gh log:\n%s", ghLog)
+	}
+	// The refused post: best-effort, one WARNING, the episode's
+	// status lines carry the outage instead.
+	t.Setenv("GH_STUB_COMMENT_RC", "1")
+	said = nil
+	postInfraOutageAlert(e, "mlhamel/factory", "42", reason, say)
+	if len(said) != 1 || !strings.Contains(said[0], "WARNING could not post the outage alert on issue #42") {
+		t.Fatalf("refused post must warn once, got %q", said)
+	}
+}

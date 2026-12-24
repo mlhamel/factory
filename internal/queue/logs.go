@@ -74,11 +74,22 @@ func tailingHeader(e *Env, file, raw string, now time.Time) string {
 	if raw != "" {
 		return base
 	}
+	// The hold rides the header ahead of any progress segment (#1088):
+	// a tail started while the breaker holds should say so even when
+	// the session log carries no estimate yet.
+	hold := breakerHoldSeg(e)
 	est, at, ok := readEstimate(file, now)
 	if !ok {
+		if hold != "" {
+			return strings.Replace(base, " (Ctrl-C to stop)",
+				" · "+hold+" (Ctrl-C to stop)", 1)
+		}
 		return base
 	}
 	seg := estimateCalibratedTailSegment(est, at, now)
+	if hold != "" {
+		seg = hold + " · " + seg
+	}
 	return strings.Replace(base, " (Ctrl-C to stop)", " · "+seg+" (Ctrl-C to stop)", 1)
 }
 

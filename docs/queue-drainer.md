@@ -1020,6 +1020,58 @@ its place; there is no new knob, and a manual close — restoring
 `state: closed` or moving the file away — still works while the
 record is open.
 
+## Infra breaker: rendered hold and the coalesced outage alert (#1088)
+
+The open record is not just a gate — every surface the drainer
+prints renders the hold while it lasts. `factory status` carries
+exactly one infra line ahead of its counts —
+`queue: infra breaker OPEN — <reason>, open <age> ago, last probe
+<age> ago, next probe in <gap>` — and so does `factory list`, under
+the wave rule and above the sections, and the `factory logs` tail
+header, which folds the compact form (`infra breaker OPEN —
+<reason>`) in ahead of the session's live-progress segment (a
+session with no progress yet still carries the hold alone). The
+claim comment rides the same state in its `Live progress:` section:
+a hold **flip** — open or closed — opens one comment edit even when
+the session has no fresh progress to show (the sidecar's
+`last_hold` remembers the segment last shown), a steady hold never
+re-edits, and the close heals the section back out of the comment.
+Every segment fails open independently: an absent or unparseable
+field is simply omitted, a record that lost its `reason` reads
+`recorded infra failure`, and a record that lost its `since`
+renders the line with no age guess. A closed or disabled breaker
+renders nothing on any surface.
+
+One outage episode, one comment. The pass that trips the breaker
+posts a single coalesced alert on the tripping issue's own thread
+(`postInfraOutageAlert`, `internal/queue/run.go`), opening with a
+constant first line —
+
+> Queue drainer: infra outage — the substrate is failing before the
+> agent session starts
+
+— and the variable detail below the fold: `Episode opened by
+issue #N — <reason>`, the hold's reach and the probe schedule, and
+`Next probe: <stamp>` when the record books a window. Before
+posting, the pass reads the issue thread back and re-posts nothing
+while any comment opens with that first line — so a multi-pass
+outage stays one comment per episode, a re-trip against a lost
+record write dedups the same way, and a thread read that fails
+opens the post rather than silently dropping the alert. A refused
+post stays best-effort: one `WARNING could not post the outage
+alert on issue #N` and the requeue still proceeds, the hold
+carried by the status surface and the drain log. Nothing else
+per-victim comments while the alert stands: the
+`Queue drainer: requeued — …` note remains the first tripper's own
+(its attempt counts differ per attempt, so it is never deduped),
+and a co-victim — a sibling dying to the same outage inside the
+tripping pass, caught with the record already open — requeues
+under the existing hold in one `RelabelIssue` and one
+`queue: infra breaker OPEN — issue #N requeued under the existing
+hold` line, before any unproductive tally, so an outage episode
+leaves the threads exactly the first tripper's two comments and
+the one alert.
+
 ## Parallel sessions and worktrees
 
 Sessions never run in the main checkout. Every claimed issue gets a

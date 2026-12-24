@@ -365,3 +365,59 @@ func TestLogsIssueFallsBackToReceiptWhenNoSessionLog(t *testing.T) {
 		t.Fatalf("file: want the receipt fallback %q, got %q", receipt, file)
 	}
 }
+
+// TestTailingHeaderCarriesBreakerHold pins the tail header's hold
+// splice (issue #1088 AC2): the header says the hold ahead of any
+// progress segment, an unestimated session still carries it alone, a
+// closed breaker renders the plain header, and a raw tail stays raw.
+func TestTailingHeaderCarriesBreakerHold(t *testing.T) {
+	now := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
+	logDir := t.TempDir()
+	file := writeLogFile(t, logDir, "issue-42-20261211-040000.log", now.Add(-2*time.Minute))
+	e := &Env{LogDir: logDir, BreakerStateFile: filepath.Join(logDir, "breaker.json")}
+
+	base := fmt.Sprintf(tailingLineFormat, file)
+	if got := tailingHeader(e, file, "", now); got != base {
+		t.Fatalf("disabled breaker: got %q, want %q", got, base)
+	}
+	if got := tailingHeader(e, file, "--raw", now); got != base {
+		t.Fatalf("raw tail: got %q, want %q", got, base)
+	}
+	seed := func(rec breakerRecord) {
+		t.Helper()
+		if err := writeBreaker(e, rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seed(breakerRecord{State: breakerStateClosed, Reason: "probe green"})
+	if got := tailingHeader(e, file, "", now); got != base {
+		t.Fatalf("closed breaker: got %q, want %q", got, base)
+	}
+	hold := "infra breaker OPEN — substrate down"
+	seed(breakerRecord{
+		State:     breakerStateOpen,
+		Reason:    "substrate down",
+		Since:     now.Add(-5 * time.Minute).UTC().Format(time.RFC3339),
+		NextProbe: now.Add(30 * time.Minute).UTC().Format(time.RFC3339),
+	})
+	// An unestimated session (no tracker milestones in the log yet)
+	// carries the hold alone — the tail must not wait for progress.
+	want := strings.Replace(base, " (Ctrl-C to stop)", " · "+hold+" (Ctrl-C to stop)", 1)
+	if got := tailingHeader(e, file, "", now); got != want {
+		t.Fatalf("unestimated: got %q, want %q", got, want)
+	}
+	// With a live estimate the hold rides ahead of it.
+	appendTodowriteAt(t, file, now.Add(-2*time.Minute), plan(4, 1, "implement", 10))
+	est, at, ok := readEstimate(file, now)
+	if !ok {
+		t.Fatal("todowrite produced no estimate")
+	}
+	want = strings.Replace(base, " (Ctrl-C to stop)",
+		" · "+hold+" · "+estimateCalibratedTailSegment(est, at, now)+" (Ctrl-C to stop)", 1)
+	if got := tailingHeader(e, file, "", now); got != want {
+		t.Fatalf("estimated: got %q, want %q", got, want)
+	}
+	if !strings.HasSuffix(want, " (Ctrl-C to stop)\n") {
+		t.Fatal("want must stay an instance of the tailing line format")
+	}
+}
