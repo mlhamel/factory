@@ -108,6 +108,11 @@ func Status(e *Env) (string, int) {
 	}
 	t.done("fetched", step)
 	step = time.Now()
+	if line := breakerStatusLine(e); line != "" {
+		b.WriteString(line + "\n")
+	}
+	t.done("breaker", step)
+	step = time.Now()
 	countsLine(&b, e, repo, snap)
 	t.done("counts", step)
 	step = time.Now()
@@ -245,6 +250,68 @@ func statusVerbose(b *strings.Builder, e *Env, timer, service string, t *vtrace)
 		fmt.Fprintf(b, "queue: status detail: %d %s in %s\n", n, unit, e.LogDir)
 		t.disk(fmt.Sprintf("%d %s in %s", n, unit, e.LogDir))
 	}
+}
+
+// breakerStatusLine is the hold line every pass-facing surface shares
+// (issue #1088): while the #1086 breaker record reads open, ONE line
+// announces the outage — the tripping evidence, how long the breaker
+// has been open, and the probe schedule — closed or disabled renders
+// nothing at all. Fail-open per segment: a field that refuses to date
+// is omitted, never blocks the line.
+func breakerStatusLine(e *Env) string {
+	if !breakerEnabled(e) {
+		return ""
+	}
+	rec := readBreaker(e)
+	if rec.State != breakerStateOpen {
+		return ""
+	}
+	reason := strings.TrimSpace(rec.Reason)
+	if reason == "" {
+		reason = "recorded infra failure"
+	}
+	p := e.HUD
+	seg := fmt.Sprintf("queue: infra breaker %sOPEN%s — %s", p.Fer, p.Reset, reason)
+	now := statusNow()
+	if since, err := time.Parse(time.RFC3339, rec.Since); err == nil {
+		if since.After(now) {
+			since = now
+		}
+		seg += fmt.Sprintf(", open %s ago", estimateAgo(now.Sub(since)))
+	}
+	if rec.LastProbe != "" {
+		if last, err := time.Parse(time.RFC3339, rec.LastProbe); err == nil {
+			if last.After(now) {
+				last = now
+			}
+			seg += fmt.Sprintf(", last probe %s ago", estimateAgo(now.Sub(last)))
+		}
+	}
+	if rec.NextProbe != "" {
+		if next, err := time.Parse(time.RFC3339, rec.NextProbe); err == nil {
+			if !now.Before(next) {
+				seg += ", next probe due"
+			} else {
+				seg += ", next probe " + durationText(now, next)
+			}
+		}
+	}
+	return seg
+}
+
+// breakerHoldSeg is the one-segment hold marker shared by the pass
+// tail surfaces (issue #1088): the claim comment's Live progress line
+// and the `logs` tailing header carry the same open/close state the
+// status line announces, compact enough to ride a single line.
+func breakerHoldSeg(e *Env) string {
+	if !breakerOpen(e) {
+		return ""
+	}
+	reason := strings.TrimSpace(readBreaker(e).Reason)
+	if reason == "" {
+		reason = "recorded infra failure"
+	}
+	return "infra breaker OPEN — " + reason
 }
 
 func countsLine(b *strings.Builder, e *Env, repo string, snap *statusSnapshot) {

@@ -1998,3 +1998,155 @@ func TestPassUnitsSeg(t *testing.T) {
 		t.Fatalf("no pass units must yield an empty seg, got %q", got)
 	}
 }
+
+// TestBreakerStatusLine pins the format contract of the one hold line
+// every surface shares (issue #1088): reason, open age, probe ages —
+// each segment failing open (an undateable field is omitted, never
+// blocks the line), and closed or disabled rendering nothing at all.
+func TestBreakerStatusLine(t *testing.T) {
+	now := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
+	orig := statusNow
+	t.Cleanup(func() { statusNow = orig })
+	statusNow = func() time.Time { return now }
+
+	e := &Env{BreakerStateFile: filepath.Join(t.TempDir(), "breaker.json")}
+	seed := func(rec breakerRecord) {
+		t.Helper()
+		if err := writeBreaker(e, rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := breakerStatusLine(e); got != "" {
+		t.Fatalf("disabled breaker renders %q, want empty", got)
+	}
+	seed(breakerRecord{State: breakerStateClosed, Reason: "probe green"})
+	if got := breakerStatusLine(e); got != "" {
+		t.Fatalf("closed breaker renders %q, want empty", got)
+	}
+	seed(breakerRecord{State: breakerStateOpen, Reason: "substrate down", Since: now.Add(-5 * time.Minute).UTC().Format(time.RFC3339), LastProbe: "garbage", NextProbe: "also garbage"})
+	want := "queue: infra breaker OPEN — substrate down, open 5m ago"
+	if got := breakerStatusLine(e); got != want {
+		t.Errorf("undateable probe fields: got %q, want %q", got, want)
+	}
+	seed(breakerRecord{State: breakerStateOpen, Reason: "  ", Since: now.Add(-5 * time.Minute).UTC().Format(time.RFC3339)})
+	want = "queue: infra breaker OPEN — recorded infra failure, open 5m ago"
+	if got := breakerStatusLine(e); got != want {
+		t.Errorf("blank reason falls back: got %q, want %q", got, want)
+	}
+	seed(breakerRecord{State: breakerStateOpen, Reason: "substrate down", Since: "garbage"})
+	want = "queue: infra breaker OPEN — substrate down"
+	if got := breakerStatusLine(e); got != want {
+		t.Errorf("undateable since: got %q, want %q", got, want)
+	}
+	seed(breakerRecord{
+		State:     breakerStateOpen,
+		Reason:    "substrate down",
+		Since:     now.Add(-5 * time.Minute).UTC().Format(time.RFC3339),
+		LastProbe: now.Add(-3 * time.Minute).UTC().Format(time.RFC3339),
+		NextProbe: now.Add(30 * time.Minute).UTC().Format(time.RFC3339),
+	})
+	want = "queue: infra breaker OPEN — substrate down, open 5m ago, last probe 3m ago, next probe in 30 min"
+	if got := breakerStatusLine(e); got != want {
+		t.Errorf("full record: got %q, want %q", got, want)
+	}
+	seed(breakerRecord{
+		State:     breakerStateOpen,
+		Reason:    "substrate down",
+		Since:     now.Add(-90 * time.Minute).UTC().Format(time.RFC3339),
+		NextProbe: now.Add(-1 * time.Minute).UTC().Format(time.RFC3339),
+	})
+	want = "queue: infra breaker OPEN — substrate down, open 1h ago, next probe due"
+	if got := breakerStatusLine(e); got != want {
+		t.Errorf("due probe: got %q, want %q", got, want)
+	}
+}
+
+// TestStatusSurfaceCarriesOneBreakerLine drives the assembled status
+// surface: while the record reads open, exactly ONE infra line rides
+// ahead of the counts (issue #1088 AC1), and a closed record leaves
+// the surface without one.
+func TestStatusSurfaceCarriesOneBreakerLine(t *testing.T) {
+	bin := stubPath(t)
+	stubGh(t, bin)
+	tokenPath := stubToken(t, bin)
+	stubBin(t, bin, "systemctl", systemctlStubBody)
+	t.Setenv("SYSTEMCTL_ACTIVE", "active")
+	t.Setenv("SYSTEMCTL_RESULT", "success")
+	data := stubGhData(t)
+	writeStubData(t, data, "count-agent-ready", "3\n")
+	writeStubData(t, data, "count-agent-working", "1\n")
+	writeStubData(t, data, "count-needs-human", "2\n")
+
+	now := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
+	orig := statusNow
+	t.Cleanup(func() { statusNow = orig })
+	statusNow = func() time.Time { return now }
+
+	t.Setenv("GH_STUB_LOG", t.TempDir()+"/invocations.log")
+	e := &Env{
+		Repo:             "mlhamel/factory",
+		Slug:             "mlhamel--factory",
+		LogDir:           t.TempDir(),
+		TokenBin:         tokenPath,
+		UnitDir:          filepath.Join(t.TempDir(), "units"),
+		Labels:           defaultLabels,
+		BreakerStateFile: filepath.Join(t.TempDir(), "breaker.json"),
+	}
+	touchTimerFile(t, e.UnitDir, instanceTimerName(e))
+	seed := func(rec breakerRecord) {
+		t.Helper()
+		if err := writeBreaker(e, rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	fresh := func() breakerRecord {
+		return breakerRecord{
+			State:     breakerStateOpen,
+			Reason:    "substrate down",
+			Since:     now.Add(-5 * time.Minute).UTC().Format(time.RFC3339),
+			NextProbe: now.Add(30 * time.Minute).UTC().Format(time.RFC3339),
+		}
+	}
+
+	open := fresh()
+	open.LastProbe = now.Add(-3 * time.Minute).UTC().Format(time.RFC3339)
+	seed(open)
+	out, code := Status(e)
+	if code != 0 {
+		t.Fatalf("open surface exit: %d\n%s", code, out)
+	}
+	if n := strings.Count(out, "infra breaker OPEN"); n != 1 {
+		t.Fatalf("open surface carries %d infra lines, want exactly 1:\n%s", n, out)
+	}
+	if !containsFragment(out, "queue: infra breaker OPEN — substrate down, open 5m ago, last probe 3m ago, next probe in 30 min") {
+		t.Fatalf("open surface lost the hold line detail:\n%s", out)
+	}
+	if i, j := strings.Index(out, "infra breaker OPEN"), strings.Index(out, "queue: 3 ready"); i < 0 || j < 0 || i > j {
+		t.Errorf("the infra line must ride ahead of the counts:\n%s", out)
+	}
+
+	seed(breakerRecord{State: breakerStateClosed})
+	out, _ = Status(e)
+	if strings.Contains(out, "infra breaker OPEN") {
+		t.Fatalf("closed surface must lose the infra line:\n%s", out)
+	}
+}
+
+// TestStatusDetailIsFailOpen holds the segment contract together: a
+// record that lost its reason still renders the line with the
+// recorded-infrastructure fallback, never a bare marker.
+func TestStatusDetailIsFailOpen(t *testing.T) {
+	now := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
+	orig := statusNow
+	t.Cleanup(func() { statusNow = orig })
+	statusNow = func() time.Time { return now }
+	path := filepath.Join(t.TempDir(), "breaker.json")
+	e := &Env{BreakerStateFile: path}
+	if err := writeBreaker(e, breakerRecord{State: breakerStateOpen, Reason: "\n\t"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := breakerStatusLine(e), "queue: infra breaker OPEN — recorded infra failure"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}

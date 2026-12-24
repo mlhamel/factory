@@ -431,3 +431,68 @@ func TestIsTrackerIssueCaseFold(t *testing.T) {
 		t.Fatal("a labelless issue must not read as a tracker parent")
 	}
 }
+
+// TestListCarriesBreakerHoldLine pins the list surface's hold line
+// (issue #1088 AC2): one infra line under the wave rule, before every
+// section, and none once the record closes.
+func TestListCarriesBreakerHoldLine(t *testing.T) {
+	bin := stubPath(t)
+	stubGh(t, bin)
+	tokenPath := stubToken(t, bin)
+	data := stubGhData(t)
+	writeStubData(t, data, "rows-agent-working", "")
+	writeStubData(t, data, "rows-agent-ready", "#45 armed the thing\n")
+	writeStubData(t, data, "rows-agent-done", "")
+	writeStubData(t, data, "rows-needs-human", "")
+	writeStubData(t, data, "rows-tracker", "")
+	writeStubData(t, data, "gqltimeline-45", "agent-ready 2026-12-06T22:10:00Z\n")
+	writeStubData(t, data, "body-45", "- [ ] plan it\n")
+
+	now := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
+	orig := statusNow
+	t.Cleanup(func() { statusNow = orig })
+	statusNow = func() time.Time { return now }
+
+	e := &Env{
+		Repo:             "mlhamel/factory",
+		Slug:             "mlhamel--factory",
+		LogDir:           t.TempDir(),
+		TokenBin:         tokenPath,
+		Labels:           defaultLabels,
+		BreakerStateFile: filepath.Join(t.TempDir(), "breaker.json"),
+	}
+	seed := func(rec breakerRecord) {
+		t.Helper()
+		if err := writeBreaker(e, rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	line := "queue: infra breaker OPEN — substrate down, open 5m ago, next probe in 30 min"
+	seed(breakerRecord{
+		State:     breakerStateOpen,
+		Reason:    "substrate down",
+		Since:     now.Add(-5 * time.Minute).UTC().Format(time.RFC3339),
+		NextProbe: now.Add(30 * time.Minute).UTC().Format(time.RFC3339),
+	})
+	out, err := List(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(out, "infra breaker OPEN"); n != 1 {
+		t.Fatalf("list carries %d infra lines, want exactly 1:\n%s", n, out)
+	}
+	if !containsFragment(out, line) {
+		t.Fatalf("list lost the hold line:\n%s", out)
+	}
+	if i, j := strings.Index(out, "factory list ("), strings.Index(out, line); j > strings.Index(out, "agent-ready (") || i > j {
+		t.Fatalf("the hold line must sit under the repo header, above the first section:\n%s", out)
+	}
+	seed(breakerRecord{State: breakerStateClosed})
+	out, err = List(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "infra breaker OPEN") {
+		t.Fatalf("closed list must lose the hold line:\n%s", out)
+	}
+}

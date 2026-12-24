@@ -1262,7 +1262,14 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 		if why := breakerTripVerdict(e, rc, t.logFile, time.Since(start), first != ""); why != "" {
 			infraReason := "infra failure: " + why + autopsyReasonClause(class, evidence)
 			say(fmt.Sprintf("queue: issue #%s failed: %s\n", t.n, infraReason))
-			say(fmt.Sprintf("queue: infra breaker OPEN — tripped by issue #%s\n", t.n))
+			// The record's state at entry splits first tripper from
+			// co-victim: the trip verdict keys on raw evidence, so
+			// every matching pass of one outage re-enters here. The
+			// first tripper opens the record and posts the episode's
+			// ONE alert; a co-victim requeues silently — relabel
+			// only, no requeue note, no alert (#1088: exactly one
+			// comment per outage episode).
+			wasOpen := breakerOpen(e)
 			if terr := breakerTrip(e, infraReason); terr != nil {
 				say(fmt.Sprintf("queue: infra breaker: WARNING could not record the open state (%v) — the next matching pass re-trips\n", terr))
 			}
@@ -1270,6 +1277,15 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 				say(colorizeLogText(tail, e.HUD) + "\n")
 			}
 			freezeClaimProgress(e, repo, claimFile(t.logFile), "requeued — "+infraReason)
+			if wasOpen {
+				say(fmt.Sprintf("queue: infra breaker OPEN — issue #%s requeued under the existing hold\n", t.n))
+				if rerr := RelabelIssue(e, repo, t.n, e.Labels.Ready, e.Labels.Working); rerr != nil {
+					return false, rerr
+				}
+				return true, nil
+			}
+			say(fmt.Sprintf("queue: infra breaker OPEN — tripped by issue #%s\n", t.n))
+			postInfraOutageAlert(e, repo, t.n, infraReason, say)
 			if rerr := requeueIssue(e, repo, t.n, infraReason, note); rerr != nil {
 				return false, rerr
 			}
@@ -2386,6 +2402,36 @@ func commentPosted(e *Env, repo, n, want string) bool {
 		}
 	}
 	return false
+}
+
+// infraOutageAlertFirstLine opens the coalesced outage comment
+// (issue #1088). Constant across the whole episode — no stamps, paths
+// or issue numbers — so commentPosted's first-line match dedups the
+// alert to one comment per outage episode, including the re-trip that
+// follows a lost record write (the reader fails open there).
+const infraOutageAlertFirstLine = "Queue drainer: infra outage — the substrate is failing before the agent session starts"
+
+// postInfraOutageAlert posts the outage episode's one comment on the
+// pinned surface — the first tripper's own thread. Best-effort by the
+// blockComment convention: a refused post warns and the requeue still
+// proceeds; the say lines and the breaker record carry the outage.
+func postInfraOutageAlert(e *Env, repo, n, infraReason string, say func(string)) {
+	if commentPosted(e, repo, n, infraOutageAlertFirstLine) {
+		return
+	}
+	detail := fmt.Sprintf("Episode opened by issue #%s — %s.\n\n"+
+		"Claims hold repo-wide while the breaker is open; the substrate "+
+		"probe re-tests every backoff step (cap 1h) and the first green "+
+		"probe closes the breaker. Watch `factory status` / `factory logs --drain`.", n, infraReason)
+	if rec := readBreaker(e); rec.State == breakerStateOpen {
+		if next, err := time.Parse(time.RFC3339, rec.NextProbe); err == nil {
+			detail += fmt.Sprintf("\n\nNext probe: %s.", next.UTC().Format("2006-01-02 15:04 MST"))
+		}
+	}
+	if _, err := ghFatal(e, "issue", "comment", n, "--repo", repo,
+		"--body", infraOutageAlertFirstLine+"\n\n"+detail); err != nil {
+		say(fmt.Sprintf("queue: infra breaker: WARNING could not post the outage alert on issue #%s (%v) — status and drain log carry the hold\n", n, err))
+	}
 }
 
 func blockIssue(e *Env, repo, n, reason, note string) error {

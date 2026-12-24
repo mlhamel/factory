@@ -284,3 +284,78 @@ func TestClaimIssueCapturesCommentID(t *testing.T) {
 		t.Errorf("CommentID = %q, want the stub's deterministic 90142", st.CommentID)
 	}
 }
+
+// TestClaimCommentRidesBreakerHold pins the claim-comment surface of
+// the hold (issue #1088 AC2): a hold-state flip opens one edit even
+// when the session carries no fresh progress, a steady hold never
+// re-edits, and a close self-heals the section out of the comment.
+func TestClaimCommentRidesBreakerHold(t *testing.T) {
+	dir := t.TempDir()
+	e, data := relabelEnv(t)
+	e.LogDir = dir
+	e.BreakerStateFile = filepath.Join(dir, "breaker.json")
+	logFile := filepath.Join(dir, "issue-42-20261211-040000.log")
+	if err := os.WriteFile(logFile, []byte("session log\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sidecar := claimFile(logFile)
+	saveClaimState(sidecar, claimState{CommentID: "90142", LastPercent: -1})
+	body := `{"body":"Queue drainer picked this up — an agent session is working it now."}`
+	if err := os.WriteFile(filepath.Join(data, "claimcomment-90142"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	// No tracker milestones in the log: a fresh session's quiet tick
+	// edits nothing on its own.
+	if out := updateClaimProgress(e, "mlhamel/factory", now); out != "" {
+		t.Fatalf("quiet tick without a hold must stay silent, got %q", out)
+	}
+	// The hold flipping open is the change: one edit rides it into the
+	// edited comment, and the sidecar remembers the segment.
+	if err := writeBreaker(e, breakerRecord{State: breakerStateOpen, Reason: "substrate down"}); err != nil {
+		t.Fatal(err)
+	}
+	if out := updateClaimProgress(e, "mlhamel/factory", now); !strings.Contains(out, "live progress for #42") {
+		t.Fatalf("hold flip must edit, got %q", out)
+	}
+	var patched map[string]string
+	raw, err := os.ReadFile(filepath.Join(data, "claimcomment-90142"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if json.Unmarshal(raw, &patched) != nil {
+		t.Fatalf("PATCH did not persist the JSON body: %s", raw)
+	}
+	want := "Queue drainer picked this up — an agent session is working it now.\n\nLive progress: infra breaker OPEN — substrate down"
+	if patched["body"] != want {
+		t.Errorf("edited body = %q, want %q", patched["body"], want)
+	}
+	st, ok := loadClaimState(sidecar)
+	if !ok || st.LastHold != "infra breaker OPEN — substrate down" {
+		t.Fatalf("sidecar hold not persisted: %+v ok=%v", st, ok)
+	}
+	// A steady hold re-passes nothing — one edit per state flip.
+	if out := updateClaimProgress(e, "mlhamel/factory", now.Add(time.Minute)); out != "" {
+		t.Fatalf("steady hold must stay silent, got %q", out)
+	}
+	// The close self-heals: the section comes back out of the comment.
+	if err := writeBreaker(e, breakerRecord{State: breakerStateClosed, Reason: "probe green"}); err != nil {
+		t.Fatal(err)
+	}
+	if out := updateClaimProgress(e, "mlhamel/factory", now.Add(4*time.Minute)); !strings.Contains(out, "live progress for #42") {
+		t.Fatalf("close flip must edit, got %q", out)
+	}
+	raw, err = os.ReadFile(filepath.Join(data, "claimcomment-90142"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if json.Unmarshal(raw, &patched) != nil {
+		t.Fatalf("PATCH did not persist the JSON body: %s", raw)
+	}
+	if strings.Contains(patched["body"], "Live progress:") {
+		t.Errorf("close must heal the section out of the comment, got %q", patched["body"])
+	}
+	if st, ok = loadClaimState(sidecar); !ok || st.LastHold != "" {
+		t.Fatalf("sidecar hold not cleared on close: %+v ok=%v", st, ok)
+	}
+}

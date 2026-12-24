@@ -43,8 +43,13 @@ type claimState struct {
 	// LastCheckpoint is the checkpoint segment the claim comment last
 	// showed, for the change detection that paces edits.
 	LastCheckpoint string `json:"last_checkpoint,omitempty"`
-	Done           bool   `json:"done"`
-	DoneNote       string `json:"done_note"`
+	// LastHold is the breaker hold segment the comment last showed
+	// (issue #1088): a hold-state flip — an outage opening or a probe
+	// closing it — counts as a change and opens one edit even when
+	// the session carries no fresh progress.
+	LastHold string `json:"last_hold,omitempty"`
+	Done     bool   `json:"done"`
+	DoneNote string `json:"done_note"`
 }
 
 func claimFile(logFile string) string {
@@ -100,10 +105,22 @@ func captureClaimCommentID(e *Env, issue, stamp, out string, slot int, dir strin
 // yet: the marker is the only thing the updater ever rewrites in the
 // claim body.
 func spliceClaimProgress(body, seg string) string {
-	if i := strings.LastIndex(body, claimProgressMarker); i >= 0 {
-		return body[:i+len(claimProgressMarker)] + seg
+	i := strings.LastIndex(body, claimProgressMarker)
+	if i < 0 {
+		if seg == "" {
+			return body
+		}
+		return body + "\n\n" + claimProgressMarker + seg
 	}
-	return body + "\n\n" + claimProgressMarker + seg
+	if seg == "" {
+		// An empty segment heals the section off entirely (#1088):
+		// the claim comment is back to its plain claim text, with no
+		// dangling empty marker riding the tail. Only the section the
+		// updater owns comes away — the separator it spliced in with
+		// it and nothing else.
+		return strings.TrimRight(body[:i], " \n")
+	}
+	return body[:i+len(claimProgressMarker)] + seg
 }
 
 func claimCommentBody(e *Env, repo, id string) (string, bool) {
@@ -219,7 +236,8 @@ func touchClaimComment(e *Env, repo, issue, sidecar, logPath string, now time.Ti
 			cpSeg = checkpointSegment(e, cp, claimedAt, now)
 		}
 	}
-	if !(estOK && claimProgressChanged(st, est)) && cpSeg == st.LastCheckpoint {
+	hold := breakerHoldSeg(e)
+	if !(estOK && claimProgressChanged(st, est)) && cpSeg == st.LastCheckpoint && hold == st.LastHold {
 		return ""
 	}
 	if !claimEditDue(st, now) {
@@ -235,7 +253,13 @@ func touchClaimComment(e *Env, repo, issue, sidecar, logPath string, now time.Ti
 		}
 		seg += cpSeg
 	}
-	if seg == "" {
+	if hold != "" {
+		if seg != "" {
+			seg += " · "
+		}
+		seg += hold
+	}
+	if seg == "" && st.LastHold == "" {
 		return ""
 	}
 	body, ok := claimCommentBody(e, repo, st.CommentID)
@@ -250,6 +274,7 @@ func touchClaimComment(e *Env, repo, issue, sidecar, logPath string, now time.Ti
 		st.LastStep = est.Step
 	}
 	st.LastCheckpoint = cpSeg
+	st.LastHold = hold
 	st.LastEditAt = now.UTC().Format(time.RFC3339)
 	_ = saveClaimState(sidecar, st)
 	return fmt.Sprintf("queue: respond: live progress for #%s — %s\n", issue, seg)

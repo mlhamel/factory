@@ -159,6 +159,9 @@ func List(e *Env) (string, error) {
 	p := e.HUD
 	fmt.Fprintf(&b, "factory list (%s%s%s)\n", p.Or, repo, p.Reset)
 	b.WriteString(waveRule(e.HUD, e.WavePhase))
+	if line := breakerStatusLine(e); line != "" {
+		b.WriteString(line + "\n")
+	}
 	for si, section := range sections {
 		sectionStart := time.Now()
 		c := roleColor(p, section.role)
