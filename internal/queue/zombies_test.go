@@ -217,6 +217,47 @@ func TestZombiesIssueListingRateLimited(t *testing.T) {
 	assertGhArgv(t, gh, []string{zGhIssueList})
 }
 
+// TestZombiesGateHoldsTheClose reports the #1108 gate among two
+// scanned issues: the gate-hold row (#41) rides the shared park
+// phrase with its own reason sentence, and the parked-pair parent
+// (#42) whose gate stands open goes quiet — a held close is no
+// verdict of its own.
+func TestZombiesGateHoldsTheClose(t *testing.T) {
+	e, data := zombiesEnv(t)
+	reconSeed(t, "GH_STUB_RECON_ISSUES",
+		reconRow(41, "OPEN", "", "agent-ready"),
+		reconRow(42, "OPEN", "", "agent-done", "needs-human"))
+	reconSeed(t, "GH_STUB_RECON_PRS")
+	reconSeedSubs(t, data, "41", reconSub(52, "closed"), reconSubLabeled(53, "open", "human-verification"))
+	reconSeedSubs(t, data, "42", reconSubLabeled(54, "open", "human-verification"))
+	reconSeedView(t, data, "41", "")
+	reconSeedView(t, data, "42", "")
+
+	out, err := Zombies(e, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Join([]string{
+		"queue: zombies: 1 of 2 open, state-labelled issue(s) carry a pending machine verdict",
+		"#41 — row",
+		"  labels: `agent-ready`",
+		"  action: park as `agent-done` +`needs-human`",
+		"  reason: 1 open human-verification gate(s) hold the close — every agent sub-issue is closed, but the gate is human work: the completion mints the park pair until the gate closes",
+	}, "\n") + "\n"
+	if out != want {
+		t.Fatalf("output:\nwant:\n%s\ngot:\n%s", want, out)
+	}
+	gh, _ := reconGh(t)
+	wantCalls := []string{zGhIssueList, zGhPRList}
+	for _, n := range []int{41, 42} {
+		wantCalls = append(wantCalls, zGhSubIssues(n), zGhViewBody(n))
+	}
+	assertGhArgv(t, gh, wantCalls)
+	if strings.Contains(gh, "issue edit") {
+		t.Fatalf("the report must not mutate; log:\n%s", gh)
+	}
+}
+
 // TestZombiesPRListingRateLimited: the parked map's own listing rate
 // limits one step later — both listings stand in the log, the report
 // is still skipped.

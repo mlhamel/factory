@@ -379,6 +379,14 @@ func reconRepair(e *Env, repo string, row reconObject, listed labelstate.Set, pa
 		ev.HasChildren = len(subs) > 0
 		for _, sub := range subs {
 			if sub.State != "closed" {
+				// #1108: an open gate is the human's work, not the
+				// agent's — it never holds the tracker lane open;
+				// it rides the gate evidence and holds the mint's
+				// close instead.
+				if reconSubGate(sub) {
+					ev.OpenGates++
+					continue
+				}
 				ev.OpenChildren++
 				continue
 			}
@@ -1035,10 +1043,13 @@ func reconOpenBlocker(e *Env, repo string, cites []int) (bool, error) {
 }
 
 // reconSubIssue is one row of the sub_issues listing: the child's
-// number and the state GitHub reports it in.
+// number, the state GitHub reports it in and the child's labels — the
+// REST listing serves each row as a full issue object, and the labels
+// are what let the parent see a #1108 gate.
 type reconSubIssue struct {
-	Number int    `json:"number"`
-	State  string `json:"state"`
+	Number int       `json:"number"`
+	State  string    `json:"state"`
+	Labels []ghLabel `json:"labels"`
 }
 
 // reconSubIssues reads a parent's real sub-issue links — the same REST
@@ -1067,6 +1078,27 @@ func reconSubIssues(e *Env, repo string, number int) ([]reconSubIssue, error) {
 		}
 	}
 	return subs, nil
+}
+
+// reconSubGate reports whether the row is an open #1106
+// human-verification gate: the row's listing labels carry the
+// `human-verification` marker the gate attach stamps, and the row is
+// not closed. A closed row is never a gate here — a closed gate folds
+// into the parent's closed set like any other closed child, and the
+// #1107 machine handles the gate's own lifecycle beside the parent,
+// not through this evidence. An open row without the marker stays an
+// open child: a row the listing left unlabeled blocks the parent's
+// tracker lane instead of unlocking the close — the fail-safe read.
+func reconSubGate(sub reconSubIssue) bool {
+	if sub.State == "closed" {
+		return false
+	}
+	for _, name := range reconNames(sub.Labels) {
+		if name == string(labelstate.LabelHumanVerification) {
+			return true
+		}
+	}
+	return false
 }
 
 // reconComment is one row of an issue-comment listing; only the body
@@ -1166,6 +1198,15 @@ func reconCompletedEpisode(e *Env, repo string, number int, ev labelstate.Eviden
 	}
 	if len(acNotes) > 0 {
 		reconParentParkedComment(e, repo, number, acNotes, b)
+		return
+	}
+	// #1108: an open human-verification gate holds the close. The
+	// mapped box may already read checked — the flip ran while the
+	// gate was closed once — but a reopened or never-closed gate keeps
+	// the parent open: the close resumes only when the gate row
+	// reports closed and the box speaks for real evidence again.
+	if ev.OpenGates > 0 {
+		b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: %d open human-verification gate(s) hold the close — the parent stays open until the gate closes\n", repo, number, ev.OpenGates))
 		return
 	}
 	if !reconCompletedComment(e, repo, number, closed, b) {

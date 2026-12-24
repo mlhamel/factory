@@ -465,6 +465,10 @@ func TestExhaustiveCombos(t *testing.T) {
 					{HasChildren: true},
 					{HasChildren: true, OpenChildren: 1},
 					{OpenBlocker: true, HasChildren: true, OpenChildren: 2},
+					{HasChildren: true, ACBlocked: true},
+					{HasChildren: true, OpenGates: 1},
+					{HasChildren: true, OpenGates: 2, ACBlocked: true},
+					{HasChildren: true, OpenChildren: 1, OpenGates: 1},
 				} {
 					got := Resolve(state, present, ev)
 					if again := Resolve(state, present, ev); !sameTarget(got, again) {
@@ -542,8 +546,14 @@ func checkTargetInvariants(t *testing.T, state State, present Set, ev Evidence, 
 			t.Errorf("%s: closed never mints a label, got add=%v", ctx, got.Add.Names())
 		}
 	case len(survivor) > 1:
-		if len(survivor) != 2 || !sameSet(NewSet(survivor...), NewSet(LabelNeedsHuman, LabelAgentWorking)) {
-			t.Errorf("%s: open survivor must be a singleton or the sanctioned pair, got %v", ctx, survivor)
+		// The two sanctioned pairs: the live claim beside its flag —
+		// the #989 escalation — and the #1040/#1108 park pair, the
+		// completed-evidence mark beside its human hold.
+		pair := NewSet(survivor...)
+		if len(survivor) != 2 ||
+			(!sameSet(pair, NewSet(LabelNeedsHuman, LabelAgentWorking)) &&
+				!sameSet(pair, NewSet(LabelNeedsHuman, LabelAgentDone))) {
+			t.Errorf("%s: open survivor must be a singleton or a sanctioned pair, got %v", ctx, survivor)
 		}
 	}
 	// The machine mints needs-triage and agent-ready on the seeded open
@@ -564,8 +574,13 @@ func checkTargetInvariants(t *testing.T, state State, present Set, ev Evidence, 
 				t.Errorf("%s: machine must not mint %s without a fully closed sub-issue set, got add=%v", ctx, l, got.Add.Names())
 			}
 		case LabelNeedsHuman:
-			if state == StateClosed || ev.OpenChildren == 0 {
-				t.Errorf("%s: machine must not mint %s without an open sub-issue, got add=%v", ctx, l, got.Add.Names())
+			// #1039: behind an open sub-issue — the demotion of a
+			// reopened completed parent's residue. #1040/#1108: the
+			// park pair mints it beside agent-done when the
+			// acceptance gate blocked or a human-verification gate
+			// is open, with every sub-issue closed.
+			if state == StateClosed || (ev.OpenChildren == 0 && ev.OpenGates == 0 && !ev.ACBlocked) {
+				t.Errorf("%s: machine must not mint %s outside an open sub-issue or a park hold, got add=%v", ctx, l, got.Add.Names())
 			}
 		default:
 			t.Errorf("%s: machine must not mint %s, got add=%v", ctx, l, got.Add.Names())
@@ -974,6 +989,95 @@ func TestResolveGateNeverDrains(t *testing.T) {
 		case got.Phase == GateNeedsHuman && (!got.WantNeedsHuman || !got.WantChecklist):
 			t.Errorf("ResolveGate(%+v): needs-human verdict must want the label and the checklist", ev)
 		}
+	}
+}
+
+// #1108: an open human-verification gate among a parent's children
+// holds the completion mint — agent-done still mints (the agent
+// children reaching done is their work), but needs-human rides beside
+// it as the #1036 human-verification state until the gate closes. The
+// hold returns when a closed gate reopens (AC4), loses to the #1039
+// tracker lane the moment a real sub-issue is open alongside it, and
+// lifts exactly when the gate row reports closed (AC3). An unlabeled
+// object still conjures nothing — evidence alone never mints.
+func TestResolveGateHold(t *testing.T) {
+	tests := []struct {
+		name    string
+		state   State
+		present Set
+		ev      Evidence
+		want    Target
+	}{
+		{
+			name:    "an open gate parks the fresh mint as agent-done + needs-human",
+			state:   StateOpen,
+			present: NewSet(LabelNeedsTriage),
+			ev:      Evidence{HasChildren: true, OpenGates: 1},
+			want: Target{
+				Keep:   NewSet(),
+				Add:    NewSet(LabelAgentDone, LabelNeedsHuman),
+				Remove: NewSet(LabelNeedsTriage),
+			},
+		},
+		{
+			name:    "the parked pair stands while the gate lives",
+			state:   StateOpen,
+			present: NewSet(LabelAgentDone, LabelNeedsHuman),
+			ev:      Evidence{HasChildren: true, OpenGates: 1},
+			want: Target{
+				Keep: NewSet(LabelAgentDone, LabelNeedsHuman),
+			},
+		},
+		{
+			name:    "a reopened gate returns the hold beside the standing mint",
+			state:   StateOpen,
+			present: NewSet(LabelAgentDone),
+			ev:      Evidence{HasChildren: true, OpenGates: 1},
+			want: Target{
+				Keep: NewSet(LabelAgentDone),
+				Add:  NewSet(LabelNeedsHuman),
+			},
+		},
+		{
+			name:    "an open sub-issue alongside the gate wins the tracker lane, park state removed",
+			state:   StateOpen,
+			present: NewSet(LabelAgentDone, LabelNeedsHuman, LabelTracker),
+			ev:      Evidence{HasChildren: true, OpenChildren: 1, OpenGates: 1},
+			want: Target{
+				Keep:   NewSet(LabelTracker),
+				Remove: NewSet(LabelAgentDone, LabelNeedsHuman),
+			},
+		},
+		{
+			name:    "the gate closed lifts the hold — the mint stands alone (AC3)",
+			state:   StateOpen,
+			present: NewSet(LabelAgentDone, LabelNeedsHuman, LabelTracker),
+			ev:      Evidence{HasChildren: true},
+			want: Target{
+				Keep:   NewSet(LabelAgentDone),
+				Remove: NewSet(LabelNeedsHuman, LabelTracker),
+			},
+		},
+		{
+			name:    "an unlabeled object with an open gate conjures nothing",
+			state:   StateOpen,
+			present: NewSet(),
+			ev:      Evidence{HasChildren: true, OpenGates: 1},
+			want: Target{
+				Keep:   NewSet(),
+				Add:    NewSet(),
+				Remove: NewSet(),
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := Resolve(tc.state, tc.present, tc.ev)
+			if !sameTarget(got, tc.want) {
+				t.Errorf("Resolve(state=%q, present=%v, ev=%+v):\nwant %s\ngot  %s",
+					tc.state, tc.present.Names(), tc.ev, targetNames(tc.want), targetNames(got))
+			}
+		})
 	}
 }
 
