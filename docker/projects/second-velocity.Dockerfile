@@ -36,6 +36,15 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 ARG RUST_VERSION=1.99.0
 
+# The cargo-nextest pin (#1121) — a versioned image-side pin to match the
+# versioned apt gate above: the drained repos' own gate config
+# (second-velocity/.config/nextest.toml, auto-discovered, no --config flag)
+# requires the binary on PATH but pins no version, so the image chooses the
+# release: 0.9.154 is observed good (the 2026-12-23 drains installed it
+# in-session, exit 0) and predates no known gate behavior. Bump this one
+# literal to ship a newer nextest.
+ARG NEXTEST_VERSION=0.9.154
+
 USER root
 
 # The C toolchain the workspace links through: binutils (ld/as) plus gcc
@@ -108,6 +117,34 @@ RUN curl -sSf https://sh.rustup.rs \
     && rustc --version | grep -q "rustc ${RUST_VERSION}" \
     && cargo --version | grep -q "cargo ${RUST_VERSION}" \
     && rustfmt --version && clippy-driver --version && rustc --version && cargo --version
+
+# cargo-nextest rides preinstalled and version-pinned (#1121): the drained
+# repos' `make test` gate is cargo-nextest's, and a cold claim that must
+# `cargo install cargo-nextest --locked` itself pays registry egress plus a
+# multi-minute compile-heavy build on the tmpfs CARGO_HOME the session then
+# forgets at teardown — exactly the in-session provisioning the image exists
+# to avoid (mirror of the #998/#1019/#1024 dev-lib reasoning above). The
+# versioned shortlink https://get.nexte.st/<pin>/<slug> is nextest-stable's
+# documented release URL (a redirect to the cargo-nextest-<pin> GitHub
+# release); the gnu slugs are `linux` (x86_64) and `linux-arm` (aarch64) —
+# the legs the queue images build for — and dpkg --print-architecture
+# selects the slug because docker/build.sh's plain `docker build` carries no
+# TARGETARCH while buildx/QEMU emulates the target arch either way. The
+# binary lands next to the rustup shims and is symlinked into /usr/local/bin
+# the same way: sessions run the runtime CARGO_HOME (the tmpfs switch
+# below), so the /usr/local/bin link is the resolvable bare name.
+RUN nextest_arch="$(dpkg --print-architecture)" \
+    && case "${nextest_arch}" in \
+        amd64) nextest_slug=linux ;; \
+        arm64) nextest_slug=linux-arm ;; \
+        *) echo "nextest layer: no prebuilt cargo-nextest target for ${nextest_arch}" >&2; exit 1 ;; \
+    esac \
+    && curl -sSfL "https://get.nexte.st/${NEXTEST_VERSION}/${nextest_slug}" \
+        | tar -zxf - -C "${CARGO_HOME}/bin" \
+    && test -x "${CARGO_HOME}/bin/cargo-nextest" \
+    && ln -sf "${CARGO_HOME}/bin/cargo-nextest" /usr/local/bin/cargo-nextest \
+    && cargo-nextest --version | grep -q "cargo-nextest ${NEXTEST_VERSION}" \
+    && cargo-nextest --version
 
 RUN chown -R agent:agent /home/agent
 
