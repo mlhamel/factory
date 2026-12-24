@@ -1,7 +1,9 @@
 package queue
 
 import (
+	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -122,4 +124,186 @@ func buildPrompt(e *Env, repo, n, body, stamp string) string {
 
 func logbookPathFor(dir, n, stamp string) string {
 	return filepath.Join(dir, ".opencode", "STATE-"+n+"-"+stamp+".md")
+}
+
+// The gate's verification checklist (#1107) is a machine-rendered block
+// appended to the gate issue's body, fenced by the two comments below. It
+// names the cited work a human must verify, leaves room to record what was
+// seen, and ends on the Outcome slot whose single word the machine reads
+// back. Two hard wording rules: the section never says "blocked by" with a
+// trailing issue number (dependency.ParseBlockedBy would re-cite work the
+// body does not claim) and never contains a backtick (the gate body is
+// edited through --body-file only, but the file joins raw string literals).
+const (
+	gateChecklistBegin = "<!-- queue: gate-checklist -->"
+	gateChecklistEnd   = "<!-- /queue: gate-checklist -->"
+
+	// gateConsumeToken marks the Outcome slot whose failing verdict the
+	// queue has already acted on: the token rides the winning Outcome
+	// line, so a later pass reads a consumed failure as spent and never
+	// reopens the same work twice.
+	gateConsumeToken = "queue sent back:"
+)
+
+// gateCheckItem is one cited work item as the checklist renders it: Number
+// is the cited "#N", Open reports the work still in flight, Merged reports
+// it closed through a merged pull request (landed code) rather than a
+// completed issue.
+type gateCheckItem struct {
+	Number int
+	Open   bool
+	Merged bool
+}
+
+// gateChecklistSection returns the fenced checklist text of body, markers
+// excluded. It matches the first begin marker through the first end marker
+// after it; a body with only one of the two counts as unrendered.
+func gateChecklistSection(body string) (string, bool) {
+	i := strings.Index(body, gateChecklistBegin)
+	if i < 0 {
+		return "", false
+	}
+	rest := body[i+len(gateChecklistBegin):]
+	j := strings.Index(rest, gateChecklistEnd)
+	if j < 0 {
+		return "", false
+	}
+	return rest[:j], true
+}
+
+// gateChecklistHas reports whether body already carries the rendered
+// checklist section — the machine's "already wired" signal: a live
+// checklist is never rewritten, its human notes ride across every state.
+func gateChecklistHas(body string) bool {
+	_, ok := gateChecklistSection(body)
+	return ok
+}
+
+// gateChecklistRender renders the checklist section for the cited work:
+// merged items landed as pull requests, other closed items landed as
+// completed issues, open items have not landed yet and only ever will —
+// the gate unblocks the moment they close, whatever later shape they take.
+// Every item line ends on an Observed: stub the human fills in; the
+// machine cannot invent observations and pre-claims none.
+func gateChecklistRender(items []gateCheckItem) string {
+	var b strings.Builder
+	b.WriteString(gateChecklistBegin)
+	b.WriteString("\n")
+	b.WriteString("Verification checklist, rendered by the queue: only a human can verify this work. Walk the items, write what you saw after Observed:, then set the Outcome line at the bottom.\n\n")
+	for _, it := range items {
+		fmt.Fprintf(&b, "- #%d", it.Number)
+		switch {
+		case it.Open:
+			b.WriteString(" is still open — it counts as landed once it lands, so re-check here after it closes.")
+		case it.Merged:
+			b.WriteString(" landed via merged pull request. Confirm the change is really in the default branch.")
+		default:
+			b.WriteString(" landed through a completed issue. Confirm the work is really done.")
+		}
+		b.WriteString(" Observed:\n")
+	}
+	b.WriteString("\n")
+	b.WriteString("When every item holds, set the Outcome line to PASSED and close this gate by hand — the queue never closes a gate for you. When an item does not hold, set it to FAILED: the queue sends that work back and keeps this gate waiting.\n")
+	b.WriteString("Outcome: PENDING\n")
+	b.WriteString(gateChecklistEnd)
+	return b.String()
+}
+
+// gateOutcomeRead splits the Outcome lines of a checklist section into the
+// winner (the line whose verdict the machine acts on) and the verdict.
+// An Outcome line is a trimmed line beginning, case-insensitive, with
+// "Outcome:"; its verdict is the first word after the colon. PASSED and
+// FAILED are the decisive verdicts, case-insensitive; anything else —
+// including PENDING — marks the slot not yet decided. Several decisive
+// lines resolve to the LAST one: a stale verdict never outweighs a fresh
+// one written below it, and a fresh PENDING below a stale FAILED stays a
+// spent slot only through its token (see gateConsumeToken).
+func gateOutcomeRead(section string) (line, verdict string) {
+	winner := ""
+	found := false
+	for _, l := range strings.Split(section, "\n") {
+		trimmed := strings.TrimSpace(l)
+		if !gateOutcomeLine(trimmed) {
+			continue
+		}
+		if v := gateOutcomeVerdict(trimmed); v == "PASSED" || v == "FAILED" {
+			winner, found = trimmed, true
+		}
+	}
+	if !found {
+		return "", ""
+	}
+	return winner, gateOutcomeVerdict(winner)
+}
+
+// gateOutcomeLine reports whether a trimmed line is an Outcome line.
+func gateOutcomeLine(trimmed string) bool {
+	return len(trimmed) >= 8 && strings.EqualFold(trimmed[:8], "Outcome:")
+}
+
+// gateOutcomeVerdict extracts the Outcome slot's word: the first token
+// after the colon, upper-cased. PASSED and FAILED are decisive; every
+// other word — including PENDING — reads as the slot not yet decided.
+func gateOutcomeVerdict(line string) string {
+	rest := strings.TrimSpace(line[len("Outcome:"):])
+	if rest == "" {
+		return ""
+	}
+	word := rest
+	if sp := strings.IndexAny(rest, " \t"); sp >= 0 {
+		word = rest[:sp]
+	}
+	return strings.ToUpper(word)
+}
+
+// gateOutcome reads the gate body's verification verdict, only inside the
+// checklist section: a body without a section has recorded nothing, and
+// the machine acts on FAILED only when the winning Outcome line carries no
+// consumption token — a tokenized line is a failure already acted on.
+func gateOutcome(body string) (verdict string, consumed bool) {
+	section, ok := gateChecklistSection(body)
+	if !ok {
+		return "", false
+	}
+	winner, v := gateOutcomeRead(section)
+	if winner == "" {
+		return "", false
+	}
+	return v, strings.Contains(winner, gateConsumeToken)
+}
+
+// gateOutcomeConsume marks the body's winning Outcome line as already
+// acted on by appending the consumption token with the reopened work to
+// the line's end — the human's recorded verdict text rides intact. The
+// edit is idempotent: a slot already carrying the token is left exactly
+// as it is, and a body with no decisive Outcome slot earns nothing.
+func gateOutcomeConsume(body string, reopened []int) string {
+	if len(reopened) == 0 {
+		return body
+	}
+	section, ok := gateChecklistSection(body)
+	if !ok || section == "" {
+		return body
+	}
+	winner, v := gateOutcomeRead(section)
+	if winner == "" || v != "FAILED" || strings.Contains(winner, gateConsumeToken) {
+		return body
+	}
+	token := fmt.Sprintf(" (queue sent back: reopened %s)", gateNumberList(reopened))
+	patched := winner + token
+	// Replace the winner within the section, then the section within the
+	// body: both strings are unique by construction (the winner is the
+	// single last decisive Outcome line; the markers fence one section).
+	newSection := strings.Replace(section, winner, patched, 1)
+	return strings.Replace(body, section, newSection, 1)
+}
+
+// gateNumberList formats issue numbers for the consumption token: "#44,
+// #45".
+func gateNumberList(nums []int) string {
+	parts := make([]string, len(nums))
+	for i, n := range nums {
+		parts[i] = "#" + strconv.Itoa(n)
+	}
+	return strings.Join(parts, ", ")
 }

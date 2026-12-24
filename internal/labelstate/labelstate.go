@@ -171,10 +171,11 @@ const LabelTracker Label = "tracker"
 // states and never enters StateLabels, so the mirror and the claim
 // paths see none of it; unlike the tracker it is not machine-tracked
 // at all — SetOf filters it out like any caller-owned label, and
-// nothing in this package mints, keeps, moves or removes it. The gate
-// is the queue-side guards' property: their presence test treats it as
-// a hard non-work signal (#1081 slice 2 owns the gate's lifecycle
-// transitions).
+// nothing in this package mints, keeps, moves or removes the marker
+// itself. The gate is the queue-side guards' property: their presence
+// test treats it as a hard non-work signal. #1107 owns the gate's
+// lifecycle transitions through ResolveGate below — needs-human riding
+// a gate is that machine's verdict, not a slip to strip.
 const LabelHumanVerification Label = "human-verification"
 
 // StateLabels lists the six machine labels in canonical order.
@@ -421,6 +422,108 @@ func Resolve(state State, present Set, ev Evidence) Target {
 		target.Remove.add(LabelTracker)
 	}
 	return target
+}
+
+// #1107 gate lifecycle: a gate moves through two phases the machine
+// never gives the six — blocked while the work its body cites is
+// still open, needs-human once that work has landed, and back to
+// blocked when a recorded verification fails, the cited work reopened
+// in the same breath. The machine is deliberately separate from
+// Resolve: Resolve's present set never sees the gate (SetOf filters
+// the marker like any caller-owned label) and the verdict speaks its
+// own vocabulary, never the six-label Target.
+
+// GateBlocker is one blocked-by citation on the gate body as the
+// caller observed it. Number is the cited issue or pull request; Open
+// reports it still open — the gate is genuinely blocked behind it, and
+// a citation whose state could not be resolved at all reads the same
+// fail-closed way; Landed reports it closed or merged — the work done;
+// Reopenable reports it closed through completion, the flavor a
+// failed verification may reopen (a merged pull request is landed
+// code, not a reopen target).
+type GateBlocker struct {
+	Number     int
+	Open       bool
+	Landed     bool
+	Reopenable bool
+}
+
+// GateEvidence carries the facts the caller harvested for one gate:
+// Blockers are the body's blocked-by citations with their observed
+// states, NeedsHuman reports needs-human currently present, Checklist
+// reports the body already carrying the machine's rendered checklist
+// section, and Failed reports a failed verification recorded in that
+// section's Outcome slot. The caller reads the states and scans the
+// body; the machine only arbitrates.
+type GateEvidence struct {
+	Blockers   []GateBlocker
+	NeedsHuman bool
+	Checklist  bool
+	Failed     bool
+}
+
+// GatePhase is the phase a gate's verdict lands in.
+type GatePhase string
+
+const (
+	// GateBlocked: an open blocker stands, or a failed verification
+	// just sent the cited work back.
+	GateBlocked GatePhase = "blocked"
+	// GateNeedsHuman: the cited work landed; a human must verify.
+	GateNeedsHuman GatePhase = "needs-human"
+)
+
+// GateTarget is the gate machine's verdict. Phase states where the
+// gate stands. WantNeedsHuman reports needs-human belongs on the gate
+// and WantChecklist that the body should carry the rendered checklist
+// section — both false in the blocked phase, where a surviving
+// checklist is left exactly as the human marked it. ReopenWork lists
+// cited closed blockers the failed-verification lane must reopen and
+// reset to needs-triage; empty when the recorded failure names no
+// work of the machine's to reopen — the human files or spawns the
+// follow-up and cites it from the gate body.
+type GateTarget struct {
+	Phase          GatePhase
+	WantNeedsHuman bool
+	WantChecklist  bool
+	ReopenWork     []int
+}
+
+// ResolveGate applies the gate machine to one gate's observed facts
+// and returns the verdict. It never consults or mutates its input and
+// never mints, keeps or drops the gate marker itself — every verdict
+// assumes the marker present. The branch order is the lifecycle's: an
+// open blocker outranks a recorded failure, which outranks the
+// needs-human phase itself.
+func ResolveGate(ev GateEvidence) GateTarget {
+	for _, bl := range ev.Blockers {
+		if bl.Open {
+			return GateTarget{Phase: GateBlocked}
+		}
+	}
+	if ev.Failed {
+		var redo []int
+		for _, bl := range ev.Blockers {
+			if bl.Reopenable {
+				redo = append(redo, bl.Number)
+			}
+		}
+		return GateTarget{Phase: GateBlocked, ReopenWork: redo}
+	}
+	landed := false
+	for _, bl := range ev.Blockers {
+		if bl.Landed {
+			landed = true
+		}
+	}
+	if landed || ev.NeedsHuman || ev.Checklist {
+		return GateTarget{Phase: GateNeedsHuman, WantNeedsHuman: true, WantChecklist: true}
+	}
+	// An unwired gate — nothing cited, no needs-human, no checklist —
+	// has started blocked and stays there: with nothing cited the
+	// machine cannot see work land, and the verdict never runs ahead
+	// of the body it follows.
+	return GateTarget{Phase: GateBlocked}
 }
 
 // Apply folds one target into the object's full label set — state labels
