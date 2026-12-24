@@ -70,9 +70,13 @@ func List(e *Env) (string, error) {
 	sections := []listSection{
 		{e.Labels.Working, "working", "🔄"},
 		{e.Labels.Ready, "ready", "🟢"},
-		{e.Labels.Blocked, "blocked", "🟢"},
+		{e.Labels.Blocked, "blocked", "🟠"},
 		{e.Labels.Done, "done", "✅"},
 		{e.Labels.NeedsHuman, "human", "❌"},
+		// #1109: the gate gets its own section — the #1106 verification
+		// gate is the owner's wait, a third thing neither ready work nor
+		// the broken state is, so it buckets, renders and counts alone.
+		{string(labelstate.LabelHumanVerification), "gate", "🔒"},
 		{string(labelstate.LabelTracker), "tracker", "🧩"},
 	}
 	sp := spinner.Start("querying the queue")
@@ -145,12 +149,26 @@ func List(e *Env) (string, error) {
 			holdStates = states
 		}
 	}
+	// #1109: one batched sub-issue scan feeds every tracker row's
+	// waiting-on-children suffix — the same one-level page the tree
+	// renders off, never a per-row gh call. A failed scan degrades to
+	// empty counters: the rows keep the bare #1042 tracker marker.
+	var trackers []int
+	for si, sr := range sectionRows {
+		if sections[si].role != "tracker" {
+			continue
+		}
+		for _, issue := range sr {
+			trackers = append(trackers, issue.Number)
+		}
+	}
+	tChildren := listTrackerChildren(e, repo, trackers)
 	sp.Stop()
 	g := new(errgroup.Group)
 	g.SetLimit(listGHConcurrency)
 	for _, j := range jobs {
 		g.Go(func() error {
-			rows[j.section][j.row] = listRow(e, sections[j.section].role, sections[j.section].emoji, j.issue, timelines, prs, holdStates)
+			rows[j.section][j.row] = listRow(e, sections[j.section].role, sections[j.section].emoji, j.issue, timelines, prs, holdStates, tChildren)
 			return nil
 		})
 	}
@@ -183,21 +201,25 @@ func List(e *Env) (string, error) {
 
 // roleColor picks a section label's color off the role: working wears
 // the accent (status.go counts working in Accent too), ready the gold,
-// blocked the same gold — a parked hold is still a queued row (#862) —
-// done the polished laiton, human the brique alarm — the palette's own
-// roles, zero palette stays plain.
+// blocked the cuivre — a dependency-blocked row is parked, not
+// claimable (#1109), done the polished laiton, human the brique alarm,
+// gate the same brique — the owner's wait is the alarm family — and
+// tracker the cuivre — the palette's own roles, zero palette stays
+// plain.
 func roleColor(p theme.Palette, role string) string {
 	switch role {
 	case "working":
 		return p.Accent
-	case "ready", "blocked":
+	case "ready":
 		return p.Or
+	case "gate":
+		return p.Brique
+	case "blocked", "tracker":
+		return p.Cuivre
 	case "done":
 		return p.Laiton
 	case "human":
 		return p.Brique
-	case "tracker":
-		return p.Cuivre
 	}
 	return ""
 }
@@ -236,8 +258,10 @@ func holdAnnotation(blockers []int, states map[int]string) string {
 // listRow renders one row off the two prefetched batch indexes:
 // timelines feeds the human/ready/blocked dates, prs the done date;
 // ready and blocked rows append the computed hold annotation (#862)
-// after the log segment.
-func listRow(e *Env, role, emoji string, issue ghIssue, timelines labeledSinceIndex, prs prLinkIndex, holdStates map[int]string) string {
+// after the log segment. tChildren feeds the tracker row's
+// waiting-on-children suffix (#1109); the gate row (#1109) renders no
+// queue machinery at all — the owner's wait needs no dates.
+func listRow(e *Env, role, emoji string, issue ghIssue, timelines labeledSinceIndex, prs prLinkIndex, holdStates map[int]string, tChildren map[int]trackerChildren) string {
 	n := strconv.Itoa(issue.Number)
 	logFile := newestLogInDir(e, n)
 	since := workingSince(e, n)
@@ -271,15 +295,28 @@ func listRow(e *Env, role, emoji string, issue ghIssue, timelines labeledSinceIn
 	case "tracker":
 		// #1042: the tracker marker alone — no state label, no progress
 		// machinery (trackers are never claimed, so their progress is
-		// the mapped children's, rendered on the tree).
+		// the mapped children's, rendered on the tree). #1109: the line
+		// suffices its wait — open children render the same cuivre wait
+		// the tree does; a failed scan or a fully closed page keeps the
+		// bare #1042 marker.
+		if c := tChildren[issue.Number]; c.total > c.closed {
+			fmt.Fprintf(&b, "    %s tracker %s· waiting on open children (%d/%d closed)%s\n",
+				emoji, p.Cuivre, c.closed, c.total, p.Reset)
+			break
+		}
 		fmt.Fprintf(&b, "    %s tracker%s\n", emoji, p.Reset)
+	case "gate":
+		// #1109: the gate row is the owner's wait, not the drainer's —
+		// never "armed", never dressed in the ready machinery.
+		fmt.Fprintf(&b, "    %s gate · waiting on owner%s\n", emoji, p.Reset)
 	}
 	return b.String()
 }
 
 // listSection is one rendered grouping of the list: the gh label the
-// bucket matches (working/ready/… the e.Labels one, tracker the fixed
-// #1039 constant), its row role, and the header emoji.
+// bucket matches (working/ready/… the e.Labels ones, gate the #1106
+// constant, tracker the #1039 one), its row role, and the header
+// emoji.
 type listSection struct {
 	label, role, emoji string
 }
@@ -289,10 +326,15 @@ type listSection struct {
 // #1042: a tracker parent matches only the tracker section — reconcile
 // strips its state labels, and while that heal is in flight the
 // residual ready/working arm stays hidden behind the marker (the same
-// conflicting-state rule the reconcile applies).
+// conflicting-state rule the reconcile applies). #1109: the same
+// exclusivity for the gate — a human-verification row is the owner's
+// wait, never ready or blocked work in flight, so it matches only the
+// gate section; the tracker guard stays first, the two markers on one
+// issue reconciling as the tracker.
 func listBucketsOf(sections []listSection, issue ghIssue) []int {
 	matched := map[int]bool{}
 	tracker := isTrackerIssue(issue)
+	gate := isGateIssue(issue)
 	var out []int
 	for _, label := range issue.Labels {
 		for si := range sections {
@@ -300,6 +342,9 @@ func listBucketsOf(sections []listSection, issue ghIssue) []int {
 				continue
 			}
 			if tracker && sections[si].role != "tracker" {
+				continue
+			}
+			if gate && sections[si].role != "gate" {
 				continue
 			}
 			matched[si] = true
@@ -315,6 +360,18 @@ func listBucketsOf(sections []listSection, issue ghIssue) []int {
 func isTrackerIssue(issue ghIssue) bool {
 	for _, label := range issue.Labels {
 		if strings.EqualFold(label.Name, string(labelstate.LabelTracker)) {
+			return true
+		}
+	}
+	return false
+}
+
+// isGateIssue reports whether the fetched issue carries the #1106 gate
+// label: a verification gate holding the row for its owner, never
+// drainer work — the match is case-insensitive like the trackers'.
+func isGateIssue(issue ghIssue) bool {
+	for _, label := range issue.Labels {
+		if strings.EqualFold(label.Name, string(labelstate.LabelHumanVerification)) {
 			return true
 		}
 	}
@@ -452,6 +509,12 @@ const (
 	// listBatchMax caps the batched issue count — the same ceiling
 	// issuesWithLabels puts on `gh issue list --limit`.
 	listBatchMax = 1000
+
+	// trackerChildrenWindow caps each tracker's one-level sub-issue
+	// page (#1109) the way the show-tree wave caps its own (#618):
+	// graphql refuses the connection without a bound, and totalCount
+	// carries the full count past the window anyway.
+	trackerChildrenWindow = 50
 )
 
 const labeledTimelineItems = `labeled: timelineItems(last: %d, itemTypes: [LABELED_EVENT]) { nodes { ... on LabeledEvent { createdAt label { name } } } }`
@@ -685,6 +748,95 @@ func listTimelines(e *Env, repo string, labeled, done []int) (labeledSinceIndex,
 		}
 	}
 	return timelines, prs
+}
+
+// trackerChildren carries the #1109 waiting-on-children counters a
+// tracker row's suffix renders off: the one-level sub-issue page's
+// totalCount and how many children closed. A failed scan contributes
+// no entry and the row keeps the bare marker.
+type trackerChildren struct {
+	closed, total int
+}
+
+// ghTrackerChildrenResp mirrors ghTimelineResp: the batched children
+// document's wrapper, degraded quietly — errors[] and a missing
+// repository both empty the counters.
+type ghTrackerChildrenResp struct {
+	Errors []struct {
+		Message string `json:"message"`
+	} `json:"errors"`
+	Data struct {
+		Repository map[string]ghSubIssuePage `json:"repository"`
+	} `json:"data"`
+}
+
+// ghSubIssuePage is the one-level sub-issue page the children scan
+// selects: the totalCount and the page's children's states. A
+// gqltree-<N> fixture (the show-tree wave's shape) decodes into it —
+// the number, title and label fields fall away.
+type ghSubIssuePage struct {
+	SubIssues struct {
+		TotalCount int          `json:"totalCount"`
+		Nodes      []ghSubState `json:"nodes"`
+	} `json:"subIssues"`
+}
+
+type ghSubState struct {
+	State string `json:"state"`
+}
+
+// listTrackerChildren batch-scans the trackers' one-level sub-issue
+// pages and reduces each to its closed and total child counts — the
+// same quiet-degrade contract as listTimelines: an empty batch, a gh
+// error, a parse miss, a GraphQL errors[] object or a missing
+// repository all degrade to an empty map so the tracker rows keep
+// their bare markers.
+func listTrackerChildren(e *Env, repo string, numbers []int) map[int]trackerChildren {
+	out := map[int]trackerChildren{}
+	if len(numbers) == 0 {
+		return out
+	}
+	owner, name, _ := strings.Cut(repo, "/")
+	seen := map[int]bool{}
+	issues := make([]string, 0, len(numbers))
+	for _, n := range numbers {
+		if seen[n] {
+			continue
+		}
+		seen[n] = true
+		issues = append(issues, fmt.Sprintf(
+			`i%d: issue(number: %d) { subIssues(first: %d) { totalCount nodes { state } } }`,
+			n, n, trackerChildrenWindow))
+	}
+	raw, err := GhApp(e, "api", "graphql", "-f", "query="+
+		fmt.Sprintf(`{ repository(owner: %s, name: %s) { %s } }`,
+			strconv.Quote(owner), strconv.Quote(name), strings.Join(issues, " ")))
+	if err != nil {
+		return out
+	}
+	var resp ghTrackerChildrenResp
+	if err := json.Unmarshal([]byte(raw), &resp); err != nil {
+		return out
+	}
+	if len(resp.Errors) > 0 || resp.Data.Repository == nil {
+		return out
+	}
+	for alias, page := range resp.Data.Repository {
+		n, err := strconv.Atoi(strings.TrimPrefix(alias, "i"))
+		if err != nil {
+			continue
+		}
+		closed := 0
+		for _, sub := range page.SubIssues.Nodes {
+			if strings.EqualFold(sub.State, "CLOSED") {
+				closed++
+			}
+		}
+		// A totalCount of zero (a tracker with no children) lands here
+		// too — the row reads it as nothing to wait on and stays bare.
+		out[n] = trackerChildren{closed: closed, total: page.SubIssues.TotalCount}
+	}
+	return out
 }
 
 // listBrokenSince renders a human row's "broken" date off the batched

@@ -204,7 +204,7 @@ func TestRespondOnceOutputIdenticalWithAndWithoutTTY(t *testing.T) {
 }
 
 // statusSpinEnv is the TestStatusFull fixture as one builder: a status
-// env whose render fetches a real snapshot — three gh label counts plus
+// env whose render fetches a real snapshot — the gh label counts plus
 // a working-task body read — so the pins below exercise the exact phase
 // the issue wires, not the instant not-installed early return.
 func statusSpinEnv(t *testing.T) *Env {
@@ -219,6 +219,7 @@ func statusSpinEnv(t *testing.T) *Env {
 	writeStubData(t, data, "count-agent-ready", "3\n")
 	writeStubData(t, data, "count-agent-working", "1\n")
 	writeStubData(t, data, "count-needs-human", "2\n")
+	writeStubData(t, data, "count-agent-blocked", "0\n")
 	writeStubData(t, data, "numbers-agent-working", "77\n")
 	writeStubData(t, data, "body-77", "- [x] one\n- [x] two\n- [x] three\n- [ ] four\n- [ ] five\n")
 
@@ -247,7 +248,7 @@ func TestStatusSpinnerDrawsWhileFetchingAndNeverReachesOutput(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("Status exit code: want 0, got %d\n%s", code, out)
 	}
-	if !strings.Contains(out, "queue: 3 ready, 1 working, 2 blocked") {
+	if !strings.Contains(out, "queue: 3 ready, 1 working, 0 blocked") {
 		t.Fatalf("the pin is vacuous — the report did not render from the snapshot:\n%q", out)
 	}
 	if got := sink.String(); !strings.Contains(got, "loading queue status") || !hasFrameByte(got) {
@@ -271,7 +272,7 @@ func TestStatusWatchRefreshNeverSpins(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("Status exit code: want 0, got %d\n%s", code, out)
 	}
-	if !strings.Contains(out, "queue: 3 ready, 1 working, 2 blocked") {
+	if !strings.Contains(out, "queue: 3 ready, 1 working, 0 blocked") {
 		t.Fatalf("the pin is vacuous — the refresh did not render from the snapshot:\n%q", out)
 	}
 	if sink.Len() != 0 {

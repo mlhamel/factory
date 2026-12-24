@@ -327,25 +327,60 @@ func countsLine(b *strings.Builder, e *Env, repo string, snap *statusSnapshot) {
 		if snap.conflict > 0 {
 			drainable = fmt.Sprintf(", %s%d%s not drainable", p.Brique, snap.conflict, p.Reset)
 		}
-		fmt.Fprintf(b, "queue: %s%d%s ready%s, %s%d%s working, %s%d%s blocked\n",
+		// #1109: gated and tracked count the states the queue never
+		// drains — the owner's gate wait and the open tracker parents —
+		// and append only when non-zero so the zero-state line stays
+		// byte-stable. Gated wears the gate row's brique, tracked the
+		// tracker's cuivre.
+		gated := ""
+		if snap.gates > 0 {
+			gated = fmt.Sprintf(", %s%d%s gated", p.Brique, snap.gates, p.Reset)
+		}
+		tracked := ""
+		if n := len(snap.trackers); n > 0 {
+			tracked = fmt.Sprintf(", %s%d%s tracked", p.Cuivre, n, p.Reset)
+		}
+		fmt.Fprintf(b, "queue: %s%d%s ready%s, %s%d%s working, %s%d%s blocked%s%s\n",
 			p.Or, snap.ready, p.Reset,
 			drainable,
 			p.Accent, snap.working, p.Reset,
-			p.Cuivre, snap.blocked, p.Reset)
+			p.Cuivre, snap.blocked, p.Reset,
+			gated, tracked)
 		return
 	}
 	ready := ghCount(e, repo, e.Labels.Ready)
 	working := ghCount(e, repo, e.Labels.Working)
-	blocked := ghCount(e, repo, e.Labels.NeedsHuman)
+	// #1109: blocked measures the agent-blocked rows (it measured
+	// needs-human; the two states conflated under one number), gates
+	// measures the #1106 human-verification gate — the owner's wait
+	// gets its own segment — and tracked the open #1039 tracker
+	// parents. An unfetchable count reads as "0"/off the line: gated
+	// and tracked drop off when their label has no count, blocked
+	// falls back to "0" (no such label, no parked rows).
+	blocked := "0"
+	if e.Labels.Blocked != "" {
+		blocked = ghCount(e, repo, e.Labels.Blocked)
+	}
+	gated := ""
+	if n, err := strconv.Atoi(strings.TrimSpace(
+		ghCount(e, repo, string(labelstate.LabelHumanVerification)))); err == nil && n > 0 {
+		gated = fmt.Sprintf(", %s%d%s gated", p.Brique, n, p.Reset)
+	}
+	tracked := ""
+	if n, err := strconv.Atoi(strings.TrimSpace(
+		ghCount(e, repo, string(labelstate.LabelTracker)))); err == nil && n > 0 {
+		tracked = fmt.Sprintf(", %s%d%s tracked", p.Cuivre, n, p.Reset)
+	}
 	var drainable string
 	if n, ok := ghConflictCount(e, repo); ok && n > 0 {
 		drainable = fmt.Sprintf(", %s%d%s not drainable", p.Brique, n, p.Reset)
 	}
-	fmt.Fprintf(b, "queue: %s%s%s ready%s, %s%s%s working, %s%s%s blocked\n",
+	fmt.Fprintf(b, "queue: %s%s%s ready%s, %s%s%s working, %s%s%s blocked%s%s\n",
 		p.Or, orEmpty(ready, "?"), p.Reset,
 		drainable,
 		p.Accent, orEmpty(working, "?"), p.Reset,
-		p.Cuivre, orEmpty(blocked, "?"), p.Reset)
+		p.Cuivre, orEmpty(blocked, "?"), p.Reset,
+		gated, tracked)
 }
 
 func passProgressLine(e *Env, timerState, service string) string {

@@ -64,6 +64,7 @@ func TestStatusLegacyUnitsRunning(t *testing.T) {
 	writeStubData(t, data, "count-agent-ready", "2\n")
 	writeStubData(t, data, "count-agent-working", "0\n")
 	writeStubData(t, data, "count-needs-human", "0\n")
+	writeStubData(t, data, "count-agent-blocked", "0\n")
 
 	e := &Env{
 		Repo:     "mlhamel/factory",
@@ -176,7 +177,7 @@ func TestStatusFull(t *testing.T) {
 	data := stubGhData(t)
 	writeStubData(t, data, "count-agent-ready", "3\n")
 	writeStubData(t, data, "count-agent-working", "1\n")
-	writeStubData(t, data, "count-needs-human", "2\n")
+	writeStubData(t, data, "count-agent-blocked", "0\n")
 	writeStubData(t, data, "numbers-agent-working", "77\n")
 	writeStubData(t, data, "body-77", "- [x] one\n- [x] two\n- [x] three\n- [ ] four\n- [ ] five\n")
 
@@ -194,7 +195,7 @@ func TestStatusFull(t *testing.T) {
 	want := "queue: timer active, last run success\n" +
 		workersLineWant +
 		respondLineWant +
-		"queue: 3 ready, 1 working, 2 blocked\n" +
+		"queue: 3 ready, 1 working, 0 blocked\n" +
 		"queue: #77 — 60% (3/5 criteria)\n" +
 		"queue: running (a pass every 1 minute)\n"
 	if out != want {
@@ -204,15 +205,72 @@ func TestStatusFull(t *testing.T) {
 		t.Fatalf("exit code: want 0, got %d", code)
 	}
 
+	// #1109: the counts fetches follow the re-pointed blocked slot —
+	// agent-blocked, human-verification and tracker, never needs-human
+	// (the parked-work count HEAD's line conflated into `blocked`).
 	log, err := os.ReadFile(os.Getenv("GH_STUB_LOG"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, label := range []string{"agent-ready", "agent-working", "needs-human"} {
+	for _, label := range []string{"agent-ready", "agent-working", "agent-blocked", "human-verification", "tracker"} {
 		wantLine := fmt.Sprintf("gh issue list --repo mlhamel/factory --label %s --limit 100 --json number --jq length", label)
 		if !containsWholeLine(string(log), wantLine) {
 			t.Fatalf("gh invocation log missing %q; log:\n%s", wantLine, log)
 		}
+	}
+	if containsWholeLine(string(log), "gh issue list --repo mlhamel/factory --label needs-human --limit 100 --json number --jq length") {
+		t.Fatalf("counts line must not fetch the needs-human count anymore; log:\n%s", log)
+	}
+}
+
+// #1109: the REST fallback counts line splits the owner's gate wait
+// and the open tracker parents out of the blocked slot — gated wears
+// the gate row's brique, tracked the tracker's cuivre, both rendered
+// only over their own labels' non-zero counts. The snapshot branch
+// renders the same line and is asserted with the snapshot conflict
+// totals.
+func TestStatusFallbackGatesAndTrackers(t *testing.T) {
+	bin := stubPath(t)
+	stubGh(t, bin)
+	tokenPath := stubToken(t, bin)
+	stubBin(t, bin, "systemctl", systemctlStubBody)
+	t.Setenv("SYSTEMCTL_ACTIVE", "active")
+	t.Setenv("SYSTEMCTL_RESULT", "success")
+	data := stubGhData(t)
+	writeStubData(t, data, "count-agent-ready", "3\n")
+	writeStubData(t, data, "count-agent-working", "1\n")
+	writeStubData(t, data, "count-agent-blocked", "2\n")
+	writeStubData(t, data, "count-human-verification", "4\n")
+	writeStubData(t, data, "count-tracker", "5\n")
+	// The conflict pairs resolve clean — the segments under test here
+	// are the two new counts, not the not-drainable one.
+	writeStubData(t, data, "count-agent-ready+needs-triage", "0\n")
+	writeStubData(t, data, "count-agent-ready+needs-human", "0\n")
+	writeStubData(t, data, "count-agent-ready+agent-blocked", "0\n")
+	writeStubData(t, data, "numbers-agent-working", "77\n")
+	writeStubData(t, data, "body-77", "- [x] one\n- [x] two\n- [x] three\n- [ ] four\n- [ ] five\n")
+	t.Setenv("GH_STUB_LOG", t.TempDir()+"/invocations.log")
+	e := &Env{
+		Repo:     "mlhamel/factory",
+		Slug:     "mlhamel--factory",
+		LogDir:   t.TempDir(),
+		TokenBin: tokenPath,
+		UnitDir:  filepath.Join(t.TempDir(), "units"),
+		Labels:   defaultLabels,
+	}
+	touchTimerFile(t, e.UnitDir, instanceTimerName(e))
+	out, code := Status(e)
+	want := "queue: timer active, last run success\n" +
+		workersLineWant +
+		respondLineWant +
+		"queue: 3 ready, 1 working, 2 blocked, 4 gated, 5 tracked\n" +
+		"queue: #77 — 60% (3/5 criteria)\n" +
+		"queue: running (a pass every 1 minute)\n"
+	if out != want {
+		t.Fatalf("output mismatch:\nwant: %q\ngot:  %q", want, out)
+	}
+	if code != 0 {
+		t.Fatalf("exit code: want 0, got %d", code)
 	}
 }
 
@@ -233,6 +291,7 @@ func TestStatusFallbackConflictNotDrainable(t *testing.T) {
 		writeStubData(t, data, "count-agent-ready", "3\n")
 		writeStubData(t, data, "count-agent-working", "1\n")
 		writeStubData(t, data, "count-needs-human", "2\n")
+		writeStubData(t, data, "count-agent-blocked", "0\n")
 		writeStubData(t, data, "numbers-agent-working", "77\n")
 		writeStubData(t, data, "body-77", "- [x] one\n- [x] two\n- [x] three\n- [ ] four\n- [ ] five\n")
 		for name, want := range pairs {
@@ -261,7 +320,7 @@ func TestStatusFallbackConflictNotDrainable(t *testing.T) {
 		want := "queue: timer active, last run success\n" +
 			workersLineWant +
 			respondLineWant +
-			"queue: 3 ready, 3 not drainable, 1 working, 2 blocked\n" +
+			"queue: 3 ready, 3 not drainable, 1 working, 0 blocked\n" +
 			"queue: #77 — 60% (3/5 criteria)\n" +
 			"queue: running (a pass every 1 minute)\n"
 		if out != want {
@@ -296,7 +355,7 @@ func TestStatusFallbackConflictNotDrainable(t *testing.T) {
 		want := "queue: timer active, last run success\n" +
 			workersLineWant +
 			respondLineWant +
-			"queue: 3 ready, 1 working, 2 blocked\n" +
+			"queue: 3 ready, 1 working, 0 blocked\n" +
 			"queue: #77 — 60% (3/5 criteria)\n" +
 			"queue: running (a pass every 1 minute)\n"
 		if out != want {
@@ -315,7 +374,7 @@ func TestStatusFallbackConflictNotDrainable(t *testing.T) {
 		want := "queue: timer active, last run success\n" +
 			workersLineWant +
 			respondLineWant +
-			"queue: 3 ready, 1 working, 2 blocked\n" +
+			"queue: 3 ready, 1 working, 0 blocked\n" +
 			"queue: #77 — 60% (3/5 criteria)\n" +
 			"queue: running (a pass every 1 minute)\n"
 		if out != want {
@@ -334,6 +393,9 @@ func statusGraphqlFixtures(t *testing.T, data string) {
 	writeStubData(t, data, "count-agent-ready", "3\n")
 	writeStubData(t, data, "count-agent-working", "1\n")
 	writeStubData(t, data, "count-needs-human", "2\n")
+	writeStubData(t, data, "count-agent-blocked", "2\n")
+	writeStubData(t, data, "count-human-verification", "2\n")
+	writeStubData(t, data, "count-tracker", "1\n")
 	writeStubData(t, data, "numbers-agent-working", "77\n")
 	writeStubData(t, data, "numbers-tracker", "1039\n")
 	writeStubData(t, data, "body-77", "- [x] one\n- [x] two\n- [x] three\n- [ ] four\n- [ ] five\n")
@@ -351,7 +413,7 @@ func statusGraphqlFixtures(t *testing.T, data string) {
 // overview response: same counts, same working body, same PR bodies
 // (the GH_STUB_PR_BODY default "Closes #42."), same review rows
 // (including jq @tsv-sensitive bodies), same closing-issue body.
-const statusGraphqlFixture = `{"data":{"repository":{"ready":{"totalCount":3},"blocked":{"totalCount":2},` +
+const statusGraphqlFixture = `{"data":{"repository":{"ready":{"totalCount":3},"blocked":{"totalCount":2},"gates":{"totalCount":2},` +
 	`"workingTasks":{"totalCount":1,"nodes":[{"number":77,"body":"- [x] one\n- [x] two\n- [x] three\n- [ ] four\n- [ ] five\n"}]},` +
 	`"trackers":{"totalCount":1,"nodes":[{"number":1039}]},` +
 	`"pullRequests":{"nodes":[` +
@@ -393,7 +455,7 @@ func statusGraphqlEnv(t *testing.T) (*Env, string) {
 const statusGraphqlWant = "queue: timer active, last run success\n" +
 	workersLineWant +
 	respondLineWant +
-	"queue: 3 ready, 1 working, 2 blocked\n" +
+	"queue: 3 ready, 1 working, 2 blocked, 2 gated, 1 tracked\n" +
 	"queue: #77 — 60% (3/5 criteria)\n" +
 	"queue: #1039 — tracker\n" +
 	"queue: PR #7 — 3 new human comments, handled at the next pass · 75% (3/4 criteria)\n" +
@@ -624,7 +686,7 @@ func TestStatusGraphql(t *testing.T) {
 		}
 		var b strings.Builder
 		countsLine(&b, e, "mlhamel/factory", snap)
-		want := "queue: 3 ready, 3 not drainable, 1 working, 2 blocked\n"
+		want := "queue: 3 ready, 3 not drainable, 1 working, 2 blocked, 2 gated, 1 tracked\n"
 		if b.String() != want {
 			t.Fatalf("counts line mismatch:\nwant: %q\ngot:  %q", want, b.String())
 		}
@@ -692,6 +754,34 @@ func TestStatusOverviewQueryConflictAliases(t *testing.T) {
 	}
 }
 
+// #1109: the gates alias carries the human-verification label, a
+// constant inside the package — not queue config — so the overview
+// query keeps counting the owner's wait even when the env empties or
+// customises Labels. blocked is config like the conflicts: it skips
+// when unset. Same document, two different skip rules.
+func TestStatusOverviewGateAliases(t *testing.T) {
+	q := statusOverviewQuery("mlhamel/factory", defaultLabels)
+	gatesAlias := `gates: issues(labels: ["human-verification"], states: [OPEN]) { totalCount }`
+	blockedAlias := `blocked: issues(labels: ["agent-blocked"], states: [OPEN]) { totalCount }`
+	for _, want := range []string{gatesAlias, blockedAlias} {
+		if !strings.Contains(q, want) {
+			t.Fatalf("overview query missing the #1109 alias %q; query:\n%s", want, q)
+		}
+	}
+	empty := statusOverviewQuery("mlhamel/factory", Labels{})
+	if strings.Contains(empty, "blocked:") {
+		t.Fatalf("empty labels must not emit the blocked alias; query:\n%s", empty)
+	}
+	if !strings.Contains(empty, gatesAlias) {
+		t.Fatalf("the gates alias is a constant label — it must survive empty labels; query:\n%s", empty)
+	}
+	for name, doc := range map[string]string{"default": q, "empty": empty} {
+		if c := strings.Count(doc, "{") - strings.Count(doc, "}"); c != 0 {
+			t.Fatalf("unbalanced braces in the %s query (%+d): %s", name, c, doc)
+		}
+	}
+}
+
 func TestStatusOverviewQueryNodeBudget(t *testing.T) {
 	nodes := statusPullWindow*statusReviewWindow*statusReviewWindow +
 		statusPullWindow*statusCommentWindow +
@@ -738,7 +828,7 @@ func TestStatusCustomLabels(t *testing.T) {
 	want := "queue: timer active, last run success\n" +
 		workersLineWant +
 		respondLineWant +
-		"queue: 5 ready, 2 working, 1 blocked\n" +
+		"queue: 5 ready, 2 working, 0 blocked\n" +
 		"queue: running (a pass every 1 minute)\n"
 	if out != want {
 		t.Fatalf("output mismatch:\nwant: %q\ngot:  %q", want, out)
@@ -751,11 +841,19 @@ func TestStatusCustomLabels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, label := range []string{"rdy", "wrk", "blk"} {
+	for _, label := range []string{"rdy", "wrk", "human-verification", "tracker"} {
 		wantLine := fmt.Sprintf("gh issue list --repo mlhamel/factory --label %s --limit 100 --json number --jq length", label)
 		if !containsWholeLine(string(log), wantLine) {
 			t.Fatalf("gh invocation log missing %q; log:\n%s", wantLine, log)
 		}
+	}
+	// #1109: the needs-human label no longer feeds the blocked slot —
+	// the standalone conflated probe is gone from the counts line.
+	// The ready+needs-human conflicts pair (#989-era fallback) still
+	// lists --label rdy --label blk, so match the old single-label
+	// invocation as an exact whole line.
+	if containsWholeLine(string(log), "gh issue list --repo mlhamel/factory --label blk --limit 100 --json number --jq length") {
+		t.Fatalf("counts line still probes the custom needs-human label standalone; log:\n%s", log)
 	}
 }
 
@@ -1628,6 +1726,7 @@ func TestStatusWithPrLines(t *testing.T) {
 	writeStubData(t, data, "count-agent-ready", "0\n")
 	writeStubData(t, data, "count-agent-working", "0\n")
 	writeStubData(t, data, "count-needs-human", "0\n")
+	writeStubData(t, data, "count-agent-blocked", "0\n")
 	writeStubData(t, data, "reviews-7", reviewRow("2026-12-02T10:00:00Z", "carol", "please rebase"))
 	writeStubData(t, data, "live-9", "1\n")
 
@@ -1749,6 +1848,7 @@ func conflictStatusEnv(t *testing.T) *Env {
 	writeStubData(t, data, "count-agent-ready", "0\n")
 	writeStubData(t, data, "count-agent-working", "0\n")
 	writeStubData(t, data, "count-needs-human", "0\n")
+	writeStubData(t, data, "count-agent-blocked", "0\n")
 	t.Setenv("GH_STUB_LOG", t.TempDir()+"/invocations.log")
 	e := &Env{
 		Repo:     "mlhamel/factory",
