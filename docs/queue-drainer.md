@@ -2017,7 +2017,7 @@ visible.
 
 The report is input for a reviewed mapping, nothing more: bulk
 relabeling without a human-reviewed mapping stays out of scope of
-#1110 and of the drainer — the migration to apply the markers happens
+`#1110` and of the drainer — the migration to apply the markers happens
 by hand (or by explicit, mapped action), never as an unattended
 census side effect.
 
