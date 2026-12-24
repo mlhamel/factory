@@ -1,7 +1,11 @@
 package queue
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -91,7 +95,7 @@ func startStallTestWatcher(t *testing.T, logFile string, window time.Duration) (
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	return startStallWatcher(ctx, logFile, window, nil), ctx, cancel
+	return startStallWatcher(ctx, logFile, window, "", nil), ctx, cancel
 }
 
 func waitForWatchExit(t *testing.T, w *stallWatcher, ctx context.Context) {
@@ -289,5 +293,428 @@ func TestStallAttemptsCountReadsThrough(t *testing.T) {
 	e := &Env{ConflictsStateFile: filepath.Join(dir, "missing.json")}
 	if got := stallAttempts(e, "42"); got != 0 {
 		t.Fatalf("stallAttempts without a state file = %d, want 0", got)
+	}
+}
+
+// --- #1120: the silence shape ---
+
+func TestStallShapePhrases(t *testing.T) {
+	cases := []struct {
+		name  string
+		ev    logEvent
+		token string
+		want  string
+	}{
+		{"step_start", logEvent{Type: "step_start"}, "step_start", "generation hung after step-start"},
+		{"text", logEvent{Type: "text"}, "text", "generation hung mid-reply"},
+		{"step_finish", logEvent{Type: "step_finish"}, "step_finish", "silence after step-finish"},
+		{"background_wait", logEvent{Type: "background_wait"}, "background_wait", "silence after background-wait"},
+		{"named tool", logEvent{Type: "tool_use", Part: logEventPart{Tool: "vitest"}}, "tool:vitest", "silence after tool vitest"},
+		{"unnamed tool", logEvent{Type: "tool_use"}, "tool", "silence after tool"},
+		// An unrecognized producer event carries no shape at all — the
+		// generic verdict line, never a coined label.
+		{"mystery", logEvent{Type: "mystery"}, "", ""},
+	}
+	for _, tc := range cases {
+		shape := newStallShape(&tc.ev)
+		if shape.kind != tc.token {
+			t.Errorf("%s: newStallShape token = %q, want %q", tc.name, shape.kind, tc.token)
+		}
+		if got := shape.phrase(); got != tc.want {
+			t.Errorf("%s: phrase = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestStallTrackFold(t *testing.T) {
+	var track stallTrack
+	track.fold(&logEvent{Type: "mystery", SessionID: "ses_9"})
+	if track.shape.kind != "" || track.sessionID != "" {
+		t.Fatalf("chatter before any reset must leave the track empty, got (%q, %q)", track.shape.kind, track.sessionID)
+	}
+	track.fold(&logEvent{Type: "text", SessionID: "ses_1"})
+	if track.shape.kind != "text" || track.sessionID != "ses_1" {
+		t.Fatalf("a reset must stamp shape and session, got (%q, %q)", track.shape.kind, track.sessionID)
+	}
+	// Non-reset lines — chatter and an in-flight tool included — are
+	// not the shape.
+	track.fold(&logEvent{Type: "tool_use", Part: logEventPart{State: &toolPartState{Status: "pending"}}})
+	track.fold(&logEvent{Type: "mystery", SessionID: "ses_9"})
+	if track.shape.kind != "text" || track.sessionID != "ses_1" {
+		t.Fatalf("non-reset lines must not move the track, got (%q, %q)", track.shape.kind, track.sessionID)
+	}
+	// A completed tool resets the shape; an event with no session id
+	// must not clear the remembered one.
+	track.fold(&logEvent{Type: "tool_use", Part: logEventPart{Tool: "vitest", State: &toolPartState{Status: "completed"}}})
+	if track.shape.kind != "tool:vitest" || track.sessionID != "ses_1" {
+		t.Fatalf("a completed tool resets the shape but keeps the session, got (%q, %q)", track.shape.kind, track.sessionID)
+	}
+	track.fold(&logEvent{Type: "step_finish", SessionID: "ses_2"})
+	if track.shape.kind != "step_finish" || track.sessionID != "ses_2" {
+		t.Fatalf("a new session must stamp over, got (%q, %q)", track.shape.kind, track.sessionID)
+	}
+}
+
+func TestStallShapeAtTail(t *testing.T) {
+	dir := t.TempDir()
+	logFile := filepath.Join(dir, "transcript.jsonl")
+	// The last reset-class line names the tail; chatter (a pending
+	// tool among them) behind it changes nothing.
+	body := `{"type":"step_start"}` + "\n" +
+		`{"type":"text","sessionID":"ses_1"}` + "\n" +
+		`{"type":"tool_use","part":{"tool":"vitest","state":{"status":"pending"}}}` + "\n" +
+		`{"type":"talker"}` + "\n" +
+		`{"type":"step_finish"}` + "\n"
+	if err := os.WriteFile(logFile, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := stallShapeAtTail(logFile); got != "step_finish" {
+		t.Fatalf("stallShapeAtTail = %q, want step_finish", got)
+	}
+	if got := stallShapeAtTail(filepath.Join(dir, "absent.jsonl")); got != "" {
+		t.Fatalf("a missing transcript degrades to empty, got %q", got)
+	}
+	if got := stallShapeAtTail(dir); got != "" {
+		t.Fatalf("a directory is not a transcript, got %q", got)
+	}
+}
+
+func TestStallReasonDegradation(t *testing.T) {
+	e := &Env{StallSeconds: "1"}
+	dir := t.TempDir()
+	tailFile := filepath.Join(dir, "transcript.jsonl")
+	if err := os.WriteFile(tailFile, []byte(`{"type":"step_start"}`+"\n"+`{"type":"talker"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// The evidence-free path is byte-identical to the generic verdict —
+	// no ride, an unreadable tail, and an unrecognized shape token all
+	// degrade to the same line.
+	if got, want := StallReason(e, sessionUsage{}, ""), StallVerdict(e); got != want {
+		t.Errorf("no evidence: StallReason = %q, want %q", got, want)
+	}
+	if got, want := StallReason(e, sessionUsage{}, filepath.Join(dir, "absent.jsonl")), StallVerdict(e); got != want {
+		t.Errorf("unreadable tail: StallReason = %q, want %q", got, want)
+	}
+	if got, want := StallReason(e, sessionUsage{stall: &stallRide{shape: "weird"}}, ""), StallVerdict(e); got != want {
+		t.Errorf("unknown shape token: StallReason = %q, want %q", got, want)
+	}
+	// The probe alone, when it answered up, changes nothing.
+	if got, want := StallReason(e, sessionUsage{stall: &stallRide{probe: "up"}}, ""), StallVerdict(e); got != want {
+		t.Errorf("probe up: StallReason = %q, want %q", got, want)
+	}
+
+	// A down probe stops suspecting: the outage is named.
+	if got, want := StallReason(e, sessionUsage{stall: &stallRide{probe: "down"}}, ""),
+		"stalled: no session-log activity for 1s (provider unreachable at transport probe)"; got != want {
+		t.Errorf("probe down: StallReason = %q, want %q", got, want)
+	}
+	// The ride's shape wins over the tail's.
+	if got, want := StallReason(e, sessionUsage{stall: &stallRide{shape: "text"}}, tailFile),
+		"stalled: no session-log activity for 1s (provider transport suspected; generation hung mid-reply)"; got != want {
+		t.Errorf("ride shape: StallReason = %q, want %q", got, want)
+	}
+	// No ride: the transcript tail is the evidence.
+	if got, want := StallReason(e, sessionUsage{}, tailFile),
+		"stalled: no session-log activity for 1s (provider transport suspected; generation hung after step-start)"; got != want {
+		t.Errorf("tail fallback: StallReason = %q, want %q", got, want)
+	}
+	// A burned recovery turn is the last clause.
+	if got, want := StallReason(e, sessionUsage{stall: &stallRide{recovered: true}}, ""),
+		"stalled: no session-log activity for 1s (provider transport suspected; recovery turn attempted)"; got != want {
+		t.Errorf("recovered: StallReason = %q, want %q", got, want)
+	}
+	// The full stack: outage, shape and recovery in that order.
+	if got, want := StallReason(e, sessionUsage{stall: &stallRide{shape: "tool:vitest", probe: "down", recovered: true}}, ""),
+		"stalled: no session-log activity for 1s (provider unreachable at transport probe; silence after tool vitest; recovery turn attempted)"; got != want {
+		t.Errorf("full evidence: StallReason = %q, want %q", got, want)
+	}
+}
+
+func TestStallProbeTargetSwitch(t *testing.T) {
+	if got := stallProbeTarget(&Env{}, "anthropic"); got != "anthropic" {
+		t.Errorf("default switch: stallProbeTarget = %q, want anthropic", got)
+	}
+	if got := stallProbeTarget(&Env{StallProbe: "off"}, "anthropic"); got != "" {
+		t.Errorf("switch off: stallProbeTarget = %q, want empty", got)
+	}
+	if got := stallProbeTarget(&Env{}, ""); got != "" {
+		t.Errorf("no provider: stallProbeTarget = %q, want empty", got)
+	}
+}
+
+func TestProbeProvider(t *testing.T) {
+	// A local ollama has no egress host: nothing is dialed, nothing is
+	// claimed.
+	if got := probeProvider("ollama"); got != "" {
+		t.Fatalf("no egress host: probeProvider = %q, want empty", got)
+	}
+
+	restore := stallProbeDial
+	t.Cleanup(func() { stallProbeDial = restore })
+
+	// Any HTTP answer at all acquits the transport.
+	stallProbeDial = func(c *http.Client, u string) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("pong")), Header: make(http.Header)}, nil
+	}
+	if got := probeProvider("anthropic"); got != "up" {
+		t.Fatalf("seam answer: probeProvider = %q, want up", got)
+	}
+	stallProbeDial = func(c *http.Client, u string) (*http.Response, error) {
+		return nil, errors.New("read: connection reset")
+	}
+	if got := probeProvider("anthropic"); got != "down" {
+		t.Fatalf("seam error: probeProvider = %q, want down", got)
+	}
+	stallProbeDial = restore
+
+	// The production dial too: port 1 answers nothing, and the failure
+	// is a transport error — down.
+	orig := providerEgressHosts["anthropic"]
+	providerEgressHosts["anthropic"] = "127.0.0.1:1"
+	t.Cleanup(func() { providerEgressHosts["anthropic"] = orig })
+	if got := probeProvider("anthropic"); got != "down" {
+		t.Fatalf("refused dial: probeProvider = %q, want down", got)
+	}
+}
+
+// --- #1120: the watcher carries the evidence out ---
+
+func TestStallWatcherFoldsEvidence(t *testing.T) {
+	dir := t.TempDir()
+	logFile := filepath.Join(dir, "transcript.jsonl")
+	if err := os.WriteFile(logFile, []byte(`{"type":"step_start"}`+"\n"+`{"type":"text","sessionID":"ses_27"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w, ctx, cancel := startStallTestWatcher(t, logFile, 100*time.Millisecond)
+	defer cancel()
+	waitForWatchExit(t, w, ctx)
+	if !w.Fired() {
+		t.Fatal("a window of silence after the folds must fire")
+	}
+	shape, sessionID, probe := w.snapshot()
+	if shape != "text" || sessionID != "ses_27" || probe != "" {
+		t.Fatalf("snapshot = (%q, %q, %q), want (text, ses_27, \"\")", shape, sessionID, probe)
+	}
+	ride := w.ride()
+	if ride.shape != "text" || ride.sessionID != "ses_27" || ride.probe != "" || ride.recovered {
+		t.Fatalf("ride = %+v, want the snapshot with no recovery", ride)
+	}
+}
+
+func TestStallWatcherProbeRecords(t *testing.T) {
+	dir := t.TempDir()
+
+	// The dial seam answers up: the probe rides the snapshot.
+	restoreDial := stallProbeDial
+	t.Cleanup(func() { stallProbeDial = restoreDial })
+	stallProbeDial = func(c *http.Client, u string) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("pong")), Header: make(http.Header)}, nil
+	}
+	upFile := filepath.Join(dir, "up.jsonl")
+	if err := os.WriteFile(upFile, []byte(`{"type":"mystery"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctxUp, cancelUp := context.WithCancel(context.Background())
+	defer cancelUp()
+	wUp := startStallWatcher(ctxUp, upFile, 100*time.Millisecond, "anthropic", nil)
+	waitForWatchExit(t, wUp, ctxUp)
+	if _, _, probe := wUp.snapshot(); probe != "up" {
+		t.Fatalf("dial seam answer: probe = %q, want up", probe)
+	}
+
+	// The real dial against a dead host lands down — the seam goes
+	// back to production first.
+	stallProbeDial = restoreDial
+	orig := providerEgressHosts["anthropic"]
+	providerEgressHosts["anthropic"] = "127.0.0.1:1"
+	t.Cleanup(func() { providerEgressHosts["anthropic"] = orig })
+	downFile := filepath.Join(dir, "down.jsonl")
+	if err := os.WriteFile(downFile, []byte(`{"type":"mystery"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctxDown, cancelDown := context.WithCancel(context.Background())
+	defer cancelDown()
+	wDown := startStallWatcher(ctxDown, downFile, 100*time.Millisecond, "anthropic", nil)
+	waitForWatchExit(t, wDown, ctxDown)
+	if shape, _, probe := wDown.snapshot(); probe != "down" {
+		t.Fatalf("refused dial: snapshot = (%q, %q), want probe down", shape, probe)
+	}
+}
+
+func TestStallWatcherWhenceSkipsBacklog(t *testing.T) {
+	dir := t.TempDir()
+	logFile := filepath.Join(dir, "transcript.jsonl")
+	// A stale pending tool and an older step sit behind the recovery
+	// turn's start offset: neither may pin in flight nor vote a shape.
+	if err := os.WriteFile(logFile, []byte(`{"type":"tool_use","part":{"state":{"status":"pending"}}}`+"\n"+`{"type":"step_start"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(logFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w := startStallWatcherAt(ctx, logFile, 100*time.Millisecond, info.Size(), "", nil)
+	waitForWatchExit(t, w, ctx)
+	if !w.Fired() {
+		t.Fatal("silence after whence must fire — the backlog's pending tool cannot pin in flight")
+	}
+	if shape, sessionID, probe := w.snapshot(); shape != "" || sessionID != "" || probe != "" {
+		t.Fatalf("snapshot = (%q, %q, %q), want all empty — the backlog never votes", shape, sessionID, probe)
+	}
+}
+
+// --- #1120: the in-session recovery turn ---
+
+// recoveryStubBin is a fake opencode that records its argv and exits
+// as told, so the skip cases can prove nothing reached it.
+const recoveryStubBin = `echo "opencode $*" >> "$STUB_OPENCODE_LOG"
+exit ${STUB_OPENCODE_RC:-0}`
+
+func TestSessionStallRecoverySkips(t *testing.T) {
+	pathDir := stubPath(t)
+	stubBin(t, pathDir, "opencode", recoveryStubBin)
+	dir := t.TempDir()
+	stubLog := filepath.Join(dir, "stub.log")
+	t.Setenv("STUB_OPENCODE_LOG", stubLog)
+	logFile := filepath.Join(dir, "transcript.jsonl")
+	if err := os.WriteFile(logFile, []byte(`{"type":"step_start"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ride := stallRide{sessionID: "ses_9", probe: "up"}
+	on := &Env{StallSeconds: "1"}
+	healthy := sessionRecoveryTurn{
+		dir:        dir,
+		logFile:    logFile,
+		transcript: &bytes.Buffer{},
+		env:        os.Environ(),
+		deadline:   time.Now().Add(2 * time.Minute),
+	}
+	cases := []struct {
+		name string
+		e    *Env
+		ride stallRide
+		req  sessionRecoveryTurn
+	}{
+		{"switch off", &Env{StallSeconds: "1", StallRecover: "off"}, ride, healthy},
+		{"no session id", on, stallRide{probe: "up"}, healthy},
+		{"probe down", on, stallRide{sessionID: "ses_9", probe: "down"}, healthy},
+		{"no transcript", on, ride, sessionRecoveryTurn{dir: dir, logFile: logFile, deadline: healthy.deadline}},
+		{"no log file", on, ride, sessionRecoveryTurn{dir: dir, transcript: healthy.transcript, deadline: healthy.deadline}},
+		{"thin budget", on, ride, sessionRecoveryTurn{dir: dir, logFile: logFile, transcript: healthy.transcript, deadline: time.Now().Add(30 * time.Second)}},
+	}
+	for _, tc := range cases {
+		got, attempted := sessionStallRecovery(tc.e, tc.req, tc.ride)
+		if got != 0 || attempted {
+			t.Errorf("%s: sessionStallRecovery = (%d, %v), want (0, false)", tc.name, got, attempted)
+		}
+	}
+	if raw, err := os.ReadFile(stubLog); err == nil {
+		t.Fatalf("a skipped recovery must not launch opencode, stub log:\n%s", raw)
+	}
+}
+
+func TestSessionStallRecoveryRunsNudge(t *testing.T) {
+	pathDir := stubPath(t)
+	stubBin(t, pathDir, "opencode", recoveryStubBin)
+	dir := t.TempDir()
+	t.Setenv("STUB_OPENCODE_LOG", filepath.Join(dir, "stub.log"))
+	logFile := filepath.Join(dir, "transcript.jsonl")
+	if err := os.WriteFile(logFile, []byte(`{"type":"step_start","sessionID":"ses_42"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	rc, attempted := sessionStallRecovery(&Env{StallSeconds: "1"}, sessionRecoveryTurn{
+		dir:        dir,
+		logFile:    logFile,
+		transcript: &buf,
+		env:        os.Environ(),
+		modelFlag:  []string{"-m", "some-model"},
+		deadline:   time.Now().Add(2 * time.Minute),
+	}, stallRide{sessionID: "ses_42", probe: "up"})
+	if !attempted || rc != 0 {
+		t.Fatalf("sessionStallRecovery = (%d, %v), want (0, true)", rc, attempted)
+	}
+	if want := "session-recovery: resuming session ses_42 after a stall (transport probed: true)\n"; buf.String() != want {
+		t.Fatalf("the marker rides the transcript first, got %q, want %q", buf.String(), want)
+	}
+	log, err := envLog(t, "STUB_OPENCODE_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "opencode run --format json --standalone --auto --archived --session ses_42 -m some-model -- queue: the session stopped producing output mid-run"
+	if !strings.Contains(log, want) {
+		t.Fatalf("want the resume argv at least once, stub log:\n%s", log)
+	}
+}
+
+func TestSessionStallRecoveryHung(t *testing.T) {
+	pathDir := stubPath(t)
+	stubBin(t, pathDir, "opencode", `echo "opencode $*" >> "$STUB_OPENCODE_LOG"
+sleep 30 >/dev/null 2>&1`)
+	dir := t.TempDir()
+	t.Setenv("STUB_OPENCODE_LOG", filepath.Join(dir, "stub.log"))
+	logFile := filepath.Join(dir, "transcript.jsonl")
+	if err := os.WriteFile(logFile, []byte(`{"type":"step_start","sessionID":"ses_42"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	rc, attempted := sessionStallRecovery(&Env{StallSeconds: "1"}, sessionRecoveryTurn{
+		dir:        dir,
+		logFile:    logFile,
+		transcript: &buf,
+		env:        os.Environ(),
+		deadline:   time.Now().Add(2 * time.Minute),
+	}, stallRide{sessionID: "ses_42", probe: "up"})
+	if !attempted || rc == 0 {
+		t.Fatalf("sessionStallRecovery = (%d, %v), want a nonzero code with attempted", rc, attempted)
+	}
+	if rc != 143 { // 128+SIGTERM: the recovery watcher's cancel killed the turn
+		t.Fatalf("a hung recovery dies by the watcher's signal, got %d", rc)
+	}
+	if want := "session-recovery: resuming session ses_42 after a stall (transport probed: true)\n"; !strings.Contains(buf.String(), want) {
+		t.Fatalf("the marker must precede the hang, got %q", buf.String())
+	}
+}
+
+func TestSessionStallRecoveryFails(t *testing.T) {
+	pathDir := stubPath(t)
+	stubBin(t, pathDir, "opencode", recoveryStubBin)
+	dir := t.TempDir()
+	t.Setenv("STUB_OPENCODE_LOG", filepath.Join(dir, "stub.log"))
+	t.Setenv("STUB_OPENCODE_RC", "3")
+	logFile := filepath.Join(dir, "transcript.jsonl")
+	if err := os.WriteFile(logFile, []byte(`{"type":"text"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	rc, attempted := sessionStallRecovery(&Env{StallSeconds: "1"}, sessionRecoveryTurn{
+		dir:        dir,
+		logFile:    logFile,
+		transcript: &buf,
+		env:        os.Environ(),
+		deadline:   time.Now().Add(2 * time.Minute),
+	}, stallRide{sessionID: "ses_42", probe: "up"})
+	if !attempted || rc != 3 {
+		t.Fatalf("sessionStallRecovery = (%d, %v), want (3, true) — the stub's code rides out", rc, attempted)
+	}
+}
+
+func TestStallRecoverySwitchesDefaultOn(t *testing.T) {
+	e := &Env{}
+	if !e.stallRecover() || !e.stallProbe() {
+		t.Fatal("both stall switches default on — an unset env never quiets the feature")
+	}
+	for _, raw := range []string{"0", "false", "off", "no", "disabled", " OFF ", "No"} {
+		if !envOff(raw) {
+			t.Errorf("envOff(%q) = false, want the off spelling honored", raw)
+		}
+	}
+	for _, raw := range []string{"", "1", "true", "on", "junk"} {
+		if envOff(raw) {
+			t.Errorf("envOff(%q) = true, want anything else left on", raw)
+		}
 	}
 }

@@ -1179,7 +1179,7 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 		reason = fmt.Sprintf("timed out after %ds — see %s", secs, t.logFile)
 	case rc == SessionStalledRC:
 		outcome = "stalled"
-		reason = StallVerdict(e) + " — see " + t.logFile
+		reason = StallReason(e, usage, t.logFile) + " — see " + t.logFile
 	case rc != 0:
 		outcome = "error"
 		reason = fmt.Sprintf("session exited %d — see %s", rc, t.logFile)
@@ -1325,12 +1325,12 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 			// salvage (the pushed WIP branch or the patch
 			// artifact, in `note`) rides along either way.
 			count, ok := stallAttemptsAdvance(e, t.n)
-			say(fmt.Sprintf("queue: issue #%s failed: %s — stall attempt %d\n", t.n, StallVerdict(e), count))
+			say(fmt.Sprintf("queue: issue #%s failed: %s — stall attempt %d\n", t.n, StallReason(e, usage, t.logFile), count))
 			if tail := query("tail", "-n", "20", t.logFile); tail != "" {
 				say(colorizeLogText(tail, e.HUD) + "\n")
 			}
 			if ok && count < e.stallMaxAttempts() {
-				stallReason := StallVerdict(e) + fmt.Sprintf(" (stall attempt %d of %d)", count, e.stallMaxAttempts()) + " — see " + t.logFile
+				stallReason := StallReason(e, usage, t.logFile) + fmt.Sprintf(" (stall attempt %d of %d)", count, e.stallMaxAttempts()) + " — see " + t.logFile
 				say(fmt.Sprintf("queue: issue #%s stalls under the cap — requeued for a fresh session\n", t.n))
 				freezeClaimProgress(e, repo, claimFile(t.logFile), "requeued — "+stallReason)
 				if err := requeueIssue(e, repo, t.n, stallReason, note); err != nil {
@@ -1341,7 +1341,7 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 			if !ok {
 				say(fmt.Sprintf("queue: issue #%s: WARNING could not record the stall attempt — fail-closed to needs-human\n", t.n))
 			}
-			stallReason := StallVerdict(e) + " — see " + t.logFile
+			stallReason := StallReason(e, usage, t.logFile) + " — see " + t.logFile
 			freezeClaimProgress(e, repo, claimFile(t.logFile), "blocked — "+stallReason)
 			if err := blockIssue(e, repo, t.n, stallReason, note); err != nil {
 				return false, err
@@ -1548,9 +1548,12 @@ func sessionTitle(e *Env, n, title string) string {
 
 // sessionUsage is a finished session's best-effort token accounting.
 // The zero value means the runner exposed no usable usage — extraction
-// must degrade to unknown, never fail a session.
+// must degrade to unknown, never fail a session. stall carries the
+// #1120 evidence a stall-killed run rode out (silence shape, session,
+// transport probe, recovery marker); nil for every other ending.
 type sessionUsage struct {
 	tokensIn, tokensOut *int64
+	stall               *stallRide
 }
 
 // ocStepUsage mirrors the token counts of an `opencode run --format
@@ -1948,8 +1951,11 @@ func sessionRunDocker(e *Env, dir, logFile, title, prompt string, secs int, stre
 	// background and cancels ctx when the log stops showing
 	// meaningful activity; cancel feeds the cmd.Cancel SIGTERM +
 	// WaitDelay kill, so a stalled session dies exactly like a
-	// timed-out one and Fired() distinguishes the two below.
-	stall := startStallWatcher(ctx, logFile, time.Duration(e.stallSeconds())*time.Second, cancel)
+	// timed-out one and Fired() distinguishes the two below. The
+	// #1120 evidence (silence shape, session, transport probe) rides
+	// the same watcher; the docker session store dies with the
+	// container, so no recovery turn is attempted here.
+	stall := startStallWatcher(ctx, logFile, time.Duration(e.stallSeconds())*time.Second, stallProbeTarget(e, provider), cancel)
 	runErr := cmd.Run()
 	if runErr != nil {
 		var exitErr *exec.ExitError
@@ -1966,6 +1972,8 @@ func sessionRunDocker(e *Env, dir, logFile, title, prompt string, secs int, stre
 	}
 	usage := extractSessionUsage(logFile)
 	if stall.Fired() {
+		ride := stall.ride()
+		usage.stall = &ride
 		return SessionStalledRC, usage, nil
 	}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -2038,17 +2046,22 @@ func SessionRun(e *Env, dir, logFile, title, prompt string, secs int, stream io.
 	if err := ensureOpenCodeDirs(e); err != nil {
 		return 0, sessionUsage{}, DieError{msg: err.Error()}
 	}
-	args := []string{"run", "--format", "json", "--standalone", "--auto", "--archived"}
+	args := sessionRunBaseArgs()
 	if title != "" {
 		args = append(args, "--title", title)
 	}
 	var cmdEnv []string
+	// modelFlag is the -m the original turn launched with; the
+	// recovery turn re-uses it verbatim so both turns address the
+	// same model (issue #1120).
+	var modelFlag []string
 	if provider != "" {
 		// The key travels on the session environment under the
 		// provider's standard env var — never argv, prompt or
 		// transcript. A store-sourced key is an injection here; an
 		// env-sourced key is a same-value override.
-		args = append(args, "-m", launchModel)
+		modelFlag = []string{"-m", launchModel}
+		args = append(args, modelFlag...)
 		cmdEnv = overrideEnv(os.Environ(), keyRes.EnvVar, keyRes.Key)
 	} else if e.Model != "" {
 		if os.Getenv("OLLAMA_API_KEY") != "" && strings.HasPrefix(e.Model, "ollama/") {
@@ -2057,13 +2070,16 @@ func SessionRun(e *Env, dir, logFile, title, prompt string, secs int, stream io.
 			if err != nil {
 				return 0, sessionUsage{}, DieError{msg: err.Error()}
 			}
-			args = append(args, "-m", model)
+			modelFlag = []string{"-m", model}
+			args = append(args, modelFlag...)
 			cmdEnv = cloudSubprocessEnv(string(content))
 		} else {
-			args = append(args, "-m", e.Model)
+			modelFlag = []string{"-m", e.Model}
+			args = append(args, modelFlag...)
 		}
 	}
 	args = append(args, "--", prompt)
+	launchDeadline := time.Now().Add(time.Duration(secs) * time.Second)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(secs)*time.Second)
 	defer cancel()
 	logf, err := os.Create(logFile)
@@ -2090,8 +2106,12 @@ func SessionRun(e *Env, dir, logFile, title, prompt string, secs int, stream io.
 	// background and cancels ctx when the log stops showing
 	// meaningful activity; cancel feeds the cmd.Cancel SIGTERM +
 	// WaitDelay kill, so a stalled session dies exactly like a
-	// timed-out one and Fired() distinguishes the two below.
-	stall := startStallWatcher(ctx, logFile, time.Duration(e.stallSeconds())*time.Second, cancel)
+	// timed-out one and Fired() distinguishes the two below. The
+	// #1120 evidence (silence shape, session, transport probe) rides
+	// the same watcher, and the native session store survives the
+	// kill — a recovery turn can try to save the pass before the
+	// requeue ladder starts.
+	stall := startStallWatcher(ctx, logFile, time.Duration(e.stallSeconds())*time.Second, stallProbeTarget(e, provider), cancel)
 	runErr := cmd.Run()
 	if runErr != nil {
 		var exitErr *exec.ExitError
@@ -2101,6 +2121,28 @@ func SessionRun(e *Env, dir, logFile, title, prompt string, secs int, stream io.
 	}
 	usage := extractSessionUsage(logFile)
 	if stall.Fired() {
+		ride := stall.ride()
+		// The recovery turn is the last word on this attempt's
+		// session: if it finishes, the pass is saved — the final
+		// transcript re-extracted and a plain 0, no stall attempt
+		// burned; if it fails, `recovered` marks the ride so the
+		// verdict and the claim comment say a rescue was tried.
+		usage.stall = &ride
+		rc, attempted := sessionStallRecovery(e, sessionRecoveryTurn{
+			dir:        dir,
+			logFile:    logFile,
+			transcript: transcript,
+			env:        cmdEnv,
+			modelFlag:  modelFlag,
+			deadline:   launchDeadline,
+		}, ride)
+		if attempted && rc == 0 {
+			return 0, extractSessionUsage(logFile), nil
+		}
+		if attempted {
+			ride.recovered = true
+			usage.stall = &ride
+		}
 		return SessionStalledRC, usage, nil
 	}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {

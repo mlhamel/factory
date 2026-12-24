@@ -1571,6 +1571,203 @@ func TestRunStallBlocksWhenOverCap(t *testing.T) {
 	}
 }
 
+// readDrainTranscript reads the run's session transcript for issue
+// #42 — the file the stall watcher tailed — so recovery tests assert
+// the marker and the turn output where they were written: in the
+// JSONL log, not wherever the drain's stream happens to land.
+func readDrainTranscript(t *testing.T, e *Env) string {
+	t.Helper()
+	logs, err := filepath.Glob(filepath.Join(e.LogDir, "issue-42-*.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(logs) != 1 {
+		t.Fatalf("want exactly one session transcript under %s, got %v", e.LogDir, logs)
+	}
+	raw, err := os.ReadFile(logs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+// A hung native generation gets one in-session recovery turn before
+// the requeue ladder starts (#1120): the watcher fires on silence, the
+// same session is resumed with the nudge on the argv, and a recovery
+// that lands returns a plain 0 — no stall attempt burned, no stall
+// line, the pass finishes like any other. The stub branches on
+// --session because the env-echo StubOpencode cannot behave
+// differently between the original turn and the resume.
+func TestRunStallRecoverySaves(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	stubBin(t, pathDir, "opencode", `echo "opencode $*" >> "$STUB_OPENCODE_LOG"
+case "$*" in
+*--session*)
+  echo '{"type":"step_finish"}'
+  ;;
+*)
+  echo '{"type":"step_start","sessionID":"ses_e2e"}'
+  sleep 3 >/dev/null 2>&1
+  ;;
+esac
+exit 0`)
+	e := stallE2EEnv(t, pathDir)
+	// The pinned E2E timeout (10s) would skip the recovery on
+	// budget: it must still fit one silent window plus a minute.
+	e.TimeoutSeconds = "90"
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !containsWholeLine(out, "queue: issue #42 done: "+drainPRURL) {
+		t.Fatalf("want the recovered pass finished like any other, got:\n%s", out)
+	}
+	if strings.Contains(out, "stalled: ") || strings.Contains(out, "stalls under the cap") {
+		t.Fatalf("a saved pass must not read as a stall, got:\n%s", out)
+	}
+	// A saved pass burns no stall attempt — and on this path the drain
+	// never touches the state file at all, so absence is that claim in
+	// its plainest form (readStallState Fatalfs on a missing file and
+	// serves the paths where a stall attempt must have been recorded).
+	raw, rerr := os.ReadFile(e.ConflictsStateFile)
+	switch {
+	case os.IsNotExist(rerr): // file never written: no attempt ever recorded
+	case rerr != nil:
+		t.Fatalf("stall state file: %v", rerr)
+	case strings.Contains(string(raw), `"stall:42"`):
+		t.Fatalf("a saved pass burns no stall attempt, state:\n%s", raw)
+	}
+	ocLog, err := envLog(t, "STUB_OPENCODE_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The stub echoes the whole argv, and the drain prompt carries
+	// embedded newlines — one invocation spans many physical lines,
+	// so invocations are counted by their logged `opencode run`
+	// prefix (the same shape the Fails and Disabled asserts use).
+	if strings.Count(ocLog, "opencode run") != 2 || !strings.Contains(ocLog, "--session ses_e2e") {
+		t.Fatalf("want exactly the original turn and one recovery resume, opencode log:\n%s", ocLog)
+	}
+	if !strings.Contains(ocLog, "queue: the session stopped producing output") {
+		t.Fatalf("want the nudge on the recovery argv, opencode log:\n%s", ocLog)
+	}
+	// The provenance marker rides the transcript — exactly where the
+	// watcher tailed and where any parser reads the turns.
+	log := readDrainTranscript(t, e)
+	if !strings.Contains(log, "session-recovery: resuming session ses_e2e after a stall (transport probed: false)") {
+		t.Fatalf("want the recovery marker in the transcript:\n%s", log)
+	}
+	if !strings.Contains(log, `{"type":"step_finish"}`) {
+		t.Fatalf("want the recovery turn's output in the transcript:\n%s", log)
+	}
+}
+
+// The recovery turn ran and the nudge did not take: the ride marks
+// recovered, the verdict carries the shape phrase and the recovery
+// clause, and the stall ladder proceeds as before — attempt burned,
+// requeue comment, worktree cleaned.
+func TestRunStallRecoveryFails(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	stubBin(t, pathDir, "opencode", `echo "opencode $*" >> "$STUB_OPENCODE_LOG"
+case "$*" in
+*--session*)
+  exit 3
+  ;;
+*)
+  echo '{"type":"step_start","sessionID":"ses_e2e"}'
+  sleep 3 >/dev/null 2>&1
+  ;;
+esac
+exit 0`)
+	e := stallE2EEnv(t, pathDir)
+	e.TimeoutSeconds = "90"
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !containsFragment(out, "queue: issue #42 failed: stalled: no session-log activity for 1s (provider transport suspected; generation hung after step-start; recovery turn attempted) — stall attempt 1") {
+		t.Fatalf("want the shape-aware verdict with the recovery clause, got:\n%s", out)
+	}
+	if !containsFragment(out, "queue: issue #42 stalls under the cap — requeued for a fresh session") {
+		t.Fatalf("want the under-cap requeue line, got:\n%s", out)
+	}
+	state := readStallState(t, e.ConflictsStateFile)
+	if !strings.Contains(state, `"stall:42": "1"`) {
+		t.Fatalf("want the failed recovery to burn the stall attempt, state:\n%s", state)
+	}
+	ocLog, err := envLog(t, "STUB_OPENCODE_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(ocLog, "opencode run") != 2 || !strings.Contains(ocLog, "--session ses_e2e") {
+		t.Fatalf("want exactly the original turn and one recovery resume, opencode log:\n%s", ocLog)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ghLog, "issue edit 42") || !strings.Contains(ghLog, "--add-label agent-ready") {
+		t.Fatalf("want issue #42 relabeled back to agent-ready, gh log:\n%s", ghLog)
+	}
+	if !strings.Contains(ghLog, "Queue drainer: requeued — ") || !strings.Contains(ghLog, "stalled: no session-log activity for 1s (provider transport suspected; generation hung after step-start; recovery turn attempted) (stall attempt 1 of 3) — see ") {
+		t.Fatalf("want the requeue comment to say the rescue was tried, gh log:\n%s", ghLog)
+	}
+	if !strings.Contains(ghLog, "--name session-log-") || !strings.Contains(ghLog, "-stalled") {
+		t.Fatalf("want the stalled transcript attached, gh log:\n%s", ghLog)
+	}
+	if strings.Contains(ghLog, "needs-human") {
+		t.Fatalf("an under-cap stall with a tried rescue must not need a human, gh log:\n%s", ghLog)
+	}
+	if log := readDrainTranscript(t, e); !strings.Contains(log, "session-recovery: resuming session ses_e2e after a stall (transport probed: false)") {
+		t.Fatalf("want the recovery marker in the stalled transcript:\n%s", log)
+	}
+	gitLog, err := envLog(t, "GIT_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(gitLog, "worktree remove"); n != 1 {
+		t.Fatalf("want the stalled slot's worktree removed, git log:\n%s", gitLog)
+	}
+}
+
+// The switch off leaves the ladder untouched: one invocation, the
+// ordinary 125 requeue, the shape evidence still on the ride — but no
+// recovery clause anywhere and no marker in the transcript.
+func TestRunStallRecoveryDisabled(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	drainQueue(t, data, drainPRURL)
+	t.Setenv("STUB_OPENCODE_ECHO", `{"type":"step_start","sessionID":"ses_e2e"}`)
+	t.Setenv("STUB_OPENCODE_SLEEP", "3")
+	e := stallE2EEnv(t, pathDir)
+	e.StallRecover = "off"
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	if !containsFragment(out, "queue: issue #42 failed: stalled: no session-log activity for 1s (provider transport suspected; generation hung after step-start) — stall attempt 1") {
+		t.Fatalf("want the shape-aware verdict without a recovery clause, got:\n%s", out)
+	}
+	if strings.Contains(out, "recovery turn attempted") {
+		t.Fatalf("a disabled recovery must not claim it was tried, got:\n%s", out)
+	}
+	ocLog, err := envLog(t, "STUB_OPENCODE_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(ocLog, "opencode run") != 1 || strings.Contains(ocLog, "--session") {
+		t.Fatalf("want exactly the original invocation, opencode log:\n%s", ocLog)
+	}
+	if log := readDrainTranscript(t, e); strings.Contains(log, "session-recovery:") {
+		t.Fatalf("a disabled recovery writes no marker:\n%s", log)
+	}
+	state := readStallState(t, e.ConflictsStateFile)
+	if !strings.Contains(state, `"stall:42": "1"`) {
+		t.Fatalf("want the stall attempt recorded, state:\n%s", state)
+	}
+}
+
 func TestRunStallUntrackableBlocks(t *testing.T) {
 	pathDir, data := drainSetup(t)
 	drainQueue(t, data, drainPRURL)

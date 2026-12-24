@@ -86,13 +86,13 @@ func pass(e *queue.Env, repo string, say func(string)) error {
 	prompt := buildTriagePrompt(e, repo, digest, pile, now, work)
 	say(theme.Dim(e.HUD, fmt.Sprintf("triage: digest over %d %s issues — session log: %s",
 		len(pile), e.Labels.Triage, logFile)) + "\n")
-	rc, _, err := queue.SessionRun(e, e.RepoDir, logFile, title, prompt, queue.EffectiveTimeout(e), e.Progress)
+	rc, usage, err := queue.SessionRun(e, e.RepoDir, logFile, title, prompt, queue.EffectiveTimeout(e), e.Progress)
 	if err != nil {
 		return err
 	}
 	if rc != 0 {
 		if rc == queue.SessionStalledRC {
-			return queue.Dief("digest session %s — see %s; re-run factory triage issues to retry", queue.StallVerdict(e), logFile)
+			return queue.Dief("digest session %s — see %s; re-run factory triage issues to retry", queue.StallReason(e, usage, logFile), logFile)
 		}
 		return queue.Dief("digest session exited %d — see %s; re-run factory triage issues to retry", rc, logFile)
 	}

@@ -71,6 +71,8 @@ type Env struct {
 	CIMaxAttempts         string
 	StallSeconds          string
 	StallMaxAttempts      string
+	StallRecover          string
+	StallProbe            string
 	CheckpointGrace       string
 	Sandbox               string
 	EgressAllowHosts      string
@@ -243,6 +245,33 @@ func (e *Env) stallMaxAttempts() int {
 		return 3
 	}
 	return n
+}
+
+// envOff reads a raw string field as a boolean switch: the explicit
+// off spellings turn a default-on feature off, everything else — a
+// typo included — leaves it on. The stall switches hold the same
+// fail-safe direction the numeric stall knobs do (#760): an operator
+// mistake quiets nothing.
+func envOff(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "0", "false", "off", "no", "disabled":
+		return true
+	}
+	return false
+}
+
+// stallRecover reports whether a stalled native session may attempt
+// one in-session recovery turn before the requeue ladder starts
+// burning stall attempts (the QUEUE_STALL_RECOVER switch, default on).
+func (e *Env) stallRecover() bool {
+	return !envOff(e.StallRecover)
+}
+
+// stallProbe reports whether a stalled session dials the provider's
+// public egress host to confirm the transport before naming the
+// silence (the QUEUE_STALL_PROBE switch, default on).
+func (e *Env) stallProbe() bool {
+	return !envOff(e.StallProbe)
 }
 
 // checkpointGrace is how old a missing checkpoint may get before a
@@ -538,6 +567,8 @@ func newEnv(repo, repoDir string) *Env {
 		CIMaxAttempts:       os.Getenv("QUEUE_CI_MAX_ATTEMPTS"),
 		StallSeconds:        os.Getenv("QUEUE_STALL_SECONDS"),
 		StallMaxAttempts:    os.Getenv("QUEUE_STALL_MAX_ATTEMPTS"),
+		StallRecover:        os.Getenv("QUEUE_STALL_RECOVER"),
+		StallProbe:          os.Getenv("QUEUE_STALL_PROBE"),
 		CheckpointGrace:     os.Getenv("QUEUE_CHECKPOINT_GRACE"),
 		Signals:             os.Getenv("QUEUE_SIGNALS"),
 		Sandbox:             strings.TrimSpace(os.Getenv("QUEUE_SANDBOX")),

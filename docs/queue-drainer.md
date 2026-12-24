@@ -720,6 +720,36 @@ an unwritable conflicts-state file hands the issue to `needs-human`
 instead of retrying forever), the issue flips to `needs-human` with
 the verdict and the session-log path in the comment.
 
+The verdict is shape-aware (#1120): the watcher folds the last
+reset-class event out of the transcript tail and a second clause
+names where the silence began — a generation hung on a step-start
+reads `(provider transport suspected; generation hung after
+step-start)`, mid-reply after text, silence after a step-finish,
+after a background-wait ack or after a named tool. No parseable
+evidence and the generic line stands unchanged. A transport probe (a
+five-second dial of the configured provider's public API host;
+hostless providers — the unset default and the local `ollama`
+gateway — are not probed) rides the same fire: when the dial is
+refused the first clause stops saying "suspected" and reads
+`provider unreachable at transport probe`.
+
+A stalled native session gets one rescue before the requeue ladder
+starts spending its budget (#1120): with the session id the
+transcript carried and a probe that did not come back down, the
+drainer resumes that session and feeds it a constant one-line nudge
+— read the transcript so far and continue from where it went quiet,
+redo the half-finished step; the argv carries the nudge and never
+any issue content. A recovery that lands is a plain success — the
+pass finishes, no stall attempt recorded; one that fails leaves a
+`recovery turn attempted` clause on the verdict and the requeue
+comment, and the budget spends as before. The transcript keeps the
+provenance marker (`session-recovery: resuming session …`), so a log
+reader sees the resume in place. Sandboxed sessions have no
+in-container session store to resume — no rescue there, only the
+shape-aware verdict. `QUEUE_STALL_RECOVER=off` restores the plain
+kill-and-requeue ladder and `QUEUE_STALL_PROBE=off` skips the dial
+(both default on; a misspelled value quietly leaves them on).
+
 Salvage rides every non-success ending, stalls first: the killed
 slot's uncommitted work is committed as `WIP snapshot <stamp>` on a
 `queue/wip/issue-<N>-<stamp>` branch and pushed to origin before the
@@ -1280,7 +1310,10 @@ session producer (pinned from real producer output 2026-12-08):
 ```
 
 `type` selects the event; `timestamp` is a millisecond epoch;
-`sessionID` and `part.id` are informational. `part` is
+`part.id` stays informational — `sessionID` is load-bearing for the
+stall watcher (#1120), which folds it out of the event stream and
+lets an in-session recovery resume exactly the session it names.
+`part` is
 `text`-shaped for text, `tool`-shaped for tool_use (its
 `state.input` carries the invocation, `state.output` the result,
 `state.status` `completed` or `error`), and totals-shaped for
@@ -1919,7 +1952,9 @@ follows the drain log that every pass writes instead.
   session went quiet on the wire, so the stall watchdog killed it and
   requeued; each issue gets `QUEUE_STALL_MAX_ATTEMPTS` (default 3)
   fresh sessions before it flips to `needs-human`. Every stall
-  comment ends with the exact session log to read.
+  comment ends with the exact session log to read, names where the
+  silence began, and says `recovery turn attempted` when the
+  in-session rescue (#1120) ran and did not take.
 - **Issue sits in `agent-done` with no open PR.** Its PR was closed
   without merging — review it and move the issue back to
   `agent-ready` if rework is needed (see `docs/agent-queue.md`).
@@ -2528,6 +2563,8 @@ wins. Machine paths, repo identity and tokens never move to the file.
 | `QUEUE_TIMEOUT_SECONDS`                                     | `3600`                                                                                  | cap on the agent session                                                                                                                                                                                                  |
 | `QUEUE_STALL_SECONDS`                                       | `900`                                                                                   | stall watchdog window (seconds of session-log silence; unset, invalid or under 1 = 900)                                                                                                                                   |
 | `QUEUE_STALL_MAX_ATTEMPTS`                                  | `3`                                                                                     | stall requeue budget per issue (unset, invalid or under 1 = 3); over the cap → `needs-human`; the next non-stall exit clears the count                                                                                    |
+| `QUEUE_STALL_RECOVER`                                       | `on`                                                                                    | in-session stall rescue for a stalled native session — one nudge resume of the same session before the requeue ladder spends an attempt (env-only; unset = on, `0`/`false`/`no`/`off`/`disabled` = off, otherwise = on)   |
+| `QUEUE_STALL_PROBE`                                         | `on`                                                                                    | transport probe at stall fire — a 5 s dial of the provider host; a refused dial reads `provider unreachable at transport probe` (env-only; off spellings as above; hostless providers skipped)                            |
 | `QUEUE_MODEL`                                               | `versions.env` `MODEL_DEFAULT` pin (`ollama/glm-5.3-flash:cloud`)                       | `-m` passed to `opencode run`; cloud pinning when `OLLAMA_API_KEY` is set and no `provider` stands (see below); under a configured provider a bare name composes as `provider/<model>` (see _Providers, models and keys_) |
 | `QUEUE_PROVIDER`                                            | (opencode default)                                                                      | provider backing the headless sessions — `anthropic`, `ollama` or `openai` (file key `provider`, alias `backend`); rides the sandboxed session env as the fence contract — see _Providers, models and keys_               |
 | `QUEUE_LABEL_READY/WORKING/DONE/BLOCKED/NEEDS_HUMAN/TRIAGE` | `agent-ready`/`agent-working`/`agent-done`/`agent-blocked`/`needs-human`/`needs-triage` | queue labels; the first five all-or-nothing (a partial set falls back to the defaults), TRIAGE optional and independent                                                                                                   |
