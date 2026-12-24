@@ -131,18 +131,30 @@ also completes, with a warning, when prettier is not on PATH locally.
   `master` before the change commit is created, then commit the change,
   then take the hash, then write the fragment — a short hash changes
   under a rebase, so a fragment minted earlier names a dead commit. If
-  `master` moved after the fragment commit, rebase and re-create the fragment
-  under the new hash (filename and the entry's ``"- `<hash>` — "`` lead),
-  amending the branch-tip fragment commit; the rebase's push is the
-  already-sanctioned `--force-with-lease`. Detect the move with the
-  merge-based predicate — `git merge-base HEAD origin/master` no longer
-  equals `origin/master` (or, once pushed, compare against
-  `origin/<branch>` instead of local `HEAD`); probing `HEAD~1`
+  `master` moved after the fragment commit, re-create the fragment
+  under the new hash (filename and the entry's ``"- `<hash>` — "`` lead).
+  Detect the move with the merge-based predicate — `git merge-base HEAD
+  origin/master` no longer equals `origin/master`; probing `HEAD~1`
   false-positives when the branch tip is the fragment commit, because
-  `HEAD~1` is then the change commit itself. The re-mint is `git mv` plus
-  a `sed` of the entry's lead — the sed edit is unstaged, so `git add` the
-  renamed fragment before `--amend` or the hash fix is lost. The fold
-  guards you here: a fragment whose hash is not reachable from
+  `HEAD~1` is then the change commit itself. Which fix is legal depends
+  on whether the fragment commit is already pushed —
+  `git merge-base --is-ancestor <fragment-sha> origin/<branch>` exits
+  zero when it is — because a pushed branch is frozen: every
+  force-push flavor is denied by `opencode/opencode.json`, leaving no
+  sanctioned force push at all, not even `--force-with-lease`. While
+  the fragment commit is unpushed, rewrite it locally: rebase onto the
+  moved `master`, amend the branch-tip fragment commit with the
+  re-mint, then push — an unpushed history makes that push a plain
+  fast-forward. Once the fragment commit is on `origin/<branch>`, fix
+  forward instead of amending: `git reset --soft origin/<branch>` (a
+  no-op when the pushed tip already is the fragment commit), then
+  `git mv` the fragment to the new hash name and `sed` the entry's
+  lead — the sed edit is unstaged, so `git add` the renamed fragment —
+  and commit + push the re-mint as plain commits, as the #1099 detour
+  did when its fragment commit was already pushed: a plain fixup
+  renamed the stale `2026-12-23-73db767.md` to
+  `2026-12-23-a0f7667.md`.
+  The fold guards you here: a fragment whose hash is not reachable from
   `origin/master` or `HEAD` still folds, but with one warning per stale
   fragment — a well-formed branch should fold with a silent log. The fold
   runs on master after the merge, done by the changelog GHA — no hand-run

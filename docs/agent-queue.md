@@ -316,12 +316,14 @@ restructure recorded in comments, labels untouched. See
    issue bodies an extra newline per edit cycle.
 
 4. The agent suggests shipping (see `opencode/AGENTS.md`) and, when
-   the human says yes, commits on a dated topic branch, rebases it
-   onto the latest `master` — fetch origin, rebase, re-run the tests;
-   resolve trivial conflicts yourself, hand non-trivial ones to
-   `needs-human` — and pushes with `--force-with-lease` (the only
-   sanctioned force push, and only after that rebase; never a plain
-   `--force`). It then opens the PR with `Closes #N` in the body (see
+   the human says yes, commits on a dated topic branch and, while
+   nothing has been pushed from it yet, rebases it onto the latest
+   `master` — fetch origin, rebase, re-run the tests; resolve trivial
+   conflicts yourself, hand non-trivial ones to `needs-human` — and
+   pushes with a plain `git push` (a pushed branch is frozen — no
+   amend, no force push of any kind is sanctioned, and any master-side
+   sync after that belongs to the drainer's PR rebase sweep). It then
+   opens the PR with `Closes #N` in the body (see
    `opencode/skills/packaging/SKILL.md`). When the implementation is
    finished, it posts ONE comment on the issue carrying the PR URL
    and a short summary of the work: what changed per acceptance
@@ -421,9 +423,11 @@ review pass on one PR by hand. Details: `docs/queue-drainer.md`
 When the agent cannot finish — missing information, a failing test it
 cannot fix within the task's scope, a decision only the human can
 make — it stops and reports in the session exactly what it tried and
-what is missing. It does not loop, does not merge, and its only
-sanctioned force push is the `--force-with-lease` rebase push before
-a PR opens — never a plain `--force`. It labels the issue
+what is missing. It does not loop, does not merge, and never
+force-pushes: no force push is sanctioned for agent sessions; a
+rebase is legal only while nothing has been pushed from the branch
+yet — the drainer's PR rebase sweep does any rebase after that. It
+labels the issue
 `needs-human` itself (or the drainer does
 it when the session fails outright); the human moves it back to
 `agent-ready` once the missing piece is supplied — with
