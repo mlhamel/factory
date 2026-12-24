@@ -725,7 +725,7 @@ func runReviewTask(e *Env, repo string, t *reviewTask, secs int, say func(string
 		reason = fmt.Sprintf("timed out after %ds — see %s", secs, t.logFile)
 	case rc == SessionStalledRC:
 		outcome = "stalled"
-		reason = StallVerdict(e) + " — see " + t.logFile
+		reason = StallReason(e, usage, t.logFile) + " — see " + t.logFile
 	case rc != 0:
 		outcome = "error"
 		reason = fmt.Sprintf("session exited %d — see %s", rc, t.logFile)
@@ -800,7 +800,7 @@ func runReviewTask(e *Env, repo string, t *reviewTask, secs int, say func(string
 			reason = fmt.Sprintf("the %s session timed out after %ds — see %s", label, secs, t.logFile)
 		}
 		if rc == SessionStalledRC {
-			reason = fmt.Sprintf("the %s session %s — see %s", label, StallVerdict(e), t.logFile)
+			reason = fmt.Sprintf("the %s session %s — see %s", label, StallReason(e, usage, t.logFile), t.logFile)
 		}
 		say(fmt.Sprintf("queue: PR #%s %s failed: %s\n", t.n, label, reason))
 		if tail := query("tail", "-n", "20", t.logFile); tail != "" {

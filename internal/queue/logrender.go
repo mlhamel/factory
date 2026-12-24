@@ -22,6 +22,11 @@ type logEvent struct {
 	Timestamp any           `json:"timestamp"`
 	Part      logEventPart  `json:"part"`
 	Jobs      []logEventJob `json:"jobs"`
+	// SessionID is the opencode session id stamped on every producer
+	// event; the stall watcher reads it to name the session a
+	// mid-run recovery turn would resume. Decode-only: never
+	// re-marshaled into rendered logs.
+	SessionID string `json:"sessionID"`
 }
 
 type logEventPart struct {

@@ -79,13 +79,13 @@ func One(e *queue.Env, n int, rest []string) (string, error) {
 		}
 	}
 	say(theme.Dim(e.HUD, fmt.Sprintf("triage: evaluating #%d — session log: %s", n, logFile)) + "\n")
-	rc, _, err := queue.SessionRun(e, e.RepoDir, logFile, title, prompt, queue.EffectiveTimeout(e), e.Progress)
+	rc, usage, err := queue.SessionRun(e, e.RepoDir, logFile, title, prompt, queue.EffectiveTimeout(e), e.Progress)
 	if err != nil {
 		return "", err
 	}
 	if rc != 0 {
 		if rc == queue.SessionStalledRC {
-			return "", queue.Dief("triage session %s — see %s; re-run factory triage %d to retry", queue.StallVerdict(e), logFile, n)
+			return "", queue.Dief("triage session %s — see %s; re-run factory triage %d to retry", queue.StallReason(e, usage, logFile), logFile, n)
 		}
 		return "", queue.Dief("triage session exited %d — see %s; re-run factory triage %d to retry", rc, logFile, n)
 	}
