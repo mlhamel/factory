@@ -64,6 +64,10 @@ USER root
 # baked image-side first. The probes are self-enforcing: a missing .pc
 # makes pkg-config exit nonzero and the SHELL's pipefail (set above)
 # propagates it through the tr pipeline mid-list.
+# #219 (second-velocity) extended the install + probe to the x11
+# stack bevy's default features link through — x11 xcursor xrandr
+# xinerama xi — mirrored here (#1118) so the image agrees with the
+# drain prompt's probe unit set.
 # DL3008: the layer FROMs the pinned base tag; exact .deb versions would
 # churn on every point release and buy nothing over that pin.
 # hadolint ignore=DL3008
@@ -71,11 +75,12 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         binutils gcc libc6-dev pkg-config \
         libasound2-dev libwayland-dev libxkbcommon-dev libudev-dev \
+        libx11-dev libxcursor-dev libxrandr-dev libxinerama-dev libxi-dev \
     && test -x "$(command -v cc)" \
     && test -x "$(command -v pkg-config)" \
     && alsa_version="$(pkg-config --modversion alsa)" \
     && windowing_version="$(pkg-config --modversion wayland-client \
-        xkbcommon libudev | tr '\n' ' ')" \
+        xkbcommon libudev x11 xcursor xrandr xinerama xi | tr '\n' ' ')" \
     && test -n "${alsa_version}" && test -n "${windowing_version}" \
     && echo "apt layer: $(cc --version | head -n 1); alsa ${alsa_version}" \
     && echo "windowing probe: ${windowing_version}" \

@@ -808,13 +808,27 @@ func TestBuildPromptToolchainProbe(t *testing.T) {
 		// the first cargo test. The probe runs up front — right after the
 		// split check verdict, before the branch, the plan, or any build —
 		// and a missing piece is a session-blocker stop, not a filing.
+		// #1118 widened the unit set from the single alsa precedent to the
+		// bevy C-dep units, derived per repo from the targeted subset's
+		// bevy features, and made a miss fail preflight with a repo-aware
+		// remediation hint at zero cost instead of a 214-crate death.
 		"Toolchain probe — verify the slot can build before planning a build.",
 		"Right after the split check verdict, before the dated branch, the plan, or any build attempt",
 		"Rust crates with C dependencies need a C compiler and linker, not only rustc and cargo",
 		"command -v cc gcc ld cargo go pkg-config",
-		"pkg-config --exists alsa libudev wayland-client xkbcommon",
+		"pkg-config --exists alsa wayland-client xkbcommon libudev x11 xcursor xrandr xinerama xi && echo pkg-ok",
+		"one zero-cost call over the units a bevy default-feature build links through its -sys crates",
+		"the list is derived per repo from the targeted subset's bevy features",
+		"the pkg-config units those features' -sys crates pass",
+		"Package 'wayland-client', required by 'virtual:world', not found",
+		"the exact missing binary, header, or unit",
+		"the comment's remediation hint is repo-aware (#1098)",
+		"wayland-client→libwayland-dev",
+		"x11→libx11-dev",
+		"xi→libxi-dev",
+		"that package joins the per-repo image bake's install list",
 		"A missing piece is a session blocker found in minutes instead of at the first link",
-		"post ONE comment on issue #7 with the exact probe, the exact missing binary or header, and the failure shape it predicts",
+		"post ONE comment on issue #7 with the exact probe, the exact missing binary, header, or unit, and the failure shape it predicts",
 		"the #1050 shape: `error: linker 'cc' not found`",
 		"libc6-dev absent",
 		"gh-app-token gh issue edit 7 --remove-label agent-working --add-label needs-human",
@@ -824,7 +838,7 @@ func TestBuildPromptToolchainProbe(t *testing.T) {
 		"never file a new one from this stop",
 		"docker/projects/<project>.Dockerfile",
 		"sync.sh converges their drift",
-		"a missing tool means a stale or never-built image on this slot",
+		"a missing piece means a stale or never-built image on this slot",
 		"Never spend the session on a build that cannot link.",
 	} {
 		if !strings.Contains(got, phrase) {
