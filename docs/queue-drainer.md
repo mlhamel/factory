@@ -546,9 +546,9 @@ configured nothing invents a cost figure.
     `pkg-config --exists …` call over the dev binaries and units
     the targeted subset's build links through its -sys crates —
     a bevy default-feature baseline of
-    `alsa wayland-client xkbcommon libudev x11 xcursor xrandr
-    xinerama xi`, extended per repo with whatever else the
-    subset's features add; a missing piece is a preflight blocker
+    `alsa wayland-client xkbcommon libudev x11 xcursor xrandr xinerama xi`,
+    extended per repo with whatever else the subset's features add;
+    a missing piece is a preflight blocker
     — ONE comment on the issue with the exact probe, the missing
     unit or binary, and the Debian -dev package that provides it,
     relabel to `needs-human`, then stop (builds cannot link;
