@@ -94,7 +94,7 @@ func TestChangelogPendingStaleWarnsButLists(t *testing.T) {
 	r.frag(t, "2026-12-15-0000001.md", "- `0000001` — reachable feature.")
 	r.frag(t, "2026-12-15-deadbee.md", "- `deadbee` — ghost entry.")
 
-	wantWarn := "warning: fragment 2026-12-15-deadbee.md references deadbee, which is not reachable from HEAD — a rebase or amend after the fragment was minted? re-mint the fragment (new filename and lead) and amend the branch tip"
+	wantWarn := "warning: fragment 2026-12-15-deadbee.md references deadbee, which is not reachable from HEAD — a rebase or amend after the fragment was minted? while the fragment commit is unpushed, re-mint the fragment (new filename and lead) and amend the branch tip — the push stays a plain fast-forward; once pushed, the branch is frozen (every force-push flavor is denied), so fix forward: git reset --soft origin/<branch>, git mv the fragment to the new name, sed the lead to the new hash, git add, then commit and push the re-mint as a plain commit"
 	res, err := Pending(r.git)
 	noErr(t, err)
 	if len(res.Warnings) != 1 || res.Warnings[0] != wantWarn {
