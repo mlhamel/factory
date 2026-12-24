@@ -541,6 +541,18 @@ configured nothing invents a cost figure.
     blocked by the work issue or its PR, with a short checklist and
     the evidence expected; the work issue keeps the agent-verifiable
     remainder), then
+    the toolchain probe (the drainer prompt, "Toolchain probe"):
+    before the branch, the plan, or any build, one
+    `pkg-config --exists …` call over the dev binaries and units
+    the targeted subset's build links through its -sys crates —
+    a bevy default-feature baseline of
+    `alsa wayland-client xkbcommon libudev x11 xcursor xrandr xinerama xi`,
+    extended per repo with whatever else the subset's features add;
+    a missing piece is a preflight blocker
+    — ONE comment on the issue with the exact probe, the missing
+    unit or binary, and the Debian -dev package that provides it,
+    relabel to `needs-human`, then stop (builds cannot link;
+    analysis-only work stays possible), then
     the dated topic branch, plan first,
     tests + linter, with the change review launched parallel to it and
     the first commit held for its verdict (the drainer prompt,
