@@ -672,6 +672,34 @@
 # example: factory rollup
 # @cmd:rollup-end
 
+# @cmd:gatecheck-begin
+# usage: factory gatecheck
+#
+# Read-only verification-gate census over the open issues (#1110).
+# It flags the two shapes the gate convention (the #1106 "human
+# verification" body marker) is there to catch: mixed issues — an
+# issue whose body carries agent work signals (acceptance checkboxes,
+# a state label, issue cross-references) AND the owner's verification
+# check (the marker or the soft listening / manual-check phrasings) —
+# and likely verification-gate children — open children of
+# tracker-labeled issues that talk verification without any work
+# signal. Each candidate names its evidence (quoted, three lines
+# max) and suggests the mapping: pull the check into its own
+# human-verification issue, or mark the child a gate of its tracker
+# so the tracker never drains it. Children of trackers already
+# carrying the marker are only counted; a sub-issue read that fails
+# degrades to a warning. The pass writes nothing — no relabel, no
+# edit, no comment, no auto-mapping — and prints a counts line so a
+# quiet run is still visible.
+# arguments: rejected — any argument is refused
+# flags: --repo owner/repo --dir path — point at another repo or
+#   checkout than the cwd (one-off QUEUE_REPO / QUEUE_REPO_DIR
+#   overrides)
+# env: QUEUE_REPO / QUEUE_REPO_DIR — the same overrides the flags
+#   shortcut
+# example: factory gatecheck
+# @cmd:gatecheck-end
+
 # @cmd:stats-begin
 # usage: factory stats [flags] [<job>]
 #
