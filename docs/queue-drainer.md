@@ -937,9 +937,13 @@ leaves that default in place) and carries exactly the fields the
 open side needs: `state`, `reason` (the tripping pass's evidence —
 the first tripping pass owns it; a second trip against an open
 record stands as-is) and `since` (the RFC3339 moment the breaker
-opened). `last_probe`/`next_probe` are reserved for the probe
-sibling that will one day close the breaker; this core never
-writes them. The read side is fail-open like every other state
+opened). `last_probe`/`next_probe` are the probe schedule the #1087
+sibling maintains while the record is open: `last_probe` is
+stamped each time a probe actually runs — every failed probe, and
+the close when the real substrate answers — while `next_probe` is
+the booked next window; a close with no substrate to probe stamps
+nothing, and the preflight and the open side proper never write
+either field. The read side is fail-open like every other state
 file — an absent, unreadable, unparseable or stateless record
 reads closed — so a broken disk can never wedge the queue shut;
 the write side is tmp+rename so a reader never sees a torn file.
@@ -962,15 +966,59 @@ the review side claims work that is already done. A held pass
 still drains the empty queue line (`queue empty — nothing to
 drain`) and exits clean.
 
-This core only ships the open side: there is no timer and no
-auto-close. The close belongs to the probe sibling — the
-preflight/half-open probe that reads the record, checks the infra
-and flips `state` back to `closed` is future work — and until that
-transition lands, a human closes the breaker by restoring the
-record (`state: closed`, or moving the file away) once the fault
-that tripped it is fixed. While closed — or off — the breaker does
-not exist: every existing verdict, requeue and park runs exactly
-as before it shipped.
+## Infra breaker: substrate preflight and probe (#1087)
+
+The breaker core (#1086) only opens — this sibling decides when the
+queue can move again, with zero manual relabeling. Both halves ask
+the substrate one question (`internal/queue/breaker.go`): can a
+fence network start right now? The probe is a lean canary — one
+`docker network create --internal factory-preflight-<ts>-<pid>`
+answered by `network rm`, on a 30-second budget — because capacity
+is spent and released dynamically: a census of today's fences
+cannot see the headroom the next fence needs, while a canary
+create both proves the daemon answers and draws from the same
+pool the fences do. The fault-injection seam is the package var
+`breakerSubstrateProbe`; the tests inject the #1067-style outage
+through it, never via a real docker outage.
+
+**Preflight at claim entry.** A sandbox-mode pass runs the canary
+after the #646 sandbox report and before any claim, so an outage
+holds the pass instead of claiming issues whose sessions would die
+seconds into docker setup. A refusal fails closed for the pass —
+nothing claimed, no label moved, no unproductive tally touched —
+and the breaker opens on the classified reason: `fence-network
+capacity exhausted` when docker names the address pools (the #1067
+shape, recorded verbatim), `substrate cannot be verified`
+otherwise. The pass prints `queue: substrate preflight failed —
+holding this pass, nothing claimed: <reason>` and dies; the die is
+the pass only, the open record is the durable memory, and the next
+pass re-preflights.
+
+**Half-open probe with backoff.** While the record reads open,
+every hold pass advances the schedule instead of just holding: the
+first probe is due 2m after the trip (the fresh trip with no
+booked window waits the base), each later probe due twice the
+previous gap — `next_probe` minus `last_probe` in the record —
+capped at 1h. The chain walks 4m → 8m → 16m → 32m → 1h and
+settles there; a corrupt or absent schedule falls back to the
+base. The probe claims nothing. On a refusal the record stays
+open, its probe fields are restamped, and the pass prints
+`queue: infra breaker probe: substrate still down — holding; next
+probe by <stamp>`. On the first healthy answer the record closes
+— `queue: infra breaker probe: substrate answered — breaker
+closed; the next pass drains (opened <since>)` — with the trip
+evidence kept in `reason`, and the next pass claims through with
+no human relabeling anything.
+
+Host mode has no substrate to verify — the preflight rows only
+run for sandbox values — and a probe in host mode closes the
+record without asking anybody: `queue: infra breaker probe: no
+sandbox substrate to probe — breaker closed; the next pass drains`
+(stamping no probe evidence, because no probe ran). The schedule
+lives in the record, not in env, so a restart mid-backoff keeps
+its place; there is no new knob, and a manual close — restoring
+`state: closed` or moving the file away — still works while the
+record is open.
 
 ## Parallel sessions and worktrees
 
