@@ -391,3 +391,255 @@ func TestAutopsyGatherReadsSlot(t *testing.T) {
 		t.Fatalf("salvage fold = %+v", salvaged)
 	}
 }
+
+// ---- #1089: infra-death wording ----
+
+// AC1 (#1089): for a pre-container death with breaker state present,
+// the {{AUTOPSY}} bullet names the substrate failure and the launcher
+// evidence, and the strategy ladder stays out entirely. The exact
+// block is pinned — including the worst case where the rung walk had
+// already pinned the human override before the substrate died.
+func TestAutopsyRenderPromptInfraDeath(t *testing.T) {
+	dir := t.TempDir()
+	e := &Env{
+		UnproductiveStateFile: filepath.Join(dir, "unproductive-state.json"),
+		// The AC's "breaker state present": the fixture carries a
+		// live breaker state file, closed — the trip resolved
+		// before this prompt build.
+		BreakerStateFile: filepath.Join(dir, "breaker.json"),
+	}
+	if err := os.WriteFile(e.BreakerStateFile, []byte(`{"state":"closed"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st := unproductiveState{
+		"42": {Count: 2, Passes: []unproductivePass{
+			{Stamp: "s1", Verdict: "session error", Class: autopsyClassInfrastructure,
+				Evidence: "session error: context deadline exceeded"},
+			{Stamp: "s2", Verdict: "exit 3", Class: autopsyClassInfrastructure,
+				Evidence: "exit 3 with an empty pass log — the launcher died before docker run wrote a transcript"},
+		}, NextMaterial: unproductiveMaterialHuman},
+	}
+	if err := writeUnproductive(e, st); err != nil {
+		t.Fatal(err)
+	}
+	got := autopsyRenderPrompt(e, "42")
+	want := "- **Autopsy of your previous passes on this issue** — the drain classified them from recorded evidence alone; the last pass died on the substrate before a session could run, so no strategy was tried and none is pinned; fix the substrate failure first:\n" +
+		"  - pass s1: session error — a substrate failure as `infrastructure`: session error: context deadline exceeded\n" +
+		"  - pass s2: exit 3 — a substrate failure as `infrastructure`: exit 3 with an empty pass log — the launcher died before docker run wrote a transcript\n" +
+		"  The last pass was killed by the substrate, not by the work: restore the substrate first, and treat none of the history above as implementation guidance or as a strategy that was tried.\n" +
+		"  This is the final automated pass: a finish without an open PR parks the issue for a human."
+	if got != want {
+		t.Fatalf("infra prompt block diverged from the golden:\ngot:  %s\nwant: %s", got, want)
+	}
+	// A mixed record keeps the ordinary rendering for the real pass's
+	// line and still pins nothing: the record's last pass decides.
+	st["43"] = &unproductiveRecord{Count: 2, Passes: []unproductivePass{
+		{Stamp: "s1", Verdict: "timeout", Class: autopsyClassSlowVerification,
+			Evidence: "timed out in the `verify` phase", Material: "different verification plan"},
+		{Stamp: "s2", Verdict: "exit 3", Class: autopsyClassInfrastructure,
+			Evidence: "exit 3 with an empty pass log — the launcher died before docker run wrote a transcript"},
+	}, NextMaterial: "infra fix"}
+	if err := writeUnproductive(e, st); err != nil {
+		t.Fatal(err)
+	}
+	got = autopsyRenderPrompt(e, "43")
+	if !strings.Contains(got, "pass s1: timeout — failed as `slow-verification`: timed out in the `verify` phase — tried `different verification plan`") {
+		t.Errorf("mixed record must keep the real pass's ordinary line, got:\n%s", got)
+	}
+	if !strings.Contains(got, "pass s2: exit 3 — a substrate failure as `infrastructure`") {
+		t.Errorf("mixed record must render the infra pass in the substrate shape, got:\n%s", got)
+	}
+	if strings.Contains(got, "try the ONE material change") || strings.Contains(got, "fix ladder") {
+		t.Errorf("mixed record with a final infra pass must pin no rung, got:\n%s", got)
+	}
+}
+
+// The park comment for an infra-death record: the per-pass sublines
+// claim no strategy, and the whole tail — declared-try line, pinned
+// next-line, split proposal, legacy `--issue` re-arm — is replaced by
+// the infra tail with the positional re-arm.
+func TestAutopsyInfraParkComment(t *testing.T) {
+	e := unprodEnv(t)
+	rec := &unproductiveRecord{Count: 2, Passes: []unproductivePass{
+		{Stamp: "s1", Verdict: "exit 1", LogFile: "log1", Worktree: "wt1",
+			Class: autopsyClassImplementation, Evidence: "2 salvaged dirty file(s)", Material: "narrower scope/split"},
+		{Stamp: "s2", Verdict: "exit 3", LogFile: "log2", Worktree: "wt2",
+			Class:    autopsyClassInfrastructure,
+			Evidence: "exit 3 with an empty pass log — the launcher died before docker run wrote a transcript; the launcher's own output is in the log's .diag.sh sidecar"},
+	}, NextMaterial: unproductiveMaterialHuman}
+	_, text := unproductiveDiagnosis(e, "42", rec, "- [ ] split A\n- [ ] split B")
+	wantTail := "\nThe last pass died on the substrate before a session could run — launcher evidence: exit 3 with an empty pass log — the launcher died before docker run wrote a transcript; the launcher's own output is in the log's .diag.sh sidecar. No strategy was tried, and none is pinned — restore the substrate, then re-arm with `factory resume 42`, which drops the tally and the next pass claims fresh."
+	if !strings.HasSuffix(text, wantTail) {
+		t.Fatalf("infra park tail diverged from the golden:\n%s", text)
+	}
+	for _, want := range []string{
+		"a substrate failure as `infrastructure` — exit 3 with an empty pass log — the launcher died before docker run wrote a transcript; the launcher's own output is in the log's .diag.sh sidecar — no strategy was tried",
+		"failed as `implementation` — 2 salvaged dirty file(s) — tried `narrower scope/split`",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("park comment lacks %q, got:\n%s", want, text)
+		}
+	}
+	for _, banned := range []string{
+		"If this looks oversized", "scope-split it manually", "Re-arm with", "--issue",
+		"The last pass declared", "The next attempt is pinned",
+	} {
+		if strings.Contains(text, banned) {
+			t.Errorf("infra park comment carries %q — the tail must be the infra shape, got:\n%s", banned, text)
+		}
+	}
+}
+
+// AC2: the rendered infra-death blocks carry no invented strategy and
+// no strategy-ladder advice — the audit greps the infra wordings, not
+// the legacy non-infra block.
+func TestAutopsyInfraDeathNoLadderAdvice(t *testing.T) {
+	dir := t.TempDir()
+	e := &Env{
+		UnproductiveStateFile: filepath.Join(dir, "unproductive-state.json"),
+		BreakerStateFile:      filepath.Join(dir, "breaker.json"),
+	}
+	rec := &unproductiveRecord{Count: 2, Passes: []unproductivePass{
+		{Stamp: "s1", Verdict: "session error", Class: autopsyClassInfrastructure,
+			Evidence: "session error: context deadline exceeded", Material: "infra fix"},
+		{Stamp: "s2", Verdict: "exit 3", Class: autopsyClassInfrastructure,
+			Evidence: "exit 3 with an empty pass log — the launcher died before docker run wrote a transcript",
+			Material: unproductiveMaterialHuman},
+	}, NextMaterial: unproductiveMaterialHuman}
+	if err := writeUnproductive(e, unproductiveState{"42": {Count: 2, Passes: rec.Passes, NextMaterial: rec.NextMaterial}}); err != nil {
+		t.Fatal(err)
+	}
+	blocks := map[string]string{
+		"prompt bullet": autopsyRenderPrompt(e, "42"),
+		"park comment":  unproductiveAutopsyInfraSubline(rec.Passes[1]) + "\n" + unproductiveAutopsyInfraNextLine("42", rec),
+	}
+	for name, block := range blocks {
+		for _, banned := range []string{
+			"— tried `",
+			"try the ONE material change",
+			"human override is yours to make",
+			"fix ladder",
+			"split smaller",
+			"different verification plan",
+			"If this looks oversized",
+			"Re-arm with",
+			"--issue",
+		} {
+			if strings.Contains(block, banned) {
+				t.Errorf("%s carries the banned phrase %q:\n%s", name, banned, block)
+			}
+		}
+	}
+	// The audit is keyed to the infra wording, not vacuous: the same
+	// list hits on a rendered legacy (non-infra) block, whose wording
+	// legitimately carries the ladder phrases for real unproductive
+	// passes.
+	legacy := unproductiveAutopsySubline(unproductivePass{
+		Stamp: "s1", Verdict: "timeout", Class: autopsyClassSlowVerification,
+		Evidence: "timed out in the `verify golden` phase", Material: "different verification plan",
+	}) + "\n" + unproductiveAutopsyNextLine(&unproductiveRecord{NextMaterial: unproductiveMaterialHuman})
+	for _, hit := range []string{
+		"— tried `", "human override is yours to make", "different verification plan",
+	} {
+		if !strings.Contains(legacy, hit) {
+			t.Errorf("audit sanity: the legacy block was expected to carry %q, got:\n%s", hit, legacy)
+		}
+	}
+}
+
+// AC3: when the infra-death wording mentions resume, the mention is
+// positional `factory resume <n>`, and the legacy non-positional
+// re-arm outside the infra-death wording stays exactly as it was.
+func TestAutopsyInfraResumePositional(t *testing.T) {
+	dir := t.TempDir()
+	e := &Env{UnproductiveStateFile: filepath.Join(dir, "unproductive-state.json")}
+	rec := &unproductiveRecord{Count: 1, Passes: []unproductivePass{
+		{Stamp: "s1", Verdict: "exit 3", Class: autopsyClassInfrastructure,
+			Evidence: "exit 3 with an empty pass log — the launcher died before docker run wrote a transcript"},
+	}}
+	_, infra := unproductiveDiagnosis(e, "42", rec, "- [ ] split A")
+	if !strings.Contains(infra, "`factory resume 42`") {
+		t.Fatalf("infra park comment lacks the positional re-arm:\n%s", infra)
+	}
+	if strings.Contains(infra, "factory resume --issue") {
+		t.Errorf("infra park comment must not carry the legacy non-positional re-arm:\n%s", infra)
+	}
+	// Negative control: a real unproductive death keeps the legacy
+	// re-arm wording untouched (byte-for-byte the pre-existing line).
+	noreal := &unproductiveRecord{Count: 1, Passes: []unproductivePass{
+		{Stamp: "s1", Verdict: "exit 1", Class: autopsyClassImplementation, Evidence: "boom"},
+	}}
+	_, legacy := unproductiveDiagnosis(e, "42", noreal, "")
+	if !strings.Contains(legacy, "Re-arm with `factory resume --issue 42` or by relabeling") {
+		t.Errorf("legacy park comment lost the untouched re-arm line:\n%s", legacy)
+	}
+}
+
+// AC4: the pass-summary rendering (the diagnostic bundle a session log
+// missing or empty leaves behind) is pinned for an infra pass — the
+// classification line names the substrate class and the launcher
+// evidence, and the launcher sidecar rides along.
+func TestAutopsyInfraDiagBundle(t *testing.T) {
+	dir := t.TempDir()
+	e := &Env{Provider: "ollama", Model: "glm-5.3-flash", Sandbox: "docker"}
+	logFile := filepath.Join(dir, "issue-42-20261224-090000.log")
+	sidecar := "docker: Cannot connect to the Docker daemon"
+	if err := os.WriteFile(logFile+".diag.sh", []byte(sidecar+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "bundle.md")
+	diag := passDiag{Exit: "exit 3", Class: autopsyClassInfrastructure,
+		Evidence: "exit 3 with an empty pass log — the launcher died before docker run wrote a transcript"}
+	if err := writeSessionDiag(path, "42", "session error", "20261224-090000", logFile, e, diag); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "# Agent session diagnostic 20261224-090000 (session error)\n\n" +
+		"- issue: #42\n- outcome: session error — this attachment holds the pass diagnostics because the session log carried no output\n" +
+		"- stamp: 20261224-090000\n- runner: provider ollama, model glm-5.3-flash, sandbox docker\n" +
+		"- session log: " + logFile + " — missing (the runner never created it)\n" +
+		"- launcher outcome: exit 3\n" +
+		"- classification: infrastructure — exit 3 with an empty pass log — the launcher died before docker run wrote a transcript\n" +
+		"\n## launcher output (session-run.sh stdout/stderr)\n\n```\n" + sidecar + "\n```\n"
+	if string(data) != want {
+		t.Fatalf("session diag bundle diverged from the golden:\ngot:  %s\nwant: %s", data, want)
+	}
+}
+
+// #1089 (review finding #8): a mixed record whose LAST pass is a real
+// unproductive pass routes to the ordinary bullet — and the ordinary
+// loop must still shield an OLDER infrastructure pass: it never ran,
+// so its pinned rung may not render as "— tried", and the pass renders
+// the substrate shape instead. The record's routing (last pass decides)
+// is unchanged: the real last pass keeps the ordinary ladder.
+func TestAutopsyPromptOlderInfraPassSubstrateShape(t *testing.T) {
+	dir := t.TempDir()
+	e := &Env{UnproductiveStateFile: filepath.Join(dir, "unproductive-state.json")}
+	if err := writeUnproductive(e, unproductiveState{
+		"42": {Count: 1, Passes: []unproductivePass{
+			{Stamp: "s1", Verdict: "exit 3", Class: autopsyClassInfrastructure,
+				Evidence: "exit 3 with an empty pass log — the launcher died before docker run wrote a transcript",
+				Material: "infra fix"},
+			{Stamp: "s2", Verdict: "exit 1", Class: autopsyClassImplementation,
+				Evidence: "2 salvaged dirty file(s)", Material: "narrower scope/split"},
+		}, NextMaterial: "smaller blast radius"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got := autopsyRenderPrompt(e, "42")
+	if !strings.Contains(got, "pass s1: exit 3 — a substrate failure as `infrastructure`: exit 3 with an empty pass log") {
+		t.Errorf("older infra pass must render the substrate shape, got:\n%s", got)
+	}
+	if strings.Contains(got, "— tried `infra fix`") {
+		t.Errorf("older infra pass's pinned rung must never render as tried, got:\n%s", got)
+	}
+	if !strings.Contains(got, "pass s2: exit 1 — failed as `implementation`: 2 salvaged dirty file(s) — tried `narrower scope/split`") {
+		t.Errorf("the real last pass keeps its ordinary line, got:\n%s", got)
+	}
+	if !strings.Contains(got, "This pass, try the ONE material change no previous pass tried: `smaller blast radius`") {
+		t.Errorf("last pass non-infra: the ordinary routing still applies, got:\n%s", got)
+	}
+}
