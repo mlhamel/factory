@@ -12,16 +12,16 @@ tasks up on its own — is built (the `factory` binary, see
 
 ## Labels
 
-| Label           | Meaning                                                                                         | Moved by                 |
-| --------------- | ----------------------------------------------------------------------------------------------- | ------------------------ |
-| `needs-triage`  | Filed, not yet triaged — the drainer never picks it up                                          | human (triage)           |
-| `agent-ready`   | Triaged, in the queue, ready to be picked up                                                    | human (triage)           |
-| `agent-working` | A session has claimed it (prevents double pickup)                                               | drainer or human         |
-| `agent-blocked` | A cited `Blocked by #N` blocker is still open — the drainer parks the issue here until it lands | drainer                  |
-| `agent-done`    | Agent finished — PR open, awaiting review/merge                                                 | agent (at PR open)       |
-| `needs-human`   | The agent is blocked — see its report                                                           | drainer, agent, or human |
-| `tracker`       | Parent/tracker with open sub-issues — not a queue state                                         | drainer                  |
-| `human-verification` | A verification gate — hand-verified work the drainer never picks up and never relabels     | human (triage)           |
+| Label                | Meaning                                                                                         | Moved by                 |
+| -------------------- | ----------------------------------------------------------------------------------------------- | ------------------------ |
+| `needs-triage`       | Filed, not yet triaged — the drainer never picks it up                                          | human (triage)           |
+| `agent-ready`        | Triaged, in the queue, ready to be picked up                                                    | human (triage)           |
+| `agent-working`      | A session has claimed it (prevents double pickup)                                               | drainer or human         |
+| `agent-blocked`      | A cited `Blocked by #N` blocker is still open — the drainer parks the issue here until it lands | drainer                  |
+| `agent-done`         | Agent finished — PR open, awaiting review/merge                                                 | agent (at PR open)       |
+| `needs-human`        | The agent is blocked — see its report                                                           | drainer, agent, or human |
+| `tracker`            | Parent/tracker with open sub-issues — not a queue state                                         | drainer                  |
+| `human-verification` | A verification gate — hand-verified work the drainer never picks up and never relabels          | human (triage)           |
 
 Labels are the queue's state. No other task ledger: no TODOs.md entry
 per task, no side list. The six queue-state labels are mutually
