@@ -840,3 +840,166 @@ func TestApplyDoesNotMutateInput(t *testing.T) {
 		t.Errorf("Apply returned an aliased set: result mutation changed %v -> %v", allBefore, after)
 	}
 }
+
+// #1107: the gate lifecycle machine is its own arbiter — ResolveGate
+// turns the harvested facts (cited blocker states, needs-human, the
+// checklist section, a recorded failed verdict) into the phase the
+// gate must sit in, never consulting and never minting the gate
+// marker itself. The table walks the lifecycle's branch order: an
+// open blocker outranks a recorded failure, the failure outranks the
+// needs-human phase, and an unwired fresh gate stays blocked because
+// the verdict never runs ahead of the body it follows.
+func TestResolveGateLifecycle(t *testing.T) {
+	landed := GateBlocker{Number: 44, Landed: true, Reopenable: true}
+	merged := GateBlocker{Number: 45, Landed: true}
+	open := GateBlocker{Number: 46, Open: true}
+	cases := []struct {
+		name string
+		ev   GateEvidence
+		want GateTarget
+	}{
+		{
+			name: "fresh unwired gate stays blocked",
+			ev:   GateEvidence{},
+			want: GateTarget{Phase: GateBlocked},
+		},
+		{
+			name: "open cited blocker blocks",
+			ev:   GateEvidence{Blockers: []GateBlocker{landed, open}},
+			want: GateTarget{Phase: GateBlocked},
+		},
+		{
+			name: "open blocker outranks a recorded failure",
+			ev:   GateEvidence{Blockers: []GateBlocker{landed, open}, Failed: true, NeedsHuman: true, Checklist: true},
+			want: GateTarget{Phase: GateBlocked},
+		},
+		{
+			name: "failed verification reopens cited closed work",
+			ev:   GateEvidence{Blockers: []GateBlocker{landed, merged}, Failed: true},
+			want: GateTarget{Phase: GateBlocked, ReopenWork: []int{44}},
+		},
+		{
+			name: "failed with only merged citations reopens nothing",
+			ev:   GateEvidence{Blockers: []GateBlocker{merged}, Failed: true},
+			want: GateTarget{Phase: GateBlocked},
+		},
+		{
+			name: "failed on an unwired gate reopens nothing",
+			ev:   GateEvidence{Failed: true},
+			want: GateTarget{Phase: GateBlocked},
+		},
+		{
+			name: "landed citations move the gate to needs-human",
+			ev:   GateEvidence{Blockers: []GateBlocker{landed}},
+			want: GateTarget{Phase: GateNeedsHuman, WantNeedsHuman: true, WantChecklist: true},
+		},
+		{
+			name: "merged alone also reads landed",
+			ev:   GateEvidence{Blockers: []GateBlocker{merged}},
+			want: GateTarget{Phase: GateNeedsHuman, WantNeedsHuman: true, WantChecklist: true},
+		},
+		{
+			name: "needs-human already wired without citations",
+			ev:   GateEvidence{NeedsHuman: true},
+			want: GateTarget{Phase: GateNeedsHuman, WantNeedsHuman: true, WantChecklist: true},
+		},
+		{
+			name: "checklist already rendered without citations",
+			ev:   GateEvidence{Checklist: true},
+			want: GateTarget{Phase: GateNeedsHuman, WantNeedsHuman: true, WantChecklist: true},
+		},
+		{
+			name: "failed verdict never lands in needs-human",
+			ev:   GateEvidence{Blockers: []GateBlocker{landed}, Failed: true, NeedsHuman: true},
+			want: GateTarget{Phase: GateBlocked, ReopenWork: []int{44}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ResolveGate(tc.ev)
+			if got.Phase != tc.want.Phase {
+				t.Errorf("ResolveGate(%+v).Phase = %q, want %q", tc.ev, got.Phase, tc.want.Phase)
+			}
+			if got.WantNeedsHuman != tc.want.WantNeedsHuman || got.WantChecklist != tc.want.WantChecklist {
+				t.Errorf("ResolveGate(%+v) flags = (needs-human %v, checklist %v), want (%v, %v)",
+					tc.ev, got.WantNeedsHuman, got.WantChecklist, tc.want.WantNeedsHuman, tc.want.WantChecklist)
+			}
+			if !reflect.DeepEqual(got.ReopenWork, tc.want.ReopenWork) {
+				t.Errorf("ResolveGate(%+v).ReopenWork = %v, want %v", tc.ev, got.ReopenWork, tc.want.ReopenWork)
+			}
+			if len(tc.ev.Blockers) > 0 && tc.ev.Failed {
+				for _, bl := range tc.ev.Blockers {
+					if bl.Landed && !bl.Reopenable {
+						for _, n := range got.ReopenWork {
+							if n == bl.Number {
+								t.Errorf("ResolveGate(%+v) reopens merged #%d — merged code is not a reopen target", tc.ev, n)
+							}
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
+// #1107, drainable-by-construction: the gate machine's vocabulary has
+// no agent-ready in it at all — no verdict may mint, keep or demand a
+// drainable state label, and the phases it can name are only the two
+// the lifecycle owns. The queue-side claim gate is what refuses to
+// drain a gate-marked issue; this pin makes sure the machine itself
+// never even suggests the label.
+func TestResolveGateNeverDrains(t *testing.T) {
+	for _, ev := range []GateEvidence{
+		{},
+		{Blockers: []GateBlocker{{Number: 46, Open: true}}},
+		{Blockers: []GateBlocker{{Number: 44, Landed: true, Reopenable: true}}},
+		{Blockers: []GateBlocker{{Number: 45, Landed: true}}, Failed: true},
+		{NeedsHuman: true, Checklist: true},
+	} {
+		got := ResolveGate(ev)
+		if got.Phase != GateBlocked && got.Phase != GateNeedsHuman {
+			t.Errorf("ResolveGate(%+v) left the lifecycle vocabulary: phase %q", ev, got.Phase)
+		}
+		// The drainable state and the gate marker are never a phase;
+		// the needs-human phase legitimately shares the label's name
+		// because its verdict wants exactly that label.
+		for _, forbidden := range []string{string(LabelAgentReady), string(LabelHumanVerification)} {
+			if string(got.Phase) == forbidden {
+				t.Errorf("ResolveGate(%+v).Phase is the raw label %q — phases are not labels", ev, forbidden)
+			}
+		}
+		switch {
+		case got.Phase == GateBlocked && (got.WantNeedsHuman || got.WantChecklist):
+			t.Errorf("ResolveGate(%+v): blocked verdict wants needs-human/checklist wiring it must not have", ev)
+		case got.Phase == GateNeedsHuman && (!got.WantNeedsHuman || !got.WantChecklist):
+			t.Errorf("ResolveGate(%+v): needs-human verdict must want the label and the checklist", ev)
+		}
+	}
+}
+
+// #1107: the machine stays pure — a verdict is derived, never applied
+// in place and never disturbed by later mutations of the evidence the
+// caller handed over.
+func TestResolveGateDoesNotMutateInput(t *testing.T) {
+	ev := GateEvidence{
+		Blockers:   []GateBlocker{{Number: 44, Landed: true, Reopenable: true}, {Number: 45, Landed: true}},
+		NeedsHuman: true,
+		Checklist:  true,
+		Failed:     true,
+	}
+	before := GateEvidence{
+		Blockers:   append([]GateBlocker(nil), ev.Blockers...),
+		NeedsHuman: ev.NeedsHuman,
+		Checklist:  ev.Checklist,
+		Failed:     ev.Failed,
+	}
+	_ = ResolveGate(ev)
+	// A caller reusing the slice after the verdict must see the facts
+	// as they stood at call time.
+	if !reflect.DeepEqual(ev.Blockers, before.Blockers) {
+		t.Errorf("ResolveGate mutated the evidence's blockers: %+v, want %+v", ev.Blockers, before.Blockers)
+	}
+	if ev.NeedsHuman != before.NeedsHuman || ev.Checklist != before.Checklist || ev.Failed != before.Failed {
+		t.Errorf("ResolveGate mutated the evidence's facts: %+v, want %+v", ev, before)
+	}
+}

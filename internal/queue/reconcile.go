@@ -139,6 +139,19 @@ func reconcileLabelState(e *Env, repo string) string {
 				walkStopped = true
 				break
 			}
+			// #1107 lifecycle lane: an open gate is wholly the gate
+			// machine's subject — the walk records the gate invisible
+			// to the mirror and arbitrates its phase here, and no
+			// ordinary repair runs after. A closed or merged gate
+			// keeps the exact #1106 flow below: strip and provenance.
+			if reconState(row.State) == labelstate.StateOpen {
+				issueFinal[row.Number] = labelstate.Set{}
+				if reconGateLifecycle(e, repo, row, &b) {
+					walkStopped = true
+					break
+				}
+				continue
+			}
 		}
 		present := labelstate.SetOf(reconNames(row.Labels))
 		if len(present) == 0 {
@@ -281,13 +294,16 @@ func reconListingNote(kind string, err error) string {
 // lookup, unreadable labels, rate limit) and the mirror must not use
 // the row as a source of truth.
 func reconRepair(e *Env, repo string, row reconObject, listed labelstate.Set, parked map[int]bool, b *strings.Builder) (repaired, stop bool, final labelstate.Set) {
-	// #1106 gate fast-path: the machine's ladder never sees the gate —
-	// SetOf drops it — so its verdict is made here, keyed on the raw
-	// listing names. A gate outranks the queue labels riding beside it
-	// as a triage slip, and the repair is one strip of the machine's
-	// own labels through a fresh read, the gate kept exactly as
-	// observed. Nothing runs after it for a gate row: no parent
-	// reopen, no blocker lookup, no sub-issue evidence, no mint.
+	// #1106 gate fast-path, kept for the gate it was written for: a
+	// closed or merged gate keeps its provenance lane — the machine's
+	// ladder never sees the gate — SetOf drops it — so its verdict is
+	// made here, keyed on the raw listing names. A gate outranks the
+	// queue labels riding beside it as a triage slip, and the repair is
+	// one strip of the machine's own labels through a fresh read, the
+	// gate kept exactly as observed. Nothing runs after it for a gate
+	// row: no parent reopen, no blocker lookup, no sub-issue evidence,
+	// no mint. An open gate never reaches here at all — the walk's
+	// #1107 lifecycle lane arbitrates it before the repair is asked.
 	if slices.Contains(reconNames(row.Labels), string(labelstate.LabelHumanVerification)) {
 		return reconGateStrip(e, repo, row, b)
 	}
@@ -578,6 +594,278 @@ func reconGateAttach(e *Env, repo string, row reconObject, tracked map[int]bool,
 	b.WriteString(fmt.Sprintf("queue: label reconcile: gate: #%d attached to #%d (verification gate)\n",
 		row.Number, parent))
 	return false
+}
+
+// reconGateLifecycle applies the #1107 gate machine to one OPEN gate
+// row. #1106 parked the marker; #1107 gives it a lifecycle. The body's
+// blocked-by citations resolve against the repository — a number that
+// resolves to nothing counts open, fail closed, and an unreadable scan
+// parks the gate's actions for this pass — and the checklist section's
+// Outcome slot reports a recorded verification, spent the moment its
+// winning line carries the consumption token. labelstate.ResolveGate
+// arbitrates: a blocked phase strips every queue label a slip left
+// riding beside the gate — in the machine's view a gate carries none
+// (#1106's rule) — while a needs-human phase holds needs-human and
+// nothing else and renders the verification checklist the first time
+// the body lacks it. A recorded, unspent FAILED verification sends the
+// cited closed work back — reopen, reset to triage; a merged pull
+// request is landed code, never a reopen target — and marks the slot
+// spent so the same failure never reopens twice. The live checklist is
+// never rewritten on any of it, the gate never holds a drainable label
+// at any phase, and nothing here ever opens, closes or relabels the
+// gate itself as queue work. Returns true when a rate limit stopped
+// the pass; the walk resumes on the next one.
+func reconGateLifecycle(e *Env, repo string, row reconObject, b *strings.Builder) bool {
+	numbers := ParseBlockedBy(row.Body)
+	var blockers []labelstate.GateBlocker
+	if len(numbers) > 0 {
+		states, err := blockerIssueStates(e, repo, numbers)
+		if err != nil {
+			if reconRateLimited(err) {
+				b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING blocker state scan rate limited — stopping the pass, resuming on the next one\n", repo, row.Number))
+				return true
+			}
+			b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING blocker states unreadable — the gate's actions are parked this pass (%v)\n", repo, row.Number, err))
+			return false
+		}
+		blockers = make([]labelstate.GateBlocker, len(numbers))
+		for i, n := range numbers {
+			blockers[i] = gateBlocker(n, states[n])
+		}
+	}
+	verdict, consumed := gateOutcome(row.Body)
+	target := labelstate.ResolveGate(labelstate.GateEvidence{
+		Blockers:   blockers,
+		NeedsHuman: labelstate.SetOf(reconNames(row.Labels)).Has(labelstate.LabelNeedsHuman),
+		Checklist:  gateChecklistHas(row.Body),
+		Failed:     verdict == "FAILED" && !consumed,
+	})
+	// The unwired no-op: nothing cited, no needs-human in view, no
+	// checklist, no failure — a gate just marked, zero calls, zero
+	// speech. Anything the listing says rides on a slip, the strip
+	// below still runs, as #1106's pass would.
+	if target.Phase == labelstate.GateBlocked && len(target.ReopenWork) == 0 &&
+		len(labelstate.SetOf(reconNames(row.Labels))) == 0 {
+		return false
+	}
+	if target.Phase == labelstate.GateNeedsHuman {
+		if stop := reconGateRelabel(e, repo, row, labelstate.SetOf([]string{string(labelstate.LabelNeedsHuman)}), b); stop {
+			return true
+		}
+		// The checklist rides a fresh read, exactly like the #633
+		// flip: the listing lags behind the human's own edits, and
+		// the render must never clobber them — presence is
+		// re-checked on the body as it stands, and the section is
+		// spliced onto that body, not the stale one. The items are
+		// still the scan-time citations with their resolved states;
+		// a citation set edited mid-pass waits for a pass that reads
+		// it whole.
+		if fresh, ok := reconGateFreshBody(e, repo, row.Number, b); ok {
+			if !gateChecklistHas(fresh) {
+				items := make([]gateCheckItem, len(blockers))
+				for i, bl := range blockers {
+					items[i] = gateCheckItem{Number: bl.Number, Open: bl.Open, Merged: bl.Landed && !bl.Reopenable}
+				}
+				if reconGateSaveBody(e, repo, row.Number, strings.TrimRight(fresh, "\n")+"\n\n"+gateChecklistRender(items), b) {
+					b.WriteString(fmt.Sprintf("queue: label reconcile: gate: verification checklist rendered on %s#%d\n", repo, row.Number))
+				}
+			}
+		}
+		return false
+	}
+	if stop := reconGateReopen(e, repo, row, target.ReopenWork, b); stop {
+		return true
+	}
+	return reconGateRelabel(e, repo, row, labelstate.Set{}, b)
+}
+
+// gateBlocker classifies one cited blocker's resolved state for the gate
+// machine: CLOSED is completed work a failed verification may reopen;
+// MERGED is landed code, never a reopen target; OPEN — and a number
+// that resolved to nothing at all — stands in flight, and the gate
+// fails closed behind it.
+func gateBlocker(number int, state string) labelstate.GateBlocker {
+	switch state {
+	case "CLOSED":
+		return labelstate.GateBlocker{Number: number, Landed: true, Reopenable: true}
+	case "MERGED":
+		return labelstate.GateBlocker{Number: number, Landed: true}
+	default:
+		return labelstate.GateBlocker{Number: number, Open: true}
+	}
+}
+
+// reconGateRelabel moves a gate from whatever the fresh read reports to
+// exactly the target set of the six plus #1039's tracker — the
+// reconGateStrip discipline with the verdict's target in place of the
+// empty one: one fresh read, one relabel, nothing outside the SetOf
+// view touched, no write and no speech when the gate already matches.
+// True means a rate limit stopped the pass.
+func reconGateRelabel(e *Env, repo string, row reconObject, target labelstate.Set, b *strings.Builder) bool {
+	present, ok := issueLabels(e, repo, strconv.Itoa(row.Number))
+	if !ok {
+		b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING labels are unreadable — the pass continues\n", repo, row.Number))
+		return false
+	}
+	before := labelNames(present)
+	sort.Strings(before)
+	live := labelstate.SetOf(before)
+	var removes, adds []string
+	for _, name := range before {
+		l := labelstate.Label(name)
+		if (labelstate.IsStateLabel(l) || l == labelstate.LabelTracker) && !target.Has(l) {
+			removes = append(removes, name)
+		}
+	}
+	for _, l := range labelstate.StateLabels {
+		if target.Has(l) && !live.Has(l) {
+			adds = append(adds, string(l))
+		}
+	}
+	if len(removes) == 0 && len(adds) == 0 {
+		return false
+	}
+	err := RelabelIssueAdds(e, repo, strconv.Itoa(row.Number), adds, removes...)
+	if err != nil && reconRateLimited(err) {
+		b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING relabel rate limited — stopping the pass, resuming on the next one\n", repo, row.Number))
+		return true
+	}
+	if err != nil {
+		b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING relabel failed — the pass continues (%v)\n", repo, row.Number, err))
+		return false
+	}
+	after := make([]string, 0, len(before)+len(adds))
+	for _, name := range before {
+		l := labelstate.Label(name)
+		if (labelstate.IsStateLabel(l) || l == labelstate.LabelTracker) && !target.Has(l) {
+			continue
+		}
+		after = append(after, name)
+	}
+	after = append(after, adds...)
+	sort.Strings(after)
+	b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: %s -> %s (gate)\n",
+		repo, row.Number, strings.Join(before, ", "), strings.Join(after, ", ")))
+	if len(removes) > 0 {
+		// The gate's correction line stands beside the #1039 tracker
+		// one: the strip is not a dispute the machine arbitrated —
+		// it is the queue labels never having belonged on a gate.
+		b.WriteString(fmt.Sprintf("queue: label reconcile: gate: %s removed on %s#%d\n",
+			strings.Join(removes, ", "), repo, row.Number))
+	}
+	return false
+}
+
+// reconGateReopen acts on a recorded, unspent FAILED verification: each
+// reopenable citation goes back — the issue is reopened and reset to
+// triage for a fresh machine run, exactly the closed-lane reopen — and
+// the Outcome slot gains the consumption token naming what was actually
+// sent back, so this failure is spent and a later pass reads it so. A
+// citation whose reopen or relabel fails is only warned about; if
+// nothing was sent back at all the slot stays unspent, and the next
+// pass retries the lane it never completed. The live checklist itself
+// is never touched.
+func reconGateReopen(e *Env, repo string, row reconObject, reopen []int, b *strings.Builder) bool {
+	if len(reopen) == 0 {
+		return false
+	}
+	// The send-back rides the fresh body first, the same rule the
+	// checklist's render keeps: the Outcome slot is the machine's
+	// act-on trigger, and it must be current — a failure the human
+	// resolved, re-marked or already saw spent between the listing
+	// and this read is not acted on. The verdict failing this
+	// re-check parks the whole lane; the next pass re-arbitrates
+	// from a listing that saw the new slot itself.
+	fresh, ok := reconGateFreshBody(e, repo, row.Number, b)
+	if !ok {
+		return false
+	}
+	if fv, fconsumed := gateOutcome(fresh); fv != "FAILED" || fconsumed {
+		return false
+	}
+	var sent []int
+	for _, n := range reopen {
+		if _, err := ghFatal(e, "issue", "reopen", strconv.Itoa(n), "--repo", repo); err != nil {
+			if reconRateLimited(err) {
+				b.WriteString(fmt.Sprintf("queue: label reconcile: gate: WARNING reopen rate limited on #%d — stopping the pass, resuming on the next one\n", n))
+				return true
+			}
+			b.WriteString(fmt.Sprintf("queue: label reconcile: gate: WARNING reopen failed on #%d — the pass continues (%v)\n", n, err))
+			continue
+		}
+		if err := RelabelIssueAdds(e, repo, strconv.Itoa(n), []string{e.Labels.Triage}); err != nil {
+			if reconRateLimited(err) {
+				b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING relabel rate limited — stopping the pass, resuming on the next one\n", repo, n))
+				return true
+			}
+			b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING relabel failed — the pass continues (%v)\n", repo, n, err))
+		}
+		sent = append(sent, n)
+		b.WriteString(fmt.Sprintf("queue: label reconcile: gate: verification failed on %s#%d — reopened #%d and reset to %s\n",
+			repo, row.Number, n, e.Labels.Triage))
+	}
+	if len(sent) == 0 {
+		return false
+	}
+	body := gateOutcomeConsume(fresh, sent)
+	if body == fresh {
+		return false
+	}
+	if reconGateSaveBody(e, repo, row.Number, body, b) {
+		b.WriteString(fmt.Sprintf("queue: label reconcile: gate: %s#%d: failure consumed — sent %s back, the Outcome slot is marked spent\n",
+			repo, row.Number, gateNumberList(sent)))
+	}
+	return false
+}
+
+// reconGateFreshBody reads one gate body exactly as gh serves it now,
+// the reconParentAcceptance shape: a listing row's body can lag behind
+// the human's own edits by whole passes, and every gate body edit —
+// the checklist's render, the failure's consumption — must splice onto
+// the body as it stands. False means the read failed and the edit is
+// parked this pass.
+func reconGateFreshBody(e *Env, repo string, number int, b *strings.Builder) (string, bool) {
+	out, err := ghFatal(e, "issue", "view", strconv.Itoa(number), "--repo", repo, "--json", "body")
+	if err != nil {
+		b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING gate body lookup failed — the body edit is parked this pass (%v)\n", repo, number, err))
+		return "", false
+	}
+	var spec struct {
+		Body string `json:"body"`
+	}
+	if uerr := json.Unmarshal([]byte(out), &spec); uerr != nil {
+		b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING gate body is unreadable — the body edit is parked this pass (%v)\n", repo, number, uerr))
+		return "", false
+	}
+	return spec.Body, true
+}
+
+// reconGateSaveBody stages one gate body edit through a temp file and
+// lands it in exactly one edit call, the reconSaveFlip discipline (#633).
+// False means the edit is parked this pass and the failure is logged.
+func reconGateSaveBody(e *Env, repo string, number int, body string, b *strings.Builder) bool {
+	tmp, err := os.CreateTemp("", "factory-gate-body-*.md")
+	if err != nil {
+		b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING could not stage the gate body edit — the edit is parked this pass\n", repo, number))
+		return false
+	}
+	bodyPath := tmp.Name()
+	_, werr := tmp.WriteString(body)
+	if cerr := tmp.Close(); cerr != nil && werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		os.Remove(bodyPath)
+		b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING could not stage the gate body edit — the edit is parked this pass\n", repo, number))
+		return false
+	}
+	if _, err := ghFatal(e, "issue", "edit", strconv.Itoa(number), "--repo", repo, "--body-file", bodyPath); err != nil {
+		os.Remove(bodyPath)
+		b.WriteString(fmt.Sprintf("queue: label reconcile: %s#%d: WARNING gate body edit failed — the body stays as it stands this pass (%v)\n", repo, number, err))
+		return false
+	}
+	os.Remove(bodyPath)
+	return true
 }
 
 // #975 mirror helpers — the walk's second phase.

@@ -331,3 +331,255 @@ func TestReconcileGateSlipUnreadableLabelsWarnsAndContinues(t *testing.T) {
 		t.Fatalf("nothing is removed on an unreadable read, got:\n%s", gh)
 	}
 }
+
+// The #1107 gate lifecycle: the marker's second half. A cited blocker
+// still open only claim-skips the gate (AC1 — TestRunSkipsGateLabeled-
+// Candidate holds it); the tests here walk the marker through the
+// states that follow. When the cited work closes, the gate becomes the
+// walk's single needs-human item and renders the verification checklist
+// once (AC2); a recorded, unspent FAILED verdict sends the closed work
+// back — reopened, reset to triage — and spends the Outcome slot so the
+// same failure never reopens twice, the checklist and its evidence
+// riding intact (AC3); and through every transition the gate never
+// holds a drainable label (AC4).
+
+// gateLandedBody is the probe citation body for the lifecycle tests: a
+// plain `blocked by` phrase the dependency scan reads, and deliberately
+// no parent cite — the parent edge is the literal `(#N)` shape, and the
+// attach lane must stay out of these transitions.
+const gateLandedBody = "Blocked by #44 (must land first)."
+
+// The blocker the cite named has landed: the gate moves to needs-human
+// in one edit and renders the checklist once, spliced onto the body as
+// it stands — prose first, the fenced section after.
+func TestReconcileGateWorkClosesGateNeedsHumanAndChecklist(t *testing.T) {
+	e, data := relabelEnv(t)
+	t.Setenv("GH_STUB_BODY_PERSIST", "1")
+	reconSeed(t, "GH_STUB_RECON_ISSUES",
+		reconRow(42, "OPEN", gateLandedBody, string(labelstate.LabelHumanVerification)))
+	seedLabels(t, data, "42", string(labelstate.LabelHumanVerification))
+	reconSeedView(t, data, "42", gateLandedBody)
+	writeStubData(t, data, "state-44", "CLOSED")
+
+	out := reconcileLabelState(e, "mlhamel/factory")
+	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#42: human-verification -> human-verification, needs-human (gate)") {
+		t.Fatalf("want the needs-human verdict line:\n%s", out)
+	}
+	if !containsWholeLine(out, "queue: label reconcile: gate: verification checklist rendered on mlhamel/factory#42") {
+		t.Fatalf("want the render record:\n%s", out)
+	}
+	gh, _ := reconGh(t)
+	if !containsWholeLine(gh, "gh issue edit 42 --repo mlhamel/factory --add-label needs-human") {
+		t.Fatalf("gh log missing the needs-human edit:\n%s", gh)
+	}
+	if n := strings.Count(gh, "--add-label needs-human"); n != 1 {
+		t.Fatalf("want exactly one needs-human edit, counted %d:\n%s", n, gh)
+	}
+	if n := strings.Count(gh, "issue(number: 44)"); n != 1 {
+		t.Fatalf("want exactly one blocker scan, counted %d:\n%s", n, gh)
+	}
+	if strings.Contains(gh, "--remove-label") {
+		t.Fatalf("the gate strip adds nothing and removes nothing here, got:\n%s", gh)
+	}
+	if strings.Contains(gh, "issue reopen") {
+		t.Fatalf("landed work is never a reopen target, got:\n%s", gh)
+	}
+	if !strings.Contains(gh, "gh issue edit 42 --repo mlhamel/factory --body-file") {
+		t.Fatalf("gh log missing the checklist render edit:\n%s", gh)
+	}
+	raw, err := os.ReadFile(filepath.Join(data, "body-42"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checklist := gateChecklistRender([]gateCheckItem{{Number: 44}})
+	if string(raw) != gateLandedBody+"\n\n"+checklist {
+		t.Fatalf("the render splices the section onto the prose as it stands, got:\n%s", raw)
+	}
+	if strings.Contains(string(raw), "`") {
+		t.Fatalf("the section joins raw string literals and carries no backtick, got:\n%s", raw)
+	}
+}
+
+// A recorded, unspent FAILED verification sends the cited closed work
+// back — reopened and reset to triage — and spends the Outcome slot in
+// the same body edit; the checklist and the human's recorded evidence
+// ride intact, the Outcome line only gains the token. The gate strips
+// back to the bare marker. On the next pass the spent failure with the
+// work back in flight holds silently: one blocker scan, zero writes,
+// zero speech.
+func TestReconcileGateFailedVerificationReopensWorkAndSpendsTheSlot(t *testing.T) {
+	e, data := relabelEnv(t)
+	t.Setenv("GH_STUB_BODY_PERSIST", "1")
+	rendered := gateChecklistRender([]gateCheckItem{{Number: 44}})
+	note := "- #44 landed through a completed issue. Confirm the work is really done. Observed: it ran green locally."
+	gateBody := strings.Replace(rendered, "- #44 landed through a completed issue. Confirm the work is really done. Observed:", note, 1)
+	gateBody = strings.Replace(gateBody, "Outcome: PENDING", "Outcome: FAILED", 1)
+	gateBody = "Sign off on the e2e before anyone moves on.\n\nBlocked by #44.\n\n" + gateBody
+	reconSeed(t, "GH_STUB_RECON_ISSUES",
+		reconRow(42, "OPEN", gateBody, "needs-human", string(labelstate.LabelHumanVerification)))
+	seedLabels(t, data, "42", "needs-human", string(labelstate.LabelHumanVerification))
+	seedLabels(t, data, "44")
+	reconSeedView(t, data, "42", gateBody)
+	writeStubData(t, data, "state-44", "CLOSED")
+
+	out := reconcileLabelState(e, "mlhamel/factory")
+	if !containsWholeLine(out, "queue: label reconcile: gate: verification failed on mlhamel/factory#42 — reopened #44 and reset to needs-triage") {
+		t.Fatalf("want the reopen record:\n%s", out)
+	}
+	if !containsWholeLine(out, "queue: label reconcile: gate: mlhamel/factory#42: failure consumed — sent #44 back, the Outcome slot is marked spent") {
+		t.Fatalf("want the consumption record:\n%s", out)
+	}
+	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#42: human-verification, needs-human -> human-verification (gate)") {
+		t.Fatalf("want the gate strip verdict:\n%s", out)
+	}
+	if containsWholeLine(out, "queue: label reconcile: gate: verification checklist rendered on mlhamel/factory#42") {
+		t.Fatalf("a live checklist is never rewritten, got:\n%s", out)
+	}
+	gh, _ := reconGh(t)
+	if !containsWholeLine(gh, "gh issue reopen 44 --repo mlhamel/factory") {
+		t.Fatalf("gh log missing the reopen:\n%s", gh)
+	}
+	if !containsWholeLine(gh, "gh issue edit 44 --repo mlhamel/factory --add-label needs-triage") {
+		t.Fatalf("gh log missing the triage reset:\n%s", gh)
+	}
+	if !containsWholeLine(gh, "gh issue edit 42 --repo mlhamel/factory --remove-label needs-human") {
+		t.Fatalf("gh log missing the gate strip:\n%s", gh)
+	}
+	raw, err := os.ReadFile(filepath.Join(data, "body-42"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	spent := strings.Replace(gateBody, "Outcome: FAILED", "Outcome: FAILED (queue sent back: reopened #44)", 1)
+	if string(raw) != spent {
+		t.Fatalf("the only body change is the spent Outcome line, got:\n%s", raw)
+	}
+	labels44, err := os.ReadFile(filepath.Join(data, "labels-44"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(labels44), "needs-triage") {
+		t.Fatalf("the sent-back work reset to triage, fixture:\n%s", labels44)
+	}
+
+	// Pass two: the reopen landed out there — #44 stands OPEN — and the
+	// listing carries the spent, consumed body. The failure reads as
+	// spent, the blocker is in flight again: the gate holds silently.
+	writeStubData(t, data, "state-44", "OPEN")
+	reconSeed(t, "GH_STUB_RECON_ISSUES",
+		reconRow(42, "OPEN", string(raw), string(labelstate.LabelHumanVerification)))
+	t.Setenv("GH_STUB_LOG", filepath.Join(t.TempDir(), "invocations-pass2.log"))
+	out2 := reconcileLabelState(e, "mlhamel/factory")
+	if out2 != "" {
+		t.Fatalf("a spent failure and the work back in flight hold silently, got:\n%s", out2)
+	}
+	gh2, _ := reconGh(t)
+	if n := strings.Count(gh2, "issue(number: 44)"); n != 1 {
+		t.Fatalf("the citation prose survives consumption — want exactly one blocker scan, counted %d:\n%s", n, gh2)
+	}
+	if strings.Contains(gh2, "issue edit 42") || strings.Contains(gh2, "edit 44") || strings.Contains(gh2, "issue reopen") {
+		t.Fatalf("the spent slot parks every lane, got:\n%s", gh2)
+	}
+}
+
+// Through the needs-human transition a drainable label the machine
+// never meant for a gate leaves in the very edit that moves the gate:
+// one combined relabel, never re-added — and the checklist still
+// renders, so the gate stands at marker + needs-human exactly.
+func TestReconcileGateNeverHoldsAgentReadyDuringTransitions(t *testing.T) {
+	e, data := relabelEnv(t)
+	t.Setenv("GH_STUB_BODY_PERSIST", "1")
+	reconSeed(t, "GH_STUB_RECON_ISSUES",
+		reconRow(42, "OPEN", gateLandedBody, "agent-ready", string(labelstate.LabelHumanVerification)))
+	seedLabels(t, data, "42", "agent-ready", string(labelstate.LabelHumanVerification))
+	reconSeedView(t, data, "42", gateLandedBody)
+	writeStubData(t, data, "state-44", "CLOSED")
+
+	out := reconcileLabelState(e, "mlhamel/factory")
+	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#42: agent-ready, human-verification -> human-verification, needs-human (gate)") {
+		t.Fatalf("want the needs-human verdict line:\n%s", out)
+	}
+	if !containsWholeLine(out, "queue: label reconcile: gate: agent-ready removed on mlhamel/factory#42") {
+		t.Fatalf("want the correction record:\n%s", out)
+	}
+	gh, _ := reconGh(t)
+	if !containsWholeLine(gh, "gh issue edit 42 --repo mlhamel/factory --remove-label agent-ready --add-label needs-human") {
+		t.Fatalf("the drainable label must leave in the very transition edit:\n%s", gh)
+	}
+	if strings.Count(gh, "gh issue edit 42") != 2 {
+		t.Fatalf("want exactly the relabel and the render edit, log:\n%s", gh)
+	}
+	if strings.Contains(gh, "--add-label agent-ready") {
+		t.Fatalf("the gate never takes a drainable label back, got:\n%s", gh)
+	}
+	raw, err := os.ReadFile(filepath.Join(data, "labels-42"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "agent-ready") || !strings.Contains(string(raw), "needs-human") {
+		t.Fatalf("the transition lands at marker + needs-human, fixture:\n%s", raw)
+	}
+	body, err := os.ReadFile(filepath.Join(data, "body-42"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), "Outcome: PENDING") {
+		t.Fatalf("the checklist still renders after the strip, body:\n%s", body)
+	}
+}
+
+// A rate-limited relabel stops the pass: the gate's own body edit
+// never fires and the remaining gate row pays nothing until the next
+// pass — the walk resumes on the one after.
+func TestReconcileGateRelabelRateLimitedStopsThePass(t *testing.T) {
+	e, data := relabelEnv(t)
+	t.Setenv("GH_STUB_RECON_EDIT_RC", "403")
+	reconSeed(t, "GH_STUB_RECON_ISSUES",
+		reconRow(42, "OPEN", gateLandedBody, string(labelstate.LabelHumanVerification)),
+		reconRow(45, "OPEN", "Another gate, still mine to verify.", "agent-ready", string(labelstate.LabelHumanVerification)))
+	seedLabels(t, data, "42", string(labelstate.LabelHumanVerification))
+	seedLabels(t, data, "45", "agent-ready", string(labelstate.LabelHumanVerification))
+	writeStubData(t, data, "state-44", "CLOSED")
+
+	out := reconcileLabelState(e, "mlhamel/factory")
+	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#42: WARNING relabel rate limited — stopping the pass, resuming on the next one") {
+		t.Fatalf("want the rate-limit note:\n%s", out)
+	}
+	if strings.Contains(out, "#45") {
+		t.Fatalf("a stopped pass does not reach the remaining gate, got:\n%s", out)
+	}
+	gh, _ := reconGh(t)
+	if strings.Contains(gh, "issue view 45") || strings.Contains(gh, "issue edit 45") {
+		t.Fatalf("the walk must stop before the remaining gate, got:\n%s", gh)
+	}
+	if strings.Contains(gh, "--body-file") {
+		t.Fatalf("a stopped pass edits no body, got:\n%s", gh)
+	}
+	if n := strings.Count(gh, "issue(number: 44)"); n != 1 {
+		t.Fatalf("want exactly one blocker scan before the stop, counted %d:\n%s", n, gh)
+	}
+}
+
+// Unreadable blocker states park the gate's actions — no verdict is
+// made on a guess — while the pass continues with the next object.
+func TestReconcileGateBlockerStatesUnreadableParksTheRow(t *testing.T) {
+	e, data := relabelEnv(t)
+	t.Setenv("GH_STUB_GQL_RC", "1")
+	reconSeed(t, "GH_STUB_RECON_ISSUES",
+		reconRow(42, "OPEN", gateLandedBody, string(labelstate.LabelHumanVerification)),
+		reconRow(45, "OPEN", "Another gate, nothing cited.", "agent-ready", string(labelstate.LabelHumanVerification)))
+	seedLabels(t, data, "42", string(labelstate.LabelHumanVerification))
+	seedLabels(t, data, "45", "agent-ready", string(labelstate.LabelHumanVerification))
+	writeStubData(t, data, "state-44", "CLOSED")
+
+	out := reconcileLabelState(e, "mlhamel/factory")
+	if !strings.Contains(out, "queue: label reconcile: mlhamel/factory#42: WARNING blocker states unreadable — the gate's actions are parked this pass (") {
+		t.Fatalf("want the parked-gate warning:\n%s", out)
+	}
+	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#45: agent-ready, human-verification -> human-verification (gate)") {
+		t.Fatalf("the pass continues with the next gate, got:\n%s", out)
+	}
+	gh, _ := reconGh(t)
+	if strings.Contains(gh, "issue view 42") || strings.Contains(gh, "issue edit 42") {
+		t.Fatalf("a parked gate reads and writes nothing, got:\n%s", gh)
+	}
+}
