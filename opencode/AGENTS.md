@@ -134,7 +134,7 @@ also completes, with a warning, when prettier is not on PATH locally.
   `master` moved after the fragment commit, re-create the fragment
   under the new hash (filename and the entry's ``"- `<hash>` — "`` lead).
   Detect the move with the merge-based predicate — `git merge-base HEAD
-  origin/master` no longer equals `origin/master`; probing `HEAD~1`
+origin/master` no longer equals `origin/master`; probing `HEAD~1`
   false-positives when the branch tip is the fragment commit, because
   `HEAD~1` is then the change commit itself. Which fix is legal depends
   on whether the fragment commit is already pushed —
