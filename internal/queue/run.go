@@ -284,24 +284,18 @@ func RunTargeted(e *Env, args []string) (string, error) {
 		}
 		return b.String(), DieError{msg: fmt.Sprintf("run: issue #%s has an empty body — it is blocked for a human", n)}
 	}
-	// #1132: the team-mode route reads off the issue's own comment
-	// ledger, and only for a marked issue — unmarked bodies never cost
-	// the extra read. A verdict already recorded parks the issue here,
-	// before any slot is taken; a bare marker routes the scout; a
-	// recorded fallback drains single-agent straight through.
-	route := teamRouteSingle
-	if teamMarked(body) {
-		comments, tcerr := teamComments(e, repo, n)
-		if tcerr != nil {
-			return b.String(), tcerr
-		}
-		route = teamRouteOf(comments)
-	}
-	if route == teamRoutePlanned {
-		say(fmt.Sprintf("queue: issue #%s: team-verdict already recorded — parked for the team expansion, pickup skips it\n", n))
+	// #1132: the team-mode route is a label query on the claim read —
+	// the comment ledger is not read for it. An issue already labeled
+	// tracker is parked here, before any slot is taken; the team-mode
+	// label routes the scout, and the episode recording whichever
+	// verdict also strips the label, so a later targeted run of the
+	// same issue goes by the recorded outcome instead of re-scouting.
+	if hasLabel(string(labelstate.LabelTracker)) {
+		say(fmt.Sprintf("queue: issue #%s: team-verdict already recorded — tracker-parked for the team expansion, pickup skips it\n", n))
 		return b.String(), nil
 	}
-	if route == teamRouteScout {
+	teamMode := hasLabel(string(labelstate.LabelTeamMode))
+	if teamMode {
 		say(fmt.Sprintf("queue: issue #%s: team-mode opt-in — routing the read-only team-plan scout\n", n))
 	}
 
@@ -387,7 +381,7 @@ func RunTargeted(e *Env, args []string) (string, error) {
 		stream = e.Progress
 	}
 	prompt := buildPrompt(e, repo, n, body, stamp)
-	if route == teamRouteScout {
+	if teamMode {
 		prompt = buildScoutPrompt(e, repo, n, body, stamp)
 	}
 	task := &drainTask{
@@ -402,7 +396,7 @@ func RunTargeted(e *Env, args []string) (string, error) {
 		branch:  branch,
 		base:    base,
 		logbook: logbook,
-		scout:   route == teamRouteScout,
+		scout:   teamMode,
 	}
 	_, err = runDrainTask(e, repo, task, EffectiveTimeout(e), say, stream)
 	task.slot.Close()
@@ -573,21 +567,32 @@ func claimNextTask(e *Env, repo string, say func(string), slot *os.File, idx int
 	}
 	say(fmt.Sprintf("queue: draining issue #%s\n", n))
 
-	payload, err := ghFatal(e, "issue", "view", n, "--repo", repo, "--json", "body,title",
-		"--jq", `"\(.body // "")\n\(.title // "")"`)
+	payload, err := ghFatal(e, "issue", "view", n, "--repo", repo,
+		"--json", "body,title,labels",
+		"--jq", `[(.body // ""), (.title // ""), ([.labels[]?.name] | join(","))] | @tsv`)
 	if err != nil {
 		return nil, false, err
 	}
-	// Same @tsv normalization as resume and the claim body readers:
-	// real `gh --jq` prints the interpolated string raw, the test
-	// stub's plain jq JSON-encodes it (quotes, literal \n) — trim,
-	// unescape, then split at the last newline: the body may carry
-	// newlines, the title is the last line.
-	raw := strings.TrimPrefix(strings.TrimRight(payload, "\n"), "\"")
-	bodyTitle := tsvUnescape(strings.TrimSuffix(raw, "\""))
-	body, title := bodyTitle, ""
-	if i := strings.LastIndexByte(bodyTitle, '\n'); i >= 0 {
-		body, title = bodyTitle[:i], bodyTitle[i+1:]
+	// Same @tsv normalization as resume and the targeted claim read:
+	// real `gh --jq` prints the string raw, the test stub's plain jq
+	// JSON-encodes it (quotes, literal \t/\n) — trim, unescape, then
+	// split. `labels[]?` keeps object fixtures without a labels key
+	// readable, and a short payload pads to empty fields so an
+	// unreadable read still takes the empty-body block below.
+	p := strings.TrimPrefix(strings.TrimRight(payload, "\n"), "\"")
+	fields := strings.SplitN(tsvUnescape(strings.TrimSuffix(p, "\"")), "\t", 3)
+	for len(fields) < 3 {
+		fields = append(fields, "")
+	}
+	title, body := fields[1], tsvUnescape(fields[0])
+	labels := tsvUnescape(fields[2])
+	hasLabel := func(want string) bool {
+		for _, l := range strings.Split(labels, ",") {
+			if l == want {
+				return true
+			}
+		}
+		return false
 	}
 	if body == "" {
 		say(fmt.Sprintf("queue: issue #%s: body is empty — blocking for a human\n", n))
@@ -596,24 +601,15 @@ func claimNextTask(e *Env, repo string, say func(string), slot *os.File, idx int
 		}
 		return nil, true, nil
 	}
-	// #1132: same route read the targeted pickup runs — marked issues
-	// only. A recorded verdict parks the claim before any slot prep
-	// (belt-and-braces: the tracker relabel already keeps firstReadyIssue
-	// from selecting the issue), a bare marker routes the scout, a
-	// recorded fallback keeps the ordinary drain below.
-	route := teamRouteSingle
-	if teamMarked(body) {
-		comments, tcerr := teamComments(e, repo, n)
-		if tcerr != nil {
-			return nil, false, tcerr
-		}
-		route = teamRouteOf(comments)
-	}
-	if route == teamRoutePlanned {
-		say(fmt.Sprintf("queue: issue #%s: team-verdict already recorded — parked for the team expansion, pickup skips it\n", n))
-		return nil, false, nil
-	}
-	if route == teamRouteScout {
+	// #1132: the team-mode route is a label query on the claim read,
+	// the same query the targeted claim read runs — the comment ledger
+	// is not read for it. The graphql scan already skips
+	// tracker-parked issues (a recorded team-verdict), so the
+	// team-mode label is the only routing signal here; the strip is
+	// the episode's, on whichever verdict it records, and a recorded
+	// fallback lands right back here on the ordinary drain.
+	teamMode := hasLabel(string(labelstate.LabelTeamMode))
+	if teamMode {
 		say(fmt.Sprintf("queue: issue #%s: team-mode opt-in — routing the read-only team-plan scout\n", n))
 	}
 	// #919: before any slot prep, the unproductive gate decides
@@ -690,7 +686,7 @@ func claimNextTask(e *Env, repo string, say func(string), slot *os.File, idx int
 		say(fmt.Sprintf("queue: run pass: issue #%s claimed — slot %d · worktree %s · log %s\n", n, idx, dir, logFile))
 	}
 	prompt := buildPrompt(e, repo, n, body, stamp)
-	if route == teamRouteScout {
+	if teamMode {
 		prompt = buildScoutPrompt(e, repo, n, body, stamp)
 	}
 	return &drainTask{
@@ -705,7 +701,7 @@ func claimNextTask(e *Env, repo string, say func(string), slot *os.File, idx int
 		branch:  branch,
 		base:    base,
 		logbook: logbook,
-		scout:   route == teamRouteScout,
+		scout:   teamMode,
 	}, false, nil
 }
 

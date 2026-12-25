@@ -20,30 +20,6 @@ const plan2SlicesJSON = `{"roles":[{"role":"scout"},{"role":"worker"}],` +
 // itself accepts it.
 const plan1SliceJSON = `{"roles":[{"role":"worker"}],"slices":[{"id":"s1","title":"A","owns":["p"],"acceptance":["a"]}],"frozen_interfaces":[],"integration_order":["s1"],"stop_conditions":["x"]}`
 
-func TestTeamMarked(t *testing.T) {
-	tests := []struct {
-		name string
-		body string
-		want bool
-	}{
-		{"exact line", "# Issue\n\nteam-mode: opt-in\n\nrest", true},
-		{"indented line", "team-mode: opt-in", true},
-		{"prose mention is not the opt-in", "the marker is team-mode: opt-in in prose", false},
-		{"list entry is not the opt-in", "- team-mode: opt-in", false},
-		{"absent", "# Issue\n\nplain body", false},
-		{"substring of a longer line", "team-mode: opt-in-now", false},
-		{"different opt-in", "team-mode: opt-out", false},
-		{"empty body", "", false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := teamMarked(tt.body); got != tt.want {
-				t.Fatalf("teamMarked(%q) = %v, want %v", tt.body, got, tt.want)
-			}
-		})
-	}
-}
-
 func TestLastFence(t *testing.T) {
 	tests := []struct {
 		name string
@@ -113,29 +89,6 @@ func TestLastFencedComments(t *testing.T) {
 	}
 	if _, ok := lastFenced([]reconComment{older, {Body: "no fence"}}, teamverdictFence); ok {
 		t.Fatal("verdict fence found in a ledger that holds none")
-	}
-}
-
-func TestTeamRouteOf(t *testing.T) {
-	verdict := reconComment{Body: "drainer record\n```" + teamverdictFence + "\n{\"judgment\":\"eligible\"}\n```"}
-	fallback := reconComment{Body: "drainer record\n```" + teamfallbackFence + "\n{\"reason\":\"r\",\"single_agent_path\":\"p\"}\n```"}
-	neither := reconComment{Body: "claim comment, no records"}
-	tests := []struct {
-		name     string
-		comments []reconComment
-		want     teamRoute
-	}{
-		{"no records routes scout", []reconComment{neither}, teamRouteScout},
-		{"fallback routes single", []reconComment{neither, fallback}, teamRouteSingle},
-		{"verdict routes planned", []reconComment{neither, verdict}, teamRoutePlanned},
-		{"verdict outranks fallback", []reconComment{fallback, verdict}, teamRoutePlanned},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := teamRouteOf(tt.comments); got != tt.want {
-				t.Fatalf("teamRouteOf = %v, want %v", got, tt.want)
-			}
-		})
 	}
 }
 
