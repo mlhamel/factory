@@ -304,6 +304,16 @@ func TestRunQueueJSONRejected(t *testing.T) {
 }
 
 func TestRunListDieError(t *testing.T) {
+	// #1142: the die must come from the prerequisite decision, never
+	// from whatever the invoking box keeps on PATH — a box with the
+	// real opencode and gh installed passes prereqs and the old test
+	// went red. Pin PATH to an empty stub dir so checkPrereqs fails
+	// deterministically (no opencode anywhere), then assert the die:
+	// any list invocation dies at the prereq stage before any repo
+	// access, with or without the tools installed. The message pin
+	// assumes opencode is the first prereq checked — a reorder would
+	// change the wording, not the guarded behavior.
+	t.Setenv("PATH", t.TempDir())
 	out, errMsg, code := Run([]string{"list"}, "factory", &queue.Env{Repo: "x/y"})
 	if code != 1 {
 		t.Fatalf("exit code: want 1, got %d", code)
@@ -313,6 +323,9 @@ func TestRunListDieError(t *testing.T) {
 	}
 	if !strings.HasPrefix(errMsg, "queue: ") {
 		t.Fatalf("stderr must die-prefix, got %q", errMsg)
+	}
+	if !strings.Contains(errMsg, "opencode not installed") {
+		t.Fatalf("stderr must carry the pinned prereq die, got %q", errMsg)
 	}
 }
 
