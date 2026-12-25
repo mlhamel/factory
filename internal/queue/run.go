@@ -847,7 +847,12 @@ func firstReadyIssue(e *Env, repo string, say func(string)) (string, error) {
 			// Not work (#1041): skip before any blocker
 			// evaluation — no park relabel, no arm-back, no
 			// claim, and the walk keeps its number order.
-			say(fmt.Sprintf("queue: issue #%d skipped — tracker-labeled, not queue work\n", nd.Number))
+			// #1133 sharpens the skip with the team guard: a
+			// tracker whose ledger holds a validated team plan
+			// expands it into sub-issues; a tracker holding
+			// open team slices is merely spoken as the team
+			// tracker it is. Either way the walk continues.
+			teamTrackerGuard(e, repo, nd.Number, say)
 			continue
 		}
 		claimable := true

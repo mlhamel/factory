@@ -1193,6 +1193,7 @@ source "${CASES_DIR}/48-docker-session-run-config-derivation-issue-945.sh"
 source "${CASES_DIR}/49-docker-second-velocity-runtime-cargo-home-issue-1001.sh"
 source "${CASES_DIR}/49-github-app-manifest-flow.sh"
 source "${CASES_DIR}/50-demo-tape-guard-issue-1026.sh"
+source "${CASES_DIR}/51-team-subissue-stub-boundary-issue-1133.sh"
 
 echo "shell tests: ${PASS_COUNT} passed, ${FAIL_COUNT} failed, ${SKIP_COUNT} skipped"
 if [ "${FAIL_COUNT}" -gt 0 ]; then
