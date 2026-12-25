@@ -287,6 +287,27 @@ func TestRunGuardSkipsTeamSlicesAllLanded(t *testing.T) {
 	teamAssertNoExpansion(t, ghLog)
 }
 
+// The recovery lane for a mid-expansion failure: children were filed
+// (and have since all landed) but no team-expansion fence was ever
+// posted, so the plan's never-filed slices are stranded — the guard
+// names the gap and defers to a human instead of claiming all landed.
+// Re-filing blindly could double-file a slice.
+func TestRunGuardSkipsAllLandedWithoutExpansionRecord(t *testing.T) {
+	ledger := teamCommentsLedger(teamPlanFenceComment(plan2SlicesJSON))
+	_, out, ghLog := teamTrackerWalkCfg(t, ledger, func(t *testing.T, data string) {
+		writeStubData(t, data, "subissues-42",
+			`[{"number":11,"state":"closed"}]`)
+	})
+
+	if !containsWholeLine(out, "queue: issue #42 skipped — team tracker slice sub-issue(s) all landed, but no team expansion record exists — the plan's remaining slices are stranded (needs a human)") {
+		t.Fatalf("want the stranded-slices recovery line, got:\n%s", out)
+	}
+	if n := strings.Count(ghLog, "comment 42 --repo mlhamel/factory"); n != 0 {
+		t.Fatalf("the recovery lane must stay quiet — no writes, got %d post(s):\n%s", n, ghLog)
+	}
+	teamAssertNoExpansion(t, ghLog)
+}
+
 // An expansion was recorded but the listing is empty: a human detached
 // the children — the recorded mint is never re-expanded on top of.
 func TestRunGuardSkipsRecordedExpansionWithNoChildren(t *testing.T) {

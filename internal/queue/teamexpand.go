@@ -110,6 +110,15 @@ func teamTrackerGuard(e *Env, repo string, number int, say func(string)) {
 		return
 	}
 	if len(subs) > 0 {
+		if !hasExpansion {
+			// Children landed but no mint was ever recorded:
+			// a mid-expansion failure leaves the never-filed
+			// slices stranded, and re-filing blindly could
+			// double-file them — the recovery belongs to a
+			// human, not to the next pass's skip.
+			say(fmt.Sprintf("queue: issue #%d skipped — team tracker slice sub-issue(s) all landed, but no team expansion record exists — the plan's remaining slices are stranded (needs a human)\n", number))
+			return
+		}
 		say(fmt.Sprintf("queue: issue #%d skipped — team tracker slice sub-issue(s) all landed\n", number))
 		return
 	}
