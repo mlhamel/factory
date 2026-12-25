@@ -15,6 +15,16 @@ require_ptty() {
   return 125
 }
 
+# pty_render — the TTY rendering asserts below must hold independently of the
+# invoking session's environment (issue #1143): banner's palette gate is
+# NO_COLOR-unset, so a driving shell that exports NO_COLOR=1 suppresses the
+# sign by design and turns the render asserts red for reasons the tree under
+# test does not own. The strip belongs here, not to session-shape discipline.
+# The NO_COLOR contract cases set their own value inline and stay untouched.
+pty_render() {
+  env -u NO_COLOR script "$@"
+}
+
 case_banner_nontty_silent() {
   new_case
   # Direct execution in a pipe: captured output must stay plain, exit 0.
@@ -39,8 +49,9 @@ case_banner_tty_renders() {
   require_ptty
   # On a fake TTY the animated sign renders, then settles (the tail of the
   # animation keeps the last frame rows, so the tagline proves we got past
-  # the early frames rather than a half-drawn one).
-  script -qec './banner.sh' /dev/null > "${CASE_HOME}/out.log" 2>&1
+  # the early frames rather than a half-drawn one). The render itself must
+  # not inherit the caller's NO_COLOR (issue #1143): pty_render strips it.
+  pty_render -qec './banner.sh' /dev/null > "${CASE_HOME}/out.log" 2>&1
   check_rc 0 "$?" "banner.sh exits 0 on a TTY"
   check_contains "${CASE_HOME}/out.log" "agent canvas" "the sign renders on a TTY"
   # NO_COLOR kills it entirely, even on a TTY. Banner's own exit status is
@@ -58,7 +69,7 @@ case_banner_steampunk_palette() {
   # Palette audit of the animated render: the lit letters use only warm
   # steampunk metal codes (gold..iron grey) and the old rainbow trio —
   # green 46, cyan 51, magenta 201 — is gone.
-  script -qec './banner.sh' /dev/null > "${CASE_HOME}/out.log" 2>&1
+  pty_render -qec './banner.sh' /dev/null > "${CASE_HOME}/out.log" 2>&1
   check_rc 0 "$?" "banner.sh exits 0 on a TTY"
   local codes c
   codes="$(grep -oE '38;5;[0-9]+' "${CASE_HOME}/out.log" | cut -d ';' -f3 | sort -u | tr '\n' ' ')"
@@ -90,7 +101,7 @@ case_banner_guard_shows_once() {
   # Chained scripts share the exported FACTORY_SIGN_SHOWN flag: a child
   # that banners after its parent stays silent, so a full bootstrap shows
   # the sign exactly once per invocation tree.
-  script -qec "bash -c '. ./banner.sh; show_banner; bash -c \". ./banner.sh; show_banner; echo child-done\"; echo parent-done'" /dev/null \
+  pty_render -qec "bash -c '. ./banner.sh; show_banner; bash -c \". ./banner.sh; show_banner; echo child-done\"; echo parent-done'" /dev/null \
     > "${CASE_HOME}/chain.log" 2>&1
   check_rc 0 "$?" "chained banners exit 0"
   local count
@@ -106,7 +117,8 @@ case_banner_make_help() {
   new_case
   require_ptty
   # `make help` is not script-backed: the Makefile prints the sign itself.
-  script -qec 'make help' /dev/null > "${CASE_HOME}/out.log" 2>&1
+  # The strip keeps the assert independent of the caller's NO_COLOR.
+  pty_render -qec 'make help' /dev/null > "${CASE_HOME}/out.log" 2>&1
   check_rc 0 "$?" "make help exits 0 on a TTY"
   local count
   count="$(grep -cF 'agent canvas' "${CASE_HOME}/out.log")"
