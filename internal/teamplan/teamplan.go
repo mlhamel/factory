@@ -149,11 +149,33 @@ func encode(v any) ([]byte, error) {
 	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
+// foldDuplicates folds a slice's blocked_by entries onto their first
+// occurrence, order preserved. A dependency named twice blocks the
+// same way once: the integration-order check would only re-witness the
+// identical pair, and expansion renders one line per distinct blocker.
+// The folded slice always gets its own backing array — normalize runs
+// on clones whose element slices share the caller's backing arrays, so
+// a write in place would mutate the plan Marshal renders.
+func foldDuplicates(deps []string) []string {
+	seen := make(map[string]struct{}, len(deps))
+	folded := make([]string, 0, len(deps))
+	for _, dep := range deps {
+		if _, dup := seen[dep]; dup {
+			continue
+		}
+		seen[dep] = struct{}{}
+		folded = append(folded, dep)
+	}
+	return folded
+}
+
 // normalize fills absent slices with empty ones so a plan parsed from
 // JSON and the same plan constructed in Go compare equal and marshal
-// identically ([] not null, no omitted keys), and canonicalizes the
+// identically ([] not null, no omitted keys), canonicalizes the
 // path claims with path.Clean, so a trailing slash or a ./ prefix
-// cannot hide an overlap from Validate.
+// cannot hide an overlap from Validate, and folds a slice's repeated
+// blocked_by entries onto their first occurrence, so a dependency
+// named twice cannot render as a second identical "Blocked by" line.
 func (p *Plan) normalize() {
 	if p.Roles == nil {
 		p.Roles = []Role{}
@@ -185,6 +207,9 @@ func (p *Plan) normalize() {
 		}
 		if s.BlockedBy == nil {
 			s.BlockedBy = []string{}
+		}
+		if folded := foldDuplicates(s.BlockedBy); len(folded) != len(s.BlockedBy) {
+			s.BlockedBy = folded
 		}
 	}
 	for i := range p.FrozenInterfaces {
