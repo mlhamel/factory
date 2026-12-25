@@ -1,6 +1,6 @@
 # team mode (opt-in structured multi-agent work, display first)
 
-#1128 asks for an opt-in structured team mode for large issues: parallelize
+`#1128` asks for an opt-in structured team mode for large issues: parallelize
 exploration and disjoint implementation slices, serialize decisions and
 integration, and measure whether it beats one coding agent plus review — instead
 of free-form agent chat, which would add tokens, conflicting edits, and unclear
