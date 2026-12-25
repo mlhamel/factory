@@ -284,6 +284,26 @@ func RunTargeted(e *Env, args []string) (string, error) {
 		}
 		return b.String(), DieError{msg: fmt.Sprintf("run: issue #%s has an empty body — it is blocked for a human", n)}
 	}
+	// #1132: the team-mode route reads off the issue's own comment
+	// ledger, and only for a marked issue — unmarked bodies never cost
+	// the extra read. A verdict already recorded parks the issue here,
+	// before any slot is taken; a bare marker routes the scout; a
+	// recorded fallback drains single-agent straight through.
+	route := teamRouteSingle
+	if teamMarked(body) {
+		comments, tcerr := teamComments(e, repo, n)
+		if tcerr != nil {
+			return b.String(), tcerr
+		}
+		route = teamRouteOf(comments)
+	}
+	if route == teamRoutePlanned {
+		say(fmt.Sprintf("queue: issue #%s: team-verdict already recorded — parked for the team expansion, pickup skips it\n", n))
+		return b.String(), nil
+	}
+	if route == teamRouteScout {
+		say(fmt.Sprintf("queue: issue #%s: team-mode opt-in — routing the read-only team-plan scout\n", n))
+	}
 
 	if err := ensureOpenCodeDirs(e); err != nil {
 		return b.String(), DieError{msg: err.Error()}
@@ -366,18 +386,23 @@ func RunTargeted(e *Env, args []string) (string, error) {
 	if e.Progress != nil {
 		stream = e.Progress
 	}
+	prompt := buildPrompt(e, repo, n, body, stamp)
+	if route == teamRouteScout {
+		prompt = buildScoutPrompt(e, repo, n, body, stamp)
+	}
 	task := &drainTask{
 		slot:    slot,
 		slotIdx: idx,
 		dir:     dir,
 		n:       n,
 		title:   sessionTitle(e, n, title),
-		prompt:  buildPrompt(e, repo, n, body, stamp),
+		prompt:  prompt,
 		stamp:   stamp,
 		logFile: logFile,
 		branch:  branch,
 		base:    base,
 		logbook: logbook,
+		scout:   route == teamRouteScout,
 	}
 	_, err = runDrainTask(e, repo, task, EffectiveTimeout(e), say, stream)
 	task.slot.Close()
@@ -415,6 +440,7 @@ type drainTask struct {
 	branch  string
 	base    string
 	logbook string
+	scout   bool
 }
 
 func claimDrainTasks(e *Env, repo string, say func(string)) ([]*drainTask, error) {
@@ -552,9 +578,16 @@ func claimNextTask(e *Env, repo string, say func(string), slot *os.File, idx int
 	if err != nil {
 		return nil, false, err
 	}
-	body, title := payload, ""
-	if i := strings.LastIndexByte(payload, '\n'); i >= 0 {
-		body, title = payload[:i], strings.TrimRight(payload[i+1:], "\n")
+	// Same @tsv normalization as resume and the claim body readers:
+	// real `gh --jq` prints the interpolated string raw, the test
+	// stub's plain jq JSON-encodes it (quotes, literal \n) — trim,
+	// unescape, then split at the last newline: the body may carry
+	// newlines, the title is the last line.
+	raw := strings.TrimPrefix(strings.TrimRight(payload, "\n"), "\"")
+	bodyTitle := tsvUnescape(strings.TrimSuffix(raw, "\""))
+	body, title := bodyTitle, ""
+	if i := strings.LastIndexByte(bodyTitle, '\n'); i >= 0 {
+		body, title = bodyTitle[:i], bodyTitle[i+1:]
 	}
 	if body == "" {
 		say(fmt.Sprintf("queue: issue #%s: body is empty — blocking for a human\n", n))
@@ -562,6 +595,26 @@ func claimNextTask(e *Env, repo string, say func(string), slot *os.File, idx int
 			return nil, true, err
 		}
 		return nil, true, nil
+	}
+	// #1132: same route read the targeted pickup runs — marked issues
+	// only. A recorded verdict parks the claim before any slot prep
+	// (belt-and-braces: the tracker relabel already keeps firstReadyIssue
+	// from selecting the issue), a bare marker routes the scout, a
+	// recorded fallback keeps the ordinary drain below.
+	route := teamRouteSingle
+	if teamMarked(body) {
+		comments, tcerr := teamComments(e, repo, n)
+		if tcerr != nil {
+			return nil, false, tcerr
+		}
+		route = teamRouteOf(comments)
+	}
+	if route == teamRoutePlanned {
+		say(fmt.Sprintf("queue: issue #%s: team-verdict already recorded — parked for the team expansion, pickup skips it\n", n))
+		return nil, false, nil
+	}
+	if route == teamRouteScout {
+		say(fmt.Sprintf("queue: issue #%s: team-mode opt-in — routing the read-only team-plan scout\n", n))
 	}
 	// #919: before any slot prep, the unproductive gate decides
 	// whether this claim round proceeds at all. A tallied issue
@@ -636,18 +689,23 @@ func claimNextTask(e *Env, repo string, say func(string), slot *os.File, idx int
 	if e.Verbose {
 		say(fmt.Sprintf("queue: run pass: issue #%s claimed — slot %d · worktree %s · log %s\n", n, idx, dir, logFile))
 	}
+	prompt := buildPrompt(e, repo, n, body, stamp)
+	if route == teamRouteScout {
+		prompt = buildScoutPrompt(e, repo, n, body, stamp)
+	}
 	return &drainTask{
 		slot:    slot,
 		slotIdx: idx,
 		dir:     dir,
 		n:       n,
 		title:   sessionTitle(e, n, title),
-		prompt:  buildPrompt(e, repo, n, body, stamp),
+		prompt:  prompt,
 		stamp:   stamp,
 		logFile: logFile,
 		branch:  branch,
 		base:    base,
 		logbook: logbook,
+		scout:   route == teamRouteScout,
 	}, false, nil
 }
 
@@ -1147,6 +1205,13 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 		// failed pass instead of the timer chain reporting success.
 		drainStamp(e, repo, t.n, reason, say)
 		return false, wrapDrainStamped(err)
+	}
+	if t.scout {
+		// #1132: a scout pass judges, it does not work — the episode
+		// re-reads the ledger, records the gate's judgment and the
+		// relabel, and returns before the PR scan: no salvage, no
+		// autopsy, no provenance, no PR scanning to do.
+		return teamScoutEpisode(e, repo, t, usage, costSeconds(time.Since(start).Seconds()), say)
 	}
 	prURL, err := ghFatal(e, "pr", "list", "--repo", repo, "--state", "open",
 		"--limit", "20", "--json", "body,url",

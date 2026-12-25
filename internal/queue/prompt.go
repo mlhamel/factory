@@ -126,6 +126,56 @@ func logbookPathFor(dir, n, stamp string) string {
 	return filepath.Join(dir, ".opencode", "STATE-"+n+"-"+stamp+".md")
 }
 
+// scoutPromptTemplate drives the read-only team-mode scout session
+// (#1128, #1132): a marked issue routes a judging pass, not a work pass.
+// The scout drafts the team plan and posts it as the one comment the
+// drainer machine-reads; every verdict — eligibility, fallback, labels —
+// stays with the drainer. Same raw-string discipline as promptTemplate:
+// backticks are illegal in the literal, authors write {{BT}}.
+const scoutPromptTemplate = `You are the team-mode scout on GitHub issue #{{N}} in {{REPO}}, run by the factory's agent task queue drainer. The issue body follows.
+
+---
+{{BODY}}
+---
+
+The drainer found the team-mode opt-in marker on this issue and routes you as a scout: judge whether the issue has a real team decomposition and draft the team plan. You do NOT do the work.
+
+Read-only rules — breaking any of them is a failed pass:
+- No branch, no commits, no push, no pull request, no code changes to any file.
+- No issue edits: never relabel, never close, never edit the issue body, never create sub-issues, never post more than the ONE comment required below.
+- The drainer judges the draft and records the verdict; you draft and stop. You may read anything: the issue and its comment threads (gh-app-token gh issue view {{N}} --repo {{REPO}} --comments), the repository files, git log. Keep working notes in the session logbook {{STATE}}; nothing else is written.
+
+Post exactly ONE comment containing the team plan draft:
+- Stage the comment body in a file and post with gh-app-token gh issue comment {{N}} --repo {{REPO}} --body-file <file> — never --body with command substitution, which silently drops trailing newlines.
+- The body carries exactly one fenced block: a line {{BT}}{{BT}}{{BT}}teamplan, then the plan as JSON, then a line {{BT}}{{BT}}{{BT}}. The drainer machine-reads the newest {{BT}}teamplan{{BT}} fence on the issue; prose outside the fence is commentary, never the artifact.
+- The JSON uses exactly these keys and shapes (the drainer's parser is strict — unknown or missing fields reject the draft):
+  {"roles": [{"role": "<scout|planner-integrator|worker>", "agent": "<optional session id>", "note": "<optional>"}],
+   "slices": [{"id": "<unique id>", "title": "...", "owns": ["<file or module path>", ...], "acceptance": ["<verifiable outcome>", ...], "blocked_by": ["<slice id>", ...]}],
+   "frozen_interfaces": [{"boundary": "<path two slices share>", "between": ["<slice id>", "<slice id>"], "contract": "<the agreed seam>"}],
+   "integration_order": ["<slice id>", ...],
+   "stop_conditions": ["<when to stop or escalate>"]}
+- Hard requirements the plan must meet: every slice owns at least one file or module path; integration_order names every slice exactly once and never a slice before one it is blocked_by; roles come only from the three above.
+- Genuinely disjoint means each working slice claims paths no other working slice claims — one slice owning a module and another owning a file inside it is an overlap unless a frozen_interface at the boundary covers it.
+
+Honesty outranks eligibility. Two genuinely disjoint slices clear the gate; fewer do not. When the issue does not decompose — one module, one seam nothing can cross, inseparable parts — do NOT manufacture artificial slices or thin cosmetic boundaries to pass the gate: draft the honest plan anyway (a single slice is a valid draft) and post it. The drainer records the fallback decision from a validating plan with fewer than two disjoint slices, and the issue continues on the normal single-agent path with the reason recorded. A plan that games the gate loses to an honest fallback.
+- Post no fence at all only when you cannot draft any plan whatsoever; the drainer reads a fence-less scout as a pass for a human to handle.
+`
+
+// buildScoutPrompt renders scoutPromptTemplate for the marked issue's
+// scouting pass. It is the scout counterpart of buildPrompt: a pure
+// replacer over the template, no side effects on the environment — an
+// unmarked issue never reaches it and the normal buildPrompt output is
+// byte-identical without it.
+func buildScoutPrompt(e *Env, repo, n, body, stamp string) string {
+	return strings.NewReplacer(
+		"{{BT}}", "\x60",
+		"{{N}}", n,
+		"{{STATE}}", ".opencode/STATE-"+n+"-"+stamp+".md",
+		"{{REPO}}", repo,
+		"{{BODY}}", body,
+	).Replace(scoutPromptTemplate)
+}
+
 // The gate's verification checklist (#1107) is a machine-rendered block
 // appended to the gate issue's body, fenced by the two comments below. It
 // names the cited work a human must verify, leaves room to record what was
