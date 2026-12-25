@@ -692,6 +692,45 @@ func TestStatusGraphql(t *testing.T) {
 		}
 	})
 
+	t.Run("tracker riders decode into trackerKids", func(t *testing.T) {
+		e, data := statusGraphqlEnv(t)
+		// The tracker node gains the exact riders the query carries:
+		// comments as the raw ledger bodies, subIssues as the flat
+		// totalCount+nodes page. The decode rides the real
+		// fetchStatusSnapshot unmarshal, so a wrapper-level type
+		// mistake (the #1134 review miss) fails here instead of on a
+		// real team tracker, where it read as "awaits expansion".
+		kidsFixture := strings.Replace(statusGraphqlFixture,
+			`"trackers":{"totalCount":1,"nodes":[{"number":1039}]},`,
+			`"trackers":{"totalCount":1,"nodes":[{"number":1039,"comments":{"nodes":[{"body":"first"}]},`+
+				`"subIssues":{"totalCount":2,"nodes":[`+
+				`{"number":1041,"title":"slice-1","state":"CLOSED","body":"- [x] built","labels":{"nodes":[{"name":"team-worker"}]}},`+
+				`{"number":1042,"title":"slice-2","state":"OPEN","body":"- [ ] next","labels":{"nodes":[]}}]}}]},`,
+			1)
+		if kidsFixture == statusGraphqlFixture {
+			t.Fatal("kids injection anchor not found in the fixture")
+		}
+		writeStubData(t, data, "status-gql.json", kidsFixture)
+		snap := fetchStatusSnapshot(e, "mlhamel/factory", defaultLabels)
+		if snap == nil {
+			t.Fatal("snapshot fetch failed; fixture:\n" + kidsFixture)
+		}
+		kids, ok := snap.trackerKids[1039]
+		if !ok {
+			t.Fatalf("tracker 1039 missing from trackerKids: %#v", snap.trackerKids)
+		}
+		if kids.total != 2 || kids.closed != 1 {
+			t.Fatalf("kids counts: want total=2 closed=1; got total=%d closed=%d", kids.total, kids.closed)
+		}
+		if len(kids.nodes) != 2 || kids.nodes[0].Number != 1041 || kids.nodes[0].State != "CLOSED" ||
+			kids.nodes[1].Number != 1042 || kids.nodes[1].State != "OPEN" {
+			t.Fatalf("kid nodes decoded flat: %#v", kids.nodes)
+		}
+		if len(kids.comments) != 1 || kids.comments[0].Body != "first" {
+			t.Fatalf("kid comments decoded: %#v", kids.comments)
+		}
+	})
+
 	t.Run("snapshot parse failure falls back to the REST path", func(t *testing.T) {
 		e, data := statusGraphqlEnv(t)
 		writeStubData(t, data, "status-gql.json", "<not json>")
@@ -787,16 +826,21 @@ func TestStatusOverviewQueryNodeBudget(t *testing.T) {
 		statusPullWindow*statusCommentWindow +
 		statusPullWindow*statusClosingWindow +
 		statusWorkingWindow +
-		statusTrackerWindow
+		// #1134: each tracker node rides its comment ledger and the
+		// one-level sub-issue page (each child node plus its label
+		// page) inline.
+		statusTrackerWindow*(statusCommentWindow+trackerChildrenWindow*(1+trackerLabelWindow))
 	if nodes > 500_000 {
 		t.Fatalf("graphql traversal requests up to %d nodes, over GitHub's 500000 cap", nodes)
 	}
 }
 
-// #1042: the batched overview query walks the open tracker parents.
+// #1042: the batched overview query walks the open tracker parents;
+// #1134: each node also carries the comment ledger and the one-level
+// sub-issue page the team render maps off, still one round-trip.
 func TestStatusOverviewQueryTrackersAlias(t *testing.T) {
 	q := statusOverviewQuery("mlhamel/factory", defaultLabels)
-	want := `trackers: issues(labels: ["tracker"], states: [OPEN], first: 10) { totalCount nodes { number } }`
+	want := `trackers: issues(labels: ["tracker"], states: [OPEN], first: 10) { totalCount nodes { number comments(last: 50) { nodes { body } } subIssues(first: 50) { totalCount nodes { number title state body labels(first: 20) { nodes { name } } } } } }`
 	if !strings.Contains(q, want) {
 		t.Fatalf("overview query missing the trackers alias %q; query:\n%s", want, q)
 	}

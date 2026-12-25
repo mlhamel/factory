@@ -409,6 +409,15 @@ if [ "$1" = "api" ]; then
         printf 'gh: the server refused the batched graphql query\n' >&2
         exit "$GH_STUB_GQL_RC"
       fi
+      if printf '%s' "$q" | grep -q 'pullRequests('; then
+        # The status overview query: the whole snapshot is one fixture.
+        # Checked before the subIssues arm — #1134 enriches the
+        # trackers alias with subIssues fields, so the snapshot query
+        # also contains 'subIssues(' and must not fall into the tree
+        # fixture path.
+        cat "${GH_STUB_DATA:?}/status-gql.json" 2>/dev/null
+        exit 0
+      fi
       if printf '%s' "$q" | grep -q 'subIssues('; then
         # #618 show --tree: the wave queries carry an i<N>:
         # issue(number: N) alias per issue plus one level of
@@ -428,11 +437,6 @@ if [ "$1" = "api" ]; then
           fi
         done
         printf '{"data":{"repository":{%s}}}\n' "$items"
-        exit 0
-      fi
-      if printf '%s' "$q" | grep -q 'pullRequests('; then
-        # The status overview query: the whole snapshot is one fixture.
-        cat "${GH_STUB_DATA:?}/status-gql.json" 2>/dev/null
         exit 0
       fi
       if printf '%s' "$q" | grep -qE 'issue\(number: [0-9]+\) \{ state \}'; then
