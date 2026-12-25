@@ -51,8 +51,10 @@ case_team_subissue_stub_boundary() {
   # --- POST create legs ---------------------------------------------------
   printf '[{"number":11,"url":"https://github.com/mlhamel/factory/issues/11"},{"number":12,"url":"https://github.com/mlhamel/factory/issues/12"}]\n' \
     > "${GH_STUB_DATA}/subissue-create-42"
+  # shellcheck disable=SC2016  # payload is single quotes on purpose: backticks stay literal
   printf '{"title":"team slice s1: Front","body":"## Context\\n\\nTeam slice `s1` of the validated team plan recorded on #42.","labels":["needs-triage"]}\n' \
     > "${CASE_HOME}/payload-s1.json"
+  # shellcheck disable=SC2016  # payload is single quotes on purpose: backticks stay literal
   printf '{"title":"team slice s2: Back","body":"## Context\\n\\nTeam slice `s2`. - Blocked by #11 (slice `s1` lands first — team plan DAG.)","labels":["needs-triage"]}\n' \
     > "${CASE_HOME}/payload-s2.json"
 
