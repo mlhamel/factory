@@ -703,6 +703,14 @@ if [ "$1" = "api" ]; then
       exit 0
       ;;
     */pulls/*/reviews | */pulls/*/comments | */issues/*/comments | */issues/*/comments?*)
+      # GH_STUB_COMMENTS_RC is the rate-limit lever on every listing
+      # read of this family (#1133: the team walk's comment-ledger
+      # read is a fail-safe boundary — an unread ledger must speak
+      # and skip, never expand). Unset keeps every existing behavior.
+      if [ "${GH_STUB_COMMENTS_RC:-0}" != "0" ]; then
+        printf 'gh: API rate limit exceeded for installation\n' >&2
+        exit "$GH_STUB_COMMENTS_RC"
+      fi
       # Pagination rides the query: page 1 keeps the base fixture the
       # single-page readers seeded; a later page serves
       # <name>-page<N> when one is seeded and [] when not — the
@@ -762,6 +770,53 @@ if [ "$1" = "api" ]; then
       ;;
     *sub_issues*)
       n="$(printf '%s\n' "$2" | sed -E 's#.*/issues/([0-9]+).*#\1#')"
+      # #1133: gh api POSTs the sub-issue create contract when the
+      # invocation carries an --input file — that is what the team
+      # expansion files. One seeded created-issue object answers
+      # each POST, in order, from the subissue-create-<parent>
+      # fixture; a ride-along index file counts the calls, and the
+      # POST's --input payload is seeded beside it so tests can
+      # assert on the created body. GH_STUB_SUBISSUE_CREATE_RC is
+      # the create failure lever, with the rate-limit phrasing so
+      # the walk's refuse-and-retry lane is exercised; the GET legs
+      # below keep GH_STUB_SUBISSUES_RC. The reconcile attach's
+      # -F sub_issue_id POST keeps its pre-#1133 fall-through serving
+      # (gate_test.go drives it) — only --input takes the create leg.
+      inputf=""
+      prev=""
+      for a in "$@"; do
+        case "$prev" in
+          --input) inputf="$a" ;;
+        esac
+        prev="$a"
+      done
+      if [ -n "$inputf" ]; then
+        if [ "${GH_STUB_SUBISSUE_CREATE_RC:-0}" != "0" ]; then
+          printf 'gh: API rate limit exceeded for installation\n' >&2
+          exit "$GH_STUB_SUBISSUE_CREATE_RC"
+        fi
+        cf="${GH_STUB_DATA:?}/subissue-create-$n"
+        if [ ! -f "$cf" ]; then
+          printf 'gh: API error: POST sub_issues: no subissue-create-%s fixture\n' "$n" >&2
+          exit 1
+        fi
+        idxf="${GH_STUB_DATA:?}/subissue-create-$n-idx"
+        idx=0
+        if [ -f "$idxf" ]; then
+          idx="$(cat "$idxf")"
+        fi
+        c="$(jq -c ".[$idx]" "$cf" 2>/dev/null || true)"
+        if [ -z "$c" ] || [ "$c" = "null" ]; then
+          printf 'gh: API error: POST sub_issues: subissue-create-%s has no entry %s\n' "$n" "$idx" >&2
+          exit 1
+        fi
+        printf '%s\n' "$((idx + 1))" > "$idxf"
+        if [ -n "$inputf" ] && [ -f "$inputf" ]; then
+          cat "$inputf" > "${GH_STUB_DATA:?}/subissue-create-payload-$n-$idx"
+        fi
+        printf '%s\n' "$c"
+        exit 0
+      fi
       # GH_STUB_SUBISSUES_RC is the rate-limit lever, with gh's own
       # phrasing, so the reconcile read's stop lane is exercised.
       if [ "${GH_STUB_SUBISSUES_RC:-0}" != "0" ]; then
