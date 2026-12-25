@@ -254,6 +254,22 @@ it landed. PR review and merge alone are not manual verification:
 reviewing and merging a diff needs no human ears, eyes, or hardware,
 so a diff with only such criteria asks for no verification issue.
 
+Once the human applies `human-verification` at triage, the filed
+verification issue is a verification gate (#1106): the drainer never
+picks it up, never parks, arms or relabels it — `factory ready` and
+`factory resume` refuse a gate outright — and the label reconciler
+keeps stray queue-state labels off it. The gate is a normal
+sub-issue of the tracker when one exists (the reconcile pass attaches
+the exact-cited gate to its parent once, idempotently), and the
+parent answers to it (#1108): an open gate parks the parent on
+`agent-done` + `needs-human` and holds the tracker's auto-close the
+same way an unchecked acceptance box does, so the parent stays open
+on the human's verification until the gate closes — closing it
+releases the parent's #1036/#633 auto-close, reopening it re-blocks
+the parent. The gate's own lifecycle (wait on the cited work, the
+rendered checklist, the failed-Outcome reopen) is in
+[the agent queue doc](agent-queue.md#human-verification-gates).
+
 ## Coordination
 
 - **#169** (per-issue coordinator): shares the
