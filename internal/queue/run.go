@@ -295,8 +295,19 @@ func RunTargeted(e *Env, args []string) (string, error) {
 		return b.String(), nil
 	}
 	teamMode := hasLabel(string(labelstate.LabelTeamMode))
-	if teamMode {
+	// #1135: the integration route is another label query on the
+	// claim read — the guard's arm recorded team-integrate when the
+	// slice children had all landed, and the claim routes the parent
+	// through the integrator (branch assembly, one PR) instead of a
+	// work pass. The integration lane wins when the scout's opt-in
+	// is somehow also present: an armed parent is past scouting, so
+	// the scout say-line stays silent as well — one routing, one line.
+	integrate := hasLabel(string(labelstate.LabelTeamIntegrate))
+	if teamMode && !integrate {
 		say(fmt.Sprintf("queue: issue #%s: team-mode opt-in — routing the read-only team-plan scout\n", n))
+	}
+	if integrate {
+		say(fmt.Sprintf("queue: issue #%s: integration armed — routing the team integrator (branch assembly, one PR)\n", n))
 	}
 
 	if err := ensureOpenCodeDirs(e); err != nil {
@@ -381,7 +392,9 @@ func RunTargeted(e *Env, args []string) (string, error) {
 		stream = e.Progress
 	}
 	prompt := buildPrompt(e, repo, n, body, stamp)
-	if teamMode {
+	if integrate {
+		prompt = buildIntegratorPrompt(e, repo, n, body, stamp)
+	} else if teamMode {
 		prompt = buildScoutPrompt(e, repo, n, body, stamp)
 	}
 	task := &drainTask{
@@ -396,7 +409,7 @@ func RunTargeted(e *Env, args []string) (string, error) {
 		branch:  branch,
 		base:    base,
 		logbook: logbook,
-		scout:   teamMode,
+		scout:   teamMode && !integrate,
 	}
 	_, err = runDrainTask(e, repo, task, EffectiveTimeout(e), say, stream)
 	task.slot.Close()
@@ -609,8 +622,16 @@ func claimNextTask(e *Env, repo string, say func(string), slot *os.File, idx int
 	// the episode's, on whichever verdict it records, and a recorded
 	// fallback lands right back here on the ordinary drain.
 	teamMode := hasLabel(string(labelstate.LabelTeamMode))
-	if teamMode {
+	// #1135: same integration routing as the targeted claim — the
+	// arm's team-integrate label routes the branch-assembly session
+	// and wins over a lingering team-mode opt-in; the scout line
+	// stays silent when it loses, one routing one line.
+	integrate := hasLabel(string(labelstate.LabelTeamIntegrate))
+	if teamMode && !integrate {
 		say(fmt.Sprintf("queue: issue #%s: team-mode opt-in — routing the read-only team-plan scout\n", n))
+	}
+	if integrate {
+		say(fmt.Sprintf("queue: issue #%s: integration armed — routing the team integrator (branch assembly, one PR)\n", n))
 	}
 	// #919: before any slot prep, the unproductive gate decides
 	// whether this claim round proceeds at all. A tallied issue
@@ -686,7 +707,9 @@ func claimNextTask(e *Env, repo string, say func(string), slot *os.File, idx int
 		say(fmt.Sprintf("queue: run pass: issue #%s claimed — slot %d · worktree %s · log %s\n", n, idx, dir, logFile))
 	}
 	prompt := buildPrompt(e, repo, n, body, stamp)
-	if teamMode {
+	if integrate {
+		prompt = buildIntegratorPrompt(e, repo, n, body, stamp)
+	} else if teamMode {
 		prompt = buildScoutPrompt(e, repo, n, body, stamp)
 	}
 	return &drainTask{
@@ -701,7 +724,7 @@ func claimNextTask(e *Env, repo string, say func(string), slot *os.File, idx int
 		branch:  branch,
 		base:    base,
 		logbook: logbook,
-		scout:   teamMode,
+		scout:   teamMode && !integrate,
 	}, false, nil
 }
 

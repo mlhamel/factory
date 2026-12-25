@@ -1107,3 +1107,70 @@ func TestResolveGateDoesNotMutateInput(t *testing.T) {
 		t.Errorf("ResolveGate mutated the evidence's facts: %+v, want %+v", ev, before)
 	}
 }
+
+// TestResolveIntegrateLane walks the #1135 integrate lane: on an open
+// parent, the team-integrate marker outranks the plain #1039 tracker
+// lane — the guard's arm already recorded the crossing, and the
+// recompute must preserve exactly that. In-flight, held and done
+// state labels stand where observed, the ready claim the guard minted
+// re-arms when a stray pass stripped it (including a half-applied arm
+// that kept the marker but lost the ready), and a tracker a
+// concurrent pass re-minted is stripped, never re-kept on what the
+// claim would immediately park on again.
+func TestResolveIntegrateLane(t *testing.T) {
+	ev := Evidence{HasChildren: true, OpenChildren: 1}
+	tests := []struct {
+		name    string
+		present Set
+		want    Target
+	}{
+		{
+			name:    "the armed shape keeps ready and the marker",
+			present: setOf("agent-ready", "team-integrate"),
+			want:    Target{Keep: setOf("agent-ready", "team-integrate")},
+		},
+		{
+			name:    "a live claim stands where observed",
+			present: setOf("agent-working", "team-integrate"),
+			want:    Target{Keep: setOf("agent-working", "team-integrate")},
+		},
+		{
+			name:    "a blocked hold stands",
+			present: setOf("agent-blocked", "team-integrate"),
+			want:    Target{Keep: setOf("agent-blocked", "team-integrate")},
+		},
+		{
+			name:    "a needs-human hold stands",
+			present: setOf("needs-human", "team-integrate"),
+			want:    Target{Keep: setOf("needs-human", "team-integrate")},
+		},
+		{
+			name:    "a done mark rides the open integration",
+			present: setOf("agent-done", "team-integrate"),
+			want:    Target{Keep: setOf("agent-done", "team-integrate")},
+		},
+		{
+			name:    "a bare marker re-adds the ready claim",
+			present: setOf("team-integrate"),
+			want:    Target{Keep: setOf("team-integrate"), Add: setOf("agent-ready")},
+		},
+		{
+			name:    "a half-applied arm self-heals: ready back in, tracker parking off",
+			present: setOf("tracker", "team-integrate"),
+			want:    Target{Keep: setOf("team-integrate"), Add: setOf("agent-ready"), Remove: setOf("tracker")},
+		},
+		{
+			name:    "a drifted triage beside the marker is healed back to ready",
+			present: setOf("needs-triage", "team-integrate"),
+			want:    Target{Keep: setOf("team-integrate"), Add: setOf("agent-ready"), Remove: setOf("needs-triage")},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := Resolve(StateOpen, tt.present, ev)
+			if !sameTarget(got, tt.want) {
+				t.Fatalf("Resolve(StateOpen, %v, parent evidence)\ngot %s\nwant %s", tt.present.Names(), targetNames(got), targetNames(tt.want))
+			}
+		})
+	}
+}
