@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -106,6 +107,18 @@ func teamTrackerGuard(e *Env, repo string, number int, say func(string)) {
 		return
 	}
 	if open := openSubIssues(subs); len(open) > 0 {
+		// #1135 landed mark: an open child carries agent-done the
+		// moment its worker session opened the slice PR — closure is
+		// the merge. Every open child marked and at least one so
+		// marked is the landed predicate, and the guard arms the
+		// tracker for the integrator instead of skipping; an open
+		// child without the mark is still being worked and the
+		// plain skip stands.
+		landed, notLanded := teamLandedSplit(subs)
+		if len(landed) > 0 && len(notLanded) == 0 {
+			teamTrackerArm(e, repo, number, landed, say)
+			return
+		}
 		say(fmt.Sprintf("queue: issue #%d skipped — team tracker with open slice sub-issue(s): %s\n", number, numList(open)))
 		return
 	}
@@ -150,6 +163,50 @@ func openSubIssues(subs []reconSubIssue) []int {
 		}
 	}
 	return open
+}
+
+// teamLandedSplit partitions a sub-issue listing's open rows by the
+// #1135 landed mark: an open child labeled agent-done has its worker
+// session's slice branch ready for the integrator (the slice PR is
+// open; the human merge is what closes the child), while an open
+// child without the mark is still being worked. Both results keep
+// listing order — landed feeds the integration arm, notLanded names
+// the blockers of the plain skip.
+func teamLandedSplit(subs []reconSubIssue) (landed, notLanded []int) {
+	for _, s := range subs {
+		if s.State == "closed" {
+			continue
+		}
+		if slices.Contains(reconNames(s.Labels), string(labelstate.LabelAgentDone)) {
+			landed = append(landed, s.Number)
+			continue
+		}
+		notLanded = append(notLanded, s.Number)
+	}
+	return landed, notLanded
+}
+
+// teamTrackerArm is the integration arm (#1135): every open slice
+// child is landed, so the tracker crosses from the expansion family
+// to the integrator lane in one relabel — agent-ready claims it,
+// team-integrate routes the next claim's session through the branch
+// assembly, and the plain tracker parking comes off so the claim
+// never re-parks on what the arm armed. Idempotent as a whole: a
+// half-applied arm retried on the next pass re-adds both marks and
+// drops a tracker a concurrent pass re-minted, and the recompute
+// preserves the result (the labelstate integrate lane guards the
+// marks and never re-mints tracker), so this is a once-only
+// crossing. Nothing is claimed on this pass: the row leaves the
+// tracker family and the next drain pass does the pickup.
+func teamTrackerArm(e *Env, repo string, number int, landed []int, say func(string)) {
+	if err := RelabelIssueAdds(e, repo, strconv.Itoa(number),
+		[]string{e.Labels.Ready, string(labelstate.LabelTeamIntegrate)},
+		string(labelstate.LabelTracker)); err != nil {
+		say(fmt.Sprintf("queue: issue #%d: team tracker integration arm failed — %v (armed state not recorded; the next pass retries)\n", number, err))
+		return
+	}
+	say(fmt.Sprintf("queue: issue #%d: team tracker armed for integration — open landed slice(s) %s: agent-ready + team-integrate on, tracker off; the next pass routes the integrator\n",
+		number, numList(landed)))
 }
 
 // numList renders numbers as "#a, #b" for the say-lines.
