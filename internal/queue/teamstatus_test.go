@@ -412,3 +412,91 @@ func teamStatusChild(n int, title, state, body string, labels ...string) ghSubSt
 	}
 	return c
 }
+
+// teamAutopsyLedger builds the comment fixture the annotation reads:
+// the eligible ledger plus one autopsy record per line in payloads.
+func teamAutopsyLedger(t *testing.T, payloads ...string) []reconComment {
+	t.Helper()
+	out := []reconComment{
+		{Body: fenceRecord(teamplanFence, []byte(teamStatusPlanJSON))},
+		{Body: fenceRecord(teamverdictFence, []byte(teamStatusVerdictEligible))},
+	}
+	for i, p := range payloads {
+		out = append(out, reconComment{Body: fmt.Sprintf("autopsy %d\n\n", i+1) + fenceRecord(teamAutopsyFence, []byte(p))})
+	}
+	return out
+}
+
+// TestTeamAutopsyAnnotation pins the #1136 display post-processing: a
+// failed slice whose ledger carries an autopsy record names the class
+// and the one next action; a slice blocked on that failed slice's
+// child names the blocking reason; a ledger without autopsy records
+// annotates nothing.
+func TestTeamAutopsyAnnotation(t *testing.T) {
+	e := teamStatusEnv()
+	labels := teamStatusLabels(e)
+	ledger := teamAutopsyLedger(t,
+		`{"slice":"slice-1","issue":"1041","class":"implementation","next":"shrink","guidance":"narrow this slice so one pass can land it","detail":"evidence","time":"2026-12-25T00:00:00Z"}`)
+	plan := teamStatusPlan(t, teamStatusPlanJSON)
+
+	failed := teamStatusChild(1041, "slice-1 drain", "OPEN", "", "needs-human")
+	blocked := teamStatusChild(1044, "slice-2 parked", "OPEN", "Blocked by #1041\n", "agent-blocked")
+	st := annotateTeamAutopsy(teamTrackerViewOf(plan,
+		trackerChildren{total: 2, nodes: []ghSubState{failed, blocked}}, labels), ledger)
+
+	if st.slices[0].note != "autopsy: class "+autopsyClassImplementation+" · next: "+teamAutopsyNextShrink {
+		t.Fatalf("failed slice note: %q", st.slices[0].note)
+	}
+	if st.slices[1].note != "blocked by #1041 — failed with "+autopsyClassImplementation+" · next: "+teamAutopsyNextShrink {
+		t.Fatalf("blocked slice note: %q", st.slices[1].note)
+	}
+
+	// The newest record per slice wins.
+	newest := teamAutopsyLedger(t,
+		`{"slice":"slice-1","issue":"1041","class":"implementation","next":"retry-differently","guidance":"g","detail":"d","time":"2026-12-25T00:00:00Z"}`,
+		`{"slice":"slice-1","issue":"1041","class":"needs-human stop","next":"single-agent fallback","guidance":"g","detail":"d","time":"2026-12-25T01:00:00Z"}`)
+	st = annotateTeamAutopsy(teamTrackerViewOf(plan,
+		trackerChildren{total: 1, nodes: []ghSubState{failed}}, labels), newest)
+	if st.slices[0].note != "autopsy: class "+autopsyClassNeedsHumanStop+" · next: "+teamAutopsyNextFallback {
+		t.Fatalf("newest record must win: %q", st.slices[0].note)
+	}
+
+	// A ledger without autopsy records annotates nothing — and the
+	// view is unchanged, bytes and all.
+	bare := teamTrackerViewOf(plan, trackerChildren{total: 1, nodes: []ghSubState{failed}}, labels)
+	same := annotateTeamAutopsy(teamTrackerViewOf(plan, trackerChildren{total: 1, nodes: []ghSubState{failed}}, labels), ledger[:2])
+	if bare.slices[0].note != "" || same.slices[0].note != "" {
+		t.Fatalf("no-record view annotated: %q / %q", bare.slices[0].note, same.slices[0].note)
+	}
+
+	// An eligible-but-failed slice the records don't name also stays
+	// bare: annotations key on the record's slice id.
+	other := teamAutopsyLedger(t, `{"slice":"slice-9","issue":"1041","class":"oversize","next":"shrink","guidance":"g","detail":"d","time":"2026-12-25T00:00:00Z"}`)
+	st = annotateTeamAutopsy(teamTrackerViewOf(plan, trackerChildren{total: 1, nodes: []ghSubState{failed}}, labels), other)
+	if st.slices[0].note != "" {
+		t.Fatalf("unrelated record annotated: %q", st.slices[0].note)
+	}
+}
+
+// TestTeamAutopsyListDetail pins the rendered bytes the annotation
+// adds: the note clause appended to the failed slice's line and to the
+// blocked slice's line, in the zero palette.
+func TestTeamAutopsyListDetail(t *testing.T) {
+	e := teamStatusEnv()
+	labels := teamStatusLabels(e)
+	ledger := teamAutopsyLedger(t,
+		`{"slice":"slice-1","issue":"1041","class":"implementation","next":"shrink","guidance":"narrow this slice so one pass can land it","detail":"evidence","time":"2026-12-25T00:00:00Z"}`)
+	plan := teamStatusPlan(t, teamStatusPlanJSON)
+	failed := teamStatusChild(1041, "slice-1 drain", "OPEN", "", "needs-human")
+	blocked := teamStatusChild(1044, "slice-2 parked", "OPEN", "Blocked by #1041\n", "agent-blocked")
+	st := annotateTeamAutopsy(teamTrackerViewOf(plan,
+		trackerChildren{total: 2, nodes: []ghSubState{failed, blocked}}, labels), ledger)
+
+	want := "    🧩 tracker · team · next: worker slice-1 (#1041) · repair · 1 blocked · 1 failed\n" +
+		"      roles: scout scout-1 · planner-integrator integrator-1 · worker worker-1\n" +
+		"      #1041 slice-1 — failed · autopsy: class implementation · next: shrink\n" +
+		"      #1044 slice-2 — blocked · waiting on #1041 · blocked by #1041 — failed with implementation · next: shrink\n"
+	if got := st.listDetail(e, "🧩"); got != want {
+		t.Fatalf("annotated detail:\nwant:\n%s\ngot:\n%s", want, got)
+	}
+}

@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -921,5 +922,86 @@ func TestUnproductiveE2EUntrackablePassBlocks(t *testing.T) {
 	}
 	if !strings.Contains(ghLog, "--add-label needs-human") {
 		t.Fatalf("want issue #42 blocked, gh log:\n%s", ghLog)
+	}
+}
+
+// #1136: the park's team autopsy routes only a material last pass —
+// the #1086/#1089 rule that an infrastructure death never advances
+// the ladder. The newest pass' class decides: a material→infra
+// episode parks without reaching the parent's ledger, while a
+// material→material one records its first rung. Everything else about
+// the park — the diagnosis comment, the relabel, the parked flag — is
+// identical in both variants.
+func TestUnproductiveParkAutopsyRoutesMaterialOnly(t *testing.T) {
+	body := "## Context\n\nTeam slice `slice-1` of the validated team plan recorded on #1039: the scout draft and the drainer's eligibility verdict are in the parent's comment ledger.\n\n## Task\n\nDo the thing.\n"
+	cases := []struct {
+		name      string
+		lastClass string
+		autopsy   bool
+	}{
+		{"material last pass", autopsyClassImplementation, true},
+		{"infra last pass", autopsyClassInfrastructure, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pathDir, data := drainSetup(t)
+			e := drainEnv(t, pathDir)
+			e.UnproductiveStateFile = filepath.Join(t.TempDir(), "unproductive-state.json")
+			// The parent tracker's ledger: the eligibility verdict the
+			// autopsy plan's guard reads before any rung is counted.
+			ledger, err := json.Marshal([]reconComment{
+				{Body: fenceRecord(teamverdictFence, []byte(teamStatusVerdictEligible))},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeStubData(t, data, "issuecomments-1039", string(ledger))
+			rec := &unproductiveRecord{Count: 2, Passes: []unproductivePass{
+				{Stamp: "s1", Verdict: "exit 1", Class: autopsyClassImplementation, Evidence: "changed the wrong file"},
+				{Stamp: "s2", Verdict: "timeout", Class: tc.lastClass, Evidence: "the runner never came up"},
+			}}
+			// Seed the tally so the park's parked flag lands: the
+			// record must already carry the issue key when the park
+			// writes through.
+			if err := writeUnproductive(e, unproductiveState{"1041": rec}); err != nil {
+				t.Fatal(err)
+			}
+			var said strings.Builder
+			parked, err := unproductivePark(e, e.Repo, "1041", rec, body, func(s string) { said.WriteString(s) })
+			if err != nil || !parked {
+				t.Fatalf("park: parked=%v err=%v\n%s", parked, err, said.String())
+			}
+			if got := readUnproductive(e)["1041"]; got == nil || !got.Parked {
+				t.Fatalf("state after the park: %+v, want parked", got)
+			}
+			ghLog, err := envLog(t, "GH_STUB_LOG")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(ghLog, "--add-label needs-human") {
+				t.Errorf("the park's relabel must stand in both variants, gh log:\n%s", ghLog)
+			}
+			if !tc.autopsy {
+				// The parent ledger is never read, never posted: no
+				// teamComments walk, no autopsy comment at all.
+				if strings.Contains(ghLog, "issues/1039/comments?") || strings.Contains(ghLog, "issue comment 1039") || strings.Contains(ghLog, "```team-autopsy") {
+					t.Errorf("an infra last pass must record no autopsy, gh log:\n%s", ghLog)
+				}
+				if strings.Contains(said.String(), "autopsy") {
+					t.Errorf("an infra last pass must say nothing about an autopsy, said:\n%s", said.String())
+				}
+				return
+			}
+			if !strings.Contains(ghLog, "issue comment 1039 --repo") || !strings.Contains(ghLog, "```team-autopsy") {
+				t.Errorf("a material last pass must record the autopsy on the parent, gh log:\n%s", ghLog)
+			}
+			wantLine := "failed as `" + autopsyClassImplementation + "`; next action: " + teamAutopsyNextRetry
+			if !strings.Contains(ghLog, wantLine) {
+				t.Errorf("the parent comment must carry the verdict line %q, gh log:\n%s", wantLine, ghLog)
+			}
+			if want := "slice autopsy recorded on tracker #1039 — class " + autopsyClassImplementation + ", next: " + teamAutopsyNextRetry; !strings.Contains(said.String(), want) {
+				t.Errorf("say output missing %q, said:\n%s", want, said.String())
+			}
+		})
 	}
 }
