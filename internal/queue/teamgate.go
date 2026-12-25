@@ -11,21 +11,17 @@ import (
 	"github.com/mlhamel/factory/internal/teamplan"
 )
 
-// Team mode is the #1132 opt-in: a claimed issue carrying the marker
-// line routes a read-only scout session whose drafted team plan is
-// judged by the drainer — a validated plan of at least two genuinely
-// disjoint slices is recorded as an eligibility verdict and the issue
-// is parked for the #1133 expansion, anything else is recorded as a
-// fallback decision and the issue goes back on the normal single-agent
-// path. Both records travel in their own comment fences so the pickup
-// route of every later pass reads them off the issue's ledger instead
-// of re-deriving it.
-
-// teamModeMarker is the body line that opts an issue into team mode.
-// Line-exact after trimming: prose that mentions the marker or a list
-// entry that carries it is not the opt-in — only a line whose trimmed
-// text equals the marker is.
-const teamModeMarker = "team-mode: opt-in"
+// Team mode is the #1132 opt-in: a claimable issue carrying the
+// team-mode label routes a read-only scout session whose drafted team
+// plan is judged by the drainer — a validated plan of at least two
+// genuinely disjoint slices is recorded as an eligibility verdict and
+// the issue is parked for the #1133 expansion, anything else is
+// recorded as a fallback decision and the issue goes back on the
+// normal single-agent path. Both records travel in their own comment
+// fences so the recorded outcome stays readable in the thread — for
+// humans and for any pass re-judging later — while the routing itself
+// is the team-mode label, which the episode consumes when it records
+// whichever verdict.
 
 // The fence info strings team-mode records are exchanged in: the scout
 // posts its draft in one teamplan fence; the drainer answers with the
@@ -41,18 +37,6 @@ const (
 // names: the issue itself requeues on the ordinary drain path, nothing
 // in the team machinery carries it.
 const teamSingleAgentPath = "normal single-agent drain"
-
-// teamMarked reports whether an issue body opted into team mode. The
-// match is by exact trimmed line, not substring — a passing mention in
-// prose must not send an issue through the scout.
-func teamMarked(body string) bool {
-	for _, line := range strings.Split(body, "\n") {
-		if strings.TrimSpace(line) == teamModeMarker {
-			return true
-		}
-	}
-	return false
-}
 
 // fenceRecord renders one record as a single fenced block. Newlines in
 // the payload are carried verbatim; a trailing one is dropped so the
@@ -100,34 +84,6 @@ func lastFenced(comments []reconComment, info string) (string, bool) {
 		}
 	}
 	return body, found
-}
-
-// teamRoute is the pickup decision for a marked issue, read off its
-// own comment ledger: scout until a record lands, then the record's
-// route — a verdict parks the issue for the #1133 expansion, a
-// fallback returns it to the ordinary drain. A verdict outranks a
-// fallback: it only follows a passed gate, never a declined one, and
-// the pass that records a verdict also parks the issue.
-type teamRoute int
-
-const (
-	teamRouteScout   teamRoute = iota // no record yet: run the scout
-	teamRoutePlanned                  // verdict recorded: parked, not queue work
-	teamRouteSingle                   // fallback recorded: the normal path
-)
-
-// teamRouteOf reads the route off the ledger. An eligible verdict
-// outranks a fallback in the same ledger because the evaluation posts
-// exactly one record per scout run: a fallback can never follow a
-// verdict for one episode.
-func teamRouteOf(comments []reconComment) teamRoute {
-	if _, ok := lastFenced(comments, teamverdictFence); ok {
-		return teamRoutePlanned
-	}
-	if _, ok := lastFenced(comments, teamfallbackFence); ok {
-		return teamRouteSingle
-	}
-	return teamRouteScout
 }
 
 // teamGate judges a parsed draft: eligibility is the teamplan
@@ -267,13 +223,16 @@ func teamPostRecord(e *Env, repo, n, info string, payload []byte) error {
 // and records the outcome — a team-verdict record and the parking
 // relabel to tracker for an eligible plan, a team-fallback record and
 // the return to the ready pool otherwise, a needs-human block when the
-// scout posted no plan at all. The record goes up before the relabel:
-// an issue whose label write refused still reads its route off the
-// ledger next pass instead of re-scouting. Fallback does not remove the
-// marker — the recorded decision is what keeps later passes on the
-// single-agent route. The episode never reaches the PR scan, the
-// salvage sweep or the autopsy: no work happened; the #1136 failure
-// machinery is not here.
+// scout posted no plan at all. Every arm also strips the team-mode
+// label: that label is the un-judged opt-in, and whichever way the
+// episode lands, the issue keeps a recorded outcome for a human to
+// read instead of re-scouting on a later claim — a human re-applying
+// the label is what re-arms the scout. The record goes up before each
+// relabel: a refused label write still leaves the record's fence, and
+// the same opt-in re-judges on the next pass rather than double-
+// recording from a half-applied relabel. The episode never reaches the
+// PR scan, the salvage sweep or the autopsy: no work happened; the
+// #1136 failure machinery is not here.
 func teamScoutEpisode(e *Env, repo string, t *drainTask, usage sessionUsage, duration float64, say func(string)) (bool, error) {
 	comments, err := teamComments(e, repo, t.n)
 	if err != nil {
@@ -293,12 +252,15 @@ func teamScoutEpisode(e *Env, repo string, t *drainTask, usage sessionUsage, dur
 		if berr := blockIssue(e, repo, t.n, reason, ""); berr != nil {
 			return true, berr
 		}
+		if rerr := RelabelIssueAdds(e, repo, t.n, nil, string(labelstate.LabelTeamMode)); rerr != nil {
+			return true, rerr
+		}
 	case review.eligible:
 		say(fmt.Sprintf("queue: issue #%s: team plan eligible — %d genuinely disjoint slice(s) — recording the verdict and parking for the team expansion\n", t.n, len(review.Slices)))
 		if perr := teamPostRecord(e, repo, t.n, teamverdictFence, review.record); perr != nil {
 			return false, perr
 		}
-		if rerr := RelabelIssue(e, repo, t.n, string(labelstate.LabelTracker), e.Labels.Working); rerr != nil {
+		if rerr := RelabelIssue(e, repo, t.n, string(labelstate.LabelTracker), e.Labels.Working, string(labelstate.LabelTeamMode)); rerr != nil {
 			return false, rerr
 		}
 	default:
@@ -306,7 +268,7 @@ func teamScoutEpisode(e *Env, repo string, t *drainTask, usage sessionUsage, dur
 		if perr := teamPostRecord(e, repo, t.n, teamfallbackFence, review.record); perr != nil {
 			return false, perr
 		}
-		if rerr := RelabelIssue(e, repo, t.n, e.Labels.Ready, e.Labels.Working); rerr != nil {
+		if rerr := RelabelIssue(e, repo, t.n, e.Labels.Ready, e.Labels.Working, string(labelstate.LabelTeamMode)); rerr != nil {
 			return false, rerr
 		}
 	}

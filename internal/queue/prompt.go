@@ -127,18 +127,19 @@ func logbookPathFor(dir, n, stamp string) string {
 }
 
 // scoutPromptTemplate drives the read-only team-mode scout session
-// (#1128, #1132): a marked issue routes a judging pass, not a work pass.
-// The scout drafts the team plan and posts it as the one comment the
-// drainer machine-reads; every verdict — eligibility, fallback, labels —
-// stays with the drainer. Same raw-string discipline as promptTemplate:
-// backticks are illegal in the literal, authors write {{BT}}.
+// (#1128, #1132): a team-mode-labeled issue routes a judging pass, not
+// a work pass. The scout drafts the team plan and posts it as the one
+// comment the drainer machine-reads; every verdict — eligibility,
+// fallback, labels — stays with the drainer. Same raw-string
+// discipline as promptTemplate: backticks are illegal in the literal,
+// authors write {{BT}}.
 const scoutPromptTemplate = `You are the team-mode scout on GitHub issue #{{N}} in {{REPO}}, run by the factory's agent task queue drainer. The issue body follows.
 
 ---
 {{BODY}}
 ---
 
-The drainer found the team-mode opt-in marker on this issue and routes you as a scout: judge whether the issue has a real team decomposition and draft the team plan. You do NOT do the work.
+The drainer found the team-mode label on this issue and routes you as a scout: judge whether the issue has a real team decomposition and draft the team plan. You do NOT do the work.
 
 Read-only rules — breaking any of them is a failed pass:
 - No branch, no commits, no push, no pull request, no code changes to any file.
@@ -161,11 +162,11 @@ Honesty outranks eligibility. Two genuinely disjoint slices clear the gate; fewe
 - Post no fence at all only when you cannot draft any plan whatsoever; the drainer reads a fence-less scout as a pass for a human to handle.
 `
 
-// buildScoutPrompt renders scoutPromptTemplate for the marked issue's
-// scouting pass. It is the scout counterpart of buildPrompt: a pure
-// replacer over the template, no side effects on the environment — an
-// unmarked issue never reaches it and the normal buildPrompt output is
-// byte-identical without it.
+// buildScoutPrompt renders scoutPromptTemplate for the team-mode-
+// labeled issue's scouting pass. It is the scout counterpart of
+// buildPrompt: a pure replacer over the template, no side effects on
+// the environment — an issue without the label never reaches it and
+// the normal buildPrompt output is byte-identical without it.
 func buildScoutPrompt(e *Env, repo, n, body, stamp string) string {
 	return strings.NewReplacer(
 		"{{BT}}", "\x60",

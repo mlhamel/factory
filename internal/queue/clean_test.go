@@ -683,6 +683,9 @@ func TestCleanApplyReapsUnrecordedLog(t *testing.T) {
 // A log whose pass already sits on the costs file is not re-announced —
 // the reap stays quiet and the file survives.
 func TestCleanApplyReapLeavesRecordedLog(t *testing.T) {
+	orig := stampZone
+	t.Cleanup(func() { stampZone = orig })
+	stampZone = time.UTC
 	tokenPath, logDir := reapFixtures(t)
 	costFile := filepath.Join(t.TempDir(), "costs.jsonl")
 	writeLogFile(t, logDir, "issue-43-20261204-090000.log", time.Unix(time.Now().Unix()-7200, 0))

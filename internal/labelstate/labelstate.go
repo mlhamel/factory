@@ -178,6 +178,18 @@ const LabelTracker Label = "tracker"
 // a gate is that machine's verdict, not a slip to strip.
 const LabelHumanVerification Label = "human-verification"
 
+// LabelTeamMode is the #1132 team-mode opt-in: a human labels a queue
+// issue with it to route the issue's next drain through the read-only
+// team-plan scout instead of a work pass. Like LabelTracker it is
+// deliberately not one of the six queue states and never enters
+// StateLabels, and it is not machine-tracked — SetOf filters it out
+// like any caller-owned label, and nothing here mints or keeps it. It
+// is one-shot: the drain's team scout episode is its only machine
+// consumer, and the episode strips it when it records whichever
+// verdict, so the next drain reads the recorded outcome instead of
+// re-scouting — a human re-applying it re-arms the scout.
+const LabelTeamMode Label = "team-mode"
+
 // StateLabels lists the six machine labels in canonical order.
 var StateLabels = []Label{
 	LabelNeedsTriage,
