@@ -389,6 +389,7 @@ func RunTargeted(e *Env, args []string) (string, error) {
 		slotIdx: idx,
 		dir:     dir,
 		n:       n,
+		body:    body,
 		title:   sessionTitle(e, n, title),
 		prompt:  prompt,
 		stamp:   stamp,
@@ -427,6 +428,7 @@ type drainTask struct {
 	slotIdx int
 	dir     string
 	n       string
+	body    string
 	title   string
 	prompt  string
 	stamp   string
@@ -694,6 +696,7 @@ func claimNextTask(e *Env, repo string, say func(string), slot *os.File, idx int
 		slotIdx: idx,
 		dir:     dir,
 		n:       n,
+		body:    body,
 		title:   sessionTitle(e, n, title),
 		prompt:  prompt,
 		stamp:   stamp,
@@ -1412,6 +1415,7 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 			if err := blockIssue(e, repo, t.n, stallReason, note); err != nil {
 				return false, err
 			}
+			teamAutopsyPark(e, repo, t.n, t.body, class, evidence, say)
 			return true, nil
 		}
 		say(fmt.Sprintf("queue: issue #%s failed: %s\n", t.n, reason))
@@ -1471,6 +1475,7 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 					if err := blockIssue(e, repo, t.n, diagnosisReason, note); err != nil {
 						return false, err
 					}
+					teamAutopsyPark(e, repo, t.n, t.body, class, evidence, say)
 					return true, nil
 				}
 				say(fmt.Sprintf("queue: issue #%s: unproductive pass %d of %d — requeued for a fresh session\n", t.n, count, unproductiveMaxAttempts))
@@ -1512,6 +1517,7 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 		if err := blockIssue(e, repo, t.n, reason, note); err != nil {
 			return false, err
 		}
+		teamAutopsyPark(e, repo, t.n, t.body, class, evidence, say)
 		return true, nil
 	}
 	if first == "" {
@@ -1537,6 +1543,7 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 		if err := blockIssue(e, repo, t.n, reason, note); err != nil {
 			return false, err
 		}
+		teamAutopsyPark(e, repo, t.n, t.body, class, evidence, say)
 		return true, nil
 	}
 	say(fmt.Sprintf("queue: issue #%s done: %s\n", t.n, first))

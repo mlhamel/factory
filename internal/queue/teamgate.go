@@ -31,6 +31,7 @@ const (
 	teamplanFence     = "teamplan"
 	teamverdictFence  = "team-verdict"
 	teamfallbackFence = "team-fallback"
+	teamAutopsyFence  = "team-autopsy"
 )
 
 // teamSingleAgentPath is the single_agent_path every fallback decision
@@ -84,6 +85,34 @@ func lastFenced(comments []reconComment, info string) (string, bool) {
 		}
 	}
 	return body, found
+}
+
+// fencedAll returns the inner text of every fence with the given info
+// string in one markdown body, in order — the ledger-shaped cousin of
+// lastFence: where lastFence keeps only the newest record, the
+// autopsy's per-slice counts need every record.
+func fencedAll(body, info string) []string {
+	var (
+		rows []string
+		open bool
+		out  []string
+	)
+	for _, line := range strings.Split(body, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if !open {
+			if strings.HasPrefix(trimmed, "```") && strings.TrimSpace(strings.TrimPrefix(trimmed, "```")) == info {
+				open, rows = true, nil
+			}
+			continue
+		}
+		if strings.HasPrefix(trimmed, "```") {
+			out = append(out, strings.Join(rows, "\n"))
+			open = false
+			continue
+		}
+		rows = append(rows, line)
+	}
+	return out
 }
 
 // teamGate judges a parsed draft: eligibility is the teamplan
