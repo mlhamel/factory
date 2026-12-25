@@ -51,7 +51,11 @@ with a `tracker` marker — `[tracker]` on the tree node,
 `queue: #N — tracker` on a status row, `🧩 tracker` on a list line —
 no queue-state label printed in its place, because the ladder keeps
 `tracker` riding alone (#1042); a parent closed as `completed` keeps
-the ordinary closed rendering. The parent's terminal close conditions
+the ordinary closed rendering. A team-tracked parent — an eligible
+`team-verdict` plus a parseable `teamplan` fence on its ledger —
+renders instead with the team's roles, who acts next and one line per
+slice state (`docs/team-mode.md`, #1134), degrading to the plain
+tracker markers on any detection miss. The parent's terminal close conditions
 are the parent end state of `docs/issue-splitting.md`. The issue
 is authoritative for its linked
 pull requests: an open pull request whose body cites a factory issue

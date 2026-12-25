@@ -22,17 +22,20 @@ const (
 // statusOverviewQuery builds one batched graphql document carrying the
 // ready/working/blocked/gates counts (the #1109 aliases), the
 // working-issue bodies, the open
-// #1039 tracker parents and every open pull request with its review
-// threads and conversation — one gh round-trip for the whole status
-// instead of the per-PR REST fan-out.
+// #1039 tracker parents — each with the comment ledger and one-level
+// sub-issue page the team render maps off, inline so the whole
+// snapshot stays one round-trip — and every open pull request with its
+// review threads and conversation — one gh round-trip for the whole
+// status instead of the per-PR REST fan-out.
 func statusOverviewQuery(repo string, labels Labels) string {
 	owner, name, _ := strings.Cut(repo, "/")
 	return fmt.Sprintf(
-		`{ repository(owner: %s, name: %s) { ready: issues(labels: [%s], states: [OPEN]) { totalCount } %s workingTasks: issues(labels: [%s], states: [OPEN], first: %d) { totalCount nodes { number body } } trackers: issues(labels: [%s], states: [OPEN], first: %d) { totalCount nodes { number } } pullRequests(first: %d, states: [OPEN]) { nodes { number body author { login } reviews(last: %d) { nodes { databaseId submittedAt body author { login } comments(last: %d) { nodes { databaseId createdAt body path line originalLine author { login } } } } } comments(last: %d) { nodes { databaseId createdAt body author { login } } } closingIssuesReferences(first: %d) { nodes { number body } } } %s } } }`,
+		`{ repository(owner: %s, name: %s) { ready: issues(labels: [%s], states: [OPEN]) { totalCount } %s workingTasks: issues(labels: [%s], states: [OPEN], first: %d) { totalCount nodes { number body } } trackers: issues(labels: [%s], states: [OPEN], first: %d) { totalCount nodes { number comments(last: %d) { nodes { body } } subIssues(first: %d) { totalCount nodes { number title state body labels(first: %d) { nodes { name } } } } } } pullRequests(first: %d, states: [OPEN]) { nodes { number body author { login } reviews(last: %d) { nodes { databaseId submittedAt body author { login } comments(last: %d) { nodes { databaseId createdAt body path line originalLine author { login } } } } } comments(last: %d) { nodes { databaseId createdAt body author { login } } } closingIssuesReferences(first: %d) { nodes { number body } } } %s } } }`,
 		strconv.Quote(owner), strconv.Quote(name),
 		strconv.Quote(labels.Ready), statusGateAliases(labels),
 		strconv.Quote(labels.Working), statusWorkingWindow,
 		strconv.Quote(string(labelstate.LabelTracker)), statusTrackerWindow,
+		statusCommentWindow, trackerChildrenWindow, trackerLabelWindow,
 		statusPullWindow, statusReviewWindow, statusReviewWindow,
 		statusCommentWindow, statusClosingWindow,
 		statusConflictAliases(labels),
@@ -127,6 +130,22 @@ type statusGqlRepository struct {
 		TotalCount int `json:"totalCount"`
 		Nodes      []struct {
 			Number int `json:"number"`
+			// #1134: the ledger (the verdict + teamplan fences) and the
+			// one-level sub-issue page ride the same node, inline — the
+			// team view maps off them with zero extra gh calls. The
+			// node's `subIssues` key is the flat totalCount + nodes page
+			// itself, NOT list.go's issue-node wrapper (whose `subIssues`
+			// sits one level deeper) — typing it as that wrapper decoded
+			// the real page into a struct with no matching keys. A
+			// fixture without either rider decodes zero and the tracker
+			// keeps its plain render.
+			Comments struct {
+				Nodes []reconComment `json:"nodes"`
+			} `json:"comments"`
+			SubIssues struct {
+				TotalCount int          `json:"totalCount"`
+				Nodes      []ghSubState `json:"nodes"`
+			} `json:"subIssues"`
 		} `json:"nodes"`
 	} `json:"trackers"`
 	ConflictTriage struct {
@@ -220,7 +239,12 @@ type statusSnapshot struct {
 	conflict     int
 	workingTasks []statusTask
 	trackers     []statusTask
-	prs          []statusPr
+	// trackerKids keys the #1134 team data by tracker number: the
+	// inline ledger and one-level page the tracker's status line maps
+	// off. A tracker with no entry (or a zero entry) keeps the plain
+	// marker.
+	trackerKids map[int]trackerChildren
+	prs         []statusPr
 }
 
 func fetchStatusSnapshot(e *Env, repo string, labels Labels) *statusSnapshot {
@@ -241,11 +265,12 @@ func fetchStatusSnapshot(e *Env, repo string, labels Labels) *statusSnapshot {
 func statusSnapshotFrom(e *Env, resp *statusOverviewResp) *statusSnapshot {
 	repo := resp.Data.Repository
 	snap := &statusSnapshot{
-		ready:    repo.Ready.TotalCount,
-		blocked:  repo.Blocked.TotalCount,
-		gates:    repo.Gates.TotalCount,
-		working:  repo.WorkingTasks.TotalCount,
-		conflict: repo.ConflictTriage.TotalCount + repo.ConflictHuman.TotalCount + repo.ConflictBlocked.TotalCount,
+		ready:       repo.Ready.TotalCount,
+		blocked:     repo.Blocked.TotalCount,
+		gates:       repo.Gates.TotalCount,
+		working:     repo.WorkingTasks.TotalCount,
+		conflict:    repo.ConflictTriage.TotalCount + repo.ConflictHuman.TotalCount + repo.ConflictBlocked.TotalCount,
+		trackerKids: map[int]trackerChildren{},
 	}
 	for _, n := range repo.WorkingTasks.Nodes {
 		snap.workingTasks = append(snap.workingTasks, statusTask{
@@ -257,6 +282,15 @@ func statusSnapshotFrom(e *Env, resp *statusOverviewResp) *statusSnapshot {
 		snap.trackers = append(snap.trackers, statusTask{
 			number: strconv.Itoa(n.Number),
 		})
+		// #1134: both riders land in the kid entry — an empty ledger
+		// or childless page decodes zero and the plain marker stays;
+		// only an eligible fence pair turns the line into a team.
+		snap.trackerKids[n.Number] = trackerChildren{
+			closed:   closedSubIssues(n.SubIssues.Nodes),
+			total:    n.SubIssues.TotalCount,
+			nodes:    n.SubIssues.Nodes,
+			comments: n.Comments.Nodes,
+		}
 	}
 	for _, pr := range repo.PullRequests.Nodes {
 		if !botUserMatches(pr.Author.Login, e.BotUser) {

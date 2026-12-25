@@ -97,7 +97,7 @@ func TestListFull(t *testing.T) {
 	wantQ := "gh api graphql -f query=" + listTimelineQuery("mlhamel/factory", []int{45, 43, 44}, []int{42})
 	// The children scan builds its document inline (listTrackerChildren,
 	// no builder fn to pin) — the want line below is the literal.
-	wantKidsQ := `gh api graphql -f query={ repository(owner: "mlhamel", name: "factory") { i1039: issue(number: 1039) { subIssues(first: 50) { totalCount nodes { state } } } } }`
+	wantKidsQ := `gh api graphql -f query={ repository(owner: "mlhamel", name: "factory") { i1039: issue(number: 1039) { subIssues(first: 50) { totalCount nodes { number title state body labels(first: 20) { nodes { name } } } } comments(last: 50) { nodes { body } } } } }`
 	for _, wantLine := range []string{
 		"gh issue list --repo mlhamel/factory --state open --limit 1000 --json number,title,labels,body",
 		wantQ,
@@ -218,8 +218,10 @@ func TestListTrackerWaitingOnOpenChildren(t *testing.T) {
 	invocations := string(log)
 	// The scan builds its document inline (listTrackerChildren, no
 	// builder fn to pin) — the want line below is the literal, one
-	// subIssues alias per tracker row.
-	wantKidsQ := `gh api graphql -f query={ repository(owner: "mlhamel", name: "factory") { i1039: issue(number: 1039) { subIssues(first: 50) { totalCount nodes { state } } } } }`
+	// subIssues + comments alias per tracker row. #1134: the alias now
+	// carries the child detail fields the team slice states map off,
+	// plus the tracker's comment ledger the team detection scans.
+	wantKidsQ := `gh api graphql -f query={ repository(owner: "mlhamel", name: "factory") { i1039: issue(number: 1039) { subIssues(first: 50) { totalCount nodes { number title state body labels(first: 20) { nodes { name } } } } comments(last: 50) { nodes { body } } } } }`
 	if !containsWholeLine(invocations, wantKidsQ) {
 		t.Fatalf("children scan missing %q; log:\n%s", wantKidsQ, invocations)
 	}

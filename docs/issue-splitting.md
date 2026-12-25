@@ -146,6 +146,14 @@ sub-issues carry the verifiable criteria. The open parent is not
 re-picked: `agent-ready` was removed at claim, and pickup requires
 open + `agent-ready`.
 
+A `teamplan`-eligible tracker — an eligible `team-verdict` plus a
+parseable `teamplan` fence on its ledger — renders as a team tracker
+instead of the plain marker: the roles, who acts next, and one line
+per slice with the state its matched sub-issue sits in
+(`docs/team-mode.md`, #1134). The read is display-only: the children
+are the ordinary drainable sub-issues this section governs, and any
+detection miss renders the plain markers above.
+
 The parent's own end state comes later, from the drainer's
 completion lane — never from the splitting session. On completion
 evidence (the parent open, at least one direct sub-issue, none

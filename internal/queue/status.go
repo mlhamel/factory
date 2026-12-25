@@ -813,8 +813,13 @@ func workingTaskLines(b *strings.Builder, e *Env, repo string, snap *statusSnaps
 // trackerTaskLines writes one marker line per open #1039 tracker
 // parent: "queue: #N — tracker". Trackers are not queue work — the
 // marker replaces any agent-state label and carries no progress
-// machinery; sub-issue progress surfaces on the tree instead. Same gh
-// gating as the counts: no helper or repo, no lines.
+// machinery; sub-issue progress surfaces on the tree instead. #1134: a
+// tracker whose inline ledger carries an eligible team plan renders
+// its team line instead — who acts next, the action and the slice
+// counts; every miss keeps the plain marker, and the REST fallback has
+// no team data to offer — the batched snapshot is the one path with
+// it, so the fallback prints the plain markers only. Same gh gating as
+// the counts: no helper or repo, no lines.
 func trackerTaskLines(b *strings.Builder, e *Env, repo string, snap *statusSnapshot) {
 	if !executable(e.TokenBin) || !lookPath("gh") {
 		return
@@ -823,23 +828,27 @@ func trackerTaskLines(b *strings.Builder, e *Env, repo string, snap *statusSnaps
 		return
 	}
 	tracker := string(labelstate.LabelTracker)
+	var numbers []string
+	var kids map[int]trackerChildren
 	if snap != nil {
 		for _, task := range snap.trackers {
-			seg := fmt.Sprintf("queue: #%s — %s", task.number, tracker)
-			b.WriteString(e.HUD.Fer + seg + e.HUD.Reset + "\n")
+			numbers = append(numbers, task.number)
 		}
-		return
+		kids = snap.trackerKids
+	} else {
+		out := GhQuery(e, "issue", "list", "--repo", repo,
+			"--label", tracker, "--limit", "10",
+			"--json", "number", "--jq", ".[].number")
+		for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || !isAllDigits(line) {
+				continue
+			}
+			numbers = append(numbers, line)
+		}
 	}
-	out := GhQuery(e, "issue", "list", "--repo", repo,
-		"--label", tracker, "--limit", "10",
-		"--json", "number", "--jq", ".[].number")
-	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || !isAllDigits(line) {
-			continue
-		}
-		seg := fmt.Sprintf("queue: #%s — %s", line, tracker)
-		b.WriteString(e.HUD.Fer + seg + e.HUD.Reset + "\n")
+	for _, line := range teamStatusTrackerLines(e, numbers, kids) {
+		b.WriteString(line + "\n")
 	}
 }
 

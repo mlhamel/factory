@@ -163,12 +163,17 @@ func List(e *Env) (string, error) {
 		}
 	}
 	tChildren := listTrackerChildren(e, repo, trackers)
+	// #1134: the team-mode views map off the same tracker scan, pure —
+	// the ledgers and children pages both arrive in the entries, so the
+	// mapper runs no gh I/O; a derive miss degrades to the tracker's
+	// plain render.
+	trackerTeam := trackerTeamStatuses(tChildren, teamLabelNamesOf(e))
 	sp.Stop()
 	g := new(errgroup.Group)
 	g.SetLimit(listGHConcurrency)
 	for _, j := range jobs {
 		g.Go(func() error {
-			rows[j.section][j.row] = listRow(e, sections[j.section].role, sections[j.section].emoji, j.issue, timelines, prs, holdStates, tChildren)
+			rows[j.section][j.row] = listRow(e, sections[j.section].role, sections[j.section].emoji, j.issue, timelines, prs, holdStates, tChildren, trackerTeam)
 			return nil
 		})
 	}
@@ -261,7 +266,7 @@ func holdAnnotation(blockers []int, states map[int]string) string {
 // after the log segment. tChildren feeds the tracker row's
 // waiting-on-children suffix (#1109); the gate row (#1109) renders no
 // queue machinery at all — the owner's wait needs no dates.
-func listRow(e *Env, role, emoji string, issue ghIssue, timelines labeledSinceIndex, prs prLinkIndex, holdStates map[int]string, tChildren map[int]trackerChildren) string {
+func listRow(e *Env, role, emoji string, issue ghIssue, timelines labeledSinceIndex, prs prLinkIndex, holdStates map[int]string, tChildren map[int]trackerChildren, trackerTeam map[int]teamTrackerStatus) string {
 	n := strconv.Itoa(issue.Number)
 	logFile := newestLogInDir(e, n)
 	since := workingSince(e, n)
@@ -298,7 +303,14 @@ func listRow(e *Env, role, emoji string, issue ghIssue, timelines labeledSinceIn
 		// the mapped children's, rendered on the tree). #1109: the line
 		// suffices its wait — open children render the same cuivre wait
 		// the tree does; a failed scan or a fully closed page keeps the
-		// bare #1042 marker.
+		// bare #1042 marker. #1134: when the comments carry an eligible
+		// team plan, the row renders as a team tracker instead — roles,
+		// who acts next, one line per slice (the slice states carry the
+		// open-children story the wait line used to).
+		if st, ok := trackerTeam[issue.Number]; ok {
+			b.WriteString(st.listDetail(e, emoji))
+			break
+		}
 		if c := tChildren[issue.Number]; c.total > c.closed {
 			fmt.Fprintf(&b, "    %s tracker %s· waiting on open children (%d/%d closed)%s\n",
 				emoji, p.Cuivre, c.closed, c.total, p.Reset)
@@ -515,6 +527,14 @@ const (
 	// graphql refuses the connection without a bound, and totalCount
 	// carries the full count past the window anyway.
 	trackerChildrenWindow = 50
+
+	// #1134: the team-mode rider windows — trackerLabelWindow is the
+	// per-child label page both selecters carry, trackerCommentWindow
+	// the per-tracker comment ledger (the verdict + teamplan fences
+	// live in the newest comments; the ledger arrives oldest→newest
+	// either way, so lastFenced keeps its REST-ledger order).
+	trackerLabelWindow   = 20
+	trackerCommentWindow = 50
 )
 
 const labeledTimelineItems = `labeled: timelineItems(last: %d, itemTypes: [LABELED_EVENT]) { nodes { ... on LabeledEvent { createdAt label { name } } } }`
@@ -751,11 +771,16 @@ func listTimelines(e *Env, repo string, labeled, done []int) (labeledSinceIndex,
 }
 
 // trackerChildren carries the #1109 waiting-on-children counters a
-// tracker row's suffix renders off: the one-level sub-issue page's
-// totalCount and how many children closed. A failed scan contributes
-// no entry and the row keeps the bare marker.
+// tracker row's suffix renders off — the one-level sub-issue page's
+// totalCount and how many children closed — plus #1134's nodes slice:
+// the page's children as scanned (number, title, state, body, labels),
+// the raw material the team slice states map off. comments rides
+// along: the tracker comment ledger the team detection scans. A failed
+// scan contributes no entry and the row keeps the bare marker.
 type trackerChildren struct {
 	closed, total int
+	nodes         []ghSubState
+	comments      []reconComment
 }
 
 // ghTrackerChildrenResp mirrors ghTimelineResp: the batched children
@@ -766,23 +791,38 @@ type ghTrackerChildrenResp struct {
 		Message string `json:"message"`
 	} `json:"errors"`
 	Data struct {
-		Repository map[string]ghSubIssuePage `json:"repository"`
+		Repository map[string]ghSubIssueNode `json:"repository"`
 	} `json:"data"`
 }
 
-// ghSubIssuePage is the one-level sub-issue page the children scan
-// selects: the totalCount and the page's children's states. A
-// gqltree-<N> fixture (the show-tree wave's shape) decodes into it —
-// the number, title and label fields fall away.
-type ghSubIssuePage struct {
+// ghSubIssueNode is one alias issue-node of the children scan — the
+// issue object whose `subIssues` field is the one-level child page
+// (totalCount plus the children's number, title, state, body and
+// labels — the page #1134 reads the team slice states and the #1109
+// counts off) and whose `comments` field is the tracker's own comment
+// ledger, the second rider (the team fence scan). A
+// gqltree-<N> fixture (the show-tree wave's shape) decodes into it: a
+// thinner fixture leaves the newer fields zero (the counts keep
+// working off state alone, the team detection degrades to the plain
+// render).
+type ghSubIssueNode struct {
 	SubIssues struct {
 		TotalCount int          `json:"totalCount"`
 		Nodes      []ghSubState `json:"nodes"`
 	} `json:"subIssues"`
+	Comments struct {
+		Nodes []reconComment `json:"nodes"`
+	} `json:"comments"`
 }
 
 type ghSubState struct {
-	State string `json:"state"`
+	Number int    `json:"number"`
+	Title  string `json:"title"`
+	State  string `json:"state"`
+	Body   string `json:"body"`
+	Labels struct {
+		Nodes []ghLabel `json:"nodes"`
+	} `json:"labels"`
 }
 
 // listTrackerChildren batch-scans the trackers' one-level sub-issue
@@ -805,8 +845,8 @@ func listTrackerChildren(e *Env, repo string, numbers []int) map[int]trackerChil
 		}
 		seen[n] = true
 		issues = append(issues, fmt.Sprintf(
-			`i%d: issue(number: %d) { subIssues(first: %d) { totalCount nodes { state } } }`,
-			n, n, trackerChildrenWindow))
+			`i%d: issue(number: %d) { subIssues(first: %d) { totalCount nodes { number title state body labels(first: %d) { nodes { name } } } } comments(last: %d) { nodes { body } } }`,
+			n, n, trackerChildrenWindow, trackerLabelWindow, trackerCommentWindow))
 	}
 	raw, err := GhApp(e, "api", "graphql", "-f", "query="+
 		fmt.Sprintf(`{ repository(owner: %s, name: %s) { %s } }`,
@@ -826,17 +866,31 @@ func listTrackerChildren(e *Env, repo string, numbers []int) map[int]trackerChil
 		if err != nil {
 			continue
 		}
-		closed := 0
-		for _, sub := range page.SubIssues.Nodes {
-			if strings.EqualFold(sub.State, "CLOSED") {
-				closed++
-			}
-		}
 		// A totalCount of zero (a tracker with no children) lands here
 		// too — the row reads it as nothing to wait on and stays bare.
-		out[n] = trackerChildren{closed: closed, total: page.SubIssues.TotalCount}
+		// #1134: the scanned children and comment ledger ride along
+		// for the team render.
+		out[n] = trackerChildren{
+			closed:   closedSubIssues(page.SubIssues.Nodes),
+			total:    page.SubIssues.TotalCount,
+			nodes:    page.SubIssues.Nodes,
+			comments: page.Comments.Nodes,
+		}
 	}
 	return out
+}
+
+// closedSubIssues counts the CLOSED children of one scanned sub-issue
+// page — the same reduction the comment-ledger-free #1109 counters ran
+// before #1134, shared now with the status snapshot's inline page.
+func closedSubIssues(subs []ghSubState) int {
+	closed := 0
+	for _, sub := range subs {
+		if strings.EqualFold(sub.State, "CLOSED") {
+			closed++
+		}
+	}
+	return closed
 }
 
 // listBrokenSince renders a human row's "broken" date off the batched
