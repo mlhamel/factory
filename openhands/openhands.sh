@@ -265,7 +265,7 @@ write_config() {
         "glm-5.2:cloud": { "limit": { "context": 65536, "output": 65536 } },
         "inkling-2-small:cloud": { "limit": { "context": 65536, "output": 65536 } },
         "gemma4:cloud": { "limit": { "context": 65536, "output": 65536 } },
-        "kimi-k2.7-code:cloud": { "limit": { "context": 65536, "output": 65536 } },
+        "deepseek-v4.1-flash:1214-cloud": { "limit": { "context": 65536, "output": 65536 } },
         "qwen3:4b": { "limit": { "context": 65536, "output": 65536 } },
         "gemma4:26b": { "limit": { "context": 65536, "output": 65536 } },
         "llama3:latest": { "limit": { "context": 65536, "output": 65536 } }

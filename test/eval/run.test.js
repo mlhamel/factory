@@ -137,9 +137,9 @@ test("defaultModel reads opencode.json and falls back without one", () => {
   fs.mkdirSync(path.join(dir, "opencode"));
   fs.writeFileSync(
     path.join(dir, "opencode", "opencode.json"),
-    JSON.stringify({ model: "ollama/kimi-k2.7-code:cloud" }),
+    JSON.stringify({ model: "ollama/deepseek-v4.1-flash:1214-cloud" }),
   );
-  assert.equal(defaultModel(dir), "ollama/kimi-k2.7-code:cloud");
+  assert.equal(defaultModel(dir), "ollama/deepseek-v4.1-flash:1214-cloud");
   fs.rmSync(path.join(dir, "opencode"), { recursive: true, force: true });
   assert.equal(defaultModel(dir), "ollama/glm-5.3-flash:cloud");
   fs.rmSync(dir, { recursive: true, force: true });
@@ -149,13 +149,13 @@ test("evalConfig pins the gateway models with a context limit", () => {
   const config = evalConfig("ollama/glm-5.3-flash:cloud");
   assert.equal(config.model, "ollama/glm-5.3-flash:cloud");
   assert.deepEqual(Object.keys(config.providers.ollama.models).sort(), [
+    "deepseek-v4.1-flash:1214-cloud",
     "gemma4:26b",
     "gemma4:cloud",
     "glm-5.2:cloud",
     "glm-5.3-flash:cloud",
     "glm-5.3:cloud",
     "inkling-2-small:cloud",
-    "kimi-k2.7-code:cloud",
     "llama3:latest",
     "qwen3:4b",
   ]);
@@ -171,8 +171,8 @@ test("resolveModel strips :cloud and maps gemma4 in cloud mode, unchanged otherw
   );
   assert.equal(resolveModel("ollama/gemma4:cloud", key), "ollama/gemma4:31b");
   assert.equal(
-    resolveModel("ollama/kimi-k2.7-code:cloud", key),
-    "ollama/kimi-k2.7-code",
+    resolveModel("ollama/deepseek-v4.1-flash:1214-cloud", key),
+    "ollama/deepseek-v4.1-flash:1214",
   );
   // Idempotent: an already-resolved id is returned unchanged.
   assert.equal(
@@ -213,12 +213,12 @@ test("evalConfig points the ollama provider at the cloud endpoint when the key i
   // The cloud API names models without the `:cloud` suffix.
   assert.equal(config.model, "ollama/glm-5.3-flash");
   assert.deepEqual(Object.keys(config.providers.ollama.models).sort(), [
+    "deepseek-v4.1-flash:1214",
     "gemma4:31b",
     "glm-5.2",
     "glm-5.3",
     "glm-5.3-flash",
     "inkling-2-small",
-    "kimi-k2.7-code",
   ]);
   for (const m of Object.values(config.providers.ollama.models))
     assert.deepEqual(m, { limit: { context: 65536 } });

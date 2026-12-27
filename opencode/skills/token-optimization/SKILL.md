@@ -90,12 +90,12 @@ pub struct SystemData {
 
 Divide labor by model strength; pin per agent via `model:` frontmatter.
 
-| Responsibility                              | Model                         | Where                                    |
-| ------------------------------------------- | ----------------------------- | ---------------------------------------- |
-| Heavy build work                            | `ollama/glm-5.3:cloud`        | `agents/build-no-flash.md`               |
-| Fast build work (default)                   | `ollama/glm-5.3-flash:cloud`  | global default                           |
-| Independent review, diagrams (cross-family) | `ollama/kimi-k2.7-code:cloud` | `agents/review.md`, `agents/diagrams.md` |
-| Routine internal tasks (titles, summaries)  | `ollama/glm-5.3-flash:cloud`  | `agents.title.model` in `opencode.json`  |
+| Responsibility                              | Model                                   | Where                                    |
+| ------------------------------------------- | --------------------------------------- | ---------------------------------------- |
+| Heavy build work                            | `ollama/glm-5.3:cloud`                  | `agents/build-no-flash.md`               |
+| Fast build work (default)                   | `ollama/glm-5.3-flash:cloud`            | global default                           |
+| Independent review, diagrams (cross-family) | `ollama/deepseek-v4.1-flash:1214-cloud` | `agents/review.md`, `agents/diagrams.md` |
+| Routine internal tasks (titles, summaries)  | `ollama/glm-5.3-flash:cloud`            | `agents.title.model` in `opencode.json`  |
 
 ## 6. Gateway
 

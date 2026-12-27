@@ -53,8 +53,8 @@
           "name": "gemma4:cloud",
           "limit": { "context": 65536 }
         },
-        "kimi-k2.7-code:cloud": {
-          "name": "kimi-k2.7-code:cloud",
+        "deepseek-v4.1-flash:1214-cloud": {
+          "name": "deepseek-v4.1-flash:1214-cloud",
           "limit": { "context": 65536 }
         },
         "inkling-2-small:cloud": {

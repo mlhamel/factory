@@ -265,7 +265,7 @@ profile per mode, directly into the `openhands-state` volume
 - `opencode-build` — the built-in agent, the only profile that can edit
 - `opencode-ask` — read-only, straightforward answers
 - `opencode-plan` — prepares a plan without changing anything
-- `opencode-review` — code review by Kimi (also a subagent via `@review`)
+- `opencode-review` — code review by DeepSeek (also a subagent via `@review`)
 
 All point to Command: `/home/openhands/.opencode/bin/opencode acp` and
 Model: `ollama/glm-5.3-flash:cloud` — no manual setting anymore. Then, a

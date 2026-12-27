@@ -1869,7 +1869,7 @@ const pgrepListStubBody = `cat "${PGREP_LIST_OUT:?}"`
 // omits the head-segment so the sha regex misses, like a prompt the
 // fingerprint can't be read from.
 func conflictSessionLine(pr, branch, sha, title string) string {
-	line := fmt.Sprintf("1234567 opencode run --standalone --auto --archived --title %s -m ollama/kimi-k2:cloud -- "+
+	line := fmt.Sprintf("1234567 opencode run --standalone --auto --archived --title %s -m ollama/glm-5.3-flash:cloud -- "+
 		"You are the factory's agent running a conflict-resolution session for pull request #%s in mlhamel--factory.",
 		title, pr)
 	if branch != "" {
@@ -1980,7 +1980,7 @@ func TestStatusConflictRunningSessions(t *testing.T) {
 // shape as conflictSessionLine, the CI-fix prompt noun and the CI
 // prompt's up-to-date rule instead of the rebase one.
 func ciSessionLine(pr, branch, sha, title string) string {
-	line := fmt.Sprintf("1234567 opencode run --standalone --auto --archived --title %s -m ollama/kimi-k2:cloud -- "+
+	line := fmt.Sprintf("1234567 opencode run --standalone --auto --archived --title %s -m ollama/glm-5.3-flash:cloud -- "+
 		"You are the factory's agent running a CI-fix session for pull request #%s in mlhamel--factory.",
 		title, pr)
 	if branch != "" {
