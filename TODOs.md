@@ -276,7 +276,8 @@ while nobody is at the machine. OpenHands Agent Canvas is the chosen
 trial: MIT, self-hosted, Docker sandbox, LiteLLM so the Ollama gateway
 stays in the loop. The two other recommended additions from the tour —
 Langfuse (self-hosted observability) and Spec Kit (spec → plan → tasks)
-— are not part of this section.
+— are not part of this section. Drop decided (2026-12-27, #1169): the
+removal is commissioned as #1205 (sub-issue of the tracker #1168).
 
 - [x] **Essai local** — Agent Canvas 1.43.0 in a Docker sandbox on the
       Framework, model `openai/glm-5.3-flash:cloud` via the Ollama gateway
@@ -351,8 +352,13 @@ Langfuse (self-hosted observability) and Spec Kit (spec → plan → tasks)
 - [ ] **PC dédié** — if the trial concludes, move the same Docker setup
       to the always-on PC as a systemd service with an API key, reached
       from the Framework over Tailscale.
-- [ ] **Décision** — adopt OpenHands as the factory's async agent, or
-      drop it, with the reason noted here.
+- [x] **Décision** — dropped (2026-12-27): the async-agent slot went to
+      the opencode-based queue drainer (2026-11-30), the control-plane
+      comparison chose opencode's self-shipped web UI over Canvas, and
+      the helper `gh-app-token`'s modes already live in the factory
+      binary (`internal/ghapp`). Removal commissioned as the agent-ready
+      issue #1205 — re-home `gh-app-token` to `opencode/bin/` before
+      `git rm openhands/` — sub-issue of the tracker #1168.
 
 ## Opencode web UI (Tailscale)
 
