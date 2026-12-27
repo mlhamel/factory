@@ -302,6 +302,19 @@ re-validate against current tool versions first:
   asked for): what lives where, custody rules, and the rotation
   procedure.
 
+## Gitleaks allowlist (opencode/bin/lint-secrets)
+
+The repo lint runs gitleaks over full git history with `--redact`. When
+it reports a secret that is a test fixture or demo constant, not a
+credential, add a scoped `[allowlist] paths` entry to `.gitleaks.toml`
+with a comment saying why — that is what the lint failure message
+points at. Entries are evaluated even under `--redact`: gitleaks 8.30
+matches allowlist `regexes` against the redacted `REDACTED` value, so
+value-scoped entries are inert; only `paths` entries filter. Keep the
+paths narrow and one reason per entry: a secret-shaped string in a
+path outside the allowlist still fails the lint, which is the intended
+friction.
+
 ## Sources
 
 - [Issue #70 — evaluate secrets management](https://github.com/mlhamel/factory/issues/70)
