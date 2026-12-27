@@ -1,0 +1,27 @@
+# Allowlist for opencode/bin/lint-secrets (issue #1166): repo's gitleaks
+# config. [extend] useDefault keeps the default ruleset active; the
+# allowlist below is scoped to file paths (gitleaks 8.30 matches allowlist
+# regexes against --redact-ed secret values, so value-scoped entries are
+# inert under our lint) and each path names why it is not a credential.
+# Keep entries narrow: a secret-shaped string outside these paths still
+# trips the lint.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "test/demo fixtures: synthetic token body + stub key"
+paths = [
+  # ghs_demo7710DEMOINSTALLATIONTOKEN0notacredential — the deterministic
+  # demo token the demo API server mints and the manifest-flow test
+  # asserts against; body literally spells "notacredential".
+  '''^test/shell/cases/49-github-app-manifest-flow\.sh$''',
+  '''^test/e2e/demo/api-server\.py$''',
+  # Fabricated PEM for GITHUB_APP_KEY in install_test.go; body is STUB.
+  '''^internal/triage/install_test\.go$''',
+  # Fabricated PEM in TestAppPEMFromWire: body is literally "abc", never
+  # parsed as a key. The private-key rule fires on this fixture only
+  # when gitleaks decodes the whole file as one hunk (root-commit
+  # scans, like the CI shallow checkout), which is why the full-history
+  # lint stays green.
+  '''^internal/queue/setup_githubapp_test\.go$''',
+]

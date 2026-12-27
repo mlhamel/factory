@@ -183,6 +183,31 @@ in `.github/workflows/lint.yml` — the same zizmor-clean shape as the
 `persist-credentials: false`) — so a finding that fails `make lint`
 on a local branch fails the PR on GitHub too.
 
+## The secrets lint
+
+Between Layer 1 and Layer 2: keeping hardcoded credentials out of the
+tree is repo hygiene, and since issue #1166 `make lint` runs
+`opencode/bin/lint-secrets`, which scans the tracked tree's git history
+with gitleaks and fails the target on any finding. The gitleaks version
+is pinned in `versions.env`; the binary resolves from `GITLEAKS_BIN`,
+a PATH `gitleaks`, or a sha256-verified release download cached under
+`~/.cache/factory/gitleaks`. When that download cannot be fetched — the
+egress-restricted shape of issue #689 — the stage skips locally with a
+warning on stderr and exit 0 (a fetch failure degrades; the `_BIN` env
+override, a checksum mismatch and every other setup error stay a hard
+exit 2), because CI's `gitleaks` job in `.github/workflows/lint.yml`
+runs exactly this lint and gates the tree. A finding is silenced only
+by a scoped entry in `.gitleaks.toml` with a reason — nothing may
+blanket-suppress and still pass the lint; at pre-commit time the hook
+in `.pre-commit-config.yaml` (explicit `stages: [manual]`) scans
+staged changes instead. It acts on commits, not on agent tool calls,
+so it is neither Layer 2 nor Layer 3. Locally it rides in `make lint`;
+in CI it runs as a dedicated `gitleaks` job in
+`.github/workflows/lint.yml` — the same zizmor-clean shape as the
+`dockerfiles` job (pinned checkout, empty permissions block,
+`persist-credentials: false`) — so a finding that fails `make lint`
+on a local branch fails the PR on GitHub too.
+
 ## The prek hooks lint
 
 Between Layer 1 and Layer 2: keeping the tree clean under prek's full

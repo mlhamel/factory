@@ -172,17 +172,19 @@ ci-go-test-race: ## run go test -race ./... the way the CI runner env does (the 
 # lacking a run.sh case (lint-stubs, issue #401), and lint the tracked
 # Dockerfiles with hadolint (lint-dockerfiles, issue #594), and grep
 # markdown prose wraps out of blockquotes (lint-blockquotes, issue #663),
-# and run the repo's configured prek hooks over all tracked files
-# (lint-hooks, issue #780); the CI go job runs renames, stubs and the
-# blockquote lint inline, and dedicated jobs run the workflow, Dockerfile
-# and prek lints — full parity.
-lint: ## gofmt check + go vet + removed-name grep + stub/shell-case guard + Dockerfile hadolint + markdown blockquote lint + prek hooks lint (CI parity)
+# and scan the tracked tree's git history for hardcoded secrets with pinned
+# gitleaks (lint-secrets, issue #1166), and run the repo's configured prek
+# hooks over all tracked files (lint-hooks, issue #780); the CI go job runs
+# renames, stubs and the blockquote lint inline, and dedicated jobs run the
+# workflow, Dockerfile, secrets and prek lints — full parity.
+lint: ## gofmt check + go vet + removed-name grep + stub/shell-case guard + Dockerfile hadolint + hardcoded secret scan + markdown blockquote lint + prek hooks lint (CI parity)
 	@unformatted="$$(gofmt -l .)"; [ -z "$$unformatted" ] || { echo "unformatted: $$unformatted"; exit 1; }
 	go vet ./...
 	opencode/bin/lint-renames .
 	opencode/bin/lint-stubs .
 	opencode/bin/lint-workflows .
 	opencode/bin/lint-dockerfiles .
+	opencode/bin/lint-secrets .
 	opencode/bin/lint-blockquotes .
 	opencode/bin/lint-hooks .
 

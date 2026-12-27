@@ -43,3 +43,14 @@ repos:
             ^opencode/plugins/|
             ^eval/results/
           )
+
+  # Secret scanning (issue #1166): gitleaks against staged changes at
+  # pre-commit time; the tracked tree's git history is what `make lint`
+  # and CI's gitleaks job scan via opencode/bin/lint-secrets. Manual stage
+  # only — `prek run --all-files` runs the default stage and deliberately
+  # skips this hook, so building the golang-binary hook is never needed.
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks
+        stages: [manual]
