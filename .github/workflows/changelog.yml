@@ -49,7 +49,7 @@ jobs:
         run: go run ./cmd/factory changelog aggregate
       - name: reflow the folded changelog
         if: env.FRAGMENTS != '0'
-        run: npx -y prettier@3.1.0 --write CHANGELOG.md
+        run: npx -y prettier@3.10.2 --write CHANGELOG.md
       - name: lint the folded changelog
         if: env.FRAGMENTS != '0'
         uses: j178/prek-action@ffc18817213fd6a7359ef0c4a8f3bcbc1590bee2 # v3.1.2
@@ -72,7 +72,7 @@ jobs:
           git commit -m "docs: fold $FRAGMENTS changelog $noun into CHANGELOG.md"
           branch="chore/changelog-fold"
           git push --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/$branch"
-          body='Automated changelog fold: run factory changelog aggregate, reflow with prettier@3.1.0, prek-clean. Merging this PR lands the fold commit on master and empties changelog.d/; the merge-triggered run is a no-op. Evergreen PR: the next fold force-pushes the same branch and updates this PR.'
+          body='Automated changelog fold: run factory changelog aggregate, reflow with prettier@3.10.2, prek-clean. Merging this PR lands the fold commit on master and empties changelog.d/; the merge-triggered run is a no-op. Evergreen PR: the next fold force-pushes the same branch and updates this PR.'
           title="$(git log -1 --format=%s)"
           open_pr="$(gh pr list --head "$branch" --state open --repo "$GITHUB_REPOSITORY" --json number --jq '.[0].number // empty')"
           if [ -n "$open_pr" ]; then
