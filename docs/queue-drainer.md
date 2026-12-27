@@ -2470,7 +2470,7 @@ editing the data file. The per-host rationale lives in
   rustup installs still need a user-owned RUSTUP_HOME — the baked one
   stays root-owned (#999) and fmt/clippy ship baked (#1004);
 - `registry.npmjs.org` — npm packages: the documented
-  `npx -y prettier@3.1.0 --check` prose gate (#785);
+  `npx -y prettier@3.10.2 --check` prose gate (#785);
 - `models.opencode.ai` — the opencode client's model catalog
   (periodic `experimental/v2.0/api.json` sync); off the list that
   sync logs DENY bursts into the session log (27 observed in a 1 h
