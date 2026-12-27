@@ -660,6 +660,17 @@ func TestSetupIdempotentSecondRun(t *testing.T) {
 	}
 }
 
+func TestE2ERunShTracksLabelCatalogPin(t *testing.T) {
+	runSh, err := os.ReadFile(filepath.Join("..", "..", "test", "e2e", "run.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin := fmt.Sprintf("'labels: all %d already present'", len(setupLabels))
+	if !strings.Contains(string(runSh), pin) {
+		t.Errorf("test/e2e/run.sh misses the %d-label rerun pin %s; setupLabels and the e2e literal must move together", len(setupLabels), pin)
+	}
+}
+
 func TestSetupToolingRepoFlag(t *testing.T) {
 	e, _, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
 	writeLabelList(t, listFile)
