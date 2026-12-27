@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -480,6 +481,30 @@ func TestSetupReportsGrantExcludedRepoAsNotInstalled(t *testing.T) {
 	}
 }
 
+func TestSetupReportsAppAsRateLimited(t *testing.T) {
+	e, bin, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
+	writeLabelList(t, listFile)
+	stubBin(t, bin, "loginctl", "echo Linger=no")
+	// A rate-limit 403 shares the refusal's status and must never fold
+	// into the not-installed row: the fix is waiting out the window,
+	// not opening the installation URL.
+	t.Setenv("GH_STUB_TOKEN_RC", "1")
+	t.Setenv("GH_STUB_TOKEN_ERR", "installation rate limit exceeded (HTTP 403): API rate limit exceeded for installation ID 186818739 — quota resets at 2026-12-25 21:31:04 EST; wait out the window, then retry")
+	e.BotUser = "acme-cicd[bot]"
+
+	out, _, err := Setup(e, SetupOptions{NoInstall: true})
+	if !errors.Is(err, ErrSetupAction) {
+		t.Fatalf("App finding must come back action-required: %v", err)
+	}
+	want := "app: mlhamel/second-velocity is rate limited (installation quota exhausted) — wait for the 2026-12-25 21:31:04 EST window, then re-run factory setup"
+	if !strings.Contains(out, want) {
+		t.Fatalf("stdout missing %q:\n%s", want, out)
+	}
+	if strings.Contains(out, "not installed") || strings.Contains(out, "installations/new") {
+		t.Fatalf("rate limit folded into an installation row:\n%s", out)
+	}
+}
+
 // #779 regression pin, from both sides: the app preflight mints through
 // the token helper (logged in GH_STUB_TOKEN_LOG), and the gh stub —
 // which refuses the JWT-only installation endpoint outright — was never
@@ -530,6 +555,40 @@ func appMintStub(t *testing.T, insts string) {
 			strings.HasSuffix(r.URL.Path, "/access_tokens"):
 			fmt.Fprintf(w, `{"token":"tok-%s"}`,
 				strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/app/installations/"), "/access_tokens"))
+		default:
+			fmt.Fprint(w, `{"name":"stub"}`)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("GITHUB_API", srv.URL)
+}
+
+// appMintStubRepos mirrors appMintStub with an explicit /repos leg:
+// body and optional x-ratelimit-reset are attached, so a stage test can
+// force the reach check into a rate-limit 403. Paths outside /repos/
+// keep appMintStub's default (200 {"name":"stub"}) — mirrors stubAPI
+// in ghapp_test.go, keep the two in step.
+func appMintStubRepos(t *testing.T, insts, reposStatus, reposBody, reposReset string) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/app/installations":
+			fmt.Fprint(w, insts)
+		case r.Method == "POST" && strings.HasPrefix(r.URL.Path, "/app/installations/") &&
+			strings.HasSuffix(r.URL.Path, "/access_tokens"):
+			fmt.Fprintf(w, `{"token":"tok-%s"}`,
+				strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/app/installations/"), "/access_tokens"))
+		case r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/repos/"):
+			code, err := strconv.Atoi(reposStatus)
+			if err != nil {
+				code = http.StatusOK
+			}
+			if reposReset != "" {
+				w.Header().Set("x-ratelimit-reset", reposReset)
+			}
+			w.WriteHeader(code)
+			fmt.Fprint(w, reposBody)
 		default:
 			fmt.Fprint(w, `{"name":"stub"}`)
 		}

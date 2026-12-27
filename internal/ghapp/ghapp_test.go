@@ -106,14 +106,18 @@ type stubAPI struct {
 	insts      string
 	instStatus int            // when non-zero, forced status for the installations GET
 	repos      map[string]int // status per /repos/X path, default 200
+	reposBody  map[string]string
+	reposReset map[string]string // x-ratelimit-reset per /repos/X path
 }
 
 func newStubAPI(t *testing.T, insts string) *stubAPI {
 	s := &stubAPI{
-		insts:  insts,
-		auths:  map[string]string{},
-		bodies: map[string]string{},
-		repos:  map[string]int{},
+		insts:      insts,
+		auths:      map[string]string{},
+		bodies:     map[string]string{},
+		repos:      map[string]int{},
+		reposBody:  map[string]string{},
+		reposReset: map[string]string{},
 	}
 	s.srv = httptest.NewServer(http.HandlerFunc(s.handle(t)))
 	t.Cleanup(s.srv.Close)
@@ -162,7 +166,11 @@ func (s *stubAPI) handle(t *testing.T) http.HandlerFunc {
 			if !ok {
 				code = http.StatusOK
 			}
+			if reset := s.reposReset[r.URL.Path]; reset != "" {
+				w.Header().Set("x-ratelimit-reset", reset)
+			}
 			w.WriteHeader(code)
+			fmt.Fprint(w, s.reposBody[r.URL.Path])
 		default:
 			t.Errorf("unexpected stub call %s %s", r.Method, r.URL.Path)
 			http.Error(w, "stub 404", http.StatusNotFound)
@@ -505,6 +513,74 @@ func TestTokenInvalidRepoShortPath(t *testing.T) {
 func TestTokenRepoNotReachable(t *testing.T) {
 	s := newStubAPI(t, `[{"id":1,"account":{"login":"aaa"}}]`)
 	s.repos["/repos/aaa/bbb"] = http.StatusNotFound
+	out, errMsg, code := Run([]string{"token", "--repo", "aaa/bbb"}, appOpts(t, s, nil))
+	if code != 1 {
+		t.Fatalf("exit code: want 1, got %d", code)
+	}
+	want := "ghapp: ERROR: token cannot reach aaa/bbb (grant repository access to the App, or check OWNER/NAME)\n"
+	if errMsg != want {
+		t.Fatalf("stderr:\nwant: %q\ngot:  %q", want, errMsg)
+	}
+	if out != "" {
+		t.Fatalf("stdout: want empty, got %q", out)
+	}
+}
+
+func TestTokenRepoRateLimited(t *testing.T) {
+	// A rate-limit 403 shares the refusal's status and only the body
+	// names the quota: the die must report the rate limit and the
+	// reset window, never "token cannot reach" / "not installed".
+	s := newStubAPI(t, `[{"id":1,"account":{"login":"aaa"}}]`)
+	s.repos["/repos/aaa/bbb"] = http.StatusForbidden
+	s.reposBody["/repos/aaa/bbb"] = "API rate limit exceeded for installation ID 186818739"
+	s.reposReset["/repos/aaa/bbb"] = "1798338664"
+	out, errMsg, code := Run([]string{"token", "--repo", "aaa/bbb"}, appOpts(t, s, nil))
+	if code != 1 {
+		t.Fatalf("exit code: want 1, got %d", code)
+	}
+	for _, want := range []string{"rate limit", "quota resets at"} {
+		if !strings.Contains(errMsg, want) {
+			t.Fatalf("stderr misses %q:\n%s", want, errMsg)
+		}
+	}
+	for _, banned := range []string{"token cannot reach", "App is not installed for"} {
+		if strings.Contains(errMsg, banned) {
+			t.Fatalf("stderr misreports %q:\n%s", banned, errMsg)
+		}
+	}
+	if out != "" {
+		t.Fatalf("stdout: want empty, got %q", out)
+	}
+}
+
+func TestTokenRepoRateLimitedNoReset(t *testing.T) {
+	// A rate-limit 403 with no x-ratelimit-reset header: the die must
+	// carry the bare wait-out text — never a zero-epoch 1970 window.
+	s := newStubAPI(t, `[{"id":1,"account":{"login":"aaa"}}]`)
+	s.repos["/repos/aaa/bbb"] = http.StatusForbidden
+	s.reposBody["/repos/aaa/bbb"] = "API rate limit exceeded for installation ID 186818739"
+	out, errMsg, code := Run([]string{"token", "--repo", "aaa/bbb"}, appOpts(t, s, nil))
+	if code != 1 {
+		t.Fatalf("exit code: want 1, got %d", code)
+	}
+	if !strings.Contains(errMsg, "wait out the reset window") {
+		t.Fatalf("stderr misses the bare wait-out die:\n%s", errMsg)
+	}
+	for _, banned := range []string{"quota resets at", "1970", "token cannot reach", "App is not installed for"} {
+		if strings.Contains(errMsg, banned) {
+			t.Fatalf("stderr misreports %q:\n%s", banned, errMsg)
+		}
+	}
+	if out != "" {
+		t.Fatalf("stdout: want empty, got %q", out)
+	}
+}
+
+func TestTokenRepoForbiddenNotRateLimited(t *testing.T) {
+	// A 403 that no longer names a quota keeps the reach die verbatim.
+	s := newStubAPI(t, `[{"id":1,"account":{"login":"aaa"}}]`)
+	s.repos["/repos/aaa/bbb"] = http.StatusForbidden
+	s.reposBody["/repos/aaa/bbb"] = "Resource not accessible by integration"
 	out, errMsg, code := Run([]string{"token", "--repo", "aaa/bbb"}, appOpts(t, s, nil))
 	if code != 1 {
 		t.Fatalf("exit code: want 1, got %d", code)

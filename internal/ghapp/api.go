@@ -23,17 +23,18 @@ var apiClient = &http.Client{
 	},
 }
 
-// api performs one API call: JSON bearer request, body on success,
-// the script's die() message on anything else (curl -f fails on HTTP
-// >= 400, transport errors fail the same way).
-func (a *app) api(method, url, bearer, body string) ([]byte, error) {
+// do performs one API call and hands back the raw response: status,
+// response headers and body. Only request-build and transport errors
+// fail here, with the script's die message — every consumer decides
+// what a non-2xx status means.
+func (a *app) do(method, url, bearer, body string) (int, http.Header, []byte, error) {
 	var rd io.Reader
 	if body != "" {
 		rd = bytes.NewBufferString(body)
 	}
 	req, err := http.NewRequest(method, url, rd)
 	if err != nil {
-		return nil, fmt.Errorf("API call failed: %s %s (check network, key validity and clock)", method, url)
+		return 0, nil, nil, fmt.Errorf("API call failed: %s %s (check network, key validity and clock)", method, url)
 	}
 	req.Header.Set("Authorization", "Bearer "+bearer)
 	req.Header.Set("Accept", "application/vnd.github+json")
@@ -42,14 +43,39 @@ func (a *app) api(method, url, bearer, body string) ([]byte, error) {
 	}
 	resp, err := apiClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("API call failed: %s %s (check network, key validity and clock)", method, url)
+		return 0, nil, nil, fmt.Errorf("API call failed: %s %s (check network, key validity and clock)", method, url)
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(resp.Body)
-	if err != nil || resp.StatusCode >= 400 { // curl -f: HTTP >= 400 only
+	data, readErr := io.ReadAll(resp.Body)
+	return resp.StatusCode, resp.Header, data, readErr
+}
+
+// api performs one API call: JSON bearer request, body on success,
+// the script's die() message on anything else (curl -f fails on HTTP
+// >= 400, transport errors fail the same way).
+func (a *app) api(method, url, bearer, body string) ([]byte, error) {
+	status, _, data, err := a.do(method, url, bearer, body)
+	if err != nil || status >= 400 { // curl -f: HTTP >= 400 only
 		return nil, fmt.Errorf("API call failed: %s %s (check network, key validity and clock)", method, url)
 	}
 	return data, nil
+}
+
+// rateLimitError is the die for an exhausted quota on the reach check:
+// GitHub answers a rate limit and a repository refusal with the same
+// 403, only the body names the exceeded quota. When GitHub carries an
+// x-ratelimit-reset epoch the die localizes when the window reopens
+// ("quota resets at <time>", the exact lead the setup folds extract);
+// the wording never collides with the not-installed die — a rate-limit
+// fix is waiting out the window, never (re)installing the App.
+func rateLimitError(status int, body string, header http.Header) error {
+	msg := fmt.Sprintf("installation rate limit exceeded (HTTP %d): %s",
+		status, strings.TrimSpace(body))
+	if epoch, err := strconv.ParseInt(header.Get("x-ratelimit-reset"), 10, 64); err == nil && epoch > 0 {
+		return fmt.Errorf("%s — quota resets at %s; wait out the window, then retry",
+			msg, time.Unix(epoch, 0).Local().Format("2006-01-02 15:04:05 MST"))
+	}
+	return fmt.Errorf("%s — wait out the reset window, then retry", msg)
 }
 
 // installation is one row of the "login<TAB>installation_id" lines the
@@ -179,8 +205,17 @@ func (a *app) mintToken(repo string) (string, error) {
 	}
 	if repo != "" {
 		// The repo check is a bare curl with the minted token (not the
-		// api() helper): its failure names the repo, not the API.
-		if _, err := a.api("GET", a.cfg.api+"/repos/"+repo, parsed.Token, ""); err != nil {
+		// api() helper): its failure names the repo, not the API. The
+		// raw response is read so an exhausted quota is classified
+		// first — a rate-limit 403 shares the refusal's status and must
+		// never report the repo unreachable.
+		status, header, respBody, err := a.do("GET", a.cfg.api+"/repos/"+repo, parsed.Token, "")
+		if err != nil || status >= 400 {
+			if status == http.StatusForbidden || status == http.StatusTooManyRequests {
+				if strings.Contains(strings.ToLower(string(respBody)), "rate limit") {
+					return "", rateLimitError(status, string(respBody), header)
+				}
+			}
 			return "", fmt.Errorf("token cannot reach %s (grant repository access to the App, or check OWNER/NAME)", repo)
 		}
 	}

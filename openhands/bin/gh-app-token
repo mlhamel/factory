@@ -45,7 +45,9 @@ KEY_FILE="${GITHUB_APP_KEY_FILE:-/run/openhands-github-app.pem}"
 REPO=""
 INSTALLATION_ID=""
 TMP_INSTALLATIONS="$(mktemp)"
-trap 'rm -f "$TMP_INSTALLATIONS"' EXIT
+TMP_BODY="$(mktemp)"
+TMP_HDR="$(mktemp)"
+trap 'rm -f "$TMP_INSTALLATIONS" "$TMP_BODY" "$TMP_HDR"' EXIT
 
 die() { printf '%s\n' "gh-app-token: ERROR: $*" >&2; exit 1; }
 
@@ -173,10 +175,37 @@ mint_token() {
     || die "unexpected access_tokens response from $GITHUB_API"
   [ -n "$token" ] || die "unexpected access_tokens response from $GITHUB_API"
   if [ -n "$REPO" ]; then
-    if ! curl -fsS --max-time 30 -H "Authorization: Bearer $token" \
-        -H "Accept: application/vnd.github+json" "$GITHUB_API/repos/$REPO" > /dev/null; then
-      die "token cannot reach $REPO (grant repository access to the App, or check OWNER/NAME)"
-    fi
+    # -f is dropped here: a rate-limit 403 must reach the classifier
+    # below, not curl's fail-fast, so status, headers and body are all
+    # captured. #1132: a rate-limited installation is not an
+    # unreachable repo.
+    code="$(curl -sS --max-time 30 -H "Authorization: Bearer $token" \
+      -H "Accept: application/vnd.github+json" \
+      -D "$TMP_HDR" -o "$TMP_BODY" -w '%{http_code}' \
+      "$GITHUB_API/repos/$REPO")" || code=000
+    case "$code" in
+      # 3xx still succeeds, as curl -f did before and the Go twin's
+      # <400 gate does — a redirect is not a reach failure.
+      2*|3*) ;;
+      403|429)
+        if grep -qi 'rate limit' "$TMP_BODY"; then
+          reset="$(grep -i '^x-ratelimit-reset:' "$TMP_HDR" | awk '{print $2}' | tr -d '\r')" || true
+          # Only a positive epoch renders a window: 0 or non-numeric
+          # falls through to the bare wait-out die, matching the Go
+          # twin's epoch > 0 gate (date -d @0 would print 1970).
+          when=""
+          if [ -n "$reset" ] && [ "$reset" -gt 0 ] 2>/dev/null; then
+            when="$(date -d "@$reset" '+%Y-%m-%d %H:%M:%S %Z' 2>/dev/null || true)"
+          fi
+          if [ -n "$when" ]; then
+            die "installation rate limit exceeded (HTTP $code): $(tr -d '\n' < "$TMP_BODY") — quota resets at $when; wait out the window, then retry"
+          fi
+          die "installation rate limit exceeded (HTTP $code): $(tr -d '\n' < "$TMP_BODY") — wait out the reset window, then retry"
+        fi
+        die "token cannot reach $REPO (grant repository access to the App, or check OWNER/NAME)"
+        ;;
+      *) die "token cannot reach $REPO (grant repository access to the App, or check OWNER/NAME)" ;;
+    esac
   fi
   printf '%s\n' "$token"
 }

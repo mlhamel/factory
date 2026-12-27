@@ -384,6 +384,48 @@ func TestGitHubAppNonInteractiveUninstalledLiteral(t *testing.T) {
 	mustContain(t, step.fix, "check the installation for this repo, then re-run factory setup")
 }
 
+// TestGitHubAppNonInteractiveRateLimitedLiteral pins a resolving pair
+// whose mint probe dies with the rate-limit classification, under the
+// scripted-run escape: an exhausted quota is reported as rate limited
+// with its reset window and takes the terminal action row — the row
+// must never fold into the not-installed literal, its installation URL
+// or the install-wait loop (a quota waits, an installation neither
+// fixes nor detects it).
+func TestGitHubAppNonInteractiveRateLimitedLiteral(t *testing.T) {
+	e, _, key := appStageSetup(t)
+	t.Setenv("FACTORY_SETUP_NO_PROMPTS", "1")
+	appWriteFile(t, key, appTestPEM(t), 0o600)
+	t.Setenv("GITHUB_APP_ID", "222222")
+	// The pair mints in process: the installation matches the repo
+	// owner, then the reach check hits a 403 whose body names the
+	// exceeded installation quota — the rate-limit classification
+	// fires before the refusal's.
+	appMintStubRepos(t, `[{"id":201,"account":{"login":"octo-org"}}]`, "403",
+		"API rate limit exceeded for installation ID 186818739", "1798338664")
+	buf := new(bytes.Buffer)
+	pinSetupHooks(t, nil, buf, false)
+
+	line, step, stop, err := appStageRun(e, "octo-org/repo", SetupOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !stop {
+		t.Fatal("the rate-limited non-interactive shape must stop")
+	}
+	mustContain(t, line, "the octo-org/repo mint is rate limited (installation quota exhausted)")
+	want := time.Unix(1798338664, 0).Local().Format("2006-01-02 15:04:05 MST")
+	mustContain(t, line, "wait for the "+want+" window, then re-run factory setup")
+	mustContain(t, step.fix, "rate-limit window")
+	for _, banned := range []string{"not installed", appInstallURL(e), "install the App"} {
+		if strings.Contains(line, banned) {
+			t.Fatalf("rate-limit row folds %q:\n%s", banned, line)
+		}
+	}
+	if strings.Contains(step.fix, "install") {
+		t.Fatalf("rate-limit action routes into an install fix: %q", step.fix)
+	}
+}
+
 // TestGitHubAppInteractiveNotInstalledWaitsThenGivesUp pins a
 // resolving pair under the reach classification, interactive: the
 // bounded install-wait loop reads Enters, re-mints, and gives up with

@@ -17,17 +17,43 @@ stub_github_api() {
   cat > "${CASE_BIN}/curl" <<'CURL_EOF'
 #!/bin/sh
 echo "curl $*" >> "$STUB_LOG"
+# Flag-aware: the repo reach-check passes -D/-o/-w (headers/body to files,
+# status on stdout); the mint calls pass none and read the body on stdout.
 case "$*" in
   *access_tokens*)
-    printf '%s\n' '{"token":"ghs_stubtoken","expires_at":"2026-11-29T23:59:59Z"}'
+    resp='{"token":"ghs_stubtoken","expires_at":"2026-11-29T23:59:59Z"}'
     ;;
   *installations?per_page*)
-    printf '%s\n' '[{"account":{"login":"mlhamel"},"id":186818739}]'
+    resp='[{"account":{"login":"mlhamel"},"id":186818739}]'
     ;;
   *repos/*)
-    printf '%s\n' '{"full_name":"mlhamel/factory"}'
+    resp='{"full_name":"mlhamel/factory"}'
     ;;
 esac
+if [ -z "${resp:-}" ]; then
+  exit 0
+fi
+out_body="" hdr_file="" want_code=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) out_body="${2:-}"; shift 2 ;;
+    -D) hdr_file="${2:-}"; shift 2 ;;
+    -w) want_code=1; shift ;;
+    *) shift ;;
+  esac
+done
+if [ -n "$out_body" ]; then
+  if [ -n "$hdr_file" ]; then
+    printf 'HTTP/2 200\nx-ratelimit-reset: 1767225600\n' > "$hdr_file"
+  fi
+  printf '%s\n' "$resp" > "$out_body"
+  if [ -n "$want_code" ]; then
+    printf '200\n'
+  fi
+else
+  printf '%s\n' "$resp"
+fi
+exit 0
 CURL_EOF
   chmod +x "${CASE_BIN}/curl"
 }
