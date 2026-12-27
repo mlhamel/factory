@@ -262,6 +262,18 @@ func TestSharedDependencyValidates(t *testing.T) {
 	}
 }
 
+// TestDuplicateBlockedByValidates: a slice blocked by the same slice
+// twice — the duplicates fold onto their first occurrence, so the DAG,
+// reference and integration-order checks see one entry (they re-check
+// only the identical pair) and the gate accepts the plan.
+func TestDuplicateBlockedByValidates(t *testing.T) {
+	plan := validPlan()
+	plan.Slices[1].BlockedBy = []string{"slice-1", "slice-1"}
+	if err := plan.Validate(); err != nil {
+		t.Fatalf("Validate rejected a slice naming one blocker twice: %v", err)
+	}
+}
+
 // containsAll reports whether s carries every needle.
 func containsAll(s string, needles ...string) bool {
 	for _, n := range needles {

@@ -172,6 +172,111 @@ func TestMarshalDoesNotMutateThePlan(t *testing.T) {
 	}
 }
 
+// dupBlockedByJSON shows the human side of a plan that names one
+// blocker twice (slice-2) and one that interleaves the dups
+// (slice-3): ParsePlan folds both to the canonical form — one entry
+// per distinct blocker, first occurrence kept, order preserved — so
+// expansion renders one "Blocked by" line per blocker, and the
+// marshal fixpoint holds through the fold.
+const dupBlockedByJSON = `
+{
+  "stop_conditions": ["integration fails twice"],
+  "integration_order": ["slice-1", "slice-2", "slice-3"],
+  "frozen_interfaces": [],
+  "slices": [
+    {
+      "blocked_by": [],
+      "acceptance": ["make test-go PKG=./internal/one is green"],
+      "owns": ["internal/one"],
+      "title": "Queue drain slice",
+      "id": "slice-1"
+    },
+    {
+      "blocked_by": ["slice-1", "slice-1"],
+      "acceptance": ["make test-go PKG=./internal/two is green"],
+      "owns": ["internal/two"],
+      "title": "Status display slice",
+      "id": "slice-2"
+    },
+    {
+      "blocked_by": ["slice-1", "slice-2", "slice-1", "slice-2"],
+      "acceptance": ["make test-go PKG=./internal/three is green"],
+      "owns": ["internal/three"],
+      "title": "Integration display slice",
+      "id": "slice-3"
+    }
+  ],
+  "roles": [{"note": "", "agent": "scout-1", "role": "scout"}]
+}
+`
+
+func TestParsePlanFoldsDuplicateBlockedBy(t *testing.T) {
+	plan, err := ParsePlan([]byte(dupBlockedByJSON))
+	if err != nil {
+		t.Fatalf("ParsePlan: %v", err)
+	}
+	if err := plan.Validate(); err != nil {
+		t.Fatalf("the folded plan should pass the gate: %v", err)
+	}
+	if !reflect.DeepEqual(plan.Slices[1].BlockedBy, []string{"slice-1"}) {
+		t.Errorf("slice-2 blocked_by = %v, want the pair folded onto one entry", plan.Slices[1].BlockedBy)
+	}
+	if !reflect.DeepEqual(plan.Slices[2].BlockedBy, []string{"slice-1", "slice-2"}) {
+		t.Errorf("slice-3 blocked_by = %v, want the interleaved dups folded in first-occurrence order", plan.Slices[2].BlockedBy)
+	}
+	out, err := plan.Marshal()
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	for _, want := range []string{
+		`"blocked_by":["slice-1"]`,
+		`"blocked_by":["slice-1","slice-2"]`,
+	} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("Marshal = %s, wants %s", out, want)
+		}
+	}
+	if strings.Contains(string(out), `"slice-1","slice-1"`) {
+		t.Errorf("Marshal = %s, still renders a duplicated dependency", out)
+	}
+	// The fold is canonical: re-parsing the marshal parses to the
+	// same plan and re-marshals to the same bytes.
+	twice, err := ParsePlan(out)
+	if err != nil {
+		t.Fatalf("re-parse: %v", err)
+	}
+	if !reflect.DeepEqual(plan, twice) {
+		t.Errorf("re-parsed plan differs from the first parse:\n%+v\nvs\n%+v", plan, twice)
+	}
+	again, err := twice.Marshal()
+	if err != nil {
+		t.Fatalf("re-marshal: %v", err)
+	}
+	if string(out) != string(again) {
+		t.Errorf("marshal is not a fixed point through the fold:\n%s\nvs\n%s", out, again)
+	}
+}
+
+// TestMarshalFoldsBlockedByWithoutWritingThroughTheCaller: Marshal
+// renders the folded form while the caller's plan keeps what it was
+// built with (duplicates included) — the fold runs on a copy, so it
+// must not compact through the shared backing arrays.
+func TestMarshalFoldsBlockedByWithoutWritingThroughTheCaller(t *testing.T) {
+	plan := validPlan()
+	plan.Slices[1].BlockedBy = []string{"slice-1", "slice-1"}
+	want := append([]string(nil), plan.Slices[1].BlockedBy...)
+	out, err := plan.Marshal()
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	if !strings.Contains(string(out), `"blocked_by":["slice-1"]`) {
+		t.Errorf("Marshal = %s, want the dup folded in the rendered copy", out)
+	}
+	if !reflect.DeepEqual(plan.Slices[1].BlockedBy, want) {
+		t.Errorf("Marshal rewrote the caller's BlockedBy to %v", plan.Slices[1].BlockedBy)
+	}
+}
+
 func TestParsePlanRejectsBrokenDocuments(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
