@@ -1,7 +1,6 @@
 package queue
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,18 +9,6 @@ import (
 	"strings"
 	"time"
 )
-
-type rollupEntry struct {
-	Time      string       `json:"time"`
-	Repo      string       `json:"repo"`
-	Issue     int          `json:"issue"`
-	Kind      string       `json:"kind"`
-	Model     string       `json:"model"`
-	TokensIn  *json.Number `json:"tokens_in"`
-	TokensOut *json.Number `json:"tokens_out"`
-	DurationS *json.Number `json:"duration_s"`
-	Outcome   string       `json:"outcome"`
-}
 
 const rollupWindow = 7 * 24 * time.Hour
 
@@ -35,16 +22,15 @@ func Rollup(e *Env, args []string) (string, error) {
 
 func runRollup(e *Env, now time.Time) (string, error) {
 	path := rollupCostPath(e)
-	entries, skipped, err := rollupParse(path)
+	entries, read, skipped, err := readCostEntries(path)
 	if err != nil {
 		return "", DieError{msg: fmt.Sprintf("rollup: %s", err.Error())}
 	}
-	read := len(entries) + skipped
 
 	curFrom := now.Add(-rollupWindow)
 	prevFrom := now.Add(-2 * rollupWindow)
 
-	var cur, prev []rollupEntry
+	var cur, prev []costEntry
 	undated := 0
 	for _, en := range entries {
 		t, ok := rollupTime(en.Time)
@@ -102,7 +88,7 @@ type rollupStats struct {
 	prevDurKnown int
 }
 
-func rollupWindowStats(stats map[string]*rollupStats, en rollupEntry, which int) {
+func rollupWindowStats(stats map[string]*rollupStats, en costEntry, which int) {
 	repo := rollupRepo(en)
 	s, ok := stats[repo]
 	if !ok {
@@ -187,8 +173,8 @@ func rollupTrend(s *rollupStats) string {
 	}
 }
 
-func rollupTimeouts(b *strings.Builder, cur []rollupEntry) {
-	var rows []rollupEntry
+func rollupTimeouts(b *strings.Builder, cur []costEntry) {
+	var rows []costEntry
 	for _, en := range cur {
 		if en.Outcome == "timeout" {
 			rows = append(rows, en)
@@ -236,31 +222,6 @@ func rollupFoot(b *strings.Builder, path string, read, skipped, undated int) {
 	b.WriteString("\n")
 }
 
-func rollupParse(path string) ([]rollupEntry, int, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, 0, nil
-		}
-		return nil, 0, err
-	}
-	var entries []rollupEntry
-	skipped := 0
-	for _, line := range strings.Split(string(raw), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		var en rollupEntry
-		if json.Unmarshal([]byte(line), &en) != nil {
-			skipped++
-			continue
-		}
-		entries = append(entries, en)
-	}
-	return entries, skipped, nil
-}
-
 func rollupCostPath(e *Env) string {
 	return pathMaybeHome(os.Getenv("QUEUE_COST_FILE"),
 		filepath.Join(e.Root, "costs.jsonl"))
@@ -277,7 +238,7 @@ func rollupTime(iso string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-func rollupTokens(en *rollupEntry) (int64, bool) {
+func rollupTokens(en *costEntry) (int64, bool) {
 	if en.TokensIn == nil && en.TokensOut == nil {
 		return 0, false
 	}
@@ -291,7 +252,7 @@ func rollupTokens(en *rollupEntry) (int64, bool) {
 	return sum, true
 }
 
-func rollupDuration(en *rollupEntry) (float64, bool) {
+func rollupDuration(en *costEntry) (float64, bool) {
 	if en.DurationS == nil {
 		return 0, false
 	}
@@ -351,14 +312,14 @@ func rollupDur(seconds float64) string {
 	}
 }
 
-func rollupRepo(en rollupEntry) string {
+func rollupRepo(en costEntry) string {
 	if repo := strings.TrimSpace(en.Repo); repo != "" {
 		return repo
 	}
 	return "<unknown>"
 }
 
-func rollupLess(a, b rollupEntry) bool {
+func rollupLess(a, b costEntry) bool {
 	ta, oka := rollupTime(a.Time)
 	tb, okb := rollupTime(b.Time)
 	if oka && okb && !ta.Equal(tb) {
@@ -367,10 +328,10 @@ func rollupLess(a, b rollupEntry) bool {
 	return rollupLabel(a) < rollupLabel(b)
 }
 
-func rollupLabel(en rollupEntry) string {
+func rollupLabel(en costEntry) string {
 	label := rollupRepo(en)
-	if en.Issue > 0 {
-		label += fmt.Sprintf(" #%d", en.Issue)
+	if n := costIssueNumber(en.Issue); n > 0 {
+		label += fmt.Sprintf(" #%d", n)
 	}
 	return label
 }
