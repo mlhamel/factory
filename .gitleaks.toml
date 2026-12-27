@@ -18,4 +18,10 @@ paths = [
   '''^test/e2e/demo/api-server\.py$''',
   # Fabricated PEM for GITHUB_APP_KEY in install_test.go; body is STUB.
   '''^internal/triage/install_test\.go$''',
+  # Fabricated PEM in TestAppPEMFromWire: body is literally "abc", never
+  # parsed as a key. The private-key rule fires on this fixture only
+  # when gitleaks decodes the whole file as one hunk (root-commit
+  # scans, like the CI shallow checkout), which is why the full-history
+  # lint stays green.
+  '''^internal/queue/setup_githubapp_test\.go$''',
 ]
