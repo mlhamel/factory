@@ -1,7 +1,7 @@
 ---
 description: Maintains architecture diagrams (Mermaid) in docs/diagrams/ after structural code changes. Use to update or audit container/context/sequence diagrams.
 mode: subagent
-model: ollama/kimi-k2.7-code:cloud
+model: ollama/deepseek-v4.1-flash:1214-cloud
 temperature: 0.1
 steps: 15
 permission:

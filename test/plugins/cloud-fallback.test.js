@@ -346,7 +346,7 @@ describe("event stream", () => {
       type: "session.model.selected",
       data: {
         sessionID: "s1",
-        model: { providerID: "ollama", id: "kimi-k2.7-code:cloud" },
+        model: { providerID: "ollama", id: "deepseek-v4.1-flash:1214-cloud" },
       },
     });
     await flush();

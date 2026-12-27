@@ -17,7 +17,7 @@ func TestResolveCloudModel(t *testing.T) {
 		{"ollama/glm-5.2:cloud", "ollama/glm-5.2"},
 		{"ollama/inkling-2-small:cloud", "ollama/inkling-2-small"},
 		{"ollama/gemma4:cloud", "ollama/gemma4:31b"},
-		{"ollama/kimi-k2.7-code:cloud", "ollama/kimi-k2.7-code"},
+		{"ollama/deepseek-v4.1-flash:1214-cloud", "ollama/deepseek-v4.1-flash:1214"},
 		{"gemma4:cloud", "gemma4:31b"},
 		{"ollama/unknown:cloud", "ollama/unknown"},
 		{"ollama/glm-5.3-flash", "ollama/glm-5.3-flash"},

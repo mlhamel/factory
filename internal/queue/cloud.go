@@ -7,12 +7,12 @@ import (
 )
 
 var cloudModelNames = map[string]string{
-	"glm-5.3-flash:cloud":   "glm-5.3-flash",
-	"glm-5.3:cloud":         "glm-5.3",
-	"glm-5.2:cloud":         "glm-5.2",
-	"inkling-2-small:cloud": "inkling-2-small",
-	"gemma4:cloud":          "gemma4:31b",
-	"kimi-k2.7-code:cloud":  "kimi-k2.7-code",
+	"glm-5.3-flash:cloud":            "glm-5.3-flash",
+	"glm-5.3:cloud":                  "glm-5.3",
+	"glm-5.2:cloud":                  "glm-5.2",
+	"inkling-2-small:cloud":          "inkling-2-small",
+	"gemma4:cloud":                   "gemma4:31b",
+	"deepseek-v4.1-flash:1214-cloud": "deepseek-v4.1-flash:1214",
 }
 
 func resolveCloudModel(model string) string {

@@ -1,7 +1,7 @@
 ---
 description: Reviews pasted code changes without tool access: the parent pre-stages the diff, touched tests, and fixtures in the prompt; the reviewer verifies against the provided content only.
 mode: all
-model: ollama/kimi-k2.7-code:cloud
+model: ollama/deepseek-v4.1-flash:1214-cloud
 temperature: 0.1
 steps: 10
 permission:

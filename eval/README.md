@@ -110,7 +110,7 @@ stub binary instead.
 ```bash
 node eval/run.mjs                                  # all tasks, repo default model
 node eval/run.mjs --tasks fix-nudger-band         # one task
-EVAL_MODEL=ollama/kimi-k2.7-code:cloud node eval/run.mjs
+EVAL_MODEL=ollama/deepseek-v4.1-flash:1214-cloud node eval/run.mjs
 EVAL_TIMEOUT_S=900 node eval/run.mjs               # per-task timeout, default 600
 EVAL_KEEP=1 node eval/run.mjs                      # keep scratch workdirs
 EVAL_KEEP_TRANSCRIPTS=1 node eval/run.mjs          # also save raw JSONL transcripts
@@ -133,7 +133,7 @@ log. It takes the same flags and env as `run.mjs` (`--tasks`, `--model`,
 ```bash
 node eval/measure.mjs                              # run all, record, render
 node eval/measure.mjs --tasks docs-tree-sync       # one task
-EVAL_MODEL=ollama/kimi-k2.7-code:cloud node eval/measure.mjs
+EVAL_MODEL=ollama/deepseek-v4.1-flash:1214-cloud node eval/measure.mjs
 ```
 
 The log is history, not state: entries are appended, never rewritten or

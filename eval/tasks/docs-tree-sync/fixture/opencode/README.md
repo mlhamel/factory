@@ -155,7 +155,7 @@ Subagent that reviews code using a **different model family** than the
 one that wrote it. This is the whole point: a reviewer with an
 independent perspective catches blind spots the author model shares.
 
-- Pinned to `ollama/kimi-k2.7-code:cloud` (build agent runs
+- Pinned to `ollama/deepseek-v4.1-flash:1214-cloud` (build agent runs
   `glm-5.3-flash:cloud` — different family, so different biases)
 - Budget-constrained: single `git diff` up front, max 5 tool calls, then write
   the review; `steps: 10` caps the overall turn count as a backstop
@@ -186,7 +186,8 @@ codebase). A maintainer, not an artist:
 - Render check (`mmdc -i <file> -o /tmp/opencode/<name>.svg`) with max 2
   retries; failing files revert to the last renderable state; skipped with a
   note if `mmdc` is unavailable
-- Pinned to `ollama/kimi-k2.7-code:cloud`, `steps: 15` as a spiral backstop
+- Pinned to `ollama/deepseek-v4.1-flash:1214-cloud`, `steps: 15` as a
+  spiral backstop
 - No-ops on purely internal changes (no structural effect → no edit)
 
 Usage — after structural changes:
