@@ -1,4 +1,6 @@
+# shellcheck shell=bash
 # shellcheck disable=SC2329  # case functions are invoked indirectly via run_case
+# shellcheck disable=SC2034
 # shellcheck disable=SC1091
 # Case 52 — opencode/bin/lint-secrets (issue #1166): the gitleaks wrapper
 # resolves its scanner from GITLEAKS_BIN, a PATH gitleaks, or a
@@ -61,6 +63,7 @@ FAKE
 # the release asset, so the download cases stay robust to a pin bump.
 gitleaks_release_pin() {
   local asset="$1"
+  # shellcheck disable=SC2153
   grep -F "${asset}) echo" "${ROOT}/opencode/bin/lint-secrets" |
     sed 's/.*echo "\([0-9a-f]\{64\}\)".*/\1/'
 }
