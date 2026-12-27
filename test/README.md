@@ -216,8 +216,8 @@ the failure directories are safe to clear by hand. Cases (169):
   the manual hint when Homebrew is absent; `setup-director.sh` runs the
   installer with `Darwin`/`arm64` visible to it (upstream v1.23.0 ships
   `darwin_arm64` and `darwin_amd64` tarballs, verified against the release
-  download URLs). A run on a real Mac is still untested — see the macOS
-  item in `TODOs.md`.
+  download URLs). A run on a real Mac is still untested — tracked as the
+  multi-machine story (#1199).
 - `opencode/bin/oc-tokens`: report cases against real SQLite fixtures
   built with python3's sqlite3 module (v2 and legacy v1 schemas), so the
   reporting SQL runs end to end: happy totals, `--spiral` threshold

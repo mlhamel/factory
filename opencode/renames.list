@@ -39,7 +39,6 @@ changelog\.sh\b
 # carries case bodies, see issue #848), so that exact case file is
 # exempt instead of run.sh.
 allow CHANGELOG.md
-allow TODOs.md
 allow changelog.d/*
 allow test/shell/cases/36-opencode-bin-lint-renames-rename-residue-lint-issue-178.sh
 allow .github/workflows/changelog.yml
