@@ -421,6 +421,16 @@ func unproductivePark(e *Env, repo, n string, rec *unproductiveRecord, body stri
 		return false, err
 	}
 	unproductiveSetParked(e, n, true)
+	if len(rec.Passes) > 0 {
+		last := rec.Passes[len(rec.Passes)-1]
+		// #1086/#1089: an infra death never routes material — the
+		// session never ran, so there is no class to autopsy and no
+		// rung to advance on the team ladder; the substrate flake
+		// stays off the parent's failure ledger.
+		if last.Class != autopsyClassInfrastructure {
+			teamAutopsyPark(e, repo, n, body, last.Class, last.Evidence, say)
+		}
+	}
 	return true, nil
 }
 

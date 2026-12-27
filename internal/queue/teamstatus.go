@@ -78,6 +78,11 @@ type teamSliceStatus struct {
 	number int
 	state  string
 	wait   []string
+	// note is the autopsy annotation the status render appends: a
+	// failed slice's line names its class and the one next action,
+	// a slice blocked on a failed slice names the blocking reason
+	// (#1136). Empty without autopsy records.
+	note string
 }
 
 // teamTrackerView derives the team view off a tracker's comment ledger
@@ -98,7 +103,12 @@ func teamTrackerView(comments []reconComment, children trackerChildren, labels t
 	if err != nil {
 		return teamTrackerStatus{}, false
 	}
-	return teamTrackerViewOf(plan, children, labels), true
+	// #1136: the autopsy machinery annotates the derived view — a
+	// failed slice's line names its class and next action, a slice
+	// blocked on a failed slice names the blocking reason. Pure
+	// post-processing: no display signature changes and no render
+	// path re-derivation.
+	return annotateTeamAutopsy(teamTrackerViewOf(plan, children, labels), comments), true
 }
 
 // teamEligibleVerdict parses the newest team-verdict fence and reports
@@ -160,6 +170,51 @@ func teamTrackerViewOf(plan teamplan.Plan, children trackerChildren, labels team
 	}
 	status.actor, status.action = teamNextActor(status)
 	return status
+}
+
+// annotateTeamAutopsy post-processes a derived team view (#1136): a
+// failed slice carrying an autopsy record has its line name the class
+// and the record's one next action, and a slice blocked on that failed
+// slice's child has its line name the blocking reason. The newest
+// record per slice wins; an unparseable record annotates nothing and
+// a ledger without autopsy records returns the view unchanged.
+func annotateTeamAutopsy(st teamTrackerStatus, comments []reconComment) teamTrackerStatus {
+	latest := map[string]teamautopsyRecord{}
+	for _, rec := range teamAutopsyRecords(comments) {
+		latest[rec.Slice] = rec
+	}
+	if len(latest) == 0 {
+		return st
+	}
+	failedByNumber := map[int]teamautopsyRecord{}
+	for i := range st.slices {
+		s := &st.slices[i]
+		rec, ok := latest[s.id]
+		if !ok || s.state != teamSliceFailed {
+			continue
+		}
+		s.note = fmt.Sprintf("autopsy: class %s · next: %s", rec.Class, rec.Next)
+		if s.number > 0 {
+			failedByNumber[s.number] = rec
+		}
+	}
+	for i := range st.slices {
+		s := &st.slices[i]
+		if s.state != teamSliceBlocked {
+			continue
+		}
+		for _, w := range s.wait {
+			num, aerr := strconv.Atoi(strings.TrimPrefix(w, "#"))
+			if aerr != nil {
+				continue
+			}
+			if rec, ok := failedByNumber[num]; ok {
+				s.note = fmt.Sprintf("blocked by %s — failed with %s · next: %s", w, rec.Class, rec.Next)
+				break
+			}
+		}
+	}
+	return st
 }
 
 // teamMatchChild best-matches a slice to one scanned sub-issue (#1133
@@ -374,6 +429,9 @@ func (t teamTrackerStatus) listDetail(e *Env, emoji string) string {
 		b.WriteString(p.Reset)
 		if len(s.wait) > 0 {
 			fmt.Fprintf(&b, " %s· waiting on %s%s", p.Fer, strings.Join(s.wait, ", "), p.Reset)
+		}
+		if s.note != "" {
+			fmt.Fprintf(&b, " %s· %s%s", p.Fer, s.note, p.Reset)
 		}
 		if s.state == teamSlicePending {
 			fmt.Fprintf(&b, " %s· awaits expansion%s", p.Fer, p.Reset)
