@@ -245,6 +245,11 @@ has the minimum permissions — repository `contents: write` and
   `sudo apt install gh`), then re-run `factory setup`.
 - `token cannot reach <owner>/<repo>` — the App is not installed on that
   repo; install it on selected repos in the App's GitHub settings.
+- `installation rate limit exceeded (HTTP 403) … quota resets at <time>` —
+  the App's rate-limit quota for the hour is exhausted (all installations
+  and every App call share it); nothing is missing, wait for the printed
+  reset window and re-run. A refusal shares the 403, the die reports
+  "rate limit" only for an exhausted-quota body.
 - `gh pr checks` or commit-status reads return 403 "Resource not
   accessible by integration" — the App instance lacks the CI-read
   permissions; the owner grants Checks: Read-only and Commit statuses:

@@ -1079,12 +1079,50 @@ func appInstallationLine(e *Env, repo string) string {
 		// the built-in leg's error is already the flattened die text
 		// and passes through unchanged.
 		msg := strings.ReplaceAll(withStderr(err).Error(), "\n", " ")
+		if reset, limited := appRateLimited(msg); limited {
+			return fmt.Sprintf("app: %s is rate limited (installation quota exhausted) — %s", repo, appRateLimitAction(reset))
+		}
 		if strings.Contains(msg, "App is not installed for") || strings.Contains(msg, "token cannot reach") {
 			return fmt.Sprintf("app: not installed on %s — open %s and install the App for this repo", repo, appInstallURL(e))
 		}
 		return fmt.Sprintf("app: installation unknown for %s (%s)", repo, msg)
 	}
 	return fmt.Sprintf("app: installed on %s (installation token minted)", repo)
+}
+
+// appRateLimited classifies a helper or in-process mint failure as a
+// GitHub rate limit: a 403 shares the refusal status and only the body
+// names the quota, so the classification keys on the die text both the
+// shell helper and the in-process mint embed ("rate limit" occurs in
+// every rate-limit die, in neither the not-installed nor the reach
+// die). The extraction yields the reset window when the response
+// carried x-ratelimit-reset — the "quota resets at <time>" the dies
+// append, trimmed at the trailing instruction — "" when unknown.
+// Rate-limited is classified first at every fold: neither the
+// installation URL nor the install-wait loop fixes an exhausted quota.
+func appRateLimited(msg string) (reset string, rateLimited bool) {
+	if !strings.Contains(strings.ToLower(msg), "rate limit") {
+		return "", false
+	}
+	const lead = "quota resets at "
+	if i := strings.Index(msg, lead); i >= 0 {
+		tail := msg[i+len(lead):]
+		if j := strings.Index(tail, ";"); j >= 0 {
+			tail = tail[:j]
+		}
+		reset = strings.TrimSpace(tail)
+	}
+	return reset, true
+}
+
+// appRateLimitAction is the fix text the rate-limit folds append: the
+// reset window when known, the bare instruction when not — the
+// action is waiting, never an installation.
+func appRateLimitAction(reset string) string {
+	if reset != "" {
+		return "wait for the " + reset + " window, then re-run factory setup"
+	}
+	return "wait for the reset window, then re-run factory setup"
 }
 
 // appInstallURL names the App's installation page from the configured

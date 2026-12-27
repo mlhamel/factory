@@ -362,6 +362,14 @@ func appVerifyStage(e *Env, repo string, opts SetupOptions, sp *spinner.Spinner,
 		return fmt.Sprintf("github-app: unresolved — mint probe failed: %s", msg),
 			setupStep{"github-app", setupActionRequired, msg}, false, nil
 	}
+	if reset, limited := appRateLimited(msg); limited {
+		// The quota is exhausted, the pair and the installation are
+		// fine: no installation URL and no install wait fixes it, the
+		// action is waiting out the window (classified first — the 403
+		// shares the refusal's status).
+		return fmt.Sprintf("github-app: the %s mint is rate limited (installation quota exhausted) — %s", repo, appRateLimitAction(reset)),
+			setupStep{"github-app", setupActionRequired, "wait for the rate-limit window to reset, then re-run factory setup"}, id != "", nil
+	}
 	if strings.Contains(msg, "App is not installed for") || strings.Contains(msg, "token cannot reach") {
 		if setupPromptsAllowed() {
 			return appInstallWait(e, repo, id, keyPath, sp,
@@ -523,6 +531,13 @@ func appFinishFresh(e *Env, repo, id, slug string, keyPEM []byte, sp *spinner.Sp
 			setupStep{"github-app", setupCreated, ""}, false, nil
 	}
 	msg := err.Error()
+	if reset, limited := appRateLimited(msg); limited {
+		// Rate-limited first: the quota 403 shares the refusal status,
+		// and the action is waiting out the window — an installation
+		// URL or the install wait cannot fix a quota.
+		return fmt.Sprintf("%s — the %s mint is rate limited (installation quota exhausted): %s", base, repo, appRateLimitAction(reset)),
+			setupStep{"github-app", setupActionRequired, "wait for the rate-limit window to reset, then re-run factory setup"}, true, nil
+	}
 	if strings.Contains(msg, "App is not installed for") || strings.Contains(msg, "token cannot reach") {
 		// A brand-new App has no installation yet: the interactive
 		// pass waits for the user to install it, a scripted one takes

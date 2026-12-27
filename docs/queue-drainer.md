@@ -114,7 +114,10 @@ order:
    dropped, never printed or stored). A miss — the helper reports the
    App is not installed for the owner, or the token cannot reach the
    repo — reports the App's exact installation URL, derived from the
-   configured bot login (`QUEUE_BOT_USER`); any other mint failure is
+   configured bot login (`QUEUE_BOT_USER`); a rate limit (an exhausted
+   hourly App quota answers the same 403 as a refusal, the helper's die
+   says "rate limit") is reported as rate limited with the quota's
+   reset window, never as not installed; any other mint failure is
    reported as unverifiable. Also: whether the App private key exists
    at the path the token
    helper reads (`GITHUB_APP_KEY_FILE`, else
