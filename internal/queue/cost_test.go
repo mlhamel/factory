@@ -353,3 +353,32 @@ func TestReviewTaskCostRecordKindDefault(t *testing.T) {
 	}
 	checkCostRecord(t, recs[0], "o/r", "7", "review", "done")
 }
+
+// TestReadCostEntriesEdges freezes the shared reader's contract on the
+// two shapes no lens test exercises directly (#1162): a missing file is
+// empty (nil error, nothing counted) and blank lines pass uncounted.
+func TestReadCostEntriesEdges(t *testing.T) {
+	t.Run("missing file", func(t *testing.T) {
+		entries, read, skipped, err := readCostEntries(
+			filepath.Join(t.TempDir(), "costs.jsonl"))
+		if err != nil || read != 0 || skipped != 0 || entries != nil {
+			t.Fatalf("missing file: got %d entries, read %d, skipped %d, err %v",
+				len(entries), read, skipped, err)
+		}
+	})
+	t.Run("blank lines uncounted", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "costs.jsonl")
+		line := rollupLine(rollupNow, "o/r", 5, nil, nil, 60, "done")
+		if err := os.WriteFile(path, []byte("\n\n"+line+"\n\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		entries, read, skipped, err := readCostEntries(path)
+		if err != nil {
+			t.Fatalf("readCostEntries: %v", err)
+		}
+		if read != 1 || skipped != 0 || len(entries) != 1 {
+			t.Fatalf("blanks: got %d entries, read %d, skipped %d",
+				len(entries), read, skipped)
+		}
+	})
+}
