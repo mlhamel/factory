@@ -27,27 +27,6 @@ import (
 	"github.com/mlhamel/factory/internal/theme"
 )
 
-// statsEntry is one costs.jsonl line for the stats lens. Issue keeps
-// the raw JSON: the writer (costRecord) serializes a string ("714")
-// while older and synthetic logs can carry a number, and a typed int
-// field would drop the string form exactly the way rollup's int-typed
-// field rejects the writer's own output. The token/duration pointers
-// mirror rollup's nullable json.Number fields — the same tolerant read.
-type statsEntry struct {
-	Time      string          `json:"time"`
-	Repo      string          `json:"repo"`
-	Issue     json.RawMessage `json:"issue"`
-	Kind      string          `json:"kind"`
-	Model     string          `json:"model"`
-	TokensIn  *json.Number    `json:"tokens_in"`
-	TokensOut *json.Number    `json:"tokens_out"`
-	DurationS *json.Number    `json:"duration_s"`
-	Outcome   string          `json:"outcome"`
-	// Reason is read only by the drain-sentinel accounting (#942);
-	// session records carry one but no stats surface renders it.
-	Reason string `json:"reason"`
-}
-
 // statsSource is one costs.jsonl to read: dir names the state-root
 // directory the file was found under — the repo fallback for records
 // that leave their repo field blank — and logs is the session-log dir
@@ -60,32 +39,18 @@ type statsSource struct {
 	logs string
 }
 
-// statsParse reads one costs.jsonl the way rollupParse does: blank
-// lines pass, malformed lines are skipped and counted, and undated
-// lines stay in the entry list so the caller's counting decides their
-// fate. A missing file is not an error — the default view scans many
-// roots that need not exist.
-func statsParse(path, fallbackRepo string) ([]statsEntry, int, int, error) {
-	raw, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return nil, 0, 0, nil
-	}
+// statsParse reads one costs.jsonl through the shared reader
+// (readCostEntries: blank lines pass, malformed lines are skipped and
+// counted, undated lines stay in the entry list; a missing file is not
+// an error — the default view scans many roots that need not exist)
+// and applies the stats-lens normalization on top.
+func statsParse(path, fallbackRepo string) ([]costEntry, int, int, error) {
+	entries, read, skipped, err := readCostEntries(path)
 	if err != nil {
 		return nil, 0, 0, err
 	}
-	var entries []statsEntry
-	read, skipped := 0, 0
-	for _, line := range strings.Split(string(raw), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		read++
-		var en statsEntry
-		if json.Unmarshal([]byte(line), &en) != nil {
-			skipped++
-			continue
-		}
+	for i := range entries {
+		en := &entries[i]
 		if strings.TrimSpace(en.Repo) == "" {
 			en.Repo = fallbackRepo
 		}
@@ -95,7 +60,6 @@ func statsParse(path, fallbackRepo string) ([]statsEntry, int, int, error) {
 		// lowercase flag filters see one canonical form.
 		en.Kind = strings.ToLower(strings.TrimSpace(en.Kind))
 		en.Outcome = strings.ToLower(strings.TrimSpace(en.Outcome))
-		entries = append(entries, en)
 	}
 	return entries, read, skipped, nil
 }
@@ -104,52 +68,26 @@ func statsTime(iso string) (time.Time, bool) {
 	return rollupTime(strings.TrimSpace(iso))
 }
 
-// statsDuration mirrors rollupDuration for statsEntry: duration_s is
-// nullable and an unknown duration contributes no duration stats.
-func statsDuration(en *statsEntry) (float64, bool) {
-	if en.DurationS == nil {
-		return 0, false
-	}
-	return rollupParseNum(string(*en.DurationS)), true
-}
-
-// statsTokTotal mirrors rollupTokens for statsEntry: either side of the
-// token pair present counts the session as carrying token data.
-func statsTokTotal(en *statsEntry) (int64, bool) {
-	if en.TokensIn == nil && en.TokensOut == nil {
-		return 0, false
-	}
-	var sum int64
-	if en.TokensIn != nil {
-		sum += rollupParseInt(string(*en.TokensIn))
-	}
-	if en.TokensOut != nil {
-		sum += rollupParseInt(string(*en.TokensOut))
-	}
-	return sum, true
-}
-
-// statsHasTokens is the coverage-only half of statsTokTotal.
-func statsHasTokens(en *statsEntry) bool {
+// statsHasTokens tests the coverage-only half of rollupTokens: either
+// side of the token pair present counts the session as carrying token
+// data.
+func statsHasTokens(en *costEntry) bool {
 	return en.TokensIn != nil || en.TokensOut != nil
 }
 
 // statsIssueLabel renders the issue as "#N" ("" when absent): the raw
-// value is a JSON string or number and either decodes leniently. An
-// unparseable value passes through trimmed so the line still shows up
-// under its own text rather than vanishing.
-func statsIssueLabel(en statsEntry) string {
-	raw := strings.TrimSpace(string(en.Issue))
-	if raw == "" || raw == "null" {
+// value is a JSON string or number and either decodes leniently
+// (costIssueText). An unparseable value passes through trimmed so the
+// line still shows up under its own text rather than vanishing.
+func statsIssueLabel(en costEntry) string {
+	txt := costIssueText(en.Issue)
+	if txt == "" {
 		return ""
 	}
-	if s, err := strconv.Unquote(raw); err == nil {
-		raw = strings.TrimSpace(s)
-	}
-	if n, err := strconv.ParseInt(raw, 10, 64); err == nil {
+	if n, err := strconv.ParseInt(txt, 10, 64); err == nil {
 		return "#" + strconv.FormatInt(n, 10)
 	}
-	return strings.Trim(raw, `"`)
+	return txt
 }
 
 // statsIssueArg normalizes an --issue value to the "#N" label form,
@@ -188,7 +126,7 @@ func slugToRepo(slug string) string {
 	return slug
 }
 
-func statsRepoTxt(en statsEntry) string {
+func statsRepoTxt(en costEntry) string {
 	if repo := strings.TrimSpace(en.Repo); repo != "" {
 		return repo
 	}
@@ -532,7 +470,7 @@ type statsData struct {
 	opts     statsOptions
 	sources  []statsSource
 	groups   []*statsAgg
-	kept     []statsEntry
+	kept     []costEntry
 	read     int
 	skipped  int
 	undated  int
@@ -543,7 +481,7 @@ type statsData struct {
 	// never enter groups or d.kept — the grouped view counts them for
 	// the foot and the JSON doc, the --issue view never matches them.
 	drainFails int
-	lastDrain  *statsEntry
+	lastDrain  *costEntry
 	lastDrainT time.Time
 
 	// trend: week cells oldest first — the statsTrendBase baseline then
@@ -555,7 +493,7 @@ type statsData struct {
 
 // statsDimKey maps an entry to its group key for the non-time dims;
 // blanks gather under "<unknown>" so nothing vanishes from the table.
-func statsDimKey(dim string, en statsEntry) string {
+func statsDimKey(dim string, en costEntry) string {
 	switch dim {
 	case "repo":
 		return statsRepoTxt(en)
@@ -591,7 +529,7 @@ func statsPeriodKey(g string, t time.Time) string {
 	}
 }
 
-func statsPasses(o statsOptions, en *statsEntry) bool {
+func statsPasses(o statsOptions, en *costEntry) bool {
 	if o.kind != "" && !strings.EqualFold(strings.TrimSpace(en.Kind), o.kind) {
 		return false
 	}
@@ -671,7 +609,7 @@ func statsKeyLess(a, b string) bool {
 	return a < b
 }
 
-func (d *statsData) keep(en *statsEntry, t time.Time) {
+func (d *statsData) keep(en *costEntry, t time.Time) {
 	// #942: a drain sentinel is a wedge marker, not a session — no
 	// session/pass/outcome/token accrual and nothing in d.kept (the
 	// foot's len(d.kept) stays session-only). It only counts the
@@ -714,7 +652,7 @@ func (d *statsData) keep(en *statsEntry, t time.Time) {
 	case en.Outcome == "error":
 		g.errors++
 	}
-	if dur, ok := statsDuration(en); ok {
+	if dur, ok := rollupDuration(en); ok {
 		g.durs = append(g.durs, dur)
 	}
 	if en.TokensIn != nil {
@@ -754,7 +692,7 @@ func (d *statsData) trendInit() {
 // days from until's anchor, and a DST-shifted week is rounded back onto
 // its cell (the drift is at most an hour against 168); entries outside
 // the span fall through.
-func (d *statsData) trendKeep(en *statsEntry, t time.Time) {
+func (d *statsData) trendKeep(en *costEntry, t time.Time) {
 	if d.trendAnchor.IsZero() {
 		return
 	}
@@ -1293,22 +1231,22 @@ func statsOutcomesTxt(g *statsAgg) string {
 // tokens first, descending; ties break on duration descending (unknown
 // counts as the smallest), then on the newest stamp. Unknown-token
 // sessions trail the known ones.
-func statsCostliest(d *statsData) []*statsEntry {
-	rows := make([]*statsEntry, len(d.kept))
+func statsCostliest(d *statsData) []*costEntry {
+	rows := make([]*costEntry, len(d.kept))
 	for i := range d.kept {
 		rows[i] = &d.kept[i]
 	}
 	sort.SliceStable(rows, func(i, j int) bool {
-		ti, ki := statsTokTotal(rows[i])
-		tj, kj := statsTokTotal(rows[j])
+		ti, ki := rollupTokens(rows[i])
+		tj, kj := rollupTokens(rows[j])
 		if ki != kj {
 			return ki
 		}
 		if ki && ti != tj {
 			return ti > tj
 		}
-		di, dk := statsDuration(rows[i])
-		dj, dkj := statsDuration(rows[j])
+		di, dk := rollupDuration(rows[i])
+		dj, dkj := rollupDuration(rows[j])
 		if !dk {
 			di = -1
 		}
@@ -1331,7 +1269,7 @@ func statsCostliest(d *statsData) []*statsEntry {
 // statsSessionLabel renders one costliest row: repo (multi-source
 // scans only), local stamp, outcome, duration and the token pair —
 // each honest about what it does not know.
-func statsSessionLabel(d *statsData, en *statsEntry) string {
+func statsSessionLabel(d *statsData, en *costEntry) string {
 	prefix := ""
 	if len(d.sources) > 1 {
 		if repo := statsRepoTxt(*en); repo != "<unknown>" {
@@ -1347,7 +1285,7 @@ func statsSessionLabel(d *statsData, en *statsEntry) string {
 		out = "(no outcome)"
 	}
 	durTxt := "dur n/a"
-	if dur, ok := statsDuration(en); ok {
+	if dur, ok := rollupDuration(en); ok {
 		durTxt = rollupDur(dur)
 	}
 	inTxt, outTxt := "n/a", "n/a"
@@ -1973,7 +1911,7 @@ func statsJSONDurs(durs []float64) (med, p95 *float64) {
 	return med, p95
 }
 
-func statsJSONSessionOf(en *statsEntry) statsJSONSession {
+func statsJSONSessionOf(en *costEntry) statsJSONSession {
 	var s statsJSONSession
 	s.Time = strings.TrimSpace(en.Time)
 	s.Repo = statsStrPtr(strings.TrimSpace(en.Repo))
@@ -1985,7 +1923,7 @@ func statsJSONSessionOf(en *statsEntry) statsJSONSession {
 	s.Outcome = statsStrPtr(strings.TrimSpace(en.Outcome))
 	s.TokensIn = en.TokensIn
 	s.TokensOut = en.TokensOut
-	if dur, ok := statsDuration(en); ok {
+	if dur, ok := rollupDuration(en); ok {
 		s.DurationS = statsF64(dur)
 	}
 	return s

@@ -740,6 +740,41 @@ func TestStatsIssueView(t *testing.T) {
 	}
 }
 
+// TestStatsRoundTripWriterRecords reads a log fed by the writer
+// itself: appendCost serializes issue as a JSON string, and the stats
+// lens — through the one shared reader (#1162) — must decode those
+// lines with skipped == 0, alongside the legacy bare-number form.
+func TestStatsRoundTripWriterRecords(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "costs.jsonl")
+	e := &Env{CostFile: path}
+
+	// Legacy numeric line first, then the writer record appended after.
+	statsWriteLog(t, path, statsLine(statsStampAgo(2), "mlhamel/factory", `1162`, "pass", "stub/model", "pr", nil, nil, 60))
+	tokIn := int64(900)
+	if err := appendCost(e, costRecord{
+		Time: statsStampAgo(1), Repo: "mlhamel/factory", Issue: "1162",
+		Kind: "pass", Model: "stub/model", TokensIn: &tokIn,
+		DurationS: 42.5, Outcome: "pr",
+	}); err != nil {
+		t.Fatalf("appendCost: %v", err)
+	}
+
+	entries, read, skipped, err := statsParse(path, "")
+	if err != nil {
+		t.Fatalf("statsParse: %v", err)
+	}
+	if read != 2 || skipped != 0 || len(entries) != 2 {
+		t.Fatalf("round trip: want read 2, skipped 0, 2 entries; got read %d, skipped %d, %d entries",
+			read, skipped, len(entries))
+	}
+	for _, en := range entries {
+		if got := statsIssueLabel(en); got != "#1162" {
+			t.Fatalf("issue label = %q, want \"#1162\" (entry %+v)", got, en)
+		}
+	}
+}
+
 func TestStatsIssueJSON(t *testing.T) {
 	e := statsEnv(t)
 	statsWriteRoot(t, e,

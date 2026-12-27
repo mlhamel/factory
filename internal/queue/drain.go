@@ -88,8 +88,8 @@ func drainFailSeg(e *Env, now time.Time) string {
 	for _, line := range strings.Split(string(raw), "\n") {
 		line = strings.TrimSpace(line)
 		if !strings.HasPrefix(line, "{") {
-			// rollupParse tolerates whatever the logs mix in; the
-			// status probe just skips non-JSON lines.
+			// The shared costs reader tolerates whatever the logs
+			// mix in; the status probe just skips non-JSON lines.
 			continue
 		}
 		var rec statusRecord

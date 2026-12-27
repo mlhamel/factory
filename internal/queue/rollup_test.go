@@ -102,6 +102,61 @@ func TestRollupUndatedOnlyQuiet(t *testing.T) {
 	}
 }
 
+// TestRollupRoundTripWriterAndNumericIssue is the #1162 acceptance
+// round trip: appendCost (the writer) serializes issue as a JSON
+// string ("1162"), and the rollup lens must decode those lines with
+// skipped == 0 — plus the legacy bare-number form (1162) older logs
+// carry, both through the one shared reader (readCostEntries) stats
+// also uses.
+func TestRollupRoundTripWriterAndNumericIssue(t *testing.T) {
+	e := &Env{Root: t.TempDir()}
+	t.Setenv("QUEUE_COST_FILE", "")
+	e.CostFile = filepath.Join(e.Root, "costs.jsonl")
+
+	// Legacy log line first (bare number), then the writer appends its
+	// own record (string issue; appendCost creates the file on demand).
+	rollupWriteLog(t, e, rollupLine(rollupNow.Add(-2*time.Hour), "mlhamel/factory", 1162, nil, nil, 60, "timeout"))
+	tokIn := int64(1200)
+	if err := appendCost(e, costRecord{
+		Time: rollupNow.Add(-time.Hour).UTC().Format(time.RFC3339),
+		Repo: "mlhamel/factory", Issue: "1162", Kind: "pass",
+		Model: "stub/model", TokensIn: &tokIn, DurationS: 42.5,
+		Outcome: "pr",
+	}); err != nil {
+		t.Fatalf("appendCost: %v", err)
+	}
+
+	// Reader level: the shared read sees both forms, nothing skipped.
+	entries, read, skipped, err := readCostEntries(e.CostFile)
+	if err != nil {
+		t.Fatalf("readCostEntries: %v", err)
+	}
+	if read != 2 || skipped != 0 || len(entries) != 2 {
+		t.Fatalf("round trip: want read 2, skipped 0, 2 entries; got read %d, skipped %d, %d entries",
+			read, skipped, len(entries))
+	}
+	if got := rollupLabel(entries[0]); got != "mlhamel/factory #1162" {
+		t.Fatalf("numeric-form label = %q", got)
+	}
+	if got := rollupLabel(entries[1]); got != "mlhamel/factory #1162" {
+		t.Fatalf("writer-form label = %q", got)
+	}
+
+	// Lens level: the rollup output counts both lines, reports no
+	// malformed skips, and resolves the writer's string form to the
+	// #1162 label.
+	out, err := runRollup(e, rollupNow)
+	if err != nil {
+		t.Fatalf("runRollup: %v", err)
+	}
+	if !strings.Contains(out, "#1162") || !strings.Contains(out, "2 line(s) read") {
+		t.Fatalf("rollup output must count both lines under #1162:\n%s", out)
+	}
+	if strings.Contains(out, "malformed") {
+		t.Fatalf("writer output must not be skipped:\n%s", out)
+	}
+}
+
 func TestRollupPerRepoTableAndTimeouts(t *testing.T) {
 	e := &Env{Root: t.TempDir()}
 	t.Setenv("QUEUE_COST_FILE", "")
