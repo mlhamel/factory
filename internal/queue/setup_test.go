@@ -202,7 +202,7 @@ func TestSetupFreshInstallFull(t *testing.T) {
 	}
 	for _, frag := range []string{
 		"queue: setup for mlhamel/second-velocity",
-		"labels: created agent-ready, agent-working, agent-done, agent-blocked, needs-human, needs-triage, tracker",
+		"labels: created agent-ready, agent-working, agent-done, agent-blocked, needs-human, needs-triage, tracker, team-integrate",
 		"agents: created AGENTS.md with the tooling boundary",
 		"template: created .github/ISSUE_TEMPLATE/agent-task.md",
 		// #908: the label-state line reports the drainer-side
@@ -567,14 +567,14 @@ func TestSetupIdempotentSecondRun(t *testing.T) {
 	}
 	firstAgents := readOrEmpty(t, filepath.Join(e.RepoDir, "AGENTS.md"))
 	firstConfig := readOrEmpty(t, filepath.Join(e.RepoDir, "factory.toml"))
-	writeLabelList(t, listFile, "agent-ready", "agent-working", "agent-done", "agent-blocked", "needs-human", "needs-triage", "tracker")
+	writeLabelList(t, listFile, "agent-ready", "agent-working", "agent-done", "agent-blocked", "needs-human", "needs-triage", "tracker", "team-integrate")
 
 	out, hint, err := Setup(e, SetupOptions{NoInstall: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, frag := range []string{
-		"labels: all 7 already present",
+		"labels: all 8 already present",
 		"agents: tooling boundary already present",
 		"template: already present (.github/ISSUE_TEMPLATE/agent-task.md)",
 		"config: factory.toml already present — left as is",
@@ -1227,7 +1227,7 @@ func TestSetupCheckFreshRepoZeroWritesReportsAbsent(t *testing.T) {
 // byte-identical inventory before and after.
 func TestSetupCheckAfterSetupReportsReady(t *testing.T) {
 	e, bin, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
-	writeLabelList(t, listFile, "agent-ready", "agent-working", "agent-done", "agent-blocked", "needs-human", "needs-triage", "tracker")
+	writeLabelList(t, listFile, "agent-ready", "agent-working", "agent-done", "agent-blocked", "needs-human", "needs-triage", "tracker", "team-integrate")
 	stubBin(t, bin, "loginctl", "echo Linger=no")
 	sandboxStageScript(t, e, "1.2.3")
 	// #746: the units --check row reads the real timer state. setupEnv's
@@ -1252,7 +1252,7 @@ func TestSetupCheckAfterSetupReportsReady(t *testing.T) {
 		t.Fatalf("--check rewrote the seeded checkout:\nbefore: %v\nafter:  %v", before, after)
 	}
 	for _, frag := range []string{
-		"labels: all 7 already present",
+		"labels: all 8 already present",
 		"agents: tooling boundary already present",
 		"template: already present (.github/ISSUE_TEMPLATE/agent-task.md)",
 		"label-state: reconciled by the drainer pass on mlhamel/second-velocity — no per-repo files required",
@@ -1279,7 +1279,7 @@ func TestSetupCheckAfterSetupReportsReady(t *testing.T) {
 // step reads present, no action items, and no label create runs twice.
 func TestSetupSecondRunReportAllPresent(t *testing.T) {
 	e, bin, listFile, logFile, _ := setupEnv(t, "mlhamel/second-velocity")
-	writeLabelList(t, listFile, "agent-ready", "agent-working", "agent-done", "agent-blocked", "needs-human", "needs-triage", "tracker")
+	writeLabelList(t, listFile, "agent-ready", "agent-working", "agent-done", "agent-blocked", "needs-human", "needs-triage", "tracker", "team-integrate")
 	stubBin(t, bin, "loginctl", "echo Linger=no")
 	sandboxStageScript(t, e, "1.2.3")
 
@@ -1295,7 +1295,7 @@ func TestSetupSecondRunReportAllPresent(t *testing.T) {
 		t.Fatalf("hint must survive a clean pass, got %q", hint)
 	}
 	for _, frag := range []string{
-		"labels: all 7 already present",
+		"labels: all 8 already present",
 		"agents: tooling boundary already present",
 		"config: factory.toml already present — left as is",
 		"queue: setup report",

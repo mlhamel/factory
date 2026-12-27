@@ -23,3 +23,6 @@
 - name: "tracker"
   color: "#5319e7"
   description: "Parent/tracker with open sub-issues — not a queue state"
+- name: "team-integrate"
+  color: "#006b75"
+  description: "Team tracker armed for the integrator — slices landed, assembling one PR"

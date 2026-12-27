@@ -190,6 +190,23 @@ const LabelHumanVerification Label = "human-verification"
 // re-scouting — a human re-applying it re-arms the scout.
 const LabelTeamMode Label = "team-mode"
 
+// LabelTeamIntegrate is the #1135 integration marker: a team tracker
+// whose worker slices have all landed arms itself for the integrator
+// pass — the queue guard relabels it agent-ready and team-integrate
+// and strips the plain tracker parking, so the next drain can claim
+// the parent, and the claim routes it through the integrator session
+// (branch assembly, one PR) instead of a work pass. It is not one of
+// the six queue states and never enters StateLabels, but unlike the
+// scout's opt-in it IS machine-tracked: SetOf keeps it and Resolve's
+// integrate lane carries it through every recompute — the armed
+// parent keeps the claim state the guard left (agent-ready, or the
+// working/needs-human state an in-flight or blocked integration
+// kept) and never re-mints the tracker parking the arm removed, or
+// the next pass would park the run the arm just armed. It outlives
+// the run it arms: the label stays on after the integrator's PR
+// opens, the processed marker of the run recorded on the issue.
+const LabelTeamIntegrate Label = "team-integrate"
+
 // StateLabels lists the six machine labels in canonical order.
 var StateLabels = []Label{
 	LabelNeedsTriage,
@@ -276,16 +293,19 @@ func NewSet(labels ...Label) Set {
 }
 
 // SetOf builds a set from raw label names as observed on an object,
-// keeping only the machine-tracked labels — the six queue states plus
-// #1039's tracker — so the result is a valid Resolve input; every other
-// label is the caller's property and is filtered out here. #1106's
-// human-verification gate is deliberately among the filtered: a gate
-// is not a state the machine arbitrates, and its presence must reach
-// the queue-side guards exactly as observed, never through Resolve.
+// keeping only the machine-tracked labels — the six queue states,
+// #1039's tracker and, since #1135, the team-integrate marker — so
+// the result is a valid Resolve input; every other label is the
+// caller's property and is filtered out here. #1106's
+// human-verification gate and #1132's team-mode opt-in remain among
+// the filtered: a gate is not a state the machine arbitrates and the
+// opt-in is the claim read's routing signal, so their presence must
+// reach the queue-side guards exactly as observed, never through
+// Resolve.
 func SetOf(names []string) Set {
 	s := make(Set, len(names))
 	for _, n := range names {
-		if l := Label(n); IsStateLabel(l) || l == LabelTracker {
+		if l := Label(n); IsStateLabel(l) || l == LabelTracker || l == LabelTeamIntegrate {
 			s.add(l)
 		}
 	}
@@ -317,8 +337,9 @@ func (s Set) Names() []string {
 // Add is disjoint from both, naming only labels absent from the input;
 // the applier keeps the script's 404 tolerance for labels that vanish
 // between Resolve and application. The machine never keeps, adds or
-// removes a label outside the machine-tracked set — the six queue states
-// and #1039's tracker; only Resolve populates the fields.
+// removes a label outside the machine-tracked set — the six queue
+// states, #1039's tracker and #1135's team-integrate marker; only
+// Resolve populates the fields.
 type Target struct {
 	Keep   Set
 	Add    Set
@@ -327,14 +348,15 @@ type Target struct {
 
 // Resolve applies the machine to one object's observable state and
 // returns the target label set. present is filtered to the
-// machine-tracked labels — the six queue states plus tracker — before
-// use and is not mutated; unknown or empty state values
-// run the open rules.
+// machine-tracked labels — the six queue states, tracker and the
+// team-integrate marker — before use and is not mutated; unknown or
+// empty state values run the open rules.
 func Resolve(state State, present Set, ev Evidence) Target {
 	live := normalize(present)
 	// #1039 parent: an open object with at least one direct sub-issue
 	// and an open one among them. Unknown state values run the open
 	// rules, so "open" here is anything but closed.
+	integrated := live.Has(LabelTeamIntegrate)
 	parent := state != StateClosed && ev.HasChildren && ev.OpenChildren > 0
 	survivor := NewSet()
 	if state == StateClosed {
@@ -343,6 +365,35 @@ func Resolve(state State, present Set, ev Evidence) Target {
 		}
 	} else {
 		switch {
+		case parent && integrated:
+			// #1135 integrate lane: the armed parent outranks the
+			// plain #1039 parent lane — the guard's arm already
+			// recorded its claim state, and the recompute must
+			// preserve exactly that, not strip it back to bare
+			// tracker. The ladder keeps an in-flight or held state
+			// standing where it is observed (a claim, a block, a
+			// needs-human hold each describe the live integration),
+			// keeps a done mark riding an open integration PR the
+			// way #929's parked-review evidence does, and re-arms
+			// the ready claim the guard minted — including a
+			// half-applied arm that landed its marker but lost the
+			// relabel.
+			if live.Has(LabelAgentWorking) {
+				survivor.add(LabelAgentWorking)
+			}
+			if live.Has(LabelAgentBlocked) {
+				survivor.add(LabelAgentBlocked)
+			}
+			if live.Has(LabelNeedsHuman) {
+				survivor.add(LabelNeedsHuman)
+			}
+			if len(survivor) == 0 {
+				if live.Has(LabelAgentDone) {
+					survivor.add(LabelAgentDone)
+				} else {
+					survivor.add(LabelAgentReady)
+				}
+			}
 		case parent:
 			// The #1039 parent lane outranks every other open rule:
 			// children are open, so the object tracks its sub-issues
@@ -443,7 +494,21 @@ func Resolve(state State, present Set, ev Evidence) Target {
 	// the completion mint has already re-affirmed agent-done), drops it.
 	// The closed lane keeps only agent-done as provenance, so tracker
 	// never survives closed.
+	//
+	// #1135 integrate arm: the armed parent is past the plain tracker
+	// — its arm stripped the parking so the drainer can claim it — and
+	// the recompute must not re-mint what the claim would immediately
+	// park on again: the marker wins the switch, the tracker parking
+	// goes if a concurrent pass re-added it, and team-integrate itself
+	// rides through untouched in Keep. Everywhere else the marker is
+	// caller-observed state the arm never wrote on this shape — a
+	// non-parent, a closed parent — and the existing lanes decide.
 	switch {
+	case parent && integrated:
+		target.Keep.add(LabelTeamIntegrate)
+		if live.Has(LabelTracker) {
+			target.Remove.add(LabelTracker)
+		}
 	case parent && live.Has(LabelTracker):
 		target.Keep.add(LabelTracker)
 	case parent && len(live) > 0:
@@ -580,7 +645,7 @@ func Apply(all Set, t Target) Set {
 func normalize(present Set) Set {
 	live := NewSet()
 	for l := range present {
-		if IsStateLabel(l) || l == LabelTracker {
+		if IsStateLabel(l) || l == LabelTracker || l == LabelTeamIntegrate {
 			live.add(l)
 		}
 	}

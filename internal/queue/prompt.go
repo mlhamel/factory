@@ -177,6 +177,53 @@ func buildScoutPrompt(e *Env, repo, n, body, stamp string) string {
 	).Replace(scoutPromptTemplate)
 }
 
+// buildIntegratorPrompt renders integratorPromptTemplate for the
+// team-integrate-labeled tracker's assembly pass. It is the
+// integrator counterpart of buildScoutPrompt: a pure replacer over
+// the template, no side effects on the environment — an issue
+// without the label never reaches it (run.go routes on the claim
+// read) and the normal buildPrompt output is byte-identical without
+// it. {{BRANCH}} carries the default branch: the PR's base, the
+// branch the drainer checked the integration workspace off.
+func buildIntegratorPrompt(e *Env, repo, n, body, stamp string) string {
+	return strings.NewReplacer(
+		"{{BT}}", "\x60",
+		"{{N}}", n,
+		"{{STATE}}", ".opencode/STATE-"+n+"-"+stamp+".md",
+		"{{REPO}}", repo,
+		"{{BODY}}", body,
+		"{{BRANCH}}", e.EffectiveDefaultBranch(),
+	).Replace(integratorPromptTemplate)
+}
+
+// integratorPromptTemplate drives the team integration session
+// (#1135): a team-integrate-labeled tracker routes an assembling
+// pass, not a work pass. The integrator consumes the landed worker
+// slice branches as the plan's integration_order names them, resolves
+// the conflicts the machine's rules allow, runs the documented test
+// subset and opens exactly one pull request closing the parent. Same
+// raw-string discipline as promptTemplate: backticks are illegal in
+// the literal, authors write {{BT}}.
+const integratorPromptTemplate = `You are the team integrator on GitHub issue #{{N}} in {{REPO}}, run by the factory's agent task queue drainer. The issue body follows.
+
+---
+{{BODY}}
+---
+
+The drainer armed this team tracker for integration: every open slice sub-issue carries {{BT}}agent-done{{BT}} (its worker session opened the slice PR), meaning the worker slice branches are landed and ready to assemble. You assemble them on the branch your workspace has checked out, and open exactly ONE pull request closing this issue. The work was split by the team plan; the assembly is yours.
+
+Assembly rules:
+- Read the newest {{BT}}teamplan{{BT}} fence on the issue's comment ledger (gh-app-token gh issue view {{N}} --repo {{REPO}} --comments): {{BT}}integration_order{{BT}} is the assembly sequence, the {{BT}}slices{{BT}} entries map slice ids to what each owns, {{BT}}frozen_interfaces{{BT}} record the seams two slices share. If no plan fence exists, assemble in sub-issue listing order and say so in the tracking comment.
+- Discover each slice's branch from its open pull request head ref (gh-app-token gh pr list --repo {{REPO}} --state open --json number,headRefName,body and match the {{BT}}Closes #<child>{{BT}} keyword against the slice's sub-issue number). Merge or cherry-pick those branch heads onto your workspace branch — branch-level merges and cherry-picks ARE the assembly — strictly in {{BT}}integration_order{{BT}} order. Never touch the worker slices' own pull requests.
+- Conflict policy: trivial conflicts (adjacent-line collisions, import merges you can settle mechanically) you resolve yourself and note in the summary comment; anything non-trivial — semantic collisions across slices, a shared seam one side reordered — stops the assembly: post one needs-human note on the parent describing the exact conflict, leave the branch exactly as the last clean step left it, and open NO pull request.
+- The pull request opens only when the documented test subset is green: make test-go PKG=<the packages the slices touched> plus make lint, run with their full output going to the session log {{STATE}} (keep your working notes there too). A red run opens NO pull request — record the failure in the summary comment and stop.
+- Open exactly one pull request, from your workspace branch to {{BRANCH}}, whose body carries the line {{BT}}Closes #{{N}}{{BT}} verbatim plus what each slice contributed. Never merge — merging is the human's action. Never relabel, never close, never reopen, never edit any issue body: the drainer's post-session machinery scans for the PR and records the outcome.
+
+Provenance rules:
+- The pull request body carries a provenance list naming every contributing agent/model — the plan's roles and every slice session that produced the branches you assembled (the slice pull requests record theirs). An entry you cannot find is flagged {{BT}}(unrecorded){{BT}} in place — never dropped, never invented.
+- Post exactly ONE summary comment on this issue (stage the body in a file and post with gh-app-token gh issue comment {{N}} --repo {{REPO}} --body-file <file> — never --body with command substitution, which silently drops trailing newlines): what was assembled in what order, the test-subset verdict, the provenance list and the pull request URL; or, on an aborted pass, the reason and where you stopped.
+`
+
 // The gate's verification checklist (#1107) is a machine-rendered block
 // appended to the gate issue's body, fenced by the two comments below. It
 // names the cited work a human must verify, leaves room to record what was
