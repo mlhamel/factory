@@ -230,7 +230,7 @@ fall through to an open network.
   component archives; session-side dist fetches 403'd under the fence,
   #990; rustup installs need a user-owned RUSTUP_HOME — the baked one
   is root-owned, #999), `registry.npmjs.org` (npm packages: the documented
-  `npx -y prettier@3.1.0 --check` prose gate, #785),
+  `npx -y prettier@3.10.2 --check` prose gate, #785),
   `models.opencode.ai` (the opencode client's model-catalog
   sync: the client periodically fetches its
   `experimental/v2.0/api.json` and, off the list, that sync logs DENY

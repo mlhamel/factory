@@ -86,13 +86,13 @@ are unset. The private key is the only long-lived credential; tokens are
 Repository markdown is hand-wrapped prose under prettier
 `proseWrap: preserve`, scoped to `**/*.md` in `.prettierrc`: the
 prettier hook in `.pre-commit-config.yaml` (prek/pre-commit, prettier
-3.1.0) does not rewrap prose, so hand-wrapped docs survive it
+3.10.2) does not rewrap prose, so hand-wrapped docs survive it
 deterministically. Wrap prose at 80 columns, keep continuation lines
 aligned with the surrounding list-item indent, and never break an
 inline code span across a line break — prettier re-emits a span split
 across lines with its second line at column 0 and reflows the paragraph.
 Check before committing docs with
-`npx -y prettier@3.1.0 --check <files>` (or
+`npx -y prettier@3.10.2 --check <files>` (or
 `prek run prettier --files <files>`). Two deliberate exceptions are
 already codified in `.prettierrc` and reflowed by prettier on purpose:
 `CHANGELOG.md` (`proseWrap: always`, `printWidth: 80`) and the
@@ -114,7 +114,7 @@ Every change to this repo adds one changelog fragment; CHANGELOG.md itself
 is never edited by hand — the changelog GitHub Action folds the fragments
 in and deletes them on every push to `master` and on manual dispatch
 (`.github/workflows/changelog.yml` runs `factory changelog aggregate`,
-reflows the result with `npx -y prettier@3.1.0 --write`, and commits the
+reflows the result with `npx -y prettier@3.10.2 --write`, and commits the
 fold as github-actions[bot]), so parallel PRs cannot conflict on the
 changelog. Hand-wrapped fragments are normalized by that reflow; the fold
 also completes, with a warning, when prettier is not on PATH locally.
