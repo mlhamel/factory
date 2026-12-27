@@ -7,7 +7,655 @@ entry block exactly as it appears below, and `make changelog`
 Sections are `## YYYY-MM-DD` (local commit date), newest first; entries
 reference the committing hash, newest commit first within a section.
 
+## 2026-12-27
+
+- `200a2f8b` — CI: bump the changelog fold reflow pin from prettier 3.1.0 to
+  3.10.2 to match the prek prettier hook, so master folds stop reflowing
+  CHANGELOG.md into shapes the prettier check then fails on.
+
+- `f8ceb701` — e2e: the fac-rerun leg's label pin follows the setup catalog to 8
+  (`team-integrate` landed in #1135 and left it at `all 7`, red on every master
+  push since), and a new guard test pins run.sh to `len(setupLabels)` so the
+  next catalog entry breaks unit tests, not CI.
+
+## 2026-12-26
+
+- `f05073aa` — make the gh-app fake-curl stubs in the gh-app shell cases
+  flag-aware: the repo reach-check the mint performs since 248e46a9 curls with
+  `-D` (headers to file), `-o` (body to file) and `-w` (status on stdout), and
+  the old stubs answered every call by printing the JSON body on stdout, so the
+  reach check saw no status and no written body and rejected the repo before the
+  token ever printed. The stubs now write the header and body files (with a stub
+  `HTTP/2 200` row for `-D`) and answer `-w` with a bare `200` on stdout; plain
+  mint calls keep printing the JSON body.
+
+- `248e46a9` — the App mint distinguishes a rate-limit 403 from a not-installed
+  repo: the reach check (Go twin, shell helper and demo copy) classifies the
+  exhausted-quota body first and dies "installation rate limit exceeded
+  (HTTP 403) … quota resets at <local time>", never "token cannot reach", and
+  all three `factory setup` folds report the rate-limited row with its wait-out
+  action instead of the installation URL.
+
+- `5ce8da12` — append the tooling boundary section to AGENTS.md, so
+  `factory setup --check` on fresh checkouts reports `agents` present instead of
+  `action required`; the text is byte-identical to the seeder's
+  `toolingBoundaryBody`.
+
+- `142b98d` — swap the cross-family review/diagrams pin from the retiring
+  `ollama/kimi-k2.7-code:cloud` (retirement 2027-01-07) in favor of
+  `ollama/deepseek-v4.1-flash:1214-cloud` (direct-API name
+  `deepseek-v4.1-flash:1214`); build agent unchanged at
+  `ollama/glm-5.3-flash:cloud`.
+
+- `6e816a8` — align the changelog fold's reflow with the prek hook: the workflow
+  reflow step and the documented prose-gate commands move from `prettier@3.1.0`
+  to `prettier@3.10.2`, the hook pin since #603. The 3.1.0 reflow wrapped the
+  folded `CHANGELOG.md` differently from the hook's own reflow, so the hook
+  re-modified the file and prek failed every fold run since 2026-12-23, leaving
+  53 fragments unfolded.
+
+## 2026-12-25
+
+- `99f696f` — the team integrator (#1135): a parked tracker whose open slice
+  sub-issues all carry `agent-done` arms for integration in one relabel
+  (`tracker` off, `agent-ready` + the new `team-integrate` on, seeded in
+  `labels.yml`/`setupLabels`), and the integrate lane routes the next claim into
+  the integrator session instead of a work pass — landed worker branches
+  assembled in the parked plan's `integration_order`, trivial conflicts only,
+  the documented test subset green before the PR, exactly one PR closing the
+  parent, provenance for every contributor with `(unrecorded)` flags, one
+  summary comment on the parent; the session never merges (human review stays
+  the close). Open slices keep the plain skip; a refused relabel arms nothing
+  and the next pass retries.
+
+- `2f787f9` — team-mode opt-in switches from a body marker to a `team-mode`
+  GitHub label (#1144, #1132): the drain claim read joins the issue labels and
+  routing becomes a pure label query — labeled issues take the read-only
+  team-plan scout pass, unlabeled issues drain the ordinary single-agent path
+  unchanged, and every teamScoutEpisode verdict strips the label in its
+  transactional relabel, so the label means "opted in, not yet judged" and a
+  re-scout is a human re-adding it. Also pins `stampZone = time.UTC` in
+  `TestCleanApplyReapLeavesRecordedLog`, TZ-fragile since #992 on any box west
+  of UTC.
+
+- `be99ad8` — team-mode display in `factory status` / `factory list` (#1134): a
+  tracker parent with an eligible team-verdict fence plus a parseable teamplan
+  fence renders its roles, who acts next and the per-slice states instead of a
+  plain tracker work row, with the team data riding inline in the snapshot query
+  and the children scan and every detection miss degrading to the plain render;
+  docs/team-mode.md carries the display contract and the when-not-to-use
+  boundary.
+
+## 2026-12-24
+
+- `e067bf5` — the toolchain probe's pkg-config unit set widens from the single
+  alsa precedent to the bevy C-dep units (#1118, follow-up to
+  second-velocity#217): the probe call is
+  `pkg-config --exists alsa wayland-client xkbcommon libudev x11 xcursor xrandr`
+  `xinerama xi && echo pkg-ok`, one zero-cost call over the units a bevy
+  default-feature build links through its -sys crates, and the set is derived
+  per repo from the targeted subset's bevy features — the units those features'
+  -sys crates pass — never hardcoded to one repo's set. A miss still stops the
+  session at preflight with ONE comment (exact probe, missing unit or binary,
+  the predicted failure shape), but its remediation hint is now repo-aware
+  (#1098): it names the Debian -dev package that provides the missing unit
+  (alsa→libasound2-dev, wayland-client→libwayland-dev,
+  xkbcommon→libxkbcommon-dev, libudev→libudev-dev, x11→libx11-dev,
+  xcursor→libxcursor-dev, xrandr→libxrandr-dev, xinerama→libxinerama-dev,
+  xi→libxi-dev) and the executable fix — the package joins the per-repo image
+  bake's install list and the rebuilt image re-pulls at the next slot refresh.
+  The "One pass, step by step" flow in docs/queue-drainer.md gains the probe
+  step it was missing, and factory's docker/projects/second-velocity.Dockerfile
+  bakes + probes the x11 stack (#219 landed the same list in second-velocity) so
+  the doc row and the image agree with the drain prompt's probe unit set. Pinned
+  by TestBuildPromptToolchainProbe and the regenerated prompt.golden.
+
+- `1a38c8c` — render the breaker hold on every drainer surface and coalesce the
+  outage alert (issue #1088) — with a record open, `factory status` and
+  `factory list` each carry exactly one `queue: infra breaker OPEN — <reason>`
+  line completed with the open age, the last probe and the next-probe gap (the
+  `factory logs` tailing header folds the compact form ahead of the session's
+  live-progress segment, so an unestimated session still carries the hold
+  alone), and the claim comment rides a hold flip through its `Live progress:`
+  section — one edit per flip, `last_hold` remembered, a close heals the section
+  back out; every field fails open per segment (no age guess on a lost `since`,
+  `recorded infra failure` on a lost reason). The first tripper of an episode
+  posts one coalesced alert on its own thread under a constant first line, so
+  the thread-read dedup keeps a multi-pass outage at one comment; co-victims
+  caught inside the tripping pass requeue under the existing hold with no tally
+  and no comment of their own.
+
+## 2026-12-23
+
+- `ef8ab01` — queue: diagnose pre-docker rc-3 launch deaths (issue #1074) —
+  three fixes around the exit-3 launch deaths that survived the #1090
+  fence-prune: the launcher's stdout/stderr tee onto a `logFile+".diag.sh"`
+  sidecar (via `io.MultiWriter` with the caller's stream, alone when the
+  parallel pass hands in a nil one) so a pre-`docker run` death no longer leaves
+  a zero-byte pass log, and the diag bundle folds the sidecar's tail in as a
+  "launcher output" section; `autopsyClassify` gains a `LogEmpty` input and
+  routes "exit 3" with an empty log to `infrastructure` (after the `RunErr`
+  rung, before the provider-stall rung) so a runner/pool failure retries with an
+  alert instead of parking needs-human on a false provider-stall reason; and
+  artifact names drop the spaces and parentheses GitHub rejects on attach —
+  `session-log-<stamp>-<outcome>`, `session-diag-<stamp>-<outcome>`,
+  `wip-snapshot-<stamp>` — while prose keeps its readable nouns.
+
+- `27d4d20` — give manual human verification its own issue: an acceptance
+  criterion needing manual human verification beyond reviewing/merging the PR
+  (listening, hardware testing, visual validation, machine or account access the
+  agent lacks) is filed as a separate verification issue — a `needs-human`
+  sub-issue of the parent when one exists, blocked by the work issue or its PR,
+  carrying a short checklist and the evidence expected — instead of hiding
+  inside the agent work issue (#1080). Search the open issues first and reuse an
+  existing verification issue, a mixed split rewrites the work issue to the
+  agent-verifiable remainder, the rewrite is never retroactive, and PR
+  review/merge alone is not verification. Pinned in the drainer prompt template,
+  its golden, the embedded and `.github` agent-task template comment, the
+  factory skill and the queue docs.
+
+- `3df7e6b` — new `image-probe` CI workflow, manual dispatch and report-only:
+  probes each published per-repo queue image ref for the stamped
+  `/etc/queue-image-build-<pin>` build marker, the same check the drainer's
+  preflight gate runs on the host (internal/queue/sandbox.go), with the ref read
+  live from each repo's default-branch factory.toml `image` key and one verdict
+  row per repo surfaced in the run summary — marker-ok for factory-session,
+  marker-absent for second-velocity-queue (the known regression, issue #1100).
+
+- `5d2f285` — queue: fence sweep accepts the dashed stamp (issue #1082) —
+  `fenceNetRe` now takes both stamp shapes the wild carries (`YYYYMMDDHHMMSS`,
+  the `date +%Y%m%d%H%M%S` session-run default, and `YYYYMMDD-HHMMSS`, the
+  dashed `20060102-150405` stamp the runner passes through
+  `QUEUE_DOCKER_STAMP`), so drain-pass fences and `factory sandbox prune` no
+  longer skip the dashed `factory-fence-<issue>-<stamp>` networks silently while
+  the docker network pool leaks toward exhaustion; group indices are unchanged,
+  aging stays on docker's RFC3339 `Created`, and the pidfile path + pgrep
+  launcher pattern work verbatim for both layouts — six new fixtures around the
+  real-world dashed `factory-fence-165-20261221-143617` pin the reap and the
+  keeps (age floor, live launcher, held slot lock) plus the silence contract.
+
+- `a0f7667` — docs: document the session-image build-marker requirement and
+  canonical per-repo publisher (issue #1099) — `queue-drainer.md` declares
+  `docker/projects/<name>.Dockerfile` the canonical publisher for a per-repo
+  session image, records the `/etc/queue-image-build-<pin>` marker requirement
+  (one parsable `pin= sha= built=` line, checked by the #1053 preflight with
+  `docker cp`; an unstamped publish fails every drain pass — #1075's 82 aborted
+  passes) and names the three required build-args
+  (`GIT_SHA=$(git rev-parse HEAD)`, `BUILD_DATE=$(date -u +%F)`,
+  `BASE_IMAGE_TAG=<pin>`) with where each value comes from and the empty-arg
+  guards that leave the args never-defaulted.
+
+## 2026-12-22
+
+- `bd162d2` — queue: render open tracker parents through the three renderers
+  (issue #1042) — `show --tree` prints a `[tracker]` marker on an open node
+  wearing the parent's label (no agent-state label in its place, closed nodes
+  byte-identical), `status` gains a `trackers` block between the working tasks
+  and the pull requests (rows read `queue: #N — tracker`, a graphql alias window
+  of 10 with a REST fallback), and `list` gains the `tracker` section after
+  `needs-human` with a `🧩 tracker` detail line — a tracker-labeled issue
+  buckets only to tracker even with a residual state label; the four queue docs
+  now carry the tracker lifecycle (the label contract's renderer marker, the
+  claim exclusion of #1041, the parent end state with the `(#N)` box mapping and
+  the human-verification exception of #1040, and the Go label-machine note).
+
+- `2167341` — make Renovate sync the factory.toml session-image key with the
+  versions.env pin: the `@opencode/cli` custom manager's factory.toml
+  matchString rides the same bump PR as the pin, and
+  `factory_image_sync_test.go` fails a one-sided hand edit with the remedy named
+  — ending the post-bump #1053 marker-preflight fatalities (#1072).
+
+- `b793aa9` — bump the queue session image key to the current pin
+  (factory-session:2.6.6): the #1053 preflight build-marker check demands
+  `/etc/queue-image-build-<pin>` in the image factory.toml names, and a stale
+  2.6.0 key can never pass — base-image.yml publishes only the current
+  versions.env pin — so every drain pass has failed preflight since 84f3426
+  merged.
+
+- `62775d5` — a claimed drain pass leaves its session transcript on the GitHub
+  issue for every outcome (issue #1064): the drain endings (`pr`, `error`,
+  `timeout`, `stalled`, `needs-human`), a startup failure before the session ran
+  (`startup-error`), and a wedge between the session and the outcome record
+  (`scan-error`), each attaching the session log as
+  `Agent session log <stamp> (<outcome>)` — outcome-suffixed, so the artifact
+  name alone tells a failed pass's ending. A session whose log is empty or
+  missing attaches a bounded diagnostic bundle instead
+  (`Agent session diagnostic <stamp> (<outcome>)`, a `.diag.md` beside the log
+  naming the issue, outcome, stamp, runner trio, log state, launcher error and
+  stall class) rather than an empty attachment. Failure comments — drain passes
+  and review passes alike — cite the artifact first (name, artifact number and a
+  `gh issue artifact download` command when one came back) with the local log
+  path the secondary note, so a failing pass is diagnosable from the issue
+  alone, no SSH or local log archaeology. Review passes attach under the same
+  contract (`startup-error` bundles included); a review task whose PR closes no
+  issue attaches nothing. A failed upload only warns on the journal — labels,
+  retry accounting and the already-decided outcome never move.
+
+- `6eeb91a` — the split check is now enforced at the unproductive park: #1034
+  gates the parked relabel-back on the #1033 autopsy's `oversize` class. When
+  any pass on a parked record autopsied as `oversize` — the host stamp the
+  autopsy issues from its saturated dirty-file list — a relabel back to
+  `agent-ready` no longer lifts the park on its own: the drainer probes the
+  sub-issue listing (the reconcile read; body prose never counts), drops the
+  parked tally and claims the issue fresh only when children carry the split,
+  and holds the park fail-closed otherwise — relabeling to `needs-human` with
+  one hold comment (its own first-line prefix, so the comment dedup never folds
+  it into a park episode) naming the probe note, the oversize evidence, and the
+  recorded override, which the park diagnosis's re-arm line also names instead
+  of promising the bare relabel the gate refuses. Small single-surface issues
+  keep the exact old approval semantics — no probe, no extra ceremony — and the
+  claim prompt's split check gains the name-release rule alongside its
+  one-line-verdict rule: release is named through children on the parent tracker
+  or a recorded override, never a re-ask.
+
+- `bd197b9` — the queue images stop taking `gh` from apt, where it floats with
+  debian and has drifted until every in-image `gh issue view` dies on the
+  GraphQL "Projects (classic) is being deprecated" error. The image now pins the
+  binary to the versions.env `GH_VERSION` with per-arch sha256 verification of
+  the cli/cli release tarball, mirroring the pinned-opencode block: a tampered
+  or re-uploaded tarball fails the build instead of installing, and an
+  unexpected `dpkg --print-architecture` fails loudly instead of silently
+  skipping the gate.
+
+- `efa0ef0` — every queue image now carries a `/etc/queue-image-build-<pin>`
+  build marker, one line pin/sha/built:
+  `pin=<pin> sha=<git-sha> built=<UTC-date>`, where the pin is the versions.env
+  opencode pin. `docker/build.sh` and the base-image workflow pass the sha and
+  the date as build-args, the Dockerfiles stamp the file in a final root layer
+  (failing the build when an arg comes up empty instead of stamping "unknown"),
+  and the CI smokes cat the marker off the published base and session images
+  (issue #1051).
+
+- `7152ab7` — a no-PR pass now carries its own post-pass autopsy: #1033
+  classifies every unproductive pass from evidence that already exists on the
+  host — the saved checkpoint, the salvage sweep, the slot's logbook — never
+  from a guess about the model, and the classification rides visibly through the
+  drainer. Every no-PR requeue, block and stall reason gains "— failed as
+  `<class>`: <evidence>" (infrastructure, provider-stall, missing-checkpoint,
+  oversize, slow-verification, implementation, ambiguity, unknown), the next
+  attempt's claim prompt grows an autopsy bullet naming each prior pass's
+  verdict, class, evidence and the change it declared, and pins the pass to the
+  ONE material change no previous pass tried — walking per-class fix ladders
+  whose walked-out state pins the human override instead of resurrecting a tried
+  change, so an identical retry is structurally impossible. The park diagnosis
+  spells each pass's class and the next pinned change, so a parked issue reads
+  as a decision, not a tally. Observation-only paths (session error, no-PR
+  without requeue) record the classification without advancing the tally, as
+  #1021 already required.
+
+- `1d08e0f` — sync the rendered-demo docs with the shipped manifest-first
+  recording: `test/e2e/README.md` now describes the five scenes the #1025
+  re-render actually contains (fresh-state credential-less walk, surrogate
+  manifest pairing, real setup legs with the `--check` tail report, negative
+  leg, interactive provider selection) at the measured ~54 s total and mirrors
+  the tape's pins line verbatim, the `README.md` lead retells the story and
+  drops the stale three-scene ~29 s summary, and the three bare `FACTORY_E2E_*`
+  occurrences are backticked so `prettier --check` is green again (#1013).
+
+- `ac132ea` — the queue drain prompt opens each session with a toolchain probe,
+  right after the split check verdict and before the branch, the plan, or any
+  build: the session checks the binaries its issue's build/test commands need
+  (`command -v cc gcc ld cargo go pkg-config`) and the windowing/udev pkg-config
+  units through one `pkg-config --exists` call. A missing piece is a session
+  blocker found in minutes instead of at the first failed `cargo test` (#1050:
+  the stale-image slot had no `cc`/libc6-dev, so Rust crates with C dependencies
+  could not link): ONE comment on the issue carrying the exact probe, the exact
+  missing piece and the predicted failure shape, relabel agent-working to
+  needs-human, and stop per the cannot-finish rule — analysis-only work stays
+  possible, builds do not. The stop never files a new issue; the comment links
+  an existing toolchain or image issue when the open-issue search finds one.
+  Pinned by `TestBuildPromptToolchainProbe` (phrases, rule ordering hybrid <
+  probe < claim re-check, unresolved-placeholder guard) and the regenerated
+  `prompt.golden`.
+
+- `c654d65` — docker session-image stamps carry a layer content hash next to the
+  opencode pin: a merged Dockerfile change now marks its layer drifted on the
+  next `make sync`, so no manual `docker build` is needed to pick it up. The
+  hash is sha256 over the layer's build inputs (its own Dockerfile,
+  `docker/build.sh`, the root `.dockerignore`), written by `docker/build.sh` and
+  read by `sync.sh` through one shared helper, `docker/image-hash.sh` — reader
+  and writer can no longer disagree. Pre-#1023 pin-only stamps converge with one
+  migration rebuild; hosts without a hash tool (and `sync.sh` copies without the
+  `docker/` tree, like the director fixtures) fall back to the pin-only check
+  with a visible note instead.
+
+- `1bd12a2` — the drainer claim preflight now verifies the in-image build marker
+  `/etc/queue-image-build-<pin>` before a slot session starts: `docker create` +
+  `docker cp` tar + immediate `rm`, strictly after a successful local inspect,
+  so the check pulls nothing and leaves no container behind. A missing,
+  unparsable or pin-mismatched marker aborts the slot with one actionable block
+  naming the tag and the marker path; a matching marker prints one provenance
+  line `pin=… sha=… built=…` and the built date is never compared. The offline
+  local tag-pair fallback runs the same check and `setup --check` still pulls
+  nothing (issue #1053).
+
+- `f608eb3` — a completion-lane parent closes on its acceptance criteria, not
+  just its sub-issues (#1040): the reconcile pass reads the parent's body, flips
+  every checkbox that maps `(#N)` to closed sub-issues and does not demand human
+  verification, and holds the close behind any criterion it cannot confirm — an
+  unmapped one is quoted verbatim (a mapping is never guessed at), a mapped one
+  whose sub-issues are open names them, a human-verification one stays with the
+  human. A held parent parks open with `agent-done` + `needs-human` minted in
+  the same single relabel edit and one idempotent blocked-criteria comment; a
+  confirmed parent speaks its one idempotent completion comment and closes as
+  `completed` behind it, and a close that fails mid-lane fakes nothing — the
+  labels and the story stand, and the next pass's quiet episode walks the close
+  back in (the AC1–AC4/AC8 tests price every gh call).
+
+## 2026-12-21
+
+- `3f12f92` — the second-velocity image bakes bevy's windowing build deps
+  (#1024): the apt layer gains `libwayland-dev` + `libxkbcommon-dev`
+  (wayland-sys / xkbcommon-sys probe them under the #649 fence) + `libudev-dev`
+  for bevy 0.19's default-feature gilrs leg (mirrors the host Aptfile), with
+  `pkg-config --modversion` probes for `wayland-client`, `xkbcommon` and
+  `libudev` tripwiring the apt RUN so a regression bricks the image build, not
+  the session. PR #1022 (issue #1019) had already landed the pkg-config + alsa
+  legs mid-flight.
+
+- `dfead85` — the second-velocity image builds sv-client's ALSA link without an
+  in-session apt round-trip the #649 fence forbids: the #1003 apt layer in
+  `docker/projects/second-velocity.Dockerfile` gains `pkg-config` +
+  `libasound2-dev` so the alsa-sys build script (cpal/kira pull it in on every
+  sv-client build, voice feature off included) finds its `pkg-config` binary and
+  `alsa.pc` instead of panicking on `pkg_config::probe("alsa")`, with the same
+  RUN tripwiring both executables and `pkg-config --modversion alsa` so a
+  regression bricks the image build, not the session. The slot rebuild itself
+  stays host/CI (`make docker-build REPO=second-velocity`): sync's stamp-drift
+  check keys on the opencode pin, not Dockerfile content.
+
+- `3a1ec73` — the session egress fence (#649) default allow-list gained
+  `static.rust-lang.org`, rustup's dist CDN: since #649 every session-side rust
+  dist fetch — toolchain and component archives — 403'd on the fence, the gap
+  #990 filed from the second-velocity fmt/clippy drain. The per-host mirrors all
+  move with the data file: the CSV pins and on-disk fence fixtures in
+  `internal/queue/config_test.go` and `cmd/factory/main_config_test.go`, the
+  `allow=` argv pins in shell cases 32, 33 and 45, and the rationale entries in
+  `docs/queue-docker.md` and `docs/queue-drainer.md` (traffic framing: rustup
+  installs need a user-owned `RUSTUP_HOME` — the baked one stays root-owned,
+  #999 — fmt/clippy ship with the toolchain, #1004), plus the second-velocity
+  Dockerfile comment above the rustup install that no longer claims the fence
+  denies the host (#990).
+
+- `db36434` — the calibrated estimate a working claim renders on every surface —
+  the percent range, ETA window and confidence word
+  `internal/queue/estimate_model.go` folds from the session log's tracker
+  milestones — gained user-facing documentation: a new "Progress estimates"
+  section in `docs/agent-queue.md` covering where each number comes from (phase
+  weights, the age-credit ramp, churn and staleness widening, the
+  25/45/65/75/85/95% rungs, the no-history fallbacks) and what the words promise
+  (the may-retreat semantics, the honest renderings, the advisory-only guarantee
+  — nothing in the queue consults the estimate), and the three stale estimate
+  passages in `docs/queue-drainer.md` — the fold, the row and tailing-header
+  renders, the `show --watch` live view — now carry the calibrated forms: the
+  row triplet `~55–75% · ETA 8–18 min · confidence medium`, the honest
+  `ETA — (no comparable history)`, the bare `est — (no estimate)` instead of the
+  half-credit `~40%` figures they described (#988).
+
+- `7948dca` — a tool a second-velocity session installs with `cargo install` now
+  resolves by bare name: the binaries land in `$CARGO_HOME/bin` on the
+  per-session tmpfs, which the build-time
+  `ln -sf "${CARGO_HOME}/bin/"* /usr/local/bin` chain (covering only the rustup
+  shims) cannot see, so the runtime layer adds
+  `ENV PATH=/home/agent/.cargo/bin:${PATH}` immediately after the #1001 runtime
+  `ENV CARGO_HOME=/home/agent/.cargo` it derives from. The #1001 shell case now
+  also pins the ENV literally (`${PATH}` must reach the Dockerfile unexpanded)
+  and its placement behind the runtime CARGO_HOME; `docs/queue-docker.md`'s
+  layer row records the wider contract.
+
+- `cbc76f7` — the second-velocity project image provisions a working Rust
+  toolchain (#998): the layer installs the C toolchain debian:13-slim lacks
+  (binutils, gcc, libc6-dev) so ring and zstd-sys link, adds rustfmt and clippy
+  at build time — the only egress window that reaches static.rust-lang.org — and
+  hands CARGO_HOME to the agent user, whose uid is the queue host's by
+  construction, so a fresh session passes the issue's acceptance commands (cargo
+  build -p sv-core; cargo clippy -p sv-core -- -D warnings); RUSTUP_HOME stays
+  root-owned, sessions only reading the toolchain.
+
+- `2cb6919` — `agent-ready` outranks the `needs-triage` reset in the label state
+  ladder: the pair reconciles to `agent-ready` alone so a human's release from
+  the triage flag sticks, `needs-human` stands beside triage, and the
+  evidence-backed `agent-blocked` hold and the reopen-residue lane keep their
+  outcomes (#989).
+
+- `8bf6ccb` — the drainer acknowledges a human's numbered answer with one 👍
+  reaction on the answer comment: single-question and compact multi-question
+  picks react ahead of the 📝 receipt; a pre-check GET lets later passes skip
+  the POST with an 'already on comment' line, bot-authored and unparseable
+  replies never react, and a failed /reactions call only logs a WARNING while
+  the receipt, the fold and the relabel still land (#984).
+
+- `070627ab` — the e2e demo api-server stands in for the GitHub App manifest
+  flow (#1011): the manifest form at `/settings/apps/new` echoes the passed
+  `state` and its POST is the local consent stand-in, answering 302 with the
+  state beside a single-use `democode-N` on the `redirect_url`;
+  `POST /app-manifests/<code>/conversions` mints the recorded id/slug/pem pair
+  exactly once — a burned code is a loud 410 body ("single-use"), an unknown
+  code 404, a missing PEM 500 — and `/app` plus
+  `/app/installations/771/repositories` stay App-JWT-gated with
+  `repository_selection: selected`; the server's pid and port files become
+  overrideable (`DEMO_API_PID`, `DEMO_API_PORT`) while the `env.sh` defaults
+  stay untouched, and all previously stubbed legs (label CRUD,
+  `jwt_ok`/`token_ok` mints, the `/ping` guard) keep their shapes. Shell case 49
+  replays factory's exact curl walk against the server — the 302 shape, the
+  conversion pair, the 410 replay and the iss-999 jwt wall — pairs a second time
+  and diffs the recorded conf/key pair byte-for-byte, so a second pairing run
+  reuses the same credentials and never mints a second App.
+
+- `244706e` — a second-velocity session can run cargo again without a hand
+  export: the layer keeps its build-time `CARGO_HOME=/usr/local/cargo` (that is
+  where the rustup install lands the shims it then symlinks into
+  `/usr/local/bin`) and sets `ENV CARGO_HOME=/home/agent/.cargo` right after the
+  rustup RUN, so the runtime cargo home is the tmpfs-covered `$HOME` default —
+  `/home/agent` mounts `mode=1777` rw+exec while the rootfs stays `--read-only`,
+  and `$HOME/.cargo` is what a default-`CARGO_HOME` assumption resolves to, so
+  registry/config/cache writes and default-assuming tools both work.
+  `RUSTUP_HOME` stays on read-only `/usr/local/rustup` by design (the pinned
+  toolchain is never updated in-session); `docs/queue-docker.md` documents the
+  build/runtime split and a new shell case pins that the runtime ENV follows
+  every `/usr/local/cargo` occurrence in the Dockerfile.
+
+- `323ec65` — the progress estimator gets a backtest harness:
+  `internal/queue/estimate_backtest.go` replays historical session logs at
+  sampled timestamps (every tracker plan event plus the fixed 25/50/75%
+  fractions of each paired session window), rebuilds the exact estimator state a
+  live session would hold, and scores the predicted progress/ETA against the
+  actuals implied by `costs.jsonl` — point/range error and interval coverage for
+  the calibrated core, point error for the legacy fixed blend, aggregated into a
+  byte-identical render that pins the weights it ran with. It is advisory only:
+  nothing in the drain path gates on it, and the report exists so
+  estimator-weight changes can cite recorded evidence on a real corpus instead
+  of eyeballing live sessions (#987).
+
+- `55a796a` — the reconcile walk mirrors the issue's queue labels onto its
+  closing pull requests (#975): every open pull request whose body carries
+  `closes|fixes|resolves #N` now ends the pass wearing the verdict recorded for
+  the open issue behind the reference, stamped in one RelabelIssue call with the
+  `(mirror)` suffix. One-way and issue-authoritative — no PR label ever flows
+  back, non-queue labels survive on both objects, an already matching PR costs
+  nothing at all, and unlinked rows, closed objects and unreadable labels keep
+  their old skip paths (WARNING or silence, priced into the new
+  `TestReconcileMirror*` ladder in `internal/queue/reconcile_mirror_test.go`).
+  The handoff lane's PR-side flips grow a mirror-compatibility gate — a
+  needs-human add lands only while every readable open cited issue wears
+  `agent-working` or `needs-human`; the strip holds while one still wears
+  needs-human without agent-working, naming the issue that caused the hold — so
+  the handoff and the mirror cannot ping-pong a label in the same or later
+  passes (AC 24). The blocked, unblocked and reopened lanes land in the same
+  ladder; the invariant itself is stated in `docs/agent-queue.md` and
+  `docs/queue-drainer.md`.
+
+- `734b691` — the drain stops trusting dead sessions (#992): `factory stats`
+  drops a running-scan log that has been quiet for longer than its staleness
+  window, so a session that died before writing any costs record no longer shows
+  under "running now"; `factory clean` then reaps the leftover `issue-*.log`
+  once it has been quiet for the reap threshold (`QUEUE_REAP_STALE_MINUTES`,
+  default 120) and the issue carries no record stamped at or after the log's
+  start — list mode only announces the would-be loss, and `--apply` records the
+  same facts honestly by appending an `interrupted` pass to the ledger before
+  deleting (a failed or moved-file append keeps the log) and warns rather than
+  unlinks when the removal itself fails.
+
+- `7f7d87d` — the Rust queue image ships its fmt/clippy gates baked in instead
+  of hoping a session can fetch them:
+  `docker/projects/second-velocity.Dockerfile` passes
+  `--component rustfmt --component clippy` to the same rustup install that
+  already fetched the toolchain (docker builds run outside the #649 session
+  egress fence, where static.rust-lang.org is denied, so the old
+  `rustup component add` path was unworkable in-session), bakes binutils + gcc
+  into the layer so `rustc` gets its `cc`/`ld`/`as` link chain without an apt
+  round-trip the fence forbids, and refuses a silent regression at build time by
+  grepping `rustup component list --installed` for both components before the
+  rustc/cargo version checks. Sessions on the layer run
+  `cargo fmt`/`cargo clippy` against image-baked binaries — the egress allowlist
+  stays untouched.
+
+- `9a28a8c` — queue step estimates now carry an interval and a confidence next
+  to the point estimate: `stepEstimate` grows `Low`, `High`, `Confidence`, an
+  ETA range and raw per-signal values, with the legacy `Percent` kept as the
+  interval midpoint so every renderer stays untouched. The new
+  `estimate_model.go` derives estimates from tracker state: todos weighted by
+  their phase, an in-progress todo earning aged credit, finished milestones and
+  comparable sessions from `costs.jsonl` (same repo, pass-kind, pr-outcome, one
+  input per issue) shifting the midpoint, while churn, a stale plan, thin
+  history or a milestone conflict widen the interval and trim confidence. An
+  unknown tracker degrades honestly to unknown/low-confidence, and a
+  restructured plan may move the estimate down — no high-water clamp.
+
+- `d06f8c9` — a parked issue now opens the comment with its own autopsy: #964
+  makes the unproductive gate's park comment quote the cap pass's session-log
+  error — the pass whose "(the next claim attempt parks it)" requeue led there —
+  so a deferred park needs no manual log-open. When `sessionLogError` recognizes
+  an opencode error event in the cap pass's transcript, the pass's evidence line
+  gains "— the session log reports `<type>: <message>`", exactly the way the
+  #952 first-pass diagnosis speaks; only the cap pass — the newest recorded pass
+  — quotes, and a missing, unreadable, or error-free log stays silent, the park
+  never failing on the quote's behalf. Cap-pass routing unchanged: the cap pass
+  still requeues with the deferred-park warning.
+
+- `d655f4c` — the issue queue accepts emoji numbered answers to its
+  clarifications: #980 lets a human reply to a "Question for the human" round
+  with keycap picks (1️⃣ / 2️⃣ / …), a tagged compact list (`Q1: 2️⃣, Q2: 1️⃣`), or
+  a bare digit in a single-question round; a digit plus prose stays free text.
+  The drainer parses the picks, folds the Q&A into the issue body append-only
+  with each pick restated as a `**Chosen (parsed):**` line, and posts one 📝
+  receipt exactly once — while an unreadable numbered answer earns one ask-again
+  comment and the issue stays needs-human.
+
 ## 2026-12-20
+
+- `b2f5ed6` — setup: render the surface through `internal/theme` — report tags
+  and prompt heads dress through the shared palette on an interactive TTY only
+  (one `theme.For` gate, zero palette runs as a plain no-op so piped and
+  `NO_COLOR` bytes stay identical), rows keep their fix text, paths and key
+  material plain outside the color frame, and the embedded install-core report
+  passes through undressed (#976).
+
+- `a5a53f7` — the gVisor pin proof asks `runsc --version` — the flag form the
+  real binary answers — instead of the positional `runsc version` every real
+  runsc declines with empty stdout, usage on stderr and exit 128: the setup pin
+  proof (`runscReportsPinned` in `internal/queue/setup_sandbox.go`), both
+  `docker/gvisor.sh` probes and `check_gvisor` in `sync.sh` had been reading
+  "unknown" off a host with the pinned release installed and registered (#973).
+  Every runsc test stub is now argv-aware the same way — the shared `setupEnv`
+  fixture in `internal/queue/setup_test.go`, the `gvisor_fixture` payload in
+  `test/shell/run.sh`, and the checked-in
+  `internal/queue/testdata/gvisor.tar.bz2` — answering `--version` with the
+  release line (plus a spec line no consumer matches against) and anything else
+  with exit 128 and empty stdout, so a positional regression fails the "aligned
+  — runsc release-… installed and registered" rows of
+  `TestGvisorSetupGrantedInstallsPinnedRunsc` (and the reinstall / env-pins
+  probes) plus every shell case walking the fixture.
+
+- `357a927` — the release matrix builds on every GOOS again: 949525f left the
+  old `!linux` refusal stub of `ReadMasked` beside the shared, untagged body in
+  readmask.go, so the darwin and windows compiles lost the package
+  (`ReadMasked redeclared`) and the v0.2.0 release CI went red. The duplicate
+  goes away: the shared body already refuses on non-linux — it surfaces the
+  disableEcho error before any read — so the contract is unchanged:
+  TestReadMaskedUnsupportedPlatform still pins err != nil with runtime.GOOS in
+  the message.
+
+- `7e37a4e` — setup's interactive prompts pick up the steampunk voice, medium
+  dose: the not-installed wait loop opens with "the boiler is cold — the App is
+  not installed ... Fit it, then press Enter to re-pressurize" and its step 5
+  becomes "return to the forge and press Enter", the no-browser fallback carries
+  the redirect back to the forge, the paste leg asks to "let the browser fly
+  home", and the provider key prompts keep it stoked / bank the fire and decide
+  later; the GitHub-UI-mirroring steps (open <url>, only select repositories,
+  Install/Configure), the machine-prompts (`model [...]`,
+  `api key (input hidden)`) and every error line stay literal, and the help
+  prose gains two truthful garnishes (the preflight gauges are read, never
+  fought; only a pair that signs a token gets past the forge).
+
+- `f459a7d` — setup: reword the manifest comment to "observed in live e2e
+  reruns" phrasing, keep the "Default permission records resource is not
+  included in the list" citation on one line, and pin the manifest test to
+  exactly four `default_permissions` entries so a dead key like
+  `commit_statuses` can never sneak back in (#969).
+
+- `e8db063` — setup: keep the gh-app-token id and key on the same pair — the
+  installation probe read the host conf's App id but signed with the leg's
+  overridden key file, two different pairs, and the JWT came back 401 from
+  `GET /app/installations`; the id now resolves as `--app-id` >
+  `GITHUB_APP_ID` > `GITHUB_APP_CONF` ring > host conf, mirrored in the helper
+  script (#969).
+
+- `a1148a4` — setup: the App registration manifest requests the `statuses`
+  permission — GitHub rejects the dead `commit_statuses` key pre-creation with
+  `Default permission records resource is not included in the list` (Leg B
+  reruns hit it after the url fix, #969).
+
+- `dff7321` — a generic `factory setup` derives the GitHub App name and the bot
+  user from the repo it registers against (#969): the manifest form pre-fills
+  `<owner>-<repo>-factory-agent` capped to the 34 characters GitHub allows, with
+  the manifest `url` naming that repo; a conversion response that carries the
+  App slug records a `QUEUE_BOT_USER=<slug>[bot]` conf line that `newEnv` falls
+  back to between the env var and the default, the running pass readdresses
+  itself to the recorded slug in place, and the install wait prints the numbered
+  four-step guidance; the manifest also carries the webhook inert —
+  `hook_attributes` url set to the same repo URL as the manifest `url`,
+  `active: false` — because GitHub's live manifest validation requires a webhook
+  url even for a polling-only App.
+
+- `faff04a` — the e2e setup harness expects the #909 label-state migration: legs
+  1 and 2 pin the would-remove/removed report lines, legs 2 and 4 count the two
+  migrated deletions on top of the three scaffold entries (5, was 3), and legs 3
+  and 4 assert the stage stays silent once the stale pair is gone, un-breaking
+  the fac-fresh leg.
+
+- `13b0589` — versions.env is now the single source of the provisioner's pins: a
+  new root package `pins` compiles the file into the Go binaries with
+  `//go:embed`, so `factory setup`'s provision stage keeps working on
+  binary-only hosts without reading versions.env from disk; the mirror consts of
+  internal/queue/provision.go and the TestProvisionPinsMatchVersionsEnv sync
+  test leave, and renovate bumps one file per version bump instead of writing
+  the same pins a second time into provision.go.
+
+- `e7d61f1` — align the provisioner's Go mirror with the renovate bump of
+  opencode 2.6.6 (TestProvisionPinsMatchVersionsEnv): version and both
+  OPENCODE_SHA256 per-arch digests move together in provision.go and
+  versions.env, refetched from the v2.6.6 release's GitHub-computed asset digest
+  fields — the sync test only checks env↔Go agreement, so stale digests mirrored
+  on both sides would have greenlit installs that fail checksum verification.
+
+- `1340012` — mop the residual state labels in the same edit as the claim flip:
+  `claimIssue` extends its one `gh issue edit` past the `agent-ready` removal to
+  also strip `needs-triage`, `agent-done` and `agent-blocked` a hand relabel
+  could leave riding beside `agent-ready` (#952: an issue claimed with
+  `needs-triage` still on it kept the residue until the next reconcile pass),
+  while `needs-human` legitimately persists beside `agent-working`; a removal
+  only fires for a label the issue actually carries, so a clean claim costs
+  nothing.
+
+- `9240357` — reinstalling stops silently wiping hand-patched `QUEUE_*` values
+  from `opencode-queue@<slug>.env` (#956): each `envFileKnobs` knob is merged
+  instead of overwritten — an install-env value that is set non-empty wins
+  (trimmed), a set-but-empty one stays the explicit host opt-out from #699, and
+  a silent env adopts the previous file's value or the defaults (`QUEUE_SANDBOX`
+  still renders gvisor plus the #699 preflight). `QUEUE_REPO`, `QUEUE_REPO_DIR`
+  and `FACTORY_BIN_STAMP` are never carried over, and the install prints every
+  value it kept.
 
 - `d097008` — every drain pass now tees its rendered say-lines into a drain log:
   one O_APPEND write per line into `<root>/drain.log` (path overridable with
