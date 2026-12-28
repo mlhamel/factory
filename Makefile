@@ -169,15 +169,17 @@ ci-go-test-race: ## run go test -race ./... the way the CI runner env does (the 
 # Go hooks, so gofmt and go vet are the CI checks. The last steps grep the
 # tracked tree for invocations of removed command/make-target names
 # (lint-renames, issue #178), for Go-test stubs of opencode/bin/ scripts
-# lacking a run.sh case (lint-stubs, issue #401), and lint the tracked
+# lacking a run.sh case (lint-stubs, issue #401), and check the README
+# tree and the token-optimization routing table against opencode/agents/
+# (lint-docs-sync, issue #1173), and lint the tracked
 # Dockerfiles with hadolint (lint-dockerfiles, issue #594), and grep
 # markdown prose wraps out of blockquotes (lint-blockquotes, issue #663),
 # and scan the tracked tree's git history for hardcoded secrets with pinned
 # gitleaks (lint-secrets, issue #1166), and run the repo's configured prek
 # hooks over all tracked files (lint-hooks, issue #780); the CI go job runs
-# renames, stubs and the blockquote lint inline, and dedicated jobs run the
-# workflow, Dockerfile, secrets and prek lints — full parity.
-lint: ## gofmt check + go vet + removed-name grep + stub/shell-case guard + Dockerfile hadolint + hardcoded secret scan + markdown blockquote lint + prek hooks lint (CI parity)
+# renames, stubs, the blockquote lint and the docs-sync lint inline, and
+# dedicated jobs run the workflow, Dockerfile, secrets and prek lints — full parity.
+lint: ## gofmt check + go vet + removed-name grep + stub/shell-case guard + Dockerfile hadolint + hardcoded secret scan + markdown blockquote lint + agent-docs sync lint + prek hooks lint (CI parity)
 	@unformatted="$$(gofmt -l .)"; [ -z "$$unformatted" ] || { echo "unformatted: $$unformatted"; exit 1; }
 	go vet ./...
 	opencode/bin/lint-renames .
@@ -186,6 +188,7 @@ lint: ## gofmt check + go vet + removed-name grep + stub/shell-case guard + Dock
 	opencode/bin/lint-dockerfiles .
 	opencode/bin/lint-secrets .
 	opencode/bin/lint-blockquotes .
+	opencode/bin/lint-docs-sync .
 	opencode/bin/lint-hooks .
 
 lint-shell: ## shellcheck via pre-commit on FILES="a.sh b.sh" (space-separated) or, unset, every tracked *.sh (no commit needed)

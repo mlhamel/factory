@@ -90,12 +90,14 @@ pub struct SystemData {
 
 Divide labor by model strength; pin per agent via `model:` frontmatter.
 
-| Responsibility                              | Model                                   | Where                                    |
-| ------------------------------------------- | --------------------------------------- | ---------------------------------------- |
-| Heavy build work                            | `ollama/glm-5.3:cloud`                  | `agents/build-no-flash.md`               |
-| Fast build work (default)                   | `ollama/glm-5.3-flash:cloud`            | global default                           |
-| Independent review, diagrams (cross-family) | `ollama/deepseek-v4.1-flash:1214-cloud` | `agents/review.md`, `agents/diagrams.md` |
-| Routine internal tasks (titles, summaries)  | `ollama/glm-5.3-flash:cloud`            | `agents.title.model` in `opencode.json`  |
+| Responsibility                              | Model                                   | Where                                          |
+| ------------------------------------------- | --------------------------------------- | ---------------------------------------------- |
+| Heavy build work                            | `ollama/glm-5.3:cloud`                  | `agents/build-no-flash.md`                     |
+| Fast build work (default)                   | `ollama/glm-5.3-flash:cloud`            | global default                                 |
+| Local build + local Q&A                     | `ollama/qwen3:4b`                       | `agents/build-local.md`, `agents/ask-local.md` |
+| Mini-build work                             | `ollama/inkling-2-small:cloud`          | `agents/build-mini.md`                         |
+| Independent review, diagrams (cross-family) | `ollama/deepseek-v4.1-flash:1214-cloud` | `agents/review.md`, `agents/diagrams.md`       |
+| Routine internal tasks (titles, summaries)  | `ollama/glm-5.3-flash:cloud`            | `agents.title.model` in `opencode.json`        |
 
 ## 6. Gateway
 
