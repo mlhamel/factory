@@ -53,7 +53,7 @@ assembly beats one agent on the same work.
 
 ## Corpus — recorded choice (made before the run)
 
-**Issue #1198 — "Run reproducibility: record model+digest and skill/prompt version per run."**
+### Issue #1198 — "Run reproducibility: record model+digest and skill/prompt version per run."
 
 Why this one: it is a real, open, zero-dependency factory issue of
 measurable size, and its surfaces decompose the way team mode assumes —
@@ -76,20 +76,20 @@ queue's slot worktrees):
 
 - **Leg T — team leg.** Mirrors the assembled loop phase-by-phase with
   each phase timed separately:
-  1. *Scout* — one read-only session surveys the corpus issue and
+  1. _Scout_ — one read-only session surveys the corpus issue and
      drafts one team plan in a ` ```teamplan ` fence (slice ids, title,
      owned paths, blocked-by edges, frozen interface, integration
      order).
-  2. *Gate* — the drainer session judges the drafted plan exactly by
+  2. _Gate_ — the drainer session judges the drafted plan exactly by
      the shipped validator classes (roles, slice ids, ownership claims,
      overlap only under a frozen interface naming exactly two slices,
      no cycles, integration order consistent with the DAG) and records
      an eligibility verdict with the reason. A not-eligible verdict
      ends leg T there and is itself the reported result.
-  3. *Expansion/workers* — each eligible slice is dispatched to one
+  3. _Expansion/workers_ — each eligible slice is dispatched to one
      worker session in its own worktree/branch, instructed to implement
      only its owned paths and honor the frozen interface contract.
-  4. *Integrator* — slice branches merge in the plan's integration
+  4. _Integrator_ — slice branches merge in the plan's integration
      order into a trial-integration branch; conflicts resolved there;
      build + scoped targeted tests run (never the full suite — trial
      discard policy); integrated diff recorded.
