@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# lint-docs-sync [dir] — fail when the hand-written docs describing
+# opencode/agents/ drift behind the agent files themselves (issue #1173,
+# TODOs P2 "Docs drift"): (a) the architecture tree in opencode/README.md
+# must list every tracked agent file and must list no agent file that is
+# gone; (b) the model-routing table in
+# opencode/skills/token-optimization/SKILL.md must route every model an
+# agent pins in its `model:` frontmatter and must reference no agent file
+# that does not exist. Inside a git repo only tracked agent files count
+# (untracked scratch stays out); outside one every *.md under
+# opencode/agents/ is walked. Findings print to stdout, the summary to
+# stderr. Exit 1 on drift, 0 clean, 2 on bad usage or a missing/misshapen
+# docs layout the lint cannot parse (a vanished tree section or routing
+# heading is a structural break, not silent drift).
+
+usage() {
+  echo "usage: lint-docs-sync [dir]" >&2
+}
+
+if [ "$#" -gt 1 ]; then
+  usage
+  exit 2
+fi
+case "${1:-}" in
+  '') dir="." ;;
+  -h|--help) usage; exit 0 ;;
+  -*) usage; exit 2 ;;
+  *) dir="$1" ;;
+esac
+
+if ! cd -- "$dir" 2> /dev/null; then
+  echo "lint-docs-sync: cannot enter dir '$dir'" >&2
+  exit 2
+fi
+
+readme="opencode/README.md"
+skill="opencode/skills/token-optimization/SKILL.md"
+
+[ -f "$readme" ] || { echo "lint-docs-sync: no $readme under ${dir}; not a docs layout, nothing to lint" >&2; exit 2; }
+[ -f "$skill" ] || { echo "lint-docs-sync: no $skill under ${dir}; not a docs layout, nothing to lint" >&2; exit 2; }
+[ -d "opencode/agents" ] || { echo "lint-docs-sync: no opencode/agents/ under ${dir}; not a docs layout, nothing to lint" >&2; exit 2; }
+
+findings=0
+report() {
+  printf '%s\n' "$1"
+  findings=$((findings + 1))
+}
+
+# Agent files: tracked ones inside a git work tree, a plain walk outside.
+agent_files() {
+  if git rev-parse --is-inside-work-tree > /dev/null 2>&1; then
+    git ls-files -z -- opencode/agents
+  else
+    find opencode/agents -type f -name '*.md' -print0
+  fi
+}
+
+# --- tree sync: opencode/README.md architecture tree vs opencode/agents/ ---
+
+# The tree block for agents/ runs from the "── agents/" entry to the next
+# top-level entry; its rows all carry the "│   " child indent, so the
+# block is simply the contiguous run of such lines after the entry.
+tree_header=1
+grep -q -- "── agents/" "$readme" || tree_header=0
+tree_listed=""
+if [ "$tree_header" -eq 1 ]; then
+  tree_listed="$(
+    awk '
+      index($0, "── agents/") && !started { started = 1; next }
+      !started { next }
+      index($0, "│   ") == 1 { print; next }
+      { exit }
+    ' "$readme" |
+      sed -e 's/^│   ├── \([^# ]*\).*/\1/p' -e 's/^│   └── \([^# ]*\).*/\1/p' |
+      sort -u
+  )"
+else
+  echo "lint-docs-sync: no agents/ entry in the $readme tree; a structural docs break the lint cannot grade" >&2
+  exit 2
+fi
+
+tree_expected="$(
+  agent_files |
+    while IFS= read -r -d '' f; do
+      case "${f##*/}" in *.md) printf '%s\n' "${f##*/}" ;; esac
+    done |
+    sort -u
+)"
+
+while IFS= read -r name; do
+  [ -n "$name" ] || continue
+  report "opencode/agents/$name: not listed in the $readme tree"
+done < <(printf '%s\n' "$tree_expected" | comm -23 - <(printf '%s\n' "$tree_listed"))
+
+while IFS= read -r name; do
+  [ -n "$name" ] || continue
+  report "$readme tree lists opencode/agents/$name but no such tracked agent file exists"
+done < <(printf '%s\n' "$tree_listed" | comm -23 - <(printf '%s\n' "$tree_expected"))
+
+# --- routing sync: SKILL.md model-routing table vs agent model: pins -------
+
+routing="$(awk '
+  !sec && /^#+ .*[Rr]outing/ { sec = 1; print; next }
+  sec && /^#/ { exit }
+  sec { print }
+' "$skill")"
+
+if [ -z "$routing" ]; then
+  echo "lint-docs-sync: no Model routing heading in $skill; a structural docs break the lint cannot grade" >&2
+  exit 2
+fi
+
+while IFS= read -r -d '' f; do
+  case "${f##*/}" in *.md) ;; *) continue ;; esac
+  name="${f##*/}"
+  [ -f "$f" ] || continue
+  pin="$(awk '
+    NR == 1 { fm = ($0 == "---"); next }
+    !fm { exit }
+    /^---$/ { exit }
+    sub(/^model:[ \t]+/, "") { print }
+  ' "$f")"
+  [ -n "$pin" ] || continue
+  if ! printf '%s\n' "$routing" | grep -qF -- "$pin"; then
+    report "opencode/agents/$name: pins $pin, which the $skill routing table never routes"
+  fi
+done < <(agent_files)
+
+while IFS= read -r ref; do
+  [ -n "$ref" ] || continue
+  if [ ! -f "opencode/$ref" ]; then
+    report "$skill routing table references $ref but no such agent file exists"
+  fi
+done < <(printf '%s\n' "$routing" | grep -oE -- 'agents/[A-Za-z0-9._-]+\.md' | sort -u)
+
+# --- verdict ----------------------------------------------------------------
+
+if [ "$findings" -gt 0 ]; then
+  echo "lint-docs-sync: $findings finding(s); sync opencode/README.md and the token-optimization routing table with opencode/agents/ (issue #1173)" >&2
+  exit 1
+fi
+exit 0

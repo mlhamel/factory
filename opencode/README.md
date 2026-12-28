@@ -14,6 +14,7 @@ opencode/
 ├── profiles/                  # Per-project permission profiles (explore/feature/infra — see docs/threat-model.md)
 ├── agents/                    # Custom agents
 │   ├── ask.md                 #   read-only Q&A primary agent
+│   ├── plan.md                #   plan-before-build specialist (read-only)
 │   ├── build-no-flash.md      #   heavy-build primary agent (glm-5.3:cloud)
 │   ├── build-local.md         #   local-build primary agent (qwen3:4b)
 │   ├── diagrams.md            #   Mermaid diagram maintainer (see below)
