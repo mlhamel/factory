@@ -12,6 +12,7 @@ on:
 
 permissions:
   contents: write
+  pull-requests: write
 
 concurrency:
   group: measure
@@ -44,18 +45,61 @@ jobs:
         run: |
           opencode --version
           node eval/measure.mjs --model "$EVAL_MODEL"
+      # The master ruleset requires every actor to deliver through a pull
+      # request (docs/policy.md layer 3) and GITHUB_TOKEN cannot be a
+      # bypasser, so a direct push to master is rejected (GH006). The
+      # results land on a per-date fold branch instead and their pull
+      # request is opened here; the owner merges it, which completes the
+      # recording.
       - name: Record results
         if: always()
         env:
-          GITHUB_TOKEN: ${{ github.token }}
-          PUSH_REF: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add eval/results
-          if git diff --cached --quiet; then
+          if git diff --cached --quiet -- eval/results; then
             echo "no result changes to record"
             exit 0
           fi
-          git commit -m "chore(eval): record scheduled measurement $(date +%F)"
-          git push "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/$PUSH_REF"
+          date="$(date +%F)"
+          changed="$(git diff --cached --name-status -- eval/results)"
+          # Build the fold commit with plumbing on the current master tip so
+          # a run dispatched from a feature branch never carries feature
+          # commits into the results PR.
+          repo_url="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --depth=1 "$repo_url" master
+          base="$(git rev-parse FETCH_HEAD)"
+          export GIT_INDEX_FILE="$PWD/.git/results-record-tmp-index"
+          git read-tree "${base}^{tree}"
+          while IFS=$'\t' read -r status path; do
+            [ -n "$status" ] || continue
+            case "$status" in
+              D*)
+                git update-index --force-remove -- "$path"
+                ;;
+              A*|M*)
+                git update-index --add -- "$path"
+                ;;
+              *)
+                echo "unsupported diff status $status for $path" >&2
+                exit 1
+                ;;
+            esac
+          done <<< "$changed"
+          tree="$(git write-tree)"
+          commit="$(git commit-tree "$tree" -p "$base" -m "chore(eval): record scheduled measurement $date")"
+          unset GIT_INDEX_FILE
+          branch="chore/eval-results-$date"
+          git push --force "$repo_url" "$commit:refs/heads/$branch"
+          printf 'recorded eval measurement %s as %s\n' "$date" "$commit" >> "$GITHUB_STEP_SUMMARY"
+          title="$(git log -1 --format=%s "$commit")"
+          body='Automated eval-results record: node eval/measure.mjs output staged on top of the current master tip via plumbing, so a run dispatched from a feature branch cannot smuggle feature commits into this PR. Merging this PR lands the measurement entry in eval/results/ on master. Per-date fold branch: the same date rerunning force-pushes this branch and updates this PR.'
+          open_pr="$(gh pr list --head "$branch" --state open --repo "$GITHUB_REPOSITORY" --json number --jq '.[0].number // empty')"
+          if [ -n "$open_pr" ]; then
+            pr_url="$(gh pr edit "$open_pr" --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body")"
+          else
+            pr_url="$(gh pr create --repo "$GITHUB_REPOSITORY" --base master --head "$branch" --title "$title" --body "$body")"
+          fi
+          printf 'results fold PR: %s\n' "$pr_url" >> "$GITHUB_STEP_SUMMARY"
