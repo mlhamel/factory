@@ -308,6 +308,63 @@ views only — `--json` stays the pure aggregate document — and costs
 money nowhere: tokens are the primary currency, with no rate
 configured nothing invents a cost figure.
 
+### Per-model pricing (#1176)
+
+`factory stats` can price the tokens it renders once a rate table
+exists. The table lives at
+`~/.local/share/factory/queue/pricing.json` (beside the per-repo
+state roots; `QUEUE_PRICING_FILE` names another file when the
+default is not wanted, `~/`-prefixed values expand under HOME) and
+is re-read on every invocation — stats stays offline and read-only,
+so refreshing prices is editing one JSON file: nothing restarts,
+nothing is rewritten, and stale numbers survive until you fix them.
+Model prices drift constantly, so nothing here embeds built-in
+prices: with no file, every estimate-aware output is exactly as
+token-only as before.
+
+```json
+{
+  "currency": "USD",
+  "models": {
+    "anthropic/claude-opus-4-6": { "in": 5, "out": 25 }
+  },
+  "fallback": { "in": 1, "out": 2 }
+}
+```
+
+`models` keys must match the model string costs.jsonl records
+(whitespace-trimmed exact match), `in`/`out` are USD per million
+input/output tokens, and a session's estimate is
+`(tokens_in × in + tokens_out × out) / 1e6`. `currency` labels the
+figures (defaults to `USD`); `fallback` prices every model the table
+does not name, and with no fallback those sessions stay out of the
+money — an `<unpriced>` tally names them instead of inventing a
+rate. When a rate is actually in play the grouped text view renders
+a cost section after the distributions: the priced total with its
+provenance (`rates from <file>`), the $/session and $/issue means
+with the session/issue counts behind each mean, the success rate —
+PRs over all kept sessions, a different lens from the rates row's
+succ% (which is %pr of pass) — and the clean-PR proxy: an issue
+whose only PR-session is its latest pass-session went up without
+rework (a later repair pass or a second PR session disqualifies it;
+review-family sessions do not), rendered as `clean <n> of <m> PR
+issue(s)`. Per-model rows follow, ranked by spend. The `--issue`
+view gains a scoped `cost` line (plus its costliest-sessions list)
+and its JSON twin carries the issue's own figures; the job-level
+view (session number alone) stays token-only.
+
+`--json` mirrors the section in a `cost` object with
+`pricing_source`, the totals and means, `success_rate`,
+`clean_pr_issues`, the ranked `by_model` rows and any `warnings`;
+the object is omitted until a rate is in play, keeping the document
+shape stable for older consumers. The table is trusted, never
+required: a malformed file keeps the rest of the output intact and
+renders its warning instead of the rates (`cost · no rates
+applied · rates from …`), unreadable files and entries with
+negative or non-finite rates are skipped individually with their own
+warnings, and a table with rates but nothing priced (no token-bearing
+session under the window) stays silent.
+
 ## One pass, step by step
 
 1. Pass lock (`flock`,

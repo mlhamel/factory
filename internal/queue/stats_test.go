@@ -21,6 +21,7 @@ import (
 func statsEnv(t *testing.T) *Env {
 	t.Helper()
 	t.Setenv("QUEUE_COST_FILE", "")
+	t.Setenv("QUEUE_PRICING_FILE", "")
 	t.Setenv("HOME", t.TempDir())
 	return &Env{Root: t.TempDir()}
 }
@@ -1806,5 +1807,405 @@ func TestStatsReasonHead(t *testing.T) {
 	got := statsReasonHead(long)
 	if n := len([]rune(got)); n != 97 || !strings.HasSuffix(got, "…") {
 		t.Fatalf("cap: got %d runes, want 97 with an ellipsis tail", n)
+	}
+}
+
+// ---- #1176 the cost lens: table math, estimates, success view ----
+
+// statsPricingFile writes a pricing.json and points QUEUE_PRICING_FILE
+// at it; the empty string makes a missing file (pricingPath keeps the
+// HOME default). Returns the path for provenance assertions.
+func statsPricingFile(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "pricing.json")
+	if content != "" {
+		statsWriteLog(t, path, content)
+	}
+	t.Setenv("QUEUE_PRICING_FILE", path)
+	return path
+}
+
+// testStatsJSONCost mirrors the doc's cost object shape.
+type testStatsJSONCost struct {
+	Source           string            `json:"pricing_source"`
+	Currency         string            `json:"currency"`
+	Total            float64           `json:"total"`
+	PerSession       *float64          `json:"per_session"`
+	PerIssue         *float64          `json:"per_issue"`
+	PricedSessions   int               `json:"priced_sessions"`
+	UnpricedSessions int               `json:"unpriced_sessions"`
+	Sessions         int               `json:"sessions"`
+	PRs              int               `json:"prs"`
+	SuccessRate      *float64          `json:"success_rate"`
+	CleanPRIssues    int               `json:"clean_pr_issues"`
+	PRIssues         int               `json:"pr_issues"`
+	IssuesPriced     int               `json:"issues_priced"`
+	ByModel          []testStatsJModel `json:"by_model"`
+	Warnings         []string          `json:"warnings"`
+}
+
+type testStatsJModel struct {
+	Model     string  `json:"model"`
+	Total     float64 `json:"total"`
+	Sessions  int     `json:"sessions"`
+	TokensIn  int64   `json:"tokens_in"`
+	TokensOut int64   `json:"tokens_out"`
+}
+
+func TestStatsCostEstimates(t *testing.T) {
+	e := statsEnv(t)
+	path := statsPricingFile(t, `{"currency":"USD",`+
+		`"models":{"anthropic/claude-x":{"in":3,"out":15}},`+
+		`"fallback":{"in":1,"out":2}}`)
+	statsWriteRoot(t, e,
+		statsLine(statsStampAgo(3), "mlhamel/factory", `"1176"`, "pass", "anthropic/claude-x", "pr", 1_000_000, 500_000, 600),
+		statsLine(statsStampAgo(2), "mlhamel/factory", `"1175"`, "pass", "other/model", "needs-human", 1_000_000, 1_000_000, 60),
+		statsLine(statsStampAgo(1), "factory", `"999"`, "pass", "anthropic/claude-x", "needs-human", nil, nil, 60),
+	)
+	out, err := Stats(e, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, frag := range []string{
+		"cost · $13.50 total (USD) · rates from " + path,
+		"  $/session   $6.75  (2 priced of 3 session(s))",
+		"  $/issue     $6.75  (2 priced of 3 issue(s))",
+		"  success     33%  (1 pr of 3 session(s)) · clean 1 of 1 PR issue(s) (one PR, no later pass)",
+		"  anthropic/claude-x  $10.50  1 sess  1.0M/500.0k tok",
+		"other/model",
+		"$3.00  1 sess  1.0M/1.0M tok",
+	} {
+		if !strings.Contains(out, frag) {
+			t.Fatalf("cost text missing %q:\n%s", frag, out)
+		}
+	}
+	// claude-x outranks other/model even though the tie-break keeps
+	// alphabetical names inside equal spend.
+	if strings.Index(out, "other/model") < strings.Index(out, "anthropic/claude-x  $10.50") {
+		t.Fatalf("model rows not ranked by spend:\n%s", out)
+	}
+	if strings.Contains(out, "<unpriced>") {
+		t.Fatalf("fallback priced everything; no unpriced row should render:\n%s", out)
+	}
+
+	var doc struct {
+		Cost *testStatsJSONCost `json:"cost"`
+	}
+	jout, err := Stats(e, []string{"--json"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(jout), &doc); err != nil {
+		t.Fatalf("json: %v\n%s", err, jout)
+	}
+	if doc.Cost == nil {
+		t.Fatalf("cost object missing:\n%s", jout)
+	}
+	c := doc.Cost
+	sr := 1.0 / 3.0
+	if c.Source != path || c.Currency != "USD" || c.Total != 13.5 ||
+		c.PerSession == nil || *c.PerSession != 6.75 ||
+		c.PerIssue == nil || *c.PerIssue != 6.75 ||
+		c.PricedSessions != 2 || c.UnpricedSessions != 0 ||
+		c.Sessions != 3 || c.PRs != 1 ||
+		c.SuccessRate == nil || *c.SuccessRate < sr-1e-9 || *c.SuccessRate > sr+1e-9 ||
+		c.CleanPRIssues != 1 || c.PRIssues != 1 || c.IssuesPriced != 2 ||
+		len(c.ByModel) != 2 || len(c.Warnings) != 0 {
+		t.Fatalf("cost json: %+v", c)
+	}
+	if c.ByModel[0].Model != "anthropic/claude-x" || c.ByModel[0].Total != 10.5 ||
+		c.ByModel[0].Sessions != 1 || c.ByModel[0].TokensIn != 1_000_000 || c.ByModel[0].TokensOut != 500_000 ||
+		c.ByModel[1].Model != "other/model" || c.ByModel[1].Total != 3.0 {
+		t.Fatalf("by_model: %+v", c.ByModel)
+	}
+}
+
+func TestStatsCostUnpricedAndSilent(t *testing.T) {
+	e := statsEnv(t)
+	statsPricingFile(t, `{"currency":"USD","models":{"anthropic/claude-x":{"in":3,"out":15}}}`)
+	statsWriteRoot(t, e,
+		statsLine(statsStampAgo(2), "mlhamel/factory", `"1177"`, "pass", "anthropic/claude-x", "pr", 1_000_000, 1_000_000, 60),
+		statsLine(statsStampAgo(1), "mlhamel/factory", `"999"`, "pass", "unknown/model", "needs-human", 10_000, 20_000, 60),
+	)
+	out, err := Stats(e, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, frag := range []string{
+		"cost · $18.00 total (USD) · rates from",
+		"  $/session   $18.00  (1 priced of 2 session(s))",
+		"  <unpriced>  1 session(s) with tokens, no rate in the table",
+	} {
+		if !strings.Contains(out, frag) {
+			t.Fatalf("unpriced text missing %q:\n%s", frag, out)
+		}
+	}
+	if strings.Contains(out, "unknown/model") {
+		t.Fatalf("unpriced model must not render a spend row:\n%s", out)
+	}
+
+	// No pricing file at all: tokens stay the only currency — the
+	// section and the cost object both stay silent (documented
+	// contract: no rate configured, no cost figure).
+	e2 := statsEnv(t)
+	statsWriteRoot(t, e2,
+		statsLine(statsStampAgo(1), "mlhamel/factory", `"7"`, "pass", "m", "pr", 100, 200, 60))
+	out2, err := Stats(e2, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out2, "cost ·") {
+		t.Fatalf("section rendered without a rate table:\n%s", out2)
+	}
+	jout2, err := Stats(e2, []string{"--json"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(jout2, `"cost"`) {
+		t.Fatalf("cost object without a rate table:\n%s", jout2)
+	}
+
+	// A table with rates but no token-bearing session: silent too.
+	e3 := statsEnv(t)
+	statsPricingFile(t, `{"currency":"USD","models":{"m":{"in":1,"out":1}}}`)
+	statsWriteRoot(t, e3,
+		statsLine(statsStampAgo(1), "mlhamel/factory", `"7"`, "pass", "m", "pr", nil, nil, 60))
+	out3, err := Stats(e3, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out3, "cost ·") {
+		t.Fatalf("section rendered with nothing priced:\n%s", out3)
+	}
+}
+
+func TestStatsCostCleanPRProxy(t *testing.T) {
+	e := statsEnv(t)
+	statsPricingFile(t, `{"currency":"USD","fallback":{"in":0.5,"out":1}}`)
+	statsWriteRoot(t, e,
+		// A: two PR sessions — always rework.
+		statsLine(statsStampAgo(4), "mlhamel/factory", `"1170"`, "pass", "m", "pr", 100_000, 100_000, 60),
+		statsLine(statsStampAgo(3), "mlhamel/factory", `"1170"`, "pass", "m", "pr", 100_000, 100_000, 60),
+		// B: one PR, then a later repair pass — rework.
+		statsLine(statsStampAgo(2.5), "mlhamel/factory", `"1171"`, "pass", "m", "pr", 100_000, 100_000, 60),
+		statsLine(statsStampAgo(2), "mlhamel/factory", `"1171"`, "pass", "m", "needs-human", 100_000, 100_000, 60),
+		// C: a lone PR — clean.
+		statsLine(statsStampAgo(1.5), "mlhamel/factory", `"1172"`, "pass", "m", "pr", 100_000, 100_000, 60),
+		// D: no PR at all — outside the PR tally.
+		statsLine(statsStampAgo(1), "mlhamel/factory", `"1173"`, "pass", "m", "needs-human", 100_000, 100_000, 60),
+		// E: one PR followed only by a review-family session (kind
+		// review, not pass) — still clean; reviews aren't repairs.
+		statsLine(statsStampAgo(0.5), "mlhamel/factory", `"1174"`, "pass", "m", "pr", 100_000, 100_000, 60),
+		statsLine(statsStampAgo(0.2), "mlhamel/factory", `"1174"`, "review", "m", "needs-human", 100_000, 100_000, 60),
+	)
+	out, err := Stats(e, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "  success     62%  (5 pr of 8 session(s)) · clean 2 of 4 PR issue(s) (one PR, no later pass)"
+	if !strings.Contains(out, want) {
+		t.Fatalf("clean-PR proxy line wrong, want %q:\n%s", want, out)
+	}
+	var doc struct {
+		Cost *testStatsJSONCost `json:"cost"`
+	}
+	jout, err := Stats(e, []string{"--json"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(jout), &doc); err != nil {
+		t.Fatalf("json: %v\n%s", err, jout)
+	}
+	if doc.Cost == nil || doc.Cost.CleanPRIssues != 2 || doc.Cost.PRIssues != 4 ||
+		doc.Cost.PRs != 5 || doc.Cost.Sessions != 8 {
+		t.Fatalf("proxy json: %+v", doc.Cost)
+	}
+}
+
+func TestStatsCostBrokenTable(t *testing.T) {
+	// Malformed JSON: the empty table rides in with a warning, and the
+	// section renders on the warning's back even without priced spend.
+	e := statsEnv(t)
+	path := statsPricingFile(t, `{"currency": not json`)
+	statsWriteRoot(t, e,
+		statsLine(statsStampAgo(1), "mlhamel/factory", `"7"`, "pass", "m", "pr", nil, nil, 60))
+	out, err := Stats(e, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, frag := range []string{
+		"cost · no rates applied · rates from " + path,
+		"  warning     pricing.json: malformed JSON ",
+	} {
+		if !strings.Contains(out, frag) {
+			t.Fatalf("broken-table text missing %q:\n%s", frag, out)
+		}
+	}
+	if strings.Contains(out, "embedded defaults") {
+		t.Fatalf("source label should name the file, not the defaults:\n%s", out)
+	}
+	var doc struct {
+		Cost *testStatsJSONCost `json:"cost"`
+	}
+	jout, err := Stats(e, []string{"--json"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(jout), &doc); err != nil {
+		t.Fatalf("json: %v\n%s", err, jout)
+	}
+	if doc.Cost == nil || doc.Cost.Total != 0 || doc.Cost.PricedSessions != 0 ||
+		len(doc.Cost.Warnings) != 1 || doc.Cost.PerSession != nil || len(doc.Cost.ByModel) != 0 {
+		t.Fatalf("broken-table json: %+v", doc.Cost)
+	}
+	if !strings.Contains(doc.Cost.Warnings[0], "malformed JSON") {
+		t.Fatalf("warning text: %q", doc.Cost.Warnings[0])
+	}
+
+	// Unusable entries skip with per-key warnings and count as
+	// unpriced, never as free.
+	e2 := statsEnv(t)
+	statsPricingFile(t, `{"currency":"USD",`+
+		`"models":{"bad/model":{"in":-1,"out":5}},`+
+		`"fallback":{"in":0,"out":-2}}`)
+	statsWriteRoot(t, e2,
+		statsLine(statsStampAgo(1), "mlhamel/factory", `"7"`, "pass", "bad/model", "pr", 1_000, 1_000, 60))
+	out2, err := Stats(e2, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, frag := range []string{
+		`model "bad/model": in is negative — skipped`,
+		"fallback: out is negative — skipped",
+		"1 session(s) with tokens priced nothing — no rate for their model",
+	} {
+		if !strings.Contains(out2, frag) {
+			t.Fatalf("bad-entry text missing %q:\n%s", frag, out2)
+		}
+	}
+	if strings.Contains(out2, "$0.00 total") {
+		t.Fatalf("skipped entries must not price at zero:\n%s", out2)
+	}
+}
+
+func TestStatsCostDefaultPath(t *testing.T) {
+	e := statsEnv(t)
+	// No QUEUE_PRICING_FILE: the default location is the queue state
+	// base under HOME, beside the per-repo state roots.
+	home := os.Getenv("HOME")
+	path := filepath.Join(home, ".local", "share", "factory", "queue", "pricing.json")
+	statsWriteLog(t, path, `{"currency":"USD","models":{"m":{"in":1,"out":1}}}`)
+	statsWriteRoot(t, e,
+		statsLine(statsStampAgo(1), "mlhamel/factory", `"7"`, "pass", "m", "pr", 1_000_000, 0, 60))
+	out, err := Stats(e, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "cost · $1.00 total (USD) · rates from "+path) {
+		t.Fatalf("default-path table not picked up:\n%s", out)
+	}
+}
+
+func TestStatsCostIssueView(t *testing.T) {
+	e := statsEnv(t)
+	statsPricingFile(t, `{"currency":"USD","models":{"anthropic/claude-x":{"in":3,"out":15}},"fallback":{"in":1,"out":2}}`)
+	statsWriteRoot(t, e,
+		statsLine(statsStampAgo(4), "mlhamel/factory", `"1176"`, "pass", "anthropic/claude-x", "pr", 1_000_000, 500_000, 600),
+		statsLine(statsStampAgo(1), "mlhamel/factory", `"1176"`, "review", "anthropic/claude-x", "needs-human", nil, nil, 60),
+	)
+	out, err := Stats(e, []string{"--issue", "1176"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The scoped tally: 2 sessions, 1 priced, and the review-family
+	// record does not break the clean-PR state.
+	want := "  cost        $10.50 of 1 priced of 2 session(s) · clean pr yes (1 PR issue(s))"
+	if !strings.Contains(out, want) {
+		t.Fatalf("issue cost line wrong, want %q:\n%s", want, out)
+	}
+	var doc struct {
+		Cost *testStatsJSONCost `json:"cost"`
+	}
+	jout, err := Stats(e, []string{"--json", "--issue", "#1176"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(jout), &doc); err != nil {
+		t.Fatalf("json: %v\n%s", err, jout)
+	}
+	if doc.Cost == nil || doc.Cost.Total != 10.5 || doc.Cost.PerSession == nil || *doc.Cost.PerSession != 10.5 ||
+		doc.Cost.PricedSessions != 1 || doc.Cost.Sessions != 2 || doc.Cost.PRs != 1 ||
+		doc.Cost.CleanPRIssues != 1 || doc.Cost.PRIssues != 1 {
+		t.Fatalf("issue cost json: %+v", doc.Cost)
+	}
+
+	// No rates: the issue view's cost line stays silent too.
+	e2 := statsEnv(t)
+	statsWriteRoot(t, e2,
+		statsLine(statsStampAgo(1), "mlhamel/factory", `"1176"`, "pass", "m", "pr", 1_000, 2_000, 60))
+	out2, err := Stats(e2, []string{"--issue", "1176"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out2, "  cost ") || strings.Contains(out2, "  cost\t") {
+		t.Fatalf("issue cost line without rates:\n%s", out2)
+	}
+}
+
+// TestStatsCostIssuelessPriced covers a priced run whose only session
+// carries no issue field: $/issue must degrade to n/a (0 priced of 0
+// issue(s)) instead of a division by zero, and — both text and JSON —
+// the per-issue rate must be absent, the success line hidden (no PR
+// issues), and a whitespace-padded model key in the rate table must
+// still match the record.
+func TestStatsCostIssuelessPriced(t *testing.T) {
+	e := statsEnv(t)
+	path := statsPricingFile(t, `{"currency":"USD","models":{"  priced-m  ":{"in":1,"out":2}}}`)
+	statsWriteRoot(t, e,
+		statsLine(statsStampAgo(1), "", "", "pass", "priced-m", "", 1_000_000, nil, 60),
+	)
+	out, err := Stats(e, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, frag := range []string{
+		"cost · $1.00 total (USD) · rates from " + path,
+		"  $/session   $1.00  (1 priced of 1 session(s))",
+		"  $/issue     n/a  (0 priced of 0 issue(s))",
+		"  priced-m  $1.00  1 sess  1.0M/0 tok",
+	} {
+		if !strings.Contains(out, frag) {
+			t.Fatalf("issueless cost text missing %q:\n%s", frag, out)
+		}
+	}
+	if strings.Contains(out, "  success     ") {
+		t.Fatalf("no PR issues: success line must stay hidden:\n%s", out)
+	}
+	if strings.Contains(out, "<unpriced>") {
+		t.Fatalf("padded key priced the record; unpriced row leaked:\n%s", out)
+	}
+
+	var doc struct {
+		Cost *testStatsJSONCost `json:"cost"`
+	}
+	jout, err := Stats(e, []string{"--json"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(jout), &doc); err != nil {
+		t.Fatalf("json: %v\n%s", err, jout)
+	}
+	if doc.Cost == nil {
+		t.Fatalf("cost object missing:\n%s", jout)
+	}
+	c := doc.Cost
+	if c.Source != path || c.Total != 1.0 ||
+		c.PerSession == nil || *c.PerSession != 1.0 ||
+		c.PerIssue != nil || c.IssuesPriced != 0 ||
+		c.PricedSessions != 1 || c.UnpricedSessions != 0 ||
+		c.Sessions != 1 || c.PRs != 0 ||
+		len(c.ByModel) != 1 || c.ByModel[0].Model != "priced-m" ||
+		len(c.Warnings) != 0 {
+		t.Fatalf("issueless cost json: %+v", c)
 	}
 }

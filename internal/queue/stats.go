@@ -513,6 +513,14 @@ type statsData struct {
 	reasons map[string]int
 	classes map[string]int
 
+	// #1176 cost lens: the loaded per-model rate table plus the
+	// window's priced accruals. The table comes from pricing.json
+	// beside the queue state (QUEUE_PRICING_FILE overrides); with no
+	// file on disk it is the empty default and stays silent — tokens
+	// remain the only currency. Nothing here writes to the queue.
+	price *pricingTable
+	cost  *statsCost
+
 	// trend: week cells oldest first — the statsTrendBase baseline then
 	// the statsTrendCells curve — ending at until's Monday; a zero
 	// anchor (the --issue view) turns the curve off.
@@ -576,6 +584,10 @@ func statsPasses(o statsOptions, en *costEntry) bool {
 
 func statsCollect(e *Env, o statsOptions, explicit bool) (*statsData, error) {
 	d := &statsData{p: e.HUD, opts: o, sources: statsSources(e, explicit)}
+	// #1176: one rate-table read per collect, beside the costs.jsonl it
+	// estimates (QUEUE_PRICING_FILE overrides the path)
+	d.price = loadPricing()
+	d.cost = newStatsCost()
 	if o.issue == "" {
 		d.trendInit()
 	}
@@ -712,6 +724,10 @@ func (d *statsData) keep(en *costEntry, t time.Time) {
 		g.prTok += rollupParseInt(string(*en.TokensIn)) + rollupParseInt(string(*en.TokensOut))
 		g.prTokN++
 	}
+	// #1176: the estimate lens rides the same keep — totals over the
+	// priced tokens, unpriced count, and the per-issue stamps for the
+	// success/clean proxies. Read-only, like everything here.
+	d.costKeep(en, t)
 }
 
 // ---- #1175 distributions: counts by reason, and by autopsy class ----
@@ -822,6 +838,83 @@ func statsDistributionsText(b *strings.Builder, d *statsData) {
 		fmt.Sprintf("%d pass(es) classified", statsDistTotal(d.classes)))
 }
 
+// ---- #1176 the JSON twins' estimate object ----
+
+// statsJSONCost is the estimate object both JSON twins carry: where
+// the rates came from, the means, the success/clean view and the
+// per-model rows. A nil pointer (omitted) keeps a document
+// byte-compatible with the pre-#1176 shape until a rate is actually
+// in play — no rate configured, no cost object, matching the text
+// section's silence.
+type statsJSONCost struct {
+	Source           string               `json:"pricing_source"`
+	Currency         string               `json:"currency"`
+	Total            float64              `json:"total"`
+	PerSession       *float64             `json:"per_session"`
+	PerIssue         *float64             `json:"per_issue"`
+	PricedSessions   int                  `json:"priced_sessions"`
+	UnpricedSessions int                  `json:"unpriced_sessions"`
+	Sessions         int                  `json:"sessions"`
+	PRs              int                  `json:"prs"`
+	SuccessRate      *float64             `json:"success_rate"`
+	CleanPRIssues    int                  `json:"clean_pr_issues"`
+	PRIssues         int                  `json:"pr_issues"`
+	IssuesPriced     int                  `json:"issues_priced"`
+	ByModel          []statsJSONCostModel `json:"by_model"`
+	Warnings         []string             `json:"warnings,omitempty"`
+}
+
+// statsJSONCostModel is one model's priced spend row.
+type statsJSONCostModel struct {
+	Model     string  `json:"model"`
+	Total     float64 `json:"total"`
+	Sessions  int     `json:"sessions"`
+	TokensIn  int64   `json:"tokens_in"`
+	TokensOut int64   `json:"tokens_out"`
+}
+
+// statsCostJSON builds the shared estimate object for both twins —
+// in the --issue view d.cost is already the issue's scoped tally, so
+// one builder serves both documents.
+func statsCostJSON(d *statsData) *statsJSONCost {
+	c, p := d.cost, d.price
+	if c == nil || p == nil {
+		return nil
+	}
+	if c.pricedN == 0 && len(p.Warnings) == 0 {
+		return nil
+	}
+	out := &statsJSONCost{
+		Source:           p.costSourceLabel(),
+		Currency:         p.Currency,
+		Total:            c.usd,
+		PricedSessions:   c.pricedN,
+		UnpricedSessions: c.unpricedN,
+		Sessions:         c.sessions,
+		PRs:              c.prs,
+		SuccessRate:      statsRateF64(c.prs, c.sessions),
+		ByModel:          []statsJSONCostModel{},
+		Warnings:         append([]string{}, p.Warnings...),
+	}
+	if c.pricedN > 0 {
+		ps := c.usd / float64(c.pricedN)
+		out.PerSession = &ps
+		if n := c.issuesPriced(); n > 0 {
+			pi := c.usd / float64(n)
+			out.PerIssue = &pi
+			out.IssuesPriced = n
+		}
+		out.CleanPRIssues, out.PRIssues = c.cleanPRs()
+		for _, m := range c.costModelRows() {
+			out.ByModel = append(out.ByModel, statsJSONCostModel{
+				Model: m.name, Total: m.usd, Sessions: m.n,
+				TokensIn: m.tokI, TokensOut: m.tokO,
+			})
+		}
+	}
+	return out
+}
+
 // statsDistTotal sums a distribution.
 func statsDistTotal(m map[string]int) int {
 	t := 0
@@ -829,6 +922,123 @@ func statsDistTotal(m map[string]int) int {
 		t += n
 	}
 	return t
+}
+
+// ---- #1176 the cost lens: rate-table estimates and the success view ----
+
+// statsCostText renders the estimate section after the distributions:
+// the priced total over the window's rate table (source included —
+// the number carries where it came from), per-session and per-issue
+// means, the success rate (PRs / sessions, the issue's definition —
+// the table's succ% above is %pr of pass, a different lens) and the
+// clean-PR proxy, then the per-model rows ranked by spend. It only
+// renders when a rate is actually in play (or the table warned), so
+// the section stays exactly as token-only as before until a rate
+// file shows up; a table with rates but zero priced sessions stays
+// silent too.
+func statsCostText(b *strings.Builder, d *statsData) {
+	c, p := d.cost, d.price
+	if c == nil || p == nil {
+		return
+	}
+	if c.pricedN == 0 && len(p.Warnings) == 0 {
+		return
+	}
+	switch {
+	case c.pricedN > 0:
+		fmt.Fprintf(b, "\ncost · %s total (%s) · rates from %s\n",
+			costMoney(c.usd, p.Currency), p.Currency, p.costSourceLabel())
+	default:
+		fmt.Fprintf(b, "\ncost · no rates applied · rates from %s\n", p.costSourceLabel())
+	}
+	for _, w := range p.Warnings {
+		fmt.Fprintf(b, "  warning     %s: %s\n", filepath.Base(p.Path), w)
+	}
+	if c.pricedN > 0 {
+		fmt.Fprintf(b, "  $/session   %s  (%d priced of %d session(s))\n",
+			costMoney(c.usd/float64(c.pricedN), p.Currency), c.pricedN, c.sessions)
+		n := c.issuesPriced()
+		perIssue := "n/a"
+		if n > 0 {
+			perIssue = costMoney(c.usd/float64(n), p.Currency)
+		}
+		fmt.Fprintf(b, "  $/issue     %s  (%d priced of %s)\n",
+			perIssue, n, costIssueCount(len(c.issues)))
+	} else if c.unpricedN > 0 {
+		fmt.Fprintf(b, "  %d session(s) with tokens priced nothing — no rate for their model\n", c.unpricedN)
+	}
+	if c.pricedN > 0 {
+		clean, prIssues := c.cleanPRs()
+		if prIssues > 0 {
+			fmt.Fprintf(b, "  success     %s  (%d pr of %d session(s)) · clean %d of %d PR issue(s) (one PR, no later pass)\n",
+				statsRateLabel(c.prs, c.sessions), c.prs, c.sessions,
+				clean, prIssues)
+		}
+	}
+	statsCostModelRows(b, c, p)
+	if c.pricedN > 0 && c.unpricedN > 0 {
+		fmt.Fprintf(b, "  <unpriced>  %d session(s) with tokens, no rate in the table\n", c.unpricedN)
+	}
+}
+
+// statsCostModelRows renders the per-model spend rows: ranked
+// USD-descending with ties alphabetical, name column capped like the
+// distribution rows.
+func statsCostModelRows(b *strings.Builder, c *statsCost, p *pricingTable) {
+	rows := c.costModelRows()
+	if len(rows) == 0 {
+		return
+	}
+	w := 0
+	for _, m := range rows {
+		if n := len(m.name); n > w {
+			w = n
+		}
+	}
+	if w > 44 {
+		w = 44
+	}
+	for _, m := range rows {
+		fmt.Fprintf(b, "  %-*s  %s  %d sess  %s/%s tok\n",
+			w, m.name, costMoney(m.usd, p.Currency), m.n,
+			rollupTok(m.tokI), rollupTok(m.tokO))
+	}
+}
+
+// statsRateLabel renders a whole-percentage share, blank on an
+// unknown denominator.
+func statsRateLabel(num, den int) string {
+	if den <= 0 {
+		return "n/a"
+	}
+	return fmt.Sprintf("%d%%", 100*num/den)
+}
+
+// costIssueCount renders an issue tally with its unit.
+func costIssueCount(n int) string {
+	return fmt.Sprintf("%d issue(s)", n)
+}
+
+// statsIssueCostLine is the --issue view's estimate line: the issue's
+// own priced spend (d.cost holds only the issue's records there),
+// with the clean flag when the issue produced a PR. It stays silent
+// unless something priced — the issue text never invents a dollar.
+func statsIssueCostLine(d *statsData) string {
+	c := d.cost
+	if c == nil || c.pricedN == 0 {
+		return ""
+	}
+	txt := fmt.Sprintf("%s of %d priced of %d session(s)",
+		costMoney(c.usd, d.price.Currency), c.pricedN, c.sessions)
+	clean, prIssues := c.cleanPRs()
+	if prIssues > 0 {
+		state := "no"
+		if clean == prIssues {
+			state = "yes"
+		}
+		txt += fmt.Sprintf(" · clean pr %s (%d PR issue(s))", state, prIssues)
+	}
+	return txt
 }
 
 // trendInit pre-creates the week cells ending at until's Monday,
@@ -993,6 +1203,7 @@ func statsGroupsText(d *statsData) string {
 		d.opts.group)
 	statsGroupTable(b, d)
 	statsDistributionsText(b, d)
+	statsCostText(b, d)
 	if statsIsTemporal(d.opts.group) {
 		statsCharts(b, d)
 	}
@@ -1483,6 +1694,9 @@ func statsIssueText(d *statsData) string {
 	fmt.Fprintf(b, "  tokens      in %s · out %s · per PR %s (value(known sessions))\n",
 		statsTokCell(g.tokIn, g.tokInN), statsTokCell(g.tokOut, g.tokOutN),
 		statsTokCell(g.prTok, g.prTokN))
+	if line := statsIssueCostLine(d); line != "" {
+		fmt.Fprintf(b, "  cost        %s\n", line)
+	}
 	if rows := statsCostliest(d); len(rows) > 0 {
 		fmt.Fprintf(b, "\n  costliest sessions (tokens known first, top %d):\n", statsTopSessions)
 		for _, en := range rows {
@@ -2115,6 +2329,8 @@ func statsGroupsJSON(d *statsData) (string, error) {
 		Trend      *statsJSONTrend   `json:"trend"`
 		Reasons    []statsJSONReason `json:"reasons"`
 		Classes    []statsJSONClass  `json:"classes"`
+		// #1176: omitted until a rate is in play (or the table warned)
+		Cost *statsJSONCost `json:"cost,omitempty"`
 	}{
 		Window: statsJSONWindow{
 			Since: d.opts.since.Local().Format(time.RFC3339),
@@ -2170,6 +2386,7 @@ func statsGroupsJSON(d *statsData) (string, error) {
 	for _, k := range statsDistKeys(d.classes) {
 		doc.Classes = append(doc.Classes, statsJSONClass{Class: k, Count: d.classes[k]})
 	}
+	doc.Cost = statsCostJSON(d)
 	out, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return "", err
@@ -2219,6 +2436,8 @@ func statsIssueJSON(d *statsData) (string, error) {
 		Undated   int                `json:"undated_skipped"`
 		LogStart  *string            `json:"log_start"`
 		Costliest []statsJSONSession `json:"costliest_sessions"`
+		// #1176: the issue's own priced tally; omitted until a rate is in play
+		Cost *statsJSONCost `json:"cost,omitempty"`
 	}{
 		Window: statsJSONWindow{
 			Since: d.opts.since.Local().Format(time.RFC3339),
@@ -2247,6 +2466,7 @@ func statsIssueJSON(d *statsData) (string, error) {
 	for _, en := range statsCostliest(d) {
 		doc.Costliest = append(doc.Costliest, statsJSONSessionOf(en))
 	}
+	doc.Cost = statsCostJSON(d)
 	out, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return "", err
