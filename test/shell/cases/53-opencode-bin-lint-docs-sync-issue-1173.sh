@@ -46,8 +46,11 @@ MD
     printf '## 5. Model routing\n\n'
     printf '| Model | Where |\n'
     printf '| --- | --- |\n'
+    # shellcheck disable=SC2016  # literal markdown table row; the backticks
+    # are code spans and must not expand here
     printf '| `ollama/ask-model:local` | `agents/ask.md` |\n'
     if [ "${table_ok}" -eq 1 ]; then
+      # shellcheck disable=SC2016  # literal markdown table row, same as above
       printf '| `ollama/build-model:local` | `agents/build.md` |\n'
     fi
   } > "${root}/opencode/skills/token-optimization/SKILL.md"
@@ -61,6 +64,8 @@ case_docs_sync_clean_passes() {
   new_case
   local root="${CASE_HOME}/repo"
   docs_sync_fixture "${root}" 1 1 1
+  # shellcheck disable=SC2153  # ROOT is exported by test/shell/run.sh, not
+  # visible to per-file shellcheck
   ( cd "${root}" && "${ROOT}/opencode/bin/lint-docs-sync" . ) \
     > "${CASE_HOME}/out.log" 2> "${CASE_HOME}/err.log"
   local rc=$?
@@ -155,6 +160,8 @@ case_docs_sync_stale_routing_ref() {
   docs_sync_fixture "${root}" 1 1 1
   # A Where-column reference to an agent file that does not exist: the
   # stale half of the routing contract, resolved against opencode/.
+  # shellcheck disable=SC2016  # literal markdown table row; the backticks
+  # are code spans and must not expand here
   printf '| `ollama/gone:1` | `agents/gone.md` |\n' \
     >> "${root}/opencode/skills/token-optimization/SKILL.md"
   ( cd "${root}" && "${ROOT}/opencode/bin/lint-docs-sync" . ) \
