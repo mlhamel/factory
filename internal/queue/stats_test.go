@@ -1628,3 +1628,183 @@ func TestStatsQuietMinutesKnobTightens(t *testing.T) {
 		t.Fatalf("the 90s-quiet log survived the 1-minute window:\n%s", out)
 	}
 }
+
+// statsSessionStampAgo renders a session stamp (the unproductive
+// tally's format) hours back, in the same zone claimedAtFromStamp
+// parses in.
+func statsSessionStampAgo(hours int) string {
+	return time.Now().Add(-time.Duration(hours) * time.Hour).Format("20060102-150405")
+}
+
+// #1175: costs.jsonl reasons tally as normalized heads — cut at the
+// autopsy/why separators, digits squashed — ranked count-descending in
+// the text section and the JSON array. A silent record stays in the
+// window count but out of the reason tally, and raw embedded paths,
+// codes and timeouts never leak into the rows.
+func TestStatsReasonDistribution(t *testing.T) {
+	e := &Env{CostFile: filepath.Join(t.TempDir(), "costs.jsonl")}
+	recs := []costRecord{
+		{Time: statsStampAgo(1), Repo: "mlhamel/factory", Issue: "1175", Kind: "pass",
+			Outcome: "needs-human", Reason: "checkpoint missed — worktree left dirty (wt-3)"},
+		{Time: statsStampAgo(2), Repo: "mlhamel/factory", Issue: "1175", Kind: "pass",
+			Outcome: "needs-human", Reason: "checkpoint missed: no push inside the budget"},
+		{Time: statsStampAgo(3), Repo: "mlhamel/factory", Issue: "1176", Kind: "pass",
+			Outcome: "timeout", Reason: "verification timeout after 600s"},
+		{Time: statsStampAgo(4), Repo: "mlhamel/factory", Issue: "1176", Kind: "pass",
+			Outcome: "pr"}, // silent record: counted in the window, not as a reason
+	}
+	for _, rec := range recs {
+		if err := appendCost(e, rec); err != nil {
+			t.Fatalf("appendCost: %v", err)
+		}
+	}
+
+	out, err := Stats(e, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "reason · 3 of 4 session(s) say why"; !strings.Contains(out, want) {
+		t.Fatalf("missing reason header %q in:\n%s", want, out)
+	}
+	for _, junk := range []string{"worktree left dirty", "no push inside the budget", "600s", "wt-3"} {
+		if strings.Contains(out, junk) {
+			t.Fatalf("raw reason tail %q leaked into:\n%s", junk, out)
+		}
+	}
+	if i, j := strings.Index(out, "checkpoint missed"), strings.Index(out, "verification timeout after Ns"); i < 0 || j < 0 || i > j {
+		t.Fatalf("rows not count-descending (checkpoint %d, timeout %d):\n%s", i, j, out)
+	}
+
+	out, err = Stats(e, []string{"--json"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Reasons []struct {
+			Reason string `json:"reason"`
+			Count  int    `json:"count"`
+		} `json:"reasons"`
+	}
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("json: %v\n%s", err, out)
+	}
+	if len(doc.Reasons) != 2 || doc.Reasons[0].Reason != "checkpoint missed" || doc.Reasons[0].Count != 2 ||
+		doc.Reasons[1].Reason != "verification timeout after Ns" || doc.Reasons[1].Count != 1 {
+		t.Fatalf("reasons array = %+v", doc.Reasons)
+	}
+}
+
+// #1175: drain autopsy classes tally from the sibling
+// unproductive-state.json's passes — written by the production writer —
+// windowed by the pass stamps. An out-of-window pass and a classless
+// pass contribute nothing; the JSON array ranks count-descending.
+func TestStatsClassDistribution(t *testing.T) {
+	dir := t.TempDir()
+	e := &Env{CostFile: filepath.Join(dir, "costs.jsonl"),
+		UnproductiveStateFile: filepath.Join(dir, "unproductive-state.json")}
+	if err := appendCost(e, costRecord{Time: statsStampAgo(1), Repo: "mlhamel/factory",
+		Issue: "714", Kind: "pass", Model: "stub/model", Outcome: "needs-human"}); err != nil {
+		t.Fatalf("appendCost: %v", err)
+	}
+	// The production writer records the passes. A tally keeps only
+	// unproductivePassesKept (3) newest passes per issue, so the
+	// window's classes are spread across issues: 2 infrastructure + 1
+	// provider-stall stay in window, the 31d-old oversize sits past
+	// the 30d window, and the classless pass is not a classification.
+	passes := []struct {
+		issue  string
+		p      unproductivePass
+		wantIn bool // counted: in window and classified
+	}{
+		{"714", unproductivePass{Stamp: statsSessionStampAgo(2), Class: "infrastructure"}, true},
+		{"715", unproductivePass{Stamp: statsSessionStampAgo(3), Class: "provider-stall"}, true},
+		{"716", unproductivePass{Stamp: statsSessionStampAgo(4), Class: "infrastructure"}, true},
+		{"717", unproductivePass{Stamp: statsSessionStampAgo(31 * 24), Class: "oversize"}, false}, // past the 30d window
+		{"718", unproductivePass{Stamp: statsSessionStampAgo(5)}, false},                          // classless
+	}
+	for _, tc := range passes {
+		if _, ok := unproductiveAdvance(e, tc.issue, tc.p); !ok {
+			t.Fatalf("unproductiveAdvance(%s) rejected", tc.p.Stamp)
+		}
+	}
+
+	out, err := Stats(e, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "autopsy class · 3 pass(es) classified"; !strings.Contains(out, want) {
+		t.Fatalf("missing class header %q in:\n%s", want, out)
+	}
+	if i, j := strings.Index(out, "infrastructure"), strings.Index(out, "provider-stall"); i < 0 || j < 0 || i > j {
+		t.Fatalf("rows not count-descending (infrastructure %d, provider-stall %d):\n%s", i, j, out)
+	}
+	if strings.Contains(out, "oversize") {
+		t.Fatalf("out-of-window class oversize leaked into:\n%s", out)
+	}
+
+	out, err = Stats(e, []string{"--json"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Classes []struct {
+			Class string `json:"class"`
+			Count int    `json:"count"`
+		} `json:"classes"`
+	}
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("json: %v\n%s", err, out)
+	}
+	if len(doc.Classes) != 2 || doc.Classes[0].Class != "infrastructure" || doc.Classes[0].Count != 2 ||
+		doc.Classes[1].Class != "provider-stall" || doc.Classes[1].Count != 1 {
+		t.Fatalf("classes array = %+v", doc.Classes)
+	}
+}
+
+// #1175: the JSON distributions are always arrays — an empty tally
+// marshals as [] (never null), so consumers can range them unguarded.
+// A kept record with no Reason and a missing state file (readable
+// fail-open) is the empty shape.
+func TestStatsDistributionsEmptyJSON(t *testing.T) {
+	e := &Env{CostFile: filepath.Join(t.TempDir(), "costs.jsonl")}
+	if err := appendCost(e, costRecord{Time: statsStampAgo(1), Repo: "mlhamel/factory",
+		Issue: "9", Kind: "pass", Outcome: "pr"}); err != nil {
+		t.Fatalf("appendCost: %v", err)
+	}
+	out, err := Stats(e, []string{"--json"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"reasons": []`, `"classes": []`} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q in:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, `"reasons": null`) || strings.Contains(out, `"classes": null`) {
+		t.Fatalf("null distribution leaked in:\n%s", out)
+	}
+}
+
+// #1175: the reason bucket key is the head before the earliest " — " or
+// ": " separator (autopsy tails and why clauses), digit runs squashed
+// to N, capped at 96 runes with an ellipsis tail.
+func TestStatsReasonHead(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"checkpoint missed — worktree left dirty", "checkpoint missed"},
+		{"checkpoint missed: no push inside the budget", "checkpoint missed"},
+		{"verification timeout after 600s", "verification timeout after Ns"},
+		{"attempt 3 failed: exit 17", "attempt N failed"},
+		{"  spaced out  ", "spaced out"},
+		{"", ""},
+	}
+	for _, tc := range cases {
+		if got := statsReasonHead(tc.in); got != tc.want {
+			t.Fatalf("statsReasonHead(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+	long := strings.Repeat("é", 120) // rune-safe: 96 runes + the ellipsis
+	got := statsReasonHead(long)
+	if n := len([]rune(got)); n != 97 || !strings.HasSuffix(got, "…") {
+		t.Fatalf("cap: got %d runes, want 97 with an ellipsis tail", n)
+	}
+}
