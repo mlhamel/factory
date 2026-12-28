@@ -9,6 +9,11 @@ on:
         description: "Model id, e.g. opencode/big-pickle (empty = repo variable EVAL_MODEL or opencode/big-pickle)"
         required: false
         default: ""
+  # TEMPORARY, verification only (issue #1177): running this workflow on this
+  # pull request exercises the reworked Record results step end to end. The
+  # workflow-dispatch API needs Actions: write, which the automation app's
+  # installation does not have. Must be removed before this PR merges.
+  pull_request:
 
 permissions:
   contents: write
