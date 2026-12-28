@@ -326,9 +326,9 @@ token-only as before.
 {
   "currency": "USD",
   "models": {
-    "anthropic/claude-opus-4-6": {"in": 5, "out": 25}
+    "anthropic/claude-opus-4-6": { "in": 5, "out": 25 }
   },
-  "fallback": {"in": 1, "out": 2}
+  "fallback": { "in": 1, "out": 2 }
 }
 ```
 
