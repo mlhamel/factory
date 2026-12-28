@@ -15,7 +15,7 @@ itself.
 - `apt/` — Debian/Ubuntu packages; `homebrew/` — macOS packages
 - `test/` — node:test suites for the plugins + bash harness for the bootstrap scripts (see `test/README.md`)
 - `setup.sh` — fresh-machine bootstrap; `opencode/setup-director.sh` — Director install
-- `TODOs.md` — prioritized backlog (P1/P2/P3). `CHANGELOG.md` — dated change log.
+- `CHANGELOG.md` — dated change log.
 - `docs/agent-queue.md` — the agent task queue protocol (one GitHub issue = one task).
 - `.pre-commit-config.yaml` — hooks (markdownlint, shellcheck, prettier, hygiene)
 
@@ -28,8 +28,7 @@ itself.
    file, the commit aborts → `git add` the fixes → commit again.
 4. Add a `CHANGELOG.md` entry under today's date (`## YYYY-MM-DD`), hash
    filled in after the commit (amend or a pin commit is fine).
-5. Check off / update the relevant `TODOs.md` item if one existed.
-6. PR flow: push the dated topic branch and open the PR with `gh pr create` when the
+5. PR flow: push the dated topic branch and open the PR with `gh pr create` when the
    human asks to ship; pushing/merging `master` directly is always the user's action.
    When later editing an existing PR body, preserve the issue-closing keywords
    from the current body (`Closes #N` / `Fixes #N`) — GitHub evaluates them only
@@ -37,7 +36,7 @@ itself.
 
 ## Agent task queue
 
-Work enters through GitHub issues, not through TODOs.md: one issue =
+Work enters through GitHub issues: one issue =
 one task, template `.github/ISSUE_TEMPLATE/agent-task.md`, lifecycle
 labels `agent-ready` → `agent-working` → `agent-done` → PR (`Closes #N`) plus ONE
 short summary comment on the issue → `needs-human` when blocked.

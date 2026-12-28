@@ -62,7 +62,6 @@ case_renames_lint_allowlist() {
   renames_lint_fixture "${root}" 0
   printf 'old make targets make queue-drain-list are history\n' \
     > "${root}/CHANGELOG.md"
-  printf 'P2 note: the old make queue-drain-watch-install\n' > "${root}/TODOs.md"
   mkdir -p "${root}/changelog.d"
   printf 'fragment about QUEUE_DRAIN_SIGNALS\n' \
     > "${root}/changelog.d/2026-01-01-abcd123.md"
