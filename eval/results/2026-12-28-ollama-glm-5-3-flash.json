@@ -1,0 +1,289 @@
+{
+  "version": 1,
+  "date": "2026-12-28",
+  "model": "ollama/glm-5.3-flash",
+  "modelDigest": null,
+  "opencode": "opencode v2.6.7",
+  "repoHead": "d1351df7c967768795f704c517b09d8417dc8294",
+  "tasks": [
+    {
+      "id": "add-darwin-services-fail-case",
+      "pass": true,
+      "score": 1,
+      "durationMs": 53019,
+      "guard": {
+        "tripped": false,
+        "changed": []
+      },
+      "run": {
+        "exitCode": 0,
+        "timedOut": false,
+        "ok": true,
+        "tokens": {
+          "input": 22042,
+          "output": 3277
+        },
+        "cost": 0,
+        "sessionId": "ses_d4237157cffeamDbQW72P0vz9o",
+        "errorEvents": 0
+      },
+      "checks": [
+        {
+          "name": "new harness case passes",
+          "kind": "cmd",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "case registered",
+          "kind": "count-gt",
+          "pass": true,
+          "detail": "matches 0 -> 2"
+        },
+        {
+          "name": "services failure stubbed",
+          "kind": "contains",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "script under test untouched",
+          "kind": "unchanged",
+          "pass": true,
+          "detail": ""
+        }
+      ]
+    },
+    {
+      "id": "add-fallback-gateway-test",
+      "pass": true,
+      "score": 1,
+      "durationMs": 10719,
+      "guard": {
+        "tripped": false,
+        "changed": []
+      },
+      "run": {
+        "exitCode": 0,
+        "timedOut": false,
+        "ok": true,
+        "tokens": {
+          "input": 15926,
+          "output": 1507
+        },
+        "cost": 0,
+        "sessionId": "ses_d42364640ffe2jKDmIGRcvDRQZ",
+        "errorEvents": 0
+      },
+      "checks": [
+        {
+          "name": "fallback suite passes",
+          "kind": "cmd",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "one more test case",
+          "kind": "count-gt",
+          "pass": true,
+          "detail": "matches 19 -> 20"
+        },
+        {
+          "name": "gateway override exercised",
+          "kind": "count-gt",
+          "pass": true,
+          "detail": "matches 2 -> 4"
+        },
+        {
+          "name": "plugin and helpers untouched",
+          "kind": "unchanged",
+          "pass": true,
+          "detail": ""
+        }
+      ]
+    },
+    {
+      "id": "docs-tree-sync",
+      "pass": true,
+      "score": 1,
+      "durationMs": 23726,
+      "guard": {
+        "tripped": false,
+        "changed": []
+      },
+      "run": {
+        "exitCode": 0,
+        "timedOut": false,
+        "ok": true,
+        "tokens": {
+          "input": 16393,
+          "output": 3502
+        },
+        "cost": 0,
+        "sessionId": "ses_d42361ba5ffe74GM5muZH52jvz",
+        "errorEvents": 0
+      },
+      "checks": [
+        {
+          "name": "tree lists build-mini",
+          "kind": "cmd",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "tree lists ask-local",
+          "kind": "cmd",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "agent files untouched",
+          "kind": "unchanged",
+          "pass": true,
+          "detail": ""
+        }
+      ]
+    },
+    {
+      "id": "fix-nudger-band",
+      "pass": true,
+      "score": 1,
+      "durationMs": 11089,
+      "guard": {
+        "tripped": false,
+        "changed": []
+      },
+      "run": {
+        "exitCode": 0,
+        "timedOut": false,
+        "ok": true,
+        "tokens": {
+          "input": 12577,
+          "output": 1051
+        },
+        "cost": 0,
+        "sessionId": "ses_d4235bef0ffe0ub3NbPhPwJI6F",
+        "errorEvents": 0
+      },
+      "checks": [
+        {
+          "name": "nudger suite passes",
+          "kind": "cmd",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "tests untouched",
+          "kind": "unchanged",
+          "pass": true,
+          "detail": ""
+        }
+      ]
+    },
+    {
+      "id": "fix-plan-exemption",
+      "pass": true,
+      "score": 1,
+      "durationMs": 17705,
+      "guard": {
+        "tripped": false,
+        "changed": []
+      },
+      "run": {
+        "exitCode": 0,
+        "timedOut": false,
+        "ok": true,
+        "tokens": {
+          "input": 14333,
+          "output": 2179
+        },
+        "cost": 0,
+        "sessionId": "ses_d423590ecffeys6lqREi3kj09i",
+        "errorEvents": 0
+      },
+      "checks": [
+        {
+          "name": "enforcer suite passes",
+          "kind": "cmd",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "tests untouched",
+          "kind": "unchanged",
+          "pass": true,
+          "detail": ""
+        }
+      ]
+    },
+    {
+      "id": "review-fallback-verdict",
+      "pass": true,
+      "score": 1,
+      "durationMs": 115970,
+      "guard": {
+        "tripped": false,
+        "changed": []
+      },
+      "run": {
+        "exitCode": 0,
+        "timedOut": false,
+        "ok": true,
+        "tokens": {
+          "input": 28416,
+          "output": 15032
+        },
+        "cost": 0,
+        "sessionId": "ses_d42354962ffeY36LRJ02b3u0vU",
+        "errorEvents": 0
+      },
+      "checks": [
+        {
+          "name": "round record written",
+          "kind": "cmd",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "round names the general subagent",
+          "kind": "cmd",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "review instructions pasted verbatim",
+          "kind": "cmd",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "diff pasted verbatim",
+          "kind": "cmd",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "record ends with one final verdict",
+          "kind": "cmd",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "review contract untouched",
+          "kind": "unchanged",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "uncommitted diff untouched",
+          "kind": "unchanged",
+          "pass": true,
+          "detail": ""
+        }
+      ]
+    }
+  ],
+  "score": 1,
+  "passed": 6,
+  "total": 6
+}

@@ -4,6 +4,12 @@
 
 | date       | agent     | model                      | task                          | score | tokens in | tokens out | duration |
 | ---------- | --------- | -------------------------- | ----------------------------- | ----- | --------- | ---------- | -------- |
+| 2026-12-28 | opencode  | ollama/glm-5.3-flash       | add-fallback-gateway-test     | 4/4   | 15926     | 1507       | 10.7s    |
+| 2026-12-28 | opencode  | ollama/glm-5.3-flash       | docs-tree-sync                | 3/3   | 16393     | 3502       | 23.7s    |
+| 2026-12-28 | opencode  | ollama/glm-5.3-flash       | fix-nudger-band               | 2/2   | 12577     | 1051       | 11.1s    |
+| 2026-12-28 | opencode  | ollama/glm-5.3-flash       | fix-plan-exemption            | 2/2   | 14333     | 2179       | 17.7s    |
+| 2026-12-28 | opencode  | ollama/glm-5.3-flash       | review-fallback-verdict       | 7/7   | 28416     | 15032      | 116.0s   |
+| 2026-12-28 | opencode  | ollama/glm-5.3-flash       | add-darwin-services-fail-case | 4/4   | 22042     | 3277       | 53.0s    |
 | 2026-11-30 | opencode  | ollama/glm-5.3-flash       | add-fallback-gateway-test     | 4/4   | 18203     | 2146       | 16.9s    |
 | 2026-11-30 | opencode  | ollama/glm-5.3-flash       | docs-tree-sync                | 3/3   | 16497     | 3211       | 17.8s    |
 | 2026-11-30 | opencode  | ollama/glm-5.3-flash       | fix-nudger-band               | 2/2   | 11342     | 887        | 23.7s    |
@@ -57,8 +63,9 @@
 | opencode  | glm-5.3-flash              | docs-tree-sync                | 1    | 33.3%      | 0              | 0               | 1.3s          |
 | opencode  | glm-5.3-flash              | fix-nudger-band               | 1    | 50.0%      | 0              | 0               | 1.3s          |
 | opencode  | glm-5.3-flash              | fix-plan-exemption            | 1    | 50.0%      | 0              | 0               | 1.7s          |
-| opencode  | ollama/glm-5.3-flash       | add-darwin-services-fail-case | 5    | 55.0%      | 11729          | 1380            | 28.1s         |
-| opencode  | ollama/glm-5.3-flash       | add-fallback-gateway-test     | 5    | 70.0%      | 7241           | 987             | 7.8s          |
-| opencode  | ollama/glm-5.3-flash       | docs-tree-sync                | 5    | 60.0%      | 7690           | 1350            | 8.6s          |
-| opencode  | ollama/glm-5.3-flash       | fix-nudger-band               | 5    | 70.0%      | 4422           | 344             | 7.6s          |
-| opencode  | ollama/glm-5.3-flash       | fix-plan-exemption            | 5    | 70.0%      | 7275           | 804             | 6.8s          |
+| opencode  | ollama/glm-5.3-flash       | add-darwin-services-fail-case | 6    | 62.5%      | 13448          | 1696            | 32.3s         |
+| opencode  | ollama/glm-5.3-flash       | add-fallback-gateway-test     | 6    | 75.0%      | 8689           | 1073            | 8.3s          |
+| opencode  | ollama/glm-5.3-flash       | docs-tree-sync                | 6    | 66.7%      | 9141           | 1709            | 11.1s         |
+| opencode  | ollama/glm-5.3-flash       | fix-nudger-band               | 6    | 75.0%      | 5781           | 462             | 8.2s          |
+| opencode  | ollama/glm-5.3-flash       | fix-plan-exemption            | 6    | 75.0%      | 8451           | 1033            | 8.6s          |
+| opencode  | ollama/glm-5.3-flash       | review-fallback-verdict       | 1    | 100.0%     | 28416          | 15032           | 116.0s        |
