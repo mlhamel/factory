@@ -37,6 +37,10 @@ type statsSource struct {
 	dir  string
 	path string
 	logs string
+	// state is the source's paired unproductive-state.json (#1175):
+	// the tally always lives beside the costs.jsonl it tracks, so the
+	// class breakdown derives it as a sibling of path.
+	state string
 }
 
 // statsParse reads one costs.jsonl through the shared reader
@@ -393,10 +397,23 @@ func Stats(e *Env, rest []string, explicit bool) (string, error) {
 // default scans every state-root directory. When the scan finds no
 // directory at all the per-repo log still gets one read so an isolated
 // Root (override, test) works.
+// statsStateFor pairs a cost log with its unproductive tally: the
+// state file lives beside the costs.jsonl it tracks (the queue-root
+// layout), except when QUEUE_UNPRODUCTIVE_STATE_FILE relocates it — a
+// single-log override that applies to the single-source reads here and
+// never to the all-repos scan, which derives the sibling for each
+// seeded root so no tally is ever counted twice.
+func statsStateFor(costPath string) string {
+	if f := pathMaybeHome(os.Getenv("QUEUE_UNPRODUCTIVE_STATE_FILE"), ""); f != "" {
+		return f
+	}
+	return filepath.Join(filepath.Dir(costPath), "unproductive-state.json")
+}
+
 func statsSources(e *Env, explicit bool) []statsSource {
 	if f := pathMaybeHome(os.Getenv("QUEUE_COST_FILE"), ""); f != "" {
 		return []statsSource{{dir: filepath.Base(filepath.Dir(f)), path: f,
-			logs: filepath.Join(filepath.Dir(f), "logs")}}
+			logs: filepath.Join(filepath.Dir(f), "logs"), state: statsStateFor(f)}}
 	}
 	if explicit {
 		if e.CostFile == "" {
@@ -406,7 +423,8 @@ func statsSources(e *Env, explicit bool) []statsSource {
 		if logs == "" {
 			logs = filepath.Join(filepath.Dir(e.CostFile), "logs")
 		}
-		return []statsSource{{dir: e.Slug, path: e.CostFile, logs: logs}}
+		return []statsSource{{dir: e.Slug, path: e.CostFile, logs: logs,
+			state: statsStateFor(e.CostFile)}}
 	}
 	var srcs []statsSource
 	base := stateQueueBase()
@@ -416,17 +434,20 @@ func statsSources(e *Env, explicit bool) []statsSource {
 			continue
 		}
 		srcs = append(srcs, statsSource{
-			dir:  de.Name(),
-			path: filepath.Join(base, de.Name(), "costs.jsonl"),
-			logs: filepath.Join(base, de.Name(), "logs"),
+			dir:   de.Name(),
+			path:  filepath.Join(base, de.Name(), "costs.jsonl"),
+			logs:  filepath.Join(base, de.Name(), "logs"),
+			state: filepath.Join(base, de.Name(), "unproductive-state.json"),
 		})
 	}
 	if srcs == nil {
+		costPath := rollupCostPath(e)
 		logs := e.LogDir
 		if logs == "" {
-			logs = filepath.Join(filepath.Dir(rollupCostPath(e)), "logs")
+			logs = filepath.Join(filepath.Dir(costPath), "logs")
 		}
-		srcs = []statsSource{{dir: e.Slug, path: rollupCostPath(e), logs: logs}}
+		srcs = []statsSource{{dir: e.Slug, path: costPath, logs: logs,
+			state: statsStateFor(costPath)}}
 	}
 	return srcs
 }
@@ -483,6 +504,14 @@ type statsData struct {
 	drainFails int
 	lastDrain  *costEntry
 	lastDrainT time.Time
+
+	// #1175 distributions: reasons over the window-kept records
+	// (normalized heads — exact reasons embed log paths and exit
+	// codes, so raw strings bucket a count per session), autopsy
+	// classes over the paired tallies' passes (windowed by pass
+	// stamp). Both are gathered read-only; nothing here writes.
+	reasons map[string]int
+	classes map[string]int
 
 	// trend: week cells oldest first — the statsTrendBase baseline then
 	// the statsTrendCells curve — ending at until's Monday; a zero
@@ -557,6 +586,7 @@ func statsCollect(e *Env, o statsOptions, explicit bool) (*statsData, error) {
 		}
 		d.read += read
 		d.skipped += skipped
+		statsCountClasses(d, src)
 		for i := range entries {
 			t, dated := statsTime(entries[i].Time)
 			if !dated {
@@ -637,6 +667,15 @@ func (d *statsData) keep(en *costEntry, t time.Time) {
 	g := d.groupFor(key, t)
 	g.session++
 	d.kept = append(d.kept, *en)
+	// #1175: a record reasons only when it says why — blank reason
+	// fields ride every pass, and the bucket key is the normalized
+	// head so the same failure shape aggregates across sessions.
+	if reason := strings.TrimSpace(en.Reason); reason != "" {
+		if d.reasons == nil {
+			d.reasons = map[string]int{}
+		}
+		d.reasons[statsReasonHead(reason)]++
+	}
 	if strings.EqualFold(strings.TrimSpace(en.Kind), "pass") {
 		g.pass++
 	}
@@ -673,6 +712,123 @@ func (d *statsData) keep(en *costEntry, t time.Time) {
 		g.prTok += rollupParseInt(string(*en.TokensIn)) + rollupParseInt(string(*en.TokensOut))
 		g.prTokN++
 	}
+}
+
+// ---- #1175 distributions: counts by reason, and by autopsy class ----
+
+// statsCountClasses folds one source's unproductive tally into the
+// class distribution: every retained pass's class, windowed by the
+// pass stamp so --since/--until hold here too. The reader is the
+// production one — fail-open to an empty tally — so a repo without a
+// state file contributes nothing instead of an error.
+func statsCountClasses(d *statsData, src statsSource) {
+	st := readUnproductive(&Env{UnproductiveStateFile: src.state})
+	for _, rec := range st {
+		for _, p := range rec.Passes {
+			class := strings.TrimSpace(p.Class)
+			if class == "" {
+				continue
+			}
+			t, ok := claimedAtFromStamp(p.Stamp)
+			if !ok || t.Before(d.opts.since) || t.After(d.opts.until) {
+				continue
+			}
+			if d.classes == nil {
+				d.classes = map[string]int{}
+			}
+			d.classes[class]++
+		}
+	}
+}
+
+// statsReasonHead normalizes a record reason into its bucket key:
+// exact reasons embed log paths, exit codes and timeouts (one bucket
+// per session — not a distribution). The head is the text before the
+// first " — " or ": " separator (autopsyReasonClause and the why
+// tails both ride those), digit runs squash to N, and the key is
+// capped at 96 runes so a long tail still bounds its row.
+func statsReasonHead(reason string) string {
+	s := strings.TrimSpace(reason)
+	if i := strings.Index(s, " — "); i >= 0 {
+		s = s[:i]
+	}
+	if i := strings.Index(s, ": "); i >= 0 {
+		s = s[:i]
+	}
+	s = statsDigitsRe.ReplaceAllString(s, "N")
+	if r := []rune(s); len(r) > 96 {
+		s = string(r[:96]) + "…"
+	}
+	return s
+}
+
+// statsDigitsRe drives the N-squashing of statsReasonHead.
+var statsDigitsRe = regexp.MustCompile(`[0-9]+`)
+
+// statsDistKeys orders a distribution count-descending, ties
+// alphabetical (statsKeyLess) — text rows and JSON rows rank alike.
+func statsDistKeys(m map[string]int) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if m[keys[i]] != m[keys[j]] {
+			return m[keys[i]] > m[keys[j]]
+		}
+		return statsKeyLess(keys[i], keys[j])
+	})
+	return keys
+}
+
+// statsDistSection renders one distribution: a header line naming the
+// record set it tallies, then count-descending rows with each key's
+// share of the section total (ties alphabetical by statsKeyLess). The
+// padded key column caps at 44 — a longer head still prints whole (no
+// truncation), and the width counts bytes, so rune-heavy keys can sit
+// slightly off-grid.
+func statsDistSection(b *strings.Builder, label string, m map[string]int, sub string) {
+	if len(m) == 0 {
+		return
+	}
+	total := statsDistTotal(m)
+	fmt.Fprintf(b, "\n%s · %s\n", label, sub)
+	w := 0
+	for k := range m {
+		if n := len(k); n > w {
+			w = n
+		}
+	}
+	if w > 44 {
+		w = 44
+	}
+	for _, k := range statsDistKeys(m) {
+		fmt.Fprintf(b, "  %-*s  %5d  %4.0f%%\n", w, k, m[k], 100*float64(m[k])/float64(total))
+	}
+}
+
+// statsDistributionsText appends the #1175 breakdowns after the group
+// table: counts by reason over the window's kept records and counts by
+// drain autopsy class over the paired tallies' passes. Either section
+// stays silent on an empty tally, so the quiet empty-window paths
+// print exactly as before.
+func statsDistributionsText(b *strings.Builder, d *statsData) {
+	if len(d.reasons) == 0 && len(d.classes) == 0 {
+		return
+	}
+	statsDistSection(b, "reason", d.reasons,
+		fmt.Sprintf("%d of %d session(s) say why", statsDistTotal(d.reasons), len(d.kept)))
+	statsDistSection(b, "autopsy class", d.classes,
+		fmt.Sprintf("%d pass(es) classified", statsDistTotal(d.classes)))
+}
+
+// statsDistTotal sums a distribution.
+func statsDistTotal(m map[string]int) int {
+	t := 0
+	for _, n := range m {
+		t += n
+	}
+	return t
 }
 
 // trendInit pre-creates the week cells ending at until's Monday,
@@ -836,6 +992,7 @@ func statsGroupsText(d *statsData) string {
 		d.opts.since.Local().Format("2006-01-02"), d.opts.until.Local().Format("2006-01-02"),
 		d.opts.group)
 	statsGroupTable(b, d)
+	statsDistributionsText(b, d)
 	if statsIsTemporal(d.opts.group) {
 		statsCharts(b, d)
 	}
@@ -1789,6 +1946,19 @@ type statsJSONGroup struct {
 	PRs statsJSONTokens `json:"tokens_per_pr"`
 }
 
+// statsJSONReason and statsJSONClass are one #1175 distribution row;
+// the arrays carry the count-descending ranking a marshaled map would
+// lose, and are empty (not null) when nothing counted.
+type statsJSONReason struct {
+	Reason string `json:"reason"`
+	Count  int    `json:"count"`
+}
+
+type statsJSONClass struct {
+	Class string `json:"class"`
+	Count int    `json:"count"`
+}
+
 // statsJSONWeek is one trend cell: null marks an unmeasured week —
 // unknown, never zero (weeks the log never covered).
 type statsJSONWeek struct {
@@ -1931,18 +2101,20 @@ func statsJSONSessionOf(en *costEntry) statsJSONSession {
 
 func statsGroupsJSON(d *statsData) (string, error) {
 	doc := struct {
-		Window     statsJSONWindow  `json:"window"`
-		By         string           `json:"by"`
-		Sources    []string         `json:"sources"`
-		LinesRead  int              `json:"lines_read"`
-		Malformed  int              `json:"malformed_skipped"`
-		Undated    int              `json:"undated_skipped"`
-		TokKnown   *statsJSONTokens `json:"tokens_known"`
-		DrainFails int              `json:"drain_failures"`
-		LastDrain  *statsJSONDrain  `json:"last_drain"`
-		LogStart   *string          `json:"log_start"`
-		Groups     []statsJSONGroup `json:"groups"`
-		Trend      *statsJSONTrend  `json:"trend"`
+		Window     statsJSONWindow   `json:"window"`
+		By         string            `json:"by"`
+		Sources    []string          `json:"sources"`
+		LinesRead  int               `json:"lines_read"`
+		Malformed  int               `json:"malformed_skipped"`
+		Undated    int               `json:"undated_skipped"`
+		TokKnown   *statsJSONTokens  `json:"tokens_known"`
+		DrainFails int               `json:"drain_failures"`
+		LastDrain  *statsJSONDrain   `json:"last_drain"`
+		LogStart   *string           `json:"log_start"`
+		Groups     []statsJSONGroup  `json:"groups"`
+		Trend      *statsJSONTrend   `json:"trend"`
+		Reasons    []statsJSONReason `json:"reasons"`
+		Classes    []statsJSONClass  `json:"classes"`
 	}{
 		Window: statsJSONWindow{
 			Since: d.opts.since.Local().Format(time.RFC3339),
@@ -1953,7 +2125,9 @@ func statsGroupsJSON(d *statsData) (string, error) {
 		LinesRead: d.read,
 		Malformed: d.skipped,
 		Undated:   d.undated,
-		Groups:    []statsJSONGroup{}, // nil would marshal "null"
+		Groups:    []statsJSONGroup{},  // nil would marshal "null"
+		Reasons:   []statsJSONReason{}, // nil would marshal "null"
+		Classes:   []statsJSONClass{},  // nil would marshal "null"
 	}
 	if len(d.kept) > 0 {
 		doc.TokKnown = &statsJSONTokens{Total: statsI64(int64(len(d.kept))), Known: d.tokAnyN}
@@ -1987,6 +2161,14 @@ func statsGroupsJSON(d *statsData) (string, error) {
 		gr.Out = statsJSONTok(g.tokOut, g.tokOutN)
 		gr.PRs = statsJSONTok(g.prTok, g.prTokN)
 		doc.Groups = append(doc.Groups, gr)
+	}
+	// #1175: the distributions ride the group document, ranked
+	// count-descending by the same order the text rows use.
+	for _, k := range statsDistKeys(d.reasons) {
+		doc.Reasons = append(doc.Reasons, statsJSONReason{Reason: k, Count: d.reasons[k]})
+	}
+	for _, k := range statsDistKeys(d.classes) {
+		doc.Classes = append(doc.Classes, statsJSONClass{Class: k, Count: d.classes[k]})
 	}
 	out, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
