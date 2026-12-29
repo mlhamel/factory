@@ -1,12 +1,13 @@
 // The #858 provider setup stage: `factory setup` gains the provider,
 // model and API-key prompts. Provider and model persist to the per-repo
-// factory.toml (applyRepoConfigKnobs), the key to the home key store
-// (storeProviderKey) — the factory.toml never holds a key, and no
+// factory.toml (queue.ApplyRepoConfigKnobs), the key to the home key store
+// (queue.StoreProviderKey) — the factory.toml never holds a key, and no
 // report, error or prompt ever echoes the key material.
-package queue
+package setup
 
 import (
 	"fmt"
+	"github.com/mlhamel/factory/internal/queue"
 	"io"
 	"os"
 	"path/filepath"
@@ -41,21 +42,6 @@ func setupPromptsAllowed() bool {
 	return setupIsTTY() && os.Getenv(noPromptsEnv) == ""
 }
 
-// providerModelDefault is the model value the prompt suggests for a
-// provider with no model configured yet — a suggestion in interactive
-// runs only, never an implicit write in the non-interactive path.
-func providerModelDefault(provider string) string {
-	switch provider {
-	case "anthropic":
-		return "claude-sonnet-4-5"
-	case "ollama":
-		return "ollama/glm-5.3-flash:cloud"
-	case "openai":
-		return "gpt-5.1"
-	}
-	return ""
-}
-
 // providerKnobsFromRepo reads the current provider and model knobs from
 // the repo's factory.toml, best-effort: a missing file, or one that
 // fails to parse, reads as unset rather than killing a setup pass whose
@@ -63,11 +49,11 @@ func providerModelDefault(provider string) string {
 // and the non-interactive fallback — never the key (the file cannot
 // carry one).
 func providerKnobsFromRepo(root string) (string, string) {
-	cfg, err := parseRepoConfig(filepath.Join(root, factoryTomlName))
+	cfg, err := queue.ParseRepoConfig(filepath.Join(root, queue.FactoryTomlName))
 	if err != nil || cfg == nil {
 		return "", ""
 	}
-	return cfg.values["provider"], cfg.values["model"]
+	return queue.RepoConfigValue(cfg, "provider"), queue.RepoConfigValue(cfg, "model")
 }
 
 // storeKeyFileAbsent says whether the home key store is missing the
@@ -78,7 +64,7 @@ func storeKeyFileAbsent(provider string) bool {
 	if provider == "" {
 		return true
 	}
-	path, err := providerKeyPath(provider)
+	path, err := queue.ProviderKeyPath(provider)
 	if err != nil {
 		return true
 	}
@@ -90,7 +76,7 @@ func storeKeyFileAbsent(provider string) bool {
 // the store's non-blank file or the provider's standard env var. It is
 // the report-facing fact ("key: configured") — the secret itself never
 // crosses it. Both layers gate on the drain-time shape rule
-// (validateProviderKeyShape): resolveProviderKey errors on a malformed
+// (queue.ValidateProviderKeyShape): resolveProviderKey errors on a malformed
 // key, so a junk-shaped env var must not report as configured — absent,
 // with the fix line, is the honest row.
 func providerKeyUsable(provider string) bool {
@@ -100,12 +86,12 @@ func providerKeyUsable(provider string) bool {
 	if !storeKeyFileAbsent(provider) {
 		return true
 	}
-	envVar, ok := providerEnvKeys[provider]
+	envVar, ok := queue.ProviderEnvKeys()[provider]
 	if !ok {
 		return false
 	}
 	key := strings.TrimSpace(os.Getenv(envVar))
-	return key != "" && validateProviderKeyShape(provider, key) == nil
+	return key != "" && queue.ValidateProviderKeyShape(provider, key) == nil
 }
 
 // seedKeyFromEnv is the non-interactive seed (#858): with the provider's
@@ -117,12 +103,12 @@ func seedKeyFromEnv(provider string) string {
 	if provider == "" || !storeKeyFileAbsent(provider) {
 		return ""
 	}
-	envVar, ok := providerEnvKeys[provider]
+	envVar, ok := queue.ProviderEnvKeys()[provider]
 	if !ok {
 		return ""
 	}
 	key := strings.TrimSpace(os.Getenv(envVar))
-	if key == "" || validateProviderKeyShape(provider, key) != nil {
+	if key == "" || queue.ValidateProviderKeyShape(provider, key) != nil {
 		return ""
 	}
 	return key
@@ -200,7 +186,7 @@ func promptProviderAnswers(opts SetupOptions, provider, model string) (string, s
 			if answer == "" {
 				break // keep the incumbent — possibly none (skip the stage)
 			}
-			if slicesContains(providerNames, answer) {
+			if queue.SlicesContains(queue.ProviderNames(), answer) {
 				provider = answer
 				break
 			}
@@ -214,7 +200,7 @@ func promptProviderAnswers(opts SetupOptions, provider, model string) (string, s
 	if opts.Model == "" {
 		suggest := model
 		if suggest == "" {
-			suggest = providerModelDefault(provider)
+			suggest = queue.ProviderModelDefault(provider)
 		}
 		fmt.Fprint(setupPromptOut, setupPromptAsk("model")+
 			fmt.Sprintf(" [%s]: ", suggest))
@@ -245,7 +231,7 @@ func promptProviderAnswers(opts SetupOptions, provider, model string) (string, s
 		if key == "" {
 			return provider, model, "", nil // keep whatever resolves today
 		}
-		if err := validateProviderKeyShape(provider, key); err != nil {
+		if err := queue.ValidateProviderKeyShape(provider, key); err != nil {
 			fmt.Fprintln(setupPromptOut, theme.Alarm(setupHUD, fmt.Sprintf("  %v — try again", err)))
 			continue
 		}
@@ -263,7 +249,7 @@ func providerSetupReport(root string, check bool, provider, model, typedKey stri
 	knobsChanged, keyStored := false, false
 	if !check && provider != "" {
 		var err error
-		if knobsChanged, err = applyRepoConfigKnobs(root, provider, model); err != nil {
+		if knobsChanged, err = queue.ApplyRepoConfigKnobs(root, provider, model); err != nil {
 			return "", setupStep{}, err
 		}
 	}
@@ -274,7 +260,7 @@ func providerSetupReport(root string, check bool, provider, model, typedKey stri
 		// key unless explicitly replaced" cuts both ways. The store
 		// never shadows the env var at drain time anyway, so this
 		// write can only ever restore the file layer's truth.
-		if _, err := storeProviderKey(provider, typedKey); err != nil {
+		if _, err := queue.StoreProviderKey(provider, typedKey); err != nil {
 			return "", setupStep{}, err
 		}
 		keyStored, keyPresent = true, true
@@ -290,7 +276,7 @@ func providerSetupReport(root string, check bool, provider, model, typedKey stri
 	if keyPresent {
 		keyTxt = "configured"
 	} else {
-		envVar := providerEnvKeys[provider]
+		envVar := queue.ProviderEnvKeys()[provider]
 		fix = "re-run factory setup to store a key, or export " + envVar
 	}
 	line := fmt.Sprintf("provider: %s · model: %s · key: %s", provider, modelTxt, keyTxt)

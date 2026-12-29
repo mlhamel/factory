@@ -1,4 +1,4 @@
-package queue
+package setup
 
 import (
 	"context"
@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/mlhamel/factory/internal/queue"
 	"net/http"
 	"os"
 	"os/exec"
@@ -16,9 +17,6 @@ import (
 	"github.com/mlhamel/factory/internal/spinner"
 	"github.com/mlhamel/factory/internal/theme"
 )
-
-//go:embed templates/agent-task.md
-var agentTaskTemplate []byte
 
 // defaultToolingRepo is where defects of the factory tooling itself
 // are filed; --tooling-repo overrides it in the AGENTS.md boundary
@@ -309,7 +307,7 @@ func labelStateReportStep() setupStep {
 // second run reports every step present), a fresh render is created.
 // Deliberately not is-active-derived — a stopped timer is honest on a
 // dev box while the rendered files stay in place.
-func unitsReportStep(e *Env) setupStep {
+func unitsReportStep(e *queue.Env) setupStep {
 	if len(missingUnitFiles(e)) > 0 {
 		return setupStep{"units", setupCreated, ""}
 	}
@@ -327,7 +325,7 @@ func unitsReportStep(e *Env) setupStep {
 // remaining manual actions — none left means "setup ready"; any open
 // action wraps ErrSetupAction so the CLI exits 2. With Check the pass
 // is read-only: it reports what setup would create and writes nothing.
-func Setup(e *Env, opts SetupOptions) (string, string, error) {
+func Setup(e *queue.Env, opts SetupOptions) (string, string, error) {
 	if opts.ToolingRepo == "" {
 		opts.ToolingRepo = defaultToolingRepo
 	}
@@ -342,12 +340,12 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 	sp := spinner.Start("setting up the queue")
 	defer sp.Stop()
 
-	repo, ok := RepoSlug(e)
+	repo, ok := queue.RepoSlug(e)
 	if !ok {
 		return "", "", fmt.Errorf("cannot determine the repo — set QUEUE_REPO=owner/repo")
 	}
 	if e.Slug == "" {
-		e.Slug = StateSlug(repo)
+		e.Slug = queue.StateSlug(repo)
 	}
 	root := absRepoRoot(e)
 
@@ -384,7 +382,7 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 		fmt.Fprintln(early, dressSetupLine(cliLine, setupStageRole(cliSteps)))
 		return finishSetupReport(early, cliSteps, "")
 	}
-	if err := checkGhPrereqs(e, "issue artifacts need"); err != nil {
+	if err := queue.CheckGhPrereqs(e, "issue artifacts need"); err != nil {
 		return "", "", err
 	}
 
@@ -417,13 +415,13 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 	// Fail fast on the GitHub App token before touching the checkout:
 	// label create is the only other network call and a dead token
 	// would otherwise surface mid-setup.
-	if _, err := GhApp(e, "repo", "view", repo, "--json", "nameWithOwner"); err != nil {
+	if _, err := queue.GhApp(e, "repo", "view", repo, "--json", "nameWithOwner"); err != nil {
 		// A mint the helper refuses (#881) is credentialPreflight's
 		// finding, not this probe's: appInstallationLine classifies the
 		// helper's die texts (not-installed action, could-not-verify —
 		// #779/#746) and the pass must reach that report. Fall through
 		// on mint-class errors; keep the hard abort for gh-level ones.
-		var mint *ghMintError
+		var mint *queue.GhMintError
 		if !errors.As(err, &mint) {
 			return "", "", fmt.Errorf("cannot reach %s with the GitHub App token — check the installation for this repo (%v)", repo, err)
 		}
@@ -473,9 +471,9 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 
 	var configLine string
 	if opts.Check {
-		configLine, err = seedRepoConfigCheck(root)
+		configLine, err = queue.SeedRepoConfigCheck(root)
 	} else {
-		configLine, err = seedRepoConfig(root)
+		configLine, err = queue.SeedRepoConfig(root)
 	}
 	if err != nil {
 		return "", "", err
@@ -633,12 +631,12 @@ func setupStepList(app, key, labels, agents, template, labelState, config, provi
 // aborts claiming on this same check. The return pairs the report with
 // its consolidated-report row (#746): skipped with no sandbox
 // configured, action required on a failed check, ✓ otherwise.
-func sandboxSetupPreflight(e *Env, check bool) (string, setupStep) {
-	k := resolveSandboxKnobs(e)
-	if k.sandbox == "" {
+func sandboxSetupPreflight(e *queue.Env, check bool) (string, setupStep) {
+	k := queue.ResolveSandboxKnobs(e)
+	if k.Sandbox() == "" {
 		return "sandbox: skipped (no sandbox configured)\n", setupStep{"sandbox", setupSkipped, ""}
 	}
-	report, err := sandboxCheck(e, false, !check)
+	report, err := queue.SandboxCheckCore(e, false, !check)
 	if err != nil {
 		// The failure text is "sandbox preflight failed: N of M checks
 		// failed"; the row's fix points at the per-item fixes the
@@ -656,7 +654,7 @@ func sandboxSetupPreflight(e *Env, check bool) (string, setupStep) {
 // design: neither check aborts setup or changes any step, and the key
 // file is only stat'd — its bytes are never read, created, copied, or
 // printed.
-func credentialPreflight(e *Env, repo string) (app, key string) {
+func credentialPreflight(e *queue.Env, repo string) (app, key string) {
 	return appInstallationLine(e, repo), appKeyLine()
 }
 
@@ -674,8 +672,6 @@ func credentialPreflight(e *Env, repo string) (app, key string) {
 // land as action-required rows and setup exits 2 with the report, per
 // the #746 report contract.
 const (
-	wslOsreleasePath = "/proc/sys/kernel/osrelease"
-	wslVersionPath   = "/proc/version"
 	// systemdRuns reads this marker directory: it exists exactly while
 	// the distro's init is systemd — pid 1 on a systemd boot populates
 	// it during early boot and keeps it through runtime.
@@ -690,7 +686,7 @@ const (
 	clockTolerance = 2 * time.Minute
 	// #804: the keepalive Task Scheduler entry has a fixed name — the
 	// name is the whole verification surface (a read-only schtasks
-	// /query on it is the only thing setup can verify), so a hold
+	// /queue.Query on it is the only thing setup can verify), so a hold
 	// registered under any other name stays unverified forever.
 	wsl2KeepaliveTask    = "FactoryWSL2Keepalive"
 	wsl2KeepaliveTimeout = 5 * time.Second
@@ -704,9 +700,9 @@ const (
 // four consolidated rows (wsl2, paths, clock, keepalive); on any other
 // host ("", nil) — the caller's report and step list are left
 // untouched.
-func wsl2SetupPreflight(e *Env) (string, []setupStep) {
-	osrel, version := readWSL2Meta()
-	if !isWSL2Meta(osrel, version) {
+func wsl2SetupPreflight(e *queue.Env) (string, []setupStep) {
+	osrel, version := queue.ReadWSL2Meta()
+	if !queue.IsWSL2Meta(osrel, version) {
 		return "", nil
 	}
 	client := &http.Client{Timeout: clockCheckTimeout}
@@ -715,7 +711,7 @@ func wsl2SetupPreflight(e *Env) (string, []setupStep) {
 
 // wsl2KeepaliveProbe asks Windows, read-only through the drive mounts
 // and interop, whether the keepalive Task Scheduler entry already
-// exists: schtasks.exe /query on the fixed name is a lookup, never a
+// exists: schtasks.exe /queue.Query on the fixed name is a lookup, never a
 // create — #804 keeps Windows-side registration manual. The probe
 // maps to the row states: the entry present → verified; schtasks
 // running but holding no such name → missing (setup names the manual
@@ -736,7 +732,7 @@ func wsl2KeepaliveProbe() *bool {
 	// Output, not CombinedOutput: the classification reads stdout
 	// only; schtasks' own stderr rides the ExitError and never
 	// leaks into the report.
-	out, err := exec.CommandContext(ctx, tool, "/query", "/tn", wsl2KeepaliveTask).Output()
+	out, err := exec.CommandContext(ctx, tool, "/queue.Query", "/tn", wsl2KeepaliveTask).Output()
 	if err != nil {
 		var exitErr *exec.ExitError
 		if !errors.As(err, &exitErr) {
@@ -752,7 +748,7 @@ func wsl2KeepaliveProbe() *bool {
 }
 
 // wsl2FindWindowsTool locates a Windows host tool through the drive
-// mounts — System32 under /mnt/<drive>/Windows — so a query runs the
+// mounts — System32 under /mnt/<drive>/Windows — so a queue.Query runs the
 // host's own binary and nothing new ships inside the distro.
 // Best-effort: an unmounted, differently-arranged or case-shifted
 // host reads as absent, which leaves the keepalive row unverifiable
@@ -781,7 +777,7 @@ func wsl2KeepaliveSnippet(distro string) string {
 // host's identity files, the systemd marker, the live clock result,
 // the distro name and the keepalive probe are passed in, so a fixture
 // host needs no /proc, network or Windows root.
-func wsl2SetupPreflightFor(e *Env, osrel, version, distro string, systemd bool, skew *time.Duration, keepalive *bool) (string, []setupStep) {
+func wsl2SetupPreflightFor(e *queue.Env, osrel, version, distro string, systemd bool, skew *time.Duration, keepalive *bool) (string, []setupStep) {
 	var b strings.Builder
 	fmt.Fprintf(&b, "wsl2: WSL2 detected (osrelease %s)\n", osrel)
 	if systemd {
@@ -820,12 +816,12 @@ func wsl2SetupPreflightFor(e *Env, osrel, version, distro string, systemd bool, 
 	b.WriteString("keepalive: the WSL2 VM stops when the last Linux session closes (and when idle) — the drain timer dies with it\n")
 	switch {
 	case keepalive == nil:
-		b.WriteString("keepalive: schtasks.exe query unreachable through interop — cannot verify the Task Scheduler entry\n")
+		b.WriteString("keepalive: schtasks.exe queue.Query unreachable through interop — cannot verify the Task Scheduler entry\n")
 		b.WriteString("keepalive: hold the distro alive from Windows: a Task Scheduler entry that starts it at logon\n")
 	case *keepalive:
-		fmt.Fprintf(&b, "keepalive: Task Scheduler entry %q found via schtasks.exe query — verified\n", wsl2KeepaliveTask)
+		fmt.Fprintf(&b, "keepalive: Task Scheduler entry %q found via schtasks.exe queue.Query — verified\n", wsl2KeepaliveTask)
 	default:
-		b.WriteString("keepalive: schtasks.exe query found no Task Scheduler entry — missing\n")
+		b.WriteString("keepalive: schtasks.exe queue.Query found no Task Scheduler entry — missing\n")
 		b.WriteString("keepalive: hold the distro alive from Windows: a Task Scheduler entry that starts it at logon\n")
 	}
 	if keepalive == nil || !*keepalive {
@@ -900,7 +896,7 @@ func wsl2ReportSteps(report string) []setupStep {
 		}
 		if rest, ok := strings.CutPrefix(line, "keepalive: "); ok {
 			switch {
-			case strings.Contains(rest, "found via schtasks.exe query"):
+			case strings.Contains(rest, "found via schtasks.exe queue.Query"):
 				keepaliveOK = true
 			case strings.Contains(rest, "unreachable through interop"):
 				// unverifiable: the manual action stands
@@ -954,27 +950,6 @@ func wsl2ReportSteps(report string) []setupStep {
 	return steps
 }
 
-// readWSL2Meta reads the two /proc files a WSL kernel names itself in,
-// best-effort: unreadable or missing reads stay empty and leave the
-// not-WSL2 verdict to whatever metadata did land.
-func readWSL2Meta() (osrel, version string) {
-	if data, err := os.ReadFile(wslOsreleasePath); err == nil {
-		osrel = strings.TrimSpace(string(data))
-	}
-	if data, err := os.ReadFile(wslVersionPath); err == nil {
-		version = strings.TrimSpace(string(data))
-	}
-	return osrel, version
-}
-
-// isWSL2Meta reports whether kernel metadata names a WSL host — the
-// release strings carry "microsoft" or "WSL" on WSL1 and WSL2 alike,
-// case-insensitively, and neither marker occurs on a native kernel.
-func isWSL2Meta(meta ...string) bool {
-	low := strings.ToLower(strings.Join(meta, "\n"))
-	return strings.Contains(low, "microsoft") || strings.Contains(low, "wsl")
-}
-
 // systemdRunning reports whether the distro's init is systemd — the
 // /run/systemd/system marker directory exists exactly while systemd is
 // pid 1 and keeps the user manager the drainer's units run under.
@@ -988,7 +963,7 @@ func systemdRunning() bool {
 // checkout plus the state root, worktree dir and log dir. Empty values
 // are skipped and repeated anchors dedup — e.Root and the state
 // base often coincide.
-func wsl2PathFindings(e *Env) []string {
+func wsl2PathFindings(e *queue.Env) []string {
 	var found []string
 	seen := map[string]bool{}
 	for _, p := range []string{absRepoRoot(e), e.Root, e.WorktreeDir, e.LogDir} {
@@ -1059,7 +1034,7 @@ func skewFromDateHeader(header string, now time.Time) *time.Duration {
 // could-not-verify class, report-only per #746. The minted token is the
 // proof, not a result: it is dropped immediately — never logged,
 // printed, or stored.
-func appInstallationLine(e *Env, repo string) string {
+func appInstallationLine(e *queue.Env, repo string) string {
 	args := []string{"token", "--repo", repo}
 	// The ambient env never re-reads the conf the manual pass recorded:
 	// when GITHUB_APP_ID is unset (the e2e leg masks the prod pair)
@@ -1068,17 +1043,17 @@ func appInstallationLine(e *Env, repo string) string {
 	// matching the helper's own precedence, and no id -> no pin, so
 	// the unset-id die stays truthful ("no --app-id given").
 	if os.Getenv("GITHUB_APP_ID") == "" {
-		if id := appConfID(appConfPath()); id != "" {
+		if id := appConfID(queue.AppConfPath()); id != "" {
 			args = append(args, "--app-id", id)
 		}
 	}
-	_, err := e.appProbeMint(args...)
+	_, err := appProbeMint(e, args...)
 	if err != nil {
-		// withStderr appends the helper's die text (the classification
+		// queue.WithStderr appends the helper's die text (the classification
 		// keys on those messages — a bare "exit status 1" is useless);
 		// the built-in leg's error is already the flattened die text
 		// and passes through unchanged.
-		msg := strings.ReplaceAll(withStderr(err).Error(), "\n", " ")
+		msg := strings.ReplaceAll(queue.WithStderr(err).Error(), "\n", " ")
 		if reset, limited := appRateLimited(msg); limited {
 			return fmt.Sprintf("app: %s is rate limited (installation quota exhausted) — %s", repo, appRateLimitAction(reset))
 		}
@@ -1126,13 +1101,13 @@ func appRateLimitAction(reset string) string {
 }
 
 // appInstallURL names the App's installation page from the configured
-// bot login (QUEUE_BOT_USER, defaultBotUser): stripping the bot
+// bot login (QUEUE_BOT_USER, queue.DefaultBotUser): stripping the bot
 // suffix gives the app slug, so the URL follows from configuration —
 // never a guessed address.
-func appInstallURL(e *Env) string {
+func appInstallURL(e *queue.Env) string {
 	slug := strings.TrimSuffix(e.BotUser, "[bot]")
 	if slug == "" {
-		slug = strings.TrimSuffix(defaultBotUser, "[bot]")
+		slug = strings.TrimSuffix(queue.DefaultBotUser, "[bot]")
 	}
 	return "https://github.com/apps/" + slug + "/installations/new"
 }
@@ -1165,14 +1140,14 @@ func appKeyPath() string {
 	if _, err := os.Stat("/run/openhands-github-app.pem"); err == nil {
 		return "/run/openhands-github-app.pem"
 	}
-	return filepath.Join(Home(), ".config", "openhands", "github-app.pem")
+	return filepath.Join(queue.Home(), ".config", "openhands", "github-app.pem")
 }
 
 // missingQueueLabels lists the repo's labels once and returns the
 // queue labels absent from it — the discovery half of the label step,
 // shared by the creating pass and the read-only --check (#746).
-func missingQueueLabels(e *Env, repo string) ([]string, error) {
-	listed, err := GhApp(e, "label", "list", "--repo", repo, "--json", "name", "--limit", "1000")
+func missingQueueLabels(e *queue.Env, repo string) ([]string, error) {
+	listed, err := queue.GhApp(e, "label", "list", "--repo", repo, "--json", "name", "--limit", "1000")
 	if err != nil {
 		return nil, fmt.Errorf("gh label list failed for %s — %w", repo, err)
 	}
@@ -1198,7 +1173,7 @@ func missingQueueLabels(e *Env, repo string) ([]string, error) {
 // createMissingLabels creates the queue labels missing from the repo,
 // mirroring .github/labels.yml — or, with check (#746), reports which
 // ones a full pass would create without creating anything.
-func createMissingLabels(e *Env, repo string, check bool) (string, error) {
+func createMissingLabels(e *queue.Env, repo string, check bool) (string, error) {
 	missing, err := missingQueueLabels(e, repo)
 	if err != nil {
 		// A mint the helper refuses (#881) is already the preflight's
@@ -1206,7 +1181,7 @@ func createMissingLabels(e *Env, repo string, check bool) (string, error) {
 		// could-not-verify row and let the pass finish — #742's
 		// report-only precedent, which never aborts on an unverifiable
 		// answer. gh-level list failures stay fatal.
-		var mint *ghMintError
+		var mint *queue.GhMintError
 		if errors.As(err, &mint) {
 			return fmt.Sprintf("labels: could not verify — %v", err), nil
 		}
@@ -1228,7 +1203,7 @@ func createMissingLabels(e *Env, repo string, check bool) (string, error) {
 		if !missingSet[label.name] {
 			continue
 		}
-		if _, err := ghAppCombined(e, "label", "create", label.name, "--repo", repo,
+		if _, err := queue.GhAppCombined(e, "label", "create", label.name, "--repo", repo,
 			"--color", label.color, "--description", label.description); err != nil {
 			return "", fmt.Errorf("gh label create %s failed — %v", label.name, err)
 		}
@@ -1319,7 +1294,7 @@ func seedAgentTaskTemplate(root string, check bool) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(path, agentTaskTemplate, 0o644); err != nil {
+	if err := os.WriteFile(path, queue.AgentTaskTemplate, 0o644); err != nil {
 		return "", err
 	}
 	return "template: created .github/ISSUE_TEMPLATE/agent-task.md", nil

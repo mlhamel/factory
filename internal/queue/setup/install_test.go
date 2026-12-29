@@ -1,8 +1,9 @@
-package queue
+package setup
 
 import (
 	"bytes"
 	"fmt"
+	"github.com/mlhamel/factory/internal/queue"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -41,11 +42,11 @@ func stubSandboxRunsc(t *testing.T, bin string) {
 	t.Setenv("STUB_SANDBOX_INFO", infoWithRunsc)
 }
 
-func systemdUnitEnv(t *testing.T, root, tokenPath string) (*Env, string, string) {
+func systemdUnitEnv(t *testing.T, root, tokenPath string) (*queue.Env, string, string) {
 	t.Helper()
 	units := filepath.Join(t.TempDir(), "units")
 	logs := filepath.Join(t.TempDir(), "logs")
-	e := &Env{Repo: "mlhamel/factory", RepoDir: root, UnitDir: units, LogDir: logs, TokenBin: tokenPath}
+	e := &queue.Env{Repo: "mlhamel/factory", RepoDir: root, UnitDir: units, LogDir: logs, TokenBin: tokenPath}
 	return e, units, logs
 }
 
@@ -53,7 +54,7 @@ func goldenUnit(t *testing.T, root, stateRoot, name string, interval int) []byte
 	t.Helper()
 	escaped := strings.ReplaceAll(root, "&", `\&`)
 	escapedState := strings.ReplaceAll(stateRoot, "&", `\&`)
-	self, err := selfBinary()
+	self, err := queue.SelfBinary()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +73,7 @@ func goldenUnit(t *testing.T, root, stateRoot, name string, interval int) []byte
 
 func TestInstallPrereqsDie(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
-	_, _, err := Install(&Env{})
+	_, _, err := Install(&queue.Env{})
 	if err == nil {
 		t.Fatal("want die, got nil")
 	}
@@ -85,7 +86,7 @@ func TestInstallMissingSystemctl(t *testing.T) {
 	bin := stubPath(t)
 	stubGh(t, bin)
 	tokenPath := stubToken(t, bin)
-	_, _, err := Install(&Env{Repo: "mlhamel/factory", RepoDir: t.TempDir(), TokenBin: tokenPath})
+	_, _, err := Install(&queue.Env{Repo: "mlhamel/factory", RepoDir: t.TempDir(), TokenBin: tokenPath})
 	if err == nil {
 		t.Fatal("want die, got nil")
 	}
@@ -100,7 +101,7 @@ func TestInstallRepoUndetermined(t *testing.T) {
 	stubGh(t, bin)
 	tokenPath := stubToken(t, bin)
 	stubSystemctl(t, bin)
-	_, _, err := Install(&Env{RepoDir: t.TempDir(), TokenBin: tokenPath})
+	_, _, err := Install(&queue.Env{RepoDir: t.TempDir(), TokenBin: tokenPath})
 	if err == nil {
 		t.Fatal("want die, got nil")
 	}
@@ -137,7 +138,7 @@ func TestInstallRendersUnitsGoldenVsSed(t *testing.T) {
 			"queue: watch it: journalctl --user -u '%s' -f\n"+
 			"queue: run one pass now: factory run\n"+
 			"queue: weekly rollup: %s appends the spend report to %s\n",
-		e.RepoDir, e.Slug, passUnitPrefix(e.Slug)+"*.service", instanceRollupTimerName(e), filepath.Join(e.Root, "rollup.log"))
+		e.RepoDir, e.Slug, queue.PassUnitPrefix(e.Slug)+"*.service", instanceRollupTimerName(e), filepath.Join(e.Root, "rollup.log"))
 	if out != want {
 		t.Fatalf("output:\nwant: %q\ngot:  %q", want, out)
 	}
@@ -149,22 +150,22 @@ func TestInstallRendersUnitsGoldenVsSed(t *testing.T) {
 		t.Fatalf("systemctl calls:\nwant: %q\ngot:  %q", installWantLog, string(logData))
 	}
 	for _, unit := range []struct{ installed, template string }{
-		{instanceServiceName(e), serviceTemplateName},
-		{instanceTimerName(e), timerTemplateName},
-		{instanceRollupServiceName(e), rollupServiceTempl},
-		{instanceRollupTimerName(e), rollupTimerTempl},
-		{instanceRespondServiceName(e), respondServiceTempl},
+		{queue.InstanceServiceName(e), queue.ServiceTemplateName},
+		{queue.InstanceTimerName(e), queue.TimerTemplateName},
+		{queue.InstanceRollupServiceName(e), queue.RollupServiceTempl},
+		{instanceRollupTimerName(e), queue.RollupTimerTempl},
+		{queue.InstanceRespondServiceName(e), queue.RespondServiceTempl},
 	} {
 		rendered, err := os.ReadFile(filepath.Join(units, unit.installed))
 		if err != nil {
 			t.Fatal(err)
 		}
-		golden := goldenUnit(t, root, e.Root, unit.template, e.timerIntervalMinutes())
+		golden := goldenUnit(t, root, e.Root, unit.template, e.TimerIntervalMinutes())
 		if !bytes.Equal(rendered, golden) {
 			t.Fatalf("rendered %s differs from sed golden:\nsed: %q\ngo:  %q", unit.installed, golden, rendered)
 		}
 	}
-	dispatcher, err := os.ReadFile(filepath.Join(units, instanceServiceName(e)))
+	dispatcher, err := os.ReadFile(filepath.Join(units, queue.InstanceServiceName(e)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +198,7 @@ func TestInstallRerendersStaleRespondUnitAndAligns(t *testing.T) {
 	if err := os.MkdirAll(units, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(units, instanceRespondServiceName(e)), []byte(stale), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(units, queue.InstanceRespondServiceName(e)), []byte(stale), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -208,7 +209,7 @@ func TestInstallRerendersStaleRespondUnitAndAligns(t *testing.T) {
 	if hint != "" {
 		t.Fatalf("hint: want empty, got %q", hint)
 	}
-	align := "queue respond: aligning " + instanceRespondServiceName(e) +
+	align := "queue respond: aligning " + queue.InstanceRespondServiceName(e) +
 		" — the queue is idle, restarting the service on the new binary (issue #511)\n"
 	want := fmt.Sprintf(
 		"queue: installed — the timer dispatches a pass every 1 minute, each pass its own systemd-run unit\n"+
@@ -216,7 +217,7 @@ func TestInstallRerendersStaleRespondUnitAndAligns(t *testing.T) {
 			"queue: watch it: journalctl --user -u '%s' -f\n"+
 			"queue: run one pass now: factory run\n"+
 			"queue: weekly rollup: %s appends the spend report to %s\n",
-		e.RepoDir, e.Slug, passUnitPrefix(e.Slug)+"*.service", instanceRollupTimerName(e), filepath.Join(e.Root, "rollup.log")) + align
+		e.RepoDir, e.Slug, queue.PassUnitPrefix(e.Slug)+"*.service", instanceRollupTimerName(e), filepath.Join(e.Root, "rollup.log")) + align
 	if out != want {
 		t.Fatalf("output:\nwant: %q\ngot:  %q", want, out)
 	}
@@ -224,15 +225,15 @@ func TestInstallRerendersStaleRespondUnitAndAligns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantLog := installWantLog + "--user restart " + instanceRespondServiceName(e) + "\n"
+	wantLog := installWantLog + "--user restart " + queue.InstanceRespondServiceName(e) + "\n"
 	if string(logData) != wantLog {
 		t.Fatalf("systemctl calls:\nwant: %q\ngot:  %q", wantLog, string(logData))
 	}
-	rendered, err := os.ReadFile(filepath.Join(units, instanceRespondServiceName(e)))
+	rendered, err := os.ReadFile(filepath.Join(units, queue.InstanceRespondServiceName(e)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	golden := goldenUnit(t, root, e.Root, respondServiceTempl, e.timerIntervalMinutes())
+	golden := goldenUnit(t, root, e.Root, queue.RespondServiceTempl, e.TimerIntervalMinutes())
 	if !bytes.Equal(rendered, golden) {
 		t.Fatalf("re-rendered respond unit differs from the sed golden:\nsed: %q\ngo: %q", golden, rendered)
 	}
@@ -256,7 +257,7 @@ func TestInstallRerendersStaleRespondUnitWithoutRestart(t *testing.T) {
 	if err := os.MkdirAll(units, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(units, instanceRespondServiceName(e)), []byte(stale), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(units, queue.InstanceRespondServiceName(e)), []byte(stale), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -277,11 +278,11 @@ func TestInstallRerendersStaleRespondUnitWithoutRestart(t *testing.T) {
 	if string(logData) != installWantLog {
 		t.Fatalf("systemctl calls:\nwant: %q\ngot:  %q", installWantLog, string(logData))
 	}
-	rendered, err := os.ReadFile(filepath.Join(units, instanceRespondServiceName(e)))
+	rendered, err := os.ReadFile(filepath.Join(units, queue.InstanceRespondServiceName(e)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	golden := goldenUnit(t, root, e.Root, respondServiceTempl, e.timerIntervalMinutes())
+	golden := goldenUnit(t, root, e.Root, queue.RespondServiceTempl, e.TimerIntervalMinutes())
 	if !bytes.Equal(rendered, golden) {
 		t.Fatalf("re-rendered respond unit differs from the sed golden:\nsed: %q\ngo: %q", golden, rendered)
 	}
@@ -304,7 +305,7 @@ func TestInstallRespondSkipsRestartWhileSessionInFlight(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	// Take the drain lock the guard claims first — the shape a
 	// response session leaves behind.
-	held, err := acquireDrainLock(&Env{LockFile: filepath.Join(stateQueueBase(), "mlhamel--factory", "queue.lock")})
+	held, err := queue.AcquireDrainLock(&queue.Env{LockFile: filepath.Join(queue.StateQueueBase(), "mlhamel--factory", "queue.lock")})
 	if err != nil || held == nil {
 		t.Fatalf("could not take the drain lock for the fixture: %v %v", err, held)
 	}
@@ -352,7 +353,7 @@ func TestInstallRendersConfiguredInterval(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "factory.toml"), []byte("timer_interval = 15\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	e.loadRepoConfig()
+	e.LoadRepoConfig()
 	if e.TimerInterval != "15" {
 		t.Fatalf("the file value must fold into the env, got %q", e.TimerInterval)
 	}
@@ -363,11 +364,11 @@ func TestInstallRendersConfiguredInterval(t *testing.T) {
 	if want := "the timer dispatches a pass every 15 minutes"; !strings.Contains(out, want) {
 		t.Fatalf("install phrase must contain %q, got:\n%s", want, out)
 	}
-	rendered, err := os.ReadFile(filepath.Join(units, instanceTimerName(e)))
+	rendered, err := os.ReadFile(filepath.Join(units, queue.InstanceTimerName(e)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	golden := goldenUnit(t, root, e.Root, timerTemplateName, e.timerIntervalMinutes())
+	golden := goldenUnit(t, root, e.Root, queue.TimerTemplateName, e.TimerIntervalMinutes())
 	if !bytes.Equal(rendered, golden) {
 		t.Fatalf("rendered timer differs from the 15-minute sed golden:\nsed: %q\ngo: %q", golden, rendered)
 	}
@@ -392,17 +393,17 @@ func TestInstallRendersUnitsAmpersandRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, unit := range []struct{ installed, template string }{
-		{instanceServiceName(e), serviceTemplateName},
-		{instanceTimerName(e), timerTemplateName},
-		{instanceRollupServiceName(e), rollupServiceTempl},
-		{instanceRollupTimerName(e), rollupTimerTempl},
-		{instanceRespondServiceName(e), respondServiceTempl},
+		{queue.InstanceServiceName(e), queue.ServiceTemplateName},
+		{queue.InstanceTimerName(e), queue.TimerTemplateName},
+		{queue.InstanceRollupServiceName(e), queue.RollupServiceTempl},
+		{instanceRollupTimerName(e), queue.RollupTimerTempl},
+		{queue.InstanceRespondServiceName(e), queue.RespondServiceTempl},
 	} {
 		rendered, err := os.ReadFile(filepath.Join(units, unit.installed))
 		if err != nil {
 			t.Fatal(err)
 		}
-		golden := goldenUnit(t, root, e.Root, unit.template, e.timerIntervalMinutes())
+		golden := goldenUnit(t, root, e.Root, unit.template, e.TimerIntervalMinutes())
 		if !bytes.Equal(rendered, golden) {
 			t.Fatalf("rendered %s differs from sed golden:\nsed: %q\ngo:  %q", unit.installed, golden, rendered)
 		}
@@ -422,7 +423,7 @@ func TestInstallRendersServiceWorkingDirectory(t *testing.T) {
 	if _, _, err := Install(e); err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(filepath.Join(units, instanceServiceName(e)))
+	data, err := os.ReadFile(filepath.Join(units, queue.InstanceServiceName(e)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -451,17 +452,17 @@ func TestInstallWritesEnvFile(t *testing.T) {
 	if _, _, err := Install(e); err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(filepath.Join(units, instanceEnvName(e)))
+	data, err := os.ReadFile(filepath.Join(units, queue.InstanceEnvName(e)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	// #726: the env file carries the stamp of the binary that rendered
 	// it — here the test binary, resolved the same way the install did.
-	self, err := selfBinary()
+	self, err := queue.SelfBinary()
 	if err != nil {
 		t.Fatal(err)
 	}
-	stamp, err := stampFile(self)
+	stamp, err := queue.StampFile(self)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -474,7 +475,7 @@ func TestInstallWritesEnvFile(t *testing.T) {
 		// #699: an unset QUEUE_SANDBOX adopts the gvisor install default.
 		"QUEUE_SANDBOX=gvisor\n" +
 		"QUEUE_TIMER_INTERVAL=15\n" +
-		envBinStampKey + "=" + formatBinaryStamp(stamp) + "\n"
+		queue.EnvBinStampKey + "=" + queue.FormatBinaryStamp(stamp) + "\n"
 	if string(data) != want {
 		t.Fatalf("env file:\nwant: %q\ngot:  %q", want, string(data))
 	}
@@ -492,7 +493,7 @@ func TestInstallSeedsSandboxKnobs(t *testing.T) {
 	readEnv := func() string {
 		t.Helper()
 		// Install fills e.Slug, so resolve the name at read time.
-		data, err := os.ReadFile(filepath.Join(units, instanceEnvName(e)))
+		data, err := os.ReadFile(filepath.Join(units, queue.InstanceEnvName(e)))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -580,7 +581,7 @@ func TestInstallKeepsHandPatchedKnobs(t *testing.T) {
 	if _, _, err := Install(e); err != nil {
 		t.Fatal(err)
 	}
-	envPath := filepath.Join(units, instanceEnvName(e))
+	envPath := filepath.Join(units, queue.InstanceEnvName(e))
 	data, err := os.ReadFile(envPath)
 	if err != nil {
 		t.Fatal(err)
@@ -607,7 +608,7 @@ func TestInstallKeepsHandPatchedKnobs(t *testing.T) {
 		"QUEUE_DOCKER_MEMORY=4g\n",
 		"QUEUE_LABEL_TRIAGE=agent-ready\n",
 		"QUEUE_SANDBOX=gvisor\n",
-		envBinStampKey + "=",
+		queue.EnvBinStampKey + "=",
 	} {
 		if !strings.Contains(string(data), want) {
 			t.Fatalf("the hand patch did not survive the reinstall, missing %q:\n%s", want, data)
@@ -658,7 +659,7 @@ func TestInstallGvisorDefaultDiesWithoutRunsc(t *testing.T) {
 			t.Errorf("the runsc fix is missing %q:\n%s", want, err.Error())
 		}
 	}
-	if _, err := os.Stat(filepath.Join(units, instanceEnvName(e))); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(units, queue.InstanceEnvName(e))); !os.IsNotExist(err) {
 		t.Fatalf("the failed install must not write the env file: %v", err)
 	}
 }
@@ -687,7 +688,7 @@ func TestInstallGvisorPreflightDiesWhenDaemonUnreachable(t *testing.T) {
 			t.Errorf("the daemon-down fix is missing %q:\n%s", want, err.Error())
 		}
 	}
-	if _, err := os.Stat(filepath.Join(units, instanceEnvName(e))); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(units, queue.InstanceEnvName(e))); !os.IsNotExist(err) {
 		t.Fatalf("the failed install must not write the env file: %v", err)
 	}
 }
@@ -716,7 +717,7 @@ func TestInstallPreflightDiesWithoutDockerCLI(t *testing.T) {
 			t.Errorf("the no-docker fix is missing %q:\n%s", want, err.Error())
 		}
 	}
-	if _, err := os.Stat(filepath.Join(units, instanceEnvName(e))); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(units, queue.InstanceEnvName(e))); !os.IsNotExist(err) {
 		t.Fatalf("the failed install must not write the env file: %v", err)
 	}
 }
@@ -737,7 +738,7 @@ func TestInstallDockerModeInstallsWithoutDockerAvailable(t *testing.T) {
 	if _, _, err := Install(e); err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(filepath.Join(units, instanceEnvName(e)))
+	data, err := os.ReadFile(filepath.Join(units, queue.InstanceEnvName(e)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -767,7 +768,7 @@ func TestInstallGvisorPreflightHonorsQueueDockerRuntime(t *testing.T) {
 	if !strings.Contains(err.Error(), "QUEUE_SANDBOX=gvisor with QUEUE_DOCKER_RUNTIME=kata needs that runtime registered") {
 		t.Fatalf("the custom-runtime miss must say so:\n%s", err.Error())
 	}
-	if _, err := os.Stat(filepath.Join(units, instanceEnvName(e))); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(units, queue.InstanceEnvName(e))); !os.IsNotExist(err) {
 		t.Fatalf("the failed install must not write the env file: %v", err)
 	}
 
@@ -775,7 +776,7 @@ func TestInstallGvisorPreflightHonorsQueueDockerRuntime(t *testing.T) {
 	if _, _, err := Install(e); err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(filepath.Join(units, instanceEnvName(e)))
+	data, err := os.ReadFile(filepath.Join(units, queue.InstanceEnvName(e)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -842,8 +843,8 @@ func TestInstallSecondRepoKeepsFirst(t *testing.T) {
 	stubBin(t, bin, "loginctl", "echo Linger=yes")
 	stubSandboxRunsc(t, bin)
 	units := filepath.Join(t.TempDir(), "units")
-	first := &Env{Repo: "mlhamel/one", RepoDir: t.TempDir(), UnitDir: units, LogDir: t.TempDir(), TokenBin: tokenPath}
-	second := &Env{Repo: "mlhamel/two", RepoDir: t.TempDir(), UnitDir: units, LogDir: t.TempDir(), TokenBin: tokenPath}
+	first := &queue.Env{Repo: "mlhamel/one", RepoDir: t.TempDir(), UnitDir: units, LogDir: t.TempDir(), TokenBin: tokenPath}
+	second := &queue.Env{Repo: "mlhamel/two", RepoDir: t.TempDir(), UnitDir: units, LogDir: t.TempDir(), TokenBin: tokenPath}
 
 	if _, _, err := Install(first); err != nil {
 		t.Fatal(err)
@@ -851,14 +852,14 @@ func TestInstallSecondRepoKeepsFirst(t *testing.T) {
 	if _, _, err := Install(second); err != nil {
 		t.Fatal(err)
 	}
-	for _, e := range []*Env{first, second} {
-		for _, name := range []string{instanceServiceName(e), instanceTimerName(e), instanceEnvName(e)} {
+	for _, e := range []*queue.Env{first, second} {
+		for _, name := range []string{queue.InstanceServiceName(e), queue.InstanceTimerName(e), queue.InstanceEnvName(e)} {
 			if _, err := os.Stat(filepath.Join(units, name)); err != nil {
 				t.Fatalf("%s: want present after both installs: %v", name, err)
 			}
 		}
 	}
-	for _, name := range []string{legacyServiceName, legacyTimerName} {
+	for _, name := range []string{queue.LegacyServiceName, queue.LegacyTimerName} {
 		if _, err := os.Stat(filepath.Join(units, name)); !os.IsNotExist(err) {
 			t.Fatalf("%s: want absent (legacy units removed): %v", name, err)
 		}
@@ -870,14 +871,14 @@ func TestUninstallRemovesUnits(t *testing.T) {
 	sysctlLog := stubSystemctl(t, bin)
 	units := t.TempDir()
 	logs := t.TempDir()
-	e := &Env{UnitDir: units, LogDir: logs, Slug: "mlhamel--factory"}
+	e := &queue.Env{UnitDir: units, LogDir: logs, Slug: "mlhamel--factory"}
 	created := []string{
-		filepath.Join(units, legacyServiceName),
-		filepath.Join(units, legacyTimerName),
-		filepath.Join(units, instanceServiceName(e)),
-		filepath.Join(units, instanceTimerName(e)),
-		filepath.Join(units, instanceEnvName(e)),
-		filepath.Join(units, instanceRollupServiceName(e)),
+		filepath.Join(units, queue.LegacyServiceName),
+		filepath.Join(units, queue.LegacyTimerName),
+		filepath.Join(units, queue.InstanceServiceName(e)),
+		filepath.Join(units, queue.InstanceTimerName(e)),
+		filepath.Join(units, queue.InstanceEnvName(e)),
+		filepath.Join(units, queue.InstanceRollupServiceName(e)),
 		filepath.Join(units, instanceRollupTimerName(e)),
 	}
 	for _, path := range created {
@@ -912,14 +913,14 @@ func TestUninstallWithoutSystemctl(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	units := t.TempDir()
 	logs := t.TempDir()
-	e := &Env{UnitDir: units, LogDir: logs, Slug: "mlhamel--factory"}
+	e := &queue.Env{UnitDir: units, LogDir: logs, Slug: "mlhamel--factory"}
 	created := []string{
-		filepath.Join(units, legacyServiceName),
-		filepath.Join(units, legacyTimerName),
-		filepath.Join(units, instanceServiceName(e)),
-		filepath.Join(units, instanceTimerName(e)),
-		filepath.Join(units, instanceEnvName(e)),
-		filepath.Join(units, instanceRollupServiceName(e)),
+		filepath.Join(units, queue.LegacyServiceName),
+		filepath.Join(units, queue.LegacyTimerName),
+		filepath.Join(units, queue.InstanceServiceName(e)),
+		filepath.Join(units, queue.InstanceTimerName(e)),
+		filepath.Join(units, queue.InstanceEnvName(e)),
+		filepath.Join(units, queue.InstanceRollupServiceName(e)),
 		filepath.Join(units, instanceRollupTimerName(e)),
 	}
 	for _, path := range created {
@@ -953,7 +954,7 @@ func TestInstallRemovesLegacyUnitsAndMigratesState(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	// Old state base (issue #135) is only named here to stage the
-	// pre-rename fixture — MigrateLegacy derives it from HOME too.
+	// pre-rename fixture — queue.MigrateLegacy derives it from HOME too.
 	legacy := filepath.Join(home, ".local", "share", "factory", "queue-drain")
 	oldState := filepath.Join(legacy, "mlhamel--factory")
 	logDir := filepath.Join(t.TempDir(), "logs")
@@ -982,9 +983,9 @@ func TestInstallRemovesLegacyUnitsAndMigratesState(t *testing.T) {
 		t.Fatal(err)
 	}
 	created := []string{
-		filepath.Join(units, legacyServiceName+".d", "override.conf"),
-		filepath.Join(units, legacyServiceName),
-		filepath.Join(units, legacyTimerName),
+		filepath.Join(units, queue.LegacyServiceName+".d", "override.conf"),
+		filepath.Join(units, queue.LegacyServiceName),
+		filepath.Join(units, queue.LegacyTimerName),
 		filepath.Join(units, "opencode-queue-drain@mlhamel--factory.service"),
 		filepath.Join(units, "opencode-queue-drain@mlhamel--factory.timer"),
 		filepath.Join(units, "opencode-queue-drain@mlhamel--factory.env"),
@@ -1029,7 +1030,7 @@ func TestInstallRemovesLegacyUnitsAndMigratesState(t *testing.T) {
 			t.Fatalf("%s: want moved away", src)
 		}
 	}
-	for _, name := range []string{instanceServiceName(e), instanceTimerName(e), instanceEnvName(e)} {
+	for _, name := range []string{queue.InstanceServiceName(e), queue.InstanceTimerName(e), queue.InstanceEnvName(e)} {
 		if _, err := os.Stat(filepath.Join(units, name)); err != nil {
 			t.Fatalf("%s: want installed: %v", name, err)
 		}
@@ -1053,7 +1054,7 @@ func TestInstallRemovesLegacyUnitsAndMigratesState(t *testing.T) {
 			t.Fatalf("systemctl log misses the disable of %s:\n%s", name, logs)
 		}
 	}
-	if !strings.Contains(logs, "--user disable --now "+legacyTimerName+" "+legacyServiceName+"\n") {
+	if !strings.Contains(logs, "--user disable --now "+queue.LegacyTimerName+" "+queue.LegacyServiceName+"\n") {
 		t.Fatalf("systemctl log misses the disable of the pre-rename pair:\n%s", logs)
 	}
 	if strings.Contains(logs, "--user enable --now opencode-queue-drain") {
@@ -1066,19 +1067,19 @@ func TestUninstallRemovesLegacyInstanceFiles(t *testing.T) {
 	sysctlLog := stubSystemctl(t, bin)
 	units := t.TempDir()
 	logs := t.TempDir()
-	e := &Env{UnitDir: units, LogDir: logs, Slug: "mlhamel--factory"}
+	e := &queue.Env{UnitDir: units, LogDir: logs, Slug: "mlhamel--factory"}
 	created := []string{
-		filepath.Join(units, legacyServiceName+".d", "override.conf"),
-		filepath.Join(units, legacyServiceName),
-		filepath.Join(units, legacyTimerName),
+		filepath.Join(units, queue.LegacyServiceName+".d", "override.conf"),
+		filepath.Join(units, queue.LegacyServiceName),
+		filepath.Join(units, queue.LegacyTimerName),
 		filepath.Join(units, "opencode-queue-drain@mlhamel--factory.service"),
 		filepath.Join(units, "opencode-queue-drain@mlhamel--factory.timer"),
 		filepath.Join(units, "opencode-queue-drain@mlhamel--factory.env"),
 		filepath.Join(units, "opencode-queue-drain-respond@mlhamel--factory.service"),
-		filepath.Join(units, instanceServiceName(e)),
-		filepath.Join(units, instanceTimerName(e)),
-		filepath.Join(units, instanceEnvName(e)),
-		filepath.Join(units, instanceRollupServiceName(e)),
+		filepath.Join(units, queue.InstanceServiceName(e)),
+		filepath.Join(units, queue.InstanceTimerName(e)),
+		filepath.Join(units, queue.InstanceEnvName(e)),
+		filepath.Join(units, queue.InstanceRollupServiceName(e)),
 		filepath.Join(units, instanceRollupTimerName(e)),
 	}
 	for _, path := range created {
@@ -1108,7 +1109,7 @@ func TestUninstallRemovesLegacyInstanceFiles(t *testing.T) {
 			t.Fatalf("systemctl log misses the disable of %s:\n%s", name, logsLog)
 		}
 	}
-	if !strings.Contains(logsLog, "--user disable --now "+legacyTimerName+" "+legacyServiceName+"\n") {
+	if !strings.Contains(logsLog, "--user disable --now "+queue.LegacyTimerName+" "+queue.LegacyServiceName+"\n") {
 		t.Fatalf("systemctl log misses the disable of the pre-rename pair:\n%s", logsLog)
 	}
 }

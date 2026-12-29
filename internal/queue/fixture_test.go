@@ -1,9 +1,17 @@
 package queue
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -400,3 +408,71 @@ func wipSnapshots(t *testing.T, logDir, prefix string) []string {
 	}
 	return found
 }
+
+// equalLines is a staying-package copy of the setup-package helper
+// (gh_token_test uses it; the helper moved with issue #1184).
+func equalLines(got, want []string) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for i := range got {
+		if got[i] != want[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// appMintStub and appTestPEM are staying-package copies of the setup-package
+// helpers (gh_token_test uses them; the helpers moved with issue #1184).
+
+func appMintStub(t *testing.T, insts string) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/app/installations":
+			fmt.Fprint(w, insts)
+		case r.Method == "POST" && strings.HasPrefix(r.URL.Path, "/app/installations/") &&
+			strings.HasSuffix(r.URL.Path, "/access_tokens"):
+			fmt.Fprintf(w, `{"token":"tok-%s"}`,
+				strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/app/installations/"), "/access_tokens"))
+		default:
+			fmt.Fprint(w, `{"name":"stub"}`)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("GITHUB_API", srv.URL)
+}
+
+func appTestPEM(t *testing.T) []byte {
+	t.Helper()
+	appPEMOnce.Do(func() {
+		key, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			appPEMError = err
+			return
+		}
+		appPEMBytes = pem.EncodeToMemory(&pem.Block{
+			Type:  "RSA PRIVATE KEY",
+			Bytes: x509.MarshalPKCS1PrivateKey(key),
+		})
+	})
+	if appPEMError != nil {
+		t.Fatalf("generating the test key failed: %v", appPEMError)
+	}
+	return appPEMBytes
+}
+
+// Shared RSA test key state for appTestPEM: generating 2048 bits is the
+// slow step, so the key is minted once for the whole test binary (staying
+// copies of the setup-package vars, moved with issue #1184).
+var (
+	appPEMOnce  sync.Once
+	appPEMBytes []byte
+	appPEMError error
+)
+
+// wsl2Osrelease is a staying-package copy of the setup-package const
+// (sandbox_test's WSL2 case uses it; the const moved with issue #1184).
+const wsl2Osrelease = "5.15.167.4-microsoft-standard-WSL2"

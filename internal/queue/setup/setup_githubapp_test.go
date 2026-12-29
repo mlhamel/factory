@@ -7,7 +7,7 @@
 // stage's tests use, the conversions API root on setupAPIBase, the
 // browser on setupOpenBrowser and the token helper on a stub binary
 // whose behavior keys off the App id the stage passes it.
-package queue
+package setup
 
 import (
 	"bytes"
@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"github.com/mlhamel/factory/internal/queue"
 	"html"
 	"net/http"
 	"net/http/httptest"
@@ -39,7 +40,7 @@ import (
 // mints unless the id is one of the failure ids, `jwt` signs unless the
 // id is the wrong-pair id — keying behavior off the id the probe
 // supplies, either the --app-id argv (the setup pin) or, absent that,
-// the ambient GITHUB_APP_ID (runOut and runOutEnv both hand the child
+// the ambient GITHUB_APP_ID (queue.RunOut and queue.RunOutEnv both hand the child
 // an id to read). No secret is minted or signed for real.
 const appTokenStubScript = `#!/bin/sh
 case "$1" in
@@ -92,7 +93,7 @@ var (
 )
 
 // appStubBin writes the token-helper stub once per test binary and
-// returns its path (0700, executable as the helper would be).
+// returns its path (0700, queue.Executable as the helper would be).
 func appStubBin(t *testing.T) string {
 	t.Helper()
 	appStubOnce.Do(func() {
@@ -138,9 +139,9 @@ func appTestPEM(t *testing.T) []byte {
 }
 
 // appStageSetup pins the credential paths (conf, key) into a temp dir,
-// clears the ambient pair and returns an Env whose token helper is the
+// clears the ambient pair and returns an queue.Env whose token helper is the
 // stub. Each call mints its own paths, so tests never share files.
-func appStageSetup(t *testing.T) (e *Env, conf, key string) {
+func appStageSetup(t *testing.T) (e *queue.Env, conf, key string) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("GITHUB_APP_ID", "")
@@ -150,7 +151,7 @@ func appStageSetup(t *testing.T) (e *Env, conf, key string) {
 	key = filepath.Join(dir, "keys", "github-app.pem")
 	t.Setenv("GITHUB_APP_CONF", conf)
 	t.Setenv("GITHUB_APP_KEY_FILE", key)
-	return &Env{TokenBin: appStubBin(t)}, conf, key
+	return &queue.Env{TokenBin: appStubBin(t)}, conf, key
 }
 
 // pinAppAPI swaps the conversions API root for the duration of the
@@ -190,7 +191,7 @@ func appWriteFile(t *testing.T, path string, body []byte, mode os.FileMode) {
 
 // appStageRun drives the stage the way Setup does, with a spinner that
 // prints nothing under go test's non-terminal stderr.
-func appStageRun(e *Env, repo string, opts SetupOptions) (string, setupStep, bool, error) {
+func appStageRun(e *queue.Env, repo string, opts SetupOptions) (string, setupStep, bool, error) {
 	sp := spinner.Start("setting up the queue")
 	defer sp.Stop()
 	return githubAppSetupStage(e, repo, opts, sp)
@@ -841,7 +842,7 @@ func TestGitHubAppManifestFlowListenerCallback(t *testing.T) {
 
 // TestGitHubAppManifestFlowListenerSlugCarried pins the slug shape: a
 // 201 conversion response that carries the App's slug writes the
-// two-line conf (id + QUEUE_BOT_USER) and re-addresses the run's Env
+// two-line conf (id + QUEUE_BOT_USER) and re-addresses the run's queue.Env
 // in-run — the recorded bot user is the one the rest of the pass uses
 // before any restart.
 func TestGitHubAppManifestFlowListenerSlugCarried(t *testing.T) {
@@ -962,7 +963,7 @@ func appRecoveryAPI(t *testing.T, slug string) {
 // TestGitHubAppVerifyBackfillsBotUser pins the verify-stage backfill:
 // a pair recorded by hand (the conf names no bot user) gains the
 // QUEUE_BOT_USER line from the App's real slug before the mint probe,
-// the run's Env is re-addressed in-run, and the line stays in the conf
+// the run's queue.Env is re-addressed in-run, and the line stays in the conf
 // after the pass.
 func TestGitHubAppVerifyBackfillsBotUser(t *testing.T) {
 	e, conf, key := appStageSetup(t)

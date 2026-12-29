@@ -13,6 +13,7 @@ import (
 	"github.com/mlhamel/factory/internal/changelog"
 	"github.com/mlhamel/factory/internal/ghapp"
 	"github.com/mlhamel/factory/internal/queue"
+	"github.com/mlhamel/factory/internal/queue/setup"
 	"github.com/mlhamel/factory/internal/theme"
 	"github.com/mlhamel/factory/internal/triage"
 )
@@ -134,7 +135,7 @@ var listRun = func() (changelog.Result, error) {
 }
 
 func runSetup(e *queue.Env, args []string) (string, string, int) {
-	opts := queue.SetupOptions{}
+	opts := setup.SetupOptions{}
 	check := false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -205,9 +206,9 @@ func runSetup(e *queue.Env, args []string) (string, string, int) {
 	if e.ConfigErr != nil {
 		return "", dieStderr(e.ConfigErr), 1
 	}
-	out, hint, err := queue.Setup(e, opts)
+	out, hint, err := setup.Setup(e, opts)
 	if err != nil {
-		if errors.Is(err, queue.ErrSetupAction) {
+		if errors.Is(err, setup.ErrSetupAction) {
 			// #746: an action-required pass is not a failure — the
 			// report on stdout is the product, exit 2 tells automation
 			// there are manual steps left.
@@ -448,13 +449,13 @@ func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
 	case "logs":
 		return runLogs(e, rest, tag)
 	case "install":
-		out, hint, err := queue.Install(e)
+		out, hint, err := setup.Install(e)
 		if err != nil {
 			return tag, dieStderr(err), 1
 		}
 		return tag + out, hint, 0
 	case "uninstall":
-		out, err := queue.Uninstall(e)
+		out, err := setup.Uninstall(e)
 		if err != nil {
 			return tag, dieStderr(err), 1
 		}
@@ -526,7 +527,7 @@ func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
 		}
 		return out, "", 0
 	case "respond install":
-		out, hint, err := queue.RespondInstall(e)
+		out, hint, err := setup.RespondInstall(e)
 		if err != nil {
 			return tag, dieStderr(err), 1
 		}
@@ -535,7 +536,7 @@ func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
 		if len(rest) > 0 {
 			return tag, dieStderr(queue.ArgError("respond restart", "respond restart takes no arguments")), 1
 		}
-		out, _, err := queue.RespondRestart(e)
+		out, _, err := setup.RespondRestart(e)
 		if err != nil {
 			return tag, dieStderr(err), 1
 		}
@@ -547,7 +548,7 @@ func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
 		out, code := queue.RespondStatus(e)
 		return tag + out, "", code
 	case "respond uninstall":
-		out, err := queue.RespondUninstall(e)
+		out, err := setup.RespondUninstall(e)
 		if err != nil {
 			return tag, dieStderr(err), 1
 		}

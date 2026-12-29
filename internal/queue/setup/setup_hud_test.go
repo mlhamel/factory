@@ -6,11 +6,12 @@
 // half is held by setup_test.go (a zero palette is a dressing no-op,
 // so the plain pins there keep their bytes) plus the NO_COLOR pin at
 // the bottom, which exercises the env half of the theme gate directly.
-package queue
+package setup
 
 import (
 	"bytes"
 	"errors"
+	"github.com/mlhamel/factory/internal/queue"
 	"io"
 	"os"
 	"os/exec"
@@ -38,7 +39,7 @@ func seedSetupHUD(t *testing.T) theme.Palette {
 // tests use: setupEnv's stub PATH rewired to carry the real git
 // binary (the tree snapshots and the trailing clean-status check run
 // it), and an empty git checkout.
-func checkFixture(t *testing.T) (*Env, string) {
+func checkFixture(t *testing.T) (*queue.Env, string) {
 	t.Helper()
 	realGit, err := exec.LookPath("git")
 	if err != nil {

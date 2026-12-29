@@ -1,7 +1,8 @@
-package queue
+package setup
 
 import (
 	"bytes"
+	"github.com/mlhamel/factory/internal/queue"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -34,11 +35,11 @@ func gvisorFixtureDigest(t *testing.T) string {
 	return sum
 }
 
-// gvisorStageScript lays out the pins fixture: an executable
+// gvisorStageScript lays out the pins fixture: an queue.Executable
 // session-run script under <RepoDir>/docker/ with the versions.env
 // beside it — the same relative layout production resolves, and the one
-// sandboxRunscPins reads. Parameterized so each leg pins its own pair.
-func gvisorStageScript(t *testing.T, e *Env, version, sha string) string {
+// queue.SandboxRunscPins reads. Parameterized so each leg pins its own pair.
+func gvisorStageScript(t *testing.T, e *queue.Env, version, sha string) string {
 	t.Helper()
 	script := filepath.Join(e.RepoDir, "docker", "session-run.sh")
 	if err := os.MkdirAll(filepath.Dir(script), 0o755); err != nil {
@@ -62,7 +63,7 @@ RUNSC_SHA512="${RUNSC_SHA512:-` + sha + `}"
 // pin/force env the legs pin themselves. The daemon config's parent
 // exists only in the legs that pre-write it — the create branch must
 // build it.
-func gvisorStageEnv(t *testing.T) (*Env, string, string) {
+func gvisorStageEnv(t *testing.T) (*queue.Env, string, string) {
 	t.Helper()
 	e := sandboxEnv(t)
 	t.Setenv("QUEUE_SANDBOX", "gvisor")
@@ -153,9 +154,9 @@ func pinRunscProbe(t *testing.T) {
 // (an httptest server) and restores it at cleanup.
 func pinRunscRelease(t *testing.T, base string) {
 	t.Helper()
-	tmpl := runscReleaseURLTemplate
-	runscReleaseURLTemplate = base + "/release-%s/gvisor.tar.bz2"
-	t.Cleanup(func() { runscReleaseURLTemplate = tmpl })
+	tmpl := queue.RunscReleaseURLTemplate
+	queue.RunscReleaseURLTemplate = base + "/release-%s/gvisor.tar.bz2"
+	t.Cleanup(func() { queue.RunscReleaseURLTemplate = tmpl })
 }
 
 // gvisorReleaseServer serves the checked-in fixture bytes as the
@@ -207,7 +208,7 @@ func assertNothingWritten(t *testing.T, binDir, daemonJSON string) {
 // wantRecipe asserts every manual-recipe line the stage prints on a
 // non-granted failing pass — built from the same pins resolution the
 // leg exercises, so the literals live only in the stage.
-func wantRecipe(t *testing.T, report string, pins runscPins, binDir, daemonJSON string) {
+func wantRecipe(t *testing.T, report string, pins queue.RunscPins, binDir, daemonJSON string) {
 	t.Helper()
 	for _, line := range gvisorManualRecipe(pins, binDir, daemonJSON) {
 		if !strings.Contains(report, line) {
@@ -232,9 +233,9 @@ func assertQuiet(t *testing.T, report string) {
 // gvisorTestPins is the pin pair the gvisorStageScript fixture
 // resolves to when the RUNSC_* env vars stay empty: file-sourced, the
 // production path.
-func gvisorTestPins(t *testing.T) runscPins {
+func gvisorTestPins(t *testing.T) queue.RunscPins {
 	t.Helper()
-	return runscPins{version: gvisorTestVersion, sha512: gvisorFixtureDigest(t)}
+	return queue.RunscPins{Version: gvisorTestVersion, Sha512: gvisorFixtureDigest(t)}
 }
 
 // TestGvisorSetupStageSkipsNonGvisor: the stage only speaks when the
@@ -283,7 +284,7 @@ func TestGvisorSetupPinsUnresolvable(t *testing.T) {
 	wantStep(t, step, setupActionRequired,
 		"restore versions.env (RUNSC_VERSION / RUNSC_SHA512) beside the session-run script's checkout")
 	sandboxWant(t, strings.Join(lines, "\n"),
-		"gvisor: runsc pins unresolvable: QUEUE_SANDBOX=gvisor requires an executable ",
+		"gvisor: runsc pins unresolvable: QUEUE_SANDBOX=gvisor requires an queue.Executable ",
 		" (override with QUEUE_DOCKER_SCRIPT)",
 	)
 	assertNothingWritten(t, binDir, daemonJSON)
@@ -392,7 +393,7 @@ func TestGvisorSetupShaMismatchStopsClean(t *testing.T) {
 		"gvisor: sudo consent granted — proceeding with the install",
 		"gvisor: sha512 mismatch for "+url+"; expected "+bad+", got "+gvisorFixtureDigest(t),
 	)
-	wantRecipe(t, report, runscPins{version: gvisorTestVersion, sha512: bad}, binDir, daemonJSON)
+	wantRecipe(t, report, queue.RunscPins{Version: gvisorTestVersion, Sha512: bad}, binDir, daemonJSON)
 	if strings.Contains(report, "installed runsc") {
 		t.Errorf("a mismatched tarball must not be installed:\n%s", report)
 	}
@@ -618,8 +619,8 @@ func TestGvisorSetupPinsHaveNoDriftedLiterals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	vm := versionsEnvRunscVersionRe.FindSubmatch(data)
-	sm := versionsEnvRunscSha512Re.FindSubmatch(data)
+	vm := queue.VersionsEnvRunscVersionRe.FindSubmatch(data)
+	sm := queue.VersionsEnvRunscSha512Re.FindSubmatch(data)
 	if vm == nil || sm == nil {
 		t.Fatal("versions.env lost the ${RUNSC_*:-...} defaults")
 	}

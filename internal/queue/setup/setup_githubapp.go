@@ -12,7 +12,7 @@
 // the PEM body never ride a report line, and a wrong manual pair is
 // rejected before any file is written (JWT round trip through the
 // built-in ghapp implementation, shape check as the fallback).
-package queue
+package setup
 
 import (
 	"bytes"
@@ -25,6 +25,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"github.com/mlhamel/factory/internal/queue"
 	"html"
 	"io"
 	"net"
@@ -86,7 +87,7 @@ var appMissingStep = setupStep{"github-app", setupActionRequired,
 // leg. A true stop hands the pass an early report: nothing downstream
 // needs the token yet, and the reach fail-fast must not run before the
 // pair exists.
-func githubAppSetupStage(e *Env, repo string, opts SetupOptions, sp *spinner.Spinner) (string, setupStep, bool, error) {
+func githubAppSetupStage(e *queue.Env, repo string, opts SetupOptions, sp *spinner.Spinner) (string, setupStep, bool, error) {
 	id, keyPath, haveKey := appCredentialsResolve()
 	switch {
 	case id != "":
@@ -137,7 +138,7 @@ func githubAppSetupStage(e *Env, repo string, opts SetupOptions, sp *spinner.Spi
 func appCredentialsResolve() (id, keyPath string, haveKey bool) {
 	id = strings.TrimSpace(os.Getenv("GITHUB_APP_ID"))
 	if id == "" {
-		id = appConfID(appConfPath())
+		id = appConfID(queue.AppConfPath())
 	}
 	keyPath = appKeyPath()
 	data, err := os.ReadFile(keyPath)
@@ -160,16 +161,6 @@ func appKeyArtifact(keyPath string) bool {
 	return err == nil
 }
 
-// appConfPath is queue's copy of the token helper's conf resolution
-// (triage's appConf has the same shape, but its reader is unexported):
-// GITHUB_APP_CONF wins, then the user config path.
-func appConfPath() string {
-	if v := os.Getenv("GITHUB_APP_CONF"); v != "" {
-		return v
-	}
-	return filepath.Join(Home(), ".config", "openhands", "github-app.conf")
-}
-
 // appConfID reads the GITHUB_APP_ID line out of the conf file, quotes
 // trimmed — the value the token helper would read back.
 func appConfID(path string) string {
@@ -179,24 +170,6 @@ func appConfID(path string) string {
 	}
 	for _, line := range strings.Split(string(data), "\n") {
 		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "GITHUB_APP_ID="); ok {
-			return strings.Trim(strings.TrimSpace(v), "\"'")
-		}
-	}
-	return ""
-}
-
-// appConfBotUser reads the QUEUE_BOT_USER line out of the conf file,
-// quotes trimmed — the bot user a setup pass recorded when the
-// conversion response carried the App's slug. Purely a fallback: an
-// explicit QUEUE_BOT_USER in the environment wins (appConfID is the
-// same reader idiom).
-func appConfBotUser(path string) string {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return ""
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "QUEUE_BOT_USER="); ok {
 			return strings.Trim(strings.TrimSpace(v), "\"'")
 		}
 	}
@@ -274,7 +247,7 @@ func appMintInProc(id, keyPath string, args ...string) (string, error) {
 // appMintAmbient is appMintInProc with no pair to pin: the built-in
 // mint runs on the ambient resolution — environment variables, else
 // the conf/key fallback files read from disk — the fallback shape of
-// appProbeMint when no executable external helper is on record.
+// appProbeMint when no queue.Executable external helper is on record.
 func appMintAmbient(args ...string) (string, error) {
 	stdout, stderr, code := ghapp.Run(args, ghapp.Options{})
 	if code != 0 {
@@ -287,9 +260,9 @@ func appMintAmbient(args ...string) (string, error) {
 // when one is installed, else the built-in implementation (#890 — a
 // release binary with no checkout must still probe and report the
 // installation state). One leg per call, same as the runtime mint.
-func (e *Env) appProbeMint(args ...string) (string, error) {
-	if executable(e.TokenBin) {
-		return runOut(e.TokenBin, args...)
+func appProbeMint(e *queue.Env, args ...string) (string, error) {
+	if queue.Executable(e.TokenBin) {
+		return queue.RunOut(e.TokenBin, args...)
 	}
 	return appMintAmbient(args...)
 }
@@ -314,20 +287,20 @@ func appSlugBackfill(opts SetupOptions, sp *spinner.Spinner, id, keyPath string)
 	if v, ok := os.LookupEnv("QUEUE_BOT_USER"); ok && v != "" {
 		return ""
 	}
-	if appConfBotUser(appConfPath()) != "" {
+	if queue.AppConfBotUser(queue.AppConfPath()) != "" {
 		return ""
 	}
 	slug, err := appRecoverSlug(id, keyPath)
 	if err != nil {
 		sp.Pause()
-		fmt.Fprint(setupPromptOut, dressSetupLine(fmt.Sprintf("github-app: could not recover the App slug (%v) — if this App's bot login is not %s, set QUEUE_BOT_USER=<app slug>[bot] by hand\n", err, defaultBotUser), setupPromptErr))
+		fmt.Fprint(setupPromptOut, dressSetupLine(fmt.Sprintf("github-app: could not recover the App slug (%v) — if this App's bot login is not %s, set QUEUE_BOT_USER=<app slug>[bot] by hand\n", err, queue.DefaultBotUser), setupPromptErr))
 		sp.Resume()
 		return ""
 	}
 	line := "QUEUE_BOT_USER=" + slug + "[bot]"
-	if err := appConfRecordLine(appConfPath(), line); err != nil {
+	if err := appConfRecordLine(queue.AppConfPath(), line); err != nil {
 		sp.Pause()
-		fmt.Fprint(setupPromptOut, dressSetupLine(fmt.Sprintf("github-app: could not record %s in %s (%v) — set QUEUE_BOT_USER=<app slug>[bot] by hand\n", line, appConfPath(), err), setupPromptErr))
+		fmt.Fprint(setupPromptOut, dressSetupLine(fmt.Sprintf("github-app: could not record %s in %s (%v) — set QUEUE_BOT_USER=<app slug>[bot] by hand\n", line, queue.AppConfPath(), err), setupPromptErr))
 		sp.Resume()
 		return ""
 	}
@@ -346,7 +319,7 @@ func appSlugBackfill(opts SetupOptions, sp *spinner.Spinner, id, keyPath string)
 // backfills a missing bot-identity conf line from the App's real slug
 // (appSlugBackfill — itself --check-gated, so a check run still writes
 // nothing).
-func appVerifyStage(e *Env, repo string, opts SetupOptions, sp *spinner.Spinner, id, keyPath string) (string, setupStep, bool, error) {
+func appVerifyStage(e *queue.Env, repo string, opts SetupOptions, sp *spinner.Spinner, id, keyPath string) (string, setupStep, bool, error) {
 	if slug := appSlugBackfill(opts, sp, id, keyPath); slug != "" {
 		e.BotUser = slug + "[bot]"
 	}
@@ -381,7 +354,7 @@ func appVerifyStage(e *Env, repo string, opts SetupOptions, sp *spinner.Spinner,
 	}
 	return fmt.Sprintf("github-app: the recorded pair does not mint — %s", msg),
 		setupStep{"github-app", setupActionRequired,
-			fmt.Sprintf("fix the App id in %s and the private key at %s, then re-run factory setup", appConfPath(), appKeyPath())}, id != "", nil
+			fmt.Sprintf("fix the App id in %s and the private key at %s, then re-run factory setup", queue.AppConfPath(), appKeyPath())}, id != "", nil
 }
 
 // appInstallWait is the bounded "install it, then press Enter" loop:
@@ -395,7 +368,7 @@ func appVerifyStage(e *Env, repo string, opts SetupOptions, sp *spinner.Spinner,
 // attempts knob bounds the loop — a --check run never reaches it (no
 // prompts in a check) and a non-interactive pass takes the action
 // row instead. The minted token is dropped unprinted, as everywhere.
-func appInstallWait(e *Env, repo, id, keyPath string, sp *spinner.Spinner, okLine string, okStep setupStep) (string, setupStep, bool, error) {
+func appInstallWait(e *queue.Env, repo, id, keyPath string, sp *spinner.Spinner, okLine string, okStep setupStep) (string, setupStep, bool, error) {
 	owner := repo
 	if i := strings.Index(owner, "/"); i > 0 {
 		owner = owner[:i]
@@ -429,8 +402,8 @@ func appInstallWait(e *Env, repo, id, keyPath string, sp *spinner.Spinner, okLin
 // command copy-pasteable, no placeholder resolved from a secret). A
 // half-resolved pair (only the id) gets the key-focused variant —
 // nothing the id instruction would have clobbered.
-func appManualInstructions(e *Env, id string, haveKey bool) string {
-	conf, key := appConfPath(), appKeyPath()
+func appManualInstructions(e *queue.Env, id string, haveKey bool) string {
+	conf, key := queue.AppConfPath(), appKeyPath()
 	switch {
 	case id != "" && !haveKey:
 		return fmt.Sprintf(`github-app: the App id is on record but the private key is missing — record the key:
@@ -458,7 +431,7 @@ func appManualInstructions(e *Env, id string, haveKey bool) string {
 
 // appInteractiveStage is the write shape: the manifest flow with the
 // manual fallback leg, then the shared record-and-verify finish.
-func appInteractiveStage(e *Env, repo string, sp *spinner.Spinner) (string, setupStep, bool, error) {
+func appInteractiveStage(e *queue.Env, repo string, sp *spinner.Spinner) (string, setupStep, bool, error) {
 	sp.Pause()
 	defer sp.Resume()
 	id, slug, keyPEM, err := appManifestFlow(repo)
@@ -480,7 +453,7 @@ func appInteractiveStage(e *Env, repo string, sp *spinner.Spinner) (string, setu
 
 // appManualPairStage runs the manual leg on its own — the dispatcher
 // half-recorded shapes that must never create a second App.
-func appManualPairStage(e *Env, repo string, sp *spinner.Spinner, preamble string) (string, setupStep, bool, error) {
+func appManualPairStage(e *queue.Env, repo string, sp *spinner.Spinner, preamble string) (string, setupStep, bool, error) {
 	sp.Pause()
 	defer sp.Resume()
 	id, keyPEM, err := appManualLeg(preamble)
@@ -505,7 +478,7 @@ func appManualPairStage(e *Env, repo string, sp *spinner.Spinner, preamble strin
 // (never fails the pass). A known slug re-addresses e.BotUser in-run —
 // the bot user this run's lines carry must be the one the
 // just-recorded conf names even before a restart.
-func appFinishFresh(e *Env, repo, id, slug string, keyPEM []byte, sp *spinner.Spinner) (string, setupStep, bool, error) {
+func appFinishFresh(e *queue.Env, repo, id, slug string, keyPEM []byte, sp *spinner.Spinner) (string, setupStep, bool, error) {
 	keyPath := appKeyPath()
 	if err := appWriteKey(keyPEM); err != nil {
 		return "", setupStep{}, true, fmt.Errorf("github-app: cannot record the pair — %v", err)
@@ -513,7 +486,7 @@ func appFinishFresh(e *Env, repo, id, slug string, keyPEM []byte, sp *spinner.Sp
 	if slug == "" {
 		recovered, err := appRecoverSlug(id, keyPath)
 		if err != nil {
-			fmt.Fprint(setupPromptOut, dressSetupLine(fmt.Sprintf("github-app: could not recover the App slug (%v) — if this App's bot login is not %s, set QUEUE_BOT_USER=<app slug>[bot] by hand\n", err, defaultBotUser), setupPromptErr))
+			fmt.Fprint(setupPromptOut, dressSetupLine(fmt.Sprintf("github-app: could not recover the App slug (%v) — if this App's bot login is not %s, set QUEUE_BOT_USER=<app slug>[bot] by hand\n", err, queue.DefaultBotUser), setupPromptErr))
 		} else {
 			slug = recovered
 		}
@@ -524,7 +497,7 @@ func appFinishFresh(e *Env, repo, id, slug string, keyPEM []byte, sp *spinner.Sp
 	if slug != "" {
 		e.BotUser = slug + "[bot]"
 	}
-	base := fmt.Sprintf("github-app: pair recorded (App id in %s, private key at %s)", appConfPath(), keyPath)
+	base := fmt.Sprintf("github-app: pair recorded (App id in %s, private key at %s)", queue.AppConfPath(), keyPath)
 	_, err := appMintInProc(id, keyPath, "token", "--repo", repo)
 	if err == nil {
 		return fmt.Sprintf("%s, verified (repo-scoped token minted for %s)", base, repo),
@@ -721,7 +694,7 @@ func appWriteConf(id, slug string) error {
 	if slug != "" {
 		confData += "QUEUE_BOT_USER=" + slug + "[bot]\n"
 	}
-	return writeTightened(appConfPath(), []byte(confData))
+	return writeTightened(queue.AppConfPath(), []byte(confData))
 }
 
 // appWriteKey writes the private key file as 0600 inside a 0700
@@ -735,7 +708,7 @@ func appWriteKey(keyPEM []byte) error {
 
 // writeTightened creates file as 0600 inside a 0700 directory and
 // re-tightens both even when the file (or directory) already existed —
-// the storeProviderKey idiom, shared by the conf and the key.
+// the queue.StoreProviderKey idiom, shared by the conf and the key.
 func writeTightened(path string, data []byte) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -974,7 +947,7 @@ func appManifestFlow(repo string) (string, string, []byte, error) {
 
 // appCallbackParts digs the code (and the state, when there is one)
 // out of a pasted /app-manifest callback URL or a bare code: a URL
-// shape is query-parsed, anything else is treated as the code itself —
+// shape is queue.Query-parsed, anything else is treated as the code itself —
 // no state to verify, but the code is single-use and unguessable.
 func appCallbackParts(line string) (code, state string, ok bool) {
 	line = strings.TrimSpace(line)

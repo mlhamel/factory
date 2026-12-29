@@ -637,7 +637,7 @@ see docs/queue-docker.md, "Prereq: the daemon must know the runtime"`
 // placeholder when it doesn't carry the pair.
 func sandboxRunscFixText(e *Env, k sandboxKnobs) string {
 	if pins, err := sandboxRunscPins(e, k); err == nil {
-		return sandboxRunscFix(pins.version)
+		return sandboxRunscFix(pins.Version)
 	}
 	return sandboxRunscFix(runscPinMissing)
 }
@@ -904,3 +904,113 @@ func orDash(s string) string {
 	}
 	return s
 }
+
+// The defs below are #1184 carve-backs: the setup pass moved to
+// internal/queue/setup (the gvisor stage among it) still needs them, but
+// the staying sandbox check resolves pins, prints the recipe URL and
+// reads WSL2 metadata itself (wsl2SandboxMetaRead's seam), so the defs
+// stay here; the exported forms are the setup package's access surface.
+
+// RunscReleaseURLTemplate is the gvisor release download location; %s is
+// the RUNSC_VERSION pin. A var so the sha512/download tests point it at
+// an httptest server — production keeps the release host. gvisor.sh
+// builds the same URL (its GVISOR_URL).
+var RunscReleaseURLTemplate = "https://storage.googleapis.com/gvisor/releases/release/%s/x86_64/gvisor.tar.bz2"
+
+// runscReleaseURL is the tarball URL for a pin.
+func runscReleaseURL(pin string) string {
+	return fmt.Sprintf(RunscReleaseURLTemplate, pin)
+}
+
+// RunscReleaseURL exposes runscReleaseURL to the setup package.
+func RunscReleaseURL(pin string) string { return runscReleaseURL(pin) }
+
+// VersionsEnvRunscVersionRe / VersionsEnvRunscSha512Re match the
+// ${RUNSC_VERSION:-...} / ${RUNSC_SHA512:-...} default assignments
+// versions.env carries; a pre-set RUNSC_* env var wins over them — the
+// same keep-pre-set rule the sourced file itself follows.
+var (
+	VersionsEnvRunscVersionRe = regexp.MustCompile(`\$\{RUNSC_VERSION:-([^}"]+)\}`)
+	VersionsEnvRunscSha512Re  = regexp.MustCompile(`\$\{RUNSC_SHA512:-([^}"]+)\}`)
+)
+
+// RunscPins is the resolved gvisor install pair: the release version to
+// fetch and the sha512 to verify its tarball against.
+type RunscPins struct {
+	Version string
+	Sha512  string
+}
+
+// sandboxRunscPins resolves the RUNSC_VERSION / RUNSC_SHA512 pair the
+// stage installs with: a pre-set env var wins, else the assignments
+// versions.env beside the session-run script's checkout make — the same
+// file the image pin comes from and gvisor.sh sources.
+func sandboxRunscPins(e *Env, k sandboxKnobs) (RunscPins, error) {
+	var pins RunscPins
+	script, err := sandboxDockerScript(e, k.sandbox, k.script)
+	if err != nil {
+		return pins, err
+	}
+	versionsPath := filepath.Join(filepath.Dir(script), "..", "versions.env")
+	data, err := os.ReadFile(versionsPath)
+	if err != nil {
+		return pins, fmt.Errorf("read %s: %w", versionsPath, err)
+	}
+	pins.Version = strings.TrimSpace(os.Getenv("RUNSC_VERSION"))
+	if pins.Version == "" {
+		m := VersionsEnvRunscVersionRe.FindSubmatch(data)
+		if m == nil {
+			return pins, fmt.Errorf("no ${RUNSC_VERSION:-x} default in %s", versionsPath)
+		}
+		pins.Version = strings.TrimSpace(string(m[1]))
+	}
+	pins.Sha512 = strings.TrimSpace(os.Getenv("RUNSC_SHA512"))
+	if pins.Sha512 == "" {
+		m := VersionsEnvRunscSha512Re.FindSubmatch(data)
+		if m == nil {
+			return pins, fmt.Errorf("no ${RUNSC_SHA512:-x} default in %s", versionsPath)
+		}
+		pins.Sha512 = strings.TrimSpace(string(m[1]))
+	}
+	return pins, nil
+}
+
+// SandboxRunscPins exposes sandboxRunscPins to the setup package.
+func SandboxRunscPins(e *Env, k sandboxKnobs) (RunscPins, error) {
+	return sandboxRunscPins(e, k)
+}
+
+// wslOsreleasePath / wslVersionPath name the two /proc files a WSL
+// kernel names itself in — the #803 setup preflight and the staying
+// posture check both read them.
+const (
+	wslOsreleasePath = "/proc/sys/kernel/osrelease"
+	wslVersionPath   = "/proc/version"
+)
+
+// readWSL2Meta reads the two /proc files a WSL kernel names itself in,
+// best-effort: unreadable or missing reads stay empty and leave the
+// not-WSL2 verdict to whatever metadata did land.
+func readWSL2Meta() (osrel, version string) {
+	if data, err := os.ReadFile(wslOsreleasePath); err == nil {
+		osrel = strings.TrimSpace(string(data))
+	}
+	if data, err := os.ReadFile(wslVersionPath); err == nil {
+		version = strings.TrimSpace(string(data))
+	}
+	return osrel, version
+}
+
+// ReadWSL2Meta exposes readWSL2Meta to the setup package's preflight.
+func ReadWSL2Meta() (string, string) { return readWSL2Meta() }
+
+// isWSL2Meta reports whether kernel metadata names a WSL host — the
+// release strings carry "microsoft" or "WSL" on WSL1 and WSL2 alike,
+// case-insensitively, and neither marker occurs on a native kernel.
+func isWSL2Meta(meta ...string) bool {
+	low := strings.ToLower(strings.Join(meta, "\n"))
+	return strings.Contains(low, "microsoft") || strings.Contains(low, "wsl")
+}
+
+// IsWSL2Meta exposes isWSL2Meta to the setup package.
+func IsWSL2Meta(meta ...string) bool { return isWSL2Meta(meta...) }

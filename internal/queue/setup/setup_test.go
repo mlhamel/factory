@@ -1,8 +1,9 @@
-package queue
+package setup
 
 import (
 	"errors"
 	"fmt"
+	"github.com/mlhamel/factory/internal/queue"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -60,7 +61,7 @@ echo "gh stub: unexpected args: $*" >&2
 exit 1
 `
 
-func setupEnv(t *testing.T, repo string) (*Env, string, string, string, string) {
+func setupEnv(t *testing.T, repo string) (*queue.Env, string, string, string, string) {
 	t.Helper()
 	// #858: the provider stage prompts only with a terminal on stdin —
 	// not under `go test`, whatever the invoking shell carries. Pin the
@@ -69,7 +70,7 @@ func setupEnv(t *testing.T, repo string) (*Env, string, string, string, string) 
 	pinSetupIsTTY(t, false)
 	// The restart guard a write-mode pass runs (alignRespondUnit →
 	// guardRespondQueue) derives its lock paths from the process HOME —
-	// stateQueueBase, not Env.LockFile. Pin the fixture home so those
+	// queue.StateQueueBase, not queue.Env.LockFile. Pin the fixture home so those
 	// locks and the state root land in the fixture instead of the real
 	// home or, with an empty ambient HOME, the package dir (#746
 	// review: the untracked internal/queue/.local leak).
@@ -149,7 +150,7 @@ exit 128`)
 	t.Setenv("GH_LABEL_LIST_FILE", listFile)
 	logFile := filepath.Join(t.TempDir(), "labels-created.log")
 	t.Setenv("GH_LABEL_LOG", logFile)
-	e := &Env{
+	e := &queue.Env{
 		Repo:     repo,
 		RepoDir:  t.TempDir(),
 		UnitDir:  filepath.Join(t.TempDir(), "units"),
@@ -242,12 +243,12 @@ func TestSetupFreshInstallFull(t *testing.T) {
 		t.Fatalf("AGENTS.md:\n%s", agents)
 	}
 	tmpl := readOrEmpty(t, filepath.Join(e.RepoDir, ".github", "ISSUE_TEMPLATE", "agent-task.md"))
-	if tmpl != string(agentTaskTemplate) {
+	if tmpl != string(queue.AgentTaskTemplate) {
 		t.Fatal("seeded template differs from the embedded one")
 	}
 	cfgBody := readOrEmpty(t, filepath.Join(e.RepoDir, "factory.toml"))
-	if cfgBody != repoConfigScaffold {
-		t.Fatal("scaffolded factory.toml differs from the embedded repoConfigScaffold")
+	if cfgBody != queue.RepoConfigScaffold {
+		t.Fatal("scaffolded factory.toml differs from the embedded queue.RepoConfigScaffold")
 	}
 	// #908: the label-state machine is the drainer-side Go reconciler —
 	// setup distributes no per-repo files, so neither seeded artifact
@@ -873,7 +874,7 @@ func TestSetupEmbeddedTemplateMirrorsIssueTemplate(t *testing.T) {
 	if want == "" {
 		t.Fatal("cannot read ../../.github/ISSUE_TEMPLATE/agent-task.md")
 	}
-	if string(agentTaskTemplate) != want {
+	if string(queue.AgentTaskTemplate) != want {
 		t.Fatal("internal/queue/templates/agent-task.md drifted from .github/ISSUE_TEMPLATE/agent-task.md")
 	}
 
@@ -894,7 +895,7 @@ func TestSetupEmbeddedTemplateMirrorsIssueTemplate(t *testing.T) {
 }
 
 func TestSetupHelpSection(t *testing.T) {
-	help := CommandHelp("setup")
+	help := queue.CommandHelp("setup")
 	if help == "" {
 		t.Fatal("no @cmd:setup section in help-cmds.txt")
 	}
@@ -922,7 +923,7 @@ func TestSetupHelpSection(t *testing.T) {
 			t.Fatalf("help missing %q:\n%s", frag, help)
 		}
 	}
-	if got := CommandUsage("setup"); got != "usage: factory setup [--tooling-repo owner/repo] [--provider anthropic|ollama|openai] [--model name] [--no-install] [--check]" {
+	if got := queue.CommandUsage("setup"); got != "usage: factory setup [--tooling-repo owner/repo] [--provider anthropic|ollama|openai] [--model name] [--no-install] [--check]" {
 		t.Fatalf("usage: %q", got)
 	}
 }
@@ -1033,7 +1034,7 @@ func TestSetupSandboxPreflightNoInstallReadsEnvFile(t *testing.T) {
 	if err := os.MkdirAll(e.UnitDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(e.UnitDir, instanceEnvName(e)), []byte("QUEUE_SANDBOX=gvisor\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(e.UnitDir, queue.InstanceEnvName(e)), []byte("QUEUE_SANDBOX=gvisor\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	sandboxStageScript(t, e, "1.2.3")
@@ -1091,7 +1092,7 @@ func TestSetupSandboxPreflightDaemonDownReportsFixNonFatal(t *testing.T) {
 	if err := os.MkdirAll(e.UnitDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(e.UnitDir, instanceEnvName(e)), []byte("QUEUE_SANDBOX=gvisor\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(e.UnitDir, queue.InstanceEnvName(e)), []byte("QUEUE_SANDBOX=gvisor\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	sandboxStageScript(t, e, "1.2.3")
@@ -1137,7 +1138,7 @@ func TestSetupCheckSandboxMissingImagePullsNothing(t *testing.T) {
 	if err := os.MkdirAll(e.UnitDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(e.UnitDir, instanceEnvName(e)), []byte("QUEUE_SANDBOX=gvisor\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(e.UnitDir, queue.InstanceEnvName(e)), []byte("QUEUE_SANDBOX=gvisor\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("STUB_SANDBOX_NO_IMAGE", "factory-queue-factory:1.2.3")
@@ -1257,7 +1258,7 @@ func TestSetupCheckFreshRepoZeroWritesReportsAbsent(t *testing.T) {
 	if !equalLines(after, before) {
 		t.Fatalf("--check rewrote the checkout:\nbefore: %v\nafter:  %v", before, after)
 	}
-	status, err := runOut("git", "-C", e.RepoDir, "status", "--porcelain", "-uall")
+	status, err := queue.RunOut("git", "-C", e.RepoDir, "status", "--porcelain", "-uall")
 	if err != nil || status != "" {
 		t.Fatalf("--check left the worktree dirty: %q (%v)", status, err)
 	}
@@ -1408,8 +1409,8 @@ func TestIsWSL2Meta(t *testing.T) {
 		{[]string{"", ""}, false, "unreadable proc files read native"},
 	}
 	for _, tc := range cases {
-		if got := isWSL2Meta(tc.meta...); got != tc.want {
-			t.Errorf("isWSL2Meta(%q) = %v, want %v (%s)", tc.meta, got, tc.want, tc.because)
+		if got := queue.IsWSL2Meta(tc.meta...); got != tc.want {
+			t.Errorf("queue.IsWSL2Meta(%q) = %v, want %v (%s)", tc.meta, got, tc.want, tc.because)
 		}
 	}
 }
@@ -1542,7 +1543,7 @@ func TestWSL2KeepaliveSnippetSubstitutesDistro(t *testing.T) {
 func TestWSL2SetupPreflightForKeepaliveVerifiedSuppressesManualAction(t *testing.T) {
 	verified := true
 	report, steps := wsl2SetupPreflightFor(setupEnvOrDie(t), wsl2Osrelease, "Linux version 5.15 (gcc)", "Ubuntu", true, withinClockTolerance(), &verified)
-	if !strings.Contains(report, `keepalive: Task Scheduler entry "FactoryWSL2Keepalive" found via schtasks.exe query — verified`) {
+	if !strings.Contains(report, `keepalive: Task Scheduler entry "FactoryWSL2Keepalive" found via schtasks.exe queue.Query — verified`) {
 		t.Errorf("a found entry must print its verified line, report:\n%s", report)
 	}
 	if strings.Contains(report, "keepalive:   schtasks") {
@@ -1558,7 +1559,7 @@ func TestWSL2SetupPreflightForKeepaliveMissingIsActionRequired(t *testing.T) {
 	missing := false
 	report, steps := wsl2SetupPreflightFor(setupEnvOrDie(t), wsl2Osrelease, "Linux version 5.15 (gcc)", "Ubuntu-22.04", true, withinClockTolerance(), &missing)
 	for _, want := range []string{
-		"keepalive: schtasks.exe query found no Task Scheduler entry — missing",
+		"keepalive: schtasks.exe queue.Query found no Task Scheduler entry — missing",
 		`keepalive:   schtasks /create /tn "FactoryWSL2Keepalive" /sc onlogon /tr "wsl.exe -d Ubuntu-22.04 -- sleep infinity"`,
 	} {
 		if !strings.Contains(report, want) {
@@ -1574,7 +1575,7 @@ func TestWSL2SetupPreflightForKeepaliveMissingIsActionRequired(t *testing.T) {
 func TestWSL2SetupPreflightForKeepaliveUnverifiableStillNamesManualAction(t *testing.T) {
 	report, steps := wsl2SetupPreflightFor(setupEnvOrDie(t), wsl2Osrelease, "Linux version 5.15 (gcc)", "", true, withinClockTolerance(), nil)
 	for _, want := range []string{
-		"keepalive: schtasks.exe query unreachable through interop — cannot verify the Task Scheduler entry",
+		"keepalive: schtasks.exe queue.Query unreachable through interop — cannot verify the Task Scheduler entry",
 		`keepalive:   schtasks /create /tn "FactoryWSL2Keepalive" /sc onlogon /tr "wsl.exe -d <DISTRO> -- sleep infinity"`,
 	} {
 		if !strings.Contains(report, want) {
@@ -1618,7 +1619,7 @@ func TestWSL2KeepaliveProbeWithoutWindowsRootIsUnverifiable(t *testing.T) {
 	// Honest-host test: the probe is read-only and never creates the
 	// entry, so anywhere without a mounted Windows System32 it must
 	// answer unverifiable (nil, the manual action stands). A host
-	// that really mounts a Windows root runs the real query — that
+	// that really mounts a Windows root runs the real queue.Query — that
 	// box is the #804 verify-on-hardware check, not a unit fixture.
 	if wsl2FindWindowsTool("schtasks.exe") != "" {
 		t.Skip("this host mounts a real Windows System32 — the nil-result fixture does not apply")
@@ -1869,7 +1870,7 @@ func TestLabelStateMigrationGoldensPinLastShippedBytes(t *testing.T) {
 
 // --- helpers ---
 
-func setupEnvOrDie(t *testing.T) *Env {
+func setupEnvOrDie(t *testing.T) *queue.Env {
 	t.Helper()
 	env, _, _, _, _ := setupEnv(t, "mlhamel/factory")
 	return env

@@ -1,7 +1,8 @@
-package queue
+package setup
 
 import (
 	"errors"
+	"github.com/mlhamel/factory/internal/queue"
 	"strings"
 	"testing"
 )
@@ -278,7 +279,7 @@ func TestSetupPrereqEarlyStopExits2(t *testing.T) {
 	// ErrSetupAction wrap the CLI exit-2 path builds — report on
 	// stdout, wrap on the error — with only the two prereq rows in it.
 	prereqsPath(t)
-	out, _, err := Setup(&Env{Repo: "mlhamel/factory"}, SetupOptions{})
+	out, _, err := Setup(&queue.Env{Repo: "mlhamel/factory"}, SetupOptions{})
 	if !errors.Is(err, ErrSetupAction) {
 		t.Fatalf("early stop must wrap ErrSetupAction, got %v", err)
 	}

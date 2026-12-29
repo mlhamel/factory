@@ -1,4 +1,4 @@
-package queue
+package setup
 
 import (
 	"archive/tar"
@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/mlhamel/factory/internal/queue"
 	"io"
 	"os"
 	"path/filepath"
@@ -153,8 +154,8 @@ func TestProvisionTargets(t *testing.T) {
 	if targets[0].version != pins.OpencodeVersion || targets[0].floor != targets[0].version {
 		t.Errorf("opencode target pinned %q (floor %q), want the embedded pin %q with the same floor", targets[0].version, targets[0].floor, pins.OpencodeVersion)
 	}
-	if targets[1].version != pins.GhVersion || targets[1].floor != ghArtifactMin {
-		t.Errorf("gh target pinned %q (floor %q), want the embedded pin %q / floor %q", targets[1].version, targets[1].floor, pins.GhVersion, ghArtifactMin)
+	if targets[1].version != pins.GhVersion || targets[1].floor != queue.GhArtifactMin {
+		t.Errorf("gh target pinned %q (floor %q), want the embedded pin %q / floor %q", targets[1].version, targets[1].floor, pins.GhVersion, queue.GhArtifactMin)
 	}
 	for _, tg := range targets {
 		for _, arch := range []string{"amd64", "arm64"} {
@@ -169,7 +170,7 @@ func TestProvisionTargets(t *testing.T) {
 
 // TestProvisionInstallFresh provisions a host without the CLI: the
 // fixture must land in binDir under the redirected HOME with the exact
-// downloaded bytes, executable, no temp leftovers — found inside a
+// downloaded bytes, queue.Executable, no temp leftovers — found inside a
 // nested layout, since the extraction is layout-agnostic.
 func TestProvisionInstallFresh(t *testing.T) {
 	_, binDir := provBareHome(t)
@@ -290,7 +291,7 @@ func TestProvisionFetchErrorLeavesNothingBinEmpty(t *testing.T) {
 	_, binDir := provBareHome(t)
 	url := fmt.Sprintf(provFakeTarball, "2.108.0", "gh-2.108.0.tar.gz")
 	var calls int
-	tg := provTarget("gh", "2.108.0", ghArtifactMin, provAbsent, "gh-2.108.0.tar.gz", strings.Repeat("b", 64))
+	tg := provTarget("gh", "2.108.0", queue.GhArtifactMin, provAbsent, "gh-2.108.0.tar.gz", strings.Repeat("b", 64))
 	out := provisionOne(tg, false, binDir, provFailFetch(t, url, &calls))
 	if !out.stop || out.row.state != setupActionRequired {
 		t.Errorf("outcome = %+v, want a hard gh failure stopping the pass", out)
@@ -310,7 +311,7 @@ func TestProvisionCheckNeverFetchesNorWrites(t *testing.T) {
 	_, binDir := provBareHome(t)
 	targets := []cliTarget{
 		provTarget("opencode", "2.6.4", "2.6.4", provAbsent, "opencode-2.6.4.tar.gz", strings.Repeat("a", 64)),
-		provTarget("gh", "2.108.0", ghArtifactMin, provAbsent, "gh-2.108.0.tar.gz", strings.Repeat("a", 64)),
+		provTarget("gh", "2.108.0", queue.GhArtifactMin, provAbsent, "gh-2.108.0.tar.gz", strings.Repeat("a", 64)),
 	}
 	line, rows, stop := provisionCLIStage(targets, true, provNeverFetch(t))
 	if !stop {
@@ -336,7 +337,7 @@ func TestProvisionCheckNeverFetchesNorWrites(t *testing.T) {
 // is verified with no download, in either mode.
 func TestProvisionAtPinKeepsWithoutFetch(t *testing.T) {
 	_, binDir := provBareHome(t)
-	tg := provTarget("gh", "2.108.0", ghArtifactMin, func() cliSighting {
+	tg := provTarget("gh", "2.108.0", queue.GhArtifactMin, func() cliSighting {
 		return provSighted(binDir, "gh", "2.108.0")
 	}, "gh-2.108.0.tar.gz", strings.Repeat("a", 64))
 	for _, check := range []bool{false, true} {
@@ -415,7 +416,7 @@ func TestProvisionManagedUpgrade(t *testing.T) {
 // would run as action required and stops.
 func TestProvisionManagedBelowFloorCheckStopsGh(t *testing.T) {
 	_, binDir := provBareHome(t)
-	tg := provTarget("gh", "2.108.0", ghArtifactMin, func() cliSighting {
+	tg := provTarget("gh", "2.108.0", queue.GhArtifactMin, func() cliSighting {
 		return provSighted(binDir, "gh", "1.2.3")
 	}, "gh-2.108.0.tar.gz", strings.Repeat("a", 64))
 	out := provisionOne(tg, true, binDir, provNeverFetch(t))
@@ -441,7 +442,7 @@ func TestProvisionUnmanagedRefusedBelowFloor(t *testing.T) {
 		desc, name, ver, floor, sha string
 		stop                        bool
 	}{
-		{"gh below the artifact floor", "gh", "2.100.0", ghArtifactMin, strings.Repeat("a", 64), true},
+		{"gh below the artifact floor", "gh", "2.100.0", queue.GhArtifactMin, strings.Repeat("a", 64), true},
 		{"opencode below its pin", "opencode", "1.0.0", "2.6.4", provSha(body), false},
 	} {
 		t.Run(tc.desc, func(t *testing.T) {
@@ -487,8 +488,8 @@ func TestProvisionUnmanagedUnknownIsTooOld(t *testing.T) {
 // TestProvisionUnmanagedAtFloorKept: an unmanaged copy at exactly the
 // floor works as is — kept without a download.
 func TestProvisionUnmanagedAtFloorKept(t *testing.T) {
-	tg := provTarget("gh", "2.108.0", ghArtifactMin, func() cliSighting {
-		return cliSighting{path: "/usr/bin/gh", ver: ghArtifactMin}
+	tg := provTarget("gh", "2.108.0", queue.GhArtifactMin, func() cliSighting {
+		return cliSighting{path: "/usr/bin/gh", ver: queue.GhArtifactMin}
 	}, "gh-2.108.0.tar.gz", strings.Repeat("a", 64))
 	out := provisionOne(tg, false, "/root/.local/bin", provNeverFetch(t))
 	if out.row.state != setupVerified || out.stop {
@@ -505,7 +506,7 @@ func TestProvisionStageStopsForGh(t *testing.T) {
 		provTarget("opencode", "2.6.4", "2.6.4", func() cliSighting {
 			return provUnmanaged("/opt/bin", "1.0.0")
 		}, "opencode-2.6.4.tar.gz", strings.Repeat("a", 64)),
-		provTarget("gh", "2.108.0", ghArtifactMin, okGh, "gh-2.108.0.tar.gz", strings.Repeat("a", 64)),
+		provTarget("gh", "2.108.0", queue.GhArtifactMin, okGh, "gh-2.108.0.tar.gz", strings.Repeat("a", 64)),
 	}
 	if line, rows, stop := provisionCLIStage(targets, false, provNeverFetch(t)); stop {
 		t.Errorf("opencode's refusal alone must not stop the pass: %s (rows %+v)", line, rows)
@@ -515,7 +516,7 @@ func TestProvisionStageStopsForGh(t *testing.T) {
 	targets[0] = provTarget("opencode", "2.6.4", "2.6.4", func() cliSighting {
 		return provSighted(binDir, "opencode", "2.6.4")
 	}, "opencode-2.6.4.tar.gz", strings.Repeat("a", 64))
-	targets[1] = provTarget("gh", "2.108.0", ghArtifactMin, func() cliSighting {
+	targets[1] = provTarget("gh", "2.108.0", queue.GhArtifactMin, func() cliSighting {
 		return provUnmanaged("/opt/bin", "1.2.3")
 	}, "gh-2.108.0.tar.gz", strings.Repeat("a", 64))
 	if line, rows, stop := provisionCLIStage(targets, false, provNeverFetch(t)); !stop {
@@ -530,7 +531,7 @@ func TestProvisionStageHomeUnusable(t *testing.T) {
 	t.Setenv("HOME", "")
 	targets := []cliTarget{
 		provTarget("opencode", "2.6.4", "2.6.4", provAbsent, "opencode-2.6.4.tar.gz", strings.Repeat("a", 64)),
-		provTarget("gh", "2.108.0", ghArtifactMin, provAbsent, "gh-2.108.0.tar.gz", strings.Repeat("a", 64)),
+		provTarget("gh", "2.108.0", queue.GhArtifactMin, provAbsent, "gh-2.108.0.tar.gz", strings.Repeat("a", 64)),
 	}
 	line, rows, stop := provisionCLIStage(targets, false, provNeverFetch(t))
 	if !stop {

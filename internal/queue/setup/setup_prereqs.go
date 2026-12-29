@@ -1,7 +1,8 @@
-package queue
+package setup
 
 import (
 	"context"
+	"github.com/mlhamel/factory/internal/queue"
 	"os/exec"
 	"strings"
 	"time"
@@ -99,7 +100,7 @@ func prereqSetupStage(check bool) (string, []setupStep, bool) {
 }
 
 // gitPrereq probes the git binary (#936): LookPath only — no pass
-// executes git (RepoSlug works from the env, not a clone), so the
+// executes git (queue.RepoSlug works from the env, not a clone), so the
 // binary merely has to resolve. A miss carries its one remediation.
 func gitPrereq(family string) (string, setupStep, bool) {
 	if _, err := exec.LookPath("git"); err == nil {
@@ -122,9 +123,9 @@ func gitPrereq(family string) (string, setupStep, bool) {
 func dockerPrereq(family string) (string, setupStep, bool, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	out, stderr, err := dockerRun(ctx, "info", "--format", "version={{.ServerVersion}}")
+	out, stderr, err := queue.DockerRun(ctx, "info", "--format", "version={{.ServerVersion}}")
 	switch {
-	case err != nil && execNotFound(err):
+	case err != nil && queue.ExecNotFound(err):
 		fix := installOrPointer(prereqInstallCmd(family, "docker"), "https://docs.docker.com/engine/install/")
 		return "docker: absent — " + fix,
 			setupStep{name: "docker", state: setupActionRequired, fix: fix}, false, true
