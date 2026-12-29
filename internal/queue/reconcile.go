@@ -1042,16 +1042,6 @@ func reconOpenBlocker(e *Env, repo string, cites []int) (bool, error) {
 	return false, nil
 }
 
-// reconSubIssue is one row of the sub_issues listing: the child's
-// number, the state GitHub reports it in and the child's labels — the
-// REST listing serves each row as a full issue object, and the labels
-// are what let the parent see a #1108 gate.
-type reconSubIssue struct {
-	Number int       `json:"number"`
-	State  string    `json:"state"`
-	Labels []ghLabel `json:"labels"`
-}
-
 // reconSubIssues reads a parent's real sub-issue links — the same REST
 // listing respondFlip flips the body checkboxes with — and reports every
 // direct child. Body text never counts: `blocked by #N`-style mentions
@@ -1099,12 +1089,6 @@ func reconSubGate(sub reconSubIssue) bool {
 		}
 	}
 	return false
-}
-
-// reconComment is one row of an issue-comment listing; only the body
-// matters — the sentinel scan runs on bodies alone.
-type reconComment struct {
-	Body string `json:"body"`
 }
 
 // reconCompletedComment posts the one explanatory comment of a

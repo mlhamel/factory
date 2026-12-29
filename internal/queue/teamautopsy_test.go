@@ -250,7 +250,7 @@ func TestTeamAutopsyRecordMarshal(t *testing.T) {
 		Next: teamAutopsyNextShrink, Guidance: "narrow it",
 		Detail: "the evidence", Time: "2026-12-25T12:00:00Z",
 	}
-	payload, err := rec.marshal()
+	payload, err := rec.Marshal()
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}

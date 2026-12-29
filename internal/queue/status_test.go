@@ -719,15 +719,15 @@ func TestStatusGraphql(t *testing.T) {
 		if !ok {
 			t.Fatalf("tracker 1039 missing from trackerKids: %#v", snap.trackerKids)
 		}
-		if kids.total != 2 || kids.closed != 1 {
-			t.Fatalf("kids counts: want total=2 closed=1; got total=%d closed=%d", kids.total, kids.closed)
+		if kids.Total != 2 || kids.Closed != 1 {
+			t.Fatalf("kids counts: want total=2 closed=1; got total=%d closed=%d", kids.Total, kids.Closed)
 		}
-		if len(kids.nodes) != 2 || kids.nodes[0].Number != 1041 || kids.nodes[0].State != "CLOSED" ||
-			kids.nodes[1].Number != 1042 || kids.nodes[1].State != "OPEN" {
-			t.Fatalf("kid nodes decoded flat: %#v", kids.nodes)
+		if len(kids.Nodes) != 2 || kids.Nodes[0].Number != 1041 || kids.Nodes[0].State != "CLOSED" ||
+			kids.Nodes[1].Number != 1042 || kids.Nodes[1].State != "OPEN" {
+			t.Fatalf("kid nodes decoded flat: %#v", kids.Nodes)
 		}
-		if len(kids.comments) != 1 || kids.comments[0].Body != "first" {
-			t.Fatalf("kid comments decoded: %#v", kids.comments)
+		if len(kids.Comments) != 1 || kids.Comments[0].Body != "first" {
+			t.Fatalf("kid comments decoded: %#v", kids.Comments)
 		}
 	})
 

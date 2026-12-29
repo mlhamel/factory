@@ -286,10 +286,10 @@ func statusSnapshotFrom(e *Env, resp *statusOverviewResp) *statusSnapshot {
 		// or childless page decodes zero and the plain marker stays;
 		// only an eligible fence pair turns the line into a team.
 		snap.trackerKids[n.Number] = trackerChildren{
-			closed:   closedSubIssues(n.SubIssues.Nodes),
-			total:    n.SubIssues.TotalCount,
-			nodes:    n.SubIssues.Nodes,
-			comments: n.Comments.Nodes,
+			Closed:   closedSubIssues(n.SubIssues.Nodes),
+			Total:    n.SubIssues.TotalCount,
+			Nodes:    n.SubIssues.Nodes,
+			Comments: n.Comments.Nodes,
 		}
 	}
 	for _, pr := range repo.PullRequests.Nodes {
