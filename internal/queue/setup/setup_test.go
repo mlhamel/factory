@@ -662,7 +662,7 @@ func TestSetupIdempotentSecondRun(t *testing.T) {
 }
 
 func TestE2ERunShTracksLabelCatalogPin(t *testing.T) {
-	runSh, err := os.ReadFile(filepath.Join("..", "..", "test", "e2e", "run.sh"))
+	runSh, err := os.ReadFile(filepath.Join("..", "..", "..", "test", "e2e", "run.sh"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -825,9 +825,9 @@ func TestSetupGhProbeFailsFast(t *testing.T) {
 }
 
 func TestSetupLabelsMatchGitHubLabelsYml(t *testing.T) {
-	body := readOrEmpty(t, filepath.Join("..", "..", ".github", "labels.yml"))
+	body := readOrEmpty(t, filepath.Join("..", "..", "..", ".github", "labels.yml"))
 	if body == "" {
-		t.Fatal("cannot read ../../.github/labels.yml")
+		t.Fatal("cannot read ../../../.github/labels.yml")
 	}
 	parsed := parseLabelsYml(body)
 	if len(parsed) != len(setupLabels) {
@@ -870,9 +870,9 @@ func parseLabelsYml(text string) map[string]struct{ color, description string } 
 }
 
 func TestSetupEmbeddedTemplateMirrorsIssueTemplate(t *testing.T) {
-	want := readOrEmpty(t, filepath.Join("..", "..", ".github", "ISSUE_TEMPLATE", "agent-task.md"))
+	want := readOrEmpty(t, filepath.Join("..", "..", "..", ".github", "ISSUE_TEMPLATE", "agent-task.md"))
 	if want == "" {
-		t.Fatal("cannot read ../../.github/ISSUE_TEMPLATE/agent-task.md")
+		t.Fatal("cannot read ../../../.github/ISSUE_TEMPLATE/agent-task.md")
 	}
 	if string(queue.AgentTaskTemplate) != want {
 		t.Fatal("internal/queue/templates/agent-task.md drifted from .github/ISSUE_TEMPLATE/agent-task.md")

@@ -93,7 +93,7 @@ var (
 )
 
 // appStubBin writes the token-helper stub once per test binary and
-// returns its path (0700, queue.Executable as the helper would be).
+// returns its path (0700, executable as the helper would be).
 func appStubBin(t *testing.T) string {
 	t.Helper()
 	appStubOnce.Do(func() {
@@ -139,7 +139,7 @@ func appTestPEM(t *testing.T) []byte {
 }
 
 // appStageSetup pins the credential paths (conf, key) into a temp dir,
-// clears the ambient pair and returns an queue.Env whose token helper is the
+// clears the ambient pair and returns a queue.Env whose token helper is the
 // stub. Each call mints its own paths, so tests never share files.
 func appStageSetup(t *testing.T) (e *queue.Env, conf, key string) {
 	t.Helper()

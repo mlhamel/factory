@@ -247,7 +247,7 @@ func appMintInProc(id, keyPath string, args ...string) (string, error) {
 // appMintAmbient is appMintInProc with no pair to pin: the built-in
 // mint runs on the ambient resolution — environment variables, else
 // the conf/key fallback files read from disk — the fallback shape of
-// appProbeMint when no queue.Executable external helper is on record.
+// appProbeMint when no executable external helper is on record.
 func appMintAmbient(args ...string) (string, error) {
 	stdout, stderr, code := ghapp.Run(args, ghapp.Options{})
 	if code != 0 {

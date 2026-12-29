@@ -64,7 +64,7 @@ func goldenUnit(t *testing.T, root, stateRoot, name string, interval int) []byte
 		"-e", "s|@SELF_BIN@|"+escapedSelf+"|g",
 		"-e", "s|@STATE_ROOT@|"+escapedState+"|g",
 		"-e", "s|@INTERVAL_MIN@|"+strconv.Itoa(interval)+"|g",
-		filepath.Join("templates", name)).Output()
+		filepath.Join("..", "templates", name)).Output()
 	if err != nil {
 		t.Fatal(err)
 	}

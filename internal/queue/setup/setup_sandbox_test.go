@@ -28,14 +28,14 @@ const (
 // here.
 func gvisorFixtureDigest(t *testing.T) string {
 	t.Helper()
-	sum, err := gvisorSHA512(filepath.Join("testdata", "gvisor.tar.bz2"))
+	sum, err := gvisorSHA512(filepath.Join("..", "testdata", "gvisor.tar.bz2"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return sum
 }
 
-// gvisorStageScript lays out the pins fixture: an queue.Executable
+// gvisorStageScript lays out the pins fixture: an executable
 // session-run script under <RepoDir>/docker/ with the versions.env
 // beside it — the same relative layout production resolves, and the one
 // queue.SandboxRunscPins reads. Parameterized so each leg pins its own pair.
@@ -163,7 +163,7 @@ func pinRunscRelease(t *testing.T, base string) {
 // release tarball.
 func gvisorReleaseServer(t *testing.T) *httptest.Server {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join("testdata", "gvisor.tar.bz2"))
+	data, err := os.ReadFile(filepath.Join("..", "testdata", "gvisor.tar.bz2"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +284,7 @@ func TestGvisorSetupPinsUnresolvable(t *testing.T) {
 	wantStep(t, step, setupActionRequired,
 		"restore versions.env (RUNSC_VERSION / RUNSC_SHA512) beside the session-run script's checkout")
 	sandboxWant(t, strings.Join(lines, "\n"),
-		"gvisor: runsc pins unresolvable: QUEUE_SANDBOX=gvisor requires an queue.Executable ",
+		"gvisor: runsc pins unresolvable: QUEUE_SANDBOX=gvisor requires an executable ",
 		" (override with QUEUE_DOCKER_SCRIPT)",
 	)
 	assertNothingWritten(t, binDir, daemonJSON)
@@ -615,7 +615,7 @@ func TestGvisorSetupEnvPinsWinOverTheFile(t *testing.T) {
 // gvisor.sh both resolve through (the Go test files are exempt: they
 // carry their own fixture pins).
 func TestGvisorSetupPinsHaveNoDriftedLiterals(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("..", "..", "versions.env"))
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "versions.env"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -633,7 +633,7 @@ func TestGvisorSetupPinsHaveNoDriftedLiterals(t *testing.T) {
 		".git": true, ".github": true, ".opencode": true, ".oc-xdg": true,
 		"build": true, "node_modules": true, "test": true, "eval": true,
 	}
-	err = filepath.WalkDir(filepath.Join("..", ".."), func(path string, d fs.DirEntry, err error) error {
+	err = filepath.WalkDir(filepath.Join("..", "..", ".."), func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}

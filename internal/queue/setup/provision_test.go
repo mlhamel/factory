@@ -170,7 +170,7 @@ func TestProvisionTargets(t *testing.T) {
 
 // TestProvisionInstallFresh provisions a host without the CLI: the
 // fixture must land in binDir under the redirected HOME with the exact
-// downloaded bytes, queue.Executable, no temp leftovers — found inside a
+// downloaded bytes, executable, no temp leftovers — found inside a
 // nested layout, since the extraction is layout-agnostic.
 func TestProvisionInstallFresh(t *testing.T) {
 	_, binDir := provBareHome(t)
