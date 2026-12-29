@@ -17,7 +17,8 @@ var installWantLog = "--user disable --now opencode-queue-drain.timer opencode-q
 	"--user daemon-reload\n" +
 	"--user is-active opencode-queue-respond@mlhamel--factory.service\n" +
 	"--user enable --now opencode-queue@mlhamel--factory.timer\n" +
-	"--user enable --now opencode-queue-rollup@mlhamel--factory.timer\n"
+	"--user enable --now opencode-queue-rollup@mlhamel--factory.timer\n" +
+	"--user enable --now opencode-tokens@mlhamel--factory.timer\n"
 
 var uninstallWantLog = "--user disable --now opencode-queue-drain.timer opencode-queue-drain.service\n" +
 	"--user stop opencode-queue-pass-mlhamel--factory-*.service\n" +
@@ -138,7 +139,8 @@ func TestInstallRendersUnitsGoldenVsSed(t *testing.T) {
 			"queue: watch it: journalctl --user -u '%s' -f\n"+
 			"queue: run one pass now: factory run\n"+
 			"queue: weekly rollup: %s appends the spend report to %s\n",
-		e.RepoDir, e.Slug, PassUnitPrefix(e.Slug)+"*.service", instanceRollupTimerName(e), filepath.Join(e.Root, "rollup.log"))
+		e.RepoDir, e.Slug, PassUnitPrefix(e.Slug)+"*.service", instanceRollupTimerName(e), filepath.Join(e.Root, "rollup.log")) +
+		fmt.Sprintf("queue: weekly tokens audit: %s runs one oc-tokens pass over recent sessions, journal-logged\n", InstanceTokensTimerName(e))
 	if out != want {
 		t.Fatalf("output:\nwant: %q\ngot:  %q", want, out)
 	}
@@ -155,6 +157,8 @@ func TestInstallRendersUnitsGoldenVsSed(t *testing.T) {
 		{InstanceRollupServiceName(e), RollupServiceTempl},
 		{instanceRollupTimerName(e), RollupTimerTempl},
 		{InstanceRespondServiceName(e), RespondServiceTempl},
+		{InstanceTokensServiceName(e), TokensServiceTempl},
+		{InstanceTokensTimerName(e), TokensTimerTempl},
 	} {
 		rendered, err := os.ReadFile(filepath.Join(units, unit.installed))
 		if err != nil {
@@ -217,7 +221,8 @@ func TestInstallRerendersStaleRespondUnitAndAligns(t *testing.T) {
 			"queue: watch it: journalctl --user -u '%s' -f\n"+
 			"queue: run one pass now: factory run\n"+
 			"queue: weekly rollup: %s appends the spend report to %s\n",
-		e.RepoDir, e.Slug, PassUnitPrefix(e.Slug)+"*.service", instanceRollupTimerName(e), filepath.Join(e.Root, "rollup.log")) + align
+		e.RepoDir, e.Slug, PassUnitPrefix(e.Slug)+"*.service", instanceRollupTimerName(e), filepath.Join(e.Root, "rollup.log")) +
+		fmt.Sprintf("queue: weekly tokens audit: %s runs one oc-tokens pass over recent sessions, journal-logged\n", InstanceTokensTimerName(e)) + align
 	if out != want {
 		t.Fatalf("output:\nwant: %q\ngot:  %q", want, out)
 	}
@@ -398,6 +403,8 @@ func TestInstallRendersUnitsAmpersandRoot(t *testing.T) {
 		{InstanceRollupServiceName(e), RollupServiceTempl},
 		{instanceRollupTimerName(e), RollupTimerTempl},
 		{InstanceRespondServiceName(e), RespondServiceTempl},
+		{InstanceTokensServiceName(e), TokensServiceTempl},
+		{InstanceTokensTimerName(e), TokensTimerTempl},
 	} {
 		rendered, err := os.ReadFile(filepath.Join(units, unit.installed))
 		if err != nil {
@@ -880,6 +887,8 @@ func TestUninstallRemovesUnits(t *testing.T) {
 		filepath.Join(units, InstanceEnvName(e)),
 		filepath.Join(units, InstanceRollupServiceName(e)),
 		filepath.Join(units, instanceRollupTimerName(e)),
+		filepath.Join(units, InstanceTokensServiceName(e)),
+		filepath.Join(units, InstanceTokensTimerName(e)),
 	}
 	for _, path := range created {
 		if err := os.WriteFile(path, []byte("unit\n"), 0o644); err != nil {
@@ -922,6 +931,8 @@ func TestUninstallWithoutSystemctl(t *testing.T) {
 		filepath.Join(units, InstanceEnvName(e)),
 		filepath.Join(units, InstanceRollupServiceName(e)),
 		filepath.Join(units, instanceRollupTimerName(e)),
+		filepath.Join(units, InstanceTokensServiceName(e)),
+		filepath.Join(units, InstanceTokensTimerName(e)),
 	}
 	for _, path := range created {
 		if err := os.WriteFile(path, []byte("unit\n"), 0o644); err != nil {
@@ -1081,6 +1092,8 @@ func TestUninstallRemovesLegacyInstanceFiles(t *testing.T) {
 		filepath.Join(units, InstanceEnvName(e)),
 		filepath.Join(units, InstanceRollupServiceName(e)),
 		filepath.Join(units, instanceRollupTimerName(e)),
+		filepath.Join(units, InstanceTokensServiceName(e)),
+		filepath.Join(units, InstanceTokensTimerName(e)),
 	}
 	for _, path := range created {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

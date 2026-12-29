@@ -19,7 +19,7 @@ import (
 	"github.com/mlhamel/factory/internal/spinner"
 )
 
-//go:embed templates/opencode-queue@.service templates/opencode-queue@.timer templates/opencode-queue-respond@.service templates/opencode-queue-rollup@.service templates/opencode-queue-rollup@.timer
+//go:embed templates/opencode-queue@.service templates/opencode-queue@.timer templates/opencode-queue-respond@.service templates/opencode-queue-rollup@.service templates/opencode-queue-rollup@.timer templates/opencode-tokens@.service templates/opencode-tokens@.timer
 var unitTemplates embed.FS
 
 // Unit template names — the systemd templated-unit names install
@@ -31,6 +31,8 @@ const (
 	RespondServiceTempl = "opencode-queue-respond@.service"
 	RollupServiceTempl  = "opencode-queue-rollup@.service"
 	RollupTimerTempl    = "opencode-queue-rollup@.timer"
+	TokensServiceTempl  = "opencode-tokens@.service"
+	TokensTimerTempl    = "opencode-tokens@.timer"
 )
 
 // Pre-rename unit names (issue #135): only the legacy-removal and
@@ -64,6 +66,14 @@ func InstanceRollupServiceName(e *Env) string {
 
 func instanceRollupTimerName(e *Env) string {
 	return fmt.Sprintf("opencode-queue-rollup@%s.timer", e.Slug)
+}
+
+func InstanceTokensServiceName(e *Env) string {
+	return fmt.Sprintf("opencode-tokens@%s.service", e.Slug)
+}
+
+func InstanceTokensTimerName(e *Env) string {
+	return fmt.Sprintf("opencode-tokens@%s.timer", e.Slug)
 }
 
 func InstanceEnvName(e *Env) string {
@@ -343,6 +353,11 @@ func Install(e *Env) (string, string, error) {
 		{TimerTemplateName, InstanceTimerName(e)},
 		{RollupServiceTempl, InstanceRollupServiceName(e)},
 		{RollupTimerTempl, instanceRollupTimerName(e)},
+		// Issue #1201: the weekly token-efficiency audit renders here
+		// too — one plain install pass keeps every per-repo unit
+		// (drainer, respond, rollup, tokens) in step with its template.
+		{TokensServiceTempl, InstanceTokensServiceName(e)},
+		{TokensTimerTempl, InstanceTokensTimerName(e)},
 		// Issue #727: the respond instance renders here too — one
 		// plain install pass re-renders it so a drifted ExecStart (a
 		// CLI the binary no longer spells, the #718-style crash loop)
@@ -356,7 +371,7 @@ func Install(e *Env) (string, string, error) {
 			return "", "", err
 		}
 		// Only the timer template carries @INTERVAL_MIN@ (#679); the
-		// other four render unchanged. Unset, the effective cadence is
+		// other six render unchanged. Unset, the effective cadence is
 		// the built-in 1.
 		data = bytes.ReplaceAll(data, []byte("@INTERVAL_MIN@"), []byte(strconv.Itoa(e.GetTimerIntervalMinutes())))
 		if err := renderUnit(data, root, self, e.Root, filepath.Join(e.UnitDir, unit.installed)); err != nil {
@@ -386,6 +401,9 @@ func Install(e *Env) (string, string, error) {
 	if err := exec.Command("systemctl", "--user", "enable", "--now", instanceRollupTimerName(e)).Run(); err != nil {
 		return "", "", err
 	}
+	if err := exec.Command("systemctl", "--user", "enable", "--now", InstanceTokensTimerName(e)).Run(); err != nil {
+		return "", "", err
+	}
 	out := ""
 	if migrated {
 		out += fmt.Sprintf(
@@ -399,6 +417,8 @@ func Install(e *Env) (string, string, error) {
 			"queue: watch it: journalctl --user -u '%s' -f\n"+
 			"queue: run one pass now: factory run\n"+
 			"queue: weekly rollup: %s appends the spend report to %s\n", CadencePhrase(e.GetTimerIntervalMinutes()), repo, root, e.Slug, PassUnitPrefix(e.Slug)+"*.service", instanceRollupTimerName(e), filepath.Join(e.Root, "rollup.log"))
+	out += fmt.Sprintf(
+		"queue: weekly tokens audit: %s runs one oc-tokens pass over recent sessions, journal-logged\n", InstanceTokensTimerName(e))
 	out += keptKnobsNote(kept)
 	if wasActive {
 		out += alignRespondUnit(e, respond)
@@ -512,7 +532,8 @@ func oldLayoutStateExists(e *Env) bool {
 func Uninstall(e *Env) (string, error) {
 	timer := InstanceTimerName(e)
 	removed := []string{LegacyServiceName, LegacyTimerName, InstanceServiceName(e), timer,
-		InstanceRollupServiceName(e), instanceRollupTimerName(e)}
+		InstanceRollupServiceName(e), instanceRollupTimerName(e),
+		InstanceTokensServiceName(e), InstanceTokensTimerName(e)}
 	stopLegacyUnits(e)
 	stopPassUnits(e)
 	for _, name := range removed {
@@ -611,8 +632,8 @@ func systemctlUnitActive(unit string) bool {
 	return err == nil && strings.TrimSpace(string(out)) == "active"
 }
 
-// unitFileNames lists the six per-repo artifacts Install renders into
-// UnitDir: the five instance units plus the env file feeding them —
+// unitFileNames lists the eight per-repo artifacts Install renders into
+// UnitDir: the seven instance units plus the env file feeding them —
 // the file set both the setup report row (#746) and the --check line
 // verify.
 func unitFileNames(e *Env) []string {
@@ -622,6 +643,8 @@ func unitFileNames(e *Env) []string {
 		InstanceRespondServiceName(e),
 		InstanceRollupServiceName(e),
 		instanceRollupTimerName(e),
+		InstanceTokensServiceName(e),
+		InstanceTokensTimerName(e),
 		InstanceEnvName(e),
 	}
 }
@@ -651,6 +674,14 @@ func checkUnits(e *Env) (string, setupStep) {
 	timer := InstanceTimerName(e)
 	if !systemctlUnitActive(timer) {
 		return "units: timer " + timer + " not active — factory install would enable the drainer (--check)",
+			setupStep{"units", setupActionRequired, "run: factory install"}
+	}
+	// Issue #1201: the --check line reports the tokens timer read-only
+	// alongside the drain timer, so a missed audit pass is visible
+	// without running Install.
+	tokens := InstanceTokensTimerName(e)
+	if !systemctlUnitActive(tokens) {
+		return "units: tokens timer " + tokens + " not active — factory install would enable the audit (--check)",
 			setupStep{"units", setupActionRequired, "run: factory install"}
 	}
 	return fmt.Sprintf("units: all %d present", len(unitFileNames(e))), setupStep{"units", setupVerified, ""}

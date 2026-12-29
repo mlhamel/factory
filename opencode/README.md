@@ -390,7 +390,10 @@ efficiency, and health baselines (median tokens of non-spiral sessions).
 
 Read-only (WAL-aware `mode=ro`, pre-checkpoint fallback), safe to run while
 opencode is live. Needs `python3` (stdlib only). Run it weekly or after
-model/agent changes.
+model/agent changes — the weekly leg is automated by a systemd user timer
+(`opencode-tokens@<instance>`, installed per repo by `factory setup`
+alongside the drainer and rollup units; #1201), with dated reports kept
+under `opencode/reports/`.
 
 The `token-optimization` skill holds the playbook this report feeds:
 ingestion boundaries (ripgrep `.gitignore`/`.ignore` semantics, no
