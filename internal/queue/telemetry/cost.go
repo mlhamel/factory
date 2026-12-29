@@ -1,4 +1,4 @@
-package queue
+package telemetry
 
 import (
 	"crypto/sha256"
@@ -13,23 +13,30 @@ import (
 	"sync"
 )
 
+// PromptTemplate is the drain prompt template the binary embeds: the
+// giant raw const stays queue-side (prompt.go), the queue wires the
+// value here at init (telemetrywiring.go). Wiring, not a seam — the
+// template is a constant per binary, not per-run plumbing.
+var PromptTemplate string
+
 // costPromptDigest resolves the prompt-version digest stamped on every
 // cost record: the first 12 hex chars of the sha256 over the drain
 // prompt template the binary embeds. sync.OnceValue pins it to one
-// computation — the template is a compile-time const, so the digest is
-// constant per binary and any two records carry comparable values.
+// computation — the first append resolves it after init has wired the
+// template, so the digest is constant per binary and any two records
+// carry comparable values.
 var costPromptDigest = sync.OnceValue(func() string {
-	sum := sha256.Sum256([]byte(promptTemplate))
+	sum := sha256.Sum256([]byte(PromptTemplate))
 	return hex.EncodeToString(sum[:6])
 })
 
-// appendCost writes rec as one JSON line onto e.CostFile, creating
+// AppendCost writes rec as one JSON line onto e.CostFile, creating
 // the file and its parent dir on demand and never truncating. It is
 // the single write funnel for the cost log, which is why the
 // prompt-version stamp happens here: sentinel, pass, review-family
 // and clean-reap records all carry the identity without any call-site
 // remembering to set it.
-func appendCost(e *Env, rec costRecord) error {
+func AppendCost(e *Env, rec costRecord) error {
 	if e == nil || e.CostFile == "" {
 		return nil
 	}
@@ -53,21 +60,21 @@ func appendCost(e *Env, rec costRecord) error {
 	return err
 }
 
-// recordCost appends rec to the cost log, turning any failure into a
+// RecordCost appends rec to the cost log, turning any failure into a
 // say() warning: cost recording is best-effort and must never break a
 // drain or review pass.
-func recordCost(e *Env, rec costRecord, say func(string)) {
+func RecordCost(e *Env, rec costRecord, say func(string)) {
 	if say == nil {
 		say = func(string) {}
 	}
-	if err := appendCost(e, rec); err != nil {
+	if err := AppendCost(e, rec); err != nil {
 		say(fmt.Sprintf("queue: WARNING cost log: %v\n", err))
 	}
 }
 
-// costSeconds truncates a duration to milliseconds so the JSONL log
+// CostSeconds truncates a duration to milliseconds so the JSONL log
 // stays readable.
-func costSeconds(s float64) float64 {
+func CostSeconds(s float64) float64 {
 	return math.Round(s*1000) / 1000
 }
 

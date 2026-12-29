@@ -83,16 +83,6 @@ const (
 	provBlockSeparator = "| --- | --- | --- | --- | --- | --- |"
 )
 
-// counts unpacks a sessionUsage into its billing pair; false when the
-// runner exposed no usable accounting (degrade to unknown, never
-// fail a session — the same contract sessionUsage's doc carries).
-func (u sessionUsage) counts() (int64, int64, bool) {
-	if u.tokensIn == nil || u.tokensOut == nil {
-		return 0, 0, false
-	}
-	return *u.tokensIn, *u.tokensOut, true
-}
-
 // provKnown renders the unknown placeholder for a provenance cell the
 // session gave no value for.
 const provUnknown = "unknown"
@@ -109,7 +99,7 @@ func provenanceRow(ps provenanceSession) string {
 		provider = provUnknown
 	}
 	tokens := provUnknown
-	if in, out, ok := ps.usage.counts(); ok {
+	if in, out, ok := ps.usage.Counts(); ok {
 		tokens = fmt.Sprintf("%d in / %d out", in, out)
 	}
 	return fmt.Sprintf("| %s | %s | %s | %s | %s | %vs |\n",

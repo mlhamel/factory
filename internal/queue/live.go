@@ -108,33 +108,6 @@ func LiveShow(e *Env, args []string, interval time.Duration, stdout io.Writer) (
 	}, true
 }
 
-// readCostRecords parses the whole costs.jsonl one line at a time,
-// skipping unparseable lines; the file is writer-owned (appendCost),
-// so a torn trailing write degrades to fewer records rather than an
-// error.
-func readCostRecords(e *Env) []costRecord {
-	if e == nil || e.CostFile == "" {
-		return nil
-	}
-	raw, err := os.ReadFile(e.CostFile)
-	if err != nil {
-		return nil
-	}
-	out := []costRecord{}
-	for _, line := range strings.Split(string(raw), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		var rec costRecord
-		if json.Unmarshal([]byte(line), &rec) != nil || rec.Kind == "" {
-			continue
-		}
-		out = append(out, rec)
-	}
-	return out
-}
-
 // latestTerminalRecord returns the newest cost record for this issue
 // whose Time is at-or-after the watched session's start — the
 // session's own ending, whatever session wrote it. Records before the

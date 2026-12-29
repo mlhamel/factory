@@ -1,4 +1,4 @@
-package queue
+package telemetry
 
 import (
 	"bufio"
@@ -14,9 +14,9 @@ import (
 	"time"
 )
 
-const estimateQuietWindow = 15 * time.Minute
+const EstimateQuietWindow = 15 * time.Minute
 
-// stepEstimate is the live completion estimate for a working session.
+// StepEstimate is the live completion estimate for a working session.
 // It has no file of its own: the drainer derives it host-side from the
 // session log's todowrite milestones — the same stream it already
 // tails. The agent's sandbox cannot write the queue log dir (the
@@ -28,7 +28,7 @@ const estimateQuietWindow = 15 * time.Minute
 // EtaLow/EtaHigh (seconds) project the remaining comparable-session
 // time when history can. Signals carries the raw per-signal values
 // behind all of it.
-type stepEstimate struct {
+type StepEstimate struct {
 	Percent    int              `json:"percent"`
 	Step       string           `json:"step"`
 	Low        int              `json:"low"`
@@ -72,10 +72,10 @@ func parseTrackerTodos(input []byte) []trackerTodo {
 // started milestone is past its zero point, so the estimate moves when
 // a step starts and again when it lands, not only on landing. The
 // estimate is advisory display state — it never gates anything.
-func estimateFromTodos(todos []trackerTodo) (stepEstimate, bool) {
+func estimateFromTodos(todos []trackerTodo) (StepEstimate, bool) {
 	total := len(todos)
 	if total == 0 {
-		return stepEstimate{}, false
+		return StepEstimate{}, false
 	}
 	done, doing := 0, 0
 	label := ""
@@ -86,7 +86,7 @@ func estimateFromTodos(todos []trackerTodo) (stepEstimate, bool) {
 		case "in_progress":
 			doing++
 			if label == "" {
-				label = truncLogValue(oneLine(td.Content))
+				label = TruncLogValue(OneLine(td.Content))
 			}
 		}
 	}
@@ -98,12 +98,12 @@ func estimateFromTodos(todos []trackerTodo) (stepEstimate, bool) {
 	if label != "" {
 		step += " — " + label
 	}
-	return stepEstimate{Percent: percent, Step: step}, true
+	return StepEstimate{Percent: percent, Step: step}, true
 }
 
-// eventTime extracts a log line's millisecond-epoch timestamp the same
+// EventTime extracts a log line's millisecond-epoch timestamp the same
 // way eventStamp renders it; zero when the line carries none.
-func eventTime(ev *logEvent) time.Time {
+func EventTime(ev *LogEvent) time.Time {
 	switch t := ev.Timestamp.(type) {
 	case float64:
 		if t >= 0 {
@@ -147,7 +147,7 @@ func resetEstimateCache() {
 	estimateCache = map[string]estimateCacheEntry{}
 }
 
-// readEstimate derives the live estimate for one session log. The
+// ReadEstimate derives the live estimate for one session log. The
 // freshness gate is the log's mtime — the same quiet-window signal the
 // live watch attaches on; the state comes from the newest todowrite
 // milestones in the log, parsed incrementally per read, and the
@@ -156,10 +156,10 @@ func resetEstimateCache() {
 // is false when the log is quiet, unreadable, or carries no tracker
 // milestone — callers degrade to their checkbox/elapsed blend without
 // noise.
-func readEstimate(logFile string, now time.Time) (est stepEstimate, at time.Time, ok bool) {
+func ReadEstimate(logFile string, now time.Time) (est StepEstimate, at time.Time, ok bool) {
 	info, err := os.Stat(logFile)
-	if err != nil || now.Sub(info.ModTime()) > estimateQuietWindow {
-		return stepEstimate{}, time.Time{}, false
+	if err != nil || now.Sub(info.ModTime()) > EstimateQuietWindow {
+		return StepEstimate{}, time.Time{}, false
 	}
 	key := filepath.Clean(logFile)
 	estimateMu.Lock()
@@ -187,7 +187,7 @@ func readEstimate(logFile string, now time.Time) (est stepEstimate, at time.Time
 		Churn:   entry.churn,
 	})
 	if !ok {
-		return stepEstimate{}, time.Time{}, false
+		return StepEstimate{}, time.Time{}, false
 	}
 	return est, entry.at, true
 }
@@ -222,11 +222,11 @@ func scanTrackerEvents(logFile string, entry estimateCacheEntry) estimateCacheEn
 		}
 		entry.offset += int64(len(line))
 		if ev := parseToolUseLine(line); ev != nil {
-			if ts := eventTime(ev); !ts.IsZero() && entry.started.IsZero() {
+			if ts := EventTime(ev); !ts.IsZero() && entry.started.IsZero() {
 				entry.started = ts // session anchor: first todowrite
 			}
 			if todos := parseTrackerTodos(ev.Part.State.Input); todos != nil {
-				entry = foldTrackerPlan(entry, todos, eventTime(ev))
+				entry = foldTrackerPlan(entry, todos, EventTime(ev))
 			}
 		}
 	}
@@ -272,8 +272,8 @@ func foldTrackerPlan(entry estimateCacheEntry, todos []trackerTodo, ts time.Time
 
 // parseToolUseLine decodes one log line and matches todowrite tool_use
 // events with a state payload; nil for anything else.
-func parseToolUseLine(line []byte) *logEvent {
-	var ev logEvent
+func parseToolUseLine(line []byte) *LogEvent {
+	var ev LogEvent
 	if json.Unmarshal(line, &ev) != nil || ev.Type != "tool_use" {
 		return nil
 	}
@@ -283,11 +283,11 @@ func parseToolUseLine(line []byte) *logEvent {
 	return &ev
 }
 
-func estimateSegment(est stepEstimate) string {
+func estimateSegment(est StepEstimate) string {
 	return fmt.Sprintf("~%d%% (estimate)", est.Percent)
 }
 
-func estimateAgo(d time.Duration) string {
+func EstimateAgo(d time.Duration) string {
 	if d < 0 {
 		d = 0
 	}
@@ -298,7 +298,7 @@ func estimateAgo(d time.Duration) string {
 }
 
 func estimateTailSegment(logFile string, now time.Time) string {
-	est, at, ok := readEstimate(logFile, now)
+	est, at, ok := ReadEstimate(logFile, now)
 	if !ok {
 		return ""
 	}
@@ -307,7 +307,16 @@ func estimateTailSegment(logFile string, now time.Time) string {
 		seg += " · " + est.Step
 	}
 	if !at.IsZero() {
-		seg += " · updated " + estimateAgo(now.Sub(at)) + " ago"
+		seg += " · updated " + EstimateAgo(now.Sub(at)) + " ago"
 	}
 	return seg
+}
+
+// OrDash renders an empty string as "-" — the placeholder spelled for
+// an unknown field in the estimate tables.
+func OrDash(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return "-"
+	}
+	return s
 }

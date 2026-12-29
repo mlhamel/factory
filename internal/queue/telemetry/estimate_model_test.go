@@ -1,4 +1,4 @@
-package queue
+package telemetry
 
 import (
 	"math"
@@ -15,7 +15,7 @@ func costRow(repo, issue string, dur float64) costRecord {
 }
 
 // modelSignal finds one named raw signal in an estimate.
-func modelSignal(est stepEstimate, name string) (estimateSignal, bool) {
+func modelSignal(est StepEstimate, name string) (estimateSignal, bool) {
 	for _, sig := range est.Signals {
 		if sig.Name == name {
 			return sig, true
@@ -25,7 +25,7 @@ func modelSignal(est stepEstimate, name string) (estimateSignal, bool) {
 }
 
 // requireSignal fails the test unless the named signal is present.
-func requireSignal(t *testing.T, est stepEstimate, name string) estimateSignal {
+func requireSignal(t *testing.T, est StepEstimate, name string) estimateSignal {
 	t.Helper()
 	sig, ok := modelSignal(est, name)
 	if !ok {
@@ -35,7 +35,7 @@ func requireSignal(t *testing.T, est stepEstimate, name string) estimateSignal {
 }
 
 // noSignal fails the test when the named signal is present.
-func noSignal(t *testing.T, est stepEstimate, name string) {
+func noSignal(t *testing.T, est StepEstimate, name string) {
 	t.Helper()
 	if _, ok := modelSignal(est, name); ok {
 		t.Errorf("signal %q must be absent, found %+v", name, est.Signals)
@@ -489,7 +489,7 @@ func TestReadEstimateChurnWidensAndAdvanceResets(t *testing.T) {
 
 	// Baseline: the rework count starts at zero.
 	appendTodowriteAt(t, logFile, now.Add(-5*time.Minute), plan(3, 1, "implement", 10))
-	est, _, ok := readEstimate(logFile, now)
+	est, _, ok := ReadEstimate(logFile, now)
 	if !ok || est.Percent != 35 {
 		t.Fatalf("baseline: ok=%v est=%+v", ok, est)
 	}
@@ -499,7 +499,7 @@ func TestReadEstimateChurnWidensAndAdvanceResets(t *testing.T) {
 	// high... at churn 2: half 12, conf 0.76.
 	appendTodowriteAt(t, logFile, now, plan(3, 1, "implement", 10))
 	appendTodowriteAt(t, logFile, now, plan(3, 1, "implement", 10))
-	est, estAt, ok := readEstimate(logFile, now)
+	est, estAt, ok := ReadEstimate(logFile, now)
 	if !ok || est.Percent != 35 || est.Low != 23 || est.High != 47 || est.Confidence != "high" {
 		t.Errorf("churn 2: ok=%v est=%+v estAt=%v", ok, est, estAt)
 	}
@@ -512,7 +512,7 @@ func TestReadEstimateChurnWidensAndAdvanceResets(t *testing.T) {
 
 	// The done count advancing resets churn and the interval.
 	appendTodowriteAt(t, logFile, now, plan(6, 1, "implement", 10))
-	est, _, ok = readEstimate(logFile, now)
+	est, _, ok = ReadEstimate(logFile, now)
 	if !ok || est.Percent != 65 || est.Low != 55 || est.High != 75 || est.Confidence != "high" {
 		t.Errorf("advance: ok=%v est=%+v", ok, est)
 	}
@@ -529,7 +529,7 @@ func TestReadEstimateDownwardMovementAndClears(t *testing.T) {
 
 	// A far-along plan.
 	appendTodowriteAt(t, logFile, now.Add(-time.Minute), plan(9, 1, "implement", 10))
-	if est, _, ok := readEstimate(logFile, now); !ok || est.Percent != 95 {
+	if est, _, ok := ReadEstimate(logFile, now); !ok || est.Percent != 95 {
 		t.Fatalf("far along: ok=%v est=%+v", ok, est)
 	}
 
@@ -538,7 +538,7 @@ func TestReadEstimateDownwardMovementAndClears(t *testing.T) {
 	// (2 + half-credit doing of 10 -> 25%). The no-advance fold
 	// records churn 1, widening by a tenth: half 11 -> 14/36.
 	appendTodowriteAt(t, logFile, now, plan(2, 1, "refactor", 10))
-	est, _, ok := readEstimate(logFile, now)
+	est, _, ok := ReadEstimate(logFile, now)
 	if !ok || est.Percent != 25 || est.Low != 14 || est.High != 36 {
 		t.Errorf("downward rebuild: ok=%v est=%+v", ok, est)
 	}
@@ -547,11 +547,11 @@ func TestReadEstimateDownwardMovementAndClears(t *testing.T) {
 	// re-establishes from a clean churn slate (2 done + half-credit
 	// doing of 3 -> 83%).
 	appendTodowriteAt(t, logFile, now, []trackerTodo{})
-	if _, _, ok := readEstimate(logFile, now); ok {
+	if _, _, ok := ReadEstimate(logFile, now); ok {
 		t.Error("cleared plan must not render an estimate")
 	}
 	appendTodowriteAt(t, logFile, now, plan(2, 1, "implement", 3))
-	est, _, ok = readEstimate(logFile, now)
+	est, _, ok = ReadEstimate(logFile, now)
 	if !ok || est.Percent != 83 || est.Confidence != "high" {
 		t.Errorf("re-established: ok=%v est=%+v", ok, est)
 	}
@@ -565,7 +565,7 @@ func TestReadEstimateNoTrackerStaysUnknown(t *testing.T) {
 	// A log carrying only todos-less events never estimates.
 	logFile := filepath.Join(dir, "issue-23-20261220-100000.log")
 	appendTodowriteAt(t, logFile, now.Add(-time.Minute), nil)
-	if _, _, ok := readEstimate(logFile, now); ok {
+	if _, _, ok := ReadEstimate(logFile, now); ok {
 		t.Error("todos-less log must not render an estimate")
 	}
 
@@ -578,7 +578,7 @@ func TestReadEstimateNoTrackerStaysUnknown(t *testing.T) {
 	if err := os.Chtimes(bare, now, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, ok := readEstimate(bare, now); ok {
+	if _, _, ok := ReadEstimate(bare, now); ok {
 		t.Error("tracker-less log must not render an estimate")
 	}
 }

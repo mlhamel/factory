@@ -871,10 +871,3 @@ func sandboxLiveProbe(e *Env, k sandboxKnobs, effectiveRuntime, scriptPath strin
 	}
 	r.ok(fmt.Sprintf("%s — %s", name, detail))
 }
-
-func orDash(s string) string {
-	if strings.TrimSpace(s) == "" {
-		return "-"
-	}
-	return s
-}

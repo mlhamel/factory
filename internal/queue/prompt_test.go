@@ -3,6 +3,7 @@ package queue
 import (
 	"flag"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -1089,5 +1090,38 @@ func TestBuildPromptPhaseBudgets(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("prompt missing %q", want)
 		}
+	}
+}
+
+// The prompt carries the autopsy only when the issue's record exists —
+// the golden covers the recordless shape; this seeds one and checks
+// the bullet lands and the placeholder never leaks. (Tests the root
+// prompt assembly; the record itself is telemetry's.)
+func TestAutopsyPromptInjection(t *testing.T) {
+	e := &Env{UnproductiveStateFile: filepath.Join(t.TempDir(), "unproductive-state.json")}
+	if err := writeUnproductive(e, unproductiveState{
+		"42": {Count: 1, Passes: []unproductivePass{
+			{Stamp: "s1", Verdict: "exit 1", Class: autopsyClassOversize, Evidence: "at least 5 dirty files sat uncommitted at the pass's end"},
+		}, NextMaterial: "narrower scope/split"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got := buildPrompt(e, "github.com/mlhamel/factory", "42", "body", "20261222-090000")
+	for _, want := range []string{
+		"- **Autopsy of your previous passes on this issue**",
+		"pass s1: exit 1 — failed as `oversize`",
+		"try the ONE material change no previous pass tried: `narrower scope/split`",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("prompt lacks %q", want)
+		}
+	}
+	if strings.Contains(got, "{{AUTOPSY}}") {
+		t.Error("the placeholder leaked into the rendered prompt")
+	}
+	// A recordless issue keeps exactly the golden's blank-line shape.
+	bare := buildPrompt(&Env{Labels: defaultLabels}, "github.com/mlhamel/factory", "42", "body", "20261222-090000")
+	if strings.Contains(bare, "- **Autopsy of your previous passes") {
+		t.Error("a recordless issue must not render the autopsy bullet")
 	}
 }

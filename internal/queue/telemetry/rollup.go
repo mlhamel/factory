@@ -1,7 +1,8 @@
-package queue
+package telemetry
 
 import (
 	"fmt"
+	"github.com/mlhamel/factory/internal/queue/config"
 	"os"
 	"path/filepath"
 	"sort"
@@ -16,7 +17,7 @@ func Rollup(e *Env, args []string) (string, error) {
 	for _, arg := range args {
 		return "", ArgError("rollup", fmt.Sprintf("rollup: unknown argument '%s'", arg))
 	}
-	MigrateLegacy(e)
+	config.MigrateLegacy(e)
 	return runRollup(e, time.Now())
 }
 
@@ -223,7 +224,7 @@ func rollupFoot(b *strings.Builder, path string, read, skipped, undated int) {
 }
 
 func rollupCostPath(e *Env) string {
-	return pathMaybeHome(os.Getenv("QUEUE_COST_FILE"),
+	return config.PathMaybeHome(os.Getenv("QUEUE_COST_FILE"),
 		filepath.Join(e.Root, "costs.jsonl"))
 }
 

@@ -17,7 +17,7 @@ var provSession = provenanceSession{
 	model:    "ollama/glm-5.3-flash:cloud",
 	provider: "ollama",
 	duration: 41.5,
-	usage:    sessionUsage{tokensIn: ptr64(1200), tokensOut: ptr64(340)},
+	usage:    sessionUsage{TokensIn: ptr64(1200), TokensOut: ptr64(340)},
 }
 
 // wantProvBlock is the exact block provSession renders — one row,

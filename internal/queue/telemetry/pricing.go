@@ -8,7 +8,7 @@
 // record is priced by exact model name, else by the optional
 // fallback entry, else it is unpriced and says so.
 
-package queue
+package telemetry
 
 import (
 	"encoding/json"
@@ -54,7 +54,7 @@ const pricingFilename = "pricing.json"
 // the parent of every per-repo state root, so one file prices them
 // all and sits beside the costs.jsonl it estimates.
 func pricingPath() string {
-	if f := pathMaybeHome(os.Getenv("QUEUE_PRICING_FILE"), ""); f != "" {
+	if f := config.PathMaybeHome(os.Getenv("QUEUE_PRICING_FILE"), ""); f != "" {
 		return f
 	}
 	return filepath.Join(config.StateQueueBase(), pricingFilename)

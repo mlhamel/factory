@@ -1,4 +1,4 @@
-package queue
+package telemetry
 
 import (
 	"fmt"
@@ -103,7 +103,7 @@ func TestRollupUndatedOnlyQuiet(t *testing.T) {
 }
 
 // TestRollupRoundTripWriterAndNumericIssue is the #1162 acceptance
-// round trip: appendCost (the writer) serializes issue as a JSON
+// round trip: AppendCost (the writer) serializes issue as a JSON
 // string ("1162"), and the rollup lens must decode those lines with
 // skipped == 0 — plus the legacy bare-number form (1162) older logs
 // carry, both through the one shared reader (readCostEntries) stats
@@ -114,16 +114,16 @@ func TestRollupRoundTripWriterAndNumericIssue(t *testing.T) {
 	e.CostFile = filepath.Join(e.Root, "costs.jsonl")
 
 	// Legacy log line first (bare number), then the writer appends its
-	// own record (string issue; appendCost creates the file on demand).
+	// own record (string issue; AppendCost creates the file on demand).
 	rollupWriteLog(t, e, rollupLine(rollupNow.Add(-2*time.Hour), "mlhamel/factory", 1162, nil, nil, 60, "timeout"))
 	tokIn := int64(1200)
-	if err := appendCost(e, costRecord{
+	if err := AppendCost(e, costRecord{
 		Time: rollupNow.Add(-time.Hour).UTC().Format(time.RFC3339),
 		Repo: "mlhamel/factory", Issue: "1162", Kind: "pass",
 		Model: "stub/model", TokensIn: &tokIn, DurationS: 42.5,
 		Outcome: "pr",
 	}); err != nil {
-		t.Fatalf("appendCost: %v", err)
+		t.Fatalf("AppendCost: %v", err)
 	}
 
 	// Reader level: the shared read sees both forms, nothing skipped.

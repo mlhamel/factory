@@ -1,4 +1,4 @@
-package queue
+package telemetry
 
 // Stats is the read-only cost-history lens over costs.jsonl (#714): the
 // same per-session records rollup reads, grouped and filtered freely —
@@ -28,20 +28,20 @@ import (
 	"github.com/mlhamel/factory/internal/theme"
 )
 
-// statsSource is one costs.jsonl to read: dir names the state-root
+// StatsSource is one costs.jsonl to read: Dir names the state-root
 // directory the file was found under — the repo fallback for records
-// that leave their repo field blank — and logs is the session-log dir
+// that leave their repo field blank — and Logs is the session-log dir
 // paired with that repo (the queue's sibling logs/ of the cost file;
 // the explicit repo honors QUEUE_LOG_DIR). Every construction path
-// sets it; a source whose dir names no readable logs scans empty.
-type statsSource struct {
-	dir  string
-	path string
-	logs string
-	// state is the source's paired unproductive-state.json (#1175):
+// sets it; a source whose Dir names no readable logs scans empty.
+type StatsSource struct {
+	Dir  string
+	Path string
+	Logs string
+	// State is the source's paired unproductive-state.json (#1175):
 	// the tally always lives beside the costs.jsonl it tracks, so the
-	// class breakdown derives it as a sibling of path.
-	state string
+	// class breakdown derives it as a sibling of Path.
+	State string
 }
 
 // statsParse reads one costs.jsonl through the shared reader
@@ -158,11 +158,11 @@ const (
 // tallest glyph █ once per ceil(v/max·8) steps, and statsSpark borrows
 // the bottom glyph ▁ only for a real zero (· stays an unknown). No font,
 // no library.
-const statsRamp = "▁▂▃▄▅▆▇█"
+const StatsRamp = "▁▂▃▄▅▆▇█"
 
 // statsRampRunes is the ramp cut by rune, not byte: the glyphs are
-// three bytes in UTF-8 and statsRamp[:n] would slice mid-rune.
-var statsRampRunes = []rune(statsRamp)
+// three bytes in UTF-8 and StatsRamp[:n] would slice mid-rune.
+var statsRampRunes = []rune(StatsRamp)
 
 var statsSpanRe = regexp.MustCompile(`^([0-9]+)([dwm])$`)
 
@@ -173,7 +173,7 @@ var statsValueFlags = map[string]bool{
 	"--kind": true, "--model": true, "--outcome": true, "--issue": true,
 }
 
-type statsOptions struct {
+type StatsOptions struct {
 	since   time.Time
 	until   time.Time
 	group   string
@@ -181,7 +181,7 @@ type statsOptions struct {
 	model   string
 	outcome string
 	issue   string
-	job     string
+	Job     string
 	jsonOut bool
 }
 
@@ -225,8 +225,8 @@ func parseStatsSpan(v string, now time.Time, isUntil bool) (time.Time, error) {
 	return time.Time{}, fmt.Errorf("want a YYYY-MM-DD date or a span like 30d, 4w, 2m, got %q", v)
 }
 
-func parseStatsArgs(rest []string, now time.Time) (statsOptions, error) {
-	var o statsOptions
+func ParseStatsArgs(rest []string, now time.Time) (StatsOptions, error) {
+	var o StatsOptions
 	o.group = "week"
 	bySet := false
 	set := func(flag, v string) error {
@@ -287,14 +287,14 @@ func parseStatsArgs(rest []string, now time.Time) (statsOptions, error) {
 				flag = "--" + v
 			}
 		} else {
-			if o.job != "" {
+			if o.Job != "" {
 				return o, fmt.Errorf("job given twice")
 			}
 			digits, err := statsJobArg(a)
 			if err != nil {
 				return o, err
 			}
-			o.job = digits
+			o.Job = digits
 			continue // a positional token is done — the flag tail does not apply
 		}
 		if flag == "--json" {
@@ -324,9 +324,9 @@ func parseStatsArgs(rest []string, now time.Time) (statsOptions, error) {
 	if o.issue != "" && bySet {
 		return o, fmt.Errorf("--issue and --by cannot be combined — the issue view is one total, not a grouping")
 	}
-	if o.job != "" {
-		conflict := func(flag, reason string) (statsOptions, error) {
-			return o, fmt.Errorf("%s cannot be combined with the %s argument — %s", flag, o.job, reason)
+	if o.Job != "" {
+		conflict := func(flag, reason string) (StatsOptions, error) {
+			return o, fmt.Errorf("%s cannot be combined with the %s argument — %s", flag, o.Job, reason)
 		}
 		if o.issue != "" {
 			return conflict("--issue", "both pick one session — give the job number alone")
@@ -377,12 +377,12 @@ func statsIsTemporal(g string) bool {
 // recorded terminal record once it finished (statsJobView).
 func Stats(e *Env, rest []string, explicit bool) (string, error) {
 	now := time.Now()
-	o, err := parseStatsArgs(rest, now)
+	o, err := ParseStatsArgs(rest, now)
 	if err != nil {
 		return "", ArgError("stats", "stats: "+err.Error())
 	}
-	if o.job != "" {
-		return statsJobView(e, o.job, explicit)
+	if o.Job != "" {
+		return statsJobView(e, o.Job, explicit)
 	}
 	if o.since.IsZero() {
 		o.since = now.Add(-statsDefaultWindow)
@@ -393,7 +393,7 @@ func Stats(e *Env, rest []string, explicit bool) (string, error) {
 	return runStats(e, o, explicit)
 }
 
-// statsSources resolves the cost logs to read. QUEUE_COST_FILE wins
+// StatsSources resolves the cost logs to read. QUEUE_COST_FILE wins
 // outright; an explicit repo pointer reads that repo's log alone; the
 // default scans every state-root directory. When the scan finds no
 // directory at all the per-repo log still gets one read so an isolated
@@ -405,16 +405,16 @@ func Stats(e *Env, rest []string, explicit bool) (string, error) {
 // never to the all-repos scan, which derives the sibling for each
 // seeded root so no tally is ever counted twice.
 func statsStateFor(costPath string) string {
-	if f := pathMaybeHome(os.Getenv("QUEUE_UNPRODUCTIVE_STATE_FILE"), ""); f != "" {
+	if f := config.PathMaybeHome(os.Getenv("QUEUE_UNPRODUCTIVE_STATE_FILE"), ""); f != "" {
 		return f
 	}
 	return filepath.Join(filepath.Dir(costPath), "unproductive-state.json")
 }
 
-func statsSources(e *Env, explicit bool) []statsSource {
-	if f := pathMaybeHome(os.Getenv("QUEUE_COST_FILE"), ""); f != "" {
-		return []statsSource{{dir: filepath.Base(filepath.Dir(f)), path: f,
-			logs: filepath.Join(filepath.Dir(f), "logs"), state: statsStateFor(f)}}
+func StatsSources(e *Env, explicit bool) []StatsSource {
+	if f := config.PathMaybeHome(os.Getenv("QUEUE_COST_FILE"), ""); f != "" {
+		return []StatsSource{{Dir: filepath.Base(filepath.Dir(f)), Path: f,
+			Logs: filepath.Join(filepath.Dir(f), "logs"), State: statsStateFor(f)}}
 	}
 	if explicit {
 		if e.CostFile == "" {
@@ -424,21 +424,21 @@ func statsSources(e *Env, explicit bool) []statsSource {
 		if logs == "" {
 			logs = filepath.Join(filepath.Dir(e.CostFile), "logs")
 		}
-		return []statsSource{{dir: e.Slug, path: e.CostFile, logs: logs,
-			state: statsStateFor(e.CostFile)}}
+		return []StatsSource{{Dir: e.Slug, Path: e.CostFile, Logs: logs,
+			State: statsStateFor(e.CostFile)}}
 	}
-	var srcs []statsSource
+	var srcs []StatsSource
 	base := config.StateQueueBase()
 	des, _ := os.ReadDir(base)
 	for _, de := range des {
 		if !de.IsDir() || strings.HasPrefix(de.Name(), ".") {
 			continue
 		}
-		srcs = append(srcs, statsSource{
-			dir:   de.Name(),
-			path:  filepath.Join(base, de.Name(), "costs.jsonl"),
-			logs:  filepath.Join(base, de.Name(), "logs"),
-			state: filepath.Join(base, de.Name(), "unproductive-state.json"),
+		srcs = append(srcs, StatsSource{
+			Dir:   de.Name(),
+			Path:  filepath.Join(base, de.Name(), "costs.jsonl"),
+			Logs:  filepath.Join(base, de.Name(), "logs"),
+			State: filepath.Join(base, de.Name(), "unproductive-state.json"),
 		})
 	}
 	if srcs == nil {
@@ -447,8 +447,8 @@ func statsSources(e *Env, explicit bool) []statsSource {
 		if logs == "" {
 			logs = filepath.Join(filepath.Dir(costPath), "logs")
 		}
-		srcs = []statsSource{{dir: e.Slug, path: costPath, logs: logs,
-			state: statsStateFor(costPath)}}
+		srcs = []StatsSource{{Dir: e.Slug, Path: costPath, Logs: logs,
+			State: statsStateFor(costPath)}}
 	}
 	return srcs
 }
@@ -489,8 +489,8 @@ type statsTrendCell struct {
 
 type statsData struct {
 	p        theme.Palette
-	opts     statsOptions
-	sources  []statsSource
+	opts     StatsOptions
+	sources  []StatsSource
 	groups   []*statsAgg
 	kept     []costEntry
 	read     int
@@ -567,7 +567,7 @@ func statsPeriodKey(g string, t time.Time) string {
 	}
 }
 
-func statsPasses(o statsOptions, en *costEntry) bool {
+func statsPasses(o StatsOptions, en *costEntry) bool {
 	if o.kind != "" && !strings.EqualFold(strings.TrimSpace(en.Kind), o.kind) {
 		return false
 	}
@@ -583,8 +583,8 @@ func statsPasses(o statsOptions, en *costEntry) bool {
 	return true
 }
 
-func statsCollect(e *Env, o statsOptions, explicit bool) (*statsData, error) {
-	d := &statsData{p: e.HUD, opts: o, sources: statsSources(e, explicit)}
+func statsCollect(e *Env, o StatsOptions, explicit bool) (*statsData, error) {
+	d := &statsData{p: e.HUD, opts: o, sources: StatsSources(e, explicit)}
 	// #1176: one rate-table read per collect, beside the costs.jsonl it
 	// estimates (QUEUE_PRICING_FILE overrides the path)
 	d.price = loadPricing()
@@ -593,9 +593,9 @@ func statsCollect(e *Env, o statsOptions, explicit bool) (*statsData, error) {
 		d.trendInit()
 	}
 	for _, src := range d.sources {
-		entries, read, skipped, err := statsParse(src.path, slugToRepo(src.dir))
+		entries, read, skipped, err := statsParse(src.Path, slugToRepo(src.Dir))
 		if err != nil {
-			return nil, DieError{Msg: fmt.Sprintf("stats: %s: %v", src.path, err)}
+			return nil, DieError{Msg: fmt.Sprintf("stats: %s: %v", src.Path, err)}
 		}
 		d.read += read
 		d.skipped += skipped
@@ -658,7 +658,7 @@ func (d *statsData) keep(en *costEntry, t time.Time) {
 	// foot's len(d.kept) stays session-only). It only counts the
 	// foot/JSON surface, and only in the grouped view: the --issue
 	// view never matches sentinels.
-	if strings.EqualFold(strings.TrimSpace(en.Kind), drainKind) {
+	if strings.EqualFold(strings.TrimSpace(en.Kind), DrainKind) {
 		if d.opts.issue == "" {
 			if d.lastDrain == nil || t.After(d.lastDrainT) {
 				cp := *en
@@ -746,15 +746,15 @@ func (d *statsData) keep(en *costEntry, t time.Time) {
 // pass stamp so --since/--until hold here too. The reader is the
 // production one — fail-open to an empty tally — so a repo without a
 // state file contributes nothing instead of an error.
-func statsCountClasses(d *statsData, src statsSource) {
-	st := readUnproductive(&Env{UnproductiveStateFile: src.state})
+func statsCountClasses(d *statsData, src StatsSource) {
+	st := ReadUnproductive(&Env{UnproductiveStateFile: src.State})
 	for _, rec := range st {
 		for _, p := range rec.Passes {
 			class := strings.TrimSpace(p.Class)
 			if class == "" {
 				continue
 			}
-			t, ok := claimedAtFromStamp(p.Stamp)
+			t, ok := ClaimedAtFromStamp(p.Stamp)
 			if !ok || t.Before(d.opts.since) || t.After(d.opts.until) {
 				continue
 			}
@@ -769,7 +769,7 @@ func statsCountClasses(d *statsData, src statsSource) {
 // statsReasonHead normalizes a record reason into its bucket key:
 // exact reasons embed log paths, exit codes and timeouts (one bucket
 // per session — not a distribution). The head is the text before the
-// first " — " or ": " separator (autopsyReasonClause and the why
+// first " — " or ": " separator (AutopsyReasonClause and the why
 // tails both ride those), digit runs squash to N, and the key is
 // capped at 96 runes so a long tail still bounds its row.
 func statsReasonHead(reason string) string {
@@ -1073,7 +1073,7 @@ func (d *statsData) trendKeep(en *costEntry, t time.Time) {
 	}
 	// #942: sentinels carry no session shape — a wedge week adds
 	// nothing to the curve.
-	if strings.EqualFold(strings.TrimSpace(en.Kind), drainKind) {
+	if strings.EqualFold(strings.TrimSpace(en.Kind), DrainKind) {
 		return
 	}
 	monday := t.Local()
@@ -1113,7 +1113,7 @@ func (d *statsData) groupFor(key string, t time.Time) *statsAgg {
 	return g
 }
 
-func runStats(e *Env, o statsOptions, explicit bool) (string, error) {
+func runStats(e *Env, o StatsOptions, explicit bool) (string, error) {
 	d, err := statsCollect(e, o, explicit)
 	if err != nil {
 		return "", err
@@ -1155,7 +1155,7 @@ func statsQuietMsg(e *Env, d *statsData, explicit bool) string {
 		d.opts.since.Local().Format("2006-01-02"), d.opts.until.Local().Format("2006-01-02"))
 	exists := false
 	for _, src := range d.sources {
-		if _, err := os.Stat(src.path); err == nil {
+		if _, err := os.Stat(src.Path); err == nil {
 			exists = true
 			break
 		}
@@ -1166,7 +1166,7 @@ func statsQuietMsg(e *Env, d *statsData, explicit bool) string {
 		return fmt.Sprintf("stats: no cost entries in %s in %s (0 line(s) read)\n",
 			window, statsSourcesLabel(d))
 	}
-	if f := pathMaybeHome(os.Getenv("QUEUE_COST_FILE"), ""); f != "" {
+	if f := config.PathMaybeHome(os.Getenv("QUEUE_COST_FILE"), ""); f != "" {
 		return fmt.Sprintf("stats: no cost log at %s (window %s)\n", f, window)
 	}
 	if explicit {
@@ -1235,7 +1235,7 @@ func statsGroupTable(b *strings.Builder, d *statsData) {
 		"tok in", "tok out", "tok/PR")
 	for _, g := range d.groups {
 		medTxt, p95Txt := "n/a", "n/a"
-		if med, ok := statsMedian(g.durs); ok {
+		if med, ok := StatsMedian(g.durs); ok {
 			medTxt = rollupDur(med)
 		}
 		if p95, ok := statsP95(g.durs); ok {
@@ -1270,10 +1270,10 @@ func statsRateOrNa(part, whole int) string {
 	return fmt.Sprintf("%.0f%%", 100*float64(part)/float64(whole))
 }
 
-// statsMedian is the plain median — even counts average the two
+// StatsMedian is the plain median — even counts average the two
 // middles; statsP95 is nearest-rank. Both report ok=false on empty
 // input so callers render n/a / JSON null instead of a fake 0.
-func statsMedian(xs []float64) (float64, bool) {
+func StatsMedian(xs []float64) (float64, bool) {
 	if len(xs) == 0 {
 		return 0, false
 	}
@@ -1526,7 +1526,7 @@ func statsTrendText(b *strings.Builder, d *statsData) {
 func statsSourcePaths(d *statsData) []string {
 	paths := make([]string, 0, len(d.sources))
 	for _, s := range d.sources {
-		paths = append(paths, s.path)
+		paths = append(paths, s.Path)
 	}
 	return paths
 }
@@ -1829,7 +1829,7 @@ func statsIssueText(d *statsData) string {
 		statsRateOrNa(g.needsH, g.pass), g.pass,
 		statsRateOrNa(g.timeout, g.session), g.session)
 	medTxt, p95Txt := "n/a", "n/a"
-	if med, ok := statsMedian(g.durs); ok {
+	if med, ok := StatsMedian(g.durs); ok {
 		medTxt = rollupDur(med)
 	}
 	if p95, ok := statsP95(g.durs); ok {
@@ -1854,13 +1854,13 @@ func statsIssueText(d *statsData) string {
 
 // ---- per-job view (stats <n>) -----------------------------------------
 
-// statsJobFrame is one rendered per-job frame. Every cell arrives
+// StatsJobFrame is one rendered per-job frame. Every cell arrives
 // pre-formatted so the live path (the #809 usage reader over the
 // session log) and the recorded path (the costs.jsonl terminal
 // record) cannot drift apart in output shape — parity is by
 // construction here, and stats_test.go renders both paths through the
 // same text.
-type statsJobFrame struct {
+type StatsJobFrame struct {
 	state   string // "running", "recorded", or the no-session marker
 	tokIn   string // rollupTok cells; n/a when that side is unknown
 	tokOut  string
@@ -1872,17 +1872,17 @@ type statsJobFrame struct {
 const (
 	statsJobRunningState  = "running"
 	statsJobRecordedState = "recorded"
-	statsJobNoneState     = "no session on record"
+	StatsJobNoneState     = "no session on record"
 )
 
-// statsJobText renders the per-job frame: plain text, row-for-row the
+// StatsJobText renders the per-job frame: plain text, row-for-row the
 // same shape on both paths. The no-session case is the header line
 // alone — nothing else is known, and n/a rows would fake a session
 // that exists.
-func statsJobText(label string, f statsJobFrame) string {
+func StatsJobText(label string, f StatsJobFrame) string {
 	b := &strings.Builder{}
 	fmt.Fprintf(b, "factory stats · job %s · %s\n", label, f.state)
-	if f.state == statsJobNoneState {
+	if f.state == StatsJobNoneState {
 		return b.String()
 	}
 	fmt.Fprintf(b, "  tokens      in %s · out %s\n", f.tokIn, f.tokOut)
@@ -1940,7 +1940,7 @@ func statsJobRecordedSession(rec costRecord) string {
 	return s + durTxt
 }
 
-// statsTerminalRecord is latestTerminalRecord's newest-wins and
+// StatsTerminalRecord is latestTerminalRecord's newest-wins and
 // start-gate over a records slice the caller already read — the
 // issue's records: the newest record whose Time is at-or-after the
 // session's start is that session's ending. Records before the start
@@ -1949,7 +1949,7 @@ func statsJobRecordedSession(rec costRecord) string {
 // its raw fields). A zero start (no session log — nothing to gate on)
 // passes every record, which is exactly how a watch started before
 // the job runs still catches its ending.
-func statsTerminalRecord(recs []costRecord, start time.Time) (costRecord, bool) {
+func StatsTerminalRecord(recs []costRecord, start time.Time) (costRecord, bool) {
 	found := false
 	var best costRecord
 	var bestT time.Time
@@ -1968,21 +1968,21 @@ func statsTerminalRecord(recs []costRecord, start time.Time) (costRecord, bool) 
 	return best, found
 }
 
-// statsCostIndex buckets every record the costs sources carry by
+// StatsCostIndex buckets every record the costs sources carry by
 // (repo, issue): one pass over the sources feeds both the per-job view
 // and the running-jobs list, so the list never re-reads a costs file
 // per candidate. Bucket order is per-source, per-line — the same order
-// statsCostRecordsFrom hands back for the model side.
-type statsCostIndex map[string][]costRecord
+// StatsCostRecordsFrom hands back for the model side.
+type StatsCostIndex map[string][]costRecord
 
 func statsCostKey(repo, digits string) string {
 	return repo + "#" + digits
 }
 
-func statsCostRecordsIndex(srcs []statsSource) statsCostIndex {
-	idx := statsCostIndex{}
+func StatsCostRecordsIndex(srcs []StatsSource) StatsCostIndex {
+	idx := StatsCostIndex{}
 	for _, src := range srcs {
-		raw, err := os.ReadFile(src.path)
+		raw, err := os.ReadFile(src.Path)
 		if err != nil {
 			continue
 		}
@@ -1996,7 +1996,7 @@ func statsCostRecordsIndex(srcs []statsSource) statsCostIndex {
 				continue
 			}
 			if rec.Repo == "" {
-				rec.Repo = slugToRepo(src.dir)
+				rec.Repo = slugToRepo(src.Dir)
 			}
 			key := statsCostKey(rec.Repo, rec.Issue)
 			idx[key] = append(idx[key], rec)
@@ -2005,61 +2005,61 @@ func statsCostRecordsIndex(srcs []statsSource) statsCostIndex {
 	return idx
 }
 
-func (idx statsCostIndex) records(repo, digits string) []costRecord {
+func (idx StatsCostIndex) Records(repo, digits string) []costRecord {
 	return idx[statsCostKey(repo, digits)]
 }
 
-// statsCostRecordsFrom reads every costs.jsonl in srcs and hands back
+// StatsCostRecordsFrom reads every costs.jsonl in srcs and hands back
 // the records that name this repo and job: a record's blank repo
 // field falls back to the slug its state-root directory encodes (the
 // same fallback statsParse applies), malformed and kindless lines are
-// skipped exactly as readCostRecords skips them, and other issues'
+// skipped exactly as ReadCostRecords skips them, and other issues'
 // records never leave this file.
-func statsCostRecordsFrom(srcs []statsSource, repo, digits string) []costRecord {
-	return statsCostRecordsIndex(srcs).records(repo, digits)
+func StatsCostRecordsFrom(srcs []StatsSource, repo, digits string) []costRecord {
+	return StatsCostRecordsIndex(srcs).Records(repo, digits)
 }
 
-// statsJobRepo resolves the repo gate for the per-job view — the
+// StatsJobRepo resolves the repo gate for the per-job view — the
 // explicit e.Repo wins, else the working checkout's slug. Neither
 // resolves and the job column is ambiguous, so the view refuses.
-func statsJobRepo(e *Env) (string, error) {
+func StatsJobRepo(e *Env) (string, error) {
 	if repo := strings.TrimSpace(e.Repo); repo != "" {
 		return repo, nil
 	}
-	slug, ok := RepoSlug(e)
+	slug, ok := config.RepoSlug(e)
 	if !ok {
 		return "", ArgError("stats", "stats: the job view needs a repo — point it at one with --repo or QUEUE_REPO")
 	}
 	return slug, nil
 }
 
-// statsJobStart resolves the job's session-start gate and its log:
+// StatsJobStart resolves the job's session-start gate and its log:
 // the newest session log's name stamp (the live view's stamp rules),
 // or zero when no log is on disk — and when a stamp is unreadable —
 // leaving nothing to gate on, so every record counts conservatively.
-func statsJobStart(e *Env, digits string) (string, time.Time) {
-	path := newestLogInDir(e, digits)
+func StatsJobStart(e *Env, digits string) (string, time.Time) {
+	path := config.NewestLogInDir(e, digits)
 	if path == "" {
 		return "", time.Time{}
 	}
-	stamp := logStamp(path)
-	if !stampPattern.MatchString(stamp) {
+	stamp := config.LogStamp(path)
+	if !StampPattern.MatchString(stamp) {
 		return path, time.Time{}
 	}
-	start, err := time.ParseInLocation("20060102-150405", stamp, stampZone)
+	start, err := time.ParseInLocation("20060102-150405", stamp, StampZone())
 	if err != nil {
 		return path, time.Time{}
 	}
 	return path, start
 }
 
-// statsJobRecordedFrame is the finished-job frame: the terminal
+// StatsJobRecordedFrame is the finished-job frame: the terminal
 // record's own cells. A running reader's accumulated tail is
 // reconciled against the record when one is on hand (the watch's
 // final frame) — a mismatch names itself in the note row; a one-shot
 // render passes no reader and never reconciles.
-func statsJobRecordedFrame(rec costRecord, rd *usageReader) statsJobFrame {
-	frame := statsJobFrame{
+func StatsJobRecordedFrame(rec costRecord, rd *UsageReader) StatsJobFrame {
+	frame := StatsJobFrame{
 		state:   statsJobRecordedState,
 		tokIn:   statsJobUsageCell(rec.TokensIn),
 		tokOut:  statsJobUsageCell(rec.TokensOut),
@@ -2074,19 +2074,19 @@ func statsJobRecordedFrame(rec costRecord, rd *usageReader) statsJobFrame {
 	return frame
 }
 
-// statsJobLiveFrame is the running-session frame: tokens and elapsed
+// StatsJobLiveFrame is the running-session frame: tokens and elapsed
 // off the usage reader's latest tail, the model only when the job's
 // own records carry one.
-func statsJobLiveFrame(rd *usageReader, recs []costRecord) statsJobFrame {
+func StatsJobLiveFrame(rd *UsageReader, recs []costRecord) StatsJobFrame {
 	u := rd.usage()
 	elapsedTxt := "n/a"
-	if d, ok := rd.elapsed(statusNow()); ok {
-		elapsedTxt = liveDur(d)
+	if d, ok := rd.elapsed(StatusNow()); ok {
+		elapsedTxt = LiveDur(d)
 	}
-	return statsJobFrame{
+	return StatsJobFrame{
 		state:   statsJobRunningState,
-		tokIn:   statsJobUsageCell(u.tokensIn),
-		tokOut:  statsJobUsageCell(u.tokensOut),
+		tokIn:   statsJobUsageCell(u.TokensIn),
+		tokOut:  statsJobUsageCell(u.TokensOut),
 		model:   statsJobModel(recs),
 		session: "running · elapsed " + elapsedTxt,
 	}
@@ -2101,24 +2101,24 @@ func statsJobLiveFrame(rd *usageReader, recs []costRecord) statsJobFrame {
 // configured anywhere, so there is no cost row on either path
 // (unknown is never priced).
 func statsJobView(e *Env, digits string, explicit bool) (string, error) {
-	repo, err := statsJobRepo(e)
+	repo, err := StatsJobRepo(e)
 	if err != nil {
 		return "", err
 	}
 	label := "#" + digits
-	path, start := statsJobStart(e, digits)
-	recs := statsCostRecordsFrom(statsSources(e, explicit), repo, digits)
-	rec, done := statsTerminalRecord(recs, start)
+	path, start := StatsJobStart(e, digits)
+	recs := StatsCostRecordsFrom(StatsSources(e, explicit), repo, digits)
+	rec, done := StatsTerminalRecord(recs, start)
 	if done {
-		return statsJobText(label, statsJobRecordedFrame(rec, nil)), nil
+		return StatsJobText(label, StatsJobRecordedFrame(rec, nil)), nil
 	}
 	// Still unrecorded: live tail, or nothing at all on record.
 	if path == "" {
-		return statsJobText(label, statsJobFrame{state: statsJobNoneState}), nil
+		return StatsJobText(label, StatsJobFrame{state: StatsJobNoneState}), nil
 	}
-	reader := newUsageReader(path)
-	reader.refresh()
-	return statsJobText(label, statsJobLiveFrame(reader, recs)), nil
+	reader := NewUsageReader(path)
+	reader.Refresh()
+	return StatsJobText(label, StatsJobLiveFrame(reader, recs)), nil
 }
 
 // ---- running jobs (#811) ------------------------------------------------
@@ -2133,20 +2133,20 @@ type statsRunningJob struct {
 	digits  string
 	logPath string
 	start   time.Time
-	frame   statsJobFrame
+	frame   StatsJobFrame
 }
 
-// statsSessionLogs lists the pass-session logs in one logs dir, the
+// StatsSessionLogs lists the pass-session logs in one logs dir, the
 // queue's own name shape — review and resume tails never read as
 // sessions, the same gate the per-job view keeps.
-func statsSessionLogs(dir string) []string {
+func StatsSessionLogs(dir string) []string {
 	if dir == "" {
 		return nil
 	}
 	matches, _ := filepath.Glob(filepath.Join(dir, "issue-*.log"))
 	var out []string
 	for _, f := range matches {
-		if passLogName.MatchString(filepath.Base(f)) {
+		if config.PassLogName.MatchString(filepath.Base(f)) {
 			out = append(out, f)
 		}
 	}
@@ -2163,23 +2163,23 @@ func statsSessionLogs(dir string) []string {
 // now" (#992) — and is dropped before any usage read. The rest,
 // ordered repo-then-issue, each with a live frame off a fresh usage
 // reader.
-func statsRunningScan(srcs []statsSource, idx statsCostIndex, quiet time.Duration) []statsRunningJob {
+func statsRunningScan(srcs []StatsSource, idx StatsCostIndex, quiet time.Duration) []statsRunningJob {
 	cands := map[string]statsRunningJob{}
 	for _, src := range srcs {
-		for _, path := range statsSessionLogs(src.logs) {
-			n, ok := logIssueNumber(filepath.Base(path))
+		for _, path := range StatsSessionLogs(src.Logs) {
+			n, ok := config.LogIssueNumber(filepath.Base(path))
 			if !ok {
 				continue
 			}
 			digits := strconv.Itoa(n)
-			job := statsRunningJob{repo: slugToRepo(src.dir), digits: digits, logPath: path}
-			if stamp := logStamp(path); stampPattern.MatchString(stamp) {
-				if t, err := time.ParseInLocation("20060102-150405", stamp, stampZone); err == nil {
+			job := statsRunningJob{repo: slugToRepo(src.Dir), digits: digits, logPath: path}
+			if stamp := config.LogStamp(path); StampPattern.MatchString(stamp) {
+				if t, err := time.ParseInLocation("20060102-150405", stamp, StampZone()); err == nil {
 					job.start = t
 				}
 			}
 			key := statsCostKey(job.repo, digits)
-			if prev, seen := cands[key]; seen && logStamp(path) <= logStamp(prev.logPath) {
+			if prev, seen := cands[key]; seen && config.LogStamp(path) <= config.LogStamp(prev.logPath) {
 				continue // a newer session log already carries this job
 			}
 			cands[key] = job
@@ -2187,16 +2187,16 @@ func statsRunningScan(srcs []statsSource, idx statsCostIndex, quiet time.Duratio
 	}
 	var out []statsRunningJob
 	for _, job := range cands {
-		recs := idx.records(job.repo, job.digits)
-		if _, done := statsTerminalRecord(recs, job.start); done {
+		recs := idx.Records(job.repo, job.digits)
+		if _, done := StatsTerminalRecord(recs, job.start); done {
 			continue // the session ended — never read as running
 		}
 		if statsLogQuiet(job.logPath, quiet) {
 			continue // the log stopped moving — a dead session is not running
 		}
-		reader := newUsageReader(job.logPath)
-		reader.refresh()
-		job.frame = statsJobLiveFrame(reader, recs)
+		reader := NewUsageReader(job.logPath)
+		reader.Refresh()
+		job.frame = StatsJobLiveFrame(reader, recs)
 		out = append(out, job)
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -2250,7 +2250,7 @@ func statsRunningText(jobs []statsRunningJob, multi bool) string {
 // window rides e so the knob (QUEUE_STATS_QUIET_MINUTES, #992) is one
 // wiring away.
 func statsRunningSection(d *statsData, e *Env) string {
-	jobs := statsRunningScan(d.sources, statsCostRecordsIndex(d.sources), time.Duration(e.GetStatsQuietSeconds())*time.Second)
+	jobs := statsRunningScan(d.sources, StatsCostRecordsIndex(d.sources), time.Duration(e.GetStatsQuietSeconds())*time.Second)
 	return statsRunningText(jobs, len(d.sources) > 1)
 }
 
@@ -2263,7 +2263,7 @@ func statsLogQuiet(path string, quiet time.Duration) bool {
 	if err != nil || !info.Mode().IsRegular() {
 		return false
 	}
-	return statusNow().Sub(info.ModTime()) > quiet
+	return StatusNow().Sub(info.ModTime()) > quiet
 }
 
 // ---- JSON ------------------------------------------------------------
@@ -2433,7 +2433,7 @@ func statsTrendJSONWeeks(d *statsData, lo, hi int) []statsJSONWeek {
 }
 
 func statsJSONDurs(durs []float64) (med, p95 *float64) {
-	if m, ok := statsMedian(durs); ok {
+	if m, ok := StatsMedian(durs); ok {
 		med = statsF64(m)
 	}
 	if p, ok := statsP95(durs); ok {
@@ -2625,4 +2625,19 @@ func statsIssueJSON(d *statsData) (string, error) {
 		return "", err
 	}
 	return string(out) + "\n", nil
+}
+
+// DrainKind names the costs.jsonl sentinel recorded for a drain
+// failure: a pass that died before its session could run (spawn
+// failure) or a pass killed before it reached the normal outcome
+// record — the wedge the timer chain reports as success (#942).
+const DrainKind = "drain"
+
+// StatsJobNoneFrame is the no-session frame: the job cell carries the
+// none marker and every other cell stays empty. Package-internal code
+// needs no constructor (the frame builders set fields directly); the
+// queue's watch borrows this one because the frame fields stay
+// unexported.
+func StatsJobNoneFrame() StatsJobFrame {
+	return StatsJobFrame{state: StatsJobNoneState}
 }

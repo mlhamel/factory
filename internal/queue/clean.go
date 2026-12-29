@@ -317,7 +317,7 @@ func reapUnrecordedLogs(e *Env, repo, mode string) string {
 		threshold = v * 60
 	}
 	now := statusNow().Unix()
-	idx := statsCostRecordsIndex([]statsSource{{dir: repo, path: e.CostFile, logs: e.LogDir}})
+	idx := statsCostRecordsIndex([]statsSource{{Dir: repo, Path: e.CostFile, Logs: e.LogDir}})
 	perIssue := map[string][]string{}
 	var issues []string
 	for _, path := range logs {
@@ -350,7 +350,7 @@ func reapUnrecordedLogs(e *Env, repo, mode string) string {
 				fmt.Fprintf(&b, "queue: reap: skipping %s — the name does not parse as a session stamp\n", base)
 				continue
 			}
-			if _, done := statsTerminalRecord(idx.records(repo, digits), start); done {
+			if _, done := statsTerminalRecord(idx.Records(repo, digits), start); done {
 				continue // the session's outcome is already on the costs file
 			}
 			info, serr := os.Stat(path)

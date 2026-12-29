@@ -1,4 +1,4 @@
-package queue
+package telemetry
 
 import (
 	"encoding/json"
@@ -6,15 +6,17 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/mlhamel/factory/internal/queue/config"
 )
 
-// usageReader tails one session log incrementally for the stats
+// UsageReader tails one session log incrementally for the stats
 // surfaces: it parses exactly the bytes appended since its last read
 // (offset-keeping, mirroring liveState.tail's pattern in live.go) and
 // sums the step_finish token usage under the rules extractSessionUsage
 // (run.go) already locks, so one code path serves live and recorded
 // numbers. It is a caller-owned, single-goroutine object — the surface
-// serializes refresh calls exactly as the watch loop does for
+// serializes Refresh calls exactly as the watch loop does for
 // liveState — and it never rewrites the log.
 //
 // The fold deliberately differs from liveState.tail in one spot: a
@@ -25,29 +27,29 @@ import (
 // those bytes. liveState keeps display counters across a restart so a
 // re-read cannot double-count; here restart keeps the totals honest
 // instead (pre-restart usage vanishes from reader and record alike).
-type usageReader struct {
+type UsageReader struct {
 	path   string
 	offset int64
 	fold   usageFold
 }
 
-// newUsageReader targets one session log — host layout
+// NewUsageReader targets one session log — host layout
 // issue-<n>-<YYYYMMDD>-<HHMMSS>.log (optionally -review), sandbox
 // fixtures included, resolution is the caller's via newestLogInDir. A
-// missing file is not an error: refresh degrades to no-op until the
+// missing file is not an error: Refresh degrades to no-op until the
 // writer creates it.
-func newUsageReader(path string) *usageReader {
-	return &usageReader{path: path}
+func NewUsageReader(path string) *UsageReader {
+	return &UsageReader{path: path}
 }
 
-// refresh tails the log's newly appended lines in one pass, in the
+// Refresh tails the log's newly appended lines in one pass, in the
 // order they were appended. The offset survives across refreshes
 // (rotated or truncated logs restart the read); nothing past the last
 // newline is consumed, so a torn trailing write — the writer being
-// mid-line — fails no parse and is re-read whole next refresh. A
+// mid-line — fails no parse and is re-read whole next Refresh. A
 // missing or unreadable file is a quiet no-op: the counters keep
 // whatever previous refreshes saw.
-func (r *usageReader) refresh() {
+func (r *UsageReader) Refresh() {
 	if r == nil {
 		return
 	}
@@ -79,16 +81,16 @@ func (r *usageReader) refresh() {
 // extractSessionUsage end rule. Nil means "no usable usage" — a faked
 // 0 never appears, because opencode's unreliable-output signal
 // all-zeros stays null exactly as the record side degrades.
-func (r *usageReader) usage() sessionUsage {
+func (r *UsageReader) usage() SessionUsage {
 	if r == nil {
-		return sessionUsage{}
+		return SessionUsage{}
 	}
 	return r.fold.usage()
 }
 
 // reconcile classifies the reader's total against one costs.jsonl
 // record.
-func (r *usageReader) reconcile(rec costRecord) usageReconcile {
+func (r *UsageReader) reconcile(rec costRecord) usageReconcile {
 	return reconcileUsage(r.usage(), rec)
 }
 
@@ -97,12 +99,12 @@ func (r *usageReader) reconcile(rec costRecord) usageReconcile {
 // WatchSpec resolves for liveState). False when the name carries no
 // usable stamp or the clock skews before the start — the reader never
 // invents an elapsed figure.
-func (r *usageReader) elapsed(now time.Time) (time.Duration, bool) {
-	stamp := logStamp(r.path)
-	if !stampPattern.MatchString(stamp) {
+func (r *UsageReader) elapsed(now time.Time) (time.Duration, bool) {
+	stamp := config.LogStamp(r.path)
+	if !StampPattern.MatchString(stamp) {
 		return 0, false
 	}
-	start, err := time.ParseInLocation("20060102-150405", stamp, stampZone)
+	start, err := time.ParseInLocation("20060102-150405", stamp, StampZone())
 	if err != nil {
 		return 0, false
 	}
@@ -128,11 +130,11 @@ type usageFold struct {
 
 // step folds one parsed event; non-step_finish and unusable shapes
 // contribute nothing.
-func (f *usageFold) step(ev *ocStepEvent) {
+func (f *usageFold) step(ev *OcStepEvent) {
 	if ev.Type != "step_finish" {
 		return
 	}
-	var t *ocStepUsage
+	var t *OcStepUsage
 	if ev.Part != nil {
 		t = ev.Part.Tokens
 	}
@@ -165,7 +167,7 @@ func (f *usageFold) add(lines string) {
 		if line == "" {
 			continue
 		}
-		var ev ocStepEvent
+		var ev OcStepEvent
 		if json.Unmarshal([]byte(line), &ev) != nil {
 			continue
 		}
@@ -175,9 +177,9 @@ func (f *usageFold) add(lines string) {
 
 // usage applies the locked end rule: no saw signal, or all-zero
 // totals, degrade to the zero value (nil, not 0).
-func (f *usageFold) usage() sessionUsage {
+func (f *usageFold) usage() SessionUsage {
 	if (!f.sawIn && !f.sawOut) || (f.in <= 0 && f.out <= 0) {
-		return sessionUsage{}
+		return SessionUsage{}
 	}
 	var tokIn, tokOut *int64
 	if f.sawIn {
@@ -188,12 +190,12 @@ func (f *usageFold) usage() sessionUsage {
 		v := int64(f.out)
 		tokOut = &v
 	}
-	return sessionUsage{tokensIn: tokIn, tokensOut: tokOut}
+	return SessionUsage{TokensIn: tokIn, TokensOut: tokOut}
 }
 
 // usageReconcile is the reconciliation property between the reader's
 // live total and the costs.jsonl record the run appends at session
-// end (appendCost, from extractSessionUsage over the same bytes):
+// end (AppendCost, from extractSessionUsage over the same bytes):
 // Match — equal, or Explainable — the difference is the expected drain
 // asymmetry, a final step not yet flushed. Any other difference is a
 // divergence the surface must not paper over.
@@ -232,9 +234,9 @@ func sideCompare(live, rec *int64) int {
 // zero costRecord (no terminal record yet) reconciles as reader-ahead
 // by construction; callers reconcile once the run owns a record, the
 // gate latestTerminalRecord already implements.
-func reconcileUsage(u sessionUsage, rec costRecord) usageReconcile {
-	in := sideCompare(u.tokensIn, rec.TokensIn)
-	out := sideCompare(u.tokensOut, rec.TokensOut)
+func reconcileUsage(u SessionUsage, rec costRecord) usageReconcile {
+	in := sideCompare(u.TokensIn, rec.TokensIn)
+	out := sideCompare(u.TokensOut, rec.TokensOut)
 	switch {
 	case in == 0 && out == 0:
 		return usageReconcile{Match: true, Note: usageNoteMatch}
@@ -258,4 +260,31 @@ func modelFromRecords(recs []costRecord) (string, bool) {
 		}
 	}
 	return model, model != ""
+}
+
+// ReadCostRecords parses the whole costs.jsonl one line at a time,
+// skipping unparseable lines; the file is writer-owned (AppendCost),
+// so a torn trailing write degrades to fewer records rather than an
+// error.
+func ReadCostRecords(e *Env) []costRecord {
+	if e == nil || e.CostFile == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(e.CostFile)
+	if err != nil {
+		return nil
+	}
+	out := []costRecord{}
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		var rec costRecord
+		if json.Unmarshal([]byte(line), &rec) != nil || rec.Kind == "" {
+			continue
+		}
+		out = append(out, rec)
+	}
+	return out
 }

@@ -1,4 +1,4 @@
-package queue
+package telemetry
 
 import (
 	"encoding/json"
@@ -16,14 +16,14 @@ func unprodEnv(t *testing.T) *Env {
 
 func TestUnproductiveAdvanceReachesThreshold(t *testing.T) {
 	e := unprodEnv(t)
-	count, ok := unproductiveAdvance(e, "42", unproductivePass{Stamp: "s1", Verdict: "exit 1", LogFile: "log1", Worktree: "wt1"})
+	count, ok := UnproductiveAdvance(e, "42", UnproductivePass{Stamp: "s1", Verdict: "exit 1", LogFile: "log1", Worktree: "wt1"})
 	if !ok || count != 1 {
 		t.Fatalf("first advance: ok=%v count=%d, want true/1", ok, count)
 	}
 	if unproductiveReached(e, "42") {
 		t.Fatal("one unproductive pass must not reach the threshold")
 	}
-	count, ok = unproductiveAdvance(e, "42", unproductivePass{Stamp: "s2", Verdict: "timeout", LogFile: "log2"})
+	count, ok = UnproductiveAdvance(e, "42", UnproductivePass{Stamp: "s2", Verdict: "timeout", LogFile: "log2"})
 	if !ok || count != 2 {
 		t.Fatalf("second advance: ok=%v count=%d, want true/2", ok, count)
 	}
@@ -31,18 +31,18 @@ func TestUnproductiveAdvanceReachesThreshold(t *testing.T) {
 		t.Fatal("two unproductive passes must reach the threshold")
 	}
 	// A third issue lands unharmed beside one at the threshold.
-	if _, ok := unproductiveAdvance(e, "43", unproductivePass{Stamp: "s3"}); !ok {
+	if _, ok := UnproductiveAdvance(e, "43", UnproductivePass{Stamp: "s3"}); !ok {
 		t.Fatal("advance for a second issue failed")
 	}
 	if unproductiveReached(e, "43") {
 		t.Fatal("one pass on issue 43 must not reach the threshold")
 	}
 	// Evidence caps at the newest three records.
-	unproductiveAdvance(e, "42", unproductivePass{Stamp: "s4"})
-	unproductiveAdvance(e, "42", unproductivePass{Stamp: "s5"})
-	rec := readUnproductive(e)["42"]
-	if rec == nil || len(rec.Passes) != unproductivePassesKept {
-		t.Fatalf("pass history: %d records, want %d", len(rec.Passes), unproductivePassesKept)
+	UnproductiveAdvance(e, "42", UnproductivePass{Stamp: "s4"})
+	UnproductiveAdvance(e, "42", UnproductivePass{Stamp: "s5"})
+	rec := ReadUnproductive(e)["42"]
+	if rec == nil || len(rec.Passes) != UnproductivePassesKept {
+		t.Fatalf("pass history: %d records, want %d", len(rec.Passes), UnproductivePassesKept)
 	}
 	if rec.Passes[0].Stamp != "s2" || rec.Passes[2].Stamp != "s5" {
 		t.Fatalf("trimmed history starts at s2 ends at s5, got %s..%s", rec.Passes[0].Stamp, rec.Passes[2].Stamp)
@@ -51,17 +51,17 @@ func TestUnproductiveAdvanceReachesThreshold(t *testing.T) {
 
 func TestUnproductiveInertWithoutStateFile(t *testing.T) {
 	e := &Env{}
-	if _, ok := unproductiveAdvance(e, "42", unproductivePass{Stamp: "s1"}); ok {
+	if _, ok := UnproductiveAdvance(e, "42", UnproductivePass{Stamp: "s1"}); ok {
 		t.Fatal("zero Env must fail the advance (fail-closed to the plain block)")
 	}
 	if unproductiveReached(e, "42") {
 		t.Fatal("zero Env must never report the threshold reached")
 	}
-	unproductiveDrop(e, "42") // must no-op, not panic
+	UnproductiveDrop(e, "42") // must no-op, not panic
 	if unproductiveSetParked(e, "42", true) {
 		t.Fatal("zero Env must not set the parked flag")
 	}
-	parked, err := unproductiveGate(e, "mlhamel/factory", "42", "body", func(string) {})
+	parked, err := UnproductiveGate(e, "mlhamel/factory", "42", "body", func(string) {})
 	if parked || err != nil {
 		t.Fatalf("zero Env gate: parked=%v err=%v, want false/nil", parked, err)
 	}
@@ -69,12 +69,12 @@ func TestUnproductiveInertWithoutStateFile(t *testing.T) {
 
 func TestUnproductiveDropResets(t *testing.T) {
 	e := unprodEnv(t)
-	unproductiveAdvance(e, "42", unproductivePass{Stamp: "s1"})
-	unproductiveAdvance(e, "42", unproductivePass{Stamp: "s2"})
+	UnproductiveAdvance(e, "42", UnproductivePass{Stamp: "s1"})
+	UnproductiveAdvance(e, "42", UnproductivePass{Stamp: "s2"})
 	if !unproductiveReached(e, "42") {
 		t.Fatal("setup: two passes should have reached the threshold")
 	}
-	unproductiveDrop(e, "42")
+	UnproductiveDrop(e, "42")
 	if unproductiveReached(e, "42") {
 		t.Fatal("drop must clear the tally")
 	}
@@ -85,7 +85,7 @@ func TestUnproductiveDropResets(t *testing.T) {
 	if strings.Contains(string(data), `"42"`) {
 		t.Fatalf("issue record still in the state file: %s", data)
 	}
-	unproductiveDrop(e, "99") // missing issue: silent no-op
+	UnproductiveDrop(e, "99") // missing issue: silent no-op
 }
 
 func TestUnproductiveReadToleratesGarbage(t *testing.T) {
@@ -94,11 +94,11 @@ func TestUnproductiveReadToleratesGarbage(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A corrupt file reads as an empty tally and a fresh pass starts over.
-	count, ok := unproductiveAdvance(e, "42", unproductivePass{Stamp: "s1"})
+	count, ok := UnproductiveAdvance(e, "42", UnproductivePass{Stamp: "s1"})
 	if !ok || count != 1 {
 		t.Fatalf("advance over garbage: ok=%v count=%d, want true/1", ok, count)
 	}
-	rec := readUnproductive(e)["42"]
+	rec := ReadUnproductive(e)["42"]
 	if rec == nil || rec.Count != 1 {
 		t.Fatalf("record after recovery: %+v", rec)
 	}
@@ -109,11 +109,11 @@ func TestUnproductiveSetParked(t *testing.T) {
 	if unproductiveSetParked(e, "42", true) {
 		t.Fatal("no tally yet — the flag must not set")
 	}
-	unproductiveAdvance(e, "42", unproductivePass{Stamp: "s1"})
+	UnproductiveAdvance(e, "42", UnproductivePass{Stamp: "s1"})
 	if !unproductiveSetParked(e, "42", true) {
 		t.Fatal("parked flag failed to set on an existing tally")
 	}
-	rec := readUnproductive(e)["42"]
+	rec := ReadUnproductive(e)["42"]
 	if rec == nil || !rec.Parked {
 		t.Fatalf("parked flag not persisted: %+v", rec)
 	}
@@ -121,11 +121,11 @@ func TestUnproductiveSetParked(t *testing.T) {
 
 func TestUnproductiveGateApprovalDrop(t *testing.T) {
 	e := unprodEnv(t)
-	unproductiveAdvance(e, "42", unproductivePass{Stamp: "s1", LogFile: "log1"})
-	unproductiveAdvance(e, "42", unproductivePass{Stamp: "s2", LogFile: "log2"})
+	UnproductiveAdvance(e, "42", UnproductivePass{Stamp: "s1", LogFile: "log1"})
+	UnproductiveAdvance(e, "42", UnproductivePass{Stamp: "s2", LogFile: "log2"})
 	unproductiveSetParked(e, "42", true)
 	var said []string
-	parked, err := unproductiveGate(e, "mlhamel/factory", "42", "body", func(m string) { said = append(said, m) })
+	parked, err := UnproductiveGate(e, "mlhamel/factory", "42", "body", func(m string) { said = append(said, m) })
 	if err != nil || parked {
 		t.Fatalf("gate on a re-armed issue: parked=%v err=%v, want false/nil", parked, err)
 	}
@@ -151,7 +151,7 @@ func TestUnproductiveSplitProposal(t *testing.T) {
 
 // #1034 size gate: a parked record carrying an oversize autopsy lifts
 // only on split evidence — the sub-issue listing — and holds
-// fail-closed otherwise. The gate tests drive unproductiveGate
+// fail-closed otherwise. The gate tests drive UnproductiveGate
 // directly on the drain harness's gh stub.
 
 // unprodOversizeRecord is the parked shape the human's relabel back
@@ -160,10 +160,10 @@ func unprodOversizeRecord() *unproductiveRecord {
 	return &unproductiveRecord{
 		Count:  2,
 		Parked: true,
-		Passes: []unproductivePass{
+		Passes: []UnproductivePass{
 			{Stamp: "s1", Verdict: "exit 1", LogFile: "log1", Worktree: "wt1"},
 			{Stamp: "s2", Verdict: "timeout", LogFile: "log2", Worktree: "wt2",
-				Class: autopsyClassOversize, Evidence: "six independently checkable acceptance criteria"},
+				Class: AutopsyClassOversize, Evidence: "six independently checkable acceptance criteria"},
 		},
 	}
 }
@@ -177,15 +177,15 @@ func TestUnproductiveGateOversizeHoldsWithoutSplit(t *testing.T) {
 	// agent-ready label the human's relabel left on the issue — the
 	// transactional edit only names removals #325 sees present.
 	seedLabels(t, data, "42", "agent-ready")
-	if err := writeUnproductive(e, map[string]*unproductiveRecord{"42": unprodOversizeRecord()}); err != nil {
+	if err := WriteUnproductive(e, map[string]*unproductiveRecord{"42": unprodOversizeRecord()}); err != nil {
 		t.Fatal(err)
 	}
 	var said []string
-	parked, err := unproductiveGate(e, "mlhamel/factory", "42", "body", func(m string) { said = append(said, m) })
+	parked, err := UnproductiveGate(e, "mlhamel/factory", "42", "body", func(m string) { said = append(said, m) })
 	if err != nil || !parked {
 		t.Fatalf("gate on a parked oversize with no split: parked=%v err=%v, want true/nil", parked, err)
 	}
-	rec := readUnproductive(e)["42"]
+	rec := ReadUnproductive(e)["42"]
 	if rec == nil || !rec.Parked || rec.Count != 2 {
 		t.Fatalf("the hold must leave the parked tally standing, got %+v", rec)
 	}
@@ -221,14 +221,14 @@ func TestUnproductiveGateOversizeAnyPassGates(t *testing.T) {
 	e := unprodE2EEnv(t, pathDir)
 	seedLabels(t, data, "42", "agent-ready")
 	rec := unprodOversizeRecord()
-	rec.Passes = []unproductivePass{
-		{Stamp: "s1", Verdict: "timeout", Class: autopsyClassOversize, Evidence: "six independently checkable acceptance criteria"},
+	rec.Passes = []UnproductivePass{
+		{Stamp: "s1", Verdict: "timeout", Class: AutopsyClassOversize, Evidence: "six independently checkable acceptance criteria"},
 		{Stamp: "s2", Verdict: "exit 1"},
 	}
-	if err := writeUnproductive(e, map[string]*unproductiveRecord{"42": rec}); err != nil {
+	if err := WriteUnproductive(e, map[string]*unproductiveRecord{"42": rec}); err != nil {
 		t.Fatal(err)
 	}
-	parked, err := unproductiveGate(e, "mlhamel/factory", "42", "body", func(string) {})
+	parked, err := UnproductiveGate(e, "mlhamel/factory", "42", "body", func(string) {})
 	if err != nil || !parked {
 		t.Fatalf("an older oversize pass must still gate: parked=%v err=%v, want true/nil", parked, err)
 	}
@@ -247,15 +247,15 @@ func TestUnproductiveGateOversizeLiftsOnSubIssues(t *testing.T) {
 	pathDir, data := drainSetup(t)
 	e := unprodE2EEnv(t, pathDir)
 	reconSeedSubs(t, data, "42", reconSub(101, "open"), reconSub(102, "open"))
-	if err := writeUnproductive(e, map[string]*unproductiveRecord{"42": unprodOversizeRecord()}); err != nil {
+	if err := WriteUnproductive(e, map[string]*unproductiveRecord{"42": unprodOversizeRecord()}); err != nil {
 		t.Fatal(err)
 	}
 	var said []string
-	parked, err := unproductiveGate(e, "mlhamel/factory", "42", "body", func(m string) { said = append(said, m) })
+	parked, err := UnproductiveGate(e, "mlhamel/factory", "42", "body", func(m string) { said = append(said, m) })
 	if err != nil || parked {
 		t.Fatalf("gate with split evidence: parked=%v err=%v, want false/nil", parked, err)
 	}
-	if rec := readUnproductive(e)["42"]; rec != nil {
+	if rec := ReadUnproductive(e)["42"]; rec != nil {
 		t.Fatalf("the lift drops the tally, got %+v", rec)
 	}
 	if len(said) != 1 || !strings.Contains(said[0], "2 sub-issues carry the split") {
@@ -277,14 +277,14 @@ func TestUnproductiveGateOversizeHoldsWhenListingUnreadable(t *testing.T) {
 	e := unprodE2EEnv(t, pathDir)
 	seedLabels(t, data, "42", "agent-ready")
 	t.Setenv("GH_STUB_SUBISSUES_RC", "403")
-	if err := writeUnproductive(e, map[string]*unproductiveRecord{"42": unprodOversizeRecord()}); err != nil {
+	if err := WriteUnproductive(e, map[string]*unproductiveRecord{"42": unprodOversizeRecord()}); err != nil {
 		t.Fatal(err)
 	}
-	parked, err := unproductiveGate(e, "mlhamel/factory", "42", "body", func(string) {})
+	parked, err := UnproductiveGate(e, "mlhamel/factory", "42", "body", func(string) {})
 	if err != nil || !parked {
 		t.Fatalf("gate with an unreadable listing: parked=%v err=%v, want true/nil", parked, err)
 	}
-	rec := readUnproductive(e)["42"]
+	rec := ReadUnproductive(e)["42"]
 	if rec == nil || !rec.Parked {
 		t.Fatalf("the failed read must leave the park standing, got %+v", rec)
 	}
@@ -306,9 +306,9 @@ func TestUnproductiveDiagnosisOversizeReArm(t *testing.T) {
 	// replacing re-arm line names the override instead.
 	e := unprodEnv(t)
 	e.Labels = defaultLabels
-	rec := &unproductiveRecord{Count: 2, Passes: []unproductivePass{
+	rec := &unproductiveRecord{Count: 2, Passes: []UnproductivePass{
 		{Stamp: "s1", Verdict: "exit 1"},
-		{Stamp: "s2", Verdict: "timeout", Class: autopsyClassOversize},
+		{Stamp: "s2", Verdict: "timeout", Class: AutopsyClassOversize},
 	}}
 	_, text := unproductiveDiagnosis(e, "42", rec, "prose only")
 	if strings.Contains(text, "or by relabeling") {
@@ -319,7 +319,7 @@ func TestUnproductiveDiagnosisOversizeReArm(t *testing.T) {
 		t.Errorf("oversize re-arm lacks the override line, got:\n%s", text)
 	}
 	// A record without an oversize class keeps the plain line.
-	plain := &unproductiveRecord{Count: 2, Passes: []unproductivePass{{Stamp: "s1", Verdict: "exit 1"}}}
+	plain := &unproductiveRecord{Count: 2, Passes: []UnproductivePass{{Stamp: "s1", Verdict: "exit 1"}}}
 	_, text = unproductiveDiagnosis(e, "42", plain, "prose only")
 	if !strings.Contains(text, "or by relabeling needs-human → agent-ready") {
 		t.Errorf("plain re-arm lost the bare relabel line, got:\n%s", text)
@@ -328,13 +328,13 @@ func TestUnproductiveDiagnosisOversizeReArm(t *testing.T) {
 
 func TestUnproductiveDiagnosis(t *testing.T) {
 	e := unprodEnv(t)
-	rec := &unproductiveRecord{Count: 2, Passes: []unproductivePass{
+	rec := &unproductiveRecord{Count: 2, Passes: []UnproductivePass{
 		{Stamp: "s1", Verdict: "exit 1", LogFile: "log1", Worktree: "wt1"},
 		{Stamp: "s2", Verdict: "timeout", LogFile: "log2", Worktree: "wt2",
 			Branch: "queue/wip/issue-42-s2", Files: []string{"a.go", "b.go"}},
 	}}
 	first, text := unproductiveDiagnosis(e, "42", rec, "- [ ] split A\n- [ ] split B")
-	if !strings.HasPrefix(first, unproductiveCommentPrefix) {
+	if !strings.HasPrefix(first, UnproductiveCommentPrefix) {
 		t.Fatalf("first line %q lacks the prefix", first)
 	}
 	if !strings.Contains(first, "2 unproductive passes") || !strings.Contains(first, "(latest session s2)") {
@@ -375,7 +375,7 @@ func unprodErrorLog(t *testing.T, path string) {
 func TestUnproductiveDiagnosisQuotesCapPassLogError(t *testing.T) {
 	e := unprodEnv(t)
 	dir := t.TempDir()
-	rec := &unproductiveRecord{Count: 2, Passes: []unproductivePass{
+	rec := &unproductiveRecord{Count: 2, Passes: []UnproductivePass{
 		{Stamp: "s1", Verdict: "exit 1", LogFile: filepath.Join(dir, "issue-42-s1.log"), Worktree: "wt1"},
 		{Stamp: "s2", Verdict: "timeout", LogFile: filepath.Join(dir, "issue-42-s2.log"), Worktree: "wt2"},
 	}}
@@ -465,7 +465,7 @@ func TestUnproductiveE2EFirstPassRequeues(t *testing.T) {
 	if strings.Contains(out, "parking it for a human") {
 		t.Fatalf("one unproductive pass must not park, got:\n%s", out)
 	}
-	rec := readUnproductive(e)["42"]
+	rec := ReadUnproductive(e)["42"]
 	if rec == nil || rec.Count != 1 || rec.Parked {
 		t.Fatalf("state after pass one: %+v, want count 1 unparked", rec)
 	}
@@ -509,7 +509,7 @@ func TestUnproductiveE2EFirstPassDiagnosesLogError(t *testing.T) {
 	}
 	// The tally stands at the diagnosis count: a human re-approval
 	// re-enters the episode with one unproductive pass still recorded.
-	rec := readUnproductive(e)["42"]
+	rec := ReadUnproductive(e)["42"]
 	if rec == nil || rec.Count != 1 || rec.Parked || len(rec.Passes) != 1 {
 		t.Fatalf("a count-1 diagnosis must leave the tally standing: %+v", rec)
 	}
@@ -520,7 +520,7 @@ func TestUnproductiveE2EFirstPassDiagnosesLogError(t *testing.T) {
 	// #1033: the block reason carries the autopsy clause — class and
 	// evidence exactly as the observe path recorded them.
 	if !strings.Contains(ghLog, blockCommentPrefix+"exit 1: provider.no-route: Model unavailable: no route to model"+
-		autopsyReasonClause(rec.Passes[0].Class, rec.Passes[0].Evidence)+" — see "+rec.Passes[0].LogFile) {
+		AutopsyReasonClause(rec.Passes[0].Class, rec.Passes[0].Evidence)+" — see "+rec.Passes[0].LogFile) {
 		t.Fatalf("want the diagnosed block comment naming the log, gh log:\n%s", ghLog)
 	}
 	if n := strings.Count(ghLog, blockCommentPrefix); n != 1 {
@@ -584,7 +584,7 @@ func TestUnproductiveE2EThresholdQueuesPark(t *testing.T) {
 	if !containsFragment(out, "queue: issue #42: unproductive pass 2 of 2 — requeued; the next claim attempt parks it for a human") {
 		t.Fatalf("want the threshold line, got:\n%s", out)
 	}
-	rec := readUnproductive(e)["42"]
+	rec := ReadUnproductive(e)["42"]
 	if rec == nil || rec.Count != 2 || rec.Parked {
 		t.Fatalf("state after pass two: %+v, want count 2 unparked", rec)
 	}
@@ -621,7 +621,7 @@ func TestUnproductiveE2ECapPassDiagnosisStaysRequeue(t *testing.T) {
 	if strings.Contains(out, "the session log reports") {
 		t.Fatalf("the cap pass must not diagnose, got:\n%s", out)
 	}
-	rec := readUnproductive(e)["42"]
+	rec := ReadUnproductive(e)["42"]
 	if rec == nil || rec.Count != 2 || rec.Parked {
 		t.Fatalf("state after pass two: %+v, want count 2 unparked", rec)
 	}
@@ -675,7 +675,7 @@ func TestUnproductiveE2EParksWithOneComment(t *testing.T) {
 	if strings.Contains(out, "Claim state at exit") || strings.Contains(out, "failed:") {
 		t.Fatalf("the park pass launches no session, got:\n%s", out)
 	}
-	rec := readUnproductive(e)["42"]
+	rec := ReadUnproductive(e)["42"]
 	if rec == nil || rec.Count != 2 || !rec.Parked {
 		t.Fatalf("state after the park: %+v, want count 2 parked", rec)
 	}
@@ -685,7 +685,7 @@ func TestUnproductiveE2EParksWithOneComment(t *testing.T) {
 	}
 	// Exactly one diagnosis comment across the whole episode: the
 	// earlier passes posted exit notes and requeues only.
-	if n := strings.Count(ghLog, unproductiveCommentPrefix); n != 1 {
+	if n := strings.Count(ghLog, UnproductiveCommentPrefix); n != 1 {
 		t.Fatalf("park comments: %d, want exactly 1, gh log:\n%s", n, ghLog)
 	}
 	if !strings.Contains(ghLog, "--add-label needs-human") {
@@ -737,7 +737,7 @@ func TestUnproductiveE2EParkQuotesCapPassLogError(t *testing.T) {
 	if strings.Contains(out, "the session log reports") {
 		t.Fatalf("the cap pass must not diagnose, got:\n%s", out)
 	}
-	rec := readUnproductive(e)["42"]
+	rec := ReadUnproductive(e)["42"]
 	if rec == nil || rec.Count != 2 || rec.Parked {
 		t.Fatalf("state after pass two: %+v, want count 2 unparked", rec)
 	}
@@ -753,7 +753,7 @@ func TestUnproductiveE2EParkQuotesCapPassLogError(t *testing.T) {
 	if !containsFragment(out, "queue: issue #42: 2 unproductive passes with no open PR — parking it for a human") {
 		t.Fatalf("want the parking line, got:\n%s", out)
 	}
-	rec = readUnproductive(e)["42"]
+	rec = ReadUnproductive(e)["42"]
 	if rec == nil || rec.Count != 2 || !rec.Parked {
 		t.Fatalf("state after the park: %+v, want count 2 parked", rec)
 	}
@@ -761,7 +761,7 @@ func TestUnproductiveE2EParkQuotesCapPassLogError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := strings.Count(ghLog, unproductiveCommentPrefix); n != 1 {
+	if n := strings.Count(ghLog, UnproductiveCommentPrefix); n != 1 {
 		t.Fatalf("park comments: %d, want exactly 1, gh log:\n%s", n, ghLog)
 	}
 	if !strings.Contains(ghLog, "--add-label needs-human") {
@@ -791,7 +791,7 @@ func TestUnproductiveE2EProductionPassResets(t *testing.T) {
 	if out, err := Run(e); err != nil {
 		t.Fatalf("pass one Run: %v\n%s", err, out)
 	}
-	if _, ok := readUnproductive(e)["42"]; !ok {
+	if _, ok := ReadUnproductive(e)["42"]; !ok {
 		t.Fatal("pass one must leave a tally")
 	}
 	// Pass two opens a PR: production, whatever else went sideways —
@@ -811,7 +811,7 @@ func TestUnproductiveE2EProductionPassResets(t *testing.T) {
 	if strings.Contains(out, "unproductive pass") {
 		t.Fatalf("a crash that opened a PR must not tally, got:\n%s", out)
 	}
-	if _, ok := readUnproductive(e)["42"]; ok {
+	if _, ok := ReadUnproductive(e)["42"]; ok {
 		t.Fatal("a productive pass must drop the tally")
 	}
 	// Pass three crashes again with the PR still open: the advance is
@@ -829,7 +829,7 @@ func TestUnproductiveE2EProductionPassResets(t *testing.T) {
 	if strings.Contains(out, "unproductive pass") {
 		t.Fatalf("a crash-but-PR pass must skip the advance, got:\n%s", out)
 	}
-	if _, ok := readUnproductive(e)["42"]; ok {
+	if _, ok := ReadUnproductive(e)["42"]; ok {
 		t.Fatal("a crash-but-PR pass must not re-create the tally")
 	}
 	ghLog, err := envLog(t, "GH_STUB_LOG")
@@ -854,11 +854,11 @@ func TestUnproductiveE2ERearmAfterPark(t *testing.T) {
 	// parked flag standing — the shape a human relabels back to
 	// agent-ready. The listing fixture ignores labels, so the claim
 	// reaches the parked issue without a relabel simulation.
-	st := map[string]*unproductiveRecord{"42": {Count: 2, Parked: true, Passes: []unproductivePass{
+	st := map[string]*unproductiveRecord{"42": {Count: 2, Parked: true, Passes: []UnproductivePass{
 		{Stamp: "s1", Verdict: "exit 1", LogFile: "log1", Worktree: "wt1"},
 		{Stamp: "s2", Verdict: "timeout", LogFile: "log2", Worktree: "wt2"},
 	}}}
-	if err := writeUnproductive(e, st); err != nil {
+	if err := WriteUnproductive(e, st); err != nil {
 		t.Fatal(err)
 	}
 	out, err := Run(e)
@@ -871,7 +871,7 @@ func TestUnproductiveE2ERearmAfterPark(t *testing.T) {
 	if !containsFragment(out, "queue: issue #42: unproductive pass 1 of 2 — requeued for a fresh session") {
 		t.Fatalf("want the fresh pass-one tally line, got:\n%s", out)
 	}
-	rec := readUnproductive(e)["42"]
+	rec := ReadUnproductive(e)["42"]
 	if rec == nil || rec.Count != 1 || rec.Parked {
 		t.Fatalf("state after the re-arm pass: %+v, want count 1 unparked", rec)
 	}
@@ -879,7 +879,7 @@ func TestUnproductiveE2ERearmAfterPark(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(ghLog, unproductiveCommentPrefix) {
+	if strings.Contains(ghLog, UnproductiveCommentPrefix) {
 		t.Fatalf("the re-arm posts no fresh diagnosis, gh log:\n%s", ghLog)
 	}
 	if !strings.Contains(ghLog, requeueCommentPrefix) {
@@ -939,8 +939,8 @@ func TestUnproductiveParkAutopsyRoutesMaterialOnly(t *testing.T) {
 		lastClass string
 		autopsy   bool
 	}{
-		{"material last pass", autopsyClassImplementation, true},
-		{"infra last pass", autopsyClassInfrastructure, false},
+		{"material last pass", AutopsyClassImplementation, true},
+		{"infra last pass", AutopsyClassInfrastructure, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -956,14 +956,14 @@ func TestUnproductiveParkAutopsyRoutesMaterialOnly(t *testing.T) {
 				t.Fatal(err)
 			}
 			writeStubData(t, data, "issuecomments-1039", string(ledger))
-			rec := &unproductiveRecord{Count: 2, Passes: []unproductivePass{
-				{Stamp: "s1", Verdict: "exit 1", Class: autopsyClassImplementation, Evidence: "changed the wrong file"},
+			rec := &unproductiveRecord{Count: 2, Passes: []UnproductivePass{
+				{Stamp: "s1", Verdict: "exit 1", Class: AutopsyClassImplementation, Evidence: "changed the wrong file"},
 				{Stamp: "s2", Verdict: "timeout", Class: tc.lastClass, Evidence: "the runner never came up"},
 			}}
 			// Seed the tally so the park's parked flag lands: the
 			// record must already carry the issue key when the park
 			// writes through.
-			if err := writeUnproductive(e, unproductiveState{"1041": rec}); err != nil {
+			if err := WriteUnproductive(e, UnproductiveState{"1041": rec}); err != nil {
 				t.Fatal(err)
 			}
 			var said strings.Builder
@@ -971,7 +971,7 @@ func TestUnproductiveParkAutopsyRoutesMaterialOnly(t *testing.T) {
 			if err != nil || !parked {
 				t.Fatalf("park: parked=%v err=%v\n%s", parked, err, said.String())
 			}
-			if got := readUnproductive(e)["1041"]; got == nil || !got.Parked {
+			if got := ReadUnproductive(e)["1041"]; got == nil || !got.Parked {
 				t.Fatalf("state after the park: %+v, want parked", got)
 			}
 			ghLog, err := envLog(t, "GH_STUB_LOG")
@@ -995,11 +995,11 @@ func TestUnproductiveParkAutopsyRoutesMaterialOnly(t *testing.T) {
 			if !strings.Contains(ghLog, "issue comment 1039 --repo") || !strings.Contains(ghLog, "```team-autopsy") {
 				t.Errorf("a material last pass must record the autopsy on the parent, gh log:\n%s", ghLog)
 			}
-			wantLine := "failed as `" + autopsyClassImplementation + "`; next action: " + teamAutopsyNextRetry
+			wantLine := "failed as `" + AutopsyClassImplementation + "`; next action: " + teamAutopsyNextRetry
 			if !strings.Contains(ghLog, wantLine) {
 				t.Errorf("the parent comment must carry the verdict line %q, gh log:\n%s", wantLine, ghLog)
 			}
-			if want := "slice autopsy recorded on tracker #1039 — class " + autopsyClassImplementation + ", next: " + teamAutopsyNextRetry; !strings.Contains(said.String(), want) {
+			if want := "slice autopsy recorded on tracker #1039 — class " + AutopsyClassImplementation + ", next: " + teamAutopsyNextRetry; !strings.Contains(said.String(), want) {
 				t.Errorf("say output missing %q, said:\n%s", want, said.String())
 			}
 		})

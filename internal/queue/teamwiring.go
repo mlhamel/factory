@@ -90,8 +90,8 @@ func teamScoutEpisode(e *Env, repo string, t *drainTask, usage sessionUsage, dur
 	return team.ScoutEpisode(e, repo, team.Episode{
 		Issue:     t.n,
 		LogFile:   t.logFile,
-		TokensIn:  usage.tokensIn,
-		TokensOut: usage.tokensOut,
+		TokensIn:  usage.TokensIn,
+		TokensOut: usage.TokensOut,
 		Duration:  duration,
 		Say:       say,
 	})

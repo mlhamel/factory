@@ -1,4 +1,4 @@
-package queue
+package telemetry
 
 import (
 	"os"
@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mlhamel/factory/internal/queue/config"
 )
 
 // consumeFrame renders one step_finish event with the given token
@@ -38,26 +40,26 @@ func consumePtrEq(got, want *int64) bool {
 	return got == nil || *got == *want
 }
 
-// consumeUsageEq compares two sessionUsage the way the locked rules
+// consumeUsageEq compares two SessionUsage the way the locked rules
 // mean them: nil-ness is part of the shape, never folded to 0.
-func consumeUsageEq(got, want sessionUsage) bool {
-	return consumePtrEq(got.tokensIn, want.tokensIn) &&
-		consumePtrEq(got.tokensOut, want.tokensOut)
+func consumeUsageEq(got, want SessionUsage) bool {
+	return consumePtrEq(got.TokensIn, want.TokensIn) &&
+		consumePtrEq(got.TokensOut, want.TokensOut)
 }
 
-func consumeUsageString(u sessionUsage) string {
+func consumeUsageString(u SessionUsage) string {
 	var b strings.Builder
 	b.WriteString("in=")
-	if u.tokensIn == nil {
+	if u.TokensIn == nil {
 		b.WriteString("nil")
 	} else {
-		b.WriteString(itoaDec(*u.tokensIn))
+		b.WriteString(itoaDec(*u.TokensIn))
 	}
 	b.WriteString(" out=")
-	if u.tokensOut == nil {
+	if u.TokensOut == nil {
 		b.WriteString("nil")
 	} else {
-		b.WriteString(itoaDec(*u.tokensOut))
+		b.WriteString(itoaDec(*u.TokensOut))
 	}
 	return b.String()
 }
@@ -94,9 +96,9 @@ func TestUsageReaderIncrementalTail(t *testing.T) {
 	if err := os.WriteFile(log, []byte(chunk1), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	r := newUsageReader(log)
-	r.refresh()
-	if !consumeUsageEq(r.usage(), sessionUsage{tokensIn: ptr64(120), tokensOut: ptr64(45)}) {
+	r := NewUsageReader(log)
+	r.Refresh()
+	if !consumeUsageEq(r.usage(), SessionUsage{TokensIn: ptr64(120), TokensOut: ptr64(45)}) {
 		t.Fatalf("after chunk1 usage = %s, want in=120 out=45", consumeUsageString(r.usage()))
 	}
 	if r.offset != int64(len(chunk1)) {
@@ -108,8 +110,8 @@ func TestUsageReaderIncrementalTail(t *testing.T) {
 	if err := appendFile(log, chunk2); err != nil {
 		t.Fatal(err)
 	}
-	r.refresh()
-	if !consumeUsageEq(r.usage(), sessionUsage{tokensIn: ptr64(220), tokensOut: ptr64(95)}) {
+	r.Refresh()
+	if !consumeUsageEq(r.usage(), SessionUsage{TokensIn: ptr64(220), TokensOut: ptr64(95)}) {
 		t.Fatalf("after chunk2 usage = %s, want in=220 out=95", consumeUsageString(r.usage()))
 	}
 	want := int64(len(chunk1) + len(chunk2) - len(torn))
@@ -119,22 +121,22 @@ func TestUsageReaderIncrementalTail(t *testing.T) {
 	// A reader that reparsed the whole log into its accumulated fold
 	// would report the twice-tallied totals; the canonical one-pass
 	// sum over the file agrees with the reader instead.
-	if !consumeUsageEq(r.usage(), extractSessionUsage(log)) {
-		t.Fatalf("after chunk2 the reader diverged from extractSessionUsage over the same bytes")
+	if !consumeUsageEq(r.usage(), ExtractSessionUsage(log)) {
+		t.Fatalf("after chunk2 the reader diverged from ExtractSessionUsage over the same bytes")
 	}
 
 	if err := appendFile(log, `t":30,"output":11}}}`+"\n"); err != nil {
 		t.Fatal(err)
 	}
-	r.refresh()
-	if !consumeUsageEq(r.usage(), sessionUsage{tokensIn: ptr64(250), tokensOut: ptr64(106)}) {
+	r.Refresh()
+	if !consumeUsageEq(r.usage(), SessionUsage{TokensIn: ptr64(250), TokensOut: ptr64(106)}) {
 		t.Fatalf("after torn-line completion usage = %s, want in=250 out=106", consumeUsageString(r.usage()))
 	}
 	if info, err := os.Stat(log); err != nil || r.offset != info.Size() {
 		t.Fatalf("offset = %d, want the whole file (%v, %v)", r.offset, info, err)
 	}
-	if !consumeUsageEq(r.usage(), extractSessionUsage(log)) {
-		t.Fatalf("at completion the reader diverged from extractSessionUsage over the same bytes")
+	if !consumeUsageEq(r.usage(), ExtractSessionUsage(log)) {
+		t.Fatalf("at completion the reader diverged from ExtractSessionUsage over the same bytes")
 	}
 }
 
@@ -146,72 +148,72 @@ func TestUsageReaderAbsentFile(t *testing.T) {
 	if err := os.WriteFile(log, []byte(consumeFrame(`{"input":10,"output":4}`)+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	r := newUsageReader(log)
-	r.refresh()
-	absent := newUsageReader(filepath.Join(dir, "issue-812-20261214-180000.log"))
-	absent.refresh()
-	if got := absent.usage(); got.tokensIn != nil || got.tokensOut != nil {
+	r := NewUsageReader(log)
+	r.Refresh()
+	absent := NewUsageReader(filepath.Join(dir, "issue-812-20261214-180000.log"))
+	absent.Refresh()
+	if got := absent.usage(); got.TokensIn != nil || got.TokensOut != nil {
 		t.Errorf("absent log must degrade to zero usage, got %s", consumeUsageString(got))
 	}
 	if err := os.Remove(log); err != nil {
 		t.Fatal(err)
 	}
-	r.refresh()
-	if !consumeUsageEq(r.usage(), sessionUsage{tokensIn: ptr64(10), tokensOut: ptr64(4)}) {
+	r.Refresh()
+	if !consumeUsageEq(r.usage(), SessionUsage{TokensIn: ptr64(10), TokensOut: ptr64(4)}) {
 		t.Errorf("removed log must keep previously counted totals, got %s", consumeUsageString(r.usage()))
 	}
 }
 
-// TestUsageReaderNilRefresh covers the guard the readCostRecords style
+// TestUsageReaderNilRefresh covers the guard the ReadCostRecords style
 // keeps: a nil reader is a no-op, not a panic.
 func TestUsageReaderNilRefresh(t *testing.T) {
-	var r *usageReader
-	r.refresh()
-	if got := r.usage(); got.tokensIn != nil || got.tokensOut != nil {
+	var r *UsageReader
+	r.Refresh()
+	if got := r.usage(); got.TokensIn != nil || got.TokensOut != nil {
 		t.Errorf("nil reader must degrade to zero usage, got %s", consumeUsageString(got))
 	}
 }
 
 // TestUsageReaderTruncationRestart: a truncated or rotated log
 // restarts the read AND the fold, so the reader's state always equals
-// extractSessionUsage over the file's current bytes — the invariant
+// ExtractSessionUsage over the file's current bytes — the invariant
 // the session-end record is computed under.
 func TestUsageReaderTruncationRestart(t *testing.T) {
 	log := filepath.Join(t.TempDir(), "issue-809-20261214-170000.log")
 	if err := os.WriteFile(log, []byte(consumeFrame(`{"input":120,"output":45}`)+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	r := newUsageReader(log)
-	r.refresh()
+	r := NewUsageReader(log)
+	r.Refresh()
 
 	rewritten := consumeFrame(`{"input":7,"output":3}`) + "\n"
 	if err := os.WriteFile(log, []byte(rewritten), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	r.refresh()
-	if !consumeUsageEq(r.usage(), sessionUsage{tokensIn: ptr64(7), tokensOut: ptr64(3)}) {
+	r.Refresh()
+	if !consumeUsageEq(r.usage(), SessionUsage{TokensIn: ptr64(7), TokensOut: ptr64(3)}) {
 		t.Fatalf("after truncation usage = %s, want in=7 out=3", consumeUsageString(r.usage()))
 	}
 	if r.offset != int64(len(rewritten)) {
 		t.Fatalf("after truncation offset = %d, want %d", r.offset, len(rewritten))
 	}
-	if !consumeUsageEq(r.usage(), extractSessionUsage(log)) {
-		t.Fatalf("after truncation the reader diverged from extractSessionUsage over the same bytes")
+	if !consumeUsageEq(r.usage(), ExtractSessionUsage(log)) {
+		t.Fatalf("after truncation the reader diverged from ExtractSessionUsage over the same bytes")
 	}
 
 	if err := appendFile(log, consumeFrame(`{"input":5,"output":2}`)+"\n"); err != nil {
 		t.Fatal(err)
 	}
-	r.refresh()
-	if !consumeUsageEq(r.usage(), extractSessionUsage(log)) {
-		t.Fatalf("after post-truncation appends the reader diverged from extractSessionUsage")
+	r.Refresh()
+	if !consumeUsageEq(r.usage(), ExtractSessionUsage(log)) {
+		t.Fatalf("after post-truncation appends the reader diverged from ExtractSessionUsage")
 	}
 }
 
 // TestUsageFoldLockedShapes walks the same locked shapes the
-// extractSessionUsage table in run_test.go walks, through the
+// ExtractSessionUsage table in run_test.go walks, through the
 // incremental reader, and cross-checks every case against
-// extractSessionUsage over the same bytes.
+// ExtractSessionUsage over the same bytes.
 func TestUsageFoldLockedShapes(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -237,14 +239,14 @@ func TestUsageFoldLockedShapes(t *testing.T) {
 			if err := os.WriteFile(log, []byte(tt.content), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			r := newUsageReader(log)
-			r.refresh()
-			if !consumeUsageEq(r.usage(), sessionUsage{tokensIn: tt.wantIn, tokensOut: tt.wantOut}) {
+			r := NewUsageReader(log)
+			r.Refresh()
+			if !consumeUsageEq(r.usage(), SessionUsage{TokensIn: tt.wantIn, TokensOut: tt.wantOut}) {
 				t.Errorf("reader usage = %s, want in=%s out=%s", consumeUsageString(r.usage()),
-					consumeUsageString(sessionUsage{tokensIn: tt.wantIn}), consumeUsageString(sessionUsage{tokensOut: tt.wantOut}))
+					consumeUsageString(SessionUsage{TokensIn: tt.wantIn}), consumeUsageString(SessionUsage{TokensOut: tt.wantOut}))
 			}
-			if !consumeUsageEq(r.usage(), extractSessionUsage(log)) {
-				t.Errorf("reader diverged from extractSessionUsage over the same bytes")
+			if !consumeUsageEq(r.usage(), ExtractSessionUsage(log)) {
+				t.Errorf("reader diverged from ExtractSessionUsage over the same bytes")
 			}
 
 			// Same content appended across two refreshes at a line
@@ -260,12 +262,12 @@ func TestUsageFoldLockedShapes(t *testing.T) {
 			if err := appendFile(log2, tt.content[split:]); err != nil {
 				t.Fatal(err)
 			}
-			r2 := newUsageReader(log2)
-			r2.refresh()
-			r2.refresh()
-			if !consumeUsageEq(r2.usage(), sessionUsage{tokensIn: tt.wantIn, tokensOut: tt.wantOut}) {
+			r2 := NewUsageReader(log2)
+			r2.Refresh()
+			r2.Refresh()
+			if !consumeUsageEq(r2.usage(), SessionUsage{TokensIn: tt.wantIn, TokensOut: tt.wantOut}) {
 				t.Errorf("incremental usage = %s, want in=%s out=%s", consumeUsageString(r2.usage()),
-					consumeUsageString(sessionUsage{tokensIn: tt.wantIn}), consumeUsageString(sessionUsage{tokensOut: tt.wantOut}))
+					consumeUsageString(SessionUsage{TokensIn: tt.wantIn}), consumeUsageString(SessionUsage{TokensOut: tt.wantOut}))
 			}
 		})
 	}
@@ -274,7 +276,7 @@ func TestUsageFoldLockedShapes(t *testing.T) {
 // TestUsageReaderMatchesExtractSessionUsage: a deterministic mixed
 // append sequence — part-shaped, top-level, total-only, zero-shaped,
 // junk banners, cost-carrying frames — keeps the reader equal to
-// extractSessionUsage over the file's current bytes after every
+// ExtractSessionUsage over the file's current bytes after every
 // refresh. This is the "same rules" contract checked empirically.
 func TestUsageReaderMatchesExtractSessionUsage(t *testing.T) {
 	log := filepath.Join(t.TempDir(), "issue-809-20261214-170000.log")
@@ -290,21 +292,21 @@ func TestUsageReaderMatchesExtractSessionUsage(t *testing.T) {
 		"truncated { not json\n",
 		consumeFrame(`{"input":7,"output":3}`) + "\n",
 	}
-	r := newUsageReader(log)
+	r := NewUsageReader(log)
 	for i, chunk := range chunks {
 		if err := appendFile(log, chunk); err != nil {
 			t.Fatal(err)
 		}
-		r.refresh()
-		if !consumeUsageEq(r.usage(), extractSessionUsage(log)) {
-			t.Fatalf("after chunk %d the reader (%s) diverged from extractSessionUsage over the same bytes",
+		r.Refresh()
+		if !consumeUsageEq(r.usage(), ExtractSessionUsage(log)) {
+			t.Fatalf("after chunk %d the reader (%s) diverged from ExtractSessionUsage over the same bytes",
 				i+1, consumeUsageString(r.usage()))
 		}
 	}
 }
 
 // TestUsageReaderUnterminatedTail pins the one place the reader may
-// legitimately lag extractSessionUsage: torn-tail protection keeps a
+// legitimately lag ExtractSessionUsage: torn-tail protection keeps a
 // complete-but-unterminated final line pending until the writer
 // finishes it, and the reconciliation classification for that lag is
 // explainable — record ahead, final step not yet flushed.
@@ -314,12 +316,12 @@ func TestUsageReaderUnterminatedTail(t *testing.T) {
 	if err := os.WriteFile(log, []byte(line), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	r := newUsageReader(log)
-	r.refresh()
-	if !consumeUsageEq(r.usage(), sessionUsage{}) {
+	r := NewUsageReader(log)
+	r.Refresh()
+	if !consumeUsageEq(r.usage(), SessionUsage{}) {
 		t.Fatalf("unterminated final line must stay pending, got %s", consumeUsageString(r.usage()))
 	}
-	// The record side (extractSessionUsage over the current bytes)
+	// The record side (ExtractSessionUsage over the current bytes)
 	// leads: exactly the explainable asymmetry.
 	rec := costRecord{Kind: "pr", TokensIn: ptr64(100), TokensOut: ptr64(50)}
 	if got := reconcileUsage(r.usage(), rec); !got.Explainable || got.Match {
@@ -328,8 +330,8 @@ func TestUsageReaderUnterminatedTail(t *testing.T) {
 	if err := appendFile(log, "\n"); err != nil {
 		t.Fatal(err)
 	}
-	r.refresh()
-	if !consumeUsageEq(r.usage(), sessionUsage{tokensIn: ptr64(100), tokensOut: ptr64(50)}) {
+	r.Refresh()
+	if !consumeUsageEq(r.usage(), SessionUsage{TokensIn: ptr64(100), TokensOut: ptr64(50)}) {
 		t.Fatalf("completed line must fold, got %s", consumeUsageString(r.usage()))
 	}
 	if got := reconcileUsage(r.usage(), rec); !got.Match {
@@ -363,7 +365,7 @@ func TestReconcileUsage(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := reconcileUsage(sessionUsage{tokensIn: tt.liveIn, tokensOut: tt.liveOut},
+			got := reconcileUsage(SessionUsage{TokensIn: tt.liveIn, TokensOut: tt.liveOut},
 				costRecord{TokensIn: tt.recIn, TokensOut: tt.recOut})
 			if got.Match != tt.wantMatch || got.Explainable != tt.wantExplain {
 				t.Fatalf("reconcile = %+v, want match=%t explainable=%t (note %q)", got, tt.wantMatch, tt.wantExplain, got.Note)
@@ -384,7 +386,7 @@ func TestReconcileUsage(t *testing.T) {
 // TestUsageReaderReconciliationEndToEnd runs the reconciliation
 // property against a fixture log dir laid out like the host queue:
 // the reader tails issue-809-…log, the run's own code path
-// (extractSessionUsage + appendCost) writes the costs.jsonl record,
+// (ExtractSessionUsage + appendCost) writes the costs.jsonl record,
 // and the classification moves from explainable — the record computed
 // after the final frame the reader has not yet seen — to match once
 // the reader catches up.
@@ -407,10 +409,10 @@ func TestUsageReaderReconciliationEndToEnd(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	r := newUsageReader(log)
-	r.refresh()
-	if !consumeUsageEq(r.usage(), extractSessionUsage(log)) {
-		t.Fatalf("mid-session tail diverged from extractSessionUsage over the same bytes")
+	r := NewUsageReader(log)
+	r.Refresh()
+	if !consumeUsageEq(r.usage(), ExtractSessionUsage(log)) {
+		t.Fatalf("mid-session tail diverged from ExtractSessionUsage over the same bytes")
 	}
 
 	// The final frame lands after the reader's last refresh; the run
@@ -419,14 +421,14 @@ func TestUsageReaderReconciliationEndToEnd(t *testing.T) {
 	if err := appendFile(log, final); err != nil {
 		t.Fatal(err)
 	}
-	u := extractSessionUsage(log)
+	u := ExtractSessionUsage(log)
 	rec := costRecord{
 		Time:      time.Date(2026, 12, 14, 17, 0, 0, 0, time.UTC).Format(time.RFC3339),
 		Repo:      "mlhamel/factory",
 		Issue:     "809",
 		Kind:      "pr",
-		TokensIn:  u.tokensIn,
-		TokensOut: u.tokensOut,
+		TokensIn:  u.TokensIn,
+		TokensOut: u.TokensOut,
 		DurationS: 90,
 		Outcome:   "done",
 	}
@@ -439,18 +441,18 @@ func TestUsageReaderReconciliationEndToEnd(t *testing.T) {
 	}
 	// The catch-up refresh closes the gap: equal, on the reader and on
 	// the record re-read back from costs.jsonl.
-	r.refresh()
+	r.Refresh()
 	if !consumeUsageEq(r.usage(), u) {
 		t.Fatalf("catch-up tail = %s, want the record's %s", consumeUsageString(r.usage()), consumeUsageString(u))
 	}
-	recs := readCostRecords(e)
+	recs := ReadCostRecords(e)
 	if len(recs) != 1 {
 		t.Fatalf("costs.jsonl carries %d records, want 1", len(recs))
 	}
 	if got := reconcileUsage(r.usage(), recs[0]); !got.Match {
 		t.Fatalf("end-of-session total must match the written record, got %+v (reader %s, record in=%s out=%s)",
-			got, consumeUsageString(r.usage()), consumeUsageString(sessionUsage{tokensIn: recs[0].TokensIn}),
-			consumeUsageString(sessionUsage{tokensOut: recs[0].TokensOut}))
+			got, consumeUsageString(r.usage()), consumeUsageString(SessionUsage{TokensIn: recs[0].TokensIn}),
+			consumeUsageString(SessionUsage{TokensOut: recs[0].TokensOut}))
 	}
 	// The record wrote no model, so no model is reported — never invented.
 	if m, ok := modelFromRecords(recs); ok {
@@ -472,19 +474,19 @@ func TestUsageReaderHostLayout(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	orig := stampZone
-	defer func() { stampZone = orig }()
-	stampZone = time.UTC
+	orig := StampZone
+	defer func() { StampZone = orig }()
+	StampZone = func() *time.Location { return time.UTC }
 
 	// Per-issue resolution: the session log wins over its own
-	// later-timed companion receipt (-review), pickNewestLog's locked
+	// later-timed companion receipt (-review), config.PickNewestLog's locked
 	// preference.
 	perIssue, err := filepath.Glob(filepath.Join(dir, "issue-809-*.log"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resolved := pickNewestLog(perIssue); resolved != session {
-		t.Fatalf("pickNewestLog picked %q, want the session log %q over the later companion receipt", resolved, session)
+	if resolved := config.PickNewestLog(perIssue); resolved != session {
+		t.Fatalf("config.PickNewestLog picked %q, want the session log %q over the later companion receipt", resolved, session)
 	}
 	// Across issues the newest session log wins overall — the 812 log
 	// (no receipt suffix, later stamp) outranks the 809 pair.
@@ -492,12 +494,12 @@ func TestUsageReaderHostLayout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resolved := pickNewestLog(all); resolved != other {
-		t.Fatalf("pickNewestLog picked %q, want the newest session log %q", resolved, other)
+	if resolved := config.PickNewestLog(all); resolved != other {
+		t.Fatalf("config.PickNewestLog picked %q, want the newest session log %q", resolved, other)
 	}
 
-	r := newUsageReader(session)
-	start, err := time.ParseInLocation("20060102-150405", logStamp(session), stampZone)
+	r := NewUsageReader(session)
+	start, err := time.ParseInLocation("20060102-150405", config.LogStamp(session), StampZone)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -507,21 +509,21 @@ func TestUsageReaderHostLayout(t *testing.T) {
 	if _, ok := r.elapsed(start.Add(-time.Second)); ok {
 		t.Errorf("elapsed before the start must degrade to unknown, got known")
 	}
-	// The review receipt carries its own stamp — logStamp strips the
+	// The review receipt carries its own stamp — config.LogStamp strips the
 	// receipt suffix, not the receipt's own time — so its elapsed runs
 	// from that stamp.
-	if stamp := logStamp(review); stamp != "20261214-170500" {
-		t.Errorf("logStamp on the review receipt = %q, want its own stamp 20261214-170500", stamp)
+	if stamp := config.LogStamp(review); stamp != "20261214-170500" {
+		t.Errorf("config.LogStamp on the review receipt = %q, want its own stamp 20261214-170500", stamp)
 	}
-	rvStart, err := time.ParseInLocation("20060102-150405", logStamp(review), stampZone)
+	rvStart, err := time.ParseInLocation("20060102-150405", config.LogStamp(review), StampZone)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rv := newUsageReader(review)
+	rv := NewUsageReader(review)
 	if d, ok := rv.elapsed(rvStart.Add(2 * time.Minute)); !ok || d != 2*time.Minute {
 		t.Fatalf("review receipt elapsed = (%v, %t), want (2m, true)", d, ok)
 	}
-	if _, ok := newUsageReader(filepath.Join(dir, "junk-20261214.log")).elapsed(start); ok {
+	if _, ok := NewUsageReader(filepath.Join(dir, "junk-20261214.log")).elapsed(start); ok {
 		t.Errorf("a name without a usable stamp must degrade to elapsed unknown")
 	}
 }
@@ -542,3 +544,7 @@ func TestModelFromRecords(t *testing.T) {
 		t.Errorf("modelFromRecords = (%q, %t), want (glm-4.7-air, true) — append order is chronological", m, ok)
 	}
 }
+
+// ptr64 returns a pointer to n, the optional-token-count literal
+// helper the reader tests share.
+func ptr64(n int64) *int64 { return &n }

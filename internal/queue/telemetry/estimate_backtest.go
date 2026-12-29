@@ -1,4 +1,4 @@
-package queue
+package telemetry
 
 import (
 	"bufio"
@@ -28,7 +28,7 @@ import (
 // sample per todowrite plan event plus fixed 25/50/75% fractions of
 // the session span, always in that recorded order.
 //
-// Replay never goes through readEstimate: its global cache and the
+// Replay never goes through ReadEstimate: its global cache and the
 // mtime-vs-now freshness gate belong to the live watch. Each sample's
 // fold state is rebuilt through scanTrackerEvents over a truncated
 // copy of the log — every complete line up to the newest todowrite
@@ -281,16 +281,16 @@ func estimateBacktestLogEvents(buf []byte) (events []estimateBacktestEvent, last
 		}
 		offset += int64(len(line))
 		if ev := parseToolUseLine(line); ev != nil {
-			ts := eventTime(ev)
+			ts := EventTime(ev)
 			if ts.After(lastTs) {
 				lastTs = ts
 			}
 			events = append(events, estimateBacktestEvent{ts: ts, end: offset, todos: parseTrackerTodos(ev.Part.State.Input)})
 			continue
 		}
-		var ev logEvent
+		var ev LogEvent
 		if json.Unmarshal(line, &ev) == nil {
-			if ts := eventTime(&ev); ts.After(lastTs) {
+			if ts := EventTime(&ev); ts.After(lastTs) {
 				lastTs = ts
 			}
 		}
@@ -299,14 +299,14 @@ func estimateBacktestLogEvents(buf []byte) (events []estimateBacktestEvent, last
 }
 
 // estimateBacktestCostRows parses the cost log with the live reader
-// (readCostRecords protocol: skip torn and garbage lines) and pre-parses
+// (ReadCostRecords protocol: skip torn and garbage lines) and pre-parses
 // the finish stamps the replay and the history cut-offs need. A record
 // with an unreadable stamp is not replayable and drops out.
 func estimateBacktestCostRows(path string) ([]estimateBacktestCostRow, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, fmt.Errorf("estimate backtest: bad cost file %s", path)
 	}
-	recs := readCostRecords(&Env{CostFile: path})
+	recs := ReadCostRecords(&Env{CostFile: path})
 	rows := make([]estimateBacktestCostRow, 0, len(recs))
 	for _, rec := range recs {
 		finish, err := time.Parse(time.RFC3339, rec.Time)
@@ -536,7 +536,7 @@ func estimateBacktestRender(r estimateBacktestReport) string {
 	fmt.Fprintf(&b, "estimate backtest\n")
 	fmt.Fprintf(&b, "  log dir:   %s\n", r.Input.LogDir)
 	fmt.Fprintf(&b, "  cost file: %s\n", r.Input.CostFile)
-	fmt.Fprintf(&b, "  repo:      %s\n", orDash(r.Input.Repo))
+	fmt.Fprintf(&b, "  repo:      %s\n", OrDash(r.Input.Repo))
 	fmt.Fprintf(&b, "  logs: %d · paired: %d · samples: %d (%d plan, %d fraction)\n",
 		r.Logs, r.Paired, r.PlanSamples+r.FractionSamples, r.PlanSamples, r.FractionSamples)
 	fmt.Fprintf(&b, "  sampling: each todowrite plan event + 25/50/75%% of the session span; no wall clock in the scoring path\n")
@@ -555,7 +555,7 @@ func estimateBacktestRender(r estimateBacktestReport) string {
 				}
 			}
 			fmt.Fprintf(&b, "  %-7s %-24s %-12s %-20s %-9.0fs %d plan + %d fraction\n",
-				sess.Issue, truncLogValue(sess.LogName), sess.Outcome,
+				sess.Issue, TruncLogValue(sess.LogName), sess.Outcome,
 				sess.Finish.UTC().Format(time.RFC3339), sess.DurationS, plan, fraction)
 		}
 	}

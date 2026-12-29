@@ -1,4 +1,4 @@
-package queue
+package telemetry
 
 import (
 	"fmt"
@@ -16,7 +16,7 @@ import (
 // wire in cost history or milestone stamps get sharper numbers than the
 // todo tracker alone can give.
 //
-// The default readEstimate path (no history, no milestones) reproduces
+// The default ReadEstimate path (no history, no milestones) reproduces
 // estimateFromTodos exactly on Percent/Step: the age-credit floor of
 // 0.5 covers every live log age, since two neutral quiet windows span
 // one ramp.
@@ -65,7 +65,7 @@ type estimateMilestones struct {
 }
 
 // estimateModelInputs carries the full state one estimate is built
-// from. The default readEstimate fills only Todos/Now/StepAt/Started/
+// from. The default ReadEstimate fills only Todos/Now/StepAt/Started/
 // Churn — History and Milestones are wired in by callers that have
 // them; the tracker path with either supplied still pins the midpoint
 // (milestone disagreement widens, never shifts).
@@ -85,7 +85,7 @@ type estimateModelInputs struct {
 // the full model runs; without one but with comparable history a
 // low-confidence history fallback runs; with neither there is no signal
 // at all and the estimate degrades to unknown (ok=false).
-func estimateFromState(in estimateModelInputs) (stepEstimate, bool) {
+func estimateFromState(in estimateModelInputs) (StepEstimate, bool) {
 	if len(in.Todos) > 0 {
 		return estimateTrackerModel(in), true
 	}
@@ -101,7 +101,7 @@ func estimateFromState(in estimateModelInputs) (stepEstimate, bool) {
 // comparable history. Downward movement is allowed — the model is a
 // pure function of its inputs, so percent and interval rebuild per
 // read.
-func estimateTrackerModel(in estimateModelInputs) stepEstimate {
+func estimateTrackerModel(in estimateModelInputs) StepEstimate {
 	total := len(in.Todos)
 	done, doing, label := 0, 0, ""
 	for _, td := range in.Todos {
@@ -111,7 +111,7 @@ func estimateTrackerModel(in estimateModelInputs) stepEstimate {
 		case "in_progress":
 			doing++
 			if label == "" {
-				label = oneLine(td.Content)
+				label = OneLine(td.Content)
 			}
 		}
 	}
@@ -124,7 +124,7 @@ func estimateTrackerModel(in estimateModelInputs) stepEstimate {
 	}
 	comps := estimateComparableDurations(in.History, in.Repo, in.Issue)
 	medianS := 0.0
-	if m, ok := statsMedian(comps); ok && m > 0 {
+	if m, ok := StatsMedian(comps); ok && m > 0 {
 		medianS = m
 	}
 	ramp := estimateNeutralDuration
@@ -139,11 +139,11 @@ func estimateTrackerModel(in estimateModelInputs) stepEstimate {
 	}
 	step := fmt.Sprintf("%d/%d", done, total)
 	if label != "" {
-		step += " — " + truncLogValue(label)
+		step += " — " + TruncLogValue(label)
 	}
 
-	churnFrac := clamp01(float64(in.Churn) / 4)
-	staleFrac := clamp01(float64(age) / float64(estimateQuietWindow))
+	churnFrac := Clamp01(float64(in.Churn) / 4)
+	staleFrac := Clamp01(float64(age) / float64(EstimateQuietWindow))
 
 	// Interval: neutral half 10 points, inflated by rework churn and
 	// by a stale plan stamp; a present-but-thin history means the
@@ -253,7 +253,7 @@ func estimateTrackerModel(in estimateModelInputs) stepEstimate {
 			Note: "remaining fraction of the comparable median ±relative spread"})
 	}
 
-	return stepEstimate{
+	return StepEstimate{
 		Percent:    percent,
 		Step:       step,
 		Low:        low,
@@ -377,20 +377,20 @@ func estimateComparableDurations(history []costRecord, repo, issue string) []flo
 // anchor and a comparable-duration median, elapsed wall time against
 // that median still bounds progress (capped 90%). Confidence is low
 // and the interval wide — a number with no tracker behind it.
-func estimateHistoryModel(in estimateModelInputs) (stepEstimate, bool) {
+func estimateHistoryModel(in estimateModelInputs) (StepEstimate, bool) {
 	comps := estimateComparableDurations(in.History, in.Repo, in.Issue)
 	medianS := 0.0
-	if m, ok := statsMedian(comps); ok {
+	if m, ok := StatsMedian(comps); ok {
 		medianS = m
 	}
 	if len(comps) == 0 || in.Started.IsZero() || medianS <= 0 {
-		return stepEstimate{}, false
+		return StepEstimate{}, false
 	}
 	elapsed := in.Now.Sub(in.Started)
 	if elapsed < 0 {
 		elapsed = 0
 	}
-	raw := clamp01(float64(elapsed)/(medianS*float64(time.Second))) * estimateHistoryOnlyCapPct
+	raw := Clamp01(float64(elapsed)/(medianS*float64(time.Second))) * estimateHistoryOnlyCapPct
 	percent := int(math.Round(raw))
 	low, high := percent-25, percent+25
 	if low < 0 {
@@ -403,7 +403,7 @@ func estimateHistoryModel(in estimateModelInputs) (stepEstimate, bool) {
 	if etaMid < 0 {
 		etaMid = 0
 	}
-	return stepEstimate{
+	return StepEstimate{
 		Percent: percent,
 		Low:     low,
 		High:    high,
@@ -432,4 +432,17 @@ func estimateConfidenceLabel(conf float64) string {
 	default:
 		return "low"
 	}
+}
+
+// Clamp01 clamps a ratio into [0,1]: estimate inputs (hit shares,
+// replay rates) arrive hand-written or scraped and never get to blow
+// a scale.
+func Clamp01(v float64) float64 {
+	switch {
+	case v < 0:
+		return 0
+	case v > 1:
+		return 1
+	}
+	return v
 }

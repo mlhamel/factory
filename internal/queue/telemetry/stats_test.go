@@ -1,4 +1,4 @@
-package queue
+package telemetry
 
 import (
 	"bytes"
@@ -768,7 +768,7 @@ func TestStatsIssueView(t *testing.T) {
 }
 
 // TestStatsRoundTripWriterRecords reads a log fed by the writer
-// itself: appendCost serializes issue as a JSON string, and the stats
+// itself: AppendCost serializes issue as a JSON string, and the stats
 // lens — through the one shared reader (#1162) — must decode those
 // lines with skipped == 0, alongside the legacy bare-number form.
 func TestStatsRoundTripWriterRecords(t *testing.T) {
@@ -779,12 +779,12 @@ func TestStatsRoundTripWriterRecords(t *testing.T) {
 	// Legacy numeric line first, then the writer record appended after.
 	statsWriteLog(t, path, statsLine(statsStampAgo(2), "mlhamel/factory", `1162`, "pass", "stub/model", "pr", nil, nil, 60))
 	tokIn := int64(900)
-	if err := appendCost(e, costRecord{
+	if err := AppendCost(e, costRecord{
 		Time: statsStampAgo(1), Repo: "mlhamel/factory", Issue: "1162",
 		Kind: "pass", Model: "stub/model", TokensIn: &tokIn,
 		DurationS: 42.5, Outcome: "pr",
 	}); err != nil {
-		t.Fatalf("appendCost: %v", err)
+		t.Fatalf("AppendCost: %v", err)
 	}
 
 	entries, read, skipped, err := statsParse(path, "")
@@ -861,11 +861,11 @@ func TestStatsIssueJSONSessionDigests(t *testing.T) {
 		statsLine(statsStampAgo(3), "mlhamel/factory", `"714"`, "pass", "stub/model", "needs-human", nil, nil, 180),
 	)
 	tokIn := int64(11)
-	if err := appendCost(&Env{CostFile: filepath.Join(e.Root, "costs.jsonl")}, costRecord{
+	if err := AppendCost(&Env{CostFile: filepath.Join(e.Root, "costs.jsonl")}, costRecord{
 		Time: statsStampAgo(1), Repo: "mlhamel/factory", Issue: "714",
 		Kind: "pass", Model: "stub/model", TokensIn: &tokIn, DurationS: 30, Outcome: "pr",
 	}); err != nil {
-		t.Fatalf("appendCost: %v", err)
+		t.Fatalf("AppendCost: %v", err)
 	}
 	out, err := Stats(e, []string{"--json", "--issue", "#714"}, true)
 	if err != nil {
@@ -914,11 +914,11 @@ func TestStatsIdentitiesJSON(t *testing.T) {
 		statsLine(statsStampAgo(2), "mlhamel/factory", `"715"`, "pass", "stub/model", "needs-human", nil, nil, 60),
 	)
 	tokIn := int64(11)
-	if err := appendCost(&Env{CostFile: filepath.Join(e.Root, "costs.jsonl")}, costRecord{
+	if err := AppendCost(&Env{CostFile: filepath.Join(e.Root, "costs.jsonl")}, costRecord{
 		Time: statsStampAgo(1), Repo: "mlhamel/factory", Issue: "716",
 		Kind: "pass", Model: "stub/model", TokensIn: &tokIn, DurationS: 30, Outcome: "pr",
 	}); err != nil {
-		t.Fatalf("appendCost: %v", err)
+		t.Fatalf("AppendCost: %v", err)
 	}
 	out, err := Stats(e, []string{"--json", "--by", "day"}, true)
 	if err != nil {
@@ -1296,10 +1296,10 @@ func statsJobEnv(t *testing.T) *Env {
 // start gates and elapsed renders are deterministic across runners.
 func statsPinJobClock(t *testing.T, now time.Time) {
 	t.Helper()
-	origZone, origNow := stampZone, statusNow
-	t.Cleanup(func() { stampZone, statusNow = origZone, origNow })
-	stampZone = time.UTC
-	statusNow = func() time.Time { return now }
+	origZone, origNow := StampZone, StatusNow
+	t.Cleanup(func() { StampZone, StatusNow = origZone, origNow })
+	StampZone = func() *time.Location { return time.UTC }
+	StatusNow = func() time.Time { return now }
 }
 
 const statsJobLogStart = "20261214-100000"
@@ -1603,7 +1603,7 @@ func TestStatsRunningJobsListTracksAppends(t *testing.T) {
 		consumeFrame(`{"input":7,"output":2}`))
 	// #811's only costs record is prior-session history (it precedes
 	// the log's start): its model is reported, its tokens are not. The
-	// issue is a JSON string — the shape appendCost serializes.
+	// issue is a JSON string — the shape AppendCost serializes.
 	statsWriteLog(t, filepath.Join(config.StateQueueBase(), "mlhamel--factory", "costs.jsonl"),
 		statsLine("2026-12-14T09:00:00Z", "mlhamel/factory", `"811"`, "pass", "stub/model", "pr", 999, 999, 60))
 
@@ -1817,7 +1817,7 @@ func TestStatsQuietMinutesKnobTightens(t *testing.T) {
 }
 
 // statsSessionStampAgo renders a session stamp (the unproductive
-// tally's format) hours back, in the same zone claimedAtFromStamp
+// tally's format) hours back, in the same zone ClaimedAtFromStamp
 // parses in.
 func statsSessionStampAgo(hours int) string {
 	return time.Now().Add(-time.Duration(hours) * time.Hour).Format("20060102-150405")
@@ -1841,8 +1841,8 @@ func TestStatsReasonDistribution(t *testing.T) {
 			Outcome: "pr"}, // silent record: counted in the window, not as a reason
 	}
 	for _, rec := range recs {
-		if err := appendCost(e, rec); err != nil {
-			t.Fatalf("appendCost: %v", err)
+		if err := AppendCost(e, rec); err != nil {
+			t.Fatalf("AppendCost: %v", err)
 		}
 	}
 
@@ -1889,29 +1889,29 @@ func TestStatsClassDistribution(t *testing.T) {
 	dir := t.TempDir()
 	e := &Env{CostFile: filepath.Join(dir, "costs.jsonl"),
 		UnproductiveStateFile: filepath.Join(dir, "unproductive-state.json")}
-	if err := appendCost(e, costRecord{Time: statsStampAgo(1), Repo: "mlhamel/factory",
+	if err := AppendCost(e, costRecord{Time: statsStampAgo(1), Repo: "mlhamel/factory",
 		Issue: "714", Kind: "pass", Model: "stub/model", Outcome: "needs-human"}); err != nil {
-		t.Fatalf("appendCost: %v", err)
+		t.Fatalf("AppendCost: %v", err)
 	}
 	// The production writer records the passes. A tally keeps only
-	// unproductivePassesKept (3) newest passes per issue, so the
+	// UnproductivePassesKept (3) newest passes per issue, so the
 	// window's classes are spread across issues: 2 infrastructure + 1
 	// provider-stall stay in window, the 31d-old oversize sits past
 	// the 30d window, and the classless pass is not a classification.
 	passes := []struct {
 		issue  string
-		p      unproductivePass
+		p      UnproductivePass
 		wantIn bool // counted: in window and classified
 	}{
-		{"714", unproductivePass{Stamp: statsSessionStampAgo(2), Class: "infrastructure"}, true},
-		{"715", unproductivePass{Stamp: statsSessionStampAgo(3), Class: "provider-stall"}, true},
-		{"716", unproductivePass{Stamp: statsSessionStampAgo(4), Class: "infrastructure"}, true},
-		{"717", unproductivePass{Stamp: statsSessionStampAgo(31 * 24), Class: "oversize"}, false}, // past the 30d window
-		{"718", unproductivePass{Stamp: statsSessionStampAgo(5)}, false},                          // classless
+		{"714", UnproductivePass{Stamp: statsSessionStampAgo(2), Class: "infrastructure"}, true},
+		{"715", UnproductivePass{Stamp: statsSessionStampAgo(3), Class: "provider-stall"}, true},
+		{"716", UnproductivePass{Stamp: statsSessionStampAgo(4), Class: "infrastructure"}, true},
+		{"717", UnproductivePass{Stamp: statsSessionStampAgo(31 * 24), Class: "oversize"}, false}, // past the 30d window
+		{"718", UnproductivePass{Stamp: statsSessionStampAgo(5)}, false},                          // classless
 	}
 	for _, tc := range passes {
-		if _, ok := unproductiveAdvance(e, tc.issue, tc.p); !ok {
-			t.Fatalf("unproductiveAdvance(%s) rejected", tc.p.Stamp)
+		if _, ok := UnproductiveAdvance(e, tc.issue, tc.p); !ok {
+			t.Fatalf("UnproductiveAdvance(%s) rejected", tc.p.Stamp)
 		}
 	}
 
@@ -1954,9 +1954,9 @@ func TestStatsClassDistribution(t *testing.T) {
 // fail-open) is the empty shape.
 func TestStatsDistributionsEmptyJSON(t *testing.T) {
 	e := &Env{CostFile: filepath.Join(t.TempDir(), "costs.jsonl")}
-	if err := appendCost(e, costRecord{Time: statsStampAgo(1), Repo: "mlhamel/factory",
+	if err := AppendCost(e, costRecord{Time: statsStampAgo(1), Repo: "mlhamel/factory",
 		Issue: "9", Kind: "pass", Outcome: "pr"}); err != nil {
-		t.Fatalf("appendCost: %v", err)
+		t.Fatalf("AppendCost: %v", err)
 	}
 	out, err := Stats(e, []string{"--json"}, true)
 	if err != nil {

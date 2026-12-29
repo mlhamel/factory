@@ -1,8 +1,9 @@
-package queue
+package telemetry
 
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/mlhamel/factory/internal/queue/team"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -13,30 +14,30 @@ import (
 // agent session ends in an exit or a timeout and leaves no open pull
 // request. Two such passes in a row park the issue for a human — one
 // diagnosis comment, relabeled needs-human — where two is
-// unproductiveMaxAttempts below. The tally lives in its own queue-root
+// UnproductiveMaxAttempts below. The tally lives in its own queue-root
 // state file (Env.UnproductiveStateFile, the same family as
 // conflicts-state.json), so it survives drainer restarts, and a
 // productive pass (any open PR) or an explicit re-arm drops it.
 
-// unproductiveMaxAttempts is how many unproductive passes one issue
+// UnproductiveMaxAttempts is how many unproductive passes one issue
 // may burn through before the claim flow parks it needs-human. A bare
 // constant, not a config knob: the threshold is policy, like the
 // stall/lint defaults, and no queue flag or env override exists in V1.
-const unproductiveMaxAttempts = 2
+const UnproductiveMaxAttempts = 2
 
-// unproductiveCommentPrefix opens the first line of every park
+// UnproductiveCommentPrefix opens the first line of every park
 // comment. The comment dedup matches on the first line only (see
-// commentPosted), and the line carries the pass count and the latest
+// CommentPosted), and the line carries the pass count and the latest
 // session stamp — a fresh tally after a re-arm produces a new stamp,
 // so a new episode always posts anew while retries inside one episode
 // never re-comment.
-const unproductiveCommentPrefix = "Queue drainer: unproductive — auto-paused — "
+const UnproductiveCommentPrefix = "Queue drainer: unproductive — auto-paused — "
 
-// unproductivePass is one run's evidence, captured when the pass ends:
+// UnproductivePass is one run's evidence, captured when the pass ends:
 // where the log lives, which worktree it ran in, how the session
 // ended, and what the salvage sweep rescued before the worktree was
 // removed. Files holds at most unproductiveMaxFiles dirty-file names.
-type unproductivePass struct {
+type UnproductivePass struct {
 	Stamp    string   `json:"stamp"`
 	Verdict  string   `json:"verdict,omitempty"`
 	LogFile  string   `json:"log_file,omitempty"`
@@ -61,7 +62,7 @@ type unproductivePass struct {
 type unproductiveRecord struct {
 	Count  int                `json:"count"`
 	Parked bool               `json:"parked,omitempty"`
-	Passes []unproductivePass `json:"passes,omitempty"`
+	Passes []UnproductivePass `json:"passes,omitempty"`
 	// NextMaterial is the rung the next attempt is pinned to: the
 	// one material change no recorded pass has tried yet (#1033).
 	// Empty until the first advance computes it; observed passes
@@ -69,28 +70,28 @@ type unproductiveRecord struct {
 	NextMaterial string `json:"next_material,omitempty"`
 }
 
-// unproductiveState is the state-file shape: issue number → record.
+// UnproductiveState is the state-file shape: issue number → record.
 // encoding/json writes map keys sorted, so the file diffs cleanly.
-type unproductiveState map[string]*unproductiveRecord
+type UnproductiveState map[string]*unproductiveRecord
 
 // unproductiveMaxFiles caps the dirty-file names carried per pass
 // record — the diagnosis names a taste of the salvage, not a listing.
 const unproductiveMaxFiles = 5
 
-// unproductivePassesKept caps the per-issue pass history at the newest
+// UnproductivePassesKept caps the per-issue pass history at the newest
 // three records — the diagnosis names the tail; older evidence is
 // already visible in the issue thread.
-const unproductivePassesKept = 3
+const UnproductivePassesKept = 3
 
-// unproductiveEnabled reports whether the tracker runs at all: the
+// UnproductiveEnabled reports whether the tracker runs at all: the
 // empty UnproductiveStateFile (the zero Env every Run fixture uses
 // unless a test opts in) keeps it off by construction, exactly like
 // the lint sensor.
-func unproductiveEnabled(e *Env) bool {
+func UnproductiveEnabled(e *Env) bool {
 	return e != nil && e.UnproductiveStateFile != ""
 }
 
-// readUnproductive loads the state file. A missing, unreadable or
+// ReadUnproductive loads the state file. A missing, unreadable or
 // unparseable file counts as an empty tally — the cap then simply
 // starts over, never blocks a first pass, mirroring the stall
 // counter's fail-open read.
@@ -102,19 +103,19 @@ func unproductiveEnabled(e *Env) bool {
 // tally the human just cleared. The blast radius is one-pass scale and
 // the shipped stall counter carries the same exposure, so V1 accepts
 // the race; a state-file mutex is the noted follow-up.
-func readUnproductive(e *Env) unproductiveState {
-	st := unproductiveState{}
+func ReadUnproductive(e *Env) UnproductiveState {
+	st := UnproductiveState{}
 	data, err := os.ReadFile(e.UnproductiveStateFile)
 	if err != nil || json.Unmarshal(data, &st) != nil {
-		return unproductiveState{}
+		return UnproductiveState{}
 	}
 	return st
 }
 
-// writeUnproductive persists the tally tmp+rename (the lint-state
+// WriteUnproductive persists the tally tmp+rename (the lint-state
 // model) so a reader never sees a torn file: marshal, write to a
 // sibling temp file, fsync-free rename over the real path.
-func writeUnproductive(e *Env, st unproductiveState) error {
+func WriteUnproductive(e *Env, st UnproductiveState) error {
 	if err := os.MkdirAll(filepath.Dir(e.UnproductiveStateFile), 0o755); err != nil {
 		return fmt.Errorf("unproductive state: %w", err)
 	}
@@ -144,17 +145,17 @@ func writeUnproductive(e *Env, st unproductiveState) error {
 	return nil
 }
 
-// unproductiveAdvance bumps the issue's unproductive-pass count and
+// UnproductiveAdvance bumps the issue's unproductive-pass count and
 // appends the pass's evidence, keeping only the newest
-// unproductivePassesKept records. count is the new tally and ok is
+// UnproductivePassesKept records. count is the new tally and ok is
 // true only when the state file was actually written: disabled (zero
 // Env) and unwritable both return ok=false, and the caller fails
 // closed to the plain block path — an untrackable pass must not
 // requeue forever. Since #1033 the pass also pins the material walk:
 // it carries the rung the previous advance pinned, and the pinned
 // rung moves on to the next untried one for the pass's class.
-func unproductiveAdvance(e *Env, n string, pass unproductivePass) (count int, ok bool) {
-	if !unproductiveEnabled(e) {
+func UnproductiveAdvance(e *Env, n string, pass UnproductivePass) (count int, ok bool) {
+	if !UnproductiveEnabled(e) {
 		return 0, false
 	}
 	// #1086: breaker open — the tally stands. A launcher death is the
@@ -163,12 +164,12 @@ func unproductiveAdvance(e *Env, n string, pass unproductivePass) (count int, ok
 	// before this call, but a claimed sibling can finish after the
 	// trip and reach the guard: it gets this do-nothing shape — the
 	// same one the failed write shares — and the drain tail tells
-	// hold from failed write with its own breakerOpen check,
+	// hold from failed write with its own BreakerOpen check,
 	// requeueing on the hold while the failed write still blocks.
-	if breakerOpen(e) {
+	if BreakerOpen(e) {
 		return 0, false
 	}
-	st := readUnproductive(e)
+	st := ReadUnproductive(e)
 	rec := st[n]
 	if rec == nil {
 		rec = &unproductiveRecord{}
@@ -183,16 +184,16 @@ func unproductiveAdvance(e *Env, n string, pass unproductivePass) (count int, ok
 	rec.Count++
 	rec.Passes = append(rec.Passes, pass)
 	rec.NextMaterial = autopsyPickMaterial(pass.Class, pass.Material)
-	if len(rec.Passes) > unproductivePassesKept {
-		rec.Passes = rec.Passes[len(rec.Passes)-unproductivePassesKept:]
+	if len(rec.Passes) > UnproductivePassesKept {
+		rec.Passes = rec.Passes[len(rec.Passes)-UnproductivePassesKept:]
 	}
-	if err := writeUnproductive(e, st); err != nil {
+	if err := WriteUnproductive(e, st); err != nil {
 		return 0, false
 	}
 	return rec.Count, true
 }
 
-// unproductiveObserve records a pass's autopsy without advancing the
+// UnproductiveObserve records a pass's autopsy without advancing the
 // tally (#1021 boundary, #1033): the no-requeue paths — a session
 // that errored before finishing, a session that finished without an
 // open PR — append their pass so its classification and evidence
@@ -201,42 +202,42 @@ func unproductiveAdvance(e *Env, n string, pass unproductivePass) (count int, ok
 // observed pass neither shortcuts the park nor skips a ladder rung
 // the agent never worked under. Best effort all the way: a disabled
 // tally or a failed write changes nothing the caller does.
-func unproductiveObserve(e *Env, n string, pass unproductivePass) {
-	if !unproductiveEnabled(e) {
+func UnproductiveObserve(e *Env, n string, pass UnproductivePass) {
+	if !UnproductiveEnabled(e) {
 		return
 	}
 	// #1086: breaker open — nothing appended: an infra death never
 	// reaches the park diagnosis as session evidence.
-	if breakerOpen(e) {
+	if BreakerOpen(e) {
 		return
 	}
-	st := readUnproductive(e)
+	st := ReadUnproductive(e)
 	rec := st[n]
 	if rec == nil {
 		rec = &unproductiveRecord{}
 		st[n] = rec
 	}
 	rec.Passes = append(rec.Passes, pass)
-	if len(rec.Passes) > unproductivePassesKept {
-		rec.Passes = rec.Passes[len(rec.Passes)-unproductivePassesKept:]
+	if len(rec.Passes) > UnproductivePassesKept {
+		rec.Passes = rec.Passes[len(rec.Passes)-UnproductivePassesKept:]
 	}
-	_ = writeUnproductive(e, st)
+	_ = WriteUnproductive(e, st)
 }
 
-// unproductiveDrop clears the issue's tally — a productive pass (an
+// UnproductiveDrop clears the issue's tally — a productive pass (an
 // open PR landed) and an explicit re-arm both count as production,
 // and the next unproductive pass starts from zero. Best effort, like
 // the stall drop: a failed reset must not fail the caller's pass.
-func unproductiveDrop(e *Env, n string) {
-	if !unproductiveEnabled(e) {
+func UnproductiveDrop(e *Env, n string) {
+	if !UnproductiveEnabled(e) {
 		return
 	}
-	st := readUnproductive(e)
+	st := ReadUnproductive(e)
 	if _, ok := st[n]; !ok {
 		return
 	}
 	delete(st, n)
-	_ = writeUnproductive(e, st)
+	_ = WriteUnproductive(e, st)
 }
 
 // unproductiveSetParked flips the parked flag on the issue's record,
@@ -246,29 +247,29 @@ func unproductiveDrop(e *Env, n string) {
 // evidence, and the `factory resume` re-arm never depends on the flag
 // at all.
 func unproductiveSetParked(e *Env, n string, parked bool) bool {
-	if !unproductiveEnabled(e) {
+	if !UnproductiveEnabled(e) {
 		return false
 	}
-	st := readUnproductive(e)
+	st := ReadUnproductive(e)
 	rec := st[n]
 	if rec == nil {
 		return false
 	}
 	rec.Parked = parked
-	return writeUnproductive(e, st) == nil
+	return WriteUnproductive(e, st) == nil
 }
 
 // unproductiveReached reports whether the issue has burned
-// unproductiveMaxAttempts unproductive passes.
+// UnproductiveMaxAttempts unproductive passes.
 func unproductiveReached(e *Env, n string) bool {
-	if !unproductiveEnabled(e) {
+	if !UnproductiveEnabled(e) {
 		return false
 	}
-	rec := readUnproductive(e)[n]
-	return rec != nil && rec.Count >= unproductiveMaxAttempts
+	rec := ReadUnproductive(e)[n]
+	return rec != nil && rec.Count >= UnproductiveMaxAttempts
 }
 
-// unproductiveGate is the claim-time checkpoint (#919): the tally
+// UnproductiveGate is the claim-time checkpoint (#919): the tally
 // parks the issue on the claim attempt, never at pass end, so an
 // under-threshold issue stays claimable while a tallied one is
 // handled before any slot prep runs. Returns parked=true when the
@@ -290,8 +291,8 @@ func unproductiveReached(e *Env, n string) bool {
 //     back is exactly the bypass that lets an oversized issue re-enter
 //     the drain without ever getting smaller, so the lift requires
 //     split evidence instead — unproductiveSizeGate runs.
-func unproductiveGate(e *Env, repo, n, body string, say func(string)) (parked bool, err error) {
-	if !unproductiveEnabled(e) {
+func UnproductiveGate(e *Env, repo, n, body string, say func(string)) (parked bool, err error) {
+	if !UnproductiveEnabled(e) {
 		return false, nil
 	}
 	// #1086: the infra breaker open means the tally is untouched — a
@@ -299,18 +300,18 @@ func unproductiveGate(e *Env, repo, n, body string, say func(string)) (parked bo
 	// and no size-gate decision runs on infra evidence. In the drain
 	// this is reached never (the claim gates hold upstream); the
 	// (false, nil) shape matches the disabled tracker's.
-	if breakerOpen(e) {
+	if BreakerOpen(e) {
 		return false, nil
 	}
-	rec := readUnproductive(e)[n]
-	if rec == nil || rec.Count < unproductiveMaxAttempts {
+	rec := ReadUnproductive(e)[n]
+	if rec == nil || rec.Count < UnproductiveMaxAttempts {
 		return false, nil
 	}
 	if rec.Parked {
 		if unproductiveOversized(rec) {
 			return unproductiveSizeGate(e, repo, n, rec, say)
 		}
-		unproductiveDrop(e, n)
+		UnproductiveDrop(e, n)
 		say(fmt.Sprintf("queue: issue #%s: parked unproductive tally lifted after the relabel back — claiming fresh\n", n))
 		return false, nil
 	}
@@ -319,20 +320,20 @@ func unproductiveGate(e *Env, repo, n, body string, say func(string)) (parked bo
 
 // unproductiveCommentOversizeHoldPrefix opens the hold comment an
 // oversized relabel-back posts (#1034). It differs from the park
-// comment's prefix on purpose: commentPosted's dedup keys on the first
+// comment's prefix on purpose: CommentPosted's dedup keys on the first
 // line, and the hold must never fold into — or be folded into by — a
 // park episode's comment.
 const unproductiveCommentOversizeHoldPrefix = "Queue drainer: unproductive — parked — oversize, split required — "
 
 // unproductiveOversizePass names the latest pass the drain autopsied
 // as oversized; ok is false when the record carries no oversize class.
-func unproductiveOversizePass(rec *unproductiveRecord) (unproductivePass, bool) {
+func unproductiveOversizePass(rec *unproductiveRecord) (UnproductivePass, bool) {
 	for i := len(rec.Passes) - 1; i >= 0; i-- {
-		if rec.Passes[i].Class == autopsyClassOversize {
+		if rec.Passes[i].Class == AutopsyClassOversize {
 			return rec.Passes[i], true
 		}
 	}
-	return unproductivePass{}, false
+	return UnproductivePass{}, false
 }
 
 // unproductiveOversized reports whether the issue stands under the
@@ -354,26 +355,26 @@ func unproductiveOversized(rec *unproductiveRecord) bool {
 // hold comment posts, the issue relabels back to needs-human, and the
 // parked flag stays.
 func unproductiveSizeGate(e *Env, repo, n string, rec *unproductiveRecord, say func(string)) (bool, error) {
-	subs, err := func() ([]reconSubIssue, error) {
+	subs, err := func() ([]ReconSubIssue, error) {
 		num, conv := strconv.Atoi(n)
 		if conv != nil {
 			return nil, conv
 		}
-		return reconSubIssues(e, repo, num)
+		return ReconSubIssues(e, repo, num)
 	}()
 	if err == nil && len(subs) > 0 {
-		unproductiveDrop(e, n)
+		UnproductiveDrop(e, n)
 		say(fmt.Sprintf("queue: issue #%s: parked unproductive tally lifted — %d sub-issues carry the split — claiming fresh\n", n, len(subs)))
 		return false, nil
 	}
 	note := "the sub-issue listing is empty — nothing has been split out of this issue yet"
 	if err != nil {
-		note = fmt.Sprintf("the sub-issue listing could not be read (%s)", autopsyClamp(err.Error()))
+		note = fmt.Sprintf("the sub-issue listing could not be read (%s)", AutopsyClamp(err.Error()))
 	}
 	say(fmt.Sprintf("queue: issue #%s: parked oversize relabeled back with no split in place — holding the park for a human\n", n))
 	first, text := unproductiveOversizeHold(e, n, rec, note)
-	if !commentPosted(e, repo, n, first) {
-		if _, err := ghFatal(e, "issue", "comment", n, "--repo", repo, "--body", text); err != nil {
+	if !CommentPosted(e, repo, n, first) {
+		if _, err := GhFatal(e, "issue", "comment", n, "--repo", repo, "--body", text); err != nil {
 			return false, err
 		}
 	}
@@ -396,7 +397,7 @@ func unproductiveOversizeHold(e *Env, n string, rec *unproductiveRecord, note st
 	b.WriteString(first + "\n\n")
 	fmt.Fprintf(b, "Oversized issue: %s.\n", note)
 	if p, ok := unproductiveOversizePass(rec); ok && p.Evidence != "" {
-		fmt.Fprintf(b, "The oversize autopsy: %s.\n", autopsyClamp(p.Evidence))
+		fmt.Fprintf(b, "The oversize autopsy: %s.\n", AutopsyClamp(p.Evidence))
 	}
 	fmt.Fprintf(b, "\nSplit before re-arming: create sub-issues under this issue — the parts the diagnosis comment proposed — then relabel %s → %s; the parked lift reads the sub-issue listing and claims fresh once a split exists. A bare relabel parks the issue again. The human override stays `factory resume --issue %s`.\n",
 		e.Labels.NeedsHuman, e.Labels.Ready, n)
@@ -412,8 +413,8 @@ func unproductiveOversizeHold(e *Env, n string, rec *unproductiveRecord, note st
 func unproductivePark(e *Env, repo, n string, rec *unproductiveRecord, body string, say func(string)) (bool, error) {
 	say(fmt.Sprintf("queue: issue #%s: %d unproductive passes with no open PR — parking it for a human\n", n, rec.Count))
 	first, bodyText := unproductiveDiagnosis(e, n, rec, body)
-	if !commentPosted(e, repo, n, first) {
-		if _, err := ghFatal(e, "issue", "comment", n, "--repo", repo, "--body", bodyText); err != nil {
+	if !CommentPosted(e, repo, n, first) {
+		if _, err := GhFatal(e, "issue", "comment", n, "--repo", repo, "--body", bodyText); err != nil {
 			return false, err
 		}
 	}
@@ -427,8 +428,8 @@ func unproductivePark(e *Env, repo, n string, rec *unproductiveRecord, body stri
 		// session never ran, so there is no class to autopsy and no
 		// rung to advance on the team ladder; the substrate flake
 		// stays off the parent's failure ledger.
-		if last.Class != autopsyClassInfrastructure {
-			teamAutopsyPark(e, repo, n, body, last.Class, last.Evidence, say)
+		if last.Class != AutopsyClassInfrastructure {
+			team.Park(e, repo, n, body, last.Class, last.Evidence, say)
 		}
 	}
 	return true, nil
@@ -441,7 +442,7 @@ func unproductivePark(e *Env, repo, n string, rec *unproductiveRecord, body stri
 // then the split proposal parsed from the issue body, then the re-arm
 // line.
 func unproductiveDiagnosis(e *Env, n string, rec *unproductiveRecord, body string) (first, text string) {
-	first = unproductiveCommentPrefix + fmt.Sprintf("%d unproductive passes with no open PR (latest session %s)",
+	first = UnproductiveCommentPrefix + fmt.Sprintf("%d unproductive passes with no open PR (latest session %s)",
 		rec.Count, unproductiveLatestStamp(rec))
 	b := &strings.Builder{}
 	b.WriteString(first + "\n\n")
@@ -464,7 +465,7 @@ func unproductiveDiagnosis(e *Env, n string, rec *unproductiveRecord, body strin
 		// unproductive pass. Best effort: a missing, unreadable or
 		// error-free log adds no quote and never fails the park.
 		if i == len(rec.Passes)-1 {
-			if found := sessionLogError(p.LogFile); found != "" {
+			if found := SessionLogError(p.LogFile); found != "" {
 				line += fmt.Sprintf(" — the session log reports %s", found)
 			}
 		}
@@ -475,7 +476,7 @@ func unproductiveDiagnosis(e *Env, n string, rec *unproductiveRecord, body strin
 		// #1089: an infrastructure pass never ran, so the ordinary
 		// subline's "tried" clause is an invention — the substrate
 		// shape names the failure and the launcher evidence instead.
-		if p.Class == autopsyClassInfrastructure {
+		if p.Class == AutopsyClassInfrastructure {
 			b.WriteString(unproductiveAutopsyInfraSubline(p) + "\n")
 			continue
 		}
@@ -562,13 +563,13 @@ func unproductiveSplitProposal(body string) []string {
 	return parts
 }
 
-// unproductiveDirtyNames pulls at most unproductiveMaxFiles file names
+// UnproductiveDirtyNames pulls at most unproductiveMaxFiles file names
 // out of a `git status --porcelain` dump for the pass record. Porcelain
 // lines read "XY path", with renames spelled "XY old -> new" — the path
 // after the arrow is the one that survives. Quoted paths (spaces,
 // non-ASCII) lose their quotes. The cap keeps one runaway `git add -A`
 // from burying the diagnosis comment under a file list.
-func unproductiveDirtyNames(status string) []string {
+func UnproductiveDirtyNames(status string) []string {
 	var names []string
 	for _, line := range strings.Split(status, "\n") {
 		line = strings.TrimSpace(line)

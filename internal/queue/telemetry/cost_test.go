@@ -1,4 +1,4 @@
-package queue
+package telemetry
 
 import (
 	"bytes"
@@ -23,8 +23,8 @@ func TestAppendCostAppendsLines(t *testing.T) {
 			Model: "", DurationS: 1.234, Outcome: "timeout"},
 	}
 	for _, rec := range recs {
-		if err := appendCost(e, rec); err != nil {
-			t.Fatalf("appendCost: %v", err)
+		if err := AppendCost(e, rec); err != nil {
+			t.Fatalf("AppendCost: %v", err)
 		}
 	}
 
@@ -41,7 +41,7 @@ func TestAppendCostAppendsLines(t *testing.T) {
 		if err := json.Unmarshal([]byte(lines[i]), &got); err != nil {
 			t.Fatalf("bad line %q: %v", lines[i], err)
 		}
-		// appendCost stamps the prompt-version digest on every record
+		// AppendCost stamps the prompt-version digest on every record
 		// (#1198) — the funnel stamp, not the callers.
 		want := rec
 		want.PromptDigest = costPromptDigest()
@@ -51,7 +51,7 @@ func TestAppendCostAppendsLines(t *testing.T) {
 	}
 }
 
-// #1198: the funnel stamp — every record leaves appendCost with the
+// #1198: the funnel stamp — every record leaves AppendCost with the
 // 12-hex prompt-template digest, stable across records, and an
 // explicitly pre-set digest is preserved, never overwritten.
 func TestAppendCostStampsPromptIdentity(t *testing.T) {
@@ -66,15 +66,15 @@ func TestAppendCostStampsPromptIdentity(t *testing.T) {
 		t.Fatalf("prompt digest not stable: %q then %q", gold, again)
 	}
 	for i := range 2 {
-		if err := appendCost(e, costRecord{
+		if err := AppendCost(e, costRecord{
 			Time: "2026-12-05T12:00:00Z", Issue: "9", Kind: "pass",
 			Model: "stub/model", DurationS: float64(i + 1), Outcome: "pr",
 		}); err != nil {
-			t.Fatalf("appendCost: %v", err)
+			t.Fatalf("AppendCost: %v", err)
 		}
 	}
-	if err := appendCost(e, costRecord{Issue: "9", Outcome: "sentinel", PromptDigest: "preset01234"}); err != nil {
-		t.Fatalf("appendCost preset: %v", err)
+	if err := AppendCost(e, costRecord{Issue: "9", Outcome: "sentinel", PromptDigest: "preset01234"}); err != nil {
+		t.Fatalf("AppendCost preset: %v", err)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -122,8 +122,8 @@ func TestCostEntryReadsLegacyLineWithoutDigests(t *testing.T) {
 func TestAppendCostToleratesUnknownTokens(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "costs.jsonl")
-	if err := appendCost(&Env{CostFile: path}, costRecord{Issue: "9", Outcome: "done"}); err != nil {
-		t.Fatalf("appendCost: %v", err)
+	if err := AppendCost(&Env{CostFile: path}, costRecord{Issue: "9", Outcome: "done"}); err != nil {
+		t.Fatalf("AppendCost: %v", err)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -136,16 +136,16 @@ func TestAppendCostToleratesUnknownTokens(t *testing.T) {
 }
 
 func TestAppendCostEmptyTargetIsNoOp(t *testing.T) {
-	if err := appendCost(&Env{}, costRecord{Issue: "9"}); err != nil {
-		t.Fatalf("appendCost with no CostFile: %v", err)
+	if err := AppendCost(&Env{}, costRecord{Issue: "9"}); err != nil {
+		t.Fatalf("AppendCost with no CostFile: %v", err)
 	}
 }
 
 func TestAppendCostCreatesMissingDir(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "nested", "deeper", "costs.jsonl")
-	if err := appendCost(&Env{CostFile: path}, costRecord{Issue: "9", Outcome: "pr"}); err != nil {
-		t.Fatalf("appendCost: %v", err)
+	if err := AppendCost(&Env{CostFile: path}, costRecord{Issue: "9", Outcome: "pr"}); err != nil {
+		t.Fatalf("AppendCost: %v", err)
 	}
 	costLines(t, path)
 }
@@ -157,7 +157,7 @@ func TestRecordCostWarnsOnFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	var say bytes.Buffer
-	recordCost(&Env{CostFile: path}, costRecord{Issue: "9"}, sayCapture(&say))
+	RecordCost(&Env{CostFile: path}, costRecord{Issue: "9"}, sayCapture(&say))
 	if !strings.Contains(say.String(), "queue: WARNING cost log") {
 		t.Fatalf("want a best-effort warning, got:\n%s", say.String())
 	}

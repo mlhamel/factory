@@ -396,21 +396,21 @@ func TestStallReasonDegradation(t *testing.T) {
 	if got, want := StallReason(e, sessionUsage{}, filepath.Join(dir, "absent.jsonl")), StallVerdict(e); got != want {
 		t.Errorf("unreadable tail: StallReason = %q, want %q", got, want)
 	}
-	if got, want := StallReason(e, sessionUsage{stall: &stallRide{shape: "weird"}}, ""), StallVerdict(e); got != want {
+	if got, want := StallReason(e, sessionUsage{Stall: &stallRide{Shape: "weird"}}, ""), StallVerdict(e); got != want {
 		t.Errorf("unknown shape token: StallReason = %q, want %q", got, want)
 	}
 	// The probe alone, when it answered up, changes nothing.
-	if got, want := StallReason(e, sessionUsage{stall: &stallRide{probe: "up"}}, ""), StallVerdict(e); got != want {
+	if got, want := StallReason(e, sessionUsage{Stall: &stallRide{Probe: "up"}}, ""), StallVerdict(e); got != want {
 		t.Errorf("probe up: StallReason = %q, want %q", got, want)
 	}
 
 	// A down probe stops suspecting: the outage is named.
-	if got, want := StallReason(e, sessionUsage{stall: &stallRide{probe: "down"}}, ""),
+	if got, want := StallReason(e, sessionUsage{Stall: &stallRide{Probe: "down"}}, ""),
 		"stalled: no session-log activity for 1s (provider unreachable at transport probe)"; got != want {
 		t.Errorf("probe down: StallReason = %q, want %q", got, want)
 	}
 	// The ride's shape wins over the tail's.
-	if got, want := StallReason(e, sessionUsage{stall: &stallRide{shape: "text"}}, tailFile),
+	if got, want := StallReason(e, sessionUsage{Stall: &stallRide{Shape: "text"}}, tailFile),
 		"stalled: no session-log activity for 1s (provider transport suspected; generation hung mid-reply)"; got != want {
 		t.Errorf("ride shape: StallReason = %q, want %q", got, want)
 	}
@@ -420,12 +420,12 @@ func TestStallReasonDegradation(t *testing.T) {
 		t.Errorf("tail fallback: StallReason = %q, want %q", got, want)
 	}
 	// A burned recovery turn is the last clause.
-	if got, want := StallReason(e, sessionUsage{stall: &stallRide{recovered: true}}, ""),
+	if got, want := StallReason(e, sessionUsage{Stall: &stallRide{Recovered: true}}, ""),
 		"stalled: no session-log activity for 1s (provider transport suspected; recovery turn attempted)"; got != want {
 		t.Errorf("recovered: StallReason = %q, want %q", got, want)
 	}
 	// The full stack: outage, shape and recovery in that order.
-	if got, want := StallReason(e, sessionUsage{stall: &stallRide{shape: "tool:vitest", probe: "down", recovered: true}}, ""),
+	if got, want := StallReason(e, sessionUsage{Stall: &stallRide{Shape: "tool:vitest", Probe: "down", Recovered: true}}, ""),
 		"stalled: no session-log activity for 1s (provider unreachable at transport probe; silence after tool vitest; recovery turn attempted)"; got != want {
 		t.Errorf("full evidence: StallReason = %q, want %q", got, want)
 	}
@@ -583,7 +583,7 @@ func TestSessionStallRecoverySkips(t *testing.T) {
 	if err := os.WriteFile(logFile, []byte(`{"type":"step_start"}`+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	ride := stallRide{sessionID: "ses_9", probe: "up"}
+	ride := stallRide{SessionID: "ses_9", Probe: "up"}
 	on := &Env{StallSeconds: "1"}
 	healthy := sessionRecoveryTurn{
 		dir:        dir,
@@ -599,8 +599,8 @@ func TestSessionStallRecoverySkips(t *testing.T) {
 		req  sessionRecoveryTurn
 	}{
 		{"switch off", &Env{StallSeconds: "1", StallRecover: "off"}, ride, healthy},
-		{"no session id", on, stallRide{probe: "up"}, healthy},
-		{"probe down", on, stallRide{sessionID: "ses_9", probe: "down"}, healthy},
+		{"no session id", on, stallRide{Probe: "up"}, healthy},
+		{"probe down", on, stallRide{SessionID: "ses_9", Probe: "down"}, healthy},
 		{"no transcript", on, ride, sessionRecoveryTurn{dir: dir, logFile: logFile, deadline: healthy.deadline}},
 		{"no log file", on, ride, sessionRecoveryTurn{dir: dir, transcript: healthy.transcript, deadline: healthy.deadline}},
 		{"thin budget", on, ride, sessionRecoveryTurn{dir: dir, logFile: logFile, transcript: healthy.transcript, deadline: time.Now().Add(30 * time.Second)}},
@@ -633,7 +633,7 @@ func TestSessionStallRecoveryRunsNudge(t *testing.T) {
 		env:        os.Environ(),
 		modelFlag:  []string{"-m", "some-model"},
 		deadline:   time.Now().Add(2 * time.Minute),
-	}, stallRide{sessionID: "ses_42", probe: "up"})
+	}, stallRide{SessionID: "ses_42", Probe: "up"})
 	if !attempted || rc != 0 {
 		t.Fatalf("sessionStallRecovery = (%d, %v), want (0, true)", rc, attempted)
 	}
@@ -667,7 +667,7 @@ sleep 30 >/dev/null 2>&1`)
 		transcript: &buf,
 		env:        os.Environ(),
 		deadline:   time.Now().Add(2 * time.Minute),
-	}, stallRide{sessionID: "ses_42", probe: "up"})
+	}, stallRide{SessionID: "ses_42", Probe: "up"})
 	if !attempted || rc == 0 {
 		t.Fatalf("sessionStallRecovery = (%d, %v), want a nonzero code with attempted", rc, attempted)
 	}
@@ -696,7 +696,7 @@ func TestSessionStallRecoveryFails(t *testing.T) {
 		transcript: &buf,
 		env:        os.Environ(),
 		deadline:   time.Now().Add(2 * time.Minute),
-	}, stallRide{sessionID: "ses_42", probe: "up"})
+	}, stallRide{SessionID: "ses_42", Probe: "up"})
 	if !attempted || rc != 3 {
 		t.Fatalf("sessionStallRecovery = (%d, %v), want (3, true) — the stub's code rides out", rc, attempted)
 	}

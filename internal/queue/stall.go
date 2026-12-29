@@ -77,20 +77,6 @@ func StallVerdict(e *Env) string {
 	return fmt.Sprintf("stalled: no session-log activity for %s (provider transport suspected)", stallWindowLabel(e))
 }
 
-// stallRide is the stall evidence a killed run carries back to the
-// requeue ladder and the claim comment through sessionUsage. The
-// watcher folds shape and sessionID out of the transcript tail as it
-// tails; the transport probe fills probe; recovered marks that an
-// in-session recovery turn already ran and did not save the pass.
-// Nothing here is interpreted before it reaches a verdict — the ride
-// is evidence, the verdict is prose.
-type stallRide struct {
-	shape     string // last reset-class activity before the silence
-	sessionID string // the opencode session the transcript belongs to
-	probe     string // transport probe outcome: "", "up" or "down"
-	recovered bool   // a recovery turn ran; the pass still failed
-}
-
 // stallShape is the silence shape: which reset-class activity the
 // transcript was last doing before it went quiet. A shape is a
 // classification, not a verdict — the phrase table below does the
@@ -206,14 +192,14 @@ func stallShapeAtTail(logFile string) string {
 // this line must always build.
 func StallReason(e *Env, usage sessionUsage, logFile string) string {
 	clauses := []string{"provider transport suspected"}
-	if ride := usage.stall; ride != nil && ride.probe == "down" {
+	if ride := usage.Stall; ride != nil && ride.Probe == "down" {
 		// The transport was dialed and refused to answer: no more
 		// "suspected" — the probe named the outage.
 		clauses[0] = "provider unreachable at transport probe"
 	}
 	shape := ""
-	if ride := usage.stall; ride != nil {
-		shape = ride.shape
+	if ride := usage.Stall; ride != nil {
+		shape = ride.Shape
 	}
 	if shape == "" && logFile != "" {
 		shape = stallShapeAtTail(logFile)
@@ -221,7 +207,7 @@ func StallReason(e *Env, usage sessionUsage, logFile string) string {
 	if phrase := (stallShape{kind: shape}).phrase(); phrase != "" {
 		clauses = append(clauses, phrase)
 	}
-	if usage.stall != nil && usage.stall.recovered {
+	if usage.Stall != nil && usage.Stall.Recovered {
 		clauses = append(clauses, "recovery turn attempted")
 	}
 	return fmt.Sprintf("stalled: no session-log activity for %s (%s)", stallWindowLabel(e), strings.Join(clauses, "; "))
@@ -300,7 +286,7 @@ func (w *stallWatcher) snapshot() (shape, sessionID, probe string) {
 // recovery path sets it when its turn ran and still failed.
 func (w *stallWatcher) ride() stallRide {
 	shape, sessionID, probe := w.snapshot()
-	return stallRide{shape: shape, sessionID: sessionID, probe: probe}
+	return stallRide{Shape: shape, SessionID: sessionID, Probe: probe}
 }
 
 // stallProbeTarget names the provider the fire-time transport probe
@@ -611,7 +597,7 @@ const stallRecoveryNudge = "queue: the session stopped producing output mid-run.
 // else means the nudge did not take and the ordinary stalled-run path
 // carries the requeue ladder.
 func sessionStallRecovery(e *Env, req sessionRecoveryTurn, ride stallRide) (int, bool) {
-	if !e.GetStallRecover() || ride.sessionID == "" || ride.probe == "down" {
+	if !e.GetStallRecover() || ride.SessionID == "" || ride.Probe == "down" {
 		return 0, false
 	}
 	if req.transcript == nil || req.logFile == "" {
@@ -630,9 +616,9 @@ func sessionStallRecovery(e *Env, req sessionRecoveryTurn, ride stallRide) (int,
 	// Marker over JSON on purpose: the transcript is a JSONL stream
 	// every parser treats as chatter lines when it is not JSON, and
 	// the recovery's own provenance belongs in the record.
-	fmt.Fprintf(req.transcript, "session-recovery: resuming session %s after a stall (transport probed: %v)\n", ride.sessionID, ride.probe == "up")
+	fmt.Fprintf(req.transcript, "session-recovery: resuming session %s after a stall (transport probed: %v)\n", ride.SessionID, ride.Probe == "up")
 
-	args := append(sessionRunBaseArgs(), "--session", ride.sessionID)
+	args := append(sessionRunBaseArgs(), "--session", ride.SessionID)
 	args = append(args, req.modelFlag...)
 	args = append(args, "--", stallRecoveryNudge)
 	cmd := exec.CommandContext(ctx, "opencode", args...)

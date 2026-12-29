@@ -1,4 +1,4 @@
-package queue
+package telemetry
 
 import (
 	"encoding/json"
@@ -40,12 +40,12 @@ func todowriteLine(t *testing.T, at time.Time, todos []trackerTodo) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	line, err := json.Marshal(logEvent{
+	line, err := json.Marshal(LogEvent{
 		Type:      "tool_use",
 		Timestamp: float64(at.UnixMilli()),
-		Part: logEventPart{
+		Part: LogEventPart{
 			Tool:  "todowrite",
-			State: &toolPartState{Status: "running", Input: input},
+			State: &ToolPartState{Status: "running", Input: input},
 		},
 	})
 	if err != nil {
@@ -126,7 +126,7 @@ func TestEstimateFromTodosHalfCredit(t *testing.T) {
 
 func TestEstimateTodoLabelSanitized(t *testing.T) {
 	// A long in-progress title with a line break: flattened with
-	// oneLine first, then capped to maxLogValueRunes runes ending in "…".
+	// OneLine first, then capped to MaxLogValueRunes runes ending in "…".
 	todos := []trackerTodo{
 		todo("finish", "completed"),
 		todo(strings.Repeat("x", 150)+"\nafter a break", "in_progress"),
@@ -139,8 +139,8 @@ func TestEstimateTodoLabelSanitized(t *testing.T) {
 	if label == est.Step {
 		t.Errorf("step must carry a 1/2 — label prefix: %q", est.Step)
 	}
-	if runes := len([]rune(label)); runes != maxLogValueRunes {
-		t.Errorf("label is %d runes, want %d", runes, maxLogValueRunes)
+	if runes := len([]rune(label)); runes != MaxLogValueRunes {
+		t.Errorf("label is %d runes, want %d", runes, MaxLogValueRunes)
 	}
 	if !strings.HasPrefix(label, "x") || !strings.HasSuffix(label, "…") {
 		t.Errorf("truncated label ends in …: %q", label)
@@ -211,15 +211,15 @@ func TestEventTimeParsesMillisecondStamps(t *testing.T) {
 		"bool":     true,
 		"null":     nil,
 	} {
-		raw, err := json.Marshal(logEvent{Type: "tool_use", Timestamp: stamp})
+		raw, err := json.Marshal(LogEvent{Type: "tool_use", Timestamp: stamp})
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		var ev logEvent
+		var ev LogEvent
 		if err := json.Unmarshal(raw, &ev); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		got := eventTime(&ev)
+		got := EventTime(&ev)
 		switch {
 		case name == "number", name == "string":
 			if !got.Equal(time.UnixMilli(ms)) {
@@ -240,7 +240,7 @@ func TestReadEstimateLivenessAndPairing(t *testing.T) {
 
 	logFile := filepath.Join(dir, "issue-5-20261208-115800.log")
 	appendTodowriteAt(t, logFile, now.Add(-2*time.Minute), plan(3, 0, "", 10))
-	est, at, ok := readEstimate(logFile, now)
+	est, at, ok := ReadEstimate(logFile, now)
 	if !ok || est.Percent != 30 || est.Step != "3/10" {
 		t.Fatalf("live estimate from tracker milestones: ok=%v est=%+v", ok, est)
 	}
@@ -251,26 +251,26 @@ func TestReadEstimateLivenessAndPairing(t *testing.T) {
 
 	stale := filepath.Join(dir, "issue-6-20261208-110000.log")
 	appendTodowriteAt(t, stale, now.Add(-20*time.Minute), plan(9, 0, "", 10))
-	if _, _, ok := readEstimate(stale, now); ok {
+	if _, _, ok := ReadEstimate(stale, now); ok {
 		t.Error("log quiet past the window must not render an estimate")
 	}
 	// ... but a fresh milestone on the same log revives it.
 	appendTodowriteAt(t, stale, now.Add(-time.Minute), plan(6, 2, "ship", 20))
-	if est, at, ok = readEstimate(stale, now); !ok || est.Percent != 35 || !at.Equal(now.Add(-time.Minute)) {
+	if est, at, ok = ReadEstimate(stale, now); !ok || est.Percent != 35 || !at.Equal(now.Add(-time.Minute)) {
 		t.Errorf("fresh appends revive the estimate: ok=%v est=%+v at=%v", ok, est, at)
 	}
 
 	edge := filepath.Join(dir, "issue-7-20261208-114500.log")
-	appendTodowriteAt(t, edge, now.Add(-estimateQuietWindow), plan(1, 0, "", 10))
-	if _, _, ok := readEstimate(edge, now); !ok {
+	appendTodowriteAt(t, edge, now.Add(-EstimateQuietWindow), plan(1, 0, "", 10))
+	if _, _, ok := ReadEstimate(edge, now); !ok {
 		t.Error("log at exactly the window edge is still live")
 	}
 
 	quiet := writeLogFile(t, dir, "issue-8-20261208-115500.log", now.Add(-time.Minute))
-	if _, _, ok := readEstimate(quiet, now); ok {
+	if _, _, ok := ReadEstimate(quiet, now); ok {
 		t.Error("log without tracker events must not render an estimate")
 	}
-	if _, _, ok = readEstimate(filepath.Join(dir, "issue-4-20261208-120000.log"), now); ok {
+	if _, _, ok = ReadEstimate(filepath.Join(dir, "issue-4-20261208-120000.log"), now); ok {
 		t.Error("missing log must not render an estimate")
 	}
 
@@ -282,7 +282,7 @@ func TestReadEstimateLivenessAndPairing(t *testing.T) {
 	if err := os.Chtimes(noStamp, now.Add(-time.Minute), now.Add(-time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	est, at, ok = readEstimate(noStamp, now)
+	est, at, ok = ReadEstimate(noStamp, now)
 	if !ok || est.Percent != 100 || est.Step != "1/1" {
 		t.Errorf("unstamped milestone still renders: ok=%v est=%+v", ok, est)
 	}
@@ -298,26 +298,26 @@ func TestReadEstimatePlanClearsAndReestablishes(t *testing.T) {
 	logFile := filepath.Join(dir, "issue-12-20261214-090000.log")
 
 	appendTodowriteAt(t, logFile, now.Add(-5*time.Minute), plan(3, 0, "", 10))
-	if est, _, ok := readEstimate(logFile, now); !ok || est.Percent != 30 {
+	if est, _, ok := ReadEstimate(logFile, now); !ok || est.Percent != 30 {
 		t.Fatalf("baseline: ok=%v est=%+v", ok, est)
 	}
 
 	// A producer logging a todos-less event leaves the carried signal
 	// untouched ({"todos":null is no plan at all).
 	appendTodowriteAt(t, logFile, now.Add(-3*time.Minute), nil)
-	est, at, ok := readEstimate(logFile, now)
+	est, at, ok := ReadEstimate(logFile, now)
 	if !ok || est.Percent != 30 || !at.Equal(now.Add(-5*time.Minute).Truncate(time.Millisecond)) {
 		t.Errorf("todos-less event keeps the carried signal: ok=%v est=%+v at=%v", ok, est, at)
 	}
 
 	// An emptied plan clears the estimate...
 	appendTodowriteAt(t, logFile, now.Add(-2*time.Minute), plan(0, 0, "", 0))
-	if _, _, ok = readEstimate(logFile, now); ok {
+	if _, _, ok = ReadEstimate(logFile, now); ok {
 		t.Error("an emptied tracker plan must clear the estimate")
 	}
 	// ... until the next milestone lands.
 	appendTodowriteAt(t, logFile, now.Add(-time.Minute), plan(9, 0, "", 10))
-	if est, _, ok = readEstimate(logFile, now); !ok || est.Percent != 90 {
+	if est, _, ok = ReadEstimate(logFile, now); !ok || est.Percent != 90 {
 		t.Errorf("cleared signal re-establishes: ok=%v est=%+v", ok, est)
 	}
 }
@@ -329,12 +329,12 @@ func TestReadEstimateResumesFromCachedOffset(t *testing.T) {
 	logFile := filepath.Join(dir, "issue-11-20261214-090000.log")
 
 	appendTodowriteAt(t, logFile, now.Add(-time.Minute), plan(3, 0, "", 10))
-	if est, _, ok := readEstimate(logFile, now); !ok || est.Percent != 30 {
+	if est, _, ok := ReadEstimate(logFile, now); !ok || est.Percent != 30 {
 		t.Fatalf("first read: ok=%v est=%+v", ok, est)
 	}
 
 	appendTodowriteAt(t, logFile, now, plan(9, 0, "", 10))
-	est, at, ok := readEstimate(logFile, now)
+	est, at, ok := ReadEstimate(logFile, now)
 	if !ok || est.Percent != 90 {
 		t.Errorf("newest milestone wins after appends: ok=%v est=%+v", ok, est)
 	}
@@ -350,7 +350,7 @@ func TestReadEstimateHoldsTornTailUntilComplete(t *testing.T) {
 	logFile := filepath.Join(dir, "issue-13-20261214-090000.log")
 
 	appendTodowriteAt(t, logFile, now.Add(-time.Minute), plan(3, 0, "", 10))
-	if _, _, ok := readEstimate(logFile, now); !ok {
+	if _, _, ok := ReadEstimate(logFile, now); !ok {
 		t.Fatal("baseline estimate must land")
 	}
 
@@ -358,13 +358,13 @@ func TestReadEstimateHoldsTornTailUntilComplete(t *testing.T) {
 	full := todowriteLine(t, now, plan(9, 0, "", 10))
 	split := len(full) / 2
 	appendLogBytes(t, logFile, full[:split])
-	if est, _, ok := readEstimate(logFile, now); !ok || est.Percent != 30 {
+	if est, _, ok := ReadEstimate(logFile, now); !ok || est.Percent != 30 {
 		t.Errorf("torn tail must not consume or corrupt the carried estimate: ok=%v est=%+v", ok, est)
 	}
 
 	// The write completes: the whole line is parsed on the next read.
 	appendLogBytes(t, logFile, full[split:]+"\n")
-	if est, _, ok := readEstimate(logFile, now); !ok || est.Percent != 90 {
+	if est, _, ok := ReadEstimate(logFile, now); !ok || est.Percent != 90 {
 		t.Errorf("completed line lands after re-read: ok=%v est=%+v", ok, est)
 	}
 }
@@ -379,7 +379,7 @@ func TestReadEstimateResetsOnShrunkLog(t *testing.T) {
 	// replace-whole of the baseline file drops size below the offset.
 	// The fresh, shorter session must then be rescanned from scratch.
 	appendTodowriteAt(t, logFile, now.Add(-time.Minute), plan(3, 1, strings.Repeat("long step description ", 12), 10))
-	if est, _, ok := readEstimate(logFile, now); !ok || est.Percent != 35 {
+	if est, _, ok := ReadEstimate(logFile, now); !ok || est.Percent != 35 {
 		t.Fatalf("baseline: ok=%v est=%+v", ok, est)
 	}
 
@@ -394,22 +394,22 @@ func TestReadEstimateResetsOnShrunkLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if est, _, ok := readEstimate(logFile, now); !ok || est.Percent != 50 {
+	if est, _, ok := ReadEstimate(logFile, now); !ok || est.Percent != 50 {
 		t.Errorf("shrunk log is rescanned: ok=%v est=%+v (size %d)", ok, est, info.Size())
 	}
 }
 
 func TestEstimateSegmentAndAgoRendering(t *testing.T) {
-	if got := estimateSegment(stepEstimate{Percent: 40}); got != "~40% (estimate)" {
+	if got := estimateSegment(StepEstimate{Percent: 40}); got != "~40% (estimate)" {
 		t.Errorf("segment: %q", got)
 	}
-	if got := estimateAgo(90 * time.Second); got != "1m" {
+	if got := EstimateAgo(90 * time.Second); got != "1m" {
 		t.Errorf("ago truncates minutes: %q", got)
 	}
-	if got := estimateAgo(2 * time.Hour); got != "2h" {
+	if got := EstimateAgo(2 * time.Hour); got != "2h" {
 		t.Errorf("ago switches to hours: %q", got)
 	}
-	if got := estimateAgo(-time.Minute); got != "0m" {
+	if got := EstimateAgo(-time.Minute); got != "0m" {
 		t.Errorf("future stamps clamp to 0m: %q", got)
 	}
 }

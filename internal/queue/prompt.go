@@ -2,7 +2,6 @@ package queue
 
 import (
 	"fmt"
-	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -120,10 +119,6 @@ func buildPrompt(e *Env, repo, n, body, stamp string) string {
 		"{{LABEL_TRIAGE}}", e.Labels.Triage,
 		"{{AUTOPSY}}", autopsyRenderPrompt(e, n),
 	).Replace(promptTemplate)
-}
-
-func logbookPathFor(dir, n, stamp string) string {
-	return filepath.Join(dir, ".opencode", "STATE-"+n+"-"+stamp+".md")
 }
 
 // scoutPromptTemplate drives the read-only team-mode scout session

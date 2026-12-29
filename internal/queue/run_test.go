@@ -2301,17 +2301,17 @@ func TestExtractSessionUsage(t *testing.T) {
 				t.Fatal(err)
 			}
 			got := extractSessionUsage(path)
-			if (got.tokensIn == nil) != (tt.wantIn == nil) {
-				t.Fatalf("tokensIn = %v, want %v", fmtPtr(got.tokensIn), fmtPtr(tt.wantIn))
+			if (got.TokensIn == nil) != (tt.wantIn == nil) {
+				t.Fatalf("tokensIn = %v, want %v", fmtPtr(got.TokensIn), fmtPtr(tt.wantIn))
 			}
-			if got.tokensIn != nil && *got.tokensIn != *tt.wantIn {
-				t.Errorf("tokensIn = %d, want %d", *got.tokensIn, *tt.wantIn)
+			if got.TokensIn != nil && *got.TokensIn != *tt.wantIn {
+				t.Errorf("tokensIn = %d, want %d", *got.TokensIn, *tt.wantIn)
 			}
-			if (got.tokensOut == nil) != (tt.wantOut == nil) {
-				t.Fatalf("tokensOut = %v, want %v", fmtPtr(got.tokensOut), fmtPtr(tt.wantOut))
+			if (got.TokensOut == nil) != (tt.wantOut == nil) {
+				t.Fatalf("tokensOut = %v, want %v", fmtPtr(got.TokensOut), fmtPtr(tt.wantOut))
 			}
-			if got.tokensOut != nil && *got.tokensOut != *tt.wantOut {
-				t.Errorf("tokensOut = %d, want %d", *got.tokensOut, *tt.wantOut)
+			if got.TokensOut != nil && *got.TokensOut != *tt.wantOut {
+				t.Errorf("tokensOut = %d, want %d", *got.TokensOut, *tt.wantOut)
 			}
 		})
 	}
@@ -2411,8 +2411,8 @@ exit 0`)
 	if err != nil || code != 0 {
 		t.Fatalf("SessionRun = (%d, %v)\n%s", code, err, readErrLog(logFile))
 	}
-	if usage.tokensIn == nil || *usage.tokensIn != 15 || usage.tokensOut == nil || *usage.tokensOut != 7 {
-		t.Errorf("usage = in %v out %v, want 15/7", fmtPtr(usage.tokensIn), fmtPtr(usage.tokensOut))
+	if usage.TokensIn == nil || *usage.TokensIn != 15 || usage.TokensOut == nil || *usage.TokensOut != 7 {
+		t.Errorf("usage = in %v out %v, want 15/7", fmtPtr(usage.TokensIn), fmtPtr(usage.TokensOut))
 	}
 	args, err := os.ReadFile(argsLog)
 	if err != nil {
@@ -2440,8 +2440,8 @@ func TestSessionRunTimeoutKeepsPartialUsage(t *testing.T) {
 	if code != 124 {
 		t.Errorf("code = %d, want the timeout 124", code)
 	}
-	if usage.tokensIn == nil || *usage.tokensIn != 9 || usage.tokensOut == nil || *usage.tokensOut != 4 {
-		t.Errorf("partial-transcript usage = in %v out %v, want the 9/4 the steps that finished did report", fmtPtr(usage.tokensIn), fmtPtr(usage.tokensOut))
+	if usage.TokensIn == nil || *usage.TokensIn != 9 || usage.TokensOut == nil || *usage.TokensOut != 4 {
+		t.Errorf("partial-transcript usage = in %v out %v, want the 9/4 the steps that finished did report", fmtPtr(usage.TokensIn), fmtPtr(usage.TokensOut))
 	}
 }
 
@@ -3969,5 +3969,39 @@ func TestSessionRunDockerRealScriptLeavesRuntimeToDaemonDefault(t *testing.T) {
 	}
 	if log := dockerStubLog(t); strings.Contains(log, "--runtime") {
 		t.Fatalf("docker mode must pass no --runtime flag (daemon default runc):\n%s", log)
+	}
+}
+
+// AC4: the pass-summary rendering (the diagnostic bundle a session log
+// missing or empty leaves behind) is pinned for an infra pass — the
+// classification line names the substrate class and the launcher
+// evidence, and the launcher sidecar rides along.
+func TestAutopsyInfraDiagBundle(t *testing.T) {
+	dir := t.TempDir()
+	e := &Env{Provider: "ollama", Model: "glm-5.3-flash", Sandbox: "docker"}
+	logFile := filepath.Join(dir, "issue-42-20261224-090000.log")
+	sidecar := "docker: Cannot connect to the Docker daemon"
+	if err := os.WriteFile(logFile+".diag.sh", []byte(sidecar+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "bundle.md")
+	diag := passDiag{Exit: "exit 3", Class: autopsyClassInfrastructure,
+		Evidence: "exit 3 with an empty pass log — the launcher died before docker run wrote a transcript"}
+	if err := writeSessionDiag(path, "42", "session error", "20261224-090000", logFile, e, diag); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "# Agent session diagnostic 20261224-090000 (session error)\n\n" +
+		"- issue: #42\n- outcome: session error — this attachment holds the pass diagnostics because the session log carried no output\n" +
+		"- stamp: 20261224-090000\n- runner: provider ollama, model glm-5.3-flash, sandbox docker\n" +
+		"- session log: " + logFile + " — missing (the runner never created it)\n" +
+		"- launcher outcome: exit 3\n" +
+		"- classification: infrastructure — exit 3 with an empty pass log — the launcher died before docker run wrote a transcript\n" +
+		"\n## launcher output (session-run.sh stdout/stderr)\n\n```\n" + sidecar + "\n```\n"
+	if string(data) != want {
+		t.Fatalf("session diag bundle diverged from the golden:\ngot:  %s\nwant: %s", data, want)
 	}
 }

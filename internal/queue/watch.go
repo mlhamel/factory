@@ -304,9 +304,9 @@ func (st *statsWatchState) render() func() (string, int, error) {
 			return statsJobText(label, statsJobRecordedFrame(rec, st.reader)), liveStopCode, nil
 		}
 		if st.reader == nil {
-			return statsJobText(label, statsJobFrame{state: statsJobNoneState}), 0, nil
+			return statsJobText(label, statsJobNoneFrame()), 0, nil
 		}
-		st.reader.refresh()
+		st.reader.Refresh()
 		return statsJobText(label, statsJobLiveFrame(st.reader, recs)), 0, nil
 	}
 }
@@ -324,17 +324,17 @@ func StatsWatch(e *Env, args []string, explicit bool, interval time.Duration, st
 	if err != nil {
 		return WatchSpec{}, ArgError("stats", "stats: "+err.Error())
 	}
-	if o.job == "" {
+	if o.Job == "" {
 		return WatchSpec{}, ArgError("stats", "stats: --watch watches one job — give the job number to watch")
 	}
 	repo, err := statsJobRepo(e)
 	if err != nil {
 		return WatchSpec{}, err
 	}
-	path, start := statsJobStart(e, o.job)
+	path, start := statsJobStart(e, o.Job)
 	st := &statsWatchState{
 		repo:   repo,
-		digits: o.job,
+		digits: o.Job,
 		srcs:   statsSources(e, explicit),
 		start:  start,
 	}

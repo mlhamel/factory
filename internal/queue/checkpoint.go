@@ -2,7 +2,6 @@ package queue
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -22,16 +21,6 @@ import (
 // claimSidecarRe matches the claim sidecars (`issue-<n>-<stamp>.claim.json`)
 // and only those — the pattern claimStateFileRe enforces for logs.
 var claimSidecarRe = regexp.MustCompile(`^issue-(\d+)-(\d{8}-\d{6})\.claim\.json$`)
-
-// checkpointInfo is one slot's checkpoint state: the session branch,
-// the pushed tip's committer date and the commits still un-pushed.
-// Branch is empty while the slot carries no session branch (unborn,
-// detached, or still seeded on the base branch the claim checked out).
-type checkpointInfo struct {
-	Branch   string
-	PushedAt time.Time // the pushed tip's committer date; zero when nothing is pushed
-	Unpushed int       // commits on HEAD the pushed tip does not reach; with no tip, commits since the claim's base branch — a first-push failure stays visible
-}
 
 // slotCheckpoint reads the session branch and its pushed state out of
 // dir's git. ok is false when the slot names no readable git repo
@@ -115,50 +104,6 @@ func slotPushedTipAge(dir, branch string) time.Time {
 	return t
 }
 
-// slotLogbookAt returns the logbook's mtime — the "current logbook"
-// half of a checkpoint. Zero when the file does not exist yet.
-func slotLogbookAt(dir, n, stamp string) time.Time {
-	if dir == "" || n == "" || stamp == "" {
-		return time.Time{}
-	}
-	if st, err := os.Stat(logbookPathFor(dir, n, stamp)); err == nil {
-		return st.ModTime()
-	}
-	return time.Time{}
-}
-
-// slotPhase reads the session logbook's phase line — the "phase:
-// explore (7/15m)" heading the phase-budget contract (#1032) requires
-// sessions to keep current in the {{STATE}} logbook. It returns the
-// value as written ("explore (7/15m)") — the host reports what the
-// session declared, it never infers a phase. The last non-empty
-// phase: line wins, so an appended newer line shadows an older one.
-// ok is false when the logbook or a phase line is absent — absence
-// is reported, never guessed.
-func slotPhase(dir, n, stamp string) (string, bool) {
-	if dir == "" || n == "" || stamp == "" {
-		return "", false
-	}
-	data, err := os.ReadFile(logbookPathFor(dir, n, stamp))
-	if err != nil {
-		return "", false
-	}
-	value := ""
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, "phase:") {
-			continue
-		}
-		if v := strings.TrimSpace(strings.TrimPrefix(line, "phase:")); v != "" {
-			value = v
-		}
-	}
-	if value == "" {
-		return "", false
-	}
-	return value, true
-}
-
 // phaseTail appends the logbook's phase line to a status tail —
 // " · phase: implement (10/20m)" — or " · phase: none in logbook"
 // when the session has not named one yet. The named-absence keeps the
@@ -170,20 +115,6 @@ func phaseTail(dir, n, stamp string) string {
 		return " · phase: " + v
 	}
 	return " · phase: none in logbook"
-}
-
-// claimedAtFromStamp parses a session stamp into the moment the claim
-// was taken (session stamps are local wall-clock, same as
-// sessionRuntimeSegment's parse). ok is false for an unknown stamp.
-func claimedAtFromStamp(stamp string) (time.Time, bool) {
-	if !stampPattern.MatchString(stamp) {
-		return time.Time{}, false
-	}
-	t, err := time.ParseInLocation("20060102-150405", stamp, stampZone)
-	if err != nil {
-		return time.Time{}, false
-	}
-	return t, true
 }
 
 // checkpointUnpushedSegment composes the nothing-pushed tail shared by

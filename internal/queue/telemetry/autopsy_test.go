@@ -1,4 +1,4 @@
-package queue
+package telemetry
 
 import (
 	"os"
@@ -31,54 +31,54 @@ func TestAutopsyVerdictNaming(t *testing.T) {
 func TestAutopsyClassify(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
-		info     autopsyInfo
+		info     AutopsyInfo
 		expected string
 		evidence string
 	}{
-		{"a deliberate park outranks everything", autopsyInfo{ParkStop: "the chosen fix is to pin the retry budget"},
-			autopsyClassNeedsHumanStop, "the chosen fix is to pin the retry budget"},
-		{"a park outranks even a run error", autopsyInfo{ParkStop: "paused for the human", RunErr: "boom"},
-			autopsyClassNeedsHumanStop, "paused for the human"},
-		{"run error outranks the work-trail rungs", autopsyInfo{RunErr: "boom", Unpushed: 3, Logbook: true},
-			autopsyClassInfrastructure, "session error: boom"},
-		{"run error evidence is clamped", autopsyInfo{RunErr: strings.Repeat("x", 300)},
-			autopsyClassInfrastructure, "session error: " + strings.Repeat("x", 200) + "..."},
-		{"an exit-3 launcher death with no transcript is infrastructure", autopsyInfo{Verdict: "exit 3", LogEmpty: true},
-			autopsyClassInfrastructure, "exit 3 with an empty pass log"},
-		{"an exit-3 end with a transcript keeps the trail's own class", autopsyInfo{Verdict: "exit 3", Logbook: true, Phase: "implement (1/30m)"},
-			autopsyClassAmbiguity, "the logbook advanced but left no branch"},
-		{"empty pass is a stall", autopsyInfo{},
-			autopsyClassProviderStall, "no logbook and no work trail"},
+		{"a deliberate park outranks everything", AutopsyInfo{ParkStop: "the chosen fix is to pin the retry budget"},
+			AutopsyClassNeedsHumanStop, "the chosen fix is to pin the retry budget"},
+		{"a park outranks even a run error", AutopsyInfo{ParkStop: "paused for the human", RunErr: "boom"},
+			AutopsyClassNeedsHumanStop, "paused for the human"},
+		{"run error outranks the work-trail rungs", AutopsyInfo{RunErr: "boom", Unpushed: 3, Logbook: true},
+			AutopsyClassInfrastructure, "session error: boom"},
+		{"run error evidence is clamped", AutopsyInfo{RunErr: strings.Repeat("x", 300)},
+			AutopsyClassInfrastructure, "session error: " + strings.Repeat("x", 200) + "..."},
+		{"an exit-3 launcher death with no transcript is infrastructure", AutopsyInfo{Verdict: "exit 3", LogEmpty: true},
+			AutopsyClassInfrastructure, "exit 3 with an empty pass log"},
+		{"an exit-3 end with a transcript keeps the trail's own class", AutopsyInfo{Verdict: "exit 3", Logbook: true, Phase: "implement (1/30m)"},
+			AutopsyClassAmbiguity, "the logbook advanced but left no branch"},
+		{"empty pass is a stall", AutopsyInfo{},
+			AutopsyClassProviderStall, "no logbook and no work trail"},
 		{"unpushed un-salvaged work is a lost checkpoint",
-			autopsyInfo{Unpushed: 2, Branch: "queue/wip/issue-42-s1"},
-			autopsyClassMissingCheckpoint, "2 unpushed commit(s) on `queue/wip/issue-42-s1`"},
+			AutopsyInfo{Unpushed: 2, Branch: "queue/wip/issue-42-s1"},
+			AutopsyClassMissingCheckpoint, "2 unpushed commit(s) on `queue/wip/issue-42-s1`"},
 		{"unpushed on the base branch names the base",
-			autopsyInfo{Unpushed: 1},
-			autopsyClassMissingCheckpoint, "1 unpushed commit(s) on the base branch"},
+			AutopsyInfo{Unpushed: 1},
+			AutopsyClassMissingCheckpoint, "1 unpushed commit(s) on the base branch"},
 		{"salvage keeps a lost checkpoint from claiming saturated dirty files",
-			autopsyInfo{Unpushed: 1, SalvageBranch: "queue/wip/issue-42-s1-salvaged"},
-			autopsyClassImplementation, "salvaged WIP branch"},
-		{"saturated dirty files are oversize", autopsyInfo{Files: []string{"a", "b", "c", "d", "e"}},
-			autopsyClassOversize, "at least 5 dirty files"},
-		{"oversize outranks a verify-phase timeout", autopsyInfo{Verdict: "timeout", Phase: "verify golden", Files: []string{"a", "b", "c", "d", "e"}},
-			autopsyClassOversize, "at least 5 dirty files"},
-		{"a verify-phase timeout is slow verification", autopsyInfo{Verdict: "timeout", Phase: "verify golden", Files: []string{"a.go"}, Duration: 22 * time.Minute},
-			autopsyClassSlowVerification, "timed out in the `verify golden` phase after 22m0s"},
-		{"unsaved checkpoint outranks a verify-phase timeout", autopsyInfo{Verdict: "timeout", Phase: "verify golden", Unpushed: 4},
-			autopsyClassMissingCheckpoint, "4 unpushed commit(s)"},
-		{"a pushed checkpoint with unpushed commits shipped nothing", autopsyInfo{Unpushed: 1, Pushed: true, Branch: "feat/x"},
-			autopsyClassImplementation, "1 unpushed commit(s); a pushed checkpoint; session branch `feat/x`"},
-		{"one saved dirty file is implementation", autopsyInfo{Files: []string{"cmd/x.go"}},
-			autopsyClassImplementation, "1 salvaged dirty file(s)"},
-		{"a logbook with no output is a premise that never materialized", autopsyInfo{Logbook: true, Phase: "implement (3/30m)"},
-			autopsyClassAmbiguity, "the logbook advanced but left no branch, artifact or dirty files"},
+			AutopsyInfo{Unpushed: 1, SalvageBranch: "queue/wip/issue-42-s1-salvaged"},
+			AutopsyClassImplementation, "salvaged WIP branch"},
+		{"saturated dirty files are oversize", AutopsyInfo{Files: []string{"a", "b", "c", "d", "e"}},
+			AutopsyClassOversize, "at least 5 dirty files"},
+		{"oversize outranks a verify-phase timeout", AutopsyInfo{Verdict: "timeout", Phase: "verify golden", Files: []string{"a", "b", "c", "d", "e"}},
+			AutopsyClassOversize, "at least 5 dirty files"},
+		{"a verify-phase timeout is slow verification", AutopsyInfo{Verdict: "timeout", Phase: "verify golden", Files: []string{"a.go"}, Duration: 22 * time.Minute},
+			AutopsyClassSlowVerification, "timed out in the `verify golden` phase after 22m0s"},
+		{"unsaved checkpoint outranks a verify-phase timeout", AutopsyInfo{Verdict: "timeout", Phase: "verify golden", Unpushed: 4},
+			AutopsyClassMissingCheckpoint, "4 unpushed commit(s)"},
+		{"a pushed checkpoint with unpushed commits shipped nothing", AutopsyInfo{Unpushed: 1, Pushed: true, Branch: "feat/x"},
+			AutopsyClassImplementation, "1 unpushed commit(s); a pushed checkpoint; session branch `feat/x`"},
+		{"one saved dirty file is implementation", AutopsyInfo{Files: []string{"cmd/x.go"}},
+			AutopsyClassImplementation, "1 salvaged dirty file(s)"},
+		{"a logbook with no output is a premise that never materialized", AutopsyInfo{Logbook: true, Phase: "implement (3/30m)"},
+			AutopsyClassAmbiguity, "the logbook advanced but left no branch, artifact or dirty files"},
 		// classify's unknown is the residual for a trail that names
 		// something (here: a session branch) without any of the
 		// shapes the named classes cover.
-		{"a branch with nothing on or around it says so", autopsyInfo{Branch: "queue/wip/issue-42-s1"},
-			autopsyClassUnknown, "no recognizable failure signal — no logbook"},
+		{"a branch with nothing on or around it says so", AutopsyInfo{Branch: "queue/wip/issue-42-s1"},
+			AutopsyClassUnknown, "no recognizable failure signal — no logbook"},
 	} {
-		class, evidence := autopsyClassify(tc.info)
+		class, evidence := AutopsyClassify(tc.info)
 		if class != tc.expected {
 			t.Errorf("%s: class = %q, want %q", tc.name, class, tc.expected)
 		}
@@ -89,11 +89,11 @@ func TestAutopsyClassify(t *testing.T) {
 }
 
 func TestAutopsyClamp(t *testing.T) {
-	if got := autopsyClamp("  short  "); got != "short" {
+	if got := AutopsyClamp("  short  "); got != "short" {
 		t.Fatalf("clamp of a short phrase = %q, want trimmed", got)
 	}
 	long := strings.Repeat("y", 220)
-	got := autopsyClamp(long)
+	got := AutopsyClamp(long)
 	if got != strings.Repeat("y", 200)+"..." {
 		t.Fatalf("clamp of a long phrase = %d chars, want 200+ellipsis", len(got))
 	}
@@ -105,14 +105,14 @@ func TestAutopsyPickMaterial(t *testing.T) {
 	for _, tc := range []struct {
 		class, last, next string
 	}{
-		{autopsyClassImplementation, "", "narrower scope/split"},
-		{autopsyClassImplementation, "narrower scope/split", "different verification plan"},
-		{autopsyClassImplementation, "different verification plan", autospHuman()},
-		{autopsyClassImplementation, autospHuman(), autospHuman()},
-		{autopsyClassOversize, "different verification plan", "narrower scope/split"},
-		{autopsyClassUnknown, "narrower scope/split", "different verification plan"},
-		{autopsyClassNeedsHumanStop, "", "the human's chosen fix lands"},
-		{autopsyClassNeedsHumanStop, "the human's chosen fix lands", autospHuman()},
+		{AutopsyClassImplementation, "", "narrower scope/split"},
+		{AutopsyClassImplementation, "narrower scope/split", "different verification plan"},
+		{AutopsyClassImplementation, "different verification plan", autospHuman()},
+		{AutopsyClassImplementation, autospHuman(), autospHuman()},
+		{AutopsyClassOversize, "different verification plan", "narrower scope/split"},
+		{AutopsyClassUnknown, "narrower scope/split", "different verification plan"},
+		{AutopsyClassNeedsHumanStop, "", "the human's chosen fix lands"},
+		{AutopsyClassNeedsHumanStop, "the human's chosen fix lands", autospHuman()},
 		{"hand-edited state file", "narrower scope/split", autospHuman()},
 	} {
 		if got := autopsyPickMaterial(tc.class, tc.last); got != tc.next {
@@ -121,7 +121,7 @@ func TestAutopsyPickMaterial(t *testing.T) {
 	}
 }
 
-func autospHuman() string { return unproductiveMaterialHuman }
+func autospHuman() string { return UnproductiveMaterialHuman }
 
 // An observed pass records its autopsy but must not move the tally:
 // the count and the pinned material stand exactly as the advance left
@@ -130,25 +130,25 @@ func autospHuman() string { return unproductiveMaterialHuman }
 func TestAutopsyObserveDoesNotAdvance(t *testing.T) {
 	e := unprodEnv(t)
 	// A disabled tracker stays inert.
-	unproductiveObserve(nil, "42", unproductivePass{Stamp: "s0"})
-	if rec := readUnproductive(e)["42"]; rec != nil {
+	UnproductiveObserve(nil, "42", UnproductivePass{Stamp: "s0"})
+	if rec := ReadUnproductive(e)["42"]; rec != nil {
 		t.Fatalf("observe on a fresh issue must not pre-create a record, got %+v", rec)
 	}
 	if _, err := os.Stat(e.UnproductiveStateFile); !os.IsNotExist(err) {
 		t.Fatal("a disabled observe must not write a state file")
 	}
 	// The advance pins the walk; the observe appends beside it.
-	if _, ok := unproductiveAdvance(e, "42", unproductivePass{Stamp: "s1", Verdict: "exit 1", Class: autopsyClassImplementation}); !ok {
+	if _, ok := UnproductiveAdvance(e, "42", UnproductivePass{Stamp: "s1", Verdict: "exit 1", Class: AutopsyClassImplementation}); !ok {
 		t.Fatal("advance failed")
 	}
-	rec := readUnproductive(e)["42"]
+	rec := ReadUnproductive(e)["42"]
 	if rec.NextMaterial != "narrower scope/split" {
 		t.Fatalf("first advance pin = %q, want the implementation ladder's first rung", rec.NextMaterial)
 	}
-	unproductiveObserve(e, "42", unproductivePass{
-		Stamp: "s2", Verdict: "no pull request", Class: autopsyClassAmbiguity, Evidence: "the logbook advanced but left no branch",
+	UnproductiveObserve(e, "42", UnproductivePass{
+		Stamp: "s2", Verdict: "no pull request", Class: AutopsyClassAmbiguity, Evidence: "the logbook advanced but left no branch",
 	})
-	rec = readUnproductive(e)["42"]
+	rec = ReadUnproductive(e)["42"]
 	if rec.Count != 1 {
 		t.Fatalf("count after observe = %d, want it unchanged at 1", rec.Count)
 	}
@@ -159,7 +159,7 @@ func TestAutopsyObserveDoesNotAdvance(t *testing.T) {
 		t.Fatalf("pass history after observe = %d passes, want 2", len(rec.Passes))
 	}
 	last := rec.Passes[1]
-	if last.Class != autopsyClassAmbiguity || last.Material != "" {
+	if last.Class != AutopsyClassAmbiguity || last.Material != "" {
 		t.Fatalf("observed pass = %+v, want the ambiguity class and an empty material", last)
 	}
 }
@@ -169,26 +169,26 @@ func TestAutopsyObserveDoesNotAdvance(t *testing.T) {
 // ladder — resetting from the top when the class changes.
 func TestUnproductiveAdvancePinsMaterialWalk(t *testing.T) { //nolint:dupl
 	e := unprodEnv(t)
-	_, ok := unproductiveAdvance(e, "42", unproductivePass{Stamp: "s1", Class: autopsyClassImplementation})
+	_, ok := UnproductiveAdvance(e, "42", UnproductivePass{Stamp: "s1", Class: AutopsyClassImplementation})
 	if !ok {
 		t.Fatal("first advance failed")
 	}
-	count, ok := unproductiveAdvance(e, "42", unproductivePass{Stamp: "s2", Class: autopsyClassImplementation})
+	count, ok := UnproductiveAdvance(e, "42", UnproductivePass{Stamp: "s2", Class: AutopsyClassImplementation})
 	if !ok {
 		t.Fatal("second advance failed")
 	}
-	rec := readUnproductive(e)["42"]
+	rec := ReadUnproductive(e)["42"]
 	if rec.Passes[1].Material != "narrower scope/split" {
 		t.Fatalf("second pass declared %q, want the first pin", rec.Passes[1].Material)
 	}
 	if rec.NextMaterial != "different verification plan" {
 		t.Fatalf("pin after pass two = %q, want the second rung", rec.NextMaterial)
 	}
-	count, _ = unproductiveAdvance(e, "42", unproductivePass{Stamp: "s3", Class: autopsyClassOversize})
+	count, _ = UnproductiveAdvance(e, "42", UnproductivePass{Stamp: "s3", Class: AutopsyClassOversize})
 	if count != 3 {
 		t.Fatalf("third advance count = %d, want 3", count)
 	}
-	rec = readUnproductive(e)["42"]
+	rec = ReadUnproductive(e)["42"]
 	if rec.Passes[2].Material != "different verification plan" {
 		t.Fatalf("third pass declared %q, want the pin it inherited", rec.Passes[2].Material)
 	}
@@ -200,27 +200,27 @@ func TestUnproductiveAdvancePinsMaterialWalk(t *testing.T) { //nolint:dupl
 
 func TestAutopsyRenderPrompt(t *testing.T) {
 	empty := &Env{}
-	if got := autopsyRenderPrompt(empty, "42"); got != "" {
+	if got := AutopsyRenderPrompt(empty, "42"); got != "" {
 		t.Fatalf("disabled tracker renders %q, want empty", got)
 	}
 	e := unprodEnv(t)
-	if got := autopsyRenderPrompt(e, "42"); got != "" {
+	if got := AutopsyRenderPrompt(e, "42"); got != "" {
 		t.Fatalf("issue without a record renders %q, want empty", got)
 	}
 	// A walked ladder: two implementation passes, third pinned to the
 	// second rung, threshold one pass away.
-	st := unproductiveState{
-		"42": {Count: 2, Passes: []unproductivePass{
-			{Stamp: "s1", Verdict: "exit 1", Class: autopsyClassImplementation, Evidence: "2 salvaged dirty file(s)",
+	st := UnproductiveState{
+		"42": {Count: 2, Passes: []UnproductivePass{
+			{Stamp: "s1", Verdict: "exit 1", Class: AutopsyClassImplementation, Evidence: "2 salvaged dirty file(s)",
 				Material: "", LogFile: "log1"},
-			{Stamp: "s2", Verdict: "timeout", Class: autopsyClassImplementation,
+			{Stamp: "s2", Verdict: "timeout", Class: AutopsyClassImplementation,
 				Material: "narrower scope/split"},
 		}, NextMaterial: "different verification plan"},
 	}
-	if err := writeUnproductive(e, st); err != nil {
+	if err := WriteUnproductive(e, st); err != nil {
 		t.Fatal(err)
 	}
-	got := autopsyRenderPrompt(e, "42")
+	got := AutopsyRenderPrompt(e, "42")
 	for _, want := range []string{
 		"- **Autopsy of your previous passes on this issue**",
 		"pass s1: exit 1 — failed as `implementation`: 2 salvaged dirty file(s)",
@@ -236,24 +236,24 @@ func TestAutopsyRenderPrompt(t *testing.T) {
 		t.Errorf("render must end on the parking warning, got:\n%s", got)
 	}
 	// An exhausted ladder repeats the human override rung and says so.
-	st["42"].NextMaterial = unproductiveMaterialHuman
-	if err := writeUnproductive(e, st); err != nil {
+	st["42"].NextMaterial = UnproductiveMaterialHuman
+	if err := WriteUnproductive(e, st); err != nil {
 		t.Fatal(err)
 	}
-	if got = autopsyRenderPrompt(e, "42"); !strings.Contains(got, "The fix ladder for your last failure class is exhausted") {
+	if got = AutopsyRenderPrompt(e, "42"); !strings.Contains(got, "The fix ladder for your last failure class is exhausted") {
 		t.Errorf("exhausted render lacks the override line, got:\n%s", got)
 	}
 	if strings.Contains(got, "try the ONE material change") {
 		t.Errorf("exhausted render must not pin a mechanical rung, got:\n%s", got)
 	}
 	// An observe-only tally carries history but pins nothing.
-	st["43"] = &unproductiveRecord{Count: 0, Passes: []unproductivePass{
-		{Stamp: "s9", Verdict: "no pull request", Class: autopsyClassAmbiguity},
+	st["43"] = &unproductiveRecord{Count: 0, Passes: []UnproductivePass{
+		{Stamp: "s9", Verdict: "no pull request", Class: AutopsyClassAmbiguity},
 	}}
-	if err := writeUnproductive(e, st); err != nil {
+	if err := WriteUnproductive(e, st); err != nil {
 		t.Fatal(err)
 	}
-	got = autopsyRenderPrompt(e, "43")
+	got = AutopsyRenderPrompt(e, "43")
 	if !strings.Contains(got, "pass s9: no pull request — failed as `ambiguity`") {
 		t.Errorf("observe-only render lacks its pass, got:\n%s", got)
 	}
@@ -262,44 +262,12 @@ func TestAutopsyRenderPrompt(t *testing.T) {
 	}
 }
 
-// The prompt carries the autopsy only when the issue's record exists —
-// the golden covers the recordless shape; this seeds one and checks
-// the bullet lands and the placeholder never leaks.
-func TestAutopsyPromptInjection(t *testing.T) {
-	e := unprodEnv(t)
-	if err := writeUnproductive(e, unproductiveState{
-		"42": {Count: 1, Passes: []unproductivePass{
-			{Stamp: "s1", Verdict: "exit 1", Class: autopsyClassOversize, Evidence: "at least 5 dirty files sat uncommitted at the pass's end"},
-		}, NextMaterial: "narrower scope/split"},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	got := buildPrompt(e, "github.com/mlhamel/factory", "42", "body", "20261222-090000")
-	for _, want := range []string{
-		"- **Autopsy of your previous passes on this issue**",
-		"pass s1: exit 1 — failed as `oversize`",
-		"try the ONE material change no previous pass tried: `narrower scope/split`",
-	} {
-		if !strings.Contains(got, want) {
-			t.Errorf("prompt lacks %q", want)
-		}
-	}
-	if strings.Contains(got, "{{AUTOPSY}}") {
-		t.Error("the placeholder leaked into the rendered prompt")
-	}
-	// A recordless issue keeps exactly the golden's blank-line shape.
-	bare := buildPrompt(&Env{Labels: defaultLabels}, "github.com/mlhamel/factory", "42", "body", "20261222-090000")
-	if strings.Contains(bare, "- **Autopsy of your previous passes") {
-		t.Error("a recordless issue must not render the autopsy bullet")
-	}
-}
-
 func TestUnproductiveAutopsySublineAndNextLine(t *testing.T) {
-	if got := unproductiveAutopsySubline(unproductivePass{Stamp: "s1", Verdict: "exit 1"}); got != "" {
+	if got := unproductiveAutopsySubline(UnproductivePass{Stamp: "s1", Verdict: "exit 1"}); got != "" {
 		t.Fatalf("a pass without autopsy fields renders %q, want empty", got)
 	}
-	got := unproductiveAutopsySubline(unproductivePass{
-		Stamp: "s1", Verdict: "timeout", Class: autopsyClassSlowVerification,
+	got := unproductiveAutopsySubline(UnproductivePass{
+		Stamp: "s1", Verdict: "timeout", Class: AutopsyClassSlowVerification,
 		Evidence: "timed out in the `verify golden` phase", Material: "different verification plan",
 	})
 	if got != "  - failed as `slow-verification` — timed out in the `verify golden` phase — tried `different verification plan`" {
@@ -321,11 +289,11 @@ func TestUnproductiveAutopsySublineAndNextLine(t *testing.T) {
 // a parked issue reads as a decision, not a tally.
 func TestUnproductiveDiagnosisCarriesAutopsy(t *testing.T) {
 	e := unprodEnv(t)
-	rec := &unproductiveRecord{Count: 2, Passes: []unproductivePass{
+	rec := &unproductiveRecord{Count: 2, Passes: []UnproductivePass{
 		{Stamp: "s1", Verdict: "exit 1", LogFile: "log1", Worktree: "wt1",
-			Class: autopsyClassProviderStall, Evidence: "no logbook and no work trail"},
+			Class: AutopsyClassProviderStall, Evidence: "no logbook and no work trail"},
 		{Stamp: "s2", Verdict: "timeout", LogFile: "log2", Worktree: "wt2",
-			Class: autopsyClassSlowVerification, Evidence: "timed out in the `verify` phase",
+			Class: AutopsyClassSlowVerification, Evidence: "timed out in the `verify` phase",
 			Material: "different verification plan"},
 	}, NextMaterial: "narrower scope/split"}
 	_, text := unproductiveDiagnosis(e, "42", rec, "- [ ] split A")
@@ -346,7 +314,7 @@ func TestUnproductiveDiagnosisCarriesAutopsy(t *testing.T) {
 func TestAutopsyGatherReadsSlot(t *testing.T) {
 	dir := t.TempDir()
 	stamp := "20261222-090000"
-	path := logbookPathFor(dir, "42", stamp)
+	path := LogbookPathFor(dir, "42", stamp)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -355,7 +323,7 @@ func TestAutopsyGatherReadsSlot(t *testing.T) {
 	}
 	logPath := filepath.Join(dir, "issue-42-20261222-090000.log")
 	e := &Env{UnproductiveStateFile: filepath.Join(t.TempDir(), "s.json"), DefaultBranch: "main"}
-	info := autopsyGather(e, "42", dir, stamp, 124, "", "", logPath, salvageInfo{}, time.Now().Add(-22*time.Minute-3*time.Second))
+	info := AutopsyGather(e, "42", dir, stamp, 124, "", "", logPath, SalvageInfo{}, time.Now().Add(-22*time.Minute-3*time.Second))
 	if !info.Logbook {
 		t.Fatal("gather missed the written logbook")
 	}
@@ -368,8 +336,8 @@ func TestAutopsyGatherReadsSlot(t *testing.T) {
 	if info.Verdict != "timeout" || info.Branch != "" || info.Unpushed != 0 {
 		t.Fatalf("gathered core = %+v, want a timeout verdict and no checkpoint", info)
 	}
-	class, evidence := autopsyClassify(info)
-	if class != autopsyClassSlowVerification || !strings.Contains(evidence, "after 22m3s") {
+	class, evidence := AutopsyClassify(info)
+	if class != AutopsyClassSlowVerification || !strings.Contains(evidence, "after 22m3s") {
 		t.Fatalf("a bare-slot timeout classifies as %q (%q), want slow-verification", class, evidence)
 	}
 	// The salvage fold rides on the gather; a written pass log is not
@@ -377,14 +345,14 @@ func TestAutopsyGatherReadsSlot(t *testing.T) {
 	if err := os.WriteFile(logPath, []byte("transcript tail\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	salvaged := autopsyGather(e, "42", dir, stamp, 1, "", "", logPath, salvageInfo{Branch: "wb", Artifact: "issues/42.md", Files: []string{"a.go"}}, time.Now())
+	salvaged := AutopsyGather(e, "42", dir, stamp, 1, "", "", logPath, SalvageInfo{Branch: "wb", Artifact: "issues/42.md", Files: []string{"a.go"}}, time.Now())
 	if salvaged.LogEmpty {
 		t.Fatal("gather read a non-empty pass log as empty")
 	}
 	if err := os.WriteFile(logPath, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if !autopsyGather(e, "42", dir, stamp, 3, "", "", logPath, salvageInfo{}, time.Now()).LogEmpty {
+	if !AutopsyGather(e, "42", dir, stamp, 3, "", "", logPath, SalvageInfo{}, time.Now()).LogEmpty {
 		t.Fatal("gather read a zero-byte pass log as non-empty")
 	}
 	if salvaged.SalvageBranch != "wb" || salvaged.Artifact != "issues/42.md" || len(salvaged.Files) != 1 {
@@ -411,18 +379,18 @@ func TestAutopsyRenderPromptInfraDeath(t *testing.T) {
 	if err := os.WriteFile(e.BreakerStateFile, []byte(`{"state":"closed"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	st := unproductiveState{
-		"42": {Count: 2, Passes: []unproductivePass{
-			{Stamp: "s1", Verdict: "session error", Class: autopsyClassInfrastructure,
+	st := UnproductiveState{
+		"42": {Count: 2, Passes: []UnproductivePass{
+			{Stamp: "s1", Verdict: "session error", Class: AutopsyClassInfrastructure,
 				Evidence: "session error: context deadline exceeded"},
-			{Stamp: "s2", Verdict: "exit 3", Class: autopsyClassInfrastructure,
+			{Stamp: "s2", Verdict: "exit 3", Class: AutopsyClassInfrastructure,
 				Evidence: "exit 3 with an empty pass log — the launcher died before docker run wrote a transcript"},
-		}, NextMaterial: unproductiveMaterialHuman},
+		}, NextMaterial: UnproductiveMaterialHuman},
 	}
-	if err := writeUnproductive(e, st); err != nil {
+	if err := WriteUnproductive(e, st); err != nil {
 		t.Fatal(err)
 	}
-	got := autopsyRenderPrompt(e, "42")
+	got := AutopsyRenderPrompt(e, "42")
 	want := "- **Autopsy of your previous passes on this issue** — the drain classified them from recorded evidence alone; the last pass died on the substrate before a session could run, so no strategy was tried and none is pinned; fix the substrate failure first:\n" +
 		"  - pass s1: session error — a substrate failure as `infrastructure`: session error: context deadline exceeded\n" +
 		"  - pass s2: exit 3 — a substrate failure as `infrastructure`: exit 3 with an empty pass log — the launcher died before docker run wrote a transcript\n" +
@@ -433,16 +401,16 @@ func TestAutopsyRenderPromptInfraDeath(t *testing.T) {
 	}
 	// A mixed record keeps the ordinary rendering for the real pass's
 	// line and still pins nothing: the record's last pass decides.
-	st["43"] = &unproductiveRecord{Count: 2, Passes: []unproductivePass{
-		{Stamp: "s1", Verdict: "timeout", Class: autopsyClassSlowVerification,
+	st["43"] = &unproductiveRecord{Count: 2, Passes: []UnproductivePass{
+		{Stamp: "s1", Verdict: "timeout", Class: AutopsyClassSlowVerification,
 			Evidence: "timed out in the `verify` phase", Material: "different verification plan"},
-		{Stamp: "s2", Verdict: "exit 3", Class: autopsyClassInfrastructure,
+		{Stamp: "s2", Verdict: "exit 3", Class: AutopsyClassInfrastructure,
 			Evidence: "exit 3 with an empty pass log — the launcher died before docker run wrote a transcript"},
 	}, NextMaterial: "infra fix"}
-	if err := writeUnproductive(e, st); err != nil {
+	if err := WriteUnproductive(e, st); err != nil {
 		t.Fatal(err)
 	}
-	got = autopsyRenderPrompt(e, "43")
+	got = AutopsyRenderPrompt(e, "43")
 	if !strings.Contains(got, "pass s1: timeout — failed as `slow-verification`: timed out in the `verify` phase — tried `different verification plan`") {
 		t.Errorf("mixed record must keep the real pass's ordinary line, got:\n%s", got)
 	}
@@ -460,13 +428,13 @@ func TestAutopsyRenderPromptInfraDeath(t *testing.T) {
 // the infra tail with the positional re-arm.
 func TestAutopsyInfraParkComment(t *testing.T) {
 	e := unprodEnv(t)
-	rec := &unproductiveRecord{Count: 2, Passes: []unproductivePass{
+	rec := &unproductiveRecord{Count: 2, Passes: []UnproductivePass{
 		{Stamp: "s1", Verdict: "exit 1", LogFile: "log1", Worktree: "wt1",
-			Class: autopsyClassImplementation, Evidence: "2 salvaged dirty file(s)", Material: "narrower scope/split"},
+			Class: AutopsyClassImplementation, Evidence: "2 salvaged dirty file(s)", Material: "narrower scope/split"},
 		{Stamp: "s2", Verdict: "exit 3", LogFile: "log2", Worktree: "wt2",
-			Class:    autopsyClassInfrastructure,
+			Class:    AutopsyClassInfrastructure,
 			Evidence: "exit 3 with an empty pass log — the launcher died before docker run wrote a transcript; the launcher's own output is in the log's .diag.sh sidecar"},
-	}, NextMaterial: unproductiveMaterialHuman}
+	}, NextMaterial: UnproductiveMaterialHuman}
 	_, text := unproductiveDiagnosis(e, "42", rec, "- [ ] split A\n- [ ] split B")
 	wantTail := "\nThe last pass died on the substrate before a session could run — launcher evidence: exit 3 with an empty pass log — the launcher died before docker run wrote a transcript; the launcher's own output is in the log's .diag.sh sidecar. No strategy was tried, and none is pinned — restore the substrate, then re-arm with `factory resume 42`, which drops the tally and the next pass claims fresh."
 	if !strings.HasSuffix(text, wantTail) {
@@ -499,18 +467,18 @@ func TestAutopsyInfraDeathNoLadderAdvice(t *testing.T) {
 		UnproductiveStateFile: filepath.Join(dir, "unproductive-state.json"),
 		BreakerStateFile:      filepath.Join(dir, "breaker.json"),
 	}
-	rec := &unproductiveRecord{Count: 2, Passes: []unproductivePass{
-		{Stamp: "s1", Verdict: "session error", Class: autopsyClassInfrastructure,
+	rec := &unproductiveRecord{Count: 2, Passes: []UnproductivePass{
+		{Stamp: "s1", Verdict: "session error", Class: AutopsyClassInfrastructure,
 			Evidence: "session error: context deadline exceeded", Material: "infra fix"},
-		{Stamp: "s2", Verdict: "exit 3", Class: autopsyClassInfrastructure,
+		{Stamp: "s2", Verdict: "exit 3", Class: AutopsyClassInfrastructure,
 			Evidence: "exit 3 with an empty pass log — the launcher died before docker run wrote a transcript",
-			Material: unproductiveMaterialHuman},
-	}, NextMaterial: unproductiveMaterialHuman}
-	if err := writeUnproductive(e, unproductiveState{"42": {Count: 2, Passes: rec.Passes, NextMaterial: rec.NextMaterial}}); err != nil {
+			Material: UnproductiveMaterialHuman},
+	}, NextMaterial: UnproductiveMaterialHuman}
+	if err := WriteUnproductive(e, UnproductiveState{"42": {Count: 2, Passes: rec.Passes, NextMaterial: rec.NextMaterial}}); err != nil {
 		t.Fatal(err)
 	}
 	blocks := map[string]string{
-		"prompt bullet": autopsyRenderPrompt(e, "42"),
+		"prompt bullet": AutopsyRenderPrompt(e, "42"),
 		"park comment":  unproductiveAutopsyInfraSubline(rec.Passes[1]) + "\n" + unproductiveAutopsyInfraNextLine("42", rec),
 	}
 	for name, block := range blocks {
@@ -534,10 +502,10 @@ func TestAutopsyInfraDeathNoLadderAdvice(t *testing.T) {
 	// list hits on a rendered legacy (non-infra) block, whose wording
 	// legitimately carries the ladder phrases for real unproductive
 	// passes.
-	legacy := unproductiveAutopsySubline(unproductivePass{
-		Stamp: "s1", Verdict: "timeout", Class: autopsyClassSlowVerification,
+	legacy := unproductiveAutopsySubline(UnproductivePass{
+		Stamp: "s1", Verdict: "timeout", Class: AutopsyClassSlowVerification,
 		Evidence: "timed out in the `verify golden` phase", Material: "different verification plan",
-	}) + "\n" + unproductiveAutopsyNextLine(&unproductiveRecord{NextMaterial: unproductiveMaterialHuman})
+	}) + "\n" + unproductiveAutopsyNextLine(&unproductiveRecord{NextMaterial: UnproductiveMaterialHuman})
 	for _, hit := range []string{
 		"— tried `", "human override is yours to make", "different verification plan",
 	} {
@@ -553,8 +521,8 @@ func TestAutopsyInfraDeathNoLadderAdvice(t *testing.T) {
 func TestAutopsyInfraResumePositional(t *testing.T) {
 	dir := t.TempDir()
 	e := &Env{UnproductiveStateFile: filepath.Join(dir, "unproductive-state.json")}
-	rec := &unproductiveRecord{Count: 1, Passes: []unproductivePass{
-		{Stamp: "s1", Verdict: "exit 3", Class: autopsyClassInfrastructure,
+	rec := &unproductiveRecord{Count: 1, Passes: []UnproductivePass{
+		{Stamp: "s1", Verdict: "exit 3", Class: AutopsyClassInfrastructure,
 			Evidence: "exit 3 with an empty pass log — the launcher died before docker run wrote a transcript"},
 	}}
 	_, infra := unproductiveDiagnosis(e, "42", rec, "- [ ] split A")
@@ -566,46 +534,12 @@ func TestAutopsyInfraResumePositional(t *testing.T) {
 	}
 	// Negative control: a real unproductive death keeps the legacy
 	// re-arm wording untouched (byte-for-byte the pre-existing line).
-	noreal := &unproductiveRecord{Count: 1, Passes: []unproductivePass{
-		{Stamp: "s1", Verdict: "exit 1", Class: autopsyClassImplementation, Evidence: "boom"},
+	noreal := &unproductiveRecord{Count: 1, Passes: []UnproductivePass{
+		{Stamp: "s1", Verdict: "exit 1", Class: AutopsyClassImplementation, Evidence: "boom"},
 	}}
 	_, legacy := unproductiveDiagnosis(e, "42", noreal, "")
 	if !strings.Contains(legacy, "Re-arm with `factory resume --issue 42` or by relabeling") {
 		t.Errorf("legacy park comment lost the untouched re-arm line:\n%s", legacy)
-	}
-}
-
-// AC4: the pass-summary rendering (the diagnostic bundle a session log
-// missing or empty leaves behind) is pinned for an infra pass — the
-// classification line names the substrate class and the launcher
-// evidence, and the launcher sidecar rides along.
-func TestAutopsyInfraDiagBundle(t *testing.T) {
-	dir := t.TempDir()
-	e := &Env{Provider: "ollama", Model: "glm-5.3-flash", Sandbox: "docker"}
-	logFile := filepath.Join(dir, "issue-42-20261224-090000.log")
-	sidecar := "docker: Cannot connect to the Docker daemon"
-	if err := os.WriteFile(logFile+".diag.sh", []byte(sidecar+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, "bundle.md")
-	diag := passDiag{Exit: "exit 3", Class: autopsyClassInfrastructure,
-		Evidence: "exit 3 with an empty pass log — the launcher died before docker run wrote a transcript"}
-	if err := writeSessionDiag(path, "42", "session error", "20261224-090000", logFile, e, diag); err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := "# Agent session diagnostic 20261224-090000 (session error)\n\n" +
-		"- issue: #42\n- outcome: session error — this attachment holds the pass diagnostics because the session log carried no output\n" +
-		"- stamp: 20261224-090000\n- runner: provider ollama, model glm-5.3-flash, sandbox docker\n" +
-		"- session log: " + logFile + " — missing (the runner never created it)\n" +
-		"- launcher outcome: exit 3\n" +
-		"- classification: infrastructure — exit 3 with an empty pass log — the launcher died before docker run wrote a transcript\n" +
-		"\n## launcher output (session-run.sh stdout/stderr)\n\n```\n" + sidecar + "\n```\n"
-	if string(data) != want {
-		t.Fatalf("session diag bundle diverged from the golden:\ngot:  %s\nwant: %s", data, want)
 	}
 }
 
@@ -618,18 +552,18 @@ func TestAutopsyInfraDiagBundle(t *testing.T) {
 func TestAutopsyPromptOlderInfraPassSubstrateShape(t *testing.T) {
 	dir := t.TempDir()
 	e := &Env{UnproductiveStateFile: filepath.Join(dir, "unproductive-state.json")}
-	if err := writeUnproductive(e, unproductiveState{
-		"42": {Count: 1, Passes: []unproductivePass{
-			{Stamp: "s1", Verdict: "exit 3", Class: autopsyClassInfrastructure,
+	if err := WriteUnproductive(e, UnproductiveState{
+		"42": {Count: 1, Passes: []UnproductivePass{
+			{Stamp: "s1", Verdict: "exit 3", Class: AutopsyClassInfrastructure,
 				Evidence: "exit 3 with an empty pass log — the launcher died before docker run wrote a transcript",
 				Material: "infra fix"},
-			{Stamp: "s2", Verdict: "exit 1", Class: autopsyClassImplementation,
+			{Stamp: "s2", Verdict: "exit 1", Class: AutopsyClassImplementation,
 				Evidence: "2 salvaged dirty file(s)", Material: "narrower scope/split"},
 		}, NextMaterial: "smaller blast radius"},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	got := autopsyRenderPrompt(e, "42")
+	got := AutopsyRenderPrompt(e, "42")
 	if !strings.Contains(got, "pass s1: exit 3 — a substrate failure as `infrastructure`: exit 3 with an empty pass log") {
 		t.Errorf("older infra pass must render the substrate shape, got:\n%s", got)
 	}
