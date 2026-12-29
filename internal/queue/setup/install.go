@@ -371,7 +371,7 @@ func Install(e *Env) (string, string, error) {
 			return "", "", err
 		}
 		// Only the timer template carries @INTERVAL_MIN@ (#679); the
-		// other four render unchanged. Unset, the effective cadence is
+		// other six render unchanged. Unset, the effective cadence is
 		// the built-in 1.
 		data = bytes.ReplaceAll(data, []byte("@INTERVAL_MIN@"), []byte(strconv.Itoa(e.GetTimerIntervalMinutes())))
 		if err := renderUnit(data, root, self, e.Root, filepath.Join(e.UnitDir, unit.installed)); err != nil {

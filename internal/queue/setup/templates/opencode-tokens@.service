@@ -19,3 +19,6 @@ EnvironmentFile=-%h/.config/systemd/user/opencode-queue@%i.env
 WorkingDirectory=@FACTORY_ROOT@
 ExecStart=/bin/sh -ec 'script="@FACTORY_ROOT@/opencode/bin/oc-tokens"; if [ ! -x "$script" ]; then echo "opencode-tokens: no script at $script — nothing to run"; exit 0; fi; exec "$script" --days 7'
 SyslogIdentifier=opencode-tokens@%i
+
+[Install]
+WantedBy=default.target
