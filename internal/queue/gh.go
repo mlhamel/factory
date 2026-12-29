@@ -8,8 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/mlhamel/factory/internal/ghapp"
 )
 
 const ghArtifactMin = "2.103.0"
@@ -23,7 +21,7 @@ func jqBrokenAt(label string) string {
 func GhApp(e *Env, args ...string) (string, error) {
 	started := time.Now()
 	out, err := ghRun(e, false, args...)
-	e.trace.ghLog(args, started, err)
+	e.TraceGhLog(args, started, err)
 	return out, err
 }
 
@@ -44,15 +42,9 @@ func GhQueryErr(e *Env, args ...string) (string, error) {
 func ghAppCombined(e *Env, args ...string) (string, error) {
 	started := time.Now()
 	out, err := ghRun(e, true, args...)
-	e.trace.ghLog(args, started, err)
+	e.TraceGhLog(args, started, err)
 	return out, err
 }
-
-// ghTokenTTL is how long a minted GitHub App installation token is
-// trusted before the next gh call mints a fresh one: upstream
-// installation tokens live an hour, and --watch reuses one Env
-// across renders, so the refresh lands well inside that hour (#881).
-const ghTokenTTL = 55 * time.Minute
 
 // ghRun is the gh dispatcher behind GhApp and ghAppCombined: it
 // serves the call from the Env's cached installation token instead
@@ -61,13 +53,13 @@ const ghTokenTTL = 55 * time.Minute
 // on ambient or empty credentials. A 401-class rejection voids the
 // cached token: one forced re-mint, then the call retries once.
 func ghRun(e *Env, combined bool, args ...string) (string, error) {
-	token, err := e.ghAccessToken()
+	token, err := e.GhAccessToken()
 	if err != nil {
 		return "", err
 	}
 	out, err := ghSpawn(combined, token, args...)
 	if err != nil && ghAuthFailure(combined, out, err) {
-		token, err = e.ghRefreshToken()
+		token, err = e.GhRefreshToken()
 		if err != nil {
 			return "", err
 		}
@@ -127,112 +119,6 @@ func ghAuthFailure(combined bool, out string, err error) bool {
 	}
 	return strings.Contains(msg, "Bad credentials") || strings.Contains(msg, "HTTP 401")
 }
-
-// ghAccessToken returns the Env's cached installation token, minting
-// one through the token helper on first use and again once
-// ghTokenTTL lapses. The fill runs under ghTokenMu so the concurrent
-// gh callers (the list row pool) share one mint instead of racing
-// their own.
-func (e *Env) ghAccessToken() (string, error) {
-	e.ghTokenMu.Lock()
-	defer e.ghTokenMu.Unlock()
-	if e.ghToken != "" && time.Since(e.ghTokenAt) < ghTokenTTL {
-		return e.ghToken, nil
-	}
-	return e.ghMintTokenLocked()
-}
-
-// ghRefreshToken discards the cached token and mints a fresh one:
-// ghRun's forced refresh when gh rejects the cached token as bad.
-func (e *Env) ghRefreshToken() (string, error) {
-	e.ghTokenMu.Lock()
-	defer e.ghTokenMu.Unlock()
-	e.ghToken = ""
-	return e.ghMintTokenLocked()
-}
-
-// ghMintTokenLocked mints one installation token; the caller holds
-// ghTokenMu. The mint is repo-scoped whenever a slug is resolvable
-// (the configured Repo, then the repo dir's origin remote), plain
-// token when none is. The mint's stdout is the token: it is
-// trimmed and stored, never logged, traced, or printed; a mint that
-// printed nothing is an error (an empty credential would silently
-// push gh onto ambient auth), and a failed mint is never cached. A
-// failed mint is wrapped in ghMintError so Setup's call sites can tell
-// the mint apart from gh errors raised by the same call.
-//
-// #891: the mint has two legs, exactly one per call. A TokenBin that
-// names an executable helper (standard location or explicit override)
-// runs that helper. Anything else — the resolver's no-helper result,
-// with no repo checkout consulted — mints through the built-in ghapp
-// implementation in process: no helper binary, no token crossing a
-// pipe; a failed ambient mint flattens to one single-line error
-// keeping the verbatim "ghapp: ERROR: " text (appMintInProc's
-// contract).
-func (e *Env) ghMintTokenLocked() (string, error) {
-	mintArgs := []string{"token"}
-	if e.Repo != "" || e.RepoDir != "" {
-		if slug, ok := RepoSlug(e); ok {
-			mintArgs = append(mintArgs, "--repo", slug)
-		}
-	}
-	started := time.Now()
-	// #1218: the limiter hold precedes any helper invocation — the
-	// mint is the API spend, and a red window's refusals are already
-	// known; the gate's refusal keeps the die vocabulary the
-	// classifications key on.
-	if err := limiterGate(e, started); err != nil {
-		e.trace.tokenMint(mintArgs, started, err)
-		return "", err
-	}
-	var out string
-	var err error
-	if executable(e.TokenBin) {
-		out, err = runOut(e.TokenBin, mintArgs...)
-	} else {
-		stdout, stderr, code := ghapp.Run(mintArgs, ghapp.Options{})
-		if code != 0 {
-			err = fmt.Errorf("%s", strings.TrimRight(strings.ReplaceAll(stderr, "\n", " "), " "))
-		} else {
-			out = strings.TrimRight(stdout, "\n")
-		}
-	}
-	token := ""
-	if err == nil {
-		if token = strings.TrimSpace(out); token == "" {
-			err = fmt.Errorf("no token printed by %s", e.TokenBin)
-		}
-	}
-	if err != nil {
-		err = &ghMintError{err: withStderr(err)}
-	}
-	e.trace.tokenMint(mintArgs, started, err)
-	if err != nil {
-		// #1218: a 403 die names the reset — record the hold, clear
-		// it on success; both best-effort, the mint's own result
-		// unchanged.
-		limiterMintNote(e, err)
-		return "", err
-	}
-	limiterMintNote(e, nil)
-	e.ghToken = token
-	e.ghTokenAt = time.Now()
-	return e.ghToken, nil
-}
-
-// ghMintError marks a failure from the GitHub App token mint itself —
-// the helper died or printed nothing — as distinct from errors raised
-// by the gh call behind the same GhApp result. Setup's probe and label
-// step key on it (#881): a helper refusal belongs to
-// credentialPreflight's classification (#779/#746), never to that
-// stage's own hard abort. Detection is errors.As, never matching on
-// the helper's die text; Error() delegates byte-identical to the
-// wrapped error, so classification keyed on the withStderr'd message
-// keeps working.
-type ghMintError struct{ err error }
-
-func (e *ghMintError) Error() string { return e.err.Error() }
-func (e *ghMintError) Unwrap() error { return e.err }
 
 func checkPrereqs(e *Env) error {
 	if !lookPath("opencode") {
@@ -360,25 +246,4 @@ func sign(v int) int {
 		return 1
 	}
 	return 0
-}
-
-func RepoSlug(e *Env) (string, bool) {
-	if e.Repo != "" {
-		return e.Repo, true
-	}
-	url := query("git", "-C", e.RepoDir, "remote", "get-url", "origin")
-	rest := ""
-	switch {
-	case strings.HasPrefix(url, "https://github.com/"):
-		rest = url[len("https://github.com/"):]
-	case strings.HasPrefix(url, "git@github.com:"):
-		rest = url[len("git@github.com:"):]
-	default:
-		return "", false
-	}
-	rest = strings.TrimSuffix(rest, ".git")
-	if !strings.Contains(rest, "/") {
-		return "", false
-	}
-	return rest, true
 }

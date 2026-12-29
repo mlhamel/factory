@@ -50,7 +50,7 @@ func Run(e *Env) (string, error) {
 	MigrateLegacy(e)
 	repo, ok := RepoSlug(e)
 	if !ok {
-		dieErr := DieError{msg: "cannot determine the repo — set QUEUE_REPO=owner/repo"}
+		dieErr := DieError{Msg: "cannot determine the repo — set QUEUE_REPO=owner/repo"}
 		return "", runStamp(e, "", dieErr, nil)
 	}
 
@@ -229,7 +229,7 @@ func RunTargeted(e *Env, args []string) (string, error) {
 	MigrateLegacy(e)
 	repo, ok := RepoSlug(e)
 	if !ok {
-		return "", DieError{msg: "cannot determine the repo — set QUEUE_REPO=owner/repo"}
+		return "", DieError{Msg: "cannot determine the repo — set QUEUE_REPO=owner/repo"}
 	}
 
 	var b strings.Builder
@@ -270,7 +270,7 @@ func RunTargeted(e *Env, args []string) (string, error) {
 	p := strings.TrimPrefix(strings.TrimRight(payload, "\n"), "\"")
 	fields := strings.SplitN(tsvUnescape(strings.TrimSuffix(p, "\"")), "\t", 4)
 	if len(fields) < 4 {
-		return "", DieError{msg: fmt.Sprintf("run: issue #%s: gh returned no body", n)}
+		return "", DieError{Msg: fmt.Sprintf("run: issue #%s: gh returned no body", n)}
 	}
 	title, body := fields[1], tsvUnescape(fields[3])
 	labels := tsvUnescape(fields[2])
@@ -285,17 +285,17 @@ func RunTargeted(e *Env, args []string) (string, error) {
 	// Real gh exports state as "OPEN"/"CLOSED"; fold the case — the
 	// message below would otherwise fire for every open issue.
 	if !strings.EqualFold(fields[0], "open") {
-		return b.String(), DieError{msg: fmt.Sprintf("run: issue #%s is %s — only an open issue can be run", n, fields[0])}
+		return b.String(), DieError{Msg: fmt.Sprintf("run: issue #%s is %s — only an open issue can be run", n, fields[0])}
 	}
 	if hasLabel(e.Labels.Working) {
-		return b.String(), DieError{msg: fmt.Sprintf("run: issue #%s is labeled %s — a live child is working it", n, e.Labels.Working)}
+		return b.String(), DieError{Msg: fmt.Sprintf("run: issue #%s is labeled %s — a live child is working it", n, e.Labels.Working)}
 	}
 	if body == "" {
 		say(fmt.Sprintf("queue: issue #%s: body is empty — blocking for a human\n", n))
 		if err := blockIssue(e, repo, n, "the issue body is empty — fill in the template, then label it "+e.Labels.Ready+" again.", ""); err != nil {
 			return b.String(), err
 		}
-		return b.String(), DieError{msg: fmt.Sprintf("run: issue #%s has an empty body — it is blocked for a human", n)}
+		return b.String(), DieError{Msg: fmt.Sprintf("run: issue #%s has an empty body — it is blocked for a human", n)}
 	}
 	// #1132: the team-mode route is a label query on the claim read —
 	// the comment ledger is not read for it. An issue already labeled
@@ -324,18 +324,18 @@ func RunTargeted(e *Env, args []string) (string, error) {
 	}
 
 	if err := ensureOpenCodeDirs(e); err != nil {
-		return b.String(), DieError{msg: err.Error()}
+		return b.String(), DieError{Msg: err.Error()}
 	}
-	taker := &slotTaker{e: e, max: e.effectiveMaxParallel(), busy: map[int]bool{}}
+	taker := &slotTaker{e: e, max: e.GetEffectiveMaxParallel(), busy: map[int]bool{}}
 	slot, idx, err := taker.take()
 	if err != nil {
 		return b.String(), err
 	}
 	if slot == nil {
-		return b.String(), DieError{msg: "run: no free slot — another session holds the pool; retry once it finishes"}
+		return b.String(), DieError{Msg: "run: no free slot — another session holds the pool; retry once it finishes"}
 	}
 
-	dir := e.slotWorktreePath(idx)
+	dir := e.SlotWorktreePath(idx)
 	stamp := time.Now().Format("20060102-150405")
 	branch, baseSha, baseRef := claimBaseInfo(e)
 	logbook := logbookPathFor(dir, n, stamp)
@@ -347,7 +347,7 @@ func RunTargeted(e *Env, args []string) (string, error) {
 		if rescue != "" {
 			msg += " — wip snapshot kept at " + rescue
 		}
-		return b.String(), DieError{msg: msg}
+		return b.String(), DieError{Msg: msg}
 	}
 	if rescue != "" {
 		say(fmt.Sprintf("queue: issue #%s: slot %d dirty worktree rescued before the claim — snapshot %s\n", n, idx, rescue))
@@ -378,7 +378,7 @@ func RunTargeted(e *Env, args []string) (string, error) {
 			} else {
 				say(fmt.Sprintf("queue: issue #%s blocked: %v\n", n, dirty))
 			}
-			return b.String(), DieError{msg: fmt.Sprintf("run: issue #%s is blocked for a human — the worktree was dirty", n)}
+			return b.String(), DieError{Msg: fmt.Sprintf("run: issue #%s is blocked for a human — the worktree was dirty", n)}
 		}
 		reason := fmt.Sprintf("queue drainer could not set up the worktree %s — %v", dir, stderrOf(err))
 		freezeClaimProgress(e, repo, claimPathFor(e, n, stamp), "blocked — "+reason)
@@ -386,14 +386,14 @@ func RunTargeted(e *Env, args []string) (string, error) {
 			return b.String(), err
 		}
 		say(fmt.Sprintf("queue: issue #%s blocked: worktree setup failed — %v\n", n, err))
-		return b.String(), DieError{msg: fmt.Sprintf("run: issue #%s is blocked for a human — worktree setup failed: %v", n, stderrOf(err))}
+		return b.String(), DieError{Msg: fmt.Sprintf("run: issue #%s is blocked for a human — worktree setup failed: %v", n, stderrOf(err))}
 	}
 	if staked != "" {
 		say(fmt.Sprintf("queue: issue #%s: slot %d worktree went dirty during the claim — rescued with a labeled stash and reseeded, snapshot %s\n", n, idx, staked))
 	}
 	if err := os.MkdirAll(e.LogDir, 0o755); err != nil {
 		slot.Close()
-		return b.String(), DieError{msg: err.Error()}
+		return b.String(), DieError{Msg: err.Error()}
 	}
 	logFile := filepath.Join(e.LogDir, fmt.Sprintf("issue-%s-%s.log", n, stamp))
 	if e.Verbose {
@@ -487,7 +487,7 @@ func claimDrainTasks(e *Env, repo string, say func(string)) ([]*drainTask, error
 	// orphan a freshly claimed issue with a session log that will never
 	// exist. SessionRun still ensures right before exec.
 	if err := ensureOpenCodeDirs(e); err != nil {
-		return nil, DieError{msg: err.Error()}
+		return nil, DieError{Msg: err.Error()}
 	}
 	// Same pre-claim discipline for the sandbox knob: an unsupported
 	// QUEUE_SANDBOX dies before any issue is claimed, and SessionRun
@@ -517,7 +517,7 @@ func claimDrainTasks(e *Env, repo string, say func(string)) ([]*drainTask, error
 			return nil, err
 		}
 	}
-	taker := &slotTaker{e: e, max: e.effectiveMaxParallel(), busy: map[int]bool{}}
+	taker := &slotTaker{e: e, max: e.GetEffectiveMaxParallel(), busy: map[int]bool{}}
 	var tasks []*drainTask
 	for {
 		slot, idx, err := taker.take()
@@ -661,7 +661,7 @@ func claimNextTask(e *Env, repo string, say func(string), slot *os.File, idx int
 	if parked {
 		return nil, true, nil
 	}
-	dir := e.slotWorktreePath(idx)
+	dir := e.SlotWorktreePath(idx)
 	stamp := time.Now().Format("20060102-150405")
 	branch, baseSha, baseRef := claimBaseInfo(e)
 	logbook := logbookPathFor(dir, n, stamp)
@@ -715,7 +715,7 @@ func claimNextTask(e *Env, repo string, say func(string), slot *os.File, idx int
 		say(fmt.Sprintf("queue: issue #%s: slot %d worktree went dirty during the claim — rescued with a labeled stash and reseeded, snapshot %s\n", n, idx, staked))
 	}
 	if err := os.MkdirAll(e.LogDir, 0o755); err != nil {
-		return nil, false, DieError{msg: err.Error()}
+		return nil, false, DieError{Msg: err.Error()}
 	}
 	logFile := filepath.Join(e.LogDir, fmt.Sprintf("issue-%s-%s.log", n, stamp))
 	if e.Verbose {
@@ -1434,8 +1434,8 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 			if tail := query("tail", "-n", "20", t.logFile); tail != "" {
 				say(colorizeLogText(tail, e.HUD) + "\n")
 			}
-			if ok && count < e.stallMaxAttempts() {
-				stallReason := StallReason(e, usage, t.logFile) + fmt.Sprintf(" (stall attempt %d of %d)", count, e.stallMaxAttempts()) + " — see " + t.logFile
+			if ok && count < e.GetStallMaxAttempts() {
+				stallReason := StallReason(e, usage, t.logFile) + fmt.Sprintf(" (stall attempt %d of %d)", count, e.GetStallMaxAttempts()) + " — see " + t.logFile
 				say(fmt.Sprintf("queue: issue #%s stalls under the cap — requeued for a fresh session\n", t.n))
 				freezeClaimProgress(e, repo, claimFile(t.logFile), "requeued — "+stallReason)
 				if err := requeueIssue(e, repo, t.n, stallReason, note); err != nil {
@@ -1634,7 +1634,7 @@ func syncCheckout(e *Env) (string, bool) {
 }
 
 func EffectiveTimeout(e *Env) int {
-	secs, err := strconv.Atoi(e.timeoutSeconds())
+	secs, err := strconv.Atoi(e.GetTimeoutSeconds())
 	if err != nil || secs <= 0 {
 		return 3600
 	}
@@ -1876,31 +1876,8 @@ func sandboxValidate(v string) error {
 	case "", "docker", "gvisor":
 		return nil
 	default:
-		return DieError{msg: fmt.Sprintf("queue: QUEUE_SANDBOX=%q is not supported (want empty, \"docker\" or \"gvisor\")", v)}
+		return DieError{Msg: fmt.Sprintf("queue: QUEUE_SANDBOX=%q is not supported (want empty, \"docker\" or \"gvisor\")", v)}
 	}
-}
-
-// sandboxDockerScript resolves the session-run script sandbox mode
-// executes: the QUEUE_DOCKER_SCRIPT knob wins, else
-// <RepoDir>/docker/session-run.sh. A missing or non-executable script
-// dies before any session runs. sandbox passes the resolved QUEUE_SANDBOX
-// for the error message; script passes the resolved knob — sessionRunDocker
-// reads its process env, `sandbox check` backfills the knob from the
-// installed drainer EnvironmentFile first.
-func sandboxDockerScript(e *Env, sandbox, script string) (string, error) {
-	if script != "" {
-		info, err := os.Stat(script)
-		if err != nil || info.IsDir() || info.Mode()&0o111 == 0 {
-			return "", DieError{msg: fmt.Sprintf("queue: QUEUE_DOCKER_SCRIPT=%q is missing or not executable", script)}
-		}
-		return script, nil
-	}
-	p := filepath.Join(e.RepoDir, "docker", "session-run.sh")
-	info, err := os.Stat(p)
-	if err != nil || info.IsDir() || info.Mode()&0o111 == 0 {
-		return "", DieError{msg: fmt.Sprintf("queue: QUEUE_SANDBOX=%s requires an executable %s (override with QUEUE_DOCKER_SCRIPT)", sandbox, p)}
-	}
-	return p, nil
 }
 
 // overrideEnv drops an inherited key from a command environment and
@@ -1939,7 +1916,7 @@ func sessionRunDocker(e *Env, dir, logFile, title, prompt string, secs int, stre
 	base := filepath.Base(logFile)
 	parts := queueLogFileRe.FindStringSubmatch(base)
 	if parts == nil {
-		return 0, sessionUsage{}, DieError{msg: fmt.Sprintf("queue: QUEUE_SANDBOX=%s requires a transcript named issue-<n>-<dashed-stamp>[-<kind>].log, got %q", e.Sandbox, base)}
+		return 0, sessionUsage{}, DieError{Msg: fmt.Sprintf("queue: QUEUE_SANDBOX=%s requires a transcript named issue-<n>-<dashed-stamp>[-<kind>].log, got %q", e.Sandbox, base)}
 	}
 	script, err := sandboxDockerScript(e, e.Sandbox, os.Getenv("QUEUE_DOCKER_SCRIPT"))
 	if err != nil {
@@ -1959,24 +1936,24 @@ func sessionRunDocker(e *Env, dir, logFile, title, prompt string, secs int, stre
 		var err error
 		keyRes, err = resolveProviderKey(provider, e.Model)
 		if err != nil {
-			return 0, sessionUsage{}, DieError{msg: err.Error()}
+			return 0, sessionUsage{}, DieError{Msg: err.Error()}
 		}
 		launchModel, err = providerLaunchModel(provider, keyRes.Model)
 		if err != nil {
-			return 0, sessionUsage{}, DieError{msg: err.Error()}
+			return 0, sessionUsage{}, DieError{Msg: err.Error()}
 		}
 	}
 	promptFile, err := os.CreateTemp("", "queue-prompt-*.md")
 	if err != nil {
-		return 0, sessionUsage{}, DieError{msg: err.Error()}
+		return 0, sessionUsage{}, DieError{Msg: err.Error()}
 	}
 	defer os.Remove(promptFile.Name())
 	if _, err := promptFile.WriteString(prompt); err != nil {
 		promptFile.Close()
-		return 0, sessionUsage{}, DieError{msg: err.Error()}
+		return 0, sessionUsage{}, DieError{Msg: err.Error()}
 	}
 	if err := promptFile.Close(); err != nil {
-		return 0, sessionUsage{}, DieError{msg: err.Error()}
+		return 0, sessionUsage{}, DieError{Msg: err.Error()}
 	}
 	cmdEnv := os.Environ()
 	for _, kv := range [][2]string{
@@ -2064,7 +2041,7 @@ func sessionRunDocker(e *Env, dir, logFile, title, prompt string, secs int, stre
 	// #1120 evidence (silence shape, session, transport probe) rides
 	// the same watcher; the docker session store dies with the
 	// container, so no recovery turn is attempted here.
-	stall := startStallWatcher(ctx, logFile, time.Duration(e.stallSeconds())*time.Second, stallProbeTarget(e, provider), cancel)
+	stall := startStallWatcher(ctx, logFile, time.Duration(e.GetStallSeconds())*time.Second, stallProbeTarget(e, provider), cancel)
 	runErr := cmd.Run()
 	if runErr != nil {
 		var exitErr *exec.ExitError
@@ -2145,15 +2122,15 @@ func SessionRun(e *Env, dir, logFile, title, prompt string, secs int, stream io.
 		var err error
 		keyRes, err = resolveProviderKey(provider, e.Model)
 		if err != nil {
-			return 0, sessionUsage{}, DieError{msg: err.Error()}
+			return 0, sessionUsage{}, DieError{Msg: err.Error()}
 		}
 		launchModel, err = providerLaunchModel(provider, keyRes.Model)
 		if err != nil {
-			return 0, sessionUsage{}, DieError{msg: err.Error()}
+			return 0, sessionUsage{}, DieError{Msg: err.Error()}
 		}
 	}
 	if err := ensureOpenCodeDirs(e); err != nil {
-		return 0, sessionUsage{}, DieError{msg: err.Error()}
+		return 0, sessionUsage{}, DieError{Msg: err.Error()}
 	}
 	args := sessionRunBaseArgs()
 	if title != "" {
@@ -2177,7 +2154,7 @@ func SessionRun(e *Env, dir, logFile, title, prompt string, secs int, stream io.
 			model := resolveCloudModel(e.Model)
 			content, err := cloudConfigJSON(model)
 			if err != nil {
-				return 0, sessionUsage{}, DieError{msg: err.Error()}
+				return 0, sessionUsage{}, DieError{Msg: err.Error()}
 			}
 			modelFlag = []string{"-m", model}
 			args = append(args, modelFlag...)
@@ -2193,7 +2170,7 @@ func SessionRun(e *Env, dir, logFile, title, prompt string, secs int, stream io.
 	defer cancel()
 	logf, err := os.Create(logFile)
 	if err != nil {
-		return 0, sessionUsage{}, DieError{msg: err.Error()}
+		return 0, sessionUsage{}, DieError{Msg: err.Error()}
 	}
 	defer logf.Close()
 	var transcript io.Writer = logf
@@ -2220,7 +2197,7 @@ func SessionRun(e *Env, dir, logFile, title, prompt string, secs int, stream io.
 	// the same watcher, and the native session store survives the
 	// kill — a recovery turn can try to save the pass before the
 	// requeue ladder starts.
-	stall := startStallWatcher(ctx, logFile, time.Duration(e.stallSeconds())*time.Second, stallProbeTarget(e, provider), cancel)
+	stall := startStallWatcher(ctx, logFile, time.Duration(e.GetStallSeconds())*time.Second, stallProbeTarget(e, provider), cancel)
 	runErr := cmd.Run()
 	if runErr != nil {
 		var exitErr *exec.ExitError
@@ -2760,7 +2737,7 @@ func capLines(lines []string, max int) ([]string, int) {
 func ghFatal(e *Env, args ...string) (string, error) {
 	out, err := GhApp(e, args...)
 	if err != nil {
-		return "", DieError{msg: stderrOf(err)}
+		return "", DieError{Msg: stderrOf(err)}
 	}
 	return out, nil
 }
@@ -2768,7 +2745,7 @@ func ghFatal(e *Env, args ...string) (string, error) {
 func runFatal(name string, args ...string) (string, error) {
 	out, err := runOut(name, args...)
 	if err != nil {
-		return "", DieError{msg: stderrOf(err)}
+		return "", DieError{Msg: stderrOf(err)}
 	}
 	return out, nil
 }

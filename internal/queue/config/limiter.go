@@ -1,4 +1,4 @@
-package queue
+package config
 
 import (
 	"encoding/json"
@@ -35,9 +35,9 @@ import (
 // installation, since one App's red must not hold a different App's
 // mints for a window.
 
-// limiterStateLimited is the state-file value: a positive hold
+// LimiterStateLimited is the state-file value: a positive hold
 // window. The zero behavior — no file, anything else — never holds.
-const limiterStateLimited = "limited"
+const LimiterStateLimited = "limited"
 
 // rateResetLayout is the "quota resets at" stamp: the helper prints
 // its own local wall clock, and the mint runs in the same machine
@@ -45,11 +45,11 @@ const limiterStateLimited = "limited"
 // the zone is named by an abbreviation.
 const rateResetLayout = "2006-01-02 15:04:05 MST"
 
-// limiterRecord is the persisted limiter state: one installation, one
+// LimiterRecord is the persisted limiter state: one installation, one
 // record. Until is the reset wall clock in RFC3339; Repo and At name
 // the mint that recorded it (a human reading the drain log starts
 // there).
-type limiterRecord struct {
+type LimiterRecord struct {
 	State string `json:"state"`
 	Until string `json:"until,omitempty"`
 	Repo  string `json:"repo,omitempty"`
@@ -66,21 +66,21 @@ func limiterEnabled(e *Env) bool {
 // readLimiter loads the state file. Missing, unreadable or
 // unparseable files read as no hold — the fail-open model of the
 // breaker and the unproductive tally.
-func readLimiter(e *Env) limiterRecord {
-	rec := limiterRecord{}
+func readLimiter(e *Env) LimiterRecord {
+	rec := LimiterRecord{}
 	if !limiterEnabled(e) {
 		return rec
 	}
 	data, err := os.ReadFile(e.LimiterStateFile)
 	if err != nil || json.Unmarshal(data, &rec) != nil {
-		return limiterRecord{}
+		return LimiterRecord{}
 	}
 	return rec
 }
 
-// writeLimiter persists the record tmp+rename (the breaker-state
+// WriteLimiter persists the record tmp+rename (the breaker-state
 // model) so a reader never sees a torn file.
-func writeLimiter(e *Env, rec limiterRecord) error {
+func WriteLimiter(e *Env, rec LimiterRecord) error {
 	dir := filepath.Dir(e.LimiterStateFile)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("limiter state: %w", err)
@@ -126,8 +126,8 @@ func parseRateReset(reset string) (time.Time, bool) {
 // limiterHold reports whether a record currently holds: positive
 // limited state and a reset still in the future. An expired or
 // unparseable until never holds.
-func limiterHold(rec limiterRecord, now time.Time) (bool, time.Time) {
-	if rec.State != limiterStateLimited || rec.Until == "" {
+func limiterHold(rec LimiterRecord, now time.Time) (bool, time.Time) {
+	if rec.State != LimiterStateLimited || rec.Until == "" {
 		return false, time.Time{}
 	}
 	until, err := time.Parse(time.RFC3339, rec.Until)
@@ -141,7 +141,7 @@ func limiterHold(rec limiterRecord, now time.Time) (bool, time.Time) {
 // mint returns before the helper runs — the mint is the API spend,
 // and a red window's refusals are already known (#1218). The refusal
 // keeps the helper's die vocabulary ("rate limit", "quota resets at
-// <when>;") so every downstream classification — appRateLimited, the
+// <when>;") so every downstream classification — AppRateLimited, the
 // setup folds — recognizes it unchanged.
 func limiterGate(e *Env, now time.Time) error {
 	rec := readLimiter(e)
@@ -149,16 +149,16 @@ func limiterGate(e *Env, now time.Time) error {
 	if !hold {
 		return nil
 	}
-	return &ghMintError{err: fmt.Errorf(
+	return &GhMintError{err: fmt.Errorf(
 		"installation rate limit exceeded (HTTP 403) — quota resets at %s; wait out the window, then retry",
 		until.Format(rateResetLayout))}
 }
 
-// limiterHoldNote is the pass-side hold: the reason text for a
+// LimiterHoldNote is the pass-side hold: the reason text for a
 // record that currently holds, mirroring the breaker's hold note —
 // Run exits before its sweeps and RunTargeted holds the pickup, so a
 // red window costs local file reads only.
-func limiterHoldNote(e *Env) (bool, string) {
+func LimiterHoldNote(e *Env) (bool, string) {
 	rec := readLimiter(e)
 	hold, until := limiterHold(rec, time.Now())
 	if !hold {
@@ -181,7 +181,7 @@ func limiterMintNote(e *Env, mintErr error) {
 		_ = os.Remove(e.LimiterStateFile)
 		return
 	}
-	reset, limited := appRateLimited(mintErr.Error())
+	reset, limited := AppRateLimited(mintErr.Error())
 	if !limited {
 		return
 	}
@@ -189,10 +189,35 @@ func limiterMintNote(e *Env, mintErr error) {
 	if !ok {
 		return
 	}
-	_ = writeLimiter(e, limiterRecord{
-		State: limiterStateLimited,
+	_ = WriteLimiter(e, LimiterRecord{
+		State: LimiterStateLimited,
 		Until: untilAt.Format(time.RFC3339),
 		Repo:  e.Repo,
 		At:    time.Now().UTC().Format(time.RFC3339),
 	})
+}
+
+// AppRateLimited classifies a helper or in-process mint failure as a
+// GitHub rate limit: a 403 shares the refusal status and only the body
+// names the quota, so the classification keys on the die text both the
+// shell helper and the in-process mint embed ("rate limit" occurs in
+// every rate-limit die, in neither the not-installed nor the reach
+// die). The extraction yields the reset window when the response
+// carried x-ratelimit-reset — the "quota resets at <time>" the dies
+// append, trimmed at the trailing instruction — "" when unknown.
+// Rate-limited is classified first at every fold: neither the
+// installation URL nor the install-wait loop fixes an exhausted quota.
+func AppRateLimited(msg string) (reset string, rateLimited bool) {
+	if !strings.Contains(strings.ToLower(msg), "rate limit") {
+		return "", false
+	}
+	const lead = "quota resets at "
+	if i := strings.Index(msg, lead); i >= 0 {
+		tail := msg[i+len(lead):]
+		if j := strings.Index(tail, ";"); j >= 0 {
+			tail = tail[:j]
+		}
+		reset = strings.TrimSpace(tail)
+	}
+	return reset, true
 }

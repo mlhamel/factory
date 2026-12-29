@@ -51,7 +51,7 @@ func PruneSandboxFences(e *Env, args []string) (string, error) {
 		return "", ArgError("sandbox prune", fmt.Sprintf("sandbox prune: unknown argument '%s'", args[0]))
 	}
 	if !lookPath("docker") {
-		return "", DieError{msg: "queue: sandbox: docker not found — fences only exist under QUEUE_SANDBOX=docker|gvisor runs"}
+		return "", DieError{Msg: "queue: sandbox: docker not found — fences only exist under QUEUE_SANDBOX=docker|gvisor runs"}
 	}
 	var b strings.Builder
 	if e.Verbose {

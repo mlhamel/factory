@@ -173,32 +173,6 @@ func execNotFound(err error) bool {
 	return errors.As(err, &execErr)
 }
 
-// versionsEnvOpenCodeRe matches the ${OPENCODE_VERSION:-x.y.z} default
-// assignment versions.env carries; a pre-set OPENCODE_VERSION env var wins
-// over it — the same keep-pre-set rule the sourced file itself follows.
-var versionsEnvOpenCodeRe = regexp.MustCompile(`\$\{OPENCODE_VERSION:-([^}"]+)\}`)
-
-// sandboxImagePin resolves the image tag pin the session-run script will
-// actually run with: a pre-set OPENCODE_VERSION wins, else the
-// versions.env beside the script (its ../versions.env — under a
-// QUEUE_DOCKER_SCRIPT override that is the override's checkout, exactly
-// what sandboxScriptFor's own sourcing reads).
-func sandboxImagePin(scriptPath string) (string, error) {
-	if v := strings.TrimSpace(os.Getenv("OPENCODE_VERSION")); v != "" {
-		return v, nil
-	}
-	versionsPath := filepath.Join(filepath.Dir(scriptPath), "..", "versions.env")
-	data, err := os.ReadFile(versionsPath)
-	if err != nil {
-		return "", fmt.Errorf("read %s: %w", versionsPath, err)
-	}
-	m := versionsEnvOpenCodeRe.FindSubmatch(data)
-	if m == nil {
-		return "", fmt.Errorf("no ${OPENCODE_VERSION:-x.y.z} default in %s", versionsPath)
-	}
-	return string(m[1]), nil
-}
-
 // SandboxCheck runs the full sandbox preflight and returns the report
 // text plus a DieError when any check failed. The CLI prints the report
 // on stdout and the error on stderr (exit 1); a drain pass says the
@@ -359,7 +333,7 @@ func sandboxCheck(e *Env, live, pullMissing bool) (string, error) {
 	}
 
 	if r.fails > 0 {
-		return r.String(), DieError{msg: fmt.Sprintf("sandbox preflight failed: %d of %d checks failed", r.fails, r.ran)}
+		return r.String(), DieError{Msg: fmt.Sprintf("sandbox preflight failed: %d of %d checks failed", r.fails, r.ran)}
 	}
 	return r.String(), nil
 }

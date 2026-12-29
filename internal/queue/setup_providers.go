@@ -7,6 +7,7 @@ package queue
 
 import (
 	"fmt"
+	"github.com/mlhamel/factory/internal/queue/config"
 	"io"
 	"os"
 	"path/filepath"
@@ -63,11 +64,11 @@ func providerModelDefault(provider string) string {
 // and the non-interactive fallback — never the key (the file cannot
 // carry one).
 func providerKnobsFromRepo(root string) (string, string) {
-	cfg, err := parseRepoConfig(filepath.Join(root, factoryTomlName))
+	cfg, err := config.ParseRepoConfig(filepath.Join(root, factoryTomlName))
 	if err != nil || cfg == nil {
 		return "", ""
 	}
-	return cfg.values["provider"], cfg.values["model"]
+	return cfg.Value("provider"), cfg.Value("model")
 }
 
 // storeKeyFileAbsent says whether the home key store is missing the

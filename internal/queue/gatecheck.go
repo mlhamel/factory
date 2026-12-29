@@ -107,25 +107,25 @@ type gateCandidate struct {
 // the one batched open listing and one sub_issues listing per
 // tracker, both reads.
 func GateCheck(e *Env) (string, error) {
-	t := e.startTrace("gatecheck")
-	defer t.summary()
+	t := e.StartTrace("gatecheck")
+	defer t.Summary()
 	step := time.Now()
 	if err := checkPrereqs(e); err != nil {
-		t.done("prereqs", step)
+		t.Done("prereqs", step)
 		return "", err
 	}
-	t.done("prereqs", step)
+	t.Done("prereqs", step)
 	step = time.Now()
 	repo := e.Repo
 	if repo == "" {
 		r, ok := RepoSlug(e)
 		if !ok {
-			t.done("repo", step)
-			return "", DieError{msg: "cannot resolve the repo — set QUEUE_REPO or add an origin remote"}
+			t.Done("repo", step)
+			return "", DieError{Msg: "cannot resolve the repo — set QUEUE_REPO or add an origin remote"}
 		}
 		repo = r
 	}
-	t.done("repo", step)
+	t.Done("repo", step)
 	step = time.Now()
 
 	raw := GhQuery(e, "issue", "list",
@@ -159,7 +159,7 @@ func GateCheck(e *Env) (string, error) {
 	for _, n := range order {
 		open = append(open, byNum[n])
 	}
-	t.done("issues", step)
+	t.Done("issues", step)
 
 	rep := classifyGateCheck(e, repo, open)
 	return renderGateCheck(repo, rep), nil

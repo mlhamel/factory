@@ -1,4 +1,4 @@
-package queue
+package config
 
 import (
 	"os"
@@ -13,10 +13,10 @@ import (
 // QUEUE_* surface scrubbed where the config read touches it, the
 // ambient XDG_* surface scrubbed so a session's launch stage resolves
 // its startup dirs under the pin home — with a hostile ambient
-// override (a read-only config home) ensureOpenCodeDirs dies before
+// override (a read-only config home) EnsureOpenCodeDirs dies before
 // the stub does anything (#939: same pin the passing SessionRun
 // fixtures take) — and the provider key env vars truly absent —
-// t.Setenv(k, "") is set-but-blank, which resolveProviderKey errors
+// t.Setenv(k, "") is set-but-blank, which ResolveProviderKey errors
 // on, not absence.
 func pinKeyEnv(t *testing.T) string {
 	t.Helper()
@@ -44,18 +44,18 @@ func pinKeyEnv(t *testing.T) string {
 
 func keysDir(t *testing.T) string {
 	t.Helper()
-	dir, err := providerKeysDir()
+	dir, err := ProviderKeysDir()
 	if err != nil {
-		t.Fatalf("providerKeysDir: %v", err)
+		t.Fatalf("ProviderKeysDir: %v", err)
 	}
 	return dir
 }
 
 func mustStoreKey(t *testing.T, provider, key string) string {
 	t.Helper()
-	path, err := storeProviderKey(provider, key)
+	path, err := StoreProviderKey(provider, key)
 	if err != nil {
-		t.Fatalf("storeProviderKey(%s): %v", provider, err)
+		t.Fatalf("StoreProviderKey(%s): %v", provider, err)
 	}
 	return path
 }
@@ -65,15 +65,15 @@ func mustStoreKey(t *testing.T, provider, key string) string {
 // touched, the zero resolution.
 func TestResolveProviderKeyUnsetProvider(t *testing.T) {
 	pinKeyEnv(t)
-	res, err := resolveProviderKey("", "any/model")
+	res, err := ResolveProviderKey("", "any/model")
 	if err != nil {
 		t.Fatalf("unset provider must resolve clean, got: %v", err)
 	}
-	if res != (providerKeyResolution{}) {
+	if res != (ProviderKeyResolution{}) {
 		t.Errorf("unset provider must be the zero resolution, got %+v", res)
 	}
-	res, err = resolveProviderKey("  ", "any/model")
-	if err != nil || res != (providerKeyResolution{}) {
+	res, err = ResolveProviderKey("  ", "any/model")
+	if err != nil || res != (ProviderKeyResolution{}) {
 		t.Errorf("blank provider must also be the zero resolution: (%+v, %v)", res, err)
 	}
 }
@@ -85,7 +85,7 @@ func TestResolveProviderKeyUnsetProvider(t *testing.T) {
 // var errors as for every provider.
 func TestResolveProviderKeyOllamaOptionalKey(t *testing.T) {
 	pinKeyEnv(t)
-	res, err := resolveProviderKey("ollama", "llama3")
+	res, err := ResolveProviderKey("ollama", "llama3")
 	if err != nil {
 		t.Fatalf("ollama local zero-key must resolve clean, got: %v", err)
 	}
@@ -95,16 +95,16 @@ func TestResolveProviderKeyOllamaOptionalKey(t *testing.T) {
 	if res.EnvVar != "OLLAMA_API_KEY" || res.KeyPath == "" {
 		t.Errorf("zero-key local resolution still names env and store: %+v", res)
 	}
-	if _, err = resolveProviderKey("ollama", ""); err != nil {
+	if _, err = ResolveProviderKey("ollama", ""); err != nil {
 		t.Errorf("empty model is the local default, got: %v", err)
 	}
-	if _, err = resolveProviderKey("ollama", "glm-5.3-flash:cloud"); err == nil {
+	if _, err = ResolveProviderKey("ollama", "glm-5.3-flash:cloud"); err == nil {
 		t.Fatal("`:cloud` without any key must error")
 	} else if !strings.Contains(err.Error(), "no ollama key found") {
 		t.Errorf("`:cloud` error must name the fix, got %v", err)
 	}
 	t.Setenv("OLLAMA_API_KEY", "ollama-test-key-0001")
-	res, err = resolveProviderKey("ollama", "glm-5.3-flash:cloud")
+	res, err = ResolveProviderKey("ollama", "glm-5.3-flash:cloud")
 	if err != nil {
 		t.Fatalf("`:cloud` with an env key: %v", err)
 	}
@@ -112,7 +112,7 @@ func TestResolveProviderKeyOllamaOptionalKey(t *testing.T) {
 		t.Errorf("`:cloud` env key resolution: %+v", res)
 	}
 	t.Setenv("OLLAMA_API_KEY", "")
-	if _, err = resolveProviderKey("ollama", "llama3"); err == nil {
+	if _, err = ResolveProviderKey("ollama", "llama3"); err == nil {
 		t.Error("a set-but-blank OLLAMA_API_KEY must error, local model or not")
 	}
 }
@@ -146,9 +146,9 @@ func TestStoreAndResolveStoredKey(t *testing.T) {
 		t.Errorf("key file mode = %o, want 600", statPerm(t, path))
 	}
 
-	res, err := resolveProviderKey("anthropic", "claude-model")
+	res, err := ResolveProviderKey("anthropic", "claude-model")
 	if err != nil {
-		t.Fatalf("resolveProviderKey: %v", err)
+		t.Fatalf("ResolveProviderKey: %v", err)
 	}
 	if res.Provider != "anthropic" || res.Model != "claude-model" || res.Key != secret || res.Source != "file" || res.EnvVar != "ANTHROPIC_API_KEY" || res.KeyPath != path {
 		t.Errorf("resolution = %+v, want the stored key with file source", res)
@@ -175,7 +175,7 @@ func TestKeyStorePerProviderFiles(t *testing.T) {
 	if filepath.Base(anth) != "anthropic" || filepath.Base(openai) != "openai" {
 		t.Errorf("key paths %s and %s — want one file per provider", anth, openai)
 	}
-	res, err := resolveProviderKey("openai", "")
+	res, err := ResolveProviderKey("openai", "")
 	if err != nil || res.Key != "openai-secret" || res.Source != "file" || res.EnvVar != "OPENAI_API_KEY" {
 		t.Errorf("openai resolution (%+v, %v) — want its own stored key", res, err)
 	}
@@ -214,7 +214,7 @@ func TestKeyStoreTightensInheritedModes(t *testing.T) {
 	if mode := statPerm(t, path); mode != 0o600 {
 		t.Errorf("key file mode stayed %o, store must tighten to 600", mode)
 	}
-	res, err := resolveProviderKey("anthropic", "")
+	res, err := ResolveProviderKey("anthropic", "")
 	if err != nil || res.Key != "tight-secret" {
 		t.Errorf("resolution (%+v, %v) — want the rewritten key", res, err)
 	}
@@ -238,8 +238,8 @@ func TestKeyNeverEntersFactoryToml(t *testing.T) {
 	// touch the checkout even when it succeeds from the store.
 	t.Chdir(repo)
 	mustStoreKey(t, "anthropic", secret)
-	if _, err := resolveProviderKey("anthropic", ""); err != nil {
-		t.Fatalf("resolveProviderKey: %v", err)
+	if _, err := ResolveProviderKey("anthropic", ""); err != nil {
+		t.Fatalf("ResolveProviderKey: %v", err)
 	}
 	body := mustReadFile(t, toml)
 	if body != "model = \"provider/model\"\n" {
@@ -248,9 +248,9 @@ func TestKeyNeverEntersFactoryToml(t *testing.T) {
 	if strings.Contains(body, secret) {
 		t.Errorf("the key must never enter factory.toml")
 	}
-	cfg, err := parseRepoConfig(toml)
+	cfg, err := ParseRepoConfig(toml)
 	if err != nil {
-		t.Fatalf("parseRepoConfig: %v", err)
+		t.Fatalf("ParseRepoConfig: %v", err)
 	}
 	if cfg.set["provider"] {
 		t.Errorf("the provider knob must not appear in the file on its own — the key store is outside it")
@@ -263,9 +263,9 @@ func TestEnvKeyBeatsStoredKey(t *testing.T) {
 	pinKeyEnv(t)
 	mustStoreKey(t, "anthropic", "stored-secret")
 	t.Setenv("ANTHROPIC_API_KEY", "env-secret")
-	res, err := resolveProviderKey("anthropic", "claude-model")
+	res, err := ResolveProviderKey("anthropic", "claude-model")
 	if err != nil {
-		t.Fatalf("resolveProviderKey: %v", err)
+		t.Fatalf("ResolveProviderKey: %v", err)
 	}
 	if res.Key != "env-secret" || res.Source != "env" {
 		t.Errorf("resolution = %+v — the env var must beat the stored key", res)
@@ -293,7 +293,7 @@ func TestEnvKeyBlankIsErrorNoFallback(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Setenv("ANTHROPIC_API_KEY", c.val)
-			res, err := resolveProviderKey("anthropic", "")
+			res, err := ResolveProviderKey("anthropic", "")
 			if c.wantErr {
 				if err == nil {
 					t.Fatalf("env value %q must error — an override that lost its value never falls back", c.val)
@@ -314,7 +314,7 @@ func TestEnvKeyBlankIsErrorNoFallback(t *testing.T) {
 			}
 		})
 	}
-	if _, err := resolveProviderKey("anthropic", ""); err != nil {
+	if _, err := ResolveProviderKey("anthropic", ""); err != nil {
 		t.Errorf("the absent-env state must be restored for following tests: %v", err)
 	}
 }
@@ -328,7 +328,7 @@ func TestStoredKeyMissingIsError(t *testing.T) {
 		{"anthropic", "ANTHROPIC_API_KEY"},
 		{"openai", "OPENAI_API_KEY"},
 	} {
-		_, err := resolveProviderKey(c.provider, "")
+		_, err := ResolveProviderKey(c.provider, "")
 		if err == nil {
 			t.Fatalf("%s with no key anywhere must error", c.provider)
 		}
@@ -363,7 +363,7 @@ func TestStoredKeyMalformedIsError(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(keys, "anthropic"), []byte(c.body), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			_, err := resolveProviderKey("anthropic", "")
+			_, err := ResolveProviderKey("anthropic", "")
 			if err == nil {
 				t.Fatalf("stored body %q must error", c.body)
 			}
@@ -394,7 +394,7 @@ func TestStoredKeyLoosePermsIsError(t *testing.T) {
 		if err := os.WriteFile(path, []byte("loose-secret"), mode); err != nil {
 			t.Fatal(err)
 		}
-		_, err := resolveProviderKey("anthropic", "")
+		_, err := ResolveProviderKey("anthropic", "")
 		if err == nil {
 			t.Fatalf("mode %o must error", mode)
 		}
@@ -410,11 +410,11 @@ func TestStoredKeyLoosePermsIsError(t *testing.T) {
 func TestStoreAndResolveRejectUnknownProvider(t *testing.T) {
 	pinKeyEnv(t)
 	for _, provider := range []string{"mistral", "palm", "azure", "open ai"} {
-		if _, err := storeProviderKey(provider, "secret"); err == nil || !strings.Contains(err.Error(), "anthropic, ollama, openai") {
-			t.Errorf("storeProviderKey(%q) must refuse with the supported set, got %v", provider, err)
+		if _, err := StoreProviderKey(provider, "secret"); err == nil || !strings.Contains(err.Error(), "anthropic, ollama, openai") {
+			t.Errorf("StoreProviderKey(%q) must refuse with the supported set, got %v", provider, err)
 		}
-		if _, err := resolveProviderKey(provider, ""); err == nil || strings.Contains(err.Error(), provider) || !strings.Contains(err.Error(), "anthropic, ollama, openai") {
-			t.Errorf("resolveProviderKey(%q) must refuse with the supported set and must not echo the value, got %v", provider, err)
+		if _, err := ResolveProviderKey(provider, ""); err == nil || strings.Contains(err.Error(), provider) || !strings.Contains(err.Error(), "anthropic, ollama, openai") {
+			t.Errorf("ResolveProviderKey(%q) must refuse with the supported set and must not echo the value, got %v", provider, err)
 		}
 	}
 }
@@ -428,7 +428,7 @@ func TestStoreAndResolveRejectUnknownProvider(t *testing.T) {
 // local gateway rides the shipped default allow-list (which itself
 // names host.docker.internal and names no other provider's host).
 func TestProviderSandboxMappingLockstep(t *testing.T) {
-	text, err := os.ReadFile(filepath.Join("..", "..", "docker", "session-run.sh"))
+	text, err := os.ReadFile(filepath.Join("..", "..", "..", "docker", "session-run.sh"))
 	if err != nil {
 		t.Fatalf("read session-run.sh: %v", err)
 	}
@@ -441,8 +441,8 @@ func TestProviderSandboxMappingLockstep(t *testing.T) {
 		}
 		found[p] = mapping
 	}
-	for _, p := range providerNames {
-		wantKey, wantHost := providerEnvKeys[p], providerEgressHost(p)
+	for _, p := range ProviderNames {
+		wantKey, wantHost := ProviderEnvKeys[p], ProviderEgressHost(p)
 		got, ok := found[p]
 		if !ok {
 			t.Errorf("session-run.sh has no case arm for provider %q; the fence map drifted from %v", p, found)
@@ -470,7 +470,7 @@ func TestProviderSandboxMappingLockstep(t *testing.T) {
 		t.Errorf("session-run.sh must only armor the providers the Go layer resolves, not extra ones:\n%v", found)
 	}
 
-	defaults, err := os.ReadFile(filepath.Join("..", "..", egressAllowHostsDefaultsPath))
+	defaults, err := os.ReadFile(filepath.Join("..", "..", "..", egressAllowHostsDefaultsPath))
 	if err != nil {
 		t.Fatalf("read %s: %v", egressAllowHostsDefaultsPath, err)
 	}
@@ -479,8 +479,8 @@ func TestProviderSandboxMappingLockstep(t *testing.T) {
 	// API host may be pre-baked into the shared defaults: the fence
 	// opens exactly the selected session's provider host, additively.
 	defaultsText := string(defaults)
-	for _, p := range providerNames {
-		if host := providerEgressHost(p); host != "" && strings.Contains(defaultsText, host) {
+	for _, p := range ProviderNames {
+		if host := ProviderEgressHost(p); host != "" && strings.Contains(defaultsText, host) {
 			t.Errorf("%s hard-codes provider host %s for %s — the provider appends its own host additively, the defaults must not pre-bake it", egressAllowHostsDefaultsPath, host, p)
 		}
 	}

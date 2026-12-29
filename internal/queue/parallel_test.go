@@ -18,7 +18,7 @@ func drainQueue2(t *testing.T, data, prURL string) {
 
 func holdSlotLock(t *testing.T, e *Env, i int) {
 	t.Helper()
-	lock, err := os.OpenFile(e.slotLockPath(i), os.O_RDWR|os.O_CREATE, 0o666)
+	lock, err := os.OpenFile(e.SlotLockPath(i), os.O_RDWR|os.O_CREATE, 0o666)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,7 @@ func markerLines(t *testing.T, path, want string) []string {
 
 func slotDirExists(t *testing.T, e *Env, i int) bool {
 	t.Helper()
-	_, err := os.Stat(e.slotWorktreePath(i))
+	_, err := os.Stat(e.SlotWorktreePath(i))
 	return err == nil
 }
 
@@ -98,10 +98,10 @@ func TestRunParallelSessionsOverlap(t *testing.T) {
 	}
 	start42 := strings.Fields(markerLines(t, markers, "start 42")[0])
 	start43 := strings.Fields(markerLines(t, markers, "start 43")[0])
-	if want := e.slotWorktreePath(0); start42[2] != want {
+	if want := e.SlotWorktreePath(0); start42[2] != want {
 		t.Fatalf("issue #42 ran in %q, want %q", start42[2], want)
 	}
-	if want := e.slotWorktreePath(1); start43[2] != want {
+	if want := e.SlotWorktreePath(1); start43[2] != want {
 		t.Fatalf("issue #43 ran in %q, want %q", start43[2], want)
 	}
 	for _, i := range []int{0, 1} {
@@ -325,7 +325,7 @@ func TestRunMaxParallelOneIsSerial(t *testing.T) {
 	if adds := strings.Count(gitLog, "worktree add"); adds != 2 {
 		t.Fatalf("want one worktree add per drained issue, git log:\n%s", gitLog)
 	}
-	if dir := e.slotWorktreePath(0); slotDirExistsAt(t, dir) {
+	if dir := e.SlotWorktreePath(0); slotDirExistsAt(t, dir) {
 		t.Fatalf("%s was not removed after the passes", dir)
 	}
 	claimed, err := envLog(t, "GH_STUB_CLAIMED")
@@ -436,7 +436,7 @@ func TestRunPrunesOrphanWorktrees(t *testing.T) {
 	pathDir, _ := drainSetup(t)
 	e := drainEnv(t, pathDir)
 	for _, i := range []int{0, 2} {
-		if err := os.MkdirAll(e.slotWorktreePath(i), 0o755); err != nil {
+		if err := os.MkdirAll(e.SlotWorktreePath(i), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -449,7 +449,7 @@ func TestRunPrunesOrphanWorktrees(t *testing.T) {
 		t.Fatalf("Run: %v\n%s", err, out)
 	}
 	for _, i := range []int{0, 2} {
-		if !containsWholeLine(out, "queue: worktrees: removed the orphaned worktree "+e.slotWorktreePath(i)) {
+		if !containsWholeLine(out, "queue: worktrees: removed the orphaned worktree "+e.SlotWorktreePath(i)) {
 			t.Fatalf("want the orphan line for slot-%d, got:\n%s", i, out)
 		}
 		if slotDirExists(t, e, i) {
@@ -554,7 +554,7 @@ func TestRunDrainUsesTheWholePool(t *testing.T) {
 	if slotDirExists(t, e, 0) || slotDirExists(t, e, 1) {
 		t.Fatal("the drain worktrees must be removed after the pass")
 	}
-	if _, err := os.Stat(e.respondWorktreePath()); !os.IsNotExist(err) {
+	if _, err := os.Stat(e.RespondWorktreePath()); !os.IsNotExist(err) {
 		t.Fatal("a drain pass without a response must not create the respond worktree")
 	}
 	gitLog, err := envLog(t, "GIT_STUB_LOG")
@@ -585,10 +585,10 @@ func TestRespondSlotIsDisjointFromTheDrainPool(t *testing.T) {
 		WorktreeDir: filepath.Join(t.TempDir(), "wt"),
 		MaxParallel: "2",
 	}
-	if want, got := filepath.Join(filepath.Dir(e.LockFile), "queue-respond.lock"), e.respondLockPath(); got != want {
+	if want, got := filepath.Join(filepath.Dir(e.LockFile), "queue-respond.lock"), e.RespondLockPath(); got != want {
 		t.Fatalf("respondLockPath: got %q, want %q", got, want)
 	}
-	if want, got := filepath.Join(e.WorktreeDir, "slot-respond"), e.respondWorktreePath(); got != want {
+	if want, got := filepath.Join(e.WorktreeDir, "slot-respond"), e.RespondWorktreePath(); got != want {
 		t.Fatalf("respondWorktreePath: got %q, want %q", got, want)
 	}
 	holdSlotLock(t, e, 0)
@@ -601,8 +601,8 @@ func TestRespondSlotIsDisjointFromTheDrainPool(t *testing.T) {
 		t.Fatal("the respond slot must not compete with the drain pool")
 	}
 	t.Cleanup(func() { slot.Close() })
-	if dir != e.respondWorktreePath() {
-		t.Fatalf("respond worktree: got %q, want %q", dir, e.respondWorktreePath())
+	if dir != e.RespondWorktreePath() {
+		t.Fatalf("respond worktree: got %q, want %q", dir, e.RespondWorktreePath())
 	}
 	busy, busyDir, err := takeRespondSlot(e)
 	if err != nil {
@@ -621,10 +621,10 @@ func TestAcquireRespondLockClearsStaleBytes(t *testing.T) {
 	if err := os.MkdirAll(e.WorktreeDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(e.respondLockPath(), []byte("review #999\n"), 0o666); err != nil {
+	if err := os.WriteFile(e.RespondLockPath(), []byte("review #999\n"), 0o666); err != nil {
 		t.Fatal(err)
 	}
-	lock, err := e.acquireRespondLock()
+	lock, err := e.AcquireRespondLock()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -632,7 +632,7 @@ func TestAcquireRespondLockClearsStaleBytes(t *testing.T) {
 		t.Fatal("respond lock busy before anything held it")
 	}
 	t.Cleanup(func() { lock.Close() })
-	raw, err := os.ReadFile(e.respondLockPath())
+	raw, err := os.ReadFile(e.RespondLockPath())
 	if err != nil {
 		t.Fatal(err)
 	}

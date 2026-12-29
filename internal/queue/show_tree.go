@@ -252,7 +252,7 @@ func showTree(e *Env, repo string, num int) (string, error) {
 	root, err := fetchIssueTree(e, repo, num)
 	sp.Stop()
 	if err != nil {
-		return "", DieError{msg: fmt.Sprintf("issue #%d tree is not fetchable: %v", num, err)}
+		return "", DieError{Msg: fmt.Sprintf("issue #%d tree is not fetchable: %v", num, err)}
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "factory show #%d (%s) sub-issue tree\n", num, repo)

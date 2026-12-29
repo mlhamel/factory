@@ -1,4 +1,4 @@
-package queue
+package config
 
 import (
 	"os"
@@ -28,7 +28,7 @@ func pinKnobEnv(t *testing.T) string {
 }
 
 func TestParseRepoConfigMissingFile(t *testing.T) {
-	cfg, err := parseRepoConfig(filepath.Join(t.TempDir(), configTestToml))
+	cfg, err := ParseRepoConfig(filepath.Join(t.TempDir(), configTestToml))
 	if err != nil || cfg != nil {
 		t.Fatalf("missing file: want (nil, nil), got (%v, %v)", cfg, err)
 	}
@@ -52,7 +52,7 @@ func TestParseRepoConfigValidAllKeys(t *testing.T) {
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := parseRepoConfig(path)
+	cfg, err := ParseRepoConfig(path)
 	if err != nil {
 		t.Fatalf("valid file must parse, got: %v", err)
 	}
@@ -98,7 +98,7 @@ func TestParseRepoConfigProviderAliasDuplicates(t *testing.T) {
 			if err := os.WriteFile(path, []byte(c.body), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			cfg, err := parseRepoConfig(path)
+			cfg, err := ParseRepoConfig(path)
 			if err != nil {
 				t.Fatalf("agreeing provider/backend duplicates must parse, got: %v", err)
 			}
@@ -154,7 +154,7 @@ func TestParseRepoConfigErrors(t *testing.T) {
 			if err := os.WriteFile(path, []byte(c.body), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			_, err := parseRepoConfig(path)
+			_, err := ParseRepoConfig(path)
 			if err == nil {
 				t.Fatalf("want a parse error, got nil for:\n%s", c.body)
 			}
@@ -213,7 +213,7 @@ func TestApplyRepoConfigPrecedence(t *testing.T) {
 
 func TestSeedRepoConfigFreshAndExisting(t *testing.T) {
 	dir := t.TempDir()
-	line, err := seedRepoConfig(dir)
+	line, err := SeedRepoConfig(dir)
 	if err != nil {
 		t.Fatalf("fresh scaffold: %v", err)
 	}
@@ -233,7 +233,7 @@ func TestSeedRepoConfigFreshAndExisting(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, configTestToml), []byte(custom), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	line, err = seedRepoConfig(dir)
+	line, err = SeedRepoConfig(dir)
 	if err != nil {
 		t.Fatalf("existing scaffold: %v", err)
 	}
@@ -270,8 +270,8 @@ func applyKnobsTestFile(t *testing.T, body string) (string, string) {
 // without echoing the value.
 func TestApplyRepoConfigKnobs(t *testing.T) {
 	t.Run("flips the scaffold examples", func(t *testing.T) {
-		dir, path := applyKnobsTestFile(t, repoConfigScaffold)
-		changed, err := applyRepoConfigKnobs(dir, "anthropic", "claude-sonnet-4-5")
+		dir, path := applyKnobsTestFile(t, RepoConfigScaffold)
+		changed, err := ApplyRepoConfigKnobs(dir, "anthropic", "claude-sonnet-4-5")
 		if err != nil {
 			t.Fatalf("apply: %v", err)
 		}
@@ -295,7 +295,7 @@ func TestApplyRepoConfigKnobs(t *testing.T) {
 		if !strings.Contains(string(body), "# max_parallel = 2\n") {
 			t.Errorf("unrelated commented knobs must stay:\n%s", body)
 		}
-		cfg, err := parseRepoConfig(path)
+		cfg, err := ParseRepoConfig(path)
 		if err != nil {
 			t.Fatalf("rewritten file does not parse: %v", err)
 		}
@@ -309,7 +309,7 @@ func TestApplyRepoConfigKnobs(t *testing.T) {
 provider = "openai"
 `
 		dir, path := applyKnobsTestFile(t, body)
-		if _, err := applyRepoConfigKnobs(dir, "anthropic", ""); err != nil {
+		if _, err := ApplyRepoConfigKnobs(dir, "anthropic", ""); err != nil {
 			t.Fatalf("apply: %v", err)
 		}
 		got, err := os.ReadFile(path)
@@ -326,7 +326,7 @@ provider = "anthropic"
 
 	t.Run("appends to a key-less file", func(t *testing.T) {
 		dir, path := applyKnobsTestFile(t, "# mine\n")
-		if _, err := applyRepoConfigKnobs(dir, "openai", "gpt-5.1"); err != nil {
+		if _, err := ApplyRepoConfigKnobs(dir, "openai", "gpt-5.1"); err != nil {
 			t.Fatalf("apply: %v", err)
 		}
 		got, err := os.ReadFile(path)
@@ -340,15 +340,15 @@ provider = "anthropic"
 	})
 
 	t.Run("second run is byte-identical", func(t *testing.T) {
-		dir, path := applyKnobsTestFile(t, repoConfigScaffold)
-		if _, err := applyRepoConfigKnobs(dir, "anthropic", "claude-sonnet-4-5"); err != nil {
+		dir, path := applyKnobsTestFile(t, RepoConfigScaffold)
+		if _, err := ApplyRepoConfigKnobs(dir, "anthropic", "claude-sonnet-4-5"); err != nil {
 			t.Fatalf("first apply: %v", err)
 		}
 		before, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		changed, err := applyRepoConfigKnobs(dir, "anthropic", "claude-sonnet-4-5")
+		changed, err := ApplyRepoConfigKnobs(dir, "anthropic", "claude-sonnet-4-5")
 		if err != nil {
 			t.Fatalf("second apply: %v", err)
 		}
@@ -367,7 +367,7 @@ provider = "anthropic"
 	t.Run("empty values write nothing", func(t *testing.T) {
 		body := "# mine\n"
 		dir, path := applyKnobsTestFile(t, body)
-		changed, err := applyRepoConfigKnobs(dir, "", "")
+		changed, err := ApplyRepoConfigKnobs(dir, "", "")
 		if err != nil {
 			t.Fatalf("apply: %v", err)
 		}
@@ -387,7 +387,7 @@ provider = "anthropic"
 		body := `provider = "anthropic"
 `
 		dir, path := applyKnobsTestFile(t, body)
-		if _, err := applyRepoConfigKnobs(dir, "anthropic", "mymodel"); err != nil {
+		if _, err := ApplyRepoConfigKnobs(dir, "anthropic", "mymodel"); err != nil {
 			t.Fatalf("apply: %v", err)
 		}
 		got, err := os.ReadFile(path)
@@ -405,7 +405,7 @@ model = "mymodel"
 	t.Run("unknown provider refuses without echoing", func(t *testing.T) {
 		body := "# mine\n"
 		dir, path := applyKnobsTestFile(t, body)
-		changed, err := applyRepoConfigKnobs(dir, "sk-ant-secretvalue", "")
+		changed, err := ApplyRepoConfigKnobs(dir, "sk-ant-secretvalue", "")
 		if err == nil {
 			t.Fatal("apply must refuse an unknown provider")
 		}
@@ -426,7 +426,7 @@ model = "mymodel"
 
 	t.Run("absent file scaffolds with the knobs", func(t *testing.T) {
 		dir, path := applyKnobsTestFile(t, "")
-		changed, err := applyRepoConfigKnobs(dir, "openai", "gpt-5.1")
+		changed, err := ApplyRepoConfigKnobs(dir, "openai", "gpt-5.1")
 		if err != nil {
 			t.Fatalf("apply: %v", err)
 		}
@@ -456,7 +456,7 @@ func TestRepoConfigScaffoldParsesAllDefaults(t *testing.T) {
 	t.Setenv("QUEUE_BOT_USER", "")
 	t.Setenv("QUEUE_REVIEW_STATE_FILE", "")
 	t.Setenv("QUEUE_PROVIDER", "")
-	if err := os.WriteFile(filepath.Join(dir, configTestToml), []byte(repoConfigScaffold), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, configTestToml), []byte(RepoConfigScaffold), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	e := FromEnv()
@@ -470,7 +470,7 @@ func TestRepoConfigScaffoldParsesAllDefaults(t *testing.T) {
 		if got := e.ConfigSources[knob.fileKey]; got != "default" {
 			t.Errorf("scaffold sources[%s] = %q, want default — a commented key must not register", knob.fileKey, got)
 		}
-		if !strings.Contains(repoConfigScaffold, "# "+knob.fileKey+" = ") {
+		if !strings.Contains(RepoConfigScaffold, "# "+knob.fileKey+" = ") {
 			t.Errorf("scaffold is missing the commented line for %s", knob.fileKey)
 		}
 	}
@@ -487,18 +487,18 @@ func TestRepoConfigScaffoldPinsNumericDefaults(t *testing.T) {
 	pinKnobEnv(t)
 	env := &Env{}
 	defaults := map[string]string{
-		"max_parallel":          strconv.Itoa(env.effectiveMaxParallel()),
-		"conflict_max_attempts": strconv.Itoa(env.conflictMaxAttempts()),
-		"ci_max_attempts":       strconv.Itoa(env.ciMaxAttempts()),
-		"stall_seconds":         strconv.Itoa(env.stallSeconds()),
-		"stall_max_attempts":    strconv.Itoa(env.stallMaxAttempts()),
-		"timeout_seconds":       env.timeoutSeconds(),
-		"timer_interval":        strconv.Itoa(env.timerIntervalMinutes()),
+		"max_parallel":          strconv.Itoa(env.GetEffectiveMaxParallel()),
+		"conflict_max_attempts": strconv.Itoa(env.GetConflictMaxAttempts()),
+		"ci_max_attempts":       strconv.Itoa(env.GetCiMaxAttempts()),
+		"stall_seconds":         strconv.Itoa(env.GetStallSeconds()),
+		"stall_max_attempts":    strconv.Itoa(env.GetStallMaxAttempts()),
+		"timeout_seconds":       env.GetTimeoutSeconds(),
+		"timer_interval":        strconv.Itoa(env.GetTimerIntervalMinutes()),
 	}
 	for key, want := range defaults {
-		m := regexp.MustCompile(`(?m)^# ` + key + ` = (.+)$`).FindStringSubmatch(repoConfigScaffold)
+		m := regexp.MustCompile(`(?m)^# ` + key + ` = (.+)$`).FindStringSubmatch(RepoConfigScaffold)
 		if m == nil {
-			t.Fatalf("scaffold must carry %q as a commented assignment:\n%s", key, repoConfigScaffold)
+			t.Fatalf("scaffold must carry %q as a commented assignment:\n%s", key, RepoConfigScaffold)
 		}
 		if got := strings.TrimSpace(m[1]); got != want {
 			t.Errorf("scaffold pins %q = %q, want %q — the built-in default it must not drift from", key, got, want)
@@ -627,7 +627,7 @@ func TestLoadRepoConfigBrokenFileIsConfigErr(t *testing.T) {
 func TestQueueConfigAbsentFile(t *testing.T) {
 	dir := pinKnobEnv(t)
 	e := &Env{RepoDir: dir}
-	e.loadRepoConfig()
+	e.LoadRepoConfig()
 	out, err := QueueConfig(e)
 	if err != nil {
 		t.Fatalf("QueueConfig: %v", err)
@@ -661,7 +661,7 @@ func TestQueueConfigWithFileAndEnv(t *testing.T) {
 		t.Fatal(err)
 	}
 	e := &Env{RepoDir: dir, Model: "env/model", TimeoutSeconds: "1800"}
-	e.loadRepoConfig()
+	e.LoadRepoConfig()
 	out, err := QueueConfig(e)
 	if err != nil {
 		t.Fatalf("QueueConfig: %v", err)
@@ -749,7 +749,7 @@ func TestQueueConfigEgressListSources(t *testing.T) {
 			}
 			t.Setenv("QUEUE_EGRESS_ALLOW_HOSTS", c.envValue)
 			e := &Env{RepoDir: dir, EgressAllowHosts: c.envValue}
-			e.loadRepoConfig()
+			e.LoadRepoConfig()
 			out, err := QueueConfig(e)
 			if err != nil {
 				t.Fatalf("QueueConfig: %v", err)
@@ -795,7 +795,7 @@ func TestQueueConfigTimerIntervalRow(t *testing.T) {
 			}
 			t.Setenv("QUEUE_TIMER_INTERVAL", c.envValue)
 			e := &Env{RepoDir: dir, TimerInterval: c.envValue}
-			e.loadRepoConfig()
+			e.LoadRepoConfig()
 			if c.wantField != "" && e.TimerInterval != c.wantField {
 				t.Errorf("the effective value must be %q, got %q", c.wantField, e.TimerInterval)
 			}
@@ -851,7 +851,7 @@ func TestQueueConfigImageRow(t *testing.T) {
 			// DockerImage mirrors FromEnv: the env var is trimmed on
 			// the way in, so whitespace is unset like an empty value.
 			e := &Env{RepoDir: dir, DockerImage: strings.TrimSpace(c.envValue)}
-			e.loadRepoConfig()
+			e.LoadRepoConfig()
 			if c.wantField != "" && e.DockerImage != c.wantField {
 				t.Errorf("the effective value must be %q, got %q", c.wantField, e.DockerImage)
 			}
@@ -872,7 +872,7 @@ func TestQueueConfigEgressListNotFoundKeepsExtras(t *testing.T) {
 	dir := pinKnobEnv(t)
 	t.Setenv("QUEUE_EGRESS_ALLOW_HOSTS", "registry.example.org")
 	e := &Env{RepoDir: dir, EgressAllowHosts: "registry.example.org"}
-	e.loadRepoConfig()
+	e.LoadRepoConfig()
 	out, err := QueueConfig(e)
 	if err != nil {
 		t.Fatalf("QueueConfig: %v", err)
@@ -885,7 +885,7 @@ func TestQueueConfigEgressListNotFoundKeepsExtras(t *testing.T) {
 func TestQueueConfigEgressListNotFoundBare(t *testing.T) {
 	dir := pinKnobEnv(t)
 	e := &Env{RepoDir: dir}
-	e.loadRepoConfig()
+	e.LoadRepoConfig()
 	out, err := QueueConfig(e)
 	if err != nil {
 		t.Fatalf("QueueConfig: %v", err)
@@ -943,7 +943,7 @@ func TestQueueConfigEgressListProviderRow(t *testing.T) {
 			dir := pinKnobEnv(t)
 			writeDockerEgressFixture(t, dir)
 			e := &Env{RepoDir: dir, Provider: c.provider}
-			e.loadRepoConfig()
+			e.LoadRepoConfig()
 			out, err := QueueConfig(e)
 			if err != nil {
 				t.Fatalf("QueueConfig: %v", err)

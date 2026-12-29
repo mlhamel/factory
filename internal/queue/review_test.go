@@ -1090,7 +1090,7 @@ func TestReviewPassOnceRefusesDirtyRespondSlot(t *testing.T) {
 	t.Setenv("GH_STUB_PR_NUMBERS", "99")
 	t.Setenv("GH_STUB_PR_HEAD", "feature-x")
 	writeStubData(t, data, "prcomments-99", reviewHumanPRComment99)
-	dir := e.respondWorktreePath()
+	dir := e.RespondWorktreePath()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -1106,7 +1106,7 @@ func TestReviewPassOnceRefusesDirtyRespondSlot(t *testing.T) {
 	if launched {
 		t.Fatalf("a refused launch is not consumed, got out:\n%s", out)
 	}
-	if !containsWholeLine(out, "queue: review: slot worktree "+e.respondWorktreePath()+" holds uncommitted work — refusing to wipe it, skipping PR #99") {
+	if !containsWholeLine(out, "queue: review: slot worktree "+e.RespondWorktreePath()+" holds uncommitted work — refusing to wipe it, skipping PR #99") {
 		t.Fatalf("the dirty-slot refusal is not reported, got:\n%s", out)
 	}
 	if !containsFragment(out, "queue: review: uncommitted-work snapshot: ") {

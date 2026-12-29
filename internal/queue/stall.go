@@ -39,10 +39,6 @@ import (
 // commits and pushes whatever work the killed session left behind.
 const SessionStalledRC = 125
 
-// stallSecondsDefault is the stall window when QUEUE_STALL_SECONDS is
-// unset: 15 minutes, well under the 3600s session timeout it fronts.
-const stallSecondsDefault = 900
-
 const (
 	stallPollMax = 15 * time.Second
 	stallPollMin = 200 * time.Millisecond
@@ -65,7 +61,7 @@ func stallPollInterval(window time.Duration) time.Duration {
 // stallWindowLabel renders the stall window the way the verdict has
 // always spelt it — "15m" for whole minutes, raw seconds otherwise.
 func stallWindowLabel(e *Env) string {
-	secs := e.stallSeconds()
+	secs := e.GetStallSeconds()
 	label := fmt.Sprintf("%ds", secs)
 	if secs >= 60 && secs%60 == 0 {
 		label = fmt.Sprintf("%dm", secs/60)
@@ -313,7 +309,7 @@ func (w *stallWatcher) ride() stallRide {
 // nothing). The run's session needs that provider anyway to be
 // reachable at all — the probe confirms, it never discovers.
 func stallProbeTarget(e *Env, provider string) string {
-	if provider != "" && e.stallProbe() {
+	if provider != "" && e.GetStallProbe() {
 		return provider
 	}
 	return ""
@@ -615,13 +611,13 @@ const stallRecoveryNudge = "queue: the session stopped producing output mid-run.
 // else means the nudge did not take and the ordinary stalled-run path
 // carries the requeue ladder.
 func sessionStallRecovery(e *Env, req sessionRecoveryTurn, ride stallRide) (int, bool) {
-	if !e.stallRecover() || ride.sessionID == "" || ride.probe == "down" {
+	if !e.GetStallRecover() || ride.sessionID == "" || ride.probe == "down" {
 		return 0, false
 	}
 	if req.transcript == nil || req.logFile == "" {
 		return 0, false
 	}
-	window := time.Duration(e.stallSeconds()) * time.Second
+	window := time.Duration(e.GetStallSeconds()) * time.Second
 	remaining := time.Until(req.deadline)
 	if remaining < window+time.Minute {
 		// The recovery turn must get a fair shot: enough budget to

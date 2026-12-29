@@ -212,7 +212,12 @@ func TestRunCostRecordTimeout(t *testing.T) {
 func setupReviewCost(t *testing.T) *Env {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
-	pinXdgEmpty(t)
+	// pinXdgEmpty went with the moved env tests (config package);
+	// queue still needs the same pin here (#1183).
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("XDG_CACHE_HOME", "")
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("XDG_STATE_HOME", "")
 	pathDir := stubPath(t)
 	stubOpencode(t, pathDir)
 	dir := t.TempDir()

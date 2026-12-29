@@ -15,6 +15,7 @@ package queue
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/mlhamel/factory/internal/queue/config"
 	"math"
 	"os"
 	"path/filepath"
@@ -427,7 +428,7 @@ func statsSources(e *Env, explicit bool) []statsSource {
 			state: statsStateFor(e.CostFile)}}
 	}
 	var srcs []statsSource
-	base := stateQueueBase()
+	base := config.StateQueueBase()
 	des, _ := os.ReadDir(base)
 	for _, de := range des {
 		if !de.IsDir() || strings.HasPrefix(de.Name(), ".") {
@@ -594,7 +595,7 @@ func statsCollect(e *Env, o statsOptions, explicit bool) (*statsData, error) {
 	for _, src := range d.sources {
 		entries, read, skipped, err := statsParse(src.path, slugToRepo(src.dir))
 		if err != nil {
-			return nil, DieError{msg: fmt.Sprintf("stats: %s: %v", src.path, err)}
+			return nil, DieError{Msg: fmt.Sprintf("stats: %s: %v", src.path, err)}
 		}
 		d.read += read
 		d.skipped += skipped
@@ -1164,7 +1165,7 @@ func statsQuietMsg(e *Env, d *statsData, explicit bool) string {
 		return fmt.Sprintf("stats: no cost log at %s (window %s)\n",
 			rollupCostPath(e), window)
 	}
-	return fmt.Sprintf("stats: no cost log under %s (window %s)\n", stateQueueBase(), window)
+	return fmt.Sprintf("stats: no cost log under %s (window %s)\n", config.StateQueueBase(), window)
 }
 
 // statsNoWindowMsg covers a log that read fine but kept nothing in the
@@ -2105,7 +2106,7 @@ func statsRunningText(jobs []statsRunningJob, multi bool) string {
 // window rides e so the knob (QUEUE_STATS_QUIET_MINUTES, #992) is one
 // wiring away.
 func statsRunningSection(d *statsData, e *Env) string {
-	jobs := statsRunningScan(d.sources, statsCostRecordsIndex(d.sources), time.Duration(e.statsQuietSeconds())*time.Second)
+	jobs := statsRunningScan(d.sources, statsCostRecordsIndex(d.sources), time.Duration(e.GetStatsQuietSeconds())*time.Second)
 	return statsRunningText(jobs, len(d.sources) > 1)
 }
 

@@ -1439,7 +1439,7 @@ func TestBusySlots(t *testing.T) {
 // session does at start (markSlot under the flock).
 func holdSlotLockStamp(t *testing.T, e *Env, i int, label string) {
 	t.Helper()
-	lock, err := os.OpenFile(e.slotLockPath(i), os.O_RDWR|os.O_CREATE, 0o666)
+	lock, err := os.OpenFile(e.SlotLockPath(i), os.O_RDWR|os.O_CREATE, 0o666)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1488,7 +1488,7 @@ func TestWorkersLineBusyUnmarked(t *testing.T) {
 // without a flock holder the slot is free and the stamp is unread.
 func TestWorkersLineStaleLabelNeverShows(t *testing.T) {
 	e := &Env{LockFile: filepath.Join(t.TempDir(), "drain.lock")}
-	if err := os.WriteFile(e.slotLockPath(0), []byte("#999\n"), 0o666); err != nil {
+	if err := os.WriteFile(e.SlotLockPath(0), []byte("#999\n"), 0o666); err != nil {
 		t.Fatal(err)
 	}
 	if got := busySlots(e); got != 0 {
@@ -1521,10 +1521,10 @@ func TestAcquireSlotLockClearsStaleBytes(t *testing.T) {
 		LockFile:    filepath.Join(t.TempDir(), "drain.lock"),
 		MaxParallel: "2",
 	}
-	if err := os.WriteFile(e.slotLockPath(0), []byte("#999 (conflict)\n"), 0o666); err != nil {
+	if err := os.WriteFile(e.SlotLockPath(0), []byte("#999 (conflict)\n"), 0o666); err != nil {
 		t.Fatal(err)
 	}
-	lock, err := e.acquireSlotLock(0)
+	lock, err := e.AcquireSlotLock(0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1532,7 +1532,7 @@ func TestAcquireSlotLockClearsStaleBytes(t *testing.T) {
 		t.Fatal("slot lock busy before anything held it")
 	}
 	t.Cleanup(func() { lock.Close() })
-	raw, err := os.ReadFile(e.slotLockPath(0))
+	raw, err := os.ReadFile(e.SlotLockPath(0))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1575,7 +1575,7 @@ func TestRespondLineTracksTheRespondLock(t *testing.T) {
 		t.Fatalf("free line:\nwant: %q\ngot:  %q", "queue: respond worker: free — slot-respond", got)
 	}
 
-	lock, err := os.OpenFile(e.respondLockPath(), os.O_RDWR|os.O_CREATE, 0o666)
+	lock, err := os.OpenFile(e.RespondLockPath(), os.O_RDWR|os.O_CREATE, 0o666)
 	if err != nil {
 		t.Fatal(err)
 	}

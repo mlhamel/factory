@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/mlhamel/factory/internal/queue/config"
 	"net/http"
 	"os"
 	"os/exec"
@@ -423,7 +424,7 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 		// helper's die texts (not-installed action, could-not-verify —
 		// #779/#746) and the pass must reach that report. Fall through
 		// on mint-class errors; keep the hard abort for gh-level ones.
-		var mint *ghMintError
+		var mint *GhMintError
 		if !errors.As(err, &mint) {
 			return "", "", fmt.Errorf("cannot reach %s with the GitHub App token — check the installation for this repo (%v)", repo, err)
 		}
@@ -1068,11 +1069,11 @@ func appInstallationLine(e *Env, repo string) string {
 	// matching the helper's own precedence, and no id -> no pin, so
 	// the unset-id die stays truthful ("no --app-id given").
 	if os.Getenv("GITHUB_APP_ID") == "" {
-		if id := appConfID(appConfPath()); id != "" {
+		if id := appConfID(config.AppConfPath()); id != "" {
 			args = append(args, "--app-id", id)
 		}
 	}
-	_, err := e.appProbeMint(args...)
+	_, err := appProbeMint(e, args...)
 	if err != nil {
 		// withStderr appends the helper's die text (the classification
 		// keys on those messages — a bare "exit status 1" is useless);
@@ -1088,31 +1089,6 @@ func appInstallationLine(e *Env, repo string) string {
 		return fmt.Sprintf("app: installation unknown for %s (%s)", repo, msg)
 	}
 	return fmt.Sprintf("app: installed on %s (installation token minted)", repo)
-}
-
-// appRateLimited classifies a helper or in-process mint failure as a
-// GitHub rate limit: a 403 shares the refusal status and only the body
-// names the quota, so the classification keys on the die text both the
-// shell helper and the in-process mint embed ("rate limit" occurs in
-// every rate-limit die, in neither the not-installed nor the reach
-// die). The extraction yields the reset window when the response
-// carried x-ratelimit-reset — the "quota resets at <time>" the dies
-// append, trimmed at the trailing instruction — "" when unknown.
-// Rate-limited is classified first at every fold: neither the
-// installation URL nor the install-wait loop fixes an exhausted quota.
-func appRateLimited(msg string) (reset string, rateLimited bool) {
-	if !strings.Contains(strings.ToLower(msg), "rate limit") {
-		return "", false
-	}
-	const lead = "quota resets at "
-	if i := strings.Index(msg, lead); i >= 0 {
-		tail := msg[i+len(lead):]
-		if j := strings.Index(tail, ";"); j >= 0 {
-			tail = tail[:j]
-		}
-		reset = strings.TrimSpace(tail)
-	}
-	return reset, true
 }
 
 // appRateLimitAction is the fix text the rate-limit folds append: the
@@ -1206,7 +1182,7 @@ func createMissingLabels(e *Env, repo string, check bool) (string, error) {
 		// could-not-verify row and let the pass finish — #742's
 		// report-only precedent, which never aborts on an unverifiable
 		// answer. gh-level list failures stay fatal.
-		var mint *ghMintError
+		var mint *GhMintError
 		if errors.As(err, &mint) {
 			return fmt.Sprintf("labels: could not verify — %v", err), nil
 		}
