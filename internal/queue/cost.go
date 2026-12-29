@@ -13,48 +13,6 @@ import (
 	"sync"
 )
 
-// costRecord is one JSONL line of the per-repo cost log (costs.jsonl
-// at the queue state root, next to the session logs): a finished
-// queue session's model, duration, outcome and best-effort token
-// counts. SessionRun asks opencode for --format json and sums the
-// step_finish usage events (mirroring eval/run.mjs); when the runner
-// exposes no usable usage — free models, older output, a truncated
-// transcript — the tokens stay nil.
-//
-// Run identity (#1198): ModelDigest and PromptDigest carry what a
-// recorded run ran on, so any two records' model/prompt identity is
-// comparable by reading the fields, not guessing. PromptDigest is
-// stamped by appendCost on every record — the same 12-hex sha256 of
-// the drain prompt template for all records of one binary — and a
-// template edit mints a new value, which is the point. ModelDigest is
-// the backend's model digest; no reliable source exists for the
-// remote (ollama :cloud) models the drainer runs, so it stays empty
-// until a source shows up — the field is carried anyway, exactly the
-// eval/results convention (modelDigest: null, eval/README.md), so a
-// future fill needs no reader change.
-//
-// Outcomes:
-//
-//   - pass sessions: "pr", "needs-human", "timeout", "error", "stalled",
-//     "interrupted" (written by the clean reap when it deletes a dead
-//     session log that never recorded anything, #992)
-//   - review-family sessions ("review", "conflicts", "ci"): "done",
-//     "timeout", "error", "stalled"
-type costRecord struct {
-	Time         string  `json:"time"`
-	Repo         string  `json:"repo"`
-	Issue        string  `json:"issue"`
-	Kind         string  `json:"kind"`
-	Model        string  `json:"model"`
-	ModelDigest  string  `json:"model_digest,omitempty"`
-	PromptDigest string  `json:"prompt_digest,omitempty"`
-	TokensIn     *int64  `json:"tokens_in"`
-	TokensOut    *int64  `json:"tokens_out"`
-	DurationS    float64 `json:"duration_s"`
-	Outcome      string  `json:"outcome"`
-	Reason       string  `json:"reason,omitempty"`
-}
-
 // costPromptDigest resolves the prompt-version digest stamped on every
 // cost record: the first 12 hex chars of the sha256 over the drain
 // prompt template the binary embeds. sync.OnceValue pins it to one

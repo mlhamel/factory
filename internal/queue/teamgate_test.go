@@ -151,37 +151,37 @@ func TestTeamGateCoveredOverlapEligible(t *testing.T) {
 func TestReviewTeamScout(t *testing.T) {
 	t.Run("no plan posted", func(t *testing.T) {
 		review := reviewTeamScout([]reconComment{{Body: "claim comment"}})
-		if review.found {
+		if review.Found {
 			t.Fatal("no fence must be found=false")
 		}
 	})
 	t.Run("unparseable draft falls back", func(t *testing.T) {
 		review := reviewTeamScout([]reconComment{{Body: "```teamplan\nnot json\n```"}})
-		if !review.found || review.eligible {
-			t.Fatalf("found=%v eligible=%v — a posted but broken draft is found and falls back", review.found, review.eligible)
+		if !review.Found || review.Eligible {
+			t.Fatalf("found=%v eligible=%v — a posted but broken draft is found and falls back", review.Found, review.Eligible)
 		}
 		assertFallbackRecord(t, review)
 	})
 	t.Run("single slice falls back", func(t *testing.T) {
 		one := `{"roles":[{"role":"worker"}],"slices":[{"id":"s1","title":"A","owns":["p"],"acceptance":["a"]}],"frozen_interfaces":[],"integration_order":["s1"],"stop_conditions":["x"]}`
 		review := reviewTeamScout([]reconComment{{Body: "```teamplan\n" + one + "\n```"}})
-		if review.eligible {
+		if review.Eligible {
 			t.Fatal("one slice must not be eligible")
 		}
 		assertFallbackRecord(t, review)
 	})
 	t.Run("two disjoint slices verdict", func(t *testing.T) {
 		review := reviewTeamScout([]reconComment{{Body: "```teamplan\n" + plan2SlicesJSON + "\n```"}})
-		if !review.found || !review.eligible {
-			t.Fatalf("found=%v eligible=%v — want an eligible verdict", review.found, review.eligible)
+		if !review.Found || !review.Eligible {
+			t.Fatalf("found=%v eligible=%v — want an eligible verdict", review.Found, review.Eligible)
 		}
 		if len(review.Slices) != 2 || review.Slices[0] != "s1" || review.Slices[1] != "s2" {
 			t.Fatalf("verdict slices = %v, want [s1 s2]", review.Slices)
 		}
-		if !strings.Contains(string(review.record), "\"judgment\":\"eligible\"") {
-			t.Fatalf("verdict record lacks the judgment field: %s", review.record)
+		if !strings.Contains(string(review.Record), "\"judgment\":\"eligible\"") {
+			t.Fatalf("verdict record lacks the judgment field: %s", review.Record)
 		}
-		if strings.Contains(string(review.record), "```") {
+		if strings.Contains(string(review.Record), "```") {
 			t.Fatal("record payload must be the bare JSON, not a pre-fenced block")
 		}
 	})
@@ -192,18 +192,18 @@ func TestReviewTeamScout(t *testing.T) {
 // halves set, and the payload bare (the caller does the fencing).
 func assertFallbackRecord(t *testing.T, review teamReview) {
 	t.Helper()
-	if len(review.record) == 0 {
+	if len(review.Record) == 0 {
 		t.Fatal("fallback review carries no record")
 	}
-	decision, err := teamplan.ParseFallback(review.record)
+	decision, err := teamplan.ParseFallback(review.Record)
 	if err != nil {
-		t.Fatalf("fallback record does not parse: %v (record %s)", err, review.record)
+		t.Fatalf("fallback record does not parse: %v (record %s)", err, review.Record)
 	}
 	if decision.Reason == "" || decision.SingleAgentPath != teamSingleAgentPath {
 		t.Fatalf("fallback decision %q / %q is not the recorded single-agent shape", decision.Reason, decision.SingleAgentPath)
 	}
-	if strings.Contains(string(review.record), "```") {
-		t.Fatalf("record payload must be the bare JSON, not a pre-fenced block: %s", review.record)
+	if strings.Contains(string(review.Record), "```") {
+		t.Fatalf("record payload must be the bare JSON, not a pre-fenced block: %s", review.Record)
 	}
 }
 

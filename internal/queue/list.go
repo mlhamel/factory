@@ -27,10 +27,6 @@ func Dief(format string, args ...any) error {
 
 const listGHConcurrency = 8
 
-type ghLabel struct {
-	Name string `json:"name"`
-}
-
 type ghIssue struct {
 	Number int       `json:"number"`
 	Title  string    `json:"title"`
@@ -308,12 +304,12 @@ func listRow(e *Env, role, emoji string, issue ghIssue, timelines labeledSinceIn
 		// who acts next, one line per slice (the slice states carry the
 		// open-children story the wait line used to).
 		if st, ok := trackerTeam[issue.Number]; ok {
-			b.WriteString(st.listDetail(e, emoji))
+			b.WriteString(st.ListDetail(e, emoji))
 			break
 		}
-		if c := tChildren[issue.Number]; c.total > c.closed {
+		if c := tChildren[issue.Number]; c.Total > c.Closed {
 			fmt.Fprintf(&b, "    %s tracker %s· waiting on open children (%d/%d closed)%s\n",
-				emoji, p.Cuivre, c.closed, c.total, p.Reset)
+				emoji, p.Cuivre, c.Closed, c.Total, p.Reset)
 			break
 		}
 		fmt.Fprintf(&b, "    %s tracker%s\n", emoji, p.Reset)
@@ -775,19 +771,6 @@ func listTimelines(e *Env, repo string, labeled, done []int) (labeledSinceIndex,
 	return timelines, prs
 }
 
-// trackerChildren carries the #1109 waiting-on-children counters a
-// tracker row's suffix renders off — the one-level sub-issue page's
-// totalCount and how many children closed — plus #1134's nodes slice:
-// the page's children as scanned (number, title, state, body, labels),
-// the raw material the team slice states map off. comments rides
-// along: the tracker comment ledger the team detection scans. A failed
-// scan contributes no entry and the row keeps the bare marker.
-type trackerChildren struct {
-	closed, total int
-	nodes         []ghSubState
-	comments      []reconComment
-}
-
 // ghTrackerChildrenResp mirrors ghTimelineResp: the batched children
 // document's wrapper, degraded quietly — errors[] and a missing
 // repository both empty the counters.
@@ -818,16 +801,6 @@ type ghSubIssueNode struct {
 	Comments struct {
 		Nodes []reconComment `json:"nodes"`
 	} `json:"comments"`
-}
-
-type ghSubState struct {
-	Number int    `json:"number"`
-	Title  string `json:"title"`
-	State  string `json:"state"`
-	Body   string `json:"body"`
-	Labels struct {
-		Nodes []ghLabel `json:"nodes"`
-	} `json:"labels"`
 }
 
 // listTrackerChildren batch-scans the trackers' one-level sub-issue
@@ -876,10 +849,10 @@ func listTrackerChildren(e *Env, repo string, numbers []int) map[int]trackerChil
 		// #1134: the scanned children and comment ledger ride along
 		// for the team render.
 		out[n] = trackerChildren{
-			closed:   closedSubIssues(page.SubIssues.Nodes),
-			total:    page.SubIssues.TotalCount,
-			nodes:    page.SubIssues.Nodes,
-			comments: page.Comments.Nodes,
+			Closed:   closedSubIssues(page.SubIssues.Nodes),
+			Total:    page.SubIssues.TotalCount,
+			Nodes:    page.SubIssues.Nodes,
+			Comments: page.Comments.Nodes,
 		}
 	}
 	return out

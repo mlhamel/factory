@@ -69,7 +69,7 @@ func teamStatusEnv() *Env {
 // tracker render.
 func TestTeamTrackerViewDegrades(t *testing.T) {
 	labels := teamStatusLabels(teamStatusEnv())
-	children := trackerChildren{total: 2, nodes: []ghSubState{
+	children := trackerChildren{Total: 2, Nodes: []ghSubState{
 		teamStatusChild(1041, "slice-1 drain", "OPEN", "", "agent-ready"),
 	}}
 	fenced := func(info, payload string) string { return "```" + info + "\n" + payload + "\n```\n" }
@@ -145,25 +145,25 @@ func TestTeamTrackerViewOf(t *testing.T) {
 	// Running beats every other state in this ledger: the worker of the
 	// running slice acts next, plain action.
 	st := teamTrackerViewOf(teamStatusPlan(t, teamStatusPlanJSON),
-		trackerChildren{total: 2, nodes: []ghSubState{readyChild, runningChild}}, labels)
-	if want := "worker slice-2 (#1042)"; st.actor != want {
-		t.Fatalf("running actor: want %q got %q", want, st.actor)
+		trackerChildren{Total: 2, Nodes: []ghSubState{readyChild, runningChild}}, labels)
+	if want := "worker slice-2 (#1042)"; st.Actor != want {
+		t.Fatalf("running actor: want %q got %q", want, st.Actor)
 	}
-	if st.action != "" {
-		t.Fatalf("running action: want empty got %q", st.action)
+	if st.Action != "" {
+		t.Fatalf("running action: want empty got %q", st.Action)
 	}
-	if got, want := st.countsText(), "1 running · 1 ready"; got != want {
+	if got, want := st.CountsText(), "1 running · 1 ready"; got != want {
 		t.Fatalf("running counts: want %q got %q", want, got)
 	}
 
 	// A failed child outranks a running one and names the repair.
 	failed := teamStatusChild(1043, "slice-1 drain", "OPEN", "", "agent-working", "needs-human")
 	st = teamTrackerViewOf(teamStatusPlan(t, teamStatusPlanJSON),
-		trackerChildren{total: 2, nodes: []ghSubState{failed, runningChild}}, labels)
-	if st.actor != "worker slice-1 (#1043)" || st.action != "repair" {
-		t.Fatalf("failed actor/action: got %q / %q", st.actor, st.action)
+		trackerChildren{Total: 2, Nodes: []ghSubState{failed, runningChild}}, labels)
+	if st.Actor != "worker slice-1 (#1043)" || st.Action != "repair" {
+		t.Fatalf("failed actor/action: got %q / %q", st.Actor, st.Action)
 	}
-	if got, want := st.countsText(), "1 running · 1 failed"; got != want {
+	if got, want := st.CountsText(), "1 running · 1 failed"; got != want {
 		t.Fatalf("failed counts: want %q got %q", want, got)
 	}
 
@@ -171,11 +171,11 @@ func TestTeamTrackerViewOf(t *testing.T) {
 	done1 := teamStatusChild(1041, "slice-1 drain", "CLOSED", "", "agent-done")
 	done2 := teamStatusChild(1042, "status: slice-2 in flight", "CLOSED", "", "agent-done")
 	st = teamTrackerViewOf(teamStatusPlan(t, teamStatusPlanJSON),
-		trackerChildren{closed: 2, total: 2, nodes: []ghSubState{done1, done2}}, labels)
-	if st.actor != "planner-integrator" || st.action != "assemble" {
-		t.Fatalf("done actor/action: got %q / %q", st.actor, st.action)
+		trackerChildren{Closed: 2, Total: 2, Nodes: []ghSubState{done1, done2}}, labels)
+	if st.Actor != "planner-integrator" || st.Action != "assemble" {
+		t.Fatalf("done actor/action: got %q / %q", st.Actor, st.Action)
 	}
-	if got, want := st.countsText(), "2 done"; got != want {
+	if got, want := st.CountsText(), "2 done"; got != want {
 		t.Fatalf("done counts: want %q got %q", want, got)
 	}
 
@@ -185,25 +185,25 @@ func TestTeamTrackerViewOf(t *testing.T) {
 	blocked := teamStatusChild(1044, "slice-2 parked", "OPEN", "Blocked by #1041\n", "agent-blocked")
 	only := teamStatusPlan(t, strings.Replace(teamStatusPlanJSON,
 		`"integration_order":["slice-1","slice-2"]`, `"integration_order":["slice-2","slice-1"]`, 1))
-	st = teamTrackerViewOf(only, trackerChildren{total: 1, nodes: []ghSubState{blocked}}, labels)
-	if st.actor != "worker slice-2 (#1044)" || st.action != "waiting on #1041" {
-		t.Fatalf("blocked actor/action: got %q / %q", st.actor, st.action)
+	st = teamTrackerViewOf(only, trackerChildren{Total: 1, Nodes: []ghSubState{blocked}}, labels)
+	if st.Actor != "worker slice-2 (#1044)" || st.Action != "waiting on #1041" {
+		t.Fatalf("blocked actor/action: got %q / %q", st.Actor, st.Action)
 	}
 
 	// A blocked child without a body edge waits on the plan's own
 	// blocked_by ids.
 	planBlocked := teamStatusChild(1045, "slice-2 parked", "OPEN", "", "agent-blocked")
-	st = teamTrackerViewOf(only, trackerChildren{total: 1, nodes: []ghSubState{planBlocked}}, labels)
-	if st.action != "waiting on slice-1" {
-		t.Fatalf("plan-edge wait: got %q", st.action)
+	st = teamTrackerViewOf(only, trackerChildren{Total: 1, Nodes: []ghSubState{planBlocked}}, labels)
+	if st.Action != "waiting on slice-1" {
+		t.Fatalf("plan-edge wait: got %q", st.Action)
 	}
 
 	// Nothing expanded under the plan: the planner-integrator expands.
 	st = teamTrackerViewOf(teamStatusPlan(t, teamStatusPlanJSON), trackerChildren{}, labels)
-	if st.actor != "planner-integrator" || st.action != "expand plan into worker slices" {
-		t.Fatalf("empty actor/action: got %q / %q", st.actor, st.action)
+	if st.Actor != "planner-integrator" || st.Action != "expand plan into worker slices" {
+		t.Fatalf("empty actor/action: got %q / %q", st.Actor, st.Action)
 	}
-	if got, want := st.countsText(), "2 pending"; got != want {
+	if got, want := st.CountsText(), "2 pending"; got != want {
 		t.Fatalf("empty counts: want %q got %q", want, got)
 	}
 
@@ -211,11 +211,11 @@ func TestTeamTrackerViewOf(t *testing.T) {
 	// planner's remaining expansion (a total > 0 skips the expand
 	// branch).
 	st = teamTrackerViewOf(teamStatusPlan(t, teamStatusPlanJSON),
-		trackerChildren{total: 1, nodes: []ghSubState{teamStatusChild(1099, "an unrelated child", "OPEN", "")}}, labels)
-	if st.actor != "planner-integrator" || st.action != "expand remaining slices" {
-		t.Fatalf("pending actor/action: got %q / %q", st.actor, st.action)
+		trackerChildren{Total: 1, Nodes: []ghSubState{teamStatusChild(1099, "an unrelated child", "OPEN", "")}}, labels)
+	if st.Actor != "planner-integrator" || st.Action != "expand remaining slices" {
+		t.Fatalf("pending actor/action: got %q / %q", st.Actor, st.Action)
 	}
-	if got, want := st.countsText(), "2 pending"; got != want {
+	if got, want := st.CountsText(), "2 pending"; got != want {
 		t.Fatalf("pending counts: want %q got %q", want, got)
 	}
 }
@@ -230,20 +230,20 @@ func TestTeamMatchChildUsedSet(t *testing.T) {
 	// even though the child title also carries "slice-2" — first come,
 	// first served.
 	child := teamStatusChild(1050, "slice-1 covers slice-2", "OPEN", "", "agent-ready")
-	st := teamTrackerViewOf(plan, trackerChildren{total: 1, nodes: []ghSubState{child}}, labels)
-	if st.slices[0].number != 1050 || st.slices[0].state != teamSliceReady {
-		t.Fatalf("first slice: got %+v", st.slices[0])
+	st := teamTrackerViewOf(plan, trackerChildren{Total: 1, Nodes: []ghSubState{child}}, labels)
+	if st.Slices[0].Number != 1050 || st.Slices[0].State != teamSliceReady {
+		t.Fatalf("first slice: got %+v", st.Slices[0])
 	}
-	if st.slices[1].number != 0 || st.slices[1].state != teamSlicePending {
-		t.Fatalf("second slice: got %+v", st.slices[1])
+	if st.Slices[1].Number != 0 || st.Slices[1].State != teamSlicePending {
+		t.Fatalf("second slice: got %+v", st.Slices[1])
 	}
 
 	// The exact-title second pass: a child titled exactly "Status
 	// display slice" matches slice-2 when the id pass misses.
 	titled := teamStatusChild(1051, "Status display slice", "OPEN", "", "agent-ready")
-	st = teamTrackerViewOf(plan, trackerChildren{total: 1, nodes: []ghSubState{titled}}, labels)
-	if st.slices[0].number != 0 || st.slices[1].number != 1051 {
-		t.Fatalf("title match: got %+v / %+v", st.slices[0], st.slices[1])
+	st = teamTrackerViewOf(plan, trackerChildren{Total: 1, Nodes: []ghSubState{titled}}, labels)
+	if st.Slices[0].Number != 0 || st.Slices[1].Number != 1051 {
+		t.Fatalf("title match: got %+v / %+v", st.Slices[0], st.Slices[1])
 	}
 }
 
@@ -254,13 +254,13 @@ func TestTeamStatusListDetail(t *testing.T) {
 	readyChild := teamStatusChild(1041, "slice-1 drain", "OPEN", "", "agent-ready")
 	blockedChild := teamStatusChild(1044, "slice-2 parked", "OPEN", "Blocked by #1041\n", "agent-blocked")
 	st := teamTrackerViewOf(teamStatusPlan(t, teamStatusPlanJSON),
-		trackerChildren{total: 2, nodes: []ghSubState{readyChild, blockedChild}}, teamStatusLabels(e))
+		trackerChildren{Total: 2, Nodes: []ghSubState{readyChild, blockedChild}}, teamStatusLabels(e))
 
 	want := "    🧩 tracker · team · next: worker slice-1 (#1041) · 1 ready · 1 blocked\n" +
 		"      roles: scout scout-1 · planner-integrator integrator-1 · worker worker-1\n" +
 		"      #1041 slice-1 — ready\n" +
 		"      #1044 slice-2 — blocked · waiting on #1041\n"
-	if got := st.listDetail(e, "🧩"); got != want {
+	if got := st.ListDetail(e, "🧩"); got != want {
 		t.Fatalf("zero palette detail:\nwant:\n%s\ngot:\n%s", want, got)
 	}
 
@@ -268,7 +268,7 @@ func TestTeamStatusListDetail(t *testing.T) {
 	// the blocked state in the cuivre, the meta dimmed.
 	pe := teamStatusEnv()
 	pe.HUD = fullHUD(t)
-	got := st.listDetail(pe, "🧩")
+	got := st.ListDetail(pe, "🧩")
 	p := pe.HUD
 	if !strings.Contains(got, p.Accent+"worker slice-1 (#1041)"+p.Reset) {
 		t.Fatalf("accent actor missing:\n%s", got)
@@ -288,17 +288,17 @@ func TestTeamStatusLine(t *testing.T) {
 	done1 := teamStatusChild(1041, "slice-1 drain", "CLOSED", "", "agent-done")
 	done2 := teamStatusChild(1042, "status: slice-2", "CLOSED", "", "agent-done")
 	st := teamTrackerViewOf(teamStatusPlan(t, teamStatusPlanJSON),
-		trackerChildren{closed: 2, total: 2, nodes: []ghSubState{done1, done2}}, teamStatusLabels(e))
+		trackerChildren{Closed: 2, Total: 2, Nodes: []ghSubState{done1, done2}}, teamStatusLabels(e))
 
 	want := "queue: #1039 — team tracker · next: planner-integrator · assemble · 2 done"
-	if got := st.statusLine(e, "1039"); got != want {
+	if got := st.StatusLine(e, "1039"); got != want {
 		t.Fatalf("zero palette status line:\nwant %q\ngot  %q", want, got)
 	}
 
 	pe := teamStatusEnv()
 	pe.HUD = fullHUD(t)
 	p := pe.HUD
-	got := st.statusLine(pe, "1039")
+	got := st.StatusLine(pe, "1039")
 	if !strings.Contains(got, p.Fer+"queue: #1039 — team tracker · next: "+p.Reset) {
 		t.Fatalf("dim head missing:\n%s", got)
 	}
@@ -317,7 +317,7 @@ func TestTeamStatusListRowTracker(t *testing.T) {
 	issue := ghIssue{Number: 1039, Title: "track"}
 	readyChild := teamStatusChild(1041, "slice-1 drain", "OPEN", "", "agent-ready")
 	st := teamTrackerViewOf(teamStatusPlan(t, teamStatusPlanJSON),
-		trackerChildren{total: 1, nodes: []ghSubState{readyChild}}, teamStatusLabels(e))
+		trackerChildren{Total: 1, Nodes: []ghSubState{readyChild}}, teamStatusLabels(e))
 
 	got := listRow(e, "tracker", "🧩", issue, labeledSinceIndex{}, nil, nil, nil,
 		map[int]teamTrackerStatus{1039: st})
@@ -332,7 +332,7 @@ func TestTeamStatusListRowTracker(t *testing.T) {
 
 	// No team entry: the #1109 wait line and the bare marker stay
 	// exactly as before #1134.
-	kids := map[int]trackerChildren{1039: {closed: 1, total: 2}}
+	kids := map[int]trackerChildren{1039: {Closed: 1, Total: 2}}
 	got = listRow(e, "tracker", "🧩", issue, labeledSinceIndex{}, nil, nil, kids, nil)
 	want = "  #1039 track\n" +
 		"    🧩 tracker · waiting on open children (1/2 closed)\n"
@@ -358,9 +358,9 @@ func TestTeamStatusTrackerLines(t *testing.T) {
 	}
 	kids := map[int]trackerChildren{
 		1039: {
-			total:    1,
-			nodes:    []ghSubState{teamStatusChild(1041, "slice-1 drain", "OPEN", "", "agent-working")},
-			comments: ledger,
+			Total:    1,
+			Nodes:    []ghSubState{teamStatusChild(1041, "slice-1 drain", "OPEN", "", "agent-working")},
+			Comments: ledger,
 		},
 		1040: {},
 	}
@@ -442,13 +442,13 @@ func TestTeamAutopsyAnnotation(t *testing.T) {
 	failed := teamStatusChild(1041, "slice-1 drain", "OPEN", "", "needs-human")
 	blocked := teamStatusChild(1044, "slice-2 parked", "OPEN", "Blocked by #1041\n", "agent-blocked")
 	st := annotateTeamAutopsy(teamTrackerViewOf(plan,
-		trackerChildren{total: 2, nodes: []ghSubState{failed, blocked}}, labels), ledger)
+		trackerChildren{Total: 2, Nodes: []ghSubState{failed, blocked}}, labels), ledger)
 
-	if st.slices[0].note != "autopsy: class "+autopsyClassImplementation+" · next: "+teamAutopsyNextShrink {
-		t.Fatalf("failed slice note: %q", st.slices[0].note)
+	if st.Slices[0].Note != "autopsy: class "+autopsyClassImplementation+" · next: "+teamAutopsyNextShrink {
+		t.Fatalf("failed slice note: %q", st.Slices[0].Note)
 	}
-	if st.slices[1].note != "blocked by #1041 — failed with "+autopsyClassImplementation+" · next: "+teamAutopsyNextShrink {
-		t.Fatalf("blocked slice note: %q", st.slices[1].note)
+	if st.Slices[1].Note != "blocked by #1041 — failed with "+autopsyClassImplementation+" · next: "+teamAutopsyNextShrink {
+		t.Fatalf("blocked slice note: %q", st.Slices[1].Note)
 	}
 
 	// The newest record per slice wins.
@@ -456,25 +456,25 @@ func TestTeamAutopsyAnnotation(t *testing.T) {
 		`{"slice":"slice-1","issue":"1041","class":"implementation","next":"retry-differently","guidance":"g","detail":"d","time":"2026-12-25T00:00:00Z"}`,
 		`{"slice":"slice-1","issue":"1041","class":"needs-human stop","next":"single-agent fallback","guidance":"g","detail":"d","time":"2026-12-25T01:00:00Z"}`)
 	st = annotateTeamAutopsy(teamTrackerViewOf(plan,
-		trackerChildren{total: 1, nodes: []ghSubState{failed}}, labels), newest)
-	if st.slices[0].note != "autopsy: class "+autopsyClassNeedsHumanStop+" · next: "+teamAutopsyNextFallback {
-		t.Fatalf("newest record must win: %q", st.slices[0].note)
+		trackerChildren{Total: 1, Nodes: []ghSubState{failed}}, labels), newest)
+	if st.Slices[0].Note != "autopsy: class "+autopsyClassNeedsHumanStop+" · next: "+teamAutopsyNextFallback {
+		t.Fatalf("newest record must win: %q", st.Slices[0].Note)
 	}
 
 	// A ledger without autopsy records annotates nothing — and the
 	// view is unchanged, bytes and all.
-	bare := teamTrackerViewOf(plan, trackerChildren{total: 1, nodes: []ghSubState{failed}}, labels)
-	same := annotateTeamAutopsy(teamTrackerViewOf(plan, trackerChildren{total: 1, nodes: []ghSubState{failed}}, labels), ledger[:2])
-	if bare.slices[0].note != "" || same.slices[0].note != "" {
-		t.Fatalf("no-record view annotated: %q / %q", bare.slices[0].note, same.slices[0].note)
+	bare := teamTrackerViewOf(plan, trackerChildren{Total: 1, Nodes: []ghSubState{failed}}, labels)
+	same := annotateTeamAutopsy(teamTrackerViewOf(plan, trackerChildren{Total: 1, Nodes: []ghSubState{failed}}, labels), ledger[:2])
+	if bare.Slices[0].Note != "" || same.Slices[0].Note != "" {
+		t.Fatalf("no-record view annotated: %q / %q", bare.Slices[0].Note, same.Slices[0].Note)
 	}
 
 	// An eligible-but-failed slice the records don't name also stays
 	// bare: annotations key on the record's slice id.
 	other := teamAutopsyLedger(t, `{"slice":"slice-9","issue":"1041","class":"oversize","next":"shrink","guidance":"g","detail":"d","time":"2026-12-25T00:00:00Z"}`)
-	st = annotateTeamAutopsy(teamTrackerViewOf(plan, trackerChildren{total: 1, nodes: []ghSubState{failed}}, labels), other)
-	if st.slices[0].note != "" {
-		t.Fatalf("unrelated record annotated: %q", st.slices[0].note)
+	st = annotateTeamAutopsy(teamTrackerViewOf(plan, trackerChildren{Total: 1, Nodes: []ghSubState{failed}}, labels), other)
+	if st.Slices[0].Note != "" {
+		t.Fatalf("unrelated record annotated: %q", st.Slices[0].Note)
 	}
 }
 
@@ -490,13 +490,13 @@ func TestTeamAutopsyListDetail(t *testing.T) {
 	failed := teamStatusChild(1041, "slice-1 drain", "OPEN", "", "needs-human")
 	blocked := teamStatusChild(1044, "slice-2 parked", "OPEN", "Blocked by #1041\n", "agent-blocked")
 	st := annotateTeamAutopsy(teamTrackerViewOf(plan,
-		trackerChildren{total: 2, nodes: []ghSubState{failed, blocked}}, labels), ledger)
+		trackerChildren{Total: 2, Nodes: []ghSubState{failed, blocked}}, labels), ledger)
 
 	want := "    🧩 tracker · team · next: worker slice-1 (#1041) · repair · 1 blocked · 1 failed\n" +
 		"      roles: scout scout-1 · planner-integrator integrator-1 · worker worker-1\n" +
 		"      #1041 slice-1 — failed · autopsy: class implementation · next: shrink\n" +
 		"      #1044 slice-2 — blocked · waiting on #1041 · blocked by #1041 — failed with implementation · next: shrink\n"
-	if got := st.listDetail(e, "🧩"); got != want {
+	if got := st.ListDetail(e, "🧩"); got != want {
 		t.Fatalf("annotated detail:\nwant:\n%s\ngot:\n%s", want, got)
 	}
 }
