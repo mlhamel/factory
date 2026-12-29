@@ -177,6 +177,14 @@ func (e *Env) ghMintTokenLocked() (string, error) {
 		}
 	}
 	started := time.Now()
+	// #1218: the limiter hold precedes any helper invocation — the
+	// mint is the API spend, and a red window's refusals are already
+	// known; the gate's refusal keeps the die vocabulary the
+	// classifications key on.
+	if err := limiterGate(e, started); err != nil {
+		e.trace.tokenMint(mintArgs, started, err)
+		return "", err
+	}
 	var out string
 	var err error
 	if executable(e.TokenBin) {
@@ -200,8 +208,13 @@ func (e *Env) ghMintTokenLocked() (string, error) {
 	}
 	e.trace.tokenMint(mintArgs, started, err)
 	if err != nil {
+		// #1218: a 403 die names the reset — record the hold, clear
+		// it on success; both best-effort, the mint's own result
+		// unchanged.
+		limiterMintNote(e, err)
 		return "", err
 	}
+	limiterMintNote(e, nil)
 	e.ghToken = token
 	e.ghTokenAt = time.Now()
 	return e.ghToken, nil

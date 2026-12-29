@@ -78,6 +78,15 @@ func Run(e *Env) (string, error) {
 		return b.String(), nil
 	}
 	defer lock.Close()
+	// #1218: a limiter-red installation holds the whole pass — no
+	// checkout sync, no rebase, no claim, no renders; the only API
+	// spend a red pass could make is the mint every refusal already
+	// refuses. The skip is said, not silent: the pass log names the
+	// window.
+	if hold, holdReason := limiterHoldNote(e); hold {
+		say(fmt.Sprintf("queue: installation rate limited — skipping this pass (%s)\n", holdReason))
+		return b.String(), nil
+	}
 	sp = spinner.Start("draining the queue")
 	defer sp.Stop()
 
@@ -240,6 +249,10 @@ func RunTargeted(e *Env, args []string) (string, error) {
 	// pre-container. Nothing claimed, nothing labeled, clean exit.
 	if hold, holdReason := breakerOpenNote(e); hold {
 		say(fmt.Sprintf("queue: infra breaker OPEN — targeted run held (%s)\n", holdReason))
+		return b.String(), nil
+	}
+	if hold, holdReason := limiterHoldNote(e); hold {
+		say(fmt.Sprintf("queue: installation rate limited — targeted run held (%s)\n", holdReason))
 		return b.String(), nil
 	}
 
