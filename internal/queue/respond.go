@@ -616,7 +616,10 @@ func signalLaunch(e *Env, repo, n, kind string, prompt func(head, closing string
 	if slot == nil {
 		return nil, fmt.Sprintf("queue: respond: the respond slot is busy — PR #%s retries on the next pass\n", n), nil
 	}
-	t, out, err := prepareLaunch(e, repo, n, kind, prompt, wm, dir)
+	// The conflicts/CI prompt families are outside #1198's
+	// fingerprinted template list — their sessions record an empty
+	// prompt_digest, like every other unfingerprinted family.
+	t, out, err := prepareLaunch(e, repo, n, kind, "", prompt, wm, dir)
 	if err != nil || t == nil {
 		slot.Close()
 		return nil, out, err

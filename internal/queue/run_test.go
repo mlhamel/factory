@@ -12,6 +12,8 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+
+	"github.com/mlhamel/factory/internal/queue/opencodeconfig"
 )
 
 func drainEnv(t *testing.T, dir string) *Env {
@@ -3131,6 +3133,29 @@ func TestSessionRunDockerRejectsUnstampedLogName(t *testing.T) {
 	}
 }
 
+// dockerIdleUsage freezes what docker records when the container left
+// no readable transcript: the usage totals stay zero, but the launch
+// identity is known regardless (#1198) — no -m rode argv, so the
+// model falls back to the payload's configured one and both digests
+// name the embedded payload. sessionDigest is "" unless the caller
+// knows the transcript file existed (possibly empty).
+func dockerIdleUsage(t *testing.T, sessionDigest string) sessionUsage {
+	t.Helper()
+	model, err := opencodeconfig.ConfiguredModel()
+	if err != nil {
+		t.Fatalf("ConfiguredModel: %v", err)
+	}
+	cfg, err := opencodeconfig.ConfigBytes()
+	if err != nil {
+		t.Fatalf("ConfigBytes: %v", err)
+	}
+	payload, err := payloadRecordedDigest()
+	if err != nil {
+		t.Fatalf("payloadRecordedDigest: %v", err)
+	}
+	return sessionUsage{modelID: model, modelDigest: modelDigestOf(cfg, ""), sessionDigest: sessionDigest, payloadDigest: payload}
+}
+
 func TestSessionRunDockerPassesContractToScript(t *testing.T) {
 	stubPath(t)
 	home := t.TempDir()
@@ -3148,8 +3173,8 @@ func TestSessionRunDockerPassesContractToScript(t *testing.T) {
 	if err != nil || code != 7 {
 		t.Fatalf("the script's exit code must relay verbatim, got (%d, %v)", code, err)
 	}
-	if usage != (sessionUsage{}) {
-		t.Fatalf("the stub writes no transcript, want zero usage, got %+v", usage)
+	if want := dockerIdleUsage(t, ""); usage != want {
+		t.Fatalf("the stub writes no transcript, want zero usage plus the launch identity, want %+v, got %+v", want, usage)
 	}
 	log, logErr := envLog(t, "STUB_DOCKER_SESSION_LOG")
 	if logErr != nil {
@@ -3501,7 +3526,7 @@ func TestPrepareLaunchDiesOnUnsupportedSandbox(t *testing.T) {
 	e := drainEnv(t, pathDir)
 	e.Sandbox = "podman"
 
-	_, out, err := prepareLaunch(e, "mlhamel/factory", "42", "review", func(head, closing string) string { return "" }, nil, os.Getenv("HOME"))
+	_, out, err := prepareLaunch(e, "mlhamel/factory", "42", "review", "", func(head, closing string) string { return "" }, nil, os.Getenv("HOME"))
 	if err == nil {
 		t.Fatalf("a signal launch with a bad sandbox must die before the watermark, got out %q", out)
 	}
@@ -3674,8 +3699,8 @@ func TestSessionRunDockerRealScriptDryRun(t *testing.T) {
 	if err != nil || code != 0 {
 		t.Fatalf("a dry run against the real script exits 0, got (%d, %v)\n%s", code, err, out.String())
 	}
-	if usage != (sessionUsage{}) {
-		t.Fatalf("a dry-run transcript stays empty, got %+v", usage)
+	if want := dockerIdleUsage(t, bytesDigest(nil)); usage != want {
+		t.Fatalf("a dry-run transcript digests its (empty) bytes, want %+v, got %+v", want, usage)
 	}
 	got := out.String()
 	for _, want := range []string{
@@ -3735,8 +3760,8 @@ func TestSessionRunDockerRealScriptRealRun(t *testing.T) {
 	if err != nil || code != 0 {
 		t.Fatalf("a real run against the docker stub exits 0, got (%d, %v)\n%s", code, err, out.String())
 	}
-	if usage != (sessionUsage{}) {
-		t.Fatalf("the stub writes no transcript, want zero usage, got %+v", usage)
+	if want := dockerIdleUsage(t, bytesDigest(nil)); usage != want {
+		t.Fatalf("the stub writes no transcript, want zero usage plus the launch identity, want %+v, got %+v", want, usage)
 	}
 	if !strings.Contains(out.String(), "session exited rc=0") {
 		t.Fatalf("the script must report the container exit, got:\n%s", out.String())

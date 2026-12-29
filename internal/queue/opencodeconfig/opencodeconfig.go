@@ -12,7 +12,12 @@ package opencodeconfig
 
 import (
 	"cmp"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"io/fs"
 	"slices"
 	"strings"
@@ -54,4 +59,57 @@ func Files() ([]File, error) {
 	}
 	slices.SortFunc(files, func(a, b File) int { return cmp.Compare(a.Path, b.Path) })
 	return files, nil
+}
+
+// Digest fingerprints the payload's whole file set: every file
+// contributes path + 0x00 + bytes in Files()' sorted order, the
+// concatenation is sha256'd, and the digest changes whenever any
+// payload byte changes. The callers truncate to their shared
+// short-hash width; the full hex keeps the helper convention-free.
+func Digest() (string, error) {
+	files, err := Files()
+	if err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	for _, f := range files {
+		h.Write(append([]byte(f.Path), 0))
+		h.Write(f.Data)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// ConfigBytes returns the payload's raw opencode.json bytes — the
+// config a session resolves its model from when the launch rode
+// neither a provider branch nor OPENCODE_CONFIG_CONTENT (#1198).
+func ConfigBytes() ([]byte, error) {
+	files, err := Files()
+	if err != nil {
+		return nil, err
+	}
+	for _, f := range files {
+		if f.Path == "opencode.json" {
+			return f.Data, nil
+		}
+	}
+	return nil, errors.New("payload opencode.json: not found")
+}
+
+// ConfiguredModel returns the "model" value of the payload's
+// opencode.json — the default model a session gets when the launcher
+// passes no -m. The payload is what a host's config home is
+// materialized from, so this is the launch-time default even for a
+// checkout-less drainer.
+func ConfiguredModel() (string, error) {
+	data, err := ConfigBytes()
+	if err != nil {
+		return "", err
+	}
+	var cfg struct {
+		Model string `json:"model"`
+	}
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return "", fmt.Errorf("payload opencode.json: %w", err)
+	}
+	return cfg.Model, nil
 }

@@ -106,6 +106,16 @@ Rules for this session:
 - Never merge. Merging is the human's action.
 `
 
+// The three drain-pass prompt digests fingerprint each family's
+// template skeleton (#1198): one value per binary until the template
+// is edited, recorded on every pass's cost record — stable across
+// issues, unlike any rendered prompt, whose body embeds the issue.
+var (
+	promptDigest           = promptDigestOf(promptTemplate)
+	scoutPromptDigest      = promptDigestOf(scoutPromptTemplate)
+	integratorPromptDigest = promptDigestOf(integratorPromptTemplate)
+)
+
 func buildPrompt(e *Env, repo, n, body, stamp string) string {
 	return strings.NewReplacer(
 		"{{BT}}", "\x60",

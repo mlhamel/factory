@@ -1722,6 +1722,11 @@ type statsJobFrame struct {
 	model   string // n/a when nothing carries a model — never invented
 	session string // "running · elapsed 3m" or "passed · dur 14m"
 	note    string // empty = no note row
+	// identity is the #1198 row — "model <x> · prompt <y> · …" —
+	// pre-joined by the builder; a record without digest fields
+	// leaves it empty and the render prints no row at all (the live
+	// path carries no transcripts' identities, only records do).
+	identity string
 }
 
 const (
@@ -1747,6 +1752,9 @@ func statsJobText(label string, f statsJobFrame) string {
 		fmt.Fprintf(b, "  model       %s\n", f.model)
 	}
 	fmt.Fprintf(b, "  session     %s\n", f.session)
+	if f.identity != "" {
+		fmt.Fprintf(b, "  identity    %s\n", f.identity)
+	}
 	if f.note != "" {
 		fmt.Fprintf(b, "  note        %s\n", f.note)
 	}
@@ -1913,13 +1921,37 @@ func statsJobStart(e *Env, digits string) (string, time.Time) {
 // reconciled against the record when one is on hand (the watch's
 // final frame) — a mismatch names itself in the note row; a one-shot
 // render passes no reader and never reconciles.
+// statsJobIdentity joins the terminal record's #1198 identity cells:
+// model_id (the launch-resolved model, distinct from the configured
+// Model cell above it) plus every digest the record carries, in a
+// stable order. A record written before the lens — every digest
+// empty — renders no identity row at all.
+func statsJobIdentity(rec costRecord) string {
+	cells := make([]string, 0, 5)
+	if rec.ModelID != "" {
+		cells = append(cells, "model_id "+rec.ModelID)
+	}
+	for _, pair := range [][2]string{
+		{"model", rec.ModelDigest},
+		{"prompt", rec.PromptDigest},
+		{"session", rec.SessionDigest},
+		{"payload", rec.PayloadDigest},
+	} {
+		if pair[1] != "" {
+			cells = append(cells, pair[0]+" "+pair[1])
+		}
+	}
+	return strings.Join(cells, " · ")
+}
+
 func statsJobRecordedFrame(rec costRecord, rd *usageReader) statsJobFrame {
 	frame := statsJobFrame{
-		state:   statsJobRecordedState,
-		tokIn:   statsJobUsageCell(rec.TokensIn),
-		tokOut:  statsJobUsageCell(rec.TokensOut),
-		model:   rec.Model,
-		session: statsJobRecordedSession(rec),
+		state:    statsJobRecordedState,
+		tokIn:    statsJobUsageCell(rec.TokensIn),
+		tokOut:   statsJobUsageCell(rec.TokensOut),
+		model:    rec.Model,
+		session:  statsJobRecordedSession(rec),
+		identity: statsJobIdentity(rec),
 	}
 	if rd != nil {
 		if r := rd.reconcile(rec); !r.Match {
@@ -2203,6 +2235,14 @@ type statsJSONSession struct {
 	TokensIn  *json.Number `json:"tokens_in"`
 	TokensOut *json.Number `json:"tokens_out"`
 	DurationS *float64     `json:"duration_s"`
+	// The #1198 identity lens: the recorded digest fields, null when
+	// the source record line omitted them (older records, sentinel
+	// stamps, unfingerprinted prompt families).
+	ModelID       *string `json:"model_id"`
+	ModelDigest   *string `json:"model_digest"`
+	PromptDigest  *string `json:"prompt_digest"`
+	SessionDigest *string `json:"session_digest"`
+	PayloadDigest *string `json:"payload_digest"`
 }
 
 func statsF64(f float64) *float64 { return &f }
@@ -2307,6 +2347,11 @@ func statsJSONSessionOf(en *costEntry) statsJSONSession {
 	s.Outcome = statsStrPtr(strings.TrimSpace(en.Outcome))
 	s.TokensIn = en.TokensIn
 	s.TokensOut = en.TokensOut
+	s.ModelID = en.ModelID
+	s.ModelDigest = en.ModelDigest
+	s.PromptDigest = en.PromptDigest
+	s.SessionDigest = en.SessionDigest
+	s.PayloadDigest = en.PayloadDigest
 	if dur, ok := rollupDuration(en); ok {
 		s.DurationS = statsF64(dur)
 	}

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mlhamel/factory/internal/queue/opencodeconfig"
 )
 
 func TestAppendCostAppendsLines(t *testing.T) {
@@ -381,4 +383,207 @@ func TestReadCostEntriesEdges(t *testing.T) {
 				len(entries), read, skipped)
 		}
 	})
+}
+
+// ---- #1198: the per-run identity record --------------------------------
+
+// wantHex12 asserts one recorded digest's width and alphabet: every
+// identity field a costs.jsonl line carries is 12 lowercase hex chars.
+func wantHex12(t *testing.T, label, got string) {
+	t.Helper()
+	if len(got) != digestHexLen {
+		t.Fatalf("digest %s = %q, want %d hex chars", label, got, digestHexLen)
+	}
+	for _, c := range got {
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			t.Fatalf("digest %s = %q, want lowercase hex", label, got)
+		}
+	}
+}
+
+func TestCostDigestHelpers(t *testing.T) {
+	// The raw byte digest is stable, truncated to the recorded width
+	// and sensitive to every byte.
+	if got, again := bytesDigest([]byte("hello")), bytesDigest([]byte("hello")); got != again {
+		t.Fatalf("bytesDigest unstable: %q vs %q", got, again)
+	}
+	wantHex12(t, "bytesDigest(hello)", bytesDigest([]byte("hello")))
+	if bytesDigest([]byte("hello")) == bytesDigest([]byte("hello ")) {
+		t.Fatal("bytesDigest must change on any byte change")
+	}
+	// The prompt digest hashes the raw template with its {{HOLE}}s.
+	if promptDigestOf("tpl {{X}}") != bytesDigest([]byte("tpl {{X}}")) {
+		t.Fatal("promptDigestOf must wrap bytesDigest")
+	}
+	// The model digest joins config and -m behind a NUL so the
+	// boundary is unambiguous: ("ab","c") and ("a","bc") differ.
+	if modelDigestOf([]byte("ab"), "c") == modelDigestOf([]byte("a"), "bc") {
+		t.Fatal("modelDigestOf boundary between config and -m is ambiguous")
+	}
+	// The payload digest is the embedded skill home's whole-file-set
+	// digest, truncated: one value per binary.
+	full, err := opencodeconfig.Digest()
+	if err != nil {
+		t.Fatalf("opencodeconfig.Digest: %v", err)
+	}
+	if full == "" {
+		t.Fatal("embedded payload digest must be non-empty")
+	}
+	got, err := payloadRecordedDigest()
+	if err != nil {
+		t.Fatalf("payloadRecordedDigest: %v", err)
+	}
+	if got != full[:digestHexLen] {
+		t.Fatalf("payloadRecordedDigest = %q, want %q", got, full[:digestHexLen])
+	}
+}
+
+func TestSessionIdentityResolvesTheLaunchModel(t *testing.T) {
+	// No -m rode argv (the default drain launch): the identity names
+	// the payload's configured model and digests the payload's
+	// opencode.json plus the empty -m part.
+	modelID, modelDigest, payloadDigest := sessionIdentity(nil, "")
+	wantModel, err := opencodeconfig.ConfiguredModel()
+	if err != nil {
+		t.Fatalf("ConfiguredModel: %v", err)
+	}
+	if wantModel == "" {
+		t.Fatal("payload must configure a default model")
+	}
+	if modelID != wantModel {
+		t.Fatalf("modelID = %q, want the payload default %q", modelID, wantModel)
+	}
+	cfg, err := opencodeconfig.ConfigBytes()
+	if err != nil {
+		t.Fatalf("ConfigBytes: %v", err)
+	}
+	if modelDigest != modelDigestOf(cfg, "") {
+		t.Fatalf("modelDigest = %q, want sha12(payload config + NUL + empty -m)", modelDigest)
+	}
+	if payloadDigest == "" {
+		t.Fatal("payloadDigest must record the embedded payload's digest")
+	}
+
+	// A -m and a composed OPENCODE_CONFIG_CONTENT (the host cloud
+	// branch): both win exactly — that -m, that config, that digest.
+	content := []byte(`{"model":"ollama/cloud-resolved"}`)
+	id, dig, _ := sessionIdentity(content, "ollama/cloud-resolved")
+	if id != "ollama/cloud-resolved" {
+		t.Fatalf("modelID = %q, want the -m the launch resolved", id)
+	}
+	if dig != modelDigestOf(content, "ollama/cloud-resolved") {
+		t.Fatalf("modelDigest = %q, want sha12(config-content + NUL + -m)", dig)
+	}
+}
+
+// TestCostRecordIdentityShape freezes the two JSON contracts the
+// identity fields ride: the writer must omit empty identity keys (a
+// drain sentinel or a costs.jsonl from an older binary gains no dead
+// keys) and the reader must surface present ones while legacy lines
+// without them parse into nil lens cells.
+func TestCostRecordIdentityShape(t *testing.T) {
+	t.Run("writer omits empty identity keys", func(t *testing.T) {
+		line, err := json.Marshal(costRecord{Repo: "a/b", Issue: "7", Kind: "pass"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, key := range []string{"model_id", "model_digest", "prompt_digest", "session_digest", "payload_digest"} {
+			if strings.Contains(string(line), key) {
+				t.Fatalf("empty identity key %q must be omitted, got:\n%s", key, line)
+			}
+		}
+	})
+	t.Run("reader parses legacy lines and full lines", func(t *testing.T) {
+		var legacy costEntry
+		if err := json.Unmarshal([]byte(`{"time":"2026-12-14T10:00:00Z","repo":"a/b","issue":7,"kind":"pass"}`), &legacy); err != nil {
+			t.Fatalf("legacy line: %v", err)
+		}
+		if legacy.ModelID != nil || legacy.ModelDigest != nil || legacy.PromptDigest != nil ||
+			legacy.SessionDigest != nil || legacy.PayloadDigest != nil {
+			t.Fatalf("legacy identity cells must stay nil, got %+v", legacy)
+		}
+		var full struct {
+			ModelID       string `json:"model_id"`
+			ModelDigest   string `json:"model_digest"`
+			PromptDigest  string `json:"prompt_digest"`
+			SessionDigest string `json:"session_digest"`
+			PayloadDigest string `json:"payload_digest"`
+		}
+		carrier, err := json.Marshal(costRecord{
+			ModelID:       "ollama/glm-5.3-flash:cloud",
+			ModelDigest:   "aaaaaaaaaaaa",
+			PromptDigest:  "bbbbbbbbbbbb",
+			SessionDigest: "cccccccccccc",
+			PayloadDigest: "dddddddddddd",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(carrier, &full); err != nil {
+			t.Fatal(err)
+		}
+		if full.ModelID == "" || full.ModelDigest == "" || full.PromptDigest == "" ||
+			full.SessionDigest == "" || full.PayloadDigest == "" {
+			t.Fatalf("present identity keys must round-trip, got %+v", full)
+		}
+	})
+}
+
+// TestRunCostRecordIdentityCaptured walks the default drain end to end
+// and pins what the identity lens sees for a pass: payload-default
+// model, the pr family's template digest, a transcript digest over the
+// session log the stub wrote, and the embedded payload's digest.
+func TestRunCostRecordIdentityCaptured(t *testing.T) {
+	var env *Env
+	_, recs := runOneDrainForCost(t, drainPRURL, func(e *Env) { env = e })
+	if len(recs) != 1 {
+		t.Fatalf("want 1 cost line, got %d", len(recs))
+	}
+	rec := recs[0]
+	checkCostRecord(t, rec, "mlhamel/factory", "42", "pass", "pr")
+
+	// model_id: no -m rode argv, so the payload's default applies.
+	wantModel, err := opencodeconfig.ConfiguredModel()
+	if err != nil {
+		t.Fatalf("ConfiguredModel: %v", err)
+	}
+	if rec.ModelID != wantModel {
+		t.Fatalf("ModelID = %q, want the payload default %q", rec.ModelID, wantModel)
+	}
+	// model_digest: payload config bytes + the empty -m part.
+	cfg, err := opencodeconfig.ConfigBytes()
+	if err != nil {
+		t.Fatalf("ConfigBytes: %v", err)
+	}
+	if rec.ModelDigest != modelDigestOf(cfg, "") {
+		t.Fatalf("ModelDigest = %q, want sha12(payload config + NUL + empty -m)", rec.ModelDigest)
+	}
+	// prompt_digest: the drain pr prompt renders the promptTemplate
+	// const, so its digest is the recorded one.
+	if rec.PromptDigest != promptDigest {
+		t.Fatalf("PromptDigest = %q, want the pr template digest %q", rec.PromptDigest, promptDigest)
+	}
+	// session_digest: over the transcript bytes this session's log
+	// holds — recomputable from the one session log the stub run
+	// wrote.
+	wantHex12(t, "session_digest", rec.SessionDigest)
+	logs, err := filepath.Glob(filepath.Join(env.LogDir, "issue-42-*.log"))
+	if err != nil || len(logs) != 1 {
+		t.Fatalf("glob session logs: %d found, err %v", len(logs), err)
+	}
+	transcript, err := os.ReadFile(logs[0])
+	if err != nil {
+		t.Fatalf("read transcript: %v", err)
+	}
+	if rec.SessionDigest != bytesDigest(transcript) {
+		t.Fatalf("SessionDigest = %q, want sha12 over the %d-byte transcript", rec.SessionDigest, len(transcript))
+	}
+	// payload_digest: one value per binary, recomputable here.
+	wantPD, err := payloadRecordedDigest()
+	if err != nil {
+		t.Fatalf("payloadRecordedDigest: %v", err)
+	}
+	if rec.PayloadDigest != wantPD {
+		t.Fatalf("PayloadDigest = %q, want the embedded payload's %q", rec.PayloadDigest, wantPD)
+	}
 }

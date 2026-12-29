@@ -302,16 +302,21 @@ func teamScoutEpisode(e *Env, repo string, t *drainTask, usage sessionUsage, dur
 		}
 	}
 	recordCost(e, costRecord{
-		Time:      time.Now().UTC().Format(time.RFC3339),
-		Repo:      repo,
-		Issue:     t.n,
-		Kind:      "pass",
-		Model:     e.Model,
-		TokensIn:  usage.tokensIn,
-		TokensOut: usage.tokensOut,
-		DurationS: duration,
-		Outcome:   teamScoutOutcome(review),
-		Reason:    reason,
+		Time:          time.Now().UTC().Format(time.RFC3339),
+		Repo:          repo,
+		Issue:         t.n,
+		Kind:          "pass",
+		Model:         e.Model,
+		ModelID:       usage.modelID,
+		ModelDigest:   usage.modelDigest,
+		PromptDigest:  t.promptDigest,
+		SessionDigest: usage.sessionDigest,
+		PayloadDigest: usage.payloadDigest,
+		TokensIn:      usage.tokensIn,
+		TokensOut:     usage.tokensOut,
+		DurationS:     duration,
+		Outcome:       teamScoutOutcome(review),
+		Reason:        reason,
 	}, say)
 	return !review.found, nil
 }

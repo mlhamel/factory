@@ -2209,3 +2209,111 @@ func TestStatsCostIssuelessPriced(t *testing.T) {
 		t.Fatalf("issueless cost json: %+v", c)
 	}
 }
+
+// ---- #1198: the identity lens on the stats read side -------------------
+
+// statsIdentityLine builds a costs.jsonl line with the five identity
+// digest fields on top of statsLine's base cells — statsLine has no
+// identity holes because its legacy fixtures must stay legacy.
+func statsIdentityLine(stamp, repo, issue, kind, model, outcome string, tokIn, tokOut, dur any,
+	modelID, modelDigest, promptDigest, sessionDigest, payloadDigest string) string {
+	line := statsLine(stamp, repo, issue, kind, model, outcome, tokIn, tokOut, dur)
+	line = strings.Replace(line, `}`,
+		fmt.Sprintf(`,"model_id":%q,"model_digest":%q,"prompt_digest":%q,"session_digest":%q,"payload_digest":%q}`,
+			modelID, modelDigest, promptDigest, sessionDigest, payloadDigest), 1)
+	return line
+}
+
+func TestStatsJobIdentityRow(t *testing.T) {
+	t.Run("recorded line with digests prints the identity row", func(t *testing.T) {
+		e := statsJobEnv(t)
+		statsWriteRoot(t, e, statsIdentityLine("2026-12-14T10:01:00Z", "mlhamel/factory", `"810"`,
+			"pass", "stub/model", "passed", 40, 12, 30,
+			"ollama/glm-5.3-flash:cloud", "aaaaaaaaaaaa", "bbbbbbbbbbbb", "cccccccccccc", "dddddddddddd"))
+
+		out, err := Stats(e, []string{"810"}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantIdentity := "  identity    model_id ollama/glm-5.3-flash:cloud" +
+			" · model aaaaaaaaaaaa · prompt bbbbbbbbbbbb" +
+			" · session cccccccccccc · payload dddddddddddd\n"
+		if !strings.Contains(out, wantIdentity) {
+			t.Fatalf("identity row missing or misjoined:\n%s", out)
+		}
+	})
+	t.Run("legacy line prints no identity row", func(t *testing.T) {
+		e := statsJobEnv(t)
+		statsWriteRoot(t, e, statsLine("2026-12-14T10:01:00Z", "mlhamel/factory", `"810"`,
+			"pass", "stub/model", "passed", 40, 12, 30))
+
+		out, err := Stats(e, []string{"810"}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(out, "identity") {
+			t.Fatalf("legacy record must render no identity row:\n%s", out)
+		}
+	})
+}
+
+func TestStatsJSONSessionsCarryIdentity(t *testing.T) {
+	e := statsEnv(t)
+	stamp := statsStampAgo(1)
+	statsWriteRoot(t, e,
+		// Priced last so every top-sessions slot includes both lines.
+		statsIdentityLine(stamp, "mlhamel/factory", `"714"`, "pass", "stub/model", "pr", 5000, 500, 60,
+			"ollama/glm-5.3-flash:cloud", "aaaaaaaaaaaa", "bbbbbbbbbbbb", "cccccccccccc", "dddddddddddd"),
+		statsLine(statsStampAgo(2), "mlhamel/factory", `"714"`, "pass", "stub/model", "needs-human", nil, nil, 180),
+	)
+	// The identity lens rides the per-issue JSON doc's
+	// costliest_sessions rows — the aggregate --json groups view
+	// carries no per-session rows at all.
+	out, err := Stats(e, []string{"--json", "--issue", "#714"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Costliest []struct {
+			Time          string  `json:"time"`
+			ModelID       *string `json:"model_id"`
+			ModelDigest   *string `json:"model_digest"`
+			PromptDigest  *string `json:"prompt_digest"`
+			SessionDigest *string `json:"session_digest"`
+			PayloadDigest *string `json:"payload_digest"`
+		} `json:"costliest_sessions"`
+	}
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("json: %v\n%s", err, out)
+	}
+	if len(doc.Costliest) != 2 {
+		t.Fatalf("want 2 costliest sessions, got %d:\n%s", len(doc.Costliest), out)
+	}
+	newest, legacy := doc.Costliest[0], doc.Costliest[1]
+	if newest.Time != stamp {
+		t.Fatalf("first costliest row must be the 5000-token line, got %s", newest.Time)
+	}
+	for key, got := range map[string]*string{
+		"model_id": newest.ModelID, "model_digest": newest.ModelDigest,
+		"prompt_digest": newest.PromptDigest, "session_digest": newest.SessionDigest,
+		"payload_digest": newest.PayloadDigest,
+	} {
+		if got == nil || *got == "" {
+			t.Fatalf("identity key %s must be a non-empty string, got %v:\n%s", key, got, out)
+		}
+	}
+	if newest.ModelID != nil && *newest.ModelID != "ollama/glm-5.3-flash:cloud" {
+		t.Fatalf("model_id = %q", *newest.ModelID)
+	}
+	// The legacy line keeps the keys present — as nulls — so a schema
+	// consumer never meets a missing column.
+	for key, got := range map[string]*string{
+		"model_id": legacy.ModelID, "model_digest": legacy.ModelDigest,
+		"prompt_digest": legacy.PromptDigest, "session_digest": legacy.SessionDigest,
+		"payload_digest": legacy.PayloadDigest,
+	} {
+		if got != nil {
+			t.Fatalf("legacy identity key %s must marshal null, got %q", key, *got)
+		}
+	}
+}

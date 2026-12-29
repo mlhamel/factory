@@ -391,26 +391,22 @@ func RunTargeted(e *Env, args []string) (string, error) {
 	if e.Progress != nil {
 		stream = e.Progress
 	}
-	prompt := buildPrompt(e, repo, n, body, stamp)
-	if integrate {
-		prompt = buildIntegratorPrompt(e, repo, n, body, stamp)
-	} else if teamMode {
-		prompt = buildScoutPrompt(e, repo, n, body, stamp)
-	}
+	prompt, promptDigest := drainPrompt(e, repo, n, body, stamp, integrate, teamMode)
 	task := &drainTask{
-		slot:    slot,
-		slotIdx: idx,
-		dir:     dir,
-		n:       n,
-		body:    body,
-		title:   sessionTitle(e, n, title),
-		prompt:  prompt,
-		stamp:   stamp,
-		logFile: logFile,
-		branch:  branch,
-		base:    base,
-		logbook: logbook,
-		scout:   teamMode && !integrate,
+		slot:         slot,
+		slotIdx:      idx,
+		dir:          dir,
+		n:            n,
+		body:         body,
+		title:        sessionTitle(e, n, title),
+		prompt:       prompt,
+		promptDigest: promptDigest,
+		stamp:        stamp,
+		logFile:      logFile,
+		branch:       branch,
+		base:         base,
+		logbook:      logbook,
+		scout:        teamMode && !integrate,
 	}
 	_, err = runDrainTask(e, repo, task, EffectiveTimeout(e), say, stream)
 	task.slot.Close()
@@ -450,6 +446,24 @@ type drainTask struct {
 	base    string
 	logbook string
 	scout   bool
+	// promptDigest fingerprints the prompt family template the pass
+	// prompt rendered from (#1198).
+	promptDigest string
+}
+
+// drainPrompt builds the pass prompt for a claimed issue and returns
+// it with its family template's digest (#1198): the rendered prompt
+// embeds the issue body and hashes per-issue, so it is the template,
+// recorded in the pass's cost record, that fingerprints the prompt.
+func drainPrompt(e *Env, repo, n, body, stamp string, integrate, teamMode bool) (string, string) {
+	switch {
+	case integrate:
+		return buildIntegratorPrompt(e, repo, n, body, stamp), integratorPromptDigest
+	case teamMode:
+		return buildScoutPrompt(e, repo, n, body, stamp), scoutPromptDigest
+	default:
+		return buildPrompt(e, repo, n, body, stamp), promptDigest
+	}
 }
 
 func claimDrainTasks(e *Env, repo string, say func(string)) ([]*drainTask, error) {
@@ -708,26 +722,22 @@ func claimNextTask(e *Env, repo string, say func(string), slot *os.File, idx int
 	if e.Verbose {
 		say(fmt.Sprintf("queue: run pass: issue #%s claimed — slot %d · worktree %s · log %s\n", n, idx, dir, logFile))
 	}
-	prompt := buildPrompt(e, repo, n, body, stamp)
-	if integrate {
-		prompt = buildIntegratorPrompt(e, repo, n, body, stamp)
-	} else if teamMode {
-		prompt = buildScoutPrompt(e, repo, n, body, stamp)
-	}
+	prompt, promptDigest := drainPrompt(e, repo, n, body, stamp, integrate, teamMode)
 	return &drainTask{
-		slot:    slot,
-		slotIdx: idx,
-		dir:     dir,
-		n:       n,
-		body:    body,
-		title:   sessionTitle(e, n, title),
-		prompt:  prompt,
-		stamp:   stamp,
-		logFile: logFile,
-		branch:  branch,
-		base:    base,
-		logbook: logbook,
-		scout:   teamMode && !integrate,
+		slot:         slot,
+		slotIdx:      idx,
+		dir:          dir,
+		n:            n,
+		body:         body,
+		title:        sessionTitle(e, n, title),
+		prompt:       prompt,
+		promptDigest: promptDigest,
+		stamp:        stamp,
+		logFile:      logFile,
+		branch:       branch,
+		base:         base,
+		logbook:      logbook,
+		scout:        teamMode && !integrate,
 	}, false, nil
 }
 
@@ -1284,16 +1294,21 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 	// with costs.jsonl.
 	duration := costSeconds(time.Since(start).Seconds())
 	recordCost(e, costRecord{
-		Time:      time.Now().UTC().Format(time.RFC3339),
-		Repo:      repo,
-		Issue:     t.n,
-		Kind:      "pass",
-		Model:     e.Model,
-		TokensIn:  usage.tokensIn,
-		TokensOut: usage.tokensOut,
-		DurationS: duration,
-		Outcome:   outcome,
-		Reason:    reason,
+		Time:          time.Now().UTC().Format(time.RFC3339),
+		Repo:          repo,
+		Issue:         t.n,
+		Kind:          "pass",
+		Model:         e.Model,
+		ModelID:       usage.modelID,
+		ModelDigest:   usage.modelDigest,
+		PromptDigest:  t.promptDigest,
+		SessionDigest: usage.sessionDigest,
+		PayloadDigest: usage.payloadDigest,
+		TokensIn:      usage.tokensIn,
+		TokensOut:     usage.tokensOut,
+		DurationS:     duration,
+		Outcome:       outcome,
+		Reason:        reason,
 	}, say)
 	if rc != SessionStalledRC {
 		// A run that ended other than stalled returns the issue's
@@ -1647,9 +1662,19 @@ func sessionTitle(e *Env, n, title string) string {
 // must degrade to unknown, never fail a session. stall carries the
 // #1120 evidence a stall-killed run rode out (silence shape, session,
 // transport probe, recovery marker); nil for every other ending.
+// sessionUsage is one session's best-effort extraction: the token
+// counts the runner exposed plus the #1198 identity digests. The
+// token fields stay nil when the runner reported nothing; the model
+// fields are the launch-resolved identity (empty only when the turn
+// died before its launch resolution finished), sessionDigest the
+// transcript hash extractSessionUsage fills.
 type sessionUsage struct {
 	tokensIn, tokensOut *int64
 	stall               *stallRide
+	modelID             string // the -m the turn launched with; the payload default when none was passed
+	modelDigest         string // short sha of the effective launch config + -m
+	sessionDigest       string // short sha of the transcript bytes
+	payloadDigest       string // short sha of the embedded opencodeconfig payload
 }
 
 // ocStepUsage mirrors the token counts of an `opencode run --format
@@ -1675,8 +1700,8 @@ type ocStepPart struct {
 // transcript, mirroring eval/run.mjs: prefer part.tokens, fall back to
 // the top level, never sum both; a total-only event counts as input.
 // Only fields the runner actually reported become non-nil: a total-only
-// transcript yields tokens_out nil, not a faked 0. The transcript may be
-// truncated (timeout: the steps that did finish still count) or
+// transcript yields tokens_out nil, not a faked 0. The transcript may
+// be truncated (timeout: the steps that did finish still count) or
 // interlaced with stderr — malformed lines, missing files and unusable
 // shapes all degrade to the zero value, and all-zero totals do too:
 // opencode's top-level tokens reported 0 on every 2.4.1 run, so zeros
@@ -1684,12 +1709,15 @@ type ocStepPart struct {
 // JSON numbers and truncate to int64 at the end — opencode emits
 // integers, far below float64's exact-integer range, so a fractional
 // count (if a runner ever emits one) truncates honestly rather than
-// failing the session.
+// failing the session. session_digest is the short sha over the same
+// read bytes (#1198) — filled whenever the transcript is readable at
+// all, independent of what the token scan found in it.
 func extractSessionUsage(transcriptPath string) sessionUsage {
 	data, err := os.ReadFile(transcriptPath)
 	if err != nil {
 		return sessionUsage{}
 	}
+	u := sessionUsage{sessionDigest: bytesDigest(data)}
 	var in, out float64
 	var sawIn, sawOut bool
 	for _, line := range strings.Split(string(data), "\n") {
@@ -1724,7 +1752,7 @@ func extractSessionUsage(transcriptPath string) sessionUsage {
 		}
 	}
 	if (!sawIn && !sawOut) || (in <= 0 && out <= 0) {
-		return sessionUsage{}
+		return u
 	}
 	var tokIn, tokOut *int64
 	if sawIn {
@@ -1735,7 +1763,8 @@ func extractSessionUsage(transcriptPath string) sessionUsage {
 		v := int64(out)
 		tokOut = &v
 	}
-	return sessionUsage{tokensIn: tokIn, tokensOut: tokOut}
+	u.tokensIn, u.tokensOut = tokIn, tokOut
+	return u
 }
 
 // ocErrorEvent mirrors the opencode error event an `opencode run
@@ -1941,6 +1970,10 @@ func sessionRunDocker(e *Env, dir, logFile, title, prompt string, secs int, stre
 	// carries the composed model the script already forwards as -m.
 	provider := strings.ToLower(strings.TrimSpace(e.Provider))
 	var launchModel string
+	// identityModel is the -m the container launch resolves to (the
+	// composed provider model, the cloud-resolved name, e.Model, or
+	// empty — the payload default applies) for the #1198 identity.
+	var identityModel string
 	var keyRes providerKeyResolution
 	if provider != "" {
 		var err error
@@ -1952,6 +1985,7 @@ func sessionRunDocker(e *Env, dir, logFile, title, prompt string, secs int, stre
 		if err != nil {
 			return 0, sessionUsage{}, DieError{msg: err.Error()}
 		}
+		identityModel = launchModel
 	}
 	promptFile, err := os.CreateTemp("", "queue-prompt-*.md")
 	if err != nil {
@@ -2008,6 +2042,7 @@ func sessionRunDocker(e *Env, dir, logFile, title, prompt string, secs int, stre
 		if model != "" && os.Getenv("OLLAMA_API_KEY") != "" && strings.HasPrefix(model, "ollama/") {
 			model = resolveCloudModel(model)
 		}
+		identityModel = model
 		if model != "" {
 			cmdEnv = overrideEnv(cmdEnv, "QUEUE_MODEL", model)
 		}
@@ -2067,6 +2102,11 @@ func sessionRunDocker(e *Env, dir, logFile, title, prompt string, secs int, stre
 		}
 	}
 	usage := extractSessionUsage(logFile)
+	// The docker launch rides the payload config under every branch —
+	// the container never sees OPENCODE_CONFIG_CONTENT — so the #1198
+	// model digest hashes the payload's opencode.json + the resolved
+	// -m (empty → payload default, same recipe as the host path).
+	usage.modelID, usage.modelDigest, usage.payloadDigest = sessionIdentity(nil, identityModel)
 	if stall.Fired() {
 		ride := stall.ride()
 		usage.stall = &ride
@@ -2151,6 +2191,11 @@ func SessionRun(e *Env, dir, logFile, title, prompt string, secs int, stream io.
 	// recovery turn re-uses it verbatim so both turns address the
 	// same model (issue #1120).
 	var modelFlag []string
+	// cfgContent is non-nil only when the launch rides
+	// OPENCODE_CONFIG_CONTENT (the cloud branch) — the config the
+	// #1198 model digest then hashes instead of the payload's
+	// opencode.json.
+	var cfgContent []byte
 	if provider != "" {
 		// The key travels on the session environment under the
 		// provider's standard env var — never argv, prompt or
@@ -2169,10 +2214,23 @@ func SessionRun(e *Env, dir, logFile, title, prompt string, secs int, stream io.
 			modelFlag = []string{"-m", model}
 			args = append(args, modelFlag...)
 			cmdEnv = cloudSubprocessEnv(string(content))
+			cfgContent = content
 		} else {
 			modelFlag = []string{"-m", e.Model}
 			args = append(args, modelFlag...)
 		}
+	}
+	// The launch-resolved identity (#1198): resolved once here — the
+	// identity the model part of the cost record carries — and merged
+	// into every extraction below, the original turn's and any
+	// recovery turn's (both turns address the same modelFlag, #1120).
+	modelFlagValue := ""
+	if len(modelFlag) == 2 {
+		modelFlagValue = modelFlag[1]
+	}
+	fillLaunch := func(u sessionUsage) sessionUsage {
+		u.modelID, u.modelDigest, u.payloadDigest = sessionIdentity(cfgContent, modelFlagValue)
+		return u
 	}
 	args = append(args, "--", prompt)
 	launchDeadline := time.Now().Add(time.Duration(secs) * time.Second)
@@ -2215,7 +2273,7 @@ func SessionRun(e *Env, dir, logFile, title, prompt string, secs int, stream io.
 			fmt.Fprintf(logf, "timeout: failed to run command \"opencode\": %v\n", runErr)
 		}
 	}
-	usage := extractSessionUsage(logFile)
+	usage := fillLaunch(extractSessionUsage(logFile))
 	if stall.Fired() {
 		ride := stall.ride()
 		// The recovery turn is the last word on this attempt's
@@ -2233,7 +2291,7 @@ func SessionRun(e *Env, dir, logFile, title, prompt string, secs int, stream io.
 			deadline:   launchDeadline,
 		}, ride)
 		if attempted && rc == 0 {
-			return 0, extractSessionUsage(logFile), nil
+			return 0, fillLaunch(extractSessionUsage(logFile)), nil
 		}
 		if attempted {
 			ride.recovered = true

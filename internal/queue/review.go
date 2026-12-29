@@ -472,31 +472,53 @@ func reviewEntriesText(tsv string) string {
 	return b.String()
 }
 
+// reviewPromptTemplate is buildReviewPrompt's skeleton: the review
+// session prompt with one named hole per injected value. The const is
+// also the review prompt family's prompt_digest input — the skeleton
+// hashes stable across issues and runs, unlike any rendered prompt,
+// whose entries and rules embed per-issue text (#1198).
+const reviewPromptTemplate = `You are the factory's agent running a review session for pull request #{{PR}} in {{REPO}}. A human left new review input on the pull request the queue drainer's agent opened; address it, push the fixes, and answer.
+
+The checkout is on the PR head branch ({{HEAD}}). Bring it up to date first: git fetch origin && git pull --ff-only origin {{HEAD}}. If that fails because the branch carries local commits, work with the branch as it is.
+
+Human review input:
+
+---
+{{ENTRIES}}
+---
+
+Rules for this session:
+- Address every comment in the input: fix the code it asks for, commit with normal commit messages, and keep pushing to {{HEAD}}. Never merge the pull request (merging is the human's action) and never force-push.
+- Reply to every input entry: for a review thread comment, reply inside its thread with gh-app-token gh api repos/{{REPO}}/pulls/{{PR}}/comments/<id>/replies -f body="your reply" (the id is in the entry header); for a review body or a PR conversation comment, reply with gh-app-token gh pr comment {{PR}} --body "...". No comment goes unanswered. Do not try to resolve review threads — resolving is the human's action; note in the PR summary which threads are still open.
+- Work only with the input quoted above — it is everything the human added since the last review session; do not go hunting for more.
+- A comment that is unclear or out of scope is the human's call, not yours: reply in its thread asking for clarification, then {{NEEDS_HUMAN_RULE}}. Do not implement a guess, do not silently scope-creep.
+- When the addressing is done, post ONE summary comment on the PR (gh-app-token gh pr comment {{PR}} --body "..."): what you changed for each comment, what you left alone and why, anything you found on the way. It is a summary, not a dump — never paste the session log.
+- Load the planning skill if the fixes are non-trivial; run the repo's documented test subset and linter before pushing (the full suite is CI's gate); never claim done without verifying.
+- If you cannot do the work at all (auth failure, missing branch, broken checkout), still reply once to each thread with what failed, then {{NEEDS_HUMAN_RULE}}, and stop. Do not loop, do not force-push, do not merge.
+`
+
+// reviewPromptDigest fingerprints the review prompt skeleton: one
+// value per binary until the template is edited, recorded on every
+// review-family prompt so two runs' prompt identities are comparable
+// (#1198).
+var reviewPromptDigest = promptDigestOf(reviewPromptTemplate)
+
 func buildReviewPrompt(e *Env, repo, n, head, closing, entries string) string {
 	needsHumanRule := "say so in each reply and in the summary (no Closes #N line was found in the PR body, so there is no closing issue)"
 	if closing != "" {
 		needsHumanRule = fmt.Sprintf("relabel the PR's closing issue: gh-app-token gh issue edit %s --repo %s --remove-label %s --add-label %s, and comment there what is missing", closing, repo, e.Labels.Done, e.Labels.NeedsHuman)
 	}
 	entries = strings.TrimRight(entries, "\n")
-	return fmt.Sprintf(`You are the factory's agent running a review session for pull request #%s in %s. A human left new review input on the pull request the queue drainer's agent opened; address it, push the fixes, and answer.
-
-The checkout is on the PR head branch (%s). Bring it up to date first: git fetch origin && git pull --ff-only origin %s. If that fails because the branch carries local commits, work with the branch as it is.
-
-Human review input:
-
----
-%s
----
-
-Rules for this session:
-- Address every comment in the input: fix the code it asks for, commit with normal commit messages, and keep pushing to %s. Never merge the pull request (merging is the human's action) and never force-push.
-- Reply to every input entry: for a review thread comment, reply inside its thread with gh-app-token gh api repos/%s/pulls/%s/comments/<id>/replies -f body="your reply" (the id is in the entry header); for a review body or a PR conversation comment, reply with gh-app-token gh pr comment %s --body "...". No comment goes unanswered. Do not try to resolve review threads — resolving is the human's action; note in the PR summary which threads are still open.
-- Work only with the input quoted above — it is everything the human added since the last review session; do not go hunting for more.
-- A comment that is unclear or out of scope is the human's call, not yours: reply in its thread asking for clarification, then %s. Do not implement a guess, do not silently scope-creep.
-- When the addressing is done, post ONE summary comment on the PR (gh-app-token gh pr comment %s --body "..."): what you changed for each comment, what you left alone and why, anything you found on the way. It is a summary, not a dump — never paste the session log.
-- Load the planning skill if the fixes are non-trivial; run the repo's documented test subset and linter before pushing (the full suite is CI's gate); never claim done without verifying.
-- If you cannot do the work at all (auth failure, missing branch, broken checkout), still reply once to each thread with what failed, then %s, and stop. Do not loop, do not force-push, do not merge.
-`, n, repo, head, head, entries, head, repo, n, n, needsHumanRule, n, needsHumanRule)
+	// One replacer pass: substituted text is never re-scanned, so
+	// entries carrying a hole-looking string stay literal — the same
+	// property buildPrompt's {{BODY}} replacement relies on.
+	return strings.NewReplacer(
+		"{{PR}}", n,
+		"{{REPO}}", repo,
+		"{{HEAD}}", head,
+		"{{ENTRIES}}", entries,
+		"{{NEEDS_HUMAN_RULE}}", needsHumanRule,
+	).Replace(reviewPromptTemplate)
 }
 
 var prClosingLineRe = regexp.MustCompile(`^.*Closes #([0-9][0-9]*).*$`)
@@ -567,8 +589,13 @@ type reviewTask struct {
 	attempts int
 	title    string
 	prompt   string
-	stamp    string
-	logFile  string
+	// promptDigest is the prompt family's template digest the launch
+	// rendered (#1198); empty for the conflict/CI families, whose
+	// builders are outside the template list the cost record
+	// fingerprints.
+	promptDigest string
+	stamp        string
+	logFile      string
 }
 
 // launchWatermark names the watermark a successful launch claims: the
@@ -619,7 +646,7 @@ func prepareReviewLaunch(e *Env, repo, n, entries string, advanceWM bool, dir st
 	if advanceWM {
 		wm = &launchWatermark{file: e.ReviewStateFile, key: n, val: maxTsField(entries)}
 	}
-	t, out, err := prepareLaunch(e, repo, n, "review", prompt, wm, dir)
+	t, out, err := prepareLaunch(e, repo, n, "review", reviewPromptDigest, prompt, wm, dir)
 	if t != nil {
 		out += announceLaunch(e, repo, t)
 	}
@@ -630,8 +657,10 @@ func prepareReviewLaunch(e *Env, repo, n, entries string, advanceWM bool, dir st
 // ci: it resolves the PR head branch and closing issue first because
 // both feeds the prompt, adds the worktree and, only once the checkout
 // succeeded, claims the signal's watermark so a failed checkout never
-// silently swallows the signal (it retries next pass).
-func prepareLaunch(e *Env, repo, n, kind string, prompt func(head, closing string) string, wm *launchWatermark, dir string) (*reviewTask, string, error) {
+// silently swallows the signal (it retries next pass). promptDigest
+// is the prompt family's template digest stamped on the task and
+// recorded with its cost record (#1198).
+func prepareLaunch(e *Env, repo, n, kind, promptDigest string, prompt func(head, closing string) string, wm *launchWatermark, dir string) (*reviewTask, string, error) {
 	// Sandbox validation before the watermark claim and the label flip
 	// (#254 precedent): a bad QUEUE_SANDBOX must die here, loudly and
 	// without claiming, not orphan a claimed signal whose session can
@@ -679,15 +708,16 @@ func prepareLaunch(e *Env, repo, n, kind string, prompt func(head, closing strin
 		}
 	}
 	return &reviewTask{
-		slot:    nil,
-		dir:     dir,
-		n:       n,
-		closing: closing,
-		kind:    kind,
-		title:   sessionTitle(e, n, kind),
-		prompt:  prompt(head, closing),
-		stamp:   stamp,
-		logFile: logFile,
+		slot:         nil,
+		dir:          dir,
+		n:            n,
+		closing:      closing,
+		kind:         kind,
+		title:        sessionTitle(e, n, kind),
+		prompt:       prompt(head, closing),
+		promptDigest: promptDigest,
+		stamp:        stamp,
+		logFile:      logFile,
 	}, b.String(), nil
 }
 
@@ -735,16 +765,21 @@ func runReviewTask(e *Env, repo string, t *reviewTask, secs int, say func(string
 	// with costs.jsonl.
 	duration := costSeconds(time.Since(start).Seconds())
 	recordCost(e, costRecord{
-		Time:      time.Now().UTC().Format(time.RFC3339),
-		Repo:      repo,
-		Issue:     t.n,
-		Kind:      kind,
-		Model:     e.Model,
-		TokensIn:  usage.tokensIn,
-		TokensOut: usage.tokensOut,
-		DurationS: duration,
-		Outcome:   outcome,
-		Reason:    reason,
+		Time:          time.Now().UTC().Format(time.RFC3339),
+		Repo:          repo,
+		Issue:         t.n,
+		Kind:          kind,
+		Model:         e.Model,
+		ModelID:       usage.modelID,
+		ModelDigest:   usage.modelDigest,
+		PromptDigest:  t.promptDigest,
+		SessionDigest: usage.sessionDigest,
+		PayloadDigest: usage.payloadDigest,
+		TokensIn:      usage.tokensIn,
+		TokensOut:     usage.tokensOut,
+		DurationS:     duration,
+		Outcome:       outcome,
+		Reason:        reason,
 	}, say)
 	// #1066: every review-family session (respond, conflicts, ci,
 	// cmd_review, review) stamps its provenance on the PR it worked:
