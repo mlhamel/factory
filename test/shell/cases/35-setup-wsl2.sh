@@ -555,6 +555,9 @@ run_case "sync-queue-timer-interval-invalid-env-falls-back" case_sync_queue_time
 run_case "sync-queue-rollup-down" case_sync_queue_rollup_down
 run_case "sync-queue-rollup-diverged" case_sync_queue_rollup_diverged
 run_case "sync-queue-rollup-absent" case_sync_queue_rollup_absent
+run_case "sync-queue-tokens-down" case_sync_queue_tokens_down
+run_case "sync-queue-tokens-diverged" case_sync_queue_tokens_diverged
+run_case "sync-queue-tokens-absent" case_sync_queue_tokens_absent
 run_case "status-queue-active" case_status_queue_active
 run_case "status-queue-absent" case_status_queue_absent
 run_case "status-queue-skips" case_status_queue_skips

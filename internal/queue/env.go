@@ -22,6 +22,8 @@ const (
 	respondServiceTempl = "opencode-queue-respond@.service"
 	rollupServiceTempl  = "opencode-queue-rollup@.service"
 	rollupTimerTempl    = "opencode-queue-rollup@.timer"
+	tokensServiceTempl  = "opencode-queue-tokens@.service"
+	tokensTimerTempl    = "opencode-queue-tokens@.timer"
 )
 
 const (

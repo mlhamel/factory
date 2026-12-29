@@ -16,7 +16,8 @@ var installWantLog = "--user disable --now opencode-queue-drain.timer opencode-q
 	"--user daemon-reload\n" +
 	"--user is-active opencode-queue-respond@mlhamel--factory.service\n" +
 	"--user enable --now opencode-queue@mlhamel--factory.timer\n" +
-	"--user enable --now opencode-queue-rollup@mlhamel--factory.timer\n"
+	"--user enable --now opencode-queue-rollup@mlhamel--factory.timer\n" +
+	"--user enable --now opencode-queue-tokens@mlhamel--factory.timer\n"
 
 var uninstallWantLog = "--user disable --now opencode-queue-drain.timer opencode-queue-drain.service\n" +
 	"--user stop opencode-queue-pass-mlhamel--factory-*.service\n" +
@@ -136,8 +137,10 @@ func TestInstallRendersUnitsGoldenVsSed(t *testing.T) {
 			"queue: repo mlhamel/factory, checkout %s, instance %s\n"+
 			"queue: watch it: journalctl --user -u '%s' -f\n"+
 			"queue: run one pass now: factory run\n"+
-			"queue: weekly rollup: %s appends the spend report to %s\n",
-		e.RepoDir, e.Slug, passUnitPrefix(e.Slug)+"*.service", instanceRollupTimerName(e), filepath.Join(e.Root, "rollup.log"))
+			"queue: weekly rollup: %s appends the spend report to %s\n"+
+			"queue: weekly tokens: %s appends the oc-tokens report to %s\n",
+		e.RepoDir, e.Slug, passUnitPrefix(e.Slug)+"*.service", instanceRollupTimerName(e), filepath.Join(e.Root, "rollup.log"),
+		instanceTokensTimerName(e), filepath.Join(e.Root, "tokens.log"))
 	if out != want {
 		t.Fatalf("output:\nwant: %q\ngot:  %q", want, out)
 	}
@@ -153,6 +156,8 @@ func TestInstallRendersUnitsGoldenVsSed(t *testing.T) {
 		{instanceTimerName(e), timerTemplateName},
 		{instanceRollupServiceName(e), rollupServiceTempl},
 		{instanceRollupTimerName(e), rollupTimerTempl},
+		{instanceTokensServiceName(e), tokensServiceTempl},
+		{instanceTokensTimerName(e), tokensTimerTempl},
 		{instanceRespondServiceName(e), respondServiceTempl},
 	} {
 		rendered, err := os.ReadFile(filepath.Join(units, unit.installed))
@@ -215,8 +220,10 @@ func TestInstallRerendersStaleRespondUnitAndAligns(t *testing.T) {
 			"queue: repo mlhamel/factory, checkout %s, instance %s\n"+
 			"queue: watch it: journalctl --user -u '%s' -f\n"+
 			"queue: run one pass now: factory run\n"+
-			"queue: weekly rollup: %s appends the spend report to %s\n",
-		e.RepoDir, e.Slug, passUnitPrefix(e.Slug)+"*.service", instanceRollupTimerName(e), filepath.Join(e.Root, "rollup.log")) + align
+			"queue: weekly rollup: %s appends the spend report to %s\n"+
+			"queue: weekly tokens: %s appends the oc-tokens report to %s\n",
+		e.RepoDir, e.Slug, passUnitPrefix(e.Slug)+"*.service", instanceRollupTimerName(e), filepath.Join(e.Root, "rollup.log"),
+		instanceTokensTimerName(e), filepath.Join(e.Root, "tokens.log")) + align
 	if out != want {
 		t.Fatalf("output:\nwant: %q\ngot:  %q", want, out)
 	}
@@ -396,6 +403,8 @@ func TestInstallRendersUnitsAmpersandRoot(t *testing.T) {
 		{instanceTimerName(e), timerTemplateName},
 		{instanceRollupServiceName(e), rollupServiceTempl},
 		{instanceRollupTimerName(e), rollupTimerTempl},
+		{instanceTokensServiceName(e), tokensServiceTempl},
+		{instanceTokensTimerName(e), tokensTimerTempl},
 		{instanceRespondServiceName(e), respondServiceTempl},
 	} {
 		rendered, err := os.ReadFile(filepath.Join(units, unit.installed))
@@ -879,6 +888,8 @@ func TestUninstallRemovesUnits(t *testing.T) {
 		filepath.Join(units, instanceEnvName(e)),
 		filepath.Join(units, instanceRollupServiceName(e)),
 		filepath.Join(units, instanceRollupTimerName(e)),
+		filepath.Join(units, instanceTokensServiceName(e)),
+		filepath.Join(units, instanceTokensTimerName(e)),
 	}
 	for _, path := range created {
 		if err := os.WriteFile(path, []byte("unit\n"), 0o644); err != nil {
@@ -921,6 +932,8 @@ func TestUninstallWithoutSystemctl(t *testing.T) {
 		filepath.Join(units, instanceEnvName(e)),
 		filepath.Join(units, instanceRollupServiceName(e)),
 		filepath.Join(units, instanceRollupTimerName(e)),
+		filepath.Join(units, instanceTokensServiceName(e)),
+		filepath.Join(units, instanceTokensTimerName(e)),
 	}
 	for _, path := range created {
 		if err := os.WriteFile(path, []byte("unit\n"), 0o644); err != nil {
@@ -1080,6 +1093,8 @@ func TestUninstallRemovesLegacyInstanceFiles(t *testing.T) {
 		filepath.Join(units, instanceEnvName(e)),
 		filepath.Join(units, instanceRollupServiceName(e)),
 		filepath.Join(units, instanceRollupTimerName(e)),
+		filepath.Join(units, instanceTokensServiceName(e)),
+		filepath.Join(units, instanceTokensTimerName(e)),
 	}
 	for _, path := range created {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

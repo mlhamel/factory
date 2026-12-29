@@ -1,0 +1,36 @@
+# opencode-queue-tokens@.service — systemd template unit running the
+# weekly token-efficiency report for one repo's agent task queue: one
+# `opencode/bin/oc-tokens --days 7` pass whose output appends to
+# <state root>/tokens.log (issue #1201 — the token-efficiency cadence;
+# the report reaches a human without anyone remembering to run it, so
+# the scheduled pass accumulates into the durable, human-readable
+# append file beside rollup.log; the journal stays the secondary
+# history). oc-tokens is the opencode-DB lens that the costs.jsonl
+# rollup does not have: cache-read ratios, zero-cache burn, message
+# spirals and per-agent/model efficiency, over the machine's own
+# recent opencode sessions (sessions that ran in ephemeral sandboxes
+# show up only while their DB survives — the rollup owns their durable
+# spend ledger). Installed by `factory install`, which replaces
+# @FACTORY_ROOT@ with the repo root and @STATE_ROOT@ with the repo's
+# queue state root (no factory-binary placeholder appears: the unit
+# runs the repo's oc-tokens script, not the installed binary), and
+# writes instances
+# opencode-queue-tokens@<instance>.service sharing the drainer's
+# EnvironmentFile. Do not edit the installed copy by hand — re-run
+# install after changing this template. Type=oneshot: the timer
+# starts one pass per week; a missing DB is not an error (oc-tokens
+# prints a note and exits 0), so a machine with no opencode history
+# never turns the pass red.
+[Unit]
+Description=Agent task queue weekly token-efficiency report for %i
+
+[Service]
+Type=oneshot
+EnvironmentFile=-%h/.config/systemd/user/opencode-queue@%i.env
+WorkingDirectory=@FACTORY_ROOT@
+ExecStart=@FACTORY_ROOT@/opencode/bin/oc-tokens --days 7
+StandardOutput=append:@STATE_ROOT@/tokens.log
+StandardError=append:@STATE_ROOT@/tokens.log
+
+[Install]
+WantedBy=default.target

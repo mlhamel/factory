@@ -257,6 +257,29 @@ pass red. `factory uninstall` removes the rollup pair with the
 drainer's; agent sync treats a pair-less pre-rollup install as not
 drift and prints the re-run hint instead.
 
+### Weekly token-efficiency report
+
+Alongside the rollup pair the install also lays down
+`opencode-queue-tokens@<repo>.{service,timer}`: one
+`opencode/bin/oc-tokens --days 7` pass a week
+(`OnCalendar=Mon *-*-* 06:30:00`, a half hour after the spend rollup,
+`Persistent=true` for a pass missed while the machine was off) whose
+report appends to
+`~/.local/share/factory/queue/<owner--repo>/tokens.log`. The pass is
+read-only over the queue — it never writes to GitHub — and exits 0
+quietly when no opencode session database is found, so a machine with
+no opencode history never turns the pass red. Where
+`rollup.log` is the durable spend ledger (`costs.jsonl` costs),
+`tokens.log` is the opencode-DB efficiency lens: cache-read ratios,
+zero-cache burn, message spirals and per-agent/model efficiency over
+the machine's own recent opencode sessions (sessions that ran in
+ephemeral sandboxes show up only while their database survives).
+The unit runs the repo's `oc-tokens` script directly — not the
+factory binary — so it never participates in the binary-drift row of
+`factory status`. `factory uninstall` removes the tokens pair with
+the drainer's; agent sync treats a pair-less pre-tokens install as
+not drift and prints the re-run hint instead.
+
 ### Cost-history stats
 
 `factory stats` is a read-only lens over the same `costs.jsonl`

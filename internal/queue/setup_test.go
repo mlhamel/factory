@@ -1326,7 +1326,7 @@ func TestSetupCheckAfterSetupReportsReady(t *testing.T) {
 		"agents: tooling boundary already present",
 		"template: already present (.github/ISSUE_TEMPLATE/agent-task.md)",
 		"label-state: reconciled by the drainer pass on mlhamel/second-velocity — no per-repo files required",
-		"units: all 6 present",
+		"units: all 8 present",
 		"queue: setup report",
 		"  labels: present",
 		"  agents: present",

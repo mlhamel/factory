@@ -820,6 +820,22 @@ case "$*" in
     if [ -n "${STUB_SYSTEMCTL_ROLLUP_STATE_FILE:-}" ]; then : > "${STUB_SYSTEMCTL_ROLLUP_STATE_FILE}"; fi
     exit 0
     ;;
+  "--user is-active opencode-queue-tokens@"*".timer")
+    # The weekly tokens timer answers with its own knobs
+    # (STUB_SYSTEMCTL_TOKENS_*), stateful like the rollup's, so
+    # a case stopping one timer does not cascade into the other's
+    # checks.
+    if [ -n "${STUB_SYSTEMCTL_TOKENS_STATE_FILE:-}" ] && [ -f "${STUB_SYSTEMCTL_TOKENS_STATE_FILE}" ]; then
+      printf 'active\n'
+      exit 0
+    fi
+    printf '%s\n' "${STUB_SYSTEMCTL_TOKENS_TIMER:-active}"
+    if [ "${STUB_SYSTEMCTL_TOKENS_TIMER:-active}" = "active" ]; then exit 0; else exit 3; fi
+    ;;
+  "--user restart opencode-queue-tokens@"*".timer")
+    if [ -n "${STUB_SYSTEMCTL_TOKENS_STATE_FILE:-}" ]; then : > "${STUB_SYSTEMCTL_TOKENS_STATE_FILE}"; fi
+    exit 0
+    ;;
   "restart docker")
     # The gvisor installer's forced daemon restart: when the case seeds
     # STUB_DOCKER_INFO_POST_RESTART, the live-daemon probe (docker info,
@@ -926,10 +942,11 @@ GO_EOF
 # --- queue unit helpers (sync.sh and status cases) --------------------
 
 # install_queue_units stages one drainer instance exactly the way
-# `factory install` renders it: all four units (the drain pair
-# and the weekly-rollup pair) come from the repo templates with the
-# same four substitutions the installer applies — @FACTORY_ROOT@
-# replaced by the repo root, @SELF_BIN@ by the binary the unit runs
+# `factory install` renders it: the drain pair with its env file and
+# the weekly-rollup and weekly-tokens pairs all come from the repo
+# templates with the same four substitutions the installer applies —
+# @FACTORY_ROOT@ replaced by the repo root, @SELF_BIN@ by the binary
+# the unit runs
 # (issue #255: the installing binary; the default here is
 # ~/.local/bin/factory, where make install puts it; the first
 # argument overrides for per-binary installs like build/factory),
@@ -943,6 +960,8 @@ GO_EOF
 # arbitrary — sync and status derive it from the staged unit's own
 # name. SKIP_ROLLUP_UNITS=1 stages the pre-rollup history (#385): a
 # pair-only install with no rollup units on disk.
+# SKIP_TOKENS_UNITS=1 stages the pre-tokens history (#1201): an
+# install with the rollup pair but no tokens units on disk.
 QUEUE_SLUG="mlhamel--factory"
 
 install_queue_units() {
@@ -964,6 +983,11 @@ install_queue_units() {
   local state="${HOME}/.local/share/factory/queue/${QUEUE_SLUG}"
   sed -e "s|@FACTORY_ROOT@|${ROOT//&/\\&}|g" -e "s|@SELF_BIN@|${self//&/\\&}|g" -e "s|@STATE_ROOT@|${state//&/\\&}|g" "${ROOT}/internal/queue/templates/opencode-queue-rollup@.service" > "${dir}/opencode-queue-rollup@${QUEUE_SLUG}.service"
   sed "s|@FACTORY_ROOT@|${ROOT//&/\\&}|g" "${ROOT}/internal/queue/templates/opencode-queue-rollup@.timer" > "${dir}/opencode-queue-rollup@${QUEUE_SLUG}.timer"
+  if [ "${SKIP_TOKENS_UNITS:-0}" = "1" ]; then
+    return 0
+  fi
+  sed -e "s|@FACTORY_ROOT@|${ROOT//&/\\&}|g" -e "s|@SELF_BIN@|${self//&/\\&}|g" -e "s|@STATE_ROOT@|${state//&/\\&}|g" "${ROOT}/internal/queue/templates/opencode-queue-tokens@.service" > "${dir}/opencode-queue-tokens@${QUEUE_SLUG}.service"
+  sed "s|@FACTORY_ROOT@|${ROOT//&/\\&}|g" "${ROOT}/internal/queue/templates/opencode-queue-tokens@.timer" > "${dir}/opencode-queue-tokens@${QUEUE_SLUG}.timer"
 }
 
 stub_getfacl() {

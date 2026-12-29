@@ -482,6 +482,38 @@ check_queue() {
   if [ "${rollup_found}" = "0" ]; then
     echo "[queue] rollup: not installed — re-run: factory install for the weekly spend report"
   fi
+  # The weekly token-efficiency units (issue #1201) compare the same
+  # way as the rollup pair above — identical substitution story, and
+  # absence (a pre-tokens install) is likewise not drift.
+  local tokens_found=0
+  for unit in "${HOME}"/.config/systemd/user/opencode-queue-tokens@*.timer; do
+    [ -f "${unit}" ] || continue
+    tokens_found=1
+    slug="$(basename "${unit}")"
+    slug="${slug#opencode-queue-tokens@}"
+    slug="${slug%.timer}"
+    root="$(queue_instance_root "${slug}")"
+    if [ -z "${root}" ]; then
+      echo "[queue] drift: opencode-queue@${slug}.env has no QUEUE_REPO_DIR — cannot verify its tokens units (re-run: factory install)"
+      DRIFT_QUEUE=1
+      continue
+    fi
+    self="$(queue_self_bin "${HOME}/.config/systemd/user/opencode-queue-tokens@${slug}.service")"
+    interval="$(queue_interval_minutes "${slug}" "${root}")"
+    for kind in service timer; do
+      if ! diff -q <(render_queue_unit "${QUEUE_TEMPLATES}/opencode-queue-tokens@.${kind}" "${root}" "${self}" "$(queue_instance_state_root "${slug}")" "${interval}") "${HOME}/.config/systemd/user/opencode-queue-tokens@${slug}.${kind}" >/dev/null 2>&1; then
+        echo "[queue] drift: opencode-queue-tokens@${slug}.${kind} differs from the repo template"
+        DRIFT_QUEUE=1
+      fi
+    done
+    if [ "$(systemctl --user is-active "opencode-queue-tokens@${slug}.timer" 2>/dev/null || true)" != "active" ]; then
+      echo "[queue] drift: opencode-queue-tokens@${slug}.timer not running"
+      DRIFT_QUEUE=1
+    fi
+  done
+  if [ "${tokens_found}" = "0" ]; then
+    echo "[queue] tokens: not installed — re-run: factory install for the weekly token report"
+  fi
   # The agent session runs the binary it started with: an opencode
   # realignment leaves the drainer on the old binary until the timer
   # fires again — same reasoning as the web UI, only the next pass
@@ -595,6 +627,25 @@ fix_queue() {
       fi
     done
   done
+  for unit in "${HOME}"/.config/systemd/user/opencode-queue-tokens@*.timer; do
+    [ -f "${unit}" ] || continue
+    slug="$(basename "${unit}")"
+    slug="${slug#opencode-queue-tokens@}"
+    slug="${slug%.timer}"
+    root="$(queue_instance_root "${slug}")"
+    if [ -z "${root}" ]; then
+      echo "[queue] warn: opencode-queue@${slug}.env has no QUEUE_REPO_DIR — cannot refresh its tokens units (re-run: factory install)"
+      continue
+    fi
+    self="$(queue_self_bin "${HOME}/.config/systemd/user/opencode-queue-tokens@${slug}.service")"
+    interval="$(queue_interval_minutes "${slug}" "${root}")"
+    for kind in service timer; do
+      if [ "$(refresh_drain_unit "${QUEUE_TEMPLATES}/opencode-queue-tokens@.${kind}" "${HOME}/.config/systemd/user/opencode-queue-tokens@${slug}.${kind}" "${root}" "${self}" "$(queue_instance_state_root "${slug}")" "${interval}")" = "1" ]; then
+        echo "[queue] aligning: refreshing opencode-queue-tokens@${slug}.${kind} from the repo template..."
+        changed=1
+      fi
+    done
+  done
   if [ "${changed}" = "1" ]; then
     systemctl --user daemon-reload
   fi
@@ -613,6 +664,14 @@ fix_queue() {
     slug="${slug%.timer}"
     echo "[queue] aligning: restarting opencode-queue-rollup@${slug}.timer..."
     systemctl --user restart "opencode-queue-rollup@${slug}.timer" || echo "[queue] warn: could not restart opencode-queue-rollup@${slug}.timer — it stays stopped until started again"
+  done
+  for unit in "${HOME}"/.config/systemd/user/opencode-queue-tokens@*.timer; do
+    [ -f "${unit}" ] || continue
+    slug="$(basename "${unit}")"
+    slug="${slug#opencode-queue-tokens@}"
+    slug="${slug%.timer}"
+    echo "[queue] aligning: restarting opencode-queue-tokens@${slug}.timer..."
+    systemctl --user restart "opencode-queue-tokens@${slug}.timer" || echo "[queue] warn: could not restart opencode-queue-tokens@${slug}.timer — it stays stopped until started again"
   done
 }
 

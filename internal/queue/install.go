@@ -18,7 +18,7 @@ import (
 	"github.com/mlhamel/factory/internal/spinner"
 )
 
-//go:embed templates/opencode-queue@.service templates/opencode-queue@.timer templates/opencode-queue-respond@.service templates/opencode-queue-rollup@.service templates/opencode-queue-rollup@.timer
+//go:embed templates/opencode-queue@.service templates/opencode-queue@.timer templates/opencode-queue-respond@.service templates/opencode-queue-rollup@.service templates/opencode-queue-rollup@.timer templates/opencode-queue-tokens@.service templates/opencode-queue-tokens@.timer
 var unitTemplates embed.FS
 
 // Pre-rename unit names (issue #135): only the legacy-removal and
@@ -52,6 +52,14 @@ func instanceRollupServiceName(e *Env) string {
 
 func instanceRollupTimerName(e *Env) string {
 	return fmt.Sprintf("opencode-queue-rollup@%s.timer", e.Slug)
+}
+
+func instanceTokensServiceName(e *Env) string {
+	return fmt.Sprintf("opencode-queue-tokens@%s.service", e.Slug)
+}
+
+func instanceTokensTimerName(e *Env) string {
+	return fmt.Sprintf("opencode-queue-tokens@%s.timer", e.Slug)
 }
 
 func instanceEnvName(e *Env) string {
@@ -331,6 +339,12 @@ func Install(e *Env) (string, string, error) {
 		{timerTemplateName, instanceTimerName(e)},
 		{rollupServiceTempl, instanceRollupServiceName(e)},
 		{rollupTimerTempl, instanceRollupTimerName(e)},
+		// Issue #1201: the token-efficiency cadence rides the same
+		// install pass — one weekly oc-tokens lens over the machine's
+		// own opencode sessions, appended to tokens.log beside the
+		// rollup's spend report.
+		{tokensServiceTempl, instanceTokensServiceName(e)},
+		{tokensTimerTempl, instanceTokensTimerName(e)},
 		// Issue #727: the respond instance renders here too — one
 		// plain install pass re-renders it so a drifted ExecStart (a
 		// CLI the binary no longer spells, the #718-style crash loop)
@@ -374,6 +388,9 @@ func Install(e *Env) (string, string, error) {
 	if err := exec.Command("systemctl", "--user", "enable", "--now", instanceRollupTimerName(e)).Run(); err != nil {
 		return "", "", err
 	}
+	if err := exec.Command("systemctl", "--user", "enable", "--now", instanceTokensTimerName(e)).Run(); err != nil {
+		return "", "", err
+	}
 	out := ""
 	if migrated {
 		out += fmt.Sprintf(
@@ -386,7 +403,10 @@ func Install(e *Env) (string, string, error) {
 			"queue: repo %s, checkout %s, instance %s\n"+
 			"queue: watch it: journalctl --user -u '%s' -f\n"+
 			"queue: run one pass now: factory run\n"+
-			"queue: weekly rollup: %s appends the spend report to %s\n", cadencePhrase(e.timerIntervalMinutes()), repo, root, e.Slug, passUnitPrefix(e.Slug)+"*.service", instanceRollupTimerName(e), filepath.Join(e.Root, "rollup.log"))
+			"queue: weekly rollup: %s appends the spend report to %s\n"+
+			"queue: weekly tokens: %s appends the oc-tokens report to %s\n",
+		cadencePhrase(e.timerIntervalMinutes()), repo, root, e.Slug, passUnitPrefix(e.Slug)+"*.service", instanceRollupTimerName(e), filepath.Join(e.Root, "rollup.log"),
+		instanceTokensTimerName(e), filepath.Join(e.Root, "tokens.log"))
 	out += keptKnobsNote(kept)
 	if wasActive {
 		out += alignRespondUnit(e, respond)
@@ -500,7 +520,8 @@ func oldLayoutStateExists(e *Env) bool {
 func Uninstall(e *Env) (string, error) {
 	timer := instanceTimerName(e)
 	removed := []string{legacyServiceName, legacyTimerName, instanceServiceName(e), timer,
-		instanceRollupServiceName(e), instanceRollupTimerName(e)}
+		instanceRollupServiceName(e), instanceRollupTimerName(e),
+		instanceTokensServiceName(e), instanceTokensTimerName(e)}
 	stopLegacyUnits(e)
 	stopPassUnits(e)
 	for _, name := range removed {
@@ -607,10 +628,10 @@ func systemctlUnitActive(unit string) bool {
 	return err == nil && strings.TrimSpace(string(out)) == "active"
 }
 
-// unitFileNames lists the six per-repo artifacts Install renders into
-// UnitDir: the five instance units plus the env file feeding them —
-// the file set both the setup report row (#746) and the --check line
-// verify.
+// unitFileNames lists the eight per-repo artifacts Install renders
+// into UnitDir: the seven instance units plus the env file feeding
+// them — the file set both the setup report row (#746) and the
+// --check line verify.
 func unitFileNames(e *Env) []string {
 	return []string{
 		instanceServiceName(e),
@@ -618,6 +639,8 @@ func unitFileNames(e *Env) []string {
 		instanceRespondServiceName(e),
 		instanceRollupServiceName(e),
 		instanceRollupTimerName(e),
+		instanceTokensServiceName(e),
+		instanceTokensTimerName(e),
 		instanceEnvName(e),
 	}
 }

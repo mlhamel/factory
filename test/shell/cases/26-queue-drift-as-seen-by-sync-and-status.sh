@@ -336,3 +336,62 @@ case_sync_queue_rollup_absent() {
   check_not_contains "${CASE_HOME}/out.log" "differs from the repo template" "nothing else is flagged"
   finish_case
 }
+
+case_sync_queue_tokens_down() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  seed_image_stamps
+  stub_systemctl
+  install_queue_units
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  export STUB_SYSTEMCTL_TOKENS_TIMER=inactive
+  export STUB_SYSTEMCTL_TOKENS_STATE_FILE="${CASE_HOME}/tokens-active"
+  bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "sync restarts a tokens timer that is down"
+  check_contains "${CASE_HOME}/out.log" "[queue] drift: opencode-queue-tokens@${QUEUE_SLUG}.timer not running" "the down tokens timer is reported"
+  check_contains "${STUB_LOG}" "systemctl --user restart opencode-queue-tokens@${QUEUE_SLUG}.timer" "the tokens timer is restarted"
+  check_contains "${CASE_HOME}/out.log" "sync: all components at the pinned versions" "re-check confirms the alignment"
+  finish_case
+}
+
+case_sync_queue_tokens_diverged() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  seed_image_stamps
+  stub_systemctl
+  install_queue_units
+  printf '# hand-edited\n' >> "${CASE_HOME}/.config/systemd/user/opencode-queue-tokens@${QUEUE_SLUG}.service"
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  bash "${ROOT}/sync.sh" --check > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc_nonzero "${rc}" "--check exits non-zero on tokens drift"
+  check_contains "${CASE_HOME}/out.log" "[queue] drift: opencode-queue-tokens@${QUEUE_SLUG}.service differs from the repo template" "the diverged tokens unit is reported"
+  check_not_contains "${STUB_LOG}" "restart opencode-queue" "a --check run fixes nothing"
+  finish_case
+}
+
+case_sync_queue_tokens_absent() {
+  new_case
+  stub_opencode
+  stub_director
+  stub_docker
+  seed_image_stamps
+  stub_systemctl
+  # A pre-tokens install (issue #1201): the drainer pair and the rollup
+  # pair are current, the tokens pair was never written. Absence is not
+  # drift — sync stays refresh-only — so the check stays green and only
+  # prints the re-run hint.
+  SKIP_TOKENS_UNITS=1 install_queue_units
+  export STUB_DOCKER_PS_A="openhands-canvas"
+  bash "${ROOT}/sync.sh" --check > "${CASE_HOME}/out.log" 2>&1
+  local rc=$?
+  check_rc 0 "${rc}" "an install without tokens units is not drift"
+  check_contains "${CASE_HOME}/out.log" "[queue] tokens: not installed — re-run: factory install for the weekly token report" "the missing tokens pair prints its re-run hint"
+  check_not_contains "${CASE_HOME}/out.log" "differs from the repo template" "nothing else is flagged"
+  finish_case
+}
