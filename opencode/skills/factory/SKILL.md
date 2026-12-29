@@ -26,8 +26,25 @@ itself.
    Missing prek? `uv tool install prek` — setup.sh does the same at bootstrap.
 3. Commit — the pre-commit hook runs the same hooks; if a hook auto-fixes a
    file, the commit aborts → `git add` the fixes → commit again.
-4. Add a `CHANGELOG.md` entry under today's date (`## YYYY-MM-DD`), hash
-   filled in after the commit (amend or a pin commit is fine).
+4. Add the changelog fragment — never hand-edit `CHANGELOG.md`; the
+   changelog GHA folds the `changelog.d/` fragments into it on every
+   push to `master` (`.github/workflows/changelog.yml`), so parallel
+   PRs cannot conflict on the changelog. Commit the change first, then
+   add its fragment as a second commit on the same branch: the file is
+   `changelog.d/YYYY-MM-DD-<short-hash>.md` — the change commit's local
+   date and short hash — and its body is the entry block exactly as it
+   should appear in `CHANGELOG.md`: a leading dash, the hash in
+   backticks, then an em dash — the lead ``"- `<hash>` — "`` — wrapped
+   at 80 columns, with no `##` heading (the fold derives the date
+   section from the filename). Mint the hash in the
+   rebase-then-hash-then-fragment order: rebase onto the latest
+   `master` before the change commit, commit it, then take the hash —
+   a rebase changes a short hash, so a fragment minted before the
+   final commit names a dead commit. Stale-fragment repair rules and
+   the fold's reachability warning live in `opencode/AGENTS.md`
+   ("Changelog fragments"). Prettier and markdownlint both lint
+   `changelog.d/*.md` through the pre-commit hooks; `make changelog`
+   folds locally as a fallback only.
 5. PR flow: push the dated topic branch and open the PR with `gh pr create` when the
    human asks to ship; pushing/merging `master` directly is always the user's action.
    When later editing an existing PR body, preserve the issue-closing keywords
