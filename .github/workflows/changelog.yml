@@ -21,7 +21,10 @@ concurrency:
 # stale queued runs that would otherwise build their PR off an outdated
 # master snapshot. The owner merges the fold PR; that merge re-triggers
 # this workflow, but a completed fold leaves changelog.d/ empty, so the
-# re-run is a no-op (FRAGMENTS=0).
+# re-run is a no-op (FRAGMENTS=0). The PR is opened with a GitHub App
+# installation token minted per run, not GITHUB_TOKEN: events started
+# with GITHUB_TOKEN do not trigger other workflows (anti-recursion), so
+# the required lint check would never run on the fold PR.
 jobs:
   fold:
     runs-on: ubuntu-latest
@@ -55,10 +58,17 @@ jobs:
         uses: j178/prek-action@ffc18817213fd6a7359ef0c4a8f3bcbc1590bee2 # v3.1.2
         with:
           extra-args: --files CHANGELOG.md
+      - name: mint the GitHub App installation token
+        id: app-token
+        if: env.FRAGMENTS != '0'
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          app-id: ${{ secrets.FACTORY_GITHUB_APP_ID }}
+          private-key: ${{ secrets.FACTORY_GITHUB_APP_KEY }}
       - name: commit the fold and open its PR
         if: env.FRAGMENTS != '0'
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           if git diff --quiet -- CHANGELOG.md && [ -z "$(git status --porcelain -- changelog.d)" ]; then
             printf 'fold produced no diff\n' >> "$GITHUB_STEP_SUMMARY"

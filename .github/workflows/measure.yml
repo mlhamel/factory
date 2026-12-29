@@ -50,11 +50,21 @@ jobs:
       # bypasser, so a direct push to master is rejected (GH006). The
       # results land on a per-date fold branch instead and their pull
       # request is opened here; the owner merges it, which completes the
-      # recording.
+      # recording. The PR is opened with a GitHub App installation token
+      # minted per run, not GITHUB_TOKEN: workflow events started with
+      # GITHUB_TOKEN do not trigger other workflows (anti-recursion), so
+      # the required lint check would never run on the results PR.
+      - name: Mint the GitHub App installation token
+        id: app-token
+        if: always()
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          app-id: ${{ secrets.FACTORY_GITHUB_APP_ID }}
+          private-key: ${{ secrets.FACTORY_GITHUB_APP_KEY }}
       - name: Record results
         if: always()
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
