@@ -8,8 +8,6 @@
 08	setup-director	254	17	0	setup-director.sh
 09	setup-director-on-darwin	26	1	0	setup-director.sh on Darwin
 10	bin-oc-tokens	339	15	0	bin/oc-tokens
-11	bin-oh-fix	83	5	0	bin/oh-fix
-12	openhands-openhands	470	20	0	openhands/openhands.sh
 13	banner	119	6	0	banner.sh
 14	cmd-factory-go-sign-e2e	159	6	0	cmd/factory Go sign e2e
 15	sync-cases-sync-make-sync	333	16	0	sync cases (sync.sh / make sync)

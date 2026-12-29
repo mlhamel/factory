@@ -20,7 +20,6 @@ case_setup_skip_pinned() {
   check_contains "${CASE_HOME}/out.log" "bootstrap complete" "bootstrap completes"
   check_not_contains "${STUB_LOG}" "opencode.ai" "no installer download when pinned version is present"
   check_symlink_to "${CASE_HOME}/.config/opencode" "${ROOT}/opencode" "config symlink deployed"
-  check_symlink_to "${CASE_HOME}/.local/bin/oh-fix" "${ROOT}/opencode/bin/oh-fix" "oh-fix installed to ~/.local/bin"
   finish_case
 }
 
@@ -67,7 +66,6 @@ case_setup_fresh() {
   check_contains "${CASE_HOME}/out.log" "not on PATH" "warns the binary is not on PATH yet"
   check_contains "${CASE_HOME}/out.log" "bootstrap complete" "bootstrap completes"
   check_symlink_to "${CASE_HOME}/.config/opencode" "${ROOT}/opencode" "config symlink deployed"
-  check_symlink_to "${CASE_HOME}/.local/bin/oh-fix" "${ROOT}/opencode/bin/oh-fix" "oh-fix installed to ~/.local/bin"
   finish_case
 }
 

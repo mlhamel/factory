@@ -19,23 +19,6 @@ case_ollama_happy() {
   finish_case
 }
 
-case_openhands_state_failures() {
-  new_case
-  stub_docker
-  STUB_DOCKER_PS_A=openhands-canvas STUB_DOCKER_STOP_RC=1 \
-    bash "${ROOT}/openhands/openhands.sh" migrate-state > "${CASE_HOME}/stop.log" 2>&1
-  check_rc_nonzero "$?" "failed stop aborts state migration"
-  check_not_contains "$STUB_LOG" "--entrypoint tar" "backup does not race a failed stop"
-  : > "$STUB_LOG"
-  STUB_DOCKER_TAR_RC=1 bash "${ROOT}/openhands/openhands.sh" migrate-state > "${CASE_HOME}/tar.log" 2>&1
-  check_rc_nonzero "$?" "failed backup aborts state migration"
-  check_not_contains "$STUB_LOG" "dst=/migrate-ownership.sh" "failed backup never changes ownership"
-  : > "$STUB_LOG"
-  STUB_DOCKER_MIGRATE_RC=1 bash "${ROOT}/openhands/openhands.sh" migrate-state > "${CASE_HOME}/migrate.log" 2>&1
-  check_rc_nonzero "$?" "failed ownership migration stays failed"
-  check_not_contains "${CASE_HOME}/migrate.log" "Migration done" "no false success after migration error"
-  finish_case
-}
 case_ollama_local_fail() {
   new_case
   stub_curl

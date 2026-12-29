@@ -2,7 +2,7 @@
 
 Committed tests for the things that used to be covered only by lint and
 by uncommitted shadow harnesses: the opencode plugins and the shell
-scripts under `opencode/` (the bootstrap scripts, `bin/oc-tokens` and `bin/oh-fix`).
+scripts under `opencode/` (the bootstrap scripts and `bin/oc-tokens`).
 Both suites run in CI (`.github/workflows/lint.yml`,
 job `test`) and locally with no extra dependencies.
 
@@ -17,10 +17,7 @@ bash test/shell/unit.sh              # run.sh helper unit tests (seconds)
 bash test/shell/unit.sh cleanup      # only scenarios matching "cleanup"
 bash test/shell/run.sh ollama        # only cases matching "ollama"
 bash test/shell/run.sh oc-tokens     # only oc-tokens cases (real SQLite fixture)
-bash test/shell/run.sh oh-fix        # only oh-fix cases (ownership fixtures)
-bash test/shell/run.sh openhands     # only openhands cases (stub docker)
 bash test/shell/run.sh exec-bits     # only the exec-bit guard on tracked scripts
-bash test/shell/openhands-docker.sh  # opt-in: real Docker, disposable Git/state fixtures
 ```
 
 Shell-stage-only changes iterate with `make test-shell` (unit.sh + run.sh,
@@ -165,14 +162,6 @@ snapshot exec copies `cases/` alongside `run.sh` too, so a mid-run edit
 of either is covered the same way (issue #848, the split of the former
 10 000-line `run.sh` monolith).
 
-The OpenHands host-identity cases cover distinct UID/GID values, root
-refusal, legacy-container rejection, key ACL retirement, selected-repo
-migration boundaries, and private backup ordering. The separate opt-in
-`test/shell/openhands-docker.sh` builds the pinned derived image and
-exercises actual Git writes from both host and container plus legacy
-ownership/state migration in temporary directories. It needs Docker,
-does not mount real projects/state/keys, and is not part of `make test`.
-
 Each case runs the real script with a scratch HOME and stub binaries on
 PATH: no sudo, no apt, no network, no model downloads. Stubs log every
 invocation to `$STUB_LOG`. When a case fails, its scratch sandbox (the
@@ -227,32 +216,6 @@ the failure directories are safe to clear by hand. Cases (169):
   tokens that a builder rewrites to the current epoch millis, so the
   `--days` cases never rot; `--days 0` is pinned as a real cutoff because
   the parser accepts `0` but must not treat it as "no filter".
-- `opencode/bin/oh-fix`: ownership cases with fixtures owned by the current
-  uid (`OH_CANVAS_UID` set to it, so they count as the agent's without root)
-  and a pass-through `sudo` stub: happy path (stray `+x` removed from text,
-  shebang script gains `+x`, binary untouched, file inside a 700 dir),
-  dry-run (nothing changes), refusal outside the allowed root, and no-args
-  (current git repo detected).
-- `openhands/openhands.sh`: setup cases with a stub `docker` (plus stub
-  setfacl/getfacl/curl), so no container ever starts: help (exit 0, names
-  the script and the ACP model), stubbed `up` (exit 0, Canvas URL and
-  opencode version in the summary, config written in the v2 schema with
-  the Ollama gateway base URL, the GLM model and 64k context/output
-  floors, valid JSON, `docker run` logged with the pinned image, config
-  copied in with `mkdir -p` + `docker cp` + `chown` and no read-only file
-  mount), and stubbed `status` (container
-  running, UI reachable, version reported). Both pins come from root
-  `versions.env` (`OPENCODE_VERSION`, `AGENT_CANVAS_VERSION`): the `up`
-  cases verify the image tag, reinstall a container opencode older than
-  the pin through the official v2 installer (a leftover 1.x binary would
-  be fatal), and surface bounded logs on startup
-  failures before any config copy; stopped status skips internal
-  checks; incompatible GitHub App mounts require recreation. Two
-  additional cases use real `setfacl`/`getfacl` on scratch keys to verify
-  repeated setup and reject unsafe ACLs (skipped if ACL tools are
-  unavailable). The Docker steps themselves
-  are not covered here — the first live run on the Framework is the real
-  test.
 - `exec-bits`: every tracked script (file whose first line is a shebang)
   keeps its executable bit — the git-tracked mode and the worktree bit
   must agree, and scripts outside `test/` and `eval/` must be tracked
