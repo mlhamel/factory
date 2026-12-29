@@ -722,7 +722,15 @@ func (d *statsData) keep(en *costEntry, t time.Time) {
 	// their known tokens, the denominator the PR sessions that carry
 	// token data — unknown-PR spend never dilutes the mean.
 	if en.Outcome == "pr" && statsHasTokens(en) {
-		g.prTok += rollupParseInt(string(*en.TokensIn)) + rollupParseInt(string(*en.TokensOut))
+		// Either side present counts (statsHasTokens): sum the tokens
+		// the record carries — a null half contributes nothing, never
+		// a deref.
+		if en.TokensIn != nil {
+			g.prTok += rollupParseInt(string(*en.TokensIn))
+		}
+		if en.TokensOut != nil {
+			g.prTok += rollupParseInt(string(*en.TokensOut))
+		}
 		g.prTokN++
 	}
 	// #1176: the estimate lens rides the same keep — totals over the
@@ -1204,6 +1212,7 @@ func statsGroupsText(d *statsData) string {
 		d.opts.group)
 	statsGroupTable(b, d)
 	statsDistributionsText(b, d)
+	statsIdentitiesText(b, d) // #1198: run identity, visible not guessable
 	statsCostText(b, d)
 	if statsIsTemporal(d.opts.group) {
 		statsCharts(b, d)
@@ -1664,8 +1673,143 @@ func statsSessionLabel(d *statsData, en *costEntry) string {
 	if en.TokensOut != nil {
 		outTxt = rollupTok(rollupParseInt(string(*en.TokensOut)))
 	}
-	return fmt.Sprintf("%s%s — %s · %s · in %s, out %s",
+	label := fmt.Sprintf("%s%s — %s · %s · in %s, out %s",
 		prefix, stamp, out, durTxt, inTxt, outTxt)
+	// #1198: the run identity rides on the row when the record carries
+	// one — the model that was requested, the backend digest when one
+	// is on file, and the prompt template's digest. Pre-#1198 records
+	// show none of it: the row keeps its old shape.
+	idTxt := statsIdentityCell(*en)
+	if idTxt != "" {
+		label += " · " + idTxt
+	}
+	return label
+}
+
+// ---- #1198 run identity: model + digests visible on the lens ----
+
+// statsJSONIdentity is one distinct run-identity tuple in the window:
+// the requested model plus the digests that were on record for it,
+// with how often the tuple appeared and when last. A model change, a
+// model-digest fill or a prompt-template edit each mint a new tuple,
+// so two recorded runs compare by reading the tuples — visible, not
+// guessable.
+type statsJSONIdentity struct {
+	Model        string  `json:"model"`
+	ModelDigest  *string `json:"model_digest"`
+	PromptDigest *string `json:"prompt_digest"`
+	Sessions     int     `json:"sessions"`
+	Last         *string `json:"last"`
+}
+
+// statsIdentityCell renders one entry's inline identity for the text
+// lens: only the pieces the record carries, empty when it carries
+// none (pre-#1198 lines keep their old row shape).
+func statsIdentityCell(en costEntry) string {
+	parts := []string{}
+	if m := strings.TrimSpace(en.Model); m != "" {
+		parts = append(parts, "model "+m)
+	}
+	if d := strings.TrimSpace(en.ModelDigest); d != "" {
+		parts = append(parts, "mdig "+d)
+	}
+	if d := strings.TrimSpace(en.PromptDigest); d != "" {
+		parts = append(parts, "prompt "+d)
+	}
+	return strings.Join(parts, " · ")
+}
+
+// statsIdentities folds the window's records into distinct identity
+// tuples, newest-recorded first so the recent session's tuple leads.
+func statsIdentities(d *statsData) []statsJSONIdentity {
+	type idKey struct{ model, mdig, prompt string }
+	type idRow struct {
+		statsJSONIdentity
+		last time.Time
+		key  idKey
+	}
+	rows := make([]idRow, 0, 2)
+	for i := range d.kept {
+		en := d.kept[i]
+		k := idKey{
+			strings.TrimSpace(en.Model),
+			strings.TrimSpace(en.ModelDigest),
+			strings.TrimSpace(en.PromptDigest),
+		}
+		found := -1
+		for j := range rows {
+			if rows[j].key == k {
+				found = j
+				break
+			}
+		}
+		if found < 0 {
+			rows = append(rows, idRow{
+				statsJSONIdentity{
+					Model:        k.model,
+					ModelDigest:  statsStrPtr(k.mdig),
+					PromptDigest: statsStrPtr(k.prompt),
+				},
+				time.Time{},
+				k,
+			})
+			found = len(rows) - 1
+		}
+		rows[found].Sessions++
+		if t, ok := statsTime(en.Time); ok && t.After(rows[found].last) {
+			rows[found].last = t
+		}
+	}
+	out := make([]statsJSONIdentity, 0, len(rows))
+	sort.SliceStable(rows, func(i, j int) bool {
+		if !rows[i].last.Equal(rows[j].last) {
+			return rows[i].last.After(rows[j].last)
+		}
+		return rows[i].key.model < rows[j].key.model
+	})
+	for _, r := range rows {
+		id := r.statsJSONIdentity
+		if !r.last.IsZero() {
+			s := r.last.Local().Format(time.RFC3339)
+			id.Last = &s
+		}
+		out = append(out, id)
+	}
+	return out
+}
+
+// statsIdentitiesText renders the window's identity tuples under the
+// distributions: one line each, newest first — the at-a-glance answer
+// to "did these two runs run the same model on the same prompt?".
+func statsIdentitiesText(b *strings.Builder, d *statsData) {
+	ids := statsIdentities(d)
+	if len(ids) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "\n  run identities (distinct model · digests · prompt over the window; any two runs compare by reading these):\n")
+	for _, id := range ids {
+		lastTxt := "?"
+		if id.Last != nil {
+			if t, err := time.Parse(time.RFC3339, *id.Last); err == nil {
+				lastTxt = t.Local().Format("2006-01-02 15:04")
+			} else {
+				lastTxt = *id.Last
+			}
+		}
+		md, pd := "-", "-"
+		if id.ModelDigest != nil {
+			md = *id.ModelDigest
+		}
+		if id.PromptDigest != nil {
+			pd = *id.PromptDigest
+		}
+		modelTxt := id.Model
+		if modelTxt == "" {
+			modelTxt = "(no model)"
+		}
+		fmt.Fprintf(b, "    · %s · mdig %s · prompt %s · %d session(s) · last %s\n",
+			modelTxt, md, pd, id.Sessions, lastTxt)
+	}
 }
 
 // statsIssueText renders the --issue total: every session kind for the
@@ -2195,15 +2339,17 @@ type statsJSONTrend struct {
 }
 
 type statsJSONSession struct {
-	Time      string       `json:"time"`
-	Repo      *string      `json:"repo"`
-	Issue     *string      `json:"issue"`
-	Kind      *string      `json:"kind"`
-	Model     *string      `json:"model"`
-	Outcome   *string      `json:"outcome"`
-	TokensIn  *json.Number `json:"tokens_in"`
-	TokensOut *json.Number `json:"tokens_out"`
-	DurationS *float64     `json:"duration_s"`
+	Time         string       `json:"time"`
+	Repo         *string      `json:"repo"`
+	Issue        *string      `json:"issue"`
+	Kind         *string      `json:"kind"`
+	Model        *string      `json:"model"`
+	ModelDigest  *string      `json:"model_digest"`
+	PromptDigest *string      `json:"prompt_digest"`
+	Outcome      *string      `json:"outcome"`
+	TokensIn     *json.Number `json:"tokens_in"`
+	TokensOut    *json.Number `json:"tokens_out"`
+	DurationS    *float64     `json:"duration_s"`
 }
 
 func statsF64(f float64) *float64 { return &f }
@@ -2305,6 +2451,8 @@ func statsJSONSessionOf(en *costEntry) statsJSONSession {
 	}
 	s.Kind = statsStrPtr(strings.TrimSpace(en.Kind))
 	s.Model = statsStrPtr(strings.TrimSpace(en.Model))
+	s.ModelDigest = statsStrPtr(strings.TrimSpace(en.ModelDigest))
+	s.PromptDigest = statsStrPtr(strings.TrimSpace(en.PromptDigest))
 	s.Outcome = statsStrPtr(strings.TrimSpace(en.Outcome))
 	s.TokensIn = en.TokensIn
 	s.TokensOut = en.TokensOut
@@ -2330,6 +2478,8 @@ func statsGroupsJSON(d *statsData) (string, error) {
 		Trend      *statsJSONTrend   `json:"trend"`
 		Reasons    []statsJSONReason `json:"reasons"`
 		Classes    []statsJSONClass  `json:"classes"`
+		// #1198: the window's distinct run identities — comparable, visible
+		Identities []statsJSONIdentity `json:"identities"`
 		// #1176: omitted until a rate is in play (or the table warned)
 		Cost *statsJSONCost `json:"cost,omitempty"`
 	}{
@@ -2387,6 +2537,8 @@ func statsGroupsJSON(d *statsData) (string, error) {
 	for _, k := range statsDistKeys(d.classes) {
 		doc.Classes = append(doc.Classes, statsJSONClass{Class: k, Count: d.classes[k]})
 	}
+	// #1198: the window's distinct (model, digests, prompt) tuples, newest first.
+	doc.Identities = statsIdentities(d)
 	doc.Cost = statsCostJSON(d)
 	out, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {

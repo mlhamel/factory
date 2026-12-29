@@ -275,7 +275,16 @@ does not know, malformed and undated lines are skipped and counted,
 a log that cannot be read aborts loudly instead of rendering a
 partial view, a missing or empty log prints quietly (in text mode),
 and a note marks when the window reaches back before the log
-starts. The rollup stays: it appends its weekly narrative to
+starts. Per-run identity rides on the same records (#1198): every
+session line is stamped at write time with `prompt_digest` (the
+prompt template's sha256, 12 hex) and carries `model_digest` (the
+backend's own digest when one is on file — remote `:cloud` runs
+have none), and the lens surfaces both on recent sessions — inline
+on costliest rows — plus a distinct run-identities block (a
+`run identities` list in text mode, an `identities` array under
+`--json`: model, digests, session count, last seen, newest first)
+so two recorded runs compare by reading the tuples. The rollup
+stays: it appends its weekly narrative to
 `rollup.log` on a timer, while stats reads the cost log on demand.
 
 A job-level lens sits on the same log (`factory stats 810`): a

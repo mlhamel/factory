@@ -66,6 +66,24 @@ func statsLine(stamp, repo, issue, kind, model, outcome string, tokIn, tokOut, d
 	return b.String()
 }
 
+// statsLineDigest is statsLine plus the #1198 identity fields; empty
+// digests are omitted (a legacy spelling again, hand-fed this time).
+func statsLineDigest(stamp, repo, issue, kind, model, outcome, modelDigest, promptDigest string, tokIn, tokOut, dur any) string {
+	base := statsLine(stamp, repo, issue, kind, model, outcome, tokIn, tokOut, dur)
+	extra := ""
+	for _, kv := range [][2]string{{"model_digest", modelDigest}, {"prompt_digest", promptDigest}} {
+		if kv[1] != "" {
+			// Trailing comma: the injection lands right before
+			// "time", whose separator the field itself provides.
+			extra += fmt.Sprintf("%q:%q,", kv[0], kv[1])
+		}
+	}
+	if extra == "" {
+		return base
+	}
+	return strings.Replace(base, `{"time`, `{`+extra+`"time`, 1)
+}
+
 // statsStampAgo makes an RFC3339 stamp now-hoursAgo hours old.
 func statsStampAgo(hoursAgo float64) string {
 	return time.Now().UTC().Add(-time.Duration(hoursAgo * float64(time.Hour))).Format(time.RFC3339)
@@ -347,7 +365,14 @@ func TestStatsByDimsAndFilters(t *testing.T) {
 		t.Fatalf("--by model must not draw charts:\n%s", out)
 	}
 	iUnknown := strings.Index(out, "<unknown>")
-	if iUnknown >= 0 && strings.LastIndex(out, "stub/model") > iUnknown {
+	// #1198: the run-identities block sits after the dim tables and
+	// restates models by design — the sort-order claim is about the
+	// table region only.
+	dimRegion := out
+	if iIdentities := strings.Index(out, "run identities ("); iIdentities >= 0 {
+		dimRegion = out[:iIdentities]
+	}
+	if iUnknown >= 0 && strings.LastIndex(dimRegion, "stub/model") > iUnknown {
 		t.Fatalf("<unknown> must sort last:\n%s", out)
 	}
 
@@ -824,6 +849,166 @@ func TestStatsIssueJSON(t *testing.T) {
 	}
 	if len(doc.Costliest) != 2 {
 		t.Fatalf("costliest_sessions: %d", len(doc.Costliest))
+	}
+}
+
+// #1198: costliest sessions carry the identity on record; legacy lines
+// surface nil, a writer-stamped line carries the binary's prompt digest.
+func TestStatsIssueJSONSessionDigests(t *testing.T) {
+	e := statsEnv(t)
+	statsWriteRoot(t, e,
+		statsLine(statsStampAgo(2), "mlhamel/factory", `"714"`, "pass", "stub/model", "pr", 1000, 100, 60),
+		statsLine(statsStampAgo(3), "mlhamel/factory", `"714"`, "pass", "stub/model", "needs-human", nil, nil, 180),
+	)
+	tokIn := int64(11)
+	if err := appendCost(&Env{CostFile: filepath.Join(e.Root, "costs.jsonl")}, costRecord{
+		Time: statsStampAgo(1), Repo: "mlhamel/factory", Issue: "714",
+		Kind: "pass", Model: "stub/model", TokensIn: &tokIn, DurationS: 30, Outcome: "pr",
+	}); err != nil {
+		t.Fatalf("appendCost: %v", err)
+	}
+	out, err := Stats(e, []string{"--json", "--issue", "#714"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Costliest []struct {
+			Model        string  `json:"model"`
+			ModelDigest  *string `json:"model_digest"`
+			PromptDigest *string `json:"prompt_digest"`
+		} `json:"costliest_sessions"`
+	}
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("json: %v\n%s", err, out)
+	}
+	if len(doc.Costliest) != 3 {
+		t.Fatalf("costliest_sessions: %d", len(doc.Costliest))
+	}
+	// Exactly the writer-stamped session carries the prompt digest —
+	// the two legacy rows (and any :cloud model) show nothing on record.
+	stamped := 0
+	for _, row := range doc.Costliest {
+		if row.ModelDigest != nil {
+			t.Fatalf(":cloud model digest must stay unset, got %q", *row.ModelDigest)
+		}
+		if row.PromptDigest == nil {
+			continue
+		}
+		if *row.PromptDigest != costPromptDigest() {
+			t.Fatalf("stamped costliest row: %+v", row)
+		}
+		stamped++
+	}
+	if stamped != 1 {
+		t.Fatalf("want exactly 1 stamped costliest row, got %d:\n%s", stamped, out)
+	}
+}
+
+// #1198: the identities tuple — the window folds into distinct
+// (model, model_digest, prompt_digest) rows, newest first, so two
+// recorded runs compare by reading the tuples.
+func TestStatsIdentitiesJSON(t *testing.T) {
+	e := statsEnv(t)
+	statsWriteRoot(t, e,
+		statsLine(statsStampAgo(3), "mlhamel/factory", `"714"`, "pass", "stub/model", "pr", 1000, 100, 60),
+		statsLine(statsStampAgo(2), "mlhamel/factory", `"715"`, "pass", "stub/model", "needs-human", nil, nil, 60),
+	)
+	tokIn := int64(11)
+	if err := appendCost(&Env{CostFile: filepath.Join(e.Root, "costs.jsonl")}, costRecord{
+		Time: statsStampAgo(1), Repo: "mlhamel/factory", Issue: "716",
+		Kind: "pass", Model: "stub/model", TokensIn: &tokIn, DurationS: 30, Outcome: "pr",
+	}); err != nil {
+		t.Fatalf("appendCost: %v", err)
+	}
+	out, err := Stats(e, []string{"--json", "--by", "day"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Identities []struct {
+			Model        string  `json:"model"`
+			ModelDigest  *string `json:"model_digest"`
+			PromptDigest *string `json:"prompt_digest"`
+			Sessions     int     `json:"sessions"`
+			Last         *string `json:"last"`
+		} `json:"identities"`
+	}
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("json: %v\n%s", err, out)
+	}
+	if len(doc.Identities) != 2 {
+		t.Fatalf("identities: want 2 tuples, got %d:\n%s", len(doc.Identities), out)
+	}
+	// Same model, different identity: the stamped record is its own
+	// tuple and leads (newest first); the legacy pair folds into one
+	// row with no digests on record.
+	lead := doc.Identities[0]
+	if lead.Model != "stub/model" || lead.Sessions != 1 ||
+		lead.PromptDigest == nil || *lead.PromptDigest != costPromptDigest() ||
+		lead.ModelDigest != nil || lead.Last == nil {
+		t.Fatalf("stamped identity tuple: %+v", lead)
+	}
+	legacy := doc.Identities[1]
+	if legacy.Model != "stub/model" || legacy.Sessions != 2 ||
+		legacy.PromptDigest != nil || legacy.ModelDigest != nil || legacy.Last == nil {
+		t.Fatalf("legacy identity tuple: %+v", legacy)
+	}
+	// And a model change mints its own tuple: one line with a different
+	// model splits the fold.
+	modelChange := func() {
+		e2 := statsEnv(t)
+		statsWriteRoot(t, e2,
+			statsLine(statsStampAgo(2), "o/r", `1`, "pass", "old/model", "pr", nil, nil, 60),
+			statsLine(statsStampAgo(1), "o/r", `1`, "pass", "new/model", "pr", nil, nil, 60),
+		)
+		out2, err := Stats(e2, []string{"--json", "--by", "day"}, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc2 struct {
+			Identities []struct {
+				Model    string `json:"model"`
+				Sessions int    `json:"sessions"`
+			} `json:"identities"`
+		}
+		if err := json.Unmarshal([]byte(out2), &doc2); err != nil {
+			t.Fatalf("json2: %v\n%s", err, out2)
+		}
+		if len(doc2.Identities) != 2 || doc2.Identities[0].Model != "new/model" || doc2.Identities[1].Model != "old/model" {
+			t.Fatalf("model-change tuples: %+v", doc2.Identities)
+		}
+	}
+	modelChange()
+}
+
+// #1198: the text lens prints the identities block; a row's inline
+// identity rides on the costliest line when the record carries one.
+func TestStatsIdentitiesText(t *testing.T) {
+	e := statsEnv(t)
+	statsWriteRoot(t, e,
+		statsLineDigest(statsStampAgo(2), "mlhamel/factory", `"718"`, "pass", "stub/model", "pr",
+			"", "abc012def456", 1000, 100, 60),
+	)
+	out, err := Stats(e, []string{"--by", "day"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, frag := range []string{
+		"run identities (distinct model",
+		"stub/model · mdig - · prompt abc012def456 · 1 session(s)",
+	} {
+		if !strings.Contains(out, frag) {
+			t.Fatalf("identities text missing %q:\n%s", frag, out)
+		}
+	}
+	// The issue view's costliest row carries the inline identity cell;
+	// only the pieces the record knows ride along.
+	issueOut, err := Stats(e, []string{"--issue", "718"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(issueOut, "model stub/model · prompt abc012def456") {
+		t.Fatalf("costliest row missing inline identity cell:\n%s", issueOut)
 	}
 }
 
@@ -1881,8 +2066,16 @@ func TestStatsCostEstimates(t *testing.T) {
 		}
 	}
 	// claude-x outranks other/model even though the tie-break keeps
-	// alphabetical names inside equal spend.
-	if strings.Index(out, "other/model") < strings.Index(out, "anthropic/claude-x  $10.50") {
+	// alphabetical names inside equal spend. #1198: the run-identities
+	// block restates models below the dims by design, so the ranking
+	// claim is about the cost region alone.
+	costRegion := ""
+	if iCost := strings.Index(out, "cost · "); iCost >= 0 {
+		costRegion = out[iCost:]
+	} else {
+		t.Fatalf("cost block missing:\n%s", out)
+	}
+	if strings.Index(costRegion, "other/model") < strings.Index(costRegion, "anthropic/claude-x  $10.50") {
 		t.Fatalf("model rows not ranked by spend:\n%s", out)
 	}
 	if strings.Contains(out, "<unpriced>") {
@@ -1941,8 +2134,15 @@ func TestStatsCostUnpricedAndSilent(t *testing.T) {
 			t.Fatalf("unpriced text missing %q:\n%s", frag, out)
 		}
 	}
-	if strings.Contains(out, "unknown/model") {
-		t.Fatalf("unpriced model must not render a spend row:\n%s", out)
+	// #1198: the identities block names unpriced models too — identity
+	// is a fact about the run, not a spend row; the claim "no spend
+	// row" stays with the cost region.
+	if iCost := strings.Index(out, "cost · "); iCost >= 0 {
+		if strings.Contains(out[iCost:], "unknown/model") {
+			t.Fatalf("unpriced model must not render a spend row:\n%s", out)
+		}
+	} else {
+		t.Fatalf("cost block missing:\n%s", out)
 	}
 
 	// No pricing file at all: tokens stay the only currency — the

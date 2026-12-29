@@ -59,6 +59,18 @@ type GhSubState struct {
 // exposes no usable usage — free models, older output, a truncated
 // transcript — the tokens stay nil.
 //
+// Run identity (#1198): ModelDigest and PromptDigest carry what a
+// recorded run ran on, so any two records' model/prompt identity is
+// comparable by reading the fields, not guessing. PromptDigest is
+// stamped by appendCost on every record — the same 12-hex sha256 of
+// the drain prompt template for all records of one binary — and a
+// template edit mints a new value, which is the point. ModelDigest is
+// the backend's model digest; no reliable source exists for the
+// remote (ollama :cloud) models the drainer runs, so it stays empty
+// until a source shows up — the field is carried anyway, exactly the
+// eval/results convention (modelDigest: null, eval/README.md), so a
+// future fill needs no reader change.
+//
 // Outcomes:
 //
 //   - pass sessions: "pr", "needs-human", "timeout", "error", "stalled",
@@ -67,14 +79,16 @@ type GhSubState struct {
 //   - review-family sessions ("review", "conflicts", "ci"): "done",
 //     "timeout", "error", "stalled"
 type CostRecord struct {
-	Time      string  `json:"time"`
-	Repo      string  `json:"repo"`
-	Issue     string  `json:"issue"`
-	Kind      string  `json:"kind"`
-	Model     string  `json:"model"`
-	TokensIn  *int64  `json:"tokens_in"`
-	TokensOut *int64  `json:"tokens_out"`
-	DurationS float64 `json:"duration_s"`
-	Outcome   string  `json:"outcome"`
-	Reason    string  `json:"reason,omitempty"`
+	Time         string  `json:"time"`
+	Repo         string  `json:"repo"`
+	Issue        string  `json:"issue"`
+	Kind         string  `json:"kind"`
+	Model        string  `json:"model"`
+	ModelDigest  string  `json:"model_digest,omitempty"`
+	PromptDigest string  `json:"prompt_digest,omitempty"`
+	TokensIn     *int64  `json:"tokens_in"`
+	TokensOut    *int64  `json:"tokens_out"`
+	DurationS    float64 `json:"duration_s"`
+	Outcome      string  `json:"outcome"`
+	Reason       string  `json:"reason,omitempty"`
 }
