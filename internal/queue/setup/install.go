@@ -1,4 +1,4 @@
-package queue
+package setup
 
 import (
 	"bytes"
@@ -22,32 +22,43 @@ import (
 //go:embed templates/opencode-queue@.service templates/opencode-queue@.timer templates/opencode-queue-respond@.service templates/opencode-queue-rollup@.service templates/opencode-queue-rollup@.timer
 var unitTemplates embed.FS
 
+// Unit template names — the systemd templated-unit names install
+// renders and status resolves. Moved verbatim from the root package's
+// config.go const block (#1184 slice 2).
+const (
+	ServiceTemplateName = "opencode-queue@.service"
+	TimerTemplateName   = "opencode-queue@.timer"
+	RespondServiceTempl = "opencode-queue-respond@.service"
+	RollupServiceTempl  = "opencode-queue-rollup@.service"
+	RollupTimerTempl    = "opencode-queue-rollup@.timer"
+)
+
 // Pre-rename unit names (issue #135): only the legacy-removal and
 // legacy-status code may spell them — install/uninstall/status use
 // them to clear or report the single-repo era layout so users land on
 // the per-repo units.
 const (
-	legacyServiceName = "opencode-queue-drain.service"
-	legacyTimerName   = "opencode-queue-drain.timer"
+	LegacyServiceName = "opencode-queue-drain.service"
+	LegacyTimerName   = "opencode-queue-drain.timer"
 )
 
 func templateBytes(name string) ([]byte, error) {
 	return unitTemplates.ReadFile(filepath.Join("templates", name))
 }
 
-func instanceServiceName(e *Env) string {
+func InstanceServiceName(e *Env) string {
 	return fmt.Sprintf("opencode-queue@%s.service", e.Slug)
 }
 
-func instanceTimerName(e *Env) string {
+func InstanceTimerName(e *Env) string {
 	return fmt.Sprintf("opencode-queue@%s.timer", e.Slug)
 }
 
-func instanceRespondServiceName(e *Env) string {
+func InstanceRespondServiceName(e *Env) string {
 	return fmt.Sprintf("opencode-queue-respond@%s.service", e.Slug)
 }
 
-func instanceRollupServiceName(e *Env) string {
+func InstanceRollupServiceName(e *Env) string {
 	return fmt.Sprintf("opencode-queue-rollup@%s.service", e.Slug)
 }
 
@@ -55,7 +66,7 @@ func instanceRollupTimerName(e *Env) string {
 	return fmt.Sprintf("opencode-queue-rollup@%s.timer", e.Slug)
 }
 
-func instanceEnvName(e *Env) string {
+func InstanceEnvName(e *Env) string {
 	return fmt.Sprintf("opencode-queue@%s.env", e.Slug)
 }
 
@@ -92,9 +103,9 @@ var envFileKnobs = []string{
 // missing runsc dies the install loudly with the manual fix — never a
 // silent downgrade to a drainer whose first sandboxed session dies.
 // docker mode and the empty host mode install without a daemon check;
-// an unknown value dies through sandboxValidate, whatever the daemon.
+// an unknown value dies through SandboxValidate, whatever the daemon.
 func sandboxInstallPreflight(sandbox string) error {
-	if err := sandboxValidate(sandbox); err != nil {
+	if err := SandboxValidate(sandbox); err != nil {
 		return err
 	}
 	if sandbox != "gvisor" {
@@ -102,10 +113,10 @@ func sandboxInstallPreflight(sandbox string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	out, stderr, err := dockerRun(ctx, "info", "--format",
+	out, stderr, err := DockerRun(ctx, "info", "--format",
 		"version={{.ServerVersion}} runtimes={{range $name, $_ := .Runtimes}}{{$name}} {{end}}")
 	switch {
-	case err != nil && execNotFound(err):
+	case err != nil && ExecNotFound(err):
 		return fmt.Errorf("queue: the gvisor mode (the install default, or explicit QUEUE_SANDBOX=gvisor) needs docker:\n" +
 			"queue:   docker not on PATH\n" +
 			"queue: install docker (docs/queue-docker.md), then re-run: factory install\n" +
@@ -135,21 +146,21 @@ func sandboxInstallPreflight(sandbox string) error {
 		effective, strings.Join(runtimes, ", "))
 }
 
-// envBinStampKey carries the identity of the binary that rendered the
+// EnvBinStampKey carries the identity of the binary that rendered the
 // env file (#726): after an upgrade the installed units keep executing
 // the file their ExecStart names while the env file still encodes the
 // old binary's assumptions. Status compares this stamp against the
 // file on disk and warns — it never repairs; the heal is the
 // re-install command the warning names.
-const envBinStampKey = "FACTORY_BIN_STAMP"
+const EnvBinStampKey = "FACTORY_BIN_STAMP"
 
-// formatBinaryStamp renders the stamp as `path inode size mtime-sec
+// FormatBinaryStamp renders the stamp as `path inode size mtime-sec
 // mtime-nsec`: the four numbers trail the path so a path containing
 // spaces survives the env-file round trip — the reader cuts the
 // numbers from the right and keeps the rest.
-func formatBinaryStamp(s binaryStamp) string {
-	sec, nsec := s.mtimeParts()
-	return fmt.Sprintf("%s %d %d %d %d", s.path, s.inode, s.size, sec, nsec)
+func FormatBinaryStamp(s BinaryStamp) string {
+	sec, nsec := s.MtimeParts()
+	return fmt.Sprintf("%s %d %d %d %d", s.Path, s.Inode, s.Size, sec, nsec)
 }
 
 func previousEnvFileKnobs(path string) map[string]string {
@@ -236,8 +247,8 @@ func writeEnvFile(e *Env, path, repo, repoDir, self string) (keptLines []string,
 	// still renders the env file, just unstamped, and the status-side
 	// drift check stays quiet on a file without a stamp.
 	if self != "" {
-		if stamp, err := stampFile(self); err == nil {
-			lines = append(lines, envBinStampKey+"="+formatBinaryStamp(stamp))
+		if stamp, err := StampFile(self); err == nil {
+			lines = append(lines, EnvBinStampKey+"="+FormatBinaryStamp(stamp))
 		}
 	}
 	return keptLines, os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
@@ -258,11 +269,11 @@ func renderUnit(src []byte, root, self, stateRoot, dst string) error {
 	return os.WriteFile(dst, rendered, 0o644)
 }
 
-// selfBinary resolves the factory binary performing the install — the
+// SelfBinary resolves the factory binary performing the install — the
 // unit's ExecStart runs it. A symlinked on-PATH install resolves to
 // its real file so systemd never chases a link a later cleanup could
 // leave dangling.
-func selfBinary() (string, error) {
+func SelfBinary() (string, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return "", fmt.Errorf("cannot resolve the running binary path: %w", err)
@@ -277,7 +288,7 @@ func currentUser() string {
 	if user := os.Getenv("USER"); user != "" {
 		return user
 	}
-	return query("id", "-un")
+	return config.Query("id", "-un")
 }
 
 func absRepoRoot(e *Env) string {
@@ -291,24 +302,24 @@ func absRepoRoot(e *Env) string {
 }
 
 func Install(e *Env) (string, string, error) {
-	if err := checkPrereqs(e); err != nil {
+	if err := CheckPrereqs(e); err != nil {
 		return "", "", err
 	}
-	if !lookPath("systemctl") {
+	if !LookPath("systemctl") {
 		return "", "", fmt.Errorf("systemctl not found — the per-repo units cannot be installed; the unit templates ship in the factory checkout (internal/queue/templates)")
 	}
-	repo, ok := RepoSlug(e)
+	repo, ok := config.RepoSlug(e)
 	if !ok {
 		return "", "", fmt.Errorf("cannot determine the repo — set QUEUE_REPO=owner/repo")
 	}
 	sp := spinner.Start("installing queue units")
 	defer sp.Stop()
-	self, err := selfBinary()
+	self, err := SelfBinary()
 	if err != nil {
 		return "", "", err
 	}
 	if e.Slug == "" {
-		e.Slug = StateSlug(repo)
+		e.Slug = config.StateSlug(repo)
 	}
 	if e.Root == "" {
 		e.Root = filepath.Join(config.StateQueueBase(), e.Slug)
@@ -325,20 +336,20 @@ func Install(e *Env) (string, string, error) {
 	// flight during the install is not supported; say so in the output.
 	stopLegacyUnits(e)
 	migrated := oldLayoutStateExists(e)
-	MigrateLegacy(e)
+	config.MigrateLegacy(e)
 	removeLegacyUnitFiles(e)
 	for _, unit := range []struct{ template, installed string }{
-		{serviceTemplateName, instanceServiceName(e)},
-		{timerTemplateName, instanceTimerName(e)},
-		{rollupServiceTempl, instanceRollupServiceName(e)},
-		{rollupTimerTempl, instanceRollupTimerName(e)},
+		{ServiceTemplateName, InstanceServiceName(e)},
+		{TimerTemplateName, InstanceTimerName(e)},
+		{RollupServiceTempl, InstanceRollupServiceName(e)},
+		{RollupTimerTempl, instanceRollupTimerName(e)},
 		// Issue #727: the respond instance renders here too — one
 		// plain install pass re-renders it so a drifted ExecStart (a
 		// CLI the binary no longer spells, the #718-style crash loop)
 		// heals without a `factory respond install` detour. The unit
 		// is not enabled from here; a previously-running loop is
 		// aligned below.
-		{respondServiceTempl, instanceRespondServiceName(e)},
+		{RespondServiceTempl, InstanceRespondServiceName(e)},
 	} {
 		data, err := templateBytes(unit.template)
 		if err != nil {
@@ -352,11 +363,11 @@ func Install(e *Env) (string, string, error) {
 			return "", "", err
 		}
 	}
-	kept, err := writeEnvFile(e, filepath.Join(e.UnitDir, instanceEnvName(e)), repo, root, self)
+	kept, err := writeEnvFile(e, filepath.Join(e.UnitDir, InstanceEnvName(e)), repo, root, self)
 	if err != nil {
 		return "", "", err
 	}
-	timer := instanceTimerName(e)
+	timer := InstanceTimerName(e)
 	if err := exec.Command("systemctl", "--user", "daemon-reload").Run(); err != nil {
 		return "", "", err
 	}
@@ -367,7 +378,7 @@ func Install(e *Env) (string, string, error) {
 	// anything but "active" and nothing restarts — and a loop busy in
 	// a response session is skipped with a note by the align helper
 	// instead of being killed mid-flight.
-	respond := instanceRespondServiceName(e)
+	respond := InstanceRespondServiceName(e)
 	wasActive := systemctlUnitActive(respond)
 	if err := exec.Command("systemctl", "--user", "enable", "--now", timer).Run(); err != nil {
 		return "", "", err
@@ -380,19 +391,19 @@ func Install(e *Env) (string, string, error) {
 		out += fmt.Sprintf(
 			"queue: migrated state from %s into %s — locks, worktrees and patches stay at the old location\n"+
 				"queue: a rename pass in flight during this migration is not supported; if one was running, re-run: factory install once it exits\n",
-			legacyStateRoot(), e.Root)
+			config.LegacyStateRoot(), e.Root)
 	}
 	out += fmt.Sprintf(
 		"queue: installed — the timer dispatches %s, each pass its own systemd-run unit\n"+
 			"queue: repo %s, checkout %s, instance %s\n"+
 			"queue: watch it: journalctl --user -u '%s' -f\n"+
 			"queue: run one pass now: factory run\n"+
-			"queue: weekly rollup: %s appends the spend report to %s\n", cadencePhrase(e.GetTimerIntervalMinutes()), repo, root, e.Slug, passUnitPrefix(e.Slug)+"*.service", instanceRollupTimerName(e), filepath.Join(e.Root, "rollup.log"))
+			"queue: weekly rollup: %s appends the spend report to %s\n", CadencePhrase(e.GetTimerIntervalMinutes()), repo, root, e.Slug, PassUnitPrefix(e.Slug)+"*.service", instanceRollupTimerName(e), filepath.Join(e.Root, "rollup.log"))
 	out += keptKnobsNote(kept)
 	if wasActive {
 		out += alignRespondUnit(e, respond)
 	}
-	if query("loginctl", "show-user", currentUser(), "-p", "Linger") != "Linger=yes" {
+	if config.Query("loginctl", "show-user", currentUser(), "-p", "Linger") != "Linger=yes" {
 		hint := fmt.Sprintf("queue: note — enable linger so the timer survives logout on this always-on PC:\n"+
 			"queue:   sudo loginctl enable-linger \"%s\"\n", currentUser())
 		return out, hint, nil
@@ -433,10 +444,10 @@ func legacyRespondFiles(e *Env) []string {
 // move: the non-template single-repo pair and every old per-repo
 // instance timer, service and respond service (issue #135).
 func stopLegacyUnits(e *Env) {
-	if !lookPath("systemctl") {
+	if !LookPath("systemctl") {
 		return
 	}
-	_ = exec.Command("systemctl", "--user", "disable", "--now", legacyTimerName, legacyServiceName).Run()
+	_ = exec.Command("systemctl", "--user", "disable", "--now", LegacyTimerName, LegacyServiceName).Run()
 	for _, path := range legacyInstanceFiles(e) {
 		name := filepath.Base(path)
 		if strings.HasSuffix(name, ".timer") || strings.HasSuffix(name, ".service") {
@@ -449,17 +460,17 @@ func stopLegacyUnits(e *Env) {
 // #636): systemctl accepts a glob, so every dispatched pass dies with
 // the units that spawned it.
 func stopPassUnits(e *Env) {
-	if !lookPath("systemctl") {
+	if !LookPath("systemctl") {
 		return
 	}
-	_ = exec.Command("systemctl", "--user", "stop", passUnitPrefix(e.Slug)+"*.service").Run()
+	_ = exec.Command("systemctl", "--user", "stop", PassUnitPrefix(e.Slug)+"*.service").Run()
 }
 
 func removeLegacyUnitFiles(e *Env) {
-	for _, name := range []string{legacyServiceName, legacyTimerName} {
+	for _, name := range []string{LegacyServiceName, LegacyTimerName} {
 		_ = os.Remove(filepath.Join(e.UnitDir, name))
 	}
-	_ = os.RemoveAll(filepath.Join(e.UnitDir, legacyServiceName+".d"))
+	_ = os.RemoveAll(filepath.Join(e.UnitDir, LegacyServiceName+".d"))
 	for _, path := range legacyInstanceFiles(e) {
 		_ = os.Remove(path)
 	}
@@ -469,7 +480,7 @@ func removeLegacyUnitFiles(e *Env) {
 // respond instances only — the drainer's own old units are left for
 // `queue install` to migrate (issue #135).
 func removeLegacyRespondUnits(e *Env) {
-	if lookPath("systemctl") {
+	if LookPath("systemctl") {
 		for _, path := range legacyRespondFiles(e) {
 			_ = exec.Command("systemctl", "--user", "disable", "--now", filepath.Base(path)).Run()
 		}
@@ -483,7 +494,7 @@ func removeLegacyRespondUnits(e *Env) {
 // still sits under the old state base — flat in the single-repo era
 // or in this repo's old per-repo directory in the template era.
 func oldLayoutStateExists(e *Env) bool {
-	legacy := legacyStateRoot()
+	legacy := config.LegacyStateRoot()
 	if legacy == "" || e.Root == "" || e.Slug == "" {
 		return false
 	}
@@ -499,9 +510,9 @@ func oldLayoutStateExists(e *Env) bool {
 }
 
 func Uninstall(e *Env) (string, error) {
-	timer := instanceTimerName(e)
-	removed := []string{legacyServiceName, legacyTimerName, instanceServiceName(e), timer,
-		instanceRollupServiceName(e), instanceRollupTimerName(e)}
+	timer := InstanceTimerName(e)
+	removed := []string{LegacyServiceName, LegacyTimerName, InstanceServiceName(e), timer,
+		InstanceRollupServiceName(e), instanceRollupTimerName(e)}
 	stopLegacyUnits(e)
 	stopPassUnits(e)
 	for _, name := range removed {
@@ -510,15 +521,15 @@ func Uninstall(e *Env) (string, error) {
 	// Issue #135: clear the pre-rename @<instance> unit files (with
 	// their env files), the non-template drop-in directory and the
 	// old respond instances.
-	_ = os.RemoveAll(filepath.Join(e.UnitDir, legacyServiceName+".d"))
+	_ = os.RemoveAll(filepath.Join(e.UnitDir, LegacyServiceName+".d"))
 	for _, path := range legacyInstanceFiles(e) {
 		_ = os.Remove(path)
 	}
 	removeLegacyRespondUnits(e)
-	if lookPath("systemctl") {
+	if LookPath("systemctl") {
 		_ = exec.Command("systemctl", "--user", "daemon-reload").Run()
 	}
-	_ = os.Remove(filepath.Join(e.UnitDir, instanceEnvName(e)))
+	_ = os.Remove(filepath.Join(e.UnitDir, InstanceEnvName(e)))
 	return fmt.Sprintf("queue: removed (logs kept: %s)\n", e.LogDir), nil
 }
 
@@ -527,22 +538,22 @@ func Uninstall(e *Env) (string, error) {
 // drainer's env file and lock, logs and state files. Opt-in on top of
 // `queue install` — installing it never touches the timer.
 func RespondInstall(e *Env) (string, string, error) {
-	if err := checkPrereqs(e); err != nil {
+	if err := CheckPrereqs(e); err != nil {
 		return "", "", err
 	}
-	if !lookPath("systemctl") {
+	if !LookPath("systemctl") {
 		return "", "", fmt.Errorf("systemctl not found — the respond unit cannot be installed; the unit templates ship in the factory checkout (internal/queue/templates)")
 	}
-	repo, ok := RepoSlug(e)
+	repo, ok := config.RepoSlug(e)
 	if !ok {
 		return "", "", fmt.Errorf("cannot determine the repo — set QUEUE_REPO=owner/repo")
 	}
-	self, err := selfBinary()
+	self, err := SelfBinary()
 	if err != nil {
 		return "", "", err
 	}
 	if e.Slug == "" {
-		e.Slug = StateSlug(repo)
+		e.Slug = config.StateSlug(repo)
 	}
 	root := absRepoRoot(e)
 	for _, dir := range []string{e.UnitDir, e.LogDir, filepath.Dir(e.LockFile)} {
@@ -554,22 +565,22 @@ func RespondInstall(e *Env) (string, string, error) {
 	// watch loop holds the old-state locks, then fold the pre-rename
 	// state in — this unit shares the drainer's state root.
 	removeLegacyRespondUnits(e)
-	MigrateLegacy(e)
-	data, err := templateBytes(respondServiceTempl)
+	config.MigrateLegacy(e)
+	data, err := templateBytes(RespondServiceTempl)
 	if err != nil {
 		return "", "", err
 	}
-	if err := renderUnit(data, root, self, e.Root, filepath.Join(e.UnitDir, instanceRespondServiceName(e))); err != nil {
+	if err := renderUnit(data, root, self, e.Root, filepath.Join(e.UnitDir, InstanceRespondServiceName(e))); err != nil {
 		return "", "", err
 	}
-	kept, err := writeEnvFile(e, filepath.Join(e.UnitDir, instanceEnvName(e)), repo, root, self)
+	kept, err := writeEnvFile(e, filepath.Join(e.UnitDir, InstanceEnvName(e)), repo, root, self)
 	if err != nil {
 		return "", "", err
 	}
 	if err := exec.Command("systemctl", "--user", "daemon-reload").Run(); err != nil {
 		return "", "", err
 	}
-	respond := instanceRespondServiceName(e)
+	respond := InstanceRespondServiceName(e)
 	wasActive := systemctlUnitActive(respond)
 	if err := exec.Command("systemctl", "--user", "enable", "--now", respond).Run(); err != nil {
 		return "", "", err
@@ -582,7 +593,7 @@ func RespondInstall(e *Env) (string, string, error) {
 	if wasActive {
 		out += alignRespondUnit(e, respond)
 	}
-	if query("loginctl", "show-user", currentUser(), "-p", "Linger") != "Linger=yes" {
+	if config.Query("loginctl", "show-user", currentUser(), "-p", "Linger") != "Linger=yes" {
 		hint := fmt.Sprintf("queue respond: note — enable linger so the service survives logout on this always-on PC:\n"+
 			"queue respond:   sudo loginctl enable-linger \"%s\"\n", currentUser())
 		return out, hint, nil
@@ -606,12 +617,12 @@ func systemctlUnitActive(unit string) bool {
 // verify.
 func unitFileNames(e *Env) []string {
 	return []string{
-		instanceServiceName(e),
-		instanceTimerName(e),
-		instanceRespondServiceName(e),
-		instanceRollupServiceName(e),
+		InstanceServiceName(e),
+		InstanceTimerName(e),
+		InstanceRespondServiceName(e),
+		InstanceRollupServiceName(e),
 		instanceRollupTimerName(e),
-		instanceEnvName(e),
+		InstanceEnvName(e),
 	}
 }
 
@@ -637,7 +648,7 @@ func checkUnits(e *Env) (string, setupStep) {
 				" — factory install would render them (--check)",
 			setupStep{"units", setupAbsent, "run: factory install"}
 	}
-	timer := instanceTimerName(e)
+	timer := InstanceTimerName(e)
 	if !systemctlUnitActive(timer) {
 		return "units: timer " + timer + " not active — factory install would enable the drainer (--check)",
 			setupStep{"units", setupActionRequired, "run: factory install"}
@@ -655,7 +666,7 @@ func checkUnits(e *Env) (string, setupStep) {
 // systemd absent or nothing running only prints a note and exits 0, so
 // `make install` can call it unconditionally.
 func RespondRestart(e *Env) (string, string, error) {
-	if !lookPath("systemctl") {
+	if !LookPath("systemctl") {
 		return "queue respond: systemctl not found — no systemd, nothing to restart\n", "", nil
 	}
 	units, err := activeRespondUnits()
@@ -693,10 +704,10 @@ func activeRespondUnits() ([]string, error) {
 	return units, nil
 }
 
-// respondUnitSlug extracts the state slug from an instance unit name:
+// RespondUnitSlug extracts the state slug from an instance unit name:
 // opencode-queue-respond@owner--repo.service becomes owner--repo, the
 // dir under ~/.local/share/factory/queue holding that queue's locks.
-func respondUnitSlug(unit string) string {
+func RespondUnitSlug(unit string) string {
 	const prefix = "opencode-queue-respond@"
 	if !strings.HasPrefix(unit, prefix) {
 		return ""
@@ -721,7 +732,7 @@ func guardRespondQueue(e *Env) ([]*os.File, error) {
 			lock.Close()
 		}
 	}
-	lock, err := acquireDrainLock(e)
+	lock, err := AcquireDrainLock(e)
 	if err != nil {
 		return nil, err
 	}
@@ -758,7 +769,7 @@ func guardRespondQueue(e *Env) ([]*os.File, error) {
 // across the restart; the freshly started loop merely finds them busy
 // for a moment and skips that first tick.
 func alignRespondUnit(e *Env, unit string) string {
-	slug := respondUnitSlug(unit)
+	slug := RespondUnitSlug(unit)
 	if slug == "" {
 		return fmt.Sprintf("queue respond: aligning %s skipped — cannot derive the queue state dir from the unit name\n", unit)
 	}
@@ -787,10 +798,10 @@ func alignRespondUnit(e *Env, unit string) string {
 // RespondUninstall removes the respond service only — the drainer's
 // units and env file stay as they are.
 func RespondUninstall(e *Env) (string, error) {
-	respond := instanceRespondServiceName(e)
+	respond := InstanceRespondServiceName(e)
 	// Issue #135: the pre-rename respond instances go too.
 	removeLegacyRespondUnits(e)
-	if lookPath("systemctl") {
+	if LookPath("systemctl") {
 		_ = exec.Command("systemctl", "--user", "disable", "--now", respond).Run()
 		_ = os.Remove(filepath.Join(e.UnitDir, respond))
 		_ = exec.Command("systemctl", "--user", "daemon-reload").Run()

@@ -1,4 +1,4 @@
-package queue
+package setup
 
 import (
 	"context"
@@ -122,9 +122,9 @@ func gitPrereq(family string) (string, setupStep, bool) {
 func dockerPrereq(family string) (string, setupStep, bool, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	out, stderr, err := dockerRun(ctx, "info", "--format", "version={{.ServerVersion}}")
+	out, stderr, err := DockerRun(ctx, "info", "--format", "version={{.ServerVersion}}")
 	switch {
-	case err != nil && execNotFound(err):
+	case err != nil && ExecNotFound(err):
 		fix := installOrPointer(prereqInstallCmd(family, "docker"), "https://docs.docker.com/engine/install/")
 		return "docker: absent — " + fix,
 			setupStep{name: "docker", state: setupActionRequired, fix: fix}, false, true

@@ -1,4 +1,4 @@
-package queue
+package setup
 
 // #935 — the setup-side gvisor stage. A repo configured for
 // QUEUE_SANDBOX=gvisor runs its sessions under the runsc runtime, and
@@ -35,6 +35,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/mlhamel/factory/internal/queue/config"
 	"io"
 	"net/http"
 	"os"
@@ -53,8 +54,8 @@ import (
 // builds the same URL (its GVISOR_URL).
 var runscReleaseURLTemplate = "https://storage.googleapis.com/gvisor/releases/release/%s/x86_64/gvisor.tar.bz2"
 
-// runscReleaseURL is the tarball URL for a pin.
-func runscReleaseURL(pin string) string {
+// RunscReleaseURL is the tarball URL for a pin.
+func RunscReleaseURL(pin string) string {
 	return fmt.Sprintf(runscReleaseURLTemplate, pin)
 }
 
@@ -75,20 +76,20 @@ var (
 	versionsEnvRunscSha512Re  = regexp.MustCompile(`\$\{RUNSC_SHA512:-([^}"]+)\}`)
 )
 
-// runscPins is the resolved gvisor install pair: the release version to
+// RunscPins is the resolved gvisor install pair: the release version to
 // fetch and the sha512 to verify its tarball against.
-type runscPins struct {
-	version string
-	sha512  string
+type RunscPins struct {
+	Version string
+	Sha512  string
 }
 
-// sandboxRunscPins resolves the RUNSC_VERSION / RUNSC_SHA512 pair the
+// ResolveRunscPins resolves the RUNSC_VERSION / RUNSC_SHA512 pair the
 // stage installs with: a pre-set env var wins, else the assignments
 // versions.env beside the session-run script's checkout make — the same
 // file the image pin comes from and gvisor.sh sources.
-func sandboxRunscPins(e *Env, k sandboxKnobs) (runscPins, error) {
-	var pins runscPins
-	script, err := sandboxDockerScript(e, k.sandbox, k.script)
+func ResolveRunscPins(e *Env, k SandboxKnobs) (RunscPins, error) {
+	var pins RunscPins
+	script, err := config.SandboxDockerScript(e, k.Sandbox, k.Script)
 	if err != nil {
 		return pins, err
 	}
@@ -97,21 +98,21 @@ func sandboxRunscPins(e *Env, k sandboxKnobs) (runscPins, error) {
 	if err != nil {
 		return pins, fmt.Errorf("read %s: %w", versionsPath, err)
 	}
-	pins.version = strings.TrimSpace(os.Getenv("RUNSC_VERSION"))
-	if pins.version == "" {
+	pins.Version = strings.TrimSpace(os.Getenv("RUNSC_VERSION"))
+	if pins.Version == "" {
 		m := versionsEnvRunscVersionRe.FindSubmatch(data)
 		if m == nil {
 			return pins, fmt.Errorf("no ${RUNSC_VERSION:-x} default in %s", versionsPath)
 		}
-		pins.version = strings.TrimSpace(string(m[1]))
+		pins.Version = strings.TrimSpace(string(m[1]))
 	}
-	pins.sha512 = strings.TrimSpace(os.Getenv("RUNSC_SHA512"))
-	if pins.sha512 == "" {
+	pins.Sha512 = strings.TrimSpace(os.Getenv("RUNSC_SHA512"))
+	if pins.Sha512 == "" {
 		m := versionsEnvRunscSha512Re.FindSubmatch(data)
 		if m == nil {
 			return pins, fmt.Errorf("no ${RUNSC_SHA512:-x} default in %s", versionsPath)
 		}
-		pins.sha512 = strings.TrimSpace(string(m[1]))
+		pins.Sha512 = strings.TrimSpace(string(m[1]))
 	}
 	return pins, nil
 }
@@ -138,7 +139,7 @@ func gvisorDaemonJSON() string {
 // the pinned binary and the exact-line install marker beside it.
 func runscBinPath(binDir string) string { return filepath.Join(binDir, "runsc") }
 
-func runscMarkerPath(binDir string) string {
+func RunscMarkerPath(binDir string) string {
 	return filepath.Join(binDir, ".factory-gvisor-installed")
 }
 
@@ -157,7 +158,7 @@ func runscReportsPinned(ctx context.Context, binDir, pin string) (string, bool) 
 // runscMarkerCurrent reads the install marker's exact single line
 // against the pin — gvisor.sh's install_marker_current (`grep -qsx`).
 func runscMarkerCurrent(binDir, pin string) (string, bool) {
-	data, err := os.ReadFile(runscMarkerPath(binDir))
+	data, err := os.ReadFile(RunscMarkerPath(binDir))
 	if err != nil {
 		return "", false
 	}
@@ -168,7 +169,7 @@ func runscMarkerCurrent(binDir, pin string) (string, bool) {
 // daemonOffersRunsc asks the docker daemon whether its runtime list
 // carries runsc — gvisor.sh's daemon_offers_runsc (`docker info` grep).
 func daemonOffersRunsc(ctx context.Context) bool {
-	out, _, err := dockerRun(ctx, "info")
+	out, _, err := DockerRun(ctx, "info")
 	if err != nil {
 		return false
 	}
@@ -194,18 +195,18 @@ const (
 // cannot carry the privileged work — the same commands gvisor.sh runs,
 // with the pin and digest interpolated from the resolved pins so the
 // text never drifts from versions.env.
-func gvisorManualRecipe(pins runscPins, binDir, daemonJSON string) []string {
+func gvisorManualRecipe(pins RunscPins, binDir, daemonJSON string) []string {
 	return []string{
 		"gvisor: runsc needs root on the docker host — the manual recipe:",
 		"gvisor:   mkdir -p /tmp/gvisor",
-		"gvisor:   curl -fsSL -o /tmp/gvisor/gvisor.tar.bz2 " + runscReleaseURL(pins.version),
-		"gvisor:   echo '" + pins.sha512 + "  /tmp/gvisor/gvisor.tar.bz2' | sha512sum --check -",
+		"gvisor:   curl -fsSL -o /tmp/gvisor/gvisor.tar.bz2 " + RunscReleaseURL(pins.Version),
+		"gvisor:   echo '" + pins.Sha512 + "  /tmp/gvisor/gvisor.tar.bz2' | sha512sum --check -",
 		"gvisor:   tar -xjf /tmp/gvisor/gvisor.tar.bz2 -C /tmp/gvisor/",
 		"gvisor:   mkdir -p " + binDir,
 		"gvisor:   install -m 0755 /tmp/gvisor/runsc /tmp/gvisor/containerd-shim-runsc-v1 " + binDir,
 		"gvisor:   # " + daemonJSON + " (create or merge, existing keys preserved):",
 		"gvisor:   { \"runtimes\": { \"runsc\": { \"path\": \"" + binDir + "/runsc\" } } }",
-		"gvisor:   install -m 0644 <(echo 'release-" + pins.version + "') " + runscMarkerPath(binDir),
+		"gvisor:   install -m 0644 <(echo 'release-" + pins.Version + "') " + RunscMarkerPath(binDir),
 		"gvisor:   systemctl restart docker — drain first: production containers run on this daemon",
 		"gvisor: see docker/gvisor.sh (the same recipe, scripted)",
 	}
@@ -225,13 +226,13 @@ func gvisorManualRecipe(pins runscPins, binDir, daemonJSON string) []string {
 // pipeline; see the step-row contract at the top of the file. Nothing
 // outside user-writable staging is written without the granted consent.
 func gvisorSetupStage(e *Env, check bool) ([]string, setupStep) {
-	k := resolveSandboxKnobs(e)
-	if k.sandbox != "gvisor" {
+	k := ResolveSandboxKnobs(e)
+	if k.Sandbox != "gvisor" {
 		return []string{"gvisor: skipped (sandbox mode is not gvisor)"},
 			setupStep{name: "gvisor", state: setupSkipped}
 	}
 
-	pins, err := sandboxRunscPins(e, k)
+	pins, err := ResolveRunscPins(e, k)
 	if err != nil {
 		msg := "gvisor: runsc pins unresolvable: " + strings.TrimPrefix(err.Error(), "queue: ")
 		return []string{msg},
@@ -242,8 +243,8 @@ func gvisorSetupStage(e *Env, check bool) ([]string, setupStep) {
 	binDir := gvisorBinDir()
 	ctx := context.Background()
 
-	versionOut, versionPinned := runscReportsPinned(ctx, binDir, pins.version)
-	versionLine := "gvisor: runsc at " + binDir + " reports the install pin release-" + pins.version
+	versionOut, versionPinned := runscReportsPinned(ctx, binDir, pins.Version)
+	versionLine := "gvisor: runsc at " + binDir + " reports the install pin release-" + pins.Version
 	if versionPinned {
 		_ = versionOut
 	} else if _, statErr := os.Stat(runscBinPath(binDir)); statErr == nil {
@@ -251,13 +252,13 @@ func gvisorSetupStage(e *Env, check bool) ([]string, setupStep) {
 	} else {
 		versionLine = "gvisor: no runsc binary at " + binDir
 	}
-	markerText, markerCurrent := runscMarkerCurrent(binDir, pins.version)
-	markerLine := "gvisor: install marker " + runscMarkerPath(binDir) + " matches the pin"
+	markerText, markerCurrent := runscMarkerCurrent(binDir, pins.Version)
+	markerLine := "gvisor: install marker " + RunscMarkerPath(binDir) + " matches the pin"
 	if !markerCurrent {
 		if len(strings.TrimSpace(markerText)) > 0 {
-			markerLine += " — marker names " + strings.TrimSpace(markerText) + ", want release-" + pins.version
+			markerLine += " — marker names " + strings.TrimSpace(markerText) + ", want release-" + pins.Version
 		} else {
-			markerLine = "gvisor: no install marker at " + runscMarkerPath(binDir)
+			markerLine = "gvisor: no install marker at " + RunscMarkerPath(binDir)
 		}
 	}
 	daemonOK := daemonOffersRunsc(ctx)
@@ -269,14 +270,14 @@ func gvisorSetupStage(e *Env, check bool) ([]string, setupStep) {
 	aligned := versionPinned && markerCurrent && daemonOK
 	if aligned {
 		return []string{versionLine, markerLine, daemonLine,
-				"gvisor: aligned — runsc release-" + pins.version + " installed and registered"},
+				"gvisor: aligned — runsc release-" + pins.Version + " installed and registered"},
 			setupStep{name: "gvisor", state: setupVerified}
 	}
 
 	stateLines := []string{versionLine, markerLine, daemonLine}
 	if check {
 		return append(stateLines,
-				"gvisor: missing runsc "+pins.version+" — factory setup would fetch, install and register it with explicit sudo consent"),
+				"gvisor: missing runsc "+pins.Version+" — factory setup would fetch, install and register it with explicit sudo consent"),
 			setupStep{name: "gvisor", state: setupAbsent,
 				fix: "run: factory setup (consent to the sudo install) — or the manual recipe in the setup output"}
 	}
@@ -293,7 +294,7 @@ func gvisorSetupStage(e *Env, check bool) ([]string, setupStep) {
 // the pipeline and lets the alignment re-assessment speak last. The fix
 // is the recipe pointer on every row; the recipe itself is printed as
 // detail lines above it.
-func gvisorWritePass(ctx context.Context, pins runscPins, stateLines []string) ([]string, setupStep) {
+func gvisorWritePass(ctx context.Context, pins RunscPins, stateLines []string) ([]string, setupStep) {
 	binDir, daemonJSON := gvisorBinDir(), gvisorDaemonJSON()
 	askLines, decision := gvisorAskConsent(pins, binDir, daemonJSON)
 	lines := append(stateLines, askLines...)
@@ -316,11 +317,11 @@ func gvisorWritePass(ctx context.Context, pins runscPins, stateLines []string) (
 	}
 	// The pipeline finished; the stage believes only a fresh assessment
 	// of the same three anchors it checked on entry.
-	_, versionPinned := runscReportsPinned(ctx, binDir, pins.version)
-	_, markerCurrent := runscMarkerCurrent(binDir, pins.version)
+	_, versionPinned := runscReportsPinned(ctx, binDir, pins.Version)
+	_, markerCurrent := runscMarkerCurrent(binDir, pins.Version)
 	daemonOK := daemonOffersRunsc(ctx)
 	if versionPinned && markerCurrent && daemonOK {
-		lines = append(lines, "gvisor: aligned — runsc release-"+pins.version+" installed and registered")
+		lines = append(lines, "gvisor: aligned — runsc release-"+pins.Version+" installed and registered")
 		return lines, setupStep{name: "gvisor", state: setupVerified}
 	}
 	lines = append(lines,
@@ -333,7 +334,7 @@ func gvisorWritePass(ctx context.Context, pins runscPins, stateLines []string) (
 // (and no FACTORY_SETUP_NO_PROMPTS) it asks a yes/no and prints granted
 // or refused; a non-interactive host reports the silent decision. It
 // only reads and prompts — nothing is written here.
-func gvisorAskConsent(pins runscPins, binDir, daemonJSON string) ([]string, gvisorConsent) {
+func gvisorAskConsent(pins RunscPins, binDir, daemonJSON string) ([]string, gvisorConsent) {
 	if !setupPromptsAllowed() {
 		return []string{
 			fmt.Sprintf("gvisor: sudo consent %s — no TTY (or %s set); nothing written", gvisorConsentSilent, noPromptsEnv),
@@ -343,9 +344,9 @@ func gvisorAskConsent(pins runscPins, binDir, daemonJSON string) ([]string, gvis
 	// stay plain — styling never frames a path.
 	fmt.Fprint(setupPromptOut, theme.Working(setupHUD, "install runsc")+
 		fmt.Sprintf(" %s into %s and %s via sudo? (y/N): ",
-			pins.version, binDir, daemonJSON))
+			pins.Version, binDir, daemonJSON))
 	askLines := []string{
-		fmt.Sprintf("gvisor: sudo consent %s (install runsc %s)", gvisorConsentAsked, pins.version),
+		fmt.Sprintf("gvisor: sudo consent %s (install runsc %s)", gvisorConsentAsked, pins.Version),
 	}
 	answer, err := readPromptLine(setupStdin)
 	if err != nil {
@@ -383,7 +384,7 @@ var gvisorSudoOnPath = func() bool {
 // guard and the five-try probe. Every failure stops the pipeline and
 // returns its loud line(s) with failed set; !failed means the pipeline
 // completed and the caller re-assesses the alignment.
-func gvisorProvision(ctx context.Context, pins runscPins, binDir, daemonJSON string) ([]string, bool) {
+func gvisorProvision(ctx context.Context, pins RunscPins, binDir, daemonJSON string) ([]string, bool) {
 	sudo := gvisorSudoPrefix()
 	tmp, err := os.MkdirTemp("", "factory-gvisor")
 	if err != nil {
@@ -391,7 +392,7 @@ func gvisorProvision(ctx context.Context, pins runscPins, binDir, daemonJSON str
 	}
 	defer os.RemoveAll(tmp)
 
-	url := runscReleaseURL(pins.version)
+	url := RunscReleaseURL(pins.Version)
 	tarPath := filepath.Join(tmp, "gvisor.tar.bz2")
 	if err := gvisorFetch(ctx, url, tarPath); err != nil {
 		return []string{"gvisor: fetching " + url + " failed: " + err.Error()}, true
@@ -400,8 +401,8 @@ func gvisorProvision(ctx context.Context, pins runscPins, binDir, daemonJSON str
 	if err != nil {
 		return []string{"gvisor: reading " + tarPath + " failed: " + err.Error()}, true
 	}
-	if !strings.EqualFold(strings.TrimSpace(sum), strings.TrimSpace(pins.sha512)) {
-		return []string{fmt.Sprintf("gvisor: sha512 mismatch for %s; expected %s, got %s", url, pins.sha512, sum)}, true
+	if !strings.EqualFold(strings.TrimSpace(sum), strings.TrimSpace(pins.Sha512)) {
+		return []string{fmt.Sprintf("gvisor: sha512 mismatch for %s; expected %s, got %s", url, pins.Sha512, sum)}, true
 	}
 	lines := []string{"gvisor: fetched " + url + " and verified its sha512 against versions.env"}
 
@@ -428,7 +429,7 @@ func gvisorProvision(ctx context.Context, pins runscPins, binDir, daemonJSON str
 			return append(lines, "gvisor: installing "+binary[1]+" failed: "+err.Error()), true
 		}
 	}
-	lines = append(lines, "gvisor: installed runsc + containerd-shim-runsc-v1 (release-"+pins.version+") to "+binDir)
+	lines = append(lines, "gvisor: installed runsc + containerd-shim-runsc-v1 (release-"+pins.Version+") to "+binDir)
 
 	companions := filepath.Join(tmp, "gvisor-bin")
 	if info, err := os.Stat(companions); err == nil && info.IsDir() {
@@ -462,8 +463,8 @@ func gvisorProvision(ctx context.Context, pins runscPins, binDir, daemonJSON str
 	// The marker lands only here — binaries, companions and
 	// registration all settled — so the redo-on-next-run guarantee
 	// holds (gvisor.sh's comment above its marker write).
-	if err := gvisorPrivWrite(ctx, sudo, tmp, runscMarkerPath(binDir),
-		[]byte("release-"+pins.version+"\n"), 0o644); err != nil {
+	if err := gvisorPrivWrite(ctx, sudo, tmp, RunscMarkerPath(binDir),
+		[]byte("release-"+pins.Version+"\n"), 0o644); err != nil {
 		return append(lines, "gvisor: writing the install marker failed: "+err.Error()), true
 	}
 
@@ -475,7 +476,7 @@ func gvisorProvision(ctx context.Context, pins runscPins, binDir, daemonJSON str
 		lines = append(lines, "gvisor: docker daemon already offers runsc")
 		return lines, false
 	}
-	psOut, _, psErr := dockerRun(ctx, "ps", "-q")
+	psOut, _, psErr := DockerRun(ctx, "ps", "-q")
 	if psErr == nil && strings.TrimSpace(psOut) != "" && os.Getenv("FORCE_GVISOR_RESTART") != "1" {
 		lines = append(lines,
 			"gvisor: docker daemon carries running containers; skipping the restart",

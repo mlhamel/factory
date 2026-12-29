@@ -12,7 +12,7 @@
 // the PEM body never ride a report line, and a wrong manual pair is
 // rejected before any file is written (JWT round trip through the
 // built-in ghapp implementation, shape check as the fallback).
-package queue
+package setup
 
 import (
 	"bytes"
@@ -261,8 +261,8 @@ func appMintAmbient(args ...string) (string, error) {
 // release binary with no checkout must still probe and report the
 // installation state). One leg per call, same as the runtime mint.
 func appProbeMint(e *Env, args ...string) (string, error) {
-	if executable(e.TokenBin) {
-		return runOut(e.TokenBin, args...)
+	if config.Executable(e.TokenBin) {
+		return config.RunOut(e.TokenBin, args...)
 	}
 	return appMintAmbient(args...)
 }
@@ -293,7 +293,7 @@ func appSlugBackfill(opts SetupOptions, sp *spinner.Spinner, id, keyPath string)
 	slug, err := appRecoverSlug(id, keyPath)
 	if err != nil {
 		sp.Pause()
-		fmt.Fprint(setupPromptOut, dressSetupLine(fmt.Sprintf("github-app: could not recover the App slug (%v) — if this App's bot login is not %s, set QUEUE_BOT_USER=<app slug>[bot] by hand\n", err, defaultBotUser), setupPromptErr))
+		fmt.Fprint(setupPromptOut, dressSetupLine(fmt.Sprintf("github-app: could not recover the App slug (%v) — if this App's bot login is not %s, set QUEUE_BOT_USER=<app slug>[bot] by hand\n", err, config.DefaultBotUser), setupPromptErr))
 		sp.Resume()
 		return ""
 	}
@@ -335,7 +335,7 @@ func appVerifyStage(e *Env, repo string, opts SetupOptions, sp *spinner.Spinner,
 		return fmt.Sprintf("github-app: unresolved — mint probe failed: %s", msg),
 			setupStep{"github-app", setupActionRequired, msg}, false, nil
 	}
-	if reset, limited := appRateLimited(msg); limited {
+	if reset, limited := config.AppRateLimited(msg); limited {
 		// The quota is exhausted, the pair and the installation are
 		// fine: no installation URL and no install wait fixes it, the
 		// action is waiting out the window (classified first — the 403
@@ -486,7 +486,7 @@ func appFinishFresh(e *Env, repo, id, slug string, keyPEM []byte, sp *spinner.Sp
 	if slug == "" {
 		recovered, err := appRecoverSlug(id, keyPath)
 		if err != nil {
-			fmt.Fprint(setupPromptOut, dressSetupLine(fmt.Sprintf("github-app: could not recover the App slug (%v) — if this App's bot login is not %s, set QUEUE_BOT_USER=<app slug>[bot] by hand\n", err, defaultBotUser), setupPromptErr))
+			fmt.Fprint(setupPromptOut, dressSetupLine(fmt.Sprintf("github-app: could not recover the App slug (%v) — if this App's bot login is not %s, set QUEUE_BOT_USER=<app slug>[bot] by hand\n", err, config.DefaultBotUser), setupPromptErr))
 		} else {
 			slug = recovered
 		}
@@ -504,7 +504,7 @@ func appFinishFresh(e *Env, repo, id, slug string, keyPEM []byte, sp *spinner.Sp
 			setupStep{"github-app", setupCreated, ""}, false, nil
 	}
 	msg := err.Error()
-	if reset, limited := appRateLimited(msg); limited {
+	if reset, limited := config.AppRateLimited(msg); limited {
 		// Rate-limited first: the quota 403 shares the refusal status,
 		// and the action is waiting out the window — an installation
 		// URL or the install wait cannot fix a quota.

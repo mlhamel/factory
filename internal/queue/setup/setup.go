@@ -1,4 +1,4 @@
-package queue
+package setup
 
 import (
 	"context"
@@ -343,12 +343,12 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 	sp := spinner.Start("setting up the queue")
 	defer sp.Stop()
 
-	repo, ok := RepoSlug(e)
+	repo, ok := config.RepoSlug(e)
 	if !ok {
 		return "", "", fmt.Errorf("cannot determine the repo — set QUEUE_REPO=owner/repo")
 	}
 	if e.Slug == "" {
-		e.Slug = StateSlug(repo)
+		e.Slug = config.StateSlug(repo)
 	}
 	root := absRepoRoot(e)
 
@@ -385,7 +385,7 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 		fmt.Fprintln(early, dressSetupLine(cliLine, setupStageRole(cliSteps)))
 		return finishSetupReport(early, cliSteps, "")
 	}
-	if err := checkGhPrereqs(e, "issue artifacts need"); err != nil {
+	if err := CheckGhPrereqs(e, "issue artifacts need"); err != nil {
 		return "", "", err
 	}
 
@@ -418,13 +418,13 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 	// Fail fast on the GitHub App token before touching the checkout:
 	// label create is the only other network call and a dead token
 	// would otherwise surface mid-setup.
-	if _, err := GhApp(e, "repo", "view", repo, "--json", "nameWithOwner"); err != nil {
+	if _, err := GhAppFn(e, "repo", "view", repo, "--json", "nameWithOwner"); err != nil {
 		// A mint the helper refuses (#881) is credentialPreflight's
 		// finding, not this probe's: appInstallationLine classifies the
 		// helper's die texts (not-installed action, could-not-verify —
 		// #779/#746) and the pass must reach that report. Fall through
 		// on mint-class errors; keep the hard abort for gh-level ones.
-		var mint *GhMintError
+		var mint *config.GhMintError
 		if !errors.As(err, &mint) {
 			return "", "", fmt.Errorf("cannot reach %s with the GitHub App token — check the installation for this repo (%v)", repo, err)
 		}
@@ -467,16 +467,16 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 	// label-state pair still carry it — the migration pins each
 	// factory-managed stale copy against the last shipped bytes and
 	// reports what to commit; a write pass also removes them itself.
-	migrationLines, migrationSteps, err := labelStateMigrationStage(root, opts.Check)
+	migrationLines, migrationSteps, err := LabelStateMigrationStage(root, opts.Check)
 	if err != nil {
 		return "", "", err
 	}
 
 	var configLine string
 	if opts.Check {
-		configLine, err = seedRepoConfigCheck(root)
+		configLine, err = config.SeedRepoConfigCheck(root)
 	} else {
-		configLine, err = seedRepoConfig(root)
+		configLine, err = config.SeedRepoConfig(root)
 	}
 	if err != nil {
 		return "", "", err
@@ -635,11 +635,11 @@ func setupStepList(app, key, labels, agents, template, labelState, config, provi
 // its consolidated-report row (#746): skipped with no sandbox
 // configured, action required on a failed check, ✓ otherwise.
 func sandboxSetupPreflight(e *Env, check bool) (string, setupStep) {
-	k := resolveSandboxKnobs(e)
-	if k.sandbox == "" {
+	k := ResolveSandboxKnobs(e)
+	if k.Sandbox == "" {
 		return "sandbox: skipped (no sandbox configured)\n", setupStep{"sandbox", setupSkipped, ""}
 	}
-	report, err := sandboxCheck(e, false, !check)
+	report, err := SandboxCheckFn(e, false, !check)
 	if err != nil {
 		// The failure text is "sandbox preflight failed: N of M checks
 		// failed"; the row's fix points at the per-item fixes the
@@ -706,8 +706,8 @@ const (
 // host ("", nil) — the caller's report and step list are left
 // untouched.
 func wsl2SetupPreflight(e *Env) (string, []setupStep) {
-	osrel, version := readWSL2Meta()
-	if !isWSL2Meta(osrel, version) {
+	osrel, version := ReadWSL2Meta()
+	if !IsWSL2Meta(osrel, version) {
 		return "", nil
 	}
 	client := &http.Client{Timeout: clockCheckTimeout}
@@ -955,10 +955,10 @@ func wsl2ReportSteps(report string) []setupStep {
 	return steps
 }
 
-// readWSL2Meta reads the two /proc files a WSL kernel names itself in,
+// ReadWSL2Meta reads the two /proc files a WSL kernel names itself in,
 // best-effort: unreadable or missing reads stay empty and leave the
 // not-WSL2 verdict to whatever metadata did land.
-func readWSL2Meta() (osrel, version string) {
+func ReadWSL2Meta() (osrel, version string) {
 	if data, err := os.ReadFile(wslOsreleasePath); err == nil {
 		osrel = strings.TrimSpace(string(data))
 	}
@@ -968,10 +968,10 @@ func readWSL2Meta() (osrel, version string) {
 	return osrel, version
 }
 
-// isWSL2Meta reports whether kernel metadata names a WSL host — the
+// IsWSL2Meta reports whether kernel metadata names a WSL host — the
 // release strings carry "microsoft" or "WSL" on WSL1 and WSL2 alike,
 // case-insensitively, and neither marker occurs on a native kernel.
-func isWSL2Meta(meta ...string) bool {
+func IsWSL2Meta(meta ...string) bool {
 	low := strings.ToLower(strings.Join(meta, "\n"))
 	return strings.Contains(low, "microsoft") || strings.Contains(low, "wsl")
 }
@@ -1079,8 +1079,8 @@ func appInstallationLine(e *Env, repo string) string {
 		// keys on those messages — a bare "exit status 1" is useless);
 		// the built-in leg's error is already the flattened die text
 		// and passes through unchanged.
-		msg := strings.ReplaceAll(withStderr(err).Error(), "\n", " ")
-		if reset, limited := appRateLimited(msg); limited {
+		msg := strings.ReplaceAll(config.WithStderr(err).Error(), "\n", " ")
+		if reset, limited := config.AppRateLimited(msg); limited {
 			return fmt.Sprintf("app: %s is rate limited (installation quota exhausted) — %s", repo, appRateLimitAction(reset))
 		}
 		if strings.Contains(msg, "App is not installed for") || strings.Contains(msg, "token cannot reach") {
@@ -1102,13 +1102,13 @@ func appRateLimitAction(reset string) string {
 }
 
 // appInstallURL names the App's installation page from the configured
-// bot login (QUEUE_BOT_USER, defaultBotUser): stripping the bot
+// bot login (QUEUE_BOT_USER, config.DefaultBotUser): stripping the bot
 // suffix gives the app slug, so the URL follows from configuration —
 // never a guessed address.
 func appInstallURL(e *Env) string {
 	slug := strings.TrimSuffix(e.BotUser, "[bot]")
 	if slug == "" {
-		slug = strings.TrimSuffix(defaultBotUser, "[bot]")
+		slug = strings.TrimSuffix(config.DefaultBotUser, "[bot]")
 	}
 	return "https://github.com/apps/" + slug + "/installations/new"
 }
@@ -1141,14 +1141,14 @@ func appKeyPath() string {
 	if _, err := os.Stat("/run/openhands-github-app.pem"); err == nil {
 		return "/run/openhands-github-app.pem"
 	}
-	return filepath.Join(Home(), ".config", "openhands", "github-app.pem")
+	return filepath.Join(config.Home(), ".config", "openhands", "github-app.pem")
 }
 
 // missingQueueLabels lists the repo's labels once and returns the
 // queue labels absent from it — the discovery half of the label step,
 // shared by the creating pass and the read-only --check (#746).
 func missingQueueLabels(e *Env, repo string) ([]string, error) {
-	listed, err := GhApp(e, "label", "list", "--repo", repo, "--json", "name", "--limit", "1000")
+	listed, err := GhAppFn(e, "label", "list", "--repo", repo, "--json", "name", "--limit", "1000")
 	if err != nil {
 		return nil, fmt.Errorf("gh label list failed for %s — %w", repo, err)
 	}
@@ -1182,7 +1182,7 @@ func createMissingLabels(e *Env, repo string, check bool) (string, error) {
 		// could-not-verify row and let the pass finish — #742's
 		// report-only precedent, which never aborts on an unverifiable
 		// answer. gh-level list failures stay fatal.
-		var mint *GhMintError
+		var mint *config.GhMintError
 		if errors.As(err, &mint) {
 			return fmt.Sprintf("labels: could not verify — %v", err), nil
 		}
@@ -1204,7 +1204,7 @@ func createMissingLabels(e *Env, repo string, check bool) (string, error) {
 		if !missingSet[label.name] {
 			continue
 		}
-		if _, err := ghAppCombined(e, "label", "create", label.name, "--repo", repo,
+		if _, err := GhAppCombinedFn(e, "label", "create", label.name, "--repo", repo,
 			"--color", label.color, "--description", label.description); err != nil {
 			return "", fmt.Errorf("gh label create %s failed — %v", label.name, err)
 		}

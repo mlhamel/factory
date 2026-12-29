@@ -1,4 +1,4 @@
-package queue
+package setup
 
 import (
 	"archive/tar"
@@ -90,7 +90,7 @@ func provisionTargets() []cliTarget {
 		{
 			name:    "gh",
 			version: pins.GhVersion,
-			floor:   ghArtifactMin,
+			floor:   GhArtifactMin,
 			assets: map[string]cliAsset{
 				"amd64": {tarGz: "gh_" + pins.GhVersion + "_linux_amd64.tar.gz", sha: pins.GhSha256Amd64},
 				"arm64": {tarGz: "gh_" + pins.GhVersion + "_linux_arm64.tar.gz", sha: pins.GhSha256Arm64},
@@ -115,12 +115,12 @@ func opencodeSighting() cliSighting {
 	if p == "" {
 		return cliSighting{}
 	}
-	out, _ := runOutEnv(os.Environ(), "opencode", "--version")
+	out, _ := RunOutEnv(os.Environ(), "opencode", "--version")
 	first, _, _ := strings.Cut(out, "\n")
 	return cliSighting{path: p, ver: semverRe.FindString(strings.TrimSpace(first))}
 }
 
-// ghSighting mirrors it for gh: ghVersion is the version reader the
+// ghSighting mirrors it for gh: GhVersion is the version reader the
 // prereq checks already use, and it returns "" when gh is absent or
 // reports nothing parseable.
 func ghSighting() cliSighting {
@@ -128,7 +128,7 @@ func ghSighting() cliSighting {
 	if p == "" {
 		return cliSighting{}
 	}
-	return cliSighting{path: p, ver: ghVersion()}
+	return cliSighting{path: p, ver: GhVersion()}
 }
 
 // resolvePath resolves a CLI name through PATH the way the drain path
@@ -258,7 +258,7 @@ func provisionOne(t cliTarget, check bool, binDir string, fetch fetcher) cliOutc
 			row:  setupStep{name: t.name, state: setupVerified},
 		}
 
-	case here && versionBefore(t.version, s.ver): // managed strictly newer than the pin: keep, never downgrade
+	case here && VersionBefore(t.version, s.ver): // managed strictly newer than the pin: keep, never downgrade
 		return cliOutcome{
 			line: t.name + " " + s.ver + " at " + s.path + " is newer than the pinned " + t.version + " — keeping it",
 			row:  setupStep{name: t.name, state: setupVerified},
@@ -269,7 +269,7 @@ func provisionOne(t cliTarget, check bool, binDir string, fetch fetcher) cliOutc
 		if check {
 			row := setupStep{name: t.name, state: setupActionRequired,
 				fix: "upgrade " + from + " → " + t.version + " — run: factory setup"}
-			if !versionBefore(s.ver, t.floor) {
+			if !VersionBefore(s.ver, t.floor) {
 				// At/above the accepted floor: the host works as is, the
 				// pin is only a plan — the pass may continue past this.
 				row.state = setupPresent
@@ -292,7 +292,7 @@ func provisionOne(t cliTarget, check bool, binDir string, fetch fetcher) cliOutc
 		}
 		return cliOutcome{line: msg, row: row, stop: failed && t.name == "gh", installed: !failed}
 
-	case !versionBefore(s.ver, t.floor): // unmanaged at/above the floor: keep, never touch
+	case !VersionBefore(s.ver, t.floor): // unmanaged at/above the floor: keep, never touch
 		return cliOutcome{
 			line: fmt.Sprintf("%s %s at %s — outside %s and at/above the %s floor, kept", t.name, orUnknown(s.ver), s.path, binDir, t.floor),
 			row:  setupStep{name: t.name, state: setupVerified},

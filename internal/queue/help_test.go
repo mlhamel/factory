@@ -166,3 +166,40 @@ func TestColorHelpDressesHeadingLabels(t *testing.T) {
 		}
 	}
 }
+
+// TestSetupHelpSection pins the @cmd:setup section in help-cmds.txt
+// (#1184 slice 2: moved back to the root queue package — the section
+// lives in root help.go, which the setup package does not own).
+func TestSetupHelpSection(t *testing.T) {
+	help := CommandHelp("setup")
+	if help == "" {
+		t.Fatal("no @cmd:setup section in help-cmds.txt")
+	}
+	if !strings.HasPrefix(help, "usage: factory setup [--tooling-repo owner/repo] [--provider anthropic|ollama|openai] [--model name] [--no-install] [--check]") {
+		t.Fatalf("usage line:\n%s", help)
+	}
+	for _, frag := range []string{"arguments:", "env:", "example:"} {
+		if !strings.Contains(help, frag) {
+			t.Fatalf("help missing %q:\n%s", frag, help)
+		}
+	}
+	// #746: the help documents the report shape, the exit codes and
+	// the read-only --check probe.
+	for _, frag := range []string{
+		"consolidated report (#746)",
+		"action required with the exact fix",
+		"remaining-manual-actions list",
+		"0 — everything is ready; 2 — the pass completed",
+		"--check runs every step's verification read-only",
+		// the help text keeps the file's line wrap after the "# "
+		// markers are stripped, so this phrase is pinned across the wrap.
+		"--check and --no-install\nare mutually exclusive",
+	} {
+		if !strings.Contains(help, frag) {
+			t.Fatalf("help missing %q:\n%s", frag, help)
+		}
+	}
+	if got := CommandUsage("setup"); got != "usage: factory setup [--tooling-repo owner/repo] [--provider anthropic|ollama|openai] [--model name] [--no-install] [--check]" {
+		t.Fatalf("usage: %q", got)
+	}
+}
