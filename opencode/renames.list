@@ -33,6 +33,17 @@ queuedrain\b
 # merge series; that file is exempt until then, same as historical prose.
 changelog\.sh\b
 
+# The #1170 retirement folded the Ruby rake/gem brew-bundle flow into
+# make brew-bundle-{install,update}: Rakefile, Gemfile and Gemfile.lock
+# are gone. Historical prose (changelogs) may still describe them.
+Rakefile\b
+Gemfile\b
+rake\b
+[bB]undler\b
+BUNDLED\b
+bundle (install|exec)\b
+gem install\b
+
 # Historical prose describes removed names without invoking them. The
 # shell suite plants stale names on purpose to exercise the lint itself:
 # since #848 the fixture lives in its own case file (the runner no longer
