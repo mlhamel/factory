@@ -22,11 +22,10 @@ case_status_all_aligned() {
   install_host_app_files
   bash "${ROOT}/opencode/gh-app.sh" install > /dev/null 2>&1
   install_queue_units
-  export STUB_DOCKER_PS="openhands-canvas"
   bash "${ROOT}/status.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "status exits 0 (it is a report, not a gate)"
-  check_contains "${CASE_HOME}/out.log" "status: 7 ok, 0 degraded, 0 down" "summary tallies a fully aligned machine"
+  check_contains "${CASE_HOME}/out.log" "status: 6 ok, 0 degraded, 0 down" "summary tallies a fully aligned machine"
   check_contains "${CASE_HOME}/out.log" "answering (localhost:11434)" "ollama row probes the gateway"
   check_not_contains "${CASE_HOME}/out.log" "⚠️" "aligned machine has no degraded rows"
   check_not_contains "${CASE_HOME}/out.log" "❌" "aligned machine has no down rows"

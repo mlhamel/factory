@@ -171,7 +171,7 @@ case_sync_director_legacy() {
   new_case
   director_legacy_fixture
   stub_opencode
-  export SKIP_CANVAS=1 SKIP_WEB=1 SKIP_QUEUE=1 SKIP_IMAGES=1
+  export SKIP_WEB=1 SKIP_QUEUE=1 SKIP_IMAGES=1
   DIRECTOR_CLEANUP_LEGACY=1 bash "${CASE_HOME}/director-repo/sync.sh" --check > "${CASE_HOME}/check.log" 2>&1
   check_rc 1 "$?" "check-only reports failed health"
   check_contains "${CASE_HOME}/check.log" "incompatible legacy Director:" "doctor stderr survives sync"

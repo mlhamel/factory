@@ -309,14 +309,13 @@ case_status_gh_app_shim_no_factory() {
   bash "${ROOT}/opencode/gh-app.sh" install > /dev/null 2>&1
   # Kill every resolution arm: PATH stub and the baked copy leave with it.
   mv "${CASE_BIN}/factory" "${CASE_HOME}/factory-aside"
-  export STUB_DOCKER_PS="openhands-canvas"
   bash "${ROOT}/status.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "status exits 0 with a shim whose probe is dead"
   check_contains "${CASE_HOME}/out.log" "github app" "the degraded row is present"
   check_contains "${CASE_HOME}/out.log" "shim staged but no factory binary resolves" "the row names the dead probe"
   check_contains "${CASE_HOME}/out.log" "legacy fallback mints" "the row says minting continues"
-  check_contains "${CASE_HOME}/out.log" "status: 5 ok, 1 degraded, 1 down" "summary counts the down row"
+  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 1 degraded, 1 down" "summary counts the down row"
   finish_case
 }
 

@@ -21,15 +21,6 @@
       "depNameTemplate": "colinsurprenant/director",
       "datasourceTemplate": "github-releases",
       "extractVersionTemplate": "^v(?<version>.*)$"
-    },
-    {
-      "customType": "regex",
-      "managerFilePatterns": ["/^versions\\.env$/"],
-      "matchStrings": [
-        "export AGENT_CANVAS_VERSION=\"\\$\\{AGENT_CANVAS_VERSION:-(?<currentValue>\\d+\\.\\d+\\.\\d+)\\}\""
-      ],
-      "depNameTemplate": "@openhands/agent-canvas",
-      "datasourceTemplate": "npm"
     }
   ]
 }

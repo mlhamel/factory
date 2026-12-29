@@ -2,13 +2,13 @@
 set -euo pipefail
 
 # sync.sh — bring the machine to the pins in versions.env, one command:
-# host opencode, Director, the Agent Canvas, the Docker session images,
+# host opencode, Director, the Docker session images,
 # the opencode web UI when it is installed, and the queue drainer when
 # it is installed. gVisor (runsc) joins the report when it is in scope:
 # already provisioned, or opted in by a queue instance's env file
 # (QUEUE_SANDBOX=gvisor) — silent otherwise. Reports each component,
 # then fixes only what drifts (safe to re-run; skip any component with
-# SKIP_OPENCODE=1 / SKIP_DIRECTOR=1 / SKIP_CANVAS=1 / SKIP_IMAGES=1 /
+# SKIP_OPENCODE=1 / SKIP_DIRECTOR=1 / SKIP_IMAGES=1 /
 # SKIP_WEB=1 / SKIP_QUEUE=1 / SKIP_GVISOR=1). --check is report-only:
 # exit 1 on any drift, nothing is installed.
 
@@ -17,7 +17,6 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "${ROOT}/versions.env"
 OPENCODE_VERSION="${OPENCODE_VERSION:?versions.env did not set OPENCODE_VERSION}"
 DIRECTOR_VERSION="${DIRECTOR_VERSION:?versions.env did not set DIRECTOR_VERSION}"
-AGENT_CANVAS_VERSION="${AGENT_CANVAS_VERSION:?versions.env did not set AGENT_CANVAS_VERSION}"
 
 # The content hash inside an image stamp comes from the same helper
 # docker/build.sh stamps with — reader and writer only agree when they
@@ -42,10 +41,6 @@ case "${1:-}" in
   ""|--check) ;;
   *) echo "usage: $0 [--check]" >&2; exit 2 ;;
 esac
-
-CANVAS_USER="$(id -u)"
-CANVAS_GROUP="$(id -g)"
-CANVAS_IMAGE="factory/agent-canvas:${AGENT_CANVAS_VERSION}-uid${CANVAS_USER}-gid${CANVAS_GROUP}"
 
 WEB_UNIT_FILE="${HOME}/.config/systemd/user/opencode-web.service"
 WEB_TEMPLATE="${ROOT}/opencode/opencode-web.service"
@@ -106,30 +101,6 @@ check_director() {
   esac
 }
 
-check_canvas() {
-  DRIFT_CANVAS=0
-  if [ "${SKIP_CANVAS:-0}" = "1" ]; then
-    echo "[canvas] SKIP_CANVAS=1 — skipping"
-    return 0
-  fi
-  if ! command -v docker >/dev/null 2>&1; then
-    echo "[canvas] SKIP docker not available — skipping (a broken sync never breaks a session)"
-    return 0
-  fi
-  if ! docker ps -a --format '{{.Names}}' | grep -qx "openhands-canvas"; then
-    echo "[canvas] drift: no openhands-canvas container (expected image ${CANVAS_IMAGE})"
-    DRIFT_CANVAS=1
-    return 0
-  fi
-  existing="$(docker inspect -f '{{.Config.Image}} {{.Config.User}}' "openhands-canvas" 2>/dev/null || true)"
-  if [ "${existing}" = "${CANVAS_IMAGE} ${CANVAS_USER}:${CANVAS_GROUP}" ]; then
-    echo "[canvas] aligned: ${existing}"
-  else
-    echo "[canvas] drift: container is '${existing:-unknown}', expected '${CANVAS_IMAGE} ${CANVAS_USER}:${CANVAS_GROUP}'"
-    DRIFT_CANVAS=1
-  fi
-}
-
 fix_opencode() {
   echo "[opencode] aligning to ${OPENCODE_VERSION} (FORCE_OPENCODE=1; isolated from the other components)..."
   SKIP_DIRECTOR=1 SKIP_PACKAGES=1 SKIP_OLLAMA=1 SKIP_GO=1 FORCE_OPENCODE=1 bash "${ROOT}/setup.sh"
@@ -138,16 +109,6 @@ fix_opencode() {
 fix_director() {
   echo "[director] aligning to ${DIRECTOR_VERSION} (FORCE_DIRECTOR=1)..."
   SKIP_OPENCODE=1 SKIP_PACKAGES=1 SKIP_OLLAMA=1 SKIP_GO=1 FORCE_DIRECTOR=1 bash "${ROOT}/setup.sh"
-}
-
-fix_canvas() {
-  if docker ps -a --format '{{.Names}}' | grep -qx "openhands-canvas"; then
-    echo "[canvas] aligning: recreating the container from the pinned image (restart)..."
-    bash "${ROOT}/openhands/openhands.sh" restart
-  else
-    echo "[canvas] aligning: no container, bringing the Canvas up..."
-    bash "${ROOT}/openhands/openhands.sh" up
-  fi
 }
 
 # check_images converges the Docker session images to the versions.env
@@ -765,13 +726,12 @@ fix_gvisor() {
 check_all() {
   check_opencode
   check_director
-  check_canvas
   check_images
   check_web
   check_queue
   check_queue_respond
   check_gvisor
-  if [ "${DRIFT_OC}" = "1" ] || [ "${DRIFT_DIRECTOR}" = "1" ] || [ "${DRIFT_CANVAS}" = "1" ] || [ "${DRIFT_IMAGES}" = "1" ] || [ "${DRIFT_WEB}" = "1" ] || [ "${DRIFT_QUEUE}" = "1" ] || [ "${DRIFT_QUEUE_RESPOND}" = "1" ] || [ "${DRIFT_GVISOR}" = "1" ]; then
+  if [ "${DRIFT_OC}" = "1" ] || [ "${DRIFT_DIRECTOR}" = "1" ] || [ "${DRIFT_IMAGES}" = "1" ] || [ "${DRIFT_WEB}" = "1" ] || [ "${DRIFT_QUEUE}" = "1" ] || [ "${DRIFT_QUEUE_RESPOND}" = "1" ] || [ "${DRIFT_GVISOR}" = "1" ]; then
     return 1
   fi
   return 0
@@ -784,7 +744,6 @@ if ! check_all; then
   fi
   if [ "${DRIFT_OC}" = "1" ]; then fix_opencode; fi
   if [ "${DRIFT_DIRECTOR}" = "1" ]; then fix_director; fi
-  if [ "${DRIFT_CANVAS}" = "1" ]; then fix_canvas; fi
   if [ "${DRIFT_IMAGES}" = "1" ]; then fix_images; fi
   if [ "${DRIFT_WEB}" = "1" ]; then fix_web; fi
   if [ "${DRIFT_QUEUE}" = "1" ]; then fix_queue; fi
@@ -792,8 +751,8 @@ if ! check_all; then
   if [ "${DRIFT_GVISOR}" = "1" ]; then fix_gvisor; fi
   echo "re-checking after the fixes..."
   if ! check_all; then
-    if [ "${DRIFT_GVISOR}" = "1" ] && [ "${DRIFT_OC}" = "0" ] && [ "${DRIFT_DIRECTOR}" = "0" ] && [ "${DRIFT_CANVAS}" = "0" ] && [ "${DRIFT_IMAGES}" = "0" ] && [ "${DRIFT_WEB}" = "0" ] && [ "${DRIFT_QUEUE}" = "0" ] && [ "${DRIFT_QUEUE_RESPOND}" = "0" ]; then
-      # The three pins are aligned and nothing in a session depends on
+    if [ "${DRIFT_GVISOR}" = "1" ] && [ "${DRIFT_OC}" = "0" ] && [ "${DRIFT_DIRECTOR}" = "0" ] && [ "${DRIFT_IMAGES}" = "0" ] && [ "${DRIFT_WEB}" = "0" ] && [ "${DRIFT_QUEUE}" = "0" ] && [ "${DRIFT_QUEUE_RESPOND}" = "0" ]; then
+      # The pins are aligned and nothing in a session depends on
       # the sandbox: a gVisor the sync could not repair (no passwordless
       # sudo, installer failure) stays a warning, never a failed sync.
       # The human command is in the fix_gvisor warning above; the
@@ -807,7 +766,7 @@ if ! check_all; then
   fi
 fi
 
-final_line="sync: all components at the pinned versions (open ${OPENCODE_VERSION} / director ${DIRECTOR_VERSION} / canvas ${AGENT_CANVAS_VERSION})"
+final_line="sync: all components at the pinned versions (open ${OPENCODE_VERSION} / director ${DIRECTOR_VERSION})"
 if [ "${VERIFIED_GVISOR:-0}" = "1" ]; then
   final_line="${final_line} / gvisor ${RUNSC_VERSION}"
 fi

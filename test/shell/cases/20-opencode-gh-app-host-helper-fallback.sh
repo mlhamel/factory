@@ -356,13 +356,12 @@ case_status_gh_app_wired() {
   stub_factory
   install_host_app_files
   bash "${ROOT}/opencode/gh-app.sh" install > /dev/null 2>&1
-  export STUB_DOCKER_PS="openhands-canvas"
   bash "${ROOT}/status.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "status exits 0 with the GitHub App wired"
   check_contains "${CASE_HOME}/out.log" "github app" "the wired row is present"
   check_contains "${CASE_HOME}/out.log" "wired (App ID 123456)" "the row shows the App ID"
-  check_contains "${CASE_HOME}/out.log" "status: 6 ok, 1 degraded, 0 down" "summary counts six rows ok and the drainer row not installed"
+  check_contains "${CASE_HOME}/out.log" "status: 5 ok, 1 degraded, 0 down" "summary counts five rows ok and the drainer row not installed"
   finish_case
 }
 
@@ -374,13 +373,12 @@ case_status_gh_app_absent() {
   stub_curl
   stub_tailscale
   stub_systemctl
-  export STUB_DOCKER_PS="openhands-canvas"
   bash "${ROOT}/status.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "status exits 0 with no GitHub App key"
   check_contains "${CASE_HOME}/out.log" "github app" "the unwired row is present"
   check_contains "${CASE_HOME}/out.log" "not wired (no key)" "the row names the missing key"
-  check_contains "${CASE_HOME}/out.log" "status: 5 ok, 2 degraded, 0 down" "summary counts the degraded row"
+  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 2 degraded, 0 down" "summary counts the degraded row"
   finish_case
 }
 
@@ -396,13 +394,12 @@ case_status_gh_app_bad_mode() {
   printf 'FAKE-PEM-KEY-NOT-REAL\n' > "${CASE_HOME}/.config/openhands/github-app.pem"
   chmod 644 "${CASE_HOME}/.config/openhands/github-app.pem"
   printf 'GITHUB_APP_ID=123456\n' > "${CASE_HOME}/.config/openhands/github-app.conf"
-  export STUB_DOCKER_PS="openhands-canvas"
   bash "${ROOT}/status.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "status exits 0 with a loose GitHub App key"
   check_contains "${CASE_HOME}/out.log" "github app" "the loose key row is present"
   check_contains "${CASE_HOME}/out.log" "key mode 644 (must be 600)" "the row names the mode fix"
-  check_contains "${CASE_HOME}/out.log" "status: 5 ok, 1 degraded, 1 down" "summary counts the down row"
+  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 1 degraded, 1 down" "summary counts the down row"
   finish_case
 }
 
@@ -414,13 +411,12 @@ case_status_gh_app_skips() {
   stub_curl
   stub_tailscale
   stub_systemctl
-  export STUB_DOCKER_PS="openhands-canvas"
   export SKIP_GH_APP=1
   bash "${ROOT}/status.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "SKIP_GH_APP=1 skips the GitHub App row"
   check_contains "${CASE_HOME}/out.log" "github app" "the skipped row is present"
   check_contains "${CASE_HOME}/out.log" "skipped (SKIP_GH_APP=1)" "the skip is reported"
-  check_contains "${CASE_HOME}/out.log" "status: 5 ok, 2 degraded, 0 down" "summary counts the skipped row"
+  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 2 degraded, 0 down" "summary counts the skipped row"
   finish_case
 }

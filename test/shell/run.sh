@@ -84,13 +84,11 @@ OPENCODE_PIN="$(. "${ROOT}/versions.env" >/dev/null 2>&1; printf '%s' "${OPENCOD
 # shellcheck disable=SC2034
 GO_PIN="$(. "${ROOT}/versions.env" >/dev/null 2>&1; printf '%s' "${GO_VERSION:-unknown}")"
 DIRECTOR_PIN="$(. "${ROOT}/versions.env" >/dev/null 2>&1; printf '%s' "${DIRECTOR_VERSION:-unknown}")"
-CANVAS_PIN="$(. "${ROOT}/versions.env" >/dev/null 2>&1; printf '%s' "${AGENT_CANVAS_VERSION:-unknown}")"
 # The image stamp payload ("<pin> <content-hash>", #1023) is seeded and
 # asserted with the same helper sync.sh and docker/build.sh source —
 # fixtures computed from the implementation cannot drift from it.
 # shellcheck source=docker/image-hash.sh
 . "${ROOT}/docker/image-hash.sh"
-export STUB_CANVAS_PIN="$CANVAS_PIN"
 export STUB_OPENCODE_VERSION="${STUB_OPENCODE_VERSION:-${OPENCODE_PIN}}"
 export STUB_DOCKER_VERSION="${STUB_DOCKER_VERSION:-${OPENCODE_PIN}}"
 export STUB_DIRECTOR_VERSION_OUTPUT="${STUB_DIRECTOR_VERSION_OUTPUT:-director ${DIRECTOR_PIN}}"
@@ -605,44 +603,13 @@ case "$*" in
     # unreachable verdict).
     exit "${STUB_DOCKER_PS_Q_RC:-0}"
     ;;
-  "ps --format {{.Names}}")
-    if [ -n "${STUB_DOCKER_PS:-}" ]; then printf '%s\n' "${STUB_DOCKER_PS}"; fi
-    exit 0
-    ;;
-  "ps -a --format {{.Names}}")
-    if [ -n "${STUB_DOCKER_PS_A:-}" ]; then
-      printf '%s\n' "${STUB_DOCKER_PS_A}"
-    elif [ -n "${STUB_DOCKER_LAND_MARK:-}" ] && [ -f "${STUB_DOCKER_LAND_MARK}" ]; then
-      printf '%s\n' "openhands-canvas"
-    fi
-    exit 0
-    ;;
   *--version*)
     echo "${STUB_DOCKER_VERSION-}"
-    exit 0
-    ;;
-  "inspect -f {{.State.Running}} openhands-canvas")
-    echo "${STUB_DOCKER_RUNNING:-true}"
-    exit 0
-    ;;
-  "inspect -f {{.Config.Image}} {{.Config.User}} openhands-canvas")
-    if [ -n "${STUB_DOCKER_LAND_MARK:-}" ] && [ -f "${STUB_DOCKER_LAND_MARK}" ]; then
-      printf '%s\n' "factory/agent-canvas:${STUB_CANVAS_PIN}-uid$(id -u)-gid$(id -g) $(id -u):$(id -g)"
-    else
-      printf '%s\n' "${STUB_DOCKER_IDENTITY:-factory/agent-canvas:${STUB_CANVAS_PIN}-uid$(id -u)-gid$(id -g) $(id -u):$(id -g)}"
-    fi
     exit 0
     ;;
   *inspect*".Source"*)
     printf '%s\n' "${STUB_DOCKER_KEY_SOURCE:-}"
     exit 0
-    ;;
-  "logs --tail 30 openhands-canvas")
-    echo "Browser config directory is not writable"
-    exit 0
-    ;;
-  "stop openhands-canvas")
-    exit "${STUB_DOCKER_STOP_RC:-0}"
     ;;
   *"network create --internal"*)
     # #612 fence provisioning: rc is switchable for the abort path; the
@@ -668,15 +635,6 @@ case "$*" in
     ;;
   *inspect*)
     echo "running"
-    exit 0
-    ;;
-  *factory/agent-canvas:*)
-    # STUB_DOCKER_LAND_MARK=path: a build/run touching the local pinned
-    # canvas image writes the mark; the sync cases consult it via the
-    # identity and ps -a probes above before re-checking the drift.
-    if [ -n "${STUB_DOCKER_LAND_MARK:-}" ]; then
-      : > "${STUB_DOCKER_LAND_MARK}"
-    fi
     exit 0
     ;;
   *"run --runtime=runsc"*)

@@ -23,7 +23,6 @@ case_sync_web_restart_after_opencode() {
   install_web_unit
   export STUB_OPENCODE_VERSION="1.2.3"
   export STUB_LAND_OPENCODE=1
-  export STUB_DOCKER_PS_A="openhands-canvas"
   bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "sync restarts the web UI after realigning opencode"
@@ -43,7 +42,6 @@ case_sync_web_unit_outdated() {
   stub_systemctl
   mkdir -p "${CASE_HOME}/.config/systemd/user"
   printf '[Unit]\nDescription=stale unit\n' > "${CASE_HOME}/.config/systemd/user/opencode-web.service"
-  export STUB_DOCKER_PS_A="openhands-canvas"
   bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "sync refreshes an outdated web unit"
@@ -64,7 +62,6 @@ case_sync_web_down() {
   seed_image_stamps
   stub_systemctl
   install_web_unit
-  export STUB_DOCKER_PS_A="openhands-canvas"
   export STUB_SYSTEMCTL_ACTIVE=inactive
   export STUB_SYSTEMCTL_STATE_FILE="${CASE_HOME}/web-active"
   bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
@@ -83,7 +80,6 @@ case_sync_web_absent() {
   stub_docker
   seed_image_stamps
   stub_systemctl
-  export STUB_DOCKER_PS_A="openhands-canvas"
   bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "sync succeeds when the web UI is not installed"
@@ -102,7 +98,6 @@ case_sync_web_check_drift() {
   stub_systemctl
   mkdir -p "${CASE_HOME}/.config/systemd/user"
   printf '[Unit]\nDescription=stale unit\n' > "${CASE_HOME}/.config/systemd/user/opencode-web.service"
-  export STUB_DOCKER_PS_A="openhands-canvas"
   bash "${ROOT}/sync.sh" --check > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 1 "${rc}" "sync --check exits 1 on web drift"
@@ -122,7 +117,6 @@ case_sync_web_skips() {
   mkdir -p "${CASE_HOME}/.config/systemd/user"
   printf '[Unit]\nDescription=stale unit\n' > "${CASE_HOME}/.config/systemd/user/opencode-web.service"
   export SKIP_WEB=1
-  export STUB_DOCKER_PS_A="openhands-canvas"
   bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "SKIP_WEB=1 skips the web UI"
