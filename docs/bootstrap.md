@@ -79,8 +79,15 @@ read-only report. Details: [queue-docker.md](queue-docker.md).
 
 ## Optional local-model gateway
 
+The ollama gateway is single-server: the Mac hosts it (the Brewfile
+owns `brew "ollama"`), Linux workstations are clients (no `ollama`
+entry in the Aptfile, on purpose). `opencode.json` keeps the literal
+localhost default and client machines override it with
+`OPENCODE_CONFIG_CONTENT` — the decision and recipe:
+[opencode/README.md](../opencode/README.md#ollama-gateway-topology).
+
 ```sh
-opencode/setup-ollama.sh
+opencode/setup-ollama.sh     # server machines; SKIP_OLLAMA=1 = stay client
 ```
 
 ## Third-party apt sources

@@ -133,8 +133,49 @@ machine. Idempotent. Set `SKIP_OLLAMA=1` to skip.
 
 `setup.sh` chains it automatically (after the packages step — the model
 list is parsed with `python3`). On macOS, if `ollama` is missing, the
-script prints a `brew install ollama` hint and exits; a `brew "ollama"`
-entry should ride along on the next Brewfile refresh (P3 TODO).
+script prints a `brew install ollama` hint and exits — a hint only,
+because the package itself is owned by the Brewfile (`brew "ollama"`)
+and `brew services start ollama` brings the server up.
+
+### Ollama gateway topology
+
+One machine hosts the gateway; the rest are clients. The decision,
+recorded here so per-machine drift has nothing to fill:
+
+- **Mac — server.** The Brewfile owns `brew "ollama"` and
+  `setup-ollama.sh` pulls the routed models. The checked-in
+  `opencode.json` default `http://localhost:11434/v1` is meant for this
+  machine and stays a literal on purpose: an `{env:VAR}` interpolation
+  with the variable unset collapses to an empty `baseURL`, which makes
+  every provider init fail (`OpenAI-compatible providers require a baseURL`),
+  so a bare `{env:OLLAMA_BASE_URL}` would brick machines that never export it.
+- **Linux workstation (Framework) — client.** The Aptfile has no
+  `ollama` entry on purpose: the gateway is remote, and a second server
+  install would only drift. Run `setup.sh` with `SKIP_OLLAMA=1` on a
+  machine that must not serve.
+- Docker queue sessions derive their own gateway host
+  (`host.docker.internal`) per session in `docker/session-run.sh` and
+  never receive `OPENCODE_CONFIG_CONTENT`; nothing here changes that
+  path (the sed anchor is the checked-in localhost literal).
+
+A client machine points at the server without touching the git-tracked
+file — note `~/.config/opencode` is a symlink to this repo's
+`opencode/` directory, so editing the config anywhere edits it
+everywhere. `OPENCODE_CONFIG_CONTENT` merges over the file config and
+wins on conflicts (verified against opencode v2.6.7: a fragment with
+only `providers.ollama.settings.baseURL` overrides the file value while
+the rest of the provider stanza survives):
+
+```sh
+# shell profile of a client machine
+export OPENCODE_CONFIG_CONTENT='{"providers":{"ollama":{"settings":{"baseURL":"http://<gateway-host>:11434/v1"}}}}'
+```
+
+`<gateway-host>` is the Mac's Tailscale name or LAN host — the same
+transport the [web UI](../docs/web-ui.md) rides. The server side must
+accept non-localhost traffic (`OLLAMA_HOST=0.0.0.0` in effect when
+`brew services start ollama` runs); that setup is machine work, not
+toolkit plumbing.
 
 ### Warp notifications (removed)
 
