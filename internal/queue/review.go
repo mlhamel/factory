@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/mlhamel/factory/internal/queue/sandbox"
 	"io"
 	"os"
 	"path/filepath"
@@ -652,13 +653,13 @@ func prepareLaunch(e *Env, repo, n, kind string, prompt func(head, closing strin
 	}
 	stamp := time.Now().Format("20060102-150405")
 	logFile := filepath.Join(e.LogDir, fmt.Sprintf("issue-%s-%s-%s.log", logIssue, stamp, kind))
-	if err := reviewWorktreeAdd(e, dir, head); err != nil {
-		var dirty *dirtyWorktreeError
+	if err := sandbox.ReviewWorktreeAdd(e, dir, head); err != nil {
+		var dirty *sandbox.DirtyWorktreeError
 		if errors.As(err, &dirty) {
-			dirty.snapshot = snapshotDirtyWorktree(e, dir, logIssue)
+			dirty.Snapshot = sandbox.SnapshotDirtyWorktree(e, dir, logIssue)
 			b.WriteString(fmt.Sprintf("%s slot worktree %s holds uncommitted work — refusing to wipe it, skipping PR #%s\n", signalPrefix(kind), dir, n))
-			if dirty.snapshot != "" {
-				b.WriteString(fmt.Sprintf("%s uncommitted-work snapshot: %s\n", signalPrefix(kind), dirty.snapshot))
+			if dirty.Snapshot != "" {
+				b.WriteString(fmt.Sprintf("%s uncommitted-work snapshot: %s\n", signalPrefix(kind), dirty.Snapshot))
 			}
 			return nil, b.String(), nil
 		}
@@ -667,7 +668,7 @@ func prepareLaunch(e *Env, repo, n, kind string, prompt func(head, closing strin
 	}
 	if wm != nil {
 		if err := reviewAdvance(wm.file, wm.key, wm.val); err != nil {
-			if err := removeSessionWorktree(e, dir); err != nil {
+			if err := sandbox.RemoveSessionWorktree(e, dir); err != nil {
 				b.WriteString(fmt.Sprintf("queue: worktrees: WARNING could not remove %s (%s) — the next pass will prune it\n", dir, err))
 			}
 			if kind == "review" {
@@ -697,7 +698,7 @@ func runReviewTask(e *Env, repo string, t *reviewTask, secs int, say func(string
 	}
 	label := sessionLabel(t.kind)
 	say(fmt.Sprintf("queue: %s session for PR #%s — log: %s\n", label, t.n, t.logFile))
-	markSlot(t.slot, fmt.Sprintf("#%s (%s)", t.n, label))
+	sandbox.MarkSlot(t.slot, fmt.Sprintf("#%s (%s)", t.n, label))
 	start := time.Now()
 	rc, usage, err := SessionRun(e, t.dir, t.logFile, t.title, t.prompt, secs, stream)
 	if err != nil {
@@ -765,7 +766,7 @@ func runReviewTask(e *Env, repo string, t *reviewTask, secs int, say func(string
 			Exit: fmt.Sprintf("exit %d", rc),
 		}, say)
 	}
-	if err := removeWorktreeForTask(e, t.dir); err != nil {
+	if err := sandbox.RemoveWorktreeForTask(e, t.dir); err != nil {
 		say(fmt.Sprintf("queue: worktrees: WARNING could not remove %s (%s) — the next pass will prune it\n", t.dir, err))
 	}
 	if rc != 0 {
@@ -1066,7 +1067,7 @@ func reviewPrepare(e *Env, repo string) (*reviewTask, string, error) {
 			continue
 		}
 		b.WriteString(fmt.Sprintf("queue: review pass: new human review input on PR #%s — launching a review session\n", n))
-		slot, dir, err := takeRespondSlot(e)
+		slot, dir, err := sandbox.TakeRespondSlot(e)
 		if err != nil {
 			return nil, b.String(), err
 		}

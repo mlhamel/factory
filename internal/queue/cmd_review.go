@@ -2,6 +2,7 @@ package queue
 
 import (
 	"fmt"
+	"github.com/mlhamel/factory/internal/queue/sandbox"
 	"io"
 	"os"
 	"strings"
@@ -71,7 +72,7 @@ func Review(e *Env, args []string) (string, error) {
 		return b.String(), nil
 	}
 	b.WriteString(fmt.Sprintf("queue: manual review of PR #%s — reprocessing every human input\n", n))
-	slot, dir, err := takeRespondSlot(e)
+	slot, dir, err := sandbox.TakeRespondSlot(e)
 	if err != nil {
 		return b.String(), err
 	}

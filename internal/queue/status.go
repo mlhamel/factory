@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/mlhamel/factory/internal/labelstate"
+	"github.com/mlhamel/factory/internal/queue/sandbox"
 	"github.com/mlhamel/factory/internal/spinner"
 	"github.com/mlhamel/factory/internal/theme"
 )
@@ -610,7 +611,7 @@ func workersLine(e *Env) string {
 			if name == "" {
 				name = "busy"
 			}
-		} else if _, dirty, unreadable := worktreeStatus(e.SlotWorktreePath(st.idx)); dirty || unreadable {
+		} else if _, dirty, unreadable := sandbox.WorktreeStatus(e.SlotWorktreePath(st.idx)); dirty || unreadable {
 			// A free slot holding an uncommitted tree is the toxic
 			// state #615 fixed: before the claim-time rescue, every
 			// claim landing on it flipped the issue to needs-human.

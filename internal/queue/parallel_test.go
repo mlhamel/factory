@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"github.com/mlhamel/factory/internal/queue/sandbox"
 	"os"
 	"path/filepath"
 	"strings"
@@ -593,7 +594,7 @@ func TestRespondSlotIsDisjointFromTheDrainPool(t *testing.T) {
 	}
 	holdSlotLock(t, e, 0)
 	holdSlotLock(t, e, 1)
-	slot, dir, err := takeRespondSlot(e)
+	slot, dir, err := sandbox.TakeRespondSlot(e)
 	if err != nil {
 		t.Fatalf("takeRespondSlot with the full drain pool: %v", err)
 	}
@@ -604,7 +605,7 @@ func TestRespondSlotIsDisjointFromTheDrainPool(t *testing.T) {
 	if dir != e.RespondWorktreePath() {
 		t.Fatalf("respond worktree: got %q, want %q", dir, e.RespondWorktreePath())
 	}
-	busy, busyDir, err := takeRespondSlot(e)
+	busy, busyDir, err := sandbox.TakeRespondSlot(e)
 	if err != nil {
 		t.Fatalf("second takeRespondSlot: %v", err)
 	}
