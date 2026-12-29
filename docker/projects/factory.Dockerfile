@@ -69,6 +69,31 @@ RUN set -eu \
 
 RUN chown -R agent:agent /home/agent
 
+# The prek toolchain for `make lint-shell` in slots (issue #1215): the
+# pinned prek release binary (install-prek.sh re-sources versions.env for
+# the pins — no version literal lives in this file) plus a hook store at
+# /usr/local/share/prek/home prepared for the .pre-commit-config.yaml
+# shellcheck hook, which an egress-blocked slot cannot build (the base
+# image's python has no pip/venv). /usr/local/bin/prek installs
+# docker/prek-wrapper.sh as the PATH shim: the slot rootfs runs
+# --read-only, so the wrapper hydrates the baked store into the session's
+# home cache and execs the real /usr/local/libexec/prek. prepare-hooks
+# runs from a throwaway `git init` seed dir — prek resolves the workspace
+# root from the cwd before it looks at --config, and the image carries no
+# checkout.
+COPY versions.env /tmp/versions.env
+COPY .pre-commit-config.yaml /tmp/prek-config.yaml
+COPY docker/install-prek.sh /tmp/install-prek.sh
+COPY docker/prek-wrapper.sh /usr/local/bin/prek
+RUN set -eu \
+    && chmod 0755 /usr/local/bin/prek \
+    && . /tmp/versions.env \
+    && bash /tmp/install-prek.sh \
+    && git init -q /tmp/prek-seed \
+    && (cd /tmp/prek-seed \
+        && PREK_HOME=/usr/local/share/prek/home /usr/local/libexec/prek prepare-hooks shellcheck --config /tmp/prek-config.yaml) \
+    && rm -rf /tmp/prek-seed /tmp/versions.env /tmp/prek-config.yaml /tmp/install-prek.sh
+
 # The queue-image build marker (#1051): /etc/queue-image-build-<pin>, one
 # line pin=<BASE_IMAGE_TAG> sha=<GIT_SHA> built=<UTC BUILD_DATE> — the pin
 # this layer inherited FROM, the arg values docker/build.sh and the CI

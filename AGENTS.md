@@ -58,8 +58,9 @@ the `/usr/local` defaults for sudo-less installs).
 - `make lint-shell` — shellcheck every tracked `*.sh`, or
   `make lint-shell FILES="a.sh b.sh"` for an explicit space-separated
   list (a filename containing whitespace isn't supported); runs
-  `pre-commit run shellcheck --hook-stage manual` (no commit needed,
-  no shellcheck binary on PATH; hook config unchanged).
+  `prek run shellcheck --hook-stage manual` (no commit needed, no
+  shellcheck binary on PATH; the queue image ships prek and the baked
+  shellcheck hook env, issue #1215).
 - `make test-go PKG="./internal/queue ./cmd/factory"` (or
   `make test PKG=...`) runs a Go-test subset under the make-level
   runner env — pinned toolchain first on PATH, home bins scrubbed,

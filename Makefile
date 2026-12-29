@@ -191,13 +191,13 @@ lint: ## gofmt check + go vet + removed-name grep + stub/shell-case guard + Dock
 	opencode/bin/lint-docs-sync .
 	opencode/bin/lint-hooks .
 
-lint-shell: ## shellcheck via pre-commit on FILES="a.sh b.sh" (space-separated) or, unset, every tracked *.sh (no commit needed)
+lint-shell: ## shellcheck via prek on FILES="a.sh b.sh" (space-separated) or, unset, every tracked *.sh (no commit needed)
 ifneq ($(strip $(FILES)),)
 	@set -efo pipefail; \
-	printf '%s\0' $$FILES | xargs -0 -r pre-commit run shellcheck --hook-stage manual --files
+	printf '%s\0' $$FILES | xargs -0 -r prek run shellcheck --hook-stage manual --files
 else
 	@set -efo pipefail; \
-	git ls-files -z -- '*.sh' | xargs -0 -r pre-commit run shellcheck --hook-stage manual --files
+	git ls-files -z -- '*.sh' | xargs -0 -r prek run shellcheck --hook-stage manual --files
 endif
 
 ##@ Build

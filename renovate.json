@@ -30,6 +30,16 @@
       ],
       "depNameTemplate": "@openhands/agent-canvas",
       "datasourceTemplate": "npm"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^versions\\.env$/"],
+      "matchStrings": [
+        "export PREK_VERSION=\"\\$\\{PREK_VERSION:-v(?<currentValue>\\d+\\.\\d+\\.\\d+)\\}\""
+      ],
+      "depNameTemplate": "j178/prek",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>.*)$"
     }
   ]
 }
