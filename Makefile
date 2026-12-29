@@ -53,7 +53,7 @@ export FILES
         build clean install \
         docker-build gvisor-install gvisor-status \
         gh-app-install gh-app-status gh-app-uninstall \
-        sync \
+        brew-bundle-install brew-bundle-update sync \
         changelog
 
 # The "factory" sign: cosmetic header shown before every user-facing
@@ -331,6 +331,12 @@ gh-app-uninstall: ## remove the GitHub App setup
 
 sync: ## converge opencode, Director, Canvas + web UI to the versions.env pins (./sync.sh --check = report-only)
 	./sync.sh
+
+brew-bundle-install: ## install the homebrew/Brewfile (macOS only)
+	brew bundle --file=homebrew/Brewfile
+
+brew-bundle-update: ## regenerate homebrew/Brewfile from installed packages (macOS only)
+	brew bundle dump --file=homebrew/Brewfile --force
 
 ##@ Changelog
 

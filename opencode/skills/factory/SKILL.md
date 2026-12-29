@@ -152,7 +152,7 @@ New third-party apt repo needed? Add it to `apt/sources.sh` (deb822
 ## Refresh the Brewfile (on the Mac)
 
 ```bash
-cd ~/factory && rake homebrew:update   # = brew bundle dump --force
+cd ~/factory && make brew-bundle-update   # = brew bundle dump --file=homebrew/Brewfile --force
 ```
 
 ## Bump hook revisions
