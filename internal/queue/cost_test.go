@@ -41,9 +41,81 @@ func TestAppendCostAppendsLines(t *testing.T) {
 		if err := json.Unmarshal([]byte(lines[i]), &got); err != nil {
 			t.Fatalf("bad line %q: %v", lines[i], err)
 		}
-		if !reflect.DeepEqual(got, rec) {
-			t.Errorf("line %d = %+v, want %+v", i, got, rec)
+		// appendCost stamps the prompt-version digest on every record
+		// (#1198) — the funnel stamp, not the callers.
+		want := rec
+		want.PromptDigest = costPromptDigest()
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("line %d = %+v, want %+v", i, got, want)
 		}
+	}
+}
+
+// #1198: the funnel stamp — every record leaves appendCost with the
+// 12-hex prompt-template digest, stable across records, and an
+// explicitly pre-set digest is preserved, never overwritten.
+func TestAppendCostStampsPromptIdentity(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "costs.jsonl")
+	e := &Env{CostFile: path}
+	gold := costPromptDigest()
+	if len(gold) != 12 {
+		t.Fatalf("prompt digest = %q, want 12 hex chars", gold)
+	}
+	if again := costPromptDigest(); again != gold {
+		t.Fatalf("prompt digest not stable: %q then %q", gold, again)
+	}
+	for i := range 2 {
+		if err := appendCost(e, costRecord{
+			Time: "2026-12-05T12:00:00Z", Issue: "9", Kind: "pass",
+			Model: "stub/model", DurationS: float64(i + 1), Outcome: "pr",
+		}); err != nil {
+			t.Fatalf("appendCost: %v", err)
+		}
+	}
+	if err := appendCost(e, costRecord{Issue: "9", Outcome: "sentinel", PromptDigest: "preset01234"}); err != nil {
+		t.Fatalf("appendCost preset: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("want 3 JSONL lines, got %d:\n%s", len(lines), data)
+	}
+	for i, line := range lines[:2] {
+		var got costRecord
+		if err := json.Unmarshal([]byte(line), &got); err != nil {
+			t.Fatalf("bad line %q: %v", line, err)
+		}
+		if got.PromptDigest != gold {
+			t.Errorf("line %d prompt_digest = %q, want %q", i, got.PromptDigest, gold)
+		}
+	}
+	var preset costRecord
+	if err := json.Unmarshal([]byte(lines[2]), &preset); err != nil {
+		t.Fatalf("bad preset line %q: %v", lines[2], err)
+	}
+	if preset.PromptDigest != "preset01234" {
+		t.Errorf("explicit prompt_digest overwritten: %q", preset.PromptDigest)
+	}
+}
+
+// #1198: pre-digest lines — every legacy costs.jsonl on disk — read
+// into costEntry with empty identity fields, never an error.
+func TestCostEntryReadsLegacyLineWithoutDigests(t *testing.T) {
+	line := `{"time":"2026-12-05T12:00:00Z","repo":"o/r","issue":7,"kind":"pass",` +
+		`"model":"old/model","tokens_in":null,"tokens_out":null,"duration_s":5,"outcome":"pr"}`
+	var en costEntry
+	if err := json.Unmarshal([]byte(line), &en); err != nil {
+		t.Fatalf("legacy line unreadable: %v", err)
+	}
+	if en.ModelDigest != "" || en.PromptDigest != "" {
+		t.Errorf("legacy digests must read empty, got mdig %q prompt %q", en.ModelDigest, en.PromptDigest)
+	}
+	if en.Model != "old/model" {
+		t.Errorf("legacy model lost: %q", en.Model)
 	}
 }
 

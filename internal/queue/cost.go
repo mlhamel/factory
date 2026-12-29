@@ -1,6 +1,8 @@
 package queue
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -8,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // costRecord is one JSONL line of the per-repo cost log (costs.jsonl
@@ -18,6 +21,18 @@ import (
 // exposes no usable usage — free models, older output, a truncated
 // transcript — the tokens stay nil.
 //
+// Run identity (#1198): ModelDigest and PromptDigest carry what a
+// recorded run ran on, so any two records' model/prompt identity is
+// comparable by reading the fields, not guessing. PromptDigest is
+// stamped by appendCost on every record — the same 12-hex sha256 of
+// the drain prompt template for all records of one binary — and a
+// template edit mints a new value, which is the point. ModelDigest is
+// the backend's model digest; no reliable source exists for the
+// remote (ollama :cloud) models the drainer runs, so it stays empty
+// until a source shows up — the field is carried anyway, exactly the
+// eval/results convention (modelDigest: null, eval/README.md), so a
+// future fill needs no reader change.
+//
 // Outcomes:
 //
 //   - pass sessions: "pr", "needs-human", "timeout", "error", "stalled",
@@ -26,23 +41,42 @@ import (
 //   - review-family sessions ("review", "conflicts", "ci"): "done",
 //     "timeout", "error", "stalled"
 type costRecord struct {
-	Time      string  `json:"time"`
-	Repo      string  `json:"repo"`
-	Issue     string  `json:"issue"`
-	Kind      string  `json:"kind"`
-	Model     string  `json:"model"`
-	TokensIn  *int64  `json:"tokens_in"`
-	TokensOut *int64  `json:"tokens_out"`
-	DurationS float64 `json:"duration_s"`
-	Outcome   string  `json:"outcome"`
-	Reason    string  `json:"reason,omitempty"`
+	Time         string  `json:"time"`
+	Repo         string  `json:"repo"`
+	Issue        string  `json:"issue"`
+	Kind         string  `json:"kind"`
+	Model        string  `json:"model"`
+	ModelDigest  string  `json:"model_digest,omitempty"`
+	PromptDigest string  `json:"prompt_digest,omitempty"`
+	TokensIn     *int64  `json:"tokens_in"`
+	TokensOut    *int64  `json:"tokens_out"`
+	DurationS    float64 `json:"duration_s"`
+	Outcome      string  `json:"outcome"`
+	Reason       string  `json:"reason,omitempty"`
 }
 
+// costPromptDigest resolves the prompt-version digest stamped on every
+// cost record: the first 12 hex chars of the sha256 over the drain
+// prompt template the binary embeds. sync.OnceValue pins it to one
+// computation — the template is a compile-time const, so the digest is
+// constant per binary and any two records carry comparable values.
+var costPromptDigest = sync.OnceValue(func() string {
+	sum := sha256.Sum256([]byte(promptTemplate))
+	return hex.EncodeToString(sum[:6])
+})
+
 // appendCost writes rec as one JSON line onto e.CostFile, creating
-// the file and its parent dir on demand and never truncating.
+// the file and its parent dir on demand and never truncating. It is
+// the single write funnel for the cost log, which is why the
+// prompt-version stamp happens here: sentinel, pass, review-family
+// and clean-reap records all carry the identity without any call-site
+// remembering to set it.
 func appendCost(e *Env, rec costRecord) error {
 	if e == nil || e.CostFile == "" {
 		return nil
+	}
+	if rec.PromptDigest == "" {
+		rec.PromptDigest = costPromptDigest()
 	}
 	if err := os.MkdirAll(filepath.Dir(e.CostFile), 0o755); err != nil {
 		return err
@@ -86,17 +120,21 @@ func costSeconds(s float64) float64 {
 // skip the writer's own output the way rollup's int-typed field used
 // to (#1162). The nullable json.Number token/duration fields read
 // either spelling; Reason feeds the drain-sentinel accounting (#942).
+// The digest fields read empty on pre-#1198 lines — old logs surface
+// as "no identity on record", never as an error.
 type costEntry struct {
-	Time      string          `json:"time"`
-	Repo      string          `json:"repo"`
-	Issue     json.RawMessage `json:"issue"`
-	Kind      string          `json:"kind"`
-	Model     string          `json:"model"`
-	TokensIn  *json.Number    `json:"tokens_in"`
-	TokensOut *json.Number    `json:"tokens_out"`
-	DurationS *json.Number    `json:"duration_s"`
-	Outcome   string          `json:"outcome"`
-	Reason    string          `json:"reason"`
+	Time         string          `json:"time"`
+	Repo         string          `json:"repo"`
+	Issue        json.RawMessage `json:"issue"`
+	Kind         string          `json:"kind"`
+	Model        string          `json:"model"`
+	ModelDigest  string          `json:"model_digest"`
+	PromptDigest string          `json:"prompt_digest"`
+	TokensIn     *json.Number    `json:"tokens_in"`
+	TokensOut    *json.Number    `json:"tokens_out"`
+	DurationS    *json.Number    `json:"duration_s"`
+	Outcome      string          `json:"outcome"`
+	Reason       string          `json:"reason"`
 }
 
 // readCostEntries is the shared costs.jsonl reader: one costEntry per
