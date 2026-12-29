@@ -19,6 +19,14 @@ type DieError = config.DieError
 
 type GhMintError = config.GhMintError
 
+// limiterHoldNote is the pass-side limiter hold (#1218): the state and
+// gate live in config now; the drain loop's call-site name unchanged.
+func limiterHoldNote(e *Env) (bool, string) { return config.LimiterHoldNote(e) }
+
+// appRateLimited classifies a die as the installation's rate-limit
+// window (the fold-side name of config.AppRateLimited).
+func appRateLimited(msg string) (string, bool) { return config.AppRateLimited(msg) }
+
 const FactoryTomlName = config.FactoryTomlName
 
 const RepoConfigScaffold = config.RepoConfigScaffold
