@@ -247,7 +247,7 @@ func TestRunHappy(t *testing.T) {
 	if add < 0 || remove < 0 || remove < add {
 		t.Fatalf("want git to add the session worktree then remove it, git log:\n%s", gitLog)
 	}
-	want := "worktree add --detach " + e.slotWorktreePath(0) + " refs/remotes/origin/master"
+	want := "worktree add --detach " + e.SlotWorktreePath(0) + " refs/remotes/origin/master"
 	if !strings.Contains(gitLog, want) {
 		t.Fatalf("want the session worktree cut from origin/master, git log:\n%s", gitLog)
 	}
@@ -267,7 +267,7 @@ func TestRunRescuesDirtySlotBeforeClaim(t *testing.T) {
 			drainQueue(t, data, drainPRURL)
 			e := drainEnv(t, pathDir)
 			e.MaxParallel = "1"
-			dir := e.slotWorktreePath(0)
+			dir := e.SlotWorktreePath(0)
 			marker := filepath.Join(dir, "wip-draft.txt")
 			if err := os.MkdirAll(dir, 0o755); err != nil {
 				t.Fatal(err)
@@ -325,7 +325,7 @@ func TestRunSkipsIssueWhenRescueFailsBeforeClaim(t *testing.T) {
 	drainQueue(t, data, drainPRURL)
 	e := drainEnv(t, pathDir)
 	e.MaxParallel = "1"
-	dir := e.slotWorktreePath(0)
+	dir := e.SlotWorktreePath(0)
 	marker := filepath.Join(dir, "wip-draft.txt")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -378,7 +378,7 @@ func TestRunRescuesSlotDirtyAtClaim(t *testing.T) {
 	drainQueue(t, data, drainPRURL)
 	e := drainEnv(t, pathDir)
 	e.MaxParallel = "1"
-	dir := e.slotWorktreePath(0)
+	dir := e.SlotWorktreePath(0)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -437,7 +437,7 @@ func TestRunBlocksIssueWhenClaimRescueFails(t *testing.T) {
 	// carries agent-working, so the block edit must emit the remove
 	// of agent-working together with the add of needs-human.
 	writeStubData(t, data, "labels-42", `{"labels":[{"name":"agent-working"}]}`)
-	dir := e.slotWorktreePath(0)
+	dir := e.SlotWorktreePath(0)
 	marker := filepath.Join(dir, "wip-draft.txt")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -3009,7 +3009,7 @@ func TestRunTargetedNoFreeSlotDies(t *testing.T) {
 	drainQueue(t, data, drainPRURL)
 	writeStubData(t, data, "state-42", resumeState("OPEN", ""))
 	e := drainEnv(t, pathDir)
-	if err := os.MkdirAll(filepath.Dir(e.slotLockPath(0)), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(e.SlotLockPath(0)), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	// The pool is the whole maxParallel now: the targeted run dies only

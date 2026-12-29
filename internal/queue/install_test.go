@@ -3,6 +3,7 @@ package queue
 import (
 	"bytes"
 	"fmt"
+	"github.com/mlhamel/factory/internal/queue/config"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -159,7 +160,7 @@ func TestInstallRendersUnitsGoldenVsSed(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		golden := goldenUnit(t, root, e.Root, unit.template, e.timerIntervalMinutes())
+		golden := goldenUnit(t, root, e.Root, unit.template, e.GetTimerIntervalMinutes())
 		if !bytes.Equal(rendered, golden) {
 			t.Fatalf("rendered %s differs from sed golden:\nsed: %q\ngo:  %q", unit.installed, golden, rendered)
 		}
@@ -232,7 +233,7 @@ func TestInstallRerendersStaleRespondUnitAndAligns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	golden := goldenUnit(t, root, e.Root, respondServiceTempl, e.timerIntervalMinutes())
+	golden := goldenUnit(t, root, e.Root, respondServiceTempl, e.GetTimerIntervalMinutes())
 	if !bytes.Equal(rendered, golden) {
 		t.Fatalf("re-rendered respond unit differs from the sed golden:\nsed: %q\ngo: %q", golden, rendered)
 	}
@@ -281,7 +282,7 @@ func TestInstallRerendersStaleRespondUnitWithoutRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	golden := goldenUnit(t, root, e.Root, respondServiceTempl, e.timerIntervalMinutes())
+	golden := goldenUnit(t, root, e.Root, respondServiceTempl, e.GetTimerIntervalMinutes())
 	if !bytes.Equal(rendered, golden) {
 		t.Fatalf("re-rendered respond unit differs from the sed golden:\nsed: %q\ngo: %q", golden, rendered)
 	}
@@ -304,7 +305,7 @@ func TestInstallRespondSkipsRestartWhileSessionInFlight(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	// Take the drain lock the guard claims first — the shape a
 	// response session leaves behind.
-	held, err := acquireDrainLock(&Env{LockFile: filepath.Join(stateQueueBase(), "mlhamel--factory", "queue.lock")})
+	held, err := acquireDrainLock(&Env{LockFile: filepath.Join(config.StateQueueBase(), "mlhamel--factory", "queue.lock")})
 	if err != nil || held == nil {
 		t.Fatalf("could not take the drain lock for the fixture: %v %v", err, held)
 	}
@@ -352,7 +353,7 @@ func TestInstallRendersConfiguredInterval(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "factory.toml"), []byte("timer_interval = 15\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	e.loadRepoConfig()
+	e.LoadRepoConfig()
 	if e.TimerInterval != "15" {
 		t.Fatalf("the file value must fold into the env, got %q", e.TimerInterval)
 	}
@@ -367,7 +368,7 @@ func TestInstallRendersConfiguredInterval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	golden := goldenUnit(t, root, e.Root, timerTemplateName, e.timerIntervalMinutes())
+	golden := goldenUnit(t, root, e.Root, timerTemplateName, e.GetTimerIntervalMinutes())
 	if !bytes.Equal(rendered, golden) {
 		t.Fatalf("rendered timer differs from the 15-minute sed golden:\nsed: %q\ngo: %q", golden, rendered)
 	}
@@ -402,7 +403,7 @@ func TestInstallRendersUnitsAmpersandRoot(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		golden := goldenUnit(t, root, e.Root, unit.template, e.timerIntervalMinutes())
+		golden := goldenUnit(t, root, e.Root, unit.template, e.GetTimerIntervalMinutes())
 		if !bytes.Equal(rendered, golden) {
 			t.Fatalf("rendered %s differs from sed golden:\nsed: %q\ngo:  %q", unit.installed, golden, rendered)
 		}

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mlhamel/factory/internal/queue/config"
 	"github.com/mlhamel/factory/internal/testgh"
 )
 
@@ -399,4 +400,71 @@ func wipSnapshots(t *testing.T, logDir, prefix string) []string {
 		}
 	}
 	return found
+}
+
+// pinXdgEmpty unsets the XDG vars the CI runner (and any desktop
+// session) exports: the startup-dir pre-create must exercise the home
+// fallbacks, not whatever the ambient environment points at. The
+// canonical copy moved with the env tests to the config package
+// (#1183); queue tests using it before the move keep the same behavior
+// through this local clone.
+func pinXdgEmpty(t *testing.T) {
+	t.Helper()
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("XDG_CACHE_HOME", "")
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("XDG_STATE_HOME", "")
+}
+
+// pinKeyEnv pins HOME to a fresh dir, empties the XDG vars and the
+// provider-key env vars (set-but-blank, not absent, so
+// ResolveProviderKey errs on the blank — the canonical copy went with
+// the keys tests to the config package, #1183; queue tests keep this
+// clone).
+func pinKeyEnv(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	pinXdgEmpty(t)
+	for _, k := range []string{"QUEUE_PROVIDER", "QUEUE_MODEL"} {
+		t.Setenv(k, "")
+	}
+	for _, k := range []string{"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OLLAMA_API_KEY"} {
+		old, wasSet := os.LookupEnv(k)
+		if err := os.Unsetenv(k); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if wasSet {
+				os.Setenv(k, old)
+			} else {
+				os.Unsetenv(k)
+			}
+		})
+	}
+	return dir
+}
+
+// mustStoreKey stores a provider key, failing the test on any error —
+// the canonical copy went with the keys tests to the config package
+// (#1183); queue tests keep this clone.
+func mustStoreKey(t *testing.T, provider, key string) string {
+	t.Helper()
+	path, err := storeProviderKey(provider, key)
+	if err != nil {
+		t.Fatalf("storeProviderKey(%s): %v", provider, err)
+	}
+	return path
+}
+
+// keysDir resolves the provider keys dir, failing the test on error —
+// the canonical copy went with the keys tests to the config package
+// (#1183); queue tests keep this clone.
+func keysDir(t *testing.T) string {
+	t.Helper()
+	dir, err := config.ProviderKeysDir()
+	if err != nil {
+		t.Fatalf("ProviderKeysDir: %v", err)
+	}
+	return dir
 }

@@ -8,7 +8,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -52,19 +51,19 @@ func Logs(e *Env, args []string) (string, string, string, error) {
 	case session:
 		file := newestLogAny(e)
 		if file == "" {
-			return "", "", "", DieError{msg: fmt.Sprintf("no session logs yet in %s", e.LogDir)}
+			return "", "", "", DieError{Msg: fmt.Sprintf("no session logs yet in %s", e.LogDir)}
 		}
 		return tailingHeader(e, file, raw, statusNow()), file, raw, nil
 	case n != "":
 		file := newestLogInDir(e, n)
 		if file == "" {
-			return "", "", "", DieError{msg: fmt.Sprintf("no log file for issue #%s", n)}
+			return "", "", "", DieError{Msg: fmt.Sprintf("no log file for issue #%s", n)}
 		}
 		return tailingHeader(e, file, raw, statusNow()), file, raw, nil
 	}
 	file := drainLogFile(e)
 	if _, err := os.Stat(file); err != nil {
-		return "", "", "", DieError{msg: fmt.Sprintf("no drain log yet at %s (use 'logs --session' for session logs)", file)}
+		return "", "", "", DieError{Msg: fmt.Sprintf("no drain log yet at %s (use 'logs --session' for session logs)", file)}
 	}
 	return fmt.Sprintf(tailingLineFormat, file), file, raw, nil
 }
@@ -104,8 +103,6 @@ func drainLogFile(e *Env) string {
 	}
 	return filepath.Join(e.Root, "drain.log")
 }
-
-var passLogName = regexp.MustCompile(`^issue-[0-9]+-[0-9]{8}-[0-9]{6}\.log$`)
 
 func newestSessionLog(e *Env) string {
 	matches, _ := filepath.Glob(filepath.Join(e.LogDir, "issue-*.log"))

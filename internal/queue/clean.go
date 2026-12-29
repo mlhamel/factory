@@ -30,14 +30,14 @@ func Clean(e *Env, args []string) (string, error) {
 	}
 	MigrateLegacy(e)
 	if !lookPath("gh") {
-		return "", DieError{msg: "gh not installed — run: factory setup to install the pinned gh"}
+		return "", DieError{Msg: "gh not installed — run: factory setup to install the pinned gh"}
 	}
 	if !executable(e.TokenBin) {
-		return "", DieError{msg: fmt.Sprintf("GitHub App helper not found (%s) — run: factory setup to install the gh-app-token helper", e.TokenBin)}
+		return "", DieError{Msg: fmt.Sprintf("GitHub App helper not found (%s) — run: factory setup to install the gh-app-token helper", e.TokenBin)}
 	}
 	repo, ok := RepoSlug(e)
 	if !ok {
-		return "", DieError{msg: "cannot determine the repo — set QUEUE_REPO=owner/repo"}
+		return "", DieError{Msg: "cannot determine the repo — set QUEUE_REPO=owner/repo"}
 	}
 	if mode == "apply" {
 		lock, err := acquireDrainLock(e)
@@ -395,11 +395,11 @@ func reapUnrecordedLogs(e *Env, repo, mode string) string {
 
 func acquireDrainLock(e *Env) (*os.File, error) {
 	if err := os.MkdirAll(filepath.Dir(e.LockFile), 0o755); err != nil {
-		return nil, DieError{msg: err.Error()}
+		return nil, DieError{Msg: err.Error()}
 	}
 	lock, err := os.OpenFile(e.LockFile, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o666)
 	if err != nil {
-		return nil, DieError{msg: err.Error()}
+		return nil, DieError{Msg: err.Error()}
 	}
 	if err := flockExclusiveNB(lock); err != nil {
 		lock.Close()

@@ -1,17 +1,9 @@
 package queue
 
 import (
-	"errors"
-	"fmt"
-	"os"
 	"os/exec"
 	"strings"
 )
-
-func runOut(name string, args ...string) (string, error) {
-	out, err := exec.Command(name, args...).Output()
-	return strings.TrimRight(string(out), "\n"), err
-}
 
 // runOutRaw is runOut without the trailing-newline trim: byte-exact
 // stdout for plumbing that compares blobs whole (`git show :<path>`,
@@ -55,29 +47,7 @@ func runCombinedDir(dir, name string, args ...string) (string, error) {
 	return strings.TrimRight(string(out), "\n"), err
 }
 
-func withStderr(err error) error {
-	var exitErr *exec.ExitError
-	if !errors.As(err, &exitErr) {
-		return err
-	}
-	msg := strings.TrimRight(string(exitErr.Stderr), "\n")
-	if msg == "" {
-		return err
-	}
-	return fmt.Errorf("%w: %s", err, msg)
-}
-
-func query(name string, args ...string) string {
-	out, _ := runOut(name, args...)
-	return out
-}
-
 func lookPath(name string) bool {
 	_, err := exec.LookPath(name)
 	return err == nil
-}
-
-func executable(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0
 }

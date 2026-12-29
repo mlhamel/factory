@@ -704,7 +704,7 @@ func TestSessionStallRecoveryFails(t *testing.T) {
 
 func TestStallRecoverySwitchesDefaultOn(t *testing.T) {
 	e := &Env{}
-	if !e.stallRecover() || !e.stallProbe() {
+	if !e.GetStallRecover() || !e.GetStallProbe() {
 		t.Fatal("both stall switches default on — an unset env never quiets the feature")
 	}
 	for _, raw := range []string{"0", "false", "off", "no", "disabled", " OFF ", "No"} {

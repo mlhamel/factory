@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/mlhamel/factory/internal/queue/config"
 	"net/http"
 	"os"
 	"os/exec"
@@ -423,7 +424,7 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 		// helper's die texts (not-installed action, could-not-verify —
 		// #779/#746) and the pass must reach that report. Fall through
 		// on mint-class errors; keep the hard abort for gh-level ones.
-		var mint *ghMintError
+		var mint *GhMintError
 		if !errors.As(err, &mint) {
 			return "", "", fmt.Errorf("cannot reach %s with the GitHub App token — check the installation for this repo (%v)", repo, err)
 		}
@@ -1068,11 +1069,11 @@ func appInstallationLine(e *Env, repo string) string {
 	// matching the helper's own precedence, and no id -> no pin, so
 	// the unset-id die stays truthful ("no --app-id given").
 	if os.Getenv("GITHUB_APP_ID") == "" {
-		if id := appConfID(appConfPath()); id != "" {
+		if id := appConfID(config.AppConfPath()); id != "" {
 			args = append(args, "--app-id", id)
 		}
 	}
-	_, err := e.appProbeMint(args...)
+	_, err := appProbeMint(e, args...)
 	if err != nil {
 		// withStderr appends the helper's die text (the classification
 		// keys on those messages — a bare "exit status 1" is useless);
@@ -1206,7 +1207,7 @@ func createMissingLabels(e *Env, repo string, check bool) (string, error) {
 		// could-not-verify row and let the pass finish — #742's
 		// report-only precedent, which never aborts on an unverifiable
 		// answer. gh-level list failures stay fatal.
-		var mint *ghMintError
+		var mint *GhMintError
 		if errors.As(err, &mint) {
 			return fmt.Sprintf("labels: could not verify — %v", err), nil
 		}

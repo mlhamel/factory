@@ -69,7 +69,7 @@ func Show(e *Env, args []string) (string, error) {
 	if repo == "" {
 		r, ok := RepoSlug(e)
 		if !ok {
-			return "", DieError{msg: "cannot resolve the repo — set QUEUE_REPO or add an origin remote"}
+			return "", DieError{Msg: "cannot resolve the repo — set QUEUE_REPO or add an origin remote"}
 		}
 		repo = r
 	}
@@ -78,7 +78,7 @@ func Show(e *Env, args []string) (string, error) {
 		return showTree(e, repo, num)
 	}
 	if _, err := GhApp(e, "issue", "view", n, "--repo", repo, "--json", "number,title,state"); err != nil {
-		return "", DieError{msg: fmt.Sprintf("issue #%s not found in %s", n, repo)}
+		return "", DieError{Msg: fmt.Sprintf("issue #%s not found in %s", n, repo)}
 	}
 	row := GhQuery(e, "issue", "view", n, "--repo", repo, "--json", "title,state,labels", "--jq", jqIssueRow)
 	parts := strings.Split(row, "\n")

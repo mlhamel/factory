@@ -6,6 +6,7 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"github.com/mlhamel/factory/internal/queue/config"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -310,7 +311,7 @@ func Install(e *Env) (string, string, error) {
 		e.Slug = StateSlug(repo)
 	}
 	if e.Root == "" {
-		e.Root = filepath.Join(stateQueueBase(), e.Slug)
+		e.Root = filepath.Join(config.StateQueueBase(), e.Slug)
 	}
 	root := absRepoRoot(e)
 	for _, dir := range []string{e.UnitDir, e.LogDir, filepath.Dir(e.LockFile), e.Root} {
@@ -346,7 +347,7 @@ func Install(e *Env) (string, string, error) {
 		// Only the timer template carries @INTERVAL_MIN@ (#679); the
 		// other four render unchanged. Unset, the effective cadence is
 		// the built-in 1.
-		data = bytes.ReplaceAll(data, []byte("@INTERVAL_MIN@"), []byte(strconv.Itoa(e.timerIntervalMinutes())))
+		data = bytes.ReplaceAll(data, []byte("@INTERVAL_MIN@"), []byte(strconv.Itoa(e.GetTimerIntervalMinutes())))
 		if err := renderUnit(data, root, self, e.Root, filepath.Join(e.UnitDir, unit.installed)); err != nil {
 			return "", "", err
 		}
@@ -386,7 +387,7 @@ func Install(e *Env) (string, string, error) {
 			"queue: repo %s, checkout %s, instance %s\n"+
 			"queue: watch it: journalctl --user -u '%s' -f\n"+
 			"queue: run one pass now: factory run\n"+
-			"queue: weekly rollup: %s appends the spend report to %s\n", cadencePhrase(e.timerIntervalMinutes()), repo, root, e.Slug, passUnitPrefix(e.Slug)+"*.service", instanceRollupTimerName(e), filepath.Join(e.Root, "rollup.log"))
+			"queue: weekly rollup: %s appends the spend report to %s\n", cadencePhrase(e.GetTimerIntervalMinutes()), repo, root, e.Slug, passUnitPrefix(e.Slug)+"*.service", instanceRollupTimerName(e), filepath.Join(e.Root, "rollup.log"))
 	out += keptKnobsNote(kept)
 	if wasActive {
 		out += alignRespondUnit(e, respond)
@@ -576,7 +577,7 @@ func RespondInstall(e *Env) (string, string, error) {
 	out := fmt.Sprintf(
 		"queue respond: installed — one listen pass every %d seconds\n"+
 			"queue respond: repo %s, checkout %s, instance %s\n"+
-			"queue respond: watch it: journalctl --user -u %s -f\n", e.watchSeconds(), repo, root, e.Slug, respond)
+			"queue respond: watch it: journalctl --user -u %s -f\n", e.GetWatchSeconds(), repo, root, e.Slug, respond)
 	out += keptKnobsNote(kept)
 	if wasActive {
 		out += alignRespondUnit(e, respond)
@@ -590,14 +591,6 @@ func RespondInstall(e *Env) (string, string, error) {
 }
 
 var errQueueBusy = errors.New("queue is busy — a response session may be in flight")
-
-// stateQueueBase is the parent of the per-repo state roots — the one
-// dir holding every slug's queue.lock and slot locks. Both the watch
-// loop and the restart guards derive lock paths from it, so a unit
-// name alone identifies a queue's locks.
-func stateQueueBase() string {
-	return filepath.Join(Home(), ".local", "share", "factory", "queue")
-}
 
 // systemctlUnitActive reports whether a user unit is active, false
 // whenever systemd cannot answer — the restart paths below only fire
@@ -736,8 +729,8 @@ func guardRespondQueue(e *Env) ([]*os.File, error) {
 		return nil, errQueueBusy
 	}
 	held = append(held, lock)
-	for i := 0; i < e.effectiveMaxParallel(); i++ {
-		lock, err := e.acquireSlotLock(i)
+	for i := 0; i < e.GetEffectiveMaxParallel(); i++ {
+		lock, err := e.AcquireSlotLock(i)
 		if err != nil {
 			closeHeld()
 			return nil, err
@@ -748,7 +741,7 @@ func guardRespondQueue(e *Env) ([]*os.File, error) {
 		}
 		held = append(held, lock)
 	}
-	lock, err = e.acquireRespondLock()
+	lock, err = e.AcquireRespondLock()
 	if err != nil {
 		closeHeld()
 		return nil, err
@@ -770,7 +763,7 @@ func alignRespondUnit(e *Env, unit string) string {
 		return fmt.Sprintf("queue respond: aligning %s skipped — cannot derive the queue state dir from the unit name\n", unit)
 	}
 	lockEnv := &Env{
-		LockFile:    filepath.Join(stateQueueBase(), slug, "queue.lock"),
+		LockFile:    filepath.Join(config.StateQueueBase(), slug, "queue.lock"),
 		MaxParallel: os.Getenv("QUEUE_MAX_PARALLEL"),
 	}
 	locks, err := guardRespondQueue(lockEnv)

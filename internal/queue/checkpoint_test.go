@@ -221,11 +221,11 @@ func TestCheckpointGraceOverride(t *testing.T) {
 	}
 	// Garbage and <1 fall back to the 15-minute default.
 	for _, bad := range []string{"", "0", "-3", "soon"} {
-		if got := (&Env{CheckpointGrace: bad}).checkpointGrace(); got != 15 {
+		if got := (&Env{CheckpointGrace: bad}).GetCheckpointGrace(); got != 15 {
 			t.Fatalf("grace for %q = %d, want the 15 default", bad, got)
 		}
 	}
-	if got := (&Env{CheckpointGrace: "7"}).checkpointGrace(); got != 7 {
+	if got := (&Env{CheckpointGrace: "7"}).GetCheckpointGrace(); got != 7 {
 		t.Fatalf("grace for 7 = %d, want 7", got)
 	}
 }

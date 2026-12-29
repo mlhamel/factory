@@ -31,7 +31,7 @@ func worktreeTestEnv(t *testing.T) *Env {
 
 func seedDirtySlot(t *testing.T, e *Env, name string) string {
 	t.Helper()
-	dir := e.slotWorktreePath(0)
+	dir := e.SlotWorktreePath(0)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func TestWorktreeAddRefusesDirtySlot(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			e := worktreeTestEnv(t)
 			marker := seedDirtySlot(t, e, tc.status)
-			dir := e.slotWorktreePath(0)
+			dir := e.SlotWorktreePath(0)
 			err := worktreeAdd(e, dir, tc.ref)
 			var dirty *dirtyWorktreeError
 			if !errors.As(err, &dirty) {
@@ -99,7 +99,7 @@ func TestWorktreeAddRefusesDirtySlot(t *testing.T) {
 func TestWorktreeAddProvisionsCleanSlot(t *testing.T) {
 	e := worktreeTestEnv(t)
 	t.Setenv("GIT_STUB_STATUS_SLOT", "")
-	dir := e.slotWorktreePath(0)
+	dir := e.SlotWorktreePath(0)
 	if err := worktreeAdd(e, dir, "refs/remotes/origin/master"); err != nil {
 		t.Fatalf("a clean slot must provision normally: %v", err)
 	}
@@ -115,7 +115,7 @@ func TestWorktreeAddProvisionsCleanSlot(t *testing.T) {
 func TestReviewWorktreeAddRefusesDirtySlot(t *testing.T) {
 	e := worktreeTestEnv(t)
 	marker := seedDirtySlot(t, e, "?? wip-draft.txt")
-	dir := e.slotWorktreePath(0)
+	dir := e.SlotWorktreePath(0)
 	err := reviewWorktreeAdd(e, dir, "other-task")
 	var dirty *dirtyWorktreeError
 	if !errors.As(err, &dirty) {
@@ -138,7 +138,7 @@ func TestReviewWorktreeAddRefusesDirtySlot(t *testing.T) {
 
 func TestWorktreeAddRecoversCleanStaleSlot(t *testing.T) {
 	e := worktreeTestEnv(t)
-	dir := e.slotWorktreePath(0)
+	dir := e.SlotWorktreePath(0)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +163,7 @@ func TestWorktreeAddRecoversCleanStaleSlot(t *testing.T) {
 
 func TestWorktreeAddRecoversRegisteredCleanStaleSlot(t *testing.T) {
 	e := worktreeTestEnv(t)
-	dir := e.slotWorktreePath(0)
+	dir := e.SlotWorktreePath(0)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +189,7 @@ func TestWorktreeAddRecoversRegisteredCleanStaleSlot(t *testing.T) {
 
 func TestWorktreeAddPreservesRegisteredDirtyStaleSlot(t *testing.T) {
 	e := worktreeTestEnv(t)
-	dir := e.slotWorktreePath(0)
+	dir := e.SlotWorktreePath(0)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -252,7 +252,7 @@ func TestPruneKeepsDirtyStaleSlot(t *testing.T) {
 
 func TestPruneRemovesCleanStaleSlot(t *testing.T) {
 	e := worktreeTestEnv(t)
-	dir := e.slotWorktreePath(0)
+	dir := e.SlotWorktreePath(0)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +268,7 @@ func TestPruneRemovesCleanStaleSlot(t *testing.T) {
 func TestRescueDirtyWorktreeLeavesCleanSlotAlone(t *testing.T) {
 	e := worktreeTestEnv(t)
 	t.Setenv("GIT_STUB_STATUS_SLOT", "")
-	dir := e.slotWorktreePath(0)
+	dir := e.SlotWorktreePath(0)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -295,7 +295,7 @@ func TestRescueDirtyWorktreeLeavesCleanSlotAlone(t *testing.T) {
 func TestRescueDirtyWorktreeSnapshotsAndStashes(t *testing.T) {
 	e := worktreeTestEnv(t)
 	seedDirtySlot(t, e, "?? wip-draft.txt")
-	dir := e.slotWorktreePath(0)
+	dir := e.SlotWorktreePath(0)
 	snapshot, err := rescueDirtyWorktree(e, dir, "42")
 	if err != nil {
 		t.Fatalf("a stash-backed rescue must succeed: %v", err)
@@ -324,7 +324,7 @@ func TestRescueDirtyWorktreeKeepsSnapshotWhenStashFails(t *testing.T) {
 	e := worktreeTestEnv(t)
 	seedDirtySlot(t, e, "?? wip-draft.txt")
 	t.Setenv("GIT_STUB_STASH_RC", "1")
-	dir := e.slotWorktreePath(0)
+	dir := e.SlotWorktreePath(0)
 	snapshot, err := rescueDirtyWorktree(e, dir, "42")
 	if err == nil {
 		t.Fatal("a failed stash must surface as an error")
@@ -344,7 +344,7 @@ func TestRescueDirtyWorktreeRefusesStillDirtyTree(t *testing.T) {
 	e := worktreeTestEnv(t)
 	seedDirtySlot(t, e, "?? wip-draft.txt")
 	t.Setenv("GIT_STUB_STASH_KEEP_DIRTY", "1")
-	dir := e.slotWorktreePath(0)
+	dir := e.SlotWorktreePath(0)
 	snapshot, err := rescueDirtyWorktree(e, dir, "42")
 	if err == nil {
 		t.Fatal("a tree still dirty after the stash must be an error")
@@ -361,7 +361,7 @@ func TestClaimWorktreeAddRescuesDirtyAtClaim(t *testing.T) {
 	e := worktreeTestEnv(t)
 	seedDirtySlot(t, e, "?? claimed-wip.txt")
 	seedClaimFlip(t, e, "42", "?? claimed-wip.txt")
-	dir := e.slotWorktreePath(0)
+	dir := e.SlotWorktreePath(0)
 	snapshot, err := addWorktreeForClaim(e, dir, "refs/remotes/origin/master", "42")
 	if err != nil {
 		t.Fatalf("a claim-time dirty tree must be rescued and reseeded: %v", err)
@@ -393,7 +393,7 @@ func TestClaimWorktreeAddBlocksStickyDirtyAtClaim(t *testing.T) {
 	seedDirtySlot(t, e, "?? claimed-wip.txt")
 	seedClaimFlip(t, e, "42", "?? claimed-wip.txt")
 	t.Setenv("GIT_STUB_STASH_RC", "1")
-	dir := e.slotWorktreePath(0)
+	dir := e.SlotWorktreePath(0)
 	snapshot, err := addWorktreeForClaim(e, dir, "refs/remotes/origin/master", "42")
 	var dirty *dirtyWorktreeError
 	if !errors.As(err, &dirty) {
@@ -418,7 +418,7 @@ func TestClaimWorktreeAddPassesNonDirtyFailureThrough(t *testing.T) {
 	e := worktreeTestEnv(t)
 	t.Setenv("GIT_STUB_STATUS_SLOT", "")
 	t.Setenv("GIT_STUB_WORKTREE_DETACH_RC", "1")
-	dir := e.slotWorktreePath(0)
+	dir := e.SlotWorktreePath(0)
 	snapshot, err := addWorktreeForClaim(e, dir, "refs/remotes/origin/master", "42")
 	if err == nil {
 		t.Fatal("the worktree add failure must pass through")

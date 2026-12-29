@@ -9,6 +9,7 @@ package queue
 
 import (
 	"bytes"
+	"github.com/mlhamel/factory/internal/queue/config"
 	"io"
 	"os"
 	"path/filepath"
@@ -336,12 +337,12 @@ func TestProviderStageNonInteractiveFlagSeedsFromEnv(t *testing.T) {
 	}
 	// No model requested: the file stays model-free (the scaffold's
 	// commented example stays commented), the report says so.
-	parsed, err := parseRepoConfig(filepath.Join(root, factoryTomlName))
+	parsed, err := config.ParseRepoConfig(filepath.Join(root, factoryTomlName))
 	if err != nil {
 		t.Fatalf("knob file: %v", err)
 	}
-	if parsed.values["model"] != "" {
-		t.Errorf("unwanted model knob: %q", parsed.values["model"])
+	if parsed.Value("model") != "" {
+		t.Errorf("unwanted model knob: %q", parsed.Value("model"))
 	}
 }
 

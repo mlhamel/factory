@@ -43,7 +43,7 @@ func Respond(e *Env, args []string) (string, error) {
 			return "", ArgError("respond", fmt.Sprintf("unknown flag %q — respond takes only --once and --watch", arg))
 		}
 	}
-	signals, err := e.signals()
+	signals, err := e.GetSignals()
 	if err != nil {
 		return "", err
 	}
@@ -53,7 +53,7 @@ func Respond(e *Env, args []string) (string, error) {
 	MigrateLegacy(e)
 	repo, ok := RepoSlug(e)
 	if !ok {
-		return "", DieError{msg: "cannot determine the repo — set QUEUE_REPO=owner/repo"}
+		return "", DieError{Msg: "cannot determine the repo — set QUEUE_REPO=owner/repo"}
 	}
 	if err := os.MkdirAll(e.LogDir, 0o755); err != nil {
 		return "", err
@@ -64,11 +64,11 @@ func Respond(e *Env, args []string) (string, error) {
 		return respondTick(e, sp, repo, signals, EffectiveTimeout(e))
 	}
 	sp := spinner.Start("watching the queue")
-	respondSay(e, sp, fmt.Sprintf("queue: respond started — checking every %d seconds (signals: %s)\n", e.watchSeconds(), strings.Join(signals, ", ")))
+	respondSay(e, sp, fmt.Sprintf("queue: respond started — checking every %d seconds (signals: %s)\n", e.GetWatchSeconds(), strings.Join(signals, ", ")))
 	binwatch := newBinaryWatch()
 	for {
 		if _, err := respondTick(e, sp, repo, signals, EffectiveTimeout(e)); err != nil {
-			respondSay(e, sp, fmt.Sprintf("queue: respond: tick failed (%v) — retrying in %d seconds\n", err, e.watchSeconds()))
+			respondSay(e, sp, fmt.Sprintf("queue: respond: tick failed (%v) — retrying in %d seconds\n", err, e.GetWatchSeconds()))
 		}
 		// Issue #511: between ticks — never mid-tick, so no response
 		// session is in flight — an install that replaced the factory
@@ -83,7 +83,7 @@ func Respond(e *Env, args []string) (string, error) {
 		case "note":
 			respondSay(e, sp, "queue: the factory binary was replaced — restart the respond service to run it\n")
 		}
-		time.Sleep(time.Duration(e.watchSeconds()) * time.Second)
+		time.Sleep(time.Duration(e.GetWatchSeconds()) * time.Second)
 	}
 }
 
@@ -447,7 +447,7 @@ func respondConflicts(e *Env, repo string) (*reviewTask, string, error) {
 				claim = sha
 			} else if val != "" {
 				_, done, exh := parseConflictWatermark(val)
-				if exh || done >= e.conflictMaxAttempts() {
+				if exh || done >= e.GetConflictMaxAttempts() {
 					b.WriteString(fmt.Sprintf("queue: respond: PR #%s conflict attempts are exhausted for this head — needs a human\n", n))
 					continue
 				}
@@ -537,7 +537,7 @@ func respondCI(e *Env, repo string) (*reviewTask, string, error) {
 		}
 		key := n + "#:" + sha
 		val := reviewWatermark(e.CIStateFile, key)
-		max := e.ciMaxAttempts()
+		max := e.GetCiMaxAttempts()
 		claim := ""
 		if val == "" {
 			b.WriteString(fmt.Sprintf("queue: respond: PR #%s has failing CI checks — launching a CI-fix session\n", n))

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"github.com/mlhamel/factory/internal/queue/config"
 	"io"
 	"math"
 	"os"
@@ -144,7 +145,7 @@ func TestStatsQuietMissingScan(t *testing.T) {
 	if err != nil {
 		t.Fatalf("missing scan should not die: %v", err)
 	}
-	want := fmt.Sprintf("stats: no cost log under %s (window", stateQueueBase())
+	want := fmt.Sprintf("stats: no cost log under %s (window", config.StateQueueBase())
 	if !strings.Contains(out, want) {
 		t.Fatalf("missing scan output:\nwant fragment: %q\ngot:\n%s", want, out)
 	}
@@ -376,7 +377,7 @@ func TestStatsByDimsAndFilters(t *testing.T) {
 
 func TestStatsRepoScanMultiSource(t *testing.T) {
 	e := statsEnv(t)
-	base := stateQueueBase()
+	base := config.StateQueueBase()
 	repoA := filepath.Join(base, "mlhamel--factory")
 	repoB := filepath.Join(base, "acme--other")
 	// repo blank in the record: the scan supplies the slug's repo.
@@ -1399,10 +1400,10 @@ func TestStatsWatchRefusesNonJob(t *testing.T) {
 // statsRunningLog writes one pass-session log — the name shape the
 // queue mints — under a scan dir's logs/ and returns its path. The
 // state-root scan idiom is the same one TestStatsRepoScanMultiSource
-// reads: dirs under stateQueueBase(), beneath the pinned HOME.
+// reads: dirs under config.StateQueueBase(), beneath the pinned HOME.
 func statsRunningLog(t *testing.T, slug, issue, stamp, frame string) string {
 	t.Helper()
-	path := filepath.Join(stateQueueBase(), slug, "logs",
+	path := filepath.Join(config.StateQueueBase(), slug, "logs",
 		fmt.Sprintf("issue-%s-%s.log", issue, stamp))
 	statsWriteLog(t, path, frame)
 	return path
@@ -1418,7 +1419,7 @@ func TestStatsRunningJobsListTracksAppends(t *testing.T) {
 	// #811's only costs record is prior-session history (it precedes
 	// the log's start): its model is reported, its tokens are not. The
 	// issue is a JSON string — the shape appendCost serializes.
-	statsWriteLog(t, filepath.Join(stateQueueBase(), "mlhamel--factory", "costs.jsonl"),
+	statsWriteLog(t, filepath.Join(config.StateQueueBase(), "mlhamel--factory", "costs.jsonl"),
 		statsLine("2026-12-14T09:00:00Z", "mlhamel/factory", `"811"`, "pass", "stub/model", "pr", 999, 999, 60))
 
 	out, err := Stats(e, nil, false)
@@ -1461,7 +1462,7 @@ func TestStatsRunningTerminalJobSuppressed(t *testing.T) {
 		consumeFrame(`{"input":40,"output":12}`))
 	statsRunningLog(t, "mlhamel--factory", "814", "20261214-100100",
 		consumeFrame(`{"input":9,"output":3}`))
-	statsWriteLog(t, filepath.Join(stateQueueBase(), "mlhamel--factory", "costs.jsonl"),
+	statsWriteLog(t, filepath.Join(config.StateQueueBase(), "mlhamel--factory", "costs.jsonl"),
 		statsLine("2026-12-14T10:03:00Z", "mlhamel/factory", `"813"`, "pass", "stub/model", "passed", 40, 12, 180),
 		statsLine("2026-12-14T09:00:00Z", "mlhamel/factory", `"814"`, "pass", "stub/model", "pr", 77, 22, 60))
 
@@ -1491,7 +1492,7 @@ func TestStatsRunningOnQuietPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	quiet := fmt.Sprintf("stats: no cost log under %s (window", stateQueueBase())
+	quiet := fmt.Sprintf("stats: no cost log under %s (window", config.StateQueueBase())
 	if !strings.Contains(out, quiet) {
 		t.Fatalf("quiet message without the cost log:\n%s", out)
 	}
@@ -1531,7 +1532,7 @@ func TestStatsRunningSectionStaysOffJSONAndIssue(t *testing.T) {
 	statsPinJobClock(t, time.Date(2026, 12, 14, 10, 2, 0, 0, time.UTC))
 	statsRunningLog(t, "mlhamel--factory", "817", "20261214-100000",
 		consumeFrame(`{"input":1,"output":1}`))
-	statsWriteLog(t, filepath.Join(stateQueueBase(), "mlhamel--factory", "costs.jsonl"),
+	statsWriteLog(t, filepath.Join(config.StateQueueBase(), "mlhamel--factory", "costs.jsonl"),
 		statsLine("2026-12-14T09:00:00Z", "mlhamel/factory", `"900"`, "pass", "stub/model", "pr", 5, 5, 5))
 
 	jsonOut, err := Stats(e, []string{"--json"}, false)
@@ -1557,18 +1558,18 @@ func TestStatsRunningSectionStaysOffJSONAndIssue(t *testing.T) {
 // ---- quiet gate on the running list (#992) ------------------------------
 
 func TestStatsQuietSeconds(t *testing.T) {
-	if got := (&Env{}).statsQuietSeconds(); got != stallSecondsDefault {
+	if got := (&Env{}).GetStatsQuietSeconds(); got != stallSecondsDefault {
 		t.Fatalf("no knob: %ds, want the stall default %d", got, stallSecondsDefault)
 	}
 	for _, bad := range []string{"garbage", "0", "-5"} {
-		if got := (&Env{StatsQuietMinutes: bad}).statsQuietSeconds(); got != stallSecondsDefault {
+		if got := (&Env{StatsQuietMinutes: bad}).GetStatsQuietSeconds(); got != stallSecondsDefault {
 			t.Fatalf("knob %q: %ds, want the stall default %d", bad, got, stallSecondsDefault)
 		}
 	}
-	if got := (&Env{StatsQuietMinutes: "2"}).statsQuietSeconds(); got != 120 {
+	if got := (&Env{StatsQuietMinutes: "2"}).GetStatsQuietSeconds(); got != 120 {
 		t.Fatalf("knob 2: %ds, want 120", got)
 	}
-	if got := (&Env{StatsQuietMinutes: "9223372036854775807"}).statsQuietSeconds(); got != math.MaxInt64/60*60 {
+	if got := (&Env{StatsQuietMinutes: "9223372036854775807"}).GetStatsQuietSeconds(); got != math.MaxInt64/60*60 {
 		t.Fatalf("knob MaxInt64: %ds, want the overflow clamp %d", got, math.MaxInt64/60*60)
 	}
 }

@@ -1,4 +1,4 @@
-package queue
+package config
 
 import (
 	"fmt"
@@ -26,11 +26,11 @@ type vtrace struct {
 	disks int
 }
 
-// startTrace arms the tracer for one verb call — nil unless
+// StartTrace arms the tracer for one verb call — nil unless
 // --verbose was given and a stderr writer is wired. The previous
 // tracer is always dropped first: a reused Env must not carry a
 // stale tracer into a quiet run.
-func (e *Env) startTrace(verb string) *vtrace {
+func (e *Env) StartTrace(verb string) *vtrace {
 	e.trace = nil
 	if !e.Verbose || e.TraceOut == nil {
 		return nil
@@ -42,7 +42,7 @@ func (e *Env) startTrace(verb string) *vtrace {
 }
 
 // done closes one named step, printing its elapsed time.
-func (t *vtrace) done(name string, started time.Time) {
+func (t *vtrace) Done(name string, started time.Time) {
 	if t == nil {
 		return
 	}
@@ -88,7 +88,7 @@ func (t *vtrace) tokenMint(args []string, started time.Time, err error) {
 
 // disk logs one disk read or write; grouped readers pass the count
 // in the detail text, e.g. "3 session logs in /logs".
-func (t *vtrace) disk(detail string) {
+func (t *vtrace) Disk(detail string) {
 	if t == nil {
 		return
 	}
@@ -99,7 +99,7 @@ func (t *vtrace) disk(detail string) {
 }
 
 // summary prints the end-of-run counts line.
-func (t *vtrace) summary() {
+func (t *vtrace) Summary() {
 	if t == nil {
 		return
 	}
@@ -117,4 +117,28 @@ func elapsedText(d time.Duration) string {
 		return fmt.Sprintf("%.1fms", float64(d)/float64(time.Millisecond))
 	}
 	return d.Round(time.Millisecond).String()
+}
+
+// Nil-safe trace forwards for cross-package callers: queue sites reach
+// these through the Env without holding a *vtrace local, and a nil
+// trace (tracing off) must be a no-op (#1183).
+func (e *Env) TraceGhLog(args []string, started time.Time, err error) {
+	if e.trace == nil {
+		return
+	}
+	e.trace.ghLog(args, started, err)
+}
+
+func (e *Env) TraceDisk(detail string) {
+	if e.trace == nil {
+		return
+	}
+	e.trace.Disk(detail)
+}
+
+func (e *Env) TraceTokenMint(args []string, started time.Time, err error) {
+	if e.trace == nil {
+		return
+	}
+	e.trace.tokenMint(args, started, err)
 }
