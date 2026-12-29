@@ -25,6 +25,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"github.com/mlhamel/factory/internal/queue/config"
 	"html"
 	"io"
 	"net"
@@ -137,7 +138,7 @@ func githubAppSetupStage(e *Env, repo string, opts SetupOptions, sp *spinner.Spi
 func appCredentialsResolve() (id, keyPath string, haveKey bool) {
 	id = strings.TrimSpace(os.Getenv("GITHUB_APP_ID"))
 	if id == "" {
-		id = appConfID(appConfPath())
+		id = appConfID(config.AppConfPath())
 	}
 	keyPath = appKeyPath()
 	data, err := os.ReadFile(keyPath)
@@ -160,16 +161,6 @@ func appKeyArtifact(keyPath string) bool {
 	return err == nil
 }
 
-// appConfPath is queue's copy of the token helper's conf resolution
-// (triage's appConf has the same shape, but its reader is unexported):
-// GITHUB_APP_CONF wins, then the user config path.
-func appConfPath() string {
-	if v := os.Getenv("GITHUB_APP_CONF"); v != "" {
-		return v
-	}
-	return filepath.Join(Home(), ".config", "openhands", "github-app.conf")
-}
-
 // appConfID reads the GITHUB_APP_ID line out of the conf file, quotes
 // trimmed — the value the token helper would read back.
 func appConfID(path string) string {
@@ -179,24 +170,6 @@ func appConfID(path string) string {
 	}
 	for _, line := range strings.Split(string(data), "\n") {
 		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "GITHUB_APP_ID="); ok {
-			return strings.Trim(strings.TrimSpace(v), "\"'")
-		}
-	}
-	return ""
-}
-
-// appConfBotUser reads the QUEUE_BOT_USER line out of the conf file,
-// quotes trimmed — the bot user a setup pass recorded when the
-// conversion response carried the App's slug. Purely a fallback: an
-// explicit QUEUE_BOT_USER in the environment wins (appConfID is the
-// same reader idiom).
-func appConfBotUser(path string) string {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return ""
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "QUEUE_BOT_USER="); ok {
 			return strings.Trim(strings.TrimSpace(v), "\"'")
 		}
 	}
@@ -287,7 +260,7 @@ func appMintAmbient(args ...string) (string, error) {
 // when one is installed, else the built-in implementation (#890 — a
 // release binary with no checkout must still probe and report the
 // installation state). One leg per call, same as the runtime mint.
-func (e *Env) appProbeMint(args ...string) (string, error) {
+func appProbeMint(e *Env, args ...string) (string, error) {
 	if executable(e.TokenBin) {
 		return runOut(e.TokenBin, args...)
 	}
@@ -314,7 +287,7 @@ func appSlugBackfill(opts SetupOptions, sp *spinner.Spinner, id, keyPath string)
 	if v, ok := os.LookupEnv("QUEUE_BOT_USER"); ok && v != "" {
 		return ""
 	}
-	if appConfBotUser(appConfPath()) != "" {
+	if config.AppConfBotUser(config.AppConfPath()) != "" {
 		return ""
 	}
 	slug, err := appRecoverSlug(id, keyPath)
@@ -325,9 +298,9 @@ func appSlugBackfill(opts SetupOptions, sp *spinner.Spinner, id, keyPath string)
 		return ""
 	}
 	line := "QUEUE_BOT_USER=" + slug + "[bot]"
-	if err := appConfRecordLine(appConfPath(), line); err != nil {
+	if err := appConfRecordLine(config.AppConfPath(), line); err != nil {
 		sp.Pause()
-		fmt.Fprint(setupPromptOut, dressSetupLine(fmt.Sprintf("github-app: could not record %s in %s (%v) — set QUEUE_BOT_USER=<app slug>[bot] by hand\n", line, appConfPath(), err), setupPromptErr))
+		fmt.Fprint(setupPromptOut, dressSetupLine(fmt.Sprintf("github-app: could not record %s in %s (%v) — set QUEUE_BOT_USER=<app slug>[bot] by hand\n", line, config.AppConfPath(), err), setupPromptErr))
 		sp.Resume()
 		return ""
 	}
@@ -381,7 +354,7 @@ func appVerifyStage(e *Env, repo string, opts SetupOptions, sp *spinner.Spinner,
 	}
 	return fmt.Sprintf("github-app: the recorded pair does not mint — %s", msg),
 		setupStep{"github-app", setupActionRequired,
-			fmt.Sprintf("fix the App id in %s and the private key at %s, then re-run factory setup", appConfPath(), appKeyPath())}, id != "", nil
+			fmt.Sprintf("fix the App id in %s and the private key at %s, then re-run factory setup", config.AppConfPath(), appKeyPath())}, id != "", nil
 }
 
 // appInstallWait is the bounded "install it, then press Enter" loop:
@@ -430,7 +403,7 @@ func appInstallWait(e *Env, repo, id, keyPath string, sp *spinner.Spinner, okLin
 // half-resolved pair (only the id) gets the key-focused variant —
 // nothing the id instruction would have clobbered.
 func appManualInstructions(e *Env, id string, haveKey bool) string {
-	conf, key := appConfPath(), appKeyPath()
+	conf, key := config.AppConfPath(), appKeyPath()
 	switch {
 	case id != "" && !haveKey:
 		return fmt.Sprintf(`github-app: the App id is on record but the private key is missing — record the key:
@@ -524,7 +497,7 @@ func appFinishFresh(e *Env, repo, id, slug string, keyPEM []byte, sp *spinner.Sp
 	if slug != "" {
 		e.BotUser = slug + "[bot]"
 	}
-	base := fmt.Sprintf("github-app: pair recorded (App id in %s, private key at %s)", appConfPath(), keyPath)
+	base := fmt.Sprintf("github-app: pair recorded (App id in %s, private key at %s)", config.AppConfPath(), keyPath)
 	_, err := appMintInProc(id, keyPath, "token", "--repo", repo)
 	if err == nil {
 		return fmt.Sprintf("%s, verified (repo-scoped token minted for %s)", base, repo),
@@ -721,7 +694,7 @@ func appWriteConf(id, slug string) error {
 	if slug != "" {
 		confData += "QUEUE_BOT_USER=" + slug + "[bot]\n"
 	}
-	return writeTightened(appConfPath(), []byte(confData))
+	return writeTightened(config.AppConfPath(), []byte(confData))
 }
 
 // appWriteKey writes the private key file as 0600 inside a 0700

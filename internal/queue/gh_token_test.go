@@ -158,7 +158,7 @@ func TestGhAppTraceMintsOnceAndNeverPrintsTheToken(t *testing.T) {
 	trace := &bytes.Buffer{}
 	e.Verbose = true
 	e.TraceOut = trace
-	tr := e.startTrace("list")
+	tr := e.StartTrace("list")
 
 	stdout := ""
 	for i := 0; i < 2; i++ {
@@ -168,7 +168,7 @@ func TestGhAppTraceMintsOnceAndNeverPrintsTheToken(t *testing.T) {
 		}
 		stdout += out
 	}
-	tr.summary()
+	tr.Summary()
 
 	raw := trace.String()
 	if lines := strings.Split(strings.TrimSpace(raw), "\n"); lines[0] != "queue: list: verbose" {
@@ -205,7 +205,7 @@ func TestGhAppFailedMintNeverSpawnsGh(t *testing.T) {
 	trace := &bytes.Buffer{}
 	e.Verbose = true
 	e.TraceOut = trace
-	e.startTrace("list")
+	e.StartTrace("list")
 
 	t.Setenv("GH_STUB_TOKEN_RC", "7")
 	t.Setenv("GH_STUB_TOKEN_ERR", "boom: not accessible")
@@ -305,8 +305,8 @@ func TestGhAppMintsInProcessWhenNoHelperExists(t *testing.T) {
 	if out != "gh-ok" {
 		t.Fatalf("out = %q — want the gh stub's stdout", out)
 	}
-	if e.ghToken != "tok-301" {
-		t.Fatalf("cached token = %q — want tok-301 (minted in process)", e.ghToken)
+	if e.GhTokenCached() != "tok-301" {
+		t.Fatalf("cached token = %q — want tok-301 (minted in process)", e.GhTokenCached())
 	}
 	if got := strings.Join(stubLines(t, tokenSeen), " "); got != "tok-301" {
 		t.Fatalf("GH_TOKEN seen by gh = %q — want the single spawn carrying the minted token", got)
@@ -355,8 +355,8 @@ func TestGhAppInProcessMintErrorIsASingleLoudLine(t *testing.T) {
 	if _, statErr := os.Stat(ghLog); !os.IsNotExist(statErr) {
 		t.Fatalf("gh ran on a failed mint — %q exists", ghLog)
 	}
-	if e.ghToken != "" {
-		t.Fatalf("cached token %q — a failed mint caches nothing", e.ghToken)
+	if e.GhTokenCached() != "" {
+		t.Fatalf("cached token %q — a failed mint caches nothing", e.GhTokenCached())
 	}
 }
 
@@ -385,11 +385,7 @@ func TestCheckGhPrereqHelperGate(t *testing.T) {
 // next gh call, so a --watch render loop never rides a stale token.
 func TestGhAppTokenTTLRefreshes(t *testing.T) {
 	e, f := ghMintHarness(t, "mlhamel/factory")
-	backdate := func(d time.Duration) {
-		e.ghTokenMu.Lock()
-		defer e.ghTokenMu.Unlock()
-		e.ghTokenAt = e.ghTokenAt.Add(-d)
-	}
+	backdate := e.GhTokenBackdate
 	run := func(when string) string {
 		t.Helper()
 		out, err := GhApp(e, "issue", "view", "295")
@@ -405,9 +401,7 @@ func TestGhAppTokenTTLRefreshes(t *testing.T) {
 	if n := stubCount(t, f.tokenCount); n != 1 {
 		t.Fatalf("token helper ran %d times before TTL expiry — the cache must hold", n)
 	}
-	e.ghTokenMu.Lock()
-	cached := e.ghToken
-	e.ghTokenMu.Unlock()
+	cached := e.GhTokenCached()
 	if cached != "v1.token-1" {
 		t.Fatalf("cache = %q — want the first mint", cached)
 	}

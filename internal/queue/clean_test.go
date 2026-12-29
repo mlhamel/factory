@@ -527,10 +527,10 @@ func TestCleanOrphanWorktrees(t *testing.T) {
 	pathDir, data := drainSetup(t)
 	writeStubData(t, data, "numbers-agent-working", "")
 	e := drainEnv(t, pathDir)
-	if err := os.MkdirAll(e.slotWorktreePath(1), 0o755); err != nil {
+	if err := os.MkdirAll(e.SlotWorktreePath(1), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(e.slotWorktreePath(1)); err != nil {
+	if _, err := os.Stat(e.SlotWorktreePath(1)); err != nil {
 		t.Fatalf("pre-clean: the orphaned slot-1 worktree does not exist: %v", err)
 	}
 	if err := os.MkdirAll(filepath.Join(filepath.Dir(pathDir), "extra"), 0o755); err != nil {
@@ -541,7 +541,7 @@ func TestCleanOrphanWorktrees(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !containsWholeLine(dry, "orphaned worktree "+e.slotWorktreePath(1)+" would be removed (run: factory clean --apply)") {
+	if !containsWholeLine(dry, "orphaned worktree "+e.SlotWorktreePath(1)+" would be removed (run: factory clean --apply)") {
 		t.Fatalf("want the dry-run orphan line in clean, got:\n%s", dry)
 	}
 	if !slotDirExists(t, e, 1) {
@@ -552,7 +552,7 @@ func TestCleanOrphanWorktrees(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !containsWholeLine(apply, "queue: worktrees: removed the orphaned worktree "+e.slotWorktreePath(1)) {
+	if !containsWholeLine(apply, "queue: worktrees: removed the orphaned worktree "+e.SlotWorktreePath(1)) {
 		t.Fatalf("want the removed-orphan line in clean --apply, got:\n%s", apply)
 	}
 	if slotDirExists(t, e, 1) {

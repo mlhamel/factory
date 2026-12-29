@@ -48,10 +48,10 @@ func Ready(e *Env, args []string) (string, error) {
 	}
 	repo, ok := RepoSlug(e)
 	if !ok {
-		return "", DieError{msg: "cannot determine the repo — set QUEUE_REPO=owner/repo"}
+		return "", DieError{Msg: "cannot determine the repo — set QUEUE_REPO=owner/repo"}
 	}
 	if err := os.MkdirAll(e.LogDir, 0o755); err != nil {
-		return "", DieError{msg: err.Error()}
+		return "", DieError{Msg: err.Error()}
 	}
 
 	payload, err := ghFatal(e, "issue", "view", n, "--repo", repo,
@@ -68,7 +68,7 @@ func Ready(e *Env, args []string) (string, error) {
 	p := strings.TrimPrefix(strings.TrimRight(payload, "\n"), "\"")
 	fields := strings.SplitN(tsvUnescape(strings.TrimSuffix(p, "\"")), "\t", 2)
 	if len(fields) < 2 {
-		return "", DieError{msg: fmt.Sprintf("ready: issue #%s: gh returned no label data", n)}
+		return "", DieError{Msg: fmt.Sprintf("ready: issue #%s: gh returned no label data", n)}
 	}
 	state := fields[0]
 	labels := tsvUnescape(fields[1])
@@ -84,13 +84,13 @@ func Ready(e *Env, args []string) (string, error) {
 	// Real gh exports state as "OPEN"/"CLOSED"; fold the case — the
 	// message below would otherwise fire for every open issue.
 	if !strings.EqualFold(state, "open") {
-		return "", DieError{msg: fmt.Sprintf("ready: issue #%s is %s — only an open issue can be made ready", n, state)}
+		return "", DieError{Msg: fmt.Sprintf("ready: issue #%s is %s — only an open issue can be made ready", n, state)}
 	}
 	// #1106: a verification gate refuses the verb outright — before the
 	// already-ready courtesy, since a triage slip can leave the gate
 	// beside agent-ready and the slip must be corrected, not no-op'd.
 	if hasLabel(string(labelstate.LabelHumanVerification)) {
-		return "", DieError{msg: fmt.Sprintf("ready: issue #%s is labeled %s — a verification gate is not queue work, never make it ready", n, string(labelstate.LabelHumanVerification))}
+		return "", DieError{Msg: fmt.Sprintf("ready: issue #%s is labeled %s — a verification gate is not queue work, never make it ready", n, string(labelstate.LabelHumanVerification))}
 	}
 	if hasLabel(e.Labels.Ready) {
 		// Already armed is the requested end state — succeed without
@@ -98,7 +98,7 @@ func Ready(e *Env, args []string) (string, error) {
 		return fmt.Sprintf("queue: issue #%s: already %s — nothing to change\n", n, e.Labels.Ready), nil
 	}
 	if hasLabel(e.Labels.Working) {
-		return "", DieError{msg: fmt.Sprintf("ready: issue #%s is labeled %s — a live child is working it, do not make it ready", n, e.Labels.Working)}
+		return "", DieError{Msg: fmt.Sprintf("ready: issue #%s is labeled %s — a live child is working it, do not make it ready", n, e.Labels.Working)}
 	}
 	if hasLabel(e.Labels.Blocked) {
 		// #862: the drainer parked it — blocked is the drainer's own

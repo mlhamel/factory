@@ -898,7 +898,7 @@ func announceLaunch(e *Env, repo string, t *reviewTask) string {
 			body = fmt.Sprintf("%s drainer is on it — resolving with master and pushing the merge to the branch (session for commit %s).", prefix, t.sha)
 			if t.attempts > 0 {
 				// A relaunched attempt makes its re-run visible on the PR.
-				body = fmt.Sprintf("%s drainer is on it — resolving with master and pushing the merge to the branch (session for commit %s, attempt %d of %d).", prefix, t.sha, t.attempts+1, e.conflictMaxAttempts())
+				body = fmt.Sprintf("%s drainer is on it — resolving with master and pushing the merge to the branch (session for commit %s, attempt %d of %d).", prefix, t.sha, t.attempts+1, e.GetConflictMaxAttempts())
 			}
 		}
 		if _, err := GhApp(e, "pr", "comment", t.n, "--repo", repo, "--body", body); err != nil {
@@ -948,7 +948,7 @@ func settleSignalTask(e *Env, repo string, t *reviewTask) string {
 		// went missing must still leave the watermark truthful, or
 		// the head relaunches forever.
 		done := t.attempts + 1
-		max := e.ciMaxAttempts()
+		max := e.GetCiMaxAttempts()
 		if done >= max {
 			if err := reviewAdvance(e.CIStateFile, t.n+"#:"+t.sha,
 				fmt.Sprintf("%s@%d!", t.sha, done)); err != nil {
@@ -977,7 +977,7 @@ func settleSignalTask(e *Env, repo string, t *reviewTask) string {
 	}
 	if t.kind == "conflicts" {
 		done := t.attempts + 1
-		max := e.conflictMaxAttempts()
+		max := e.GetConflictMaxAttempts()
 		if done >= max {
 			if err := reviewAdvance(e.ConflictsStateFile, t.n+"#:"+t.sha,
 				fmt.Sprintf("%s@%d!", t.sha, done)); err != nil {

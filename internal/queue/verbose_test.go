@@ -1,5 +1,10 @@
 package queue
 
+// The verbose-trace command tests: the live tracer (config/vtrace) is
+// driven through the queue verbs Status and List, so these stay with
+// the commands (#1183: split out of verbose_test.go when the tracer
+// moved to internal/queue/config).
+
 import (
 	"bytes"
 	"path/filepath"
@@ -7,59 +12,6 @@ import (
 	"testing"
 	"time"
 )
-
-func TestElapsedText(t *testing.T) {
-	cases := []struct {
-		d    time.Duration
-		want string
-	}{
-		{50 * time.Microsecond, "<1ms"},
-		{5 * time.Millisecond, "5.0ms"},
-		{12 * time.Millisecond, "12ms"},
-		{1500 * time.Millisecond, "1.5s"},
-	}
-	for _, tc := range cases {
-		if got := elapsedText(tc.d); got != tc.want {
-			t.Errorf("elapsedText(%v) = %q, want %q", tc.d, got, tc.want)
-		}
-	}
-}
-
-// TestVtraceNilSafe: the assertion is silence — every call on the
-// nil tracer must simply not panic.
-func TestVtraceNilSafe(t *testing.T) {
-	var tracer *vtrace
-	tracer.done("units", time.Now())
-	tracer.ghLog([]string{"issue", "list"}, time.Now(), nil)
-	tracer.disk("stat /tmp/x")
-	tracer.summary()
-}
-
-func TestStartTraceGates(t *testing.T) {
-	e := &Env{Verbose: true}
-	if e.startTrace("status") != nil {
-		t.Fatal("a nil TraceOut must disable the tracer")
-	}
-	e = &Env{TraceOut: &bytes.Buffer{}}
-	if e.startTrace("status") != nil {
-		t.Fatal("Verbose=false must disable the tracer")
-	}
-	buf := &bytes.Buffer{}
-	e = &Env{Verbose: true, TraceOut: buf}
-	tracer := e.startTrace("status")
-	if tracer == nil || e.trace != tracer {
-		t.Fatal("Verbose plus a TraceOut must arm the tracer on the env")
-	}
-	if buf.String() != "queue: status: verbose\n" {
-		t.Fatalf("start trace line mismatch: %q", buf.String())
-	}
-	// A fresh quiet run on a reused Env must drop the stale tracer,
-	// or later call sites would still write through the old writer.
-	e.Verbose = false
-	if e.startTrace("list") != nil || e.trace != nil {
-		t.Fatal("a quiet call must reset the stale tracer")
-	}
-}
 
 // assertTraceShape checks the tracer's vocabulary: one prefix for all
 // lines, the verbose opener, at least the named steps, and the
@@ -107,7 +59,7 @@ func TestStatusTraceStableStdout(t *testing.T) {
 
 	unitDir := filepath.Join(t.TempDir(), "units")
 	logDir := t.TempDir()
-	newEnv := func() *Env {
+	NewEnv := func() *Env {
 		e := &Env{
 			Repo:     "mlhamel/factory",
 			Slug:     "mlhamel--factory",
@@ -124,7 +76,7 @@ func TestStatusTraceStableStdout(t *testing.T) {
 	// and must survive it unchanged: stdout under the trace run has to
 	// match a plain `--verbose` run byte for byte, while stderr gains
 	// the live lines.
-	legacy := newEnv()
+	legacy := NewEnv()
 	legacy.Verbose = true
 	loudLegacy, code := Status(legacy)
 	if code != 0 {
@@ -132,7 +84,7 @@ func TestStatusTraceStableStdout(t *testing.T) {
 	}
 
 	trace := &bytes.Buffer{}
-	e := newEnv()
+	e := NewEnv()
 	e.Verbose = true
 	e.TraceOut = trace
 	loud, code := Status(e)

@@ -207,7 +207,7 @@ func checkpointUnpushedSegment(age time.Duration, unpushed, grace int) string {
 // checkpointSegment renders a claim comment's checkpoint tail —
 // appended to the Live progress section.
 func checkpointSegment(e *Env, cp checkpointInfo, claimedAt, now time.Time) string {
-	grace := e.checkpointGrace()
+	grace := e.GetCheckpointGrace()
 	switch {
 	case cp.Branch == "":
 		age := now.Sub(claimedAt)
@@ -239,7 +239,7 @@ func fmtPastGrace(age time.Duration, grace int) string {
 // the un-pushed window against the grace budget — the named state a
 // timed-out or killed session left behind (#1031's criterion 1).
 func checkpointExitNoteLine(e *Env, cp checkpointInfo, claimedAt, now time.Time) string {
-	grace := e.checkpointGrace()
+	grace := e.GetCheckpointGrace()
 	switch {
 	case cp.Branch == "":
 		age := now.Sub(claimedAt)
@@ -264,7 +264,7 @@ func checkpointExitNoteLine(e *Env, cp checkpointInfo, claimedAt, now time.Time)
 // its grace when nothing was pushed yet. Empty when the slot read is
 // unavailable.
 func checkpointCompactSegment(e *Env, cp checkpointInfo, claimedAt, now time.Time) string {
-	grace := e.checkpointGrace()
+	grace := e.GetCheckpointGrace()
 	switch {
 	case cp.Branch == "":
 		return fmt.Sprintf("checkpoint none — branch unknown, %s (grace %dm)",

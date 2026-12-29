@@ -1,4 +1,4 @@
-package queue
+package config
 
 import (
 	"encoding/json"
@@ -7,7 +7,20 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/mlhamel/factory/internal/testgh"
 )
+
+// stubTokenBody writes a gh-app-token helper stub in dir and returns
+// its path — the resolver probe needs a helper at ~/.local/bin
+// (#1183: helper went with the queue fixtures; this clone covers the
+// moved env tests).
+func stubTokenBody(t *testing.T, dir, body string) string {
+	t.Helper()
+	tokenPath := filepath.Join(dir, "gh-app-token")
+	testgh.StubBin(t, dir, "gh-app-token", body)
+	return tokenPath
+}
 
 func TestFromEnvReviewDefaults(t *testing.T) {
 	home := t.TempDir()
@@ -42,8 +55,8 @@ func TestFromEnvReviewDefaults(t *testing.T) {
 	if e.LockFile != filepath.Join(wantRoot, "queue.lock") {
 		t.Errorf("LockFile = %q, want <root>/queue.lock", e.LockFile)
 	}
-	if e.Labels != defaultLabels {
-		t.Errorf("Labels = %+v, want %+v", e.Labels, defaultLabels)
+	if e.Labels != DefaultLabels {
+		t.Errorf("Labels = %+v, want %+v", e.Labels, DefaultLabels)
 	}
 }
 
@@ -70,7 +83,7 @@ func TestFromEnvReviewOverrides(t *testing.T) {
 	}
 }
 
-// TestFromEnvBotUserConfFallback pins the bot-user ladder newEnv
+// TestFromEnvBotUserConfFallback pins the bot-user ladder NewEnv
 // walks: the environment first, then a generic install's conf line —
 // the QUEUE_BOT_USER a setup pass recorded next to the App id when the
 // conversion carried the slug — then the factory default, with no
@@ -96,8 +109,8 @@ func TestFromEnvBotUserConfFallback(t *testing.T) {
 	}
 
 	e := FromEnv()
-	if e.BotUser != defaultBotUser {
-		t.Errorf("no conf, no env: BotUser = %q, want the default %q", e.BotUser, defaultBotUser)
+	if e.BotUser != DefaultBotUser {
+		t.Errorf("no conf, no env: BotUser = %q, want the default %q", e.BotUser, DefaultBotUser)
 	}
 
 	writeConf("GITHUB_APP_ID=123456\nQUEUE_BOT_USER=acme-widgets-factory[bot]\n")
@@ -115,8 +128,8 @@ func TestFromEnvBotUserConfFallback(t *testing.T) {
 
 	writeConf("GITHUB_APP_ID=123456\n")
 	e = FromEnv()
-	if e.BotUser != defaultBotUser {
-		t.Errorf("conf without a bot line: BotUser = %q, want the default %q", e.BotUser, defaultBotUser)
+	if e.BotUser != DefaultBotUser {
+		t.Errorf("conf without a bot line: BotUser = %q, want the default %q", e.BotUser, DefaultBotUser)
 	}
 }
 
@@ -233,8 +246,8 @@ func TestFromEnvLabelsAllOrNothing(t *testing.T) {
 	}
 
 	e := FromEnv()
-	if e.Labels != defaultLabels {
-		t.Errorf("Labels = %+v, want %+v with no label env set", e.Labels, defaultLabels)
+	if e.Labels != DefaultLabels {
+		t.Errorf("Labels = %+v, want %+v with no label env set", e.Labels, DefaultLabels)
 	}
 
 	custom := Labels{Ready: "r", Working: "w", Done: "d", NeedsHuman: "h", Triage: "t", Blocked: "b"}
@@ -265,8 +278,8 @@ func TestFromEnvLabelsAllOrNothing(t *testing.T) {
 		t.Setenv(k, "")
 	}
 	e = FromEnv()
-	if e.Labels != defaultLabels {
-		t.Errorf("Labels = %+v, want %+v: a partial quartet must fall back to the defaults wholesale", e.Labels, defaultLabels)
+	if e.Labels != DefaultLabels {
+		t.Errorf("Labels = %+v, want %+v: a partial quartet must fall back to the defaults wholesale", e.Labels, DefaultLabels)
 	}
 }
 
@@ -460,8 +473,8 @@ func TestEnsureOpenCodeDirsCreatesStartupDirs(t *testing.T) {
 	t.Setenv("HOME", home)
 	pinXdgEmpty(t)
 
-	if err := ensureOpenCodeDirs(nil); err != nil {
-		t.Fatalf("ensureOpenCodeDirs: %v", err)
+	if err := EnsureOpenCodeDirs(nil); err != nil {
+		t.Fatalf("EnsureOpenCodeDirs: %v", err)
 	}
 	for _, dir := range []string{
 		filepath.Join(home, ".config", "opencode"),
@@ -487,8 +500,8 @@ func TestEnsureOpenCodeDirsHonorsXDG(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
 
-	if err := ensureOpenCodeDirs(nil); err != nil {
-		t.Fatalf("ensureOpenCodeDirs: %v", err)
+	if err := EnsureOpenCodeDirs(nil); err != nil {
+		t.Fatalf("EnsureOpenCodeDirs: %v", err)
 	}
 	for _, dir := range []string{
 		filepath.Join(home, "cfg", "opencode"),
@@ -522,8 +535,8 @@ func TestEnsureOpenCodeDirsIdempotentAndConcurrent(t *testing.T) {
 	// exercised. Pin the XDG surface like every other home-driven fixture.
 	pinXdgEmpty(t)
 
-	if err := ensureOpenCodeDirs(nil); err != nil {
-		t.Fatalf("first ensureOpenCodeDirs: %v", err)
+	if err := EnsureOpenCodeDirs(nil); err != nil {
+		t.Fatalf("first EnsureOpenCodeDirs: %v", err)
 	}
 	var wg sync.WaitGroup
 	errs := make(chan error, 16)
@@ -531,14 +544,14 @@ func TestEnsureOpenCodeDirsIdempotentAndConcurrent(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			errs <- ensureOpenCodeDirs(nil)
+			errs <- EnsureOpenCodeDirs(nil)
 		}()
 	}
 	wg.Wait()
 	close(errs)
 	for err := range errs {
 		if err != nil {
-			t.Fatalf("concurrent ensureOpenCodeDirs: %v", err)
+			t.Fatalf("concurrent EnsureOpenCodeDirs: %v", err)
 		}
 	}
 }
@@ -551,8 +564,8 @@ func TestEnsureOpenCodeDirsNoHome(t *testing.T) {
 		t.Cleanup(func() { os.Setenv("HOME", home) })
 	}
 
-	if err := ensureOpenCodeDirs(nil); err != nil {
-		t.Fatalf("ensureOpenCodeDirs with no HOME: %v", err)
+	if err := EnsureOpenCodeDirs(nil); err != nil {
+		t.Fatalf("EnsureOpenCodeDirs with no HOME: %v", err)
 	}
 }
 
@@ -571,8 +584,8 @@ func TestEnsureOpenCodeDirsRepairsDanglingSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := ensureOpenCodeDirs(nil); err != nil {
-		t.Fatalf("ensureOpenCodeDirs: %v", err)
+	if err := EnsureOpenCodeDirs(nil); err != nil {
+		t.Fatalf("EnsureOpenCodeDirs: %v", err)
 	}
 
 	st, err := os.Stat(filepath.Join(config, "opencode"))
@@ -613,8 +626,8 @@ func TestEnsureOpenCodeDirsKeepsValidSymlink(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(stateRoot, "worktrees"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := ensureOpenCodeDirs(&Env{Root: stateRoot}); err != nil {
-		t.Fatalf("ensureOpenCodeDirs: %v", err)
+	if err := EnsureOpenCodeDirs(&Env{Root: stateRoot}); err != nil {
+		t.Fatalf("EnsureOpenCodeDirs: %v", err)
 	}
 
 	link := filepath.Join(config, "opencode")
@@ -674,8 +687,8 @@ func TestEnsureOpenCodeDirsRepairsSymlinkWithLiveTargetInStateRoot(t *testing.T)
 				t.Fatal(err)
 			}
 
-			if err := ensureOpenCodeDirs(&Env{Root: stateRoot}); err != nil {
-				t.Fatalf("ensureOpenCodeDirs: %v", err)
+			if err := EnsureOpenCodeDirs(&Env{Root: stateRoot}); err != nil {
+				t.Fatalf("EnsureOpenCodeDirs: %v", err)
 			}
 
 			info, err := os.Lstat(link)
@@ -727,8 +740,8 @@ func TestEnsureOpenCodeDirsKeepsSymlinkToSiblingOfStateRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := ensureOpenCodeDirs(&Env{Root: stateRoot}); err != nil {
-		t.Fatalf("ensureOpenCodeDirs: %v", err)
+	if err := EnsureOpenCodeDirs(&Env{Root: stateRoot}); err != nil {
+		t.Fatalf("EnsureOpenCodeDirs: %v", err)
 	}
 	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
 		t.Fatalf("symlink to a sibling outside the state root must stay: %v", err)
@@ -748,7 +761,7 @@ func TestEnsureOpenCodeDirsDiesOnNonDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err := ensureOpenCodeDirs(nil)
+	err := EnsureOpenCodeDirs(nil)
 	if err == nil {
 		t.Fatal("a file in the startup-dir slot must die")
 	}
@@ -872,7 +885,7 @@ func TestContextLineDiscoversOrigin(t *testing.T) {
 		{"init", dir},
 		{"-C", dir, "remote", "add", "origin", "https://github.com/owner/repo.git"},
 	} {
-		if out, err := runOut("git", args...); err != nil {
+		if out, err := RunOut("git", args...); err != nil {
 			t.Fatalf("git %v: %v (%s)", args, err, out)
 		}
 	}
@@ -910,8 +923,8 @@ func TestEnsureOpenCodeDirsReplacesNestedDanglingSymlinks(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := ensureOpenCodeDirs(nil); err != nil {
-		t.Fatalf("ensureOpenCodeDirs: %v", err)
+	if err := EnsureOpenCodeDirs(nil); err != nil {
+		t.Fatalf("EnsureOpenCodeDirs: %v", err)
 	}
 	for _, dir := range []string{
 		filepath.Join(home, ".cache", "opencode"),
@@ -935,7 +948,7 @@ func TestEnsureOpenCodeDirsAncestorFileNamesBase(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err := ensureOpenCodeDirs(nil)
+	err := EnsureOpenCodeDirs(nil)
 	if err == nil {
 		t.Fatal("want an error when an ancestor is a real file")
 	}
@@ -971,8 +984,8 @@ func TestEnsureOpenCodeDirsRestoresConfigSymlinkFromRepo(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := ensureOpenCodeDirs(&Env{RepoDir: repoDir, Root: stateRoot}); err != nil {
-		t.Fatalf("ensureOpenCodeDirs: %v", err)
+	if err := EnsureOpenCodeDirs(&Env{RepoDir: repoDir, Root: stateRoot}); err != nil {
+		t.Fatalf("EnsureOpenCodeDirs: %v", err)
 	}
 
 	link := filepath.Join(config, "opencode")
@@ -1019,8 +1032,8 @@ func TestEnsureOpenCodeDirsDanglingRelativeStateRootTargetRestores(t *testing.T)
 		t.Fatal(err)
 	}
 
-	if err := ensureOpenCodeDirs(&Env{RepoDir: repoDir, Root: stateRoot}); err != nil {
-		t.Fatalf("ensureOpenCodeDirs: %v", err)
+	if err := EnsureOpenCodeDirs(&Env{RepoDir: repoDir, Root: stateRoot}); err != nil {
+		t.Fatalf("EnsureOpenCodeDirs: %v", err)
 	}
 
 	link := filepath.Join(config, "opencode")
@@ -1054,8 +1067,8 @@ func TestEnsureOpenCodeDirsRestoresConfigSymlinkFromLiveStateRootTarget(t *testi
 		t.Fatal(err)
 	}
 
-	if err := ensureOpenCodeDirs(&Env{RepoDir: repoDir, Root: stateRoot}); err != nil {
-		t.Fatalf("ensureOpenCodeDirs: %v", err)
+	if err := EnsureOpenCodeDirs(&Env{RepoDir: repoDir, Root: stateRoot}); err != nil {
+		t.Fatalf("EnsureOpenCodeDirs: %v", err)
 	}
 
 	link := filepath.Join(config, "opencode")
@@ -1086,8 +1099,8 @@ func TestEnsureOpenCodeDirsConfigStripWithoutRepoConfigFallsBackToPlainDir(t *te
 		t.Fatal(err)
 	}
 
-	if err := ensureOpenCodeDirs(&Env{RepoDir: repoDir, Root: stateRoot}); err != nil {
-		t.Fatalf("ensureOpenCodeDirs: %v", err)
+	if err := EnsureOpenCodeDirs(&Env{RepoDir: repoDir, Root: stateRoot}); err != nil {
+		t.Fatalf("EnsureOpenCodeDirs: %v", err)
 	}
 
 	info, err := os.Lstat(filepath.Join(config, "opencode"))
@@ -1111,8 +1124,8 @@ func TestEnsureOpenCodeDirsNilEnvKeepsPlainDirRepair(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := ensureOpenCodeDirs(nil); err != nil {
-		t.Fatalf("ensureOpenCodeDirs: %v", err)
+	if err := EnsureOpenCodeDirs(nil); err != nil {
+		t.Fatalf("EnsureOpenCodeDirs: %v", err)
 	}
 
 	info, err := os.Lstat(filepath.Join(config, "opencode"))
@@ -1203,8 +1216,8 @@ func TestEnsureOpenCodeDirsDanglingExternalTargetGetsNoRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := ensureOpenCodeDirs(&Env{RepoDir: repoDir, Root: stateRoot}); err != nil {
-		t.Fatalf("ensureOpenCodeDirs: %v", err)
+	if err := EnsureOpenCodeDirs(&Env{RepoDir: repoDir, Root: stateRoot}); err != nil {
+		t.Fatalf("EnsureOpenCodeDirs: %v", err)
 	}
 	info, err := os.Lstat(filepath.Join(config, "opencode"))
 	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
@@ -1238,7 +1251,7 @@ func TestVerboseTargetsLine(t *testing.T) {
 // premise. Flipping the flag off is a deliberate rework of that
 // contract, not a config prune.
 func TestShippedOpenCodeConfigExposesTodo(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "opencode", "opencode.json"))
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "opencode", "opencode.json"))
 	if err != nil {
 		t.Fatalf("read shipped opencode/opencode.json: %v", err)
 	}

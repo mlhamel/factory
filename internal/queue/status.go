@@ -31,27 +31,27 @@ const dispatcherBusyGrace = 30 * time.Second
 var statusProcRoot = "/proc"
 
 func Status(e *Env) (string, int) {
-	t := e.startTrace("status")
-	defer t.summary()
+	t := e.StartTrace("status")
+	defer t.Summary()
 	step := time.Now()
 	timer := instanceTimerName(e)
 	service := instanceServiceName(e)
 	legacy := false
 	timerPath := filepath.Join(e.UnitDir, timer)
 	if _, err := os.Stat(timerPath); err != nil {
-		t.disk("stat " + timerPath + " (missing)")
+		e.TraceDisk("stat " + timerPath + " (missing)")
 		legacyPath := filepath.Join(e.UnitDir, legacyTimerName)
 		if _, lerr := os.Stat(legacyPath); lerr != nil {
-			t.disk("stat " + legacyPath + " (missing)")
-			t.done("units", step)
+			e.TraceDisk("stat " + legacyPath + " (missing)")
+			t.Done("units", step)
 			return notInstalledLine + "\n", 0
 		}
-		t.disk("stat " + legacyPath)
+		e.TraceDisk("stat " + legacyPath)
 		legacy = true
 		timer = legacyTimerName
 		service = legacyServiceName
 	} else {
-		t.disk("stat " + timerPath)
+		e.TraceDisk("stat " + timerPath)
 	}
 	timerState := "unknown"
 	result := "unknown"
@@ -65,14 +65,14 @@ func Status(e *Env) (string, int) {
 			result = "never ran"
 		}
 	}
-	t.done("units", step)
+	t.Done("units", step)
 	var b strings.Builder
 	fmt.Fprintf(&b, "queue: timer %s, last run %s\n", timerState, result)
 	b.WriteString(waveRule(e.HUD, e.WavePhase))
 	if e.Verbose {
 		step = time.Now()
-		statusVerbose(&b, e, timer, service, t)
-		t.done("detail", step)
+		statusVerbose(&b, e, timer, service)
+		t.Done("detail", step)
 	}
 	if line := passProgressLine(e, timerState, service); line != "" {
 		b.WriteString(line + "\n")
@@ -106,33 +106,33 @@ func Status(e *Env) (string, int) {
 			snap = fetchStatusSnapshot(e, repo, e.Labels)
 		}
 	}
-	t.done("fetched", step)
+	t.Done("fetched", step)
 	step = time.Now()
 	if line := breakerStatusLine(e); line != "" {
 		b.WriteString(line + "\n")
 	}
-	t.done("breaker", step)
+	t.Done("breaker", step)
 	step = time.Now()
 	countsLine(&b, e, repo, snap)
-	t.done("counts", step)
+	t.Done("counts", step)
 	step = time.Now()
 	workingTaskLines(&b, e, repo, snap)
-	t.done("tasks", step)
+	t.Done("tasks", step)
 	step = time.Now()
 	trackerTaskLines(&b, e, repo, snap)
-	t.done("trackers", step)
+	t.Done("trackers", step)
 	step = time.Now()
 	writePrLines(&b, e, repo, snap)
-	t.done("prs", step)
+	t.Done("prs", step)
 	step = time.Now()
 	renderConflictStatus(&b, e)
-	t.done("conflicts", step)
+	t.Done("conflicts", step)
 	step = time.Now()
 	renderCIStatus(&b, e)
-	t.done("ci", step)
+	t.Done("ci", step)
 	step = time.Now()
 	renderLintStatus(&b, e)
-	t.done("lint", step)
+	t.Done("lint", step)
 	if timerState == "active" {
 		b.WriteString(running + "\n")
 	} else {
@@ -228,7 +228,7 @@ func waveRule(p theme.Palette, phase int) string {
 	return b.String() + "\n"
 }
 
-func statusVerbose(b *strings.Builder, e *Env, timer, service string, t *vtrace) {
+func statusVerbose(b *strings.Builder, e *Env, timer, service string) {
 	unit := filepath.Join(e.UnitDir, timer)
 	if cal := onCalendarIn(unit); cal != "" {
 		fmt.Fprintf(b, "queue: status detail: timer unit %s fires on schedule %s\n", unit, cal)
@@ -248,7 +248,7 @@ func statusVerbose(b *strings.Builder, e *Env, timer, service string, t *vtrace)
 			unit = "session log"
 		}
 		fmt.Fprintf(b, "queue: status detail: %d %s in %s\n", n, unit, e.LogDir)
-		t.disk(fmt.Sprintf("%d %s in %s", n, unit, e.LogDir))
+		e.TraceDisk(fmt.Sprintf("%d %s in %s", n, unit, e.LogDir))
 	}
 }
 
@@ -560,10 +560,10 @@ type slotState struct {
 // always names the live session on the slot (#548). The dedicated
 // respond slot (#557) has its own lock and is probed by respondState.
 func slotStates(e *Env) []slotState {
-	max := e.effectiveMaxParallel()
+	max := e.GetEffectiveMaxParallel()
 	states := make([]slotState, 0, max)
 	for i := 0; i < max; i++ {
-		f, err := os.OpenFile(e.slotLockPath(i), os.O_RDONLY, 0)
+		f, err := os.OpenFile(e.SlotLockPath(i), os.O_RDONLY, 0)
 		if err != nil {
 			states = append(states, slotState{idx: i})
 			continue
@@ -578,7 +578,7 @@ func slotStates(e *Env) []slotState {
 		f.Close()
 		states = append(states, st)
 	}
-	e.trace.disk(fmt.Sprintf("%d slot locks probed in %s", max, filepath.Dir(e.slotLockPath(0))))
+	e.TraceDisk(fmt.Sprintf("%d slot locks probed in %s", max, filepath.Dir(e.SlotLockPath(0))))
 	return states
 }
 
@@ -610,7 +610,7 @@ func workersLine(e *Env) string {
 			if name == "" {
 				name = "busy"
 			}
-		} else if _, dirty, unreadable := worktreeStatus(e.slotWorktreePath(st.idx)); dirty || unreadable {
+		} else if _, dirty, unreadable := worktreeStatus(e.SlotWorktreePath(st.idx)); dirty || unreadable {
 			// A free slot holding an uncommitted tree is the toxic
 			// state #615 fixed: before the claim-time rescue, every
 			// claim landing on it flipped the issue to needs-human.
@@ -629,7 +629,7 @@ func workersLine(e *Env) string {
 // drain slots are probed: busy only when a live process holds its
 // flock, with the identity stamped under that flock read back.
 func respondState(e *Env) (bool, string) {
-	f, err := os.OpenFile(e.respondLockPath(), os.O_RDONLY, 0)
+	f, err := os.OpenFile(e.RespondLockPath(), os.O_RDONLY, 0)
 	if err != nil {
 		return false, ""
 	}
@@ -965,9 +965,9 @@ func (c *conflictClaim) outcome() string {
 // sessions — they are skipped. A missing or unreadable file yields no
 // claims, like reviewWatermark.
 func readSignalClaims(e *Env, kind string) []conflictClaim {
-	file, limit := e.ConflictsStateFile, e.conflictMaxAttempts()
+	file, limit := e.ConflictsStateFile, e.GetConflictMaxAttempts()
 	if kind == "ci" {
-		file, limit = e.CIStateFile, e.ciMaxAttempts()
+		file, limit = e.CIStateFile, e.GetCiMaxAttempts()
 	}
 	data, err := os.ReadFile(file)
 	if err != nil {
@@ -1238,8 +1238,8 @@ func ciClaimLine(c conflictClaim) string {
 // no repo/dir context line — so it stays machine-parseable, and like
 // Status it never fails.
 func StatusJSON(e *Env) (string, int) {
-	t := e.startTrace("status")
-	defer t.summary()
+	t := e.StartTrace("status")
+	defer t.Summary()
 	data := collectConflictData(e)
 	orphans := []conflictSession{}
 	for i := range data.Sessions {

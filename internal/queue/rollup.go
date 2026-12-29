@@ -24,7 +24,7 @@ func runRollup(e *Env, now time.Time) (string, error) {
 	path := rollupCostPath(e)
 	entries, read, skipped, err := readCostEntries(path)
 	if err != nil {
-		return "", DieError{msg: fmt.Sprintf("rollup: %s", err.Error())}
+		return "", DieError{Msg: fmt.Sprintf("rollup: %s", err.Error())}
 	}
 
 	curFrom := now.Add(-rollupWindow)

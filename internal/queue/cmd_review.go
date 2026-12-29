@@ -29,10 +29,10 @@ func Review(e *Env, args []string) (string, error) {
 	}
 	repo, ok := RepoSlug(e)
 	if !ok {
-		return "", DieError{msg: "cannot determine the repo — set QUEUE_REPO=owner/repo"}
+		return "", DieError{Msg: "cannot determine the repo — set QUEUE_REPO=owner/repo"}
 	}
 	if err := os.MkdirAll(e.LogDir, 0o755); err != nil {
-		return "", DieError{msg: err.Error()}
+		return "", DieError{Msg: err.Error()}
 	}
 	lock, err := acquireDrainLock(e)
 	if err != nil {

@@ -32,14 +32,14 @@ func Zombies(e *Env, args []string) (string, error) {
 	}
 	MigrateLegacy(e)
 	if !lookPath("gh") {
-		return "", DieError{msg: "gh not installed — run: factory setup to install the pinned gh"}
+		return "", DieError{Msg: "gh not installed — run: factory setup to install the pinned gh"}
 	}
 	if !executable(e.TokenBin) {
-		return "", DieError{msg: fmt.Sprintf("GitHub App helper not found (%s) — run: factory setup to install the gh-app-token helper", e.TokenBin)}
+		return "", DieError{Msg: fmt.Sprintf("GitHub App helper not found (%s) — run: factory setup to install the gh-app-token helper", e.TokenBin)}
 	}
 	repo, ok := RepoSlug(e)
 	if !ok {
-		return "", DieError{msg: "cannot determine the repo — set QUEUE_REPO=owner/repo"}
+		return "", DieError{Msg: "cannot determine the repo — set QUEUE_REPO=owner/repo"}
 	}
 	if mode == "apply" {
 		lock, err := acquireDrainLock(e)

@@ -13,6 +13,7 @@ package queue
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/mlhamel/factory/internal/queue/config"
 	"os"
 	"path/filepath"
 	"sort"
@@ -56,7 +57,7 @@ func pricingPath() string {
 	if f := pathMaybeHome(os.Getenv("QUEUE_PRICING_FILE"), ""); f != "" {
 		return f
 	}
-	return filepath.Join(stateQueueBase(), pricingFilename)
+	return filepath.Join(config.StateQueueBase(), pricingFilename)
 }
 
 // pricingDefaults is the empty table: no prices anywhere, so every

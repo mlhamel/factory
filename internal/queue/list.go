@@ -17,20 +17,12 @@ import (
 	"github.com/mlhamel/factory/internal/theme"
 )
 
-type DieError struct {
-	msg string
-}
-
-func (d DieError) Error() string {
-	return d.msg
-}
-
 func Die(msg string) error {
-	return DieError{msg: msg}
+	return DieError{Msg: msg}
 }
 
 func Dief(format string, args ...any) error {
-	return DieError{msg: fmt.Sprintf(format, args...)}
+	return DieError{Msg: fmt.Sprintf(format, args...)}
 }
 
 const listGHConcurrency = 8
@@ -47,26 +39,26 @@ type ghIssue struct {
 }
 
 func List(e *Env) (string, error) {
-	t := e.startTrace("list")
-	defer t.summary()
+	t := e.StartTrace("list")
+	defer t.Summary()
 	step := time.Now()
 	if err := checkPrereqs(e); err != nil {
-		t.done("prereqs", step)
+		t.Done("prereqs", step)
 		return "", err
 	}
-	t.done("prereqs", step)
+	t.Done("prereqs", step)
 	step = time.Now()
 	repo := e.Repo
 	if repo == "" {
 		r, ok := RepoSlug(e)
 		if !ok {
-			t.done("repo", step)
-			return "", DieError{msg: "cannot resolve the repo — set QUEUE_REPO or add an origin remote"}
+			t.Done("repo", step)
+			return "", DieError{Msg: "cannot resolve the repo — set QUEUE_REPO or add an origin remote"}
 		}
 		repo = r
 	}
-	t.done("repo", step)
-	e.logIndex().build(e)
+	t.Done("repo", step)
+	e.LogIndex().Build(e)
 	sections := []listSection{
 		{e.Labels.Working, "working", "🔄"},
 		{e.Labels.Ready, "ready", "🟢"},
@@ -87,7 +79,7 @@ func List(e *Env) (string, error) {
 		// gh-app-token message, gh's stderr) instead of rendering every
 		// section as "(0)".
 		sp.Stop()
-		return "", DieError{msg: fmt.Sprintf("list: issue list failed: %v", err)}
+		return "", DieError{Msg: fmt.Sprintf("list: issue list failed: %v", err)}
 	}
 	sectionRows := make([][]ghIssue, len(sections))
 	for _, issue := range issues {
@@ -204,7 +196,7 @@ func List(e *Env) (string, error) {
 				b.WriteString(row)
 			}
 		}
-		t.done(section.role, sectionStart)
+		t.Done(section.role, sectionStart)
 	}
 	if e.Verbose {
 		b.WriteString(fmt.Sprintf("list detail: the log path per issue is the newest session log in %s\n", e.LogDir))
@@ -501,7 +493,7 @@ func logMtimeFallback(e *Env, n string) string {
 	logFile := newestLogInDir(e, n)
 	if logFile != "" {
 		if info, err := os.Stat(logFile); err == nil {
-			e.trace.disk("stat " + logFile)
+			e.TraceDisk("stat " + logFile)
 			return info.ModTime().UTC().Format("2006-01-02 15:04")
 		}
 	}

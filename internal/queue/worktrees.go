@@ -11,14 +11,6 @@ import (
 	"time"
 )
 
-const slotDirPrefix = "slot-"
-
-// respondWorktreeDir is the dedicated responder worker's worktree
-// directory: one slot outside the numbered drain pool, so a response
-// session never competes with drain sessions for worktree space
-// (issue #557).
-const respondWorktreeDir = "slot-respond"
-
 var errDrainLockBusy = errors.New("queue: repo lock stayed busy")
 
 type slotTaker struct {
@@ -40,7 +32,7 @@ func (c *slotTaker) take() (*os.File, int, error) {
 		if c.busy[i] {
 			continue
 		}
-		lock, err := c.e.acquireSlotLock(i)
+		lock, err := c.e.AcquireSlotLock(i)
 		if err != nil {
 			return nil, -1, err
 		}
@@ -57,78 +49,16 @@ func (c *slotTaker) markUsed(i int) {
 	c.busy[i] = true
 }
 
-// respondLockPath is the responder worker's lock file: a flock
-// namespace of its own, disjoint from the numbered drain-slot locks —
-// a drain pass filling its whole pool cannot take the respond slot
-// (issue #557).
-func (e *Env) respondLockPath() string {
-	return filepath.Join(filepath.Dir(e.LockFile), "queue-respond.lock")
-}
-
-// respondWorktreePath is the worktree directory of the dedicated
-// respond slot.
-func (e *Env) respondWorktreePath() string {
-	return filepath.Join(e.WorktreeDir, respondWorktreeDir)
-}
-
-// acquireRespondLock takes the respond flock without blocking. Like
-// acquireSlotLock it returns nil when another process holds the lock,
-// an error only when the lock file itself cannot be opened, and it
-// clears stale stamp bytes for the new holder just before returning.
-func (e *Env) acquireRespondLock() (*os.File, error) {
-	path := e.respondLockPath()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return nil, DieError{msg: err.Error()}
-	}
-	lock, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o666)
-	if err != nil {
-		return nil, DieError{msg: err.Error()}
-	}
-	if err := flockExclusiveNB(lock); err != nil {
-		lock.Close()
-		return nil, nil
-	}
-	// Same protocol as acquireSlotLock (#548): the truncate happens
-	// under the flock just won, so status readers — which probe under
-	// flock too — can never see the stamp mid-air.
-	lock.Truncate(0)
-	return lock, nil
-}
-
 // takeRespondSlot claims the dedicated respond slot for one response
 // session: the respond flock to hold for the session's lifetime plus
 // its worktree directory. A nil lock means another response session is
 // already on the slot — independent of how busy the drain pool is.
 func takeRespondSlot(e *Env) (*os.File, string, error) {
-	lock, err := e.acquireRespondLock()
+	lock, err := e.AcquireRespondLock()
 	if err != nil {
 		return nil, "", err
 	}
-	return lock, e.respondWorktreePath(), nil
-}
-
-func (e *Env) acquireSlotLock(i int) (*os.File, error) {
-	path := e.slotLockPath(i)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return nil, DieError{msg: err.Error()}
-	}
-	lock, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o666)
-	if err != nil {
-		return nil, DieError{msg: err.Error()}
-	}
-	if err := flockExclusiveNB(lock); err != nil {
-		lock.Close()
-		return nil, nil
-	}
-	// The stamp bytes belong to the current holder: clear whatever the
-	// previous session left so the claim window — between this
-	// truncate and the session's markSlot — reads as plain `busy`,
-	// not as a ghost identity from an old session (#548). The
-	// truncate happens under the flock just won, so a status reader
-	// (which also probes under flock) can never see it mid-air; a
-	// failed truncate leaves cosmetic leftovers only.
-	lock.Truncate(0)
-	return lock, nil
+	return lock, e.RespondWorktreePath(), nil
 }
 
 // markSlot stamps the identity of the session running on a held slot
@@ -145,10 +75,6 @@ func markSlot(slot *os.File, label string) {
 		return
 	}
 	slot.WriteAt([]byte(label+"\n"), 0)
-}
-
-func (e *Env) slotWorktreePath(i int) string {
-	return filepath.Join(e.WorktreeDir, fmt.Sprintf("slot-%d", i))
 }
 
 type dirtyWorktreeError struct {
@@ -425,15 +351,15 @@ func sweepOrphanEntry(e *Env, name string, apply bool) string {
 		probe func() (*os.File, error)
 	)
 	if name == respondWorktreeDir {
-		dir = e.respondWorktreePath()
-		probe = e.acquireRespondLock
+		dir = e.RespondWorktreePath()
+		probe = e.AcquireRespondLock
 	} else {
 		slot, err := strconv.Atoi(strings.TrimPrefix(name, slotDirPrefix))
 		if err != nil || slot < 0 {
 			return ""
 		}
-		dir = e.slotWorktreePath(slot)
-		probe = func() (*os.File, error) { return e.acquireSlotLock(slot) }
+		dir = e.SlotWorktreePath(slot)
+		probe = func() (*os.File, error) { return e.AcquireSlotLock(slot) }
 	}
 	lock, err := probe()
 	if err != nil {

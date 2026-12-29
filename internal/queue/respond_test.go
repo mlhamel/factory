@@ -226,7 +226,7 @@ func TestRespondTickNamesTheBusyRespondSlot(t *testing.T) {
 
 func holdRespondLock(t *testing.T, e *Env) {
 	t.Helper()
-	lock, err := os.OpenFile(e.respondLockPath(), os.O_RDWR|os.O_CREATE, 0o666)
+	lock, err := os.OpenFile(e.RespondLockPath(), os.O_RDWR|os.O_CREATE, 0o666)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1120,7 +1120,7 @@ func TestRespondSignalsUnknownDies(t *testing.T) {
 
 func TestRespondSignalsFlipOptIn(t *testing.T) {
 	e := &Env{Signals: "flip"}
-	out, err := e.signals()
+	out, err := e.GetSignals()
 	if err != nil {
 		t.Fatalf("flip must parse as a valid signal: %v", err)
 	}
@@ -1128,7 +1128,7 @@ func TestRespondSignalsFlipOptIn(t *testing.T) {
 		t.Fatalf("want [flip], got %v", out)
 	}
 	e.Signals = "conflicts,flip"
-	out, err = e.signals()
+	out, err = e.GetSignals()
 	if err != nil {
 		t.Fatalf("flip must compose with the default tokens: %v", err)
 	}
@@ -1138,7 +1138,7 @@ func TestRespondSignalsFlipOptIn(t *testing.T) {
 }
 
 func TestRespondSignalsDefaultsExcludeFlip(t *testing.T) {
-	out, err := (&Env{}).signals()
+	out, err := (&Env{}).GetSignals()
 	if err != nil {
 		t.Fatalf("the default signal set must parse: %v", err)
 	}
@@ -1149,7 +1149,7 @@ func TestRespondSignalsDefaultsExcludeFlip(t *testing.T) {
 
 func TestRespondSignalsFlipTypoDies(t *testing.T) {
 	e := &Env{Signals: "flp"}
-	_, err := e.signals()
+	_, err := e.GetSignals()
 	if err == nil {
 		t.Fatal("want die on the typo, got nil")
 	}
@@ -1250,7 +1250,7 @@ func TestRespondInstallGolden(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	golden := goldenUnit(t, root, e.Root, respondServiceTempl, e.timerIntervalMinutes())
+	golden := goldenUnit(t, root, e.Root, respondServiceTempl, e.GetTimerIntervalMinutes())
 	if !bytes.Equal(rendered, golden) {
 		t.Fatalf("rendered %s differs from sed golden:\nsed: %q\ngo:  %q", respond, golden, rendered)
 	}

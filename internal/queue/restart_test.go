@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"github.com/mlhamel/factory/internal/queue/config"
 	"os"
 	"path/filepath"
 	"strings"
@@ -95,7 +96,7 @@ func TestRespondRestartBusySkips(t *testing.T) {
 	t.Setenv("SYSTEMCTL_UNITS", restartUnit+" loaded active running respond\n")
 	// A session in flight holds the drain lock — a tick claims only
 	// under it — so the guard must see the queue busy and skip.
-	lockPath := filepath.Join(stateQueueBase(), "mlhamel--factory", "queue.lock")
+	lockPath := filepath.Join(config.StateQueueBase(), "mlhamel--factory", "queue.lock")
 	held, err := acquireDrainLock(&Env{LockFile: lockPath})
 	if err != nil || held == nil {
 		t.Fatalf("could not take the drain lock for the fixture: %v %v", err, held)

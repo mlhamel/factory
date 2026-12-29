@@ -490,7 +490,7 @@ func TestPruneFencesKeptByHeldSlotLock(t *testing.T) {
 	e.MaxParallel = "2"
 	name := "factory-fence-648-20261210120000"
 	seedFence(t, e, name, time.Now().Add(-10*time.Minute), 0)
-	lock, err := os.OpenFile(e.slotLockPath(0), os.O_CREATE|os.O_RDWR, 0o600)
+	lock, err := os.OpenFile(e.SlotLockPath(0), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -661,7 +661,7 @@ func TestPruneFencesDashedStampKeptByHeldSlotLock(t *testing.T) {
 	e.MaxParallel = "2"
 	name := "factory-fence-165-20261221-143617"
 	seedFence(t, e, name, time.Now().Add(-10*time.Minute), 0)
-	lock, err := os.OpenFile(e.slotLockPath(0), os.O_CREATE|os.O_RDWR, 0o600)
+	lock, err := os.OpenFile(e.SlotLockPath(0), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}
