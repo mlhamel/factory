@@ -260,7 +260,7 @@ the failure directories are safe to clear by hand. Cases (169):
   are all held to that bar; test/ and eval/ fixtures are invoked via
   `bash`/`node`, needing only the agreement check). Guards against
   GitHub API commits, which cannot record file modes: `status.sh`,
-  `opencode/gh-app.sh` and `openhands/bin/gh-app-token` were all merged
+  `opencode/gh-app.sh` and `opencode/bin/gh-app-token` were all merged
   at 644 and broke their make targets on a fresh clone.
 
 - `suite-self-snapshot`: the suite header execs a snapshot directory

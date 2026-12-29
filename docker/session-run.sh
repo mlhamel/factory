@@ -274,7 +274,7 @@ salvage_push() {
   GITHUB_APP_ID="$app_id" GITHUB_APP_KEY_FILE="$key_file" \
     git -C "$1" \
       -c "credential.helper=" \
-      -c "credential.helper=$script_dir/../openhands/bin/gh-app-token credential" \
+      -c "credential.helper=$script_dir/../opencode/bin/gh-app-token credential" \
       push origin "HEAD:refs/heads/$2"
 }
 

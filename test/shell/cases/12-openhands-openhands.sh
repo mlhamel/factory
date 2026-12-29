@@ -173,7 +173,7 @@ case_openhands_gh_app_up() {
   # #891: the helper is resolved from the standard host locations, not the
   # repo checkout — stage it at the `make gh-app-install` target first.
   mkdir -p "${CASE_HOME}/.local/bin"
-  cp "${ROOT}/openhands/bin/gh-app-token" "${CASE_HOME}/.local/bin/gh-app-token"
+  cp "${ROOT}/opencode/bin/gh-app-token" "${CASE_HOME}/.local/bin/gh-app-token"
   bash "${ROOT}/openhands/openhands.sh" up > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "up with a GitHub App key exits 0"
@@ -219,7 +219,7 @@ case_openhands_gh_app_bad_mode() {
   # repo checkout — stage it at the `make gh-app-install` target first, or
   # ensure_github_app short-circuits before the key-mode check fires.
   mkdir -p "${CASE_HOME}/.local/bin"
-  cp "${ROOT}/openhands/bin/gh-app-token" "${CASE_HOME}/.local/bin/gh-app-token"
+  cp "${ROOT}/opencode/bin/gh-app-token" "${CASE_HOME}/.local/bin/gh-app-token"
   bash "${ROOT}/openhands/openhands.sh" up > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc_nonzero "${rc}" "up with a key wider than 600 exits non-zero"
@@ -242,7 +242,7 @@ case_openhands_gh_app_missing_id() {
   # #891: stage the helper or ensure_github_app short-circuits before the
   # App ID validation fires.
   mkdir -p "${CASE_HOME}/.local/bin"
-  cp "${ROOT}/openhands/bin/gh-app-token" "${CASE_HOME}/.local/bin/gh-app-token"
+  cp "${ROOT}/opencode/bin/gh-app-token" "${CASE_HOME}/.local/bin/gh-app-token"
   bash "${ROOT}/openhands/openhands.sh" up > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc_nonzero "${rc}" "up with a non-integer App ID exits non-zero"
@@ -264,7 +264,7 @@ case_openhands_gh_app_real_acl() {
   # repo checkout — stage it at the `make gh-app-install` target first, or
   # ensure_github_app short-circuits and never repairs the key's ACL.
   mkdir -p "${CASE_HOME}/.local/bin"
-  cp "${ROOT}/openhands/bin/gh-app-token" "${CASE_HOME}/.local/bin/gh-app-token"
+  cp "${ROOT}/opencode/bin/gh-app-token" "${CASE_HOME}/.local/bin/gh-app-token"
   bash -c 'source "$1"; ensure_github_app; ensure_github_app' _ \
     "${ROOT}/openhands/openhands.sh" > "${CASE_HOME}/out.log" 2>&1
   check_rc 0 "$?" "GitHub App setup succeeds twice with real ACL changes"
@@ -360,14 +360,14 @@ CURL_EOF
   out="${CASE_HOME}/cred.out"
 
   printf 'url=https://github.com/mlhamel/factory.git\n' \
-    | bash "${ROOT}/openhands/bin/gh-app-token" credential get > "${out}" 2>&1
+    | bash "${ROOT}/opencode/bin/gh-app-token" credential get > "${out}" 2>&1
   check_contains "${out}" "username=x-access-token" "url= dialect answers with username=x-access-token"
   check_contains "${out}" "password=ghs_stubtoken" "url= dialect mints a token"
   check_contains "${STUB_LOG}" "repos/mlhamel/factory" "url= dialect verifies repo access"
 
   : > "${STUB_LOG}"
   printf 'protocol=https\nhost=github.com\nwwwauth[]=Basic realm="GitHub"\n' \
-    | bash "${ROOT}/openhands/bin/gh-app-token" credential get > "${out}" 2>&1
+    | bash "${ROOT}/opencode/bin/gh-app-token" credential get > "${out}" 2>&1
   check_contains "${out}" "username=x-access-token" "parsed-field dialect answers with username=x-access-token"
   check_contains "${out}" "password=ghs_stubtoken" "no path= (initial 401 query) still mints a token"
   check_not_contains "${STUB_LOG}" "repos/" "no repo derivable -> no repo verification"
@@ -379,12 +379,12 @@ CURL_EOF
 
   : > "${STUB_LOG}"
   printf 'protocol=https\nhost=github.com\npath=mlhamel/factory.git\n' \
-    | bash "${ROOT}/openhands/bin/gh-app-token" credential get > "${out}" 2>&1
+    | bash "${ROOT}/opencode/bin/gh-app-token" credential get > "${out}" 2>&1
   check_contains "${out}" "password=ghs_stubtoken" "path= dialect mints a token"
   check_contains "${STUB_LOG}" "repos/mlhamel/factory" "path= dialect verifies repo access"
 
   printf 'protocol=https\nhost=gitlab.com\n' \
-    | bash "${ROOT}/openhands/bin/gh-app-token" credential get > "${out}" 2>&1
+    | bash "${ROOT}/opencode/bin/gh-app-token" credential get > "${out}" 2>&1
   rc=$?
   check_rc_nonzero "${rc}" "foreign host is rejected"
   check_contains "${out}" "unsupported host" "foreign host error names the host"
@@ -432,7 +432,7 @@ case_openhands_gh_app_existing_mount() {
   # #891: stage the helper or ensure_github_app short-circuits and the
   # mount-mismatch guard is never reached.
   mkdir -p "${CASE_HOME}/.local/bin"
-  cp "${ROOT}/openhands/bin/gh-app-token" "${CASE_HOME}/.local/bin/gh-app-token"
+  cp "${ROOT}/opencode/bin/gh-app-token" "${CASE_HOME}/.local/bin/gh-app-token"
   STUB_DOCKER_PS_A=openhands-canvas bash "${ROOT}/openhands/openhands.sh" up > "${CASE_HOME}/out.log" 2>&1
   check_rc_nonzero "$?" "existing container with old or missing key mount is rejected"
   check_contains "${CASE_HOME}/out.log" "restart" "mount migration explains how to recreate safely"

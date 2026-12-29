@@ -3598,7 +3598,7 @@ func dockerRealSetup(t *testing.T) (*Env, string, string, string) {
 	if out, err := exec.Command("/usr/bin/git", "init", base).CombinedOutput(); err != nil {
 		t.Fatalf("git init fixture: %v\n%s", err, out)
 	}
-	bin := filepath.Join(base, "openhands", "bin")
+	bin := filepath.Join(base, "opencode", "bin")
 	if err := os.MkdirAll(bin, 0o755); err != nil {
 		t.Fatal(err)
 	}

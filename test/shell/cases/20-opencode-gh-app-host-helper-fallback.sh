@@ -223,7 +223,7 @@ case_gh_app_token_host_fallback() {
   # No GITHUB_APP_ID / GITHUB_APP_KEY_FILE in the environment: the helper
   # must resolve both from the host files.
   unset GITHUB_APP_ID GITHUB_APP_KEY_FILE
-  bash "${ROOT}/openhands/bin/gh-app-token" token --repo mlhamel/factory > "${CASE_HOME}/out.log" 2>&1
+  bash "${ROOT}/opencode/bin/gh-app-token" token --repo mlhamel/factory > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "token mints from the host files with no env vars"
   check_contains "${CASE_HOME}/out.log" "ghs_stubtoken" "the stub token is printed"
@@ -235,7 +235,7 @@ case_gh_app_token_host_fallback_no_files() {
   new_case
   stub_github_api
   unset GITHUB_APP_ID GITHUB_APP_KEY_FILE
-  bash "${ROOT}/openhands/bin/gh-app-token" token --repo mlhamel/factory > "${CASE_HOME}/out.log" 2>&1
+  bash "${ROOT}/opencode/bin/gh-app-token" token --repo mlhamel/factory > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc_nonzero "${rc}" "token without env vars or host files exits non-zero"
   check_contains "${CASE_HOME}/out.log" "GITHUB_APP_ID is not set" "the error names the missing App ID"
@@ -248,7 +248,7 @@ case_gh_app_token_gh_mode_host() {
   stub_gh
   install_host_app_files
   unset GITHUB_APP_ID GITHUB_APP_KEY_FILE
-  bash "${ROOT}/openhands/bin/gh-app-token" gh pr create --base master --head feat/x-2026-11-30 --title 'test' > "${CASE_HOME}/out.log" 2>&1
+  bash "${ROOT}/opencode/bin/gh-app-token" gh pr create --base master --head feat/x-2026-11-30 --title 'test' > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "gh mode works from the host files with no env vars"
   check_contains "${STUB_LOG}" "gh pr create" "gh runs with the minted token"

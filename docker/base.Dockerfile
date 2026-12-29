@@ -91,7 +91,7 @@ RUN set -eu \
 # use. Sessions resolve GITHUB_APP_ID / GITHUB_APP_KEY_FILE at runtime
 # (docker run -e + read-only key bind), or fall back to the mounted
 # github-app.conf/github-app.pem files exactly like the host.
-COPY openhands/bin/gh-app-token /usr/local/bin/gh-app-token
+COPY opencode/bin/gh-app-token /usr/local/bin/gh-app-token
 RUN chmod 755 /usr/local/bin/gh-app-token
 
 # Pushes mint App tokens via the credential helper at runtime; identity

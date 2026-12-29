@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# gh-app-token — demo stand-in for openhands/bin/gh-app-token, the
+# gh-app-token — demo stand-in for opencode/bin/gh-app-token, the
 # GitHub App helper factory drives through its TokenBin
 # (internal/queue/gh.go GhApp -> `gh <args…>`; setup.go appInstallationLine
 # -> `token --repo <repo>`). It implements the two modes the factory

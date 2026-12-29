@@ -119,11 +119,11 @@ e2e_info "clone ready (default branch: $branch)"
 #   versions.env — sandboxImagePin reads the versions.env beside the script
 #   opencode/opencode.json + agent_sssm_instructions.md — the model/provider
 #     config (copied verbatim; the local ollama daemon holds the cloud key)
-#   openhands/bin/gh-app-token — the session mint (session-run.sh:235)
+#   opencode/bin/gh-app-token — the session mint (session-run.sh, salvage_push)
 ROOT="$FACTORY_E2E_REPO_ROOT"
 for f in docker/session-run.sh docker/egress-proxy.py docker/egress-allow-hosts.txt \
   versions.env opencode/opencode.json opencode/agent_sssm_instructions.md \
-  openhands/bin/gh-app-token; do
+  opencode/bin/gh-app-token; do
   mkdir -p "$CLONE/$(dirname "$f")"
   cp -p "$ROOT/$f" "$CLONE/$f"
 done

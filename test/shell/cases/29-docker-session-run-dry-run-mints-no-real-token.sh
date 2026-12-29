@@ -6,7 +6,7 @@
 
 # session_run_fix_repo DIR — minimal repo checkout that satisfies
 # session-run.sh's prerequisites: a .git with one commit, git identity, and
-# an executable openhands/bin/gh-app-token stub that records invocations in
+# an executable opencode/bin/gh-app-token stub that records invocations in
 # STUB_LOG and prints a fake token. It is a canary since #891: the script
 # must not resolve gh-app-token from the checkout, so this stub must stay
 # uninvoked. Its `checkout-helper` log prefix keeps the records
@@ -18,13 +18,21 @@ session_run_fix_repo() {
   git -C "${repo}" config user.name "Session-run test"
   git -C "${repo}" config user.email "session-run@example.invalid"
   git -C "${repo}" commit -q --allow-empty -m "fixture"
-  mkdir -p "${repo}/openhands/bin"
-  cat > "${repo}/openhands/bin/gh-app-token" <<'TOKEN_EOF'
+  mkdir -p "${repo}/opencode/bin"
+  cat > "${repo}/opencode/bin/gh-app-token" <<'TOKEN_EOF'
 #!/bin/sh
 echo "checkout-helper $*" >> "${STUB_LOG}"
 printf '%s' "ghs_faketoken0000000000000000000000000000"
 TOKEN_EOF
-  chmod +x "${repo}/openhands/bin/gh-app-token"
+  chmod +x "${repo}/opencode/bin/gh-app-token"
+  # The #891 canary only bites when the decoy really exists: a fixture
+  # that failed to create it would make "the stub stays uninvoked" pass
+  # vacuously in every consuming case.
+  if [ ! -x "${repo}/opencode/bin/gh-app-token" ]; then
+    echo "  FAIL: fixture decoy helper missing: ${repo}/opencode/bin/gh-app-token" >&2
+    CASE_FAILED=1
+    return 1
+  fi
   # #945: session-run fails closed without a vendored opencode config, so
   # every fixture repo needs one at the non-dot path. The ollama baseURL
   # intentionally carries localhost:11434 — fence/bridge derivation sed

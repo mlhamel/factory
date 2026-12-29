@@ -107,7 +107,7 @@ case_docker_session_run_wip_salvage_dirty_tree() {
     "nothing force-shaped rides the push argv"
   check_contains "${STUB_LOG}" "helper=999998" \
     "the push rides the one-shot app id"
-  check_contains "${STUB_LOG}" "openhands/bin/gh-app-token credential" \
+  check_contains "${STUB_LOG}" "opencode/bin/gh-app-token credential" \
     "the push pins the gh-app-token credential helper"
   "${CASE_BIN}/git" -C "${clone}" log --format=%s -1 > "${CASE_HOME}/subject.txt" 2>/dev/null
   check_contains "${CASE_HOME}/subject.txt" "WIP: salvage for issue 918 (${stamp})" \
@@ -190,7 +190,7 @@ case_docker_session_run_wip_salvage_unpushed_branch() {
     "the unpushed branch is pushed as-is"
   check_not_contains "${STUB_LOG}" " --force" \
     "nothing force-shaped rides the push argv"
-  check_contains "${STUB_LOG}" "openhands/bin/gh-app-token credential" \
+  check_contains "${STUB_LOG}" "opencode/bin/gh-app-token credential" \
     "the push pins the gh-app-token credential helper"
   check_contains "${STUB_LOG}" "helper=999998" \
     "the push rides the one-shot app id"
