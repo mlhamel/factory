@@ -417,16 +417,6 @@ func (lv *liveState) blend(now time.Time) blendResult {
 	return out
 }
 
-func clamp01(v float64) float64 {
-	switch {
-	case v < 0:
-		return 0
-	case v > 1:
-		return 1
-	}
-	return v
-}
-
 func (lv *liveState) frame() string {
 	now := statusNow()
 	p := lv.pal

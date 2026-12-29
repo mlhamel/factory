@@ -7,55 +7,6 @@ import (
 	"time"
 )
 
-// maxLogValueRunes caps rendered `key=value` values; longer values end
-// in "…" and the raw log keeps the full text.
-const maxLogValueRunes = 100
-
-// logEvent is the producer's JSON log line shape, pinned from real
-// producer output (docs/queue-drainer.md): one line per event with a
-// top-level `type`, a millisecond-epoch `timestamp`, a `part` object
-// whose layout varies per type, and — only for `background_wait` — a
-// top-level `jobs` array. No known event carries a `level`; the level
-// is derived when rendering.
-type logEvent struct {
-	Type      string        `json:"type"`
-	Timestamp any           `json:"timestamp"`
-	Part      logEventPart  `json:"part"`
-	Jobs      []logEventJob `json:"jobs"`
-	// SessionID is the opencode session id stamped on every producer
-	// event; the stall watcher reads it to name the session a
-	// mid-run recovery turn would resume. Decode-only: never
-	// re-marshaled into rendered logs.
-	SessionID string `json:"sessionID"`
-}
-
-type logEventPart struct {
-	Text   string         `json:"text"`
-	Tool   string         `json:"tool"`
-	State  *toolPartState `json:"state"`
-	Reason string         `json:"reason"`
-	Cost   float64        `json:"cost"`
-	Tokens *tokenTotals   `json:"tokens"`
-}
-
-type toolPartState struct {
-	Status string          `json:"status"`
-	Input  json.RawMessage `json:"input"`
-	Output string          `json:"output"`
-}
-
-type tokenTotals struct {
-	Input     float64 `json:"input"`
-	Output    float64 `json:"output"`
-	Reasoning float64 `json:"reasoning"`
-}
-
-type logEventJob struct {
-	ID    string `json:"id"`
-	Kind  string `json:"kind"`
-	Title string `json:"title"`
-}
-
 // renderLogEvent turns one producer JSON log line into a readable
 // `HH:MM:SS LEVEL message (key=value …)` block (background_wait renders
 // one such line per job). ok is false for anything that is not a known
@@ -181,23 +132,4 @@ func eventLevel(ev *logEvent) string {
 		return "ERROR"
 	}
 	return "INFO"
-}
-
-// oneLine collapses interior line breaks in single-line values so a
-// rendered event stays one physical line per message: key=value extras
-// annotate the event's head line, multi-line raw output stays in the
-// log file (--raw shows it).
-func oneLine(s string) string {
-	s = strings.ReplaceAll(s, "\r", " ")
-	return strings.ReplaceAll(s, "\n", " ")
-}
-
-// truncLogValue shortens an over-long value to maxLogValueRunes runes,
-// ending in "…".
-func truncLogValue(s string) string {
-	r := []rune(s)
-	if len(r) <= maxLogValueRunes {
-		return s
-	}
-	return string(r[:maxLogValueRunes-1]) + "…"
 }

@@ -1270,22 +1270,6 @@ func statsRateOrNa(part, whole int) string {
 	return fmt.Sprintf("%.0f%%", 100*float64(part)/float64(whole))
 }
 
-// statsMedian is the plain median — even counts average the two
-// middles; statsP95 is nearest-rank. Both report ok=false on empty
-// input so callers render n/a / JSON null instead of a fake 0.
-func statsMedian(xs []float64) (float64, bool) {
-	if len(xs) == 0 {
-		return 0, false
-	}
-	s := append([]float64(nil), xs...)
-	sort.Float64s(s)
-	mid := len(s) / 2
-	if len(s)%2 == 1 {
-		return s[mid], true
-	}
-	return (s[mid-1] + s[mid]) / 2, true
-}
-
 func statsP95(xs []float64) (float64, bool) {
 	if len(xs) == 0 {
 		return 0, false

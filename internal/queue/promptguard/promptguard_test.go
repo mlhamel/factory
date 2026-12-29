@@ -13,6 +13,7 @@ import (
 
 const (
 	promptFile = "../prompt.go"
+	drainFile  = "../drainprompt/template.go"
 	reviewFile = "../review.go"
 )
 
@@ -59,12 +60,15 @@ func errorLine(perr error) int {
 	return 0
 }
 
-// TestPromptGoParses is the external backtick guard: promptTemplate is a raw
-// string, so a backtick pasted into the template text terminates it and
-// prompt.go stops parsing. This package does not import queue, so the test
-// still runs and reports the constraint when the queue package cannot.
+// TestPromptGoParses is the external backtick guard for prompt.go's raw
+// strings — the scout and integrator templates, since #1248 moved
+// promptTemplate to drainprompt (guarded there by
+// TestDrainpromptGoParses). A backtick pasted into a template's text
+// terminates the raw string and prompt.go stops parsing. This package
+// does not import queue, so the test still runs and reports the
+// constraint when the queue package cannot.
 func TestPromptGoParses(t *testing.T) {
-	parsesStandalone(t, promptFile, "the comment above promptTemplate", func(raw []byte, _ error) string {
+	parsesStandalone(t, promptFile, "the raw-string discipline note above the scout template", func(raw []byte, _ error) string {
 		var named []string
 		for _, n := range backtickLines(raw) {
 			named = append(named, fmt.Sprintf("line %d", n))
@@ -73,16 +77,16 @@ func TestPromptGoParses(t *testing.T) {
 		switch {
 		case len(named) == 1:
 			hint = "one backtick at " + named[0] + " — a raw-string delimiter is missing or a stray backtick landed in the file"
-		case len(named) == 2:
-			hint = "two backticks at " + strings.Join(named, ", ") + " — confirm they still delimit promptTemplate only; the raw template cannot contain a backtick"
+		case len(named) == 4:
+			hint = "four backticks at " + strings.Join(named, ", ") + " — confirm two still delimit each of the scout and integrator templates; the raw templates cannot contain a backtick"
 		default:
 			n := "none"
-			if len(named) > 2 {
+			if len(named) != 0 {
 				n = fmt.Sprint(len(named))
 			}
-			hint = "exactly two backticks (the raw-string delimiters) are expected, found " + n + " (" + strings.Join(named, ", ") + ")"
+			hint = "exactly four backticks (the raw-string delimiters of the scout and integrator templates) are expected, found " + n + " (" + strings.Join(named, ", ") + ")"
 		}
-		return "Almost certainly a pasted backtick terminated the promptTemplate raw string. " + hint + "."
+		return "Almost certainly a pasted backtick terminated one of prompt.go's raw-string templates (scout or integrator; drainprompt's PromptTemplate has its own guard now). " + hint + "."
 	})
 }
 
@@ -114,5 +118,26 @@ func TestReviewGoParses(t *testing.T) {
 		default:
 			return "Almost certainly a pasted backtick into a raw string (most likely the fmt.Sprintf review template in buildReviewPrompt), but the parse error carries no line."
 		}
+	})
+}
+
+// TestDrainpromptGoParses extends the external backtick guard to the
+// template's new home (#1248): promptTemplate moved to
+// internal/queue/drainprompt/template.go, still one raw string, so one
+// pasted backtick terminates it and the leaf stops parsing — the file
+// must hold exactly two backticks, the delimiters.
+func TestDrainpromptGoParses(t *testing.T) {
+	parsesStandalone(t, drainFile, "#1248 — promptguard follows the moved template", func(raw []byte, _ error) string {
+		var named []string
+		for _, n := range backtickLines(raw) {
+			named = append(named, fmt.Sprintf("line %d", n))
+		}
+		hint := "no backtick found, so check the syntax error itself"
+		if len(named) == 2 {
+			hint = "two backticks at " + strings.Join(named, ", ") + " — confirm they still delimit drainprompt's PromptTemplate only; the raw template cannot contain a backtick"
+		} else if len(named) != 0 {
+			hint = "exactly two backticks (the raw-string delimiters) are expected, found " + fmt.Sprint(len(named)) + " (" + strings.Join(named, ", ") + ")"
+		}
+		return "Almost certainly a pasted backtick terminated the PromptTemplate raw string in " + drainFile + ". " + hint + "."
 	})
 }
