@@ -147,9 +147,8 @@ recorded here so per-machine drift has nothing to fill:
   `opencode.json` default `http://localhost:11434/v1` is meant for this
   machine and stays a literal on purpose: an `{env:VAR}` interpolation
   with the variable unset collapses to an empty `baseURL`, which makes
-  every provider init fail (`OpenAI-compatible providers require a
-  baseURL`), so a bare `{env:OLLAMA_BASE_URL}` would brick machines
-  that never export it.
+  every provider init fail (`OpenAI-compatible providers require a baseURL`),
+  so a bare `{env:OLLAMA_BASE_URL}` would brick machines that never export it.
 - **Linux workstation (Framework) — client.** The Aptfile has no
   `ollama` entry on purpose: the gateway is remote, and a second server
   install would only drift. Run `setup.sh` with `SKIP_OLLAMA=1` on a
