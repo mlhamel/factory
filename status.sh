@@ -4,7 +4,7 @@ set -euo pipefail
 # @help-begin
 # status.sh — read-only status board for this machine: are the components
 # running and at the versions.env pins? Covers host opencode, Director,
-# the Agent Canvas container, the ollama gateway, the opencode web UI,
+# the ollama gateway, the opencode web UI,
 # the GitHub App wiring for opencode (direct), and the agent task queue
 # drainer.
 # One line per component with a ✅ / ⚠️ / ❌ marker; color rides the
@@ -17,7 +17,7 @@ set -euo pipefail
 #
 # It never mutates anything and always exits 0: `./status.sh` is a report,
 # not a gate — drift gating is `./sync.sh --check` (exit 1 on drift).
-# SKIP_OPENCODE=1 / SKIP_DIRECTOR=1 / SKIP_CANVAS=1 mark a row as skipped,
+# SKIP_OPENCODE=1 / SKIP_DIRECTOR=1 mark a row as skipped,
 # mirroring sync.sh; SKIP_WEB=1 marks the web row as skipped, SKIP_GH_APP=1
 # the GitHub App row, SKIP_QUEUE=1 the queue drainer row.
 # On a WSL2 host the board gains a "queue sandbox" row (#805): what runs
@@ -32,7 +32,6 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "${ROOT}/versions.env"
 OPENCODE_VERSION="${OPENCODE_VERSION:?versions.env did not set OPENCODE_VERSION}"
 DIRECTOR_VERSION="${DIRECTOR_VERSION:?versions.env did not set DIRECTOR_VERSION}"
-AGENT_CANVAS_VERSION="${AGENT_CANVAS_VERSION:?versions.env did not set AGENT_CANVAS_VERSION}"
 
 # The "factory" sign: shared cosmetic header (banner.sh at the repo root).
 # show_banner renders only on an interactive TTY (never under NO_COLOR);
@@ -51,10 +50,6 @@ case "${1:-}" in
     ;;
   *) echo "usage: $0 [--help]" >&2; exit 2 ;;
 esac
-
-CANVAS_USER="$(id -u)"
-CANVAS_GROUP="$(id -g)"
-CANVAS_IMAGE="factory/agent-canvas:${AGENT_CANVAS_VERSION}-uid${CANVAS_USER}-gid${CANVAS_GROUP}"
 
 OK_COUNT=0
 WARN_COUNT=0
@@ -126,45 +121,6 @@ check_director() {
   else
     row err "director" "${installed_ver} differs from pinned ${DIRECTOR_VERSION} — re-run: make sync"
   fi
-}
-
-check_canvas() {
-  if [ "${SKIP_CANVAS:-0}" = "1" ]; then
-    row warn "agent canvas" "skipped (SKIP_CANVAS=1)"
-    return 0
-  fi
-  if ! command -v docker >/dev/null 2>&1; then
-    row warn "agent canvas" "docker unavailable — skipped (a broken status never breaks a session)"
-    return 0
-  fi
-  # Same probes as openhands.sh: ps = running, ps -a = exists at all.
-  if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "openhands-canvas"; then
-    canvas_state="running"
-    canvas_hint="re-run: openhands/openhands.sh up"
-  elif docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "openhands-canvas"; then
-    canvas_state="stopped"
-    canvas_hint="re-run: openhands/openhands.sh up"
-  else
-    row err "agent canvas" "absent (pinned ${AGENT_CANVAS_VERSION}) — re-run: openhands/openhands.sh up"
-    return 0
-  fi
-  # Same identity sync.sh compares: image tag + user, or it is stale even
-  # when a container exists. Show the tag actually deployed, not a guess.
-  identity="$(docker inspect -f '{{.Config.Image}} {{.Config.User}}' "openhands-canvas" 2>/dev/null || true)"
-  if [ "${identity}" = "${CANVAS_IMAGE} ${CANVAS_USER}:${CANVAS_GROUP}" ]; then
-    pin_note="image matches pin ${AGENT_CANVAS_VERSION}"
-    pin_state="ok"
-  else
-    pin_note="image '${identity:-unknown}' differs from pinned ${AGENT_CANVAS_VERSION} — re-run: make sync"
-    pin_state="stale"
-  fi
-  case "${canvas_state}/${pin_state}" in
-    running/ok)       row ok "agent canvas" "running · ${pin_note}" ;;
-    running/stale)    row warn "agent canvas" "running · ${pin_note}" ;;
-    stopped/ok)       row warn "agent canvas" "stopped · ${pin_note} — ${canvas_hint}" ;;
-    stopped/stale)    row warn "agent canvas" "stopped · ${pin_note} — ${canvas_hint}, then make sync" ;;
-    *)                row warn "agent canvas" "${canvas_state} · ${pin_note}" ;;
-  esac
 }
 
 check_ollama() {
@@ -428,7 +384,6 @@ check_queue_sandbox() {
 
 check_opencode
 check_director
-check_canvas
 check_ollama
 check_web
 check_github_app
@@ -439,6 +394,6 @@ summary="status: ${OK_COUNT} ok, ${WARN_COUNT} degraded, ${ERR_COUNT} down"
 if [ "${WARN_COUNT}" = "0" ] && [ "${ERR_COUNT}" = "0" ]; then
   summary+=" — everything running and at the pins"
 else
-  summary+=" — details above (make sync aligns drift, openhands/openhands.sh runs the canvas)"
+  summary+=" — details above (make sync aligns drift)"
 fi
 printf '%s\n' "${summary}"

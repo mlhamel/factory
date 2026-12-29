@@ -199,14 +199,13 @@ case_status_web_down() {
   stub_curl
   stub_tailscale
   stub_systemctl
-  export STUB_DOCKER_PS="openhands-canvas"
   export STUB_SYSTEMCTL_ACTIVE=active STUB_WEB_CODE=000
   bash "${ROOT}/status.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "status exits 0 with a dead web UI"
   check_contains "${CASE_HOME}/out.log" "❌" "an active unit that does not answer is down"
   check_contains "${CASE_HOME}/out.log" "does not answer" "the row names the failed probe"
-  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 2 degraded, 1 down" "summary counts the down row"
+  check_contains "${CASE_HOME}/out.log" "status: 3 ok, 2 degraded, 1 down" "summary counts the down row"
   finish_case
 }
 
@@ -218,7 +217,6 @@ case_status_web_absent() {
   stub_curl
   stub_tailscale
   stub_systemctl
-  export STUB_DOCKER_PS="openhands-canvas"
   export STUB_SYSTEMCTL_ACTIVE=inactive STUB_WEB_CODE=000
   bash "${ROOT}/status.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
@@ -226,7 +224,7 @@ case_status_web_absent() {
   check_contains "${CASE_HOME}/out.log" "⚠️" "an uninstalled web UI is degraded, never down"
   check_contains "${CASE_HOME}/out.log" "not running (unit inactive)" "the row names the unit state"
   check_contains "${CASE_HOME}/out.log" "opencode/web.sh install" "the row points at the install"
-  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 3 degraded, 0 down" "summary counts the degraded row"
+  check_contains "${CASE_HOME}/out.log" "status: 3 ok, 3 degraded, 0 down" "summary counts the degraded row"
   finish_case
 }
 
@@ -238,13 +236,12 @@ case_status_web_manual() {
   stub_curl
   stub_tailscale
   stub_systemctl
-  export STUB_DOCKER_PS="openhands-canvas"
   export STUB_SYSTEMCTL_ACTIVE=inactive STUB_WEB_CODE=401
   bash "${ROOT}/status.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "status exits 0 with a web UI running outside systemd"
   check_contains "${CASE_HOME}/out.log" "⚠️" "a manual server is degraded, never down"
   check_contains "${CASE_HOME}/out.log" "answering http://100.64.0.1:4096 but the unit is inactive" "the row separates the probe from the unit"
-  check_contains "${CASE_HOME}/out.log" "status: 4 ok, 3 degraded, 0 down" "summary counts the degraded row"
+  check_contains "${CASE_HOME}/out.log" "status: 3 ok, 3 degraded, 0 down" "summary counts the degraded row"
   finish_case
 }

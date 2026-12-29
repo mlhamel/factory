@@ -68,7 +68,6 @@ case_sync_gvisor_drift_heals() {
   # is up but blind to runsc before the fix's restart; the post-restart
   # payload comes from the systemctl stub's restart arm.
   sync_gvisor_seed_binaries
-  export STUB_DOCKER_PS_A="openhands-canvas"
   printf 'Runtimes: runc\n' > "${CASE_HOME}/docker-info"
   export STUB_DOCKER_INFO_FILE="${CASE_HOME}/docker-info" \
     STUB_DOCKER_INFO_POST_RESTART=" Runtimes: runsc runc"
@@ -96,7 +95,7 @@ case_sync_gvisor_drift_heals() {
     "[gvisor] aligned: runsc release-${GV_TEST_VER} installed, registered and live" \
     "the re-check verifies all four layers"
   check_contains "${CASE_HOME}/out.log" \
-    "sync: all components at the pinned versions (open ${OPENCODE_PIN} / director ${DIRECTOR_PIN} / canvas ${CANVAS_PIN}) / gvisor ${GV_TEST_VER}" \
+    "sync: all components at the pinned versions (open ${OPENCODE_PIN} / director ${DIRECTOR_PIN}) / gvisor ${GV_TEST_VER}" \
     "final line appends the gvisor segment"
   check_mode 755 "${CASE_HOME}/bin/runsc" "runsc installed 0755"
   check_contains "${STUB_LOG}" "systemctl restart docker" "the restart ran under the harness"
@@ -112,7 +111,7 @@ case_sync_gvisor_no_sudo_warns() {
   # unavailable (locked sudoers), the drifted gVisor is NOT auto-repaired
   # and does NOT abort the sync. The gate probe runs, the delegation
   # never happens, the human gets `make gvisor-install`, and sync still
-  # exits 0 with the classic three-pin final line.
+  # exits 0 with the classic pin final line.
   new_case
   stub_opencode
   stub_director
@@ -126,7 +125,6 @@ case_sync_gvisor_no_sudo_warns() {
   # / GV_TEST_SHA for the invocation) even though nothing downloads it.
   gvisor_fixture || return 125
   sync_gvisor_seed_binaries
-  export STUB_DOCKER_PS_A="openhands-canvas"
   printf 'Runtimes: runc\n' > "${CASE_HOME}/docker-info"
   export STUB_DOCKER_INFO_FILE="${CASE_HOME}/docker-info" \
     STUB_DOCKER_INFO_POST_RESTART=" Runtimes: runsc runc"
@@ -146,7 +144,7 @@ case_sync_gvisor_no_sudo_warns() {
   check_not_contains "${CASE_HOME}/out.log" "components are still drifting after the fixes" \
     "the gvisor-only drift takes no exit-1 branch"
   check_contains "${CASE_HOME}/out.log" \
-    "sync: all components at the pinned versions (open ${OPENCODE_PIN} / director ${DIRECTOR_PIN} / canvas ${CANVAS_PIN})" \
+    "sync: all components at the pinned versions (open ${OPENCODE_PIN} / director ${DIRECTOR_PIN})" \
     "the classic final line prints, without the gvisor segment"
   check_not_contains "${STUB_LOG}" "env FORCE_GVISOR_RESTART=1 bash" \
     "locked sudo: no delegation to gvisor.sh happened"
@@ -171,7 +169,6 @@ case_sync_gvisor_delegate_fails_warns() {
   stub_sudo_passthrough
   gvisor_fixture || return 125
   sync_gvisor_seed_binaries
-  export STUB_DOCKER_PS_A="openhands-canvas"
   printf 'Runtimes: runc\n' > "${CASE_HOME}/docker-info"
   export STUB_DOCKER_INFO_FILE="${CASE_HOME}/docker-info" \
     STUB_DOCKER_INFO_POST_RESTART=" Runtimes: runsc runc"
@@ -200,7 +197,7 @@ CURL_EOF
   check_not_contains "${CASE_HOME}/out.log" "components are still drifting after the fixes" \
     "the gvisor-only drift takes no exit-1 branch"
   check_contains "${CASE_HOME}/out.log" \
-    "sync: all components at the pinned versions (open ${OPENCODE_PIN} / director ${DIRECTOR_PIN} / canvas ${CANVAS_PIN})" \
+    "sync: all components at the pinned versions (open ${OPENCODE_PIN} / director ${DIRECTOR_PIN})" \
     "the classic final line prints, without the gvisor segment"
   check_contains "${STUB_LOG}" "sudo -n env FORCE_GVISOR_RESTART=1 bash" \
     "the delegation was attempted through sudo -n"
@@ -217,7 +214,7 @@ case_sync_gvisor_aligned_noop() {
   seed_image_stamps
   gvisor_fixture || return 125
   sync_gvisor_seed_aligned
-  export STUB_DOCKER_PS_A="openhands-canvas" STUB_DOCKER_INFO=" Runtimes: runsc runc"
+  export STUB_DOCKER_INFO=" Runtimes: runsc runc"
   RUNSC_VERSION="${GV_TEST_VER}" RUNSC_SHA512="${GV_TEST_SHA}" \
     bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
@@ -228,7 +225,7 @@ case_sync_gvisor_aligned_noop() {
   check_not_contains "${CASE_HOME}/out.log" "aligning" "no fix route runs"
   check_not_contains "${STUB_LOG}" "curl" "nothing is fetched"
   check_contains "${CASE_HOME}/out.log" \
-    "sync: all components at the pinned versions (open ${OPENCODE_PIN} / director ${DIRECTOR_PIN} / canvas ${CANVAS_PIN}) / gvisor ${GV_TEST_VER}" \
+    "sync: all components at the pinned versions (open ${OPENCODE_PIN} / director ${DIRECTOR_PIN}) / gvisor ${GV_TEST_VER}" \
     "final line appends the gvisor segment"
   finish_case
 }
@@ -245,7 +242,7 @@ case_sync_gvisor_half_install_heals() {
   gvisor_fixture || return 125
   stub_gvisor_curl
   sync_gvisor_seed_half_install
-  export STUB_DOCKER_PS_A="openhands-canvas" STUB_DOCKER_INFO=" Runtimes: runsc runc"
+  export STUB_DOCKER_INFO=" Runtimes: runsc runc"
   # The 2026-12-10 incident state: binaries at the pin, runtime
   # registered, daemon live — but the install marker and the gvisor-bin/
   # companions missing, so `runsc --version` keeps reporting healthy while
@@ -275,7 +272,7 @@ case_sync_gvisor_half_install_heals() {
     "[gvisor] aligned: runsc release-${GV_TEST_VER} installed, registered and live" \
     "the re-check verifies all four layers"
   check_contains "${CASE_HOME}/out.log" \
-    "sync: all components at the pinned versions (open ${OPENCODE_PIN} / director ${DIRECTOR_PIN} / canvas ${CANVAS_PIN}) / gvisor ${GV_TEST_VER}" \
+    "sync: all components at the pinned versions (open ${OPENCODE_PIN} / director ${DIRECTOR_PIN}) / gvisor ${GV_TEST_VER}" \
     "final line appends the gvisor segment"
   finish_case
 }
@@ -292,7 +289,6 @@ case_sync_gvisor_restart_pending_heals() {
   gvisor_fixture || return 125
   stub_gvisor_curl
   sync_gvisor_seed_aligned
-  export STUB_DOCKER_PS_A="openhands-canvas"
   # Binary and daemon.json are at the pin, but the live daemon has not
   # been told yet — the state `make gvisor-install` leaves on a box with
   # running containers. The fix's forced restart flips the probe even
@@ -316,7 +312,7 @@ case_sync_gvisor_restart_pending_heals() {
     "[gvisor] aligned: runsc release-${GV_TEST_VER} installed, registered and live" \
     "the re-check sees a daemon that now offers runsc"
   check_contains "${CASE_HOME}/out.log" \
-    "sync: all components at the pinned versions (open ${OPENCODE_PIN} / director ${DIRECTOR_PIN} / canvas ${CANVAS_PIN}) / gvisor ${GV_TEST_VER}" \
+    "sync: all components at the pinned versions (open ${OPENCODE_PIN} / director ${DIRECTOR_PIN}) / gvisor ${GV_TEST_VER}" \
     "final line appends the gvisor segment"
   check_contains "${STUB_LOG}" "systemctl restart docker" "the restart ran under the harness"
   finish_case
@@ -330,8 +326,7 @@ case_sync_gvisor_skipped() {
   seed_image_stamps
   gvisor_fixture || return 125
   sync_gvisor_seed_aligned
-  export STUB_DOCKER_PS_A="openhands-canvas" \
-    STUB_DOCKER_INFO=" Runtimes: runsc runc" \
+  export STUB_DOCKER_INFO=" Runtimes: runsc runc" \
     SKIP_GVISOR=1
   bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
@@ -341,7 +336,7 @@ case_sync_gvisor_skipped() {
   check_not_contains "${CASE_HOME}/out.log" "[gvisor] aligned" \
     "a skipped gvisor is not verified"
   check_not_contains "${CASE_HOME}/out.log" "/ gvisor" \
-    "final line keeps the three-pin form"
+    "final line keeps the classic form"
   finish_case
 }
 
@@ -351,15 +346,14 @@ case_sync_gvisor_out_of_scope() {
   stub_director
   stub_docker
   seed_image_stamps
-  export STUB_DOCKER_PS_A="openhands-canvas"
   bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "an unprovisioned, unopted-in machine stays green"
   check_not_contains "${CASE_HOME}/out.log" "[gvisor]" \
     "gVisor is silent when out of scope"
   check_contains "${CASE_HOME}/out.log" \
-    "sync: all components at the pinned versions (open ${OPENCODE_PIN} / director ${DIRECTOR_PIN} / canvas ${CANVAS_PIN})" \
-    "the three-pin final line is unchanged"
+    "sync: all components at the pinned versions (open ${OPENCODE_PIN} / director ${DIRECTOR_PIN})" \
+    "the pin final line is unchanged"
   check_not_contains "${CASE_HOME}/out.log" "/ gvisor" \
     "final line does not claim a gvisor segment"
   finish_case
@@ -377,7 +371,7 @@ case_sync_gvisor_env_opt_in() {
   install_queue_units
   printf 'QUEUE_SANDBOX=gvisor\n' \
     >> "${CASE_HOME}/.config/systemd/user/opencode-queue@${QUEUE_SLUG}.env"
-  export STUB_DOCKER_PS_A="openhands-canvas" STUB_DOCKER_INFO=" Runtimes: runsc runc"
+  export STUB_DOCKER_INFO=" Runtimes: runsc runc"
   RUNSC_VERSION="${GV_TEST_VER}" RUNSC_SHA512="${GV_TEST_SHA}" \
     bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
@@ -387,7 +381,7 @@ case_sync_gvisor_env_opt_in() {
     "the opt-in scope verifies gvisor even on a machine without a prior install"
   check_not_contains "${CASE_HOME}/out.log" "aligning" "gvisor already aligned — nothing to fix"
   check_contains "${CASE_HOME}/out.log" \
-    "sync: all components at the pinned versions (open ${OPENCODE_PIN} / director ${DIRECTOR_PIN} / canvas ${CANVAS_PIN}) / gvisor ${GV_TEST_VER}" \
+    "sync: all components at the pinned versions (open ${OPENCODE_PIN} / director ${DIRECTOR_PIN}) / gvisor ${GV_TEST_VER}" \
     "final line appends the gvisor segment"
   finish_case
 }
@@ -406,7 +400,7 @@ case_sync_gvisor_check_report_only() {
   install_queue_units
   printf 'QUEUE_SANDBOX=gvisor\n' \
     >> "${CASE_HOME}/.config/systemd/user/opencode-queue@${QUEUE_SLUG}.env"
-  export STUB_DOCKER_PS_A="openhands-canvas" STUB_DOCKER_INFO=" Runtimes: runc"
+  export STUB_DOCKER_INFO=" Runtimes: runc"
   bash "${ROOT}/sync.sh" --check > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 1 "${rc}" "--check exits 1 with gvisor drifted"
@@ -416,7 +410,7 @@ case_sync_gvisor_check_report_only() {
     "a binary drift short-circuits the deeper layers"
   check_not_contains "${CASE_HOME}/out.log" "aligning" "--check applies no fixes"
   check_not_contains "${CASE_HOME}/out.log" "/ gvisor" \
-    "final line keeps the three-pin form"
+    "final line keeps the classic form"
   check_not_contains "${STUB_LOG}" "sudo install" "--check runs no installer"
   finish_case
 }
@@ -435,13 +429,12 @@ case_status_queue_active() {
   install_host_app_files
   bash "${ROOT}/opencode/gh-app.sh" install > /dev/null 2>&1
   install_queue_units
-  export STUB_DOCKER_PS="openhands-canvas"
   bash "${ROOT}/status.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "status exits 0 with an active drainer timer"
   check_contains "${CASE_HOME}/out.log" "opencode-queue@${QUEUE_SLUG}.timer active" "the board has an ok drainer row"
   check_contains "${CASE_HOME}/out.log" "timer active" "an active timer is ok"
-  check_contains "${CASE_HOME}/out.log" "status: 7 ok, 0 degraded, 0 down" "summary counts all seven rows ok"
+  check_contains "${CASE_HOME}/out.log" "status: 6 ok, 0 degraded, 0 down" "summary counts all six rows ok"
   finish_case
 }
 
@@ -458,12 +451,11 @@ case_status_queue_absent() {
   stub_factory
   install_host_app_files
   bash "${ROOT}/opencode/gh-app.sh" install > /dev/null 2>&1
-  export STUB_DOCKER_PS="openhands-canvas"
   bash "${ROOT}/status.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "status exits 0 with the drainer not installed"
   check_contains "${CASE_HOME}/out.log" "not installed" "the missing install is a warning, not an error"
-  check_contains "${CASE_HOME}/out.log" "status: 6 ok, 1 degraded, 0 down" "summary counts the degraded drainer row"
+  check_contains "${CASE_HOME}/out.log" "status: 5 ok, 1 degraded, 0 down" "summary counts the degraded drainer row"
   finish_case
 }
 
@@ -480,11 +472,10 @@ case_status_queue_skips() {
   stub_factory
   install_host_app_files
   bash "${ROOT}/opencode/gh-app.sh" install > /dev/null 2>&1
-  export STUB_DOCKER_PS="openhands-canvas"
   SKIP_QUEUE=1 bash "${ROOT}/status.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "status exits 0 with the drainer skipped"
   check_contains "${CASE_HOME}/out.log" "skipped (SKIP_QUEUE=1)" "the skipped row says so"
-  check_contains "${CASE_HOME}/out.log" "status: 6 ok, 1 degraded, 0 down" "summary counts the skipped row"
+  check_contains "${CASE_HOME}/out.log" "status: 5 ok, 1 degraded, 0 down" "summary counts the skipped row"
   finish_case
 }

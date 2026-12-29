@@ -10,7 +10,6 @@ case_sync_queue_absent() {
   stub_docker
   seed_image_stamps
   stub_systemctl
-  export STUB_DOCKER_PS_A="openhands-canvas"
   bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "sync succeeds when the drainer is not installed"
@@ -28,7 +27,6 @@ case_sync_queue_unit_outdated() {
   stub_systemctl
   install_queue_units
   printf '# hand-edited\n' >> "${CASE_HOME}/.config/systemd/user/opencode-queue@${QUEUE_SLUG}.timer"
-  export STUB_DOCKER_PS_A="openhands-canvas"
   export STUB_SYSTEMCTL_DRAIN_STATE_FILE="${CASE_HOME}/drain-active"
   bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
@@ -48,7 +46,6 @@ case_sync_queue_down() {
   seed_image_stamps
   stub_systemctl
   install_queue_units
-  export STUB_DOCKER_PS_A="openhands-canvas"
   export STUB_SYSTEMCTL_DRAIN_TIMER=inactive
   export STUB_SYSTEMCTL_DRAIN_STATE_FILE="${CASE_HOME}/drain-active"
   bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
@@ -68,7 +65,6 @@ case_sync_queue_check_drift() {
   seed_image_stamps
   stub_systemctl
   install_queue_units
-  export STUB_DOCKER_PS_A="openhands-canvas"
   export STUB_SYSTEMCTL_DRAIN_TIMER=inactive
   bash "${ROOT}/sync.sh" --check > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
@@ -85,7 +81,6 @@ case_sync_queue_skips() {
   stub_docker
   seed_image_stamps
   stub_systemctl
-  export STUB_DOCKER_PS_A="openhands-canvas"
   SKIP_QUEUE=1 bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "SKIP_QUEUE=1 exits 0"
@@ -106,7 +101,6 @@ case_sync_queue_unit_aligned() {
   # @FACTORY_ROOT@ substituted it flagged exactly this unit as drift
   # and fix-mode rewrote it borked (issue #350).
   install_queue_units "${ROOT}/build/factory"
-  export STUB_DOCKER_PS_A="openhands-canvas"
   bash "${ROOT}/sync.sh" --check > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "a healthy per-binary install is aligned"
@@ -127,7 +121,6 @@ case_sync_queue_heals_borked() {
   # ExecStart left raw (issue #350) — systemd rejects the unit with
   # status=203/EXEC.
   sed "s|@FACTORY_ROOT@|${ROOT//&/\\&}|g" "${ROOT}/internal/queue/setup/templates/opencode-queue@.service" > "${CASE_HOME}/.config/systemd/user/opencode-queue@${QUEUE_SLUG}.service"
-  export STUB_DOCKER_PS_A="openhands-canvas"
   bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "sync heals the borked unit"
@@ -154,7 +147,6 @@ case_sync_queue_heals_borked_respond() {
   # (issue #350: raw @SELF_BIN@ in ExecStart → status=203/EXEC); this
   # is its first test coverage.
   sed "s|@FACTORY_ROOT@|${ROOT//&/\\&}|g" "${ROOT}/internal/queue/setup/templates/opencode-queue-respond@.service" > "${CASE_HOME}/.config/systemd/user/opencode-queue-respond@${QUEUE_SLUG}.service"
-  export STUB_DOCKER_PS_A="openhands-canvas"
   bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "sync heals the borked responder unit"
@@ -188,7 +180,6 @@ case_sync_queue_timer_interval_default_heals() {
   # pinned to a number the repo's own factory.toml controls.
   local timer="${CASE_HOME}/.config/systemd/user/opencode-queue@${QUEUE_SLUG}.timer"
   cp "${ROOT}/internal/queue/setup/templates/opencode-queue@.timer" "${timer}"
-  export STUB_DOCKER_PS_A="openhands-canvas"
   bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "sync heals the raw-cadence timer"
@@ -218,7 +209,6 @@ case_sync_queue_timer_interval_env_heals() {
   # The instance env file is where an operator sets the cadence: the
   # heal must read the same knob the installer reads and render 15.
   printf 'QUEUE_TIMER_INTERVAL=15\n' >> "${CASE_HOME}/.config/systemd/user/opencode-queue@${QUEUE_SLUG}.env"
-  export STUB_DOCKER_PS_A="openhands-canvas"
   bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "sync heals the raw-cadence timer to the env cadence"
@@ -246,7 +236,6 @@ case_sync_queue_timer_interval_env_aligned() {
   # drift and fix-mode rewrote it back to *:0/1.
   install_queue_units "${HOME}/.local/bin/factory" 15
   printf 'QUEUE_TIMER_INTERVAL=15\n' >> "${CASE_HOME}/.config/systemd/user/opencode-queue@${QUEUE_SLUG}.env"
-  export STUB_DOCKER_PS_A="openhands-canvas"
   bash "${ROOT}/sync.sh" --check > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "an env-cadence install is aligned"
@@ -269,7 +258,6 @@ case_sync_queue_timer_interval_invalid_env_falls_back() {
   # installer folds it to the default, never a fatal — so must the
   # heal, or a garbage knob could brick the timer all over again.
   printf 'QUEUE_TIMER_INTERVAL=7\n' >> "${CASE_HOME}/.config/systemd/user/opencode-queue@${QUEUE_SLUG}.env"
-  export STUB_DOCKER_PS_A="openhands-canvas"
   bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "sync heals the raw-cadence timer despite a bad env knob"
@@ -291,7 +279,6 @@ case_sync_queue_rollup_down() {
   seed_image_stamps
   stub_systemctl
   install_queue_units
-  export STUB_DOCKER_PS_A="openhands-canvas"
   export STUB_SYSTEMCTL_ROLLUP_TIMER=inactive
   export STUB_SYSTEMCTL_ROLLUP_STATE_FILE="${CASE_HOME}/rollup-active"
   bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
@@ -312,7 +299,6 @@ case_sync_queue_rollup_diverged() {
   stub_systemctl
   install_queue_units
   printf '# hand-edited\n' >> "${CASE_HOME}/.config/systemd/user/opencode-queue-rollup@${QUEUE_SLUG}.service"
-  export STUB_DOCKER_PS_A="openhands-canvas"
   bash "${ROOT}/sync.sh" --check > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc_nonzero "${rc}" "--check exits non-zero on rollup drift"
@@ -333,7 +319,6 @@ case_sync_queue_rollup_absent() {
   # stays refresh-only — so the check stays green and only prints the
   # re-run hint.
   SKIP_ROLLUP_UNITS=1 install_queue_units
-  export STUB_DOCKER_PS_A="openhands-canvas"
   bash "${ROOT}/sync.sh" --check > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "an install without rollup units is not drift"

@@ -441,8 +441,6 @@ run_case "factory-sign-pty" case_factory_sign_pty
 run_case "sync-all-aligned" case_sync_all_aligned
 run_case "sync-opencode-drift" case_sync_opencode_drift
 run_case "sync-director-drift" case_sync_director_drift
-run_case "sync-canvas-up" case_sync_canvas_up
-run_case "sync-canvas-restart" case_sync_canvas_restart
 run_case "sync-check-aligned" case_sync_check_aligned
 run_case "sync-check-drift" case_sync_check_drift
 run_case "sync-docker-missing" case_sync_docker_missing
@@ -491,9 +489,6 @@ run_case "status-wsl2-envfile-knob-backfills" case_status_wsl2_envfile_knob_back
 run_case "status-opencode-drift" case_status_opencode_drift
 run_case "status-director-drift" case_status_director_drift
 run_case "status-director-doctor" case_status_director_doctor
-run_case "status-canvas-stopped" case_status_canvas_stopped
-run_case "status-canvas-stale" case_status_canvas_stale
-run_case "status-canvas-absent" case_status_canvas_absent
 run_case "status-ollama-down" case_status_ollama_down
 run_case "status-ollama-missing" case_status_ollama_missing
 run_case "status-skips" case_status_skips

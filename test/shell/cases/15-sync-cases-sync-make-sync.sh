@@ -9,11 +9,10 @@ case_sync_all_aligned() {
   stub_director
   stub_docker
   seed_image_stamps
-  export STUB_DOCKER_PS_A="openhands-canvas"
   bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "sync exits 0 when every component matches the pins"
-  check_contains "${CASE_HOME}/out.log" "sync: all components at the pinned versions (open ${OPENCODE_PIN} / director ${DIRECTOR_PIN} / canvas ${CANVAS_PIN})" "final line names all three pins"
+  check_contains "${CASE_HOME}/out.log" "sync: all components at the pinned versions (open ${OPENCODE_PIN} / director ${DIRECTOR_PIN})" "final line names all the pins"
   check_not_contains "${CASE_HOME}/out.log" "aligning" "no fix routes run when already aligned"
   finish_case
 }
@@ -29,7 +28,6 @@ case_sync_opencode_drift() {
   seed_image_stamps
   export STUB_OPENCODE_VERSION="1.2.3"
   export STUB_LAND_OPENCODE=1
-  export STUB_DOCKER_PS_A="openhands-canvas"
   bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "sync aligns a drifted opencode"
@@ -53,7 +51,6 @@ case_sync_director_drift() {
   seed_image_stamps
   export STUB_DIRECTOR_VERSION_OUTPUT="director version v1.20.0"
   export STUB_LAND_DIRECTOR=1
-  export STUB_DOCKER_PS_A="openhands-canvas"
   bash "${CASE_HOME}/director-repo/sync.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "sync aligns a drifted director"
@@ -65,61 +62,12 @@ case_sync_director_drift() {
   finish_case
 }
 
-case_sync_canvas_up() {
-  new_case
-  stub_curl
-  stub_docker
-  seed_image_stamps
-  stub_setfacl
-  stub_getfacl
-  stub_opencode
-  stub_director
-  mkdir -p "${CASE_HOME}/src/github.com/mlhamel"
-  export STUB_DOCKER_LAND_MARK="${CASE_HOME}/canvas-land-mark"
-  bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
-  local rc=$?
-  check_rc 0 "${rc}" "sync brings the Canvas up when no container exists"
-  check_contains "${CASE_HOME}/out.log" "[canvas] drift: no openhands-canvas container" "canvas absence is reported"
-  check_contains "${CASE_HOME}/out.log" "[canvas] aligning: no container, bringing the Canvas up..." "canvas up route is used"
-  check_contains "${STUB_LOG}" "docker build" "pinned canvas image is built"
-  check_contains "${STUB_LOG}" "docker start openhands-canvas" "the landed container is started"
-  check_contains "${CASE_HOME}/out.log" "sync: all components at the pinned versions" "re-check confirms the alignment"
-  finish_case
-}
-
-case_sync_canvas_restart() {
-  new_case
-  stub_curl
-  stub_docker
-  seed_image_stamps
-  stub_setfacl
-  stub_getfacl
-  stub_opencode
-  stub_director
-  mkdir -p "${CASE_HOME}/src/github.com/mlhamel"
-  export STUB_DOCKER_PS_A="openhands-canvas"
-  export STUB_DOCKER_IDENTITY="old-image openhands"
-  export STUB_DOCKER_LAND_MARK="${CASE_HOME}/canvas-land-mark"
-  bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
-  local rc=$?
-  check_rc 0 "${rc}" "sync recreates a drifted canvas container"
-  check_contains "${CASE_HOME}/out.log" "[canvas] drift: container is 'old-image openhands'" "identity drift is reported"
-  check_contains "${CASE_HOME}/out.log" "[canvas] aligning: recreating the container from the pinned image (restart)..." "restart route is used"
-  check_contains "${STUB_LOG}" "docker stop openhands-canvas" "old container is stopped"
-  check_contains "${STUB_LOG}" "docker rm openhands-canvas" "old container is removed"
-  check_contains "${STUB_LOG}" "docker build" "pinned image is rebuilt"
-  check_contains "${STUB_LOG}" "docker start openhands-canvas" "the container comes back on the pinned image"
-  check_contains "${CASE_HOME}/out.log" "sync: all components at the pinned versions" "re-check confirms the alignment"
-  finish_case
-}
-
 case_sync_check_aligned() {
   new_case
   stub_opencode
   stub_director
   stub_docker
   seed_image_stamps
-  export STUB_DOCKER_PS_A="openhands-canvas"
   bash "${ROOT}/sync.sh" --check > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "--check exits 0 when aligned"
@@ -136,7 +84,6 @@ case_sync_check_drift() {
   stub_docker
   seed_image_stamps
   export STUB_OPENCODE_VERSION="1.2.3"
-  export STUB_DOCKER_PS_A="openhands-canvas"
   bash "${ROOT}/sync.sh" --check > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 1 "${rc}" "--check exits 1 on drift"
@@ -164,8 +111,7 @@ case_sync_docker_missing() {
   PATH="${no_docker_bin}:$(path_without docker)" bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "a missing docker never fails a sync"
-  check_contains "${CASE_HOME}/out.log" "[canvas] SKIP docker not available — skipping (a broken sync never breaks a session)" "canvas skip is announced"
-  check_contains "${CASE_HOME}/out.log" "[images] SKIP docker not available — skipping (a broken sync never breaks a session)" "images skip is announced with the canvas one"
+  check_contains "${CASE_HOME}/out.log" "[images] SKIP docker not available — skipping (a broken sync never breaks a session)" "images skip is announced"
   check_not_contains "${CASE_HOME}/out.log" "aligning" "nothing is fixed for a missing docker"
   check_contains "${CASE_HOME}/out.log" "sync: all components at the pinned versions" "sync still succeeds"
   finish_case
@@ -181,7 +127,6 @@ case_sync_still_drifting() {
   stub_docker
   seed_image_stamps
   export STUB_OPENCODE_VERSION="1.2.3"
-  export STUB_DOCKER_PS_A="openhands-canvas"
   bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 1 "${rc}" "a fix that does not land is a failure"
@@ -201,7 +146,6 @@ case_sync_images_noop_when_pin_unchanged() {
   stub_director
   stub_docker
   seed_image_stamps
-  export STUB_DOCKER_PS_A="openhands-canvas"
   bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "sync exits 0 when images already match the pin"
@@ -223,7 +167,6 @@ case_sync_images_rebuild_when_pin_moves() {
   seed_image_stamps
   printf '%s\n' "1.2.3" > "${HOME}/.local/share/factory/docker/base.stamp"
   printf '%s\n' "1.2.3" > "${HOME}/.local/share/factory/docker/factory.stamp"
-  export STUB_DOCKER_PS_A="openhands-canvas"
   bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "a moved pin rebuilds and re-lands"
@@ -251,7 +194,6 @@ case_sync_images_dockerfile_change_rebuilds_at_pin() {
   seed_image_stamps
   printf '%s\n' "${OPENCODE_PIN} 0000000000000000000000000000000000000000000000000000000000000000" \
     > "${HOME}/.local/share/factory/docker/factory.stamp"
-  export STUB_DOCKER_PS_A="openhands-canvas"
   bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "a content change at an unchanged pin rebuilds and re-lands"
@@ -278,7 +220,6 @@ case_sync_images_base_dockerfile_change_rebuilds_at_pin() {
   seed_image_stamps
   printf '%s\n' "${OPENCODE_PIN} 0000000000000000000000000000000000000000000000000000000000000000" \
     > "${HOME}/.local/share/factory/docker/base.stamp"
-  export STUB_DOCKER_PS_A="openhands-canvas"
   bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "a base content change at an unchanged pin rebuilds and re-lands"
@@ -306,7 +247,6 @@ case_sync_images_legacy_stamp_drifts() {
   mkdir -p "${HOME}/.local/share/factory/docker"
   printf '%s\n' "${OPENCODE_PIN}" > "${HOME}/.local/share/factory/docker/base.stamp"
   printf '%s\n' "${OPENCODE_PIN}" > "${HOME}/.local/share/factory/docker/factory.stamp"
-  export STUB_DOCKER_PS_A="openhands-canvas"
   bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "a pin-only legacy stamp rebuilds and re-lands"
@@ -334,7 +274,6 @@ case_sync_images_helper_missing_falls_back() {
   seed_image_stamps
   mkdir -p "${CASE_HOME}/partial-repo"
   cp "${ROOT}/versions.env" "${ROOT}/sync.sh" "${CASE_HOME}/partial-repo/"
-  export STUB_DOCKER_PS_A="openhands-canvas"
   bash "${CASE_HOME}/partial-repo/sync.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "a sync.sh copy without the docker/ tree still exits 0"
@@ -353,7 +292,6 @@ case_sync_images_never_built_converges() {
   stub_opencode
   stub_director
   stub_docker
-  export STUB_DOCKER_PS_A="openhands-canvas"
   bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "a machine that never built the images converges"
@@ -375,7 +313,6 @@ case_sync_images_gc_heals() {
   stub_director
   stub_docker
   seed_image_stamps
-  export STUB_DOCKER_PS_A="openhands-canvas"
   export STUB_DOCKER_MISSING_IMAGES="factory-queue-factory:${OPENCODE_PIN}"
   bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
@@ -400,7 +337,6 @@ case_sync_images_check_reports_drift() {
   stub_opencode
   stub_director
   stub_docker
-  export STUB_DOCKER_PS_A="openhands-canvas"
   bash "${ROOT}/sync.sh" --check > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 1 "${rc}" "--check exits 1 when the images drifted"
@@ -419,7 +355,6 @@ case_sync_images_skipped_when_disabled() {
   stub_opencode
   stub_director
   stub_docker
-  export STUB_DOCKER_PS_A="openhands-canvas"
   SKIP_IMAGES=1 bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
   check_rc 0 "${rc}" "SKIP_IMAGES opts every image step out"
