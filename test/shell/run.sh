@@ -937,17 +937,53 @@ GO_EOF
 # target, and @INTERVAL_MIN@ by the instance's drain-pass cadence —
 # the drain timer template carries it three times (a comment, its
 # OnBootSec and its OnCalendar lines); the second argument sets it,
-# defaulting to the built-in 1 that an install without the cadence
-# knobs resolves to — and the instance env file carries the
+# defaulting to the cadence an install with no QUEUE_TIMER_INTERVAL
+# knob yet resolves to — the repo factory.toml's timer_interval when
+# the repo sets one, the built-in 1 otherwise (queue_default_interval
+# below) — and the instance env file carries the
 # QUEUE_REPO_DIR knob that the root came from. The slug is
 # arbitrary — sync and status derive it from the staged unit's own
 # name. SKIP_ROLLUP_UNITS=1 stages the pre-rollup history (#385): a
 # pair-only install with no rollup units on disk.
+# queue_default_interval prints the drain-pass cadence an install
+# renders into the drain timer when the instance env file does not
+# carry a QUEUE_TIMER_INTERVAL knob: the timer_interval key of the
+# repo's factory.toml when it sets one, else the built-in 1 — the
+# same file-vs-built-in order queue_interval_minutes applies once its
+# env knob is out of the picture, legal-minute validation included
+# (1-30 and dividing 60). Cases exercising the env path stage
+# explicit intervals instead of leaning on this default, so the env
+# knob's resolution stays pinned by those cases, not by the repo's
+# own factory.toml.
+queue_default_interval() {
+  local raw=""
+  raw="$(grep -m1 -E '^timer_interval[[:space:]]*=[[:space:]]*"?[0-9]+' "${ROOT}/factory.toml" 2>/dev/null | sed -E 's|^timer_interval[[:space:]]*=[[:space:]]*"?([0-9]+)"?.*$|\1|' || true)"
+  case "${raw}" in
+    ''|*[!0-9]*)
+      printf '1\n'
+      return 0
+      ;;
+    *)
+      # Force base 10 so an 08-style leading zero is minutes, not octal
+      # (queue_interval_minutes folds the same way).
+      raw=$((10#${raw}))
+      ;;
+  esac
+  if [ "${raw}" -ge 1 ] && [ "${raw}" -le 30 ] && [ $((60 % raw)) -eq 0 ]; then
+    printf '%s\n' "${raw}"
+  else
+    printf '1\n'
+  fi
+}
+
 QUEUE_SLUG="mlhamel--factory"
 
 install_queue_units() {
   local self="${1:-${HOME}/.local/bin/factory}"
-  local interval="${2:-1}"
+  local interval="${2:-}"
+  if [ -z "${interval}" ]; then
+    interval="$(queue_default_interval)"
+  fi
   local dir="${CASE_HOME}/.config/systemd/user"
   mkdir -p "${dir}"
   sed -e "s|@FACTORY_ROOT@|${ROOT//&/\\&}|g" -e "s|@SELF_BIN@|${self//&/\\&}|g" "${ROOT}/internal/queue/templates/opencode-queue@.service" > "${dir}/opencode-queue@${QUEUE_SLUG}.service"

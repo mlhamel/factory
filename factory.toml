@@ -7,6 +7,10 @@
 # Concurrent agent sessions per pass (>= 1).
 max_parallel = 3
 
+# Drain-pass cadence in minutes, 1..30 dividing 60; install-time knob —
+# re-run `factory install` to apply (docs/queue-drainer.md).
+timer_interval = 5
+
 # Model passed to headless opencode sessions (unset: opencode default).
 # model = "provider/model"
 

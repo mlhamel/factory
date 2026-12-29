@@ -181,8 +181,11 @@ case_sync_queue_timer_interval_default_heals() {
   # cadence placeholder left raw in
   # all three of its template sites — systemd keeps such a unit
   # refused (Timer unit lacks value setting), so the drainer never
-  # fires. With neither env nor file knob set the heal must resolve
-  # to the built-in 1.
+  # fires. With no env knob on the instance the resolve falls to the
+  # repo's factory.toml timer_interval, then to the built-in 1 — the
+  # same env-beats-file-else-built-in order the heal performs, so the
+  # expected cadence is read back from that resolution instead of
+  # pinned to a number the repo's own factory.toml controls.
   local timer="${CASE_HOME}/.config/systemd/user/opencode-queue@${QUEUE_SLUG}.timer"
   cp "${ROOT}/internal/queue/templates/opencode-queue@.timer" "${timer}"
   export STUB_DOCKER_PS_A="openhands-canvas"
@@ -190,8 +193,10 @@ case_sync_queue_timer_interval_default_heals() {
   local rc=$?
   check_rc 0 "${rc}" "sync heals the raw-cadence timer"
   check_contains "${CASE_HOME}/out.log" "[queue] drift: opencode-queue@${QUEUE_SLUG}.timer differs from the repo template" "the raw-cadence timer is reported in fix mode"
-  check_contains "${timer}" "OnCalendar=*:0/1" "the default cadence lands in OnCalendar"
-  check_contains "${timer}" "OnBootSec=1min" "the default cadence lands in OnBootSec"
+  local expected_interval
+  expected_interval="$(queue_default_interval)"
+  check_contains "${timer}" "OnCalendar=*:0/${expected_interval}" "the default cadence lands in OnCalendar"
+  check_contains "${timer}" "OnBootSec=${expected_interval}min" "the default cadence lands in OnBootSec"
   check_not_contains "${timer}" "@INTERVAL_MIN@" "no raw cadence placeholder survives the heal"
   bash "${ROOT}/sync.sh" --check > "${CASE_HOME}/out2.log" 2>&1
   local rc2=$?
