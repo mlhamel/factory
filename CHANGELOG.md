@@ -9,6 +9,51 @@ reference the committing hash, newest commit first within a section.
 
 ## 2026-12-29
 
+- `793abe38` — the factory skill's PR checklist step 4 now documents the
+  changelog fragment flow (#1203): never hand-edit `CHANGELOG.md` — the
+  changelog GHA folds the `changelog.d/` fragments into it on every push to
+  `master`, so parallel PRs cannot conflict on the changelog — plus the fragment
+  naming (`changelog.d/YYYY-MM-DD-<short-hash>.md` from the change commit's
+  local date and short hash), the entry-block format (a leading dash, the
+  backticked hash, an em dash, wrapped at 80 columns, no `##` heading); commit
+  the change first, then add the fragment as the second commit on the same
+  branch, minted in the rebase-then-hash-then-fragment order; prettier and
+  markdownlint lint the fragments through the pre-commit hooks; stale-fragment
+  repair lives in `opencode/AGENTS.md` ("Changelog fragments").
+
+- `34d0385c` — re-home `gh-app-token` under `opencode/bin` (#1231): a
+  byte-identical `git mv` keeps the blob and the executable bit, and all live
+  referrers follow in the same change — the base-image COPY, `session-run.sh`'s
+  salvage mint, the `status.sh`/`opencode/gh-app.sh` helper classifiers, the e2e
+  scaffolding, case fixtures, Go constants/comments and the queue docs. Legacy
+  symlink-era installs stay recognized through the `ROOT`-anchored
+  `<layout>/bin/gh-app-token` glob instead of the retired literal, which the
+  issue's zero-live-references acceptance grep keeps out of the tree.
+
+- `d9de864f` — drive the brew bundle flow from make targets and retire the rake
+  plumbing (#1170): `make brew-bundle-install` runs
+  `brew bundle --file=homebrew/Brewfile` and `make brew-bundle-update` runs
+  `brew bundle dump --file=homebrew/Brewfile --force` (both under
+  `##@ Machine bootstrap`; the update recipe is byte-equivalent to the old Rake
+  task, the install recipe drops the obsolete `bundle install &&` prefix, which
+  only ever installed rake/bundler), and Rakefile/Gemfile/Gemfile.lock are
+  deleted. `homebrew/README.md` and the factory SKILL.md now spell the make
+  flow, and `opencode/renames.list` gains the retirement stanza so any
+  rake/bundler comeback fails as rename-residue at lint time.
+
+- `f4c7d218` — The drain paces itself around the GitHub App installation 403
+  window (#1218): the repos share one installation, and while the quota was red
+  the one-minute pass kept dispatching, minting and failing to the wall — the
+  shared bucket paying for guaranteed refusals. The mint now records the reset
+  the helper's die names ("quota resets at <time>") into a limiter state file
+  beside the breaker file and holds itself until it (fail-open reads, tmp+rename
+  writes, a die without a parseable reset records no hold); a red window holds
+  the pass before the sweeps run (no checkout sync, no rebase, no claim, no
+  renders) and holds the targeted pickup like the infra breaker, so a red window
+  costs local file reads; the pass log names the window. Two drain repos sharing
+  one installation each spend one 403 mint per window until their own record
+  forms.
+
 - `867d4016` — automation PRs trigger the required `lint` check now (#1216):
   workflow events started with `GITHUB_TOKEN` never trigger other workflows
   (recursive-PR protection), so the `measure.yml` results fold and the
@@ -44,6 +89,27 @@ reference the committing hash, newest commit first within a section.
   DB.
 
 ## 2026-12-28
+
+- `b9f0a13d` — record the single-server ollama gateway decision (#1199): the Mac
+  serves (`brew "ollama"` in the Brewfile, `brew services start ollama` in
+  `setup-ollama.sh`), Linux workstations are clients by design (no `ollama`
+  entry in the Aptfile), and `opencode.json` keeps the literal
+  `http://localhost:11434/v1` — an `{env:VAR}` interpolation with the var unset
+  collapses to an empty `baseURL` and hard-fails provider init, so the
+  per-machine override rides `OPENCODE_CONFIG_CONTENT` (deep-merged over the
+  file config, content wins, verified on v2.6.7) instead of editing a
+  git-tracked file that `~/.config/opencode` symlinks to. Docker queue sessions
+  keep their own-derived `host.docker.internal` derivation. The stale "brew
+  ollama rides along on the next Brewfile refresh" note is corrected; the
+  decision lives in `opencode/README.md#ollama-gateway-topology` with a summary
+  in `docs/bootstrap.md`.
+
+- `fe536508` — fix(setup-director): one install source for Director — the
+  installer and binary both fetch from upstream colinsurprenant/director
+  (`DIRECTOR_REPO`), the split-source caveat in the script header becomes the
+  single-source statement, `versions.env` records the declared source and pin
+  state beside `DIRECTOR_VERSION`, the shell stub pins the upstream installer
+  URL (21 director shell cases pass), and README prose matches (#1200).
 
 - `d3b83580` — queue: raise the drain-pass cadence from 1 to 5 minutes in both
   installed factory.toml configs (`timer_interval = 5`, verified live by
