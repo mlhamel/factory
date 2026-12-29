@@ -83,7 +83,7 @@ func MarkSlot(slot *os.File, label string) {
 type DirtyWorktreeError struct {
 	Dir        string
 	Status     string
-	registered bool
+	Registered bool
 	unreadable bool
 	Snapshot   string
 }
@@ -154,10 +154,10 @@ func clearStaleWorktree(e *config.Env, dir string) error {
 	registered := worktreeIsRegistered(e, dir)
 	status, dirty, unreadable := WorktreeStatus(dir)
 	if dirty {
-		return &DirtyWorktreeError{Dir: dir, Status: status, registered: registered}
+		return &DirtyWorktreeError{Dir: dir, Status: status, Registered: registered}
 	}
 	if unreadable && registered {
-		return &DirtyWorktreeError{Dir: dir, registered: true, unreadable: true}
+		return &DirtyWorktreeError{Dir: dir, Registered: true, unreadable: true}
 	}
 	if !registered {
 		return RemoveStaleWorktree(dir)

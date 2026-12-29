@@ -205,7 +205,7 @@ func TestWorktreeAddPreservesRegisteredDirtyStaleSlot(t *testing.T) {
 	if !errors.As(err, &dirty) {
 		t.Fatalf("want dirtyWorktreeError, got %v", err)
 	}
-	if !dirty.registered {
+	if !dirty.Registered {
 		t.Fatalf("the porcelain listing marks the worktree registered")
 	}
 	if _, err := os.Stat(marker); err != nil {
