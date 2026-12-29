@@ -80,7 +80,15 @@ func List(e *Env) (string, error) {
 		{string(labelstate.LabelTracker), "tracker", "🧩"},
 	}
 	sp := spinner.Start("querying the queue")
-	issues := issuesWithLabels(e, repo)
+	issues, err := issuesWithLabels(e, repo)
+	if err != nil {
+		// #1217: a failed mint or a failed issue-list call is never a
+		// valid empty board — the die carries the upstream reason (the
+		// gh-app-token message, gh's stderr) instead of rendering every
+		// section as "(0)".
+		sp.Stop()
+		return "", DieError{msg: fmt.Sprintf("list: issue list failed: %v", err)}
+	}
 	sectionRows := make([][]ghIssue, len(sections))
 	for _, issue := range issues {
 		for _, si := range listBucketsOf(sections, issue) {
@@ -393,14 +401,19 @@ func isGateIssue(issue ghIssue) bool {
 // issuesWithLabels fetches every open issue once (numbers, titles,
 // labels and bodies in one gh call) and bucket them per label; the
 // list render never reaches back out to gh for section membership.
-func issuesWithLabels(e *Env, repo string) []ghIssue {
-	raw := GhQuery(e, "issue", "list",
+// The gh error rides along (#1217): a failed mint or a failed call
+// dies through List instead of reading as every section "(0)".
+func issuesWithLabels(e *Env, repo string) ([]ghIssue, error) {
+	raw, err := GhQueryErr(e, "issue", "list",
 		"--repo", repo, "--state", "open",
 		"--limit", strconv.Itoa(listBatchMax),
 		"--json", "number,title,labels,body")
+	if err != nil {
+		return nil, err
+	}
 	var rows []ghIssue
 	if err := json.Unmarshal([]byte(raw), &rows); err != nil {
-		return nil
+		return nil, err
 	}
 	seen := map[int]bool{}
 	issues := make([]ghIssue, 0, len(rows))
@@ -411,7 +424,7 @@ func issuesWithLabels(e *Env, repo string) []ghIssue {
 		seen[row.Number] = true
 		issues = append(issues, row)
 	}
-	return issues
+	return issues, nil
 }
 
 func linkedPr(e *Env, repo, n string) string {

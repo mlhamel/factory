@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -391,6 +392,82 @@ func TestListEmpty(t *testing.T) {
 		"tracker (0)\n  none\n"
 	if out != want {
 		t.Fatalf("output mismatch:\nwant: %q\ngot:  %q", want, out)
+	}
+}
+
+// TestListMintFailureDies pins #1217: a failed gh-app-token mint used
+// to render as a valid empty board — the list path swallowed the
+// helper's refusal and every section read "(0) none". The die must
+// carry the helper's stderr instead, and nothing may land on stdout.
+func TestListMintFailureDies(t *testing.T) {
+	bin := stubPath(t)
+	stubGh(t, bin)
+	tokenPath := stubToken(t, bin)
+	t.Setenv("GH_STUB_TOKEN_RC", "1")
+	t.Setenv("GH_STUB_TOKEN_ERR", "installation rate limit exceeded (HTTP 403)")
+
+	e := &Env{
+		Repo:     "mlhamel/factory",
+		Slug:     "mlhamel--factory",
+		LogDir:   t.TempDir(),
+		TokenBin: tokenPath,
+		Labels:   defaultLabels,
+	}
+	out, err := List(e)
+	if err == nil {
+		t.Fatalf("a failed mint is not a board — List must die, got %q", out)
+	}
+	if out != "" {
+		t.Fatalf("a dying list renders nothing, got %q", out)
+	}
+	var die DieError
+	if !errors.As(err, &die) {
+		t.Fatalf("die must be a DieError, got %T: %v", err, err)
+	}
+	want := "list: issue list failed: exit status 1: gh-app-token: ERROR: installation rate limit exceeded (HTTP 403)"
+	if err.Error() != want {
+		t.Fatalf("die must carry the upstream 403:\nwant: %q\ngot:  %q", want, err.Error())
+	}
+}
+
+// TestListGhFailureDies pins the same discipline for gh's own spawn
+// failure #1217: a failing section query dies carrying gh's stderr —
+// never a board of "(0) none". The stub answers --version to clear
+// the prereq probe, then refuses the issue-list call with a non-auth
+// 403-class failure (no token refresh, no retry — exactly ghRun's
+// posture toward a rate-limited installation).
+func TestListGhFailureDies(t *testing.T) {
+	bin := stubPath(t)
+	stubBin(t, bin, "gh", `if [ "$1" = "--version" ]; then
+  echo "gh version 2.104.0 (2026-02-14)"
+  exit 0
+fi
+echo "gh: HTTP 403 This installation of mlhamel/factory has hit its rate limit" >&2
+exit 1`)
+	tokenPath := stubToken(t, bin)
+	stubOpencode(t, bin)
+
+	e := &Env{
+		Repo:     "mlhamel/factory",
+		Slug:     "mlhamel--factory",
+		LogDir:   t.TempDir(),
+		TokenBin: tokenPath,
+		Labels:   defaultLabels,
+	}
+	out, err := List(e)
+	if err == nil {
+		t.Fatalf("a failed gh call is not a board — List must die, got %q", out)
+	}
+	if out != "" {
+		t.Fatalf("a dying list renders nothing, got %q", out)
+	}
+	var die DieError
+	if !errors.As(err, &die) {
+		t.Fatalf("die must be a DieError, got %T: %v", err, err)
+	}
+	want := "list: issue list failed: exit status 1: gh: HTTP 403 This installation of mlhamel/factory has hit its rate limit"
+	if err.Error() != want {
+		t.Fatalf("die must carry the upstream 403:\nwant: %q\ngot:  %q", want, err.Error())
 	}
 }
 
