@@ -7,7 +7,122 @@ entry block exactly as it appears below, and `make changelog`
 Sections are `## YYYY-MM-DD` (local commit date), newest first; entries
 reference the committing hash, newest commit first within a section.
 
+## 2026-12-29
+
+- `867d4016` — automation PRs trigger the required `lint` check now (#1216):
+  workflow events started with `GITHUB_TOKEN` never trigger other workflows
+  (recursive-PR protection), so the `measure.yml` results fold and the
+  `changelog.yml` changelog fold opened PRs against which `lint` never ran. Both
+  PR-opening steps now mint a per-run GitHub App installation token (SHA-pinned
+  `actions/create-github-app-token` v3.5.0, fed by the existing
+  `FACTORY_GITHUB_APP_ID`/`FACTORY_GITHUB_APP_KEY` secrets) and authenticate the
+  fold push and the `gh pr` calls with it — the App's PRs start `lint` like any
+  human's. `docs/policy.md` records the paired required-checks rule — the
+  ruleset's `required_status_checks` list may only ever name jobs from
+  path-unfiltered `pull_request` workflows — and refreshes the stale 2026-12-07
+  ruleset record. The workflow-file half ships through the
+  `opencode/bin/oh-patch` human handoff: the App holds no `workflow` permission.
+
+- `8ba96dc0` — `factory list` dies loudly when the issue-list gh call fails
+  (#1217): a failed gh-app-token mint (installation rate limit HTTP 403) or a
+  failed call used to render a valid-looking empty board — every section "(0)
+  none" — because `GhQuery` swallowed the spawn error and `issuesWithLabels`
+  turned the empty payload into nil rows; the read path now carries the error
+  (`GhQueryErr`) and dies with `list: issue list failed: <upstream reason>`
+  through the usual die rendering (exit 1). `factory list --watch` follows the
+  pre-existing watch contract and exits 1 on the first failed tick where before
+  it kept re-rendering empty sections; every other gh reader keeps its
+  deliberate degrade policy.
+
+- `b55426f1` — oc-tokens SSSM compaction audit report (#1179):
+  `opencode/reports/2026-12-29.md` measures five auto-compaction events on one
+  live queue-drainer session under the SSSM 65536/49152 posture: every observed
+  refire came only after 3–15 turns and ≈22k–34k of real regrowth (no per-turn
+  refire, spacing 2.0–3.7 min), while the fifth event completed at cap scale —
+  call ctx 65,586, 50 over the 65,536 cap. The report embeds its verbatim audit
+  script and the read-only commands to re-derive every number from the session
+  DB.
+
+## 2026-12-28
+
+- `d3b83580` — queue: raise the drain-pass cadence from 1 to 5 minutes in both
+  installed factory.toml configs (`timer_interval = 5`, verified live by
+  re-running `factory install` on both units, `OnCalendar=*:0/5`) — the two
+  drainers share the GitHub App installation's 5000 req/h bucket, which measured
+  218 passes and 66 rate-limit-exceeded mints in a ~2h window at the 1-minute
+  cadence (#1218).
+
+- `72a3daa7` — `factory stats` gains a configurable pricing table (#1176):
+  `pricing.json` in the queue state dir (`QUEUE_PRICING_FILE` override, `~/`
+  expansion) carries USD per-Mtok rates per model with an optional `fallback`;
+  the cost lens renders
+  `cost · $ total · $/session · $/issue · success (prs / sessions, clean-PR proxy)`
+  plus per-model spend rows, the JSON docs gain a `cost` object omitted when
+  nothing priced, and the `--issue` view gains a scoped `cost` line — output
+  stays byte-identical when no rates are configured; rates documented in
+  docs/queue-drainer.md.
+
+- `2236cc10` — add lint-docs-sync, the agent-docs consistency lint: the lint
+  keeps the README architecture tree and the SKILL.md routing table in sync with
+  `opencode/agents/*.md` in both directions (exit 0 clean, 1 drift, 2 structural
+  break) and is wired into `make lint`; its first run fixed the live drift, the
+  README `plan.md` tree row and two unrouted SKILL.md model pins
+
+- `2ac3a3f7` — `factory stats` renders two read-only cause breakdowns: counts by
+  `reason` over the window's kept costs.jsonl records (normalized heads —
+  separator cut, digits squashed to `N`, 96-rune cap) and the drain-autopsy
+  class breakdown from each source's sibling `unproductive-state.json` passes
+  (#1033). Text sections sit between the group table and the charts; the groups
+  `--json` document gains count-descending `reasons` / `classes` arrays (`[]`,
+  never null). No writes, no pricing, `--issue` view unchanged.
+
 ## 2026-12-27
+
+- `6e98ad33` — docs: retire TODOs.md — the backlog ledger is swept into issues
+  and the file drops: roadmapped items pointed at their issues, live P2s filed
+  fresh (#1198–#1201 needs-triage, #1202 needs-human for the machine-side PC
+  cluster), stale and dropped items carried by the PR's mapping table; live
+  pointers updated (SKILL.md, test/README.md, renames.list) (#1171).
+
+- `a604e40b` — allowlist the `internal/queue/setup_githubapp_test.go` fixture in
+  `.gitleaks.toml`: the CI lint's shallow checkout makes gitleaks treat the head
+  tree as one root commit and the `private-key` rule fires on the synthetic
+  abc-body PEM there (a full-history run never sees it); the spec documents both
+  scan modes.
+
+- `ef655a86` — shellcheck-clean the lint-secrets case: the CI red on the branch
+  tip is the prek shellcheck hook failing
+  test/shell/cases/52-opencode-bin-lint-secrets-gitleaks-issue-1166.sh with
+  three pre-existing findings (SC2148 no shell directive, SC2153 the framework
+  ROOT read beside a local root, SC2034 CASE_FAILED set for the runner), so the
+  case takes the case-49 head directives (bash plus SC2329/SC2034/SC1091) and
+  one inline SC2153 on the pinned-asset read, and make lint exits 0 with the
+  seven secrets-lint cases passing.
+
+- `bc8cb3dd` — scope the new gitleaks lint to real credentials via a root
+  `.gitleaks.toml`: the four history findings it reported were test fixtures
+  (the demo installation token in the manifest-flow shell case and the demo API
+  server, and a STUB PEM in install_test.go), so `[allowlist] paths` entries
+  allowlist just those three files with a reason each — under `--redact` value
+  regexes would be inert, and a secret-shaped string anywhere outside the
+  allowlist still fails the lint. The allowlist protocol is documented in
+  specs/secrets-management.md, the place the lint failure message points at.
+
+- `fd02fc63` — bump `DIRECTOR_VERSION` in versions.env from v1.26.0 to v1.27.0:
+  the drift-check job gates every PR against the upstream releases and was red
+  since director published v1.27.0; Dependabot does not cover versions.env, so
+  the pin moves by hand, and the `${DIRECTOR_VERSION:-...}` export line keeps
+  the exact shape the drift-check sed parses.
+
+- `f53a907d` — add a gitleaks gate to the lint suite: the pre-commit config
+  gains a gitleaks hook pinned to v8.30.1 with `stages: [manual]` (the default
+  prek run never builds the Go hook binary; the lint workflow's dedicated
+  gitleaks job is the real gate) and the workflow job drives the new
+  `opencode/bin/lint-secrets` wrapper — GITLEAKS_BIN, a PATH gitleaks, or a
+  sha256-verified pinned release download cached under
+  `${GITLEAKS_CACHE_DIR}/factory/gitleaks`; clean or egress-skipped exits 0,
+  findings exit 1, usage/setup faults exit 2, and a failed download degrades to
+  warn-and-skip (the #689 shape).
 
 - `200a2f8b` — CI: bump the changelog fold reflow pin from prettier 3.1.0 to
   3.10.2 to match the prek prettier hook, so master folds stop reflowing
