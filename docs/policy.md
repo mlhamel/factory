@@ -85,8 +85,12 @@ effect }` rules. The last matching rule wins; no match means `ask`;
     `required_review_thread_resolution`: all false) — the house rule
     "a human reviews every PR before merge" is process, **not** GitHub
     enforcement;
-  - required status checks: **none configured** — CI runs on the PR but
-    nothing requires it green before merge;
+  - required status checks: a **`required_status_checks` rule with an
+    empty check list** (fresh read 2026-12-29) — the rule slot exists
+    (it was added after the 2026-12-07 record, which noted "none
+    configured" and does not say whether the slot itself existed
+    then) but `required_status_checks` names **zero** checks, so CI
+    runs on the PR and nothing requires it green before merge;
   - `require_extra_approval_for_unattributed_changes`: **true** — an
     extra approval is required when a change comes from an unattributed
     committer;
@@ -104,6 +108,20 @@ effect }` rules. The last matching rule wins; no match means `ask`;
   `required_approving_review_count` to 1 and add the CI job as a
   required status check or a ruleset `required_checks` rule. The agent
   never changes GitHub settings.
+- **Required-checks rule (2026-12-29, issue #1216):** the ruleset now
+  carries the `required_status_checks` slot, so names will eventually
+  be added there. When they are, the list may only name jobs that are
+  guaranteed to start on every `pull_request` from any actor: the
+  workflow must trigger on bare `pull_request` — no path filter — and
+  no workflow- or job-level `if:` condition may be able to skip the
+  job (today: `lint.yml`, whose jobs are unconditional). Never name a
+  job from a path-filtered workflow (`versions.yml`, `labels.yml`,
+  `base-image.yml` — their `pull_request` triggers carry `paths:`
+  filters): the job never starts on a PR that does not touch the
+  filtered paths, and with the rule enforcing, every such PR waits
+  forever on a check that never reports. The automation PRs are
+  exactly narrow-path PRs (`eval/results/`,
+  `CHANGELOG.md`/`changelog.d/`), so this rule keeps them mergeable.
 - **Change:** GitHub rulesets / branch protection — human-only,
   in the GitHub UI. This document records; it does not configure.
 - **Cannot do:** the ruleset governs the default branch only; feature
