@@ -3,6 +3,9 @@ package queue
 import (
 	"time"
 
+	"github.com/mlhamel/factory/internal/queue/drainprompt"
+	"github.com/mlhamel/factory/internal/queue/logfmt"
+	"github.com/mlhamel/factory/internal/queue/numutil"
 	"github.com/mlhamel/factory/internal/queue/team"
 	"github.com/mlhamel/factory/internal/teamplan"
 )
@@ -160,3 +163,31 @@ func teamAutopsyComment(rec teamautopsyRecord, decision *teamplan.FallbackDecisi
 func teamAutopsyPark(e *Env, repo, n, body, class, evidence string, say func(string)) {
 	team.Park(e, repo, n, body, class, evidence, say)
 }
+
+// Shared defs moved to leaf packages (#1248): the producer log shape
+// (logfmt), the tiny numeric helpers (numutil) and the drain-prompt
+// template (drainprompt) keep their call-site spellings through the
+// aliases, const redeclares and wrapper funcs below.
+type (
+	logEvent      = logfmt.LogEvent
+	logEventPart  = logfmt.LogEventPart
+	logEventJob   = logfmt.LogEventJob
+	toolPartState = logfmt.ToolPartState
+	tokenTotals   = logfmt.TokenTotals
+)
+
+const (
+	// maxLogValueRunes and promptTemplate are consts, so these are
+	// pure redeclares — value-identical (cost.go's prompt digest
+	// never changes).
+	maxLogValueRunes = logfmt.MaxLogValueRunes
+	promptTemplate   = drainprompt.PromptTemplate
+)
+
+func oneLine(s string) string { return logfmt.OneLine(s) }
+
+func truncLogValue(s string) string { return logfmt.TruncLogValue(s) }
+
+func clamp01(v float64) float64 { return numutil.Clamp01(v) }
+
+func statsMedian(xs []float64) (float64, bool) { return numutil.StatsMedian(xs) }
