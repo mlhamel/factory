@@ -10,14 +10,16 @@ set -euo pipefail
 # version, same as FORCE_OPENCODE in setup.sh).
 #
 # Version pin: DIRECTOR_VERSION comes from versions.env at the repo root
-# (see header there). Note the installer script is fetched from the
-# mlhamel/director fork, but the script itself downloads its binary from
-# colinsurprenant/director releases — the fork has no releases of its own,
-# so the pin in versions.env is an upstream tag. Override with
-# DIRECTOR_VERSION=vX.Y.Z.
+# (see header there). Single declared source (issue #1200): both the
+# installer and the binary come from upstream colinsurprenant/director
+# releases — the pin is an upstream tag; the mlhamel/director fork is
+# never consulted (no releases of its own, sits behind upstream).
+# Override with DIRECTOR_VERSION=vX.Y.Z (an upstream release tag).
 
 DIRECTOR_INSTALL_DIR="${HOME}/.local/bin"
-DIRECTOR_REPO="mlhamel/director"
+# Upstream: the declared single source for installer and binary (its pin
+# state is recorded beside DIRECTOR_VERSION in versions.env).
+DIRECTOR_REPO="colinsurprenant/director"
 # shellcheck source=../versions.env
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/versions.env"
 DIRECTOR_VERSION="${DIRECTOR_VERSION:?versions.env did not set DIRECTOR_VERSION}"

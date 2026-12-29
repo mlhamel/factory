@@ -340,7 +340,7 @@ fi
 INSTALLER_EOF
     exit 0
     ;;
-  *raw.githubusercontent.com/mlhamel/director/main/install.sh*)
+  *raw.githubusercontent.com/colinsurprenant/director/main/install.sh*)
     cat <<'INSTALLER_EOF'
 #!/bin/sh
 echo "fake-director-installer args: $*" >> "$STUB_LOG"
