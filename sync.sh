@@ -51,12 +51,12 @@ WEB_UNIT_FILE="${HOME}/.config/systemd/user/opencode-web.service"
 WEB_TEMPLATE="${ROOT}/opencode/opencode-web.service"
 
 # The queue drainer's unit templates are embedded in the factory
-# binary; the repo files under internal/queue/templates are the
+# binary; the repo files under internal/queue/setup/templates are the
 # source of truth for make sync too (same three-placeholder
 # substitution per instance — @FACTORY_ROOT@, @SELF_BIN@ and
 # @STATE_ROOT@, below). One instance per repo: opencode-queue@<slug>.
-QUEUE_TEMPLATES="${ROOT}/internal/queue/templates"
-QUEUE_RESPOND_TEMPLATE="${ROOT}/internal/queue/templates/opencode-queue-respond@.service"
+QUEUE_TEMPLATES="${ROOT}/internal/queue/setup/templates"
+QUEUE_RESPOND_TEMPLATE="${ROOT}/internal/queue/setup/templates/opencode-queue-respond@.service"
 
 check_opencode() {
   DRIFT_OC=0

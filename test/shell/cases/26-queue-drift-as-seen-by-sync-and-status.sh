@@ -126,7 +126,7 @@ case_sync_queue_heals_borked() {
   # What fix-mode sync used to write: only @FACTORY_ROOT@ substituted,
   # ExecStart left raw (issue #350) — systemd rejects the unit with
   # status=203/EXEC.
-  sed "s|@FACTORY_ROOT@|${ROOT//&/\\&}|g" "${ROOT}/internal/queue/templates/opencode-queue@.service" > "${CASE_HOME}/.config/systemd/user/opencode-queue@${QUEUE_SLUG}.service"
+  sed "s|@FACTORY_ROOT@|${ROOT//&/\\&}|g" "${ROOT}/internal/queue/setup/templates/opencode-queue@.service" > "${CASE_HOME}/.config/systemd/user/opencode-queue@${QUEUE_SLUG}.service"
   export STUB_DOCKER_PS_A="openhands-canvas"
   bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
@@ -153,7 +153,7 @@ case_sync_queue_heals_borked_respond() {
   # The responder picked up the same partially substituted unit
   # (issue #350: raw @SELF_BIN@ in ExecStart → status=203/EXEC); this
   # is its first test coverage.
-  sed "s|@FACTORY_ROOT@|${ROOT//&/\\&}|g" "${ROOT}/internal/queue/templates/opencode-queue-respond@.service" > "${CASE_HOME}/.config/systemd/user/opencode-queue-respond@${QUEUE_SLUG}.service"
+  sed "s|@FACTORY_ROOT@|${ROOT//&/\\&}|g" "${ROOT}/internal/queue/setup/templates/opencode-queue-respond@.service" > "${CASE_HOME}/.config/systemd/user/opencode-queue-respond@${QUEUE_SLUG}.service"
   export STUB_DOCKER_PS_A="openhands-canvas"
   bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
@@ -187,7 +187,7 @@ case_sync_queue_timer_interval_default_heals() {
   # expected cadence is read back from that resolution instead of
   # pinned to a number the repo's own factory.toml controls.
   local timer="${CASE_HOME}/.config/systemd/user/opencode-queue@${QUEUE_SLUG}.timer"
-  cp "${ROOT}/internal/queue/templates/opencode-queue@.timer" "${timer}"
+  cp "${ROOT}/internal/queue/setup/templates/opencode-queue@.timer" "${timer}"
   export STUB_DOCKER_PS_A="openhands-canvas"
   bash "${ROOT}/sync.sh" > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
@@ -214,7 +214,7 @@ case_sync_queue_timer_interval_env_heals() {
   stub_systemctl
   install_queue_units
   local timer="${CASE_HOME}/.config/systemd/user/opencode-queue@${QUEUE_SLUG}.timer"
-  cp "${ROOT}/internal/queue/templates/opencode-queue@.timer" "${timer}"
+  cp "${ROOT}/internal/queue/setup/templates/opencode-queue@.timer" "${timer}"
   # The instance env file is where an operator sets the cadence: the
   # heal must read the same knob the installer reads and render 15.
   printf 'QUEUE_TIMER_INTERVAL=15\n' >> "${CASE_HOME}/.config/systemd/user/opencode-queue@${QUEUE_SLUG}.env"
@@ -264,7 +264,7 @@ case_sync_queue_timer_interval_invalid_env_falls_back() {
   stub_systemctl
   install_queue_units
   local timer="${CASE_HOME}/.config/systemd/user/opencode-queue@${QUEUE_SLUG}.timer"
-  cp "${ROOT}/internal/queue/templates/opencode-queue@.timer" "${timer}"
+  cp "${ROOT}/internal/queue/setup/templates/opencode-queue@.timer" "${timer}"
   # 7 is a whole minute the 60-minute grid never reaches: the Go
   # installer folds it to the default, never a fatal — so must the
   # heal, or a garbage knob could brick the timer all over again.
