@@ -7,7 +7,7 @@
 // stage's tests use, the conversions API root on setupAPIBase, the
 // browser on setupOpenBrowser and the token helper on a stub binary
 // whose behavior keys off the App id the stage passes it.
-package queue
+package setup
 
 import (
 	"bytes"
@@ -39,7 +39,7 @@ import (
 // mints unless the id is one of the failure ids, `jwt` signs unless the
 // id is the wrong-pair id — keying behavior off the id the probe
 // supplies, either the --app-id argv (the setup pin) or, absent that,
-// the ambient GITHUB_APP_ID (runOut and runOutEnv both hand the child
+// the ambient GITHUB_APP_ID (runOut and RunOutEnv both hand the child
 // an id to read). No secret is minted or signed for real.
 const appTokenStubScript = `#!/bin/sh
 case "$1" in

@@ -22,6 +22,7 @@ paths = [
   # parsed as a key. The private-key rule fires on this fixture only
   # when gitleaks decodes the whole file as one hunk (root-commit
   # scans, like the CI shallow checkout), which is why the full-history
-  # lint stays green.
-  '''^internal/queue/setup_githubapp_test\.go$''',
+  # lint stays green. Moved here from internal/queue/ by the
+  # internal/queue/setup extraction (PR #1237).
+  '''^internal/queue/setup/setup_githubapp_test\.go$''',
 ]

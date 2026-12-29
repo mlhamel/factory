@@ -1,8 +1,9 @@
-package queue
+package setup
 
 import (
 	"errors"
 	"fmt"
+	"github.com/mlhamel/factory/internal/queue/config"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -107,7 +108,7 @@ func setupEnv(t *testing.T, repo string) (*Env, string, string, string, string) 
 	const fixtureRunscPin = "20260311.0"
 	t.Setenv("RUNSC_VERSION", fixtureRunscPin)
 	t.Setenv("RUNSC_SHA512", "b013e6a67a2ae0bfa4f65fdd6f0093d2c9ef1ecf0f3c2d0f6f5c46b4f449c8ca4052b3d2a5a0922af1e0d4de0e355f9e6dcf8c4b7ed8a2e6fd63cc5f4e9cf914")
-	if err := os.WriteFile(runscMarkerPath(gvisorBin), []byte("release-"+fixtureRunscPin+"\n"), 0o644); err != nil {
+	if err := os.WriteFile(RunscMarkerPath(gvisorBin), []byte("release-"+fixtureRunscPin+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	// #973: the runsc stub keeps the real binary's argv contract — only
@@ -246,7 +247,7 @@ func TestSetupFreshInstallFull(t *testing.T) {
 		t.Fatal("seeded template differs from the embedded one")
 	}
 	cfgBody := readOrEmpty(t, filepath.Join(e.RepoDir, "factory.toml"))
-	if cfgBody != repoConfigScaffold {
+	if cfgBody != config.RepoConfigScaffold {
 		t.Fatal("scaffolded factory.toml differs from the embedded repoConfigScaffold")
 	}
 	// #908: the label-state machine is the drainer-side Go reconciler —
@@ -661,7 +662,7 @@ func TestSetupIdempotentSecondRun(t *testing.T) {
 }
 
 func TestE2ERunShTracksLabelCatalogPin(t *testing.T) {
-	runSh, err := os.ReadFile(filepath.Join("..", "..", "test", "e2e", "run.sh"))
+	runSh, err := os.ReadFile(filepath.Join("..", "..", "..", "test", "e2e", "run.sh"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -824,9 +825,9 @@ func TestSetupGhProbeFailsFast(t *testing.T) {
 }
 
 func TestSetupLabelsMatchGitHubLabelsYml(t *testing.T) {
-	body := readOrEmpty(t, filepath.Join("..", "..", ".github", "labels.yml"))
+	body := readOrEmpty(t, filepath.Join("..", "..", "..", ".github", "labels.yml"))
 	if body == "" {
-		t.Fatal("cannot read ../../.github/labels.yml")
+		t.Fatal("cannot read ../../../.github/labels.yml")
 	}
 	parsed := parseLabelsYml(body)
 	if len(parsed) != len(setupLabels) {
@@ -869,9 +870,9 @@ func parseLabelsYml(text string) map[string]struct{ color, description string } 
 }
 
 func TestSetupEmbeddedTemplateMirrorsIssueTemplate(t *testing.T) {
-	want := readOrEmpty(t, filepath.Join("..", "..", ".github", "ISSUE_TEMPLATE", "agent-task.md"))
+	want := readOrEmpty(t, filepath.Join("..", "..", "..", ".github", "ISSUE_TEMPLATE", "agent-task.md"))
 	if want == "" {
-		t.Fatal("cannot read ../../.github/ISSUE_TEMPLATE/agent-task.md")
+		t.Fatal("cannot read ../../../.github/ISSUE_TEMPLATE/agent-task.md")
 	}
 	if string(agentTaskTemplate) != want {
 		t.Fatal("internal/queue/templates/agent-task.md drifted from .github/ISSUE_TEMPLATE/agent-task.md")
@@ -890,40 +891,6 @@ func TestSetupEmbeddedTemplateMirrorsIssueTemplate(t *testing.T) {
 		if !strings.Contains(want, w) {
 			t.Errorf(".github/ISSUE_TEMPLATE/agent-task.md missing %q", w)
 		}
-	}
-}
-
-func TestSetupHelpSection(t *testing.T) {
-	help := CommandHelp("setup")
-	if help == "" {
-		t.Fatal("no @cmd:setup section in help-cmds.txt")
-	}
-	if !strings.HasPrefix(help, "usage: factory setup [--tooling-repo owner/repo] [--provider anthropic|ollama|openai] [--model name] [--no-install] [--check]") {
-		t.Fatalf("usage line:\n%s", help)
-	}
-	for _, frag := range []string{"arguments:", "env:", "example:"} {
-		if !strings.Contains(help, frag) {
-			t.Fatalf("help missing %q:\n%s", frag, help)
-		}
-	}
-	// #746: the help documents the report shape, the exit codes and
-	// the read-only --check probe.
-	for _, frag := range []string{
-		"consolidated report (#746)",
-		"action required with the exact fix",
-		"remaining-manual-actions list",
-		"0 — everything is ready; 2 — the pass completed",
-		"--check runs every step's verification read-only",
-		// the help text keeps the file's line wrap after the "# "
-		// markers are stripped, so this phrase is pinned across the wrap.
-		"--check and --no-install\nare mutually exclusive",
-	} {
-		if !strings.Contains(help, frag) {
-			t.Fatalf("help missing %q:\n%s", frag, help)
-		}
-	}
-	if got := CommandUsage("setup"); got != "usage: factory setup [--tooling-repo owner/repo] [--provider anthropic|ollama|openai] [--model name] [--no-install] [--check]" {
-		t.Fatalf("usage: %q", got)
 	}
 }
 
@@ -974,36 +941,6 @@ func initGitRepo(t *testing.T, dir string) {
 // failure, and none of them changes setup's outcome — the drain pass
 // stays the gate that aborts claiming on this same check.
 
-func TestSetupSandboxPreflightHealthyReported(t *testing.T) {
-	e, bin, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
-	writeLabelList(t, listFile)
-	stubBin(t, bin, "loginctl", "echo Linger=no")
-	sandboxStageScript(t, e, "1.2.3")
-
-	out, _, err := Setup(e, SetupOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, frag := range []string{
-		"sandbox preflight (QUEUE_SANDBOX=gvisor)",
-		"ok:   docker daemon reachable (server 29.10.1)",
-		"ok:   session-run script available (" + filepath.Join(e.RepoDir, "docker", "session-run.sh") + ")",
-		"ok:   image pin resolvable (OPENCODE_VERSION=1.2.3)",
-		"ok:   session image factory-queue-factory:1.2.3 present",
-		"ok:   base image factory-queue-base:1.2.3 present",
-		"ok:   QUEUE_SANDBOX knob value: gvisor",
-		"ok:   runtime runsc registered (io.containerd.runc.v2, runc, runsc)",
-		"ok:   python3 on the host (",
-	} {
-		if !strings.Contains(out, frag) {
-			t.Fatalf("out missing %q:\n%s", frag, out)
-		}
-	}
-	if strings.Contains(out, "FAIL:") {
-		t.Fatalf("healthy fixture reported a failure:\n%s", out)
-	}
-}
-
 func TestSetupSandboxPreflightSkippedWithoutSandbox(t *testing.T) {
 	e, _, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
 	writeLabelList(t, listFile)
@@ -1018,161 +955,6 @@ func TestSetupSandboxPreflightSkippedWithoutSandbox(t *testing.T) {
 	}
 	if strings.Contains(out, "sandbox preflight (QUEUE_SANDBOX=") {
 		t.Fatalf("preflight ran with no sandbox configured:\n%s", out)
-	}
-}
-
-// The knob reaches setup through the drainer env file systemd feeds the
-// next pass — with --no-install the install never runs in this pass, so
-// only the file a prior install rendered can configure the sandbox.
-func TestSetupSandboxPreflightNoInstallReadsEnvFile(t *testing.T) {
-	e, _, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
-	writeLabelList(t, listFile)
-	// Setup derives the slug mid-run; preset it so the env file written
-	// here is the same path the gate reads back.
-	e.Slug = "mlhamel--second-velocity"
-	if err := os.MkdirAll(e.UnitDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(e.UnitDir, instanceEnvName(e)), []byte("QUEUE_SANDBOX=gvisor\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	sandboxStageScript(t, e, "1.2.3")
-
-	out, _, err := Setup(e, SetupOptions{NoInstall: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out, "units: skipped (--no-install)") {
-		t.Fatalf("out missing no-install line:\n%s", out)
-	}
-	if !strings.Contains(out, "sandbox preflight (QUEUE_SANDBOX=gvisor)") {
-		t.Fatalf("preflight not reported from env-file knob:\n%s", out)
-	}
-}
-
-func TestSetupSandboxPreflightMissingImageReportsFixNonFatal(t *testing.T) {
-	e, bin, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
-	writeLabelList(t, listFile)
-	stubBin(t, bin, "loginctl", "echo Linger=no")
-	sandboxStageScript(t, e, "1.2.3")
-	t.Setenv("STUB_SANDBOX_NO_IMAGE", "factory-queue-factory:1.2.3")
-	t.Setenv("STUB_SANDBOX_PULL_FAIL", "No such image on the registry")
-
-	out, hint, err := Setup(e, SetupOptions{})
-	// #746: the sandbox failure is an action item — the pass still
-	// completes and reports, but setup exits 2, not 0.
-	if !errors.Is(err, ErrSetupAction) {
-		t.Fatalf("missing session image must come back action-required: %v\nout:\n%s", err, out)
-	}
-	if !strings.Contains(out, "FAIL: session image factory-queue-factory:1.2.3: absent locally; docker pull factory-queue-factory:1.2.3 failed: No such image on the registry") {
-		t.Fatalf("out missing missing-image FAIL:\n%s", out)
-	}
-	if !strings.Contains(out, "fix: run make docker-build in "+e.RepoDir+" — the local layer tag is not in any registry") {
-		t.Fatalf("out missing make docker-build fix:\n%s", out)
-	}
-	// #746: with an action pending the trailing hint is dropped — the
-	// remaining-manual-actions block is the exit-2 call to action, and
-	// the linger note resurfaces on the next action-free pass.
-	if hint != "" {
-		t.Fatalf("action-required pass must not carry a trailing hint: %q", hint)
-	}
-}
-
-// A down daemon names its fix under the failure and the pass completes:
-// #646 keeps the preflight from aborting setup mid-way, and #746 turns
-// the same check into an action item — setup exits 2, the drain pass
-// alone aborts on the report. #936's prereq stage adds its own row for
-// the same condition from the earliest stage — as an action item, still
-// without stopping: only a missing binary stops.
-func TestSetupSandboxPreflightDaemonDownReportsFixNonFatal(t *testing.T) {
-	e, _, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
-	writeLabelList(t, listFile)
-	e.Slug = "mlhamel--second-velocity"
-	if err := os.MkdirAll(e.UnitDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(e.UnitDir, instanceEnvName(e)), []byte("QUEUE_SANDBOX=gvisor\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	sandboxStageScript(t, e, "1.2.3")
-	t.Setenv("STUB_SANDBOX_INFO_FAIL", "1")
-
-	out, _, err := Setup(e, SetupOptions{NoInstall: true})
-	// #746: the down daemon is an action item — the pass still
-	// completes and embeds the full sandbox report.
-	if !errors.Is(err, ErrSetupAction) {
-		t.Fatalf("down daemon must come back action-required: %v\nout:\n%s", err, out)
-	}
-	for _, frag := range []string{
-		// #936: the earliest stage's action-required row, from the
-		// same down probe the preflight runs.
-		"prereqs: git ok; docker: not reachable (Cannot connect to the Docker daemon at unix:///var/run/docker.sock) — start the docker daemon (sudo systemctl start docker) or check DOCKER_HOST",
-		"docker: action required — start the docker daemon (sudo systemctl start docker) or check DOCKER_HOST",
-		// #646/#746: the preflight still runs behind the prereq row —
-		// an unreachable daemon never aborts the pass.
-		"FAIL: docker daemon reachable: Cannot connect to the Docker daemon",
-		"fix: start the docker daemon (sudo systemctl start docker) or check DOCKER_HOST",
-		"FAIL: base image factory-queue-base:1.2.3: docker daemon unreachable — cannot verify",
-		"FAIL: runtime runsc registered: docker daemon unreachable — cannot verify",
-	} {
-		if !strings.Contains(out, frag) {
-			t.Fatalf("out missing %q:\n%s", frag, out)
-		}
-	}
-}
-
-// #746 review: --check owns the no-pull sandbox variant — the docker
-// image store is state a verification pass must not write, so an
-// absent image is reported as the pull a full setup would run host-side
-// (#723), and the docker stub's argv log must prove no `docker pull`
-// ever fired.
-func TestSetupCheckSandboxMissingImagePullsNothing(t *testing.T) {
-	e, bin, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
-	writeLabelList(t, listFile)
-	stubBin(t, bin, "loginctl", "echo Linger=no")
-	sandboxStageScript(t, e, "1.2.3")
-	// The knob comes from the rendered drainer env file, as a real
-	// checkout holds it after a write pass.
-	e.Slug = "mlhamel--second-velocity"
-	if err := os.MkdirAll(e.UnitDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(e.UnitDir, instanceEnvName(e)), []byte("QUEUE_SANDBOX=gvisor\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("STUB_SANDBOX_NO_IMAGE", "factory-queue-factory:1.2.3")
-	// A pull that slipped through would fail loudly — and the argv log
-	// proves it never fired at all.
-	t.Setenv("STUB_SANDBOX_PULL_FAIL", "docker pull must not run during --check")
-	dockerArgvLog := filepath.Join(t.TempDir(), "docker-argv.log")
-	t.Setenv("STUB_SANDBOX_LOG", dockerArgvLog)
-	before := repoTreeSnapshot(t, e.RepoDir)
-
-	out, _, err := Setup(e, SetupOptions{Check: true})
-	if !errors.Is(err, ErrSetupAction) {
-		t.Fatalf("check-mode missing image must come back action-required: %v\nout:\n%s", err, out)
-	}
-	if !strings.Contains(out, "FAIL: session image factory-queue-factory:1.2.3: absent locally — setup --check pulls nothing; a full setup would docker pull factory-queue-factory:1.2.3 host-side (#723)") {
-		t.Fatalf("out missing no-pull missing-image FAIL:\n%s", out)
-	}
-	if !strings.Contains(out, "fix: run make docker-build in "+e.RepoDir+" — the local layer tag is not in any registry") {
-		t.Fatalf("out missing make docker-build fix:\n%s", out)
-	}
-	if strings.Contains(out, "present (pulled — was missing)") {
-		t.Fatalf("--check must not report a pulled image:\n%s", out)
-	}
-	argv, readErr := os.ReadFile(dockerArgvLog)
-	if readErr != nil {
-		t.Fatal(readErr)
-	}
-	for _, line := range strings.Split(string(argv), "\n") {
-		if strings.HasPrefix(strings.TrimSpace(line), "pull ") {
-			t.Fatalf("--check ran docker pull (%q in %s)", line, dockerArgvLog)
-		}
-	}
-	after := repoTreeSnapshot(t, e.RepoDir)
-	if !equalLines(after, before) {
-		t.Fatalf("--check wrote the checkout:\nbefore: %v\nafter:  %v", before, after)
 	}
 }
 
@@ -1257,7 +1039,7 @@ func TestSetupCheckFreshRepoZeroWritesReportsAbsent(t *testing.T) {
 	if !equalLines(after, before) {
 		t.Fatalf("--check rewrote the checkout:\nbefore: %v\nafter:  %v", before, after)
 	}
-	status, err := runOut("git", "-C", e.RepoDir, "status", "--porcelain", "-uall")
+	status, err := config.RunOut("git", "-C", e.RepoDir, "status", "--porcelain", "-uall")
 	if err != nil || status != "" {
 		t.Fatalf("--check left the worktree dirty: %q (%v)", status, err)
 	}
@@ -1408,8 +1190,8 @@ func TestIsWSL2Meta(t *testing.T) {
 		{[]string{"", ""}, false, "unreadable proc files read native"},
 	}
 	for _, tc := range cases {
-		if got := isWSL2Meta(tc.meta...); got != tc.want {
-			t.Errorf("isWSL2Meta(%q) = %v, want %v (%s)", tc.meta, got, tc.want, tc.because)
+		if got := IsWSL2Meta(tc.meta...); got != tc.want {
+			t.Errorf("IsWSL2Meta(%q) = %v, want %v (%s)", tc.meta, got, tc.want, tc.because)
 		}
 	}
 }

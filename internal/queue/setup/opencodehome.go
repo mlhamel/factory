@@ -1,7 +1,8 @@
-package queue
+package setup
 
 import (
 	"fmt"
+	"github.com/mlhamel/factory/internal/queue/config"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -123,7 +124,7 @@ func opencodeConfigStage(check bool) ([]string, setupStep, error) {
 	if err != nil {
 		return nil, setupStep{}, err
 	}
-	home := Home()
+	home := config.Home()
 	if home == "" {
 		return []string{"opencode-config: skipped (no home directory resolved)"},
 			setupStep{name: "opencode-config", state: setupSkipped}, nil

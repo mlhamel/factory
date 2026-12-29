@@ -5,7 +5,7 @@
 // term.ReadMasked degrades to a plain line read on a non-terminal
 // file, which is exactly what a maskable prompt may never do on a
 // real terminal but exactly what a test wants here.
-package queue
+package setup
 
 import (
 	"bytes"
@@ -72,7 +72,7 @@ func stageRun(opts SetupOptions, root string) (string, setupStep, error) {
 // writeSetupKnobFile drops a factory.toml at root with the given body.
 func writeSetupKnobFile(t *testing.T, root, body string) {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(root, factoryTomlName), []byte(body), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(root, config.FactoryTomlName), []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -81,7 +81,7 @@ func writeSetupKnobFile(t *testing.T, root, body string) {
 // persisted knobs by content).
 func setupKnobFile(t *testing.T, root string) string {
 	t.Helper()
-	body, err := os.ReadFile(filepath.Join(root, factoryTomlName))
+	body, err := os.ReadFile(filepath.Join(root, config.FactoryTomlName))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +92,7 @@ func setupKnobFile(t *testing.T, root string) string {
 // HOME is the caller's to pin.
 func writeStoredKey(t *testing.T, provider, key string) {
 	t.Helper()
-	dir, err := providerKeysDir()
+	dir, err := config.ProviderKeysDir()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func writeStoredKey(t *testing.T, provider, key string) {
 // storedKey reads one provider key back out of the store.
 func storedKey(t *testing.T, provider string) string {
 	t.Helper()
-	path, err := providerKeyPath(provider)
+	path, err := config.ProviderKeyPath(provider)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,8 +138,8 @@ func providerStageSetup(t *testing.T) (root string) {
 func TestProviderModelDefault(t *testing.T) {
 	cases := map[string]string{"anthropic": "claude-sonnet-4-5", "ollama": "ollama/glm-5.3-flash:cloud", "openai": "gpt-5.1"}
 	for provider, want := range cases {
-		if got := providerModelDefault(provider); got != want {
-			t.Errorf("providerModelDefault(%q) = %q, want %q", provider, got, want)
+		if got := ProviderModelDefault(provider); got != want {
+			t.Errorf("ProviderModelDefault(%q) = %q, want %q", provider, got, want)
 		}
 	}
 }
@@ -240,7 +240,7 @@ func TestProviderStageOllamaLocalNeedsNoKey(t *testing.T) {
 	if !strings.Contains(knobs, "provider = \"ollama\"") || !strings.Contains(knobs, "model = \"llama3\"") {
 		t.Errorf("knobs missing the ollama pair:\n%s", knobs)
 	}
-	path, err := providerKeyPath("ollama")
+	path, err := config.ProviderKeyPath("ollama")
 	if err != nil {
 		t.Fatalf("key path: %v", err)
 	}
@@ -286,7 +286,7 @@ func TestProviderStageCheckNoProviderSkips(t *testing.T) {
 	if step.name != "provider" || step.state != setupSkipped {
 		t.Errorf("step: %+v", step)
 	}
-	if _, err := os.Stat(filepath.Join(root, factoryTomlName)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(root, config.FactoryTomlName)); !os.IsNotExist(err) {
 		t.Errorf("--check must not scaffold factory.toml: %v", err)
 	}
 }
@@ -337,7 +337,7 @@ func TestProviderStageNonInteractiveFlagSeedsFromEnv(t *testing.T) {
 	}
 	// No model requested: the file stays model-free (the scaffold's
 	// commented example stays commented), the report says so.
-	parsed, err := config.ParseRepoConfig(filepath.Join(root, factoryTomlName))
+	parsed, err := config.ParseRepoConfig(filepath.Join(root, config.FactoryTomlName))
 	if err != nil {
 		t.Fatalf("knob file: %v", err)
 	}
@@ -403,7 +403,7 @@ func TestProviderStageNonInteractiveIgnoresBadEnvShape(t *testing.T) {
 	if step.state != setupActionRequired {
 		t.Errorf("step: %+v", step)
 	}
-	path, err := providerKeyPath("anthropic")
+	path, err := config.ProviderKeyPath("anthropic")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -422,7 +422,7 @@ func TestProviderStageNonInteractiveNoProviderNoWrites(t *testing.T) {
 	if line != "provider: not configured" || step.state != setupSkipped {
 		t.Fatalf("line %q step %+v", line, step)
 	}
-	if _, err := os.Stat(filepath.Join(root, factoryTomlName)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(root, config.FactoryTomlName)); !os.IsNotExist(err) {
 		t.Errorf("factory.toml materialized with no provider: %v", err)
 	}
 }
@@ -499,7 +499,7 @@ func TestProviderStageInteractiveEmptyProviderSkips(t *testing.T) {
 	if line != "provider: not configured" || step.state != setupSkipped {
 		t.Fatalf("line %q step %+v", line, step)
 	}
-	if _, err := os.Stat(filepath.Join(root, factoryTomlName)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(root, config.FactoryTomlName)); !os.IsNotExist(err) {
 		t.Errorf("factory.toml materialized on a skip: %v", err)
 	}
 	if prompt := promptOut.String(); strings.Contains(prompt, "model [") || strings.Contains(prompt, "api key") {

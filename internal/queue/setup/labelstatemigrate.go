@@ -1,4 +1,4 @@
-package queue
+package setup
 
 import (
 	_ "embed"
@@ -34,7 +34,7 @@ var labelStateMigrationTargets = []struct {
 	{filepath.Join(".github", "workflows", "label-state.yml"), labelStateYmlGolden},
 }
 
-// labelStateMigrationStage scans the target checkout for the per-repo
+// LabelStateMigrationStage scans the target checkout for the per-repo
 // label-state pair earlier `factory setup` runs seeded (#909): a
 // byte-identical copy is factory-managed and stale (the drainer pass
 // reconciles label state since #907), a differing or unreadable one is
@@ -46,7 +46,7 @@ var labelStateMigrationTargets = []struct {
 // copies a previous pass already removed) produces no lines at all —
 // the stage is idempotent. With check the file bytes are never touched:
 // the would-remove lines report what a full pass would delete.
-func labelStateMigrationStage(root string, check bool) ([]string, []setupStep, error) {
+func LabelStateMigrationStage(root string, check bool) ([]string, []setupStep, error) {
 	var lines []string
 	var removed, modified []string
 	for _, target := range labelStateMigrationTargets {

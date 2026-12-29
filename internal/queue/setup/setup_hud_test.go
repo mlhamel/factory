@@ -6,7 +6,7 @@
 // half is held by setup_test.go (a zero palette is a dressing no-op,
 // so the plain pins there keep their bytes) plus the NO_COLOR pin at
 // the bottom, which exercises the env half of the theme gate directly.
-package queue
+package setup
 
 import (
 	"bytes"

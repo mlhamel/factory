@@ -611,7 +611,7 @@ see docs/queue-docker.md, "Prereq: the daemon must know the runtime"`
 // placeholder when it doesn't carry the pair.
 func sandboxRunscFixText(e *Env, k sandboxKnobs) string {
 	if pins, err := sandboxRunscPins(e, k); err == nil {
-		return sandboxRunscFix(pins.version)
+		return sandboxRunscFix(pins.Version)
 	}
 	return sandboxRunscFix(runscPinMissing)
 }

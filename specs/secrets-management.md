@@ -319,7 +319,7 @@ CI checkout is shallow: gitleaks sees a single-commit history and
 decodes the head tree as one root commit, i.e. one whole-file hunk per
 file. Rules that span several lines then fire even when the
 full-history lint is green — `private-key` on
-`internal/queue/setup_githubapp_test.go:1181` matches the PEM anchors
+`internal/queue/setup/setup_githubapp_test.go:1181` matches the PEM anchors
 at lines 1181 and 1206 only inside that whole-file hunk. Confirm each
 allowlist change against both modes (archive the head tree into a
 scratch repo, commit it as one root commit, run `gitleaks detect`
