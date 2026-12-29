@@ -7,7 +7,7 @@
 case_exec_bits() {
   new_case
   # The web UI merges PRs through GitHub API commits, which cannot record
-  # file modes: status.sh, opencode/gh-app.sh and openhands/bin/gh-app-token
+  # file modes: status.sh, opencode/gh-app.sh and opencode/bin/gh-app-token
   # were all committed at 100644 and broke their make rules on fresh clones.
   # Rules: every tracked script (first line is a shebang) must agree with
   # the worktree — executable in git iff executable on disk; scripts

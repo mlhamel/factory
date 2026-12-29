@@ -287,7 +287,7 @@ func changelogUsage(label string) string {
 }
 
 // runGhapp dispatches the GitHub App token helper (issue #889): the
-// four openhands/bin/gh-app-token modes — jwt, token, credential, gh —
+// four opencode/bin/gh-app-token modes — jwt, token, credential, gh —
 // ported into internal/ghapp. The queue env plays no part (minting
 // reads the App config, not the queue), usage lines carry the invoked
 // name like the changelog verb, and the package answers its own

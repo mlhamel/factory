@@ -1,5 +1,5 @@
 // Package ghapp is the GitHub App token helper (issue #889): the four
-// modes of openhands/bin/gh-app-token — jwt, token, credential, gh —
+// modes of opencode/bin/gh-app-token — jwt, token, credential, gh —
 // ported into the factory binary so the drainer needs no wrapper
 // script and no python3/openssl on PATH. Behavioral parity with the
 // bash script is the contract: same configuration precedence, same
@@ -86,7 +86,7 @@ func (o Options) credUsage() string {
 // Run executes one ghapp mode. It returns (stdout, stderr, exit code).
 // Fatal errors are one stderr line formatted like the bash script's
 // die(): the message content (not the binary prefix) matches
-// openhands/bin/gh-app-token so scripts grepping for it keep working.
+// opencode/bin/gh-app-token so scripts grepping for it keep working.
 func Run(args []string, o Options) (string, string, int) {
 	mode := ""
 	rest := args

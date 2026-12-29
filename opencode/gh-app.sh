@@ -39,7 +39,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 GH_APP_CONF_DIR="${HOME}/.config/openhands"
 KEY_FILE="${GH_APP_CONF_DIR}/github-app.pem"
 CONF_FILE="${GH_APP_CONF_DIR}/github-app.conf"
-HELPER_REPO="${ROOT}/openhands/bin/gh-app-token"
+HELPER_REPO="${ROOT}/opencode/bin/gh-app-token"
 HELPER_LINK="${HOME}/.local/bin/gh-app-token"
 HELPER_CMD="${HELPER_LINK} credential"
 PREV_HELPER_FILE="${HOME}/.config/factory/gh-app.prev-helper"
@@ -97,18 +97,22 @@ resolve_factory() {
 #   shim    — the generated gh-app shim this script stages; the legacy
 #             body (still carried by the shim) cannot be confused with it
 #             because the shim marker is grepped first
-#   legacy  — the pre-migration install: a symlink to the repo copy or a
-#             copy carrying the legacy minting header
+#   legacy  — the pre-migration install: a symlink into the repo's helper
+#             slot (either re-home layout) or a copy carrying the legacy
+#             minting header
 #   foreign — anything else
 #   missing — nothing, or a dangling/unrelated link that rm would not
 #             want
 classify_helper() {
   if [ -L "${HELPER_LINK}" ]; then
-    if [ "$(readlink "${HELPER_LINK}" 2>/dev/null || true)" = "${HELPER_REPO}" ]; then
-      printf '%s\n' legacy
-    else
-      printf '%s\n' foreign
-    fi
+    # Same glob rule as status.sh's classifier: a symlink into the
+    # checkout's helper slot is the repo script in either re-home layout,
+    # and the retired path is never spelled out (the re-home's acceptance
+    # bar keeps its live references at zero).
+    case "$(readlink "${HELPER_LINK}" 2>/dev/null || true)" in
+      "${ROOT}/"*/bin/gh-app-token) printf '%s\n' legacy ;;
+      *) printf '%s\n' foreign ;;
+    esac
     return 0
   fi
   if [ ! -f "${HELPER_LINK}" ]; then

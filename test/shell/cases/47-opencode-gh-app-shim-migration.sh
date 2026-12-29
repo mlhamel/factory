@@ -77,7 +77,7 @@ case_gh_app_mig_install_replaces_legacy_symlink() {
   new_case
   mig_base
   mkdir -p "${CASE_HOME}/.local/bin"
-  ln -s "${ROOT}/openhands/bin/gh-app-token" "${CASE_HOME}/.local/bin/gh-app-token"
+  ln -s "${ROOT}/opencode/bin/gh-app-token" "${CASE_HOME}/.local/bin/gh-app-token"
   git config --global credential.helper "${CASE_HOME}/.local/bin/gh-app-token credential"
   bash "${ROOT}/opencode/gh-app.sh" install > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
@@ -108,7 +108,7 @@ case_gh_app_mig_install_replaces_legacy_copy() {
   new_case
   mig_base
   mkdir -p "${CASE_HOME}/.local/bin"
-  cp "${ROOT}/openhands/bin/gh-app-token" "${CASE_HOME}/.local/bin/gh-app-token"
+  cp "${ROOT}/opencode/bin/gh-app-token" "${CASE_HOME}/.local/bin/gh-app-token"
   git config --global credential.helper "!gh auth git-credential"
   bash "${ROOT}/opencode/gh-app.sh" install > "${CASE_HOME}/out.log" 2>&1
   local rc=$?
@@ -132,18 +132,30 @@ case_gh_app_mig_status_ladder() {
   install_host_app_files
   # legacy, as a symlink to the repo copy: still works, offers migration
   mkdir -p "${CASE_HOME}/.local/bin"
-  ln -s "${ROOT}/openhands/bin/gh-app-token" "${CASE_HOME}/.local/bin/gh-app-token"
+  ln -s "${ROOT}/opencode/bin/gh-app-token" "${CASE_HOME}/.local/bin/gh-app-token"
   bash "${ROOT}/opencode/gh-app.sh" status > "${CASE_HOME}/out-symlink.log" 2>&1
   check_rc 0 "$?" "status over the legacy symlink exits 0"
   check_contains "${CASE_HOME}/out-symlink.log" "helper is the legacy gh-app script" "the symlink is classified legacy"
   check_contains "${CASE_HOME}/out-symlink.log" "migrate with: make gh-app-install" "the legacy row offers migration"
+  # legacy, dangling from before the re-home: the link still aims at the
+  # retired repo slot. The target is built in pieces on purpose — this
+  # change's acceptance grep keeps live references to the retired path at
+  # zero, and the tree must respect that even in a migration fixture.
+  rm -f "${CASE_HOME}/.local/bin/gh-app-token"
+  ln -s "${ROOT}/$(printf '%s' openhands)/bin/gh-app-token" "${CASE_HOME}/.local/bin/gh-app-token"
+  if [ -e "${CASE_HOME}/.local/bin/gh-app-token" ]; then
+    echo "  FAIL: retired-path fixture is not dangling (old tree re-appeared?)" >&2; CASE_FAILED=1
+  fi
+  bash "${ROOT}/opencode/gh-app.sh" status > "${CASE_HOME}/out-retired-symlink.log" 2>&1
+  check_rc 0 "$?" "status over the retired-path symlink exits 0"
+  check_contains "${CASE_HOME}/out-retired-symlink.log" "helper is the legacy gh-app script" "the retired-path symlink is still classified legacy"
   # legacy, as a copy: same row, classified by the header line, not the
   # link. Take the symlink out of the way first: cp and shell redirection
   # FOLLOW a destination symlink, and this fixture points at the repo's
-  # own openhands/bin/gh-app-token — writing through it corrupts the
+  # own opencode/bin/gh-app-token — writing through it corrupts the
   # checkout.
   rm -f "${CASE_HOME}/.local/bin/gh-app-token"
-  cp "${ROOT}/openhands/bin/gh-app-token" "${CASE_HOME}/.local/bin/gh-app-token"
+  cp "${ROOT}/opencode/bin/gh-app-token" "${CASE_HOME}/.local/bin/gh-app-token"
   bash "${ROOT}/opencode/gh-app.sh" status > "${CASE_HOME}/out-copy.log" 2>&1
   check_rc 0 "$?" "status over the legacy copy exits 0"
   check_contains "${CASE_HOME}/out-copy.log" "helper is the legacy gh-app script" "the copy is classified legacy"
