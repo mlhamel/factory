@@ -256,6 +256,92 @@ case_gh_app_token_gh_mode_host() {
   finish_case
 }
 
+# gh-app-token credential get: accept both credential-protocol dialects.
+# Runs the real helper with a throwaway RSA key and an API stub on PATH —
+# no network, no real key, the minted "token" is a stub value.
+case_gh_app_token_credential_dialects() {
+  new_case
+  local out rc lines
+  cat > "${CASE_BIN}/curl" <<'CURL_EOF'
+#!/bin/sh
+echo "curl $*" >> "$STUB_LOG"
+# Flag-aware: the repo reach-check passes -D/-o/-w (headers/body to files,
+# status on stdout); the mint calls pass none and read the body on stdout.
+case "$*" in
+  *access_tokens*)
+    resp='{"token":"ghs_stubtoken","expires_at":"2026-11-29T23:59:59Z"}'
+    ;;
+  *installations?per_page*)
+    resp='[{"account":{"login":"mlhamel"},"id":186818739}]'
+    ;;
+  *repos/*)
+    resp='{"full_name":"mlhamel/factory"}'
+    ;;
+esac
+if [ -z "${resp:-}" ]; then
+  exit 0
+fi
+out_body="" hdr_file="" want_code=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) out_body="${2:-}"; shift 2 ;;
+    -D) hdr_file="${2:-}"; shift 2 ;;
+    -w) want_code=1; shift ;;
+    *) shift ;;
+  esac
+done
+if [ -n "$out_body" ]; then
+  if [ -n "$hdr_file" ]; then
+    printf 'HTTP/2 200\nx-ratelimit-reset: 1767225600\n' > "$hdr_file"
+  fi
+  printf '%s\n' "$resp" > "$out_body"
+  if [ -n "$want_code" ]; then
+    printf '200\n'
+  fi
+else
+  printf '%s\n' "$resp"
+fi
+exit 0
+CURL_EOF
+  chmod 755 "${CASE_BIN}/curl"
+  openssl genrsa -out "${CASE_HOME}/key.pem" 2048 2>/dev/null
+  export GITHUB_APP_ID=123456
+  export GITHUB_APP_KEY_FILE="${CASE_HOME}/key.pem"
+  export GITHUB_API="https://api.github.com"
+  out="${CASE_HOME}/cred.out"
+
+  printf 'url=https://github.com/mlhamel/factory.git\n' \
+    | bash "${ROOT}/opencode/bin/gh-app-token" credential get > "${out}" 2>&1
+  check_contains "${out}" "username=x-access-token" "url= dialect answers with username=x-access-token"
+  check_contains "${out}" "password=ghs_stubtoken" "url= dialect mints a token"
+  check_contains "${STUB_LOG}" "repos/mlhamel/factory" "url= dialect verifies repo access"
+
+  : > "${STUB_LOG}"
+  printf 'protocol=https\nhost=github.com\nwwwauth[]=Basic realm="GitHub"\n' \
+    | bash "${ROOT}/opencode/bin/gh-app-token" credential get > "${out}" 2>&1
+  check_contains "${out}" "username=x-access-token" "parsed-field dialect answers with username=x-access-token"
+  check_contains "${out}" "password=ghs_stubtoken" "no path= (initial 401 query) still mints a token"
+  check_not_contains "${STUB_LOG}" "repos/" "no repo derivable -> no repo verification"
+  lines="$(grep -c '^curl' "${STUB_LOG}" || true)"
+  if [ "${lines}" != "2" ]; then
+    echo "  FAIL: exactly 2 API calls for an installation-wide mint (got ${lines})" >&2
+    CASE_FAILED=1
+  fi
+
+  : > "${STUB_LOG}"
+  printf 'protocol=https\nhost=github.com\npath=mlhamel/factory.git\n' \
+    | bash "${ROOT}/opencode/bin/gh-app-token" credential get > "${out}" 2>&1
+  check_contains "${out}" "password=ghs_stubtoken" "path= dialect mints a token"
+  check_contains "${STUB_LOG}" "repos/mlhamel/factory" "path= dialect verifies repo access"
+
+  printf 'protocol=https\nhost=gitlab.com\n' \
+    | bash "${ROOT}/opencode/bin/gh-app-token" credential get > "${out}" 2>&1
+  rc=$?
+  check_rc_nonzero "${rc}" "foreign host is rejected"
+  check_contains "${out}" "unsupported host" "foreign host error names the host"
+  finish_case
+}
+
 case_status_gh_app_wired() {
   new_case
   unset FACTORY_BIN

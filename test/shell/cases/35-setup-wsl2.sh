@@ -429,33 +429,6 @@ run_case "oc-tokens-env-db" case_oc_tokens_env_db
 run_case "oc-tokens-days-zero-pin" case_oc_tokens_days_zero_pin
 run_case "oc-tokens-env-title-guard" case_oc_tokens_env_title_guard
 
-run_case "oh-fix-happy" case_oh_fix_happy
-run_case "oh-fix-dry-run" case_oh_fix_dry_run
-run_case "oh-fix-refuse" case_oh_fix_refuse
-run_case "oh-fix-no-args" case_oh_fix_no_args
-
-run_case "openhands-help" case_openhands_help
-run_case "openhands-up" case_openhands_up
-run_case "openhands-up-stale-opencode" case_openhands_up_stale_opencode
-run_case "openhands-up-profiles-keep" case_openhands_up_profiles_keep
-run_case "openhands-up-standalone" case_openhands_up_standalone
-run_case "openhands-status" case_openhands_status
-run_case "openhands-gh-app-up" case_openhands_gh_app_up
-run_case "openhands-gh-app-no-key" case_openhands_gh_app_no_key
-run_case "openhands-gh-app-bad-mode" case_openhands_gh_app_bad_mode
-run_case "openhands-gh-app-missing-id" case_openhands_gh_app_missing_id
-run_case "openhands-gh-app-real-acl" case_openhands_gh_app_real_acl
-run_case "openhands-gh-app-reject-acl" case_openhands_gh_app_reject_acl
-run_case "gh-app-token-credential-dialects" case_gh_app_token_credential_dialects
-run_case "openhands-early-crash" case_openhands_early_crash
-run_case "openhands-status-stopped" case_openhands_status_stopped
-run_case "openhands-gh-app-existing-mount" case_openhands_gh_app_existing_mount
-run_case "openhands-host-identity" case_openhands_host_identity
-run_case "openhands-legacy-identity" case_openhands_legacy_identity
-run_case "openhands-workspace-migration" case_openhands_workspace_migration
-run_case "openhands-state-backup" case_openhands_state_backup
-run_case "openhands-state-failures" case_openhands_state_failures
-
 run_case "banner-nontty-silent" case_banner_nontty_silent
 run_case "banner-tty-renders" case_banner_tty_renders
 run_case "banner-steampunk-palette" case_banner_steampunk_palette
@@ -504,6 +477,7 @@ run_case "gh-app-help" case_gh_app_help
 run_case "gh-app-token-host-fallback" case_gh_app_token_host_fallback
 run_case "gh-app-token-host-fallback-no-files" case_gh_app_token_host_fallback_no_files
 run_case "gh-app-token-gh-mode-host" case_gh_app_token_gh_mode_host
+run_case "gh-app-token-credential-dialects" case_gh_app_token_credential_dialects
 run_case "status-gh-app-wired" case_status_gh_app_wired
 run_case "status-gh-app-absent" case_status_gh_app_absent
 run_case "status-gh-app-bad-mode" case_status_gh_app_bad_mode

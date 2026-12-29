@@ -277,15 +277,15 @@ path_without() {
   printf '%s' "${out}"
 }
 
-# require_file — guard for cases exercising oh-fix's text/binary
-# classification, which leans on file(1) for mimetypes. Hosts without
-# file(1) cannot run those cases meaningfully; bail out as skipped
-# (rc 125, caught by run_case) instead of failing spuriously.
+# require_file — guard for cases that lean on file(1) for mimetype
+# classification. Hosts without file(1) cannot run those cases
+# meaningfully; bail out as skipped (rc 125, caught by run_case) instead
+# of failing spuriously.
 require_file() {
   if command -v file >/dev/null 2>&1; then
     return 0
   fi
-  echo "SKIP: file(1) not installed; oh-fix mode classification requires it"
+  echo "SKIP: file(1) not installed; mimetype classification requires it"
   return 125
 }
 
@@ -617,20 +617,8 @@ case "$*" in
     fi
     exit 0
     ;;
-  *test\ -x\ /home/openhands/.opencode/bin/opencode*)
-    exit "${STUB_DOCKER_TEST_X_RC:-0}"
-    ;;
-  *test\ -f\ /home/openhands/.openhands/agent-profiles/*)
-    # Default: the profile is absent in the "container" (first up).
-    # Set STUB_DOCKER_PROFILES_RC=0 to pretend all profiles are present.
-    exit "${STUB_DOCKER_PROFILES_RC:-1}"
-    ;;
   *--version*)
-    if [ -n "${STUB_DOCKER_STALE:-}" ] && ! grep -qs "opencode.ai/v2/install" "${STUB_LOG}"; then
-      echo "${STUB_DOCKER_PRE_VERSION-}"
-    else
-      echo "${STUB_DOCKER_VERSION-}"
-    fi
+    echo "${STUB_DOCKER_VERSION-}"
     exit 0
     ;;
   "inspect -f {{.State.Running}} openhands-canvas")
@@ -655,12 +643,6 @@ case "$*" in
     ;;
   "stop openhands-canvas")
     exit "${STUB_DOCKER_STOP_RC:-0}"
-    ;;
-  *"--entrypoint tar"*)
-    exit "${STUB_DOCKER_TAR_RC:-0}"
-    ;;
-  *"/migrate-ownership.sh"*)
-    exit "${STUB_DOCKER_MIGRATE_RC:-0}"
     ;;
   *"network create --internal"*)
     # #612 fence provisioning: rc is switchable for the abort path; the
@@ -692,8 +674,6 @@ case "$*" in
     # STUB_DOCKER_LAND_MARK=path: a build/run touching the local pinned
     # canvas image writes the mark; the sync cases consult it via the
     # identity and ps -a probes above before re-checking the drift.
-    # Kept last: the tar and migrate-ownership docker runs carry "$IMAGE"
-    # in their args too, so this branch must never shadow theirs.
     if [ -n "${STUB_DOCKER_LAND_MARK:-}" ]; then
       : > "${STUB_DOCKER_LAND_MARK}"
     fi
@@ -1188,8 +1168,6 @@ source "${CASES_DIR}/07-go-install-setup-go-step.sh"
 source "${CASES_DIR}/08-setup-director.sh"
 source "${CASES_DIR}/09-setup-director-on-darwin.sh"
 source "${CASES_DIR}/10-bin-oc-tokens.sh"
-source "${CASES_DIR}/11-bin-oh-fix.sh"
-source "${CASES_DIR}/12-openhands-openhands.sh"
 source "${CASES_DIR}/13-banner.sh"
 source "${CASES_DIR}/14-cmd-factory-go-sign-e2e.sh"
 source "${CASES_DIR}/15-sync-cases-sync-make-sync.sh"

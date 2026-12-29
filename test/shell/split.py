@@ -49,7 +49,6 @@ MONO_SHA = "bd5450c62f49ebd96c63bd84fc76300c2a436471"
 SC2034_FILES = frozenset({
     "07-go-install-setup-go-step.sh",
     "10-bin-oc-tokens.sh",
-    "12-openhands-openhands.sh",
     "13-banner.sh",
     "14-cmd-factory-go-sign-e2e.sh",
     "16-status.sh",
@@ -79,12 +78,6 @@ SC2153_TARGETS = {
         ' GO_PREFIX="${CASE_HOME}/go"'
         ' GO_BIN_DIR="${CASE_HOME}/bin" \\',
         8,
-    )],
-    "11-bin-oh-fix.sh": [(
-        '  OH_FIX_ROOT="${CASE_HOME}/org" OH_CANVAS_UID="$(id -u)"'
-        ' bash "${ROOT}/opencode/bin/oh-fix" "${root}"'
-        ' > "${CASE_HOME}/out.log" 2> "${CASE_HOME}/err.log"',
-        1,
     )],
     "36-opencode-bin-lint-renames-rename-residue-lint-issue-178.sh": [(
         '  cp "${ROOT}/opencode/bin/lint-renames" "${root}/"',
