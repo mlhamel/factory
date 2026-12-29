@@ -26,6 +26,14 @@ import (
 // a broken disk can never wedge the mints shut — and a reset stamp
 // that does not parse records no hold at all, so the hold needs
 // positive evidence, never a guess.
+//
+// The default file is per-repo (beside the per-repo breaker state),
+// so two drain roots sharing one installation each spend one 403
+// mint per window until their own records form; a shared
+// QUEUE_LIMITER_STATE_FILE override across roots makes cross-root
+// gating immediate — valid only when the roots mint for the same
+// installation, since one App's red must not hold a different App's
+// mints for a window.
 
 // limiterStateLimited is the state-file value: a positive hold
 // window. The zero behavior — no file, anything else — never holds.

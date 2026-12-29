@@ -95,7 +95,7 @@ func TestLimiterReadFailOpen(t *testing.T) {
 	}
 }
 
-// limiterTestEnv arms the limiter beside the drain env's breaker file.
+// limiterTestEnv arms the limiter at the drain env's workspace root.
 func limiterTestEnv(t *testing.T, pathDir string) *Env {
 	t.Helper()
 	e := drainEnv(t, pathDir)
