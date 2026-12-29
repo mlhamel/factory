@@ -32,6 +32,15 @@ func GhQuery(e *Env, args ...string) string {
 	return out
 }
 
+// GhQueryErr is GhQuery for the readers that must not mistake a
+// failed gh call for valid empty data (#1217): the same GhApp
+// round-trip, the error carried instead of swallowed, so the list
+// board dies loudly on a failed mint or a failed call rather than
+// rendering every section as a valid-looking "(0)".
+func GhQueryErr(e *Env, args ...string) (string, error) {
+	return GhApp(e, args...)
+}
+
 func ghAppCombined(e *Env, args ...string) (string, error) {
 	started := time.Now()
 	out, err := ghRun(e, true, args...)
