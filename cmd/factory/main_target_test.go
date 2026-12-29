@@ -19,7 +19,10 @@ func stubTools(t *testing.T) {
 	bin := t.TempDir()
 	t.Setenv("PATH", bin)
 	for _, tool := range []struct{ name, body string }{
-		{"gh", "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'gh version 2.103.1'; fi\nexit 0\n"},
+		// #1217: the gh stub's issue-list mode must carry a valid empty
+		// payload — a failed call dies loudly through List now, so an
+		// empty stdout can no longer ride through as an empty board.
+		{"gh", "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'gh version 2.103.1'; fi\nif [ \"$1\" = \"issue\" ] && [ \"$2\" = \"list\" ]; then echo '[]'; fi\nexit 0\n"},
 		{"opencode", "#!/bin/sh\nexit 0\n"},
 	} {
 		if err := os.WriteFile(filepath.Join(bin, tool.name), []byte(tool.body), 0o755); err != nil {
