@@ -3,6 +3,7 @@ package queue
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/mlhamel/factory/internal/queue/sandbox"
 	"math"
 	"os"
 	"path/filepath"
@@ -60,9 +61,9 @@ func Clean(e *Env, args []string) (string, error) {
 	out := b.String() + reapStaleIssues(e, repo, mode)
 	out += reapUnrecordedLogs(e, repo, mode)
 	if mode == "apply" {
-		out += pruneOrphanWorktrees(e)
+		out += sandbox.PruneOrphanWorktrees(e)
 	} else {
-		out += listOrphanWorktrees(e)
+		out += sandbox.ListOrphanWorktrees(e)
 	}
 	return out, nil
 }

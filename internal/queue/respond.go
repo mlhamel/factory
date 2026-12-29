@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mlhamel/factory/internal/queue/sandbox"
 	"github.com/mlhamel/factory/internal/spinner"
 )
 
@@ -609,7 +610,7 @@ func respondCI(e *Env, repo string) (*reviewTask, string, error) {
 // failed launch announces nothing and announces exactly once on
 // success.
 func signalLaunch(e *Env, repo, n, kind string, prompt func(head, closing string) string, wm *launchWatermark) (*reviewTask, string, error) {
-	slot, dir, err := takeRespondSlot(e)
+	slot, dir, err := sandbox.TakeRespondSlot(e)
 	if err != nil {
 		return nil, "", err
 	}

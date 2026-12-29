@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/mlhamel/factory/internal/labelstate"
+	"github.com/mlhamel/factory/internal/queue/sandbox"
 	"github.com/mlhamel/factory/internal/spinner"
 )
 
@@ -133,7 +134,7 @@ func Run(e *Env) (string, error) {
 	if e.Verbose {
 		say("queue: run pass: housekeeping — prune orphan worktrees\n")
 	}
-	say(pruneOrphanWorktrees(e))
+	say(sandbox.PruneOrphanWorktrees(e))
 	if e.Verbose {
 		say("queue: run pass: housekeeping — prune orphan sandbox fences\n")
 	}
@@ -326,8 +327,8 @@ func RunTargeted(e *Env, args []string) (string, error) {
 	if err := ensureOpenCodeDirs(e); err != nil {
 		return b.String(), DieError{Msg: err.Error()}
 	}
-	taker := &slotTaker{e: e, max: e.GetEffectiveMaxParallel(), busy: map[int]bool{}}
-	slot, idx, err := taker.take()
+	taker := &sandbox.SlotTaker{E: e, Max: e.GetEffectiveMaxParallel(), Busy: map[int]bool{}}
+	slot, idx, err := taker.Take()
 	if err != nil {
 		return b.String(), err
 	}
@@ -340,7 +341,7 @@ func RunTargeted(e *Env, args []string) (string, error) {
 	branch, baseSha, baseRef := claimBaseInfo(e)
 	logbook := logbookPathFor(dir, n, stamp)
 	say(fmt.Sprintf("queue: draining issue #%s\n", n))
-	rescue, err := prepSlotForClaim(e, dir, n)
+	rescue, err := sandbox.PrepSlotForClaim(e, dir, n)
 	if err != nil {
 		slot.Close()
 		msg := fmt.Sprintf("run: slot %d worktree %s is dirty and could not be rescued — issue #%s stays %s unclaimed: %v", idx, dir, n, e.Labels.Ready, err)
@@ -360,21 +361,21 @@ func RunTargeted(e *Env, args []string) (string, error) {
 	if base == "" {
 		base = baseRef
 	}
-	staked, err := addWorktreeForClaim(e, dir, "refs/remotes/origin/"+e.EffectiveDefaultBranch(), n)
+	staked, err := sandbox.AddWorktreeForClaim(e, dir, "refs/remotes/origin/"+e.EffectiveDefaultBranch(), n)
 	if err != nil {
 		slot.Close()
-		var dirty *dirtyWorktreeError
+		var dirty *sandbox.DirtyWorktreeError
 		if errors.As(err, &dirty) {
-			note := dirtyWorkingTreeHint(dir, dirty.status)
-			if dirty.snapshot != "" {
-				note += "\nA snapshot of the uncommitted work was saved to " + dirty.snapshot + "."
+			note := dirtyWorkingTreeHint(dir, dirty.Status)
+			if dirty.Snapshot != "" {
+				note += "\nA snapshot of the uncommitted work was saved to " + dirty.Snapshot + "."
 			}
 			freezeClaimProgress(e, repo, claimPathFor(e, n, stamp), "blocked — "+dirty.Error())
 			if err := blockIssue(e, repo, n, dirty.Error(), note); err != nil {
 				return b.String(), err
 			}
-			if dirty.snapshot != "" {
-				say(fmt.Sprintf("queue: issue #%s blocked: %v — snapshot %s\n", n, dirty, dirty.snapshot))
+			if dirty.Snapshot != "" {
+				say(fmt.Sprintf("queue: issue #%s blocked: %v — snapshot %s\n", n, dirty, dirty.Snapshot))
 			} else {
 				say(fmt.Sprintf("queue: issue #%s blocked: %v\n", n, dirty))
 			}
@@ -517,10 +518,10 @@ func claimDrainTasks(e *Env, repo string, say func(string)) ([]*drainTask, error
 			return nil, err
 		}
 	}
-	taker := &slotTaker{e: e, max: e.GetEffectiveMaxParallel(), busy: map[int]bool{}}
+	taker := &sandbox.SlotTaker{E: e, Max: e.GetEffectiveMaxParallel(), Busy: map[int]bool{}}
 	var tasks []*drainTask
 	for {
-		slot, idx, err := taker.take()
+		slot, idx, err := taker.Take()
 		if err != nil {
 			return tasks, err
 		}
@@ -533,7 +534,7 @@ func claimDrainTasks(e *Env, repo string, say func(string)) ([]*drainTask, error
 			}
 			break
 		}
-		taker.markUsed(idx)
+		taker.MarkUsed(idx)
 
 		task, blocked, err := claimNextTask(e, repo, say, slot, idx)
 		if err != nil {
@@ -665,7 +666,7 @@ func claimNextTask(e *Env, repo string, say func(string), slot *os.File, idx int
 	stamp := time.Now().Format("20060102-150405")
 	branch, baseSha, baseRef := claimBaseInfo(e)
 	logbook := logbookPathFor(dir, n, stamp)
-	rescue, err := prepSlotForClaim(e, dir, n)
+	rescue, err := sandbox.PrepSlotForClaim(e, dir, n)
 	if err != nil {
 		skipped := fmt.Sprintf("queue: issue #%s skipped: slot %d worktree %s is dirty and could not be rescued — the issue stays %s: %v", n, idx, dir, e.Labels.Ready, err)
 		if rescue != "" {
@@ -684,20 +685,20 @@ func claimNextTask(e *Env, repo string, say func(string), slot *os.File, idx int
 	if base == "" {
 		base = baseRef
 	}
-	staked, err := addWorktreeForClaim(e, dir, "refs/remotes/origin/"+e.EffectiveDefaultBranch(), n)
+	staked, err := sandbox.AddWorktreeForClaim(e, dir, "refs/remotes/origin/"+e.EffectiveDefaultBranch(), n)
 	if err != nil {
-		var dirty *dirtyWorktreeError
+		var dirty *sandbox.DirtyWorktreeError
 		if errors.As(err, &dirty) {
-			note := dirtyWorkingTreeHint(dir, dirty.status)
-			if dirty.snapshot != "" {
-				note += "\nA snapshot of the uncommitted work was saved to " + dirty.snapshot + "."
+			note := dirtyWorkingTreeHint(dir, dirty.Status)
+			if dirty.Snapshot != "" {
+				note += "\nA snapshot of the uncommitted work was saved to " + dirty.Snapshot + "."
 			}
 			freezeClaimProgress(e, repo, claimPathFor(e, n, stamp), "blocked — "+dirty.Error())
 			if berr := blockIssue(e, repo, n, dirty.Error(), note); berr != nil {
 				return nil, true, berr
 			}
-			if dirty.snapshot != "" {
-				say(fmt.Sprintf("queue: issue #%s blocked: %v — snapshot %s\n", n, dirty, dirty.snapshot))
+			if dirty.Snapshot != "" {
+				say(fmt.Sprintf("queue: issue #%s blocked: %v — snapshot %s\n", n, dirty, dirty.Snapshot))
 			} else {
 				say(fmt.Sprintf("queue: issue #%s blocked: %v\n", n, dirty))
 			}
@@ -1200,7 +1201,7 @@ func runDrainTasks(e *Env, repo string, tasks []*drainTask, secs int, say func(s
 // its own slot and refills nothing.
 func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string), stream io.Writer) (blocked bool, err error) {
 	say(fmt.Sprintf("queue: agent session for #%s — log: %s\n", t.n, t.logFile))
-	markSlot(t.slot, "#"+t.n)
+	sandbox.MarkSlot(t.slot, "#"+t.n)
 	start := time.Now()
 	rc, usage, err := SessionRun(e, t.dir, t.logFile, t.title, t.prompt, secs, stream)
 	if err != nil {
@@ -1368,7 +1369,7 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 	if att.Name != "" {
 		note = joinNotes(note, artifactNote(att))
 	}
-	if err := removeWorktreeForTask(e, t.dir); err != nil {
+	if err := sandbox.RemoveWorktreeForTask(e, t.dir); err != nil {
 		say(fmt.Sprintf("queue: worktrees: WARNING could not remove %s (%s) — the next pass will prune it\n", t.dir, err))
 	}
 	if rc != 0 {

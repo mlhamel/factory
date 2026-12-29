@@ -3,6 +3,7 @@ package queue
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/mlhamel/factory/internal/queue/sandbox"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1446,7 +1447,7 @@ func holdSlotLockStamp(t *testing.T, e *Env, i int, label string) {
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		t.Fatal(err)
 	}
-	markSlot(lock, label)
+	sandbox.MarkSlot(lock, label)
 	t.Cleanup(func() { lock.Close() })
 }
 
@@ -1583,7 +1584,7 @@ func TestRespondLineTracksTheRespondLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { lock.Close() })
-	markSlot(lock, "review #9 (conflicts)")
+	sandbox.MarkSlot(lock, "review #9 (conflicts)")
 	busy, label = respondState(e)
 	if !busy || label != "review #9 (conflicts)" {
 		t.Fatalf("stamped lock: busy %v, label %q", busy, label)
@@ -1634,7 +1635,7 @@ func TestMarkSlot(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer lock.Close()
-	markSlot(lock, "#502")
+	sandbox.MarkSlot(lock, "#502")
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -1642,7 +1643,7 @@ func TestMarkSlot(t *testing.T) {
 	if string(raw) != "#502\n" {
 		t.Fatalf("stamp: got %q", raw)
 	}
-	markSlot(lock, "#7")
+	sandbox.MarkSlot(lock, "#7")
 	raw, err = os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -1650,7 +1651,7 @@ func TestMarkSlot(t *testing.T) {
 	if string(raw) != "#7\n" {
 		t.Fatalf("re-stamp truncates: got %q", raw)
 	}
-	markSlot(nil, "#7")
+	sandbox.MarkSlot(nil, "#7")
 }
 
 func writeReviewState(t *testing.T, path, pr, ts string) {
