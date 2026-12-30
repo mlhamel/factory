@@ -1,4 +1,4 @@
-package queue
+package telemetry
 
 import (
 	"encoding/json"
@@ -11,14 +11,14 @@ import (
 )
 
 // todo builds one tracker plan item.
-func todo(content, status string) trackerTodo {
-	return trackerTodo{Content: content, Status: status}
+func todo(content, status string) TrackerTodo {
+	return TrackerTodo{Content: content, Status: status}
 }
 
 // plan builds a tracker snapshot with done completed items, doing
 // in-progress items (labeled with label) and the rest pending.
-func plan(done, doing int, label string, total int) []trackerTodo {
-	todos := make([]trackerTodo, 0, total)
+func plan(done, doing int, label string, total int) []TrackerTodo {
+	todos := make([]TrackerTodo, 0, total)
 	for i := 0; i < total; i++ {
 		switch {
 		case i < done:
@@ -34,9 +34,9 @@ func plan(done, doing int, label string, total int) []trackerTodo {
 
 // todowriteLine renders the producer-shaped JSONL event a todowrite
 // invocation logs: a tool_use part whose state.input carries the plan.
-func todowriteLine(t *testing.T, at time.Time, todos []trackerTodo) string {
+func todowriteLine(t *testing.T, at time.Time, todos []TrackerTodo) string {
 	t.Helper()
-	input, err := json.Marshal(trackerInput{Todos: todos})
+	input, err := json.Marshal(TrackerInput{Todos: todos})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func appendLogBytes(t *testing.T, logFile, chunk string) {
 // the "updated Nm ago" clause reads, the mtime the freshness gate
 // reads) and carries the plan snapshot todos. A nil todos marshals as
 // {"todos":null} — the no-signal shape.
-func appendTodowriteAt(t *testing.T, logFile string, at time.Time, todos []trackerTodo) {
+func appendTodowriteAt(t *testing.T, logFile string, at time.Time, todos []TrackerTodo) {
 	t.Helper()
 	line := todowriteLine(t, at, todos)
 	appendLogBytes(t, logFile, line+"\n")
@@ -83,7 +83,7 @@ func appendTodowriteAt(t *testing.T, logFile string, at time.Time, todos []track
 }
 
 // appendTodowrite appends a milestone dated to the current wall clock.
-func appendTodowrite(t *testing.T, logFile string, todos []trackerTodo) {
+func appendTodowrite(t *testing.T, logFile string, todos []TrackerTodo) {
 	t.Helper()
 	appendTodowriteAt(t, logFile, time.Now(), todos)
 }
@@ -91,12 +91,12 @@ func appendTodowrite(t *testing.T, logFile string, todos []trackerTodo) {
 func TestEstimateFromTodosHalfCredit(t *testing.T) {
 	cases := []struct {
 		name    string
-		todos   []trackerTodo
+		todos   []TrackerTodo
 		wantOK  bool
 		percent int
 		step    string
 	}{
-		{"empty plan is no signal", []trackerTodo{}, false, 0, ""},
+		{"empty plan is no signal", []TrackerTodo{}, false, 0, ""},
 		{"all pending is a zero estimate", plan(0, 0, "", 4), true, 0, "0/4"},
 		{"one of ten", plan(1, 0, "", 10), true, 10, "1/10"},
 		{"three of ten", plan(3, 0, "", 10), true, 30, "3/10"},
@@ -110,7 +110,7 @@ func TestEstimateFromTodosHalfCredit(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			est, ok := estimateFromTodos(tc.todos)
+			est, ok := EstimateFromTodos(tc.todos)
 			if ok != tc.wantOK {
 				t.Fatalf("ok = %v, want %v", ok, tc.wantOK)
 			}
@@ -127,11 +127,11 @@ func TestEstimateFromTodosHalfCredit(t *testing.T) {
 func TestEstimateTodoLabelSanitized(t *testing.T) {
 	// A long in-progress title with a line break: flattened with
 	// oneLine first, then capped to maxLogValueRunes runes ending in "…".
-	todos := []trackerTodo{
+	todos := []TrackerTodo{
 		todo("finish", "completed"),
 		todo(strings.Repeat("x", 150)+"\nafter a break", "in_progress"),
 	}
-	est, ok := estimateFromTodos(todos)
+	est, ok := EstimateFromTodos(todos)
 	if !ok || est.Percent != 75 {
 		t.Fatalf("est = %+v ok=%v, want 75%%", est, ok)
 	}
@@ -152,17 +152,17 @@ func TestEstimateTodoLabelSanitized(t *testing.T) {
 
 func TestParseTrackerTodosShapes(t *testing.T) {
 	obj := []byte(`{"todos":[{"content":"a","status":"completed"},{"content":"b","status":"in_progress"}]}`)
-	todos := parseTrackerTodos(obj)
+	todos := ParseTrackerTodos(obj)
 	if len(todos) != 2 || todos[0].Status != "completed" || todos[1].Content != "b" {
 		t.Errorf("wrapped object: %+v", todos)
 	}
 
 	bare := []byte(`[{"content":"c","status":"pending"}]`)
-	if todos = parseTrackerTodos(bare); len(todos) != 1 || todos[0].Content != "c" {
+	if todos = ParseTrackerTodos(bare); len(todos) != 1 || todos[0].Content != "c" {
 		t.Errorf("bare array tolerated: %+v", todos)
 	}
 
-	if todos = parseTrackerTodos([]byte(`{"todos":[]}`)); todos == nil || len(todos) != 0 {
+	if todos = ParseTrackerTodos([]byte(`{"todos":[]}`)); todos == nil || len(todos) != 0 {
 		t.Errorf("empty wrapped plan is a clear signal, got %#v", todos)
 	}
 
@@ -174,7 +174,7 @@ func TestParseTrackerTodosShapes(t *testing.T) {
 		"not json":         `{not json`,
 		"array of strings": `["a","b"]`,
 	} {
-		if todos := parseTrackerTodos([]byte(input)); todos != nil {
+		if todos := ParseTrackerTodos([]byte(input)); todos != nil {
 			t.Errorf("%s (%s) must yield no plan, got %+v", name, input, todos)
 		}
 	}
@@ -182,10 +182,10 @@ func TestParseTrackerTodosShapes(t *testing.T) {
 
 func TestParseToolUseLineMatchesTodowriteEvents(t *testing.T) {
 	good := fmt.Sprintf(`{"type":"tool_use","timestamp":%d,"part":{"tool":"todowrite","state":{"status":"running","input":{"todos":[]}}}}`, time.Now().UnixMilli())
-	if ev := parseToolUseLine([]byte(good)); ev == nil || ev.Part.Tool != "todowrite" {
+	if ev := ParseToolUseLine([]byte(good)); ev == nil || ev.Part.Tool != "todowrite" {
 		t.Errorf("todowrite event must match: %+v", ev)
 	}
-	if ev := parseToolUseLine([]byte(strings.Replace(good, `"todowrite"`, `"TodoWrite"`, 1))); ev == nil {
+	if ev := ParseToolUseLine([]byte(strings.Replace(good, `"todowrite"`, `"TodoWrite"`, 1))); ev == nil {
 		t.Error("matcher is case-insensitive on the tool name")
 	}
 	for name, line := range map[string]string{
@@ -195,7 +195,7 @@ func TestParseToolUseLineMatchesTodowriteEvents(t *testing.T) {
 		"not json":         `{not json` + "\n",
 		"no type":          `{"part":{"tool":"todowrite"}}`,
 	} {
-		if ev := parseToolUseLine([]byte(line)); ev != nil {
+		if ev := ParseToolUseLine([]byte(line)); ev != nil {
 			t.Errorf("%s must not match: %+v", name, ev)
 		}
 	}
@@ -219,7 +219,7 @@ func TestEventTimeParsesMillisecondStamps(t *testing.T) {
 		if err := json.Unmarshal(raw, &ev); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		got := eventTime(&ev)
+		got := EventTime(&ev)
 		switch {
 		case name == "number", name == "string":
 			if !got.Equal(time.UnixMilli(ms)) {
@@ -240,7 +240,7 @@ func TestReadEstimateLivenessAndPairing(t *testing.T) {
 
 	logFile := filepath.Join(dir, "issue-5-20261208-115800.log")
 	appendTodowriteAt(t, logFile, now.Add(-2*time.Minute), plan(3, 0, "", 10))
-	est, at, ok := readEstimate(logFile, now)
+	est, at, ok := ReadEstimate(logFile, now)
 	if !ok || est.Percent != 30 || est.Step != "3/10" {
 		t.Fatalf("live estimate from tracker milestones: ok=%v est=%+v", ok, est)
 	}
@@ -251,26 +251,26 @@ func TestReadEstimateLivenessAndPairing(t *testing.T) {
 
 	stale := filepath.Join(dir, "issue-6-20261208-110000.log")
 	appendTodowriteAt(t, stale, now.Add(-20*time.Minute), plan(9, 0, "", 10))
-	if _, _, ok := readEstimate(stale, now); ok {
+	if _, _, ok := ReadEstimate(stale, now); ok {
 		t.Error("log quiet past the window must not render an estimate")
 	}
 	// ... but a fresh milestone on the same log revives it.
 	appendTodowriteAt(t, stale, now.Add(-time.Minute), plan(6, 2, "ship", 20))
-	if est, at, ok = readEstimate(stale, now); !ok || est.Percent != 35 || !at.Equal(now.Add(-time.Minute)) {
+	if est, at, ok = ReadEstimate(stale, now); !ok || est.Percent != 35 || !at.Equal(now.Add(-time.Minute)) {
 		t.Errorf("fresh appends revive the estimate: ok=%v est=%+v at=%v", ok, est, at)
 	}
 
 	edge := filepath.Join(dir, "issue-7-20261208-114500.log")
-	appendTodowriteAt(t, edge, now.Add(-estimateQuietWindow), plan(1, 0, "", 10))
-	if _, _, ok := readEstimate(edge, now); !ok {
+	appendTodowriteAt(t, edge, now.Add(-EstimateQuietWindow), plan(1, 0, "", 10))
+	if _, _, ok := ReadEstimate(edge, now); !ok {
 		t.Error("log at exactly the window edge is still live")
 	}
 
 	quiet := writeLogFile(t, dir, "issue-8-20261208-115500.log", now.Add(-time.Minute))
-	if _, _, ok := readEstimate(quiet, now); ok {
+	if _, _, ok := ReadEstimate(quiet, now); ok {
 		t.Error("log without tracker events must not render an estimate")
 	}
-	if _, _, ok = readEstimate(filepath.Join(dir, "issue-4-20261208-120000.log"), now); ok {
+	if _, _, ok = ReadEstimate(filepath.Join(dir, "issue-4-20261208-120000.log"), now); ok {
 		t.Error("missing log must not render an estimate")
 	}
 
@@ -282,7 +282,7 @@ func TestReadEstimateLivenessAndPairing(t *testing.T) {
 	if err := os.Chtimes(noStamp, now.Add(-time.Minute), now.Add(-time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	est, at, ok = readEstimate(noStamp, now)
+	est, at, ok = ReadEstimate(noStamp, now)
 	if !ok || est.Percent != 100 || est.Step != "1/1" {
 		t.Errorf("unstamped milestone still renders: ok=%v est=%+v", ok, est)
 	}
@@ -298,26 +298,26 @@ func TestReadEstimatePlanClearsAndReestablishes(t *testing.T) {
 	logFile := filepath.Join(dir, "issue-12-20261214-090000.log")
 
 	appendTodowriteAt(t, logFile, now.Add(-5*time.Minute), plan(3, 0, "", 10))
-	if est, _, ok := readEstimate(logFile, now); !ok || est.Percent != 30 {
+	if est, _, ok := ReadEstimate(logFile, now); !ok || est.Percent != 30 {
 		t.Fatalf("baseline: ok=%v est=%+v", ok, est)
 	}
 
 	// A producer logging a todos-less event leaves the carried signal
 	// untouched ({"todos":null is no plan at all).
 	appendTodowriteAt(t, logFile, now.Add(-3*time.Minute), nil)
-	est, at, ok := readEstimate(logFile, now)
+	est, at, ok := ReadEstimate(logFile, now)
 	if !ok || est.Percent != 30 || !at.Equal(now.Add(-5*time.Minute).Truncate(time.Millisecond)) {
 		t.Errorf("todos-less event keeps the carried signal: ok=%v est=%+v at=%v", ok, est, at)
 	}
 
 	// An emptied plan clears the estimate...
 	appendTodowriteAt(t, logFile, now.Add(-2*time.Minute), plan(0, 0, "", 0))
-	if _, _, ok = readEstimate(logFile, now); ok {
+	if _, _, ok = ReadEstimate(logFile, now); ok {
 		t.Error("an emptied tracker plan must clear the estimate")
 	}
 	// ... until the next milestone lands.
 	appendTodowriteAt(t, logFile, now.Add(-time.Minute), plan(9, 0, "", 10))
-	if est, _, ok = readEstimate(logFile, now); !ok || est.Percent != 90 {
+	if est, _, ok = ReadEstimate(logFile, now); !ok || est.Percent != 90 {
 		t.Errorf("cleared signal re-establishes: ok=%v est=%+v", ok, est)
 	}
 }
@@ -329,12 +329,12 @@ func TestReadEstimateResumesFromCachedOffset(t *testing.T) {
 	logFile := filepath.Join(dir, "issue-11-20261214-090000.log")
 
 	appendTodowriteAt(t, logFile, now.Add(-time.Minute), plan(3, 0, "", 10))
-	if est, _, ok := readEstimate(logFile, now); !ok || est.Percent != 30 {
+	if est, _, ok := ReadEstimate(logFile, now); !ok || est.Percent != 30 {
 		t.Fatalf("first read: ok=%v est=%+v", ok, est)
 	}
 
 	appendTodowriteAt(t, logFile, now, plan(9, 0, "", 10))
-	est, at, ok := readEstimate(logFile, now)
+	est, at, ok := ReadEstimate(logFile, now)
 	if !ok || est.Percent != 90 {
 		t.Errorf("newest milestone wins after appends: ok=%v est=%+v", ok, est)
 	}
@@ -350,7 +350,7 @@ func TestReadEstimateHoldsTornTailUntilComplete(t *testing.T) {
 	logFile := filepath.Join(dir, "issue-13-20261214-090000.log")
 
 	appendTodowriteAt(t, logFile, now.Add(-time.Minute), plan(3, 0, "", 10))
-	if _, _, ok := readEstimate(logFile, now); !ok {
+	if _, _, ok := ReadEstimate(logFile, now); !ok {
 		t.Fatal("baseline estimate must land")
 	}
 
@@ -358,13 +358,13 @@ func TestReadEstimateHoldsTornTailUntilComplete(t *testing.T) {
 	full := todowriteLine(t, now, plan(9, 0, "", 10))
 	split := len(full) / 2
 	appendLogBytes(t, logFile, full[:split])
-	if est, _, ok := readEstimate(logFile, now); !ok || est.Percent != 30 {
+	if est, _, ok := ReadEstimate(logFile, now); !ok || est.Percent != 30 {
 		t.Errorf("torn tail must not consume or corrupt the carried estimate: ok=%v est=%+v", ok, est)
 	}
 
 	// The write completes: the whole line is parsed on the next read.
 	appendLogBytes(t, logFile, full[split:]+"\n")
-	if est, _, ok := readEstimate(logFile, now); !ok || est.Percent != 90 {
+	if est, _, ok := ReadEstimate(logFile, now); !ok || est.Percent != 90 {
 		t.Errorf("completed line lands after re-read: ok=%v est=%+v", ok, est)
 	}
 }
@@ -379,7 +379,7 @@ func TestReadEstimateResetsOnShrunkLog(t *testing.T) {
 	// replace-whole of the baseline file drops size below the offset.
 	// The fresh, shorter session must then be rescanned from scratch.
 	appendTodowriteAt(t, logFile, now.Add(-time.Minute), plan(3, 1, strings.Repeat("long step description ", 12), 10))
-	if est, _, ok := readEstimate(logFile, now); !ok || est.Percent != 35 {
+	if est, _, ok := ReadEstimate(logFile, now); !ok || est.Percent != 35 {
 		t.Fatalf("baseline: ok=%v est=%+v", ok, est)
 	}
 
@@ -394,22 +394,22 @@ func TestReadEstimateResetsOnShrunkLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if est, _, ok := readEstimate(logFile, now); !ok || est.Percent != 50 {
+	if est, _, ok := ReadEstimate(logFile, now); !ok || est.Percent != 50 {
 		t.Errorf("shrunk log is rescanned: ok=%v est=%+v (size %d)", ok, est, info.Size())
 	}
 }
 
 func TestEstimateSegmentAndAgoRendering(t *testing.T) {
-	if got := estimateSegment(stepEstimate{Percent: 40}); got != "~40% (estimate)" {
+	if got := estimateSegment(StepEstimate{Percent: 40}); got != "~40% (estimate)" {
 		t.Errorf("segment: %q", got)
 	}
-	if got := estimateAgo(90 * time.Second); got != "1m" {
+	if got := EstimateAgo(90 * time.Second); got != "1m" {
 		t.Errorf("ago truncates minutes: %q", got)
 	}
-	if got := estimateAgo(2 * time.Hour); got != "2h" {
+	if got := EstimateAgo(2 * time.Hour); got != "2h" {
 		t.Errorf("ago switches to hours: %q", got)
 	}
-	if got := estimateAgo(-time.Minute); got != "0m" {
+	if got := EstimateAgo(-time.Minute); got != "0m" {
 		t.Errorf("future stamps clamp to 0m: %q", got)
 	}
 }
@@ -452,4 +452,21 @@ func TestEstimateTailSegmentContent(t *testing.T) {
 	if got := estimateTailSegment(stale, now); got != "" {
 		t.Errorf("stale log renders nothing: %q", got)
 	}
+}
+
+// writeLogFile is the estimator-suite's local copy of the fixture
+// helper from core's fixture_test.go (#1186): a dated session-log
+// skeleton carrying the "log\n" marker content.
+func writeLogFile(t *testing.T, dir, name string, mtime time.Time) string {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte("log\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !mtime.IsZero() {
+		if err := os.Chtimes(path, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return path
 }

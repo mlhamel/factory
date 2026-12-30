@@ -1,4 +1,4 @@
-package queue
+package telemetry
 
 import (
 	"crypto/sha256"
@@ -13,28 +13,28 @@ import (
 	"sync"
 )
 
-// costPromptDigest resolves the prompt-version digest stamped on every
+// CostPromptDigest resolves the prompt-version digest stamped on every
 // cost record: the first 12 hex chars of the sha256 over the drain
 // prompt template the binary embeds. sync.OnceValue pins it to one
 // computation — the template is a compile-time const, so the digest is
 // constant per binary and any two records carry comparable values.
-var costPromptDigest = sync.OnceValue(func() string {
+var CostPromptDigest = sync.OnceValue(func() string {
 	sum := sha256.Sum256([]byte(promptTemplate))
 	return hex.EncodeToString(sum[:6])
 })
 
-// appendCost writes rec as one JSON line onto e.CostFile, creating
+// AppendCost writes rec as one JSON line onto e.CostFile, creating
 // the file and its parent dir on demand and never truncating. It is
 // the single write funnel for the cost log, which is why the
 // prompt-version stamp happens here: sentinel, pass, review-family
 // and clean-reap records all carry the identity without any call-site
 // remembering to set it.
-func appendCost(e *Env, rec costRecord) error {
+func AppendCost(e *Env, rec costRecord) error {
 	if e == nil || e.CostFile == "" {
 		return nil
 	}
 	if rec.PromptDigest == "" {
-		rec.PromptDigest = costPromptDigest()
+		rec.PromptDigest = CostPromptDigest()
 	}
 	if err := os.MkdirAll(filepath.Dir(e.CostFile), 0o755); err != nil {
 		return err
@@ -53,25 +53,25 @@ func appendCost(e *Env, rec costRecord) error {
 	return err
 }
 
-// recordCost appends rec to the cost log, turning any failure into a
+// RecordCost appends rec to the cost log, turning any failure into a
 // say() warning: cost recording is best-effort and must never break a
 // drain or review pass.
-func recordCost(e *Env, rec costRecord, say func(string)) {
+func RecordCost(e *Env, rec costRecord, say func(string)) {
 	if say == nil {
 		say = func(string) {}
 	}
-	if err := appendCost(e, rec); err != nil {
+	if err := AppendCost(e, rec); err != nil {
 		say(fmt.Sprintf("queue: WARNING cost log: %v\n", err))
 	}
 }
 
-// costSeconds truncates a duration to milliseconds so the JSONL log
+// CostSeconds truncates a duration to milliseconds so the JSONL log
 // stays readable.
-func costSeconds(s float64) float64 {
+func CostSeconds(s float64) float64 {
 	return math.Round(s*1000) / 1000
 }
 
-// costEntry is one costs.jsonl line as the readers see it: the shared
+// CostEntry is one costs.jsonl line as the readers see it: the shared
 // lens view (stats, rollup) of the writer's costRecord. Issue keeps
 // the raw JSON value — the writer serializes a string ("714"), older
 // and hand-fed logs carry a bare number, and a typed int field would
@@ -80,7 +80,7 @@ func costSeconds(s float64) float64 {
 // either spelling; Reason feeds the drain-sentinel accounting (#942).
 // The digest fields read empty on pre-#1198 lines — old logs surface
 // as "no identity on record", never as an error.
-type costEntry struct {
+type CostEntry struct {
 	Time         string          `json:"time"`
 	Repo         string          `json:"repo"`
 	Issue        json.RawMessage `json:"issue"`
@@ -95,12 +95,12 @@ type costEntry struct {
 	Reason       string          `json:"reason"`
 }
 
-// readCostEntries is the shared costs.jsonl reader: one costEntry per
+// ReadCostEntries is the shared costs.jsonl reader: one CostEntry per
 // non-blank line, malformed lines skipped and counted — never dropped
 // silently, the callers report the count — undated lines keep flowing
 // to the caller's window logic, and a missing file is an empty log,
 // not an error. read counts the non-blank lines the reader attempted.
-func readCostEntries(path string) ([]costEntry, int, int, error) {
+func ReadCostEntries(path string) ([]CostEntry, int, int, error) {
 	raw, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return nil, 0, 0, nil
@@ -108,7 +108,7 @@ func readCostEntries(path string) ([]costEntry, int, int, error) {
 	if err != nil {
 		return nil, 0, 0, err
 	}
-	var entries []costEntry
+	var entries []CostEntry
 	read, skipped := 0, 0
 	for _, line := range strings.Split(string(raw), "\n") {
 		line = strings.TrimSpace(line)
@@ -116,7 +116,7 @@ func readCostEntries(path string) ([]costEntry, int, int, error) {
 			continue
 		}
 		read++
-		var en costEntry
+		var en CostEntry
 		if json.Unmarshal([]byte(line), &en) != nil {
 			skipped++
 			continue
@@ -126,13 +126,13 @@ func readCostEntries(path string) ([]costEntry, int, int, error) {
 	return entries, read, skipped, nil
 }
 
-// costIssueText flattens the raw JSON issue value to plain text: a
+// CostIssueText flattens the raw JSON issue value to plain text: a
 // JSON string unquotes to its content, a bare number (or any other
 // JSON shape) passes through its raw text, null and absent flatten to
-// "". The lens renderings (statsIssueLabel, costIssueNumber) build on
+// "". The lens renderings (statsIssueLabel, CostIssueNumber) build on
 // it so the string form the writer emits and the numeric form legacy
 // logs carry decode through one path.
-func costIssueText(raw json.RawMessage) string {
+func CostIssueText(raw json.RawMessage) string {
 	txt := strings.TrimSpace(string(raw))
 	if txt == "" || txt == "null" {
 		return ""
@@ -143,11 +143,11 @@ func costIssueText(raw json.RawMessage) string {
 	return txt
 }
 
-// costIssueNumber flattens the raw issue to its number: a bare number
+// CostIssueNumber flattens the raw issue to its number: a bare number
 // or a JSON string of digits decodes, anything else is 0 — the lens'
 // "no issue" for grouping and labels.
-func costIssueNumber(raw json.RawMessage) int64 {
-	txt := strings.TrimSpace(costIssueText(raw))
+func CostIssueNumber(raw json.RawMessage) int64 {
+	txt := strings.TrimSpace(CostIssueText(raw))
 	n, err := strconv.ParseInt(txt, 10, 64)
 	if err != nil || n < 0 {
 		return 0

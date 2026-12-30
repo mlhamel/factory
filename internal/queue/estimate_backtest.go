@@ -413,15 +413,15 @@ func estimateBacktestReplaySession(sess estimateBacktestSession, buf []byte, eve
 			RemainingS: sess.Finish.Sub(tg.at).Seconds(),
 			HistN:      len(estimateComparableDurations(history, sess.Repo, sess.Issue)),
 		}
-		if est, ok := estimateFromTodos(state.todos); ok {
+		if est, ok := estimateFromTodos(state.Todos); ok {
 			sample.LegacyOK, sample.LegacyPct = true, est.Percent
 		}
 		if est, ok := estimateFromState(estimateModelInputs{
-			Todos:   state.todos,
+			Todos:   state.Todos,
 			Now:     tg.at,
-			StepAt:  state.stepAt,
-			Started: state.started,
-			Churn:   state.churn,
+			StepAt:  state.StepAt,
+			Started: state.Started,
+			Churn:   state.Churn,
 			History: history,
 			Repo:    sess.Repo,
 			Issue:   sess.Issue,

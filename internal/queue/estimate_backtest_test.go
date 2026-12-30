@@ -425,10 +425,10 @@ func TestEstimateBacktestFoldGuardsAndFidelity(t *testing.T) {
 	}
 	// started anchors at the first todowrite; the first plan folds churn 0
 	// and sets stepAt at its own stamp (the plan carries an in-progress item).
-	if entry.churn != 0 || len(entry.todos) != 2 || !entry.started.Equal(stamps[0]) ||
-		!entry.stepAt.Equal(stamps[0]) || entry.offset != ends[0] {
+	if entry.Churn != 0 || len(entry.Todos) != 2 || !entry.Started.Equal(stamps[0]) ||
+		!entry.StepAt.Equal(stamps[0]) || entry.Offset != ends[0] {
 		t.Fatalf("first plan fold: churn %d todos %d started %v stepAt %v offset %d",
-			entry.churn, len(entry.todos), entry.started, entry.stepAt, entry.offset)
+			entry.Churn, len(entry.Todos), entry.Started, entry.StepAt, entry.Offset)
 	}
 	// Fidelity: identical plans churn, an advance clears to 0; stepAt
 	// follows the newest plan carrying an in-progress item, advance or not.
@@ -445,11 +445,11 @@ func TestEstimateBacktestFoldGuardsAndFidelity(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !entry.stepAt.Equal(stamps[want.step]) {
-			t.Fatalf("fold through event %d: stepAt %s, want %s", want.step, entry.stepAt, stamps[want.step])
+		if !entry.StepAt.Equal(stamps[want.step]) {
+			t.Fatalf("fold through event %d: stepAt %s, want %s", want.step, entry.StepAt, stamps[want.step])
 		}
-		if entry.churn != want.churn {
-			t.Fatalf("fold through event %d: churn %d, want %d", want.step, entry.churn, want.churn)
+		if entry.Churn != want.churn {
+			t.Fatalf("fold through event %d: churn %d, want %d", want.step, entry.Churn, want.churn)
 		}
 	}
 	// A real clear is {"todos":[]}: plan, at, stepAt and churn all fold
@@ -459,13 +459,13 @@ func TestEstimateBacktestFoldGuardsAndFidelity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entry.todos) != 0 || !entry.at.IsZero() || !entry.stepAt.IsZero() ||
-		entry.found || entry.churn != 0 {
+	if len(entry.Todos) != 0 || !entry.At.IsZero() || !entry.StepAt.IsZero() ||
+		entry.Found || entry.Churn != 0 {
 		t.Fatalf("clear fold left state: todos %d at %v stepAt %v found %v churn %d",
-			len(entry.todos), entry.at, entry.stepAt, entry.found, entry.churn)
+			len(entry.Todos), entry.At, entry.StepAt, entry.Found, entry.Churn)
 	}
-	if !entry.started.Equal(stamps[0]) {
-		t.Fatalf("clear fold must keep started %v, want %s", entry.started, stamps[0])
+	if !entry.Started.Equal(stamps[0]) {
+		t.Fatalf("clear fold must keep started %v, want %s", entry.Started, stamps[0])
 	}
 }
 
