@@ -128,6 +128,33 @@ if [ -n "${QUEUE_PROVIDER:-}" ]; then
   esac
 fi
 
+# #1239: the opt-in advisor mirrors the worker carve for its egress
+# host only. No advisor key is touched here — the advisor credential is
+# validated at dispatch and stays on the launcher env; the consult
+# engine consumes it (#1240). An unset advisor adds no host and no env
+# entry: the default pass is byte-identical. Unknown values abort
+# (fail-closed), same posture as the worker arm.
+advisor=""
+advisor_egress_host=""
+if [ -n "${QUEUE_ADVISOR:-}" ]; then
+  advisor="${QUEUE_ADVISOR,,}"
+  case "$advisor" in
+    anthropic)
+      advisor_egress_host="api.anthropic.com"
+      ;;
+    openai)
+      advisor_egress_host="api.openai.com"
+      ;;
+    ollama)
+      advisor_egress_host=""
+      ;;
+    *)
+      echo "queue-docker: unknown advisor '$QUEUE_ADVISOR'; aborting (fail-closed)" >&2
+      exit 3
+      ;;
+  esac
+fi
+
 # Egress fence allow-list (#612, #649): defaults live in the data file
 # beside this script — one exact hostname per line, '#' comments and
 # blank lines ignored — so the shared list is config, not code;
@@ -173,6 +200,13 @@ if [ "$netmode" = "fence" ]; then
   # fence line reads defaults, extras, provider host.
   if [ -n "$provider_egress_host" ]; then
     EGRESS_ALLOW_HOSTS+=("$provider_egress_host")
+  fi
+  # #1239: the advisor's API host joins on top of the worker carve —
+  # additive, skipped when it is the worker's host already (no
+  # duplicate entry) or empty (ollama, whose local gateway is exempt
+  # via NO_PROXY and never reaches the allow-list).
+  if [ -n "$advisor_egress_host" ] && [ "$advisor_egress_host" != "$provider_egress_host" ]; then
+    EGRESS_ALLOW_HOSTS+=("$advisor_egress_host")
   fi
 fi
 run_network="$netmode"
@@ -475,6 +509,18 @@ if [ -n "$provider_key_var" ]; then
         exit 3
         ;;
     esac
+  fi
+fi
+
+# #1239: the advisor reference rides into the container name-paired —
+# provider name and model id, both non-secret. The advisor key is NOT
+# carved: it stays on the launcher env (validated at dispatch, #1239)
+# until the consult engine decides its consumption (#1240) — least
+# exposure while nothing in the container reads it.
+if [ -n "$advisor" ]; then
+  docker_args+=(-e "QUEUE_ADVISOR=$advisor")
+  if [ -n "${QUEUE_ADVISOR_MODEL:-}" ]; then
+    docker_args+=(-e "QUEUE_ADVISOR_MODEL=$QUEUE_ADVISOR_MODEL")
   fi
 fi
 

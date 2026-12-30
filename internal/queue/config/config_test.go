@@ -21,6 +21,7 @@ func pinKnobEnv(t *testing.T) string {
 		"QUEUE_TIMEOUT_SECONDS",
 		"QUEUE_EGRESS_ALLOW_HOSTS", "QUEUE_DOCKER_IMAGE",
 		"QUEUE_DOCKER_SCRIPT", "QUEUE_TIMER_INTERVAL", "QUEUE_PROVIDER", "OPENCODE_VERSION",
+		"QUEUE_ADVISOR", "QUEUE_ADVISOR_MODEL",
 	} {
 		t.Setenv(k, "")
 	}
@@ -129,6 +130,12 @@ func TestParseRepoConfigErrors(t *testing.T) {
 		{"backend unknown provider", "backend = \"palm\"\n", 1, "unknown provider"},
 		{"provider and backend disagree", "provider = \"anthropic\"\nbackend = \"openai\"\n", 2, "provider and backend disagree"},
 		{"backend then provider disagree", "backend = \"anthropic\"\nprovider = \"openai\"\n", 2, "provider and backend disagree"},
+		{"bare advisor", "advisor = anthropic\n", 1, "takes a quoted string"},
+		{"empty advisor", "advisor = \"\"\n", 1, "advisor is empty"},
+		{"whitespace advisor", "advisor = \"   \"\n", 1, "advisor is empty"},
+		{"unknown advisor", "advisor = \"gemini\"\n", 1, "unknown advisor provider"},
+		{"bare advisor_model", "advisor_model = claude\n", 1, "takes a quoted string"},
+		{"empty advisor_model", "advisor_model = \"\"\n", 1, "advisor_model is empty"},
 		{"unknown signal", "signals = \"conflicts,deploy\"\n", 1, "unknown signal"},
 		{"signals all empty", "signals = \",,\"\n", 1, "no signal survives"},
 		{"egress all empty", "egress_allow_hosts = ' , '\n", 1, "no host survives"},
@@ -954,4 +961,250 @@ func TestQueueConfigEgressListProviderRow(t *testing.T) {
 			assertConfigRow(t, out, c.listRow)
 		})
 	}
+}
+
+// --- advisor (#1239): the opt-in second provider ---------------------------
+
+// TestRepoConfigAdvisorDefaultsDisabled is the advisor half of AC1:
+// without the advisor pair everything reads byte-identical to the
+// pre-#1239 posture — the fields stay empty, the credential gate is a
+// no-op (no ConfigErr), both knobs report their default source and the
+// display renders the disabled rows.
+func TestRepoConfigAdvisorDefaultsDisabled(t *testing.T) {
+	dir := pinKnobEnv(t)
+	e := &Env{RepoDir: dir}
+	e.LoadRepoConfig()
+	if e.ConfigErr != nil {
+		t.Fatalf("an unset advisor must gate nothing: %v", e.ConfigErr)
+	}
+	if e.Advisor != "" || e.AdvisorModel != "" {
+		t.Errorf("unset advisor must leave both fields empty, got (%q, %q)", e.Advisor, e.AdvisorModel)
+	}
+	if got := e.ConfigSources["advisor"]; got != "default" {
+		t.Errorf("advisor source = %q, want the %q default", got, "default")
+	}
+	if got := e.ConfigSources["advisor_model"]; got != "default" {
+		t.Errorf("advisor_model source = %q, want the %q default", got, "default")
+	}
+	out, err := QueueConfig(e)
+	if err != nil {
+		t.Fatalf("QueueConfig: %v", err)
+	}
+	assertConfigRow(t, out, "advisor (disabled) default")
+	assertConfigRow(t, out, "advisor_model (none) default")
+}
+
+// TestAdvisorModelWithoutAdvisorIsAnInertKnob pins the pair check: a
+// file may not carry advisor_model alone — the knob would sit inert
+// (the advisor stays off) and that silent-disabling is exactly what a
+// config error must refuse.
+func TestAdvisorModelWithoutAdvisorIsAnInertKnob(t *testing.T) {
+	dir := pinKnobEnv(t)
+	path := filepath.Join(dir, configTestToml)
+	if err := os.WriteFile(path, []byte(
+		"provider = \"anthropic\"\nadvisor_model = \"oai/gpt-5\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseRepoConfig(path); err == nil {
+		t.Fatal("advisor_model alone must refuse to parse, got nil")
+	} else if !strings.Contains(err.Error(), "advisor_model set without advisor") {
+		t.Errorf("the error must name the pair rule, got %q", err.Error())
+	} else if !strings.Contains(err.Error(), path) {
+		t.Errorf("the error must name the file, got %q", err.Error())
+	}
+	// The env layer cannot fail this way (the pair check rides the
+	// file parse), so the display must at least make the asymmetry
+	// visible: the advisor row reads disabled next to a set model.
+	// A fresh dir — the file above would fail the pair check the
+	// same way for the file layer, and this branch pins the env
+	// posture, not another copy of it.
+	t.Setenv("QUEUE_ADVISOR", "")
+	t.Setenv("QUEUE_ADVISOR_MODEL", "oai/gpt-5")
+	e := &Env{RepoDir: pinKnobEnv(t), AdvisorModel: "oai/gpt-5"}
+	e.LoadRepoConfig()
+	if e.ConfigErr != nil {
+		t.Fatalf("an env-only advisor_model must not gate: %v", e.ConfigErr)
+	}
+	out, err := QueueConfig(e)
+	if err != nil {
+		t.Fatalf("QueueConfig: %v", err)
+	}
+	assertConfigRow(t, out, "advisor (disabled) default")
+	assertConfigRow(t, out, "advisor_model oai/gpt-5 env")
+}
+
+// TestRepoConfigAdvisorPrecedence mirrors the worker knobs: the file
+// lowercases the advisor switch, the env beats the file, an env var
+// that merely holds whitespace counts as unset (file wins) and the
+// model rides raw like `model` does.
+func TestRepoConfigAdvisorPrecedence(t *testing.T) {
+	t.Run("file only, lowercased like the provider switch", func(t *testing.T) {
+		pinKeyEnv(t)
+		dir := pinKnobEnv(t)
+		mustStoreKey(t, "openai", "sk-oai-file-precedence")
+		path := filepath.Join(dir, configTestToml)
+		if err := os.WriteFile(path, []byte(
+			"advisor = \"  OpenAI  \"\nadvisor_model = \" oai/gpt-5 \"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		e := &Env{RepoDir: dir}
+		e.LoadRepoConfig()
+		if e.ConfigErr != nil {
+			t.Fatalf("a whitespace-dressed but valid advisor must parse clean: %v", e.ConfigErr)
+		}
+		if e.Advisor != "openai" {
+			t.Errorf("the file lowercases the advisor switch, got %q", e.Advisor)
+		}
+		// Stored raw like `model` — consumption points trim, so the
+		// dress must survive into the field untouched.
+		if e.AdvisorModel != " oai/gpt-5 " {
+			t.Errorf("the file layer keeps advisor_model raw, got %q", e.AdvisorModel)
+		}
+		if e.ConfigSources["advisor"] != "file" || e.ConfigSources["advisor_model"] != "file" {
+			t.Errorf("sources = (%q, %q), want both \"file\"", e.ConfigSources["advisor"], e.ConfigSources["advisor_model"])
+		}
+	})
+
+	t.Run("env beats file", func(t *testing.T) {
+		pinKeyEnv(t)
+		dir := pinKnobEnv(t)
+		mustStoreKey(t, "anthropic", "sk-ant-env-precedence")
+		path := filepath.Join(dir, configTestToml)
+		if err := os.WriteFile(path, []byte(
+			"advisor = \"openai\"\nadvisor_model = \"oai/file\"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("QUEUE_ADVISOR", "Anthropic")
+		e := &Env{RepoDir: dir, Advisor: "Anthropic"}
+		e.LoadRepoConfig()
+		if e.Advisor != "Anthropic" {
+			t.Errorf("env must win raw like the other knobs, got %q", e.Advisor)
+		}
+		if e.AdvisorModel != "oai/file" {
+			t.Errorf("the unoverridden model must keep the file value, got %q", e.AdvisorModel)
+		}
+		if e.ConfigSources["advisor"] != "env" || e.ConfigSources["advisor_model"] != "file" {
+			t.Errorf("sources = (%q, %q), want (env, file)", e.ConfigSources["advisor"], e.ConfigSources["advisor_model"])
+		}
+	})
+
+	t.Run("whitespace env var counts as unset and the file fills in", func(t *testing.T) {
+		pinKeyEnv(t)
+		dir := pinKnobEnv(t)
+		mustStoreKey(t, "ollama", "sk-ollama-whitespace-fallback")
+		path := filepath.Join(dir, configTestToml)
+		if err := os.WriteFile(path, []byte("advisor = \"ollama\"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("QUEUE_ADVISOR", "   ")
+		e := &Env{RepoDir: dir, Advisor: "   "}
+		e.LoadRepoConfig()
+		if e.Advisor != "ollama" {
+			t.Errorf("a whitespace env var must not shadow the file, got %q", e.Advisor)
+		}
+		if e.ConfigSources["advisor"] != "file" {
+			t.Errorf("source = %q, want \"file\"", e.ConfigSources["advisor"])
+		}
+	})
+}
+
+// TestAdvisorCredentialGateMirrorsWorkerGate pins the one gate the
+// slice owns: a configured advisor must resolve a credential exactly
+// like the worker's switch does — env var over key store, ollama
+// keyless on a local model, everything else failing ConfigErr with an
+// "advisor: "-prefixed, value-free message.
+func TestAdvisorCredentialGateMirrorsWorkerGate(t *testing.T) {
+	t.Run("missing key names advisor and the remedy, never the value", func(t *testing.T) {
+		pinKeyEnv(t)
+		dir := pinKnobEnv(t)
+		t.Setenv("QUEUE_ADVISOR", "anthropic")
+		e := &Env{RepoDir: dir, Advisor: "anthropic"}
+		e.LoadRepoConfig()
+		if e.ConfigErr == nil {
+			t.Fatal("an advisor without any key must set ConfigErr, got nil")
+		}
+		want := "advisor: no anthropic key found — set ANTHROPIC_API_KEY or store one in the key store at "
+		if !strings.Contains(e.ConfigErr.Error(), want) {
+			t.Errorf("the gate must prefix and instruct, got %q", e.ConfigErr.Error())
+		}
+	})
+
+	t.Run("stored key passes", func(t *testing.T) {
+		pinKeyEnv(t)
+		dir := pinKnobEnv(t)
+		mustStoreKey(t, "openai", "sk-oai-stored-gate")
+		t.Setenv("QUEUE_ADVISOR", "openai")
+		t.Setenv("QUEUE_ADVISOR_MODEL", "oai/gpt-5")
+		e := &Env{RepoDir: dir, Advisor: "openai", AdvisorModel: "oai/gpt-5"}
+		e.LoadRepoConfig()
+		if e.ConfigErr != nil {
+			t.Fatalf("a stored advisor key must pass the gate: %v", e.ConfigErr)
+		}
+	})
+
+	t.Run("inner-whitespace env key fails and stays unechoed", func(t *testing.T) {
+		pinKeyEnv(t)
+		dir := pinKnobEnv(t)
+		// Trim first, then validate: a dressed-but-clean key is
+		// formatting noise the env layer strips, but a key with
+		// inner whitespace is a mis-paste and must fail.
+		t.Setenv("OPENAI_API_KEY", "sk-leaky  KEYVALUE")
+		t.Setenv("QUEUE_ADVISOR", "openai")
+		e := &Env{RepoDir: dir, Advisor: "openai"}
+		e.LoadRepoConfig()
+		if e.ConfigErr == nil {
+			t.Fatal("an inner-whitespace env key must fail the gate, got nil")
+		}
+		errText := e.ConfigErr.Error()
+		for _, want := range []string{"advisor: OPENAI_API_KEY is set but not a usable openai key", "carries whitespace"} {
+			if !strings.Contains(errText, want) {
+				t.Errorf("the gate error must contain %q, got %q", want, errText)
+			}
+		}
+		if strings.Contains(errText, "sk-leaky") {
+			t.Errorf("the gate error must never echo the key value, got %q", errText)
+		}
+	})
+
+	t.Run("ollama local advisor is keyless", func(t *testing.T) {
+		pinKeyEnv(t)
+		dir := pinKnobEnv(t)
+		t.Setenv("QUEUE_ADVISOR", "ollama")
+		t.Setenv("QUEUE_ADVISOR_MODEL", "ollama/glm-5.3-flash:local")
+		e := &Env{RepoDir: dir, Advisor: "ollama", AdvisorModel: "ollama/glm-5.3-flash:local"}
+		e.LoadRepoConfig()
+		if e.ConfigErr != nil {
+			t.Fatalf("a local-model ollama advisor needs no key: %v", e.ConfigErr)
+		}
+	})
+
+	t.Run("ollama :cloud advisor still demands a key", func(t *testing.T) {
+		pinKeyEnv(t)
+		dir := pinKnobEnv(t)
+		t.Setenv("QUEUE_ADVISOR", "ollama")
+		t.Setenv("QUEUE_ADVISOR_MODEL", "ollama/glm-5.3-flash:cloud")
+		e := &Env{RepoDir: dir, Advisor: "ollama", AdvisorModel: "ollama/glm-5.3-flash:cloud"}
+		e.LoadRepoConfig()
+		if e.ConfigErr == nil || !strings.Contains(e.ConfigErr.Error(), "advisor: no ollama key found") {
+			t.Fatalf("a :cloud ollama advisor must fail the gate, got %v", e.ConfigErr)
+		}
+	})
+
+	t.Run("unknown advisor names the menu, not the value", func(t *testing.T) {
+		pinKeyEnv(t)
+		dir := pinKnobEnv(t)
+		t.Setenv("QUEUE_ADVISOR", "gemini")
+		e := &Env{RepoDir: dir, Advisor: "gemini"}
+		e.LoadRepoConfig()
+		if e.ConfigErr == nil {
+			t.Fatal("an unknown advisor must set ConfigErr, got nil")
+		}
+		errText := e.ConfigErr.Error()
+		if !strings.Contains(errText, "advisor: unknown provider — provider takes anthropic, ollama, openai") {
+			t.Errorf("the gate must name the provider menu under the advisor prefix, got %q", errText)
+		}
+		if strings.Contains(errText, "gemini") {
+			t.Errorf("the gate error must never echo the advisor value, got %q", errText)
+		}
+	})
 }

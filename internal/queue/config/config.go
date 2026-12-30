@@ -25,6 +25,8 @@ var configKnobs = []struct {
 	{"max_parallel"},
 	{"model"},
 	{"provider"},
+	{"advisor"},
+	{"advisor_model"},
 	{"signals"},
 	{"conflict_max_attempts"},
 	{"ci_max_attempts"},
@@ -95,6 +97,12 @@ func ParseRepoConfig(path string) (*repoConfig, error) {
 		if err := parseRepoConfigLine(path, i+1, line, cfg); err != nil {
 			return nil, err
 		}
+	}
+	if cfg.set["advisor_model"] && !cfg.set["advisor"] {
+		// #1239: a model with no advisor switch is an inert knob —
+		// silently-disabled config, exactly the silent fallback the
+		// advisor block refuses to be.
+		return nil, fmt.Errorf("%s: advisor_model set without advisor — the advisor stays disabled without its provider, set both or comment the pair out", path)
 	}
 	return cfg, nil
 }
@@ -171,6 +179,40 @@ func parseRepoConfigLine(path string, lineno int, line string, cfg *repoConfig) 
 		}
 		cfg.values["provider"] = value
 		cfg.set["provider"] = true
+		return nil
+	case "advisor":
+		// #1239: the opt-in advisor provider switch. Unset = the
+		// advisor machinery stays off everywhere downstream; enabling
+		// it demands the same credential posture as the worker (the
+		// gate rides in LoadRepoConfig).
+		value, err := unquoteConfigValue(path, lineno, raw)
+		if err != nil {
+			return err
+		}
+		value = strings.ToLower(strings.TrimSpace(value))
+		if value == "" {
+			return where("advisor is empty — comment the key out to leave the advisor disabled")
+		}
+		if !SlicesContains(ProviderNames, value) {
+			// The value is not echoed: a key mis-pasted into
+			// `advisor =` must never surface in config-error output.
+			return where("unknown advisor provider — advisor takes " + strings.Join(ProviderNames, ", "))
+		}
+		cfg.values["advisor"] = value
+		cfg.set["advisor"] = true
+		return nil
+	case "advisor_model":
+		// The model id the later advisor slices address — stored raw
+		// like `model`; consumption points trim it.
+		value, err := unquoteConfigValue(path, lineno, raw)
+		if err != nil {
+			return err
+		}
+		if value == "" {
+			return where("advisor_model is empty — comment the key out until an advisor runs")
+		}
+		cfg.values["advisor_model"] = value
+		cfg.set["advisor_model"] = true
 		return nil
 	case "signals":
 		value, err := unquoteConfigValue(path, lineno, raw)
@@ -339,6 +381,8 @@ func applyRepoConfig(e *Env, cfg *repoConfig) map[string]string {
 		"max_parallel":          e.MaxParallel,
 		"model":                 e.Model,
 		"provider":              e.Provider,
+		"advisor":               e.Advisor,
+		"advisor_model":         e.AdvisorModel,
 		"signals":               e.Signals,
 		"conflict_max_attempts": e.ConflictMaxAttempts,
 		"ci_max_attempts":       e.CIMaxAttempts,
@@ -364,6 +408,13 @@ func applyRepoConfig(e *Env, cfg *repoConfig) map[string]string {
 				e.Model = val
 			case "provider":
 				e.Provider = val
+			case "advisor":
+				// Parsed lowercased; the env layer normalizes the
+				// same way so both sources fold into one value.
+				e.Advisor = val
+			case "advisor_model":
+				// Stored raw like `model`; consumption points trim.
+				e.AdvisorModel = val
 			case "signals":
 				e.Signals = val
 			case "conflict_max_attempts":
@@ -414,6 +465,15 @@ const RepoConfigScaffold = `# factory.toml — per-repo queue drainer config (v1
 # with a stored API key (see the key store) and model ids the provider
 # understands. backend = "..." is accepted as an alias — same knob.
 # provider = "anthropic"
+
+# Opt-in advisor (#1239): a second provider/model the later advisor
+# slices (consult engine #1240 and on) read. Unset = the advisor stays
+# disabled and behavior is byte-identical to before. The advisor key
+# rides the same env-only path as the worker key — its standard env
+# var or the factory key store under the advisor provider's name —
+# never this file. advisor_model needs advisor.
+# advisor = "anthropic"
+# advisor_model = "claude-sonnet-4-5"
 
 # Respond tick order, csv of conflicts, ci, reviews.
 # signals = "conflicts,ci,reviews"
@@ -594,6 +654,27 @@ func (e *Env) LoadRepoConfig() {
 	}
 	e.ConfigPresent = cfg != nil
 	e.ConfigSources = applyRepoConfig(e, cfg)
+	if err := advisorCredentialErr(e); err != nil {
+		e.ConfigErr = err
+	}
+}
+
+// advisorCredentialErr pins the #1239 opt-in posture: with an advisor
+// provider configured the credential must resolve exactly like the
+// worker's — the standard env var overrides, the key store under the
+// advisor provider's name is the default — so an unknown provider or
+// a missing-key/shape failure refuses at dispatch with a named error
+// and never a silent fallback. The value is resolved only to validate
+// it: nothing copies it, prints it or carries it further.
+func advisorCredentialErr(e *Env) error {
+	advisor := strings.ToLower(strings.TrimSpace(e.Advisor))
+	if advisor == "" {
+		return nil
+	}
+	if _, err := ResolveProviderKey(advisor, strings.TrimSpace(e.AdvisorModel)); err != nil {
+		return fmt.Errorf("advisor: %v", err)
+	}
+	return nil
 }
 
 // QueueConfig renders the drainer's effective configuration — the v1
@@ -630,6 +711,19 @@ func configValue(e *Env, key string) string {
 			return "(none)"
 		}
 		return e.Provider
+	case "advisor":
+		// #1239: the opt-in advisor switch reads as disabled while
+		// unset — the exact default posture the byte-identical pin
+		// rides on.
+		if strings.TrimSpace(e.Advisor) == "" {
+			return "(disabled)"
+		}
+		return e.Advisor
+	case "advisor_model":
+		if strings.TrimSpace(e.AdvisorModel) == "" {
+			return "(none)"
+		}
+		return e.AdvisorModel
 	case "signals":
 		if strings.TrimSpace(e.Signals) == "" {
 			return "conflicts,ci,reviews"

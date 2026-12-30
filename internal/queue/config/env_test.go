@@ -157,6 +157,42 @@ func TestFromEnvProviderOverridesFile(t *testing.T) {
 	}
 }
 
+// QUEUE_ADVISOR/#1239 follows the worker switch through FromEnv: the
+// env var normalizes (trimmed, lowercased — Anthropic and anthropic
+// are one value, the model keeps its case but loses its dress), an
+// env-set advisor beats the file's advisor pair, and the gate accepts
+// a stored key so a fully configured advisor passes dispatch clean.
+func TestFromEnvAdvisorSwitchAndModel(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("QUEUE_REPO", "mlhamel/factory")
+	t.Setenv("QUEUE_REPO_DIR", home)
+	t.Setenv("QUEUE_LOG_DIR", "")
+	t.Setenv("QUEUE_BOT_USER", "")
+	t.Setenv("QUEUE_REVIEW_STATE_FILE", "")
+	t.Setenv("QUEUE_PROVIDER", "")
+	if err := os.WriteFile(filepath.Join(home, "factory.toml"), []byte(
+		"advisor = \"ollama\"\nadvisor_model = \"ollama/file-model\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustStoreKey(t, "openai", "sk-oai-envadvisor")
+	t.Setenv("QUEUE_ADVISOR", "  OpenAI  ")
+	t.Setenv("QUEUE_ADVISOR_MODEL", " oai/gpt-5 ")
+	e := FromEnv()
+	if e.ConfigErr != nil {
+		t.Fatalf("loadRepoConfig: %v", e.ConfigErr)
+	}
+	if e.Advisor != "openai" {
+		t.Errorf("Advisor = %q, want openai — QUEUE_ADVISOR must normalize like QUEUE_PROVIDER", e.Advisor)
+	}
+	if e.AdvisorModel != "oai/gpt-5" {
+		t.Errorf("AdvisorModel = %q, want oai/gpt-5 — QUEUE_ADVISOR_MODEL must trim its dress", e.AdvisorModel)
+	}
+	if e.ConfigSources["advisor"] != "env" {
+		t.Errorf("sources[advisor] = %q, want env — QUEUE_ADVISOR must beat the file", e.ConfigSources["advisor"])
+	}
+}
+
 func TestFromEnvReviewStateFileExplicit(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

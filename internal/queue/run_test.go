@@ -2549,6 +2549,8 @@ const ocProviderCapture = `if [ -n "$OC_RUN_STUB_LOG" ]; then
 printf 'ARGS %s\n' "$*" >> "$OC_RUN_STUB_LOG"
 printf 'ENV ANTHROPIC_API_KEY=%s\n' "$ANTHROPIC_API_KEY" >> "$OC_RUN_STUB_LOG"
 printf 'ENV OPENAI_API_KEY=%s\n' "$OPENAI_API_KEY" >> "$OC_RUN_STUB_LOG"
+printf 'ENV QUEUE_ADVISOR=%s\n' "$QUEUE_ADVISOR" >> "$OC_RUN_STUB_LOG"
+printf 'ENV QUEUE_ADVISOR_MODEL=%s\n' "$QUEUE_ADVISOR_MODEL" >> "$OC_RUN_STUB_LOG"
 fi
 exit 0`
 
@@ -2613,6 +2615,78 @@ func TestSessionRunProviderEnvOverridesStoredKey(t *testing.T) {
 		t.Fatalf("SessionRun = (%d, %v)", code, err)
 	}
 	assertStubLog(t, capture, "ENV ANTHROPIC_API_KEY=sk-ant-env-2", "sk-ant-stored-1")
+}
+
+func TestSessionRunAdvisorNameOnlyEnv(t *testing.T) {
+	t.Run("advisor name refs ride the launcher env, its stored key never does", func(t *testing.T) {
+		home := pinKeyEnv(t)
+		pathDir := stubPath(t)
+		stubBin(t, pathDir, "opencode", ocProviderCapture)
+		capture := filepath.Join(home, "stub.log")
+		t.Setenv("OC_RUN_STUB_LOG", capture)
+		mustStoreKey(t, "anthropic", "sk-ant-stored-1")
+		// The advisor credential is deliberately present in the key
+		// store: the launch must not resolve it (#1240 owns key
+		// plumbing) — only the name refs cross into the env.
+		mustStoreKey(t, "openai", "sk-oai-must-not-ride")
+
+		e := &Env{Provider: "anthropic", Model: "claude-x", Advisor: "OpenAI", AdvisorModel: "  oai/gpt-5  "}
+		code, _, err := SessionRun(e, home,
+			filepath.Join(home, "session.log"), "", "make it so", 60, nil)
+		if err != nil || code != 0 {
+			t.Fatalf("SessionRun = (%d, %v)", code, err)
+		}
+		log, err := envLog(t, "OC_RUN_STUB_LOG")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := stubLine(t, log, "ENV QUEUE_ADVISOR="); got != "ENV QUEUE_ADVISOR=openai" {
+			t.Fatalf("the advisor name must reach the session env normalized, got: %q", got)
+		}
+		if got := stubLine(t, log, "ENV QUEUE_ADVISOR_MODEL="); got != "ENV QUEUE_ADVISOR_MODEL=oai/gpt-5" {
+			t.Fatalf("the advisor model must reach the session env trimmed, got: %q", got)
+		}
+		if got := stubLine(t, log, "ENV OPENAI_API_KEY="); got != "ENV OPENAI_API_KEY=" {
+			t.Fatalf("the advisor key must stay out of the session env until #1240, got: %q", got)
+		}
+		if strings.Contains(log, "sk-oai-must-not-ride") {
+			t.Fatalf("the advisor key value must ride nowhere:\n%s", log)
+		}
+		if got := stubLine(t, log, "ENV ANTHROPIC_API_KEY="); got != "ENV ANTHROPIC_API_KEY=sk-ant-stored-1" {
+			t.Fatalf("the worker key contract is untouched by the advisor, got: %q", got)
+		}
+	})
+
+	t.Run("an unset advisor keeps the launcher env as today", func(t *testing.T) {
+		home := pinKeyEnv(t)
+		pathDir := stubPath(t)
+		stubBin(t, pathDir, "opencode", ocProviderCapture)
+		capture := filepath.Join(home, "stub.log")
+		t.Setenv("OC_RUN_STUB_LOG", capture)
+		t.Setenv("QUEUE_ADVISOR", "")
+		t.Setenv("QUEUE_ADVISOR_MODEL", "")
+		mustStoreKey(t, "anthropic", "sk-ant-stored-1")
+
+		e := &Env{Provider: "anthropic", Model: "claude-x"}
+		code, _, err := SessionRun(e, home,
+			filepath.Join(home, "session.log"), "", "make it so", 60, nil)
+		if err != nil || code != 0 {
+			t.Fatalf("SessionRun = (%d, %v)", code, err)
+		}
+		log, err := envLog(t, "OC_RUN_STUB_LOG")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := stubLine(t, log, "ENV QUEUE_ADVISOR="); got != "ENV QUEUE_ADVISOR=" {
+			t.Fatalf("an unset advisor must inject no name, got: %q", got)
+		}
+		if got := stubLine(t, log, "ENV QUEUE_ADVISOR_MODEL="); got != "ENV QUEUE_ADVISOR_MODEL=" {
+			t.Fatalf("an unset advisor must inject no model, got: %q", got)
+		}
+		if got := stubLine(t, log, "ENV ANTHROPIC_API_KEY="); got != "ENV ANTHROPIC_API_KEY=sk-ant-stored-1" {
+			t.Fatalf("the worker env must assemble exactly as before #1239, got: %q", got)
+		}
+	})
 }
 
 func TestSessionRunProviderMissingKeyDiesBeforeFork(t *testing.T) {
@@ -3083,6 +3157,8 @@ echo "env secs=${QUEUE_TIMEOUT_SECONDS-}"
 echo "env model=${QUEUE_MODEL-}"
 echo "env provider=${QUEUE_PROVIDER-}"
 echo "env key=${ANTHROPIC_API_KEY-}/${OPENAI_API_KEY-}"
+echo "env advisor=${QUEUE_ADVISOR-}"
+echo "env advisor_model=${QUEUE_ADVISOR_MODEL-}"
 echo "env runtime=${QUEUE_DOCKER_RUNTIME-}"
 } >> "$STUB_DOCKER_SESSION_LOG"
 sleep "${STUB_DOCKER_SLEEP:-0}"
@@ -3329,6 +3405,78 @@ func TestSessionRunDockerProviderMissingKeyDiesBeforeFork(t *testing.T) {
 	if _, statErr := os.Stat(capture); !os.IsNotExist(statErr) {
 		t.Fatalf("nothing may fork on a missing key: %v", statErr)
 	}
+}
+
+func TestSessionRunDockerAdvisorNameOnlyEnv(t *testing.T) {
+	t.Run("advisor name refs ride the launcher env, its stored key never does", func(t *testing.T) {
+		home := pinKeyEnv(t)
+		stubPath(t)
+		capture := filepath.Join(home, "stub.log")
+		t.Setenv("STUB_DOCKER_SESSION_LOG", capture)
+		t.Setenv("QUEUE_DOCKER_SCRIPT", dockerStubScript(t, home))
+		mustStoreKey(t, "anthropic", "sk-ant-launch-1")
+		mustStoreKey(t, "openai", "sk-oai-must-not-ride")
+
+		e := dockerEnv(t, home)
+		e.Provider = "anthropic"
+		e.Model = "claude-x"
+		e.Advisor = "OpenAI"
+		e.AdvisorModel = "  oai/gpt-5  "
+		code, _, err := SessionRun(e, home,
+			filepath.Join(home, "issue-42-20261210-114905.log"), "", "make it so", 61, nil)
+		if err != nil || code != 0 {
+			t.Fatalf("SessionRun = (%d, %v)", code, err)
+		}
+		log, err := envLog(t, "STUB_DOCKER_SESSION_LOG")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := stubLine(t, log, "env advisor="); got != "env advisor=openai" {
+			t.Fatalf("the launcher must receive the normalized advisor name, got: %q", got)
+		}
+		if got := stubLine(t, log, "env advisor_model="); got != "env advisor_model=oai/gpt-5" {
+			t.Fatalf("the launcher must receive the trimmed advisor model, got: %q", got)
+		}
+		if got := stubLine(t, log, "env key="); got != "env key=sk-ant-launch-1/" {
+			t.Fatalf("the launcher env must carry only the worker key, got: %q", got)
+		}
+		if strings.Contains(log, "sk-oai-must-not-ride") {
+			t.Fatalf("the advisor key value must ride nowhere until #1240:\n%s", log)
+		}
+	})
+
+	t.Run("an unset advisor keeps the script env as today", func(t *testing.T) {
+		home := pinKeyEnv(t)
+		stubPath(t)
+		capture := filepath.Join(home, "stub.log")
+		t.Setenv("STUB_DOCKER_SESSION_LOG", capture)
+		t.Setenv("QUEUE_DOCKER_SCRIPT", dockerStubScript(t, home))
+		t.Setenv("QUEUE_ADVISOR", "")
+		t.Setenv("QUEUE_ADVISOR_MODEL", "")
+		mustStoreKey(t, "anthropic", "sk-ant-launch-1")
+
+		e := dockerEnv(t, home)
+		e.Provider = "anthropic"
+		e.Model = "claude-x"
+		code, _, err := SessionRun(e, home,
+			filepath.Join(home, "issue-42-20261210-114905.log"), "", "make it so", 61, nil)
+		if err != nil || code != 0 {
+			t.Fatalf("SessionRun = (%d, %v)", code, err)
+		}
+		log, err := envLog(t, "STUB_DOCKER_SESSION_LOG")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := stubLine(t, log, "env advisor="); got != "env advisor=" {
+			t.Fatalf("an unset advisor must inject no name, got: %q", got)
+		}
+		if got := stubLine(t, log, "env advisor_model="); got != "env advisor_model=" {
+			t.Fatalf("an unset advisor must inject no model, got: %q", got)
+		}
+		if got := stubLine(t, log, "env key="); got != "env key=sk-ant-launch-1/" {
+			t.Fatalf("the worker env must assemble exactly as before #1239, got: %q", got)
+		}
+	})
 }
 
 func TestSessionRunDockerDieOnBadScripts(t *testing.T) {

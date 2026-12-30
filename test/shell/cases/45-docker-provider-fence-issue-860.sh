@@ -232,6 +232,163 @@ case_docker_session_run_provider_bridge_carve() {
   finish_case
 }
 
+# --- #1239: the advisor mirrors the worker carve for its egress host ---
+# (name-only: provider name + model id ride the container env; the
+# advisor key is never touched by this script). The cases below mirror
+# the fence shape at advisor scope on top of the existing cases.
+
+# Fence dry-run for advisor openai on an anthropic worker: the
+# allow-list grows exactly the advisor host (after the worker's), and
+# the advisor reference rides the container env name-only — no advisor
+# key var is carved.
+case_docker_session_run_advisor_fence_openai() {
+  require_python3 || return 0
+  new_case
+  local repo rc
+  stub_docker
+  repo="${CASE_HOME}/repo"
+  session_run_fix_repo "${repo}"
+  session_run_env "${repo}"
+  rc=0
+  QUEUE_PROVIDER=anthropic ANTHROPIC_API_KEY="sk-ant-e2e-fence" \
+    QUEUE_ADVISOR=openai QUEUE_ADVISOR_MODEL="oai/gpt-5" \
+    bash "${ROOT}/docker/session-run.sh" 1239 --prompt "hello" --dry-run \
+    > "${CASE_HOME}/dry.out" 2> "${CASE_HOME}/dry.err" || rc=$?
+  check_rc 0 "${rc}" "advisor fence dry-run exits 0"
+  check_contains "${CASE_HOME}/dry.err" \
+    "allow=api.github.com,github.com,proxy.golang.org,sum.golang.org,crates.io,index.crates.io,static.crates.io,static.rust-lang.org,registry.npmjs.org,models.opencode.ai,api.anthropic.com,api.openai.com" \
+    "the fence echo grows exactly the advisor host, after the worker's"
+  check_contains "${CASE_HOME}/dry.out" \
+    "-e QUEUE_ADVISOR=openai" \
+    "the advisor reference rides the container env, name-only"
+  check_contains "${CASE_HOME}/dry.out" \
+    "-e QUEUE_ADVISOR_MODEL=oai/gpt-5" \
+    "the advisor model id rides the container env"
+  check_not_contains "${CASE_HOME}/dry.out" \
+    "OPENAI_API_KEY" \
+    "the advisor key is not carved — it stays on the launcher env until #1240"
+  for f in "${CASE_HOME}/dry.out" "${CASE_HOME}/dry.err"; do
+    check_not_contains "${f}" \
+      "sk-ant-e2e-fence" \
+      "the worker key value never reaches the argv echo or the fence chat ($(basename "${f}"))"
+  done
+  finish_case
+}
+
+# Same-host advisor (anthropic on an anthropic worker): the allow-list
+# stays the worker-carved list — the advisor host never duplicates —
+# while the reference is still carved. No QUEUE_ADVISOR_MODEL: no
+# model entry either.
+case_docker_session_run_advisor_same_host_no_dup() {
+  require_python3 || return 0
+  new_case
+  local repo rc
+  stub_docker
+  repo="${CASE_HOME}/repo"
+  session_run_fix_repo "${repo}"
+  session_run_env "${repo}"
+  rc=0
+  QUEUE_PROVIDER=anthropic ANTHROPIC_API_KEY="sk-ant-e2e-fence" \
+    QUEUE_ADVISOR=anthropic \
+    bash "${ROOT}/docker/session-run.sh" 1239 --prompt "hello" --dry-run \
+    > "${CASE_HOME}/dry.out" 2> "${CASE_HOME}/dry.err" || rc=$?
+  check_rc 0 "${rc}" "same-host advisor dry-run exits 0"
+  check_contains "${CASE_HOME}/dry.err" \
+    "allow=api.github.com,github.com,proxy.golang.org,sum.golang.org,crates.io,index.crates.io,static.crates.io,static.rust-lang.org,registry.npmjs.org,models.opencode.ai,api.anthropic.com" \
+    "the same advisor host joins the worker's carve exactly once"
+  check_contains "${CASE_HOME}/dry.out" \
+    "-e QUEUE_ADVISOR=anthropic" \
+    "the same-host advisor reference is still carved"
+  check_not_contains "${CASE_HOME}/dry.out" \
+    "QUEUE_ADVISOR_MODEL" \
+    "an unset model ships no model entry"
+  check_not_contains "${CASE_HOME}/dry.out" \
+    "sk-ant-e2e-fence" \
+    "the worker key value never reaches the argv echo"
+  finish_case
+}
+
+# Ollama advisor: no fence host and no key to touch — the list ends at
+# the worker's carve and only the reference is carved.
+case_docker_session_run_advisor_ollama_local() {
+  require_python3 || return 0
+  new_case
+  local repo rc
+  stub_docker
+  repo="${CASE_HOME}/repo"
+  session_run_fix_repo "${repo}"
+  session_run_env "${repo}"
+  rc=0
+  QUEUE_PROVIDER=anthropic ANTHROPIC_API_KEY="sk-ant-e2e-fence" \
+    QUEUE_ADVISOR=ollama \
+    bash "${ROOT}/docker/session-run.sh" 1239 --prompt "hello" --dry-run \
+    > "${CASE_HOME}/dry.out" 2> "${CASE_HOME}/dry.err" || rc=$?
+  check_rc 0 "${rc}" "an ollama advisor dry-run exits 0"
+  check_contains "${CASE_HOME}/dry.err" \
+    "allow=api.github.com,github.com,proxy.golang.org,sum.golang.org,crates.io,index.crates.io,static.crates.io,static.rust-lang.org,registry.npmjs.org,models.opencode.ai,api.anthropic.com" \
+    "a keyless ollama advisor adds no fence host — the worker carve stays last"
+  check_contains "${CASE_HOME}/dry.out" \
+    "-e QUEUE_ADVISOR=ollama" \
+    "the ollama advisor reference is carved"
+  check_not_contains "${CASE_HOME}/dry.out" \
+    "OLLAMA_API_KEY" \
+    "the ollama advisor carves no key"
+  check_not_contains "${CASE_HOME}/dry.out" \
+    "sk-ant-e2e-fence" \
+    "the worker key value never reaches the argv echo"
+  finish_case
+}
+
+# An unset advisor keeps the pre-#1239 command line: no reference, no
+# model entry, no extra host — worker carve only.
+case_docker_session_run_advisor_unset_unchanged() {
+  require_python3 || return 0
+  new_case
+  local repo rc
+  stub_docker
+  repo="${CASE_HOME}/repo"
+  session_run_fix_repo "${repo}"
+  session_run_env "${repo}"
+  unset QUEUE_ADVISOR QUEUE_ADVISOR_MODEL
+  rc=0
+  QUEUE_PROVIDER=openai OPENAI_API_KEY="sk-oai-e2e-fence" \
+    bash "${ROOT}/docker/session-run.sh" 1239 --prompt "hello" --dry-run \
+    > "${CASE_HOME}/dry.out" 2> "${CASE_HOME}/dry.err" || rc=$?
+  check_rc 0 "${rc}" "unset advisor dry-run exits 0"
+  check_contains "${CASE_HOME}/dry.err" \
+    "allow=api.github.com,github.com,proxy.golang.org,sum.golang.org,crates.io,index.crates.io,static.crates.io,static.rust-lang.org,registry.npmjs.org,models.opencode.ai,api.openai.com" \
+    "the fence echo ends at the worker carve, exactly as pre-#1239"
+  check_not_contains "${CASE_HOME}/dry.out" \
+    "QUEUE_ADVISOR" \
+    "no advisor reference is carved without QUEUE_ADVISOR"
+  finish_case
+}
+
+# Unknown advisor fails closed at the switch — before any fence work,
+# same posture as the worker arm.
+case_docker_session_run_advisor_unknown_fails_closed() {
+  new_case
+  local repo rc
+  stub_docker
+  repo="${CASE_HOME}/repo"
+  session_run_fix_repo "${repo}"
+  session_run_env "${repo}"
+  export QUEUE_ADVISOR="mistral"
+  rc=0
+  bash "${ROOT}/docker/session-run.sh" 1239 --prompt "hello" --dry-run \
+    > "${CASE_HOME}/dry.out" 2> "${CASE_HOME}/dry.err" || rc=$?
+  check_rc 3 "${rc}" "an unknown advisor aborts with rc 3"
+  check_contains "${CASE_HOME}/dry.err" \
+    "queue-docker: unknown advisor 'mistral'; aborting (fail-closed)" \
+    "the failure names the unsupported advisor value"
+  check_empty "${CASE_HOME}/dry.out" \
+    "an unknown advisor runs no docker session"
+  check_not_contains "${STUB_LOG}" \
+    "network create" \
+    "the abort happens before any fence provisioning"
+  finish_case
+}
+
 run_case "docker-session-run-provider-fence-anthropic" case_docker_session_run_provider_fence_anthropic
 run_case "docker-session-run-provider-fence-openai" case_docker_session_run_provider_fence_openai
 run_case "docker-session-run-provider-ollama-local" case_docker_session_run_provider_ollama_local
@@ -240,3 +397,8 @@ run_case "docker-session-run-provider-missing-key-fails-closed" case_docker_sess
 run_case "docker-session-run-provider-missing-ollama-cloud-key-fails-closed" case_docker_session_run_provider_missing_ollama_cloud_key_fails_closed
 run_case "docker-session-run-provider-unknown-fails-closed" case_docker_session_run_provider_unknown_fails_closed
 run_case "docker-session-run-provider-bridge-carve" case_docker_session_run_provider_bridge_carve
+run_case "docker-session-run-advisor-fence-openai" case_docker_session_run_advisor_fence_openai
+run_case "docker-session-run-advisor-same-host-no-dup" case_docker_session_run_advisor_same_host_no_dup
+run_case "docker-session-run-advisor-ollama-local" case_docker_session_run_advisor_ollama_local
+run_case "docker-session-run-advisor-unset-unchanged" case_docker_session_run_advisor_unset_unchanged
+run_case "docker-session-run-advisor-unknown-fails-closed" case_docker_session_run_advisor_unknown_fails_closed

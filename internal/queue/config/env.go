@@ -34,35 +34,40 @@ func (l Labels) ok() bool {
 }
 
 type Env struct {
-	Repo                  string
-	RepoDir               string
-	Slug                  string
-	Root                  string
-	LogDir                string
-	TokenBin              string
-	UnitDir               string
-	LockFile              string
-	WorktreeDir           string
-	MaxParallel           string
-	TimerInterval         string
-	Pgrep                 string
-	StaleMinutes          string
-	StatsQuietMinutes     string
-	TimeoutSeconds        string
-	WatchSeconds          string
-	ConflictMaxAttempts   string
-	CIMaxAttempts         string
-	StallSeconds          string
-	StallMaxAttempts      string
-	StallRecover          string
-	StallProbe            string
-	CheckpointGrace       string
-	Sandbox               string
-	EgressAllowHosts      string
-	DockerImage           string
-	Signals               string
-	Model                 string
-	Provider              string
+	Repo                string
+	RepoDir             string
+	Slug                string
+	Root                string
+	LogDir              string
+	TokenBin            string
+	UnitDir             string
+	LockFile            string
+	WorktreeDir         string
+	MaxParallel         string
+	TimerInterval       string
+	Pgrep               string
+	StaleMinutes        string
+	StatsQuietMinutes   string
+	TimeoutSeconds      string
+	WatchSeconds        string
+	ConflictMaxAttempts string
+	CIMaxAttempts       string
+	StallSeconds        string
+	StallMaxAttempts    string
+	StallRecover        string
+	StallProbe          string
+	CheckpointGrace     string
+	Sandbox             string
+	EgressAllowHosts    string
+	DockerImage         string
+	Signals             string
+	Model               string
+	Provider            string
+	// #1239: the opt-in advisor provider/model. Both default to the
+	// zero string — the advisor stays disabled while unset, and the
+	// credential, never stored on Env, is resolved only to validate.
+	Advisor               string
+	AdvisorModel          string
 	BotUser               string
 	ReviewStateFile       string
 	CIStateFile           string
@@ -562,7 +567,11 @@ func NewEnv(repo, repoDir string) *Env {
 		// Normalized like the file layer's provider knob: trimmed and
 		// lowercased, so Anthropic/ANTHROPIC and anthropic are one
 		// value.
-		Provider:              strings.ToLower(strings.TrimSpace(os.Getenv("QUEUE_PROVIDER"))),
+		Provider: strings.ToLower(strings.TrimSpace(os.Getenv("QUEUE_PROVIDER"))),
+		// #1239: the opt-in advisor switch — same normalization as
+		// the worker provider; unset stays unset (advisor disabled).
+		Advisor:               strings.ToLower(strings.TrimSpace(os.Getenv("QUEUE_ADVISOR"))),
+		AdvisorModel:          strings.TrimSpace(os.Getenv("QUEUE_ADVISOR_MODEL")),
 		BotUser:               botUser,
 		ReviewStateFile:       PathMaybeHome(os.Getenv("QUEUE_REVIEW_STATE_FILE"), filepath.Join(root, "review-state.json")),
 		CIStateFile:           PathMaybeHome(os.Getenv("QUEUE_CI_STATE_FILE"), filepath.Join(root, "ci-state.json")),
