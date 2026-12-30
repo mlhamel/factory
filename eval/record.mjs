@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Record a manual eval run (e.g. OpenHands through Canvas) in the history log
+// Record a manual eval run (an agent outside the harness) in the history log
 // and regenerate SUMMARY.md. Per-check detail is unknown for manual runs, so
 // checks is empty. See specs/measure-eval-v1.md.
 import path from "node:path";

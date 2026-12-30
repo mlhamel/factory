@@ -78,7 +78,7 @@ Prerequisites:
   prints a `skipped` line and the reusable falls back to the
   opencode default model.
 - secrets sources, in order: `GITHUB_APP_ID` /
-  `GITHUB_APP_KEY` env, else the OpenHands files
+  `GITHUB_APP_KEY` env, else the App files
   `~/.config/openhands/github-app.conf` (`GITHUB_APP_ID=` line) and
   `~/.config/openhands/github-app.pem`; `OLLAMA_API_KEY` env.
 

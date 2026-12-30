@@ -188,7 +188,7 @@ new_case() {
   export HOME="${CASE_HOME}" STUB_LOG
   # Stubs win (CASE_BIN is first); the rest is inherited so real tools
   # resolve wherever they happen to live — python3 is /usr/local/bin here
-  # (python3.13), and the oc-tokens fixtures plus the openhands config
+  # (python3.13), and the oc-tokens fixtures plus the GitHub App conf
   # validity check need it.
   PATH="${CASE_BIN}:${PATH}"
   export PATH

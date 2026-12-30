@@ -8,10 +8,10 @@
 # a minimal tracked tree of Dockerfiles so a case can never touch the live
 # tree. fault=1 plants a DL-FAULT marker comment the fake hadolint reports as
 # a finding (the real hadolint is never needed here); a clean exact-name
-# Dockerfile (openhands/Dockerfile) sits in each tree too.
+# Dockerfile (extra/Dockerfile) sits in each tree too.
 dockerfile_lint_fixture() {
   local root="$1" fault="$2"
-  mkdir -p "${root}/docker/projects" "${root}/openhands"
+  mkdir -p "${root}/docker/projects" "${root}/extra"
   # shellcheck disable=SC2153
   cp "${ROOT}/opencode/bin/lint-dockerfiles" "${root}/"
   if [ "${fault}" -eq 1 ]; then
@@ -24,7 +24,7 @@ dockerfile_lint_fixture() {
     printf 'FROM factory-queue-base\nRUN echo hi\n' \
       > "${root}/docker/projects/factory.Dockerfile"
   fi
-  printf 'FROM debian:13-slim\nRUN echo hi\n' > "${root}/openhands/Dockerfile"
+  printf 'FROM debian:13-slim\nRUN echo hi\n' > "${root}/extra/Dockerfile"
   git -C "${root}" init -q -b main
   git -C "${root}" add -A
 }
@@ -86,7 +86,7 @@ case_dockerfile_lint_findings() {
   check_contains "${CASE_HOME}/out.log" \
     "docker/projects/factory.Dockerfile:2 DL3070" \
     "nested Dockerfile finding reported as path:line"
-  check_not_contains "${CASE_HOME}/out.log" "openhands/Dockerfile" \
+  check_not_contains "${CASE_HOME}/out.log" "extra/Dockerfile" \
     "clean Dockerfile is not reported"
   check_contains "${CASE_HOME}/err.log" "2 finding(s) across 3 Dockerfile(s)" \
     "summary counts findings and scanned files"

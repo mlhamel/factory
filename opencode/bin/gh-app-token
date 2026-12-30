@@ -19,13 +19,13 @@
 #   GITHUB_APP_ID        Required, numeric App identifier (not a secret).
 #   GITHUB_APP_KEY_FILE  App private key, default
 #                        /run/openhands-github-app.pem (read-only
-#                        bind-mount inside the Canvas container).
+#                        key file baked into session images).
 #   GITHUB_API           API base, default https://api.github.com.
 #
 # Host fallback: when the env vars are unset — opencode running directly
-# on the host, not in the Canvas container — they resolve from the shared
-# host files under ~/.config/openhands/, the same App, key and conf the
-# OpenHands wiring uses (see docs/github-app-opencode.md). The App id
+# on the host, not in a session container — they resolve from the shared
+# host files under ~/.config/openhands/ (see docs/github-app-opencode.md).
+# The App id
 # also rings from the conf file $GITHUB_APP_CONF names — the conf a
 # setup pass records — before that user config path; GITHUB_APP_ID and
 # --app-id still win over it. The conf is parsed, never sourced. In the

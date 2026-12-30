@@ -329,7 +329,7 @@ gh-app-uninstall: ## remove the GitHub App setup
 
 ##@ Machine bootstrap
 
-sync: ## converge opencode, Director, Canvas + web UI to the versions.env pins (./sync.sh --check = report-only)
+sync: ## converge host opencode, Director, session images, web UI, queue drainer + gVisor to the versions.env pins (./sync.sh --check = report-only)
 	./sync.sh
 
 brew-bundle-install: ## install the homebrew/Brewfile (macOS only)

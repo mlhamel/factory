@@ -47,8 +47,8 @@ stays paste-safe anywhere):
 
 ## On a machine wired with the GitHub App
 
-On a machine wired with the GitHub App (opencode on the host, or the
-Canvas container), the agent runs the block itself — and `gh` needs the
+On a machine wired with the GitHub App (opencode on the host, or a queue
+docker session), the agent runs the block itself — and `gh` needs the
 App token, not the human's stored auth: prefix the PR command with the
 helper, `gh-app-token gh pr create …` (it mints a fresh token per call).
 `git push` needs no prefix — the helper is the git credential helper.

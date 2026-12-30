@@ -195,9 +195,9 @@ check_github_app() {
     row warn "github app" "skipped (SKIP_GH_APP=1)"
     return 0
   fi
-  # Same layout the OpenHands wiring uses (openhands/README.md): the key
-  # and the App ID live under ~/.config/openhands/, the helper shim is
-  # staged into ~/.local/bin by opencode/gh-app.sh install.
+  # Same layout opencode/gh-app.sh stages: the key and the App ID live
+  # under ~/.config/openhands/, the helper shim is staged into
+  # ~/.local/bin by opencode/gh-app.sh install.
   local key_file="${HOME}/.config/openhands/github-app.pem"
   local conf_file="${HOME}/.config/openhands/github-app.conf"
   local helper="${HOME}/.local/bin/gh-app-token"

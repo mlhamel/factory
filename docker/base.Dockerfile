@@ -87,8 +87,8 @@ RUN set -eu \
     && opencode --version | grep -q "${OPENCODE_VERSION}" \
     && opencode --version
 
-# gh-app-token — the same script the host drainer and the Canvas wiring
-# use. Sessions resolve GITHUB_APP_ID / GITHUB_APP_KEY_FILE at runtime
+# gh-app-token — the same helper script the host drainer stages into
+# ~/.local/bin. Sessions resolve GITHUB_APP_ID / GITHUB_APP_KEY_FILE at runtime
 # (docker run -e + read-only key bind), or fall back to the mounted
 # github-app.conf/github-app.pem files exactly like the host.
 COPY opencode/bin/gh-app-token /usr/local/bin/gh-app-token

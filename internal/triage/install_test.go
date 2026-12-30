@@ -305,7 +305,7 @@ func TestInstallFallsBackToAppFiles(t *testing.T) {
 		t.Fatalf("Install: %v", err)
 	}
 	if strings.Contains(out, "source missing") {
-		t.Errorf("the openhands files should cover both secrets:\n%s", out)
+		t.Errorf("the App conf files should cover both secrets:\n%s", out)
 	}
 	log := envLog(t, "GH_STUB_LOG")
 	for _, want := range []string{

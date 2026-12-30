@@ -217,7 +217,7 @@ func appRecoverSlug(id, keyPath string) (string, error) {
 }
 
 // appMintInProc mints through the built-in ghapp implementation (the
-// core port of the four openhands helper modes), in process: no
+// core port of the four gh-app helper modes), in process: no
 // checkout, no symlinked helper, no token crossing a pipe. The closure
 // pins the exact pair being probed — never the ambient resolution —
 // while every other variable (the GITHUB_API root included) falls
