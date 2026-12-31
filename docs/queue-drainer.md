@@ -2749,6 +2749,7 @@ under _Docker sandbox mode_):
 | `advisor_budget_count`  | `QUEUE_ADVISOR_BUDGET_COUNT`  | `6`                                                               | advisor consults one issue may spend across every session and phase (integer ≥ 0; exactly `0` = every consult denied and recorded; needs `advisor`; see _Advisor consult budget_)                                                                                                   |
 | `advisor_budget_cost`   | `QUEUE_ADVISOR_BUDGET_COST`   | (no ceiling)                                                     | dollar ceiling on the consult spend one issue accumulates, estimated over the pricing table (number ≥ 0; `0`/unset = no ceiling; needs `advisor`; see _Advisor consult budget_)                                                                                                     |
 | `advisor_strikes`       | `QUEUE_ADVISOR_STRIKES`       | `2`                                                               | applied contradiction consults an issue may accumulate before its next tallied claim escalates to the strong model instead of parking (integer ≥ 0; `0` = the stop rule off; needs `advisor`; see _Advisor consult budget_)                                                        |
+| `advisor_redemptions`   | `QUEUE_ADVISOR_REDEPTIONS`    | `1`                                                               | strong-model redemption passes one unproductive episode may spend before its tallied claims park again — the cap that keeps the stop rule's park reachable (integer ≥ 0; `0` = the stop rule never arms; needs `advisor`; see _Advisor consult budget_)                             |
 | `signals`               | `QUEUE_SIGNALS`               | `conflicts,ci,reviews`                                            | respond tick order, quoted csv of those tokens, `flip` opt-in (a token may be dropped; unknown tokens are refused)                                                                                                                                                                  |
 | `conflict_max_attempts` | `QUEUE_CONFLICT_MAX_ATTEMPTS` | `3`                                                               | conflict sessions one head sha may get (integer ≥ 1)                                                                                                                                                                                                                                |
 | `ci_max_attempts`       | `QUEUE_CI_MAX_ATTEMPTS`       | `2`                                                               | CI-fix sessions one head sha may get (integer ≥ 1); the exhausted pin is `@<n>!` and the PR parks `needs-human`                                                                                                                                                                     |
@@ -2771,10 +2772,12 @@ below 1, an unknown signal token, an `egress_allow_hosts` value whose
 csv trims to nothing, an `image` value that trims to nothing, an
 unknown `provider` or `backend` value or a `provider`/`backend` pair
 that disagree (they are one knob, the mis-pasted value never echoed),
-an unknown `advisor` value, an `advisor_model` set without its
-`advisor`, an empty `advisor` or `advisor_model` value, an
-`advisor_budget_count`/`advisor_strikes` below 0 or a non-numeric or
-negative `advisor_budget_cost`, or any
+an unknown `advisor` value, an `advisor_model` or an
+`advisor_budget_count`/`advisor_budget_cost`/`advisor_strikes`/
+`advisor_redemptions` set without its `advisor`, an empty `advisor`
+or `advisor_model` value, an
+`advisor_budget_count`/`advisor_strikes`/`advisor_redemptions` below
+0 or a non-numeric or negative `advisor_budget_cost`, or any
 broken syntax aborts every
 command at dispatch with `factory.toml: line N: …` naming the problem
 — a typo'd key can never silently fall back to its default. No
@@ -2788,11 +2791,12 @@ source — `default`, `default + file` or `default + env`.
 
 ## Knobs
 
-The sixteen
+The seventeen
 drainer behavior knobs below — `QUEUE_MAX_PARALLEL`,
 `QUEUE_MODEL`, `QUEUE_PROVIDER`, `QUEUE_ADVISOR`,
 `QUEUE_ADVISOR_MODEL`, `QUEUE_ADVISOR_BUDGET_COUNT`,
 `QUEUE_ADVISOR_BUDGET_COST`, `QUEUE_ADVISOR_STRIKES`,
+`QUEUE_ADVISOR_REDEPTIONS`,
 `QUEUE_SIGNALS`,
 `QUEUE_CONFLICT_MAX_ATTEMPTS`,
 `QUEUE_TIMEOUT_SECONDS`, `QUEUE_STALL_SECONDS`,
@@ -3127,6 +3131,27 @@ While a marker exists, every consult for the issue is denied
 relabel-back approval supersedes the episode and consumes any marker
 the redemption pass never got to, so nothing stays refused for an
 episode nobody escalates.
+
+The arming decision re-fires off the advisory ledger: when the
+redemption pass also ends unproductive, the next tallied claim
+re-arms the escalation. `advisor_redemptions` (default `1`,
+`0` = the stop rule never arms and the tallied claim parks;
+malformed or negative falls back to the default) ceils how many
+redemptions one episode may spend — the grant rides the unproductive
+ledger and is recorded only after the marker write is verified on
+disk, so an episode cannot burn a redemption on an untrackable arm.
+At the spent cap the rule stays off and the tallied claim parks at
+the threshold: the advisor may keep contradicting, but the park — the
+human escape — stays reachable.
+
+A marker is trusted only while the advisor pair is configured. A
+stale marker — the advisor left the `factory.toml` mid-episode — is
+cleared at the claim-time gate with a say-line, and the tallied claim
+parks like any other instead of steering a regular worker pass as if
+it were the strong model. The same fail-closed check guards the
+redemption pass itself: a launch whose advisor provider or model
+resolves to nothing clears the marker, says a WARNING and parks the
+issue needs-human rather than launching a half-named session.
 
 Degrade-not-wedge holds for the budget too: a ledger or pricing read
 failure proceeds without the cap it wanted, a marker or denial write

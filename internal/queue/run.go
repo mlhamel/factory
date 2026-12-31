@@ -1233,6 +1233,20 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 		copied.Provider = strings.ToLower(strings.TrimSpace(e.Advisor))
 		copied.Model = strings.TrimSpace(e.AdvisorModel)
 		clearEscalationMarker(e, t.n)
+		if copied.Provider == "" || copied.Model == "" {
+			// #1241 review fix: belt and braces behind the
+			// arm-site gate — with the advisor pair missing
+			// there is no strong model to hand the pass to, and
+			// launching would silently ride the regular worker
+			// model under an escalated-shaped claim. Fail
+			// closed: needs-human, not a mis-modelled session.
+			say(fmt.Sprintf("queue: issue #%s: WARNING escalated episode with no advisor pair configured — needs-human\n", t.n))
+			reason := fmt.Sprintf("escalated episode could not resolve the advisor session model (%s/%s) — set the advisor provider and model, see %s", copied.Provider, copied.Model, t.logFile)
+			if err := blockIssue(e, repo, t.n, reason, ""); err != nil {
+				return false, err
+			}
+			return true, nil
+		}
 		say(fmt.Sprintf("queue: issue #%s: escalated episode — one strong-model pass (%s/%s)\n", t.n, copied.Provider, copied.Model))
 		e = copied
 	}
@@ -1586,8 +1600,34 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 			// threshold of zero keeps the rule off, and a
 			// ledger read failure degrades to never escalating.
 			escStrikes, escalate := consultEscalationArmed(e, t.n)
+			if escalate && !consultEscalationPossible(e) {
+				// #1241 review fix: arming is an advisor act —
+				// with the advisor provider or its model gone
+				// the marker would steer a regular worker pass
+				// as if it were the strong model, so the rule
+				// stays off and the tallied claim parks.
+				escalate = false
+			}
+			if escalate && !consultRedemptionAvailable(e, t.n) {
+				// #1241 review fix: the arm decision re-fires on
+				// every tallied requeue off the advisory ledger,
+				// so the episode's redemption cap
+				// (advisor_redemptions) is what keeps the park —
+				// the human escape — reachable when the advisor
+				// keeps contradicting.
+				escalate = false
+			}
 			if escalate {
 				writeEscalationMarker(e, t.n, t.stamp, escStrikes, e.GetAdvisorStrikes(), say)
+				// writeEscalationMarker reports nothing, so the
+				// redemption is spent only after the marker is
+				// verified on disk; a denied redemption parks
+				// this episode instead of promising a strong
+				// model the queue cannot name.
+				if !escalationMarkerExists(e, t.n) || !unproductiveGrantRedemption(e, t.n) {
+					say(fmt.Sprintf("queue: issue #%s: WARNING could not record the advisor escalation — parking instead\n", t.n))
+					escalate = false
+				}
 			}
 			escNote := note
 			nextClaim := "the next claim attempt parks it"

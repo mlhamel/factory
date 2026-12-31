@@ -1071,6 +1071,69 @@ func TestAdvisorModelWithoutAdvisorIsAnInertKnob(t *testing.T) {
 	assertConfigRow(t, out, "advisor_model oai/gpt-5 env")
 }
 
+// #1241: the four budget knobs ride the advisor pair rule — each one
+// is dead weight while the advisor is off, so a file may not carry a
+// budget key alone; the error names the key and the file.
+func TestAdvisorBudgetKeysWithoutAdvisorAreInertKnobs(t *testing.T) {
+	for _, key := range []string{"advisor_budget_count", "advisor_budget_cost", "advisor_strikes", "advisor_redemptions"} {
+		t.Run(key, func(t *testing.T) {
+			dir := pinKnobEnv(t)
+			path := filepath.Join(dir, configTestToml)
+			if err := os.WriteFile(path, []byte(
+				"provider = \"anthropic\"\n"+key+" = 1\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ParseRepoConfig(path); err == nil {
+				t.Fatalf("%s alone must refuse to parse, got nil", key)
+			} else if !strings.Contains(err.Error(), key+" set without advisor") {
+				t.Errorf("the error must name the pair rule for %s, got %q", key, err.Error())
+			} else if !strings.Contains(err.Error(), path) {
+				t.Errorf("the error must name the file, got %q", err.Error())
+			}
+		})
+	}
+}
+
+// #1241: advisor_redemptions shares the budget integer case — 0 is
+// the legal explicit off (the stop rule never arms, the episode parks
+// at the threshold) while a negative or a non-integer is refused.
+// The advisor line rides along: the pair rule refuses a lone budget
+// key before the parse case is ever reached.
+func TestParseRepoConfigAdvisorRedemptions(t *testing.T) {
+	cases := []struct {
+		raw  string
+		ok   bool
+		want string
+	}{
+		{"0", true, "0"},
+		{"1", true, "1"},
+		{"3", true, "3"},
+		{"-1", false, ""},
+		{"abc", false, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.raw, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), configTestToml)
+			if err := os.WriteFile(path, []byte("advisor = \"ollama\"\nadvisor_redemptions = "+c.raw+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := ParseRepoConfig(path)
+			if c.ok {
+				if err != nil {
+					t.Fatalf("advisor_redemptions = %s must parse, got: %v", c.raw, err)
+				}
+				if !cfg.set["advisor_redemptions"] || cfg.values["advisor_redemptions"] != c.want {
+					t.Fatalf("advisor_redemptions = %q with file %q, want set %v = %q", cfg.values["advisor_redemptions"], c.raw, true, c.want)
+				}
+				return
+			}
+			if err == nil || cfg != nil {
+				t.Fatalf("advisor_redemptions = %v must not parse, got (%v, %v)", c.raw, cfg, err)
+			}
+		})
+	}
+}
+
 // TestRepoConfigAdvisorPrecedence mirrors the worker knobs: the file
 // lowercases the advisor switch, the env beats the file, an env var
 // that merely holds whitespace counts as unset (file wins) and the

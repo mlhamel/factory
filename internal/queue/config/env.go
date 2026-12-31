@@ -73,9 +73,14 @@ type Env struct {
 	// consults per issue (0 = an explicit zero budget), the cost cap
 	// is unset by default — no ceiling — and the contradiction
 	// threshold defaults to two (0 = the escalation stop rule off).
-	AdvisorBudgetCount    string
-	AdvisorBudgetCost     string
-	AdvisorStrikes        string
+	AdvisorBudgetCount string
+	AdvisorBudgetCost  string
+	AdvisorStrikes     string
+	// #1241: the per-episode strong-model redemption cap — how many
+	// times one unproductive episode is allowed to arm the escalation
+	// (default 1; 0 = the stop rule never arms and the tallied claim
+	// parks; malformed or negative falls back to 1).
+	AdvisorRedemptions    string
 	BotUser               string
 	ReviewStateFile       string
 	CIStateFile           string
@@ -293,6 +298,21 @@ func (e *Env) GetAdvisorStrikes() int {
 	n, err := strconv.Atoi(strings.TrimSpace(e.AdvisorStrikes))
 	if err != nil || n < 0 {
 		return 2
+	}
+	return n
+}
+
+// GetAdvisorRedemptions is the #1241 per-episode strong-model
+// redemption cap: how many times one unproductive episode may arm the
+// escalation and hand its tallied claim the strong-model pass instead
+// of the park. The default is one redemption; a malformed or negative
+// setting falls back to it. Exactly 0 is the explicit off — the stop
+// rule never arms and the tallied claim parks as before. Like the
+// rest of the budget, inert while the advisor is unset.
+func (e *Env) GetAdvisorRedemptions() int {
+	n, err := strconv.Atoi(strings.TrimSpace(e.AdvisorRedemptions))
+	if err != nil || n < 0 {
+		return 1
 	}
 	return n
 }
@@ -621,6 +641,7 @@ func NewEnv(repo, repoDir string) *Env {
 		AdvisorBudgetCount:  os.Getenv("QUEUE_ADVISOR_BUDGET_COUNT"),
 		AdvisorBudgetCost:   os.Getenv("QUEUE_ADVISOR_BUDGET_COST"),
 		AdvisorStrikes:      os.Getenv("QUEUE_ADVISOR_STRIKES"),
+		AdvisorRedemptions:  os.Getenv("QUEUE_ADVISOR_REDEPTIONS"),
 		StallRecover:        os.Getenv("QUEUE_STALL_RECOVER"),
 		StallProbe:          os.Getenv("QUEUE_STALL_PROBE"),
 		CheckpointGrace:     os.Getenv("QUEUE_CHECKPOINT_GRACE"),

@@ -823,6 +823,77 @@ func TestConsultEscalationArmedStopRule(t *testing.T) {
 	}
 }
 
+// #1241 review fix: the arm decision is an advisor act — with the
+// advisor provider or its model missing there is no strong model to
+// hand the pass to, and the rule stays off instead of looping a
+// marker through regular worker passes.
+func TestConsultEscalationPossibleRequiresAdvisorPair(t *testing.T) {
+	st := consultTestEnv(t)
+	st.Advisor, st.AdvisorModel = "", ""
+	if consultEscalationPossible(st) {
+		t.Fatal("no advisor: the stop rule must stay off")
+	}
+	st.Advisor, st.AdvisorModel = "stubadvisor", ""
+	if consultEscalationPossible(st) {
+		t.Fatal("advisor without a model: no strong model to hand to")
+	}
+	st.Advisor, st.AdvisorModel = "stubadvisor", "   "
+	if consultEscalationPossible(st) {
+		t.Fatal("a blank model must not count as configured")
+	}
+	st.Advisor, st.AdvisorModel = "stubadvisor", "advisor-large"
+	if !consultEscalationPossible(st) {
+		t.Fatal("advisor with a model: the stop rule is live")
+	}
+}
+
+// #1241 review fix: the episode's redemption cap (advisor_redemptions)
+// is what keeps the stop rule from re-arming forever — a cap spent
+// redemptions back into the park, the human escape.
+func TestConsultRedemptionAvailableCapsReArm(t *testing.T) {
+	newEnv := func() (*Env, string) {
+		state := filepath.Join(t.TempDir(), "unproductive-state.json")
+		e := consultTestEnv(t)
+		e.UnproductiveStateFile = state
+		seed := unproductiveState{"7": {Count: unproductiveMaxAttempts, Redeemed: 0}}
+		if err := writeUnproductive(e, seed); err != nil {
+			t.Fatal(err)
+		}
+		return e, state
+	}
+	e, state := newEnv()
+	if !consultRedemptionAvailable(e, "7") {
+		t.Fatal("a fresh tally at the default cap of 1 must allow the arm")
+	}
+	if err := writeUnproductive(e, unproductiveState{"7": {Count: unproductiveMaxAttempts, Redeemed: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	if consultRedemptionAvailable(e, "7") {
+		t.Fatalf("at cap: the arm must be denied (file %s)", state)
+	}
+	// A zero cap is the explicit off — the rule never arms and the
+	// tallied claim parks at the threshold.
+	e, _ = newEnv()
+	e.AdvisorRedemptions = "0"
+	if consultRedemptionAvailable(e, "7") {
+		t.Fatal("a zero cap must deny every arm")
+	}
+	// A malformed cap falls back to the default one redemption.
+	e, _ = newEnv()
+	e.AdvisorRedemptions = "many"
+	if !consultRedemptionAvailable(e, "7") {
+		t.Fatal("a malformed cap must fall back to the default (1)")
+	}
+	// A missing tally is a belt-and-braces refusal: the arm site only
+	// runs after a successful advance, so an unreadable ledger
+	// degrades to parking, not to a free arm.
+	e = consultTestEnv(t)
+	e.UnproductiveStateFile = filepath.Join(t.TempDir(), "unproductive-state.json")
+	if consultRedemptionAvailable(e, "7") {
+		t.Fatal("a missing tally must refuse the arm")
+	}
+}
+
 // clearEscalationMarker consumes every marker the issue carries and
 // stays a no-op on an issue with none.
 func TestConsultEscalationMarkerClear(t *testing.T) {

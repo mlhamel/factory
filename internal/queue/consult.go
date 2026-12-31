@@ -567,6 +567,29 @@ func consultEscalationArmed(e *Env, issue string) (strikes int, armed bool) {
 	return applied - 1, true
 }
 
+// consultEscalationPossible gates the #1241 stop rule on the advisor
+// pair actually running: consultEnabled sees only the provider, while
+// an armed episode hands its whole pass to the strong model — with
+// either half missing there is no strong model to hand to, and the
+// rule stays off (the tallied claim parks as it did before #1239).
+func consultEscalationPossible(e *Env) bool {
+	return consultEnabled(e) && strings.TrimSpace(e.AdvisorModel) != ""
+}
+
+// consultRedemptionAvailable reports whether the tallied episode may
+// spend one of its strong-model redemptions: the stop rule re-arms
+// off the advisory ledger on every tallied requeue, so without a
+// per-episode cap (advisor_redemptions) an advisor that keeps
+// contradicting would rewrite the marker forever and the park — the
+// human escape — is unreachable. The arm site runs only after a
+// successful tally advance, so a missing record is belt-and-braces:
+// refuse it and park.
+func consultRedemptionAvailable(e *Env, issue string) bool {
+	st := readUnproductive(e)
+	rec, ok := st[issue]
+	return ok && rec.Redeemed < e.GetAdvisorRedemptions()
+}
+
 // consultBudgetBlocked applies the #1241 per-issue budget rules to
 // the next consult attempt: the escalation marker first (the stop
 // rule already fired — consults stop for the whole episode), then
