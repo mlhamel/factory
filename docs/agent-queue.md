@@ -198,8 +198,8 @@ comments so no other body text can collide with it:
 
 ## Session provenance
 
-| Session         | Runner   | Model                      | Provider | Tokens            | Duration | Consult                                            |
-| --------------- | -------- | -------------------------- | -------- | ----------------- | -------- | -------------------------------------------------- |
+| Session         | Runner   | Model                      | Provider | Tokens            | Duration | Consult                                                         |
+| --------------- | -------- | -------------------------- | -------- | ----------------- | -------- | --------------------------------------------------------------- |
 | 20261222-221747 | opencode | ollama/glm-5.3-flash:cloud | ollama   | 1200 in / 340 out | 41.5s    | plan (zai-coding-plan/glm-4.6:480b-cloud, 10 in / 20 out, 5.5s) |
 
 <!-- queue-provenance:end -->
