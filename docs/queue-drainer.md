@@ -3036,6 +3036,15 @@ drainer restart and counts failed attempts too. Nothing is ever
 logged but the model id and provider name; the credential value never
 enters a packet, a record, a log or a prompt.
 
+Applied consults also ride the session's provenance (#1242): when the
+PR's provenance block is tagged, each applied consult joins the row's
+**Consult** cell — trigger, the raw model that answered, the token
+billing when known — and every distinct advisor model gains its own
+`model:<canonical>` label beside the worker pair, minted on demand and
+accumulating; failed and parse-failed attempts stay off (they never
+rode a prompt), and a missing label never decides the drain (see
+[session provenance](agent-queue.md#session-provenance)).
+
 The three phases, in the pass order:
 
 - **plan** — between the prompt build and the work-session launch: the

@@ -767,7 +767,15 @@ func runReviewTask(e *Env, repo string, t *reviewTask, secs int, say func(string
 	// refusal warns and the drain continues; the outcome above is
 	// already recorded and never re-decided here.
 	if n, err := strconv.Atoi(t.n); err == nil && n > 0 {
-		tagSessionProvenance(e, repo, n, provenanceSessionFor(e, t.stamp, duration, usage), say)
+		// The trail read mirrors the launch-time consult's key
+		// (#1242): the review consult's record was minted under the
+		// launcher's (logIssue, stamp) — the closing issue when the
+		// task links one, the PR itself otherwise.
+		key := t.n
+		if t.closing != "" {
+			key = t.closing
+		}
+		tagSessionProvenance(e, repo, n, provenanceSessionFor(e, key, t.stamp, duration, usage), say)
 	}
 	var att passArtifact
 	if t.closing != "" {

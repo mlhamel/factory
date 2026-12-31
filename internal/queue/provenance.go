@@ -58,6 +58,32 @@ func provenanceLabels(runner, model string) []provenanceLabel {
 	return labels
 }
 
+// advisorProvenanceLabels extends a session's worker pair with the
+// advisor model labels its applied consult trails imply (#1242):
+// one `model:<canonical>` per distinct advisor model, the same
+// on-demand minting and color the worker's own model label follows —
+// accumulating by construction, and it never names the worker's
+// canonical model (that label already rides the worker pair). Empty
+// canonicals — a consult that recorded no model — are skipped per the
+// mint's empty-skip rule, and two consults on one model answer with a
+// single label.
+func advisorProvenanceLabels(trails []consultTrail, workerModel string) []provenanceLabel {
+	var labels []provenanceLabel
+	seen := make(map[string]bool)
+	if workerCanon := CanonicalizeProvenanceModel(workerModel); workerCanon != "" {
+		seen[workerCanon] = true
+	}
+	for _, tr := range trails {
+		canon := CanonicalizeProvenanceModel(tr.model)
+		if canon == "" || seen[canon] {
+			continue
+		}
+		seen[canon] = true
+		labels = append(labels, provenanceLabel{"model:" + canon, provenanceModelLabelColor})
+	}
+	return labels
+}
+
 // EnsureProvenanceLabels lands the provenance labels (#1065) on an
 // issue: `agent:<runner>` and `model:<canonical-model>`, minted on
 // demand and attached add-only. Idempotent by construction:
@@ -78,7 +104,16 @@ func provenanceLabels(runner, model string) []provenanceLabel {
 // Every other gh failure returns to the caller wrapped — provenance is
 // best-effort by wiring (#1066), never by swallowing.
 func EnsureProvenanceLabels(e *Env, repo string, number int, runner, model string) error {
-	want := provenanceLabels(runner, model)
+	return ensureProvenanceLabelSet(e, repo, number, provenanceLabels(runner, model))
+}
+
+// ensureProvenanceLabelSet is EnsureProvenanceLabels' engine over an
+// arbitrary want-list (#1242): mint on demand, never rewrite, attach
+// add-only — the exact discipline the doc above carries. The tag
+// path extends the worker's pair with the session's advisor model
+// labels through this same engine, so one listing, one mint pass and
+// one attach pass lands them all.
+func ensureProvenanceLabelSet(e *Env, repo string, number int, want []provenanceLabel) error {
 	if len(want) == 0 {
 		return nil
 	}

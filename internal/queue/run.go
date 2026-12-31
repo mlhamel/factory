@@ -1336,7 +1336,11 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 		// effort: any refusal warns and the drain continues with
 		// its outcome unchanged.
 		if n := prNumberOfURL(first); n > 0 {
-			tagSessionProvenance(e, repo, n, provenanceSessionFor(e, t.stamp, duration, usage), say)
+			// The trail read keys the (t.n, t.stamp) every consult
+			// hook minted under (#1242): the pass's own plan consult
+			// sits beside its log; a requeue consult rides the
+			// requeued-away pass's stamp, never this fresh one.
+			tagSessionProvenance(e, repo, n, provenanceSessionFor(e, t.n, t.stamp, duration, usage), say)
 		}
 	}
 

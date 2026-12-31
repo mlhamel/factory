@@ -180,7 +180,10 @@ and each review-family pass (respond, conflicts, ci, review) — stamps its
 provenance on the pull request it worked (#1066). Two artifacts, tagged
 after `SessionRun` returns and both best-effort: a labeling step lands the
 `agent:<runner>` and `model:<canonical>` labels through the minting engine
-(#1065), then a body step appends one table row per session to the PR's
+(#1065) plus one `model:<canonical>` per distinct advisor model that
+influenced the session (#1242 — minted on demand and idempotent, never
+removed; the worker's own model needs no second label), then a body step
+appends one table row per session to the PR's
 provenance block. A failure in either step prints a visible `WARNING could
 not tag PR #N` line and the drain carries on — the step refuses to
 re-decide the session's outcome, the issue's queue-state labels, or the
@@ -195,9 +198,9 @@ comments so no other body text can collide with it:
 
 ## Session provenance
 
-| Session         | Runner   | Model                      | Provider | Tokens            | Duration |
-| --------------- | -------- | -------------------------- | -------- | ----------------- | -------- |
-| 20261222-221747 | opencode | ollama/glm-5.3-flash:cloud | ollama   | 1200 in / 340 out | 41.5s    |
+| Session         | Runner   | Model                      | Provider | Tokens            | Duration | Consult                                                         |
+| --------------- | -------- | -------------------------- | -------- | ----------------- | -------- | --------------------------------------------------------------- |
+| 20261222-221747 | opencode | ollama/glm-5.3-flash:cloud | ollama   | 1200 in / 340 out | 41.5s    | plan (zai-coding-plan/glm-4.6:480b-cloud, 10 in / 20 out, 5.5s) |
 
 <!-- queue-provenance:end -->
 ```
@@ -216,13 +219,24 @@ never a guess, and the block carries no tokens, keys or auth material:
   `unknown`.
 - **Duration** — wall-clock seconds, the same figure the cost record
   carries.
+- **Consult** (#1242) — the advisor trail, `"; "`-joined when a session
+  consulted more than once: each applied consult as
+  `trigger (model, <in> in / <out> out, <s>s)`, with the billing and
+  seconds pieces dropped when the record does not carry them; `none`
+  when the session consulted with no applied reply. Failed and
+  parse-failed attempts stay off — they never rode a prompt, so they
+  did not influence the session — and their records remain in the log
+  dir and `costs.jsonl`.
 
 Re-running the same stamp replaces that session's row in place; prior
 sessions' rows survive verbatim, and everything outside the block —
 including the `Closes #N` closing reference — is left byte-for-byte
 untouched. The body is fetched plain and written back through the REST
 PATCH (`gh api -X PATCH … --input payload.json` around a staged body,
-never `gh pr edit` — see above).
+never `gh pr edit` — see above). The header and separator re-render
+fresh on every tag pass, so a block written before #1242 (six columns)
+adds the new column without any migration: old rows keep their cells
+and gain an empty trail only when their own stamp is re-tagged.
 
 ## Triage — what makes a good agent task
 
