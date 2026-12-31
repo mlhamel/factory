@@ -27,13 +27,15 @@ import (
 // that does not parse records no hold at all, so the hold needs
 // positive evidence, never a guess.
 //
-// The default file is per-repo (beside the per-repo breaker state),
-// so two drain roots sharing one installation each spend one 403
-// mint per window until their own records form; a shared
-// QUEUE_LIMITER_STATE_FILE override across roots makes cross-root
-// gating immediate — valid only when the roots mint for the same
-// installation, since one App's red must not hold a different App's
-// mints for a window.
+// The default file is installation-scoped (#1264): beside every
+// root's queue.lock, at <install base>/limiter-state.json, so a 403
+// minted by one root holds every sibling root of the same
+// installation within the same window — no per-root cold starts in
+// front of an already-hot hold. The default presumes the one-App
+// installation this drainer deploys; QUEUE_LIMITER_STATE_FILE
+// re-scopes the file when a machine drains for more than one App
+// (one file per App) or pins it for tests and sandboxes — one App's
+// red must not hold a different App's mints for a window.
 
 // LimiterStateLimited is the state-file value: a positive hold
 // window. The zero behavior — no file, anything else — never holds.

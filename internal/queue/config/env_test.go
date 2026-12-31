@@ -31,6 +31,7 @@ func TestFromEnvReviewDefaults(t *testing.T) {
 	t.Setenv("QUEUE_BOT_USER", "")
 	t.Setenv("GITHUB_APP_CONF", "")
 	t.Setenv("QUEUE_REVIEW_STATE_FILE", "")
+	t.Setenv("QUEUE_LIMITER_STATE_FILE", "")
 
 	e := FromEnv()
 	if e.BotUser != "mlhamel-factory-agent[bot]" {
@@ -48,6 +49,9 @@ func TestFromEnvReviewDefaults(t *testing.T) {
 	}
 	if e.ReviewStateFile != filepath.Join(wantRoot, "review-state.json") {
 		t.Errorf("ReviewStateFile = %q, want <root>/review-state.json", e.ReviewStateFile)
+	}
+	if e.LimiterStateFile != filepath.Join(filepath.Dir(wantRoot), "limiter-state.json") {
+		t.Errorf("LimiterStateFile = %q, want the installation-scoped default beside every root (#1264)", e.LimiterStateFile)
 	}
 	if e.WorktreeDir != filepath.Join(wantRoot, "worktrees") {
 		t.Errorf("WorktreeDir = %q, want <root>/worktrees", e.WorktreeDir)
@@ -203,6 +207,19 @@ func TestFromEnvReviewStateFileExplicit(t *testing.T) {
 	e := FromEnv()
 	if e.ReviewStateFile != filepath.Join(home, "qstate.json") {
 		t.Errorf("ReviewStateFile = %q, want ~ expanded to %q", e.ReviewStateFile, filepath.Join(home, "qstate.json"))
+	}
+}
+
+func TestFromEnvLimiterStateFileExplicit(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("QUEUE_LOG_DIR", "")
+	t.Setenv("QUEUE_BOT_USER", "")
+	t.Setenv("QUEUE_LIMITER_STATE_FILE", "~/limiter.json")
+
+	e := FromEnv()
+	if e.LimiterStateFile != filepath.Join(home, "limiter.json") {
+		t.Errorf("LimiterStateFile = %q, want ~ expanded to %q", e.LimiterStateFile, filepath.Join(home, "limiter.json"))
 	}
 }
 
