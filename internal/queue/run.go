@@ -411,6 +411,11 @@ func RunTargeted(e *Env, args []string) (string, error) {
 	} else if teamMode {
 		prompt = buildScoutPrompt(e, repo, n, body, stamp)
 	}
+	// #1240 hook 1: one plan consult before the work session starts;
+	// its reply rides into the prompt as a clearly marked section.
+	if reply := advisePlan(e, n, stamp, body, prompt, say); reply != "" {
+		prompt += "\n\n" + reply + "\n"
+	}
 	task := &drainTask{
 		slot:    slot,
 		slotIdx: idx,
@@ -727,6 +732,11 @@ func claimNextTask(e *Env, repo string, say func(string), slot *os.File, idx int
 		prompt = buildIntegratorPrompt(e, repo, n, body, stamp)
 	} else if teamMode {
 		prompt = buildScoutPrompt(e, repo, n, body, stamp)
+	}
+	// #1240 hook 1: one plan consult before the work session starts;
+	// its reply rides into the prompt as a clearly marked section.
+	if reply := advisePlan(e, n, stamp, body, prompt, say); reply != "" {
+		prompt += "\n\n" + reply + "\n"
 	}
 	return &drainTask{
 		slot:    slot,
@@ -1517,7 +1527,19 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 				}
 				say(fmt.Sprintf("queue: issue #%s: unproductive pass %d of %d — requeued for a fresh session\n", t.n, count, unproductiveMaxAttempts))
 				freezeClaimProgress(e, repo, claimFile(t.logFile), "requeued — "+reason)
-				if err := requeueIssue(e, repo, t.n, reason+fmt.Sprintf(" (unproductive pass %d of %d)", count, unproductiveMaxAttempts), note); err != nil {
+				// #1240 hook 2: one consult on the repeated-error
+				// evidence before the fresh requeue; its reply rides
+				// the requeue note so the next pass reads it on the
+				// issue. Evidence is the bounded tail of the session
+				// log — never the whole transcript.
+				noteWithAdvice := note
+				if reply := adviseRequeue(e, t.n, t.stamp, reason, consultFileTail(t.logFile, consultEvidenceMaxBytes), say); reply != "" {
+					if noteWithAdvice != "" {
+						noteWithAdvice += "\n\n"
+					}
+					noteWithAdvice += reply
+				}
+				if err := requeueIssue(e, repo, t.n, reason+fmt.Sprintf(" (unproductive pass %d of %d)", count, unproductiveMaxAttempts), noteWithAdvice); err != nil {
 					return false, err
 				}
 				return true, nil

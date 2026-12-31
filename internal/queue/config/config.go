@@ -32,6 +32,7 @@ var configKnobs = []struct {
 	{"ci_max_attempts"},
 	{"stall_seconds"},
 	{"stall_max_attempts"},
+	{"consult_max"},
 	{"timeout_seconds"},
 	{"egress_allow_hosts"},
 	{"image"},
@@ -135,6 +136,19 @@ func parseRepoConfigLine(path string, lineno int, line string, cfg *repoConfig) 
 		return where(fmt.Sprintf("key %q has no value", key))
 	}
 	switch key {
+	case "consult_max":
+		// #1240: unlike the other integer knobs, 0 is a legal value
+		// here — the documented kill switch; a negative is not.
+		n, err := strconv.Atoi(raw)
+		if err != nil {
+			return where(fmt.Sprintf("%s takes an integer, got %q", key, raw))
+		}
+		if n < 0 {
+			return where(fmt.Sprintf("%s must be >= 0, got %d", key, n))
+		}
+		cfg.values[key] = raw
+		cfg.set[key] = true
+		return nil
 	case "max_parallel", "conflict_max_attempts", "ci_max_attempts", "stall_seconds", "stall_max_attempts", "timeout_seconds":
 		n, err := strconv.Atoi(raw)
 		if err != nil {
@@ -388,6 +402,7 @@ func applyRepoConfig(e *Env, cfg *repoConfig) map[string]string {
 		"ci_max_attempts":       e.CIMaxAttempts,
 		"stall_seconds":         e.StallSeconds,
 		"stall_max_attempts":    e.StallMaxAttempts,
+		"consult_max":           e.ConsultMax,
 		"timeout_seconds":       e.TimeoutSeconds,
 		"egress_allow_hosts":    e.EgressAllowHosts,
 		"image":                 e.DockerImage,
@@ -425,6 +440,8 @@ func applyRepoConfig(e *Env, cfg *repoConfig) map[string]string {
 				e.StallSeconds = val
 			case "stall_max_attempts":
 				e.StallMaxAttempts = val
+			case "consult_max":
+				e.ConsultMax = val
 			case "timeout_seconds":
 				e.TimeoutSeconds = val
 			case "egress_allow_hosts":
@@ -494,6 +511,12 @@ const RepoConfigScaffold = `# factory.toml — per-repo queue drainer config (v1
 # Stalled sessions one issue may burn through before the issue is parked
 # needs-human (>= 1). A non-stalled run resets the count.
 # stall_max_attempts = 3
+
+# Advisor consults (#1240) a pass may spend per phase — plan/split,
+# unproductive requeue, pre-review diff — when an advisor provider is
+# configured (default 1; 0 turns the consult machinery off entirely;
+# the phases are independent budgets). No advisor, no consults.
+# consult_max = 1
 
 # One drainer session's timeout in seconds (>= 1).
 # timeout_seconds = 3600
@@ -737,6 +760,8 @@ func configValue(e *Env, key string) string {
 		return strconv.Itoa(e.GetStallSeconds())
 	case "stall_max_attempts":
 		return strconv.Itoa(e.GetStallMaxAttempts())
+	case "consult_max":
+		return strconv.Itoa(e.GetConsultMax())
 	case "timeout_seconds":
 		return e.GetTimeoutSeconds()
 	case "egress_allow_hosts":

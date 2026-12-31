@@ -54,6 +54,7 @@ type Env struct {
 	CIMaxAttempts       string
 	StallSeconds        string
 	StallMaxAttempts    string
+	ConsultMax          string
 	StallRecover        string
 	StallProbe          string
 	CheckpointGrace     string
@@ -232,6 +233,19 @@ func (e *Env) GetStallMaxAttempts() int {
 	n, err := strconv.Atoi(strings.TrimSpace(e.StallMaxAttempts))
 	if err != nil || n < 1 {
 		return 3
+	}
+	return n
+}
+
+// GetConsultMax is the #1240 per-phase advisor-consult budget: how
+// many consults one (issue, stamp, trigger) triple may spend. The
+// default is one consult per phase; a malformed or negative setting
+// falls back to it. Exactly 0 disables the consult machinery without
+// touching the advisor provider configuration — the explicit off.
+func (e *Env) GetConsultMax() int {
+	n, err := strconv.Atoi(strings.TrimSpace(e.ConsultMax))
+	if err != nil || n < 0 {
+		return 1
 	}
 	return n
 }
@@ -556,6 +570,7 @@ func NewEnv(repo, repoDir string) *Env {
 		CIMaxAttempts:       os.Getenv("QUEUE_CI_MAX_ATTEMPTS"),
 		StallSeconds:        os.Getenv("QUEUE_STALL_SECONDS"),
 		StallMaxAttempts:    os.Getenv("QUEUE_STALL_MAX_ATTEMPTS"),
+		ConsultMax:          os.Getenv("QUEUE_CONSULT_MAX"),
 		StallRecover:        os.Getenv("QUEUE_STALL_RECOVER"),
 		StallProbe:          os.Getenv("QUEUE_STALL_PROBE"),
 		CheckpointGrace:     os.Getenv("QUEUE_CHECKPOINT_GRACE"),
