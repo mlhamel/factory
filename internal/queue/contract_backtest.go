@@ -300,7 +300,8 @@ func contractRecoveredPass(p unproductivePass) bool {
 	}
 	return p.Branch != "" &&
 		p.Class != autopsyClassMissingCheckpoint &&
-		p.Class != autopsyClassProviderStall
+		p.Class != autopsyClassProviderStall &&
+		p.Class != autopsyClassToolUnavailable
 }
 
 // contractCostBefore orders two failing cost records deterministically:

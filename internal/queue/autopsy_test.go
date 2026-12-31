@@ -47,6 +47,25 @@ func TestAutopsyClassify(t *testing.T) {
 			autopsyClassInfrastructure, "exit 3 with an empty pass log"},
 		{"an exit-3 end with a transcript keeps the trail's own class", autopsyInfo{Verdict: "exit 3", Logbook: true, Phase: "implement (1/30m)"},
 			autopsyClassAmbiguity, "the logbook advanced but left no branch"},
+		{"a cancelled-input death classifies with the tool named",
+			autopsyInfo{TranscriptErr: "unknown: Cancelled a request for input this run cannot answer: bash"},
+			autopsyClassToolUnavailable, "cancelled a request for input this run cannot answer (tool `bash`)"},
+		{"a cancelled-input death without a tool still quotes the error",
+			autopsyInfo{TranscriptErr: "unknown: Cancelled a request for input this run cannot answer"},
+			autopsyClassToolUnavailable, "cannot answer: unknown: Cancelled a request for input this run cannot answer"},
+		{"a cancelled-input death matches case-insensitively",
+			autopsyInfo{TranscriptErr: "unknown: Cancelled A Request For Input This Run Cannot Answer: Bash"},
+			autopsyClassToolUnavailable, "(tool `Bash`)"},
+		{"a cancelled-input death outranks its own empty trail",
+			autopsyInfo{TranscriptErr: "unknown: Cancelled a request for input this run cannot answer: WebFetch"},
+			autopsyClassToolUnavailable, "(tool `WebFetch`)"},
+		{"a cancelled-input death with a logbook is not ambiguity",
+			autopsyInfo{TranscriptErr: "unknown: Cancelled a request for input this run cannot answer: Read", Logbook: true, Phase: "implement (1/30m)"},
+			autopsyClassToolUnavailable, "(tool `Read`)"},
+		{"an unrelated transcript error leaves the ladder untouched", autopsyInfo{TranscriptErr: "something else went wrong"},
+			autopsyClassProviderStall, "no logbook and no work trail"},
+		{"an empty log gathers no transcript signal", autopsyInfo{LogEmpty: true},
+			autopsyClassProviderStall, "no logbook and no work trail"},
 		{"empty pass is a stall", autopsyInfo{},
 			autopsyClassProviderStall, "no logbook and no work trail"},
 		{"unpushed un-salvaged work is a lost checkpoint",
@@ -109,6 +128,9 @@ func TestAutopsyPickMaterial(t *testing.T) {
 		{autopsyClassImplementation, "narrower scope/split", "different verification plan"},
 		{autopsyClassImplementation, "different verification plan", autospHuman()},
 		{autopsyClassImplementation, autospHuman(), autospHuman()},
+		{autopsyClassToolUnavailable, "", "infra fix"},
+		{autopsyClassToolUnavailable, "infra fix", autospHuman()},
+		{autopsyClassToolUnavailable, autospHuman(), autospHuman()},
 		{autopsyClassOversize, "different verification plan", "narrower scope/split"},
 		{autopsyClassUnknown, "narrower scope/split", "different verification plan"},
 		{autopsyClassNeedsHumanStop, "", "the human's chosen fix lands"},
@@ -389,6 +411,37 @@ func TestAutopsyGatherReadsSlot(t *testing.T) {
 	}
 	if salvaged.SalvageBranch != "wb" || salvaged.Artifact != "issues/42.md" || len(salvaged.Files) != 1 {
 		t.Fatalf("salvage fold = %+v", salvaged)
+	}
+}
+
+func TestAutopsyGatherCancelledInput(t *testing.T) {
+	dir := t.TempDir()
+	stamp := "20261231-090000"
+	logPath := filepath.Join(dir, "issue-42-"+stamp+".log")
+	e := &Env{UnproductiveStateFile: filepath.Join(t.TempDir(), "s.json"), DefaultBranch: "main"}
+	if err := os.WriteFile(logPath, []byte(`{"type":"error","error":{"type":"unknown","message":"Cancelled a request for input this run cannot answer: bash"}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info := autopsyGather(e, "42", dir, stamp, 1, "", "", logPath, salvageInfo{}, time.Now())
+	if info.Verdict != "exit 1" {
+		t.Fatalf("gathered verdict = %q, want exit 1", info.Verdict)
+	}
+	class, evidence := autopsyClassify(info)
+	if class != autopsyClassToolUnavailable || !strings.Contains(evidence, "(tool `bash`)") {
+		t.Fatalf("a cancelled-input death classified as %q (%q), want tool-unavailable naming the tool", class, evidence)
+	}
+	if err := os.WriteFile(logPath, []byte(`{"type":"assistant","message":{"content":[{"type":"text","text":"working on it"}]}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	class, evidence = autopsyClassify(autopsyGather(e, "42", dir, stamp, 1, "", "", logPath, salvageInfo{}, time.Now()))
+	if class != autopsyClassProviderStall {
+		t.Fatalf("an unrelated transcript classified as %q (%q), want provider-stall", class, evidence)
+	}
+	if err := os.WriteFile(logPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if class, _ := autopsyClassify(autopsyGather(e, "42", dir, stamp, 1, "", "", logPath, salvageInfo{}, time.Now())); class != autopsyClassProviderStall {
+		t.Fatalf("an empty pass log classified as %q, want provider-stall", class)
 	}
 }
 
