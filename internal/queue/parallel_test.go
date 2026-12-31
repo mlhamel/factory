@@ -168,8 +168,8 @@ exit 0`)
 		!containsWholeLine(out, "queue: issue #44 done: "+drainPRURL) {
 		t.Fatalf("want issues 42 and 44 done, got:\n%s", out)
 	}
-	if !containsFragment(out, "queue: issue #43 failed: the agent session exited 1") {
-		t.Fatalf("want issue #43's failure line, got:\n%s", out)
+	if !containsFragment(out, "queue: issue #43 done: "+drainPRURL+" — the agent session exited 1") {
+		t.Fatalf("want issue #43 delivered despite the exit (PR open), got:\n%s", out)
 	}
 	raw, err := os.ReadFile(markers)
 	if err != nil {
@@ -509,8 +509,8 @@ func TestRunFailedSessionWorktreeRemoved(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v\n%s", err, out)
 	}
-	if !containsFragment(out, "queue: issue #42 failed: the agent session exited 1 — see ") {
-		t.Fatalf("want the failure-line fragment %q, got:\n%s", "queue: issue #42 failed: the agent session exited 1 — see ", out)
+	if !containsFragment(out, "queue: issue #42 done: "+drainPRURL+" — the agent session exited 1 — see ") {
+		t.Fatalf("want the delivered done line for the failed session, got:\n%s", out)
 	}
 	if containsWholeLine(out, "queue: worktrees: WARNING could not remove") {
 		t.Fatalf("the failed session's worktree must still be removed, got:\n%s", out)

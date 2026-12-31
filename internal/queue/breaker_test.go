@@ -522,10 +522,12 @@ func TestBreakerClosedKnobKeepsOrdinaryVerdict(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v\n%s", err, out)
 	}
-	// Exactly the ordinary rc!=0 verdicts — the breaker closed keeps
-	// today's behavior (mirror of TestRunAgentFails with the knob on).
-	if !containsFragment(out, "queue: issue #42 failed: the agent session exited 1") {
-		t.Fatalf("want the ordinary failure line, got:\n%s", out)
+	// The closed knob keeps the ordinary course — and #1276 routes an
+	// rc!=0 exit that already shipped its PR to the delivered verdict;
+	// in neither case may the breaker trip or reword (mirror of
+	// TestRunAgentFails with the knob on).
+	if !containsFragment(out, "queue: issue #42 done: "+drainPRURL+" — the agent session exited 1") {
+		t.Fatalf("want the delivered done line, got:\n%s", out)
 	}
 	if containsFragment(out, "infra") {
 		t.Fatalf("the closed breaker must not reword the verdict, got:\n%s", out)
@@ -534,8 +536,11 @@ func TestBreakerClosedKnobKeepsOrdinaryVerdict(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(ghLog, "issue edit 42") {
-		t.Fatalf("want the ordinary block, gh log:\n%s", ghLog)
+	if strings.Contains(ghLog, blockCommentPrefix) {
+		t.Fatalf("a delivered pass must not block the issue, gh log:\n%s", ghLog)
+	}
+	if !strings.Contains(ghLog, "Queue drainer: done — "+drainPRURL) {
+		t.Fatalf("want the done comment citing the PR, gh log:\n%s", ghLog)
 	}
 	if !strings.Contains(ghLog, "Claim state at exit") {
 		t.Fatalf("want the ordinary exit note, gh log:\n%s", ghLog)

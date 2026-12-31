@@ -580,11 +580,11 @@ func TestRunAgentFails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v\n%s", err, out)
 	}
-	if !containsFragment(out, "queue: issue #42 failed: the agent session exited 1") {
-		t.Fatalf("want the failure-line fragment %q, got:\n%s", "queue: issue #42 failed: the agent session exited 1", out)
-	}
-	if !strings.Contains(out, "boom") {
-		t.Fatalf("want the log tail echoed, got:\n%s", out)
+	// #1276: the exit still shipped its PR — the pass records done
+	// with the PR cited and the verdict text intact, the session log
+	// cited (not dumped under a done line), not failed.
+	if !containsFragment(out, "queue: issue #42 done: "+drainPRURL+" — the agent session exited 1 — see ") {
+		t.Fatalf("want the delivered done line citing the session log, got:\n%s", out)
 	}
 	// #1064: the failure's transcript rides on the issue, named with
 	// the error outcome.
@@ -601,11 +601,16 @@ func TestRunAgentFails(t *testing.T) {
 	if !strings.Contains(ghLog, "--name session-log-") || !strings.Contains(ghLog, "-error") {
 		t.Fatalf("want the session log attached under the error outcome, gh log:\n%s", ghLog)
 	}
-	if !strings.Contains(ghLog, "issue edit 42") {
-		t.Fatalf("want issue #42 blocked, gh log:\n%s", ghLog)
+	if strings.Contains(ghLog, blockCommentPrefix) {
+		t.Fatalf("the shipped PR must not block issue #42, gh log:\n%s", ghLog)
 	}
 	if !strings.Contains(ghLog, "Claim state at exit") {
-		t.Fatalf("want the exit note posted on the failed session, gh log:\n%s", ghLog)
+		t.Fatalf("want the exit note posted on the done session, gh log:\n%s", ghLog)
+	}
+	// #1276: the done comment carries the delivered evidence — review
+	// and CI pending — via the salvage note join, not a failure verdict.
+	if !strings.Contains(ghLog, "review and CI checks are still pending") {
+		t.Fatalf("want the delivered evidence in the done comment, gh log:\n%s", ghLog)
 	}
 }
 
@@ -619,8 +624,8 @@ func TestRunTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v\n%s", err, out)
 	}
-	if !containsFragment(out, "queue: issue #42 failed: the agent session timed out after 1s") {
-		t.Fatalf("want the timeout-line fragment %q, got:\n%s", "queue: issue #42 failed: the agent session timed out after 1s", out)
+	if !containsFragment(out, "queue: issue #42 done: "+drainPRURL+" — the agent session timed out after 1s") {
+		t.Fatalf("want the delivered done line (%s open despite the timeout), got:\n%s", drainPRURL, out)
 	}
 	// #1064: the stub session wrote no output — the timeout's evidence
 	// is the diagnostic bundle, named with the timeout outcome.
@@ -637,8 +642,13 @@ func TestRunTimeout(t *testing.T) {
 	if !strings.Contains(ghLog, "--name session-diag-") || !strings.Contains(ghLog, "-timeout") {
 		t.Fatalf("want the diagnostic attached under the timeout outcome, gh log:\n%s", ghLog)
 	}
-	if !strings.Contains(ghLog, "issue edit 42") {
-		t.Fatalf("want issue #42 blocked, gh log:\n%s", ghLog)
+	// #1276: a timed-out session that still shipped its PR is done,
+	// never parked with a contradictory needs-human label.
+	if strings.Contains(ghLog, "needs-human") {
+		t.Fatalf("issue #42 must not be blocked when its PR is open, gh log:\n%s", ghLog)
+	}
+	if !strings.Contains(ghLog, "Queue drainer: done — "+drainPRURL) {
+		t.Fatalf("want the done comment citing the PR, gh log:\n%s", ghLog)
 	}
 }
 
@@ -662,17 +672,17 @@ exit 1`)
 	if !containsWholeLine(out, "queue: no free slot — skipping new issue pickup until the next pass") {
 		t.Fatalf("the claim phase claims 42 and 43; #44 must wait, got:\n%s", out)
 	}
-	if !containsFragment(out, "queue: issue #42 failed: the agent session exited 1") {
-		t.Fatalf("want issue #42's failure line, got:\n%s", out)
+	if !containsFragment(out, "queue: issue #42 done: "+drainPRURL+" — the agent session exited 1") {
+		t.Fatalf("want issue #42's delivered done line, got:\n%s", out)
 	}
 	if !containsFragment(out, "queue: slot 0 refilled — draining issue #44") {
 		t.Fatalf("want the first freed slot refilled with issue #44, got:\n%s", out)
 	}
-	if !containsFragment(out, "queue: issue #44 failed: the agent session exited 1") {
-		t.Fatalf("want the refilled task's failure line, got:\n%s", out)
+	if !containsFragment(out, "queue: issue #44 done: "+drainPRURL+" — the agent session exited 1") {
+		t.Fatalf("want the refilled task's delivered done line, got:\n%s", out)
 	}
-	if !containsFragment(out, "queue: issue #43 failed: the agent session exited 1") {
-		t.Fatalf("want issue #43's failure line, got:\n%s", out)
+	if !containsFragment(out, "queue: issue #43 done: "+drainPRURL+" — the agent session exited 1") {
+		t.Fatalf("want issue #43's delivered done line, got:\n%s", out)
 	}
 	if n := strings.Count(out, "refilled — draining issue"); n != 1 {
 		t.Fatalf("the refilled task must never earn another refill, got %d:\n%s", n, out)
@@ -720,8 +730,8 @@ exit 0`)
 	if !containsWholeLine(out, "queue: issue #44 done: "+drainPRURL) {
 		t.Fatalf("want the refilled task's done line, got:\n%s", out)
 	}
-	if !containsFragment(out, "queue: issue #43 failed: the agent session exited 1") {
-		t.Fatalf("want issue #43's failure line, got:\n%s", out)
+	if !containsFragment(out, "queue: issue #43 done: "+drainPRURL+" — the agent session exited 1") {
+		t.Fatalf("want issue #43 delivered despite the exit (PR open), got:\n%s", out)
 	}
 	if n := strings.Count(out, "refilled — draining issue"); n != 1 {
 		t.Fatalf("the refilled task must never earn another refill, got %d:\n%s", n, out)
@@ -754,8 +764,8 @@ func TestRunRefillQuietWhenNothingReady(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v\n%s", err, out)
 	}
-	if !containsFragment(out, "queue: issue #42 failed: the agent session exited 1") {
-		t.Fatalf("want issue #42 blocked, got:\n%s", out)
+	if !containsFragment(out, "queue: issue #42 done: "+drainPRURL+" — the agent session exited 1") {
+		t.Fatalf("want issue #42 delivered despite the exit (PR open), got:\n%s", out)
 	}
 	if strings.Contains(out, "refilled") || strings.Contains(out, "refill:") {
 		t.Fatalf("want a quiet end with no refill candidate, got:\n%s", out)
@@ -789,8 +799,9 @@ func TestRunSessionStartFail(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v\n%s", err, out)
 	}
-	if !strings.Contains(out, "queue: issue #42 failed: the agent session exited 127") {
-		t.Fatalf("want the exit-127 line, got:\n%s", out)
+	// #1276: the start failure still ships the pass' PR — done, cited.
+	if !strings.Contains(out, "queue: issue #42 done: "+drainPRURL+" — the agent session exited 127") {
+		t.Fatalf("want the delivered exit-127 line (PR open), got:\n%s", out)
 	}
 	logs, err := filepath.Glob(filepath.Join(filepath.Dir(pathDir), "issue-42-*.log"))
 	if err != nil || len(logs) != 1 {
@@ -1258,8 +1269,8 @@ func TestRunNoSalvageWhenClean(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v\n%s", err, out)
 	}
-	if !containsFragment(out, "queue: issue #42 failed: the agent session exited 1") {
-		t.Fatalf("want the failure-line fragment %q, got:\n%s", "queue: issue #42 failed: the agent session exited 1", out)
+	if !containsFragment(out, "queue: issue #42 done: "+drainPRURL+" — the agent session exited 1") {
+		t.Fatalf("want the delivered done line (PR open), got:\n%s", out)
 	}
 	gitLog, err := envLog(t, "GIT_STUB_LOG")
 	if err != nil {
@@ -1299,15 +1310,15 @@ func TestRunSalvageFails(t *testing.T) {
 	if !containsFragment(out, "the drain continues") {
 		t.Fatalf("want the warning-line tail fragment %q, got:\n%s", "the drain continues", out)
 	}
-	if !containsFragment(out, "queue: issue #42 failed: the agent session exited 1") {
-		t.Fatalf("want the failure-line fragment %q, got:\n%s", "queue: issue #42 failed: the agent session exited 1", out)
+	if !containsFragment(out, "queue: issue #42 done: "+drainPRURL+" — the agent session exited 1") {
+		t.Fatalf("want the delivered done line (PR open), got:\n%s", out)
 	}
 	ghLog, err := envLog(t, "GH_STUB_LOG")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(ghLog, "issue edit 42") {
-		t.Fatalf("want issue #42 blocked, gh log:\n%s", ghLog)
+	if strings.Contains(ghLog, blockCommentPrefix) {
+		t.Fatalf("the shipped PR must not block issue #42, gh log:\n%s", ghLog)
 	}
 	if strings.Contains(ghLog, "uncommitted work was salvaged") {
 		t.Fatalf("did not want a salvage note in the comment, gh log:\n%s", ghLog)

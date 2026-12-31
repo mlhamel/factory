@@ -852,7 +852,8 @@ func TestUnproductiveE2EProductionPassResets(t *testing.T) {
 		t.Fatal("a productive pass must drop the tally")
 	}
 	// Pass three crashes again with the PR still open: the advance is
-	// skipped so no new tally appears, and legacy blocking holds.
+	// skipped so no new tally appears, and #1276 classifies the pass
+	// delivered — done with the PR, never legacy-blocked.
 	unprodReclaim(t, data)
 	t.Setenv("STUB_OPENCODE_RC", "1")
 	t.Setenv("STUB_OPENCODE_ECHO", "boom")
@@ -860,8 +861,8 @@ func TestUnproductiveE2EProductionPassResets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("pass three Run: %v\n%s", err, out)
 	}
-	if !containsFragment(out, "queue: issue #42 failed: the agent session exited 1") {
-		t.Fatalf("want the legacy failure line, got:\n%s", out)
+	if !containsFragment(out, "queue: issue #42 done: "+drainPRURL+" — the agent session exited 1") {
+		t.Fatalf("want the delivered done line, got:\n%s", out)
 	}
 	if strings.Contains(out, "unproductive pass") {
 		t.Fatalf("a crash-but-PR pass must skip the advance, got:\n%s", out)
@@ -873,8 +874,11 @@ func TestUnproductiveE2EProductionPassResets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(ghLog, blockCommentPrefix+"the agent session exited 1") {
-		t.Fatalf("want the legacy block comment, gh log:\n%s", ghLog)
+	if strings.Contains(ghLog, blockCommentPrefix) {
+		t.Fatalf("an open PR must never block the issue, gh log:\n%s", ghLog)
+	}
+	if !strings.Contains(ghLog, "Queue drainer: done — "+drainPRURL) {
+		t.Fatalf("want the done comment citing the PR, gh log:\n%s", ghLog)
 	}
 	if n := strings.Count(ghLog, "(unproductive pass"); n != 1 {
 		t.Errorf("pass-one requeue must be the only tally-named comment, got %d, gh log:\n%s", n, ghLog)
