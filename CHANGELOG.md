@@ -7,7 +7,91 @@ entry block exactly as it appears below, and `make changelog`
 Sections are `## YYYY-MM-DD` (local commit date), newest first; entries
 reference the committing hash, newest commit first within a section.
 
+## 2026-12-31
+
+- `516b8feb` — the pending-review phrasing on a shipped-but-unreviewed pull
+  request is one shared source: the delivered evidence and the run's done-line
+  tail both quote the "review and CI checks are still pending" constant so the
+  two can never drift apart; two new end-to-end edges pin the delivered rung's
+  outranking — a deliberately parked trail under a shipped PR still records done
+  citing review and CI (the park evidence never surfaces, the issue never
+  blocks), and the exact breaker trip signature with the PR open records done
+  leaving the breaker record untouched; every no-PR path stays byte-identical
+  (#1280).
+
+- `5b3b8d25` — the drainer records a pass that ends rc != 0 (timeout included)
+  with the issue's "Closes #N" PR already open as delivered: the done line cites
+  the PR and what remains (review and CI pending), the exit comment carries the
+  salvage notes without a failure verdict, and the issue keeps consistent labels
+  instead of the contradictory agent-done+needs-human pair; an autopsy
+  `delivered` class outranks park/stall/work-trail rungs, while every no-PR pass
+  (done, failed, unproductive, breaker trip) keeps the byte-identical prior
+  behavior (#1276).
+
+- `9cd0e4b6` — queue drainer head-mapped sub-issue refs: the label flip grammar
+  accepts compliant `(#N)` / `(#N, #M)` references at a checkbox line start (the
+  trailing #633 shape keeps priority; a comma-no-space group stays degraded),
+  the reconcile and zombie flip gates fold a wrapped criterion into one line
+  before mapping, the parked parent comment quotes every blocked criterion whole
+  inside a code fence longer than any backtick run its text carries, and the
+  hidden park sentinel shrinks to a 16-hex sha256 key — short, reproducible,
+  idempotent across passes (#1275).
+
+- `b4d3d863` — headless deaths on the provider's "Cancelled a request for input
+  this run cannot answer" event stop mis-classifying as provider-stall: the
+  autopsy gather folds the transcript's error event in through
+  `sessionLogError`, a case-insensitive `tool-unavailable` rung above the
+  work-trail ladders takes it (evidence names the tool when the error carries
+  one), the class rides the infrastructure ladder (`infra fix`, then human
+  override — the remedy is deployment/config, not task shaping), and
+  contract-backtest's branch-only salvage is refused for it beside
+  `provider-stall` and `missing-checkpoint` (#1273).
+
+- `e70d88f0` — deny the `websearch.use` tool call in the shared
+  `opencode/opencode.json` (resource kept at `*`): headless drain sessions died
+  when the model called web search — the permission-gated call cancelled the
+  input request — and a denied call now fails fast with a readable permission
+  error the model can read and adapt to instead of dropping the session
+  (second-velocity#166, #1201, #1215) (#1272).
+
+- `ede51c70` — `factory egress` preflight: concurrent 4s probes split control
+  hosts (api.github.com, github.com) from artifact hosts
+  (raw/objects/release-assets.githubusercontent.com), rendering a
+  full/restricted/offline verdict the session branches on up front — the claim
+  context posts it as a `- egress:` line, `--json` keeps stdout pure with the
+  verdict riding the exit code (0/1/2), and opencode/AGENTS.md gains the
+  documented-skip convention for restricted verdicts (#1227).
+
+- `9684c780` — render wait-only rate-limit setup items as waiting: a
+  rate-limited App quota parks under its own dim `queue: waiting on the clock:`
+  bucket, each row keeping the absolute reset stamp and gaining a relative
+  delta, outside remaining manual actions (a wait-only hold exits 0, a mixed one
+  still exits 2, and a dim hint line explains the drainer self-recovery)
+  (#1259).
+
+## 2026-12-30
+
+- `2f39b840` — remove the retired agent-canvas tree and sweep its live
+  references: the canvas shim script, its session Dockerfile, README,
+  acp-compact helper and ownership-migrate script drop, and the shim comments,
+  sync/banner wording, GitHub-App docs, Go setup messages and shell fixtures
+  re-point to the surviving wiring; the eval `--agent` enum keeps its frozen
+  historical label (#1234).
+
 ## 2026-12-29
+
+- `a4a4fff5` — the first weekly tokens report
+  (`opencode/reports/2026-12-29-tokens.md`) now passes the prek markdown hooks:
+  prettier 3.10.2 pads the findings table's column separators, and
+  markdownlint-cli2's MD018 no longer fires on the line-start `#` (`#1201's`
+  rewrapped to `issue #1201's`) — found by a CI-fix pass that reproduced both
+  hooks locally with the npm-pinned versions (#1201).
+
+- `f23fae10` — deps: retire the @openhands/agent-canvas pin — the canvas
+  custom-manager block leaves renovate.json with AGENT_CANVAS_VERSION, its
+  versions.yml check and the status board row, sync's drift probe and fix_canvas
+  arms, the SKIP_CANVAS var and its shell assertions; the affected cases
+  recalibrate their row tallies and canvas-only bodies drop (#1233).
 
 - `793abe38` — the factory skill's PR checklist step 4 now documents the
   changelog fragment flow (#1203): never hand-edit `CHANGELOG.md` — the
