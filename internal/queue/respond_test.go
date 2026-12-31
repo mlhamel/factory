@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -1797,5 +1798,73 @@ func TestRespondClaimFlipStaysInSayMix(t *testing.T) {
 	want := "queue: respond: flip: issue #910: flipped 1 AC box(es) — #971 closed\n"
 	if out != want {
 		t.Fatalf("the flip output must stay in the say-mix, got:\n%q\nwant:\n%q", out, want)
+	}
+}
+
+// flipBoxState's grammar table (issue #1275): the accepted ref group
+// rides the line's end (#633) or its start, trailing a compliant
+// `(#N)`/`(#N, #M)` group the criterion's own text. Anything else a
+// ref is degraded, a box with no ref at all is ignored.
+func TestFlipBoxStateGrammarAcceptsHeadRefs(t *testing.T) {
+	cases := []struct {
+		name  string
+		line  string
+		state string
+		refs  []int
+	}{
+		{"tail group stays the #633 shape", "- [ ] ship the thing (#401)", "mapped", []int{401}},
+		{"head group before the criterion text", "- [ ] (#401) ship the thing", "mapped", []int{401}},
+		{"head group with two refs", "- [ ] (#401, #402) ship both halves", "mapped", []int{401, 402}},
+		{"tail outranks a compliant head", "- [ ] (#402) mapped twice (#401)", "mapped", []int{401}},
+		{"head fallback when the tail group is non-compliant", "- [ ] (#402, #403) head group, noisy tail (#401,402)", "mapped", []int{402, 403}},
+		{"bare trailing group is tail-mapped", "- [ ] (#401)", "mapped", []int{401}},
+		{"comma without space at the head is degraded", "- [ ] (#401,402) comma shape", "degraded", nil},
+		{"a quoted mid-line group is degraded", "- [ ] `(#401)` quoted shape", "degraded", nil},
+		{"a bare mid-line ref is degraded", "- [ ] see issue #401 first", "degraded", nil},
+		{"no ref at all is ignored", "- [ ] plain criterion", "ignored", nil},
+		{"an already flipped line checks out", "- [x] (#401) done shape", "checked", nil},
+		{"no box at all is blank", "plain text line", "", nil},
+		{"a continuation line is blank", "      still references the path", "", nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			state, refs := flipBoxState(tc.line)
+			if state != tc.state || !slices.Equal(refs, tc.refs) {
+				t.Fatalf("flipBoxState(%q) = %q, %v\nwant %q, %v", tc.line, state, refs, tc.state, tc.refs)
+			}
+		})
+	}
+}
+
+// The head-mapped shape rides the whole flip path like the tail shape
+// does (issue #1275): discovery lists the parent, an unresolvable
+// comma-no-space head group degrades to a logged skip, the closed head
+// groups flip in one exactly-one-edit call, and the degraded line's
+// box stays unchecked.
+func TestRespondFlipFlipsHeadMappedBoxes(t *testing.T) {
+	e, data := flipSetup(t, "912")
+	flipParent(t, data, "912",
+		"Track the head flip.\n\n- [ ] (#981) first criterion ships\n- [ ] (#982, #983) second criterion lands\n- [ ] (#984,985) comma shape is degraded\n")
+	flipSubs(t, data, "912",
+		`[{"number":981,"state":"closed"},{"number":982,"state":"closed"},{"number":983,"state":"closed"}]`)
+	out := respondFlip(e, "mlhamel/factory")
+	want := "queue: respond: flip: issue #912: unmapped ref line, skipping: - [ ] (#984,985) comma shape is degraded\n" +
+		"queue: respond: flip: issue #912: flipped 2 AC box(es) — #981, #982, #983 closed\n"
+	if out != want {
+		t.Fatalf("flip output:\n%q\nwant:\n%q", out, want)
+	}
+	wantBody := "Track the head flip.\n\n" +
+		"- [x] (#981) first criterion ships\n" +
+		"- [x] (#982, #983) second criterion lands\n" +
+		"- [ ] (#984,985) comma shape is degraded\n"
+	if got := flipBodyReadsBack(t, data, "912"); got != wantBody {
+		t.Fatalf("both head-mapped boxes must flip in one edit, got:\n%s", got)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(ghLog, "gh issue edit 912"); got != 1 {
+		t.Fatalf("want exactly one body edit for the parent, saw %d:\n%s", got, ghLog)
 	}
 }

@@ -288,7 +288,7 @@ func zombiePreview(e *Env, repo string, number int, closed []int, b *strings.Bui
 	flips := make(map[int]bool)
 	for i, line := range lines {
 		state, refs := flipBoxState(line)
-		if state != "mapped" || reconHumanVerify(line) || !reconRefsClosed(refs, closedSet) {
+		if state != "mapped" || reconHumanVerify(reconCriterionText(lines, i)) || !reconRefsClosed(refs, closedSet) {
 			continue
 		}
 		flips[i] = true

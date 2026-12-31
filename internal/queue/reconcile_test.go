@@ -1410,7 +1410,7 @@ func TestReconcileMappedBoxWithUnclosedChildHoldsTheClose(t *testing.T) {
 	if !containsFragment(gh, "gh issue comment 402 --repo mlhamel/factory --body Queue drainer: this parent stays open — 1 acceptance criteria are not confirmed done:") {
 		t.Fatalf("gh log missing the park comment:\n%s", gh)
 	}
-	if !containsFragment(gh, "- `- [ ] criterion B (#509)` — the criterion's sub-issues are not all closed yet: #509") {
+	if !containsFragment(gh, "- the criterion's sub-issues are not all closed yet: #509 — quoted:\n\n  ```\n  - [ ] criterion B (#509)\n  ```") {
 		t.Fatalf("the park must quote the blocking criterion verbatim:\n%s", gh)
 	}
 	if !strings.Contains(gh, "queue-drainer:agent-blocked") {
@@ -1454,8 +1454,8 @@ func TestReconcileUnmappedCriterionIsQuotedVerbatim(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
-		"- `- [ ] criterion C without any issue reference` — no compliant `(#N)` sub-issue mapping — the criterion is never guessed at",
-		"- `- [ ] verify #508 end to end` — no compliant `(#N)` sub-issue mapping — the criterion is never guessed at",
+		"- no compliant `(#N)` sub-issue mapping — the criterion is never guessed at — quoted:\n\n  ```\n  - [ ] criterion C without any issue reference\n  ```",
+		"- no compliant `(#N)` sub-issue mapping — the criterion is never guessed at — quoted:\n\n  ```\n  - [ ] verify #508 end to end\n  ```",
 	} {
 		if !containsFragment(gh, want) {
 			t.Fatalf("the park must quote the unmapped criterion verbatim:\n%s", gh)
@@ -1490,7 +1490,7 @@ func TestReconcileHumanVerificationCriterionStaysWithTheHuman(t *testing.T) {
 	}
 	gh, _ := reconGh(t)
 	reconGhCalls(t, gh, 9)
-	if !containsFragment(gh, "- `- [ ] human verification needed: criterion D (#508)` — human verification is required — the box flips only when a human checks it") {
+	if !containsFragment(gh, "- human verification is required — the box flips only when a human checks it — quoted:\n\n  ```\n  - [ ] human verification needed: criterion D (#508)\n  ```") {
 		t.Fatalf("the park must quote the human-verification line verbatim:\n%s", gh)
 	}
 	if strings.Contains(gh, "--body-file") || strings.Contains(gh, "gh issue close") {
@@ -1556,5 +1556,366 @@ func TestReconcileParentCloseFailureRetriesOnTheNextPass(t *testing.T) {
 		t.Fatalf("read back the close marker: %v", err)
 	} else if !strings.Contains(string(marker), "402") {
 		t.Fatalf("want the completed close marked, got:\n%s", string(marker))
+	}
+}
+
+// The #1275 tests: the head-mapped `(#N) text` grammar rides the flip
+// and the park like the tail shape does, a wrapped criterion folds into
+// ONE whole line before any gate or quote sees it, the park quote is a
+// code fence the criterion's own backticks cannot close, and the park
+// sentinel is a short, reproducible hash of the blocker set.
+
+func TestReconCriterionTextFoldsTheWrap(t *testing.T) {
+	// fold: continuations join, a blank line and a flush-left line stop.
+	lines := []string{
+		"- [ ] (#509) head line starts the criterion",
+		"      first continuation folds in",
+		"      second continuation folds in",
+		"",
+		"- [ ] (#510) next criterion after a blank line",
+		"prose flush-left is the next item, never a wrap",
+		"- [ ] (#511) criterion before a flush-left stop",
+	}
+	wants := map[int]string{
+		0: "- [ ] (#509) head line starts the criterion first continuation folds in second continuation folds in",
+		4: "- [ ] (#510) next criterion after a blank line",
+		6: "- [ ] (#511) criterion before a flush-left stop",
+	}
+	for i, want := range wants {
+		if got := reconCriterionText(lines, i); got != want {
+			t.Errorf("reconCriterionText(%d):\n%q\nwant:\n%q", i, got, want)
+		}
+	}
+	// an indented checkbox is its own criterion, never this one's wrap.
+	nested := []string{
+		"- [ ] (#509) parent criterion",
+		"      - [ ] (#510) indented child box does not fold",
+		"      and this line never joins",
+	}
+	if got := reconCriterionText(nested, 0); got != "- [ ] (#509) parent criterion" {
+		t.Errorf("an indented child box must start its own criterion, got:\n%q", got)
+	}
+}
+
+func TestReconParkItemFenceGrowsPastBackticks(t *testing.T) {
+	// no backticks and single-backtick runs ride the plain triple fence;
+	// a longer run grows the fence one past it, so the quote never
+	// closes early.
+	note := reconACNote{Why: "why text", Line: "- [ ] criterion with `inline` spans"}
+	want := "- why text — quoted:\n\n  ```\n  - [ ] criterion with `inline` spans\n  ```"
+	if got := reconParkItem(note); got != want {
+		t.Fatalf("reconParkItem single-backtick:\n%q\nwant:\n%q", got, want)
+	}
+	triple := reconACNote{Why: "why text", Line: "- [ ] criterion with ```triple``` spans"}
+	wantTriple := "- why text — quoted:\n\n  ````\n  - [ ] criterion with ```triple``` spans\n  ````"
+	if got := reconParkItem(triple); got != wantTriple {
+		t.Fatalf("reconParkItem triple-backtick:\n%q\nwant:\n%q", got, wantTriple)
+	}
+}
+
+func TestReconSentinelKeyIsShortStableAndDistinct(t *testing.T) {
+	a := reconSentinelKey([]string{"why one - [ ] line one", "why two - [ ] line two"})
+	b := reconSentinelKey([]string{"why one - [ ] line one", "why two - [ ] line two"})
+	c := reconSentinelKey([]string{"why one - [ ] line one", "why two - [ ] line two changed"})
+	if a != b {
+		t.Fatalf("the same blocker set must reproduce its key byte-identically:\n%q\n%q", a, b)
+	}
+	if a == c {
+		t.Fatalf("a changed blocker set must mint a new key, got %q twice", a)
+	}
+	if len(a) != 16 {
+		t.Fatalf("the key must stay 16 hex chars, got %d: %q", len(a), a)
+	}
+	for _, r := range a {
+		if !strings.ContainsRune("0123456789abcdef", r) {
+			t.Fatalf("the key must stay lowercase hex, got %q", a)
+		}
+	}
+}
+
+func TestReconcileHeadMappedBoxesCloseTheParent(t *testing.T) {
+	e, data := relabelEnv(t)
+	// AC1: the head-mapped shape flips and completes like the tail shape
+	// does — both boxes' refs report closed, the pass flips them in one
+	// body edit, posts the ONE completion comment and closes the parent.
+	body := strings.Join([]string{
+		"## Acceptance criteria",
+		"",
+		"- [ ] (#507) criterion A ships",
+		"- [ ] criterion B (#508)",
+		"",
+	}, "\n")
+	reconSeed(t, "GH_STUB_RECON_ISSUES", reconRow(402, "OPEN", "", "needs-triage"))
+	seedLabels(t, data, "402", "needs-triage")
+	reconSeedSubs(t, data, "402", reconSub(507, "closed"), reconSub(508, "closed"))
+	reconSeedComments(t, data, "402")
+	reconSeedView(t, data, "402", body)
+	t.Setenv("GH_STUB_BODY_PERSIST", "1")
+
+	out := reconcileLabelState(e, "mlhamel/factory")
+	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#402: flipped 2 mapped AC box(es) — #507, #508 confirmed done by closed sub-issues") {
+		t.Fatalf("want the box-flip record, got:\n%s", out)
+	}
+	if !containsFragment(out, "completion comment naming the finished sub-issues posted") {
+		t.Fatalf("want the comment record:\n%s", out)
+	}
+	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#402: parent closed as completed — every sub-issue and every acceptance criterion confirmed done") {
+		t.Fatalf("want the close record:\n%s", out)
+	}
+	if strings.Contains(out, "acceptance criteria are not confirmed done") {
+		t.Fatalf("no criterion blocks a fully confirmed parent, got:\n%s", out)
+	}
+	persisted, err := os.ReadFile(data + "/view-402")
+	if err != nil {
+		t.Fatalf("read back the persisted body: %v", err)
+	}
+	if !strings.Contains(string(persisted), "[x] (#507) criterion A ships") ||
+		!strings.Contains(string(persisted), "[x] criterion B (#508)") {
+		t.Fatalf("want both boxes flipped in the persisted body:\n%s", string(persisted))
+	}
+	gh, _ := reconGh(t)
+	reconGhCalls(t, gh, 11)
+	if !containsFragment(gh, "gh issue edit 402 --repo mlhamel/factory --body-file") {
+		t.Fatalf("gh log missing the box-flip edit:\n%s", gh)
+	}
+	if strings.Contains(gh, "agent-blocked") {
+		t.Fatalf("no park comment rides a fully confirmed parent:\n%s", gh)
+	}
+}
+
+func TestReconcileWrappedCriterionIsQuotedWhole(t *testing.T) {
+	e, data := relabelEnv(t)
+	// AC2: a head-mapped criterion wraps across four lines; the park
+	// quotes it WHOLE — the box line joined with its continuations —
+	// inside a fence its own backticks cannot close. The closed sibling
+	// still flips in the same pass.
+	body := strings.Join([]string{
+		"## Acceptance criteria",
+		"",
+		"- [ ] criterion E (#508)",
+		"",
+		"- [ ] (#509) `opencode/bin/gh-app-token` exists and is executable; no tracked file",
+		"      still references the path `openhands/bin/gh-app-token` (historical",
+		"      records excepted); the base image COPY names the new",
+		"      location.",
+	}, "\n")
+	reconSeed(t, "GH_STUB_RECON_ISSUES", reconRow(402, "OPEN", "", "needs-triage"))
+	seedLabels(t, data, "402", "needs-triage")
+	reconSeedSubs(t, data, "402", reconSub(508, "closed"))
+	reconSeedComments(t, data, "402")
+	reconSeedView(t, data, "402", body)
+
+	out := reconcileLabelState(e, "mlhamel/factory")
+	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#402: flipped 1 mapped AC box(es) — #508 confirmed done by closed sub-issues") {
+		t.Fatalf("want the closed sibling's flip record, got:\n%s", out)
+	}
+	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#402: needs-triage -> agent-done, needs-human (open)") {
+		t.Fatalf("want the parked parent's mint:\n%s", out)
+	}
+	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#402: blocked-criteria comment naming the unconfirmed criteria posted") {
+		t.Fatalf("want the park record:\n%s", out)
+	}
+	if strings.Contains(out, "parent closed as completed") || strings.Contains(out, "flipped 2") {
+		t.Fatalf("a wrapped unclosed criterion must hold the close, got:\n%s", out)
+	}
+	gh, _ := reconGh(t)
+	reconGhCalls(t, gh, 10)
+	wantQuote := "- the criterion's sub-issues are not all closed yet: #509 — quoted:\n\n  ```\n" +
+		"  - [ ] (#509) `opencode/bin/gh-app-token` exists and is executable; no tracked file" +
+		" still references the path `openhands/bin/gh-app-token` (historical records excepted);" +
+		" the base image COPY names the new location.\n  ```"
+	if !containsFragment(gh, wantQuote) {
+		t.Fatalf("the park must quote the wrapped criterion whole inside a plain fence:\n%s", gh)
+	}
+	if !containsFragment(gh, "gh issue edit 402 --repo mlhamel/factory --body-file") {
+		t.Fatalf("gh log missing the closed sibling's flip edit:\n%s", gh)
+	}
+	if strings.Contains(gh, "gh issue close") {
+		t.Fatalf("a parked parent may not close:\n%s", gh)
+	}
+}
+
+func TestReconcileWrappedHumanVerificationLineStaysWithTheHuman(t *testing.T) {
+	e, data := relabelEnv(t)
+	// AC4: "human verification" wraps across the fold — the gate reads
+	// the whole criterion, so the box never flips and the park quotes it
+	// whole; a box-line-only read would have flipped it.
+	body := strings.Join([]string{
+		"## Acceptance criteria",
+		"",
+		"- [ ] (#508) this criterion demands",
+		"      human verification before the",
+		"      close lands.",
+	}, "\n")
+	reconSeed(t, "GH_STUB_RECON_ISSUES", reconRow(402, "OPEN", "", "needs-triage"))
+	seedLabels(t, data, "402", "needs-triage")
+	reconSeedSubs(t, data, "402", reconSub(508, "closed"))
+	reconSeedComments(t, data, "402")
+	reconSeedView(t, data, "402", body)
+
+	out := reconcileLabelState(e, "mlhamel/factory")
+	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#402: needs-triage -> agent-done, needs-human (open)") {
+		t.Fatalf("want the parked parent's mint, got:\n%s", out)
+	}
+	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#402: blocked-criteria comment naming the unconfirmed criteria posted") {
+		t.Fatalf("want the park record:\n%s", out)
+	}
+	if strings.Contains(out, "flipped") || strings.Contains(out, "parent closed as completed") {
+		t.Fatalf("a wrapped human-verification box is never flipped by the machine, got:\n%s", out)
+	}
+	gh, _ := reconGh(t)
+	reconGhCalls(t, gh, 9)
+	wantQuote := "- human verification is required — the box flips only when a human checks it — quoted:\n\n  ```\n" +
+		"  - [ ] (#508) this criterion demands human verification before the close lands.\n  ```"
+	if !containsFragment(gh, wantQuote) {
+		t.Fatalf("the park must quote the wrapped human-verification line whole:\n%s", gh)
+	}
+	if strings.Contains(gh, "--body-file") || strings.Contains(gh, "gh issue close") {
+		t.Fatalf("a human-verification box neither flips nor closes:\n%s", gh)
+	}
+}
+
+func TestReconcileParkedCommentRerunIsIdempotent(t *testing.T) {
+	e, data := relabelEnv(t)
+	// AC3: the park's sentinel is a short hash of the blocker set — the
+	// same set stays silent on the next pass, and the short key rides
+	// the posted comment verbatim.
+	body := strings.Join([]string{
+		"## Acceptance criteria",
+		"",
+		"- [x] criterion A (#507)",
+		"- [ ] criterion C without any issue reference",
+		"- [ ] verify #508 end to end",
+	}, "\n")
+	seed := func() {
+		reconSeed(t, "GH_STUB_RECON_ISSUES", reconRow(402, "OPEN", "", "needs-triage"))
+		seedLabels(t, data, "402", "needs-triage")
+		reconSeedSubs(t, data, "402", reconSub(507, "closed"), reconSub(508, "closed"))
+		reconSeedComments(t, data, "402")
+		reconSeedView(t, data, "402", body)
+	}
+	seed()
+
+	out := reconcileLabelState(e, "mlhamel/factory")
+	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#402: blocked-criteria comment naming the unconfirmed criteria posted") {
+		t.Fatalf("want pass one's park record, got:\n%s", out)
+	}
+	// The expected body, assembled exactly the way the pass builds it —
+	// the notes come from reconACNotes, the items from reconParkItem,
+	// the sentinel from reconSentinelKey.
+	notes := reconACNotes(strings.Split(body, "\n"), map[int]bool{507: true, 508: true}, nil)
+	key := make([]string, 0, len(notes))
+	items := make([]string, 0, len(notes))
+	for _, n := range notes {
+		key = append(key, n.Why+" "+n.Line)
+		items = append(items, reconParkItem(n))
+	}
+	wantBody := fmt.Sprintf("Queue drainer: this parent stays open — %d acceptance criteria are not confirmed done:\n\n%s\n\nWhen the remaining criteria are done the next reconcile pass closes the parent.\n\n%s",
+		len(notes), strings.Join(items, "\n"),
+		fmt.Sprintf("<!-- queue-drainer:agent-blocked %s -->", reconSentinelKey(key)))
+	gh, _ := reconGh(t)
+	reconGhCalls(t, gh, 9)
+	if !containsFragment(gh, wantBody) {
+		t.Fatalf("pass one must post the exact parked body:\n%s", gh)
+	}
+	if len(reconSentinelKey(key)) != 16 {
+		t.Fatalf("the park sentinel key must stay 16 hex chars")
+	}
+
+	// Pass two: the same blocker set, the posted comment now on the
+	// listing — the short sentinel suppresses the re-speech.
+	seed()
+	reconSeedComments(t, data, "402", wantBody)
+
+	out2 := reconcileLabelState(e, "mlhamel/factory")
+	if strings.Contains(out2, "blocked-criteria comment naming") || strings.Contains(out2, "WARNING") {
+		t.Fatalf("an unchanged blocker set must stay silent, got:\n%s", out2)
+	}
+	gh2, _ := reconGh(t)
+	// gh2 is the cumulative stub log — pass one's nine posting calls
+	// plus pass two's eight quiet ones (same read set, the standing
+	// comment suppresses the second POST) — the same accounting the
+	// close-retry test pins.
+	reconGhCalls(t, gh2, 17)
+	if n := strings.Count(gh2, "gh issue comment 402 --repo mlhamel/factory --body"); n != 1 {
+		t.Fatalf("the re-run must not re-speak the park, %d comment posts:\n%s", n, gh2)
+	}
+	if strings.Contains(gh2, "gh issue close") {
+		t.Fatalf("a parked parent may not close:\n%s", gh2)
+	}
+}
+
+func TestReconcileIssue1205ShapedParentFlipsAndParksByShape(t *testing.T) {
+	e, data := relabelEnv(t)
+	// AC1: the real mlhamel/factory#1205 body shape — head-mapped
+	// criteria with 6-space continuations, one comma-no-space degraded
+	// line, backticks throughout. Every closed-refs head-mapped box
+	// flips in one edit; the degraded criterion parks quoted whole.
+	body := strings.Join([]string{
+		"# Drop openhands residue",
+		"",
+		"## Acceptance criteria",
+		"",
+		"- [ ] (#1234) `git ls-files openhands/` is empty.",
+		"- [ ] (#1231) `opencode/bin/gh-app-token` exists and is executable; no tracked file",
+		"      still references the path `openhands/bin/gh-app-token` (historical",
+		"      records — CHANGELOG, eval/results, specs — excepted); the base image",
+		"      COPY, `docker/session-run.sh` and the e2e helper lookup name the new",
+		"      location.",
+		"- [ ] (#1231) The `~/.config/openhands/` host fallback path is unchanged wherever it",
+		"      appeared before (diff must not rename it).",
+		"- [ ] (#1233) `renovate.json` has no `@openhands/agent-canvas` custom manager;",
+		"      `versions.env` carries no `AGENT_CANVAS_VERSION`; `versions.yml`",
+		"      no longer queries agent-canvas, and neither does `status.sh`.",
+		"- [ ] (#1232,1233) The shell suite carries no openhands/canvas/oh-fix cases, no orphan",
+		"      `run_case` registrations, and no orphan stub fixtures, and stays green:",
+		"      `make test-shell` (including the sync/status cases 15-17, 19, 20, 26,",
+		"      27 asserting the retired rows/hints are gone).",
+		"",
+	}, "\n")
+	reconSeed(t, "GH_STUB_RECON_ISSUES", reconRow(402, "OPEN", "", "needs-triage"))
+	seedLabels(t, data, "402", "needs-triage")
+	reconSeedSubs(t, data, "402", reconSub(1231, "closed"), reconSub(1233, "closed"), reconSub(1234, "closed"))
+	reconSeedComments(t, data, "402")
+	reconSeedView(t, data, "402", body)
+	t.Setenv("GH_STUB_BODY_PERSIST", "1")
+
+	out := reconcileLabelState(e, "mlhamel/factory")
+	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#402: flipped 3 mapped AC box(es) — #1231, #1233, #1234 confirmed done by closed sub-issues") {
+		t.Fatalf("want every closed-refs head-mapped box's flip record, got:\n%s", out)
+	}
+	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#402: needs-triage -> agent-done, needs-human (open)") {
+		t.Fatalf("the degraded criterion must hold the close and park the parent:\n%s", out)
+	}
+	if !containsWholeLine(out, "queue: label reconcile: mlhamel/factory#402: blocked-criteria comment naming the unconfirmed criteria posted") {
+		t.Fatalf("want the park record:\n%s", out)
+	}
+	if strings.Contains(out, "parent closed as completed") || strings.Contains(out, "flipped 4") {
+		t.Fatalf("a comma-no-space head group never flips nor closes, got:\n%s", out)
+	}
+	persisted, err := os.ReadFile(data + "/view-402")
+	if err != nil {
+		t.Fatalf("read back the persisted body: %v", err)
+	}
+	// The banner counts distinct refs (the pre-existing #633 naming) —
+	// four boxes over three refs flipped; the body pins the box truth.
+	if got := strings.Count(string(persisted), "- [x] ("); got != 4 {
+		t.Fatalf("want all 4 closed-refs head-mapped boxes flipped, saw %d:\n%s", got, string(persisted))
+	}
+	if got := strings.Count(string(persisted), "- [ ] ("); got != 1 {
+		t.Fatalf("the degraded comma-no-space box must stay unchecked, saw %d unchecked:\n%s", got, string(persisted))
+	}
+	gh, _ := reconGh(t)
+	reconGhCalls(t, gh, 10)
+	wantQuote := "- no compliant `(#N)` sub-issue mapping — the criterion is never guessed at — quoted:\n\n  ```\n" +
+		"  - [ ] (#1232,1233) The shell suite carries no openhands/canvas/oh-fix cases, no orphan" +
+		" `run_case` registrations, and no orphan stub fixtures, and stays green:" +
+		" `make test-shell` (including the sync/status cases 15-17, 19, 20, 26," +
+		" 27 asserting the retired rows/hints are gone).\n  ```"
+	if !containsFragment(gh, wantQuote) {
+		t.Fatalf("the park must quote the degraded #1205 criterion whole:\n%s", gh)
+	}
+	if strings.Contains(gh, "gh issue close") {
+		t.Fatalf("a parked parent may not close:\n%s", gh)
 	}
 }

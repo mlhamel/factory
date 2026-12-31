@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -1203,10 +1204,10 @@ func reconCompletedEpisode(e *Env, repo string, number int, ev labelstate.Eviden
 	reconParentClose(e, repo, number, b)
 }
 
-// reconACNote is one #1040 blocker: an acceptance-criterion line the
-// pass could not confirm done, quoted verbatim beside the reason it
-// holds the close open. The note rides the line's own text — the
-// criterion is named, never guessed at.
+// reconACNote is one #1040 blocker: an acceptance criterion the pass
+// could not confirm done, quoted whole — the box line joined with its
+// wrapped continuation lines into one text — beside the reason it
+// holds the close open. The criterion is named, never guessed at.
 type reconACNote struct {
 	Line string
 	Why  string
@@ -1249,7 +1250,7 @@ func reconParentAcceptance(e *Env, repo string, number int, closed []int, b *str
 	refNames := make([]string, 0)
 	for i, line := range lines {
 		state, refs := flipBoxState(line)
-		if state != "mapped" || reconHumanVerify(line) || !reconRefsClosed(refs, closedSet) {
+		if state != "mapped" || reconHumanVerify(reconCriterionText(lines, i)) || !reconRefsClosed(refs, closedSet) {
 			continue
 		}
 		flips[i] = true
@@ -1311,14 +1312,39 @@ func reconSaveFlip(e *Env, repo string, number int, lines []string, refNames []s
 	return true
 }
 
-// reconHumanVerify reports whether a criterion line demands human
-// verification — a verification line is never flipped by the machine,
-// however well mapped it is (#1040: the parent stays open until a
-// human checks the box). The phrasing rides the AC verbatim, so the
-// hyphenated spell counts too and the match is case-flattened.
+// reconHumanVerify reports whether a criterion demands human
+// verification — a verification criterion is never flipped by the
+// machine, however well mapped it is (#1040: the parent stays open
+// until a human checks the box). The phrasing rides the criterion
+// whole, so the gate takes the criterion's folded text: a phrase
+// wrapped onto a continuation line still gates the flip (#1275). The
+// hyphenated spell counts too, and the match is case-flattened with
+// whitespace runs collapsed, so a wrap landing mid-phrase still reads.
 func reconHumanVerify(line string) bool {
-	flat := strings.ToLower(strings.ReplaceAll(line, "-", " "))
+	flat := strings.ToLower(strings.Join(strings.Fields(strings.ReplaceAll(line, "-", " ")), " "))
 	return strings.Contains(flat, "human verification")
+}
+
+// reconCriterionText renders a box line's criterion as the whole
+// criterion: the box line joined with its wrapped continuation lines —
+// the indented, non-blank, non-checkbox lines right underneath, before
+// the first blank line (#1275: a long criterion wraps, the park quotes
+// it whole and the human-verification gate must see the phrase
+// wherever the wrap put it). The fold is one flat line, so consumers
+// may quote it inline or fence it as they choose. An indented checkbox
+// stays its own criterion — flipBoxRe matches it — not this one's
+// wrap, and a flush-left line is prose or the next item, never a wrap.
+func reconCriterionText(lines []string, i int) string {
+	text := strings.TrimSpace(lines[i])
+	for j := i + 1; j < len(lines); j++ {
+		next := lines[j]
+		trimmed := strings.TrimSpace(next)
+		if trimmed == "" || trimmed == next || flipBoxRe.FindStringSubmatch(next) != nil {
+			break
+		}
+		text += " " + trimmed
+	}
+	return text
 }
 
 // reconRefsClosed reports whether a mapped criterion's every ref
@@ -1342,6 +1368,8 @@ func reconRefsClosed(refs []int, closedSet map[int]bool) bool {
 // flipped on an open child) or demands human verification. An
 // unchecked box with no compliant (#N) mapping is a blocker either
 // way, degraded mentions included — a mapping is never guessed at.
+// Every note quotes the criterion whole — the box line joined with its
+// wrapped continuation lines, not the box line alone (#1275).
 func reconACNotes(lines []string, closedSet map[int]bool, failed map[int]bool) []reconACNote {
 	notes := []reconACNote(nil)
 	for i, line := range lines {
@@ -1350,12 +1378,12 @@ func reconACNotes(lines []string, closedSet map[int]bool, failed map[int]bool) [
 		case "", "checked":
 			continue
 		case "mapped":
-			text := strings.TrimSpace(line)
+			text := reconCriterionText(lines, i)
 			if failed[i] {
 				notes = append(notes, reconACNote{Line: text, Why: "its sub-issues are closed, but the checkbox flip edit did not land this pass — the flip retries on the next one"})
 				continue
 			}
-			if reconHumanVerify(line) {
+			if reconHumanVerify(text) {
 				notes = append(notes, reconACNote{Line: text, Why: "human verification is required — the box flips only when a human checks it"})
 				continue
 			}
@@ -1371,27 +1399,62 @@ func reconACNotes(lines []string, closedSet map[int]bool, failed map[int]bool) [
 		default:
 			// "ignored", "degraded" — the box keeps no mapped, closed
 			// trail to the sub-issue listing.
-			notes = append(notes, reconACNote{Line: strings.TrimSpace(line), Why: "no compliant `(#N)` sub-issue mapping — the criterion is never guessed at"})
+			notes = append(notes, reconACNote{Line: reconCriterionText(lines, i), Why: "no compliant `(#N)` sub-issue mapping — the criterion is never guessed at"})
 		}
 	}
 	return notes
 }
 
+// reconBacktickRun reports the longest run of backticks in s — the
+// fence guard: a quote fence one longer than the run cannot be closed
+// by any backtick sequence the quoted text carries.
+func reconBacktickRun(s string) int {
+	run, best := 0, 0
+	for _, r := range s {
+		if r == '`' {
+			run++
+			if run > best {
+				best = run
+			}
+			continue
+		}
+		run = 0
+	}
+	return best
+}
+
+// reconParkItem renders one blocked criterion as one list item: the
+// reason as the headline, the criterion quoted whole inside an
+// indented code fence — one longer than any backtick run the text
+// carries, three when it carries none. The old inline quote wrapped
+// the line in single backticks and shattered on criterion text full
+// of backticked paths and commands (#1275); a fence the text cannot
+// close never does.
+func reconParkItem(n reconACNote) string {
+	run := reconBacktickRun(n.Line) + 1
+	if run < 3 {
+		run = 3
+	}
+	fence := strings.Repeat("`", run)
+	return fmt.Sprintf("- %s — quoted:\n\n  %s\n  %s\n  %s", n.Why, fence, n.Line, fence)
+}
+
 // reconParentParkedComment posts the #1040 park: one idempotent
 // comment quoting the blocked criteria verbatim beside the reason each
 // blocks, so a human reading the parent sees exactly what stands
-// between it and the close. The sentinel names the blocker set — an
-// unchanged one stays silent across passes, a changed one speaks
-// anew. The comment serves the labels: a failed read or post logs a
-// warning and the ride continues untouched.
+// between it and the close. The sentinel is a short hash of the
+// blocker set — an unchanged set stays silent across passes, a changed
+// one speaks anew, and the key stays bounded however long the quoted
+// criteria run (#1275). The comment serves the labels: a failed read
+// or post logs a warning and the ride continues untouched.
 func reconParentParkedComment(e *Env, repo string, number int, notes []reconACNote, b *strings.Builder) {
 	key := make([]string, 0, len(notes))
 	items := make([]string, 0, len(notes))
 	for _, n := range notes {
 		key = append(key, n.Why+" "+n.Line)
-		items = append(items, fmt.Sprintf("- `%s` — %s", n.Line, n.Why))
+		items = append(items, reconParkItem(n))
 	}
-	sentinel := fmt.Sprintf("<!-- queue-drainer:agent-blocked %s -->", strings.Join(key, " | "))
+	sentinel := fmt.Sprintf("<!-- queue-drainer:agent-blocked %s -->", reconSentinelKey(key))
 	spoken, ok := reconSentinelPosted(e, repo, number, sentinel, b)
 	if !ok || spoken {
 		return
@@ -1430,6 +1493,17 @@ func reconSubIssueKey(closed []int) string {
 		parts = append(parts, strconv.Itoa(n))
 	}
 	return strings.Join(parts, ",")
+}
+
+// reconSentinelKey is the park sentinel's signature for a blocker set:
+// the set's strings joined, SHA-256-hashed, truncated to the first 16
+// hex chars (#1275 — the old sentinel embedded the quoted criteria
+// whole and grew without bound). The digest reproduces byte-identically
+// across passes, so an unchanged set stays silent and a changed one
+// speaks anew.
+func reconSentinelKey(key []string) string {
+	sum := sha256.Sum256([]byte(strings.Join(key, " | ")))
+	return fmt.Sprintf("%x", sum[:8])
 }
 
 // reconState folds gh's state spelling onto the machine's two States;

@@ -172,26 +172,33 @@ func respondClaim(e *Env, repo string, signals []string) (*reviewTask, string, e
 	return nil, b.String(), nil
 }
 
-// flip-box grammar: the checkbox prefix, the trailing parenthesized
-// ref group and its inner shape — `#`+digits, comma-space separated,
-// nothing else inside the parens, the LAST parenthesized group on the
-// line (issue #633). Tail-anchored, never widened: a ref anything
-// other than the mapped form is at most a logged skip.
+// flip-box grammar: the checkbox prefix, the accepted parenthesized
+// ref groups and their inner shape — `#`+digits, comma-space separated,
+// nothing else inside the parens. The trailing group is the LAST
+// parenthesized group on the line (issue #633); the head group is the
+// line's first tokens, before the criterion's own text (issue #1275):
+// `- [ ] (#401, #402) ship the thing`. The head shape anchors to an
+// unindented checkbox: an indented box is a nested checklist item, so
+// its head-shaped refs fall to the degraded lane — the park quotes
+// them, nothing is guessed. Anything else a ref any other shape is at
+// most a logged skip.
 var (
 	flipBoxRe  = regexp.MustCompile(`^([ \t]*)- \[([ xX])\]`)
 	flipTailRe = regexp.MustCompile(`^(.*)\(([^()]*)\)$`)
+	flipHeadRe = regexp.MustCompile(`^- \[ \][ \t]*\((#[0-9]+(?:, #[0-9]+)*)\)[ \t]*\S`)
 	flipRefsRe = regexp.MustCompile(`^#[0-9]+(, #[0-9]+)*$`)
 	flipHashRe = regexp.MustCompile(`#[0-9]`)
 )
 
 // flipBoxState classifies one candidate AC line for the flip phase:
 // "" — not a checkbox line at all; "checked" — an already-flipped box
-// (an idempotent no-op); "ignored" — an unchecked box whose trailing
-// group is no ref list (or absent, with no ref-shaped #N anywhere);
+// (an idempotent no-op); "ignored" — an unchecked box with no accepted
+// ref group in either position and no ref-shaped #N anywhere;
 // "degraded" — an unchecked box that mentions a ref-shaped #N but
-// carries no mapped ref group (logged-and-skipped); "mapped" — an
-// unchecked box with a compliant trailing group, returned with the
-// parsed refs.
+// carries no accepted ref group in either position (logged-and-skipped);
+// "mapped" — an unchecked box with a compliant ref group at the line's
+// start (issue #1275) or its end (issue #633), returned with the parsed
+// refs.
 func flipBoxState(line string) (string, []int) {
 	m := flipBoxRe.FindStringSubmatch(line)
 	if m == nil {
@@ -200,30 +207,44 @@ func flipBoxState(line string) (string, []int) {
 	if m[2] != " " {
 		return "checked", nil
 	}
-	tail := flipTailRe.FindStringSubmatch(line)
-	if tail == nil {
-		if flipHashRe.MatchString(line) {
-			return "degraded", nil
-		}
-		return "ignored", nil
+	if inner, ok := flipMappedRefs(line); ok {
+		return "mapped", flipParseRefs(inner)
 	}
-	if !flipRefsRe.MatchString(tail[2]) {
-		// no mapped trailing group here: a line that still mentions a
-		// ref-shaped #N is degraded — logged-and-skipped, never guessed
-		if flipHashRe.MatchString(line) {
-			return "degraded", nil
-		}
-		return "ignored", nil
+	if flipHashRe.MatchString(line) {
+		return "degraded", nil
 	}
+	return "ignored", nil
+}
+
+// flipMappedRefs extracts an accepted ref group's inner text from a
+// checkbox line: the trailing `(refs)` group first — the #633
+// convention, a tail shape always outranks a head shape — then the
+// line-start `(#N) text` group (issue #1275), which must leave at
+// least one more word on the line, the criterion's own text. ok false
+// means no compliant group in either position.
+func flipMappedRefs(line string) (string, bool) {
+	if tail := flipTailRe.FindStringSubmatch(line); tail != nil && flipRefsRe.MatchString(tail[2]) {
+		return tail[2], true
+	}
+	if head := flipHeadRe.FindStringSubmatch(line); head != nil {
+		return head[1], true
+	}
+	return "", false
+}
+
+// flipParseRefs turns an accepted group's inner text — `#401, #402` —
+// into the parsed refs. flipMappedRefs shape-checks the inner text on
+// accept, so a parse failure here never rides a mapped verdict.
+func flipParseRefs(inner string) []int {
 	var refs []int
-	for _, part := range strings.Split(tail[2], ", ") {
+	for _, part := range strings.Split(inner, ", ") {
 		n, err := strconv.Atoi(strings.TrimPrefix(part, "#"))
 		if err != nil {
-			return "degraded", nil
+			return nil
 		}
 		refs = append(refs, n)
 	}
-	return "mapped", refs
+	return refs
 }
 
 // flipChecked turns an unchecked box into a checked one in place: the
