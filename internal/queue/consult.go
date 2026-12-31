@@ -353,12 +353,26 @@ func consultSessionRun(e *Env, dir, logFile, prompt string) (int, sessionUsage, 
 
 // consult runs one bounded advisor consult and returns the rendered
 // reply for the caller to append, or "" when machinery is off, the
-// phase cap is reached, the launch failed, or the reply failed the
-// contract. Every attempt (including the failures that return "")
-// leaves a record file plus a Kind="consult" cost entry — that
-// ledger is what makes the cap durable across restarts.
+// #1241 budget is exhausted (a denial record is left and the reason
+// recorded), the phase cap is reached, the launch failed, or the
+// reply failed the contract. Every accepted attempt (including the
+// failures that return "") leaves a record file plus a Kind="consult"
+// cost entry — that ledger is what makes the cap durable across
+// restarts.
 func consult(e *Env, issue, stamp, trigger, packet string, say func(string)) string {
 	if !consultEnabled(e) {
+		return ""
+	}
+	// #1241: the per-issue budget gate sits before the phase cap — a
+	// session past either cap must get no further consults, and every
+	// denied attempt is recorded as a denial (never as a consult
+	// record: a denied attempt burned no budget). A budget read
+	// failure degrades to no cap, like a phase-glob read failure.
+	if reason, blocked := consultBudgetBlocked(e, issue); blocked {
+		recordConsultDenial(e, issue, stamp, trigger, packet, reason, say)
+		if say != nil {
+			say(fmt.Sprintf("queue: issue #%s: advisor consult denied (%s) — budget exhausted for this issue\n", issue, reason))
+		}
 		return ""
 	}
 	hits, globErr := filepath.Glob(consultRecordGlob(e, issue, stamp, trigger))
@@ -375,11 +389,7 @@ func consult(e *Env, issue, stamp, trigger, packet string, say func(string)) str
 	transcript := filepath.Join(e.LogDir, base+".log")
 	packet = consultPacketCap(packet, consultPacketMaxBytes)
 	question := consultPrompt(trigger, packet)
-	advisor := strings.ToLower(strings.TrimSpace(e.Advisor))
-	model := advisor + "/" + strings.TrimSpace(e.AdvisorModel)
-	if lm, lerr := providerLaunchModel(advisor, strings.TrimSpace(e.AdvisorModel)); lerr == nil {
-		model = lm
-	}
+	model := consultModel(e)
 	start := time.Now()
 	rc, usage, err := consultLaunch(e, filepath.Dir(transcript), transcript, question)
 	duration := costSeconds(time.Since(start).Seconds())
@@ -432,6 +442,312 @@ func consult(e *Env, issue, stamp, trigger, packet string, say func(string)) str
 		say(fmt.Sprintf("queue: issue #%s: %s advisor consult %s — proceeding without it\n", issue, trigger, outcome))
 	}
 	return ""
+}
+
+// consultModel is the advisor pair as the launch addresses it: the
+// lowercased provider over the advisor model, resolved through the
+// same launcher probe SessionRun uses so a provider alias lands in
+// records exactly as it launched.
+func consultModel(e *Env) string {
+	advisor := strings.ToLower(strings.TrimSpace(e.Advisor))
+	model := advisor + "/" + strings.TrimSpace(e.AdvisorModel)
+	if lm, lerr := providerLaunchModel(advisor, strings.TrimSpace(e.AdvisorModel)); lerr == nil {
+		model = lm
+	}
+	return model
+}
+
+// consultBudgetGlob names the #1241 per-issue consult ledger: the
+// consult records of every session, stamp and phase. This is the
+// budget count (and the denial reason's count) — a phase cap
+// (#1240) stays per (issue, stamp, trigger) and keeps consulting the
+// per-phase glob.
+func consultBudgetGlob(e *Env, issue string) string {
+	return filepath.Join(e.LogDir, "issue-"+issue+"-*consult*.json")
+}
+
+// consultIssueRecords loads the issue's consult records for the
+// #1241 budget rules. ok=false degrades: a directory the budget
+// cannot read must never wedge a consult or park a queue — the
+// caller proceeds without the cap it wanted.
+func consultIssueRecords(e *Env, issue string) ([]consultRecord, bool) {
+	hits, err := filepath.Glob(consultBudgetGlob(e, issue))
+	if err != nil {
+		return nil, false
+	}
+	recs := make([]consultRecord, 0, len(hits))
+	for _, hit := range hits {
+		body, err := os.ReadFile(hit)
+		if err != nil {
+			continue
+		}
+		var rec consultRecord
+		if json.Unmarshal(body, &rec) != nil {
+			// A corrupt record still counts against the file
+			// glob above (the count cap never loses money);
+			// the cost cap treats it as unpriced. Lenient by
+			// design — a bad line must not unlock a runaway.
+			continue
+		}
+		recs = append(recs, rec)
+	}
+	return recs, true
+}
+
+// consultIssueCount is the number of consult records the issue has
+// burned, across every session, stamp and trigger.
+func consultIssueCount(e *Env, issue string) (int, bool) {
+	hits, err := filepath.Glob(consultBudgetGlob(e, issue))
+	if err != nil {
+		return 0, false
+	}
+	return len(hits), true
+}
+
+// consultIssueSpend sums the issue's consult records over the #1176
+// per-model pricing table: pricedUsd on the recorded model and token
+// totals. Records without pricing (a model off the table, token
+// fields the runner never filled) contribute zero, capped as
+// unpriced — documented, never guessed. ok=false degrades: proceed
+// uncapped rather than misread the ledger.
+func consultIssueSpend(e *Env, issue string) (float64, bool) {
+	recs, ok := consultIssueRecords(e, issue)
+	if !ok {
+		return 0, false
+	}
+	spent := 0.0
+	for _, rec := range recs {
+		var tin, tout int64
+		if rec.TokensIn != nil {
+			tin = *rec.TokensIn
+		}
+		if rec.TokensOut != nil {
+			tout = *rec.TokensOut
+		}
+		if usd, priced := loadPricing().pricedUsd(rec.Model, tin, tout); priced {
+			spent += usd
+		}
+	}
+	return spent, true
+}
+
+// consultAppliedRequeues counts the issue's applied requeue-trigger
+// consult records — the durable contradiction ledger for the #1241
+// stop rule. ok=false degrades to no escalation, never to escalation.
+func consultAppliedRequeues(e *Env, issue string) (int, bool) {
+	recs, ok := consultIssueRecords(e, issue)
+	if !ok {
+		return 0, false
+	}
+	n := 0
+	for _, rec := range recs {
+		if rec.Trigger == consultTriggerRequeue && rec.Outcome == consultOutcomeApplied {
+			n++
+		}
+	}
+	return n, true
+}
+
+// consultEscalationArmed applies the #1241 contradiction stop rule
+// when the issue's last unproductive pass requeues: the threshold
+// counts applied advisor plans that failed to change an outcome, and
+// the freshest applied plan is still under judgment at that pass —
+// it rode the requeue in — so observed contradictions are applied−1.
+// A zero threshold keeps the rule off, and a ledger read failure
+// degrades to never escalating, not to a strong-model bet.
+func consultEscalationArmed(e *Env, issue string) (strikes int, armed bool) {
+	threshold := e.GetAdvisorStrikes()
+	if threshold <= 0 {
+		return 0, false
+	}
+	applied, ok := consultAppliedRequeues(e, issue)
+	if !ok || applied-1 < threshold {
+		return 0, false
+	}
+	return applied - 1, true
+}
+
+// consultBudgetBlocked applies the #1241 per-issue budget rules to
+// the next consult attempt: the escalation marker first (the stop
+// rule already fired — consults stop for the whole episode), then
+// the count cap, then the cost cap. Both caps are armed only while
+// the advisor is configured; consult() checks that first, so this
+// gate is inert exactly like the rest of the advisor slice.
+func consultBudgetBlocked(e *Env, issue string) (string, bool) {
+	if escalationMarkerExists(e, issue) {
+		return "escalated", true
+	}
+	if n, ok := consultIssueCount(e, issue); ok && n >= e.GetAdvisorBudgetCount() {
+		return "count-cap", true
+	}
+	if cap := e.GetAdvisorBudgetCost(); cap > 0 {
+		if spend, ok := consultIssueSpend(e, issue); ok && spend >= cap {
+			return "cost-cap", true
+		}
+	}
+	return "", false
+}
+
+// consultDenial records one denied consult attempt. A denial is
+// deliberately NOT a consult record: it consumed no advisor budget
+// and must never count against the count cap, so its file carries no
+// "consult" substring and never matches either record glob.
+type consultDenial struct {
+	Trigger    string  `json:"trigger"`
+	Model      string  `json:"model"`
+	Question   string  `json:"question"`
+	Reason     string  `json:"reason"`
+	Consults   int     `json:"consults"`
+	CountLimit int     `json:"count_limit"`
+	SpendUsd   float64 `json:"spend_usd"`
+	SpendLimit float64 `json:"spend_limit"`
+}
+
+// recordConsultDenial writes the denial record atomically enough for
+// a log dir — temp beside the target, rename in place, sequence
+// probed by the first free .json name so a hand-deleted middle denial
+// is never overwritten. A denial write failure is a say-line, never
+// an error: the attempt was denied either way.
+func recordConsultDenial(e *Env, issue, stamp, trigger, packet, reason string, say func(string)) {
+	rec := consultDenial{
+		Trigger:    trigger,
+		Model:      consultModel(e),
+		Question:   consultPacketCap(packet, consultPacketMaxBytes),
+		Reason:     reason,
+		CountLimit: e.GetAdvisorBudgetCount(),
+		SpendLimit: e.GetAdvisorBudgetCost(),
+	}
+	if n, ok := consultIssueCount(e, issue); ok {
+		rec.Consults = n
+	}
+	if spend, ok := consultIssueSpend(e, issue); ok {
+		rec.SpendUsd = spend
+	}
+	base := filepath.Join(e.LogDir, "issue-"+issue+"-"+stamp+"-"+trigger+"denied")
+	if seq := nextRecordedSeq(e, base); seq > 1 {
+		base += strconv.Itoa(seq)
+	}
+	body, err := json.MarshalIndent(rec, "", "  ")
+	if err != nil {
+		return
+	}
+	tmp, err := os.CreateTemp(e.LogDir, ".consult-*.tmp")
+	if err != nil {
+		if say != nil {
+			say(fmt.Sprintf("queue: issue #%s: WARNING could not write the advisor consult denial — %v\n", issue, err))
+		}
+		return
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if _, err := tmp.Write(body); err != nil {
+		tmp.Close()
+		if say != nil {
+			say(fmt.Sprintf("queue: issue #%s: WARNING could not write the advisor consult denial — %v\n", issue, err))
+		}
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		if say != nil {
+			say(fmt.Sprintf("queue: issue #%s: WARNING could not write the advisor consult denial — %v\n", issue, err))
+		}
+		return
+	}
+	if err := os.Rename(tmpPath, base+".json"); err != nil && say != nil {
+		say(fmt.Sprintf("queue: issue #%s: WARNING could not write the advisor consult denial — %v\n", issue, err))
+	}
+}
+
+// escalationMarker is the one-shot #1241 escalation record: written
+// once by the pass whose requeue crossed the contradiction threshold,
+// removed by the escalated redemption pass that consumes it.
+// Glob-wise it matches neither the consult records nor the denials, so
+// no cap ledger ever counts it.
+type escalationMarker struct {
+	Stamp      string  `json:"stamp"`
+	Model      string  `json:"model"`
+	Reason     string  `json:"reason"`
+	Strikes    int     `json:"strikes"`
+	Threshold  int     `json:"threshold"`
+	SpendUsd   float64 `json:"spend_usd"`
+	SpendLimit float64 `json:"spend_limit"`
+}
+
+// escalationMarkerGlob names every escalation marker for one issue.
+func escalationMarkerGlob(e *Env, issue string) string {
+	return filepath.Join(e.LogDir, "issue-"+issue+"-*escalate*.json")
+}
+
+// escalationMarkerExists reports whether the issue's stop rule has
+// fired and the escalated redemption pass has not consumed its
+// marker yet.
+func escalationMarkerExists(e *Env, issue string) bool {
+	hits, err := filepath.Glob(escalationMarkerGlob(e, issue))
+	return err == nil && len(hits) > 0
+}
+
+// writeEscalationMarker leaves the one-shot marker. A write failure
+// is a say-line and skips the escalation: the pass requeues plainly
+// and the next episode re-evaluates the rule — the budget never bets
+// a strong-model pass on an unwritable note.
+func writeEscalationMarker(e *Env, issue, stamp string, strikes, threshold int, say func(string)) {
+	rec := escalationMarker{
+		Stamp:      stamp,
+		Model:      consultModel(e),
+		Reason:     "contradiction",
+		Strikes:    strikes,
+		Threshold:  threshold,
+		SpendLimit: e.GetAdvisorBudgetCost(),
+	}
+	if spend, ok := consultIssueSpend(e, issue); ok {
+		rec.SpendUsd = spend
+	}
+	base := filepath.Join(e.LogDir, "issue-"+issue+"-"+stamp+"-escalate")
+	body, err := json.MarshalIndent(rec, "", "  ")
+	if err != nil {
+		return
+	}
+	tmp, err := os.CreateTemp(e.LogDir, ".consult-*.tmp")
+	if err != nil {
+		if say != nil {
+			say(fmt.Sprintf("queue: issue #%s: WARNING could not record the advisor escalation — %v\n", issue, err))
+		}
+		return
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if _, err := tmp.Write(body); err != nil {
+		tmp.Close()
+		if say != nil {
+			say(fmt.Sprintf("queue: issue #%s: WARNING could not record the advisor escalation — %v\n", issue, err))
+		}
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		if say != nil {
+			say(fmt.Sprintf("queue: issue #%s: WARNING could not record the advisor escalation — %v\n", issue, err))
+		}
+		return
+	}
+	if err := os.Rename(tmpPath, base+".json"); err != nil && say != nil {
+		say(fmt.Sprintf("queue: issue #%s: WARNING could not record the advisor escalation — %v\n", issue, err))
+	}
+}
+
+// clearEscalationMarker consumes the issue's escalation marker(s),
+// best-effort: the one-shot rule only has to stay one-shot, and a
+// marker the ledger cannot drop would leave consults refused
+// forever. Called by the escalated pass when it starts and by the
+// unproductive gate's human re-arm branch, which supersedes the
+// episode.
+func clearEscalationMarker(e *Env, issue string) {
+	hits, err := filepath.Glob(escalationMarkerGlob(e, issue))
+	if err != nil {
+		return
+	}
+	for _, hit := range hits {
+		_ = os.Remove(hit)
+	}
 }
 
 // writeConsultRecord writes the record atomically enough for a log
@@ -507,6 +823,25 @@ func nextConsultSeq(e *Env, base string) int {
 			cand += strconv.Itoa(i)
 		}
 		if _, err := os.Stat(filepath.Join(e.LogDir, cand+".log")); err == nil {
+			continue
+		}
+		return i
+	}
+	return 0
+}
+
+// nextRecordedSeq returns the next free sequence under the absolute
+// base prefix by probing <base>.json, <base>2.json, … for the first
+// absent name (same first-free-name contract the consult records use,
+// over the #1241 denial ledger: a hand-deleted middle denial is never
+// overwritten).
+func nextRecordedSeq(e *Env, base string) int {
+	for i := 1; i < 100000; i++ {
+		cand := base
+		if i > 1 {
+			cand += strconv.Itoa(i)
+		}
+		if _, err := os.Stat(cand + ".json"); err == nil {
 			continue
 		}
 		return i

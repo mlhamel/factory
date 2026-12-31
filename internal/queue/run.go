@@ -469,6 +469,10 @@ type drainTask struct {
 	base    string
 	logbook string
 	scout   bool
+	// #1241: the escalated redemption pass rides the advisor pair —
+	// claimNextTask sets it when the claim-time gate saw a tallied
+	// issue with a live escalation marker.
+	escalated bool
 }
 
 func claimDrainTasks(e *Env, repo string, say func(string)) ([]*drainTask, error) {
@@ -660,7 +664,7 @@ func claimNextTask(e *Env, repo string, say func(string), slot *os.File, idx int
 	// to needs-human — and an already-parked issue found agent-ready
 	// again reads as the human's re-arm: the tally drops and the
 	// claim runs fresh.
-	parked, gerr := unproductiveGate(e, repo, n, body, say)
+	parked, escalated, gerr := unproductiveGate(e, repo, n, body, say)
 	if gerr != nil {
 		return nil, true, gerr
 	}
@@ -739,19 +743,20 @@ func claimNextTask(e *Env, repo string, say func(string), slot *os.File, idx int
 		prompt += "\n\n" + reply + "\n"
 	}
 	return &drainTask{
-		slot:    slot,
-		slotIdx: idx,
-		dir:     dir,
-		n:       n,
-		body:    body,
-		title:   sessionTitle(e, n, title),
-		prompt:  prompt,
-		stamp:   stamp,
-		logFile: logFile,
-		branch:  branch,
-		base:    base,
-		logbook: logbook,
-		scout:   teamMode && !integrate,
+		slot:      slot,
+		slotIdx:   idx,
+		dir:       dir,
+		n:         n,
+		body:      body,
+		title:     sessionTitle(e, n, title),
+		prompt:    prompt,
+		stamp:     stamp,
+		logFile:   logFile,
+		branch:    branch,
+		base:      base,
+		logbook:   logbook,
+		scout:     teamMode && !integrate,
+		escalated: escalated,
 	}, false, nil
 }
 
@@ -1211,6 +1216,26 @@ func runDrainTasks(e *Env, repo string, tasks []*drainTask, secs int, say func(s
 // its own slot and refills nothing.
 func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string), stream io.Writer) (blocked bool, err error) {
 	say(fmt.Sprintf("queue: agent session for #%s — log: %s\n", t.n, t.logFile))
+	// #1241: the escalated redemption pass runs as a whole strong-model
+	// session — Provider/Model swap to the advisor pair before any
+	// launch (both SessionRun routes resolve the key and the -m model
+	// from those two strings), and the marker is consumed here so
+	// exactly one escalated pass rides per episode: the next tallied
+	// claim parks normally, and consult() stops refusing once the
+	// marker is gone. The swap rides a fresh env — newEnv is the
+	// canonical constructor (process env + repo config + fresh caches;
+	// a struct copy of the Env is not available, it carries sync.Once
+	// fields). The construction re-reads only inputs unchanged since
+	// dispatch, so every knob matches the claim's env — the worker
+	// provider/model are the only two fields that differ.
+	if t.escalated {
+		copied := newEnv(e.Repo, e.RepoDir)
+		copied.Provider = strings.ToLower(strings.TrimSpace(e.Advisor))
+		copied.Model = strings.TrimSpace(e.AdvisorModel)
+		clearEscalationMarker(e, t.n)
+		say(fmt.Sprintf("queue: issue #%s: escalated episode — one strong-model pass (%s/%s)\n", t.n, copied.Provider, copied.Model))
+		e = copied
+	}
 	sandbox.MarkSlot(t.slot, "#"+t.n)
 	start := time.Now()
 	rc, usage, err := SessionRun(e, t.dir, t.logFile, t.title, t.prompt, secs, stream)
@@ -1548,9 +1573,42 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 				}
 				return true, nil
 			}
-			say(fmt.Sprintf("queue: issue #%s: unproductive pass %d of %d — requeued; the next claim attempt parks it for a human\n", t.n, count, unproductiveMaxAttempts))
+			// #1241 stop rule: before the plain
+			// requeue, the advisory ledger decides whether
+			// this episode escalates to the strong model. A
+			// strike is one applied advisor plan that failed
+			// to change an outcome; the freshest applied plan
+			// is still under judgment (it rode this pass in),
+			// so observed contradictions are applied−1. The
+			// marker turns the next tallied claim into one
+			// escalated redemption pass instead of the park and
+			// consult() refuses everything in between; a
+			// threshold of zero keeps the rule off, and a
+			// ledger read failure degrades to never escalating.
+			escStrikes, escalate := consultEscalationArmed(e, t.n)
+			if escalate {
+				writeEscalationMarker(e, t.n, t.stamp, escStrikes, e.GetAdvisorStrikes(), say)
+			}
+			escNote := note
+			nextClaim := "the next claim attempt parks it"
+			if escalate {
+				say(fmt.Sprintf("queue: issue #%s: %d applied advisor plans failed to change the outcome — escalation armed: the next tallied claim runs the strong model (%s) instead of parking; advisor consults are refused from here\n", t.n, escStrikes, consultModel(e)))
+				escNote = strings.TrimSpace(note)
+				if escNote != "" {
+					escNote += "\n\n"
+				}
+				escNote += fmt.Sprintf("Advisor escalation (consult budget): %d applied advisor plans failed to change the outcome — the next tallied claim escalates this episode to the strong model instead of parking.\n", escStrikes)
+				nextClaim = "the next claim escalates to the strong model instead"
+			}
+			// The fallback say-line keeps the pre-#1241 wording
+			// exactly; only the escalated episode rewords it.
+			nextClaimSay := nextClaim + " for a human"
+			if escalate {
+				nextClaimSay = nextClaim
+			}
+			say(fmt.Sprintf("queue: issue #%s: unproductive pass %d of %d — requeued; %s\n", t.n, count, unproductiveMaxAttempts, nextClaimSay))
 			freezeClaimProgress(e, repo, claimFile(t.logFile), "requeued — "+reason)
-			if err := requeueIssue(e, repo, t.n, reason+" (the next claim attempt parks it)", note); err != nil {
+			if err := requeueIssue(e, repo, t.n, reason+" ("+nextClaim+")", escNote); err != nil {
 				return false, err
 			}
 			return true, nil

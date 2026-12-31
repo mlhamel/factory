@@ -2746,6 +2746,9 @@ under _Docker sandbox mode_):
 | `provider`              | `QUEUE_PROVIDER`              | (opencode default)                                                | provider backing the queue sessions — `anthropic`, `ollama` or `openai` (`backend` is an accepted alias of the same knob, the two never disagree); the setup pass records it with the model — never a key; unset = the opencode default behavior (see _Providers, models and keys_) |
 | `advisor`               | `QUEUE_ADVISOR`               | (disabled)                                                        | opt-in advisor provider (#1239) the later consult slices read — `anthropic`, `ollama` or `openai`, no alias; unset = the advisor stays disabled and nothing changes (see _The advisor provider_)                                                                                    |
 | `advisor_model`         | `QUEUE_ADVISOR_MODEL`         | (none)                                                            | advisor model id, quoted string; needs `advisor` — set without it the file refuses to parse (see _The advisor provider_)                                                                                                                                                            |
+| `advisor_budget_count`  | `QUEUE_ADVISOR_BUDGET_COUNT`  | `6`                                                               | advisor consults one issue may spend across every session and phase (integer ≥ 0; exactly `0` = every consult denied and recorded; needs `advisor`; see _Advisor consult budget_)                                                                                                   |
+| `advisor_budget_cost`   | `QUEUE_ADVISOR_BUDGET_COST`   | (no ceiling)                                                     | dollar ceiling on the consult spend one issue accumulates, estimated over the pricing table (number ≥ 0; `0`/unset = no ceiling; needs `advisor`; see _Advisor consult budget_)                                                                                                     |
+| `advisor_strikes`       | `QUEUE_ADVISOR_STRIKES`       | `2`                                                               | applied contradiction consults an issue may accumulate before its next tallied claim escalates to the strong model instead of parking (integer ≥ 0; `0` = the stop rule off; needs `advisor`; see _Advisor consult budget_)                                                        |
 | `signals`               | `QUEUE_SIGNALS`               | `conflicts,ci,reviews`                                            | respond tick order, quoted csv of those tokens, `flip` opt-in (a token may be dropped; unknown tokens are refused)                                                                                                                                                                  |
 | `conflict_max_attempts` | `QUEUE_CONFLICT_MAX_ATTEMPTS` | `3`                                                               | conflict sessions one head sha may get (integer ≥ 1)                                                                                                                                                                                                                                |
 | `ci_max_attempts`       | `QUEUE_CI_MAX_ATTEMPTS`       | `2`                                                               | CI-fix sessions one head sha may get (integer ≥ 1); the exhausted pin is `@<n>!` and the PR parks `needs-human`                                                                                                                                                                     |
@@ -2769,7 +2772,9 @@ csv trims to nothing, an `image` value that trims to nothing, an
 unknown `provider` or `backend` value or a `provider`/`backend` pair
 that disagree (they are one knob, the mis-pasted value never echoed),
 an unknown `advisor` value, an `advisor_model` set without its
-`advisor`, an empty `advisor` or `advisor_model` value, or any
+`advisor`, an empty `advisor` or `advisor_model` value, an
+`advisor_budget_count`/`advisor_strikes` below 0 or a non-numeric or
+negative `advisor_budget_cost`, or any
 broken syntax aborts every
 command at dispatch with `factory.toml: line N: …` naming the problem
 — a typo'd key can never silently fall back to its default. No
@@ -2783,10 +2788,12 @@ source — `default`, `default + file` or `default + env`.
 
 ## Knobs
 
-The thirteen
+The sixteen
 drainer behavior knobs below — `QUEUE_MAX_PARALLEL`,
 `QUEUE_MODEL`, `QUEUE_PROVIDER`, `QUEUE_ADVISOR`,
-`QUEUE_ADVISOR_MODEL`, `QUEUE_SIGNALS`,
+`QUEUE_ADVISOR_MODEL`, `QUEUE_ADVISOR_BUDGET_COUNT`,
+`QUEUE_ADVISOR_BUDGET_COST`, `QUEUE_ADVISOR_STRIKES`,
+`QUEUE_SIGNALS`,
 `QUEUE_CONFLICT_MAX_ATTEMPTS`,
 `QUEUE_TIMEOUT_SECONDS`, `QUEUE_STALL_SECONDS`,
 `QUEUE_STALL_MAX_ATTEMPTS`, `QUEUE_EGRESS_ALLOW_HOSTS`,
@@ -2809,6 +2816,9 @@ wins. Machine paths, repo identity and tokens never move to the file.
 | `QUEUE_PROVIDER`                                            | (opencode default)                                                                      | provider backing the headless sessions — `anthropic`, `ollama` or `openai` (file key `provider`, alias `backend`); rides the sandboxed session env as the fence contract — see _Providers, models and keys_               |
 | `QUEUE_ADVISOR`                                             | (disabled)                                                                              | opt-in advisor provider (#1239; file key `advisor`) backing the later consult slices — unset = disabled, nothing changes; see _The advisor provider_                                                                      |
 | `QUEUE_ADVISOR_MODEL`                                       | (none)                                                                                  | advisor model id (file key `advisor_model`); rides the session env name-only next to `QUEUE_ADVISOR` — see _The advisor provider_                                                                                         |
+| `QUEUE_ADVISOR_BUDGET_COUNT`                                | `6`                                                                                     | per-issue advisor-consult ceiling across every session and phase (file key `advisor_budget_count`; integer ≥ 0, exactly `0` = every consult denied and recorded) — see _Advisor consult budget_                           |
+| `QUEUE_ADVISOR_BUDGET_COST`                               | (no ceiling)                                                   | dollar ceiling on one issue's accumulated consult spend over the pricing table (file key `advisor_budget_cost`; number ≥ 0; `0`/unset = no ceiling) — see _Advisor consult budget_                                      |
+| `QUEUE_ADVISOR_STRIKES`                                     | `2`                                                                                     | contradiction threshold that escalates a tallied issue's next claim to the strong model instead of parking (file key `advisor_strikes`; integer ≥ 0; `0` = off) — see _Advisor consult budget_                            |
 | `QUEUE_CONSULT_MAX`                                         | `1`                                                                                     | per-phase advisor-consult budget (file key `consult_max`; unset, invalid or negative = 1, `0` = off) — see _Advisor consults_                                                                                             |
 | `QUEUE_LABEL_READY/WORKING/DONE/BLOCKED/NEEDS_HUMAN/TRIAGE` | `agent-ready`/`agent-working`/`agent-done`/`agent-blocked`/`needs-human`/`needs-triage` | queue labels; the first five all-or-nothing (a partial set falls back to the defaults), TRIAGE optional and independent                                                                                                   |
 | `QUEUE_LOCK_FILE`                                           | `<state root>/queue.lock`                                                               | the one-at-a-time pass lock                                                                                                                                                                                               |
@@ -3037,7 +3047,9 @@ the standard cost hook. The record files double as the cap ledger:
 (issue, pass stamp, trigger), so the once-per-phase budget survives a
 drainer restart and counts failed attempts too. Nothing is ever
 logged but the model id and provider name; the credential value never
-enters a packet, a record, a log or a prompt.
+enters a packet, a record, a log or a prompt. The per-issue ceiling
+that rides above the per-phase one is the consult budget
+(#1241) — see _Advisor consult budget_.
 
 Applied consults also ride the session's provenance (#1242): when the
 PR's provenance block is tagged, each applied consult joins the row's
@@ -3066,6 +3078,61 @@ advisor, a spent cap, a launch failure, a nonzero exit or a
 parse-failed reply all reduce to a say-line (and the records), and the
 pass proceeds exactly as if the consult had never been asked. The
 worker's own model and the rest of the ladder never change.
+
+### Advisor consult budget (#1241)
+
+Once the advisor is configured, its consults cost real money and
+repeated contradiction is a signal in itself, so two caps and one stop
+rule ride above the per-phase `consult_max`. All three are inert while
+the advisor is unset — nothing about the default behavior changes.
+
+**The per-issue count cap** (`advisor_budget_count`, default `6`)
+ceils how many consults one issue may spend across every session,
+stamp and phase — the ledger is the issue-wide consult
+record glob, so the count survives drainer restarts. Exactly `0` is
+the explicit zero budget: every consult attempt is denied and
+recorded. A malformed or negative setting falls back to the default.
+
+**The per-issue cost cap** (`advisor_budget_cost`, zero = no
+ceiling) ceils the dollars one issue's consults estimated to burn,
+summed from the records' token totals over the #1176 pricing table.
+A model the table does not price contributes zero (the same _no rate,
+no cost figure_ contract the stats cost lens documents) — the cap
+arms on what it can actually price, never on a guess.
+
+Before every consult the gate runs in one order: a live escalation
+marker denies first (below), then the count cap, then the cost cap.
+A denied attempt is never a consult record — it burned no budget —
+it rides its own denial side file
+(`issue-<issue>-<stamp>-<trigger>denied<N>.json`: trigger, model,
+question, reason `escalated`/`count-cap`/`cost-cap`, the current
+counts and the cap that fired) plus a say-line, and the pass proceeds
+exactly as if the consult had never been asked.
+
+**The contradiction stop rule** (`advisor_strikes`, default `2`,
+`0` = off) watches the applied requeue-trigger consults an issue
+accumulates: an advisor plan that applied and still left the pass
+unproductive is one observed contradiction. The freshest applied plan
+is still under judgment when its pass requeues — it rode the requeue
+in — so the count is applied minus one. When the issue's unproductive
+ladder exhausts and the threshold is met, the drainer no longer bets
+another weak-model pass or another consult: it writes a one-shot
+escalation marker (`issue-<issue>-<stamp>-escalate.json`), rides the
+sentence on the requeue note, and the next claim runs — once — as a
+**strong-model redemption pass**: the session launches on the advisor
+provider and model instead of the worker's, the marker is consumed at
+that session's start, and the claim-time park path returns to normal.
+While a marker exists, every consult for the issue is denied
+(`escalated`) — the stop rule stops the consults too. A human
+relabel-back approval supersedes the episode and consumes any marker
+the redemption pass never got to, so nothing stays refused for an
+episode nobody escalates.
+
+Degrade-not-wedge holds for the budget too: a ledger or pricing read
+failure proceeds without the cap it wanted, a marker or denial write
+failure is a say-line only, and an unreadable ledger can never arm
+the stop rule — the budget never bets a strong-model pass on a file
+it cannot read.
 
 ## Known limits
 

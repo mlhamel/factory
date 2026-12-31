@@ -501,3 +501,340 @@ esac
 		t.Fatalf("conflicts/ci kinds must not record cost — want the single review consult line, got %d:\n%s", n, cost)
 	}
 }
+
+// ---- #1241: the per-issue consult budget and the contradiction stop
+// rule. The budget counts every consult record the issue has burned
+// across sessions; denied attempts ride denial side files that match
+// neither record glob; the stop rule, once past its strike threshold,
+// refuses consults until the escalated pass consumes the marker.
+
+// seedConsultRecord seeds one consult record directly into the
+// issue-wide ledger: writeConsultRecord derives the record path from
+// the transcript name, exactly as consult() writes its record.
+func seedConsultRecord(t *testing.T, e *Env, issue, stamp, trigger, outcome, model string, tin, tout *int64) {
+	t.Helper()
+	rec := consultRecord{
+		Trigger:    trigger,
+		Model:      model,
+		Question:   "packet",
+		Outcome:    outcome,
+		TokensIn:   tin,
+		TokensOut:  tout,
+		Transcript: filepath.Join(e.LogDir, "issue-"+issue+"-"+stamp+"-"+trigger+"consult.log"),
+	}
+	if err := writeConsultRecord(e, rec); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func denyGlob(t *testing.T, e *Env, issue string) []string {
+	t.Helper()
+	hits, err := filepath.Glob(filepath.Join(e.LogDir, "issue-"+issue+"-*denied*.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return hits
+}
+
+// The count cap is issue-wide: a second phase (fresh stamp #1240
+// keeps per-(issue,stamp,trigger) budgets) is still denied once the
+// issue's ledger holds the ceiling, and the denied attempt is
+// recorded as a denial — never as a consult record.
+func TestConsultBudgetCountCapDeniesPerIssue(t *testing.T) {
+	e := consultTestEnv(t)
+	e.AdvisorBudgetCount = "1"
+	calls := 0
+	consultLaunch = func(e *Env, dir, logFile, question string) (int, sessionUsage, error) {
+		calls++
+		consultTranscript(t, logFile, consultGoodReply)
+		return 0, sessionUsage{}, nil
+	}
+	t.Cleanup(func() { consultLaunch = consultSessionRun })
+
+	var out bytes.Buffer
+	say := sayCapture(&out)
+	if got := consult(e, "7", "20261231-120000", consultTriggerPlan, "packet", say); got == "" {
+		t.Fatalf("first consult must apply under count=1, got empty")
+	}
+	if calls != 1 {
+		t.Fatalf("launch called %d times, want 1", calls)
+	}
+	// A fresh stamp re-opens the phase cap but the issue count is
+	// spent: denied, nothing launches, one denial rides the side file.
+	if got := consult(e, "7", "20261231-130000", consultTriggerPlan, "packet2", say); got != "" {
+		t.Fatalf("past the issue count cap consult = %q, want empty", got)
+	}
+	if calls != 1 {
+		t.Fatalf("launch called %d times past the cap, want 1", calls)
+	}
+	denials := denyGlob(t, e, "7")
+	if len(denials) != 1 {
+		t.Fatalf("denied attempts on record: %d denials, want 1", len(denials))
+	}
+	body, err := os.ReadFile(denials[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var denied consultDenial
+	if json.Unmarshal(body, &denied) != nil {
+		t.Fatalf("denial body is not a denial record:\n%s", body)
+	}
+	if denied.Reason != "count-cap" || denied.Consults != 1 || denied.CountLimit != 1 {
+		t.Fatalf("denial body:\n%s", body)
+	}
+	// The denial is not a consult record: the issue ledger still
+	// holds exactly the one real consult.
+	ledger, _ := filepath.Glob(consultBudgetGlob(e, "7"))
+	if len(ledger) != 1 {
+		t.Fatalf("consult ledger holds %d records after the denial, want 1", len(ledger))
+	}
+	if !strings.Contains(out.String(), "advisor consult denied (count-cap)") {
+		t.Fatalf("say must name the denial, got %q", out.String())
+	}
+}
+
+// The explicit zero budget denies every attempt before any launch,
+// and each denial says so with the zero ceiling.
+func TestConsultBudgetZeroCountDeniesEverything(t *testing.T) {
+	e := consultTestEnv(t)
+	e.AdvisorBudgetCount = "0"
+	calls := 0
+	consultLaunch = func(*Env, string, string, string) (int, sessionUsage, error) {
+		calls++
+		return 0, sessionUsage{}, nil
+	}
+	t.Cleanup(func() { consultLaunch = consultSessionRun })
+
+	if got := consult(e, "7", "20261231-120000", consultTriggerPlan, "packet", nil); got != "" {
+		t.Fatalf("zero budget consult = %q, want empty", got)
+	}
+	if calls != 0 {
+		t.Fatalf("launch called %d times under a zero budget, want 0", calls)
+	}
+	denials := denyGlob(t, e, "7")
+	if len(denials) != 1 {
+		t.Fatalf("want 1 denial file, got %d (%v)", len(denials), denials)
+	}
+	body, err := os.ReadFile(denials[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var denied consultDenial
+	if json.Unmarshal(body, &denied) != nil || denied.Reason != "count-cap" || denied.Consults != 0 || denied.CountLimit != 0 {
+		t.Fatalf("zero-budget denial body:\n%s", body)
+	}
+}
+
+// The cost cap sums the issue's priced consults: a spend past the
+// ceiling denies the next attempt with the estimate on the denial.
+func TestConsultBudgetCostCapDeniesOverspend(t *testing.T) {
+	e := consultTestEnv(t)
+	e.AdvisorBudgetCost = "0.01"
+	// The stub launch always burns 45 in / 120 out (consultLaunchStub
+	// records 120/45); $1 per 1k tokens makes each consult worth
+	// $165.00 — far past the one-cent ceiling.
+	t.Setenv("QUEUE_PRICING_FILE", filepath.Join(t.TempDir(), "pricing.json"))
+	table := `{"currency":"usd","models":{"stubadvisor/advisor-large":{"in":1000000,"out":1000000}}}`
+	if err := os.WriteFile(os.Getenv("QUEUE_PRICING_FILE"), []byte(table), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	consultLaunch = consultLaunchStub(t, consultGoodReply, 0, nil)
+	t.Cleanup(func() { consultLaunch = consultSessionRun })
+
+	if got := consult(e, "7", "20261231-120000", consultTriggerPlan, "packet", nil); got == "" {
+		t.Fatalf("first consult must apply, got empty")
+	}
+	if got := consult(e, "7", "20261231-130000", consultTriggerPlan, "packet", nil); got != "" {
+		t.Fatalf("past the cost cap consult = %q, want empty", got)
+	}
+	denials := denyGlob(t, e, "7")
+	if len(denials) != 1 {
+		t.Fatalf("want 1 denial file, got %d (%v)", len(denials), denials)
+	}
+	body, err := os.ReadFile(denials[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var denied consultDenial
+	if json.Unmarshal(body, &denied) != nil || denied.Reason != "cost-cap" || denied.SpendUsd < 100 || denied.SpendLimit != 0.01 {
+		t.Fatalf("cost-cap denial body:\n%s", body)
+	}
+}
+
+// An unpriced model contributes zero to the spend — the cost cap
+// stays armed but never blocks on records it cannot price (the
+// documented contract: no rate, no cost figure).
+func TestConsultBudgetCostCapNeedsRate(t *testing.T) {
+	e := consultTestEnv(t)
+	e.AdvisorBudgetCost = "0.01"
+	// A missing table leaves the empty defaults: nothing priced.
+	t.Setenv("QUEUE_PRICING_FILE", filepath.Join(t.TempDir(), "absent.json"))
+	consultLaunch = consultLaunchStub(t, consultGoodReply, 0, nil)
+	t.Cleanup(func() { consultLaunch = consultSessionRun })
+
+	for _, stamp := range []string{"20261231-120000", "20261231-130000"} {
+		if got := consult(e, "7", stamp, consultTriggerPlan, "packet", nil); got == "" {
+			t.Fatalf("consult at %s should apply while unpriced, got empty", stamp)
+		}
+	}
+	if denials := denyGlob(t, e, "7"); len(denials) != 0 {
+		t.Fatalf("no attempt should be denied while unpriced, got %v", denials)
+	}
+}
+
+// A live escalation marker refuses the issue's consults before any
+// cap is read — the marker-first order means the stop rule fired,
+// whatever the budget says.
+func TestConsultBudgetEscalationMarkerRefuses(t *testing.T) {
+	e := consultTestEnv(t)
+	seedConsultRecord(t, e, "7", "20261231-120000", consultTriggerPlan, consultOutcomeApplied, "stubadvisor/advisor-large", nil, nil)
+	writeEscalationMarker(e, "7", "20261231-120000", 2, 2, nil)
+	e.AdvisorBudgetCount = "1" // also spent: the marker must still win the reason
+
+	calls := 0
+	consultLaunch = func(*Env, string, string, string) (int, sessionUsage, error) {
+		calls++
+		return 0, sessionUsage{}, nil
+	}
+	t.Cleanup(func() { consultLaunch = consultSessionRun })
+
+	if got := consult(e, "7", "20261231-130000", consultTriggerPlan, "packet", nil); got != "" {
+		t.Fatalf("consult under a live marker = %q, want empty", got)
+	}
+	if calls != 0 {
+		t.Fatalf("launch called %d times under a live marker, want 0", calls)
+	}
+	denials := denyGlob(t, e, "7")
+	if len(denials) != 1 {
+		t.Fatalf("want 1 denial under the marker, got %d (%v)", len(denials), denials)
+	}
+	body, err := os.ReadFile(denials[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var denied consultDenial
+	if json.Unmarshal(body, &denied) != nil || denied.Reason != "escalated" {
+		t.Fatalf("marker denial body:\n%s", body)
+	}
+}
+
+// The three record shapes are glob-disjoint: consult records, denial
+// side files and escalation markers each match one ledger and never
+// contaminate another's — a denial must never count against the
+// count cap, a marker must never count against any cap.
+func TestConsultLedgersStayGlobDisjoint(t *testing.T) {
+	e := consultTestEnv(t)
+	seedConsultRecord(t, e, "7", "20261231-120000", consultTriggerPlan, consultOutcomeApplied, "stubadvisor/advisor-large", nil, nil)
+	recordConsultDenial(e, "7", "20261231-120000", consultTriggerPlan, "packet", "count-cap", nil)
+	writeEscalationMarker(e, "7", "20261231-120000", 2, 2, nil)
+
+	if got, _ := filepath.Glob(consultBudgetGlob(e, "7")); len(got) != 1 {
+		t.Fatalf("issue ledger must hold exactly the consult record, got %d (%v)", len(got), got)
+	}
+	if got, _ := filepath.Glob(consultRecordGlob(e, "7", "20261231-120000", consultTriggerPlan)); len(got) != 1 {
+		t.Fatalf("phase ledger must hold exactly the consult record, got %d (%v)", len(got), got)
+	}
+	if got := denyGlob(t, e, "7"); len(got) != 1 {
+		t.Fatalf("denial ledger must hold exactly one side file, got %d (%v)", len(got), got)
+	}
+	if got, _ := filepath.Glob(escalationMarkerGlob(e, "7")); len(got) != 1 {
+		t.Fatalf("marker ledger must hold exactly one marker, got %d (%v)", len(got), got)
+	}
+}
+
+// Denial side files take the first free name: same-(stamp,trigger)
+// attempts sequence denied.json, denied2.json, …, and a hand-deleted
+// middle file is never overwritten by a later attempt.
+func TestConsultDenialsSequenceNames(t *testing.T) {
+	e := consultTestEnv(t)
+	stamp, issue := "20261231-120000", "7"
+	recordConsultDenial(e, issue, stamp, consultTriggerPlan, "one", "count-cap", nil)
+	recordConsultDenial(e, issue, stamp, consultTriggerPlan, "two", "count-cap", nil)
+	recordConsultDenial(e, issue, stamp, consultTriggerPlan, "three", "count-cap", nil)
+	recordConsultDenial(e, issue, stamp, consultTriggerReview, "four", "count-cap", nil)
+	recordConsultDenial(e, issue, "20261231-140000", consultTriggerPlan, "five", "count-cap", nil)
+
+	base := filepath.Join(e.LogDir, "issue-"+issue+"-"+stamp+"-"+consultTriggerPlan+"denied")
+	for _, name := range []string{base + ".json", base + "2.json", base + "3.json"} {
+		if _, err := os.Stat(name); err != nil {
+			t.Fatalf("want denial file %s, %v", name, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(e.LogDir, "issue-"+issue+"-"+stamp+"-"+consultTriggerReview+"denied.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(e.LogDir, "issue-"+issue+"-20261231-140000-"+consultTriggerPlan+"denied.json")); err != nil {
+		t.Fatal(err)
+	}
+	// A deleted middle name frees the slot for the next attempt.
+	if err := os.Remove(base + "2.json"); err != nil {
+		t.Fatal(err)
+	}
+	recordConsultDenial(e, issue, stamp, consultTriggerPlan, "six", "count-cap", nil)
+	if _, err := os.Stat(base + "2.json"); err != nil {
+		t.Fatalf("freed middle name must refill, %v", err)
+	}
+	if _, err := os.Stat(base + "3.json"); err != nil {
+		t.Fatalf("kept middle tail must not move, %v", err)
+	}
+}
+
+// The stop rule: escalation arms when applied unproductive-requeue
+// consults minus the freshest (the plan still under judgment) reach
+// the configured strikes, and a zero threshold keeps the rule off.
+func TestConsultEscalationArmedStopRule(t *testing.T) {
+	e := consultTestEnv(t)
+	e.AdvisorStrikes = "2"
+	if strikes, armed := consultEscalationArmed(e, "7"); armed || strikes != 0 {
+		t.Fatalf("empty ledger: strikes=%d armed=%v, want 0/false", strikes, armed)
+	}
+	seedConsultRecord(t, e, "7", "s1", consultTriggerRequeue, consultOutcomeApplied, "stubadvisor/advisor-large", nil, nil)
+	if _, armed := consultEscalationArmed(e, "7"); armed {
+		t.Fatal("one applied pass means zero observed contradictions — no strike")
+	}
+	// The freshest applied plan rides the requeue in, so two applied
+	// passes is one observed contradiction — still below two.
+	seedConsultRecord(t, e, "7", "s2", consultTriggerRequeue, consultOutcomeApplied, "stubadvisor/advisor-large", nil, nil)
+	if _, armed := consultEscalationArmed(e, "7"); armed {
+		t.Fatalf("two applied passes under threshold 2 must not arm: applied−1=1 < 2")
+	}
+	seedConsultRecord(t, e, "7", "s3", consultTriggerRequeue, consultOutcomeApplied, "stubadvisor/advisor-large", nil, nil)
+	if strikes, armed := consultEscalationArmed(e, "7"); !armed || strikes != 2 {
+		t.Fatalf("three applied passes: strikes=%d armed=%v, want 2/true", strikes, armed)
+	}
+	// Non-requeue triggers and unapplied outcomes never count.
+	seedConsultRecord(t, e, "7", "s4", consultTriggerPlan, consultOutcomeApplied, "stubadvisor/advisor-large", nil, nil)
+	seedConsultRecord(t, e, "7", "s5", consultTriggerRequeue, consultOutcomeParseFailed, "stubadvisor/advisor-large", nil, nil)
+	if strikes, armed := consultEscalationArmed(e, "7"); !armed || strikes != 2 {
+		t.Fatalf("mixed ledger: strikes=%d armed=%v, want 2/true", strikes, armed)
+	}
+	if _, armed := consultEscalationArmed(e, "8"); armed {
+		t.Fatal("issue 8 has no ledger — must not arm")
+	}
+	// A zero threshold keeps the rule off entirely.
+	e.AdvisorStrikes = "0"
+	if _, armed := consultEscalationArmed(e, "7"); armed {
+		t.Fatal("threshold 0 must leave the rule off")
+	}
+	// A stricter threshold keeps the same arithmetic.
+	e.AdvisorStrikes = "3"
+	if _, armed := consultEscalationArmed(e, "7"); armed {
+		t.Fatalf("three applied passes under threshold 3 must not arm: applied−1=2 < 3")
+	}
+}
+
+// clearEscalationMarker consumes every marker the issue carries and
+// stays a no-op on an issue with none.
+func TestConsultEscalationMarkerClear(t *testing.T) {
+	e := consultTestEnv(t)
+	writeEscalationMarker(e, "7", "s1", 2, 2, nil)
+	writeEscalationMarker(e, "7", "s2", 2, 2, nil)
+	if got, _ := filepath.Glob(escalationMarkerGlob(e, "7")); len(got) != 2 {
+		t.Fatalf("want 2 markers, got %d (%v)", len(got), got)
+	}
+	clearEscalationMarker(e, "7")
+	if got, _ := filepath.Glob(escalationMarkerGlob(e, "7")); len(got) != 0 {
+		t.Fatalf("markers must be gone after the clear, got %d (%v)", len(got), got)
+	}
+	clearEscalationMarker(e, "7") // no-op, must not panic
+}

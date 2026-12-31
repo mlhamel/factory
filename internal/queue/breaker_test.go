@@ -312,7 +312,7 @@ func TestBreakerGuardsUnproductive(t *testing.T) {
 	}
 
 	var buf strings.Builder
-	parked, err := unproductiveGate(e, e.Repo, "42", `{"body":"Do the thing."}`, func(s string) { buf.WriteString(s) })
+	parked, _, err := unproductiveGate(e, e.Repo, "42", `{"body":"Do the thing."}`, func(s string) { buf.WriteString(s) })
 	if parked || err != nil {
 		t.Errorf("unproductiveGate during the hold = %v, %v, want false, nil", parked, err)
 	}

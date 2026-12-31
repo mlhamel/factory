@@ -290,9 +290,9 @@ func unproductiveReached(e *Env, n string) bool {
 //     back is exactly the bypass that lets an oversized issue re-enter
 //     the drain without ever getting smaller, so the lift requires
 //     split evidence instead — unproductiveSizeGate runs.
-func unproductiveGate(e *Env, repo, n, body string, say func(string)) (parked bool, err error) {
+func unproductiveGate(e *Env, repo, n, body string, say func(string)) (parked, escalated bool, err error) {
 	if !unproductiveEnabled(e) {
-		return false, nil
+		return false, false, nil
 	}
 	// #1086: the infra breaker open means the tally is untouched — a
 	// launcher death is not an unproductive resume, so no park fires
@@ -300,21 +300,36 @@ func unproductiveGate(e *Env, repo, n, body string, say func(string)) (parked bo
 	// this is reached never (the claim gates hold upstream); the
 	// (false, nil) shape matches the disabled tracker's.
 	if breakerOpen(e) {
-		return false, nil
+		return false, false, nil
 	}
 	rec := readUnproductive(e)[n]
 	if rec == nil || rec.Count < unproductiveMaxAttempts {
-		return false, nil
+		return false, false, nil
 	}
 	if rec.Parked {
 		if unproductiveOversized(rec) {
-			return unproductiveSizeGate(e, repo, n, rec, say)
+			parked, serr := unproductiveSizeGate(e, repo, n, rec, say)
+			return parked, false, serr
 		}
+		// The approval supersedes the episode: a marker the
+		// escalated pass never got to consume must not linger —
+		// consult() would refuse the issue's consults for every
+		// later episode while nothing escalates.
+		clearEscalationMarker(e, n)
 		unproductiveDrop(e, n)
 		say(fmt.Sprintf("queue: issue #%s: parked unproductive tally lifted after the relabel back — claiming fresh\n", n))
-		return false, nil
+		return false, false, nil
 	}
-	return unproductivePark(e, repo, n, rec, body, say)
+	// #1241: a tallied claim with a live escalation marker is the
+	// redemption pass, not the park — the caller marks the task and
+	// runDrainTask consumes the marker when its strong-model session
+	// starts.
+	if escalationMarkerExists(e, n) {
+		say(fmt.Sprintf("queue: issue #%s: tallied with a live advisor escalation marker — one strong-model redemption pass instead of parking\n", n))
+		return false, true, nil
+	}
+	parked, perr := unproductivePark(e, repo, n, rec, body, say)
+	return parked, false, perr
 }
 
 // unproductiveCommentOversizeHoldPrefix opens the hold comment an
