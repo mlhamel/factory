@@ -296,14 +296,19 @@ func advisorMeasure(in advisorMeasureInput) (advisorMeasureReport, error) {
 	if err != nil {
 		return advisorMeasureReport{}, err
 	}
+	// The bucketing keys off the canonicalized models; an empty tier
+	// would silently absorb every model-less record, so both tiers
+	// must be named before the corpus is read at all.
+	workerCanon, strongCanon := CanonicalizeProvenanceModel(in.WorkerModel), CanonicalizeProvenanceModel(in.StrongModel)
+	if workerCanon == "" || strongCanon == "" {
+		return advisorMeasureReport{}, fmt.Errorf("advisor measure: no models to bucket by (worker %q, strong %q) — both tiers must be named",
+			in.WorkerModel, in.StrongModel)
+	}
 	notes := newAdvisorNoteBook()
 	entries, lineBad, err := advisorReadCosts(in.CostFile, notes)
 	if err != nil {
 		return advisorMeasureReport{}, err
 	}
-
-	workerCanon := CanonicalizeProvenanceModel(in.WorkerModel)
-	strongCanon := CanonicalizeProvenanceModel(in.StrongModel)
 
 	// Bucket by arm: kind=consult rows are the advisor ledger
 	// (#1176); every other record buckets by its canonicalized model;
@@ -648,6 +653,9 @@ func advisorIssueUSD(iss advisorArmIssue) string {
 }
 
 // advisorModelList renders sorted model names for an unpriced note.
+// The empty branch is defensive: every USDPartial row adds a name
+// upstream, but a caller folding rows without the unpriced map could
+// arrive here empty — the note stays truthful either way.
 func advisorModelList(models []string) string {
 	if len(models) == 0 {
 		return "names unavailable"

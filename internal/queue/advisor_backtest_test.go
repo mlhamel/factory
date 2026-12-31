@@ -239,7 +239,7 @@ func TestAdvisorMeasureThreeArms(t *testing.T) {
 		t.Fatalf("advisor #12 split/retries = %d/%d/%d, want 1/1/1", aiss12.ConsultApplied, aiss12.ConsultFailed, aiss12.Retries)
 	}
 	if adv.Records != 8 || adv.PR != 3 || adv.CI != 1 || adv.Retries != 1 || adv.WallS != 230 || adv.TokensIn != 10600 || adv.TokensOut != 8100 {
-		t.Fatalf("advisor aggregates = %+v, want records 8, PR 2, CI 1, retries 1, wall 230, 10600/8100", adv)
+		t.Fatalf("advisor aggregates = %+v, want records 8, PR 3, CI 1, retries 1, wall 230, 10600/8100", adv)
 	}
 	if !advisorEqFloat(adv.USD, 0.0548) || !adv.USDAnyPriced || !adv.USDPartial || len(adv.Unpriced) != 1 || adv.Unpriced[0] != "advisor-raw" {
 		t.Fatalf("advisor USD = %v priced=%v partial=%v unpriced=%v, want 0.0548/true/true/[advisor-raw]", adv.USD, adv.USDAnyPriced, adv.USDPartial, adv.Unpriced)
@@ -271,7 +271,7 @@ func TestAdvisorMeasureThreeArms(t *testing.T) {
 		}
 	}
 	if len(strong.Issues) != 4 || strong.Records != 6 || strong.PR != 4 || strong.Retries != 1 || strong.WallS != 265 || strong.TokensIn != 6600 || strong.TokensOut != 7600 {
-		t.Fatalf("strong aggregates = %+v, want 4 issues, records 6, PR 4, retries 1, wall 285, 6600/7600", strong)
+		t.Fatalf("strong aggregates = %+v, want 4 issues, records 6, PR 4, retries 1, wall 265, 6600/7600", strong)
 	}
 	if !advisorEqFloat(strong.USD, 0.1278) || !strong.USDAnyPriced || strong.USDPartial {
 		t.Fatalf("strong USD = %v flags = %v/%v, want 0.1278/true/false", strong.USD, strong.USDAnyPriced, strong.USDPartial)
@@ -295,6 +295,13 @@ func TestAdvisorMeasureThreeArms(t *testing.T) {
 	// Unknown arm name is an error, never an invented column.
 	if _, err := advisorMeasure(advisorIn(t, fx, []string{"swarm"})); err == nil || !strings.Contains(err.Error(), "swarm") {
 		t.Fatalf("unknown arm error = %v, want a rejection naming swarm", err)
+	}
+	// An empty tier model cannot bucket records — the refusal names
+	// the empty tier, never an invented empty-model column.
+	in := advisorIn(t, fx, nil)
+	in.WorkerModel = ""
+	if _, err := advisorMeasure(in); err == nil || !strings.Contains(err.Error(), `worker ""`) {
+		t.Fatalf("empty worker model error = %v, want a rejection naming the empty worker tier", err)
 	}
 }
 
