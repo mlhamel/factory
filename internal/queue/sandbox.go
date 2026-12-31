@@ -322,6 +322,38 @@ func sandboxCheck(e *Env, live, pullMissing bool) (string, error) {
 		}
 	}
 
+	// #1239 — the advisor's carve row, rendered only when an advisor is
+	// configured (an unset advisor keeps the pre-#1239 behavior: no
+	// row, nothing carved). The credential is validated exactly as the
+	// dispatch gate runs it — unknown provider, shaped-out key or
+	// missing key fail closed here too, just earlier; ollama on a
+	// local model genuinely needs no key. The fence host lands only
+	// when it differs from the worker's: same host is already
+	// allow-listed (no duplicate entry) and ollama's local gateway is
+	// exempt via NO_PROXY. Host-mode sessions inherit the host env, so
+	// no carve or fence host applies there.
+	if advisor := strings.ToLower(strings.TrimSpace(e.Advisor)); advisor != "" {
+		_, keyErr := resolveProviderKey(advisor, strings.TrimSpace(e.AdvisorModel))
+		advisorHost := providerEgressHost(advisor)
+		workerHost := providerEgressHost(strings.ToLower(strings.TrimSpace(e.Provider)))
+		switch {
+		case keyErr != nil:
+			r.fail("advisor credential check ("+advisor+")", keyErr.Error(),
+				"set QUEUE_ADVISOR to "+strings.Join(providerNames, ", ")+
+					"; supply the advisor key via its env var or the factory key store (factory setup)")
+		case k.sandbox == "":
+			r.ok("advisor fence carve not needed (host mode: the advisor rides the host env — no carve or fence host applies)")
+		case advisorHost == "":
+			r.ok("advisor fence carve: no extra fence host (" + advisor +
+				"'s API is the local gateway — direct via NO_PROXY, never through the allow-list)")
+		case advisorHost == workerHost:
+			r.ok("advisor fence carve: no extra fence host (" + advisor +
+				" shares the worker's host " + advisorHost + " — already allow-listed)")
+		default:
+			r.ok("advisor fence carve: " + advisorHost + " rides the fence allow-list on top of the worker carve")
+		}
+	}
+
 	if live {
 		// The fence stands around docker sessions; host mode has no
 		// fence to probe (#720).

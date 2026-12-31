@@ -2003,6 +2003,18 @@ func sessionRunDocker(e *Env, dir, logFile, title, prompt string, secs int, stre
 			cmdEnv = overrideEnv(cmdEnv, "QUEUE_MODEL", model)
 		}
 	}
+	// #1239: the advisor rides name-only — the provider name and model
+	// id for the sandbox layer's advisor carve, never a credential (the
+	// advisor key is validated at dispatch time and consumed by the
+	// later advisor slices; #1240 owns any key plumbing). An unset
+	// advisor injects nothing: the default pass keeps today's exact
+	// env assembly.
+	if advisor := strings.ToLower(strings.TrimSpace(e.Advisor)); advisor != "" {
+		cmdEnv = overrideEnv(cmdEnv, "QUEUE_ADVISOR", advisor)
+		if strings.TrimSpace(e.AdvisorModel) != "" {
+			cmdEnv = overrideEnv(cmdEnv, "QUEUE_ADVISOR_MODEL", strings.TrimSpace(e.AdvisorModel))
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(secs)*time.Second)
 	defer cancel()
 	args := []string{parts[1], "--prompt-file", promptFile.Name()}
@@ -2163,6 +2175,19 @@ func SessionRun(e *Env, dir, logFile, title, prompt string, secs int, stream io.
 		} else {
 			modelFlag = []string{"-m", e.Model}
 			args = append(args, modelFlag...)
+		}
+	}
+	// #1239: the advisor rides name-only — provider + model ids for the
+	// later advisor slices and the sandbox layer's advisor carve, never
+	// a credential (validated at dispatch; #1240 owns key plumbing). An
+	// unset advisor changes nothing: args and env are byte-identical.
+	if advisor := strings.ToLower(strings.TrimSpace(e.Advisor)); advisor != "" {
+		if cmdEnv == nil {
+			cmdEnv = os.Environ()
+		}
+		cmdEnv = overrideEnv(cmdEnv, "QUEUE_ADVISOR", advisor)
+		if strings.TrimSpace(e.AdvisorModel) != "" {
+			cmdEnv = overrideEnv(cmdEnv, "QUEUE_ADVISOR_MODEL", strings.TrimSpace(e.AdvisorModel))
 		}
 	}
 	args = append(args, "--", prompt)

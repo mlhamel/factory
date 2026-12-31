@@ -260,6 +260,13 @@ fall through to an open network.
   own pre-launch resolution; the one keyless carrier is ollama on a
   non-`:cloud` model — the local server needs no key. An unset
   provider keeps the pre-#860 behavior: no host row, no key carve.
+  The opt-in advisor (#1239, `QUEUE_ADVISOR`, _The advisor provider_
+  in `docs/queue-drainer.md`) appends its API host the same way,
+  after the worker's carve — deduplicated when it names the worker's
+  own provider — and rides the session env name-only
+  (`QUEUE_ADVISOR` / `QUEUE_ADVISOR_MODEL`); the advisor key is
+  never carved by this script (#1240 wires it). An unset advisor
+  changes nothing.
   `factory sandbox check` renders exactly these rows before any
   claim.
 - Fail-closed: if the fence network create or the proxy fails to

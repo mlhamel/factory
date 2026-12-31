@@ -1428,3 +1428,166 @@ func TestSandboxCheckProviderRows(t *testing.T) {
 		}
 	})
 }
+
+// TestSandboxCheckAdvisorRows pins the #1239 advisor row of the
+// preflight: a configured advisor is credential-checked exactly as
+// the dispatch gate runs it (missing or shaped-out key fails closed),
+// its fence host renders only when it differs from the worker's carve
+// (same host is already allow-listed, ollama's local gateway is
+// exempt via NO_PROXY), host mode carves nothing, and an unset
+// advisor keeps the pre-#1239 report row-free. The advisor value
+// never gets echoed — the rows name providers and hosts only.
+func TestSandboxCheckAdvisorRows(t *testing.T) {
+	t.Run("advisor host distinct from the worker's rides the fence on top", func(t *testing.T) {
+		pinKeyEnv(t)
+		e := sandboxEnv(t)
+		script := sandboxStageScript(t, e, "9.9.9")
+		t.Setenv("QUEUE_SANDBOX", "docker")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", script)
+		t.Setenv("ANTHROPIC_API_KEY", "sk-ant-sbx")
+		t.Setenv("OPENAI_API_KEY", "sk-oai-sbx-advisor")
+		e.Provider = "anthropic"
+		e.Advisor = "openai"
+		e.AdvisorModel = "oai/gpt-5"
+
+		report, err := SandboxCheck(e, false)
+		if err != nil {
+			t.Fatalf("keyed worker and advisor must pass, got: %v\n%s", err, report)
+		}
+		sandboxWant(t, report,
+			"ok:   provider fence carve: api.anthropic.com rides the fence allow-list",
+			"ok:   advisor fence carve: api.openai.com rides the fence allow-list on top of the worker carve",
+		)
+		if strings.Contains(report, "sk-oai-sbx-advisor") {
+			t.Errorf("the report must never echo key values:\n%s", report)
+		}
+	})
+
+	t.Run("advisor host equal to the worker's adds no entry", func(t *testing.T) {
+		pinKeyEnv(t)
+		e := sandboxEnv(t)
+		script := sandboxStageScript(t, e, "9.9.9")
+		t.Setenv("QUEUE_SANDBOX", "docker")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", script)
+		t.Setenv("ANTHROPIC_API_KEY", "sk-ant-sbx")
+		e.Provider = "anthropic"
+		e.Advisor = "anthropic"
+		e.AdvisorModel = "anthropic/claude-advisor"
+
+		report, err := SandboxCheck(e, false)
+		if err != nil {
+			t.Fatalf("same-host advisor must pass, got: %v\n%s", err, report)
+		}
+		sandboxWant(t, report,
+			"ok:   advisor fence carve: no extra fence host (anthropic shares the worker's host api.anthropic.com — already allow-listed)",
+		)
+		if n := strings.Count(report, "api.anthropic.com"); n != 2 {
+			t.Errorf("the worker carve must not be duplicated for a same-host advisor, api.anthropic.com appears %d times:\n%s", n, report)
+		}
+	})
+
+	t.Run("ollama advisor rides the local gateway exemption", func(t *testing.T) {
+		pinKeyEnv(t)
+		e := sandboxEnv(t)
+		script := sandboxStageScript(t, e, "9.9.9")
+		t.Setenv("QUEUE_SANDBOX", "docker")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", script)
+		t.Setenv("OPENAI_API_KEY", "sk-oai-sbx")
+		e.Provider = "openai"
+		e.Advisor = "ollama"
+		e.AdvisorModel = "ollama/glm-5.3-flash:local"
+
+		report, err := SandboxCheck(e, false)
+		if err != nil {
+			t.Fatalf("a keyless local ollama advisor must pass, got: %v\n%s", err, report)
+		}
+		sandboxWant(t, report,
+			"ok:   advisor fence carve: no extra fence host (ollama's API is the local gateway — direct via NO_PROXY, never through the allow-list)",
+		)
+	})
+
+	t.Run("missing advisor key fails closed and totals the row", func(t *testing.T) {
+		pinKeyEnv(t)
+		e := sandboxEnv(t)
+		script := sandboxStageScript(t, e, "9.9.9")
+		t.Setenv("QUEUE_SANDBOX", "docker")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", script)
+		t.Setenv("ANTHROPIC_API_KEY", "sk-ant-sbx")
+		e.Provider = "anthropic"
+		e.Advisor = "openai"
+
+		report, err := SandboxCheck(e, false)
+		if err == nil {
+			t.Fatalf("an advisor without any key must fail the check:\n%s", report)
+		}
+		if err.Error() != "sandbox preflight failed: 1 of 11 checks failed" {
+			t.Errorf("want the advisor row counted in the summary, got: %v\n%s", err, report)
+		}
+		sandboxWant(t, report,
+			"FAIL: advisor credential check (openai): no openai key found — set OPENAI_API_KEY",
+			"      fix: set QUEUE_ADVISOR to anthropic, ollama, openai; supply the advisor key via its env var or the factory key store (factory setup)",
+			"ok:   provider fence carve: api.anthropic.com rides the fence allow-list",
+		)
+	})
+
+	t.Run("ollama :cloud advisor without a key fails closed", func(t *testing.T) {
+		pinKeyEnv(t)
+		e := sandboxEnv(t)
+		script := sandboxStageScript(t, e, "9.9.9")
+		t.Setenv("QUEUE_SANDBOX", "docker")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", script)
+		e.Provider = "ollama"
+		e.Model = "ollama/glm-5.3-flash:local"
+		e.Advisor = "ollama"
+		e.AdvisorModel = "ollama/glm-5.3-flash:cloud"
+
+		report, err := SandboxCheck(e, false)
+		if err == nil {
+			t.Fatalf("a :cloud ollama advisor without OLLAMA_API_KEY must fail the check:\n%s", report)
+		}
+		sandboxWant(t, report,
+			"FAIL: advisor credential check (ollama): ",
+			"OLLAMA_API_KEY",
+		)
+	})
+
+	t.Run("host mode carves nothing for the advisor either", func(t *testing.T) {
+		pinKeyEnv(t)
+		e := sandboxEnv(t)
+		t.Setenv("QUEUE_SANDBOX", "")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", filepath.Join(e.RepoDir, "nowhere", "session-run.sh"))
+		t.Setenv("OPENAI_API_KEY", "sk-oai-sbx")
+		t.Setenv("ANTHROPIC_API_KEY", "sk-ant-sbx")
+		e.Provider = "openai"
+		e.Advisor = "anthropic"
+
+		report, err := SandboxCheck(e, false)
+		if err != nil {
+			t.Fatalf("host mode with keyed worker and advisor must pass, got: %v\n%s", err, report)
+		}
+		sandboxWant(t, report,
+			"ok:   advisor fence carve not needed (host mode: the advisor rides the host env — no carve or fence host applies)",
+		)
+	})
+
+	t.Run("unset advisor renders no row (pre-#1239 report)", func(t *testing.T) {
+		pinKeyEnv(t)
+		e := sandboxEnv(t)
+		script := sandboxStageScript(t, e, "9.9.9")
+		t.Setenv("QUEUE_SANDBOX", "docker")
+		t.Setenv("QUEUE_DOCKER_SCRIPT", script)
+		// sandboxKnobFileKeys scrubs the sandbox/dock knobs only —
+		// the advisor knobs are not env-file backfill knobs, so a
+		// hostile ambient QUEUE_ADVISOR must be pinned off here.
+		t.Setenv("QUEUE_ADVISOR", "")
+		t.Setenv("QUEUE_ADVISOR_MODEL", "")
+
+		report, err := SandboxCheck(e, false)
+		if err != nil {
+			t.Fatalf("healthy sandbox without an advisor must pass, got: %v\n%s", err, report)
+		}
+		if strings.Contains(report, "advisor fence carve") || strings.Contains(report, "advisor credential check") {
+			t.Errorf("an unset advisor must keep the pre-#1239 report row-free:\n%s", report)
+		}
+	})
+}

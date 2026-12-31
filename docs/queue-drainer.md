@@ -2688,6 +2688,8 @@ under _Docker sandbox mode_):
 | `max_parallel`          | `QUEUE_MAX_PARALLEL`          | `2`                                                               | drain-slot pool size (integer ≥ 1); the responder is +1 beyond it                                                                                                                                                                                                                   |
 | `model`                 | `QUEUE_MODEL`                 | `versions.env` `MODEL_DEFAULT` pin (`ollama/glm-5.3-flash:cloud`) | `-m` passed to headless `opencode run`; quoted string; under a configured `provider` a bare name composes as `provider/<model>` and a `provider/`-prefixed value rides as-is (a foreign prefix is refused at launch — see _Providers, models and keys_)                             |
 | `provider`              | `QUEUE_PROVIDER`              | (opencode default)                                                | provider backing the queue sessions — `anthropic`, `ollama` or `openai` (`backend` is an accepted alias of the same knob, the two never disagree); the setup pass records it with the model — never a key; unset = the opencode default behavior (see _Providers, models and keys_) |
+| `advisor`               | `QUEUE_ADVISOR`               | (disabled)                                                        | opt-in advisor provider (#1239) the later consult slices read — `anthropic`, `ollama` or `openai`, no alias; unset = the advisor stays disabled and nothing changes (see _The advisor provider_)                                                                                    |
+| `advisor_model`         | `QUEUE_ADVISOR_MODEL`         | (none)                                                            | advisor model id, quoted string; needs `advisor` — set without it the file refuses to parse (see _The advisor provider_)                                                                                                                                                            |
 | `signals`               | `QUEUE_SIGNALS`               | `conflicts,ci,reviews`                                            | respond tick order, quoted csv of those tokens, `flip` opt-in (a token may be dropped; unknown tokens are refused)                                                                                                                                                                  |
 | `conflict_max_attempts` | `QUEUE_CONFLICT_MAX_ATTEMPTS` | `3`                                                               | conflict sessions one head sha may get (integer ≥ 1)                                                                                                                                                                                                                                |
 | `ci_max_attempts`       | `QUEUE_CI_MAX_ATTEMPTS`       | `2`                                                               | CI-fix sessions one head sha may get (integer ≥ 1); the exhausted pin is `@<n>!` and the PR parks `needs-human`                                                                                                                                                                     |
@@ -2709,7 +2711,8 @@ below 1, an unknown signal token, an `egress_allow_hosts` value whose
 csv trims to nothing, an `image` value that trims to nothing, an
 unknown `provider` or `backend` value or a `provider`/`backend` pair
 that disagree (they are one knob, the mis-pasted value never echoed),
-or any
+an unknown `advisor` value, an `advisor_model` set without its
+`advisor`, an empty `advisor` or `advisor_model` value, or any
 broken syntax aborts every
 command at dispatch with `factory.toml: line N: …` naming the problem
 — a typo'd key can never silently fall back to its default. No
@@ -2723,9 +2726,10 @@ source — `default`, `default + file` or `default + env`.
 
 ## Knobs
 
-The eleven
+The thirteen
 drainer behavior knobs below — `QUEUE_MAX_PARALLEL`,
-`QUEUE_MODEL`, `QUEUE_PROVIDER`, `QUEUE_SIGNALS`,
+`QUEUE_MODEL`, `QUEUE_PROVIDER`, `QUEUE_ADVISOR`,
+`QUEUE_ADVISOR_MODEL`, `QUEUE_SIGNALS`,
 `QUEUE_CONFLICT_MAX_ATTEMPTS`,
 `QUEUE_TIMEOUT_SECONDS`, `QUEUE_STALL_SECONDS`,
 `QUEUE_STALL_MAX_ATTEMPTS`, `QUEUE_EGRESS_ALLOW_HOSTS`,
@@ -2746,6 +2750,8 @@ wins. Machine paths, repo identity and tokens never move to the file.
 | `QUEUE_STALL_PROBE`                                         | `on`                                                                                    | transport probe at stall fire — a 5 s dial of the provider host; a refused dial reads `provider unreachable at transport probe` (env-only; off spellings as above; hostless providers skipped)                            |
 | `QUEUE_MODEL`                                               | `versions.env` `MODEL_DEFAULT` pin (`ollama/glm-5.3-flash:cloud`)                       | `-m` passed to `opencode run`; cloud pinning when `OLLAMA_API_KEY` is set and no `provider` stands (see below); under a configured provider a bare name composes as `provider/<model>` (see _Providers, models and keys_) |
 | `QUEUE_PROVIDER`                                            | (opencode default)                                                                      | provider backing the headless sessions — `anthropic`, `ollama` or `openai` (file key `provider`, alias `backend`); rides the sandboxed session env as the fence contract — see _Providers, models and keys_               |
+| `QUEUE_ADVISOR`                                             | (disabled)                                                                              | opt-in advisor provider (#1239; file key `advisor`) backing the later consult slices — unset = disabled, nothing changes; see _The advisor provider_                                                                      |
+| `QUEUE_ADVISOR_MODEL`                                       | (none)                                                                                  | advisor model id (file key `advisor_model`); rides the session env name-only next to `QUEUE_ADVISOR` — see _The advisor provider_                                                                                         |
 | `QUEUE_LABEL_READY/WORKING/DONE/BLOCKED/NEEDS_HUMAN/TRIAGE` | `agent-ready`/`agent-working`/`agent-done`/`agent-blocked`/`needs-human`/`needs-triage` | queue labels; the first five all-or-nothing (a partial set falls back to the defaults), TRIAGE optional and independent                                                                                                   |
 | `QUEUE_LOCK_FILE`                                           | `<state root>/queue.lock`                                                               | the one-at-a-time pass lock                                                                                                                                                                                               |
 | `QUEUE_MAX_PARALLEL`                                        | `2`                                                                                     | max sessions per pass (`1` = the old serial behavior; invalid values fall back to 2)                                                                                                                                      |
@@ -2802,6 +2808,12 @@ own provider handling and model resolution, including the `QUEUE_MODEL`
 ollama cloud pin above. Nothing migrates by installing this feature;
 a repo opts in by configuring the knobs (usually through `factory
 setup`).
+
+A second, independently optional provider rides on top of this layer:
+the **advisor** (#1239, a second opinion for the later consult
+slices). It reuses the same provider vocabulary, the same key
+discipline and the same fence machinery, with its own pair of knobs —
+_The advisor provider_ below.
 
 ### What setup writes and where
 
@@ -2890,7 +2902,52 @@ No provider configured → no carve and no host row: the pre-#860
 fence behavior stands. `factory sandbox check` renders exactly the
 rows the launch would carve — resolveProviderKey runs there too, so
 a shaped-out or missing key fails the preflight before the pass
-claims anything.
+claims anything. An enabled advisor renders the same two rows under
+its own name — `advisor credential check` and, under the fence, the
+advisor host row (#1239; see below).
+
+### The advisor provider
+
+Issue #1239 adds an opt-in **advisor**: a second provider+model pair the
+later consult slices read (#1240 wires the engine; nothing consumes
+the advisor until then). The knobs are `advisor` and `advisor_model`,
+settable from `factory.toml` and overridable by the
+`QUEUE_ADVISOR` / `QUEUE_ADVISOR_MODEL` environment variables (env
+beats file, like every knob). There is no `advisor_backend` alias —
+unlike `provider`, the advisor switch accepts no second spelling.
+
+Unset — the default — disables the advisor everywhere: no config
+gate, no launch env, no sandbox row, and behavior byte-identical to
+before. `factory config` shows the pair anyway, as
+`advisor = (disabled)` and `advisor_model = (none)`, each with its
+source.
+
+Set, the advisor holds to the same refusals as the worker layer:
+
+- `advisor` takes `anthropic`, `ollama` or `openai` — anything else
+  is a named parse error with the value never echoed;
+- `advisor_model` without `advisor` is an inert knob waiting to
+  be misread, so the file refuses to parse (`advisor_model set
+without advisor — the advisor stays disabled without its provider`,
+  file and line named); empty values are refused the same way;
+- at dispatch the advisor credential is validated exactly like the
+  worker key (same shape check, same key store lookup under the
+  advisor provider's name, ollama local keyless unless the model
+  ends `:cloud`) — a failure fails the launch with a named
+  `advisor:`-prefixed error and `factory sandbox check` fails the row before
+  any claim. The key value itself follows the env-only path: a
+  standard env var or the key store, never `factory.toml`, never a
+  log line, a prompt or a state record.
+
+The sandbox carve mirrors the worker's scope: the session env
+carries the advisor name-only (`-e QUEUE_ADVISOR=…` and
+`-e QUEUE_ADVISOR_MODEL=…` in docker, the same two variables on the
+host path — the model id and provider name are not secrets) and the
+fence opens the advisor's API host _after_ the worker's carve —
+`api.anthropic.com` for an anthropic advisor, `api.openai.com` for
+openai, nothing for a local ollama. The same host as the worker's
+(`QUEUE_PROVIDER=anthropic` + `QUEUE_ADVISOR=anthropic`) joins the
+allow-list exactly once.
 
 ## Known limits
 

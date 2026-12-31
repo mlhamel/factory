@@ -485,3 +485,61 @@ func TestProviderSandboxMappingLockstep(t *testing.T) {
 		}
 	}
 }
+
+// TestAdvisorSandboxMappingLockstep is the #1239 advisor mirror of the
+// provider lockstep above: the advisor arm in docker/session-run.sh
+// must map every advisor provider to exactly the egress host the Go
+// layer carries (there is no key var — the advisor rides name-only,
+// #1240 owns any key plumbing), an unknown advisor must fail closed,
+// and no key for the advisor may be carved anywhere in the script.
+func TestAdvisorSandboxMappingLockstep(t *testing.T) {
+	text, err := os.ReadFile(filepath.Join("..", "..", "..", "docker", "session-run.sh"))
+	if err != nil {
+		t.Fatalf("read session-run.sh: %v", err)
+	}
+	arm := regexp.MustCompile(`(?m)^ *([a-z*]+)\)\n *advisor_egress_host="([^"]*)"`)
+	found := map[string]string{}
+	for _, m := range arm.FindAllStringSubmatch(string(text), -1) {
+		p, host := m[1], m[2]
+		if _, dup := found[p]; dup {
+			t.Errorf("advisor %q has a duplicate case arm in session-run.sh", p)
+		}
+		found[p] = host
+	}
+	for _, p := range ProviderNames {
+		wantHost := ProviderEgressHost(p)
+		got, ok := found[p]
+		if !ok {
+			t.Errorf("session-run.sh has no advisor arm for provider %q; the advisor map drifted from the worker map %v", p, found)
+			continue
+		}
+		if got != wantHost {
+			t.Errorf("advisor %q maps to host %q in Go but %q in session-run.sh — the advisor must reuse the worker's egress map", p, wantHost, got)
+		}
+	}
+	head := strings.Index(string(text), "advisor_egress_host=\"\"")
+	if head < 0 || len(found) == 0 {
+		t.Fatal("the advisor switch block in session-run.sh went missing")
+	}
+	tail := string(text)[head:]
+	end := strings.Index(tail, "\nfi\n")
+	if end < 0 {
+		t.Fatal("the advisor switch block never closes in session-run.sh")
+	}
+	block := tail[:end]
+	starIdx := strings.Index(block, "*)\n")
+	if starIdx < 0 || !strings.Contains(block[starIdx:], "exit 3") {
+		t.Errorf("an unknown advisor must fail closed in session-run.sh (case * leading to exit 3):\n%s", block)
+	}
+	if _, ok := found["mistral"]; ok {
+		t.Errorf("session-run.sh must only map the advisors the Go layer resolves, not extra ones:\n%v", found)
+	}
+	// The advisor is a name-only reference: no advisor key var may be
+	// carved into the container env — the key leaves the launcher
+	// env untouched until #1240 wires the consult engine.
+	for _, line := range strings.Split(string(text), "\n") {
+		if strings.Contains(line, "advisor") && strings.Contains(line, "KEY") {
+			t.Errorf("session-run.sh must not carve an advisor key var (%q): the advisor rides name-only", line)
+		}
+	}
+}
