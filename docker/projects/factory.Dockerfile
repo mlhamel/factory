@@ -67,6 +67,43 @@ RUN set -eu \
     && go version | grep -q "go${go_expected}" \
     && go version
 
+# Pinned prek (issue #1215): `make lint-shell` runs shellcheck through prek,
+# so the session image bakes the binary plus a warmed PREK_HOME hook cache
+# and a drain slot never bootstraps hook environments over the fence. The
+# go RUN above deletes /tmp/versions.env, so this layer re-COPYs it (no
+# version literal lives in this file, #639); the tarball unpacks into a
+# top-level target directory holding the binary (cargo-dist layout, like
+# the gh install in base.Dockerfile), and the pins resolve by dpkg arch.
+COPY versions.env /tmp/versions.env
+COPY .pre-commit-config.yaml /tmp/prek-warm/.pre-commit-config.yaml
+RUN set -eu \
+    && . /tmp/versions.env \
+    && case "$(dpkg --print-architecture)" in \
+        amd64) prek_target=x86_64-unknown-linux-gnu; prek_sha="${PREK_SHA256_AMD64}" ;; \
+        arm64) prek_target=aarch64-unknown-linux-gnu; prek_sha="${PREK_SHA256_ARM64}" ;; \
+        *) echo "prek bake: unsupported dpkg arch $(dpkg --print-architecture)" >&2; exit 1 ;; \
+    esac \
+    && curl -fsSL "https://github.com/j178/prek/releases/download/v${PREK_VERSION}/prek-${prek_target}.tar.gz" \
+        -o /tmp/prek.tar.gz \
+    && echo "${prek_sha}  /tmp/prek.tar.gz" | sha256sum -c - \
+    && mkdir /tmp/prek-bin \
+    && tar -xzf /tmp/prek.tar.gz -C /tmp/prek-bin \
+    && mv "$(find /tmp/prek-bin -type f -name prek -print -quit)" /usr/local/bin/prek \
+    && rm -rf /tmp/prek-bin /tmp/prek.tar.gz \
+    && prek --version | grep -q "${PREK_VERSION}" \
+    && prek --version
+
+# Warm the prek hook cache: prepare every configured hook's environment
+# now (PREK_HOME holds the cloned hook repos + envs; its prek default,
+# ~/.cache/prek, is exactly where a runtime slot looks), so the first
+# `make lint-shell` in a fresh slot reuses them. Runs before the chown
+# layer below so the cache lands agent-owned.
+RUN set -eu \
+    && cd /tmp/prek-warm \
+    && git init -q \
+    && PREK_HOME=/home/agent/.cache/prek prek prepare-hooks \
+    && rm -rf /tmp/versions.env /tmp/prek-warm
+
 RUN chown -R agent:agent /home/agent
 
 # The queue-image build marker (#1051): /etc/queue-image-build-<pin>, one

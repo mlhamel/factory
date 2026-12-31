@@ -21,6 +21,16 @@
       "depNameTemplate": "colinsurprenant/director",
       "datasourceTemplate": "github-releases",
       "extractVersionTemplate": "^v(?<version>.*)$"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^versions\\.env$/"],
+      "matchStrings": [
+        "export PREK_VERSION=\"\\$\\{PREK_VERSION:-(?<currentValue>\\d+\\.\\d+\\.\\d+)\\}\""
+      ],
+      "depNameTemplate": "j178/prek",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>.*)$"
     }
   ]
 }

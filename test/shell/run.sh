@@ -84,6 +84,10 @@ OPENCODE_PIN="$(. "${ROOT}/versions.env" >/dev/null 2>&1; printf '%s' "${OPENCOD
 # shellcheck disable=SC2034
 GO_PIN="$(. "${ROOT}/versions.env" >/dev/null 2>&1; printf '%s' "${GO_VERSION:-unknown}")"
 DIRECTOR_PIN="$(. "${ROOT}/versions.env" >/dev/null 2>&1; printf '%s' "${DIRECTOR_VERSION:-unknown}")"
+# prek pin (issue #1215): asserted by the setup.sh git-hooks cases, which
+# expect the uv bootstrap to install exactly the versions.env pin.
+# shellcheck disable=SC2034
+PREK_PIN="$(. "${ROOT}/versions.env" >/dev/null 2>&1; printf '%s' "${PREK_VERSION:-unknown}")"
 # The image stamp payload ("<pin> <content-hash>", #1023) is seeded and
 # asserted with the same helper sync.sh and docker/build.sh source —
 # fixtures computed from the implementation cannot drift from it.

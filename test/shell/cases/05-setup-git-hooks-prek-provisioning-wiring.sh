@@ -20,9 +20,9 @@ case_setup_hooks_uv_provisions_and_wires() {
   setup_env
   local rc=$?
   check_rc 0 "${rc}" "uv provisioning path exits 0"
-  check_contains "${CASE_HOME}/out.log" "installing via 'uv tool install prek'" "provisioning announced"
+  check_contains "${CASE_HOME}/out.log" "installing via 'uv tool install prek==${PREK_PIN}'" "provisioning announced (pinned from versions.env)"
   check_contains "${CASE_HOME}/out.log" "prek installed via uv" "provisioning success reported"
-  check_contains "${STUB_LOG}" "uv tool install prek" "uv invoked with the prek tool install"
+  check_contains "${STUB_LOG}" "uv tool install prek==${PREK_PIN}" "uv invoked with the pinned prek tool install"
   check_contains "${STUB_LOG}" "prek install" "git hook wired after provisioning"
   check_contains "${CASE_HOME}/out.log" "done: commits in" "wiring success reported"
   finish_case
@@ -54,7 +54,7 @@ case_setup_hooks_uv_fail_degrades() {
   STUB_UV_FAIL=1 setup_env
   local rc=$?
   check_rc 0 "${rc}" "failed provisioning still exits 0"
-  check_contains "${STUB_LOG}" "uv tool install prek" "uv was attempted"
+  check_contains "${STUB_LOG}" "uv tool install prek==${PREK_PIN}" "uv was attempted (pinned)"
   check_contains "${CASE_HOME}/out.log" "WARN 'uv tool install prek' failed" "failure warns instead of aborting"
   check_contains "${CASE_HOME}/out.log" "SKIP prek not found on PATH" "gates degrade to CI-only"
   check_not_contains "${STUB_LOG}" "prek install" "no wiring when prek absent"

@@ -175,8 +175,8 @@ fi
 # fresh machines that do not have it on PATH yet.
 if [ "${SKIP_HOOKS:-0}" != "1" ] && ! command -v prek >/dev/null 2>&1 \
    && command -v uv >/dev/null 2>&1; then
-  echo "[hooks] prek not found — installing via 'uv tool install prek'..."
-  if uv tool install prek >/dev/null; then
+  echo "[hooks] prek not found — installing via 'uv tool install prek==${PREK_VERSION}' (versions.env pin)..."
+  if uv tool install "prek==${PREK_VERSION}" >/dev/null; then
     case ":${PATH}:" in
       *:${HOME}/.local/bin:*) ;;
       *) export PATH="${HOME}/.local/bin:${PATH}" ;;
