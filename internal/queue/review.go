@@ -679,6 +679,20 @@ func prepareLaunch(e *Env, repo, n, kind string, prompt func(head, closing strin
 			return nil, b.String(), nil
 		}
 	}
+	// #1240 hook 3: one pre-review consult on the bounded diff head;
+	// its reply rides into the review prompt after the plan text. The
+	// diff fetch is best effort: a failed or empty diff skips the
+	// consult, never the review. Review launches only — prepareLaunch
+	// also serves the conflicts/ci signal kinds, and those must not
+	// spend a consult under the review phase's trigger and cap.
+	reviewPrompt := prompt(head, closing)
+	if kind == "review" {
+		if diff, derr := ghRun(e, true, "pr", "diff", "--repo", repo, n); derr == nil && strings.TrimSpace(diff) != "" {
+			if reply := adviseReview(e, logIssue, stamp, fmt.Sprintf("head branch %s", head), diff, nil); reply != "" {
+				reviewPrompt += "\n\n" + reply + "\n"
+			}
+		}
+	}
 	return &reviewTask{
 		slot:    nil,
 		dir:     dir,
@@ -686,7 +700,7 @@ func prepareLaunch(e *Env, repo, n, kind string, prompt func(head, closing strin
 		closing: closing,
 		kind:    kind,
 		title:   sessionTitle(e, n, kind),
-		prompt:  prompt(head, closing),
+		prompt:  reviewPrompt,
 		stamp:   stamp,
 		logFile: logFile,
 	}, b.String(), nil

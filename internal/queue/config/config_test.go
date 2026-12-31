@@ -218,6 +218,44 @@ func TestApplyRepoConfigPrecedence(t *testing.T) {
 	}
 }
 
+// #1240: consult_max is the one integer knob where 0 is a legal file
+// value — the documented kill switch, same contract as the env var —
+// while a negative stays rejected.
+func TestParseRepoConfigConsultMax(t *testing.T) {
+	cases := []struct {
+		raw  string
+		ok   bool
+		want string
+	}{
+		{"0", true, "0"},
+		{"1", true, "1"},
+		{"3", true, "3"},
+		{"-1", false, ""},
+		{"abc", false, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.raw, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), configTestToml)
+			if err := os.WriteFile(path, []byte("consult_max = "+c.raw+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := ParseRepoConfig(path)
+			if c.ok {
+				if err != nil {
+					t.Fatalf("consult_max = %s must parse, got: %v", c.raw, err)
+				}
+				if !cfg.set["consult_max"] || cfg.values["consult_max"] != c.want {
+					t.Fatalf("consult_max = %q (set %v) with file %q, want set %v = %q", cfg.values["consult_max"], cfg.set["consult_max"], c.raw, true, c.want)
+				}
+				return
+			}
+			if err == nil || cfg != nil {
+				t.Fatalf("consult_max = %v must not parse, got (%v, %v)", c.raw, cfg, err)
+			}
+		})
+	}
+}
+
 func TestSeedRepoConfigFreshAndExisting(t *testing.T) {
 	dir := t.TempDir()
 	line, err := SeedRepoConfig(dir)

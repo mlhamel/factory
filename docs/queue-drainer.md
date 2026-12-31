@@ -2740,6 +2740,7 @@ under _Docker sandbox mode_):
 | `timeout_seconds`       | `QUEUE_TIMEOUT_SECONDS`       | `3600`                                                            | one drainer session's timeout cap (integer ≥ 1)                                                                                                                                                                                                                                     |
 | `stall_seconds`         | `QUEUE_STALL_SECONDS`         | `900`                                                             | stall watchdog window — seconds of session-log silence before the session is killed and the issue requeued (integer ≥ 1)                                                                                                                                                            |
 | `stall_max_attempts`    | `QUEUE_STALL_MAX_ATTEMPTS`    | `3`                                                               | requeue budget for stalls of one issue (integer ≥ 1); the spent budget flips it to `needs-human`                                                                                                                                                                                    |
+| `consult_max`           | `QUEUE_CONSULT_MAX`           | `1`                                                               | advisor consults one pass may spend per phase — plan, unproductive requeue, pre-review diff — when the advisor is configured (integer ≥ 0; unset, invalid or negative = 1, `0` = the consult machinery off entirely; see _Advisor consults_)                                        |
 | `egress_allow_hosts`    | `QUEUE_EGRESS_ALLOW_HOSTS`    | unset                                                             | additive host csv appended to the fence allow-list defaults (unset = the shipped list)                                                                                                                                                                                              |
 | `image`                 | `QUEUE_DOCKER_IMAGE`          | the runner's `factory-queue-factory:<opencode-pin>`               | session image the docker/gvisor sandbox runs (`docs/queue-docker.md`); quoted string; unset/empty falls to the runner's versions.env pin                                                                                                                                            |
 | `timer_interval`        | `QUEUE_TIMER_INTERVAL`        | `5`                                                               | drain-pass cadence in minutes (integer 1..30 dividing 60); install-time — re-run `factory install` to apply                                                                                                                                                                         |
@@ -2796,6 +2797,7 @@ wins. Machine paths, repo identity and tokens never move to the file.
 | `QUEUE_PROVIDER`                                            | (opencode default)                                                                      | provider backing the headless sessions — `anthropic`, `ollama` or `openai` (file key `provider`, alias `backend`); rides the sandboxed session env as the fence contract — see _Providers, models and keys_               |
 | `QUEUE_ADVISOR`                                             | (disabled)                                                                              | opt-in advisor provider (#1239; file key `advisor`) backing the later consult slices — unset = disabled, nothing changes; see _The advisor provider_                                                                      |
 | `QUEUE_ADVISOR_MODEL`                                       | (none)                                                                                  | advisor model id (file key `advisor_model`); rides the session env name-only next to `QUEUE_ADVISOR` — see _The advisor provider_                                                                                         |
+| `QUEUE_CONSULT_MAX`                                         | `1`                                                                                     | per-phase advisor-consult budget (file key `consult_max`; unset, invalid or negative = 1, `0` = off) — see _Advisor consults_                                                                                             |
 | `QUEUE_LABEL_READY/WORKING/DONE/BLOCKED/NEEDS_HUMAN/TRIAGE` | `agent-ready`/`agent-working`/`agent-done`/`agent-blocked`/`needs-human`/`needs-triage` | queue labels; the first five all-or-nothing (a partial set falls back to the defaults), TRIAGE optional and independent                                                                                                   |
 | `QUEUE_LOCK_FILE`                                           | `<state root>/queue.lock`                                                               | the one-at-a-time pass lock                                                                                                                                                                                               |
 | `QUEUE_MAX_PARALLEL`                                        | `2`                                                                                     | max sessions per pass (`1` = the old serial behavior; invalid values fall back to 2)                                                                                                                                      |
@@ -2992,6 +2994,56 @@ fence opens the advisor's API host _after_ the worker's carve —
 openai, nothing for a local ollama. The same host as the worker's
 (`QUEUE_PROVIDER=anthropic` + `QUEUE_ADVISOR=anthropic`) joins the
 allow-list exactly once.
+
+### Advisor consults
+
+With the advisor configured (`advisor`), the drainer spends **one
+consult per phase** on its three decision points (#1240). A consult is
+a separate small `opencode run` on the advisor pair — never the
+worker's model, always host-side with the launcher-resolved key; even
+a sandboxed worker's consult never routes through the container,
+because the advisor credential exists only launcher-side. The session
+runs with a 300 s timeout and its transcript lands in the pass log dir
+next to the session logs (`issue-<issue>-<stamp>-<trigger>consult.log`).
+
+The consult reads a **bounded packet** — the issue, the plan, a diff
+or the session-log tail, one explicit question — capped in size
+(8 KB whole-packet, 4 KB per heavy section); it is never the session
+log. The question asks for one fenced ```json block shaped
+`{"approach", "risks", "next_step"}`. The reply parses
+deterministically: all three fields present and non-empty, or the
+consult is recorded **parse-failed** and its text is never pasted into
+a prompt or note — no best-effort partial replies.
+
+Every consult leaves two inspectable records: the JSON record file
+beside the transcript (`…consult.json`: trigger, model, question,
+outcome, the parsed reply when there is one, token usage when the
+runner reported it) and a `kind: consult` line in `costs.jsonl` via
+the standard cost hook. The record files double as the cap ledger:
+`consult_max` (default 1, `0` = off) counts the record files per
+(issue, pass stamp, trigger), so the once-per-phase budget survives a
+drainer restart and counts failed attempts too. Nothing is ever
+logged but the model id and provider name; the credential value never
+enters a packet, a record, a log or a prompt.
+
+The three phases, in the pass order:
+
+- **plan** — between the prompt build and the work-session launch: the
+  packet is the issue body plus the head of the built prompt; a reply
+  appends to the prompt as a clearly marked advisor section.
+- **requeue** — a pass finished unproductively inside its budget: the
+  packet is the requeue reason plus the tail of the dead session's
+  log; the reply rides the requeue note, so the next pass reads it on
+  the issue before it walks into the same wall.
+- **review** — before the review session starts: the packet is the
+  head branch plus the head of `gh pr diff`; the reply appends to the
+  review prompt.
+
+Degrade-not-wedge is the contract at every point: an unconfigured
+advisor, a spent cap, a launch failure, a nonzero exit or a
+parse-failed reply all reduce to a say-line (and the records), and the
+pass proceeds exactly as if the consult had never been asked. The
+worker's own model and the rest of the ladder never change.
 
 ## Known limits
 
