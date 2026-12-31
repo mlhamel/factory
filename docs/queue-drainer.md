@@ -1135,6 +1135,87 @@ the humans reviewing the contract, alongside the sweep (#1053) and
 the park-release release lane, and larger gaps found by reading it
 file back to the owning slice.
 
+## The advisor measurement harness (#1243)
+
+The advisor opt-in (#1239) trades tokens and wall time for a second
+model's read on stuck work; #1242 stamps every applied consult's
+provenance into the session. The measurement harness closes the loop
+the same way the #1035 contract backtest does — test-only, no CLI
+wiring — as `internal/queue/advisor_backtest.go` (`advisorMeasure`
+measures, plus a deterministic render, a one-line stdout summary and
+an atomic report writer), reading nothing the drainer does not
+already record. It compares the same issues across the three launch
+shapes the advisor makes possible:
+
+- **worker** — the recorded worker session rows: every issue's shape
+  without the advisor.
+- **advisor** — the same rows plus the issue's consult rows (the cost
+  delta) and the consult sidecar split: how many consults the issue
+  recorded, how many applied, how many failed — the benefit column
+  beside the cost column.
+- **strong** — the same session path measured from the records the
+  runs under a strong-model-only config wrote; where a recorded issue
+  has no strong-model record on file, the row is projected from the
+  worker path and labeled `projected`, never silently mixed with
+  measured rows, and the arm is tagged `[mixed]` in the summary.
+
+Per issue each arm reports the #1243 metrics straight off the
+records: PR opened, CI green, retries, human interventions, wall
+time and USD cost (priced only where a token count and a rate exist
+on file; models priced under no rate are named, never rounded away).
+Missing and malformed evidence is named in the note list and never
+dropped: malformed cost lines, records without a kind, an issue or a
+model, models answering to no configured arm, consult rows without a
+sidecar and sidecars without a consult row (counted in both
+directions), unreadable or malformed sidecars.
+
+Output matches the backtest precedent: the full report written to a
+file (temp beside the target, renamed in place) and one summary line
+to `stdout` — arms in the canonical worker → advisor → strong order,
+each `PR x/y, CI x/y, retries N, human N, wall, $S` segment with the
+advisor arm's consult split, trailing the true note count. The same
+corpora render the same report byte for byte; the harness writes
+nothing but the report file — no queue state mutation, no gate, no
+relabel.
+
+### When the advisor is worth it
+
+The advisor earns its keep where the advisor arm beats worker-only on
+the same issues: more PRs opened and CI greens per consult applied,
+at a wall-time and USD delta the phase budgets absorb. The sidecar
+split is the honest cost column — consults that landed `failed` or
+`parse-failed` burned wall time against the same phase and bought
+nothing, so an advisor arm that spends most of its consults on
+failures is costing the pass directly. The strong arm is the ceiling:
+if strong-only does not beat the worker on the same issues, the
+strong tier is not the answer an escalation should reach for either.
+
+### When it is clutter
+
+- the advisor arm's consults keep landing on issues the worker
+  already passed — advice the loop did not need;
+- the failed / parse-failed sidecar count dominates the applied count
+  — the consult burns phase wall time more often than it changes an
+  outcome;
+- consult round-trips dominate the advisor arm's wall time on small
+  issues whose phase budget never binds.
+
+### How to disable
+
+The advisor is opt-in (#1239), and the knobs are the table's rows
+(see _The advisor provider_ and _Advisor consult budget_):
+
+- leave `advisor` unset — the whole advisory machinery stays off, the
+  consult slice is zero machinery, and the harness's advisor arm
+  simply reports the worker rows with no consult rows to add;
+- set `advisor_budget_count: 0` — every consult is denied, though
+  still recorded;
+- set `consult_max: 0` — the consult machinery is off per pass while
+  the advisor stays configured for the other slices.
+
+The harness itself measures whatever the corpora recorded; it never
+turns the advisor on or off.
+
 ## Infra circuit breaker (#1086)
 
 A claim is not always an agent failure. When the pre-container
