@@ -262,6 +262,15 @@ never re-migrates between repos);
 locks and worktrees are never moved (a live session may still be
 running in a legacy worktree).
 
+One exception to the per-repo layout (#1264): the rate limiter's
+`limiter-state.json` is installation-scoped — it lives beside every
+root, at `~/.local/share/factory/queue/limiter-state.json`, so a 403
+minted by one repo holds every sibling repo of the same installation
+within the same window instead of each root spending its own mint to
+re-learn it. `QUEUE_LIMITER_STATE_FILE` overrides the location —
+point it back into one root when a machine drains for more than one
+GitHub App (one App's red must not hold a different App's mints).
+
 The timer dispatches a pass every minute by default
 (`OnCalendar=*:0/1`); the cadence is the `timer_interval` knob in
 `factory.toml`, read at install time — re-run `factory install`
@@ -2809,6 +2818,7 @@ wins. Machine paths, repo identity and tokens never move to the file.
 | `QUEUE_CI_STATE_FILE`                                       | `<state root>/ci-state.json`                                                            | per-PR+head-SHA watermark so one head gets one CI-fix launch                                                                                                                                                              |
 | `QUEUE_LINT_STATE_FILE`                                     | `<state root>/lint-state.json`                                                          | master-lint verdict record for the lint sensor (probe cache: `make lint` runs on a sha bump or a verdict over 24 h old)                                                                                                   |
 | `QUEUE_BREAKER_STATE_FILE`                                  | `<state root>/breaker-state.json`                                                       | infra-breaker record (`state`/`reason`/`since`); open = every claim holds repo-wide (see _Infra circuit breaker_); absent record reads closed (fail-open)                                                                 |
+| `QUEUE_LIMITER_STATE_FILE`                                  | `<queue base>/limiter-state.json`                                                       | rate-limiter record (`state`/`until`); `limited` holds the whole pass — installation-scoped, beside every root, not per-root (#1264; see _Per-repo state_); absent record reads unchecked (fail-open)                     |
 | `QUEUE_SIGNALS`                                             | `conflicts,ci,reviews`                                                                  | csv of signals `respond` reacts to, in tick order (unset/empty = the default set; add `flip` to opt in; an unknown token dies at startup)                                                                                 |
 | `QUEUE_WATCH_SECONDS`                                       | `60`                                                                                    | responder pass cadence in seconds; values under 10 fall back to 60 (the retired `QUEUE_REVIEW_WATCH_SECONDS` reads)                                                                                                       |
 | `QUEUE_BOT_USER`                                            | `mlhamel-factory-agent[bot]`                                                            | the login whose renderings are never review input (`app/` prefix, bare or `[bot]` suffix all count; shared default, not per-repo)                                                                                         |
