@@ -27,6 +27,10 @@ var configKnobs = []struct {
 	{"provider"},
 	{"advisor"},
 	{"advisor_model"},
+	{"advisor_budget_count"},
+	{"advisor_budget_cost"},
+	{"advisor_strikes"},
+	{"advisor_redemptions"},
 	{"signals"},
 	{"conflict_max_attempts"},
 	{"ci_max_attempts"},
@@ -105,6 +109,14 @@ func ParseRepoConfig(path string) (*repoConfig, error) {
 		// advisor block refuses to be.
 		return nil, fmt.Errorf("%s: advisor_model set without advisor — the advisor stays disabled without its provider, set both or comment the pair out", path)
 	}
+	// #1241: the four budget knobs ride the same pair rule — each one
+	// is dead weight while the advisor is off, and a file may not
+	// trade a silent no-op for a typo.
+	for _, key := range []string{"advisor_budget_count", "advisor_budget_cost", "advisor_strikes", "advisor_redemptions"} {
+		if cfg.set[key] && !cfg.set["advisor"] {
+			return nil, fmt.Errorf("%s: %s set without advisor — the advisor stays disabled without its provider, set both or comment the pair out", path, key)
+		}
+	}
 	return cfg, nil
 }
 
@@ -145,6 +157,35 @@ func parseRepoConfigLine(path string, lineno int, line string, cfg *repoConfig) 
 		}
 		if n < 0 {
 			return where(fmt.Sprintf("%s must be >= 0, got %d", key, n))
+		}
+		cfg.values[key] = raw
+		cfg.set[key] = true
+		return nil
+	case "advisor_budget_count", "advisor_strikes", "advisor_redemptions":
+		// #1241: like consult_max, 0 is a legal value here — the
+		// count's explicit zero budget, the strike rule's explicit
+		// off and the redemption cap that never arms (one episode
+		// parks at the threshold instead); a negative is not a
+		// legal value.
+		n, err := strconv.Atoi(raw)
+		if err != nil {
+			return where(fmt.Sprintf("%s takes an integer, got %q", key, raw))
+		}
+		if n < 0 {
+			return where(fmt.Sprintf("%s must be >= 0, got %d", key, n))
+		}
+		cfg.values[key] = raw
+		cfg.set[key] = true
+		return nil
+	case "advisor_budget_cost":
+		// #1241: a USD ceiling for one issue's consults estimated
+		// over the pricing table; 0 and unset read as no ceiling.
+		f, err := strconv.ParseFloat(raw, 64)
+		if err != nil {
+			return where(fmt.Sprintf("%s takes a number, got %q", key, raw))
+		}
+		if f < 0 {
+			return where(fmt.Sprintf("%s must be >= 0, got %g", key, f))
 		}
 		cfg.values[key] = raw
 		cfg.set[key] = true
@@ -397,6 +438,10 @@ func applyRepoConfig(e *Env, cfg *repoConfig) map[string]string {
 		"provider":              e.Provider,
 		"advisor":               e.Advisor,
 		"advisor_model":         e.AdvisorModel,
+		"advisor_budget_count":  e.AdvisorBudgetCount,
+		"advisor_budget_cost":   e.AdvisorBudgetCost,
+		"advisor_strikes":       e.AdvisorStrikes,
+		"advisor_redemptions":   e.AdvisorRedemptions,
 		"signals":               e.Signals,
 		"conflict_max_attempts": e.ConflictMaxAttempts,
 		"ci_max_attempts":       e.CIMaxAttempts,
@@ -430,6 +475,16 @@ func applyRepoConfig(e *Env, cfg *repoConfig) map[string]string {
 			case "advisor_model":
 				// Stored raw like `model`; consumption points trim.
 				e.AdvisorModel = val
+			case "advisor_budget_count":
+				// Stored raw like consult_max; consumption points
+				// parse and default.
+				e.AdvisorBudgetCount = val
+			case "advisor_budget_cost":
+				e.AdvisorBudgetCost = val
+			case "advisor_strikes":
+				e.AdvisorStrikes = val
+			case "advisor_redemptions":
+				e.AdvisorRedemptions = val
 			case "signals":
 				e.Signals = val
 			case "conflict_max_attempts":
@@ -517,6 +572,28 @@ const RepoConfigScaffold = `# factory.toml — per-repo queue drainer config (v1
 # configured (default 1; 0 turns the consult machinery off entirely;
 # the phases are independent budgets). No advisor, no consults.
 # consult_max = 1
+
+# Advisor budget (#1241): the ceiling on one issue's consults — a
+# maximum count across every session and phase (default 6; 0 denies
+# every consult attempt), and optionally a spend ceiling in USD
+# computed from the consult records over the per-model pricing table
+# (unset = no ceiling). A capped-out consult is denied and recorded,
+# never fired.
+# advisor_budget_count = 6
+# advisor_budget_cost = 0.50
+
+# Advisor stop rule (#1241): how many applied unproductive-requeue
+# consults an issue may accumulate before its next tallied claim
+# escalates to the strong model — the session rides the advisor model
+# and consults stop (default 2; 0 leaves the escalation rule off).
+# advisor_strikes = 2
+
+# Advisor redemption cap (#1241): how many times one unproductive
+# episode may arm the escalation above — each arming grants its
+# tallied claim one strong-model pass and denies the consults until
+# that pass runs (default 1; 0 = the rule never arms, the tallied
+# claim parks at the threshold instead).
+# advisor_redemptions = 1
 
 # One drainer session's timeout in seconds (>= 1).
 # timeout_seconds = 3600
@@ -747,6 +824,17 @@ func configValue(e *Env, key string) string {
 			return "(none)"
 		}
 		return e.AdvisorModel
+	case "advisor_budget_count":
+		return strconv.Itoa(e.GetAdvisorBudgetCount())
+	case "advisor_budget_cost":
+		if c := e.GetAdvisorBudgetCost(); c > 0 {
+			return strconv.FormatFloat(c, 'f', -1, 64)
+		}
+		return "(none)"
+	case "advisor_strikes":
+		return strconv.Itoa(e.GetAdvisorStrikes())
+	case "advisor_redemptions":
+		return strconv.Itoa(e.GetAdvisorRedemptions())
 	case "signals":
 		if strings.TrimSpace(e.Signals) == "" {
 			return "conflicts,ci,reviews"

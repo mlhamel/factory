@@ -61,7 +61,7 @@ func TestUnproductiveInertWithoutStateFile(t *testing.T) {
 	if unproductiveSetParked(e, "42", true) {
 		t.Fatal("zero Env must not set the parked flag")
 	}
-	parked, err := unproductiveGate(e, "mlhamel/factory", "42", "body", func(string) {})
+	parked, _, err := unproductiveGate(e, "mlhamel/factory", "42", "body", func(string) {})
 	if parked || err != nil {
 		t.Fatalf("zero Env gate: parked=%v err=%v, want false/nil", parked, err)
 	}
@@ -119,13 +119,50 @@ func TestUnproductiveSetParked(t *testing.T) {
 	}
 }
 
+func TestUnproductiveGrantRedemption(t *testing.T) {
+	// A granted redemption is written back to the ledger: read bump
+	// save round-trips, later reads see the raised counter.
+	e := unprodEnv(t)
+	if unproductiveGrantRedemption(e, "42") {
+		t.Fatal("no tally yet — the grant must refuse")
+	}
+	unproductiveAdvance(e, "42", unproductivePass{Stamp: "s1"})
+	unproductiveAdvance(e, "42", unproductivePass{Stamp: "s2"})
+	if !unproductiveGrantRedemption(e, "42") {
+		t.Fatal("the grant must succeed on a live tally")
+	}
+	if rec := readUnproductive(e)["42"]; rec == nil || rec.Redeemed != 1 {
+		t.Fatalf("granted redemption not persisted: %+v", rec)
+	}
+	// An unwritable ledger denies the grant fail-closed: the arm
+	// caller parks on a false, it never grants blind.
+	e = unprodEnv(t)
+	e.UnproductiveStateFile = filepath.Join(filepath.Dir(e.UnproductiveStateFile)+"-ro", "unproductive-state.json")
+	if err := os.MkdirAll(filepath.Dir(e.UnproductiveStateFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(e.UnproductiveStateFile, []byte(`{"42":{"count":2}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Dir(e.UnproductiveStateFile), 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(filepath.Dir(e.UnproductiveStateFile), 0o755) })
+	if unproductiveGrantRedemption(e, "42") {
+		t.Fatal("an unwritable ledger must deny the grant")
+	}
+	if rec := readUnproductive(e)["42"]; rec == nil || rec.Redeemed != 0 {
+		t.Fatalf("the denied grant must leave the ledger untouched: %+v", rec)
+	}
+}
+
 func TestUnproductiveGateApprovalDrop(t *testing.T) {
 	e := unprodEnv(t)
 	unproductiveAdvance(e, "42", unproductivePass{Stamp: "s1", LogFile: "log1"})
 	unproductiveAdvance(e, "42", unproductivePass{Stamp: "s2", LogFile: "log2"})
 	unproductiveSetParked(e, "42", true)
 	var said []string
-	parked, err := unproductiveGate(e, "mlhamel/factory", "42", "body", func(m string) { said = append(said, m) })
+	parked, _, err := unproductiveGate(e, "mlhamel/factory", "42", "body", func(m string) { said = append(said, m) })
 	if err != nil || parked {
 		t.Fatalf("gate on a re-armed issue: parked=%v err=%v, want false/nil", parked, err)
 	}
@@ -181,7 +218,7 @@ func TestUnproductiveGateOversizeHoldsWithoutSplit(t *testing.T) {
 		t.Fatal(err)
 	}
 	var said []string
-	parked, err := unproductiveGate(e, "mlhamel/factory", "42", "body", func(m string) { said = append(said, m) })
+	parked, _, err := unproductiveGate(e, "mlhamel/factory", "42", "body", func(m string) { said = append(said, m) })
 	if err != nil || !parked {
 		t.Fatalf("gate on a parked oversize with no split: parked=%v err=%v, want true/nil", parked, err)
 	}
@@ -228,7 +265,7 @@ func TestUnproductiveGateOversizeAnyPassGates(t *testing.T) {
 	if err := writeUnproductive(e, map[string]*unproductiveRecord{"42": rec}); err != nil {
 		t.Fatal(err)
 	}
-	parked, err := unproductiveGate(e, "mlhamel/factory", "42", "body", func(string) {})
+	parked, _, err := unproductiveGate(e, "mlhamel/factory", "42", "body", func(string) {})
 	if err != nil || !parked {
 		t.Fatalf("an older oversize pass must still gate: parked=%v err=%v, want true/nil", parked, err)
 	}
@@ -251,7 +288,7 @@ func TestUnproductiveGateOversizeLiftsOnSubIssues(t *testing.T) {
 		t.Fatal(err)
 	}
 	var said []string
-	parked, err := unproductiveGate(e, "mlhamel/factory", "42", "body", func(m string) { said = append(said, m) })
+	parked, _, err := unproductiveGate(e, "mlhamel/factory", "42", "body", func(m string) { said = append(said, m) })
 	if err != nil || parked {
 		t.Fatalf("gate with split evidence: parked=%v err=%v, want false/nil", parked, err)
 	}
@@ -280,7 +317,7 @@ func TestUnproductiveGateOversizeHoldsWhenListingUnreadable(t *testing.T) {
 	if err := writeUnproductive(e, map[string]*unproductiveRecord{"42": unprodOversizeRecord()}); err != nil {
 		t.Fatal(err)
 	}
-	parked, err := unproductiveGate(e, "mlhamel/factory", "42", "body", func(string) {})
+	parked, _, err := unproductiveGate(e, "mlhamel/factory", "42", "body", func(string) {})
 	if err != nil || !parked {
 		t.Fatalf("gate with an unreadable listing: parked=%v err=%v, want true/nil", parked, err)
 	}
@@ -1003,5 +1040,111 @@ func TestUnproductiveParkAutopsyRoutesMaterialOnly(t *testing.T) {
 				t.Errorf("say output missing %q, said:\n%s", want, said.String())
 			}
 		})
+	}
+}
+
+// #1241: a tallied claim with a live escalation marker is the
+// strong-model redemption pass, not the park — the caller marks the
+// task escalated and runDrainTask consumes the marker when the pass
+// starts, so the gate leaves both the marker and the tally in place.
+// The gate only trusts a marker while the advisor pair is configured:
+// the env below carries one on purpose (the stale-marker sibling
+// covers the advisor-off shape).
+func TestUnproductiveGateConsultEscalationPass(t *testing.T) {
+	e := unprodEnv(t)
+	e.LogDir = t.TempDir()
+	e.Advisor, e.AdvisorModel = "stubadvisor", "advisor-large"
+	unproductiveAdvance(e, "42", unproductivePass{Stamp: "s1", LogFile: "log1"})
+	unproductiveAdvance(e, "42", unproductivePass{Stamp: "s2", LogFile: "log2"})
+	writeEscalationMarker(e, "42", "s2", 2, 2, nil)
+
+	var said []string
+	parked, escalated, err := unproductiveGate(e, "mlhamel/factory", "42", "body", func(m string) { said = append(said, m) })
+	if err != nil || parked || !escalated {
+		t.Fatalf("gate under a live marker: parked=%v escalated=%v err=%v, want false/true/nil", parked, escalated, err)
+	}
+	if !escalationMarkerExists(e, "42") {
+		t.Fatal("the redemption pass must not consume its own marker — runDrainTask does at session start")
+	}
+	if !unproductiveReached(e, "42") {
+		t.Fatal("the tallied count must survive the escalated pass for the episode to end")
+	}
+	if len(said) != 1 || !strings.Contains(said[0], "redemption pass") {
+		t.Fatalf("gate said %q, want one redemption line", said)
+	}
+	// The marker branch is the tallied-issue's special case only: an
+	// under-threshold issue rides plain (no tally, no marker, no
+	// escalation) without ever consulting the marker file.
+	tallied := unprodEnv(t)
+	tallied.LogDir = t.TempDir()
+	unproductiveAdvance(tallied, "42", unproductivePass{Stamp: "s1", LogFile: "log1"})
+	parked, escalated, err = unproductiveGate(tallied, "mlhamel/factory", "42", "body", func(string) {})
+	if err != nil || parked || escalated {
+		t.Fatalf("under-threshold gate: parked=%v escalated=%v err=%v, want false/false/nil", parked, escalated, err)
+	}
+}
+
+// #1241 review fix: a marker left over from an episode whose advisor
+// later disappeared must not steer a regular worker pass as the
+// strong model — with no advisor pair the gate treats the marker as
+// stale, clears it and parks the tallied issue like any other.
+func TestUnproductiveGateStaleMarkerParksWithoutAdvisor(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	e := unprodE2EEnv(t, pathDir)
+	seedLabels(t, data, "42", "agent-ready")
+	unproductiveAdvance(e, "42", unproductivePass{Stamp: "s1", LogFile: "log1"})
+	unproductiveAdvance(e, "42", unproductivePass{Stamp: "s2", LogFile: "log2"})
+	writeEscalationMarker(e, "42", "s2", 2, 2, nil)
+
+	var said []string
+	parked, escalated, err := unproductiveGate(e, "mlhamel/factory", "42", "body", func(m string) { said = append(said, m) })
+	if err != nil || !parked || escalated {
+		t.Fatalf("gate under a stale marker: parked=%v escalated=%v err=%v, want true/false/nil", parked, escalated, err)
+	}
+	if escalationMarkerExists(e, "42") {
+		t.Fatal("the stale marker must be cleared, not consumed by a mis-modelled pass")
+	}
+	if len(said) != 2 ||
+		!strings.Contains(said[0], "stale advisor escalation marker cleared") ||
+		!strings.Contains(said[1], "parking it for a human") {
+		t.Fatalf("gate said %v, want a stale-marker line then the park line", said)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(ghLog, unproductiveCommentPrefix) != 1 {
+		t.Fatalf("the tallied issue must park, gh log:\n%s", ghLog)
+	}
+	if !strings.Contains(ghLog, "--add-label needs-human") {
+		t.Fatalf("want the relabel to needs-human, gh log:\n%s", ghLog)
+	}
+}
+
+// The human re-arm branch supersedes the episode: an approval on a
+// parked tallied issue drops the tally AND consumes an escalation
+// marker the redemption pass never got to — consult() would
+// otherwise refuse the issue's consults forever.
+func TestUnproductiveGateApprovalConsumesEscalationMarker(t *testing.T) {
+	e := unprodEnv(t)
+	e.LogDir = t.TempDir()
+	unproductiveAdvance(e, "42", unproductivePass{Stamp: "s1", LogFile: "log1"})
+	unproductiveAdvance(e, "42", unproductivePass{Stamp: "s2", LogFile: "log2"})
+	unproductiveSetParked(e, "42", true)
+	writeEscalationMarker(e, "42", "s2", 2, 2, nil)
+
+	var said []string
+	parked, escalated, err := unproductiveGate(e, "mlhamel/factory", "42", "body", func(m string) { said = append(said, m) })
+	if err != nil || parked || escalated {
+		t.Fatalf("re-arm gate: parked=%v escalated=%v err=%v, want false/false/nil", parked, escalated, err)
+	}
+	if escalationMarkerExists(e, "42") {
+		t.Fatal("the relabel-back approval must consume the stale escalation marker")
+	}
+	if unproductiveReached(e, "42") {
+		t.Fatal("the relabel-back approval must drop the tally")
+	}
+	if len(said) != 1 || !strings.Contains(said[0], "#42") {
+		t.Fatalf("re-arm gate said %q, want one issue-42 line", said)
 	}
 }

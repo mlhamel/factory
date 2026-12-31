@@ -67,8 +67,20 @@ type Env struct {
 	// #1239: the opt-in advisor provider/model. Both default to the
 	// zero string — the advisor stays disabled while unset, and the
 	// credential, never stored on Env, is resolved only to validate.
-	Advisor               string
-	AdvisorModel          string
+	Advisor      string
+	AdvisorModel string
+	// #1241: the per-issue consult budget. The count defaults to six
+	// consults per issue (0 = an explicit zero budget), the cost cap
+	// is unset by default — no ceiling — and the contradiction
+	// threshold defaults to two (0 = the escalation stop rule off).
+	AdvisorBudgetCount string
+	AdvisorBudgetCost  string
+	AdvisorStrikes     string
+	// #1241: the per-episode strong-model redemption cap — how many
+	// times one unproductive episode is allowed to arm the escalation
+	// (default 1; 0 = the stop rule never arms and the tallied claim
+	// parks; malformed or negative falls back to 1).
+	AdvisorRedemptions    string
 	BotUser               string
 	ReviewStateFile       string
 	CIStateFile           string
@@ -244,6 +256,61 @@ func (e *Env) GetStallMaxAttempts() int {
 // touching the advisor provider configuration — the explicit off.
 func (e *Env) GetConsultMax() int {
 	n, err := strconv.Atoi(strings.TrimSpace(e.ConsultMax))
+	if err != nil || n < 0 {
+		return 1
+	}
+	return n
+}
+
+// GetAdvisorBudgetCount is the #1241 per-issue consult ceiling: how
+// many advisor consults one issue may spend across every session,
+// stamp and phase. The default is six; a malformed or negative
+// setting falls back to it. Exactly 0 is the explicit zero budget —
+// every consult attempt is denied and recorded. Like the rest of the
+// budget, it is read but never enforced while the advisor is unset.
+func (e *Env) GetAdvisorBudgetCount() int {
+	n, err := strconv.Atoi(strings.TrimSpace(e.AdvisorBudgetCount))
+	if err != nil || n < 0 {
+		return 6
+	}
+	return n
+}
+
+// GetAdvisorBudgetCost is the #1241 per-issue consult spend ceiling
+// in USD, estimated from the consult records over the #1176 pricing
+// table. Zero — the unset default, and the fallback for a malformed
+// or negative value — arms no ceiling.
+func (e *Env) GetAdvisorBudgetCost() float64 {
+	f, err := strconv.ParseFloat(strings.TrimSpace(e.AdvisorBudgetCost), 64)
+	if err != nil || f < 0 {
+		return 0
+	}
+	return f
+}
+
+// GetAdvisorStrikes is the #1241 contradiction threshold: how many
+// applied unproductive-requeue consults an issue may accumulate
+// before the stop rule escalates its next tallied claim to the
+// strong model. The default is two; a malformed or negative setting
+// falls back to it. Exactly 0 leaves the escalation rule off — the
+// budget caps still apply, but the tallied claim parks as before.
+func (e *Env) GetAdvisorStrikes() int {
+	n, err := strconv.Atoi(strings.TrimSpace(e.AdvisorStrikes))
+	if err != nil || n < 0 {
+		return 2
+	}
+	return n
+}
+
+// GetAdvisorRedemptions is the #1241 per-episode strong-model
+// redemption cap: how many times one unproductive episode may arm the
+// escalation and hand its tallied claim the strong-model pass instead
+// of the park. The default is one redemption; a malformed or negative
+// setting falls back to it. Exactly 0 is the explicit off — the stop
+// rule never arms and the tallied claim parks as before. Like the
+// rest of the budget, inert while the advisor is unset.
+func (e *Env) GetAdvisorRedemptions() int {
+	n, err := strconv.Atoi(strings.TrimSpace(e.AdvisorRedemptions))
 	if err != nil || n < 0 {
 		return 1
 	}
@@ -571,6 +638,10 @@ func NewEnv(repo, repoDir string) *Env {
 		StallSeconds:        os.Getenv("QUEUE_STALL_SECONDS"),
 		StallMaxAttempts:    os.Getenv("QUEUE_STALL_MAX_ATTEMPTS"),
 		ConsultMax:          os.Getenv("QUEUE_CONSULT_MAX"),
+		AdvisorBudgetCount:  os.Getenv("QUEUE_ADVISOR_BUDGET_COUNT"),
+		AdvisorBudgetCost:   os.Getenv("QUEUE_ADVISOR_BUDGET_COST"),
+		AdvisorStrikes:      os.Getenv("QUEUE_ADVISOR_STRIKES"),
+		AdvisorRedemptions:  os.Getenv("QUEUE_ADVISOR_REDEMPTIONS"),
 		StallRecover:        os.Getenv("QUEUE_STALL_RECOVER"),
 		StallProbe:          os.Getenv("QUEUE_STALL_PROBE"),
 		CheckpointGrace:     os.Getenv("QUEUE_CHECKPOINT_GRACE"),

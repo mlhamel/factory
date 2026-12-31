@@ -67,6 +67,11 @@ type unproductiveRecord struct {
 	// Empty until the first advance computes it; observed passes
 	// never move it.
 	NextMaterial string `json:"next_material,omitempty"`
+	// #1241: redemptions already spent this episode — each armed
+	// escalation verifies its marker write and then bumps this
+	// counter, so the stop rule cannot re-arm past the episode's
+	// advisor_redemptions cap and the park stays reachable.
+	Redeemed int `json:"redeemed,omitempty"`
 }
 
 // unproductiveState is the state-file shape: issue number → record.
@@ -142,6 +147,24 @@ func writeUnproductive(e *Env, st unproductiveState) error {
 		return fmt.Errorf("unproductive state: %w", err)
 	}
 	return nil
+}
+
+// unproductiveGrantRedemption bumps the tally's redemption counter —
+// the #1241 arm site calls it only after writeEscalationMarker landed
+// and escalationMarkerExists confirmed the marker on disk
+// (writeEscalationMarker reports nothing, so the granted redemption
+// rests on the verification, not on the write call). True is a
+// granted-and-saved redemption; a missing record or an unwritable
+// tally denies it.
+func unproductiveGrantRedemption(e *Env, issue string) bool {
+	st := readUnproductive(e)
+	rec, ok := st[issue]
+	if !ok {
+		return false
+	}
+	rec.Redeemed++
+	st[issue] = rec
+	return writeUnproductive(e, st) == nil
 }
 
 // unproductiveAdvance bumps the issue's unproductive-pass count and
@@ -290,9 +313,9 @@ func unproductiveReached(e *Env, n string) bool {
 //     back is exactly the bypass that lets an oversized issue re-enter
 //     the drain without ever getting smaller, so the lift requires
 //     split evidence instead — unproductiveSizeGate runs.
-func unproductiveGate(e *Env, repo, n, body string, say func(string)) (parked bool, err error) {
+func unproductiveGate(e *Env, repo, n, body string, say func(string)) (parked, escalated bool, err error) {
 	if !unproductiveEnabled(e) {
-		return false, nil
+		return false, false, nil
 	}
 	// #1086: the infra breaker open means the tally is untouched — a
 	// launcher death is not an unproductive resume, so no park fires
@@ -300,21 +323,44 @@ func unproductiveGate(e *Env, repo, n, body string, say func(string)) (parked bo
 	// this is reached never (the claim gates hold upstream); the
 	// (false, nil) shape matches the disabled tracker's.
 	if breakerOpen(e) {
-		return false, nil
+		return false, false, nil
 	}
 	rec := readUnproductive(e)[n]
 	if rec == nil || rec.Count < unproductiveMaxAttempts {
-		return false, nil
+		return false, false, nil
 	}
 	if rec.Parked {
 		if unproductiveOversized(rec) {
-			return unproductiveSizeGate(e, repo, n, rec, say)
+			parked, serr := unproductiveSizeGate(e, repo, n, rec, say)
+			return parked, false, serr
 		}
+		// The approval supersedes the episode: a marker the
+		// escalated pass never got to consume must not linger —
+		// consult() would refuse the issue's consults for every
+		// later episode while nothing escalates.
+		clearEscalationMarker(e, n)
 		unproductiveDrop(e, n)
 		say(fmt.Sprintf("queue: issue #%s: parked unproductive tally lifted after the relabel back — claiming fresh\n", n))
-		return false, nil
+		return false, false, nil
 	}
-	return unproductivePark(e, repo, n, rec, body, say)
+	// #1241: a tallied claim with a live escalation marker is the
+	// redemption pass, not the park — the caller marks the task and
+	// runDrainTask consumes the marker when its strong-model session
+	// starts.
+	if escalationMarkerExists(e, n) {
+		if consultEscalationPossible(e) {
+			say(fmt.Sprintf("queue: issue #%s: tallied with a live advisor escalation marker — one strong-model redemption pass instead of parking\n", n))
+			return false, true, nil
+		}
+		// #1241 review fix: a stale marker must not steer a regular
+		// worker pass as if it were the strong model — the advisor
+		// left the config mid-episode, so the marker is cleared and
+		// the tallied claim parks as the unproductive pass it is.
+		clearEscalationMarker(e, n)
+		say(fmt.Sprintf("queue: issue #%s: stale advisor escalation marker cleared — the advisor is not configured; parking\n", n))
+	}
+	parked, perr := unproductivePark(e, repo, n, rec, body, say)
+	return parked, false, perr
 }
 
 // unproductiveCommentOversizeHoldPrefix opens the hold comment an
