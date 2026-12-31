@@ -35,6 +35,13 @@ type provenanceSession struct {
 	// usage is the runner-reported token accounting; unknown when
 	// the runner exposed none.
 	usage sessionUsage
+	// consults are the session's applied advisor consults (#1242),
+	// read back from the records the pass minted under its (issue,
+	// stamp) key — the advisor trail the Consult column renders and
+	// the advisor model labels come from. No secrets ride: the
+	// records' billing pair and trigger only. Nil when the session
+	// ran alone; "" renders as none.
+	consults []consultTrail
 }
 
 // provenanceProvider resolves a session's provider column: the Env's
@@ -58,8 +65,10 @@ func provenanceProvider(e *Env, model string) string {
 // shared default instead of unknown. The provider column derives from
 // the resolved model. The fallback lives here, at the only place a
 // session's model is named: the label/row functions stay total and
-// empty-skipping (#1065, #1066).
-func provenanceSessionFor(e *Env, stamp string, duration float64, usage sessionUsage) provenanceSession {
+// empty-skipping (#1065, #1066). The advisor trail (#1242) is read
+// from the consult records minted under the same (issue, stamp) key
+// the consult hooks wrote them under — applied consults only.
+func provenanceSessionFor(e *Env, issue, stamp string, duration float64, usage sessionUsage) provenanceSession {
 	model := e.Model
 	if model == "" {
 		model = pins.ModelDefault
@@ -70,6 +79,7 @@ func provenanceSessionFor(e *Env, stamp string, duration float64, usage sessionU
 		provider: provenanceProvider(e, model),
 		duration: duration,
 		usage:    usage,
+		consults: consultSessionTrails(e, issue, stamp),
 	}
 }
 
@@ -79,8 +89,8 @@ func provenanceSessionFor(e *Env, stamp string, duration float64, usage sessionU
 const (
 	provBlockBegin     = "<!-- queue-provenance:begin -->"
 	provBlockEnd       = "<!-- queue-provenance:end -->"
-	provBlockHeader    = "| Session | Runner | Model | Provider | Tokens | Duration |"
-	provBlockSeparator = "| --- | --- | --- | --- | --- | --- |"
+	provBlockHeader    = "| Session | Runner | Model | Provider | Tokens | Duration | Consult |"
+	provBlockSeparator = "| --- | --- | --- | --- | --- | --- | --- |"
 )
 
 // counts unpacks a sessionUsage into its billing pair; false when the
@@ -99,6 +109,37 @@ const provUnknown = "unknown"
 
 // provenanceRow renders one session's table row. Columns the session
 // could not know render unknown, never guessed.
+// provConsultNone is the Consult cell for a session no applied
+// consult record names: the trail is a fact about the log dir, so the
+// unknown placeholder would lie about a read that succeeded empty.
+const provConsultNone = "none"
+
+// consultTrailCell renders one row's Consult cell (#1242): per
+// applied consult — the trigger that minted it, the model that
+// answered (the raw ref; the block records what ran), and the billing
+// when the record knows it — joined with "; " for the multi-consult
+// shape. Cells never carry pipes; model refs never do either.
+func consultTrailCell(trails []consultTrail) string {
+	if len(trails) == 0 {
+		return provConsultNone
+	}
+	parts := make([]string, 0, len(trails))
+	for _, tr := range trails {
+		part := tr.trigger + " (" + tr.model
+		if tr.tokensIn != nil && tr.tokensOut != nil {
+			part += fmt.Sprintf(", %d in / %d out", *tr.tokensIn, *tr.tokensOut)
+		}
+		if tr.seconds > 0 {
+			part += fmt.Sprintf(", %vs", strconv.FormatFloat(tr.seconds, 'f', -1, 64))
+		}
+		part += ")"
+		parts = append(parts, part)
+	}
+	return strings.Join(parts, "; ")
+}
+
+// provenanceRow returns the block table's row for one session: the
+// unknown placeholder renders wherever the session exposed nothing.
 func provenanceRow(ps provenanceSession) string {
 	model := ps.model
 	if model == "" {
@@ -112,9 +153,10 @@ func provenanceRow(ps provenanceSession) string {
 	if in, out, ok := ps.usage.counts(); ok {
 		tokens = fmt.Sprintf("%d in / %d out", in, out)
 	}
-	return fmt.Sprintf("| %s | %s | %s | %s | %s | %vs |\n",
+	consults := consultTrailCell(ps.consults)
+	return fmt.Sprintf("| %s | %s | %s | %s | %s | %vs | %s |\n",
 		ps.session, provenanceRunner, model, provider, tokens,
-		strconv.FormatFloat(ps.duration, 'f', -1, 64))
+		strconv.FormatFloat(ps.duration, 'f', -1, 64), consults)
 }
 
 // renderProvBlock builds the block from row lines (each already
@@ -233,7 +275,13 @@ func tagSessionProvenance(e *Env, repo string, number int, ps provenanceSession,
 	warn := func(err error) {
 		say(fmt.Sprintf("queue: provenance: WARNING could not tag PR #%d (%v) — the drain continues\n", number, err))
 	}
-	if err := EnsureProvenanceLabels(e, repo, number, provenanceRunner, ps.model); err != nil {
+	// The #1242 extension rides the same engine: the advisor model
+	// labels the session's applied consults imply join the want-list,
+	// so one listing, mint pass and attach pass lands both —
+	// accumulating, and never touching the worker model's label.
+	want := provenanceLabels(provenanceRunner, ps.model)
+	want = append(want, advisorProvenanceLabels(ps.consults, ps.model)...)
+	if err := ensureProvenanceLabelSet(e, repo, number, want); err != nil {
 		warn(err)
 	}
 	if err := upsertProvenanceBody(e, repo, number, ps); err != nil {

@@ -129,6 +129,58 @@ func consultRecordGlob(e *Env, issue, stamp, trigger string) string {
 	return filepath.Join(e.LogDir, "issue-"+issue+"-"+stamp+"-"+trigger+"consult*.json")
 }
 
+// consultTrail is one applied consult's provenance summary (#1242):
+// what the advisor was asked under (trigger), what model answered
+// (the raw ref — the block records what ran, the label carries the
+// canonical), and the billing the record carries (nil pointers when
+// the runner exposed none).
+type consultTrail struct {
+	trigger             string
+	model               string
+	tokensIn, tokensOut *int64
+	seconds             float64
+}
+
+// consultSessionTrails reads one session's applied consult records for
+// the provenance trail (#1242): every issue-<issue>-<stamp>-*consult*
+// record in the log dir, whatever the trigger — a session's records
+// share its stamp, so the all-triggers glob is the reader, and
+// writeConsultRecord's ".consult-*.tmp" temp names can never match the
+// issue-anchored pattern. Decode failures are skipped; only applied
+// consults come back — one that failed or lost its reply to the parse
+// gate never rode the prompt, so it did not influence the session.
+// Best-effort by wiring: a glob failure yields nil, and the read
+// degrades to what earlier files decoded — a provenance read must
+// never fail a session.
+func consultSessionTrails(e *Env, issue, stamp string) []consultTrail {
+	hits, err := filepath.Glob(filepath.Join(e.LogDir, "issue-"+issue+"-"+stamp+"-*consult*.json"))
+	if err != nil {
+		return nil
+	}
+	var trails []consultTrail
+	for _, path := range hits {
+		data, rerr := os.ReadFile(path)
+		if rerr != nil {
+			continue
+		}
+		var rec consultRecord
+		if jerr := json.Unmarshal(data, &rec); jerr != nil {
+			continue
+		}
+		if rec.Outcome != consultOutcomeApplied || strings.TrimSpace(rec.Model) == "" {
+			continue
+		}
+		trails = append(trails, consultTrail{
+			trigger:   rec.Trigger,
+			model:     strings.TrimSpace(rec.Model),
+			tokensIn:  rec.TokensIn,
+			tokensOut: rec.TokensOut,
+			seconds:   rec.DurationS,
+		})
+	}
+	return trails
+}
+
 // consultReplyParse pulls the structured reply out of a consult
 // transcript: the text parts of the --format-json events joined in
 // order, falling back to the raw transcript when no text part parsed

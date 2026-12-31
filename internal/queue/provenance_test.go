@@ -2,6 +2,7 @@ package queue
 
 import (
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -248,5 +249,41 @@ func TestEnsureProvenanceLabelsSkipsEmpty(t *testing.T) {
 	}
 	if seen := stubLines(t, log); len(seen) != 0 {
 		t.Fatalf("gh ran %d times for empty provenance — %q", len(seen), seen)
+	}
+}
+
+// TestAdvisorProvenanceLabels: the want-list extension (#1242) — one
+// model:<canonical> label per distinct advisor model in first-seen
+// order, the worker's own canonical deduped away (it already rides
+// the worker pair), empty and unknown-model consults skipped.
+func TestAdvisorProvenanceLabels(t *testing.T) {
+	trails := []consultTrail{
+		{trigger: "plan", model: "zai-coding-plan/glm-4.6:480b-cloud"},
+		{trigger: "requeue", model: "ollama/glm-5.3-flash:cloud"},
+		{trigger: "review", model: "ollama/glm-5.3-flash:cloud"},
+		{trigger: "cmd", model: ""},
+		{trigger: "review", model: "github-copilot/gpt-5.1"},
+	}
+	want := []provenanceLabel{
+		{name: "model:glm-4.6", color: provenanceModelLabelColor},
+		{name: "model:gpt-5.1", color: provenanceModelLabelColor},
+	}
+	if got := advisorProvenanceLabels(trails, "ollama/glm-5.3-flash:cloud"); !reflect.DeepEqual(got, want) {
+		t.Fatalf("labels = %+v — want %+v", got, want)
+	}
+
+	// No trails, no labels — the extension is silent for a session
+	// that rode with no consults, whatever the worker model.
+	if got := advisorProvenanceLabels(nil, "ollama/glm-5.3-flash:cloud"); len(got) != 0 {
+		t.Fatalf("no trail, no label: %+v", got)
+	}
+
+	// The same discipline at the want-list seam: a session whose
+	// worker model is unnamed still dedupes nothing — every advisor
+	// canonical is a candidate.
+	trails = []consultTrail{{model: "zai-coding-plan/glm-4.6:480b-cloud"}}
+	want = []provenanceLabel{{name: "model:glm-4.6", color: provenanceModelLabelColor}}
+	if got := advisorProvenanceLabels(trails, ""); !reflect.DeepEqual(got, want) {
+		t.Fatalf("labels = %+v — want %+v", got, want)
 	}
 }

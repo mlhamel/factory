@@ -41,6 +41,21 @@ func provNames(t *testing.T, runner, model string) []string {
 	return names
 }
 
+// advisorProvNames is provNames for the advisor extension (#1242):
+// the advisor model labels a trail implies, minted from the engine
+// and never a hand copy.
+func advisorProvNames(t *testing.T, trails []consultTrail, workerModel string) []string {
+	t.Helper()
+	var names []string
+	for _, l := range advisorProvenanceLabels(trails, workerModel) {
+		names = append(names, l.name)
+	}
+	if len(names) == 0 {
+		t.Fatalf("no advisor labels minted for trail %+v with worker %q", trails, workerModel)
+	}
+	return names
+}
+
 // subIssueRead is the parent-lane REST read every state-labeled open
 // row pays (#1039, working rows included) and the closed-lane reopen
 // gate pays for done-marked rows (#1040).
@@ -245,6 +260,14 @@ func TestReconcileMirrorKeepsProvenanceOnBothSides(t *testing.T) {
 	e, data := relabelEnv(t)
 	issueProv := provNames(t, "issue-runner", "github-copilot/gpt-5.1")
 	prProv := provNames(t, "pr-runner", "zai-coding-plan/glm-4.6:480b-cloud")
+	// #1242: the PR's provenance carries an advisor label too — the
+	// session that consulted is part of what ran there. The name is
+	// minted from a trail on a model distinct from both pairs, so a
+	// copied or a dropped label would be unmistakable.
+	advisorProv := advisorProvNames(t,
+		[]consultTrail{{trigger: "plan", model: "ollama/glm-5.3-flash:cloud"}},
+		"zai-coding-plan/glm-4.6:480b-cloud")
+	prProv = append(prProv, advisorProv...)
 
 	reconSeed(t, "GH_STUB_RECON_ISSUES",
 		reconRow(42, "OPEN", "", append(append([]string(nil), "agent-ready"), issueProv...)...))
