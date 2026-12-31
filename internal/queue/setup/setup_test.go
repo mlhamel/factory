@@ -1,9 +1,11 @@
 package setup
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"github.com/mlhamel/factory/internal/queue/config"
+	"github.com/mlhamel/factory/internal/spinner"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -547,7 +550,9 @@ func TestSetupAppRateLimitFixShowsRelativeDelta(t *testing.T) {
 // file — the drainer's own limiter state, not a stubbed mint — points
 // the Env at it and returns the reset instant. The hold then answers
 // setup's quota probes before any mint: the acceptance shape of
-// #1259.
+// #1259. Seeds sit two and a half hours out (#1262): a short
+// wall-clock stall between the seed and the assertion cannot flip the
+// rendered relative-delta bucket.
 func seedLimiterHold(t *testing.T, e *Env, d time.Duration) time.Time {
 	t.Helper()
 	until := time.Now().Add(d)
@@ -570,7 +575,7 @@ func TestSetupSeededLimiterHoldRendersWaiting(t *testing.T) {
 	writeLabelList(t, listFile)
 	stubBin(t, bin, "loginctl", "echo Linger=no")
 	e.BotUser = "acme-cicd[bot]"
-	until := seedLimiterHold(t, e, 30*time.Minute)
+	until := seedLimiterHold(t, e, 2*time.Hour+30*time.Minute)
 	stamp := until.Format("2006-01-02 15:04:05 MST")
 	tokenLog := filepath.Join(t.TempDir(), "token-mint.log")
 	t.Setenv("GH_STUB_TOKEN_LOG", tokenLog)
@@ -579,7 +584,7 @@ func TestSetupSeededLimiterHoldRendersWaiting(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a seeded hold must not fail the pass: %v", err)
 	}
-	want := "app: mlhamel/second-velocity is rate limited (installation quota exhausted) — quota resets at " + stamp + " (in ~30 min)"
+	want := "app: mlhamel/second-velocity is rate limited (installation quota exhausted) — quota resets at " + stamp + " (in ~3 h)"
 	if !strings.Contains(out, want) {
 		t.Fatalf("stdout missing %q:\n%s", want, out)
 	}
@@ -603,7 +608,7 @@ func TestSetupSeededLimiterHoldWithActionStillFails(t *testing.T) {
 	writeLabelList(t, listFile)
 	stubBin(t, bin, "loginctl", "echo Linger=no")
 	e.BotUser = "acme-cicd[bot]"
-	seedLimiterHold(t, e, 30*time.Minute)
+	seedLimiterHold(t, e, 2*time.Hour+30*time.Minute)
 	key := filepath.Join(t.TempDir(), "github-app.pem")
 	t.Setenv("GITHUB_APP_KEY_FILE", key)
 
@@ -625,6 +630,117 @@ func TestSetupSeededLimiterHoldWithActionStillFails(t *testing.T) {
 	}
 	if !strings.Contains(out, "waiting on the clock:") || !strings.Contains(out, setupWaitHint) {
 		t.Fatalf("stdout missing the waiting bucket:\n%s", out)
+	}
+}
+
+// #1262: the App-pair shape of the seeded hold. With the pair
+// resolving (id in the env, real PEM on disk at the fixture key), the
+// verify stage's hold fold lands ahead of its mint probe, and both
+// rows — the preflight one and the folded github-app one — render
+// from the one record in the waiting bucket. The ordering is covered
+// on both folding stages without any 403 stub: once through the whole
+// write pass (appVerifyStage inside Setup), once by calling
+// appFinishFresh directly — its fold sits ahead of the pair leg's own
+// mint, and the write-mode flows cannot reach it once the verify
+// stage stopped the pass on the same hold.
+func TestSetupSeededLimiterHoldAppPairFoldsBeforeMint(t *testing.T) {
+	e, bin, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
+	writeLabelList(t, listFile)
+	stubBin(t, bin, "loginctl", "echo Linger=no")
+	e.BotUser = "acme-cicd[bot]"
+	// QUEUE_BOT_USER keeps appSlugBackfill off the wire: the fold test
+	// wants zero API traffic, and the backfill's GET /app would be its
+	// only legitimate call.
+	t.Setenv("QUEUE_BOT_USER", "acme-cicd[bot]")
+	until := seedLimiterHold(t, e, 2*time.Hour+30*time.Minute)
+	stamp := until.Format("2006-01-02 15:04:05 MST")
+	tokenLog := filepath.Join(t.TempDir(), "token-mint.log")
+	t.Setenv("GH_STUB_TOKEN_LOG", tokenLog)
+	// Counted api.github.com stand-in, last-wins over appMintStub: any
+	// mint the folds failed to stop shows up as a hit here, in-process
+	// mints included (the gh-token stub log never sees those).
+	var mu sync.Mutex
+	apiHits := 0
+	counted := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		apiHits++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/app/installations":
+			fmt.Fprint(w, `[{"id":301,"account":{"login":"mlhamel"}}]`)
+		case r.Method == "POST" && strings.HasPrefix(r.URL.Path, "/app/installations/") &&
+			strings.HasSuffix(r.URL.Path, "/access_tokens"):
+			fmt.Fprint(w, `{"token":"tok-301"}`)
+		default:
+			fmt.Fprint(w, `{"name":"stub"}`)
+		}
+	}))
+	defer counted.Close()
+	t.Setenv("GITHUB_API", counted.URL)
+
+	out, _, err := Setup(e, SetupOptions{NoInstall: true})
+	if err != nil {
+		t.Fatalf("a wait-only hold under a resolving pair must not fail the pass: %v", err)
+	}
+	// appVerifyStage answers from the record ahead of its mint probe:
+	// the github-app waiting row carries the hold's exact reset window.
+	want := "github-app: the mlhamel/second-velocity mint is rate limited (installation quota exhausted) — quota resets at " + stamp + " (in ~3 h)"
+	if !strings.Contains(out, want) {
+		t.Fatalf("stdout missing %q:\n%s", want, out)
+	}
+	// The same record also answers the preflight's installation probe:
+	// both rows come from the one hold, neither spent anything.
+	preflightWant := "app: mlhamel/second-velocity is rate limited (installation quota exhausted) — quota resets at " + stamp + " (in ~3 h)"
+	if !strings.Contains(out, preflightWant) {
+		t.Fatalf("stdout missing %q:\n%s", preflightWant, out)
+	}
+	// The waiting rows park in the dim bucket, the tail stays
+	// wait-only: same report shape as #1259's seeded pin.
+	for _, piece := range []string{"waiting on the clock:", setupWaitHint, "remaining manual actions: none", "setup ready"} {
+		if !strings.Contains(out, piece) {
+			t.Fatalf("stdout missing %q:\n%s", piece, out)
+		}
+	}
+	if strings.Contains(out, "setup action required") {
+		t.Fatalf("a wait-only pass still reports an action:\n%s", out)
+	}
+
+	// Same call shape, same hold, the fresh-pair leg: appFinishFresh
+	// folds ahead of its own mint too. Slug passed in, so the leg's
+	// only recovery call stays off the wire; conf and key land on
+	// fresh temp paths the fold row embeds verbatim.
+	buf := new(bytes.Buffer)
+	pinSetupHooks(t, nil, buf, false)
+	conf2 := filepath.Join(t.TempDir(), "github-app.conf")
+	key2 := filepath.Join(t.TempDir(), "recorded-key.pem")
+	t.Setenv("GITHUB_APP_CONF", conf2)
+	t.Setenv("GITHUB_APP_KEY_FILE", key2)
+	sp := spinner.Start("setting up the queue")
+	defer sp.Stop()
+	line, _, stop, err := appFinishFresh(e, "mlhamel/second-velocity", "999999", "acme-cicd", appTestPEM(t), sp)
+	if err != nil {
+		t.Fatalf("the hold fold is a wait, never an error: %v", err)
+	}
+	if !stop {
+		t.Fatalf("the hold must stop the pair leg at the fold:\n%s", line)
+	}
+	wantPair := fmt.Sprintf("github-app: pair recorded (App id in %s, private key at %s) — the mlhamel/second-velocity mint is rate limited (installation quota exhausted): quota resets at %s (in ~3 h)", conf2, key2, stamp)
+	if line != wantPair {
+		t.Fatalf("pair-leg fold row:\n got %q\nwant %q", line, wantPair)
+	}
+
+	// No quota spent on either leg: the helper never minted through
+	// the stubbed gh binary (token log absent) and the in-process mint
+	// leg never reached the API (zero hits on the counted stub).
+	if raw, readErr := os.ReadFile(tokenLog); readErr == nil && len(raw) > 0 {
+		t.Fatalf("the seeded hold still minted (%s):\n%s", tokenLog, raw)
+	}
+	mu.Lock()
+	hits := apiHits
+	mu.Unlock()
+	if hits != 0 {
+		t.Fatalf("the seeded hold still spent quota — %d API hits on the counted stub", hits)
 	}
 }
 
