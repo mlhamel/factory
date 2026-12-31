@@ -1119,8 +1119,9 @@ session logs — and answers #1035's metric sentence:
   evaluate, never folded in.
 - **recovered WIP rate** — passes carrying salvage evidence (a filed
   artifact, a salvage file list, or a surviving session branch);
-  branch-only salvage is refused on `missing-checkpoint` and
-  `provider-stall` passes, whose WIP never left the slot.
+  branch-only salvage is refused on `missing-checkpoint`,
+  `provider-stall` and `tool-unavailable` passes, whose WIP never left
+  the slot.
 - **human override declarations** — passes that declared the
   human-override rung and tallies pinned to it: the recorded surface
   of the override path spelled out above.

@@ -337,6 +337,7 @@ func TestContractBacktestRecoveredWIP(t *testing.T) {
 			contractPass("20261220-090000", autopsyClassProviderStall, "", "issue-500-a.log"),
 			// provider-stall branch-only: the branch died with the slot.
 			contractPass("20261220-090500", autopsyClassProviderStall, "", "issue-500-b.log", "agent/slot-wip"),
+			contractPass("20261220-092500", autopsyClassToolUnavailable, "", "issue-500-f.log", "agent/tool-wip"),
 			// missing-checkpoint with a branch: unpushed, not recovered.
 			contractPass("20261220-091000", autopsyClassMissingCheckpoint, "", "issue-500-c.log", "agent/wip"),
 			// implementation, branch only: the branch is salvage evidence.
@@ -350,10 +351,10 @@ func TestContractBacktestRecoveredWIP(t *testing.T) {
 	rep := contractRun(t, dir)
 
 	if rep.RecoveredN != 2 {
-		t.Fatalf("recovered %d, want 2 (branch-only lost on provider-stall and missing-checkpoint)", rep.RecoveredN)
+		t.Fatalf("recovered %d, want 2 (branch-only lost on provider-stall, missing-checkpoint and tool-unavailable)", rep.RecoveredN)
 	}
 	out := contractBacktestRender(rep)
-	if !strings.Contains(out, "salvage 2/5 recovered") {
+	if !strings.Contains(out, "salvage 2/6 recovered") {
 		t.Fatalf("render missing the salvage rollup:\n%s", out)
 	}
 }

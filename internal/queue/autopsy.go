@@ -24,6 +24,7 @@ import (
 const (
 	autopsyClassInfrastructure    = "infrastructure"
 	autopsyClassProviderStall     = "provider-stall"
+	autopsyClassToolUnavailable   = "tool-unavailable"
 	autopsyClassMissingCheckpoint = "missing-checkpoint"
 	autopsyClassOversize          = "oversize"
 	autopsyClassSlowVerification  = "slow-verification"
@@ -34,6 +35,8 @@ const (
 	unproductiveMaterialHuman     = "human override"
 )
 
+const autopsyCancelledInput = "a request for input this run cannot answer"
+
 // autopsyLadders is the material-change ladder per class: the rungs a
 // retry walks in order, ending in a human override (no rung asks a
 // model to retry the same shape a third time). The tally stores one
@@ -43,6 +46,7 @@ const (
 var autopsyLadders = map[string][]string{
 	autopsyClassInfrastructure:    {"infra fix", unproductiveMaterialHuman},
 	autopsyClassProviderStall:     {"split smaller first milestone", unproductiveMaterialHuman},
+	autopsyClassToolUnavailable:   {"infra fix", unproductiveMaterialHuman},
 	autopsyClassMissingCheckpoint: {"different verification plan", "narrower scope/split", unproductiveMaterialHuman},
 	autopsyClassOversize:          {"narrower scope/split", unproductiveMaterialHuman},
 	autopsyClassSlowVerification:  {"different verification plan", "narrower scope/split", unproductiveMaterialHuman},
@@ -69,6 +73,7 @@ type autopsyInfo struct {
 	Duration      time.Duration // wall time the pass ran, for the timeout lines only
 	ParkStop      string        // the deliberate park the issue showed (#1092); empty when it did not
 	LogEmpty      bool          // the pass log is missing or zero bytes — no transcript ever landed
+	TranscriptErr string
 }
 
 // autopsyGather reads the pass's evidence. Best effort by
@@ -97,6 +102,7 @@ func autopsyGather(e *Env, n, dir, stamp string, rc int, first, runErr, logFile 
 	if stat, err := os.Stat(logFile); err != nil || stat.Size() == 0 {
 		info.LogEmpty = true
 	}
+	info.TranscriptErr = sessionLogError(logFile)
 	return info
 }
 
@@ -147,6 +153,8 @@ func autopsyClassify(info autopsyInfo) (class, evidence string) {
 		// pass should retry with its own preflight sweep, not a
 		// provider stall and not an immediate human.
 		return autopsyClassInfrastructure, "exit 3 with an empty pass log — the launcher died before docker run wrote a transcript; the launcher's own output is in the log's .diag.sh sidecar"
+	case strings.Contains(strings.ToLower(info.TranscriptErr), autopsyCancelledInput):
+		return autopsyClassToolUnavailable, autopsyToolEvidence(info.TranscriptErr)
 	case !info.Logbook && info.Unpushed == 0 && info.Branch == "" && info.SalvageBranch == "" && info.Artifact == "" && len(info.Files) == 0:
 		return autopsyClassProviderStall, "no logbook and no work trail — the pass wrote nothing at all"
 	case info.Unpushed > 0 && !info.Pushed && info.SalvageBranch == "" && info.Artifact == "" && len(info.Files) == 0:
@@ -173,6 +181,19 @@ func autopsyClassify(info autopsyInfo) (class, evidence string) {
 		}
 		return autopsyClassUnknown, "no recognizable failure signal — " + strings.Join(known, "; ")
 	}
+}
+
+func autopsyToolEvidence(err string) string {
+	tool := ""
+	if i := strings.Index(strings.ToLower(err), autopsyCancelledInput); i >= 0 {
+		if tail, ok := strings.CutPrefix(err[i+len(autopsyCancelledInput):], ": "); ok {
+			tool = strings.TrimSpace(tail)
+		}
+	}
+	if tool == "" {
+		return "the headless run cancelled a request for input this run cannot answer: " + autopsyClamp(err)
+	}
+	return "the headless run cancelled a request for input this run cannot answer (tool `" + tool + "`): " + autopsyClamp(err)
 }
 
 // workTrail lists the concrete work the pass left behind, for the
