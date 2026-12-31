@@ -187,6 +187,33 @@ signal responder is
 deliberately out of scope: it stays an opt-in via
 `factory respond install`.
 
+### Shipping the seeded files (#1260)
+
+When a run actually wrote at least one owned file (`AGENTS.md`, the
+issue template, `factory.toml`) and there is a terminal on stdin, the
+report is followed by one question — `ship setup changes — commit <the
+seeded paths> on chore/setup-<date> and open a PR? (y/N)`. The ask
+never fires on a run that changed nothing (`already present`
+everywhere), on a no-terminal run, with `FACTORY_SETUP_NO_PROMPTS=1`
+set, or under `--check`.
+
+A yes ships exactly the paths the pass wrote, and nothing else: the
+run pre-checks that the worktree holds only entries on the seeded
+paths (a status entry on any other path — including anything under
+`.github/workflows/` — refuses the ship with its own wording, never
+committed), that HEAD is attached, that `origin/HEAD` is set, and
+that no `chore/setup-<date>` branch exists yet. On yes: branch off the
+default branch, one conventional commit (`chore: seed factory repo
+files`), push, then a PR against the default branch through `gh` — the
+tail prints `ship: opened <url>`, the body lists one `- seeds <path>`
+line per seeded file. A no, an EOF, or any failed pre-check mutates
+nothing and appends the copy-paste hand block (`cd <root>`,
+`checkout -b`, `add --`, `commit`, `push`) instead — zero git
+commands run, the files stay exactly as the pass left them. A stage
+that fails after yes (checkout, staging, commit, push, `gh pr`)
+reports the stage's wording and the same hand block, never the raw
+error. An idempotent re-run after a shipped pass asks nothing.
+
 On an interactive TTY with `NO_COLOR` unset the pass renders through
 `internal/theme` (#976) — the same palette status/list uses: the
 `queue: setup for …` header and `queue: setup report` run the heading

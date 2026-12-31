@@ -602,10 +602,16 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 			fmt.Fprintln(out, dressSetupLine(line, setupRole(gvisorStep.state)))
 		}
 		out.WriteString(wsl2Report)
-		return finishSetupReport(out, append(append(prereqSteps, setupStepList(appStep, keyStep, labelStep, agentsStep,
+		steps := append(append(prereqSteps, setupStepList(appStep, keyStep, labelStep, agentsStep,
 			templateStep, labelStateStep, configStep, providerStep, ocConfigStep, appStageStep,
 			setupStep{"units", setupSkipped, ""}, sandboxStep, gvisorStep, migrationSteps)...),
-			wsl2Steps...),
+			wsl2Steps...)
+		// #1260: a pass whose seeders wrote repo files ends in the
+		// consent gate — ship on a yes, the hand block on anything
+		// else; a pass with nothing seeded finishes exactly as
+		// before.
+		return shipOrFinish(e, out, root, repo, sp,
+			[]setupStep{agentsStep, templateStep, configStep}, steps,
 			"add the drainer later with: factory install\n")
 	}
 	// The write-mode units row is decided before Install touches
@@ -625,11 +631,15 @@ func Setup(e *Env, opts SetupOptions) (string, string, error) {
 		fmt.Fprintln(out, dressSetupLine(line, setupRole(gvisorStep.state)))
 	}
 	out.WriteString(wsl2Report)
-	return finishSetupReport(out, append(append(prereqSteps, setupStepList(appStep, keyStep, labelStep, agentsStep,
+	steps := append(append(prereqSteps, setupStepList(appStep, keyStep, labelStep, agentsStep,
 		templateStep, labelStateStep, configStep, providerStep, ocConfigStep, appStageStep, unitsStep, sandboxStep,
 		gvisorStep, migrationSteps)...),
-		wsl2Steps...),
-		installHint)
+		wsl2Steps...)
+	// #1260: the same consent gate closes the full write pass — the
+	// install hint rides along untouched, ship trouble reports in the
+	// tail, never in the pass's own error.
+	return shipOrFinish(e, out, root, repo, sp,
+		[]setupStep{agentsStep, templateStep, configStep}, steps, installHint)
 }
 
 // setupStepList collects a pass's report rows in the order their detail
