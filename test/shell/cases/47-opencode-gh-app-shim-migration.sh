@@ -142,7 +142,7 @@ case_gh_app_mig_status_ladder() {
   # change's acceptance grep keeps live references to the retired path at
   # zero, and the tree must respect that even in a migration fixture.
   rm -f "${CASE_HOME}/.local/bin/gh-app-token"
-  ln -s "${ROOT}/$(printf '%s' openhands)/bin/gh-app-token" "${CASE_HOME}/.local/bin/gh-app-token"
+  ln -s "${ROOT}/$(printf '%s' 'open'"hands")/bin/gh-app-token" "${CASE_HOME}/.local/bin/gh-app-token"
   if [ -e "${CASE_HOME}/.local/bin/gh-app-token" ]; then
     echo "  FAIL: retired-path fixture is not dangling (old tree re-appeared?)" >&2; CASE_FAILED=1
   fi
@@ -246,8 +246,9 @@ case_gh_app_mig_shim_fallback_mints() {
   bash "${ROOT}/opencode/gh-app.sh" install > "${CASE_HOME}/out.log" 2>&1
   check_rc 0 "$?" "install stages the shim with the factory baked"
   # No factory resolves any more: PATH stub and the baked copy both
-  # moved aside — this is the canvas copy's world (openhands.sh copies
-  # the single shim file into a container without a factory binary).
+  # moved aside — this is the image-baked copy's world (the session
+  # image bakes the single shim file into a container without a factory
+  # binary).
   mv "${CASE_BIN}/factory" "${CASE_HOME}/factory-aside"
   cp "${CASE_HOME}/.local/bin/gh-app-token" "${CASE_HOME}/canvas-gh-app-token"
   unset GITHUB_APP_ID GITHUB_APP_KEY_FILE

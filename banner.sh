@@ -3,8 +3,8 @@
 #
 # One cosmetic header for every user-facing command: convenience scripts
 # (setup.sh, opencode/*.sh, apt/*.sh, opencode/bin/*) source this file and
-# call show_banner(); openhands.sh sources it for the palette and its own
-# sign; the Makefile's help target prints it by sourcing this file.
+# call show_banner(); the Makefile's help target prints it by sourcing
+# this file.
 #
 # The gate keeps captured output plain: the sign renders only on an
 # interactive TTY (never in pipes or tests) and is skipped entirely under

@@ -23,7 +23,7 @@ pass/fail is the gate.
 eval/
 ├── run.mjs              # the runner (node, no dependencies)
 ├── measure.mjs          # run + record: run the tasks, append to the history
-├── record.mjs           # record a hand-run (e.g. OpenHands) into the history
+├── record.mjs           # record a hand-run (agent outside the harness) into the history
 ├── history.mjs          # entry schema, append-only log, SUMMARY.md renderer
 ├── README.md            # you are here
 ├── results/             # run results + the trend log, all committed
@@ -142,13 +142,13 @@ re-running the same task adds another row the trends average over.
 `SUMMARY.md` is a rendered view, not a data source — anything that wants
 to chart or query the history consumes `history.jsonl` directly.
 
-Runs that a human does outside the harness (OpenHands, a one-off setup)
-are recorded by hand with `record.mjs`, which validates the same schema —
+Runs that a human does outside the harness (a hand-run agent, a one-off
+setup) are recorded by hand with `record.mjs`, which validates the same schema —
 agent, model, task and score are required, tokens, duration and a note
 are optional and left null when unknown:
 
 ```bash
-node eval/record.mjs --agent openhands --model <model> --task docs-tree-sync \
+node eval/record.mjs --agent opencode --model <model> --task docs-tree-sync \
   --score 3/3 [--tokens-in <n>] [--tokens-out <n>] [--duration-s <s>] \
   [--note "<what and where>"]
 ```

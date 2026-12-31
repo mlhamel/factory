@@ -1,20 +1,19 @@
 # GitHub App for opencode (direct, on the host)
 
-The same GitHub App that lets the OpenHands agent push branches and open
-PRs now serves opencode running directly on the host (TUI or web UI). One
+The GitHub App lets the opencode agent running directly on the host (TUI
+or web UI) push branches and open PRs. One
 App, one key, one install — the agent pushes and opens PRs itself, and
 suggests shipping at the end of a task instead of waiting to be asked.
 Merging stays the human's action, always.
 
 ## Prerequisite: the App (human step, once)
 
-Create the App in the GitHub UI and install it on selected repos — the
-exact steps are in `openhands/README.md`, section "GitHub App
-(optional)". Give the App the factory's pixel icon as its logo:
+Create the App in the GitHub UI and install it on selected repos. Give
+the App the factory's pixel icon as its logo:
 `assets/github-app-icon.svg` is the source (the console banner's F, gold
 on dark iron with copper rivets). GitHub's logo upload takes a PNG, so
 render one from the SVG at 1024×1024 first and upload that in the App's
-settings. If OpenHands is already wired on this machine, the App, the
+settings. If the App is already wired on this machine, the App, the
 key (`~/.config/openhands/github-app.pem`, mode 600) and the App ID
 (`~/.config/openhands/github-app.conf`) already exist: skip straight to
 the install below.
@@ -234,8 +233,7 @@ has the minimum permissions — repository `contents: write` and
 
 - `key missing` — the App is not set up yet; run `factory setup` in a
   target repo (it walks App creation and records the pair, or prints
-  the manual steps). The Canvas path's human steps live in
-  `openhands/README.md`.
+  the manual steps).
 - `key … must be private (mode 600)` — run the `chmod 600` line the error
   prints; extra ACL entries: `setfacl -b <key> && chmod 600 <key>`.
 - `integer GITHUB_APP_ID not found` — the conf file is missing or malformed;

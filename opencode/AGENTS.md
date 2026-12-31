@@ -52,8 +52,8 @@ These rules apply to every session, on every project. Keep this file lean.
 
 ## GitHub auth
 
-HTTPS pushes and PRs authenticate via the GitHub App — the same App serves
-OpenHands (in the Canvas container) and opencode directly on the host.
+HTTPS pushes and PRs authenticate via the GitHub App — the App serves
+opencode directly on the host and the queue docker sessions.
 `GITHUB_APP_ID` + `GITHUB_APP_KEY_FILE` are pre-set in the container (the
 key is mounted read-only); on the host the helper reads them from
 `~/.config/openhands/github-app.conf` / `github-app.pem` when the env vars
@@ -62,8 +62,7 @@ are unset. The private key is the only long-lived credential; tokens are
 
 - The helper is `~/.local/bin/gh-app-token` on the host (fallback
   `/usr/local/bin`; the checkout path is never needed) and
-  `/home/openhands/.opencode/bin/gh-app-token` in the Canvas container
-  / `/usr/local/bin/gh-app-token` in a queue docker session (same
+  `/usr/local/bin/gh-app-token` in a queue docker session (same
   script, baked by the image). No helper installed at all: the queue
   mints in process — the release binary's helper modes live under
   `factory ghapp` (jwt|token|credential|gh).

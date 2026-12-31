@@ -2,9 +2,9 @@
 set -euo pipefail
 
 # @help-begin
-# gh-app.sh — wire the shared GitHub App for opencode running directly on
-# the host (TUI or web UI): the same App, key and conf the OpenHands
-# wiring uses, so the agent can push branches and open PRs itself.
+# gh-app.sh — wire the GitHub App for opencode running directly on the
+# host (TUI or web UI): one App, one key, one conf, so the agent can
+# push branches and open PRs itself.
 #
 #   opencode/gh-app.sh install    validate the key + App ID, stage the
 #                                 gh-app-token shim in ~/.local/bin (routes
@@ -21,8 +21,7 @@ set -euo pipefail
 # The key is the only long-lived credential: ~/.config/openhands/
 # github-app.pem (mode 600) + github-app.conf (GITHUB_APP_ID=<integer>).
 # Create the App in the GitHub UI first if those files do not exist yet —
-# see openhands/README.md ("GitHub App (optional)") and
-# docs/github-app-opencode.md. The helper mints 1-hour installation
+# see docs/github-app-opencode.md. The helper mints 1-hour installation
 # tokens on demand and never persists them; `git push` works transparently
 # once installed, and `gh-app-token gh pr create …` opens PRs.
 #
@@ -30,8 +29,8 @@ set -euo pipefail
 # it execs the built-in `factory ghapp` helper when a factory binary
 # resolves (FACTORY_BIN, `factory` on PATH, or the repo's build/factory
 # baked in at install time) and falls back to the self-contained legacy
-# minting body otherwise — the openhands.sh Canvas wiring copies this one
-# file as is into a container that has no factory binary, and the legacy
+# minting body otherwise — docker/base.Dockerfile bakes this one file as
+# is into session images that have no factory binary, and the legacy
 # body below the probe keeps that copy minting exactly as before.
 # @help-end
 
@@ -148,8 +147,9 @@ shim_factory_ok() {
 # stage_shim generates the shim at HELPER_LINK: a factory probe (the
 # resolution order is the drainer's, the baked value from install time)
 # followed by the legacy helper body from the repo, minus its shebang, so
-# the single file stays self-contained for the openhands.sh canvas copy
-# (that container has no factory binary).
+# the single file stays self-contained for the image-baked copies
+# (docker/base.Dockerfile stages it into session images, which have no
+# factory binary).
 stage_shim() {
   local factory_bin="$1" tmp=""
   mkdir -p "${HOME}/.local/bin"
@@ -172,8 +172,8 @@ fi
 if [ -x "${FACTORY_BAKED}" ]; then
   exec "${FACTORY_BAKED}" ghapp "$@"
 fi
-# No factory binary here (a copy of this file taken by openhands.sh into
-# a container without one): the legacy body below keeps minting exactly
+# No factory binary here (a baked copy of this file in a container
+# without one): the legacy body below keeps minting exactly
 # as the pre-migration helper did.
 SHIM_PROBE
     tail -n +2 "${HELPER_REPO}"
@@ -183,14 +183,14 @@ SHIM_PROBE
 }
 
 validate_key() {
-  [ -f "${KEY_FILE}" ] || die "key missing (${KEY_FILE}) — create the GitHub App first, see openhands/README.md (\"GitHub App (optional)\")"
+  [ -f "${KEY_FILE}" ] || die "key missing (${KEY_FILE}) — create the GitHub App first, see docs/github-app-opencode.md"
   local mode=""
   mode="$(stat -c '%a' "${KEY_FILE}" 2>/dev/null || true)"
   if [ "${mode}" != "600" ]; then
     die "key ${KEY_FILE} must be private (mode 600; currently ${mode:-?}). Fix with: chmod 600 ${KEY_FILE}"
   fi
   # Named ACL entries (a leftover container-uid read right, a group entry)
-  # widen the key beyond the owner; refuse them the way openhands.sh does.
+  # widen the key beyond the owner; refuse them outright.
   if command -v getfacl >/dev/null 2>&1; then
     if getfacl -cpn "${KEY_FILE}" 2>/dev/null | grep -Eq '^(user|group):[^:]+:'; then
       die "key ${KEY_FILE} has extra ACL entries (only the owner may read it). Fix with: setfacl -b ${KEY_FILE} && chmod 600 ${KEY_FILE}"
@@ -200,7 +200,7 @@ validate_key() {
 
 cmd_install() {
   validate_key
-  [ -f "${CONF_FILE}" ] || die "key present but ${CONF_FILE} missing. Write GITHUB_APP_ID=<integer> into it (see openhands/README.md)"
+  [ -f "${CONF_FILE}" ] || die "key present but ${CONF_FILE} missing. Write GITHUB_APP_ID=<integer> into it (see docs/github-app-opencode.md)"
   local id=""
   id="$(app_id)"
   case "${id}" in

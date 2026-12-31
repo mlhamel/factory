@@ -29,7 +29,7 @@ opencode/
 │   ├── director-*.md          #   /director-* → Director state workflow
 │   └── session-handoff.md     #   /session-handoff → Obsidian checkpoint
 ├── bin/                       # CLI utilities (on-demand, not in every session)
-│   ├── oh-fix                 #   retake ownership of OpenHands agent files (uid 10001)
+│   ├── oh-patch               #   emit the human handoff block for workflow-file commits
 │   └── oc-tokens              #   token-efficiency report from opencode.db
 ├── skills/                    # Deep docs, loaded ON DEMAND via the skill tool
 │   ├── planning/SKILL.md      #   plan-first protocol: task-tracker plan before non-trivial work

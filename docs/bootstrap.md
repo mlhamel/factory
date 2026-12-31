@@ -98,12 +98,6 @@ sudo apt/install.sh          # install the apt/Aptfile packages
 apt/generate.sh              # regenerate the Aptfile from what is installed
 ```
 
-## Agent canvas
-
-The openhands canvas is managed by `openhands/openhands.sh`
-(`up|down|status|restart|migrate-state|migrate-workspace|help`); see
-[openhands/README.md](../openhands/README.md).
-
 ## Web UI
 
 `opencode/web.sh` (`install|status|run|uninstall`) manages the opencode web

@@ -272,7 +272,7 @@ func readable(path string) bool {
 	return true
 }
 
-// readConfAppID scans the openhands config for the first
+// readConfAppID scans the GitHub App conf for the first
 // `GITHUB_APP_ID=...` line, stripping quotes and whitespace from the
 // value the way the script's sed|head|tr pipeline does.
 func readConfAppID(path string) (string, bool) {
