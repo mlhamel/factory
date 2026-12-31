@@ -242,7 +242,13 @@ fall through to an open network.
   `docs/queue-drainer.md`) — is trimmed and appended to the defaults;
   the shipped list is never reduced. Extending the defaults: edit the
   data file, not the script. Fail-closed: the runner exits 3 rather
-  than launch with a missing or host-less allow-list file.
+  than launch with a missing or host-less allow-list file. The fence's
+  known deny side: the GitHub artifact hosts —
+  raw/objects/release-assets.githubusercontent.com stay off the list
+  (#1227) — so toolchain and release downloads 403 inside the fence;
+  `factory egress` probes the shape and `opencode/AGENTS.md` (Egress)
+  documents the documented-skip convention sessions follow when they
+  hit it.
 - Provider scoping (#860): when the job carries a `QUEUE_PROVIDER`
   (see _Providers, models and keys_ in `docs/queue-drainer.md`), the
   container is provisioned for exactly that provider and nothing
@@ -670,6 +676,7 @@ QUEUE_TIMEOUT_SECONDS=900 docker/session-run.sh 240 \
 # preflight: verify daemon, script, pinned images, knobs, python3
 factory sandbox check
 factory sandbox check --live   # + the egress fence probe
+factory egress                 # host-side shape: control vs artifact hosts (#1227)
 ```
 
 `make sync` keeps the images at the pin, so a `OPENCODE_VERSION` bump in

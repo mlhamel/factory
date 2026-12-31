@@ -41,6 +41,7 @@ var argPin = []struct {
 	{"config", true},
 	{"rollup", true},
 	{"gatecheck", true},
+	{"egress", true},
 	{"stats", true},
 	{"respond", true},
 	{"respond install", false},

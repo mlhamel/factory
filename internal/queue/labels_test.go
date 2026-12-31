@@ -139,6 +139,7 @@ func TestClaimIssueLandsWorkingWithoutReady(t *testing.T) {
 
 	ctx := claimContext("42", 3, "/tmp/slot-3",
 		"master", "abc123", "origin/master",
+		"- egress: full — control and artifact hosts all reachable (claim-context test line)",
 		"/tmp/slot-3/.opencode/STATE-42-stamp.md")
 	if err := claimIssue(e, "mlhamel/factory", "42", "20261211-035900", ctx, 3, "/tmp/slot-3"); err != nil {
 		t.Fatal(err)
@@ -159,6 +160,7 @@ func TestClaimIssueLandsWorkingWithoutReady(t *testing.T) {
 		"Claim context:",
 		"slot: 3 — worktree /tmp/slot-3",
 		"base: abc123 (origin/master)",
+		"- egress: full — control and artifact hosts all reachable (claim-context test line)",
 		"logbook: /tmp/slot-3/.opencode/STATE-42-stamp.md",
 	} {
 		if !strings.Contains(gh, frag) {
@@ -191,6 +193,7 @@ func TestClaimIssueMopsResidualStateLabels(t *testing.T) {
 
 	ctx := claimContext("42", 3, "/tmp/slot-3",
 		"master", "abc123", "origin/master",
+		"- egress: full — control and artifact hosts all reachable (claim-context test line)",
 		"/tmp/slot-3/.opencode/STATE-42-stamp.md")
 	if err := claimIssue(e, "mlhamel/factory", "42", "20261220-120000", ctx, 3, "/tmp/slot-3"); err != nil {
 		t.Fatal(err)

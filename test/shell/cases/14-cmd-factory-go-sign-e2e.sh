@@ -102,8 +102,11 @@ case_factory_sign_pty() {
   # grouped #697 help follows — group labels and command names in the
   # Heading role, the flags tail and pointer lines dim, usage and
   # description plain behind the plain first usage line, and the
-  # process keeps its routing exit 2.
-  script -qec "\"${CASE_HOME}/factory\"" /dev/null > "${CASE_HOME}/bare.raw"
+  # process keeps its routing exit 2. The color-positive runs strip the
+  # invoking session's NO_COLOR (the #1143 pty_render contract: the
+  # render must hold independently of the driving shell's environment;
+  # the NO_COLOR contract runs below set their own value inline).
+  env -u NO_COLOR script -qec "\"${CASE_HOME}/factory\"" /dev/null > "${CASE_HOME}/bare.raw"
   check_rc 2 "$?" "bare invocation exits 2 on a pty"
   tr -d '\r' < "${CASE_HOME}/bare.raw" > "${CASE_HOME}/bare.log"
   check_contains "${CASE_HOME}/bare.log" "agent canvas" "the sign renders on a pty"
@@ -111,23 +114,23 @@ case_factory_sign_pty() {
   # #202/#697 verification matrix: 13 ESC-bearing lines — the sign's
   # 6 glyph rows + tagline (the tagline's 90m carries no 38;5) plus the
   # help's 6 colored lines (flags tail, 3 group rows, 2 pointers), all
-  # 12 38;5 lines; 45 hits of 38;5;2.. (the warm 2xx codes: sign's
-  # f/a/y at 18 — 3 per row x 6 rows — plus the help's 28 spans: 1 flag
-  # tail + 25 command/label tokens across the 3 group rows + 2 pointer
+  # 12 38;5 lines; 47 hits of 38;5;2.. (the warm 2xx codes: sign's
+  # f/a/y at 18 — 3 per row x 6 rows — plus the help's 29 spans: 1 flag
+  # tail + 26 command/label tokens across the 3 group rows + 2 pointer
   # lines).
   check_count "${CASE_HOME}/bare.log" "$(printf '\033')" "" 13 "6 glyph rows + tagline + 6 help lines carry escapes"
   check_count "${CASE_HOME}/bare.log" '38;5;' "" 12 "exactly the 6 glyph rows and 6 help lines use the 38;5 palette"
-  check_count "${CASE_HOME}/bare.log" '38;5;2..' "-o" 46 "warm codes hit 18 times in the sign, 28 in the help"
+  check_count "${CASE_HOME}/bare.log" '38;5;2..' "-o" 47 "warm codes hit 18 times in the sign, 29 in the help"
   # `factory -h` on a pty is colored now: the grouped help with its
   # Heading/Dim spans — usage line and description plain, groups in
   # daily/manual/admin order, the per-command pointer present — and
   # exit 0, still without the sign.
-  script -qec "\"${CASE_HOME}/factory\" -h" /dev/null > "${CASE_HOME}/help.raw"
+  env -u NO_COLOR script -qec "\"${CASE_HOME}/factory\" -h" /dev/null > "${CASE_HOME}/help.raw"
   check_rc 0 "$?" "-h exits 0 on a pty"
   tr -d '\r' < "${CASE_HOME}/help.raw" > "${CASE_HOME}/help.log"
   check_contains "${CASE_HOME}/help.log" "usage: factory {setup|triage|changelog}" "-h prints the usage"
   check_count "${CASE_HOME}/help.log" "$(printf '\033')" "" 6 "help on a pty carries exactly its 6 colored lines"
-  check_count "${CASE_HOME}/help.log" '38;5;2..' "-o" 28 "help tokens wear 28 warm-code spans"
+  check_count "${CASE_HOME}/help.log" '38;5;2..' "-o" 29 "help tokens wear 29 warm-code spans"
   check_line_order "${CASE_HOME}/help.log" "daily:" "manual:" "admin:" "groups render in daily/manual/admin order"
   check_contains "${CASE_HOME}/help.log" "try 'factory <command> --help'" "-h points at the per-command help"
   # NO_COLOR=1 on a pty: the gate closes for both the sign and the
@@ -149,7 +152,7 @@ case_factory_sign_pty() {
   fi
   # Unknown verb: usage lands on stderr (redirected out of the pty so it is
   # assertable); stdout stays empty — a wrongly rendered sign would show.
-  script -qec "\"${CASE_HOME}/factory\" bogus 2>\"${CASE_HOME}/bogus.err\"" /dev/null > "${CASE_HOME}/bogus.raw"
+  env -u NO_COLOR script -qec "\"${CASE_HOME}/factory\" bogus 2>\"${CASE_HOME}/bogus.err\"" /dev/null > "${CASE_HOME}/bogus.raw"
   check_rc 2 "$?" "unknown verb exits 2 on a pty"
   check_empty "${CASE_HOME}/bogus.raw" "unknown verb renders nothing on pty stdout"
   check_contains "${CASE_HOME}/bogus.err" "usage: factory {setup|triage|changelog}" "unknown verb prints usage on stderr"

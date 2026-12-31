@@ -31,6 +31,7 @@ var dispatchedVerbs = map[string]bool{
 	"rollup":            true,
 	"stats":             true,
 	"gatecheck":         true,
+	"egress":            true,
 	"respond":           true,
 	"respond install":   true,
 	"respond restart":   true,

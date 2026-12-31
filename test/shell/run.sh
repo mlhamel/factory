@@ -1168,6 +1168,7 @@ source "${CASES_DIR}/50-demo-tape-guard-issue-1026.sh"
 source "${CASES_DIR}/51-team-subissue-stub-boundary-issue-1133.sh"
 source "${CASES_DIR}/52-opencode-bin-lint-secrets-gitleaks-issue-1166.sh"
 source "${CASES_DIR}/53-opencode-bin-lint-docs-sync-issue-1173.sh"
+source "${CASES_DIR}/54-cmd-factory-egress-preflight-offline-dead-proxy.sh"
 
 echo "shell tests: ${PASS_COUNT} passed, ${FAIL_COUNT} failed, ${SKIP_COUNT} skipped"
 if [ "${FAIL_COUNT}" -gt 0 ]; then

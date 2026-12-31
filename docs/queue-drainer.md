@@ -619,7 +619,10 @@ session under the window) stays silent.
     claim comment keeps
     the reaper prefix
     and carries the claim context (slot and worktree path, base
-    branch or sha resolved at pickup, the session's logbook path),
+    branch or sha resolved at pickup, the session's logbook path, and
+    since #1227 an `- egress:` preflight line — the `factory egress`
+    verdict for the box, pointing restrictive boxes at the
+    documented-skip convention in `opencode/AGENTS.md`),
     then create the worktree. Empty queue: the
     pass ends. Issues left but no free slot: the pass says so and the
     next tick reclaims. A worktree that fails to set up blocks the
