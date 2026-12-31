@@ -35,7 +35,16 @@ func TestAutopsyClassify(t *testing.T) {
 		expected string
 		evidence string
 	}{
-		{"a deliberate park outranks everything", autopsyInfo{ParkStop: "the chosen fix is to pin the retry budget"},
+		// #1276: the shipped-PR rung sits at the ladder's top — a
+		// pass that opened its pull request is delivered behind any
+		// exit, timeout, run error or park.
+		{"a shipped PR outranks everything", autopsyInfo{PR: drainPRURL, ParkStop: "paused for the human", RunErr: "boom", Unpushed: 3},
+			autopsyClassDelivered, "the pull request is open but unreviewed — review and CI checks are still pending"},
+		{"a timed-out pass that opened its PR is delivered", autopsyInfo{PR: drainPRURL, Verdict: "timeout", Phase: "verify golden", Unpushed: 1},
+			autopsyClassDelivered, "the pull request is open but unreviewed"},
+		{"a plain non-zero exit behind a PR is delivered too", autopsyInfo{PR: drainPRURL, Verdict: "exit 1"},
+			autopsyClassDelivered, "the pull request is open but unreviewed"},
+		{"a deliberate park outranks the work-trail rungs", autopsyInfo{ParkStop: "the chosen fix is to pin the retry budget"},
 			autopsyClassNeedsHumanStop, "the chosen fix is to pin the retry budget"},
 		{"a park outranks even a run error", autopsyInfo{ParkStop: "paused for the human", RunErr: "boom"},
 			autopsyClassNeedsHumanStop, "paused for the human"},

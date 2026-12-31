@@ -1391,6 +1391,7 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 		if rc == 124 {
 			reason = fmt.Sprintf("the agent session timed out after %ds — see %s", secs, t.logFile)
 		}
+		exitReason := reason
 		// #1033: the classification rides on every verdict below —
 		// the freeze files, the requeue comments and the plain block
 		// reason all name the class and its evidence.
@@ -1468,6 +1469,22 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 			}
 			teamAutopsyPark(e, repo, t.n, t.body, class, evidence, say)
 			return true, nil
+		}
+		// #1276: an exit or a timeout that still ships the issue's
+		// "Closes #N" pull request is a delivered pass, not an
+		// unproductive one — the PR is open on GitHub awaiting
+		// review and CI, so the pass records done with the PR and
+		// what remains cited, and review.go's own pass owns the
+		// labels. The breaker skipped this exit (an open PR never
+		// trips it) and the stall rung requeued ahead of it (rc 125
+		// still requeues, #760).
+		if first != "" {
+			say(fmt.Sprintf("queue: issue #%s done: %s — %s; review and CI still pending\n", t.n, first, exitReason))
+			freezeClaimProgress(e, repo, claimFile(t.logFile), "finished — "+first)
+			if err := doneIssue(e, repo, t.n, first, joinNotes(note, evidence)); err != nil {
+				return false, err
+			}
+			return false, nil
 		}
 		say(fmt.Sprintf("queue: issue #%s failed: %s\n", t.n, reason))
 		if tail := query("tail", "-n", "20", t.logFile); tail != "" {

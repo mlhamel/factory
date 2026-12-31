@@ -22,6 +22,7 @@ import (
 // The failure classes, in the words the state file and the prompts
 // spell: each names the pass's shape, not its author.
 const (
+	autopsyClassDelivered         = "delivered"
 	autopsyClassInfrastructure    = "infrastructure"
 	autopsyClassProviderStall     = "provider-stall"
 	autopsyClassMissingCheckpoint = "missing-checkpoint"
@@ -68,6 +69,7 @@ type autopsyInfo struct {
 	Unpushed      int           // commits on HEAD the pushed tip does not reach
 	Duration      time.Duration // wall time the pass ran, for the timeout lines only
 	ParkStop      string        // the deliberate park the issue showed (#1092); empty when it did not
+	PR            string        // the issue's open pull request the drainer discovered (#1276); empty when none was open
 	LogEmpty      bool          // the pass log is missing or zero bytes — no transcript ever landed
 }
 
@@ -79,6 +81,7 @@ func autopsyGather(e *Env, n, dir, stamp string, rc int, first, runErr, logFile 
 	info := autopsyInfo{
 		RunErr:  runErr,
 		Verdict: autopsyVerdict(rc, first, runErr),
+		PR:      first,
 	}
 	if cp, _ := slotCheckpoint(e, dir); !cp.PushedAt.IsZero() || cp.Branch != "" || cp.Unpushed != 0 {
 		info.Branch = cp.Branch
@@ -133,6 +136,14 @@ func autopsyVerdict(rc int, first, runErr string) string {
 // that never materialized; the rest is genuinely unknown and says so.
 func autopsyClassify(info autopsyInfo) (class, evidence string) {
 	switch {
+	case info.PR != "":
+		// #1276: the pass opened its "Closes #N" pull request — the
+		// work shipped even when the session then timed out or ended
+		// non-zero. Delivered outranks every failure rung: a shipped
+		// PR must not be parked needs-human behind a verdict that
+		// calls the pass unproductive, and the evidence names what
+		// remains (review and CI), never that nothing was written.
+		return autopsyClassDelivered, "the pull request is open but unreviewed — review and CI checks are still pending"
 	case info.ParkStop != "":
 		// #1092: a park's trail is on GitHub — the worktree reads
 		// empty (the provider-stall rung below) even when the run was

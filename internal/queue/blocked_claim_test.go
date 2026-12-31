@@ -204,8 +204,8 @@ exit 0`)
 	if strings.Contains(out, "queue: draining issue #42") {
 		t.Fatalf("the blocked candidate must never claim, not even on a refill, got:\n%s", out)
 	}
-	if !containsFragment(out, "queue: issue #43 failed: the agent session exited 1") {
-		t.Fatalf("want the failed session that frees the refill slot, got:\n%s", out)
+	if !containsFragment(out, "queue: issue #43 done: "+drainPRURL+" — the agent session exited 1") {
+		t.Fatalf("want delivered #43 to free the refill slot, got:\n%s", out)
 	}
 	if !containsFragment(out, "refilled — draining issue #45") {
 		t.Fatalf("want the freed slot to claim past the held #42, got:\n%s", out)
