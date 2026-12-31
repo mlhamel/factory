@@ -87,8 +87,8 @@ palette per process, no second gate.
 - **Report** — the `queue: setup for …` header and
   `queue: setup report` run Heading; row tags (`app:`, `labels:` …)
   run Done for settled states, Blocked for absent/action-required,
-  Dim for skipped and meta; `remaining manual actions:` recedes to
-  Dim; the verdict runs Done (`setup ready`) or Alarm
+  Dim for skipped, waiting and meta; `remaining manual actions:`
+  recedes to Dim; the verdict runs Done (`setup ready`) or Alarm
   (`setup action required (n)`).
 - **Row dressing** — a report row is a tag-shaped line: a helper
   cuts at the first `": "`, dresses `tag:` only and re-appends the

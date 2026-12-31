@@ -91,6 +91,13 @@ const (
 	setupSkipped        setupState = "skipped"
 	setupAbsent         setupState = "absent"
 	setupActionRequired setupState = "action required"
+	// waiting marks a wait-only finding (#1259): nothing is broken and
+	// nothing for a human or agent to fix — the item sits out a
+	// rate-limit window the limiter itself tracks, self-recovering at
+	// the first successful mint after the reset. Rows render under
+	// their own dim heading, outside "remaining manual actions" and
+	// the exit-code count.
+	setupWaiting setupState = "waiting"
 	// removed is a settled write-pass finding (#909): the pass deleted
 	// the artifact itself — no manual action, the detail line says what
 	// to commit.
@@ -107,14 +114,14 @@ var setupHUD theme.Palette
 
 // setupRole maps a step's verdict onto the theme role, matching the
 // status/list mapping: settled findings (verified / created / present
-// / removed) print as completed work, skipped recedes, and the
-// actionable verdicts — absent and action required — surface as
+// / removed) print as completed work, skipped and waiting recede, and
+// the actionable verdicts — absent and action required — surface as
 // blocked work. An unknown state renders unchanged.
 func setupRole(state setupState) func(string) string {
 	switch state {
 	case setupVerified, setupCreated, setupPresent, setupRemoved:
 		return func(s string) string { return theme.Done(setupHUD, s) }
-	case setupSkipped:
+	case setupSkipped, setupWaiting:
 		return func(s string) string { return theme.Dim(setupHUD, s) }
 	case setupAbsent, setupActionRequired:
 		return func(s string) string { return theme.Blocked(setupHUD, s) }
@@ -124,16 +131,23 @@ func setupRole(state setupState) func(string) string {
 
 // setupStageRole picks a concatenated stage line's role from its
 // steps' worst verdict: the stage prints one line for several rows,
-// and the row the reader must notice decides the tag's color.
+// and the row the reader must notice decides the tag's color. Waiting
+// outranks skipped but stays under every actionable verdict (#1259):
+// it is not work, only a window.
 func setupStageRole(steps []setupStep) func(string) string {
 	worst := setupVerified
 	for _, st := range steps {
 		switch st.state {
 		case setupAbsent, setupActionRequired:
 			return setupRole(st.state)
-		}
-		if st.state == setupSkipped && worst == setupVerified {
-			worst = setupSkipped
+		case setupSkipped:
+			if worst == setupVerified {
+				worst = setupSkipped
+			}
+		case setupWaiting:
+			if worst == setupVerified || worst == setupSkipped {
+				worst = setupWaiting
+			}
 		}
 	}
 	return setupRole(worst)
@@ -186,14 +200,23 @@ type setupStep struct {
 	fix   string
 }
 
+// setupWaitHint is the single dim hint the waiting bucket ends with:
+// the drainer recovers on its own — the limiter drops the hold at the
+// first successful mint after the reset — and re-running setup is an
+// optional confirmation, not an action (#1259).
+const setupWaitHint = "drainer self-recovers: retries during the hold spend no quota, the hold lifts at the first successful mint after the reset — re-running setup is optional confirmation"
+
 // renderSetupReport renders the consolidated block appended after the
 // detail lines: one row per step, then the remaining-manual-actions
-// list — "none" plus "setup ready" when every step is fine, else one
-// item per actionable step with the trailing count.
+// list — "none" plus "setup ready" when every step is fine or nothing
+// but wait-only rows is open, else one item per actionable step with
+// the trailing count. Wait-only rows (#1259) render under their own
+// dim heading with the hint, outside the manual-action list — they
+// are windows, not work.
 func renderSetupReport(steps []setupStep) string {
 	var b strings.Builder
 	b.WriteString(theme.Heading(setupHUD, "queue: setup report") + "\n")
-	var items []string
+	var items, waits []string
 	for _, st := range steps {
 		dress := setupRole(st.state)
 		row := "  " + dress(st.name+": "+string(st.state))
@@ -204,6 +227,16 @@ func renderSetupReport(steps []setupStep) string {
 		if st.state == setupActionRequired || st.state == setupAbsent {
 			items = append(items, fmt.Sprintf("  - %s: %s", st.name, st.fix))
 		}
+		if st.state == setupWaiting {
+			waits = append(waits, fmt.Sprintf("  - %s: %s", st.name, st.fix))
+		}
+	}
+	if len(waits) > 0 {
+		b.WriteString("queue: " + theme.Dim(setupHUD, "waiting on the clock:") + "\n")
+		for _, item := range waits {
+			b.WriteString(item + "\n")
+		}
+		b.WriteString("queue: " + theme.Dim(setupHUD, setupWaitHint) + "\n")
 	}
 	if len(items) == 0 {
 		b.WriteString("queue: " + theme.Dim(setupHUD, "remaining manual actions: none") + "\n")
@@ -243,12 +276,17 @@ func setupActionCount(steps []setupStep) int {
 	return n
 }
 
-// appReportStep derives the app row (#744): installed is present; the
+// appReportStep derives the app row (#744): installed is present; a
+// rate-limited line is wait-only (#1259) — the fix carries the item
+// text through, so the row reads item, stamp, delta; the
 // not-installed and installation-unknown findings are actions whose
 // fix is the detail line's own instruction.
 func appReportStep(line string) setupStep {
 	if strings.HasPrefix(line, "app: installed") {
 		return setupStep{"app", setupPresent, ""}
+	}
+	if strings.Contains(line, "is rate limited (installation quota exhausted)") {
+		return setupStep{"app", setupWaiting, strings.TrimPrefix(line, "app: ")}
 	}
 	return setupStep{"app", setupActionRequired, strings.TrimPrefix(line, "app: ")}
 }
@@ -1061,6 +1099,16 @@ func skewFromDateHeader(header string, now time.Time) *time.Duration {
 // proof, not a result: it is dropped immediately — never logged,
 // printed, or stored.
 func appInstallationLine(e *Env, repo string) string {
+	// A limiter record that already holds answers the quota question
+	// before the probe mints (#1259): the mint is the API spend, and
+	// the hold says the refusal is already known (#1218) — render the
+	// rate-limited line from the record untouched. Retries under the
+	// hold spend no quota; the record clears at the first successful
+	// mint after the reset.
+	if hold, note := config.LimiterHoldNote(e); hold {
+		return fmt.Sprintf("app: %s is rate limited (installation quota exhausted) — %s",
+			repo, appRateLimitAction(strings.TrimPrefix(note, "quota resets at "), time.Now()))
+	}
 	args := []string{"token", "--repo", repo}
 	// The ambient env never re-reads the conf the manual pass recorded:
 	// when GITHUB_APP_ID is unset (the e2e leg masks the prod pair)
@@ -1081,7 +1129,7 @@ func appInstallationLine(e *Env, repo string) string {
 		// and passes through unchanged.
 		msg := strings.ReplaceAll(config.WithStderr(err).Error(), "\n", " ")
 		if reset, limited := config.AppRateLimited(msg); limited {
-			return fmt.Sprintf("app: %s is rate limited (installation quota exhausted) — %s", repo, appRateLimitAction(reset))
+			return fmt.Sprintf("app: %s is rate limited (installation quota exhausted) — %s", repo, appRateLimitAction(reset, time.Now()))
 		}
 		if strings.Contains(msg, "App is not installed for") || strings.Contains(msg, "token cannot reach") {
 			return fmt.Sprintf("app: not installed on %s — open %s and install the App for this repo", repo, appInstallURL(e))
@@ -1092,13 +1140,40 @@ func appInstallationLine(e *Env, repo string) string {
 }
 
 // appRateLimitAction is the fix text the rate-limit folds append: the
-// reset window when known, the bare instruction when not — the
-// action is waiting, never an installation.
-func appRateLimitAction(reset string) string {
-	if reset != "" {
-		return "wait for the " + reset + " window, then re-run factory setup"
+// reset window stamped absolutely with a relative delta computed from
+// the render-time clock (#1259) — past reads apart from future at a
+// glance — or the bare wait instruction when no stamp is known. The
+// action is waiting, never an installation, and nothing here asks for
+// a re-run: the limiter drops the hold itself.
+func appRateLimitAction(reset string, now time.Time) string {
+	if reset == "" {
+		return "wait for the reset window"
 	}
-	return "wait for the reset window, then re-run factory setup"
+	until, ok := config.ParseRateReset(reset)
+	if !ok {
+		return "wait for the " + reset + " window"
+	}
+	if !until.After(now) {
+		return fmt.Sprintf("quota resets at %s (window passed; the next mint re-probes)", reset)
+	}
+	return fmt.Sprintf("quota resets at %s (%s)", reset, rateResetDelta(until.Sub(now)))
+}
+
+// rateResetDelta renders a wait as a coarse relative delta: minutes
+// up to an hour and a half, hours up to two days, days beyond — each
+// integer-ceil, so the reader never sees "~0 min" and a sub-minute
+// wait floors to "in ~1 min". The tilde keeps the coarseness honest;
+// the absolute stamp rides beside it (#1259).
+func rateResetDelta(d time.Duration) string {
+	const min = time.Minute
+	switch {
+	case d < 90*min:
+		return fmt.Sprintf("in ~%d min", (d+min-1)/min)
+	case d < 48*time.Hour:
+		return fmt.Sprintf("in ~%d h", (d+time.Hour-1)/time.Hour)
+	default:
+		return fmt.Sprintf("in ~%d d", (d+24*time.Hour-1)/(24*time.Hour))
+	}
 }
 
 // appInstallURL names the App's installation page from the configured

@@ -488,21 +488,143 @@ func TestSetupReportsAppAsRateLimited(t *testing.T) {
 	stubBin(t, bin, "loginctl", "echo Linger=no")
 	// A rate-limit 403 shares the refusal's status and must never fold
 	// into the not-installed row: the fix is waiting out the window,
-	// not opening the installation URL.
+	// not opening the installation URL. The stamp rides the test clock
+	// — a fixed one rots into "window passed" (#1259) — and it is an
+	// hour behind now, so the fix reads the past-window shape.
+	stamp := time.Now().Add(-time.Hour).Format("2006-01-02 15:04:05 MST")
 	t.Setenv("GH_STUB_TOKEN_RC", "1")
-	t.Setenv("GH_STUB_TOKEN_ERR", "installation rate limit exceeded (HTTP 403): API rate limit exceeded for installation ID 186818739 — quota resets at 2026-12-25 21:31:04 EST; wait out the window, then retry")
+	t.Setenv("GH_STUB_TOKEN_ERR", "installation rate limit exceeded (HTTP 403): API rate limit exceeded for installation ID 186818739 — quota resets at "+stamp+"; wait out the window, then retry")
 	e.BotUser = "acme-cicd[bot]"
 
 	out, _, err := Setup(e, SetupOptions{NoInstall: true})
-	if !errors.Is(err, ErrSetupAction) {
-		t.Fatalf("App finding must come back action-required: %v", err)
+	// #1259: nothing but a wait is open — the pass completes.
+	if err != nil {
+		t.Fatalf("a wait-only rate limit must not fail the pass: %v", err)
 	}
-	want := "app: mlhamel/second-velocity is rate limited (installation quota exhausted) — wait for the 2026-12-25 21:31:04 EST window, then re-run factory setup"
+	want := "app: mlhamel/second-velocity is rate limited (installation quota exhausted) — quota resets at " + stamp + " (window passed; the next mint re-probes)"
 	if !strings.Contains(out, want) {
 		t.Fatalf("stdout missing %q:\n%s", want, out)
 	}
+	// The waiting row parks outside the manual-action list: its own
+	// dim bucket with the self-recovery hint, then "none" and a ready
+	// verdict at the tail.
+	for _, piece := range []string{"waiting on the clock:", setupWaitHint, "remaining manual actions: none", "setup ready"} {
+		if !strings.Contains(out, piece) {
+			t.Fatalf("stdout missing %q:\n%s", piece, out)
+		}
+	}
+	if strings.Contains(out, "setup action required") {
+		t.Fatalf("a wait-only pass still reports an action:\n%s", out)
+	}
 	if strings.Contains(out, "not installed") || strings.Contains(out, "installations/new") {
 		t.Fatalf("rate limit folded into an installation row:\n%s", out)
+	}
+}
+
+func TestSetupAppRateLimitFixShowsRelativeDelta(t *testing.T) {
+	e, bin, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
+	writeLabelList(t, listFile)
+	stubBin(t, bin, "loginctl", "echo Linger=no")
+	// The relative delta rides beside the absolute stamp (#1259): two
+	// hours out reads "in ~2 h" — the report is skimmed for how long,
+	// the log keeps the exact window.
+	stamp := time.Now().Add(2 * time.Hour).Format("2006-01-02 15:04:05 MST")
+	t.Setenv("GH_STUB_TOKEN_RC", "1")
+	t.Setenv("GH_STUB_TOKEN_ERR", "installation rate limit exceeded (HTTP 403): API rate limit exceeded for installation ID 186818739 — quota resets at "+stamp+"; wait out the window, then retry")
+	e.BotUser = "acme-cicd[bot]"
+
+	out, _, err := Setup(e, SetupOptions{NoInstall: true})
+	if err != nil {
+		t.Fatalf("a wait-only rate limit must not fail the pass: %v", err)
+	}
+	want := "app: mlhamel/second-velocity is rate limited (installation quota exhausted) — quota resets at " + stamp + " (in ~2 h)"
+	if !strings.Contains(out, want) {
+		t.Fatalf("stdout missing %q:\n%s", want, out)
+	}
+}
+
+// seedLimiterHold writes a red limiter record straight to the state
+// file — the drainer's own limiter state, not a stubbed mint — points
+// the Env at it and returns the reset instant. The hold then answers
+// setup's quota probes before any mint: the acceptance shape of
+// #1259.
+func seedLimiterHold(t *testing.T, e *Env, d time.Duration) time.Time {
+	t.Helper()
+	until := time.Now().Add(d)
+	body := `{"state":"` + config.LimiterStateLimited + `","until":"` + until.Format(time.RFC3339) + `","repo":"mlhamel/second-velocity"}`
+	path := filepath.Join(t.TempDir(), "limiter-state.json")
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e.LimiterStateFile = path
+	return until
+}
+
+// TestSetupSeededLimiterHoldRendersWaiting is #1259's acceptance pin:
+// a red limiter record turns the setup pass into a wait-only report —
+// the app row renders from the record with its reset window and
+// relative delta, no token is minted, and the pass completes with
+// "none" manual actions and a ready verdict.
+func TestSetupSeededLimiterHoldRendersWaiting(t *testing.T) {
+	e, bin, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
+	writeLabelList(t, listFile)
+	stubBin(t, bin, "loginctl", "echo Linger=no")
+	e.BotUser = "acme-cicd[bot]"
+	until := seedLimiterHold(t, e, 30*time.Minute)
+	stamp := until.Format("2006-01-02 15:04:05 MST")
+	tokenLog := filepath.Join(t.TempDir(), "token-mint.log")
+	t.Setenv("GH_STUB_TOKEN_LOG", tokenLog)
+
+	out, _, err := Setup(e, SetupOptions{NoInstall: true})
+	if err != nil {
+		t.Fatalf("a seeded hold must not fail the pass: %v", err)
+	}
+	want := "app: mlhamel/second-velocity is rate limited (installation quota exhausted) — quota resets at " + stamp + " (in ~30 min)"
+	if !strings.Contains(out, want) {
+		t.Fatalf("stdout missing %q:\n%s", want, out)
+	}
+	for _, piece := range []string{"waiting on the clock:", setupWaitHint, "remaining manual actions: none", "setup ready"} {
+		if !strings.Contains(out, piece) {
+			t.Fatalf("stdout missing %q:\n%s", piece, out)
+		}
+	}
+	// No mint: the record answered before the probe — the token log
+	// never materializes under the seeded hold.
+	if raw, readErr := os.ReadFile(tokenLog); readErr == nil && len(raw) > 0 {
+		t.Fatalf("the seeded hold still minted (%s):\n%s", tokenLog, raw)
+	}
+}
+
+// The mixed shape: a seeded hold (pending) beside a real action (an
+// absent key) still fails the pass — the waiting row never dilutes
+// the manual-action list or its exit code.
+func TestSetupSeededLimiterHoldWithActionStillFails(t *testing.T) {
+	e, bin, listFile, _, _ := setupEnv(t, "mlhamel/second-velocity")
+	writeLabelList(t, listFile)
+	stubBin(t, bin, "loginctl", "echo Linger=no")
+	e.BotUser = "acme-cicd[bot]"
+	seedLimiterHold(t, e, 30*time.Minute)
+	key := filepath.Join(t.TempDir(), "github-app.pem")
+	t.Setenv("GITHUB_APP_KEY_FILE", key)
+
+	out, _, err := Setup(e, SetupOptions{NoInstall: true})
+	if !errors.Is(err, ErrSetupAction) {
+		t.Fatalf("a manual action beside a hold must come back action-required: %v", err)
+	}
+	head := strings.Index(out, "remaining manual actions:")
+	tail := strings.Index(out, "setup action required (1)")
+	if head < 0 || tail < 0 || head > tail {
+		t.Fatalf("stdout missing the one-action list:\n%s", out)
+	}
+	list := out[head:tail]
+	if !strings.Contains(list, "  - key: absent at ") || !strings.Contains(list, "put the GitHub App private key there") {
+		t.Fatalf("manual list missing the key item:\n%s", out)
+	}
+	if strings.Contains(list, "- app:") {
+		t.Fatalf("waiting row leaked into the manual-action list:\n%s", out)
+	}
+	if !strings.Contains(out, "waiting on the clock:") || !strings.Contains(out, setupWaitHint) {
+		t.Fatalf("stdout missing the waiting bucket:\n%s", out)
 	}
 }
 

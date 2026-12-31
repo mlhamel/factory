@@ -117,8 +117,10 @@ order:
    configured bot login (`QUEUE_BOT_USER`); a rate limit (an exhausted
    hourly App quota answers the same 403 as a refusal, the helper's die
    says "rate limit") is reported as rate limited with the quota's
-   reset window, never as not installed; any other mint failure is
-   reported as unverifiable. Also: whether the App private key exists
+   reset window — absolute stamp beside a relative delta (`in ~2 h`) —
+   and rendered wait-only (#1259), never as not installed; any other
+   mint failure is reported as unverifiable. Also: whether the App
+   private key exists
    at the path the token
    helper reads (`GITHUB_APP_KEY_FILE`, else
    `/run/openhands-github-app.pem`, else
@@ -199,6 +201,21 @@ key input itself left plain. Piped, `--check`-in-a-script and
 `NO_COLOR` output stays byte-identical to the plain form; the
 embedded install-core report passes through undressed. The role
 mapping lives in _Theme style guide → The setup surface_.
+
+Wait-only items render a lane of their own (#1259): a rate-limited
+App quota — the 403-served shape or a seeded limiter hold — parks
+under a dim `queue: waiting on the clock:` heading, each row carrying
+the absolute reset window beside its relative delta (`in ~2 h`; a
+past window reads `window passed; the next mint re-probes`), one dim
+hint line following the rows — `drainer self-recovers: retries during
+the hold spend no quota, the hold lifts at the first successful mint
+after the reset — re-running setup is optional confirmation`. A
+waiting row never joins the `remaining manual actions:` list nor the
+`setup action required (n)` count, and the exit code follows the
+manual actions alone: a pass whose only pending items are waits
+completes `setup ready`, exit 0; a wait beside at least one real
+action still fails with exit 2 — exit 2 is reserved for manual
+actions.
 
 ## Per-repo state
 
