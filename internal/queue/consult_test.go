@@ -508,10 +508,10 @@ esac
 // neither record glob; the stop rule, once past its strike threshold,
 // refuses consults until the escalated pass consumes the marker.
 
-// seedConsultRecord seeds one consult record directly into the
+// seedConsultEntry seeds one consult record directly into the
 // issue-wide ledger: writeConsultRecord derives the record path from
 // the transcript name, exactly as consult() writes its record.
-func seedConsultRecord(t *testing.T, e *Env, issue, stamp, trigger, outcome, model string, tin, tout *int64) {
+func seedConsultEntry(t *testing.T, e *Env, issue, stamp, trigger, outcome, model string, tin, tout *int64) {
 	t.Helper()
 	rec := consultRecord{
 		Trigger:    trigger,
@@ -687,7 +687,7 @@ func TestConsultBudgetCostCapNeedsRate(t *testing.T) {
 // whatever the budget says.
 func TestConsultBudgetEscalationMarkerRefuses(t *testing.T) {
 	e := consultTestEnv(t)
-	seedConsultRecord(t, e, "7", "20261231-120000", consultTriggerPlan, consultOutcomeApplied, "stubadvisor/advisor-large", nil, nil)
+	seedConsultEntry(t, e, "7", "20261231-120000", consultTriggerPlan, consultOutcomeApplied, "stubadvisor/advisor-large", nil, nil)
 	writeEscalationMarker(e, "7", "20261231-120000", 2, 2, nil)
 	e.AdvisorBudgetCount = "1" // also spent: the marker must still win the reason
 
@@ -724,7 +724,7 @@ func TestConsultBudgetEscalationMarkerRefuses(t *testing.T) {
 // count cap, a marker must never count against any cap.
 func TestConsultLedgersStayGlobDisjoint(t *testing.T) {
 	e := consultTestEnv(t)
-	seedConsultRecord(t, e, "7", "20261231-120000", consultTriggerPlan, consultOutcomeApplied, "stubadvisor/advisor-large", nil, nil)
+	seedConsultEntry(t, e, "7", "20261231-120000", consultTriggerPlan, consultOutcomeApplied, "stubadvisor/advisor-large", nil, nil)
 	recordConsultDenial(e, "7", "20261231-120000", consultTriggerPlan, "packet", "count-cap", nil)
 	writeEscalationMarker(e, "7", "20261231-120000", 2, 2, nil)
 
@@ -788,23 +788,23 @@ func TestConsultEscalationArmedStopRule(t *testing.T) {
 	if strikes, armed := consultEscalationArmed(e, "7"); armed || strikes != 0 {
 		t.Fatalf("empty ledger: strikes=%d armed=%v, want 0/false", strikes, armed)
 	}
-	seedConsultRecord(t, e, "7", "s1", consultTriggerRequeue, consultOutcomeApplied, "stubadvisor/advisor-large", nil, nil)
+	seedConsultEntry(t, e, "7", "s1", consultTriggerRequeue, consultOutcomeApplied, "stubadvisor/advisor-large", nil, nil)
 	if _, armed := consultEscalationArmed(e, "7"); armed {
 		t.Fatal("one applied pass means zero observed contradictions — no strike")
 	}
 	// The freshest applied plan rides the requeue in, so two applied
 	// passes is one observed contradiction — still below two.
-	seedConsultRecord(t, e, "7", "s2", consultTriggerRequeue, consultOutcomeApplied, "stubadvisor/advisor-large", nil, nil)
+	seedConsultEntry(t, e, "7", "s2", consultTriggerRequeue, consultOutcomeApplied, "stubadvisor/advisor-large", nil, nil)
 	if _, armed := consultEscalationArmed(e, "7"); armed {
 		t.Fatalf("two applied passes under threshold 2 must not arm: applied−1=1 < 2")
 	}
-	seedConsultRecord(t, e, "7", "s3", consultTriggerRequeue, consultOutcomeApplied, "stubadvisor/advisor-large", nil, nil)
+	seedConsultEntry(t, e, "7", "s3", consultTriggerRequeue, consultOutcomeApplied, "stubadvisor/advisor-large", nil, nil)
 	if strikes, armed := consultEscalationArmed(e, "7"); !armed || strikes != 2 {
 		t.Fatalf("three applied passes: strikes=%d armed=%v, want 2/true", strikes, armed)
 	}
 	// Non-requeue triggers and unapplied outcomes never count.
-	seedConsultRecord(t, e, "7", "s4", consultTriggerPlan, consultOutcomeApplied, "stubadvisor/advisor-large", nil, nil)
-	seedConsultRecord(t, e, "7", "s5", consultTriggerRequeue, consultOutcomeParseFailed, "stubadvisor/advisor-large", nil, nil)
+	seedConsultEntry(t, e, "7", "s4", consultTriggerPlan, consultOutcomeApplied, "stubadvisor/advisor-large", nil, nil)
+	seedConsultEntry(t, e, "7", "s5", consultTriggerRequeue, consultOutcomeParseFailed, "stubadvisor/advisor-large", nil, nil)
 	if strikes, armed := consultEscalationArmed(e, "7"); !armed || strikes != 2 {
 		t.Fatalf("mixed ledger: strikes=%d armed=%v, want 2/true", strikes, armed)
 	}
