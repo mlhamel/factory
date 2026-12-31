@@ -614,6 +614,57 @@ func TestRunAgentFails(t *testing.T) {
 	}
 }
 
+// #1280: the delivered rung outranks the park-stop rung even when the
+// pass both exits non-zero and finds a deliberate park stop already on
+// the issue's GitHub trail. The autopsy probes ParkStop on the
+// delivered path too (run.go), so this pins two inversions at once:
+// the PR rung moving below the park stop (the done comment would
+// carry the parked stop's evidence instead of the review-and-CI
+// clause) and the probe dropping delivered passes (the gh thread
+// would go unscanned). #1276's contracts hold: done, not blocked.
+func TestRunAgentFailsWithParkStopUnderPR(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	stubTail(t, pathDir)
+	drainQueue(t, data, drainPRURL)
+	// The park stop #1092 spells: a clarification-marker comment left
+	// by an earlier pass, its first content line the stop's evidence.
+	writeStubData(t, data, "comments-42", `{"comments":[{"body":"**Question for the human:**\nthe chosen fix is to pin the retry budget in the drain config\n\n(queue: session 20261223-111235)"}]}`)
+	t.Setenv("STUB_OPENCODE_ECHO", "boom")
+	t.Setenv("STUB_OPENCODE_RC", "1")
+	e := drainEnv(t, pathDir)
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	// The verdict the shipped PR buys: done, with the session log
+	// cited — not failed, not blocked, not parked behind the stop.
+	if !containsFragment(out, "queue: issue #42 done: "+drainPRURL+" — the agent session exited 1 — see ") {
+		t.Fatalf("want the delivered done line, got:\n%s", out)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// red-if: the delivered pass probes the issue's GitHub trail for
+	// the park stop at all.
+	if !strings.Contains(ghLog, "--json comments") {
+		t.Fatalf("want the delivered path to probe the issue thread for a park stop, gh log:\n%s", ghLog)
+	}
+	// red-if: the PR rung dropping below the park stop rung — the
+	// done comment must carry the delivered evidence, never the
+	// parked stop's words, and must name review and CI pending.
+	if !strings.Contains(ghLog, pendingReviewNote) {
+		t.Fatalf("want the delivered evidence in the done comment despite the park stop, gh log:\n%s", ghLog)
+	}
+	if strings.Contains(ghLog, "the chosen fix is to pin the retry budget in the drain config") {
+		t.Fatalf("a shipped PR must not surface the older park stop's evidence, gh log:\n%s", ghLog)
+	}
+	// #1276: the shipped PR must not block the issue behind it.
+	if strings.Contains(ghLog, blockCommentPrefix) {
+		t.Fatalf("the shipped PR must not block issue #42, gh log:\n%s", ghLog)
+	}
+}
+
 func TestRunTimeout(t *testing.T) {
 	pathDir, data := drainSetup(t)
 	drainQueue(t, data, drainPRURL)

@@ -33,6 +33,11 @@ const (
 	autopsyClassNeedsHumanStop    = "needs-human stop"
 	autopsyClassUnknown           = "unknown"
 	unproductiveMaterialHuman     = "human override"
+
+	// #1280: the one phrasing of what remains on a shipped-but-unreviewed
+	// pull request. The delivered rung's evidence and the done line in
+	// run.go both quote it, so the two can never drift apart.
+	pendingReviewNote = "review and CI checks are still pending"
 )
 
 // autopsyLadders is the material-change ladder per class: the rungs a
@@ -143,7 +148,7 @@ func autopsyClassify(info autopsyInfo) (class, evidence string) {
 		// PR must not be parked needs-human behind a verdict that
 		// calls the pass unproductive, and the evidence names what
 		// remains (review and CI), never that nothing was written.
-		return autopsyClassDelivered, "the pull request is open but unreviewed — review and CI checks are still pending"
+		return autopsyClassDelivered, "the pull request is open but unreviewed — " + pendingReviewNote
 	case info.ParkStop != "":
 		// #1092: a park's trail is on GitHub — the worktree reads
 		// empty (the provider-stall rung below) even when the run was

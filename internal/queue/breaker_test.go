@@ -385,6 +385,52 @@ func TestBreakerRunTripsOnExit3(t *testing.T) {
 	}
 }
 
+// #1280: a shipped pull request exempts the pass from the breaker's
+// trip. The setup here is the exact trip signature of
+// TestBreakerRunTripsOnExit3 — exit 3, a near-empty session log, a
+// seconds-long pass, the breaker enabled — with one difference: the
+// issue's "Closes #N" pull request is open when the pass ends, so the
+// pass records done and the record stays untouched. Red here means
+// the PR exemption dropped from the trip check: the pass would
+// requeue behind an infra failure verdict and the record would flip
+// open.
+func TestBreakerPRShippedNeverTrips(t *testing.T) {
+	pathDir, data := drainSetup(t)
+	stubTail(t, pathDir)
+	drainQueue(t, data, drainPRURL)
+	t.Setenv("STUB_OPENCODE_ECHO", "boom")
+	t.Setenv("STUB_OPENCODE_RC", "3")
+	e := breakerEnv(t, pathDir)
+
+	out, err := Run(e)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out)
+	}
+	// The delivered verdict wins: done with the PR cited — not the
+	// trip's infra failure requeue.
+	if !containsFragment(out, "queue: issue #42 done: "+drainPRURL+" — the agent session exited 3 — see ") {
+		t.Fatalf("want the delivered done line, got:\n%s", out)
+	}
+	if strings.Contains(out, "infra failure") || strings.Contains(out, "queue: infra breaker OPEN") {
+		t.Fatalf("a shipped PR never trips the breaker, got:\n%s", out)
+	}
+	rec := readBreaker(e)
+	if rec.State != breakerStateClosed || rec.Reason != "" {
+		t.Fatalf("the breaker record must stay untouched, got %+v", rec)
+	}
+	ghLog, err := envLog(t, "GH_STUB_LOG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(ghLog, "Queue drainer: requeued") {
+		t.Errorf("the pass must not requeue behind an infra failure verdict, gh log:\n%s", ghLog)
+	}
+	// The done comment still carries the delivered evidence.
+	if !strings.Contains(ghLog, pendingReviewNote) {
+		t.Errorf("want the delivered evidence in the done comment, gh log:\n%s", ghLog)
+	}
+}
+
 // #1086: the sibling rule on a mixed pass. Issue #42 dies to the
 // launcher (exit 3, near-empty log: the trip signature) while its
 // claimed sibling #43 fails the ordinary way (exit 1, a fat log)

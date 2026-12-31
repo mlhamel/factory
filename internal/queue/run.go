@@ -1359,13 +1359,22 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 		// removeWorktreeForTask below destroys it. The success path
 		// below never touches it.
 		autopsy = autopsyGather(e, t.n, t.dir, t.stamp, rc, first, "", t.logFile, salvage, start)
-		if rc == 0 && first == "" {
+		if (rc == 0 && first == "") || (rc != 0 && first != "") {
 			// #1092: a finished pass with no PR may have parked the
 			// issue deliberately — the park comment and the needs-human
 			// label live on the issue, so the GitHub trail, not the
 			// worktree's, is the verdict. Probe before classifying:
 			// the empty-trail provider-stall rung reads a park as a
 			// transport failure otherwise.
+			//
+			// #1280: the delivered path probes too (rc != 0 with the PR
+			// open). autopsyClassify's PR rung outranks ParkStop, so a
+			// parked trail under a shipped PR is still delivered — the
+			// class, evidence and done comment stay byte-identical. The
+			// no-PR failure shape (rc != 0 && first == "") deliberately
+			// keeps its original behavior: no probe, class unchanged.
+			// TestRunAgentFailsWithParkStopUnderPR and
+			// TestBreakerPRShippedNeverTrips pin the two rung choices.
 			autopsy.ParkStop = sessionParkStop(e, repo, t.n)
 		}
 		class, evidence = autopsyClassify(autopsy)
@@ -1479,7 +1488,7 @@ func runDrainTask(e *Env, repo string, t *drainTask, secs int, say func(string),
 		// trips it) and the stall rung requeued ahead of it (rc 125
 		// still requeues, #760).
 		if first != "" {
-			say(fmt.Sprintf("queue: issue #%s done: %s — %s; review and CI still pending\n", t.n, first, exitReason))
+			say(fmt.Sprintf("queue: issue #%s done: %s — %s; %s\n", t.n, first, exitReason, pendingReviewNote))
 			freezeClaimProgress(e, repo, claimFile(t.logFile), "finished — "+first)
 			if err := doneIssue(e, repo, t.n, first, joinNotes(note, evidence)); err != nil {
 				return false, err
