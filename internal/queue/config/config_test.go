@@ -1074,6 +1074,10 @@ func TestAdvisorModelWithoutAdvisorIsAnInertKnob(t *testing.T) {
 // #1241: the four budget knobs ride the advisor pair rule — each one
 // is dead weight while the advisor is off, so a file may not carry a
 // budget key alone; the error names the key and the file.
+// TestAdvisorBudgetKeysWithoutAdvisorAreInertKnobs pins the pair
+// check for the four budget keys: without an advisor each would sit
+// inert (the caps and the stop rule stay off), and that
+// silent-disabling is exactly what a config error must refuse.
 func TestAdvisorBudgetKeysWithoutAdvisorAreInertKnobs(t *testing.T) {
 	for _, key := range []string{"advisor_budget_count", "advisor_budget_cost", "advisor_strikes", "advisor_redemptions"} {
 		t.Run(key, func(t *testing.T) {

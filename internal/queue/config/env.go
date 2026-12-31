@@ -641,7 +641,7 @@ func NewEnv(repo, repoDir string) *Env {
 		AdvisorBudgetCount:  os.Getenv("QUEUE_ADVISOR_BUDGET_COUNT"),
 		AdvisorBudgetCost:   os.Getenv("QUEUE_ADVISOR_BUDGET_COST"),
 		AdvisorStrikes:      os.Getenv("QUEUE_ADVISOR_STRIKES"),
-		AdvisorRedemptions:  os.Getenv("QUEUE_ADVISOR_REDEPTIONS"),
+		AdvisorRedemptions:  os.Getenv("QUEUE_ADVISOR_REDEMPTIONS"),
 		StallRecover:        os.Getenv("QUEUE_STALL_RECOVER"),
 		StallProbe:          os.Getenv("QUEUE_STALL_PROBE"),
 		CheckpointGrace:     os.Getenv("QUEUE_CHECKPOINT_GRACE"),
