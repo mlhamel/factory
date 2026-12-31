@@ -323,6 +323,18 @@ func appVerifyStage(e *Env, repo string, opts SetupOptions, sp *spinner.Spinner,
 	if slug := appSlugBackfill(opts, sp, id, keyPath); slug != "" {
 		e.BotUser = slug + "[bot]"
 	}
+	// A limiter record that already holds answers the quota question
+	// before the probe mints (#1259): the mint is the API spend, and
+	// the hold says the refusal is already known (#1218) — render the
+	// waiting row without touching the API. Retries under the hold
+	// spend no quota; the record clears at the first successful mint
+	// after the reset, so re-running setup is an optional
+	// confirmation, never an action.
+	if hold, note := config.LimiterHoldNote(e); hold {
+		action := appRateLimitAction(strings.TrimPrefix(note, "quota resets at "), time.Now())
+		return fmt.Sprintf("github-app: the %s mint is rate limited (installation quota exhausted) — %s", repo, action),
+			setupStep{"github-app", setupWaiting, action}, id != "", nil
+	}
 	_, err := appMintInProc(id, keyPath, "token", "--repo", repo)
 	if err == nil {
 		return fmt.Sprintf("github-app: credentials verified (repo-scoped token minted for %s)", repo),
@@ -339,9 +351,12 @@ func appVerifyStage(e *Env, repo string, opts SetupOptions, sp *spinner.Spinner,
 		// The quota is exhausted, the pair and the installation are
 		// fine: no installation URL and no install wait fixes it, the
 		// action is waiting out the window (classified first — the 403
-		// shares the refusal's status).
-		return fmt.Sprintf("github-app: the %s mint is rate limited (installation quota exhausted) — %s", repo, appRateLimitAction(reset)),
-			setupStep{"github-app", setupActionRequired, "wait for the rate-limit window to reset, then re-run factory setup"}, id != "", nil
+		// shares the refusal's status). The fold renders waiting
+		// (#1259): nothing for a human to fix, the limiter drops the
+		// hold itself.
+		action := appRateLimitAction(reset, time.Now())
+		return fmt.Sprintf("github-app: the %s mint is rate limited (installation quota exhausted) — %s", repo, action),
+			setupStep{"github-app", setupWaiting, action}, id != "", nil
 	}
 	if strings.Contains(msg, "App is not installed for") || strings.Contains(msg, "token cannot reach") {
 		if setupPromptsAllowed() {
@@ -498,6 +513,16 @@ func appFinishFresh(e *Env, repo, id, slug string, keyPEM []byte, sp *spinner.Sp
 		e.BotUser = slug + "[bot]"
 	}
 	base := fmt.Sprintf("github-app: pair recorded (App id in %s, private key at %s)", config.AppConfPath(), keyPath)
+	// A limiter record that already holds answers the quota question
+	// before the probe mints (#1259): the mint is the API spend, and
+	// the hold says the refusal is already known (#1218). Retries
+	// under the hold spend no quota; the record clears at the first
+	// successful mint after the reset.
+	if hold, note := config.LimiterHoldNote(e); hold {
+		action := appRateLimitAction(strings.TrimPrefix(note, "quota resets at "), time.Now())
+		return fmt.Sprintf("%s — the %s mint is rate limited (installation quota exhausted): %s", base, repo, action),
+			setupStep{"github-app", setupWaiting, action}, true, nil
+	}
 	_, err := appMintInProc(id, keyPath, "token", "--repo", repo)
 	if err == nil {
 		return fmt.Sprintf("%s, verified (repo-scoped token minted for %s)", base, repo),
@@ -507,9 +532,12 @@ func appFinishFresh(e *Env, repo, id, slug string, keyPEM []byte, sp *spinner.Sp
 	if reset, limited := config.AppRateLimited(msg); limited {
 		// Rate-limited first: the quota 403 shares the refusal status,
 		// and the action is waiting out the window — an installation
-		// URL or the install wait cannot fix a quota.
-		return fmt.Sprintf("%s — the %s mint is rate limited (installation quota exhausted): %s", base, repo, appRateLimitAction(reset)),
-			setupStep{"github-app", setupActionRequired, "wait for the rate-limit window to reset, then re-run factory setup"}, true, nil
+		// URL or the install wait cannot fix a quota. The fold renders
+		// waiting (#1259): nothing for a human to fix, the limiter
+		// drops the hold itself.
+		action := appRateLimitAction(reset, time.Now())
+		return fmt.Sprintf("%s — the %s mint is rate limited (installation quota exhausted): %s", base, repo, action),
+			setupStep{"github-app", setupWaiting, action}, true, nil
 	}
 	if strings.Contains(msg, "App is not installed for") || strings.Contains(msg, "token cannot reach") {
 		// A brand-new App has no installation yet: the interactive

@@ -123,6 +123,15 @@ func parseRateReset(reset string) (time.Time, bool) {
 	return t, true
 }
 
+// ParseRateReset is the exported read for render-side helpers (#1259):
+// a "quota resets at" stamp a refusal or limiter note carries, parsed
+// on the machine zone that printed it. Returns ok=false for an
+// unparseable stamp — callers fall back to the raw text rather than
+// guessing a clock.
+func ParseRateReset(reset string) (time.Time, bool) {
+	return parseRateReset(reset)
+}
+
 // limiterHold reports whether a record currently holds: positive
 // limited state and a reset still in the future. An expired or
 // unparseable until never holds.

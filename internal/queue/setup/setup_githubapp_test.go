@@ -386,11 +386,11 @@ func TestGitHubAppNonInteractiveUninstalledLiteral(t *testing.T) {
 
 // TestGitHubAppNonInteractiveRateLimitedLiteral pins a resolving pair
 // whose mint probe dies with the rate-limit classification, under the
-// scripted-run escape: an exhausted quota is reported as rate limited
-// with its reset window and takes the terminal action row — the row
-// must never fold into the not-installed literal, its installation URL
-// or the install-wait loop (a quota waits, an installation neither
-// fixes nor detects it).
+// scripted-run escape: an exhausted quota is reported as a wait-only
+// row — waiting state, the reset window with its relative delta, no
+// manual action — and must never fold into the not-installed literal,
+// its installation URL or the install-wait loop (a quota waits, an
+// installation neither fixes nor detects it).
 func TestGitHubAppNonInteractiveRateLimitedLiteral(t *testing.T) {
 	e, _, key := appStageSetup(t)
 	t.Setenv("FACTORY_SETUP_NO_PROMPTS", "1")
@@ -399,9 +399,11 @@ func TestGitHubAppNonInteractiveRateLimitedLiteral(t *testing.T) {
 	// The pair mints in process: the installation matches the repo
 	// owner, then the reach check hits a 403 whose body names the
 	// exceeded installation quota — the rate-limit classification
-	// fires before the refusal's.
+	// fires before the refusal's. The reset rides the test clock: a
+	// fixed epoch rots into "window passed" (#1259).
+	reset := time.Now().Add(2 * time.Hour).Unix()
 	appMintStubRepos(t, `[{"id":201,"account":{"login":"octo-org"}}]`, "403",
-		"API rate limit exceeded for installation ID 186818739", "1798338664")
+		"API rate limit exceeded for installation ID 186818739", fmt.Sprintf("%d", reset))
 	buf := new(bytes.Buffer)
 	pinSetupHooks(t, nil, buf, false)
 
@@ -412,10 +414,12 @@ func TestGitHubAppNonInteractiveRateLimitedLiteral(t *testing.T) {
 	if !stop {
 		t.Fatal("the rate-limited non-interactive shape must stop")
 	}
-	mustContain(t, line, "the octo-org/repo mint is rate limited (installation quota exhausted)")
-	want := time.Unix(1798338664, 0).Local().Format("2006-01-02 15:04:05 MST")
-	mustContain(t, line, "wait for the "+want+" window, then re-run factory setup")
-	mustContain(t, step.fix, "rate-limit window")
+	stamp := time.Unix(reset, 0).Local().Format("2006-01-02 15:04:05 MST")
+	mustContain(t, line, "the octo-org/repo mint is rate limited (installation quota exhausted) — quota resets at "+stamp+" (in ~2 h)")
+	mustContain(t, step.fix, "quota resets at "+stamp+" (in ~2 h)")
+	if step.state != setupWaiting {
+		t.Fatalf("the rate-limited non-interactive step must render waiting, got %q", step.state)
+	}
 	for _, banned := range []string{"not installed", appInstallURL(e), "install the App"} {
 		if strings.Contains(line, banned) {
 			t.Fatalf("rate-limit row folds %q:\n%s", banned, line)
