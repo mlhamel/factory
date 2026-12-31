@@ -353,7 +353,7 @@ func RunTargeted(e *Env, args []string) (string, error) {
 	if rescue != "" {
 		say(fmt.Sprintf("queue: issue #%s: slot %d dirty worktree rescued before the claim — snapshot %s\n", n, idx, rescue))
 	}
-	if err := claimIssue(e, repo, n, stamp, claimContext(n, idx, dir, branch, baseSha, baseRef, logbook), idx, dir); err != nil {
+	if err := claimIssue(e, repo, n, stamp, claimContext(n, idx, dir, branch, baseSha, baseRef, EgressClaimLine(), logbook), idx, dir); err != nil {
 		slot.Close()
 		return b.String(), err
 	}
@@ -683,7 +683,7 @@ func claimNextTask(e *Env, repo string, say func(string), slot *os.File, idx int
 	if rescue != "" {
 		say(fmt.Sprintf("queue: issue #%s: slot %d dirty worktree rescued before the claim — snapshot %s\n", n, idx, rescue))
 	}
-	if err := claimIssue(e, repo, n, stamp, claimContext(n, idx, dir, branch, baseSha, baseRef, logbook), idx, dir); err != nil {
+	if err := claimIssue(e, repo, n, stamp, claimContext(n, idx, dir, branch, baseSha, baseRef, EgressClaimLine(), logbook), idx, dir); err != nil {
 		return nil, false, err
 	}
 	base := baseSha
@@ -2700,14 +2700,23 @@ func claimBaseInfo(e *Env) (branch, baseSha, baseRef string) {
 	return branch, baseSha, baseRef
 }
 
-func claimContext(n string, slotIdx int, dir, branch, baseSha, baseRef, logbook string) string {
+// claimContext renders the comment body a claim posts: slot, base, the
+// drainer box's egress verdict (the #1227 preflight — sessions read the
+// egress shape before their first fetch instead of learning it from a 403)
+// and the logbook path. egress arrives pre-rendered (EgressClaimLine); an
+// empty string omits the line, so tests can pass one without probing.
+func claimContext(n string, slotIdx int, dir, branch, baseSha, baseRef, egress, logbook string) string {
 	base := baseRef + " (sha unavailable)"
 	if baseSha != "" {
 		base = baseSha + " (" + baseRef + ")"
 	}
-	return fmt.Sprintf(
-		"Claim context:\n- slot: %d — worktree %s (seeds from %s)\n- base: %s\n- logbook: %s",
-		slotIdx, dir, branch, base, logbook)
+	ctx := fmt.Sprintf(
+		"Claim context:\n- slot: %d — worktree %s (seeds from %s)\n- base: %s",
+		slotIdx, dir, branch, base)
+	if egress != "" {
+		ctx += "\n" + egress
+	}
+	return ctx + "\n- logbook: " + logbook
 }
 
 func claimStateNote(e *Env, t *drainTask) string {

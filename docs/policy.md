@@ -135,7 +135,12 @@ decomposition, never merge, never force-push, one summary comment. It is
 stronger than Layer 1 for exactly one task and lives beside the queue
 protocol in `docs/agent-queue.md`. Its rules are **not** duplicated in
 this document or in AGENTS.md — that file is the single source of truth
-for them.
+for them. One runtime fact belongs next to the egress-restricted skip
+shapes documented above: the drainer has run the `factory egress`
+preflight at claim time since #1227 and pins the verdict into the claim
+context, so a session hitting one of the fenced artifact hosts should
+already have seen its box's shape — the convention itself lives in
+`opencode/AGENTS.md` (Egress).
 
 ## The workflow lint
 

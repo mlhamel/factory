@@ -700,6 +700,38 @@
 # example: factory gatecheck
 # @cmd:gatecheck-end
 
+# @cmd:egress-begin
+# usage: factory egress
+#
+# The session-side egress preflight (#1227): probes the hosts a session
+# depends on — the control hosts (api.github.com, github.com: triage,
+# gh app tokens, pushes) and the artifact hosts (raw/objects/
+# release-assets.githubusercontent.com: module zips, release downloads,
+# raw fetches) — and renders the verdict the documented-skip convention
+# keys off. Every probe is a GET with a 4s timeout and all of them run
+# concurrently, so the verb stays inside ~4s wall clock no matter what
+# the fence answers.
+#
+# status per host: ok (an HTTP answer came back), blocked (the fence's
+# proxy-CONNECT denial — the box answers a bare "Forbidden") or error
+# (timeout, refused, TLS — no conversation at all). The verdict is full
+# (exit 0) when every host answered, restricted (exit 1) when some are
+# blocked or unreachable, offline (exit 2) when none did. The drainer
+# bakes the same verdict into the claim context's `- egress:` line, so
+# a session usually reads its egress shape before the first fetch
+# instead of learning it from a 403; the documented-skip convention
+# lives in opencode/AGENTS.md (Egress).
+# arguments: rejected — any argument other than --json is refused
+# flags: --json — machine-readable verdict (verdict, exit_code, proxy,
+#   per-host status rows) for scripts; stdout is the pure JSON document
+#   (no context tag, no stderr die — the status --json precedent) and
+#   the exit code still carries the verdict
+# env: HTTPS_PROXY / https_proxy — the proxy the probes ride; the
+#   report header shows it redacted
+# example: factory egress
+# example: factory egress --json
+# @cmd:egress-end
+
 # @cmd:stats-begin
 # usage: factory stats [flags] [<job>]
 #

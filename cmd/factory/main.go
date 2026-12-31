@@ -45,7 +45,7 @@ func topHelp(p theme.Palette) string {
 		"the press: filed agent-ready issues in, reviewed pull requests out.\n" +
 		"\n" +
 		group("daily", "status", "list", "logs", "show") + "\n" +
-		group("manual", "run", "review", "resume", "ready", "respond", "sandbox", "rollup", "stats", "gatecheck") + "\n" +
+		group("manual", "run", "review", "resume", "ready", "respond", "sandbox", "egress", "rollup", "stats", "gatecheck") + "\n" +
 		group("admin", "setup", "install", "uninstall", "clean", "config", "spawn", "triage", "changelog", "zombies") + "\n" +
 		"\n" +
 		try + "\n" +
@@ -443,6 +443,34 @@ func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
 			return tag, dieStderr(err), 1
 		}
 		return tag + out, "", 0
+	case "egress":
+		jsonOut := false
+		for _, a := range rest {
+			if a == "--json" {
+				jsonOut = true
+				continue
+			}
+			return tag, dieStderr(queue.ArgError("egress", fmt.Sprintf("egress: unknown argument %q", a))), 1
+		}
+		out, err := queue.EgressCheck(e, jsonOut)
+		if err != nil {
+			var verdictErr *queue.EgressVerdictError
+			if !errors.As(err, &verdictErr) {
+				return tag, dieStderr(err), 1
+			}
+			if jsonOut {
+				// --json is machine-readable stdout: pure JSON, the
+				// verdict rides the exit code, no stderr die (the
+				// status --json precedent), no context tag before
+				// the document.
+				return out, "", verdictErr.Code
+			}
+			return tag + out, dieStderr(err), verdictErr.Code
+		}
+		if jsonOut {
+			return out, "", 0
+		}
+		return tag + out, "", 0
 	case "stats":
 		return runStatsCmd(e, cmd, rest, tag, explicit)
 	case "logs":
@@ -573,7 +601,7 @@ func runQueue(e *queue.Env, args []string, self string) (string, string, int) {
 		}
 		return tag + out, "", 0
 	default:
-		return "", fmt.Sprintf("usage: %s {run|review|resume|ready|install|status|list|logs|show|uninstall|clean|config|rollup|stats|respond|sandbox|gatecheck} [--help]\n", label), 2
+		return "", fmt.Sprintf("usage: %s {run|review|resume|ready|install|status|list|logs|show|uninstall|clean|config|rollup|stats|respond|sandbox|gatecheck|egress} [--help]\n", label), 2
 	}
 }
 
@@ -843,7 +871,7 @@ var queueVerbs = map[string]bool{
 	"install": true, "status": true, "list": true, "logs": true,
 	"show": true, "uninstall": true, "clean": true, "config": true,
 	"rollup": true, "stats": true, "respond": true, "sandbox": true,
-	"ready": true, "zombies": true, "gatecheck": true,
+	"ready": true, "zombies": true, "gatecheck": true, "egress": true,
 }
 
 // version is the release stamp the binary reports. The release
@@ -876,7 +904,7 @@ func Run(argv []string, self string, e *queue.Env) (string, string, int) {
 		return runTriage(e, argv[1:], self)
 	case "run", "spawn", "review", "resume", "ready", "install", "status",
 		"list", "logs", "show", "uninstall", "clean", "config", "rollup",
-		"stats", "respond", "sandbox", "zombies", "gatecheck":
+		"stats", "respond", "sandbox", "zombies", "gatecheck", "egress":
 		// The verb sits at slot 0 — pass argv through untouched (issue
 		// #698); the `factory queue <verb>` alias was removed (#705).
 		return runQueue(e, argv, self)

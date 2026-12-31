@@ -80,6 +80,50 @@ are unset. The private key is the only long-lived credential; tokens are
   unchanged — never fall back to plain `gh` on this machine, it would use
   my personal token.
 
+## Egress
+
+Queue sessions run behind an egress fence: docker sessions tunnel
+through a CONNECT allow-list proxy (`docker/egress-proxy.py`) whose
+allow-list lives in `docker/egress-allow-hosts.txt`, overridable via
+the `egress_allow_hosts` config key or `QUEUE_EGRESS_ALLOW_HOSTS`
+(`docs/queue-docker.md`). The fence admits the control hosts
+(api.github.com, github.com) and the package registries the toolchains
+need; it denies, among others, the GitHub artifact hosts —
+raw.githubusercontent.com, objects.githubusercontent.com,
+release-assets.githubusercontent.com — so pinned toolchain and release
+downloads answer `403 Forbidden` (issue #1227).
+
+`factory egress` preflights the box a session runs on: five probes (the
+two control hosts plus the three artifact hosts), run concurrently, 4s
+timeout apiece, rendered as a per-host table with a verdict — `full`
+(exit 0, everything reachable), `restricted` (exit 1: artifacts fenced
+or a lone control-host failure) or `offline` (exit 2, nothing
+answered). `--json` renders the same report as JSON with the proxy URL
+redacted. The drainer probes at claim time and pins the verdict into
+the claim context as an `- egress:` line, so a session reads its box's
+shape before the first fetch, never from a 403 mid-task.
+
+When an artifact fetch is blocked on a restricted box, do not fake
+success and do not silently degrade. Skip the step, document the skip,
+and carry on with what needs no egress:
+
+- Give every documented-skip its own bullet in the final report —
+  wrap-up comment or PR body — naming the refused host and the failing
+  step (like: skipped the pinned-toolchain fetch because
+  release-assets.githubusercontent.com is egress-fenced here), never
+  buried in prose.
+- State the residual risk: what the skipped step would have verified,
+  and who gates it instead — usually CI, which is not fenced. If the
+  skip invalidates the task's acceptance criteria, stop and report
+  rather than ship a half-verified change.
+- Re-runnable on an unrestricted box: prefer skip wording that tells a
+  reviewer exactly which command to re-run.
+
+The `make lint` stages that download pinned binaries (zizmor,
+hadolint, gitleaks) already follow this shape — warn-and-skip with
+`exit 0` when the fetch fails (#689), CI as the gate; the mechanics in
+`docs/policy.md`.
+
 ## Markdown prose wrapping
 
 Repository markdown is hand-wrapped prose under prettier
